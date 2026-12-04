@@ -2745,7 +2745,9 @@ button.folder-browser-item:hover {
 }
 .media-player:not(.controls-visible) .media-player-header,
 .media-player:not(.controls-visible) .media-player-console {
-  display: none;
+  /* Keep layout boxes while hidden so edge-aligned sliders still measure their width on updates. */
+  visibility: hidden;
+  pointer-events: none;
 }
 .media-player:not(.controls-visible) {
   cursor: none;
