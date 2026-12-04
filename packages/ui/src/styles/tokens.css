@@ -2980,6 +2980,18 @@ button.folder-browser-item:hover {
   background: rgba(255, 255, 255, 0.58);
   pointer-events: none;
 }
+/* A chapter start. It sits over the played fill, and the thumb passes over it. */
+.media-slider-marker {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  z-index: 1;
+  width: 2px;
+  border-radius: 1px;
+  background: #fff;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
 .media-slider-thumb {
   z-index: 2;
   width: 13px;
@@ -3073,17 +3085,6 @@ button.folder-browser-item:hover {
   width: 42px;
   min-width: 42px;
   height: 42px;
-}
-.media-player-skip {
-  position: relative;
-}
-.media-player-skip-label {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  font-size: 8px;
-  font-weight: 700;
-  transform: translate(-50%, -40%);
 }
 .volume-slider {
   width: 84px;

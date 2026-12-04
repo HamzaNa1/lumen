@@ -23,8 +23,6 @@ import {
   Minimize,
   Pause,
   Play,
-  RotateCcw,
-  RotateCw,
   Settings2,
   SkipBack,
   SkipForward,
@@ -361,7 +359,7 @@ export const MediaPlayer = ({
           : buffering
             ? "buffering"
             : "ready";
-  const seekBy = usePlayerShortcuts({
+  usePlayerShortcuts({
     enabled: !inactive,
     position,
     duration,
@@ -543,6 +541,18 @@ export const MediaPlayer = ({
                     duration,
                   })}
                   <Slider.Indicator className="media-slider-indicator" />
+                  {duration === null || duration <= 0
+                    ? null
+                    : chapters
+                        .filter(({ startSeconds }) => startSeconds > 0 && startSeconds < duration)
+                        .map(({ startSeconds }) => (
+                          <span
+                            key={startSeconds}
+                            className="media-slider-marker"
+                            style={{ left: `${(startSeconds / duration) * 100}%` }}
+                            aria-hidden="true"
+                          />
+                        ))}
                   <Slider.Thumb className="media-slider-thumb" />
                 </Slider.Track>
               </Slider.Control>
@@ -582,18 +592,6 @@ export const MediaPlayer = ({
                 </Button>
               ) : null}
               <Button
-                className="media-player-skip"
-                variant="icon"
-                disabled={inactive || duration === null}
-                onClick={() => seekBy(-10)}
-                aria-label="Back 10 seconds"
-              >
-                <RotateCcw aria-hidden="true" size={21} strokeWidth={1.75} />
-                <span className="media-player-skip-label" aria-hidden="true">
-                  10
-                </span>
-              </Button>
-              <Button
                 className="media-player-play"
                 variant="icon"
                 disabled={inactive}
@@ -605,18 +603,6 @@ export const MediaPlayer = ({
                 ) : (
                   <Pause aria-hidden="true" size={22} fill="currentColor" strokeWidth={0} />
                 )}
-              </Button>
-              <Button
-                className="media-player-skip"
-                variant="icon"
-                disabled={inactive || duration === null}
-                onClick={() => seekBy(10)}
-                aria-label="Forward 10 seconds"
-              >
-                <RotateCw aria-hidden="true" size={21} strokeWidth={1.75} />
-                <span className="media-player-skip-label" aria-hidden="true">
-                  10
-                </span>
               </Button>
               {chapterSteps ? (
                 <Button

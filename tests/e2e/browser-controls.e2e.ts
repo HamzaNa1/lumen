@@ -184,7 +184,7 @@ test("chapter buttons step between a file's chapters and are absent from a file 
   const next = page.getByRole("button", { name: "Next chapter", exact: true });
 
   await openMovie(page, server, library.id, "Plain");
-  await expect(page.getByRole("button", { name: "Forward 10 seconds" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause playback" })).toBeVisible();
   await expect(next).toHaveCount(0);
   await expect(previous).toHaveCount(0);
 
