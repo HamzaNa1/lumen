@@ -13,16 +13,16 @@ import {
   Activity,
   ArrowLeft,
   Check,
-  ChevronFirst,
-  ChevronLast,
   ChevronLeft,
   ChevronRight,
+  FastForward,
   Gauge,
   LoaderCircle,
   Maximize,
   Minimize,
   Pause,
   Play,
+  Rewind,
   Settings2,
   SkipBack,
   SkipForward,
@@ -588,7 +588,7 @@ export const MediaPlayer = ({
                   }}
                   aria-label="Previous chapter"
                 >
-                  <ChevronFirst aria-hidden="true" size={21} />
+                  <Rewind aria-hidden="true" size={19} fill="currentColor" />
                 </Button>
               ) : null}
               <Button
@@ -613,7 +613,7 @@ export const MediaPlayer = ({
                   }}
                   aria-label="Next chapter"
                 >
-                  <ChevronLast aria-hidden="true" size={21} />
+                  <FastForward aria-hidden="true" size={19} fill="currentColor" />
                 </Button>
               ) : null}
               {next === undefined ? null : (
