@@ -42,7 +42,14 @@ type Describe = (
 ) => Effect.Effect<
   Pick<
     DownloadTicket,
-    "sourceId" | "title" | "titleId" | "durationSeconds" | "streams" | "media" | "trackMemory"
+    | "sourceId"
+    | "title"
+    | "titleId"
+    | "durationSeconds"
+    | "streams"
+    | "media"
+    | "trackMemory"
+    | "chapters"
   >,
   unknown
 >;

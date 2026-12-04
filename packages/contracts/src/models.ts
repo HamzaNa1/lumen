@@ -235,6 +235,14 @@ export const PlayableStream = Schema.Struct({
 });
 export type PlayableStream = Schema.Schema.Type<typeof PlayableStream>;
 
+/** A named stretch of the file, as its container marks it. */
+export const MediaChapter = Schema.Struct({
+  title: Schema.String,
+  startSeconds: Schema.Number,
+  endSeconds: Schema.Number,
+});
+export type MediaChapter = Schema.Schema.Type<typeof MediaChapter>;
+
 export const Dimensions = Schema.Struct({ width: Schema.Number, height: Schema.Number });
 export type Dimensions = Schema.Schema.Type<typeof Dimensions>;
 
@@ -273,6 +281,8 @@ export const PlayerSession = Schema.Struct({
   media: Schema.optional(PlayableMedia),
   /** Whether the server can convert video into adaptive qualities now; older servers leave it out. */
   adaptive: Schema.optional(Schema.Boolean),
+  /** Ordered by start. Older servers leave it out. */
+  chapters: Schema.optional(Schema.Array(MediaChapter)),
 });
 export type PlayerSession = Schema.Schema.Type<typeof PlayerSession>;
 
@@ -329,6 +339,8 @@ export const PlayerState = Schema.Struct({
   awaitingInteraction: Schema.optional(Schema.Boolean),
   /** Left out where the viewer has no quality to choose. */
   quality: Schema.optional(PlayerQuality),
+  /** Ordered by start; left out where none are known. */
+  chapters: Schema.optional(Schema.Array(MediaChapter)),
 });
 export type PlayerState = Schema.Schema.Type<typeof PlayerState>;
 

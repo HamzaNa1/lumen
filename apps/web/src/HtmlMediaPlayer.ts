@@ -1279,6 +1279,7 @@ export class HtmlMediaPlayer {
       buffering: active.buffering && !element.paused,
       awaitingInteraction: active.awaitingInteraction,
       ...(quality === undefined ? {} : { quality }),
+      ...(active.session.chapters === undefined ? {} : { chapters: active.session.chapters }),
     };
   }
 

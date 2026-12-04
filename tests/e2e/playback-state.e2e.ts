@@ -1,3 +1,5 @@
+import { nextChapterStart, previousChapterStart } from "@lumen/contracts";
+import { addChapters } from "./support/encode";
 import { expect, password, test } from "./support/server";
 
 test("progress sequencing and manual watch state survive restart and reject stale and foreign sessions", async ({
@@ -254,4 +256,57 @@ test("a playback session preloads one other item's bytes, never converts them, a
 
   await server.api(path, { token: viewerToken, method: "DELETE" });
   await preload(film?.id, 409);
+});
+
+test("a file's chapters reach its playback sessions and download tickets, once each after a rescan", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", []);
+  // Matroska keeps a chapter without a title, which MP4 drops.
+  await addChapters(await server.media(library.path, "Film.mkv"), [
+    [0, 5000, "Opening"],
+    [5000, 12000, null],
+    [12000, 20000, "Credits"],
+  ]);
+  await server.scan(token, library.id);
+  const [item] = await server.items(token, library.id);
+  const chapters = [
+    { title: "Opening", startSeconds: 0, endSeconds: 5 },
+    { title: "Chapter 2", startSeconds: 5, endSeconds: 12 },
+    { title: "Credits", startSeconds: 12, endSeconds: 20 },
+  ];
+  expect((await server.play(token, item?.id ?? "")).chapters).toEqual(chapters);
+  await server.scan(token, library.id, "full");
+  expect((await server.play(token, item?.id ?? "")).chapters).toEqual(chapters);
+  expect(
+    await server.api<{ chapters: unknown }>("/downloads", { token, body: { itemId: item?.id } }),
+  ).toMatchObject({ chapters });
+
+  const [plain] = await server.items(
+    token,
+    (await server.library(token, "movies", ["Plain.mp4"])).id,
+  );
+  expect((await server.play(token, plain?.id ?? "")).chapters).toEqual([]);
+});
+
+test("chapter steps restart the chapter playing, then go to the one before it", () => {
+  const chapters = [
+    { title: "Opening", startSeconds: 0, endSeconds: 90 },
+    { title: "Part A", startSeconds: 90, endSeconds: 600 },
+    { title: "Credits", startSeconds: 600, endSeconds: 660 },
+  ];
+  const steps = (position: number) => [
+    previousChapterStart(chapters, position),
+    nextChapterStart(chapters, position),
+  ];
+  expect(steps(0)).toEqual([null, 90]);
+  expect(steps(45)).toEqual([0, 90]);
+  // A player lands just short of where it was sent.
+  expect(steps(89.6)).toEqual([0, 600]);
+  expect(steps(91)).toEqual([0, 600]);
+  expect(steps(300)).toEqual([90, 600]);
+  expect(steps(630)).toEqual([600, null]);
+  expect(previousChapterStart(chapters.slice(1), 30)).toBeNull();
 });

@@ -245,6 +245,7 @@ export const PlayerView = ({
         duration={player?.durationSeconds ?? display.duration}
         bufferedRanges={player?.bufferedRanges ?? []}
         downloadedRanges={player?.downloadedRanges ?? []}
+        chapters={player?.chapters ?? []}
         volume={player?.volume ?? 100}
         muted={player?.muted ?? false}
         streams={capabilities.trackSelection ? (player?.streams ?? []) : []}

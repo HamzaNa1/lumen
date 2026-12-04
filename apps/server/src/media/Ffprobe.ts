@@ -22,6 +22,15 @@ const FfprobeOutput = Schema.Struct({
       disposition: Schema.optional(Schema.Record(Schema.String, Schema.Int)),
     }),
   ),
+  chapters: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        start_time: Schema.optional(Schema.String),
+        end_time: Schema.optional(Schema.String),
+        tags: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+      }),
+    ),
+  ),
 });
 
 export interface FfprobeResult {
@@ -43,6 +52,12 @@ export interface FfprobeResult {
     readonly hearingImpaired?: boolean | null;
   }>;
   readonly tags: Readonly<Record<string, string>>;
+  /** Ordered by distinct starts, each ending after it starts; titles are the file's, or null. */
+  readonly chapters: ReadonlyArray<{
+    readonly title: string | null;
+    readonly startMs: number;
+    readonly endMs: number;
+  }>;
 }
 
 const asNumber = (value: string | undefined): number | null => {
@@ -62,6 +77,17 @@ export const parseFfprobeOutput = (output: unknown): FfprobeResult => {
   return {
     durationMs: asDurationMs(value.format?.duration),
     tags: value.format?.tags ?? {},
+    chapters: (value.chapters ?? [])
+      .flatMap((chapter) => {
+        const startMs = asDurationMs(chapter.start_time);
+        const endMs = asDurationMs(chapter.end_time);
+        if (startMs === null || endMs === null || endMs <= startMs) return [];
+        const title = chapter.tags?.title?.trim() ?? "";
+        return [{ title: title === "" ? null : title, startMs, endMs }];
+      })
+      .sort((a, b) => a.startMs - b.startMs)
+      // An MP4 can list each chapter twice, once from each of its chapter tables.
+      .filter((chapter, index, all) => all[index - 1]?.startMs !== chapter.startMs),
     streams: value.streams.flatMap((stream) => {
       if (stream.disposition?.attached_pic === 1) return [];
       if (
@@ -136,6 +162,7 @@ export const probeFile = (
       "json",
       "-show_format",
       "-show_streams",
+      "-show_chapters",
       absolutePath,
     ],
     {

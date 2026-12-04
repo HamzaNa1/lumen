@@ -1,15 +1,20 @@
 import { Slider } from "@base-ui/react/slider";
-import type {
-  AudioOutput,
-  BufferedRange,
-  PlayableStream,
-  PlaybackInfo,
-  PlayerQuality,
+import {
+  type AudioOutput,
+  type BufferedRange,
+  type MediaChapter,
+  nextChapterStart,
+  type PlayableStream,
+  type PlaybackInfo,
+  type PlayerQuality,
+  previousChapterStart,
 } from "@lumen/contracts";
 import {
   Activity,
   ArrowLeft,
   Check,
+  ChevronFirst,
+  ChevronLast,
   ChevronLeft,
   ChevronRight,
   Gauge,
@@ -78,6 +83,8 @@ interface MediaPlayerProps {
   readonly bufferedRanges: ReadonlyArray<BufferedRange>;
   /** What of the file is kept on this device, drawn apart from what is buffered. */
   readonly downloadedRanges?: ReadonlyArray<BufferedRange>;
+  /** Ordered by start. With more than one, the viewer can step between them. */
+  readonly chapters?: ReadonlyArray<MediaChapter>;
   readonly volume: number;
   readonly muted: boolean;
   readonly streams: ReadonlyArray<PlayableStream>;
@@ -271,6 +278,7 @@ export const MediaPlayer = ({
   duration,
   bufferedRanges,
   downloadedRanges = [],
+  chapters = [],
   volume,
   muted,
   streams,
@@ -340,6 +348,9 @@ export const MediaPlayer = ({
       ? null
       : Math.max(0, duration - position);
   const upNextSeconds = upNextIn === null ? null : Math.max(1, Math.ceil(upNextIn));
+  const chapterSteps = chapters.length > 1;
+  const previousChapter = seekable ? previousChapterStart(chapters, position) : null;
+  const nextChapter = seekable ? nextChapterStart(chapters, position) : null;
   const status =
     error !== null
       ? "error"
@@ -558,6 +569,18 @@ export const MediaPlayer = ({
               <Button variant="icon" disabled={inactive} onClick={onPrevious} aria-label="Previous">
                 <SkipBack aria-hidden="true" size={19} fill="currentColor" />
               </Button>
+              {chapterSteps ? (
+                <Button
+                  variant="icon"
+                  disabled={previousChapter === null}
+                  onClick={() => {
+                    if (previousChapter !== null) onSeek(previousChapter);
+                  }}
+                  aria-label="Previous chapter"
+                >
+                  <ChevronFirst aria-hidden="true" size={21} />
+                </Button>
+              ) : null}
               <Button
                 className="media-player-skip"
                 variant="icon"
@@ -595,6 +618,18 @@ export const MediaPlayer = ({
                   10
                 </span>
               </Button>
+              {chapterSteps ? (
+                <Button
+                  variant="icon"
+                  disabled={nextChapter === null}
+                  onClick={() => {
+                    if (nextChapter !== null) onSeek(nextChapter);
+                  }}
+                  aria-label="Next chapter"
+                >
+                  <ChevronLast aria-hidden="true" size={21} />
+                </Button>
+              ) : null}
               {next === undefined ? null : (
                 <Button
                   variant="icon"

@@ -348,6 +348,7 @@ export class PlayerController extends EventEmitter {
           selectedSubtitleStreamId: active.media.subtitleId,
           audioOutput,
           trackPreferences: session.trackMemory?.preferences ?? DEFAULT_TRACK_PREFERENCES,
+          ...(session.chapters === undefined ? {} : { chapters: session.chapters }),
         },
         active,
       );
