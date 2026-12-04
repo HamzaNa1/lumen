@@ -393,7 +393,7 @@ export const MediaPlayer = ({
       aria-label="Media player"
       data-status={status}
     >
-      <header className="media-player-header">
+      <header className="media-player-header" inert={!controlsVisible}>
         <Button variant="icon" onClick={onBack} aria-label="Back">
           <ArrowLeft aria-hidden="true" size={21} />
         </Button>
@@ -493,7 +493,7 @@ export const MediaPlayer = ({
           </aside>
         )}
 
-        <div className="media-player-console">
+        <div className="media-player-console" inert={!controlsVisible}>
           <div className="media-player-progress">
             <span className="media-player-time">{formatPlayerTime(seekValue)}</span>
             <Slider.Root

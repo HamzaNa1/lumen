@@ -162,6 +162,30 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   await expect(page.getByRole("region", { name: "Media player" })).toHaveClass(/controls-visible/);
   await page.mouse.move(x + 10, y);
   await expect(page.locator(".media-player-settings-panel")).toBeHidden();
+  // Playback advancing while controls are hidden must not leave the seek bar empty on reveal.
+  await page.clock.runFor(4000);
+  await expect(page.getByRole("region", { name: "Media player" })).not.toHaveClass(
+    /controls-visible/,
+  );
+  const hiddenPosition = () =>
+    page
+      .locator('.media-player-timeline input[type="range"]')
+      .evaluate((input: HTMLInputElement) => Number(input.getAttribute("aria-valuenow")));
+  const positionWhenHidden = await hiddenPosition();
+  await expect.poll(hiddenPosition, often).toBeGreaterThan(positionWhenHidden);
+  await page.keyboard.press("Space");
+  await expect
+    .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused), often)
+    .toBe(true);
+  await page.mouse.move(x + 15, y);
+  await expect(page.getByRole("region", { name: "Media player" })).toHaveClass(/controls-visible/);
+  await expect(page.locator(".media-player-timeline .media-slider-indicator")).toBeVisible();
+  await expect(page.locator(".media-player-timeline .media-slider-thumb")).toBeVisible();
+  expect(
+    await page
+      .locator(".media-player-timeline .media-slider-indicator")
+      .evaluate((el) => el.getBoundingClientRect().width),
+  ).toBeGreaterThan(0);
 });
 
 test("chapter buttons step between a file's chapters and are absent from a file without them", async ({
