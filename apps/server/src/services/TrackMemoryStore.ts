@@ -156,26 +156,16 @@ export const makeTrackMemoryStore = Effect.gen(function* () {
       if (input.kind !== "subtitle") return yield* badRequest("Only subtitles can be Off");
       choice = JSON.stringify("off");
     } else if (input.choice !== null) {
-      const stream = yield* database
+      const kind = input.kind;
+      const siblings = (yield* database
         .select()
         .from(streams)
-        .where(
-          and(
-            eq(streams.id, input.choice),
-            eq(streams.sourceId, track.sourceId),
-            eq(streams.kind, input.kind),
-          ),
-        )
-        .get();
-      if (stream === undefined || stream.ordinal === null)
-        return yield* badRequest("Stream does not belong to this media");
-      choice = JSON.stringify(
-        describeTrack(track.sourceId, {
-          ...stream,
-          kind: input.kind,
-          ordinal: stream.ordinal,
-        }),
+        .where(and(eq(streams.sourceId, track.sourceId), eq(streams.kind, kind)))).flatMap(
+        (stream) => (stream.ordinal === null ? [] : [{ ...stream, kind, ordinal: stream.ordinal }]),
       );
+      const stream = siblings.find((sibling) => sibling.id === input.choice);
+      if (stream === undefined) return yield* badRequest("Stream does not belong to this media");
+      choice = JSON.stringify(describeTrack(track.sourceId, stream, siblings));
     }
     const field =
       input.kind === "quality"

@@ -46,7 +46,10 @@ export class TrackSelectionController {
       this.options.assertActive();
       this.memory = {
         ...this.memory,
-        [kind]: stream === undefined ? "off" : describeTrack(this.options.sourceId, stream),
+        [kind]:
+          stream === undefined
+            ? "off"
+            : describeTrack(this.options.sourceId, stream, this.options.streams),
       };
       await this.persist({ kind, choice: streamId ?? "off" });
     });

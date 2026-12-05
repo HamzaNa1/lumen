@@ -35,6 +35,13 @@ export const SavedTrack = Schema.Struct({
   commentary: Schema.NullOr(Schema.Boolean),
   forced: Schema.NullOr(Schema.Boolean),
   hearingImpaired: Schema.NullOr(Schema.Boolean),
+  /** Where the track sits among its file's tracks of the same kind. Older servers leave it out. */
+  position: Schema.optional(
+    Schema.Struct({
+      index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      count: Schema.Int.check(Schema.isGreaterThan(0)),
+    }),
+  ),
 });
 export type SavedTrack = Schema.Schema.Type<typeof SavedTrack>;
 export const SubtitleChoice = Schema.Union([SavedTrack, Schema.Literal("off")]);
@@ -102,7 +109,10 @@ export const normalizeTrackLanguage = (value: string | null | undefined): string
 const normalizedText = (value: string | null | undefined): string | null =>
   value?.trim().toLowerCase().replace(/\s+/g, " ") || null;
 
-export const describeTrack = (sourceId: string, stream: PlayableStream): SavedTrack => ({
+const ofKind = (streams: ReadonlyArray<PlayableStream>, kind: PlayableStream["kind"]) =>
+  streams.filter((stream) => stream.kind === kind).sort((a, b) => a.ordinal - b.ordinal);
+
+const describeStream = (sourceId: string, stream: PlayableStream) => ({
   sourceId,
   streamId: stream.id,
   language: normalizeTrackLanguage(stream.language),
@@ -114,6 +124,38 @@ export const describeTrack = (sourceId: string, stream: PlayableStream): SavedTr
   hearingImpaired: stream.hearingImpaired ?? null,
 });
 
+/** `streams` are the file's playable streams, which place the track among its siblings. */
+export const describeTrack = (
+  sourceId: string,
+  stream: PlayableStream,
+  streams: ReadonlyArray<PlayableStream>,
+): SavedTrack => {
+  const siblings = ofKind(streams, stream.kind);
+  const index = siblings.findIndex((sibling) => sibling.id === stream.id);
+  return {
+    ...describeStream(sourceId, stream),
+    ...(index === -1 ? {} : { position: { index, count: siblings.length } }),
+  };
+};
+
+/**
+ * An untagged track matches only by position, in a file whose tracks of that kind are all untagged
+ * and as many as where it was chosen, as in a season ripped from one disc set.
+ */
+const matchUnlabeled = (
+  streams: ReadonlyArray<PlayableStream>,
+  sourceId: string,
+  saved: SavedTrack,
+): PlayableStream | undefined => {
+  if (saved.position === undefined || streams.length !== saved.position.count) return undefined;
+  if (streams.some((stream) => normalizeTrackLanguage(stream.language) !== null)) return undefined;
+  const candidate = streams[saved.position.index];
+  if (candidate === undefined) return undefined;
+  const descriptor = describeStream(sourceId, candidate);
+  const fields = ["title", "codec", "channels", "commentary", "forced", "hearingImpaired"] as const;
+  return fields.every((field) => saved[field] === descriptor[field]) ? candidate : undefined;
+};
+
 const matchOverride = (
   streams: ReadonlyArray<PlayableStream>,
   sourceId: string,
@@ -122,7 +164,7 @@ const matchOverride = (
   if (saved.sourceId === sourceId) {
     const exact = streams.find((stream) => stream.id === saved.streamId);
     if (exact !== undefined) {
-      const descriptor = describeTrack(sourceId, exact);
+      const descriptor = describeStream(sourceId, exact);
       const fields = [
         "language",
         "title",
@@ -136,17 +178,13 @@ const matchOverride = (
         return exact;
     }
   }
-  // Legacy scans have unknown roles. Neither a missing language nor unknown roles establishes
-  // semantic identity across files, even when there happens to be just one candidate.
-  if (
-    saved.language === null ||
-    saved.commentary === null ||
-    saved.forced === null ||
-    saved.hearingImpaired === null
-  )
+  // Legacy scans have unknown roles, which never establish identity across files, even when there
+  // happens to be just one candidate. A missing language falls back to position alone.
+  if (saved.commentary === null || saved.forced === null || saved.hearingImpaired === null)
     return undefined;
+  if (saved.language === null) return matchUnlabeled(streams, sourceId, saved);
   const candidates = streams.filter((stream) => {
-    const descriptor = describeTrack(sourceId, stream);
+    const descriptor = describeStream(sourceId, stream);
     return (
       descriptor.language === saved.language &&
       descriptor.title === saved.title &&
@@ -176,9 +214,8 @@ export const resolveTrackSelection = (
   sourceId: string,
   memory: TrackMemory = defaultTrackMemory(),
 ): { audio: PlayableStream | null; subtitle: PlayableStream | null } => {
-  const ordered = [...streams].sort((a, b) => a.ordinal - b.ordinal);
-  const audio = ordered.filter((stream) => stream.kind === "audio");
-  const subtitles = ordered.filter((stream) => stream.kind === "subtitle");
+  const audio = ofKind(streams, "audio");
+  const subtitles = ofKind(streams, "subtitle");
   return {
     audio:
       (memory.audio === null ? undefined : matchOverride(audio, sourceId, memory.audio)) ??
