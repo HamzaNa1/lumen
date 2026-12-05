@@ -344,6 +344,10 @@ export const PlayerState = Schema.Struct({
 });
 export type PlayerState = Schema.Schema.Type<typeof PlayerState>;
 
+/** Toward the frame after (1) or before (-1) the one a paused player shows. */
+export const FrameStep = Schema.Literals([-1, 1]);
+export type FrameStep = Schema.Schema.Type<typeof FrameStep>;
+
 /** What the player is given to play. */
 export const PlaybackDelivery = Schema.Union([
   /** The file as it is stored, from the server or, `fromDevice`, from this device's download. */

@@ -72,6 +72,7 @@ export const createDesktopRuntime = (bridge: DesktopBridge): LumenRuntime => ({
     },
     pause: bridge.player.pause,
     seek: bridge.player.seek,
+    frameStep: bridge.player.frameStep,
     volume: bridge.player.volume,
     selectAudio: bridge.player.selectAudio,
     selectQuality: bridge.player.selectQuality,

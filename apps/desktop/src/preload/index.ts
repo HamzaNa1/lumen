@@ -107,6 +107,7 @@ const api: DesktopBridge = {
     },
     pause: (sessionId, paused) => invoke("player:pause", { sessionId, paused }),
     seek: (sessionId, positionSeconds) => invoke("player:seek", { sessionId, positionSeconds }),
+    frameStep: (sessionId, step) => invoke("player:frame-step", { sessionId, step }),
     volume: (sessionId, volume, muted) => invoke("player:volume", { sessionId, volume, muted }),
     surface: async (bounds) => {
       if (bounds !== null) prepareVideoSurface();

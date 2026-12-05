@@ -1,3 +1,4 @@
+import type { FrameStep } from "@lumen/contracts";
 import { useCallback, useEffect, useRef } from "react";
 import {
   createWheelVolumeStepper,
@@ -6,6 +7,9 @@ import {
   VOLUME_STEP,
   type VolumeTarget,
 } from "./playerVolume";
+
+/** How far the arrow keys seek, on the timeline as anywhere else. */
+export const SEEK_STEP_SECONDS = 10;
 
 const textInputSelector =
   'input:not([type="range"]), select, textarea, [contenteditable], [role="combobox"]';
@@ -16,6 +20,7 @@ const wheelScrollableSelector =
 
 interface PlayerShortcutsOptions {
   readonly enabled: boolean;
+  readonly paused: boolean;
   readonly position: number;
   readonly duration: number | null;
   readonly volume: number;
@@ -25,11 +30,14 @@ interface PlayerShortcutsOptions {
   readonly onFullscreen: (() => void) | undefined;
   readonly onPause: () => void;
   readonly onSeek: (positionSeconds: number) => void;
+  /** Undefined where the player cannot step between frames. */
+  readonly onFrameStep: ((step: FrameStep) => void) | undefined;
   readonly onVolume: (volume: number, muted: boolean) => void;
 }
 
 export const usePlayerShortcuts = ({
   enabled,
+  paused,
   position,
   duration,
   volume,
@@ -38,8 +46,9 @@ export const usePlayerShortcuts = ({
   onFullscreen,
   onPause,
   onSeek,
+  onFrameStep,
   onVolume,
-}: PlayerShortcutsOptions): void => {
+}: PlayerShortcutsOptions): ((seconds: number) => void) => {
   // Tracks rapid consecutive arrow/wheel steps before the player state re-renders.
   const syncedVolume = useRef<VolumeTarget>({ volume, muted });
   const latestVolume = useRef<VolumeTarget>({ volume, muted });
@@ -83,6 +92,13 @@ export const usePlayerShortcuts = ({
         return;
       }
 
+      // As on YouTube, comma and period step between frames only while paused.
+      if ((event.key === "," || event.key === ".") && enabled && paused && onFrameStep) {
+        event.preventDefault();
+        onFrameStep(event.key === "." ? 1 : -1);
+        return;
+      }
+
       if (event.target instanceof Element && event.target.closest(controlInputSelector) !== null)
         return;
 
@@ -96,10 +112,10 @@ export const usePlayerShortcuts = ({
         if (!event.repeat) onPause();
       } else if (event.key === "ArrowLeft" && enabled && duration !== null) {
         event.preventDefault();
-        seekBy(-10);
+        seekBy(-SEEK_STEP_SECONDS);
       } else if (event.key === "ArrowRight" && enabled && duration !== null) {
         event.preventDefault();
-        seekBy(10);
+        seekBy(SEEK_STEP_SECONDS);
       } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && enabled) {
         if (
           event.target instanceof Element &&
@@ -153,5 +169,17 @@ export const usePlayerShortcuts = ({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("wheel", onWheel);
     };
-  }, [applyVolume, duration, enabled, fullscreen, onFullscreen, onPause, seekBy]);
+  }, [
+    applyVolume,
+    duration,
+    enabled,
+    fullscreen,
+    onFrameStep,
+    onFullscreen,
+    onPause,
+    paused,
+    seekBy,
+  ]);
+
+  return seekBy;
 };

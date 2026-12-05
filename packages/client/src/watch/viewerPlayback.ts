@@ -1,10 +1,11 @@
-import type { PlayerState, WatchAction } from "@lumen/contracts";
+import type { FrameStep, PlayerState, WatchAction } from "@lumen/contracts";
 
 /** This device's player, as the viewer's own commands reach it. */
 export interface LocalPlayback<Started> {
   readonly start: (itemId: string, startAtSeconds?: number) => Promise<Started>;
   readonly pause: (sessionId: string, paused: boolean) => Promise<PlayerState>;
   readonly seek: (sessionId: string, positionSeconds: number) => Promise<PlayerState>;
+  readonly frameStep: (sessionId: string, step: FrameStep) => Promise<PlayerState>;
   /** The state of a session that is still the one playing; throws for any other. */
   readonly getActiveState: (sessionId: string) => PlayerState;
 }
@@ -57,4 +58,7 @@ export const viewerPlayback = <Started>(watch: GroupPlayback, local: LocalPlayba
     await watch.action({ type: "seek", itemId: state.itemId, positionSeconds });
     return local.getActiveState(sessionId);
   },
+  /** Members stay only within a few frames of each other, so a group has no single frame to step. */
+  frameStep: async (sessionId: string, step: FrameStep): Promise<PlayerState> =>
+    watch.grouped ? local.getActiveState(sessionId) : local.frameStep(sessionId, step),
 });

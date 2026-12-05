@@ -13,6 +13,7 @@ import type {
 } from "@lumen/client/runtime";
 import type {
   AudioOutput,
+  FrameStep,
   IpcPlayerSurfaceBounds,
   PlaybackInfo,
   PlayerAction,
@@ -54,6 +55,7 @@ export interface DesktopBridge {
     ) => Promise<unknown>;
     readonly pause: (sessionId: string, paused: boolean) => Promise<PlayerState>;
     readonly seek: (sessionId: string, positionSeconds: number) => Promise<PlayerState>;
+    readonly frameStep: (sessionId: string, step: FrameStep) => Promise<PlayerState>;
     readonly volume: (sessionId: string, volume: number, muted: boolean) => Promise<PlayerState>;
     readonly surface: (bounds: IpcPlayerSurfaceBounds | null) => Promise<unknown>;
     readonly selectAudio: (sessionId: string, streamId: string) => Promise<PlayerState>;

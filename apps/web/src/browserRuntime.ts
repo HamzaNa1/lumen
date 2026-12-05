@@ -157,6 +157,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       player.start({ itemId, ...(startAtSeconds === undefined ? {} : { startAtSeconds }) }),
     pause: (sessionId, paused) => player.pause(sessionId, paused),
     seek: (sessionId, positionSeconds) => player.seek(sessionId, positionSeconds),
+    frameStep: (sessionId, step) => player.frameStep(sessionId, step),
     getActiveState: (sessionId) => player.getActiveState(sessionId),
   });
 
@@ -223,6 +224,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       },
       pause: commands.pause,
       seek: commands.seek,
+      frameStep: commands.frameStep,
       volume: (sessionId, volume, muted) => player.volume(sessionId, volume, muted),
       resetTrack: (sessionId, kind) => player.resetTrack(sessionId, kind),
       retryTrackMemory: (sessionId) => player.retryTrackMemory(sessionId),

@@ -29,6 +29,7 @@ export const PlayerPage = (): React.ReactElement => {
 
   usePlayerShortcuts({
     enabled: !inlineControls && player !== null && !playbackLoading && playbackError === null,
+    paused: player?.paused ?? true,
     position: player?.positionSeconds ?? 0,
     duration: player?.durationSeconds ?? null,
     volume: player?.volume ?? 100,
@@ -42,6 +43,10 @@ export const PlayerPage = (): React.ReactElement => {
     onSeek: (positionSeconds) => {
       if (player !== null)
         void runtime.playback.seek(player.sessionId, positionSeconds).catch(() => undefined);
+    },
+    onFrameStep: (step) => {
+      if (player !== null)
+        void runtime.playback.frameStep(player.sessionId, step).catch(() => undefined);
     },
     onVolume: (volume, muted) => {
       if (player !== null)

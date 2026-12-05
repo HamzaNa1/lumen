@@ -160,6 +160,21 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   await expect
     .poll(() => page.evaluate(() => window.lumen.player.state()))
     .toMatchObject({ paused: true, positionSeconds: 5 });
+  // Frame steps move one frame of the 24 fps fixture each way and leave playback paused.
+  const position = async () =>
+    (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds;
+  for (const [step, expected] of [
+    [1, 5 + 1 / 24],
+    [1, 5 + 2 / 24],
+    [-1, 5 + 1 / 24],
+  ] as const) {
+    await page.evaluate(({ sessionId, step }) => window.lumen.player.frameStep(sessionId, step), {
+      sessionId,
+      step,
+    });
+    await expect.poll(position).toBeCloseTo(expected, 3);
+  }
+  expect(await page.evaluate(() => window.lumen.player.state())).toMatchObject({ paused: true });
   await page.evaluate((sessionId) => window.lumen.player.volume(sessionId, 35, false), sessionId);
   await expect
     .poll(() => page.evaluate(() => window.lumen.player.state()))
