@@ -243,6 +243,8 @@ export class HtmlMediaPlayer {
   private frame: PresentedFrame | null = null;
   /** The latest gaps between frames shown in a row. */
   private frameGaps: number[] = [];
+  /** Where the last frame step sought to. */
+  private steppedTo: number | null = null;
 
   playbackDiagnostics(): string {
     return JSON.stringify(
@@ -328,6 +330,7 @@ export class HtmlMediaPlayer {
       active.replacingSource = false;
       if (!active.desiredPaused) await this.play(active);
     } else this.element.currentTime = positionSeconds;
+    this.steppedTo = null;
     return this.publishIfActive(active);
   }
 
@@ -338,13 +341,17 @@ export class HtmlMediaPlayer {
     // A conversion restarts wherever it is sought to, so it has no neighbouring frames to show.
     if (this.conversion !== null || frame === null || frameSeconds === null)
       return this.publishIfActive(active);
+    // Firefox reports the time it is leaving until a seek completes, so a step taken meanwhile
+    // goes on from where the last one was headed.
+    const from = element.seeking && this.steppedTo !== null ? this.steppedTo : element.currentTime;
     // The element shows the frame whose span holds its time, so aim at the middle of a span.
-    const shown = Math.floor((element.currentTime - frame.mediaTime) / frameSeconds + 0.001);
+    const shown = Math.floor((from - frame.mediaTime) / frameSeconds + 0.001);
     const target = frame.mediaTime + (shown + step + 0.5) * frameSeconds;
-    element.currentTime = Math.max(
+    this.steppedTo = Math.max(
       0,
       Number.isFinite(element.duration) ? Math.min(element.duration, target) : target,
     );
+    element.currentTime = this.steppedTo;
     return this.publishIfActive(active);
   }
 
@@ -1283,6 +1290,7 @@ export class HtmlMediaPlayer {
     this.adaptive = null;
     this.frame = null;
     this.frameGaps = [];
+    this.steppedTo = null;
     this.element.pause();
     this.element.removeAttribute("src");
     this.element.load();
