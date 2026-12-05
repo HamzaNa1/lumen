@@ -1,6 +1,13 @@
-import { nextChapterStart, previousChapterStart } from "@lumen/contracts";
-import { addChapters } from "./support/encode";
-import { expect, password, test } from "./support/server";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  nextChapterStart,
+  type PlayerSession,
+  previousChapterStart,
+  resolveTrackSelection,
+} from "@lumen/contracts";
+import { addChapters, encode } from "./support/encode";
+import { expect, type Item, password, repository, test } from "./support/server";
 
 test("progress sequencing and manual watch state survive restart and reject stale and foreign sessions", async ({
   server,
@@ -153,6 +160,76 @@ test("track and quality preferences and per-title choices persist across devices
     status: 400,
     body: { quality: "best" },
   });
+});
+
+test("an untagged track chosen in one episode follows its position into episodes laid out alike", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "shows", []);
+  const subtitles = join(server.root, "subtitles.srt");
+  await writeFile(subtitles, "1\n00:00:00,000 --> 00:00:19,000\nE2E subtitles\n");
+  const season = join(library.path, "Show", "Season 1");
+  await mkdir(season, { recursive: true });
+  // Like a disc rip: subtitle tracks with no language or title, told apart only by their place.
+  const episode = (name: string, audio: number, subtitleTracks: number) =>
+    encode(
+      [
+        ...["-v", "error", "-i", join(repository, "tests/fixtures/playback.mp4"), "-i", subtitles],
+        ...["-map", "0:v"],
+        ...Array.from({ length: audio }, () => ["-map", "0:a"]).flat(),
+        ...Array.from({ length: subtitleTracks }, () => ["-map", "1:s"]).flat(),
+        ...["-c", "copy"],
+      ],
+      join(season, name),
+    );
+  await episode("Show S01E01.mkv", 1, 2);
+  // An extra audio track moves the subtitles to other ordinals without changing their order.
+  await episode("Show S01E02.mkv", 2, 2);
+  await episode("Show S01E03.mkv", 1, 3);
+  await server.scan(token, library.id);
+  const children = async (id: string | undefined) =>
+    (await server.api<{ items: Item[] }>(`/items/${id}/children`, { token })).items;
+  const [show] = await server.items(token, library.id);
+  const [seasonItem] = await children(show?.id);
+  const episodes = await children(seasonItem?.id);
+  const play = (item: Item | undefined) =>
+    server.api<PlayerSession>("/playback/sessions", { token, body: { trackId: item?.id } });
+  const subtitleIds = (session: PlayerSession) =>
+    session.streams.filter((stream) => stream.kind === "subtitle").map((stream) => stream.id);
+  const selected = (session: PlayerSession) =>
+    resolveTrackSelection(session.streams, session.sourceId, session.trackMemory).subtitle?.id ??
+    null;
+
+  const first = await play(episodes[0]);
+  expect(selected(first)).toBeNull();
+  expect(
+    await server.api(`/playback/sessions/${first.sessionId}/track-choice`, {
+      token,
+      method: "PUT",
+      body: { kind: "subtitle", choice: subtitleIds(first)[1] },
+    }),
+  ).toMatchObject({
+    subtitle: { language: null, title: null, position: { index: 1, count: 2 } },
+  });
+  const second = await play(episodes[1]);
+  expect(selected(second)).toBe(subtitleIds(second)[1]);
+  expect(selected(await play(episodes[2]))).toBeNull();
+
+  const memory = second.trackMemory;
+  if (memory?.subtitle == null || memory.subtitle === "off") throw new Error("No saved subtitle");
+  const { position: _, ...unplaced } = memory.subtitle;
+  const tagged = second.streams.map((stream) =>
+    stream.id === subtitleIds(second)[0] ? { ...stream, language: "eng" } : stream,
+  );
+  expect(
+    [
+      resolveTrackSelection(second.streams, second.sourceId, { ...memory, subtitle: unplaced }),
+      resolveTrackSelection(tagged, second.sourceId, memory),
+    ].map((selection) => selection.subtitle),
+    "a choice an older server saved, and a file whose tracks are tagged, keep no untagged choice",
+  ).toEqual([null, null]);
 });
 
 test("a playback session preloads one other item's bytes, never converts them, and loses them with the session or the viewer's access", async ({
