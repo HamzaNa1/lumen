@@ -10,6 +10,7 @@ import {
   ConnectionInput,
   DownloadSettingsPatch,
   EpisodeOrderSelection,
+  FrameStep,
   IpcPlayerSurfaceBounds,
   LibraryAccess,
   MetadataMatchSelection,
@@ -181,6 +182,7 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
       }),
     pause: (sessionId, paused) => dependencies.player.pause(sessionId, paused),
     seek: (sessionId, positionSeconds) => dependencies.player.seek(sessionId, positionSeconds),
+    frameStep: (sessionId, step) => dependencies.player.frameStep(sessionId, step),
     getActiveState: (sessionId) => dependencies.player.getActiveState(sessionId),
   });
   const discoveredServers = new Map<string, ServerDiscovery>();
@@ -727,6 +729,10 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
       raw,
     );
     return commands.seek(input.sessionId, input.positionSeconds);
+  });
+  handle("player:frame-step", async (_event, raw) => {
+    const input = decode(Schema.Struct({ sessionId: Schema.String, step: FrameStep }), raw);
+    return commands.frameStep(input.sessionId, input.step);
   });
   handle("player:volume", async (_event, raw) => {
     const input = decode(

@@ -14,6 +14,7 @@ import type {
   DownloadState,
   EpisodeOrderOptions,
   EpisodeOrderSelection,
+  FrameStep,
   HomeContent,
   JobLogEntry,
   LanServerCandidate,
@@ -185,6 +186,8 @@ export interface PlaybackRuntime {
   ) => Promise<void>;
   readonly pause: (sessionId: string, paused: boolean) => Promise<PlayerState>;
   readonly seek: (sessionId: string, positionSeconds: number) => Promise<PlayerState>;
+  /** Moves a paused player one frame. Does nothing in a watch group or while converting. */
+  readonly frameStep: (sessionId: string, step: FrameStep) => Promise<PlayerState>;
   readonly volume: (sessionId: string, volume: number, muted: boolean) => Promise<PlayerState>;
   readonly selectAudio: (sessionId: string, streamId: string) => Promise<PlayerState>;
   /** "auto", "original", or one of `PlayerState.quality.options`. */

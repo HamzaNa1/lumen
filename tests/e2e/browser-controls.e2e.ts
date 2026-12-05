@@ -107,13 +107,26 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
     );
   });
   await expect.poll(audioState, often).toEqual({ volume: 15, muted: false });
+  // The focused timeline seeks as far per arrow as the shortcuts do, not a second per press.
+  const currentTime = () => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime);
   const timeline = page.getByRole("slider", { name: "Playback position" });
   await timeline.focus();
   await page.keyboard.press("Home");
+  await expect.poll(currentTime, often).toBe(0);
   await page.keyboard.press("ArrowRight");
-  await expect
-    .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime), often)
-    .toBeGreaterThan(0);
+  await expect.poll(currentTime, often).toBe(10);
+  // While paused, period and comma show the next and previous frame of the 24 fps fixture.
+  // Browsers place frame boundaries differently around 10 s, so a frame step lands between half a
+  // frame and a frame and a half from it.
+  const frameSeconds = 1 / 24;
+  const frames = async () => ((await currentTime()) - 10) / frameSeconds;
+  await page.keyboard.press(".");
+  await expect.poll(frames, often).toBeGreaterThanOrEqual(0.45);
+  expect(await frames()).toBeLessThanOrEqual(1.55);
+  await page.keyboard.press(",");
+  await page.keyboard.press(",");
+  await expect.poll(frames, often).toBeLessThanOrEqual(-0.45);
+  expect(await frames()).toBeGreaterThanOrEqual(-1.55);
   await page.keyboard.press("ArrowUp");
   await expect.poll(audioState, often).toEqual({ volume: 15, muted: false });
   // Clicking the end-of-timeline time toggles between remaining time and total duration.

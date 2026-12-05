@@ -17,6 +17,7 @@ import {
 import {
   type AudioOutput,
   DEFAULT_TRACK_PREFERENCES,
+  type FrameStep,
   type IpcPlayerSurfaceBounds,
   isWatchCompleted,
   type PlayerSession,
@@ -448,6 +449,24 @@ export class PlayerController extends EventEmitter {
     }
     this.assertActive(sessionId);
     this.publish();
+    return this.requireState();
+  }
+
+  async frameStep(sessionId: string, step: FrameStep): Promise<PlayerState> {
+    const active = this.requireActive(sessionId);
+    // A conversion restarts wherever it is sought to, so it has no neighbouring frames to show.
+    if (!active.media.ready || active.media.transcoded) return this.requireState();
+    if (step < 0) await this.motion(active, ["frame-back-step"]);
+    else {
+      const fps = await this.command(active, ["get_property", "container-fps"]).catch(() => null);
+      // An exact seek half a frame ahead shows the next frame. MPV's `frame-step` would play it
+      // instead, unpausing for that frame and its sound.
+      await this.motion(
+        active,
+        typeof fps === "number" && fps > 0 ? ["seek", 0.5 / fps, "relative+exact"] : ["frame-step"],
+      );
+    }
+    this.assertActive(sessionId);
     return this.requireState();
   }
 

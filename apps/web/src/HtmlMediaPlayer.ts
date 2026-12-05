@@ -23,6 +23,7 @@ import {
 } from "@lumen/client";
 import type {
   AdaptiveRendition,
+  FrameStep,
   PlayableStream,
   PlayerQuality,
   PlayerSession,
@@ -41,6 +42,7 @@ import {
   volumeForTitle,
 } from "@lumen/contracts";
 import { AdaptiveSource, adaptivePlaybackSupported } from "./AdaptiveSource";
+import { FrameClock, type PresentedFrame } from "./FrameClock";
 import {
   audioCodecProbe,
   fallbackTranscodingPlan,
@@ -77,6 +79,8 @@ export interface MediaElementLike {
     readonly droppedVideoFrames: number;
     readonly corruptedVideoFrames?: number;
   };
+  /** Present on video elements only. */
+  requestVideoFrameCallback?(callback: (now: number, frame: PresentedFrame) => void): number;
   /** Only some browsers let a page switch between a file's audio tracks. */
   readonly audioTracks?: { readonly length: number; [index: number]: { enabled: boolean } };
   play(): Promise<void>;
@@ -229,6 +233,12 @@ export class HtmlMediaPlayer {
   private recoveries: number[] = [];
   private leaving = false;
   private diagnostics = new PlaybackDiagnostics();
+  private readonly frames = new FrameClock();
+  /**
+   * Where the last frame step sought to, until anything else moves playback. Firefox can go on
+   * reporting the time a step left, so the next step starts from here instead.
+   */
+  private steppedTo: number | null = null;
 
   playbackDiagnostics(): string {
     return JSON.stringify(
@@ -246,6 +256,11 @@ export class HtmlMediaPlayer {
     this.volumeMemory = options.volumeMemory ?? null;
     this.loadTimeoutMs = options.loadTimeoutMs ?? LOAD_TIMEOUT_MS;
     this.playAnswerTimeoutMs = options.playAnswerTimeoutMs ?? PLAY_ANSWER_TIMEOUT_MS;
+    const onFrame = (_now: number, frame: PresentedFrame): void => {
+      this.frames.present(frame);
+      this.element.requestVideoFrameCallback?.(onFrame);
+    };
+    this.element.requestVideoFrameCallback?.(onFrame);
   }
 
   async start(input: {
@@ -303,6 +318,21 @@ export class HtmlMediaPlayer {
       active.replacingSource = false;
       if (!active.desiredPaused) await this.play(active);
     } else this.element.currentTime = positionSeconds;
+    this.steppedTo = null;
+    return this.publishIfActive(active);
+  }
+
+  async frameStep(sessionId: string, step: FrameStep): Promise<PlayerState> {
+    const active = this.requireActive(sessionId);
+    const { element } = this;
+    const target = this.frames.step(this.steppedTo ?? element.currentTime, step);
+    // A conversion restarts wherever it is sought to, so it has no neighbouring frames to show.
+    if (this.conversion !== null || target === null) return this.publishIfActive(active);
+    this.steppedTo = Math.max(
+      0,
+      Number.isFinite(element.duration) ? Math.min(element.duration, target) : target,
+    );
+    element.currentTime = this.steppedTo;
     return this.publishIfActive(active);
   }
 
@@ -1004,6 +1034,7 @@ export class HtmlMediaPlayer {
    * with the element as it stands, and whatever the browser decides later is recorded then.
    */
   private async play(active: ActiveSession): Promise<void> {
+    this.steppedTo = null;
     if (active.heldPlay !== null) return;
     const answer = this.requestPlay(active);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1228,6 +1259,8 @@ export class HtmlMediaPlayer {
   private unload(): void {
     this.adaptive?.destroy();
     this.adaptive = null;
+    this.frames.reset();
+    this.steppedTo = null;
     this.element.pause();
     this.element.removeAttribute("src");
     this.element.load();

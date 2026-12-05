@@ -300,6 +300,13 @@ export const PlayerView = ({
               .catch(() => undefined);
         }}
         onSeek={seek}
+        onFrameStep={(step) => {
+          if (player !== null)
+            void runtime.playback
+              .frameStep(player.sessionId, step)
+              .then(setPlayer)
+              .catch(() => undefined);
+        }}
         onPrevious={() => {
           if (
             description?.hasPreviousEpisode === true &&

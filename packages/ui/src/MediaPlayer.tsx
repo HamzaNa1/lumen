@@ -2,6 +2,7 @@ import { Slider } from "@base-ui/react/slider";
 import {
   type AudioOutput,
   type BufferedRange,
+  type FrameStep,
   type MediaChapter,
   nextChapterStart,
   type PlayableStream,
@@ -48,7 +49,7 @@ import {
 import { toggleMute } from "./playerVolume";
 import { useClickGesture } from "./useClickGesture";
 import { useNow } from "./useNow";
-import { usePlayerShortcuts } from "./usePlayerShortcuts";
+import { SEEK_STEP_SECONDS, usePlayerShortcuts } from "./usePlayerShortcuts";
 import { useThrottledCallback } from "./useThrottledCallback";
 
 /** How often a drag of the volume slider reaches the player. */
@@ -136,6 +137,8 @@ interface MediaPlayerProps {
     | undefined;
   readonly onPause: () => void;
   readonly onSeek: (positionSeconds: number) => void;
+  /** Omitted where the player cannot step between frames. */
+  readonly onFrameStep?: ((step: FrameStep) => void) | undefined;
   readonly onVolume: (volume: number, muted: boolean) => void;
   readonly onSelectAudio: (streamId: string) => void;
   readonly onSelectSubtitle: (streamId: string | null) => void;
@@ -304,6 +307,7 @@ export const MediaPlayer = ({
   next,
   onPause,
   onSeek,
+  onFrameStep,
   onVolume,
   onSelectAudio,
   onSelectSubtitle,
@@ -359,8 +363,9 @@ export const MediaPlayer = ({
           : buffering
             ? "buffering"
             : "ready";
-  usePlayerShortcuts({
+  const seekBy = usePlayerShortcuts({
     enabled: !inactive,
+    paused,
     position,
     duration,
     volume,
@@ -369,6 +374,7 @@ export const MediaPlayer = ({
     onFullscreen,
     onPause,
     onSeek,
+    onFrameStep,
     onVolume,
   });
 
@@ -553,7 +559,22 @@ export const MediaPlayer = ({
                             aria-hidden="true"
                           />
                         ))}
-                  <Slider.Thumb className="media-slider-thumb" />
+                  <Slider.Thumb
+                    className="media-slider-thumb"
+                    onKeyDown={(event) => {
+                      // Base UI steps a second per arrow; the timeline seeks as the shortcuts do.
+                      if (
+                        (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
+                        event.altKey ||
+                        event.ctrlKey ||
+                        event.metaKey ||
+                        event.shiftKey
+                      )
+                        return;
+                      event.preventDefault();
+                      seekBy(event.key === "ArrowLeft" ? -SEEK_STEP_SECONDS : SEEK_STEP_SECONDS);
+                    }}
+                  />
                 </Slider.Track>
               </Slider.Control>
             </Slider.Root>
