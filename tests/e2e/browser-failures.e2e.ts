@@ -213,7 +213,7 @@ test("expired playback is reopened after the tab resumes and retains its last po
   await signIn(page, server);
   await openMovie(page, server, library.id);
   await pause(page);
-  await page.getByRole("button", { name: "Forward 10 seconds", exact: true }).click();
+  await page.keyboard.press("ArrowRight");
   await expect
     .poll(
       () =>

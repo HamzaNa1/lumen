@@ -4,6 +4,7 @@ import {
   type DownloadSyncResult,
   type DownloadTicket,
   isWatchCompleted,
+  type MediaChapter,
   mediaRevision,
   type PlayableMedia,
   type PlayableStream,
@@ -18,6 +19,7 @@ import {
 import {
   catalogItemSources,
   catalogItems,
+  chapters as chapterTable,
   Database,
   devices,
   itemWatchStates,
@@ -81,6 +83,7 @@ export interface PlaybackStartResponse {
   readonly durationSeconds: number | null;
   readonly streams: ReadonlyArray<PlaybackStream>;
   readonly media: PlayableMedia;
+  readonly chapters: ReadonlyArray<MediaChapter>;
   readonly grantExpiresInSeconds: number;
 }
 
@@ -183,6 +186,7 @@ export const makePlaybackService = Effect.gen(function* () {
     const source = yield* database
       .select({
         sourceId: tracks.sourceId,
+        primaryStreamId: tracks.primaryStreamId,
         title: tracks.title,
         durationMs: tracks.durationMs,
         absolutePath: mediaSources.absolutePath,
@@ -231,6 +235,15 @@ export const makePlaybackService = Effect.gen(function* () {
       .orderBy(desc(streamTable.isDefault), asc(streamTable.ordinal))
       .limit(1)
       .get();
+    const chapters = yield* database
+      .select({
+        title: chapterTable.title,
+        startSeconds: sql<number>`${chapterTable.startMs} / 1000.0`,
+        endSeconds: sql<number>`${chapterTable.endMs} / 1000.0`,
+      })
+      .from(chapterTable)
+      .where(eq(chapterTable.streamId, source.primaryStreamId))
+      .orderBy(asc(chapterTable.startMs), asc(chapterTable.ordinal));
     const extension = extname(source.absolutePath).slice(1).toLowerCase();
     const titleId = yield* trackMemory.titleOf(trackId);
     return {
@@ -240,6 +253,7 @@ export const makePlaybackService = Effect.gen(function* () {
       title: source.title,
       durationSeconds: source.durationMs === null ? null : Math.round(source.durationMs / 1000),
       streams,
+      chapters,
       media: {
         container: extension === "" ? null : extension,
         mimeType: mediaType(source.absolutePath),

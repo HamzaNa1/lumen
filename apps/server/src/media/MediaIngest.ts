@@ -10,6 +10,7 @@ import {
   catalogItemOrigins,
   catalogItemSources,
   catalogItems,
+  chapters as chapterTable,
   Database,
   libraryProfiles,
   mediaSources,
@@ -706,6 +707,24 @@ export const makeMediaIngest = Effect.gen(function* () {
                 ),
               );
           }
+        }),
+      );
+    }
+    if (primaryStreamId !== null) {
+      const streamId = primaryStreamId;
+      yield* database.transaction((transaction) =>
+        Effect.gen(function* () {
+          yield* transaction.delete(chapterTable).where(eq(chapterTable.streamId, streamId));
+          const rows = probe.chapters.map((chapter, ordinal) => ({
+            id: newUuid(),
+            streamId,
+            ordinal,
+            title: chapter.title ?? `Chapter ${ordinal + 1}`,
+            startMs: chapter.startMs,
+            endMs: chapter.endMs,
+          }));
+          for (let offset = 0; offset < rows.length; offset += 250)
+            yield* transaction.insert(chapterTable).values(rows.slice(offset, offset + 250));
         }),
       );
     }

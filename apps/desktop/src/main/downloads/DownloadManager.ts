@@ -636,6 +636,7 @@ export class DownloadManager extends EventEmitter {
       grantExpiresInSeconds: 1,
       grantToken: "offline",
       ...(ticket.trackMemory === undefined ? {} : { trackMemory: ticket.trackMemory }),
+      ...(ticket.chapters === undefined ? {} : { chapters: ticket.chapters }),
       media: ticket.media,
     };
   }

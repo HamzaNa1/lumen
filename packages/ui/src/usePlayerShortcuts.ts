@@ -39,7 +39,7 @@ export const usePlayerShortcuts = ({
   onPause,
   onSeek,
   onVolume,
-}: PlayerShortcutsOptions): ((seconds: number) => void) => {
+}: PlayerShortcutsOptions): void => {
   // Tracks rapid consecutive arrow/wheel steps before the player state re-renders.
   const syncedVolume = useRef<VolumeTarget>({ volume, muted });
   const latestVolume = useRef<VolumeTarget>({ volume, muted });
@@ -154,6 +154,4 @@ export const usePlayerShortcuts = ({
       window.removeEventListener("wheel", onWheel);
     };
   }, [applyVolume, duration, enabled, fullscreen, onFullscreen, onPause, seekBy]);
-
-  return seekBy;
 };

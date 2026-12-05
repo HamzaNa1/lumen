@@ -1084,6 +1084,7 @@ export const makeHttpHandler = (
           durationSeconds: result.durationSeconds,
           streams: result.streams,
           media: result.media,
+          chapters: result.chapters,
           adaptive: canEncodeAdaptiveVideo(transcoding),
           trackMemory: result.trackMemory,
           grantExpiresInSeconds: result.grantExpiresInSeconds,

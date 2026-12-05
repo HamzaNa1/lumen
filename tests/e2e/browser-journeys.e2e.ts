@@ -235,7 +235,7 @@ test("playback info never shows what was buffered at the position a seek leaves"
       });
     });
     await page.mouse.move(300, 300);
-    await page.getByRole("button", { name: "Forward 10 seconds" }).click();
+    await page.keyboard.press("ArrowRight");
     await expect(page.locator(".media-player-time").first()).toHaveText(/^0:1\d$/u);
     await expect(buffered).toHaveText("0.0 s");
     const shown = (await page.evaluate(() => Reflect.get(window, "shownBuffer"))) as string[];
@@ -460,7 +460,7 @@ for (const output of ["mp4", "webm"] as const)
     const info = await openPlaybackInfo(page);
     await expect(playbackInfoValue(info, "Play method")).toHaveText(/^Converting /u);
     await info.getByRole("button", { name: "Close playback info" }).click();
-    await page.getByRole("button", { name: "Forward 10 seconds" }).click();
+    await page.keyboard.press("ArrowRight");
     await expect
       .poll(async () =>
         new URL((await video.getAttribute("src")) ?? "http://invalid").searchParams.get("start"),

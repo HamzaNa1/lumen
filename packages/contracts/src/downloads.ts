@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { CatalogItem, PlayableMedia, PlayableStream } from "./models.ts";
+import { CatalogItem, MediaChapter, PlayableMedia, PlayableStream } from "./models.ts";
 import { UtcMillis, Uuid } from "./schemas/common.ts";
 import { TrackMemory } from "./track-memory.ts";
 
@@ -35,6 +35,8 @@ export const DownloadTicket = Schema.Struct({
   streams: Schema.Array(PlayableStream),
   media: PlayableMedia,
   trackMemory: Schema.optional(TrackMemory),
+  /** Older servers leave it out. */
+  chapters: Schema.optional(Schema.Array(MediaChapter)),
   expiresAtMs: UtcMillis,
 });
 export type DownloadTicket = Schema.Schema.Type<typeof DownloadTicket>;

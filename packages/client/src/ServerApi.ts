@@ -18,6 +18,7 @@ import {
   type LibraryAccess,
   type LibrarySummary,
   ManagedUser,
+  MediaChapter,
   MetadataMatchOptions,
   type MetadataMatchSelection,
   normalizeOrigin,
@@ -242,6 +243,7 @@ const playerSessionSchema = Schema.Struct({
   trackMemory: Schema.optional(TrackMemory),
   media: Schema.optional(PlayableMedia),
   adaptive: Schema.optional(Schema.Boolean),
+  chapters: Schema.optional(Schema.Array(MediaChapter)),
 });
 
 const serverNameSchema = Schema.Struct({ displayName: Schema.String.check(Schema.isMinLength(1)) });

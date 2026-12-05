@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { often, openMovie, pause, playing, signIn, startPlayback } from "./support/browser";
+import { addChapters } from "./support/encode";
 import { expect, test } from "./support/server";
 
 test("video gestures preserve focus, double-click fullscreen never pauses, timeline seeks and controls hide", async ({
@@ -185,6 +186,47 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
       .locator(".media-player-timeline .media-slider-indicator")
       .evaluate((el) => el.getBoundingClientRect().width),
   ).toBeGreaterThan(0);
+});
+
+test("chapter buttons step between a file's chapters and are absent from a file without them", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const token = admin.accessToken;
+  const [library] = await Promise.all([
+    server.library(token, "movies", ["Plain.mp4"]),
+    signIn(page, server),
+  ]);
+  await addChapters(await server.media(library.path, "Film.mp4"), [
+    [0, 6000, "Opening"],
+    [6000, 14000, "Story"],
+    [14000, 20000, "Credits"],
+  ]);
+  await server.scan(token, library.id);
+  const previous = page.getByRole("button", { name: "Previous chapter", exact: true });
+  const next = page.getByRole("button", { name: "Next chapter", exact: true });
+
+  await openMovie(page, server, library.id, "Plain");
+  await expect(page.getByRole("button", { name: "Pause playback" })).toBeVisible();
+  await expect(next).toHaveCount(0);
+  await expect(previous).toHaveCount(0);
+
+  await openMovie(page, server, library.id);
+  await pause(page);
+  const position = () =>
+    page.locator("video").evaluate((video: HTMLVideoElement) => video.currentTime);
+  await next.click();
+  await expect.poll(position, often).toBeCloseTo(6, 0);
+  await next.click();
+  await expect.poll(position, often).toBeCloseTo(14, 0);
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect.poll(position, often).toBeCloseTo(6, 0);
+  await previous.click();
+  await expect.poll(position, often).toBeCloseTo(0, 0);
+  await expect(previous).toBeDisabled();
+  await expect(next).toBeEnabled();
 });
 
 test("episode drawer is preloaded across seasons, marks the current range and advances naturally at EOF", async ({

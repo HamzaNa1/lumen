@@ -1,10 +1,13 @@
 import { Slider } from "@base-ui/react/slider";
-import type {
-  AudioOutput,
-  BufferedRange,
-  PlayableStream,
-  PlaybackInfo,
-  PlayerQuality,
+import {
+  type AudioOutput,
+  type BufferedRange,
+  type MediaChapter,
+  nextChapterStart,
+  type PlayableStream,
+  type PlaybackInfo,
+  type PlayerQuality,
+  previousChapterStart,
 } from "@lumen/contracts";
 import {
   Activity,
@@ -12,14 +15,14 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  FastForward,
   Gauge,
   LoaderCircle,
   Maximize,
   Minimize,
   Pause,
   Play,
-  RotateCcw,
-  RotateCw,
+  Rewind,
   Settings2,
   SkipBack,
   SkipForward,
@@ -78,6 +81,8 @@ interface MediaPlayerProps {
   readonly bufferedRanges: ReadonlyArray<BufferedRange>;
   /** What of the file is kept on this device, drawn apart from what is buffered. */
   readonly downloadedRanges?: ReadonlyArray<BufferedRange>;
+  /** Ordered by start. With more than one, the viewer can step between them. */
+  readonly chapters?: ReadonlyArray<MediaChapter>;
   readonly volume: number;
   readonly muted: boolean;
   readonly streams: ReadonlyArray<PlayableStream>;
@@ -271,6 +276,7 @@ export const MediaPlayer = ({
   duration,
   bufferedRanges,
   downloadedRanges = [],
+  chapters = [],
   volume,
   muted,
   streams,
@@ -340,6 +346,9 @@ export const MediaPlayer = ({
       ? null
       : Math.max(0, duration - position);
   const upNextSeconds = upNextIn === null ? null : Math.max(1, Math.ceil(upNextIn));
+  const chapterSteps = chapters.length > 1;
+  const previousChapter = seekable ? previousChapterStart(chapters, position) : null;
+  const nextChapter = seekable ? nextChapterStart(chapters, position) : null;
   const status =
     error !== null
       ? "error"
@@ -350,7 +359,7 @@ export const MediaPlayer = ({
           : buffering
             ? "buffering"
             : "ready";
-  const seekBy = usePlayerShortcuts({
+  usePlayerShortcuts({
     enabled: !inactive,
     position,
     duration,
@@ -532,6 +541,18 @@ export const MediaPlayer = ({
                     duration,
                   })}
                   <Slider.Indicator className="media-slider-indicator" />
+                  {duration === null || duration <= 0
+                    ? null
+                    : chapters
+                        .filter(({ startSeconds }) => startSeconds > 0 && startSeconds < duration)
+                        .map(({ startSeconds }) => (
+                          <span
+                            key={startSeconds}
+                            className="media-slider-marker"
+                            style={{ left: `${(startSeconds / duration) * 100}%` }}
+                            aria-hidden="true"
+                          />
+                        ))}
                   <Slider.Thumb className="media-slider-thumb" />
                 </Slider.Track>
               </Slider.Control>
@@ -558,18 +579,18 @@ export const MediaPlayer = ({
               <Button variant="icon" disabled={inactive} onClick={onPrevious} aria-label="Previous">
                 <SkipBack aria-hidden="true" size={19} fill="currentColor" />
               </Button>
-              <Button
-                className="media-player-skip"
-                variant="icon"
-                disabled={inactive || duration === null}
-                onClick={() => seekBy(-10)}
-                aria-label="Back 10 seconds"
-              >
-                <RotateCcw aria-hidden="true" size={21} strokeWidth={1.75} />
-                <span className="media-player-skip-label" aria-hidden="true">
-                  10
-                </span>
-              </Button>
+              {chapterSteps ? (
+                <Button
+                  variant="icon"
+                  disabled={previousChapter === null}
+                  onClick={() => {
+                    if (previousChapter !== null) onSeek(previousChapter);
+                  }}
+                  aria-label="Previous chapter"
+                >
+                  <Rewind aria-hidden="true" size={19} fill="currentColor" />
+                </Button>
+              ) : null}
               <Button
                 className="media-player-play"
                 variant="icon"
@@ -583,18 +604,18 @@ export const MediaPlayer = ({
                   <Pause aria-hidden="true" size={22} fill="currentColor" strokeWidth={0} />
                 )}
               </Button>
-              <Button
-                className="media-player-skip"
-                variant="icon"
-                disabled={inactive || duration === null}
-                onClick={() => seekBy(10)}
-                aria-label="Forward 10 seconds"
-              >
-                <RotateCw aria-hidden="true" size={21} strokeWidth={1.75} />
-                <span className="media-player-skip-label" aria-hidden="true">
-                  10
-                </span>
-              </Button>
+              {chapterSteps ? (
+                <Button
+                  variant="icon"
+                  disabled={nextChapter === null}
+                  onClick={() => {
+                    if (nextChapter !== null) onSeek(nextChapter);
+                  }}
+                  aria-label="Next chapter"
+                >
+                  <FastForward aria-hidden="true" size={19} fill="currentColor" />
+                </Button>
+              ) : null}
               {next === undefined ? null : (
                 <Button
                   variant="icon"

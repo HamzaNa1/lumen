@@ -35,6 +35,7 @@ export interface Playback {
   trackId: string;
   adaptive?: boolean;
   streams: { id: string; kind: string; codec: string }[];
+  chapters?: { title: string; startSeconds: number; endSeconds: number }[];
 }
 
 export class Server {
