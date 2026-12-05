@@ -128,7 +128,7 @@ const describeStream = (sourceId: string, stream: PlayableStream) => ({
 export const describeTrack = (
   sourceId: string,
   stream: PlayableStream,
-  streams: ReadonlyArray<PlayableStream>,
+  streams: ReadonlyArray<PlayableStream> = [],
 ): SavedTrack => {
   const siblings = ofKind(streams, stream.kind);
   const index = siblings.findIndex((sibling) => sibling.id === stream.id);
