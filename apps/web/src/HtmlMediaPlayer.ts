@@ -243,7 +243,10 @@ export class HtmlMediaPlayer {
   private frame: PresentedFrame | null = null;
   /** The latest gaps between frames shown in a row. */
   private frameGaps: number[] = [];
-  /** Where the last frame step sought to. */
+  /**
+   * Where the last frame step sought to, until anything else moves playback. Firefox can go on
+   * reporting the time a step left, so the next step starts from here instead.
+   */
   private steppedTo: number | null = null;
 
   playbackDiagnostics(): string {
@@ -341,9 +344,7 @@ export class HtmlMediaPlayer {
     // A conversion restarts wherever it is sought to, so it has no neighbouring frames to show.
     if (this.conversion !== null || frame === null || frameSeconds === null)
       return this.publishIfActive(active);
-    // Firefox reports the time it is leaving until a seek completes, so a step taken meanwhile
-    // goes on from where the last one was headed.
-    const from = element.seeking && this.steppedTo !== null ? this.steppedTo : element.currentTime;
+    const from = this.steppedTo ?? element.currentTime;
     // The element shows the frame whose span holds its time, so aim at the middle of a span.
     const shown = Math.floor((from - frame.mediaTime) / frameSeconds + 0.001);
     const target = frame.mediaTime + (shown + step + 0.5) * frameSeconds;
@@ -1064,6 +1065,7 @@ export class HtmlMediaPlayer {
    * with the element as it stands, and whatever the browser decides later is recorded then.
    */
   private async play(active: ActiveSession): Promise<void> {
+    this.steppedTo = null;
     if (active.heldPlay !== null) return;
     const answer = this.requestPlay(active);
     let timer: ReturnType<typeof setTimeout> | undefined;
