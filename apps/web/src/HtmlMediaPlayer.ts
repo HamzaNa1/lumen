@@ -42,6 +42,7 @@ import {
   volumeForTitle,
 } from "@lumen/contracts";
 import { AdaptiveSource, adaptivePlaybackSupported } from "./AdaptiveSource";
+import { FrameClock, type PresentedFrame } from "./FrameClock";
 import {
   audioCodecProbe,
   fallbackTranscodingPlan,
@@ -89,11 +90,6 @@ export interface MediaElementLike {
   canPlayType(type: string): string;
   addEventListener(type: string, listener: () => void): void;
   removeEventListener(type: string, listener: () => void): void;
-}
-
-interface PresentedFrame {
-  readonly mediaTime: number;
-  readonly presentedFrames: number;
 }
 
 export interface BrowserPlaybackApi {
@@ -181,8 +177,6 @@ const HAVE_FUTURE_DATA = 3;
 const NETWORK_IDLE = 1;
 // What a browser has buffered can stop a little short of the duration it reports.
 const END_TOLERANCE_SECONDS = 0.5;
-// Gaps between shown frames that measure how long one lasts: a few seconds of playback.
-const FRAME_GAP_SAMPLES = 120;
 
 // MediaError.code
 const MEDIA_ERR_NETWORK = 2;
@@ -239,10 +233,7 @@ export class HtmlMediaPlayer {
   private recoveries: number[] = [];
   private leaving = false;
   private diagnostics = new PlaybackDiagnostics();
-  /** The last frame the element showed. Files do not say their frame rate, so it is measured. */
-  private frame: PresentedFrame | null = null;
-  /** The latest gaps between frames shown in a row. */
-  private frameGaps: number[] = [];
+  private readonly frames = new FrameClock();
   /**
    * Where the last frame step sought to, until anything else moves playback. Firefox can go on
    * reporting the time a step left, so the next step starts from here instead.
@@ -266,13 +257,7 @@ export class HtmlMediaPlayer {
     this.loadTimeoutMs = options.loadTimeoutMs ?? LOAD_TIMEOUT_MS;
     this.playAnswerTimeoutMs = options.playAnswerTimeoutMs ?? PLAY_ANSWER_TIMEOUT_MS;
     const onFrame = (_now: number, frame: PresentedFrame): void => {
-      const last = this.frame;
-      const gap = last === null ? 0 : frame.mediaTime - last.mediaTime;
-      if (last !== null && frame.presentedFrames === last.presentedFrames + 1 && gap > 0) {
-        this.frameGaps.push(gap);
-        if (this.frameGaps.length > FRAME_GAP_SAMPLES) this.frameGaps.shift();
-      }
-      this.frame = { mediaTime: frame.mediaTime, presentedFrames: frame.presentedFrames };
+      this.frames.present(frame);
       this.element.requestVideoFrameCallback?.(onFrame);
     };
     this.element.requestVideoFrameCallback?.(onFrame);
@@ -339,32 +324,16 @@ export class HtmlMediaPlayer {
 
   async frameStep(sessionId: string, step: FrameStep): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
-    const { element, frame } = this;
-    const frameSeconds = this.frameSeconds();
+    const { element } = this;
+    const target = this.frames.step(this.steppedTo ?? element.currentTime, step);
     // A conversion restarts wherever it is sought to, so it has no neighbouring frames to show.
-    if (this.conversion !== null || frame === null || frameSeconds === null)
-      return this.publishIfActive(active);
-    const from = this.steppedTo ?? element.currentTime;
-    // The element shows the frame whose span holds its time, so aim at the middle of a span.
-    const shown = Math.floor((from - frame.mediaTime) / frameSeconds + 0.001);
-    const target = frame.mediaTime + (shown + step + 0.5) * frameSeconds;
+    if (this.conversion !== null || target === null) return this.publishIfActive(active);
     this.steppedTo = Math.max(
       0,
       Number.isFinite(element.duration) ? Math.min(element.duration, target) : target,
     );
     element.currentTime = this.steppedTo;
     return this.publishIfActive(active);
-  }
-
-  /**
-   * How long a frame lasts, as the average gap between frames shown in a row. Some browsers round
-   * frame times to the millisecond, which one gap alone would carry. A gap spanning a frame the
-   * browser dropped is left out.
-   */
-  private frameSeconds(): number | null {
-    const shortest = Math.min(...this.frameGaps);
-    const gaps = this.frameGaps.filter((gap) => gap < shortest * 1.5);
-    return gaps.length === 0 ? null : gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
   }
 
   buffer(sessionId: string): PlayerBuffer {
@@ -1290,8 +1259,7 @@ export class HtmlMediaPlayer {
   private unload(): void {
     this.adaptive?.destroy();
     this.adaptive = null;
-    this.frame = null;
-    this.frameGaps = [];
+    this.frames.reset();
     this.steppedTo = null;
     this.element.pause();
     this.element.removeAttribute("src");
