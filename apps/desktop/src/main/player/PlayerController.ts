@@ -1009,13 +1009,18 @@ export class PlayerController extends EventEmitter {
       const cacheState = active.ipc
         .command(["get_property", "demuxer-cache-state"], CACHE_STATE_TIMEOUT_MS)
         .catch(() => null);
+      // MPV holds a seek until the one before it shows a frame, reporting that one's position
+      // meanwhile, so while it seeks the position is the last one sent. Asked before time-pos.
+      const seekingState = active.ipc
+        .command(["get_property", "seeking"], CACHE_STATE_TIMEOUT_MS)
+        .catch(() => null);
       const value = await this.command(active, ["get_property", "time-pos"]);
       const duration = await this.command(active, ["get_property", "duration"]);
       const paused = await this.command(active, ["get_property", "pause"]);
       const ended = await this.command(active, ["get_property", "eof-reached"]);
       const cache = await cacheState;
       const [seeking, pausedForCache] = await Promise.all([
-        active.ipc.command(["get_property", "seeking"], CACHE_STATE_TIMEOUT_MS).catch(() => null),
+        seekingState,
         active.ipc
           .command(["get_property", "paused-for-cache"], CACHE_STATE_TIMEOUT_MS)
           .catch(() => null),
@@ -1031,7 +1036,7 @@ export class PlayerController extends EventEmitter {
       let next: PlayerState = {
         ...state,
         positionSeconds:
-          typeof value === "number" && value >= 0
+          seeking !== true && typeof value === "number" && value >= 0
             ? value + active.media.offset
             : state.positionSeconds,
         durationSeconds: active.media.transcoded
