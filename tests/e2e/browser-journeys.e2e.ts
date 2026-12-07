@@ -460,12 +460,36 @@ for (const output of ["mp4", "webm"] as const)
     const info = await openPlaybackInfo(page);
     await expect(playbackInfoValue(info, "Play method")).toHaveText(/^Converting /u);
     await info.getByRole("button", { name: "Close playback info" }).click();
-    await page.keyboard.press("ArrowRight");
-    await expect
-      .poll(async () =>
+    const start = async () =>
+      Number(
         new URL((await video.getAttribute("src")) ?? "http://invalid").searchParams.get("start"),
-      )
-      .not.toBe("0");
+      );
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(start).toBeGreaterThan(0);
+    await expect
+      .poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState))
+      .toBeGreaterThanOrEqual(2);
+    // A seek by pointer keeps its thumb where it was let go while the conversion restarts there.
+    const shown = await page
+      .locator('.media-player-timeline input[type="range"]')
+      .evaluateHandle((input: HTMLInputElement) => {
+        const values: number[] = [];
+        new MutationObserver(() =>
+          values.push(Number(input.getAttribute("aria-valuenow"))),
+        ).observe(input, { attributeFilter: ["aria-valuenow"] });
+        return values;
+      });
+    const control = await page
+      .locator(".media-player-timeline .media-slider-control")
+      .boundingBox();
+    if (!control) throw new Error("Timeline is not visible");
+    await page.mouse.click(control.x + control.width * 0.9, control.y + control.height / 2);
+    await expect.poll(start).toBeGreaterThan(15);
+    await expect
+      .poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState))
+      .toBeGreaterThanOrEqual(2);
+    const target = await start();
+    expect((await shown.jsonValue()).filter((value) => value < target - 0.5)).toEqual([]);
     await page.mouse.move(310, 310);
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await expect(video).toHaveCount(0);
