@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import {
@@ -11,6 +11,7 @@ import {
   quitDesktop,
   test,
 } from "./support/desktop";
+import { encode } from "./support/encode";
 import { latch, NetworkProxy } from "./support/proxy";
 
 test("desktop connects through real IPC, persists its account and window, and never exposes tokens to the renderer", async ({
@@ -247,6 +248,84 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   await page.evaluate(() => window.lumen.player.stop());
   await expect.poll(() => page.evaluate(() => window.lumen.player.state())).toBeNull();
   expect((await app.windows()).length).toBeGreaterThanOrEqual(1);
+});
+
+test("quick seeks forward never report a position behind the last one", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  const file = join(library.path, "Film.mp4");
+  await encode(
+    [
+      ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24"],
+      ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "600"],
+      ...["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart"],
+    ],
+    file,
+  );
+  await server.scan(admin.accessToken, library.id);
+  // Minutes 4 to 6 lie past what playback fetches ahead from the start and before the index the
+  // desktop reads from the end, so a seek there waits until the bytes are let through.
+  const { size } = await stat(file);
+  const held = { start: (size * 240) / 600, end: (size * 380) / 600 };
+  const media = latch();
+  const proxy = await new NetworkProxy(server.origin).start();
+  proxy.intercept = async (request) => {
+    const range = /^bytes=(\d+)-(\d*)$/u.exec(request.headers.range ?? "");
+    if (
+      request.url?.startsWith("/api/v1/media/") &&
+      range !== null &&
+      Number(range[1]) < held.end &&
+      (range[2] === "" || Number(range[2]) >= held.start)
+    )
+      await media.promise;
+    return false;
+  };
+  try {
+    const { page } = desktop;
+    await connectDesktop(page, proxy);
+    await page.getByRole("link", { name: "movies", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Play Film", exact: true })
+      .first()
+      .click({ force: true });
+    await expect
+      .poll(() => page.evaluate(() => window.lumen.player.state()))
+      .toMatchObject({ paused: false });
+    const sessionId = (await page.evaluate(() => window.lumen.player.state()))?.sessionId ?? "";
+    const published = await page.evaluateHandle(() => {
+      const positions: number[] = [];
+      window.lumen.player.onState((state) => {
+        if (state !== null) positions.push(state.positionSeconds);
+      });
+      return positions;
+    });
+    const count = () => published.evaluate((positions) => positions.length);
+    // MPV answers a seek at once but starts it only once the seek before it shows a frame, which
+    // waits on the held bytes, or 0.3 s later. Meanwhile it reports the earlier seek's position.
+    for (const target of [260, 300, 340]) {
+      for (const at of [target, target + 10])
+        await page.evaluate(({ id, at }) => window.lumen.player.seek(id, at), {
+          id: sessionId,
+          at,
+        });
+      const sought = await count();
+      await expect.poll(count).toBeGreaterThan(sought + 1);
+    }
+    media.release();
+    await expect
+      .poll(() => published.evaluate((positions) => positions.at(-1) ?? 0))
+      .toBeGreaterThan(350.5);
+    const positions = await published.evaluate((all) => all);
+    expect(positions.filter((position, index) => position < (positions[index - 1] ?? 0))).toEqual(
+      [],
+    );
+  } finally {
+    media.release();
+    await proxy.close();
+  }
 });
 
 test("near the end of an episode, the next one's start is held in memory and plays from there", async ({
