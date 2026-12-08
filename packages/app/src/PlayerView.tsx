@@ -51,6 +51,13 @@ export const PlayerView = ({
     readonly volume: number;
     readonly muted: boolean;
   } | null>(null);
+  const seekRequest = useRef(0);
+  // Players report the position they are leaving until a seek lands, so the target is shown.
+  const pendingSeek = useRef<{
+    readonly request: number;
+    readonly sessionId: string;
+    readonly positionSeconds: number;
+  } | null>(null);
   const lastAudioState = useRef<{
     readonly sessionId: string;
     readonly volume: number;
@@ -104,21 +111,27 @@ export const PlayerView = ({
     hideTimer.current = setTimeout(hideWhenIdle, 3_000);
   }, []);
 
-  useEffect(() => {
-    const onMove = (): void => revealControls();
-    const applyState = (next: PlayerState | null): void => {
+  const applyState = useCallback(
+    (next: PlayerState | null): void => {
       if (next === null) {
         pendingVolume.current = null;
+        pendingSeek.current = null;
         lastAudioState.current = null;
         setPlayer(null);
         return;
       }
       const pending = pendingVolume.current;
-      const merged =
+      const withVolume =
         pending !== null && pending.sessionId === next.sessionId
           ? { ...next, volume: pending.volume, muted: pending.muted }
           : next;
       if (pending !== null && pending.sessionId !== next.sessionId) pendingVolume.current = null;
+      const seeking = pendingSeek.current;
+      const merged =
+        seeking !== null && seeking.sessionId === next.sessionId
+          ? { ...withVolume, positionSeconds: seeking.positionSeconds, ended: false }
+          : withVolume;
+      if (seeking !== null && seeking.sessionId !== next.sessionId) pendingSeek.current = null;
       const previous = lastAudioState.current;
       if (
         previous !== null &&
@@ -132,7 +145,12 @@ export const PlayerView = ({
         muted: merged.muted,
       };
       setPlayer(merged);
-    };
+    },
+    [revealControls],
+  );
+
+  useEffect(() => {
+    const onMove = (): void => revealControls();
     window.addEventListener("mousemove", onMove);
     const unsubscribeState = runtime.playback.onState(applyState);
     void runtime.playback
@@ -144,12 +162,13 @@ export const PlayerView = ({
       unsubscribeState();
       if (hideTimer.current !== null) clearTimeout(hideTimer.current);
     };
-  }, [revealControls, runtime]);
+  }, [applyState, revealControls, runtime]);
 
   useEffect(() => {
     if (display === null) return;
     if (display.loading) {
       pendingVolume.current = null;
+      pendingSeek.current = null;
       lastAudioState.current = null;
       setPlayer(null);
       setTrackActionError(null);
@@ -188,11 +207,29 @@ export const PlayerView = ({
   };
 
   const seek = (positionSeconds: number): void => {
-    if (player !== null)
-      void runtime.playback
-        .seek(player.sessionId, positionSeconds)
-        .then(setPlayer)
-        .catch(() => undefined);
+    if (player === null) return;
+    const { sessionId } = player;
+    const request = ++seekRequest.current;
+    pendingSeek.current = { request, sessionId, positionSeconds };
+    setPlayer({ ...player, positionSeconds, ended: false });
+    // Only the latest seek settles the position; an earlier one would move it back.
+    const settle = (): boolean => {
+      if (pendingSeek.current?.request !== request) return false;
+      pendingSeek.current = null;
+      return true;
+    };
+    void runtime.playback.seek(sessionId, positionSeconds).then(
+      (state) => {
+        if (settle()) applyState(state);
+      },
+      () => {
+        if (settle())
+          void runtime.playback
+            .state()
+            .then(applyState)
+            .catch(() => undefined);
+      },
+    );
   };
 
   if (display === null) return <div className="player-overlay" />;
