@@ -42,6 +42,7 @@ import { type PlaybackClient, withOfflineFallback } from "../player/PlaybackClie
 import { type PlayerController, watchPlayerFor } from "../player/PlayerController";
 import type { PlayerOverlayWindow } from "../player/PlayerOverlayWindow";
 import { playerFullscreen } from "../player/PlayerWindowState";
+import type { VideoSettingsStore } from "../player/VideoSettingsStore";
 import type { AppUpdates } from "../updates/AppUpdates";
 
 const decode = <S extends Schema.Decoder<unknown, never>>(schema: S, value: unknown): S["Type"] =>
@@ -83,6 +84,7 @@ export interface IpcDependencies {
   readonly window: BrowserWindow;
   readonly overlay: PlayerOverlayWindow | undefined;
   readonly updates: AppUpdates;
+  readonly videoSettings: VideoSettingsStore;
 }
 
 const activeClient = (dependencies: IpcDependencies): ServerClient => {
@@ -784,6 +786,14 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
       sync: watch.syncInfo(),
     }),
   );
+  handle("player:super-resolution", () => dependencies.videoSettings.superResolution());
+  handle("player:set-super-resolution", async (_event, raw) => {
+    const enabled = await dependencies.videoSettings.setSuperResolution(
+      decode(Schema.Boolean, raw),
+    );
+    dependencies.player.refreshSuperResolution();
+    return enabled;
+  });
   handle("player:state", async () => dependencies.player.getState());
   handle("player:timeline", async () => dependencies.player.playbackTimeline());
   handle("player:display", async (_event, raw) => {

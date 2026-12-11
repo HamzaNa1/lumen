@@ -188,6 +188,8 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
     protocol: "http",
     videoSize: { width: 640, height: 360 },
     pixelFormat: expect.any(String),
+    // Upscaling is off until the viewer turns it on, where the GPU can do it at all.
+    superResolution: null,
     sync: null,
   });
   expect(info.decoding).not.toBeNull();

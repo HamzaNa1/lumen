@@ -291,6 +291,10 @@ export const playbackInfoSections = (
             ? "Software"
             : `Hardware (${info.decoding.hardware})`,
       ],
+      [
+        "Super resolution",
+        info.superResolution === null ? null : `RTX VSR to ${formatSize(info.superResolution)}`,
+      ],
       ["Pixel format", info.pixelFormat],
       ["Colour", joined([info.colourPrimaries, info.colourTransfer])],
       ["Dynamic range", dynamicRange(info.colourTransfer)],

@@ -48,7 +48,8 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 - Lumen remembers your quality, audio, and subtitle choices for each show
 - Conversion with FFmpeg on the CPU, NVIDIA (NVENC), or Intel/AMD (VAAPI), with limits so a busy server turns work away instead of falling over
 - Seeking and track switching keep working during conversion
-- A desktop player built on [MPV](https://mpv.io)
+- A desktop player built on [MPV](https://mpv.io), with hardware decoding on macOS and Windows
+- On Windows with an NVIDIA RTX graphics card, the desktop app can upscale video to your display with RTX Video Super Resolution
 - Near the end of an episode, the desktop app starts loading the next one, so it starts right away when you move on
 - Playback info shows exactly how a stream is delivered: original or converted, which quality, and how much is buffered
 

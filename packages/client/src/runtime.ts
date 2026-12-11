@@ -250,6 +250,13 @@ export interface AppUpdatesRuntime {
   readonly setAutomatic: (automatic: boolean) => Promise<AppUpdateStatus>;
 }
 
+/** NVIDIA RTX Video Super Resolution, which upscales video on the viewer's GPU. */
+export interface SuperResolutionRuntime {
+  /** Whether video is upscaled, or null where this device cannot. */
+  readonly enabled: () => Promise<boolean | null>;
+  readonly setEnabled: (enabled: boolean) => Promise<boolean>;
+}
+
 export interface WatchRuntime {
   readonly state: () => Promise<WatchStatus>;
   readonly action: (action: WatchAction) => Promise<WatchStatus>;
@@ -291,4 +298,6 @@ export interface LumenRuntime {
   readonly downloads: DownloadsRuntime | null;
   /** Null where the app is not installed, and a new version arrives with the page. */
   readonly appUpdates: AppUpdatesRuntime | null;
+  /** Null where the platform's player cannot upscale; the browser does so on its own. */
+  readonly superResolution: SuperResolutionRuntime | null;
 }

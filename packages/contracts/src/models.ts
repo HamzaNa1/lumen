@@ -378,6 +378,8 @@ export const PlaybackInfo = Schema.Struct({
   corruptedFrames: Schema.NullOr(Schema.Number),
   /** Null where the player cannot tell; `hardware` names the API, or is null for software. */
   decoding: Schema.NullOr(Schema.Struct({ hardware: Schema.NullOr(Schema.String) })),
+  /** The size RTX Video Super Resolution upscales the video to; null when it does not. */
+  superResolution: Schema.NullOr(Dimensions),
   /** The decoded frames' pixel format, such as "yuv420p10". */
   pixelFormat: Schema.NullOr(Schema.String),
   /** Colour primaries and transfer function as the decoder reads them, such as "bt.2020" and "pq". */

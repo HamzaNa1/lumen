@@ -17,6 +17,7 @@ import {
 import {
   type AudioOutput,
   DEFAULT_TRACK_PREFERENCES,
+  type Dimensions,
   type FrameStep,
   type IpcPlayerSurfaceBounds,
   isWatchCompleted,
@@ -49,6 +50,8 @@ import type { MpvSurface } from "./MpvSurface";
 import { sampleMpvPlayback } from "./MpvSynchronization";
 import type { PlaybackBridge } from "./PlaybackBridge";
 import type { PlaybackClient } from "./PlaybackClient";
+import { superResolutionFilter } from "./SuperResolution";
+import { VideoSettingsStore } from "./VideoSettingsStore";
 
 export interface PlayerControllerOptions {
   readonly bridge: PlaybackBridge;
@@ -56,6 +59,10 @@ export interface PlayerControllerOptions {
   readonly onState: (state: PlayerState | null) => void;
   /** Where the viewer's volumes and audio output are kept; forgotten on exit when omitted. */
   readonly audioSettings?: AudioSettingsStore;
+  /** Whether video is upscaled; never when omitted. */
+  readonly videoSettings?: VideoSettingsStore;
+  /** The pixels of the display the player is on, which upscaled video fills. */
+  readonly displaySize?: () => Dimensions;
   /** Keeps the bytes of what plays; without it every stream is proxied as it arrives. */
   readonly store?: MediaStore;
   /** Told what plays and how far it has got, on the reporting cadence. */
@@ -112,6 +119,14 @@ export class PlayerController extends EventEmitter {
   private readonly surface: MpvSurface | CompositorSurface;
   private readonly onState: (state: PlayerState | null) => void;
   private readonly audioSettings: AudioSettingsStore;
+  private readonly videoSettings: VideoSettingsStore;
+  private readonly displaySize: () => Dimensions;
+  /** The video filter each MPV runs, which outlives a session when the next item reuses it. */
+  private readonly videoFilters = new WeakMap<
+    MpvProcess,
+    { readonly filter: string; readonly size: Dimensions | null }
+  >();
+  private videoFilterChange: Promise<void> = Promise.resolve();
   private readonly store: MediaStore | undefined;
   private readonly preload: MediaPreload | null;
   private readonly onProgress: PlayerControllerOptions["onProgress"];
@@ -136,6 +151,8 @@ export class PlayerController extends EventEmitter {
     this.surface = options.surface;
     this.onState = options.onState;
     this.audioSettings = options.audioSettings ?? AudioSettingsStore.inMemory();
+    this.videoSettings = options.videoSettings ?? VideoSettingsStore.inMemory();
+    this.displaySize = options.displaySize ?? (() => ({ width: 0, height: 0 }));
     this.store = options.store;
     this.preload =
       options.store === undefined
@@ -286,6 +303,7 @@ export class PlayerController extends EventEmitter {
           this.publish();
         }
       };
+      const onVideoReconfig = () => void this.syncSuperResolution(active);
       const onLog = (event: { text?: string }) => {
         if (active.loaded && isDecoderError(event.text ?? ""))
           onMediaFailure(new MediaDecodeFailure("MPV could not decode the media"));
@@ -308,12 +326,14 @@ export class PlayerController extends EventEmitter {
         detach: () => {
           sessionIpc.off("end-file", onEnd);
           sessionIpc.off("log-message", onLog);
+          sessionIpc.off("video-reconfig", onVideoReconfig);
         },
       };
       startedActive = active;
       this.active = active;
       sessionIpc.on("end-file", onEnd);
       sessionIpc.on("log-message", onLog);
+      sessionIpc.on("video-reconfig", onVideoReconfig);
       // MPV keeps what was set for the previous item; a watch group may have changed its speed.
       if (reused !== null) await ipc.command(["set_property", "speed", 1]);
       const { audioOutput } = this.audioSettings.current;
@@ -801,6 +821,7 @@ export class PlayerController extends EventEmitter {
           typeof hwdec !== "string"
             ? null
             : { hardware: hwdec === "" || hwdec === "no" ? null : hwdec },
+        superResolution: this.videoFilters.get(active.process)?.size ?? null,
         // Frames decoded in hardware name the API as their format, and their content apart.
         pixelFormat: params("hw-pixelformat") ?? params("pixelformat"),
         colourPrimaries: params("primaries"),
@@ -814,6 +835,30 @@ export class PlayerController extends EventEmitter {
           !media.playsOriginal && session.streams.some((stream) => stream.kind === "subtitle"),
       },
     );
+  }
+
+  /** Applies a changed upscaling choice to the video playing now. */
+  refreshSuperResolution(): void {
+    if (this.active !== null) void this.syncSuperResolution(this.active);
+  }
+
+  /** Upscales the video to fill its display when the viewer asked for it, and stops when not. */
+  private syncSuperResolution(active: ActiveSession): Promise<void> {
+    const change = async (): Promise<void> => {
+      if (this.active !== active) return;
+      const params = this.videoSettings.upscales
+        ? await active.ipc.command(["get_property", "video-params"]).catch(() => null)
+        : null;
+      const next = superResolutionFilter(params, this.displaySize());
+      if (this.active !== active) return;
+      // MPV disables a filter that fails, such as on a driver without the extension, and plays on.
+      if (next.filter !== (this.videoFilters.get(active.process)?.filter ?? ""))
+        await active.ipc.command(["set_property", "vf", next.filter]);
+      this.videoFilters.set(active.process, next);
+    };
+    // One change at a time, so the filter follows the last video it was asked about.
+    this.videoFilterChange = this.videoFilterChange.then(change).catch(ignoreFailure);
+    return this.videoFilterChange;
   }
 
   async sample(sessionId: string): Promise<WatchPlaybackSample | null> {

@@ -15,7 +15,9 @@ using Microsoft::WRL::ComPtr;
 using namespace std::chrono_literals;
 
 const unsigned long platform::minimumClientApi = MPV_MAKE_VERSION(2, 6);
-const char* const platform::hardwareDecoding = "no";
+// Frames decode on the renderer's own device and reach it without a copy, which RTX Video Super
+// Resolution also needs. Unsupported codecs fall back to software.
+const char* const platform::hardwareDecoding = "d3d11va";
 
 void platform::initialize() {}
 

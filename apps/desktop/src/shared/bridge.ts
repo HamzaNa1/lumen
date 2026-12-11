@@ -7,6 +7,7 @@ import type {
   ClientVersions,
   DownloadsRuntime,
   ServerRoutesRuntime,
+  SuperResolutionRuntime,
   TrackSettingsRuntime,
   Unsubscribe,
   WatchRuntime,
@@ -77,6 +78,7 @@ export interface DesktopBridge {
     readonly onFullscreenChange: (callback: (fullscreen: boolean) => void) => Unsubscribe;
   };
   readonly updates: AppUpdatesRuntime;
+  readonly superResolution: SuperResolutionRuntime;
 }
 
 declare global {
