@@ -66,6 +66,48 @@ const serveFile = async (media: Buffer, revision: string, pauses: ReadonlyArray<
 };
 
 /**
+ * A link of known speed on a fake clock. Bytes take their time to arrive as they are read, unless
+ * they already wait on this side of it, as bytes do that came in while nothing was reading.
+ */
+const fakeLink = (bytesPerMs: number) => {
+  let now = 0;
+  let upstream: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  const arrived: Uint8Array[] = [];
+  let tail: Promise<unknown> = Promise.resolve();
+  const serial = <T>(work: () => Promise<T>): Promise<T> => {
+    const result = tail.then(work);
+    tail = result.catch(() => {});
+    return result;
+  };
+  const arrive = async () => {
+    if (upstream === null) throw new Error("Nothing was requested");
+    const next = await upstream.read();
+    if (!next.done) now += next.value.length / bytesPerMs;
+    return next;
+  };
+  return {
+    bytesPerMs,
+    now: () => now,
+    read: (reader: ReadableStreamDefaultReader<Uint8Array>) =>
+      serial(async () => {
+        upstream = reader;
+        const value = arrived.shift();
+        return value === undefined ? arrive() : { value, done: false as const };
+      }),
+    /** Lets `bytes` more arrive without anyone reading them. */
+    fill: (bytes: number) =>
+      serial(async () => {
+        for (let filled = 0; filled < bytes; ) {
+          const next = await arrive();
+          if (next.done) throw new Error("The response ended while filling the link");
+          arrived.push(next.value);
+          filled += next.value.length;
+        }
+      }),
+  };
+};
+
+/**
  * A file streamed with no cache, as every desktop streams by default: what the player has read
  * is kept in memory only while it is near a reader.
  */
@@ -73,6 +115,7 @@ const streamedFile = async (
   sizeBytes: number,
   pauses: ReadonlyArray<number> = [],
   idleFetchMs?: number,
+  link?: ReturnType<typeof fakeLink>,
 ) => {
   const media = randomBytes(sizeBytes);
   const revision = "revision-1";
@@ -110,7 +153,7 @@ const streamedFile = async (
       {
         async pull(controller) {
           try {
-            const { value, done } = await upstreamBody.read();
+            const { value, done } = await (link?.read(upstreamBody) ?? upstreamBody.read());
             if (done) {
               finish();
               controller.close();
@@ -139,6 +182,7 @@ const streamedFile = async (
     allowSegment: async () => true,
     fetchImpl,
     ...(idleFetchMs === undefined ? {} : { idleFetchMs }),
+    ...(link === undefined ? {} : { now: link.now }),
   });
   file.addSource({ origin: upstream.origin, path: "/media", token: "token", kind: "playback" });
   const read = async (start: number, end: number): Promise<Buffer> => {
@@ -237,6 +281,29 @@ for (const [direction, left, stays] of [
       await stream.dispose();
     }
   });
+
+test("the network speed of a streamed file is never faster than the link, even after the player paused its fetch", async () => {
+  // While the player reads far behind, the fetch waits and the bytes the link sends meanwhile
+  // collect in socket buffers. Reading them back takes no time, so they say nothing about the link.
+  const link = fakeLink(1_000);
+  const stream = await streamedFile(40 * CHUNK, [], undefined, link);
+  const samples: { bytes: number; milliseconds: number }[] = [];
+  stream.file.on("throughput", (bytes: number, milliseconds: number) =>
+    samples.push({ bytes, milliseconds }),
+  );
+  const reading = stream.file.read(0, 40 * CHUNK, new AbortController().signal);
+  try {
+    await reading.next();
+    await expect.poll(() => samples.length).toBeGreaterThan(0);
+    await link.fill(4 * CHUNK);
+    for await (const _ of reading);
+    for (const { bytes, milliseconds } of samples)
+      expect(bytes / milliseconds).toBeLessThanOrEqual(link.bytesPerMs * (1 + 1e-9));
+  } finally {
+    await reading.return(undefined);
+    await stream.dispose();
+  }
+});
 
 test("the start and end of the next file, preloaded into memory, serve the player without the server", async () => {
   const stream = await streamedFile(20 * CHUNK);

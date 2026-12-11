@@ -207,6 +207,7 @@ export class MediaFile extends EventEmitter {
     usedAtMs: Readonly<Record<string, number>>,
     private readonly fetchImpl: FetchLike,
     private readonly idleFetchMs: number,
+    private readonly now: () => number,
   ) {
     super();
     this.setMaxListeners(0);
@@ -226,6 +227,8 @@ export class MediaFile extends EventEmitter {
     readonly fetchImpl?: FetchLike;
     /** How long a paced fetch runs on with no reader in reach. */
     readonly idleFetchMs?: number;
+    /** The clock reads from the server are timed by. */
+    readonly now?: () => number;
   }): Promise<MediaFile> {
     const { spec, geometry } = options;
     const directory = join(options.root, mediaKey(spec));
@@ -258,6 +261,7 @@ export class MediaFile extends EventEmitter {
       stored?.segmentUsedAtMs ?? {},
       options.fetchImpl ?? fetch,
       options.idleFetchMs ?? IDLE_FETCH_MS,
+      options.now ?? (() => performance.now()),
     );
     return file;
   }
@@ -604,6 +608,7 @@ export class MediaFile extends EventEmitter {
 
   private async runFetch(fetch: Fetch): Promise<void> {
     let idleSince = Date.now();
+    const requestedAt = this.now();
     let response: Response;
     try {
       response = await this.request(fetch);
@@ -615,12 +620,15 @@ export class MediaFile extends EventEmitter {
     const body = response.body.getReader();
     const onAbort = () => void body.cancel().catch(ignoreFailure);
     fetch.controller.signal.addEventListener("abort", onAbort, { once: true });
-    // Bytes read back to back say how fast the link is; a paced wait ends the stretch.
-    let stretch = { startedAt: performance.now(), bytes: 0 };
+    // Bytes read back to back from the request say how fast the link is. Once a paced wait has
+    // let bytes collect in the socket and Chromium's buffers, reading them back takes no time, so
+    // nothing after it is timed.
+    let stretch: { startedAt: number; bytes: number } | null = { startedAt: requestedAt, bytes: 0 };
     const reportStretch = () => {
+      if (stretch === null) return;
       if (stretch.bytes >= THROUGHPUT_SAMPLE_BYTES)
-        this.emit("throughput", stretch.bytes, performance.now() - stretch.startedAt);
-      stretch = { startedAt: performance.now(), bytes: 0 };
+        this.emit("throughput", stretch.bytes, this.now() - stretch.startedAt);
+      stretch = { startedAt: this.now(), bytes: 0 };
     };
     try {
       while (fetch.cursor < fetch.end) {
@@ -645,10 +653,10 @@ export class MediaFile extends EventEmitter {
             if (furthest >= 0 && fetch.cursor - furthest <= this.lookahead(fetch.target)) break;
             if (furthest < 0 && fetch.cursor - fetch.start <= this.geometry.chunkBytes * 2) break;
             reportStretch();
+            stretch = null;
             await once(this, "reader", {
               signal: AbortSignal.any([fetch.controller.signal, AbortSignal.timeout(1_000)]),
             }).catch(ignoreFailure);
-            stretch = { startedAt: performance.now(), bytes: 0 };
           }
         }
         const chunk = this.disk.chunkOf(fetch.cursor);
@@ -661,8 +669,10 @@ export class MediaFile extends EventEmitter {
         else await this.memoryStore.write(fetch.cursor, data);
         const before = fetch.cursor;
         fetch.cursor += data.length;
-        stretch.bytes += data.length;
-        if (stretch.bytes >= THROUGHPUT_SAMPLE_BYTES * 4) reportStretch();
+        if (stretch !== null) {
+          stretch.bytes += data.length;
+          if (stretch.bytes >= THROUGHPUT_SAMPLE_BYTES * 4) reportStretch();
+        }
         this.markWritten(fetch, before);
         this.emit("progress");
       }
