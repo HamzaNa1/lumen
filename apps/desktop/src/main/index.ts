@@ -31,6 +31,7 @@ import { PlaybackBridge } from "./player/PlaybackBridge";
 import { PlayerController, startNativePlayer } from "./player/PlayerController";
 import { PlayerOverlayWindow } from "./player/PlayerOverlayWindow";
 import { broadcastPlayerFullscreen } from "./player/PlayerWindowState";
+import { VideoSettingsStore } from "./player/VideoSettingsStore";
 import {
   AppUpdates,
   githubReleasePage,
@@ -107,6 +108,9 @@ const bootstrap = async (): Promise<void> => {
   const audioSettings = await AudioSettingsStore.open(
     join(app.getPath("userData"), "audio-settings.json"),
   );
+  const videoSettings = await VideoSettingsStore.open(
+    join(app.getPath("userData"), "video-settings.json"),
+  );
   const windowState = await openMainWindowState(
     join(app.getPath("userData"), "main-window-state.json"),
   );
@@ -182,6 +186,18 @@ const bootstrap = async (): Promise<void> => {
     bridge,
     surface,
     audioSettings,
+    videoSettings,
+    displaySize: () => {
+      const window = mainWindow;
+      const display =
+        window && !window.isDestroyed()
+          ? screen.getDisplayMatching(window.getBounds())
+          : screen.getPrimaryDisplay();
+      return {
+        width: Math.round(display.size.width * display.scaleFactor),
+        height: Math.round(display.size.height * display.scaleFactor),
+      };
+    },
     store,
     onProgress: ({ connectionId, state }) => manager.observePlayback(connectionId, state),
     onState: (state) => {
@@ -235,6 +251,7 @@ const bootstrap = async (): Promise<void> => {
     window: mainWindow,
     overlay,
     updates,
+    videoSettings,
   });
   broadcastPlayerFullscreen(mainWindow, overlay?.window);
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;

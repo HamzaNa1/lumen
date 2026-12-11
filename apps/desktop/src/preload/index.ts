@@ -140,6 +140,10 @@ const api: DesktopBridge = {
     install: () => invoke("updates:install"),
     setAutomatic: (automatic) => invoke("updates:set-automatic", automatic),
   },
+  superResolution: {
+    enabled: () => invoke("player:super-resolution"),
+    setEnabled: (enabled) => invoke("player:set-super-resolution", enabled),
+  },
 };
 
 contextBridge.exposeInMainWorld("lumen", api);

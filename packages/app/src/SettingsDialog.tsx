@@ -1,6 +1,7 @@
+import type { SuperResolutionRuntime } from "@lumen/client/runtime";
 import { adaptiveRenditionsFor, type TrackPreferencesPatch } from "@lumen/contracts";
-import { Button, Form, Modal, SelectField, TextField } from "@lumen/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Form, Modal, SelectField, SwitchField, TextField } from "@lumen/ui";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
   CircleArrowUp,
@@ -202,6 +203,41 @@ const TrackSettings = ({ connectionId }: { readonly connectionId: string }): Rea
   );
 };
 
+const SUPER_RESOLUTION_KEY = ["super-resolution"] as const;
+
+const useSuperResolution = (runtime: SuperResolutionRuntime | null) =>
+  useQuery({
+    queryKey: SUPER_RESOLUTION_KEY,
+    queryFn: runtime === null ? skipToken : runtime.enabled,
+    staleTime: Infinity,
+  });
+
+/** Offered only where this device's GPU can upscale. */
+const SuperResolutionSetting = ({
+  runtime,
+}: {
+  readonly runtime: SuperResolutionRuntime;
+}): React.ReactElement | null => {
+  const queryClient = useQueryClient();
+  const enabled = useSuperResolution(runtime);
+  const update = useMutation({
+    mutationFn: (value: boolean) => runtime.setEnabled(value),
+    onMutate: (value) => queryClient.setQueryData(SUPER_RESOLUTION_KEY, value),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: SUPER_RESOLUTION_KEY }),
+  });
+  if (typeof enabled.data !== "boolean") return null;
+  return (
+    <div className="settings-row">
+      <SwitchField
+        label="RTX Video Super Resolution"
+        description="Upscales video to your display's resolution on your NVIDIA graphics card, which uses more power."
+        checked={enabled.data}
+        onCheckedChange={(checked) => update.mutate(checked)}
+      />
+    </div>
+  );
+};
+
 const ServerSettings = (): React.ReactElement => {
   const { account, openConnections } = useWorkspace();
   const { capabilities } = useRuntime();
@@ -263,10 +299,11 @@ const useCategoryGroups = (): ReadonlyArray<{
   readonly categories: ReadonlyArray<Category>;
 }> => {
   const { account } = useWorkspace();
-  const { capabilities, downloads, appUpdates, routes } = useRuntime();
+  const { capabilities, downloads, appUpdates, routes, superResolution } = useRuntime();
   const updates = useAppUpdateStatus(appUpdates);
-  // Read while Settings opens, so About shows them in the frame it is chosen.
+  // Read while Settings opens, so About and Playback show them in the frame they are chosen.
   useClientVersions();
+  useSuperResolution(superResolution);
   const client: Category[] = [
     {
       id: "playback",
@@ -275,6 +312,7 @@ const useCategoryGroups = (): ReadonlyArray<{
       content: () => (
         <div className="settings-card">
           <TrackSettings key={account.connectionId} connectionId={account.connectionId} />
+          {superResolution === null ? null : <SuperResolutionSetting runtime={superResolution} />}
         </div>
       ),
     },

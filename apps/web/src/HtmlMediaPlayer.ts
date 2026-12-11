@@ -577,6 +577,7 @@ export class HtmlMediaPlayer {
         corruptedFrames: frames?.corruptedVideoFrames ?? null,
         // A browser does not say how it decodes, nor at what rate it draws.
         decoding: null,
+        superResolution: null,
         pixelFormat: null,
         colourPrimaries: null,
         colourTransfer: null,
