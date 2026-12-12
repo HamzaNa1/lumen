@@ -1,5 +1,6 @@
 import { rename, rm, symlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
+import { openDatabase } from "./support/database";
 import { expect, type Item, test } from "./support/server";
 
 test("real scans discover, skip, re-probe, move and delete files without losing watch state", async ({
@@ -123,6 +124,16 @@ test("episode ranges, seasons, next-up and manual watch state survive a full res
     previous: { id: overlap?.id },
     next: null,
   });
+  const db = openDatabase(server.databasePath);
+  try {
+    db.prepare(
+      `UPDATE media_source_availability SET is_available = 0
+       WHERE source_id IN (SELECT source_id FROM catalog_item_sources WHERE item_id = ?)`,
+    ).run(combined?.id ?? null);
+  } finally {
+    db.close();
+  }
+  expect(await next()).toMatchObject({ item: { id: overlap?.id } });
   await mark(combined);
   expect(await next()).toMatchObject({ item: { id: after?.id } });
   expect(await server.api("/home", { token })).toMatchObject({
@@ -132,7 +143,50 @@ test("episode ranges, seasons, next-up and manual watch state survive a full res
   await server.restart();
   expect(await next()).toMatchObject({ item: { id: after?.id } });
   await mark(seasons[1]);
+  expect(await next()).toEqual({ item: null });
   expect(await server.api(`/items/${after?.id}`, { token })).toMatchObject({
     watchState: { completed: true, positionSeconds: 0 },
   });
+});
+
+test("show next-up follows Home past a skipped episode and keeps the resume position", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "shows", [
+    "Serial/Season 1/Serial S01E01 - Pilot.mp4",
+    "Serial/Season 1/Serial S01E02 - Detour.mp4",
+    "Serial/Season 1/Serial S01E03 - Return.mp4",
+    "Serial/Season 1/Serial S01E04 - Finale.mp4",
+  ]);
+  const [show] = await server.items(token, library.id);
+  const children = async (item: Item | undefined) =>
+    (await server.api<{ items: Item[] }>(`/items/${item?.id}/children`, { token })).items;
+  const [season] = await children(show);
+  const [first, skipped, third, finale] = await children(season);
+  const next = () => server.api(`/items/${show?.id}/next-up`, { token });
+  const home = () => server.api("/home", { token });
+  const watch = (item: Item | undefined, positionSeconds = 0) =>
+    server.api(`/items/${item?.id}/watch-state`, {
+      token,
+      method: "PUT",
+      body: { positionSeconds, completed: positionSeconds === 0 },
+    });
+
+  expect(await home()).toMatchObject({ nextUp: [] });
+  expect(await next()).toMatchObject({ item: { id: first?.id } });
+  await watch(first);
+  await watch(third);
+  expect(await home()).toMatchObject({ nextUp: [{ id: finale?.id }] });
+  expect(await next()).toMatchObject({ item: { id: finale?.id } });
+
+  await watch(finale, 7);
+  const resume = { id: finale?.id, resumePositionSeconds: 7 };
+  expect(await home()).toMatchObject({ nextUp: [], continueWatching: [resume] });
+  expect(await next()).toMatchObject({ item: resume });
+
+  await watch(finale);
+  expect(await next()).toEqual({ item: null });
+  expect((await children(season))[1]).toMatchObject({ id: skipped?.id, completed: false });
 });
