@@ -10,7 +10,13 @@ export interface WireEntry {
   error: string | null;
 }
 
-type Mode = "hold-speed" | "fail-speed" | "hold-sample" | "hold-stop" | "hold-unpause";
+type Mode =
+  | "hold-speed"
+  | "fail-speed"
+  | "hold-sample"
+  | "hold-stop"
+  | "hold-unpause"
+  | "hold-pause-request";
 interface Wire {
   crash(contents: unknown): void;
   arm(mode: Mode, speed?: number): number;

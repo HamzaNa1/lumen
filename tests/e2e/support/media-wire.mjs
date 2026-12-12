@@ -26,6 +26,19 @@ const hold = (entry, deliver) => {
   };
 };
 
+// Let a genuine progress update reach the renderer while its pause request is in flight.
+const handle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, handler) => {
+  if (channel !== "player:pause") return handle(channel, handler);
+  handle(channel, async (event, input) => {
+    if (mode === "hold-pause-request" && input.paused)
+      await new Promise((resolve) =>
+        hold({ id: -1, generation, command: channel, paused: true, error: null }, resolve),
+      );
+    return handler(event, input);
+  });
+};
+
 app.on("web-contents-created", (_event, contents) => {
   const send = contents.send.bind(contents);
   contents.send = (channel, ...args) => {

@@ -266,3 +266,94 @@ More words
     await proxy.close();
   }
 });
+
+test("ASS dialogue keeps its picture coordinates and hides typesetting comments after a seek", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  const script = join(server.root, "dialogue.ass");
+  await writeFile(
+    script,
+    String.raw`[Script Info]
+ScriptType: v4.00+
+PlayResX: 1280
+PlayResY: 720
+ScaledBorderAndShadow: yes
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,44,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,20,20,40,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Wait by the entrance to the garden, Annie{*}-chan{*}.
+Dialogue: 1,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\an8}Above {\i1}the{\i0} picture
+Dialogue: 2,0:00:06.00,0:00:09.00,Default,,0,0,0,,We should hurry back,\Nbefore the last train leaves.
+Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
+`,
+  );
+  execFileSync("ffmpeg", [
+    ...["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=24"],
+    ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-i", script],
+    ...["-map", "0:v", "-map", "1:a", "-map", "2:s", "-ac", "2"],
+    ...["-c:a", "libopus", "-c:v", "libx264", "-c:s", "copy", "-t", "20"],
+    join(library.path, "Film.mkv"),
+  ]);
+  await server.scan(admin.accessToken, library.id);
+  const { page, app } = desktop;
+  await connectDesktop(page, server);
+  const win = await app.browserWindow(page);
+  await win.evaluate((w) => w.setSize(1024, 1100));
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+  await expect
+    .poll(() => page.evaluate(() => window.lumen.player.state()))
+    .toMatchObject({ paused: false });
+  await page.evaluate(async () => {
+    const player = window.lumen.player,
+      state = await player.state();
+    const sub = state?.streams.find((s) => s.kind === "subtitle");
+    if (!state || !sub) throw new Error("Missing ASS track");
+    await player.pause(state.sessionId, true);
+    await player.seek(state.sessionId, 1);
+    await player.selectSubtitle(state.sessionId, sub.id);
+  });
+  const layer = page.locator(".watch-surface");
+  await expect(layer).toContainText("Annie-chan.");
+  await expect(layer).toContainText("Above the picture");
+  await expect(layer).not.toContainText("{");
+  const seek = async (t: number) =>
+    page.evaluate(async (t) => {
+      const player = window.lumen.player,
+        state = await player.state();
+      if (!state) throw new Error("Missing player");
+      await player.seek(state.sessionId, t);
+    }, t);
+  await seek(7);
+  await expect(layer).toContainText("before the last train leaves.");
+  await seek(11);
+  await page.evaluate(async () => {
+    const player = window.lumen.player;
+    const state = await player.state();
+    if (!state?.selectedSubtitleStreamId) throw new Error("Missing subtitle");
+    await player.selectSubtitle(state.sessionId, null);
+    await player.selectSubtitle(state.sessionId, state.selectedSubtitleStreamId);
+  });
+
+  await expect(layer).toContainText("Positioned");
+  const point = await layer.getByText("Positioned", { exact: true }).evaluate((span) => {
+    const v = document.querySelector("video");
+    if (!v) throw new Error("Missing video");
+    const scale = Math.min(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight);
+    const box = span.getBoundingClientRect();
+    const frame = v.getBoundingClientRect();
+    return {
+      x: 0.5 + (box.x + box.width / 2 - frame.x - frame.width / 2) / (scale * v.videoWidth),
+      y: 0.5 + (box.y + box.height / 2 - frame.y - frame.height / 2) / (scale * v.videoHeight),
+    };
+  });
+  expect(point.x).toBeCloseTo(0.25, 1);
+  expect(point.y).toBeCloseTo(0.25, 1);
+  await page.evaluate(() => window.lumen.player.stop());
+});

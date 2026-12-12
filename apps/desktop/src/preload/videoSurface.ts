@@ -2,6 +2,7 @@ import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
 import { ipcRenderer } from "electron";
 import Hls from "hls.js";
 import { attachFragments } from "./fragmentStream";
+import { createSubtitles } from "./subtitles";
 
 let current: HTMLVideoElement | null = null;
 let hls: Hls | null = null;
@@ -10,32 +11,6 @@ let generation = 0;
 let lastPause = 0;
 let cancelLoad: (() => void) | null = null;
 let subtitles: ReturnType<typeof createSubtitles> | null = null;
-
-function createSubtitles(video: HTMLVideoElement) {
-  const track = video.addTextTrack("subtitles");
-  track.mode = "hidden";
-  const layer = document.createElement("div");
-  layer.className = "player-subtitles";
-  video.after(layer);
-  const render = () => {
-    // At a paused stream's first frame Chromium won't activate cues until its clock advances.
-    const cues =
-      video.currentTime === 0
-        ? Array.from(track.cues ?? []).filter((cue) => cue.startTime === 0)
-        : (track.activeCues ?? []);
-    layer.replaceChildren(
-      ...Array.from(cues, (cue) => {
-        const line = document.createElement("div");
-        line.dir = "auto";
-        if (cue instanceof VTTCue) line.append(cue.getCueAsHTML());
-        return line;
-      }),
-    );
-  };
-  video.onseeked = render;
-  track.oncuechange = render;
-  return { track, layer, render };
-}
 
 function contains(ranges: TimeRanges, position: number) {
   for (let i = 0; i < ranges.length; i++) {
@@ -74,17 +49,13 @@ export const releaseVideoSurface = () => {
   cancelLoad = null;
   const video = current;
   current = null;
-  if (subtitles) {
-    subtitles.track.oncuechange = null;
-    subtitles.layer.remove();
-    subtitles = null;
-  }
+  subtitles?.destroy();
+  subtitles = null;
   hls?.destroy();
   hls = null;
   stopFragments?.();
   stopFragments = null;
   if (!video) return;
-  video.onseeked = null;
   video.pause();
   video.removeAttribute("src");
   video.load();
@@ -115,7 +86,9 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     video.volume = command.volume / 100;
     video.muted = command.muted;
     video.defaultPlaybackRate = command.speed;
-    video.preservesPitch = true;
+    // Keep Chromium's resampler active. Switching pitch preservation on and off at 1x
+    // drops samples as small watch-group corrections start and stop.
+    video.preservesPitch = false;
     element.replaceChildren(video);
     let loading = true;
     cancelLoad = () => {
@@ -162,7 +135,8 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     return;
   }
   const video = current;
-  if (!video?.isConnected || video.networkState === video.NETWORK_EMPTY) return reply("unloaded");
+  if (!video?.isConnected || (command.kind !== "cue" && video.networkState === video.NETWORK_EMPTY))
+    return reply("unloaded");
   switch (command.kind) {
     case "pause":
       if (id < lastPause) break;
@@ -187,9 +161,8 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       video.currentTime = command.position;
       break;
     case "cue":
-      subtitles ??= createSubtitles(video);
-      subtitles.track.addCue(new VTTCue(command.start, command.end, command.text));
-      if (command.start === 0 && video.currentTime === 0) subtitles.render();
+      subtitles ??= createSubtitles(video, command.ass);
+      subtitles.add(command);
       return;
   }
   reply();

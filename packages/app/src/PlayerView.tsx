@@ -38,11 +38,16 @@ export const PlayerView = ({
   const versions = useClientVersions();
   const waiting = waitingSummary(watchStatus.group);
   const [player, setPlayer] = useState<PlayerState | null>(null);
+  const [pendingPause, setPendingPause] = useState<Pick<
+    PlayerState,
+    "sessionId" | "paused"
+  > | null>(null);
+  const local = pendingPause?.sessionId === player?.sessionId ? pendingPause : player;
   const shared = watchStatus.group?.playback;
   const paused =
     shared && shared.itemId === player?.itemId
       ? shared.paused && shared.waitingFor === undefined
-      : (player?.paused ?? true);
+      : (local?.paused ?? true);
   const [trackActionError, setTrackActionError] = useState<string | null>(null);
   const trackRequest = useRef(0);
   const volumeRequest = useRef(0);
@@ -359,14 +364,19 @@ export const PlayerView = ({
           if (player === null) return;
           revealControls();
           const { sessionId } = player;
-          if (!shared) setPlayer({ ...player, paused: !paused });
-          // State events also carry intervening seeks and newer clicks. A late reply must
-          // never replace them with a snapshot from when this command started.
-          void runtime.playback.pause(sessionId, !paused).catch(async () => {
-            const state = await runtime.playback.state().catch(() => null);
-            if (state?.sessionId === sessionId && currentSession.current === sessionId)
-              applyState(state);
-          });
+          // Progress can report the old pause state while the click is still reaching the player.
+          const intent = { sessionId, paused: !paused };
+          if (!shared) setPendingPause(intent);
+          void runtime.playback
+            .pause(sessionId, intent.paused)
+            .catch(async () => {
+              const state = await runtime.playback.state().catch(() => null);
+              if (state?.sessionId === sessionId && currentSession.current === sessionId)
+                applyState(state);
+            })
+            .finally(() => {
+              if (!shared) setPendingPause((pending) => (pending === intent ? null : pending));
+            });
         }}
         onSeek={seek}
         onFrameStep={(step) => {

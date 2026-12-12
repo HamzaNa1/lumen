@@ -74,7 +74,13 @@ export type MediaCommand =
   | { kind: "seek"; position: number; bufferedOnly?: boolean }
   | { kind: "speed"; speed: number }
   | { kind: "sample" | "stop" }
-  | { kind: "cue"; start: number; end: number; text: string };
+  | {
+      kind: "cue";
+      start: number;
+      end: number;
+      text: string;
+      ass?: { header: string; offset: number };
+    };
 
 export interface MediaSample {
   position: number;

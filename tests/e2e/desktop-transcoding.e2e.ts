@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { analyzeAudioTransition } from "./support/audio-transition";
 import { connectDesktop, desktopPlayerPage, expect, test } from "./support/desktop";
 import { encode } from "./support/encode";
 import { mediaWire } from "./support/media-wire";
@@ -281,7 +282,8 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
           .toMatchObject({ paused: false });
         expect(proxy.requests.some((request) => request.path.includes("transcode=1"))).toBe(false);
         await page.locator("video").evaluate((video: HTMLVideoElement) => {
-          video.src = "http://127.0.0.1:1/unplayable";
+          // An unreachable URL can report a network failure instead of a decoder failure.
+          video.src = URL.createObjectURL(new Blob(["invalid"], { type: "video/mp4" }));
         });
       }
       if (!identity.capabilities?.transcoding || scenario === "unsupported") {
@@ -425,6 +427,12 @@ test("desktop moves between the original and converted qualities, and between qu
       .toEqual(["original"]);
     expect((await state())?.quality).toMatchObject({ choice: "original", playing: "original" });
     await expect.poll(height).toBe(720);
+    await page.evaluate(() => window.lumen.player.stop());
+    expect(
+      proxy.requests.filter(
+        (request) => request.method === "DELETE" && request.path.endsWith(sessionId),
+      ),
+    ).toHaveLength(1);
   } finally {
     await proxy.close();
   }
@@ -495,8 +503,28 @@ test("the last toolbar click wins when resume is still in flight", async ({
   await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
   const button = page.locator(".media-player-play");
   await expect(button).toHaveAccessibleName("Pause playback");
-  await button.click();
-  await expect(button).toHaveAccessibleName("Resume playback");
+  await wire.arm("hold-pause-request");
+  try {
+    await button.click();
+    await expect.poll(async () => (await wire.snapshot()).captured?.outcome).toBe("held");
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const unsubscribe = window.lumen.player.onState((state) => {
+            if (!state) return;
+            unsubscribe();
+            resolve();
+          });
+        }),
+    );
+    await expect(button).toHaveAccessibleName("Resume playback");
+    expect((await wire.snapshot()).captured?.outcome).toBe("held");
+  } finally {
+    await wire.release();
+  }
+  await expect
+    .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused))
+    .toBe(true);
   await wire.arm("hold-unpause");
   try {
     await button.click();
@@ -526,11 +554,20 @@ test("the last toolbar click wins when resume is still in flight", async ({
     await expect(toolbar).toBeHidden();
   };
   const windowHandle = await app.browserWindow(page);
-  await idle();
+  // A small CI display can already be at the app's minimum. Start smaller so resize really fires.
   await windowHandle.evaluate((window) => {
     if (window.isMaximized()) window.unmaximize();
+    window.setMinimumSize(960, 640);
+    window.setSize(960, 640);
+  });
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(960);
+  const narrowWidth = await page.evaluate(() => innerWidth);
+  await idle();
+  await windowHandle.evaluate((window) => {
+    window.setMinimumSize(1024, 680);
     window.setSize(1024, 680);
   });
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBeGreaterThan(narrowWidth);
   await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(1024);
   await expect(toolbar).toBeVisible();
   await page.mouse.move(-1, 200);
@@ -569,4 +606,71 @@ test("the last toolbar click wins when resume is still in flight", async ({
     await settings.click();
   }
   await page.clock.resume();
+});
+
+test("sync speed transitions keep the audio continuous through normal speed", async ({
+  server,
+  admin,
+  desktop,
+}, testInfo) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  await encode(
+    [
+      ...["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=320x180:r=24"],
+      ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"],
+      ...["-ac", "2", "-c:a", "libopus", "-c:v", "libx264", "-t", "20"],
+    ],
+    join(library.path, "Film.mkv"),
+  );
+  await server.scan(admin.accessToken, library.id);
+  const { page, app } = desktop;
+  await connectDesktop(page, server);
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+  await expect.poll(() => mediaWire(app, page).position()).toBeGreaterThan(0.1);
+  // Capture Chromium's output after speed correction. FFmpeg alone cannot detect a transition glitch.
+  const pcm = await page.locator("video").evaluate(async (video: HTMLVideoElement) => {
+    const options = { sampleRate: 48000, sinkId: { type: "none" as const } };
+    const context = new AudioContext(options);
+    const input = context.createMediaElementSource(video);
+    const processor = context.createScriptProcessor(4096, 2, 1);
+    input.connect(processor);
+    processor.connect(context.destination);
+    const rates = [1, 1.005, 1.01, 1, 0.995, 0.99, 1];
+    const frames = 6 * processor.bufferSize;
+    const samples = new Float32Array(frames * rates.length);
+    let offset = 0;
+    try {
+      await context.resume();
+      for (const rate of rates) {
+        video.playbackRate = rate;
+        await new Promise<void>((resolve) => {
+          processor.onaudioprocess = (event) => {
+            const channel = event.inputBuffer.getChannelData(0);
+            samples.set(channel, offset);
+            offset += channel.length;
+            if (offset % frames === 0) resolve();
+          };
+        });
+      }
+      return new Uint8Array(samples.buffer).toBase64();
+    } finally {
+      processor.onaudioprocess = null;
+      processor.disconnect();
+      await context.close();
+    }
+  });
+  const audio = Buffer.from(pcm, "base64");
+  // Skip device startup. The 440 Hz tone is split over two channels and resampled within 1%.
+  const measurements = analyzeAudioTransition(audio, 9600 * 4, audio.length, {
+    channels: 1,
+    energyChannel: 0,
+    tones: [0],
+    minEnergy: 0.125 ** 2 / 6,
+    pitchToleranceHz: 5,
+  });
+  await testInfo.attach("Audio transitions", {
+    body: JSON.stringify(measurements),
+    contentType: "application/json",
+  });
 });

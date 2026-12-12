@@ -63,22 +63,41 @@ const seconds = (value: string) =>
     .split(":")
     .reduce((n, part) => n * 60 + Number(part), 0);
 
-async function captions(stream: Readable, position: number, send: (cue: Cue) => void) {
+async function captions(
+  stream: Readable,
+  position: number,
+  ass: boolean,
+  send: (cue: Cue) => void,
+) {
+  // Send the script's styles once, with the first cue that survives the seek.
+  let header: string | null = ass ? "" : null;
   let block = "";
   stream.setEncoding("utf8");
   for await (const bytes of stream) {
     block += String(bytes).replaceAll("\r", "");
     if (block.length > 1024 * 1024) throw new Error("Subtitle cue too large");
-    const parts = block.split("\n\n");
+    const parts = block.split(ass ? "\n" : "\n\n");
     block = parts.pop() ?? "";
     for (const cue of parts) {
+      if (ass && !cue.startsWith("Dialogue:")) {
+        if (header !== null && header.length + cue.length < 1024 * 1024) header += `${cue}\n`;
+        continue;
+      }
       const [, times, ...lines] = cue.split("\n");
-      const [from, to] = times?.split(" --> ") ?? [];
+      const [from, to] = ass ? cue.split(",", 3).slice(1) : (times?.split(" --> ") ?? []);
       if (!from || !to) continue;
       const start = Math.max(0, seconds(from) - position),
         end = seconds(to) - position;
-      if (Number.isFinite(start) && Number.isFinite(end) && end > start)
-        send({ kind: "cue", start, end, text: lines.join("\n") });
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        send({
+          kind: "cue",
+          start,
+          end,
+          text: ass ? cue : lines.join("\n"),
+          ...(header === null ? {} : { ass: { header, offset: position } }),
+        });
+        header = null;
+      }
     }
   }
 }
@@ -184,8 +203,13 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-filter_complex_threads",
     "4",
   ];
-  if (request.position > 0) args.push("-ss", String(request.position));
+  // A line can start before the nearest video keyframe. Read a short subtitle preroll
+  // while trimming only the audio/video output to the requested instant.
+  const preroll = subtitle && !bitmap ? Math.min(request.position, 5) : 0;
+  const inputStart = request.position - preroll;
+  if (inputStart > 0) args.push("-ss", String(inputStart));
   args.push(...input);
+  if (preroll > 0) args.push("-ss", String(preroll));
   if (video) {
     if (!hdr && !bitmap) filters.push("scale=ceil(iw/2)*2:ceil(ih/2)*2");
     if (bitmap)
@@ -251,17 +275,18 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "mp4",
     "pipe:1",
   );
+  const ass = subtitle?.codec_name === "ass" || subtitle?.codec_name === "ssa";
   if (subtitle && !bitmap)
     // Keep preroll on the source clock or the SRT muxer shifts every cue to avoid negative times.
     args.push(
       "-map",
       `0:${subtitle.index}`,
       "-output_ts_offset",
-      String(request.position),
+      String(inputStart),
       "-flush_packets",
       "1",
-      "-f",
-      "srt",
+      // Preserve script resolution, margins, inline overrides and positioning through seeks.
+      ...(ass ? ["-f", "ass", "-ignore_readorder", "1"] : ["-f", "srt"]),
       "pipe:2",
     );
   const open = (onCue: (cue: Cue) => void) => {
@@ -286,7 +311,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       { objectMode: false },
     );
     child.once("error", (error) => output.destroy(error));
-    void captions(child.stderr, request.position, onCue).catch((error: Error) =>
+    void captions(child.stderr, request.position, ass, onCue).catch((error: Error) =>
       output.destroy(error),
     );
     return output;
