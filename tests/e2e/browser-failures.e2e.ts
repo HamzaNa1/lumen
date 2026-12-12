@@ -1,3 +1,4 @@
+import type { Route } from "@playwright/test";
 import { often, openMovie, pause, playing, signIn } from "./support/browser";
 import { collectBrowserErrors } from "./support/browser-errors";
 import { openDatabase } from "./support/database";
@@ -36,9 +37,12 @@ test("Home keeps cached shelves usable through a failed refresh and reconciles o
   await expect(watching).toBeVisible();
   const card = page.getByRole("article").filter({ hasText: "Film" }).first();
   await card.hover();
-  const refresh = page.waitForRequest(home);
+  const refresh = Promise.withResolvers<Route>();
+  await page.route(home, refresh.resolve, { times: 1 });
   await card.getByRole("button", { name: "Mark Film as watched" }).click();
-  await refresh;
+  const held = await refresh.promise;
+  await expect(notice.getByRole("button")).toBeDisabled();
+  await held.abort("connectionreset");
   await expect(retry).toBeEnabled();
   await page.unroute(home);
   await retry.click();
