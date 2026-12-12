@@ -267,6 +267,9 @@ const meter = (proxy: NetworkProxy, upstream: () => string) => {
     waiting.clear();
   };
   const control = {
+    get active() {
+      return active.size;
+    },
     sent: 0,
     allowance: Number.POSITIVE_INFINITY,
     ranges: [] as number[],
@@ -360,7 +363,26 @@ test("a download keeps the exact file, plays with the server gone, and saves tha
   const { page, profile } = desktop;
   await connectDesktop(page, proxy);
   await go(page, `/item/${film.id}`);
+  network.allow(0);
   await page.getByRole("button", { name: "Download", exact: true }).click();
+  await expect.poll(() => network.active).toBe(1);
+  if (process.env.LUMEN_BROWSER_PRODUCT !== "server") {
+    const settings = await openSettings(page, "Downloads");
+    const aggressive = settings.getByRole("switch", { name: /Aggressive downloads/ });
+    await expect(aggressive).not.toBeChecked();
+    await aggressive.click();
+    expect((await downloads(page)).settings.aggressiveDownloads).toBe(false);
+    await settings.getByRole("button", { name: "Save download settings" }).click();
+    await expect.poll(() => network.active).toBe(4);
+    await expect(aggressive).toBeChecked();
+    const entry = await entryFor(page, film.id);
+    await page.evaluate((id) => window.lumen.downloads.pause(id), entry?.id ?? "");
+    await expect.poll(() => network.active).toBe(0);
+    await page.evaluate((id) => window.lumen.downloads.resume(id), entry?.id ?? "");
+    await expect.poll(() => network.active).toBe(4);
+    await page.keyboard.press("Escape");
+  }
+  network.allow(Number.POSITIVE_INFINITY);
   await expect
     .poll(async () => (await entryFor(page, film.id))?.status, { timeout: 60_000 })
     .toBe("completed");
@@ -372,6 +394,14 @@ test("a download keeps the exact file, plays with the server gone, and saves tha
     .getByRole("link", { name: "Downloads" })
     .click();
   await expect(page.getByRole("listitem", { name: "Film" })).toContainText("Downloaded");
+  expect(network.sent).toBe(held?.bytes.length);
+  if (process.env.LUMEN_BROWSER_PRODUCT !== "server") {
+    const settings = await openSettings(page, "Downloads");
+    await settings.getByRole("switch", { name: /Aggressive downloads/ }).click();
+    await settings.getByRole("button", { name: "Save download settings" }).click();
+    await expect.poll(async () => (await downloads(page)).settings.aggressiveDownloads).toBe(false);
+    await page.keyboard.press("Escape");
+  }
   // A second download is part way when the server goes.
   const otherSize = (await readFile(other.path)).length;
   network.allow(network.sent + otherSize * 0.3);
@@ -587,6 +617,10 @@ test("the free-space limit pauses downloads but never playback, and cleanup rule
   await openSettings(page, "Downloads");
   await expect(page.getByText("10% of 100 MB: downloads pause at 10.0 MB free")).toBeVisible();
   const percent = page.getByRole("spinbutton", { name: "Free space limit percent" });
+  await percent.fill("4");
+  await percent.press("Enter");
+  await expect(percent).toBeFocused();
+  expect((await downloads(page)).settings.minimumFreeSpacePercent).toBe(10);
   await percent.fill("5");
   await percent.press("Enter");
   await expect
@@ -598,6 +632,7 @@ test("the free-space limit pauses downloads but never playback, and cleanup rule
   // Watched downloads go as soon as the rule says, unless the viewer keeps them.
   await page.getByRole("combobox", { name: "Delete watched downloads" }).click();
   await page.getByRole("option", { name: "Right after watching" }).click();
+  await page.getByRole("button", { name: "Save download settings" }).click();
   await expect
     .poll(async () => (await downloads(page)).settings.deleteWatchedAfter)
     .toBe("immediately");
@@ -677,6 +712,8 @@ test("the streaming cache keeps nothing by default, keeps recent streams within 
   await openSettings(page, "Downloads");
   await page.getByRole("combobox", { name: "Streaming cache" }).click();
   await page.getByRole("option", { name: "Low (0.5 GB)" }).click();
+  expect((await downloads(page)).settings.streamingCache).toBe("none");
+  await page.getByRole("button", { name: "Save download settings" }).click();
   await expect.poll(async () => (await downloads(page)).settings.streamingCache).toBe("low");
   await page.keyboard.press("Escape");
   await stream();
@@ -911,6 +948,12 @@ test("downloads retry an unreachable server, follow a file that changes mid-down
         timeout: 30_000,
       })
       .toBeGreaterThan(size * 0.15);
+
+    if (process.env.LUMEN_BROWSER_PRODUCT !== "server") {
+      // The socket stays open but stops delivering bytes. Resume at the last complete chunk.
+      await expect.poll(() => network.ranges.length, { timeout: 30_000 }).toBeGreaterThan(1);
+      expect(network.ranges[1]).toBe(Math.floor((size * 0.3) / CHUNK) * CHUNK);
+    }
 
     // The server stops answering: the download waits and retries, even when its timer fires
     // before the wall clock reaches the retry, as Node's timer clock allows.
@@ -1169,6 +1212,29 @@ test("an interrupted download resumes after a crash, refetching what was half-wr
     expect(files).toHaveLength(1);
     expect(files[0]?.bytes.equals(await readFile(film.path))).toBe(true);
     expect(await readdir(join(profile, "media", "server")).catch(() => [])).toEqual([]);
+
+    if (process.env.LUMEN_BROWSER_PRODUCT !== "server") {
+      // A completed download also needs repair if part of its file was lost while closed.
+      await closeDesktop(reopened);
+      reopened = null;
+      // Settings written before aggressive downloads were introduced still open.
+      const path = join(profile, "downloads", "downloads.json");
+      const saved = JSON.parse(await readFile(path, "utf8")) as {
+        settings: { aggressiveDownloads?: boolean };
+      };
+      delete saved.settings.aggressiveDownloads;
+      await writeFile(path, JSON.stringify(saved));
+      await rm(join(held?.directory ?? "", "seg-000000.bin"));
+      network.ranges.length = 0;
+      network.sent = 0;
+      reopened = await launchDesktop(profile, false, environment);
+      const repaired = await mainDesktopPage(reopened);
+      await expect.poll(async () => (await entryFor(repaired, film.id))?.status).toBe("completed");
+      expect((await downloads(repaired)).settings.aggressiveDownloads).toBe(false);
+      expect(network.ranges).toEqual([0]);
+      expect(network.sent).toBe(SEGMENT);
+      expect((await heldFiles(profile))[0]?.bytes.equals(await readFile(film.path))).toBe(true);
+    }
   } finally {
     if (reopened) await closeDesktop(reopened);
     await proxy.close();

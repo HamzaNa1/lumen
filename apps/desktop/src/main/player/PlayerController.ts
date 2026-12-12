@@ -476,9 +476,16 @@ export class PlayerController extends EventEmitter {
     active.pendingMotion += 1;
     active.motionRevision += 1;
     try {
+      if (kind === "subtitle" && streamId !== null && streamId !== state.selectedSubtitleStreamId) {
+        this.state = { ...state, loadingSubtitleStreamId: streamId };
+        this.publish();
+      }
       await active.media.select(kind, streamId, state.positionSeconds);
       this.assertActive(active.session.sessionId);
-      this.state = this.withQuality(this.requireState(), active);
+      this.state = this.withQuality(
+        { ...this.requireState(), loadingSubtitleStreamId: null },
+        active,
+      );
       this.publish();
     } catch (cause) {
       if (!(cause instanceof MediaLoadCancelled)) this.failActive(active, cause);

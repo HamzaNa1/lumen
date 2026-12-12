@@ -92,19 +92,29 @@ test("real multitrack media exposes languages and roles and remembers independen
     expect(forced).toBeDefined();
     expect(sdh).toBeDefined();
     const sessionId = state?.sessionId ?? "";
-    await desktop.page.evaluate(
-      ({ sessionId, audio, subtitle }) =>
-        Promise.all([
+    const loading = await desktop.page.evaluate(
+      async ({ sessionId, audio, subtitle }) => {
+        const pending: string[] = [];
+        const unsubscribe = window.lumen.player.onState((state) => {
+          if (state?.selectedSubtitleStreamId === null && state.loadingSubtitleStreamId)
+            pending.push(state.loadingSubtitleStreamId);
+        });
+        await Promise.all([
           window.lumen.player.selectAudio(sessionId, audio),
           window.lumen.player.selectSubtitle(sessionId, subtitle),
-        ]),
+        ]);
+        unsubscribe();
+        return pending;
+      },
       { sessionId, audio: commentary?.id ?? "", subtitle: forced?.id ?? "" },
     );
+    expect(loading).toContain(forced?.id);
     await expect
       .poll(() => desktop.page.evaluate(() => window.lumen.player.state()))
       .toMatchObject({
         selectedAudioStreamId: commentary?.id,
         selectedSubtitleStreamId: forced?.id,
+        loadingSubtitleStreamId: null,
       });
     await expect
       .poll(() =>

@@ -113,13 +113,12 @@ export const ServerRoutesSection = ({
         >
           <TextField
             label="Route address"
-            hideLabel
             value={draft}
             onValueChange={(value) => {
               setDraft(value);
               setError(null);
             }}
-            placeholder="http://192.168.1.10:3210 or https://media.example"
+            placeholder="https://media.example"
             disabled={busy}
           />
           <Button type="submit" variant="primary" disabled={busy || draft.trim() === ""}>
@@ -127,7 +126,7 @@ export const ServerRoutesSection = ({
           </Button>
         </Form>
         {error === null ? null : (
-          <p className="form-error route-error" role="alert">
+          <p className="form-error" role="alert">
             <CircleAlert aria-hidden="true" size={15} />
             <span>{error}</span>
           </p>

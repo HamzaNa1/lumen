@@ -799,6 +799,7 @@ export const MediaPlayer = ({
                         label="Subtitles"
                         modal={false}
                         value={loadingSubtitleStreamId ?? selectedSubtitleStreamId ?? "off"}
+                        loading={loadingSubtitleStreamId !== null}
                         disabled={inactive}
                         options={[
                           {
@@ -808,9 +809,7 @@ export const MediaPlayer = ({
                           ...subtitleStreams.map((stream, index) => ({
                             value: stream.id,
                             label: markDefault(
-                              loadingSubtitleStreamId === stream.id
-                                ? `${subtitleLabels[index]} · Loading…`
-                                : (subtitleLabels[index] ?? ""),
+                              subtitleLabels[index] ?? "",
                               defaultTracks?.subtitle === stream.id,
                             ),
                           })),

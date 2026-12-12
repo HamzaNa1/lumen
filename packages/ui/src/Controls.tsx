@@ -5,7 +5,7 @@ import { Form as BaseForm } from "@base-ui/react/form";
 import { Input } from "@base-ui/react/input";
 import { Select } from "@base-ui/react/select";
 import { Switch } from "@base-ui/react/switch";
-import { Check, ChevronDown, X } from "lucide-react";
+import { Check, ChevronDown, LoaderCircle, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "./Button";
 
@@ -47,8 +47,10 @@ interface SelectFieldProps<T extends string> {
   readonly className?: string;
   readonly hideLabel?: boolean;
   readonly disabled?: boolean;
+  readonly loading?: boolean;
   readonly placeholder?: string;
   readonly modal?: boolean;
+  readonly alignItemWithTrigger?: boolean;
 }
 
 export const SelectField = <T extends string>({
@@ -59,8 +61,10 @@ export const SelectField = <T extends string>({
   className,
   hideLabel = false,
   disabled = false,
+  loading = false,
   placeholder = "Select an option",
   modal,
+  alignItemWithTrigger = true,
 }: SelectFieldProps<T>): React.ReactElement => (
   <Select.Root<T>
     value={value}
@@ -73,22 +77,31 @@ export const SelectField = <T extends string>({
   >
     <div className={`select-field${className === undefined ? "" : ` ${className}`}`}>
       <Select.Label className={hideLabel ? "sr-only" : "field-label"}>{label}</Select.Label>
-      <Select.Trigger className="select-trigger">
+      <Select.Trigger className="select-trigger" aria-busy={loading || undefined}>
         <Select.Value placeholder={placeholder} />
         <Select.Icon className="select-icon">
           <ChevronDown aria-hidden="true" size={15} />
+          {loading && <LoaderCircle className="select-loader" aria-hidden="true" size={15} />}
         </Select.Icon>
       </Select.Trigger>
     </div>
     <Select.Portal>
-      <Select.Positioner className="select-positioner" sideOffset={6}>
+      <Select.Positioner
+        className="select-positioner"
+        sideOffset={6}
+        alignItemWithTrigger={alignItemWithTrigger}
+      >
         <Select.Popup className="select-popup">
           <Select.List>
             {options.map((option) => (
               <Select.Item className="select-item" key={option.value} value={option.value}>
                 <Select.ItemText>{option.label}</Select.ItemText>
                 <Select.ItemIndicator className="select-indicator">
-                  <Check aria-hidden="true" size={14} />
+                  {loading ? (
+                    <LoaderCircle className="select-loader" aria-hidden="true" size={14} />
+                  ) : (
+                    <Check aria-hidden="true" size={14} />
+                  )}
                 </Select.ItemIndicator>
               </Select.Item>
             ))}
