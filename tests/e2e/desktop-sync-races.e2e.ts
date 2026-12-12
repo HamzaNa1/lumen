@@ -600,13 +600,22 @@ test("watch groups keep the local FFmpeg buffer from startup through pause and r
     (await wire.snapshot()).commands.filter((entry) => entry.command === "load").length;
   expect(await loads()).toBe(1);
   for (const target of [5, 10, 3]) {
+    const before = await loads();
     await page.evaluate(
       ({ itemId, target }) =>
         window.lumen.watch.action({ type: "pause", paused: true, itemId, positionSeconds: target }),
       { itemId, target },
     );
     await expect.poll(state).toMatchObject({ paused: true, positionSeconds: target });
-    const before = await loads();
+    await expect.poll(loads).toBe(before + 1);
+    // The replacement must start paused. Even a brief play advances the decoder past the hold.
+    await expect
+      .poll(async () => {
+        const { commands } = await wire.snapshot();
+        const load = commands.findLastIndex((entry) => entry.command === "load");
+        return commands.slice(load).find((entry) => entry.command === "pause");
+      })
+      .toMatchObject({ paused: true, error: "success" });
     await page.evaluate(
       ({ itemId, target }) =>
         window.lumen.watch.action({
@@ -619,7 +628,7 @@ test("watch groups keep the local FFmpeg buffer from startup through pause and r
     );
     await expect.poll(state).toMatchObject({ paused: false });
     await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(target);
-    expect(await loads()).toBe(before);
+    expect(await loads()).toBe(before + 1);
   }
   await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(6);
   await page.evaluate(() => window.lumen.player.stop());

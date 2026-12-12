@@ -4,6 +4,7 @@ export interface WireEntry {
   id: number;
   generation: number;
   command: string;
+  paused?: boolean;
   speed?: number;
   outcome: string;
   error: string | null;

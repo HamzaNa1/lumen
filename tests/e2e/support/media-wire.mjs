@@ -36,6 +36,7 @@ app.on("web-contents-created", (_event, contents) => {
       id,
       generation,
       command: command.kind,
+      paused: command.paused,
       speed: command.speed,
       outcome: "sent",
       error: null,

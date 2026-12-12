@@ -721,6 +721,12 @@ export class WatchPlaybackController<Server extends WatchServer = WatchServer> {
         }
       }
       const reposition = correction.seek !== null;
+      const applyPause = revisionChanged || state.paused !== playback.paused;
+      // Seeking can replace the decoder. It must start paused at a hold, never play past it.
+      if (applyPause && playback.paused) {
+        await this.player.pause(state.sessionId, true);
+        if (!current()) return;
+      }
       if (reposition) {
         this.correction.reset();
         await this.player.seek(state.sessionId, target);
@@ -728,8 +734,7 @@ export class WatchPlaybackController<Server extends WatchServer = WatchServer> {
       if (!current()) return;
       await this.setSpeed(reposition ? 1 : correction.speed, current);
       if (!current()) return;
-      if (revisionChanged || state.paused !== playback.paused)
-        await this.player.pause(state.sessionId, playback.paused);
+      if (applyPause && !playback.paused) await this.player.pause(state.sessionId, false);
       if (!current()) return;
       this.appliedRevision = group.revision;
       this.heldPosition = playback.waitingFor === undefined ? null : playback.positionSeconds;

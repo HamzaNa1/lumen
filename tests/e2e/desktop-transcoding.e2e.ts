@@ -7,10 +7,16 @@ import { latch, NetworkProxy } from "./support/proxy";
 import { repository } from "./support/server";
 
 // Fail one local output at the real media element, then let the server conversion play.
-const rejectFirstDecode = (page: import("@playwright/test").Page) =>
-  page.route("**/file", (route) => route.fulfill({ contentType: "video/mp4", body: "invalid" }), {
-    times: 1,
+// Keep routing active while Chromium starts the fallback request. Removing the last
+// route during that handoff can abort it before the bridge receives it.
+const rejectFirstDecode = (page: import("@playwright/test").Page) => {
+  let rejected = false;
+  return page.route("**/file", (route) => {
+    if (rejected) return route.continue();
+    rejected = true;
+    return route.fulfill({ contentType: "video/mp4", body: "invalid" });
   });
+};
 
 test.use({ mediaFaults: true });
 for (const kind of ["video", "audio", "both", "server"] as const)
