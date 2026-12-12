@@ -284,14 +284,6 @@ export const HomePage = (): React.ReactElement => {
   });
   const data = home.data;
   const retry = () => void home.refetch();
-  const contentRows = (items: ReadonlyArray<CatalogItem>, title: string, resume = false) =>
-    items.length === 0 ? null : (
-      <Shelf key={title} title={title}>
-        {items.map((item) => (
-          <HomeCard key={item.id} item={item} resume={resume} />
-        ))}
-      </Shelf>
-    );
   return (
     <div className="page">
       <PageHeader
@@ -339,8 +331,33 @@ export const HomePage = (): React.ReactElement => {
             items={data.continueWatching}
             canHide={data.canHideContinueWatching}
           />
-          {contentRows(data.nextUp, "Next up")}
-          {contentRows(data.continueListening, "Continue listening", true)}
+          {data.nextUp.length > 0 ? (
+            <Shelf title="Watch Next">
+              {data.nextUp.map((item) => {
+                const show = item.seriesTitle ?? item.placement?.show.title;
+                const code = episodeCode(item.seasonNumber, item);
+                return (
+                  <CatalogCard
+                    key={item.id}
+                    item={item}
+                    landscape
+                    title={show ?? item.title}
+                    subtitle={show ? [code, item.title].filter(Boolean).join(" · ") : code}
+                    badge={
+                      item.isNew ? <span className="new-episode-badge">New episode</span> : null
+                    }
+                  />
+                );
+              })}
+            </Shelf>
+          ) : null}
+          {data.continueListening.length > 0 ? (
+            <Shelf title="Continue listening">
+              {data.continueListening.map((item) => (
+                <HomeCard key={item.id} item={item} resume />
+              ))}
+            </Shelf>
+          ) : null}
           <Shelf title="My Media">
             {data.libraries.map((library) => {
               const latest = data.latest.find((row) => row.libraryId === library.id);

@@ -13,7 +13,13 @@ export const HomeContent = Schema.Struct({
   libraries: Schema.Array(LibrarySummary),
   continueWatching: Schema.Array(CatalogItem),
   continueListening: Schema.Array(CatalogItem),
-  nextUp: Schema.Array(CatalogItem),
+  nextUp: Schema.Array(
+    Schema.Struct({
+      ...CatalogItem.fields,
+      /** Recently added since the viewer last watched this show. Older servers omit it. */
+      isNew: Schema.optional(Schema.Boolean),
+    }),
+  ),
   latest: Schema.Array(
     Schema.Struct({
       libraryId: Uuid,

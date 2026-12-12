@@ -51,18 +51,18 @@ export const homeCardColumns = sql`id, libraryId, parentId, title, kind, duratio
 const nextUpCandidates = (
   userId: string,
   libraryIds: ReadonlyArray<string>,
-  scope: { cutoff: number } | { showId: string },
+  showId?: string,
 ) => sql`
   WITH items AS (${homeItems(userId, libraryIds)}),
   episodes AS (
     SELECT *, coalesce(indexNumberEnd, indexNumber) AS lastNumber FROM items
     WHERE kind = 'episode' AND showId IS NOT NULL AND seasonNumber > 0
-      ${"showId" in scope ? sql`AND showId = ${scope.showId}` : sql``}
+      ${showId === undefined ? sql`` : sql`AND showId = ${showId}`}
   ),
   shows AS (
     SELECT showId, max(activity) FILTER (WHERE completed = 1 OR resumePositionSeconds > 0) AS lastActivity
     FROM episodes GROUP BY showId
-    ${"cutoff" in scope ? sql`HAVING lastActivity >= ${scope.cutoff}` : sql``}
+    ${showId === undefined ? sql`HAVING lastActivity IS NOT NULL` : sql``}
   ),
   watched AS (
     SELECT *, row_number() OVER (PARTITION BY showId ORDER BY seasonNumber DESC, lastNumber DESC, id DESC) AS watchedRank
@@ -72,7 +72,8 @@ const nextUpCandidates = (
   -- combined file covered is passed over. One that also repeats watched episodes ranks by the
   -- first episode it adds, behind an entry starting at that episode.
   candidates AS (
-    SELECT e.*, coalesce(w.activity, a.lastActivity) AS lastWatched,
+    SELECT e.*, a.lastActivity,
+      max(e.resumePositionSeconds) OVER (PARTITION BY e.showId) AS pendingResume,
       row_number() OVER (PARTITION BY e.showId ORDER BY e.seasonNumber,
         CASE WHEN e.seasonNumber = w.seasonNumber AND e.indexNumber <= w.lastNumber
           THEN w.lastNumber + 1 ELSE e.indexNumber END,
@@ -88,16 +89,18 @@ const nextUpCandidates = (
 export const nextUpQuery = (
   userId: string,
   libraryIds: ReadonlyArray<string>,
-  cutoff: number,
+  newSinceMs: number,
 ) => sql`
-  ${nextUpCandidates(userId, libraryIds, { cutoff })}
-  SELECT ${homeCardColumns} FROM candidates
-  WHERE nextRank = 1 AND coalesce(resumePositionSeconds, 0) = 0
-  ORDER BY lastWatched DESC, id DESC LIMIT 24
+  ${nextUpCandidates(userId, libraryIds)}
+  SELECT ${homeCardColumns},
+    CASE WHEN addedAtMs > lastActivity AND addedAtMs >= ${newSinceMs} THEN addedAtMs END AS newAtMs
+  FROM candidates
+  WHERE nextRank = 1 AND coalesce(pendingResume, 0) = 0
+  ORDER BY newAtMs DESC, lastActivity DESC, id DESC LIMIT 24
 `;
 
 export const showNextUpQuery = (userId: string, libraryId: string, showId: string) => sql`
-  ${nextUpCandidates(userId, [libraryId], { showId })}
+  ${nextUpCandidates(userId, [libraryId], showId)}
   SELECT ${homeCardColumns} FROM candidates WHERE nextRank = 1
 `;
 
