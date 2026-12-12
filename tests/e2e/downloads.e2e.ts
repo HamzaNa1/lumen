@@ -587,6 +587,10 @@ test("the free-space limit pauses downloads but never playback, and cleanup rule
   await openSettings(page, "Downloads");
   await expect(page.getByText("10% of 100 MB: downloads pause at 10.0 MB free")).toBeVisible();
   const percent = page.getByRole("spinbutton", { name: "Free space limit percent" });
+  await percent.fill("4");
+  await percent.press("Enter");
+  await expect(percent).toBeFocused();
+  expect((await downloads(page)).settings.minimumFreeSpacePercent).toBe(10);
   await percent.fill("5");
   await percent.press("Enter");
   await expect
@@ -598,6 +602,7 @@ test("the free-space limit pauses downloads but never playback, and cleanup rule
   // Watched downloads go as soon as the rule says, unless the viewer keeps them.
   await page.getByRole("combobox", { name: "Delete watched downloads" }).click();
   await page.getByRole("option", { name: "Right after watching" }).click();
+  await page.getByRole("button", { name: "Save download settings" }).click();
   await expect
     .poll(async () => (await downloads(page)).settings.deleteWatchedAfter)
     .toBe("immediately");
@@ -677,6 +682,8 @@ test("the streaming cache keeps nothing by default, keeps recent streams within 
   await openSettings(page, "Downloads");
   await page.getByRole("combobox", { name: "Streaming cache" }).click();
   await page.getByRole("option", { name: "Low (0.5 GB)" }).click();
+  expect((await downloads(page)).settings.streamingCache).toBe("none");
+  await page.getByRole("button", { name: "Save download settings" }).click();
   await expect.poll(async () => (await downloads(page)).settings.streamingCache).toBe("low");
   await page.keyboard.press("Escape");
   await stream();

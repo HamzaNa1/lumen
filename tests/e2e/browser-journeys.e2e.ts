@@ -960,22 +960,23 @@ test("a rejected copied video retries with actual encoding", async ({ server, ad
   expect(await page.locator("video").getAttribute("src")).toContain("video=h264");
 });
 
-test("playback settings save languages and restore the saved quality when a change fails", async ({
+test("playback settings keep edits until saved, discarded or retried after failure", async ({
   server,
-  admin: _admin,
+  admin,
   page,
 }) => {
   await signIn(page, server);
   const settings = await openSettings(page);
   const original = settings.getByRole("radio", { name: "Original" });
   const auto = settings.getByRole("radio", { name: "Auto" });
+  const save = settings.getByRole("button", { name: "Save playback settings" });
   await expect(original).toBeChecked();
-  await page.route("**/api/v1/me/track-preferences", (route) => route.abort(), { times: 1 });
+  await expect(save).toBeDisabled();
   await original.press("ArrowRight");
-  await expect(settings.getByRole("alert")).toBeVisible();
-  await expect(original).toBeChecked();
-  await settings.getByRole("button", { name: "Retry" }).click();
   await expect(auto).toBeChecked();
+  await settings.getByRole("button", { name: "Discard changes" }).click();
+  await expect(original).toBeChecked();
+  await auto.click();
   const audio = settings.getByRole("combobox", { name: "Preferred audio" });
   await audio.click();
   await page.getByRole("option", { name: "French", exact: true }).click();
@@ -984,7 +985,28 @@ test("playback settings save languages and restore the saved quality when a chan
   await subtitles.click();
   await page.getByRole("option", { name: "English", exact: true }).click();
   await expect(subtitles).toHaveText("English");
-  await expect(subtitles).toBeEnabled();
+  await settings.getByRole("button", { name: "About", exact: true }).click();
+  await settings.getByRole("button", { name: "Playback", exact: true }).click();
+  await expect(auto).toBeChecked();
+  await expect(audio).toHaveText("French");
+  const preferences = () => server.api("/me/track-preferences", { token: admin.accessToken });
+  expect(await preferences()).toMatchObject({
+    quality: "original",
+    audioLanguage: "en",
+    subtitleLanguage: null,
+  });
+  await page.context().setOffline(true);
+  try {
+    await save.click();
+    await expect(settings.getByRole("alert")).toBeVisible();
+    await expect(auto).toBeChecked();
+    await expect(subtitles).toHaveText("English");
+  } finally {
+    await page.context().setOffline(false);
+  }
+  await settings.getByRole("button", { name: "Retry" }).click();
+  await expect(settings.getByRole("status")).toHaveText("Playback settings saved.");
+  await expect(save).toBeDisabled();
   await page.reload();
   await openSettings(page);
   await expect(auto).toBeChecked();
@@ -1012,6 +1034,8 @@ test("administrators configure transcoding from Settings and persist changes", a
   });
   await panel.getByRole("button", { name: "Save transcoding settings" }).click();
   try {
+    await expect(panel.getByRole("status")).toHaveText("Saving changes…");
+    await expect(panel.getByRole("button", { name: "Discard changes" })).toBeDisabled();
     await expect(panel.getByRole("switch", { name: /^Enable transcoding/ })).toBeDisabled();
     await expect(
       panel.getByRole("switch", { name: /^Allow software video encoding/ }),

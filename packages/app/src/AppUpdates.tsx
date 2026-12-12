@@ -1,9 +1,11 @@
 import type { AppUpdatesRuntime } from "@lumen/client/runtime";
-import type { AppUpdateStatus } from "@lumen/contracts";
 import { SwitchField, UpdateButton } from "@lumen/ui";
-import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CircleArrowUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useRuntime } from "./Runtime";
+import { SettingsForm } from "./SettingsForm";
+import { SettingsSection } from "./SettingsSection";
 
 const APP_UPDATES_KEY = ["app-updates"] as const;
 
@@ -86,26 +88,27 @@ export const AppUpdateSettings = ({
 }): React.ReactElement | null => {
   const queryClient = useQueryClient();
   const status = useAppUpdateStatus(updates);
-  const setAutomatic = useMutation({
-    mutationFn: (automatic: boolean) => updates.setAutomatic(automatic),
-    onMutate: (automatic) =>
-      queryClient.setQueryData<AppUpdateStatus>(APP_UPDATES_KEY, (current) =>
-        current === undefined ? current : { ...current, automatic },
-      ),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: APP_UPDATES_KEY }),
-  });
   const automatic = status.data?.automatic ?? null;
   if (automatic === null) return null;
   return (
-    <div className="settings-card">
-      <div className="settings-row">
-        <SwitchField
-          label="Update automatically"
-          description="New versions download in the background and install the next time Lumen starts."
-          checked={automatic}
-          onCheckedChange={(checked) => setAutomatic.mutate(checked)}
-        />
-      </div>
-    </div>
+    <SettingsForm
+      name="Update"
+      saved={{ automatic }}
+      save={async (value) => {
+        queryClient.setQueryData(APP_UPDATES_KEY, await updates.setAutomatic(value.automatic));
+      }}
+    >
+      {(value, change, saving) => (
+        <SettingsSection title="Desktop app" icon={CircleArrowUp}>
+          <SwitchField
+            label="Update automatically"
+            description="New versions download in the background and install the next time Lumen starts."
+            checked={value.automatic}
+            disabled={saving}
+            onCheckedChange={(automatic) => change({ automatic })}
+          />
+        </SettingsSection>
+      )}
+    </SettingsForm>
   );
 };

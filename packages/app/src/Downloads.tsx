@@ -3,7 +3,7 @@ import {
   type CatalogItem,
   type DeleteWatchedAfter,
   type DownloadEntry,
-  type DownloadSettingsPatch,
+  type DownloadState,
   MAX_FREE_SPACE_PERCENT,
   MIN_FREE_SPACE_PERCENT,
   type RemoveUnopenedAfter,
@@ -39,6 +39,7 @@ import {
 import { type ReactNode, useEffect, useState } from "react";
 import { episodeCode, errorMessage, plural } from "./format";
 import { useRuntime } from "./Runtime";
+import { SettingsForm } from "./SettingsForm";
 import { SettingsSection } from "./SettingsSection";
 import { PageHeader, useWorkspace } from "./Workspace";
 
@@ -609,25 +610,17 @@ const unopenedOptions: ReadonlyArray<{
 const FreeSpaceLimit = ({
   value,
   totalBytes,
-  disabled,
-  onCommit,
+  onChange,
 }: {
-  readonly value: number;
+  readonly value: string;
   readonly totalBytes: number;
-  readonly disabled: boolean;
-  readonly onCommit: (value: number) => void;
+  readonly onChange: (value: string) => void;
 }): React.ReactElement => {
-  const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
-  const parsed = Number(draft);
+  const percent = Number(value);
   const valid =
-    Number.isInteger(parsed) &&
-    parsed >= MIN_FREE_SPACE_PERCENT &&
-    parsed <= MAX_FREE_SPACE_PERCENT;
-  const percent = valid ? parsed : value;
-  const commit = (next: number) => {
-    if (next !== value) onCommit(next);
-  };
+    Number.isInteger(percent) &&
+    percent >= MIN_FREE_SPACE_PERCENT &&
+    percent <= MAX_FREE_SPACE_PERCENT;
   return (
     <div className="field">
       <span className="field-label">Free space limit</span>
@@ -640,10 +633,7 @@ const FreeSpaceLimit = ({
           max={MAX_FREE_SPACE_PERCENT}
           step={1}
           value={percent}
-          disabled={disabled}
-          onChange={(event) => setDraft(event.currentTarget.value)}
-          onPointerUp={(event) => commit(Number(event.currentTarget.value))}
-          onKeyUp={(event) => commit(Number(event.currentTarget.value))}
+          onChange={(event) => onChange(event.currentTarget.value)}
         />
         <label className="free-space-number">
           <input
@@ -652,22 +642,20 @@ const FreeSpaceLimit = ({
             min={MIN_FREE_SPACE_PERCENT}
             max={MAX_FREE_SPACE_PERCENT}
             step={1}
-            value={draft}
-            disabled={disabled}
+            required
+            value={value}
             aria-invalid={!valid}
-            onChange={(event) => setDraft(event.currentTarget.value)}
-            onBlur={() => (valid ? commit(parsed) : setDraft(String(value)))}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && valid) commit(parsed);
-            }}
+            onChange={(event) => onChange(event.currentTarget.value)}
           />
           <span aria-hidden="true">%</span>
         </label>
       </div>
       <p className="field-description">
-        {totalBytes > 0
-          ? `${percent}% of ${formatBytes(totalBytes)}: downloads pause at ${formatBytes(Math.ceil((totalBytes * percent) / 100))} free`
-          : "Downloads pause below this limit. Playback continues."}
+        {!valid
+          ? `Enter a whole number from ${MIN_FREE_SPACE_PERCENT} to ${MAX_FREE_SPACE_PERCENT}.`
+          : totalBytes > 0
+            ? `${percent}% of ${formatBytes(totalBytes)}: downloads pause at ${formatBytes(Math.ceil((totalBytes * percent) / 100))} free`
+            : "Downloads pause below this limit. Playback continues."}
       </p>
     </div>
   );
@@ -678,81 +666,99 @@ export const DownloadSettingsSection = (): React.ReactElement | null => {
   const runtime = useRuntime();
   const queryClient = useQueryClient();
   const state = useDownloadState();
-  const update = useMutation({
-    mutationFn: (patch: DownloadSettingsPatch) => {
-      if (runtime.downloads === null) throw new Error("Downloads are unavailable here");
-      return runtime.downloads.updateSettings(patch);
-    },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: DOWNLOADS_KEY }),
-  });
   const clear = useDownloadAction((downloads, _input: undefined) => downloads.clearCache());
-  if (runtime.downloads === null || state.data == null) return null;
+  const downloads = runtime.downloads;
+  if (downloads === null) return null;
+  if (state.isLoadingError)
+    return (
+      <div role="alert">
+        {errorMessage(state.error, "Could not load download settings")}
+        <Button onClick={() => void state.refetch()}>Retry</Button>
+      </div>
+    );
+  if (state.data == null) return null;
   const { settings, usage } = state.data;
   return (
-    <div className="settings-stack">
-      <SettingsSection
-        icon={HardDrive}
-        title="Device storage"
-        description="Cache recent streams for replay. The free space limit pauses downloads without interrupting playback."
-      >
-        <div className="settings-fields">
-          <div className="field">
-            <SelectField
-              label="Streaming cache"
-              value={settings.streamingCache}
-              disabled={update.isPending}
-              options={cacheOptions}
-              onValueChange={(streamingCache) => update.mutate({ streamingCache })}
-            />
-            {usage.cacheBytes > 0 ? (
-              <Button
-                className="clear-cache"
-                size="sm"
-                variant="ghost"
-                onClick={() => clear.mutate(undefined)}
-              >
-                Clear {formatBytes(usage.cacheBytes)}
-              </Button>
-            ) : null}
-          </div>
-          <FreeSpaceLimit
-            value={settings.minimumFreeSpacePercent}
-            totalBytes={usage.totalBytes}
-            disabled={update.isPending}
-            onCommit={(minimumFreeSpacePercent) => update.mutate({ minimumFreeSpacePercent })}
-          />
-        </div>
-      </SettingsSection>
-      <SettingsSection
-        icon={Clock}
-        title="Automatic cleanup"
-        description="Downloads marked to keep are never deleted automatically."
-      >
-        <div className="settings-fields">
-          <SelectField
-            label="Delete watched downloads"
-            value={settings.deleteWatchedAfter}
-            disabled={update.isPending}
-            options={watchedOptions}
-            onValueChange={(deleteWatchedAfter) => update.mutate({ deleteWatchedAfter })}
-          />
-          <SelectField
-            label="Remove downloads not opened in"
-            value={settings.removeUnopenedAfter}
-            disabled={update.isPending}
-            options={unopenedOptions}
-            onValueChange={(removeUnopenedAfter) => update.mutate({ removeUnopenedAfter })}
-          />
-        </div>
-      </SettingsSection>
-      {update.isError || clear.isError ? (
-        <p className="form-error" role="alert">
-          <CircleAlert aria-hidden="true" size={15} />
-          <span>
-            {errorMessage(update.error ?? clear.error, "Could not save download settings")}
-          </span>
-        </p>
-      ) : null}
-    </div>
+    <SettingsForm
+      name="Download"
+      saved={{ ...settings, minimumFreeSpacePercent: String(settings.minimumFreeSpacePercent) }}
+      save={async (_, { minimumFreeSpacePercent, ...changes }) => {
+        const saved = await downloads.updateSettings({
+          ...changes,
+          ...(minimumFreeSpacePercent === undefined
+            ? {}
+            : { minimumFreeSpacePercent: Number(minimumFreeSpacePercent) }),
+        });
+        queryClient.setQueryData<DownloadState>(
+          DOWNLOADS_KEY,
+          (current) => current && { ...current, settings: saved },
+        );
+      }}
+    >
+      {(value, change, saving) => (
+        <>
+          <SettingsSection
+            icon={HardDrive}
+            title="Device storage"
+            description="Cache recent streams for replay. The free space limit pauses downloads without interrupting playback."
+          >
+            <div className="settings-fields">
+              <div className="field">
+                <SelectField
+                  label="Streaming cache"
+                  value={value.streamingCache}
+                  disabled={saving}
+                  options={cacheOptions}
+                  onValueChange={(streamingCache) => change({ streamingCache })}
+                />
+                {usage.cacheBytes > 0 ? (
+                  <Button
+                    className="clear-cache"
+                    size="sm"
+                    variant="ghost"
+                    disabled={clear.isPending}
+                    onClick={() => clear.mutate(undefined)}
+                  >
+                    {clear.isPending ? "Clearing…" : `Clear ${formatBytes(usage.cacheBytes)}`}
+                  </Button>
+                ) : null}
+                {clear.isError ? (
+                  <p className="form-error" role="alert">
+                    {errorMessage(clear.error, "Could not clear cache")}
+                  </p>
+                ) : null}
+              </div>
+              <FreeSpaceLimit
+                value={value.minimumFreeSpacePercent}
+                totalBytes={usage.totalBytes}
+                onChange={(minimumFreeSpacePercent) => change({ minimumFreeSpacePercent })}
+              />
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            icon={Clock}
+            title="Automatic cleanup"
+            description="Downloads marked to keep are never deleted automatically."
+          >
+            <div className="settings-fields">
+              <SelectField
+                label="Delete watched downloads"
+                value={value.deleteWatchedAfter}
+                disabled={saving}
+                options={watchedOptions}
+                onValueChange={(deleteWatchedAfter) => change({ deleteWatchedAfter })}
+              />
+              <SelectField
+                label="Remove downloads not opened in"
+                value={value.removeUnopenedAfter}
+                disabled={saving}
+                options={unopenedOptions}
+                onValueChange={(removeUnopenedAfter) => change({ removeUnopenedAfter })}
+              />
+            </div>
+          </SettingsSection>
+        </>
+      )}
+    </SettingsForm>
   );
 };

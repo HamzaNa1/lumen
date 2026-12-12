@@ -1938,7 +1938,7 @@ button.nav-item {
   overflow-y: auto;
   padding: 24px var(--settings-gutter);
 }
-.settings-dialog-body:has(> .transcoding-form) {
+.settings-dialog-body:has(> .settings-form) {
   padding: 0;
 }
 .settings-dialog .dialog-close-floating {
@@ -2171,11 +2171,11 @@ button.nav-item {
   gap: 16px;
 }
 .settings-stack {
-  gap: 24px;
+  gap: var(--settings-spacing);
 }
 .settings-stack > :is(.settings-section, .switch-field):not(:first-child) {
   border-top: 1px solid var(--border-strong);
-  padding-top: 24px;
+  padding-top: var(--settings-spacing);
 }
 .settings-section h3 {
   display: flex;
@@ -2255,28 +2255,32 @@ button.nav-item {
   outline: 2px solid var(--accent-ring);
   outline-offset: 2px;
 }
+.settings-quality .field-description {
+  grid-column: 1 / -1;
+}
 @container (max-width: 520px) {
   .settings-quality {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
-.transcoding-form {
+.settings-form {
   display: flex;
   flex-direction: column;
   height: 100%;
 }
-.transcoding-body {
+.settings-form-body {
+  --settings-spacing: clamp(14px, 3.5cqi, 24px);
   flex: 1;
   overflow-y: auto;
-  padding: 24px var(--settings-gutter);
+  padding: var(--settings-spacing) var(--settings-gutter);
 }
-.transcoding-body fieldset {
+.settings-form-body > fieldset {
   min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
-.transcoding-footer {
+.settings-footer {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2284,15 +2288,44 @@ button.nav-item {
   padding: 14px var(--settings-gutter);
   border-top: 1px solid var(--border);
 }
-.transcoding-footer .dialog-actions {
+.settings-footer .dialog-actions {
   flex-wrap: wrap;
   margin: 0 0 0 auto;
 }
-.transcoding-footer .button-primary {
+.settings-footer .button-primary {
   min-width: 84px;
 }
-.transcoding-footer .form-error {
+.settings-footer p {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
   overflow-wrap: anywhere;
+  font-size: 12.5px;
+}
+.settings-footer p:empty {
+  display: none;
+}
+.settings-footer p:not(.form-success, .settings-save-error) {
+  color: var(--text-secondary);
+}
+.settings-footer svg {
+  flex: none;
+}
+.settings-save-error {
+  flex: 1 1 240px;
+  color: var(--danger-text);
+}
+.settings-quality input:disabled {
+  cursor: default;
+}
+@container (max-width: 440px) {
+  .settings-form-body :is(.settings-section, .settings-fields) {
+    gap: 10px;
+  }
+  .settings-footer {
+    padding-block: 10px;
+  }
 }
 .settings-card {
   border: 1px solid var(--border);
