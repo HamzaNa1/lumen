@@ -76,7 +76,7 @@ const useDownloadState = () => {
 };
 
 /** The active account's downloads, or null where media cannot be kept on this device. */
-const useAccountDownloads = (): ReadonlyArray<DownloadEntry> | null => {
+export const useAccountDownloads = (): ReadonlyArray<DownloadEntry> | null => {
   const { account } = useWorkspace();
   const state = useDownloadState();
   if (state.data == null) return null;
@@ -481,8 +481,10 @@ const groupDownloads = (
   const groups = new Map<string, { key: string; title: string; entries: DownloadEntry[] }>();
   for (const entry of entries) {
     const show = entry.item.placement?.show;
-    const key = show?.id ?? (entry.item.kind === "episode" ? "episodes" : "movies");
-    const title = show?.title ?? (entry.item.kind === "episode" ? "Episodes" : "Movies");
+    const category =
+      entry.item.kind === "track" ? "Music" : entry.item.kind === "episode" ? "Episodes" : "Movies";
+    const key = show?.id ?? category.toLowerCase();
+    const title = show?.title ?? category;
     const group = groups.get(key) ?? { key, title, entries: [] };
     group.entries.push(entry);
     groups.set(key, group);
@@ -514,7 +516,7 @@ export const DownloadsPage = (): React.ReactElement => {
         <EmptyState
           icon={Download}
           title="Downloads need the desktop app"
-          message="Use Lumen Desktop to keep movies and episodes for later."
+          message="Use Lumen Desktop to keep movies, episodes and music for later."
         />
       </div>
     );
@@ -527,7 +529,7 @@ export const DownloadsPage = (): React.ReactElement => {
         title="Downloads"
         subtitle={
           entries.length === 0
-            ? "Keep movies and episodes on this device to watch later."
+            ? "Keep movies, episodes and music on this device for later."
             : `${plural(entries.length, "item")} · ${formatBytes(total)}`
         }
         actions={
@@ -556,7 +558,7 @@ export const DownloadsPage = (): React.ReactElement => {
         <EmptyState
           icon={Download}
           title="Nothing downloaded yet"
-          message="Download a movie or an episode from its page. Downloads play even without a connection to the server."
+          message="Download a movie, an episode or music from its page. Downloads play even without a connection to the server."
         />
       ) : (
         groupDownloads(entries).map((group) => (

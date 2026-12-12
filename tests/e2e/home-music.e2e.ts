@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { MusicPage } from "@lumen/contracts";
 import { openDatabase } from "./support/database";
 import { expect, type Item, password, repository, test } from "./support/server";
 
@@ -111,7 +112,7 @@ test("music files are scanned into artists and albums, resumes independently and
   const library = await server.library(token, "music", []);
   const albumPath = join(library.path, "E2E Artist", "E2E Album");
   await mkdir(albumPath, { recursive: true });
-  for (const [index, title] of ["First Song", "Second Song"].entries())
+  for (const [index, title] of ["First Song", "Second Song", "Encore"].entries())
     execFileSync(
       "ffmpeg",
       [
@@ -131,14 +132,46 @@ test("music files are scanned into artists and albums, resumes independently and
         "-metadata",
         "album=E2E Album",
         "-metadata",
-        `track=${index + 1}`,
+        `track=${index === 2 ? 1 : 2 - index}/2`,
+        "-metadata",
+        `disc=${index === 2 ? 2 : 1}/2`,
         join(albumPath, `${title}.mkv`),
       ],
       { timeout: 15000 },
     );
   await server.scan(token, library.id);
+  const music = `/music?libraryId=${library.id}`;
+  const artists = await server.api<MusicPage>(`${music}&view=artists`, { token });
+  expect(artists.collections).toMatchObject([{ title: "E2E Artist", count: 1 }]);
+  const albums = await server.api<MusicPage>(
+    `${music}&view=albums&artistId=${artists.collections[0]?.id}`,
+    { token },
+  );
+  expect(albums.collections).toMatchObject([{ title: "E2E Album", count: 3 }]);
+  const album = `${music}&view=tracks&albumId=${albums.collections[0]?.id}&limit=1`;
+  const first = await server.api<MusicPage>(album, { token });
+  expect(first.tracks).toMatchObject([
+    { title: "Second Song", trackNumber: 1, discNumber: 1, available: true },
+  ]);
+  const second = await server.api<MusicPage>(`${album}&cursor=${first.nextCursor}`, { token });
+  expect(second.tracks).toMatchObject([{ title: "First Song", trackNumber: 2, discNumber: 1 }]);
+  const last = await server.api<MusicPage>(`${album}&cursor=${second.nextCursor}`, { token });
+  expect(last.tracks).toMatchObject([{ title: "Encore", trackNumber: 1, discNumber: 2 }]);
+  expect(last.nextCursor).toBeNull();
+  await server.api("/users", {
+    token,
+    body: {
+      username: "outsider",
+      displayName: "Outsider",
+      password,
+      libraryAccess: { scope: "selected", libraryIds: [] },
+    },
+  });
+  const outsider = await server.login("outsider");
+  await server.api(album, { token: outsider.accessToken, status: 403 });
   const search = await server.api<{ items: Item[] }>("/search?q=Song", { token });
   expect(search.items.map((item) => item.title).sort()).toEqual(["First Song", "Second Song"]);
+  expect(search.items.map((item) => item.id)).toContain(first.tracks[0]?.id);
   const song = search.items[0];
   const playback = await server.play(token, song?.id ?? "");
   expect(
@@ -165,8 +198,19 @@ test("music files are scanned into artists and albums, resumes independently and
   expect(home.continueListening).toEqual([]);
   expect(home.latest.find((row) => row.libraryId === library.id)?.items.length).toBeGreaterThan(0);
   await server.api(`/playback/sessions/${playback.sessionId}`, { token, method: "DELETE" });
+  await rename(library.path, `${library.path}-offline`);
+  await server.scan(token, library.id);
+  expect((await server.api<MusicPage>(album, { token })).tracks).toMatchObject([
+    { id: first.tracks[0]?.id, available: false },
+  ]);
+  await rename(`${library.path}-offline`, library.path);
+  await server.scan(token, library.id, "full");
+  expect((await server.api<MusicPage>(album, { token })).tracks).toMatchObject([
+    { id: first.tracks[0]?.id, available: true },
+  ]);
   await rm(join(albumPath, "First Song.mkv"));
   await rm(join(albumPath, "Second Song.mkv"));
+  await rm(join(albumPath, "Encore.mkv"));
   await writeFile(join(library.path, "mounted.txt"), "This root is available");
   await server.scan(token, library.id);
   for (const query of ["Song", "E2E Artist", "E2E Album"])
@@ -175,4 +219,5 @@ test("music files are scanned into artists and albums, resumes independently and
         .items,
     ).toEqual([]);
   expect(await server.items(token, library.id)).toEqual([]);
+  expect((await server.api<MusicPage>(album, { token })).tracks).toEqual([]);
 });

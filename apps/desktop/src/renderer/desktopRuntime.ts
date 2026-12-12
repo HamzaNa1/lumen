@@ -52,6 +52,7 @@ export const createDesktopRuntime = (bridge: DesktopBridge): LumenRuntime => ({
   catalog: {
     home: bridge.library.home,
     libraries: bridge.library.list,
+    music: bridge.library.music,
     items: bridge.library.items,
     itemDetails: bridge.library.itemDetails,
     itemChildren: bridge.library.itemChildren,
@@ -67,6 +68,8 @@ export const createDesktopRuntime = (bridge: DesktopBridge): LumenRuntime => ({
   admin: bridge.admin,
   artwork: { url: artworkUrl },
   playback: {
+    startMusic: bridge.player.startMusic,
+    stopMusic: bridge.player.stopMusic,
     start: async (itemId, startAtSeconds, title, replaces) => {
       await bridge.player.start(itemId, startAtSeconds, title, replaces);
     },

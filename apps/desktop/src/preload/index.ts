@@ -45,6 +45,7 @@ const api: DesktopBridge = {
   library: {
     home: () => invoke("library:home"),
     list: () => invoke("library:list"),
+    music: (query) => invoke("library:music", query),
     items: (libraryId, cursor = null) => invoke("library:items", { libraryId, cursor }),
     itemDetails: (itemId) => invoke("library:item-details", itemId),
     episodeOrder: (itemId) => invoke("library:episode-order", itemId),
@@ -97,6 +98,8 @@ const api: DesktopBridge = {
     artwork: (id) => invoke("downloads:artwork", id),
   },
   player: {
+    startMusic: (input) => invoke("player:start-music", input),
+    stopMusic: () => invoke("player:stop-music"),
     inline: composesVideo(process.platform),
     onFailure: subscribe("player:failure"),
     resetTrack: (sessionId, kind) => invoke("player:reset-track", { sessionId, kind }),

@@ -31,6 +31,7 @@ import {
   useState,
 } from "react";
 import { episodeCode, kindLabel, libraryCount, plural, resumeLabel } from "./format";
+import { MusicLibrary } from "./music/MusicPages";
 import { useRuntime } from "./Runtime";
 import {
   ARTWORK_SIZE,
@@ -433,6 +434,14 @@ export const LibraryPage = (): React.ReactElement => {
   const { scope } = useWorkspace();
   const libraries = useLibraries(scope);
   const library = libraries.data?.find((entry) => entry.id === libraryId);
+  if (library?.kind === "music")
+    return (
+      <MusicLibrary
+        key={library.id}
+        library={library}
+        fallback={<LibraryGrid library={library} />}
+      />
+    );
   if (library !== undefined) return <LibraryGrid key={library.id} library={library} />;
   if (libraries.isLoading)
     return (

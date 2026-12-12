@@ -33,6 +33,7 @@ import {
   runtimeOf,
 } from "./format";
 import { ItemSettings } from "./ItemSettings";
+import { TrackDetails } from "./music/MusicPages";
 import { useRuntime } from "./Runtime";
 import {
   ARTWORK_SIZE,
@@ -122,9 +123,9 @@ const MediaActions = ({
       ) : (
         <PlayButton item={item} seasonNumber={seasonNumber} />
       )}
-      {item.kind === "movie" || item.kind === "episode" ? (
+      {playableKinds.has(item.kind) ? (
         <>
-          <WatchedButton item={item} />
+          {item.kind === "track" ? null : <WatchedButton item={item} />}
           {!unavailable || download !== null ? (
             <DeviceOnly>
               <DownloadButton item={item} entry={download} />
@@ -339,6 +340,10 @@ const MovieDetails = ({ itemId }: { readonly itemId: string }): React.ReactEleme
   const details = useItemDetails(itemId);
   if (details.data === undefined) return <DetailsPending query={details} />;
   const { item } = details.data;
+  if (item.kind === "track")
+    return (
+      <TrackDetails item={catalogItem(details.data)} actions={<MediaActions details={details} />} />
+    );
   return (
     <div className="details-page">
       <DetailsHeader

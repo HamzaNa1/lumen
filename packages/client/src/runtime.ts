@@ -23,6 +23,9 @@ import type {
   ManagedUser,
   MetadataMatchOptions,
   MetadataMatchSelection,
+  MusicPage,
+  MusicQuery,
+  MusicStart,
   PlaybackInfo,
   PlayerAction,
   PlayerDisplay,
@@ -78,6 +81,7 @@ export interface AccountsRuntime {
 export interface CatalogRuntime {
   readonly home: () => Promise<HomeResult>;
   readonly libraries: () => Promise<ReadonlyArray<LibrarySummary>>;
+  readonly music: (query: MusicQuery) => Promise<MusicPage | null>;
   readonly items: (libraryId: string, cursor?: string | null) => Promise<CatalogItemPage>;
   readonly itemDetails: (itemId: string) => Promise<CatalogItemDetails>;
   readonly itemChildren: (itemId: string, cursor?: string | null) => Promise<CatalogItemPage>;
@@ -175,6 +179,8 @@ export interface TrackSettingsRuntime {
 }
 
 export interface PlaybackRuntime {
+  readonly startMusic: (input: MusicStart) => Promise<void>;
+  readonly stopMusic: () => Promise<void>;
   readonly resetTrack: (sessionId: string, kind: TrackKind) => Promise<PlayerState>;
   readonly retryTrackMemory: (sessionId: string) => Promise<PlayerState>;
   /** Gives up saving the track choices that failed to save, which clears the error. */
@@ -306,3 +312,5 @@ export interface LumenRuntime {
   /** Null where the platform's player cannot upscale; the browser does so on its own. */
   readonly superResolution: SuperResolutionRuntime | null;
 }
+
+export * from "./playback/MusicQueue.ts";

@@ -25,6 +25,8 @@ import {
   MediaChapter,
   MetadataMatchOptions,
   type MetadataMatchSelection,
+  MusicPage,
+  type MusicQuery,
   normalizeOrigin,
   PlayableMedia,
   PlayableStream,
@@ -629,6 +631,14 @@ export class ServerApi {
 
   async libraries(): Promise<ReadonlyArray<LibrarySummary>> {
     return this.request("/api/v1/libraries", {}, librarySchema);
+  }
+
+  async music(query: MusicQuery): Promise<MusicPage | null> {
+    if (this.serverIdentity?.capabilities?.musicBrowse !== true) return null;
+    const params = new URLSearchParams({ limit: "100" });
+    for (const [key, value] of Object.entries(query))
+      if (value !== undefined) params.set(key, value);
+    return this.request(`/api/v1/music?${params}`, {}, MusicPage);
   }
 
   async items(libraryId: string, cursor: string | null = null): Promise<CatalogItemPage> {

@@ -6,6 +6,7 @@ import { HomePage, LibraryIndexPage, LibraryPage, SearchPage } from "./BrowsePag
 import { DownloadsPage } from "./Downloads";
 import { EpisodePage, ItemPage, SeasonPage, ShowPage } from "./ItemPages";
 import { JobLogPage } from "./JobLogPage";
+import { AlbumPage, ArtistPage } from "./music/MusicPages";
 import { PlayerPage } from "./PlayerPage";
 
 const rootRoute = createRootRoute({ component: App });
@@ -19,6 +20,20 @@ const libraryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/library/$libraryId",
   component: LibraryPage,
+  validateSearch: (search: Record<string, unknown>): { music?: "albums" | "artists" | "tracks" } =>
+    search.music === "albums" || search.music === "tracks" || search.music === "artists"
+      ? { music: search.music }
+      : {},
+});
+const artistRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/library/$libraryId/artist/$artistId",
+  component: ArtistPage,
+});
+const albumRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/library/$libraryId/album/$albumId",
+  component: AlbumPage,
 });
 const searchRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -86,6 +101,8 @@ const routeTree = rootRoute.addChildren([
   homeRoute,
   libraryIndexRoute,
   libraryRoute,
+  artistRoute,
+  albumRoute,
   searchRoute,
   itemRoute,
   showRoute,

@@ -1225,9 +1225,9 @@ export class HtmlMediaPlayer {
   }
 
   private async fail(cause: Error): Promise<void> {
-    this.generation += 1;
+    const generation = ++this.generation;
     await this.stopActive();
-    this.onFailure(cause);
+    if (generation === this.generation) this.onFailure(cause);
   }
 
   private stopActive({

@@ -12,6 +12,7 @@ import {
   test,
 } from "./support/desktop";
 import { encode } from "./support/encode";
+import { musicLibrary } from "./support/music";
 import { latch, NetworkProxy } from "./support/proxy";
 
 test("desktop connects through real IPC, persists its account and window, and never exposes tokens to the renderer", async ({
@@ -490,4 +491,58 @@ test("cancelling a server response while the player reads it keeps the desktop r
     media.closeAllConnections();
     await new Promise<void>((resolve) => media.close(() => resolve()));
   }
+});
+
+test("MPV plays music without a video surface and hands off to video", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await musicLibrary(server, admin.accessToken);
+  await server.library(admin.accessToken, "movies", ["Film.mp4"]);
+  const { page } = desktop;
+  await connectDesktop(page, server);
+  const album = await page.evaluate(
+    (libraryId) => window.lumen.library.music({ libraryId, view: "albums" }),
+    library.id,
+  );
+  await page.getByRole("link", { name: "music", exact: true }).click();
+  if (album) {
+    await page.getByRole("link", { name: "Daylight", exact: true }).click();
+    await page.getByRole("button", { name: "Play album" }).click();
+  } else {
+    await page
+      .getByRole("button", { name: "Play Slow Motion", exact: true })
+      .click({ force: true });
+  }
+  const state = () => page.evaluate(() => window.lumen.player.state());
+  await expect.poll(async () => (await state())?.positionSeconds ?? 0).toBeGreaterThan(0);
+  if (album) {
+    const first = (await state())?.sessionId;
+    await page.getByRole("button", { name: "Next track" }).click();
+    await expect
+      .poll(async () => {
+        const player = await state();
+        return player && player.sessionId !== first && player.positionSeconds > 0;
+      })
+      .toBe(true);
+    const second = (await state())?.sessionId;
+    await page.evaluate((id) => window.lumen.player.seek(id, 10_000), second ?? "");
+    await expect(
+      page.getByRole("region", { name: "Music player" }).getByText("Coastline"),
+    ).toBeVisible();
+    await expect.poll(async () => (await state())?.positionSeconds ?? 0).toBeGreaterThan(0);
+  }
+  const session = (await state())?.sessionId;
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Pause track" })).toBeVisible();
+  expect((await state())?.sessionId).toBe(session);
+  await page.getByRole("button", { name: "Play Film", exact: true }).first().click({ force: true });
+  await expect
+    .poll(async () => {
+      const player = await state();
+      return player && player.sessionId !== session && player.positionSeconds > 0;
+    })
+    .toBe(true);
+  await expect(page.getByRole("region", { name: "Music player" })).toHaveCount(0);
 });

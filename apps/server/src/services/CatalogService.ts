@@ -1,4 +1,10 @@
-import { type CatalogItem, nextEpisode, previousEpisode } from "@lumen/contracts";
+import {
+  type CatalogItem,
+  type MusicPage,
+  type MusicQuery,
+  nextEpisode,
+  previousEpisode,
+} from "@lumen/contracts";
 import {
   albums,
   artists,
@@ -42,6 +48,7 @@ import {
 } from "./CatalogColumns";
 import { placeEpisodes, showEpisodes } from "./EpisodePlacement";
 import { showNextUpQuery } from "./HomeQueries";
+import { musicRows } from "./MusicCatalog";
 
 type WatchInput = Schema.Schema.Type<typeof WatchStateBody>;
 type FavoriteInput = Schema.Schema.Type<typeof FavoriteBody>;
@@ -59,6 +66,12 @@ const decodeCursor = (cursor: string | null | undefined): number => {
 };
 
 export interface CatalogServiceShape {
+  readonly music: (
+    principal: AuthPrincipal,
+    query: MusicQuery,
+    limit: number,
+    nowMs: number,
+  ) => Effect.Effect<MusicPage, unknown>;
   readonly listItems: (
     principal: AuthPrincipal,
     libraryId: string | null,
@@ -144,6 +157,36 @@ export const makeCatalogService = Effect.gen(function* () {
   const database = yield* Database;
   const repositories = yield* Repositories;
   const access = yield* AccessControl;
+
+  const music: CatalogServiceShape["music"] = Effect.fn("Catalog.music")(
+    function* (principal, query, limit, nowMs) {
+      const offset = decodeCursor(query.cursor);
+      if (!Number.isSafeInteger(offset)) return yield* badRequest("Invalid cursor");
+      if (!(yield* access.accessibleLibraryIds(principal, nowMs)).includes(query.libraryId))
+        return yield* forbidden("Library access denied");
+      const rows = musicRows(database, query);
+      const tracks =
+        query.view === "tracks"
+          ? yield* rows
+              .tracks(principal.user.id)
+              .limit(limit + 1)
+              .offset(offset)
+          : [];
+      const collections =
+        query.view === "tracks"
+          ? []
+          : yield* rows
+              .collections()
+              .limit(limit + 1)
+              .offset(offset);
+      return {
+        tracks: tracks.slice(0, limit),
+        collections: collections.slice(0, limit),
+        nextCursor:
+          tracks.length + collections.length > limit ? encodeCursor(offset + limit) : null,
+      };
+    },
+  );
 
   const listItems: CatalogServiceShape["listItems"] = Effect.fn("Catalog.listItems")(
     function* (principal, libraryId, input, nowMs) {
@@ -693,6 +736,7 @@ export const makeCatalogService = Effect.gen(function* () {
     },
   );
   return {
+    music,
     listItems,
     updateItemMetadata,
     listItemChildren,

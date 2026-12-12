@@ -1,4 +1,4 @@
-import type { LumenRuntime } from "@lumen/client/runtime";
+import type { LumenRuntime, MusicQueue } from "@lumen/client/runtime";
 import {
   type AccountSummary,
   type ArtworkRef,
@@ -28,6 +28,8 @@ import { useRuntime } from "./Runtime";
 export const ACCOUNTS_KEY = ["accounts"] as const;
 
 export interface WorkspaceValue {
+  readonly music: MusicQueue;
+  readonly grouped: boolean;
   readonly account: AccountSummary;
   /** The server cannot be reached; what is downloaded still plays. */
   readonly offline: boolean;
@@ -113,7 +115,7 @@ export const refreshWatchProgress = (client: QueryClient, scope: readonly unknow
   client.invalidateQueries({
     queryKey: scope,
     predicate: (query) =>
-      ["home", "items", "item", "children", "next-up", "search"].includes(
+      ["home", "music", "items", "item", "children", "next-up", "search"].includes(
         String(query.queryKey[scope.length]),
       ),
   });
