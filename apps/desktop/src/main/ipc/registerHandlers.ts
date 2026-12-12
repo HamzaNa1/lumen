@@ -14,13 +14,10 @@ import {
   FrameStep,
   IpcLibraryItems,
   IpcLibrarySearch,
-  IpcPlayerSurfaceBounds,
   LibraryAccess,
   MetadataMatchSelection,
   normalizeOrigin,
   type PlaybackInfo,
-  PlayerAction,
-  PlayerDisplay,
   type ServerDiscovery,
   sendsTokenInClear,
   sortServerRoutes,
@@ -39,13 +36,11 @@ import { hasSessionToken, RouteManager } from "../api/RouteManager";
 import { ServerClient, ServerHttpError } from "../api/ServerClient";
 import type { ArtworkCache } from "../artwork/ArtworkCache";
 import type { Account, DownloadManager } from "../downloads/DownloadManager";
-import { bundledMpvVersion } from "../player/MpvProcess";
+import { ffmpegVersion } from "../player/Decoder";
 import type { PlaybackBridge } from "../player/PlaybackBridge";
 import { type PlaybackClient, withOfflineFallback } from "../player/PlaybackClient";
 import { type PlayerController, watchPlayerFor } from "../player/PlayerController";
-import type { PlayerOverlayWindow } from "../player/PlayerOverlayWindow";
 import { playerFullscreen } from "../player/PlayerWindowState";
-import type { VideoSettingsStore } from "../player/VideoSettingsStore";
 import type { AppUpdates } from "../updates/AppUpdates";
 
 const decode = <S extends Schema.Decoder<unknown, never>>(schema: S, value: unknown): S["Type"] =>
@@ -85,9 +80,7 @@ export interface IpcDependencies {
   readonly bridge: PlaybackBridge;
   readonly installationId: string;
   readonly window: BrowserWindow;
-  readonly overlay: PlayerOverlayWindow | undefined;
   readonly updates: AppUpdates;
-  readonly videoSettings: VideoSettingsStore;
 }
 
 const activeClient = (dependencies: IpcDependencies): ServerClient => {
@@ -128,9 +121,8 @@ const activeConnectionId = (dependencies: IpcDependencies): string => {
 export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
   const fullscreen = playerFullscreen(dependencies.window);
   const watch = new WatchPlaybackController(watchPlayerFor(dependencies.player), (status) => {
-    for (const window of [dependencies.window, dependencies.overlay?.window]) {
-      if (window && !window.isDestroyed()) window.webContents.send("watch:state", status);
-    }
+    if (!dependencies.window.isDestroyed())
+      dependencies.window.webContents.send("watch:state", status);
   });
   const onPlayerFailure = (message: string) => watch.playerFailed(new Error(message));
   const onDownloadsChange = () => {
@@ -202,7 +194,6 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     activeActivation = null;
     current.cancel();
   };
-  let playerDisplay: PlayerDisplay | null = null;
   const endAccountActivity = async (
     ...connectionIds: ReadonlyArray<string | undefined>
   ): Promise<void> => {
@@ -749,12 +740,9 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
   let surfaceRevision = 0;
   handle("player:surface", async (_event, raw) => {
     const revision = ++surfaceRevision;
-    const bounds = decode(Schema.NullOr(IpcPlayerSurfaceBounds), raw);
-    await dependencies.player.setSurface(bounds);
-    if (revision === surfaceRevision) {
-      dependencies.overlay?.setVisible(bounds !== null);
-      watch.setSurfaceReady(bounds !== null);
-    }
+    const ready = decode(Schema.Boolean, raw);
+    if (!ready) await dependencies.player.stop();
+    if (revision === surfaceRevision) watch.setSurfaceReady(ready);
     return { ok: true };
   });
   handle("player:select-audio", async (_event, raw) => {
@@ -789,25 +777,8 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
       sync: watch.syncInfo(),
     }),
   );
-  handle("player:super-resolution", () => dependencies.videoSettings.superResolution());
-  handle("player:set-super-resolution", async (_event, raw) => {
-    const enabled = await dependencies.videoSettings.setSuperResolution(
-      decode(Schema.Boolean, raw),
-    );
-    dependencies.player.refreshSuperResolution();
-    return enabled;
-  });
   handle("player:state", async () => dependencies.player.getState());
   handle("player:timeline", async () => dependencies.player.playbackTimeline());
-  handle("player:display", async (_event, raw) => {
-    playerDisplay = decode(PlayerDisplay, raw);
-    dependencies.overlay?.window.webContents.send("player:display", playerDisplay);
-  });
-  handle("player:display-state", async () => playerDisplay);
-  handle("player:overlay-action", async (_event, raw) => {
-    const action = decode(PlayerAction, raw);
-    dependencies.window.webContents.send("player:overlay-action", action);
-  });
   handle("player:fullscreen", async (_event, raw) => fullscreen(decode(Schema.Boolean, raw)));
   handle("player:fullscreen-state", async () => dependencies.window.isFullScreen());
   handle("player:stop", async () => {
@@ -868,7 +839,7 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
   );
   handle("app:versions", async () => ({
     client: app.getVersion(),
-    mpv: { version: await bundledMpvVersion(process.resourcesPath, process.cwd()) },
+    ffmpeg: await ffmpegVersion(),
   }));
   handle("updates:status", async () => dependencies.updates.status);
   handle("updates:download", () => dependencies.updates.download());

@@ -2,34 +2,13 @@ import type { LumenRuntime, PlayerSurface } from "@lumen/client/runtime";
 import { artworkUrl } from "../shared/artworkUrl";
 import type { DesktopBridge } from "../shared/bridge";
 
-/**
- * Reports the surface in CSS pixels. The presentation backend owns native sizing
- * and drawing; the application only owns the element and its lifetime.
- */
-const mountNativeSurface = (
-  bridge: DesktopBridge,
-  element: HTMLElement,
-  onError: (cause: unknown) => void,
-): PlayerSurface => {
+const mountSurface = (bridge: DesktopBridge, element: HTMLElement): PlayerSurface => {
   element.dataset.lumenVideoSurface = "";
-  const syncSurface = async (): Promise<void> => {
-    const bounds = element.getBoundingClientRect();
-    if (bounds.width < 1 || bounds.height < 1) return;
-    await bridge.player.surface({
-      x: Math.round(bounds.x),
-      y: Math.round(bounds.y),
-      width: Math.round(bounds.width),
-      height: Math.round(bounds.height),
-    });
-  };
-  const ready = syncSurface();
-  const observer = new ResizeObserver(() => void syncSurface().catch(onError));
-  observer.observe(element);
   return {
-    ready,
+    ready: bridge.player.surface(true).then(() => undefined),
     release: () => {
-      observer.disconnect();
-      void bridge.player.surface(null).catch(() => undefined);
+      delete element.dataset.lumenVideoSurface;
+      void bridge.player.surface(false).catch(() => undefined);
     },
   };
 };
@@ -81,7 +60,6 @@ export const createDesktopRuntime = (bridge: DesktopBridge): LumenRuntime => ({
     dismissTrackMemoryError: bridge.player.dismissTrackMemoryError,
     selectSubtitle: bridge.player.selectSubtitle,
     info: bridge.player.info,
-    // MPV starts playback without waiting for the viewer, so there is never anything to allow.
     allowPlayback: async () => undefined,
     stop: async () => {
       await bridge.player.stop();
@@ -89,21 +67,13 @@ export const createDesktopRuntime = (bridge: DesktopBridge): LumenRuntime => ({
     state: bridge.player.state,
     onState: bridge.player.onState,
     onFailure: bridge.player.onFailure,
-    mountSurface: (element, onError) => mountNativeSurface(bridge, element, onError),
+    mountSurface: (element) => mountSurface(bridge, element),
     fullscreen: bridge.player.fullscreen,
     fullscreenState: bridge.player.fullscreenState,
     onFullscreenChange: bridge.player.onFullscreenChange,
-    presentation: bridge.player.inline
-      ? { kind: "inline" }
-      : {
-          kind: "external",
-          display: bridge.player.display,
-          onAction: bridge.player.onOverlayAction,
-        },
     nativeAudio: { output: bridge.player.audioOutput },
   },
   watch: bridge.watch,
   downloads: bridge.downloads,
   appUpdates: bridge.updates,
-  superResolution: bridge.superResolution,
 });

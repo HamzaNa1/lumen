@@ -10,7 +10,6 @@ export const suites: Record<string, Suite> = {
   "transport-timeouts.e2e.ts": { runtime: "api", products: ["server"] },
   "transport.e2e.ts": { runtime: "api", products: ["server", "desktop"] },
   "desktop-route-manager.e2e.ts": { runtime: "api", products: ["desktop"] },
-  "desktop-super-resolution.e2e.ts": { runtime: "api", products: ["desktop"] },
   "server-routes.e2e.ts": { runtime: "api", products: ["server"] },
   "client-boundaries.e2e.ts": { runtime: "api", products: ["server", "desktop"] },
   "authentication.e2e.ts": { runtime: "api", products: ["server"] },

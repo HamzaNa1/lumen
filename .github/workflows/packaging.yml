@@ -69,7 +69,16 @@ jobs:
       - uses: ./.github/actions/setup-apt-mirrors
         if: runner.os == 'Linux'
       - run: bun run check:desktop typecheck
-      - uses: ./.github/actions/bundle-mpv
+      - name: Install FFmpeg
+        shell: bash
+        env:
+          E2E_NATIVE: 'false'
+        run: bash scripts/setup-e2e-runtime.sh
+      - name: Bundle the built-in player
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then brew install dylibbundler; fi
+          bash apps/desktop/scripts/bundle-player.sh
       - run: bun run --cwd apps/desktop build
       - name: Load the macOS release certificate
         if: runner.os == 'macOS' && inputs.release-certificate

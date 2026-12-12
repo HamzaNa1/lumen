@@ -28,13 +28,19 @@ interface HeldCapability {
   readonly sessionId?: string;
 }
 
-/** Converted pieces in the quality the stream picks, as one HLS stream for MPV. */
+/** Converted pieces in the quality the stream picks, as one HLS stream for the player. */
 interface AdaptiveCapability {
   readonly adaptive: AdaptiveStream;
   readonly active: () => boolean;
 }
 
-type Capability = ProxiedCapability | HeldCapability | AdaptiveCapability;
+interface DecodedCapability {
+  readonly open: () => Readable;
+  readonly active: () => boolean;
+  started?: boolean;
+}
+
+type Capability = DecodedCapability | ProxiedCapability | HeldCapability | AdaptiveCapability;
 interface Transfer {
   readonly controller: AbortController;
   readonly response: ServerResponse;
@@ -153,7 +159,27 @@ export class PlaybackBridge {
       response.writeHead(405, { allow: "GET, HEAD" }).end();
       return;
     }
+    if ("open" in entry) {
+      if (entry.started) return void response.writeHead(410).end();
+      response.writeHead(200, {
+        "content-type": "video/mp4",
+        "cache-control": "no-store",
+        "accept-ranges": "none",
+      });
+      if (request.method === "HEAD") return void response.end();
+      entry.started = true;
+      const transfer = this.track(capability, response);
+      try {
+        await pipeline(entry.open(), response, { signal: transfer.controller.signal });
+      } catch {
+        response.destroy();
+      } finally {
+        transfer.finish();
+      }
+      return;
+    }
     if ("adaptive" in entry) {
+      response.setHeader("Access-Control-Allow-Origin", "*");
       await entry.adaptive
         .serve(segments.slice(1).join("/"), request.method, response)
         .catch(() => {

@@ -215,6 +215,9 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   await expect
     .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused), often)
     .toBe(true);
+  await expect(page.getByRole("button", { name: "Resume playback" })).toBeVisible();
+  await page.clock.runFor(4000);
+  await expect(page.locator(".media-player-console")).toBeHidden();
   await page.mouse.move(x + 15, y);
   await expect(page.getByRole("region", { name: "Media player" })).toHaveClass(/controls-visible/);
   await expect(page.locator(".media-player-timeline .media-slider-indicator")).toBeVisible();
@@ -224,6 +227,20 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
       .locator(".media-player-timeline .media-slider-indicator")
       .evaluate((el) => el.getBoundingClientRect().width),
   ).toBeGreaterThan(0);
+  const toolbar = page.locator(".media-player-console");
+  await page.clock.runFor(4000);
+  await expect(toolbar).toBeHidden();
+  // The pointer can enter the player without a subsequent mousemove.
+  await page.locator(".media-player-video-hit-target").dispatchEvent("pointerover", {
+    pointerType: "mouse",
+  });
+  await expect(toolbar).toBeVisible();
+  await toolbar.hover();
+  await page.clock.runFor(4000);
+  await expect(toolbar).toBeVisible();
+  await page.mouse.move(x, y);
+  await page.clock.runFor(4000);
+  await expect(toolbar).toBeHidden();
 });
 
 test("chapter buttons step between a file's chapters and are absent from a file without them", async ({

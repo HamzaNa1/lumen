@@ -72,11 +72,11 @@ test("browser sign-in protects cookies, restores routes and propagates logout ac
     "General",
     "Transcoding",
   ]);
-  // The web app ships inside its server, so it reports the server's version, and has no MPV.
+  // The web app ships inside its server, so it reports the server's version, and has no FFmpeg.
   await categories.getByRole("button", { name: "About" }).click();
   await expect(settingsValue(settings, "App")).toHaveText(serverVersion);
   await expect(settingsValue(settings, "Server")).toHaveText(serverVersion);
-  await expect(settings.getByText("MPV", { exact: true })).toHaveCount(0);
+  await expect(settings.getByText("FFmpeg", { exact: true })).toHaveCount(0);
   await categories.getByRole("button", { name: "General" }).click();
   await expect(settings.getByRole("button", { name: "Rename…" })).toBeVisible();
   await page.keyboard.press("Escape");

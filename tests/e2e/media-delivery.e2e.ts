@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFile, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type DownloadTicket, type PlayerSession, subtitleUrl } from "@lumen/contracts";
-import { encode } from "./support/encode";
+import { encode, encodeHdrChart } from "./support/encode";
 import { expect, password, repository, test } from "./support/server";
 
 test("scanned media streams exact bytes with scoped grants, range and conditional request semantics", async ({
@@ -238,6 +238,65 @@ test("transcoding produces playable H264/AAC, supports offsets and retains grant
     method: "DELETE",
   });
   expect((await server.request(url, { headers })).status).toBe(404);
+});
+
+test("single and adaptive video conversions map PQ highlights and shadows to SDR", async ({
+  server,
+  admin,
+}, testInfo) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  await encodeHdrChart(join(library.path, "Colors.mkv"));
+  await server.scan(admin.accessToken, library.id);
+  const [item] = await server.items(admin.accessToken, library.id);
+  const playback = await server.play(admin.accessToken, item?.id ?? "");
+  const headers = { authorization: `Bearer ${playback.grantToken}` };
+  for (const [file, path] of [
+    ["converted.mp4", "?transcode=1&video=h264&audio=aac&start=1"],
+    ["adaptive.ts", "/adaptive/0/360p/0.ts"],
+  ] as const) {
+    const response = await server.request(playback.streamUrl + path, { headers });
+    expect(response.status).toBe(200);
+    const output = testInfo.outputPath(file);
+    await writeFile(output, Buffer.from(await response.arrayBuffer()));
+    const frame = execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-i",
+      output,
+      "-frames:v",
+      "1",
+      "-pix_fmt",
+      "gray",
+      "-f",
+      "rawvideo",
+      "pipe:1",
+    ]);
+    const gray = (index: number) => frame[640 * 180 + index * 64 + 32];
+    expect.soft(gray(4), file).toBeGreaterThanOrEqual(25);
+    expect.soft(gray(4), file).toBeLessThanOrEqual(43);
+    expect.soft(gray(9), file).toBeGreaterThanOrEqual(185);
+    const tags = execFileSync(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=color_range,color_space,color_transfer,color_primaries",
+        "-of",
+        "json",
+        output,
+      ],
+      { encoding: "utf8" },
+    );
+    expect.soft(JSON.parse(tags).streams[0], file).toMatchObject({
+      color_range: "tv",
+      color_space: "bt709",
+      color_primaries: "bt709",
+      color_transfer: "iec61966-2-1",
+    });
+  }
 });
 
 test("adaptive conversion cuts every quality and restart at the same source times", async ({

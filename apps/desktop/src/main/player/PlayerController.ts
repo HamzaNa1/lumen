@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
-import { release } from "node:os";
+
 import {
   describePlayback,
-  measuredRate,
   measuredSize,
+  mediaBufferSettled,
   PlaybackDiagnostics,
   PlaybackSessionReporter,
   PlaybackUnavailableError,
@@ -17,52 +17,30 @@ import {
 import {
   type AudioOutput,
   DEFAULT_TRACK_PREFERENCES,
-  type Dimensions,
   type FrameStep,
-  type IpcPlayerSurfaceBounds,
   isWatchCompleted,
+  type MediaCommand,
   type PlayerSession,
   type PlayerState,
   type TrackKind,
 } from "@lumen/contracts";
-import { app, powerSaveBlocker } from "electron";
+import { powerSaveBlocker } from "electron";
 import type { ServerClient } from "../api/ServerClient";
 import { ignoreFailure } from "../failures";
 import { mediaSpecOf } from "../media-store/MediaFile";
 import type { MediaStore } from "../media-store/MediaStore";
-import { collectAudioDiagnostics } from "./AudioDiagnostics";
 import { AudioSettingsStore } from "./AudioSettingsStore";
-import type { CompositorSurface } from "./CompositorSurface";
+import { DesktopMediaSource, type HeldMedia, openHeldMedia } from "./DesktopMediaSource";
+import { MediaDecodeFailure, type MediaElement, MediaLoadCancelled } from "./MediaElement";
 import { MediaPreload } from "./MediaPreload";
-import { mpvBufferedAhead, mpvBufferedRanges, mpvReadAheadFull } from "./MpvCache";
-import { MpvIpc, MpvIpcFailure } from "./MpvIpc";
-import {
-  type HeldMedia,
-  isDecoderError,
-  MediaDecodeFailure,
-  MediaLoadCancelled,
-  MpvMediaSource,
-  mediaFailure,
-  openHeldMedia,
-} from "./MpvMediaSource";
-import { MpvProcess } from "./MpvProcess";
-import type { MpvSurface } from "./MpvSurface";
-import { sampleMpvPlayback } from "./MpvSynchronization";
 import type { PlaybackBridge } from "./PlaybackBridge";
 import type { PlaybackClient } from "./PlaybackClient";
-import { superResolutionFilter } from "./SuperResolution";
-import { VideoSettingsStore } from "./VideoSettingsStore";
-
 export interface PlayerControllerOptions {
   readonly bridge: PlaybackBridge;
-  readonly surface: MpvSurface | CompositorSurface;
+  readonly element: MediaElement;
   readonly onState: (state: PlayerState | null) => void;
   /** Where the viewer's volumes and audio output are kept; forgotten on exit when omitted. */
   readonly audioSettings?: AudioSettingsStore;
-  /** Whether video is upscaled; never when omitted. */
-  readonly videoSettings?: VideoSettingsStore;
-  /** The pixels of the display the player is on, which upscaled video fills. */
-  readonly displaySize?: () => Dimensions;
   /** Keeps the bytes of what plays; without it every stream is proxied as it arrives. */
   readonly store?: MediaStore;
   /** Told what plays and how far it has got, on the reporting cadence. */
@@ -76,62 +54,27 @@ interface ActiveSession {
   readonly session: PlayerSession;
   readonly client: PlaybackClient;
   readonly connectionId: string;
-  readonly process: MpvProcess;
-  readonly ipc: MpvIpc;
-  readonly media: MpvMediaSource;
+  readonly media: DesktopMediaSource;
   readonly reporter: PlaybackSessionReporter;
   recovering: boolean;
   selection: TrackSelectionController | null;
   motionRevision: number;
   pendingMotion: number;
   stopping: Promise<void> | null;
-  /** False until this session asks MPV for its file; earlier events belong to the file it replaced. */
-  loaded: boolean;
   /** Whether the item after this one has been asked for, which happens once per session. */
   preloadAsked: boolean;
-  /** Removes what this session listens to on an MPV that outlives it. */
-  readonly detach: () => void;
 }
-
-interface PlaybackResources {
-  readonly reporter: PlaybackSessionReporter | null;
-  readonly process: MpvProcess | null;
-  readonly ipc: MpvIpc | null;
-  readonly media: MpvMediaSource | null;
-}
-
-const AUDIO_RESTART_TIMEOUT_MS = 15_000;
-const PLAYER_STARTUP_TIMEOUT_MS = 15_000;
-const CACHE_STATE_TIMEOUT_MS = 100;
-/** A player slower than this to stop is replaced rather than waited on. */
-const HANDOFF_STOP_TIMEOUT_MS = 500;
-
-const sumOfCounts = (...values: ReadonlyArray<unknown>): number | null => {
-  const counts = values.filter((value): value is number => typeof value === "number");
-  return counts.length === 0 ? null : counts.reduce((total, count) => total + count, 0);
-};
-
-const isPropertyUnavailable = (cause: unknown): boolean =>
-  cause instanceof Error && cause.message.includes("property unavailable");
 
 export class PlayerController extends EventEmitter {
   private readonly bridge: PlaybackBridge;
-  private readonly surface: MpvSurface | CompositorSurface;
+  private readonly element: MediaElement;
   private readonly onState: (state: PlayerState | null) => void;
   private readonly audioSettings: AudioSettingsStore;
-  private readonly videoSettings: VideoSettingsStore;
-  private readonly displaySize: () => Dimensions;
-  /** The video filter each MPV runs, which outlives a session when the next item reuses it. */
-  private readonly videoFilters = new WeakMap<
-    MpvProcess,
-    { readonly filter: string; readonly size: Dimensions | null }
-  >();
-  private videoFilterChange: Promise<void> = Promise.resolve();
   private readonly store: MediaStore | undefined;
   private readonly preload: MediaPreload | null;
   private readonly onProgress: PlayerControllerOptions["onProgress"];
   private active: ActiveSession | null = null;
-  private startingProcess: MpvProcess | null = null;
+
   private state: PlayerState | null = null;
   private refreshing: ActiveSession | null = null;
   private startGeneration = 0;
@@ -139,7 +82,6 @@ export class PlayerController extends EventEmitter {
   private diagnostics = new PlaybackDiagnostics();
   private diagnosticsItemId: string | null = null;
   private starved = false;
-  private intentionalPause = false;
   private lastBufferSampleMs = 0;
   private displaySleepBlocker: number | null = null;
   /** The connection to each server as measured, kept from one playback to the next. */
@@ -148,11 +90,9 @@ export class PlayerController extends EventEmitter {
   constructor(options: PlayerControllerOptions) {
     super();
     this.bridge = options.bridge;
-    this.surface = options.surface;
+    this.element = options.element;
     this.onState = options.onState;
     this.audioSettings = options.audioSettings ?? AudioSettingsStore.inMemory();
-    this.videoSettings = options.videoSettings ?? VideoSettingsStore.inMemory();
-    this.displaySize = options.displaySize ?? (() => ({ width: 0, height: 0 }));
     this.store = options.store;
     this.preload =
       options.store === undefined
@@ -173,12 +113,10 @@ export class PlayerController extends EventEmitter {
     const diagnostics =
       this.diagnosticsItemId === input.itemId ? this.diagnostics : new PlaybackDiagnostics();
     diagnostics.record("playback_requested", {});
-    const reused = await this.handOff();
-    if (reused === null) await this.stopActive();
-    let playerProcess: MpvProcess | null = reused?.process ?? null;
-    let ipc: MpvIpc | null = reused?.ipc ?? null;
+    const replacing = this.state !== null;
+    await this.stopActive(replacing);
     let sessionReporter: PlaybackSessionReporter | null = null;
-    let media: MpvMediaSource | null = null;
+    let media: DesktopMediaSource | null = null;
     let held: Promise<HeldMedia | null> | null = null;
     let startedActive: ActiveSession | null = null;
     const startAtSeconds =
@@ -199,7 +137,6 @@ export class PlayerController extends EventEmitter {
       );
       sessionReporter = reporter;
       if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
-      // What the player reads first is fetched while MPV starts, not when it asks.
       if (this.store !== undefined) {
         held = openHeldMedia({
           store: this.store,
@@ -212,50 +149,17 @@ export class PlayerController extends EventEmitter {
         // A file that failed to open is reported by the load that awaits it.
         held.catch(ignoreFailure);
       }
-      if (playerProcess === null || ipc === null) {
-        const spawned = MpvProcess.start({
-          cwd: process.cwd(),
-          resourcesPath: process.resourcesPath,
-          videoOutputArguments: this.surface.prepare(),
-          onFrame: (frame) => {
-            if (this.surface.kind === "compositor") this.surface.frame(frame);
-          },
-          onFailure: (error) => {
-            if (this.active?.process === spawned) this.failActive(this.active, error);
-          },
-          onExit: () => {
-            if (this.active?.process === spawned)
-              this.failActive(this.active, new Error("MPV has exited"));
-          },
-        });
-        playerProcess = spawned;
-        this.startingProcess = spawned;
-        if (this.surface.kind === "compositor")
-          this.surface.connect(spawned, (error) => {
-            if (this.active?.process === spawned) this.failActive(this.active, error);
-          });
-        await spawned.frames?.initialized;
-        if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
-        const connected = new MpvIpc();
-        ipc = connected;
-        await connected.connect(spawned);
-        connected.on("disconnected", (cause: Error) => {
-          if (this.active?.ipc === connected) this.failActive(this.active, cause);
-        });
-        await connected.command(["request_log_messages", "error"], PLAYER_STARTUP_TIMEOUT_MS);
-        // request_log_messages runs on MPV's IPC thread; wait for the main thread (and Linux VO
-        // probing) to finish starting with the same 15 s budget the native video helper gets.
-        if (!spawned.frames)
-          await connected.command(["get_property", "mpv-version"], PLAYER_STARTUP_TIMEOUT_MS);
-      }
-      diagnostics.record("player_ready", { reused: reused !== null });
-      if (this.startingProcess === playerProcess) this.startingProcess = null;
-      if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
+      diagnostics.record("player_ready", { replacing });
+      const { audioOutput } = this.audioSettings.current;
+      const { volume, muted } = this.audioSettings.volumeFor(session.titleId ?? null);
       const estimator = this.estimators.get(input.client.serverOrigin) ?? new ThroughputEstimator();
       this.estimators.set(input.client.serverOrigin, estimator);
-      media = new MpvMediaSource({
+      media = new DesktopMediaSource({
         estimator,
-        ipc,
+        element: this.element,
+        volume,
+        muted,
+        audioOutput,
         bridge: this.bridge,
         client: input.client,
         session,
@@ -265,7 +169,6 @@ export class PlayerController extends EventEmitter {
         ...(held === null ? {} : { held }),
         ...(this.store === undefined ? {} : { fetchImpl: this.store.fetchImpl }),
       });
-      const sessionIpc = ipc;
       const onMediaFailure = (cause: Error) => {
         if (active.media.loading || active.recovering || this.active !== active) return;
         if (active.media.transcoded && this.state?.paused) {
@@ -282,38 +185,10 @@ export class PlayerController extends EventEmitter {
           });
         } else this.failActive(active, cause);
       };
-      const onEnd = (event: { reason?: string; file_error?: string }) => {
-        if (!active.loaded) return;
-        diagnostics.record("media_end", {
-          reason: ["eof", "error", "stop", "quit", "redirect"].includes(event.reason ?? "")
-            ? (event.reason ?? "unknown")
-            : "unknown",
-          positionSeconds: this.state?.positionSeconds ?? null,
-          loading: active.media.loading,
-        });
-        if (event.reason === "error")
-          onMediaFailure(mediaFailure(event.file_error ?? "Media playback failed"));
-        else if (
-          event.reason === "eof" &&
-          this.active === active &&
-          this.state !== null &&
-          !active.media.loading
-        ) {
-          this.state = { ...this.state, ended: true };
-          this.publish();
-        }
-      };
-      const onVideoReconfig = () => void this.syncSuperResolution(active);
-      const onLog = (event: { text?: string }) => {
-        if (active.loaded && isDecoderError(event.text ?? ""))
-          onMediaFailure(new MediaDecodeFailure("MPV could not decode the media"));
-      };
       const active: ActiveSession = {
         session,
         client: input.client,
         connectionId: input.connectionId,
-        process: playerProcess,
-        ipc,
         media,
         reporter,
         recovering: false,
@@ -321,37 +196,17 @@ export class PlayerController extends EventEmitter {
         motionRevision: 0,
         pendingMotion: 0,
         stopping: null,
-        loaded: false,
         preloadAsked: false,
-        detach: () => {
-          sessionIpc.off("end-file", onEnd);
-          sessionIpc.off("log-message", onLog);
-          sessionIpc.off("video-reconfig", onVideoReconfig);
-        },
       };
       startedActive = active;
       this.active = active;
-      sessionIpc.on("end-file", onEnd);
-      sessionIpc.on("log-message", onLog);
-      sessionIpc.on("video-reconfig", onVideoReconfig);
-      // MPV keeps what was set for the previous item; a watch group may have changed its speed.
-      if (reused !== null) await ipc.command(["set_property", "speed", 1]);
-      const { audioOutput } = this.audioSettings.current;
-      const { volume, muted } = this.audioSettings.volumeFor(session.titleId ?? null);
-      await ipc.command(["set_property", "audio-channels", audioOutput]);
-      await ipc.command(["set_property", "volume", volume]);
-      await ipc.command(["set_property", "mute", muted ? "yes" : "no"]);
-      active.loaded = true;
+      this.element.onFailure = onMediaFailure;
+      active.media.paused = input.paused ?? false;
       await active.media.start(startAtSeconds);
       // Whatever was preloaded and not taken was for another item.
       this.preload?.drop();
       if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
       const streams = active.media.streams;
-      active.media.paused = input.paused ?? false;
-      await ipc.command(["set_property", "pause", input.paused === true ? "yes" : "no"]);
-      if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
-      await this.surface.show();
-      if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
       diagnostics.record("playback_ready", {});
       this.state = this.withQuality(
         {
@@ -393,12 +248,11 @@ export class PlayerController extends EventEmitter {
           this.publish();
         },
       });
-      this.intentionalPause = input.paused ?? false;
       this.publish();
       return this.sanitized(session);
     } catch (cause) {
       if (generation === this.startGeneration) this.preload?.drop();
-      if (this.startingProcess === playerProcess) this.startingProcess = null;
+
       diagnostics.record(
         generation === this.startGeneration ? "playback_failure" : "playback_cancelled",
         { stage: "startup" },
@@ -407,15 +261,9 @@ export class PlayerController extends EventEmitter {
         if (this.active === startedActive) await this.stopActive();
         else await startedActive.stopping;
       } else {
-        if (this.active === null && generation === this.startGeneration) this.surface.hide();
-        // Until the media source exists, nothing else lets go of the file.
         if (media === null) void held?.then((opened) => opened?.release(), ignoreFailure);
-        await this.cleanup({
-          reporter: sessionReporter,
-          process: playerProcess,
-          ipc,
-          media,
-        });
+        media?.close();
+        await sessionReporter?.end();
       }
       throw cause;
     }
@@ -423,35 +271,36 @@ export class PlayerController extends EventEmitter {
 
   async pause(sessionId: string, paused: boolean): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
-    active.media.paused = paused;
-    if (active.media.loading) {
-      this.intentionalPause = paused;
-      this.state = { ...this.requireState(), paused };
-      this.publish();
-      return this.requireState();
-    }
+    const { media } = active;
     const previous = this.requireState();
+    media.paused = paused;
+    const requested = {
+      ...previous,
+      paused,
+      buffering: !paused && (media.loading || media.interrupted || previous.buffering === true),
+    };
+    this.state = requested;
+    this.publish();
+    if (media.loading || (media.interrupted && paused)) return requested;
     try {
-      if (!paused && previous.paused && active.media.transcoded)
-        await this.reloadConverted(active, previous.positionSeconds);
-      else await this.motion(active, ["set_property", "pause", paused ? "yes" : "no"]);
+      if (media.interrupted) await this.reloadMedia(active, previous.positionSeconds);
+      else await this.motion(active, { kind: "pause", paused });
     } catch (cause) {
-      this.emitError(cause);
+      if (this.active === active && this.state === requested) {
+        media.paused = previous.paused;
+        this.state = previous;
+        this.publish();
+      }
+      if (!(cause instanceof MediaLoadCancelled)) this.emitError(cause);
       throw cause;
     }
     this.assertActive(sessionId);
-    const sample = this.state === previous;
-    this.intentionalPause = paused;
-    this.state = { ...this.requireState(), paused };
-    this.publish();
-    if (paused) {
-      const state = sample
-        ? await this.samplePosition(active, this.requireState())
-        : this.requireState();
-      // The pause already holds; what the server makes of the save is not something to wait on.
-      // A session stopped while its position was sampled saves its own final position instead.
-      if (this.active === active) void active.reporter.saveProgress(state);
+    if (paused && this.state === requested) {
+      const state = await this.samplePosition(active, requested);
+      if (this.active === active && media.paused && !media.loading)
+        void active.reporter.saveProgress(state);
     }
+    this.assertActive(sessionId);
     return this.requireState();
   }
 
@@ -461,11 +310,16 @@ export class PlayerController extends EventEmitter {
       throw new Error("Invalid position");
     this.state = { ...this.requireState(), positionSeconds, ended: false };
     const { media } = active;
-    if (media.transcoded) await this.reloadConverted(active, positionSeconds);
-    else {
-      // The bridge stops holding out for a better piece that MPV reads only to seek past.
+    this.publish();
+    if (media.streaming || media.loading) {
+      try {
+        await this.reloadMedia(active, positionSeconds);
+      } catch (cause) {
+        if (!(cause instanceof MediaLoadCancelled)) throw cause;
+      }
+    } else {
       media.adaptive?.setPosition(positionSeconds);
-      await this.motion(active, ["seek", positionSeconds, "absolute+exact"]);
+      await this.motion(active, { kind: "seek", position: positionSeconds });
     }
     this.assertActive(sessionId);
     this.publish();
@@ -474,72 +328,75 @@ export class PlayerController extends EventEmitter {
 
   async frameStep(sessionId: string, step: FrameStep): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
-    // A conversion restarts wherever it is sought to, so it has no neighbouring frames to show.
-    if (!active.media.ready || active.media.transcoded) return this.requireState();
-    if (step < 0) await this.motion(active, ["frame-back-step"]);
-    else {
-      const fps = await this.command(active, ["get_property", "container-fps"]).catch(() => null);
-      // An exact seek half a frame ahead shows the next frame. MPV's `frame-step` would play it
-      // instead, unpausing for that frame and its sound.
-      await this.motion(
-        active,
-        typeof fps === "number" && fps > 0 ? ["seek", 0.5 / fps, "relative+exact"] : ["frame-step"],
-      );
-    }
-    this.assertActive(sessionId);
-    return this.requireState();
+    const state = this.requireState();
+    if (!active.media.ready || !state.paused || active.media.transcoded) return state;
+    const fps = active.media.info?.frameRate ?? 24;
+    return this.seek(
+      sessionId,
+      Math.max(0, Math.min(state.durationSeconds ?? Infinity, state.positionSeconds + step / fps)),
+    );
+  }
+
+  // A slow sample must not block a watch group change behind the current buffer check.
+  private watchSample(active: ActiveSession) {
+    return this.element.request({ kind: "sample" }, 100).catch((cause) => {
+      if (cause instanceof PlaybackUnavailableError && this.active === active) throw cause;
+      return null;
+    });
   }
 
   async buffer(sessionId: string): Promise<PlayerBuffer> {
     const active = this.requireActive(sessionId);
-    if (!active.media.ready) return { aheadSeconds: 0, starved: false, settled: false };
-    try {
-      // Until a seek has finished, the cache still describes the position MPV is leaving.
-      if ((await this.command(active, ["get_property", "seeking"])) !== false)
-        return { aheadSeconds: 0, starved: false, settled: false };
-      const cache = await this.command(active, ["get_property", "demuxer-cache-state"]);
-      const starved = (await this.command(active, ["get_property", "paused-for-cache"])) === true;
-      // MPV reads ahead of playback, paused or not, but only as far as its read-ahead allows, which
-      // for converted pieces is shorter than a watch group waits for.
-      return { aheadSeconds: mpvBufferedAhead(cache), starved, settled: mpvReadAheadFull(cache) };
-    } catch (cause) {
-      // MPV drops playback properties briefly before reporting idle; command() already probed idle-active.
-      if (isPropertyUnavailable(cause)) return { aheadSeconds: 0, starved: false, settled: false };
-      throw cause;
-    }
+    const empty = { aheadSeconds: 0, starved: false, settled: false };
+    if (active.media.interrupted) throw new PlaybackUnavailableError();
+    if (!active.media.ready || active.pendingMotion > 0) return empty;
+    const revision = active.motionRevision;
+    const sample = await this.watchSample(active);
+    if (
+      !sample ||
+      sample.seeking ||
+      this.active !== active ||
+      !active.media.ready ||
+      revision !== active.motionRevision
+    )
+      return empty;
+    const range = sample.ranges.find(
+      (r) => r.startSeconds <= sample.position && r.endSeconds >= sample.position,
+    );
+    const aheadSeconds =
+      active.media.adaptive?.bufferAheadSeconds ??
+      (range?.endSeconds ?? sample.position) - sample.position;
+    // A fragmented MP4 can report just the duration of the fragments received so far.
+    const duration = active.media.streaming ? active.session.durationSeconds : sample.duration;
+    const position = sample.position + active.media.offset;
+    const toEnd = sample.ended || (duration !== null && position + aheadSeconds >= duration - 0.1);
+    return {
+      aheadSeconds: toEnd ? Infinity : aheadSeconds,
+      starved: sample.starved && !sample.paused && !toEnd,
+      settled: mediaBufferSettled(sample) || toEnd,
+    };
   }
 
   async speed(sessionId: string, speed: number): Promise<void> {
     const active = this.requireActive(sessionId);
     if (!Number.isFinite(speed) || speed < 0.9 || speed > 1.1)
       throw new Error("Invalid playback speed");
-    await this.motion(active, ["set_property", "speed", speed]);
+    active.media.speed = speed;
+    await this.motion(active, { kind: "speed", speed });
   }
 
   volume(sessionId: string, volume: number, muted = false): PlayerState {
     const active = this.requireActive(sessionId);
     const bounded = Math.max(0, Math.min(100, Math.round(volume)));
-    this.command(active, ["set_property", "volume", bounded]).catch((cause: unknown) =>
-      this.emitError(cause),
-    );
-    this.command(active, ["set_property", "mute", muted ? "yes" : "no"]).catch((cause: unknown) =>
-      this.emitError(cause),
-    );
+    active.media.volume = bounded;
+    active.media.muted = muted;
+    void this.element
+      .request({ kind: "volume", volume: bounded, muted })
+      .catch((cause: unknown) => this.emitError(cause));
     this.audioSettings.rememberVolume(active.session.titleId ?? null, { volume: bounded, muted });
     this.state = { ...this.requireState(), volume: bounded, muted };
     this.publish();
     return this.requireState();
-  }
-
-  async setSurface(bounds: IpcPlayerSurfaceBounds | null): Promise<void> {
-    if (bounds === null && this.surface.kind === "compositor") {
-      const stopping = this.stop();
-      this.surface.setBounds(null);
-      await stopping;
-      return;
-    }
-    this.surface.setBounds(bounds);
-    if (this.active !== null) await this.surface.show();
   }
 
   async selectAudioStream(sessionId: string, streamId: string): Promise<PlayerState> {
@@ -570,7 +427,10 @@ export class PlayerController extends EventEmitter {
           ?.rememberQuality(choice, active.media.renditions, active.media.originalUsable)
           .catch(() => undefined);
     } catch (cause) {
-      if (!(cause instanceof MediaLoadCancelled)) throw cause;
+      if (!(cause instanceof MediaLoadCancelled)) {
+        if (!active.media.ready) this.failActive(active, cause);
+        throw cause;
+      }
     } finally {
       active.pendingMotion -= 1;
       active.motionRevision += 1;
@@ -582,7 +442,16 @@ export class PlayerController extends EventEmitter {
   }
 
   private withQuality(state: PlayerState, active: ActiveSession): PlayerState {
-    const quality = active.media.quality();
+    const { media } = active;
+    state = {
+      ...state,
+      streams: media.streams,
+      selectedAudioStreamId: media.audioId,
+      selectedSubtitleStreamId: media.playsOriginal ? media.subtitleId : null,
+      subtitlesUnavailable:
+        !media.playsOriginal && active.session.streams.some((stream) => stream.kind === "subtitle"),
+    };
+    const quality = media.quality();
     if (quality !== undefined) return { ...state, quality };
     const { quality: _removed, ...rest } = state;
     return rest;
@@ -627,13 +496,10 @@ export class PlayerController extends EventEmitter {
       }
       await active.media.select(kind, streamId, state.positionSeconds);
       this.assertActive(active.session.sessionId);
-      this.state = {
-        ...this.requireState(),
-        streams: active.media.streams,
-        selectedAudioStreamId: active.media.audioId,
-        selectedSubtitleStreamId: active.media.subtitleId,
-        loadingSubtitleStreamId: null,
-      };
+      this.state = this.withQuality(
+        { ...this.requireState(), loadingSubtitleStreamId: null },
+        active,
+      );
       this.publish();
     } catch (cause) {
       if (!(cause instanceof MediaLoadCancelled)) this.failActive(active, cause);
@@ -649,26 +515,29 @@ export class PlayerController extends EventEmitter {
     active.recovering = true;
     try {
       const state = this.requireState();
-      await this.reloadConverted(active, state.positionSeconds);
+      await this.reloadMedia(active, state.positionSeconds, true);
     } finally {
       active.recovering = false;
     }
   }
 
-  private async reloadConverted(active: ActiveSession, position: number): Promise<void> {
+  private async reloadMedia(
+    active: ActiveSession,
+    position: number,
+    recover = false,
+  ): Promise<void> {
     active.pendingMotion += 1;
     active.motionRevision += 1;
     try {
-      await active.media.convert(position);
+      this.state = { ...this.requireState(), bufferedRanges: [], buffering: !active.media.paused };
+      this.publish();
+      if (recover) await active.media.recover(position);
+      else await active.media.reload(position);
       this.assertActive(active.session.sessionId);
-      this.state = {
-        ...this.requireState(),
-        positionSeconds: position,
-        bufferedRanges: [],
-        streams: active.media.streams,
-        selectedAudioStreamId: active.media.audioId,
-        selectedSubtitleStreamId: active.media.subtitleId,
-      };
+      this.state = this.withQuality(
+        { ...this.requireState(), positionSeconds: position, buffering: false },
+        active,
+      );
       this.publish();
     } catch (cause) {
       if (!(cause instanceof MediaLoadCancelled)) this.failActive(active, cause);
@@ -681,44 +550,8 @@ export class PlayerController extends EventEmitter {
 
   async setAudioOutput(sessionId: string, output: AudioOutput): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
-    const position = await this.command(active, ["get_property", "time-pos"]);
-    this.assertActive(sessionId);
-    await this.command(active, ["set_property", "audio-channels", output]);
-    this.assertActive(sessionId);
-    if (active.media.transcoded) {
-      await this.reloadConverted(active, this.requireState().positionSeconds);
-      this.audioSettings.update({ audioOutput: output });
-      this.state = { ...this.requireState(), audioOutput: output };
-      this.publish();
-      return this.requireState();
-    }
-    // MPV rebuilds the audio filter/output asynchronously. A second change
-    // during an outstanding seek can leave it without output. Explicitly
-    // restart at the current position, preserving pause and track selection,
-    // and wait for the restart before accepting another change from the UI.
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = (): void => {
-        clearTimeout(timer);
-        active.ipc.off("playback-restart", onRestart);
-      };
-      const onRestart = (): void => {
-        cleanup();
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        cleanup();
-        reject(new Error("Timed out restarting audio output"));
-      }, AUDIO_RESTART_TIMEOUT_MS);
-      active.ipc.on("playback-restart", onRestart);
-      void this.command(active, [
-        "seek",
-        typeof position === "number" ? position : this.requireState().positionSeconds,
-        "absolute+exact",
-      ]).catch((cause: unknown) => {
-        cleanup();
-        reject(cause);
-      });
-    });
+    active.media.audioOutput = output;
+    await this.reloadMedia(active, this.requireState().positionSeconds);
     this.assertActive(sessionId);
     this.audioSettings.update({ audioOutput: output });
     this.state = { ...this.requireState(), audioOutput: output };
@@ -730,171 +563,75 @@ export class PlayerController extends EventEmitter {
     return this.diagnostics.snapshot();
   }
 
-  async audioDiagnostics(sessionId: string): Promise<string> {
-    if (this.active === null || this.state === null)
-      return JSON.stringify(
-        { lumenVersion: app.getVersion(), playbackTimeline: this.diagnostics.snapshot() },
-        null,
-        2,
-      );
-    const active = sessionId === "" ? this.active : this.requireActive(sessionId);
-    const state = this.requireState();
-    const trackId =
-      state.selectedAudioStreamId === null
-        ? null
-        : active.media.trackIds.get(state.selectedAudioStreamId);
-    const diagnostics = this.diagnostics;
-    const properties = await collectAudioDiagnostics(active.ipc);
-    return JSON.stringify(
-      {
-        playbackSessionId: active.session.sessionId,
-        lumenVersion: app.getVersion(),
-        platform: process.platform,
-        osRelease: release(),
-        audioOutput: state.audioOutput,
-        expectedAudioTrack: trackId,
-        properties,
-        playbackTimeline: diagnostics.snapshot(),
-      },
-      null,
-      2,
-    );
-  }
-
   async info(sessionId: string): Promise<PlayerPlaybackInfo> {
     const active = this.requireActive(sessionId);
-    // MPV has no video to describe until it has decoded some, and asking then is not a failure.
-    const property = (name: string): Promise<unknown> =>
-      this.command(active, ["get_property", name]).catch(() => null);
-    const [
-      version,
-      osdWidth,
-      osdHeight,
-      width,
-      height,
-      outputDrops,
-      decoderDrops,
-      hwdec,
-      videoParams,
-      frameRate,
-      outputFrameRate,
-      displayRefreshRate,
-      avSync,
-    ] = await Promise.all(
-      [
-        "mpv-version",
-        "osd-width",
-        "osd-height",
-        "width",
-        "height",
-        "frame-drop-count",
-        "decoder-frame-drop-count",
-        "hwdec-current",
-        "video-params",
-        "container-fps",
-        "estimated-vf-fps",
-        "display-fps",
-        "avsync",
-      ].map(property),
-    );
+    const sample = await this.element.request({ kind: "sample" });
     this.assertActive(sessionId);
-    const params = (key: string): string | null => {
-      const value =
-        videoParams !== null && typeof videoParams === "object" && key in videoParams
-          ? (videoParams as Record<string, unknown>)[key]
-          : null;
-      return typeof value === "string" && value !== "" ? value : null;
-    };
     const { media, session } = active;
+    const source = media.info;
     return describePlayback(
       session,
       active.client.serverOrigin,
+      { audio: media.audioId, subtitle: media.playsOriginal ? media.subtitleId : null },
       {
-        audio: this.state?.selectedAudioStreamId ?? null,
-        subtitle: this.state?.selectedSubtitleStreamId ?? null,
-      },
-      {
-        player: typeof version === "string" ? version : "mpv",
+        player: "Lumen · FFmpeg",
         delivery: media.delivery,
         quality: media.quality() ?? null,
-        playerSize: measuredSize(osdWidth, osdHeight),
-        videoSize: measuredSize(width, height),
-        droppedFrames: sumOfCounts(outputDrops, decoderDrops),
-        // MPV drops a frame it cannot decode rather than counting it apart.
-        corruptedFrames: null,
-        decoding:
-          typeof hwdec !== "string"
-            ? null
-            : { hardware: hwdec === "" || hwdec === "no" ? null : hwdec },
-        superResolution: this.videoFilters.get(active.process)?.size ?? null,
-        // Frames decoded in hardware name the API as their format, and their content apart.
-        pixelFormat: params("hw-pixelformat") ?? params("pixelformat"),
-        colourPrimaries: params("primaries"),
-        colourTransfer: params("gamma"),
-        frameRate: measuredRate(frameRate),
-        outputFrameRate: measuredRate(outputFrameRate),
-        displayRefreshRate: measuredRate(displayRefreshRate),
-        avSyncSeconds: typeof avSync === "number" && Number.isFinite(avSync) ? avSync : null,
-        // Neither conversion carries the file's subtitles.
+        playerSize: measuredSize(sample.playerWidth, sample.playerHeight),
+        videoSize: measuredSize(sample.width, sample.height),
+        droppedFrames: sample.dropped,
+        corruptedFrames: sample.corrupted,
+        decoding: null,
+        superResolution: null,
+        pixelFormat: source?.pixelFormat ?? null,
+        colourPrimaries: source?.primaries ?? null,
+        colourTransfer: source?.transfer ?? null,
+        frameRate: source?.frameRate ?? null,
+        outputFrameRate: null,
+        displayRefreshRate: null,
+        avSyncSeconds: null,
         subtitlesUnavailable:
-          !media.playsOriginal && session.streams.some((stream) => stream.kind === "subtitle"),
+          !media.playsOriginal && session.streams.some((s) => s.kind === "subtitle"),
       },
     );
-  }
-
-  /** Applies a changed upscaling choice to the video playing now. */
-  refreshSuperResolution(): void {
-    if (this.active !== null) void this.syncSuperResolution(this.active);
-  }
-
-  /** Upscales the video to fill its display when the viewer asked for it, and stops when not. */
-  private syncSuperResolution(active: ActiveSession): Promise<void> {
-    const change = async (): Promise<void> => {
-      if (this.active !== active) return;
-      const params = this.videoSettings.upscales
-        ? await active.ipc.command(["get_property", "video-params"]).catch(() => null)
-        : null;
-      const next = superResolutionFilter(params, this.displaySize());
-      if (this.active !== active) return;
-      // MPV disables a filter that fails, such as on a driver without the extension, and plays on.
-      if (next.filter !== (this.videoFilters.get(active.process)?.filter ?? ""))
-        await active.ipc.command(["set_property", "vf", next.filter]);
-      this.videoFilters.set(active.process, next);
-    };
-    // One change at a time, so the filter follows the last video it was asked about.
-    this.videoFilterChange = this.videoFilterChange.then(change).catch(ignoreFailure);
-    return this.videoFilterChange;
   }
 
   async sample(sessionId: string): Promise<WatchPlaybackSample | null> {
     const active = this.requireActive(sessionId);
+    if (active.media.interrupted) throw new PlaybackUnavailableError();
     const revision = active.motionRevision;
     if (active.pendingMotion > 0 || !active.media.ready) return null;
-    const sample = await sampleMpvPlayback(
-      { command: (args) => this.command(active, args) },
-      this.requireState(),
-    );
-    if (sample === null && this.active === active && active.motionRevision === revision) {
-      await this.assertMediaLoaded(active);
-    }
-    return this.active === active &&
-      active.motionRevision === revision &&
-      active.pendingMotion === 0
-      ? sample === null
-        ? null
-        : { ...sample, positionSeconds: sample.positionSeconds + active.media.offset }
-      : null;
+    const before = performance.now();
+    const sample = await this.watchSample(active);
+    const after = performance.now();
+    if (
+      !sample ||
+      after - before > 100 ||
+      this.active !== active ||
+      active.motionRevision !== revision ||
+      !active.media.ready
+    )
+      return null;
+    return {
+      ...this.requireState(),
+      positionSeconds: sample.position + active.media.offset,
+      ended: sample.ended,
+      speed: sample.speed,
+      paused: sample.paused,
+      advancing: !sample.paused && !sample.seeking && !sample.starved && !sample.ended,
+      sampledAtMs: (before + after) / 2,
+    };
   }
 
   recordSynchronization(fields: Parameters<PlaybackDiagnostics["record"]>[1]): void {
     this.diagnostics.record("watch_synchronization", fields);
   }
 
-  private async motion(active: ActiveSession, args: ReadonlyArray<string | number>): Promise<void> {
+  private async motion(active: ActiveSession, command: MediaCommand): Promise<void> {
     active.motionRevision += 1;
     active.pendingMotion += 1;
     try {
-      await this.command(active, args);
+      await this.element.request(command);
       this.assertActive(active.session.sessionId);
     } finally {
       active.motionRevision += 1;
@@ -932,74 +669,10 @@ export class PlayerController extends EventEmitter {
     this.emit("failure", cause instanceof Error ? cause.message : "Playback failed");
   }
 
-  private async command(
-    active: ActiveSession,
-    args: ReadonlyArray<string | number>,
-  ): Promise<unknown> {
-    try {
-      return await active.ipc.command(args);
-    } catch (cause) {
-      this.diagnostics.record("mpv_command_failure", {
-        command: String(args[0]),
-        property: args[0] === "get_property" || args[0] === "set_property" ? String(args[1]) : null,
-        transport: cause instanceof MpvIpcFailure,
-      });
-      if (cause instanceof MpvIpcFailure) this.failActive(active, cause);
-      else await this.assertMediaLoaded(active);
-      throw cause;
-    }
-  }
-
-  private async assertMediaLoaded(active: ActiveSession): Promise<void> {
-    if (this.active !== active || !active.media.ready || active.pendingMotion > 1) return;
-    const revision = active.motionRevision;
-    const idle = await active.ipc
-      .command(["get_property", "idle-active"], CACHE_STATE_TIMEOUT_MS)
-      .catch(() => null);
-    if (this.active !== active || !active.media.ready || active.motionRevision !== revision) return;
-    if (idle === true) {
-      this.diagnostics.record("media_unavailable", { sessionId: active.session.sessionId });
-      throw new PlaybackUnavailableError();
-    }
-  }
-
   async stop(): Promise<void> {
     this.startGeneration += 1;
     this.preload?.drop();
     await this.stopActive();
-  }
-
-  /**
-   * Ends the playing session but keeps its MPV, ready for the next item, so playing on does not
-   * wait for a player to quit and another to start. Null when there is no healthy player to keep.
-   */
-  private async handOff(): Promise<{ readonly process: MpvProcess; readonly ipc: MpvIpc } | null> {
-    const active = this.active;
-    const state = this.state;
-    if (active === null || state === null || this.stopping !== null) return null;
-    if (active.process.socketPath === null) return null;
-    this.active = null;
-    this.state = null;
-    this.syncDisplaySleepBlocker();
-    this.starved = false;
-    this.intentionalPause = false;
-    this.startingProcess = active.process;
-    active.reporter.retire();
-    active.detach();
-    const savedState = await this.samplePosition(active, state);
-    const stopped = await active.ipc.command(["stop"], HANDOFF_STOP_TIMEOUT_MS).then(
-      () => true,
-      () => false,
-    );
-    active.media.close();
-    const finishing = this.finishSession(active, savedState);
-    active.stopping = finishing.catch((cause: unknown) => this.emitError(cause));
-    if (stopped && this.startingProcess === active.process)
-      return { process: active.process, ipc: active.ipc };
-    if (this.startingProcess === active.process) this.startingProcess = null;
-    active.ipc.close();
-    await active.process.stop().catch((cause: unknown) => this.emitError(cause));
-    return null;
   }
 
   /** Records where a session ended and closes it on the server. */
@@ -1015,24 +688,24 @@ export class PlayerController extends EventEmitter {
     await active.reporter.end();
   }
 
-  private stopActive(): Promise<void> {
+  private stopActive(replacing = false): Promise<void> {
     if (this.stopping !== null) return this.stopping;
     const active = this.active;
-    const starting = this.startingProcess;
-    this.startingProcess = null;
     const state = this.state;
     this.active = null;
     this.state = null;
     this.syncDisplaySleepBlocker();
     this.starved = false;
-    this.intentionalPause = false;
     active?.reporter.retire();
-    active?.media.close();
-    this.surface.hide();
-    const stopping =
-      active === null
-        ? (starting?.stop() ?? Promise.resolve())
-        : this.cleanup(active, state === null ? null : { active, state });
+    this.element.onFailure = null;
+    const stopping = (async () => {
+      if (!active) return;
+      const saved = state === null ? null : await this.samplePosition(active, state);
+      active.media.close();
+      const finishing = this.finishSession(active, saved);
+      if (replacing) void finishing.catch((cause) => this.emitError(cause));
+      else await finishing;
+    })();
     if (active !== null) active.stopping = stopping;
     this.stopping = stopping;
     const clearStopping = (): void => {
@@ -1056,25 +729,8 @@ export class PlayerController extends EventEmitter {
     const revision = active.motionRevision;
     this.refreshing = active;
     try {
-      const cacheState = active.ipc
-        .command(["get_property", "demuxer-cache-state"], CACHE_STATE_TIMEOUT_MS)
-        .catch(() => null);
-      // MPV holds a seek until the one before it shows a frame, reporting that one's position
-      // meanwhile, so while it seeks the position is the last one sent. Asked before time-pos.
-      const seekingState = active.ipc
-        .command(["get_property", "seeking"], CACHE_STATE_TIMEOUT_MS)
-        .catch(() => null);
-      const value = await this.command(active, ["get_property", "time-pos"]);
-      const duration = await this.command(active, ["get_property", "duration"]);
-      const paused = await this.command(active, ["get_property", "pause"]);
-      const ended = await this.command(active, ["get_property", "eof-reached"]);
-      const cache = await cacheState;
-      const [seeking, pausedForCache] = await Promise.all([
-        seekingState,
-        active.ipc
-          .command(["get_property", "paused-for-cache"], CACHE_STATE_TIMEOUT_MS)
-          .catch(() => null),
-      ]);
+      const sample = await this.element.request({ kind: "sample" });
+      const { position: value, duration, paused, ended, seeking, starved: pausedForCache } = sample;
       // A stop, replacement session, or user action makes this sample stale.
       if (
         this.active !== active ||
@@ -1086,27 +742,24 @@ export class PlayerController extends EventEmitter {
       let next: PlayerState = {
         ...state,
         positionSeconds:
-          seeking !== true && typeof value === "number" && value >= 0
-            ? value + active.media.offset
-            : state.positionSeconds,
-        durationSeconds: active.media.transcoded
+          !seeking && value >= 0 ? value + active.media.offset : state.positionSeconds,
+        durationSeconds: active.media.streaming
           ? active.session.durationSeconds
           : typeof duration === "number" && duration >= 0
             ? duration
             : state.durationSeconds,
-        bufferedRanges:
-          mpvBufferedRanges(cache)?.map((range) => ({
-            startSeconds: range.startSeconds + active.media.offset,
-            endSeconds: range.endSeconds + active.media.offset,
-          })) ?? state.bufferedRanges,
-        paused: paused === true,
-        ended: ended === true,
+        bufferedRanges: sample.ranges.map((range) => ({
+          startSeconds: range.startSeconds + active.media.offset,
+          endSeconds: range.endSeconds + active.media.offset,
+        })),
+        paused: ended ? state.paused : paused,
+        ended,
         downloadedRanges: this.downloadedRanges(active, state.durationSeconds),
       };
       const adaptive = active.media.adaptive;
       if (adaptive !== null) {
         adaptive.setPosition(next.positionSeconds);
-        // MPV holds a few seconds; the bridge holds the rest of what is buffered.
+        // The element holds a few seconds; the bridge holds the rest of what is buffered.
         next = {
           ...next,
           bufferedRanges: [
@@ -1118,49 +771,43 @@ export class PlayerController extends EventEmitter {
         };
       }
       next = this.withQuality(next, active);
-      if (seeking !== null && pausedForCache !== null) {
-        // A seek waits on data just as a drained cache does, so the viewer sees both as buffering.
-        next = {
-          ...next,
-          buffering:
-            (pausedForCache === true || seeking === true) &&
-            ended !== true &&
-            !this.intentionalPause,
-        };
-        const starved =
-          pausedForCache === true && seeking !== true && ended !== true && !this.intentionalPause;
-        const now = Date.now();
-        if (starved !== this.starved || now - this.lastBufferSampleMs >= 1000) {
-          this.diagnostics.record(
-            starved !== this.starved
-              ? starved
-                ? "buffer_starvation"
-                : "buffer_recovery"
-              : "buffer_sample",
-            {
-              sessionId: active.session.sessionId,
-              aheadSeconds: Number.isFinite(mpvBufferedAhead(cache))
-                ? mpvBufferedAhead(cache)
-                : null,
-              pausedForCache: pausedForCache === true,
-              seeking: seeking === true,
-              intentionalPause: this.intentionalPause,
-              eof: ended === true,
-              positionSeconds: next.positionSeconds,
-            },
-          );
-          this.lastBufferSampleMs = now;
-        }
-        this.starved = starved;
+
+      // A seek waits on data just as a drained cache does, so the viewer sees both as buffering.
+      next = {
+        ...next,
+        buffering:
+          (pausedForCache === true || seeking === true) && ended !== true && !active.media.paused,
+      };
+      const starved =
+        pausedForCache === true && seeking !== true && ended !== true && !active.media.paused;
+      const now = Date.now();
+      if (starved !== this.starved || now - this.lastBufferSampleMs >= 1000) {
+        this.diagnostics.record(
+          starved !== this.starved
+            ? starved
+              ? "buffer_starvation"
+              : "buffer_recovery"
+            : "buffer_sample",
+          {
+            sessionId: active.session.sessionId,
+            aheadSeconds:
+              (sample.ranges.find((r) => r.startSeconds <= value && r.endSeconds >= value)
+                ?.endSeconds ?? value) - value,
+            pausedForCache: pausedForCache === true,
+            seeking: seeking === true,
+            intentionalPause: active.media.paused,
+            eof: ended === true,
+            positionSeconds: next.positionSeconds,
+          },
+        );
+        this.lastBufferSampleMs = now;
       }
+      this.starved = starved;
       this.state = next;
       this.publish();
       this.preloadNext(active, next);
     } catch (cause) {
-      // `property unavailable` is expected while no file is loaded (e.g. in
-      // the window between spawn and file-loaded); keep the last state and
-      // wait for the next tick instead of spamming error listeners.
-      if (this.active !== active || isPropertyUnavailable(cause)) return;
+      if (this.active !== active || cause instanceof MediaLoadCancelled) return;
       this.emitError(cause);
     } finally {
       if (this.refreshing === active) this.refreshing = null;
@@ -1229,11 +876,11 @@ export class PlayerController extends EventEmitter {
     if (!active.media.ready) return state;
     let positionSeconds = state.positionSeconds;
     try {
-      const position = await active.ipc.command(["get_property", "time-pos"], 150);
-      if (typeof position === "number" && Number.isFinite(position) && position >= 0)
+      const { position } = await this.element.request({ kind: "sample" }, 150);
+      if (Number.isFinite(position) && position >= 0)
         positionSeconds = position + active.media.offset;
     } catch {
-      // The last sampled position is still useful if MPV is already closing.
+      // The last sampled position is still useful if the window is already closing.
     }
     if (state.durationSeconds !== null)
       positionSeconds = Math.min(positionSeconds, state.durationSeconds);
@@ -1242,26 +889,6 @@ export class PlayerController extends EventEmitter {
       this.publish();
     }
     return { ...state, positionSeconds };
-  }
-
-  private async cleanup(
-    resources: PlaybackResources,
-    finalProgress: { readonly active: ActiveSession; readonly state: PlayerState } | null = null,
-  ): Promise<void> {
-    const { reporter, process, ipc, media } = resources;
-    reporter?.retire();
-    media?.close();
-    const savedState =
-      finalProgress === null
-        ? null
-        : await this.samplePosition(finalProgress.active, finalProgress.state);
-    ipc?.close();
-    const stoppingProcess = process?.stop().catch((cause: unknown) => this.emitError(cause));
-    const finishing =
-      finalProgress === null
-        ? reporter?.end()
-        : this.finishSession(finalProgress.active, savedState);
-    await Promise.all([stoppingProcess, finishing]);
   }
 
   private requireActive(sessionId: string): ActiveSession {

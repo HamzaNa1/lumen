@@ -48,8 +48,7 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 - Lumen remembers your quality, audio, and subtitle choices for each show
 - Conversion with FFmpeg on the CPU, NVIDIA (NVENC), or Intel/AMD (VAAPI), with limits so a busy server turns work away instead of falling over
 - Seeking and track switching keep working during conversion
-- A desktop player built on [MPV](https://mpv.io), with hardware decoding on macOS and Windows
-- On Windows with an NVIDIA RTX graphics card, the desktop app can upscale video to your display with RTX Video Super Resolution
+- A built-in desktop player that uses [Bun](https://bun.sh) and [FFmpeg](https://ffmpeg.org) to play files locally, including offline downloads
 - Near the end of an episode, the desktop app starts loading the next one, so it starts right away when you move on
 - Playback info shows exactly how a stream is delivered: original or converted, which quality, and how much is buffered
 
@@ -159,7 +158,7 @@ Updates only move forward. A download that fails its checksum leaves the install
 | Linux (x64) | [AppImage or `.deb`](https://github.com/HamzaNa1/lumen/releases/latest) | |
 | Any browser | `http://<your-server>:3210/web` | No downloads or offline playback. |
 
-The desktop app and server update independently. Any recent desktop works with any recent server. **Settings** shows the app, server, and MPV versions you're running.
+The desktop app and server update independently. Any recent desktop works with any recent server. **Settings** shows the app, server, and FFmpeg versions you're running.
 
 ### Jellyfin apps
 
@@ -234,7 +233,7 @@ No. Conversion runs on the CPU by default. A GPU lets the server convert more st
 <details>
 <summary><b>What does conversion support?</b></summary>
 
-Lumen converts to H.264 video with stereo AAC audio, in 4-second pieces at up to four qualities (1080p down to 360p, never above the original). Any input your FFmpeg build can decode works. HDR tone mapping and surround sound aren't supported in converted streams yet.
+Lumen converts to H.264 video with stereo AAC audio, in 4-second pieces at up to four qualities (1080p down to 360p, never above the original). The server maps HDR video tagged as PQ or HLG to SDR during conversion. The desktop does the same locally when playing the original file. This requires FFmpeg with colour mapping in its scale filter or the zscale and tonemap filters. Server conversions use stereo audio.
 
 </details>
 
@@ -243,7 +242,7 @@ Lumen converts to H.264 video with stereo AAC audio, in 4-second pieces at up to
 
 Open **Playback settings** and choose a subtitle track or **Off**. The web app shows embedded text subtitles such as SRT, WebVTT, ASS, SSA and MP4 timed text, including during converted playback. The server uses FFmpeg to prepare a track the first time you choose it, so transcoding must be enabled and a slot available. Styling may differ from the original.
 
-The web app doesn’t use separate subtitle files or picture-based tracks such as PGS and VobSub. The desktop app shows every subtitle track MPV can read.
+The web app doesn’t use separate subtitle files or picture-based tracks such as PGS and VobSub. When playing the original file, the desktop app uses FFmpeg for embedded text and picture-based subtitles. Text styling may differ from the original.
 
 </details>
 
@@ -267,4 +266,4 @@ Bug reports and ideas are welcome in [Issues](https://github.com/HamzaNa1/lumen/
 
 ## License
 
-Lumen is released under the [MIT License](LICENSE). The desktop app bundles [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org), which keep their own GPL and LGPL licenses.
+Lumen is released under the [MIT License](LICENSE). The desktop app bundles [Bun](https://bun.sh) and [FFmpeg](https://ffmpeg.org) under their respective licenses.

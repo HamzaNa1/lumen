@@ -1,12 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
-import { createConnection } from "node:net";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { connectDesktop, expect, test } from "../../tests/e2e/support/desktop";
 
 // Plays generated clips in the real desktop app and measures what the viewer pays for video:
-// time to the first frame, frames MPV dropped or showed late, frames the window presented,
+// time to the first frame, frames the decoder dropped, frames the window presented,
 // and CPU used by Electron, its helpers and the player. Run it on two builds to compare them.
 // LUMEN_VIDEO_BENCH_MEDIA keeps generated clips between runs.
 const rounds = Number(process.env.LUMEN_VIDEO_BENCH_ROUNDS ?? 3);
@@ -22,12 +21,7 @@ const clipFilter = process.env.LUMEN_VIDEO_BENCH_CLIPS?.split(",") ?? [];
 const clips = allClips.filter(
   (clip) => clipFilter.length === 0 || clipFilter.some((part) => clip.title.includes(part)),
 );
-const mpvCounters = [
-  "frame-drop-count",
-  "decoder-frame-drop-count",
-  "mistimed-frame-count",
-  "vo-delayed-frame-count",
-] as const;
+const counters = ["droppedVideoFrames", "corruptedVideoFrames"] as const;
 
 const median = (values: number[]) => {
   const sorted = values.toSorted((a, b) => a - b);
@@ -73,39 +67,6 @@ const treeCpu = (root: number): Record<string, number> => {
 const total = (cpu: Record<string, number>) =>
   Object.values(cpu).reduce((sum, value) => sum + value, 0);
 
-/** Reads MPV's counters over its IPC socket, as a second client beside the app's own. */
-const readCounters = (socket: string): Promise<Record<string, number>> =>
-  new Promise((resolve, reject) => {
-    const connection = createConnection(socket);
-    const values: Record<string, number> = {};
-    let buffered = "";
-    connection.on("error", reject);
-    connection.on("connect", () => {
-      mpvCounters.forEach((name, index) => {
-        connection.write(
-          `${JSON.stringify({ command: ["get_property", name], request_id: index + 1 })}\n`,
-        );
-      });
-    });
-    connection.on("data", (chunk) => {
-      buffered += chunk.toString();
-      for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const message = JSON.parse(buffered.slice(0, end)) as {
-          request_id?: number;
-          data?: unknown;
-        };
-        buffered = buffered.slice(end + 1);
-        const name =
-          message.request_id === undefined ? undefined : mpvCounters[message.request_id - 1];
-        if (name !== undefined) values[name] = typeof message.data === "number" ? message.data : 0;
-      }
-      if (Object.keys(values).length === mpvCounters.length) {
-        connection.end();
-        resolve(values);
-      }
-    });
-  });
-
 test("video presentation", async ({ server, admin, desktop }) => {
   test.setTimeout(1_800_000);
   const media = process.env.LUMEN_VIDEO_BENCH_MEDIA ?? join(server.root, "bench-media");
@@ -129,19 +90,16 @@ test("video presentation", async ({ server, admin, desktop }) => {
   const { page, app } = desktop;
   await connectDesktop(page, server);
   const electronPid = await app.evaluate(() => process.pid);
-  const inline = await page.evaluate(() => window.lumen.player.inline);
-  // The composited path reports each drawn frame back to the main process.
-  await app.evaluate(({ ipcMain }) => {
-    const state = globalThis as typeof globalThis & { lumenPresented?: number };
-    state.lumenPresented = 0;
-    ipcMain.on("video:status", (_event, _generation, error) => {
-      if (error === null) state.lumenPresented = (state.lumenPresented ?? 0) + 1;
+  const readCounters = () =>
+    page.locator("video").evaluate((video: HTMLVideoElement) => {
+      const { droppedVideoFrames, corruptedVideoFrames, totalVideoFrames } =
+        video.getVideoPlaybackQuality();
+      return {
+        droppedVideoFrames,
+        corruptedVideoFrames,
+        presented: totalVideoFrames - droppedVideoFrames,
+      };
     });
-  });
-  const presented = () =>
-    app.evaluate(
-      () => (globalThis as typeof globalThis & { lumenPresented?: number }).lumenPresented ?? 0,
-    );
   const samples: Record<string, number | string>[] = [];
   for (let round = 1; round <= rounds; round += 1)
     for (const clip of clips) {
@@ -171,22 +129,16 @@ test("video presentation", async ({ server, admin, desktop }) => {
       const timeline = await page.evaluate(() => window.lumen.player.timeline());
       const at = (kind: string) =>
         timeline.findLast((event) => event.kind === kind)?.atMs ?? Number.NaN;
-      const sockets = (await readdir("/tmp")).filter((name) =>
-        name.startsWith(`lumen-mpv-${electronPid}-`),
-      );
-      const socket = join("/tmp", sockets.toSorted().at(-1) ?? "");
       const before = {
         at: performance.now(),
         cpu: treeCpu(electronPid),
-        counters: await readCounters(socket),
-        presented: await presented(),
+        counters: await readCounters(),
       };
       await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
       const after = {
         at: performance.now(),
         cpu: treeCpu(electronPid),
-        counters: await readCounters(socket),
-        presented: await presented(),
+        counters: await readCounters(),
       };
       const elapsed = (after.at - before.at) / 1000;
       samples.push({
@@ -200,9 +152,9 @@ test("video presentation", async ({ server, admin, desktop }) => {
             (((after.cpu[name] ?? 0) - (before.cpu[name] ?? 0)) / elapsed) * 100,
           ]),
         ),
-        ...(inline ? { presentedFps: (after.presented - before.presented) / elapsed } : {}),
+        presentedFps: (after.counters.presented - before.counters.presented) / elapsed,
         ...Object.fromEntries(
-          mpvCounters.map((name) => [
+          counters.map((name) => [
             name,
             (after.counters[name] ?? 0) - (before.counters[name] ?? 0),
           ]),
@@ -228,10 +180,6 @@ test("video presentation", async ({ server, admin, desktop }) => {
   if (output !== "")
     await writeFile(
       output,
-      JSON.stringify(
-        { platform: process.platform, inline, seconds, rounds, summary, samples },
-        null,
-        2,
-      ),
+      JSON.stringify({ platform: process.platform, seconds, rounds, summary, samples }, null, 2),
     );
 });

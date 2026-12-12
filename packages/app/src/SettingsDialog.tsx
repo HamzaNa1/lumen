@@ -1,7 +1,6 @@
-import type { SuperResolutionRuntime } from "@lumen/client/runtime";
 import { adaptiveRenditionsFor, type TrackPreferences } from "@lumen/contracts";
-import { Button, Form, Modal, SelectField, SwitchField, TextField } from "@lumen/ui";
-import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Form, Modal, SelectField, TextField } from "@lumen/ui";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
   CircleArrowUp,
@@ -122,18 +121,8 @@ const qualityOptions = [
   ...adaptiveRenditionsFor(null).map((rendition) => ({ value: rendition.id, label: rendition.id })),
 ];
 
-const SUPER_RESOLUTION_KEY = ["super-resolution"] as const;
-
-const useSuperResolution = (runtime: SuperResolutionRuntime | null) =>
-  useQuery({
-    queryKey: SUPER_RESOLUTION_KEY,
-    queryFn: runtime === null ? skipToken : runtime.enabled,
-    staleTime: Infinity,
-  });
-
 const PlaybackSettings = ({ connectionId }: { readonly connectionId: string }) => {
-  const { trackSettings, superResolution } = useRuntime();
-  const enabled = useSuperResolution(superResolution);
+  const { trackSettings } = useRuntime();
   const queryClient = useQueryClient();
   const queryKey = ["track-preferences", connectionId];
   const preferences = useQuery({ queryKey, queryFn: () => trackSettings.read() });
@@ -145,40 +134,17 @@ const PlaybackSettings = ({ connectionId }: { readonly connectionId: string }) =
         <Button onClick={() => void preferences.refetch()}>Retry</Button>
       </div>
     );
-  const unsupported = <p>This server does not support saved audio and subtitle settings.</p>;
-  const upscale = superResolution === null ? null : enabled.data;
-  if (preferences.data === null && typeof upscale !== "boolean") return unsupported;
+  if (preferences.data === null)
+    return <p>This server does not support saved audio and subtitle settings.</p>;
   return (
     <SettingsForm
       name="Playback"
-      saved={{ ...preferences.data, upscale }}
-      save={async (_, { upscale, ...tracks }) => {
-        if (Object.keys(tracks).length > 0) {
-          queryClient.setQueryData(queryKey, await trackSettings.update(tracks));
-        }
-        if (superResolution && typeof upscale === "boolean") {
-          queryClient.setQueryData(SUPER_RESOLUTION_KEY, await superResolution.setEnabled(upscale));
-        }
+      saved={preferences.data}
+      save={async (_, changes) => {
+        queryClient.setQueryData(queryKey, await trackSettings.update(changes));
       }}
     >
-      {(value, change, saving) => (
-        <>
-          {preferences.data === null ? (
-            unsupported
-          ) : (
-            <TrackSettings value={value} change={change} saving={saving} />
-          )}
-          {typeof value.upscale === "boolean" ? (
-            <SwitchField
-              label="RTX Video Super Resolution"
-              description="Upscales video to your display's resolution on your NVIDIA graphics card, which uses more power."
-              checked={value.upscale}
-              disabled={saving}
-              onCheckedChange={(upscale) => change({ upscale })}
-            />
-          ) : null}
-        </>
-      )}
+      {(value, change, saving) => <TrackSettings value={value} change={change} saving={saving} />}
     </SettingsForm>
   );
 };
@@ -286,7 +252,7 @@ const AboutSettings = (): React.ReactElement => {
       (await accounts.discoverServer(account.origin)).identity.serverVersion ?? null,
     retry: false,
   });
-  const mpv = client.data?.mpv ?? null;
+  const ffmpeg = client.data?.ffmpeg ?? null;
   return (
     <SettingsSection icon={Info} title="Versions">
       <div className="settings-card">
@@ -298,7 +264,7 @@ const AboutSettings = (): React.ReactElement => {
               ? "Unavailable"
               : (server.data ?? "Unknown")}
         </SettingsRow>
-        {mpv === null ? null : <SettingsRow label="MPV">{mpv.version ?? "Unknown"}</SettingsRow>}
+        {ffmpeg === null ? null : <SettingsRow label="FFmpeg">{ffmpeg}</SettingsRow>}
       </div>
     </SettingsSection>
   );
@@ -316,11 +282,10 @@ const useCategoryGroups = (): ReadonlyArray<{
   readonly categories: ReadonlyArray<Category>;
 }> => {
   const { account } = useWorkspace();
-  const { capabilities, downloads, appUpdates, routes, superResolution } = useRuntime();
+  const { capabilities, downloads, appUpdates, routes } = useRuntime();
   const updates = useAppUpdateStatus(appUpdates);
-  // Read while Settings opens, so About and Playback show them in the frame they are chosen.
+  // Read while Settings opens, so About shows them in the frame they are chosen.
   useClientVersions();
-  useSuperResolution(superResolution);
   const client: Category[] = [
     {
       id: "playback",

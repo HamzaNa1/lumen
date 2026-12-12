@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { openDatabase } from "./support/database";
@@ -17,33 +16,8 @@ test("native windows remain aligned through fullscreen, hiding, focus, Back and 
   await connectDesktop(page, server);
   await page.getByRole("link", { name: "movies", exact: true }).click();
   const main = await app.browserWindow(page);
-  const parentId = await main.evaluate((window) => window.id);
   const expectChildrenAligned = () =>
-    expect
-      .poll(() =>
-        app.evaluate(({ BaseWindow, BrowserWindow }, parentId) => {
-          const parent = BrowserWindow.fromId(parentId);
-          if (!parent) return false;
-          if (process.platform !== "linux") return BaseWindow.getAllWindows().length === 1;
-          const expected = parent.getContentBounds();
-          const children = BaseWindow.getAllWindows().filter(
-            (window) => window.getParentWindow()?.id === parentId,
-          );
-          return (
-            children.length > 0 &&
-            children.every((child) => {
-              const bounds = child.getBounds();
-              return (
-                Math.abs(bounds.x - expected.x) <= 1 &&
-                Math.abs(bounds.y - expected.y) <= 1 &&
-                Math.abs(bounds.width - expected.width) <= 1 &&
-                Math.abs(bounds.height - expected.height) <= 1
-              );
-            })
-          );
-        }, parentId),
-      )
-      .toBe(true);
+    expect.poll(() => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length)).toBe(1);
   for (let cycle = 0; cycle < 2; cycle++) {
     await page
       .getByRole("button", { name: "Play Film", exact: true })
@@ -54,44 +28,7 @@ test("native windows remain aligned through fullscreen, hiding, focus, Back and 
       .toMatchObject({ paused: false });
     // Hide only while settled: AppKit can order the window back in as it finishes leaving fullscreen.
     await expectChildrenAligned();
-    if (process.platform === "linux") {
-      // On X11, MPV must embed inside the video host window rather than falling back to a standalone VO.
-      const hostWid = await app.evaluate(({ BaseWindow, BrowserWindow }, parentId) => {
-        const host = BaseWindow.getAllWindows().find(
-          (window) =>
-            window.getParentWindow()?.id === parentId && !(window instanceof BrowserWindow),
-        );
-        if (!host) return null;
-        const handle = host.getNativeWindowHandle();
-        return handle.byteLength >= 8
-          ? handle.readBigUInt64LE(0).toString()
-          : String(handle.readUInt32LE(0));
-      }, parentId);
-      expect(hostWid).not.toBeNull();
-      let tree = "";
-      await expect
-        .poll(() => {
-          tree = execFileSync("xwininfo", ["-tree", "-id", hostWid ?? ""], { encoding: "utf8" });
-          return tree;
-        })
-        .toContain('"mpv"');
-      // On software displays, skip MPV's vo/gpu probe (whose failed x11egl teardown in MPV 0.37
-      // resets XSetErrorHandler before XCloseDisplay) and launch with --vo=x11 directly.
-      const softwareDisplay = await app.evaluate(({ app }) => {
-        const status = app.getGPUFeatureStatus();
-        return !status.gpu_compositing.startsWith("enabled") && !status.webgl.startsWith("enabled");
-      });
-      if (softwareDisplay) {
-        const childWid = /\b(0x[0-9a-f]+)\b[^\n]*"mpv"/iu.exec(tree)?.[1];
-        expect(childWid).toBeDefined();
-        const pid = /_NET_WM_PID\(CARDINAL\) = (\d+)/u.exec(
-          execFileSync("xprop", ["-id", childWid ?? "", "_NET_WM_PID"], { encoding: "utf8" }),
-        )?.[1];
-        expect(pid).toBeDefined();
-        const cmdline = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
-        expect(cmdline).toContain("--vo=x11");
-      }
-    }
+    await expect(page.locator(".watch-surface video")).toBeVisible();
     await main.evaluate((window) => window.hide());
     await expect
       .poll(() =>
@@ -279,9 +216,7 @@ test("a stalled progress response cannot block native pause, local samples or fi
 });
 
 test.describe(() => {
-  test.skip(process.platform === "linux", "Linux embeds an MPV window instead of compositing");
-
-  test("main-window capture contains composited video and inline controls, and a killed helper can be retried", async ({
+  test("main-window capture contains composited video and inline controls through resize and fullscreen", async ({
     server,
     admin,
     desktop,
@@ -295,7 +230,7 @@ test.describe(() => {
     await expect
       .poll(() => page.evaluate(() => window.lumen.player.state()))
       .toMatchObject({ paused: false });
-    await expect(page.locator(".watch-page.has-inline-controls canvas")).toBeVisible();
+    await expect(page.locator(".watch-page.has-inline-controls video")).toBeVisible();
     await page.mouse.move(300, 300);
     await expect(page.getByRole("button", { name: "Pause playback", exact: true })).toBeVisible();
     const main = await app.browserWindow(page);
@@ -318,34 +253,6 @@ test.describe(() => {
         return red;
       });
     await expect.poll(capture).toBeGreaterThan(100);
-    // A renderer stall past Electron's 1 s managed-transfer timeout must not abort playback or wedge slots.
-    await page.evaluate(() => {
-      const deadline = performance.now() + 1200;
-      while (performance.now() < deadline);
-    });
-    await expect(page.getByRole("button", { name: "Try again", exact: true })).toBeHidden();
-    await expect
-      .poll(() => page.evaluate(() => window.lumen.player.state()))
-      .toMatchObject({ paused: false });
-    await app.evaluate(
-      ({ ipcMain }) =>
-        new Promise<void>((resolve) => {
-          let remaining = 4;
-          const onStatus = (
-            _event: Electron.IpcMainEvent,
-            _generation: unknown,
-            error: unknown,
-          ) => {
-            if (error !== null) return;
-            remaining -= 1;
-            if (remaining === 0) {
-              ipcMain.off("video:status", onStatus);
-              resolve();
-            }
-          };
-          ipcMain.on("video:status", onStatus);
-        }),
-    );
     await main.evaluate((window) => window.setContentSize(960, 640));
     await expect.poll(capture).toBeGreaterThan(100);
     await page.evaluate(async () => {
@@ -369,7 +276,7 @@ test.describe(() => {
       ),
       contentType: "image/png",
     });
-    const { execFileSync, spawnSync } = await import("node:child_process");
+    const { spawnSync } = await import("node:child_process");
     await page.evaluate(() => window.lumen.player.fullscreen(false));
     await page.mouse.move(300, 300);
     if (process.platform === "win32") {
@@ -403,50 +310,7 @@ test.describe(() => {
         }
       }
     }
-    // Kill at the OS boundary: the real helper, decoder and Electron import path remain in use.
-    const electronPid = await app.evaluate(() => process.pid);
-    const helpers = (): number[] => {
-      const output =
-        process.platform === "win32"
-          ? execFileSync(
-              "powershell.exe",
-              [
-                "-NoProfile",
-                "-Command",
-                `Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'Lumen Video Helper.exe' -and $_.ParentProcessId -eq ${electronPid} } | Select-Object -ExpandProperty ProcessId`,
-              ],
-              { encoding: "utf8" },
-            )
-          : // Only children of this test's Electron process; pgrep exits 1 when there are none.
-            spawnSync("pgrep", ["-P", String(electronPid), "-x", "Lumen Video Helper"], {
-              encoding: "utf8",
-            }).stdout;
-      return output.trim().split(/\s+/).filter(Boolean).map(Number);
-    };
-    const before = helpers();
-    expect(before).toHaveLength(1);
-    process.kill(before[0] as number, "SIGKILL");
-    await expect(page.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
-    await expect.poll(helpers).toHaveLength(0);
-    await page.getByRole("button", { name: "Try again", exact: true }).click();
-    await expect
-      .poll(() => page.evaluate(() => window.lumen.player.state()))
-      .toMatchObject({ paused: false });
-    await expect.poll(capture).toBeGreaterThan(100);
-    expect(helpers()).toHaveLength(1);
-    await page.evaluate(() => {
-      const canvas = document.querySelector(".watch-surface canvas") as HTMLCanvasElement | null;
-      const context = canvas?.getContext("webgl2");
-      const extension = context?.getExtension("WEBGL_lose_context");
-      if (!extension) throw new Error("Cannot exercise GPU context loss");
-      extension.loseContext();
-    });
-    await expect(page.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
-    await expect.poll(helpers).toHaveLength(0);
-    await page.getByRole("button", { name: "Try again", exact: true }).click();
-    await expect.poll(capture).toBeGreaterThan(100);
-    expect(helpers()).toHaveLength(1);
     await page.evaluate(() => window.lumen.player.stop());
-    await expect.poll(helpers).toHaveLength(0);
+    await expect(page.locator(".watch-surface video")).toHaveCount(0);
   });
 });

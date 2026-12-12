@@ -13,6 +13,7 @@ const FfprobeOutput = Schema.Struct({
       index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
       codec_type: Schema.String,
       codec_name: Schema.optional(Schema.String),
+      color_transfer: Schema.optional(Schema.String),
       bit_rate: Schema.optional(Schema.String),
       sample_rate: Schema.optional(Schema.String),
       channels: Schema.optional(Schema.Int),
@@ -39,6 +40,7 @@ export interface FfprobeResult {
     readonly kind: "audio" | "video" | "subtitle";
     readonly ordinal: number;
     readonly codec: string | null;
+    readonly transfer: string | null;
     readonly bitrate: number | null;
     readonly sampleRateHz: number | null;
     readonly channels: number | null;
@@ -101,6 +103,7 @@ export const parseFfprobeOutput = (output: unknown): FfprobeResult => {
           kind: stream.codec_type,
           ordinal: stream.index,
           codec: stream.codec_name ?? null,
+          transfer: stream.color_transfer ?? null,
           bitrate: asNumber(stream.bit_rate),
           sampleRateHz: asNumber(stream.sample_rate),
           channels: asNumber(stream.channels?.toString()),

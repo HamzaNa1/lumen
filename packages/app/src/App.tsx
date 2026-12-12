@@ -28,7 +28,6 @@ import {
 
 export const App = (): React.ReactElement => {
   const runtime = useRuntime();
-  const presentation = runtime.playback.presentation;
   const accountsQuery = useQuery({
     queryKey: ACCOUNTS_KEY,
     queryFn: () => runtime.accounts.list(),
@@ -381,9 +380,6 @@ export const App = (): React.ReactElement => {
     }),
     [description, show, playingId, playingItem, playerUnavailable, playbackLoading, playbackError],
   );
-  useEffect(() => {
-    if (onPlayerRoute && presentation.kind === "external") void presentation.display(playerDisplay);
-  }, [onPlayerRoute, playerDisplay, presentation]);
   const playEpisode = useCallback((episode: CatalogItem, replaces: string): void => {
     replacedItemId.current = replaces;
     setPlaybackError(null);
@@ -429,10 +425,6 @@ export const App = (): React.ReactElement => {
       router,
       runtime,
     ],
-  );
-  useEffect(
-    () => (presentation.kind === "external" ? presentation.onAction(onPlayerAction) : undefined),
-    [onPlayerAction, presentation],
   );
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -539,8 +531,6 @@ export const App = (): React.ReactElement => {
     watchPlayback: watchStatus?.group?.playback ?? null,
     playingItem,
     player,
-    playbackLoading,
-    playbackError,
     playerDisplay,
     onPlayerAction,
     beginPlayback,

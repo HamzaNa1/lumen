@@ -1,157 +1,150 @@
-import { ipcRenderer, sharedTexture } from "electron";
-import { composesVideo } from "../shared/videoCompositor";
+import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
+import { ipcRenderer } from "electron";
+import Hls from "hls.js";
 
-let canvas: HTMLCanvasElement | null = null;
-let gl: WebGL2RenderingContext | null = null;
+let current: HTMLVideoElement | null = null;
+let hls: Hls | null = null;
 let generation = 0;
-let observer: MutationObserver | null = null;
+let lastPause = 0;
+let cancelLoad: (() => void) | null = null;
+let subtitles: TextTrack | null = null;
 
-const fail = (cause: unknown): void => {
-  ipcRenderer.send(
-    "video:status",
-    generation,
-    cause instanceof Error ? cause.message : String(cause),
-  );
-};
-
-if (composesVideo(process.platform)) {
-  ipcRenderer.on("video:generation", (_event, value: number) => {
-    generation = value;
-    if (gl) {
-      gl.clearColor(0, 0, 0, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-    }
-  });
-  ipcRenderer.on(
-    "video:frame",
-    (_event, id: number, frameGeneration: number, transfer: Electron.SharedTextureTransfer) => {
-      let imported: Electron.SharedTextureImportedSubtle | undefined;
-      let frame: VideoFrame | undefined;
-      try {
-        if (frameGeneration !== generation) return;
-        if (!canvas?.isConnected || !gl || gl.isContextLost())
-          throw new Error("The GPU video surface is unavailable");
-        imported = sharedTexture.subtle.finishTransferSharedTexture(transfer);
-        frame = imported.getVideoFrame();
-        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-          canvas.width = frame.displayWidth;
-          canvas.height = frame.displayHeight;
-        }
-        gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        gl.flush();
-        if (gl.getError() !== gl.NO_ERROR) throw new Error("GPU video drawing failed");
-        ipcRenderer.send("video:status", generation, null);
-      } catch (cause) {
-        fail(cause);
-      } finally {
-        frame?.close();
-        if (imported !== undefined)
-          imported.release(() => {
-            ipcRenderer.send("video:release", id);
-          });
-        else ipcRenderer.send("video:release", id);
-      }
-    },
-  );
-}
-
-/** Called before the main-process surface handshake; native objects never cross contextBridge. */
-export const prepareVideoSurface = (): void => {
-  if (!composesVideo(process.platform)) return;
-  if (canvas?.isConnected && gl && !gl.isContextLost()) return;
-  releaseVideoSurface();
-  const element = document.querySelector("[data-lumen-video-surface]");
-  if (!element) throw new Error("Video surface element is missing");
-  canvas = document.createElement("canvas");
-  canvas.style.cssText = "width:100%;height:100%;display:block;pointer-events:none";
-  element.replaceChildren(canvas);
-  observer = new MutationObserver(() => {
-    if (!canvas?.isConnected) {
-      fail(new Error("Video surface was removed"));
-      releaseVideoSurface();
-    }
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-  let creationError = "";
-  canvas.addEventListener(
-    "webglcontextcreationerror",
-    (event) => {
-      creationError = (event as WebGLContextEvent).statusMessage;
-    },
-    { once: true },
-  );
-  gl = canvas.getContext("webgl2", {
-    alpha: false,
-    antialias: false,
-    depth: false,
-    stencil: false,
-    failIfMajorPerformanceCaveat: true,
-  });
-  if (!gl) throw new Error(`Hardware WebGL2 is required for video playback: ${creationError}`);
-  const context = gl;
-  canvas.addEventListener(
-    "webglcontextlost",
-    () => {
-      if (gl === context) fail(new Error("Video GPU context was lost"));
-    },
-    { once: true },
-  );
-  const shader = (type: number, source: string): WebGLShader => {
-    const value = context.createShader(type);
-    if (!value) throw new Error("Cannot allocate video shader");
-    context.shaderSource(value, source);
-    context.compileShader(value);
-    if (!context.getShaderParameter(value, context.COMPILE_STATUS))
-      throw new Error("Cannot compile video shader");
-    return value;
+const sample = (video: HTMLVideoElement): MediaSample => {
+  const quality = video.getVideoPlaybackQuality();
+  return {
+    position: video.currentTime,
+    duration: Number.isFinite(video.duration) ? video.duration : null,
+    paused: video.paused,
+    ended: video.ended,
+    seeking: video.seeking,
+    starved: video.readyState < video.HAVE_FUTURE_DATA && !video.ended && !video.seeking,
+    readyState: video.readyState,
+    networkState: video.networkState,
+    speed: video.playbackRate,
+    ranges: Array.from({ length: video.buffered.length }, (_, i) => ({
+      startSeconds: video.buffered.start(i),
+      endSeconds: video.buffered.end(i),
+    })),
+    width: video.videoWidth,
+    height: video.videoHeight,
+    playerWidth: video.clientWidth,
+    playerHeight: video.clientHeight,
+    dropped: quality.droppedVideoFrames,
+    corrupted: quality.corruptedVideoFrames,
   };
-  const vertex = shader(
-    context.VERTEX_SHADER,
-    `#version 300 es
-    out vec2 uv;
-    void main() {
-      vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-      uv = vec2(p.x, 1.0-p.y);
-      gl_Position = vec4(p*2.0-1.0, 0, 1);
-    }`,
-  );
-  const fragment = shader(
-    context.FRAGMENT_SHADER,
-    `#version 300 es
-    precision highp float;
-    uniform sampler2D video;
-    in vec2 uv;
-    out vec4 color;
-    void main() { color = texture(video, uv); }`,
-  );
-  const program = context.createProgram();
-  if (!program) throw new Error("Cannot allocate video program");
-  context.attachShader(program, vertex);
-  context.attachShader(program, fragment);
-  context.linkProgram(program);
-  context.deleteShader(vertex);
-  context.deleteShader(fragment);
-  if (!context.getProgramParameter(program, context.LINK_STATUS))
-    throw new Error("Cannot link video program");
-  // biome-ignore lint/correctness/useHookAtTopLevel: WebGL method, not a React hook.
-  context.useProgram(program);
-  const texture = context.createTexture();
-  if (!texture) throw new Error("Cannot allocate video texture");
-  context.bindTexture(context.TEXTURE_2D, texture);
-  context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.LINEAR);
-  context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.LINEAR);
-  context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_S, context.CLAMP_TO_EDGE);
-  context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE);
 };
 
-export const releaseVideoSurface = (): void => {
-  observer?.disconnect();
-  observer = null;
-  const previous = gl;
-  gl = null;
-  previous?.getExtension("WEBGL_lose_context")?.loseContext();
-  canvas?.remove();
-  canvas = null;
+export const releaseVideoSurface = () => {
+  cancelLoad?.();
+  cancelLoad = null;
+  const video = current;
+  current = null;
+  subtitles = null;
+  hls?.destroy();
+  hls = null;
+  if (!video) return;
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  video.remove();
 };
+
+const send = (reply: MediaReply) => ipcRenderer.send("media:reply", reply);
+
+ipcRenderer.on("media:command", (_event, revision: number, id: number, command: MediaCommand) => {
+  const reply = (error?: MediaReply["error"]) =>
+    send({
+      generation: revision,
+      id,
+      sample: current && !error ? sample(current) : null,
+      ...(error ? { error } : {}),
+    });
+  if (command.kind === "load") {
+    releaseVideoSurface();
+    generation = revision;
+    const element = document.querySelector("[data-lumen-video-surface]");
+    if (!element) return reply("unloaded");
+    const video = document.createElement("video");
+    current = video;
+    video.style.cssText =
+      "width:100%;height:100%;display:block;object-fit:contain;pointer-events:none";
+    video.playsInline = true;
+    video.preload = "auto";
+    video.volume = command.volume / 100;
+    video.muted = command.muted;
+    video.defaultPlaybackRate = command.speed;
+    video.preservesPitch = true;
+    element.replaceChildren(video);
+    let loading = true;
+    cancelLoad = () => {
+      if (loading) reply("cancelled");
+      loading = false;
+    };
+    const fail = (error: "network" | "decode") => {
+      if (current !== video) return;
+      if (loading) reply(error);
+      else send({ generation: revision, id: 0, sample: null, error });
+      loading = false;
+    };
+    video.onerror = () =>
+      fail(video.error?.code === MediaError.MEDIA_ERR_NETWORK ? "network" : "decode");
+    video.onloadedmetadata = () => {
+      if (!command.adaptive && command.position > 0) video.currentTime = command.position;
+    };
+    video.oncanplay = () => {
+      if (current !== video || !loading || video.seeking) return;
+      loading = false;
+      reply();
+    };
+    if (command.adaptive) {
+      hls = new Hls({
+        enableWorker: false,
+        startPosition: command.position,
+        maxBufferLength: 4,
+        maxMaxBufferLength: 8,
+        backBufferLength: 8,
+      });
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (data.fatal) fail(data.type === Hls.ErrorTypes.NETWORK_ERROR ? "network" : "decode");
+      });
+      hls.attachMedia(video);
+      hls.loadSource(command.url);
+    } else video.src = command.url;
+    return;
+  }
+  if (revision !== generation) return reply("cancelled");
+  if (command.kind === "stop") {
+    releaseVideoSurface();
+    return;
+  }
+  const video = current;
+  if (!video?.isConnected || video.networkState === video.NETWORK_EMPTY) return reply("unloaded");
+  switch (command.kind) {
+    case "pause":
+      if (id < lastPause) break;
+      lastPause = id;
+      if (command.paused) video.pause();
+      else
+        void video.play().catch((error: Error) => {
+          if (current === video && error.name !== "AbortError")
+            send({ generation: revision, id: 0, sample: null, error: "decode" });
+        });
+      break;
+    case "volume":
+      video.volume = command.volume / 100;
+      video.muted = command.muted;
+      break;
+    case "speed":
+      video.playbackRate = command.speed;
+      break;
+    case "seek":
+      video.currentTime = command.position;
+      break;
+    case "cue":
+      subtitles ??= video.addTextTrack("subtitles");
+      subtitles.mode = "showing";
+      subtitles.addCue(new VTTCue(command.start, command.end, command.text));
+      return;
+  }
+  reply();
+});

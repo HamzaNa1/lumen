@@ -1,6 +1,7 @@
 import {
   describePlayback,
   measuredSize,
+  mediaBufferSettled,
   originalKbps,
   PLAYBACK_REPORT_INTERVAL_MS,
   PlaybackDiagnostics,
@@ -180,8 +181,6 @@ const RECOVERY_WINDOW_MS = 60_000;
 // HTMLMediaElement.readyState: decoded data at the current position, or enough to advance.
 const HAVE_CURRENT_DATA = 2;
 const HAVE_FUTURE_DATA = 3;
-// HTMLMediaElement.networkState: the browser has a source and is not fetching any of it just now.
-const NETWORK_IDLE = 1;
 // What a browser has buffered can stop a little short of the duration it reports.
 const END_TOLERANCE_SECONDS = 0.5;
 
@@ -356,12 +355,7 @@ export class HtmlMediaPlayer {
         !element.paused &&
         !element.seeking &&
         aheadSeconds !== Number.POSITIVE_INFINITY,
-      // A paused browser fetches only as much as it sees fit, and reports what it holds by its
-      // own estimate, so it may come to rest short of any amount that is waited for.
-      settled:
-        !element.seeking &&
-        element.readyState >= HAVE_FUTURE_DATA &&
-        element.networkState === NETWORK_IDLE,
+      settled: mediaBufferSettled(element),
     };
   }
 

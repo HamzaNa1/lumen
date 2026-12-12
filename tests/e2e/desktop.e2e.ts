@@ -187,16 +187,15 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   const info = await page.evaluate((sessionId) => window.lumen.player.info(sessionId), sessionId);
   expect(info).toMatchObject({
     sessionId,
-    player: expect.stringContaining("mpv"),
+    player: expect.stringContaining("FFmpeg"),
     delivery: { kind: "original", fromDevice: false },
     protocol: "http",
     videoSize: { width: 640, height: 360 },
     pixelFormat: expect.any(String),
-    // Upscaling is off until the viewer turns it on, where the GPU can do it at all.
     superResolution: null,
     sync: null,
   });
-  expect(info.decoding).not.toBeNull();
+  expect(info.decoding).toBeNull();
   expect(info.frameRate).toBeGreaterThan(0);
   await page.evaluate(
     (sessionId) => window.lumen.player.audioOutput(sessionId, "stereo"),
@@ -215,10 +214,9 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   await expect
     .poll(() => page.evaluate(() => window.lumen.player.state()))
     .toMatchObject({ itemId: other?.id });
-  // The replacement plays in the film's MPV, and the film's session still closes where it was left.
   const replacement = await page.evaluate(() => window.lumen.player.timeline());
   expect(replacement.find((event) => event.kind === "player_ready")?.fields).toEqual({
-    reused: true,
+    replacing: true,
   });
   await expect
     .poll(() =>
@@ -237,7 +235,6 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   expect(await server.api(`/items/${state?.itemId}`, { token: admin.accessToken })).toMatchObject({
     watchState: { positionSeconds: 5 },
   });
-  // An item that cannot start lets the kept MPV go, so the next one starts a fresh player.
   await expect(page.evaluate(() => window.lumen.player.start("missing"))).rejects.toThrow();
   expect(await page.evaluate(() => window.lumen.player.state())).toBeNull();
   await page.evaluate((itemId) => window.lumen.player.start(itemId), other?.id ?? "");
@@ -246,7 +243,7 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
     .toMatchObject({ itemId: other?.id, paused: false });
   const restarted = await page.evaluate(() => window.lumen.player.timeline());
   expect(restarted.find((event) => event.kind === "player_ready")?.fields).toEqual({
-    reused: false,
+    replacing: false,
   });
   await expect(
     page.evaluate((sessionId) => window.lumen.player.seek(sessionId, 2), sessionId),
@@ -309,8 +306,6 @@ test("quick seeks forward never report a position behind the last one", async ({
       return positions;
     });
     const count = () => published.evaluate((positions) => positions.length);
-    // MPV answers a seek at once but starts it only once the seek before it shows a frame, which
-    // waits on the held bytes, or 0.3 s later. Meanwhile it reports the earlier seek's position.
     for (const target of [260, 300, 340]) {
       for (const at of [target, target + 10])
         await page.evaluate(({ id, at }) => window.lumen.player.seek(id, at), {
@@ -366,7 +361,6 @@ test("near the end of an episode, the next one's start is held in memory and pla
   await expect
     .poll(() => page.evaluate(() => window.lumen.player.state()))
     .toMatchObject({ itemId: first?.id, paused: false });
-  // The episode's still gives way once MPV has a frame of the episode to show.
   await expect((await desktopPlayerPage(desktop.app)).locator(".media-player-artwork")).toHaveCount(
     0,
   );
