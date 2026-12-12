@@ -73,6 +73,7 @@ export interface PlayerControllerOptions {
 }
 
 interface ActiveSession {
+  readonly audioOnly: boolean;
   readonly session: PlayerSession;
   readonly client: PlaybackClient;
   readonly connectionId: string;
@@ -168,12 +169,14 @@ export class PlayerController extends EventEmitter {
     /** Resume point; playback starts from the beginning when omitted. */
     readonly startAtSeconds?: number;
     readonly paused?: boolean;
+    readonly audioOnly?: boolean;
   }): Promise<PlayerSession> {
     const generation = ++this.startGeneration;
     const diagnostics =
       this.diagnosticsItemId === input.itemId ? this.diagnostics : new PlaybackDiagnostics();
     diagnostics.record("playback_requested", {});
-    const reused = await this.handOff();
+    const audioOnly = input.audioOnly === true;
+    const reused = this.active?.audioOnly === audioOnly ? await this.handOff() : null;
     if (reused === null) await this.stopActive();
     let playerProcess: MpvProcess | null = reused?.process ?? null;
     let ipc: MpvIpc | null = reused?.ipc ?? null;
@@ -216,9 +219,11 @@ export class PlayerController extends EventEmitter {
         const spawned = MpvProcess.start({
           cwd: process.cwd(),
           resourcesPath: process.resourcesPath,
-          videoOutputArguments: this.surface.prepare(),
+          videoOutputArguments: audioOnly
+            ? ["--vid=no", "--force-window=no"]
+            : this.surface.prepare(),
           onFrame: (frame) => {
-            if (this.surface.kind === "compositor") this.surface.frame(frame);
+            if (!audioOnly && this.surface.kind === "compositor") this.surface.frame(frame);
           },
           onFailure: (error) => {
             if (this.active?.process === spawned) this.failActive(this.active, error);
@@ -230,7 +235,7 @@ export class PlayerController extends EventEmitter {
         });
         playerProcess = spawned;
         this.startingProcess = spawned;
-        if (this.surface.kind === "compositor")
+        if (!audioOnly && this.surface.kind === "compositor")
           this.surface.connect(spawned, (error) => {
             if (this.active?.process === spawned) this.failActive(this.active, error);
           });
@@ -254,6 +259,7 @@ export class PlayerController extends EventEmitter {
       const estimator = this.estimators.get(input.client.serverOrigin) ?? new ThroughputEstimator();
       this.estimators.set(input.client.serverOrigin, estimator);
       media = new MpvMediaSource({
+        audioOnly,
         estimator,
         ipc,
         bridge: this.bridge,
@@ -309,6 +315,7 @@ export class PlayerController extends EventEmitter {
           onMediaFailure(new MediaDecodeFailure("MPV could not decode the media"));
       };
       const active: ActiveSession = {
+        audioOnly,
         session,
         client: input.client,
         connectionId: input.connectionId,
@@ -350,7 +357,7 @@ export class PlayerController extends EventEmitter {
       active.media.paused = input.paused ?? false;
       await ipc.command(["set_property", "pause", input.paused === true ? "yes" : "no"]);
       if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
-      await this.surface.show();
+      if (!audioOnly) await this.surface.show();
       if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
       diagnostics.record("playback_ready", {});
       this.state = this.withQuality(
@@ -1176,7 +1183,13 @@ export class PlayerController extends EventEmitter {
   private preloadNext(active: ActiveSession, state: PlayerState): void {
     const { preload, diagnostics } = this;
     const { client, session } = active;
-    if (preload === null || active.preloadAsked || active.media.transcoded || client.offline)
+    if (
+      active.audioOnly ||
+      preload === null ||
+      active.preloadAsked ||
+      active.media.transcoded ||
+      client.offline
+    )
       return;
     const durationMs = state.durationSeconds === null ? null : state.durationSeconds * 1000;
     if (!isWatchCompleted(state.positionSeconds * 1000, durationMs)) return;
@@ -1275,7 +1288,8 @@ export class PlayerController extends EventEmitter {
   }
 
   private syncDisplaySleepBlocker(): void {
-    const playing = this.state !== null && !this.state.paused && !this.state.ended;
+    const playing =
+      !this.active?.audioOnly && this.state !== null && !this.state.paused && !this.state.ended;
     if (playing && this.displaySleepBlocker === null) {
       this.displaySleepBlocker = powerSaveBlocker.start("prevent-display-sleep");
     } else if (!playing && this.displaySleepBlocker !== null) {

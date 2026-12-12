@@ -12,6 +12,8 @@ import {
   HomeContent,
   MetadataMatchOptions,
   MetadataMatchSelection,
+  MusicPage,
+  MusicQuery,
   PreloadTicket,
   ServerAdvertisedRoutes,
   ServerInfo,
@@ -284,6 +286,7 @@ export const makeHttpHandler = (
             trackMemory: true,
             qualityMemory: true,
             adjacentEpisodes: true,
+            musicBrowse: true,
             downloads: true,
             preload: true,
             libraryFolders: true,
@@ -782,6 +785,13 @@ export const makeHttpHandler = (
     }
     if (method === "GET" && url.pathname === "/api/v1/home") {
       return json(HomeContent, await call(services.home.content(principal, Date.now())));
+    }
+    if (method === "GET" && url.pathname === "/api/v1/music") {
+      const query = decode(MusicQuery, Object.fromEntries(url.searchParams));
+      return json(
+        MusicPage,
+        await call(services.catalog.music(principal, query, page(url).limit, Date.now())),
+      );
     }
     if (
       method === "GET" &&

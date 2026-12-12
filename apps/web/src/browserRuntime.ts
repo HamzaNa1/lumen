@@ -182,6 +182,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
     catalog: {
       home: () => api.home(),
       libraries: () => api.libraries(),
+      music: (query) => api.music(query),
       items: (libraryId, cursor) => api.items(libraryId, cursor),
       itemDetails: (itemId) => api.itemDetails(itemId),
       itemChildren: (itemId, cursor) => api.itemChildren(itemId, cursor),
@@ -219,6 +220,12 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
     // The image element sends the session cookie itself, so artwork loads straight from the server.
     artwork: { url: (artwork, width) => api.artworkPath(artwork, width) },
     playback: {
+      startMusic: async ({ connectionId, itemId, startAtSeconds }) => {
+        if (watch.grouped || connectionId !== browserAccounts.activeConnectionId)
+          throw new Error("Music playback is no longer available");
+        await player.start({ itemId, startAtSeconds });
+      },
+      stopMusic: () => player.stop(),
       start: async (itemId, startAtSeconds, title, replaces) => {
         await commands.start(itemId, startAtSeconds, title, replaces);
       },

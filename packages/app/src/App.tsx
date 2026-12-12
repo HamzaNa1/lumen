@@ -1,3 +1,4 @@
+import { MusicQueue } from "@lumen/client/runtime";
 import type {
   AccountSummary,
   CatalogItem,
@@ -15,6 +16,7 @@ import { useAppUpdateChanges } from "./AppUpdates";
 import { ConnectPage, ReconnectingView } from "./ConnectPage";
 import { useDownloadUpdates } from "./Downloads";
 import { errorMessage } from "./format";
+import { MiniPlayer } from "./music/MiniPlayer";
 import { useRuntime } from "./Runtime";
 import { Sidebar } from "./Sidebar";
 import { usePlayingDescription } from "./usePlayingDescription";
@@ -34,6 +36,25 @@ export const App = (): React.ReactElement => {
     queryFn: () => runtime.accounts.list(),
   });
   const queryClient = useQueryClient();
+  const accounts = accountsQuery.data?.accounts ?? [];
+  const active =
+    accounts.find((account) => account.connectionId === accountsQuery.data?.activeConnectionId) ??
+    null;
+  const connectionId = active?.connectionId ?? "";
+  const serverId = active?.serverId;
+  const userId = active?.userId;
+  const scope = useMemo(
+    () => (serverId && userId ? ([connectionId, serverId, userId] as const) : null),
+    [connectionId, serverId, userId],
+  );
+  const music = useMemo(
+    () =>
+      new MusicQueue(runtime.playback, connectionId, () => {
+        if (scope) void refreshWatchProgress(queryClient, scope);
+      }),
+    [runtime, queryClient, connectionId, scope],
+  );
+  useEffect(() => () => music.stop(), [music]);
   const navigate = useNavigate();
   const router = useRouter();
   // Follow the rendered matches rather than the pending location, so the shell and the player
@@ -80,6 +101,7 @@ export const App = (): React.ReactElement => {
   useEffect(
     () =>
       runtime.watch.onState((status) => {
+        if (status.group !== null) music.stop();
         const previous = watchRef.current;
         watchRef.current = status;
         setWatchStatus(status);
@@ -115,7 +137,7 @@ export const App = (): React.ReactElement => {
           void router.navigate({ href: returnTo.current, replace: true });
         }
       }),
-    [router, updatePlayer, runtime],
+    [router, updatePlayer, runtime, music],
   );
 
   useEffect(
@@ -129,15 +151,20 @@ export const App = (): React.ReactElement => {
   useEffect(
     () =>
       runtime.playback.onFailure((message) => {
+        if (music.snapshot()) return music.fail(message);
         if (!onPlayerRouteRef.current) return;
         setPlaybackLoading(false);
         setPlaybackError(message);
       }),
-    [runtime],
+    [runtime, music],
   );
 
   useEffect(() => {
     const receivePlayer = (state: PlayerState | null): void => {
+      if (music.snapshot()) {
+        music.onState(state);
+        return;
+      }
       const sharedPlayback = watchRef.current?.group?.playback;
       if (sharedPlayback != null && state !== null && state.itemId !== sharedPlayback.itemId)
         return;
@@ -157,7 +184,7 @@ export const App = (): React.ReactElement => {
       .then(receivePlayer)
       .catch(() => undefined);
     return unsubscribe;
-  }, [updatePlayer, runtime]);
+  }, [updatePlayer, runtime, music]);
   const beginPlayback = useCallback(
     async (item: CatalogItem): Promise<void> => {
       if (startingItemId.current === item.id || activePlayer.current?.itemId === item.id) return;
@@ -172,13 +199,14 @@ export const App = (): React.ReactElement => {
           item.title,
           replacedItemId.current ?? undefined,
         );
-        if (watchRef.current?.group !== null && watchRef.current?.group !== undefined) return;
+        if (music.snapshot() || watchRef.current?.group != null) return;
         if (!onPlayerRouteRef.current) {
           await runtime.playback.stop();
           updatePlayer(null);
           return;
         }
         const state = await runtime.playback.state();
+        if (music.snapshot()) return;
         if (!onPlayerRouteRef.current) {
           await runtime.playback.stop();
           updatePlayer(null);
@@ -193,7 +221,7 @@ export const App = (): React.ReactElement => {
         if (onPlayerRouteRef.current) setPlaybackLoading(false);
       }
     },
-    [updatePlayer, runtime],
+    [updatePlayer, runtime, music],
   );
   const reportPlaybackError = useCallback((cause: unknown): void => {
     setPlaybackError(errorMessage(cause, "The in-app player surface could not be prepared"));
@@ -210,18 +238,19 @@ export const App = (): React.ReactElement => {
         openItem(item);
         return;
       }
+      if (item.kind === "track" && watchRef.current?.group == null && !onPlayerRouteRef.current) {
+        music.play([item], item);
+        return;
+      }
+      music.stop();
       replacedItemId.current = null;
       setPlaybackError(null);
       setPlayingItem(item);
       if (!onPlayerRouteRef.current) returnTo.current = router.state.location.href;
       void navigate({ to: "/player" });
     },
-    [navigate, openItem, router],
+    [navigate, openItem, router, music],
   );
-  const accounts = accountsQuery.data?.accounts ?? [];
-  const active =
-    accounts.find((account) => account.connectionId === accountsQuery.data?.activeConnectionId) ??
-    null;
   useEffect(() => {
     if (!accountsQuery.isSuccess || connectionsView !== "starting" || startupAttempted.current)
       return;
@@ -312,11 +341,6 @@ export const App = (): React.ReactElement => {
   }, [runtime]);
   // Everything cached or playing belongs to one account on one server. When that changes, none
   // of it may carry over: stop playback, drop requests still in flight, and forget the data.
-  const scope = useMemo(
-    () =>
-      active === null ? null : ([active.connectionId, active.serverId, active.userId] as const),
-    [active],
-  );
   const previousScope = useRef(scope);
   useEffect(() => {
     const previous = previousScope.current;
@@ -340,7 +364,7 @@ export const App = (): React.ReactElement => {
   useEffect(() => {
     const leavingPlayer = wasOnPlayerRoute.current && !onPlayerRoute;
     wasOnPlayerRoute.current = onPlayerRoute;
-    if (!leavingPlayer) return;
+    if (!leavingPlayer || music.snapshot()) return;
     leavingWatch.current = true;
     updatePlayer(null);
     setPlayingItem(null);
@@ -359,7 +383,7 @@ export const App = (): React.ReactElement => {
             active.userId,
           ]);
       });
-  }, [active, onPlayerRoute, queryClient, updatePlayer, runtime]);
+  }, [active, onPlayerRoute, queryClient, updatePlayer, runtime, music]);
   const watchPlayback = watchStatus?.group?.playback ?? null;
   // Leaving a watch group keeps what it played playing here, so the player still names it.
   const playingId = playingItem?.id ?? watchPlayback?.itemId ?? player?.itemId;
@@ -527,12 +551,15 @@ export const App = (): React.ReactElement => {
     );
 
   const workspace = {
+    music,
+    grouped: watchStatus?.group != null,
     account: active,
     offline,
     scope,
     openItem,
     playItem: queuePlayback,
     openConnections: (view) => {
+      music.stop();
       setSignInAccount(null);
       setConnectionsView(view);
     },
@@ -553,6 +580,7 @@ export const App = (): React.ReactElement => {
         <Outlet />
       ) : (
         <Shell
+          footer={<MiniPlayer />}
           sidebar={
             <Sidebar
               account={active}
@@ -560,6 +588,7 @@ export const App = (): React.ReactElement => {
               scope={scope}
               offline={offline}
               onActivate={(id) => {
+                music.stop();
                 void runtime.accounts
                   .activate(id)
                   .then((result) => {
@@ -576,12 +605,14 @@ export const App = (): React.ReactElement => {
                   });
               }}
               onRemove={(id) => {
+                if (id === active.connectionId) music.stop();
                 void runtime.accounts
                   .remove(id)
                   .then(() => queryClient.invalidateQueries())
                   .catch((cause) => setPlaybackError(errorMessage(cause, "Could not sign out")));
               }}
               onAddServer={() => {
+                music.stop();
                 setSignInAccount(null);
                 setConnectionsView("add");
               }}

@@ -3,7 +3,6 @@ import { lstat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import {
   albums,
-  artists,
   artwork as artworkTable,
   catalogItemArtwork,
   catalogItemMetadata,
@@ -25,9 +24,11 @@ import { mapRepositoryError } from "../core/Cause";
 import { ServerLogger } from "../core/Logger";
 import { newUuid } from "../core/Security";
 import { Ffprobe, type FfprobeResult } from "../media/Ffprobe";
+import { pruneMusic } from "../services/CatalogPurge";
 import { imageInfo } from "./ImageInfo";
 import { readLocalNfo } from "./LocalMetadata";
 import { decodeMetadataList, decodeMetadataMap } from "./MetadataJson";
+import { musicAlbum, musicMetadata, normalize } from "./MusicMetadata";
 import { revertToPathMetadata } from "./ProviderMetadata";
 import { parseVideoPath } from "./VideoPaths";
 
@@ -50,13 +51,6 @@ const probedStreamValues = (stream: FfprobeResult["streams"][number], isDefault:
 });
 
 const hashBytes = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
-const normalize = (value: string): string =>
-  value
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/gu, "")
-    .toLowerCase()
-    .trim();
-
 export interface MediaIngestShape {
   readonly ingest: (sourceId: string) => Effect.Effect<void, unknown>;
 }
@@ -260,10 +254,10 @@ export const makeMediaIngest = Effect.gen(function* () {
         sourceId,
         reason: video.warning,
       });
-    const itemTitle =
-      video?.title ??
-      (basename(filename, extname(filename)).replaceAll("_", " ").replaceAll(/\s+/gu, " ").trim() ||
-        "Untitled");
+    const fileTitle =
+      basename(filename, extname(filename)).replaceAll("_", " ").replaceAll(/\s+/gu, " ").trim() ||
+      "Untitled";
+    const itemTitle = video?.title ?? fileTitle;
     const year = video?.year ?? null;
     const itemKind =
       libraryKind === "music" ? "track" : libraryKind === "shows" ? "episode" : "movie";
@@ -514,7 +508,7 @@ export const makeMediaIngest = Effect.gen(function* () {
       })
       .where(eq(catalogItems.id, itemId));
     const existingTrack = yield* database
-      .select({ id: tracks.id, primaryStreamId: tracks.primaryStreamId })
+      .select({ id: tracks.id, primaryStreamId: tracks.primaryStreamId, albumId: tracks.albumId })
       .from(tracks)
       .where(eq(tracks.sourceId, sourceId))
       .get();
@@ -548,70 +542,44 @@ export const makeMediaIngest = Effect.gen(function* () {
       if (selected !== undefined) defaultOrdinals.add(selected.ordinal);
     }
     let primaryStreamId: string | null = existingTrack?.primaryStreamId ?? null;
+    const music = libraryKind === "music" ? musicMetadata(probe.tags, parts, itemTitle) : null;
+    const title = music?.title ?? fileTitle;
+    const trackValues = {
+      title,
+      normalizedTitle: normalize(title),
+      durationMs: probe.durationMs,
+      trackNumber: music?.trackNumber ?? null,
+      discNumber: music?.discNumber ?? null,
+    };
+    if (music && (existingItem == null || existingItem.metadataState === "path"))
+      yield* database
+        .update(catalogItems)
+        .set({ title, sortTitle: title.toLowerCase() })
+        .where(eq(catalogItems.id, itemId));
+    if (music && existingTrack != null) {
+      yield* database.transaction((transaction) =>
+        Effect.gen(function* () {
+          const albumId = yield* musicAlbum(transaction, source.libraryId, music);
+          yield* transaction
+            .update(tracks)
+            .set({ ...trackValues, albumId, updatedAtMs: Date.now() })
+            .where(eq(tracks.id, existingTrack.id));
+          if (existingTrack.albumId && existingTrack.albumId !== albumId) {
+            const previous = yield* transaction
+              .select({ artist: albums.albumArtistId })
+              .from(albums)
+              .where(eq(albums.id, existingTrack.albumId))
+              .get();
+            yield* pruneMusic(
+              transaction,
+              [existingTrack.albumId],
+              previous?.artist ? [previous.artist] : [],
+            );
+          }
+        }),
+      );
+    }
     if (existingTrack == null) {
-      const filename = parts.at(-1) ?? "Track";
-      const title =
-        basename(filename, extname(filename))
-          .replaceAll("_", " ")
-          .replaceAll(/\s+/gu, " ")
-          .trim() || "Track";
-      const albumTitle =
-        libraryKind === "music" && parts.length > 2 ? (parts.at(-2) ?? null) : null;
-      const artistName =
-        libraryKind === "music" && parts.length > 2 ? (parts.at(-3) ?? null) : null;
-      let albumId: string | null = null;
-      if (artistName !== null) {
-        const existingArtist = yield* database
-          .select({ id: artists.id })
-          .from(artists)
-          .where(
-            and(
-              eq(artists.libraryId, source.libraryId),
-              eq(artists.normalizedName, normalize(artistName)),
-            ),
-          )
-          .get();
-        const artist = yield* repositories.catalog
-          .upsertArtist({
-            id: existingArtist?.id ?? newUuid(),
-            libraryId: source.libraryId,
-            name: artistName,
-            normalizedName: normalize(artistName),
-            sortName: null,
-            externalIds: {},
-            nowMs: Date.now(),
-          })
-          .pipe(Effect.mapError(mapRepositoryError));
-        if (albumTitle !== null) {
-          const existingAlbum = yield* database
-            .select({ id: albums.id })
-            .from(albums)
-            .where(
-              and(
-                eq(albums.libraryId, source.libraryId),
-                eq(albums.normalizedTitle, normalize(albumTitle)),
-                eq(albums.albumArtistId, artist.id),
-              ),
-            )
-            .get();
-          const album = yield* repositories.catalog
-            .upsertAlbum({
-              id: existingAlbum?.id ?? newUuid(),
-              libraryId: source.libraryId,
-              title: albumTitle,
-              normalizedTitle: normalize(albumTitle),
-              albumArtistId: artist.id,
-              releaseDate: null,
-              originalReleaseDate: null,
-              releaseYear: null,
-              barcode: null,
-              externalIds: {},
-              nowMs: Date.now(),
-            })
-            .pipe(Effect.mapError(mapRepositoryError));
-          albumId = album.id;
-        }
-      }
       const ingested = yield* database.transaction((transaction) =>
         Effect.gen(function* () {
           yield* transaction.delete(streamTable).where(eq(streamTable.sourceId, sourceId));
@@ -633,12 +601,8 @@ export const makeMediaIngest = Effect.gen(function* () {
               libraryId: source.libraryId,
               sourceId,
               primaryStreamId: primary,
-              albumId,
-              title,
-              normalizedTitle: normalize(title),
-              trackNumber: null,
-              discNumber: null,
-              durationMs: probe.durationMs,
+              ...trackValues,
+              albumId: music ? yield* musicAlbum(transaction, source.libraryId, music) : null,
               isExplicit: false,
               createdAtMs: nowMs,
               updatedAtMs: nowMs,

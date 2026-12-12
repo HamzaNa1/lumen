@@ -16,6 +16,7 @@ import type {
   AudioOutput,
   FrameStep,
   IpcPlayerSurfaceBounds,
+  MusicStart,
   PlaybackInfo,
   PlayerAction,
   PlayerDisplay,
@@ -43,6 +44,8 @@ export interface DesktopBridge {
   readonly admin: AdminRuntime;
   readonly downloads: DownloadsRuntime;
   readonly player: {
+    readonly startMusic: (input: MusicStart) => Promise<void>;
+    readonly stopMusic: () => Promise<void>;
     readonly inline: boolean;
     readonly onFailure: (callback: (message: string) => void) => Unsubscribe;
     readonly resetTrack: (sessionId: string, kind: TrackKind) => Promise<PlayerState>;

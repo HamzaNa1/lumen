@@ -19,8 +19,9 @@ import {
 } from "./support/browser";
 import { openDatabase } from "./support/database";
 import { encode } from "./support/encode";
+import { musicLibrary } from "./support/music";
 import { NetworkProxy } from "./support/proxy";
-import { expect, serverVersion, test } from "./support/server";
+import { expect, password, serverVersion, test } from "./support/server";
 
 /** Conversion as one stream: the path of browsers without MediaSource, and of "Original". */
 const requireConversion = (page: Page, webm = false) =>
@@ -332,10 +333,11 @@ test("older server capabilities keep playback and settings usable without unsupp
   page,
 }) => {
   const library = await server.library(admin.accessToken, "movies", ["Film.mp4"]);
+  await musicLibrary(server, admin.accessToken);
   const unsupported: string[] = [];
   page.on("request", (request) => {
     if (
-      /track-preferences|track-choice|adjacent-episodes|watch-groups|directories/.test(
+      /track-preferences|track-choice|adjacent-episodes|watch-groups|directories|api\/v1\/music/.test(
         request.url(),
       )
     )
@@ -348,6 +350,8 @@ test("older server capabilities keep playback and settings usable without unsupp
     await route.fulfill({ response, json: identity });
   });
   await signIn(page, server);
+  await page.getByRole("link", { name: "music", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Play Slow Motion", exact: true })).toBeAttached();
   await openSettings(page);
   await page.keyboard.press("Escape");
   await openMovie(page, server, library.id);
@@ -978,4 +982,130 @@ test("a scan reports the unavailable folder and playback recovers after a rescan
   await expect(details.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   await player.getByRole("button", { name: "Try again" }).click();
   await playing(player);
+});
+
+test("music queue plays across navigation", async ({ server, admin, page }) => {
+  await musicLibrary(server, admin.accessToken);
+  await signIn(page, server);
+  await page.getByRole("link", { name: "music", exact: true }).click();
+  await page.getByRole("tab", { name: "Artists" }).click();
+  await page.getByRole("link", { name: "Lake Avenue", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Lake Avenue" })).toBeVisible();
+  await page.getByRole("link", { name: "Daylight", exact: true }).click();
+  await page.getByRole("button", { name: "Play album" }).click();
+  const bar = page.getByRole("region", { name: "Music player" });
+  const button = (name: string) => bar.getByRole("button", { name, exact: true });
+  const ready = async (title: string) => {
+    await expect(bar.getByText(title, { exact: true })).toBeVisible();
+    await expect(button("Play track").or(button("Pause track"))).toBeVisible();
+    if (await button("Play track").isVisible()) await button("Play track").click();
+    await expect
+      .poll(() => bar.getByRole("slider", { name: "Seek track" }).inputValue().then(Number))
+      .toBeGreaterThan(0);
+  };
+  await ready("Slow Motion");
+  await button("Next track").click();
+  await ready("After Rain");
+  await button("Previous track").click();
+  await ready("Slow Motion");
+  await button("Pause track").click();
+  await expect(button("Play track")).toBeVisible();
+  await page.getByRole("button", { name: "Add After Rain to queue" }).click();
+  await button("Shuffle queue").click();
+  await expect(button("Shuffle queue")).toHaveAttribute("aria-pressed", "true");
+  await button("Shuffle queue").click();
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await button("Playback queue").click();
+  await expect(page.getByRole("button", { name: "Remove After Rain" })).toHaveCount(2);
+  await page.getByRole("button", { name: "Remove After Rain" }).last().click();
+  await expect(page.getByRole("button", { name: "Remove After Rain" })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await button("Play track").click();
+  await bar.getByRole("slider", { name: "Seek track" }).press("End");
+  await ready("After Rain");
+  await button("Repeat off").click();
+  await button("Playback queue").click();
+  await page
+    .getByRole("dialog", { name: "Playback queue" })
+    .getByRole("button", { name: "Play Coastline", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  await ready("Coastline");
+  await bar.getByRole("slider", { name: "Seek track" }).press("End");
+  await ready("Slow Motion");
+  await button("Repeat all").click();
+  const db = openDatabase(server.databasePath, { readOnly: true });
+  const sessions = () =>
+    db
+      .prepare("SELECT id FROM playback_sessions WHERE closed_at_ms IS NULL")
+      .all()
+      .map((row) => row.id);
+  try {
+    await expect.poll(sessions).toHaveLength(1);
+    const previous = sessions();
+    await bar.getByRole("slider", { name: "Seek track" }).press("End");
+    await expect.poll(sessions).not.toEqual(previous);
+    await ready("Slow Motion");
+    await button("Repeat one").click();
+    await button("Stop music").click();
+    await expect(bar).toHaveCount(0);
+    await expect.poll(sessions).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
+test("stopping an opening track retires its late session, and a missing track leaves the queue controllable", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const library = await musicLibrary(server, admin.accessToken);
+  await signIn(page, server);
+  await page.getByRole("link", { name: "music", exact: true }).click();
+  await page.getByRole("link", { name: "Daylight", exact: true }).click();
+  const held = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<string>();
+  await page.route(
+    "**/api/v1/playback/sessions",
+    async (route) => {
+      const response = await route.fetch();
+      started.resolve((await response.json()).sessionId);
+      await held.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Play album" }).click();
+  const sessionId = await started.promise;
+  const bar = page.getByRole("region", { name: "Music player" });
+  const closed = page.waitForRequest(
+    (request) =>
+      request.method() === "DELETE" && request.url().endsWith(`/playback/sessions/${sessionId}`),
+  );
+  try {
+    await bar.getByRole("button", { name: "Stop music" }).click();
+  } finally {
+    held.resolve();
+  }
+  await closed;
+  await expect(bar).toHaveCount(0);
+  await page.getByRole("button", { name: "Play Slow Motion" }).click();
+  await expect(bar.getByRole("button", { name: /Pause track|Play track/ })).toBeVisible();
+  await rm(join(library.path, "Lake Avenue", "Daylight", "After Rain.mp3"));
+  await server.scan(admin.accessToken, library.id);
+  await bar.getByRole("button", { name: "Next track" }).click();
+  await expect(bar.getByRole("alert")).toBeVisible();
+  await bar.getByRole("button", { name: "Next track" }).click();
+  await expect(bar.getByText("Coastline")).toBeVisible();
+  await expect(bar.getByRole("button", { name: /Pause track|Play track/ })).toBeVisible();
+  await page.locator(".account-trigger").click();
+  await page.getByRole("menuitem", { name: /Sign out/ }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(bar).toHaveCount(0);
+  await page.getByLabel("Username").fill("admin");
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+  await expect(bar).toHaveCount(0);
 });

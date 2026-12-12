@@ -15,6 +15,8 @@ import {
   IpcPlayerSurfaceBounds,
   LibraryAccess,
   MetadataMatchSelection,
+  MusicQuery,
+  MusicStart,
   normalizeOrigin,
   type PlaybackInfo,
   PlayerAction,
@@ -554,6 +556,9 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
   handle("library:next-up", async (_event, raw) =>
     activeClient(dependencies).nextUp(decode(Schema.String, raw)),
   );
+  handle("library:music", async (_event, raw) =>
+    activeClient(dependencies).music(decode(MusicQuery, raw)),
+  );
   handle("library:adjacent-episodes", async (_event, raw) =>
     activeClient(dependencies).adjacentEpisodes(decode(Schema.String, raw)),
   );
@@ -699,6 +704,17 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     await watch.action(decode(WatchAction, raw));
     return watch.status;
   });
+  handle("player:start-music", async (_event, raw) => {
+    const input = decode(MusicStart, raw);
+    if (watch.grouped || input.connectionId !== activeConnectionId(dependencies))
+      throw new Error("Music playback is no longer available");
+    await dependencies.player.start({
+      ...input,
+      client: playbackClient(dependencies),
+      audioOnly: true,
+    });
+  });
+  handle("player:stop-music", async () => dependencies.player.stop());
   handle("player:start", async (_event, raw) => {
     const input = decode(
       Schema.Struct({

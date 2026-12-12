@@ -119,6 +119,7 @@ export class MpvMediaSource {
       bridge: PlaybackBridge;
       client: PlaybackClient;
       session: PlayerSession;
+      audioOnly: boolean;
       connectionId: string;
       diagnostics: PlaybackDiagnostics;
       active: () => boolean;
@@ -166,6 +167,7 @@ export class MpvMediaSource {
     const { client, session } = this.options;
     // Bytes kept on this device play as they are: there is nothing to adapt to.
     if (
+      this.options.audioOnly ||
       client.supportsAdaptive !== true ||
       session.adaptive === false ||
       client.offline === true ||
@@ -192,7 +194,7 @@ export class MpvMediaSource {
   quality(): PlayerQuality | undefined {
     const video = this.options.session.media?.video;
     // A file MPV cannot decode plays as one conversion, which has no qualities to offer.
-    if (video == null || !this.originalPlays) return undefined;
+    if (this.options.audioOnly || video == null || !this.originalPlays) return undefined;
     return qualityState({
       choice: this.qualityChoice,
       playing: this.adaptive?.playingRendition.id ?? "original",
@@ -269,7 +271,10 @@ export class MpvMediaSource {
   /** What a single conversion turns the file into, whatever MPV could not decode in it. */
   private get conversion() {
     return {
-      video: this.options.session.media?.video === null ? ("none" as const) : ("h264" as const),
+      video:
+        this.options.audioOnly || this.options.session.media?.video === null
+          ? ("none" as const)
+          : ("h264" as const),
       audio: "aac" as const,
     };
   }
@@ -602,7 +607,7 @@ export class MpvMediaSource {
         if (cause instanceof Error && cause.message.includes("property unavailable")) return null;
         throw cause;
       });
-    if (session.media?.video && !(await property("video-codec")))
+    if (!this.options.audioOnly && session.media?.video && !(await property("video-codec")))
       throw new MediaDecodeFailure("MPV cannot decode this video");
     if (this.audioId !== null && !(await property("audio-codec-name")))
       throw new MediaDecodeFailure("MPV cannot decode this audio");

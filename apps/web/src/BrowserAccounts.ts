@@ -24,6 +24,9 @@ export class BrowserAccounts implements AccountsRuntime {
   private readonly channel: SessionChannel;
   private identity: ServerIdentity | null = null;
   private account: AccountSummary | null = null;
+  get activeConnectionId() {
+    return this.account?.connectionId ?? null;
+  }
   /** Whether `account` reflects the server's current answer for the cookie. */
   private restored = false;
   private restoring: Promise<void> | null = null;

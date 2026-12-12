@@ -103,7 +103,7 @@ const pruneEmptyContainers = (transaction: Transaction, candidateIds: ReadonlyAr
   });
 
 // Deletes albums without tracks, then artists no track or album credits.
-const pruneMusic = (
+export const pruneMusic = (
   transaction: Transaction,
   albumIds: ReadonlyArray<string>,
   artistIds: ReadonlyArray<string>,
