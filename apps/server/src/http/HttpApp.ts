@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   API_VERSION,
@@ -22,6 +23,7 @@ import {
   ServerVerifyRequest,
   ServerVerifyResponse,
   StartPlaybackBody,
+  SubtitleRequest,
   TrackChoiceInput,
   TrackPreferencesPatch,
   TranscodingSettings,
@@ -38,6 +40,7 @@ import * as S from "../http/Schemas";
 import type { JobServiceShape } from "../jobs/JobService";
 import { AdaptiveStreams, adaptiveRequestFor } from "../media/AdaptiveStreams";
 import { ArtworkVariants } from "../media/ArtworkVariants";
+import { SubtitleExtractor, subtitleMimeTypes } from "../media/Subtitles";
 import type { MetadataProvider } from "../media/Tmdb";
 import { Transcoder } from "../media/Transcoder";
 import type { AccessControlShape } from "../services/AccessControl";
@@ -255,6 +258,7 @@ export const makeHttpHandler = (
     dataDir: config.dataDir,
     ffmpeg: async () => (await call(services.transcodingSettings.read())).ffmpeg,
   });
+  const subtitles = new SubtitleExtractor(join(config.dataDir, "subtitles"), transcoder);
   const toolkit: MediaToolkit = {
     admit: (request, userId, sessionId) => {
       const release = mediaAdmission.enterAuthenticated(userId, sessionId, Date.now());
@@ -264,7 +268,24 @@ export const makeHttpHandler = (
     serveFile,
     serveArtwork: (options) => serveArtwork({ ...options, variants: artworkVariants }),
     adaptiveStreams,
-    transcoder,
+    serveSubtitle: async (request, subtitle, revalidate) => {
+      const path = await subtitles.extract({ ...subtitle, signal: request.signal });
+      await revalidate?.();
+      const details = await stat(path);
+      return serveFile({
+        request,
+        path,
+        size: details.size,
+        modifiedAtMs: Math.trunc(details.mtimeMs),
+        mimeType: subtitleMimeTypes[subtitle.format],
+        cacheControl: "no-store",
+      });
+    },
+    stop: (sessionId, userId) => {
+      subtitles.stop(sessionId, userId);
+      transcoder.stop(sessionId, userId);
+      adaptiveStreams.stop(sessionId, userId);
+    },
   };
   const dispatch = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
@@ -298,6 +319,7 @@ export const makeHttpHandler = (
             mediaAvailability: true,
             artworkWidths: true,
             adaptiveStreaming: true,
+            textSubtitles: true,
             serverRoutes: true,
           },
         },
@@ -401,6 +423,29 @@ export const makeHttpHandler = (
     }
     const mediaTrackId = mediaTrackIdFor(request);
     if (mediaTrackId !== null) {
+      if (parts[4] === "subtitles" && parts[5] !== undefined) {
+        const grant = url.searchParams.get("grant");
+        if (!grant) throw unauthorized("Playback grant is required");
+        const input = decode(SubtitleRequest, {
+          trackId: mediaTrackId,
+          streamId: parts[5],
+          grant,
+          revision: url.searchParams.get("revision"),
+        });
+        const authorize = async () =>
+          call(services.playback.authorizeSubtitle(await authenticate(request), input));
+        const media = await authorize();
+        const release = toolkit.admit(request, media.userId, media.sessionId);
+        try {
+          return await toolkit.serveSubtitle(request, { ...media, format: "vtt" }, async () => {
+            const current = await authorize();
+            if (current.index !== media.index || current.absolutePath !== media.absolutePath)
+              throw notFound("Subtitle not found");
+          });
+        } finally {
+          release();
+        }
+      }
       const grant = bearer(request) ?? url.searchParams.get("grant");
       if (grant === null) throw unauthorized("Playback grant is required");
       const media = await call(services.playback.authorizeGrant(grant, mediaTrackId, Date.now()));
@@ -465,6 +510,7 @@ export const makeHttpHandler = (
         );
         await call(services.transcodingSettings.save(settings));
         if (!settings.enabled) {
+          subtitles.stopAll();
           adaptiveStreams.stopAll();
           void transcoder.stopAll();
         }
@@ -1205,8 +1251,7 @@ export const makeHttpHandler = (
       parts[4] !== undefined
     ) {
       await call(services.playback.stop(principal, parts[4], Date.now()));
-      transcoder.stop(parts[4], principal.user.id);
-      adaptiveStreams.stop(parts[4], principal.user.id);
+      toolkit.stop(parts[4], principal.user.id);
       return ack();
     }
     if (
@@ -1388,6 +1433,7 @@ export const makeHttpHandler = (
   };
   // FFmpeg would outlive the server, and on Windows its open source file cannot be removed.
   const close = () => {
+    subtitles.stopAll();
     adaptiveStreams.stopAll();
     return transcoder.stopAll();
   };

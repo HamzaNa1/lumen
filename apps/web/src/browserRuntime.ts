@@ -172,9 +172,6 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
     capabilities: {
       serverSwitching: false,
       nativeAudioOutput: false,
-      // Only some browsers let a page switch a file's audio tracks, and none expose the subtitles
-      // embedded in it. The player lists the tracks that really can be switched.
-      trackSelection: "audioTracks" in HTMLMediaElement.prototype,
       fullscreen: document.fullscreenEnabled,
     },
     accounts: browserAccounts,
@@ -233,9 +230,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       dismissTrackMemoryError: (sessionId) => player.dismissTrackMemoryError(sessionId),
       selectAudio: (sessionId, streamId) => player.selectAudioStream(sessionId, streamId),
       selectQuality: (sessionId, choice) => player.selectQuality(sessionId, choice),
-      selectSubtitle: async () => {
-        throw new Error("This browser cannot show this file’s subtitles");
-      },
+      selectSubtitle: (sessionId, streamId) => player.selectSubtitleStream(sessionId, streamId),
       info: async (sessionId) => ({ ...player.info(sessionId), sync: watch.syncInfo() }),
       allowPlayback: async () => {
         await player.allowPlayback();

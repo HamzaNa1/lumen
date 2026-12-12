@@ -42,6 +42,7 @@ const literalSegments = new Set([
   "sidecars",
   "library-roots",
   "media",
+  "subtitles",
   "cancel",
   "retry",
 ]);

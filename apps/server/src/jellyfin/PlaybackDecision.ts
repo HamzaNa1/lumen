@@ -1,3 +1,5 @@
+import { isTextSubtitle } from "@lumen/contracts";
+import type { SubtitleFormat } from "../media/Subtitles";
 import type { VideoDetails } from "./Probe";
 import type { DeviceProfile, ProfileCondition, SubtitleDelivery } from "./Schemas";
 
@@ -27,8 +29,6 @@ export interface DecisionInput {
   /** The server may encode H.264 for adaptive streams. */
   readonly canConvert: boolean;
 }
-
-export type SubtitleFormat = "vtt" | "srt" | "ass";
 
 export interface SubtitlePlan {
   readonly method: SubtitleDelivery;
@@ -73,9 +73,6 @@ const allows = (list: string | null | undefined, value: string | null): boolean 
   const allowed = names(list);
   return allowed.size === 0 || (value !== null && allowed.has(value.toLowerCase()));
 };
-
-const TEXT_CODECS = new Set(["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"]);
-export const isTextSubtitle = (codec: string | null): boolean => TEXT_CODECS.has(codec ?? "");
 
 /**
  * What Lumen reports for video it has not probed. Conditions are judged against the same values

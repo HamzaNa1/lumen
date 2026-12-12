@@ -41,7 +41,6 @@ export const createDesktopRuntime = (bridge: DesktopBridge): LumenRuntime => ({
   capabilities: {
     serverSwitching: true,
     nativeAudioOutput: true,
-    trackSelection: true,
     fullscreen: true,
   },
   accounts: {

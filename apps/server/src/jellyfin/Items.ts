@@ -1,6 +1,6 @@
-import { mediaRevision } from "@lumen/contracts";
+import { isTextSubtitle, mediaRevision } from "@lumen/contracts";
 import { ticksFromSeconds, toJellyfinId } from "./Ids";
-import { isTextSubtitle, VIDEO_RANGE } from "./PlaybackDecision";
+import { VIDEO_RANGE } from "./PlaybackDecision";
 import type { VideoDetails } from "./Probe";
 import type { ItemRow, SourceRow, StreamRow, View } from "./Queries";
 import type {

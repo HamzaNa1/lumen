@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import type { Database } from "@lumen/database";
 import { Effect, Schema } from "effect";
 import type { ServerConfig } from "../config/Config";
@@ -21,7 +20,6 @@ import { VideoProbe } from "./Probe";
 import { makeQueries } from "./Queries";
 import { Reporting } from "./Reporting";
 import { AuthenticateByName, PlaybackInfoBody, PlaybackReport } from "./Schemas";
-import { SubtitleExtractor } from "./Subtitles";
 
 /** The Jellyfin release whose API these routes follow. */
 const JELLYFIN_VERSION = "12.4.0";
@@ -121,10 +119,6 @@ export const makeJellyfinRouter =
       reporting,
       media,
       probe: new VideoProbe(),
-      subtitles: new SubtitleExtractor(
-        join(config.dataDir, "jellyfin", "subtitles"),
-        media.transcoder,
-      ),
     });
 
     /** A user named in a path or query must be the one signed in. */

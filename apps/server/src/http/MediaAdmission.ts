@@ -12,8 +12,9 @@ interface Budget {
 export const mediaTrackIdFor = (request: Request): string | null => {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   return (
-    /^\/api\/v1\/media\/([^/]+)(?:\/adaptive\/.+)?$/u.exec(new URL(request.url).pathname)?.[1] ??
-    null
+    /^\/api\/v1\/media\/([^/]+)(?:\/adaptive\/.+|\/subtitles\/[^/]+)?$/u.exec(
+      new URL(request.url).pathname,
+    )?.[1] ?? null
   );
 };
 

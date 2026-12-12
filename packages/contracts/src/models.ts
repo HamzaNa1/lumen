@@ -333,6 +333,9 @@ export const PlayerState = Schema.Struct({
   streams: Schema.Array(PlayableStream),
   selectedAudioStreamId: Schema.NullOr(Uuid),
   selectedSubtitleStreamId: Schema.NullOr(Uuid),
+  subtitlesUnavailable: Schema.optional(Schema.Boolean),
+  loadingSubtitleStreamId: Schema.optional(Schema.NullOr(Uuid)),
+  trackWarning: Schema.optional(Schema.NullOr(Schema.String)),
   audioOutput: AudioOutput,
   trackMemoryError: Schema.optional(Schema.NullOr(Schema.String)),
   /** The viewer's audio and subtitle settings, which pick the tracks marked as default. */

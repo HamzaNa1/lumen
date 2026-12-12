@@ -58,8 +58,6 @@ export interface PlatformCapabilities {
   readonly serverSwitching: boolean;
   /** The player can choose how audio channels reach the output device. */
   readonly nativeAudioOutput: boolean;
-  /** Audio and subtitle tracks inside a file can be switched during playback. */
-  readonly trackSelection: boolean;
   readonly fullscreen: boolean;
 }
 

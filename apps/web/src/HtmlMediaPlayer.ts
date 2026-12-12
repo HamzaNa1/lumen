@@ -33,6 +33,7 @@ import type {
 import {
   adaptiveRenditionsFor,
   DEFAULT_TRACK_PREFERENCES,
+  isTextSubtitle,
   rememberTitleVolume,
   resolveTrackSelection,
   type TrackChoiceInput,
@@ -42,6 +43,7 @@ import {
   volumeForTitle,
 } from "@lumen/contracts";
 import { AdaptiveSource, adaptivePlaybackSupported } from "./AdaptiveSource";
+import { BrowserSubtitles } from "./BrowserSubtitles";
 import { FrameClock, type PresentedFrame } from "./FrameClock";
 import {
   audioCodecProbe,
@@ -96,6 +98,7 @@ export interface BrowserPlaybackApi {
   readonly serverOrigin: string;
   /** Whether the server converts into pieces of several qualities; older servers do not. */
   readonly supportsAdaptive?: boolean;
+  readonly supportsTextSubtitles?: boolean;
   readonly saveTrackChoice: (
     sessionId: string,
     input: TrackChoiceInput,
@@ -137,6 +140,10 @@ interface ActiveSession {
   readonly session: PlayerSession;
   readonly reporter: PlaybackSessionReporter;
   readonly streams: ReadonlyArray<PlayableStream>;
+  readonly audioStreams: ReadonlyArray<PlayableStream>;
+  readonly subtitles: BrowserSubtitles | null;
+  readonly trackWarning: string | null;
+  readonly subtitlesUnavailable: boolean;
   /** Detaches the element's listeners and the report timer. */
   detach: () => void;
   selectedAudioStreamId: string | null;
@@ -408,8 +415,16 @@ export class HtmlMediaPlayer {
     return this.publishIfActive(active);
   }
 
+  async selectSubtitleStream(sessionId: string, streamId: string | null): Promise<PlayerState> {
+    const active = this.requireActive(sessionId);
+    active.subtitles?.cancel();
+    await active.selection?.select("subtitle", streamId);
+    return this.publishIfActive(active);
+  }
+
   async resetTrack(sessionId: string, kind: TrackKind): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
+    if (kind === "subtitle") active.subtitles?.cancel();
     await active.selection?.reset(kind);
     return this.publishIfActive(active);
   }
@@ -428,7 +443,7 @@ export class HtmlMediaPlayer {
 
   private async applyAudio(active: ActiveSession, streamId: string | null): Promise<void> {
     if (this.adaptive !== null) {
-      const audioIndex = active.streams.findIndex((stream) => stream.id === streamId);
+      const audioIndex = active.audioStreams.findIndex((stream) => stream.id === streamId);
       if (audioIndex < 0) throw new Error("Audio stream is unavailable");
       active.selectedAudioStreamId = streamId;
       this.adaptiveAudioIndex = audioIndex;
@@ -440,7 +455,7 @@ export class HtmlMediaPlayer {
       return;
     }
     if (this.conversion !== null) {
-      const audioIndex = active.streams.findIndex((stream) => stream.id === streamId);
+      const audioIndex = active.audioStreams.findIndex((stream) => stream.id === streamId);
       if (audioIndex < 0) throw new Error("Audio stream is unavailable");
       const position = this.snapshot(active).positionSeconds;
       this.conversion = {
@@ -453,10 +468,10 @@ export class HtmlMediaPlayer {
       return;
     }
     const tracks = this.element.audioTracks;
-    const index = active.streams.findIndex((stream) => stream.id === streamId);
-    if (tracks === undefined || index < 0 || tracks.length !== active.streams.length)
+    const index = active.audioStreams.findIndex((stream) => stream.id === streamId);
+    if (tracks === undefined || index < 0 || tracks.length !== active.audioStreams.length)
       throw new Error("Audio stream is unavailable");
-    const stream = active.streams[index];
+    const stream = active.audioStreams[index];
     const probe = audioCodecProbe(
       stream?.codec ?? null,
       active.session.media?.mimeType ?? "audio/mp4",
@@ -557,8 +572,7 @@ export class HtmlMediaPlayer {
     return describePlayback(
       active.session,
       this.api.serverOrigin,
-      // A browser shows none of a file's own subtitles.
-      { audio: active.selectedAudioStreamId, subtitle: null },
+      { audio: active.selectedAudioStreamId, subtitle: active.subtitles?.selectedId ?? null },
       {
         player: "HTML video player",
         delivery:
@@ -585,7 +599,7 @@ export class HtmlMediaPlayer {
         outputFrameRate: null,
         displayRefreshRate: null,
         avSyncSeconds: null,
-        subtitlesUnavailable: active.session.streams.some((stream) => stream.kind === "subtitle"),
+        subtitlesUnavailable: active.subtitlesUnavailable,
       },
     );
   }
@@ -614,6 +628,7 @@ export class HtmlMediaPlayer {
     this.element.pause();
     this.leaving = true;
     const state = this.snapshot(active);
+    active.subtitles?.clear();
     this.unload();
     void active.reporter
       .saveProgress(state)
@@ -764,10 +779,39 @@ export class HtmlMediaPlayer {
       (this.conversion !== null ||
         this.adaptive !== null ||
         this.element.audioTracks?.length === audioStreams.length);
+    const embedded = session.streams.filter((stream) => stream.kind === "subtitle");
+    const subtitleVideo =
+      this.api.supportsTextSubtitles &&
+      session.media?.video &&
+      session.media.revision &&
+      typeof HTMLVideoElement !== "undefined" &&
+      this.element instanceof HTMLVideoElement
+        ? this.element
+        : null;
+    const subtitleStreams = subtitleVideo
+      ? embedded.filter((stream) => isTextSubtitle(stream.codec))
+      : [];
+    const subtitles =
+      subtitleVideo && subtitleStreams.length > 0
+        ? new BrowserSubtitles(subtitleVideo, this.api.serverOrigin, session, () => {
+            if (this.active === active) this.publish(active);
+          })
+        : null;
     const active: ActiveSession = {
       session,
       reporter,
-      streams: switchable ? audioStreams : [],
+      streams: [...(switchable ? audioStreams : []), ...subtitleStreams],
+      audioStreams,
+      subtitles,
+      subtitlesUnavailable: subtitles === null && embedded.length > 0,
+      trackWarning:
+        embedded.length > subtitleStreams.length
+          ? subtitleVideo
+            ? "Only embedded text subtitles can be shown in this browser."
+            : "Subtitles are unavailable for this file."
+          : !switchable && audioStreams.length > 1
+            ? "This browser can’t switch audio tracks for this file."
+            : null,
       detach: () => undefined,
       selectedAudioStreamId: null,
       selection: null,
@@ -788,26 +832,31 @@ export class HtmlMediaPlayer {
     };
     this.active = active;
     try {
-      const selected = resolveTrackSelection(
-        audioStreams,
+      const { audio: selected, subtitle } = resolveTrackSelection(
+        active.streams,
         session.sourceId,
         session.trackMemory,
-      ).audio;
+      );
       if (switchable && selected !== null) {
         if (this.conversion !== null || this.adaptive !== null)
           active.selectedAudioStreamId = selected.id;
         else await this.applyAudio(active, selected.id);
       }
 
+      if (this.active !== active) throw cancelled();
+      subtitles?.synchronize(this.timeOffset);
+      if (subtitle) void subtitles?.select(subtitle.id).catch(() => undefined);
+
       active.selection = new TrackSelectionController({
         sourceId: session.sourceId,
         ...(session.trackMemory === undefined ? {} : { memory: session.trackMemory }),
         streams: active.streams,
         assertActive: () => {
-          if (this.active !== active) throw inactive();
+          if (this.active !== active || active.suspended) throw inactive();
         },
         apply: async (kind, streamId) => {
           // Resetting an unsupported kind still clears its server override for other devices.
+          if (kind === "subtitle") await subtitles?.select(streamId);
           if (kind === "audio" && switchable) await this.applyAudio(active, streamId);
         },
         save: (choice) => this.api.saveTrackChoice(session.sessionId, choice),
@@ -821,7 +870,7 @@ export class HtmlMediaPlayer {
         },
       });
     } catch (cause) {
-      await this.stopActive({ saveProgress: false });
+      if (this.active === active) await this.stopActive({ saveProgress: false });
       throw cause;
     }
     active.detach = this.attach(active);
@@ -1150,6 +1199,7 @@ export class HtmlMediaPlayer {
       void active.reporter.saveProgress(this.snapshot(active));
     };
     const listeners: ReadonlyArray<readonly [string, () => void]> = [
+      ["loadeddata", () => active.subtitles?.synchronize(this.timeOffset)],
       ["timeupdate", onTimeUpdate],
       ["durationchange", update],
       ["progress", update],
@@ -1243,6 +1293,7 @@ export class HtmlMediaPlayer {
     const state = this.snapshot(active);
     this.active = null;
     active.detach();
+    active.subtitles?.clear();
     active.reporter.retire();
     this.unload();
     if (announce) this.onState(null);
@@ -1305,7 +1356,10 @@ export class HtmlMediaPlayer {
       ended: element.ended,
       streams: active.streams,
       selectedAudioStreamId: active.selectedAudioStreamId,
-      selectedSubtitleStreamId: null,
+      selectedSubtitleStreamId: active.subtitles?.selectedId ?? null,
+      loadingSubtitleStreamId: active.subtitles?.loadingId ?? null,
+      subtitlesUnavailable: active.subtitlesUnavailable,
+      trackWarning: active.subtitles?.error ?? active.trackWarning,
       trackMemoryError: active.trackMemoryError,
       trackPreferences: active.trackPreferences,
       // The browser decides the channel layout; this is the closest of the two descriptions.

@@ -3,6 +3,7 @@ import {
   type DownloadSyncRequest,
   type DownloadSyncResult,
   type DownloadTicket,
+  isTextSubtitle,
   isWatchCompleted,
   type MediaChapter,
   mediaRevision,
@@ -12,6 +13,7 @@ import {
   type PlaybackSession,
   type PreloadTicket,
   type StartPlaybackBody,
+  type SubtitleRequest,
   type TrackChoiceInput,
   type TrackMemory,
   type TrackPreferences,
@@ -145,6 +147,10 @@ export interface PlaybackServiceShape {
     itemOrTrackId: string,
     nowMs: number,
   ) => Effect.Effect<AuthorizedTrack, unknown>;
+  readonly authorizeSubtitle: (
+    principal: AuthPrincipal,
+    input: SubtitleRequest,
+  ) => Effect.Effect<AuthorizedMedia & { trackId: string; index: number }, unknown>;
   /** Authorizes a media request made with a playback grant or a download grant. */
   readonly authorizeGrant: (
     grantToken: string,
@@ -795,6 +801,37 @@ export const makePlaybackService = Effect.gen(function* () {
     };
   });
 
+  const authorizeSubtitle: PlaybackServiceShape["authorizeSubtitle"] = Effect.fn(
+    "Playback.authorizeSubtitle",
+  )(function* (principal, { grant, trackId, streamId, revision }) {
+    const now = Date.now();
+    const media = yield* authorizeGrant(grant, trackId, now);
+    const missing = "Subtitle not found";
+    if (
+      media.userId !== principal.user.id ||
+      mediaRevision(media.size, media.modifiedAtMs) !== revision
+    )
+      return yield* notFound(missing);
+    yield* access.requireTrack(principal, trackId, "playback:control", now);
+    const stream = yield* database
+      .select({ index: streamTable.ordinal, codec: streamTable.codec })
+      .from(playbackSessions)
+      .innerJoin(tracks, eq(tracks.id, playbackSessions.activeTrackId))
+      .innerJoin(streamTable, eq(streamTable.sourceId, tracks.sourceId))
+      .where(
+        and(
+          eq(playbackSessions.id, media.sessionId),
+          eq(playbackSessions.deviceId, principal.deviceId),
+          eq(tracks.id, trackId),
+          eq(streamTable.id, streamId),
+          eq(streamTable.kind, "subtitle"),
+        ),
+      )
+      .get();
+    if (stream?.index == null || !isTextSubtitle(stream.codec)) return yield* notFound(missing);
+    return { ...media, trackId, index: stream.index };
+  });
+
   return {
     start,
     heartbeat,
@@ -803,6 +840,7 @@ export const makePlaybackService = Effect.gen(function* () {
     preload,
     authorizeTrack,
     authorizeGrant,
+    authorizeSubtitle,
     issueDownload: downloads.issue,
     syncDownloads: downloads.sync,
     revokeDownload: downloads.revoke,

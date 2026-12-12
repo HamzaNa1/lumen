@@ -1,5 +1,5 @@
 import type { AdaptiveStreams } from "../media/AdaptiveStreams";
-import type { Transcoder } from "../media/Transcoder";
+import type { SubtitleExtraction } from "../media/Subtitles";
 import type { serveArtwork } from "./ServeArtwork";
 import type { serveFile } from "./ServeFile";
 
@@ -18,7 +18,12 @@ export interface MediaToolkit {
     options: Omit<Parameters<typeof serveArtwork>[0], "variants">,
   ) => Promise<Response>;
   readonly adaptiveStreams: AdaptiveStreams;
-  readonly transcoder: Transcoder;
+  readonly serveSubtitle: (
+    request: Request,
+    subtitle: Omit<SubtitleExtraction, "signal">,
+    revalidate?: () => Promise<void>,
+  ) => Promise<Response>;
+  readonly stop: (sessionId: string, userId: string) => void;
 }
 
 export interface MountedRouter {

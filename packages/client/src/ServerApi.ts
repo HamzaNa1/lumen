@@ -355,6 +355,10 @@ export class ServerApi {
     return this.serverIdentity?.capabilities?.transcoding === true;
   }
 
+  get supportsTextSubtitles(): boolean {
+    return this.serverIdentity?.capabilities?.textSubtitles === true;
+  }
+
   get supportsAdaptive(): boolean {
     return this.serverIdentity?.capabilities?.adaptiveStreaming === true;
   }
