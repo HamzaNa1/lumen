@@ -12,6 +12,7 @@ import {
   DownloadSettingsPatch,
   EpisodeOrderSelection,
   FrameStep,
+  IpcLibraryItems,
   IpcLibrarySearch,
   IpcPlayerSurfaceBounds,
   LibraryAccess,
@@ -513,11 +514,8 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     ),
   );
   handle("library:items", async (_event, raw) => {
-    const input = decode(
-      Schema.Struct({ libraryId: Schema.String, cursor: Schema.NullOr(Schema.String) }),
-      raw,
-    );
-    return activeClient(dependencies).items(input.libraryId, input.cursor);
+    const input = decode(IpcLibraryItems, raw);
+    return activeClient(dependencies).items(input.libraryId, input.cursor, input.browse);
   });
   handle("library:item-details", async (_event, raw) =>
     activeClient(dependencies).itemDetails(decode(Schema.String, raw)),

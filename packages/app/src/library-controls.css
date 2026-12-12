@@ -1,0 +1,35 @@
+.library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 22px;
+  padding: 0;
+  border: 0;
+}
+.library-controls > .select-field {
+  width: 146px;
+}
+.library-sort {
+  display: flex;
+  max-width: 100%;
+}
+.library-sort .select-field {
+  width: 132px;
+}
+.library-sort .select-trigger {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+.library-sort .button {
+  padding: 0 9px;
+  border-left: none;
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.library-controls .checkbox-field {
+  padding: 0 8px;
+}
+.library-controls .checkbox-label {
+  color: var(--text);
+  font-size: 13px;
+}

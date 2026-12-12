@@ -8,9 +8,11 @@ import {
   DownloadSyncRequest,
   DownloadSyncResponse,
   DownloadTicket,
+  defaultBrowse,
   EpisodeOrderOptions,
   EpisodeOrderSelection,
   HomeContent,
+  LibraryBrowse,
   MetadataMatchOptions,
   MetadataMatchSelection,
   PreloadTicket,
@@ -289,6 +291,7 @@ export const makeHttpHandler = (
             downloads: true,
             preload: true,
             libraryFolders: true,
+            libraryBrowsing: true,
             mediaAvailability: true,
             artworkWidths: true,
             adaptiveStreaming: true,
@@ -805,7 +808,15 @@ export const makeHttpHandler = (
           services.catalog.listItems(
             principal,
             url.searchParams.get("libraryId"),
-            page(url),
+            {
+              ...page(url),
+              browse: Object.keys(LibraryBrowse.fields).some((key) => url.searchParams.has(key))
+                ? decode(LibraryBrowse, {
+                    ...defaultBrowse,
+                    ...Object.fromEntries(url.searchParams),
+                  })
+                : undefined,
+            },
             Date.now(),
           ),
         ),

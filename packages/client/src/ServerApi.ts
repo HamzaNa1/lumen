@@ -20,6 +20,7 @@ import {
   type HomeResult,
   JobLogEntry,
   type LibraryAccess,
+  type LibraryBrowse,
   LibraryRoot,
   type LibrarySummary,
   ManagedUser,
@@ -223,6 +224,7 @@ const isMusicSearchPage = Schema.is(
 );
 
 const itemPageSchema = Schema.Struct({
+  genres: Schema.optional(Schema.Array(Schema.String)),
   items: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -231,6 +233,7 @@ const itemPageSchema = Schema.Struct({
       kind: Schema.String,
       durationMs: Schema.NullOr(Schema.Number),
       year: Schema.NullOr(Schema.Number),
+      communityRating: Schema.optional(Schema.NullOr(Schema.Number)),
       artworkId: Schema.NullOr(Schema.String),
       artworkRevision: Schema.optional(Schema.NullOr(Schema.String)),
       completed: Schema.optional(Schema.Boolean),
@@ -295,6 +298,12 @@ const readJson = async (response: Response): Promise<unknown> => {
     throw new ServerHttpError(message, response.status, retryAfterSeconds);
   }
   return response.json() as Promise<unknown>;
+};
+
+// An explicit denial replaces cached titles, including when it crosses desktop IPC.
+const nullOnAccessDenied = (cause: unknown): null => {
+  if (accessDenied(cause)) return null;
+  throw cause;
 };
 
 const jsonBody = (method: string, value: unknown): RequestInit => ({
@@ -636,14 +645,34 @@ export class ServerApi {
 
   // Catalog
 
-  async libraries(): Promise<ReadonlyArray<LibrarySummary>> {
-    return this.request("/api/v1/libraries", {}, librarySchema);
+  private get supportsBrowsing(): boolean {
+    return this.serverIdentity?.capabilities?.libraryBrowsing === true;
   }
 
-  async items(libraryId: string, cursor: string | null = null): Promise<CatalogItemPage> {
+  async libraries(): Promise<ReadonlyArray<LibrarySummary>> {
+    const libraries = await this.request<ReadonlyArray<LibrarySummary>>(
+      "/api/v1/libraries",
+      {},
+      librarySchema,
+    );
+    return libraries.map((library) => ({ ...library, supportsBrowsing: this.supportsBrowsing }));
+  }
+
+  async items(
+    libraryId: string,
+    cursor: string | null = null,
+    browse?: LibraryBrowse,
+  ): Promise<CatalogItemPage | null> {
     const query = new URLSearchParams({ libraryId, limit: "50" });
+    if (browse && this.supportsBrowsing) {
+      for (const [key, value] of Object.entries(browse)) query.set(key, value);
+    }
     if (cursor !== null) query.set("cursor", cursor);
-    return this.request(`/api/v1/items?${query.toString()}`, {}, itemPageSchema);
+    return this.request<CatalogItemPage>(
+      `/api/v1/items?${query.toString()}`,
+      {},
+      itemPageSchema,
+    ).catch(nullOnAccessDenied);
   }
 
   async home(): Promise<HomeResult> {

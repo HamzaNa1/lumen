@@ -1,16 +1,12 @@
-import {
-  type ArtworkRef,
-  type CatalogItem,
-  type CatalogItemPage,
-  type LibrarySummary,
-  posterOf,
-} from "@lumen/contracts";
+import { type ArtworkRef, type CatalogItem, type LibrarySummary, posterOf } from "@lumen/contracts";
 import { Button, EmptyState, Form, PosterFallback, StatusState } from "@lumen/ui";
 import {
   type InfiniteData,
+  keepPreviousData,
   type UseInfiniteQueryResult,
   useInfiniteQuery,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { Link, Navigate, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import {
@@ -32,6 +28,7 @@ import {
 } from "react";
 import { useContinueWatchingVisibility, VisibilityNotice } from "./ContinueWatching";
 import { episodeCode, formatRuntime, kindLabel, libraryCount, plural, resumeLabel } from "./format";
+import { LibraryControls, useLibraryBrowse } from "./LibraryControls";
 import { useRuntime } from "./Runtime";
 import {
   ARTWORK_SIZE,
@@ -401,10 +398,10 @@ export const LibraryIndexPage = (): React.ReactElement => {
   );
 };
 
-export const LoadMore = ({
+export const LoadMore = <Page,>({
   query,
 }: {
-  readonly query: UseInfiniteQueryResult<InfiniteData<CatalogItemPage>>;
+  readonly query: UseInfiniteQueryResult<InfiniteData<Page>>;
 }): React.ReactElement | null => {
   const ref = useRef<HTMLDivElement>(null);
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
@@ -435,34 +432,96 @@ export const LoadMore = ({
   );
 };
 
-const LibraryGrid = ({ library }: { readonly library: LibrarySummary }): React.ReactElement => {
+const LibraryError = ({ retry }: { readonly retry: () => void }) => (
+  <StatusState
+    title="Couldn’t load this library"
+    message="Check your connection to the server, or whether you still have access."
+    action={<Button onClick={retry}>Try again</Button>}
+  />
+);
+
+const librarySubtitle = (item: CatalogItem, showRating: boolean) => {
+  const year = yearOf(item);
+  if (!showRating) return year;
+  const rating = item.communityRating == null ? "Unrated" : `★ ${item.communityRating.toFixed(1)}`;
+  return year === null ? rating : `${year} · ${rating}`;
+};
+
+const LibraryGrid = ({
+  library,
+  preferenceKey,
+}: {
+  readonly library: LibrarySummary;
+  readonly preferenceKey: string;
+}): React.ReactElement => {
   const runtime = useRuntime();
   const { account, scope } = useWorkspace();
   const navigate = useNavigate();
+  const preferences = useLibraryBrowse(preferenceKey, library);
+  const browse = library.supportsBrowsing ? preferences.browse : undefined;
+  const client = useQueryClient();
+  const libraryKey = [...scope, "items", library.id];
   const items = useInfiniteQuery({
-    queryKey: [...scope, "items", library.id, "all"],
-    queryFn: ({ pageParam }) => runtime.catalog.items(library.id, pageParam),
+    queryKey: [...libraryKey, browse],
+    queryFn: async ({ pageParam }) => {
+      const page = await runtime.catalog.items(library.id, pageParam, browse);
+      if (page === null) client.removeQueries({ queryKey: libraryKey, type: "inactive" });
+      return page;
+    },
+    placeholderData: keepPreviousData,
     initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) => lastPage.nextCursor,
+    getNextPageParam: (lastPage) => lastPage?.nextCursor,
   });
-  const list = items.data?.pages.flatMap((page) => page.items) ?? [];
+  const loading = items.isLoading || items.isPlaceholderData;
+  const list = useMemo(
+    () => items.data?.pages.flatMap((page) => page?.items ?? []) ?? [],
+    [items.data],
+  );
+  if (items.data?.pages.includes(null))
+    return (
+      <div className="page">
+        <LibraryError retry={() => void items.refetch()} />
+      </div>
+    );
   return (
     <div className="page">
       <PageHeader
         title={library.name}
         subtitle={
-          items.data === undefined
-            ? undefined
+          loading || items.data === undefined
+            ? "\u00a0"
             : libraryCount(library.kind, list.length, items.hasNextPage)
         }
       />
-      {items.isLoading ? (
+      {browse ? (
+        <LibraryControls
+          music={library.kind === "music"}
+          genres={items.data?.pages[0]?.genres ?? []}
+          preferences={preferences}
+        />
+      ) : null}
+      {items.isRefetchError ? (
+        <p role="status">
+          Couldn’t refresh this library.{" "}
+          <Button variant="ghost" disabled={items.isFetching} onClick={() => void items.refetch()}>
+            Try again
+          </Button>
+        </p>
+      ) : null}
+      {loading ? (
         <PosterGridSkeleton />
-      ) : items.isError ? (
-        <StatusState
-          title="Couldn’t load this library"
-          message="Check your connection to the server, or whether you still have access."
-          action={<Button onClick={() => void items.refetch()}>Try again</Button>}
+      ) : items.isLoadingError ? (
+        <LibraryError retry={() => void items.refetch()} />
+      ) : list.length === 0 && preferences.filtered ? (
+        <EmptyState
+          icon={LibraryBig}
+          title="No matching titles"
+          message={
+            library.kind === "music"
+              ? "Try a different availability."
+              : "Try a different genre, availability or watch status."
+          }
+          action={<Button onClick={preferences.clear}>Clear filters</Button>}
         />
       ) : list.length === 0 ? (
         <EmptyState
@@ -483,7 +542,11 @@ const LibraryGrid = ({ library }: { readonly library: LibrarySummary }): React.R
         <>
           <div className="media-grid">
             {list.map((item) => (
-              <CatalogCard key={item.id} item={item} subtitle={yearOf(item)} />
+              <CatalogCard
+                key={item.id}
+                item={item}
+                subtitle={librarySubtitle(item, browse?.sort === "rating")}
+              />
             ))}
           </div>
           <LoadMore query={items} />
@@ -495,14 +558,29 @@ const LibraryGrid = ({ library }: { readonly library: LibrarySummary }): React.R
 
 export const LibraryPage = (): React.ReactElement => {
   const { libraryId } = useParams({ from: "/library/$libraryId" });
-  const { scope } = useWorkspace();
+  const { account, scope } = useWorkspace();
   const libraries = useLibraries(scope);
   const library = libraries.data?.find((entry) => entry.id === libraryId);
-  if (library !== undefined) return <LibraryGrid key={library.id} library={library} />;
+  if (library !== undefined) {
+    const key = `lumen.browse.${JSON.stringify([account.serverId, account.userId, library.id])}`;
+    return (
+      <LibraryGrid
+        key={`${key}.${library.kind}.${library.supportsBrowsing}`}
+        preferenceKey={key}
+        library={library}
+      />
+    );
+  }
   if (libraries.isLoading)
     return (
       <div className="page">
         <PosterGridSkeleton />
+      </div>
+    );
+  if (libraries.isLoadingError)
+    return (
+      <div className="page">
+        <LibraryError retry={() => void libraries.refetch()} />
       </div>
     );
   // The library belongs to another server or was removed.

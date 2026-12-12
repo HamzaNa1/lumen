@@ -1,4 +1,11 @@
-import { type CatalogItem, nextEpisode, previousEpisode } from "@lumen/contracts";
+import {
+  type CatalogItem,
+  type CatalogItemPage,
+  defaultBrowse,
+  type LibraryBrowse,
+  nextEpisode,
+  previousEpisode,
+} from "@lumen/contracts";
 import {
   albums,
   artists,
@@ -18,7 +25,7 @@ import {
   Repositories,
   tracks,
 } from "@lumen/database";
-import { and, asc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, or, sql } from "drizzle-orm";
 import { Context, Effect, Layer, type Schema } from "effect";
 import { badRequest, forbidden, notFound } from "../core/Errors";
 import type {
@@ -42,6 +49,7 @@ import {
 } from "./CatalogColumns";
 import { placeEpisodes, showEpisodes } from "./EpisodePlacement";
 import { showNextUpQuery } from "./HomeQueries";
+import { libraryFilter, libraryGenres, libraryOrder } from "./LibraryBrowse";
 
 type WatchInput = Schema.Schema.Type<typeof WatchStateBody>;
 type FavoriteInput = Schema.Schema.Type<typeof FavoriteBody>;
@@ -62,9 +70,9 @@ export interface CatalogServiceShape {
   readonly listItems: (
     principal: AuthPrincipal,
     libraryId: string | null,
-    input: PaginationInput,
+    input: PaginationInput & { browse: LibraryBrowse | undefined },
     nowMs: number,
-  ) => Effect.Effect<{ items: ReadonlyArray<unknown>; nextCursor: string | null }, unknown>;
+  ) => Effect.Effect<CatalogItemPage, unknown>;
   readonly updateItemMetadata: (
     itemId: string,
     input: ItemMetadataInput,
@@ -154,6 +162,7 @@ export const makeCatalogService = Effect.gen(function* () {
       const libraryIds =
         libraryId === null ? yield* access.accessibleLibraryIds(principal, nowMs) : [libraryId];
       if (libraryIds.length === 0) return { items: [], nextCursor: null };
+      const browse = input.browse ?? defaultBrowse;
       const rows = yield* database
         .select({
           id: catalogItems.id,
@@ -162,12 +171,16 @@ export const makeCatalogService = Effect.gen(function* () {
           kind: catalogItems.kind,
           durationMs: sql<number | null>`${catalogItems.durationSeconds} * 1000`,
           year: catalogItems.year,
+          ...(browse.sort === "rating"
+            ? { communityRating: catalogItemMetadata.communityRating }
+            : {}),
           artworkId: itemArtwork("id", ["poster"]),
           artworkRevision: itemArtwork("revision", ["poster"]),
           completed: completedFor(principal.user.id),
           resumePositionSeconds,
         })
         .from(catalogItems)
+        .leftJoin(catalogItemMetadata, eq(catalogItemMetadata.itemId, catalogItems.id))
         .leftJoin(
           itemWatchStates,
           and(
@@ -175,11 +188,16 @@ export const makeCatalogService = Effect.gen(function* () {
             eq(itemWatchStates.userId, principal.user.id),
           ),
         )
-        .where(and(inArray(catalogItems.libraryId, libraryIds), isNull(catalogItems.parentId)))
-        .orderBy(asc(catalogItems.sortTitle), asc(catalogItems.id))
+        .where(libraryFilter(database, libraryIds, principal.user.id, browse))
+        .orderBy(...libraryOrder(browse))
         .limit(input.limit + 1)
         .offset(offset);
+      const genres =
+        input.browse && offset === 0
+          ? (yield* libraryGenres(database, libraryIds)).map((row) => row.name)
+          : undefined;
       return {
+        ...(genres === undefined ? {} : { genres }),
         items: rows.slice(0, input.limit),
         nextCursor: rows.length > input.limit ? encodeCursor(offset + input.limit) : null,
       };

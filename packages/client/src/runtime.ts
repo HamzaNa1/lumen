@@ -19,6 +19,7 @@ import type {
   HomeResult,
   JobLogEntry,
   LanServerCandidate,
+  LibraryBrowse,
   LibraryRoot,
   LibrarySummary,
   ManagedUser,
@@ -80,7 +81,11 @@ export interface CatalogRuntime {
   readonly home: () => Promise<HomeResult>;
   readonly setContinueWatchingVisibility: (input: ContinueWatchingVisibility) => Promise<boolean>;
   readonly libraries: () => Promise<ReadonlyArray<LibrarySummary>>;
-  readonly items: (libraryId: string, cursor?: string | null) => Promise<CatalogItemPage>;
+  readonly items: (
+    libraryId: string,
+    cursor?: string | null,
+    browse?: LibraryBrowse,
+  ) => Promise<CatalogItemPage | null>;
   readonly itemDetails: (itemId: string) => Promise<CatalogItemDetails>;
   readonly itemChildren: (itemId: string, cursor?: string | null) => Promise<CatalogItemPage>;
   readonly nextUp: (itemId: string) => Promise<CatalogItem | null>;

@@ -8,6 +8,7 @@ export * from "./episode-range.ts";
 export * from "./episode-sequence.ts";
 export * from "./home.ts";
 export * from "./ipc.ts";
+export * from "./library-browse.ts";
 export * from "./metadata-match.ts";
 export * from "./models.ts";
 export * from "./range.ts";

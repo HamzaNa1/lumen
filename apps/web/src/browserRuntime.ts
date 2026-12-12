@@ -183,7 +183,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       home: () => api.home(),
       setContinueWatchingVisibility: (input) => api.setContinueWatchingVisibility(input),
       libraries: () => api.libraries(),
-      items: (libraryId, cursor) => api.items(libraryId, cursor),
+      items: (libraryId, cursor, browse) => api.items(libraryId, cursor, browse),
       itemDetails: (itemId) => api.itemDetails(itemId),
       itemChildren: (itemId, cursor) => api.itemChildren(itemId, cursor),
       nextUp: (itemId) => api.nextUp(itemId),

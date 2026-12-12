@@ -46,7 +46,8 @@ const api: DesktopBridge = {
     home: () => invoke("library:home"),
     setContinueWatchingVisibility: (input) => invoke("library:continue-watching", input),
     list: () => invoke("library:list"),
-    items: (libraryId, cursor = null) => invoke("library:items", { libraryId, cursor }),
+    items: (libraryId, cursor = null, browse) =>
+      invoke("library:items", { libraryId, cursor, browse }),
     itemDetails: (itemId) => invoke("library:item-details", itemId),
     episodeOrder: (itemId) => invoke("library:episode-order", itemId),
     setEpisodeOrder: (itemId, selection) =>

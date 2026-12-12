@@ -415,3 +415,74 @@ test("expired playback is reopened after the tab resumes and retains its last po
     db.close();
   }
 });
+
+test("library choices reach unloaded titles, survive Back and reload, and keep pages on retry", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Zulu (2020).mp4"]);
+  const [movie] = await server.items(token, library.id);
+  await server.api(`/items/${movie?.id}/metadata`, {
+    token,
+    method: "PATCH",
+    body: { genres: ["Mystery"], communityRating: 8 },
+  });
+  const db = openDatabase(server.databasePath);
+  try {
+    const insert =
+      db.prepare(`INSERT INTO catalog_items (id, library_id, kind, title, sort_title, added_at_ms, updated_at_ms)
+      VALUES (?, ?, 'movie', ?, ?, 1, 1)`);
+    for (let i = 0; i < 50; i++)
+      insert.run(crypto.randomUUID(), library.id, `Film ${i}`, `film ${i}`);
+  } finally {
+    db.close();
+  }
+  await signIn(page, server);
+  const more = "**/api/v1/items?*cursor=*";
+  await page.route(more, (route) => route.abort("connectionreset"));
+  await page.goto(`${server.origin}web/library/${library.id}`);
+  const titles = page.locator(".media-grid .media-card-title");
+  await expect(titles).toHaveCount(50);
+  const genre = page.getByRole("combobox", { name: /Genre/ });
+  await genre.press("Enter");
+  await page.getByRole("option", { name: "Mystery" }).click();
+  await expect(titles).toHaveText(["Zulu"]);
+  const sort = page.getByRole("combobox", { name: /Sort by/ });
+  await sort.press("Enter");
+  await expect(page.getByRole("option", { name: "Title" })).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(page.getByRole("option", { name: "Rating" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(sort).toHaveText("Rating");
+  await page.getByRole("checkbox", { name: "Unwatched" }).press("Space");
+  await page.reload();
+  await expect(titles).toHaveText(["Zulu"]);
+  await expect(sort).toHaveText("Rating");
+  await expect(page.getByRole("checkbox", { name: "Unwatched" })).toBeChecked();
+  const availability = page.getByRole("combobox", { name: /Availability/ });
+  await availability.click();
+  await page.getByRole("option", { name: "Unavailable" }).click();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(titles.first()).toHaveText("Zulu");
+  await expect(sort).toHaveText("Rating");
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(titles.first()).toHaveText("Film 0");
+  await titles.last().scrollIntoViewIfNeeded();
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  await expect(titles).toHaveCount(50);
+  await page.unroute(more);
+  await page.route(more, (route) => route.fulfill({ status: 403 }));
+  await retry.click();
+  await expect(titles).toHaveCount(0);
+  await page.unroute(more);
+  await retry.click();
+  await expect(titles).toHaveCount(51);
+  await titles.last().click();
+  await expect(page).toHaveURL(new RegExp(`/item/${movie?.id}$`));
+  await page.goBack();
+  await expect(titles.last()).toHaveText("Zulu");
+  await expect(titles.last()).toBeInViewport();
+});

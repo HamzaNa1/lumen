@@ -54,6 +54,7 @@ export const LibrarySummary = Schema.Struct({
   slug: Schema.String.check(Schema.isMinLength(1)),
   kind: Schema.Literals(["movies", "shows", "music"]),
   isEnabled: Schema.Boolean,
+  supportsBrowsing: Schema.optional(Schema.Boolean),
   createdAtMs: UtcMillis,
   updatedAtMs: UtcMillis,
 });
@@ -137,6 +138,7 @@ export type EpisodePlacement = Schema.Schema.Type<typeof EpisodePlacement>;
 
 export const CatalogItem = Schema.Struct({
   ...CatalogItemBase.fields,
+  communityRating: Schema.optional(Schema.NullOr(Schema.Number)),
   /** Sent with an episode of a show; left out for anything else and by older servers. */
   placement: Schema.optional(EpisodePlacement),
 });
@@ -214,6 +216,7 @@ export const catalogItemOf = ({ item, watchState }: CatalogItemDetails): Catalog
 });
 
 export const CatalogItemPage = Schema.Struct({
+  genres: Schema.optional(Schema.Array(Schema.String)),
   items: Schema.Array(CatalogItem),
   nextCursor: Schema.NullOr(Schema.String),
 });

@@ -155,7 +155,20 @@ test("episode ranges, seasons, next-up and manual watch state survive a full res
   await server.scan(token, library.id, "full");
   await server.restart();
   expect(await next()).toMatchObject({ item: { id: after?.id } });
+  const browse = (filters: string) =>
+    server.api<{ items: Item[] }>(`/items?libraryId=${library.id}&${filters}`, { token });
+  expect((await browse("watch=unwatched&availability=available")).items).toEqual(shows);
+  expect((await browse("availability=unavailable")).items).toEqual([]);
+  await mark(seasons[0]);
   await mark(seasons[1]);
+  expect((await browse("watch=unwatched")).items).toEqual([]);
+  await server.api(`/items/${pilot?.id}/watch-state`, {
+    token,
+    method: "PUT",
+    body: { positionSeconds: 7, completed: false },
+  });
+  expect((await browse("watch=unwatched")).items).toHaveLength(1);
+  await mark(pilot);
   expect(await next()).toEqual({ item: null });
   expect(await server.api(`/items/${after?.id}`, { token })).toMatchObject({
     watchState: { completed: true, positionSeconds: 0 },
@@ -255,6 +268,12 @@ test("an unavailable folder blocks new grants only when no other source can play
   const viewer = await server.login("viewer");
   await rename(library.path, `${library.path}-offline`);
   await server.scan(token, library.id);
+  const available = `/items?libraryId=${library.id}&availability=available`;
+  await server.api(available, { token: viewer.accessToken, status: 403 });
+  expect(await server.api(available, { token })).toMatchObject({ items: [] });
+  expect(
+    await server.api(`/items?libraryId=${library.id}&availability=unavailable`, { token }),
+  ).toMatchObject({ items: [film] });
   const body = { trackId: film.id };
   await server.api("/playback/sessions", { token: viewer.accessToken, body, status: 403 });
   const failure = await server.api("/playback/sessions", { token, body, status: 409 });
@@ -281,6 +300,7 @@ test("an unavailable folder blocks new grants only when no other source can play
   } finally {
     db.close();
   }
+  expect(await server.api(available, { token })).toMatchObject({ items: [film] });
   const session = await server.play(token, film.id);
   const media = await server.request(session.streamUrl, {
     headers: { authorization: `Bearer ${session.grantToken}`, range: "bytes=0-9" },
@@ -300,4 +320,76 @@ test("an unavailable folder blocks new grants only when no other source can play
   expect(await server.api(`/items/${film.id}`, { token })).toMatchObject({
     watchState: { positionSeconds: 7 },
   });
+});
+
+test("library browsing filters before paging and breaks sort ties across the authorized catalog", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", [
+    "Alpha.mp4",
+    "Beta (2019).mp4",
+    "Gamma (1998).mp4",
+    "Zulu (2019).mp4",
+  ]);
+  const [alpha, beta, gamma, zulu] = await server.items(token, library.id);
+  if (!alpha || !beta || !gamma || !zulu) throw new Error("Missing movies");
+  const other = await server.library(token, "movies", ["Hidden.mp4"]);
+  const [hidden] = await server.items(token, other.id);
+  const metadata = (id: string, genres: string[], communityRating: number) =>
+    server.api(`/items/${id}/metadata`, {
+      token,
+      method: "PATCH",
+      body: { genres, communityRating },
+    });
+  await metadata(hidden?.id ?? "", ["Private"], 10);
+  await metadata(beta.id, ["Drama"], 7);
+  await metadata(gamma.id, ["Dramatic"], 7);
+  await metadata(zulu.id, [" drama ", "Sci-Fi"], 9);
+  const db = openDatabase(server.databasePath);
+  try {
+    db.prepare(
+      "UPDATE catalog_items SET added_at_ms = CASE WHEN id = ? THEN 2 ELSE 1 END WHERE library_id = ?",
+    ).run(gamma.id, library.id);
+  } finally {
+    db.close();
+  }
+  await server.api("/users", {
+    token,
+    body: {
+      username: "viewer",
+      displayName: "Viewer",
+      password,
+      libraryAccess: { scope: "selected", libraryIds: [library.id] },
+    },
+  });
+  const viewer = await server.login("viewer");
+  const browse = (params: string, accessToken = viewer.accessToken) =>
+    server.api<{ items: Item[]; nextCursor: string | null; genres?: string[] }>(
+      `/items?${params}`,
+      { token: accessToken },
+    );
+  const titles = async (params: string) => (await browse(params)).items.map((item) => item.title);
+  const rating = "sort=rating&direction=desc&limit=2";
+  const first = await browse(rating);
+  expect(first.items.map((item) => item.id)).toEqual([zulu.id, beta.id]);
+  expect(first.genres).toEqual(["Drama", "Dramatic", "Sci-Fi"]);
+  expect(first.nextCursor).toBeTruthy();
+  const last = await browse(`${rating}&cursor=${first.nextCursor}`);
+  expect(last.items.map((item) => item.id)).toEqual([gamma.id, alpha.id]);
+  expect(last.nextCursor).toBeNull();
+  expect(await titles("sort=year&direction=asc")).toEqual(["Gamma", "Beta", "Zulu", "Alpha"]);
+  expect(await titles("sort=rating&direction=asc")).toEqual(["Beta", "Gamma", "Zulu", "Alpha"]);
+  expect(await titles("sort=added&direction=desc&limit=1")).toEqual(["Gamma"]);
+  expect(await titles("sort=title&direction=desc&genre=DRAMA")).toEqual(["Zulu", "Beta"]);
+  await server.api(`/items/${beta.id}/watch-state`, {
+    token,
+    method: "PUT",
+    body: { positionSeconds: 0, completed: true },
+  });
+  const filters = `libraryId=${library.id}&watch=unwatched&genre=Drama&availability=available`;
+  expect((await browse(filters, token)).items.map((item) => item.id)).toEqual([zulu.id]);
+  expect(await titles(filters)).toEqual(["Beta", "Zulu"]);
+  await server.api("/items?sort=bogus", { token, status: 400 });
 });

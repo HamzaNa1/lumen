@@ -1,6 +1,7 @@
 import { ServerClient } from "../../apps/desktop/src/main/api/ServerClient";
 import { createFullscreenController } from "../../packages/app/src/FullscreenState";
 import { bearerCredentials, ServerApi } from "../../packages/client/src/ServerApi";
+import { defaultBrowse } from "../../packages/contracts/src/library-browse";
 import { latch, NetworkProxy } from "./support/proxy";
 import { expect, password, test } from "./support/server";
 
@@ -187,7 +188,7 @@ test("desktop API client manages the catalog, scans, accounts and preferences th
   await expect
     .poll(async () => (await client.scanStatus(scan.runId)).status, { intervals: [25] })
     .toBe("succeeded");
-  const item = (await client.items(library.id)).items[0];
+  const item = (await client.items(library.id))?.items[0];
   if (!item) throw new Error("Missing scanned movie");
   expect(await client.search("Film", library.id)).toEqual(
     expect.objectContaining({
@@ -207,7 +208,7 @@ test("desktop API client manages the catalog, scans, accounts and preferences th
     client.setEpisodeOrder(item.id, { tmdbSeriesId: "42", groupId: null }),
   ).rejects.toMatchObject({ status: 400 });
   await client.deleteLibraryRoot(root.id);
-  expect((await client.items(library.id)).items).toEqual([]);
+  expect((await client.items(library.id))?.items).toEqual([]);
   await client.deleteLibrary(library.id);
   expect(await client.adminLibraries()).toEqual([]);
   for (const origin of ["http://user:secret@localhost", `${server.origin}unexpected`])
@@ -227,8 +228,14 @@ test("first-run client registration and older discovery fail safely across real 
     await expect(client.migrateLegacySession("invalid-refresh-token")).rejects.toMatchObject({
       status: 400,
     });
+    const library = await server.library(registered.accessToken, "movies", [
+      "Alpha.mp4",
+      "Zulu.mp4",
+    ]);
+    let itemsRequest = "";
     let status = 404;
     proxy.intercept = async (request, response) => {
+      if (request.url?.startsWith("/api/v1/items?")) itemsRequest = request.url;
       if (request.url?.includes("/auth/setup")) {
         response
           .writeHead(status, { "content-type": "application/json" })
@@ -249,6 +256,10 @@ test("first-run client registration and older discovery fail safely across real 
     expect(await client.setupRequired(true)).toBe(true);
     status = 503;
     await expect(client.setupRequired()).rejects.toMatchObject({ status: 503 });
+    expect((await client.libraries())[0]?.supportsBrowsing).toBeFalsy();
+    const page = await client.items(library.id, null, { ...defaultBrowse, direction: "desc" });
+    expect(page?.items.map((item) => item.title)).toEqual(["Alpha", "Zulu"]);
+    expect(itemsRequest).toBe(`/api/v1/items?libraryId=${library.id}&limit=50`);
     expect(await client.trackPreferences()).toBeNull();
     await expect(client.updateTrackPreferences({ audioLanguage: "en" })).rejects.toThrow(
       "does not support",
