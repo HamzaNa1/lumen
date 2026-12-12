@@ -1,0 +1,1 @@
+ALTER TABLE `item_watch_states` ADD `hidden_from_continue_watching` integer DEFAULT false NOT NULL;

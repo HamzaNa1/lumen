@@ -8,6 +8,7 @@ import {
 import {
   AudioOutput,
   ConnectionInput,
+  ContinueWatchingVisibility,
   DownloadSettingsPatch,
   EpisodeOrderSelection,
   FrameStep,
@@ -506,6 +507,11 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
   handle("routes:discover-lan", async () => routeManager.discoverLanCandidates());
   handle("library:list", async () => activeClient(dependencies).libraries());
   handle("library:home", async () => activeClient(dependencies).home());
+  handle("library:continue-watching", async (_event, raw) =>
+    activeClient(dependencies).setContinueWatchingVisibility(
+      decode(ContinueWatchingVisibility, raw),
+    ),
+  );
   handle("library:items", async (_event, raw) => {
     const input = decode(
       Schema.Struct({ libraryId: Schema.String, cursor: Schema.NullOr(Schema.String) }),

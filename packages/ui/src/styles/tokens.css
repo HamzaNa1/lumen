@@ -1339,6 +1339,16 @@ button.nav-item {
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
 }
+/* Match a 16:9 still and a 2:3 poster at the same height on mixed shelves. */
+.shelf-row:has(> .is-landscape) {
+  grid-auto-columns: max-content;
+}
+.shelf-row:has(> .is-landscape) > .media-card {
+  width: 108px;
+}
+.shelf-row > .media-card.is-landscape {
+  width: 288px;
+}
 .shelf-row::-webkit-scrollbar {
   display: none;
 }
@@ -3375,6 +3385,8 @@ button.folder-browser-item:hover {
 
 /* Compact actions appear on hover/focus; watched indicators stay visible. */
 .media-card-action {
+  display: flex;
+  gap: 5px;
   position: absolute;
   top: 8px;
   right: 8px;

@@ -630,7 +630,12 @@ export const makePlaybackService = Effect.gen(function* () {
               })
               .onConflictDoUpdate({
                 target: [itemWatchStates.userId, itemWatchStates.itemId],
-                set: { positionSeconds, completed, updatedAtMs: nowMs },
+                set: {
+                  positionSeconds,
+                  completed,
+                  hiddenFromContinueWatching: false,
+                  updatedAtMs: nowMs,
+                },
                 setWhere: eq(itemWatchStates.manualVersion, watchVersion.manualVersion),
               });
           }

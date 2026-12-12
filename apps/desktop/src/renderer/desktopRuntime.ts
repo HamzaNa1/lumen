@@ -51,6 +51,7 @@ export const createDesktopRuntime = (bridge: DesktopBridge): LumenRuntime => ({
   routes: bridge.routes,
   catalog: {
     home: bridge.library.home,
+    setContinueWatchingVisibility: bridge.library.setContinueWatchingVisibility,
     libraries: bridge.library.list,
     items: bridge.library.items,
     itemDetails: bridge.library.itemDetails,

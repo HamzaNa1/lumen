@@ -207,7 +207,7 @@ test.describe(() => {
           });
           expect(await server.api(`/items/${item}`, { token: account.accessToken })).toMatchObject({
             item: { indexNumber: 10, indexNumberEnd: null },
-            watchState: { positionSeconds: 321 },
+            watchState: { positionSeconds: 321, hiddenFromContinueWatching: false },
           });
           db.prepare(
             "UPDATE catalog_items SET title = 'Pilot Parts', index_number_end = 11 WHERE id = ?",

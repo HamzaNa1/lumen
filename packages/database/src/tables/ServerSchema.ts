@@ -309,6 +309,9 @@ export const itemWatchStates = sqliteTable(
     positionSeconds: integer("position_seconds").notNull().default(0),
     completed: integer("completed", { mode: "boolean" }).notNull().default(false),
     ownershipGeneration: integer("ownership_generation").notNull().default(1),
+    hiddenFromContinueWatching: integer("hidden_from_continue_watching", { mode: "boolean" })
+      .notNull()
+      .default(false),
     manualVersion: integer("manual_version").notNull().default(0),
     updatedAtMs: millis("updated_at_ms"),
   },

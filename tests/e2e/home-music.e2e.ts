@@ -68,6 +68,47 @@ test("Home orders and limits the complete catalog after access and availability 
     expect(home.latest[0]?.items[0]?.id).toBe(items.at(-1)?.id);
     expect(home.latest.some((row) => row.libraryId === other.id)).toBe(false);
     const last = items.at(-1);
+    const visibility = (hidden: boolean, status = 200) =>
+      server.api("/home/continue-watching", {
+        token: account.accessToken,
+        method: "PUT",
+        body: { itemId: last?.id, hidden },
+        status,
+      });
+    const resumeIds = async (viewerToken = account.accessToken) =>
+      (await server.api<Home>("/home", { token: viewerToken })).continueWatching.map(
+        (item) => item.id,
+      );
+    await server.api(`/items/${last?.id}/watch-state`, {
+      token,
+      method: "PUT",
+      body: { positionSeconds: 8, completed: false },
+    });
+    await visibility(true);
+    expect(await resumeIds()).toEqual(
+      items
+        .slice(-13, -1)
+        .reverse()
+        .map((item) => item.id),
+    );
+    expect(await resumeIds(token)).toEqual([last?.id]);
+    expect(await server.api(`/items/${last?.id}`, { token: account.accessToken })).toMatchObject({
+      watchState: { completed: false, positionSeconds: 5, hiddenFromContinueWatching: true },
+    });
+    await visibility(false);
+    expect(await resumeIds()).toEqual(home.continueWatching.map((item) => item.id));
+    await visibility(true);
+    const playback = await server.play(account.accessToken, last?.id ?? "");
+    await server.api(`/playback/sessions/${playback.sessionId}/progress`, {
+      token: account.accessToken,
+      status: 200,
+      body: { trackId: last?.id, positionMs: 9000, durationMs: 20000, sequence: 1 },
+    });
+    expect((await resumeIds())[0]).toBe(last?.id);
+    await server.api(`/playback/sessions/${playback.sessionId}`, {
+      token: account.accessToken,
+      method: "DELETE",
+    });
     await server.api(`/items/${last?.id}/watch-state`, {
       token: account.accessToken,
       method: "PUT",
@@ -92,6 +133,8 @@ test("Home orders and limits the complete catalog after access and availability 
       continueWatching: [],
       nextUp: [],
     });
+    await visibility(true, 403);
+    await visibility(false, 403);
     await server.api(`/items/${last?.id}/watch-state`, {
       token: account.accessToken,
       method: "PUT",

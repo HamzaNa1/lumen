@@ -167,12 +167,20 @@ test("show next-up follows Home past a skipped episode and keeps the resume posi
   admin,
 }) => {
   const token = admin.accessToken;
-  const library = await server.library(token, "shows", [
-    "Serial/Season 1/Serial S01E01 - Pilot.mp4",
-    "Serial/Season 1/Serial S01E02 - Detour.mp4",
-    "Serial/Season 1/Serial S01E03 - Return.mp4",
-    "Serial/Season 1/Serial S01E04 - Finale.mp4",
-  ]);
+  const library = await server.library(
+    token,
+    "shows",
+    [
+      "Serial/Season 1/Serial S01E01 - Pilot.mp4",
+      "Serial/Season 1/Serial S01E02 - Detour.mp4",
+      "Serial/Season 1/Serial S01E03 - Return.mp4",
+      "Serial/Season 1/Serial S01E04 - Finale.mp4",
+    ],
+    {
+      "Serial/backdrop.webp": "still.webp",
+      "Serial/Season 1/Serial S01E04 - Finale-thumb.png": "still.png",
+    },
+  );
   const [show] = await server.items(token, library.id);
   const children = async (item: Item | undefined) =>
     (await server.api<{ items: Item[] }>(`/items/${item?.id}/children`, { token })).items;
@@ -189,14 +197,37 @@ test("show next-up follows Home past a skipped episode and keeps the resume posi
 
   expect(await home()).toMatchObject({ nextUp: [] });
   expect(await next()).toMatchObject({ item: { id: first?.id } });
+  const { item: series } = await server.api<{
+    item: { backdropId: string; backdropRevision: string };
+  }>(`/items/${show?.id}`, { token });
+  expect(series.backdropId).toBeTruthy();
   await watch(first);
+  expect(await home()).toMatchObject({
+    nextUp: [
+      { id: skipped?.id, artworkId: series.backdropId, artworkRevision: series.backdropRevision },
+    ],
+  });
   await watch(third);
-  expect(await home()).toMatchObject({ nextUp: [{ id: finale?.id }] });
+  const { item: episode } = await server.api<{
+    item: { artworkId: string; artworkRevision: string };
+  }>(`/items/${finale?.id}`, { token });
+  expect(episode.artworkId).toBeTruthy();
+  expect(await home()).toMatchObject({
+    nextUp: [
+      { id: finale?.id, artworkId: episode.artworkId, artworkRevision: episode.artworkRevision },
+    ],
+  });
   expect(await next()).toMatchObject({ item: { id: finale?.id } });
 
   await watch(finale, 7);
   const resume = { id: finale?.id, resumePositionSeconds: 7 };
   expect(await home()).toMatchObject({ nextUp: [], continueWatching: [resume] });
+  await server.api("/home/continue-watching", {
+    token,
+    method: "PUT",
+    body: { itemId: finale?.id, hidden: true },
+  });
+  expect(await home()).toMatchObject({ nextUp: [], continueWatching: [] });
   expect(await next()).toMatchObject({ item: resume });
 
   await watch(finale);

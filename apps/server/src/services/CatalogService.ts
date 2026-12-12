@@ -406,6 +406,7 @@ export const makeCatalogService = Effect.gen(function* () {
       const watchState = yield* database
         .select({
           positionSeconds: itemWatchStates.positionSeconds,
+          hiddenFromContinueWatching: itemWatchStates.hiddenFromContinueWatching,
           completed: itemWatchStates.completed,
         })
         .from(itemWatchStates)
@@ -478,6 +479,7 @@ export const makeCatalogService = Effect.gen(function* () {
       ON CONFLICT (user_id, item_id) DO UPDATE SET
         position_seconds = excluded.position_seconds,
         completed = excluded.completed,
+        hidden_from_continue_watching = 0,
         manual_version = item_watch_states.manual_version + 1,
         updated_at_ms = excluded.updated_at_ms
       ${input.observedAtMs === undefined ? sql`` : sql`WHERE item_watch_states.updated_at_ms <= excluded.updated_at_ms`}

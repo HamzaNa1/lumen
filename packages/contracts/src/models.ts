@@ -186,6 +186,7 @@ export const CatalogItemDetails = Schema.Struct({
     Schema.Struct({
       positionSeconds: Schema.Number,
       completed: Schema.Boolean,
+      hiddenFromContinueWatching: Schema.optional(Schema.Boolean),
     }),
   ),
   isFavorite: Schema.Boolean,

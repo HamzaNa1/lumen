@@ -56,6 +56,54 @@ test("Home keeps cached shelves usable through a failed refresh and reconciles o
   await expect(other).toBeVisible();
 });
 
+test("Home can hide, undo and restore a title, recovering failed writes and clearing denied data", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Film.mp4"]);
+  const [film] = await server.items(token, library.id);
+  await server.api(`/items/${film?.id}/watch-state`, {
+    token,
+    method: "PUT",
+    body: { positionSeconds: 5, completed: false },
+  });
+  const visibility = "**/api/v1/home/continue-watching";
+  const hide = page.getByRole("button", { name: "Hide Film from Continue watching" });
+  const undo = page.getByRole("button", { name: "Undo" });
+  const heading = page.getByRole("heading", { name: "Continue watching" });
+  await signIn(page, server);
+  await page.route(visibility, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await hide.press("Enter");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(hide).toBeVisible();
+  await page.route("**/api/v1/home", (route) => route.fulfill({ status: 503 }));
+  await page.getByRole("button", { name: "Try again" }).press("Enter");
+  await expect(undo).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: "refresh Home" })).toBeVisible();
+  await expect(heading).toBeHidden();
+  await page.unroute("**/api/v1/home");
+  await undo.press("Enter");
+  await expect(hide).toBeVisible();
+
+  await hide.click();
+  await expect(undo).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Play Film" })).toHaveCount(1);
+  await expect(heading).toBeHidden();
+  await page.getByRole("button", { name: /^Film/ }).press("Enter");
+  const restore = page.getByRole("button", { name: "Restore to Continue watching" });
+  await restore.click();
+  await expect(restore).toBeHidden();
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(hide).toBeVisible();
+  await page.route(visibility, (route) => route.fulfill({ status: 403 }));
+  await hide.click();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Play Film" })).toHaveCount(0);
+});
+
 test("Home discards cached shelves when access is denied and respects session expiry", async ({
   server,
   admin,

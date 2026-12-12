@@ -2,6 +2,7 @@ import { join } from "node:path";
 import {
   API_VERSION,
   BrowserSession,
+  ContinueWatchingVisibility,
   canEncodeAdaptiveVideo,
   DirectoryListing,
   DownloadSyncRequest,
@@ -280,6 +281,7 @@ export const makeHttpHandler = (
             transcoding: true,
             directPlayOnly: true,
             watchGroups: true,
+            continueWatchingVisibility: true,
             browserSessions: true,
             trackMemory: true,
             qualityMemory: true,
@@ -779,6 +781,14 @@ export const makeHttpHandler = (
     ) {
       await call(services.access.requireAdmin(principal));
       return unknownJson(await call(services.scans.getRun(parts[3])));
+    }
+    if (method === "PUT" && url.pathname === "/api/v1/home/continue-watching") {
+      const input = decode(
+        ContinueWatchingVisibility,
+        await body(request, config.maxRequestBodyBytes),
+      );
+      await call(services.home.setVisibility(principal, input, Date.now()));
+      return ack();
     }
     if (method === "GET" && url.pathname === "/api/v1/home") {
       return json(HomeContent, await call(services.home.content(principal, Date.now())));

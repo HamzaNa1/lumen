@@ -181,6 +181,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
     routes: null,
     catalog: {
       home: () => api.home(),
+      setContinueWatchingVisibility: (input) => api.setContinueWatchingVisibility(input),
       libraries: () => api.libraries(),
       items: (libraryId, cursor) => api.items(libraryId, cursor),
       itemDetails: (itemId) => api.itemDetails(itemId),

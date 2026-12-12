@@ -91,6 +91,20 @@ test("real clients expose retry timing without resending mutations, reject incom
     proxy.intercept = async () => false;
     await client.identity();
     await client.login(input, crypto.randomUUID());
+    expect((await client.home())?.canHideContinueWatching).toBe(true);
+    proxy.intercept = async (request, response) => {
+      if (request.url !== "/api/v1/server") return false;
+      const identity = await (await server.request("/api/v1/server")).json();
+      response.writeHead(200).end(JSON.stringify({ ...identity, capabilities: {} }));
+      return true;
+    };
+    await client.identity();
+    expect((await client.home())?.canHideContinueWatching).toBe(false);
+    const requests = proxy.requests.length;
+    await expect(
+      client.setContinueWatchingVisibility({ itemId: crypto.randomUUID(), hidden: true }),
+    ).rejects.toThrow();
+    expect(proxy.requests).toHaveLength(requests);
     const blocked = latch();
     let requested = false;
     proxy.intercept = async (request) => {

@@ -7,6 +7,7 @@ import {
   CatalogItemDetails,
   type CatalogItemPage,
   CatalogSearchResult,
+  type ContinueWatchingVisibility,
   DirectoryListing,
   type DownloadRevision,
   DownloadSyncResponse,
@@ -56,6 +57,10 @@ import {
 } from "./errors.ts";
 
 export type ServerIdentity = ServerInfo;
+
+const accessDenied = (cause: unknown) =>
+  cause instanceof AuthenticationRequiredError ||
+  (cause instanceof ServerHttpError && (cause.status === 401 || cause.status === 403));
 
 /** A token session, as returned to clients that store and present the token themselves. */
 export interface AccountSession {
@@ -360,6 +365,10 @@ export class ServerApi {
     return this.serverIdentity?.capabilities?.adjacentEpisodes === true;
   }
 
+  get supportsContinueWatchingVisibility(): boolean {
+    return this.serverIdentity?.capabilities?.continueWatchingVisibility === true;
+  }
+
   get supportsDownloads(): boolean {
     return this.serverIdentity?.capabilities?.downloads === true;
   }
@@ -639,13 +648,23 @@ export class ServerApi {
 
   async home(): Promise<HomeResult> {
     try {
-      return await this.request("/api/v1/home", {}, HomeContent);
+      const content = await this.request<HomeContent>("/api/v1/home", {}, HomeContent);
+      return { ...content, canHideContinueWatching: this.supportsContinueWatchingVisibility };
     } catch (cause) {
-      if (
-        cause instanceof AuthenticationRequiredError ||
-        (cause instanceof ServerHttpError && (cause.status === 401 || cause.status === 403))
-      )
-        return null;
+      if (accessDenied(cause)) return null;
+      throw cause;
+    }
+  }
+
+  /** False means the viewer no longer has access, including across desktop IPC. */
+  async setContinueWatchingVisibility(input: ContinueWatchingVisibility): Promise<boolean> {
+    if (!this.supportsContinueWatchingVisibility)
+      throw new Error("This server cannot hide titles from Continue watching");
+    try {
+      await this.request("/api/v1/home/continue-watching", jsonBody("PUT", input));
+      return true;
+    } catch (cause) {
+      if (accessDenied(cause)) return false;
       throw cause;
     }
   }

@@ -8,6 +8,7 @@ import type {
   CatalogItemDetails,
   CatalogItemPage,
   ConnectionInput,
+  ContinueWatchingVisibility,
   DirectoryListing,
   DownloadSettings,
   DownloadSettingsPatch,
@@ -77,6 +78,7 @@ export interface AccountsRuntime {
 
 export interface CatalogRuntime {
   readonly home: () => Promise<HomeResult>;
+  readonly setContinueWatchingVisibility: (input: ContinueWatchingVisibility) => Promise<boolean>;
   readonly libraries: () => Promise<ReadonlyArray<LibrarySummary>>;
   readonly items: (libraryId: string, cursor?: string | null) => Promise<CatalogItemPage>;
   readonly itemDetails: (itemId: string) => Promise<CatalogItemDetails>;
