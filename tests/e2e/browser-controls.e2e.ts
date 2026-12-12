@@ -289,6 +289,7 @@ test("episode drawer is preloaded across seasons, marks the current range and ad
   admin,
   page,
 }) => {
+  await page.clock.install();
   const [library] = await Promise.all([
     server.library(admin.accessToken, "shows", [
       "Serial/Season 1/Serial S01E01-E02 - Together.mp4",
@@ -310,7 +311,8 @@ test("episode drawer is preloaded across seasons, marks the current range and ad
   };
   await startPlayback(page, server, library.id, ["Serial", "Season 1", "Together"]);
   await plays("Together");
-  await page.getByRole("button", { name: "Episodes", exact: true }).click();
+  const episodes = page.getByRole("button", { name: "Episodes", exact: true });
+  await episodes.click();
   const drawer = page.getByRole("complementary", { name: "Episodes" });
   await expect(drawer.getByRole("article")).toHaveCount(3);
   await expect(drawer.locator('[aria-current="true"]')).toContainText("Together");
@@ -324,9 +326,13 @@ test("episode drawer is preloaded across seasons, marks the current range and ad
   await page.mouse.move(drawerBox.x + drawerBox.width / 2, drawerBox.y + drawerBox.height / 2);
   await page.mouse.wheel(0, 100);
   await expect.poll(volume, often).toBe(startVolume);
+  // Leave the drawer open past the toolbar's idle deadline before returning to the controls.
+  await page.clock.fastForward(4000);
   await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(episodes).toBeVisible();
   await page.route("**/api/v1/items/*/children*", (route) => route.abort());
-  await page.getByRole("button", { name: "Episodes", exact: true }).click();
+  await episodes.click();
   await expect(drawer.getByRole("article")).toHaveCount(3);
   await drawer.getByRole("button", { name: "Play Return", exact: true }).click();
   await expect(drawer).toBeHidden();

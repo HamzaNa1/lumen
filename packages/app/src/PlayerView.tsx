@@ -101,7 +101,6 @@ export const PlayerView = ({
   useShowEpisodes(show?.id ?? null);
   const [showDrawerOpen, setShowDrawerOpen] = useState(false);
   const showDrawerButton = useRef<HTMLButtonElement>(null);
-  const closeShowDrawer = useCallback((): void => setShowDrawerOpen(false), []);
   const showDrawerVisible = showDrawerOpen && show !== null && playingItemId !== null;
 
   const revealControls = useCallback((): void => {
@@ -119,6 +118,11 @@ export const PlayerView = ({
     };
     hideTimer.current = setTimeout(hideWhenIdle, 3_000);
   }, []);
+
+  const closeShowDrawer = useCallback(() => {
+    setShowDrawerOpen(false);
+    revealControls();
+  }, [revealControls]);
 
   const applyState = useCallback(
     (next: PlayerState | null): void => {
@@ -219,7 +223,7 @@ export const PlayerView = ({
 
   // The drawer belongs to what was playing when it was opened.
   // biome-ignore lint/correctness/useExhaustiveDependencies: closes whenever the item changes
-  useEffect(closeShowDrawer, [closeShowDrawer, playingItemId]);
+  useEffect(() => setShowDrawerOpen(false), [playingItemId]);
 
   const trackAction = (action: (sessionId: string) => Promise<PlayerState>): void => {
     if (player === null) return;
@@ -296,7 +300,7 @@ export const PlayerView = ({
             {show === null ? null : (
               <ShowDrawerButton
                 open={showDrawerVisible}
-                onToggle={() => setShowDrawerOpen((open) => !open)}
+                onToggle={showDrawerVisible ? closeShowDrawer : () => setShowDrawerOpen(true)}
                 buttonRef={showDrawerButton}
               />
             )}
