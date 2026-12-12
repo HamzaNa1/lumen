@@ -186,9 +186,10 @@ test("playback info never shows what was buffered at the position a seek leaves"
     file,
   );
   await server.scan(admin.accessToken, library.id);
-  // Serve about four seconds so one ten-second seek leaves the buffer. Keep the response
-  // open since a browser may take an early end of the response as the end of the file.
-  const byteLimit = Math.round(statSync(file).size / 10);
+  // Firefox can consume the initial response before it starts reporting buffered ranges.
+  // Send another four seconds after pausing, still short of the ten-second seek target.
+  const prefix = Math.round(statSync(file).size / 10);
+  const paused = Promise.withResolvers<void>();
   const done = Promise.withResolvers<void>();
   const proxy = await new NetworkProxy(server.origin).start();
   proxy.intercept = async (request, response) => {
@@ -199,12 +200,14 @@ test("playback info never shows what was buffered at the position a seek leaves"
       headers: { cookie: request.headers.cookie ?? "", range: request.headers.range ?? "bytes=0-" },
     });
     response.writeHead(upstream.status, Object.fromEntries(upstream.headers));
-    let allowance = Math.max(0, byteLimit - start);
+    let allowance = Math.max(0, 2 * prefix - start);
     for await (const chunk of upstream.body ?? []) {
+      if (allowance <= prefix) await paused.promise;
       const part = Buffer.from(chunk).subarray(0, allowance);
       allowance -= part.length;
       response.write(part);
       if (allowance <= 0) {
+        // WebKit can mistake an early end of the response for the end of the file.
         await done.promise;
         break;
       }
@@ -218,6 +221,7 @@ test("playback info never shows what was buffered at the position a seek leaves"
     await pause(page);
     // Firefox can pause past the last range it reported while the response stays open.
     await seekToStart(page);
+    paused.resolve();
     const info = await openPlaybackInfo(page);
     const buffered = playbackInfoValue(info, "Buffered ahead");
     await expect.poll(async () => Number.parseFloat(await buffered.innerText())).toBeGreaterThan(0);
@@ -247,6 +251,7 @@ test("playback info never shows what was buffered at the position a seek leaves"
       [],
     );
   } finally {
+    paused.resolve();
     done.resolve();
     await proxy.close();
   }
