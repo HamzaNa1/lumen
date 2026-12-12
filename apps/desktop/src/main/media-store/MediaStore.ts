@@ -193,7 +193,10 @@ export class MediaStore {
 
   /** Whether a new segment may be written for this file: disk space first, then the cache budget. */
   private async allowSegment(file: MediaFile): Promise<boolean> {
-    const needed = this.geometry.segmentBytes;
+    // Parallel ranges may each open a different segment before any of their writes are visible.
+    const segments = Math.ceil(file.spec.sizeBytes / this.geometry.segmentBytes);
+    const needed =
+      this.geometry.segmentBytes * Math.min(segments, Math.max(1, file.downloadFetches));
     if (file.pins === 0) {
       if (this.cacheBytes() + needed > this.cacheBudgetBytes)
         await this.trimCache(Math.max(0, this.cacheBudgetBytes - needed));

@@ -19,6 +19,7 @@ import {
   formatBytes,
   PosterFallback,
   SelectField,
+  SwitchField,
 } from "@lumen/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -697,6 +698,13 @@ export const DownloadSettingsSection = (): React.ReactElement | null => {
     >
       {(value, change, saving) => (
         <>
+          <SwitchField
+            label="Aggressive downloads"
+            description="Fetch up to four parts of a file at once. This can speed up downloads but may slow down streaming."
+            checked={value.aggressiveDownloads}
+            disabled={saving}
+            onCheckedChange={(aggressiveDownloads) => change({ aggressiveDownloads })}
+          />
           <SettingsSection
             icon={HardDrive}
             title="Device storage"
