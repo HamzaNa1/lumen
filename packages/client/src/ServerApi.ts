@@ -36,6 +36,7 @@ import {
   type ScanRun,
   ServerAdvertisedRoutes,
   type ServerDiscovery,
+  ServerHealth,
   ServerInfo,
   ServerVerifyResponse,
   type StartPlaybackBody,
@@ -906,6 +907,15 @@ export class ServerApi {
   }
 
   // Administration
+
+  async serverHealth(): Promise<ServerHealth | null> {
+    if (this.serverIdentity?.capabilities?.serverHealth !== true) return null;
+    return this.request(
+      "/api/v1/admin/health",
+      { cache: "no-store", signal: AbortSignal.timeout(10_000) },
+      ServerHealth,
+    );
+  }
 
   async adminLibraries(): Promise<ReadonlyArray<LibrarySummary>> {
     return this.request("/api/v1/admin/libraries", {}, librarySchema);

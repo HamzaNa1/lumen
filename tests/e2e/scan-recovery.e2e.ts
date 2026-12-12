@@ -1,5 +1,6 @@
 import { rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ServerHealth } from "../../packages/contracts/src/server-health";
 import { openDatabase } from "./support/database";
 import { expect, test } from "./support/server";
 
@@ -42,6 +43,16 @@ test("an unreachable root keeps its catalog; recovery and root deletion preserve
 }) => {
   const token = admin.accessToken;
   const library = await server.library(token, "movies", ["Film.mp4"]);
+  const health = () => server.api<ServerHealth>("/admin/health", { token });
+  expect((await health()).folders[0]?.lastSuccessfulCheckAtMs).toBeNull();
+  await server.advanceTime(61_000);
+  await expect
+    .poll(async () => (await health()).folders[0]?.lastSuccessfulCheckAtMs)
+    .toEqual(expect.any(Number));
+  const checked = await health();
+  expect(checked.scans).toMatchObject([
+    { origin: "manual", mode: "incremental", stats: { new: 1 } },
+  ]);
   const before = await server.items(token, library.id);
   const offline = `${library.path}-offline`;
   await rename(library.path, offline);
@@ -61,9 +72,21 @@ test("an unreachable root keeps its catalog; recovery and root deletion preserve
     token,
   });
   expect(roots[0]?.isAvailable).toBe(false);
+  expect((await health()).folders).toMatchObject([
+    { isAvailable: false, lastSuccessfulCheckAtMs: checked.folders[0]?.lastSuccessfulCheckAtMs },
+  ]);
+  expect((await health()).scans[0]).toMatchObject({ origin: "manual", incompleteFolders: 1 });
+  await server.advanceTime(61_000);
+  await expect
+    .poll(async () => (await health()).folders[0]?.lastCheckAtMs)
+    .toBeGreaterThan(checked.folders[0]?.lastCheckAtMs ?? 0);
+  expect((await health()).folders[0]?.lastSuccessfulCheckAtMs).toBe(
+    checked.folders[0]?.lastSuccessfulCheckAtMs,
+  );
   await rename(offline, library.path);
   await server.scan(token, library.id);
   expect(await server.items(token, library.id)).toEqual(before);
+  expect((await health()).folders).toMatchObject([{ isAvailable: true, unavailableReason: null }]);
   const other = await server.library(token, "movies", ["Other.mp4"]);
   await server.api(`/roots/${library.rootId}`, { token, method: "DELETE" });
   expect(await server.items(token, library.id)).toEqual([]);
@@ -90,6 +113,12 @@ test("watcher notices filesystem changes and queued work survives a server resta
       intervals: [25],
     })
     .toEqual(["First", "Second"]);
+  expect((await server.api<ServerHealth>("/admin/health", { token })).scans).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ origin: "scheduled", stats: expect.objectContaining({ new: 1 }) }),
+      expect.objectContaining({ origin: "manual" }),
+    ]),
+  );
   await rm(join(library.path, "First.mp4"));
   await writeFile(join(library.path, "keep.txt"), "The root is still mounted");
   await server.advanceTime(1000);

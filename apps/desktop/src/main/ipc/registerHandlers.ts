@@ -565,6 +565,7 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     const input = decode(IpcLibrarySearch, raw);
     return activeClient(dependencies).search(input.query, input.libraryId, input.cursor);
   });
+  handle("admin:serverHealth", async () => activeClient(dependencies).serverHealth());
   handle("admin:listUsers", async () => activeClient(dependencies).users());
   handle("admin:createUser", async (_event, raw) =>
     activeClient(dependencies).createUser(

@@ -21,6 +21,7 @@ export * from "./schemas/library.ts";
 export * from "./schemas/scanning.ts";
 export * from "./schemas/search.ts";
 export * from "./server.ts";
+export * from "./server-health.ts";
 
 export * from "./track-memory.ts";
 export * from "./transcoding.ts";

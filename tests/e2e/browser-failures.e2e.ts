@@ -486,3 +486,36 @@ test("library choices reach unloaded titles, survive Back and reload, and keep p
   await expect(titles.last()).toHaveText("Zulu");
   await expect(titles.last()).toBeInViewport();
 });
+
+test("server health hides stale activity after a failed refresh and recovers on retry", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", ["Film.mp4"]);
+  const [film] = await server.items(admin.accessToken, library.id);
+  const session = await server.play(admin.accessToken, film?.id ?? "");
+  await page.clock.install();
+  await signIn(page, server);
+  await page.getByRole("link", { name: "Server health" }).click();
+  const playback = page.getByRole("region", { name: "Active playback" });
+  await expect(playback).toContainText("Film");
+  const path = "**/api/v1/admin/health";
+  await page.route(path, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await page.clock.fastForward(15_001);
+  await expect(page.getByRole("status")).toContainText("unavailable");
+  await expect(playback).toHaveCount(0);
+  await server.api(`/playback/sessions/${session.sessionId}`, {
+    token: admin.accessToken,
+    method: "DELETE",
+  });
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(playback).toBeVisible();
+  await expect(playback).not.toContainText("Film");
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(playback).toHaveCount(0);
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  await page.clock.fastForward(30_001);
+  expect(requests).not.toContain("/api/v1/admin/health");
+});

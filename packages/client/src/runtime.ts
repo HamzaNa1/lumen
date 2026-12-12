@@ -31,6 +31,7 @@ import type {
   PlayerState,
   ScanRun,
   ServerDiscovery,
+  ServerHealth,
   TrackKind,
   TrackPreferences,
   TrackPreferencesPatch,
@@ -115,6 +116,7 @@ export interface ArtworkRuntime {
 }
 
 export interface AdminRuntime {
+  readonly serverHealth: () => Promise<ServerHealth | null>;
   readonly transcodingSettings: () => Promise<TranscodingSettings>;
   readonly updateTranscodingSettings: (
     settings: TranscodingSettings,

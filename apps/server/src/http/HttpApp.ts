@@ -17,6 +17,7 @@ import {
   MetadataMatchSelection,
   PreloadTicket,
   ServerAdvertisedRoutes,
+  ServerHealth,
   ServerInfo,
   ServerVerifyRequest,
   ServerVerifyResponse,
@@ -72,6 +73,7 @@ import { serveArtwork } from "./ServeArtwork";
 import { serveFile } from "./ServeFile";
 
 export interface HttpServices {
+  readonly connectedSessions: () => readonly string[];
   readonly auth: AuthServiceShape;
   readonly access: AccessControlShape;
   readonly admin: AdminServiceShape;
@@ -292,6 +294,7 @@ export const makeHttpHandler = (
             preload: true,
             libraryFolders: true,
             libraryBrowsing: true,
+            serverHealth: true,
             mediaAvailability: true,
             artworkWidths: true,
             adaptiveStreaming: true,
@@ -433,6 +436,17 @@ export const makeHttpHandler = (
     }
     if (url.pathname.startsWith("/api/v1/media/")) throw notFound("Endpoint not found");
     const principal = await authenticate(request);
+    if (method === "GET" && url.pathname === "/api/v1/admin/health") {
+      await call(services.access.requireAdmin(principal));
+      const snapshot = await call(
+        services.admin.health(
+          services.connectedSessions(),
+          config.libraryWatchIntervalMs,
+          Date.now(),
+        ),
+      );
+      return json(ServerHealth, snapshot, 200, { "cache-control": "no-store" });
+    }
     if (method === "GET" && url.pathname === "/api/v1/server/routes") {
       return json(ServerAdvertisedRoutes, services.lanRoutes?.() ?? { routes: [] }, 200, {
         "cache-control": "no-store",

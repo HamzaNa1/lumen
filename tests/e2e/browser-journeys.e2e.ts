@@ -48,7 +48,15 @@ test("browser sign-in protects cookies, restores routes and propagates logout ac
       JSON.stringify({ cookie: document.cookie, localStorage, sessionStorage }),
     ),
   ).not.toContain(cookie?.value ?? "missing");
-  for (const path of ["search", "settings", "admin", "admin/users", "admin/jobs", "library"]) {
+  for (const path of [
+    "search",
+    "settings",
+    "admin",
+    "admin/health",
+    "admin/users",
+    "admin/jobs",
+    "library",
+  ]) {
     await page.goto(`${server.origin}web/${path}`);
     await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
     await page.reload();
@@ -960,6 +968,10 @@ test("a scan reports the unavailable folder and playback recovers after a rescan
   await mkdir(library.path);
   await scan.click();
   await expect(affected).toContainText(/appears empty/);
+  const overview = await page.context().newPage();
+  await overview.goto(`${server.origin}web/admin/health`);
+  const folders = overview.getByRole("region", { name: "Library folders" });
+  await expect(folders).toContainText(/appears empty/);
   const details = await page.context().newPage();
   await details.goto(`${server.origin}web/item/${film?.id}`);
   const check = details.getByRole("button", { name: "Check again" });
@@ -974,6 +986,9 @@ test("a scan reports the unavailable folder and playback recovers after a rescan
   await scan.click();
   await expect(card.getByRole("status")).toHaveText("Scan finished.");
   await expect(affected).not.toContainText(/Unavailable/);
+  await overview.getByRole("button", { name: "Refresh" }).click();
+  await expect(folders).not.toContainText(/appears empty/);
+  await expect(folders.getByText("Available", { exact: true })).toHaveCount(2);
   await check.click();
   await expect(details.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   await player.getByRole("button", { name: "Try again" }).click();

@@ -184,6 +184,13 @@ test.describe(() => {
         expect(db.prepare("SELECT count(*) AS count FROM __drizzle_migrations").get()?.count).toBe(
           migrations.length,
         );
+        if (through === 3) {
+          const admin = await server.register();
+          expect(await server.api("/admin/health", { token: admin.accessToken })).toMatchObject({
+            folders: [{ lastSuccessfulCheckAtMs: null }],
+            scans: [{ id: run, origin: null, incompleteFolders: null, stats: { missing: 1 } }],
+          });
+        }
         db.prepare("DELETE FROM media_sources WHERE id = ?").run(source);
         expect(
           JSON.parse(

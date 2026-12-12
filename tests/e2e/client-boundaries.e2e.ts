@@ -5,7 +5,7 @@ import { defaultBrowse } from "../../packages/contracts/src/library-browse";
 import { latch, NetworkProxy } from "./support/proxy";
 import { expect, password, test } from "./support/server";
 
-test("job logs retain operations returned by older and newer servers", async ({
+test("administration gates server health and retains job operations across server versions", async ({
   server,
   admin,
 }) => {
@@ -16,6 +16,21 @@ test("job logs retain operations returned by older and newer servers", async ({
     credentials: bearerCredentials(() => admin.accessToken),
   });
   try {
+    const identity = await client.identity();
+    if (identity.capabilities?.serverHealth)
+      expect((await client.serverHealth())?.folders).toHaveLength(1);
+    else expect(await client.serverHealth()).toBeNull();
+    proxy.intercept = async (request, response) => {
+      if (request.url !== "/api/v1/server") return false;
+      response
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ ...identity, capabilities: {} }));
+      return true;
+    };
+    await client.identity();
+    const before = proxy.requests.length;
+    expect(await client.serverHealth()).toBeNull();
+    expect(proxy.requests).toHaveLength(before);
     const [job] = await client.jobLog();
     expect(job).toBeDefined();
     const entries = ["cleanup", "artwork", "analyze", "future-operation"].map((operation) => ({

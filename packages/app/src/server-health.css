@@ -1,0 +1,132 @@
+.server-health {
+  container-type: inline-size;
+}
+.server-health .admin-stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+.health-activity {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.health-panel {
+  min-width: 0;
+  padding: 0 18px;
+}
+.health-panel header,
+.health-panel h2,
+.health-row,
+.health-description strong {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.health-panel header {
+  min-height: 48px;
+}
+.health-panel header svg {
+  color: var(--text-secondary);
+}
+.health-panel h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.health-panel a {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+.health-panel a:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.health-panel p {
+  margin: 0;
+  padding: 0 0 16px;
+  color: var(--text-secondary);
+}
+.health-panel .folder-warning {
+  color: var(--warning-text);
+}
+.health-row {
+  border-top: 1px solid var(--border);
+  padding: 13px 0;
+  justify-content: space-between;
+  gap: 16px;
+}
+.health-description,
+.health-time {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.health-description strong {
+  color: var(--text);
+  flex-wrap: wrap;
+  font-weight: 550;
+  font-size: 13.5px;
+}
+.health-description strong > span:not(.status-pill) {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.health-description code {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  direction: rtl;
+  text-align: left;
+}
+.health-time {
+  justify-items: end;
+  flex: none;
+}
+.health-folder .health-time time {
+  color: var(--text);
+}
+.health-panel .status-pill {
+  white-space: nowrap;
+}
+.health-activity [data-state] {
+  text-transform: capitalize;
+}
+.health-panel [data-state="Available"],
+.health-panel [data-state="succeeded"],
+.health-panel [data-state="playing"] {
+  background: var(--positive-soft);
+  color: var(--positive);
+}
+.health-panel [data-state="Unavailable"],
+.health-panel [data-state="Check overdue"],
+.health-panel [data-state="warning"],
+.health-panel [data-state="running"],
+.health-panel [data-state="queued"] {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+.health-panel [data-state="failed"] {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+@container (max-width: 620px) {
+  .health-activity {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .health-folder {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .health-folder .health-time {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+}

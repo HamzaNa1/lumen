@@ -62,6 +62,7 @@ const api: DesktopBridge = {
       invoke("library:search", { query, libraryId, cursor }),
   },
   admin: {
+    serverHealth: () => invoke("admin:serverHealth"),
     listUsers: () => invoke("admin:listUsers"),
     createUser: (input) => invoke("admin:createUser", input),
     updateUser: (input) => invoke("admin:updateUser", input),

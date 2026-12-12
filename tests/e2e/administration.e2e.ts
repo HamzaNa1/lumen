@@ -1,11 +1,14 @@
 import { chmod, mkdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, parse } from "node:path";
+import type { ServerHealth } from "../../packages/contracts/src/server-health";
 import { openDatabase } from "./support/database";
-import { expect, password, test } from "./support/server";
+import { password } from "./support/server";
+import { expect, test } from "./support/watch";
 
 test("administrators list and revoke individual devices and sessions without affecting other logins", async ({
   server,
   admin,
+  connect,
 }) => {
   const token = admin.accessToken;
   const user = await server.api<{ id: string }>("/users", {
@@ -14,6 +17,25 @@ test("administrators list and revoke individual devices and sessions without aff
   });
   const first = await server.login("viewer");
   const second = await server.login("viewer");
+  const health = () => server.api<ServerHealth>("/admin/health", { token });
+  await server.api("/admin/health", { status: 401 });
+  await server.api("/admin/health", { token: first.accessToken, status: 403 });
+  expect(await health()).toMatchObject({ folders: [], scans: [], playback: [], devices: [] });
+  const connected = await connect(first.accessToken);
+  const tab = await connect(first.accessToken);
+  expect((await health()).devices).toEqual([
+    {
+      id: expect.any(String),
+      viewer: "Viewer",
+      device: "E2E",
+      platform: "desktop",
+      lastSeenAtMs: expect.any(Number),
+    },
+  ]);
+  tab.close();
+  connected.close();
+  await expect.poll(async () => (await health()).devices).toEqual([]);
+  await connect(second.accessToken);
   const devices = await server.api<{ id: string; userId: string; platform: string }[]>(
     `/users/${user.id}/devices`,
     { token },
@@ -37,6 +59,7 @@ test("administrators list and revoke individual devices and sessions without aff
   await server.api("/auth/me", { token: second.accessToken });
   await server.api(`/auth/sessions/${second.sessionId}`, { token, method: "DELETE" });
   await server.api("/auth/me", { token: second.accessToken, status: 401 });
+  expect((await health()).devices).toEqual([]);
   await server.api(`/users/${user.id}`, {
     token,
     method: "PATCH",
@@ -269,4 +292,47 @@ test("event streams replay only public and caller events after the requested cur
   }
   await server.api("/events?after=-1", { token, status: 400 });
   expect((await server.request("/health/ready")).status).toBe(200);
+});
+
+test("server health reports only recent open playback without credentials or grants", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Film.mp4"]);
+  const [item] = await server.items(token, library.id);
+  if (!item) throw new Error("Missing film");
+  const session = await server.play(token, item.id);
+  const health = () => server.api<ServerHealth>("/admin/health", { token });
+  const snapshot = await health();
+  expect(snapshot.playback).toEqual([
+    {
+      key: expect.any(Number),
+      viewer: "admin",
+      device: "E2E",
+      platform: "desktop",
+      title: "Film",
+      state: "paused",
+      lastSeenAtMs: expect.any(Number),
+    },
+  ]);
+  for (const secret of [
+    token,
+    session.sessionId,
+    session.grantToken,
+    session.streamUrl,
+    admin.sessionId,
+  ])
+    expect(JSON.stringify(snapshot)).not.toContain(secret);
+  await server.advanceTime(61_000);
+  expect((await health()).playback).toEqual([]);
+  const path = `/playback/sessions/${session.sessionId}`;
+  await server.api(`${path}/heartbeat`, {
+    token,
+    body: { activeTrackId: item.id, state: "playing", errorCode: null },
+    status: 200,
+  });
+  expect((await health()).playback).toMatchObject([{ state: "playing" }]);
+  await server.api(path, { token, method: "DELETE" });
+  expect((await health()).playback).toEqual([]);
 });

@@ -790,6 +790,9 @@ export const playbackSessions = sqliteTable(
       foreignColumns: [tracks.id],
     }).onDelete("set null"),
     uniqueIndex("playback_sessions_grant_hash_uq").on(table.grantTokenHash),
+    index("playback_sessions_open_seen_idx")
+      .on(table.lastSeenAtMs)
+      .where(sql`${table.closedAtMs} is null`),
     index("playback_sessions_device_state_idx").on(table.deviceId, table.state),
     index("playback_sessions_user_expiry_idx").on(table.userId, table.expiresAtMs),
     check(
@@ -880,6 +883,8 @@ export const scanRuns = sqliteTable(
     id: text("id").primaryKey(),
     libraryId: text("library_id").notNull(),
     mode: text("mode").notNull(),
+    origin: text("origin", { enum: ["manual", "scheduled"] }),
+    incompleteFolders: integer("incomplete_folders"),
     status: text("status").notNull().default("queued"),
     startedAtMs: nullableTimestamp("started_at_ms"),
     finishedAtMs: nullableTimestamp("finished_at_ms"),
@@ -895,6 +900,9 @@ export const scanRuns = sqliteTable(
       columns: [table.libraryId],
       foreignColumns: [libraries.id],
     }).onDelete("cascade"),
+    index("scan_runs_discovery_idx")
+      .on(table.createdAtMs, table.id)
+      .where(sql`${table.mode} != 'refresh' or ${table.origin} is not null`),
     index("scan_runs_library_created_idx").on(table.libraryId, table.createdAtMs),
     index("scan_runs_status_idx").on(table.status, table.createdAtMs),
     index("scan_runs_jobs_retention_idx")

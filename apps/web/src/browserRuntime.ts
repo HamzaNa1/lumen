@@ -196,6 +196,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       setMatch: (itemId, selection) => api.setMatch(itemId, selection),
     },
     admin: {
+      serverHealth: () => api.serverHealth(),
       listUsers: () => api.users(),
       createUser: (input) => api.createUser(input),
       updateUser: ({ userId, ...input }) => api.updateUser(userId, input),
