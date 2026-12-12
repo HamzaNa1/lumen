@@ -6,6 +6,7 @@ import {
   type CatalogItem,
   CatalogItemDetails,
   type CatalogItemPage,
+  CatalogSearchResult,
   DirectoryListing,
   DownloadSyncResponse,
   type DownloadSyncResult,
@@ -207,6 +208,11 @@ const scanRunSchema = Schema.Struct({
   errorMessage: Schema.NullOr(Schema.String),
   createdAtMs: Schema.Number,
 });
+
+// When no catalog items match, search can return music entities that have no item page.
+const isMusicSearchPage = Schema.is(
+  Schema.Struct({ items: Schema.NonEmptyArray(CatalogSearchResult) }),
+);
 
 const itemPageSchema = Schema.Struct({
   items: Schema.Array(
@@ -717,10 +723,16 @@ export class ServerApi {
     });
   }
 
-  async search(query: string, libraryId: string | null = null): Promise<unknown> {
+  async search(
+    query: string,
+    libraryId: string | null = null,
+    cursor: string | null = null,
+  ): Promise<CatalogItemPage> {
     const params = new URLSearchParams({ q: query, limit: "50" });
     if (libraryId !== null) params.set("libraryId", libraryId);
-    return this.request(`/api/v1/search?${params.toString()}`);
+    if (cursor !== null) params.set("cursor", cursor);
+    const page = await this.request(`/api/v1/search?${params.toString()}`);
+    return isMusicSearchPage(page) ? { items: [], nextCursor: null } : decode(itemPageSchema, page);
   }
 
   async episodeOrder(itemId: string): Promise<EpisodeOrderOptions> {

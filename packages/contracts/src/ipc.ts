@@ -43,6 +43,12 @@ export const IpcPlaybackProgress = Schema.Struct({
 });
 export type IpcPlaybackProgress = Schema.Schema.Type<typeof IpcPlaybackProgress>;
 
+export const IpcLibrarySearch = Schema.Struct({
+  query: Schema.String,
+  libraryId: Schema.NullOr(Schema.String),
+  cursor: Schema.NullOr(Schema.String),
+});
+
 export const IpcPlayerSurfaceBounds = Schema.Struct({
   x: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   y: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

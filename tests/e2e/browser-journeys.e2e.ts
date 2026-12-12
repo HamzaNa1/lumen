@@ -884,3 +884,45 @@ test("administrators configure transcoding from Settings and persist changes", a
   await openSettings(page, "Transcoding");
   await expect(panel.getByRole("switch", { name: /^Enable transcoding/ })).not.toBeChecked();
 });
+
+test("search keeps earlier matches through a page failure and restores all matches on Back", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const titles = Array.from({ length: 65 }, (_, i) => `Film ${String(i + 1).padStart(2, "0")}`);
+  await server.library(
+    admin.accessToken,
+    "movies",
+    titles.map((title) => `${title}.mp4`),
+  );
+  await signIn(page, server);
+  await page.getByRole("link", { name: /^Search/ }).click();
+  const input = page.getByRole("textbox", { name: "Search your libraries" });
+  const matches = page.locator(".media-grid .media-card-title");
+  const nextPage = (url: URL) =>
+    url.pathname === "/api/v1/search" && url.searchParams.has("cursor");
+  await page.route(nextPage, (route) => route.abort());
+  await input.fill("Film");
+  await expect(matches).toHaveCount(50);
+  await matches.last().scrollIntoViewIfNeeded();
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  await expect(matches).toHaveText(titles.slice(0, 50));
+  await expect(page.locator(".results-summary")).toHaveText("50+ results");
+  await page.unroute(nextPage);
+  await retry.click();
+  await expect(matches).toHaveText(titles);
+  await expect(page.locator(".results-summary")).toHaveText("65 results");
+  await matches.last().scrollIntoViewIfNeeded();
+  await matches.last().click();
+  await expect(page).toHaveURL(/\/item\//);
+  await page.goBack();
+  await expect(input).toHaveValue("Film");
+  await expect(matches.last()).toBeInViewport();
+  await expect(matches).toHaveText(titles);
+  await input.fill("Film 65");
+  await expect(matches).toHaveText(["Film 65"]);
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(matches).toHaveCount(0);
+});

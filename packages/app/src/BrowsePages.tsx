@@ -8,7 +8,6 @@ import {
 import { Button, EmptyState, Form, PosterFallback, StatusState } from "@lumen/ui";
 import {
   type InfiniteData,
-  keepPreviousData,
   type UseInfiniteQueryResult,
   useInfiniteQuery,
   useQuery,
@@ -343,10 +342,10 @@ export const LoadMore = ({
   readonly query: UseInfiniteQueryResult<InfiniteData<CatalogItemPage>>;
 }): React.ReactElement | null => {
   const ref = useRef<HTMLDivElement>(null);
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
   useEffect(() => {
     const node = ref.current;
-    if (node === null || !hasNextPage || isFetchingNextPage) return;
+    if (node === null || !hasNextPage || isFetching || isFetchNextPageError) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) void fetchNextPage();
@@ -355,15 +354,16 @@ export const LoadMore = ({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
   if (!hasNextPage) return null;
   return (
     <div className="load-more" ref={ref}>
-      {isFetchingNextPage ? (
+      {isFetchNextPageError ? <span role="status">Couldn’t load more titles.</span> : null}
+      {query.isFetchingNextPage ? (
         <LoaderCircle className="spinner" aria-label="Loading more titles" size={18} />
       ) : (
-        <Button variant="ghost" onClick={() => void fetchNextPage()}>
-          Load more
+        <Button variant="ghost" disabled={isFetching} onClick={() => void fetchNextPage()}>
+          {isFetchNextPageError ? "Try again" : "Load more"}
         </Button>
       )}
     </div>
@@ -444,25 +444,6 @@ export const LibraryPage = (): React.ReactElement => {
   return <Navigate to="/library" replace />;
 };
 
-const extractItems = (value: unknown): ReadonlyArray<CatalogItem> => {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("items" in value) ||
-    !Array.isArray(value.items)
-  )
-    return [];
-  return value.items.filter(
-    (item): item is CatalogItem =>
-      typeof item === "object" &&
-      item !== null &&
-      typeof item.id === "string" &&
-      typeof item.title === "string" &&
-      typeof item.libraryId === "string" &&
-      typeof item.kind === "string",
-  );
-};
-
 export const SearchPage = (): React.ReactElement => {
   const runtime = useRuntime();
   const { scope } = useWorkspace();
@@ -484,16 +465,21 @@ export const SearchPage = (): React.ReactElement => {
     [navigate],
   );
   useEffect(() => {
+    if (query.trim() === submitted) return;
     const timer = setTimeout(() => submit(query), 250);
     return () => clearTimeout(timer);
-  }, [query, submit]);
-  const results = useQuery({
+  }, [query, submit, submitted]);
+  const results = useInfiniteQuery({
     queryKey: [...scope, "search", submitted],
-    queryFn: () => runtime.catalog.search(submitted),
+    queryFn: ({ pageParam }) => runtime.catalog.search(submitted, null, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
     enabled: submitted !== "",
-    placeholderData: keepPreviousData,
   });
-  const items = useMemo(() => extractItems(results.data), [results.data]);
+  const items = useMemo(
+    () => results.data?.pages.flatMap((page) => page.items) ?? [],
+    [results.data],
+  );
   return (
     <div className="page">
       <PageHeader title="Search" />
@@ -518,9 +504,9 @@ export const SearchPage = (): React.ReactElement => {
           autoComplete="off"
           spellCheck={false}
           // biome-ignore lint/a11y/noAutofocus: Search is the page's only purpose.
-          autoFocus
+          autoFocus={submitted === ""}
         />
-        {results.isFetching ? (
+        {results.isFetching && !results.isFetchingNextPage ? (
           <LoaderCircle className="spinner search-spinner" aria-hidden="true" size={16} />
         ) : null}
         {query === "" ? null : (
@@ -544,9 +530,9 @@ export const SearchPage = (): React.ReactElement => {
           title="Search your libraries"
           message="Find movies, shows, and episodes by title."
         />
-      ) : results.data === undefined && results.isFetching ? (
+      ) : results.isLoading ? (
         <PosterGridSkeleton count={6} />
-      ) : results.isError ? (
+      ) : results.isLoadingError ? (
         <StatusState
           title="Search failed"
           message="The server couldn’t complete the search. Try again in a moment."
@@ -560,7 +546,9 @@ export const SearchPage = (): React.ReactElement => {
         />
       ) : (
         <>
-          <p className="results-summary">{plural(items.length, "result")}</p>
+          <p className="results-summary">
+            {results.hasNextPage ? `${items.length}+ results` : plural(items.length, "result")}
+          </p>
           <div className="media-grid">
             {items.map((item) => (
               <CatalogCard
@@ -570,6 +558,7 @@ export const SearchPage = (): React.ReactElement => {
               />
             ))}
           </div>
+          <LoadMore query={results} />
         </>
       )}
     </div>

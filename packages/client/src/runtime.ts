@@ -83,7 +83,11 @@ export interface CatalogRuntime {
   readonly nextUp: (itemId: string) => Promise<CatalogItem | null>;
   readonly adjacentEpisodes: (itemId: string) => Promise<AdjacentEpisodes>;
   readonly setWatched: (itemId: string, completed: boolean) => Promise<void>;
-  readonly search: (query: string, libraryId?: string | null) => Promise<unknown>;
+  readonly search: (
+    query: string,
+    libraryId?: string | null,
+    cursor?: string | null,
+  ) => Promise<CatalogItemPage>;
   readonly episodeOrder: (itemId: string) => Promise<EpisodeOrderOptions>;
   readonly setEpisodeOrder: (
     itemId: string,
