@@ -3399,13 +3399,15 @@ button.folder-browser-item:hover {
   align-items: flex-start;
   gap: 6px;
 }
-.is-compact .watch-button {
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    opacity 160ms ease,
-    background 120ms ease,
-    color 120ms ease;
+@media (hover: hover) {
+  .media-card-action .watch-button {
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity 160ms ease,
+      background 120ms ease,
+      color 120ms ease;
+  }
 }
 .is-compact .watch-button.is-watched,
 .is-compact .watch-button[aria-busy="true"],

@@ -416,6 +416,7 @@ test("a season plays its next episode, names the one it resumes, and starts over
   const home = page.getByRole("link", { name: "Home" });
   const hide = page.getByRole("button", { name: "Hide Sequel from Continue watching" });
   await home.click();
+  await page.getByRole("article").filter({ has: hide }).hover();
   await hide.click();
   await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
   await page.goto(`${server.origin}web/show/${show?.id}`);
