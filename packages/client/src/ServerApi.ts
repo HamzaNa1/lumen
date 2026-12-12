@@ -14,6 +14,7 @@ import {
   type EpisodeOrderSelection,
   EpisodePlacement,
   HomeContent,
+  type HomeResult,
   JobLogEntry,
   type LibraryAccess,
   type LibrarySummary,
@@ -627,8 +628,17 @@ export class ServerApi {
     return this.request(`/api/v1/items?${query.toString()}`, {}, itemPageSchema);
   }
 
-  async home(): Promise<HomeContent> {
-    return this.request("/api/v1/home", {}, HomeContent);
+  async home(): Promise<HomeResult> {
+    try {
+      return await this.request("/api/v1/home", {}, HomeContent);
+    } catch (cause) {
+      if (
+        cause instanceof AuthenticationRequiredError ||
+        (cause instanceof ServerHttpError && (cause.status === 401 || cause.status === 403))
+      )
+        return null;
+      throw cause;
+    }
   }
 
   async itemDetails(itemId: string): Promise<CatalogItemDetails> {

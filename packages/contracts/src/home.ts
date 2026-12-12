@@ -17,3 +17,6 @@ export const HomeContent = Schema.Struct({
   ),
 });
 export type HomeContent = Schema.Schema.Type<typeof HomeContent>;
+
+/** An explicit denial replaces cached Home content, even across desktop IPC. */
+export type HomeResult = HomeContent | null;

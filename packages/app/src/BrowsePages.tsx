@@ -226,6 +226,7 @@ export const HomePage = (): React.ReactElement => {
     refetchInterval: 30_000,
   });
   const data = home.data;
+  const retry = () => void home.refetch();
   const contentRows = (items: ReadonlyArray<CatalogItem>, title: string, resume = false) =>
     items.length === 0 ? null : (
       <Shelf key={title} title={title}>
@@ -236,20 +237,45 @@ export const HomePage = (): React.ReactElement => {
     );
   return (
     <div className="page">
-      <PageHeader title="Home" />
+      <PageHeader
+        title="Home"
+        actions={
+          data && home.isRefetchError ? (
+            <p role="status">
+              Couldn’t refresh Home.{" "}
+              <button
+                type="button"
+                className="text-button"
+                disabled={home.isFetching}
+                onClick={retry}
+              >
+                {home.isFetching ? "Retrying…" : "Try again"}
+              </button>
+            </p>
+          ) : undefined
+        }
+      />
       {home.isLoading ? (
         <section className="shelf">
           <PosterGridSkeleton layout="row" count={8} />
         </section>
-      ) : home.isError ? (
+      ) : data == null ? (
         <StatusState
           title="Couldn’t load Home"
-          message="Check that the server is running and reachable."
-          action={<Button onClick={() => void home.refetch()}>Try again</Button>}
+          message={
+            data === null
+              ? "Check that you’re signed in and still have access."
+              : "Check that the server is running and reachable."
+          }
+          action={
+            <Button disabled={home.isFetching} onClick={retry}>
+              Try again
+            </Button>
+          }
         />
-      ) : data?.libraryCount === 0 ? (
+      ) : data.libraryCount === 0 ? (
         <NoLibraries />
-      ) : data ? (
+      ) : (
         <>
           <Shelf title="My Media">
             {data.libraries.map((library) => {
@@ -286,7 +312,7 @@ export const HomePage = (): React.ReactElement => {
             </Shelf>
           ))}
         </>
-      ) : null}
+      )}
     </div>
   );
 };

@@ -15,7 +15,7 @@ import type {
   EpisodeOrderOptions,
   EpisodeOrderSelection,
   FrameStep,
-  HomeContent,
+  HomeResult,
   JobLogEntry,
   LanServerCandidate,
   LibrarySummary,
@@ -75,7 +75,7 @@ export interface AccountsRuntime {
 }
 
 export interface CatalogRuntime {
-  readonly home: () => Promise<HomeContent>;
+  readonly home: () => Promise<HomeResult>;
   readonly libraries: () => Promise<ReadonlyArray<LibrarySummary>>;
   readonly items: (libraryId: string, cursor?: string | null) => Promise<CatalogItemPage>;
   readonly itemDetails: (itemId: string) => Promise<CatalogItemDetails>;

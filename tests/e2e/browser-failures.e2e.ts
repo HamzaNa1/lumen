@@ -3,6 +3,88 @@ import { collectBrowserErrors } from "./support/browser-errors";
 import { openDatabase } from "./support/database";
 import { expect, test } from "./support/server";
 
+test("Home keeps cached shelves usable through a failed refresh and reconciles on retry", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Film.mp4", "Other.mp4"]);
+  const film = (await server.items(token, library.id)).find((item) => item.title === "Film");
+  await server.api(`/items/${film?.id}/watch-state`, {
+    token,
+    method: "PUT",
+    body: { positionSeconds: 5, completed: false },
+  });
+  const home = "**/api/v1/home";
+  const retry = page.getByRole("button", { name: "Try again" });
+  const notice = page.getByRole("status").filter({ hasText: "refresh Home" });
+  const watching = page.getByRole("heading", { name: "Continue watching" });
+  const other = page.getByRole("button", { name: "Play Other" });
+  await page.clock.install();
+  await page.route(home, (route) => route.abort("connectionreset"));
+  await signIn(page, server);
+  await expect(page.getByText("Couldn’t load Home")).toBeVisible();
+  await page.unroute(home);
+  await retry.click();
+  await expect(watching).toBeVisible();
+
+  await page.getByRole("link", { name: /^Search/ }).click();
+  await page.route(home, (route) => route.abort("connectionreset"));
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(retry).toBeVisible();
+  await expect(watching).toBeVisible();
+  const card = page.getByRole("article").filter({ hasText: "Film" }).first();
+  await card.hover();
+  const refresh = page.waitForRequest(home);
+  await card.getByRole("button", { name: "Mark Film as watched" }).click();
+  await refresh;
+  await expect(retry).toBeEnabled();
+  await page.unroute(home);
+  await retry.click();
+  await expect(watching).toBeHidden();
+  await expect(other).toBeVisible();
+  await expect(notice).toBeHidden();
+
+  await page.route(home, (route) => route.fulfill({ status: 503 }));
+  await page.clock.fastForward(30_001);
+  await expect(notice).toBeVisible();
+  await expect(other).toBeVisible();
+  await page.unroute(home);
+  await page.clock.fastForward(30_001);
+  await expect(notice).toBeHidden();
+  await expect(other).toBeVisible();
+});
+
+test("Home discards cached shelves when access is denied and respects session expiry", async ({
+  server,
+  admin,
+  page,
+}) => {
+  await server.library(admin.accessToken, "movies", ["Private.mp4"]);
+  await signIn(page, server);
+  const film = page.getByRole("button", { name: "Play Private" });
+  await expect(film).toBeVisible();
+  await page.getByRole("link", { name: /^Search/ }).click();
+  let status = 403;
+  await page.route("**/api/v1/home", (route) => route.fulfill({ status }));
+  await page.getByRole("link", { name: "Home" }).click();
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  await expect(film).toHaveCount(0);
+
+  status = 503;
+  const failed = page.waitForResponse("**/api/v1/home");
+  await retry.click();
+  await failed;
+  await expect(retry).toBeEnabled();
+  await expect(film).toHaveCount(0);
+
+  status = 401;
+  await retry.click();
+  await expect(page.getByLabel("Username")).toBeVisible();
+});
+
 test("browser error guard distinguishes handled network errors from uncaught exceptions and rejections", async ({
   browser,
   server,
