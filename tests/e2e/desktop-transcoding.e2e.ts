@@ -501,9 +501,17 @@ test("the last toolbar click wins when resume is still in flight", async ({
   await page.clock.install();
   await connectDesktop(page, server);
   await page.getByRole("link", { name: "movies", exact: true }).click();
-  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
   const button = page.locator(".media-player-play");
-  await expect(button).toHaveAccessibleName("Pause playback");
+  // The initial session must drive the toolbar even before its first progress update.
+  await wire.arm("hold-sample");
+  try {
+    await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+    await expect.poll(async () => (await wire.snapshot()).captured?.outcome).toBe("held");
+    await expect(button).toBeEnabled();
+    expect(await button.getAttribute("aria-label")).toBe("Pause playback");
+  } finally {
+    await wire.release();
+  }
   await wire.arm("hold-pause-request");
   try {
     await button.click();

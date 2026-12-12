@@ -206,7 +206,7 @@ export const PlayerView = ({
       setTrackActionError(null);
     }
     revealControls();
-  }, [display, revealControls]);
+  }, [display.loading, revealControls]);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent): void => {
