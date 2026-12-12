@@ -106,6 +106,16 @@ test("real multitrack media exposes languages and roles and remembers independen
         selectedAudioStreamId: commentary?.id,
         selectedSubtitleStreamId: forced?.id,
       });
+    await expect
+      .poll(() =>
+        desktop.page
+          .locator("video")
+          .evaluate(
+            (video: HTMLVideoElement) =>
+              (video.textTracks[0]?.activeCues?.[0] as VTTCue | undefined)?.text,
+          ),
+      )
+      .toContain("E2E subtitles");
     await desktop.page.evaluate(() => window.lumen.player.stop());
     await desktop.page.evaluate((itemId) => window.lumen.player.start(itemId), state?.itemId ?? "");
     await expect

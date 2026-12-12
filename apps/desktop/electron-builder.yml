@@ -4,7 +4,7 @@
   "asar": true,
   "electronLanguages": ["en-US"],
   "files": ["out/**", "package.json"],
-  "extraResources": [{ "from": "resources/native", "to": "resources/native" }],
+  "extraResources": [{ "from": "resources/native/player", "to": "resources/native" }],
   "directories": { "output": "release" },
   "mac": {
     "category": "public.app-category.video",

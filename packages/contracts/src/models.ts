@@ -373,7 +373,7 @@ export type PlaybackDelivery = Schema.Schema.Type<typeof PlaybackDelivery>;
 /** What a player reports about the playback in progress, for the viewer to troubleshoot it. */
 export const PlaybackInfo = Schema.Struct({
   sessionId: Uuid,
-  /** What draws the video, such as "mpv 0.40.0". */
+  /** What draws the video. */
   player: Schema.String,
   delivery: PlaybackDelivery,
   /** How the media reaches the player, such as "HLS over https"; null when it is on this device. */

@@ -1,5 +1,5 @@
 name: Windows native playback
-description: Build and exercise the real Electron/MPV player, retaining native failure evidence.
+description: Build and exercise the real Electron/FFmpeg player, retaining native failure evidence.
 runs:
   using: composite
   steps:
@@ -14,7 +14,6 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw "Desktop typecheck failed" }
         bun run typecheck:tests
         if ($LASTEXITCODE -ne 0) { throw "E2E typecheck failed" }
-    - uses: ./.github/actions/bundle-mpv
     - name: Real Electron lifecycle, playback and audio
       shell: pwsh
       run: bun scripts/test-e2e.ts source --project native --no-deps

@@ -1,6 +1,6 @@
 # Lumen
 
-Lumen is a self-hosted media server. A Bun server scans library roots on its filesystem into a SQLite catalog and serves media to an Electron desktop app, which plays it in MPV, and to a web app the server hosts at `/web`.
+Lumen is a self-hosted media server. A Bun server scans library roots on its filesystem into a SQLite catalog and serves media to an Electron desktop app, which plays it with Bun and FFmpeg, and to a web app the server hosts at `/web`.
 
 You can think of Lumen as a self-hosted alternative to Jellyfin and Plex.
 
@@ -49,7 +49,7 @@ We need to be on the same page with terminology. When communicating, use this la
 - **revision** has two meanings, so say which. A **library revision** is the counter that fences a reconciliation plan. A **file revision** names a file's exact bytes by size and modification time.
 - **playback session** means the server's record that a viewer is watching an item right now. It is short-lived and kept alive by heartbeats.
 - **grant** means a token scoped to media a viewer may fetch. A **download grant** belongs to one device and file and outlives any playback session.
-- **bridge** means the desktop's loopback endpoint that MPV reads from. It answers from the **media store**, which holds downloads and streaming cache.
+- **bridge** means the desktop's loopback endpoint that the built-in player reads from. It answers from the **media store**, which holds downloads and streaming cache.
 - **conversion** means the server transcoding a file with FFmpeg for a client that cannot decode it.
 - **watch group** means viewers watching the same item in sync over the server's WebSocket.
 
@@ -64,7 +64,7 @@ We need to be on the same page with terminology. When communicating, use this la
 The most common defect in a repo like this is a change that works on the path you tested and is missing everywhere else. Before calling work done, walk this list and say which entries applied:
 
 - **Clients.** Desktop and web are one app (`packages/app`) with two adapters. A feature needs a decision per adapter, even if the decision is "unavailable here", as downloads are on the web. Logic both need lives in `packages/client`, not in two copies.
-- **Players.** MPV on the desktop and the browser's media element on the web, each with direct and converted playback. Seeking, track selection, resume, and pause behave differently in all four.
+- **Players.** The built-in desktop player and the browser's media element on the web, each with direct and converted playback. Seeking, track selection, resume, and pause behave differently in all four.
 - **Contracts.** Anything crossing HTTP, the WebSocket, or Electron IPC is typed in `packages/contracts`. Change the schema there and let the server, clients, and tests follow.
 - **Versions.** Ask what happens with an older server and with an older desktop. New server behavior is advertised through a capability flag so clients do not call what is not there, and responses a client only reads tolerate values from other versions.
 - **Stored data.** A schema change needs a migration and an upgrade case. Desktop state on disk (connections, the media store index, downloads) written by an older version must still open.
@@ -80,12 +80,12 @@ The most common defect in a repo like this is a change that works on the path yo
 - `bun run dev:server` starts the server on `127.0.0.1:3210`. Its database lives in the checkout's gitignored `data/`, so each worktree gets its own. The port is fixed, so set `LUMEN_PORT` when another worktree already holds it. `.env.example` lists the settings.
 - `bun run dev:web` is a watching build, not a server. It rewrites `apps/web/dist` on every change and the dev server serves the result at `/web`, with the same routing, cookies, and content security policy as production. There is no proxy and no origin to configure.
 - `bun run dev:desktop` starts Electron against the real desktop profile. See rule 2.
-- The server needs `ffprobe` and FFmpeg on the path; the desktop needs MPV.
+- The server and desktop need `ffprobe` and FFmpeg on the path.
 - Stop what you started, by the PID you tracked. See rule 1.
 
 ## Verifying
 
-- Every test is a Playwright scenario in `tests/e2e` that runs at a real boundary: server processes with their own SQLite files, real browsers, Electron, and MPV. There is no unit runner and production services are not mocked. Pure logic is tested in the same runner without I/O, as `library-diff.e2e.ts` does.
+- Every test is a Playwright scenario in `tests/e2e` that runs at a real boundary: server processes with their own SQLite files, real browsers, Electron, and FFmpeg. There is no unit runner and production services are not mocked. Pure logic is tested in the same runner without I/O, as `library-diff.e2e.ts` does.
 - While you iterate, run the suite that owns the behavior: `bun scripts/test-e2e.ts source <suite>.e2e.ts --project <project> -g "<name>"`. Projects are `api`, `tooling`, `chromium`, `firefox`, `webkit`, and `native`.
   - The runner builds the web and desktop apps first. Add `--no-build` when client code has not changed since the last build. Server-backed suites still need `apps/web/dist` to exist; `bun run build:web` creates it in seconds.
   - Add `--no-deps` with `--project native`, or Playwright runs every other project before it.
@@ -128,14 +128,14 @@ Most code changes do not need a documentation change. Code must be self-explanat
 
 ## How it works
 
-The server scans each library's roots into a SQLite catalog and serves an HTTP API, the built web app, and the watch-group WebSocket. A client signs in to one server, with a token on the desktop and an `HttpOnly` session cookie in the browser, then browses the catalog and starts a _playback session_. The session returns a stream URL scoped by a _grant_. The web app gives that URL to the browser's media element. The desktop gives MPV a URL on its loopback _bridge_, which answers byte ranges from the _media store_ and fetches what it does not hold from the server. When a client cannot decode a file, the server starts a _conversion_ and streams the result. In the background, the _watcher_ observes each root, diffs it against the catalog in memory, and commits the changes in one transaction fenced by the _library revision_; probing and metadata then run as _jobs_.
+The server scans each library's roots into a SQLite catalog and serves an HTTP API, the built web app, and the watch-group WebSocket. A client signs in to one server, with a token on the desktop and an `HttpOnly` session cookie in the browser, then browses the catalog and starts a _playback session_. The session returns a stream URL scoped by a _grant_. The web app gives that URL to the browser's media element. The desktop gives its player a URL on its loopback _bridge_, which answers byte ranges from the _media store_ and fetches what it does not hold from the server. When a client cannot decode a file, the server starts a _conversion_ and streams the result. In the background, the _watcher_ observes each root, diffs it against the catalog in memory, and commits the changes in one transaction fenced by the _library revision_; probing and metadata then run as _jobs_.
 
 Decisions and their alternatives: `docs/adr/`. Setup: `README.md`. Development: `CONTRIBUTING.md`.
 
 ## Where code lives
 
 - `apps/server` - `http/` transport, `services/`, `jobs/` and the watcher, `media/` for ffprobe, FFmpeg, and metadata providers. Built from Effect services and layers.
-- `apps/desktop` - Electron. `main/` owns accounts, the bridge and media store, downloads, MPV, and updates; `renderer/` is the desktop adapter.
+- `apps/desktop` - Electron. `main/` owns accounts, the bridge and media store, downloads, playback, and updates; `renderer/` is the desktop adapter.
 - `apps/web` - the browser adapter and the Vite build. A build, not a service.
 - `packages/app` - the shared React app: routes, pages, and the player view.
 - `packages/ui` - presentational components and design tokens.

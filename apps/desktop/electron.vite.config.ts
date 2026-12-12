@@ -18,7 +18,7 @@ export default defineConfig({
       "process.env.WS_NO_UTF_8_VALIDATE": JSON.stringify("1"),
     },
     build: {
-      rollupOptions: { external: ["electron", "drizzle-orm", "koffi"] },
+      rollupOptions: { external: ["electron", "drizzle-orm"] },
     },
   },
   preload: {

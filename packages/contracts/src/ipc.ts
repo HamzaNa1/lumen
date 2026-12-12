@@ -49,14 +49,6 @@ export const IpcLibrarySearch = Schema.Struct({
   cursor: Schema.NullOr(Schema.String),
 });
 
-export const IpcPlayerSurfaceBounds = Schema.Struct({
-  x: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  y: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  width: Schema.Int.check(Schema.isGreaterThan(0)),
-  height: Schema.Int.check(Schema.isGreaterThan(0)),
-});
-export type IpcPlayerSurfaceBounds = Schema.Schema.Type<typeof IpcPlayerSurfaceBounds>;
-
 export const IpcRequest = Schema.Union([
   IpcLogin,
   IpcLogout,
@@ -65,3 +57,44 @@ export const IpcRequest = Schema.Union([
   IpcPlaybackProgress,
 ]);
 export type IpcRequest = Schema.Schema.Type<typeof IpcRequest>;
+
+export type MediaCommand =
+  | {
+      kind: "load";
+      url: string;
+      position: number;
+      adaptive: boolean;
+      volume: number;
+      muted: boolean;
+      speed: number;
+    }
+  | { kind: "pause"; paused: boolean }
+  | { kind: "volume"; volume: number; muted: boolean }
+  | { kind: "seek"; position: number }
+  | { kind: "speed"; speed: number }
+  | { kind: "sample" | "stop" }
+  | { kind: "cue"; start: number; end: number; text: string };
+
+export interface MediaSample {
+  position: number;
+  duration: number | null;
+  paused: boolean;
+  ended: boolean;
+  seeking: boolean;
+  starved: boolean;
+  speed: number;
+  ranges: { startSeconds: number; endSeconds: number }[];
+  width: number;
+  height: number;
+  playerWidth: number;
+  playerHeight: number;
+  dropped: number;
+  corrupted: number;
+}
+
+export interface MediaReply {
+  generation: number;
+  id: number;
+  sample: MediaSample | null;
+  error?: "decode" | "network" | "unloaded" | "cancelled";
+}

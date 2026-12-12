@@ -13,9 +13,6 @@ done
 install_linux_packages() {
   sudo apt-get update
   local packages=(ffmpeg) missing status=0
-  if [[ "$E2E_NATIVE" == true ]]; then
-    packages+=(mpv)
-  fi
   if [[ "$E2E_NATIVE" == true ]] || (( ${#browsers[@]} )); then
     packages+=(xvfb openbox x11-utils pulseaudio pulseaudio-utils)
   fi
@@ -43,12 +40,8 @@ if [[ "$RUNNER_OS" == Linux ]]; then
   # Always reap the installer, including when a concurrent download fails.
   trap 'wait "$packages_pid"' EXIT
 elif [[ "$RUNNER_OS" == macOS ]]; then
-  # Native tests use the MPV that bundle-mpv builds from its pinned release.
   brew install ffmpeg
 elif [[ "$RUNNER_OS" == Windows ]]; then
-  # Windows native tests use the renamed MPV executable from bundle-mpv. FFmpeg is the build
-  # Chocolatey would install, taken from its GitHub release: the community feed answers 5xx for
-  # minutes at a time.
   ffmpeg_build=ffmpeg-9.0.2-essentials_build
   ffmpeg_dir="$HOME/.cache/ffmpeg/$ffmpeg_build"
   if [[ ! -x "$ffmpeg_dir/bin/ffmpeg.exe" ]]; then

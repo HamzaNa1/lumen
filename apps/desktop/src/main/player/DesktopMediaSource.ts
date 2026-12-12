@@ -10,8 +10,8 @@ import {
   type ThroughputEstimator,
 } from "@lumen/client";
 import {
-  ADAPTIVE_PIECE_SECONDS,
   type AdaptiveRendition,
+  type AudioOutput,
   adaptiveRenditionsFor,
   type PlaybackDelivery,
   type PlayerQuality,
@@ -19,23 +19,16 @@ import {
   resolveTrackSelection,
   type TrackKind,
 } from "@lumen/contracts";
+import type { SourceInfo } from "../../decoder/worker";
 import { ignoreFailure } from "../failures";
 import { type MediaFile, type MediaSpec, mediaSpecOf } from "../media-store/MediaFile";
 import type { MediaStore } from "../media-store/MediaStore";
 import { AdaptiveStream } from "./AdaptiveStream";
+import { decodeSource } from "./Decoder";
+import { MediaDecodeFailure, type MediaElement, MediaLoadCancelled } from "./MediaElement";
 import { startupRanges } from "./MediaPreload";
-import type { MpvIpc } from "./MpvIpc";
 import type { PlaybackBridge } from "./PlaybackBridge";
 import type { PlaybackClient } from "./PlaybackClient";
-
-export class MediaDecodeFailure extends Error {}
-export class MediaLoadCancelled extends Error {}
-export const isDecoderError = (message: string): boolean =>
-  /error while decoding|failed to initialize.*decoder|could not open codec/i.test(message);
-export const mediaFailure = (message: string): Error =>
-  /decod|codec|file format|unrecognized format/i.test(message)
-    ? new MediaDecodeFailure(message)
-    : new Error(message);
 
 export interface HeldMedia {
   readonly file: MediaFile;
@@ -82,18 +75,11 @@ export const openHeldMedia = async (options: {
   };
 };
 
-/** What MPV plays: the file itself, a single conversion, or converted pieces from this quality. */
+/** What the player plays: the file itself, a single conversion, or converted pieces from this quality. */
 type Delivery = "original" | "converted" | AdaptiveRendition;
 
-/**
- * MPV reads only this far ahead of converted pieces; the bridge holds the rest in memory. What
- * MPV has read can no longer be replaced, so a better quality reaches the screen this much sooner.
- */
-const ADAPTIVE_CACHE_SECONDS = ADAPTIVE_PIECE_SECONDS;
-const ORIGINAL_CACHE_SECONDS = 60;
-
 /** Owns the current HTTP stream and translates the converted segment's clock to source time. */
-export class MpvMediaSource {
+export class DesktopMediaSource {
   transcoded = false;
   /** Set while converted pieces play. */
   adaptive: AdaptiveStream | null = null;
@@ -105,17 +91,30 @@ export class MpvMediaSource {
   paused = true;
   audioId: string | null;
   subtitleId: string | null;
-  trackIds = new Map<string, number>();
+  info: SourceInfo | null = null;
+  private forceDecode = false;
+  private outputCapability: string | null = null;
+  get streaming() {
+    return this.transcoded || this.info?.local === true;
+  }
+  audioOutput: AudioOutput;
+  volume: number;
+  muted: boolean;
+  speed = 1;
   private capability: string | null = null;
   private revision = 0;
   private loadAbort: AbortController | null = null;
   private tail: Promise<void> = Promise.resolve();
   private closed = false;
+  private detachThroughput = () => {};
   private readonly held: Promise<HeldMedia | null>;
 
   constructor(
     private readonly options: {
-      ipc: MpvIpc;
+      element: MediaElement;
+      audioOutput: AudioOutput;
+      volume: number;
+      muted: boolean;
       bridge: PlaybackBridge;
       client: PlaybackClient;
       session: PlayerSession;
@@ -130,16 +129,21 @@ export class MpvMediaSource {
       fetchImpl?: FetchLike;
     },
   ) {
+    this.audioOutput = options.audioOutput;
+    this.volume = options.volume;
+    this.muted = options.muted;
     this.held = options.held ?? Promise.resolve(null);
     void this.held.then((held) => {
       if (this.closed || held === null) return;
       this.heldFile = held.file;
       // The original's fetches measure the link while it plays, at the file's average bitrate.
-      held.file.on("throughput", (bytes: number, milliseconds: number) => {
+      const onThroughput = (bytes: number, milliseconds: number) => {
         const kbps = this.originalKbps;
         if (kbps !== null && this.playsOriginal)
           options.estimator.sample(bytes, milliseconds, (bytes * 8) / 1000 / kbps);
-      });
+      };
+      held.file.on("throughput", onThroughput);
+      this.detachThroughput = () => held.file.off("throughput", onThroughput);
     }, ignoreFailure);
     const selected = resolveTrackSelection(
       options.session.streams,
@@ -158,7 +162,7 @@ export class MpvMediaSource {
   get streams() {
     return this.transcoded || this.adaptive !== null
       ? this.options.session.streams.filter((stream) => stream.kind === "audio")
-      : this.options.session.streams.filter((stream) => this.trackIds.has(stream.id));
+      : this.options.session.streams;
   }
 
   /** The qualities the server converts this file into; none where it cannot, or need not. */
@@ -184,14 +188,14 @@ export class MpvMediaSource {
     );
   }
 
-  /** Whether the original file can play at all; false once MPV failed to decode it. */
+  /** Whether the original file can play at all; false once the player failed to decode it. */
   private originalPlays = true;
   /** Set once converted pieces failed to start, as when the server has conversion turned off. */
   private conversionFailed = false;
 
   quality(): PlayerQuality | undefined {
     const video = this.options.session.media?.video;
-    // A file MPV cannot decode plays as one conversion, which has no qualities to offer.
+    // A file the player cannot decode plays as one conversion, which has no qualities to offer.
     if (video == null || !this.originalPlays) return undefined;
     return qualityState({
       choice: this.qualityChoice,
@@ -223,7 +227,7 @@ export class MpvMediaSource {
       });
     } catch (cause) {
       if (!(cause instanceof MediaDecodeFailure)) throw cause;
-      await this.convert(position);
+      await this.recover(position);
     }
   }
 
@@ -238,6 +242,8 @@ export class MpvMediaSource {
 
   /** The original failed to decode: the server converts it as one stream from `position`. */
   convert(position: number): Promise<void> {
+    if (this.options.client.offline)
+      return Promise.reject(new Error("This file cannot be decoded offline"));
     if (!this.options.client.supportsTranscoding)
       return Promise.reject(
         new Error(
@@ -266,7 +272,7 @@ export class MpvMediaSource {
     return this.adaptive === null && !this.transcoded;
   }
 
-  /** What a single conversion turns the file into, whatever MPV could not decode in it. */
+  /** What a single conversion turns the file into, whatever the player could not decode in it. */
   private get conversion() {
     return {
       video: this.options.session.media?.video === null ? ("none" as const) : ("h264" as const),
@@ -274,7 +280,7 @@ export class MpvMediaSource {
     };
   }
 
-  /** What MPV is given now. */
+  /** What the player is given now. */
   get delivery(): PlaybackDelivery {
     if (this.adaptive !== null)
       return { kind: "adaptive", rendition: this.adaptive.playingRendition.id };
@@ -309,31 +315,40 @@ export class MpvMediaSource {
     else this.adaptive?.choose(choice);
   }
 
-  async select(kind: TrackKind, streamId: string | null, position: number): Promise<void> {
-    if (kind === "subtitle" && (this.transcoded || this.adaptive !== null) && streamId !== null)
-      throw new Error("Subtitles are unavailable during server transcoding");
-    if (kind === "audio" && (this.transcoded || this.adaptive !== null)) {
-      this.audioId = streamId;
+  async recover(position: number): Promise<void> {
+    if (this.playsOriginal && this.info && !this.info.local && !this.forceDecode) {
+      this.forceDecode = true;
       try {
-        await this.load(this.adaptive?.loadingRendition ?? "converted", position);
-      } catch (cause) {
-        if (!(cause instanceof MediaLoadCancelled)) throw cause;
-        await this.waitForReplacement();
-      }
-      return;
-    }
-    const trackId = streamId === null ? "no" : this.trackIds.get(streamId);
-    if (trackId === undefined) throw new Error("Stream is unavailable");
-    if (kind === "audio") this.audioId = streamId;
-    await this.options.ipc.command(["set_property", kind === "audio" ? "aid" : "sid", trackId]);
-    if (kind === "audio") {
-      try {
-        await this.checkDecoders();
+        await this.load("original", position);
+        return;
       } catch (cause) {
         if (!(cause instanceof MediaDecodeFailure)) throw cause;
-        await this.convert(position);
       }
-    } else this.subtitleId = streamId;
+    }
+    await this.convert(position);
+  }
+
+  reload(position: number) {
+    return this.load(
+      this.adaptive?.loadingRendition ?? (this.transcoded ? "converted" : "original"),
+      position,
+    );
+  }
+
+  async select(kind: TrackKind, streamId: string | null, position: number): Promise<void> {
+    if (
+      streamId !== null &&
+      !this.streams.some((stream) => stream.id === streamId && stream.kind === kind)
+    )
+      throw new Error("Stream is unavailable");
+    if (kind === "audio") this.audioId = streamId;
+    else this.subtitleId = streamId;
+    try {
+      await this.reload(position);
+    } catch (cause) {
+      if (!(cause instanceof MediaLoadCancelled)) throw cause;
+      await this.waitForReplacement();
+    }
   }
 
   private async waitForReplacement(): Promise<void> {
@@ -350,18 +365,29 @@ export class MpvMediaSource {
     }
   }
 
+  private releaseSource() {
+    this.loadAbort?.abort();
+    this.loadAbort = null;
+    this.options.element.stop();
+    this.adaptive?.close();
+    this.adaptive = null;
+    if (this.capability) this.options.bridge.revoke(this.capability);
+    if (this.outputCapability) this.options.bridge.revoke(this.outputCapability);
+    this.capability = null;
+    this.outputCapability = null;
+  }
+
   suspend(): void {
     this.interrupted = true;
-    if (this.capability !== null) this.options.bridge.revoke(this.capability);
+    this.releaseSource();
   }
 
   close(): void {
     this.closed = true;
     this.revision += 1;
-    this.loadAbort?.abort();
-    this.adaptive?.close();
-    this.adaptive = null;
-    if (this.capability !== null) this.options.bridge.revoke(this.capability);
+    this.releaseSource();
+
+    this.detachThroughput();
     this.heldFile = null;
     // A file that failed to open was reported by the load that awaited it.
     void this.held.then((held) => held?.release(), ignoreFailure);
@@ -371,14 +397,16 @@ export class MpvMediaSource {
   heldFile: MediaFile | null = null;
 
   private load(delivery: Delivery, position: number): Promise<void> {
+    if (this.closed || !this.options.active())
+      return Promise.reject(new MediaLoadCancelled("Playback request was cancelled"));
     const converted = delivery === "converted";
     const adaptiveRendition = typeof delivery === "object" ? delivery : null;
     const revision = ++this.revision;
     this.transcoded = converted;
     this.interrupted = false;
     this.loading = true;
-    this.loadAbort?.abort();
-    if (this.capability !== null) this.options.bridge.revoke(this.capability);
+    this.releaseSource();
+
     let loadFailure: Error | null = null;
     let detach = () => {};
     const assertCurrent = () => {
@@ -392,11 +420,9 @@ export class MpvMediaSource {
         assertCurrent();
         const abort = new AbortController();
         this.loadAbort = abort;
-        const { ipc, bridge, client, session } = this.options;
-        await ipc.command(["stop"]);
-        assertCurrent();
+        const { element, bridge, client, session } = this.options;
         const url = new URL(session.streamUrl, client.serverOrigin);
-        const offset = converted ? position : 0;
+
         const audios = session.streams
           .filter((stream) => stream.kind === "audio")
           .sort((a, b) => a.ordinal - b.ordinal);
@@ -404,8 +430,6 @@ export class MpvMediaSource {
           0,
           audios.findIndex((stream) => stream.id === this.audioId),
         );
-        this.adaptive?.close();
-        this.adaptive = null;
         let adaptive: AdaptiveStream | null = null;
         if (adaptiveRendition !== null) {
           adaptive = new AdaptiveStream({
@@ -420,6 +444,7 @@ export class MpvMediaSource {
             estimator: this.options.estimator,
             diagnostics: this.options.diagnostics,
           });
+          this.adaptive = adaptive;
           try {
             await adaptive.open();
           } catch (cause) {
@@ -428,14 +453,7 @@ export class MpvMediaSource {
           }
           if (this.closed || revision !== this.revision) adaptive.close();
           assertCurrent();
-          this.adaptive = adaptive;
         }
-        await ipc.command([
-          "set_property",
-          "cache-secs",
-          adaptive === null ? ORIGINAL_CACHE_SECONDS : ADAPTIVE_CACHE_SECONDS,
-        ]);
-        assertCurrent();
         if (converted) {
           setTranscodingParameters(
             url,
@@ -485,106 +503,73 @@ export class MpvMediaSource {
                   diagnostics: this.options.diagnostics,
                 });
         this.capability = registered.capability;
-        await ipc.command(["set_property", "pause", "yes"]);
-        assertCurrent();
-        let decoderError: MediaDecodeFailure | null = null;
-        let fileLoaded = false;
-        const loaded = new Promise<void>((resolve, reject) => {
-          const onLoaded = () => {
-            fileLoaded = true;
-            clearTimeout(timer);
-            resolve();
-          };
-          const onEnd = (event: { reason?: string; file_error?: string }) => {
-            if (event.reason !== "error") return;
-            loadFailure =
-              transferError ??
-              decoderError ??
-              mediaFailure(event.file_error ?? "Media load failed");
-            reject(loadFailure);
-          };
-          const onLog = (event: { text?: string }) => {
-            if (isDecoderError(event.text ?? "")) {
-              decoderError = new MediaDecodeFailure("MPV could not decode the media");
-              if (fileLoaded) loadFailure = decoderError;
-            }
-          };
-          const onAbort = () => reject(new MediaLoadCancelled("Playback request was cancelled"));
-          const timer = setTimeout(
-            () => reject(new Error("Timed out waiting for media to load")),
-            25000,
+        let source = registered.url;
+        this.info = null;
+        if (this.playsOriginal) {
+          const decoder = decodeSource(
+            {
+              url: source,
+              display: element.display,
+              position,
+              audio: audios[audioIndex]?.ordinal ?? null,
+              subtitle:
+                session.streams.find((stream) => stream.id === this.subtitleId)?.ordinal ?? null,
+              stereo: this.audioOutput === "stereo",
+              force: this.forceDecode,
+            },
+            abort.signal,
+            (cue) => element.cue(cue),
+            (error) => {
+              if (abort.signal.aborted) return;
+              if (this.loading) loadFailure = error;
+              else element.onFailure?.(error);
+            },
           );
-          detach = () => {
-            detachHeld();
-            clearTimeout(timer);
-            ipc.off("file-loaded", onLoaded);
-            ipc.off("end-file", onEnd);
-            ipc.off("log-message", onLog);
-            abort.signal.removeEventListener("abort", onAbort);
-          };
-          ipc.on("file-loaded", onLoaded);
-          ipc.on("end-file", onEnd);
-          ipc.on("log-message", onLog);
-          abort.signal.addEventListener("abort", onAbort, { once: true });
-        });
-        void loaded.catch(() => {});
-        await ipc.command(["loadfile", registered.url, "replace"]);
-        await loaded;
-        assertCurrent();
-        this.transcoded = converted;
-        this.offset = offset;
-        const tracks = await ipc.command(["get_property", "track-list"]);
-        assertCurrent();
-        this.trackIds.clear();
-        if (Array.isArray(tracks))
-          for (const track of tracks) {
-            if (track === null || typeof track !== "object" || typeof track.id !== "number")
-              continue;
-            if (track.type !== "audio" && track.type !== "sub") continue;
-            const stream =
-              converted || adaptive !== null
-                ? session.streams.find(
-                    (stream) => stream.id === this.audioId && track.type === "audio",
-                  )
-                : session.streams.find(
-                    (stream) =>
-                      stream.ordinal === track["ff-index"] &&
-                      stream.kind === (track.type === "audio" ? "audio" : "subtitle"),
-                  );
-            if (stream) this.trackIds.set(stream.id, track.id);
-          }
-        if (converted || adaptive !== null) this.subtitleId = null;
-        for (const [kind, streamId] of [
-          ["audio", this.audioId],
-          ["sub", this.subtitleId],
-        ] as const) {
-          const desired = streamId === null ? "no" : (this.trackIds.get(streamId) ?? "no");
-          const selected = Array.isArray(tracks)
-            ? (tracks.find((track) => track?.type === kind && track.selected === true)?.id ?? "no")
-            : "no";
-          if (selected !== desired)
-            await ipc.command(["set_property", kind === "audio" ? "aid" : "sid", desired]);
+          this.info = await decoder.info.catch((cause) => {
+            throw transferError ?? cause;
+          });
           assertCurrent();
+          if (this.info.local) {
+            const output = bridge.register({
+              open: decoder.open,
+              active: () => !abort.signal.aborted && this.options.active(),
+            });
+            this.outputCapability = output.capability;
+            source = output.url;
+          }
         }
-        await this.checkDecoders();
-        assertCurrent();
-        if (!converted && position > 0) await ipc.command(["seek", position, "absolute+exact"]);
+        this.offset = this.streaming ? position : 0;
+        await element
+          .request({
+            kind: "load",
+            url: source,
+            position: this.streaming ? 0 : position,
+            adaptive: adaptive !== null,
+            volume: this.volume,
+            muted: this.muted,
+            speed: this.speed,
+          })
+          .catch((cause) => {
+            throw transferError ?? loadFailure ?? cause;
+          });
         assertCurrent();
         let appliedPause: boolean;
         do {
           appliedPause = this.paused;
-          await ipc.command(["set_property", "pause", appliedPause ? "yes" : "no"]);
+          await element.request({ kind: "pause", paused: appliedPause });
           assertCurrent();
         } while (appliedPause !== this.paused);
         this.options.diagnostics.record("media_delivery", {
           transcoded: converted,
+          localConversion: this.info?.local ?? false,
           adaptive: adaptiveRendition?.id ?? null,
           startSeconds: position,
         });
       })
       .catch((cause) => {
-        if (this.revision === revision && this.capability !== null)
-          this.options.bridge.revoke(this.capability);
+        if (this.revision !== revision || this.closed)
+          throw new MediaLoadCancelled("Playback request was cancelled");
+        this.releaseSource();
         throw cause;
       })
       .finally(() => {
@@ -593,18 +578,5 @@ export class MpvMediaSource {
       });
     this.tail = task;
     return task;
-  }
-
-  private async checkDecoders(): Promise<void> {
-    const { ipc, session } = this.options;
-    const property = (name: string) =>
-      ipc.command(["get_property", name]).catch((cause) => {
-        if (cause instanceof Error && cause.message.includes("property unavailable")) return null;
-        throw cause;
-      });
-    if (session.media?.video && !(await property("video-codec")))
-      throw new MediaDecodeFailure("MPV cannot decode this video");
-    if (this.audioId !== null && !(await property("audio-codec-name")))
-      throw new MediaDecodeFailure("MPV cannot decode this audio");
   }
 }

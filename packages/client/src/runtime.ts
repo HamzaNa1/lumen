@@ -26,8 +26,6 @@ import type {
   MetadataMatchOptions,
   MetadataMatchSelection,
   PlaybackInfo,
-  PlayerAction,
-  PlayerDisplay,
   PlayerState,
   ScanRun,
   ServerDiscovery,
@@ -151,19 +149,6 @@ export interface AdminRuntime {
   readonly jobLog: () => Promise<ReadonlyArray<JobLogEntry>>;
 }
 
-/**
- * Where the player controls are drawn. A browser draws them over its own video. The desktop's
- * native video covers the page, so its controls live in a separate window that is told what to
- * show and reports what the viewer pressed.
- */
-export type PlayerPresentation =
-  | { readonly kind: "inline" }
-  | {
-      readonly kind: "external";
-      readonly display: (display: PlayerDisplay) => Promise<void>;
-      readonly onAction: (callback: (action: PlayerAction) => void) => Unsubscribe;
-    };
-
 /** The place on the page where video appears, once the platform has claimed it. */
 export interface PlayerSurface {
   /** Settles when the platform is ready to show video there. */
@@ -221,7 +206,6 @@ export interface PlaybackRuntime {
   readonly fullscreen: (enabled: boolean) => Promise<boolean>;
   readonly fullscreenState: () => Promise<boolean>;
   readonly onFullscreenChange: (callback: (fullscreen: boolean) => void) => Unsubscribe;
-  readonly presentation: PlayerPresentation;
   /** Present only where the player controls the audio device itself. */
   readonly nativeAudio: NativeAudioRuntime | null;
 }
@@ -262,13 +246,6 @@ export interface AppUpdatesRuntime {
   readonly setAutomatic: (automatic: boolean) => Promise<AppUpdateStatus>;
 }
 
-/** NVIDIA RTX Video Super Resolution, which upscales video on the viewer's GPU. */
-export interface SuperResolutionRuntime {
-  /** Whether video is upscaled, or null where this device cannot. */
-  readonly enabled: () => Promise<boolean | null>;
-  readonly setEnabled: (enabled: boolean) => Promise<boolean>;
-}
-
 export interface WatchRuntime {
   readonly state: () => Promise<WatchStatus>;
   readonly action: (action: WatchAction) => Promise<WatchStatus>;
@@ -279,8 +256,7 @@ export interface WatchRuntime {
 /** What this client runs, for a viewer to quote when something goes wrong. */
 export interface ClientVersions {
   readonly client: string;
-  /** Null where playback does not run in MPV. Its version is null when the build did not record it. */
-  readonly mpv: { readonly version: string | null } | null;
+  readonly ffmpeg: string | null;
 }
 
 /** Multiple routes to a server and local/LAN discovery, where the client can switch origins. */
@@ -310,6 +286,4 @@ export interface LumenRuntime {
   readonly downloads: DownloadsRuntime | null;
   /** Null where the app is not installed, and a new version arrives with the page. */
   readonly appUpdates: AppUpdatesRuntime | null;
-  /** Null where the platform's player cannot upscale; the browser does so on its own. */
-  readonly superResolution: SuperResolutionRuntime | null;
 }

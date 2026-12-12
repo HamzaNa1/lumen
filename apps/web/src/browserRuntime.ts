@@ -168,7 +168,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       update: (input) => api.updateTrackPreferences(input),
     },
     // The web app ships inside the server, so it is always the server's version.
-    versions: async () => ({ client: __LUMEN_SERVER_VERSION__, mpv: null }),
+    versions: async () => ({ client: __LUMEN_SERVER_VERSION__, ffmpeg: null }),
     capabilities: {
       serverSwitching: false,
       nativeAudioOutput: false,
@@ -251,7 +251,6 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       },
       fullscreenState: async () => document.fullscreenElement !== null,
       onFullscreenChange: fullscreenChanges.subscribe,
-      presentation: { kind: "inline" },
       nativeAudio: null,
     },
     watch: {
@@ -270,8 +269,6 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
     // The browser streams; keeping media for later is a desktop feature for now.
     downloads: null,
     appUpdates: null,
-    // Chromium and Firefox apply RTX Video Super Resolution to the video element themselves.
-    superResolution: null,
     dispose: () => {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);

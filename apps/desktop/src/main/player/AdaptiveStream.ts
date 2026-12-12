@@ -9,7 +9,7 @@ import {
 import { ADAPTIVE_PIECE_SECONDS, type AdaptiveRendition } from "@lumen/contracts";
 import { ignoreFailure } from "../failures";
 
-/** How far ahead of the playhead pieces are fetched; MPV itself reads only a little of it. */
+/** How far ahead of the playhead pieces are fetched; the player itself reads only a little of it. */
 const AHEAD_SECONDS = 60;
 /** Pieces behind the playhead kept for a short step back. */
 const BEHIND_PIECES = 2;
@@ -24,13 +24,13 @@ interface Piece {
 interface Lane {
   readonly kind: "video" | "audio";
   readonly held: Map<number, Piece>;
-  /** Pieces MPV is waiting for. */
+  /** Pieces the player is waiting for. */
   readonly waiting: Map<number, Set<() => void>>;
   fetching: { readonly index: number; readonly controller: AbortController } | null;
 }
 
 /**
- * The desktop's side of adaptive playback. MPV reads one plain HLS stream from the bridge; this
+ * The desktop's side of adaptive playback. The player reads one plain HLS stream from the bridge; this
  * decides, piece by piece, which of the server's qualities fills it. Pieces are fetched ahead of
  * the playhead and kept in memory. A worse piece is replaced only once a better one has arrived,
  * so stepping up never leaves a gap, and a step down keeps whatever is already held.
@@ -54,9 +54,10 @@ export class AdaptiveStream {
   private loading: AdaptiveRendition;
   private choice: string;
   private positionSeconds: number;
-  /** The last video piece MPV read. Replacing it or one before it would not change the picture. */
+  /** The last video piece the player read. Replacing it or one before it would not change the picture. */
   private readThrough = -1;
   private closed = false;
+  private readonly playlists = new AbortController();
 
   constructor(
     private readonly options: {
@@ -98,6 +99,7 @@ export class AdaptiveStream {
 
   close(): void {
     this.closed = true;
+    this.playlists.abort();
     for (const lane of [this.video, this.audio]) {
       lane.fetching?.controller.abort();
       lane.held.clear();
@@ -115,13 +117,13 @@ export class AdaptiveStream {
     return this.video.held.get(this.indexAt(this.positionSeconds))?.rendition ?? this.loading;
   }
 
-  /** Contiguous seconds held from the playhead on that MPV would be given if it asked now. */
+  /** Contiguous seconds held from the playhead on that the player would be given if it asked now. */
   get bufferAheadSeconds(): number {
     let index = this.indexAt(this.positionSeconds);
     let end = this.positionSeconds;
     while (index < this.durations.length) {
       const video = this.video.held.get(index);
-      // MPV already holds what it has read, whatever quality was picked since.
+      // The player already holds what it has read, whatever quality was picked since.
       if (video === undefined || (index > this.readThrough && this.withheld(index, video))) break;
       if (this.hasAudio && !this.audio.held.has(index)) break;
       end = (this.starts[index] ?? 0) + (this.durations[index] ?? 0);
@@ -130,7 +132,7 @@ export class AdaptiveStream {
     return Math.max(0, end - this.positionSeconds);
   }
 
-  /** The playhead as MPV reports it, which decides what to fetch and what to let go. */
+  /** The playhead as the player reports it, which decides what to fetch and what to let go. */
   setPosition(seconds: number): void {
     if (!Number.isFinite(seconds)) return;
     this.positionSeconds = seconds;
@@ -138,15 +140,15 @@ export class AdaptiveStream {
     for (const lane of [this.video, this.audio])
       for (const index of lane.held.keys())
         if (index < playing - BEHIND_PIECES && !lane.waiting.has(index)) lane.held.delete(index);
-    // A read the playhead has passed, as one MPV began before a seek, takes what is already held.
+    // A read the playhead has passed, as one the player began before a seek, takes what is already held.
     for (const [index, waiters] of this.video.waiting)
       if (index < playing && this.video.held.has(index)) for (const wake of [...waiters]) wake();
     void this.pump();
   }
 
   /**
-   * "auto" or a rendition id. Auto never makes MPV wait for a better piece; a manual choice is
-   * kept even when MPV has to wait for it, from the first piece MPV has not read.
+   * "auto" or a rendition id. Auto never makes the player wait for a better piece; a manual choice is
+   * kept even when the player has to wait for it, from the first piece the player has not read.
    */
   choose(choice: string): void {
     this.choice = choice;
@@ -158,7 +160,7 @@ export class AdaptiveStream {
     void this.pump();
   }
 
-  /** Answers MPV: the playlists, and pieces from what is held or about to be. */
+  /** Answers the player: the playlists, and pieces from what is held or about to be. */
   async serve(path: string, method: string, response: ServerResponse): Promise<void> {
     const playlist = (body: string) =>
       response
@@ -215,7 +217,7 @@ export class AdaptiveStream {
   }
 
   private async piece(lane: Lane, index: number, response: ServerResponse): Promise<Piece | null> {
-    // MPV reads ahead of what it shows; what it asks for is at least where the fetching must be.
+    // The player reads ahead of what it shows; what it asks for is at least where the fetching must be.
     if (lane === this.video && index < this.indexAt(this.positionSeconds) - BEHIND_PIECES)
       this.positionSeconds = this.starts[index] ?? this.positionSeconds;
     for (let attempt = 0; attempt < FETCH_ATTEMPTS * 2; attempt += 1) {
@@ -247,7 +249,7 @@ export class AdaptiveStream {
   }
 
   /**
-   * A held piece worse than the quality the viewer picked, which MPV must not be given unless the
+   * A held piece worse than the quality the viewer picked, which the player must not be given unless the
    * playhead has already passed it and the picture would never show it.
    */
   private withheld(index: number, piece: Piece): boolean {
@@ -401,7 +403,7 @@ export class AdaptiveStream {
           await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
         }
       }
-      // MPV gives up on a piece that will not come, which ends playback as an error.
+      // The player gives up on a piece that will not come, which ends playback as an error.
       for (const wake of lane.waiting.get(index) ?? []) wake();
     } finally {
       if (lane.fetching?.controller === controller) lane.fetching = null;
@@ -412,7 +414,10 @@ export class AdaptiveStream {
   private async text(file: string): Promise<string> {
     const response = await (this.options.fetchImpl ?? fetch)(
       new URL(`${this.options.basePath}/${file}`, this.options.serverOrigin),
-      { headers: { authorization: `Bearer ${this.options.bearer}` } },
+      {
+        headers: { authorization: `Bearer ${this.options.bearer}` },
+        signal: this.playlists.signal,
+      },
     );
     if (!response.ok) throw new Error(`Server conversion is unavailable (HTTP ${response.status})`);
     return response.text();

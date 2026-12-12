@@ -7,7 +7,6 @@ import type {
   ClientVersions,
   DownloadsRuntime,
   ServerRoutesRuntime,
-  SuperResolutionRuntime,
   TrackSettingsRuntime,
   Unsubscribe,
   WatchRuntime,
@@ -15,19 +14,12 @@ import type {
 import type {
   AudioOutput,
   FrameStep,
-  IpcPlayerSurfaceBounds,
   PlaybackInfo,
-  PlayerAction,
-  PlayerDisplay,
   PlayerState,
   TrackKind,
 } from "@lumen/contracts";
 
-/**
- * What the preload script exposes to the renderer as `window.lumen`. Catalog, administration and
- * watch groups have the shapes the shared application asks for; the player adds what only a native
- * window needs: where the video surface sits, and messages to and from the controls window.
- */
+/** The API the preload exposes to the desktop renderer. */
 export interface DesktopBridge {
   readonly versions: () => Promise<ClientVersions>;
   readonly watch: WatchRuntime;
@@ -43,7 +35,6 @@ export interface DesktopBridge {
   readonly admin: AdminRuntime;
   readonly downloads: DownloadsRuntime;
   readonly player: {
-    readonly inline: boolean;
     readonly onFailure: (callback: (message: string) => void) => Unsubscribe;
     readonly resetTrack: (sessionId: string, kind: TrackKind) => Promise<PlayerState>;
     readonly retryTrackMemory: (sessionId: string) => Promise<PlayerState>;
@@ -58,7 +49,7 @@ export interface DesktopBridge {
     readonly seek: (sessionId: string, positionSeconds: number) => Promise<PlayerState>;
     readonly frameStep: (sessionId: string, step: FrameStep) => Promise<PlayerState>;
     readonly volume: (sessionId: string, volume: number, muted: boolean) => Promise<PlayerState>;
-    readonly surface: (bounds: IpcPlayerSurfaceBounds | null) => Promise<unknown>;
+    readonly surface: (ready: boolean) => Promise<unknown>;
     readonly selectAudio: (sessionId: string, streamId: string) => Promise<PlayerState>;
     readonly selectQuality: (sessionId: string, choice: string) => Promise<PlayerState>;
     readonly selectSubtitle: (sessionId: string, streamId: string | null) => Promise<PlayerState>;
@@ -66,19 +57,13 @@ export interface DesktopBridge {
     readonly info: (sessionId: string) => Promise<PlaybackInfo>;
     readonly state: () => Promise<PlayerState | null>;
     readonly timeline: () => Promise<ReadonlyArray<PlaybackDiagnosticEvent>>;
-    readonly display: (display: PlayerDisplay) => Promise<void>;
-    readonly displayState: () => Promise<PlayerDisplay | null>;
-    readonly overlayAction: (action: PlayerAction) => Promise<void>;
     readonly fullscreen: (enabled: boolean) => Promise<boolean>;
     readonly fullscreenState: () => Promise<boolean>;
     readonly stop: () => Promise<unknown>;
     readonly onState: (callback: (state: PlayerState | null) => void) => Unsubscribe;
-    readonly onDisplay: (callback: (display: PlayerDisplay) => void) => Unsubscribe;
-    readonly onOverlayAction: (callback: (action: PlayerAction) => void) => Unsubscribe;
     readonly onFullscreenChange: (callback: (fullscreen: boolean) => void) => Unsubscribe;
   };
   readonly updates: AppUpdatesRuntime;
-  readonly superResolution: SuperResolutionRuntime;
 }
 
 declare global {

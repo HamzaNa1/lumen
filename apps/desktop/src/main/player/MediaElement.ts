@@ -1,0 +1,82 @@
+import { PlaybackUnavailableError } from "@lumen/client";
+import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
+import { BrowserWindow, type IpcMainEvent, ipcMain, screen, type WebContents } from "electron";
+
+export class MediaDecodeFailure extends Error {}
+export class MediaLoadCancelled extends Error {}
+
+const failure = (error: MediaReply["error"]) => {
+  if (error === "decode") return new MediaDecodeFailure("Could not decode the media");
+  if (error === "cancelled") return new MediaLoadCancelled("Playback request was cancelled");
+  if (error === "unloaded") return new PlaybackUnavailableError();
+  return new Error("The connection was lost while playing this file");
+};
+
+/** One generation per source, including seeks that restart a conversion. */
+export class MediaElement {
+  private generation = 0;
+  private sequence = 0;
+  private pending = new Map<number, (result: MediaSample | Error) => void>();
+  onFailure: ((error: Error) => void) | null = null;
+
+  constructor(private readonly contents: WebContents) {
+    const receive = (event: IpcMainEvent, reply: MediaReply) => {
+      if (event.sender !== contents || reply.generation !== this.generation) return;
+      if (reply.id === 0) this.onFailure?.(failure(reply.error));
+      else this.pending.get(reply.id)?.(reply.sample ?? failure(reply.error));
+    };
+    ipcMain.on("media:reply", receive);
+    contents.once("destroyed", () => {
+      ipcMain.off("media:reply", receive);
+      this.stop();
+    });
+    contents.on("render-process-gone", () =>
+      this.onFailure?.(new Error("The player closed unexpectedly")),
+    );
+  }
+
+  get display() {
+    const window = BrowserWindow.fromWebContents(this.contents);
+    const display = window
+      ? screen.getDisplayMatching(window.getBounds())
+      : screen.getPrimaryDisplay();
+    return {
+      width: Math.round(display.size.width * display.scaleFactor),
+      height: Math.round(display.size.height * display.scaleFactor),
+    };
+  }
+
+  stop() {
+    if (!this.contents.isDestroyed()) this.send(0, { kind: "stop" });
+    this.generation++;
+    for (const complete of this.pending.values()) complete(failure("cancelled"));
+  }
+
+  private send(id: number, command: MediaCommand) {
+    this.contents.send("media:command", this.generation, id, command);
+  }
+
+  cue(cue: Extract<MediaCommand, { kind: "cue" }>) {
+    if (!this.contents.isDestroyed()) this.send(0, cue);
+  }
+
+  request(
+    command: MediaCommand,
+    timeout = command.kind === "load" ? 30000 : 3000,
+  ): Promise<MediaSample> {
+    if (this.contents.isDestroyed()) return Promise.reject(failure("unloaded"));
+    if (this.pending.size >= 64) return Promise.reject(new Error("Player is busy"));
+    const id = ++this.sequence;
+    return new Promise((resolve, reject) => {
+      const finish = (result: MediaSample | Error) => {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        if (result instanceof Error) reject(result);
+        else resolve(result);
+      };
+      const timer = setTimeout(() => finish(new Error("Player did not respond")), timeout);
+      this.pending.set(id, finish);
+      this.send(id, command);
+    });
+  }
+}

@@ -24,15 +24,11 @@ import "./player.css";
 /** How far into an episode Previous still leads to the episode before it instead of restarting. */
 const previousEpisodeWindowSeconds = 10;
 
-/**
- * The player controls and their state, drawn over whatever surface the platform plays video on.
- * `display` is null until the application has said what is playing.
- */
 export const PlayerView = ({
   display,
   onAction,
 }: {
-  readonly display: PlayerDisplay | null;
+  readonly display: PlayerDisplay;
   readonly onAction: (action: PlayerAction) => void;
 }): React.ReactElement => {
   const runtime = useRuntime();
@@ -70,17 +66,17 @@ export const PlayerView = ({
   const [timeDisplay, setTimeDisplay] = useState<PlayerTimeDisplay>(readPlayerTimeDisplay);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
-  const description = display?.description ?? null;
+  const description = display.description;
   const nextEpisode = description?.nextEpisode ?? null;
   const nextStill = useArtwork(nextEpisode?.artwork, ARTWORK_SIZE.card);
-  const playingItemId = display?.itemId ?? null;
+  const playingItemId = display.itemId;
   const artwork = useArtwork(description?.artwork, ARTWORK_SIZE.page);
   // Until the item playing has drawn a frame, the surface holds nothing or the last frame of
   // what played before it, so its artwork covers it.
   const [framedItemId, setFramedItemId] = useState<string | null>(null);
-  if (display?.loading === true && framedItemId !== null) setFramedItemId(null);
+  if (display.loading && framedItemId !== null) setFramedItemId(null);
   else if (
-    display?.loading === false &&
+    !display.loading &&
     player !== null &&
     player.itemId === playingItemId &&
     player.buffering === false &&
@@ -88,8 +84,8 @@ export const PlayerView = ({
     framedItemId !== playingItemId
   )
     setFramedItemId(playingItemId);
-  const artworkUrl = display?.error == null && framedItemId !== playingItemId ? artwork : null;
-  const show = display?.show ?? null;
+  const artworkUrl = display.error === null && framedItemId !== playingItemId ? artwork : null;
+  const show = display.show;
   // Loaded with the player rather than with the drawer, which then has nothing to wait for.
   useShowEpisodes(show?.id ?? null);
   const [showDrawerOpen, setShowDrawerOpen] = useState(false);
@@ -150,22 +146,20 @@ export const PlayerView = ({
   );
 
   useEffect(() => {
-    const onMove = (): void => revealControls();
-    window.addEventListener("mousemove", onMove);
+    window.addEventListener("focus", revealControls);
     const unsubscribeState = runtime.playback.onState(applyState);
     void runtime.playback
       .state()
       .then(applyState)
       .catch(() => undefined);
     return () => {
-      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("focus", revealControls);
       unsubscribeState();
       if (hideTimer.current !== null) clearTimeout(hideTimer.current);
     };
   }, [applyState, revealControls, runtime]);
 
   useEffect(() => {
-    if (display === null) return;
     if (display.loading) {
       pendingVolume.current = null;
       pendingSeek.current = null;
@@ -232,10 +226,13 @@ export const PlayerView = ({
     );
   };
 
-  if (display === null) return <div className="player-overlay" />;
-
   return (
-    <div className="player-overlay">
+    <div
+      className="player-overlay"
+      onPointerEnter={revealControls}
+      onPointerMoveCapture={revealControls}
+      onPointerDownCapture={revealControls}
+    >
       <MediaPlayer
         trackMemoryError={player?.trackMemoryError ?? null}
         trackActionError={trackActionError}

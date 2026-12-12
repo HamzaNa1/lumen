@@ -11,7 +11,6 @@ import {
   shell,
 } from "electron";
 import { ARTWORK_SCHEME } from "../shared/artworkUrl";
-import { composesVideo } from "../shared/videoCompositor";
 import { AccountRegistry } from "./accounts/AccountRegistry";
 import { getOrCreateInstallationId } from "./accounts/InstallationId";
 import { createTokenVault } from "./accounts/TokenVault";
@@ -25,13 +24,10 @@ import { registerIpcHandlers, unregisterIpcHandlers } from "./ipc/registerHandle
 import { openMainWindowState, placeMainWindow, rememberMainWindowState } from "./MainWindowState";
 import { openMediaStore } from "./media-store/openMediaStore";
 import { AudioSettingsStore } from "./player/AudioSettingsStore";
-import { CompositorSurface } from "./player/CompositorSurface";
-import { MpvSurface } from "./player/MpvSurface";
+import { MediaElement } from "./player/MediaElement";
 import { PlaybackBridge } from "./player/PlaybackBridge";
 import { PlayerController, startNativePlayer } from "./player/PlayerController";
-import { PlayerOverlayWindow } from "./player/PlayerOverlayWindow";
 import { broadcastPlayerFullscreen } from "./player/PlayerWindowState";
-import { VideoSettingsStore } from "./player/VideoSettingsStore";
 import {
   AppUpdates,
   githubReleasePage,
@@ -44,7 +40,6 @@ import { createMainWindow } from "./windows";
 let mainWindow: BrowserWindow | null = null;
 let bridge: PlaybackBridge | null = null;
 let player: PlayerController | null = null;
-let surface: MpvSurface | CompositorSurface | null = null;
 let downloads: DownloadManager | null = null;
 let closingPlayback: Promise<void> | null = null;
 let quitting: "no" | "shuttingDown" | "ready" = "no";
@@ -108,9 +103,6 @@ const bootstrap = async (): Promise<void> => {
   const audioSettings = await AudioSettingsStore.open(
     join(app.getPath("userData"), "audio-settings.json"),
   );
-  const videoSettings = await VideoSettingsStore.open(
-    join(app.getPath("userData"), "video-settings.json"),
-  );
   const windowState = await openMainWindowState(
     join(app.getPath("userData"), "main-window-state.json"),
   );
@@ -158,9 +150,6 @@ const bootstrap = async (): Promise<void> => {
     maximized: windowState.current.maximized,
   });
   rememberMainWindowState(mainWindow, windowState);
-  const compositor = composesVideo(process.platform);
-  const overlay = compositor ? undefined : new PlayerOverlayWindow(mainWindow, preloadPath);
-  surface = compositor ? new CompositorSurface(mainWindow) : new MpvSurface(mainWindow, overlay);
   const playing = { current: null as PlayerController | null };
   downloads = await DownloadManager.open({
     directory: join(app.getPath("userData"), "downloads"),
@@ -184,27 +173,13 @@ const bootstrap = async (): Promise<void> => {
   });
   player = new PlayerController({
     bridge,
-    surface,
+    element: new MediaElement(mainWindow.webContents),
     audioSettings,
-    videoSettings,
-    displaySize: () => {
-      const window = mainWindow;
-      const display =
-        window && !window.isDestroyed()
-          ? screen.getDisplayMatching(window.getBounds())
-          : screen.getPrimaryDisplay();
-      return {
-        width: Math.round(display.size.width * display.scaleFactor),
-        height: Math.round(display.size.height * display.scaleFactor),
-      };
-    },
     store,
     onProgress: ({ connectionId, state }) => manager.observePlayback(connectionId, state),
     onState: (state) => {
       if (mainWindow && !mainWindow.isDestroyed())
         mainWindow.webContents.send("player:state", state);
-      if (overlay && !overlay.window.isDestroyed())
-        overlay.window.webContents.send("player:state", state);
     },
   });
   playing.current = player;
@@ -249,16 +224,13 @@ const bootstrap = async (): Promise<void> => {
     bridge,
     installationId,
     window: mainWindow,
-    overlay,
     updates,
-    videoSettings,
   });
-  broadcastPlayerFullscreen(mainWindow, overlay?.window);
+  broadcastPlayerFullscreen(mainWindow);
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
   try {
     if (rendererUrl !== undefined) await mainWindow.loadURL(rendererUrl);
     else await mainWindow.loadFile(rendererPath);
-    await overlay?.load(rendererUrl, rendererPath);
   } catch (cause) {
     // Quitting while the windows load cancels those loads, and nothing is left to start.
     if (quitting !== "no") return;
@@ -292,8 +264,6 @@ app.on("before-quit", (event) => {
     }
     return;
   }
-  surface?.dispose();
-  surface = null;
   unregisterIpcHandlers();
   void player?.stop().catch((cause: unknown) => console.error("Failed to stop playback", cause));
   void bridge?.close();

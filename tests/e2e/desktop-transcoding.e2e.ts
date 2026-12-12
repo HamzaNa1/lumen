@@ -2,17 +2,23 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { connectDesktop, desktopPlayerPage, expect, test } from "./support/desktop";
 import { encode } from "./support/encode";
-import { mpvWire } from "./support/mpv-wire";
+import { mediaWire } from "./support/media-wire";
 import { latch, NetworkProxy } from "./support/proxy";
 import { repository } from "./support/server";
 
-test.use({ mpvFaults: true });
-for (const kind of ["video", "audio", "both"] as const)
-  test(`desktop falls back for an unavailable ${kind} decoder, seeks and closes converted playback`, async ({
+// Fail one local output at the real media element, then let the server conversion play.
+const rejectFirstDecode = (page: import("@playwright/test").Page) =>
+  page.route("**/file", (route) => route.fulfill({ contentType: "video/mp4", body: "invalid" }), {
+    times: 1,
+  });
+
+test.use({ mediaFaults: true });
+for (const kind of ["video", "audio", "both", "server"] as const)
+  test(`desktop converts media (${kind}), seeks and closes playback`, async ({
     server,
     admin,
     desktop,
-  }, testInfo) => {
+  }) => {
     const library = await server.library(admin.accessToken, "movies", []);
     execFileSync("ffmpeg", [
       "-v",
@@ -29,51 +35,47 @@ for (const kind of ["video", "audio", "both"] as const)
       kind !== "audio" ? "mpeg4" : "libx264",
       "-c:a",
       kind !== "video" ? "ac3" : "aac",
+      // NUT is outside the desktop demuxer allowlist. Only the server can open that source.
+      ...(kind === "server" ? ["-f", "nut"] : []),
       join(library.path, "Film.mkv"),
     ]);
     await server.scan(admin.accessToken, library.id);
     const proxy = await new NetworkProxy(server.origin).start();
-    const { page, app } = desktop;
+    const { page } = desktop;
     try {
       await connectDesktop(page, proxy);
-      const overlay = await desktopPlayerPage(app);
-      await mpvWire(app).restrictDecoders(
-        kind === "both"
-          ? { video: "h264", audio: "aac" }
-          : kind === "video"
-            ? { video: "h264" }
-            : { audio: "aac" },
-      );
       await page.getByRole("link", { name: "movies", exact: true }).click();
       await page
         .getByRole("button", { name: "Play Film", exact: true })
         .first()
         .click({ force: true });
-      const identity = await server.api<{ capabilities?: Record<string, boolean> }>("/server");
-      if (!identity.capabilities?.transcoding) {
-        await expect(overlay.getByText(/This server does not support transcoding/)).toBeVisible();
-        expect(proxy.requests.some((request) => request.path.includes("transcode=1"))).toBe(false);
-        return;
+      if (kind === "server") {
+        const identity = await server.api<{ capabilities?: Record<string, boolean> }>("/server");
+        if (!identity.capabilities?.transcoding) {
+          await expect(page.getByText(/This server does not support transcoding/)).toBeVisible();
+          expect(proxy.requests.some((r) => r.path.includes("transcode=1"))).toBe(false);
+          return;
+        }
       }
-      await expect
-        .poll(() => proxy.requests.some((request) => request.path.includes("transcode=1")))
-        .toBe(true);
       await expect
         .poll(() => page.evaluate(() => window.lumen.player.state()))
         .toMatchObject({ paused: false });
       const state = await page.evaluate(() => window.lumen.player.state());
       const sessionId = state?.sessionId ?? "";
-      expect(await mpvWire(app).command(["get_property", "video-codec"])).toContain("264");
-      expect(await mpvWire(app).command(["get_property", "audio-codec-name"])).toBe("aac");
-      expect(
-        await page.evaluate((sessionId) => window.lumen.player.info(sessionId), sessionId),
-      ).toMatchObject({ delivery: { kind: "converted", video: "h264", audio: "aac" } });
+      const delivery = (await page.evaluate((id) => window.lumen.player.info(id), sessionId))
+        .delivery;
+      expect(delivery.kind).toBe(kind === "server" ? "converted" : "original");
+      expect(proxy.requests.some((r) => r.path.includes("transcode=1"))).toBe(kind === "server");
+      await expect
+        .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
+        .toBeGreaterThan(0);
       await page.evaluate((sessionId) => window.lumen.player.pause(sessionId, true), sessionId);
       await page.evaluate((sessionId) => window.lumen.player.seek(sessionId, 12), sessionId);
       await expect
         .poll(() => page.evaluate(() => window.lumen.player.state()))
         .toMatchObject({ paused: true, positionSeconds: 12 });
-      expect(proxy.requests.some((request) => request.path.includes("start=12"))).toBe(true);
+      if (kind === "server")
+        expect(proxy.requests.some((request) => request.path.includes("start=12"))).toBe(true);
       expect((await page.evaluate(() => window.lumen.player.state()))?.durationSeconds).toBe(20);
       const second = state?.streams.filter((stream) => stream.kind === "audio")[1];
       expect(second).toBeDefined();
@@ -84,7 +86,8 @@ for (const kind of ["video", "audio", "both"] as const)
       expect((await page.evaluate(() => window.lumen.player.state()))?.selectedAudioStreamId).toBe(
         second?.id,
       );
-      expect(proxy.requests.some((request) => request.path.includes("audioIndex=1"))).toBe(true);
+      if (kind === "server")
+        expect(proxy.requests.some((request) => request.path.includes("audioIndex=1"))).toBe(true);
       await page.evaluate(async (sessionId) => {
         await Promise.allSettled([
           window.lumen.player.seek(sessionId, 4),
@@ -95,85 +98,49 @@ for (const kind of ["video", "audio", "both"] as const)
         .poll(() => page.evaluate(() => window.lumen.player.state()))
         .toMatchObject({ paused: true, positionSeconds: 9 });
 
+      await page.evaluate((id) => window.lumen.player.pause(id, false), sessionId);
+      await expect
+        .poll(async () => (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds)
+        .toBeGreaterThan(9);
+
       if (kind === "both") {
-        await page.evaluate((id) => window.lumen.player.pause(id, false), sessionId);
-        await mpvWire(app).arm("hold-unpause");
+        const wire = mediaWire(desktop.app, page);
+        const held = () =>
+          expect.poll(async () => (await wire.snapshot()).captured?.outcome).toBe("held");
+        await wire.arm("hold-unpause");
         const seeking = page.evaluate((id) => window.lumen.player.seek(id, 6), sessionId);
         void seeking.catch(() => undefined);
         try {
-          await expect
-            .poll(async () => (await mpvWire(app).snapshot()).captured?.outcome)
-            .toBe("held");
+          await held();
           await page.evaluate((id) => window.lumen.player.pause(id, true), sessionId);
         } finally {
-          await mpvWire(app).release();
+          await wire.release();
           await seeking;
         }
-        expect(await mpvWire(app).command(["get_property", "pause"])).toBe(true);
-        expect((await mpvWire(app).snapshot()).expired).toEqual([]);
-        await expect
-          .poll(() => page.evaluate(() => window.lumen.player.state()))
-          .toMatchObject({ paused: true });
-        const conversions = () =>
-          proxy.requests.filter((request) => request.path.includes("transcode=1")).length;
-        const beforeResume = conversions();
-        await mpvWire(app).command(["set_property", "ad", "not-a-decoder,-"]);
-        await mpvWire(app).command(["set_property", "aid", "no"]);
-        await mpvWire(app).command(["set_property", "aid", 1]);
-        await expect
-          .poll(() => page.evaluate(() => window.lumen.player.state()))
-          .toMatchObject({ paused: true });
+        expect(await page.locator("video").evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
         await page.evaluate((id) => window.lumen.player.pause(id, false), sessionId);
-        expect(conversions()).toBeGreaterThan(beforeResume);
-        expect(await mpvWire(app).command(["get_property", "audio-codec-name"])).toBe("aac");
-
         const first = state?.streams.find((stream) => stream.kind === "audio");
         if (!first) throw new Error("First audio stream is missing");
-        const choices = () =>
-          proxy.requests.filter((request) => request.path.endsWith("/track-choice")).length;
+        const choices = () => proxy.requests.filter((r) => r.path.endsWith("/track-choice")).length;
         const beforeChoice = choices();
-        await mpvWire(app).arm("hold-unpause");
+        await wire.arm("hold-unpause");
         const selecting = page.evaluate(
           ({ id, stream }) => window.lumen.player.selectAudio(id, stream),
           { id: sessionId, stream: first.id },
         );
         void selecting.catch(() => undefined);
-        await expect
-          .poll(async () => (await mpvWire(app).snapshot()).captured?.outcome)
-          .toBe("held");
-        const replacing = page.evaluate((id) => window.lumen.player.seek(id, 8), sessionId);
-        void replacing.catch(() => undefined);
         try {
-          await expect
-            .poll(() => page.evaluate(() => window.lumen.player.state()))
-            .toMatchObject({ positionSeconds: 8 });
+          await held();
+          await page.evaluate((id) => window.lumen.player.seek(id, 8), sessionId);
         } finally {
-          await mpvWire(app).release();
+          await wire.release();
+          await selecting;
         }
-        expect(
-          (await Promise.allSettled([selecting, replacing])).map((result) => result.status),
-        ).toEqual(["fulfilled", "fulfilled"]);
+        expect((await wire.snapshot()).expired).toEqual([]);
         expect(choices()).toBe(beforeChoice + 1);
-        expect(
-          (await page.evaluate(() => window.lumen.player.state()))?.selectedAudioStreamId,
-        ).toBe(first.id);
-
-        await mpvWire(app).arm("hold-unpause");
-        const failingSeek = page.evaluate((id) => window.lumen.player.seek(id, 3), sessionId);
-        void failingSeek.catch(() => undefined);
-        try {
-          await expect
-            .poll(async () => (await mpvWire(app).snapshot()).captured?.outcome)
-            .toBe("held");
-          await mpvWire(app).command(["set_property", "ad", "not-a-decoder,-"]);
-          await mpvWire(app).command(["set_property", "aid", "no"]);
-          await mpvWire(app).command(["set_property", "aid", 1]);
-        } finally {
-          await mpvWire(app).release();
-        }
-        expect((await Promise.allSettled([failingSeek]))[0]?.status).toBe("rejected");
-        await expect(overlay.getByText(/MPV could not decode the media/)).toBeVisible();
-        expect((await mpvWire(app).snapshot()).expired).toEqual([]);
+        await expect
+          .poll(() => page.evaluate(() => window.lumen.player.state()))
+          .toMatchObject({ selectedAudioStreamId: first.id, paused: false });
       }
       await page.evaluate(() => window.lumen.player.stop());
       await expect.poll(() => page.evaluate(() => window.lumen.player.state())).toBeNull();
@@ -185,10 +152,6 @@ for (const kind of ["video", "audio", "both"] as const)
         )
         .toBe(true);
     } finally {
-      await testInfo.attach("MPV playback commands", {
-        body: JSON.stringify(await mpvWire(app).snapshot()),
-        contentType: "application/json",
-      });
       await proxy.close();
     }
   });
@@ -236,11 +199,11 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
         );
         return true;
       };
-    const { page, app } = desktop;
+    const { page } = desktop;
     try {
       await connectDesktop(page, proxy);
-      const overlay = await desktopPlayerPage(app);
-      if (scenario !== "runtime-disabled") await mpvWire(app).restrictDecoders({ audio: "aac" });
+      const overlay = await desktopPlayerPage(desktop.app);
+      if (scenario !== "runtime-disabled") await rejectFirstDecode(page);
       await page.getByRole("link", { name: "movies", exact: true }).click();
       await page
         .getByRole("button", { name: "Play Film", exact: true })
@@ -251,9 +214,9 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
           .poll(() => page.evaluate(() => window.lumen.player.state()))
           .toMatchObject({ paused: false });
         expect(proxy.requests.some((request) => request.path.includes("transcode=1"))).toBe(false);
-        await mpvWire(app).command(["set_property", "ad", "aac,-"]);
-        await mpvWire(app).command(["set_property", "aid", "no"]);
-        await mpvWire(app).command(["set_property", "aid", 1]);
+        await page.locator("video").evaluate((video: HTMLVideoElement) => {
+          video.src = "http://127.0.0.1:1/unplayable";
+        });
       }
       if (!identity.capabilities?.transcoding || scenario === "unsupported") {
         await expect(overlay.getByText(/This server does not support transcoding/)).toBeVisible();
@@ -264,11 +227,7 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
         await expect.poll(() => cancelled, { timeout: 3000 }).toBe(true);
       } else {
         await expect(overlay.getByText(/Server transcoding is unavailable/)).toBeVisible();
-        expect(
-          (await mpvWire(app).snapshot()).commands.filter(
-            (entry) => entry.command[0] === "loadfile",
-          ),
-        ).toHaveLength(2);
+        expect(proxy.requests.filter((r) => r.path.includes("transcode=1"))).toHaveLength(1);
       }
       await expect.poll(() => page.evaluate(() => window.lumen.player.state())).toBeNull();
       await expect
@@ -280,10 +239,6 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
         )
         .toBe(true);
     } finally {
-      await testInfo.attach("MPV playback commands", {
-        body: JSON.stringify(await mpvWire(app).snapshot()),
-        contentType: "application/json",
-      });
       await testInfo.attach("Media requests", {
         body: JSON.stringify(proxy.requests),
         contentType: "application/json",
@@ -310,7 +265,7 @@ test("desktop moves between the original and converted qualities, and between qu
   await encode(film720, join(library.path, "Film.mkv"));
   await server.scan(admin.accessToken, library.id);
   const proxy = await new NetworkProxy(server.origin).start();
-  const { page, app } = desktop;
+  const { page } = desktop;
   try {
     await connectDesktop(page, proxy);
     await page.getByRole("link", { name: "movies", exact: true }).click();
@@ -336,11 +291,12 @@ test("desktop moves between the original and converted qualities, and between qu
         ({ sessionId, choice }) => window.lumen.player.selectQuality(sessionId, choice),
         { sessionId, choice },
       );
-    const height = () => mpvWire(app).command(["get_property", "video-params/h"]);
+    const height = () =>
+      page.locator("video").evaluate((video: HTMLVideoElement) => video.videoHeight);
     const masters = () =>
       proxy.requests.filter((request) => request.path.includes("/master.m3u8")).length;
 
-    // Leaving the original reloads MPV once, onto converted pieces.
+    // Leaving the original reloads the player once, onto converted pieces.
     await choose("360p");
     await expect.poll(state).toMatchObject({ quality: { choice: "360p", playing: "360p" } });
     await expect.poll(height).toBe(360);
@@ -356,9 +312,9 @@ test("desktop moves between the original and converted qualities, and between qu
       .poll(async () => (await state())?.bufferedRanges.at(-1)?.endSeconds ?? 0)
       .toBeGreaterThanOrEqual(28);
 
-    // A manual pick is never served a worse piece MPV has not read yet, even one already held, so
+    // A manual pick is never served a worse piece the player has not read yet, even one already held, so
     // those pieces stop counting as buffered until 720p arrives. Neither the pick nor a seek
-    // between converted pieces reloads MPV.
+    // between converted pieces reloads the player.
     const pieces720 = latch();
     proxy.intercept = async (request) => {
       if (/\/adaptive\/0\/720p\//u.test(request.url ?? "")) await pieces720.promise;

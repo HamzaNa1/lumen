@@ -227,7 +227,7 @@ const streamedFile = async (
 };
 
 test("a player that reads a file's index at its end can read the start again", async () => {
-  // MPV opens a Matroska file at the start, reads its index from the end, then seeks back to
+  // The player opens a Matroska file at the start, reads its index from the end, then seeks back to
   // the first cluster. The start must still be readable after the reader at the end has gone by.
   const stream = await streamedFile(8 * CHUNK, [2.5 * CHUNK]);
   try {
@@ -263,7 +263,7 @@ for (const [direction, left, stays] of [
   ["back", 40, 0],
 ] as const)
   test(`a request the player left behind by seeking ${direction} stops fetching and lets go of its connection`, async () => {
-    // Resuming a film: MPV reads the header, then opens a request halfway in. Seeking back is the
+    // Resuming a film: the player reads the header, then opens a request halfway in. Seeking back is the
     // mirror: the request from where it was is now ahead of the only reader. Either way the
     // request left behind must stop instead of holding bytes and a connection nobody uses; a
     // player holds only a few connections to a server, and starves once they are all taken.
@@ -331,7 +331,7 @@ test("the start and end of the next file, preloaded into memory, serve the playe
     expect(preload.take(spec)).toBeNull();
     expect(await file.adoptMemory(chunks ?? new Map())).toBe(12 * CHUNK);
     const fetched = upstream.starts.length;
-    // The way MPV opens a file: the start, the index at the end, then the start again.
+    // The way the player opens a file: the start, the index at the end, then the start again.
     await stream.readThenLeave(0, 2 * CHUNK);
     const tail = media.length - 700 * 1024;
     expect((await stream.read(tail, media.length)).equals(media.subarray(tail))).toBe(true);
@@ -366,7 +366,7 @@ test("what a player reads before its first frame is fetched at once, to the byte
     const startsAt = (offset: number) => upstream.starts.filter((start) => start === offset);
     const matches = async (start: number, end: number) =>
       expect((await stream.read(start, end)).equals(media.subarray(start, end))).toBe(true);
-    // The way MPV resumes a Matroska file: its headers, the index at the end, then the cluster.
+    // The way the player resumes a Matroska file: its headers, the index at the end, then the cluster.
     await matches(0, 4096);
     await matches(size - 7000, size);
     await matches(at - 100 * 1024, at + 300 * 1024);

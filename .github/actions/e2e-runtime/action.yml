@@ -5,7 +5,7 @@ inputs:
     description: Space-separated Playwright browsers; empty skips browser downloads.
     default: ''
   native:
-    description: Install the Electron, MPV, display and audio runtimes.
+    description: Install the Electron, display and audio runtimes.
     default: 'false'
 runs:
   using: composite
