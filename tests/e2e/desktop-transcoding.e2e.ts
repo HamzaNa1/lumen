@@ -558,11 +558,14 @@ test("the last toolbar click wins when resume is still in flight", async ({
   const toolbar = page.locator(".media-player-console");
   const settings = page.locator(".media-player-settings > button");
   const windowHandle = await app.browserWindow(page);
-  const idle = async () => {
+  const expectViewport = async () => {
     // Windows reports fullscreen before Chromium has laid out the new viewport.
     const size = await windowHandle.evaluate((window) => window.getContentSize());
     await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual(size);
+  };
+  const idle = async () => {
     await page.mouse.move(350, 300);
+    await expect(page.locator(".media-player-video-hit-target:hover")).toBeVisible();
     await page.clock.fastForward(4000);
     await expect(toolbar).toBeHidden();
   };
@@ -574,6 +577,7 @@ test("the last toolbar click wins when resume is still in flight", async ({
   });
   await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(960);
   const narrowWidth = await page.evaluate(() => innerWidth);
+  await expectViewport();
   await idle();
   await windowHandle.evaluate((window) => {
     window.setMinimumSize(1024, 680);
@@ -596,14 +600,18 @@ test("the last toolbar click wins when resume is still in flight", async ({
     await expect
       .poll(() => page.evaluate(() => window.lumen.player.fullscreenState()))
       .toBe(fullscreen);
-    await idle();
-    await page.mouse.move(351, 300);
-    await expect(button).toBeVisible();
+    await expectViewport();
+    // Fullscreen can restore the native pointer over the controls. Exercise them before timing idle.
+    await page.mouse.move(360, 310);
+    await expect(
+      page.getByRole("button", { name: fullscreen ? "Exit fullscreen" : "Enter fullscreen" }),
+    ).toBeVisible();
     await button.click();
     await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(false);
     await button.click();
     await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
-    await page.mouse.move(360, 310);
+    await idle();
+    await page.mouse.move(351, 300);
     await expect(settings).toBeVisible();
     const box = await settings.boundingBox();
     if (!box) throw new Error("Missing settings button");
