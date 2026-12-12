@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { analyzeAudioTransition } from "./support/audio-transition";
 import { connectDesktop, desktopPlayerPage, expect, test } from "./support/desktop";
 import { encode } from "./support/encode";
@@ -632,46 +633,67 @@ test("sync speed transitions keep the audio continuous through normal speed", as
   await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
   await expect.poll(() => mediaWire(app, page).position()).toBeGreaterThan(0.1);
   // Capture Chromium's output after speed correction. FFmpeg alone cannot detect a transition glitch.
-  const pcm = await page.locator("video").evaluate(async (video: HTMLVideoElement) => {
-    const options = { sampleRate: 48000, sinkId: { type: "none" as const } };
-    const context = new AudioContext(options);
-    const input = context.createMediaElementSource(video);
-    const processor = context.createScriptProcessor(4096, 2, 1);
-    input.connect(processor);
-    processor.connect(context.destination);
-    const rates = [1, 1.005, 1.01, 1, 0.995, 0.99, 1];
-    const frames = 6 * processor.bufferSize;
-    const samples = new Float32Array(frames * rates.length);
-    let offset = 0;
-    try {
-      await context.resume();
-      for (const rate of rates) {
-        video.playbackRate = rate;
-        await new Promise<void>((resolve) => {
-          processor.onaudioprocess = (event) => {
-            const channel = event.inputBuffer.getChannelData(0);
-            samples.set(channel, offset);
-            offset += channel.length;
-            if (offset % frames === 0) resolve();
+  const worklet = pathToFileURL(join(repository, "tests/e2e/support/audio-capture.mjs")).href;
+  const rates = [1, 1.005, 1.01, 1, 0.995, 0.99, 1];
+  const frames = 24576;
+  const pcm = await page.locator("video").evaluate(
+    async (video: HTMLVideoElement, { worklet, rates, frames }) => {
+      const options = { sampleRate: 48000, sinkId: { type: "none" as const } };
+      const context = new AudioContext(options);
+      try {
+        await context.audioWorklet.addModule(worklet);
+        const input = context.createMediaElementSource(video);
+        const capture = new AudioWorkletNode(context, "audio-capture", {
+          processorOptions: { frames },
+        });
+        const samples = new Float32Array(frames * rates.length);
+        const recording = new Promise<void>((resolve, reject) => {
+          let step = 0;
+          video.playbackRate = rates[step] ?? 1;
+          capture.onprocessorerror = () => reject(new Error("Audio capture failed"));
+          capture.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
+            samples.set(data, step * frames);
+            const next = rates[++step];
+            if (next !== undefined) video.playbackRate = next;
+            else {
+              capture.port.close();
+              resolve();
+            }
           };
         });
+        input.connect(capture);
+        capture.connect(context.destination);
+        await context.resume();
+        await recording;
+        return new Uint8Array(samples.buffer).toBase64();
+      } finally {
+        await context.close();
       }
-      return new Uint8Array(samples.buffer).toBase64();
-    } finally {
-      processor.onaudioprocess = null;
-      processor.disconnect();
-      await context.close();
-    }
-  });
+    },
+    { worklet, rates, frames },
+  );
   const audio = Buffer.from(pcm, "base64");
+  await testInfo.attach("sync-48000-mono.f32le", {
+    body: audio,
+    contentType: "application/octet-stream",
+  });
   // Skip device startup. The 440 Hz tone is split over two channels and resampled within 1%.
-  const measurements = analyzeAudioTransition(audio, 9600 * 4, audio.length, {
+  const startupFrames = 9600;
+  const measurements = analyzeAudioTransition(audio, startupFrames * 4, audio.length, {
     channels: 1,
     energyChannel: 0,
     tones: [0],
     minEnergy: 0.125 ** 2 / 6,
     pitchToleranceHz: 5,
   });
+  // A player stuck at 1× would also have continuous audio. Check each settled rate.
+  for (const [step, rate] of rates.entries()) {
+    const endMs = ((step + 1) * frames - startupFrames) / 48;
+    const settled = measurements.pitch.findLast(
+      (window) => window.offsetMs + measurements.pitchWindowMs <= endMs,
+    );
+    expect(settled?.frequenciesHz[0]).toBeCloseTo(rate * 440, 0);
+  }
   await testInfo.attach("Audio transitions", {
     body: JSON.stringify(measurements),
     contentType: "application/json",
