@@ -12,6 +12,7 @@ import {
   pause,
   playbackInfoValue,
   playing,
+  seekToStart,
   settingsValue,
   signIn,
   startPlayback,
@@ -214,6 +215,8 @@ test("playback info never shows what was buffered at the position a seek leaves"
     await signIn(page, proxy);
     await openMovie(page, proxy, library.id);
     await pause(page);
+    // Firefox can pause past the last range it reported while the response stays open.
+    await seekToStart(page);
     const info = await openPlaybackInfo(page);
     const buffered = playbackInfoValue(info, "Buffered ahead");
     await expect.poll(async () => Number.parseFloat(await buffered.innerText())).toBeGreaterThan(0);

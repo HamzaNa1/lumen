@@ -1,5 +1,14 @@
 import type { Page } from "@playwright/test";
-import { often, openMovie, pause, playing, signIn, startPlayback } from "./support/browser";
+import {
+  often,
+  openMovie,
+  pause,
+  pausedPosition,
+  playing,
+  seekToStart,
+  signIn,
+  startPlayback,
+} from "./support/browser";
 import { addChapters } from "./support/encode";
 import { expect, test } from "./support/server";
 
@@ -50,6 +59,27 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
       .toBeGreaterThan(position + 0.5);
     await expect(page.locator("video")).toHaveAttribute("data-pauses", "0");
   }
+  // The clock can advance through fullscreen transitions without three consecutive frame
+  // callbacks for the player to measure. WebM timestamps round to milliseconds.
+  const frameSeconds = 1 / 24;
+  await page.locator("video").evaluate(async (video: HTMLVideoElement, frameSeconds) => {
+    const nextFrame = () =>
+      new Promise<VideoFrameCallbackMetadata>((resolve) =>
+        video.requestVideoFrameCallback((_, frame) => resolve(frame)),
+      );
+    let previous = await nextFrame();
+    let consecutive = 1;
+    while (consecutive < 3) {
+      const frame = await nextFrame();
+      const gap = frame.mediaTime - previous.mediaTime;
+      consecutive =
+        frame.presentedFrames === previous.presentedFrames + 1 &&
+        Math.abs(gap - frameSeconds) < 0.002
+          ? consecutive + 1
+          : 1;
+      previous = frame;
+    }
+  }, frameSeconds);
   await pause(page);
   const audioState = () =>
     page
@@ -108,18 +138,13 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   });
   await expect.poll(audioState, often).toEqual({ volume: 15, muted: false });
   // The focused timeline seeks as far per arrow as the shortcuts do, not a second per press.
-  const currentTime = () => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime);
-  const timeline = page.getByRole("slider", { name: "Playback position" });
-  await timeline.focus();
-  await page.keyboard.press("Home");
-  await expect.poll(currentTime, often).toBe(0);
+  await seekToStart(page);
   await page.keyboard.press("ArrowRight");
-  await expect.poll(currentTime, often).toBe(10);
+  await expect.poll(() => pausedPosition(page), often).toBe(10);
   // While paused, period and comma show the next and previous frame of the 24 fps fixture.
   // Browsers place frame boundaries differently around 10 s, so a frame step lands between half a
   // frame and a frame and a half from it.
-  const frameSeconds = 1 / 24;
-  const frames = async () => ((await currentTime()) - 10) / frameSeconds;
+  const frames = async () => ((await pausedPosition(page)) - 10) / frameSeconds;
   await page.keyboard.press(".");
   await expect.poll(frames, often).toBeGreaterThanOrEqual(0.45);
   expect(await frames()).toBeLessThanOrEqual(1.55);
