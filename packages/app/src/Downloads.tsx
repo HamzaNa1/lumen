@@ -86,7 +86,7 @@ const useAccountDownloads = (): ReadonlyArray<DownloadEntry> | null => {
 /** Whether new downloads can start: the server is reachable and supports them. */
 const useCanDownload = (): boolean => useDownloadState().data?.available === true;
 
-const useDownloadEntry = (itemId: string): DownloadEntry | null =>
+export const useDownloadEntry = (itemId: string): DownloadEntry | null =>
   useAccountDownloads()?.find((entry) => entry.itemId === itemId) ?? null;
 
 const percentOf = (entry: DownloadEntry): number =>
@@ -177,10 +177,11 @@ const EntryActions = ({ entry }: { readonly entry: DownloadEntry }): React.React
 /** Downloads a movie or episode, and shows how far it has got. */
 export const DownloadButton = ({
   item,
+  entry,
 }: {
   readonly item: CatalogItem;
+  readonly entry: DownloadEntry | null;
 }): React.ReactElement | null => {
-  const entry = useDownloadEntry(item.id);
   const canDownload = useCanDownload();
   const add = useDownloadAction((downloads, itemIds: ReadonlyArray<string>) =>
     downloads.add(itemIds),

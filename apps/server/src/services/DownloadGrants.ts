@@ -1,13 +1,18 @@
-import { type DownloadSyncResult, type DownloadTicket, mediaRevision } from "@lumen/contracts";
+import {
+  type DownloadRevision,
+  type DownloadSyncResult,
+  type DownloadTicket,
+  mediaRevision,
+} from "@lumen/contracts";
 import {
   catalogItemSources,
   catalogItems,
   Database,
+  type DatabaseClient,
   devices,
   downloadGrants,
   itemWatchStates,
   libraryRoots,
-  mediaSourceAvailability,
   mediaSources,
   tracks,
   users,
@@ -20,6 +25,7 @@ import { hashToken, newOpaqueToken, newUuid } from "../core/Security";
 import { mediaType } from "../media/MediaType";
 import type { AccessControlShape } from "./AccessControl";
 import type { AuthPrincipal } from "./AuthService";
+import { sourceAvailable } from "./CatalogColumns";
 
 /** How long a device may keep fetching without checking in; each check-in renews it. */
 export const downloadGrantLifetimeMs = 30 * 24 * 3_600_000;
@@ -59,9 +65,50 @@ const mayDownload = (user: {
   readonly canDownload?: boolean | undefined;
 }): boolean => user.role === "admin" || user.canDownload !== false;
 
+// Older desktops omit the revision and already play a granted file from the media store.
+export const downloadedTrack = Effect.fn("Downloads.downloadedTrack")(function* (
+  database: DatabaseClient,
+  principal: AuthPrincipal,
+  itemId: string,
+  held: DownloadRevision | undefined,
+) {
+  if (!mayDownload(principal.user)) return null;
+  const row = yield* database
+    .select({
+      id: downloadGrants.trackId,
+      size: mediaSources.fileSizeBytes,
+      modifiedAtMs: sql<number>`coalesce(${mediaSources.modifiedAtMs}, 0)`,
+    })
+    .from(downloadGrants)
+    .innerJoin(tracks, eq(tracks.id, downloadGrants.trackId))
+    .innerJoin(mediaSources, eq(mediaSources.id, tracks.sourceId))
+    .innerJoin(catalogItemSources, eq(catalogItemSources.sourceId, tracks.sourceId))
+    .where(
+      and(
+        eq(downloadGrants.deviceId, principal.deviceId),
+        eq(downloadGrants.userId, principal.user.id),
+        eq(downloadGrants.itemId, itemId),
+        eq(catalogItemSources.itemId, itemId),
+        isNull(downloadGrants.revokedAtMs),
+        held === undefined ? undefined : eq(downloadGrants.id, held.downloadId),
+      ),
+    )
+    .get();
+  if (
+    row?.size == null ||
+    (held !== undefined && mediaRevision(row.size, row.modifiedAtMs) !== held.revision)
+  )
+    return null;
+  return row.id;
+});
+
 export const makeDownloadGrants = Effect.fnUntraced(function* (options: {
   readonly access: AccessControlShape;
-  readonly resolveTrack: (requestedId: string) => Effect.Effect<string, unknown>;
+  readonly playableTrack: (
+    principal: AuthPrincipal,
+    requestedId: string,
+    nowMs: number,
+  ) => Effect.Effect<string, unknown>;
   readonly describe: Describe;
 }) {
   const database = yield* Database;
@@ -99,8 +146,7 @@ export const makeDownloadGrants = Effect.fnUntraced(function* (options: {
       .get();
     if (device == null || device.revokedAtMs !== null)
       return yield* forbidden("Device is unavailable");
-    const trackId = yield* options.resolveTrack(requestedId);
-    yield* access.requireTrack(principal, trackId, "playback:control", nowMs);
+    const trackId = yield* options.playableTrack(principal, requestedId, nowMs);
     const itemId = yield* itemFor(requestedId, trackId);
     const playable = yield* options.describe(principal, trackId);
     const { sizeBytes, revision } = playable.media;
@@ -304,10 +350,9 @@ export const makeDownloadGrants = Effect.fnUntraced(function* (options: {
       .innerJoin(tracks, eq(tracks.id, downloadGrants.trackId))
       .innerJoin(mediaSources, eq(mediaSources.id, tracks.sourceId))
       .innerJoin(libraryRoots, eq(libraryRoots.id, mediaSources.rootId))
-      .leftJoin(mediaSourceAvailability, eq(mediaSourceAvailability.sourceId, mediaSources.id))
       .where(
         and(
-          sql`coalesce(${mediaSourceAvailability.isAvailable}, 1) = 1`,
+          sourceAvailable,
           eq(downloadGrants.tokenHash, hashToken(grantToken)),
           eq(downloadGrants.trackId, trackId),
           isNull(downloadGrants.revokedAtMs),

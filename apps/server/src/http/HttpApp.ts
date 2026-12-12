@@ -17,6 +17,7 @@ import {
   ServerInfo,
   ServerVerifyRequest,
   ServerVerifyResponse,
+  StartPlaybackBody,
   TrackChoiceInput,
   TrackPreferencesPatch,
   TranscodingSettings,
@@ -156,7 +157,11 @@ const errorResponse = (cause: unknown, requestId: string): Response => {
   if (cause instanceof ServerError)
     return json(
       S.Message,
-      { message: cause.message, requestId },
+      {
+        message: cause.message,
+        requestId,
+        ...(cause.code === "media_unavailable" ? { code: cause.code } : {}),
+      },
       cause.status,
       cause.code === "unauthorized" ? { "www-authenticate": "Bearer" } : {},
     );
@@ -282,6 +287,7 @@ export const makeHttpHandler = (
             downloads: true,
             preload: true,
             libraryFolders: true,
+            mediaAvailability: true,
             artworkWidths: true,
             adaptiveStreaming: true,
             serverRoutes: true,
@@ -1069,7 +1075,7 @@ export const makeHttpHandler = (
       parts[3] === "sessions" &&
       parts[4] === undefined
     ) {
-      const input = decode(S.StartPlaybackBody, await body(request, config.maxRequestBodyBytes));
+      const input = decode(StartPlaybackBody, await body(request, config.maxRequestBodyBytes));
       const result = await call(services.playback.start(principal, input, Date.now()));
       const transcoding = await call(services.transcodingSettings.read());
       return unknownJson(

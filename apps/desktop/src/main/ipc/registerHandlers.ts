@@ -113,7 +113,7 @@ const playbackClient = (dependencies: IpcDependencies): PlaybackClient => {
   return online === undefined
     ? offline
     : withOfflineFallback(online, offline, (itemId) =>
-        dependencies.downloads.hasOffline(account.connectionId, itemId),
+        dependencies.downloads.downloadForPlayback(account.connectionId, itemId),
       );
 };
 

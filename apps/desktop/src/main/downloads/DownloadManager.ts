@@ -1040,9 +1040,11 @@ export class DownloadManager extends EventEmitter {
     };
   }
 
-  /** Whether an account's item can play from this device alone. */
-  hasOffline(connectionId: string, itemId: string): boolean {
-    return this.find(connectionId, itemId) !== undefined;
+  downloadForPlayback(connectionId: string, itemId: string) {
+    const download = this.find(connectionId, itemId);
+    if (download === undefined) return null;
+    const { downloadId, revision } = download.ticket;
+    return { complete: download.status === "completed" ? { downloadId, revision } : null };
   }
 
   async close(): Promise<void> {

@@ -1,5 +1,11 @@
 import { randomId } from "@lumen/client";
-import type { LibraryAccess, LibrarySummary, ManagedUser, UserRole } from "@lumen/contracts";
+import type {
+  LibraryAccess,
+  LibraryRoot,
+  LibrarySummary,
+  ManagedUser,
+  UserRole,
+} from "@lumen/contracts";
 import {
   Avatar,
   Button,
@@ -421,12 +427,6 @@ const NewLibraryDialog = ({
   );
 };
 
-interface Root {
-  readonly id: string;
-  readonly path: string;
-  readonly priority: number;
-}
-
 const FolderDialog = ({
   library,
   root,
@@ -436,7 +436,7 @@ const FolderDialog = ({
 }: {
   readonly library: LibrarySummary;
   /** The folder being changed, or null to add another. */
-  readonly root: Root | null;
+  readonly root: LibraryRoot | null;
   readonly priority: number;
   readonly onClose: () => void;
   readonly scope: readonly unknown[];
@@ -515,14 +515,17 @@ const LibraryCard = ({
   const runtime = useRuntime();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
-  const [folder, setFolder] = useState<{ readonly root: Root | null } | null>(null);
+  const [folder, setFolder] = useState<{ readonly root: LibraryRoot | null } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const Icon = libraryIcon(library.kind);
   const roots = useQuery({
     queryKey: [...scope, "admin", "roots", library.id],
     queryFn: () => runtime.admin.listRoots(library.id),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
-  const rootList = (roots.data ?? []) as ReadonlyArray<Root>;
+  const rootList = roots.data ?? [];
+  const unavailable = rootList.filter((root) => root.isAvailable === false).length;
   const refreshLibraries = async (): Promise<void> => {
     await queryClient.invalidateQueries({ queryKey: [...scope, "admin", "libraries"] });
     await queryClient.invalidateQueries({ queryKey: [...scope, "libraries"] });
@@ -549,9 +552,13 @@ const LibraryCard = ({
         await new Promise<void>((resolve) => setTimeout(resolve, 500));
       }
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: [...scope, "items", library.id] });
-      await queryClient.invalidateQueries({ queryKey: [...scope, "admin", "jobs"] });
+    onSettled: async () => {
+      await Promise.all([
+        roots.refetch(),
+        queryClient.invalidateQueries({ queryKey: [...scope, "items", library.id] }),
+        queryClient.invalidateQueries({ queryKey: [...scope, "item"] }),
+        queryClient.invalidateQueries({ queryKey: [...scope, "admin", "jobs"] }),
+      ]);
     },
   });
   const remove = useMutation({
@@ -624,24 +631,41 @@ const LibraryCard = ({
         </div>
       </header>
       {scan.isError ? <FormError error={scan.error} fallback="Could not scan library" /> : null}
-      {scan.isSuccess ? (
-        <p className="form-success" role="status">
-          Scan finished.
+      {roots.isError ? (
+        <FormError error={roots.error} fallback="Could not check library folders" />
+      ) : scan.isSuccess ? (
+        <p className={unavailable > 0 ? "folder-warning" : "form-success"} role="status">
+          {unavailable > 0
+            ? `Scan finished with ${plural(unavailable, "folder")} unavailable. Items from unavailable folders were kept.`
+            : "Scan finished."}
         </p>
       ) : null}
       {toggle.isError ? (
         <FormError error={toggle.error} fallback="Could not update library" />
       ) : null}
       <div className="folder-list">
-        {roots.isLoading ? null : rootList.length === 0 ? (
+        {roots.data === undefined ? null : rootList.length === 0 ? (
           <p className="folder-empty">
             No folder yet. Choose the folder on the server that holds this library’s media.
           </p>
         ) : (
           rootList.map((root) => (
             <div className="folder-row" key={root.id}>
-              <Folder aria-hidden="true" size={15} />
-              <code title={root.path}>{root.path}</code>
+              {root.isAvailable === false ? (
+                <CircleAlert className="folder-warning" aria-hidden="true" size={15} />
+              ) : (
+                <Folder aria-hidden="true" size={15} />
+              )}
+              <div className="folder-path">
+                <code title={root.path}>{root.path}</code>
+                {root.isAvailable === false ? (
+                  <span className="folder-warning">
+                    {root.unavailableReason === "EMPTY"
+                      ? "Unavailable · Folder appears empty. Check the drive and scan again."
+                      : "Unavailable · Check the drive and folder permissions, then scan again."}
+                  </span>
+                ) : null}
+              </div>
               <Button
                 size="sm"
                 variant="ghost"

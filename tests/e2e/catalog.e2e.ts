@@ -1,7 +1,7 @@
 import { rename, rm, symlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { openDatabase } from "./support/database";
-import { expect, type Item, test } from "./support/server";
+import { expect, type Item, password, test } from "./support/server";
 
 test("real scans discover, skip, re-probe, move and delete files without losing watch state", async ({
   server,
@@ -20,6 +20,19 @@ test("real scans discover, skip, re-probe, move and delete files without losing 
   });
   expect(await server.scan(token, library.id)).toMatchObject({
     stats: { discovered: 2, unchanged: 2, skipped: 2, probesEnqueued: 0 },
+  });
+  const offline = `${library.path}-offline`;
+  await rename(library.path, offline);
+  await server.scan(token, library.id, "full");
+  expect(await server.api(`/items/${arrival?.id}`, { token })).toMatchObject({
+    sources: [{ available: false }],
+    watchState: { positionSeconds: 7 },
+  });
+  await rename(offline, library.path);
+  await server.scan(token, library.id);
+  expect(await server.api(`/items/${arrival?.id}`, { token })).toMatchObject({
+    sources: [{ available: true }],
+    watchState: { positionSeconds: 7 },
   });
   await rename(
     join(library.path, "Arrival (2016).MKV"),
@@ -189,4 +202,71 @@ test("show next-up follows Home past a skipped episode and keeps the resume posi
   await watch(finale);
   expect(await next()).toEqual({ item: null });
   expect((await children(season))[1]).toMatchObject({ id: skipped?.id, completed: false });
+});
+
+test("an unavailable folder blocks new grants only when no other source can play", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Film.mp4"]);
+  const [film] = await server.items(token, library.id);
+  if (!film) throw new Error("Missing scanned film");
+  await server.api("/users", {
+    token,
+    body: {
+      username: "viewer",
+      displayName: "Viewer",
+      password,
+      libraryAccess: { scope: "selected", libraryIds: [] },
+    },
+  });
+  const viewer = await server.login("viewer");
+  await rename(library.path, `${library.path}-offline`);
+  await server.scan(token, library.id);
+  const body = { trackId: film.id };
+  await server.api("/playback/sessions", { token: viewer.accessToken, body, status: 403 });
+  const failure = await server.api("/playback/sessions", { token, body, status: 409 });
+  expect(failure).toMatchObject({ code: "media_unavailable" });
+  expect(JSON.stringify(failure)).not.toContain(library.path);
+  await server.api("/downloads", { token, body: { itemId: film.id }, status: 409 });
+
+  const other = join(server.root, "other");
+  await server.media(other, "Backup.mp4");
+  await server.api(`/libraries/${library.id}/roots`, {
+    token,
+    body: { id: crypto.randomUUID(), libraryId: library.id, path: other, priority: 1 },
+  });
+  await server.scan(token, library.id);
+  const backup = (await server.items(token, library.id)).find((item) => item.title === "Backup");
+  if (!backup) throw new Error("Missing backup");
+  const db = openDatabase(server.databasePath);
+  try {
+    expect(db.prepare("SELECT count(*) AS n FROM playback_sessions").get()).toEqual({ n: 0 });
+    db.prepare("UPDATE catalog_item_sources SET item_id=?, is_primary=0 WHERE item_id=?").run(
+      film.id,
+      backup.id,
+    );
+  } finally {
+    db.close();
+  }
+  const session = await server.play(token, film.id);
+  const media = await server.request(session.streamUrl, {
+    headers: { authorization: `Bearer ${session.grantToken}`, range: "bytes=0-9" },
+  });
+  expect(media.status).toBe(206);
+  expect(await server.api("/downloads", { token, body: { itemId: film.id } })).toMatchObject({
+    streamPath: session.streamUrl,
+  });
+
+  await rename(`${library.path}-offline`, library.path);
+  await server.scan(token, library.id);
+  await server.api(`/playback/sessions/${session.sessionId}/progress`, {
+    token,
+    status: 200,
+    body: { trackId: film.id, positionMs: 7000, durationMs: 20000, sequence: 1 },
+  });
+  expect(await server.api(`/items/${film.id}`, { token })).toMatchObject({
+    watchState: { positionSeconds: 7 },
+  });
 });

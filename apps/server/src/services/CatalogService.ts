@@ -13,7 +13,7 @@ import {
   Database,
   itemFavorites,
   itemWatchStates,
-  mediaSourceAvailability,
+  libraryRoots,
   mediaSources,
   Repositories,
   tracks,
@@ -38,6 +38,7 @@ import {
   lastEpisode,
   resumePositionSeconds,
   showPlacement,
+  sourceAvailable,
 } from "./CatalogColumns";
 import { placeEpisodes, showEpisodes } from "./EpisodePlacement";
 import { showNextUpQuery } from "./HomeQueries";
@@ -393,13 +394,13 @@ export const makeCatalogService = Effect.gen(function* () {
         .select({
           id: mediaSources.id,
           generation: catalogItemSources.sourceGeneration,
-          available: mediaSourceAvailability.isAvailable,
+          available: sourceAvailable,
           size: mediaSources.fileSizeBytes,
           modifiedAtMs: mediaSources.modifiedAtMs,
         })
         .from(catalogItemSources)
         .innerJoin(mediaSources, eq(mediaSources.id, catalogItemSources.sourceId))
-        .leftJoin(mediaSourceAvailability, eq(mediaSourceAvailability.sourceId, mediaSources.id))
+        .innerJoin(libraryRoots, eq(libraryRoots.id, mediaSources.rootId))
         .where(eq(catalogItemSources.itemId, item.id))
         .orderBy(sql`${catalogItemSources.isPrimary} desc`, asc(mediaSources.id));
       const watchState = yield* database
@@ -420,10 +421,7 @@ export const makeCatalogService = Effect.gen(function* () {
       const [placed] = yield* placeEpisodes(database, principal.user.id, [item]);
       return {
         item: placed ?? item,
-        sources: sourceRows.map((source) => ({
-          ...source,
-          available: source.available ?? true,
-        })),
+        sources: sourceRows,
         watchState: watchState ?? null,
         isFavorite: favorite != null,
         metadataProviderConfigured,

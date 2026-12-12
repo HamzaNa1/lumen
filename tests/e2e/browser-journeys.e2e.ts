@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -925,4 +925,57 @@ test("search keeps earlier matches through a page failure and restores all match
   await expect(matches).toHaveText(["Film 65"]);
   await page.getByRole("button", { name: "Clear search" }).click();
   await expect(matches).toHaveCount(0);
+});
+
+test("a scan reports the unavailable folder and playback recovers after a rescan", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Film.mp4"]);
+  const [film] = await server.items(token, library.id);
+  const other = join(server.root, "other");
+  await server.media(other, "Other.mp4");
+  await server.api(`/libraries/${library.id}/roots`, {
+    token,
+    body: { id: crypto.randomUUID(), libraryId: library.id, path: other, priority: 1 },
+  });
+  await signIn(page, server);
+  await page.goto(`${server.origin}web/admin`);
+  const card = page.getByRole("article").filter({ hasText: "movies" });
+  const scan = card.getByRole("button", { name: "Scan", exact: true });
+  const offline = `${library.path}-offline`;
+  await expect(card.getByText(await realpath(library.path))).toBeVisible();
+  await rename(library.path, offline);
+  await scan.click();
+  await expect(card.getByRole("status")).toContainText(/1 folder unavailable/);
+  await page.reload();
+  const affected = card.locator(".folder-row").filter({ hasText: library.id });
+  await expect(affected).toContainText(/Unavailable/);
+  await expect(card.locator(".folder-row").filter({ hasText: "other" })).not.toContainText(
+    /Unavailable/,
+  );
+
+  await mkdir(library.path);
+  await scan.click();
+  await expect(affected).toContainText(/appears empty/);
+  const details = await page.context().newPage();
+  await details.goto(`${server.origin}web/item/${film?.id}`);
+  const check = details.getByRole("button", { name: "Check again" });
+  await expect(check).toBeVisible();
+  const player = await page.context().newPage();
+  await startPlayback(player, server, library.id, ["Film"]);
+  await expect(player.getByText(/media is unavailable/i)).toBeVisible();
+  await expect(player.locator("body")).not.toContainText(library.path);
+
+  await rmdir(library.path);
+  await rename(offline, library.path);
+  await scan.click();
+  await expect(card.getByRole("status")).toHaveText("Scan finished.");
+  await expect(affected).not.toContainText(/Unavailable/);
+  await check.click();
+  await expect(details.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  await player.getByRole("button", { name: "Try again" }).click();
+  await playing(player);
 });

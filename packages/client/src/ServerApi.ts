@@ -8,6 +8,7 @@ import {
   type CatalogItemPage,
   CatalogSearchResult,
   DirectoryListing,
+  type DownloadRevision,
   DownloadSyncResponse,
   type DownloadSyncResult,
   DownloadTicket,
@@ -18,6 +19,7 @@ import {
   type HomeResult,
   JobLogEntry,
   type LibraryAccess,
+  LibraryRoot,
   type LibrarySummary,
   ManagedUser,
   MediaChapter,
@@ -34,6 +36,7 @@ import {
   type ServerDiscovery,
   ServerInfo,
   ServerVerifyResponse,
+  type StartPlaybackBody,
   type TrackChoiceInput,
   TrackMemory,
   TrackPreferences,
@@ -948,8 +951,12 @@ export class ServerApi {
     await this.request(`/api/v1/libraries/${encodeURIComponent(libraryId)}`, { method: "DELETE" });
   }
 
-  async libraryRoots(libraryId: string): Promise<ReadonlyArray<unknown>> {
-    return this.request(`/api/v1/libraries/${encodeURIComponent(libraryId)}/roots`);
+  async libraryRoots(libraryId: string): Promise<ReadonlyArray<LibraryRoot>> {
+    return this.request(
+      `/api/v1/libraries/${encodeURIComponent(libraryId)}/roots`,
+      {},
+      Schema.Array(LibraryRoot),
+    );
   }
 
   async addLibraryRoot(input: AddLibraryRootInput): Promise<unknown> {
@@ -1005,10 +1012,16 @@ export class ServerApi {
 
   // Playback sessions
 
-  async startPlayback(itemId: string): Promise<PlayerSession> {
+  async startPlayback(
+    itemId: string,
+    download: DownloadRevision | null = null,
+  ): Promise<PlayerSession> {
     return this.request(
       "/api/v1/playback/sessions",
-      jsonBody("POST", { trackId: itemId }),
+      jsonBody("POST", {
+        trackId: itemId,
+        ...(this.serverIdentity?.capabilities?.mediaAvailability === true ? { download } : {}),
+      } satisfies StartPlaybackBody),
       playerSessionSchema,
     );
   }

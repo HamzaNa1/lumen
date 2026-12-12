@@ -18,6 +18,7 @@ import type {
   HomeResult,
   JobLogEntry,
   LanServerCandidate,
+  LibraryRoot,
   LibrarySummary,
   ManagedUser,
   MetadataMatchOptions,
@@ -128,7 +129,7 @@ export interface AdminRuntime {
     input: UpdateLibraryInput & { readonly libraryId: string },
   ) => Promise<LibrarySummary>;
   readonly deleteLibrary: (libraryId: string) => Promise<unknown>;
-  readonly listRoots: (libraryId: string) => Promise<ReadonlyArray<unknown>>;
+  readonly listRoots: (libraryId: string) => Promise<ReadonlyArray<LibraryRoot>>;
   readonly addRoot: (input: AddLibraryRootInput) => Promise<unknown>;
   /** Swaps a library's folder for another; the old folder's catalog entries are removed. */
   readonly replaceRoot: (input: ReplaceLibraryRootInput) => Promise<unknown>;
