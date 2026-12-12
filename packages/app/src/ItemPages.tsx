@@ -14,7 +14,7 @@ import { Link, useCanGoBack, useNavigate, useParams, useRouter } from "@tanstack
 import { ChevronLeft, ChevronRight, Play, Star } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { LoadMore } from "./BrowsePages";
-import { RestoreContinueWatching } from "./ContinueWatching";
+import { ContinueWatchingMenu } from "./ContinueWatching";
 import {
   DeviceOnly,
   DownloadAllButton,
@@ -126,13 +126,13 @@ const MediaActions = ({
       {item.kind === "movie" || item.kind === "episode" ? (
         <>
           <WatchedButton item={item} />
-          {details.data.watchState?.hiddenFromContinueWatching ? (
-            <RestoreContinueWatching itemId={item.id} />
-          ) : null}
           {!unavailable || download !== null ? (
             <DeviceOnly>
               <DownloadButton item={item} entry={download} />
             </DeviceOnly>
+          ) : null}
+          {details.data.watchState?.hiddenFromContinueWatching ? (
+            <ContinueWatchingMenu item={item} />
           ) : null}
         </>
       ) : null}

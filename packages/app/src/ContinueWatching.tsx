@@ -1,7 +1,7 @@
-import type { ContinueWatchingVisibility, HomeResult } from "@lumen/contracts";
-import { Button } from "@lumen/ui";
+import type { CatalogItem, ContinueWatchingVisibility, HomeResult } from "@lumen/contracts";
+import { Button, DropdownItem, DropdownMenu } from "@lumen/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { X } from "lucide-react";
+import { MoreHorizontal, RotateCcw, X } from "lucide-react";
 import { useId } from "react";
 import { useRuntime } from "./Runtime";
 import { useWorkspace } from "./Workspace";
@@ -72,17 +72,31 @@ export const VisibilityNotice = ({
   );
 };
 
-export const RestoreContinueWatching = ({ itemId }: { readonly itemId: string }) => {
+export const ContinueWatchingMenu = ({ item }: { readonly item: CatalogItem }) => {
   const update = useContinueWatchingVisibility();
+  const label = `More options for ${item.title}`;
   return (
     <>
-      <Button
-        size="lg"
-        disabled={update.isPending}
-        onClick={() => update.mutate({ itemId, hidden: false })}
+      <DropdownMenu
+        trigger={
+          <Button
+            className="details-icon-button"
+            size="lg"
+            aria-label={label}
+            title={label}
+            disabled={update.isPending}
+          >
+            <MoreHorizontal aria-hidden="true" size={17} />
+          </Button>
+        }
       >
-        Restore to Continue watching
-      </Button>
+        <DropdownItem
+          icon={<RotateCcw aria-hidden="true" size={15} />}
+          onClick={() => update.mutate({ itemId: item.id, hidden: false })}
+        >
+          Restore to Continue watching
+        </DropdownItem>
+      </DropdownMenu>
       <VisibilityNotice update={update} />
       {update.data === false ? (
         <span role="alert">You no longer have access to this title.</span>
