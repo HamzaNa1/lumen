@@ -63,7 +63,7 @@ const seconds = (value: string) =>
     .split(":")
     .reduce((n, part) => n * 60 + Number(part), 0);
 
-async function captions(stream: Readable, send: (cue: Cue) => void) {
+async function captions(stream: Readable, position: number, send: (cue: Cue) => void) {
   let block = "";
   stream.setEncoding("utf8");
   for await (const bytes of stream) {
@@ -75,13 +75,16 @@ async function captions(stream: Readable, send: (cue: Cue) => void) {
       const [, times, ...lines] = cue.split("\n");
       const [from, to] = times?.split(" --> ") ?? [];
       if (!from || !to) continue;
-      const start = seconds(from),
-        end = seconds(to);
+      const start = Math.max(0, seconds(from) - position),
+        end = seconds(to) - position;
       if (Number.isFinite(start) && Number.isFinite(end) && end > start)
         send({ kind: "cue", start, end, text: lines.join("\n") });
     }
   }
 }
+
+export const fragmentType = (video: boolean, audio: boolean) =>
+  `${video ? "video" : "audio"}/mp4; codecs="${[video && "avc1.640033", audio && "mp4a.40.2"].filter(Boolean).join(", ")}"`;
 
 // Do not start FFmpeg until the bridge has a reader. Bound the probe and keep the
 // media on a backpressured pipe, even for an offline file.
@@ -147,9 +150,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     !/^(mov|ogg|mp3|wav|flac)/.test(format.format_name);
   const info: SourceInfo = {
     local,
-    outputType: local
-      ? `${video ? "video" : "audio"}/mp4; codecs="${[video && "avc1.640033", audio && "mp4a.40.2"].filter(Boolean).join(", ")}"`
-      : null,
+    outputType: local ? fragmentType(!!video, !!audio) : null,
     frameRate: n && d ? n / d : null,
     pixelFormat: video?.pix_fmt ?? null,
     primaries: video?.color_primaries ?? null,
@@ -251,7 +252,18 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "pipe:1",
   );
   if (subtitle && !bitmap)
-    args.push("-map", `0:${subtitle.index}`, "-flush_packets", "1", "-f", "srt", "pipe:2");
+    // Keep preroll on the source clock or the SRT muxer shifts every cue to avoid negative times.
+    args.push(
+      "-map",
+      `0:${subtitle.index}`,
+      "-output_ts_offset",
+      String(request.position),
+      "-flush_packets",
+      "1",
+      "-f",
+      "srt",
+      "pipe:2",
+    );
   const open = (onCue: (cue: Cue) => void) => {
     signal.throwIfAborted();
     const child = spawn(ffmpeg, args, {
@@ -274,7 +286,9 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       { objectMode: false },
     );
     child.once("error", (error) => output.destroy(error));
-    void captions(child.stderr, onCue).catch((error: Error) => output.destroy(error));
+    void captions(child.stderr, request.position, onCue).catch((error: Error) =>
+      output.destroy(error),
+    );
     return output;
   };
   return { info, open };

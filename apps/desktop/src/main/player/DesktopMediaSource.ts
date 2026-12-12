@@ -24,7 +24,7 @@ import { type MediaFile, type MediaSpec, mediaSpecOf } from "../media-store/Medi
 import type { MediaStore } from "../media-store/MediaStore";
 import { AdaptiveStream } from "./AdaptiveStream";
 import { decodeSource } from "./Decoder";
-import type { SourceInfo } from "./FFmpeg";
+import { fragmentType, type SourceInfo } from "./FFmpeg";
 import { MediaDecodeFailure, type MediaElement, MediaLoadCancelled } from "./MediaElement";
 import { startupRanges } from "./MediaPreload";
 import type { PlaybackBridge } from "./PlaybackBridge";
@@ -562,7 +562,9 @@ export class DesktopMediaSource {
             url: source,
             position: this.streaming ? 0 : position,
             adaptive: adaptive !== null,
-            fragmentType: this.info?.outputType ?? null,
+            fragmentType: converted
+              ? fragmentType(this.conversion.video !== "none", audios.length > 0)
+              : (this.info?.outputType ?? null),
             volume: this.volume,
             muted: this.muted,
             speed: this.speed,

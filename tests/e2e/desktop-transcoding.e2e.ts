@@ -26,11 +26,14 @@ for (const kind of ["video", "audio", "both", "server"] as const)
     desktop,
   }, testInfo) => {
     const library = await server.library(admin.accessToken, "movies", []);
+    const long = kind === "both" || kind === "server";
     execFileSync("ffmpeg", [
       "-v",
       "error",
+      ...(long ? ["-stream_loop", "6"] : []),
       "-i",
       join(repository, "tests/fixtures/playback.mp4"),
+      ...(long ? ["-vf", "scale=320:180", "-t", "135"] : []),
       "-map",
       "0:v",
       "-map",
@@ -80,8 +83,8 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         page.evaluate(
           async () => (await window.lumen.player.state())?.bufferedRanges[0]?.endSeconds ?? 0,
         );
-      if (kind === "both") {
-        await expect.poll(bufferedEnd).toBeGreaterThanOrEqual(15);
+      if (long) {
+        await expect.poll(bufferedEnd).toBeGreaterThanOrEqual(60);
         const firstEnd = await bufferedEnd();
         const paused = await page.evaluate(() => window.lumen.player.state());
         const ahead = firstEnd - (paused?.positionSeconds ?? 0);
@@ -89,20 +92,26 @@ for (const kind of ["video", "audio", "both", "server"] as const)
           body: JSON.stringify({ aheadSeconds: ahead, bufferedEnd: firstEnd }),
           contentType: "application/json",
         });
-        expect(ahead).toBeGreaterThan(14);
-        expect(firstEnd).toBeLessThan(20);
+        expect(ahead).toBeGreaterThan(59);
+        expect(firstEnd).toBeLessThan(65);
         await page.evaluate((id) => window.lumen.player.pause(id, false), sessionId);
         await expect.poll(bufferedEnd).toBeGreaterThan(firstEnd);
         await page.evaluate((id) => window.lumen.player.pause(id, true), sessionId);
       }
-      await page.evaluate((sessionId) => window.lumen.player.seek(sessionId, 12), sessionId);
+      const target = long ? 70 : 12;
+      await page.evaluate(({ sessionId, target }) => window.lumen.player.seek(sessionId, target), {
+        sessionId,
+        target,
+      });
       await expect
         .poll(() => page.evaluate(() => window.lumen.player.state()))
-        .toMatchObject({ paused: true, positionSeconds: 12 });
-      if (kind === "both") await expect.poll(bufferedEnd).toBeGreaterThan(19);
+        .toMatchObject({ paused: true, positionSeconds: target });
+      if (long) await expect.poll(bufferedEnd).toBeGreaterThan(129);
       if (kind === "server")
-        expect(proxy.requests.some((request) => request.path.includes("start=12"))).toBe(true);
-      expect((await page.evaluate(() => window.lumen.player.state()))?.durationSeconds).toBe(20);
+        expect(proxy.requests.some((request) => request.path.includes("start=70"))).toBe(true);
+      expect((await page.evaluate(() => window.lumen.player.state()))?.durationSeconds).toBe(
+        long ? 135 : 20,
+      );
       const second = state?.streams.filter((stream) => stream.kind === "audio")[1];
       expect(second).toBeDefined();
       await page.evaluate(

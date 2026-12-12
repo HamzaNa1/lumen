@@ -15,6 +15,25 @@
   background: #000;
   object-fit: contain;
 }
+/* Let subtitles use the letterbox and leave room for the visible transport controls. */
+.watch-surface .player-subtitles {
+  position: absolute;
+  inset-inline: 3%;
+  bottom: 4.72%;
+  pointer-events: none;
+  color: #fff;
+  text-align: center;
+  font:
+    400 4.55vh / 1.16 Arial,
+    sans-serif;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  -webkit-text-stroke: 0.46vh black;
+  paint-order: stroke fill;
+}
+.watch-surface:has(+ .player-overlay .controls-visible) .player-subtitles {
+  bottom: max(4.72%, 92px);
+}
 .player-overlay .media-player[data-status="blocked"] .media-player-placeholder,
 .player-overlay .media-player[data-status="buffering"] .media-player-placeholder {
   color: #fff;

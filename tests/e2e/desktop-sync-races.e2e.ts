@@ -599,23 +599,56 @@ test("watch groups keep the local FFmpeg buffer from startup through pause and r
   const loads = async () =>
     (await wire.snapshot()).commands.filter((entry) => entry.command === "load").length;
   expect(await loads()).toBe(1);
-  for (const target of [5, 10, 3]) {
+  await expect
+    .poll(async () => (await state())?.bufferedRanges[0]?.endSeconds ?? 0)
+    .toBeGreaterThan(11);
+  const win = await app.browserWindow(page);
+  for (const target of [5, 10, 3, 1]) {
+    const original = await page.locator("video").elementHandle();
     const before = await loads();
+    const cursor = (await wire.snapshot()).commands.at(-1)?.id ?? 0;
     await page.evaluate(
       ({ itemId, target }) =>
         window.lumen.watch.action({ type: "pause", paused: true, itemId, positionSeconds: target }),
       { itemId, target },
     );
     await expect.poll(state).toMatchObject({ paused: true, positionSeconds: target });
-    await expect.poll(loads).toBe(before + 1);
-    // The replacement must start paused. Even a brief play advances the decoder past the hold.
+    const reload = target === 1; // The initial stream starts at two seconds.
+    const expected = reload ? before + 1 : before;
     await expect
       .poll(async () => {
         const { commands } = await wire.snapshot();
-        const load = commands.findLastIndex((entry) => entry.command === "load");
-        return commands.slice(load).find((entry) => entry.command === "pause");
+        return commands.findLast(
+          (entry) => entry.id > cursor && entry.command === (reload ? "load" : "seek"),
+        )?.error;
       })
-      .toMatchObject({ paused: true, error: "success" });
+      .toBe("success");
+    // The fixture is solid red. A paused decoder with no displayed frame would be black.
+    await expect
+      .poll(() =>
+        win.evaluate(async (window) => {
+          const { width, height } = window.getContentBounds();
+          const pixel = await window.webContents.capturePage({
+            x: Math.floor(width / 2),
+            y: Math.floor(height / 2),
+            width: 1,
+            height: 1,
+          });
+          return pixel.toBitmap()[2] ?? 0;
+        }),
+      )
+      .toBeGreaterThan(200);
+    if (!reload) expect(await original.evaluate((v) => v.isConnected)).toBe(true);
+    expect(await loads()).toBe(expected);
+    // The replacement must start paused. Even a brief play advances the decoder past the hold.
+    if (reload)
+      await expect
+        .poll(async () => {
+          const { commands } = await wire.snapshot();
+          const load = commands.findLastIndex((entry) => entry.command === "load");
+          return commands.slice(load).find((entry) => entry.command === "pause");
+        })
+        .toMatchObject({ paused: true, error: "success" });
     await page.evaluate(
       ({ itemId, target }) =>
         window.lumen.watch.action({
@@ -628,7 +661,7 @@ test("watch groups keep the local FFmpeg buffer from startup through pause and r
     );
     await expect.poll(state).toMatchObject({ paused: false });
     await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(target);
-    expect(await loads()).toBe(before + 1);
+    expect(await loads()).toBe(expected);
   }
   await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(6);
   await page.evaluate(() => window.lumen.player.stop());

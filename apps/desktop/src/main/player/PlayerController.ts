@@ -31,7 +31,12 @@ import { mediaSpecOf } from "../media-store/MediaFile";
 import type { MediaStore } from "../media-store/MediaStore";
 import { AudioSettingsStore } from "./AudioSettingsStore";
 import { DesktopMediaSource, type HeldMedia, openHeldMedia } from "./DesktopMediaSource";
-import { MediaDecodeFailure, type MediaElement, MediaLoadCancelled } from "./MediaElement";
+import {
+  MediaDecodeFailure,
+  type MediaElement,
+  MediaLoadCancelled,
+  MediaOutsideBuffer,
+} from "./MediaElement";
 import { MediaPreload } from "./MediaPreload";
 import type { PlaybackBridge } from "./PlaybackBridge";
 import type { PlaybackClient } from "./PlaybackClient";
@@ -313,6 +318,21 @@ export class PlayerController extends EventEmitter {
     this.publish();
     if (media.streaming || media.loading) {
       try {
+        // A group pause also aligns the playhead. Keep the current frame and decoder whenever possible.
+        if (media.ready && positionSeconds >= media.offset) {
+          try {
+            await this.motion(active, {
+              kind: "seek",
+              position: positionSeconds - media.offset,
+              bufferedOnly: true,
+            });
+            return this.requireState();
+          } catch (cause) {
+            if (!(cause instanceof MediaOutsideBuffer)) throw cause;
+            this.assertActive(sessionId);
+            if (this.requireState().positionSeconds !== positionSeconds) return this.requireState();
+          }
+        }
         await this.reloadMedia(active, positionSeconds);
       } catch (cause) {
         if (!(cause instanceof MediaLoadCancelled)) throw cause;

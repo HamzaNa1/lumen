@@ -71,7 +71,7 @@ export type MediaCommand =
     }
   | { kind: "pause"; paused: boolean }
   | { kind: "volume"; volume: number; muted: boolean }
-  | { kind: "seek"; position: number }
+  | { kind: "seek"; position: number; bufferedOnly?: boolean }
   | { kind: "speed"; speed: number }
   | { kind: "sample" | "stop" }
   | { kind: "cue"; start: number; end: number; text: string };
@@ -99,5 +99,5 @@ export interface MediaReply {
   generation: number;
   id: number;
   sample: MediaSample | null;
-  error?: "decode" | "network" | "unloaded" | "cancelled";
+  error?: "decode" | "network" | "unloaded" | "cancelled" | "unbuffered";
 }

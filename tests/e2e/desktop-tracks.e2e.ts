@@ -13,7 +13,22 @@ test("real multitrack media exposes languages and roles and remembers independen
   const token = admin.accessToken;
   const library = await server.library(token, "movies", []);
   const subtitles = join(server.root, "subtitles.srt");
-  await writeFile(subtitles, "1\n00:00:00,000 --> 00:00:19,000\nE2E subtitles\n");
+  await writeFile(
+    subtitles,
+    `1
+00:00:00,000 --> 00:00:04,000
+E2E subtitles
+
+2
+00:00:05,000 --> 00:00:10,000
+I almost got caught.
+
+3
+00:00:12,000 --> 00:00:14,000
+Third subtitle
+More words
+`,
+  );
   execFileSync(
     "ffmpeg",
     [
@@ -126,6 +141,43 @@ test("real multitrack media exposes languages and roles and remembers independen
           ),
       )
       .toContain("E2E subtitles");
+    await desktop.page.evaluate(async (sessionId) => {
+      await window.lumen.player.pause(sessionId, true);
+      await window.lumen.player.seek(sessionId, 8.3);
+    }, sessionId);
+    const captions = desktop.page.locator(".player-subtitles");
+    await expect(captions).toHaveText("I almost got caught.");
+    // Reopen the decoder midway through a cue, as on a seek outside the buffered range.
+    await desktop.page.evaluate(
+      async ({ sessionId, subtitle }) => {
+        await window.lumen.player.selectSubtitle(sessionId, null);
+        await window.lumen.player.selectSubtitle(sessionId, subtitle);
+      },
+      { sessionId, subtitle: forced?.id ?? "" },
+    );
+    const video = desktop.page.locator("video");
+    const cues = () =>
+      video.evaluate((v: HTMLVideoElement) =>
+        Array.from(v.textTracks[0]?.cues ?? [], (cue) => ({
+          start: cue.startTime,
+          end: cue.endTime,
+          text: (cue as VTTCue).text,
+        })),
+      );
+
+    await expect(captions).toHaveText("I almost got caught.");
+    await expect.poll(cues).toMatchObject([
+      { start: 0, end: expect.closeTo(1.7, 2), text: "I almost got caught." },
+      {
+        start: expect.closeTo(3.7, 2),
+        end: expect.closeTo(5.7, 2),
+        text: "Third subtitle\nMore words",
+      },
+    ]);
+    await desktop.page.evaluate((id) => window.lumen.player.seek(id, 11), sessionId);
+    await expect(captions).toBeEmpty();
+    await desktop.page.evaluate((id) => window.lumen.player.seek(id, 13), sessionId);
+    await expect(captions).toHaveText("Third subtitle More words");
     await desktop.page.evaluate(() => window.lumen.player.stop());
     await desktop.page.evaluate((itemId) => window.lumen.player.start(itemId), state?.itemId ?? "");
     await expect

@@ -255,7 +255,7 @@ export class PlaybackBridge {
         response.writeHead(502).end();
         return;
       }
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = { "access-control-allow-origin": "*" };
       for (const name of [
         "content-type",
         "content-length",

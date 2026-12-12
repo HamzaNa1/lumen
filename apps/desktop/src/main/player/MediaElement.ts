@@ -2,10 +2,12 @@ import { PlaybackUnavailableError } from "@lumen/client";
 import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
 import { BrowserWindow, type IpcMainEvent, ipcMain, screen, type WebContents } from "electron";
 
+export class MediaOutsideBuffer extends Error {}
 export class MediaDecodeFailure extends Error {}
 export class MediaLoadCancelled extends Error {}
 
 const failure = (error: MediaReply["error"]) => {
+  if (error === "unbuffered") return new MediaOutsideBuffer();
   if (error === "decode") return new MediaDecodeFailure("Could not decode the media");
   if (error === "cancelled") return new MediaLoadCancelled("Playback request was cancelled");
   if (error === "unloaded") return new PlaybackUnavailableError();

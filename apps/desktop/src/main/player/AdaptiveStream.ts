@@ -7,10 +7,9 @@ import {
   upgradeFrom,
 } from "@lumen/client";
 import { ADAPTIVE_PIECE_SECONDS, type AdaptiveRendition } from "@lumen/contracts";
+import { PLAYBACK_AHEAD_SECONDS } from "../../shared/playback";
 import { ignoreFailure } from "../failures";
 
-/** How far ahead of the playhead pieces are fetched; the player itself reads only a little of it. */
-const AHEAD_SECONDS = 60;
 /** Pieces behind the playhead kept for a short step back. */
 const BEHIND_PIECES = 2;
 const FETCH_ATTEMPTS = 4;
@@ -309,7 +308,7 @@ export class AdaptiveStream {
     const first = this.indexAt(this.positionSeconds);
     const last = Math.min(
       this.durations.length - 1,
-      this.indexAt(this.positionSeconds + AHEAD_SECONDS),
+      this.indexAt(this.positionSeconds + PLAYBACK_AHEAD_SECONDS),
     );
     for (let index = first; index <= last; index += 1) if (!lane.held.has(index)) return index;
     if (lane === this.audio) return null;

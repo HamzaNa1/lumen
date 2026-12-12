@@ -9,7 +9,40 @@ let stopFragments: (() => void) | null = null;
 let generation = 0;
 let lastPause = 0;
 let cancelLoad: (() => void) | null = null;
-let subtitles: TextTrack | null = null;
+let subtitles: ReturnType<typeof createSubtitles> | null = null;
+
+function createSubtitles(video: HTMLVideoElement) {
+  const track = video.addTextTrack("subtitles");
+  track.mode = "hidden";
+  const layer = document.createElement("div");
+  layer.className = "player-subtitles";
+  video.after(layer);
+  const render = () => {
+    // At a paused stream's first frame Chromium won't activate cues until its clock advances.
+    const cues =
+      video.currentTime === 0
+        ? Array.from(track.cues ?? []).filter((cue) => cue.startTime === 0)
+        : (track.activeCues ?? []);
+    layer.replaceChildren(
+      ...Array.from(cues, (cue) => {
+        const line = document.createElement("div");
+        line.dir = "auto";
+        if (cue instanceof VTTCue) line.append(cue.getCueAsHTML());
+        return line;
+      }),
+    );
+  };
+  video.onseeked = render;
+  track.oncuechange = render;
+  return { track, layer, render };
+}
+
+function contains(ranges: TimeRanges, position: number) {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= position && position < ranges.end(i)) return true;
+  }
+  return false;
+}
 
 const sample = (video: HTMLVideoElement): MediaSample => {
   const quality = video.getVideoPlaybackQuality();
@@ -41,12 +74,17 @@ export const releaseVideoSurface = () => {
   cancelLoad = null;
   const video = current;
   current = null;
-  subtitles = null;
+  if (subtitles) {
+    subtitles.track.oncuechange = null;
+    subtitles.layer.remove();
+    subtitles = null;
+  }
   hls?.destroy();
   hls = null;
   stopFragments?.();
   stopFragments = null;
   if (!video) return;
+  video.onseeked = null;
   video.pause();
   video.removeAttribute("src");
   video.load();
@@ -144,12 +182,14 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       video.playbackRate = command.speed;
       break;
     case "seek":
+      if (command.bufferedOnly && (!stopFragments || !contains(video.buffered, command.position)))
+        return reply("unbuffered");
       video.currentTime = command.position;
       break;
     case "cue":
-      subtitles ??= video.addTextTrack("subtitles");
-      subtitles.mode = "showing";
-      subtitles.addCue(new VTTCue(command.start, command.end, command.text));
+      subtitles ??= createSubtitles(video);
+      subtitles.track.addCue(new VTTCue(command.start, command.end, command.text));
+      if (command.start === 0 && video.currentTime === 0) subtitles.render();
       return;
   }
   reply();
