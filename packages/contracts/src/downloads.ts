@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { CatalogItem, MediaChapter, PlayableMedia, PlayableStream } from "./models.ts";
 import { UtcMillis, Uuid } from "./schemas/common.ts";
 import { TrackMemory } from "./track-memory.ts";
@@ -92,6 +92,7 @@ export const MIN_FREE_SPACE_PERCENT = 5;
 export const MAX_FREE_SPACE_PERCENT = 75;
 
 export const DownloadSettings = Schema.Struct({
+  aggressiveDownloads: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
   streamingCache: StreamingCacheSize,
   /** Downloads pause while the disk holding them has less than this share of its space free. */
   minimumFreeSpacePercent: Schema.Int.check(
@@ -103,6 +104,7 @@ export const DownloadSettings = Schema.Struct({
 export type DownloadSettings = Schema.Schema.Type<typeof DownloadSettings>;
 
 export const defaultDownloadSettings: DownloadSettings = {
+  aggressiveDownloads: false,
   streamingCache: "none",
   minimumFreeSpacePercent: 10,
   deleteWatchedAfter: "1d",
@@ -110,6 +112,7 @@ export const defaultDownloadSettings: DownloadSettings = {
 };
 
 export const DownloadSettingsPatch = Schema.Struct({
+  aggressiveDownloads: Schema.optional(Schema.Boolean),
   streamingCache: Schema.optional(StreamingCacheSize),
   minimumFreeSpacePercent: Schema.optional(DownloadSettings.fields.minimumFreeSpacePercent),
   deleteWatchedAfter: Schema.optional(DeleteWatchedAfter),

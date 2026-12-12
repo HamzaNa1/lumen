@@ -358,7 +358,12 @@ releaseTest(
     await expect(downloading).toHaveAttribute("data-state", "active");
     // Settings offers the choice once the app can install updates itself.
     await openSettings(page, "Updates");
-    await expect(settings.getByRole("switch", { name: /^Update automatically/ })).toBeChecked();
+    const automatic = settings.getByRole("switch", { name: /^Update automatically/ });
+    await expect(automatic).toBeChecked();
+    await automatic.click();
+    await expect(settings.getByRole("button", { name: "Save update settings" })).toBeEnabled();
+    await settings.getByRole("button", { name: "Discard changes" }).click();
+    await expect(automatic).toBeChecked();
     // The download finishes while the sidebar is not on screen; it must not miss that.
     await categories.getByRole("button", { name: "General" }).click();
     await settings.getByRole("button", { name: "Switch server…" }).click();

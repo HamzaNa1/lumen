@@ -48,8 +48,6 @@ export interface UpstreamSource {
   readonly token: string;
   /** A download's grant outlives the player, so it is preferred over a playback session's. */
   readonly kind: "download" | "playback";
-  /** Asked for a fresh grant when the server refuses this one. */
-  readonly refresh?: () => Promise<UpstreamSource | null>;
 }
 
 export interface MediaGeometry {
@@ -89,6 +87,7 @@ export const servesRange = (
 
 /** The server no longer has these bytes under this revision. */
 export class MediaChanged extends Error {}
+export class DownloadGrantRefused extends Error {}
 /** Nothing is allowed to fetch the missing bytes. */
 export class MediaUnavailable extends Error {}
 
@@ -130,6 +129,7 @@ const LOOKAHEAD_SECONDS = 120;
 const STALL_LIMIT_MS = 20_000;
 const IDLE_FETCH_MS = 10_000;
 const MAX_FOREGROUND_FETCHES = 3;
+const MAX_DOWNLOAD_FETCHES = 4;
 const INDEX_BYTES = { head: 8 * 1024 * 1024, tail: 16 * 1024 * 1024 } as const;
 
 const validIndex = (
@@ -478,7 +478,9 @@ export class MediaFile extends EventEmitter {
     const foreground = [...this.fetches].filter((fetch) => !fetch.background && !fetch.warm);
     // A player asks for new places as it seeks, so the oldest request is the one it has left.
     if (foreground.length >= MAX_FOREGROUND_FETCHES) foreground[0]?.controller.abort();
-    this.startFetch(offset, "reader");
+    const first = this.disk.chunkOf(offset);
+    const after = this.missingEnd(first);
+    if (after > first) this.launch(this.disk.startOf(first), this.disk.endOf(after - 1), "reader");
   }
 
   /**
@@ -519,9 +521,8 @@ export class MediaFile extends EventEmitter {
     }
   }
 
-  private startFetch(offset: number, kind: "reader" | "download"): Fetch | null {
-    const first = this.disk.chunkOf(offset);
-    if (first >= this.disk.count) return null;
+  /** First chunk past a gap, stopping before bytes another request is already bringing. */
+  private missingEnd(first: number): number {
     let after = first;
     while (
       after < this.disk.count &&
@@ -529,12 +530,15 @@ export class MediaFile extends EventEmitter {
       (after === first || !this.warming(after))
     )
       after += 1;
-    if (after === first) return null;
-    return this.launch(
-      this.disk.startOf(first),
-      after >= this.disk.count ? this.spec.sizeBytes : this.disk.startOf(after),
-      kind,
-    );
+    for (const fetch of this.fetches) {
+      const start = this.disk.chunkOf(fetch.start);
+      if (fetch.target === "disk" && start > first) after = Math.min(after, start);
+    }
+    return after;
+  }
+
+  get downloadFetches(): number {
+    return [...this.fetches].filter((fetch) => fetch.background).length;
   }
 
   private launch(start: number, end: number, kind: "reader" | "download" | "warm"): Fetch {
@@ -551,15 +555,25 @@ export class MediaFile extends EventEmitter {
       done: Promise.resolve(),
     };
     this.fetches.add(fetch);
-    fetch.done = this.runFetch(fetch)
+    const timeout = background
+      ? setTimeout(
+          () => fetch.controller.abort(new DOMException("Download stalled", "TimeoutError")),
+          STALL_LIMIT_MS,
+        )
+      : undefined;
+    fetch.done = this.runFetch(fetch, timeout)
       .catch((cause: unknown) => {
+        const { signal } = fetch.controller;
+        if (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError")
+          throw signal.reason;
         if (cause instanceof SpaceExhausted) this.diskRefusedUntil = Date.now() + 30_000;
-        if (fetch.controller.signal.aborted && !(cause instanceof SpaceExhausted)) return;
+        if (signal.aborted && !(cause instanceof SpaceExhausted)) return;
         this.lastFailure = cause instanceof Error ? cause : new Error(String(cause));
         this.emit("failure", this.lastFailure);
         if (background) throw cause;
       })
       .finally(() => {
+        clearTimeout(timeout);
         // Electron's fetch keeps a request, and its connection, open after its body is cancelled;
         // only the signal ends it. Aborting here, after any failure was judged, keeps it a failure.
         fetch.controller.abort();
@@ -577,36 +591,28 @@ export class MediaFile extends EventEmitter {
   }
 
   private async request(fetch: Fetch): Promise<Response> {
-    let source = this.pickSource();
+    const source = this.pickSource();
     if (source === null) throw new MediaUnavailable("This part of the media is not on this device");
-    for (let attempt = 0; ; attempt += 1) {
-      const response = await this.fetchImpl(
-        new URL(source.path, source.origin),
-        rangeRequest(source.token, fetch.start, fetch.end, fetch.controller.signal),
-      );
-      if ([401, 403, 404].includes(response.status) && attempt === 0 && source.refresh) {
-        await response.body?.cancel().catch(ignoreFailure);
-        const refreshed = await source.refresh();
-        if (refreshed !== null) {
-          source = refreshed;
-          continue;
-        }
-      }
-      if (response.status !== 206) {
-        await response.body?.cancel().catch(ignoreFailure);
-        if (response.status === 200 || response.status === 416)
-          throw new MediaChanged("The file changed");
-        throw new Error(`Media request failed (HTTP ${response.status})`);
-      }
-      if (!servesRange(response, this.spec, fetch.start, fetch.end)) {
-        await response.body?.cancel().catch(ignoreFailure);
-        throw new MediaChanged("The file changed on the server");
-      }
-      return response;
+    const response = await this.fetchImpl(
+      new URL(source.path, source.origin),
+      rangeRequest(source.token, fetch.start, fetch.end, fetch.controller.signal),
+    );
+    if (response.status !== 206) {
+      await response.body?.cancel().catch(ignoreFailure);
+      if (response.status === 200 || response.status === 416)
+        throw new MediaChanged("The file changed");
+      if (source.kind === "download" && [401, 403, 404].includes(response.status))
+        throw new DownloadGrantRefused("The server refused the download grant");
+      throw new Error(`Media request failed (HTTP ${response.status})`);
     }
+    if (!servesRange(response, this.spec, fetch.start, fetch.end)) {
+      await response.body?.cancel().catch(ignoreFailure);
+      throw new MediaChanged("The file changed on the server");
+    }
+    return response;
   }
 
-  private async runFetch(fetch: Fetch): Promise<void> {
+  private async runFetch(fetch: Fetch, timeout?: ReturnType<typeof setTimeout>): Promise<void> {
     let idleSince = Date.now();
     const requestedAt = this.now();
     let response: Response;
@@ -669,6 +675,7 @@ export class MediaFile extends EventEmitter {
         else await this.memoryStore.write(fetch.cursor, data);
         const before = fetch.cursor;
         fetch.cursor += data.length;
+        timeout?.refresh();
         if (stretch !== null) {
           stretch.bytes += data.length;
           if (stretch.bytes >= THROUGHPUT_SAMPLE_BYTES * 4) reportStretch();
@@ -762,7 +769,7 @@ export class MediaFile extends EventEmitter {
    * Fetches every missing chunk into the disk, starting from what a player needs first. Settles
    * when the file is complete; fails when the server or the disk stops it.
    */
-  async download(signal: AbortSignal): Promise<void> {
+  async download(signal: AbortSignal, aggressive = false): Promise<void> {
     while (!this.disk.complete) {
       if (signal.aborted) throw signal.reason;
       if (this.closed) throw new MediaUnavailable("The file was closed");
@@ -784,12 +791,26 @@ export class MediaFile extends EventEmitter {
       }
       // Anything in memory there is dropped: the disk copy is the one that lasts.
       if (this.memory.has(chunk)) this.dropMemory(chunk);
-      const fetch = this.startFetch(offset, "download");
-      if (fetch === null) continue;
-      const stop = () => fetch.controller.abort();
+      const missing = this.missingEnd(chunk) - chunk;
+      const count = aggressive ? Math.min(MAX_DOWNLOAD_FETCHES, missing) : 1;
+      const requests: Fetch[] = [];
+      let start = offset;
+      for (let i = 1; i <= count; i += 1) {
+        const end = this.disk.endOf(chunk + Math.floor((missing * i) / count) - 1);
+        requests.push(this.launch(start, end, "download"));
+        start = end;
+      }
+      const stop = () => {
+        for (const request of requests) request.controller.abort();
+      };
       signal.addEventListener("abort", stop, { once: true });
+      const pending = requests.map((request) => request.done);
       try {
-        await fetch.done;
+        await Promise.all(pending);
+      } catch (cause) {
+        stop();
+        await Promise.allSettled(pending);
+        throw cause;
       } finally {
         signal.removeEventListener("abort", stop);
       }
@@ -845,7 +866,6 @@ export class MediaFile extends EventEmitter {
     }
     const previous = this.saving ?? Promise.resolve();
     const next = previous.then(async () => {
-      await this.store.flush();
       const index: StoredIndex = {
         version: 1,
         spec: this.spec,
@@ -854,6 +874,7 @@ export class MediaFile extends EventEmitter {
         chunks: this.disk.encode(),
         segmentUsedAtMs: Object.fromEntries(this.segmentUsedAtMs),
       };
+      await this.store.flush();
       const path = join(this.directory, "index.json");
       const temporary = `${path}.tmp`;
       await writeFile(temporary, JSON.stringify(index));

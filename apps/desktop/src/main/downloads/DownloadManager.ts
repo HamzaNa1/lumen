@@ -29,7 +29,7 @@ import { Schema } from "effect";
 import type { ServerClient } from "../api/ServerClient";
 import { ignoreFailure, reportFailure } from "../failures";
 import { SpaceExhausted } from "../media-store/ByteStore";
-import { MediaChanged, type MediaSpec } from "../media-store/MediaFile";
+import { DownloadGrantRefused, MediaChanged, type MediaSpec } from "../media-store/MediaFile";
 import type { MediaStore } from "../media-store/MediaStore";
 import type { PlaybackClient } from "../player/PlaybackClient";
 import { JsonFileStore } from "../storage/JsonFileStore";
@@ -195,7 +195,11 @@ export class DownloadManager extends EventEmitter {
     for (const download of manager.downloads) {
       // Nothing was running when the app last closed.
       if (download.status === "downloading") download.status = "queued";
-      await options.store.pin(specOf(download.serverId, download.ticket));
+      const file = await options.store.pin(specOf(download.serverId, download.ticket));
+      if (download.status === "completed" && !file.complete) {
+        download.status = "queued";
+        download.completedAtMs = null;
+      }
       if (download.next !== null) await options.store.pin(specOf(download.serverId, download.next));
     }
     // What no download holds is streaming cache, trimmed to its budget.
@@ -494,7 +498,9 @@ export class DownloadManager extends EventEmitter {
 
   async updateSettings(patch: DownloadSettingsPatch): Promise<DownloadSettings> {
     const settings = Schema.decodeUnknownSync(DownloadSettings)({ ...this.settings, ...patch });
+    const restart = settings.aggressiveDownloads !== this.settings.aggressiveDownloads;
     this.stored.set({ ...this.stored.current, settings });
+    if (restart) this.running?.controller.abort();
     this.applySettings();
     await this.options.store.enforceCache();
     this.spaceFreed();
@@ -902,34 +908,23 @@ export class DownloadManager extends EventEmitter {
       download.status = "downloading";
       download.reason = null;
       this.publish(true);
-      // Why the server refused a fresh grant, which is what to tell the viewer if fetching stops.
-      let refusal: unknown = null;
       const removeSource = file.addSource({
         origin: client.serverOrigin,
         path: ticket.streamPath,
         token: this.tokens.get(ticket.downloadId) ?? "",
         kind: "download",
-        refresh: async () => {
-          const renewed = await this.renewTicket(download, client).catch((cause: unknown) => {
-            refusal = cause;
-            return null;
-          });
-          if (renewed === null || renewed.revision !== file.spec.revision) return null;
-          return {
-            origin: client.serverOrigin,
-            path: renewed.streamPath,
-            token: this.tokens.get(renewed.downloadId) ?? "",
-            kind: "download",
-          };
-        },
       });
       const onProgress = () => this.publish();
       file.on("progress", onProgress);
       try {
-        await file.download(signal);
+        await file.download(
+          signal,
+          this.settings.aggressiveDownloads && !this.retryAt.has(download.id),
+        );
       } catch (cause) {
-        // A grant the server would not renew explains the failed fetch better than its status.
-        throw refusal !== null && !isTransient(refusal) ? refusal : cause;
+        // Renew once on retry, after every range using this grant has stopped.
+        if (cause instanceof DownloadGrantRefused) this.tokens.delete(ticket.downloadId);
+        throw cause;
       } finally {
         removeSource();
         file.off("progress", onProgress);

@@ -1,5 +1,5 @@
 import type { SuperResolutionRuntime } from "@lumen/client/runtime";
-import { adaptiveRenditionsFor, type TrackPreferencesPatch } from "@lumen/contracts";
+import { adaptiveRenditionsFor, type TrackPreferences } from "@lumen/contracts";
 import { Button, Form, Modal, SelectField, SwitchField, TextField } from "@lumen/ui";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -8,7 +8,9 @@ import {
   Cpu,
   HardDrive,
   Info,
+  Languages,
   type LucideIcon,
+  Monitor,
   Play,
   Route,
   Server,
@@ -19,6 +21,8 @@ import { DownloadSettingsSection } from "./Downloads";
 import { errorMessage, hostOf } from "./format";
 import { useRuntime } from "./Runtime";
 import { ServerRoutesSection } from "./ServerRoutes";
+import { SettingsForm } from "./SettingsForm";
+import { SettingsSection } from "./SettingsSection";
 import { TranscodingSettingsPanel } from "./TranscodingSettingsPanel";
 import { useClientVersions } from "./versions";
 import { ACCOUNTS_KEY, useWorkspace } from "./Workspace";
@@ -118,91 +122,6 @@ const qualityOptions = [
   ...adaptiveRenditionsFor(null).map((rendition) => ({ value: rendition.id, label: rendition.id })),
 ];
 
-const TrackSettings = ({ connectionId }: { readonly connectionId: string }): React.ReactElement => {
-  const runtime = useRuntime();
-  const queryClient = useQueryClient();
-  const queryKey = ["track-preferences", connectionId];
-  const preferences = useQuery({ queryKey, queryFn: () => runtime.trackSettings.read() });
-  const update = useMutation({
-    mutationFn: (input: TrackPreferencesPatch) => runtime.trackSettings.update(input),
-    onSuccess: (value) => queryClient.setQueryData(queryKey, value),
-  });
-  if (preferences.isPending) return <p role="status">Loading audio and subtitle settings…</p>;
-  if (preferences.isError)
-    return (
-      <div role="alert">
-        {errorMessage(preferences.error, "Could not load playback settings")}
-        <Button onClick={() => void preferences.refetch()}>Retry</Button>
-      </div>
-    );
-  if (preferences.data === null)
-    return <p>This server does not support saved audio and subtitle settings.</p>;
-  const options = [...languageOptions];
-  for (const language of [preferences.data.audioLanguage, preferences.data.subtitleLanguage]) {
-    if (language !== null && !options.some((option) => option.value === language))
-      options.push({ value: language, label: languageNames.of(language) ?? language });
-  }
-  return (
-    <>
-      <SettingsRow
-        label="Preferred audio"
-        description="Used when this show or movie has no available saved choice."
-      >
-        <SelectField
-          label="Preferred audio language"
-          hideLabel
-          value={preferences.data.audioLanguage}
-          disabled={update.isPending}
-          options={options}
-          onValueChange={(audioLanguage) => update.mutate({ audioLanguage })}
-        />
-      </SettingsRow>
-      <SettingsRow
-        label="Preferred subtitles"
-        description="Your saved show and movie choices stay in place when you change these settings."
-      >
-        <SelectField
-          label="Preferred subtitles"
-          hideLabel
-          value={preferences.data.subtitleLanguage ?? "off"}
-          disabled={update.isPending}
-          options={[{ value: "off", label: "Off" }, ...options]}
-          onValueChange={(value) =>
-            update.mutate({ subtitleLanguage: value === "off" ? null : value })
-          }
-        />
-      </SettingsRow>
-      {preferences.data.quality === undefined ? null : (
-        <SettingsRow
-          label="Quality"
-          description="Used when this show or movie has no saved choice. Original plays the file without converting it."
-        >
-          <SelectField
-            label="Quality"
-            hideLabel
-            value={preferences.data.quality}
-            disabled={update.isPending}
-            options={qualityOptions}
-            onValueChange={(quality) => update.mutate({ quality })}
-          />
-        </SettingsRow>
-      )}
-      {update.isError ? (
-        <p className="form-error" role="alert">
-          {errorMessage(update.error, "Could not save playback settings")}
-          <Button
-            onClick={() => {
-              if (update.variables !== undefined) update.mutate(update.variables);
-            }}
-          >
-            Retry
-          </Button>
-        </p>
-      ) : null}
-    </>
-  );
-};
-
 const SUPER_RESOLUTION_KEY = ["super-resolution"] as const;
 
 const useSuperResolution = (runtime: SuperResolutionRuntime | null) =>
@@ -212,29 +131,125 @@ const useSuperResolution = (runtime: SuperResolutionRuntime | null) =>
     staleTime: Infinity,
   });
 
-/** Offered only where this device's GPU can upscale. */
-const SuperResolutionSetting = ({
-  runtime,
-}: {
-  readonly runtime: SuperResolutionRuntime;
-}): React.ReactElement | null => {
+const PlaybackSettings = ({ connectionId }: { readonly connectionId: string }) => {
+  const { trackSettings, superResolution } = useRuntime();
+  const enabled = useSuperResolution(superResolution);
   const queryClient = useQueryClient();
-  const enabled = useSuperResolution(runtime);
-  const update = useMutation({
-    mutationFn: (value: boolean) => runtime.setEnabled(value),
-    onMutate: (value) => queryClient.setQueryData(SUPER_RESOLUTION_KEY, value),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: SUPER_RESOLUTION_KEY }),
-  });
-  if (typeof enabled.data !== "boolean") return null;
+  const queryKey = ["track-preferences", connectionId];
+  const preferences = useQuery({ queryKey, queryFn: () => trackSettings.read() });
+  if (preferences.isPending) return <p role="status">Loading audio and subtitle settings…</p>;
+  if (preferences.isLoadingError)
+    return (
+      <div role="alert">
+        {errorMessage(preferences.error, "Could not load playback settings")}
+        <Button onClick={() => void preferences.refetch()}>Retry</Button>
+      </div>
+    );
+  const unsupported = <p>This server does not support saved audio and subtitle settings.</p>;
+  const upscale = superResolution === null ? null : enabled.data;
+  if (preferences.data === null && typeof upscale !== "boolean") return unsupported;
   return (
-    <div className="settings-row">
-      <SwitchField
-        label="RTX Video Super Resolution"
-        description="Upscales video to your display's resolution on your NVIDIA graphics card, which uses more power."
-        checked={enabled.data}
-        onCheckedChange={(checked) => update.mutate(checked)}
-      />
-    </div>
+    <SettingsForm
+      name="Playback"
+      saved={{ ...preferences.data, upscale }}
+      save={async (_, { upscale, ...tracks }) => {
+        if (Object.keys(tracks).length > 0) {
+          queryClient.setQueryData(queryKey, await trackSettings.update(tracks));
+        }
+        if (superResolution && typeof upscale === "boolean") {
+          queryClient.setQueryData(SUPER_RESOLUTION_KEY, await superResolution.setEnabled(upscale));
+        }
+      }}
+    >
+      {(value, change, saving) => (
+        <>
+          {preferences.data === null ? (
+            unsupported
+          ) : (
+            <TrackSettings value={value} change={change} saving={saving} />
+          )}
+          {typeof value.upscale === "boolean" ? (
+            <SwitchField
+              label="RTX Video Super Resolution"
+              description="Upscales video to your display's resolution on your NVIDIA graphics card, which uses more power."
+              checked={value.upscale}
+              disabled={saving}
+              onCheckedChange={(upscale) => change({ upscale })}
+            />
+          ) : null}
+        </>
+      )}
+    </SettingsForm>
+  );
+};
+
+const TrackSettings = ({
+  value,
+  change,
+  saving,
+}: {
+  readonly value: Partial<TrackPreferences>;
+  readonly change: (patch: Partial<TrackPreferences>) => void;
+  readonly saving: boolean;
+}) => {
+  const options = [...languageOptions];
+  for (const language of [value.audioLanguage, value.subtitleLanguage]) {
+    if (language != null && !options.some((option) => option.value === language))
+      options.push({ value: language, label: languageNames.of(language) ?? language });
+  }
+  return (
+    <>
+      <SettingsSection
+        title="Languages"
+        icon={Languages}
+        description="Saved language choices for a movie or show take priority."
+      >
+        <div className="settings-fields">
+          <SelectField
+            label="Preferred audio"
+            alignItemWithTrigger={false}
+            value={value.audioLanguage ?? null}
+            disabled={saving}
+            options={options}
+            onValueChange={(audioLanguage) => change({ audioLanguage })}
+          />
+          <SelectField
+            label="Preferred subtitles"
+            alignItemWithTrigger={false}
+            value={value.subtitleLanguage ?? "off"}
+            disabled={saving}
+            options={[{ value: "off", label: "Off" }, ...options]}
+            onValueChange={(next) => change({ subtitleLanguage: next === "off" ? null : next })}
+          />
+        </div>
+      </SettingsSection>
+      {value.quality === undefined ? null : (
+        <SettingsSection
+          title="Default video quality"
+          icon={Monitor}
+          description="Movies and shows start at this quality unless you’ve saved a different one."
+        >
+          <fieldset className="settings-quality">
+            <legend className="sr-only">Default video quality</legend>
+            {qualityOptions.map(({ value: quality, label }) => (
+              <label key={quality}>
+                <input
+                  type="radio"
+                  name="quality"
+                  value={quality}
+                  checked={value.quality === quality}
+                  onChange={() => change({ quality })}
+                />
+                {label}
+              </label>
+            ))}
+            <p className="field-description">
+              Original plays the source file when possible. Auto adjusts quality to your connection.
+            </p>
+          </fieldset>
+        </SettingsSection>
+      )}
+    </>
   );
 };
 
@@ -242,7 +257,7 @@ const ServerSettings = (): React.ReactElement => {
   const { account, openConnections } = useWorkspace();
   const { capabilities } = useRuntime();
   return (
-    <div className="settings-stack">
+    <SettingsSection icon={Server} title="Current server">
       <div className="settings-card">
         <SettingsRow label={account.serverName} description={hostOf(account.origin)}>
           {account.role === "admin" ? <RenameServer serverName={account.serverName} /> : null}
@@ -256,7 +271,7 @@ const ServerSettings = (): React.ReactElement => {
           </div>
         ) : null}
       </div>
-    </div>
+    </SettingsSection>
   );
 };
 
@@ -264,7 +279,7 @@ const AboutSettings = (): React.ReactElement => {
   const { accounts } = useRuntime();
   const { account } = useWorkspace();
   const client = useClientVersions();
-  // Asked fresh each time, since the server may have been upgraded since this client connected.
+  // The server may have been upgraded since this client connected.
   const server = useQuery({
     queryKey: ["server-version", account.connectionId, account.origin],
     queryFn: async () =>
@@ -273,17 +288,19 @@ const AboutSettings = (): React.ReactElement => {
   });
   const mpv = client.data?.mpv ?? null;
   return (
-    <div className="settings-card">
-      <SettingsRow label="App">{client.data?.client ?? null}</SettingsRow>
-      <SettingsRow label="Server" description={account.serverName}>
-        {server.isPending
-          ? "Checking…"
-          : server.isError
-            ? "Unavailable"
-            : (server.data ?? "Unknown")}
-      </SettingsRow>
-      {mpv === null ? null : <SettingsRow label="MPV">{mpv.version ?? "Unknown"}</SettingsRow>}
-    </div>
+    <SettingsSection icon={Info} title="Versions">
+      <div className="settings-card">
+        <SettingsRow label="App">{client.data?.client ?? null}</SettingsRow>
+        <SettingsRow label="Server" description={account.serverName}>
+          {server.isPending
+            ? "Checking…"
+            : server.isError
+              ? "Unavailable"
+              : (server.data ?? "Unknown")}
+        </SettingsRow>
+        {mpv === null ? null : <SettingsRow label="MPV">{mpv.version ?? "Unknown"}</SettingsRow>}
+      </div>
+    </SettingsSection>
   );
 };
 
@@ -310,10 +327,7 @@ const useCategoryGroups = (): ReadonlyArray<{
       label: "Playback",
       icon: Play,
       content: () => (
-        <div className="settings-card">
-          <TrackSettings key={account.connectionId} connectionId={account.connectionId} />
-          {superResolution === null ? null : <SuperResolutionSetting runtime={superResolution} />}
-        </div>
+        <PlaybackSettings key={account.connectionId} connectionId={account.connectionId} />
       ),
     },
   ];
@@ -329,7 +343,15 @@ const useCategoryGroups = (): ReadonlyArray<{
       id: "routes",
       label: "Routes",
       icon: Route,
-      content: () => <ServerRoutesSection account={account} />,
+      content: () => (
+        <SettingsSection
+          icon={Route}
+          title="Server addresses"
+          description="Add another address for the same server to stay connected across networks."
+        >
+          <ServerRoutesSection account={account} />
+        </SettingsSection>
+      ),
     });
   if (appUpdates !== null && updates.data?.automatic != null)
     client.push({
@@ -374,6 +396,7 @@ export const SettingsDialog = ({
 }): React.ReactElement => {
   const groups = useCategoryGroups();
   const [selected, setSelected] = useState("playback");
+  const [visited, setVisited] = useState<string[]>([]);
   const categories = groups.flatMap((group) => group.categories);
   // A category that went away, such as server settings after switching to a viewer account,
   // falls back to the first one.
@@ -381,7 +404,10 @@ export const SettingsDialog = ({
   return (
     <Modal
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!next) setVisited([]);
+        onOpenChange(next);
+      }}
       title="Settings"
       hideHeader
       className="settings-dialog"
@@ -396,7 +422,11 @@ export const SettingsDialog = ({
                 className="nav-item"
                 key={id}
                 aria-current={id === current?.id ? "page" : undefined}
-                onClick={() => setSelected(id)}
+                onClick={() => {
+                  if (current && !visited.includes(current.id))
+                    setVisited([...visited, current.id]);
+                  setSelected(id);
+                }}
               >
                 <Icon aria-hidden="true" size={16} strokeWidth={1.85} />
                 <span className="nav-item-label">{label}</span>
@@ -411,7 +441,13 @@ export const SettingsDialog = ({
           <span aria-hidden="true">/</span>
           <h2>{current?.label}</h2>
         </div>
-        <div className="settings-dialog-body">{current?.content()}</div>
+        {categories.map((category) =>
+          category === current || visited.includes(category.id) ? (
+            <div className="settings-dialog-body" key={category.id} hidden={category !== current}>
+              {category.content()}
+            </div>
+          ) : null,
+        )}
       </div>
     </Modal>
   );
