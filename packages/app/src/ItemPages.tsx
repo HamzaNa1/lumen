@@ -14,7 +14,6 @@ import { Link, useCanGoBack, useNavigate, useParams, useRouter } from "@tanstack
 import { ChevronLeft, ChevronRight, Play, Star } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { LoadMore } from "./BrowsePages";
-import { ContinueWatchingMenu } from "./ContinueWatching";
 import {
   DeviceOnly,
   DownloadAllButton,
@@ -33,7 +32,7 @@ import {
   plural,
   runtimeOf,
 } from "./format";
-import { ItemSettings } from "./ItemSettings";
+import { ItemMenu } from "./ItemMenu";
 import { useRuntime } from "./Runtime";
 import {
   ARTWORK_SIZE,
@@ -130,9 +129,6 @@ const MediaActions = ({
             <DeviceOnly>
               <DownloadButton item={item} entry={download} />
             </DeviceOnly>
-          ) : null}
-          {details.data.watchState?.hiddenFromContinueWatching ? (
-            <ContinueWatchingMenu item={item} />
           ) : null}
         </>
       ) : null}
@@ -241,7 +237,10 @@ const DetailsHeader = ({
               ))}
             </ul>
           )}
-          <div className="details-actions">{actions}</div>
+          <div className="details-actions">
+            {actions}
+            <ItemMenu details={details} />
+          </div>
         </div>
       </div>
     </header>
@@ -338,7 +337,6 @@ const ListError = ({ onRetry }: { readonly onRetry: () => void }): React.ReactEl
 );
 
 const MovieDetails = ({ itemId }: { readonly itemId: string }): React.ReactElement => {
-  const { account } = useWorkspace();
   const navigate = useNavigate();
   const details = useItemDetails(itemId);
   if (details.data === undefined) return <DetailsPending query={details} />;
@@ -355,19 +353,7 @@ const MovieDetails = ({ itemId }: { readonly itemId: string }): React.ReactEleme
         onBack={() =>
           void navigate({ to: "/library/$libraryId", params: { libraryId: item.libraryId } })
         }
-        actions={
-          <>
-            {playableKinds.has(item.kind) ? <MediaActions details={details} /> : null}
-            {item.kind === "movie" && account.role === "admin" ? (
-              <ItemSettings
-                itemId={item.id}
-                kind="movie"
-                title={item.title}
-                metadataProviderConfigured={details.data.metadataProviderConfigured}
-              />
-            ) : null}
-          </>
-        }
+        actions={playableKinds.has(item.kind) ? <MediaActions details={details} /> : null}
       />
       <DetailsInfo details={details.data} />
     </div>
@@ -376,7 +362,7 @@ const MovieDetails = ({ itemId }: { readonly itemId: string }): React.ReactEleme
 
 const ShowDetails = ({ itemId }: { readonly itemId: string }): React.ReactElement => {
   const runtime = useRuntime();
-  const { account, scope } = useWorkspace();
+  const { scope } = useWorkspace();
   const navigate = useNavigate();
   const details = useItemDetails(itemId);
   const nextUp = useQuery({
@@ -416,14 +402,6 @@ const ShowDetails = ({ itemId }: { readonly itemId: string }): React.ReactElemen
             <DeviceOnly>
               <ShowDownloadRuleMenu show={{ id: item.id, title: item.title }} />
             </DeviceOnly>
-            {account.role === "admin" ? (
-              <ItemSettings
-                itemId={item.id}
-                kind="show"
-                title={item.title}
-                metadataProviderConfigured={details.data.metadataProviderConfigured}
-              />
-            ) : null}
           </>
         }
       />

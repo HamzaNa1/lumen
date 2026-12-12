@@ -95,8 +95,13 @@ test("Home can hide, undo and restore a title, recovering failed writes and clea
   await page.getByRole("button", { name: /^Film/ }).press("Enter");
   const more = page.getByRole("button", { name: "More options for Film" });
   await more.press("Enter");
+  await page.getByRole("menuitem", { name: "Movie settings" }).press("Enter");
+  const settings = page.getByRole("dialog", { name: "Movie settings" });
+  await expect(settings).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  await more.press("Enter");
   await page.getByRole("menuitem", { name: "Restore to Continue watching" }).press("Enter");
-  await expect(more).toBeHidden();
   await page.getByRole("link", { name: "Home" }).click();
   await expect(hide).toBeVisible();
   await page.route(visibility, (route) => route.fulfill({ status: 403 }));
