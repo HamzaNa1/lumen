@@ -531,8 +531,10 @@ for (const converted of [false, true])
       await page.getByRole("option", { name: /^French/ }).click();
       await pending;
       await expect(subtitles).toContainText("French");
+      await expect(subtitles).toHaveAttribute("aria-busy", "true");
     }
     expect(await choose(/^Off/)).toBe("off");
+    await expect(subtitles).not.toHaveAttribute("aria-busy", "true");
     await expect.poll(() => activeSubtitles(page)).toEqual([]);
     await choose(/^French/);
     await expect.poll(() => activeSubtitles(page)).toEqual(["Nous sommes chez nous."]);

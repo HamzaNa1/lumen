@@ -621,6 +621,10 @@ export class PlayerController extends EventEmitter {
     active.pendingMotion += 1;
     active.motionRevision += 1;
     try {
+      if (kind === "subtitle" && streamId !== null && streamId !== state.selectedSubtitleStreamId) {
+        this.state = { ...state, loadingSubtitleStreamId: streamId };
+        this.publish();
+      }
       await active.media.select(kind, streamId, state.positionSeconds);
       this.assertActive(active.session.sessionId);
       this.state = {
@@ -628,6 +632,7 @@ export class PlayerController extends EventEmitter {
         streams: active.media.streams,
         selectedAudioStreamId: active.media.audioId,
         selectedSubtitleStreamId: active.media.subtitleId,
+        loadingSubtitleStreamId: null,
       };
       this.publish();
     } catch (cause) {

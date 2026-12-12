@@ -690,6 +690,29 @@ button.nav-item {
   place-items: center;
   color: var(--text-tertiary);
 }
+.select-icon > svg {
+  grid-area: 1 / 1;
+}
+.select-trigger[aria-busy="true"] .select-icon > svg {
+  transition: opacity 100ms ease 180ms;
+}
+.select-trigger[aria-busy="true"] .select-icon > svg:first-child {
+  opacity: 0;
+}
+.select-loader {
+  color: var(--accent);
+  stroke-width: 2.5;
+}
+@starting-style {
+  .select-icon > .select-loader {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .select-loader {
+    animation: spin 0.9s linear infinite;
+  }
+}
 .select-popup {
   min-width: var(--anchor-width);
   max-height: min(320px, var(--available-height));
