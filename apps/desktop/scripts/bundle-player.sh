@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 native_dir=apps/desktop/resources/native/player
-player="$native_dir/lumen-player"
+# Exclude helpers left over from older local builds.
+rm -f "$native_dir/lumen-player" "$native_dir/lumen-player.exe"
 mkdir -p "$native_dir"
 case "$(uname -s)" in
   Darwin)
@@ -37,7 +38,6 @@ WRAPPER
     cp /usr/share/doc/ffmpeg/copyright "$native_dir/ffmpeg-copyright"
     ;;
   MINGW*|MSYS*)
-    player="$player.exe"
     prefix=$(dirname "$(dirname "$(command -v ffmpeg.exe)")")
     for license in "$prefix"/LICENSE*; do
       if [[ -f "$license" ]]; then cp "$license" "$native_dir/"; fi
@@ -49,6 +49,5 @@ WRAPPER
   *) echo "Unsupported platform" >&2; exit 1 ;;
 esac
 ffmpeg -hide_banner -L > "$native_dir/ffmpeg-license.txt" 2>&1
-bun build --compile apps/desktop/src/decoder/worker.ts --outfile "$player"
 bun apps/desktop/scripts/verify-native-binaries.ts --write-manifest
 bun apps/desktop/scripts/verify-native-binaries.ts

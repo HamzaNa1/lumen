@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import type { DecodeRequest } from "../src/decoder/worker";
+import { buffer } from "node:stream/consumers";
+import { type DecodeRequest, prepareSource } from "../src/main/player/FFmpeg";
 import { verifyMacosLibraries } from "./lib/macos-libraries";
 import { nativeFiles } from "./lib/native-files";
 
@@ -15,14 +16,14 @@ interface NativeManifest {
 
 const manifestName = "player-manifest.json";
 const platform = process.platform;
-const binary = platform === "win32" ? "lumen-player.exe" : "lumen-player";
+const binary = platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
 const candidates = [
   join(process.cwd(), "apps", "desktop", "resources", "native", "player", binary),
   join(process.cwd(), "resources", "native", "player", binary),
 ];
 const found = candidates.find(existsSync);
 if (found === undefined) {
-  throw new Error(`Packaged player binary is missing: ${candidates.join(", ")}`);
+  throw new Error(`Packaged FFmpeg is missing: ${candidates.join(", ")}`);
 }
 if (platform !== "win32") accessSync(found, constants.X_OK);
 
@@ -64,28 +65,20 @@ if (process.argv.includes("--write-manifest")) {
     stereo: true,
     force: true,
   };
-  const worker = Bun.spawn([found], {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 15000,
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    worker.stdin.write(`${JSON.stringify(input)}\n`);
-    await worker.stdin.flush();
-    const ready = await worker.stderr.getReader().read();
-    if (ready.done) throw new Error("Packaged player could not probe the test clip");
-    worker.stdin.write("play\n");
-    await worker.stdin.flush();
-    const media = await new Response(worker.stdout).arrayBuffer();
-    if ((await worker.exited) !== 0) throw new Error("Packaged player conversion failed");
+    const decoder = await prepareSource(input, controller.signal);
+    if (!decoder.open) throw new Error("Packaged player did not convert the test clip");
+    const media = await buffer(decoder.open(() => {}));
     execFileSync(
       executable("ffmpeg"),
       ["-v", "error", "-xerror", "-i", "pipe:0", "-map", "0:v", "-map", "0:a", "-f", "null", "-"],
-      { input: Buffer.from(media) },
+      { input: media },
     );
   } finally {
-    worker.stdin.end();
+    clearTimeout(timeout);
+    controller.abort();
     server.stop(true);
   }
   const manifest: NativeManifest = { version: 1, platform, ffmpegVersion, files: currentFiles() };

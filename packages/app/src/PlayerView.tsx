@@ -7,7 +7,7 @@ import {
   type PlayerState,
 } from "@lumen/contracts";
 import { MediaPlayer, type PlayerTimeDisplay } from "@lumen/ui";
-import { type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PLAYER_TIME_DISPLAY_STORAGE_KEY,
   readPlayerTimeDisplay,
@@ -115,11 +115,6 @@ export const PlayerView = ({
     hideTimer.current = setTimeout(hideWhenIdle, 3_000);
   }, []);
 
-  const pointerActivity = (event: PointerEvent) => {
-    pointer.current = event.pointerType === "touch" ? null : { x: event.clientX, y: event.clientY };
-    revealControls();
-  };
-
   const applyState = useCallback(
     (next: PlayerState | null): void => {
       if (next === null) {
@@ -159,18 +154,43 @@ export const PlayerView = ({
   );
 
   useEffect(() => {
-    window.addEventListener("focus", revealControls);
+    // A restored window can move under a stationary mouse without a pointermove on the overlay.
+    const activity = (event: MouseEvent) => {
+      pointer.current =
+        "pointerType" in event && event.pointerType === "touch"
+          ? null
+          : { x: event.clientX, y: event.clientY };
+      revealControls();
+    };
+    const enter = (event: PointerEvent) => {
+      if (!event.relatedTarget) activity(event);
+    };
+    const leave = () => {
+      pointer.current = null;
+    };
+    const events = new AbortController();
+    const options = { signal: events.signal, capture: true };
+    window.addEventListener("pointerover", enter, options);
+    window.addEventListener("pointermove", activity, options);
+    window.addEventListener("pointerdown", activity, options);
+    document.addEventListener("mouseenter", activity, { signal: events.signal });
+    document.addEventListener("mouseleave", leave, { signal: events.signal });
+    window.addEventListener("resize", revealControls, options);
+    window.addEventListener("focus", revealControls, { signal: events.signal });
+    return () => events.abort();
+  }, [revealControls]);
+
+  useEffect(() => {
     const unsubscribeState = runtime.playback.onState(applyState);
     void runtime.playback
       .state()
       .then(applyState)
       .catch(() => undefined);
     return () => {
-      window.removeEventListener("focus", revealControls);
       unsubscribeState();
       if (hideTimer.current !== null) clearTimeout(hideTimer.current);
     };
-  }, [applyState, revealControls, runtime]);
+  }, [applyState, runtime]);
 
   useEffect(() => {
     if (display.loading) {
@@ -240,15 +260,7 @@ export const PlayerView = ({
   };
 
   return (
-    <div
-      className="player-overlay"
-      onPointerEnter={pointerActivity}
-      onPointerMoveCapture={pointerActivity}
-      onPointerDownCapture={pointerActivity}
-      onPointerLeave={() => {
-        pointer.current = null;
-      }}
-    >
+    <div className="player-overlay">
       <MediaPlayer
         trackMemoryError={player?.trackMemoryError ?? null}
         trackActionError={trackActionError}

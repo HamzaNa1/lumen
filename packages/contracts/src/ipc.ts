@@ -64,6 +64,7 @@ export type MediaCommand =
       url: string;
       position: number;
       adaptive: boolean;
+      fragmentType: string | null;
       volume: number;
       muted: boolean;
       speed: number;

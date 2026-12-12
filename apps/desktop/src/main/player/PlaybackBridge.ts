@@ -163,6 +163,7 @@ export class PlaybackBridge {
       if (entry.started) return void response.writeHead(410).end();
       response.writeHead(200, {
         "content-type": "video/mp4",
+        "access-control-allow-origin": "*",
         "cache-control": "no-store",
         "accept-ranges": "none",
       });

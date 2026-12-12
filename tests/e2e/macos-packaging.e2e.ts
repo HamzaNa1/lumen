@@ -75,8 +75,7 @@ for (const [location, copies] of [
     expect(before.status).not.toBe(0);
     expect(before.stderr).toContain("duplicate LC_RPATH");
     if (!location) {
-      // The verifier locates the bundle by its helper before it inspects the libraries.
-      writeFileSync(join(root, "lumen-player"), "#!/bin/sh\n", { mode: 0o755 });
+      writeFileSync(join(root, "ffmpeg"), "#!/bin/sh\n", { mode: 0o755 });
       const rejected = spawnSync("bun", [verify, "--write-manifest"], {
         cwd: dirname(dirname(dirname(root))),
         encoding: "utf8",
@@ -113,7 +112,6 @@ test("macOS packaging repairs duplicate search paths in a bundled executable", (
   run("install_name_tool", ["-rpath", "@loader_path/other/", "@loader_path/lib/", executable]);
   run("codesign", ["--force", "--sign", "-", executable]);
   expect(spawnSync(executable, { encoding: "utf8" }).stderr).toContain("duplicate LC_RPATH");
-  writeFileSync(join(root, "lumen-player"), "#!/bin/sh\n", { mode: 0o755 });
   const rejected = spawnSync("bun", [verify, "--write-manifest"], {
     cwd: dirname(dirname(dirname(root))),
     encoding: "utf8",

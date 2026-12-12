@@ -1,9 +1,11 @@
 import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
 import { ipcRenderer } from "electron";
 import Hls from "hls.js";
+import { attachFragments } from "./fragmentStream";
 
 let current: HTMLVideoElement | null = null;
 let hls: Hls | null = null;
+let stopFragments: (() => void) | null = null;
 let generation = 0;
 let lastPause = 0;
 let cancelLoad: (() => void) | null = null;
@@ -42,6 +44,8 @@ export const releaseVideoSurface = () => {
   subtitles = null;
   hls?.destroy();
   hls = null;
+  stopFragments?.();
+  stopFragments = null;
   if (!video) return;
   video.pause();
   video.removeAttribute("src");
@@ -109,6 +113,8 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       });
       hls.attachMedia(video);
       hls.loadSource(command.url);
+    } else if (command.fragmentType && MediaSource.isTypeSupported(command.fragmentType)) {
+      stopFragments = attachFragments(video, command.url, command.fragmentType, fail);
     } else video.src = command.url;
     return;
   }

@@ -13,7 +13,7 @@ bun run lint
 bun run typecheck
 ```
 
-The server and desktop need FFmpeg with libx264 and `ffprobe` on the path. For HDR playback, use FFmpeg 9 or a build with zscale and tonemap. The desktop runs its player with Bun in development. Before packaging, run `bash apps/desktop/scripts/bundle-player.sh` to compile the player and bundle both tools. On macOS this also requires `dylibbundler`.
+The server and desktop need FFmpeg with libx264 and `ffprobe` on the path. For HDR playback, use FFmpeg 9 or a build with zscale and tonemap. The Electron main process launches both tools directly. Before packaging, run `bash apps/desktop/scripts/bundle-player.sh` to bundle them. On macOS this also requires `dylibbundler`.
 
 Every test is a Playwright scenario in `tests/e2e`. Run one suite while you work with `bun scripts/test-e2e.ts source <suite>.e2e.ts --project <project>`; install the browsers once with `bunx playwright install --with-deps`. Native suites need an unlocked graphical session; Linux CI uses Xvfb with Openbox.
 

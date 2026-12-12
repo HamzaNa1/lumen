@@ -11,10 +11,5 @@
       "@lumen/client": ["../../packages/client/src/index.ts"]
     }
   },
-  "include": [
-    "src/main/**/*.ts",
-    "scripts/**/*.ts",
-    "src/decoder/**/*.ts",
-    "electron.vite.config.ts"
-  ]
+  "include": ["src/main/**/*.ts", "scripts/**/*.ts", "electron.vite.config.ts"]
 }

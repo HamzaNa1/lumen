@@ -48,7 +48,7 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 - Lumen remembers your quality, audio, and subtitle choices for each show
 - Conversion with FFmpeg on the CPU, NVIDIA (NVENC), or Intel/AMD (VAAPI), with limits so a busy server turns work away instead of falling over
 - Seeking and track switching keep working during conversion
-- A built-in desktop player that uses [Bun](https://bun.sh) and [FFmpeg](https://ffmpeg.org) to play files locally, including offline downloads
+- A built-in desktop player that uses [FFmpeg](https://ffmpeg.org) to play files locally, including offline downloads
 - Near the end of an episode, the desktop app starts loading the next one, so it starts right away when you move on
 - Playback info shows exactly how a stream is delivered: original or converted, which quality, and how much is buffered
 
@@ -266,4 +266,4 @@ Bug reports and ideas are welcome in [Issues](https://github.com/HamzaNa1/lumen/
 
 ## License
 
-Lumen is released under the [MIT License](LICENSE). The desktop app bundles [Bun](https://bun.sh) and [FFmpeg](https://ffmpeg.org) under their respective licenses.
+Lumen is released under the [MIT License](LICENSE). The desktop app bundles [FFmpeg](https://ffmpeg.org) under its own license.

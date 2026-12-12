@@ -1,6 +1,6 @@
 # Lumen
 
-Lumen is a self-hosted media server. A Bun server scans library roots on its filesystem into a SQLite catalog and serves media to an Electron desktop app, which plays it with Bun and FFmpeg, and to a web app the server hosts at `/web`.
+Lumen is a self-hosted media server. A Bun server scans library roots on its filesystem into a SQLite catalog and serves media to an Electron desktop app, which plays it with FFmpeg, and to a web app the server hosts at `/web`.
 
 You can think of Lumen as a self-hosted alternative to Jellyfin and Plex.
 

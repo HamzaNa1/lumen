@@ -1,10 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import type { DecodeRequest } from "../../apps/desktop/src/decoder/worker";
+import { buffer } from "node:stream/consumers";
+import { type DecodeRequest, prepareSource } from "../../apps/desktop/src/main/player/FFmpeg";
 import { analyzeAudioTransition } from "./support/audio-transition";
 import { expect, repository, test } from "./support/server";
 
@@ -35,15 +36,11 @@ for (const codec of ["eac3", "ac3", "dca"] as const)
           stereo,
           force: false,
         };
-        const player = spawn("bun", [join(repository, "apps/desktop/src/decoder/worker.ts")]);
-        const closed = once(player, "close");
-        const chunks: Buffer[] = [];
-        player.stdout.on("data", (chunk) => chunks.push(chunk));
-        player.stdin.write(`${JSON.stringify(input)}\n`);
-        player.stderr.once("data", () => player.stdin.write("play\n"));
+        const controller = new AbortController();
         try {
-          expect((await closed)[0]).toBe(0);
-          const media = Buffer.concat(chunks);
+          const decoder = await prepareSource(input, controller.signal);
+          if (!decoder.open) throw new Error("Surround audio needs decoding");
+          const media = await buffer(decoder.open(() => {}));
           const params = execFileSync(
             "ffprobe",
             [
@@ -76,7 +73,7 @@ for (const codec of ["eac3", "ac3", "dca"] as const)
             contentType: "application/json",
           });
         } finally {
-          player.stdin.end();
+          controller.abort();
         }
       }
     } finally {

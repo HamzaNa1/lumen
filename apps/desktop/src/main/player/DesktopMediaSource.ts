@@ -19,12 +19,12 @@ import {
   resolveTrackSelection,
   type TrackKind,
 } from "@lumen/contracts";
-import type { SourceInfo } from "../../decoder/worker";
 import { ignoreFailure } from "../failures";
 import { type MediaFile, type MediaSpec, mediaSpecOf } from "../media-store/MediaFile";
 import type { MediaStore } from "../media-store/MediaStore";
 import { AdaptiveStream } from "./AdaptiveStream";
 import { decodeSource } from "./Decoder";
+import type { SourceInfo } from "./FFmpeg";
 import { MediaDecodeFailure, type MediaElement, MediaLoadCancelled } from "./MediaElement";
 import { startupRanges } from "./MediaPreload";
 import type { PlaybackBridge } from "./PlaybackBridge";
@@ -517,7 +517,7 @@ export class DesktopMediaSource {
         let source = registered.url;
         this.info = null;
         if (this.playsOriginal) {
-          const decoder = decodeSource(
+          const decoder = await decodeSource(
             {
               url: source,
               display: element.display,
@@ -529,20 +529,26 @@ export class DesktopMediaSource {
               force: this.forceDecode,
             },
             abort.signal,
-            (cue) => element.cue(cue),
-            (error) => {
-              if (abort.signal.aborted) return;
-              if (this.loading) loadFailure = error;
-              else element.onFailure?.(error);
-            },
-          );
-          this.info = await decoder.info.catch((cause) => {
+          ).catch((cause) => {
             throw transferError ?? cause;
           });
           assertCurrent();
-          if (this.info.local) {
+          this.info = decoder.info;
+          const open = decoder.open;
+          if (open) {
             const output = bridge.register({
-              open: decoder.open,
+              open: () => {
+                const stream = open((cue) => {
+                  if (!abort.signal.aborted) element.cue(cue);
+                });
+                stream.once("error", () => {
+                  if (abort.signal.aborted) return;
+                  const error = new MediaDecodeFailure("FFmpeg could not decode this file");
+                  if (this.loading) loadFailure = error;
+                  else element.onFailure?.(error);
+                });
+                return stream;
+              },
               active: () => !abort.signal.aborted && this.options.active(),
             });
             this.outputCapability = output.capability;
@@ -556,6 +562,7 @@ export class DesktopMediaSource {
             url: source,
             position: this.streaming ? 0 : position,
             adaptive: adaptive !== null,
+            fragmentType: this.info?.outputType ?? null,
             volume: this.volume,
             muted: this.muted,
             speed: this.speed,
