@@ -294,7 +294,9 @@ test("the network speed of a streamed file is never faster than the link, even a
   const reading = stream.file.read(0, 40 * CHUNK, new AbortController().signal);
   try {
     await reading.next();
-    await expect.poll(() => samples.length).toBeGreaterThan(0);
+    // A speed sample can arrive while the fetch is still reading ahead of the player.
+    await expect.poll(() => stream.file.listenerCount("reader")).toBeGreaterThan(0);
+    expect(samples.length).toBeGreaterThan(0);
     await link.fill(4 * CHUNK);
     for await (const _ of reading);
     for (const { bytes, milliseconds } of samples)

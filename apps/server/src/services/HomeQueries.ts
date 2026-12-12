@@ -39,20 +39,21 @@ export const homeItems = (userId: string, libraryIds: ReadonlyArray<string>) => 
 export const homeCardColumns = sql`id, libraryId, parentId, title, kind, durationMs, year,
   indexNumber, indexNumberEnd, resumePositionSeconds, artworkId, artworkRevision, seriesTitle, seasonNumber`;
 
-export const nextUpQuery = (
+const nextUpCandidates = (
   userId: string,
   libraryIds: ReadonlyArray<string>,
-  cutoff: number,
+  scope: { cutoff: number } | { showId: string },
 ) => sql`
   WITH items AS (${homeItems(userId, libraryIds)}),
   episodes AS (
     SELECT *, coalesce(indexNumberEnd, indexNumber) AS lastNumber FROM items
     WHERE kind = 'episode' AND showId IS NOT NULL AND seasonNumber > 0
+      ${"showId" in scope ? sql`AND showId = ${scope.showId}` : sql``}
   ),
-  active AS (
-    SELECT showId, max(activity) AS lastActivity FROM episodes
-    WHERE completed = 1 OR resumePositionSeconds > 0
-    GROUP BY showId HAVING max(activity) >= ${cutoff}
+  shows AS (
+    SELECT showId, max(activity) FILTER (WHERE completed = 1 OR resumePositionSeconds > 0) AS lastActivity
+    FROM episodes GROUP BY showId
+    ${"cutoff" in scope ? sql`HAVING lastActivity >= ${scope.cutoff}` : sql``}
   ),
   watched AS (
     SELECT *, row_number() OVER (PARTITION BY showId ORDER BY seasonNumber DESC, lastNumber DESC, id DESC) AS watchedRank
@@ -67,15 +68,28 @@ export const nextUpQuery = (
         CASE WHEN e.seasonNumber = w.seasonNumber AND e.indexNumber <= w.lastNumber
           THEN w.lastNumber + 1 ELSE e.indexNumber END,
         e.indexNumber DESC, e.lastNumber, e.id) AS nextRank
-    FROM episodes e JOIN active a ON a.showId = e.showId
+    FROM episodes e JOIN shows a ON a.showId = e.showId
     LEFT JOIN watched w ON w.showId = e.showId AND w.watchedRank = 1
     WHERE e.available = 1 AND e.completed = 0 AND e.indexNumber IS NOT NULL
       AND (w.id IS NULL OR e.seasonNumber > w.seasonNumber
         OR (e.seasonNumber = w.seasonNumber AND e.lastNumber > w.lastNumber))
   )
+`;
+
+export const nextUpQuery = (
+  userId: string,
+  libraryIds: ReadonlyArray<string>,
+  cutoff: number,
+) => sql`
+  ${nextUpCandidates(userId, libraryIds, { cutoff })}
   SELECT ${homeCardColumns} FROM candidates
   WHERE nextRank = 1 AND coalesce(resumePositionSeconds, 0) = 0
   ORDER BY lastWatched DESC, id DESC LIMIT 24
+`;
+
+export const showNextUpQuery = (userId: string, libraryId: string, showId: string) => sql`
+  ${nextUpCandidates(userId, [libraryId], { showId })}
+  SELECT ${homeCardColumns} FROM candidates WHERE nextRank = 1
 `;
 
 export const latestEpisodesQuery = (userId: string, libraryId: string) => sql`

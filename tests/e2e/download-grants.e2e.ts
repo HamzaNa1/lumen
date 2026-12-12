@@ -1,4 +1,4 @@
-import { readFile, utimes } from "node:fs/promises";
+import { readFile, rename, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, password, repository, test } from "./support/server";
 
@@ -189,12 +189,37 @@ test("changed files, revoked downloads, devices, permissions and library access 
   // Turning downloads off stops transfers in progress and refuses new downloads.
   const otherTicket = await issue(other?.id);
   expect(await fetchStatus(otherTicket)).toBe(200);
+  const offline = `${library.path}-offline`;
+  await rename(library.path, offline);
+  await server.scan(token, library.id);
+  const download = { downloadId: otherTicket.downloadId, revision: otherTicket.revision };
+  const playHeld = (
+    held: typeof download | null,
+    status: number,
+    accessToken = login.accessToken,
+  ) =>
+    server.api("/playback/sessions", {
+      token: accessToken,
+      body: { trackId: other?.id, download: held },
+      status,
+    });
+  await playHeld(null, 409);
+  await playHeld({ ...download, revision: "stale" }, 409);
+  await playHeld(download, 409, elsewhere.accessToken);
+  await playHeld(download, 201);
+  // A released desktop omits the download field and still uses its own granted bytes.
+  await server.play(login.accessToken, otherTicket.itemId);
+  expect(await fetchStatus(otherTicket)).toBe(404);
+  expect(await sync([otherTicket])).toEqual([expect.objectContaining({ status: "valid" })]);
   await server.api(`/users/${viewer.id}`, {
     token,
     method: "PATCH",
     status: 200,
     body: { canDownload: false },
   });
+  await playHeld(download, 409);
+  await rename(offline, library.path);
+  await server.scan(token, library.id);
   expect(await fetchStatus(otherTicket)).toBe(404);
   await server.api("/downloads", {
     token: login.accessToken,

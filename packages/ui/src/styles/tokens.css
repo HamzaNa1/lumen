@@ -1283,6 +1283,8 @@ button.nav-item {
 }
 .load-more {
   display: flex;
+  align-items: center;
+  gap: 8px;
   justify-content: center;
   padding: 28px 0 0;
   color: var(--text-tertiary);
@@ -2317,6 +2319,23 @@ button.nav-item {
 }
 .folder-row:hover {
   background: rgba(255, 255, 255, 0.035);
+}
+.folder-path {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.folder-warning,
+.media-unavailable {
+  margin: 0;
+  color: var(--warning-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.media-unavailable {
+  flex-basis: 100%;
+  text-wrap: pretty;
+  font-size: 14px;
 }
 .folder-row code {
   overflow: hidden;

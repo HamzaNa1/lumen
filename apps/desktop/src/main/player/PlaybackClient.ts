@@ -1,5 +1,11 @@
 import { type PlaybackSessionApi, ServerUnreachableError } from "@lumen/client";
-import type { PlayerSession, PreloadTicket, TrackChoiceInput, TrackMemory } from "@lumen/contracts";
+import type {
+  DownloadRevision,
+  PlayerSession,
+  PreloadTicket,
+  TrackChoiceInput,
+  TrackMemory,
+} from "@lumen/contracts";
 
 /**
  * What the player needs from wherever an item is played from: the server, or this device's
@@ -12,7 +18,10 @@ export interface PlaybackClient extends PlaybackSessionApi {
   readonly supportsTranscoding: boolean;
   /** Whether the server converts into pieces of several qualities; older servers do not. */
   readonly supportsAdaptive?: boolean;
-  readonly startPlayback: (itemId: string) => Promise<PlayerSession>;
+  readonly startPlayback: (
+    itemId: string,
+    download?: DownloadRevision | null,
+  ) => Promise<PlayerSession>;
   readonly saveTrackChoice: (
     sessionId: string,
     choice: TrackChoiceInput,
@@ -30,7 +39,7 @@ export interface PlaybackClient extends PlaybackSessionApi {
 export const withOfflineFallback = (
   online: PlaybackClient,
   offline: PlaybackClient,
-  playsOffline: (itemId: string) => boolean,
+  downloadForPlayback: (itemId: string) => { readonly complete: DownloadRevision | null } | null,
 ): PlaybackClient => {
   let current = online;
   return {
@@ -51,10 +60,11 @@ export const withOfflineFallback = (
     },
     startPlayback: async (itemId) => {
       current = online;
+      const download = downloadForPlayback(itemId);
       try {
-        return await online.startPlayback(itemId);
+        return await online.startPlayback(itemId, download?.complete ?? null);
       } catch (cause) {
-        if (!(cause instanceof ServerUnreachableError) || !playsOffline(itemId)) throw cause;
+        if (!(cause instanceof ServerUnreachableError) || download === null) throw cause;
         current = offline;
         return offline.startPlayback(itemId);
       }

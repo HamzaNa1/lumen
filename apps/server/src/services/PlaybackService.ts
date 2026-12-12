@@ -11,6 +11,7 @@ import {
   type PlaybackProgress,
   type PlaybackSession,
   type PreloadTicket,
+  type StartPlaybackBody,
   type TrackChoiceInput,
   type TrackMemory,
   type TrackPreferences,
@@ -24,7 +25,6 @@ import {
   devices,
   itemWatchStates,
   libraryRoots,
-  mediaSourceAvailability,
   mediaSources,
   playbackGrants,
   playbackProgress,
@@ -38,16 +38,23 @@ import {
 import { and, asc, desc, eq, gt, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Schema } from "effect";
 import { Context, Effect, Layer } from "effect";
-import { badRequest, conflict, forbidden, notFound, ServerError } from "../core/Errors";
+import {
+  badRequest,
+  conflict,
+  forbidden,
+  mediaUnavailable,
+  notFound,
+  ServerError,
+} from "../core/Errors";
 import { canonicalPath, isPathWithin } from "../core/Paths";
 import { hashToken, newOpaqueToken, newUuid } from "../core/Security";
-import type { HeartbeatBody, ProgressBody, StartPlaybackBody } from "../http/Schemas";
+import type { HeartbeatBody, ProgressBody } from "../http/Schemas";
 import { mediaType } from "../media/MediaType";
 import { AccessControl } from "./AccessControl";
 import type { AuthPrincipal } from "./AuthService";
-import { type AuthorizedMedia, makeDownloadGrants } from "./DownloadGrants";
+import { sourceAvailable } from "./CatalogColumns";
+import { type AuthorizedMedia, downloadedTrack, makeDownloadGrants } from "./DownloadGrants";
 
-type PlaybackInput = Schema.Schema.Type<typeof StartPlaybackBody>;
 type HeartbeatInput = Schema.Schema.Type<typeof HeartbeatBody>;
 type ProgressInput = Schema.Schema.Type<typeof ProgressBody>;
 
@@ -101,7 +108,7 @@ export interface PlaybackServiceShape {
   ) => Effect.Effect<TrackMemory, unknown>;
   readonly start: (
     principal: AuthPrincipal,
-    input: PlaybackInput,
+    input: StartPlaybackBody,
     nowMs: number,
   ) => Effect.Effect<PlaybackStartResponse, unknown>;
   readonly heartbeat: (
@@ -166,16 +173,61 @@ export const makePlaybackService = Effect.gen(function* () {
   const repositories = yield* Repositories;
   const access = yield* AccessControl;
   const trackMemory = yield* makeTrackMemoryStore;
-  const resolveTrack = Effect.fn("Playback.resolveTrack")(function* (requestedId: string) {
+  const resolveTrack = Effect.fn("Playback.resolveTrack")(function* (
+    requestedId: string,
+    activeTrackId: string | null = null,
+  ) {
     const row = yield* database
-      .select({ id: tracks.id })
+      .select({ id: tracks.id, available: sourceAvailable })
       .from(tracks)
-      .leftJoin(catalogItemSources, eq(catalogItemSources.sourceId, tracks.sourceId))
-      .where(or(eq(tracks.id, requestedId), eq(catalogItemSources.itemId, requestedId)))
+      .innerJoin(mediaSources, eq(mediaSources.id, tracks.sourceId))
+      .innerJoin(libraryRoots, eq(libraryRoots.id, mediaSources.rootId))
+      .leftJoin(
+        catalogItemSources,
+        and(
+          eq(catalogItemSources.sourceId, tracks.sourceId),
+          eq(catalogItemSources.itemId, requestedId),
+        ),
+      )
+      .where(
+        or(
+          eq(tracks.id, requestedId),
+          inArray(
+            tracks.sourceId,
+            database
+              .select({ id: catalogItemSources.sourceId })
+              .from(catalogItemSources)
+              .where(eq(catalogItemSources.itemId, requestedId)),
+          ),
+        ),
+      )
+      // A folder returning mid-session must not move heartbeats or progress to another track.
+      .orderBy(
+        desc(sql`${tracks.id} = ${activeTrackId}`),
+        desc(sourceAvailable),
+        desc(catalogItemSources.isPrimary),
+        asc(mediaSources.id),
+      )
       .limit(1)
       .get();
     if (row == null) return yield* notFound("Media source not found");
-    return row.id;
+    return row;
+  });
+
+  const playableTrack = Effect.fn("Playback.playableTrack")(function* (
+    principal: AuthPrincipal,
+    requestedId: string,
+    nowMs: number,
+    playback?: StartPlaybackBody,
+  ) {
+    const track = yield* resolveTrack(requestedId);
+    yield* access.requireTrack(principal, track.id, "playback:control", nowMs);
+    if (track.available) return track.id;
+    if (playback === undefined || playback.download === null) return yield* mediaUnavailable();
+    const local = yield* downloadedTrack(database, principal, requestedId, playback.download);
+    if (local === null) return yield* mediaUnavailable();
+    yield* access.requireTrack(principal, local, "playback:control", nowMs);
+    return local;
   });
 
   /** What a client needs to know about a file to play it, shared by playback and downloads. */
@@ -284,7 +336,7 @@ export const makePlaybackService = Effect.gen(function* () {
     >;
   });
 
-  const downloads = yield* makeDownloadGrants({ access, resolveTrack, describe: describeTrack });
+  const downloads = yield* makeDownloadGrants({ access, playableTrack, describe: describeTrack });
 
   const start: PlaybackServiceShape["start"] = Effect.fn("Playback.start")(
     function* (principal, input, nowMs) {
@@ -296,8 +348,7 @@ export const makePlaybackService = Effect.gen(function* () {
       if (device == null || device.revokedAtMs !== null)
         return yield* forbidden("Device is unavailable");
       if (input.trackId === null) return yield* badRequest("A source is required for direct play");
-      const trackId = yield* resolveTrack(input.trackId);
-      yield* access.requireTrack(principal, trackId, "playback:control", nowMs);
+      const trackId = yield* playableTrack(principal, input.trackId, nowMs, input);
       const watchVersion = yield* database
         .select({
           itemId: catalogItems.id,
@@ -381,7 +432,9 @@ export const makePlaybackService = Effect.gen(function* () {
       if (session.closedAtMs !== null || session.expiresAtMs <= nowMs)
         return yield* conflict("Playback session is closed");
       const activeTrackId =
-        input.activeTrackId === null ? null : yield* resolveTrack(input.activeTrackId);
+        input.activeTrackId === null
+          ? null
+          : (yield* resolveTrack(input.activeTrackId, session.activeTrackId)).id;
       const current = yield* database
         .select({ id: playbackGrants.id, trackId: playbackGrants.trackId })
         .from(playbackGrants)
@@ -483,6 +536,7 @@ export const makePlaybackService = Effect.gen(function* () {
       const session = yield* database
         .select({
           userId: playbackSessions.userId,
+          activeTrackId: playbackSessions.activeTrackId,
           expiresAtMs: playbackSessions.expiresAtMs,
           closedAtMs: playbackSessions.closedAtMs,
         })
@@ -494,7 +548,7 @@ export const makePlaybackService = Effect.gen(function* () {
         return yield* forbidden("Playback session belongs to another user");
       if (session.closedAtMs !== null || session.expiresAtMs <= nowMs)
         return yield* conflict("Playback session is closed");
-      const trackId = yield* resolveTrack(input.trackId);
+      const { id: trackId } = yield* resolveTrack(input.trackId, session.activeTrackId);
       yield* access.requireTrack(principal, trackId, "playback:control", nowMs);
       const result = yield* database.transaction((transaction) =>
         Effect.gen(function* () {
@@ -608,8 +662,7 @@ export const makePlaybackService = Effect.gen(function* () {
         return yield* conflict("Playback session is closed");
       if (session.activeTrackId === null)
         return yield* conflict("Nothing is playing in this session");
-      const trackId = yield* resolveTrack(itemId);
-      yield* access.requireTrack(principal, trackId, "playback:control", nowMs);
+      const trackId = yield* playableTrack(principal, itemId, nowMs);
       const playable = yield* describeTrack(principal, trackId);
       // One preload at a time: the grant for an earlier one goes.
       yield* database
@@ -667,7 +720,7 @@ export const makePlaybackService = Effect.gen(function* () {
     "Playback.authorizeTrack",
   )(function* (principal, itemOrTrackId, nowMs) {
     const missing = "Media source not found";
-    const trackId = yield* resolveTrack(itemOrTrackId);
+    const { id: trackId } = yield* resolveTrack(itemOrTrackId);
     yield* access
       .requireTrack(principal, trackId, "playback:control", nowMs)
       .pipe(
@@ -687,10 +740,7 @@ export const makePlaybackService = Effect.gen(function* () {
       .from(tracks)
       .innerJoin(mediaSources, eq(mediaSources.id, tracks.sourceId))
       .innerJoin(libraryRoots, eq(libraryRoots.id, mediaSources.rootId))
-      .leftJoin(mediaSourceAvailability, eq(mediaSourceAvailability.sourceId, mediaSources.id))
-      .where(
-        and(eq(tracks.id, trackId), sql`coalesce(${mediaSourceAvailability.isAvailable}, 1) = 1`),
-      )
+      .where(and(eq(tracks.id, trackId), sourceAvailable))
       .get();
     if (row == null || row.size == null) return yield* notFound(missing);
     const file = yield* resolveFile({ ...row, size: row.size }, missing);
@@ -715,10 +765,9 @@ export const makePlaybackService = Effect.gen(function* () {
       .innerJoin(tracks, eq(tracks.id, playbackGrants.trackId))
       .innerJoin(mediaSources, eq(mediaSources.id, tracks.sourceId))
       .innerJoin(libraryRoots, eq(libraryRoots.id, mediaSources.rootId))
-      .leftJoin(mediaSourceAvailability, eq(mediaSourceAvailability.sourceId, mediaSources.id))
       .where(
         and(
-          sql`coalesce(${mediaSourceAvailability.isAvailable}, 1) = 1`,
+          sourceAvailable,
           eq(playbackSessions.grantTokenHash, hashToken(grantToken)),
           eq(playbackGrants.trackId, trackId),
           isNull(playbackSessions.closedAtMs),

@@ -1,6 +1,10 @@
 import { Schema } from "effect";
+import { DownloadRevision } from "./downloads.ts";
 import { User } from "./schemas/auth.ts";
 import { NewPassword, UserRole, UtcMillis, Uuid } from "./schemas/common.ts";
+
+export const MEDIA_UNAVAILABLE_MESSAGE =
+  "This media is unavailable on the server. Try again later or ask an administrator to check the library folder.";
 
 export const ApiErrorCode = Schema.Literals([
   "bad_request",
@@ -8,6 +12,7 @@ export const ApiErrorCode = Schema.Literals([
   "forbidden",
   "not_found",
   "conflict",
+  "media_unavailable",
   "rate_limited",
   "internal",
 ]);
@@ -87,6 +92,13 @@ export const StartScanRequest = Schema.Struct({
   nowMs: UtcMillis,
 });
 export type StartScanRequest = Schema.Schema.Type<typeof StartScanRequest>;
+
+export const StartPlaybackBody = Schema.Struct({
+  trackId: Schema.NullOr(Uuid),
+  /** A completed copy on this device. Null means none, older desktops omit the field. */
+  download: Schema.optional(Schema.NullOr(DownloadRevision)),
+});
+export type StartPlaybackBody = Schema.Schema.Type<typeof StartPlaybackBody>;
 
 export const StartPlaybackRequest = Schema.Struct({
   deviceId: Uuid,

@@ -5,6 +5,7 @@ import {
   type CatalogItemDetails,
   catalogItemOf as catalogItem,
   firstUnwatchedEpisode,
+  MEDIA_UNAVAILABLE_MESSAGE,
   posterOf,
 } from "@lumen/contracts";
 import { Button, PosterFallback, posterHue, StatusState } from "@lumen/ui";
@@ -13,7 +14,13 @@ import { Link, useCanGoBack, useNavigate, useParams, useRouter } from "@tanstack
 import { ChevronLeft, ChevronRight, Play, Star } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { LoadMore } from "./BrowsePages";
-import { DeviceOnly, DownloadAllButton, DownloadButton, ShowDownloadRuleMenu } from "./Downloads";
+import {
+  DeviceOnly,
+  DownloadAllButton,
+  DownloadButton,
+  ShowDownloadRuleMenu,
+  useDownloadEntry,
+} from "./Downloads";
 import {
   episodeCode,
   episodeCount,
@@ -43,7 +50,7 @@ const playableKinds = new Set(["movie", "episode", "track"]);
 const useItemDetails = (itemId: string | null | undefined) => {
   const runtime = useRuntime();
   const { scope } = useWorkspace();
-  return useQuery(itemDetailsQuery(runtime, scope, itemId));
+  return useQuery({ ...itemDetailsQuery(runtime, scope, itemId), staleTime: 0 });
 };
 
 const useChildren = (parentId: string) => {
@@ -80,6 +87,52 @@ const PlayButton = ({
           ? `Resume from ${formatClock(resume)}`
           : `Resume ${episode}`}
     </Button>
+  );
+};
+
+const MediaActions = ({
+  details,
+  seasonNumber,
+}: {
+  readonly details: UseQueryResult<CatalogItemDetails> & { readonly data: CatalogItemDetails };
+  readonly seasonNumber?: number | null | undefined;
+}): React.ReactElement => {
+  const item = catalogItem(details.data);
+  const download = useDownloadEntry(item.id);
+  const { sources } = details.data;
+  const unavailable = sources.length > 0 && sources.every((source) => source.available === false);
+  return (
+    <>
+      {unavailable && download?.status !== "completed" ? (
+        <>
+          <span className="media-unavailable" role="status">
+            {details.isRefetchError
+              ? "Couldn’t check media availability. Try again."
+              : MEDIA_UNAVAILABLE_MESSAGE}
+          </span>
+          <Button
+            variant="primary"
+            size="lg"
+            disabled={details.isFetching}
+            onClick={() => void details.refetch()}
+          >
+            Check again
+          </Button>
+        </>
+      ) : (
+        <PlayButton item={item} seasonNumber={seasonNumber} />
+      )}
+      {item.kind === "movie" || item.kind === "episode" ? (
+        <>
+          <WatchedButton item={item} />
+          {!unavailable || download !== null ? (
+            <DeviceOnly>
+              <DownloadButton item={item} entry={download} />
+            </DeviceOnly>
+          ) : null}
+        </>
+      ) : null}
+    </>
   );
 };
 
@@ -286,7 +339,6 @@ const MovieDetails = ({ itemId }: { readonly itemId: string }): React.ReactEleme
   const details = useItemDetails(itemId);
   if (details.data === undefined) return <DetailsPending query={details} />;
   const { item } = details.data;
-  const current = catalogItem(details.data);
   return (
     <div className="details-page">
       <DetailsHeader
@@ -301,13 +353,7 @@ const MovieDetails = ({ itemId }: { readonly itemId: string }): React.ReactEleme
         }
         actions={
           <>
-            {playableKinds.has(item.kind) ? <PlayButton item={current} /> : null}
-            {item.kind === "movie" ? <WatchedButton item={current} /> : null}
-            {item.kind === "movie" ? (
-              <DeviceOnly>
-                <DownloadButton item={current} />
-              </DeviceOnly>
-            ) : null}
+            {playableKinds.has(item.kind) ? <MediaActions details={details} /> : null}
             {item.kind === "movie" && account.role === "admin" ? (
               <ItemSettings
                 itemId={item.id}
@@ -525,7 +571,6 @@ const EpisodeDetails = ({ itemId }: { readonly itemId: string }): React.ReactEle
   const show = season === undefined ? parent.data?.item : seasonShow.data?.item;
   if (details.data === undefined) return <DetailsPending query={details} landscape />;
   const { item } = details.data;
-  const current = catalogItem(details.data);
   return (
     <div className="details-page">
       <DetailsHeader
@@ -562,13 +607,7 @@ const EpisodeDetails = ({ itemId }: { readonly itemId: string }): React.ReactEle
           )
         }
         actions={
-          <>
-            <PlayButton item={current} seasonNumber={item.seasonNumber ?? season?.indexNumber} />
-            <WatchedButton item={current} />
-            <DeviceOnly>
-              <DownloadButton item={current} />
-            </DeviceOnly>
-          </>
+          <MediaActions details={details} seasonNumber={item.seasonNumber ?? season?.indexNumber} />
         }
       />
       <DetailsInfo details={details.data} />

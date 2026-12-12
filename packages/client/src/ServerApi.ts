@@ -6,7 +6,9 @@ import {
   type CatalogItem,
   CatalogItemDetails,
   type CatalogItemPage,
+  CatalogSearchResult,
   DirectoryListing,
+  type DownloadRevision,
   DownloadSyncResponse,
   type DownloadSyncResult,
   DownloadTicket,
@@ -14,8 +16,10 @@ import {
   type EpisodeOrderSelection,
   EpisodePlacement,
   HomeContent,
+  type HomeResult,
   JobLogEntry,
   type LibraryAccess,
+  LibraryRoot,
   type LibrarySummary,
   ManagedUser,
   MediaChapter,
@@ -32,6 +36,7 @@ import {
   type ServerDiscovery,
   ServerInfo,
   ServerVerifyResponse,
+  type StartPlaybackBody,
   type TrackChoiceInput,
   TrackMemory,
   TrackPreferences,
@@ -206,6 +211,11 @@ const scanRunSchema = Schema.Struct({
   errorMessage: Schema.NullOr(Schema.String),
   createdAtMs: Schema.Number,
 });
+
+// When no catalog items match, search can return music entities that have no item page.
+const isMusicSearchPage = Schema.is(
+  Schema.Struct({ items: Schema.NonEmptyArray(CatalogSearchResult) }),
+);
 
 const itemPageSchema = Schema.Struct({
   items: Schema.Array(
@@ -627,8 +637,17 @@ export class ServerApi {
     return this.request(`/api/v1/items?${query.toString()}`, {}, itemPageSchema);
   }
 
-  async home(): Promise<HomeContent> {
-    return this.request("/api/v1/home", {}, HomeContent);
+  async home(): Promise<HomeResult> {
+    try {
+      return await this.request("/api/v1/home", {}, HomeContent);
+    } catch (cause) {
+      if (
+        cause instanceof AuthenticationRequiredError ||
+        (cause instanceof ServerHttpError && (cause.status === 401 || cause.status === 403))
+      )
+        return null;
+      throw cause;
+    }
   }
 
   async itemDetails(itemId: string): Promise<CatalogItemDetails> {
@@ -707,10 +726,16 @@ export class ServerApi {
     });
   }
 
-  async search(query: string, libraryId: string | null = null): Promise<unknown> {
+  async search(
+    query: string,
+    libraryId: string | null = null,
+    cursor: string | null = null,
+  ): Promise<CatalogItemPage> {
     const params = new URLSearchParams({ q: query, limit: "50" });
     if (libraryId !== null) params.set("libraryId", libraryId);
-    return this.request(`/api/v1/search?${params.toString()}`);
+    if (cursor !== null) params.set("cursor", cursor);
+    const page = await this.request(`/api/v1/search?${params.toString()}`);
+    return isMusicSearchPage(page) ? { items: [], nextCursor: null } : decode(itemPageSchema, page);
   }
 
   async episodeOrder(itemId: string): Promise<EpisodeOrderOptions> {
@@ -926,8 +951,12 @@ export class ServerApi {
     await this.request(`/api/v1/libraries/${encodeURIComponent(libraryId)}`, { method: "DELETE" });
   }
 
-  async libraryRoots(libraryId: string): Promise<ReadonlyArray<unknown>> {
-    return this.request(`/api/v1/libraries/${encodeURIComponent(libraryId)}/roots`);
+  async libraryRoots(libraryId: string): Promise<ReadonlyArray<LibraryRoot>> {
+    return this.request(
+      `/api/v1/libraries/${encodeURIComponent(libraryId)}/roots`,
+      {},
+      Schema.Array(LibraryRoot),
+    );
   }
 
   async addLibraryRoot(input: AddLibraryRootInput): Promise<unknown> {
@@ -983,10 +1012,16 @@ export class ServerApi {
 
   // Playback sessions
 
-  async startPlayback(itemId: string): Promise<PlayerSession> {
+  async startPlayback(
+    itemId: string,
+    download: DownloadRevision | null = null,
+  ): Promise<PlayerSession> {
     return this.request(
       "/api/v1/playback/sessions",
-      jsonBody("POST", { trackId: itemId }),
+      jsonBody("POST", {
+        trackId: itemId,
+        ...(this.serverIdentity?.capabilities?.mediaAvailability === true ? { download } : {}),
+      } satisfies StartPlaybackBody),
       playerSessionSchema,
     );
   }

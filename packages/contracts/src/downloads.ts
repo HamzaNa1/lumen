@@ -41,10 +41,11 @@ export const DownloadTicket = Schema.Struct({
 });
 export type DownloadTicket = Schema.Schema.Type<typeof DownloadTicket>;
 
+export const DownloadRevision = Schema.Struct({ downloadId: Uuid, revision: Schema.String });
+export type DownloadRevision = Schema.Schema.Type<typeof DownloadRevision>;
+
 export const DownloadSyncRequest = Schema.Struct({
-  downloads: Schema.Array(Schema.Struct({ downloadId: Uuid, revision: Schema.String })).check(
-    Schema.isMaxLength(10_000),
-  ),
+  downloads: Schema.Array(DownloadRevision).check(Schema.isMaxLength(10_000)),
 });
 export type DownloadSyncRequest = Schema.Schema.Type<typeof DownloadSyncRequest>;
 

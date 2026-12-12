@@ -104,3 +104,16 @@ export async function pause(page: Page) {
     .poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.paused), often)
     .toBe(true);
 }
+
+// A media element can report the target time before the seek has finished.
+export const pausedPosition = (page: Page) =>
+  page
+    .locator("video")
+    .evaluate((video: HTMLVideoElement) =>
+      video.paused && !video.seeking ? video.currentTime : Number.NaN,
+    );
+
+export async function seekToStart(page: Page) {
+  await page.getByRole("slider", { name: "Playback position" }).press("Home");
+  await expect.poll(() => pausedPosition(page), often).toBe(0);
+}

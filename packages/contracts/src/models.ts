@@ -181,7 +181,7 @@ export const CatalogItemDetails = Schema.Struct({
     /** Sent with an episode of a show; left out for anything else and by older servers. */
     placement: Schema.optional(EpisodePlacement),
   }),
-  sources: Schema.Array(Schema.Unknown),
+  sources: Schema.Array(Schema.Struct({ available: Schema.optional(Schema.Boolean) })),
   watchState: Schema.NullOr(
     Schema.Struct({
       positionSeconds: Schema.Number,

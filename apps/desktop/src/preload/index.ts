@@ -56,7 +56,8 @@ const api: DesktopBridge = {
     setWatched: (itemId, completed) => invoke("library:set-watched", { itemId, completed }),
     nextUp: (itemId) => invoke("library:next-up", itemId),
     adjacentEpisodes: (itemId) => invoke("library:adjacent-episodes", itemId),
-    search: (query, libraryId = null) => invoke("library:search", { query, libraryId }),
+    search: (query, libraryId = null, cursor = null) =>
+      invoke("library:search", { query, libraryId, cursor }),
   },
   admin: {
     listUsers: () => invoke("admin:listUsers"),

@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   utimes,
   writeFile,
@@ -775,6 +776,11 @@ test("changed files are replaced, revoked downloads are deleted, and signing out
       .poll(async () => (await entryFor(page, itemId))?.status, { timeout: 60_000 })
       .toBe("completed");
   expect(await heldFiles(profile)).toHaveLength(2);
+
+  await rename(second.library.path, `${second.library.path}-offline`);
+  await server.scan(admin.accessToken, second.library.id, "full");
+  await playFromDownloads(page, "Other");
+  await leavePlayer(page);
 
   // The film is re-encoded on the server and the viewer loses the other library.
   await makeFilm(join(first.library.path, "Replacement.mp4"), 20, 900);

@@ -1,3 +1,4 @@
+import { MEDIA_UNAVAILABLE_MESSAGE } from "@lumen/contracts";
 import { Data } from "effect";
 
 export type ApiErrorCode =
@@ -6,6 +7,7 @@ export type ApiErrorCode =
   | "forbidden"
   | "not_found"
   | "conflict"
+  | "media_unavailable"
   | "rate_limited"
   | "payload_too_large"
   | "unsupported_media_type"
@@ -29,5 +31,11 @@ export const notFound = (message = "Not found") =>
   new ServerError({ status: 404, code: "not_found", message });
 export const conflict = (message: string) =>
   new ServerError({ status: 409, code: "conflict", message });
+export const mediaUnavailable = () =>
+  new ServerError({
+    status: 409,
+    code: "media_unavailable",
+    message: MEDIA_UNAVAILABLE_MESSAGE,
+  });
 export const internal = (message: string, cause?: unknown) =>
   new ServerError({ status: 500, code: "internal", message, cause });

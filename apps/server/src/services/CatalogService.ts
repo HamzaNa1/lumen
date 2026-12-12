@@ -1,4 +1,4 @@
-import { firstUnwatchedEpisode, nextEpisode, previousEpisode } from "@lumen/contracts";
+import { type CatalogItem, nextEpisode, previousEpisode } from "@lumen/contracts";
 import {
   albums,
   artists,
@@ -13,7 +13,7 @@ import {
   Database,
   itemFavorites,
   itemWatchStates,
-  mediaSourceAvailability,
+  libraryRoots,
   mediaSources,
   Repositories,
   tracks,
@@ -38,8 +38,10 @@ import {
   lastEpisode,
   resumePositionSeconds,
   showPlacement,
+  sourceAvailable,
 } from "./CatalogColumns";
 import { placeEpisodes, showEpisodes } from "./EpisodePlacement";
+import { showNextUpQuery } from "./HomeQueries";
 
 type WatchInput = Schema.Schema.Type<typeof WatchStateBody>;
 type FavoriteInput = Schema.Schema.Type<typeof FavoriteBody>;
@@ -309,9 +311,11 @@ export const makeCatalogService = Effect.gen(function* () {
         .get();
       if (show == null || show.kind !== "show") return yield* notFound("Series not found");
       yield* access.requireLibrary(principal, show.libraryId, "library:read", nowMs);
-      const episodes = yield* showEpisodes(database, itemId, principal.user.id);
-      const item = firstUnwatchedEpisode(episodes);
-      if (item === null) return { item };
+      const candidate = yield* database.get<CatalogItem>(
+        showNextUpQuery(principal.user.id, show.libraryId, itemId),
+      );
+      if (candidate == null) return { item: null };
+      const item = { ...candidate, completed: false };
       const [placed] = yield* placeEpisodes(database, principal.user.id, [item]);
       return { item: placed ?? item };
     },
@@ -390,13 +394,13 @@ export const makeCatalogService = Effect.gen(function* () {
         .select({
           id: mediaSources.id,
           generation: catalogItemSources.sourceGeneration,
-          available: mediaSourceAvailability.isAvailable,
+          available: sourceAvailable,
           size: mediaSources.fileSizeBytes,
           modifiedAtMs: mediaSources.modifiedAtMs,
         })
         .from(catalogItemSources)
         .innerJoin(mediaSources, eq(mediaSources.id, catalogItemSources.sourceId))
-        .leftJoin(mediaSourceAvailability, eq(mediaSourceAvailability.sourceId, mediaSources.id))
+        .innerJoin(libraryRoots, eq(libraryRoots.id, mediaSources.rootId))
         .where(eq(catalogItemSources.itemId, item.id))
         .orderBy(sql`${catalogItemSources.isPrimary} desc`, asc(mediaSources.id));
       const watchState = yield* database
@@ -417,10 +421,7 @@ export const makeCatalogService = Effect.gen(function* () {
       const [placed] = yield* placeEpisodes(database, principal.user.id, [item]);
       return {
         item: placed ?? item,
-        sources: sourceRows.map((source) => ({
-          ...source,
-          available: source.available ?? true,
-        })),
+        sources: sourceRows,
         watchState: watchState ?? null,
         isFavorite: favorite != null,
         metadataProviderConfigured,

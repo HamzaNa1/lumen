@@ -188,7 +188,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       nextUp: (itemId) => api.nextUp(itemId),
       adjacentEpisodes: (itemId) => api.adjacentEpisodes(itemId),
       setWatched: (itemId, completed) => api.setWatched(itemId, completed),
-      search: (query, libraryId) => api.search(query, libraryId),
+      search: (query, libraryId, cursor) => api.search(query, libraryId, cursor),
       episodeOrder: (itemId) => api.episodeOrder(itemId),
       setEpisodeOrder: (itemId, selection) => api.setEpisodeOrder(itemId, selection),
       matchOptions: (itemId, query) => api.matchOptions(itemId, query),

@@ -11,6 +11,7 @@ import {
   DownloadSettingsPatch,
   EpisodeOrderSelection,
   FrameStep,
+  IpcLibrarySearch,
   IpcPlayerSurfaceBounds,
   LibraryAccess,
   MetadataMatchSelection,
@@ -112,7 +113,7 @@ const playbackClient = (dependencies: IpcDependencies): PlaybackClient => {
   return online === undefined
     ? offline
     : withOfflineFallback(online, offline, (itemId) =>
-        dependencies.downloads.hasOffline(account.connectionId, itemId),
+        dependencies.downloads.downloadForPlayback(account.connectionId, itemId),
       );
 };
 
@@ -557,11 +558,8 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     activeClient(dependencies).adjacentEpisodes(decode(Schema.String, raw)),
   );
   handle("library:search", async (_event, raw) => {
-    const input = decode(
-      Schema.Struct({ query: Schema.String, libraryId: Schema.NullOr(Schema.String) }),
-      raw,
-    );
-    return activeClient(dependencies).search(input.query, input.libraryId);
+    const input = decode(IpcLibrarySearch, raw);
+    return activeClient(dependencies).search(input.query, input.libraryId, input.cursor);
   });
   handle("admin:listUsers", async () => activeClient(dependencies).users());
   handle("admin:createUser", async (_event, raw) =>

@@ -1,6 +1,24 @@
-import { artwork, catalogItemArtwork, catalogItems, itemWatchStates } from "@lumen/database";
+import {
+  artwork,
+  catalogItemArtwork,
+  catalogItems,
+  itemWatchStates,
+  libraryRootStates,
+  libraryRoots,
+  mediaSourceAvailability,
+  mediaSources,
+} from "@lumen/database";
 import { and, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
+
+// An unavailable root keeps its sources intact. Legacy rows may have no availability record.
+export const sourceAvailable = sql<boolean>`(
+  ${libraryRoots.isEnabled} = 1
+  and not exists (select 1 from ${libraryRootStates}
+    where ${libraryRootStates.rootId} = ${mediaSources.rootId} and ${libraryRootStates.isAvailable} = 0)
+  and not exists (select 1 from ${mediaSourceAvailability}
+    where ${mediaSourceAvailability.sourceId} = ${mediaSources.id} and ${mediaSourceAvailability.isAvailable} = 0)
+)`.mapWith(Boolean);
 
 type ArtworkRole = "poster" | "still" | "backdrop";
 

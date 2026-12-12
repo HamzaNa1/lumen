@@ -15,9 +15,10 @@ import type {
   EpisodeOrderOptions,
   EpisodeOrderSelection,
   FrameStep,
-  HomeContent,
+  HomeResult,
   JobLogEntry,
   LanServerCandidate,
+  LibraryRoot,
   LibrarySummary,
   ManagedUser,
   MetadataMatchOptions,
@@ -75,7 +76,7 @@ export interface AccountsRuntime {
 }
 
 export interface CatalogRuntime {
-  readonly home: () => Promise<HomeContent>;
+  readonly home: () => Promise<HomeResult>;
   readonly libraries: () => Promise<ReadonlyArray<LibrarySummary>>;
   readonly items: (libraryId: string, cursor?: string | null) => Promise<CatalogItemPage>;
   readonly itemDetails: (itemId: string) => Promise<CatalogItemDetails>;
@@ -83,7 +84,11 @@ export interface CatalogRuntime {
   readonly nextUp: (itemId: string) => Promise<CatalogItem | null>;
   readonly adjacentEpisodes: (itemId: string) => Promise<AdjacentEpisodes>;
   readonly setWatched: (itemId: string, completed: boolean) => Promise<void>;
-  readonly search: (query: string, libraryId?: string | null) => Promise<unknown>;
+  readonly search: (
+    query: string,
+    libraryId?: string | null,
+    cursor?: string | null,
+  ) => Promise<CatalogItemPage>;
   readonly episodeOrder: (itemId: string) => Promise<EpisodeOrderOptions>;
   readonly setEpisodeOrder: (
     itemId: string,
@@ -124,7 +129,7 @@ export interface AdminRuntime {
     input: UpdateLibraryInput & { readonly libraryId: string },
   ) => Promise<LibrarySummary>;
   readonly deleteLibrary: (libraryId: string) => Promise<unknown>;
-  readonly listRoots: (libraryId: string) => Promise<ReadonlyArray<unknown>>;
+  readonly listRoots: (libraryId: string) => Promise<ReadonlyArray<LibraryRoot>>;
   readonly addRoot: (input: AddLibraryRootInput) => Promise<unknown>;
   /** Swaps a library's folder for another; the old folder's catalog entries are removed. */
   readonly replaceRoot: (input: ReplaceLibraryRootInput) => Promise<unknown>;

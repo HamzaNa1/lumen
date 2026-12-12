@@ -18,6 +18,8 @@ export const LibraryRoot = Schema.Struct({
   libraryId: Uuid,
   path: NonEmptyText,
   isEnabled: Schema.Boolean,
+  isAvailable: Schema.optional(Schema.Boolean),
+  unavailableReason: Schema.optional(Schema.NullOr(Schema.String)),
   priority: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   createdAtMs: UtcMillis,
   updatedAtMs: UtcMillis,

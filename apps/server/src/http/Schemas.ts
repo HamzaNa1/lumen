@@ -1,4 +1,5 @@
 import {
+  ApiErrorCode,
   DevicePlatform,
   GrantCapability,
   LibraryAccess,
@@ -151,10 +152,6 @@ export const StartScanBody = Schema.Struct({
   mode: LibraryScanMode,
 });
 
-export const StartPlaybackBody = Schema.Struct({
-  trackId: Schema.NullOr(Identifier),
-});
-
 export const CreateDownloadBody = Schema.Struct({ itemId: Identifier });
 
 export const PreloadBody = Schema.Struct({ itemId: Identifier });
@@ -208,5 +205,9 @@ export const EventsQuery = Schema.Struct({
 
 export const EmptyBody = Schema.Struct({});
 export const IdBody = Schema.Struct({ id: Identifier });
-export const Message = Schema.Struct({ message: Schema.String, requestId: Schema.String });
+export const Message = Schema.Struct({
+  message: Schema.String,
+  requestId: Schema.String,
+  code: Schema.optional(ApiErrorCode),
+});
 export const Ack = Schema.Struct({ ok: Schema.Boolean, nowMs: UtcMillis });
