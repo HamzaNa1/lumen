@@ -63,27 +63,31 @@ test("CI change detection follows workspace dependents and fails open for unknow
     );
   };
   const all = { tests: "true", desktop: "true", server: "true", products: "server,desktop" };
-  for (const [path, expected] of [
-    ["README.md", { tests: "false", desktop: "false", server: "false", products: "" }],
-    [
-      "apps/server/src/main.ts",
-      { tests: "true", desktop: "false", server: "true", products: "server" },
-    ],
-    [
-      "apps/desktop/src/main.ts",
-      { tests: "true", desktop: "true", server: "false", products: "desktop" },
-    ],
-    ["packages/contracts/src/ipc.ts", all],
-    ["packages/client/src/index.ts", all],
-    ["new-workspace/source.ts", all],
-    [".github/workflows/checks.yml", all],
-    ["bun.lock", all],
+  const server = { tests: "true", desktop: "false", server: "true", products: "server" };
+  const desktop = { tests: "true", desktop: "true", server: "false", products: "desktop" };
+  for (const [paths, expected] of [
+    [["README.md"], { tests: "false", desktop: "false", server: "false", products: "" }],
+    [["apps/server/src/main.ts"], server],
+    [["apps/desktop/src/main.ts"], desktop],
+    [["apps/desktop/src/main.ts", "tests/e2e/media-streaming.e2e.ts"], desktop],
+    [["tests/e2e/desktop-route-manager.e2e.ts"], desktop],
+    [["tests/e2e/browser-controls.e2e.ts"], server],
+    [["apps/desktop/src/main.ts", "tests/e2e/catalog.e2e.ts"], all],
+    [["tests/e2e/mixed-playback.e2e.ts"], all],
+    [["tests/e2e/client-parity.e2e.ts"], all],
+    [["tests/e2e/unknown.e2e.ts"], all],
+    [["tests/e2e/support/server.ts"], all],
+    [["packages/contracts/src/ipc.ts"], all],
+    [["packages/client/src/index.ts"], all],
+    [["new-workspace/source.ts"], all],
+    [[".github/workflows/checks.yml"], all],
+    [["bun.lock"], all],
   ] as const) {
     const base = workspace.git("rev-parse", "HEAD");
-    workspace.write(path, "changed\n");
-    workspace.git("add", path);
-    workspace.git("commit", "-m", `Change ${path}`);
-    expect(classify(base)).toEqual(expected);
+    for (const path of paths) workspace.write(path, `changed from ${base}\n`);
+    workspace.git("add", ...paths);
+    workspace.git("commit", "-m", `Change ${paths.join(", ")}`);
+    expect(classify(base), paths.join(", ")).toEqual(expected);
   }
   const beforeRename = workspace.git("rev-parse", "HEAD");
   workspace.git("mv", "apps/desktop/src/main.ts", "docs-moved.md");

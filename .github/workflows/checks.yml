@@ -32,6 +32,7 @@ jobs:
             /scripts/ci-changes.ts
             /scripts/lib/ci-changes.ts
             /scripts/lib/products.ts
+            /scripts/lib/verification.ts
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
