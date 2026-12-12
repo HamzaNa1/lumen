@@ -25,7 +25,9 @@ import {
   ArrowDownToLine,
   CircleAlert,
   CircleCheck,
+  Clock,
   Download,
+  HardDrive,
   LoaderCircle,
   Pause,
   Pin,
@@ -37,6 +39,7 @@ import {
 import { type ReactNode, useEffect, useState } from "react";
 import { episodeCode, errorMessage, plural } from "./format";
 import { useRuntime } from "./Runtime";
+import { SettingsSection } from "./SettingsSection";
 import { PageHeader, useWorkspace } from "./Workspace";
 
 export const DOWNLOADS_KEY = ["downloads"] as const;
@@ -602,26 +605,8 @@ const unopenedOptions: ReadonlyArray<{
   { value: "never", label: "Never" },
 ];
 
-const Row = ({
-  label,
-  description,
-  children,
-}: {
-  readonly label: string;
-  readonly description?: ReactNode;
-  readonly children: ReactNode;
-}): React.ReactElement => (
-  <div className="settings-row">
-    <div className="settings-row-text">
-      <span>{label}</span>
-      {description === undefined ? null : <p>{description}</p>}
-    </div>
-    <div className="settings-row-value">{children}</div>
-  </div>
-);
-
 /** The free space at which downloads pause, as a share of the disk. */
-const FreeSpaceLimitRow = ({
+const FreeSpaceLimit = ({
   value,
   totalBytes,
   disabled,
@@ -644,52 +629,47 @@ const FreeSpaceLimitRow = ({
     if (next !== value) onCommit(next);
   };
   return (
-    <Row
-      label="Stop downloading when free space falls below"
-      description={
-        <>
-          Downloads pause until space frees up. Playback never stops for it.
-          {totalBytes > 0 ? (
-            <span className="free-space-hint">
-              {percent}% of {formatBytes(totalBytes)}: downloads pause at{" "}
-              {formatBytes(Math.ceil((totalBytes * percent) / 100))} free
-            </span>
-          ) : null}
-        </>
-      }
-    >
-      <input
-        className="free-space-range"
-        type="range"
-        aria-label="Free space limit"
-        min={MIN_FREE_SPACE_PERCENT}
-        max={MAX_FREE_SPACE_PERCENT}
-        step={1}
-        value={percent}
-        disabled={disabled}
-        onChange={(event) => setDraft(event.currentTarget.value)}
-        onPointerUp={(event) => commit(Number(event.currentTarget.value))}
-        onKeyUp={(event) => commit(Number(event.currentTarget.value))}
-      />
-      <label className="free-space-number">
+    <div className="field">
+      <span className="field-label">Free space limit</span>
+      <div className="free-space-controls">
         <input
-          type="number"
-          aria-label="Free space limit percent"
+          className="free-space-range"
+          type="range"
+          aria-label="Free space limit"
           min={MIN_FREE_SPACE_PERCENT}
           max={MAX_FREE_SPACE_PERCENT}
           step={1}
-          value={draft}
+          value={percent}
           disabled={disabled}
-          aria-invalid={!valid}
           onChange={(event) => setDraft(event.currentTarget.value)}
-          onBlur={() => (valid ? commit(parsed) : setDraft(String(value)))}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && valid) commit(parsed);
-          }}
+          onPointerUp={(event) => commit(Number(event.currentTarget.value))}
+          onKeyUp={(event) => commit(Number(event.currentTarget.value))}
         />
-        <span aria-hidden="true">%</span>
-      </label>
-    </Row>
+        <label className="free-space-number">
+          <input
+            type="number"
+            aria-label="Free space limit percent"
+            min={MIN_FREE_SPACE_PERCENT}
+            max={MAX_FREE_SPACE_PERCENT}
+            step={1}
+            value={draft}
+            disabled={disabled}
+            aria-invalid={!valid}
+            onChange={(event) => setDraft(event.currentTarget.value)}
+            onBlur={() => (valid ? commit(parsed) : setDraft(String(value)))}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && valid) commit(parsed);
+            }}
+          />
+          <span aria-hidden="true">%</span>
+        </label>
+      </div>
+      <p className="field-description">
+        {totalBytes > 0
+          ? `${percent}% of ${formatBytes(totalBytes)}: downloads pause at ${formatBytes(Math.ceil((totalBytes * percent) / 100))} free`
+          : "Downloads pause below this limit. Playback continues."}
+      </p>
+    </div>
   );
 };
 
@@ -709,54 +689,62 @@ export const DownloadSettingsSection = (): React.ReactElement | null => {
   if (runtime.downloads === null || state.data == null) return null;
   const { settings, usage } = state.data;
   return (
-    <div className="settings-card">
-      <Row
-        label="Streaming cache"
-        description="Keeps recently streamed video on this device so going back or rewatching doesn’t download it again. Downloads aren’t affected."
+    <div className="settings-stack">
+      <SettingsSection
+        icon={HardDrive}
+        title="Device storage"
+        description="Cache recent streams for replay. The free space limit pauses downloads without interrupting playback."
       >
-        {usage.cacheBytes > 0 ? (
-          <Button size="sm" variant="ghost" onClick={() => clear.mutate(undefined)}>
-            Clear {formatBytes(usage.cacheBytes)}
-          </Button>
-        ) : null}
-        <SelectField
-          label="Streaming cache"
-          hideLabel
-          value={settings.streamingCache}
-          disabled={update.isPending}
-          options={cacheOptions}
-          onValueChange={(streamingCache) => update.mutate({ streamingCache })}
-        />
-      </Row>
-      <FreeSpaceLimitRow
-        value={settings.minimumFreeSpacePercent}
-        totalBytes={usage.totalBytes}
-        disabled={update.isPending}
-        onCommit={(minimumFreeSpacePercent) => update.mutate({ minimumFreeSpacePercent })}
-      />
-      <Row
-        label="Delete watched downloads"
-        description="Downloads you keep are never deleted automatically."
+        <div className="settings-fields">
+          <div className="field">
+            <SelectField
+              label="Streaming cache"
+              value={settings.streamingCache}
+              disabled={update.isPending}
+              options={cacheOptions}
+              onValueChange={(streamingCache) => update.mutate({ streamingCache })}
+            />
+            {usage.cacheBytes > 0 ? (
+              <Button
+                className="clear-cache"
+                size="sm"
+                variant="ghost"
+                onClick={() => clear.mutate(undefined)}
+              >
+                Clear {formatBytes(usage.cacheBytes)}
+              </Button>
+            ) : null}
+          </div>
+          <FreeSpaceLimit
+            value={settings.minimumFreeSpacePercent}
+            totalBytes={usage.totalBytes}
+            disabled={update.isPending}
+            onCommit={(minimumFreeSpacePercent) => update.mutate({ minimumFreeSpacePercent })}
+          />
+        </div>
+      </SettingsSection>
+      <SettingsSection
+        icon={Clock}
+        title="Automatic cleanup"
+        description="Downloads marked to keep are never deleted automatically."
       >
-        <SelectField
-          label="Delete watched downloads"
-          hideLabel
-          value={settings.deleteWatchedAfter}
-          disabled={update.isPending}
-          options={watchedOptions}
-          onValueChange={(deleteWatchedAfter) => update.mutate({ deleteWatchedAfter })}
-        />
-      </Row>
-      <Row label="Remove downloads not opened in">
-        <SelectField
-          label="Remove downloads not opened in"
-          hideLabel
-          value={settings.removeUnopenedAfter}
-          disabled={update.isPending}
-          options={unopenedOptions}
-          onValueChange={(removeUnopenedAfter) => update.mutate({ removeUnopenedAfter })}
-        />
-      </Row>
+        <div className="settings-fields">
+          <SelectField
+            label="Delete watched downloads"
+            value={settings.deleteWatchedAfter}
+            disabled={update.isPending}
+            options={watchedOptions}
+            onValueChange={(deleteWatchedAfter) => update.mutate({ deleteWatchedAfter })}
+          />
+          <SelectField
+            label="Remove downloads not opened in"
+            value={settings.removeUnopenedAfter}
+            disabled={update.isPending}
+            options={unopenedOptions}
+            onValueChange={(removeUnopenedAfter) => update.mutate({ removeUnopenedAfter })}
+          />
+        </div>
+      </SettingsSection>
       {update.isError || clear.isError ? (
         <p className="form-error" role="alert">
           <CircleAlert aria-hidden="true" size={15} />

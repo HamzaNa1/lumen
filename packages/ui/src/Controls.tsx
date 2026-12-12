@@ -50,6 +50,7 @@ interface SelectFieldProps<T extends string> {
   readonly loading?: boolean;
   readonly placeholder?: string;
   readonly modal?: boolean;
+  readonly alignItemWithTrigger?: boolean;
 }
 
 export const SelectField = <T extends string>({
@@ -63,6 +64,7 @@ export const SelectField = <T extends string>({
   loading = false,
   placeholder = "Select an option",
   modal,
+  alignItemWithTrigger = true,
 }: SelectFieldProps<T>): React.ReactElement => (
   <Select.Root<T>
     value={value}
@@ -84,7 +86,11 @@ export const SelectField = <T extends string>({
       </Select.Trigger>
     </div>
     <Select.Portal>
-      <Select.Positioner className="select-positioner" sideOffset={6}>
+      <Select.Positioner
+        className="select-positioner"
+        sideOffset={6}
+        alignItemWithTrigger={alignItemWithTrigger}
+      >
         <Select.Popup className="select-popup">
           <Select.List>
             {options.map((option) => (

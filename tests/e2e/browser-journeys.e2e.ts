@@ -960,6 +960,38 @@ test("a rejected copied video retries with actual encoding", async ({ server, ad
   expect(await page.locator("video").getAttribute("src")).toContain("video=h264");
 });
 
+test("playback settings save languages and restore the saved quality when a change fails", async ({
+  server,
+  admin: _admin,
+  page,
+}) => {
+  await signIn(page, server);
+  const settings = await openSettings(page);
+  const original = settings.getByRole("radio", { name: "Original" });
+  const auto = settings.getByRole("radio", { name: "Auto" });
+  await expect(original).toBeChecked();
+  await page.route("**/api/v1/me/track-preferences", (route) => route.abort(), { times: 1 });
+  await original.press("ArrowRight");
+  await expect(settings.getByRole("alert")).toBeVisible();
+  await expect(original).toBeChecked();
+  await settings.getByRole("button", { name: "Retry" }).click();
+  await expect(auto).toBeChecked();
+  const audio = settings.getByRole("combobox", { name: "Preferred audio" });
+  await audio.click();
+  await page.getByRole("option", { name: "French", exact: true }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  const subtitles = settings.getByRole("combobox", { name: "Preferred subtitles" });
+  await subtitles.click();
+  await page.getByRole("option", { name: "English", exact: true }).click();
+  await expect(subtitles).toHaveText("English");
+  await expect(subtitles).toBeEnabled();
+  await page.reload();
+  await openSettings(page);
+  await expect(auto).toBeChecked();
+  await expect(audio).toHaveText("French");
+  await expect(subtitles).toHaveText("English");
+});
+
 test("administrators configure transcoding from Settings and persist changes", async ({
   server,
   admin: _admin,

@@ -8,7 +8,9 @@ import {
   Cpu,
   HardDrive,
   Info,
+  Languages,
   type LucideIcon,
+  Monitor,
   Play,
   Route,
   Server,
@@ -19,6 +21,7 @@ import { DownloadSettingsSection } from "./Downloads";
 import { errorMessage, hostOf } from "./format";
 import { useRuntime } from "./Runtime";
 import { ServerRoutesSection } from "./ServerRoutes";
+import { SettingsSection } from "./SettingsSection";
 import { TranscodingSettingsPanel } from "./TranscodingSettingsPanel";
 import { useClientVersions } from "./versions";
 import { ACCOUNTS_KEY, useWorkspace } from "./Workspace";
@@ -142,50 +145,60 @@ const TrackSettings = ({ connectionId }: { readonly connectionId: string }): Rea
     if (language !== null && !options.some((option) => option.value === language))
       options.push({ value: language, label: languageNames.of(language) ?? language });
   }
+  const value = update.isPending ? { ...preferences.data, ...update.variables } : preferences.data;
   return (
     <>
-      <SettingsRow
-        label="Preferred audio"
-        description="Used when this show or movie has no available saved choice."
+      <SettingsSection
+        title="Languages"
+        icon={Languages}
+        description="Saved choices for individual movies and shows take priority over these defaults."
       >
-        <SelectField
-          label="Preferred audio language"
-          hideLabel
-          value={preferences.data.audioLanguage}
-          disabled={update.isPending}
-          options={options}
-          onValueChange={(audioLanguage) => update.mutate({ audioLanguage })}
-        />
-      </SettingsRow>
-      <SettingsRow
-        label="Preferred subtitles"
-        description="Your saved show and movie choices stay in place when you change these settings."
-      >
-        <SelectField
-          label="Preferred subtitles"
-          hideLabel
-          value={preferences.data.subtitleLanguage ?? "off"}
-          disabled={update.isPending}
-          options={[{ value: "off", label: "Off" }, ...options]}
-          onValueChange={(value) =>
-            update.mutate({ subtitleLanguage: value === "off" ? null : value })
-          }
-        />
-      </SettingsRow>
-      {preferences.data.quality === undefined ? null : (
-        <SettingsRow
-          label="Quality"
-          description="Used when this show or movie has no saved choice. Original plays the file without converting it."
-        >
+        <div className="settings-fields">
           <SelectField
-            label="Quality"
-            hideLabel
-            value={preferences.data.quality}
+            label="Preferred audio"
+            alignItemWithTrigger={false}
+            value={value.audioLanguage ?? preferences.data.audioLanguage}
             disabled={update.isPending}
-            options={qualityOptions}
-            onValueChange={(quality) => update.mutate({ quality })}
+            options={options}
+            onValueChange={(audioLanguage) => update.mutate({ audioLanguage })}
           />
-        </SettingsRow>
+          <SelectField
+            label="Preferred subtitles"
+            alignItemWithTrigger={false}
+            value={value.subtitleLanguage ?? "off"}
+            disabled={update.isPending}
+            options={[{ value: "off", label: "Off" }, ...options]}
+            onValueChange={(next) =>
+              update.mutate({ subtitleLanguage: next === "off" ? null : next })
+            }
+          />
+        </div>
+      </SettingsSection>
+      {value.quality === undefined ? null : (
+        <SettingsSection
+          title="Video quality"
+          icon={Monitor}
+          description="Original plays the source file when possible. Auto adjusts quality to your connection."
+        >
+          <fieldset className="settings-quality">
+            <legend className="sr-only">Default video quality</legend>
+            {qualityOptions.map(({ value: quality, label }) => (
+              <label key={quality}>
+                <input
+                  type="radio"
+                  name="quality"
+                  value={quality}
+                  checked={value.quality === quality}
+                  aria-disabled={update.isPending}
+                  onChange={() => {
+                    if (!update.isPending) update.mutate({ quality });
+                  }}
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+        </SettingsSection>
       )}
       {update.isError ? (
         <p className="form-error" role="alert">
@@ -227,14 +240,12 @@ const SuperResolutionSetting = ({
   });
   if (typeof enabled.data !== "boolean") return null;
   return (
-    <div className="settings-row">
-      <SwitchField
-        label="RTX Video Super Resolution"
-        description="Upscales video to your display's resolution on your NVIDIA graphics card, which uses more power."
-        checked={enabled.data}
-        onCheckedChange={(checked) => update.mutate(checked)}
-      />
-    </div>
+    <SwitchField
+      label="RTX Video Super Resolution"
+      description="Upscales video to your display's resolution on your NVIDIA graphics card, which uses more power."
+      checked={enabled.data}
+      onCheckedChange={(checked) => update.mutate(checked)}
+    />
   );
 };
 
@@ -242,7 +253,7 @@ const ServerSettings = (): React.ReactElement => {
   const { account, openConnections } = useWorkspace();
   const { capabilities } = useRuntime();
   return (
-    <div className="settings-stack">
+    <SettingsSection icon={Server} title="Current server">
       <div className="settings-card">
         <SettingsRow label={account.serverName} description={hostOf(account.origin)}>
           {account.role === "admin" ? <RenameServer serverName={account.serverName} /> : null}
@@ -256,7 +267,7 @@ const ServerSettings = (): React.ReactElement => {
           </div>
         ) : null}
       </div>
-    </div>
+    </SettingsSection>
   );
 };
 
@@ -273,17 +284,19 @@ const AboutSettings = (): React.ReactElement => {
   });
   const mpv = client.data?.mpv ?? null;
   return (
-    <div className="settings-card">
-      <SettingsRow label="App">{client.data?.client ?? null}</SettingsRow>
-      <SettingsRow label="Server" description={account.serverName}>
-        {server.isPending
-          ? "Checking…"
-          : server.isError
-            ? "Unavailable"
-            : (server.data ?? "Unknown")}
-      </SettingsRow>
-      {mpv === null ? null : <SettingsRow label="MPV">{mpv.version ?? "Unknown"}</SettingsRow>}
-    </div>
+    <SettingsSection icon={Info} title="Versions">
+      <div className="settings-card">
+        <SettingsRow label="App">{client.data?.client ?? null}</SettingsRow>
+        <SettingsRow label="Server" description={account.serverName}>
+          {server.isPending
+            ? "Checking…"
+            : server.isError
+              ? "Unavailable"
+              : (server.data ?? "Unknown")}
+        </SettingsRow>
+        {mpv === null ? null : <SettingsRow label="MPV">{mpv.version ?? "Unknown"}</SettingsRow>}
+      </div>
+    </SettingsSection>
   );
 };
 
@@ -310,7 +323,7 @@ const useCategoryGroups = (): ReadonlyArray<{
       label: "Playback",
       icon: Play,
       content: () => (
-        <div className="settings-card">
+        <div className="settings-stack">
           <TrackSettings key={account.connectionId} connectionId={account.connectionId} />
           {superResolution === null ? null : <SuperResolutionSetting runtime={superResolution} />}
         </div>
@@ -329,14 +342,26 @@ const useCategoryGroups = (): ReadonlyArray<{
       id: "routes",
       label: "Routes",
       icon: Route,
-      content: () => <ServerRoutesSection account={account} />,
+      content: () => (
+        <SettingsSection
+          icon={Route}
+          title="Server addresses"
+          description="Add another address for the same server to stay connected across networks."
+        >
+          <ServerRoutesSection account={account} />
+        </SettingsSection>
+      ),
     });
   if (appUpdates !== null && updates.data?.automatic != null)
     client.push({
       id: "updates",
       label: "Updates",
       icon: CircleArrowUp,
-      content: () => <AppUpdateSettings updates={appUpdates} />,
+      content: () => (
+        <SettingsSection title="Desktop app" icon={CircleArrowUp}>
+          <AppUpdateSettings updates={appUpdates} />
+        </SettingsSection>
+      ),
     });
   client.push({ id: "about", label: "About", icon: Info, content: () => <AboutSettings /> });
   const serverCategories: Category[] = [];
@@ -411,7 +436,9 @@ export const SettingsDialog = ({
           <span aria-hidden="true">/</span>
           <h2>{current?.label}</h2>
         </div>
-        <div className="settings-dialog-body">{current?.content()}</div>
+        <div className="settings-dialog-body" key={current?.id}>
+          {current?.content()}
+        </div>
       </div>
     </Modal>
   );

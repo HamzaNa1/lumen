@@ -1,9 +1,11 @@
 import { TRANSCODING_LIMITS, type TranscodingSettings } from "@lumen/contracts";
 import { Button, Form, SelectField, SwitchField, TextField } from "@lumen/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Cpu, Gauge } from "lucide-react";
 import { useState } from "react";
 import { errorMessage } from "./format";
 import { useRuntime } from "./Runtime";
+import { SettingsSection } from "./SettingsSection";
 
 export const TranscodingSettingsPanel = ({ connectionId }: { readonly connectionId: string }) => {
   const runtime = useRuntime();
@@ -35,118 +37,136 @@ export const TranscodingSettingsPanel = ({ connectionId }: { readonly connection
         </div>
       ) : value ? (
         <Form
-          className="panel transcoding-form"
+          className="transcoding-form"
           onSubmit={(event) => {
             event.preventDefault();
             update.mutate(value);
           }}
         >
-          <fieldset disabled={update.isPending}>
-            <SwitchField
-              disabled={update.isPending}
-              label="Enable transcoding"
-              checked={value.enabled}
-              onCheckedChange={(enabled) => change({ enabled })}
-              description="Compatible media always plays directly."
-            />
-            <SelectField
-              disabled={update.isPending}
-              label="Video encoder"
-              value={value.encoder}
-              options={[
-                { value: "cpu", label: "CPU (software)" },
-                { value: "nvenc", label: "NVIDIA NVENC" },
-                { value: "vaapi", label: "VAAPI (Intel / AMD on Linux)" },
-              ]}
-              onValueChange={(encoder) =>
-                change({ encoder, gpus: encoder === "vaapi" ? ["/dev/dri/renderD128"] : ["0"] })
-              }
-            />
-            {value.encoder !== "cpu" ? (
-              <TextField
-                label="GPU devices"
-                value={value.gpus.join(",")}
-                onValueChange={(text) =>
-                  change({ gpus: text.split(",").map((item) => item.trim()) })
-                }
-                description={
-                  value.encoder === "vaapi"
-                    ? "Comma-separated render devices, e.g. /dev/dri/renderD128, /dev/dri/renderD129. Jobs go to the least busy device."
-                    : "Comma-separated GPU indices, e.g. 0,1. Jobs go to the least busy device."
-                }
+          <div className="transcoding-body">
+            <fieldset className="settings-stack" disabled={update.isPending}>
+              <SwitchField
+                disabled={update.isPending}
+                label="Enable transcoding"
+                checked={value.enabled}
+                onCheckedChange={(enabled) => change({ enabled })}
+                description="Convert media when a device needs a different format or quality."
               />
-            ) : null}
-            <div className="transcoding-limits">
-              <TextField
-                label="CPU threads per job"
-                type="number"
-                min={1}
-                max={TRANSCODING_LIMITS.threads}
-                value={String(value.threads)}
-                onValueChange={(text) => change({ threads: Number(text) })}
-                required
-              />
-              <TextField
-                label="Maximum concurrent jobs"
-                type="number"
-                min={1}
-                max={TRANSCODING_LIMITS.maxJobs}
-                value={String(value.maxJobs)}
-                onValueChange={(text) => change({ maxJobs: Number(text) })}
-                required
-              />
-              {value.encoder !== "cpu" ? (
-                <TextField
-                  label="Maximum jobs per GPU"
-                  type="number"
-                  min={1}
-                  max={TRANSCODING_LIMITS.gpuJobs}
-                  value={String(value.gpuJobs)}
-                  onValueChange={(text) => change({ gpuJobs: Number(text) })}
-                  required
+              <SettingsSection icon={Cpu} title="Encoding">
+                <div className="settings-fields">
+                  <SelectField
+                    disabled={update.isPending}
+                    label="Video encoder"
+                    value={value.encoder}
+                    options={[
+                      { value: "cpu", label: "CPU (software)" },
+                      { value: "nvenc", label: "NVIDIA NVENC" },
+                      { value: "vaapi", label: "VAAPI (Intel / AMD on Linux)" },
+                    ]}
+                    onValueChange={(encoder) =>
+                      change({
+                        encoder,
+                        gpus: encoder === "vaapi" ? ["/dev/dri/renderD128"] : ["0"],
+                      })
+                    }
+                  />
+                  <TextField
+                    label="FFmpeg executable"
+                    value={value.ffmpeg}
+                    onValueChange={(ffmpeg) => change({ ffmpeg })}
+                    required
+                    description="Use a name on the server’s PATH or a full path."
+                  />
+                </div>
+                {value.encoder !== "cpu" ? (
+                  <TextField
+                    label="GPU devices"
+                    value={value.gpus.join(",")}
+                    onValueChange={(text) =>
+                      change({ gpus: text.split(",").map((item) => item.trim()) })
+                    }
+                    description={
+                      value.encoder === "vaapi"
+                        ? "Separate render paths with commas. Lumen uses the least busy device."
+                        : "Separate GPU numbers with commas (e.g. 0,1). Lumen uses the least busy device."
+                    }
+                  />
+                ) : null}
+                <SwitchField
+                  disabled={update.isPending}
+                  label="Allow software video encoding"
+                  checked={value.softwareVideo}
+                  onCheckedChange={(softwareVideo) => change({ softwareVideo })}
+                  description="Required for CPU encoding and WebM output. Lumen won’t switch to CPU if a GPU fails."
                 />
-              ) : null}
-            </div>
-            <SwitchField
-              disabled={update.isPending}
-              label="Allow software video encoding"
-              checked={value.softwareVideo}
-              onCheckedChange={(softwareVideo) => change({ softwareVideo })}
-              description="Required for CPU encoding and browsers that need WebM output. Hardware failures do not automatically fall back to CPU."
-            />
-            <TextField
-              label="FFmpeg executable"
-              value={value.ffmpeg}
-              onValueChange={(ffmpeg) => change({ ffmpeg })}
-              required
-              description="Executable name on the server’s PATH or an absolute path."
-            />
-          </fieldset>
-          {update.isError ? (
-            <p role="alert" className="form-error">
-              {errorMessage(update.error, "Could not save transcoding settings")}
-            </p>
-          ) : null}
-          {update.isSuccess ? (
-            <p role="status" className="form-success">
-              Transcoding settings saved.
-            </p>
-          ) : null}
-          <div className="dialog-actions">
-            <Button
-              variant="ghost"
-              disabled={draft === null || update.isPending}
-              onClick={() => {
-                setDraft(null);
-                update.reset();
-              }}
-            >
-              Discard changes
-            </Button>
-            <Button type="submit" variant="primary" disabled={draft === null || update.isPending}>
-              {update.isPending ? "Saving…" : "Save transcoding settings"}
-            </Button>
+              </SettingsSection>
+              <SettingsSection icon={Gauge} title="Job limits">
+                <div className="settings-fields">
+                  <TextField
+                    label="CPU threads per job"
+                    type="number"
+                    min={1}
+                    max={TRANSCODING_LIMITS.threads}
+                    value={String(value.threads)}
+                    onValueChange={(text) => change({ threads: Number(text) })}
+                    required
+                  />
+                  <TextField
+                    label="Maximum concurrent jobs"
+                    type="number"
+                    min={1}
+                    max={TRANSCODING_LIMITS.maxJobs}
+                    value={String(value.maxJobs)}
+                    onValueChange={(text) => change({ maxJobs: Number(text) })}
+                    required
+                  />
+                  {value.encoder !== "cpu" ? (
+                    <TextField
+                      label="Maximum jobs per GPU"
+                      type="number"
+                      min={1}
+                      max={TRANSCODING_LIMITS.gpuJobs}
+                      value={String(value.gpuJobs)}
+                      onValueChange={(text) => change({ gpuJobs: Number(text) })}
+                      required
+                    />
+                  ) : null}
+                </div>
+              </SettingsSection>
+            </fieldset>
           </div>
+          <footer className="transcoding-footer">
+            {update.isError ? (
+              <p role="alert" className="form-error">
+                {errorMessage(update.error, "Could not save transcoding settings")}
+              </p>
+            ) : null}
+            {update.isSuccess ? (
+              <p role="status" className="form-success">
+                Transcoding settings saved.
+              </p>
+            ) : null}
+            <div className="dialog-actions">
+              <Button
+                variant="ghost"
+                disabled={draft === null || update.isPending}
+                onClick={() => {
+                  setDraft(null);
+                  update.reset();
+                }}
+              >
+                Discard changes
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                aria-label="Save transcoding settings"
+                disabled={draft === null || update.isPending}
+              >
+                {update.isPending ? "Saving…" : "Save"}
+              </Button>
+            </div>
+          </footer>
         </Form>
       ) : null}
     </>
