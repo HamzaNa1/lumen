@@ -1,9 +1,26 @@
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Locator } from "@playwright/test";
 import { connectDesktop, desktopPlayerPage, expect, test } from "./support/desktop";
 import { NetworkProxy } from "./support/proxy";
 import { repository } from "./support/server";
+
+// Normalize the subtitle canvas to a small grid so the same checks cover every display scale.
+const painted = (canvas: Locator, x = 0, y = 0, width = 64, height = 36) =>
+  canvas.evaluate(
+    (element, { x, y, width, height }) => {
+      const sample = document.createElement("canvas");
+      sample.width = 64;
+      sample.height = 36;
+      const context = sample.getContext("2d");
+      if (!context) throw new Error("Missing canvas context");
+      context.drawImage(element as HTMLCanvasElement, 0, 0, 64, 36);
+      const pixels = context.getImageData(x, y, width, height).data;
+      return pixels.reduce((max, value, i) => (i % 4 === 3 ? Math.max(value, max) : max), 0);
+    },
+    { x, y, width, height },
+  );
 
 test("real multitrack media exposes languages and roles and remembers independent choices after reopening", async ({
   server,
@@ -54,6 +71,9 @@ More words
       "1:s",
       "-c",
       "copy",
+      // FFmpeg 6 shifts the whole MKV by 21 ms if it keeps the negative AAC priming packet.
+      "-bsf:a",
+      "noise=drop='lt(pts,0)'",
       "-metadata:s:a:0",
       "language=eng",
       "-metadata:s:a:1",
@@ -174,10 +194,15 @@ More words
         text: "Third subtitle\nMore words",
       },
     ]);
+    const canvas = desktop.page.locator("canvas.player-text");
+    await expect.poll(() => painted(canvas)).toBeGreaterThan(0);
     await desktop.page.evaluate((id) => window.lumen.player.seek(id, 11), sessionId);
     await expect(captions).toBeEmpty();
+    await expect(canvas).toBeHidden();
     await desktop.page.evaluate((id) => window.lumen.player.seek(id, 13), sessionId);
     await expect(captions).toHaveText("Third subtitle More words");
+    await expect(canvas).toBeVisible();
+    await expect.poll(() => painted(canvas)).toBeGreaterThan(0);
     await desktop.page.evaluate(() => window.lumen.player.stop());
     await desktop.page.evaluate((itemId) => window.lumen.player.start(itemId), state?.itemId ?? "");
     await expect
@@ -290,6 +315,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Wait by the entrance to the garden, Annie{*}-chan{*}.
 Dialogue: 1,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\an8}Above {\i1}the{\i0} picture
 Dialogue: 2,0:00:06.00,0:00:09.00,Default,,0,0,0,,We should hurry back,\Nbefore the last train leaves.
+Dialogue: 0,0:00:06.00,0:00:09.00,Default,,0,0,0,,{\an7\pos(0,0)\clip(500,200,600,300)\bord0\p1}m 0 0 l 1280 0 1280 720 0 720
 Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
 `,
   );
@@ -330,8 +356,11 @@ Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
       if (!state) throw new Error("Missing player");
       await player.seek(state.sessionId, t);
     }, t);
+  const canvas = layer.locator("canvas.player-ass");
   await seek(7);
   await expect(layer).toContainText("before the last train leaves.");
+  await expect.poll(() => painted(canvas, 27, 12, 1, 1)).toBeGreaterThan(240);
+  expect(await painted(canvas, 32, 12, 1, 1)).toBe(0);
   await seek(11);
   await page.evaluate(async () => {
     const player = window.lumen.player;
@@ -342,18 +371,7 @@ Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
   });
 
   await expect(layer).toContainText("Positioned");
-  const point = await layer.getByText("Positioned", { exact: true }).evaluate((span) => {
-    const v = document.querySelector("video");
-    if (!v) throw new Error("Missing video");
-    const scale = Math.min(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight);
-    const box = span.getBoundingClientRect();
-    const frame = v.getBoundingClientRect();
-    return {
-      x: 0.5 + (box.x + box.width / 2 - frame.x - frame.width / 2) / (scale * v.videoWidth),
-      y: 0.5 + (box.y + box.height / 2 - frame.y - frame.height / 2) / (scale * v.videoHeight),
-    };
-  });
-  expect(point.x).toBeCloseTo(0.25, 1);
-  expect(point.y).toBeCloseTo(0.25, 1);
+  await expect.poll(() => painted(canvas, 15, 8, 2, 2)).toBeGreaterThan(0);
+  expect(await painted(canvas, 27, 12, 1, 1)).toBe(0);
   await page.evaluate(() => window.lumen.player.stop());
 });

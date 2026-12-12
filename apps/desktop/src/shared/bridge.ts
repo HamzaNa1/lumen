@@ -14,6 +14,7 @@ import type {
 import type {
   AudioOutput,
   FrameStep,
+  MediaCommand,
   PlaybackInfo,
   PlayerState,
   TrackKind,
@@ -35,6 +36,9 @@ export interface DesktopBridge {
   readonly admin: AdminRuntime;
   readonly downloads: DownloadsRuntime;
   readonly player: {
+    readonly onSubtitle: (
+      callback: (cue: Extract<MediaCommand, { kind: "cue" }> | null) => void,
+    ) => Unsubscribe;
     readonly onFailure: (callback: (message: string) => void) => Unsubscribe;
     readonly resetTrack: (sessionId: string, kind: TrackKind) => Promise<PlayerState>;
     readonly retryTrackMemory: (sessionId: string) => Promise<PlayerState>;

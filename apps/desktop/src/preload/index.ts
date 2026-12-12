@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { DesktopBridge } from "../shared/bridge";
-import { releaseVideoSurface } from "./videoSurface";
+import { onSubtitle, releaseVideoSurface } from "./videoSurface";
 
 // The main process validates every argument and shapes every result, so a channel's result is
 // trusted to have the type the bridge declares for it.
@@ -99,6 +99,7 @@ const api: DesktopBridge = {
     artwork: (id) => invoke("downloads:artwork", id),
   },
   player: {
+    onSubtitle,
     onFailure: subscribe("player:failure"),
     resetTrack: (sessionId, kind) => invoke("player:reset-track", { sessionId, kind }),
     retryTrackMemory: (sessionId) => invoke("player:retry-track-memory", sessionId),

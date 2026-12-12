@@ -1,8 +1,8 @@
 import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
 import { ipcRenderer } from "electron";
 import Hls from "hls.js";
+import type { DesktopBridge } from "../shared/bridge";
 import { attachFragments } from "./fragmentStream";
-import { createSubtitles } from "./subtitles";
 
 let current: HTMLVideoElement | null = null;
 let hls: Hls | null = null;
@@ -10,7 +10,13 @@ let stopFragments: (() => void) | null = null;
 let generation = 0;
 let lastPause = 0;
 let cancelLoad: (() => void) | null = null;
-let subtitles: ReturnType<typeof createSubtitles> | null = null;
+let subtitleListener: Parameters<DesktopBridge["player"]["onSubtitle"]>[0] | undefined;
+export const onSubtitle: DesktopBridge["player"]["onSubtitle"] = (listener) => {
+  subtitleListener = listener;
+  return () => {
+    if (subtitleListener === listener) subtitleListener = undefined;
+  };
+};
 
 function contains(ranges: TimeRanges, position: number) {
   for (let i = 0; i < ranges.length; i++) {
@@ -49,8 +55,7 @@ export const releaseVideoSurface = () => {
   cancelLoad = null;
   const video = current;
   current = null;
-  subtitles?.destroy();
-  subtitles = null;
+  subtitleListener?.(null);
   hls?.destroy();
   hls = null;
   stopFragments?.();
@@ -161,8 +166,7 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       video.currentTime = command.position;
       break;
     case "cue":
-      subtitles ??= createSubtitles(video, command.ass);
-      subtitles.add(command);
+      subtitleListener?.(command);
       return;
   }
   reply();

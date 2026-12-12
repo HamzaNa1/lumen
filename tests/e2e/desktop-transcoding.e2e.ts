@@ -548,12 +548,15 @@ test("the last toolbar click wins when resume is still in flight", async ({
   const video = page.locator("video");
   const toolbar = page.locator(".media-player-console");
   const settings = page.locator(".media-player-settings > button");
+  const windowHandle = await app.browserWindow(page);
   const idle = async () => {
+    // Windows reports fullscreen before Chromium has laid out the new viewport.
+    const size = await windowHandle.evaluate((window) => window.getContentSize());
+    await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual(size);
     await page.mouse.move(350, 300);
     await page.clock.fastForward(4000);
     await expect(toolbar).toBeHidden();
   };
-  const windowHandle = await app.browserWindow(page);
   // A small CI display can already be at the app's minimum. Start smaller so resize really fires.
   await windowHandle.evaluate((window) => {
     if (window.isMaximized()) window.unmaximize();

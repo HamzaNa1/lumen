@@ -32,6 +32,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    worker: { format: "es" },
     plugins: [react()],
     resolve: {
       // Most specific first: a longer specifier must not be caught by its package's alias.

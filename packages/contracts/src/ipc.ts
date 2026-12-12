@@ -79,7 +79,7 @@ export type MediaCommand =
       start: number;
       end: number;
       text: string;
-      ass?: { header: string; offset: number };
+      ass?: { header: string; offset: number; fonts: Uint8Array[] };
     };
 
 export interface MediaSample {

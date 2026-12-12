@@ -15,12 +15,18 @@
   background: #000;
   object-fit: contain;
 }
-.watch-surface .player-ass {
+.watch-surface .player-ass,
+.watch-surface .player-text {
   position: absolute;
-  inset: 0;
-  overflow: hidden;
   pointer-events: none;
-  contain: paint;
+}
+.watch-surface .player-text {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.watch-surface:has(+ .player-overlay .controls-visible) .player-text {
+  transform: translateY(min(0px, calc(4.72vh - 92px)));
 }
 /* Let subtitles use the letterbox and leave room for the visible transport controls. */
 .watch-surface .player-subtitles {

@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { hdrToSdr, hdrTransfer, type MediaCommand } from "@lumen/contracts";
 
@@ -19,6 +20,8 @@ type Stream = {
   index: number;
   codec_name: string;
   codec_type: string;
+  tags?: { filename?: string };
+  extradata_size?: number;
   channels?: number;
   channel_layout?: string;
   width?: number;
@@ -67,14 +70,32 @@ async function captions(
   stream: Readable,
   position: number,
   ass: boolean,
+  fontSizes: number[],
   send: (cue: Cue) => void,
 ) {
   // Send the script's styles once, with the first cue that survives the seek.
   let header: string | null = ass ? "" : null;
   let block = "";
-  stream.setEncoding("utf8");
-  for await (const bytes of stream) {
-    block += String(bytes).replaceAll("\r", "");
+  // FFmpeg writes attachments in stream order before the first subtitle packet.
+  const fonts = fontSizes.map((size) => new Uint8Array(size));
+  let index = 0,
+    offset = 0;
+  const decoder = new StringDecoder("utf8");
+  for await (let bytes of stream) {
+    while (bytes.length) {
+      const font = fonts[index];
+      if (!font) break;
+      const count = Math.min(font.length - offset, bytes.length);
+      font.set(bytes.subarray(0, count), offset);
+      offset += count;
+      bytes = bytes.subarray(count);
+      if (offset === font.length) {
+        index++;
+        offset = 0;
+      }
+    }
+    if (!bytes.length) continue;
+    block += decoder.write(bytes).replaceAll("\r", "");
     if (block.length > 1024 * 1024) throw new Error("Subtitle cue too large");
     const parts = block.split(ass ? "\n" : "\n\n");
     block = parts.pop() ?? "";
@@ -94,7 +115,7 @@ async function captions(
           start,
           end,
           text: ass ? cue : lines.join("\n"),
-          ...(header === null ? {} : { ass: { header, offset: position } }),
+          ...(header === null ? {} : { ass: { header, offset: position, fonts } }),
         });
         header = null;
       }
@@ -131,7 +152,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       "-v",
       "error",
       "-show_entries",
-      "stream=index,codec_name,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,avg_frame_rate:stream_disposition=attached_pic:format=format_name",
+      "stream=index,codec_name,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,avg_frame_rate,extradata_size:stream_tags=filename:stream_disposition=attached_pic:format=format_name",
       "-of",
       "json",
       ...input,
@@ -208,6 +229,23 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   const preroll = subtitle && !bitmap ? Math.min(request.position, 5) : 0;
   const inputStart = request.position - preroll;
   if (inputStart > 0) args.push("-ss", String(inputStart));
+  const ass = subtitle?.codec_name === "ass" || subtitle?.codec_name === "ssa";
+  const fontSizes: number[] = [];
+  if (ass) {
+    let remaining = 16 * 1024 * 1024;
+    for (const stream of streams) {
+      if (
+        stream.codec_type !== "attachment" ||
+        !/\.(ttf|otf|ttc|otc)$/iu.test(stream.tags?.filename ?? "")
+      )
+        continue;
+      const size = stream.extradata_size ?? 0;
+      if (size <= 0 || size > remaining || fontSizes.length >= 64) continue;
+      remaining -= size;
+      fontSizes.push(size);
+      args.push(`-dump_attachment:${stream.index}`, "pipe:2");
+    }
+  }
   args.push(...input);
   if (preroll > 0) args.push("-ss", String(preroll));
   if (video) {
@@ -275,7 +313,6 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "mp4",
     "pipe:1",
   );
-  const ass = subtitle?.codec_name === "ass" || subtitle?.codec_name === "ssa";
   if (subtitle && !bitmap)
     // Keep preroll on the source clock or the SRT muxer shifts every cue to avoid negative times.
     args.push(
@@ -311,7 +348,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       { objectMode: false },
     );
     child.once("error", (error) => output.destroy(error));
-    void captions(child.stderr, request.position, ass, onCue).catch((error: Error) =>
+    void captions(child.stderr, request.position, ass, fontSizes, onCue).catch((error: Error) =>
       output.destroy(error),
     );
     return output;
