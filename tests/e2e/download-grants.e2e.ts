@@ -292,9 +292,11 @@ test("offline watch progress applies only over older state and reaches download 
   const seenAt = Date.now();
   await put({ positionSeconds: 12, completed: false });
   // Progress a device saw before the latest change loses to it.
-  await put({ positionSeconds: 3, completed: false, observedAtMs: seenAt - 60_000 });
+  await put({ positionSeconds: 7, completed: false, observedAtMs: seenAt - 60_000 });
   expect(await watchState()).toMatchObject({ positionSeconds: 12, completed: false });
   await server.advanceTime(60_000);
+  await put({ positionSeconds: 3, completed: false, observedAtMs: Date.now() + 10_000 });
+  expect(await watchState()).toMatchObject({ positionSeconds: 12, completed: false });
   await put({ positionSeconds: 20, completed: true, observedAtMs: Date.now() + 30_000 });
   expect(await watchState()).toMatchObject({ positionSeconds: 20, completed: true });
   const [synced] = (

@@ -14,6 +14,7 @@ import {
   type PreloadTicket,
   type StartPlaybackBody,
   type SubtitleRequest,
+  shouldSaveWatchProgress,
   type TrackChoiceInput,
   type TrackMemory,
   type TrackPreferences,
@@ -610,6 +611,10 @@ export const makePlaybackService = Effect.gen(function* () {
               },
             })
             .returning();
+          if (updated === undefined)
+            return yield* Effect.die(new Error("Progress upsert returned no row"));
+          const completed = isWatchCompleted(input.positionMs, input.durationMs);
+          if (!shouldSaveWatchProgress(input.positionMs, completed)) return updated;
           const watchVersion = yield* transaction
             .select()
             .from(serverPlaybackWatchVersions)
@@ -622,7 +627,6 @@ export const makePlaybackService = Effect.gen(function* () {
             .get();
           if (watchVersion != null) {
             const positionSeconds = Math.round(input.positionMs / 1000);
-            const completed = isWatchCompleted(input.positionMs, input.durationMs);
             yield* transaction
               .insert(itemWatchStates)
               .values({
@@ -645,8 +649,6 @@ export const makePlaybackService = Effect.gen(function* () {
                 setWhere: eq(itemWatchStates.manualVersion, watchVersion.manualVersion),
               });
           }
-          if (updated === undefined)
-            return yield* Effect.die(new Error("Progress upsert returned no row"));
           return updated;
         }),
       );

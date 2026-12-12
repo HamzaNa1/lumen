@@ -368,17 +368,12 @@ test("direct play streams the file and reports progress and track choices to Lum
     status: 204,
   });
   const native = (id: string) =>
-    server.api<{ watchState: { positionSeconds: number } }>(`/items/${dashed(id)}`, {
+    server.api<{ watchState: { positionSeconds: number } | null }>(`/items/${dashed(id)}`, {
       token: admin.accessToken,
     });
-  expect((await native(movie.id)).watchState.positionSeconds).toBe(3);
-  const resume = await jellyfin.call("/UserItems/Resume", { spec: "/UserItems/Resume" });
-  expect(resume.Items).toEqual([
-    expect.objectContaining({
-      Id: movie.id,
-      UserData: expect.objectContaining({ PlaybackPositionTicks: 30_000_000 }),
-    }),
-  ]);
+  expect((await native(movie.id)).watchState).toBeNull();
+  const resume = () => jellyfin.call("/UserItems/Resume", { spec: "/UserItems/Resume" });
+  expect((await resume()).Items).toEqual([]);
 
   // A subtitle chosen in a Jellyfin app is what Lumen's own players pick next time.
   const memory = async () => {
@@ -399,10 +394,16 @@ test("direct play streams the file and reports progress and track choices to Lum
   });
   await jellyfin.call("/Sessions/Playing/Progress", {
     method: "POST",
-    body: { ...report, PositionTicks: 35_000_000, AudioStreamIndex: 1, SubtitleStreamIndex: -1 },
+    body: { ...report, PositionTicks: 60_000_000, AudioStreamIndex: 1, SubtitleStreamIndex: -1 },
     status: 204,
   });
   expect((await memory()).trackMemory.subtitle).toBe("off");
+  expect((await resume()).Items).toEqual([
+    expect.objectContaining({
+      Id: movie.id,
+      UserData: expect.objectContaining({ PlaybackPositionTicks: 60_000_000 }),
+    }),
+  ]);
 
   await jellyfin.call(`/Sessions/Playing/Ping?playSessionId=${playSessionId}`, {
     method: "POST",
@@ -415,13 +416,13 @@ test("direct play streams the file and reports progress and track choices to Lum
     body: { ...report, PositionTicks: 50_000_000, AudioStreamIndex: 1, SubtitleStreamIndex: -1 },
     status: 204,
   });
-  expect((await native(movie.id)).watchState.positionSeconds).toBe(5);
+  expect((await native(movie.id)).watchState?.positionSeconds).toBe(5);
   await jellyfin.call("/Sessions/Playing/Stopped", {
     method: "POST",
-    body: { ...report, PositionTicks: 40_000_000 },
+    body: { ...report, PositionTicks: 70_000_000 },
     status: 204,
   });
-  expect((await native(movie.id)).watchState.positionSeconds).toBe(4);
+  expect((await native(movie.id)).watchState?.positionSeconds).toBe(7);
 
   // Asking again for a subtitle, as apps do to switch tracks, remembers it as well.
   await jellyfin.call(`/Items/${movie.id}/PlaybackInfo`, {
@@ -538,6 +539,11 @@ test("conversion follows the bitrate cap, delivers text subtitles and stops with
     status: 204,
   });
   await expect.poll(() => existsSync(lowerPieces)).toBe(false);
+  expect(
+    await server.api(`/items/${dashed(movie.id)}`, { token: admin.accessToken }),
+  ).toMatchObject({
+    watchState: null,
+  });
 
   const settings = await server.api<Record<string, unknown>>("/admin/transcoding-settings", {
     token: admin.accessToken,
