@@ -215,6 +215,9 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   await expect
     .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused), often)
     .toBe(true);
+  await expect(page.getByRole("button", { name: "Resume playback" })).toBeVisible();
+  await page.clock.runFor(4000);
+  await expect(page.locator(".media-player-console")).toBeHidden();
   await page.mouse.move(x + 15, y);
   await expect(page.getByRole("region", { name: "Media player" })).toHaveClass(/controls-visible/);
   await expect(page.locator(".media-player-timeline .media-slider-indicator")).toBeVisible();

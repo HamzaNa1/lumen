@@ -5,6 +5,7 @@ import Hls from "hls.js";
 let current: HTMLVideoElement | null = null;
 let hls: Hls | null = null;
 let generation = 0;
+let lastPause = 0;
 let cancelLoad: (() => void) | null = null;
 let subtitles: TextTrack | null = null;
 
@@ -17,6 +18,8 @@ const sample = (video: HTMLVideoElement): MediaSample => {
     ended: video.ended,
     seeking: video.seeking,
     starved: video.readyState < video.HAVE_FUTURE_DATA && !video.ended && !video.seeking,
+    readyState: video.readyState,
+    networkState: video.networkState,
     speed: video.playbackRate,
     ranges: Array.from({ length: video.buffered.length }, (_, i) => ({
       startSeconds: video.buffered.start(i),
@@ -118,6 +121,8 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
   if (!video?.isConnected || video.networkState === video.NETWORK_EMPTY) return reply("unloaded");
   switch (command.kind) {
     case "pause":
+      if (id < lastPause) break;
+      lastPause = id;
       if (command.paused) video.pause();
       else
         void video.play().catch((error: Error) => {

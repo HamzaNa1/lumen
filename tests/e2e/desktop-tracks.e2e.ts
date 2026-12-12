@@ -176,6 +176,9 @@ test("real multitrack media exposes languages and roles and remembers independen
         trackPreferences: { audioLanguage: "ja", subtitleLanguage: null },
       });
     const reopened = await desktop.page.evaluate(() => window.lumen.player.state());
+    const settings = overlay.getByRole("button", { name: "Playback settings", exact: true });
+    if (await overlay.locator(".media-player-settings-panel").isVisible()) await settings.click();
+    await expect(overlay.locator(".media-player-settings-panel")).toBeHidden();
     failSave = true;
     await desktop.page.evaluate(({ id, audio }) => window.lumen.player.selectAudio(id, audio), {
       id: reopened?.sessionId ?? "",
@@ -185,11 +188,11 @@ test("real multitrack media exposes languages and roles and remembers independen
       selectedAudioStreamId: commentary?.id,
       trackMemoryError: expect.stringContaining("Could not save"),
     });
+    const retry = overlay.getByRole("button", { name: "Retry saving choice" });
+    await expect(retry).toBeVisible();
     failSave = false;
-    await desktop.page.evaluate(
-      (id) => window.lumen.player.retryTrackMemory(id),
-      reopened?.sessionId ?? "",
-    );
+    await retry.click();
+    await expect(retry).toBeHidden();
     expect(await desktop.page.evaluate(() => window.lumen.player.state())).toMatchObject({
       trackMemoryError: null,
     });

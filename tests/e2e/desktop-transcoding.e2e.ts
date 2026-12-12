@@ -98,11 +98,36 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         .poll(() => page.evaluate(() => window.lumen.player.state()))
         .toMatchObject({ paused: true, positionSeconds: 9 });
 
+      const currentVideo = await page.locator("video").elementHandle();
       await page.evaluate((id) => window.lumen.player.pause(id, false), sessionId);
+      expect(await currentVideo.evaluate((video) => video.isConnected)).toBe(true);
       await expect
         .poll(async () => (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds)
         .toBeGreaterThan(9);
 
+      if (kind === "server") {
+        const wire = mediaWire(desktop.app, page);
+        await page.evaluate((id) => window.lumen.player.pause(id, true), sessionId);
+        await page.evaluate(() =>
+          window.lumen.watch.action({ type: "create", name: "Interrupted", password: "" }),
+        );
+        await expect
+          .poll(() =>
+            page.evaluate(async () => (await window.lumen.watch.state()).group?.playback?.paused),
+          )
+          .toBe(true);
+        await expect
+          .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.readyState))
+          .toBeGreaterThanOrEqual(3);
+        await wire.crash();
+        await expect
+          .poll(
+            async () =>
+              (await page.evaluate(() => window.lumen.player.state()))?.sessionId ?? sessionId,
+          )
+          .not.toBe(sessionId);
+        await page.evaluate(() => window.lumen.watch.action({ type: "leave" }));
+      }
       if (kind === "both") {
         const wire = mediaWire(desktop.app, page);
         const held = () =>
@@ -112,12 +137,18 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         void seeking.catch(() => undefined);
         try {
           await held();
+          expect(await page.evaluate(() => window.lumen.player.state())).toMatchObject({
+            positionSeconds: 6,
+            buffering: true,
+            bufferedRanges: [],
+          });
           await page.evaluate((id) => window.lumen.player.pause(id, true), sessionId);
         } finally {
           await wire.release();
           await seeking;
         }
         expect(await page.locator("video").evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
+        expect((await page.evaluate(() => window.lumen.player.state()))?.buffering).toBe(false);
         await page.evaluate((id) => window.lumen.player.pause(id, false), sessionId);
         const first = state?.streams.find((stream) => stream.kind === "audio");
         if (!first) throw new Error("First audio stream is missing");
@@ -400,7 +431,90 @@ test("desktop Auto starts on converted pieces and a seek keeps it there", async 
       choice: "auto",
       playing: expect.stringMatching(/^\d+p$/u),
     });
+    await rejectFirstDecode(page);
+    await expect(
+      page.evaluate((id) => window.lumen.player.selectQuality(id, "original"), sessionId),
+    ).rejects.toThrow();
+    await expect
+      .poll(state)
+      .toMatchObject({ quality: { choice: "auto", playing: expect.stringMatching(/^\d+p$/u) } });
+    await expect
+      .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused))
+      .toBe(false);
   } finally {
     await proxy.close();
   }
+});
+
+test("the last toolbar click wins when resume is still in flight", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  await server.library(admin.accessToken, "movies", [], { "Film.mkv": "playback-ac3.mkv" });
+  const { page, app } = desktop;
+  const wire = mediaWire(app, page);
+  await page.clock.install();
+  await connectDesktop(page, server);
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+  const button = page.locator(".media-player-play");
+  await expect(button).toHaveAccessibleName("Pause playback");
+  await button.click();
+  await expect(button).toHaveAccessibleName("Resume playback");
+  await wire.arm("hold-unpause");
+  try {
+    await button.click();
+    await expect.poll(async () => (await wire.snapshot()).captured?.outcome).toBe("held");
+    const label = await button.getAttribute("aria-label");
+    await button.click();
+    expect(label).toBe("Pause playback");
+  } finally {
+    await wire.release();
+  }
+  await expect
+    .poll(() => page.evaluate(() => window.lumen.player.state()))
+    .toMatchObject({ paused: true });
+  await expect
+    .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused))
+    .toBe(true);
+  await expect(button).toHaveAccessibleName("Resume playback");
+  await expect.poll(async () => (await wire.snapshot()).captured?.error).toBe("success");
+  expect((await wire.snapshot()).expired).toEqual([]);
+
+  const video = page.locator("video");
+  const toolbar = page.locator(".media-player-console");
+  const settings = page.locator(".media-player-settings > button");
+  const idle = async () => {
+    await page.mouse.move(350, 300);
+    await page.clock.fastForward(4000);
+    await expect(toolbar).toBeHidden();
+  };
+  for (const fullscreen of [false, true, false]) {
+    await page.evaluate((full) => window.lumen.player.fullscreen(full), fullscreen);
+    await expect
+      .poll(() => page.evaluate(() => window.lumen.player.fullscreenState()))
+      .toBe(fullscreen);
+    await page.mouse.move(360, 310);
+    await expect(settings).toBeVisible();
+    const box = await settings.boundingBox();
+    if (!box) throw new Error("Missing settings button");
+    await idle();
+    // Enter the hidden toolbar in a single move, then rest on a control.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(settings).toBeVisible();
+    await page.clock.fastForward(4000);
+    await expect(settings).toBeVisible();
+    await settings.click();
+    await expect(page.locator(".media-player-settings-panel")).toBeVisible();
+    await settings.click();
+    await idle();
+    await page.mouse.move(351, 300);
+    await expect(button).toBeVisible();
+    await button.click();
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(false);
+    await button.click();
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
+  }
+  await page.clock.resume();
 });

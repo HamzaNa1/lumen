@@ -7,6 +7,7 @@ export type WatchPlayerState = Pick<
 
 /** A fresh position and motion state, measured on the local performance.now() clock. */
 export interface WatchPlaybackSample extends WatchPlayerState {
+  readonly ended: boolean;
   readonly sampledAtMs: number;
   readonly speed: number;
   /** False during pause, seek, starvation, end of file, or suspension. */
@@ -32,6 +33,14 @@ export const watchSamplePosition = (sample: WatchPlaybackSample, nowMs: number):
     sample.durationSeconds ?? Infinity,
   );
 };
+
+// A paused element can stop fetching below the group threshold until playback resumes.
+// HTMLMediaElement.HAVE_FUTURE_DATA is 3 and NETWORK_IDLE is 1.
+export const mediaBufferSettled = (element: {
+  readonly seeking: boolean;
+  readonly readyState: number;
+  readonly networkState: number;
+}) => !element.seeking && element.readyState >= 3 && element.networkState === 1;
 
 export interface WatchCorrection {
   readonly seek: number | null;

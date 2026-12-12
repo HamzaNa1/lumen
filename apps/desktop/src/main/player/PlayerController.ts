@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import {
   describePlayback,
   measuredSize,
+  mediaBufferSettled,
   PlaybackDiagnostics,
   PlaybackSessionReporter,
   PlaybackUnavailableError,
@@ -81,7 +82,6 @@ export class PlayerController extends EventEmitter {
   private diagnostics = new PlaybackDiagnostics();
   private diagnosticsItemId: string | null = null;
   private starved = false;
-  private intentionalPause = false;
   private lastBufferSampleMs = 0;
   private displaySleepBlocker: number | null = null;
   /** The connection to each server as measured, kept from one playback to the next. */
@@ -248,7 +248,6 @@ export class PlayerController extends EventEmitter {
           this.publish();
         },
       });
-      this.intentionalPause = input.paused ?? false;
       this.publish();
       return this.sanitized(session);
     } catch (cause) {
@@ -272,35 +271,36 @@ export class PlayerController extends EventEmitter {
 
   async pause(sessionId: string, paused: boolean): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
-    active.media.paused = paused;
-    if (active.media.loading) {
-      this.intentionalPause = paused;
-      this.state = { ...this.requireState(), paused };
-      this.publish();
-      return this.requireState();
-    }
+    const { media } = active;
     const previous = this.requireState();
+    media.paused = paused;
+    const requested = {
+      ...previous,
+      paused,
+      buffering: !paused && (media.loading || media.interrupted || previous.buffering === true),
+    };
+    this.state = requested;
+    this.publish();
+    if (media.loading || (media.interrupted && paused)) return requested;
     try {
-      if (!paused && previous.paused && active.media.transcoded)
-        await this.reloadMedia(active, previous.positionSeconds);
+      if (media.interrupted) await this.reloadMedia(active, previous.positionSeconds);
       else await this.motion(active, { kind: "pause", paused });
     } catch (cause) {
-      this.emitError(cause);
+      if (this.active === active && this.state === requested) {
+        media.paused = previous.paused;
+        this.state = previous;
+        this.publish();
+      }
+      if (!(cause instanceof MediaLoadCancelled)) this.emitError(cause);
       throw cause;
     }
     this.assertActive(sessionId);
-    const sample = this.state === previous;
-    this.intentionalPause = paused;
-    this.state = { ...this.requireState(), paused };
-    this.publish();
-    if (paused) {
-      const state = sample
-        ? await this.samplePosition(active, this.requireState())
-        : this.requireState();
-      // The pause already holds; what the server makes of the save is not something to wait on.
-      // A session stopped while its position was sampled saves its own final position instead.
-      if (this.active === active) void active.reporter.saveProgress(state);
+    if (paused && this.state === requested) {
+      const state = await this.samplePosition(active, requested);
+      if (this.active === active && media.paused && !media.loading)
+        void active.reporter.saveProgress(state);
     }
+    this.assertActive(sessionId);
     return this.requireState();
   }
 
@@ -348,21 +348,32 @@ export class PlayerController extends EventEmitter {
   async buffer(sessionId: string): Promise<PlayerBuffer> {
     const active = this.requireActive(sessionId);
     const empty = { aheadSeconds: 0, starved: false, settled: false };
-    if (!active.media.ready) return empty;
+    if (active.media.interrupted) throw new PlaybackUnavailableError();
+    if (!active.media.ready || active.pendingMotion > 0) return empty;
+    const revision = active.motionRevision;
     const sample = await this.watchSample(active);
-    if (!sample || sample.seeking || this.active !== active) return empty;
+    if (
+      !sample ||
+      sample.seeking ||
+      this.active !== active ||
+      !active.media.ready ||
+      revision !== active.motionRevision
+    )
+      return empty;
     const range = sample.ranges.find(
       (r) => r.startSeconds <= sample.position && r.endSeconds >= sample.position,
     );
     const aheadSeconds =
       active.media.adaptive?.bufferAheadSeconds ??
       (range?.endSeconds ?? sample.position) - sample.position;
+    // A fragmented MP4 can report just the duration of the fragments received so far.
+    const duration = active.media.streaming ? active.session.durationSeconds : sample.duration;
+    const position = sample.position + active.media.offset;
+    const toEnd = sample.ended || (duration !== null && position + aheadSeconds >= duration - 0.1);
     return {
-      aheadSeconds,
-      starved: sample.starved && !sample.paused,
-      settled:
-        sample.ended ||
-        (sample.duration !== null && sample.position + aheadSeconds >= sample.duration - 0.1),
+      aheadSeconds: toEnd ? Infinity : aheadSeconds,
+      starved: sample.starved && !sample.paused && !toEnd,
+      settled: mediaBufferSettled(sample) || toEnd,
     };
   }
 
@@ -416,7 +427,10 @@ export class PlayerController extends EventEmitter {
           ?.rememberQuality(choice, active.media.renditions, active.media.originalUsable)
           .catch(() => undefined);
     } catch (cause) {
-      if (!(cause instanceof MediaLoadCancelled)) throw cause;
+      if (!(cause instanceof MediaLoadCancelled)) {
+        if (!active.media.ready) this.failActive(active, cause);
+        throw cause;
+      }
     } finally {
       active.pendingMotion -= 1;
       active.motionRevision += 1;
@@ -515,11 +529,13 @@ export class PlayerController extends EventEmitter {
     active.pendingMotion += 1;
     active.motionRevision += 1;
     try {
+      this.state = { ...this.requireState(), bufferedRanges: [], buffering: !active.media.paused };
+      this.publish();
       if (recover) await active.media.recover(position);
       else await active.media.reload(position);
       this.assertActive(active.session.sessionId);
       this.state = this.withQuality(
-        { ...this.requireState(), positionSeconds: position, bufferedRanges: [] },
+        { ...this.requireState(), positionSeconds: position, buffering: false },
         active,
       );
       this.publish();
@@ -582,6 +598,7 @@ export class PlayerController extends EventEmitter {
 
   async sample(sessionId: string): Promise<WatchPlaybackSample | null> {
     const active = this.requireActive(sessionId);
+    if (active.media.interrupted) throw new PlaybackUnavailableError();
     const revision = active.motionRevision;
     if (active.pendingMotion > 0 || !active.media.ready) return null;
     const before = performance.now();
@@ -598,6 +615,7 @@ export class PlayerController extends EventEmitter {
     return {
       ...this.requireState(),
       positionSeconds: sample.position + active.media.offset,
+      ended: sample.ended,
       speed: sample.speed,
       paused: sample.paused,
       advancing: !sample.paused && !sample.seeking && !sample.starved && !sample.ended,
@@ -678,7 +696,6 @@ export class PlayerController extends EventEmitter {
     this.state = null;
     this.syncDisplaySleepBlocker();
     this.starved = false;
-    this.intentionalPause = false;
     active?.reporter.retire();
     this.element.onFailure = null;
     const stopping = (async () => {
@@ -759,10 +776,10 @@ export class PlayerController extends EventEmitter {
       next = {
         ...next,
         buffering:
-          (pausedForCache === true || seeking === true) && ended !== true && !this.intentionalPause,
+          (pausedForCache === true || seeking === true) && ended !== true && !active.media.paused,
       };
       const starved =
-        pausedForCache === true && seeking !== true && ended !== true && !this.intentionalPause;
+        pausedForCache === true && seeking !== true && ended !== true && !active.media.paused;
       const now = Date.now();
       if (starved !== this.starved || now - this.lastBufferSampleMs >= 1000) {
         this.diagnostics.record(
@@ -778,7 +795,7 @@ export class PlayerController extends EventEmitter {
                 ?.endSeconds ?? value) - value,
             pausedForCache: pausedForCache === true,
             seeking: seeking === true,
-            intentionalPause: this.intentionalPause,
+            intentionalPause: active.media.paused,
             eof: ended === true,
             positionSeconds: next.positionSeconds,
           },

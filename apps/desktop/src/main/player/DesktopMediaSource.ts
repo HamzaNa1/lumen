@@ -156,7 +156,7 @@ export class DesktopMediaSource {
   }
 
   get ready() {
-    return !this.loading && !this.interrupted;
+    return this.capability !== null && !this.loading && !this.interrupted;
   }
 
   get streams() {
@@ -306,12 +306,23 @@ export class DesktopMediaSource {
       throw new Error("Quality is unavailable");
     if (choice === "original" && !this.originalPlays)
       throw new Error("This file needs converting to play here");
+    const previous = this.qualityChoice;
     this.qualityChoice = choice;
     // Auto adapts among converted pieces only, so choosing it leaves the original.
     const target =
       choice === "auto" ? startingRendition(renditions, this.options.estimator.kbps) : rendition;
-    if (choice === "original" && !this.playsOriginal) await this.load("original", position);
-    else if (target !== undefined && this.adaptive === null) await this.switchTo(target, position);
+    if (choice === "original" && this.adaptive) {
+      const fallback = this.adaptive.loadingRendition;
+      try {
+        await this.load("original", position);
+      } catch (cause) {
+        if (cause instanceof MediaLoadCancelled) throw cause;
+        this.qualityChoice = previous;
+        await this.load(fallback, position);
+        throw cause;
+      }
+    } else if (target !== undefined && this.adaptive === null)
+      await this.switchTo(target, position);
     else this.adaptive?.choose(choice);
   }
 

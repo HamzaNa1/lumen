@@ -44,14 +44,16 @@ export function mediaWire(app: ElectronApplication, page: Page) {
       }),
     async disturb(mode: "hold-speed" | "fail-speed", targetSeconds: number, rate?: number) {
       const now = Date.now();
-      const expectedSpeed = rate ?? ((await speed()) < 1 ? 1.01 : 0.99);
+      // Start behind the group so time spent decoding the seek cannot erase the drift.
+      // When reversing a correction, leave a little more room for that decode time.
+      const expectedSpeed = rate ?? ((await speed()) > 1 ? 0.99 : 1.01);
       const afterId = await arm(mode, expectedSpeed);
       await video.evaluate(
         (v: HTMLVideoElement, { now, targetSeconds, expectedSpeed }) =>
           new Promise<void>((resolve) => {
             v.addEventListener("seeked", () => resolve(), { once: true });
             v.currentTime =
-              targetSeconds + (Date.now() - now) / 1000 + (expectedSpeed < 1 ? 0.5 : -0.5);
+              targetSeconds + (Date.now() - now) / 1000 + (expectedSpeed < 1 ? 0.7 : -0.4);
           }),
         { now, targetSeconds, expectedSpeed },
       );

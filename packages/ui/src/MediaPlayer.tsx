@@ -321,7 +321,9 @@ export const MediaPlayer = ({
   // How far along the timeline the pointer rests, from 0 at its start to 1 at its end.
   const [timelineHover, setTimelineHover] = useState<number | null>(null);
   const [volumePreview, setVolumePreview] = useState<number | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsRequested, setSettingsOpen] = useState(false);
+  const settingsError = trackActionError != null || trackMemoryError != null;
+  const settingsOpen = settingsRequested || settingsError;
   const [settingsView, setSettingsView] = useState<"main" | "quality">("main");
   // Stays open while the controls hide, so it can be read over the video.
   const [infoOpen, setInfoOpen] = useState(false);
@@ -708,7 +710,10 @@ export const MediaPlayer = ({
                     </span>
                   )}
                 </Button>
-                {settingsOpen && settingsView === "quality" && qualityChoices !== null ? (
+                {settingsOpen &&
+                !settingsError &&
+                settingsView === "quality" &&
+                qualityChoices !== null ? (
                   <div
                     className="media-player-settings-panel media-player-quality-panel"
                     id="media-player-settings-panel"

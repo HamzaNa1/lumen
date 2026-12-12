@@ -662,10 +662,13 @@ export class WatchPlaybackController<Server extends WatchServer = WatchServer> {
       if (revisionChanged) {
         // Explicit actions do not wait for a drift measurement, even when IPC is under load.
         this.correction.reset();
-        correction = { seek: released ? null : target, speed: 1 };
+        // A paused decoder may already be at this exact position after startup or a hold.
+        // Seeking a streaming conversion there discards everything it just buffered.
+        const inPlace = state.paused && state.positionSeconds === target;
+        correction = { seek: released || inPlace ? null : target, speed: 1 };
         this.player.recordSynchronization?.({
           event: "group_action",
-          seek: !released,
+          seek: correction.seek !== null,
           paused: playback.paused,
           chosenSpeed: 1,
         });
@@ -684,6 +687,11 @@ export class WatchPlaybackController<Server extends WatchServer = WatchServer> {
           return;
         }
         state = sample;
+        // Calling play on an ended media element restarts it from the beginning.
+        if (sample.ended && !playback.paused) {
+          await this.resetSpeed(current);
+          return;
+        }
         if (!sample.advancing) this.correction.reset();
         target = Math.min(
           watchPosition(playback, client.serverNow),

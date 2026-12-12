@@ -7,7 +7,7 @@ import {
   type PlayerState,
 } from "@lumen/contracts";
 import { MediaPlayer, type PlayerTimeDisplay } from "@lumen/ui";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   PLAYER_TIME_DISPLAY_STORAGE_KEY,
   readPlayerTimeDisplay,
@@ -38,6 +38,11 @@ export const PlayerView = ({
   const versions = useClientVersions();
   const waiting = waitingSummary(watchStatus.group);
   const [player, setPlayer] = useState<PlayerState | null>(null);
+  const shared = watchStatus.group?.playback;
+  const paused =
+    shared && shared.itemId === player?.itemId
+      ? shared.paused && shared.waitingFor === undefined
+      : (player?.paused ?? true);
   const [trackActionError, setTrackActionError] = useState<string | null>(null);
   const trackRequest = useRef(0);
   const volumeRequest = useRef(0);
@@ -65,6 +70,7 @@ export const PlayerView = ({
   const [controlsVisible, setControlsVisible] = useState(true);
   const [timeDisplay, setTimeDisplay] = useState<PlayerTimeDisplay>(readPlayerTimeDisplay);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const description = display.description;
   const nextEpisode = description?.nextEpisode ?? null;
@@ -97,15 +103,22 @@ export const PlayerView = ({
     setControlsVisible(true);
     if (hideTimer.current !== null) clearTimeout(hideTimer.current);
     const hideWhenIdle = (): void => {
-      // Focus left behind by a click is not use: only the pointer, keyboard focus or an open menu is.
-      const controlsInUse = document.querySelector(
-        ":is(.media-player-header, .media-player-console):is(:hover, :has(:focus-visible), :has([data-popup-open]))",
-      );
-      if (controlsInUse !== null) hideTimer.current = setTimeout(hideWhenIdle, 1_000);
+      // The first move hits the video. The toolbar revealed under a stationary pointer
+      // can still lack :hover until another move.
+      const point = pointer.current;
+      const controls = ":is(.media-player-header, .media-player-console)";
+      const overControls = point && document.elementFromPoint(point.x, point.y)?.closest(controls);
+      const focused = document.querySelector(`${controls} :is(:focus-visible, [data-popup-open])`);
+      if (overControls || focused) hideTimer.current = setTimeout(hideWhenIdle, 1_000);
       else setControlsVisible(false);
     };
     hideTimer.current = setTimeout(hideWhenIdle, 3_000);
   }, []);
+
+  const pointerActivity = (event: PointerEvent) => {
+    pointer.current = event.pointerType === "touch" ? null : { x: event.clientX, y: event.clientY };
+    revealControls();
+  };
 
   const applyState = useCallback(
     (next: PlayerState | null): void => {
@@ -229,9 +242,12 @@ export const PlayerView = ({
   return (
     <div
       className="player-overlay"
-      onPointerEnter={revealControls}
-      onPointerMoveCapture={revealControls}
-      onPointerDownCapture={revealControls}
+      onPointerEnter={pointerActivity}
+      onPointerMoveCapture={pointerActivity}
+      onPointerDownCapture={pointerActivity}
+      onPointerLeave={() => {
+        pointer.current = null;
+      }}
     >
       <MediaPlayer
         trackMemoryError={player?.trackMemoryError ?? null}
@@ -272,7 +288,7 @@ export const PlayerView = ({
         {...(description === null
           ? {}
           : { title: description.title, subtitle: description.context })}
-        paused={player?.paused ?? true}
+        paused={paused}
         loading={display.loading}
         error={display.error}
         position={player?.positionSeconds ?? 0}
@@ -328,11 +344,17 @@ export const PlayerView = ({
         onRetry={() => onAction("retry")}
         onFullscreen={toggleFullscreen}
         onPause={() => {
-          if (player !== null)
-            void runtime.playback
-              .pause(player.sessionId, !player.paused)
-              .then(setPlayer)
-              .catch(() => undefined);
+          if (player === null) return;
+          revealControls();
+          const { sessionId } = player;
+          if (!shared) setPlayer({ ...player, paused: !paused });
+          // State events also carry intervening seeks and newer clicks. A late reply must
+          // never replace them with a snapshot from when this command started.
+          void runtime.playback.pause(sessionId, !paused).catch(async () => {
+            const state = await runtime.playback.state().catch(() => null);
+            if (state?.sessionId === sessionId && currentSession.current === sessionId)
+              applyState(state);
+          });
         }}
         onSeek={seek}
         onFrameStep={(step) => {

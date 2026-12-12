@@ -82,6 +82,8 @@ export interface MediaSample {
   ended: boolean;
   seeking: boolean;
   starved: boolean;
+  readyState: number;
+  networkState: number;
   speed: number;
   ranges: { startSeconds: number; endSeconds: number }[];
   width: number;

@@ -393,14 +393,20 @@ for (const recovery of ["resume", "exhaustion", "leave", "replace", "end", "runt
           .poll(() => page.evaluate(() => window.lumen.player.state()))
           .toMatchObject({ ended: true });
         // A status refresh must not treat normal completion as a broken player.
+        const lastCommand = (await wire.snapshot()).commands.at(-1)?.id ?? 0;
         await page.evaluate(() => window.lumen.watch.action({ type: "list" }));
         await expect
           .poll(
             async () =>
-              (await wire.snapshot()).commands.filter((entry) => entry.command === "sample").length,
+              (await wire.snapshot()).commands.filter(
+                (entry) => entry.command === "sample" && entry.id > lastCommand,
+              ).length,
           )
           .toBeGreaterThan(5);
         expect((await page.evaluate(() => window.lumen.watch.state())).error).toBeNull();
+        expect(await page.locator("video").evaluate((video: HTMLVideoElement) => video.ended)).toBe(
+          true,
+        );
         expect((await page.evaluate(() => window.lumen.player.state()))?.sessionId).toBe(
           original?.sessionId,
         );
@@ -568,3 +574,53 @@ for (const recovery of ["resume", "exhaustion", "leave", "replace", "end", "runt
       }
     }
   });
+
+test("watch groups keep the local FFmpeg buffer from startup through pause and resume", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", [], {
+    "Film.mkv": "playback-ac3.mkv",
+  });
+  const itemId = (await server.items(admin.accessToken, library.id))[0]?.id ?? "";
+  const { page, app } = desktop;
+  const wire = mediaWire(app, page);
+  await connectDesktop(page, server);
+  await expect
+    .poll(() => page.evaluate(async () => (await window.lumen.watch.state()).connection))
+    .toBe("connected");
+  await page.evaluate(async (itemId) => {
+    await window.lumen.watch.action({ type: "create", name: "Stream", password: "" });
+    await window.lumen.watch.action({ type: "play", itemId, positionSeconds: 2 });
+  }, itemId);
+  const state = () => page.evaluate(() => window.lumen.player.state());
+  await expect.poll(state).toMatchObject({ paused: false, itemId });
+  const loads = async () =>
+    (await wire.snapshot()).commands.filter((entry) => entry.command === "load").length;
+  expect(await loads()).toBe(1);
+  for (const target of [5, 10, 3]) {
+    await page.evaluate(
+      ({ itemId, target }) =>
+        window.lumen.watch.action({ type: "pause", paused: true, itemId, positionSeconds: target }),
+      { itemId, target },
+    );
+    await expect.poll(state).toMatchObject({ paused: true, positionSeconds: target });
+    const before = await loads();
+    await page.evaluate(
+      ({ itemId, target }) =>
+        window.lumen.watch.action({
+          type: "pause",
+          paused: false,
+          itemId,
+          positionSeconds: target,
+        }),
+      { itemId, target },
+    );
+    await expect.poll(state).toMatchObject({ paused: false });
+    await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(target);
+    expect(await loads()).toBe(before);
+  }
+  await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(6);
+  await page.evaluate(() => window.lumen.player.stop());
+});
