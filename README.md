@@ -239,9 +239,11 @@ Lumen converts to H.264 video with stereo AAC audio, in 4-second pieces at up to
 </details>
 
 <details>
-<summary><b>Why can't I see subtitles in the browser?</b></summary>
+<summary><b>Which subtitles work in the browser?</b></summary>
 
-Browsers can't show the subtitle tracks inside a video file, so the web app plays without them for now. The desktop app shows every subtitle track MPV can read.
+Open **Playback settings** and choose a subtitle track or **Off**. The web app shows embedded text subtitles such as SRT, WebVTT, ASS, SSA and MP4 timed text, including during converted playback. The server uses FFmpeg to prepare a track the first time you choose it, so transcoding must be enabled and a slot available. Styling may differ from the original.
+
+The web app doesn’t use separate subtitle files or picture-based tracks such as PGS and VobSub. The desktop app shows every subtitle track MPV can read.
 
 </details>
 

@@ -7,6 +7,7 @@ import { DownloadsPage } from "./Downloads";
 import { EpisodePage, ItemPage, SeasonPage, ShowPage } from "./ItemPages";
 import { JobLogPage } from "./JobLogPage";
 import { PlayerPage } from "./PlayerPage";
+import { ServerHealthPage } from "./ServerHealthPage";
 
 const rootRoute = createRootRoute({ component: App });
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage });
@@ -71,6 +72,11 @@ const adminRoute = createRoute({
   path: "/admin",
   component: AdminLibrariesPage,
 });
+const healthRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/admin/health",
+  component: ServerHealthPage,
+});
 const adminUsersRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/admin/users",
@@ -95,6 +101,7 @@ const routeTree = rootRoute.addChildren([
   downloadsRoute,
   settingsRoute,
   adminRoute,
+  healthRoute,
   adminUsersRoute,
   jobLogRoute,
 ]);

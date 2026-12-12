@@ -29,7 +29,7 @@ await Effect.runPromise<unknown, unknown>(
               try {
                 const result = await Effect.runPromise<unknown, unknown>(
                   message.action === "watch"
-                    ? watcher.check(message.nowMs)
+                    ? watcher.check(message.nowMs).pipe(Effect.map((result) => result.started))
                     : message.action === "prepare"
                       ? scanner
                           .prepare(message.libraryId ?? "", {

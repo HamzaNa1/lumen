@@ -53,13 +53,20 @@ export interface SourceUpdate {
   readonly changed: boolean;
 }
 
+export interface FolderCheck {
+  readonly rootId: string;
+  readonly successful: boolean;
+  readonly reason: string | null;
+  readonly changed: boolean;
+}
+
 export interface ReconcilePlan {
+  readonly checks: readonly FolderCheck[];
   readonly inserts: ReadonlyArray<ObservedFile>;
   readonly updates: ReadonlyArray<SourceUpdate>;
   readonly moves: ReadonlyArray<SourceUpdate>;
   readonly missing: ReadonlyArray<SourceSnapshot>;
   readonly probes: ReadonlyArray<ObservedFile>;
-  readonly availability: ReadonlyArray<{ readonly rootId: string; readonly reason: string | null }>;
   readonly stats: ScanRunStats;
 }
 
@@ -75,12 +82,8 @@ export const emptyStats = (): { -readonly [K in keyof ScanRunStats]: ScanRunStat
 });
 
 export const hasChanges = (plan: ReconcilePlan): boolean =>
-  plan.inserts.length +
-    plan.updates.length +
-    plan.missing.length +
-    plan.probes.length +
-    plan.availability.length >
-  0;
+  plan.inserts.length + plan.updates.length + plan.missing.length + plan.probes.length > 0 ||
+  plan.checks.some((check) => check.changed);
 
 const under = (path: string, prefix: string) =>
   path === prefix || path.startsWith(`${prefix}${sep}`);
@@ -174,7 +177,7 @@ export const diff = (
   const missing = snapshot.sources.filter((source) => !matched.has(source.id) && canRemove(source));
   stats.missing = missing.filter((source) => source.isAvailable !== false).length;
   stats.probesEnqueued = probes.length;
-  const availability = snapshot.roots.flatMap((root) => {
+  const checks = snapshot.roots.flatMap((root) => {
     const observed = roots.get(root.id);
     if (observed === undefined) return [];
     const reason =
@@ -183,9 +186,14 @@ export const diff = (
         : observed.result === "unavailable"
           ? "UNAVAILABLE"
           : "EMPTY";
-    return root.isAvailable === (reason === null) && root.unavailableReason === reason
-      ? []
-      : [{ rootId: root.id, reason }];
+    return [
+      {
+        rootId: root.id,
+        reason,
+        changed: root.isAvailable !== (reason === null) || root.unavailableReason !== reason,
+        successful: reason === null && observed.unreadable.length === 0,
+      },
+    ];
   });
-  return { inserts, updates, moves, missing, probes, availability, stats };
+  return { inserts, updates, moves, missing, probes, checks, stats };
 };

@@ -8,6 +8,7 @@ export * from "./episode-range.ts";
 export * from "./episode-sequence.ts";
 export * from "./home.ts";
 export * from "./ipc.ts";
+export * from "./library-browse.ts";
 export * from "./metadata-match.ts";
 export * from "./models.ts";
 export * from "./range.ts";
@@ -20,7 +21,9 @@ export * from "./schemas/library.ts";
 export * from "./schemas/scanning.ts";
 export * from "./schemas/search.ts";
 export * from "./server.ts";
+export * from "./server-health.ts";
 
+export * from "./subtitles.ts";
 export * from "./track-memory.ts";
 export * from "./transcoding.ts";
 export * from "./volume-memory.ts";

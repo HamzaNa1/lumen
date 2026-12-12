@@ -409,10 +409,23 @@ test("a season plays its next episode, names the one it resumes, and starts over
     signIn(page, server),
   ]);
   const actions = page.locator(".details-actions");
-  for (const path of [`show/${show?.id}`, `season/${seasonOne?.id}`, `episode/${sequel?.id}`]) {
+  for (const path of [`season/${seasonOne?.id}`, `episode/${sequel?.id}`]) {
     await page.goto(`${server.origin}web/${path}`);
     await expect(actions.getByRole("button", { name: "Resume S1 E2", exact: true })).toBeVisible();
   }
+  const home = page.getByRole("link", { name: "Home" });
+  const hide = page.getByRole("button", { name: "Hide Sequel from Continue watching" });
+  await home.click();
+  await hide.click();
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  await page.goto(`${server.origin}web/show/${show?.id}`);
+  await actions.getByRole("button", { name: "Resume S1 E2", exact: true }).click();
+  await playing(page);
+  await page.mouse.move(300, 300);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await home.click();
+  await expect(hide).toBeVisible();
+
   await page.goto(`${server.origin}web/season/${seasonTwo?.id}`);
   await expect(actions.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   await watch(seasonOne?.id, 0, true);

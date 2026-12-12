@@ -76,6 +76,11 @@ const FormError = ({ error, fallback }: { readonly error: unknown; readonly fall
   </p>
 );
 
+export const folderWarning = (reason: string | null | undefined) =>
+  reason === "EMPTY"
+    ? "Folder appears empty. Check the drive and scan again."
+    : "Check the drive and folder permissions, then scan again.";
+
 export const AdminOnly = ({ children }: { readonly children: React.ReactNode }) => {
   const { account } = useWorkspace();
   if (account.role === "admin") return children;
@@ -660,9 +665,7 @@ const LibraryCard = ({
                 <code title={root.path}>{root.path}</code>
                 {root.isAvailable === false ? (
                   <span className="folder-warning">
-                    {root.unavailableReason === "EMPTY"
-                      ? "Unavailable · Folder appears empty. Check the drive and scan again."
-                      : "Unavailable · Check the drive and folder permissions, then scan again."}
+                    Unavailable · {folderWarning(root.unavailableReason)}
                   </span>
                 ) : null}
               </div>

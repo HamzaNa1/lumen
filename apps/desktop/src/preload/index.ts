@@ -44,8 +44,10 @@ const api: DesktopBridge = {
   },
   library: {
     home: () => invoke("library:home"),
+    setContinueWatchingVisibility: (input) => invoke("library:continue-watching", input),
     list: () => invoke("library:list"),
-    items: (libraryId, cursor = null) => invoke("library:items", { libraryId, cursor }),
+    items: (libraryId, cursor = null, browse) =>
+      invoke("library:items", { libraryId, cursor, browse }),
     itemDetails: (itemId) => invoke("library:item-details", itemId),
     episodeOrder: (itemId) => invoke("library:episode-order", itemId),
     setEpisodeOrder: (itemId, selection) =>
@@ -60,6 +62,7 @@ const api: DesktopBridge = {
       invoke("library:search", { query, libraryId, cursor }),
   },
   admin: {
+    serverHealth: () => invoke("admin:serverHealth"),
     listUsers: () => invoke("admin:listUsers"),
     createUser: (input) => invoke("admin:createUser", input),
     updateUser: (input) => invoke("admin:updateUser", input),

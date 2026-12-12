@@ -1,7 +1,8 @@
-import { type DatabaseClient, jobs } from "@lumen/database";
+import { type DatabaseClient, jobs, libraryRootStates } from "@lumen/database";
 import { and, asc, eq, inArray, lt, lte, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { newUuid } from "../core/Security";
+import type { FolderCheck } from "../services/LibraryDiff";
 
 // Durable, library-independent background work stored in the `jobs` table.
 // Scan work lives in `scan_jobs` because it belongs to a library scan run.
@@ -97,17 +98,38 @@ export const completeServerJob = Effect.fn("ServerJobs.complete")(function* (
   database: DatabaseClient,
   job: ClaimedServerJob,
   nowMs: number,
+  checks: readonly FolderCheck[],
 ) {
-  yield* database
-    .update(jobs)
-    .set({
-      state: "succeeded",
-      completedAtMs: nowMs,
-      leaseOwner: null,
-      leaseExpiresAtMs: null,
-      updatedAtMs: nowMs,
-    })
-    .where(ownedBy(job));
+  yield* database.transaction((transaction) =>
+    Effect.gen(function* () {
+      const completed = yield* transaction
+        .update(jobs)
+        .set({
+          state: "succeeded",
+          completedAtMs: nowMs,
+          leaseOwner: null,
+          leaseExpiresAtMs: null,
+          updatedAtMs: nowMs,
+        })
+        .where(ownedBy(job))
+        .returning({ id: jobs.id });
+      if (completed.length === 0) return;
+      // Record observations with the worker lease, even when no catalog changes warranted a run.
+      for (const successful of [true, false]) {
+        const ids = checks
+          .filter((check) => check.successful === successful)
+          .map((check) => check.rootId);
+        for (let offset = 0; offset < ids.length; offset += 500)
+          yield* transaction
+            .update(libraryRootStates)
+            .set({
+              lastCheckAtMs: nowMs,
+              ...(successful ? { lastSuccessfulCheckAtMs: nowMs } : {}),
+            })
+            .where(inArray(libraryRootStates.rootId, ids.slice(offset, offset + 500)));
+      }
+    }),
+  );
 });
 
 export const failServerJob = Effect.fn("ServerJobs.fail")(function* (

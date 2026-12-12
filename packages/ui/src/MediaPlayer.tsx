@@ -44,7 +44,6 @@ import {
   qualityOptionLabel,
   qualityPlayingLabel,
   streamLabels,
-  trackSelectionWarning,
 } from "./PlayerFormatting";
 import { toggleMute } from "./playerVolume";
 import { useClickGesture } from "./useClickGesture";
@@ -101,8 +100,8 @@ interface MediaPlayerProps {
   readonly onPlaybackInfo?: (() => Promise<PlaybackInfo>) | undefined;
   /** The app's version, shown and copied with the playback info. */
   readonly appVersion?: string | null | undefined;
-  /** False where the player cannot switch tracks at all, whatever the file contains. */
-  readonly trackSelection?: boolean;
+  readonly trackWarning?: string | null;
+  readonly loadingSubtitleStreamId?: string | null;
   readonly subtitleSelection?: boolean;
   /** Playback stalled waiting for data. */
   readonly buffering?: boolean;
@@ -290,7 +289,8 @@ export const MediaPlayer = ({
   onAudioOutput,
   onPlaybackInfo,
   appVersion,
-  trackSelection = true,
+  trackWarning = null,
+  loadingSubtitleStreamId = null,
   subtitleSelection = true,
   buffering = false,
   bufferingMessage,
@@ -331,7 +331,6 @@ export const MediaPlayer = ({
   const subtitleStreams = streams.filter((stream) => stream.kind === "subtitle");
   const audioLabels = streamLabels(audioStreams);
   const subtitleLabels = streamLabels(subtitleStreams);
-  const trackWarning = trackSelectionWarning(trackSelection, subtitleSelection);
   const qualityChoices = quality !== undefined && quality.options.length > 0 ? quality : null;
   const badge = qualityChoices === null ? null : qualityBadge(qualityChoices);
   const timelineEnd = duration ?? Math.max(position, 1);
@@ -799,7 +798,7 @@ export const MediaPlayer = ({
                       <SelectField
                         label="Subtitles"
                         modal={false}
-                        value={selectedSubtitleStreamId ?? "off"}
+                        value={loadingSubtitleStreamId ?? selectedSubtitleStreamId ?? "off"}
                         disabled={inactive}
                         options={[
                           {
@@ -809,7 +808,9 @@ export const MediaPlayer = ({
                           ...subtitleStreams.map((stream, index) => ({
                             value: stream.id,
                             label: markDefault(
-                              subtitleLabels[index] ?? "",
+                              loadingSubtitleStreamId === stream.id
+                                ? `${subtitleLabels[index]} · Loading…`
+                                : (subtitleLabels[index] ?? ""),
                               defaultTracks?.subtitle === stream.id,
                             ),
                           })),
@@ -822,7 +823,9 @@ export const MediaPlayer = ({
                         }}
                       />
                     ) : null}
-                    {trackSelection && audioStreams.length === 0 && subtitleStreams.length === 0 ? (
+                    {trackWarning === null &&
+                    audioStreams.length === 0 &&
+                    subtitleStreams.length === 0 ? (
                       <p>This file has no alternate audio or subtitle tracks.</p>
                     ) : null}
                     {onResetTrack === undefined ||

@@ -136,6 +136,19 @@ export class WatchGroups {
     this.bufferTimer.unref();
   }
 
+  connectedSessions(): string[] {
+    const now = this.now();
+    const sessions = new Set<string>();
+    for (const { data } of this.sockets)
+      if (
+        !data.closed &&
+        data.principal !== null &&
+        now - data.lastActivityAtMs < WATCH_MEMBER_TIMEOUT_MS
+      )
+        sessions.add(data.principal.sessionId);
+    return [...sessions];
+  }
+
   upgrade(request: Request, server: HttpUpgrade<WatchSocketData>): Response | undefined {
     if (this.sockets.size >= 256) return new Response("Watch groups are busy", { status: 503 });
     if (request.method !== "GET") return new Response(null, { status: 405 });

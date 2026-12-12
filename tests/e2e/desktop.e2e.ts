@@ -30,6 +30,10 @@ test("desktop connects through real IPC, persists its account and window, and ne
     admin.accessToken,
   );
   expect(await page.evaluate(() => window.lumen.library.list())).toHaveLength(1);
+  const info = await server.api<{ capabilities?: Record<string, boolean> }>("/server");
+  const health = await page.evaluate(() => window.lumen.admin.serverHealth());
+  if (info.capabilities?.serverHealth) expect(health?.folders).toHaveLength(1);
+  else expect(health).toBeNull();
   const desktopWindow = await app.browserWindow(page);
   const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea);
   const size = {

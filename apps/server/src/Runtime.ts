@@ -248,6 +248,7 @@ const startConfiguredServer = async (
     }
     let listeningPort = config.port;
     const httpServices: HttpServices = {
+      connectedSessions: () => watchGroups.connectedSessions(),
       auth: services.auth,
       access: services.access,
       admin: services.admin,

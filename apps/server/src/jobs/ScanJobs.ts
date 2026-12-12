@@ -29,6 +29,7 @@ export interface NewScanJob {
 export interface NewScanRun {
   readonly runId: string;
   readonly libraryId: string;
+  readonly origin?: "manual" | "scheduled";
   readonly mode: "full" | "incremental" | "refresh";
   readonly jobs: ReadonlyArray<NewScanJob>;
 }
@@ -106,6 +107,7 @@ export const insertScanRun = Effect.fn("ScanJobs.insertRun")(function* (
     id: run.runId,
     libraryId: run.libraryId,
     mode: run.mode,
+    origin: run.origin,
     status: "running",
     startedAtMs: nowMs,
     createdAtMs: nowMs,

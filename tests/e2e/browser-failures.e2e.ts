@@ -56,6 +56,60 @@ test("Home keeps cached shelves usable through a failed refresh and reconciles o
   await expect(other).toBeVisible();
 });
 
+test("Home can hide, undo and restore a title, recovering failed writes and clearing denied data", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Film.mp4"]);
+  const [film] = await server.items(token, library.id);
+  await server.api(`/items/${film?.id}/watch-state`, {
+    token,
+    method: "PUT",
+    body: { positionSeconds: 5, completed: false },
+  });
+  const visibility = "**/api/v1/home/continue-watching";
+  const hide = page.getByRole("button", { name: "Hide Film from Continue watching" });
+  const undo = page.getByRole("button", { name: "Undo" });
+  const heading = page.getByRole("heading", { name: "Continue watching" });
+  await signIn(page, server);
+  await page.route(visibility, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await hide.press("Enter");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(hide).toBeVisible();
+  await page.route("**/api/v1/home", (route) => route.fulfill({ status: 503 }));
+  await page.getByRole("button", { name: "Try again" }).press("Enter");
+  await expect(undo).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: "refresh Home" })).toBeVisible();
+  await expect(heading).toBeHidden();
+  await page.unroute("**/api/v1/home");
+  await undo.press("Enter");
+  await expect(hide).toBeVisible();
+
+  await hide.click();
+  await expect(undo).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Play Film" })).toHaveCount(1);
+  await expect(heading).toBeHidden();
+  await page.getByRole("button", { name: /^Film/ }).press("Enter");
+  const more = page.getByRole("button", { name: "More options for Film" });
+  await more.press("Enter");
+  await page.getByRole("menuitem", { name: "Movie settings" }).press("Enter");
+  const settings = page.getByRole("dialog", { name: "Movie settings" });
+  await expect(settings).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  await more.press("Enter");
+  await page.getByRole("menuitem", { name: "Restore to Continue watching" }).press("Enter");
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(hide).toBeVisible();
+  await page.route(visibility, (route) => route.fulfill({ status: 403 }));
+  await hide.click();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Play Film" })).toHaveCount(0);
+});
+
 test("Home discards cached shelves when access is denied and respects session expiry", async ({
   server,
   admin,
@@ -360,4 +414,108 @@ test("expired playback is reopened after the tab resumes and retains its last po
   } finally {
     db.close();
   }
+});
+
+test("library choices reach unloaded titles, survive Back and reload, and keep pages on retry", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Zulu (2020).mp4"]);
+  const [movie] = await server.items(token, library.id);
+  await server.api(`/items/${movie?.id}/metadata`, {
+    token,
+    method: "PATCH",
+    body: { genres: ["Mystery"], communityRating: 8 },
+  });
+  const db = openDatabase(server.databasePath);
+  try {
+    const insert =
+      db.prepare(`INSERT INTO catalog_items (id, library_id, kind, title, sort_title, added_at_ms, updated_at_ms)
+      VALUES (?, ?, 'movie', ?, ?, 1, 1)`);
+    for (let i = 0; i < 50; i++)
+      insert.run(crypto.randomUUID(), library.id, `Film ${i}`, `film ${i}`);
+  } finally {
+    db.close();
+  }
+  await signIn(page, server);
+  const more = "**/api/v1/items?*cursor=*";
+  await page.route(more, (route) => route.abort("connectionreset"));
+  await page.goto(`${server.origin}web/library/${library.id}`);
+  const titles = page.locator(".media-grid .media-card-title");
+  await expect(titles).toHaveCount(50);
+  const genre = page.getByRole("combobox", { name: /Genre/ });
+  await genre.press("Enter");
+  await page.getByRole("option", { name: "Mystery" }).click();
+  await expect(titles).toHaveText(["Zulu"]);
+  const sort = page.getByRole("combobox", { name: /Sort by/ });
+  await sort.press("Enter");
+  await expect(page.getByRole("option", { name: "Title" })).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(page.getByRole("option", { name: "Rating" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(sort).toHaveText("Rating");
+  await page.getByRole("checkbox", { name: "Unwatched" }).press("Space");
+  await page.reload();
+  await expect(titles).toHaveText(["Zulu"]);
+  await expect(sort).toHaveText("Rating");
+  await expect(page.getByRole("checkbox", { name: "Unwatched" })).toBeChecked();
+  const availability = page.getByRole("combobox", { name: /Availability/ });
+  await availability.click();
+  await page.getByRole("option", { name: "Unavailable" }).click();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(titles.first()).toHaveText("Zulu");
+  await expect(sort).toHaveText("Rating");
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(titles.first()).toHaveText("Film 0");
+  await titles.last().scrollIntoViewIfNeeded();
+  const retry = page.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeVisible();
+  await expect(titles).toHaveCount(50);
+  await page.unroute(more);
+  await page.route(more, (route) => route.fulfill({ status: 403 }));
+  await retry.click();
+  await expect(titles).toHaveCount(0);
+  await page.unroute(more);
+  await retry.click();
+  await expect(titles).toHaveCount(51);
+  await titles.last().click();
+  await expect(page).toHaveURL(new RegExp(`/item/${movie?.id}$`));
+  await page.goBack();
+  await expect(titles.last()).toHaveText("Zulu");
+  await expect(titles.last()).toBeInViewport();
+});
+
+test("server health hides stale activity after a failed refresh and recovers on retry", async ({
+  server,
+  admin,
+  page,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", ["Film.mp4"]);
+  const [film] = await server.items(admin.accessToken, library.id);
+  const session = await server.play(admin.accessToken, film?.id ?? "");
+  await page.clock.install();
+  await signIn(page, server);
+  await page.getByRole("link", { name: "Server health" }).click();
+  const playback = page.getByRole("region", { name: "Active playback" });
+  await expect(playback).toContainText("Film");
+  const path = "**/api/v1/admin/health";
+  await page.route(path, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await page.clock.fastForward(15_001);
+  await expect(page.getByRole("status")).toContainText("unavailable");
+  await expect(playback).toHaveCount(0);
+  await server.api(`/playback/sessions/${session.sessionId}`, {
+    token: admin.accessToken,
+    method: "DELETE",
+  });
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(playback).toBeVisible();
+  await expect(playback).not.toContainText("Film");
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(playback).toHaveCount(0);
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  await page.clock.fastForward(30_001);
+  expect(requests).not.toContain("/api/v1/admin/health");
 });

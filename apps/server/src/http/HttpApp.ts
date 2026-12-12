@@ -1,23 +1,29 @@
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   API_VERSION,
   BrowserSession,
+  ContinueWatchingVisibility,
   canEncodeAdaptiveVideo,
   DirectoryListing,
   DownloadSyncRequest,
   DownloadSyncResponse,
   DownloadTicket,
+  defaultBrowse,
   EpisodeOrderOptions,
   EpisodeOrderSelection,
   HomeContent,
+  LibraryBrowse,
   MetadataMatchOptions,
   MetadataMatchSelection,
   PreloadTicket,
   ServerAdvertisedRoutes,
+  ServerHealth,
   ServerInfo,
   ServerVerifyRequest,
   ServerVerifyResponse,
   StartPlaybackBody,
+  SubtitleRequest,
   TrackChoiceInput,
   TrackPreferencesPatch,
   TranscodingSettings,
@@ -34,6 +40,7 @@ import * as S from "../http/Schemas";
 import type { JobServiceShape } from "../jobs/JobService";
 import { AdaptiveStreams, adaptiveRequestFor } from "../media/AdaptiveStreams";
 import { ArtworkVariants } from "../media/ArtworkVariants";
+import { SubtitleExtractor, subtitleMimeTypes } from "../media/Subtitles";
 import type { MetadataProvider } from "../media/Tmdb";
 import { Transcoder } from "../media/Transcoder";
 import type { AccessControlShape } from "../services/AccessControl";
@@ -69,6 +76,7 @@ import { serveArtwork } from "./ServeArtwork";
 import { serveFile } from "./ServeFile";
 
 export interface HttpServices {
+  readonly connectedSessions: () => readonly string[];
   readonly auth: AuthServiceShape;
   readonly access: AccessControlShape;
   readonly admin: AdminServiceShape;
@@ -250,6 +258,7 @@ export const makeHttpHandler = (
     dataDir: config.dataDir,
     ffmpeg: async () => (await call(services.transcodingSettings.read())).ffmpeg,
   });
+  const subtitles = new SubtitleExtractor(join(config.dataDir, "subtitles"), transcoder);
   const toolkit: MediaToolkit = {
     admit: (request, userId, sessionId) => {
       const release = mediaAdmission.enterAuthenticated(userId, sessionId, Date.now());
@@ -259,7 +268,24 @@ export const makeHttpHandler = (
     serveFile,
     serveArtwork: (options) => serveArtwork({ ...options, variants: artworkVariants }),
     adaptiveStreams,
-    transcoder,
+    serveSubtitle: async (request, subtitle, revalidate) => {
+      const path = await subtitles.extract({ ...subtitle, signal: request.signal });
+      await revalidate?.();
+      const details = await stat(path);
+      return serveFile({
+        request,
+        path,
+        size: details.size,
+        modifiedAtMs: Math.trunc(details.mtimeMs),
+        mimeType: subtitleMimeTypes[subtitle.format],
+        cacheControl: "no-store",
+      });
+    },
+    stop: (sessionId, userId) => {
+      subtitles.stop(sessionId, userId);
+      transcoder.stop(sessionId, userId);
+      adaptiveStreams.stop(sessionId, userId);
+    },
   };
   const dispatch = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
@@ -280,6 +306,7 @@ export const makeHttpHandler = (
             transcoding: true,
             directPlayOnly: true,
             watchGroups: true,
+            continueWatchingVisibility: true,
             browserSessions: true,
             trackMemory: true,
             qualityMemory: true,
@@ -287,9 +314,12 @@ export const makeHttpHandler = (
             downloads: true,
             preload: true,
             libraryFolders: true,
+            libraryBrowsing: true,
+            serverHealth: true,
             mediaAvailability: true,
             artworkWidths: true,
             adaptiveStreaming: true,
+            textSubtitles: true,
             serverRoutes: true,
           },
         },
@@ -393,6 +423,29 @@ export const makeHttpHandler = (
     }
     const mediaTrackId = mediaTrackIdFor(request);
     if (mediaTrackId !== null) {
+      if (parts[4] === "subtitles" && parts[5] !== undefined) {
+        const grant = url.searchParams.get("grant");
+        if (!grant) throw unauthorized("Playback grant is required");
+        const input = decode(SubtitleRequest, {
+          trackId: mediaTrackId,
+          streamId: parts[5],
+          grant,
+          revision: url.searchParams.get("revision"),
+        });
+        const authorize = async () =>
+          call(services.playback.authorizeSubtitle(await authenticate(request), input));
+        const media = await authorize();
+        const release = toolkit.admit(request, media.userId, media.sessionId);
+        try {
+          return await toolkit.serveSubtitle(request, { ...media, format: "vtt" }, async () => {
+            const current = await authorize();
+            if (current.index !== media.index || current.absolutePath !== media.absolutePath)
+              throw notFound("Subtitle not found");
+          });
+        } finally {
+          release();
+        }
+      }
       const grant = bearer(request) ?? url.searchParams.get("grant");
       if (grant === null) throw unauthorized("Playback grant is required");
       const media = await call(services.playback.authorizeGrant(grant, mediaTrackId, Date.now()));
@@ -428,6 +481,17 @@ export const makeHttpHandler = (
     }
     if (url.pathname.startsWith("/api/v1/media/")) throw notFound("Endpoint not found");
     const principal = await authenticate(request);
+    if (method === "GET" && url.pathname === "/api/v1/admin/health") {
+      await call(services.access.requireAdmin(principal));
+      const snapshot = await call(
+        services.admin.health(
+          services.connectedSessions(),
+          config.libraryWatchIntervalMs,
+          Date.now(),
+        ),
+      );
+      return json(ServerHealth, snapshot, 200, { "cache-control": "no-store" });
+    }
     if (method === "GET" && url.pathname === "/api/v1/server/routes") {
       return json(ServerAdvertisedRoutes, services.lanRoutes?.() ?? { routes: [] }, 200, {
         "cache-control": "no-store",
@@ -446,6 +510,7 @@ export const makeHttpHandler = (
         );
         await call(services.transcodingSettings.save(settings));
         if (!settings.enabled) {
+          subtitles.stopAll();
           adaptiveStreams.stopAll();
           void transcoder.stopAll();
         }
@@ -780,6 +845,14 @@ export const makeHttpHandler = (
       await call(services.access.requireAdmin(principal));
       return unknownJson(await call(services.scans.getRun(parts[3])));
     }
+    if (method === "PUT" && url.pathname === "/api/v1/home/continue-watching") {
+      const input = decode(
+        ContinueWatchingVisibility,
+        await body(request, config.maxRequestBodyBytes),
+      );
+      await call(services.home.setVisibility(principal, input, Date.now()));
+      return ack();
+    }
     if (method === "GET" && url.pathname === "/api/v1/home") {
       return json(HomeContent, await call(services.home.content(principal, Date.now())));
     }
@@ -795,7 +868,15 @@ export const makeHttpHandler = (
           services.catalog.listItems(
             principal,
             url.searchParams.get("libraryId"),
-            page(url),
+            {
+              ...page(url),
+              browse: Object.keys(LibraryBrowse.fields).some((key) => url.searchParams.has(key))
+                ? decode(LibraryBrowse, {
+                    ...defaultBrowse,
+                    ...Object.fromEntries(url.searchParams),
+                  })
+                : undefined,
+            },
             Date.now(),
           ),
         ),
@@ -1170,8 +1251,7 @@ export const makeHttpHandler = (
       parts[4] !== undefined
     ) {
       await call(services.playback.stop(principal, parts[4], Date.now()));
-      transcoder.stop(parts[4], principal.user.id);
-      adaptiveStreams.stop(parts[4], principal.user.id);
+      toolkit.stop(parts[4], principal.user.id);
       return ack();
     }
     if (
@@ -1353,6 +1433,7 @@ export const makeHttpHandler = (
   };
   // FFmpeg would outlive the server, and on Windows its open source file cannot be removed.
   const close = () => {
+    subtitles.stopAll();
     adaptiveStreams.stopAll();
     return transcoder.stopAll();
   };

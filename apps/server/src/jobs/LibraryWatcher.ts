@@ -1,10 +1,13 @@
 import { Database, libraries, scanRuns } from "@lumen/database";
 import { and, asc, eq, inArray, notExists } from "drizzle-orm";
 import { Context, Effect, Layer } from "effect";
+import type { FolderCheck } from "../services/LibraryDiff";
 import { Scanner } from "../services/Scanner";
 
 export interface LibraryWatcherShape {
-  readonly check: (nowMs: number) => Effect.Effect<number, unknown>;
+  readonly check: (
+    nowMs: number,
+  ) => Effect.Effect<{ started: number; checks: readonly FolderCheck[] }, unknown>;
 }
 
 export const makeLibraryWatcher = Effect.gen(function* () {
@@ -32,8 +35,14 @@ export const makeLibraryWatcher = Effect.gen(function* () {
       )
       .orderBy(asc(libraries.id));
     let started = 0;
-    for (const library of idle) if (yield* scanner.reconcile(library.id, nowMs)) started++;
-    return started;
+    const checks: FolderCheck[] = [];
+    for (const library of idle) {
+      const result = yield* scanner.reconcile(library.id, nowMs);
+      if (result === null) continue;
+      if (result.applied) started++;
+      for (const check of result.checks) checks.push(check);
+    }
+    return { started, checks };
   });
   return { check };
 });

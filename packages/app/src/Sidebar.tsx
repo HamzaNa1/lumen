@@ -6,6 +6,7 @@ import {
   ArrowDownToLine,
   Film,
   FolderCog,
+  Gauge,
   House,
   type LucideIcon,
   Music,
@@ -111,6 +112,9 @@ export const Sidebar = ({
         {account.role === "admin" && !offline ? (
           <div className="nav-group">
             <span className="nav-heading">Administration</span>
+            <Link className="nav-item" to="/admin/health">
+              <NavLabel icon={Gauge}>Server health</NavLabel>
+            </Link>
             <Link className="nav-item" to="/admin" activeOptions={{ exact: true }}>
               <NavLabel icon={FolderCog}>Libraries</NavLabel>
             </Link>

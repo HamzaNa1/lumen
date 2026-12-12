@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4 AS dependencies
+FROM oven/bun:1.4.5 AS dependencies
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml tsconfig.base.json biome.json ./
 COPY apps/server/package.json apps/server/package.json
@@ -7,7 +7,7 @@ COPY packages/database/package.json packages/database/package.json
 RUN bun install --frozen-lockfile --production
 
 # Builds the browser app. Only its compiled output reaches the runtime image.
-FROM oven/bun:1.4.4 AS web
+FROM oven/bun:1.4.5 AS web
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml tsconfig.base.json ./
 COPY apps/web/package.json apps/web/package.json
@@ -44,7 +44,7 @@ COPY --from=app / /
 COPY --from=dependencies /usr/local/bin/bun /bin/bun
 COPY apps/server/linux/bin /bin
 
-FROM oven/bun:1.4.4-slim
+FROM oven/bun:1.4.5-slim
 WORKDIR /app
 ENV NODE_ENV=production \
     LUMEN_HOST=0.0.0.0 \

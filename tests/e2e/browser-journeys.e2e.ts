@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rename, rm, rmdir } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -20,7 +20,7 @@ import {
 import { openDatabase } from "./support/database";
 import { encode } from "./support/encode";
 import { NetworkProxy } from "./support/proxy";
-import { expect, serverVersion, test } from "./support/server";
+import { expect, type Server, serverVersion, test } from "./support/server";
 
 /** Conversion as one stream: the path of browsers without MediaSource, and of "Original". */
 const requireConversion = (page: Page, webm = false) =>
@@ -48,7 +48,15 @@ test("browser sign-in protects cookies, restores routes and propagates logout ac
       JSON.stringify({ cookie: document.cookie, localStorage, sessionStorage }),
     ),
   ).not.toContain(cookie?.value ?? "missing");
-  for (const path of ["search", "settings", "admin", "admin/users", "admin/jobs", "library"]) {
+  for (const path of [
+    "search",
+    "settings",
+    "admin",
+    "admin/health",
+    "admin/users",
+    "admin/jobs",
+    "library",
+  ]) {
     await page.goto(`${server.origin}web/${path}`);
     await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
     await page.reload();
@@ -326,16 +334,48 @@ test("revoked browser sessions return to sign-in and allow a fresh account sessi
   ).not.toBe(cookie?.value);
 });
 
+const subtitledMovie = async (server: Server, token: string, converted: boolean) => {
+  const library = await server.library(token, "movies", []);
+  const english = join(server.root, "english.srt");
+  const french = join(server.root, "french.srt");
+  await writeFile(
+    english,
+    "1\n00:00:00,000 --> 00:00:08,000\nWhere are we?\n\n2\n00:00:09,000 --> 00:00:19,000\nWe made it home.\n",
+  );
+  await writeFile(french, "1\n00:00:00,000 --> 00:00:19,000\nNous sommes chez nous.\n");
+  const format = converted ? "mkv" : server.mediaFormat;
+  const fixture = converted ? "playback-ac3.mkv" : `playback.${server.mediaFormat}`;
+  await encode(
+    [
+      ...["-v", "error", "-i", join(import.meta.dirname, "../fixtures", fixture)],
+      ...["-i", english, "-i", french],
+      ...["-map", "0:v", "-map", "0:a"],
+      ...(converted ? ["-map", "0:a", "-metadata:s:a:1", "language=jpn"] : []),
+      ...["-map", "1:s", "-map", "2:s", "-c", "copy"],
+      ...(converted ? ["-c:s:1", "ass"] : ["-c:s", format === "mp4" ? "mov_text" : "webvtt"]),
+      ...["-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=fra"],
+    ],
+    join(library.path, `Film.${format}`),
+  );
+  await server.scan(token, library.id);
+  await server.api("/me/track-preferences", {
+    token,
+    method: "PATCH",
+    body: { subtitleLanguage: "en" },
+  });
+  return library;
+};
+
 test("older server capabilities keep playback and settings usable without unsupported track or watch requests", async ({
   server,
   admin,
   page,
 }) => {
-  const library = await server.library(admin.accessToken, "movies", ["Film.mp4"]);
+  const library = await subtitledMovie(server, admin.accessToken, false);
   const unsupported: string[] = [];
   page.on("request", (request) => {
     if (
-      /track-preferences|track-choice|adjacent-episodes|watch-groups|directories/.test(
+      /track-preferences|track-choice|subtitles|adjacent-episodes|watch-groups|directories/.test(
         request.url(),
       )
     )
@@ -355,6 +395,7 @@ test("older server capabilities keep playback and settings usable without unsupp
   await page.getByRole("button", { name: "Playback settings", exact: true }).click();
   await expect(page.getByRole("button", { name: "Playback info", exact: true })).toBeVisible();
 
+  await expect(page.getByRole("combobox", { name: "Subtitles" })).toHaveCount(0);
   const typed = join(server.root, "typed");
   const moved = join(server.root, "moved");
   await mkdir(typed);
@@ -435,6 +476,90 @@ withHome(
     await expect(card.getByText(/libraries[\\/]other$/)).toBeVisible();
   },
 );
+
+const activeSubtitles = (page: Page) =>
+  page.locator("video").evaluate((video: HTMLVideoElement) =>
+    Array.from(video.textTracks)
+      .filter((track) => track.mode === "showing")
+      .flatMap((track) => Array.from(track.activeCues ?? [], (cue) => (cue as VTTCue).text)),
+  );
+
+for (const converted of [false, true])
+  test(`embedded text subtitles follow selection, seeking and resume during ${converted ? "converted" : "direct"} playback`, async ({
+    server,
+    admin,
+    page,
+  }) => {
+    if (converted) await requireConversion(page);
+    const token = admin.accessToken;
+    const library = await subtitledMovie(server, token, converted);
+    await signIn(page, server);
+    await openMovie(page, server, library.id);
+    await pause(page);
+    const video = page.locator("video");
+    expect((await video.getAttribute("src"))?.includes("transcode=1")).toBe(converted);
+    const settings = page.getByRole("button", { name: "Playback settings" });
+    const subtitles = page.getByRole("combobox", { name: "Subtitles" });
+    const choose = async (label: RegExp) => {
+      await subtitles.click();
+      const saved = page.waitForResponse((response) => response.url().endsWith("/track-choice"));
+      await page.getByRole("option", { name: label }).click();
+      const response = await saved;
+      expect(response.ok()).toBe(true);
+      return (await response.json()).subtitle;
+    };
+    await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
+    await settings.click();
+    await expect(subtitles).toContainText("English");
+    if (!converted) {
+      const config = await server.api<Record<string, unknown>>("/admin/transcoding-settings", {
+        token,
+      });
+      const configure = (body: typeof config) =>
+        server.api("/admin/transcoding-settings", { token, method: "PUT", body });
+      await configure({ ...config, enabled: false });
+      await subtitles.click();
+      await page.getByRole("option", { name: /^French/ }).click();
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(subtitles).toContainText("English");
+      expect(await activeSubtitles(page)).toEqual(["Where are we?"]);
+      await configure(config);
+      // Off can cancel a slow extraction without waiting for it or saving the superseded choice.
+      const pending = page.waitForRequest("**/subtitles/**");
+      await page.route("**/subtitles/**", () => {}, { times: 1 });
+      await subtitles.click();
+      await page.getByRole("option", { name: /^French/ }).click();
+      await pending;
+      await expect(subtitles).toContainText("French");
+    }
+    expect(await choose(/^Off/)).toBe("off");
+    await expect.poll(() => activeSubtitles(page)).toEqual([]);
+    await choose(/^French/);
+    await expect.poll(() => activeSubtitles(page)).toEqual(["Nous sommes chez nous."]);
+    const info = await openPlaybackInfo(page);
+    await expect(playbackInfoValue(info, "Subtitles")).toContainText("French");
+    await info.getByRole("button", { name: "Close playback info" }).click();
+    await settings.click();
+    expect(await choose(/^English .*Default/)).toBeNull();
+    await settings.click();
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => activeSubtitles(page)).toEqual(["We made it home."]);
+    if (converted) {
+      await settings.click();
+      await page.getByRole("combobox", { name: "Audio track" }).click();
+      await page.getByRole("option", { name: /Japanese/ }).click();
+      await expect(video).toHaveAttribute("src", /audioIndex=1/);
+      await expect.poll(() => activeSubtitles(page)).toEqual(["We made it home."]);
+      await settings.click();
+    }
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(video).toHaveCount(0);
+    await openMovie(page, server, library.id);
+    await pause(page);
+    await expect.poll(() => activeSubtitles(page)).toEqual(["We made it home."]);
+    await seekToStart(page);
+    await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
+  });
 
 for (const output of ["mp4", "webm"] as const)
   test(`incompatible container and audio transcode to ${output}, seek and close`, async ({
@@ -747,18 +872,30 @@ test("Auto adapts among converted pieces only, leaving the original and staying 
 }) => {
   test.skip(browserName !== "chromium", "Plays H.264 pieces through MediaSource");
   const library = await server.library(admin.accessToken, "movies", []);
+  const captions = join(server.root, "captions.srt");
+  await writeFile(
+    captions,
+    "1\n00:00:00,000 --> 00:00:08,000\nOriginal\n\n2\n00:00:09,000 --> 00:00:39,000\nAfter the seek\n",
+  );
   await promisify(execFile)("ffmpeg", [
     ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24"],
-    ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "40"],
+    ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-i", captions, "-t", "40"],
     ...["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"],
+    ...["-metadata:s:s:0", "language=eng"],
     join(library.path, "Film.mkv"),
   ]);
   await server.scan(admin.accessToken, library.id);
+  await server.api("/me/track-preferences", {
+    token: admin.accessToken,
+    method: "PATCH",
+    body: { subtitleLanguage: "en" },
+  });
   await signIn(page, server);
   await openMovie(page, server, library.id);
   const video = page.locator("video");
   const source = () => video.getAttribute("src");
   expect(await source()).not.toMatch(/^blob:/u);
+  await expect.poll(() => activeSubtitles(page)).toEqual(["Original"]);
 
   await page.mouse.move(300, 300);
   await page.getByRole("button", { name: "Playback settings" }).click();
@@ -774,6 +911,7 @@ test("Auto adapts among converted pieces only, leaving the original and staying 
     .toBeGreaterThanOrEqual(10);
   await playing(page);
   expect(await source()).toMatch(/^blob:/u);
+  await expect.poll(() => activeSubtitles(page)).toEqual(["After the seek"]);
 
   // Switching back to Original clears the Auto override; turning transcoding off then removes the
   // unselectable converted qualities even when playback starts directly on the original.
@@ -783,6 +921,7 @@ test("Auto adapts among converted pieces only, leaving the original and staying 
   const reset = page.waitForResponse((response) => response.url().endsWith("/track-choice"));
   await page.getByRole("menuitemradio", { name: /^Original/u }).click();
   expect((await reset).ok()).toBe(true);
+  await expect.poll(() => activeSubtitles(page)).toEqual(["After the seek"]);
 
   const transcoding = await server.api<Record<string, unknown>>("/admin/transcoding-settings", {
     token: admin.accessToken,
@@ -960,6 +1099,10 @@ test("a scan reports the unavailable folder and playback recovers after a rescan
   await mkdir(library.path);
   await scan.click();
   await expect(affected).toContainText(/appears empty/);
+  const overview = await page.context().newPage();
+  await overview.goto(`${server.origin}web/admin/health`);
+  const folders = overview.getByRole("region", { name: "Library folders" });
+  await expect(folders).toContainText(/appears empty/);
   const details = await page.context().newPage();
   await details.goto(`${server.origin}web/item/${film?.id}`);
   const check = details.getByRole("button", { name: "Check again" });
@@ -974,6 +1117,9 @@ test("a scan reports the unavailable folder and playback recovers after a rescan
   await scan.click();
   await expect(card.getByRole("status")).toHaveText("Scan finished.");
   await expect(affected).not.toContainText(/Unavailable/);
+  await overview.getByRole("button", { name: "Refresh" }).click();
+  await expect(folders).not.toContainText(/appears empty/);
+  await expect(folders.getByText("Available", { exact: true })).toHaveCount(2);
   await check.click();
   await expect(details.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   await player.getByRole("button", { name: "Try again" }).click();

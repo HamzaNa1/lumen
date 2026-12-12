@@ -8,13 +8,32 @@ test("account changes discard late search results and remove previously cached c
   page,
 }) => {
   const library = await server.library(admin.accessToken, "movies", ["Private.mp4"]);
+  const shared = await server.library(admin.accessToken, "shows", [
+    "Serial/Season 1/Serial S01E01.mp4",
+  ]);
   await server.api("/users", {
     token: admin.accessToken,
-    body: { username: "visitor", displayName: "Visitor", password },
+    body: {
+      username: "visitor",
+      displayName: "Visitor",
+      password,
+      libraryAccess: { scope: "selected", libraryIds: [shared.id] },
+    },
   });
   await signIn(page, server);
   const documentStarted = await page.evaluate(() => performance.timeOrigin);
   await expect(page.getByRole("link", { name: "movies", exact: true })).toBeVisible();
+  const sharedLink = page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("link", { name: "shows", exact: true });
+  const unwatched = page.getByRole("checkbox", { name: "Unwatched" });
+  await sharedLink.click();
+  await unwatched.check();
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("link", { name: "movies", exact: true })
+    .click();
+  await expect(unwatched).not.toBeChecked();
   const signOut = async () => {
     await page.locator(".account-trigger").click();
     await page.getByRole("menuitem", { name: /Sign out/ }).click();
@@ -56,6 +75,8 @@ test("account changes discard late search results and remove previously cached c
     await delivered.promise;
     await expect(page.getByRole("link", { name: "movies", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Play Private", exact: true })).toHaveCount(0);
+    await sharedLink.click();
+    await expect(unwatched).not.toBeChecked();
     await server.api(`/libraries/${library.id}`, {
       token: admin.accessToken,
       method: "PATCH",
@@ -77,6 +98,8 @@ test("account changes discard late search results and remove previously cached c
     await expect(page.getByRole("link", { name: "movies", exact: true })).toHaveCount(0);
     catalogHeld.release();
     await expect(page.getByRole("link", { name: "Renamed catalog", exact: true })).toBeVisible();
+    await sharedLink.click();
+    await expect(unwatched).toBeChecked();
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStarted);
   } finally {
     held.release();

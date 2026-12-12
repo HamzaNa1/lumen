@@ -401,6 +401,7 @@ export const makeLibraryService = Effect.gen(function* () {
             runId,
             libraryId: input.libraryId,
             mode: input.mode,
+            origin: "manual",
             jobs: [
               {
                 sourceId: null,

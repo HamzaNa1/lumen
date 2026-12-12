@@ -240,7 +240,8 @@ export const makeJobService = (config?: ServerConfig) =>
           ? work.pipe(Effect.timeoutOrElse({ duration: budgetMs, orElse: () => leaseExceeded }))
           : leaseExceeded,
       );
-      if (Exit.isSuccess(outcome)) yield* completeServerJob(database, job, currentMs());
+      if (Exit.isSuccess(outcome))
+        yield* completeServerJob(database, job, currentMs(), outcome.value.checks);
       else {
         const error = Cause.squash(outcome.cause);
         yield* failServerJob(

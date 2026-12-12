@@ -43,7 +43,10 @@ export interface ScannerShape {
     libraryId: string,
     nowMs: number,
     job?: ClaimedScanJob,
-  ) => Effect.Effect<boolean, unknown>;
+  ) => Effect.Effect<
+    { readonly applied: boolean; readonly checks: ReconcilePlan["checks"] } | null,
+    unknown
+  >;
 }
 
 // Keep reappeared regular files and paths whose existence cannot be checked.
@@ -203,7 +206,7 @@ export const makeScanner = Effect.gen(function* () {
           if (job === undefined) {
             yield* insertScanRun(
               transaction,
-              { runId, libraryId, mode: "incremental", jobs: [] },
+              { runId, libraryId, mode: "incremental", origin: "scheduled", jobs: [] },
               nowMs,
             );
             yield* transaction.insert(scanJobs).values({
@@ -277,7 +280,8 @@ export const makeScanner = Effect.gen(function* () {
                 },
               });
           }
-          for (const root of plan.availability)
+          for (const root of plan.checks) {
+            if (!root.changed && job === undefined) continue;
             yield* transaction
               .update(libraryRootStates)
               .set({
@@ -287,6 +291,7 @@ export const makeScanner = Effect.gen(function* () {
                 updatedAtMs: nowMs,
               })
               .where(eq(libraryRootStates.rootId, root.rootId));
+          }
           yield* insertJobs(
             transaction,
             runId,
@@ -313,6 +318,7 @@ export const makeScanner = Effect.gen(function* () {
           yield* transaction
             .update(scanRuns)
             .set({
+              incompleteFolders: plan.checks.filter((check) => !check.successful).length,
               stats: {
                 ...plan.stats,
                 missing: missing.filter((source) => source.isAvailable !== false).length,
@@ -346,25 +352,27 @@ export const makeScanner = Effect.gen(function* () {
               .where(eq(scanRuns.id, job.runId))
               .get();
       // A crash after commit but before job completion must not repeat a full scan or replace its stats.
-      if (run?.stats != null) return false;
+      if (run?.stats != null) return null;
       for (let attempt = 0; attempt < 2; attempt++) {
         const prepared = yield* prepare(libraryId, {
           mode: run?.mode === "full" ? "full" : "incremental",
           userInitiated: job !== undefined,
         });
-        if (prepared === null) return false;
+        if (prepared === null) return null;
         const current = yield* database
           .select({ revision: libraries.scanRevision })
           .from(libraries)
           .where(eq(libraries.id, libraryId))
           .get();
         if (current?.revision !== prepared.revision) continue;
-        if (job === undefined && !hasChanges(prepared.plan)) return false;
+        if (job === undefined && !hasChanges(prepared.plan))
+          return { applied: false, checks: prepared.plan.checks };
         const result = yield* apply(prepared, nowMs, job);
-        if (result !== "stale") return result === "applied";
+        if (result === "inactive") return null;
+        if (result === "applied") return { applied: true, checks: prepared.plan.checks };
       }
       logger.warn("scan_plan_stale", { libraryId });
-      return false;
+      return null;
     },
   );
   return { prepare, apply, reconcile };

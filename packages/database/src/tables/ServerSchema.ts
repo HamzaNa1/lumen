@@ -71,6 +71,8 @@ export const libraryRootStates = sqliteTable(
     canonicalKey: text("canonical_key").notNull(),
     isAvailable: integer("is_available", { mode: "boolean" }).notNull().default(true),
     unavailableReason: text("unavailable_reason"),
+    lastCheckAtMs: integer("last_check_at_ms"),
+    lastSuccessfulCheckAtMs: integer("last_successful_check_at_ms"),
     lastSeenAtMs: integer("last_seen_at_ms"),
     updatedAtMs: millis("updated_at_ms"),
   },
@@ -309,6 +311,9 @@ export const itemWatchStates = sqliteTable(
     positionSeconds: integer("position_seconds").notNull().default(0),
     completed: integer("completed", { mode: "boolean" }).notNull().default(false),
     ownershipGeneration: integer("ownership_generation").notNull().default(1),
+    hiddenFromContinueWatching: integer("hidden_from_continue_watching", { mode: "boolean" })
+      .notNull()
+      .default(false),
     manualVersion: integer("manual_version").notNull().default(0),
     updatedAtMs: millis("updated_at_ms"),
   },
@@ -453,6 +458,7 @@ export const jobs = sqliteTable(
   },
   (table) => [
     uniqueIndex("jobs_idempotency_key_uq").on(table.idempotencyKey),
+    index("jobs_kind_created_idx").on(table.kind, table.createdAtMs),
     index("jobs_claim_idx").on(table.state, table.nextRunAtMs, table.leaseExpiresAtMs),
     // The library watcher is a global singleton: every process shares one active job.
     uniqueIndex("jobs_library_watcher_active_uq")

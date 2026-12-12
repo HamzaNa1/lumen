@@ -8,9 +8,11 @@ import {
 import {
   AudioOutput,
   ConnectionInput,
+  ContinueWatchingVisibility,
   DownloadSettingsPatch,
   EpisodeOrderSelection,
   FrameStep,
+  IpcLibraryItems,
   IpcLibrarySearch,
   IpcPlayerSurfaceBounds,
   LibraryAccess,
@@ -506,12 +508,14 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
   handle("routes:discover-lan", async () => routeManager.discoverLanCandidates());
   handle("library:list", async () => activeClient(dependencies).libraries());
   handle("library:home", async () => activeClient(dependencies).home());
+  handle("library:continue-watching", async (_event, raw) =>
+    activeClient(dependencies).setContinueWatchingVisibility(
+      decode(ContinueWatchingVisibility, raw),
+    ),
+  );
   handle("library:items", async (_event, raw) => {
-    const input = decode(
-      Schema.Struct({ libraryId: Schema.String, cursor: Schema.NullOr(Schema.String) }),
-      raw,
-    );
-    return activeClient(dependencies).items(input.libraryId, input.cursor);
+    const input = decode(IpcLibraryItems, raw);
+    return activeClient(dependencies).items(input.libraryId, input.cursor, input.browse);
   });
   handle("library:item-details", async (_event, raw) =>
     activeClient(dependencies).itemDetails(decode(Schema.String, raw)),
@@ -561,6 +565,7 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     const input = decode(IpcLibrarySearch, raw);
     return activeClient(dependencies).search(input.query, input.libraryId, input.cursor);
   });
+  handle("admin:serverHealth", async () => activeClient(dependencies).serverHealth());
   handle("admin:listUsers", async () => activeClient(dependencies).users());
   handle("admin:createUser", async (_event, raw) =>
     activeClient(dependencies).createUser(

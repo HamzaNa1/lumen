@@ -1,5 +1,19 @@
 import { sql } from "drizzle-orm";
 
+const homeArtwork = (column: "id" | "revision") => {
+  const value = column === "id" ? sql`a.artwork_id` : sql`art.content_hash`;
+  return sql`coalesce(
+    (SELECT ${value} FROM catalog_item_artwork a JOIN artwork art ON art.id = a.artwork_id
+      WHERE a.item_id = i.id AND a.role IN ('poster', 'still')
+      ORDER BY a.role DESC LIMIT 1),
+    CASE WHEN i.kind = 'episode' THEN (
+      SELECT ${value} FROM catalog_item_artwork a JOIN artwork art ON art.id = a.artwork_id
+      WHERE a.item_id = CASE WHEN p.kind = 'show' THEN p.id ELSE g.id END
+        AND a.role IN ('backdrop', 'poster') ORDER BY a.role LIMIT 1
+    ) END
+  )`;
+};
+
 // Shared projection keeps every home query scoped to this viewer before ranking or limiting.
 export const homeItems = (userId: string, libraryIds: ReadonlyArray<string>) => sql`
   SELECT i.id, i.library_id AS libraryId, i.parent_id AS parentId, i.title, i.kind,
@@ -7,17 +21,12 @@ export const homeItems = (userId: string, libraryIds: ReadonlyArray<string>) => 
     i.index_number_end AS indexNumberEnd,
     i.added_at_ms AS addedAtMs,
     CASE WHEN w.completed = 1 THEN NULL ELSE w.position_seconds END AS resumePositionSeconds,
-    coalesce(w.completed, 0) AS completed, w.updated_at_ms AS activity,
+    w.hidden_from_continue_watching AS hidden, coalesce(w.completed, 0) AS completed, w.updated_at_ms AS activity,
     CASE WHEN p.kind = 'show' THEN p.id WHEN p.kind = 'season' THEN g.id END AS showId,
     CASE WHEN p.kind = 'show' THEN p.title WHEN p.kind = 'season' THEN g.title END AS seriesTitle,
     CASE WHEN p.kind = 'season' THEN p.id END AS seasonId,
     CASE WHEN p.kind = 'season' THEN p.index_number ELSE 1 END AS seasonNumber,
-    (SELECT a.artwork_id FROM catalog_item_artwork a
-      WHERE a.item_id = i.id AND a.role IN ('poster', 'still')
-      ORDER BY a.role LIMIT 1) AS artworkId,
-    (SELECT art.content_hash FROM catalog_item_artwork a JOIN artwork art ON art.id = a.artwork_id
-      WHERE a.item_id = i.id AND a.role IN ('poster', 'still')
-      ORDER BY a.role LIMIT 1) AS artworkRevision,
+    ${homeArtwork("id")} AS artworkId, ${homeArtwork("revision")} AS artworkRevision,
     EXISTS (SELECT 1 FROM catalog_item_sources cs
       JOIN media_sources ms ON ms.id = cs.source_id AND ms.library_id = i.library_id
       JOIN tracks t ON t.source_id = ms.id AND t.library_id = i.library_id

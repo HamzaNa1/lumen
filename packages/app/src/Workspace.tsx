@@ -167,11 +167,13 @@ export const CatalogCard = ({
   item,
   subtitle,
   detail,
+  extraAction,
   landscape = false,
 }: {
   readonly item: CatalogItem;
   readonly subtitle?: string | null;
   readonly detail?: string | null;
+  readonly extraAction?: ReactNode;
   /** Wide artwork, for episode stills. */
   readonly landscape?: boolean;
 }): React.ReactElement => {
@@ -192,7 +194,10 @@ export const CatalogCard = ({
       progress={watchedFraction(item)}
       action={
         ["movie", "season", "episode"].includes(item.kind) ? (
-          <WatchedButton item={item} compact />
+          <>
+            <WatchedButton item={item} compact />
+            {extraAction}
+          </>
         ) : null
       }
       onOpen={() => openItem(item)}

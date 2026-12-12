@@ -1,10 +1,11 @@
 import { ServerClient } from "../../apps/desktop/src/main/api/ServerClient";
 import { createFullscreenController } from "../../packages/app/src/FullscreenState";
 import { bearerCredentials, ServerApi } from "../../packages/client/src/ServerApi";
+import { defaultBrowse } from "../../packages/contracts/src/library-browse";
 import { latch, NetworkProxy } from "./support/proxy";
 import { expect, password, test } from "./support/server";
 
-test("job logs retain operations returned by older and newer servers", async ({
+test("administration gates server health and retains job operations across server versions", async ({
   server,
   admin,
 }) => {
@@ -15,6 +16,21 @@ test("job logs retain operations returned by older and newer servers", async ({
     credentials: bearerCredentials(() => admin.accessToken),
   });
   try {
+    const identity = await client.identity();
+    if (identity.capabilities?.serverHealth)
+      expect((await client.serverHealth())?.folders).toHaveLength(1);
+    else expect(await client.serverHealth()).toBeNull();
+    proxy.intercept = async (request, response) => {
+      if (request.url !== "/api/v1/server") return false;
+      response
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ ...identity, capabilities: {} }));
+      return true;
+    };
+    await client.identity();
+    const before = proxy.requests.length;
+    expect(await client.serverHealth()).toBeNull();
+    expect(proxy.requests).toHaveLength(before);
     const [job] = await client.jobLog();
     expect(job).toBeDefined();
     const entries = ["cleanup", "artwork", "analyze", "future-operation"].map((operation) => ({
@@ -91,6 +107,20 @@ test("real clients expose retry timing without resending mutations, reject incom
     proxy.intercept = async () => false;
     await client.identity();
     await client.login(input, crypto.randomUUID());
+    expect((await client.home())?.canHideContinueWatching).toBe(true);
+    proxy.intercept = async (request, response) => {
+      if (request.url !== "/api/v1/server") return false;
+      const identity = await (await server.request("/api/v1/server")).json();
+      response.writeHead(200).end(JSON.stringify({ ...identity, capabilities: {} }));
+      return true;
+    };
+    await client.identity();
+    expect((await client.home())?.canHideContinueWatching).toBe(false);
+    const requests = proxy.requests.length;
+    await expect(
+      client.setContinueWatchingVisibility({ itemId: crypto.randomUUID(), hidden: true }),
+    ).rejects.toThrow();
+    expect(proxy.requests).toHaveLength(requests);
     const blocked = latch();
     let requested = false;
     proxy.intercept = async (request) => {
@@ -173,7 +203,7 @@ test("desktop API client manages the catalog, scans, accounts and preferences th
   await expect
     .poll(async () => (await client.scanStatus(scan.runId)).status, { intervals: [25] })
     .toBe("succeeded");
-  const item = (await client.items(library.id)).items[0];
+  const item = (await client.items(library.id))?.items[0];
   if (!item) throw new Error("Missing scanned movie");
   expect(await client.search("Film", library.id)).toEqual(
     expect.objectContaining({
@@ -193,7 +223,7 @@ test("desktop API client manages the catalog, scans, accounts and preferences th
     client.setEpisodeOrder(item.id, { tmdbSeriesId: "42", groupId: null }),
   ).rejects.toMatchObject({ status: 400 });
   await client.deleteLibraryRoot(root.id);
-  expect((await client.items(library.id)).items).toEqual([]);
+  expect((await client.items(library.id))?.items).toEqual([]);
   await client.deleteLibrary(library.id);
   expect(await client.adminLibraries()).toEqual([]);
   for (const origin of ["http://user:secret@localhost", `${server.origin}unexpected`])
@@ -213,8 +243,14 @@ test("first-run client registration and older discovery fail safely across real 
     await expect(client.migrateLegacySession("invalid-refresh-token")).rejects.toMatchObject({
       status: 400,
     });
+    const library = await server.library(registered.accessToken, "movies", [
+      "Alpha.mp4",
+      "Zulu.mp4",
+    ]);
+    let itemsRequest = "";
     let status = 404;
     proxy.intercept = async (request, response) => {
+      if (request.url?.startsWith("/api/v1/items?")) itemsRequest = request.url;
       if (request.url?.includes("/auth/setup")) {
         response
           .writeHead(status, { "content-type": "application/json" })
@@ -235,6 +271,10 @@ test("first-run client registration and older discovery fail safely across real 
     expect(await client.setupRequired(true)).toBe(true);
     status = 503;
     await expect(client.setupRequired()).rejects.toMatchObject({ status: 503 });
+    expect((await client.libraries())[0]?.supportsBrowsing).toBeFalsy();
+    const page = await client.items(library.id, null, { ...defaultBrowse, direction: "desc" });
+    expect(page?.items.map((item) => item.title)).toEqual(["Alpha", "Zulu"]);
+    expect(itemsRequest).toBe(`/api/v1/items?libraryId=${library.id}&limit=50`);
     expect(await client.trackPreferences()).toBeNull();
     await expect(client.updateTrackPreferences({ audioLanguage: "en" })).rejects.toThrow(
       "does not support",

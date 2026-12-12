@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { type DownloadTicket, type PlayerSession, subtitleUrl } from "@lumen/contracts";
+import { encode } from "./support/encode";
 import { expect, password, repository, test } from "./support/server";
 
 test("scanned media streams exact bytes with scoped grants, range and conditional request semantics", async ({
@@ -111,6 +113,92 @@ test("static app routing, MIME types, caching and CSP remain isolated from the A
   expect((await server.request("/api/v1/unknown")).headers.get("content-type")).not.toContain(
     "text/html",
   );
+});
+
+test("embedded subtitles require the active file, viewer, playback grant and file revision even on a cache hit", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", []);
+  const captions = join(server.root, "captions.srt");
+  await writeFile(captions, "1\n00:00:00,000 --> 00:00:19,000\nE2E subtitles\n");
+  const source = join(library.path, "First.mkv");
+  for (const path of [source, join(library.path, "Second.mkv")])
+    await encode(
+      [
+        ...["-v", "error", "-i", join(repository, "tests/fixtures/playback.mp4"), "-i", captions],
+        ...["-map", "0:v", "-map", "0:a", "-map", "1:s", "-c", "copy"],
+      ],
+      path,
+    );
+  await server.scan(token, library.id);
+  const items = await server.items(token, library.id);
+  const viewer = await server.api<{ id: string }>("/users", {
+    token,
+    body: {
+      username: "viewer",
+      displayName: "Viewer",
+      password,
+      libraryAccess: { scope: "selected", libraryIds: [library.id] },
+    },
+  });
+  const viewerToken = (await server.login("viewer")).accessToken;
+  const play = (title: string, as = token) =>
+    server.api<PlayerSession>("/playback/sessions", {
+      token: as,
+      body: { trackId: items.find((item) => item.title === title)?.id },
+    });
+  const first = await play("First");
+  const second = await play("Second");
+  const subtitle = (session: PlayerSession) =>
+    session.streams.find((stream) => stream.kind === "subtitle")?.id ?? "";
+  const url = subtitleUrl(server.origin, first, subtitle(first));
+  const read = (target: URL, as = token) =>
+    server.request(target.href, { headers: { authorization: `Bearer ${as}` } });
+  const response = await read(url);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toContain("text/vtt");
+  expect(await response.text()).toContain("E2E subtitles");
+  expect((await server.request(url.href)).status).toBe(401);
+  expect((await read(url, viewerToken)).status).toBe(404);
+  expect((await read(subtitleUrl(server.origin, first, subtitle(second)))).status).toBe(404);
+  expect((await read(subtitleUrl(server.origin, first, first.streams[0]?.id ?? ""))).status).toBe(
+    404,
+  );
+  const stale = new URL(url);
+  stale.searchParams.set("revision", "old");
+  expect((await read(stale)).status).toBe(404);
+
+  const download = await server.api<DownloadTicket>("/downloads", {
+    token,
+    body: { itemId: first.itemId },
+  });
+  const otherGrant = new URL(url);
+  otherGrant.searchParams.set("grant", download.grantToken);
+  expect((await read(otherGrant)).status).toBe(404);
+  await server.api(`/playback/sessions/${second.sessionId}/preload`, {
+    token,
+    status: 200,
+    body: { itemId: first.itemId },
+  });
+  otherGrant.searchParams.set("grant", second.grantToken);
+  expect((await read(otherGrant)).status).toBe(404);
+  await server.api(`/playback/sessions/${first.sessionId}`, { token, method: "DELETE" });
+  expect((await read(url)).status).toBe(404);
+
+  const viewing = await play("First", viewerToken);
+  const cached = subtitleUrl(server.origin, viewing, subtitle(viewing));
+  expect((await read(cached, viewerToken)).status).toBe(200);
+  await server.api(`/users/${viewer.id}`, {
+    token,
+    method: "PATCH",
+    body: { libraryAccess: { scope: "selected", libraryIds: [] } },
+  });
+  expect((await read(cached, viewerToken)).ok).toBe(false);
+  const reopened = await play("First");
+  await utimes(source, 1, 1);
+  expect((await read(subtitleUrl(server.origin, reopened, subtitle(reopened)))).status).toBe(404);
 });
 
 test("transcoding produces playable H264/AAC, supports offsets and retains grant isolation", async ({

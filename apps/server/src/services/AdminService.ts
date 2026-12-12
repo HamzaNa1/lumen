@@ -35,6 +35,7 @@ import { hashPassword, newUuid } from "../core/Security";
 import type { CreateUserBody, UpdateUserBody } from "../http/Schemas";
 import { AccessControl } from "./AccessControl";
 import type { AuthPrincipal } from "./AuthService";
+import { readServerHealth } from "./ServerHealth";
 
 type CreateUserInput = Schema.Schema.Type<typeof CreateUserBody>;
 type UpdateUserInput = Schema.Schema.Type<typeof UpdateUserBody>;
@@ -141,6 +142,11 @@ const applyLibraryAccess = (
   });
 
 export interface AdminServiceShape {
+  readonly health: (
+    sessions: readonly string[],
+    intervalMs: number,
+    nowMs: number,
+  ) => ReturnType<typeof readServerHealth>;
   readonly listUsers: (
     principal: AuthPrincipal,
     nowMs: number,
@@ -389,6 +395,8 @@ export const makeAdminService = Effect.gen(function* () {
       .orderBy(asc(libraries.name));
   });
   return {
+    health: (sessions: readonly string[], intervalMs: number, nowMs: number) =>
+      readServerHealth(database, sessions, intervalMs, nowMs),
     listUsers,
     createUser,
     updateUser,

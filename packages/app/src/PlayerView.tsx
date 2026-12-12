@@ -259,7 +259,7 @@ export const PlayerView = ({
                 player.quality.options.some((option) => option.id === "original"),
               )
         }
-        subtitleSelection={capabilities.nativeAudioOutput}
+        trackWarning={trackActionError === null ? (player?.trackWarning ?? null) : null}
         headerActions={
           <div className="media-player-header-actions">
             <WatchGroups placement="player" />
@@ -285,10 +285,11 @@ export const PlayerView = ({
         chapters={player?.chapters ?? []}
         volume={player?.volume ?? 100}
         muted={player?.muted ?? false}
-        streams={capabilities.trackSelection ? (player?.streams ?? []) : []}
-        trackSelection={capabilities.trackSelection}
+        streams={player?.streams ?? []}
         selectedAudioStreamId={player?.selectedAudioStreamId ?? null}
         selectedSubtitleStreamId={player?.selectedSubtitleStreamId ?? null}
+        loadingSubtitleStreamId={player?.loadingSubtitleStreamId ?? null}
+        subtitleSelection={!player?.subtitlesUnavailable}
         {...(player?.trackPreferences === undefined
           ? {}
           : { defaultTracks: defaultTracks(player.streams, player.trackPreferences) })}

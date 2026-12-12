@@ -7,6 +7,7 @@ import {
   CatalogItemDetails,
   type CatalogItemPage,
   CatalogSearchResult,
+  type ContinueWatchingVisibility,
   DirectoryListing,
   type DownloadRevision,
   DownloadSyncResponse,
@@ -19,6 +20,7 @@ import {
   type HomeResult,
   JobLogEntry,
   type LibraryAccess,
+  type LibraryBrowse,
   LibraryRoot,
   type LibrarySummary,
   ManagedUser,
@@ -34,6 +36,7 @@ import {
   type ScanRun,
   ServerAdvertisedRoutes,
   type ServerDiscovery,
+  ServerHealth,
   ServerInfo,
   ServerVerifyResponse,
   type StartPlaybackBody,
@@ -56,6 +59,10 @@ import {
 } from "./errors.ts";
 
 export type ServerIdentity = ServerInfo;
+
+const accessDenied = (cause: unknown) =>
+  cause instanceof AuthenticationRequiredError ||
+  (cause instanceof ServerHttpError && (cause.status === 401 || cause.status === 403));
 
 /** A token session, as returned to clients that store and present the token themselves. */
 export interface AccountSession {
@@ -218,6 +225,7 @@ const isMusicSearchPage = Schema.is(
 );
 
 const itemPageSchema = Schema.Struct({
+  genres: Schema.optional(Schema.Array(Schema.String)),
   items: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -226,6 +234,7 @@ const itemPageSchema = Schema.Struct({
       kind: Schema.String,
       durationMs: Schema.NullOr(Schema.Number),
       year: Schema.NullOr(Schema.Number),
+      communityRating: Schema.optional(Schema.NullOr(Schema.Number)),
       artworkId: Schema.NullOr(Schema.String),
       artworkRevision: Schema.optional(Schema.NullOr(Schema.String)),
       completed: Schema.optional(Schema.Boolean),
@@ -292,6 +301,12 @@ const readJson = async (response: Response): Promise<unknown> => {
   return response.json() as Promise<unknown>;
 };
 
+// An explicit denial replaces cached titles, including when it crosses desktop IPC.
+const nullOnAccessDenied = (cause: unknown): null => {
+  if (accessDenied(cause)) return null;
+  throw cause;
+};
+
 const jsonBody = (method: string, value: unknown): RequestInit => ({
   method,
   headers: JSON_HEADERS,
@@ -340,6 +355,10 @@ export class ServerApi {
     return this.serverIdentity?.capabilities?.transcoding === true;
   }
 
+  get supportsTextSubtitles(): boolean {
+    return this.serverIdentity?.capabilities?.textSubtitles === true;
+  }
+
   get supportsAdaptive(): boolean {
     return this.serverIdentity?.capabilities?.adaptiveStreaming === true;
   }
@@ -358,6 +377,10 @@ export class ServerApi {
 
   get supportsAdjacentEpisodes(): boolean {
     return this.serverIdentity?.capabilities?.adjacentEpisodes === true;
+  }
+
+  get supportsContinueWatchingVisibility(): boolean {
+    return this.serverIdentity?.capabilities?.continueWatchingVisibility === true;
   }
 
   get supportsDownloads(): boolean {
@@ -627,25 +650,55 @@ export class ServerApi {
 
   // Catalog
 
-  async libraries(): Promise<ReadonlyArray<LibrarySummary>> {
-    return this.request("/api/v1/libraries", {}, librarySchema);
+  private get supportsBrowsing(): boolean {
+    return this.serverIdentity?.capabilities?.libraryBrowsing === true;
   }
 
-  async items(libraryId: string, cursor: string | null = null): Promise<CatalogItemPage> {
+  async libraries(): Promise<ReadonlyArray<LibrarySummary>> {
+    const libraries = await this.request<ReadonlyArray<LibrarySummary>>(
+      "/api/v1/libraries",
+      {},
+      librarySchema,
+    );
+    return libraries.map((library) => ({ ...library, supportsBrowsing: this.supportsBrowsing }));
+  }
+
+  async items(
+    libraryId: string,
+    cursor: string | null = null,
+    browse?: LibraryBrowse,
+  ): Promise<CatalogItemPage | null> {
     const query = new URLSearchParams({ libraryId, limit: "50" });
+    if (browse && this.supportsBrowsing) {
+      for (const [key, value] of Object.entries(browse)) query.set(key, value);
+    }
     if (cursor !== null) query.set("cursor", cursor);
-    return this.request(`/api/v1/items?${query.toString()}`, {}, itemPageSchema);
+    return this.request<CatalogItemPage>(
+      `/api/v1/items?${query.toString()}`,
+      {},
+      itemPageSchema,
+    ).catch(nullOnAccessDenied);
   }
 
   async home(): Promise<HomeResult> {
     try {
-      return await this.request("/api/v1/home", {}, HomeContent);
+      const content = await this.request<HomeContent>("/api/v1/home", {}, HomeContent);
+      return { ...content, canHideContinueWatching: this.supportsContinueWatchingVisibility };
     } catch (cause) {
-      if (
-        cause instanceof AuthenticationRequiredError ||
-        (cause instanceof ServerHttpError && (cause.status === 401 || cause.status === 403))
-      )
-        return null;
+      if (accessDenied(cause)) return null;
+      throw cause;
+    }
+  }
+
+  /** False means the viewer no longer has access, including across desktop IPC. */
+  async setContinueWatchingVisibility(input: ContinueWatchingVisibility): Promise<boolean> {
+    if (!this.supportsContinueWatchingVisibility)
+      throw new Error("This server cannot hide titles from Continue watching");
+    try {
+      await this.request("/api/v1/home/continue-watching", jsonBody("PUT", input));
+      return true;
+    } catch (cause) {
+      if (accessDenied(cause)) return false;
       throw cause;
     }
   }
@@ -858,6 +911,15 @@ export class ServerApi {
   }
 
   // Administration
+
+  async serverHealth(): Promise<ServerHealth | null> {
+    if (this.serverIdentity?.capabilities?.serverHealth !== true) return null;
+    return this.request(
+      "/api/v1/admin/health",
+      { cache: "no-store", signal: AbortSignal.timeout(10_000) },
+      ServerHealth,
+    );
+  }
 
   async adminLibraries(): Promise<ReadonlyArray<LibrarySummary>> {
     return this.request("/api/v1/admin/libraries", {}, librarySchema);

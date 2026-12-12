@@ -1,20 +1,19 @@
-import { stat } from "node:fs/promises";
-import { canEncodeAdaptiveVideo, resolveTrackSelection } from "@lumen/contracts";
+import { canEncodeAdaptiveVideo, isTextSubtitle, resolveTrackSelection } from "@lumen/contracts";
 import { Effect } from "effect";
 import { badRequest, notFound } from "../core/Errors";
 import type { MediaToolkit } from "../http/MountedRouter";
+import type { SubtitleFormat } from "../media/Subtitles";
 import type { AuthPrincipal } from "../services/AuthService";
 import type { PlaybackServiceShape } from "../services/PlaybackService";
 import type { TranscodingSettingsShape } from "../services/TranscodingSettings";
 import { accessToken } from "./Auth";
 import { fromJellyfinId, toJellyfinId } from "./Ids";
 import { mediaSourceInfo, mediaStream, sourceBitrate } from "./Items";
-import { decidePlayback, isTextSubtitle, type SubtitleFormat } from "./PlaybackDecision";
+import { decidePlayback } from "./PlaybackDecision";
 import type { VideoProbe } from "./Probe";
 import type { Queries } from "./Queries";
 import { mediaKey, type Reporting } from "./Reporting";
 import type { DeviceProfile, PlaybackInfoBody } from "./Schemas";
-import { type SubtitleExtractor, subtitleMimeTypes } from "./Subtitles";
 
 const call = <A>(effect: Effect.Effect<A, unknown>) => Effect.runPromise(effect);
 
@@ -39,10 +38,9 @@ export const makePlayback = (dependencies: {
   readonly queries: Queries;
   readonly reporting: Reporting;
   readonly media: MediaToolkit;
-  readonly subtitles: SubtitleExtractor;
   readonly probe: VideoProbe;
 }) => {
-  const { playback, queries, reporting, media, subtitles } = dependencies;
+  const { playback, queries, reporting, media } = dependencies;
 
   /** The play session a media request names, or the sign-in when it names none. */
   const sessionKey = (context: PlaybackContext) =>
@@ -259,22 +257,7 @@ export const makePlayback = (dependencies: {
     const key = sessionKey(context);
     const release = media.admit(context.request, file.userId, key);
     try {
-      const path = await subtitles.extract({
-        input: file.absolutePath,
-        cacheName: `${file.trackId}-${file.size.toString(16)}-${Math.trunc(file.modifiedAtMs).toString(16)}`,
-        index,
-        format,
-        sessionId: key,
-        userId: file.userId,
-      });
-      const details = await stat(path);
-      return await media.serveFile({
-        request: context.request,
-        path,
-        size: details.size,
-        modifiedAtMs: Math.trunc(details.mtimeMs),
-        mimeType: subtitleMimeTypes[format],
-      });
+      return await media.serveSubtitle(context.request, { ...file, index, format, sessionId: key });
     } finally {
       release();
     }

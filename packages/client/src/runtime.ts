@@ -8,6 +8,7 @@ import type {
   CatalogItemDetails,
   CatalogItemPage,
   ConnectionInput,
+  ContinueWatchingVisibility,
   DirectoryListing,
   DownloadSettings,
   DownloadSettingsPatch,
@@ -18,6 +19,7 @@ import type {
   HomeResult,
   JobLogEntry,
   LanServerCandidate,
+  LibraryBrowse,
   LibraryRoot,
   LibrarySummary,
   ManagedUser,
@@ -29,6 +31,7 @@ import type {
   PlayerState,
   ScanRun,
   ServerDiscovery,
+  ServerHealth,
   TrackKind,
   TrackPreferences,
   TrackPreferencesPatch,
@@ -55,8 +58,6 @@ export interface PlatformCapabilities {
   readonly serverSwitching: boolean;
   /** The player can choose how audio channels reach the output device. */
   readonly nativeAudioOutput: boolean;
-  /** Audio and subtitle tracks inside a file can be switched during playback. */
-  readonly trackSelection: boolean;
   readonly fullscreen: boolean;
 }
 
@@ -77,8 +78,13 @@ export interface AccountsRuntime {
 
 export interface CatalogRuntime {
   readonly home: () => Promise<HomeResult>;
+  readonly setContinueWatchingVisibility: (input: ContinueWatchingVisibility) => Promise<boolean>;
   readonly libraries: () => Promise<ReadonlyArray<LibrarySummary>>;
-  readonly items: (libraryId: string, cursor?: string | null) => Promise<CatalogItemPage>;
+  readonly items: (
+    libraryId: string,
+    cursor?: string | null,
+    browse?: LibraryBrowse,
+  ) => Promise<CatalogItemPage | null>;
   readonly itemDetails: (itemId: string) => Promise<CatalogItemDetails>;
   readonly itemChildren: (itemId: string, cursor?: string | null) => Promise<CatalogItemPage>;
   readonly nextUp: (itemId: string) => Promise<CatalogItem | null>;
@@ -108,6 +114,7 @@ export interface ArtworkRuntime {
 }
 
 export interface AdminRuntime {
+  readonly serverHealth: () => Promise<ServerHealth | null>;
   readonly transcodingSettings: () => Promise<TranscodingSettings>;
   readonly updateTranscodingSettings: (
     settings: TranscodingSettings,

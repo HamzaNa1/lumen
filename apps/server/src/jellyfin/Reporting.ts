@@ -77,8 +77,7 @@ export class Reporting {
     this.playing.delete(key);
     if (this.byDevice.get(principal.deviceId) === playSessionId)
       this.byDevice.delete(principal.deviceId);
-    this.media.adaptiveStreams.stop(key, principal.user.id);
-    this.media.transcoder.stop(key, principal.user.id);
+    this.media.stop(key, principal.user.id);
     await call(
       this.playback.stop(principal, entry?.lumenSessionId ?? playSessionId, Date.now()),
     ).catch(() => {});
@@ -87,8 +86,7 @@ export class Reporting {
   stopEncoding(principal: AuthPrincipal, playSessionId: string | null) {
     const id = playSessionId ?? this.byDevice.get(principal.deviceId);
     if (id === undefined) return;
-    this.media.adaptiveStreams.stop(mediaKey(principal.user.id, id), principal.user.id);
-    this.media.transcoder.stop(mediaKey(principal.user.id, id), principal.user.id);
+    this.media.stop(mediaKey(principal.user.id, id), principal.user.id);
   }
 
   /** The playback a report belongs to. One the server no longer knows, as after a restart, restarts. */
