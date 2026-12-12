@@ -34,7 +34,7 @@ jobs:
             /scripts/lib/products.ts
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       - id: changes
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}

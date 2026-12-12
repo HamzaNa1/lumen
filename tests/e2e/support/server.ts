@@ -274,6 +274,22 @@ export const test = base.extend<{
 }>({
   serverEnvironment: [{}, { option: true }],
   startServer: [true, { option: true }],
+  launchOptions: async ({ browserName, launchOptions }, use) => {
+    if (browserName !== "firefox" || process.platform !== "darwin") return use(launchOptions);
+    // macOS Firefox needs an accessible Application Support directory even with a temporary profile.
+    const home = await mkdtemp(join(tmpdir(), "lumen-firefox-"));
+    try {
+      // macOS adds a deny-delete ACL when it creates these directories itself.
+      for (const path of ["Library/Application Support", "Documents", "Downloads"])
+        await mkdir(join(home, path), { recursive: true });
+      await use({
+        ...launchOptions,
+        env: { ...process.env, ...launchOptions.env, CFFIXED_USER_HOME: home },
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
   context: async ({ context }, use) => {
     const errors = await collectBrowserErrors(context);
     try {

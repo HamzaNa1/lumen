@@ -12,7 +12,7 @@ runs:
         node-version: 24
     - uses: oven-sh/setup-bun@v2
       with:
-        bun-version: 1.4.4
+        bun-version: 1.4.5
     - name: Resolve download caches
       id: versions
       shell: bash
@@ -22,8 +22,8 @@ runs:
     - uses: actions/cache@v4
       with:
         path: ~/.bun/install/cache
-        key: bun-${{ runner.os }}-${{ runner.arch }}-1.4.4-${{ hashFiles('bun.lock') }}
-        restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-1.4.4-
+        key: bun-${{ runner.os }}-${{ runner.arch }}-1.4.5-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-1.4.5-
     - uses: actions/cache@v4
       if: inputs.electron == 'true'
       with:

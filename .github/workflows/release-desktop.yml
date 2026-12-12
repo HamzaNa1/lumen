@@ -55,7 +55,7 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       - uses: actions/download-artifact@v4
         with:
           pattern: lumen-desktop-${{ needs.preflight.outputs.version }}-*
