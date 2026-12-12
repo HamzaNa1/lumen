@@ -5,6 +5,7 @@ import {
   type LibraryBrowse,
   nextEpisode,
   previousEpisode,
+  shouldSaveWatchProgress,
 } from "@lumen/contracts";
 import {
   albums,
@@ -480,6 +481,11 @@ export const makeCatalogService = Effect.gen(function* () {
       .get();
     if (item == null) return yield* notFound("Item not found");
     yield* access.requireLibrary(principal, item.libraryId, "library:read", nowMs);
+    if (
+      input.observedAtMs !== undefined &&
+      !shouldSaveWatchProgress(input.positionSeconds * 1000, input.completed)
+    )
+      return;
     // A state seen earlier by a device that was offline loses to anything saved since then.
     const changedAtMs =
       input.observedAtMs === undefined ? nowMs : Math.min(input.observedAtMs, nowMs);

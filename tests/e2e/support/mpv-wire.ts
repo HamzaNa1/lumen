@@ -46,7 +46,18 @@ export const mpvWire = (app: ElectronApplication) => ({
     app.evaluate(
       async (_electron, { mode, targetSeconds, atMs, speed }) => {
         const wire = (globalThis as MainGlobal).__lumenMpvWire;
-        const current = speed ?? (await wire.command(["get_property", "speed"]));
+        // Choose the opposite correction from MPV's last acknowledged speed on this connection.
+        const { commands } = wire.snapshot();
+        const connection = commands.at(-1)?.connection;
+        const applied = commands.findLast(
+          (entry) =>
+            entry.connection === connection &&
+            entry.command[0] === "set_property" &&
+            entry.command[1] === "speed" &&
+            entry.error === "success",
+        );
+        const current =
+          speed ?? applied?.command[2] ?? (await wire.command(["get_property", "speed"]));
         if (typeof current !== "number") throw new Error("MPV did not report its speed");
         const expectedSpeed = speed ?? (current < 1 ? 1.01 : 0.99);
         const afterId = wire.arm(mode, expectedSpeed);

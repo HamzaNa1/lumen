@@ -12,6 +12,10 @@ export const isWatchCompleted = (positionMs: number, durationMs: number | null):
   durationMs > 0 &&
   positionMs / durationMs >= WATCHED_FRACTION;
 
+/** Brief starts leave watch history alone, even on a replay. Short clips can still finish. */
+export const shouldSaveWatchProgress = (positionMs: number, completed: boolean): boolean =>
+  completed || positionMs >= 5_000;
+
 /**
  * The identity of a file's exact bytes as the server last scanned them. Any change to the file
  * changes it, so bytes kept under one revision are never served as another.

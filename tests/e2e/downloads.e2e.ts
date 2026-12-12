@@ -414,7 +414,7 @@ test("a download keeps the exact file, plays with the server gone, and saves tha
       )
       .toBeGreaterThan(1);
     const state = await offline.evaluate(() => window.lumen.player.state());
-    // Pausing saves progress offline; finishing saves again, and only the latest is sent later.
+    // Finishing saves the completed item for the next time the server is reachable.
     await offline.evaluate(
       (sessionId) => window.lumen.player.pause(sessionId, true),
       state?.sessionId ?? "",
@@ -434,6 +434,18 @@ test("a download keeps the exact file, plays with the server gone, and saves tha
       .poll(async () => (await entryFor(offline, film.id))?.watchedAtMs ?? null)
       .not.toBeNull();
     await leavePlayer(offline);
+
+    // Only the new desktop can protect an unsynced completion from a brief offline replay.
+    if (process.env.LUMEN_BROWSER_PRODUCT !== "server") {
+      await playFromDownloads(offline, "Film");
+      await offline.evaluate(async () => {
+        const replay = await window.lumen.player.state();
+        if (!replay) throw new Error("No replay");
+        await window.lumen.player.pause(replay.sessionId, true);
+        await window.lumen.player.seek(replay.sessionId, 2);
+      });
+      await leavePlayer(offline);
+    }
 
     // The server is back where the app left it: the progress made offline reaches it.
     proxy = await new NetworkProxy(server.origin).start(port);

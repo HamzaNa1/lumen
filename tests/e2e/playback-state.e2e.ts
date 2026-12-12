@@ -31,8 +31,12 @@ test("progress sequencing and manual watch state survive restart and reject stal
     status: 200,
     body: { state: "paused", activeTrackId: item?.id, errorCode: null },
   });
-  await progress(2, 7000);
-  await progress(1, 2000);
+  expect(await progress(2, 4999)).toMatchObject({ positionMs: 4999 });
+  expect(await progress(1, 7000)).toMatchObject({ positionMs: 4999 });
+  expect(await watchState()).toMatchObject({ watchState: null });
+  expect(await server.api("/home", { token })).toMatchObject({ continueWatching: [] });
+  await progress(3, 7000);
+  await progress(4, 2000);
   expect(await watchState()).toMatchObject({
     watchState: { positionSeconds: 7, completed: false },
   });
@@ -42,11 +46,14 @@ test("progress sequencing and manual watch state survive restart and reject stal
     body: { positionSeconds: 0, completed: true },
   });
   await server.restart();
-  await progress(3, 8000);
+  await progress(5, 8000);
   expect(await watchState()).toMatchObject({ watchState: { positionSeconds: 0, completed: true } });
   const replacement = await server.play(token, item?.id ?? "");
-  await progress(1, 5000, `/playback/sessions/${replacement.sessionId}`);
-  await progress(4, 9000);
+  const nextPath = `/playback/sessions/${replacement.sessionId}`;
+  await progress(1, 0, nextPath);
+  expect(await watchState()).toMatchObject({ watchState: { positionSeconds: 0, completed: true } });
+  await progress(2, 5000, nextPath);
+  await progress(6, 9000);
   expect(await watchState()).toMatchObject({
     watchState: { positionSeconds: 5, completed: false },
   });
@@ -66,6 +73,35 @@ test("progress sequencing and manual watch state survive restart and reject stal
     status: 409,
     body: { state: "playing", activeTrackId: item?.id, errorCode: null },
   });
+});
+
+test("a short clip can finish before five seconds and still be marked unwatched", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "movies", ["Clip.mp4"]);
+  const [clip] = await server.items(token, library.id);
+  const { sessionId } = await server.play(token, clip?.id ?? "");
+  const progress = (sequence: number, positionMs: number, durationMs: number | null) =>
+    server.api(`/playback/sessions/${sessionId}/progress`, {
+      token,
+      status: 200,
+      body: { trackId: clip?.id, positionMs, durationMs, sequence },
+    });
+  const details = () => server.api(`/items/${clip?.id}`, { token });
+  await progress(1, 2000, null);
+  await progress(2, 3599, 4000);
+  expect(await details()).toMatchObject({ watchState: null });
+  await progress(3, 3600, 4000);
+  expect(await details()).toMatchObject({ watchState: { completed: true } });
+  await server.api(`/items/${clip?.id}/watch-state`, {
+    token,
+    method: "PUT",
+    body: { positionSeconds: 0, completed: false },
+  });
+  await progress(4, 4000, 4000);
+  expect(await details()).toMatchObject({ watchState: { completed: false, positionSeconds: 0 } });
 });
 
 test("track and quality preferences and per-title choices persist across devices and reject foreign streams", async ({

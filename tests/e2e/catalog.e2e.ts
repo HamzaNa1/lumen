@@ -143,10 +143,22 @@ test("episode ranges, seasons, next-up and manual watch state survive a full res
       `UPDATE media_source_availability SET is_available = 0
        WHERE source_id IN (SELECT source_id FROM catalog_item_sources WHERE item_id = ?)`,
     ).run(combined?.id ?? null);
+    // The overlap arrived after the viewer caught up, but is no longer new.
+    db.prepare("UPDATE item_watch_states SET updated_at_ms = ? WHERE item_id = ?").run(
+      Date.now() - 60 * 86400000,
+      pilot?.id ?? null,
+    );
+    db.prepare("UPDATE catalog_items SET added_at_ms = ? WHERE id = ?").run(
+      Date.now() - 31 * 86400000,
+      overlap?.id ?? null,
+    );
   } finally {
     db.close();
   }
   expect(await next()).toMatchObject({ item: { id: overlap?.id } });
+  expect(await server.api("/home", { token })).toMatchObject({
+    nextUp: [{ id: overlap?.id, isNew: false }],
+  });
   await mark(combined);
   expect(await next()).toMatchObject({ item: { id: after?.id } });
   expect(await server.api("/home", { token })).toMatchObject({
@@ -173,6 +185,77 @@ test("episode ranges, seasons, next-up and manual watch state survive a full res
   expect(await server.api(`/items/${after?.id}`, { token })).toMatchObject({
     watchState: { completed: true, positionSeconds: 0 },
   });
+});
+
+test("Home puts a returning show ahead of a full backlog only for its viewer", async ({
+  server,
+  admin,
+}) => {
+  const token = admin.accessToken;
+  const library = await server.library(token, "shows", [
+    "Serial/Season 1/Serial S01E01 - Pilot.mp4",
+    ...Array.from({ length: 24 }, (_, i) => [
+      `Backlog ${i}/Season 1/Backlog S01E01 - Opening.mp4`,
+      `Backlog ${i}/Season 1/Backlog S01E02 - Sequel.mp4`,
+    ]).flat(),
+  ]);
+  const viewer = await server.api<{ id: string }>("/users", {
+    token,
+    body: {
+      username: "viewer",
+      displayName: "Viewer",
+      password,
+      libraryAccess: { scope: "selected", libraryIds: [library.id] },
+    },
+  });
+  const account = await server.login("viewer");
+  const home = async (accessToken = account.accessToken) =>
+    (await server.api<{ nextUp: (Item & { isNew: boolean })[] }>("/home", { token: accessToken }))
+      .nextUp;
+  const db = openDatabase(server.databasePath);
+  try {
+    // The viewer caught up two years ago and started 24 other shows since.
+    db.prepare(`INSERT INTO item_watch_states (user_id, item_id, completed, updated_at_ms)
+      SELECT ?, id, 1, CASE WHEN title = 'Pilot' THEN ? ELSE ? END FROM catalog_items
+      WHERE library_id = ? AND kind = 'episode' AND index_number = 1`).run(
+      viewer.id,
+      Date.now() - 730 * 86400000,
+      Date.now(),
+      library.id,
+    );
+  } finally {
+    db.close();
+  }
+  expect((await home()).map((item) => item.title)).toEqual(Array(24).fill("Sequel"));
+  await server.media(library.path, "Serial/Season 2/Serial S02E02 - Finale.mp4");
+  await server.media(library.path, "Serial/Season 2/Serial S02E01 - Return.mp4");
+  await server.media(library.path, "Backlog 0/Season 1/Backlog S01E03 - Later.mp4");
+  await server.scan(token, library.id);
+  const [first, ...rest] = await home();
+  expect(first).toMatchObject({
+    title: "Return",
+    seriesTitle: "Serial",
+    seasonNumber: 2,
+    indexNumber: 1,
+    isNew: true,
+    placement: { next: { title: "Finale" } },
+  });
+  expect(rest.map((item) => item.title)).toEqual(Array(23).fill("Sequel"));
+  expect(rest.every((item) => !item.isNew)).toBe(true);
+  expect(await home(token)).toEqual([]);
+
+  await server.api(`/items/${first?.id}/watch-state`, {
+    token: account.accessToken,
+    method: "PUT",
+    body: { positionSeconds: 0, completed: true },
+  });
+  expect((await home())[0]).toMatchObject({ title: "Finale", isNew: false });
+  await server.api(`/users/${viewer.id}`, {
+    token,
+    method: "PATCH",
+    body: { libraryAccess: { scope: "selected", libraryIds: [] } },
+  });
+  expect(await home()).toEqual([]);
 });
 
 test("show next-up follows Home past a skipped episode and keeps the resume position", async ({
@@ -219,6 +302,11 @@ test("show next-up follows Home past a skipped episode and keeps the resume posi
     nextUp: [
       { id: skipped?.id, artworkId: series.backdropId, artworkRevision: series.backdropRevision },
     ],
+  });
+  await watch(third, 7);
+  expect(await home()).toMatchObject({
+    nextUp: [],
+    continueWatching: [{ id: third?.id, resumePositionSeconds: 7 }],
   });
   await watch(third);
   const { item: episode } = await server.api<{

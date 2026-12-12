@@ -40,7 +40,7 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 - Movies, TV shows, and music libraries, each built from one or more folders
 - Artwork, descriptions, and episode order from [TMDb](https://www.themoviedb.org) or your own `.nfo` files, with manual matching when the guess is wrong
 - New, changed, and removed files show up on their own, with no manual rescan
-- Continue watching, Next up, resume where you left off, and watched state across all your devices
+- Continue watching, Watch Next, resume where you left off, and watched state across all your devices
 
 **Playback**
 

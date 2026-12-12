@@ -99,11 +99,15 @@ test("Home orders and limits the complete catalog after access and availability 
     expect(await resumeIds()).toEqual(home.continueWatching.map((item) => item.id));
     await visibility(true);
     const playback = await server.play(account.accessToken, last?.id ?? "");
-    await server.api(`/playback/sessions/${playback.sessionId}/progress`, {
-      token: account.accessToken,
-      status: 200,
-      body: { trackId: last?.id, positionMs: 9000, durationMs: 20000, sequence: 1 },
-    });
+    const progress = (sequence: number, positionMs: number) =>
+      server.api(`/playback/sessions/${playback.sessionId}/progress`, {
+        token: account.accessToken,
+        status: 200,
+        body: { trackId: last?.id, positionMs, durationMs: 20000, sequence },
+      });
+    await progress(1, 2000);
+    expect(await resumeIds()).not.toContain(last?.id);
+    await progress(2, 9000);
     expect((await resumeIds())[0]).toBe(last?.id);
     await server.api(`/playback/sessions/${playback.sessionId}`, {
       token: account.accessToken,

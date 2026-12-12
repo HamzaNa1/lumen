@@ -165,12 +165,16 @@ export const WatchedButton = ({
 
 export const CatalogCard = ({
   item,
+  title,
+  badge,
   subtitle,
   detail,
   extraAction,
   landscape = false,
 }: {
   readonly item: CatalogItem;
+  readonly title?: string;
+  readonly badge?: ReactNode;
   readonly subtitle?: string | null;
   readonly detail?: string | null;
   readonly extraAction?: ReactNode;
@@ -184,8 +188,14 @@ export const CatalogCard = ({
   );
   return (
     <MediaCard
-      badge={<DownloadBadge itemId={item.id} />}
-      title={item.title}
+      badge={
+        <>
+          {badge}
+          <DownloadBadge itemId={item.id} />
+        </>
+      }
+      title={title ?? item.title}
+      playLabel={title && subtitle ? `Play ${title} · ${subtitle}` : undefined}
       subtitle={subtitle}
       detail={detail}
       kind={item.kind}

@@ -71,6 +71,7 @@ test("Home can hide, undo and restore a title, recovering failed writes and clea
   });
   const visibility = "**/api/v1/home/continue-watching";
   const hide = page.getByRole("button", { name: "Hide Film from Continue watching" });
+  const card = page.getByRole("article").filter({ has: hide });
   const undo = page.getByRole("button", { name: "Undo" });
   const heading = page.getByRole("heading", { name: "Continue watching" });
   await signIn(page, server);
@@ -87,6 +88,7 @@ test("Home can hide, undo and restore a title, recovering failed writes and clea
   await undo.press("Enter");
   await expect(hide).toBeVisible();
 
+  await card.hover();
   await hide.click();
   await expect(undo).toBeVisible();
   await page.reload();
@@ -105,6 +107,7 @@ test("Home can hide, undo and restore a title, recovering failed writes and clea
   await page.getByRole("link", { name: "Home" }).click();
   await expect(hide).toBeVisible();
   await page.route(visibility, (route) => route.fulfill({ status: 403 }));
+  await card.hover();
   await hide.click();
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Play Film" })).toHaveCount(0);

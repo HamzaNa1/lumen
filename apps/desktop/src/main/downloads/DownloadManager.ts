@@ -22,6 +22,7 @@ import {
   type PlayerState,
   posterOf,
   ShowDownloadRule,
+  shouldSaveWatchProgress,
   streamingCacheBytes,
 } from "@lumen/contracts";
 import { Schema } from "effect";
@@ -643,10 +644,12 @@ export class DownloadManager extends EventEmitter {
 
   /** Keeps offline progress for the server, folding repeated saves for an item into one. */
   recordOfflineProgress(connectionId: string, state: PlayerState): void {
+    const positionMs = Math.round(state.positionSeconds * 1000);
     const completed = isWatchCompleted(
-      Math.round(state.positionSeconds * 1000),
+      positionMs,
       state.durationSeconds === null ? null : Math.round(state.durationSeconds * 1000),
     );
+    if (!shouldSaveWatchProgress(positionMs, completed)) return;
     const outbox = this.stored.current.outbox.filter(
       (entry) => !(entry.connectionId === connectionId && entry.itemId === state.itemId),
     );

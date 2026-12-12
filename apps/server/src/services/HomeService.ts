@@ -85,7 +85,7 @@ export const makeHomeService = Effect.gen(function* () {
         .where(inArray(libraries.id, libraryIds))
         .orderBy(asc(libraries.name), asc(libraries.id));
       const latest: HomeContent["latest"][number][] = [];
-      const place = (items: ReadonlyArray<CatalogItem>) =>
+      const place = <A extends CatalogItem>(items: ReadonlyArray<A>) =>
         placeEpisodes(db, principal.user.id, items);
       const resume = (audio: boolean) =>
         db.all<CatalogItem>(sql`
@@ -97,10 +97,11 @@ export const makeHomeService = Effect.gen(function* () {
     `);
       const continueWatching = yield* place(yield* resume(false));
       const continueListening = yield* resume(true);
+      const candidates = yield* db.all<CatalogItem & { newAtMs: number | null }>(
+        nextUpQuery(principal.user.id, libraryIds, nowMs - 30 * 86400000),
+      );
       const nextUp = yield* place(
-        yield* db.all<CatalogItem>(
-          nextUpQuery(principal.user.id, libraryIds, nowMs - 365 * 86400000),
-        ),
+        candidates.map(({ newAtMs, ...item }) => ({ ...item, isNew: newAtMs !== null })),
       );
       for (const library of accessibleLibraries) {
         const items = yield* db.all<CatalogItem>(

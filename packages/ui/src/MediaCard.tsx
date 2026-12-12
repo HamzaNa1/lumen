@@ -40,6 +40,7 @@ export const PosterFallback = ({
 
 export const MediaCard = ({
   title,
+  playLabel,
   subtitle,
   detail,
   imageUrl,
@@ -56,6 +57,7 @@ export const MediaCard = ({
   /** A mark in the artwork's corner, such as that the item is downloaded. */
   readonly badge?: ReactNode;
   readonly title: string;
+  readonly playLabel?: string | undefined;
   readonly subtitle?: string | null | undefined;
   /** A second line under the subtitle. */
   readonly detail?: string | null | undefined;
@@ -111,7 +113,7 @@ export const MediaCard = ({
         className="media-card-play"
         variant="icon"
         onClick={onPlay}
-        aria-label={`Play ${title}`}
+        aria-label={playLabel ?? `Play ${title}`}
       >
         <Play aria-hidden="true" size={18} fill="currentColor" strokeWidth={0} />
       </Button>
