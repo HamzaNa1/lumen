@@ -403,7 +403,7 @@ test("a season plays its next episode, names the one it resumes, and starts over
       const [show] = await server.items(token, library.id);
       const [seasonOne, seasonTwo] = await children(show?.id);
       const [opening, sequel] = await children(seasonOne?.id);
-      await Promise.all([watch(opening?.id, 0, true), watch(sequel?.id, 2, false)]);
+      await Promise.all([watch(opening?.id, 0, true), watch(sequel?.id, 7, false)]);
       return { show, seasonOne, seasonTwo, sequel };
     })(),
     signIn(page, server),
