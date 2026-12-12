@@ -1,6 +1,6 @@
 {
   "name": "lumen-server",
-  "version": "0.0.50",
+  "version": "0.0.51",
   "private": true,
   "license": "MIT",
   "type": "module",
