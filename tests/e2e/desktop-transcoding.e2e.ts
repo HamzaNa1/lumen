@@ -21,6 +21,95 @@ const rejectFirstDecode = (page: import("@playwright/test").Page) => {
 };
 
 test.use({ mediaFaults: true });
+
+test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", [], {
+    "Film.mkv": "av1-opus.mkv",
+  });
+  await server.api("/me/track-preferences", {
+    token: admin.accessToken,
+    method: "PATCH",
+    body: { subtitleLanguage: "en" },
+  });
+  const { page } = desktop;
+  await connectDesktop(page, server);
+  const [film] = await server.items(admin.accessToken, library.id);
+  if (!film) throw new Error("Missing movie");
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  // At 8.35s the subtitle preroll seeks to 3.35s, which lands on the 2s keyframe.
+  for (const [start, keyframe] of [
+    [0, 0],
+    [8.35, 2],
+  ] as const) {
+    let media = Buffer.alloc(0);
+    await page.route(
+      "**/file",
+      async (route) => {
+        const response = await route.fetch();
+        media = Buffer.from(await response.body());
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    if (start === 0) {
+      await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+      await expect
+        .poll(() => page.evaluate(() => window.lumen.player.state()))
+        .toMatchObject({ paused: false });
+    } else
+      await page.evaluate(({ id, start }) => window.lumen.player.start(id, start), {
+        id: film.id,
+        start,
+      });
+    await page.evaluate(async () => {
+      const state = await window.lumen.player.state();
+      if (!state) throw new Error("Missing playback");
+      await window.lumen.player.pause(state.sessionId, true);
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async (minimum) => {
+            const state = await window.lumen.player.state();
+            const video = document.querySelector("video");
+            if (!state?.paused || !video?.paused || video.seeking || video.currentTime < minimum)
+              return -1;
+            return state.positionSeconds - video.currentTime;
+          },
+          start - keyframe - 0.001,
+        ),
+      )
+      .toBeCloseTo(keyframe, 3);
+    if (start > 0)
+      await expect(page.locator(".player-subtitles")).toHaveText("Look by the window.");
+    const probe = execFileSync(
+      "ffprobe",
+      ["-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", "pipe:0"],
+      { input: media, encoding: "utf8" },
+    );
+    expect(JSON.parse(probe).streams).toEqual([
+      { codec_name: "av1", pix_fmt: "yuv420p10le" },
+      { codec_name: "opus" },
+    ]);
+  }
+  await rejectFirstDecode(page);
+  await page.evaluate((id) => window.lumen.player.start(id), film.id);
+  await expect
+    .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeGreaterThan(0);
+  const delivery = await page.evaluate(async () => {
+    const state = await window.lumen.player.state();
+    if (!state) throw new Error("Missing playback");
+    return (await window.lumen.player.info(state.sessionId)).delivery;
+  });
+  expect(delivery.kind).toBe("original");
+  await page.evaluate(() => window.lumen.player.stop());
+});
+
 for (const kind of ["video", "audio", "both", "server"] as const)
   test(`desktop converts media (${kind}), seeks and closes playback`, async ({
     server,

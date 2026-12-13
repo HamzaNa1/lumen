@@ -143,11 +143,18 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     };
     video.onerror = () =>
       fail(video.error?.code === MediaError.MEDIA_ERR_NETWORK ? "network" : "decode");
-    video.onloadedmetadata = () => {
-      if (!command.adaptive && command.position > 0) video.currentTime = command.position;
+    let pendingStart = !command.adaptive && command.position > 0;
+    const seekToStart = () => {
+      if (!pendingStart || !loading || !video.readyState) return;
+      // The first MP4 fragment may contain only preroll. Chromium can clamp an
+      // early seek to zero before the fragment containing the target has arrived.
+      if (stopFragments && !contains(video.buffered, command.position)) return;
+      pendingStart = false;
+      video.currentTime = command.position;
     };
+    video.onloadedmetadata = seekToStart;
     video.oncanplay = () => {
-      if (current !== video || !loading || video.seeking) return;
+      if (current !== video || !loading || pendingStart || video.seeking) return;
       loading = false;
       reply();
     };
@@ -165,7 +172,7 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       hls.attachMedia(video);
       hls.loadSource(command.url);
     } else if (command.fragmentType && MediaSource.isTypeSupported(command.fragmentType)) {
-      stopFragments = attachFragments(video, command.url, command.fragmentType, fail);
+      stopFragments = attachFragments(video, command.url, command.fragmentType, fail, seekToStart);
     } else video.src = command.url;
     return;
   }

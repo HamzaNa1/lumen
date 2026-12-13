@@ -14,6 +14,7 @@ export interface DecodeRequest {
   force: boolean;
   directory: string | null;
   display?: { width: number; height: number };
+  videoCodec?: string | null;
 }
 
 type Stream = {
@@ -31,12 +32,15 @@ type Stream = {
   color_transfer?: string;
   color_space?: string;
   profile?: string;
+  level?: number;
   avg_frame_rate?: string;
   disposition: { attached_pic: number };
 };
 
 export interface SourceInfo {
   local: boolean;
+  canForceDecode: boolean;
+  start: number;
   outputType: string | null;
   frameRate: number | null;
   pixelFormat: string | null;
@@ -123,8 +127,13 @@ async function captions(
   }
 }
 
-export const fragmentType = (video: boolean, audio: boolean) =>
-  `${video ? "video" : "audio"}/mp4; codecs="${[video && "avc1.640033", audio && "mp4a.40.2"].filter(Boolean).join(", ")}"`;
+export const fragmentType = (
+  video: boolean,
+  audio: boolean,
+  videoCodec = "avc1.640033",
+  audioCodec = "mp4a.40.2",
+) =>
+  `${video ? "video" : "audio"}/mp4; codecs="${[video && videoCodec, audio && audioCodec].filter(Boolean).join(", ")}"`;
 
 // Do not start FFmpeg until the bridge has a reader. Bound the probe and keep the
 // media on a backpressured pipe, even for an offline file.
@@ -146,22 +155,30 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-i",
     request.url,
   ];
+  // Probe the same input seek as FFmpeg. Copied packets begin at a keyframe, so the
+  // element needs the distance from that frame to the requested position.
+  const subtitlePreroll = request.subtitle === null ? 0 : Math.min(request.position, 5);
+  const seekAt = request.position - subtitlePreroll;
+  const probeSeek = request.videoCodec === "av1" && !request.force && seekAt > 0;
   const { stdout: json } = await run(
     tool(request.directory, "ffprobe"),
     [
       "-v",
       "error",
+      ...(probeSeek ? ["-read_intervals", `${seekAt}%+#32`] : []),
       "-show_entries",
-      "stream=index,codec_name,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,avg_frame_rate,extradata_size:stream_tags=filename:stream_disposition=attached_pic:format=format_name",
+      (probeSeek ? "packet=stream_index,pts_time,flags:" : "") +
+        "stream=index,codec_name,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,level,avg_frame_rate,extradata_size:stream_tags=filename:stream_disposition=attached_pic:format=format_name,start_time",
       "-of",
       "json",
       ...input,
     ],
     options,
   );
-  const { streams, format } = JSON.parse(json) as {
+  const { streams, format, packets } = JSON.parse(json) as {
+    packets?: { stream_index: number; pts_time?: string; flags?: string }[];
     streams: Stream[];
-    format: { format_name: string };
+    format: { format_name: string; start_time?: string };
   };
   const video = streams.find((s) => s.codec_type === "video" && !s.disposition.attached_pic);
   const audios = streams.filter((s) => s.codec_type === "audio");
@@ -179,6 +196,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       : ["av1", "vp9", "vp8"].includes(video.codec_name));
   const compatibleAudio =
     !audio || ["aac", "mp3", "opus", "flac", "vorbis", "pcm_s16le"].includes(audio.codec_name);
+  const downmix = request.stereo && (audio?.channels ?? 0) > 2;
   const local =
     request.force ||
     hdr !== null ||
@@ -186,11 +204,38 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     !compatibleAudio ||
     audios.length > 1 ||
     !!subtitle ||
-    (request.stereo && (audio?.channels ?? 0) > 2) ||
+    downmix ||
     !/^(mov|ogg|mp3|wav|flac)/.test(format.format_name);
+  const copyOpus = audio?.codec_name === "opus" && (audio.channels ?? 0) <= 2;
+  const copyAudio = !downmix && (copyOpus || audio?.codec_name === "aac");
+  const packet = packets?.find((p) => p.stream_index === video?.index);
+  const keyframe = seekAt === 0 ? 0 : Number(packet?.pts_time);
+  const canSeek =
+    request.position === 0 ||
+    (format.format_name.startsWith("matroska") &&
+      (seekAt === 0 || packet?.flags?.startsWith("K")) &&
+      Math.abs(Number(format.start_time)) <= 0.01 &&
+      (!audio || copyAudio) &&
+      keyframe >= 0 &&
+      keyframe <= seekAt &&
+      request.position - keyframe <= 15);
+  const passthrough = !request.force && !hdr && !bitmap && compatibleVideo;
+  const av1 =
+    passthrough &&
+    canSeek &&
+    video?.codec_name === "av1" &&
+    video.profile === "Main" &&
+    (video.pix_fmt === "yuv420p" || video.pix_fmt === "yuv420p10le")
+      ? `av01.0.${String(video.level ?? 8).padStart(2, "0")}M.${video.pix_fmt === "yuv420p" ? "08" : "10"}`
+      : undefined;
+  const start = av1 ? keyframe : request.position;
+  const keepAudio = !request.force && copyAudio && (request.position === 0 || !!av1);
+  const opus = keepAudio && copyOpus;
   const info: SourceInfo = {
     local,
-    outputType: local ? fragmentType(!!video, !!audio) : null,
+    start,
+    canForceDecode: !local || !!av1 || opus,
+    outputType: local ? fragmentType(!!video, !!audio, av1, opus ? "opus" : undefined) : null,
     frameRate: n && d ? n / d : null,
     pixelFormat: video?.pix_fmt ?? null,
     primaries: video?.color_primaries ?? null,
@@ -224,10 +269,10 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-filter_complex_threads",
     "4",
   ];
-  // A line can start before the nearest video keyframe. Read a short subtitle preroll
-  // while trimming only the audio/video output to the requested instant.
-  const preroll = subtitle && !bitmap ? Math.min(request.position, 5) : 0;
+  // A line can start before the nearest video keyframe.
+  const preroll = subtitle && !bitmap ? subtitlePreroll : 0;
   const inputStart = request.position - preroll;
+  if (av1 && inputStart > 0) args.push("-seek_timestamp", "1");
   if (inputStart > 0) args.push("-ss", String(inputStart));
   const ass = subtitle?.codec_name === "ass" || subtitle?.codec_name === "ssa";
   const fontSizes: number[] = [];
@@ -247,7 +292,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     }
   }
   args.push(...input);
-  if (preroll > 0) args.push("-ss", String(preroll));
+  if (preroll > 0 && !av1) args.push("-ss", String(preroll));
   if (video) {
     if (!hdr && !bitmap) filters.push("scale=ceil(iw/2)*2:ceil(ih/2)*2");
     if (bitmap)
@@ -260,14 +305,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
         "[v]",
       );
     else args.push("-map", `0:${video.index}`);
-    if (
-      compatibleVideo &&
-      !request.force &&
-      !hdr &&
-      !bitmap &&
-      request.position === 0 &&
-      video.codec_name === "h264"
-    )
+    if (av1 || (passthrough && request.position === 0 && video.codec_name === "h264"))
       args.push("-c:v", "copy");
     else
       args.push(
@@ -285,16 +323,14 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       );
   }
   // A matrix alone leaves Chromium guessing the transfer curve for untagged SDR.
-  if (video?.color_space === "bt709" && !video.color_primaries && !video.color_transfer)
+  if (!av1 && video?.color_space === "bt709" && !video.color_primaries && !video.color_transfer)
     args.push(
       "-bsf:v",
       "h264_metadata=colour_primaries=1:transfer_characteristics=13:matrix_coefficients=1",
     );
   if (audio) {
     args.push("-map", `0:${audio.index}`);
-    const downmix = request.stereo && (audio.channels ?? 0) > 2;
-    if (!request.force && !downmix && request.position === 0 && audio.codec_name === "aac")
-      args.push("-c:a", "copy");
+    if (keepAudio) args.push("-c:a", "copy");
     else {
       args.push("-c:a", "aac", "-b:a", request.stereo ? "192k" : "384k");
       if (downmix) args.push("-ac", "2");
@@ -348,7 +384,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       { objectMode: false },
     );
     child.once("error", (error) => output.destroy(error));
-    void captions(child.stderr, request.position, ass, fontSizes, onCue).catch((error: Error) =>
+    void captions(child.stderr, start, ass, fontSizes, onCue).catch((error: Error) =>
       output.destroy(error),
     );
     return output;

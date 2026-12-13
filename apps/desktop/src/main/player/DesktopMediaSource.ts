@@ -330,7 +330,7 @@ export class DesktopMediaSource {
   }
 
   async recover(position: number): Promise<void> {
-    if (this.playsOriginal && this.info && !this.info.local && !this.forceDecode) {
+    if (this.playsOriginal && this.info?.canForceDecode && !this.forceDecode) {
       this.forceDecode = true;
       try {
         await this.load("original", position);
@@ -536,6 +536,7 @@ export class DesktopMediaSource {
             {
               url: source,
               display: element.display,
+              videoCodec: session.media?.video?.codec ?? null,
               position,
               audio: audios[audioIndex]?.ordinal ?? null,
               subtitle: subtitle?.ordinal ?? null,
@@ -570,12 +571,12 @@ export class DesktopMediaSource {
             source = output.url;
           }
         }
-        this.offset = this.streaming ? position : 0;
+        this.offset = this.streaming ? (this.info?.start ?? position) : 0;
         await element
           .request({
             kind: "load",
             url: source,
-            position: this.streaming ? 0 : position,
+            position: position - this.offset,
             adaptive: adaptive !== null,
             measureFrames: this.info?.frameRate == null && this.measuredFrameRate === null,
             fragmentType: converted

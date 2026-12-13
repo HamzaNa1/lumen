@@ -7,6 +7,7 @@ export function attachFragments(
   url: string,
   type: string,
   fail: (kind: "network" | "decode") => void,
+  onBuffered: () => void,
 ) {
   const source = new MediaSource();
   const objectUrl = URL.createObjectURL(source);
@@ -68,6 +69,7 @@ export function attachFragments(
     video.addEventListener("seeking", resume, { signal });
     video.addEventListener("timeupdate", resume, { signal });
     buffer.addEventListener("error", () => error("decode"), { signal });
+    buffer.addEventListener("updateend", onBuffered, { signal });
     buffer.addEventListener("updateend", next, { signal });
     next();
   };
