@@ -76,7 +76,7 @@ export type MediaCommand =
   | { kind: "volume"; volume: number; muted: boolean }
   | { kind: "seek"; position: number; bufferedOnly?: boolean }
   | { kind: "speed"; speed: number }
-  | { kind: "sample" | "stop" }
+  | { kind: "sample" | "stop" | "info" }
   | {
       kind: "cue";
       start: number;
@@ -103,6 +103,7 @@ export interface MediaSample {
   dropped: number;
   corrupted: number;
   outputFrameRate: number | null;
+  estimatedAvSyncSeconds?: number;
   frameRate: number | null;
 }
 

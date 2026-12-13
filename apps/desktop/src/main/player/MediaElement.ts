@@ -1,6 +1,7 @@
 import { PlaybackUnavailableError } from "@lumen/client";
 import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
 import { BrowserWindow, type IpcMainEvent, ipcMain, screen, type WebContents } from "electron";
+import { videoDecoder } from "./VideoDecoder";
 
 export class MediaOutsideBuffer extends Error {}
 export class MediaDecodeFailure extends Error {}
@@ -18,6 +19,7 @@ const failure = (error: MediaReply["error"]) => {
 export class MediaElement {
   private generation = 0;
   private sequence = 0;
+  private decoderInfo: ReturnType<typeof videoDecoder> | null = null;
   private pending = new Map<number, (result: MediaReply | Error) => void>();
   onFailure: ((error: Error) => void) | null = null;
 
@@ -37,6 +39,18 @@ export class MediaElement {
     );
   }
 
+  async info() {
+    const generation = this.generation;
+    const sample = await this.request({ kind: "info" });
+    if (!sample.width) return { sample, decoding: null };
+    this.decoderInfo ??= videoDecoder(this.contents).catch(() => null);
+    const decoding = await this.decoderInfo;
+    if (generation !== this.generation) throw failure("cancelled");
+    // Chromium can publish the decoder name after the first frame.
+    if (!decoding) this.decoderInfo = null;
+    return { sample, decoding };
+  }
+
   get display() {
     const window = BrowserWindow.fromWebContents(this.contents);
     const display = window
@@ -52,6 +66,7 @@ export class MediaElement {
   stop() {
     if (!this.contents.isDestroyed()) this.send(0, { kind: "stop" });
     this.generation++;
+    this.decoderInfo = null;
     for (const complete of this.pending.values()) complete(failure("cancelled"));
   }
 

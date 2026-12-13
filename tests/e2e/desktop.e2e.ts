@@ -160,9 +160,22 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   const state = await page.evaluate(() => window.lumen.player.state());
   expect(state).not.toBeNull();
   const sessionId = state?.sessionId ?? "";
+  const playerWindow = await app.browserWindow(page);
+  await playerWindow.evaluate((window) => window.webContents.debugger.attach());
+  try {
+    const busy = await page.evaluate((id) => window.lumen.player.info(id), sessionId);
+    expect(busy.decoding).toBeNull();
+    expect(await playerWindow.evaluate((window) => window.webContents.debugger.isAttached())).toBe(
+      true,
+    );
+  } finally {
+    await playerWindow.evaluate((window) => window.webContents.debugger.detach());
+  }
   await page.keyboard.press("i");
   const stats = page.getByRole("complementary", { name: "Playback info" });
   await expect(stats).toContainText(/Output frame rate[0-9.]+ fps/);
+  await expect(stats).toContainText("Decoder");
+  await expect(stats).toContainText("A/V offset (estimated)");
   await page.keyboard.press("Escape");
   await expect(stats).toBeHidden();
   await page.evaluate((sessionId) => window.lumen.player.pause(sessionId, true), sessionId);
@@ -200,7 +213,10 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
     superResolution: null,
     sync: null,
   });
-  expect(info.decoding).toBeNull();
+  expect(info.decoding).toMatchObject({ name: expect.any(String) });
+  expect(info.avSyncSeconds).toBeNull();
+  expect(info.estimatedAvSyncSeconds).toBeNull();
+  expect(info.processing).toEqual({ method: "direct", video: "original", audio: "original" });
   expect(info.frameRate).toBeGreaterThan(0);
   await page.evaluate(
     (sessionId) => window.lumen.player.audioOutput(sessionId, "stereo"),

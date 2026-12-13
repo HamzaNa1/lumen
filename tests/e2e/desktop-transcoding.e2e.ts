@@ -91,6 +91,16 @@ test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", 
       ["-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", "pipe:0"],
       { input: media, encoding: "utf8" },
     );
+    const info = await page.evaluate(async () => {
+      const state = await window.lumen.player.state();
+      if (!state) throw new Error("Missing playback");
+      return window.lumen.player.info(state.sessionId);
+    });
+    expect(info).toMatchObject({
+      processing: { method: "local-remux", video: "copy", audio: "copy" },
+      inputVideo: { pixelFormat: "yuv420p10le" },
+      pixelFormat: "yuv420p10le",
+    });
     expect(JSON.parse(probe).streams).toEqual([
       { codec_name: "av1", pix_fmt: "yuv420p10le" },
       { codec_name: "opus" },
@@ -101,12 +111,17 @@ test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", 
   await expect
     .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
     .toBeGreaterThan(0);
-  const delivery = await page.evaluate(async () => {
+  const fallback = await page.evaluate(async () => {
     const state = await window.lumen.player.state();
     if (!state) throw new Error("Missing playback");
-    return (await window.lumen.player.info(state.sessionId)).delivery;
+    return window.lumen.player.info(state.sessionId);
   });
-  expect(delivery.kind).toBe("original");
+  expect(fallback).toMatchObject({
+    delivery: { kind: "original" },
+    processing: { method: "local-encode", video: "h264", audio: "aac" },
+    inputVideo: { pixelFormat: "yuv420p10le" },
+    pixelFormat: "yuv420p",
+  });
   await page.evaluate(() => window.lumen.player.stop());
 });
 
@@ -267,9 +282,18 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         .toMatchObject({ paused: false });
       const state = await page.evaluate(() => window.lumen.player.state());
       const sessionId = state?.sessionId ?? "";
-      const delivery = (await page.evaluate((id) => window.lumen.player.info(id), sessionId))
-        .delivery;
-      expect(delivery.kind).toBe(kind === "server" ? "converted" : "original");
+      const info = await page.evaluate((id) => window.lumen.player.info(id), sessionId);
+      expect(info.delivery.kind).toBe(kind === "server" ? "converted" : "original");
+      const processing = {
+        method: kind === "server" ? "server-conversion" : "local-encode",
+        video: kind === "audio" ? "copy" : "h264",
+        audio: kind === "video" ? "copy" : "aac",
+      };
+      expect(info.processing).toEqual(processing);
+      const event = await page.evaluate(async () =>
+        (await window.lumen.player.timeline()).findLast((e) => e.kind === "media_delivery"),
+      );
+      expect(event?.fields).toMatchObject(processing);
       expect(proxy.requests.some((r) => r.path.includes("transcode=1"))).toBe(kind === "server");
       await expect
         .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
@@ -626,6 +650,10 @@ test("desktop moves between the original and converted qualities, and between qu
     expect(masters()).toBe(1);
     expect(await page.evaluate((id) => window.lumen.player.info(id), sessionId)).toMatchObject({
       delivery: { kind: "adaptive", rendition: "360p" },
+      processing: { method: "server-adaptive", video: "h264", audio: "aac" },
+      inputVideo: { pixelFormat: "yuv420p" },
+      pixelFormat: null,
+      colourTransfer: null,
       protocol: "HLS over http",
       quality: { choice: "360p", playing: "360p" },
     });

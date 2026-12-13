@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
-import { hdrToSdr, hdrTransfer, type MediaCommand } from "@lumen/contracts";
+import {
+  hdrToSdr,
+  hdrTransfer,
+  type MediaCommand,
+  type PlaybackProcessing,
+  type VideoFormat,
+} from "@lumen/contracts";
 
 export interface DecodeRequest {
   url: string;
@@ -46,9 +52,10 @@ export interface SourceInfo {
   start: number;
   outputType: string | null;
   frameRate: number | null;
-  pixelFormat: string | null;
-  primaries: string | null;
-  transfer: string | null;
+  processing: PlaybackProcessing;
+  inputVideo: VideoFormat | null;
+  outputVideo: VideoFormat | null;
+  acceleration: { decoder: string | null; encoder: string | null } | null;
 }
 type Cue = Extract<MediaCommand, { kind: "cue" }>;
 const run = promisify(execFile);
@@ -271,6 +278,20 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   const start = copyVideo ? keyframe : request.position;
   const keepAudio = !request.force && copyAudio && (request.position === 0 || !!copyVideo);
   const opus = keepAudio && copyOpus;
+  const tagSdr =
+    (!copyVideo || video?.codec_name === "h264") &&
+    video?.color_space === "bt709" &&
+    !video.color_primaries &&
+    !video.color_transfer;
+  const inputVideo = video
+    ? {
+        pixelFormat: video.pix_fmt ?? null,
+        colourPrimaries: video.color_primaries ?? null,
+        colourTransfer: hdr ?? video.color_transfer ?? null,
+      }
+    : null;
+  const videoAction = !video ? "none" : !local ? "original" : copyVideo ? "copy" : "h264";
+  const audioAction = !audio ? "none" : !local ? "original" : keepAudio ? "copy" : "aac";
   const info: SourceInfo = {
     local,
     start,
@@ -278,9 +299,25 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     canForceDecode: !local || !!copyVideo || keepAudio,
     outputType: local ? fragmentType(!!video, !!audio, copyVideo, opus ? "opus" : undefined) : null,
     frameRate: n && d ? n / d : null,
-    pixelFormat: video?.pix_fmt ?? null,
-    primaries: video?.color_primaries ?? null,
-    transfer: hdr ?? video?.color_transfer ?? null,
+    acceleration: null,
+    processing: {
+      method: !local
+        ? "direct"
+        : videoAction === "h264" || audioAction === "aac"
+          ? "local-encode"
+          : "local-remux",
+      video: videoAction,
+      audio: audioAction,
+    },
+    inputVideo,
+    outputVideo:
+      local && inputVideo
+        ? {
+            pixelFormat: copyVideo ? inputVideo.pixelFormat : "yuv420p",
+            colourPrimaries: hdr || tagSdr ? "bt709" : inputVideo.colourPrimaries,
+            colourTransfer: hdr || tagSdr ? "iec61966-2-1" : inputVideo.colourTransfer,
+          }
+        : inputVideo,
   };
   if (!local) return { info, open: null };
   const filters: string[] = [];
@@ -365,12 +402,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       );
   }
   // A matrix alone leaves Chromium guessing the transfer curve for untagged SDR.
-  if (
-    (!copyVideo || video?.codec_name === "h264") &&
-    video?.color_space === "bt709" &&
-    !video.color_primaries &&
-    !video.color_transfer
-  )
+  if (tagSdr)
     args.push(
       "-bsf:v",
       "h264_metadata=colour_primaries=1:transfer_characteristics=13:matrix_coefficients=1",

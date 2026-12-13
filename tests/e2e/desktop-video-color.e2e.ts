@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { playbackInfoValue } from "./support/browser";
 import { connectDesktop, expect, test } from "./support/desktop";
 import { encodeHdrChart } from "./support/encode";
 
@@ -73,7 +74,19 @@ for (const range of ["SDR", "HDR10"] as const)
           const state = await window.lumen.player.state();
           return state && window.lumen.player.info(state.sessionId);
         });
-        expect(info?.colourTransfer).toBe("pq");
+        expect(info).toMatchObject({
+          processing: { method: "local-encode", video: "h264", audio: "none" },
+          inputVideo: {
+            pixelFormat: "yuv420p10le",
+            colourPrimaries: "bt2020",
+            colourTransfer: "pq",
+          },
+          pixelFormat: "yuv420p",
+          colourPrimaries: "bt709",
+          colourTransfer: "iec61966-2-1",
+          avSyncSeconds: null,
+          estimatedAvSyncSeconds: null,
+        });
         const levels = (await sample()).map((pixel) => pixel[1] ?? -1);
         expect(levels[0]).toBeLessThan(5);
         // The darker PQ strips need to stay distinct without clipping the highlights.
@@ -123,5 +136,12 @@ for (const range of ["SDR", "HDR10"] as const)
         ),
         contentType: "image/png",
       });
+    }
+    if (range === "HDR10") {
+      await page.keyboard.press("i");
+      const stats = page.getByRole("complementary", { name: "Playback info" });
+      await expect(playbackInfoValue(stats, "Play method")).toHaveText("Local re-encode");
+      await expect(playbackInfoValue(stats, "Output dynamic range")).toHaveText("SDR");
+      await expect(playbackInfoValue(stats, "Input dynamic range")).toHaveText("HDR (PQ)");
     }
   });

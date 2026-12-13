@@ -15,6 +15,7 @@ import {
   adaptiveRenditionsFor,
   isTextSubtitle,
   type PlaybackDelivery,
+  type PlaybackProcessing,
   type PlayerQuality,
   type PlayerSession,
   resolveTrackSelection,
@@ -94,6 +95,7 @@ export class DesktopMediaSource {
   subtitleId: string | null;
   private decodedTextId: string | null = null;
   info: SourceInfo | null = null;
+  inputVideo: SourceInfo["inputVideo"] = null;
   measuredFrameRate: number | null = null;
   private forceDecode = false;
   private outputCapability: string | null = null;
@@ -292,6 +294,22 @@ export class DesktopMediaSource {
       kind: "original",
       fromDevice: this.options.client.offline === true || this.heldFile?.complete === true,
     };
+  }
+
+  get processing(): PlaybackProcessing | undefined {
+    if (this.playsOriginal) return this.info?.processing;
+    return {
+      method: this.adaptive ? "server-adaptive" : "server-conversion",
+      video: this.adaptive ? "h264" : this.conversion.video,
+      audio: this.options.session.streams.some((stream) => stream.kind === "audio")
+        ? this.conversion.audio
+        : "none",
+    };
+  }
+
+  get localAcceleration() {
+    if (this.info?.processing.video !== "h264") return undefined;
+    return this.info.acceleration ?? { decoder: null, encoder: null };
   }
 
   get originalUsable(): boolean {
@@ -551,6 +569,7 @@ export class DesktopMediaSource {
           assertCurrent();
           this.decodedTextId = subtitle && isTextSubtitle(subtitle.codec) ? subtitle.id : null;
           this.info = decoder.info;
+          this.inputVideo = decoder.info.inputVideo;
           const open = decoder.open;
           if (open) {
             const output = bridge.register({
@@ -600,7 +619,15 @@ export class DesktopMediaSource {
         } while (appliedPause !== this.paused);
         this.options.diagnostics.record("media_delivery", {
           transcoded: converted,
-          localConversion: this.info?.local ?? false,
+          ...this.processing,
+          inputPixelFormat: this.inputVideo?.pixelFormat ?? null,
+          inputPrimaries: this.inputVideo?.colourPrimaries ?? null,
+          inputTransfer: this.inputVideo?.colourTransfer ?? null,
+          outputPixelFormat: this.info?.outputVideo?.pixelFormat ?? null,
+          outputPrimaries: this.info?.outputVideo?.colourPrimaries ?? null,
+          outputTransfer: this.info?.outputVideo?.colourTransfer ?? null,
+          localDecoder: this.localAcceleration?.decoder ?? null,
+          localEncoder: this.localAcceleration?.encoder ?? null,
           adaptive: adaptiveRendition?.id ?? null,
           startSeconds: position,
         });

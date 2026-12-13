@@ -110,13 +110,12 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       : document.createElement("video").canPlayType(command.type) !== "";
     return send({ generation: revision, id, sample: null, supported });
   }
-  const reply = (error?: MediaReply["error"]) =>
-    send({
-      generation: revision,
-      id,
-      sample: current && !error ? sample(current) : null,
-      ...(error ? { error } : {}),
-    });
+  const reply = (error?: MediaReply["error"], estimatedAvSyncSeconds?: number) => {
+    const value = current && !error ? sample(current) : null;
+    if (value && estimatedAvSyncSeconds !== undefined)
+      value.estimatedAvSyncSeconds = estimatedAvSyncSeconds;
+    send({ generation: revision, id, sample: value, ...(error ? { error } : {}) });
+  };
   if (command.kind === "load") {
     releaseVideoSurface();
     generation = revision;
@@ -193,6 +192,36 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
   if (!video?.isConnected || (command.kind !== "cue" && video.networkState === video.NETWORK_EMPTY))
     return reply("unloaded");
   switch (command.kind) {
+    case "info": {
+      // The media clock follows audio. Compare it to one presented frame only while
+      // decoding audio; this cannot measure speaker or display latency.
+      const playing = () =>
+        current === video &&
+        !video.paused &&
+        !video.seeking &&
+        video.readyState >= video.HAVE_FUTURE_DATA;
+      if (
+        !playing() ||
+        !video.videoWidth ||
+        !(Reflect.get(video, "webkitAudioDecodedByteCount") > 0)
+      )
+        break;
+      const frameId = video.requestVideoFrameCallback((_, frame) => {
+        clearTimeout(deadline);
+        if (current !== video) return;
+        if (!playing()) return reply();
+        const atDisplay =
+          video.currentTime +
+          ((frame.expectedDisplayTime - performance.now()) * video.playbackRate) / 1000;
+        const offset = atDisplay - frame.mediaTime;
+        reply(undefined, Number.isFinite(offset) ? offset : undefined);
+      });
+      const deadline = setTimeout(() => {
+        video.cancelVideoFrameCallback(frameId);
+        if (current === video) reply();
+      }, 150);
+      return;
+    }
     case "pause":
       if (id < lastPause) break;
       lastPause = id;

@@ -597,9 +597,10 @@ export class PlayerController extends EventEmitter {
 
   async info(sessionId: string): Promise<PlayerPlaybackInfo> {
     const active = this.requireActive(sessionId);
-    const sample = await this.element.request({ kind: "sample" });
-    this.assertActive(sessionId);
     const { media, session } = active;
+    if (!media.ready) throw new PlaybackUnavailableError();
+    const { sample, decoding } = await this.element.info();
+    this.assertActive(sessionId);
     const source = media.info;
     return describePlayback(
       session,
@@ -613,15 +614,20 @@ export class PlayerController extends EventEmitter {
         videoSize: measuredSize(sample.width, sample.height),
         droppedFrames: sample.dropped,
         corruptedFrames: sample.corrupted,
-        decoding: null,
+        decoding,
+        processing: media.processing,
+        inputVideo: media.inputVideo,
+        localAcceleration: media.localAcceleration,
         superResolution: null,
-        pixelFormat: source?.pixelFormat ?? null,
-        colourPrimaries: source?.primaries ?? null,
-        colourTransfer: source?.transfer ?? null,
-        frameRate: source?.frameRate ?? media.measuredFrameRate,
+        pixelFormat: source?.outputVideo?.pixelFormat ?? null,
+        colourPrimaries: source?.outputVideo?.colourPrimaries ?? null,
+        colourTransfer: source?.outputVideo?.colourTransfer ?? null,
+        frameRate: source?.frameRate ?? sample.frameRate ?? media.measuredFrameRate,
+        frameRateEstimated: source?.frameRate == null,
         outputFrameRate: sample.outputFrameRate,
         displayRefreshRate: this.element.display.refreshRate,
         avSyncSeconds: null,
+        estimatedAvSyncSeconds: sample.estimatedAvSyncSeconds ?? null,
         subtitlesUnavailable:
           !media.playsOriginal && session.streams.some((s) => s.kind === "subtitle"),
       },
