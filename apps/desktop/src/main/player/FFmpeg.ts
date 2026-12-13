@@ -10,6 +10,7 @@ import {
   type PlaybackProcessing,
   type VideoFormat,
 } from "@lumen/contracts";
+import { type Acceleration, videoAcceleration, videoOptions } from "./VideoAcceleration";
 
 export interface DecodeRequest {
   url: string;
@@ -18,6 +19,7 @@ export interface DecodeRequest {
   subtitle: number | null;
   stereo: boolean;
   force: boolean;
+  accelerate?: boolean;
   directory: string | null;
   display?: { width: number; height: number };
   videoCodec?: string | null;
@@ -46,6 +48,7 @@ type Stream = {
 };
 
 export interface SourceInfo {
+  acceleration: Acceleration | null;
   local: boolean;
   canForceDecode: boolean;
   hasVideo: boolean;
@@ -55,7 +58,6 @@ export interface SourceInfo {
   processing: PlaybackProcessing;
   inputVideo: VideoFormat | null;
   outputVideo: VideoFormat | null;
-  acceleration: { decoder: string | null; encoder: string | null } | null;
 }
 type Cue = Extract<MediaCommand, { kind: "cue" }>;
 const run = promisify(execFile);
@@ -293,13 +295,13 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   const videoAction = !video ? "none" : !local ? "original" : copyVideo ? "copy" : "h264";
   const audioAction = !audio ? "none" : !local ? "original" : keepAudio ? "copy" : "aac";
   const info: SourceInfo = {
+    acceleration: null,
     local,
     start,
     hasVideo: !!video,
     canForceDecode: !local || !!copyVideo || keepAudio,
     outputType: local ? fragmentType(!!video, !!audio, copyVideo, opus ? "opus" : undefined) : null,
     frameRate: n && d ? n / d : null,
-    acceleration: null,
     processing: {
       method: !local
         ? "direct"
@@ -369,37 +371,32 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       args.push(`-dump_attachment:${stream.index}`, "pipe:2");
     }
   }
-  args.push(...input);
+  if (video && !copyVideo && request.accelerate)
+    info.acceleration = await videoAcceleration(ffmpeg, video, signal);
+  const encoding =
+    video && !copyVideo
+      ? videoOptions(video, info.acceleration, info.frameRate, filters, !!bitmap)
+      : null;
+  args.push(...(encoding?.input ?? []), ...input);
   if (preroll > 0 && !copyVideo) args.push("-ss", String(preroll));
   if (video) {
-    if (!hdr && !bitmap) filters.push("scale=ceil(iw/2)*2:ceil(ih/2)*2");
     if (bitmap)
       args.push(
         "-filter_complex",
-        hdr
+        filters.length
           ? `[0:${video.index}]${filters.join(",")}[picture];[picture][0:${subtitle.index}]overlay[v]`
           : `[0:${video.index}][0:${subtitle.index}]overlay[v]`,
         "-map",
         "[v]",
       );
     else args.push("-map", `0:${video.index}`);
-    if (copyVideo) {
+    if (!encoding) {
       args.push("-c:v", "copy");
       if (video.codec_name === "hevc") args.push("-tag:v", "hvc1");
-    } else
-      args.push(
-        "-c:v",
-        "libx264",
-        "-threads",
-        "4",
-        "-preset",
-        "veryfast",
-        "-tune",
-        "zerolatency",
-        "-pix_fmt",
-        "yuv420p",
-        ...(bitmap ? [] : ["-vf", filters.join(",")]),
-      );
+    } else {
+      args.push(...encoding.output);
+      if (!bitmap && filters.length) args.push("-vf", filters.join(","));
+    }
   }
   // A matrix alone leaves Chromium guessing the transfer curve for untagged SDR.
   if (tagSdr)

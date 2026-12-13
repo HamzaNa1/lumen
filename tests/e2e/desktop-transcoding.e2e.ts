@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { analyzeAudioTransition } from "./support/audio-transition";
@@ -225,6 +225,64 @@ for (const [encoder, codec, type, depth] of [
       expect(retry.streams).toEqual(encoded);
       expect(retry.packets).not.toEqual(first.packets);
     } else expect(first.streams).toEqual(encoded);
+    await page.evaluate(() => window.lumen.player.stop());
+  });
+
+if (process.platform === "darwin")
+  test("VideoToolbox conversion recovers in software when playback fails", async ({
+    server,
+    admin,
+    desktop,
+  }) => {
+    await server.library(admin.accessToken, "movies", ["Film.mp4"]);
+    const { page } = desktop;
+    await connectDesktop(page, server);
+    const encoders: string[] = [];
+    await page.route("**/file", async (route) => {
+      const response = await route.fetch().catch(() => null);
+      if (!response) return route.abort();
+      const encoder = execFileSync(
+        "ffprobe",
+        [
+          ...["-v", "error", "-count_packets", "-select_streams", "v"],
+          ...["-show_entries", "stream_tags=encoder", "-of", "csv=p=0", "pipe:0"],
+        ],
+        { input: await response.body(), encoding: "utf8" },
+      );
+      encoders.push(encoder.trim());
+      await route.fulfill({ response });
+    });
+    // Reject the direct MP4 so the same H.264 file needs local decoding.
+    await rejectDecodes(page);
+    await page.getByRole("link", { name: "movies", exact: true }).click();
+    await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+    await expect
+      .poll(() => page.evaluate(() => window.lumen.player.state()))
+      .toMatchObject({ paused: false });
+    const fixture = join(repository, "tests/fixtures/playback.mp4");
+    const available =
+      spawnSync("ffmpeg", [
+        ...["-v", "error", "-hwaccel", "videotoolbox", "-i", fixture],
+        ...["-frames:v", "1", "-an", "-c:v", "h264_videotoolbox"],
+        ...["-allow_sw", "0", "-f", "null", "-"],
+      ]).status === 0;
+    expect(encoders).toEqual([
+      expect.stringContaining(available ? "h264_videotoolbox" : "libx264"),
+    ]);
+    if (available) {
+      await page.locator("video").evaluate((video: HTMLVideoElement) => {
+        video.src = URL.createObjectURL(new Blob(["invalid"], { type: "video/mp4" }));
+      });
+      await expect
+        .poll(() => encoders)
+        .toEqual([
+          expect.stringContaining("h264_videotoolbox"),
+          expect.stringContaining("libx264"),
+        ]);
+      await expect
+        .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
+        .toBeGreaterThan(0);
+    }
     await page.evaluate(() => window.lumen.player.stop());
   });
 
@@ -548,7 +606,9 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
     try {
       await connectDesktop(page, proxy);
       const overlay = await desktopPlayerPage(desktop.app);
-      if (scenario !== "runtime-disabled") await rejectDecodes(page, 2);
+      // Reject the hardware attempt too, before FFmpeg opens the intercepted output.
+      const encodes = process.platform === "darwin" || process.platform === "win32" ? 2 : 1;
+      if (scenario !== "runtime-disabled") await rejectDecodes(page, 1 + encodes);
       await page.getByRole("link", { name: "movies", exact: true }).click();
       await page
         .getByRole("button", { name: "Play Film", exact: true })
@@ -559,7 +619,7 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
           .poll(() => page.evaluate(() => window.lumen.player.state()))
           .toMatchObject({ paused: false });
         expect(proxy.requests.some((request) => request.path.includes("transcode=1"))).toBe(false);
-        await rejectDecodes(page);
+        await rejectDecodes(page, encodes);
         await page.locator("video").evaluate((video: HTMLVideoElement) => {
           // An unreachable URL can report a network failure instead of a decoder failure.
           video.src = URL.createObjectURL(new Blob(["invalid"], { type: "video/mp4" }));

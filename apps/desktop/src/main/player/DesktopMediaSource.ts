@@ -98,6 +98,7 @@ export class DesktopMediaSource {
   inputVideo: SourceInfo["inputVideo"] = null;
   measuredFrameRate: number | null = null;
   private forceDecode = false;
+  private accelerate = true;
   private outputCapability: string | null = null;
   get streaming() {
     return this.transcoded || this.info?.local === true;
@@ -348,8 +349,12 @@ export class DesktopMediaSource {
   }
 
   async recover(position: number): Promise<void> {
-    if (this.playsOriginal && this.info?.canForceDecode && !this.forceDecode) {
-      this.forceDecode = true;
+    if (
+      this.playsOriginal &&
+      (this.info?.acceleration || (this.info?.canForceDecode && !this.forceDecode))
+    ) {
+      if (this.info.acceleration) this.accelerate = false;
+      else this.forceDecode = true;
       try {
         await this.load("original", position);
         return;
@@ -561,6 +566,7 @@ export class DesktopMediaSource {
               subtitle: subtitle?.ordinal ?? null,
               stereo: this.audioOutput === "stereo",
               force: this.forceDecode,
+              accelerate: this.accelerate,
             },
             abort.signal,
           ).catch((cause) => {
@@ -643,6 +649,18 @@ export class DesktopMediaSource {
         if (this.revision === revision) this.loading = false;
       });
     this.tail = task;
-    return task;
+    return task.catch((cause) => {
+      if (
+        cause instanceof MediaDecodeFailure &&
+        revision === this.revision &&
+        delivery === "original" &&
+        this.info?.acceleration &&
+        this.accelerate
+      ) {
+        this.accelerate = false;
+        return this.load(delivery, position);
+      }
+      throw cause;
+    });
   }
 }
