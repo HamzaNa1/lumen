@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ChunkMap, type FetchLike, nextChunkToDownload } from "@lumen/client";
 import type { PlayableMedia } from "@lumen/contracts";
+import { PLAYBACK_AHEAD_SECONDS } from "../../shared/playback";
 import { ignoreFailure } from "../failures";
 import { DiskByteStore, MemoryByteStore, SpaceExhausted } from "./ByteStore";
 
@@ -124,8 +125,7 @@ const READ_BYTES = 256 * 1024;
 const MEMORY_BEHIND_BYTES = 4 * 1024 * 1024;
 const MIN_LOOKAHEAD_BYTES = 16 * 1024 * 1024;
 const MAX_LOOKAHEAD_BYTES = 256 * 1024 * 1024;
-const MAX_MEMORY_LOOKAHEAD_BYTES = 32 * 1024 * 1024;
-const LOOKAHEAD_SECONDS = 120;
+const DISK_LOOKAHEAD_SECONDS = 120;
 const STALL_LIMIT_MS = 20_000;
 const IDLE_FETCH_MS = 10_000;
 const MAX_FOREGROUND_FETCHES = 3;
@@ -333,10 +333,9 @@ export class MediaFile extends EventEmitter {
   bitrate: number | null = null;
 
   private lookahead(target: Target): number {
-    const byRate =
-      this.bitrate === null ? MIN_LOOKAHEAD_BYTES : Math.round(this.bitrate * LOOKAHEAD_SECONDS);
-    const bounded = Math.min(MAX_LOOKAHEAD_BYTES, Math.max(MIN_LOOKAHEAD_BYTES, byRate));
-    return target === "memory" ? Math.min(bounded, MAX_MEMORY_LOOKAHEAD_BYTES) : bounded;
+    const seconds = target === "memory" ? PLAYBACK_AHEAD_SECONDS : DISK_LOOKAHEAD_SECONDS;
+    const byRate = Math.round((this.bitrate ?? 0) * seconds);
+    return Math.min(MAX_LOOKAHEAD_BYTES, Math.max(MIN_LOOKAHEAD_BYTES, byRate));
   }
 
   /** Where the bytes at `position` are held, and up to where they run without a gap. */
@@ -401,7 +400,7 @@ export class MediaFile extends EventEmitter {
           if (held.target === "disk") this.touch(reader.position - 1);
           this.emit("reader");
           this.prefetch(reader.position);
-          this.releaseMemoryBehind();
+          this.trimMemory();
           yield bytes;
           continue;
         }
@@ -712,14 +711,18 @@ export class MediaFile extends EventEmitter {
     }
   }
 
-  /** Drops in-memory chunks no reader will come back for. */
-  private releaseMemoryBehind(): void {
+  /** A backwards seek can leave a whole read-ahead window beyond the new position. */
+  private trimMemory(): void {
     if (this.memory.heldCount === 0) return;
-    const behind =
-      Math.min(...[...this.readers].map((reader) => reader.position)) - MEMORY_BEHIND_BYTES;
-    const limit = Number.isFinite(behind) ? behind : Number.POSITIVE_INFINITY;
-    for (let chunk = 0; chunk < this.memory.count && this.memory.endOf(chunk) <= limit; chunk += 1)
-      if (this.memory.has(chunk) && !this.kept.has(chunk)) this.dropMemory(chunk);
+    const ahead = this.lookahead("memory") + this.geometry.chunkBytes * 2;
+    const positions = [...this.readers].map((reader) => reader.position);
+    for (const chunk of this.memoryStore.allocatedChunks()) {
+      if (!this.memory.has(chunk) || this.kept.has(chunk)) continue;
+      const start = this.memory.startOf(chunk);
+      const end = this.memory.endOf(chunk);
+      if (!positions.some((at) => end > at - MEMORY_BEHIND_BYTES && start <= at + ahead))
+        this.dropMemory(chunk);
+    }
   }
 
   private dropMemory(chunk: number): void {

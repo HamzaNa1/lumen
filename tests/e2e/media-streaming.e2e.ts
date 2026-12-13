@@ -215,6 +215,7 @@ const streamedFile = async (
     file,
     upstream,
     asked,
+    requests,
     read,
     readThenLeave,
     settled,
@@ -276,11 +277,30 @@ for (const [direction, left, stays] of [
       await expect.poll(() => stream.upstream.openFrom(left * CHUNK)).toBe(0);
       // At most what was read and the window paced ahead of it, 16 MiB without a known bitrate.
       expect(await stream.settled(left * CHUNK, 20 * CHUNK)).toBeLessThanOrEqual(20 * CHUNK);
+      // The abandoned window must not accumulate in memory across repeated seeks.
+      await stream.readThenLeave(left * CHUNK, CHUNK);
+      expect(stream.asked.filter((start) => start === left * CHUNK)).toHaveLength(2);
     } finally {
       await staying.return(undefined);
       await stream.dispose();
     }
   });
+
+test("the memory stream reads a minute ahead even while the decoder is busy", async () => {
+  const stream = await streamedFile(72 * CHUNK);
+  stream.file.bitrate = CHUNK;
+  const reading = stream.file.read(0, stream.media.length, new AbortController().signal);
+  try {
+    await reading.next();
+    await expect.poll(() => stream.file.listenerCount("reader")).toBeGreaterThan(0);
+    const seconds = (stream.requests[0]?.bytes ?? 0) / stream.file.bitrate;
+    expect(seconds).toBeGreaterThanOrEqual(60);
+    expect(seconds).toBeLessThan(62);
+  } finally {
+    await reading.return(undefined);
+    await stream.dispose();
+  }
+});
 
 test("the network speed of a streamed file is never faster than the link, even after the player paused its fetch", async () => {
   // While the player reads far behind, the fetch waits and the bytes the link sends meanwhile

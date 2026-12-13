@@ -190,6 +190,10 @@ export class MemoryByteStore implements ByteStore {
     return buffer;
   }
 
+  allocatedChunks() {
+    return this.chunks.keys();
+  }
+
   dropChunk(index: number): void {
     this.chunks.delete(index);
   }
