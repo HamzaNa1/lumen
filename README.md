@@ -49,6 +49,7 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 - Conversion with FFmpeg on the CPU, NVIDIA (NVENC), or Intel/AMD (VAAPI), with limits so a busy server turns work away instead of falling over
 - Seeking and track switching keep working during conversion
 - A built-in desktop player that uses [FFmpeg](https://ffmpeg.org) to play files locally, including offline downloads
+- On supported Windows PCs, enable Super Resolution in the NVIDIA app and allow RTX Video Super Resolution in Lumen’s Playback settings for SDR video on AC power
 - Near the end of an episode, the desktop app starts loading the next one, so it starts right away when you move on
 - Playback info shows exactly how a stream is delivered: original or converted, which quality, and how much is buffered
 

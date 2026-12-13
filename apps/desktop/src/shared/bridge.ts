@@ -7,6 +7,7 @@ import type {
   ClientVersions,
   DownloadsRuntime,
   ServerRoutesRuntime,
+  SuperResolutionRuntime,
   TrackSettingsRuntime,
   Unsubscribe,
   WatchRuntime,
@@ -25,6 +26,7 @@ export interface DesktopBridge {
   readonly versions: () => Promise<ClientVersions>;
   readonly watch: WatchRuntime;
   readonly trackSettings: TrackSettingsRuntime;
+  readonly superResolution: SuperResolutionRuntime;
   readonly accounts: Pick<
     AccountsRuntime,
     "list" | "discoverServer" | "connect" | "activate" | "cancelActivate" | "remove" | "onChange"

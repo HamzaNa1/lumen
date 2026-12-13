@@ -17,6 +17,10 @@ const subscribe =
 
 const api: DesktopBridge = {
   versions: () => invoke("app:versions"),
+  superResolution: {
+    enabled: () => invoke("player:super-resolution"),
+    setEnabled: (enabled) => invoke("player:set-super-resolution", enabled),
+  },
   trackSettings: {
     read: () => invoke("track-settings:read"),
     update: (input) => invoke("track-settings:update", input),

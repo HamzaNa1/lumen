@@ -42,6 +42,12 @@ for (const range of ["SDR", "HDR10"] as const)
       await window.lumen.player.pause(state.sessionId, true);
     });
     const mainWindow = await app.browserWindow(page);
+    const info = () =>
+      page.evaluate(async () => {
+        const state = await window.lumen.player.state();
+        if (!state) throw new Error("Playback missing");
+        return window.lumen.player.info(state.sessionId);
+      });
     // Rows are fractions of the picture's height; the color stripes span its lower three quarters.
     const sample = async (row = 0.5) => {
       const bounds = await page.locator(".watch-surface video").boundingBox();
@@ -70,11 +76,7 @@ for (const range of ["SDR", "HDR10"] as const)
     };
     try {
       if (range === "HDR10") {
-        const info = await page.evaluate(async () => {
-          const state = await window.lumen.player.state();
-          return state && window.lumen.player.info(state.sessionId);
-        });
-        expect(info).toMatchObject({
+        expect(await info()).toMatchObject({
           processing: { method: "local-encode", video: "h264", audio: "none" },
           inputVideo: {
             pixelFormat: "yuv420p10le",
@@ -122,6 +124,43 @@ for (const range of ["SDR", "HDR10"] as const)
         { top: shade((await sample(0.125))[0]), bottom: shade((await sample(0.875))[0]) },
         "The white band must be at the top of the picture",
       ).toEqual({ top: "white", bottom: "black" });
+      const enabled = await page.evaluate(() => window.lumen.superResolution.enabled());
+      if (enabled === null) {
+        await expect(
+          page.evaluate(() => window.lumen.superResolution.setEnabled(true)),
+        ).rejects.toThrow(/cannot upscale/);
+      } else expect(enabled).toBe(false);
+      // Exercise the same compositor policy through preload IPC on machines without RTX.
+      const allow = (value: boolean) =>
+        enabled === null
+          ? mainWindow.evaluate(
+              (window, value) => window.webContents.send("player:allow-super-resolution", value),
+              value,
+            )
+          : page.evaluate((value) => window.lumen.superResolution.setEnabled(value), value);
+      const video = page.locator(".watch-surface video");
+      const width = await video.evaluate((element: HTMLVideoElement) => {
+        element.style.width = `${Math.round(960 / devicePixelRatio)}px`;
+        return element.clientWidth * devicePixelRatio;
+      });
+      const eligible =
+        range === "SDR" &&
+        (enabled === null ||
+          !(await app.evaluate(({ powerMonitor }) => powerMonitor.isOnBatteryPower())));
+      await allow(true);
+      await expect.poll(info).toMatchObject({
+        superResolution: null,
+        superResolutionTarget: eligible
+          ? { width: Math.round(width), height: Math.round((width * 9) / 16) }
+          : null,
+      });
+      await expect(video).toHaveCSS("mix-blend-mode", eligible ? "normal" : "screen");
+      await allow(false);
+      await expect.poll(info).toMatchObject({ superResolutionTarget: null });
+      await expect(video).toHaveCSS("mix-blend-mode", "screen");
+      await video.evaluate((element: HTMLVideoElement) => {
+        element.style.width = "100%";
+      });
     } finally {
       await testInfo.attach(`${range} color measurements`, {
         body: JSON.stringify({ actual: await sample() }, null, 2),

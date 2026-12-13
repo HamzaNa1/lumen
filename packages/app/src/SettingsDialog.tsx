@@ -1,6 +1,7 @@
+import type { SuperResolutionRuntime } from "@lumen/client/runtime";
 import { adaptiveRenditionsFor, type TrackPreferences } from "@lumen/contracts";
-import { Button, Form, Modal, SelectField, TextField } from "@lumen/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Form, Modal, SelectField, SwitchField, TextField } from "@lumen/ui";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
   CircleArrowUp,
@@ -121,8 +122,19 @@ const qualityOptions = [
   ...adaptiveRenditionsFor(null).map((rendition) => ({ value: rendition.id, label: rendition.id })),
 ];
 
+const SUPER_RESOLUTION_KEY = ["super-resolution"] as const;
+
+const useSuperResolution = (runtime: SuperResolutionRuntime | null) =>
+  useQuery({
+    queryKey: SUPER_RESOLUTION_KEY,
+    queryFn: runtime === null ? skipToken : runtime.enabled,
+    staleTime: Infinity,
+    networkMode: "always",
+  });
+
 const PlaybackSettings = ({ connectionId }: { readonly connectionId: string }) => {
-  const { trackSettings } = useRuntime();
+  const { trackSettings, superResolution } = useRuntime();
+  const enabled = useSuperResolution(superResolution);
   const queryClient = useQueryClient();
   const queryKey = ["track-preferences", connectionId];
   const preferences = useQuery({ queryKey, queryFn: () => trackSettings.read() });
@@ -134,17 +146,40 @@ const PlaybackSettings = ({ connectionId }: { readonly connectionId: string }) =
         <Button onClick={() => void preferences.refetch()}>Retry</Button>
       </div>
     );
-  if (preferences.data === null)
-    return <p>This server does not support saved audio and subtitle settings.</p>;
+  const unsupported = <p>This server does not support saved audio and subtitle settings.</p>;
+  const upscale = superResolution === null ? null : enabled.data;
+  if (preferences.data === null && typeof upscale !== "boolean") return unsupported;
   return (
     <SettingsForm
       name="Playback"
-      saved={preferences.data}
-      save={async (_, changes) => {
-        queryClient.setQueryData(queryKey, await trackSettings.update(changes));
+      saved={{ ...preferences.data, upscale }}
+      save={async (_, { upscale, ...tracks }) => {
+        if (Object.keys(tracks).length > 0) {
+          queryClient.setQueryData(queryKey, await trackSettings.update(tracks));
+        }
+        if (superResolution && typeof upscale === "boolean") {
+          queryClient.setQueryData(SUPER_RESOLUTION_KEY, await superResolution.setEnabled(upscale));
+        }
       }}
     >
-      {(value, change, saving) => <TrackSettings value={value} change={change} saving={saving} />}
+      {(value, change, saving) => (
+        <>
+          {preferences.data === null ? (
+            unsupported
+          ) : (
+            <TrackSettings value={value} change={change} saving={saving} />
+          )}
+          {typeof value.upscale === "boolean" ? (
+            <SwitchField
+              label="Allow RTX Video Super Resolution"
+              description="Enable Super Resolution in the NVIDIA app too. On AC power, NVIDIA can upscale SDR video between 1.1× and 4×. This uses more GPU power."
+              checked={value.upscale}
+              disabled={saving}
+              onCheckedChange={(upscale) => change({ upscale })}
+            />
+          ) : null}
+        </>
+      )}
     </SettingsForm>
   );
 };
@@ -282,10 +317,11 @@ const useCategoryGroups = (): ReadonlyArray<{
   readonly categories: ReadonlyArray<Category>;
 }> => {
   const { account } = useWorkspace();
-  const { capabilities, downloads, appUpdates, routes } = useRuntime();
+  const { capabilities, downloads, appUpdates, routes, superResolution } = useRuntime();
   const updates = useAppUpdateStatus(appUpdates);
   // Read while Settings opens, so About shows them in the frame they are chosen.
   useClientVersions();
+  useSuperResolution(superResolution);
   const client: Category[] = [
     {
       id: "playback",

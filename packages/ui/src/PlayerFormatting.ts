@@ -331,7 +331,11 @@ export const playbackInfoSections = (
       ["Decoder", decoderLabel(info.decoding)],
       [
         "Super resolution",
-        info.superResolution === null ? null : `RTX VSR to ${formatSize(info.superResolution)}`,
+        info.superResolution
+          ? `RTX VSR to ${formatSize(info.superResolution)}`
+          : info.superResolutionTarget
+            ? `RTX VSR eligible at ${formatSize(info.superResolutionTarget)}`
+            : null,
       ],
       ["Output pixel format", info.pixelFormat],
       ["Output colour", joined([info.colourPrimaries, info.colourTransfer])],

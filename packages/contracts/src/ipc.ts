@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import type { Dimensions } from "./models.ts";
 import { UtcMillis, Uuid } from "./schemas/common.ts";
 
 export const IpcLogin = Schema.Struct({
@@ -68,6 +69,7 @@ export type MediaCommand =
       fragmentType: string | null;
       expectVideo: boolean;
       measureFrames: boolean;
+      hdr: boolean;
       volume: number;
       muted: boolean;
       speed: number;
@@ -100,6 +102,7 @@ export interface MediaSample {
   height: number;
   playerWidth: number;
   playerHeight: number;
+  superResolutionTarget: Dimensions | null;
   dropped: number;
   corrupted: number;
   outputFrameRate: number | null;

@@ -4,9 +4,20 @@ import { ipcRenderer } from "electron";
 import Hls from "hls.js";
 import type { DesktopBridge } from "../shared/bridge";
 import { attachFragments } from "./fragmentStream";
+import { manageSuperResolution } from "./superResolution";
 
 let current: HTMLVideoElement | null = null;
 let hls: Hls | null = null;
+let upscale: boolean | null = null;
+let superResolution: ReturnType<typeof manageSuperResolution> | null = null;
+let hdr = false;
+
+ipcRenderer.on("player:allow-super-resolution", (_event, enabled: boolean) => {
+  upscale = enabled;
+  if (superResolution) superResolution.setEnabled(enabled);
+  else if (current) superResolution = manageSuperResolution(current, hdr, enabled);
+});
+
 let stopFragments: (() => void) | null = null;
 let generation = 0;
 let lastPause = 0;
@@ -75,6 +86,7 @@ const sample = (video: HTMLVideoElement): MediaSample => {
     height: video.videoHeight,
     playerWidth: video.clientWidth,
     playerHeight: video.clientHeight,
+    superResolutionTarget: superResolution?.target ?? null,
     dropped: quality.droppedVideoFrames,
     corrupted: quality.corruptedVideoFrames,
     outputFrameRate,
@@ -87,6 +99,8 @@ export const releaseVideoSurface = () => {
   cancelLoad = null;
   const video = current;
   current = null;
+  superResolution?.close();
+  superResolution = null;
   clock.reset();
   resetRate();
   subtitleListener?.(null);
@@ -135,6 +149,8 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     // drops samples as small watch-group corrections start and stop.
     video.preservesPitch = false;
     element.replaceChildren(video);
+    hdr = command.hdr;
+    if (upscale !== null) superResolution = manageSuperResolution(video, hdr, upscale);
     let loading = true;
     cancelLoad = () => {
       if (loading) reply("cancelled");

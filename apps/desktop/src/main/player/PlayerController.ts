@@ -619,6 +619,7 @@ export class PlayerController extends EventEmitter {
         inputVideo: media.inputVideo,
         localAcceleration: media.localAcceleration,
         superResolution: null,
+        superResolutionTarget: sample.superResolutionTarget,
         pixelFormat: source?.outputVideo?.pixelFormat ?? null,
         colourPrimaries: source?.outputVideo?.colourPrimaries ?? null,
         colourTransfer: source?.outputVideo?.colourTransfer ?? null,

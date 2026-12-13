@@ -13,6 +13,7 @@ import {
   type AdaptiveRendition,
   type AudioOutput,
   adaptiveRenditionsFor,
+  hdrTransfer,
   isTextSubtitle,
   type PlaybackDelivery,
   type PlaybackProcessing,
@@ -605,6 +606,7 @@ export class DesktopMediaSource {
             position: position - this.offset,
             adaptive: adaptive !== null,
             expectVideo: this.info?.hasVideo ?? false,
+            hdr: hdrTransfer(this.inputVideo?.colourTransfer) !== null,
             measureFrames: this.info?.frameRate == null && this.measuredFrameRate === null,
             fragmentType: converted
               ? fragmentType(this.conversion.video !== "none", audios.length > 0)

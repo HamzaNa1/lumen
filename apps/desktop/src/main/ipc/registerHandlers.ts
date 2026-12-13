@@ -41,6 +41,7 @@ import type { PlaybackBridge } from "../player/PlaybackBridge";
 import { type PlaybackClient, withOfflineFallback } from "../player/PlaybackClient";
 import { type PlayerController, watchPlayerFor } from "../player/PlayerController";
 import { playerFullscreen } from "../player/PlayerWindowState";
+import { videoSettings } from "../player/VideoSettings";
 import type { AppUpdates } from "../updates/AppUpdates";
 
 const decode = <S extends Schema.Decoder<unknown, never>>(schema: S, value: unknown): S["Type"] =>
@@ -290,6 +291,11 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     });
   };
 
+  const video = videoSettings(dependencies.window);
+  handle("player:super-resolution", video.enabled);
+  handle("player:set-super-resolution", async (_event, raw) =>
+    video.setEnabled(decode(Schema.Boolean, raw)),
+  );
   handle("track-settings:read", async () => activeClient(dependencies).trackPreferences());
   handle("track-settings:update", async (_event, raw) =>
     activeClient(dependencies).updateTrackPreferences(decode(TrackPreferencesPatch, raw)),

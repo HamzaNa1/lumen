@@ -422,6 +422,8 @@ export const PlaybackInfo = Schema.Struct({
   ),
   /** The size RTX Video Super Resolution upscales the video to; null when it does not. */
   superResolution: Schema.NullOr(Dimensions),
+  /** Chromium allows the driver to upscale to this size but cannot confirm that it did. */
+  superResolutionTarget: Schema.optional(Schema.NullOr(Dimensions)),
   /** The video stream supplied to the player's decoder. */
   ...VideoFormat.fields,
   /** The source rate when declared, otherwise estimated from frame timestamps. */

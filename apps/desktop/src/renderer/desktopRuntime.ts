@@ -16,6 +16,7 @@ const mountSurface = (bridge: DesktopBridge, element: HTMLElement): PlayerSurfac
 /** The shared application's platform on desktop: everything goes through the main process. */
 export const createDesktopRuntime = (bridge: DesktopBridge): LumenRuntime => ({
   trackSettings: bridge.trackSettings,
+  superResolution: bridge.superResolution,
   versions: bridge.versions,
   capabilities: {
     serverSwitching: true,

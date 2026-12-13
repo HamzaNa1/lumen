@@ -163,6 +163,7 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
 
   return {
     api,
+    superResolution: null,
     trackSettings: {
       read: () => api.trackPreferences(),
       update: (input) => api.updateTrackPreferences(input),
