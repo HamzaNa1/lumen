@@ -8,6 +8,9 @@ import { mediaWire } from "./support/media-wire";
 import { latch, NetworkProxy } from "./support/proxy";
 import { repository } from "./support/server";
 
+// Reject the hardware attempt too, before FFmpeg opens the intercepted H.264 output.
+const encodes = process.platform === "darwin" || process.platform === "win32" ? 2 : 1;
+
 // Reject the specified number of outputs at the real media element.
 // Keep routing active while Chromium starts the fallback request. Removing the last
 // route during that handoff can abort it before the bridge receives it.
@@ -413,6 +416,7 @@ for (const kind of ["video", "audio", "both", "server"] as const)
       ...(long ? ["-stream_loop", "6"] : []),
       "-i",
       join(repository, "tests/fixtures/playback.mp4"),
+      ...(kind === "video" ? ["-f", "lavfi", "-i", "sine=frequency=880:duration=20"] : []),
       ...(long
         ? ["-vf", kind === "server" ? "scale=320:180,fps=30" : "scale=320:180", "-t", "135"]
         : []),
@@ -421,7 +425,7 @@ for (const kind of ["video", "audio", "both", "server"] as const)
       "-map",
       "0:a",
       "-map",
-      "0:a",
+      kind === "video" ? "1:a" : "0:a",
       "-c:v",
       kind !== "audio" ? "mpeg4" : "libx264",
       "-c:a",
@@ -536,6 +540,21 @@ for (const kind of ["video", "audio", "both", "server"] as const)
       );
       const second = state?.streams.filter((stream) => stream.kind === "audio")[1];
       expect(second).toBeDefined();
+      if (kind === "audio") {
+        await rejectDecodes(page, encodes);
+        await page.mouse.move(350, 300);
+        await page.keyboard.press("Shift+Digit3");
+        await expect(page.getByRole("alert")).toBeVisible();
+        await expect(page.getByRole("combobox", { name: "Audio track" })).toContainText("Default");
+        expect(await page.evaluate(() => window.lumen.player.state())).toMatchObject({
+          sessionId,
+          paused: true,
+          positionSeconds: target,
+          selectedAudioStreamId: state?.selectedAudioStreamId,
+        });
+        expect(proxy.requests.some((r) => r.path.endsWith("/track-choice"))).toBe(false);
+        await page.keyboard.press("Escape");
+      }
       await page.evaluate(
         ({ sessionId, streamId }) => window.lumen.player.selectAudio(sessionId, streamId),
         { sessionId, streamId: second?.id ?? "" },
@@ -562,6 +581,29 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         .poll(async () => (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds)
         .toBeGreaterThan(9);
 
+      if (kind === "video") {
+        // The first track is silent. Check the actual output after switching and seeking.
+        const tone = await currentVideo.evaluateHandle(async (element) => {
+          if (!(element instanceof HTMLVideoElement)) throw new Error("Missing video");
+          const options = { sampleRate: 48000, sinkId: { type: "none" as const } };
+          const context = new AudioContext(options);
+          const analyser = context.createAnalyser();
+          context.createMediaElementSource(element).connect(analyser);
+          analyser.connect(context.destination);
+          await context.resume();
+          return { context, analyser };
+        });
+        await expect
+          .poll(() =>
+            tone.evaluate(({ context, analyser }) => {
+              const bins = new Float32Array(analyser.frequencyBinCount);
+              analyser.getFloatFrequencyData(bins);
+              return (bins.indexOf(Math.max(...bins)) * context.sampleRate) / analyser.fftSize;
+            }),
+          )
+          .toBeCloseTo(880, -2);
+        await tone.evaluate(({ context }) => context.close());
+      }
       if (kind === "both") {
         const wire = mediaWire(desktop.app, page);
         const held = () =>
@@ -719,8 +761,6 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
     try {
       await connectDesktop(page, proxy);
       const overlay = await desktopPlayerPage(desktop.app);
-      // Reject the hardware attempt too, before FFmpeg opens the intercepted output.
-      const encodes = process.platform === "darwin" || process.platform === "win32" ? 2 : 1;
       if (scenario !== "runtime-disabled") await rejectDecodes(page, 1 + encodes);
       await page.getByRole("link", { name: "movies", exact: true }).click();
       await page

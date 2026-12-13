@@ -526,7 +526,16 @@ export class PlayerController extends EventEmitter {
         this.state = { ...state, loadingSubtitleStreamId: streamId };
         this.publish();
       }
-      await active.media.select(kind, streamId, state.positionSeconds);
+      if (
+        kind === "audio" &&
+        active.media.playsOriginal &&
+        !active.media.paused &&
+        streamId !== active.media.audioId
+      ) {
+        await this.samplePosition(active, state);
+        this.assertActive(active.session.sessionId);
+      }
+      await active.media.select(kind, streamId, this.requireState().positionSeconds);
       this.assertActive(active.session.sessionId);
       this.state = this.withQuality(
         { ...this.requireState(), loadingSubtitleStreamId: null },
@@ -534,7 +543,8 @@ export class PlayerController extends EventEmitter {
       );
       this.publish();
     } catch (cause) {
-      if (!(cause instanceof MediaLoadCancelled)) this.failActive(active, cause);
+      if (!(cause instanceof MediaLoadCancelled) && !active.media.ready)
+        this.failActive(active, cause);
       throw cause;
     } finally {
       active.pendingMotion -= 1;

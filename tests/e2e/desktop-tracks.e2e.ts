@@ -170,7 +170,14 @@ More words
     }, sessionId);
     const captions = desktop.page.locator(".player-subtitles");
     await expect(captions).toHaveText("I almost got caught.");
-    // Reopen the decoder midway through a cue, as on a seek outside the buffered range.
+    const original = await desktop.page.locator("video").elementHandle();
+    const frame = () =>
+      original.evaluate((v) => {
+        if (!(v instanceof HTMLVideoElement) || !v.isConnected || !v.paused)
+          throw new Error("Lost paused video");
+        return { position: v.currentTime, buffered: v.buffered.end(0) };
+      });
+    const before = await frame();
     await desktop.page.evaluate(
       async ({ sessionId, first, last }) => {
         await window.lumen.player.selectAudio(sessionId, first);
@@ -178,6 +185,11 @@ More words
       },
       { sessionId, first: english?.id ?? "", last: commentary?.id ?? "" },
     );
+    const after = await frame();
+    expect(after.position).toBe(before.position);
+    expect(after.buffered).toBeGreaterThanOrEqual(before.buffered);
+    // Reopen the decoder midway through a cue, as on a seek outside the buffered range.
+    await desktop.page.evaluate((id) => window.lumen.player.audioOutput(id, "stereo"), sessionId);
     const video = desktop.page.locator("video");
     const cues = () =>
       video.evaluate((v: HTMLVideoElement) =>
@@ -286,7 +298,7 @@ More words
       (id) => window.lumen.player.retryTrackMemory(id),
       current?.sessionId ?? "",
     );
-    expect(await deliveries()).toBe(beforeReset + 1);
+    expect(await deliveries()).toBe(beforeReset);
     // Picking the default follows the settings again rather than remembering English for this title.
     await server.api("/me/track-preferences", {
       token,

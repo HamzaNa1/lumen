@@ -49,6 +49,12 @@ export const PlayerView = ({
       ? shared.paused && shared.waitingFor === undefined
       : (local?.paused ?? true);
   const [trackActionError, setTrackActionError] = useState<string | null>(null);
+  const [pendingAudio, setPendingAudio] = useState<Pick<
+    PlayerState,
+    "sessionId" | "selectedAudioStreamId"
+  > | null>(null);
+  const defaults =
+    player?.trackPreferences && defaultTracks(player.streams, player.trackPreferences);
   const trackRequest = useRef(0);
   const volumeRequest = useRef(0);
   const pendingVolume = useRef<{
@@ -235,12 +241,18 @@ export const PlayerView = ({
   // biome-ignore lint/correctness/useExhaustiveDependencies: closes whenever the item changes
   useEffect(() => setShowDrawerOpen(false), [playingItemId]);
 
-  const trackAction = (action: (sessionId: string) => Promise<PlayerState>): void => {
+  const trackAction = (
+    action: (sessionId: string) => Promise<PlayerState>,
+    audio?: string | null,
+  ): void => {
     if (player === null) return;
     const sessionId = player.sessionId;
     const request = ++trackRequest.current;
     setTrackActionError(null);
-    void action(sessionId).then(
+    // A second # can arrive before the first selection reaches the renderer.
+    const intent = audio === undefined ? null : { sessionId, selectedAudioStreamId: audio };
+    if (intent) setPendingAudio(intent);
+    const settled = action(sessionId).then(
       (state) => {
         if (currentSession.current === sessionId && trackRequest.current === request)
           setPlayer(state);
@@ -250,6 +262,8 @@ export const PlayerView = ({
           setTrackActionError(cause instanceof Error ? cause.message : "Could not change track");
       },
     );
+    if (intent)
+      void settled.then(() => setPendingAudio((current) => (current === intent ? null : current)));
   };
 
   const seek = (positionSeconds: number): void => {
@@ -297,7 +311,12 @@ export const PlayerView = ({
           if (player?.trackMemoryError != null)
             trackAction((id) => runtime.playback.dismissTrackMemoryError(id));
         }}
-        onResetTrack={(kind) => trackAction((id) => runtime.playback.resetTrack(id, kind))}
+        onResetTrack={(kind) =>
+          trackAction(
+            (id) => runtime.playback.resetTrack(id, kind),
+            kind === "audio" ? defaults?.audio : undefined,
+          )
+        }
         quality={player?.quality}
         onSelectQuality={(choice) =>
           trackAction((id) => runtime.playback.selectQuality(id, choice))
@@ -338,13 +357,14 @@ export const PlayerView = ({
         volume={player?.volume ?? 100}
         muted={player?.muted ?? false}
         streams={player?.streams ?? []}
-        selectedAudioStreamId={player?.selectedAudioStreamId ?? null}
+        selectedAudioStreamId={
+          (pendingAudio?.sessionId === player?.sessionId ? pendingAudio : player)
+            ?.selectedAudioStreamId ?? null
+        }
         selectedSubtitleStreamId={player?.selectedSubtitleStreamId ?? null}
         loadingSubtitleStreamId={player?.loadingSubtitleStreamId ?? null}
         subtitleSelection={!player?.subtitlesUnavailable}
-        {...(player?.trackPreferences === undefined
-          ? {}
-          : { defaultTracks: defaultTracks(player.streams, player.trackPreferences) })}
+        {...(defaults === undefined ? {} : { defaultTracks: defaults })}
         audioOutput={player?.audioOutput ?? "stereo"}
         onAudioOutput={
           nativeAudio === null || !capabilities.nativeAudioOutput
@@ -467,7 +487,7 @@ export const PlayerView = ({
           );
         }}
         onSelectAudio={(streamId) =>
-          trackAction((id) => runtime.playback.selectAudio(id, streamId))
+          trackAction((id) => runtime.playback.selectAudio(id, streamId), streamId)
         }
         onSelectSubtitle={(streamId) =>
           trackAction((id) => runtime.playback.selectSubtitle(id, streamId))

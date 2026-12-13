@@ -248,6 +248,15 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
             send({ generation: revision, id: 0, sample: null, error: "decode" });
         });
       break;
+    case "audio": {
+      const tracks = (video as HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> })
+        .audioTracks;
+      const selected = tracks?.[command.index];
+      if (!tracks || tracks.length !== command.count || !selected) return reply("unbuffered");
+      selected.enabled = true;
+      for (const track of Array.from(tracks)) if (track !== selected) track.enabled = false;
+      break;
+    }
     case "volume":
       video.volume = command.volume / 100;
       video.muted = command.muted;

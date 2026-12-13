@@ -28,7 +28,12 @@ import type { MediaStore } from "../media-store/MediaStore";
 import { AdaptiveStream } from "./AdaptiveStream";
 import { decodeSource } from "./Decoder";
 import { fragmentType, type SourceInfo } from "./FFmpeg";
-import { MediaDecodeFailure, type MediaElement, MediaLoadCancelled } from "./MediaElement";
+import {
+  MediaDecodeFailure,
+  type MediaElement,
+  MediaLoadCancelled,
+  MediaOutsideBuffer,
+} from "./MediaElement";
 import { startupRanges } from "./MediaPreload";
 import type { PlaybackBridge } from "./PlaybackBridge";
 import type { PlaybackClient } from "./PlaybackClient";
@@ -374,11 +379,8 @@ export class DesktopMediaSource {
   }
 
   async select(kind: TrackKind, streamId: string | null, position: number): Promise<void> {
-    if (
-      streamId !== null &&
-      !this.streams.some((stream) => stream.id === streamId && stream.kind === kind)
-    )
-      throw new Error("Stream is unavailable");
+    const selected = this.streams.find((stream) => stream.id === streamId && stream.kind === kind);
+    if (streamId !== null && !selected) throw new Error("Stream is unavailable");
     if (this.ready && (kind === "audio" ? this.audioId : this.subtitleId) === streamId) return;
     if (
       this.ready &&
@@ -389,9 +391,36 @@ export class DesktopMediaSource {
       this.subtitleId = streamId;
       return;
     }
+    if (kind === "audio" && selected && this.ready && this.playsOriginal) {
+      const previous = this.audioId;
+      this.audioId = streamId;
+      try {
+        await this.applySelection(position, selected.ordinal);
+      } catch (cause) {
+        if (cause instanceof MediaLoadCancelled || !this.playsOriginal) throw cause;
+        this.audioId = previous;
+        await this.applySelection(position);
+        throw cause;
+      }
+      return;
+    }
     if (kind === "audio") this.audioId = streamId;
     else this.subtitleId = streamId;
+    await this.applySelection(position);
+  }
+
+  private async applySelection(position: number, audioOrdinal?: number) {
+    const tracks = this.info?.audioOrdinals ?? [];
+    const index = audioOrdinal === undefined ? -1 : tracks.indexOf(audioOrdinal);
     try {
+      if (tracks.length > 1 && index >= 0) {
+        try {
+          await this.options.element.request({ kind: "audio", index, count: tracks.length });
+          return;
+        } catch (cause) {
+          if (!(cause instanceof MediaOutsideBuffer)) throw cause;
+        }
+      }
       await this.reload(position);
     } catch (cause) {
       if (!(cause instanceof MediaLoadCancelled)) throw cause;

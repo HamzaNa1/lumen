@@ -56,6 +56,7 @@ export interface SourceInfo {
   hasVideo: boolean;
   start: number;
   outputType: string | null;
+  audioOrdinals: number[];
   frameRate: number | null;
   processing: PlaybackProcessing;
   inputVideo: VideoFormat | null;
@@ -145,9 +146,9 @@ export const fragmentType = (
   video: boolean,
   audio: boolean,
   videoCodec = "avc1.640033",
-  audioCodec = "mp4a.40.2",
+  audioCodecs = ["mp4a.40.2"],
 ) =>
-  `${video ? "video" : "audio"}/mp4; codecs="${[video && videoCodec, audio && audioCodec].filter(Boolean).join(", ")}"`;
+  `${video ? "video" : "audio"}/mp4; codecs="${[video && videoCodec, ...(audio ? audioCodecs : [])].filter(Boolean).join(", ")}"`;
 
 function videoCodec(video: Stream) {
   const { codec_name, pix_fmt, profile, level } = video;
@@ -293,7 +294,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     canSeek &&
     (request.position === 0 || canCopySeek(video?.codec_name) || timedH264) &&
     (await request.supports?.(
-      fragmentType(true, !!audio, codec, copyOpus && !downmix ? "opus" : undefined),
+      fragmentType(true, !!audio, codec, copyOpus && !downmix ? ["opus"] : undefined),
       true,
     ))
       ? codec
@@ -316,13 +317,32 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     : null;
   const videoAction = !video ? "none" : !local ? "original" : copyVideo ? "copy" : "h264";
   const audioAction = !audio ? "none" : !local ? "original" : keepAudio ? "copy" : "aac";
+  // Keep the selected track first. Bound the extra buffer and never encode unused audio.
+  const alternates =
+    request.force || !audio
+      ? []
+      : audios
+          .filter(
+            (other) =>
+              other !== audio &&
+              (other.channels === 1 || other.channels === 2) &&
+              (other.codec_name === "opus" ||
+                (other.codec_name === "aac" && other.profile === "LC" && !!other.extradata_size)),
+          )
+          .slice(0, 7);
+  // Chromium requires a codec entry per track, including duplicate codecs.
+  const audioCodecs = [
+    opus ? "opus" : "mp4a.40.2",
+    ...alternates.map((other) => (other.codec_name === "opus" ? "opus" : "mp4a.40.2")),
+  ];
   const info: SourceInfo = {
     acceleration: null,
     local,
     start,
+    audioOrdinals: audio ? [audio.index, ...alternates.map((other) => other.index)] : [],
     hasVideo: !!video,
-    canForceDecode: !local || !!copyVideo || keepAudio,
-    outputType: local ? fragmentType(!!video, !!audio, copyVideo, opus ? "opus" : undefined) : null,
+    canForceDecode: !local || !!copyVideo || keepAudio || alternates.length > 0,
+    outputType: local ? fragmentType(!!video, !!audio, copyVideo, audioCodecs) : null,
     frameRate,
     processing: {
       method: !local
@@ -411,7 +431,9 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       "-use_editlist",
       "0",
     );
-  else if (textPreroll > 0 && !copyVideo) args.push("-ss", String(textPreroll));
+  // Cut copied alternates before the requested frame when video is re-encoded.
+  else if (!copyVideo && (textPreroll > 0 || (inputStart > 0 && alternates.length)))
+    args.push("-ss", String(textPreroll));
   if (video) {
     if (bitmap)
       args.push(
@@ -442,15 +464,17 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   if (audio) {
     args.push("-map", `0:${audio.index}`);
     if (keepAudio) {
-      args.push("-c:a", "copy");
-      if (adts) args.push("-bsf:a", "aac_adtstoasc");
+      args.push("-c:a:0", "copy");
+      if (adts) args.push("-bsf:a:0", "aac_adtstoasc");
     } else {
-      args.push("-c:a", "aac", "-b:a", request.stereo ? "192k" : "384k");
-      if (downmix) args.push("-ac", "2");
+      args.push("-c:a:0", "aac", "-b:a:0", request.stereo ? "192k" : "384k");
+      if (downmix) args.push("-ac:a:0", "2");
       // Chromium rejects the AAC program config element FFmpeg writes for 5.1(side).
-      else if (audio.channel_layout === "5.1(side)") args.push("-channel_layout", "5.1");
+      else if (audio.channel_layout === "5.1(side)") args.push("-channel_layout:a:0", "5.1");
     }
   }
+  for (const [i, other] of alternates.entries())
+    args.push("-map", `0:${other.index}`, `-c:a:${i + 1}`, "copy");
   // Wait for the first fragment so MP4 edit lists account for reordered frames and AAC priming.
   const moov = adts || (copyVideo && request.position === 0) ? "delay_moov" : "empty_moov";
   args.push(
