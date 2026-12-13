@@ -509,6 +509,49 @@ test("a download keeps the exact file, plays with the server gone, and saves tha
   }
 });
 
+test("completed MPEG video, MXF and RealMedia downloads play offline", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  await requireDownloads(server);
+  const library = await server.library(admin.accessToken, "movies", []);
+  const films = [
+    ["Elementary.m2v", "mpeg2video", "mpeg2video"],
+    ["Broadcast.mxf", "mpeg2video", "mxf"],
+    ["Real.rm", "rv10", "rm"],
+    ["Variable.rmvb", "rv20", "rm"],
+  ] as const;
+  for (const [file, codec, format] of films)
+    await encode(
+      [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=6:size=320x240:rate=25"],
+        ...["-c:v", codec, "-b:v", "600k", "-f", format],
+      ],
+      join(library.path, file),
+    );
+  await server.scan(admin.accessToken, library.id);
+  const items = await server.items(admin.accessToken, library.id);
+  expect(items).toHaveLength(films.length);
+  const { page } = desktop;
+  await connectDesktop(page, server);
+  await page.evaluate(
+    (ids) => window.lumen.downloads.add(ids),
+    items.map((item) => item.id),
+  );
+  for (const item of items)
+    await expect.poll(async () => (await entryFor(page, item.id))?.status).toBe("completed");
+
+  await server.stop();
+  for (const item of items) {
+    await playFromDownloads(page, item.title);
+    await expect
+      .poll(async () => (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds)
+      .toBeGreaterThan(0.5);
+    await leavePlayer(page);
+  }
+});
+
 test("playback crosses from downloaded parts into missing ones and keeps the download going", async ({
   server,
   admin,

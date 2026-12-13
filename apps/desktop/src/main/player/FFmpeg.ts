@@ -151,7 +151,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-protocol_whitelist",
     "http,tcp",
     "-format_whitelist",
-    "mov,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg,mp3,flac,wav,aac,ac3,eac3,dts,aiff,ape,wv,opus,amr,m4v,h264,hevc",
+    "mov,matroska,webm,avi,mpeg,mpegts,mpegvideo,mxf,rm,asf,flv,ogg,mp3,flac,wav,aac,ac3,eac3,dts,aiff,ape,wv,opus,amr,m4v,h264,hevc",
     "-i",
     request.url,
   ];
