@@ -1,5 +1,5 @@
 import type { FrameStep } from "@lumen/contracts";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import {
   createWheelVolumeStepper,
   stepVolume,
@@ -79,7 +79,8 @@ export const usePlayerShortcuts = ({
     [duration, enabled, onSeek, position],
   );
 
-  useEffect(() => {
+  // The next shortcut must see the selection already displayed in this frame.
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (
         event.defaultPrevented ||
