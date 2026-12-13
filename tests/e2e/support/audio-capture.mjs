@@ -5,14 +5,17 @@ class AudioCapture extends AudioWorkletProcessor {
 
   constructor({ processorOptions }) {
     super();
-    this.samples = new Float32Array(processorOptions.frames);
+    this.samples = [
+      new Float32Array(processorOptions.frames),
+      new Float32Array(processorOptions.frames),
+    ];
   }
 
-  process([input], [output]) {
-    const channel = input[0] ?? output[0];
-    this.samples.set(channel, this.offset);
-    this.offset += channel.length;
-    if (this.offset === this.samples.length) {
+  process(inputs, [output]) {
+    for (let i = 0; i < inputs.length; i++)
+      this.samples[i].set(inputs[i][0] ?? output[0], this.offset);
+    this.offset += output[0].length;
+    if (this.offset === this.samples[0].length) {
       this.port.postMessage(this.samples);
       this.offset = 0;
     }

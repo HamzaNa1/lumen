@@ -405,6 +405,7 @@ export class PlaybackBridge {
     });
     try {
       const common = {
+        "access-control-allow-origin": "*",
         "accept-ranges": "bytes",
         "content-type": mimeType,
         etag: revision,

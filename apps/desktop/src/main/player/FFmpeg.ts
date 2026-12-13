@@ -261,8 +261,13 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
           false,
         ))));
   const local = !direct;
-  const copyOpus = audio?.codec_name === "opus" && (audio.channels ?? 0) <= 2;
-  const copyAudio = !downmix && (copyOpus || audio?.codec_name === "aac");
+  const copyAudio = !downmix && !!audio && ["aac", "opus", "flac"].includes(audio.codec_name);
+  const audioType = (copy: boolean) => {
+    if (copy && audio) return audio.codec_name === "aac" ? "mp4a.40.2" : audio.codec_name;
+    return !request.force && audio && (downmix || (audio.channels ?? 0) <= 8)
+      ? "flac"
+      : "mp4a.40.2";
+  };
   const packet = packets?.find((p) => p.stream_index === video?.index);
   const origin = Number(format.start_time);
   const keyframe = probeSeek ? Number(packet?.pts_time) : 0;
@@ -293,16 +298,15 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     codec !== "vp8" &&
     canSeek &&
     (request.position === 0 || canCopySeek(video?.codec_name) || timedH264) &&
-    (await request.supports?.(
-      fragmentType(true, !!audio, codec, copyOpus && !downmix ? ["opus"] : undefined),
-      true,
-    ))
+    (await request.supports?.(fragmentType(true, !!audio, codec, [audioType(copyAudio)]), true))
       ? codec
       : undefined;
   const h264Seek = !!copyVideo && timedH264;
   const start = h264Seek ? keyframe - origin - decodeLead : copyVideo ? keyframe : request.position;
   const keepAudio = !request.force && copyAudio && (request.position === 0 || !!copyVideo);
-  const opus = keepAudio && copyOpus;
+  // Fragmented MP4 carries FLAC without another lossy encode. Keep AAC as the
+  // compatibility path when Chromium cannot play the first attempt.
+  const encodeFlac = !keepAudio && audioType(keepAudio) === "flac";
   const tagSdr =
     (!copyVideo || video?.codec_name === "h264") &&
     video?.color_space === "bt709" &&
@@ -316,7 +320,15 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       }
     : null;
   const videoAction = !video ? "none" : !local ? "original" : copyVideo ? "copy" : "h264";
-  const audioAction = !audio ? "none" : !local ? "original" : keepAudio ? "copy" : "aac";
+  const audioAction = !audio
+    ? "none"
+    : !local
+      ? "original"
+      : keepAudio
+        ? "copy"
+        : encodeFlac
+          ? "flac"
+          : "aac";
   // Keep the selected track first. Bound the extra buffer and never encode unused audio.
   const alternates =
     request.force || !audio
@@ -332,7 +344,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
           .slice(0, 7);
   // Chromium requires a codec entry per track, including duplicate codecs.
   const audioCodecs = [
-    opus ? "opus" : "mp4a.40.2",
+    audioType(keepAudio),
     ...alternates.map((other) => (other.codec_name === "opus" ? "opus" : "mp4a.40.2")),
   ];
   const info: SourceInfo = {
@@ -341,13 +353,13 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     start,
     audioOrdinals: audio ? [audio.index, ...alternates.map((other) => other.index)] : [],
     hasVideo: !!video,
-    canForceDecode: !local || !!copyVideo || keepAudio || alternates.length > 0,
+    canForceDecode: !local || !!copyVideo || keepAudio || encodeFlac || alternates.length > 0,
     outputType: local ? fragmentType(!!video, !!audio, copyVideo, audioCodecs) : null,
     frameRate,
     processing: {
       method: !local
         ? "direct"
-        : videoAction === "h264" || audioAction === "aac"
+        : videoAction === "h264" || audioAction === "aac" || audioAction === "flac"
           ? "local-encode"
           : "local-remux",
       video: videoAction,
@@ -467,10 +479,13 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       args.push("-c:a:0", "copy");
       if (adts) args.push("-bsf:a:0", "aac_adtstoasc");
     } else {
-      args.push("-c:a:0", "aac", "-b:a:0", request.stereo ? "192k" : "384k");
+      if (encodeFlac)
+        args.push("-c:a:0", "flac", "-sample_fmt:a:0", "s32", "-compression_level:a:0", "1");
+      else args.push("-c:a:0", "aac", "-b:a:0", request.stereo ? "192k" : "384k");
       if (downmix) args.push("-ac:a:0", "2");
       // Chromium rejects the AAC program config element FFmpeg writes for 5.1(side).
-      else if (audio.channel_layout === "5.1(side)") args.push("-channel_layout:a:0", "5.1");
+      else if (!encodeFlac && audio.channel_layout === "5.1(side)")
+        args.push("-channel_layout:a:0", "5.1");
     }
   }
   for (const [i, other] of alternates.entries())

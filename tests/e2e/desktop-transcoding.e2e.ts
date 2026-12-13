@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { connectWatchAudio } from "../../apps/desktop/src/preload/watchAudio";
 import { analyzeAudioTransition } from "./support/audio-transition";
 import { connectDesktop, desktopPlayerPage, expect, test } from "./support/desktop";
 import { encode } from "./support/encode";
@@ -462,7 +463,7 @@ for (const kind of ["video", "audio", "both", "server"] as const)
       const processing = {
         method: kind === "server" ? "server-conversion" : "local-encode",
         video: kind === "audio" ? "copy" : "h264",
-        audio: kind === "video" ? "copy" : "aac",
+        audio: kind === "video" ? "copy" : kind === "server" ? "aac" : "flac",
       };
       expect(info.processing).toEqual(processing);
       const event = await page.evaluate(async () =>
@@ -1123,7 +1124,7 @@ test("the last toolbar click wins when resume is still in flight", async ({
   await page.clock.resume();
 });
 
-test("sync speed transitions keep the audio continuous through normal speed", async ({
+test("sync speed transitions keep pitch and audio continuous through normal speed", async ({
   server,
   admin,
   desktop,
@@ -1147,23 +1148,29 @@ test("sync speed transitions keep the audio continuous through normal speed", as
   const worklet = pathToFileURL(join(repository, "tests/e2e/support/audio-capture.mjs")).href;
   const rates = [1, 1.005, 1.01, 1, 0.995, 0.99, 1];
   const frames = 24576;
-  const pcm = await page.locator("video").evaluate(
-    async (video: HTMLVideoElement, { worklet, rates, frames }) => {
-      const options = { sampleRate: 48000, sinkId: { type: "none" as const } };
-      const context = new AudioContext(options);
+  const context = await page.evaluateHandle(() => {
+    const options = { sampleRate: 48000, sinkId: { type: "none" as const } };
+    return new AudioContext(options);
+  });
+  const video = page.locator("video");
+  const graph = await video.evaluateHandle(connectWatchAudio, context);
+  const pcm = await video.evaluate(
+    async (video: HTMLVideoElement, { worklet, rates, frames, context, graph }) => {
       try {
         await context.audioWorklet.addModule(worklet);
-        const input = context.createMediaElementSource(video);
         const capture = new AudioWorkletNode(context, "audio-capture", {
+          numberOfInputs: 2,
           processorOptions: { frames },
         });
         const samples = new Float32Array(frames * rates.length);
+        const raw = new Float32Array(samples.length);
         const recording = new Promise<void>((resolve, reject) => {
           let step = 0;
           video.playbackRate = rates[step] ?? 1;
           capture.onprocessorerror = () => reject(new Error("Audio capture failed"));
-          capture.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
-            samples.set(data, step * frames);
+          capture.port.onmessage = ({ data }: MessageEvent<[Float32Array, Float32Array]>) => {
+            samples.set(data[0], step * frames);
+            raw.set(data[1], step * frames);
             const next = rates[++step];
             if (next !== undefined) video.playbackRate = next;
             else {
@@ -1172,38 +1179,52 @@ test("sync speed transitions keep the audio continuous through normal speed", as
             }
           };
         });
-        input.connect(capture);
+        graph.output.connect(capture);
+        graph.source.connect(capture, 0, 1);
         capture.connect(context.destination);
         await context.resume();
         await recording;
-        return new Uint8Array(samples.buffer).toBase64();
+        return {
+          output: new Uint8Array(samples.buffer).toBase64(),
+          raw: new Uint8Array(raw.buffer).toBase64(),
+        };
       } finally {
         await context.close();
       }
     },
-    { worklet, rates, frames },
+    { worklet, rates, frames, context, graph },
   );
-  const audio = Buffer.from(pcm, "base64");
+  const audio = Buffer.from(pcm.output, "base64");
   await testInfo.attach("sync-48000-mono.f32le", {
     body: audio,
     contentType: "application/octet-stream",
   });
-  // Skip device startup. The 440 Hz tone is split over two channels and resampled within 1%.
+  // Skip device startup. The 440 Hz tone is split over two channels.
   const startupFrames = 9600;
-  const measurements = analyzeAudioTransition(audio, startupFrames * 4, audio.length, {
+  const options = {
     channels: 1,
     energyChannel: 0,
     tones: [0],
     minEnergy: 0.125 ** 2 / 6,
-    pitchToleranceHz: 5,
-  });
-  // A player stuck at 1× would also have continuous audio. Check each settled rate.
+  };
+  const measurements = analyzeAudioTransition(audio, startupFrames * 4, audio.length, options);
+  // A player stuck at 1× would also preserve pitch. Check the actual resampled audio too.
+  const raw = analyzeAudioTransition(
+    Buffer.from(pcm.raw, "base64"),
+    startupFrames * 4,
+    audio.length,
+    {
+      ...options,
+      pitchToleranceHz: 5,
+    },
+  );
   for (const [step, rate] of rates.entries()) {
     const endMs = ((step + 1) * frames - startupFrames) / 48;
-    const settled = measurements.pitch.findLast(
-      (window) => window.offsetMs + measurements.pitchWindowMs <= endMs,
-    );
-    expect(settled?.frequenciesHz[0]).toBeCloseTo(rate * 440, 0);
+    const settled = (analysis: typeof measurements) =>
+      analysis.pitch.findLast((window) => window.offsetMs + analysis.pitchWindowMs <= endMs)
+        ?.frequenciesHz[0];
+    expect(settled(raw)).toBeCloseTo(rate * 440, 0);
+    expect(settled(measurements)).toBeCloseTo(440, 0);
   }
   await testInfo.attach("Audio transitions", {
     body: JSON.stringify(measurements),

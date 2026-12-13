@@ -9,15 +9,39 @@ import { type DecodeRequest, prepareSource } from "../../apps/desktop/src/main/p
 import { analyzeAudioTransition } from "./support/audio-transition";
 import { expect, repository, test } from "./support/server";
 
-for (const codec of ["eac3", "ac3", "dca"] as const)
+const audioHash = (input: Buffer, copy: boolean) =>
+  execFileSync(
+    "ffmpeg",
+    [
+      ...["-v", "error", "-i", "pipe:0", "-map", "0:a"],
+      ...["-c:a", copy ? "copy" : "pcm_s24le", "-f", "hash", "pipe:1"],
+    ],
+    { input, encoding: "utf8" },
+  );
+
+for (const codec of ["eac3", "ac3", "dca", "opus", "flac"] as const)
   test(`the built-in player decodes 5.1 ${codec} with every channel intact and downmixes on request`, async ({
     playwright: _playwright,
   }, testInfo) => {
     const fixtures = JSON.parse(
       await readFile(join(repository, "tests/fixtures/surround-audio.json"), "utf8"),
     );
-    const clip = await readFile(join(repository, `tests/fixtures/surround-${codec}.mkv`));
-    expect(createHash("sha256").update(clip).digest("hex")).toBe(fixtures[codec]);
+    const copy = codec === "opus" || codec === "flac";
+    const fixture = copy ? "eac3" : codec;
+    const path = join(repository, `tests/fixtures/surround-${fixture}.mkv`);
+    const source = await readFile(path);
+    expect(createHash("sha256").update(source).digest("hex")).toBe(fixtures[fixture]);
+    const clip = copy
+      ? execFileSync(
+          "ffmpeg",
+          [
+            ...["-v", "error", "-i", path, "-map", "0:v", "-map", "0:a", "-t", "4"],
+            ...["-c:v", "copy", "-channel_layout", "5.1"],
+            ...["-c:a", codec === "opus" ? "libopus" : "flac", "-f", "matroska", "pipe:1"],
+          ],
+          { maxBuffer: 8 * 1024 * 1024 },
+        )
+      : source;
     const server = createServer((_request, response) => {
       response.writeHead(200, { "content-length": clip.length }).end(clip);
     });
@@ -61,6 +85,8 @@ for (const codec of ["eac3", "ac3", "dca"] as const)
             { channels: stereo ? 2 : 6, sample_rate: "48000" },
           ]);
           if (stereo) continue;
+          // Compare compressed packets on remux, or all six decoded channels at 24-bit precision.
+          expect(audioHash(media, copy)).toBe(audioHash(clip, copy));
           const pcm = execFileSync(
             "ffmpeg",
             ["-v", "error", "-i", "pipe:0", "-map", "0:a", "-f", "f32le", "pipe:1"],

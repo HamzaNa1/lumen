@@ -1,12 +1,38 @@
 import { FrameClock } from "@lumen/client/frame-clock";
-import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
+import type { MediaCommand, MediaReply, MediaSample, WatchStatus } from "@lumen/contracts";
 import { ipcRenderer } from "electron";
 import Hls from "hls.js";
 import type { DesktopBridge } from "../shared/bridge";
 import { attachFragments } from "./fragmentStream";
 import { manageSuperResolution } from "./superResolution";
+import { connectWatchAudio } from "./watchAudio";
 
 let current: HTMLVideoElement | null = null;
+let watchAudio: AudioContext | null = null;
+let watching = false;
+
+async function enableWatchAudio(video: HTMLVideoElement) {
+  if (watchAudio) return;
+  try {
+    const context = new AudioContext();
+    watchAudio = context;
+    const { output } = await connectWatchAudio(video, context);
+    output.connect(context.destination);
+  } catch {
+    // A missing audio device or unavailable worklet must leave native playback usable.
+    if (video === current) {
+      void watchAudio?.close();
+      watchAudio = null;
+    }
+  }
+}
+
+ipcRenderer.on("watch:state", (_event, status: WatchStatus) => {
+  const active = !!status.group?.playback;
+  if (active && !watching && current) void enableWatchAudio(current);
+  watching = active;
+});
+
 let hls: Hls | null = null;
 let upscale: boolean | null = null;
 let superResolution: ReturnType<typeof manageSuperResolution> | null = null;
@@ -101,6 +127,8 @@ export const releaseVideoSurface = () => {
   current = null;
   superResolution?.close();
   superResolution = null;
+  void watchAudio?.close();
+  watchAudio = null;
   clock.reset();
   resetRate();
   subtitleListener?.(null);
@@ -145,12 +173,13 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     video.volume = command.volume / 100;
     video.muted = command.muted;
     video.defaultPlaybackRate = command.speed;
-    // Keep Chromium's resampler active. Switching pitch preservation on and off at 1x
-    // drops samples as small watch-group corrections start and stop.
+    // Chromium drops samples switching between native time stretching and passthrough at 1x.
+    video.crossOrigin = "anonymous";
     video.preservesPitch = false;
     element.replaceChildren(video);
     hdr = command.hdr;
     if (upscale !== null) superResolution = manageSuperResolution(video, hdr, upscale);
+    if (watching || command.speed !== 1) void enableWatchAudio(video);
     let loading = true;
     cancelLoad = () => {
       if (loading) reply("cancelled");

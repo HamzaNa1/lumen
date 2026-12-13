@@ -175,6 +175,7 @@ const streamAction = {
   none: null,
   h264: "Re-encoded to H.264",
   aac: "Re-encoded to AAC",
+  flac: "Re-encoded to FLAC",
 };
 
 const decoderLabel = (decoding: PlaybackInfo["decoding"]) => {

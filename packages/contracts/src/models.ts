@@ -380,7 +380,7 @@ export const PlaybackProcessing = Schema.Struct({
     "server-adaptive",
   ]),
   video: Schema.Literals(["original", "copy", "h264", "none"]),
-  audio: Schema.Literals(["original", "copy", "aac", "none"]),
+  audio: Schema.Literals(["original", "copy", "aac", "flac", "none"]),
 });
 export type PlaybackProcessing = Schema.Schema.Type<typeof PlaybackProcessing>;
 
