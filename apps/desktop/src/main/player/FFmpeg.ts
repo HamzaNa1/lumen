@@ -24,6 +24,7 @@ export interface DecodeRequest {
   display?: { width: number; height: number };
   videoCodec?: string | null;
   supports?: (type: string, fragmented: boolean) => Promise<boolean>;
+  container?: string | null;
 }
 
 type Stream = {
@@ -44,6 +45,7 @@ type Stream = {
   profile?: string;
   level?: number;
   avg_frame_rate?: string;
+  has_b_frames?: number;
   disposition: { attached_pic: number };
 };
 
@@ -195,20 +197,25 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-i",
     request.url,
   ];
-  // Probe the same input seek as FFmpeg. Copied packets begin at a keyframe, so the
-  // element needs the distance from that frame to the requested position.
   const subtitlePreroll = request.subtitle === null ? 0 : Math.min(request.position, 5);
-  const seekAt = request.position - subtitlePreroll;
-  const probeSeek = canCopySeek(request.videoCodec) && !request.force && seekAt > 0;
+  const probeH264 =
+    !request.force &&
+    request.position > 0 &&
+    request.videoCodec === "h264" &&
+    (!request.container || request.container === "mkv");
+  // Include audio before the target even when it falls exactly on a keyframe.
+  const preroll = probeH264 ? Math.max(0.25, subtitlePreroll) : subtitlePreroll;
+  const seekAt = Math.max(0, request.position - preroll);
+  const probeSeek = probeH264 || (canCopySeek(request.videoCodec) && !request.force && seekAt > 0);
   const { stdout: json } = await run(
     tool(request.directory, "ffprobe"),
     [
       "-v",
       "error",
-      ...(probeSeek ? ["-read_intervals", `${seekAt}%+#32`] : []),
+      ...(probeSeek ? ["-read_intervals", `${seekAt.toFixed(6)}%+#32`] : []),
       "-show_entries",
       (probeSeek ? "packet=stream_index,pts_time,flags:" : "") +
-        "stream=index,codec_name,codec_tag_string,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,level,avg_frame_rate,extradata_size:stream_tags=filename:stream_disposition=attached_pic:format=format_name,start_time",
+        "stream=index,codec_name,codec_tag_string,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,level,avg_frame_rate,has_b_frames,extradata_size:stream_tags=filename:stream_disposition=attached_pic:format=format_name,start_time",
       "-of",
       "json",
       ...input,
@@ -228,6 +235,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     subtitle &&
     ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"].includes(subtitle.codec_name);
   const [n, d] = video?.avg_frame_rate?.split("/").map(Number) ?? [];
+  const frameRate = n && d ? n / d : null;
   const hdr = hdrTransfer(video?.color_transfer);
   const codec = video && !request.force && !hdr && !bitmap ? videoCodec(video) : undefined;
   const webm =
@@ -255,29 +263,43 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   const copyOpus = audio?.codec_name === "opus" && (audio.channels ?? 0) <= 2;
   const copyAudio = !downmix && (copyOpus || audio?.codec_name === "aac");
   const packet = packets?.find((p) => p.stream_index === video?.index);
-  const keyframe = seekAt === 0 ? 0 : Number(packet?.pts_time);
+  const origin = Number(format.start_time);
+  const keyframe = probeSeek ? Number(packet?.pts_time) : 0;
   const canSeek =
     request.position === 0 ||
-    (canCopySeek(video?.codec_name) &&
-      format.format_name.startsWith("matroska") &&
-      (seekAt === 0 || packet?.flags?.startsWith("K")) &&
-      Math.abs(Number(format.start_time)) <= 0.01 &&
+    (format.format_name.startsWith("matroska") &&
+      (probeSeek
+        ? packet?.flags?.startsWith("K") === true && request.videoCodec === video?.codec_name
+        : seekAt === 0) &&
+      Math.abs(origin) <= (probeH264 ? 0.05 : 0.01) &&
       (!audio || copyAudio) &&
       keyframe >= 0 &&
-      keyframe <= seekAt &&
+      keyframe <= (probeH264 && seekAt === 0 ? 0.05 : seekAt) &&
       request.position - keyframe <= 15);
+  // Leave room for reordered video DTS and priming audio before the first picture.
+  const decodeLead = 0.5;
+  const audioStart = Number(packets?.find((p) => p.stream_index === audio?.index)?.pts_time);
+  const timedH264 =
+    probeH264 &&
+    video?.codec_name === "h264" &&
+    keyframe <= request.position + origin &&
+    frameRate !== null &&
+    (video.has_b_frames ?? Infinity) / frameRate < decodeLead &&
+    (!audio || (audioStart >= keyframe - decodeLead && audioStart <= request.position + origin));
   const copyVideo =
     local &&
     codec &&
     codec !== "vp8" &&
     canSeek &&
+    (request.position === 0 || canCopySeek(video?.codec_name) || timedH264) &&
     (await request.supports?.(
       fragmentType(true, !!audio, codec, copyOpus && !downmix ? "opus" : undefined),
       true,
     ))
       ? codec
       : undefined;
-  const start = copyVideo ? keyframe : request.position;
+  const h264Seek = !!copyVideo && timedH264;
+  const start = h264Seek ? keyframe - origin - decodeLead : copyVideo ? keyframe : request.position;
   const keepAudio = !request.force && copyAudio && (request.position === 0 || !!copyVideo);
   const opus = keepAudio && copyOpus;
   const tagSdr =
@@ -301,7 +323,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     hasVideo: !!video,
     canForceDecode: !local || !!copyVideo || keepAudio,
     outputType: local ? fragmentType(!!video, !!audio, copyVideo, opus ? "opus" : undefined) : null,
-    frameRate: n && d ? n / d : null,
+    frameRate,
     processing: {
       method: !local
         ? "direct"
@@ -350,10 +372,10 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "4",
   ];
   // A line can start before the nearest video keyframe.
-  const preroll = subtitle && !bitmap ? subtitlePreroll : 0;
-  const inputStart = request.position - preroll;
-  if (copyVideo && inputStart > 0) args.push("-seek_timestamp", "1");
-  if (inputStart > 0) args.push("-ss", String(inputStart));
+  const textPreroll = subtitle && !bitmap ? subtitlePreroll : 0;
+  const inputStart = h264Seek ? Math.max(0, seekAt - origin) : request.position - textPreroll;
+  if (copyVideo && !h264Seek && inputStart > 0) args.push("-seek_timestamp", "1");
+  if (inputStart > 0) args.push("-ss", inputStart.toFixed(6));
   const ass = subtitle?.codec_name === "ass" || subtitle?.codec_name === "ssa";
   const fontSizes: number[] = [];
   if (ass) {
@@ -378,7 +400,18 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       ? videoOptions(video, info.acceleration, info.frameRate, filters, !!bitmap)
       : null;
   args.push(...(encoding?.input ?? []), ...input);
-  if (preroll > 0 && !copyVideo) args.push("-ss", String(preroll));
+  // FFmpeg can seek a GOP earlier than ffprobe for B-frames. Trim on the source
+  // clock and write both tracks' decode times relative to the same origin.
+  if (h264Seek)
+    args.push(
+      "-ss",
+      String(start - inputStart),
+      "-avoid_negative_ts",
+      "disabled",
+      "-use_editlist",
+      "0",
+    );
+  else if (textPreroll > 0 && !copyVideo) args.push("-ss", String(textPreroll));
   if (video) {
     if (bitmap)
       args.push(
@@ -424,7 +457,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-map_metadata",
     "-1",
     "-movflags",
-    `${moov}+default_base_moof+frag_keyframe`,
+    `${moov}+default_base_moof+frag_keyframe${h264Seek ? "+frag_discont" : ""}`,
     "-frag_duration",
     "500000",
     "-f",

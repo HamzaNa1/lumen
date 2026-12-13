@@ -562,6 +562,7 @@ export class DesktopMediaSource {
               display: element.display,
               supports: (type, fragmented) => element.supports(type, fragmented),
               videoCodec: session.media?.video?.codec ?? null,
+              container: session.media?.container ?? null,
               position,
               audio: audios[audioIndex]?.ordinal ?? null,
               subtitle: subtitle?.ordinal ?? null,

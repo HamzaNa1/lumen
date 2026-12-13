@@ -181,11 +181,14 @@ More words
     const video = desktop.page.locator("video");
     const cues = () =>
       video.evaluate((v: HTMLVideoElement) =>
-        Array.from(v.textTracks[0]?.cues ?? [], (cue) => ({
-          start: cue.startTime,
-          end: cue.endTime,
-          text: (cue as VTTCue).text,
-        })),
+        // A copied stream can also contain cues from before the paused frame.
+        Array.from(v.textTracks[0]?.cues ?? [])
+          .filter((cue) => cue.endTime > v.currentTime)
+          .map((cue) => ({
+            start: Math.max(0, cue.startTime - v.currentTime),
+            end: cue.endTime - v.currentTime,
+            text: (cue as VTTCue).text,
+          })),
       );
 
     await expect(captions).toHaveText("I almost got caught.");

@@ -20,6 +20,20 @@ const rejectDecodes = (page: import("@playwright/test").Page, count = 1) => {
   });
 };
 
+async function captureFragments(page: import("@playwright/test").Page) {
+  let media = Buffer.alloc(0);
+  await page.route(
+    "**/file",
+    async (route) => {
+      const response = await route.fetch();
+      media = Buffer.from(await response.body());
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  return () => media;
+}
+
 test.use({ mediaFaults: true });
 
 test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", async ({
@@ -45,16 +59,7 @@ test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", 
     [0, 0],
     [8.35, 2],
   ] as const) {
-    let media = Buffer.alloc(0);
-    await page.route(
-      "**/file",
-      async (route) => {
-        const response = await route.fetch();
-        media = Buffer.from(await response.body());
-        await route.fulfill({ response });
-      },
-      { times: 1 },
-    );
+    const captured = await captureFragments(page);
     if (start === 0) {
       await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
       await expect
@@ -89,7 +94,7 @@ test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", 
     const probe = execFileSync(
       "ffprobe",
       ["-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", "pipe:0"],
-      { input: media, encoding: "utf8" },
+      { input: captured(), encoding: "utf8" },
     );
     const info = await page.evaluate(async () => {
       const state = await window.lumen.player.state();
@@ -282,6 +287,114 @@ if (process.platform === "darwin")
       await expect
         .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
         .toBeGreaterThan(0);
+    }
+    await page.evaluate(() => window.lumen.player.stop());
+  });
+
+function packets(input: string | Buffer) {
+  const probe = execFileSync(
+    "ffprobe",
+    [
+      ...["-v", "error", "-show_data_hash", "sha256"],
+      "-show_entries",
+      "format=start_time:packet=stream_index,pts_time,data_hash",
+      "-of",
+      "json",
+      typeof input === "string" ? input : "pipe:0",
+    ],
+    {
+      input: typeof input === "string" ? undefined : input,
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    },
+  );
+  return JSON.parse(probe) as {
+    format: { start_time: string };
+    packets: { stream_index: number; pts_time: string; data_hash: string }[];
+  };
+}
+
+for (const audio of ["aac", "libopus"])
+  test(`H.264 Matroska resumes and seeks both ways with original ${audio} and video packets`, async ({
+    server,
+    admin,
+    desktop: { page },
+  }, testInfo) => {
+    const library = await server.library(admin.accessToken, "movies", []);
+    const file = join(library.path, "Film.mkv");
+    const captions = audio === "libopus";
+    await encode(
+      [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=24"],
+        ...["-f", "lavfi", "-i", "sine=frequency=443:sample_rate=48000"],
+        ...(captions ? ["-i", join(repository, "tests/fixtures/av1-opus.mkv")] : []),
+        ...["-map", "0:v", "-map", "1:a"],
+        ...(captions ? ["-map", "2:s", "-c:s", "copy"] : []),
+        ...["-c:v", "libx264", "-g", "48", "-bf", "3", "-c:a", audio, "-t", "86"],
+        ...(audio === "aac" ? ["-output_ts_offset", "0.021"] : []),
+      ],
+      file,
+    );
+    if (captions)
+      await server.api("/me/track-preferences", {
+        token: admin.accessToken,
+        method: "PATCH",
+        body: { subtitleLanguage: "en" },
+      });
+    const source = packets(file);
+    source.packets.sort((a, b) => Number(a.pts_time) - Number(b.pts_time));
+    await server.scan(admin.accessToken, library.id);
+    const [film] = await server.items(admin.accessToken, library.id);
+    if (!film) throw new Error("Missing movie");
+    await connectDesktop(page, server);
+    await page.getByRole("link", { name: "movies", exact: true }).click();
+    await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+    await expect
+      .poll(() => page.evaluate(() => window.lumen.player.state()))
+      .toMatchObject({ paused: false });
+    for (const target of [8.35, 80, 0.35]) {
+      const captured = await captureFragments(page);
+      const position = await page.evaluate(
+        async ({ id, target }) => {
+          const player = window.lumen.player;
+          if (target === 8.35) await player.start(id, target);
+          const state = await player.state();
+          if (!state) throw new Error("Missing playback");
+          const result =
+            target === 8.35
+              ? await player.pause(state.sessionId, true)
+              : await player.seek(state.sessionId, target);
+          return result.positionSeconds;
+        },
+        { id: film.id, target },
+      );
+      // Playback advances between starting the session and the first pause.
+      if (target === 8.35) expect(position).toBeCloseTo(target, 0);
+      else expect(position).toBeCloseTo(target, 3);
+      const time = await page
+        .locator("video")
+        .evaluate((v: HTMLVideoElement) => (v.paused && !v.seeking ? v.currentTime : -1));
+      expect(time).toBeGreaterThanOrEqual(0);
+      const output = packets(captured());
+      const sourceTime = position + Number(source.format.start_time);
+      // Match the packet on each clock at the paused frame, including reordered pictures.
+      for (const stream of [0, 1]) {
+        const packet = source.packets.findLast(
+          (p) => p.stream_index === stream && Number(p.pts_time) <= sourceTime,
+        );
+        if (!packet) throw new Error("Missing source packet");
+        const pts = Number(packet.pts_time) - sourceTime + time;
+        const copy = output.packets.find(
+          (p) => p.stream_index === stream && Math.abs(Number(p.pts_time) - pts) < 0.002,
+        );
+        expect(copy?.data_hash).toBe(packet.data_hash);
+      }
+      if (captions && target === 8.35)
+        await expect(page.locator(".player-subtitles")).toHaveText("Look by the window.");
+      await testInfo.attach(`Paused at ${target}s.png`, {
+        body: await page.screenshot({ scale: "css" }),
+        contentType: "image/png",
+      });
     }
     await page.evaluate(() => window.lumen.player.stop());
   });
