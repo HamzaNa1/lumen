@@ -509,7 +509,7 @@ test("a download keeps the exact file, plays with the server gone, and saves tha
   }
 });
 
-test("completed MPEG video, MXF and RealMedia downloads play offline", async ({
+test("completed MPEG video, MXF, RealMedia and AAC downloads play offline", async ({
   server,
   admin,
   desktop,
@@ -530,9 +530,13 @@ test("completed MPEG video, MXF and RealMedia downloads play offline", async ({
       ],
       join(library.path, file),
     );
+  await encode(
+    ["-v", "error", "-f", "lavfi", "-i", "sine=duration=6", "-c:a", "aac"],
+    join(library.path, "Wave.aac"),
+  );
   await server.scan(admin.accessToken, library.id);
   const items = await server.items(admin.accessToken, library.id);
-  expect(items).toHaveLength(films.length);
+  expect(items).toHaveLength(films.length + 1);
   const { page } = desktop;
   await connectDesktop(page, server);
   await page.evaluate(

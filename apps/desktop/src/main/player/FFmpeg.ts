@@ -328,10 +328,14 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       "-bsf:v",
       "h264_metadata=colour_primaries=1:transfer_characteristics=13:matrix_coefficients=1",
     );
+  // ADTS carries the AAC configuration in the first packet. Wait for it before writing the MP4 header.
+  const adts = keepAudio && audio?.codec_name === "aac" && !audio.extradata_size;
   if (audio) {
     args.push("-map", `0:${audio.index}`);
-    if (keepAudio) args.push("-c:a", "copy");
-    else {
+    if (keepAudio) {
+      args.push("-c:a", "copy");
+      if (adts) args.push("-bsf:a", "aac_adtstoasc");
+    } else {
       args.push("-c:a", "aac", "-b:a", request.stereo ? "192k" : "384k");
       if (downmix) args.push("-ac", "2");
       // Chromium rejects the AAC program config element FFmpeg writes for 5.1(side).
@@ -342,7 +346,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-map_metadata",
     "-1",
     "-movflags",
-    "empty_moov+default_base_moof+frag_keyframe",
+    `${adts ? "delay_moov" : "empty_moov"}+default_base_moof+frag_keyframe`,
     "-frag_duration",
     "500000",
     "-f",
