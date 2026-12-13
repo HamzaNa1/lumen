@@ -189,6 +189,7 @@ export interface PlaybackRuntime {
   readonly selectAudio: (sessionId: string, streamId: string) => Promise<PlayerState>;
   /** "auto", "original", or one of `PlayerState.quality.options`. */
   readonly selectQuality: (sessionId: string, choice: string) => Promise<PlayerState>;
+  readonly setSubtitleVisibility?: (visible: boolean) => void;
   readonly selectSubtitle: (sessionId: string, streamId: string | null) => Promise<PlayerState>;
   /** What the player can tell about the playback in progress, for the viewer to troubleshoot it. */
   readonly info: (sessionId: string) => Promise<PlaybackInfo>;

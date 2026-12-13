@@ -160,6 +160,11 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   const state = await page.evaluate(() => window.lumen.player.state());
   expect(state).not.toBeNull();
   const sessionId = state?.sessionId ?? "";
+  await page.keyboard.press("i");
+  const stats = page.getByRole("complementary", { name: "Playback info" });
+  await expect(stats).toContainText(/Output frame rate[0-9.]+ fps/);
+  await page.keyboard.press("Escape");
+  await expect(stats).toBeHidden();
   await page.evaluate((sessionId) => window.lumen.player.pause(sessionId, true), sessionId);
   await page.evaluate((sessionId) => window.lumen.player.seek(sessionId, 5), sessionId);
   await expect
@@ -436,6 +441,16 @@ test("native playback prevents display sleep across fullscreen and releases it w
     .poll(() => page.evaluate(() => window.lumen.player.state()))
     .toMatchObject({ ended: true });
   await expect.poll(active).toEqual([]);
+  await page.mouse.move(350, 300);
+  await page.getByRole("button", { name: "Resume playback" }).click();
+  await expect.poll(active).toHaveLength(1);
+  await expect
+    .poll(() =>
+      page
+        .locator("video")
+        .evaluate((v: HTMLVideoElement) => !v.paused && v.currentTime > 0 && v.currentTime < 5),
+    )
+    .toBe(true);
   await page.evaluate((itemId) => window.lumen.player.start(itemId), state?.itemId ?? "");
   await expect.poll(active).toHaveLength(1);
   await page.evaluate(() => window.lumen.player.stop());

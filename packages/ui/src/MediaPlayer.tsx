@@ -13,6 +13,8 @@ import {
 import {
   Activity,
   ArrowLeft,
+  Captions,
+  CaptionsOff,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -140,6 +142,8 @@ interface MediaPlayerProps {
   readonly onFrameStep?: ((step: FrameStep) => void) | undefined;
   readonly onVolume: (volume: number, muted: boolean) => void;
   readonly onSelectAudio: (streamId: string) => void;
+  readonly onToggleSubtitles?: (() => void) | undefined;
+  readonly subtitlesHidden?: boolean;
   readonly onSelectSubtitle: (streamId: string | null) => void;
   /** Left out where the viewer has no quality to choose. */
   readonly quality?: PlayerQuality | undefined;
@@ -310,6 +314,8 @@ export const MediaPlayer = ({
   onFrameStep,
   onVolume,
   onSelectAudio,
+  onToggleSubtitles,
+  subtitlesHidden,
   onSelectSubtitle,
   quality,
   onSelectQuality,
@@ -364,6 +370,25 @@ export const MediaPlayer = ({
           : buffering
             ? "buffering"
             : "ready";
+  const closeSettings = (): void => {
+    if (!settingsOpen) return;
+    setSettingsOpen(false);
+    setSettingsView("main");
+    setAudioOutputError(null);
+    onDismissErrors?.();
+  };
+  const toggleInfo = () => {
+    setInfoOpen((open) => !open);
+    closeSettings();
+  };
+  const selectAudio = (id: string) => {
+    if (onResetTrack && defaultTracks?.audio === id) onResetTrack("audio");
+    else onSelectAudio(id);
+  };
+  const selectSubtitle = (id: string | null) => {
+    if (onResetTrack && defaultTracks?.subtitle === id) onResetTrack("subtitle");
+    else onSelectSubtitle(id);
+  };
   const seekBy = usePlayerShortcuts({
     enabled: !inactive,
     paused,
@@ -371,7 +396,32 @@ export const MediaPlayer = ({
     duration,
     volume,
     muted,
-    fullscreen,
+    onToggleInfo: toggleInfo,
+    onCycleAudio: () => {
+      if (audioStreams.length < 2) return;
+      const index = audioStreams.findIndex((stream) => stream.id === selectedAudioStreamId);
+      const next = audioStreams[(index + 1) % audioStreams.length];
+      if (next) selectAudio(next.id);
+    },
+    onSubtitle: (action) => {
+      if (!subtitleStreams.length || loadingSubtitleStreamId !== null) return;
+      const ids = subtitleStreams.map((stream) => stream.id);
+      if (action === "toggle") {
+        onToggleSubtitles?.();
+        return;
+      }
+      const choices = [null, ...ids];
+      const index = choices.indexOf(selectedSubtitleStreamId);
+      const delta = action === "next" ? 1 : -1;
+      selectSubtitle(choices[(index + delta + choices.length) % choices.length] ?? null);
+    },
+    onEscape: settingsOpen
+      ? closeSettings
+      : infoOpen
+        ? () => setInfoOpen(false)
+        : fullscreen
+          ? onFullscreen
+          : undefined,
     onFullscreen,
     onPause,
     onSeek,
@@ -381,13 +431,6 @@ export const MediaPlayer = ({
 
   const onVideoClick = useClickGesture(onPause, () => onFullscreen?.(), videoDoubleClickMs);
 
-  const closeSettings = (): void => {
-    if (!settingsOpen) return;
-    setSettingsOpen(false);
-    setSettingsView("main");
-    setAudioOutputError(null);
-    onDismissErrors?.();
-  };
   const closeSettingsWithControls = useEffectEvent(closeSettings);
   useEffect(() => {
     // The settings panel is part of the controls, so it goes away with them.
@@ -695,6 +738,22 @@ export const MediaPlayer = ({
                   </Slider.Control>
                 </Slider.Root>
               </div>
+              {onToggleSubtitles ? (
+                <Button
+                  variant="icon"
+                  disabled={inactive}
+                  aria-label={subtitlesHidden ? "Show subtitles" : "Hide subtitles"}
+                  aria-keyshortcuts="V"
+                  title={subtitlesHidden ? "Show subtitles (V)" : "Hide subtitles (V)"}
+                  onClick={onToggleSubtitles}
+                >
+                  {subtitlesHidden ? (
+                    <CaptionsOff aria-hidden="true" size={20} />
+                  ) : (
+                    <Captions aria-hidden="true" size={20} />
+                  )}
+                </Button>
+              ) : null}
               <div className="media-player-settings">
                 <Button
                   variant="icon"
@@ -792,11 +851,7 @@ export const MediaPlayer = ({
                             defaultTracks?.audio === stream.id,
                           ),
                         }))}
-                        onValueChange={(value) =>
-                          onResetTrack !== undefined && defaultTracks?.audio === value
-                            ? onResetTrack("audio")
-                            : onSelectAudio(value)
-                        }
+                        onValueChange={selectAudio}
                       />
                     ) : null}
                     {subtitleStreams.length > 0 ? (
@@ -819,12 +874,7 @@ export const MediaPlayer = ({
                             ),
                           })),
                         ]}
-                        onValueChange={(value) => {
-                          const streamId = value === "off" ? null : value;
-                          if (onResetTrack !== undefined && defaultTracks?.subtitle === streamId)
-                            onResetTrack("subtitle");
-                          else onSelectSubtitle(streamId);
-                        }}
+                        onValueChange={(value) => selectSubtitle(value === "off" ? null : value)}
                       />
                     ) : null}
                     {trackWarning === null &&
@@ -851,10 +901,7 @@ export const MediaPlayer = ({
                       className="media-player-info-toggle"
                       variant="ghost"
                       aria-pressed={infoOpen}
-                      onClick={() => {
-                        setInfoOpen((open) => !open);
-                        closeSettings();
-                      }}
+                      onClick={toggleInfo}
                     >
                       <Activity aria-hidden="true" size={16} />
                       Playback info

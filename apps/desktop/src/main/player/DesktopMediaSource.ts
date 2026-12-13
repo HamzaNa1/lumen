@@ -13,6 +13,7 @@ import {
   type AdaptiveRendition,
   type AudioOutput,
   adaptiveRenditionsFor,
+  isTextSubtitle,
   type PlaybackDelivery,
   type PlayerQuality,
   type PlayerSession,
@@ -91,7 +92,9 @@ export class DesktopMediaSource {
   paused = true;
   audioId: string | null;
   subtitleId: string | null;
+  private decodedTextId: string | null = null;
   info: SourceInfo | null = null;
+  measuredFrameRate: number | null = null;
   private forceDecode = false;
   private outputCapability: string | null = null;
   get streaming() {
@@ -352,6 +355,16 @@ export class DesktopMediaSource {
       !this.streams.some((stream) => stream.id === streamId && stream.kind === kind)
     )
       throw new Error("Stream is unavailable");
+    if (this.ready && (kind === "audio" ? this.audioId : this.subtitleId) === streamId) return;
+    if (
+      this.ready &&
+      kind === "subtitle" &&
+      this.decodedTextId &&
+      (streamId === null || streamId === this.decodedTextId)
+    ) {
+      this.subtitleId = streamId;
+      return;
+    }
     if (kind === "audio") this.audioId = streamId;
     else this.subtitleId = streamId;
     try {
@@ -379,6 +392,7 @@ export class DesktopMediaSource {
   private releaseSource() {
     this.loadAbort?.abort();
     this.loadAbort = null;
+    this.decodedTextId = null;
     this.options.element.stop();
     this.adaptive?.close();
     this.adaptive = null;
@@ -517,14 +531,14 @@ export class DesktopMediaSource {
         let source = registered.url;
         this.info = null;
         if (this.playsOriginal) {
+          const subtitle = session.streams.find((stream) => stream.id === this.subtitleId);
           const decoder = await decodeSource(
             {
               url: source,
               display: element.display,
               position,
               audio: audios[audioIndex]?.ordinal ?? null,
-              subtitle:
-                session.streams.find((stream) => stream.id === this.subtitleId)?.ordinal ?? null,
+              subtitle: subtitle?.ordinal ?? null,
               stereo: this.audioOutput === "stereo",
               force: this.forceDecode,
             },
@@ -533,6 +547,7 @@ export class DesktopMediaSource {
             throw transferError ?? cause;
           });
           assertCurrent();
+          this.decodedTextId = subtitle && isTextSubtitle(subtitle.codec) ? subtitle.id : null;
           this.info = decoder.info;
           const open = decoder.open;
           if (open) {
@@ -562,6 +577,7 @@ export class DesktopMediaSource {
             url: source,
             position: this.streaming ? 0 : position,
             adaptive: adaptive !== null,
+            measureFrames: this.info?.frameRate == null && this.measuredFrameRate === null,
             fragmentType: converted
               ? fragmentType(this.conversion.video !== "none", audios.length > 0)
               : (this.info?.outputType ?? null),

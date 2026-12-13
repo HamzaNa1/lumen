@@ -1,3 +1,4 @@
+import { FrameClock } from "@lumen/client/frame-clock";
 import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
 import { ipcRenderer } from "electron";
 import Hls from "hls.js";
@@ -25,8 +26,37 @@ function contains(ranges: TimeRanges, position: number) {
   return false;
 }
 
+const clock = new FrameClock();
+
+function measureFrames(video: HTMLVideoElement) {
+  const present: VideoFrameRequestCallback = (_, frame) => {
+    if (current !== video) return;
+    if (!video.seeking) clock.present(frame);
+    if (clock.frameRate === null) video.requestVideoFrameCallback(present);
+  };
+  video.requestVideoFrameCallback(present);
+}
+
+let baseline: { time: number; frames: number } | null = null;
+let outputFrameRate: number | null = null;
+
+const resetRate = () => {
+  baseline = null;
+  outputFrameRate = null;
+};
+
 const sample = (video: HTMLVideoElement): MediaSample => {
   const quality = video.getVideoPlaybackQuality();
+  if (video.paused || video.seeking || !video.videoWidth) resetRate();
+  else {
+    const time = performance.now();
+    const frames = quality.totalVideoFrames - quality.droppedVideoFrames;
+    if (!baseline) baseline = { time, frames };
+    else if (time - baseline.time >= 1000) {
+      outputFrameRate = (1000 * (frames - baseline.frames)) / (time - baseline.time);
+      baseline = { time, frames };
+    }
+  }
   return {
     position: video.currentTime,
     duration: Number.isFinite(video.duration) ? video.duration : null,
@@ -47,6 +77,8 @@ const sample = (video: HTMLVideoElement): MediaSample => {
     playerHeight: video.clientHeight,
     dropped: quality.droppedVideoFrames,
     corrupted: quality.corruptedVideoFrames,
+    outputFrameRate,
+    frameRate: clock.frameRate,
   };
 };
 
@@ -55,6 +87,8 @@ export const releaseVideoSurface = () => {
   cancelLoad = null;
   const video = current;
   current = null;
+  clock.reset();
+  resetRate();
   subtitleListener?.(null);
   hls?.destroy();
   hls = null;
@@ -84,6 +118,7 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     if (!element) return reply("unloaded");
     const video = document.createElement("video");
     current = video;
+    if (command.measureFrames) measureFrames(video);
     video.style.cssText =
       "width:100%;height:100%;display:block;object-fit:contain;pointer-events:none";
     video.playsInline = true;

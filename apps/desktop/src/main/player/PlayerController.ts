@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 
 import {
+  conversionStart,
   describePlayback,
   measuredSize,
   mediaBufferSettled,
@@ -278,9 +279,11 @@ export class PlayerController extends EventEmitter {
     const active = this.requireActive(sessionId);
     const { media } = active;
     const previous = this.requireState();
+    const replay = previous.ended && !paused;
     media.paused = paused;
     const requested = {
       ...previous,
+      ...(replay ? { positionSeconds: 0, ended: false } : {}),
       paused,
       buffering: !paused && (media.loading || media.interrupted || previous.buffering === true),
     };
@@ -288,7 +291,8 @@ export class PlayerController extends EventEmitter {
     this.publish();
     if (media.loading || (media.interrupted && paused)) return requested;
     try {
-      if (media.interrupted) await this.reloadMedia(active, previous.positionSeconds);
+      if (media.interrupted || (replay && media.streaming))
+        await this.reloadMedia(active, requested.positionSeconds);
       else await this.motion(active, { kind: "pause", paused });
     } catch (cause) {
       if (this.active === active && this.state === requested) {
@@ -333,7 +337,10 @@ export class PlayerController extends EventEmitter {
             if (this.requireState().positionSeconds !== positionSeconds) return this.requireState();
           }
         }
-        await this.reloadMedia(active, positionSeconds);
+        await this.reloadMedia(
+          active,
+          conversionStart(positionSeconds, active.session.durationSeconds),
+        );
       } catch (cause) {
         if (!(cause instanceof MediaLoadCancelled)) throw cause;
       }
@@ -349,8 +356,8 @@ export class PlayerController extends EventEmitter {
   async frameStep(sessionId: string, step: FrameStep): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
     const state = this.requireState();
-    if (!active.media.ready || !state.paused || active.media.transcoded) return state;
-    const fps = active.media.info?.frameRate ?? 24;
+    if (!active.media.ready || !state.paused) return state;
+    const fps = active.media.info?.frameRate ?? active.media.measuredFrameRate ?? 24;
     return this.seek(
       sessionId,
       Math.max(0, Math.min(state.durationSeconds ?? Infinity, state.positionSeconds + step / fps)),
@@ -606,9 +613,9 @@ export class PlayerController extends EventEmitter {
         pixelFormat: source?.pixelFormat ?? null,
         colourPrimaries: source?.primaries ?? null,
         colourTransfer: source?.transfer ?? null,
-        frameRate: source?.frameRate ?? null,
-        outputFrameRate: null,
-        displayRefreshRate: null,
+        frameRate: source?.frameRate ?? media.measuredFrameRate,
+        outputFrameRate: sample.outputFrameRate,
+        displayRefreshRate: this.element.display.refreshRate,
         avSyncSeconds: null,
         subtitlesUnavailable:
           !media.playsOriginal && session.streams.some((s) => s.kind === "subtitle"),
@@ -759,6 +766,8 @@ export class PlayerController extends EventEmitter {
         active.motionRevision !== revision
       )
         return;
+      active.media.measuredFrameRate ??= sample.frameRate;
+      if (ended) active.media.paused = true;
       let next: PlayerState = {
         ...state,
         positionSeconds:
@@ -772,7 +781,7 @@ export class PlayerController extends EventEmitter {
           startSeconds: range.startSeconds + active.media.offset,
           endSeconds: range.endSeconds + active.media.offset,
         })),
-        paused: ended ? state.paused : paused,
+        paused,
         ended,
         downloadedRanges: this.downloadedRanges(active, state.durationSeconds),
       };

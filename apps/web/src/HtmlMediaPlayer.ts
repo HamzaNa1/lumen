@@ -1,5 +1,7 @@
 import {
+  conversionStart,
   describePlayback,
+  FrameClock,
   measuredSize,
   mediaBufferSettled,
   originalKbps,
@@ -10,6 +12,7 @@ import {
   PlaybackUnsupportedError,
   type PlayerBuffer,
   type PlayerPlaybackInfo,
+  type PresentedFrame,
   qualityState,
   rememberedQuality,
   rememberedThroughput,
@@ -45,7 +48,6 @@ import {
 } from "@lumen/contracts";
 import { AdaptiveSource, adaptivePlaybackSupported } from "./AdaptiveSource";
 import { BrowserSubtitles } from "./BrowserSubtitles";
-import { FrameClock, type PresentedFrame } from "./FrameClock";
 import {
   audioCodecProbe,
   fallbackTranscodingPlan,
@@ -223,7 +225,7 @@ export class HtmlMediaPlayer {
   private readonly playAnswerTimeoutMs: number;
   private active: ActiveSession | null = null;
   private conversion: TranscodingPlan | null = null;
-  /** Set while converted pieces play; the original file plays otherwise. */
+  /** The fallback conversion plan can still be set while adaptive pieces play. */
   private adaptive: AdaptiveSource | null = null;
   /** What the next load plays: the original, or converted pieces starting in this quality. */
   private nextAdaptive: AdaptiveRendition | null = null;
@@ -294,6 +296,10 @@ export class HtmlMediaPlayer {
     }
   }
 
+  private get singleStreamConversion() {
+    return this.adaptive === null && this.conversion !== null;
+  }
+
   async pause(sessionId: string, paused: boolean): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
     active.desiredPaused = paused;
@@ -301,7 +307,10 @@ export class HtmlMediaPlayer {
       this.element.pause();
       // The pause already holds; what the server makes of the save is not something to wait on.
       void active.reporter.saveProgress(this.snapshot(active));
-    } else if (!active.replacingSource) await this.play(active);
+    } else if (!active.replacingSource) {
+      if (this.element.ended && this.singleStreamConversion) return this.seek(sessionId, 0);
+      await this.play(active);
+    }
     return this.publishIfActive(active);
   }
 
@@ -309,7 +318,7 @@ export class HtmlMediaPlayer {
     const active = this.requireActive(sessionId);
     if (!Number.isFinite(positionSeconds) || positionSeconds < 0)
       throw new Error("Invalid position");
-    if (this.conversion !== null) {
+    if (this.singleStreamConversion) {
       active.replacingSource = true;
       this.unload();
       const generation = ++this.generation;
@@ -333,7 +342,7 @@ export class HtmlMediaPlayer {
     const { element } = this;
     const target = this.frames.step(this.steppedTo ?? element.currentTime, step);
     // A conversion restarts wherever it is sought to, so it has no neighbouring frames to show.
-    if (this.conversion !== null || target === null) return this.publishIfActive(active);
+    if (this.singleStreamConversion || target === null) return this.publishIfActive(active);
     this.steppedTo = Math.max(
       0,
       Number.isFinite(element.duration) ? Math.min(element.duration, target) : target,
@@ -407,6 +416,10 @@ export class HtmlMediaPlayer {
     const active = this.requireActive(sessionId);
     await active.selection?.select("audio", streamId);
     return this.publishIfActive(active);
+  }
+
+  setSubtitleVisibility(visible: boolean) {
+    this.active?.subtitles?.setVisible(visible);
   }
 
   async selectSubtitleStream(sessionId: string, streamId: string | null): Promise<PlayerState> {
@@ -589,7 +602,7 @@ export class HtmlMediaPlayer {
         pixelFormat: null,
         colourPrimaries: null,
         colourTransfer: null,
-        frameRate: null,
+        frameRate: this.frames.frameRate,
         outputFrameRate: null,
         displayRefreshRate: null,
         avSyncSeconds: null,
@@ -851,7 +864,8 @@ export class HtmlMediaPlayer {
         apply: async (kind, streamId) => {
           // Resetting an unsupported kind still clears its server override for other devices.
           if (kind === "subtitle") await subtitles?.select(streamId);
-          if (kind === "audio" && switchable) await this.applyAudio(active, streamId);
+          if (kind === "audio" && switchable && active.selectedAudioStreamId !== streamId)
+            await this.applyAudio(active, streamId);
         },
         save: (choice) => this.api.saveTrackChoice(session.sessionId, choice),
         onError: (message) => {
@@ -1023,8 +1037,9 @@ export class HtmlMediaPlayer {
     // source: never in state handed to the application, and never in anything that is stored.
     const url = new URL(session.streamUrl, this.api.serverOrigin);
     url.searchParams.set("grant", session.grantToken);
-    this.timeOffset = this.conversion === null ? 0 : start;
-    if (this.conversion !== null) setTranscodingParameters(url, this.conversion, start);
+    this.timeOffset =
+      this.conversion === null ? 0 : conversionStart(start, session.durationSeconds);
+    if (this.conversion !== null) setTranscodingParameters(url, this.conversion, this.timeOffset);
     return this.waitForMediaEvent(generation, "loadedmetadata", () => {
       this.element.src = url.toString();
       this.element.load();
@@ -1189,6 +1204,7 @@ export class HtmlMediaPlayer {
       if (this.active === active) void this.recover(active, this.element.error?.code);
     };
     const onEnded = (): void => {
+      active.desiredPaused = true;
       update();
       void active.reporter.saveProgress(this.snapshot(active));
     };
@@ -1341,7 +1357,7 @@ export class HtmlMediaPlayer {
           ? element.currentTime + this.timeOffset
           : this.timeOffset),
       durationSeconds:
-        this.conversion === null && Number.isFinite(element.duration) && element.duration > 0
+        !this.singleStreamConversion && Number.isFinite(element.duration) && element.duration > 0
           ? element.duration
           : active.session.durationSeconds,
       bufferedRanges,

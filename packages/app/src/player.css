@@ -15,6 +15,10 @@
   background: #000;
   object-fit: contain;
 }
+.watch-surface:has(+ .player-overlay[data-subtitles-hidden])
+  :is(.player-ass, .player-text, .player-subtitles) {
+  visibility: hidden;
+}
 .watch-surface .player-ass,
 .watch-surface .player-text {
   position: absolute;

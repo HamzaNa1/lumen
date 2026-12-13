@@ -65,6 +65,7 @@ export type MediaCommand =
       position: number;
       adaptive: boolean;
       fragmentType: string | null;
+      measureFrames: boolean;
       volume: number;
       muted: boolean;
       speed: number;
@@ -99,6 +100,8 @@ export interface MediaSample {
   playerHeight: number;
   dropped: number;
   corrupted: number;
+  outputFrameRate: number | null;
+  frameRate: number | null;
 }
 
 export interface MediaReply {

@@ -43,6 +43,7 @@ export class MediaElement {
       ? screen.getDisplayMatching(window.getBounds())
       : screen.getPrimaryDisplay();
     return {
+      refreshRate: display.displayFrequency > 0 ? display.displayFrequency : null,
       width: Math.round(display.size.width * display.scaleFactor),
       height: Math.round(display.size.height * display.scaleFactor),
     };

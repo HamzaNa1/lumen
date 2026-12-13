@@ -120,6 +120,9 @@ More words
       .toMatchObject({ paused: false });
     const state = await desktop.page.evaluate(() => window.lumen.player.state());
     expect(state?.streams).toHaveLength(5);
+    const english = state?.streams.find(
+      (stream) => stream.kind === "audio" && stream.language === "eng" && !stream.commentary,
+    );
     const commentary = state?.streams.find((stream) => stream.commentary);
     const forced = state?.streams.find((stream) => stream.kind === "subtitle" && stream.forced);
     const sdh = state?.streams.find((stream) => stream.hearingImpaired);
@@ -169,11 +172,11 @@ More words
     await expect(captions).toHaveText("I almost got caught.");
     // Reopen the decoder midway through a cue, as on a seek outside the buffered range.
     await desktop.page.evaluate(
-      async ({ sessionId, subtitle }) => {
-        await window.lumen.player.selectSubtitle(sessionId, null);
-        await window.lumen.player.selectSubtitle(sessionId, subtitle);
+      async ({ sessionId, first, last }) => {
+        await window.lumen.player.selectAudio(sessionId, first);
+        await window.lumen.player.selectAudio(sessionId, last);
       },
-      { sessionId, subtitle: forced?.id ?? "" },
+      { sessionId, first: english?.id ?? "", last: commentary?.id ?? "" },
     );
     const video = desktop.page.locator("video");
     const cues = () =>
@@ -203,6 +206,46 @@ More words
     await expect(captions).toHaveText("Third subtitle More words");
     await expect(canvas).toBeVisible();
     await expect.poll(() => painted(canvas)).toBeGreaterThan(0);
+    const playerState = () => desktop.page.evaluate(() => window.lumen.player.state());
+    const heldVideo = await video.elementHandle();
+    for (const visible of [false, true]) {
+      await desktop.page.keyboard.press("v");
+      await expect(canvas).toBeVisible({ visible });
+      expect(
+        await heldVideo.evaluate((v) => v instanceof HTMLVideoElement && v.isConnected && v.paused),
+      ).toBe(true);
+      await expect.poll(playerState).toMatchObject({
+        positionSeconds: expect.closeTo(13, 3),
+        selectedSubtitleStreamId: forced?.id,
+      });
+    }
+    for (const key of ["Shift+KeyJ", "j"]) {
+      await desktop.page.keyboard.press(key);
+      await expect(canvas).toBeVisible({ visible: key === "j" });
+      expect(await heldVideo.evaluate((v) => v.isConnected)).toBe(true);
+    }
+    for (const [key, subtitle] of [
+      ["j", sdh],
+      ["Shift+KeyJ", forced],
+    ] as const) {
+      await desktop.page.keyboard.press(key);
+      await expect.poll(playerState).toMatchObject({
+        paused: true,
+        positionSeconds: expect.closeTo(13, 3),
+        selectedSubtitleStreamId: subtitle?.id,
+        loadingSubtitleStreamId: null,
+      });
+      await expect(captions).toHaveText("Third subtitle More words");
+    }
+    for (const track of state?.streams.filter((stream) => stream.kind === "audio") ?? []) {
+      await desktop.page.keyboard.press("Shift+Digit3");
+      await expect.poll(playerState).toMatchObject({
+        paused: true,
+        positionSeconds: expect.closeTo(13, 3),
+        selectedAudioStreamId: track.id,
+      });
+      await expect(captions).toHaveText("Third subtitle More words");
+    }
     await desktop.page.evaluate(() => window.lumen.player.stop());
     await desktop.page.evaluate((itemId) => window.lumen.player.start(itemId), state?.itemId ?? "");
     await expect
@@ -220,9 +263,6 @@ More words
       audioLanguage: "en",
       subtitleLanguage: null,
     });
-    const english = current?.streams.find(
-      (stream) => stream.kind === "audio" && stream.language === "eng" && !stream.commentary,
-    );
     const overlay = await desktopPlayerPage(desktop.app);
     // Playback controls auto-hide after idle; move the pointer in the overlay before opening settings.
     await overlay.mouse.move(300, 300);
@@ -232,10 +272,22 @@ More words
     const marked = overlay.getByRole("option", { name: / · Default$/ });
     await expect(marked).toHaveCount(1);
     await expect(marked).not.toContainText("Commentary");
+    const deliveries = () =>
+      overlay.evaluate(
+        async () =>
+          (await window.lumen.player.timeline()).filter((event) => event.kind === "media_delivery")
+            .length,
+      );
+    const beforeReset = await deliveries();
     await marked.click();
     await expect
       .poll(() => desktop.page.evaluate(() => window.lumen.player.state()))
       .toMatchObject({ selectedAudioStreamId: english?.id, selectedSubtitleStreamId: null });
+    await overlay.evaluate(
+      (id) => window.lumen.player.retryTrackMemory(id),
+      current?.sessionId ?? "",
+    );
+    expect(await deliveries()).toBe(beforeReset + 1);
     // Picking the default follows the settings again rather than remembering English for this title.
     await server.api("/me/track-preferences", {
       token,
@@ -366,8 +418,7 @@ Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
     const player = window.lumen.player;
     const state = await player.state();
     if (!state?.selectedSubtitleStreamId) throw new Error("Missing subtitle");
-    await player.selectSubtitle(state.sessionId, null);
-    await player.selectSubtitle(state.sessionId, state.selectedSubtitleStreamId);
+    await player.audioOutput(state.sessionId, "stereo");
   });
 
   await expect(layer).toContainText("Positioned");

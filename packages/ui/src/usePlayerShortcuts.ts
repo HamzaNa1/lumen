@@ -25,9 +25,12 @@ interface PlayerShortcutsOptions {
   readonly duration: number | null;
   readonly volume: number;
   readonly muted: boolean;
-  readonly fullscreen: boolean;
+  readonly onEscape: (() => void) | undefined;
   /** Toggles fullscreen. Undefined where fullscreen is unavailable. */
   readonly onFullscreen: (() => void) | undefined;
+  readonly onToggleInfo: () => void;
+  readonly onCycleAudio: () => void;
+  readonly onSubtitle: (action: "toggle" | "next" | "previous") => void;
   readonly onPause: () => void;
   readonly onSeek: (positionSeconds: number) => void;
   /** Undefined where the player cannot step between frames. */
@@ -42,8 +45,11 @@ export const usePlayerShortcuts = ({
   duration,
   volume,
   muted,
-  fullscreen,
+  onEscape,
   onFullscreen,
+  onToggleInfo,
+  onCycleAudio,
+  onSubtitle,
   onPause,
   onSeek,
   onFrameStep,
@@ -80,10 +86,28 @@ export const usePlayerShortcuts = ({
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
-        event.shiftKey ||
+        (event.shiftKey && !["J", "#", "I"].includes(event.key)) ||
+        document.querySelector("[data-popup-open]") ||
         (event.target instanceof Element && event.target.closest(textInputSelector) !== null)
       )
         return;
+
+      if (enabled && ["i", "I", "j", "J", "#", "v"].includes(event.key)) {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (event.key === "i" || event.key === "I") onToggleInfo();
+        else if (event.key === "#") onCycleAudio();
+        else onSubtitle(event.key === "v" ? "toggle" : event.key === "J" ? "previous" : "next");
+        return;
+      }
+
+      if (enabled && (event.key === "9" || event.key === "0")) {
+        event.preventDefault();
+        applyVolume(
+          stepVolume(latestVolume.current.volume, event.key === "0" ? VOLUME_STEP : -VOLUME_STEP),
+        );
+        return;
+      }
 
       if (event.key.toLowerCase() === "m" && enabled) {
         event.preventDefault();
@@ -96,6 +120,12 @@ export const usePlayerShortcuts = ({
       if ((event.key === "," || event.key === ".") && enabled && paused && onFrameStep) {
         event.preventDefault();
         onFrameStep(event.key === "." ? 1 : -1);
+        return;
+      }
+
+      if (event.key === "Escape" && onEscape) {
+        event.preventDefault();
+        if (!event.repeat) onEscape();
         return;
       }
 
@@ -132,15 +162,6 @@ export const usePlayerShortcuts = ({
       } else if (event.key.toLowerCase() === "f" && onFullscreen !== undefined) {
         event.preventDefault();
         if (!event.repeat) onFullscreen();
-      } else if (
-        event.key === "Escape" &&
-        fullscreen &&
-        onFullscreen !== undefined &&
-        // An open popup takes Escape to close itself.
-        document.querySelector("[data-popup-open]") === null
-      ) {
-        event.preventDefault();
-        onFullscreen();
       }
     };
 
@@ -173,10 +194,13 @@ export const usePlayerShortcuts = ({
     applyVolume,
     duration,
     enabled,
-    fullscreen,
+    onEscape,
     onFrameStep,
     onFullscreen,
     onPause,
+    onToggleInfo,
+    onCycleAudio,
+    onSubtitle,
     paused,
     seekBy,
   ]);

@@ -35,7 +35,9 @@ for (const kind of ["video", "audio", "both", "server"] as const)
       ...(long ? ["-stream_loop", "6"] : []),
       "-i",
       join(repository, "tests/fixtures/playback.mp4"),
-      ...(long ? ["-vf", "scale=320:180", "-t", "135"] : []),
+      ...(long
+        ? ["-vf", kind === "server" ? "scale=320:180,fps=30" : "scale=320:180", "-t", "135"]
+        : []),
       "-map",
       "0:v",
       "-map",
@@ -80,6 +82,14 @@ for (const kind of ["video", "audio", "both", "server"] as const)
       await expect
         .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
         .toBeGreaterThan(0);
+      if (kind === "server") {
+        await expect
+          .poll(
+            async () =>
+              (await page.evaluate((id) => window.lumen.player.info(id), sessionId)).frameRate,
+          )
+          .toBeCloseTo(30, 1);
+      }
       await page.evaluate((sessionId) => window.lumen.player.pause(sessionId, true), sessionId);
       const bufferedEnd = () =>
         page.evaluate(
@@ -108,7 +118,22 @@ for (const kind of ["video", "audio", "both", "server"] as const)
       await expect
         .poll(() => page.evaluate(() => window.lumen.player.state()))
         .toMatchObject({ paused: true, positionSeconds: target });
-      if (long) await expect.poll(bufferedEnd).toBeGreaterThan(129);
+      if (long) {
+        await expect.poll(bufferedEnd).toBeGreaterThan(129);
+        const bufferedVideo = await page.locator("video").elementHandle();
+        const position = async () =>
+          (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds;
+        await page.keyboard.press(".");
+        await expect.poll(position).toBeCloseTo(target + 1 / (kind === "server" ? 30 : 24), 3);
+        await page.keyboard.press(",");
+        await expect.poll(position).toBeCloseTo(target, 3);
+        expect(
+          await bufferedVideo.evaluate(
+            (video) => video instanceof HTMLVideoElement && video.isConnected && video.paused,
+          ),
+        ).toBe(true);
+        expect(await bufferedEnd()).toBeGreaterThan(129);
+      }
       if (kind === "server")
         expect(proxy.requests.some((request) => request.path.includes("start=70"))).toBe(true);
       expect((await page.evaluate(() => window.lumen.player.state()))?.durationSeconds).toBe(
@@ -142,29 +167,6 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         .poll(async () => (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds)
         .toBeGreaterThan(9);
 
-      if (kind === "server") {
-        const wire = mediaWire(desktop.app, page);
-        await page.evaluate((id) => window.lumen.player.pause(id, true), sessionId);
-        await page.evaluate(() =>
-          window.lumen.watch.action({ type: "create", name: "Interrupted", password: "" }),
-        );
-        await expect
-          .poll(() =>
-            page.evaluate(async () => (await window.lumen.watch.state()).group?.playback?.paused),
-          )
-          .toBe(true);
-        await expect
-          .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.readyState))
-          .toBeGreaterThanOrEqual(3);
-        await wire.crash();
-        await expect
-          .poll(
-            async () =>
-              (await page.evaluate(() => window.lumen.player.state()))?.sessionId ?? sessionId,
-          )
-          .not.toBe(sessionId);
-        await page.evaluate(() => window.lumen.watch.action({ type: "leave" }));
-      }
       if (kind === "both") {
         const wire = mediaWire(desktop.app, page);
         const held = () =>
@@ -209,6 +211,57 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         await expect
           .poll(() => page.evaluate(() => window.lumen.player.state()))
           .toMatchObject({ selectedAudioStreamId: first.id, paused: false });
+      }
+      if (long) {
+        await page.mouse.move(350, 300);
+        const timeline = page.getByRole("slider", { name: "Playback position" });
+        await timeline.press("End");
+        await expect
+          .poll(() => page.evaluate(() => window.lumen.player.state()))
+          .toMatchObject({
+            sessionId,
+            ended: true,
+          });
+        await page.mouse.move(351, 300);
+        await page.getByRole("button", { name: "Resume playback" }).click();
+        await expect
+          .poll(() => page.evaluate(() => window.lumen.player.state()))
+          .toMatchObject({
+            sessionId,
+            ended: false,
+            paused: false,
+          });
+        await expect
+          .poll(async () => {
+            const position = (await page.evaluate(() => window.lumen.player.state()))
+              ?.positionSeconds;
+            return position !== undefined && position > 0 && position < 5;
+          })
+          .toBe(true);
+      }
+
+      if (kind === "server") {
+        const wire = mediaWire(desktop.app, page);
+        await page.evaluate((id) => window.lumen.player.pause(id, true), sessionId);
+        await page.evaluate(() =>
+          window.lumen.watch.action({ type: "create", name: "Interrupted", password: "" }),
+        );
+        await expect
+          .poll(() =>
+            page.evaluate(async () => (await window.lumen.watch.state()).group?.playback?.paused),
+          )
+          .toBe(true);
+        await expect
+          .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.readyState))
+          .toBeGreaterThanOrEqual(3);
+        await wire.crash();
+        await expect
+          .poll(
+            async () =>
+              (await page.evaluate(() => window.lumen.player.state()))?.sessionId ?? sessionId,
+          )
+          .not.toBe(sessionId);
+        await page.evaluate(() => window.lumen.watch.action({ type: "leave" }));
       }
       await page.evaluate(() => window.lumen.player.stop());
       await expect.poll(() => page.evaluate(() => window.lumen.player.state())).toBeNull();

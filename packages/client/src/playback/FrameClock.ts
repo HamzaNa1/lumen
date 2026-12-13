@@ -52,6 +52,12 @@ export class FrameClock {
     return this.anchor + (shown + step + 0.5) * seconds;
   }
 
+  get frameRate(): number | null {
+    if (!this.measured || this.measured.frames < 6) return null;
+    const seconds = this.frameSeconds();
+    return seconds === null ? null : 1 / seconds;
+  }
+
   reset(): void {
     this.last = null;
     this.run = null;

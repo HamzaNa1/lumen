@@ -2,6 +2,7 @@ import { resolveQualityChoice } from "@lumen/client";
 import {
   DEFAULT_QUALITY,
   defaultTracks,
+  isTextSubtitle,
   type PlayerAction,
   type PlayerDisplay,
   type PlayerState,
@@ -38,6 +39,14 @@ export const PlayerView = ({
   const versions = useClientVersions();
   const waiting = waitingSummary(watchStatus.group);
   const [player, setPlayer] = useState<PlayerState | null>(null);
+  const [hiddenSubtitle, setHiddenSubtitle] = useState<string | null>(null);
+  const subtitle = player?.selectedSubtitleStreamId ?? null;
+  if (hiddenSubtitle !== null && hiddenSubtitle !== subtitle) setHiddenSubtitle(null);
+  const selectedSubtitle = player?.streams.find((stream) => stream.id === subtitle);
+  const subtitlesHidden = subtitle !== null && hiddenSubtitle === subtitle;
+  useEffect(() => {
+    runtime.playback.setSubtitleVisibility?.(!subtitlesHidden);
+  }, [runtime, subtitlesHidden]);
   const [pendingPause, setPendingPause] = useState<Pick<
     PlayerState,
     "sessionId" | "paused"
@@ -245,6 +254,7 @@ export const PlayerView = ({
   const seek = (positionSeconds: number): void => {
     if (player === null) return;
     const { sessionId } = player;
+    revealControls();
     const request = ++seekRequest.current;
     pendingSeek.current = { request, sessionId, positionSeconds };
     setPlayer({ ...player, positionSeconds, ended: false });
@@ -269,7 +279,10 @@ export const PlayerView = ({
   };
 
   return (
-    <div className="player-overlay">
+    <div
+      className="player-overlay"
+      data-subtitles-hidden={subtitle === null || subtitlesHidden ? "" : undefined}
+    >
       <MediaPlayer
         trackMemoryError={player?.trackMemoryError ?? null}
         trackActionError={trackActionError}
@@ -384,6 +397,7 @@ export const PlayerView = ({
         }}
         onSeek={seek}
         onFrameStep={(step) => {
+          revealControls();
           if (player !== null)
             void runtime.playback
               .frameStep(player.sessionId, step)
@@ -449,6 +463,12 @@ export const PlayerView = ({
         }}
         onSelectAudio={(streamId) =>
           trackAction((id) => runtime.playback.selectAudio(id, streamId))
+        }
+        subtitlesHidden={subtitlesHidden}
+        onToggleSubtitles={
+          selectedSubtitle && isTextSubtitle(selectedSubtitle.codec)
+            ? () => setHiddenSubtitle((hidden) => (hidden === subtitle ? null : subtitle))
+            : undefined
         }
         onSelectSubtitle={(streamId) =>
           trackAction((id) => runtime.playback.selectSubtitle(id, streamId))

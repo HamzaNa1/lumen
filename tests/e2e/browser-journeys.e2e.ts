@@ -509,6 +509,10 @@ for (const converted of [false, true])
       return (await response.json()).subtitle;
     };
     await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
+    await page.keyboard.press("v");
+    await expect.poll(() => activeSubtitles(page)).toEqual([]);
+    await page.getByRole("button", { name: "Show subtitles", exact: true }).click();
+    await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
     await settings.click();
     await expect(subtitles).toContainText("English");
     if (!converted) {
@@ -620,6 +624,12 @@ for (const output of ["mp4", "webm"] as const)
       .toBeGreaterThanOrEqual(2);
     const target = await start();
     expect((await shown.jsonValue()).filter((value) => value < target - 0.5)).toEqual([]);
+    await page.getByRole("button", { name: "Resume playback" }).click();
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.ended)).toBe(true);
+    await page.mouse.move(302, 301);
+    await page.getByRole("button", { name: "Resume playback" }).click();
+    await expect.poll(start).toBe(0);
+    await playing(page);
     await page.mouse.move(310, 310);
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await expect(video).toHaveCount(0);
@@ -859,6 +869,17 @@ test.describe(() => {
     await expect(page.getByRole("menu", { name: "Quality" })).toBeHidden();
     await expect.poll(quality).toBe("480p");
     expect((await saved).ok()).toBe(true);
+
+    // An incompatible original still has a single-stream fallback plan. Seeking must keep HLS.
+    await page.keyboard.press("Escape");
+    const adaptiveUrl = await video.getAttribute("src");
+    const before = await video.evaluate((element: HTMLVideoElement) => element.currentTime);
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime))
+      .toBeGreaterThan(before + 8);
+    expect(await video.getAttribute("src")).toBe(adaptiveUrl);
+    await expect.poll(quality).toBe("480p");
 
     // The title remembers it: playing it again starts there instead of at Auto.
     await openMovie(page, server, library.id);

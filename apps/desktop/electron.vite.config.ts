@@ -22,7 +22,6 @@ export default defineConfig({
     },
   },
   preload: {
-    resolve: { alias: workspaceAlias },
     ssr: { noExternal: workspacePackages },
     build: {
       rollupOptions: {

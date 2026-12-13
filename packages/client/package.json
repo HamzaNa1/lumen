@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./frame-clock": "./src/playback/FrameClock.ts",
     "./runtime": "./src/runtime.ts"
   },
   "scripts": {

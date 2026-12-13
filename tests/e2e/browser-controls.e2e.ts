@@ -87,6 +87,10 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
       .evaluate((v: HTMLVideoElement) => ({ volume: Math.round(v.volume * 100), muted: v.muted }));
   // Arrow keys and M adjust volume and mute from the player; rapid repeats never drop steps.
   await expect.poll(audioState, often).toEqual({ volume: 100, muted: false });
+  await page.keyboard.press("9");
+  await expect.poll(audioState, often).toEqual({ volume: 95, muted: false });
+  await page.keyboard.press("0");
+  await expect.poll(audioState, often).toEqual({ volume: 100, muted: false });
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect.poll(audioState, often).toEqual({ volume: 90, muted: false });
@@ -179,6 +183,16 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   await page.mouse.move(panelBox.x + panelBox.width / 2, panelBox.y + panelBox.height / 2);
   await page.mouse.wheel(0, -100);
   await expect.poll(audioState, often).toEqual({ volume: 15, muted: false });
+  await page.getByRole("button", { name: "Playback info", exact: true }).click();
+  const info = page.getByRole("complementary", { name: "Playback info" });
+  await expect(info).toBeVisible();
+  await page.getByRole("button", { name: "Playback settings", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".media-player-settings-panel")).toBeHidden();
+  await expect(info).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(info).toBeHidden();
+  await page.getByRole("button", { name: "Playback settings", exact: true }).click();
   await page.mouse.move(x, y);
   await page.getByRole("button", { name: "Resume playback", exact: true }).click();
   await page.mouse.move(x + 5, y);
@@ -187,6 +201,14 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   await expect(page.getByRole("region", { name: "Media player" })).not.toHaveClass(
     /controls-visible/,
   );
+  await page.keyboard.press("i");
+  await expect(info).toBeVisible();
+  await page.keyboard.press("i");
+  await expect(info).toBeHidden();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("region", { name: "Media player" })).toHaveClass(/controls-visible/);
+  await page.clock.runFor(4000);
+  await expect(page.locator(".media-player-console")).toBeHidden();
   // Adjusting volume or muting while controls are hidden reveals them again, then hides after idle.
   await page.mouse.wheel(0, -100);
   await expect.poll(audioState, often).toEqual({ volume: 20, muted: false });
