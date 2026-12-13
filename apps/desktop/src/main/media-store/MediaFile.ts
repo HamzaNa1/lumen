@@ -368,10 +368,17 @@ export class MediaFile extends EventEmitter {
   }
 
   /** Streams bytes [start, end) to a reader as they become available. */
-  async *read(start: number, end: number, signal: AbortSignal): AsyncGenerator<Buffer> {
+  async *read(
+    start: number,
+    end: number,
+    signal: AbortSignal,
+    options?: { readonly prefetch?: boolean },
+  ): AsyncGenerator<Buffer> {
+    const prefetch = options?.prefetch ?? true;
     const reader: Reader = { position: start };
     this.readers.add(reader);
     this.lastFocus = start;
+    this.emit("reader");
     let stalledSince: number | null = null;
     let readFailures = 0;
     try {
@@ -399,7 +406,7 @@ export class MediaFile extends EventEmitter {
           this.lastFocus = reader.position;
           if (held.target === "disk") this.touch(reader.position - 1);
           this.emit("reader");
-          this.prefetch(reader.position);
+          if (prefetch) this.prefetch(reader.position);
           this.trimMemory();
           yield bytes;
           continue;
@@ -492,17 +499,23 @@ export class MediaFile extends EventEmitter {
    * records whole chunks only. Each runs to the end of a chunk, so what a reader goes on to fetch
    * after it starts on a chunk of its own.
    */
-  warm(ranges: ReadonlyArray<readonly [number, number]>): void {
+  warm(
+    ranges: ReadonlyArray<readonly [number, number]>,
+    options?: { readonly exactHead?: boolean },
+  ): void {
     if (this.closed || this.changed || this.sources.size === 0) return;
     const whole = this.wantsDisk();
     const wanted = ranges
       .filter(([start, end]) => start < end && start < this.spec.sizeBytes)
-      .map(([start, end]) => ({
-        start: whole
-          ? this.disk.startOf(this.disk.chunkOf(Math.max(0, start)))
-          : Math.max(0, start),
-        end: this.disk.endOf(this.disk.chunkOf(Math.min(this.spec.sizeBytes, end) - 1)),
-      }))
+      .map(([start, end]) => {
+        const clampedStart = Math.max(0, start);
+        const clampedEnd = Math.min(this.spec.sizeBytes, end);
+        const exactEnd = !whole && options?.exactHead === true && clampedStart === 0;
+        return {
+          start: whole ? this.disk.startOf(this.disk.chunkOf(clampedStart)) : clampedStart,
+          end: exactEnd ? clampedEnd : this.disk.endOf(this.disk.chunkOf(clampedEnd - 1)),
+        };
+      })
       .sort((a, b) => a.start - b.start);
     let reached = 0;
     for (const { start, end } of wanted) {
@@ -744,7 +757,7 @@ export class MediaFile extends EventEmitter {
     for (const [chunk, bytes] of chunks) {
       if (chunk >= this.memory.count || this.isHeld(chunk)) continue;
       if (bytes.length !== this.memory.endOf(chunk) - this.memory.startOf(chunk)) continue;
-      await this.memoryStore.write(this.memory.startOf(chunk), bytes);
+      this.memoryStore.adoptChunk(chunk, bytes);
       this.memory.set(chunk);
       this.kept.add(chunk);
       adopted += bytes.length;

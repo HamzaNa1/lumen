@@ -74,6 +74,7 @@ export type MediaCommand =
       muted: boolean;
       speed: number;
     }
+  | { kind: "reattach"; url: string; position: number }
   | { kind: "audio"; index: number; count: number }
   | { kind: "pause"; paused: boolean }
   | { kind: "volume"; volume: number; muted: boolean }

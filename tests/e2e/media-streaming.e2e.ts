@@ -412,6 +412,34 @@ test("what a player reads before its first frame is fetched at once, to the byte
   }
 });
 
+test("resuming with exactHead fetches only the requested header prefix and wakes paused fetches on seek", async () => {
+  const stream = await streamedFile(40 * CHUNK);
+  try {
+    const { media, file } = stream;
+    file.warm(startupRanges(media.length, 100, 60), { exactHead: true });
+    await expect.poll(() => stream.requests.length).toBe(3);
+    const headReq = stream.requests.find((r) => r.start === 0);
+    expect(headReq).toBeDefined();
+    await headReq?.ended;
+    expect(headReq?.bytes).toBe(64 * 1024);
+    expect((await stream.read(0, 8192)).equals(media.subarray(0, 8192))).toBe(true);
+    // A reader opening just ahead of a paused paced fetch wakes it without waiting for the 1 s poll.
+    file.letGo();
+    const reading = file.read(0, media.length, new AbortController().signal);
+    await reading.next();
+    await expect.poll(() => file.listenerCount("reader")).toBeGreaterThan(0);
+    const cursor = stream.requests.at(-1)?.bytes ?? 0;
+    const seekOffset = Math.min(media.length - CHUNK, cursor + CHUNK);
+    const before = performance.now();
+    const got = await stream.read(seekOffset, seekOffset + 64 * 1024);
+    expect(performance.now() - before).toBeLessThan(500);
+    expect(got.equals(media.subarray(seekOffset, seekOffset + 64 * 1024))).toBe(true);
+    await reading.return(undefined);
+  } finally {
+    await stream.dispose();
+  }
+});
+
 test("playing a file again while the cache deletes it keeps the new copy", async () => {
   // Letting go of a streamed file hands it to the cache, which deletes it while the same item
   // can already be playing again, as it does when a viewer replays what just ended.

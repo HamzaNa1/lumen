@@ -427,14 +427,16 @@ export class PlaybackBridge {
         response.end();
         return;
       }
-      const source = Readable.from(file.read(start, end, controller.signal), { objectMode: false });
-      const meter = new Transform({
-        transform(chunk: Uint8Array, _encoding, callback) {
-          bytesForwarded += chunk.byteLength;
-          callback(null, chunk);
-        },
-      });
-      await pipeline(source, meter, response, { signal: controller.signal });
+      const source = Readable.from(
+        (async function* () {
+          for await (const chunk of file.read(start, end, controller.signal)) {
+            bytesForwarded += chunk.byteLength;
+            yield chunk;
+          }
+        })(),
+        { objectMode: false },
+      );
+      await pipeline(source, response, { signal: controller.signal });
     } catch {
       termination = controller.signal.aborted ? "cancel" : "upstream_failure";
       if (!response.headersSent && !response.destroyed) response.writeHead(502).end();

@@ -3,7 +3,7 @@ import type { MediaCommand, MediaReply, MediaSample, WatchStatus } from "@lumen/
 import { ipcRenderer } from "electron";
 import Hls from "hls.js";
 import type { DesktopBridge } from "../shared/bridge";
-import { attachFragments } from "./fragmentStream";
+import { attachFragments, type FragmentController } from "./fragmentStream";
 import { manageSuperResolution } from "./superResolution";
 import { connectWatchAudio } from "./watchAudio";
 
@@ -44,10 +44,11 @@ ipcRenderer.on("player:allow-super-resolution", (_event, enabled: boolean) => {
   else if (current) superResolution = manageSuperResolution(current, hdr, enabled);
 });
 
-let stopFragments: (() => void) | null = null;
+let fragments: FragmentController | null = null;
 let generation = 0;
 let lastPause = 0;
 let cancelLoad: (() => void) | null = null;
+let failActive: ((error: "network" | "decode") => void) | null = null;
 let subtitleListener: Parameters<DesktopBridge["player"]["onSubtitle"]>[0] | undefined;
 export const onSubtitle: DesktopBridge["player"]["onSubtitle"] = (listener) => {
   subtitleListener = listener;
@@ -134,8 +135,9 @@ export const releaseVideoSurface = () => {
   subtitleListener?.(null);
   hls?.destroy();
   hls = null;
-  stopFragments?.();
-  stopFragments = null;
+  fragments?.stop();
+  fragments = null;
+  failActive = null;
   if (!video) return;
   video.pause();
   video.removeAttribute("src");
@@ -144,6 +146,39 @@ export const releaseVideoSurface = () => {
 };
 
 const send = (reply: MediaReply) => ipcRenderer.send("media:reply", reply);
+
+// Chromium starts its AudioService lazily on the first media load (~170 ms on macOS).
+// Pre-loading a 50 ms silent MP4 in a detached muted element warms it during idle startup.
+const WARMUP_AUDIO_BASE64 =
+  "AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAx5tb292AAAAbG12aGQAAAAAAAAAAAAAAAAAALuAAAAJYAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACSXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAJYAAAAAAAAAAAAAAAAQEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAACWAAAAQAAAEAAAAAAcFtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAALuAAAANYFXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAAFsbWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAEwc3RibAAAAH5zdHNkAAAAAAAAAAEAAABubXA0YQAAAAAAAAABAAAAAAAAAAAAAgAQAAAAALuAAAAAAAA2ZXNkcwAAAAADgICAJQABAASAgIAXQBUAAAAAAfQAAAARFQWAgIAFEZBW5QAGgICAAQIAAAAUYnRydAAAAAAAAfQAAAARFQAAACBzdHRzAAAAAAAAAAIAAAADAAAEAAAAAAEAAAFgAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAAEAAAAAQAAACRzdHN6AAAAAAAAAAAAAAAEAAAAFQAAAAYAAAAGAAAABgAAABRzdGNvAAAAAAAAAAEAAANKAAAAGnNncGQBAAAAcm9sbAAAAAIAAAAB//8AAAAcc2JncAAAAAByb2xsAAAAAQAAAAQAAAABAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2My4xLjEwMgAAAAhmcmVlAAAAL21kYXTcAExhdmM2My4xLjEwMgBCIAjBGDghEARgjBwhEARgjBwhEARgjBw=";
+
+function warmAudioService() {
+  const audio = document.createElement("audio");
+  audio.muted = true;
+  audio.preload = "auto";
+  const url = URL.createObjectURL(
+    new Blob([Buffer.from(WARMUP_AUDIO_BASE64, "base64")], { type: "audio/mp4" }),
+  );
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    URL.revokeObjectURL(url);
+  };
+  const timer = setTimeout(finish, 2000);
+  audio.addEventListener("loadeddata", finish, { once: true });
+  audio.addEventListener("error", finish, { once: true });
+  audio.src = url;
+  audio.load();
+}
+
+if (document.readyState === "loading")
+  window.addEventListener("DOMContentLoaded", warmAudioService, { once: true });
+else setTimeout(warmAudioService, 0);
 
 ipcRenderer.on("media:command", (_event, revision: number, id: number, command: MediaCommand) => {
   if (command.kind === "supports") {
@@ -187,6 +222,12 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     };
     const fail = (error: "network" | "decode") => {
       if (current !== video) return;
+      if (failActive) {
+        const activeFail = failActive;
+        failActive = null;
+        activeFail(error);
+        return;
+      }
       if (loading) reply(error);
       else send({ generation: revision, id: 0, sample: null, error });
       loading = false;
@@ -198,7 +239,7 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       if (!pendingStart || !loading || !video.readyState) return;
       // The first MP4 fragment may contain only preroll. Chromium can clamp an
       // early seek to zero before the fragment containing the target has arrived.
-      if (stopFragments && !contains(video.buffered, command.position)) return;
+      if (fragments && !contains(video.buffered, command.position)) return;
       pendingStart = false;
       video.currentTime = command.position;
     };
@@ -224,7 +265,7 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       hls.attachMedia(video);
       hls.loadSource(command.url);
     } else if (command.fragmentType && MediaSource.isTypeSupported(command.fragmentType)) {
-      stopFragments = attachFragments(video, command.url, command.fragmentType, fail, seekToStart);
+      fragments = attachFragments(video, command.url, command.fragmentType, fail, seekToStart);
     } else video.src = command.url;
     return;
   }
@@ -297,8 +338,54 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     case "speed":
       video.playbackRate = command.speed;
       break;
+    case "reattach": {
+      if (!fragments) return reply("unbuffered");
+      cancelLoad?.();
+      let active = true;
+      let pendingSeek = true;
+      const cleanup = () => {
+        active = false;
+        if (cancelLoad === cancel) cancelLoad = null;
+        if (failActive === onFail) failActive = null;
+        video.removeEventListener("seeked", checkReady);
+        video.removeEventListener("canplay", checkReady);
+        video.removeEventListener("loadeddata", checkReady);
+      };
+      const cancel = () => {
+        if (!active) return;
+        cleanup();
+        reply("cancelled");
+      };
+      const onFail = (error: "network" | "decode") => {
+        if (!active) return;
+        cleanup();
+        reply(error);
+      };
+      const checkReady = () => {
+        if (!active || current !== video || pendingSeek || video.seeking) return;
+        if (video.readyState < video.HAVE_CURRENT_DATA) return;
+        cleanup();
+        reply();
+      };
+      const onBuffered = () => {
+        if (!active || current !== video) return;
+        if (pendingSeek) {
+          if (!contains(video.buffered, command.position)) return;
+          pendingSeek = false;
+          video.currentTime = command.position;
+        }
+        checkReady();
+      };
+      cancelLoad = cancel;
+      failActive = onFail;
+      video.addEventListener("seeked", checkReady);
+      video.addEventListener("canplay", checkReady);
+      video.addEventListener("loadeddata", checkReady);
+      fragments.reattach(command.url, onBuffered);
+      return;
+    }
     case "seek":
-      if (command.bufferedOnly && (!stopFragments || !contains(video.buffered, command.position)))
+      if (command.bufferedOnly && (!fragments || !contains(video.buffered, command.position)))
         return reply("unbuffered");
       video.currentTime = command.position;
       break;

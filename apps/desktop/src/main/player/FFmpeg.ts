@@ -3,8 +3,18 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { hdrToSdr, hdrTransfer, type PlaybackProcessing, type VideoFormat } from "@lumen/contracts";
+import type { MediaFile } from "../media-store/MediaFile";
+import { type MatroskaFile, type MatroskaTrack, openMatroska } from "./Matroska";
+import { planMatroskaRemux } from "./MatroskaRemuxer";
+import { probeMp4 } from "./Mp4Probe";
 import { SubtitleReader } from "./SubtitleReader";
 import { type Acceleration, videoAcceleration, videoOptions } from "./VideoAcceleration";
+
+export interface RemuxContext {
+  readonly mkv: MatroskaFile;
+  readonly video: MatroskaTrack | null;
+  readonly audios: readonly MatroskaTrack[];
+}
 
 export interface DecodeRequest {
   url: string;
@@ -18,6 +28,8 @@ export interface DecodeRequest {
   videoCodec?: string | null;
   supports?: (type: string, fragmented: boolean) => Promise<boolean>;
   container?: string | null;
+  file?: MediaFile | null;
+  matroska?: MatroskaFile | null;
 }
 
 export type Stream = {
@@ -127,6 +139,23 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-i",
     request.url,
   ];
+  const container = request.container?.toLowerCase() ?? null;
+  let matroska: MatroskaFile | null = request.matroska ?? null;
+  if (!request.force && request.file) {
+    if (matroska === null && (!container || container === "mkv" || container === "webm")) {
+      matroska = await openMatroska(request.file, signal);
+    }
+    if (matroska !== null) {
+      const fast = await tryFastMatroska(matroska, request, ffmpeg, input, signal);
+      if (fast !== null) return fast;
+    } else if (!container || ["mp4", "m4v", "m4a", "mov"].includes(container)) {
+      const mp4 = await probeMp4(request.file, signal);
+      if (mp4 !== null) {
+        const fast = await tryFastDirect(mp4.format, mp4.streams, request, ffmpeg, input);
+        if (fast !== null) return fast;
+      }
+    }
+  }
   const probeH264 =
     !request.force &&
     request.position > 0 &&
@@ -300,7 +329,8 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
           }
         : inputVideo,
   };
-  if (!local) return { info, open: null, subtitles };
+  if (!local)
+    return { info, open: null, subtitles, matroska, remuxer: null as RemuxContext | null };
   const filters: string[] = [];
   if (hdr !== null) {
     const { stdout: scale } = await run(ffmpeg, ["-hide_banner", "-h", "filter=scale"], options);
@@ -420,5 +450,170 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     child.once("error", (error) => output.destroy(error));
     return output;
   };
-  return { info, open, subtitles };
+  return { info, open, subtitles, matroska, remuxer: null as RemuxContext | null };
+}
+
+async function tryFastDirect(
+  format: { readonly format_name: string; readonly start_time?: string },
+  streams: Stream[],
+  request: DecodeRequest,
+  ffmpeg: string,
+  input: string[],
+) {
+  const video = streams.find((s) => s.codec_type === "video" && !s.disposition.attached_pic);
+  const audios = streams.filter((s) => s.codec_type === "audio");
+  const audio = audios.find((s) => s.index === request.audio) ?? audios[0];
+  const [n, d] = video?.avg_frame_rate?.split("/").map(Number) ?? [];
+  const frameRate = n && d ? n / d : null;
+  const hdr = hdrTransfer(video?.color_transfer);
+  const codec = video && !request.force && !hdr ? videoCodec(video) : undefined;
+  const webm =
+    format.format_name.startsWith("matroska") &&
+    (video?.codec_name === "vp8" || video?.codec_name === "vp9") &&
+    (!audio || audio.codec_name === "opus" || audio.codec_name === "vorbis");
+  const compatibleAudio =
+    !audio || ["aac", "mp3", "opus", "flac", "vorbis", "pcm_s16le"].includes(audio.codec_name);
+  const downmix = request.stereo && (audio?.channels ?? 0) > 2;
+  const directCodec = video?.codec_tag_string === "hev1" ? codec?.replace("hvc1", "hev1") : codec;
+  const direct =
+    !request.force &&
+    compatibleAudio &&
+    audios.length <= 1 &&
+    !downmix &&
+    (webm || /^(mov|ogg|mp3|wav|flac)/.test(format.format_name)) &&
+    (!video ||
+      (directCodec &&
+        (await request.supports?.(
+          `video/${webm ? "webm" : "mp4"}; codecs="${directCodec}"`,
+          false,
+        ))));
+  if (!direct) return null;
+  const inputVideo = video
+    ? {
+        pixelFormat: video.pix_fmt ?? null,
+        colourPrimaries: video.color_primaries ?? null,
+        colourTransfer: hdr ?? video.color_transfer ?? null,
+      }
+    : null;
+  const info: SourceInfo = {
+    acceleration: null,
+    local: false,
+    start: 0,
+    audioOrdinals: audio ? [audio.index] : [],
+    hasVideo: !!video,
+    canForceDecode: true,
+    outputType: null,
+    frameRate,
+    processing: {
+      method: "direct",
+      video: video ? "original" : "none",
+      audio: audio ? "original" : "none",
+    },
+    inputVideo,
+    outputVideo: inputVideo,
+  };
+  return {
+    info,
+    open: null,
+    subtitles: new SubtitleReader(ffmpeg, input, streams),
+    matroska: null as MatroskaFile | null,
+    remuxer: null as RemuxContext | null,
+  };
+}
+
+async function tryFastMatroska(
+  mkv: MatroskaFile,
+  request: DecodeRequest,
+  ffmpeg: string,
+  input: string[],
+  signal: AbortSignal,
+) {
+  const format = {
+    format_name: "matroska,webm",
+    start_time: String(mkv.firstPacketOriginSeconds ?? 0),
+  };
+  const direct = await tryFastDirect(format, mkv.streams, request, ffmpeg, input);
+  if (direct !== null) return { ...direct, matroska: mkv };
+
+  const streams = mkv.streams;
+  const video = streams.find((s) => s.codec_type === "video" && !s.disposition.attached_pic);
+  const audios = streams.filter((s) => s.codec_type === "audio");
+  const audio = audios.find((s) => s.index === request.audio) ?? audios[0];
+  const [n, d] = video?.avg_frame_rate?.split("/").map(Number) ?? [];
+  const frameRate = n && d ? n / d : null;
+  const hdr = hdrTransfer(video?.color_transfer);
+  if (hdr !== null) return null;
+  const codec = video ? videoCodec(video) : undefined;
+  if (video && (!codec || codec === "vp8")) return null;
+  const downmix = request.stereo && (audio?.channels ?? 0) > 2;
+  const copyAudio = !downmix && !!audio && ["aac", "opus", "flac"].includes(audio.codec_name);
+  if (audio && !copyAudio) return null;
+  const tagSdr = video?.color_space === "bt709" && !video.color_primaries && !video.color_transfer;
+  if (tagSdr) return null;
+  const audioType = audio?.codec_name === "aac" ? "mp4a.40.2" : (audio?.codec_name ?? "mp4a.40.2");
+  if (video && !(await request.supports?.(fragmentType(true, !!audio, codec, [audioType]), true)))
+    return null;
+
+  const alternates = !audio
+    ? []
+    : audios
+        .filter(
+          (other) =>
+            other !== audio &&
+            (other.channels === 1 || other.channels === 2) &&
+            (other.codec_name === "opus" ||
+              (other.codec_name === "aac" && other.profile === "LC" && !!other.extradata_size)),
+        )
+        .slice(0, 7);
+  const videoTrack = video ? (mkv.tracks.find((t) => t.streamIndex === video.index) ?? null) : null;
+  const audioTracks: MatroskaTrack[] = [];
+  for (const s of audio ? [audio, ...alternates] : []) {
+    const found = mkv.tracks.find((t) => t.streamIndex === s.index);
+    if (!found) return null;
+    audioTracks.push(found);
+  }
+  const plan = await planMatroskaRemux({
+    mkv,
+    video: videoTrack,
+    audios: audioTracks,
+    position: request.position,
+    signal,
+  });
+  if (plan === null) return null;
+
+  const audioCodecs = [
+    audioType,
+    ...alternates.map((other) => (other.codec_name === "opus" ? "opus" : "mp4a.40.2")),
+  ];
+  const inputVideo = video
+    ? {
+        pixelFormat: video.pix_fmt ?? null,
+        colourPrimaries: video.color_primaries ?? null,
+        colourTransfer: video.color_transfer ?? null,
+      }
+    : null;
+  const info: SourceInfo = {
+    acceleration: null,
+    local: true,
+    start: plan.start,
+    audioOrdinals: audio ? [audio.index, ...alternates.map((other) => other.index)] : [],
+    hasVideo: !!video,
+    canForceDecode: true,
+    outputType: fragmentType(!!video, !!audio, codec, audioCodecs),
+    frameRate,
+    processing: {
+      method: "local-remux",
+      video: video ? "copy" : "none",
+      audio: audio ? "copy" : "none",
+    },
+    inputVideo,
+    outputVideo: inputVideo,
+  };
+  return {
+    info,
+    open: plan.open,
+    subtitles: new SubtitleReader(ffmpeg, input, streams),
+    matroska: mkv,
+    remuxer: { mkv, video: videoTrack, audios: audioTracks } satisfies RemuxContext,
+  };
 }

@@ -4,8 +4,9 @@ import type { DesktopBridge } from "../shared/bridge";
 
 const mountSurface = (bridge: DesktopBridge, element: HTMLElement): PlayerSurface => {
   element.dataset.lumenVideoSurface = "";
+  void bridge.player.surface(true).catch(() => undefined);
   return {
-    ready: bridge.player.surface(true).then(() => undefined),
+    ready: Promise.resolve(),
     release: () => {
       delete element.dataset.lumenVideoSurface;
       void bridge.player.surface(false).catch(() => undefined);

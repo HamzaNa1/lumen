@@ -26,7 +26,9 @@ import { type MediaFile, type MediaSpec, mediaSpecOf } from "../media-store/Medi
 import type { MediaStore } from "../media-store/MediaStore";
 import { AdaptiveStream } from "./AdaptiveStream";
 import { decodeSource } from "./Decoder";
-import { fragmentType, type SourceInfo } from "./FFmpeg";
+import { fragmentType, type RemuxContext, type SourceInfo } from "./FFmpeg";
+import type { MatroskaFile } from "./Matroska";
+import { planMatroskaRemux } from "./MatroskaRemuxer";
 import {
   MediaDecodeFailure,
   type MediaElement,
@@ -73,7 +75,9 @@ export const openHeldMedia = async (options: {
         token: session.grantToken,
         kind: "playback",
       });
-  file.warm(startupRanges(spec.sizeBytes, session.durationSeconds, options.startAtSeconds));
+  file.warm(startupRanges(spec.sizeBytes, session.durationSeconds, options.startAtSeconds), {
+    exactHead: options.startAtSeconds > 0,
+  });
   return {
     file,
     release: () => {
@@ -106,6 +110,10 @@ export class DesktopMediaSource {
   private forceDecode = false;
   private accelerate = true;
   private outputCapability: string | null = null;
+  private matroska: MatroskaFile | null = null;
+  private remuxer: RemuxContext | null = null;
+  private remuxerAudioId: string | null = null;
+  private remuxerAudioOutput: AudioOutput | null = null;
   get streaming() {
     return this.transcoded || this.info?.local === true;
   }
@@ -372,6 +380,17 @@ export class DesktopMediaSource {
   }
 
   reload(position: number) {
+    if (
+      this.playsOriginal &&
+      !this.forceDecode &&
+      this.ready &&
+      this.remuxer !== null &&
+      this.outputCapability !== null &&
+      this.remuxerAudioId === this.audioId &&
+      this.remuxerAudioOutput === this.audioOutput
+    ) {
+      return this.reattach(position);
+    }
     return this.load(
       this.adaptive?.loadingRendition ?? (this.transcoded ? "converted" : "original"),
       position,
@@ -447,6 +466,9 @@ export class DesktopMediaSource {
     this.loadAbort = null;
     this.subtitles?.close();
     this.subtitles = null;
+    this.remuxer = null;
+    this.remuxerAudioId = null;
+    this.remuxerAudioOutput = null;
     this.options.element.stop();
     this.adaptive?.close();
     this.adaptive = null;
@@ -465,6 +487,7 @@ export class DesktopMediaSource {
     this.closed = true;
     this.revision += 1;
     this.releaseSource();
+    this.matroska = null;
 
     this.detachThroughput();
     this.heldFile = null;
@@ -474,6 +497,126 @@ export class DesktopMediaSource {
 
   /** The file as this device holds it, once it is open. */
   heldFile: MediaFile | null = null;
+
+  private reattach(position: number): Promise<void> {
+    if (this.closed || !this.options.active())
+      return Promise.reject(new MediaLoadCancelled("Playback request was cancelled"));
+    const remuxer = this.remuxer;
+    if (remuxer === null) return this.load("original", position);
+    const revision = ++this.revision;
+    this.loading = true;
+    this.loadAbort?.abort();
+    this.loadAbort = null;
+    if (this.outputCapability) {
+      this.options.bridge.revoke(this.outputCapability);
+      this.outputCapability = null;
+    }
+
+    let loadFailure: Error | null = null;
+    let fallback = false;
+    let detach = () => {};
+    const assertCurrent = () => {
+      if (this.closed || revision !== this.revision || !this.options.active())
+        throw new MediaLoadCancelled("Playback request was cancelled");
+      if (loadFailure !== null) throw loadFailure;
+    };
+    const task = this.tail
+      .catch(() => {})
+      .then(async () => {
+        assertCurrent();
+        const abort = new AbortController();
+        this.loadAbort = abort;
+        const { element, bridge } = this.options;
+        let transferError: Error | null = null;
+        const heldFile = this.heldFile;
+        const onHeldFailure = (cause: Error) => {
+          transferError = cause;
+        };
+        heldFile?.on("failure", onHeldFailure);
+        detach = () => heldFile?.off("failure", onHeldFailure);
+
+        const plan = await planMatroskaRemux({
+          ...remuxer,
+          position,
+          signal: abort.signal,
+        }).catch((cause) => {
+          throw transferError ?? cause;
+        });
+        assertCurrent();
+        if (plan === null) {
+          fallback = true;
+          return;
+        }
+        const output = bridge.register({
+          open: () => {
+            const stream = plan.open();
+            stream.once("error", () => {
+              if (abort.signal.aborted) return;
+              const error = new MediaDecodeFailure("FFmpeg could not decode this file");
+              if (this.loading) loadFailure = error;
+              else element.onFailure?.(error);
+            });
+            return stream;
+          },
+          active: () => !abort.signal.aborted && this.options.active(),
+        });
+        this.outputCapability = output.capability;
+        this.offset = plan.start;
+        const sample = await element
+          .request({
+            kind: "reattach",
+            url: output.url,
+            position: position - this.offset,
+          })
+          .catch((cause) => {
+            if (cause instanceof MediaOutsideBuffer) {
+              fallback = true;
+              return null;
+            }
+            throw transferError ?? loadFailure ?? cause;
+          });
+        assertCurrent();
+        if (fallback || sample === null) return;
+        if (sample.paused !== this.paused) {
+          let appliedPause: boolean;
+          do {
+            appliedPause = this.paused;
+            await element.request({ kind: "pause", paused: appliedPause });
+            assertCurrent();
+          } while (appliedPause !== this.paused);
+        }
+        this.selectSubtitle(position);
+        this.options.diagnostics.record("media_delivery", {
+          transcoded: false,
+          ...this.processing,
+          inputPixelFormat: this.inputVideo?.pixelFormat ?? null,
+          inputPrimaries: this.inputVideo?.colourPrimaries ?? null,
+          inputTransfer: this.inputVideo?.colourTransfer ?? null,
+          outputPixelFormat: this.info?.outputVideo?.pixelFormat ?? null,
+          outputPrimaries: this.info?.outputVideo?.colourPrimaries ?? null,
+          outputTransfer: this.info?.outputVideo?.colourTransfer ?? null,
+          localDecoder: null,
+          localEncoder: null,
+          adaptive: null,
+          startSeconds: position,
+        });
+      })
+      .catch((cause) => {
+        if (this.revision !== revision || this.closed)
+          throw new MediaLoadCancelled("Playback request was cancelled");
+        this.releaseSource();
+        throw cause;
+      })
+      .finally(() => {
+        detach();
+        if (this.revision === revision) this.loading = false;
+      });
+    this.tail = task;
+    return task.then(() => {
+      if (fallback && revision === this.revision && !this.closed)
+        return this.load("original", position);
+    });
+  }
 
   private load(delivery: Delivery, position: number): Promise<void> {
     if (this.closed || !this.options.active())
@@ -592,6 +735,8 @@ export class DesktopMediaSource {
               supports: (type, fragmented) => element.supports(type, fragmented),
               videoCodec: session.media?.video?.codec ?? null,
               container: session.media?.container ?? null,
+              file: held?.file ?? null,
+              matroska: this.matroska,
               position,
               audio: audios[audioIndex]?.ordinal ?? null,
               stereo: this.audioOutput === "stereo",
@@ -603,6 +748,10 @@ export class DesktopMediaSource {
             throw transferError ?? cause;
           });
           assertCurrent();
+          this.matroska = decoder.matroska;
+          this.remuxer = decoder.remuxer;
+          this.remuxerAudioId = decoder.remuxer ? this.audioId : null;
+          this.remuxerAudioOutput = decoder.remuxer ? this.audioOutput : null;
           this.subtitles = decoder.subtitles;
           this.info = decoder.info;
           this.inputVideo = decoder.info.inputVideo;

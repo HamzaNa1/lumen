@@ -20,6 +20,7 @@ export class MediaElement {
   private generation = 0;
   private sequence = 0;
   private decoderInfo: ReturnType<typeof videoDecoder> | null = null;
+  private readonly supportCache = new Map<string, boolean>();
   private pending = new Map<number, (result: MediaReply | Error) => void>();
   onFailure: ((error: Error) => void) | null = null;
 
@@ -32,11 +33,13 @@ export class MediaElement {
     ipcMain.on("media:reply", receive);
     contents.once("destroyed", () => {
       ipcMain.off("media:reply", receive);
+      this.supportCache.clear();
       this.stop();
     });
-    contents.on("render-process-gone", () =>
-      this.onFailure?.(new Error("The player closed unexpectedly")),
-    );
+    contents.on("render-process-gone", () => {
+      this.supportCache.clear();
+      this.onFailure?.(new Error("The player closed unexpectedly"));
+    });
   }
 
   async info() {
@@ -79,8 +82,13 @@ export class MediaElement {
   }
 
   async supports(type: string, fragmented: boolean) {
+    const key = `${fragmented ? "1" : "0"}:${type}`;
+    const cached = this.supportCache.get(key);
+    if (cached !== undefined) return cached;
     const reply = await this.exchange({ kind: "supports", type, fragmented });
-    return reply.supported === true;
+    const supported = reply.supported === true;
+    this.supportCache.set(key, supported);
+    return supported;
   }
 
   async request(command: MediaCommand, timeout?: number): Promise<MediaSample> {

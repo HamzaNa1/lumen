@@ -356,6 +356,8 @@ for (const audio of ["aac", "libopus"])
     await expect
       .poll(() => page.evaluate(() => window.lumen.player.state()))
       .toMatchObject({ paused: false });
+    let resumedVideo: Awaited<ReturnType<ReturnType<typeof page.locator>["elementHandle"]>> | null =
+      null;
     for (const target of [8.35, 80, 0.35]) {
       const captured = await captureFragments(page);
       const position = await page.evaluate(
@@ -372,6 +374,11 @@ for (const audio of ["aac", "libopus"])
         },
         { id: film.id, target },
       );
+      if (target === 8.35) resumedVideo = await page.locator("video").elementHandle();
+      else
+        expect(
+          await resumedVideo?.evaluate((v) => v instanceof HTMLVideoElement && v.isConnected),
+        ).toBe(true);
       // Playback advances between starting the session and the first pause.
       if (target === 8.35) expect(position).toBeCloseTo(target, 0);
       else expect(position).toBeCloseTo(target, 3);

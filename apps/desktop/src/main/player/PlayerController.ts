@@ -120,7 +120,14 @@ export class PlayerController extends EventEmitter {
       this.diagnosticsItemId === input.itemId ? this.diagnostics : new PlaybackDiagnostics();
     diagnostics.record("playback_requested", {});
     const replacing = this.state !== null;
-    await this.stopActive(replacing);
+    const stopping = this.stopActive(replacing);
+    const startingSession = replacing
+      ? input.client.startPlayback(input.itemId).then(
+          (value) => ({ ok: true as const, value }),
+          (cause: unknown) => ({ ok: false as const, cause }),
+        )
+      : null;
+    await stopping;
     let sessionReporter: PlaybackSessionReporter | null = null;
     let media: DesktopMediaSource | null = null;
     let held: Promise<HeldMedia | null> | null = null;
@@ -132,11 +139,30 @@ export class PlayerController extends EventEmitter {
         ? input.startAtSeconds
         : 0;
     try {
-      if (generation !== this.startGeneration) throw new Error("Playback was cancelled");
+      if (generation !== this.startGeneration) {
+        if (startingSession !== null) {
+          void startingSession.then((result) => {
+            if (result.ok)
+              void new PlaybackSessionReporter(
+                input.client,
+                result.value.sessionId,
+                () => undefined,
+              ).end();
+          });
+        }
+        throw new Error("Playback was cancelled");
+      }
       this.diagnosticsItemId = input.itemId;
       this.diagnostics = diagnostics;
       diagnostics.record("playback_start", {});
-      const session = await input.client.startPlayback(input.itemId);
+      let session: PlayerSession;
+      if (startingSession !== null) {
+        const result = await startingSession;
+        if (!result.ok) throw result.cause;
+        session = result.value;
+      } else {
+        session = await input.client.startPlayback(input.itemId);
+      }
       diagnostics.record("session_started", {});
       const reporter = new PlaybackSessionReporter(input.client, session.sessionId, (cause) =>
         this.emitError(cause),
