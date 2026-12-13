@@ -228,14 +228,18 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     } else video.src = command.url;
     return;
   }
+  if (command.kind === "cue" || command.kind === "clearSubtitles") {
+    if (revision === generation && current)
+      subtitleListener?.(command.kind === "cue" ? command : null);
+    return;
+  }
   if (revision !== generation) return reply("cancelled");
   if (command.kind === "stop") {
     releaseVideoSurface();
     return;
   }
   const video = current;
-  if (!video?.isConnected || (command.kind !== "cue" && video.networkState === video.NETWORK_EMPTY))
-    return reply("unloaded");
+  if (!video?.isConnected || video.networkState === video.NETWORK_EMPTY) return reply("unloaded");
   switch (command.kind) {
     case "info": {
       // The media clock follows audio. Compare it to one presented frame only while
@@ -298,9 +302,6 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
         return reply("unbuffered");
       video.currentTime = command.position;
       break;
-    case "cue":
-      subtitleListener?.(command);
-      return;
   }
   reply();
 });

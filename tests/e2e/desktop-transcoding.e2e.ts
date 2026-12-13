@@ -58,10 +58,10 @@ test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", 
   const [film] = await server.items(admin.accessToken, library.id);
   if (!film) throw new Error("Missing movie");
   await page.getByRole("link", { name: "movies", exact: true }).click();
-  // At 8.35s the subtitle preroll seeks to 3.35s, which lands on the 2s keyframe.
+  // The active subtitle starts before the video keyframe.
   for (const [start, keyframe] of [
     [0, 0],
-    [8.35, 2],
+    [8.35, 8],
   ] as const) {
     const captured = await captureFragments(page);
     if (start === 0) {

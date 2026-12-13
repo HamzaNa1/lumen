@@ -16,14 +16,19 @@
   object-fit: contain;
 }
 .watch-surface:has(+ .player-overlay[data-subtitles-hidden])
-  :is(.player-ass, .player-text, .player-subtitles) {
+  :is(.player-ass, .player-text, .player-bitmap, .player-subtitles) {
   visibility: hidden;
 }
+.watch-surface .player-bitmap,
 .watch-surface .player-ass,
 .watch-surface .player-text {
   position: absolute;
   pointer-events: none;
 }
+.watch-surface .player-bitmap {
+  object-fit: contain;
+}
+.watch-surface .player-bitmap,
 .watch-surface .player-text {
   inset: 0;
   width: 100%;

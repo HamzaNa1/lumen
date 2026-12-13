@@ -1,8 +1,10 @@
 import type { MediaCommand } from "@lumen/contracts";
 import JASSUB from "jassub";
 import fallback from "jassub/dist/default.woff2?url";
+import { SUBTITLE_HISTORY_SECONDS } from "../shared/playback";
 
 type Cue = Extract<MediaCommand, { kind: "cue" }>;
+const tracks = new WeakMap<HTMLVideoElement, TextTrack>();
 let subtitles: ReturnType<typeof createSubtitles> | undefined;
 
 export function renderSubtitle(cue: Cue | null) {
@@ -13,8 +15,12 @@ export function renderSubtitle(cue: Cue | null) {
   }
   const video = document.querySelector<HTMLVideoElement>("[data-lumen-video-surface] video");
   if (!video) return;
-  subtitles ??= createSubtitles(video, cue.ass);
-  subtitles.add(cue);
+  try {
+    subtitles ??= createSubtitles(video, cue);
+    subtitles.add(cue);
+  } catch (error) {
+    console.error("Could not display subtitle", error);
+  }
 }
 
 // MPV measures plain text against the full window at a reference height of 720.
@@ -42,16 +48,20 @@ Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,${text}
 `;
 }
 
-function createSubtitles(video: HTMLVideoElement, ass: Cue["ass"]) {
-  const track = video.addTextTrack("subtitles");
+function createSubtitles(video: HTMLVideoElement, first: Cue) {
+  const { ass } = first;
+  // A new <track> element clears its initial cues when Chromium finishes loading it.
+  const track = tracks.get(video) ?? video.addTextTrack("subtitles");
+  tracks.set(video, track);
   track.mode = "hidden";
   const layer = document.createElement("div");
   layer.className = "player-subtitles";
   const canvas = document.createElement("canvas");
-  canvas.className = ass ? "player-ass" : "player-text";
+  canvas.className = first.bitmap ? "player-bitmap" : ass ? "player-ass" : "player-text";
   video.after(layer, canvas);
   let script: JASSUB | undefined;
   let closed = false;
+  let requested = 0;
   const queue: string[] = [];
   let processing = false;
   let queuedBytes = 0;
@@ -89,12 +99,39 @@ function createSubtitles(video: HTMLVideoElement, ass: Cue["ass"]) {
       true,
     );
   };
+  const frames = new WeakMap<TextTrackCue, Uint8Array>();
+  let lastFrame: VTTCue | undefined;
+  let displayed: TextTrackCue | undefined;
+  const showBitmap = async (cue: TextTrackCue | undefined) => {
+    if (displayed === cue) return;
+    displayed = cue;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    const png = cue && frames.get(cue);
+    if (!png) return;
+    const image = await createImageBitmap(new Blob([new Uint8Array(png)], { type: "image/png" }));
+    if (!closed && displayed === cue) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    }
+    image.close();
+  };
   const render = () => {
-    // At a paused stream's first frame Chromium won't activate cues until its clock advances.
+    if (requested) cancelAnimationFrame(requested);
+    requested = 0;
+    if (closed) return;
+    // Chromium can defer cue activation until the clock advances after a paused seek.
+    const time = video.currentTime;
     const cues =
-      video.currentTime === 0
-        ? Array.from(track.cues ?? []).filter((cue) => cue.startTime === 0)
-        : (track.activeCues ?? []);
+      video.paused || time === 0
+        ? Array.from(track.cues ?? []).filter((cue) => cue.startTime <= time && time < cue.endTime)
+        : Array.from(track.activeCues ?? []);
+    if (first.bitmap) {
+      void showBitmap(cues.at(-1)).catch(() => {});
+      return;
+    }
     const lines = Array.from(cues, (cue) => {
       const line = document.createElement("div");
       line.dir = "auto";
@@ -117,24 +154,39 @@ function createSubtitles(video: HTMLVideoElement, ass: Cue["ass"]) {
   };
   const observer = new ResizeObserver(render);
   try {
-    script = new JASSUB({
-      canvas,
-      ...(ass
-        ? { video, subContent: ass.header, timeOffset: ass.offset }
-        : { subContent: plainScript(video, []) }),
-      fonts: [...(ass?.fonts ?? []), new URL(fallback, document.baseURI).href],
-      queryFonts: ass ? "local" : false,
-    });
+    if (!first.bitmap)
+      script = new JASSUB({
+        canvas,
+        ...(ass
+          ? { video, subContent: ass.header, timeOffset: ass.offset }
+          : { subContent: plainScript(video, []) }),
+        fonts: [...(ass?.fonts ?? []), new URL(fallback, document.baseURI).href],
+        queryFonts: ass ? "local" : false,
+      });
     layer.hidden = true;
-    if (!ass) observer.observe(video);
+    if (script && ass) {
+      const engine = script;
+      void engine.ready
+        .then(() => engine.renderer.configurePrune(SUBTITLE_HISTORY_SECONDS * 1000))
+        .catch(failed);
+    }
+    if (!ass && !first.bitmap) observer.observe(video);
   } catch (error) {
     failed(error);
   }
-  video.onloadeddata = render;
-  video.onseeked = render;
+  let pruned = 0;
+  const prune = () => {
+    const until = video.currentTime - SUBTITLE_HISTORY_SECONDS;
+    if (until <= pruned + 1) return;
+    pruned = until;
+    for (const cue of Array.from(track.cues ?? [])) if (cue.endTime <= until) track.removeCue(cue);
+  };
+  video.addEventListener("timeupdate", prune);
+  video.addEventListener("loadeddata", render);
+  video.addEventListener("seeked", render);
   track.oncuechange = render;
   return {
-    add({ start, end, text }: Cue) {
+    add({ start, end, text, bitmap }: Cue) {
       if (script && ass) {
         queuedBytes += text.length * 2;
         if (queuedBytes > 32 * 1024 * 1024) failed(new Error("Subtitle renderer is overloaded"));
@@ -150,15 +202,27 @@ function createSubtitles(video: HTMLVideoElement, ass: Cue["ass"]) {
             .replace(/\{[^{}]*\}/gu, "")
             .replace(/\\N/gu, "\n")
         : text;
-      track.addCue(new VTTCue(start, end, plain));
-      if (start === 0 && video.currentTime === 0 && video.readyState >= video.HAVE_CURRENT_DATA)
-        render();
+      const cue = new VTTCue(start, end, plain);
+      if (bitmap) {
+        if (lastFrame) {
+          if (lastFrame.startTime === start) track.removeCue(lastFrame);
+          else lastFrame.endTime = start;
+        }
+        frames.set(cue, bitmap);
+        lastFrame = cue;
+      }
+      track.addCue(cue);
+      if (!requested && video.paused && start <= video.currentTime && end > video.currentTime)
+        requested = requestAnimationFrame(render);
     },
     destroy() {
       closed = true;
-      video.onloadeddata = null;
-      video.onseeked = null;
+      if (requested) cancelAnimationFrame(requested);
+      video.removeEventListener("loadeddata", render);
+      video.removeEventListener("seeked", render);
       track.oncuechange = null;
+      video.removeEventListener("timeupdate", prune);
+      for (const cue of Array.from(track.cues ?? [])) track.removeCue(cue);
       observer.disconnect();
       void script?.destroy().catch(() => {});
       canvas.remove();

@@ -74,12 +74,11 @@ export function videoOptions(
   acceleration: Acceleration | null,
   frameRate: number | null,
   filters: string[],
-  bitmap: boolean,
 ) {
   const { decoder, encoder } = acceleration ?? {};
   const input: string[] = [];
   const surface = decoder === "videotoolbox" ? "videotoolbox_vld" : "d3d11";
-  const scale = !bitmap && !filters.length;
+  const scale = !filters.length;
   const shared =
     decoder === "videotoolbox" &&
     video.pix_fmt === "yuv420p" &&

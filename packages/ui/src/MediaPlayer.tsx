@@ -31,7 +31,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { type ReactNode, type Ref, useEffect, useEffectEvent, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "./Button";
 import { SelectField } from "./Controls";
 import { PlaybackInfoPanel } from "./PlaybackInfoPanel";
@@ -379,7 +379,18 @@ export const MediaPlayer = ({
     if (onResetTrack && defaultTracks?.audio === id) onResetTrack("audio");
     else onSelectAudio(id);
   };
+  // The desktop can clear the subtitle canvas before React receives the new selection.
+  const latestSubtitle = useRef({
+    selected: selectedSubtitleStreamId,
+    requested: selectedSubtitleStreamId,
+  });
+  if (latestSubtitle.current.selected !== selectedSubtitleStreamId || trackActionError != null)
+    latestSubtitle.current = {
+      selected: selectedSubtitleStreamId,
+      requested: selectedSubtitleStreamId,
+    };
   const selectSubtitle = (id: string | null) => {
+    latestSubtitle.current.requested = id;
     if (onResetTrack && defaultTracks?.subtitle === id) onResetTrack("subtitle");
     else onSelectSubtitle(id);
   };
@@ -399,13 +410,13 @@ export const MediaPlayer = ({
     },
     onSubtitle: (action) => {
       if (action === "off") {
-        if (selectedSubtitleStreamId !== null || loadingSubtitleStreamId !== null)
+        if (latestSubtitle.current.requested !== null || loadingSubtitleStreamId !== null)
           selectSubtitle(null);
         return;
       }
       if (!subtitleStreams.length || loadingSubtitleStreamId !== null) return;
       const choices = [null, ...subtitleStreams.map((stream) => stream.id)];
-      const index = choices.indexOf(selectedSubtitleStreamId);
+      const index = choices.indexOf(latestSubtitle.current.requested);
       const delta = action === "next" ? 1 : -1;
       selectSubtitle(choices[(index + delta + choices.length) % choices.length] ?? null);
     },

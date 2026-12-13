@@ -682,6 +682,8 @@ export class PlayerController extends EventEmitter {
     try {
       await this.element.request(command);
       this.assertActive(active.session.sessionId);
+      if (command.kind === "seek")
+        active.media.subtitles?.setPosition(this.requireState().positionSeconds);
     } finally {
       active.motionRevision += 1;
       active.pendingMotion -= 1;
@@ -807,6 +809,7 @@ export class PlayerController extends EventEmitter {
         ended,
         downloadedRanges: this.downloadedRanges(active, state.durationSeconds),
       };
+      active.media.subtitles?.setPosition(next.positionSeconds);
       const adaptive = active.media.adaptive;
       if (adaptive !== null) {
         adaptive.setPosition(next.positionSeconds);

@@ -14,7 +14,6 @@ import {
   type AudioOutput,
   adaptiveRenditionsFor,
   hdrTransfer,
-  isTextSubtitle,
   type PlaybackDelivery,
   type PlaybackProcessing,
   type PlayerQuality,
@@ -37,6 +36,7 @@ import {
 import { startupRanges } from "./MediaPreload";
 import type { PlaybackBridge } from "./PlaybackBridge";
 import type { PlaybackClient } from "./PlaybackClient";
+import type { SubtitleReader } from "./SubtitleReader";
 
 export interface HeldMedia {
   readonly file: MediaFile;
@@ -99,7 +99,7 @@ export class DesktopMediaSource {
   paused = true;
   audioId: string | null;
   subtitleId: string | null;
-  private decodedTextId: string | null = null;
+  subtitles: SubtitleReader | null = null;
   info: SourceInfo | null = null;
   inputVideo: SourceInfo["inputVideo"] = null;
   measuredFrameRate: number | null = null;
@@ -382,16 +382,12 @@ export class DesktopMediaSource {
     const selected = this.streams.find((stream) => stream.id === streamId && stream.kind === kind);
     if (streamId !== null && !selected) throw new Error("Stream is unavailable");
     if (this.ready && (kind === "audio" ? this.audioId : this.subtitleId) === streamId) return;
-    if (
-      this.ready &&
-      kind === "subtitle" &&
-      this.decodedTextId &&
-      (streamId === null || streamId === this.decodedTextId)
-    ) {
+    if (kind === "subtitle") {
       this.subtitleId = streamId;
+      if (this.ready) this.selectSubtitle(position);
       return;
     }
-    if (kind === "audio" && selected && this.ready && this.playsOriginal) {
+    if (selected && this.ready && this.playsOriginal) {
       const previous = this.audioId;
       this.audioId = streamId;
       try {
@@ -404,8 +400,7 @@ export class DesktopMediaSource {
       }
       return;
     }
-    if (kind === "audio") this.audioId = streamId;
-    else this.subtitleId = streamId;
+    this.audioId = streamId;
     await this.applySelection(position);
   }
 
@@ -442,10 +437,16 @@ export class DesktopMediaSource {
     }
   }
 
+  private selectSubtitle(position: number) {
+    const track = this.streams.find((stream) => stream.id === this.subtitleId);
+    this.subtitles?.select(track?.ordinal, position, this.offset, this.options.element);
+  }
+
   private releaseSource() {
     this.loadAbort?.abort();
     this.loadAbort = null;
-    this.decodedTextId = null;
+    this.subtitles?.close();
+    this.subtitles = null;
     this.options.element.stop();
     this.adaptive?.close();
     this.adaptive = null;
@@ -584,7 +585,6 @@ export class DesktopMediaSource {
         let source = registered.url;
         this.info = null;
         if (this.playsOriginal) {
-          const subtitle = session.streams.find((stream) => stream.id === this.subtitleId);
           const decoder = await decodeSource(
             {
               url: source,
@@ -594,7 +594,6 @@ export class DesktopMediaSource {
               container: session.media?.container ?? null,
               position,
               audio: audios[audioIndex]?.ordinal ?? null,
-              subtitle: subtitle?.ordinal ?? null,
               stereo: this.audioOutput === "stereo",
               force: this.forceDecode,
               accelerate: this.accelerate,
@@ -604,16 +603,14 @@ export class DesktopMediaSource {
             throw transferError ?? cause;
           });
           assertCurrent();
-          this.decodedTextId = subtitle && isTextSubtitle(subtitle.codec) ? subtitle.id : null;
+          this.subtitles = decoder.subtitles;
           this.info = decoder.info;
           this.inputVideo = decoder.info.inputVideo;
           const open = decoder.open;
           if (open) {
             const output = bridge.register({
               open: () => {
-                const stream = open((cue) => {
-                  if (!abort.signal.aborted) element.cue(cue);
-                });
+                const stream = open();
                 stream.once("error", () => {
                   if (abort.signal.aborted) return;
                   const error = new MediaDecodeFailure("FFmpeg could not decode this file");
@@ -655,6 +652,7 @@ export class DesktopMediaSource {
           await element.request({ kind: "pause", paused: appliedPause });
           assertCurrent();
         } while (appliedPause !== this.paused);
+        this.selectSubtitle(position);
         this.options.diagnostics.record("media_delivery", {
           transcoded: converted,
           ...this.processing,

@@ -1,22 +1,15 @@
 import { execFile, spawn } from "node:child_process";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
-import {
-  hdrToSdr,
-  hdrTransfer,
-  type MediaCommand,
-  type PlaybackProcessing,
-  type VideoFormat,
-} from "@lumen/contracts";
+import { hdrToSdr, hdrTransfer, type PlaybackProcessing, type VideoFormat } from "@lumen/contracts";
+import { SubtitleReader } from "./SubtitleReader";
 import { type Acceleration, videoAcceleration, videoOptions } from "./VideoAcceleration";
 
 export interface DecodeRequest {
   url: string;
   position: number;
   audio: number | null;
-  subtitle: number | null;
   stereo: boolean;
   force: boolean;
   accelerate?: boolean;
@@ -27,7 +20,7 @@ export interface DecodeRequest {
   container?: string | null;
 }
 
-type Stream = {
+export type Stream = {
   index: number;
   codec_name: string;
   codec_tag_string?: string;
@@ -62,7 +55,6 @@ export interface SourceInfo {
   inputVideo: VideoFormat | null;
   outputVideo: VideoFormat | null;
 }
-type Cue = Extract<MediaCommand, { kind: "cue" }>;
 const run = promisify(execFile);
 const tool = (directory: string | null, name: string) =>
   directory === null ? name : join(directory, process.platform === "win32" ? `${name}.exe` : name);
@@ -76,69 +68,6 @@ export async function ffmpegVersion(directory: string | null) {
     return /ffmpeg version (\S+)/.exec(stdout)?.[1] ?? "Unavailable";
   } catch {
     return "Unavailable";
-  }
-}
-
-const seconds = (value: string) =>
-  value
-    .replace(",", ".")
-    .split(":")
-    .reduce((n, part) => n * 60 + Number(part), 0);
-
-async function captions(
-  stream: Readable,
-  position: number,
-  ass: boolean,
-  fontSizes: number[],
-  send: (cue: Cue) => void,
-) {
-  // Send the script's styles once, with the first cue that survives the seek.
-  let header: string | null = ass ? "" : null;
-  let block = "";
-  // FFmpeg writes attachments in stream order before the first subtitle packet.
-  const fonts = fontSizes.map((size) => new Uint8Array(size));
-  let index = 0,
-    offset = 0;
-  const decoder = new StringDecoder("utf8");
-  for await (let bytes of stream) {
-    while (bytes.length) {
-      const font = fonts[index];
-      if (!font) break;
-      const count = Math.min(font.length - offset, bytes.length);
-      font.set(bytes.subarray(0, count), offset);
-      offset += count;
-      bytes = bytes.subarray(count);
-      if (offset === font.length) {
-        index++;
-        offset = 0;
-      }
-    }
-    if (!bytes.length) continue;
-    block += decoder.write(bytes).replaceAll("\r", "");
-    if (block.length > 1024 * 1024) throw new Error("Subtitle cue too large");
-    const parts = block.split(ass ? "\n" : "\n\n");
-    block = parts.pop() ?? "";
-    for (const cue of parts) {
-      if (ass && !cue.startsWith("Dialogue:")) {
-        if (header !== null && header.length + cue.length < 1024 * 1024) header += `${cue}\n`;
-        continue;
-      }
-      const [, times, ...lines] = cue.split("\n");
-      const [from, to] = ass ? cue.split(",", 3).slice(1) : (times?.split(" --> ") ?? []);
-      if (!from || !to) continue;
-      const start = Math.max(0, seconds(from) - position),
-        end = seconds(to) - position;
-      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
-        send({
-          kind: "cue",
-          start,
-          end,
-          text: ass ? cue : lines.join("\n"),
-          ...(header === null ? {} : { ass: { header, offset: position, fonts } }),
-        });
-        header = null;
-      }
-    }
   }
 }
 
@@ -198,14 +127,13 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-i",
     request.url,
   ];
-  const subtitlePreroll = request.subtitle === null ? 0 : Math.min(request.position, 5);
   const probeH264 =
     !request.force &&
     request.position > 0 &&
     request.videoCodec === "h264" &&
     (!request.container || request.container === "mkv");
   // Include audio before the target even when it falls exactly on a keyframe.
-  const preroll = probeH264 ? Math.max(0.25, subtitlePreroll) : subtitlePreroll;
+  const preroll = probeH264 ? 0.25 : 0;
   const seekAt = Math.max(0, request.position - preroll);
   const probeSeek = probeH264 || (canCopySeek(request.videoCodec) && !request.force && seekAt > 0);
   const { stdout: json } = await run(
@@ -231,14 +159,11 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   const video = streams.find((s) => s.codec_type === "video" && !s.disposition.attached_pic);
   const audios = streams.filter((s) => s.codec_type === "audio");
   const audio = audios.find((s) => s.index === request.audio) ?? audios[0];
-  const subtitle = streams.find((s) => s.codec_type === "subtitle" && s.index === request.subtitle);
-  const bitmap =
-    subtitle &&
-    ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"].includes(subtitle.codec_name);
+  const subtitles = new SubtitleReader(ffmpeg, input, streams);
   const [n, d] = video?.avg_frame_rate?.split("/").map(Number) ?? [];
   const frameRate = n && d ? n / d : null;
   const hdr = hdrTransfer(video?.color_transfer);
-  const codec = video && !request.force && !hdr && !bitmap ? videoCodec(video) : undefined;
+  const codec = video && !request.force && !hdr ? videoCodec(video) : undefined;
   const webm =
     format.format_name.startsWith("matroska") &&
     (video?.codec_name === "vp8" || video?.codec_name === "vp9") &&
@@ -251,7 +176,6 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     !request.force &&
     compatibleAudio &&
     audios.length <= 1 &&
-    !subtitle &&
     !downmix &&
     (webm || /^(mov|ogg|mp3|wav|flac)/.test(format.format_name)) &&
     (!video ||
@@ -375,7 +299,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
           }
         : inputVideo,
   };
-  if (!local) return { info, open: null };
+  if (!local) return { info, open: null, subtitles };
   const filters: string[] = [];
   if (hdr !== null) {
     const { stdout: scale } = await run(ffmpeg, ["-hide_banner", "-h", "filter=scale"], options);
@@ -384,7 +308,6 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       display &&
       video?.width &&
       video.height &&
-      !bitmap &&
       (video.width > display.width || video.height > display.height)
     )
       filters.push(
@@ -403,34 +326,13 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "-filter_complex_threads",
     "4",
   ];
-  // A line can start before the nearest video keyframe.
-  const textPreroll = subtitle && !bitmap ? subtitlePreroll : 0;
-  const inputStart = h264Seek ? Math.max(0, seekAt - origin) : request.position - textPreroll;
+  const inputStart = h264Seek ? Math.max(0, seekAt - origin) : request.position;
   if (copyVideo && !h264Seek && inputStart > 0) args.push("-seek_timestamp", "1");
   if (inputStart > 0) args.push("-ss", inputStart.toFixed(6));
-  const ass = subtitle?.codec_name === "ass" || subtitle?.codec_name === "ssa";
-  const fontSizes: number[] = [];
-  if (ass) {
-    let remaining = 16 * 1024 * 1024;
-    for (const stream of streams) {
-      if (
-        stream.codec_type !== "attachment" ||
-        !/\.(ttf|otf|ttc|otc)$/iu.test(stream.tags?.filename ?? "")
-      )
-        continue;
-      const size = stream.extradata_size ?? 0;
-      if (size <= 0 || size > remaining || fontSizes.length >= 64) continue;
-      remaining -= size;
-      fontSizes.push(size);
-      args.push(`-dump_attachment:${stream.index}`, "pipe:2");
-    }
-  }
   if (video && !copyVideo && request.accelerate)
     info.acceleration = await videoAcceleration(ffmpeg, video, signal);
   const encoding =
-    video && !copyVideo
-      ? videoOptions(video, info.acceleration, info.frameRate, filters, !!bitmap)
-      : null;
+    video && !copyVideo ? videoOptions(video, info.acceleration, info.frameRate, filters) : null;
   args.push(...(encoding?.input ?? []), ...input);
   // FFmpeg can seek a GOP earlier than ffprobe for B-frames. Trim on the source
   // clock and write both tracks' decode times relative to the same origin.
@@ -444,25 +346,15 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       "0",
     );
   // Cut copied alternates before the requested frame when video is re-encoded.
-  else if (!copyVideo && (textPreroll > 0 || (inputStart > 0 && alternates.length)))
-    args.push("-ss", String(textPreroll));
+  else if (!copyVideo && inputStart > 0 && alternates.length) args.push("-ss", "0");
   if (video) {
-    if (bitmap)
-      args.push(
-        "-filter_complex",
-        filters.length
-          ? `[0:${video.index}]${filters.join(",")}[picture];[picture][0:${subtitle.index}]overlay[v]`
-          : `[0:${video.index}][0:${subtitle.index}]overlay[v]`,
-        "-map",
-        "[v]",
-      );
-    else args.push("-map", `0:${video.index}`);
+    args.push("-map", `0:${video.index}`);
     if (!encoding) {
       args.push("-c:v", "copy");
       if (video.codec_name === "hevc") args.push("-tag:v", "hvc1");
     } else {
       args.push(...encoding.output);
-      if (!bitmap && filters.length) args.push("-vf", filters.join(","));
+      if (filters.length) args.push("-vf", filters.join(","));
     }
   }
   // A matrix alone leaves Chromium guessing the transfer curve for untagged SDR.
@@ -503,23 +395,10 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "mp4",
     "pipe:1",
   );
-  if (subtitle && !bitmap)
-    // Keep preroll on the source clock or the SRT muxer shifts every cue to avoid negative times.
-    args.push(
-      "-map",
-      `0:${subtitle.index}`,
-      "-output_ts_offset",
-      String(inputStart),
-      "-flush_packets",
-      "1",
-      // Preserve script resolution, margins, inline overrides and positioning through seeks.
-      ...(ass ? ["-f", "ass", "-ignore_readorder", "1"] : ["-f", "srt"]),
-      "pipe:2",
-    );
-  const open = (onCue: (cue: Cue) => void) => {
+  const open = () => {
     signal.throwIfAborted();
     const child = spawn(ffmpeg, args, {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
       signal,
       killSignal: "SIGKILL",
@@ -538,10 +417,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       { objectMode: false },
     );
     child.once("error", (error) => output.destroy(error));
-    void captions(child.stderr, start, ass, fontSizes, onCue).catch((error: Error) =>
-      output.destroy(error),
-    );
     return output;
   };
-  return { info, open };
+  return { info, open, subtitles };
 }

@@ -56,7 +56,6 @@ for (const codec of ["eac3", "ac3", "dca", "opus", "flac"] as const)
           url: `http://127.0.0.1:${address.port}/file`,
           position: 0,
           audio: 1,
-          subtitle: null,
           stereo,
           force: false,
         };
@@ -64,7 +63,7 @@ for (const codec of ["eac3", "ac3", "dca", "opus", "flac"] as const)
         try {
           const decoder = await prepareSource(input, controller.signal);
           if (!decoder.open) throw new Error("Surround audio needs decoding");
-          const media = await buffer(decoder.open(() => {}));
+          const media = await buffer(decoder.open());
           const params = execFileSync(
             "ffprobe",
             [

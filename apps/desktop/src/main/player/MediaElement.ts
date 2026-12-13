@@ -74,8 +74,8 @@ export class MediaElement {
     this.contents.send("media:command", this.generation, id, command);
   }
 
-  cue(cue: Extract<MediaCommand, { kind: "cue" }>) {
-    if (!this.contents.isDestroyed()) this.send(0, cue);
+  cue(cue: Extract<MediaCommand, { kind: "cue" }> | null) {
+    if (!this.contents.isDestroyed()) this.send(0, cue ?? { kind: "clearSubtitles" });
   }
 
   async supports(type: string, fragmented: boolean) {

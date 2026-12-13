@@ -79,12 +79,13 @@ export type MediaCommand =
   | { kind: "volume"; volume: number; muted: boolean }
   | { kind: "seek"; position: number; bufferedOnly?: boolean }
   | { kind: "speed"; speed: number }
-  | { kind: "sample" | "stop" | "info" }
+  | { kind: "sample" | "stop" | "info" | "clearSubtitles" }
   | {
       kind: "cue";
       start: number;
       end: number;
       text: string;
+      bitmap?: Uint8Array;
       ass?: { header: string; offset: number; fonts: Uint8Array[] };
     };
 

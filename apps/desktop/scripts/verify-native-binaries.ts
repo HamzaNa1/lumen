@@ -61,7 +61,6 @@ if (process.argv.includes("--write-manifest")) {
     url: new URL("/file", server.url).href,
     position: 0,
     audio: 1,
-    subtitle: null,
     stereo: true,
     force: true,
   };
@@ -70,7 +69,7 @@ if (process.argv.includes("--write-manifest")) {
   try {
     const decoder = await prepareSource(input, controller.signal);
     if (!decoder.open) throw new Error("Packaged player did not convert the test clip");
-    const media = await buffer(decoder.open(() => {}));
+    const media = await buffer(decoder.open());
     execFileSync(
       executable("ffmpeg"),
       ["-v", "error", "-xerror", "-i", "pipe:0", "-map", "0:v", "-map", "0:a", "-f", "null", "-"],

@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { connectDesktop, desktopPlayerPage, expect, test } from "./support/desktop";
 import { NetworkProxy } from "./support/proxy";
-import { repository } from "./support/server";
+import { repository, type Server } from "./support/server";
 
 // Normalize the subtitle canvas to a small grid so the same checks cover every display scale.
 const painted = (canvas: Locator, x = 0, y = 0, width = 64, height = 36) =>
@@ -247,6 +247,7 @@ More words
         loadingSubtitleStreamId: null,
       });
       await expect(captions).toHaveText("Third subtitle More words");
+      expect(await heldVideo.evaluate((video) => video.isConnected)).toBe(true);
     }
     for (const track of state?.streams.filter((stream) => stream.kind === "audio") ?? []) {
       await desktop.page.keyboard.press("Shift+Digit3");
@@ -377,6 +378,8 @@ Style: Default,Arial,44,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Wait by the entrance to the garden, Annie{*}-chan{*}.
 Dialogue: 1,0:00:00.00,0:00:03.00,Default,,0,0,0,,{\an8}Above {\i1}the{\i0} picture
+Dialogue: 1,0:00:01.50,0:00:18.00,Default,,0,0,0,,{\pos(960,180)\an5}Station sign
+Dialogue: 1,0:00:01.50,0:00:18.00,Default,,0,0,0,,{\pos(960,480)\an5\fnLumen Test Tile\fs120\bord0}.
 Dialogue: 2,0:00:06.00,0:00:09.00,Default,,0,0,0,,We should hurry back,\Nbefore the last train leaves.
 Dialogue: 0,0:00:06.00,0:00:09.00,Default,,0,0,0,,{\an7\pos(0,0)\clip(500,200,600,300)\bord0\p1}m 0 0 l 1280 0 1280 720 0 720
 Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
@@ -386,7 +389,13 @@ Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
     ...["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=24"],
     ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-i", script],
     ...["-map", "0:v", "-map", "1:a", "-map", "2:s", "-ac", "2"],
-    ...["-c:a", "libopus", "-c:v", "libx264", "-c:s", "copy", "-t", "20"],
+    ...["-c:a", "libopus", "-c:v", "libx264", "-g", "24", "-c:s", "copy", "-t", "20"],
+    ...[
+      "-attach",
+      join(repository, "tests/fixtures/subtitle-tile.ttf"),
+      "-metadata:s:t",
+      "mimetype=application/x-truetype-font",
+    ],
     join(library.path, "Film.mkv"),
   ]);
   await server.scan(admin.accessToken, library.id);
@@ -433,7 +442,165 @@ Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
   });
 
   await expect(layer).toContainText("Positioned");
+  await expect(layer).toContainText("Station sign");
+  await expect.poll(() => painted(canvas, 47, 8, 2, 2)).toBeGreaterThan(0);
+  // Only the attached font draws a period as a full em square.
+  await expect.poll(() => painted(canvas, 46, 22, 1, 1)).toBeGreaterThan(240);
   await expect.poll(() => painted(canvas, 15, 8, 2, 2)).toBeGreaterThan(0);
   expect(await painted(canvas, 27, 12, 1, 1)).toBe(0);
+  await test
+    .info()
+    .attach("ASS after seek", { body: await page.screenshot(), contentType: "image/png" });
+  await page.evaluate(() => window.lumen.player.stop());
+});
+
+async function pauseFilm(page: Page, server: Server) {
+  await connectDesktop(page, server);
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+  await expect
+    .poll(() => page.evaluate(() => window.lumen.player.state()))
+    .toMatchObject({ paused: false });
+  const state = await page.evaluate(() => window.lumen.player.state());
+  if (!state) throw new Error("Missing playback");
+  const seek = (t: number) =>
+    page.evaluate(({ id, t }) => window.lumen.player.seek(id, t), { id: state.sessionId, t });
+  const select = (track: string | null) =>
+    page.evaluate(({ id, track }) => window.lumen.player.selectSubtitle(id, track), {
+      id: state.sessionId,
+      track,
+    });
+  await page.evaluate((id) => window.lumen.player.pause(id, true), state.sessionId);
+  return { seek, select, tracks: state.streams.filter((s) => s.kind === "subtitle") };
+}
+
+// A PGS display set draws an opaque white tile in the middle of a transparent 640x360 plane.
+function pgsTile() {
+  const segment = (seconds: number, type: number, data: number[]) => {
+    const header = Buffer.alloc(13);
+    header.write("PG");
+    header.writeUInt32BE(seconds * 90000, 2);
+    header[10] = type;
+    header.writeUInt16BE(data.length, 11);
+    return Buffer.concat([header, Buffer.from(data)]);
+  };
+  const rows = Array.from({ length: 36 }, () => [0, 0xc0, 64, 1, 0, 0]).flat();
+  return Buffer.concat([
+    segment(0, 22, [2, 128, 1, 104, 16, 0, 0, 128, 0, 0, 1, 0, 0, 0, 0, 1, 32, 0, 162]),
+    segment(0, 23, [1, 0, 1, 32, 0, 162, 0, 64, 0, 36]),
+    segment(0, 20, [0, 0, 1, 235, 128, 128, 255]),
+    segment(0, 21, [0, 0, 0, 192, 0, 0, 220, 0, 64, 0, 36, ...rows]),
+    segment(0, 128, []),
+    segment(14, 22, [2, 128, 1, 104, 16, 0, 1, 0, 0, 0, 0]),
+    segment(14, 128, []),
+  ]);
+}
+
+test("bitmap and text tracks switch in place across seeks and a broken cue", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  const bitmap = join(server.root, "tile.sup");
+  const text = join(server.root, "dialogue.srt");
+  await writeFile(bitmap, pgsTile());
+  await writeFile(
+    text,
+    `1
+00:00:00,000 --> 00:00:01,000
+${"x".repeat(1100000)}
+
+2
+00:00:01,000 --> 00:00:15,000
+Still here
+`,
+  );
+  execFileSync("ffmpeg", [
+    ...["-v", "error", "-i", join(repository, "tests/fixtures/playback.mp4")],
+    ...["-itsoffset", "1", "-i", bitmap, "-i", text],
+    ...["-map", "0:v", "-map", "0:a", "-map", "1:s", "-map", "2:s", "-c", "copy"],
+    join(library.path, "Film.mkv"),
+  ]);
+  await server.scan(admin.accessToken, library.id);
+  const { page } = desktop;
+  const { seek, select, tracks } = await pauseFilm(page, server);
+  const [pgs, srt] = tracks;
+  if (!pgs || !srt) throw new Error("Missing subtitles");
+  await seek(11);
+  const video = await page.locator("video").elementHandle();
+  await select(pgs.id);
+  expect(await video.evaluate((v) => v.isConnected)).toBe(true);
+  const canvas = page.locator("canvas.player-bitmap");
+  await expect.poll(() => painted(canvas, 31, 17, 2, 2)).toBeGreaterThan(240);
+  expect(await painted(canvas, 0, 0, 25, 36)).toBe(0);
+  await test
+    .info()
+    .attach("PGS after seek", { body: await page.screenshot(), contentType: "image/png" });
+  await seek(16);
+  await expect.poll(() => painted(canvas)).toBe(0);
+  await seek(11);
+  await expect.poll(() => painted(canvas, 31, 17, 2, 2)).toBeGreaterThan(240);
+  await select(srt.id);
+  await expect(canvas).toHaveCount(0);
+  await expect(page.locator(".player-subtitles")).toHaveText("Still here");
+  await expect.poll(() => painted(page.locator("canvas.player-text"))).toBeGreaterThan(0);
+  await select(null);
+  await expect(page.locator(".player-subtitles")).toHaveCount(0);
+  expect(await video.evaluate((v) => v.isConnected)).toBe(true);
+  await page.evaluate(() => window.lumen.player.stop());
+});
+
+test("direct playback drops old text cues and restores them on a backward seek", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  const text = join(server.root, "dialogue.srt");
+  await writeFile(
+    text,
+    `1
+00:00:01,000 --> 00:00:10,000
+Start
+
+2
+00:00:43,000 --> 00:00:50,000
+Middle
+
+3
+00:01:05,000 --> 00:02:28,000
+End
+`,
+  );
+  execFileSync("ffmpeg", [
+    ...["-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=5:d=150", "-i", text],
+    ...["-map", "0:v", "-map", "1:s", "-c:v", "libx264", "-g", "10", "-c:s", "mov_text"],
+    join(library.path, "Film.mp4"),
+  ]);
+  await server.scan(admin.accessToken, library.id);
+  const { page } = desktop;
+  const { seek, select, tracks } = await pauseFilm(page, server);
+  const [sub] = tracks;
+  if (!sub) throw new Error("Missing subtitle");
+  await select(sub.id);
+  const video = await page.locator("video").elementHandle();
+  const cues = () =>
+    video.evaluate(
+      (v) =>
+        v instanceof HTMLVideoElement &&
+        Array.from(v.textTracks[0]?.cues ?? [], (cue) => (cue as VTTCue).text),
+    );
+  await expect.poll(cues).toEqual(["Start", "Middle"]);
+  for (const [t, line] of [
+    [45, "Middle"],
+    [141, "End"],
+    [5, "Start"],
+  ] as const) {
+    await seek(t);
+    await expect(page.locator(".player-subtitles")).toHaveText(line);
+    if (t === 45) await expect.poll(cues).toEqual(["Middle", "End"]);
+    expect(await video.evaluate((v) => v.isConnected)).toBe(true);
+  }
   await page.evaluate(() => window.lumen.player.stop());
 });
