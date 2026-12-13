@@ -123,10 +123,18 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         const bufferedVideo = await page.locator("video").elementHandle();
         const position = async () =>
           (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds;
+        const frame = 1 / (kind === "server" ? 30 : 24);
+        const settledTime = () =>
+          bufferedVideo.evaluate((video) =>
+            video instanceof HTMLVideoElement && !video.seeking ? video.currentTime : -1,
+          );
         await page.keyboard.press(".");
-        await expect.poll(position).toBeCloseTo(target + 1 / (kind === "server" ? 30 : 24), 3);
+        await expect.poll(settledTime).toBeCloseTo(frame, 3);
+        // Wait for the player to sample the element's rounded time before reversing.
+        await expect.poll(position).toBe(target + (await settledTime()));
         await page.keyboard.press(",");
-        await expect.poll(position).toBeCloseTo(target, 3);
+        await expect.poll(position).toBe(target);
+        await expect.poll(settledTime).toBe(0);
         expect(
           await bufferedVideo.evaluate(
             (video) => video instanceof HTMLVideoElement && video.isConnected && video.paused,

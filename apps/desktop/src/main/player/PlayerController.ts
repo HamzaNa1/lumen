@@ -358,10 +358,15 @@ export class PlayerController extends EventEmitter {
     const state = this.requireState();
     if (!active.media.ready || !state.paused) return state;
     const fps = active.media.info?.frameRate ?? active.media.measuredFrameRate ?? 24;
-    return this.seek(
-      sessionId,
-      Math.max(0, Math.min(state.durationSeconds ?? Infinity, state.positionSeconds + step / fps)),
-    );
+    // Chromium truncates currentTime to microseconds. Restore that fraction on each step
+    // so stepping back to the first buffered frame doesn't restart the conversion.
+    const elapsed = state.positionSeconds - active.media.offset;
+    const frame = Math.round(elapsed * fps);
+    const target =
+      Math.abs(elapsed - frame / fps) < 1e-6
+        ? active.media.offset + (frame + step) / fps
+        : state.positionSeconds + step / fps;
+    return this.seek(sessionId, Math.max(0, Math.min(state.durationSeconds ?? Infinity, target)));
   }
 
   // A slow sample must not block a watch group change behind the current buffer check.
