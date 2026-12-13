@@ -441,6 +441,9 @@ export class MediaFile extends EventEmitter {
     for (let chunk = first; chunk <= last; chunk += 1) {
       if (this.isHeld(chunk)) continue;
       const offset = Math.max(position, this.disk.startOf(chunk));
+      // A warm range can cover the rest of this chunk without holding its prefix.
+      const partial = this.partial.get(chunk);
+      if (partial && partial[0] <= offset && partial[1] === this.memory.endOf(chunk)) continue;
       if (!this.covered(offset)) this.demand(offset);
       return;
     }

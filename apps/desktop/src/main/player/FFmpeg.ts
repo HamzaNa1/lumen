@@ -132,8 +132,9 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     request.position > 0 &&
     request.videoCodec === "h264" &&
     (!request.container || request.container === "mkv");
-  // Include audio before the target even when it falls exactly on a keyframe.
-  const preroll = probeH264 ? 0.25 : 0;
+  // Allow one AAC packet at 8 kHz. FFmpeg also seeks back for reordered video,
+  // so a longer lead can make it fetch the entire preceding group of pictures.
+  const preroll = probeH264 ? 1024 / 8000 : 0;
   const seekAt = Math.max(0, request.position - preroll);
   const probeSeek = probeH264 || (canCopySeek(request.videoCodec) && !request.force && seekAt > 0);
   const { stdout: json } = await run(

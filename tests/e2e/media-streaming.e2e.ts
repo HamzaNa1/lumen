@@ -388,7 +388,10 @@ test("what a player reads before its first frame is fetched at once, to the byte
       expect((await stream.read(start, end)).equals(media.subarray(start, end))).toBe(true);
     // The way the player resumes a Matroska file: its headers, the index at the end, then the cluster.
     await matches(0, 4096);
+    await matches(size - 7000, size - 4000);
     await matches(size - 7000, size);
+    // Reopening the index after the probe must not fetch the enclosing chunk.
+    expect(stream.asked).not.toContain(19 * CHUNK);
     await matches(at - 100 * 1024, at + 300 * 1024);
     // Seeking around asks for more places than a player may fetch at once.
     for (const chunk of [3, 6, 9, 16]) await stream.readThenLeave(chunk * CHUNK, 64 * 1024);
