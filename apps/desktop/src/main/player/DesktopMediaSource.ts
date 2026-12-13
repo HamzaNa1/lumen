@@ -536,6 +536,7 @@ export class DesktopMediaSource {
             {
               url: source,
               display: element.display,
+              supports: (type, fragmented) => element.supports(type, fragmented),
               videoCodec: session.media?.video?.codec ?? null,
               position,
               audio: audios[audioIndex]?.ordinal ?? null,
@@ -578,6 +579,7 @@ export class DesktopMediaSource {
             url: source,
             position: position - this.offset,
             adaptive: adaptive !== null,
+            expectVideo: this.info?.hasVideo ?? false,
             measureFrames: this.info?.frameRate == null && this.measuredFrameRate === null,
             fragmentType: converted
               ? fragmentType(this.conversion.video !== "none", audios.length > 0)

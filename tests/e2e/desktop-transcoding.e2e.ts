@@ -8,14 +8,14 @@ import { mediaWire } from "./support/media-wire";
 import { latch, NetworkProxy } from "./support/proxy";
 import { repository } from "./support/server";
 
-// Fail one local output at the real media element, then let the server conversion play.
+// Reject the specified number of outputs at the real media element.
 // Keep routing active while Chromium starts the fallback request. Removing the last
 // route during that handoff can abort it before the bridge receives it.
-const rejectFirstDecode = (page: import("@playwright/test").Page) => {
-  let rejected = false;
+const rejectDecodes = (page: import("@playwright/test").Page, count = 1) => {
+  let rejected = 0;
   return page.route("**/file", (route) => {
-    if (rejected) return route.continue();
-    rejected = true;
+    if (rejected >= count) return route.fallback();
+    rejected++;
     return route.fulfill({ contentType: "video/mp4", body: "invalid" });
   });
 };
@@ -96,7 +96,7 @@ test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", 
       { codec_name: "opus" },
     ]);
   }
-  await rejectFirstDecode(page);
+  await rejectDecodes(page);
   await page.evaluate((id) => window.lumen.player.start(id), film.id);
   await expect
     .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
@@ -109,6 +109,109 @@ test("the desktop plays 10-bit AV1 and Opus from Matroska without re-encoding", 
   expect(delivery.kind).toBe("original");
   await page.evaluate(() => window.lumen.player.stop());
 });
+
+test("desktop plays VP8 and Vorbis directly from WebM", async ({ server, admin, desktop }) => {
+  await server.library(admin.accessToken, "movies", [], { "Film.webm": "playback.webm" });
+  const { page } = desktop;
+  await connectDesktop(page, server);
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+  await expect
+    .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeGreaterThan(0);
+  expect(await page.locator("video").evaluate((v: HTMLVideoElement) => v.currentSrc)).toMatch(
+    /^http:/,
+  );
+  await page.evaluate(() => window.lumen.player.stop());
+});
+
+for (const [encoder, codec, type, depth] of [
+  ["libvpx-vp9", "vp9", "vp09.02.10.10", 10],
+  ["libx265", "hevc", "hvc1.2.4.L30.B0", 10],
+  ["libx264", "h264", "avc1.6e000a", 10],
+  ["libx264", "h264", "avc1.64000a", 8],
+] as const)
+  test(`desktop preserves supported ${depth}-bit ${codec} in Matroska and recovers from a rejected copy`, async ({
+    server,
+    admin,
+    desktop,
+  }) => {
+    const library = await server.library(admin.accessToken, "movies", []);
+    const file = join(library.path, "Film.mkv");
+    const pixelFormat = depth === 10 ? "yuv420p10le" : "yuv420p";
+    await encode(
+      [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24"],
+        ...["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "4"],
+        ...["-pix_fmt", pixelFormat, "-c:v", encoder, "-threads", "2", "-c:a", "aac"],
+        ...(codec === "hevc" ? ["-x265-params", "log-level=error"] : []),
+      ],
+      file,
+    );
+    await server.scan(admin.accessToken, library.id);
+    const [film] = await server.items(admin.accessToken, library.id);
+    if (!film) throw new Error("Missing movie");
+    const { page } = desktop;
+    await connectDesktop(page, server);
+    const supported = await page.evaluate(
+      (codec) => MediaSource.isTypeSupported(`video/mp4; codecs="${codec}, mp4a.40.2"`),
+      type,
+    );
+    const probe = (source: string | Buffer) =>
+      JSON.parse(
+        execFileSync(
+          "ffprobe",
+          [
+            ...["-v", "error", "-select_streams", "v:0", "-show_data_hash", "sha256"],
+            ...[
+              "-show_entries",
+              "stream=codec_name,pix_fmt:packet=data_hash,pts_time",
+              "-of",
+              "json",
+            ],
+            typeof source === "string" ? source : "pipe:0",
+          ],
+          { encoding: "utf8", ...(typeof source === "string" ? {} : { input: source }) },
+        ),
+      );
+    let media: Buffer | undefined;
+    await page.route("**/file", async (route) => {
+      const response = await route.fetch();
+      media = await response.body();
+      await route.fulfill({ response });
+    });
+    const play = async (retry = false) => {
+      media = undefined;
+      if (retry) await page.evaluate((id) => window.lumen.player.start(id), film.id);
+      else {
+        await page.getByRole("link", { name: "movies", exact: true }).click();
+        await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+        await expect
+          .poll(() => page.evaluate(() => window.lumen.player.state()))
+          .toMatchObject({ paused: false });
+      }
+      const state = await page.evaluate(() => window.lumen.player.state());
+      if (!state) throw new Error("Missing playback");
+      await expect
+        .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
+        .toBeGreaterThan(0);
+      const info = await page.evaluate((id) => window.lumen.player.info(id), state.sessionId);
+      expect(info.delivery.kind).toBe("original");
+      if (!media) throw new Error("Missing media");
+      return probe(media);
+    };
+    const encoded = [{ codec_name: "h264", pix_fmt: "yuv420p" }];
+    const first = await play();
+    if (supported) {
+      expect(first.streams).toEqual([{ codec_name: codec, pix_fmt: pixelFormat }]);
+      expect(first.packets).toEqual(probe(file).packets);
+      await rejectDecodes(page);
+      const retry = await play(true);
+      expect(retry.streams).toEqual(encoded);
+      expect(retry.packets).not.toEqual(first.packets);
+    } else expect(first.streams).toEqual(encoded);
+    await page.evaluate(() => window.lumen.player.stop());
+  });
 
 for (const kind of ["video", "audio", "both", "server"] as const)
   test(`desktop converts media (${kind}), seeks and closes playback`, async ({
@@ -421,7 +524,7 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
     try {
       await connectDesktop(page, proxy);
       const overlay = await desktopPlayerPage(desktop.app);
-      if (scenario !== "runtime-disabled") await rejectFirstDecode(page);
+      if (scenario !== "runtime-disabled") await rejectDecodes(page, 2);
       await page.getByRole("link", { name: "movies", exact: true }).click();
       await page
         .getByRole("button", { name: "Play Film", exact: true })
@@ -432,6 +535,7 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
           .poll(() => page.evaluate(() => window.lumen.player.state()))
           .toMatchObject({ paused: false });
         expect(proxy.requests.some((request) => request.path.includes("transcode=1"))).toBe(false);
+        await rejectDecodes(page);
         await page.locator("video").evaluate((video: HTMLVideoElement) => {
           // An unreachable URL can report a network failure instead of a decoder failure.
           video.src = URL.createObjectURL(new Blob(["invalid"], { type: "video/mp4" }));
@@ -625,7 +729,7 @@ test("desktop Auto starts on converted pieces and a seek keeps it there", async 
       choice: "auto",
       playing: expect.stringMatching(/^\d+p$/u),
     });
-    await rejectFirstDecode(page);
+    await rejectDecodes(page);
     await expect(
       page.evaluate((id) => window.lumen.player.selectQuality(id, "original"), sessionId),
     ).rejects.toThrow();

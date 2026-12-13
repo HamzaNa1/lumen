@@ -59,12 +59,14 @@ export const IpcRequest = Schema.Union([
 export type IpcRequest = Schema.Schema.Type<typeof IpcRequest>;
 
 export type MediaCommand =
+  | { kind: "supports"; type: string; fragmented: boolean }
   | {
       kind: "load";
       url: string;
       position: number;
       adaptive: boolean;
       fragmentType: string | null;
+      expectVideo: boolean;
       measureFrames: boolean;
       volume: number;
       muted: boolean;
@@ -108,5 +110,6 @@ export interface MediaReply {
   generation: number;
   id: number;
   sample: MediaSample | null;
+  supported?: boolean;
   error?: "decode" | "network" | "unloaded" | "cancelled" | "unbuffered";
 }

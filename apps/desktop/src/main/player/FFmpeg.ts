@@ -15,11 +15,13 @@ export interface DecodeRequest {
   directory: string | null;
   display?: { width: number; height: number };
   videoCodec?: string | null;
+  supports?: (type: string, fragmented: boolean) => Promise<boolean>;
 }
 
 type Stream = {
   index: number;
   codec_name: string;
+  codec_tag_string?: string;
   codec_type: string;
   tags?: { filename?: string };
   extradata_size?: number;
@@ -40,6 +42,7 @@ type Stream = {
 export interface SourceInfo {
   local: boolean;
   canForceDecode: boolean;
+  hasVideo: boolean;
   start: number;
   outputType: string | null;
   frameRate: number | null;
@@ -135,6 +138,34 @@ export const fragmentType = (
 ) =>
   `${video ? "video" : "audio"}/mp4; codecs="${[video && videoCodec, audio && audioCodec].filter(Boolean).join(", ")}"`;
 
+function videoCodec(video: Stream) {
+  const { codec_name, pix_fmt, profile, level } = video;
+  if (pix_fmt !== "yuv420p" && pix_fmt !== "yuvj420p" && pix_fmt !== "yuv420p10le") return;
+  const depth = pix_fmt === "yuv420p10le" ? "10" : "08";
+  if (codec_name === "av1" && profile === "Main")
+    return `av01.0.${String(level ?? 8).padStart(2, "0")}M.${depth}`;
+  if (codec_name === "vp8" && depth === "08") return "vp8";
+  if (codec_name === "vp9") {
+    const id = depth === "10" ? 2 : 0;
+    if (profile === `Profile ${id}`)
+      return `vp09.0${id}.${level && level > 0 ? level : 10}.${depth}`;
+  }
+  if (codec_name === "hevc" && level && level > 0) {
+    if (profile === "Main" && depth === "08") return `hvc1.1.6.L${level}.B0`;
+    if (profile === "Main 10") return `hvc1.2.4.L${level}.B0`;
+  }
+  if (codec_name === "h264") {
+    const suffix = level && level > 0 ? level.toString(16).padStart(2, "0") : "33";
+    if (profile === "High 10") return `avc1.6e00${suffix}`;
+    if (depth !== "08") return;
+    if (profile === "High") return `avc1.6400${suffix}`;
+    if (profile === "Main") return `avc1.4d00${suffix}`;
+    if (profile === "Baseline" || profile === "Constrained Baseline") return `avc1.4200${suffix}`;
+  }
+}
+
+const canCopySeek = (codec: string | null | undefined) => codec === "av1" || codec === "vp9";
+
 // Do not start FFmpeg until the bridge has a reader. Bound the probe and keep the
 // media on a backpressured pipe, even for an offline file.
 export async function prepareSource(request: DecodeRequest, signal: AbortSignal) {
@@ -159,7 +190,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   // element needs the distance from that frame to the requested position.
   const subtitlePreroll = request.subtitle === null ? 0 : Math.min(request.position, 5);
   const seekAt = request.position - subtitlePreroll;
-  const probeSeek = request.videoCodec === "av1" && !request.force && seekAt > 0;
+  const probeSeek = canCopySeek(request.videoCodec) && !request.force && seekAt > 0;
   const { stdout: json } = await run(
     tool(request.directory, "ffprobe"),
     [
@@ -168,7 +199,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       ...(probeSeek ? ["-read_intervals", `${seekAt}%+#32`] : []),
       "-show_entries",
       (probeSeek ? "packet=stream_index,pts_time,flags:" : "") +
-        "stream=index,codec_name,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,level,avg_frame_rate,extradata_size:stream_tags=filename:stream_disposition=attached_pic:format=format_name,start_time",
+        "stream=index,codec_name,codec_tag_string,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,level,avg_frame_rate,extradata_size:stream_tags=filename:stream_disposition=attached_pic:format=format_name,start_time",
       "-of",
       "json",
       ...input,
@@ -189,53 +220,63 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"].includes(subtitle.codec_name);
   const [n, d] = video?.avg_frame_rate?.split("/").map(Number) ?? [];
   const hdr = hdrTransfer(video?.color_transfer);
-  const compatibleVideo =
-    !video ||
-    (video.codec_name === "h264"
-      ? ["High", "Main", "Baseline", "Constrained Baseline"].includes(video.profile ?? "")
-      : ["av1", "vp9", "vp8"].includes(video.codec_name));
+  const codec = video && !request.force && !hdr && !bitmap ? videoCodec(video) : undefined;
+  const webm =
+    format.format_name.startsWith("matroska") &&
+    (video?.codec_name === "vp8" || video?.codec_name === "vp9") &&
+    (!audio || audio.codec_name === "opus" || audio.codec_name === "vorbis");
   const compatibleAudio =
     !audio || ["aac", "mp3", "opus", "flac", "vorbis", "pcm_s16le"].includes(audio.codec_name);
   const downmix = request.stereo && (audio?.channels ?? 0) > 2;
-  const local =
-    request.force ||
-    hdr !== null ||
-    !compatibleVideo ||
-    !compatibleAudio ||
-    audios.length > 1 ||
-    !!subtitle ||
-    downmix ||
-    !/^(mov|ogg|mp3|wav|flac)/.test(format.format_name);
+  const directCodec = video?.codec_tag_string === "hev1" ? codec?.replace("hvc1", "hev1") : codec;
+  const direct =
+    !request.force &&
+    compatibleAudio &&
+    audios.length <= 1 &&
+    !subtitle &&
+    !downmix &&
+    (webm || /^(mov|ogg|mp3|wav|flac)/.test(format.format_name)) &&
+    (!video ||
+      (directCodec &&
+        (await request.supports?.(
+          `video/${webm ? "webm" : "mp4"}; codecs="${directCodec}"`,
+          false,
+        ))));
+  const local = !direct;
   const copyOpus = audio?.codec_name === "opus" && (audio.channels ?? 0) <= 2;
   const copyAudio = !downmix && (copyOpus || audio?.codec_name === "aac");
   const packet = packets?.find((p) => p.stream_index === video?.index);
   const keyframe = seekAt === 0 ? 0 : Number(packet?.pts_time);
   const canSeek =
     request.position === 0 ||
-    (format.format_name.startsWith("matroska") &&
+    (canCopySeek(video?.codec_name) &&
+      format.format_name.startsWith("matroska") &&
       (seekAt === 0 || packet?.flags?.startsWith("K")) &&
       Math.abs(Number(format.start_time)) <= 0.01 &&
       (!audio || copyAudio) &&
       keyframe >= 0 &&
       keyframe <= seekAt &&
       request.position - keyframe <= 15);
-  const passthrough = !request.force && !hdr && !bitmap && compatibleVideo;
-  const av1 =
-    passthrough &&
+  const copyVideo =
+    local &&
+    codec &&
+    codec !== "vp8" &&
     canSeek &&
-    video?.codec_name === "av1" &&
-    video.profile === "Main" &&
-    (video.pix_fmt === "yuv420p" || video.pix_fmt === "yuv420p10le")
-      ? `av01.0.${String(video.level ?? 8).padStart(2, "0")}M.${video.pix_fmt === "yuv420p" ? "08" : "10"}`
+    (await request.supports?.(
+      fragmentType(true, !!audio, codec, copyOpus && !downmix ? "opus" : undefined),
+      true,
+    ))
+      ? codec
       : undefined;
-  const start = av1 ? keyframe : request.position;
-  const keepAudio = !request.force && copyAudio && (request.position === 0 || !!av1);
+  const start = copyVideo ? keyframe : request.position;
+  const keepAudio = !request.force && copyAudio && (request.position === 0 || !!copyVideo);
   const opus = keepAudio && copyOpus;
   const info: SourceInfo = {
     local,
     start,
-    canForceDecode: !local || !!av1 || opus,
-    outputType: local ? fragmentType(!!video, !!audio, av1, opus ? "opus" : undefined) : null,
+    hasVideo: !!video,
+    canForceDecode: !local || !!copyVideo || keepAudio,
+    outputType: local ? fragmentType(!!video, !!audio, copyVideo, opus ? "opus" : undefined) : null,
     frameRate: n && d ? n / d : null,
     pixelFormat: video?.pix_fmt ?? null,
     primaries: video?.color_primaries ?? null,
@@ -272,7 +313,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   // A line can start before the nearest video keyframe.
   const preroll = subtitle && !bitmap ? subtitlePreroll : 0;
   const inputStart = request.position - preroll;
-  if (av1 && inputStart > 0) args.push("-seek_timestamp", "1");
+  if (copyVideo && inputStart > 0) args.push("-seek_timestamp", "1");
   if (inputStart > 0) args.push("-ss", String(inputStart));
   const ass = subtitle?.codec_name === "ass" || subtitle?.codec_name === "ssa";
   const fontSizes: number[] = [];
@@ -292,7 +333,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     }
   }
   args.push(...input);
-  if (preroll > 0 && !av1) args.push("-ss", String(preroll));
+  if (preroll > 0 && !copyVideo) args.push("-ss", String(preroll));
   if (video) {
     if (!hdr && !bitmap) filters.push("scale=ceil(iw/2)*2:ceil(ih/2)*2");
     if (bitmap)
@@ -305,9 +346,10 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
         "[v]",
       );
     else args.push("-map", `0:${video.index}`);
-    if (av1 || (passthrough && request.position === 0 && video.codec_name === "h264"))
+    if (copyVideo) {
       args.push("-c:v", "copy");
-    else
+      if (video.codec_name === "hevc") args.push("-tag:v", "hvc1");
+    } else
       args.push(
         "-c:v",
         "libx264",
@@ -323,7 +365,12 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       );
   }
   // A matrix alone leaves Chromium guessing the transfer curve for untagged SDR.
-  if (!av1 && video?.color_space === "bt709" && !video.color_primaries && !video.color_transfer)
+  if (
+    (!copyVideo || video?.codec_name === "h264") &&
+    video?.color_space === "bt709" &&
+    !video.color_primaries &&
+    !video.color_transfer
+  )
     args.push(
       "-bsf:v",
       "h264_metadata=colour_primaries=1:transfer_characteristics=13:matrix_coefficients=1",
@@ -342,11 +389,13 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       else if (audio.channel_layout === "5.1(side)") args.push("-channel_layout", "5.1");
     }
   }
+  // Wait for the first fragment so MP4 edit lists account for reordered frames and AAC priming.
+  const moov = adts || (copyVideo && request.position === 0) ? "delay_moov" : "empty_moov";
   args.push(
     "-map_metadata",
     "-1",
     "-movflags",
-    `${adts ? "delay_moov" : "empty_moov"}+default_base_moof+frag_keyframe`,
+    `${moov}+default_base_moof+frag_keyframe`,
     "-frag_duration",
     "500000",
     "-f",

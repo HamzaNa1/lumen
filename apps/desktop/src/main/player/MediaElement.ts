@@ -18,14 +18,14 @@ const failure = (error: MediaReply["error"]) => {
 export class MediaElement {
   private generation = 0;
   private sequence = 0;
-  private pending = new Map<number, (result: MediaSample | Error) => void>();
+  private pending = new Map<number, (result: MediaReply | Error) => void>();
   onFailure: ((error: Error) => void) | null = null;
 
   constructor(private readonly contents: WebContents) {
     const receive = (event: IpcMainEvent, reply: MediaReply) => {
       if (event.sender !== contents || reply.generation !== this.generation) return;
       if (reply.id === 0) this.onFailure?.(failure(reply.error));
-      else this.pending.get(reply.id)?.(reply.sample ?? failure(reply.error));
+      else this.pending.get(reply.id)?.(reply.error ? failure(reply.error) : reply);
     };
     ipcMain.on("media:reply", receive);
     contents.once("destroyed", () => {
@@ -63,15 +63,26 @@ export class MediaElement {
     if (!this.contents.isDestroyed()) this.send(0, cue);
   }
 
-  request(
+  async supports(type: string, fragmented: boolean) {
+    const reply = await this.exchange({ kind: "supports", type, fragmented });
+    return reply.supported === true;
+  }
+
+  async request(command: MediaCommand, timeout?: number): Promise<MediaSample> {
+    const reply = await this.exchange(command, timeout);
+    if (!reply.sample) throw failure(reply.error);
+    return reply.sample;
+  }
+
+  private exchange(
     command: MediaCommand,
     timeout = command.kind === "load" ? 30000 : 3000,
-  ): Promise<MediaSample> {
+  ): Promise<MediaReply> {
     if (this.contents.isDestroyed()) return Promise.reject(failure("unloaded"));
     if (this.pending.size >= 64) return Promise.reject(new Error("Player is busy"));
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
-      const finish = (result: MediaSample | Error) => {
+      const finish = (result: MediaReply | Error) => {
         this.pending.delete(id);
         clearTimeout(timer);
         if (result instanceof Error) reject(result);

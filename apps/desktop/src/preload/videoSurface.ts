@@ -104,6 +104,12 @@ export const releaseVideoSurface = () => {
 const send = (reply: MediaReply) => ipcRenderer.send("media:reply", reply);
 
 ipcRenderer.on("media:command", (_event, revision: number, id: number, command: MediaCommand) => {
+  if (command.kind === "supports") {
+    const supported = command.fragmented
+      ? MediaSource.isTypeSupported(command.type)
+      : document.createElement("video").canPlayType(command.type) !== "";
+    return send({ generation: revision, id, sample: null, supported });
+  }
   const reply = (error?: MediaReply["error"]) =>
     send({
       generation: revision,
@@ -155,6 +161,8 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     video.onloadedmetadata = seekToStart;
     video.oncanplay = () => {
       if (current !== video || !loading || pendingStart || video.seeking) return;
+      // Chromium can discard an unsupported video track and still play the audio.
+      if (command.expectVideo && !video.videoWidth) return fail("decode");
       loading = false;
       reply();
     };
