@@ -500,20 +500,22 @@ for (const converted of [false, true])
     expect((await video.getAttribute("src"))?.includes("transcode=1")).toBe(converted);
     const settings = page.getByRole("button", { name: "Playback settings" });
     const subtitles = page.getByRole("combobox", { name: "Subtitles" });
-    const choose = async (label: RegExp) => {
-      await subtitles.click();
+    const choose = async (label: RegExp | "v") => {
+      if (label !== "v") await subtitles.click();
       const saved = page.waitForResponse((response) => response.url().endsWith("/track-choice"));
-      await page.getByRole("option", { name: label }).click();
+      if (label === "v") await page.keyboard.press("v");
+      else await page.getByRole("option", { name: label }).click();
       const response = await saved;
       expect(response.ok()).toBe(true);
       return (await response.json()).subtitle;
     };
     await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
-    await page.keyboard.press("v");
+    expect(await choose("v")).toBe("off");
     await expect.poll(() => activeSubtitles(page)).toEqual([]);
-    await page.getByRole("button", { name: "Show subtitles", exact: true }).click();
-    await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
     await settings.click();
+    await expect(subtitles).toContainText("Off");
+    await choose(/^English/);
+    await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
     await expect(subtitles).toContainText("English");
     if (!converted) {
       const config = await server.api<Record<string, unknown>>("/admin/transcoding-settings", {
@@ -536,8 +538,10 @@ for (const converted of [false, true])
       await pending;
       await expect(subtitles).toContainText("French");
       await expect(subtitles).toHaveAttribute("aria-busy", "true");
-    }
-    expect(await choose(/^Off/)).toBe("off");
+      await settings.click();
+      expect(await choose("v")).toBe("off");
+      await settings.click();
+    } else expect(await choose(/^Off/)).toBe("off");
     await expect(subtitles).not.toHaveAttribute("aria-busy", "true");
     await expect.poll(() => activeSubtitles(page)).toEqual([]);
     await choose(/^French/);

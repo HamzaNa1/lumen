@@ -13,8 +13,6 @@ import {
 import {
   Activity,
   ArrowLeft,
-  Captions,
-  CaptionsOff,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -142,8 +140,6 @@ interface MediaPlayerProps {
   readonly onFrameStep?: ((step: FrameStep) => void) | undefined;
   readonly onVolume: (volume: number, muted: boolean) => void;
   readonly onSelectAudio: (streamId: string) => void;
-  readonly onToggleSubtitles?: (() => void) | undefined;
-  readonly subtitlesHidden?: boolean;
   readonly onSelectSubtitle: (streamId: string | null) => void;
   /** Left out where the viewer has no quality to choose. */
   readonly quality?: PlayerQuality | undefined;
@@ -314,8 +310,6 @@ export const MediaPlayer = ({
   onFrameStep,
   onVolume,
   onSelectAudio,
-  onToggleSubtitles,
-  subtitlesHidden,
   onSelectSubtitle,
   quality,
   onSelectQuality,
@@ -404,13 +398,13 @@ export const MediaPlayer = ({
       if (next) selectAudio(next.id);
     },
     onSubtitle: (action) => {
-      if (!subtitleStreams.length || loadingSubtitleStreamId !== null) return;
-      const ids = subtitleStreams.map((stream) => stream.id);
-      if (action === "toggle") {
-        onToggleSubtitles?.();
+      if (action === "off") {
+        if (selectedSubtitleStreamId !== null || loadingSubtitleStreamId !== null)
+          selectSubtitle(null);
         return;
       }
-      const choices = [null, ...ids];
+      if (!subtitleStreams.length || loadingSubtitleStreamId !== null) return;
+      const choices = [null, ...subtitleStreams.map((stream) => stream.id)];
       const index = choices.indexOf(selectedSubtitleStreamId);
       const delta = action === "next" ? 1 : -1;
       selectSubtitle(choices[(index + delta + choices.length) % choices.length] ?? null);
@@ -738,22 +732,6 @@ export const MediaPlayer = ({
                   </Slider.Control>
                 </Slider.Root>
               </div>
-              {onToggleSubtitles ? (
-                <Button
-                  variant="icon"
-                  disabled={inactive}
-                  aria-label={subtitlesHidden ? "Show subtitles" : "Hide subtitles"}
-                  aria-keyshortcuts="V"
-                  title={subtitlesHidden ? "Show subtitles (V)" : "Hide subtitles (V)"}
-                  onClick={onToggleSubtitles}
-                >
-                  {subtitlesHidden ? (
-                    <CaptionsOff aria-hidden="true" size={20} />
-                  ) : (
-                    <Captions aria-hidden="true" size={20} />
-                  )}
-                </Button>
-              ) : null}
               <div className="media-player-settings">
                 <Button
                   variant="icon"

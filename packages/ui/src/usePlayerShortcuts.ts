@@ -30,7 +30,7 @@ interface PlayerShortcutsOptions {
   readonly onFullscreen: (() => void) | undefined;
   readonly onToggleInfo: () => void;
   readonly onCycleAudio: () => void;
-  readonly onSubtitle: (action: "toggle" | "next" | "previous") => void;
+  readonly onSubtitle: (action: "off" | "next" | "previous") => void;
   readonly onPause: () => void;
   readonly onSeek: (positionSeconds: number) => void;
   /** Undefined where the player cannot step between frames. */
@@ -97,7 +97,7 @@ export const usePlayerShortcuts = ({
         if (event.repeat) return;
         if (event.key === "i" || event.key === "I") onToggleInfo();
         else if (event.key === "#") onCycleAudio();
-        else onSubtitle(event.key === "v" ? "toggle" : event.key === "J" ? "previous" : "next");
+        else onSubtitle(event.key === "v" ? "off" : event.key === "J" ? "previous" : "next");
         return;
       }
 

@@ -230,7 +230,6 @@ export const createBrowserRuntime = (origin: string = window.location.origin): B
       dismissTrackMemoryError: (sessionId) => player.dismissTrackMemoryError(sessionId),
       selectAudio: (sessionId, streamId) => player.selectAudioStream(sessionId, streamId),
       selectQuality: (sessionId, choice) => player.selectQuality(sessionId, choice),
-      setSubtitleVisibility: (visible) => player.setSubtitleVisibility(visible),
       selectSubtitle: (sessionId, streamId) => player.selectSubtitleStream(sessionId, streamId),
       info: async (sessionId) => ({ ...player.info(sessionId), sync: watch.syncInfo() }),
       allowPlayback: async () => {

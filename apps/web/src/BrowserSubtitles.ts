@@ -19,7 +19,6 @@ export class BrowserSubtitles {
   private loaded: LoadedTrack | null = null;
   private pending: AbortController | null = null;
   private offset = 0;
-  private visible = true;
   loadingId: string | null = null;
   error: string | null = null;
 
@@ -47,11 +46,6 @@ export class BrowserSubtitles {
     this.error = null;
   }
 
-  setVisible(visible: boolean) {
-    this.visible = visible;
-    if (this.loaded) this.loaded.element.track.mode = visible ? "showing" : "hidden";
-  }
-
   synchronize(offset: number) {
     // WebKit can also expose in-band tracks. Off and the selected WebVTT must win.
     for (const track of Array.from(this.video.textTracks))
@@ -63,7 +57,7 @@ export class BrowserSubtitles {
         track.mode = "disabled";
     if (this.loaded) {
       if (this.offset !== offset) this.retime(this.loaded, offset);
-      this.setVisible(this.visible);
+      this.loaded.element.track.mode = "showing";
       this.refreshPausedCue();
     }
     this.offset = offset;
@@ -131,7 +125,7 @@ export class BrowserSubtitles {
       if (!cues.length) throw new Error(failed);
       const loaded = { id, element, cues };
       if (this.offset > 0) this.retime(loaded, this.offset);
-      element.track.mode = this.visible ? "showing" : "hidden";
+      element.track.mode = "showing";
       if (this.loaded) remove(this.loaded.element);
       this.loaded = loaded;
       this.refreshPausedCue();

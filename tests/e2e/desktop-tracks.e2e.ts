@@ -208,21 +208,17 @@ More words
     await expect.poll(() => painted(canvas)).toBeGreaterThan(0);
     const playerState = () => desktop.page.evaluate(() => window.lumen.player.state());
     const heldVideo = await video.elementHandle();
-    for (const visible of [false, true]) {
-      await desktop.page.keyboard.press("v");
-      await expect(canvas).toBeVisible({ visible });
+    for (const key of ["v", "j", "Shift+KeyJ", "j"]) {
+      await desktop.page.keyboard.press(key);
+      await expect(canvas).toBeVisible({ visible: key === "j" });
       expect(
         await heldVideo.evaluate((v) => v instanceof HTMLVideoElement && v.isConnected && v.paused),
       ).toBe(true);
       await expect.poll(playerState).toMatchObject({
         positionSeconds: expect.closeTo(13, 3),
-        selectedSubtitleStreamId: forced?.id,
+        selectedSubtitleStreamId: key === "j" ? forced?.id : null,
+        loadingSubtitleStreamId: null,
       });
-    }
-    for (const key of ["Shift+KeyJ", "j"]) {
-      await desktop.page.keyboard.press(key);
-      await expect(canvas).toBeVisible({ visible: key === "j" });
-      expect(await heldVideo.evaluate((v) => v.isConnected)).toBe(true);
     }
     for (const [key, subtitle] of [
       ["j", sdh],

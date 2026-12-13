@@ -2,7 +2,6 @@ import { resolveQualityChoice } from "@lumen/client";
 import {
   DEFAULT_QUALITY,
   defaultTracks,
-  isTextSubtitle,
   type PlayerAction,
   type PlayerDisplay,
   type PlayerState,
@@ -39,14 +38,6 @@ export const PlayerView = ({
   const versions = useClientVersions();
   const waiting = waitingSummary(watchStatus.group);
   const [player, setPlayer] = useState<PlayerState | null>(null);
-  const [hiddenSubtitle, setHiddenSubtitle] = useState<string | null>(null);
-  const subtitle = player?.selectedSubtitleStreamId ?? null;
-  if (hiddenSubtitle !== null && hiddenSubtitle !== subtitle) setHiddenSubtitle(null);
-  const selectedSubtitle = player?.streams.find((stream) => stream.id === subtitle);
-  const subtitlesHidden = subtitle !== null && hiddenSubtitle === subtitle;
-  useEffect(() => {
-    runtime.playback.setSubtitleVisibility?.(!subtitlesHidden);
-  }, [runtime, subtitlesHidden]);
   const [pendingPause, setPendingPause] = useState<Pick<
     PlayerState,
     "sessionId" | "paused"
@@ -295,7 +286,7 @@ export const PlayerView = ({
         // A later playback shortcut can make a mouse-focused button match :focus-visible.
         keyboardFocus.current = event.target.matches(":focus-visible");
       }}
-      data-subtitles-hidden={subtitle === null || subtitlesHidden ? "" : undefined}
+      data-subtitles-hidden={player?.selectedSubtitleStreamId == null ? "" : undefined}
     >
       <MediaPlayer
         trackMemoryError={player?.trackMemoryError ?? null}
@@ -477,12 +468,6 @@ export const PlayerView = ({
         }}
         onSelectAudio={(streamId) =>
           trackAction((id) => runtime.playback.selectAudio(id, streamId))
-        }
-        subtitlesHidden={subtitlesHidden}
-        onToggleSubtitles={
-          selectedSubtitle && isTextSubtitle(selectedSubtitle.codec)
-            ? () => setHiddenSubtitle((hidden) => (hidden === subtitle ? null : subtitle))
-            : undefined
         }
         onSelectSubtitle={(streamId) =>
           trackAction((id) => runtime.playback.selectSubtitle(id, streamId))

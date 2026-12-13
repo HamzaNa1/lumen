@@ -418,10 +418,6 @@ export class HtmlMediaPlayer {
     return this.publishIfActive(active);
   }
 
-  setSubtitleVisibility(visible: boolean) {
-    this.active?.subtitles?.setVisible(visible);
-  }
-
   async selectSubtitleStream(sessionId: string, streamId: string | null): Promise<PlayerState> {
     const active = this.requireActive(sessionId);
     active.subtitles?.cancel();
