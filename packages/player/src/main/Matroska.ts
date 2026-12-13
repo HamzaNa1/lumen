@@ -1,4 +1,3 @@
-import type { MediaFile } from "../media-store/MediaFile";
 import {
   defaultChannelLayout,
   isoColourMatrix,
@@ -11,9 +10,10 @@ import {
   parseHvcC,
   parseOpusHead,
   parseVpcC,
+  type Stream,
 } from "./CodecConfig";
-import type { Stream } from "./FFmpeg";
 import { MediaReader } from "./MediaReader";
+import type { MediaFile } from "./media";
 
 const ID_EBML = 0x1a45dfa3;
 const ID_DOCTYPE = 0x4282;

@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/../../.."
-native_dir=apps/desktop/resources/native/player
-# Exclude helpers left over from older local builds.
-rm -f "$native_dir/lumen-player" "$native_dir/lumen-player.exe"
+cd "$(dirname "$0")/.."
+native_dir=resources/native
 mkdir -p "$native_dir"
 case "$(uname -s)" in
   Darwin)
@@ -15,7 +13,7 @@ case "$(uname -s)" in
     done
     dylibbundler -od -b -x "$native_dir/ffmpeg" -x "$native_dir/ffprobe" \
       -d "$native_dir/lib" -p '@loader_path/lib/'
-    bun apps/desktop/scripts/prepare-macos-libraries.ts "$native_dir"
+    bun scripts/prepare-macos-libraries.ts "$native_dir"
     ;;
   Linux)
     mkdir -p "$native_dir/bin" "$native_dir/lib"
@@ -49,5 +47,5 @@ WRAPPER
   *) echo "Unsupported platform" >&2; exit 1 ;;
 esac
 ffmpeg -hide_banner -L > "$native_dir/ffmpeg-license.txt" 2>&1
-bun apps/desktop/scripts/verify-native-binaries.ts --write-manifest
-bun apps/desktop/scripts/verify-native-binaries.ts
+bun scripts/verify-native-binaries.ts --write-manifest
+bun scripts/verify-native-binaries.ts

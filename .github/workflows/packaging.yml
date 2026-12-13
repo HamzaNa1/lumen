@@ -78,7 +78,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then brew install dylibbundler; fi
-          bash apps/desktop/scripts/bundle-player.sh
+          bash packages/player/scripts/bundle-player.sh
       - run: bun run --cwd apps/desktop build
       - name: Load the macOS release certificate
         if: runner.os == 'macOS' && inputs.release-certificate

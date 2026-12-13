@@ -15,47 +15,6 @@
   background: #000;
   object-fit: contain;
 }
-.watch-surface:has(+ .player-overlay[data-subtitles-hidden])
-  :is(.player-ass, .player-text, .player-bitmap, .player-subtitles) {
-  visibility: hidden;
-}
-.watch-surface .player-bitmap,
-.watch-surface .player-ass,
-.watch-surface .player-text {
-  position: absolute;
-  pointer-events: none;
-}
-.watch-surface .player-bitmap {
-  object-fit: contain;
-}
-.watch-surface .player-bitmap,
-.watch-surface .player-text {
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-.watch-surface:has(+ .player-overlay .controls-visible) .player-text {
-  transform: translateY(min(0px, calc(4.72vh - 92px)));
-}
-/* Let subtitles use the letterbox and leave room for the visible transport controls. */
-.watch-surface .player-subtitles {
-  position: absolute;
-  inset-inline: 3%;
-  bottom: 4.72%;
-  pointer-events: none;
-  color: #fff;
-  text-align: center;
-  font:
-    400 4.55vh / 1.16 Arial,
-    sans-serif;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-  -webkit-text-stroke: 0.46vh black;
-  paint-order: stroke fill;
-}
-.watch-surface:has(+ .player-overlay .controls-visible) .player-subtitles {
-  bottom: max(4.72%, 92px);
-}
 .player-overlay .media-player[data-status="blocked"] .media-player-placeholder,
 .player-overlay .media-player[data-status="buffering"] .media-player-placeholder {
   color: #fff;

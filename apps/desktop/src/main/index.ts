@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { type DesktopPlayer, openPlayer } from "@lumen/player/main";
 import {
   app,
   type BrowserWindow,
@@ -23,11 +24,7 @@ import { DownloadManager } from "./downloads/DownloadManager";
 import { registerIpcHandlers, unregisterIpcHandlers } from "./ipc/registerHandlers";
 import { openMainWindowState, placeMainWindow, rememberMainWindowState } from "./MainWindowState";
 import { openMediaStore } from "./media-store/openMediaStore";
-import { AudioSettingsStore } from "./player/AudioSettingsStore";
-import { MediaElement } from "./player/MediaElement";
-import { PlaybackBridge } from "./player/PlaybackBridge";
-import { PlayerController, startNativePlayer } from "./player/PlayerController";
-import { broadcastPlayerFullscreen } from "./player/PlayerWindowState";
+import { JsonFileStore } from "./storage/JsonFileStore";
 import {
   AppUpdates,
   githubReleasePage,
@@ -38,31 +35,9 @@ import {
 import { createMainWindow } from "./windows";
 
 let mainWindow: BrowserWindow | null = null;
-let bridge: PlaybackBridge | null = null;
-let player: PlayerController | null = null;
+let player: DesktopPlayer | null = null;
 let downloads: DownloadManager | null = null;
-let closingPlayback: Promise<void> | null = null;
 let quitting: "no" | "shuttingDown" | "ready" = "no";
-
-const stopPlayerBeforeClose = (): Promise<void> => {
-  if (closingPlayback !== null) return closingPlayback;
-  const stopping = player?.stop().catch((cause: unknown) => {
-    console.error("Failed to stop playback during app close", cause);
-  });
-  if (stopping === undefined) return Promise.resolve();
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const waiting = Promise.race([
-    stopping,
-    new Promise<void>((resolve) => {
-      timeout = setTimeout(resolve, 1_000);
-    }),
-  ]).finally(() => {
-    if (timeout !== undefined) clearTimeout(timeout);
-    closingPlayback = null;
-  });
-  closingPlayback = waiting;
-  return waiting;
-};
 
 const releasesUrl = "https://github.com/HamzaNa1/lumen/releases";
 
@@ -100,9 +75,6 @@ const bootstrap = async (): Promise<void> => {
   const installationId = await getOrCreateInstallationId(
     join(app.getPath("userData"), "installation.json"),
   );
-  const audioSettings = await AudioSettingsStore.open(
-    join(app.getPath("userData"), "audio-settings.json"),
-  );
   const windowState = await openMainWindowState(
     join(app.getPath("userData"), "main-window-state.json"),
   );
@@ -128,8 +100,6 @@ const bootstrap = async (): Promise<void> => {
   // Servers are reached as Node's fetch reached them, without the system proxy.
   await Promise.all([apiSession, mediaSession].map((each) => each.setProxy({ mode: "direct" })));
   const mediaTransport = serverTransport(mediaSession);
-  bridge = new PlaybackBridge(mediaTransport);
-  await bridge.listen();
   const store = await openMediaStore(join(app.getPath("userData"), "media"), mediaTransport);
   const clients = new Map<string, ServerClient>();
   const artwork = new ArtworkCache((partition) => trustPinned(session.fromPartition(partition)));
@@ -150,13 +120,12 @@ const bootstrap = async (): Promise<void> => {
     maximized: windowState.current.maximized,
   });
   rememberMainWindowState(mainWindow, windowState);
-  const playing = { current: null as PlayerController | null };
   downloads = await DownloadManager.open({
     directory: join(app.getPath("userData"), "downloads"),
     store,
     clientFor: (connectionId) => clients.get(connectionId) ?? null,
     artworkTransport: (connectionId) => artwork.transportFor(connectionId),
-    nowPlaying: () => playing.current?.nowPlaying() ?? null,
+    nowPlaying: () => player?.nowPlaying() ?? null,
     vault: await createTokenVault("download-grants.bin"),
   });
   const manager = downloads;
@@ -171,34 +140,11 @@ const bootstrap = async (): Promise<void> => {
       suspensionBlocker = null;
     }
   });
-  player = new PlayerController({
-    bridge,
-    element: new MediaElement(mainWindow.webContents),
-    audioSettings,
+  player = await openPlayer({
+    window: mainWindow,
     store,
+    openSettings: JsonFileStore.open,
     onProgress: ({ connectionId, state }) => manager.observePlayback(connectionId, state),
-    onState: (state) => {
-      if (mainWindow && !mainWindow.isDestroyed())
-        mainWindow.webContents.send("player:state", state);
-    },
-  });
-  playing.current = player;
-  player.on("failure", (message: string) => {
-    if (!mainWindow?.isDestroyed()) mainWindow?.webContents.send("player:failure", message);
-  });
-  let closingWindow = false;
-  mainWindow.on("close", (event) => {
-    if (closingWindow) {
-      event.preventDefault();
-      return;
-    }
-    if (player?.getState() == null) return;
-    event.preventDefault();
-    closingWindow = true;
-    void stopPlayerBeforeClose().finally(() => mainWindow?.destroy());
-  });
-  mainWindow.once("closed", () => {
-    void player?.stop().catch((cause: unknown) => console.error("Failed to stop playback", cause));
   });
   const updates = new AppUpdates({
     channel: await updateChannel(),
@@ -221,12 +167,10 @@ const bootstrap = async (): Promise<void> => {
     },
     player,
     downloads,
-    bridge,
     installationId,
     window: mainWindow,
     updates,
   });
-  broadcastPlayerFullscreen(mainWindow);
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
   try {
     if (rendererUrl !== undefined) await mainWindow.loadURL(rendererUrl);
@@ -236,13 +180,11 @@ const bootstrap = async (): Promise<void> => {
     if (quitting !== "no") return;
     throw cause;
   }
-  const stopUpdates = startNativePlayer(player);
-  mainWindow.once("closed", stopUpdates);
   mainWindow.once("closed", updates.start());
 };
 
 const shutDown = async (): Promise<void> => {
-  if (player?.getState() != null || closingPlayback !== null) await stopPlayerBeforeClose();
+  await player?.stopBeforeClose();
   // Downloads record what they hold before the app goes, so nothing is fetched twice.
   await Promise.race([
     downloads?.close().catch((cause: unknown) => console.error("Failed to stop downloads", cause)),
@@ -265,8 +207,7 @@ app.on("before-quit", (event) => {
     return;
   }
   unregisterIpcHandlers();
-  void player?.stop().catch((cause: unknown) => console.error("Failed to stop playback", cause));
-  void bridge?.close();
+  player?.close();
 });
 
 app.on("window-all-closed", () => {

@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import { JsonFileStore } from "../storage/JsonFileStore";
+import type { OpenSettings } from "./Settings";
 
 const GpuInfo = Schema.Struct({
   gpuDevice: Schema.Array(
@@ -40,8 +40,8 @@ export const supportsSuperResolution = (platform: string, gpuInfo: unknown): boo
   return driver !== null && Number(`${driver[1]}${driver[2]}`) >= minimum;
 };
 
-export const openVideoSettings = (path: string) =>
-  JsonFileStore.open({
+export const openVideoSettings = (path: string, openSettings: OpenSettings) =>
+  openSettings({
     path,
     schema: Schema.Struct({ superResolution: Schema.Boolean }),
     defaults: () => ({ superResolution: false }),

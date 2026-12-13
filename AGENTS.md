@@ -135,8 +135,9 @@ Decisions and their alternatives: `docs/adr/`. Setup: `README.md`. Development: 
 ## Where code lives
 
 - `apps/server` - `http/` transport, `services/`, `jobs/` and the watcher, `media/` for ffprobe, FFmpeg, and metadata providers. Built from Effect services and layers.
-- `apps/desktop` - Electron. `main/` owns accounts, the bridge and media store, downloads, playback, and updates; `renderer/` is the desktop adapter.
+- `apps/desktop` - Electron. `main/` owns accounts, the media store, downloads, and updates. `renderer/` is the desktop adapter.
 - `apps/web` - the browser adapter and the Vite build. A build, not a service.
+- `packages/player` - the built-in desktop player, its loopback bridge, preload, renderer, and FFmpeg packaging.
 - `packages/app` - the shared React app: routes, pages, and the player view.
 - `packages/ui` - presentational components and design tokens.
 - `packages/client` - client logic shared by both adapters: the server API, playback, watch groups, media cache rules.

@@ -5,8 +5,8 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { FetchLike, PlaybackDiagnostics } from "@lumen/client";
 import { decideRange } from "@lumen/contracts";
-import type { MediaFile } from "../media-store/MediaFile";
 import type { AdaptiveStream } from "./AdaptiveStream";
+import type { MediaFile } from "./media";
 
 /** A stream proxied as it is: converted media, which has no bytes worth keeping. */
 interface ProxiedCapability {

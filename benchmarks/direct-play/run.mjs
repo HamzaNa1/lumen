@@ -7,6 +7,8 @@ import { cpus, release, tmpdir, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { playbackBridgeSource } from "../../scripts/lib/player-source.ts";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
 const [base = "4d4a5c6", candidate = "HEAD", destination = join(here, "results.json")] =
@@ -55,15 +57,16 @@ async function prepare(ref, name) {
   const sha = execFileSync("git", ["rev-parse", ref], { cwd: repo, encoding: "utf8" }).trim();
   const archive = execFileSync("git", ["archive", sha], { cwd: repo, maxBuffer: 128 * 1048576 });
   execFileSync("tar", ["-x", "-C", root], { input: archive });
+  await mkdir(join(root, "node_modules/@lumen"), { recursive: true });
+  await symlink(join(root, "packages/contracts"), join(root, "node_modules/@lumen/contracts"));
   for (const path of [
-    "node_modules",
     "apps/server/node_modules",
     "packages/database/node_modules",
     "packages/contracts/node_modules",
   ])
     await symlink(join(repo, path), join(root, path));
   const bundle = await Bun.build({
-    entrypoints: [join(root, "apps/desktop/src/main/player/PlaybackBridge.ts")],
+    entrypoints: [playbackBridgeSource(root)],
     target: "node",
     format: "esm",
   });

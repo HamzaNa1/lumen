@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { buffer } from "node:stream/consumers";
-import { type DecodeRequest, prepareSource } from "../src/main/player/FFmpeg";
+import { type DecodeRequest, prepareSource } from "../src/main/FFmpeg";
 import { verifyMacosLibraries } from "./lib/macos-libraries";
 import { nativeFiles } from "./lib/native-files";
 
@@ -17,17 +17,12 @@ interface NativeManifest {
 const manifestName = "player-manifest.json";
 const platform = process.platform;
 const binary = platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
-const candidates = [
-  join(process.cwd(), "apps", "desktop", "resources", "native", "player", binary),
-  join(process.cwd(), "resources", "native", "player", binary),
-];
-const found = candidates.find(existsSync);
-if (found === undefined) {
-  throw new Error(`Packaged FFmpeg is missing: ${candidates.join(", ")}`);
-}
+const directory = process.argv.slice(2).find((arg) => !arg.startsWith("--"));
+const root = directory ? resolve(directory) : join(import.meta.dirname, "../resources/native");
+const found = join(root, binary);
+if (!existsSync(found)) throw new Error(`Packaged FFmpeg is missing: ${found}`);
 if (platform !== "win32") accessSync(found, constants.X_OK);
 
-const root = dirname(found);
 if (platform === "darwin") verifyMacosLibraries(root);
 const executable = (tool: string) => join(root, platform === "win32" ? `${tool}.exe` : tool);
 const version = (tool: string) =>

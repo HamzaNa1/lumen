@@ -1,6 +1,6 @@
 import { type FileHandle, open, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { ignoreFailure } from "../failures";
+import { ignoreFailure } from "@lumen/client";
 
 /** A write needed a new segment and the disk was too full to allow it. */
 export class SpaceExhausted extends Error {

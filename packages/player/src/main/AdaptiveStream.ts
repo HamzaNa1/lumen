@@ -2,13 +2,13 @@ import type { ServerResponse } from "node:http";
 import {
   decideAdaptive,
   type FetchLike,
+  ignoreFailure,
   type PlaybackDiagnostics,
   type ThroughputEstimator,
   upgradeFrom,
 } from "@lumen/client";
 import { ADAPTIVE_PIECE_SECONDS, type AdaptiveRendition } from "@lumen/contracts";
-import { PLAYBACK_AHEAD_SECONDS } from "../../shared/playback";
-import { ignoreFailure } from "../failures";
+import { PLAYBACK_AHEAD_SECONDS } from "../shared/playback";
 
 /** Pieces behind the playhead kept for a short step back. */
 const BEHIND_PIECES = 2;

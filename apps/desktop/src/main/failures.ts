@@ -9,6 +9,3 @@ export const reportFailure =
   (cause: unknown): void => {
     if (!(cause instanceof RequestCancelledError)) console.error(what, cause);
   };
-
-/** Handles a rejection that changes nothing, such as closing what is already closed. */
-export const ignoreFailure = (): undefined => undefined;

@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
-
 import {
   conversionStart,
   describePlayback,
+  ignoreFailure,
   measuredSize,
   mediaBufferSettled,
   PlaybackDiagnostics,
@@ -14,6 +14,7 @@ import {
   TrackSelectionController,
   type WatchPlaybackSample,
   type WatchPlayer,
+  type WatchServer,
 } from "@lumen/client";
 import {
   type AudioOutput,
@@ -26,11 +27,8 @@ import {
   type TrackKind,
 } from "@lumen/contracts";
 import { powerSaveBlocker } from "electron";
-import type { ServerClient } from "../api/ServerClient";
-import { ignoreFailure } from "../failures";
-import { mediaSpecOf } from "../media-store/MediaFile";
-import type { MediaStore } from "../media-store/MediaStore";
-import { AudioSettingsStore } from "./AudioSettingsStore";
+import type { StartedSession } from "../shared/playback";
+import type { AudioSettingsStore } from "./AudioSettingsStore";
 import { DesktopMediaSource, type HeldMedia, openHeldMedia } from "./DesktopMediaSource";
 import {
   MediaDecodeFailure,
@@ -39,14 +37,15 @@ import {
   MediaOutsideBuffer,
 } from "./MediaElement";
 import { MediaPreload } from "./MediaPreload";
+import { type MediaStore, mediaSpecOf } from "./media";
 import type { PlaybackBridge } from "./PlaybackBridge";
 import type { PlaybackClient } from "./PlaybackClient";
+
 export interface PlayerControllerOptions {
   readonly bridge: PlaybackBridge;
   readonly element: MediaElement;
   readonly onState: (state: PlayerState | null) => void;
-  /** Where the viewer's volumes and audio output are kept; forgotten on exit when omitted. */
-  readonly audioSettings?: AudioSettingsStore;
+  readonly audioSettings: AudioSettingsStore;
   /** Keeps the bytes of what plays; without it every stream is proxied as it arrives. */
   readonly store?: MediaStore;
   /** Told what plays and how far it has got, on the reporting cadence. */
@@ -98,7 +97,7 @@ export class PlayerController extends EventEmitter {
     this.bridge = options.bridge;
     this.element = options.element;
     this.onState = options.onState;
-    this.audioSettings = options.audioSettings ?? AudioSettingsStore.inMemory();
+    this.audioSettings = options.audioSettings;
     this.store = options.store;
     this.preload =
       options.store === undefined
@@ -114,7 +113,7 @@ export class PlayerController extends EventEmitter {
     /** Resume point; playback starts from the beginning when omitted. */
     readonly startAtSeconds?: number;
     readonly paused?: boolean;
-  }): Promise<PlayerSession> {
+  }): Promise<StartedSession> {
     const generation = ++this.startGeneration;
     const diagnostics =
       this.diagnosticsItemId === input.itemId ? this.diagnostics : new PlaybackDiagnostics();
@@ -281,7 +280,8 @@ export class PlayerController extends EventEmitter {
         },
       });
       this.publish();
-      return this.sanitized(session);
+      const { grantToken: _grantToken, ...safe } = session;
+      return safe;
     } catch (cause) {
       if (generation === this.startGeneration) this.preload?.drop();
 
@@ -1008,15 +1008,12 @@ export class PlayerController extends EventEmitter {
     if (this.listenerCount("error") === 0) return;
     this.emit("error", cause instanceof Error ? cause : new Error(String(cause)));
   }
-
-  private sanitized(session: PlayerSession): PlayerSession {
-    const { grantToken: _grantToken, ...safe } = session;
-    return safe as PlayerState & PlayerSession;
-  }
 }
 
 /** The native player as watch groups drive it. */
-export const watchPlayerFor = (controller: PlayerController): WatchPlayer<ServerClient> => ({
+export const watchPlayerFor = (
+  controller: PlayerController,
+): WatchPlayer<WatchServer & PlaybackClient> => ({
   start: ({ server, ...input }) => controller.start({ client: server, ...input }),
   stop: () => controller.stop(),
   getState: () => controller.getState(),

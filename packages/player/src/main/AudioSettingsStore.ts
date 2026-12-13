@@ -6,7 +6,7 @@ import {
   volumeForTitle,
 } from "@lumen/contracts";
 import { Schema } from "effect";
-import { JsonFileStore } from "../storage/JsonFileStore";
+import type { OpenSettings, Settings } from "./Settings";
 
 const AudioSettings = Schema.Struct({ ...VolumeMemory.fields, audioOutput: AudioOutput });
 export type AudioSettings = Schema.Schema.Type<typeof AudioSettings>;
@@ -21,22 +21,17 @@ const defaultAudioSettings = (): AudioSettings => ({
 
 /** The viewer's audio output, and the volume they keep for each title this installation plays. */
 export class AudioSettingsStore {
-  private constructor(private readonly store: JsonFileStore<AudioSettings>) {}
+  private constructor(private readonly store: Settings<AudioSettings>) {}
 
-  static async open(path: string): Promise<AudioSettingsStore> {
+  static async open(path: string, openSettings: OpenSettings): Promise<AudioSettingsStore> {
     return new AudioSettingsStore(
-      await JsonFileStore.open({
+      await openSettings({
         path,
         schema: AudioSettings,
         defaults: defaultAudioSettings,
         name: "audio settings",
       }),
     );
-  }
-
-  /** Settings that last only as long as the store. */
-  static inMemory(): AudioSettingsStore {
-    return new AudioSettingsStore(JsonFileStore.inMemory(defaultAudioSettings()));
   }
 
   get current(): AudioSettings {

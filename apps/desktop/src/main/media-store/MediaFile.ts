@@ -1,46 +1,18 @@
-import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ChunkMap, type FetchLike, nextChunkToDownload } from "@lumen/client";
-import type { PlayableMedia } from "@lumen/contracts";
-import { PLAYBACK_AHEAD_SECONDS } from "../../shared/playback";
-import { ignoreFailure } from "../failures";
+import { ChunkMap, type FetchLike, ignoreFailure, nextChunkToDownload } from "@lumen/client";
+import {
+  type MediaSpec,
+  mediaKey,
+  PLAYBACK_AHEAD_SECONDS,
+  rangeRequest,
+  servesRange,
+} from "@lumen/player/media";
 import { DiskByteStore, MemoryByteStore, SpaceExhausted } from "./ByteStore";
 
 /** A stretch of reads must carry this much before it says anything about the link. */
 const THROUGHPUT_SAMPLE_BYTES = 1024 * 1024;
-
-/** One revision of one file on one server: the unit bytes are kept and shared under. */
-export interface MediaSpec {
-  readonly serverId: string;
-  readonly sourceId: string;
-  readonly revision: string;
-  readonly sizeBytes: number;
-  readonly mimeType: string;
-}
-
-/** The file a server described, or null when it said too little for its bytes to be kept. */
-export const mediaSpecOf = (
-  serverId: string | null,
-  sourceId: string,
-  media: PlayableMedia | undefined,
-): MediaSpec | null =>
-  serverId === null ||
-  media?.revision === undefined ||
-  media.sizeBytes === null ||
-  media.sizeBytes <= 0
-    ? null
-    : {
-        serverId,
-        sourceId,
-        revision: media.revision,
-        sizeBytes: media.sizeBytes,
-        mimeType: media.mimeType ?? "application/octet-stream",
-      };
-
-export const mediaKey = (spec: Pick<MediaSpec, "serverId" | "sourceId" | "revision">): string =>
-  `${spec.serverId}/${spec.sourceId}/${createHash("sha256").update(spec.revision).digest("hex").slice(0, 24)}`;
 
 /** Where to fetch the file from, and the grant that allows it. */
 export interface UpstreamSource {
@@ -55,36 +27,6 @@ export interface MediaGeometry {
   readonly chunkBytes: number;
   readonly segmentBytes: number;
 }
-
-/** Asks for bytes [start, end) of a file, exactly as stored. */
-export const rangeRequest = (
-  token: string,
-  start: number,
-  end: number,
-  signal: AbortSignal,
-): RequestInit => ({
-  headers: {
-    authorization: `Bearer ${token}`,
-    range: `bytes=${start}-${end - 1}`,
-    "accept-encoding": "identity",
-  },
-  redirect: "manual",
-  signal,
-});
-
-/** Whether a 206 response holds bytes [start, end) of this revision and no other. */
-export const servesRange = (
-  response: Response,
-  spec: Pick<MediaSpec, "revision" | "sizeBytes">,
-  start: number,
-  end: number,
-): boolean => {
-  const etag = response.headers.get("etag");
-  return (
-    (etag === null || etag === spec.revision) &&
-    response.headers.get("content-range") === `bytes ${start}-${end - 1}/${spec.sizeBytes}`
-  );
-};
 
 /** The server no longer has these bytes under this revision. */
 export class MediaChanged extends Error {}

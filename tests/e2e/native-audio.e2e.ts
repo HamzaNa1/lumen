@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
-import { type DecodeRequest, prepareSource } from "../../apps/desktop/src/main/player/FFmpeg";
+import { type DecodeRequest, prepareSource } from "../../packages/player/src/main/FFmpeg";
 import { analyzeAudioTransition } from "./support/audio-transition";
 import { expect, repository, test } from "./support/server";
 

@@ -2,7 +2,7 @@ import { FrameClock } from "@lumen/client/frame-clock";
 import type { MediaCommand, MediaReply, MediaSample, WatchStatus } from "@lumen/contracts";
 import { ipcRenderer } from "electron";
 import Hls from "hls.js";
-import type { DesktopBridge } from "../shared/bridge";
+import type { PlayerBridge } from "../shared/bridge";
 import { attachFragments, type FragmentController } from "./fragmentStream";
 import { manageSuperResolution } from "./superResolution";
 import { connectWatchAudio } from "./watchAudio";
@@ -49,8 +49,8 @@ let generation = 0;
 let lastPause = 0;
 let cancelLoad: (() => void) | null = null;
 let failActive: ((error: "network" | "decode") => void) | null = null;
-let subtitleListener: Parameters<DesktopBridge["player"]["onSubtitle"]>[0] | undefined;
-export const onSubtitle: DesktopBridge["player"]["onSubtitle"] = (listener) => {
+let subtitleListener: Parameters<PlayerBridge["onSubtitle"]>[0] | undefined;
+export const onSubtitle: PlayerBridge["onSubtitle"] = (listener) => {
   subtitleListener = listener;
   return () => {
     if (subtitleListener === listener) subtitleListener = undefined;

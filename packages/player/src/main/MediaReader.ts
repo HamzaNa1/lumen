@@ -1,4 +1,4 @@
-import type { MediaFile } from "../media-store/MediaFile";
+import type { MediaFile } from "./media";
 
 const PAGE_BYTES = 64 * 1024;
 

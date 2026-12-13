@@ -1,0 +1,30 @@
+{
+  "name": "@lumen/player",
+  "version": "0.0.8",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./main": "./src/main/index.ts",
+    "./media": "./src/main/media.ts",
+    "./preload": "./src/preload/index.ts",
+    "./renderer": "./src/renderer/index.ts",
+    "./bridge": "./src/shared/bridge.ts"
+  },
+  "scripts": {
+    "build": "bun run typecheck",
+    "typecheck": "bun ../../scripts/typecheck.ts -p tsconfig.main.json && bun ../../scripts/typecheck.ts -p tsconfig.renderer.json"
+  },
+  "dependencies": {
+    "@lumen/client": "workspace:*",
+    "@lumen/contracts": "workspace:*",
+    "effect": "4.0.0-beta.83",
+    "hls.js": "1.7.4",
+    "jassub": "2.5.38"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/node": "26.6.2",
+    "electron": "44.11.3",
+    "vite": "7.3.6"
+  }
+}

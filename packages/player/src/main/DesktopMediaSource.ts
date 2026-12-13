@@ -1,5 +1,6 @@
 import {
   type FetchLike,
+  ignoreFailure,
   originalKbps,
   type PlaybackDiagnostics,
   qualityState,
@@ -21,9 +22,6 @@ import {
   resolveTrackSelection,
   type TrackKind,
 } from "@lumen/contracts";
-import { ignoreFailure } from "../failures";
-import { type MediaFile, type MediaSpec, mediaSpecOf } from "../media-store/MediaFile";
-import type { MediaStore } from "../media-store/MediaStore";
 import { AdaptiveStream } from "./AdaptiveStream";
 import { decodeSource } from "./Decoder";
 import { fragmentType, type RemuxContext, type SourceInfo } from "./FFmpeg";
@@ -36,6 +34,7 @@ import {
   MediaOutsideBuffer,
 } from "./MediaElement";
 import { startupRanges } from "./MediaPreload";
+import { type MediaFile, type MediaSpec, type MediaStore, mediaSpecOf } from "./media";
 import type { PlaybackBridge } from "./PlaybackBridge";
 import type { PlaybackClient } from "./PlaybackClient";
 import type { SubtitleReader } from "./SubtitleReader";

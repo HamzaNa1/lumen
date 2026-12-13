@@ -1,6 +1,7 @@
 import { PlaybackUnavailableError } from "@lumen/client";
 import type { MediaCommand, MediaReply, MediaSample } from "@lumen/contracts";
 import { BrowserWindow, type IpcMainEvent, ipcMain, screen, type WebContents } from "electron";
+import type { SubtitleCue } from "../shared/playback";
 import { videoDecoder } from "./VideoDecoder";
 
 export class MediaOutsideBuffer extends Error {}
@@ -77,7 +78,7 @@ export class MediaElement {
     this.contents.send("media:command", this.generation, id, command);
   }
 
-  cue(cue: Extract<MediaCommand, { kind: "cue" }> | null) {
+  cue(cue: SubtitleCue | null) {
     if (!this.contents.isDestroyed()) this.send(0, cue ?? { kind: "clearSubtitles" });
   }
 

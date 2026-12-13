@@ -1,9 +1,8 @@
-import type { MediaCommand } from "@lumen/contracts";
+import "./subtitles.css";
 import JASSUB from "jassub";
 import fallback from "jassub/dist/default.woff2?url";
-import { SUBTITLE_HISTORY_SECONDS } from "../shared/playback";
+import { type SubtitleCue as Cue, SUBTITLE_HISTORY_SECONDS } from "../shared/playback";
 
-type Cue = Extract<MediaCommand, { kind: "cue" }>;
 const tracks = new WeakMap<HTMLVideoElement, TextTrack>();
 let subtitles: ReturnType<typeof createSubtitles> | undefined;
 

@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
 
-const workspacePackages = ["@lumen/contracts", "@lumen/client"];
+const workspacePackages = ["@lumen/contracts", "@lumen/client", "@lumen/player"];
 const workspaceAlias = {
   "@lumen/contracts": resolve(__dirname, "../../packages/contracts/src/index.ts"),
   "@lumen/client": resolve(__dirname, "../../packages/client/src/index.ts"),
@@ -31,6 +31,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    publicDir: resolve(__dirname, "../../packages/player/public"),
     worker: { format: "es" },
     plugins: [react()],
     resolve: {

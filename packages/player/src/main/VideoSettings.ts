@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import { app, type BrowserWindow, powerMonitor } from "electron";
+import type { OpenSettings } from "./Settings";
 import { openVideoSettings, supportsSuperResolution } from "./SuperResolution";
 
-async function detect() {
+async function detect(openSettings: OpenSettings) {
   if (
     process.platform !== "win32" ||
     app.commandLine.hasSwitch("disable_vp_super_resolution") ||
@@ -16,11 +17,11 @@ async function detect() {
     !app.getGPUFeatureStatus().gpu_compositing.startsWith("enabled")
   )
     return null;
-  return openVideoSettings(join(app.getPath("userData"), "video-settings.json"));
+  return openVideoSettings(join(app.getPath("userData"), "video-settings.json"), openSettings);
 }
 
-export function videoSettings(window: BrowserWindow) {
-  const available = detect().catch(() => null);
+export function videoSettings(window: BrowserWindow, openSettings: OpenSettings) {
+  const available = detect(openSettings).catch(() => null);
   const refresh = async () => {
     const store = await available;
     if (store && !window.isDestroyed())

@@ -41,9 +41,13 @@ test("CI change detection follows workspace dependents and fails open for unknow
     name: "app",
     dependencies: { client: "workspace:*" },
   });
+  workspace.write("packages/player/package.json", {
+    name: "player",
+    dependencies: { client: "workspace:*" },
+  });
   workspace.write("apps/desktop/package.json", {
     name: "desktop",
-    devDependencies: { app: "workspace:*" },
+    devDependencies: { app: "workspace:*", player: "workspace:*" },
   });
   workspace.git("add", ".");
   workspace.git("commit", "-m", "Workspace dependency graph");
@@ -69,6 +73,8 @@ test("CI change detection follows workspace dependents and fails open for unknow
     [["README.md"], { tests: "false", desktop: "false", server: "false", products: "" }],
     [["apps/server/src/main.ts"], server],
     [["apps/desktop/src/main.ts"], desktop],
+    [["packages/player/src/main/FFmpeg.ts"], desktop],
+    [["packages/player/public/watch-pitch.mjs"], desktop],
     [["apps/desktop/src/main.ts", "tests/e2e/media-streaming.e2e.ts"], desktop],
     [["tests/e2e/desktop-route-manager.e2e.ts"], desktop],
     [["tests/e2e/browser-controls.e2e.ts"], server],
@@ -321,12 +327,14 @@ for (const product of ["server", "desktop"] as const)
         "apps/web",
         "packages/database",
         "packages/client",
+        "packages/player",
         "packages/contracts",
       ]) {
         workspace.write(`${tree}/${name}/package.json`, { type: "module" });
         const broken =
           tree === "candidate" &&
           (name === `apps/${counterpart}` ||
+            (product === "server" && name === "packages/player") ||
             (product === "desktop" && ["apps/web", "packages/database"].includes(name)));
         workspace.write(
           `${tree}/${name}/index.ts`,
@@ -354,6 +362,8 @@ import { version as own } from "../../apps/${product}/index";
 import { version as other } from "../../apps/${counterpart}/index";
 import { version as client } from "../../packages/client/index";
 import { version as database } from "../../packages/database/index";
+import { version as player } from "../../packages/player/index";
+if (player !== "${product === "desktop" ? "candidate" : "released"}") throw new Error("Wrong player version");
 if (own !== "candidate" || other !== "released" || client !== "candidate" || database !== "${product === "server" ? "candidate" : "released"}") throw new Error("Wrong dependency versions");
 for (const path of ${JSON.stringify(supportFiles)})
   if (readFileSync(new URL("../../" + path, import.meta.url), "utf8") !== "candidate test support") throw new Error("Wrong test support: " + path);
@@ -396,6 +406,7 @@ for (const product of ["server", "desktop"]) {
       "packages/client",
       "packages/ui",
       "packages/app",
+      "packages/player",
       "packages/config",
     ]) {
       workspace.write(`${name}/package.json`, {

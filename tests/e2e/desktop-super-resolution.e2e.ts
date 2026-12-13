@@ -1,11 +1,12 @@
 import { writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { JsonFileStore } from "../../apps/desktop/src/main/storage/JsonFileStore";
 import {
   openVideoSettings,
   supportsSuperResolution,
-} from "../../apps/desktop/src/main/player/SuperResolution";
-import { onlyBasicRenderDriver } from "../../apps/desktop/src/main/player/VideoAcceleration";
-import { superResolutionTarget } from "../../apps/desktop/src/preload/superResolution";
+} from "../../packages/player/src/main/SuperResolution";
+import { onlyBasicRenderDriver } from "../../packages/player/src/main/VideoAcceleration";
+import { superResolutionTarget } from "../../packages/player/src/preload/superResolution";
 
 test("Windows skips hardware conversion only when every adapter is the Basic Render Driver", () => {
   const basic = { vendorId: 0x1414, deviceId: 0x8c, active: true };
@@ -102,11 +103,11 @@ test("RTX Video Super Resolution follows the fitted SDR picture in physical pixe
 
 test("RTX Video Super Resolution preserves the installation preference across upgrades and restarts", async () => {
   const path = test.info().outputPath("video-settings.json");
-  expect((await openVideoSettings(path)).current.superResolution).toBe(false);
+  expect((await openVideoSettings(path, JsonFileStore.open)).current.superResolution).toBe(false);
   await writeFile(path, JSON.stringify({ superResolution: true }));
-  const settings = await openVideoSettings(path);
+  const settings = await openVideoSettings(path, JsonFileStore.open);
   expect(settings.current.superResolution).toBe(true);
   settings.set({ superResolution: false });
   expect(await settings.saved()).toBe(true);
-  expect((await openVideoSettings(path)).current.superResolution).toBe(false);
+  expect((await openVideoSettings(path, JsonFileStore.open)).current.superResolution).toBe(false);
 });

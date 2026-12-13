@@ -23,6 +23,7 @@ export const products = {
       "packages/client",
       "packages/ui",
       "packages/app",
+      "packages/player",
       "apps/desktop",
     ],
   },

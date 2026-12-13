@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { hdrToSdr, hdrTransfer, type PlaybackProcessing, type VideoFormat } from "@lumen/contracts";
-import type { MediaFile } from "../media-store/MediaFile";
+import type { Stream } from "./CodecConfig";
 import { type MatroskaFile, type MatroskaTrack, openMatroska } from "./Matroska";
 import { planMatroskaRemux } from "./MatroskaRemuxer";
 import { probeMp4 } from "./Mp4Probe";
+import type { MediaFile } from "./media";
 import { SubtitleReader } from "./SubtitleReader";
 import { type Acceleration, videoAcceleration, videoOptions } from "./VideoAcceleration";
 
@@ -31,29 +32,6 @@ export interface DecodeRequest {
   file?: MediaFile | null;
   matroska?: MatroskaFile | null;
 }
-
-export type Stream = {
-  index: number;
-  codec_name: string;
-  codec_tag_string?: string;
-  codec_type: string;
-  tags?: { filename?: string };
-  extradata_size?: number;
-  channels?: number;
-  channel_layout?: string;
-  width?: number;
-  height?: number;
-  pix_fmt?: string;
-  color_primaries?: string;
-  color_transfer?: string;
-  color_space?: string;
-  profile?: string;
-  level?: number;
-  avg_frame_rate?: string;
-  start_time?: string;
-  has_b_frames?: number;
-  disposition: { attached_pic: number };
-};
 
 export interface SourceInfo {
   acceleration: Acceleration | null;

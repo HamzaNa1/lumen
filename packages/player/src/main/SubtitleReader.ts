@@ -1,13 +1,15 @@
 import { spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import type { MediaCommand } from "@lumen/contracts";
-import { PLAYBACK_AHEAD_SECONDS, SUBTITLE_HISTORY_SECONDS } from "../../shared/playback";
-import { ignoreFailure } from "../failures";
-import type { Stream } from "./FFmpeg";
+import { ignoreFailure } from "@lumen/client";
+import {
+  type SubtitleCue as Cue,
+  PLAYBACK_AHEAD_SECONDS,
+  SUBTITLE_HISTORY_SECONDS,
+} from "../shared/playback";
+import type { Stream } from "./CodecConfig";
 import type { MediaElement } from "./MediaElement";
 
-type Cue = Extract<MediaCommand, { kind: "cue" }>;
 const mib = 1024 * 1024;
 const seconds = (value: string) =>
   value

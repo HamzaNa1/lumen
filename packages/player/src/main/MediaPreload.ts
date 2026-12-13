@@ -1,6 +1,5 @@
-import type { FetchLike } from "@lumen/client";
-import { ignoreFailure } from "../failures";
-import { type MediaSpec, mediaKey, rangeRequest, servesRange } from "../media-store/MediaFile";
+import { type FetchLike, ignoreFailure } from "@lumen/client";
+import { type MediaSpec, mediaKey, rangeRequest, servesRange } from "./media";
 
 const HEAD_SECONDS = 15;
 const MIN_HEAD_BYTES = 8 * 1024 * 1024;

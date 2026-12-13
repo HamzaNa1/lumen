@@ -1,2 +1,0 @@
-export const PLAYBACK_AHEAD_SECONDS = 60;
-export const SUBTITLE_HISTORY_SECONDS = 30;

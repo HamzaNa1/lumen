@@ -231,7 +231,11 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   const other = (await server.items(admin.accessToken, library.id)).find(
     (item) => item.title === "Other",
   );
-  await page.evaluate((itemId) => window.lumen.player.start(itemId), other?.id ?? "");
+  const started = await page.evaluate(
+    (itemId) => window.lumen.player.start(itemId),
+    other?.id ?? "",
+  );
+  expect(started).not.toHaveProperty("grantToken");
   await expect
     .poll(() => page.evaluate(() => window.lumen.player.state()))
     .toMatchObject({ itemId: other?.id });

@@ -1,5 +1,4 @@
 import { hdrTransfer } from "@lumen/contracts";
-import type { MediaFile } from "../media-store/MediaFile";
 import {
   defaultChannelLayout,
   isoColourMatrix,
@@ -11,10 +10,11 @@ import {
   parseFlacStreamInfo,
   parseHvcC,
   parseVpcC,
+  type Stream,
   type VideoConfigInfo,
 } from "./CodecConfig";
-import type { Stream } from "./FFmpeg";
 import { MediaReader } from "./MediaReader";
+import type { MediaFile } from "./media";
 
 const MAX_MOOV_BYTES = 16 * 1024 * 1024;
 const MAX_TOP_BOXES = 64;

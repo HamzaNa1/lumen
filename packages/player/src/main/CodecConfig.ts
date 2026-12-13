@@ -1,3 +1,26 @@
+export type Stream = {
+  index: number;
+  codec_name: string;
+  codec_tag_string?: string;
+  codec_type: string;
+  tags?: { filename?: string };
+  extradata_size?: number;
+  channels?: number;
+  channel_layout?: string;
+  width?: number;
+  height?: number;
+  pix_fmt?: string;
+  color_primaries?: string;
+  color_transfer?: string;
+  color_space?: string;
+  profile?: string;
+  level?: number;
+  avg_frame_rate?: string;
+  start_time?: string;
+  has_b_frames?: number;
+  disposition: { attached_pic: number };
+};
+
 export interface VideoConfigInfo {
   profile?: string | undefined;
   level?: number | undefined;

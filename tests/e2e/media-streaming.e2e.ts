@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MediaFile } from "../../apps/desktop/src/main/media-store/MediaFile";
 import { defaultGeometry, MediaStore } from "../../apps/desktop/src/main/media-store/MediaStore";
-import { MediaPreload, startupRanges } from "../../apps/desktop/src/main/player/MediaPreload";
+import { MediaPreload, startupRanges } from "../../packages/player/src/main/MediaPreload";
 import { expect, test } from "./support/server";
 
 const CHUNK = defaultGeometry.chunkBytes;

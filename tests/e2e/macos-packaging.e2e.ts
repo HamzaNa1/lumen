@@ -5,15 +5,15 @@ import { dirname, join } from "node:path";
 import { test as base, expect } from "@playwright/test";
 import { repository } from "./support/server";
 
-const prepare = join(repository, "apps/desktop/scripts/prepare-macos-libraries.ts");
-const verify = join(repository, "apps/desktop/scripts/verify-native-binaries.ts");
+const prepare = join(repository, "packages/player/scripts/prepare-macos-libraries.ts");
+const verify = join(repository, "packages/player/scripts/verify-native-binaries.ts");
 const test = base.extend<{
   native: { root: string; run: (command: string, args: string[]) => string; loader: string };
 }>({
   native: async ({ playwright: _playwright }, use) => {
     test.skip(process.platform !== "darwin", "Requires the macOS linker and loader");
     const workspace = mkdtempSync(join(tmpdir(), "lumen macos packaging "));
-    const root = join(workspace, "resources/native/player");
+    const root = join(workspace, "resources/native");
     const run = (command: string, args: string[]) =>
       execFileSync(command, args, { cwd: workspace, encoding: "utf8" });
     try {
@@ -76,8 +76,7 @@ for (const [location, copies] of [
     expect(before.stderr).toContain("duplicate LC_RPATH");
     if (!location) {
       writeFileSync(join(root, "ffmpeg"), "#!/bin/sh\n", { mode: 0o755 });
-      const rejected = spawnSync("bun", [verify, "--write-manifest"], {
-        cwd: dirname(dirname(dirname(root))),
+      const rejected = spawnSync("bun", [verify, root, "--write-manifest"], {
         encoding: "utf8",
       });
       expect(rejected.status).not.toBe(0);
@@ -112,11 +111,10 @@ test("macOS packaging repairs duplicate search paths in a bundled executable", (
   run("install_name_tool", ["-rpath", "@loader_path/other/", "@loader_path/lib/", executable]);
   run("codesign", ["--force", "--sign", "-", executable]);
   expect(spawnSync(executable, { encoding: "utf8" }).stderr).toContain("duplicate LC_RPATH");
-  const rejected = spawnSync("bun", [verify, "--write-manifest"], {
-    cwd: dirname(dirname(dirname(root))),
+  const rejected = spawnSync("bun", [verify, root, "--write-manifest"], {
     encoding: "utf8",
   });
-  expect(rejected.stderr).toMatch(/Duplicate LC_RPATH in .*\/resources\/native\/player\/ffmpeg:/);
+  expect(rejected.stderr).toMatch(/Duplicate LC_RPATH in .*\/resources\/native\/ffmpeg:/);
   run("bun", [prepare, root]);
   expect(run("otool", ["-l", executable]).match(/path @loader_path\/lib\//g)).toHaveLength(1);
   run(executable, []);
