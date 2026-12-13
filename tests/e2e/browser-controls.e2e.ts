@@ -195,12 +195,18 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   await page.getByRole("button", { name: "Playback settings", exact: true }).click();
   await page.mouse.move(x, y);
   await page.getByRole("button", { name: "Resume playback", exact: true }).click();
+  // Some platforms focus a button when clicked. Reproduce that even where clicks leave focus on the page.
+  const playButton = page.locator(".media-player-play");
+  await playButton.focus();
+  await expect(playButton).toBeFocused();
   await page.mouse.move(x + 5, y);
+  await page.keyboard.press("ArrowLeft");
   // Advance past the idle-hide timer and pause the clock so slow runs cannot auto-hide before checks.
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 4000);
   await expect(page.getByRole("region", { name: "Media player" })).not.toHaveClass(
     /controls-visible/,
   );
+  await expect(playButton).not.toBeFocused();
   await page.keyboard.press("i");
   await expect(info).toBeVisible();
   await page.keyboard.press("i");
@@ -257,6 +263,15 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
     pointerType: "mouse",
   });
   await expect(toolbar).toBeVisible();
+  // Only keyboard focus keeps the controls visible while the pointer rests on the picture.
+  await page.mouse.move(x + 20, y);
+  await page.keyboard.press("Tab");
+  await playButton.focus();
+  await expect(playButton).toBeFocused();
+  await page.clock.runFor(4000);
+  await expect(toolbar).toBeVisible();
+  await expect(playButton).toBeFocused();
+  await playButton.blur();
   await toolbar.hover();
   await page.clock.runFor(4000);
   await expect(toolbar).toBeVisible();

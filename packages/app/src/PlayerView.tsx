@@ -84,6 +84,7 @@ export const PlayerView = ({
   const [controlsVisible, setControlsVisible] = useState(true);
   const [timeDisplay, setTimeDisplay] = useState<PlayerTimeDisplay>(readPlayerTimeDisplay);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keyboardFocus = useRef(false);
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const description = display.description;
@@ -121,9 +122,18 @@ export const PlayerView = ({
       const point = pointer.current;
       const controls = ":is(.media-player-header, .media-player-console)";
       const overControls = point && document.elementFromPoint(point.x, point.y)?.closest(controls);
-      const focused = document.querySelector(`${controls} :is(:focus-visible, [data-popup-open])`);
-      if (overControls || focused) hideTimer.current = setTimeout(hideWhenIdle, 1_000);
-      else setControlsVisible(false);
+      const active = document.activeElement;
+      const focused = active instanceof HTMLElement && active.closest(controls) ? active : null;
+      if (
+        overControls ||
+        (focused && keyboardFocus.current) ||
+        document.querySelector(`${controls} [data-popup-open]`)
+      ) {
+        hideTimer.current = setTimeout(hideWhenIdle, 1_000);
+      } else {
+        focused?.blur();
+        setControlsVisible(false);
+      }
     };
     hideTimer.current = setTimeout(hideWhenIdle, 3_000);
   }, []);
@@ -281,6 +291,10 @@ export const PlayerView = ({
   return (
     <div
       className="player-overlay"
+      onFocusCapture={(event) => {
+        // A later playback shortcut can make a mouse-focused button match :focus-visible.
+        keyboardFocus.current = event.target.matches(":focus-visible");
+      }}
       data-subtitles-hidden={subtitle === null || subtitlesHidden ? "" : undefined}
     >
       <MediaPlayer
