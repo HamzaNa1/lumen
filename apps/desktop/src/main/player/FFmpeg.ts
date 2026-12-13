@@ -50,6 +50,7 @@ export type Stream = {
   profile?: string;
   level?: number;
   avg_frame_rate?: string;
+  start_time?: string;
   has_b_frames?: number;
   disposition: { attached_pic: number };
 };
@@ -174,7 +175,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
       ...(probeSeek ? ["-read_intervals", `${seekAt.toFixed(6)}%+#32`] : []),
       "-show_entries",
       (probeSeek ? "packet=stream_index,pts_time,flags:" : "") +
-        "stream=index,codec_name,codec_tag_string,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,level,avg_frame_rate,has_b_frames,extradata_size:stream_tags=filename:stream_disposition=attached_pic:format=format_name,start_time",
+        "stream=index,codec_name,codec_tag_string,codec_type,channels,channel_layout,width,height,pix_fmt,color_primaries,color_transfer,color_space,profile,level,avg_frame_rate,has_b_frames,extradata_size,start_time:stream_tags=filename:stream_disposition=attached_pic:format=format_name,start_time",
       "-of",
       "json",
       ...input,
@@ -358,6 +359,9 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     "4",
   ];
   const inputStart = h264Seek ? Math.max(0, seekAt - origin) : request.position;
+  // FFmpeg 6 counts negative audio priming as the file start and shifts the first picture forward.
+  if (copyVideo && request.position === 0 && origin < 0 && Number(video?.start_time) === 0)
+    args.push("-copyts");
   if (copyVideo && !h264Seek && inputStart > 0) args.push("-seek_timestamp", "1");
   if (inputStart > 0) args.push("-ss", inputStart.toFixed(6));
   if (video && !copyVideo && request.accelerate)

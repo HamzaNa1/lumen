@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import type { Locator, Page } from "@playwright/test";
 import { connectDesktop, desktopPlayerPage, expect, test } from "./support/desktop";
-import { NetworkProxy } from "./support/proxy";
+import { latch, NetworkProxy } from "./support/proxy";
 import { repository, type Server } from "./support/server";
 
 // Normalize the subtitle canvas to a small grid so the same checks cover every display scale.
@@ -99,7 +100,29 @@ More words
   await server.scan(token, library.id);
   const proxy = await new NetworkProxy(server.origin).start();
   let failSave = false;
+  const saved = latch();
+  const reply = latch();
+  let delayChoice: string | undefined;
   proxy.intercept = async (request, response) => {
+    if (delayChoice && request.url?.endsWith("/track-choice")) {
+      const body = await text(request);
+      const result = await server.request(request.url, {
+        method: "PUT",
+        headers: {
+          authorization: request.headers.authorization ?? "",
+          "content-type": "application/json",
+        },
+        body,
+      });
+      if (JSON.parse(body).choice === delayChoice) {
+        saved.release();
+        await reply.promise;
+      }
+      response
+        .writeHead(result.status, { "content-type": "application/json" })
+        .end(await result.text());
+      return true;
+    }
     if (failSave && request.url?.endsWith("/track-choice")) {
       response
         .writeHead(503, { "content-type": "application/json" })
@@ -249,6 +272,8 @@ More words
       await expect(captions).toHaveText("Third subtitle More words");
       expect(await heldVideo.evaluate((video) => video.isConnected)).toBe(true);
     }
+    // Let the final keyboard choice reach the server but deliver its reply after stopping.
+    delayChoice = commentary?.id;
     for (const track of state?.streams.filter((stream) => stream.kind === "audio") ?? []) {
       await desktop.page.keyboard.press("Shift+Digit3");
       await expect.poll(playerState).toMatchObject({
@@ -258,7 +283,10 @@ More words
       });
       await expect(captions).toHaveText("Third subtitle More words");
     }
+    await saved.promise;
     await desktop.page.evaluate(() => window.lumen.player.stop());
+    delayChoice = undefined;
+    reply.release();
     await desktop.page.evaluate((itemId) => window.lumen.player.start(itemId), state?.itemId ?? "");
     await expect
       .poll(() => desktop.page.evaluate(() => window.lumen.player.state()))
@@ -279,7 +307,9 @@ More words
     // Playback controls auto-hide after idle; move the pointer in the overlay before opening settings.
     await overlay.mouse.move(300, 300);
     await overlay.mouse.move(310, 310);
-    await overlay.getByRole("button", { name: "Playback settings", exact: true }).click();
+    const settings = overlay.getByRole("button", { name: "Playback settings", exact: true });
+    await expect(settings).toHaveAttribute("aria-expanded", "false");
+    await settings.click();
     await overlay.getByRole("combobox", { name: "Audio track" }).click();
     const marked = overlay.getByRole("option", { name: / · Default$/ });
     await expect(marked).toHaveCount(1);
@@ -317,7 +347,6 @@ More words
         trackPreferences: { audioLanguage: "ja", subtitleLanguage: null },
       });
     const reopened = await desktop.page.evaluate(() => window.lumen.player.state());
-    const settings = overlay.getByRole("button", { name: "Playback settings", exact: true });
     if (await overlay.locator(".media-player-settings-panel").isVisible()) await settings.click();
     await expect(overlay.locator(".media-player-settings-panel")).toBeHidden();
     failSave = true;
@@ -352,6 +381,7 @@ More words
     });
     await desktop.page.evaluate(() => window.lumen.player.stop());
   } finally {
+    reply.release();
     await proxy.close();
   }
 });

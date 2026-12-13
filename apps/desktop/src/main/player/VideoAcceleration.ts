@@ -1,5 +1,15 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { Schema } from "effect";
+
+// Chromium can report video decoding enabled on the software-only Microsoft adapter.
+export const onlyBasicRenderDriver = Schema.is(
+  Schema.Struct({
+    gpuDevice: Schema.NonEmptyArray(
+      Schema.Struct({ vendorId: Schema.Literal(0x1414), deviceId: Schema.Literal(0x8c) }),
+    ),
+  }),
+);
 
 type Encoder = "h264_videotoolbox" | "h264_nvenc" | "h264_qsv" | "h264_amf";
 export interface Acceleration {

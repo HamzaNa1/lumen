@@ -48,7 +48,11 @@ export const PlayerView = ({
     shared && shared.itemId === player?.itemId
       ? shared.paused && shared.waitingFor === undefined
       : (local?.paused ?? true);
-  const [trackActionError, setTrackActionError] = useState<string | null>(null);
+  const [trackFailure, setTrackFailure] = useState<{ sessionId: string; message: string } | null>(
+    null,
+  );
+  const trackActionError =
+    trackFailure && trackFailure.sessionId === player?.sessionId ? trackFailure.message : null;
   const [pendingAudio, setPendingAudio] = useState<Pick<
     PlayerState,
     "sessionId" | "selectedAudioStreamId"
@@ -223,7 +227,7 @@ export const PlayerView = ({
       pendingSeek.current = null;
       lastAudioState.current = null;
       setPlayer(null);
-      setTrackActionError(null);
+      setTrackFailure(null);
     }
     revealControls();
   }, [display.loading, revealControls]);
@@ -248,7 +252,7 @@ export const PlayerView = ({
     if (player === null) return;
     const sessionId = player.sessionId;
     const request = ++trackRequest.current;
-    setTrackActionError(null);
+    setTrackFailure(null);
     // A second # can arrive before the first selection reaches the renderer.
     const intent = audio === undefined ? null : { sessionId, selectedAudioStreamId: audio };
     if (intent) setPendingAudio(intent);
@@ -259,7 +263,10 @@ export const PlayerView = ({
       },
       (cause: unknown) => {
         if (currentSession.current === sessionId && trackRequest.current === request)
-          setTrackActionError(cause instanceof Error ? cause.message : "Could not change track");
+          setTrackFailure({
+            sessionId,
+            message: cause instanceof Error ? cause.message : "Could not change track",
+          });
       },
     );
     if (intent)
@@ -307,7 +314,7 @@ export const PlayerView = ({
         trackActionError={trackActionError}
         onRetryTrackMemory={() => trackAction((id) => runtime.playback.retryTrackMemory(id))}
         onDismissErrors={() => {
-          setTrackActionError(null);
+          setTrackFailure(null);
           if (player?.trackMemoryError != null)
             trackAction((id) => runtime.playback.dismissTrackMemoryError(id));
         }}

@@ -546,10 +546,7 @@ async function readElementBody(
   return reader.readExact(offset + header.headerLength, header.size, signal);
 }
 
-/**
- * Inspects the first cluster's earliest packet timestamp so `format.start_time` matches ffprobe
- * (for example when a file carries an explicit output_ts_offset).
- */
+// The presentation clock starts at the earliest block, before subtracting audio codec delay.
 async function probeFirstClusterOrigin(
   reader: MediaReader,
   clusterOffset: number,

@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { ElectronApplication } from "@playwright/test";
+import { onlyBasicRenderDriver } from "../../apps/desktop/src/main/player/VideoAcceleration";
 import { connectWatchAudio } from "../../apps/desktop/src/preload/watchAudio";
 import { analyzeAudioTransition } from "./support/audio-transition";
 import { connectDesktop, desktopPlayerPage, expect, test } from "./support/desktop";
@@ -10,7 +12,11 @@ import { latch, NetworkProxy } from "./support/proxy";
 import { repository } from "./support/server";
 
 // Reject the hardware attempt too, before FFmpeg opens the intercepted H.264 output.
-const encodes = process.platform === "darwin" || process.platform === "win32" ? 2 : 1;
+const encodeAttempts = async (desktop: ElectronApplication) => {
+  if (process.platform !== "win32") return process.platform === "darwin" ? 2 : 1;
+  const gpu = await desktop.evaluate(({ app }) => app.getGPUInfo("basic"));
+  return onlyBasicRenderDriver(gpu) ? 1 : 2;
+};
 
 // Reject the specified number of outputs at the real media element.
 // Keep routing active while Chromium starts the fallback request. Removing the last
@@ -301,7 +307,7 @@ function packets(input: string | Buffer) {
     [
       ...["-v", "error", "-show_data_hash", "sha256"],
       "-show_entries",
-      "format=start_time:packet=stream_index,pts_time,data_hash",
+      "packet=stream_index,pts_time,data_hash",
       "-of",
       "json",
       typeof input === "string" ? input : "pipe:0",
@@ -313,7 +319,6 @@ function packets(input: string | Buffer) {
     },
   );
   return JSON.parse(probe) as {
-    format: { start_time: string };
     packets: { stream_index: number; pts_time: string; data_hash: string }[];
   };
 }
@@ -347,6 +352,9 @@ for (const audio of ["aac", "libopus"])
       });
     const source = packets(file);
     source.packets.sort((a, b) => Number(a.pts_time) - Number(b.pts_time));
+    // Both fixtures start on the first picture. FFprobe 6 includes audio priming in format.start_time.
+    const origin = Number(source.packets.find((p) => p.stream_index === 0)?.pts_time);
+    expect(origin).toBe(audio === "aac" ? 0.021 : 0);
     await server.scan(admin.accessToken, library.id);
     const [film] = await server.items(admin.accessToken, library.id);
     if (!film) throw new Error("Missing movie");
@@ -387,7 +395,7 @@ for (const audio of ["aac", "libopus"])
         .evaluate((v: HTMLVideoElement) => (v.paused && !v.seeking ? v.currentTime : -1));
       expect(time).toBeGreaterThanOrEqual(0);
       const output = packets(captured());
-      const sourceTime = position + Number(source.format.start_time);
+      const sourceTime = position + origin;
       // Match the packet on each clock at the paused frame, including reordered pictures.
       for (const stream of [0, 1]) {
         const packet = source.packets.findLast(
@@ -549,7 +557,7 @@ for (const kind of ["video", "audio", "both", "server"] as const)
       const second = state?.streams.filter((stream) => stream.kind === "audio")[1];
       expect(second).toBeDefined();
       if (kind === "audio") {
-        await rejectDecodes(page, encodes);
+        await rejectDecodes(page, await encodeAttempts(desktop.app));
         await page.mouse.move(350, 300);
         await page.keyboard.press("Shift+Digit3");
         await expect(page.getByRole("alert")).toBeVisible();
@@ -769,6 +777,7 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
     try {
       await connectDesktop(page, proxy);
       const overlay = await desktopPlayerPage(desktop.app);
+      const encodes = await encodeAttempts(desktop.app);
       if (scenario !== "runtime-disabled") await rejectDecodes(page, 1 + encodes);
       await page.getByRole("link", { name: "movies", exact: true }).click();
       await page

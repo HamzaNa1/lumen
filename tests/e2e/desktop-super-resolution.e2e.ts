@@ -4,7 +4,18 @@ import {
   openVideoSettings,
   supportsSuperResolution,
 } from "../../apps/desktop/src/main/player/SuperResolution";
+import { onlyBasicRenderDriver } from "../../apps/desktop/src/main/player/VideoAcceleration";
 import { superResolutionTarget } from "../../apps/desktop/src/preload/superResolution";
+
+test("Windows skips hardware conversion only when every adapter is the Basic Render Driver", () => {
+  const basic = { vendorId: 0x1414, deviceId: 0x8c, active: true };
+  expect(onlyBasicRenderDriver({ gpuDevice: [basic, { ...basic, active: false }] })).toBe(true);
+  expect(onlyBasicRenderDriver({ gpuDevice: [basic, { vendorId: 0x8086, deviceId: 1 }] })).toBe(
+    false,
+  );
+  expect(onlyBasicRenderDriver({ gpuDevice: [] })).toBe(false);
+  expect(onlyBasicRenderDriver(null)).toBe(false);
+});
 
 test("RTX Video Super Resolution requires an active RTX adapter and a usable Windows video overlay", () => {
   const rtx = {
