@@ -8,6 +8,7 @@ import {
   SUBTITLE_HISTORY_SECONDS,
 } from "../shared/playback";
 import type { Stream } from "./CodecConfig";
+import type { MatroskaFile } from "./Matroska";
 import type { MediaElement } from "./MediaElement";
 
 const mib = 1024 * 1024;
@@ -135,6 +136,7 @@ export class SubtitleReader {
     private readonly ffmpeg: string,
     private readonly input: string[],
     private readonly streams: Stream[],
+    private readonly matroska: MatroskaFile | null,
   ) {}
 
   close() {
@@ -166,6 +168,29 @@ export class SubtitleReader {
     void this.read(track, offset, element, this.abort.signal).catch(ignoreFailure);
   }
 
+  private async readFrom(index: number, signal: AbortSignal) {
+    const fallback = Math.max(0, this.position - PLAYBACK_AHEAD_SECONDS);
+    const mkv = this.matroska;
+    if (!mkv || !this.earliest) return fallback;
+    const track = mkv.tracks.find((track) => track.streamIndex === index);
+    if (!track) return fallback;
+    const origin = mkv.firstPacketOriginSeconds ?? 0;
+    const scale = mkv.timestampScaleNs / 1e9;
+    const earliest = this.earliest + origin;
+    const position = this.position + origin;
+    // A sign can start well before the usual lookback and overlap several lines of dialogue.
+    const cues = await mkv.loadCues(signal).catch(() => []);
+    for (const cue of cues) {
+      const start = cue.timeTicks * scale;
+      if (start > position) break;
+      if (
+        cue.durations?.some((d) => d.track === track.number && start + d.ticks * scale > earliest)
+      )
+        return Math.max(0, Math.min(earliest, start) - origin);
+    }
+    return fallback;
+  }
+
   private async read(track: Stream, offset: number, element: MediaElement, signal: AbortSignal) {
     const ass = track.codec_name === "ass" || track.codec_name === "ssa";
     const bitmap = ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"].includes(
@@ -173,7 +198,8 @@ export class SubtitleReader {
     );
     const args = ["-nostdin", "-v", "quiet", "-copyts", "-start_at_zero", "-threads", "2"];
     // Keep the original timestamps and read across keyframes for already active cues.
-    const from = Math.max(0, this.position - PLAYBACK_AHEAD_SECONDS);
+    const from = await this.readFrom(track.index, signal);
+    signal.throwIfAborted();
     if (from > 0) args.push("-ss", String(from), "-noaccurate_seek");
     const sizes: number[] = [];
     if (ass) {

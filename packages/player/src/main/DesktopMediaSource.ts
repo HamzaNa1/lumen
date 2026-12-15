@@ -560,6 +560,9 @@ export class DesktopMediaSource {
           active: () => !abort.signal.aborted && this.options.active(),
         });
         this.outputCapability = output.capability;
+        // Reattaching reuses the element but changes the origin of its clock.
+        this.subtitles?.close();
+        element.cue(null);
         this.offset = plan.start;
         const sample = await element
           .request({

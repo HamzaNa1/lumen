@@ -63,11 +63,13 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
   let requested = 0;
   const queue: string[] = [];
   let processing = false;
+  let repaint = false;
   let queuedBytes = 0;
   const failed = (error: unknown) => {
     if (closed) return;
     console.error("Could not display styled subtitles", error);
     queue.length = 0;
+    processing = false;
     void script?.destroy().catch(() => {});
     script = undefined;
     canvas.remove();
@@ -117,16 +119,15 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
     }
     image.close();
   };
-  const render = () => {
+  const render = (active?: TextTrackCueList | null) => {
     if (requested) cancelAnimationFrame(requested);
     requested = 0;
     if (closed) return;
-    // Chromium can defer cue activation until the clock advances after a paused seek.
+    // Chromium can still report the old activeCues while seeking or adding a cue mid-line.
     const time = video.currentTime;
-    const cues =
-      video.paused || time === 0
-        ? Array.from(track.cues ?? []).filter((cue) => cue.startTime <= time && time < cue.endTime)
-        : Array.from(track.activeCues ?? []);
+    const cues = active
+      ? Array.from(active)
+      : Array.from(track.cues ?? []).filter((cue) => cue.startTime <= time && time < cue.endTime);
     if (first.bitmap) {
       void showBitmap(cues.at(-1)).catch(() => {});
       return;
@@ -149,9 +150,11 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
       await engine.renderer.processData(`${queue.splice(0).join("\n")}\n`);
     }
     processing = false;
-    if (!closed && video.paused) render();
+    if (!closed && (video.paused || repaint)) render();
+    repaint = false;
   };
-  const observer = new ResizeObserver(render);
+  const refresh = () => render();
+  const observer = new ResizeObserver(refresh);
   try {
     if (!first.bitmap)
       script = new JASSUB({
@@ -181,12 +184,20 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
     for (const cue of Array.from(track.cues ?? [])) if (cue.endTime <= until) track.removeCue(cue);
   };
   video.addEventListener("timeupdate", prune);
-  video.addEventListener("loadeddata", render);
-  video.addEventListener("seeked", render);
-  track.oncuechange = render;
+  video.addEventListener("loadeddata", refresh);
+  video.addEventListener("seeking", refresh);
+  video.addEventListener("seeked", refresh);
+  track.oncuechange = () =>
+    render(
+      video.paused || video.seeking || video.currentTime === 0 || requested
+        ? null
+        : track.activeCues,
+    );
   return {
     add({ start, end, text, bitmap }: Cue) {
+      const active = start <= video.currentTime && video.currentTime < end;
       if (script && ass) {
+        repaint ||= active;
         queuedBytes += text.length * 2;
         if (queuedBytes > 32 * 1024 * 1024) failed(new Error("Subtitle renderer is overloaded"));
         else {
@@ -211,14 +222,14 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
         lastFrame = cue;
       }
       track.addCue(cue);
-      if (!requested && video.paused && start <= video.currentTime && end > video.currentTime)
-        requested = requestAnimationFrame(render);
+      if (active && !processing && !requested) requested = requestAnimationFrame(refresh);
     },
     destroy() {
       closed = true;
       if (requested) cancelAnimationFrame(requested);
-      video.removeEventListener("loadeddata", render);
-      video.removeEventListener("seeked", render);
+      video.removeEventListener("loadeddata", refresh);
+      video.removeEventListener("seeking", refresh);
+      video.removeEventListener("seeked", refresh);
       track.oncuechange = null;
       video.removeEventListener("timeupdate", prune);
       for (const cue of Array.from(track.cues ?? [])) track.removeCue(cue);

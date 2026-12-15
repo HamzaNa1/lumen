@@ -413,13 +413,15 @@ Dialogue: 1,0:00:01.50,0:00:18.00,Default,,0,0,0,,{\pos(960,480)\an5\fnLumen Tes
 Dialogue: 2,0:00:06.00,0:00:09.00,Default,,0,0,0,,We should hurry back,\Nbefore the last train leaves.
 Dialogue: 0,0:00:06.00,0:00:09.00,Default,,0,0,0,,{\an7\pos(0,0)\clip(500,200,600,300)\bord0\p1}m 0 0 l 1280 0 1280 720 0 720
 Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
+Dialogue: 1,0:01:05.00,0:02:28.00,Default,,0,0,0,,{\pos(960,180)\an5}Departure board
+Dialogue: 2,0:02:18.00,0:02:26.00,Default,,0,0,0,,Last call for boarding!
 `,
   );
   execFileSync("ffmpeg", [
     ...["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=24"],
     ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-i", script],
     ...["-map", "0:v", "-map", "1:a", "-map", "2:s", "-ac", "2"],
-    ...["-c:a", "libopus", "-c:v", "libx264", "-g", "24", "-c:s", "copy", "-t", "20"],
+    ...["-c:a", "libopus", "-c:v", "libx264", "-g", "24", "-c:s", "copy", "-t", "155"],
     ...[
       "-attach",
       join(repository, "tests/fixtures/subtitle-tile.ttf"),
@@ -430,34 +432,16 @@ Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
   ]);
   await server.scan(admin.accessToken, library.id);
   const { page, app } = desktop;
-  await connectDesktop(page, server);
   const win = await app.browserWindow(page);
   await win.evaluate((w) => w.setSize(1024, 1100));
-  await page.getByRole("link", { name: "movies", exact: true }).click();
-  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
-  await expect
-    .poll(() => page.evaluate(() => window.lumen.player.state()))
-    .toMatchObject({ paused: false });
-  await page.evaluate(async () => {
-    const player = window.lumen.player,
-      state = await player.state();
-    const sub = state?.streams.find((s) => s.kind === "subtitle");
-    if (!state || !sub) throw new Error("Missing ASS track");
-    await player.pause(state.sessionId, true);
-    await player.seek(state.sessionId, 1);
-    await player.selectSubtitle(state.sessionId, sub.id);
-  });
+  const { seek, select, pause, tracks } = await pauseFilm(page, server);
+  if (!tracks[0]) throw new Error("Missing ASS track");
+  await seek(1);
+  await select(tracks[0].id);
   const layer = page.locator(".watch-surface");
   await expect(layer).toContainText("Annie-chan.");
   await expect(layer).toContainText("Above the picture");
   await expect(layer).not.toContainText("{");
-  const seek = async (t: number) =>
-    page.evaluate(async (t) => {
-      const player = window.lumen.player,
-        state = await player.state();
-      if (!state) throw new Error("Missing player");
-      await player.seek(state.sessionId, t);
-    }, t);
   const canvas = layer.locator("canvas.player-ass");
   await seek(7);
   await expect(layer).toContainText("before the last train leaves.");
@@ -481,6 +465,24 @@ Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\pos(320,180)\an5}Positioned
   await test
     .info()
     .attach("ASS after seek", { body: await page.screenshot(), contentType: "image/png" });
+  // Cross the buffer and the subtitle lookback, then leave each overlapping cue separately.
+  await seek(141);
+  await expect(layer).toContainText("Last call for boarding!");
+  await expect.poll(() => painted(canvas, 20, 30, 24, 6)).toBeGreaterThan(0);
+  await expect(layer).toContainText("Departure board");
+  await expect.poll(() => painted(canvas, 47, 8, 2, 2)).toBeGreaterThan(0);
+  await seek(147);
+  await expect(layer).not.toContainText("Last call for boarding!");
+  await expect.poll(() => painted(canvas, 20, 30, 24, 6)).toBe(0);
+  expect(await painted(canvas, 47, 8, 2, 2)).toBeGreaterThan(0);
+  await seek(150);
+  await expect.poll(() => painted(canvas)).toBe(0);
+  await pause(false);
+  await seek(7);
+  await expect.poll(() => painted(canvas, 27, 12, 1, 1)).toBeGreaterThan(240);
+  await seek(141);
+  await expect.poll(() => painted(canvas, 20, 30, 24, 6)).toBeGreaterThan(0);
+  await expect.poll(() => painted(canvas, 47, 8, 2, 2)).toBeGreaterThan(0);
   await page.evaluate(() => window.lumen.player.stop());
 });
 
@@ -500,8 +502,13 @@ async function pauseFilm(page: Page, server: Server) {
       id: state.sessionId,
       track,
     });
-  await page.evaluate((id) => window.lumen.player.pause(id, true), state.sessionId);
-  return { seek, select, tracks: state.streams.filter((s) => s.kind === "subtitle") };
+  const pause = (paused: boolean) =>
+    page.evaluate(({ id, paused }) => window.lumen.player.pause(id, paused), {
+      id: state.sessionId,
+      paused,
+    });
+  await pause(true);
+  return { seek, select, pause, tracks: state.streams.filter((s) => s.kind === "subtitle") };
 }
 
 // A PGS display set draws an opaque white tile in the middle of a transparent 640x360 plane.
@@ -610,7 +617,7 @@ End
   ]);
   await server.scan(admin.accessToken, library.id);
   const { page } = desktop;
-  const { seek, select, tracks } = await pauseFilm(page, server);
+  const { seek, select, pause, tracks } = await pauseFilm(page, server);
   const [sub] = tracks;
   if (!sub) throw new Error("Missing subtitle");
   await select(sub.id);
@@ -631,6 +638,32 @@ End
     await expect(page.locator(".player-subtitles")).toHaveText(line);
     if (t === 45) await expect.poll(cues).toEqual(["Middle", "End"]);
     expect(await video.evaluate((v) => v.isConnected)).toBe(true);
+  }
+  const canvas = page.locator("canvas.player-text");
+  await expect.poll(() => painted(canvas)).toBeGreaterThan(0);
+  await pause(false);
+  for (const [t, line] of [
+    [15, ""],
+    [5, "Start"],
+  ] as const) {
+    const duringSeek = await page.evaluate(async (t) => {
+      const player = window.lumen.player;
+      const state = await player.state();
+      const video = document.querySelector("video");
+      if (!state || !video) throw new Error("Missing playback");
+      const caption = new Promise((resolve) =>
+        video.addEventListener(
+          "seeking",
+          () => resolve(document.querySelector(".player-subtitles")?.textContent),
+          { once: true },
+        ),
+      );
+      await player.seek(state.sessionId, t);
+      return caption;
+    }, t);
+    expect(duringSeek).toBe(line);
+    await expect(canvas).toBeVisible({ visible: !!line });
+    if (line) await expect.poll(() => painted(canvas)).toBeGreaterThan(0);
   }
   await page.evaluate(() => window.lumen.player.stop());
 });

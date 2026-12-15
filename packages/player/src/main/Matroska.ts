@@ -57,6 +57,7 @@ const ID_CUETIME = 0xb3;
 const ID_CUETRACKPOSITIONS = 0xb7;
 const ID_CUETRACK = 0xf7;
 const ID_CUECLUSTERPOSITION = 0xf1;
+const ID_CUEDURATION = 0xb2;
 export const ID_CLUSTER = 0x1f43b675;
 export const ID_CLUSTERTIMESTAMP = 0xe7;
 export const ID_SIMPLEBLOCK = 0xa3;
@@ -160,6 +161,7 @@ export interface MatroskaTrack {
 export interface CueEntry {
   readonly timeTicks: number;
   readonly clusterOffset: number; // absolute file byte offset
+  readonly durations: readonly { track: number; ticks: number }[] | undefined;
 }
 
 export interface MatroskaFile {
@@ -510,16 +512,23 @@ function parseCues(buf: Buffer, segmentDataOffset: number, videoTrackNumber: num
     let timeTicks = -1;
     let clusterRel = -1;
     let fallbackClusterRel = -1;
+    let durations: { track: number; ticks: number }[] | undefined;
     iterChildren(buf, start, end, (cid, cs, ce) => {
       if (cid === ID_CUETIME) timeTicks = readUint(buf, cs, ce - cs);
       else if (cid === ID_CUETRACKPOSITIONS) {
         let track = -1;
         let pos = -1;
+        let ticks = 0;
         iterChildren(buf, cs, ce, (pid, ps, pe) => {
           if (pid === ID_CUETRACK) track = readUint(buf, ps, pe - ps);
           else if (pid === ID_CUECLUSTERPOSITION) pos = readUint(buf, ps, pe - ps);
+          else if (pid === ID_CUEDURATION && pe - ps <= 8) ticks = readUint(buf, ps, pe - ps);
         });
         if (pos >= 0) {
+          if (ticks > 0 && Number.isSafeInteger(ticks)) {
+            durations ??= [];
+            durations.push({ track, ticks });
+          }
           if (track === videoTrackNumber) clusterRel = pos;
           else if (fallbackClusterRel < 0) fallbackClusterRel = pos;
         }
@@ -527,7 +536,7 @@ function parseCues(buf: Buffer, segmentDataOffset: number, videoTrackNumber: num
     });
     const rel = clusterRel >= 0 ? clusterRel : fallbackClusterRel;
     if (timeTicks >= 0 && rel >= 0)
-      cues.push({ timeTicks, clusterOffset: segmentDataOffset + rel });
+      cues.push({ timeTicks, clusterOffset: segmentDataOffset + rel, durations });
   });
   cues.sort((a, b) => a.timeTicks - b.timeTicks);
   return cues;

@@ -168,7 +168,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   const video = streams.find((s) => s.codec_type === "video" && !s.disposition.attached_pic);
   const audios = streams.filter((s) => s.codec_type === "audio");
   const audio = audios.find((s) => s.index === request.audio) ?? audios[0];
-  const subtitles = new SubtitleReader(ffmpeg, input, streams);
+  const subtitles = new SubtitleReader(ffmpeg, input, streams, matroska);
   const [n, d] = video?.avg_frame_rate?.split("/").map(Number) ?? [];
   const frameRate = n && d ? n / d : null;
   const hdr = hdrTransfer(video?.color_transfer);
@@ -441,6 +441,7 @@ async function tryFastDirect(
   request: DecodeRequest,
   ffmpeg: string,
   input: string[],
+  matroska: MatroskaFile | null = null,
 ) {
   const video = streams.find((s) => s.codec_type === "video" && !s.disposition.attached_pic);
   const audios = streams.filter((s) => s.codec_type === "audio");
@@ -497,8 +498,8 @@ async function tryFastDirect(
   return {
     info,
     open: null,
-    subtitles: new SubtitleReader(ffmpeg, input, streams),
-    matroska: null as MatroskaFile | null,
+    subtitles: new SubtitleReader(ffmpeg, input, streams, matroska),
+    matroska,
     remuxer: null as RemuxContext | null,
   };
 }
@@ -514,8 +515,8 @@ async function tryFastMatroska(
     format_name: "matroska,webm",
     start_time: String(mkv.firstPacketOriginSeconds ?? 0),
   };
-  const direct = await tryFastDirect(format, mkv.streams, request, ffmpeg, input);
-  if (direct !== null) return { ...direct, matroska: mkv };
+  const direct = await tryFastDirect(format, mkv.streams, request, ffmpeg, input, mkv);
+  if (direct !== null) return direct;
 
   const streams = mkv.streams;
   const video = streams.find((s) => s.codec_type === "video" && !s.disposition.attached_pic);
@@ -594,7 +595,7 @@ async function tryFastMatroska(
   return {
     info,
     open: plan.open,
-    subtitles: new SubtitleReader(ffmpeg, input, streams),
+    subtitles: new SubtitleReader(ffmpeg, input, streams, mkv),
     matroska: mkv,
     remuxer: { mkv, video: videoTrack, audios: audioTracks } satisfies RemuxContext,
   };
