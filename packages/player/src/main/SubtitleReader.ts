@@ -180,15 +180,25 @@ export class SubtitleReader {
     const position = this.position + origin;
     // A sign can start well before the usual lookback and overlap several lines of dialogue.
     const cues = await mkv.loadCues(signal).catch(() => []);
+    let from = earliest;
+    let clusterOffset = Infinity;
     for (const cue of cues) {
       const start = cue.timeTicks * scale;
       if (start > position) break;
-      if (
-        cue.durations?.some((d) => d.track === track.number && start + d.ticks * scale > earliest)
-      )
-        return Math.max(0, Math.min(earliest, start) - origin);
+      if (!cue.timedTracks) continue;
+      for (const entry of cue.timedTracks) {
+        if (entry.track !== track.number || start + entry.durationTicks * scale <= earliest)
+          continue;
+        from = Math.min(from, start);
+        clusterOffset = Math.min(clusterOffset, entry.clusterOffset);
+      }
     }
-    return fallback;
+    if (clusterOffset === Infinity) return fallback;
+    // FFmpeg seeks by video keyframe. The subtitle packet can precede the video at the same time.
+    const keyframe = cues.findLast(
+      (cue) => cue.hasVideo && cue.timeTicks * scale <= from && cue.clusterOffset <= clusterOffset,
+    );
+    return Math.max(0, (keyframe ? keyframe.timeTicks * scale : from) - origin);
   }
 
   private async read(track: Stream, offset: number, element: MediaElement, signal: AbortSignal) {

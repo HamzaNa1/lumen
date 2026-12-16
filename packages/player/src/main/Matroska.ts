@@ -158,10 +158,17 @@ export interface MatroskaTrack {
   readonly stream: Stream;
 }
 
+interface TimedTrack {
+  readonly track: number;
+  readonly durationTicks: number;
+  readonly clusterOffset: number;
+}
+
 export interface CueEntry {
   readonly timeTicks: number;
   readonly clusterOffset: number; // absolute file byte offset
-  readonly durations: readonly { track: number; ticks: number }[] | undefined;
+  readonly hasVideo: boolean;
+  readonly timedTracks: readonly TimedTrack[] | undefined;
 }
 
 export interface MatroskaFile {
@@ -512,7 +519,7 @@ function parseCues(buf: Buffer, segmentDataOffset: number, videoTrackNumber: num
     let timeTicks = -1;
     let clusterRel = -1;
     let fallbackClusterRel = -1;
-    let durations: { track: number; ticks: number }[] | undefined;
+    let timedTracks: TimedTrack[] | undefined;
     iterChildren(buf, start, end, (cid, cs, ce) => {
       if (cid === ID_CUETIME) timeTicks = readUint(buf, cs, ce - cs);
       else if (cid === ID_CUETRACKPOSITIONS) {
@@ -526,8 +533,12 @@ function parseCues(buf: Buffer, segmentDataOffset: number, videoTrackNumber: num
         });
         if (pos >= 0) {
           if (ticks > 0 && Number.isSafeInteger(ticks)) {
-            durations ??= [];
-            durations.push({ track, ticks });
+            timedTracks ??= [];
+            timedTracks.push({
+              track,
+              durationTicks: ticks,
+              clusterOffset: segmentDataOffset + pos,
+            });
           }
           if (track === videoTrackNumber) clusterRel = pos;
           else if (fallbackClusterRel < 0) fallbackClusterRel = pos;
@@ -536,7 +547,12 @@ function parseCues(buf: Buffer, segmentDataOffset: number, videoTrackNumber: num
     });
     const rel = clusterRel >= 0 ? clusterRel : fallbackClusterRel;
     if (timeTicks >= 0 && rel >= 0)
-      cues.push({ timeTicks, clusterOffset: segmentDataOffset + rel, durations });
+      cues.push({
+        timeTicks,
+        clusterOffset: segmentDataOffset + rel,
+        hasVideo: clusterRel >= 0,
+        timedTracks,
+      });
   });
   cues.sort((a, b) => a.timeTicks - b.timeTicks);
   return cues;

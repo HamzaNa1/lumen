@@ -422,6 +422,8 @@ Dialogue: 2,0:02:18.00,0:02:26.00,Default,,0,0,0,,Last call for boarding!
     ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-i", script],
     ...["-map", "0:v", "-map", "1:a", "-map", "2:s", "-ac", "2"],
     ...["-c:a", "libopus", "-c:v", "libx264", "-g", "24", "-c:s", "copy", "-t", "155"],
+    // Mux signs before the video cluster at their presentation time, even on newer FFmpeg.
+    ...["-max_interleave_delta", "0", "-bsf:s", "setts=dts='max(0,DTS-3/TB)'"],
     ...[
       "-attach",
       join(repository, "tests/fixtures/subtitle-tile.ttf"),
