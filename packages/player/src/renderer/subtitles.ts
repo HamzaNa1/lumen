@@ -61,7 +61,7 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
   let script: JASSUB | undefined;
   let closed = false;
   let requested = 0;
-  const queue: string[] = [];
+  const queue: (string | Uint8Array[])[] = [];
   let processing = false;
   let repaint = false;
   let queuedBytes = 0;
@@ -139,7 +139,7 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
       return line;
     });
     layer.replaceChildren(...lines);
-    if (script) void paint(script, lines).catch(failed);
+    if (script && (!ass || video.paused || video.seeking)) void paint(script, lines).catch(failed);
   };
   // Feed libass incrementally. A single sign can span hundreds of drawing packets.
   const flush = async (engine: JASSUB) => {
@@ -147,23 +147,54 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
     await engine.ready;
     while (!closed && queue.length) {
       queuedBytes = 0;
-      await engine.renderer.processData(`${queue.splice(0).join("\n")}\n`);
+      const items = queue.splice(0);
+      const batch: string[] = [];
+      const flushText = async () => {
+        if (!batch.length) return;
+        const payload = `${batch.join("\n")}\n`;
+        batch.length = 0;
+        await engine.renderer.processData(payload);
+      };
+      for (const item of items) {
+        if (typeof item === "string") {
+          batch.push(item);
+        } else {
+          await flushText();
+          if (closed) break;
+          await engine.renderer.addFonts(item);
+          repaint = true;
+        }
+      }
+      if (!closed) await flushText();
     }
     processing = false;
-    if (!closed && (video.paused || repaint)) render();
+    if (!closed && (video.paused || repaint)) {
+      if (script && ass && !video.paused) void paint(script, []).catch(failed);
+      else render();
+    }
     repaint = false;
   };
-  const refresh = () => render();
+  const refresh = () => {
+    syncAssVisibility();
+    render();
+  };
   const observer = new ResizeObserver(refresh);
   try {
     if (!first.bitmap)
       script = new JASSUB({
         canvas,
         ...(ass
-          ? { video, subContent: ass.header, timeOffset: ass.offset }
+          ? {
+              video,
+              subContent: ass.header,
+              timeOffset: ass.offset,
+              maxRenderHeight: Math.min(2160, Math.max(1080, video.videoHeight || 1080)),
+            }
           : { subContent: plainScript(video, []) }),
         fonts: [...(ass?.fonts ?? []), new URL(fallback, document.baseURI).href],
         queryFonts: ass ? "local" : false,
+        libassMemoryLimit: 32,
+        libassGlyphLimit: 1000,
       });
     layer.hidden = true;
     if (script && ass) {
@@ -177,30 +208,50 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
     failed(error);
   }
   let pruned = 0;
+  let assSpans: { start: number; end: number }[] = [];
+  const syncAssVisibility = () => {
+    if (!ass || !script) return;
+    if (video.paused || video.seeking) {
+      canvas.hidden = false;
+      return;
+    }
+    const time = video.currentTime;
+    const active = assSpans.some((span) => span.start - 0.35 <= time && time <= span.end + 0.35);
+    canvas.hidden = !active;
+  };
   const prune = () => {
+    syncAssVisibility();
     const until = video.currentTime - SUBTITLE_HISTORY_SECONDS;
     if (until <= pruned + 1) return;
     pruned = until;
+    if (ass) assSpans = assSpans.filter((span) => span.end > until);
     for (const cue of Array.from(track.cues ?? [])) if (cue.endTime <= until) track.removeCue(cue);
   };
   video.addEventListener("timeupdate", prune);
   video.addEventListener("loadeddata", refresh);
   video.addEventListener("seeking", refresh);
   video.addEventListener("seeked", refresh);
-  track.oncuechange = () =>
+  video.addEventListener("pause", syncAssVisibility);
+  video.addEventListener("play", syncAssVisibility);
+  track.oncuechange = () => {
+    syncAssVisibility();
     render(
       video.paused || video.seeking || video.currentTime === 0 || requested
         ? null
         : track.activeCues,
     );
+  };
   return {
-    add({ start, end, text, bitmap }: Cue) {
+    add({ start, end, text, bitmap, fonts }: Cue) {
       const active = start <= video.currentTime && video.currentTime < end;
       if (script && ass) {
+        assSpans.push({ start, end });
+        if (active) canvas.hidden = false;
         repaint ||= active;
         queuedBytes += text.length * 2;
         if (queuedBytes > 32 * 1024 * 1024) failed(new Error("Subtitle renderer is overloaded"));
         else {
+          if (fonts?.length) queue.push(fonts);
           queue.push(text);
           if (!processing) void flush(script).catch(failed);
         }
@@ -230,6 +281,8 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
       video.removeEventListener("loadeddata", refresh);
       video.removeEventListener("seeking", refresh);
       video.removeEventListener("seeked", refresh);
+      video.removeEventListener("pause", syncAssVisibility);
+      video.removeEventListener("play", syncAssVisibility);
       track.oncuechange = null;
       video.removeEventListener("timeupdate", prune);
       for (const cue of Array.from(track.cues ?? [])) track.removeCue(cue);

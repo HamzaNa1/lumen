@@ -23,6 +23,40 @@ import "./player.css";
 
 /** How far into an episode Previous still leads to the episode before it instead of restarting. */
 const previousEpisodeWindowSeconds = 10;
+/** Matches MediaPlayer's up-next notice threshold so the notice appears even while controls are hidden. */
+const upNextThresholdSeconds = 30;
+
+const sameHiddenState = (a: PlayerState, b: PlayerState, hasNext: boolean): boolean => {
+  if (
+    a.sessionId !== b.sessionId ||
+    a.itemId !== b.itemId ||
+    a.paused !== b.paused ||
+    a.ended !== b.ended ||
+    a.buffering !== b.buffering ||
+    a.awaitingInteraction !== b.awaitingInteraction ||
+    a.durationSeconds !== b.durationSeconds ||
+    a.volume !== b.volume ||
+    a.muted !== b.muted ||
+    a.selectedAudioStreamId !== b.selectedAudioStreamId ||
+    a.selectedSubtitleStreamId !== b.selectedSubtitleStreamId ||
+    a.loadingSubtitleStreamId !== b.loadingSubtitleStreamId ||
+    a.subtitlesUnavailable !== b.subtitlesUnavailable ||
+    a.audioOutput !== b.audioOutput ||
+    a.trackMemoryError !== b.trackMemoryError ||
+    a.trackWarning !== b.trackWarning ||
+    a.streams.length !== b.streams.length ||
+    a.quality?.choice !== b.quality?.choice ||
+    a.quality?.playing !== b.quality?.playing
+  )
+    return false;
+  if (
+    hasNext &&
+    b.durationSeconds !== null &&
+    b.durationSeconds - b.positionSeconds <= upNextThresholdSeconds
+  )
+    return false;
+  return true;
+};
 
 export const PlayerView = ({
   display,
@@ -81,6 +115,9 @@ export const PlayerView = ({
   } | null>(null);
   const currentSession = useRef<string | null>(null);
   currentSession.current = player?.sessionId ?? null;
+  const latestPlayer = useRef<PlayerState | null>(null);
+  const committedPlayer = useRef<PlayerState | null>(null);
+  committedPlayer.current = player;
   const [fullscreen, toggleFullscreen] = useFullscreen();
   const [controlsVisible, setControlsVisible] = useState(true);
   const [timeDisplay, setTimeDisplay] = useState<PlayerTimeDisplay>(readPlayerTimeDisplay);
@@ -90,6 +127,8 @@ export const PlayerView = ({
   const surfaceRef = useRef<HTMLDivElement>(null);
   const description = display.description;
   const nextEpisode = description?.nextEpisode ?? null;
+  const hasNextRef = useRef(nextEpisode !== null);
+  hasNextRef.current = nextEpisode !== null;
   const nextStill = useArtwork(nextEpisode?.artwork, ARTWORK_SIZE.card);
   const playingItemId = display.itemId;
   const artwork = useArtwork(description?.artwork, ARTWORK_SIZE.page);
@@ -113,9 +152,21 @@ export const PlayerView = ({
   const [showDrawerOpen, setShowDrawerOpen] = useState(false);
   const showDrawerButton = useRef<HTMLButtonElement>(null);
   const showDrawerVisible = showDrawerOpen && show !== null && playingItemId !== null;
+  const uiVisible =
+    controlsVisible ||
+    showDrawerVisible ||
+    display.loading ||
+    display.error !== null ||
+    player?.trackMemoryError != null ||
+    trackActionError !== null ||
+    framedItemId !== playingItemId;
+  const uiVisibleRef = useRef(uiVisible);
+  uiVisibleRef.current = uiVisible;
 
   const revealControls = useCallback((): void => {
     setControlsVisible(true);
+    if (latestPlayer.current !== null && latestPlayer.current !== committedPlayer.current)
+      setPlayer(latestPlayer.current);
     if (hideTimer.current !== null) clearTimeout(hideTimer.current);
     const hideWhenIdle = (): void => {
       // The first move hits the video. The toolbar revealed under a stationary pointer
@@ -150,6 +201,7 @@ export const PlayerView = ({
         pendingVolume.current = null;
         pendingSeek.current = null;
         lastAudioState.current = null;
+        latestPlayer.current = null;
         setPlayer(null);
         return;
       }
@@ -177,6 +229,13 @@ export const PlayerView = ({
         volume: merged.volume,
         muted: merged.muted,
       };
+      latestPlayer.current = merged;
+      if (
+        !uiVisibleRef.current &&
+        committedPlayer.current !== null &&
+        sameHiddenState(committedPlayer.current, merged, hasNextRef.current)
+      )
+        return;
       setPlayer(merged);
     },
     [revealControls],
@@ -357,6 +416,7 @@ export const PlayerView = ({
         loading={display.loading}
         error={display.error}
         position={player?.positionSeconds ?? 0}
+        getPosition={() => latestPlayer.current?.positionSeconds ?? player?.positionSeconds ?? 0}
         duration={player?.durationSeconds ?? display.duration}
         bufferedRanges={player?.bufferedRanges ?? []}
         downloadedRanges={player?.downloadedRanges ?? []}
@@ -437,10 +497,8 @@ export const PlayerView = ({
               .catch(() => undefined);
         }}
         onPrevious={() => {
-          if (
-            description?.hasPreviousEpisode === true &&
-            (player?.positionSeconds ?? 0) < previousEpisodeWindowSeconds
-          )
+          const currentPos = latestPlayer.current?.positionSeconds ?? player?.positionSeconds ?? 0;
+          if (description?.hasPreviousEpisode === true && currentPos < previousEpisodeWindowSeconds)
             onAction("previous-episode");
           else seek(0);
         }}

@@ -1,5 +1,10 @@
 import { PLAYBACK_AHEAD_SECONDS } from "../shared/playback";
 
+const BACK_BUFFER_SECONDS = 15;
+const BACK_BUFFER_EVICT_STEP = 5;
+const MIN_MSE_AHEAD_SECONDS = 15;
+const MAX_MSE_BUFFER_BYTES = 48 * 1024 * 1024;
+
 export interface FragmentController {
   readonly stop: () => void;
   readonly reattach: (url: string, onBuffered: () => void) => void;
@@ -26,6 +31,7 @@ export function attachFragments(
   let pending: Uint8Array<ArrayBuffer> | undefined;
   let appendedBytes = 0;
   let waiting = false;
+  let eof = false;
   let bufferedCallback = onBuffered;
 
   const abortFetch = () => {
@@ -35,6 +41,7 @@ export function attachFragments(
     pending = undefined;
     appendedBytes = 0;
     waiting = false;
+    eof = false;
   };
 
   const stop = () => {
@@ -65,12 +72,33 @@ export function attachFragments(
     });
   };
 
+  const evictBackBuffer = (sb: SourceBuffer, minKeepSeconds = BACK_BUFFER_SECONDS): boolean => {
+    if (source.readyState !== "open" || eof || video.seeking || sb.updating) return false;
+    const ranges = sb.buffered;
+    if (!ranges.length) return false;
+    const removeEnd = video.currentTime - minKeepSeconds;
+    const threshold = minKeepSeconds === BACK_BUFFER_SECONDS ? BACK_BUFFER_EVICT_STEP : 0;
+    if (removeEnd <= 0 || ranges.start(0) >= removeEnd - threshold) return false;
+    try {
+      sb.remove(0, removeEnd);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const pump = async (gen: number) => {
     if (signal.aborted || gen !== streamGen || !buffer || !reader || buffer.updating) return;
+    if (evictBackBuffer(buffer)) return;
     const ranges = buffer.buffered;
+    const start = ranges.length ? ranges.start(0) : 0;
     const end = ranges.length ? ranges.end(ranges.length - 1) : 0;
     const ahead = end - video.currentTime;
-    if (ahead >= PLAYBACK_AHEAD_SECONDS) {
+    const estimatedBufferedBytes = end > 0 ? ((end - start) * appendedBytes) / end : 0;
+    if (
+      ahead >= PLAYBACK_AHEAD_SECONDS ||
+      (ahead >= MIN_MSE_AHEAD_SECONDS && estimatedBufferedBytes >= MAX_MSE_BUFFER_BYTES)
+    ) {
       waiting = true;
       return;
     }
@@ -78,6 +106,7 @@ export function attachFragments(
       const { done, value } = await reader.read();
       if (signal.aborted || gen !== streamGen) return;
       if (done) {
+        eof = true;
         if (source.readyState === "open" && !buffer.updating) source.endOfStream();
         return;
       }
@@ -93,9 +122,11 @@ export function attachFragments(
       pending = chunk.length < pending.length ? pending.subarray(chunk.length) : undefined;
     } catch (cause) {
       // A high bitrate can fill Chromium's byte quota before the time limit.
-      if (cause instanceof DOMException && cause.name === "QuotaExceededError" && ahead > 1)
-        waiting = true;
-      else error(gen, "decode");
+      if (cause instanceof DOMException && cause.name === "QuotaExceededError") {
+        if (evictBackBuffer(buffer, 2)) return;
+        if (ahead > 1) waiting = true;
+        else error(gen, "decode");
+      } else error(gen, "decode");
     }
   };
 
@@ -136,7 +167,10 @@ export function attachFragments(
     const sb = source.addSourceBuffer(type);
     buffer = sb;
     const resume = () => {
-      if (!waiting) return;
+      if (!waiting) {
+        if (buffer) evictBackBuffer(buffer);
+        return;
+      }
       waiting = false;
       next(streamGen);
     };

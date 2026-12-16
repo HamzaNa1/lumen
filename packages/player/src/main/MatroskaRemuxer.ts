@@ -186,11 +186,29 @@ function buildDfLa(flacPrivate: Buffer): Buffer | null {
   return fullBox("dfLa", 0, 0, payload);
 }
 
+function buildColr(mkv: MatroskaTrack): Buffer | null {
+  const { stream } = mkv;
+  const tagSdr =
+    stream.color_space === "bt709" && !stream.color_primaries && !stream.color_transfer;
+  const primaries = mkv.colorPrimaries ?? (tagSdr ? 1 : undefined);
+  const transfer = mkv.colorTransfer ?? (tagSdr ? 13 : undefined);
+  const matrix = mkv.colorMatrix ?? (tagSdr ? 1 : undefined);
+  if (primaries === undefined && transfer === undefined && matrix === undefined) return null;
+  const body = Buffer.alloc(11);
+  body.write("nclx", 0, 4, "ascii");
+  body.writeUInt16BE(primaries ?? 2, 4);
+  body.writeUInt16BE(transfer ?? 2, 6);
+  body.writeUInt16BE(matrix ?? 2, 8);
+  body[10] = mkv.colorRange === 2 ? 0x80 : 0x00;
+  return box("colr", body);
+}
+
 function buildVisualSampleEntry(
   type: string,
   width: number,
   height: number,
   configBox: Buffer,
+  colrBox: Buffer | null,
 ): Buffer {
   const body = Buffer.alloc(78);
   body.writeUInt16BE(1, 6); // data_reference_index
@@ -201,7 +219,7 @@ function buildVisualSampleEntry(
   body.writeUInt16BE(1, 40); // frame_count
   body.writeUInt16BE(0x0018, 74); // depth 24
   body.writeInt16BE(-1, 76); // pre_defined
-  return box(type, body, configBox);
+  return colrBox ? box(type, body, configBox, colrBox) : box(type, body, configBox);
 }
 
 function buildAudioSampleEntry(
@@ -221,18 +239,19 @@ function buildAudioSampleEntry(
 function buildSampleEntry(track: RemuxTrack): Buffer | null {
   const { codecId, codecPrivate, width, height, channels, sampleRate } = track.mkv;
   if (!codecPrivate) return null;
+  const colr = track.isVideo ? buildColr(track.mkv) : null;
   if (codecId === "V_MPEG4/ISO/AVC")
-    return buildVisualSampleEntry("avc1", width, height, box("avcC", codecPrivate));
+    return buildVisualSampleEntry("avc1", width, height, box("avcC", codecPrivate), colr);
   if (codecId === "V_MPEGH/ISO/HEVC")
-    return buildVisualSampleEntry("hvc1", width, height, box("hvcC", codecPrivate));
+    return buildVisualSampleEntry("hvc1", width, height, box("hvcC", codecPrivate), colr);
   if (codecId === "V_AV1")
-    return buildVisualSampleEntry("av01", width, height, box("av1C", codecPrivate));
+    return buildVisualSampleEntry("av01", width, height, box("av1C", codecPrivate), colr);
   if (codecId === "V_VP9") {
     const vpcC =
       codecPrivate.length >= 12 && codecPrivate[0] === 1 && codecPrivate[1] === 0
         ? box("vpcC", codecPrivate)
         : fullBox("vpcC", 1, 0, codecPrivate);
-    return buildVisualSampleEntry("vp09", width, height, vpcC);
+    return buildVisualSampleEntry("vp09", width, height, vpcC, colr);
   }
   if (codecId === "A_AAC" || codecId.startsWith("A_AAC/"))
     return buildAudioSampleEntry("mp4a", channels, sampleRate, buildEsds(codecPrivate));

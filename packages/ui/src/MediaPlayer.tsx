@@ -77,6 +77,7 @@ interface MediaPlayerProps {
   readonly loading: boolean;
   readonly error: string | null;
   readonly position: number;
+  readonly getPosition?: (() => number) | undefined;
   readonly duration: number | null;
   readonly bufferedRanges: ReadonlyArray<BufferedRange>;
   /** What of the file is kept on this device, drawn apart from what is buffered. */
@@ -275,6 +276,7 @@ export const MediaPlayer = ({
   loading,
   error,
   position,
+  getPosition,
   duration,
   bufferedRanges,
   downloadedRanges = [],
@@ -341,7 +343,7 @@ export const MediaPlayer = ({
   const onVolumeDrag = useThrottledCallback(onVolume, volumeDragIntervalMs);
   const remaining = duration === null ? null : Math.max(0, duration - seekValue);
   // A paused player still finishes later with every second that passes.
-  const now = useNow(1_000);
+  const now = useNow(1_000, controlsVisible);
   // Nothing is playing yet (or anymore), so the transport controls have nothing to act on.
   const inactive = loading || error !== null;
   const seekable = !inactive && duration !== null && duration > 0;
@@ -398,6 +400,7 @@ export const MediaPlayer = ({
     enabled: !inactive,
     paused,
     position,
+    getPosition,
     duration,
     volume,
     muted,

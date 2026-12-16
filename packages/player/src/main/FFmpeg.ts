@@ -400,6 +400,8 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
   args.push(
     "-map_metadata",
     "-1",
+    "-map_chapters",
+    "-1",
     "-movflags",
     `${moov}+default_base_moof+frag_keyframe${h264Seek ? "+frag_discont" : ""}`,
     "-frag_duration",
@@ -532,7 +534,7 @@ async function tryFastMatroska(
   const copyAudio = !downmix && !!audio && ["aac", "opus", "flac"].includes(audio.codec_name);
   if (audio && !copyAudio) return null;
   const tagSdr = video?.color_space === "bt709" && !video.color_primaries && !video.color_transfer;
-  if (tagSdr) return null;
+  if (tagSdr && video?.codec_name === "h264") return null;
   const audioType = audio?.codec_name === "aac" ? "mp4a.40.2" : (audio?.codec_name ?? "mp4a.40.2");
   if (video && !(await request.supports?.(fragmentType(true, !!audio, codec, [audioType]), true)))
     return null;
@@ -590,7 +592,14 @@ async function tryFastMatroska(
       audio: audio ? "copy" : "none",
     },
     inputVideo,
-    outputVideo: inputVideo,
+    outputVideo:
+      inputVideo && tagSdr
+        ? {
+            pixelFormat: inputVideo.pixelFormat,
+            colourPrimaries: "bt709",
+            colourTransfer: "iec61966-2-1",
+          }
+        : inputVideo,
   };
   return {
     info,

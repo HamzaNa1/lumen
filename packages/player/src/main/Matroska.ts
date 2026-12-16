@@ -155,7 +155,18 @@ export interface MatroskaTrack {
   readonly height: number;
   readonly sampleRate: number;
   readonly channels: number;
+  readonly colorPrimaries?: number | undefined;
+  readonly colorTransfer?: number | undefined;
+  readonly colorMatrix?: number | undefined;
+  readonly colorRange?: number | undefined;
   readonly stream: Stream;
+}
+
+export interface MatroskaAttachment {
+  readonly streamIndex: number;
+  readonly filename: string;
+  readonly dataOffset: number;
+  readonly dataSize: number;
 }
 
 interface TimedTrack {
@@ -180,6 +191,7 @@ export interface MatroskaFile {
   readonly timestampScaleNs: number;
   readonly durationTicks: number | null;
   readonly tracks: readonly MatroskaTrack[];
+  readonly attachments: readonly MatroskaAttachment[];
   readonly streams: Stream[];
   readonly cuesOffset: number | null;
   readonly hasCues: boolean;
@@ -484,32 +496,70 @@ function parseTracks(buf: Buffer): MatroskaTrack[] | null {
       height,
       sampleRate: effectiveRate,
       channels: stream.channels ?? channels,
+      colorPrimaries: primaries,
+      colorTransfer: transfer,
+      colorMatrix: matrix,
+      colorRange: range,
       stream,
     });
   });
   return failed || tracks.length === 0 ? null : tracks;
 }
 
-function parseAttachments(buf: Buffer, startIndex: number): Stream[] {
+async function indexAttachments(
+  reader: MediaReader,
+  start: number,
+  end: number,
+  startIndex: number,
+  signal: AbortSignal,
+): Promise<{ readonly streams: Stream[]; readonly attachments: MatroskaAttachment[] }> {
   const streams: Stream[] = [];
-  iterChildren(buf, 0, buf.length, (id, start, end) => {
-    if (id !== ID_ATTACHEDFILE) return;
-    let filename: string | undefined;
-    let dataSize = 0;
-    iterChildren(buf, start, end, (cid, cs, ce) => {
-      if (cid === ID_FILENAME) filename = buf.toString("utf8", cs, ce);
-      else if (cid === ID_FILEDATA) dataSize = ce - cs;
-    });
-    streams.push({
-      index: startIndex + streams.length,
-      codec_name: "ttf",
-      codec_type: "attachment",
-      ...(filename ? { tags: { filename } } : {}),
-      extradata_size: dataSize,
-      disposition: { attached_pic: 0 },
-    });
-  });
-  return streams;
+  const attachments: MatroskaAttachment[] = [];
+  let pos = start;
+  while (pos < end && attachments.length < 256) {
+    const head = await reader.read(pos, 16, signal);
+    const el = readEbmlHeader(head, 0);
+    if (!el || el.size < 0) break;
+    const itemStart = pos + el.headerLength;
+    const itemEnd = itemStart + el.size;
+    if (itemEnd > end) break;
+    if (el.id === ID_ATTACHEDFILE) {
+      let filename: string | undefined;
+      let dataOffset = -1;
+      let dataSize = 0;
+      let cpos = itemStart;
+      while (cpos < itemEnd) {
+        const chead = await reader.read(cpos, 16, signal);
+        const cel = readEbmlHeader(chead, 0);
+        if (!cel || cel.size < 0) break;
+        const cs = cpos + cel.headerLength;
+        const ce = cs + cel.size;
+        if (ce > itemEnd) break;
+        if (cel.id === ID_FILENAME && cel.size <= 4096) {
+          const nameBuf = await reader.readExact(cs, cel.size, signal);
+          if (nameBuf) filename = nameBuf.toString("utf8");
+        } else if (cel.id === ID_FILEDATA) {
+          dataOffset = cs;
+          dataSize = cel.size;
+        }
+        cpos = ce;
+      }
+      const streamIndex = startIndex + streams.length;
+      streams.push({
+        index: streamIndex,
+        codec_name: "ttf",
+        codec_type: "attachment",
+        ...(filename ? { tags: { filename } } : {}),
+        extradata_size: dataSize,
+        disposition: { attached_pic: 0 },
+      });
+      if (filename && dataOffset >= 0 && dataSize > 0) {
+        attachments.push({ streamIndex, filename, dataOffset, dataSize });
+      }
+    }
+    pos = itemEnd;
+  }
+  return { streams, attachments };
 }
 
 function parseCues(buf: Buffer, segmentDataOffset: number, videoTrackNumber: number): CueEntry[] {
@@ -651,7 +701,7 @@ export async function openMatroska(
   const seekPositions = new Map<number, number>();
   let infoBuf: Buffer | null = null;
   let tracksBuf: Buffer | null = null;
-  let attachmentsBuf: Buffer | null = null;
+  let attachmentsSpan: { readonly start: number; readonly end: number } | null = null;
   let cuesBuf: Buffer | null = null;
   let firstClusterOffset = -1;
 
@@ -675,9 +725,8 @@ export async function openMatroska(
       infoBuf = await reader.readExact(bodyStart, el.size, signal);
     } else if (el.id === ID_TRACKS && el.size <= MAX_HEADER_ELEMENT) {
       tracksBuf = await reader.readExact(bodyStart, el.size, signal);
-    } else if (el.id === ID_ATTACHMENTS && el.size <= 32 * 1024 * 1024) {
-      // Attachments can contain embedded fonts; defer to ffprobe only if oversized.
-      attachmentsBuf = await reader.readExact(bodyStart, el.size, signal);
+    } else if (el.id === ID_ATTACHMENTS) {
+      attachmentsSpan = { start: bodyStart, end: bodyEnd };
     } else if (el.id === ID_CUES && el.size <= MAX_CUES_BYTES) {
       cuesBuf = await reader.readExact(bodyStart, el.size, signal);
     }
@@ -707,20 +756,32 @@ export async function openMatroska(
   const tracks = parseTracks(tracksBuf);
   if (!tracks) return null;
 
-  // If the file has attachments referenced only via SeekHead, read their metadata if there are ASS tracks.
+  // Index attachment metadata without reading embedded font payloads into memory.
   const hasAss = tracks.some((t) => t.stream.codec_name === "ass");
   const attachAt = seekPositions.get(ID_ATTACHMENTS);
-  if (!attachmentsBuf && hasAss && attachAt !== undefined)
-    attachmentsBuf = await readElementBody(
-      reader,
-      attachAt,
-      ID_ATTACHMENTS,
-      32 * 1024 * 1024,
-      signal,
-    );
+  if (!attachmentsSpan && hasAss && attachAt !== undefined) {
+    const head = await reader.read(attachAt, 16, signal);
+    const header = readEbmlHeader(head, 0);
+    if (header && header.id === ID_ATTACHMENTS && header.size >= 0) {
+      const start = attachAt + header.headerLength;
+      const end = Math.min(segmentEnd, start + header.size);
+      attachmentsSpan = { start, end };
+    }
+  }
 
   const streams: Stream[] = tracks.map((t) => t.stream);
-  if (attachmentsBuf) streams.push(...parseAttachments(attachmentsBuf, streams.length));
+  let attachments: readonly MatroskaAttachment[] = [];
+  if (attachmentsSpan) {
+    const indexed = await indexAttachments(
+      reader,
+      attachmentsSpan.start,
+      attachmentsSpan.end,
+      streams.length,
+      signal,
+    );
+    streams.push(...indexed.streams);
+    attachments = indexed.attachments;
+  }
 
   const videoTrack = tracks.find((t) => t.type === 1);
   const cuesOffset = seekPositions.get(ID_CUES) ?? null;
@@ -779,6 +840,7 @@ export async function openMatroska(
     timestampScaleNs,
     durationTicks,
     tracks,
+    attachments,
     streams,
     cuesOffset,
     hasCues: cachedCues !== null ? cachedCues.length > 0 : cuesOffset !== null,

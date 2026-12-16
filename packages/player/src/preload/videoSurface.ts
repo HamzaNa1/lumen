@@ -83,7 +83,7 @@ const resetRate = () => {
   outputFrameRate = null;
 };
 
-const sample = (video: HTMLVideoElement): MediaSample => {
+const sample = (video: HTMLVideoElement, includeLayout = false): MediaSample => {
   const quality = video.getVideoPlaybackQuality();
   if (video.paused || video.seeking || !video.videoWidth) resetRate();
   else {
@@ -111,8 +111,8 @@ const sample = (video: HTMLVideoElement): MediaSample => {
     })),
     width: video.videoWidth,
     height: video.videoHeight,
-    playerWidth: video.clientWidth,
-    playerHeight: video.clientHeight,
+    playerWidth: includeLayout ? video.clientWidth : 0,
+    playerHeight: includeLayout ? video.clientHeight : 0,
     superResolutionTarget: superResolution?.target ?? null,
     dropped: quality.droppedVideoFrames,
     corrupted: quality.corruptedVideoFrames,
@@ -187,8 +187,12 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
       : document.createElement("video").canPlayType(command.type) !== "";
     return send({ generation: revision, id, sample: null, supported });
   }
-  const reply = (error?: MediaReply["error"], estimatedAvSyncSeconds?: number) => {
-    const value = current && !error ? sample(current) : null;
+  const reply = (
+    error?: MediaReply["error"],
+    estimatedAvSyncSeconds?: number,
+    includeLayout = false,
+  ) => {
+    const value = current && !error ? sample(current, includeLayout) : null;
     if (value && estimatedAvSyncSeconds !== undefined)
       value.estimatedAvSyncSeconds = estimatedAvSyncSeconds;
     send({ generation: revision, id, sample: value, ...(error ? { error } : {}) });
@@ -295,20 +299,20 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
         !video.videoWidth ||
         !(Reflect.get(video, "webkitAudioDecodedByteCount") > 0)
       )
-        break;
+        return reply(undefined, undefined, true);
       const frameId = video.requestVideoFrameCallback((_, frame) => {
         clearTimeout(deadline);
         if (current !== video) return;
-        if (!playing()) return reply();
+        if (!playing()) return reply(undefined, undefined, true);
         const atDisplay =
           video.currentTime +
           ((frame.expectedDisplayTime - performance.now()) * video.playbackRate) / 1000;
         const offset = atDisplay - frame.mediaTime;
-        reply(undefined, Number.isFinite(offset) ? offset : undefined);
+        reply(undefined, Number.isFinite(offset) ? offset : undefined, true);
       });
       const deadline = setTimeout(() => {
         video.cancelVideoFrameCallback(frameId);
-        if (current === video) reply();
+        if (current === video) reply(undefined, undefined, true);
       }, 150);
       return;
     }

@@ -22,6 +22,7 @@ interface PlayerShortcutsOptions {
   readonly enabled: boolean;
   readonly paused: boolean;
   readonly position: number;
+  readonly getPosition?: (() => number) | undefined;
   readonly duration: number | null;
   readonly volume: number;
   readonly muted: boolean;
@@ -42,6 +43,7 @@ export const usePlayerShortcuts = ({
   enabled,
   paused,
   position,
+  getPosition,
   duration,
   volume,
   muted,
@@ -71,12 +73,18 @@ export const usePlayerShortcuts = ({
     [onVolume],
   );
 
+  const positionRef = useRef(position);
+  positionRef.current = position;
+  const getPositionRef = useRef(getPosition);
+  getPositionRef.current = getPosition;
+
   const seekBy = useCallback(
     (seconds: number): void => {
       if (!enabled || duration === null) return;
-      onSeek(Math.max(0, Math.min(duration, position + seconds)));
+      const current = getPositionRef.current ? getPositionRef.current() : positionRef.current;
+      onSeek(Math.max(0, Math.min(duration, current + seconds)));
     },
-    [duration, enabled, onSeek, position],
+    [duration, enabled, onSeek],
   );
 
   // The next shortcut must see the selection already displayed in this frame.

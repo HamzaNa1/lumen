@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ElectronApplication } from "@playwright/test";
@@ -242,6 +243,108 @@ for (const [encoder, codec, type, depth] of [
     } else expect(first.streams).toEqual(encoded);
     await page.evaluate(() => window.lumen.player.stop());
   });
+
+test("Matroska with chapters and untagged bt709 color stays on local remux across seeks", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  const chapters = join(server.root, "chapters.ffmeta");
+  await writeFile(
+    chapters,
+    `;FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=4000
+title=Part 1
+[CHAPTER]
+TIMEBASE=1/1000
+START=4000
+END=8000
+title=Part 2
+`,
+  );
+  const hevcFile = join(library.path, "UntaggedHevc.mkv");
+  const h264File = join(library.path, "UntaggedH264.mkv");
+  await encode(
+    [
+      ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24"],
+      ...["-f", "lavfi", "-i", "sine=sample_rate=48000", "-i", chapters],
+      ...["-map", "0:v", "-map", "1:a", "-map_metadata", "2", "-t", "8"],
+      ...["-pix_fmt", "yuv420p10le", "-colorspace", "bt709", "-c:v", "libx265", "-g", "24"],
+      ...["-x265-params", "log-level=error:colormatrix=bt709", "-c:a", "libopus"],
+    ],
+    hevcFile,
+  );
+  await encode(
+    [
+      ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24"],
+      ...["-f", "lavfi", "-i", "sine=sample_rate=48000", "-i", chapters],
+      ...["-map", "0:v", "-map", "1:a", "-map_metadata", "2", "-t", "8"],
+      ...["-pix_fmt", "yuv420p", "-colorspace", "bt709", "-c:v", "libx264", "-g", "24"],
+      ...["-threads", "2", "-c:a", "libopus"],
+    ],
+    h264File,
+  );
+  await server.scan(admin.accessToken, library.id);
+  const items = await server.items(admin.accessToken, library.id);
+  const hevcItem = items.find((item) => item.title === "UntaggedHevc");
+  const h264Item = items.find((item) => item.title === "UntaggedH264");
+  if (!hevcItem || !h264Item) throw new Error("Missing movies");
+  const { page } = desktop;
+  await connectDesktop(page, server);
+  const hevcSupported = await page.evaluate(() =>
+    MediaSource.isTypeSupported('video/mp4; codecs="hvc1.2.4.L30.B0, opus"'),
+  );
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await page.getByRole("button", { name: "Play UntaggedH264", exact: true }).first().click();
+  await expect
+    .poll(() => page.evaluate(() => window.lumen.player.state()))
+    .toMatchObject({ paused: false });
+  await expect
+    .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeGreaterThan(0);
+  const h264State = await page.evaluate(() => window.lumen.player.state());
+  if (!h264State) throw new Error("Missing playback");
+  expect(
+    await page.evaluate((id) => window.lumen.player.info(id), h264State.sessionId),
+  ).toMatchObject({
+    processing: { method: "local-remux", video: "copy", audio: "copy" },
+    colourPrimaries: "bt709",
+    colourTransfer: "iec61966-2-1",
+  });
+  if (hevcSupported) {
+    await page.evaluate((id) => window.lumen.player.start(id), hevcItem.id);
+    await expect
+      .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime))
+      .toBeGreaterThan(0);
+    const hevcState = await page.evaluate(() => window.lumen.player.state());
+    if (!hevcState) throw new Error("Missing HEVC playback");
+    expect(
+      await page.evaluate((id) => window.lumen.player.info(id), hevcState.sessionId),
+    ).toMatchObject({
+      processing: { method: "local-remux", video: "copy", audio: "copy" },
+      pixelFormat: "yuv420p10le",
+      colourPrimaries: "bt709",
+      colourTransfer: "iec61966-2-1",
+    });
+    await page.evaluate((id) => window.lumen.player.seek(id, 5), hevcState.sessionId);
+    await expect
+      .poll(
+        async () => (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds ?? 0,
+      )
+      .toBeGreaterThanOrEqual(5);
+    expect(
+      await page.evaluate((id) => window.lumen.player.info(id), hevcState.sessionId),
+    ).toMatchObject({
+      processing: { method: "local-remux", video: "copy", audio: "copy" },
+      pixelFormat: "yuv420p10le",
+    });
+  }
+  await page.evaluate(() => window.lumen.player.stop());
+});
 
 if (process.platform === "darwin")
   test("VideoToolbox conversion recovers in software when playback fails", async ({

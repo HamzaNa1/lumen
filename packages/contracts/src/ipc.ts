@@ -87,6 +87,7 @@ export type MediaCommand =
       end: number;
       text: string;
       bitmap?: Uint8Array;
+      fonts?: Uint8Array[];
       ass?: { header: string; offset: number; fonts: Uint8Array[] };
     };
 

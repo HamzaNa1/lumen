@@ -66,7 +66,8 @@ interface StoredIndex {
 const READ_BYTES = 256 * 1024;
 const MEMORY_BEHIND_BYTES = 4 * 1024 * 1024;
 const MIN_LOOKAHEAD_BYTES = 16 * 1024 * 1024;
-const MAX_LOOKAHEAD_BYTES = 256 * 1024 * 1024;
+const MAX_MEMORY_LOOKAHEAD_BYTES = 64 * 1024 * 1024;
+const MAX_DISK_LOOKAHEAD_BYTES = 256 * 1024 * 1024;
 const DISK_LOOKAHEAD_SECONDS = 120;
 const STALL_LIMIT_MS = 20_000;
 const IDLE_FETCH_MS = 10_000;
@@ -276,8 +277,9 @@ export class MediaFile extends EventEmitter {
 
   private lookahead(target: Target): number {
     const seconds = target === "memory" ? PLAYBACK_AHEAD_SECONDS : DISK_LOOKAHEAD_SECONDS;
+    const maxBytes = target === "memory" ? MAX_MEMORY_LOOKAHEAD_BYTES : MAX_DISK_LOOKAHEAD_BYTES;
     const byRate = Math.round((this.bitrate ?? 0) * seconds);
-    return Math.min(MAX_LOOKAHEAD_BYTES, Math.max(MIN_LOOKAHEAD_BYTES, byRate));
+    return Math.min(maxBytes, Math.max(MIN_LOOKAHEAD_BYTES, byRate));
   }
 
   /** Where the bytes at `position` are held, and up to where they run without a gap. */

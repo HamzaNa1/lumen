@@ -8,15 +8,68 @@ import {
   SUBTITLE_HISTORY_SECONDS,
 } from "../shared/playback";
 import type { Stream } from "./CodecConfig";
-import type { MatroskaFile } from "./Matroska";
+import { assDialogueFontNames, assHeaderFontNames, readAttachmentFontNames } from "./FontNames";
+import {
+  ID_BLOCK,
+  ID_BLOCKDURATION,
+  ID_BLOCKGROUP,
+  ID_CLUSTER,
+  ID_CLUSTERTIMESTAMP,
+  ID_SIMPLEBLOCK,
+  type MatroskaAttachment,
+  type MatroskaFile,
+  type MatroskaTrack,
+  readEbmlHeader,
+  readUint,
+  readVintSize,
+} from "./Matroska";
 import type { MediaElement } from "./MediaElement";
 
 const mib = 1024 * 1024;
+const FONT_EXT = /\.(ttf|otf|ttc|otc)$/iu;
+const MAX_FONT_BUDGET = 16 * mib;
+const MAX_FALLBACK_FONT_BYTES = 2 * mib;
+// Stay behind the remuxer's buffered window so text subtitles never launch a second upstream fetch.
+const MATROSKA_SUBTITLE_AHEAD_SECONDS = 20;
+
 const seconds = (value: string) =>
   value
     .replace(",", ".")
     .split(":")
     .reduce((n, part) => n * 60 + Number(part), 0);
+
+function formatAssTime(totalSeconds: number): string {
+  const cs = Math.max(0, Math.round(totalSeconds * 100));
+  const h = Math.floor(cs / 360000);
+  const m = Math.floor((cs % 360000) / 6000);
+  const s = Math.floor((cs % 6000) / 100);
+  const c = cs % 100;
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(c).padStart(2, "0")}`;
+}
+
+function normalizeAssHeader(raw: string): string {
+  let header = raw.replaceAll("\r", "");
+  if (!header.endsWith("\n")) header += "\n";
+  if (!/^\[events\]/imu.test(header)) {
+    header +=
+      "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+  }
+  return header;
+}
+
+function isMatroskaTextCodec(codecId: string): boolean {
+  return (
+    codecId === "S_TEXT/ASS" ||
+    codecId === "S_TEXT/SSA" ||
+    codecId === "S_TEXT/UTF8" ||
+    codecId === "S_TEXT/WEBVTT"
+  );
+}
+
+interface IndexedFont {
+  readonly attachment: MatroskaAttachment;
+  readonly names: ReadonlySet<string> | null;
+}
 
 async function* captions(
   stream: Readable,
@@ -127,10 +180,13 @@ async function* bitmaps(stream: Readable, offset: number): AsyncGenerator<Cue> {
 
 export class SubtitleReader {
   private abort: AbortController | null = null;
+  private fontAbort: AbortController | null = null;
   private position = 0;
   private earliest = 0;
+  private aheadSeconds = PLAYBACK_AHEAD_SECONDS;
   private resume: (() => void) | undefined;
   private restart: ((position: number) => void) | undefined;
+  private indexedFonts: Promise<readonly IndexedFont[]> | null = null;
 
   constructor(
     private readonly ffmpeg: string,
@@ -139,15 +195,22 @@ export class SubtitleReader {
     private readonly matroska: MatroskaFile | null,
   ) {}
 
-  close() {
+  private cancelRead() {
     this.abort?.abort();
     this.resume?.();
     this.restart = undefined;
     this.resume = undefined;
   }
 
+  close() {
+    this.cancelRead();
+    this.fontAbort?.abort();
+    this.fontAbort = null;
+    this.indexedFonts = null;
+  }
+
   setPosition(position: number) {
-    if (position < this.earliest || position > this.position + PLAYBACK_AHEAD_SECONDS) {
+    if (position < this.earliest || position > this.position + this.aheadSeconds) {
       this.restart?.(position);
       return;
     }
@@ -157,7 +220,7 @@ export class SubtitleReader {
   }
 
   select(index: number | undefined, position: number, offset: number, element: MediaElement) {
-    this.close();
+    this.cancelRead();
     element.cue(null);
     const track = this.streams.find((s) => s.codec_type === "subtitle" && s.index === index);
     if (!track) return;
@@ -165,7 +228,360 @@ export class SubtitleReader {
     this.earliest = Math.max(offset, position - SUBTITLE_HISTORY_SECONDS);
     this.restart = (at) => this.select(index, at, offset, element);
     this.abort = new AbortController();
+    const mkv = this.matroska;
+    const mkvTrack = mkv?.tracks.find((candidate) => candidate.streamIndex === track.index);
+    const canReadNative =
+      mkv !== null &&
+      mkvTrack !== undefined &&
+      !mkvTrack.encoded &&
+      isMatroskaTextCodec(mkvTrack.codecId) &&
+      (mkvTrack.codecId !== "S_TEXT/ASS" && mkvTrack.codecId !== "S_TEXT/SSA"
+        ? true
+        : mkvTrack.codecPrivate !== null) &&
+      (mkv.hasCues || position <= PLAYBACK_AHEAD_SECONDS);
+    if (canReadNative && mkv && mkvTrack) {
+      this.aheadSeconds = MATROSKA_SUBTITLE_AHEAD_SECONDS;
+      void this.readMatroska(mkv, mkvTrack, offset, element, this.abort.signal).catch(
+        ignoreFailure,
+      );
+      return;
+    }
+    this.aheadSeconds = PLAYBACK_AHEAD_SECONDS;
     void this.read(track, offset, element, this.abort.signal).catch(ignoreFailure);
+  }
+
+  private async waitAhead(timeSeconds: number, signal: AbortSignal): Promise<void> {
+    while (timeSeconds > this.position + this.aheadSeconds) {
+      await new Promise<void>((resume) => {
+        this.resume = resume;
+      });
+      signal.throwIfAborted();
+      this.resume = undefined;
+    }
+  }
+
+  private loadFontIndex(mkv: MatroskaFile): Promise<readonly IndexedFont[]> {
+    if (this.indexedFonts) return this.indexedFonts;
+    const fontAttachments = mkv.attachments
+      .filter((att) => FONT_EXT.test(att.filename) && att.dataSize > 0)
+      .slice(0, 64);
+    if (!this.fontAbort) this.fontAbort = new AbortController();
+    const fontSignal = this.fontAbort.signal;
+    const loading = (async (): Promise<readonly IndexedFont[]> => {
+      const entries: IndexedFont[] = [];
+      for (const attachment of fontAttachments) {
+        fontSignal.throwIfAborted();
+        const names = await readAttachmentFontNames(mkv.reader, attachment, fontSignal).catch(
+          () => null,
+        );
+        entries.push({ attachment, names });
+      }
+      return entries;
+    })();
+    this.indexedFonts = loading;
+    loading.catch(() => {
+      if (this.indexedFonts === loading) this.indexedFonts = null;
+    });
+    return loading;
+  }
+
+  private async startClusterOffset(
+    mkv: MatroskaFile,
+    track: MatroskaTrack,
+    signal: AbortSignal,
+  ): Promise<number> {
+    if (this.earliest <= 0) return mkv.firstClusterOffset;
+    const origin = mkv.firstPacketOriginSeconds ?? 0;
+    const scale = mkv.timestampScaleNs / 1e9;
+    const earliest = this.earliest + origin;
+    const position = this.position + origin;
+    const cues = await mkv.loadCues(signal).catch(() => []);
+    let clusterOffset = Infinity;
+    for (const cue of cues) {
+      const start = cue.timeTicks * scale;
+      if (start > position) break;
+      if (!cue.timedTracks) continue;
+      for (const entry of cue.timedTracks) {
+        if (entry.track !== track.number || start + entry.durationTicks * scale <= earliest)
+          continue;
+        clusterOffset = Math.min(clusterOffset, entry.clusterOffset);
+      }
+    }
+    if (clusterOffset !== Infinity) return clusterOffset;
+    const fallback = Math.max(0, this.position - PLAYBACK_AHEAD_SECONDS);
+    if (fallback <= 0) return mkv.firstClusterOffset;
+    const cue = await mkv.findCue(fallback + origin, signal).catch(() => null);
+    return cue ? cue.clusterOffset : mkv.firstClusterOffset;
+  }
+
+  /**
+   * Streams text subtitles straight from Matroska clusters, skipping video/audio block payloads
+   * by byte offset and loading only font attachments referenced by the active ASS script.
+   */
+  private async readMatroska(
+    mkv: MatroskaFile,
+    track: MatroskaTrack,
+    offset: number,
+    element: MediaElement,
+    signal: AbortSignal,
+  ) {
+    const ass = track.codecId === "S_TEXT/ASS" || track.codecId === "S_TEXT/SSA";
+    const headerText =
+      ass && track.codecPrivate ? normalizeAssHeader(track.codecPrivate.toString("utf8")) : null;
+    const origin = mkv.firstPacketOriginSeconds ?? 0;
+    const scaleSec = mkv.timestampScaleNs / 1e9;
+    const defaultDurSec = track.defaultDurationNs > 0 ? track.defaultDurationNs / 1e9 : 0;
+
+    const loadedAttachments = new Set<number>();
+    let fontBudgetRemaining = MAX_FONT_BUDGET;
+    let fontIndex: readonly IndexedFont[] = [];
+    const loadMatchingFonts = async (wanted: Iterable<string>): Promise<Uint8Array[]> => {
+      if (!ass || fontIndex.length === 0) return [];
+      const wantedSet = wanted instanceof Set ? wanted : new Set(wanted);
+      if (wantedSet.size === 0) return [];
+      const loaded: Uint8Array[] = [];
+      for (const entry of fontIndex) {
+        if (loadedAttachments.has(entry.attachment.streamIndex)) continue;
+        const size = entry.attachment.dataSize;
+        if (size <= 0 || size > fontBudgetRemaining) continue;
+        let matches = false;
+        if (entry.names === null) {
+          matches = size <= MAX_FALLBACK_FONT_BYTES;
+        } else {
+          for (const req of wantedSet) {
+            if (entry.names.has(req)) {
+              matches = true;
+              break;
+            }
+          }
+        }
+        if (!matches) continue;
+        loadedAttachments.add(entry.attachment.streamIndex);
+        const bytes = await mkv.reader.readExact(entry.attachment.dataOffset, size, signal);
+        if (bytes) {
+          fontBudgetRemaining -= bytes.length;
+          loaded.push(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+        }
+      }
+      return loaded;
+    };
+
+    let initialFonts: Uint8Array[] = [];
+    if (ass && headerText !== null) {
+      fontIndex = await this.loadFontIndex(mkv);
+      signal.throwIfAborted();
+      const needed = assHeaderFontNames(headerText);
+      // Include any small attachment whose font name table could not be parsed.
+      if (fontIndex.some((e) => e.names === null)) needed.add("");
+      initialFonts = await loadMatchingFonts(needed);
+      signal.throwIfAborted();
+    }
+
+    let pos = await this.startClusterOffset(mkv, track, signal);
+    signal.throwIfAborted();
+
+    let headerPending: string | null = headerText;
+    let retained: { end: number; bytes: number }[] = [];
+    let retainedBytes = 0;
+    let pruned = this.earliest;
+
+    const emitCue = async (startAbs: number, endAbs: number, payload: Buffer): Promise<void> => {
+      if (payload.length === 0 || payload.length > mib) return;
+      const start = Math.max(0, startAbs - offset);
+      const end = endAbs - offset;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+      if (end + offset <= this.earliest) return;
+
+      let text: string;
+      let extraFonts: Uint8Array[] = [];
+      if (ass) {
+        const raw = payload.toString("utf8").replaceAll("\r", "").replace(/\n+$/u, "");
+        const comma1 = raw.indexOf(",");
+        if (comma1 < 0) return;
+        const comma2 = raw.indexOf(",", comma1 + 1);
+        if (comma2 < 0) return;
+        const layer = raw.slice(comma1 + 1, comma2);
+        const rest = raw.slice(comma2 + 1);
+        text = `Dialogue: ${layer},${formatAssTime(startAbs)},${formatAssTime(endAbs)},${rest}`;
+        const inlineFonts = assDialogueFontNames(text);
+        if (inlineFonts.length > 0) extraFonts = await loadMatchingFonts(inlineFonts);
+      } else {
+        text = payload.toString("utf8").replaceAll("\r", "").replace(/\n+$/u, "");
+        if (!text) return;
+      }
+
+      await this.waitAhead(start + offset, signal);
+
+      if (this.earliest > pruned) {
+        pruned = this.earliest;
+        retained = retained.filter((event) => {
+          if (event.end > pruned) return true;
+          retainedBytes -= event.bytes;
+          return false;
+        });
+      }
+      const size = text.length * 2;
+      if (retained.length >= 8192 || retainedBytes + size > 16 * mib) return;
+      retainedBytes += size;
+      retained.push({ end: end + offset, bytes: size });
+
+      if (headerPending !== null) {
+        const fonts = extraFonts.length > 0 ? [...initialFonts, ...extraFonts] : initialFonts;
+        element.cue({
+          kind: "cue",
+          start,
+          end,
+          text,
+          ass: { header: headerPending, offset, fonts },
+        });
+        headerPending = null;
+        initialFonts = [];
+      } else {
+        element.cue({
+          kind: "cue",
+          start,
+          end,
+          text,
+          ...(extraFonts.length > 0 ? { fonts: extraFonts } : {}),
+        });
+      }
+    };
+
+    let inCluster = false;
+    let clusterTime = 0;
+    let clusterEnd = mkv.segmentEnd;
+
+    while (pos < mkv.segmentEnd) {
+      signal.throwIfAborted();
+      if (inCluster && pos >= clusterEnd) inCluster = false;
+      const head = await mkv.reader.read(pos, 16, signal);
+      const el = readEbmlHeader(head, 0);
+      if (!el) break;
+
+      if (el.id === ID_CLUSTER) {
+        const bodyStart = pos + el.headerLength;
+        inCluster = true;
+        clusterTime = 0;
+        clusterEnd = el.size < 0 ? mkv.segmentEnd : Math.min(mkv.segmentEnd, bodyStart + el.size);
+        pos = bodyStart;
+        continue;
+      }
+
+      if (!inCluster) {
+        if (el.size < 0) break;
+        pos += el.headerLength + el.size;
+        continue;
+      }
+
+      if (
+        el.id === 0x1c53bb6b || // Cues
+        el.id === 0x1254c367 || // Tags
+        el.id === 0x1043a770 || // Chapters
+        el.id === 0x1941a469 || // Attachments
+        el.id === 0x114d9b74 // SeekHead
+      ) {
+        inCluster = false;
+        if (el.size < 0) break;
+        pos += el.headerLength + el.size;
+        continue;
+      }
+
+      if (el.size < 0) break;
+      const bodyStart = pos + el.headerLength;
+      const bodyEnd = Math.min(mkv.segmentEnd, bodyStart + el.size);
+
+      if (el.id === ID_CLUSTERTIMESTAMP && el.size <= 8) {
+        const body = await mkv.reader.readExact(bodyStart, el.size, signal);
+        if (!body) break;
+        clusterTime = readUint(body, 0, el.size);
+        await this.waitAhead(clusterTime * scaleSec - origin, signal);
+        pos = bodyEnd;
+        continue;
+      }
+
+      if (el.id === ID_SIMPLEBLOCK && el.size <= mib + 32) {
+        const prefix = await mkv.reader.read(bodyStart, 16, signal);
+        const trackVint = readVintSize(prefix, 0);
+        if (trackVint && !trackVint.unknown && trackVint.value === track.number) {
+          const headerLen = trackVint.length + 3;
+          if (headerLen < el.size && defaultDurSec > 0) {
+            const relTime = prefix.readInt16BE(trackVint.length);
+            const flags = prefix[trackVint.length + 2] ?? 0;
+            if (((flags >> 1) & 0x03) === 0) {
+              const payload = await mkv.reader.readExact(
+                bodyStart + headerLen,
+                el.size - headerLen,
+                signal,
+              );
+              if (payload) {
+                const startAbs = (clusterTime + relTime) * scaleSec - origin;
+                await emitCue(startAbs, startAbs + defaultDurSec, payload);
+              }
+            }
+          }
+        }
+        pos = bodyEnd;
+        continue;
+      }
+
+      if (el.id === ID_BLOCKGROUP && el.size <= mib + 256) {
+        let blockOffset = -1;
+        let blockLength = 0;
+        let blockTrack = -1;
+        let blockRelTime = 0;
+        let blockHeaderLen = 0;
+        let blockLacing = 0;
+        let durationTicks = -1;
+        let subPos = bodyStart;
+        while (subPos < bodyEnd) {
+          const subHead = await mkv.reader.read(subPos, 16, signal);
+          const sub = readEbmlHeader(subHead, 0);
+          if (!sub || sub.size < 0) break;
+          const bs = subPos + sub.headerLength;
+          const be = bs + sub.size;
+          if (be > bodyEnd) break;
+          if (sub.id === ID_BLOCK) {
+            const prefix = await mkv.reader.read(bs, 16, signal);
+            const trackVint = readVintSize(prefix, 0);
+            if (!trackVint || trackVint.unknown || trackVint.value !== track.number) {
+              blockTrack = -1;
+              break;
+            }
+            blockTrack = trackVint.value;
+            blockHeaderLen = trackVint.length + 3;
+            if (blockHeaderLen <= sub.size && blockHeaderLen <= prefix.length) {
+              blockRelTime = prefix.readInt16BE(trackVint.length);
+              blockLacing = ((prefix[trackVint.length + 2] ?? 0) >> 1) & 0x03;
+              blockOffset = bs + blockHeaderLen;
+              blockLength = sub.size - blockHeaderLen;
+            }
+          } else if (sub.id === ID_BLOCKDURATION && sub.size <= 8) {
+            const durBuf = await mkv.reader.readExact(bs, sub.size, signal);
+            if (durBuf) durationTicks = readUint(durBuf, 0, sub.size);
+          }
+          subPos = be;
+        }
+        if (
+          blockTrack === track.number &&
+          blockOffset >= 0 &&
+          blockLength > 0 &&
+          blockLacing === 0
+        ) {
+          const durSec = durationTicks > 0 ? durationTicks * scaleSec : defaultDurSec;
+          if (durSec > 0) {
+            const payload = await mkv.reader.readExact(blockOffset, blockLength, signal);
+            if (payload) {
+              const startAbs = (clusterTime + blockRelTime) * scaleSec - origin;
+              await emitCue(startAbs, startAbs + durSec, payload);
+            }
+          }
+        }
+        pos = bodyEnd;
+        continue;
+      }
+
+      pos = bodyEnd;
+    }
   }
 
   private async readFrom(index: number, signal: AbortSignal) {
@@ -215,8 +631,7 @@ export class SubtitleReader {
     if (ass) {
       let remaining = 16 * mib;
       for (const s of this.streams) {
-        if (s.codec_type !== "attachment" || !/\.(ttf|otf|ttc|otc)$/iu.test(s.tags?.filename ?? ""))
-          continue;
+        if (s.codec_type !== "attachment" || !FONT_EXT.test(s.tags?.filename ?? "")) continue;
         const size = s.extradata_size ?? 0;
         if (size <= 0 || size > remaining || sizes.length >= 64) continue;
         remaining -= size;
@@ -266,13 +681,7 @@ export class SubtitleReader {
         pruned = this.earliest;
       for await (const cue of cues) {
         signal.throwIfAborted();
-        while (cue.start + offset > this.position + PLAYBACK_AHEAD_SECONDS) {
-          await new Promise<void>((resume) => {
-            this.resume = resume;
-          });
-          signal.throwIfAborted();
-          this.resume = undefined;
-        }
+        await this.waitAhead(cue.start + offset, signal);
         const last = retained.at(-1);
         if (bitmap && last) last.end = cue.start + offset;
         if (this.earliest > pruned) {
