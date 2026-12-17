@@ -10,6 +10,7 @@ import {
   openPlaybackInfo,
   openSettings,
   pause,
+  pausedPosition,
   playbackInfoValue,
   playing,
   seekToStart,
@@ -222,23 +223,30 @@ test("playback info never shows what was buffered at the position a seek leaves"
   };
   try {
     await signIn(page, proxy);
-    await openMovie(page, proxy, library.id);
+    // The response stalls on purpose. The browser may hold playback even with data buffered.
+    await startPlayback(page, proxy, library.id, ["Film"]);
     await pause(page);
     // Firefox can pause past the last range it reported while the response stays open.
     await seekToStart(page);
     const info = await openPlaybackInfo(page);
     const buffered = playbackInfoValue(info, "Buffered ahead");
     const ahead = async () => Number.parseFloat(await buffered.innerText());
-    await expect.poll(ahead).toBeGreaterThan(2);
+    await expect.poll(ahead).toBeGreaterThan(0);
     // The info panel stays on the picture when the toolbar hides.
     await page.mouse.move(300, 300);
     await page.clock.fastForward(4000);
     await expect(page.locator(".media-player-console")).toBeHidden();
-    const atStart = await ahead();
-    await page.locator("video").evaluate((v: HTMLVideoElement) => {
-      v.currentTime = 0.75;
-    });
-    await expect.poll(ahead).toBeCloseTo(atStart - 0.75, 0);
+    // Browsers expose different amounts of the partial response. Seek within the first second.
+    const video = page.locator("video");
+    const target = Math.min(0.75, (await ahead()) / 2);
+    await video.evaluate((v: HTMLVideoElement, time) => {
+      v.currentTime = time;
+    }, target);
+    await expect.poll(() => pausedPosition(page)).toBeCloseTo(target, 2);
+    const remaining = await video.evaluate(
+      (v: HTMLVideoElement) => v.buffered.end(0) - v.currentTime,
+    );
+    await expect(buffered).toHaveText(`${remaining.toFixed(1)} s`);
     await expect(page.locator(".media-player-console")).toBeHidden();
     // Every position the player shows, beside what the panel says is buffered ahead of it.
     await page.evaluate(() => {
