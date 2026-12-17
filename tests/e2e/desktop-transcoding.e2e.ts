@@ -31,6 +31,26 @@ const rejectDecodes = (page: import("@playwright/test").Page, count = 1) => {
   });
 };
 
+// Replacing a live MediaSource mid-append can fail the fragment reader as a network error
+// before Chromium reports the invalid MP4. Both short fixtures fit in the playback buffer.
+async function interruptDecode(page: import("@playwright/test").Page) {
+  const video = page.locator("video");
+  await expect
+    .poll(() =>
+      video.evaluate(
+        (v: HTMLVideoElement) =>
+          !v.paused &&
+          v.currentTime > 0 &&
+          v.buffered.length > 0 &&
+          v.buffered.end(v.buffered.length - 1) === v.duration,
+      ),
+    )
+    .toBe(true);
+  await video.evaluate((v: HTMLVideoElement) => {
+    v.src = URL.createObjectURL(new Blob(["invalid"], { type: "video/mp4" }));
+  });
+}
+
 async function captureFragments(page: import("@playwright/test").Page) {
   let media = Buffer.alloc(0);
   await page.route(
@@ -547,9 +567,7 @@ if (process.platform === "darwin")
       expect.stringContaining(available ? "h264_videotoolbox" : "libx264"),
     ]);
     if (available) {
-      await page.locator("video").evaluate((video: HTMLVideoElement) => {
-        video.src = URL.createObjectURL(new Blob(["invalid"], { type: "video/mp4" }));
-      });
+      await interruptDecode(page);
       await expect
         .poll(() => encoders)
         .toEqual([
@@ -1054,10 +1072,7 @@ for (const scenario of ["disabled", "cancel", "runtime-disabled", "unsupported"]
           .toMatchObject({ paused: false });
         expect(proxy.requests.some((request) => request.path.includes("transcode=1"))).toBe(false);
         await rejectDecodes(page, encodes);
-        await page.locator("video").evaluate((video: HTMLVideoElement) => {
-          // An unreachable URL can report a network failure instead of a decoder failure.
-          video.src = URL.createObjectURL(new Blob(["invalid"], { type: "video/mp4" }));
-        });
+        await interruptDecode(page);
       }
       if (!identity.capabilities?.transcoding || scenario === "unsupported") {
         await expect(overlay.getByText(/This server does not support transcoding/)).toBeVisible();

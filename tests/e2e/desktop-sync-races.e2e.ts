@@ -33,42 +33,41 @@ const mainClock = async (app: ElectronApplication) => {
   };
 };
 
-/** Moves player off the group clock until the controller sends the speed correction `reached` finds. */
+/** Move the player off the group clock until the controller corrects it. */
 const provoke = async (
   wire: ReturnType<typeof mediaWire>,
   owner: WatchGroupClient,
   timeline: Timeline,
   mode: "hold-speed" | "fail-speed",
-  reached: (afterId: number) => Promise<WireEntry | null | undefined>,
 ) => {
-  // Later disturbances keep the first one's direction, which a scenario may depend on.
-  let speed: number | undefined;
+  const expectedSpeed = (await wire.speed()) > 1 ? 0.99 : 1.01;
+  const direction = Math.sign(expectedSpeed - 1);
+  const startedAtMs = Date.now();
+  // A correction can arrive while we read the timeline. Keep it intercepted across seeks.
+  let afterId = await wire.arm(mode, expectedSpeed);
   for (let disturbance = 1; ; disturbance += 1) {
     const playback = owner.status.group?.playback;
     expect(playback?.paused).toBe(false);
     if (!playback) throw new Error("Group playback is missing");
-    const startedAtMs = Date.now();
-    const attempt = await wire.disturb(mode, watchPosition(playback, owner.serverNow), speed);
-    speed = attempt.expectedSpeed;
+    await wire.disturb(watchPosition(playback, owner.serverNow), expectedSpeed);
     const settledAtMs = Date.now();
-    const direction = Math.sign(attempt.expectedSpeed - 1);
-    let correction: WireEntry | null | undefined;
+    let correction: WireEntry | undefined;
     await expect
       .poll(
         async () => {
-          correction = await reached(attempt.afterId);
-          if (correction) return true;
-          // A loaded runner can play slowly after the seek and absorb the drift before the
-          // controller has sustained it long enough to correct. Disturb again only when the
-          // controller itself measured the drift gone, or corrected less than expected.
-          const passed = (await wire.snapshot()).commands.some(
-            (entry) =>
-              entry.id > attempt.afterId &&
-              isSpeed(entry) &&
-              entry.outcome === "sent" &&
-              entry.speed !== 1,
+          const { commands } = await wire.snapshot();
+          const speeds = commands.filter((entry) => entry.id > afterId && isSpeed(entry));
+          correction = speeds.find(
+            (entry) => entry.outcome === (mode === "hold-speed" ? "held" : "rejected"),
           );
-          const absorbed = (await timeline()).some(
+          if (correction) return true;
+          // A loaded runner can absorb the drift or correct less than expected.
+          const passed = speeds.findLast((entry) => entry.outcome === "sent" && entry.speed !== 1);
+          if (passed) {
+            afterId = passed.id;
+            return true;
+          }
+          return (await timeline()).some(
             ({ atMs, kind, fields }) =>
               atMs >= settledAtMs &&
               kind === "watch_synchronization" &&
@@ -77,17 +76,15 @@ const provoke = async (
               (Math.sign(Number(fields.driftSeconds)) !== direction ||
                 Math.abs(Number(fields.driftSeconds)) < 0.15),
           );
-          return passed || absorbed;
         },
         { timeout: 8000, intervals: [25, 50, 100] },
       )
       .toBe(true);
     if (correction) {
-      expect(correction).toMatchObject({ command: "speed", speed: attempt.expectedSpeed });
-      return { ...attempt, correction, startedAtMs };
+      expect(correction).toMatchObject({ command: "speed", speed: expectedSpeed });
+      return { expectedSpeed, correction, startedAtMs };
     }
     expect(disturbance, "Playback absorbed every disturbance before a correction").toBeLessThan(3);
-    await wire.release();
   }
 };
 
@@ -98,11 +95,7 @@ const captureSpeed = async (
   mode: "hold-speed" | "fail-speed",
 ) => {
   if (mode === "fail-speed") {
-    const rejection = await provoke(wire, owner, timeline, mode, async (afterId) =>
-      (await wire.snapshot()).commands.find(
-        (entry) => entry.id > afterId && entry.outcome === "rejected",
-      ),
-    );
+    const rejection = await provoke(wire, owner, timeline, mode);
     await expect
       .poll(async () =>
         (await wire.snapshot()).commands.find(
@@ -113,13 +106,7 @@ const captureSpeed = async (
       .toMatchObject({ command: "speed", speed: 1 });
     await wire.release();
   }
-  const { correction: captured, ...attempt } = await provoke(
-    wire,
-    owner,
-    timeline,
-    "hold-speed",
-    async () => (await wire.snapshot()).captured,
-  );
+  const { correction: captured, ...attempt } = await provoke(wire, owner, timeline, "hold-speed");
   expect(captured.outcome).toBe("held");
   return { ...attempt, captured };
 };
