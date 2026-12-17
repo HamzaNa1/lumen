@@ -1,0 +1,92 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join, relative, resolve, sep } from "node:path";
+import { buffer } from "node:stream/consumers";
+import { type DecodeRequest, prepareSource } from "../src/main/FFmpeg";
+import { verifyMacosLibraries } from "./lib/macos-libraries";
+import { nativeFiles } from "./lib/native-files";
+
+interface NativeManifest {
+  readonly version: 1;
+  readonly platform: NodeJS.Platform;
+  readonly ffmpegVersion: string;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+const manifestName = "player-manifest.json";
+const platform = process.platform;
+const binary = platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+const directory = process.argv.slice(2).find((arg) => !arg.startsWith("--"));
+const root = directory ? resolve(directory) : join(import.meta.dirname, "../resources/native");
+const found = join(root, binary);
+if (!existsSync(found)) throw new Error(`Packaged FFmpeg is missing: ${found}`);
+if (platform !== "win32") accessSync(found, constants.X_OK);
+
+if (platform === "darwin") verifyMacosLibraries(root);
+const executable = (tool: string) => join(root, platform === "win32" ? `${tool}.exe` : tool);
+const version = (tool: string) =>
+  execFileSync(executable(tool), ["-version"], {
+    encoding: "utf8",
+  }).split(" ")[2];
+const ffmpegVersion = version("ffmpeg");
+if (!ffmpegVersion || ffmpegVersion !== version("ffprobe"))
+  throw new Error("FFmpeg tools are missing or mismatched");
+const manifestPath = join(root, manifestName);
+const relativePath = (path: string): string => relative(root, path).split(sep).join("/");
+const digest = (path: string): string =>
+  createHash("sha256").update(readFileSync(path)).digest("hex");
+const currentFiles = (): Record<string, string> =>
+  Object.fromEntries(
+    [...nativeFiles(root)]
+      .filter((path) => basename(path) !== manifestName)
+      .sort((left, right) => relativePath(left).localeCompare(relativePath(right)))
+      .map((path) => [relativePath(path), digest(path)]),
+  );
+
+if (process.argv.includes("--write-manifest")) {
+  const clip = Bun.file(join(import.meta.dirname, "../../../tests/fixtures/playback-ac3.mkv"));
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(clip),
+  });
+  const input: DecodeRequest = {
+    directory: root,
+    url: new URL("/file", server.url).href,
+    position: 0,
+    audio: 1,
+    stereo: true,
+    force: true,
+  };
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const decoder = await prepareSource(input, controller.signal);
+    if (!decoder.open) throw new Error("Packaged player did not convert the test clip");
+    const media = await buffer(decoder.open());
+    execFileSync(
+      executable("ffmpeg"),
+      ["-v", "error", "-xerror", "-i", "pipe:0", "-map", "0:v", "-map", "0:a", "-f", "null", "-"],
+      { input: media },
+    );
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+    server.stop(true);
+  }
+  const manifest: NativeManifest = { version: 1, platform, ffmpegVersion, files: currentFiles() };
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  console.log(manifestPath);
+} else {
+  if (!existsSync(manifestPath)) throw new Error(`Native manifest is missing: ${manifestPath}`);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as NativeManifest;
+  if (manifest.version !== 1 || manifest.platform !== platform) {
+    throw new Error(`Native manifest does not match ${platform}`);
+  }
+  const actual = currentFiles();
+  if (JSON.stringify(actual) !== JSON.stringify(manifest.files)) {
+    throw new Error("Packaged player files do not match the native manifest");
+  }
+  console.log(`${found} (${manifest.ffmpegVersion})`);
+}

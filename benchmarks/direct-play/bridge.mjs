@@ -8,6 +8,7 @@ await bridge.listen();
 const diagnostics = new PlaybackDiagnostics();
 const registered = bridge.register({
   connectionId: "benchmark",
+  serverOrigin: origin,
   serverClient: { serverOrigin: origin },
   streamPath: "/api/v1/media/benchmark",
   bearer: "benchmark",

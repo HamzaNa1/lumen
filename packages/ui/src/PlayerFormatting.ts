@@ -152,12 +152,51 @@ const deliveryLabel = (delivery: PlaybackDelivery): string => {
   return `Converting to ${codecNames[video]} and ${audio === "copy" ? "original audio" : codecNames[audio]}`;
 };
 
-const qualityRows = (quality: PlayerQuality | null) => {
+const playMethod = (info: PlaybackInfo) => {
+  switch (info.processing?.method) {
+    case "local-remux":
+      return "Local remux";
+    case "local-encode":
+      return "Local re-encode";
+    case "server-conversion":
+      return "Server conversion";
+    case "server-adaptive":
+      return info.delivery.kind === "adaptive"
+        ? `Server conversion (adaptive · ${info.delivery.rendition})`
+        : "Server conversion";
+    default:
+      return deliveryLabel(info.delivery);
+  }
+};
+
+const streamAction = {
+  original: "Original",
+  copy: "Copied",
+  none: null,
+  h264: "Re-encoded to H.264",
+  aac: "Re-encoded to AAC",
+  flac: "Re-encoded to FLAC",
+};
+
+const decoderLabel = (decoding: PlaybackInfo["decoding"]) => {
+  if (!decoding) return null;
+  if ("hardware" in decoding)
+    return decoding.hardware === null ? "Software" : `Hardware (${decoding.hardware})`;
+  return joined([
+    decoding.name,
+    decoding.platform === null ? null : decoding.platform ? "Platform" : "Software",
+  ]);
+};
+
+const qualityRows = (quality: PlayerQuality | null, localEncode: boolean) => {
   if (quality === null) return [];
   const playing = quality.options.find((option) => option.id === quality.playing);
   return [
-    ["Quality", qualityLabel(quality)],
-    ["Quality bitrate", formatBitrate(playing?.kbps == null ? null : playing.kbps * 1_000)],
+    [localEncode ? "Input quality" : "Quality", qualityLabel(quality)],
+    [
+      localEncode ? "Input bitrate" : "Quality bitrate",
+      formatBitrate(playing?.kbps == null ? null : playing.kbps * 1_000),
+    ],
     [
       "Network speed",
       quality.measuredKbps === null ? "Measuring…" : formatBitrate(quality.measuredKbps * 1_000),
@@ -197,8 +236,16 @@ const signedMs = (ms: number): string => {
   return `${rounded > 0 ? "+" : ""}${rounded} ms`;
 };
 
-const dynamicRange = (transfer: string | null): string | null =>
-  transfer === null ? null : transfer === "pq" ? "HDR10 (PQ)" : transfer === "hlg" ? "HLG" : "SDR";
+const dynamicRange = (transfer: string | null | undefined): string | null => {
+  if (transfer === "pq") return "HDR (PQ)";
+  if (transfer === "hlg") return "HDR (HLG)";
+  return transfer &&
+    ["bt709", "smpte170m", "bt470bg", "bt470m", "iec61966-2-1", "bt2020-10", "bt2020-12"].includes(
+      transfer,
+    )
+    ? "SDR"
+    : null;
+};
 
 const syncState = (sync: WatchSyncInfo): string => {
   if (sync.state === "idle") return "Nothing playing";
@@ -257,45 +304,62 @@ export const playbackInfoSections = (
   /** The app's version, for a viewer to quote alongside what the player reported. */
   appVersion?: string | null,
 ): ReadonlyArray<PlaybackInfoSection> => {
-  const { media, audio, sync } = info;
+  const { media, audio, sync, processing, inputVideo } = info;
   const sizeBytes = media?.sizeBytes ?? null;
   return [
     section("Playback info", [
       ["Player", info.player],
-      ["Play method", deliveryLabel(info.delivery)],
+      ["Play method", playMethod(info)],
+      ["Video stream", processing && streamAction[processing.video]],
+      ["Audio stream", processing && streamAction[processing.audio]],
+      [
+        "Local video decoder",
+        info.localAcceleration && (info.localAcceleration.decoder ?? "Software"),
+      ],
+      [
+        "Local video encoder",
+        info.localAcceleration && (info.localAcceleration.encoder ?? "Software"),
+      ],
       ["Protocol", info.protocol ?? "Local file"],
       ["Stream type", info.videoSize !== null || media?.video != null ? "Video" : "Audio"],
-      ...qualityRows(info.quality),
+      ...qualityRows(info.quality, processing?.method === "local-encode"),
       ["Buffered ahead", bufferedAhead],
       ["Subtitles", subtitleLabel(info)],
     ]),
     section("Video info", [
       ["Player dimensions", formatSize(info.playerSize)],
       ["Video resolution", formatSize(info.videoSize)],
-      [
-        "Decoder",
-        info.decoding === null
-          ? null
-          : info.decoding.hardware === null
-            ? "Software"
-            : `Hardware (${info.decoding.hardware})`,
-      ],
+      ["Decoder", decoderLabel(info.decoding)],
       [
         "Super resolution",
-        info.superResolution === null ? null : `RTX VSR to ${formatSize(info.superResolution)}`,
+        info.superResolution
+          ? `RTX VSR to ${formatSize(info.superResolution)}`
+          : info.superResolutionTarget
+            ? `RTX VSR eligible at ${formatSize(info.superResolutionTarget)}`
+            : null,
       ],
-      ["Pixel format", info.pixelFormat],
-      ["Colour", joined([info.colourPrimaries, info.colourTransfer])],
-      ["Dynamic range", dynamicRange(info.colourTransfer)],
-      ["Frame rate", formatRate(info.frameRate, "fps")],
-      ["Output frame rate", formatRate(info.outputFrameRate, "fps")],
+      ["Output pixel format", info.pixelFormat],
+      ["Output colour", joined([info.colourPrimaries, info.colourTransfer])],
+      ["Output dynamic range", dynamicRange(info.colourTransfer)],
+      [
+        "Frame rate",
+        formatRate(info.frameRate, info.frameRateEstimated ? "fps (estimated)" : "fps"),
+      ],
+      ["Output frame rate", formatRate(info.outputFrameRate, "fps (estimated)")],
       ["Display refresh", formatRate(info.displayRefreshRate, "Hz")],
       ["A/V sync", info.avSyncSeconds === null ? null : signedMs(info.avSyncSeconds * 1_000)],
+      [
+        "A/V offset (estimated)",
+        info.estimatedAvSyncSeconds == null ? null : signedMs(info.estimatedAvSyncSeconds * 1_000),
+      ],
       ["Dropped frames", info.droppedFrames],
       ["Corrupted frames", info.corruptedFrames],
     ]),
     section("Original media info", [
       ["Container", media?.container],
+      ["Input pixel format", inputVideo?.pixelFormat],
+      ["Input colour", joined([inputVideo?.colourPrimaries, inputVideo?.colourTransfer])],
+      ["Input dynamic range", dynamicRange(inputVideo?.colourTransfer)],
       ["Size", sizeBytes === null ? null : formatBytes(sizeBytes)],
       [
         "Bitrate",

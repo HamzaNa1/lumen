@@ -3314,7 +3314,9 @@ button.folder-browser-item:hover {
   bottom: calc(100% + 10px);
   /* Above the timeline's fill and thumb, which the panel opens over. */
   z-index: 3;
-  width: min(320px, calc(100vw - 28px));
+  width: min(320px, calc(100vw - 72px));
+  max-height: calc(100dvh - 76px);
+  overflow-y: auto;
   display: grid;
   gap: 14px;
   padding: 16px;
@@ -3525,6 +3527,45 @@ button.folder-browser-item:hover {
   .metadata-panel {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+@media (max-width: 560px) {
+  .media-player-ends-at {
+    display: none;
+  }
+  .media-player-console {
+    padding-inline: 8px;
+  }
+  .media-player-transport,
+  .media-player-actions {
+    gap: 0;
+  }
+  .media-player-volume {
+    margin-right: 0;
+  }
+  .volume-slider {
+    width: clamp(48px, 100vw - 380px, 84px);
+  }
+  .media-player-transport:has(:nth-child(4)) ~ .media-player-actions .volume-slider {
+    display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  .media-player-toolbar .button-icon {
+    width: 32px;
+    min-width: 32px;
+  }
+  .media-player-toolbar {
+    gap: 4px;
+  }
+}
+
+@media (max-height: 360px) {
+  .media-player-settings-panel {
+    padding: 10px;
+    gap: 8px;
   }
 }
 

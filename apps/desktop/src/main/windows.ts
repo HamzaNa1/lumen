@@ -18,6 +18,7 @@ export const createMainWindow = (options: DesktopWindowOptions = {}): Electron.B
     show: false,
     ...(options.parent === undefined ? {} : { parent: options.parent }),
     webPreferences: {
+      enableBlinkFeatures: "AudioVideoTracks",
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,

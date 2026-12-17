@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { connectDesktop, expect, test } from "../../tests/e2e/support/desktop";
 import { median, slowLink } from "../slow-link";
 
-// Times "next episode" in the real desktop app, from the action to MPV playing the episode.
+// Times "next episode" in the real desktop app, from the action to the player starting the episode.
 // LUMEN_NEXT_EPISODE_MEDIA plays a file of your own; otherwise a 1080p Matroska file is made.
 const rounds = Number(process.env.LUMEN_NEXT_EPISODE_ROUNDS ?? 8);
 // A link to the server: each request waits this long for its answer, and bytes share this rate.
@@ -74,7 +74,6 @@ test("next episode", async ({ server, admin, desktop }) => {
     return itemId;
   };
   let playing = await playingAfter(null);
-  const inline = await page.evaluate(() => window.lumen.player.inline);
   const samples: Record<string, number>[] = [];
   for (let round = 1; round <= rounds; round += 1) {
     // The next episode is known once its neighbours are looked up while this one plays.
@@ -99,13 +98,11 @@ test("next episode", async ({ server, admin, desktop }) => {
       )
       .toBe(true)
       .catch(() => undefined);
-    const requestedAtMs = await page.evaluate((inline) => {
+    const requestedAtMs = await page.evaluate(() => {
       const at = Date.now();
-      if (inline)
-        document.querySelector<HTMLButtonElement>('button[aria-label="Next episode"]')?.click();
-      else void window.lumen.player.overlayAction("next-episode");
+      document.querySelector<HTMLButtonElement>('button[aria-label="Next episode"]')?.click();
       return at;
-    }, inline);
+    });
     playing = await playingAfter(playing);
     const timeline = await page.evaluate(() => window.lumen.player.timeline());
     const sample: Record<string, number> = {};

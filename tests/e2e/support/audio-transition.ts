@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 
 const SAMPLE_RATE = 48000;
-const CHANNELS = 6;
-const BYTES_PER_FRAME = CHANNELS * 4;
-const TONE_CHANNELS = [0, 1, 2, 4, 5];
 const PITCH_WINDOW_FRAMES = 2400;
 const PITCH_HOP_FRAMES = 480;
 const ENERGY_WINDOW_FRAMES = 480;
@@ -13,13 +10,25 @@ const ENERGY_HOP_FRAMES = 240;
 const MIN_CENTER_ENERGY = 0.15 ** 2 / 3;
 
 /** Check every overlapping short window, including the PCM surrounding a speed command. */
-export function analyzeAudioTransition(audio: Buffer, startByte: number, endByte: number) {
-  const start = Math.ceil(startByte / BYTES_PER_FRAME);
-  const end = Math.floor(endByte / BYTES_PER_FRAME);
-  assert(start >= 0 && end * BYTES_PER_FRAME <= audio.length, "Invalid PCM capture bounds");
+export function analyzeAudioTransition(
+  audio: Buffer,
+  startByte: number,
+  endByte: number,
+  {
+    channels = 6,
+    energyChannel = 2,
+    tones = [0, 1, 2, 4, 5],
+    minEnergy = MIN_CENTER_ENERGY,
+    pitchToleranceHz = 1.5,
+  } = {},
+) {
+  const bytesPerFrame = channels * 4;
+  const start = Math.ceil(startByte / bytesPerFrame);
+  const end = Math.floor(endByte / bytesPerFrame);
+  assert(start >= 0 && end * bytesPerFrame <= audio.length, "Invalid PCM capture bounds");
   assert(end - start >= PITCH_WINDOW_FRAMES, "Too little PCM for transition analysis");
   const sample = (frame: number, channel: number): number => {
-    const value = audio.readFloatLE(frame * BYTES_PER_FRAME + channel * 4);
+    const value = audio.readFloatLE(frame * bytesPerFrame + channel * 4);
     assert(Number.isFinite(value), "Non-finite PCM sample");
     return value;
   };
@@ -32,16 +41,13 @@ export function analyzeAudioTransition(audio: Buffer, startByte: number, endByte
   };
   const energy = windows(ENERGY_WINDOW_FRAMES, ENERGY_HOP_FRAMES).map((frame) => {
     let sum = 0;
-    for (let i = frame; i < frame + ENERGY_WINDOW_FRAMES; i++) sum += sample(i, 2) ** 2;
+    for (let i = frame; i < frame + ENERGY_WINDOW_FRAMES; i++) sum += sample(i, energyChannel) ** 2;
     const meanSquare = sum / ENERGY_WINDOW_FRAMES;
-    assert(
-      meanSquare > MIN_CENTER_ENERGY,
-      `Center-channel dropout at frame ${frame}: energy ${meanSquare}`,
-    );
+    assert(meanSquare > minEnergy, `Audio dropout at frame ${frame}: energy ${meanSquare}`);
     return { offsetMs: ((frame - start) * 1000) / SAMPLE_RATE, meanSquare };
   });
   const pitch = windows(PITCH_WINDOW_FRAMES, PITCH_HOP_FRAMES).map((frame) => {
-    const frequenciesHz = TONE_CHANNELS.map((channel) => {
+    const frequenciesHz = tones.map((channel) => {
       let firstCrossing: number | null = null;
       let lastCrossing = 0;
       let crossings = 0;
@@ -61,7 +67,7 @@ export function analyzeAudioTransition(audio: Buffer, startByte: number, endByte
       );
       const frequency = ((crossings - 1) * SAMPLE_RATE) / (lastCrossing - firstCrossing);
       assert(
-        Math.abs(frequency - 440) < 1.5,
+        Math.abs(frequency - 440) < pitchToleranceHz,
         `Pitch changed in channel ${channel} at frame ${frame}: ${frequency} Hz`,
       );
       return frequency;

@@ -1,36 +1,29 @@
+import { type FetchLike, RequestCancelledError, ServerUnreachableError } from "@lumen/client";
 import {
-  type FetchLike,
-  RequestCancelledError,
-  ServerUnreachableError,
-  viewerPlayback,
-  WatchPlaybackController,
-} from "@lumen/client";
-import {
-  AudioOutput,
   ConnectionInput,
   ContinueWatchingVisibility,
   DownloadSettingsPatch,
   EpisodeOrderSelection,
-  FrameStep,
   IpcLibraryItems,
   IpcLibrarySearch,
-  IpcPlayerSurfaceBounds,
   LibraryAccess,
   MetadataMatchSelection,
   normalizeOrigin,
-  type PlaybackInfo,
-  PlayerAction,
-  PlayerDisplay,
   type ServerDiscovery,
   sendsTokenInClear,
   sortServerRoutes,
-  TrackKind,
   TrackPreferencesPatch,
   TranscodingSettings,
   UserRole,
   usableServerRoutes,
   WatchAction,
 } from "@lumen/contracts";
+import {
+  type DesktopPlayer,
+  ffmpegVersion,
+  type PlaybackClient,
+  withOfflineFallback,
+} from "@lumen/player/main";
 import { Schema } from "effect";
 import { app, type BrowserWindow, type IpcMainInvokeEvent, ipcMain, powerMonitor } from "electron";
 import type { AccountRegistry, StoredAccount } from "../accounts/AccountRegistry";
@@ -39,13 +32,6 @@ import { hasSessionToken, RouteManager } from "../api/RouteManager";
 import { ServerClient, ServerHttpError } from "../api/ServerClient";
 import type { ArtworkCache } from "../artwork/ArtworkCache";
 import type { Account, DownloadManager } from "../downloads/DownloadManager";
-import { bundledMpvVersion } from "../player/MpvProcess";
-import type { PlaybackBridge } from "../player/PlaybackBridge";
-import { type PlaybackClient, withOfflineFallback } from "../player/PlaybackClient";
-import { type PlayerController, watchPlayerFor } from "../player/PlayerController";
-import type { PlayerOverlayWindow } from "../player/PlayerOverlayWindow";
-import { playerFullscreen } from "../player/PlayerWindowState";
-import type { VideoSettingsStore } from "../player/VideoSettingsStore";
 import type { AppUpdates } from "../updates/AppUpdates";
 
 const decode = <S extends Schema.Decoder<unknown, never>>(schema: S, value: unknown): S["Type"] =>
@@ -80,14 +66,11 @@ export interface IpcDependencies {
   readonly serverTransport: FetchLike;
   readonly openWatchSocket: (url: URL) => WebSocket;
   readonly onPinsChanged: () => void;
-  readonly player: PlayerController;
+  readonly player: DesktopPlayer;
   readonly downloads: DownloadManager;
-  readonly bridge: PlaybackBridge;
   readonly installationId: string;
   readonly window: BrowserWindow;
-  readonly overlay: PlayerOverlayWindow | undefined;
   readonly updates: AppUpdates;
-  readonly videoSettings: VideoSettingsStore;
 }
 
 const activeClient = (dependencies: IpcDependencies): ServerClient => {
@@ -126,13 +109,24 @@ const activeConnectionId = (dependencies: IpcDependencies): string => {
 };
 
 export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
-  const fullscreen = playerFullscreen(dependencies.window);
-  const watch = new WatchPlaybackController(watchPlayerFor(dependencies.player), (status) => {
-    for (const window of [dependencies.window, dependencies.overlay?.window]) {
-      if (window && !window.isDestroyed()) window.webContents.send("watch:state", status);
-    }
-  });
-  const onPlayerFailure = (message: string) => watch.playerFailed(new Error(message));
+  const handle = <A>(
+    name: string,
+    action: (event: IpcMainInvokeEvent, ...args: ReadonlyArray<unknown>) => Promise<A>,
+  ): void => {
+    registeredHandlers.push(name);
+    ipcMain.handle(name, async (event, ...args) => {
+      if (!trustedSender(event)) throw new Error("IPC sender is not trusted");
+      return action(event, ...args);
+    });
+  };
+
+  const watch = dependencies.player.registerHandlers(
+    (name, action) => handle(name, (_event, raw) => action(raw)),
+    () => ({
+      client: playbackClient(dependencies),
+      connectionId: activeConnectionId(dependencies),
+    }),
+  );
   const onDownloadsChange = () => {
     if (!dependencies.window.isDestroyed())
       dependencies.window.webContents.send("downloads:changed");
@@ -167,28 +161,12 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
   powerMonitor.on("resume", onResume);
   dependencies.window.on("focus", onFocus);
   dependencies.downloads.on("change", onDownloadsChange);
-  dependencies.player.on("failure", onPlayerFailure);
   dependencies.window.once("closed", () => {
     cancelActivation();
     stopRouteMonitoring();
     powerMonitor.off("resume", onResume);
     dependencies.window.off("focus", onFocus);
-    dependencies.player.off("failure", onPlayerFailure);
     dependencies.downloads.off("change", onDownloadsChange);
-    watch.close();
-  });
-  const commands = viewerPlayback(watch, {
-    start: (itemId, startAtSeconds) =>
-      dependencies.player.start({
-        client: playbackClient(dependencies),
-        connectionId: activeConnectionId(dependencies),
-        itemId,
-        ...(startAtSeconds === undefined ? {} : { startAtSeconds }),
-      }),
-    pause: (sessionId, paused) => dependencies.player.pause(sessionId, paused),
-    seek: (sessionId, positionSeconds) => dependencies.player.seek(sessionId, positionSeconds),
-    frameStep: (sessionId, step) => dependencies.player.frameStep(sessionId, step),
-    getActiveState: (sessionId) => dependencies.player.getActiveState(sessionId),
   });
   const discoveredServers = new Map<string, ServerDiscovery>();
   let activeActivation: {
@@ -202,7 +180,6 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     activeActivation = null;
     current.cancel();
   };
-  let playerDisplay: PlayerDisplay | null = null;
   const endAccountActivity = async (
     ...connectionIds: ReadonlyArray<string | undefined>
   ): Promise<void> => {
@@ -288,30 +265,9 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     if (signal.aborted) throw new RequestCancelledError();
     return client;
   };
-  const handle = <A>(
-    name: string,
-    action: (event: IpcMainInvokeEvent, ...args: ReadonlyArray<unknown>) => Promise<A>,
-  ): void => {
-    registeredHandlers.push(name);
-    ipcMain.handle(name, async (event, ...args) => {
-      if (!trustedSender(event)) throw new Error("IPC sender is not trusted");
-      return action(event, ...args);
-    });
-  };
-
   handle("track-settings:read", async () => activeClient(dependencies).trackPreferences());
   handle("track-settings:update", async (_event, raw) =>
     activeClient(dependencies).updateTrackPreferences(decode(TrackPreferencesPatch, raw)),
-  );
-  handle("player:reset-track", async (_event, raw) => {
-    const input = decode(Schema.Struct({ sessionId: Schema.String, kind: TrackKind }), raw);
-    return dependencies.player.resetTrack(input.sessionId, input.kind);
-  });
-  handle("player:retry-track-memory", async (_event, raw) =>
-    dependencies.player.retryTrackMemory(decode(Schema.String, raw)),
-  );
-  handle("player:dismiss-track-memory-error", async (_event, raw) =>
-    dependencies.player.dismissTrackMemoryError(decode(Schema.String, raw)),
   );
   handle("accounts:list", async () => dependencies.registry.list());
   handle("accounts:discover-server", async (_event, raw) => {
@@ -704,116 +660,6 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
     await watch.action(decode(WatchAction, raw));
     return watch.status;
   });
-  handle("player:start", async (_event, raw) => {
-    const input = decode(
-      Schema.Struct({
-        itemId: Schema.String,
-        startAtSeconds: Schema.optional(Schema.Number),
-        title: Schema.optional(Schema.String),
-        replaces: Schema.optional(Schema.String),
-      }),
-      raw,
-    );
-    const result = await commands.start(
-      input.itemId,
-      input.startAtSeconds,
-      input.title,
-      input.replaces,
-    );
-    if (result === null) return null;
-    const { grantToken: _grantToken, ...safe } = result;
-    return safe;
-  });
-  handle("player:pause", async (_event, raw) => {
-    const input = decode(Schema.Struct({ sessionId: Schema.String, paused: Schema.Boolean }), raw);
-    return commands.pause(input.sessionId, input.paused);
-  });
-  handle("player:seek", async (_event, raw) => {
-    const input = decode(
-      Schema.Struct({ sessionId: Schema.String, positionSeconds: Schema.Number }),
-      raw,
-    );
-    return commands.seek(input.sessionId, input.positionSeconds);
-  });
-  handle("player:frame-step", async (_event, raw) => {
-    const input = decode(Schema.Struct({ sessionId: Schema.String, step: FrameStep }), raw);
-    return commands.frameStep(input.sessionId, input.step);
-  });
-  handle("player:volume", async (_event, raw) => {
-    const input = decode(
-      Schema.Struct({ sessionId: Schema.String, volume: Schema.Number, muted: Schema.Boolean }),
-      raw,
-    );
-    return dependencies.player.volume(input.sessionId, input.volume, input.muted);
-  });
-  let surfaceRevision = 0;
-  handle("player:surface", async (_event, raw) => {
-    const revision = ++surfaceRevision;
-    const bounds = decode(Schema.NullOr(IpcPlayerSurfaceBounds), raw);
-    await dependencies.player.setSurface(bounds);
-    if (revision === surfaceRevision) {
-      dependencies.overlay?.setVisible(bounds !== null);
-      watch.setSurfaceReady(bounds !== null);
-    }
-    return { ok: true };
-  });
-  handle("player:select-audio", async (_event, raw) => {
-    const input = decode(Schema.Struct({ sessionId: Schema.String, streamId: Schema.String }), raw);
-    return dependencies.player.selectAudioStream(input.sessionId, input.streamId);
-  });
-  handle("player:select-quality", async (_event, raw) => {
-    const input = decode(
-      Schema.Struct({
-        sessionId: Schema.String,
-        choice: Schema.String.check(Schema.isMinLength(1)),
-      }),
-      raw,
-    );
-    return dependencies.player.selectQuality(input.sessionId, input.choice);
-  });
-  handle("player:select-subtitle", async (_event, raw) => {
-    const input = decode(
-      Schema.Struct({ sessionId: Schema.String, streamId: Schema.NullOr(Schema.String) }),
-      raw,
-    );
-    return dependencies.player.selectSubtitleStream(input.sessionId, input.streamId);
-  });
-  handle("player:audio-output", async (_event, raw) => {
-    const input = decode(Schema.Struct({ sessionId: Schema.String, output: AudioOutput }), raw);
-    return dependencies.player.setAudioOutput(input.sessionId, input.output);
-  });
-  handle(
-    "player:info",
-    async (_event, raw): Promise<PlaybackInfo> => ({
-      ...(await dependencies.player.info(decode(Schema.String, raw))),
-      sync: watch.syncInfo(),
-    }),
-  );
-  handle("player:super-resolution", () => dependencies.videoSettings.superResolution());
-  handle("player:set-super-resolution", async (_event, raw) => {
-    const enabled = await dependencies.videoSettings.setSuperResolution(
-      decode(Schema.Boolean, raw),
-    );
-    dependencies.player.refreshSuperResolution();
-    return enabled;
-  });
-  handle("player:state", async () => dependencies.player.getState());
-  handle("player:timeline", async () => dependencies.player.playbackTimeline());
-  handle("player:display", async (_event, raw) => {
-    playerDisplay = decode(PlayerDisplay, raw);
-    dependencies.overlay?.window.webContents.send("player:display", playerDisplay);
-  });
-  handle("player:display-state", async () => playerDisplay);
-  handle("player:overlay-action", async (_event, raw) => {
-    const action = decode(PlayerAction, raw);
-    dependencies.window.webContents.send("player:overlay-action", action);
-  });
-  handle("player:fullscreen", async (_event, raw) => fullscreen(decode(Schema.Boolean, raw)));
-  handle("player:fullscreen-state", async () => dependencies.window.isFullScreen());
-  handle("player:stop", async () => {
-    await watch.stop();
-    return { ok: true };
-  });
   handle("downloads:state", async () =>
     dependencies.downloads.state(dependencies.registry.active()?.connectionId ?? null),
   );
@@ -868,7 +714,7 @@ export const registerIpcHandlers = (dependencies: IpcDependencies): void => {
   );
   handle("app:versions", async () => ({
     client: app.getVersion(),
-    mpv: { version: await bundledMpvVersion(process.resourcesPath, process.cwd()) },
+    ffmpeg: await ffmpegVersion(),
   }));
   handle("updates:status", async () => dependencies.updates.status);
   handle("updates:download", () => dependencies.updates.download());

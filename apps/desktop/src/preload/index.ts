@@ -1,7 +1,6 @@
+import { createPlayerApi } from "@lumen/player/preload";
 import { contextBridge, ipcRenderer } from "electron";
 import type { DesktopBridge } from "../shared/bridge";
-import { composesVideo } from "../shared/videoCompositor";
-import { prepareVideoSurface, releaseVideoSurface } from "./videoSurface";
 
 // The main process validates every argument and shapes every result, so a channel's result is
 // trusted to have the type the bridge declares for it.
@@ -18,6 +17,7 @@ const subscribe =
 
 const api: DesktopBridge = {
   versions: () => invoke("app:versions"),
+  ...createPlayerApi(invoke, subscribe),
   trackSettings: {
     read: () => invoke("track-settings:read"),
     update: (input) => invoke("track-settings:update", input),
@@ -99,54 +99,12 @@ const api: DesktopBridge = {
       invoke("downloads:show-rule", { showId: show.id, title: show.title, episodes }),
     artwork: (id) => invoke("downloads:artwork", id),
   },
-  player: {
-    inline: composesVideo(process.platform),
-    onFailure: subscribe("player:failure"),
-    resetTrack: (sessionId, kind) => invoke("player:reset-track", { sessionId, kind }),
-    retryTrackMemory: (sessionId) => invoke("player:retry-track-memory", sessionId),
-    dismissTrackMemoryError: (sessionId) => invoke("player:dismiss-track-memory-error", sessionId),
-    start: async (itemId, startAtSeconds, title, replaces) => {
-      prepareVideoSurface();
-      return invoke("player:start", { itemId, startAtSeconds, title, replaces });
-    },
-    pause: (sessionId, paused) => invoke("player:pause", { sessionId, paused }),
-    seek: (sessionId, positionSeconds) => invoke("player:seek", { sessionId, positionSeconds }),
-    frameStep: (sessionId, step) => invoke("player:frame-step", { sessionId, step }),
-    volume: (sessionId, volume, muted) => invoke("player:volume", { sessionId, volume, muted }),
-    surface: async (bounds) => {
-      if (bounds !== null) prepareVideoSurface();
-      else releaseVideoSurface();
-      return invoke<{ ok: true }>("player:surface", bounds);
-    },
-    selectAudio: (sessionId, streamId) => invoke("player:select-audio", { sessionId, streamId }),
-    selectQuality: (sessionId, choice) => invoke("player:select-quality", { sessionId, choice }),
-    selectSubtitle: (sessionId, streamId) =>
-      invoke("player:select-subtitle", { sessionId, streamId }),
-    audioOutput: (sessionId, output) => invoke("player:audio-output", { sessionId, output }),
-    info: (sessionId) => invoke("player:info", sessionId),
-    state: () => invoke("player:state"),
-    timeline: () => invoke("player:timeline"),
-    display: (display) => invoke("player:display", display),
-    displayState: () => invoke("player:display-state"),
-    overlayAction: (action) => invoke("player:overlay-action", action),
-    fullscreen: (enabled) => invoke("player:fullscreen", enabled),
-    fullscreenState: () => invoke("player:fullscreen-state"),
-    stop: () => invoke("player:stop"),
-    onState: subscribe("player:state"),
-    onDisplay: subscribe("player:display"),
-    onOverlayAction: subscribe("player:overlay-action"),
-    onFullscreenChange: subscribe("player:fullscreen-state"),
-  },
   updates: {
     status: () => invoke("updates:status"),
     onChange: subscribe("updates:changed"),
     download: () => invoke("updates:download"),
     install: () => invoke("updates:install"),
     setAutomatic: (automatic) => invoke("updates:set-automatic", automatic),
-  },
-  superResolution: {
-    enabled: () => invoke("player:super-resolution"),
-    setEnabled: (enabled) => invoke("player:set-super-resolution", enabled),
   },
 };
 

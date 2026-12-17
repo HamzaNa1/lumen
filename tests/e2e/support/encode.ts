@@ -34,6 +34,30 @@ export const encode = async (args: readonly string[], path: string): Promise<voi
   await copyFile(await made, path);
 };
 
+/** Limited-range, 10-bit PQ strips with a white band above them. */
+export const encodeHdrChart = (path: string) =>
+  encode(
+    [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "nullsrc=s=640x360:r=24,format=yuv420p10le,geq=lum='if(lt(Y,H/4),940,64+44*floor(X/64)+264*gte(X,576))':cb=512:cr=512",
+      "-t",
+      "6",
+      "-vf",
+      "setparams=range=tv:color_primaries=bt2020:colorspace=bt2020nc:color_trc=smpte2084",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "10",
+    ],
+    path,
+  );
+
 /** Rewrites the media at `path` with these chapters, each `[startMs, endMs, title]`. */
 export const addChapters = async (
   path: string,

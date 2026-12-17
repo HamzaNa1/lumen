@@ -28,6 +28,9 @@ jobs:
         with:
           browsers: ${{ matrix.product == 'server' && 'chromium firefox webkit' || 'chromium' }}
           native: 'true'
+      - name: Runtime for the previously released Linux desktop
+        if: matrix.product == 'server'
+        run: sudo apt-get install -y mpv
       - name: Mixed browser and desktop compatibility
         if: ${{ matrix.shard == 1 }}
         env:

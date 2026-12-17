@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   expiredDownloads,
   type FetchLike,
+  ignoreFailure,
   nextRetentionAtMs,
   ServerHttpError,
 } from "@lumen/client";
@@ -25,13 +26,14 @@ import {
   shouldSaveWatchProgress,
   streamingCacheBytes,
 } from "@lumen/contracts";
+import type { PlaybackClient } from "@lumen/player/main";
+import type { MediaSpec } from "@lumen/player/media";
 import { Schema } from "effect";
 import type { ServerClient } from "../api/ServerClient";
-import { ignoreFailure, reportFailure } from "../failures";
+import { reportFailure } from "../failures";
 import { SpaceExhausted } from "../media-store/ByteStore";
-import { DownloadGrantRefused, MediaChanged, type MediaSpec } from "../media-store/MediaFile";
+import { DownloadGrantRefused, MediaChanged } from "../media-store/MediaFile";
 import type { MediaStore } from "../media-store/MediaStore";
-import type { PlaybackClient } from "../player/PlaybackClient";
 import { JsonFileStore } from "../storage/JsonFileStore";
 
 const { grantToken: _grantToken, ...ticketFields } = DownloadTicket.fields;

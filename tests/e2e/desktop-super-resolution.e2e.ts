@@ -1,81 +1,113 @@
+import { writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { JsonFileStore } from "../../apps/desktop/src/main/storage/JsonFileStore";
 import {
-  superResolutionFilter,
+  openVideoSettings,
   supportsSuperResolution,
-} from "../../apps/desktop/src/main/player/SuperResolution";
+} from "../../packages/player/src/main/SuperResolution";
+import { onlyBasicRenderDriver } from "../../packages/player/src/main/VideoAcceleration";
+import { superResolutionTarget } from "../../packages/player/src/preload/superResolution";
 
-const gpu = (
-  devices: ReadonlyArray<{ active: boolean; vendorId: number; deviceString?: string }>,
-  glRenderer?: string,
-) => ({ gpuDevice: devices, auxAttributes: glRenderer === undefined ? {} : { glRenderer } });
-
-test("only an active NVIDIA RTX GPU on Windows offers RTX Video Super Resolution", () => {
-  const rtx = { active: true, vendorId: 0x10de, deviceString: "NVIDIA GeForce RTX 4070" };
-  const cases = [
-    { platform: "win32", info: gpu([rtx]), supported: true },
-    {
-      platform: "win32",
-      info: gpu(
-        [{ active: true, vendorId: 0x10de }],
-        "ANGLE (NVIDIA, NVIDIA RTX A4000 (0x000024B0) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-      ),
-      supported: true,
-    },
-    {
-      platform: "win32",
-      info: gpu([{ active: true, vendorId: 0x10de, deviceString: "NVIDIA GeForce GTX 1080" }]),
-      supported: false,
-    },
-    // A laptop drawing on its integrated GPU cannot reach the RTX card's video processor.
-    {
-      platform: "win32",
-      info: gpu([
-        { ...rtx, active: false },
-        { active: true, vendorId: 0x8086, deviceString: "Intel(R) UHD Graphics" },
-      ]),
-      supported: false,
-    },
-    {
-      platform: "win32",
-      info: gpu([{ active: true, vendorId: 0x1002, deviceString: "AMD Radeon RX 7900 XTX" }]),
-      supported: false,
-    },
-    { platform: "darwin", info: gpu([rtx]), supported: false },
-    { platform: "linux", info: gpu([rtx]), supported: false },
-    { platform: "win32", info: {}, supported: false },
-    { platform: "win32", info: null, supported: false },
-  ];
-  for (const { platform, info, supported } of cases)
-    expect(supportsSuperResolution(platform, info), JSON.stringify({ platform, info })).toBe(
-      supported,
-    );
+test("Windows skips hardware conversion only when every adapter is the Basic Render Driver", () => {
+  const basic = { vendorId: 0x1414, deviceId: 0x8c, active: true };
+  expect(onlyBasicRenderDriver({ gpuDevice: [basic, { ...basic, active: false }] })).toBe(true);
+  expect(onlyBasicRenderDriver({ gpuDevice: [basic, { vendorId: 0x8086, deviceId: 1 }] })).toBe(
+    false,
+  );
+  expect(onlyBasicRenderDriver({ gpuDevice: [] })).toBe(false);
+  expect(onlyBasicRenderDriver(null)).toBe(false);
 });
 
-test("RTX Video Super Resolution upscales SDR video to fill the display and no further", () => {
+test("RTX Video Super Resolution requires an active RTX adapter and a usable Windows video overlay", () => {
+  const rtx = {
+    active: true,
+    vendorId: 0x10de,
+    deviceString: "NVIDIA GeForce RTX 4070",
+    driverVersion: "32.0.15.7602",
+  };
+  const overlayInfo = { directComposition: true, supportsOverlays: true };
+  const auxAttributes = {
+    glRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    overlayInfo,
+  };
+  const info = { gpuDevice: [rtx], auxAttributes };
+  expect(supportsSuperResolution("win32", info)).toBe(true);
+  expect(
+    supportsSuperResolution("win32", {
+      ...info,
+      gpuDevice: [{ ...rtx, driverVersion: "31.0.15.3118" }],
+    }),
+  ).toBe(true);
+  expect(
+    supportsSuperResolution("win32", { ...info, gpuDevice: [{ ...rtx, deviceString: "" }] }),
+  ).toBe(true);
+  for (const platform of ["darwin", "linux"])
+    expect(supportsSuperResolution(platform, info)).toBe(false);
+  for (const input of [
+    null,
+    {},
+    { gpuDevice: [rtx] },
+    {
+      ...info,
+      gpuDevice: [
+        { ...rtx, active: false },
+        { active: true, vendorId: 0x8086 },
+      ],
+    },
+    { ...info, gpuDevice: [{ ...rtx, driverVersion: "31.0.15.2802" }] },
+    {
+      gpuDevice: [
+        { ...rtx, deviceString: "NVIDIA Quadro RTX 4000", driverVersion: "31.0.15.3179" },
+      ],
+      auxAttributes: { ...auxAttributes, glRenderer: "ANGLE (NVIDIA, Quadro RTX 4000 Direct3D11)" },
+    },
+    { ...info, auxAttributes: { ...auxAttributes, glRenderer: "SwiftShader" } },
+    {
+      ...info,
+      auxAttributes: {
+        ...auxAttributes,
+        overlayInfo: { ...overlayInfo, directComposition: false },
+      },
+    },
+    {
+      ...info,
+      auxAttributes: { ...auxAttributes, overlayInfo: { ...overlayInfo, supportsOverlays: false } },
+    },
+    {
+      gpuDevice: [{ ...rtx, deviceString: "NVIDIA GTX 1080" }],
+      auxAttributes: { ...auxAttributes, glRenderer: "ANGLE (NVIDIA, GTX 1080 Direct3D11)" },
+    },
+  ])
+    expect(supportsSuperResolution("win32", input), JSON.stringify(input)).toBe(false);
+});
+
+test("RTX Video Super Resolution follows the fitted SDR picture in physical pixels", () => {
+  const fullHD = { width: 1920, height: 1080 };
   const uhd = { width: 3840, height: 2160 };
-  const video = (dw: number, dh: number, gamma = "bt.1886") => ({ w: dw, h: dh, dw, dh, gamma });
-  const cases = [
-    { params: video(1920, 1080), display: uhd, scale: 2, size: uhd },
-    { params: video(1280, 720), display: { width: 2560, height: 1440 }, scale: 2, size: null },
-    // A scope picture fills the display's width, not its height.
-    { params: video(1920, 800), display: uhd, scale: 2, size: { width: 3840, height: 1600 } },
-    { params: video(1280, 720), display: { width: 1920, height: 1080 }, scale: 1.5, size: null },
-    { params: video(640, 360), display: uhd, scale: 4, size: { width: 2560, height: 1440 } },
-    { params: video(3840, 2160), display: uhd, scale: null, size: null },
-    { params: video(1920, 1080), display: { width: 1920, height: 1080 }, scale: null, size: null },
-    { params: video(1920, 1040), display: { width: 1920, height: 1080 }, scale: null, size: null },
-    { params: video(1920, 1080, "pq"), display: uhd, scale: null, size: null },
-    { params: video(1920, 1080, "hlg"), display: uhd, scale: null, size: null },
-    { params: null, display: uhd, scale: null, size: null },
-  ];
-  for (const { params, display, scale, size } of cases) {
-    const result = superResolutionFilter(params, display);
-    const label = JSON.stringify({ params, display });
-    expect(result.filter, label).toBe(
-      scale === null ? "" : `@lumen-super-resolution:d3d11vpp=scale=${scale}:scaling-mode=nvidia`,
-    );
-    if (scale === null) expect(result.size, label).toBeNull();
-    else if (size === null) expect(result.size, label).toEqual(display);
-    else expect(result.size, label).toEqual(size);
-  }
+  expect(superResolutionTarget(fullHD, uhd, false)).toEqual(uhd);
+  expect(superResolutionTarget({ width: 1920, height: 800 }, uhd, false)).toEqual({
+    width: 3840,
+    height: 1600,
+  });
+  expect(superResolutionTarget(fullHD, { width: 2112, height: 1188 }, false)).toEqual({
+    width: 2112,
+    height: 1188,
+  });
+  expect(superResolutionTarget({ width: 960, height: 540 }, uhd, false)).toEqual(uhd);
+  expect(superResolutionTarget({ width: 640, height: 360 }, uhd, false)).toBeNull();
+  expect(superResolutionTarget({ width: 0, height: 0 }, uhd, false)).toBeNull();
+  expect(superResolutionTarget(fullHD, fullHD, false)).toBeNull();
+  expect(superResolutionTarget(fullHD, { width: 2111, height: 1188 }, false)).toBeNull();
+  expect(superResolutionTarget(fullHD, uhd, true)).toBeNull();
+});
+
+test("RTX Video Super Resolution preserves the installation preference across upgrades and restarts", async () => {
+  const path = test.info().outputPath("video-settings.json");
+  expect((await openVideoSettings(path, JsonFileStore.open)).current.superResolution).toBe(false);
+  await writeFile(path, JSON.stringify({ superResolution: true }));
+  const settings = await openVideoSettings(path, JsonFileStore.open);
+  expect(settings.current.superResolution).toBe(true);
+  settings.set({ superResolution: false });
+  expect(await settings.saved()).toBe(true);
+  expect((await openVideoSettings(path, JsonFileStore.open)).current.superResolution).toBe(false);
 });

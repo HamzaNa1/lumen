@@ -160,6 +160,24 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   const state = await page.evaluate(() => window.lumen.player.state());
   expect(state).not.toBeNull();
   const sessionId = state?.sessionId ?? "";
+  const playerWindow = await app.browserWindow(page);
+  await playerWindow.evaluate((window) => window.webContents.debugger.attach());
+  try {
+    const busy = await page.evaluate((id) => window.lumen.player.info(id), sessionId);
+    expect(busy.decoding).toBeNull();
+    expect(await playerWindow.evaluate((window) => window.webContents.debugger.isAttached())).toBe(
+      true,
+    );
+  } finally {
+    await playerWindow.evaluate((window) => window.webContents.debugger.detach());
+  }
+  await page.keyboard.press("i");
+  const stats = page.getByRole("complementary", { name: "Playback info" });
+  await expect(stats).toContainText(/Output frame rate[0-9.]+ fps/);
+  await expect(stats).toContainText("Decoder");
+  await expect(stats).toContainText("A/V offset (estimated)");
+  await page.keyboard.press("Escape");
+  await expect(stats).toBeHidden();
   await page.evaluate((sessionId) => window.lumen.player.pause(sessionId, true), sessionId);
   await page.evaluate((sessionId) => window.lumen.player.seek(sessionId, 5), sessionId);
   await expect
@@ -187,16 +205,18 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   const info = await page.evaluate((sessionId) => window.lumen.player.info(sessionId), sessionId);
   expect(info).toMatchObject({
     sessionId,
-    player: expect.stringContaining("mpv"),
+    player: expect.stringContaining("FFmpeg"),
     delivery: { kind: "original", fromDevice: false },
     protocol: "http",
     videoSize: { width: 640, height: 360 },
     pixelFormat: expect.any(String),
-    // Upscaling is off until the viewer turns it on, where the GPU can do it at all.
     superResolution: null,
     sync: null,
   });
-  expect(info.decoding).not.toBeNull();
+  expect(info.decoding).toMatchObject({ name: expect.any(String) });
+  expect(info.avSyncSeconds).toBeNull();
+  expect(info.estimatedAvSyncSeconds).toBeNull();
+  expect(info.processing).toEqual({ method: "direct", video: "original", audio: "original" });
   expect(info.frameRate).toBeGreaterThan(0);
   await page.evaluate(
     (sessionId) => window.lumen.player.audioOutput(sessionId, "stereo"),
@@ -211,14 +231,17 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   const other = (await server.items(admin.accessToken, library.id)).find(
     (item) => item.title === "Other",
   );
-  await page.evaluate((itemId) => window.lumen.player.start(itemId), other?.id ?? "");
+  const started = await page.evaluate(
+    (itemId) => window.lumen.player.start(itemId),
+    other?.id ?? "",
+  );
+  expect(started).not.toHaveProperty("grantToken");
   await expect
     .poll(() => page.evaluate(() => window.lumen.player.state()))
     .toMatchObject({ itemId: other?.id });
-  // The replacement plays in the film's MPV, and the film's session still closes where it was left.
   const replacement = await page.evaluate(() => window.lumen.player.timeline());
   expect(replacement.find((event) => event.kind === "player_ready")?.fields).toEqual({
-    reused: true,
+    replacing: true,
   });
   await expect
     .poll(() =>
@@ -237,7 +260,6 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
   expect(await server.api(`/items/${state?.itemId}`, { token: admin.accessToken })).toMatchObject({
     watchState: { positionSeconds: 5 },
   });
-  // An item that cannot start lets the kept MPV go, so the next one starts a fresh player.
   await expect(page.evaluate(() => window.lumen.player.start("missing"))).rejects.toThrow();
   expect(await page.evaluate(() => window.lumen.player.state())).toBeNull();
   await page.evaluate((itemId) => window.lumen.player.start(itemId), other?.id ?? "");
@@ -246,7 +268,7 @@ test("native media decodes, seeks, changes volume and audio, survives replacemen
     .toMatchObject({ itemId: other?.id, paused: false });
   const restarted = await page.evaluate(() => window.lumen.player.timeline());
   expect(restarted.find((event) => event.kind === "player_ready")?.fields).toEqual({
-    reused: false,
+    replacing: false,
   });
   await expect(
     page.evaluate((sessionId) => window.lumen.player.seek(sessionId, 2), sessionId),
@@ -301,6 +323,26 @@ test("quick seeks forward never report a position behind the last one", async ({
       .poll(() => page.evaluate(() => window.lumen.player.state()))
       .toMatchObject({ paused: false });
     const sessionId = (await page.evaluate(() => window.lumen.player.state()))?.sessionId ?? "";
+    // Both presses arrive before the first IPC reply. Each should advance by ten seconds.
+    await page.evaluate(async (id) => {
+      await window.lumen.player.pause(id, true);
+      await window.lumen.player.seek(id, 0);
+    }, sessionId);
+    await expect(page.locator('.media-player-timeline input[type="range"]')).toHaveAttribute(
+      "aria-valuenow",
+      "0",
+    );
+    await page.evaluate(() => {
+      for (let i = 0; i < 2; i++)
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.lumen.player.state()))
+      .toMatchObject({
+        positionSeconds: 20,
+        paused: true,
+      });
+    await page.evaluate((id) => window.lumen.player.pause(id, false), sessionId);
     const published = await page.evaluateHandle(() => {
       const positions: number[] = [];
       window.lumen.player.onState((state) => {
@@ -309,8 +351,6 @@ test("quick seeks forward never report a position behind the last one", async ({
       return positions;
     });
     const count = () => published.evaluate((positions) => positions.length);
-    // MPV answers a seek at once but starts it only once the seek before it shows a frame, which
-    // waits on the held bytes, or 0.3 s later. Meanwhile it reports the earlier seek's position.
     for (const target of [260, 300, 340]) {
       for (const at of [target, target + 10])
         await page.evaluate(({ id, at }) => window.lumen.player.seek(id, at), {
@@ -366,7 +406,6 @@ test("near the end of an episode, the next one's start is held in memory and pla
   await expect
     .poll(() => page.evaluate(() => window.lumen.player.state()))
     .toMatchObject({ itemId: first?.id, paused: false });
-  // The episode's still gives way once MPV has a frame of the episode to show.
   await expect((await desktopPlayerPage(desktop.app)).locator(".media-player-artwork")).toHaveCount(
     0,
   );
@@ -442,6 +481,16 @@ test("native playback prevents display sleep across fullscreen and releases it w
     .poll(() => page.evaluate(() => window.lumen.player.state()))
     .toMatchObject({ ended: true });
   await expect.poll(active).toEqual([]);
+  await page.mouse.move(350, 300);
+  await page.getByRole("button", { name: "Resume playback" }).click();
+  await expect.poll(active).toHaveLength(1);
+  await expect
+    .poll(() =>
+      page
+        .locator("video")
+        .evaluate((v: HTMLVideoElement) => !v.paused && v.currentTime > 0 && v.currentTime < 5),
+    )
+    .toBe(true);
   await page.evaluate((itemId) => window.lumen.player.start(itemId), state?.itemId ?? "");
   await expect.poll(active).toHaveLength(1);
   await page.evaluate(() => window.lumen.player.stop());

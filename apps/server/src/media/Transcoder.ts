@@ -1,7 +1,31 @@
-import { spawn } from "node:child_process";
-import type { TranscodingSettings } from "@lumen/contracts";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { hdrToSdr, hdrTransfer, type TranscodingSettings } from "@lumen/contracts";
 import { badRequest, ServerError } from "../core/Errors";
 import { H264_ENCODERS } from "./VideoEncoders";
+
+const run = promisify(execFile);
+
+const probeHdr = async (absolutePath: string, signal: AbortSignal) => {
+  const { stdout } = await run(
+    process.env.LUMEN_FFPROBE_PATH ?? "ffprobe",
+    [
+      "-v",
+      "error",
+      "-protocol_whitelist",
+      "file,pipe",
+      "-select_streams",
+      "V:0",
+      "-show_entries",
+      "stream=color_transfer",
+      "-of",
+      "default=nw=1:nk=1",
+      absolutePath,
+    ],
+    { signal, timeout: 15000, maxBuffer: 4096 },
+  );
+  return hdrTransfer(stdout.trim()) !== null;
+};
 
 export const unavailable = (message: string) =>
   new ServerError({ status: 503, code: "service_unavailable", message });
@@ -17,6 +41,7 @@ export interface Job {
 /** Owns live encoders; slots are released only after the child actually exits. */
 export class Transcoder {
   private readonly jobs = new Set<Job>();
+  private probing = 0;
   private readonly starts = new Map<string, { readonly userId: string; readonly id: symbol }>();
   constructor(private readonly settings: () => Promise<TranscodingSettings>) {}
 
@@ -42,20 +67,36 @@ export class Transcoder {
   async admit(
     sessionId: string,
     video: string,
+    hdr: boolean | (() => Promise<boolean>) = false,
     beforeClaim: () => void = () => {},
-  ): Promise<{ readonly config: TranscodingSettings; readonly gpu: string | null }> {
+  ) {
     const previous = [...this.jobs].filter((job) => job.sessionId === sessionId);
     for (const job of previous) job.stop();
     await Promise.all(previous.map((job) => job.finished));
     const config = await this.settings();
-    beforeClaim();
     if (!config.enabled) throw unavailable("Transcoding is disabled on this server");
-    if (this.jobs.size >= config.maxJobs) throw unavailable("All transcoding slots are busy");
+    if (this.jobs.size + this.probing >= config.maxJobs)
+      throw unavailable("All transcoding slots are busy");
     if (
       !config.softwareVideo &&
       (video === "vp8" || (video === "h264" && config.encoder === "cpu"))
     )
       throw unavailable("Software video encoding is disabled on this server");
+    let toneMap: string | null = null;
+    this.probing++;
+    try {
+      if (typeof hdr === "boolean" ? hdr : await hdr()) {
+        const { stdout } = await run(config.ffmpeg, ["-hide_banner", "-h", "filter=scale"], {
+          timeout: 3000,
+        });
+        toneMap = hdrToSdr(stdout);
+      }
+    } catch {
+      throw unavailable("Could not read the video colour information");
+    } finally {
+      this.probing--;
+    }
+    beforeClaim();
     let gpu: string | null = null;
     if (video === "h264" && config.encoder !== "cpu") {
       const loads = config.gpus.map((device) => ({
@@ -68,7 +109,7 @@ export class Transcoder {
         throw unavailable("All GPU slots are busy");
       gpu = selected.device;
     }
-    return { config, gpu };
+    return { config, gpu, toneMap };
   }
 
   /** Counts a running encoder against the limits until `finished` settles. */
@@ -118,9 +159,12 @@ export class Transcoder {
     if (request.signal.aborted) throw badRequest("Playback request was cancelled");
     const pending = Symbol();
     this.starts.set(media.sessionId, { userId: media.userId, id: pending });
-    let admitted: { readonly config: TranscodingSettings; readonly gpu: string | null };
+    let admitted: Awaited<ReturnType<Transcoder["admit"]>>;
     try {
-      admitted = await this.admit(media.sessionId, video, () => {
+      const hdr =
+        (video === "h264" || video === "vp8") &&
+        (() => probeHdr(media.absolutePath, request.signal));
+      admitted = await this.admit(media.sessionId, video, hdr, () => {
         if (this.starts.get(media.sessionId)?.id !== pending)
           throw badRequest("Playback request was superseded");
         this.starts.delete(media.sessionId);
@@ -129,7 +173,12 @@ export class Transcoder {
     } finally {
       if (this.starts.get(media.sessionId)?.id === pending) this.starts.delete(media.sessionId);
     }
-    const { config, gpu } = admitted;
+    const { config, gpu, toneMap } = admitted;
+    const filters = ["pad=ceil(iw/2)*2:ceil(ih/2)*2"];
+    if (toneMap) filters.push(toneMap);
+    filters.push(
+      video === "h264" && config.encoder === "vaapi" ? "format=nv12,hwupload" : "format=yuv420p",
+    );
     const args = [
       "-hide_banner",
       "-loglevel",
@@ -165,7 +214,7 @@ export class Transcoder {
         "-b:v",
         "4M",
         "-vf",
-        "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p",
+        filters.join(","),
         "-g",
         "48",
       );
@@ -176,14 +225,7 @@ export class Transcoder {
       if (config.encoder === "cpu") args.push("-preset", "veryfast", "-crf", "23");
       if (gpu !== null && config.encoder === "nvenc") args.push("-gpu", gpu);
       args.push("-profile:v", encoder.profile, "-bf", "0");
-      args.push(
-        "-vf",
-        config.encoder === "vaapi"
-          ? "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12,hwupload"
-          : "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p",
-        "-g",
-        "48",
-      );
+      args.push("-vf", filters.join(","), "-g", "48");
     }
     args.push(
       "-threads",

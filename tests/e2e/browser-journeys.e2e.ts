@@ -10,6 +10,7 @@ import {
   openPlaybackInfo,
   openSettings,
   pause,
+  pausedPosition,
   playbackInfoValue,
   playing,
   seekToStart,
@@ -72,11 +73,11 @@ test("browser sign-in protects cookies, restores routes and propagates logout ac
     "General",
     "Transcoding",
   ]);
-  // The web app ships inside its server, so it reports the server's version, and has no MPV.
+  // The web app ships inside its server, so it reports the server's version, and has no FFmpeg.
   await categories.getByRole("button", { name: "About" }).click();
   await expect(settingsValue(settings, "App")).toHaveText(serverVersion);
   await expect(settingsValue(settings, "Server")).toHaveText(serverVersion);
-  await expect(settings.getByText("MPV", { exact: true })).toHaveCount(0);
+  await expect(settings.getByText("FFmpeg", { exact: true })).toHaveCount(0);
   await categories.getByRole("button", { name: "General" }).click();
   await expect(settings.getByRole("button", { name: "Rename…" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -182,6 +183,7 @@ test("playback info never shows what was buffered at the position a seek leaves"
   admin,
   page,
 }) => {
+  await page.clock.install();
   const library = await server.library(admin.accessToken, "movies", []);
   const file = join(library.path, "Film.mp4");
   await encode(
@@ -221,13 +223,31 @@ test("playback info never shows what was buffered at the position a seek leaves"
   };
   try {
     await signIn(page, proxy);
-    await openMovie(page, proxy, library.id);
+    // The response stalls on purpose. The browser may hold playback even with data buffered.
+    await startPlayback(page, proxy, library.id, ["Film"]);
     await pause(page);
     // Firefox can pause past the last range it reported while the response stays open.
     await seekToStart(page);
     const info = await openPlaybackInfo(page);
     const buffered = playbackInfoValue(info, "Buffered ahead");
-    await expect.poll(async () => Number.parseFloat(await buffered.innerText())).toBeGreaterThan(0);
+    const ahead = async () => Number.parseFloat(await buffered.innerText());
+    await expect.poll(ahead).toBeGreaterThan(0);
+    // The info panel stays on the picture when the toolbar hides.
+    await page.mouse.move(300, 300);
+    await page.clock.fastForward(4000);
+    await expect(page.locator(".media-player-console")).toBeHidden();
+    // Browsers expose different amounts of the partial response. Seek within the first second.
+    const video = page.locator("video");
+    const target = Math.min(0.75, (await ahead()) / 2);
+    await video.evaluate((v: HTMLVideoElement, time) => {
+      v.currentTime = time;
+    }, target);
+    await expect.poll(() => pausedPosition(page)).toBeCloseTo(target, 2);
+    const remaining = await video.evaluate(
+      (v: HTMLVideoElement) => v.buffered.end(0) - v.currentTime,
+    );
+    await expect(buffered).toHaveText(`${remaining.toFixed(1)} s`);
+    await expect(page.locator(".media-player-console")).toBeHidden();
     // Every position the player shows, beside what the panel says is buffered ahead of it.
     await page.evaluate(() => {
       const shown: string[] = [];
@@ -500,16 +520,22 @@ for (const converted of [false, true])
     expect((await video.getAttribute("src"))?.includes("transcode=1")).toBe(converted);
     const settings = page.getByRole("button", { name: "Playback settings" });
     const subtitles = page.getByRole("combobox", { name: "Subtitles" });
-    const choose = async (label: RegExp) => {
-      await subtitles.click();
+    const choose = async (label: RegExp | "v") => {
+      if (label !== "v") await subtitles.click();
       const saved = page.waitForResponse((response) => response.url().endsWith("/track-choice"));
-      await page.getByRole("option", { name: label }).click();
+      if (label === "v") await page.keyboard.press("v");
+      else await page.getByRole("option", { name: label }).click();
       const response = await saved;
       expect(response.ok()).toBe(true);
       return (await response.json()).subtitle;
     };
     await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
+    expect(await choose("v")).toBe("off");
+    await expect.poll(() => activeSubtitles(page)).toEqual([]);
     await settings.click();
+    await expect(subtitles).toContainText("Off");
+    await choose(/^English/);
+    await expect.poll(() => activeSubtitles(page)).toEqual(["Where are we?"]);
     await expect(subtitles).toContainText("English");
     if (!converted) {
       const config = await server.api<Record<string, unknown>>("/admin/transcoding-settings", {
@@ -532,8 +558,10 @@ for (const converted of [false, true])
       await pending;
       await expect(subtitles).toContainText("French");
       await expect(subtitles).toHaveAttribute("aria-busy", "true");
-    }
-    expect(await choose(/^Off/)).toBe("off");
+      await settings.click();
+      expect(await choose("v")).toBe("off");
+      await settings.click();
+    } else expect(await choose(/^Off/)).toBe("off");
     await expect(subtitles).not.toHaveAttribute("aria-busy", "true");
     await expect.poll(() => activeSubtitles(page)).toEqual([]);
     await choose(/^French/);
@@ -620,6 +648,12 @@ for (const output of ["mp4", "webm"] as const)
       .toBeGreaterThanOrEqual(2);
     const target = await start();
     expect((await shown.jsonValue()).filter((value) => value < target - 0.5)).toEqual([]);
+    await page.getByRole("button", { name: "Resume playback" }).click();
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.ended)).toBe(true);
+    await page.mouse.move(302, 301);
+    await page.getByRole("button", { name: "Resume playback" }).click();
+    await expect.poll(start).toBe(0);
+    await playing(page);
     await page.mouse.move(310, 310);
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await expect(video).toHaveCount(0);
@@ -859,6 +893,17 @@ test.describe(() => {
     await expect(page.getByRole("menu", { name: "Quality" })).toBeHidden();
     await expect.poll(quality).toBe("480p");
     expect((await saved).ok()).toBe(true);
+
+    // An incompatible original still has a single-stream fallback plan. Seeking must keep HLS.
+    await page.keyboard.press("Escape");
+    const adaptiveUrl = await video.getAttribute("src");
+    const before = await video.evaluate((element: HTMLVideoElement) => element.currentTime);
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime))
+      .toBeGreaterThan(before + 8);
+    expect(await video.getAttribute("src")).toBe(adaptiveUrl);
+    await expect.poll(quality).toBe("480p");
 
     // The title remembers it: playing it again starts there instead of at Auto.
     await openMovie(page, server, library.id);

@@ -31,7 +31,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { type ReactNode, type Ref, useEffect, useEffectEvent, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "./Button";
 import { SelectField } from "./Controls";
 import { PlaybackInfoPanel } from "./PlaybackInfoPanel";
@@ -77,6 +77,7 @@ interface MediaPlayerProps {
   readonly loading: boolean;
   readonly error: string | null;
   readonly position: number;
+  readonly getPosition?: (() => number) | undefined;
   readonly duration: number | null;
   readonly bufferedRanges: ReadonlyArray<BufferedRange>;
   /** What of the file is kept on this device, drawn apart from what is buffered. */
@@ -96,6 +97,9 @@ interface MediaPlayerProps {
   readonly audioOutput: AudioOutput;
   /** Omitted where the player does not control the audio device. */
   readonly onAudioOutput?: ((output: AudioOutput) => Promise<void>) | undefined;
+  /** Stays open while the toolbar hides, so it can be read over the video. */
+  readonly infoOpen: boolean;
+  readonly onInfoOpenChange: (open: boolean) => void;
   /** What the player reports about the playback in progress; omitted while nothing is playing. */
   readonly onPlaybackInfo?: (() => Promise<PlaybackInfo>) | undefined;
   /** The app's version, shown and copied with the playback info. */
@@ -275,6 +279,7 @@ export const MediaPlayer = ({
   loading,
   error,
   position,
+  getPosition,
   duration,
   bufferedRanges,
   downloadedRanges = [],
@@ -287,6 +292,8 @@ export const MediaPlayer = ({
   defaultTracks,
   audioOutput,
   onAudioOutput,
+  infoOpen,
+  onInfoOpenChange,
   onPlaybackInfo,
   appVersion,
   trackWarning = null,
@@ -321,10 +328,10 @@ export const MediaPlayer = ({
   // How far along the timeline the pointer rests, from 0 at its start to 1 at its end.
   const [timelineHover, setTimelineHover] = useState<number | null>(null);
   const [volumePreview, setVolumePreview] = useState<number | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsRequested, setSettingsOpen] = useState(false);
+  const settingsError = trackActionError != null || trackMemoryError != null;
+  const settingsOpen = settingsRequested || settingsError;
   const [settingsView, setSettingsView] = useState<"main" | "quality">("main");
-  // Stays open while the controls hide, so it can be read over the video.
-  const [infoOpen, setInfoOpen] = useState(false);
   const [audioOutputError, setAudioOutputError] = useState<string | null>(null);
   const [changingAudioOutput, setChangingAudioOutput] = useState(false);
   const audioStreams = streams.filter((stream) => stream.kind === "audio");
@@ -339,7 +346,7 @@ export const MediaPlayer = ({
   const onVolumeDrag = useThrottledCallback(onVolume, volumeDragIntervalMs);
   const remaining = duration === null ? null : Math.max(0, duration - seekValue);
   // A paused player still finishes later with every second that passes.
-  const now = useNow(1_000);
+  const now = useNow(1_000, controlsVisible);
   // Nothing is playing yet (or anymore), so the transport controls have nothing to act on.
   const inactive = loading || error !== null;
   const seekable = !inactive && duration !== null && duration > 0;
@@ -362,14 +369,70 @@ export const MediaPlayer = ({
           : buffering
             ? "buffering"
             : "ready";
+  const closeSettings = (): void => {
+    if (!settingsOpen) return;
+    setSettingsOpen(false);
+    setSettingsView("main");
+    setAudioOutputError(null);
+    onDismissErrors?.();
+  };
+  const toggleInfo = () => {
+    onInfoOpenChange(!infoOpen);
+    closeSettings();
+  };
+  const selectAudio = (id: string) => {
+    if (onResetTrack && defaultTracks?.audio === id) onResetTrack("audio");
+    else onSelectAudio(id);
+  };
+  // The desktop can clear the subtitle canvas before React receives the new selection.
+  const latestSubtitle = useRef({
+    selected: selectedSubtitleStreamId,
+    requested: selectedSubtitleStreamId,
+  });
+  if (latestSubtitle.current.selected !== selectedSubtitleStreamId || trackActionError != null)
+    latestSubtitle.current = {
+      selected: selectedSubtitleStreamId,
+      requested: selectedSubtitleStreamId,
+    };
+  const selectSubtitle = (id: string | null) => {
+    latestSubtitle.current.requested = id;
+    if (onResetTrack && defaultTracks?.subtitle === id) onResetTrack("subtitle");
+    else onSelectSubtitle(id);
+  };
   const seekBy = usePlayerShortcuts({
     enabled: !inactive,
     paused,
     position,
+    getPosition,
     duration,
     volume,
     muted,
-    fullscreen,
+    onToggleInfo: toggleInfo,
+    onCycleAudio: () => {
+      if (audioStreams.length < 2) return;
+      const index = audioStreams.findIndex((stream) => stream.id === selectedAudioStreamId);
+      const next = audioStreams[(index + 1) % audioStreams.length];
+      if (next) selectAudio(next.id);
+    },
+    onSubtitle: (action) => {
+      if (action === "off") {
+        if (latestSubtitle.current.requested !== null || loadingSubtitleStreamId !== null)
+          selectSubtitle(null);
+        return;
+      }
+      if (!subtitleStreams.length || loadingSubtitleStreamId !== null) return;
+      const choices = [null, ...subtitleStreams.map((stream) => stream.id)];
+      const index = choices.indexOf(latestSubtitle.current.requested);
+      const delta = action === "next" ? 1 : -1;
+      selectSubtitle(choices[(index + delta + choices.length) % choices.length] ?? null);
+    },
+    onEscape: settingsOpen
+      ? closeSettings
+      : infoOpen
+        ? () => onInfoOpenChange(false)
+        : fullscreen
+          ? onFullscreen
+          : undefined,
     onFullscreen,
     onPause,
     onSeek,
@@ -379,13 +442,6 @@ export const MediaPlayer = ({
 
   const onVideoClick = useClickGesture(onPause, () => onFullscreen?.(), videoDoubleClickMs);
 
-  const closeSettings = (): void => {
-    if (!settingsOpen) return;
-    setSettingsOpen(false);
-    setSettingsView("main");
-    setAudioOutputError(null);
-    onDismissErrors?.();
-  };
   const closeSettingsWithControls = useEffectEvent(closeSettings);
   useEffect(() => {
     // The settings panel is part of the controls, so it goes away with them.
@@ -468,7 +524,7 @@ export const MediaPlayer = ({
             load={onPlaybackInfo}
             bufferedAhead={bufferedAheadLabel(position, duration, bufferedRanges)}
             appVersion={appVersion}
-            onClose={() => setInfoOpen(false)}
+            onClose={() => onInfoOpenChange(false)}
           />
         ) : null}
 
@@ -708,7 +764,10 @@ export const MediaPlayer = ({
                     </span>
                   )}
                 </Button>
-                {settingsOpen && settingsView === "quality" && qualityChoices !== null ? (
+                {settingsOpen &&
+                !settingsError &&
+                settingsView === "quality" &&
+                qualityChoices !== null ? (
                   <div
                     className="media-player-settings-panel media-player-quality-panel"
                     id="media-player-settings-panel"
@@ -787,11 +846,7 @@ export const MediaPlayer = ({
                             defaultTracks?.audio === stream.id,
                           ),
                         }))}
-                        onValueChange={(value) =>
-                          onResetTrack !== undefined && defaultTracks?.audio === value
-                            ? onResetTrack("audio")
-                            : onSelectAudio(value)
-                        }
+                        onValueChange={selectAudio}
                       />
                     ) : null}
                     {subtitleStreams.length > 0 ? (
@@ -814,12 +869,7 @@ export const MediaPlayer = ({
                             ),
                           })),
                         ]}
-                        onValueChange={(value) => {
-                          const streamId = value === "off" ? null : value;
-                          if (onResetTrack !== undefined && defaultTracks?.subtitle === streamId)
-                            onResetTrack("subtitle");
-                          else onSelectSubtitle(streamId);
-                        }}
+                        onValueChange={(value) => selectSubtitle(value === "off" ? null : value)}
                       />
                     ) : null}
                     {trackWarning === null &&
@@ -846,10 +896,7 @@ export const MediaPlayer = ({
                       className="media-player-info-toggle"
                       variant="ghost"
                       aria-pressed={infoOpen}
-                      onClick={() => {
-                        setInfoOpen((open) => !open);
-                        closeSettings();
-                      }}
+                      onClick={toggleInfo}
                     >
                       <Activity aria-hidden="true" size={16} />
                       Playback info

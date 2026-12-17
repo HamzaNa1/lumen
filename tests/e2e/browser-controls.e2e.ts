@@ -87,6 +87,10 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
       .evaluate((v: HTMLVideoElement) => ({ volume: Math.round(v.volume * 100), muted: v.muted }));
   // Arrow keys and M adjust volume and mute from the player; rapid repeats never drop steps.
   await expect.poll(audioState, often).toEqual({ volume: 100, muted: false });
+  await page.keyboard.press("9");
+  await expect.poll(audioState, often).toEqual({ volume: 95, muted: false });
+  await page.keyboard.press("0");
+  await expect.poll(audioState, often).toEqual({ volume: 100, muted: false });
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect.poll(audioState, often).toEqual({ volume: 90, muted: false });
@@ -179,14 +183,38 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   await page.mouse.move(panelBox.x + panelBox.width / 2, panelBox.y + panelBox.height / 2);
   await page.mouse.wheel(0, -100);
   await expect.poll(audioState, often).toEqual({ volume: 15, muted: false });
+  await page.getByRole("button", { name: "Playback info", exact: true }).click();
+  const info = page.getByRole("complementary", { name: "Playback info" });
+  await expect(info).toBeVisible();
+  await page.getByRole("button", { name: "Playback settings", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".media-player-settings-panel")).toBeHidden();
+  await expect(info).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(info).toBeHidden();
+  await page.getByRole("button", { name: "Playback settings", exact: true }).click();
   await page.mouse.move(x, y);
   await page.getByRole("button", { name: "Resume playback", exact: true }).click();
+  // Some platforms focus a button when clicked. Reproduce that even where clicks leave focus on the page.
+  const playButton = page.locator(".media-player-play");
+  await playButton.focus();
+  await expect(playButton).toBeFocused();
   await page.mouse.move(x + 5, y);
+  await page.keyboard.press("ArrowLeft");
   // Advance past the idle-hide timer and pause the clock so slow runs cannot auto-hide before checks.
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 4000);
   await expect(page.getByRole("region", { name: "Media player" })).not.toHaveClass(
     /controls-visible/,
   );
+  await expect(playButton).not.toBeFocused();
+  await page.keyboard.press("i");
+  await expect(info).toBeVisible();
+  await page.keyboard.press("i");
+  await expect(info).toBeHidden();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("region", { name: "Media player" })).toHaveClass(/controls-visible/);
+  await page.clock.runFor(4000);
+  await expect(page.locator(".media-player-console")).toBeHidden();
   // Adjusting volume or muting while controls are hidden reveals them again, then hides after idle.
   await page.mouse.wheel(0, -100);
   await expect.poll(audioState, often).toEqual({ volume: 20, muted: false });
@@ -215,6 +243,9 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
   await expect
     .poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused), often)
     .toBe(true);
+  await expect(page.getByRole("button", { name: "Resume playback" })).toBeVisible();
+  await page.clock.runFor(4000);
+  await expect(page.locator(".media-player-console")).toBeHidden();
   await page.mouse.move(x + 15, y);
   await expect(page.getByRole("region", { name: "Media player" })).toHaveClass(/controls-visible/);
   await expect(page.locator(".media-player-timeline .media-slider-indicator")).toBeVisible();
@@ -224,6 +255,29 @@ test("video gestures preserve focus, double-click fullscreen never pauses, timel
       .locator(".media-player-timeline .media-slider-indicator")
       .evaluate((el) => el.getBoundingClientRect().width),
   ).toBeGreaterThan(0);
+  const toolbar = page.locator(".media-player-console");
+  await page.clock.runFor(4000);
+  await expect(toolbar).toBeHidden();
+  // The pointer can enter the player without a subsequent mousemove.
+  await page.locator(".media-player-video-hit-target").dispatchEvent("pointerover", {
+    pointerType: "mouse",
+  });
+  await expect(toolbar).toBeVisible();
+  // Only keyboard focus keeps the controls visible while the pointer rests on the picture.
+  await page.mouse.move(x + 20, y);
+  await page.keyboard.press("Tab");
+  await playButton.focus();
+  await expect(playButton).toBeFocused();
+  await page.clock.runFor(4000);
+  await expect(toolbar).toBeVisible();
+  await expect(playButton).toBeFocused();
+  await playButton.blur();
+  await toolbar.hover();
+  await page.clock.runFor(4000);
+  await expect(toolbar).toBeVisible();
+  await page.mouse.move(x, y);
+  await page.clock.runFor(4000);
+  await expect(toolbar).toBeHidden();
 });
 
 test("chapter buttons step between a file's chapters and are absent from a file without them", async ({
@@ -272,6 +326,7 @@ test("episode drawer is preloaded across seasons, marks the current range and ad
   admin,
   page,
 }) => {
+  await page.clock.install();
   const [library] = await Promise.all([
     server.library(admin.accessToken, "shows", [
       "Serial/Season 1/Serial S01E01-E02 - Together.mp4",
@@ -293,7 +348,8 @@ test("episode drawer is preloaded across seasons, marks the current range and ad
   };
   await startPlayback(page, server, library.id, ["Serial", "Season 1", "Together"]);
   await plays("Together");
-  await page.getByRole("button", { name: "Episodes", exact: true }).click();
+  const episodes = page.getByRole("button", { name: "Episodes", exact: true });
+  await episodes.click();
   const drawer = page.getByRole("complementary", { name: "Episodes" });
   await expect(drawer.getByRole("article")).toHaveCount(3);
   await expect(drawer.locator('[aria-current="true"]')).toContainText("Together");
@@ -307,9 +363,13 @@ test("episode drawer is preloaded across seasons, marks the current range and ad
   await page.mouse.move(drawerBox.x + drawerBox.width / 2, drawerBox.y + drawerBox.height / 2);
   await page.mouse.wheel(0, 100);
   await expect.poll(volume, often).toBe(startVolume);
+  // Leave the drawer open past the toolbar's idle deadline before returning to the controls.
+  await page.clock.fastForward(4000);
   await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(episodes).toBeVisible();
   await page.route("**/api/v1/items/*/children*", (route) => route.abort());
-  await page.getByRole("button", { name: "Episodes", exact: true }).click();
+  await episodes.click();
   await expect(drawer.getByRole("article")).toHaveCount(3);
   await drawer.getByRole("button", { name: "Play Return", exact: true }).click();
   await expect(drawer).toBeHidden();

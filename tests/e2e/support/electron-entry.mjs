@@ -21,5 +21,5 @@ if (mappedHosts.size > 0) {
   dns.lookup = (hostname, ...rest) => lookup(mappedHosts.get(hostname) ?? hostname, ...rest);
 }
 app.setPath("userData", process.env.LUMEN_E2E_PROFILE);
-if (process.env.LUMEN_E2E_MPV_WIRE === "1") await import("./mpv-wire.mjs");
+if (process.env.LUMEN_E2E_MEDIA_WIRE === "1") await import("./media-wire.mjs");
 await import("../../../apps/desktop/out/main/index.js");

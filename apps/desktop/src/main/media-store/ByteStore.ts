@@ -1,6 +1,6 @@
 import { type FileHandle, open, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { ignoreFailure } from "../failures";
+import { ignoreFailure } from "@lumen/client";
 
 /** A write needed a new segment and the disk was too full to allow it. */
 export class SpaceExhausted extends Error {
@@ -166,7 +166,7 @@ export class MemoryByteStore implements ByteStore {
       const length = Math.min(data.length - written, this.chunkBytes - within);
       let chunk = this.chunks.get(index);
       if (chunk === undefined) {
-        chunk = Buffer.alloc(this.chunkBytes);
+        chunk = Buffer.allocUnsafe(this.chunkBytes);
         this.chunks.set(index, chunk);
       }
       chunk.set(data.subarray(written, written + length), within);
@@ -174,7 +174,19 @@ export class MemoryByteStore implements ByteStore {
     }
   }
 
+  adoptChunk(index: number, buffer: Buffer): void {
+    this.chunks.set(index, buffer);
+  }
+
   async read(offset: number, length: number): Promise<Buffer> {
+    const first = Math.floor(offset / this.chunkBytes);
+    const withinFirst = offset - first * this.chunkBytes;
+    if (withinFirst + length <= this.chunkBytes) {
+      const chunk = this.chunks.get(first);
+      if (chunk === undefined || withinFirst + length > chunk.length)
+        throw new Error("Chunk is not held");
+      return chunk.subarray(withinFirst, withinFirst + length);
+    }
     const buffer = Buffer.allocUnsafe(length);
     let filled = 0;
     while (filled < length) {
@@ -183,11 +195,16 @@ export class MemoryByteStore implements ByteStore {
       const within = position - index * this.chunkBytes;
       const wanted = Math.min(length - filled, this.chunkBytes - within);
       const chunk = this.chunks.get(index);
-      if (chunk === undefined) throw new Error("Chunk is not held");
+      if (chunk === undefined || within + wanted > chunk.length)
+        throw new Error("Chunk is not held");
       chunk.copy(buffer, filled, within, within + wanted);
       filled += wanted;
     }
     return buffer;
+  }
+
+  allocatedChunks() {
+    return this.chunks.keys();
   }
 
   dropChunk(index: number): void {

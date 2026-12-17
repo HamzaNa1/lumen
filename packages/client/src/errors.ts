@@ -100,3 +100,6 @@ export class PlaybackUnavailableError extends Error {
     this.name = "PlaybackUnavailableError";
   }
 }
+
+/** Handles a rejection that changes nothing, such as closing what is already closed. */
+export const ignoreFailure = (): undefined => undefined;

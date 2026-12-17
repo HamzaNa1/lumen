@@ -50,6 +50,11 @@ test("two browser players hold for a slow member, recover drift, replace media a
     await expect(playbackInfoValue(held, "Group")).toHaveText(/^Holding for /u);
     await expect(playbackInfoValue(held, "Connection")).toHaveText("Connected");
     await held.getByRole("button", { name: "Close playback info" }).click();
+    await page.mouse.move(350, 300);
+    await expect(page.locator(".media-player-play")).toHaveAccessibleName("Pause playback");
+    await page.locator(".media-player-play").click();
+    await expect.poll(() => owner.status.group?.playback?.waitingFor).toBeUndefined();
+    expect(owner.status.group?.playback?.paused).toBe(true);
     await owner.action({ type: "pause", itemId: film, paused: true, positionSeconds: 3 });
     release.resolve();
     for (const member of [page, second])

@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 import { test as base, expect } from "@playwright/test";
 import { repository } from "./support/server";
 
-const prepare = join(repository, "apps/desktop/scripts/prepare-macos-libraries.ts");
-const verify = join(repository, "apps/desktop/scripts/verify-native-binaries.ts");
+const prepare = join(repository, "packages/player/scripts/prepare-macos-libraries.ts");
+const verify = join(repository, "packages/player/scripts/verify-native-binaries.ts");
 const test = base.extend<{
   native: { root: string; run: (command: string, args: string[]) => string; loader: string };
 }>({
@@ -51,7 +51,7 @@ for (const [location, copies] of [
     const { root, run, loader } = native;
     const source = join(root, "fixture.c");
     writeFileSync(source, "int answer(void) { return 42; }\n");
-    const library = join(root, location, "libmpv.dylib");
+    const library = join(root, location, "libavcodec.dylib");
     mkdirSync(dirname(library), { recursive: true });
     run("clang", [
       "-dynamiclib",
@@ -75,16 +75,13 @@ for (const [location, copies] of [
     expect(before.status).not.toBe(0);
     expect(before.stderr).toContain("duplicate LC_RPATH");
     if (!location) {
-      // The verifier locates the bundle by its helper before it inspects the libraries.
-      writeFileSync(join(root, "Lumen Video Helper"), "#!/bin/sh\n", { mode: 0o755 });
-      const rejected = spawnSync("bun", [verify, "--write-manifest"], {
-        cwd: dirname(dirname(root)),
+      writeFileSync(join(root, "ffmpeg"), "#!/bin/sh\n", { mode: 0o755 });
+      const rejected = spawnSync("bun", [verify, root, "--write-manifest"], {
         encoding: "utf8",
-        env: { ...process.env, LUMEN_MPV_VERSION: "fixture" },
       });
       expect(rejected.status).not.toBe(0);
       expect(rejected.stderr).toContain("Duplicate LC_RPATH");
-      expect(existsSync(join(root, "mpv-manifest.json"))).toBe(false);
+      expect(existsSync(join(root, "player-manifest.json"))).toBe(false);
     }
     run("bun", [prepare, root]);
     const commands = run("otool", ["-l", library]);
@@ -100,9 +97,9 @@ for (const [location, copies] of [
 test("macOS packaging repairs duplicate search paths in a bundled executable", ({ native }) => {
   const { root, run } = native;
   writeFileSync(join(root, "fixture.c"), "int answer(void) { return 42; }\n");
-  run("clang", ["-dynamiclib", join(root, "fixture.c"), "-o", join(root, "libmpv.dylib")]);
+  run("clang", ["-dynamiclib", join(root, "fixture.c"), "-o", join(root, "libavcodec.dylib")]);
   writeFileSync(join(root, "main.c"), "int main(void) { return 0; }\n");
-  const executable = join(root, "mpv");
+  const executable = join(root, "ffmpeg");
   run("clang", [
     join(root, "main.c"),
     "-o",
@@ -114,13 +111,10 @@ test("macOS packaging repairs duplicate search paths in a bundled executable", (
   run("install_name_tool", ["-rpath", "@loader_path/other/", "@loader_path/lib/", executable]);
   run("codesign", ["--force", "--sign", "-", executable]);
   expect(spawnSync(executable, { encoding: "utf8" }).stderr).toContain("duplicate LC_RPATH");
-  writeFileSync(join(root, "Lumen Video Helper"), "#!/bin/sh\n", { mode: 0o755 });
-  const rejected = spawnSync("bun", [verify, "--write-manifest"], {
-    cwd: dirname(dirname(root)),
+  const rejected = spawnSync("bun", [verify, root, "--write-manifest"], {
     encoding: "utf8",
-    env: { ...process.env, LUMEN_MPV_VERSION: "fixture" },
   });
-  expect(rejected.stderr).toMatch(/Duplicate LC_RPATH in .*\/resources\/native\/mpv:/);
+  expect(rejected.stderr).toMatch(/Duplicate LC_RPATH in .*\/resources\/native\/ffmpeg:/);
   run("bun", [prepare, root]);
   expect(run("otool", ["-l", executable]).match(/path @loader_path\/lib\//g)).toHaveLength(1);
   run(executable, []);

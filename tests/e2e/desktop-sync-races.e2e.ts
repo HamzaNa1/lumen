@@ -2,11 +2,10 @@ import { watchPosition } from "@lumen/contracts";
 import type { ElectronApplication } from "@playwright/test";
 import { type PlaybackDiagnosticEvent, WatchGroupClient } from "../../packages/client/src/index";
 import { connectDesktop, expect, test } from "./support/desktop";
-import { mpvWire, type WireEntry } from "./support/mpv-wire";
+import { mediaWire, type WireEntry } from "./support/media-wire";
 import { latch, NetworkProxy } from "./support/proxy";
 
-const isSpeed = (entry: WireEntry) =>
-  entry.command[0] === "set_property" && entry.command[1] === "speed";
+const isSpeed = (entry: WireEntry) => entry.command === "speed";
 
 type Timeline = () => Promise<ReadonlyArray<PlaybackDiagnosticEvent>>;
 
@@ -34,42 +33,41 @@ const mainClock = async (app: ElectronApplication) => {
   };
 };
 
-/** Moves MPV off the group clock until the controller sends the speed correction `reached` finds. */
+/** Move the player off the group clock until the controller corrects it. */
 const provoke = async (
-  wire: ReturnType<typeof mpvWire>,
+  wire: ReturnType<typeof mediaWire>,
   owner: WatchGroupClient,
   timeline: Timeline,
   mode: "hold-speed" | "fail-speed",
-  reached: (afterId: number) => Promise<WireEntry | null | undefined>,
 ) => {
-  // Later disturbances keep the first one's direction, which a scenario may depend on.
-  let speed: number | undefined;
+  const expectedSpeed = (await wire.speed()) > 1 ? 0.99 : 1.01;
+  const direction = Math.sign(expectedSpeed - 1);
+  const startedAtMs = Date.now();
+  // A correction can arrive while we read the timeline. Keep it intercepted across seeks.
+  let afterId = await wire.arm(mode, expectedSpeed);
   for (let disturbance = 1; ; disturbance += 1) {
     const playback = owner.status.group?.playback;
     expect(playback?.paused).toBe(false);
     if (!playback) throw new Error("Group playback is missing");
-    const startedAtMs = Date.now();
-    const attempt = await wire.disturb(mode, watchPosition(playback, owner.serverNow), speed);
-    speed = attempt.expectedSpeed;
+    await wire.disturb(watchPosition(playback, owner.serverNow), expectedSpeed);
     const settledAtMs = Date.now();
-    const direction = Math.sign(attempt.expectedSpeed - 1);
-    let correction: WireEntry | null | undefined;
+    let correction: WireEntry | undefined;
     await expect
       .poll(
         async () => {
-          correction = await reached(attempt.afterId);
-          if (correction) return true;
-          // A loaded runner can play slowly after the seek and absorb the drift before the
-          // controller has sustained it long enough to correct. Disturb again only when the
-          // controller itself measured the drift gone, or corrected less than expected.
-          const passed = (await wire.snapshot()).commands.some(
-            (entry) =>
-              entry.id > attempt.afterId &&
-              isSpeed(entry) &&
-              entry.outcome === "sent" &&
-              entry.command[2] !== 1,
+          const { commands } = await wire.snapshot();
+          const speeds = commands.filter((entry) => entry.id > afterId && isSpeed(entry));
+          correction = speeds.find(
+            (entry) => entry.outcome === (mode === "hold-speed" ? "held" : "rejected"),
           );
-          const absorbed = (await timeline()).some(
+          if (correction) return true;
+          // A loaded runner can absorb the drift or correct less than expected.
+          const passed = speeds.findLast((entry) => entry.outcome === "sent" && entry.speed !== 1);
+          if (passed) {
+            afterId = passed.id;
+            return true;
+          }
+          return (await timeline()).some(
             ({ atMs, kind, fields }) =>
               atMs >= settledAtMs &&
               kind === "watch_synchronization" &&
@@ -78,32 +76,26 @@ const provoke = async (
               (Math.sign(Number(fields.driftSeconds)) !== direction ||
                 Math.abs(Number(fields.driftSeconds)) < 0.15),
           );
-          return passed || absorbed;
         },
         { timeout: 8000, intervals: [25, 50, 100] },
       )
       .toBe(true);
     if (correction) {
-      expect(correction.command).toEqual(["set_property", "speed", attempt.expectedSpeed]);
-      return { ...attempt, correction, startedAtMs };
+      expect(correction).toMatchObject({ command: "speed", speed: expectedSpeed });
+      return { expectedSpeed, correction, startedAtMs };
     }
     expect(disturbance, "Playback absorbed every disturbance before a correction").toBeLessThan(3);
-    await wire.release();
   }
 };
 
 const captureSpeed = async (
-  wire: ReturnType<typeof mpvWire>,
+  wire: ReturnType<typeof mediaWire>,
   owner: WatchGroupClient,
   timeline: Timeline,
   mode: "hold-speed" | "fail-speed",
 ) => {
   if (mode === "fail-speed") {
-    const rejection = await provoke(wire, owner, timeline, mode, async (afterId) =>
-      (await wire.snapshot()).commands.find(
-        (entry) => entry.id > afterId && entry.outcome === "rejected",
-      ),
-    );
+    const rejection = await provoke(wire, owner, timeline, mode);
     await expect
       .poll(async () =>
         (await wire.snapshot()).commands.find(
@@ -111,26 +103,20 @@ const captureSpeed = async (
             entry.id > rejection.correction.id && isSpeed(entry) && entry.error === "success",
         ),
       )
-      .toMatchObject({ command: ["set_property", "speed", 1] });
+      .toMatchObject({ command: "speed", speed: 1 });
     await wire.release();
   }
-  const { correction: captured, ...attempt } = await provoke(
-    wire,
-    owner,
-    timeline,
-    "hold-speed",
-    async () => (await wire.snapshot()).captured,
-  );
+  const { correction: captured, ...attempt } = await provoke(wire, owner, timeline, "hold-speed");
   expect(captured.outcome).toBe("held");
   return { ...attempt, captured };
 };
 
-test.use({ mpvFaults: true });
+test.use({ mediaFaults: true });
 for (const scenario of ["hold-speed", "fail-speed", "hold-sample", "disconnect"] as const)
   test(
     scenario === "hold-sample"
-      ? "a late MPV sample reply after media replacement leaves the new session intact"
-      : `real MPV synchronization survives ${scenario} during ${scenario === "disconnect" ? "network disconnection" : "group departure"}`,
+      ? "a late player sample reply after media replacement leaves the new session intact"
+      : `real player synchronization survives ${scenario} during ${scenario === "disconnect" ? "network disconnection" : "group departure"}`,
     async ({ server, admin, desktop }, testInfo) => {
       const library = await server.library(admin.accessToken, "movies", [], {
         "Film.mp4": "playback-sync.mp4",
@@ -145,7 +131,7 @@ for (const scenario of ["hold-speed", "fail-speed", "hold-sample", "disconnect"]
         false,
       );
       const { page, app } = desktop;
-      const wire = mpvWire(app);
+      const wire = mediaWire(app, page);
       const proxy = await new NetworkProxy(server.origin).start();
       const timeline = () =>
         page.evaluate(() =>
@@ -169,7 +155,7 @@ for (const scenario of ["hold-speed", "fail-speed", "hold-sample", "disconnect"]
         await expect
           .poll(() => page.evaluate(() => window.lumen.player.state()))
           .toMatchObject({ itemId: film, paused: false });
-        await expect.poll(() => wire.command(["get_property", "time-pos"])).toBeGreaterThan(1.2);
+        await expect.poll(() => wire.position()).toBeGreaterThan(1.2);
         if (scenario !== "hold-sample" && (await timeline()).length > 0) {
           // Wait for the controller to observe advancing playback after startup seeking.
           // A real clock may retain soft drift, which does not need to reach zero first.
@@ -192,7 +178,7 @@ for (const scenario of ["hold-speed", "fail-speed", "hold-sample", "disconnect"]
             })
             .toBe("held");
           const captured = (await wire.snapshot()).captured;
-          expect(captured?.command[0]).toBe("expand-text");
+          expect(captured?.command).toBe("sample");
           await owner.action({ type: "play", itemId: other, positionSeconds: 0, replaces: film });
           await expect
             .poll(() => page.evaluate(() => window.lumen.player.state()), {
@@ -203,13 +189,13 @@ for (const scenario of ["hold-speed", "fail-speed", "hold-sample", "disconnect"]
           const replacement = await page.evaluate(() => window.lumen.player.state());
           const beforeRelease = (await wire.snapshot()).commands.at(-1)?.id ?? 0;
           await wire.release();
-          // The replacement plays in the same MPV, so the late reply arrives where it now plays.
+          // The replacement plays in the same player, so the late reply arrives where it now plays.
           await expect
             .poll(async () =>
               (await wire.snapshot()).commands.some(
                 (entry) =>
                   entry.id > beforeRelease &&
-                  entry.command[0] === "expand-text" &&
+                  entry.command === "sample" &&
                   entry.error === "success",
               ),
             )
@@ -218,35 +204,40 @@ for (const scenario of ["hold-speed", "fail-speed", "hold-sample", "disconnect"]
           await expect
             .poll(() => page.evaluate(() => window.lumen.player.state()))
             .toMatchObject({ itemId: other, sessionId: replacement?.sessionId, paused: false });
-          expect(await wire.command(["get_property", "speed"])).toBe(1);
+          expect(await wire.speed()).toBe(1);
           const commands = (await wire.snapshot()).commands;
           expect(commands.find((entry) => entry.id === captured?.id)?.outcome).toBe("released");
-          expect(commands.findLast((entry) => entry.command[0] === "loadfile")?.connection).toBe(
-            captured?.connection,
+          expect(commands.findLast((entry) => entry.command === "load")?.generation).not.toBe(
+            captured?.generation,
           );
-          // An MPV that will not stop is replaced instead of waited on.
+          // A delayed stop must never stop the replacement.
           await wire.arm("hold-stop");
           await owner.action({ type: "play", itemId: film, positionSeconds: 0, replaces: other });
           await expect
             .poll(
               async () => {
-                const { captured, closed } = await wire.snapshot();
-                return captured !== null && closed.includes(captured.connection);
+                const { captured, commands } = await wire.snapshot();
+                return (
+                  captured !== null &&
+                  commands.some(
+                    (entry) => entry.command === "load" && entry.generation > captured.generation,
+                  )
+                );
               },
               { timeout: 3000, intervals: [25, 50, 100] },
             )
             .toBe(true);
           const stuck = (await wire.snapshot()).captured;
-          expect(stuck?.command).toEqual(["stop"]);
+          expect(stuck?.command).toBe("stop");
           expect(stuck?.outcome).toBe("held");
           await wire.release();
           await expect
             .poll(() => page.evaluate(() => window.lumen.player.state()))
             .toMatchObject({ itemId: film, paused: false });
           expect(
-            (await wire.snapshot()).commands.findLast((entry) => entry.command[0] === "loadfile")
-              ?.connection,
-          ).not.toBe(stuck?.connection);
+            (await wire.snapshot()).commands.findLast((entry) => entry.command === "load")
+              ?.generation,
+          ).not.toBe(stuck?.generation);
         } else {
           let initialCorrection: number | undefined;
           if (scenario === "disconnect") {
@@ -254,9 +245,7 @@ for (const scenario of ["hold-speed", "fail-speed", "hold-sample", "disconnect"]
             initialCorrection = (await captureSpeed(wire, owner, timeline, "hold-speed"))
               .expectedSpeed;
             await wire.release();
-            await expect
-              .poll(() => wire.command(["get_property", "speed"]))
-              .toBe(initialCorrection);
+            await expect.poll(() => wire.speed()).toBe(initialCorrection);
           }
           const { expectedSpeed, captured, startedAtMs } = await captureSpeed(
             wire,
@@ -305,14 +294,15 @@ for (const scenario of ["hold-speed", "fail-speed", "hold-sample", "disconnect"]
             await wire.release();
             await leaving;
           }
-          await expect.poll(() => wire.command(["get_property", "speed"])).toBe(1);
+          await expect.poll(() => wire.speed()).toBe(1);
           const commands = (await wire.snapshot()).commands;
           expect(commands.find((entry) => entry.id === captured.id)).toMatchObject({
             outcome: "released",
             error: "success",
           });
           expect(commands.find((entry) => entry.id > captured.id && isSpeed(entry))).toMatchObject({
-            command: ["set_property", "speed", 1],
+            command: "speed",
+            speed: 1,
             error: "success",
           });
         }
@@ -365,7 +355,7 @@ for (const recovery of ["resume", "exhaustion", "leave", "replace", "end", "runt
     );
     const proxy = await new NetworkProxy(server.origin).start();
     const { page, app } = desktop;
-    const wire = mpvWire(app);
+    const wire = mediaWire(app, page);
     owner.connect();
     try {
       await expect.poll(() => owner.status.connection).toBe("connected");
@@ -390,22 +380,25 @@ for (const recovery of ["resume", "exhaustion", "leave", "replace", "end", "runt
           .poll(() => page.evaluate(() => window.lumen.player.state()))
           .toMatchObject({ ended: true });
         // A status refresh must not treat normal completion as a broken player.
+        const lastCommand = (await wire.snapshot()).commands.at(-1)?.id ?? 0;
         await page.evaluate(() => window.lumen.watch.action({ type: "list" }));
         await expect
           .poll(
             async () =>
-              (await wire.snapshot()).commands.filter((entry) => entry.command[0] === "expand-text")
-                .length,
+              (await wire.snapshot()).commands.filter(
+                (entry) => entry.command === "sample" && entry.id > lastCommand,
+              ).length,
           )
           .toBeGreaterThan(5);
         expect((await page.evaluate(() => window.lumen.watch.state())).error).toBeNull();
+        expect(await page.locator("video").evaluate((video: HTMLVideoElement) => video.ended)).toBe(
+          true,
+        );
         expect((await page.evaluate(() => window.lumen.player.state()))?.sessionId).toBe(
           original?.sessionId,
         );
         await owner.action({ type: "seek", itemId, positionSeconds: 3 });
-        await expect
-          .poll(() => wire.command(["get_property", "time-pos"]).catch(() => Infinity))
-          .toBeLessThan(10);
+        await expect.poll(() => wire.position().catch(() => Infinity)).toBeLessThan(10);
         return;
       }
       const watchError = async () => (await page.evaluate(() => window.lumen.watch.state())).error;
@@ -473,7 +466,7 @@ for (const recovery of ["resume", "exhaustion", "leave", "replace", "end", "runt
         }
         return false;
       };
-      await wire.command(["stop"]);
+      await wire.unload();
       if (recovery === "exhaustion") {
         const clock = await mainClock(app);
         try {
@@ -511,7 +504,7 @@ for (const recovery of ["resume", "exhaustion", "leave", "replace", "end", "runt
             await expect
               .poll(() => page.evaluate(() => window.lumen.player.state()))
               .toMatchObject({ itemId: other, paused: false });
-            await expect.poll(() => wire.command(["get_property", "time-pos"])).toBeGreaterThan(4);
+            await expect.poll(() => wire.position()).toBeGreaterThan(4);
           }
         } finally {
           proxy.intercept = async () => false;
@@ -533,7 +526,7 @@ for (const recovery of ["resume", "exhaustion", "leave", "replace", "end", "runt
           { timeout: 15000 },
         )
         .toBe(true);
-      await expect.poll(() => wire.command(["get_property", "time-pos"])).toBeGreaterThan(2);
+      await expect.poll(() => wire.position()).toBeGreaterThan(2);
       expect(owner.status.group?.revision).toBe(group?.revision);
       expect((await page.evaluate(() => window.lumen.watch.state())).memberId).toBe(member);
       await testInfo.attach("recovery-proof", {
@@ -568,3 +561,94 @@ for (const recovery of ["resume", "exhaustion", "leave", "replace", "end", "runt
       }
     }
   });
+
+test("watch groups keep the local FFmpeg buffer from startup through pause and resume", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", [], {
+    "Film.mkv": "playback-ac3.mkv",
+  });
+  const itemId = (await server.items(admin.accessToken, library.id))[0]?.id ?? "";
+  const { page, app } = desktop;
+  const wire = mediaWire(app, page);
+  await connectDesktop(page, server);
+  await expect
+    .poll(() => page.evaluate(async () => (await window.lumen.watch.state()).connection))
+    .toBe("connected");
+  await page.evaluate(async (itemId) => {
+    await window.lumen.watch.action({ type: "create", name: "Stream", password: "" });
+    await window.lumen.watch.action({ type: "play", itemId, positionSeconds: 2 });
+  }, itemId);
+  const state = () => page.evaluate(() => window.lumen.player.state());
+  await expect.poll(state).toMatchObject({ paused: false, itemId });
+  const loads = async () =>
+    (await wire.snapshot()).commands.filter((entry) => entry.command === "load").length;
+  expect(await loads()).toBe(1);
+  await expect
+    .poll(async () => (await state())?.bufferedRanges[0]?.endSeconds ?? 0)
+    .toBeGreaterThan(11);
+  const win = await app.browserWindow(page);
+  for (const target of [5, 10, 3, 1]) {
+    const original = await page.locator("video").elementHandle();
+    const before = await loads();
+    const cursor = (await wire.snapshot()).commands.at(-1)?.id ?? 0;
+    await page.evaluate(
+      ({ itemId, target }) =>
+        window.lumen.watch.action({ type: "pause", paused: true, itemId, positionSeconds: target }),
+      { itemId, target },
+    );
+    await expect.poll(state).toMatchObject({ paused: true, positionSeconds: target });
+    const reattach = target === 1; // The initial stream starts at two seconds.
+    await expect
+      .poll(async () => {
+        const { commands } = await wire.snapshot();
+        return commands.findLast(
+          (entry) => entry.id > cursor && entry.command === (reattach ? "reattach" : "seek"),
+        )?.error;
+      })
+      .toBe("success");
+    // The fixture is solid red. A paused decoder with no displayed frame would be black.
+    await expect
+      .poll(() =>
+        win.evaluate(async (window) => {
+          const { width, height } = window.getContentBounds();
+          const pixel = await window.webContents.capturePage({
+            x: Math.floor(width / 2),
+            y: Math.floor(height / 2),
+            width: 1,
+            height: 1,
+          });
+          return pixel.toBitmap()[2] ?? 0;
+        }),
+      )
+      .toBeGreaterThan(200);
+    expect(await original.evaluate((v) => v.isConnected)).toBe(true);
+    expect(await loads()).toBe(before);
+    // The replacement must start paused. Even a brief play advances the decoder past the hold.
+    if (reattach)
+      await expect
+        .poll(async () => {
+          const { commands } = await wire.snapshot();
+          const load = commands.findLastIndex((entry) => entry.command === "reattach");
+          return commands.slice(load).find((entry) => entry.command === "pause");
+        })
+        .toMatchObject({ paused: true, error: "success" });
+    await page.evaluate(
+      ({ itemId, target }) =>
+        window.lumen.watch.action({
+          type: "pause",
+          paused: false,
+          itemId,
+          positionSeconds: target,
+        }),
+      { itemId, target },
+    );
+    await expect.poll(state).toMatchObject({ paused: false });
+    await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(target);
+    expect(await loads()).toBe(before);
+  }
+  await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(6);
+  await page.evaluate(() => window.lumen.player.stop());
+});

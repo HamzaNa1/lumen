@@ -38,8 +38,6 @@ export interface WorkspaceValue {
   readonly watchPlayback: WatchPlayback | null;
   readonly playingItem: CatalogItem | null;
   readonly player: PlayerState | null;
-  readonly playbackLoading: boolean;
-  readonly playbackError: string | null;
   /** What the player controls show, wherever the platform draws them. */
   readonly playerDisplay: PlayerDisplay;
   readonly onPlayerAction: (action: PlayerAction) => void;

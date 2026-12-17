@@ -5,6 +5,10 @@ export interface TranscodingPlan {
   readonly audio: "copy" | "aac" | "opus";
 }
 
+// Starting FFmpeg at EOF produces an empty stream. Leave a short decodable tail for End seeks.
+export const conversionStart = (position: number, duration: number | null): number =>
+  duration !== null && duration > 0 ? Math.min(position, Math.max(0, duration - 0.25)) : position;
+
 export const setTranscodingParameters = (url: URL, plan: TranscodingPlan, start: number): void => {
   url.searchParams.set("transcode", "1");
   url.searchParams.set("format", plan.format);

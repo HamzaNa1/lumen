@@ -1,45 +1,18 @@
-import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ChunkMap, type FetchLike, nextChunkToDownload } from "@lumen/client";
-import type { PlayableMedia } from "@lumen/contracts";
-import { ignoreFailure } from "../failures";
+import { ChunkMap, type FetchLike, ignoreFailure, nextChunkToDownload } from "@lumen/client";
+import {
+  type MediaSpec,
+  mediaKey,
+  PLAYBACK_AHEAD_SECONDS,
+  rangeRequest,
+  servesRange,
+} from "@lumen/player/media";
 import { DiskByteStore, MemoryByteStore, SpaceExhausted } from "./ByteStore";
 
 /** A stretch of reads must carry this much before it says anything about the link. */
 const THROUGHPUT_SAMPLE_BYTES = 1024 * 1024;
-
-/** One revision of one file on one server: the unit bytes are kept and shared under. */
-export interface MediaSpec {
-  readonly serverId: string;
-  readonly sourceId: string;
-  readonly revision: string;
-  readonly sizeBytes: number;
-  readonly mimeType: string;
-}
-
-/** The file a server described, or null when it said too little for its bytes to be kept. */
-export const mediaSpecOf = (
-  serverId: string | null,
-  sourceId: string,
-  media: PlayableMedia | undefined,
-): MediaSpec | null =>
-  serverId === null ||
-  media?.revision === undefined ||
-  media.sizeBytes === null ||
-  media.sizeBytes <= 0
-    ? null
-    : {
-        serverId,
-        sourceId,
-        revision: media.revision,
-        sizeBytes: media.sizeBytes,
-        mimeType: media.mimeType ?? "application/octet-stream",
-      };
-
-export const mediaKey = (spec: Pick<MediaSpec, "serverId" | "sourceId" | "revision">): string =>
-  `${spec.serverId}/${spec.sourceId}/${createHash("sha256").update(spec.revision).digest("hex").slice(0, 24)}`;
 
 /** Where to fetch the file from, and the grant that allows it. */
 export interface UpstreamSource {
@@ -54,36 +27,6 @@ export interface MediaGeometry {
   readonly chunkBytes: number;
   readonly segmentBytes: number;
 }
-
-/** Asks for bytes [start, end) of a file, exactly as stored. */
-export const rangeRequest = (
-  token: string,
-  start: number,
-  end: number,
-  signal: AbortSignal,
-): RequestInit => ({
-  headers: {
-    authorization: `Bearer ${token}`,
-    range: `bytes=${start}-${end - 1}`,
-    "accept-encoding": "identity",
-  },
-  redirect: "manual",
-  signal,
-});
-
-/** Whether a 206 response holds bytes [start, end) of this revision and no other. */
-export const servesRange = (
-  response: Response,
-  spec: Pick<MediaSpec, "revision" | "sizeBytes">,
-  start: number,
-  end: number,
-): boolean => {
-  const etag = response.headers.get("etag");
-  return (
-    (etag === null || etag === spec.revision) &&
-    response.headers.get("content-range") === `bytes ${start}-${end - 1}/${spec.sizeBytes}`
-  );
-};
 
 /** The server no longer has these bytes under this revision. */
 export class MediaChanged extends Error {}
@@ -123,9 +66,9 @@ interface StoredIndex {
 const READ_BYTES = 256 * 1024;
 const MEMORY_BEHIND_BYTES = 4 * 1024 * 1024;
 const MIN_LOOKAHEAD_BYTES = 16 * 1024 * 1024;
-const MAX_LOOKAHEAD_BYTES = 256 * 1024 * 1024;
-const MAX_MEMORY_LOOKAHEAD_BYTES = 32 * 1024 * 1024;
-const LOOKAHEAD_SECONDS = 120;
+const MAX_MEMORY_LOOKAHEAD_BYTES = 64 * 1024 * 1024;
+const MAX_DISK_LOOKAHEAD_BYTES = 256 * 1024 * 1024;
+const DISK_LOOKAHEAD_SECONDS = 120;
 const STALL_LIMIT_MS = 20_000;
 const IDLE_FETCH_MS = 10_000;
 const MAX_FOREGROUND_FETCHES = 3;
@@ -333,10 +276,10 @@ export class MediaFile extends EventEmitter {
   bitrate: number | null = null;
 
   private lookahead(target: Target): number {
-    const byRate =
-      this.bitrate === null ? MIN_LOOKAHEAD_BYTES : Math.round(this.bitrate * LOOKAHEAD_SECONDS);
-    const bounded = Math.min(MAX_LOOKAHEAD_BYTES, Math.max(MIN_LOOKAHEAD_BYTES, byRate));
-    return target === "memory" ? Math.min(bounded, MAX_MEMORY_LOOKAHEAD_BYTES) : bounded;
+    const seconds = target === "memory" ? PLAYBACK_AHEAD_SECONDS : DISK_LOOKAHEAD_SECONDS;
+    const maxBytes = target === "memory" ? MAX_MEMORY_LOOKAHEAD_BYTES : MAX_DISK_LOOKAHEAD_BYTES;
+    const byRate = Math.round((this.bitrate ?? 0) * seconds);
+    return Math.min(maxBytes, Math.max(MIN_LOOKAHEAD_BYTES, byRate));
   }
 
   /** Where the bytes at `position` are held, and up to where they run without a gap. */
@@ -369,10 +312,17 @@ export class MediaFile extends EventEmitter {
   }
 
   /** Streams bytes [start, end) to a reader as they become available. */
-  async *read(start: number, end: number, signal: AbortSignal): AsyncGenerator<Buffer> {
+  async *read(
+    start: number,
+    end: number,
+    signal: AbortSignal,
+    options?: { readonly prefetch?: boolean },
+  ): AsyncGenerator<Buffer> {
+    const prefetch = options?.prefetch ?? true;
     const reader: Reader = { position: start };
     this.readers.add(reader);
     this.lastFocus = start;
+    this.emit("reader");
     let stalledSince: number | null = null;
     let readFailures = 0;
     try {
@@ -400,8 +350,8 @@ export class MediaFile extends EventEmitter {
           this.lastFocus = reader.position;
           if (held.target === "disk") this.touch(reader.position - 1);
           this.emit("reader");
-          this.prefetch(reader.position);
-          this.releaseMemoryBehind();
+          if (prefetch) this.prefetch(reader.position);
+          this.trimMemory();
           yield bytes;
           continue;
         }
@@ -442,6 +392,9 @@ export class MediaFile extends EventEmitter {
     for (let chunk = first; chunk <= last; chunk += 1) {
       if (this.isHeld(chunk)) continue;
       const offset = Math.max(position, this.disk.startOf(chunk));
+      // A warm range can cover the rest of this chunk without holding its prefix.
+      const partial = this.partial.get(chunk);
+      if (partial && partial[0] <= offset && partial[1] === this.memory.endOf(chunk)) continue;
       if (!this.covered(offset)) this.demand(offset);
       return;
     }
@@ -490,17 +443,23 @@ export class MediaFile extends EventEmitter {
    * records whole chunks only. Each runs to the end of a chunk, so what a reader goes on to fetch
    * after it starts on a chunk of its own.
    */
-  warm(ranges: ReadonlyArray<readonly [number, number]>): void {
+  warm(
+    ranges: ReadonlyArray<readonly [number, number]>,
+    options?: { readonly exactHead?: boolean },
+  ): void {
     if (this.closed || this.changed || this.sources.size === 0) return;
     const whole = this.wantsDisk();
     const wanted = ranges
       .filter(([start, end]) => start < end && start < this.spec.sizeBytes)
-      .map(([start, end]) => ({
-        start: whole
-          ? this.disk.startOf(this.disk.chunkOf(Math.max(0, start)))
-          : Math.max(0, start),
-        end: this.disk.endOf(this.disk.chunkOf(Math.min(this.spec.sizeBytes, end) - 1)),
-      }))
+      .map(([start, end]) => {
+        const clampedStart = Math.max(0, start);
+        const clampedEnd = Math.min(this.spec.sizeBytes, end);
+        const exactEnd = !whole && options?.exactHead === true && clampedStart === 0;
+        return {
+          start: whole ? this.disk.startOf(this.disk.chunkOf(clampedStart)) : clampedStart,
+          end: exactEnd ? clampedEnd : this.disk.endOf(this.disk.chunkOf(clampedEnd - 1)),
+        };
+      })
       .sort((a, b) => a.start - b.start);
     let reached = 0;
     for (const { start, end } of wanted) {
@@ -712,14 +671,18 @@ export class MediaFile extends EventEmitter {
     }
   }
 
-  /** Drops in-memory chunks no reader will come back for. */
-  private releaseMemoryBehind(): void {
+  /** A backwards seek can leave a whole read-ahead window beyond the new position. */
+  private trimMemory(): void {
     if (this.memory.heldCount === 0) return;
-    const behind =
-      Math.min(...[...this.readers].map((reader) => reader.position)) - MEMORY_BEHIND_BYTES;
-    const limit = Number.isFinite(behind) ? behind : Number.POSITIVE_INFINITY;
-    for (let chunk = 0; chunk < this.memory.count && this.memory.endOf(chunk) <= limit; chunk += 1)
-      if (this.memory.has(chunk) && !this.kept.has(chunk)) this.dropMemory(chunk);
+    const ahead = this.lookahead("memory") + this.geometry.chunkBytes * 2;
+    const positions = [...this.readers].map((reader) => reader.position);
+    for (const chunk of this.memoryStore.allocatedChunks()) {
+      if (!this.memory.has(chunk) || this.kept.has(chunk)) continue;
+      const start = this.memory.startOf(chunk);
+      const end = this.memory.endOf(chunk);
+      if (!positions.some((at) => end > at - MEMORY_BEHIND_BYTES && start <= at + ahead))
+        this.dropMemory(chunk);
+    }
   }
 
   private dropMemory(chunk: number): void {
@@ -738,7 +701,7 @@ export class MediaFile extends EventEmitter {
     for (const [chunk, bytes] of chunks) {
       if (chunk >= this.memory.count || this.isHeld(chunk)) continue;
       if (bytes.length !== this.memory.endOf(chunk) - this.memory.startOf(chunk)) continue;
-      await this.memoryStore.write(this.memory.startOf(chunk), bytes);
+      this.memoryStore.adoptChunk(chunk, bytes);
       this.memory.set(chunk);
       this.kept.add(chunk);
       adopted += bytes.length;

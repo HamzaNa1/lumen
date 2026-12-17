@@ -69,7 +69,7 @@ test("real browser and Electron players join, buffer, pause, seek, resume and le
     )
     .toBeCloseTo(7, 0);
   // Converted pieces are read only a few seconds ahead, short of what a resuming group waits
-  // for; MPV holding all it will read until it plays must be enough. A server release is
+  // for; the player holding all it will read until it plays must be enough. A server release is
   // checked against the released desktop, which predates this fix.
   if (process.env.LUMEN_BROWSER_PRODUCT !== "server") {
     await desktop.page.evaluate(async () => {

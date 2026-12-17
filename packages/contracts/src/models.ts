@@ -370,12 +370,42 @@ export const PlaybackDelivery = Schema.Union([
 ]);
 export type PlaybackDelivery = Schema.Schema.Type<typeof PlaybackDelivery>;
 
+/** Delivery names the source of the bytes. This describes what happens to each stream. */
+export const PlaybackProcessing = Schema.Struct({
+  method: Schema.Literals([
+    "direct",
+    "local-remux",
+    "local-encode",
+    "server-conversion",
+    "server-adaptive",
+  ]),
+  video: Schema.Literals(["original", "copy", "h264", "none"]),
+  audio: Schema.Literals(["original", "copy", "aac", "flac", "none"]),
+});
+export type PlaybackProcessing = Schema.Schema.Type<typeof PlaybackProcessing>;
+
+const VideoFormat = Schema.Struct({
+  pixelFormat: Schema.NullOr(Schema.String),
+  colourPrimaries: Schema.NullOr(Schema.String),
+  colourTransfer: Schema.NullOr(Schema.String),
+});
+export type VideoFormat = Schema.Schema.Type<typeof VideoFormat>;
+
 /** What a player reports about the playback in progress, for the viewer to troubleshoot it. */
 export const PlaybackInfo = Schema.Struct({
   sessionId: Uuid,
-  /** What draws the video, such as "mpv 0.40.0". */
+  /** What draws the video. */
   player: Schema.String,
   delivery: PlaybackDelivery,
+  processing: Schema.optional(PlaybackProcessing),
+  inputVideo: Schema.optional(Schema.NullOr(VideoFormat)),
+  /** Only present during a local video encode. Each null stage runs in software. */
+  localAcceleration: Schema.optional(
+    Schema.Struct({
+      decoder: Schema.NullOr(Schema.String),
+      encoder: Schema.NullOr(Schema.String),
+    }),
+  ),
   /** How the media reaches the player, such as "HLS over https"; null when it is on this device. */
   protocol: Schema.NullOr(Schema.String),
   quality: Schema.NullOr(PlayerQuality),
@@ -383,22 +413,29 @@ export const PlaybackInfo = Schema.Struct({
   videoSize: Schema.NullOr(Dimensions),
   droppedFrames: Schema.NullOr(Schema.Number),
   corruptedFrames: Schema.NullOr(Schema.Number),
-  /** Null where the player cannot tell; `hardware` names the API, or is null for software. */
-  decoding: Schema.NullOr(Schema.Struct({ hardware: Schema.NullOr(Schema.String) })),
+  /** A platform decoder may itself fall back to software. */
+  decoding: Schema.NullOr(
+    Schema.Union([
+      Schema.Struct({ hardware: Schema.NullOr(Schema.String) }),
+      Schema.Struct({ name: Schema.String, platform: Schema.NullOr(Schema.Boolean) }),
+    ]),
+  ),
   /** The size RTX Video Super Resolution upscales the video to; null when it does not. */
   superResolution: Schema.NullOr(Dimensions),
-  /** The decoded frames' pixel format, such as "yuv420p10". */
-  pixelFormat: Schema.NullOr(Schema.String),
-  /** Colour primaries and transfer function as the decoder reads them, such as "bt.2020" and "pq". */
-  colourPrimaries: Schema.NullOr(Schema.String),
-  colourTransfer: Schema.NullOr(Schema.String),
-  /** Frames per second the file declares. */
+  /** Chromium allows the driver to upscale to this size but cannot confirm that it did. */
+  superResolutionTarget: Schema.optional(Schema.NullOr(Dimensions)),
+  /** The video stream supplied to the player's decoder. */
+  ...VideoFormat.fields,
+  /** The source rate when declared, otherwise estimated from frame timestamps. */
   frameRate: Schema.NullOr(Schema.Number),
+  frameRateEstimated: Schema.optional(Schema.Boolean),
   /** Frames per second the player is putting out, as it measures them. */
   outputFrameRate: Schema.NullOr(Schema.Number),
   displayRefreshRate: Schema.NullOr(Schema.Number),
   /** How far audio leads video, in seconds. */
   avSyncSeconds: Schema.NullOr(Schema.Number),
+  /** Media clock less the frame timestamp at its expected presentation time. */
+  estimatedAvSyncSeconds: Schema.optional(Schema.NullOr(Schema.Number)),
   durationSeconds: Schema.NullOr(Schema.Number),
   /** Null where the server does not describe the file. */
   media: Schema.NullOr(PlayableMedia),

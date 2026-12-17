@@ -1,9 +1,10 @@
 import { mkdir, readdir, rm, rmdir, statfs } from "node:fs/promises";
 import { join } from "node:path";
-import { type FetchLike, segmentsOverBudget } from "@lumen/client";
+import { type FetchLike, ignoreFailure, segmentsOverBudget } from "@lumen/client";
 import type { StorageUsage } from "@lumen/contracts";
-import { ignoreFailure, reportFailure } from "../failures";
-import { MediaFile, type MediaGeometry, type MediaSpec, mediaKey } from "./MediaFile";
+import { type MediaSpec, mediaKey } from "@lumen/player/media";
+import { reportFailure } from "../failures";
+import { MediaFile, type MediaGeometry } from "./MediaFile";
 
 export interface DiskSpace {
   readonly freeBytes: number;

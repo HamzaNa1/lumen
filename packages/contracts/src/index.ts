@@ -26,5 +26,6 @@ export * from "./server-health.ts";
 export * from "./subtitles.ts";
 export * from "./track-memory.ts";
 export * from "./transcoding.ts";
+export * from "./video-color.ts";
 export * from "./volume-memory.ts";
 export * from "./watch-groups.ts";

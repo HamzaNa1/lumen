@@ -129,6 +129,7 @@ const useSuperResolution = (runtime: SuperResolutionRuntime | null) =>
     queryKey: SUPER_RESOLUTION_KEY,
     queryFn: runtime === null ? skipToken : runtime.enabled,
     staleTime: Infinity,
+    networkMode: "always",
   });
 
 const PlaybackSettings = ({ connectionId }: { readonly connectionId: string }) => {
@@ -170,8 +171,8 @@ const PlaybackSettings = ({ connectionId }: { readonly connectionId: string }) =
           )}
           {typeof value.upscale === "boolean" ? (
             <SwitchField
-              label="RTX Video Super Resolution"
-              description="Upscales video to your display's resolution on your NVIDIA graphics card, which uses more power."
+              label="Allow RTX Video Super Resolution"
+              description="Enable Super Resolution in the NVIDIA app too. On AC power, NVIDIA can upscale SDR video between 1.1× and 4×. This uses more GPU power."
               checked={value.upscale}
               disabled={saving}
               onCheckedChange={(upscale) => change({ upscale })}
@@ -286,7 +287,7 @@ const AboutSettings = (): React.ReactElement => {
       (await accounts.discoverServer(account.origin)).identity.serverVersion ?? null,
     retry: false,
   });
-  const mpv = client.data?.mpv ?? null;
+  const ffmpeg = client.data?.ffmpeg ?? null;
   return (
     <SettingsSection icon={Info} title="Versions">
       <div className="settings-card">
@@ -298,7 +299,7 @@ const AboutSettings = (): React.ReactElement => {
               ? "Unavailable"
               : (server.data ?? "Unknown")}
         </SettingsRow>
-        {mpv === null ? null : <SettingsRow label="MPV">{mpv.version ?? "Unknown"}</SettingsRow>}
+        {ffmpeg === null ? null : <SettingsRow label="FFmpeg">{ffmpeg}</SettingsRow>}
       </div>
     </SettingsSection>
   );
@@ -318,7 +319,7 @@ const useCategoryGroups = (): ReadonlyArray<{
   const { account } = useWorkspace();
   const { capabilities, downloads, appUpdates, routes, superResolution } = useRuntime();
   const updates = useAppUpdateStatus(appUpdates);
-  // Read while Settings opens, so About and Playback show them in the frame they are chosen.
+  // Read while Settings opens, so About shows them in the frame they are chosen.
   useClientVersions();
   useSuperResolution(superResolution);
   const client: Category[] = [

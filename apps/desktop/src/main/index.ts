@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { type DesktopPlayer, openPlayer } from "@lumen/player/main";
 import {
   app,
   type BrowserWindow,
@@ -11,7 +12,6 @@ import {
   shell,
 } from "electron";
 import { ARTWORK_SCHEME } from "../shared/artworkUrl";
-import { composesVideo } from "../shared/videoCompositor";
 import { AccountRegistry } from "./accounts/AccountRegistry";
 import { getOrCreateInstallationId } from "./accounts/InstallationId";
 import { createTokenVault } from "./accounts/TokenVault";
@@ -24,14 +24,7 @@ import { DownloadManager } from "./downloads/DownloadManager";
 import { registerIpcHandlers, unregisterIpcHandlers } from "./ipc/registerHandlers";
 import { openMainWindowState, placeMainWindow, rememberMainWindowState } from "./MainWindowState";
 import { openMediaStore } from "./media-store/openMediaStore";
-import { AudioSettingsStore } from "./player/AudioSettingsStore";
-import { CompositorSurface } from "./player/CompositorSurface";
-import { MpvSurface } from "./player/MpvSurface";
-import { PlaybackBridge } from "./player/PlaybackBridge";
-import { PlayerController, startNativePlayer } from "./player/PlayerController";
-import { PlayerOverlayWindow } from "./player/PlayerOverlayWindow";
-import { broadcastPlayerFullscreen } from "./player/PlayerWindowState";
-import { VideoSettingsStore } from "./player/VideoSettingsStore";
+import { JsonFileStore } from "./storage/JsonFileStore";
 import {
   AppUpdates,
   githubReleasePage,
@@ -42,32 +35,9 @@ import {
 import { createMainWindow } from "./windows";
 
 let mainWindow: BrowserWindow | null = null;
-let bridge: PlaybackBridge | null = null;
-let player: PlayerController | null = null;
-let surface: MpvSurface | CompositorSurface | null = null;
+let player: DesktopPlayer | null = null;
 let downloads: DownloadManager | null = null;
-let closingPlayback: Promise<void> | null = null;
 let quitting: "no" | "shuttingDown" | "ready" = "no";
-
-const stopPlayerBeforeClose = (): Promise<void> => {
-  if (closingPlayback !== null) return closingPlayback;
-  const stopping = player?.stop().catch((cause: unknown) => {
-    console.error("Failed to stop playback during app close", cause);
-  });
-  if (stopping === undefined) return Promise.resolve();
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const waiting = Promise.race([
-    stopping,
-    new Promise<void>((resolve) => {
-      timeout = setTimeout(resolve, 1_000);
-    }),
-  ]).finally(() => {
-    if (timeout !== undefined) clearTimeout(timeout);
-    closingPlayback = null;
-  });
-  closingPlayback = waiting;
-  return waiting;
-};
 
 const releasesUrl = "https://github.com/HamzaNa1/lumen/releases";
 
@@ -92,6 +62,8 @@ const updateChannel = async (): Promise<UpdateChannel | null> => {
 const preloadPath = join(import.meta.dirname, "../preload/index.cjs");
 const rendererPath = join(import.meta.dirname, "../renderer/index.html");
 
+// A minute each way at 25 Mbps exceeds Chromium's default 150 MiB video quota.
+app.commandLine.appendSwitch("mse-video-buffer-size-limit-mb", "384");
 if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform", "x11");
 protocol.registerSchemesAsPrivileged([
   { scheme: ARTWORK_SCHEME, privileges: { standard: true, secure: true } },
@@ -104,12 +76,6 @@ const bootstrap = async (): Promise<void> => {
   const registry = await AccountRegistry.open();
   const installationId = await getOrCreateInstallationId(
     join(app.getPath("userData"), "installation.json"),
-  );
-  const audioSettings = await AudioSettingsStore.open(
-    join(app.getPath("userData"), "audio-settings.json"),
-  );
-  const videoSettings = await VideoSettingsStore.open(
-    join(app.getPath("userData"), "video-settings.json"),
   );
   const windowState = await openMainWindowState(
     join(app.getPath("userData"), "main-window-state.json"),
@@ -136,8 +102,6 @@ const bootstrap = async (): Promise<void> => {
   // Servers are reached as Node's fetch reached them, without the system proxy.
   await Promise.all([apiSession, mediaSession].map((each) => each.setProxy({ mode: "direct" })));
   const mediaTransport = serverTransport(mediaSession);
-  bridge = new PlaybackBridge(mediaTransport);
-  await bridge.listen();
   const store = await openMediaStore(join(app.getPath("userData"), "media"), mediaTransport);
   const clients = new Map<string, ServerClient>();
   const artwork = new ArtworkCache((partition) => trustPinned(session.fromPartition(partition)));
@@ -158,16 +122,12 @@ const bootstrap = async (): Promise<void> => {
     maximized: windowState.current.maximized,
   });
   rememberMainWindowState(mainWindow, windowState);
-  const compositor = composesVideo(process.platform);
-  const overlay = compositor ? undefined : new PlayerOverlayWindow(mainWindow, preloadPath);
-  surface = compositor ? new CompositorSurface(mainWindow) : new MpvSurface(mainWindow, overlay);
-  const playing = { current: null as PlayerController | null };
   downloads = await DownloadManager.open({
     directory: join(app.getPath("userData"), "downloads"),
     store,
     clientFor: (connectionId) => clients.get(connectionId) ?? null,
     artworkTransport: (connectionId) => artwork.transportFor(connectionId),
-    nowPlaying: () => playing.current?.nowPlaying() ?? null,
+    nowPlaying: () => player?.nowPlaying() ?? null,
     vault: await createTokenVault("download-grants.bin"),
   });
   const manager = downloads;
@@ -182,48 +142,11 @@ const bootstrap = async (): Promise<void> => {
       suspensionBlocker = null;
     }
   });
-  player = new PlayerController({
-    bridge,
-    surface,
-    audioSettings,
-    videoSettings,
-    displaySize: () => {
-      const window = mainWindow;
-      const display =
-        window && !window.isDestroyed()
-          ? screen.getDisplayMatching(window.getBounds())
-          : screen.getPrimaryDisplay();
-      return {
-        width: Math.round(display.size.width * display.scaleFactor),
-        height: Math.round(display.size.height * display.scaleFactor),
-      };
-    },
+  player = await openPlayer({
+    window: mainWindow,
     store,
+    openSettings: JsonFileStore.open,
     onProgress: ({ connectionId, state }) => manager.observePlayback(connectionId, state),
-    onState: (state) => {
-      if (mainWindow && !mainWindow.isDestroyed())
-        mainWindow.webContents.send("player:state", state);
-      if (overlay && !overlay.window.isDestroyed())
-        overlay.window.webContents.send("player:state", state);
-    },
-  });
-  playing.current = player;
-  player.on("failure", (message: string) => {
-    if (!mainWindow?.isDestroyed()) mainWindow?.webContents.send("player:failure", message);
-  });
-  let closingWindow = false;
-  mainWindow.on("close", (event) => {
-    if (closingWindow) {
-      event.preventDefault();
-      return;
-    }
-    if (player?.getState() == null) return;
-    event.preventDefault();
-    closingWindow = true;
-    void stopPlayerBeforeClose().finally(() => mainWindow?.destroy());
-  });
-  mainWindow.once("closed", () => {
-    void player?.stop().catch((cause: unknown) => console.error("Failed to stop playback", cause));
   });
   const updates = new AppUpdates({
     channel: await updateChannel(),
@@ -246,31 +169,24 @@ const bootstrap = async (): Promise<void> => {
     },
     player,
     downloads,
-    bridge,
     installationId,
     window: mainWindow,
-    overlay,
     updates,
-    videoSettings,
   });
-  broadcastPlayerFullscreen(mainWindow, overlay?.window);
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
   try {
     if (rendererUrl !== undefined) await mainWindow.loadURL(rendererUrl);
     else await mainWindow.loadFile(rendererPath);
-    await overlay?.load(rendererUrl, rendererPath);
   } catch (cause) {
     // Quitting while the windows load cancels those loads, and nothing is left to start.
     if (quitting !== "no") return;
     throw cause;
   }
-  const stopUpdates = startNativePlayer(player);
-  mainWindow.once("closed", stopUpdates);
   mainWindow.once("closed", updates.start());
 };
 
 const shutDown = async (): Promise<void> => {
-  if (player?.getState() != null || closingPlayback !== null) await stopPlayerBeforeClose();
+  await player?.stopBeforeClose();
   // Downloads record what they hold before the app goes, so nothing is fetched twice.
   await Promise.race([
     downloads?.close().catch((cause: unknown) => console.error("Failed to stop downloads", cause)),
@@ -292,11 +208,8 @@ app.on("before-quit", (event) => {
     }
     return;
   }
-  surface?.dispose();
-  surface = null;
   unregisterIpcHandlers();
-  void player?.stop().catch((cause: unknown) => console.error("Failed to stop playback", cause));
-  void bridge?.close();
+  player?.close();
 });
 
 app.on("window-all-closed", () => {

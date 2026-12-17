@@ -9,6 +9,7 @@ import {
   adaptivePieceSeconds,
   adaptiveRendition,
   adaptiveRenditionsFor,
+  hdrTransfer,
   type TranscodingSettings,
 } from "@lumen/contracts";
 import { badRequest, notFound } from "../core/Errors";
@@ -29,6 +30,7 @@ interface Probe {
   readonly width: number | null;
   readonly height: number | null;
   readonly audioStreams: number;
+  readonly hdr: boolean;
 }
 
 interface Encoder {
@@ -127,6 +129,7 @@ export class AdaptiveStreams {
       const video = result.streams.find((stream) => stream.kind === "video");
       return {
         durationSeconds: (result.durationMs ?? 0) / 1000,
+        hdr: hdrTransfer(video?.transfer) !== null,
         width: video?.width ?? null,
         height: video?.height ?? null,
         audioStreams: result.streams.filter((stream) => stream.kind === "audio").length,
@@ -354,15 +357,24 @@ export class AdaptiveStreams {
     first: number,
     hasAudio: boolean,
   ): Promise<void> {
-    const { config, gpu } = await this.transcoder.admit(session.sessionId, "h264");
     const probe = await session.probe;
     const videoDir = join(session.dir, rendition.id);
     const audioDir = join(session.dir, "audio");
     await mkdir(videoDir, { recursive: true });
     await mkdir(audioDir, { recursive: true });
 
+    const { config, gpu, toneMap } = await this.transcoder.admit(
+      session.sessionId,
+      "h264",
+      probe.hdr,
+      () => {
+        if (this.sessions.get(session.sessionId) !== session)
+          throw unavailable("Playback request was superseded");
+      },
+    );
     const args = encoderArguments({
       config,
+      toneMap,
       gpu,
       input: session.absolutePath,
       rendition,
@@ -456,6 +468,7 @@ export const encoderArguments = (options: {
   readonly config: TranscodingSettings;
   readonly gpu: string | null;
   readonly input: string;
+  readonly toneMap: string | null;
   readonly rendition: AdaptiveRendition;
   readonly first: number;
   readonly audioIndex: number | null;
@@ -472,12 +485,22 @@ export const encoderArguments = (options: {
   // Source timestamps are kept so every run and quality places piece n at the same time.
   args.push("-ss", String(first * piece), "-copyts", "-start_at_zero", "-i", options.input);
   args.push("-map", "0:V:0", "-sn", "-dn", "-max_muxing_queue_size", "1024");
-  const scale = `scale=-2:${rendition.height}:out_color_matrix=bt709:out_range=tv`;
+  const resize = `scale=-2:${rendition.height}`;
+  const scale = options.toneMap
+    ? `${resize},${options.toneMap}`
+    : `${resize}:out_color_matrix=bt709:out_range=tv`;
   args.push(
     "-vf",
     config.encoder === "vaapi" ? `${scale},format=nv12,hwupload` : `${scale},format=yuv420p`,
   );
-  args.push("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709");
+  args.push(
+    "-colorspace",
+    "bt709",
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    options.toneMap ? "iec61966-2-1" : "bt709",
+  );
   args.push("-c:v", H264_ENCODERS[config.encoder].name, "-g", "100000");
   const target = `${Math.round(maxKbps * 0.7)}k`;
   // Quality-led rate control, capped so each piece stays within its quality's budget.

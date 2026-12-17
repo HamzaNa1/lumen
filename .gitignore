@@ -8,8 +8,7 @@ data/
 *.db-shm
 *.db-wal
 .DS_Store
-apps/desktop/resources/native/*
-!apps/desktop/resources/native/.gitkeep
+packages/player/resources/native/
 /media/
 test-results/
 playwright-report/

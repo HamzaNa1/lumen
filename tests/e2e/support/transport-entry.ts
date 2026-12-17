@@ -1,7 +1,14 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { ServerClient } from "../../../apps/desktop/src/main/api/ServerClient";
-import { PlaybackBridge } from "../../../apps/desktop/src/main/player/PlaybackBridge";
 import { serveHttp } from "../../../apps/server/src/http/HttpServer";
 import { PlaybackDiagnostics } from "../../../packages/client/src/playback/PlaybackDiagnostics";
+import { playbackBridgeSource } from "../../../scripts/lib/player-source";
+
+const source = playbackBridgeSource(resolve(import.meta.dirname, "../../.."));
+const { PlaybackBridge } = (await import(
+  pathToFileURL(source).href
+)) as typeof import("../../../packages/player/src/main/PlaybackBridge");
 
 let aborted = false;
 let cancelled = false;

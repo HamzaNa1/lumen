@@ -8,15 +8,15 @@ const require = createRequire(join(repository, "apps/desktop/package.json"));
 const exits = new WeakMap<ElectronApplication, Promise<void>>();
 const stderrLogs = new WeakMap<ElectronApplication, string[]>();
 export const test = base.extend<{
-  mpvFaults: boolean;
+  mediaFaults: boolean;
   desktopEnvironment: Record<string, string>;
   desktop: { app: ElectronApplication; page: Page; profile: string };
 }>({
-  mpvFaults: [false, { option: true }],
+  mediaFaults: [false, { option: true }],
   desktopEnvironment: [{}, { option: true }],
-  desktop: async ({ server, mpvFaults, desktopEnvironment }, use, testInfo) => {
+  desktop: async ({ server, mediaFaults, desktopEnvironment }, use, testInfo) => {
     const profile = join(server.root, "desktop-profile");
-    const app = await launchDesktop(profile, mpvFaults, desktopEnvironment);
+    const app = await launchDesktop(profile, mediaFaults, desktopEnvironment);
     const child = app.process();
     const logs = stderrLogs.get(app) ?? [];
     stderrLogs.delete(app);
@@ -82,7 +82,7 @@ export const test = base.extend<{
 });
 export async function launchDesktop(
   profile: string,
-  mpvFaults = false,
+  mediaFaults = false,
   extraEnvironment: Record<string, string> = {},
 ) {
   const environment = Object.fromEntries(
@@ -107,7 +107,7 @@ export async function launchDesktop(
     env: {
       ...environment,
       LUMEN_E2E_PROFILE: profile,
-      LUMEN_E2E_MPV_WIRE: mpvFaults ? "1" : "",
+      LUMEN_E2E_MEDIA_WIRE: mediaFaults ? "1" : "",
       LUMEN_E2E_SILENT_AUDIO: "1",
       LUMEN_E2E_DISCOVERY_PORT: "off",
       ...extraEnvironment,

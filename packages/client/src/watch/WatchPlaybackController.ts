@@ -662,10 +662,13 @@ export class WatchPlaybackController<Server extends WatchServer = WatchServer> {
       if (revisionChanged) {
         // Explicit actions do not wait for a drift measurement, even when IPC is under load.
         this.correction.reset();
-        correction = { seek: released ? null : target, speed: 1 };
+        // A paused decoder may already be at this exact position after startup or a hold.
+        // Seeking a streaming conversion there discards everything it just buffered.
+        const inPlace = state.paused && state.positionSeconds === target;
+        correction = { seek: released || inPlace ? null : target, speed: 1 };
         this.player.recordSynchronization?.({
           event: "group_action",
-          seek: !released,
+          seek: correction.seek !== null,
           paused: playback.paused,
           chosenSpeed: 1,
         });
@@ -684,6 +687,11 @@ export class WatchPlaybackController<Server extends WatchServer = WatchServer> {
           return;
         }
         state = sample;
+        // Calling play on an ended media element restarts it from the beginning.
+        if (sample.ended && !playback.paused) {
+          await this.resetSpeed(current);
+          return;
+        }
         if (!sample.advancing) this.correction.reset();
         target = Math.min(
           watchPosition(playback, client.serverNow),
@@ -713,6 +721,12 @@ export class WatchPlaybackController<Server extends WatchServer = WatchServer> {
         }
       }
       const reposition = correction.seek !== null;
+      const applyPause = revisionChanged || state.paused !== playback.paused;
+      // Seeking can replace the decoder. It must start paused at a hold, never play past it.
+      if (applyPause && playback.paused) {
+        await this.player.pause(state.sessionId, true);
+        if (!current()) return;
+      }
       if (reposition) {
         this.correction.reset();
         await this.player.seek(state.sessionId, target);
@@ -720,8 +734,7 @@ export class WatchPlaybackController<Server extends WatchServer = WatchServer> {
       if (!current()) return;
       await this.setSpeed(reposition ? 1 : correction.speed, current);
       if (!current()) return;
-      if (revisionChanged || state.paused !== playback.paused)
-        await this.player.pause(state.sessionId, playback.paused);
+      if (applyPause && !playback.paused) await this.player.pause(state.sessionId, false);
       if (!current()) return;
       this.appliedRevision = group.revision;
       this.heldPosition = playback.waitingFor === undefined ? null : playback.positionSeconds;

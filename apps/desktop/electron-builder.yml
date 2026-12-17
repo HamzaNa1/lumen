@@ -4,7 +4,8 @@
   "asar": true,
   "electronLanguages": ["en-US"],
   "files": ["out/**", "package.json"],
-  "extraResources": [{ "from": "resources/native", "to": "resources/native" }],
+  "extraResources": [{ "from": "../../packages/player/resources/native", "to": "resources/native" }],
+  "afterPack": "../../packages/player/scripts/verify-packaged-player.mjs",
   "directories": { "output": "release" },
   "mac": {
     "category": "public.app-category.video",

@@ -1,9 +1,7 @@
-import { usePlayerShortcuts } from "@lumen/ui";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PlayerView } from "./PlayerView";
 import { useRuntime } from "./Runtime";
-import { useFullscreen } from "./useFullscreen";
 import { useWorkspace } from "./Workspace";
 
 export const PlayerPage = (): React.ReactElement => {
@@ -11,8 +9,6 @@ export const PlayerPage = (): React.ReactElement => {
     watchPlayback,
     playingItem,
     player,
-    playbackLoading,
-    playbackError,
     playerDisplay,
     onPlayerAction,
     beginPlayback,
@@ -23,37 +19,6 @@ export const PlayerPage = (): React.ReactElement => {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const [surfaceReady, setSurfaceReady] = useState(false);
   const hasPlayback = watchPlayback !== null || playingItem !== null || player !== null;
-  // Inline controls bind the same shortcuts themselves.
-  const inlineControls = runtime.playback.presentation.kind === "inline";
-  const [fullscreen, toggleFullscreen] = useFullscreen();
-
-  usePlayerShortcuts({
-    enabled: !inlineControls && player !== null && !playbackLoading && playbackError === null,
-    paused: player?.paused ?? true,
-    position: player?.positionSeconds ?? 0,
-    duration: player?.durationSeconds ?? null,
-    volume: player?.volume ?? 100,
-    muted: player?.muted ?? false,
-    fullscreen,
-    onFullscreen: inlineControls ? undefined : toggleFullscreen,
-    onPause: () => {
-      if (player !== null)
-        void runtime.playback.pause(player.sessionId, !player.paused).catch(() => undefined);
-    },
-    onSeek: (positionSeconds) => {
-      if (player !== null)
-        void runtime.playback.seek(player.sessionId, positionSeconds).catch(() => undefined);
-    },
-    onFrameStep: (step) => {
-      if (player !== null)
-        void runtime.playback.frameStep(player.sessionId, step).catch(() => undefined);
-    },
-    onVolume: (volume, muted) => {
-      if (player !== null)
-        void runtime.playback.volume(player.sessionId, volume, muted).catch(() => undefined);
-    },
-  });
-
   useEffect(() => {
     if (!hasPlayback) void navigate({ to: "/", replace: true });
   }, [hasPlayback, navigate]);
@@ -93,9 +58,9 @@ export const PlayerPage = (): React.ReactElement => {
   }
 
   return (
-    <div className={`watch-page${inlineControls ? " has-inline-controls" : ""}`}>
+    <div className="watch-page has-inline-controls">
       <div className="watch-surface" ref={surfaceRef} />
-      {inlineControls ? <PlayerView display={playerDisplay} onAction={onPlayerAction} /> : null}
+      <PlayerView display={playerDisplay} onAction={onPlayerAction} />
     </div>
   );
 };
