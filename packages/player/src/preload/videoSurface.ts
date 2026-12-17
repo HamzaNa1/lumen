@@ -286,6 +286,9 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
   const video = current;
   if (!video?.isConnected || video.networkState === video.NETWORK_EMPTY) return reply("unloaded");
   switch (command.kind) {
+    case "sample":
+      if (command.keepKeyframe !== undefined) fragments?.trim(command.keepKeyframe);
+      break;
     case "info": {
       // The media clock follows audio. Compare it to one presented frame only while
       // decoding audio; this cannot measure speaker or display latency.
@@ -342,8 +345,15 @@ ipcRenderer.on("media:command", (_event, revision: number, id: number, command: 
     case "speed":
       video.playbackRate = command.speed;
       break;
+    case "detach":
+      cancelLoad?.();
+      fragments?.detach();
+      lastPause = id;
+      video.pause();
+      subtitleListener?.(null);
+      break;
     case "reattach": {
-      if (!fragments) return reply("unbuffered");
+      if (!fragments || video.error) return reply("unbuffered");
       cancelLoad?.();
       let active = true;
       let pendingSeek = true;

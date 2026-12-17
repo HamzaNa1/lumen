@@ -23,40 +23,29 @@ import "./player.css";
 
 /** How far into an episode Previous still leads to the episode before it instead of restarting. */
 const previousEpisodeWindowSeconds = 10;
-/** Matches MediaPlayer's up-next notice threshold so the notice appears even while controls are hidden. */
-const upNextThresholdSeconds = 30;
 
-const sameHiddenState = (a: PlayerState, b: PlayerState, hasNext: boolean): boolean => {
-  if (
-    a.sessionId !== b.sessionId ||
-    a.itemId !== b.itemId ||
-    a.paused !== b.paused ||
-    a.ended !== b.ended ||
-    a.buffering !== b.buffering ||
-    a.awaitingInteraction !== b.awaitingInteraction ||
-    a.durationSeconds !== b.durationSeconds ||
-    a.volume !== b.volume ||
-    a.muted !== b.muted ||
-    a.selectedAudioStreamId !== b.selectedAudioStreamId ||
-    a.selectedSubtitleStreamId !== b.selectedSubtitleStreamId ||
-    a.loadingSubtitleStreamId !== b.loadingSubtitleStreamId ||
-    a.subtitlesUnavailable !== b.subtitlesUnavailable ||
-    a.audioOutput !== b.audioOutput ||
-    a.trackMemoryError !== b.trackMemoryError ||
-    a.trackWarning !== b.trackWarning ||
-    a.streams.length !== b.streams.length ||
-    a.quality?.choice !== b.quality?.choice ||
-    a.quality?.playing !== b.quality?.playing
-  )
-    return false;
-  if (
-    hasNext &&
-    b.durationSeconds !== null &&
-    b.durationSeconds - b.positionSeconds <= upNextThresholdSeconds
-  )
-    return false;
-  return true;
-};
+// Keep the hidden timeline current to the second, but skip subsecond progress renders.
+const sameHiddenState = (a: PlayerState, b: PlayerState): boolean =>
+  Math.floor(a.positionSeconds) === Math.floor(b.positionSeconds) &&
+  a.sessionId === b.sessionId &&
+  a.itemId === b.itemId &&
+  a.paused === b.paused &&
+  a.ended === b.ended &&
+  a.buffering === b.buffering &&
+  a.awaitingInteraction === b.awaitingInteraction &&
+  a.durationSeconds === b.durationSeconds &&
+  a.volume === b.volume &&
+  a.muted === b.muted &&
+  a.selectedAudioStreamId === b.selectedAudioStreamId &&
+  a.selectedSubtitleStreamId === b.selectedSubtitleStreamId &&
+  a.loadingSubtitleStreamId === b.loadingSubtitleStreamId &&
+  a.subtitlesUnavailable === b.subtitlesUnavailable &&
+  a.audioOutput === b.audioOutput &&
+  a.trackMemoryError === b.trackMemoryError &&
+  a.trackWarning === b.trackWarning &&
+  a.streams.length === b.streams.length &&
+  a.quality?.choice === b.quality?.choice &&
+  a.quality?.playing === b.quality?.playing;
 
 export const PlayerView = ({
   display,
@@ -71,7 +60,13 @@ export const PlayerView = ({
   const [watchStatus] = useWatchStatus();
   const versions = useClientVersions();
   const waiting = waitingSummary(watchStatus.group);
-  const [player, setPlayer] = useState<PlayerState | null>(null);
+  const [player, renderPlayer] = useState<PlayerState | null>(null);
+  const latestPlayer = useRef<PlayerState | null>(null);
+  const setPlayer = useCallback((next: PlayerState | null) => {
+    latestPlayer.current = next;
+    renderPlayer(next);
+  }, []);
+  const [infoOpen, setInfoOpen] = useState(false);
   const [pendingPause, setPendingPause] = useState<Pick<
     PlayerState,
     "sessionId" | "paused"
@@ -113,11 +108,6 @@ export const PlayerView = ({
     readonly volume: number;
     readonly muted: boolean;
   } | null>(null);
-  const currentSession = useRef<string | null>(null);
-  currentSession.current = player?.sessionId ?? null;
-  const latestPlayer = useRef<PlayerState | null>(null);
-  const committedPlayer = useRef<PlayerState | null>(null);
-  committedPlayer.current = player;
   const [fullscreen, toggleFullscreen] = useFullscreen();
   const [controlsVisible, setControlsVisible] = useState(true);
   const [timeDisplay, setTimeDisplay] = useState<PlayerTimeDisplay>(readPlayerTimeDisplay);
@@ -127,8 +117,6 @@ export const PlayerView = ({
   const surfaceRef = useRef<HTMLDivElement>(null);
   const description = display.description;
   const nextEpisode = description?.nextEpisode ?? null;
-  const hasNextRef = useRef(nextEpisode !== null);
-  hasNextRef.current = nextEpisode !== null;
   const nextStill = useArtwork(nextEpisode?.artwork, ARTWORK_SIZE.card);
   const playingItemId = display.itemId;
   const artwork = useArtwork(description?.artwork, ARTWORK_SIZE.page);
@@ -152,21 +140,20 @@ export const PlayerView = ({
   const [showDrawerOpen, setShowDrawerOpen] = useState(false);
   const showDrawerButton = useRef<HTMLButtonElement>(null);
   const showDrawerVisible = showDrawerOpen && show !== null && playingItemId !== null;
-  const uiVisible =
+  const showControls =
     controlsVisible ||
     showDrawerVisible ||
     display.loading ||
     display.error !== null ||
     player?.trackMemoryError != null ||
-    trackActionError !== null ||
-    framedItemId !== playingItemId;
+    trackActionError !== null;
+  const uiVisible = showControls || infoOpen || framedItemId !== playingItemId;
   const uiVisibleRef = useRef(uiVisible);
   uiVisibleRef.current = uiVisible;
 
   const revealControls = useCallback((): void => {
     setControlsVisible(true);
-    if (latestPlayer.current !== null && latestPlayer.current !== committedPlayer.current)
-      setPlayer(latestPlayer.current);
+    renderPlayer(latestPlayer.current);
     if (hideTimer.current !== null) clearTimeout(hideTimer.current);
     const hideWhenIdle = (): void => {
       // The first move hits the video. The toolbar revealed under a stationary pointer
@@ -201,7 +188,6 @@ export const PlayerView = ({
         pendingVolume.current = null;
         pendingSeek.current = null;
         lastAudioState.current = null;
-        latestPlayer.current = null;
         setPlayer(null);
         return;
       }
@@ -229,16 +215,13 @@ export const PlayerView = ({
         volume: merged.volume,
         muted: merged.muted,
       };
-      latestPlayer.current = merged;
-      if (
-        !uiVisibleRef.current &&
-        committedPlayer.current !== null &&
-        sameHiddenState(committedPlayer.current, merged, hasNextRef.current)
-      )
-        return;
-      setPlayer(merged);
+      if (uiVisibleRef.current) setPlayer(merged);
+      else {
+        latestPlayer.current = merged;
+        renderPlayer((current) => (current && sameHiddenState(current, merged) ? current : merged));
+      }
     },
-    [revealControls],
+    [revealControls, setPlayer],
   );
 
   useEffect(() => {
@@ -282,14 +265,11 @@ export const PlayerView = ({
 
   useEffect(() => {
     if (display.loading) {
-      pendingVolume.current = null;
-      pendingSeek.current = null;
-      lastAudioState.current = null;
-      setPlayer(null);
+      applyState(null);
       setTrackFailure(null);
     }
     revealControls();
-  }, [display.loading, revealControls]);
+  }, [applyState, display.loading, revealControls]);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent): void => {
@@ -317,11 +297,11 @@ export const PlayerView = ({
     if (intent) setPendingAudio(intent);
     const settled = action(sessionId).then(
       (state) => {
-        if (currentSession.current === sessionId && trackRequest.current === request)
-          setPlayer(state);
+        if (latestPlayer.current?.sessionId === sessionId && trackRequest.current === request)
+          applyState(state);
       },
       (cause: unknown) => {
-        if (currentSession.current === sessionId && trackRequest.current === request)
+        if (latestPlayer.current?.sessionId === sessionId && trackRequest.current === request)
           setTrackFailure({
             sessionId,
             message: cause instanceof Error ? cause.message : "Could not change track",
@@ -334,11 +314,13 @@ export const PlayerView = ({
 
   const seek = (positionSeconds: number): void => {
     if (player === null) return;
-    const { sessionId } = player;
+    const current = latestPlayer.current;
+    if (current?.sessionId !== player.sessionId) return;
+    const { sessionId } = current;
     revealControls();
     const request = ++seekRequest.current;
     pendingSeek.current = { request, sessionId, positionSeconds };
-    setPlayer({ ...player, positionSeconds, ended: false });
+    setPlayer({ ...current, positionSeconds, ended: false });
     // Only the latest seek settles the position; an earlier one would move it back.
     const settle = (): boolean => {
       if (pendingSeek.current?.request !== request) return false;
@@ -438,9 +420,15 @@ export const PlayerView = ({
             ? undefined
             : async (output) => {
                 if (player === null) throw new Error("Playback is not active");
-                setPlayer(await nativeAudio.output(player.sessionId, output));
+                const state = await nativeAudio.output(player.sessionId, output);
+                if (latestPlayer.current?.sessionId === state.sessionId) applyState(state);
               }
         }
+        infoOpen={infoOpen}
+        onInfoOpenChange={(open) => {
+          if (open) renderPlayer(latestPlayer.current);
+          setInfoOpen(open);
+        }}
         onPlaybackInfo={player === null ? undefined : () => runtime.playback.info(player.sessionId)}
         appVersion={versions.data?.client}
         buffering={player?.buffering === true || waiting !== undefined}
@@ -449,14 +437,7 @@ export const PlayerView = ({
         onStartPlayback={() => void runtime.playback.allowPlayback().catch(() => undefined)}
         surfaceRef={surfaceRef}
         artworkUrl={artworkUrl}
-        controlsVisible={
-          controlsVisible ||
-          showDrawerVisible ||
-          display.loading ||
-          display.error !== null ||
-          player?.trackMemoryError != null ||
-          trackActionError !== null
-        }
+        controlsVisible={showControls}
         fullscreen={fullscreen}
         onBack={() => {
           void runtime.playback
@@ -480,7 +461,7 @@ export const PlayerView = ({
             .pause(sessionId, intent.paused)
             .catch(async () => {
               const state = await runtime.playback.state().catch(() => null);
-              if (state?.sessionId === sessionId && currentSession.current === sessionId)
+              if (state?.sessionId === sessionId && latestPlayer.current?.sessionId === sessionId)
                 applyState(state);
             })
             .finally(() => {
@@ -493,7 +474,9 @@ export const PlayerView = ({
           if (player !== null)
             void runtime.playback
               .frameStep(player.sessionId, step)
-              .then(setPlayer)
+              .then((state) => {
+                if (latestPlayer.current?.sessionId === state.sessionId) applyState(state);
+              })
               .catch(() => undefined);
         }}
         onPrevious={() => {
@@ -513,22 +496,19 @@ export const PlayerView = ({
               }
         }
         onVolume={(volume, muted) => {
-          if (player === null) return;
+          const current = latestPlayer.current;
+          if (!current || current.sessionId !== player?.sessionId) return;
           revealControls();
-          const sessionId = player.sessionId;
+          const sessionId = current.sessionId;
           const request = ++volumeRequest.current;
           pendingVolume.current = { request, sessionId, volume, muted };
           lastAudioState.current = { sessionId, volume, muted };
-          setPlayer((current) =>
-            current !== null && current.sessionId === sessionId
-              ? { ...current, volume, muted }
-              : current,
-          );
+          setPlayer({ ...current, volume, muted });
           void runtime.playback.volume(sessionId, volume, muted).then(
             (state) => {
               if (pendingVolume.current?.request === request) {
                 pendingVolume.current = null;
-                if (currentSession.current === sessionId) setPlayer(state);
+                if (latestPlayer.current?.sessionId === sessionId) applyState(state);
               }
             },
             () => {
@@ -536,16 +516,7 @@ export const PlayerView = ({
                 pendingVolume.current = null;
                 void runtime.playback
                   .state()
-                  .then((state) => {
-                    if (state === null) lastAudioState.current = null;
-                    else
-                      lastAudioState.current = {
-                        sessionId: state.sessionId,
-                        volume: state.volume,
-                        muted: state.muted,
-                      };
-                    setPlayer(state);
-                  })
+                  .then(applyState)
                   .catch(() => undefined);
               }
             },

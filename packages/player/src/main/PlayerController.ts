@@ -27,7 +27,7 @@ import {
   type TrackKind,
 } from "@lumen/contracts";
 import { powerSaveBlocker } from "electron";
-import type { StartedSession } from "../shared/playback";
+import { BACK_BUFFER_SECONDS, type StartedSession } from "../shared/playback";
 import type { AudioSettingsStore } from "./AudioSettingsStore";
 import { DesktopMediaSource, type HeldMedia, openHeldMedia } from "./DesktopMediaSource";
 import {
@@ -366,6 +366,7 @@ export class PlayerController extends EventEmitter {
         await this.reloadMedia(
           active,
           conversionStart(positionSeconds, active.session.durationSeconds),
+          "seek",
         );
       } catch (cause) {
         if (!(cause instanceof MediaLoadCancelled)) throw cause;
@@ -583,7 +584,7 @@ export class PlayerController extends EventEmitter {
     active.recovering = true;
     try {
       const state = this.requireState();
-      await this.reloadMedia(active, state.positionSeconds, true);
+      await this.reloadMedia(active, state.positionSeconds, "recover");
     } finally {
       active.recovering = false;
     }
@@ -592,15 +593,15 @@ export class PlayerController extends EventEmitter {
   private async reloadMedia(
     active: ActiveSession,
     position: number,
-    recover = false,
+    reason: "seek" | "recover" | "reload" = "reload",
   ): Promise<void> {
     active.pendingMotion += 1;
     active.motionRevision += 1;
     try {
       this.state = { ...this.requireState(), bufferedRanges: [], buffering: !active.media.paused };
       this.publish();
-      if (recover) await active.media.recover(position);
-      else await active.media.reload(position);
+      if (reason === "recover") await active.media.recover(position);
+      else await active.media.reload(position, reason === "seek");
       this.assertActive(active.session.sessionId);
       this.state = this.withQuality(
         { ...this.requireState(), positionSeconds: position, buffering: false },
@@ -806,7 +807,10 @@ export class PlayerController extends EventEmitter {
     const revision = active.motionRevision;
     this.refreshing = active;
     try {
-      const sample = await this.element.request({ kind: "sample" });
+      const sample = await this.element.request({
+        kind: "sample",
+        keepKeyframe: active.media.keyframeBefore(state.positionSeconds - BACK_BUFFER_SECONDS),
+      });
       const { position: value, duration, paused, ended, seeking, starved: pausedForCache } = sample;
       // A stop, replacement session, or user action makes this sample stale.
       if (

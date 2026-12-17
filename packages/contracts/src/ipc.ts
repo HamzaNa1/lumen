@@ -74,13 +74,15 @@ export type MediaCommand =
       muted: boolean;
       speed: number;
     }
+  | { kind: "detach" }
   | { kind: "reattach"; url: string; position: number }
   | { kind: "audio"; index: number; count: number }
   | { kind: "pause"; paused: boolean }
   | { kind: "volume"; volume: number; muted: boolean }
   | { kind: "seek"; position: number; bufferedOnly?: boolean }
   | { kind: "speed"; speed: number }
-  | { kind: "sample" | "stop" | "info" | "clearSubtitles" }
+  | { kind: "sample"; keepKeyframe?: number | undefined }
+  | { kind: "stop" | "info" | "clearSubtitles" }
   | {
       kind: "cue";
       start: number;

@@ -613,13 +613,12 @@ test("watch groups keep the local FFmpeg buffer from startup through pause and r
       { itemId, target },
     );
     await expect.poll(state).toMatchObject({ paused: true, positionSeconds: target });
-    const reload = target === 1; // The initial stream starts at two seconds.
-    const expected = reload ? before + 1 : before;
+    const reattach = target === 1; // The initial stream starts at two seconds.
     await expect
       .poll(async () => {
         const { commands } = await wire.snapshot();
         return commands.findLast(
-          (entry) => entry.id > cursor && entry.command === (reload ? "load" : "seek"),
+          (entry) => entry.id > cursor && entry.command === (reattach ? "reattach" : "seek"),
         )?.error;
       })
       .toBe("success");
@@ -638,14 +637,14 @@ test("watch groups keep the local FFmpeg buffer from startup through pause and r
         }),
       )
       .toBeGreaterThan(200);
-    if (!reload) expect(await original.evaluate((v) => v.isConnected)).toBe(true);
-    expect(await loads()).toBe(expected);
+    expect(await original.evaluate((v) => v.isConnected)).toBe(true);
+    expect(await loads()).toBe(before);
     // The replacement must start paused. Even a brief play advances the decoder past the hold.
-    if (reload)
+    if (reattach)
       await expect
         .poll(async () => {
           const { commands } = await wire.snapshot();
-          const load = commands.findLastIndex((entry) => entry.command === "load");
+          const load = commands.findLastIndex((entry) => entry.command === "reattach");
           return commands.slice(load).find((entry) => entry.command === "pause");
         })
         .toMatchObject({ paused: true, error: "success" });
@@ -661,7 +660,7 @@ test("watch groups keep the local FFmpeg buffer from startup through pause and r
     );
     await expect.poll(state).toMatchObject({ paused: false });
     await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(target);
-    expect(await loads()).toBe(expected);
+    expect(await loads()).toBe(before);
   }
   await expect.poll(async () => (await state())?.positionSeconds).toBeGreaterThan(6);
   await page.evaluate(() => window.lumen.player.stop());

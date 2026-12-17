@@ -323,6 +323,26 @@ test("quick seeks forward never report a position behind the last one", async ({
       .poll(() => page.evaluate(() => window.lumen.player.state()))
       .toMatchObject({ paused: false });
     const sessionId = (await page.evaluate(() => window.lumen.player.state()))?.sessionId ?? "";
+    // Both presses arrive before the first IPC reply. Each should advance by ten seconds.
+    await page.evaluate(async (id) => {
+      await window.lumen.player.pause(id, true);
+      await window.lumen.player.seek(id, 0);
+    }, sessionId);
+    await expect(page.locator('.media-player-timeline input[type="range"]')).toHaveAttribute(
+      "aria-valuenow",
+      "0",
+    );
+    await page.evaluate(() => {
+      for (let i = 0; i < 2; i++)
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.lumen.player.state()))
+      .toMatchObject({
+        positionSeconds: 20,
+        paused: true,
+      });
+    await page.evaluate((id) => window.lumen.player.pause(id, false), sessionId);
     const published = await page.evaluateHandle(() => {
       const positions: number[] = [];
       window.lumen.player.onState((state) => {

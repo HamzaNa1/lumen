@@ -1,12 +1,11 @@
-import { PLAYBACK_AHEAD_SECONDS } from "../shared/playback";
+import { BACK_BUFFER_SECONDS, PLAYBACK_AHEAD_SECONDS } from "../shared/playback";
 
-const BACK_BUFFER_SECONDS = 15;
 const BACK_BUFFER_EVICT_STEP = 5;
-const MIN_MSE_AHEAD_SECONDS = 15;
-const MAX_MSE_BUFFER_BYTES = 48 * 1024 * 1024;
 
 export interface FragmentController {
+  readonly detach: () => void;
   readonly stop: () => void;
+  readonly trim: (keyframe: number) => void;
   readonly reattach: (url: string, onBuffered: () => void) => void;
 }
 
@@ -31,22 +30,20 @@ export function attachFragments(
   let pending: Uint8Array<ArrayBuffer> | undefined;
   let appendedBytes = 0;
   let waiting = false;
-  let eof = false;
   let bufferedCallback = onBuffered;
 
-  const abortFetch = () => {
+  const detach = () => {
+    streamGen++;
     fetchAbort?.abort();
     fetchAbort = null;
     reader = null;
     pending = undefined;
     appendedBytes = 0;
     waiting = false;
-    eof = false;
   };
 
   const stop = () => {
-    streamGen++;
-    abortFetch();
+    detach();
     lifetime.abort();
     URL.revokeObjectURL(objectUrl);
   };
@@ -72,33 +69,30 @@ export function attachFragments(
     });
   };
 
-  const evictBackBuffer = (sb: SourceBuffer, minKeepSeconds = BACK_BUFFER_SECONDS): boolean => {
-    if (source.readyState !== "open" || eof || video.seeking || sb.updating) return false;
-    const ranges = sb.buffered;
-    if (!ranges.length) return false;
-    const removeEnd = video.currentTime - minKeepSeconds;
-    const threshold = minKeepSeconds === BACK_BUFFER_SECONDS ? BACK_BUFFER_EVICT_STEP : 0;
-    if (removeEnd <= 0 || ranges.start(0) >= removeEnd - threshold) return false;
-    try {
-      sb.remove(0, removeEnd);
-      return true;
-    } catch {
-      return false;
-    }
+  const trim = (keyframe: number) => {
+    // Removal extends to the next keyframe. Without a known boundary let Chromium evict.
+    // Only trim while the pump is idle so updateend cannot race an outstanding read.
+    if (!waiting || !buffer || buffer.updating || video.seeking || source.readyState !== "open")
+      return;
+    if (keyframe > video.currentTime - BACK_BUFFER_SECONDS) return;
+    const ranges = buffer.buffered;
+    if (
+      !ranges.length ||
+      keyframe < ranges.start(0) + BACK_BUFFER_EVICT_STEP ||
+      keyframe >= ranges.end(0)
+    )
+      return;
+    // Stop just short of the keyframe to allow for timestamp rounding.
+    buffer.remove(0, keyframe - 0.001);
+    waiting = false;
   };
 
   const pump = async (gen: number) => {
     if (signal.aborted || gen !== streamGen || !buffer || !reader || buffer.updating) return;
-    if (evictBackBuffer(buffer)) return;
     const ranges = buffer.buffered;
-    const start = ranges.length ? ranges.start(0) : 0;
     const end = ranges.length ? ranges.end(ranges.length - 1) : 0;
     const ahead = end - video.currentTime;
-    const estimatedBufferedBytes = end > 0 ? ((end - start) * appendedBytes) / end : 0;
-    if (
-      ahead >= PLAYBACK_AHEAD_SECONDS ||
-      (ahead >= MIN_MSE_AHEAD_SECONDS && estimatedBufferedBytes >= MAX_MSE_BUFFER_BYTES)
-    ) {
+    if (ahead >= PLAYBACK_AHEAD_SECONDS) {
       waiting = true;
       return;
     }
@@ -106,7 +100,6 @@ export function attachFragments(
       const { done, value } = await reader.read();
       if (signal.aborted || gen !== streamGen) return;
       if (done) {
-        eof = true;
         if (source.readyState === "open" && !buffer.updating) source.endOfStream();
         return;
       }
@@ -122,40 +115,34 @@ export function attachFragments(
       pending = chunk.length < pending.length ? pending.subarray(chunk.length) : undefined;
     } catch (cause) {
       // A high bitrate can fill Chromium's byte quota before the time limit.
-      if (cause instanceof DOMException && cause.name === "QuotaExceededError") {
-        if (evictBackBuffer(buffer, 2)) return;
-        if (ahead > 1) waiting = true;
-        else error(gen, "decode");
-      } else error(gen, "decode");
+      if (cause instanceof DOMException && cause.name === "QuotaExceededError" && ahead > 1)
+        waiting = true;
+      else error(gen, "decode");
     }
   };
 
   const next = (gen: number) => void pump(gen).catch(() => error(gen, "network"));
 
   const beginFetch = async (targetUrl: string, resetBuffer: boolean) => {
-    const gen = ++streamGen;
-    abortFetch();
+    const gen = streamGen;
     const controller = new AbortController();
     fetchAbort = controller;
-    const fetching = fetch(targetUrl, { signal: controller.signal });
     try {
+      const response = await fetch(targetUrl, { signal: controller.signal });
+      if (signal.aborted || gen !== streamGen) {
+        void response.body?.cancel().catch(() => undefined);
+        return;
+      }
+      if (!response.ok || !response.body) return error(gen, "network");
       if (resetBuffer && buffer) {
-        if (buffer.updating) {
-          if (source.readyState === "open") buffer.abort();
-          if (!(await waitUpdateEnd(buffer, gen))) return;
-        }
+        // A pending remove cannot be aborted, even on an open MediaSource.
+        if (buffer.updating && !(await waitUpdateEnd(buffer, gen))) return;
         if (buffer.buffered.length > 0) {
           buffer.remove(0, Infinity);
           if (!(await waitUpdateEnd(buffer, gen))) return;
         }
         if (source.readyState === "open") buffer.abort();
       }
-      const response = await fetching;
-      if (signal.aborted || gen !== streamGen) {
-        void response.body?.cancel().catch(() => undefined);
-        return;
-      }
-      if (!response.ok || !response.body) return error(gen, "network");
       reader = response.body.getReader();
       next(gen);
     } catch {
@@ -167,10 +154,7 @@ export function attachFragments(
     const sb = source.addSourceBuffer(type);
     buffer = sb;
     const resume = () => {
-      if (!waiting) {
-        if (buffer) evictBackBuffer(buffer);
-        return;
-      }
+      if (!waiting) return;
       waiting = false;
       next(streamGen);
     };
@@ -181,7 +165,7 @@ export function attachFragments(
     sb.addEventListener(
       "updateend",
       () => {
-        if (signal.aborted) return;
+        if (signal.aborted || !reader) return;
         bufferedCallback();
         next(streamGen);
       },
@@ -205,8 +189,10 @@ export function attachFragments(
 
   return {
     stop,
+    detach,
+    trim,
     reattach: (nextUrl, nextOnBuffered) => {
-      if (signal.aborted) return;
+      if (signal.aborted) return fail("network");
       bufferedCallback = nextOnBuffered;
       if (!buffer) return error(streamGen, "decode");
       void beginFetch(nextUrl, true);

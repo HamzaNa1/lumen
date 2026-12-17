@@ -182,6 +182,7 @@ test("playback info never shows what was buffered at the position a seek leaves"
   admin,
   page,
 }) => {
+  await page.clock.install();
   const library = await server.library(admin.accessToken, "movies", []);
   const file = join(library.path, "Film.mp4");
   await encode(
@@ -227,7 +228,18 @@ test("playback info never shows what was buffered at the position a seek leaves"
     await seekToStart(page);
     const info = await openPlaybackInfo(page);
     const buffered = playbackInfoValue(info, "Buffered ahead");
-    await expect.poll(async () => Number.parseFloat(await buffered.innerText())).toBeGreaterThan(0);
+    const ahead = async () => Number.parseFloat(await buffered.innerText());
+    await expect.poll(ahead).toBeGreaterThan(2);
+    // The info panel stays on the picture when the toolbar hides.
+    await page.mouse.move(300, 300);
+    await page.clock.fastForward(4000);
+    await expect(page.locator(".media-player-console")).toBeHidden();
+    const atStart = await ahead();
+    await page.locator("video").evaluate((v: HTMLVideoElement) => {
+      v.currentTime = 0.75;
+    });
+    await expect.poll(ahead).toBeCloseTo(atStart - 0.75, 0);
+    await expect(page.locator(".media-player-console")).toBeHidden();
     // Every position the player shows, beside what the panel says is buffered ahead of it.
     await page.evaluate(() => {
       const shown: string[] = [];

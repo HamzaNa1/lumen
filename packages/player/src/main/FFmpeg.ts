@@ -11,12 +11,6 @@ import type { MediaFile } from "./media";
 import { SubtitleReader } from "./SubtitleReader";
 import { type Acceleration, videoAcceleration, videoOptions } from "./VideoAcceleration";
 
-export interface RemuxContext {
-  readonly mkv: MatroskaFile;
-  readonly video: MatroskaTrack | null;
-  readonly audios: readonly MatroskaTrack[];
-}
-
 export interface DecodeRequest {
   url: string;
   position: number;
@@ -34,6 +28,7 @@ export interface DecodeRequest {
 }
 
 export interface SourceInfo {
+  readonly keyframes?: readonly number[];
   acceleration: Acceleration | null;
   local: boolean;
   canForceDecode: boolean;
@@ -308,8 +303,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
           }
         : inputVideo,
   };
-  if (!local)
-    return { info, open: null, subtitles, matroska, remuxer: null as RemuxContext | null };
+  if (!local) return { info, open: null, subtitles, matroska };
   const filters: string[] = [];
   if (hdr !== null) {
     const { stdout: scale } = await run(ffmpeg, ["-hide_banner", "-h", "filter=scale"], options);
@@ -434,7 +428,7 @@ export async function prepareSource(request: DecodeRequest, signal: AbortSignal)
     child.once("error", (error) => output.destroy(error));
     return output;
   };
-  return { info, open, subtitles, matroska, remuxer: null as RemuxContext | null };
+  return { info, open, subtitles, matroska };
 }
 
 async function tryFastDirect(
@@ -502,7 +496,6 @@ async function tryFastDirect(
     open: null,
     subtitles: new SubtitleReader(ffmpeg, input, streams, matroska),
     matroska,
-    remuxer: null as RemuxContext | null,
   };
 }
 
@@ -581,6 +574,7 @@ async function tryFastMatroska(
     acceleration: null,
     local: true,
     start: plan.start,
+    keyframes: plan.keyframes,
     audioOrdinals: audio ? [audio.index, ...alternates.map((other) => other.index)] : [],
     hasVideo: !!video,
     canForceDecode: true,
@@ -606,6 +600,5 @@ async function tryFastMatroska(
     open: plan.open,
     subtitles: new SubtitleReader(ffmpeg, input, streams, mkv),
     matroska: mkv,
-    remuxer: { mkv, video: videoTrack, audios: audioTracks } satisfies RemuxContext,
   };
 }

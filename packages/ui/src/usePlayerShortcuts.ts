@@ -73,18 +73,13 @@ export const usePlayerShortcuts = ({
     [onVolume],
   );
 
-  const positionRef = useRef(position);
-  positionRef.current = position;
-  const getPositionRef = useRef(getPosition);
-  getPositionRef.current = getPosition;
-
   const seekBy = useCallback(
     (seconds: number): void => {
       if (!enabled || duration === null) return;
-      const current = getPositionRef.current ? getPositionRef.current() : positionRef.current;
+      const current = getPosition?.() ?? position;
       onSeek(Math.max(0, Math.min(duration, current + seconds)));
     },
-    [duration, enabled, onSeek],
+    [duration, enabled, getPosition, onSeek, position],
   );
 
   // The next shortcut must see the selection already displayed in this frame.

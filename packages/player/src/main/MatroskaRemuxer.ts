@@ -716,6 +716,7 @@ export function canRemuxTrack(track: MatroskaTrack): boolean {
 
 export interface RemuxPlan {
   readonly start: number; // media.offset in seconds (source clock)
+  readonly keyframes: readonly number[];
   readonly open: () => Readable;
 }
 
@@ -756,7 +757,7 @@ export async function planMatroskaRemux(options: {
   const origin = mkv.firstPacketOriginSeconds ?? 0;
   let startClusterOffset = mkv.firstClusterOffset;
   if (position > 0) {
-    const cue = await mkv.findCue(position + origin, signal);
+    const cue = await mkv.findCue(position + origin, signal, video !== null);
     if (!cue) return null;
     const cueTimeSec = (cue.timeTicks * mkv.timestampScaleNs) / 1e9;
     // Match FFmpeg.ts seek bounds: require keyframe within 15s of target.
@@ -864,6 +865,8 @@ export async function planMatroskaRemux(options: {
     return null;
   }
   const initSegment = Buffer.concat([buildFtyp(), moov]);
+  // Keep a sparse window of random access points on the media element's clock.
+  const keyframes: number[] = [];
 
   let opened = false;
   const open = () => {
@@ -921,6 +924,13 @@ export async function planMatroskaRemux(options: {
                 dtsSec = vReleasedSorted.shift() ?? minPts;
               }
               const ptsTicks = Math.round((pkt.ptsSeconds - baseSeconds) * VIDEO_TIMESCALE);
+              if (pkt.keyframe) {
+                const time = ptsTicks / VIDEO_TIMESCALE;
+                if (time >= (keyframes.at(-1) ?? -1) + 1) {
+                  keyframes.push(time);
+                  if (keyframes.length > 128) keyframes.shift();
+                }
+              }
               let dtsTicks = Math.round((dtsSec - baseSeconds) * VIDEO_TIMESCALE);
               if (vEmitted > 0 && dtsTicks <= lastVDts) dtsTicks = lastVDts + 1;
               const prev = vSamples.at(-1);
@@ -1020,10 +1030,8 @@ export async function planMatroskaRemux(options: {
               return pastTarget && enoughFrames && fragSpan >= INITIAL_FRAG_SECONDS;
             }
             if (seq === 2 && fragSpan >= 0.5) return true;
-            if (videoTrack) {
-              return pkt.track.isVideo && pkt.keyframe && fragSpan >= STEADY_FRAG_SECONDS;
-            }
-            return fragSpan >= STEADY_FRAG_SECONDS;
+            // MSE appends in order. Waiting for a keyframe can queue tens of extra seconds.
+            return (!videoTrack || pkt.track.isVideo) && fragSpan >= STEADY_FRAG_SECONDS;
           };
 
           for (const pkt of preRead) pushPacket(pkt);
@@ -1060,5 +1068,5 @@ export async function planMatroskaRemux(options: {
     );
   };
 
-  return { start, open };
+  return { start, keyframes, open };
 }

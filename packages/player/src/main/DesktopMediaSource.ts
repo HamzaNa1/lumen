@@ -24,9 +24,8 @@ import {
 } from "@lumen/contracts";
 import { AdaptiveStream } from "./AdaptiveStream";
 import { decodeSource } from "./Decoder";
-import { fragmentType, type RemuxContext, type SourceInfo } from "./FFmpeg";
+import { fragmentType, type SourceInfo } from "./FFmpeg";
 import type { MatroskaFile } from "./Matroska";
-import { planMatroskaRemux } from "./MatroskaRemuxer";
 import {
   MediaDecodeFailure,
   type MediaElement,
@@ -110,12 +109,11 @@ export class DesktopMediaSource {
   private accelerate = true;
   private outputCapability: string | null = null;
   private matroska: MatroskaFile | null = null;
-  private remuxer: RemuxContext | null = null;
-  private remuxerAudioId: string | null = null;
-  private remuxerAudioOutput: AudioOutput | null = null;
+  private attachedType: string | null = null;
   get streaming() {
     return this.transcoded || this.info?.local === true;
   }
+
   audioOutput: AudioOutput;
   volume: number;
   muted: boolean;
@@ -176,6 +174,10 @@ export class DesktopMediaSource {
 
   get ready() {
     return this.capability !== null && !this.loading && !this.interrupted;
+  }
+
+  keyframeBefore(position: number) {
+    return this.info?.keyframes?.findLast((time) => time <= position - this.offset);
   }
 
   get streams() {
@@ -378,21 +380,11 @@ export class DesktopMediaSource {
     await this.convert(position);
   }
 
-  reload(position: number) {
-    if (
-      this.playsOriginal &&
-      !this.forceDecode &&
-      this.ready &&
-      this.remuxer !== null &&
-      this.outputCapability !== null &&
-      this.remuxerAudioId === this.audioId &&
-      this.remuxerAudioOutput === this.audioOutput
-    ) {
-      return this.reattach(position);
-    }
+  reload(position: number, seeking = false) {
     return this.load(
       this.adaptive?.loadingRendition ?? (this.transcoded ? "converted" : "original"),
       position,
+      seeking ? this.attachedType : null,
     );
   }
 
@@ -429,6 +421,8 @@ export class DesktopMediaSource {
       if (tracks.length > 1 && index >= 0) {
         try {
           await this.options.element.request({ kind: "audio", index, count: tracks.length });
+          // A new stream puts the chosen audio first. MSE would retain the old enabled index.
+          this.attachedType = null;
           return;
         } catch (cause) {
           if (!(cause instanceof MediaOutsideBuffer)) throw cause;
@@ -460,15 +454,15 @@ export class DesktopMediaSource {
     this.subtitles?.select(track?.ordinal, position, this.offset, this.options.element);
   }
 
-  private releaseSource() {
+  private releaseSource(keepSurface = false) {
     this.loadAbort?.abort();
     this.loadAbort = null;
     this.subtitles?.close();
     this.subtitles = null;
-    this.remuxer = null;
-    this.remuxerAudioId = null;
-    this.remuxerAudioOutput = null;
-    this.options.element.stop();
+    if (!keepSurface) {
+      this.attachedType = null;
+      this.options.element.stop();
+    }
     this.adaptive?.close();
     this.adaptive = null;
     if (this.capability) this.options.bridge.revoke(this.capability);
@@ -497,130 +491,11 @@ export class DesktopMediaSource {
   /** The file as this device holds it, once it is open. */
   heldFile: MediaFile | null = null;
 
-  private reattach(position: number): Promise<void> {
-    if (this.closed || !this.options.active())
-      return Promise.reject(new MediaLoadCancelled("Playback request was cancelled"));
-    const remuxer = this.remuxer;
-    if (remuxer === null) return this.load("original", position);
-    const revision = ++this.revision;
-    this.loading = true;
-    this.loadAbort?.abort();
-    this.loadAbort = null;
-    if (this.outputCapability) {
-      this.options.bridge.revoke(this.outputCapability);
-      this.outputCapability = null;
-    }
-
-    let loadFailure: Error | null = null;
-    let fallback = false;
-    let detach = () => {};
-    const assertCurrent = () => {
-      if (this.closed || revision !== this.revision || !this.options.active())
-        throw new MediaLoadCancelled("Playback request was cancelled");
-      if (loadFailure !== null) throw loadFailure;
-    };
-    const task = this.tail
-      .catch(() => {})
-      .then(async () => {
-        assertCurrent();
-        const abort = new AbortController();
-        this.loadAbort = abort;
-        const { element, bridge } = this.options;
-        let transferError: Error | null = null;
-        const heldFile = this.heldFile;
-        const onHeldFailure = (cause: Error) => {
-          transferError = cause;
-        };
-        heldFile?.on("failure", onHeldFailure);
-        detach = () => heldFile?.off("failure", onHeldFailure);
-
-        const plan = await planMatroskaRemux({
-          ...remuxer,
-          position,
-          signal: abort.signal,
-        }).catch((cause) => {
-          throw transferError ?? cause;
-        });
-        assertCurrent();
-        if (plan === null) {
-          fallback = true;
-          return;
-        }
-        const output = bridge.register({
-          open: () => {
-            const stream = plan.open();
-            stream.once("error", () => {
-              if (abort.signal.aborted) return;
-              const error = new MediaDecodeFailure("FFmpeg could not decode this file");
-              if (this.loading) loadFailure = error;
-              else element.onFailure?.(error);
-            });
-            return stream;
-          },
-          active: () => !abort.signal.aborted && this.options.active(),
-        });
-        this.outputCapability = output.capability;
-        // Reattaching reuses the element but changes the origin of its clock.
-        this.subtitles?.close();
-        element.cue(null);
-        this.offset = plan.start;
-        const sample = await element
-          .request({
-            kind: "reattach",
-            url: output.url,
-            position: position - this.offset,
-          })
-          .catch((cause) => {
-            if (cause instanceof MediaOutsideBuffer) {
-              fallback = true;
-              return null;
-            }
-            throw transferError ?? loadFailure ?? cause;
-          });
-        assertCurrent();
-        if (fallback || sample === null) return;
-        if (sample.paused !== this.paused) {
-          let appliedPause: boolean;
-          do {
-            appliedPause = this.paused;
-            await element.request({ kind: "pause", paused: appliedPause });
-            assertCurrent();
-          } while (appliedPause !== this.paused);
-        }
-        this.selectSubtitle(position);
-        this.options.diagnostics.record("media_delivery", {
-          transcoded: false,
-          ...this.processing,
-          inputPixelFormat: this.inputVideo?.pixelFormat ?? null,
-          inputPrimaries: this.inputVideo?.colourPrimaries ?? null,
-          inputTransfer: this.inputVideo?.colourTransfer ?? null,
-          outputPixelFormat: this.info?.outputVideo?.pixelFormat ?? null,
-          outputPrimaries: this.info?.outputVideo?.colourPrimaries ?? null,
-          outputTransfer: this.info?.outputVideo?.colourTransfer ?? null,
-          localDecoder: null,
-          localEncoder: null,
-          adaptive: null,
-          startSeconds: position,
-        });
-      })
-      .catch((cause) => {
-        if (this.revision !== revision || this.closed)
-          throw new MediaLoadCancelled("Playback request was cancelled");
-        this.releaseSource();
-        throw cause;
-      })
-      .finally(() => {
-        detach();
-        if (this.revision === revision) this.loading = false;
-      });
-    this.tail = task;
-    return task.then(() => {
-      if (fallback && revision === this.revision && !this.closed)
-        return this.load("original", position);
-    });
-  }
-
-  private load(delivery: Delivery, position: number): Promise<void> {
+  private load(
+    delivery: Delivery,
+    position: number,
+    reuseType: string | null = null,
+  ): Promise<void> {
     if (this.closed || !this.options.active())
       return Promise.reject(new MediaLoadCancelled("Playback request was cancelled"));
     const converted = delivery === "converted";
@@ -629,7 +504,6 @@ export class DesktopMediaSource {
     this.transcoded = converted;
     this.interrupted = false;
     this.loading = true;
-    this.releaseSource();
 
     let loadFailure: Error | null = null;
     let detach = () => {};
@@ -638,8 +512,16 @@ export class DesktopMediaSource {
         throw new MediaLoadCancelled("Playback request was cancelled");
       if (loadFailure !== null) throw loadFailure;
     };
-    const task = this.tail
-      .catch(() => {})
+    // Cancel the reader before revoking its bridge URL. A newer seek must also
+    // interrupt a reattach waiting for its first frame, before joining the tail.
+    const release = async () => {
+      if (reuseType) {
+        await this.options.element.request({ kind: "detach" });
+        if (this.closed || revision !== this.revision) return;
+      }
+      this.releaseSource(!!reuseType);
+    };
+    const task = Promise.all([this.tail.catch(ignoreFailure), release()])
       .then(async () => {
         assertCurrent();
         const abort = new AbortController();
@@ -751,9 +633,6 @@ export class DesktopMediaSource {
           });
           assertCurrent();
           this.matroska = decoder.matroska;
-          this.remuxer = decoder.remuxer;
-          this.remuxerAudioId = decoder.remuxer ? this.audioId : null;
-          this.remuxerAudioOutput = decoder.remuxer ? this.audioOutput : null;
           this.subtitles = decoder.subtitles;
           this.info = decoder.info;
           this.inputVideo = decoder.info.inputVideo;
@@ -777,25 +656,39 @@ export class DesktopMediaSource {
           }
         }
         this.offset = this.streaming ? (this.info?.start ?? position) : 0;
-        await element
-          .request({
+        const type = converted
+          ? fragmentType(this.conversion.video !== "none", audios.length > 0)
+          : (this.info?.outputType ?? null);
+        const start = { url: source, position: position - this.offset };
+        const attach = async () => {
+          if (reuseType && type === reuseType) {
+            try {
+              await element.request({ kind: "reattach", ...start });
+              return;
+            } catch (cause) {
+              if (!(cause instanceof MediaOutsideBuffer)) throw cause;
+            }
+          }
+          if (reuseType) {
+            this.attachedType = null;
+            element.stop();
+          }
+          await element.request({
             kind: "load",
-            url: source,
-            position: position - this.offset,
+            ...start,
             adaptive: adaptive !== null,
             expectVideo: this.info?.hasVideo ?? false,
             hdr: hdrTransfer(this.inputVideo?.colourTransfer) !== null,
             measureFrames: this.info?.frameRate == null && this.measuredFrameRate === null,
-            fragmentType: converted
-              ? fragmentType(this.conversion.video !== "none", audios.length > 0)
-              : (this.info?.outputType ?? null),
+            fragmentType: type,
             volume: this.volume,
             muted: this.muted,
             speed: this.speed,
-          })
-          .catch((cause) => {
-            throw transferError ?? loadFailure ?? cause;
           });
+        };
+        await attach().catch((cause) => {
+          throw transferError ?? loadFailure ?? cause;
+        });
         assertCurrent();
         let appliedPause: boolean;
         do {
@@ -803,6 +696,7 @@ export class DesktopMediaSource {
           await element.request({ kind: "pause", paused: appliedPause });
           assertCurrent();
         } while (appliedPause !== this.paused);
+        this.attachedType = type;
         this.selectSubtitle(position);
         this.options.diagnostics.record("media_delivery", {
           transcoded: converted,

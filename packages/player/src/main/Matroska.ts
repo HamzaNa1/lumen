@@ -197,7 +197,11 @@ export interface MatroskaFile {
   readonly hasCues: boolean;
   readonly firstPacketOriginSeconds: number | null;
   loadCues(signal: AbortSignal): Promise<readonly CueEntry[]>;
-  findCue(timeSeconds: number, signal: AbortSignal): Promise<CueEntry | null>;
+  findCue(
+    timeSeconds: number,
+    signal: AbortSignal,
+    requireVideo?: boolean,
+  ): Promise<CueEntry | null>;
 }
 
 function iterChildren(
@@ -810,25 +814,26 @@ export async function openMatroska(
   const findCue = async (
     timeSeconds: number,
     loadSignal: AbortSignal,
+    requireVideo = false,
   ): Promise<CueEntry | null> => {
     const cues = await loadCues(loadSignal);
     if (cues.length === 0) return null;
     const targetTicks = (timeSeconds * 1e9) / timestampScaleNs;
     let lo = 0;
     let hi = cues.length - 1;
-    let best: CueEntry | null = null;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const entry = cues[mid];
       if (!entry) break;
-      if (entry.timeTicks <= targetTicks) {
-        best = entry;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
+      if (entry.timeTicks <= targetTicks) lo = mid + 1;
+      else hi = mid - 1;
     }
-    return best ?? cues[0] ?? null;
+    // A subtitle cue can point into a cluster with no random access picture.
+    if (requireVideo) {
+      while (hi >= 0 && !cues[hi]?.hasVideo) hi--;
+      return cues[hi] ?? null;
+    }
+    return cues[hi] ?? cues[0] ?? null;
   };
 
   return {

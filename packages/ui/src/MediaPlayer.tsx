@@ -97,6 +97,9 @@ interface MediaPlayerProps {
   readonly audioOutput: AudioOutput;
   /** Omitted where the player does not control the audio device. */
   readonly onAudioOutput?: ((output: AudioOutput) => Promise<void>) | undefined;
+  /** Stays open while the toolbar hides, so it can be read over the video. */
+  readonly infoOpen: boolean;
+  readonly onInfoOpenChange: (open: boolean) => void;
   /** What the player reports about the playback in progress; omitted while nothing is playing. */
   readonly onPlaybackInfo?: (() => Promise<PlaybackInfo>) | undefined;
   /** The app's version, shown and copied with the playback info. */
@@ -289,6 +292,8 @@ export const MediaPlayer = ({
   defaultTracks,
   audioOutput,
   onAudioOutput,
+  infoOpen,
+  onInfoOpenChange,
   onPlaybackInfo,
   appVersion,
   trackWarning = null,
@@ -327,8 +332,6 @@ export const MediaPlayer = ({
   const settingsError = trackActionError != null || trackMemoryError != null;
   const settingsOpen = settingsRequested || settingsError;
   const [settingsView, setSettingsView] = useState<"main" | "quality">("main");
-  // Stays open while the controls hide, so it can be read over the video.
-  const [infoOpen, setInfoOpen] = useState(false);
   const [audioOutputError, setAudioOutputError] = useState<string | null>(null);
   const [changingAudioOutput, setChangingAudioOutput] = useState(false);
   const audioStreams = streams.filter((stream) => stream.kind === "audio");
@@ -374,7 +377,7 @@ export const MediaPlayer = ({
     onDismissErrors?.();
   };
   const toggleInfo = () => {
-    setInfoOpen((open) => !open);
+    onInfoOpenChange(!infoOpen);
     closeSettings();
   };
   const selectAudio = (id: string) => {
@@ -426,7 +429,7 @@ export const MediaPlayer = ({
     onEscape: settingsOpen
       ? closeSettings
       : infoOpen
-        ? () => setInfoOpen(false)
+        ? () => onInfoOpenChange(false)
         : fullscreen
           ? onFullscreen
           : undefined,
@@ -521,7 +524,7 @@ export const MediaPlayer = ({
             load={onPlaybackInfo}
             bufferedAhead={bufferedAheadLabel(position, duration, bufferedRanges)}
             appVersion={appVersion}
-            onClose={() => setInfoOpen(false)}
+            onClose={() => onInfoOpenChange(false)}
           />
         ) : null}
 

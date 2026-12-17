@@ -244,6 +244,165 @@ for (const [encoder, codec, type, depth] of [
     await page.evaluate(() => window.lumen.player.stop());
   });
 
+test("high bitrate remux keeps a minute ahead as the playhead moves", async ({
+  server,
+  admin,
+  desktop: { page },
+}) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  await encode(
+    [
+      ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=24"],
+      ...["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "100"],
+      ...["-c:v", "libx264", "-g", "48", "-b:v", "25M", "-maxrate", "25M", "-bufsize", "25M"],
+      ...["-x264-params", "nal-hrd=cbr", "-c:a", "aac"],
+    ],
+    join(library.path, "Film.mkv"),
+  );
+  await server.scan(admin.accessToken, library.id);
+  await connectDesktop(page, server);
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+  await expect
+    .poll(() => page.evaluate(() => window.lumen.player.state()))
+    .toMatchObject({ paused: false });
+  const id = await page.evaluate(async () => {
+    const state = await window.lumen.player.state();
+    if (!state) throw new Error("Missing playback");
+    await window.lumen.player.pause(state.sessionId, true);
+    return state.sessionId;
+  });
+  const video = await page.locator("video").elementHandle();
+  const src = await video.evaluate((v) => {
+    if (!(v instanceof HTMLVideoElement)) throw new Error("Missing video");
+    v.addEventListener("emptied", () => {
+      v.dataset.emptied = "true";
+    });
+    return v.src;
+  });
+  const ahead = () =>
+    video.evaluate((v) =>
+      v instanceof HTMLVideoElement &&
+      v.buffered.length &&
+      !v.seeking &&
+      v.buffered.start(0) <= v.currentTime
+        ? v.buffered.end(0) - v.currentTime
+        : 0,
+    );
+  await expect.poll(ahead).toBeGreaterThanOrEqual(60);
+  await page.evaluate((id) => window.lumen.player.seek(id, 32), id);
+  await expect.poll(ahead).toBeGreaterThanOrEqual(60);
+  expect(await ahead()).toBeLessThan(65);
+  await page.evaluate((id) => window.lumen.player.seek(id, 2), id);
+  await expect.poll(ahead).toBeGreaterThanOrEqual(90);
+
+  // The replacement stream starts near 97s. All three rewind targets are outside it.
+  await page.evaluate((id) => window.lumen.player.seek(id, 97), id);
+  await page.evaluate(() => {
+    for (let i = 0; i < 3; i++)
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+  });
+  await expect
+    .poll(
+      async () =>
+        (await page.evaluate(() => window.lumen.player.state()))?.bufferedRanges[0]?.startSeconds,
+    )
+    .toBeCloseTo(66, 0);
+  await expect.poll(ahead).toBeGreaterThan(30);
+  expect(await page.evaluate(() => window.lumen.player.state())).toMatchObject({
+    sessionId: id,
+    positionSeconds: 67,
+    paused: true,
+  });
+  await page.evaluate((id) => window.lumen.player.seek(id, 0), id);
+  await expect.poll(ahead).toBeGreaterThanOrEqual(60);
+  expect(
+    await video.evaluate(
+      (v) => v instanceof HTMLVideoElement && v.isConnected && !v.dataset.emptied && v.src,
+    ),
+  ).toBe(src);
+  await page.evaluate(() => window.lumen.player.stop());
+});
+
+test("the rolling buffer keeps the playing frame between distant keyframes", async ({
+  server,
+  admin,
+  desktop: { page },
+}) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  await encode(
+    [
+      ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=24"],
+      ...["-f", "lavfi", "-i", "sine=sample_rate=48000"],
+      ...["-i", join(repository, "tests/fixtures/av1-opus.mkv"), "-t", "160"],
+      ...["-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:s", "copy"],
+      ...["-c:v", "libx264", "-g", "720", "-sc_threshold", "0", "-c:a", "aac"],
+    ],
+    join(library.path, "Film.mkv"),
+  );
+  await server.api("/me/track-preferences", {
+    token: admin.accessToken,
+    method: "PATCH",
+    body: { subtitleLanguage: "en" },
+  });
+  await server.scan(admin.accessToken, library.id);
+  await connectDesktop(page, server);
+  await page.getByRole("link", { name: "movies", exact: true }).click();
+  await page.getByRole("button", { name: "Play Film", exact: true }).first().click();
+  await expect
+    .poll(() => page.evaluate(() => window.lumen.player.state()))
+    .toMatchObject({ paused: false });
+  const video = page.locator("video");
+  const range = () =>
+    video.evaluate((v: HTMLVideoElement) => ({
+      start: v.buffered.length ? v.buffered.start(0) : 0,
+      end: v.buffered.length ? v.buffered.end(0) : 0,
+    }));
+  const id = await page.evaluate(async () => {
+    const state = await window.lumen.player.state();
+    if (!state) throw new Error("Missing playback");
+    await window.lumen.player.pause(state.sessionId, true);
+    return state.sessionId;
+  });
+  await expect.poll(async () => (await range()).end).toBeGreaterThanOrEqual(60);
+  expect((await range()).end).toBeLessThan(65);
+  // Removing even a second of video here drops everything before the keyframe at 30 s.
+  await page.evaluate((id) => window.lumen.player.seek(id, 22), id);
+  await expect.poll(async () => (await range()).end).toBeGreaterThanOrEqual(82);
+  await page.evaluate((id) => window.lumen.player.pause(id, false), id);
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeGreaterThan(22.5);
+  expect((await range()).start).toBeLessThanOrEqual(22);
+  await page.evaluate((id) => window.lumen.player.seek(id, 48), id);
+  await expect.poll(async () => (await range()).end).toBeGreaterThanOrEqual(108);
+  const original = await video.elementHandle();
+  await page.evaluate((id) => window.lumen.player.pause(id, true), id);
+  await expect
+    .poll(
+      async () =>
+        (await page.evaluate(() => window.lumen.player.state()))?.bufferedRanges[0]?.endSeconds ??
+        0,
+    )
+    .toBeGreaterThanOrEqual(108);
+  const end = (await range()).end;
+  await page.evaluate((id) => window.lumen.player.seek(id, 8), id);
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => (v.seeking ? -1 : v.currentTime)))
+    .toBeCloseTo(8, 1);
+  expect((await range()).end).toBeGreaterThanOrEqual(end);
+  await expect(page.locator(".player-subtitles")).toHaveText("Look by the window.");
+  await page.evaluate((id) => window.lumen.player.seek(id, 94), id);
+  await expect.poll(async () => (await range()).start).toBeCloseTo(30, 0);
+  await expect.poll(async () => (await range()).end).toBeGreaterThanOrEqual(154);
+  await page.evaluate((id) => window.lumen.player.seek(id, 8), id);
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(8, 1);
+  await expect.poll(async () => (await range()).end).toBeGreaterThanOrEqual(68);
+  expect(await original.evaluate((v) => v.isConnected)).toBe(true);
+  await expect(page.locator(".player-subtitles")).toHaveText("Look by the window.");
+  await page.evaluate(() => window.lumen.player.stop());
+});
+
 test("Matroska with chapters and untagged bt709 color stays on local remux across seeks", async ({
   server,
   admin,
@@ -620,6 +779,7 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         await expect.poll(bufferedEnd).toBeGreaterThan(firstEnd);
         await page.evaluate((id) => window.lumen.player.pause(id, true), sessionId);
       }
+      const initialVideo = await page.locator("video").elementHandle();
       const target = long ? 70 : 12;
       await page.evaluate(({ sessionId, target }) => window.lumen.player.seek(sessionId, target), {
         sessionId,
@@ -630,6 +790,7 @@ for (const kind of ["video", "audio", "both", "server"] as const)
         .toMatchObject({ paused: true, positionSeconds: target });
       if (long) {
         await expect.poll(bufferedEnd).toBeGreaterThan(129);
+        expect(await initialVideo.evaluate((v) => v.isConnected)).toBe(true);
         const bufferedVideo = await page.locator("video").elementHandle();
         const position = async () =>
           (await page.evaluate(() => window.lumen.player.state()))?.positionSeconds;

@@ -62,6 +62,8 @@ const updateChannel = async (): Promise<UpdateChannel | null> => {
 const preloadPath = join(import.meta.dirname, "../preload/index.cjs");
 const rendererPath = join(import.meta.dirname, "../renderer/index.html");
 
+// A minute each way at 25 Mbps exceeds Chromium's default 150 MiB video quota.
+app.commandLine.appendSwitch("mse-video-buffer-size-limit-mb", "384");
 if (process.platform === "linux") app.commandLine.appendSwitch("ozone-platform", "x11");
 protocol.registerSchemesAsPrivileged([
   { scheme: ARTWORK_SCHEME, privileges: { standard: true, secure: true } },

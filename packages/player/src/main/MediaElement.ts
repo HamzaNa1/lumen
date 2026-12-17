@@ -100,7 +100,8 @@ export class MediaElement {
 
   private exchange(
     command: MediaCommand,
-    timeout = command.kind === "load" ? 30000 : 3000,
+    // Either stream attachment can wait on a new server conversion's first frame.
+    timeout = command.kind === "load" || command.kind === "reattach" ? 30000 : 3000,
   ): Promise<MediaReply> {
     if (this.contents.isDestroyed()) return Promise.reject(failure("unloaded"));
     if (this.pending.size >= 64) return Promise.reject(new Error("Player is busy"));
