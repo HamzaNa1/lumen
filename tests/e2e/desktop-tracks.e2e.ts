@@ -669,3 +669,57 @@ End
   }
   await page.evaluate(() => window.lumen.player.stop());
 });
+
+test("Matroska captions return after a gap between video frames", async ({
+  server,
+  admin,
+  desktop,
+}) => {
+  const library = await server.library(admin.accessToken, "movies", []);
+  const text = join(server.root, "dialogue.srt");
+  await writeFile(
+    text,
+    `1
+00:00:00,000 --> 00:00:02,000
+Start
+
+2
+00:00:06,000 --> 00:00:09,000
+Return
+`,
+  );
+  // The frame at 5s clears the first line. No new frame arrives during the second line.
+  execFileSync("ffmpeg", [
+    ...["-v", "error", "-f", "lavfi", "-i", "color=s=640x360:r=1/5:d=45", "-i", text],
+    ...["-map", "0:v", "-map", "1:s", "-map", "1:s"],
+    ...["-c:v", "libx264", "-g", "1", "-c:s:0", "ass", "-c:s:1", "srt"],
+    join(library.path, "Film.mkv"),
+  ]);
+  await server.scan(admin.accessToken, library.id);
+  const { page } = desktop;
+  const { seek, select, pause, tracks } = await pauseFilm(page, server);
+  const [ass, srt] = tracks;
+  if (!ass || !srt) throw new Error("Missing subtitles");
+  const captions = page.locator(".player-subtitles");
+  for (const [track, format] of [
+    [ass, "ass"],
+    [srt, "text"],
+  ] as const) {
+    await seek(1);
+    await select(track.id);
+    const canvas = page.locator(`canvas.player-${format}`);
+    await expect.poll(() => painted(canvas)).toBeGreaterThan(0);
+    await pause(false);
+    await expect(canvas).toBeHidden();
+    await expect(captions).toHaveText("Return");
+    await expect(canvas).toBeVisible();
+    await expect.poll(() => painted(canvas)).toBeGreaterThan(0);
+    await pause(true);
+    await expect(captions).toHaveText("Return");
+    await test.info().attach(`${format} between frames`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+  }
+  await page.evaluate(() => window.lumen.player.stop());
+});

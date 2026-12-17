@@ -75,7 +75,7 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
     canvas.remove();
     layer.hidden = false;
   };
-  const paint = async (engine: JASSUB, lines: HTMLElement[]) => {
+  const paint = async (engine: JASSUB, lines: HTMLElement[], force = true) => {
     await engine.ready;
     if (closed || !video.videoWidth || !video.clientHeight) return;
     if (!ass) {
@@ -97,7 +97,7 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
         height: ass ? video.videoHeight : video.clientHeight,
         expectedDisplayTime: performance.now(),
       },
-      true,
+      force,
     );
   };
   const frames = new WeakMap<TextTrackCue, Uint8Array>();
@@ -139,7 +139,8 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
       return line;
     });
     layer.replaceChildren(...lines);
-    if (script && (!ass || video.paused || video.seeking)) void paint(script, lines).catch(failed);
+    // A whole cue can pass between video frame callbacks. Let libass skip unchanged frames.
+    if (script) void paint(script, lines, !ass || video.paused || video.seeking).catch(failed);
   };
   // Feed libass incrementally. A single sign can span hundreds of drawing packets.
   const flush = async (engine: JASSUB) => {
@@ -231,7 +232,7 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
   video.addEventListener("loadeddata", refresh);
   video.addEventListener("seeking", refresh);
   video.addEventListener("seeked", refresh);
-  video.addEventListener("pause", syncAssVisibility);
+  video.addEventListener("pause", refresh);
   video.addEventListener("play", syncAssVisibility);
   track.oncuechange = () => {
     syncAssVisibility();
@@ -281,7 +282,7 @@ function createSubtitles(video: HTMLVideoElement, first: Cue) {
       video.removeEventListener("loadeddata", refresh);
       video.removeEventListener("seeking", refresh);
       video.removeEventListener("seeked", refresh);
-      video.removeEventListener("pause", syncAssVisibility);
+      video.removeEventListener("pause", refresh);
       video.removeEventListener("play", syncAssVisibility);
       track.oncuechange = null;
       video.removeEventListener("timeupdate", prune);
