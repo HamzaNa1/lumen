@@ -42,7 +42,7 @@ priv fn read_from_bridge(source:Loopback, method:str, range:str, correct:bool) -
 }
 
 priv fn bridge_bytes(mut stream:Socket, bytes:std.bytes.Bytes, from:u64, to:u64, count:u64) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
-    let end = pw.deadline(3000)
+    let end = pw.deadline(pw.NATIVE_TIMEOUT)
     let line = std.text.ascii_lower_str(read_through(mut stream,"\r\n\r\n",end)?)
     check(line.starts_with("http/1.1 206 ") && line.contains("\r\ncontent-range: bytes $from-${to-1}/${bytes.len()}\r\n") &&
         line.contains("\r\ncontent-length: ${to-from}\r\n"),"Bridge range response was $line.")?
