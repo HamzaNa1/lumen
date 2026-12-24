@@ -138,6 +138,7 @@ priv fn browser_visibility(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } f
     d.hidden(p,forward)?
     d.routes(p,[mock_code(path,503)])?
     d.press(p,hide,"Enter")?
+    d.observed(p,"requestFinished","PUT",path,1)?
     d.visible(p,pw.role("alert",""))?
     d.visible(p,hide)?
     d.routes(p,[mock_code(HOME_URL,503)])?
