@@ -71,6 +71,7 @@ priv fn offline_movie(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.P
     d.visible(p,offline)?
     d.visible(p,pw.role("listitem","Film"))?
     d.wait_for(p,containing(pw.role("listitem","Other"),"Waiting for the server"),"visible",pw.NATIVE_TIMEOUT)?
+    let _ = downloaded(mut d,p,other.id,1)?
     d.wait_for(p,pw.button("Play Other"),"visible",pw.NATIVE_TIMEOUT)?
     d.activate(p,"Play Other")?
     let controls = overlay_page(mut d,app)?

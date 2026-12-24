@@ -198,10 +198,9 @@ priv fn volume_is(mut d:pw.Driver, p:pw.Page, target:i64, muted:bool) needs { st
 }
 
 priv fn set_volume(mut d:pw.Driver, p:pw.Page, target:i64) needs { std.sys.Clock } fails { wire.Error } {
-    d.focus(p,pw.role("slider","Volume"))?
-    d.key(p,"End")?
-    let level = 100i64
-    while level > target { d.key(p,"PageDown")?; level -= 10 }
+    let slider = pw.dom("#volume")
+    d.perform(p,slider.assign("value","$target"))?
+    d.fire(p,slider,pw.construct("Event",["\"input\"",r#"{"bubbles":true}"#]))?
     volume_is(mut d,p,target,false)?
 }
 
