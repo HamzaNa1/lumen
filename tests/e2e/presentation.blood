@@ -1,5 +1,6 @@
 namespace qa
 
+@target(os: "windows")
 priv extern service Screen {
     fn memory_usage(handle:u64, @ptr mut counts:[u64], size:u32) -> i32 = "K32GetProcessMemoryInfo"
     fn open_pipe(@ptr path:[u16], access:u32, share:u32, attributes:u64, mode:u32, flags:u32, template:u64) -> u64 = "CreateFileW"

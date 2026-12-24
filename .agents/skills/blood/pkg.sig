@@ -1,8 +1,10 @@
-# Every public definition in the first-party packages under pkg/ (abi, audio, binfmt, bsqlite,
-# core (package blood_core),
-# csv, diff, fuzzy, git, http, image, kmeans, kv, md, objc, regex, shader,
-# tar, terminal, tls, tlsio, toml, ui, ui_authority, ui_doc, ui_handoff,
-# ui_render_plan, verify, walk, watch, xml, zip),
+# Every public definition in the first-party packages under pkg/ (abi, ansi, audio, audio.sfx, binfmt,
+# brotli, bsqlite, color, config, core (package blood_core), csv, diff, fuzzy, git, gpu,
+# grammar, grpc, http, http.tls, image, image.cabi, kmeans, kv, log, materials, math, math.tex, md,
+# mermaid, motion, noise, objc, parquet, pdf, pg, pool, proto, proto.gen, pty, regex,
+# schedule, shader, sql, sql.pg, sql.sqlite, svg, syntax, tar, terminal, time, timeline,
+# tls, tls.io, toml, tree_sitter, tui, ui, ui.authority, ui.desktop, ui.doc, ui.handoff, ui.inbox,
+# ui.render_plan, ui.terminal, ui.tokens, ui.web, verify, vt, walk, watch, xml, zip),
 # one line each, qualified by its namespace. This is an index for rg, not a reference: find a name
 # with rg -i 'WORD' skills/blood/pkg.sig, then read the definition (its /// docs, its attributes)
 # in pkg/ in this repo. Service and trait ops are qualified with their owner's name.
@@ -225,7 +227,7 @@ fn arrow.RecordBatch.column_by_name(b: RecordBatch, name: str) -> Option<view Ar
 fn arrow.RecordBatch.into_slice(move b: RecordBatch, offset: u64, len: u64) -> RecordBatch fails { Error }
 fn arrow.RecordBatch.slice(b: RecordBatch, offset: u64, len: u64) -> RecordBatch fails { Error }
 fn arrow.RecordBatch.project(b: RecordBatch, indices: [u64]) -> RecordBatch fails { Error }
-fn arrow.BatchLayout.from_parts(move schema: Schema, move columns: Vec<ColumnSpan>, num_rows: u64 ) -> BatchLayout
+fn arrow.BatchLayout.from_parts(move schema: Schema, move columns: Vec<ColumnSpan>, num_rows: u64 ) -> BatchLayout fails { Error }
 fn arrow.BatchLayout.num_rows(v: BatchLayout) -> u64
 fn arrow.BatchLayout.num_columns(v: BatchLayout) -> u64
 fn arrow.BatchLayout.schema(v: BatchLayout) -> view Schema from { v }
@@ -309,7 +311,7 @@ fn arrow.BufferView.as_bytes(v: BufferView) -> [u8] from { v }
 fn arrow.BufferView.slice(v: BufferView, start: u64, len: u64) -> BufferView from { v } fails { Error }
 fn arrow.BufferView.to_owned(v: BufferView) -> Buffer
 fn arrow.align_up(n: u64, align: u64) -> u64 fails { Error }
-fn arrow.pad_bytes_to(mut out: std.bytes.Bytes, align: u64)
+fn arrow.pad_bytes_to(mut out: std.bytes.Bytes, align: u64) requires align <= 1u64 || (align & (align - 1u64)) == 0u64
 fn arrow.checked_mul_u64(a: u64, b: u64) -> u64 fails { Error }
 fn arrow.checked_add_u64(a: u64, b: u64) -> u64 fails { Error }
 struct arrow.Int32Builder { priv values: std.bytes.Bytes priv nulls: NullBuilder priv len: u64 }
@@ -454,6 +456,8 @@ fn arrow.FbTable.get_i16(t: FbTable, voff: u64, default_val: i16) -> i16 fails {
 fn arrow.FbTable.get_i32(t: FbTable, voff: u64, default_val: i32) -> i32 fails { Error }
 fn arrow.FbTable.get_i64(t: FbTable, voff: u64, default_val: i64) -> i64 fails { Error }
 fn arrow.FbTable.get_table(t: FbTable, voff: u64) -> Option<FbTable> from { t } fails { Error }
+fn arrow.FbTable.get_str_bytes(t: FbTable, voff: u64) -> Option<[u8]> from { t } fails { Error }
+fn arrow.FbTable.get_str_bounded(t: FbTable, voff: u64, max_len: u64) -> Option<str> fails { Error }
 fn arrow.FbTable.get_str(t: FbTable, voff: u64) -> Option<str> fails { Error }
 fn arrow.FbTable.get_vec_header(t: FbTable, voff: u64, elem_size: u64) -> Option<(u64, u64)> fails { Error }
 fn arrow.FbTable.vec_table_at(t: FbTable, data_start: u64, count: u64, idx: u64) -> FbTable from { t } fails { Error }
@@ -490,7 +494,7 @@ fn arrow.FileWriter.write_batch(mut w: FileWriter, batch: RecordBatch) fails { E
 fn arrow.FileWriter.finish(move w: FileWriter) -> std.bytes.Bytes fails { Error }
 fn arrow.write_file(schema: Schema, batches: [RecordBatch]) -> std.bytes.Bytes fails { Error }
 fn arrow.write_file_with(schema: Schema, batches: [RecordBatch], options: IpcWriteOptions) -> std.bytes.Bytes fails { Error }
-struct arrow.FileReader { priv schema: Schema priv record_blocks: Vec<FileBlock> priv dicts: Vec<DictEntry> priv footer_start: u64 priv options: IpcReadOptions priv scratch: IpcDecompressScratch }
+struct arrow.FileReader { priv schema: Schema priv record_blocks: Vec<FileBlock> priv dicts: Vec<DictEntry> priv dict_meta_bytes: u64 priv dict_data_bytes: u64 priv footer_start: u64 priv options: IpcReadOptions priv scratch: IpcDecompressScratch }
 fn arrow.FileReader.new(src: [u8]) -> FileReader fails { Error }
 fn arrow.FileReader.with_options(src: [u8], options: IpcReadOptions) -> FileReader fails { Error }
 fn arrow.FileReader.schema(r: FileReader) -> view Schema from { r }
@@ -515,7 +519,7 @@ fn arrow.write_encapsulated_message(mut out: std.bytes.Bytes, fb_bytes: [u8], bo
 fn arrow.write_schema_message(mut out: std.bytes.Bytes, schema: Schema, options: IpcWriteOptions ) -> (u64, u64) fails { Error }
 fn arrow.write_dictionary_message(mut out: std.bytes.Bytes, dict_id: i64, values: Array, is_delta: bool, options: IpcWriteOptions, mut scratch: IpcCompressScratch ) -> (u64, u64) fails { Error }
 enum arrow.DictionaryPolicy { AllowReplacement ForbidReplacement }
-struct arrow.EmittedDict { pub id: i64 pub len: u64 pub raw_bytes: std.bytes.Bytes }
+struct arrow.EmittedDict { pub id: i64 pub len: u64 pub value_type: DataType pub raw_bytes: std.bytes.Bytes priv generation: u64 = 1u64 priv dep_gens: Vec<(i64, u64)> = [] }
 fn arrow.write_batch_dictionaries_with(mut out: std.bytes.Bytes, batch: RecordBatch, options: IpcWriteOptions, policy: DictionaryPolicy, mut scratch: IpcCompressScratch, mut dict_blocks: std.bytes.Bytes, mut emitted: Vec<EmittedDict> ) fails { Error }
 fn arrow.write_batch_dictionaries(mut out: std.bytes.Bytes, batch: RecordBatch, options: IpcWriteOptions, mut scratch: IpcCompressScratch, mut dict_blocks: std.bytes.Bytes, mut emitted: Vec<EmittedDict> ) fails { Error }
 fn arrow.write_record_batch_message(mut out: std.bytes.Bytes, batch: RecordBatch, options: IpcWriteOptions, mut scratch: IpcCompressScratch ) -> (u64, u64) fails { Error }
@@ -523,6 +527,7 @@ fn arrow.decode_record_batch_ipc(schema: Schema, rb_tbl: FbTable, body: [u8], op
 fn arrow.apply_dictionary_batch_ipc(schema: Schema, db_tbl: FbTable, body: [u8], options: IpcReadOptions, mut scratch: IpcDecompressScratch, mut dicts: Vec<DictEntry> ) fails { Error }
 fn arrow.decode_batch_layout_ipc(schema: Schema, rb_tbl: FbTable, ipc_bytes: [u8], body_start: u64, body_len: u64 ) -> BatchLayout fails { Error }
 fn arrow.decode_schema_fb(st: FbTable) -> Schema fails { Error }
+fn arrow.decode_schema_fb_with_limit(st: FbTable, max_str_bytes: u64) -> Schema fails { Error }
 fn arrow.encode_schema_fb(mut b: FbBuilder, schema: Schema, has_compression: bool) -> u32 fails { Error }
 struct arrow.StreamWriter { priv schema: Schema priv options: IpcWriteOptions priv out: std.bytes.Bytes priv scratch: IpcCompressScratch priv emitted_dicts: Vec<EmittedDict> priv finished: bool }
 fn arrow.StreamWriter.new(move schema: Schema) -> StreamWriter fails { Error }
@@ -531,7 +536,7 @@ fn arrow.StreamWriter.write_batch(mut w: StreamWriter, batch: RecordBatch) fails
 fn arrow.StreamWriter.finish(move w: StreamWriter) -> std.bytes.Bytes
 fn arrow.write_stream(schema: Schema, batches: [RecordBatch]) -> std.bytes.Bytes fails { Error }
 fn arrow.write_stream_with(schema: Schema, batches: [RecordBatch], options: IpcWriteOptions) -> std.bytes.Bytes fails { Error }
-struct arrow.StreamReader { priv schema: Schema priv pos: u64 priv options: IpcReadOptions priv scratch: IpcDecompressScratch priv dicts: Vec<DictEntry> priv done: bool }
+struct arrow.StreamReader { priv schema: Schema priv pos: u64 priv options: IpcReadOptions priv scratch: IpcDecompressScratch priv dicts: Vec<DictEntry> priv dict_meta_bytes: u64 priv dict_data_bytes: u64 priv delta_work: u64 priv done: bool }
 fn arrow.StreamReader.new(src: [u8]) -> StreamReader fails { Error }
 fn arrow.StreamReader.with_options(src: [u8], options: IpcReadOptions) -> StreamReader fails { Error }
 fn arrow.StreamReader.schema(r: StreamReader) -> view Schema from { r }
@@ -539,7 +544,7 @@ fn arrow.StreamReader.next_batch(mut r: StreamReader, src: [u8]) -> Option<Recor
 fn arrow.StreamReader.next_layout(mut r: StreamReader, src: [u8]) -> Option<BatchLayout> fails { Error }
 fn arrow.read_stream(src: [u8]) -> (Schema, Vec<RecordBatch>) fails { Error }
 fn arrow.read_stream_with(src: [u8], options: IpcReadOptions) -> (Schema, Vec<RecordBatch>) fails { Error }
-const arrow.MAX_NESTING_DEPTH: u64 = 64u64
+const arrow.MAX_NESTING_DEPTH: u64 = 64
 enum arrow.TimeUnit { Second Millisecond Microsecond Nanosecond }
 enum arrow.DictKeyType { Int8 Int16 Int32 Int64 UInt8 UInt16 UInt32 UInt64 }
 struct arrow.MetadataEntry { pub key: str pub value: str }
@@ -556,7 +561,7 @@ fn arrow.Schema.project(s: Schema, indices: [u64]) -> Schema fails { Error }
 fn arrow.DataType.primitive_byte_width(dt: DataType) -> Option<u64>
 fn arrow.DictKeyType.to_data_type(k: DictKeyType) -> DataType
 fn arrow.DictKeyType.byte_width(k: DictKeyType) -> u64
-fn arrow.DataType.validate(dt: DataType, depth: u64) fails { Error }
+fn arrow.DataType.validate(dt: DataType) fails { Error }
 fn arrow.Schema.validate(s: Schema) fails { Error }
 const audio.SR: u32 = 48000u32
 const audio.SR_F32: f32 = 48000.0
@@ -706,7 +711,7 @@ const audio.PLUCK_POOL_MAX: u64 = 16
 const audio.CHIP_POOL_MAX: u64 = 16
 const audio.DRUM_DEFAULTS: [f32; 4] = [0.70, 0.78, 0.16, 0.35]
 struct audio.StudioControls { drum: [f32; 4] = DRUM_DEFAULTS drum_target: [f32; 4] = DRUM_DEFAULTS sub_warm: f32 = 0.68 sub_grit: f32 = 0.24 sub_bright: f32 = 0.55 fm_rev_send: f32 = 0.44 fm_dly_send: f32 = 0.32 modal_rev_send: f32 = 0.22 reese_rev_send: f32 = 0.10 send_mul: f32 = 1.0 glass_mul: f32 = 1.0 }
-struct audio.Studio { priv ctl: StudioControls = StudioControls {} priv drums: HybridDrumRack priv drum_shaper: TransientShaper priv drum_sat: TapeSaturator  priv sub: WarmSubOsc priv sub_ladder: LadderFilter priv sub_sat: TapeSaturator pub sub_gain: f32  priv fm_voices: Vec<FmVoice> pub fm_gain: f32  priv modal_voices: Vec<ModalVoice>  priv vocal_voices: Vec<VocalVoice> pub vocal_gain: f32  priv pluck_voices: Vec<PluckVoice> pub pluck_gain: f32  priv chip_voices: Vec<ChipVoice> pub chip_gain: f32  priv reese: ReeseBass pub reese_gain: f32 priv cinema_drum: CinemaDrum priv braam: BraamHorn priv autos: AutoLanes priv swells: SwellBank  priv riser: TensionRiser priv ducker: SidechainDucker priv pump_db: f32 priv reverb: HouseholderFdnReverb priv delay: PingPongDelay pub grit_fx: GritFx priv grit_enabled: bool priv mono_low: MonoBassCrossover priv glue: GlueCompressor  priv events: Vec<ScheduledEvent> priv ev_cursor: u64 priv next_frame: u64 }
+struct audio.Studio { priv ctl: StudioControls = StudioControls {} priv drums: HybridDrumRack priv drum_shaper: TransientShaper priv drum_sat: TapeSaturator priv sub: WarmSubOsc priv sub_ladder: LadderFilter priv sub_sat: TapeSaturator pub sub_gain: f32 priv fm_voices: Vec<FmVoice> pub fm_gain: f32 priv modal_voices: Vec<ModalVoice> priv vocal_voices: Vec<VocalVoice> pub vocal_gain: f32 priv pluck_voices: Vec<PluckVoice> pub pluck_gain: f32 priv chip_voices: Vec<ChipVoice> pub chip_gain: f32 priv reese: ReeseBass pub reese_gain: f32 priv cinema_drum: CinemaDrum priv braam: BraamHorn priv autos: AutoLanes priv swells: SwellBank priv riser: TensionRiser priv ducker: SidechainDucker priv pump_db: f32 priv reverb: HouseholderFdnReverb priv delay: PingPongDelay pub grit_fx: GritFx priv grit_enabled: bool priv mono_low: MonoBassCrossover priv glue: GlueCompressor priv events: Vec<ScheduledEvent> priv ev_cursor: u64 priv next_frame: u64 }
 fn audio.Studio.new(pump_db: f32, bpm: f64) -> Studio
 fn audio.Studio.set_space(mut st: Studio, t60_s: f32, predelay_ms: f32, damp: f32, size: f32)
 fn audio.Studio.set_grit(mut st: Studio, bits: f32, downsample: f32, drive: f32, chorus_mix: f32)
@@ -740,7 +745,6 @@ const audio.TP_FIR_P3: [f64; 12] = [0.0, 0.003248952176, -0.012621257018, 0.0351
 struct audio.LufsStats { integrated_lufs: f32 max_momentary_lufs: f32 lra_lu: f32 true_peak_dbtp: f32 clipped_samples: u64 }
 fn audio.measure_lufs(samples: [f32], sr: u32) -> LufsStats
 const audio.LIM_LA: u64 = 192
-const audio.LIM_RING: u64 = 256
 const audio.LIM_MASK: u64 = 255
 const audio.LIM_MA: u64 = 90
 const audio.DEC_FRAMES: u64 = 16
@@ -824,7 +828,7 @@ fn audio.StereoConvolver.ir_len(c: StereoConvolver) -> u64
 fn audio.StereoConvolver.reset(mut c: StereoConvolver)
 fn audio.StereoConvolver.process_stereo(mut c: StereoConvolver, in_l: [f32], in_r: [f32], mut out_l: Vec<f32>, mut out_r: Vec<f32>,)
 fn audio.StereoConvolver.process_buffer(mut c: StereoConvolver, in_l: [f32], in_r: [f32], tail: bool,) -> Buffer
-struct audio.GritFx { priv bits: f32 priv quant_levels: f32 priv downsample: f32 priv hold_step: f32 priv hold_acc: f32 priv hold_l: f32 priv hold_r: f32 priv latched: bool  priv drive: f32 priv sat: TapeSaturator  priv chorus_mix: f32 priv chorus_rate_hz: f32 priv chorus_depth_samps: f32 priv lfo_phase: f32 priv buf_l: Vec<f32> priv buf_r: Vec<f32> priv head: u64 }
+struct audio.GritFx { priv bits: f32 priv quant_levels: f32 priv downsample: f32 priv hold_step: f32 priv hold_acc: f32 priv hold_l: f32 priv hold_r: f32 priv latched: bool priv drive: f32 priv sat: TapeSaturator priv chorus_mix: f32 priv chorus_rate_hz: f32 priv chorus_depth_samps: f32 priv lfo_phase: f32 priv buf_l: Vec<f32> priv buf_r: Vec<f32> priv head: u64 }
 fn audio.GritFx.new(bits: f32, downsample: f32, drive: f32, chorus_mix: f32) -> GritFx
 fn audio.GritFx.default() -> GritFx
 fn audio.GritFx.set_params(mut fx: GritFx, bits: f32, downsample: f32, drive: f32, chorus_mix: f32)
@@ -976,7 +980,7 @@ fn audio.AnalogPolySynth.set_pitch_bend(mut s: AnalogPolySynth, semitones: f32)
 fn audio.AnalogPolySynth.step_stereo(mut s: AnalogPolySynth) -> (f32, f32)
 fn audio.AnalogPolySynth.render_stereo_add(mut s: AnalogPolySynth, mut out_lr: [f32], frames: u64)
 enum audio.LfoShape { Sine Tri SampleHold }
-struct audio.AnalogPatch { osc1_shape: OscShape = OscShape.Saw osc1_level: f32 = 0.65 osc1_pw: f32 = 0.50 osc1_semi: f32 = 0.0 osc1_detune: f32 = 0.0  osc2_shape: OscShape = OscShape.Saw osc2_level: f32 = 0.50 osc2_pw: f32 = 0.50 osc2_semi: f32 = 0.0 osc2_detune: f32 = 7.0  sub_oct: u8 = 1u8 sub_shape: OscShape = OscShape.Pulse sub_level: f32 = 0.35  noise_level: f32 = 0.0 noise_pink: f32 = 0.60  unison: u8 = 1u8 unison_detune: f32 = 10.0 unison_spread: f32 = 0.65  hpf_cutoff_hz: f32 = 0.0 hpf_res: f32 = 0.0 hpf_env_oct: f32 = 0.0  lpf_cutoff_hz: f32 = 1200.0 lpf_res: f32 = 0.25 lpf_drive: f32 = 1.35 lpf_keytrack: f32 = 0.45 lpf_vel_oct: f32 = 1.0 lpf_env_oct: f32 = 2.0  amp_attack_ms: f32 = 8.0 amp_decay_ms: f32 = 240.0 amp_sustain: f32 = 0.78 amp_release_ms: f32 = 220.0  mod_attack_ms: f32 = 8.0 mod_decay_ms: f32 = 320.0 mod_sustain: f32 = 0.25 mod_release_ms: f32 = 240.0 mod_pitch_st: f32 = 0.0  lfo1_shape: LfoShape = LfoShape.Sine lfo1_rate_hz: f32 = 5.0 lfo1_sync: bool = false lfo1_delay_ms: f32 = 0.0 lfo1_pitch_cents: f32 = 0.0 lfo1_pwm: f32 = 0.0 lfo1_cutoff_oct: f32 = 0.0  lfo2_shape: LfoShape = LfoShape.Tri lfo2_rate_hz: f32 = 0.65 lfo2_sync: bool = false lfo2_pitch_cents: f32 = 0.0 lfo2_pwm: f32 = 0.0 lfo2_cutoff_oct: f32 = 0.0  mod_wheel_pitch_cents: f32 = 24.0 mod_wheel_cutoff_oct: f32 = 0.60  glide_ms: f32 = 0.0 drift: f32 = 0.35 drift_cents: f32 = 5.5 pan_spread: f32 = 0.30 vel_amp: f32 = 0.70 gain: f32 = 0.36 }
+struct audio.AnalogPatch { osc1_shape: OscShape = OscShape.Saw osc1_level: f32 = 0.65 osc1_pw: f32 = 0.50 osc1_semi: f32 = 0.0 osc1_detune: f32 = 0.0 osc2_shape: OscShape = OscShape.Saw osc2_level: f32 = 0.50 osc2_pw: f32 = 0.50 osc2_semi: f32 = 0.0 osc2_detune: f32 = 7.0 sub_oct: u8 = 1u8 sub_shape: OscShape = OscShape.Pulse sub_level: f32 = 0.35 noise_level: f32 = 0.0 noise_pink: f32 = 0.60 unison: u8 = 1u8 unison_detune: f32 = 10.0 unison_spread: f32 = 0.65 hpf_cutoff_hz: f32 = 0.0 hpf_res: f32 = 0.0 hpf_env_oct: f32 = 0.0 lpf_cutoff_hz: f32 = 1200.0 lpf_res: f32 = 0.25 lpf_drive: f32 = 1.35 lpf_keytrack: f32 = 0.45 lpf_vel_oct: f32 = 1.0 lpf_env_oct: f32 = 2.0 amp_attack_ms: f32 = 8.0 amp_decay_ms: f32 = 240.0 amp_sustain: f32 = 0.78 amp_release_ms: f32 = 220.0 mod_attack_ms: f32 = 8.0 mod_decay_ms: f32 = 320.0 mod_sustain: f32 = 0.25 mod_release_ms: f32 = 240.0 mod_pitch_st: f32 = 0.0 lfo1_shape: LfoShape = LfoShape.Sine lfo1_rate_hz: f32 = 5.0 lfo1_sync: bool = false lfo1_delay_ms: f32 = 0.0 lfo1_pitch_cents: f32 = 0.0 lfo1_pwm: f32 = 0.0 lfo1_cutoff_oct: f32 = 0.0 lfo2_shape: LfoShape = LfoShape.Tri lfo2_rate_hz: f32 = 0.65 lfo2_sync: bool = false lfo2_pitch_cents: f32 = 0.0 lfo2_pwm: f32 = 0.0 lfo2_cutoff_oct: f32 = 0.0 mod_wheel_pitch_cents: f32 = 24.0 mod_wheel_cutoff_oct: f32 = 0.60 glide_ms: f32 = 0.0 drift: f32 = 0.35 drift_cents: f32 = 5.5 pan_spread: f32 = 0.30 vel_amp: f32 = 0.70 gain: f32 = 0.36 }
 fn audio.AnalogPatch.default() -> AnalogPatch
 fn audio.AnalogPatch.moog_lead_or_bass() -> AnalogPatch
 fn audio.AnalogPatch.cs80_brass_pad() -> AnalogPatch
@@ -994,7 +998,7 @@ fn audio.AnalogLfo.step(mut lfo: AnalogLfo, shape: LfoShape, rate_hz: f32, sr: f
 struct audio.PinkNoise { b0: f32 = 0.0 b1: f32 = 0.0 b2: f32 = 0.0 }
 fn audio.PinkNoise.step(mut pn: PinkNoise, white: f32) -> f32
 const audio.BRAAM_MIN_FRAMES: u64 = 128
-struct audio.BraamHorn { active: bool = false gate: bool = false cur_oct: f32 = 5.6147 target_oct: f32 = 5.6147 glide_c: f32 = 0.004  sub_phase: f32 = 0.0 ph_a: simd<f32, 4> = std.simd.f32x4.from_array([0.0, 0.27, 0.53, 0.79]) ph_b: simd<f32, 4> = std.simd.f32x4.from_array([0.13, 0.64, 0.38, 0.91]) ratios_a: simd<f32, 4> = std.simd.f32x4.splat(1.0) ratios_b: simd<f32, 4> = std.simd.f32x4.splat(2.0) tension_mix: f32 = 0.0  rem_frames: u64 = 0 swell_pos: u64 = 0 swell_frames: u64 = 24000 swell_env: f32 = 0.0 lip_env: f32 = 0.0 lip_decay: f32 = 0.9988 amp_env: f32 = 0.0 att_c: f32 = 0.004 rel_c: f32 = 0.00095 breath_lfo: f32 = 0.0  vel: f32 = 0.9 grit: f32 = 0.55 room_send: f32 = 0.45 key_track: f32 = 0.35 bell_flare: f32 = 0.22 breath_amt: f32 = 0.10 rng: u64 = 0xB4AA_0001u64 breath_hp: CytomicSvf = CytomicSvf {} breath_lp: CytomicSvf = CytomicSvf {} flare_lp_l: f32 = 0.0 flare_lp_r: f32 = 0.0  steep_dn_l: HalfbandPoly = HalfbandPoly {} steep_dn_r: HalfbandPoly = HalfbandPoly {} ms_cut: MidSideLowCut = MidSideLowCut {} lad_l: LadderFilter = LadderFilter {} lad_r: LadderFilter = LadderFilter {} sat: TapeSaturator = TapeSaturator {} post_side: Hp4 = Hp4 {} rev_lp_l: f32 = 0.0 rev_lp_r: f32 = 0.0 }
+struct audio.BraamHorn { active: bool = false gate: bool = false cur_oct: f32 = 5.6147 target_oct: f32 = 5.6147 glide_c: f32 = 0.004 sub_phase: f32 = 0.0 ph_a: simd<f32, 4> = std.simd.f32x4.from_array([0.0, 0.27, 0.53, 0.79]) ph_b: simd<f32, 4> = std.simd.f32x4.from_array([0.13, 0.64, 0.38, 0.91]) ratios_a: simd<f32, 4> = std.simd.f32x4.splat(1.0) ratios_b: simd<f32, 4> = std.simd.f32x4.splat(2.0) tension_mix: f32 = 0.0 rem_frames: u64 = 0 swell_pos: u64 = 0 swell_frames: u64 = 24000 swell_env: f32 = 0.0 lip_env: f32 = 0.0 lip_decay: f32 = 0.9988 amp_env: f32 = 0.0 att_c: f32 = 0.004 rel_c: f32 = 0.00095 breath_lfo: f32 = 0.0 vel: f32 = 0.9 grit: f32 = 0.55 room_send: f32 = 0.45 key_track: f32 = 0.35 bell_flare: f32 = 0.22 breath_amt: f32 = 0.10 rng: u64 = 0xB4AA_0001u64 breath_hp: CytomicSvf = CytomicSvf {} breath_lp: CytomicSvf = CytomicSvf {} flare_lp_l: f32 = 0.0 flare_lp_r: f32 = 0.0 steep_dn_l: HalfbandPoly = HalfbandPoly {} steep_dn_r: HalfbandPoly = HalfbandPoly {} ms_cut: MidSideLowCut = MidSideLowCut {} lad_l: LadderFilter = LadderFilter {} lad_r: LadderFilter = LadderFilter {} sat: TapeSaturator = TapeSaturator {} post_side: Hp4 = Hp4 {} rev_lp_l: f32 = 0.0 rev_lp_r: f32 = 0.0 }
 fn audio.BraamHorn.new() -> BraamHorn
 fn audio.BraamHorn.set_character(mut br: BraamHorn, key_track: f32, bell_flare: f32, breath: f32)
 fn audio.BraamHorn.reset(mut br: BraamHorn)
@@ -1010,7 +1014,7 @@ fn audio.ChipOsc.step_pulse(mut osc: ChipOsc, freq_hz: f32, duty: ChipDuty) -> f
 fn audio.ChipOsc.step_triangle(mut osc: ChipOsc, freq_hz: f32) -> f32
 fn audio.ChipOsc.step_noise(mut osc: ChipOsc, freq_hz: f32, metallic: bool) -> f32
 fn audio.ChipOsc.step(mut osc: ChipOsc, wave: ChipWave, freq_hz: f32, duty: ChipDuty) -> f32
-struct audio.ChipVoice { priv active: bool = false priv gate: bool = false priv age: u32 = 0u32 priv rem_frames: u64 = 0  priv wave: ChipWave = ChipWave.Pulse priv duty: ChipDuty = ChipDuty.Duty25 priv osc: ChipOsc = ChipOsc {}  priv base_hz: f32 = 440.0 priv glide_ratio: f64 = 1.0 priv glide_step: f64 = 1.0 priv glide_rem: u64 = 0  priv arp_dt: f32 = 0.0 priv arp_acc: f32 = 0.0 priv arp_idx: u32 = 0u32 priv arp_ratios: [f32; 3] = [1.0, 1.0, 1.0] priv arp_on: bool = false  priv amp_env: f32 = 0.0 priv att_inc: f32 = 0.02 priv attacking: bool = true priv dec_c: f32 = 0.0 priv sustain: f32 = 1.0 priv rel_c: f32 = 0.002  priv pan_l: f32 = 1.0 priv pan_r: f32 = 1.0 priv room_send: f32 = 0.12 priv dly_send: f32 = 0.10 }
+struct audio.ChipVoice { priv active: bool = false priv gate: bool = false priv age: u32 = 0u32 priv rem_frames: u64 = 0 priv wave: ChipWave = ChipWave.Pulse priv duty: ChipDuty = ChipDuty.Duty25 priv osc: ChipOsc = ChipOsc {} priv base_hz: f32 = 440.0 priv glide_ratio: f64 = 1.0 priv glide_step: f64 = 1.0 priv glide_rem: u64 = 0 priv arp_dt: f32 = 0.0 priv arp_acc: f32 = 0.0 priv arp_idx: u32 = 0u32 priv arp_ratios: [f32; 3] = [1.0, 1.0, 1.0] priv arp_on: bool = false priv amp_env: f32 = 0.0 priv att_inc: f32 = 0.02 priv attacking: bool = true priv dec_c: f32 = 0.0 priv sustain: f32 = 1.0 priv rel_c: f32 = 0.002 priv pan_l: f32 = 1.0 priv pan_r: f32 = 1.0 priv room_send: f32 = 0.12 priv dly_send: f32 = 0.10 }
 fn audio.ChipVoice.new() -> ChipVoice
 fn audio.ChipVoice.reset(mut v: ChipVoice)
 fn audio.pick_chip_voice(voices: [ChipVoice]) -> u64
@@ -1018,7 +1022,7 @@ fn audio.ChipVoice.trigger(mut v: ChipVoice, wave: ChipWave, duty: ChipDuty, fre
 fn audio.ChipVoice.current_hz(v: ChipVoice) -> f32
 fn audio.ChipVoice.step(mut v: ChipVoice) -> (f32, f32)
 struct audio.SubPhaseLock { locked: bool = false phase: f32 = 0.0 chain_cycles: f64 = 0.0 }
-struct audio.CinemaDrumVoice { active: bool = false age: u32 = 0u32 max_frames: u32 = 0u32  root_hz: f32 = 49.0 cur_hz: f64 = 340.0 r_stage1: f64 = 0.9973 r_stage2: f64 = 0.99945 r_stage3: f64 = 0.99978  mode_ph: simd<f32, 4> = std.simd.f32x4.splat(0.0) mode_env: simd<f32, 4> = std.simd.f32x4.splat(0.0) mode_decay: simd<f32, 4> = std.simd.f32x4.splat(0.999) mode_weights: simd<f32, 4> = std.simd.f32x4.splat(0.0)  thud_env: f32 = 0.0 thud_decay: f32 = 0.998 crack_env: f32 = 0.0 crack_decay: f32 = 0.996 thud_gain: f32 = 0.0 crack_gain: f32 = 0.0 crack_lp_l: f32 = 0.0 crack_lp_r: f32 = 0.0  thud_svf: CytomicSvf = CytomicSvf {} crack_svf_l: CytomicSvf = CytomicSvf {} crack_svf_r: CytomicSvf = CytomicSvf {}  up: HalfbandPoly = HalfbandPoly {} dn: HalfbandPoly = HalfbandPoly {} dc_x: f32 = 0.0 dc_y: f32 = 0.0 last_out_l: f32 = 0.0 last_out_r: f32 = 0.0  vel_gain: f32 = 1.0 punch: f32 = 0.8 grit: f32 = 0.45 room_send: f32 = 0.35 rng_l: u64 = 0xC14E_A001u64 rng_r: u64 = 0xC14E_B002u64 }
+struct audio.CinemaDrumVoice { active: bool = false age: u32 = 0u32 max_frames: u32 = 0u32 root_hz: f32 = 49.0 cur_hz: f64 = 340.0 r_stage1: f64 = 0.9973 r_stage2: f64 = 0.99945 r_stage3: f64 = 0.99978 mode_ph: simd<f32, 4> = std.simd.f32x4.splat(0.0) mode_env: simd<f32, 4> = std.simd.f32x4.splat(0.0) mode_decay: simd<f32, 4> = std.simd.f32x4.splat(0.999) mode_weights: simd<f32, 4> = std.simd.f32x4.splat(0.0) thud_env: f32 = 0.0 thud_decay: f32 = 0.998 crack_env: f32 = 0.0 crack_decay: f32 = 0.996 thud_gain: f32 = 0.0 crack_gain: f32 = 0.0 crack_lp_l: f32 = 0.0 crack_lp_r: f32 = 0.0 thud_svf: CytomicSvf = CytomicSvf {} crack_svf_l: CytomicSvf = CytomicSvf {} crack_svf_r: CytomicSvf = CytomicSvf {} up: HalfbandPoly = HalfbandPoly {} dn: HalfbandPoly = HalfbandPoly {} dc_x: f32 = 0.0 dc_y: f32 = 0.0 last_out_l: f32 = 0.0 last_out_r: f32 = 0.0 vel_gain: f32 = 1.0 punch: f32 = 0.8 grit: f32 = 0.45 room_send: f32 = 0.35 rng_l: u64 = 0xC14E_A001u64 rng_r: u64 = 0xC14E_B002u64 }
 struct audio.CinemaDrum { voices: [CinemaDrumVoice; 4] = [CinemaDrumVoice {}; 4] drained: bool = true steal_l: f32 = 0.0 steal_r: f32 = 0.0 hall_lp_l: f32 = 0.0 hall_lp_r: f32 = 0.0 }
 fn audio.CinemaDrum.new() -> CinemaDrum
 fn audio.CinemaDrum.reset(mut drum: CinemaDrum)
@@ -1084,7 +1088,7 @@ struct audio.FormantBand { x1: f32 = 0.0 x2: f32 = 0.0 y1: f32 = 0.0 y2: f32 = 0
 fn audio.FormantBand.set(mut b: FormantBand, fc: f32, bw: f32, gain: f32, snap: bool)
 fn audio.FormantBand.reset(mut b: FormantBand)
 fn audio.FormantBand.step(mut b: FormantBand, x: f32) -> f32
-struct audio.VocalVoice { priv active: bool = false priv gate: bool = false priv age: u32 = 0u32 priv rem_frames: u64 = 0 priv total_frames: u64 = 1  priv base_hz: f32 = 220.0 priv detune_l: f32 = 1.0 priv detune_r: f32 = 1.0 priv glide_ratio: f64 = 1.0 priv glide_step: f64 = 1.0 priv glide_rem: u64 = 0  priv osc_l: PolyBlepOsc = PolyBlepOsc {} priv osc_r: PolyBlepOsc = PolyBlepOsc {} priv pls_l: PolyBlepOsc = PolyBlepOsc {} priv pls_r: PolyBlepOsc = PolyBlepOsc {} priv tilt_l: f32 = 0.0 priv tilt_r: f32 = 0.0 priv tilt_c: f32 = 0.35  priv vib_phase: f32 = 0.0 priv vib_dt: f32 = 0.0 priv vib_cents: f32 = 0.0 priv vib_bloom: f32 = 0.0  priv vowel_a: Vowel = Vowel.A priv vowel_b: Vowel = Vowel.A priv morph_end: f32 = 1.0 priv part: Option<VoicePart> = .None priv flt_l: FormantFilter = FormantFilter.zero() priv flt_r: FormantFilter = FormantFilter.zero() priv f5_l: FormantBand = FormantBand {} priv f5_r: FormantBand = FormantBand {} priv breath_tilt: f32 = 0.55 priv breath_lp_c: f32 = 0.52 priv breath_hp_l: f32 = 0.0 priv breath_hp_r: f32 = 0.0 priv breath_lp_l: f32 = 0.0 priv breath_lp_r: f32 = 0.0  priv amp_env: f32 = 0.0 priv att_c: f32 = 0.002 priv rel_c: f32 = 0.0005 priv breath: f32 = 0.12 priv pan_l: f32 = 1.0 priv pan_r: f32 = 1.0 priv room_send: f32 = 0.45 priv dly_send: f32 = 0.14 priv rng: u64 = 0x70CA_1001u64 }
+struct audio.VocalVoice { priv active: bool = false priv gate: bool = false priv age: u32 = 0u32 priv rem_frames: u64 = 0 priv total_frames: u64 = 1 priv base_hz: f32 = 220.0 priv detune_l: f32 = 1.0 priv detune_r: f32 = 1.0 priv glide_ratio: f64 = 1.0 priv glide_step: f64 = 1.0 priv glide_rem: u64 = 0 priv osc_l: PolyBlepOsc = PolyBlepOsc {} priv osc_r: PolyBlepOsc = PolyBlepOsc {} priv pls_l: PolyBlepOsc = PolyBlepOsc {} priv pls_r: PolyBlepOsc = PolyBlepOsc {} priv tilt_l: f32 = 0.0 priv tilt_r: f32 = 0.0 priv tilt_c: f32 = 0.35 priv vib_phase: f32 = 0.0 priv vib_dt: f32 = 0.0 priv vib_cents: f32 = 0.0 priv vib_bloom: f32 = 0.0 priv vowel_a: Vowel = Vowel.A priv vowel_b: Vowel = Vowel.A priv morph_end: f32 = 1.0 priv part: Option<VoicePart> = .None priv flt_l: FormantFilter = FormantFilter.zero() priv flt_r: FormantFilter = FormantFilter.zero() priv f5_l: FormantBand = FormantBand {} priv f5_r: FormantBand = FormantBand {} priv breath_tilt: f32 = 0.55 priv breath_lp_c: f32 = 0.52 priv breath_hp_l: f32 = 0.0 priv breath_hp_r: f32 = 0.0 priv breath_lp_l: f32 = 0.0 priv breath_lp_r: f32 = 0.0 priv amp_env: f32 = 0.0 priv att_c: f32 = 0.002 priv rel_c: f32 = 0.0005 priv breath: f32 = 0.12 priv pan_l: f32 = 1.0 priv pan_r: f32 = 1.0 priv room_send: f32 = 0.45 priv dly_send: f32 = 0.14 priv rng: u64 = 0x70CA_1001u64 }
 fn audio.VocalVoice.new() -> VocalVoice
 fn audio.VocalVoice.reset(mut v: VocalVoice)
 fn audio.VocalVoice.new_part(part: VoicePart) -> VocalVoice
@@ -1102,7 +1106,7 @@ fn audio.pick_modal_voice(voices: [ModalVoice]) -> u64
 fn audio.modal_material_ratios(mat: ModalMaterial) -> [f32; 16]
 fn audio.ModalVoice.trigger(mut m: ModalVoice, mat: ModalMaterial, base_hz: f32, vel: f32, pan: f32, tight: f32, bright: f32, seed: u64,)
 fn audio.ModalVoice.step(mut m: ModalVoice, inject_denorm: bool) -> (f32, f32)
-struct audio.PluckVoice { priv ring: Vec<f32> priv head: u64 priv delay_int: u64 priv comb_delay: u64 priv comb_norm: f32 priv active: bool priv age: u32 priv life_rem: u32  priv ap_c: f32 priv ap_x1: f32 priv ap_y1: f32 priv rho: f32 priv s_half: f32 priv s_mid: f32  priv pan_l: f32 priv pan_r: f32 priv room_send: f32 priv dly_send: f32 priv haas_1: f32 priv haas_2: f32 }
+struct audio.PluckVoice { priv ring: Vec<f32> priv head: u64 priv delay_int: u64 priv comb_delay: u64 priv comb_norm: f32 priv active: bool priv age: u32 priv life_rem: u32 priv ap_c: f32 priv ap_x1: f32 priv ap_y1: f32 priv rho: f32 priv s_half: f32 priv s_mid: f32 priv pan_l: f32 priv pan_r: f32 priv room_send: f32 priv dly_send: f32 priv haas_1: f32 priv haas_2: f32 }
 fn audio.PluckVoice.new() -> PluckVoice
 fn audio.new_pluck_pool(count: u64) -> Vec<PluckVoice>
 fn audio.pick_pluck_voice(voices: [PluckVoice]) -> u64
@@ -1776,7 +1780,7 @@ fn binfmt.find_ascii_strings(bytes: [u8], min_len: u64) -> Vec<FoundString>
 fn binfmt.find_utf16_strings(bytes: [u8], min_len: u64) -> Vec<FoundString>
 fn binfmt.find_strings(bytes: [u8], min_len: u64) -> Vec<FoundString>
 fn binfmt.scan_leaks(bytes: [u8], needles: [str]) -> Vec<LeakFind>
-impl std.Default for Container
+impl std.Default for bitmap.Container
 const bitmap.Dense.MAX_WORDS: u64 = 16_777_216u64
 const bitmap.Dense.MAX_BITS: u64 = 1_073_741_824u64
 struct bitmap.Dense { priv words: Vec<u64> }
@@ -1806,7 +1810,7 @@ fn bitmap.Dense.rank(d: Dense, x: u64) -> u64
 fn bitmap.Dense.select(d: Dense, k: u64) -> Option<u64>
 fn bitmap.Dense.range_cardinality(d: Dense, start: u64, end: u64) -> u64
 fn bitmap.Dense.contains_range(d: Dense, start: u64, end: u64) -> bool
-fn bitmap.Dense.for_each(d: Dense, f: |u64| -> () fails E) fails E
+fn bitmap.Dense.for_each(d: Dense, f: u64 -> () fails E) fails E
 fn bitmap.Dense.to_vec(d: Dense) -> Vec<u64>
 fn bitmap.Dense.iter(d: Dense) -> Dense.Iter
 fn bitmap.Dense.Iter.next(mut it: Dense.Iter) -> Option<u64>
@@ -1830,10 +1834,10 @@ fn bitmap.Dense.encode_into(d: Dense, mut out: Vec<u8>)
 fn bitmap.Dense.encode(d: Dense) -> Vec<u8>
 fn bitmap.Dense.decode_prefix(bytes: [u8]) -> (Dense, u64) fails { Error }
 fn bitmap.Dense.decode(bytes: [u8]) -> Dense fails { Error }
-impl std.Eq for Dense
-impl std.Hash for Dense
-impl std.Default for Dense
-impl std.Show for Dense
+impl std.Eq for bitmap.Dense
+impl std.Hash for bitmap.Dense
+impl std.Default for bitmap.Dense
+impl std.Show for bitmap.Dense
 const bitmap.ARRAY_MAX_LEN: u64 = 4096u64
 const bitmap.BITSET_WORDS: u64 = 1024u64
 const bitmap.BITSET_BYTES: u64 = 8192u64
@@ -1880,7 +1884,7 @@ fn bitmap.Roaring.rank(r: Roaring, x: u32) -> u64
 fn bitmap.Roaring.select(r: Roaring, k: u64) -> Option<u32>
 fn bitmap.Roaring.range_cardinality(r: Roaring, start: u64, end: u64) -> u64
 fn bitmap.Roaring.contains_range(r: Roaring, start: u64, end: u64) -> bool
-fn bitmap.Roaring.for_each(r: Roaring, f: |u32| -> () fails E) fails E
+fn bitmap.Roaring.for_each(r: Roaring, f: u32 -> () fails E) fails E
 fn bitmap.Roaring.to_vec(r: Roaring) -> Vec<u32>
 fn bitmap.Roaring.iter(r: Roaring) -> Roaring.Iter
 fn bitmap.Roaring.Iter.next(mut it: Roaring.Iter) -> Option<u32>
@@ -1901,10 +1905,10 @@ fn bitmap.Roaring.symmetric_difference_count(a: Roaring, b: Roaring) -> u64
 fn bitmap.Roaring.is_disjoint(a: Roaring, b: Roaring) -> bool
 fn bitmap.Roaring.is_subset(a: Roaring, b: Roaring) -> bool
 fn bitmap.Roaring.is_superset(a: Roaring, b: Roaring) -> bool
-impl std.Eq for Roaring
-impl std.Hash for Roaring
-impl std.Default for Roaring
-impl std.Show for Roaring
+impl std.Eq for bitmap.Roaring
+impl std.Hash for bitmap.Roaring
+impl std.Default for bitmap.Roaring
+impl std.Show for bitmap.Roaring
 struct bitmap.Roaring64 { priv highs: Vec<u32>, priv buckets: Vec<Roaring> }
 fn bitmap.Roaring64.new() -> Roaring64
 fn bitmap.Roaring64.from_sorted(xs: [u64]) -> Roaring64
@@ -1922,17 +1926,17 @@ fn bitmap.Roaring64.union(a: Roaring64, b: Roaring64) -> Roaring64
 fn bitmap.Roaring64.intersection(a: Roaring64, b: Roaring64) -> Roaring64
 fn bitmap.Roaring64.difference(a: Roaring64, b: Roaring64) -> Roaring64
 fn bitmap.Roaring64.symmetric_difference(a: Roaring64, b: Roaring64) -> Roaring64
-fn bitmap.Roaring64.for_each(r: Roaring64, f: |u64| -> () fails E) fails E
+fn bitmap.Roaring64.for_each(r: Roaring64, f: u64 -> () fails E) fails E
 fn bitmap.Roaring64.to_vec(r: Roaring64) -> Vec<u64>
 fn bitmap.Roaring64.portable_size(r: Roaring64) -> u64
 fn bitmap.Roaring64.encode_portable_into(r: Roaring64, mut out: Vec<u8>)
 fn bitmap.Roaring64.encode_portable(r: Roaring64) -> Vec<u8>
 fn bitmap.Roaring64.decode_portable_prefix(bytes: [u8]) -> (Roaring64, u64) fails { Error }
 fn bitmap.Roaring64.decode_portable(bytes: [u8]) -> Roaring64 fails { Error }
-impl std.Eq for Roaring64
-impl std.Hash for Roaring64
-impl std.Default for Roaring64
-impl std.Show for Roaring64
+impl std.Eq for bitmap.Roaring64
+impl std.Hash for bitmap.Roaring64
+impl std.Default for bitmap.Roaring64
+impl std.Show for bitmap.Roaring64
 enum blas.Transpose { NoTrans, Trans }
 enum blas.Error { InvalidStride { inc: u64 }, InvalidLeadingDim { expected: u64, actual: u64 }, BufferTooSmall { expected: u64, actual: u64 }, DimensionOverflow }
 service blas.Blas
@@ -1944,10 +1948,10 @@ fn blas.Blas.sscal(n: u64, alpha: f32, mut x: [f32], incx: u64) fails { Error }
 fn blas.Blas.dscal(n: u64, alpha: f64, mut x: [f64], incx: u64) fails { Error }
 fn blas.Blas.snrm2(n: u64, x: [f32], incx: u64) -> f32 fails { Error }
 fn blas.Blas.dnrm2(n: u64, x: [f64], incx: u64) -> f64 fails { Error }
-fn blas.Blas.sgemv( trans: Transpose, m: u64, n: u64, alpha: f32, a: [f32], lda: u64, x: [f32], incx: u64, beta: f32, mut y: [f32], incy: u64, ) fails { Error }
-fn blas.Blas.dgemv( trans: Transpose, m: u64, n: u64, alpha: f64, a: [f64], lda: u64, x: [f64], incx: u64, beta: f64, mut y: [f64], incy: u64, ) fails { Error }
-fn blas.Blas.sgemm( trans_a: Transpose, trans_b: Transpose, m: u64, n: u64, k: u64, alpha: f32, a: [f32], lda: u64, b: [f32], ldb: u64, beta: f32, mut c: [f32], ldc: u64, ) fails { Error }
-fn blas.Blas.dgemm( trans_a: Transpose, trans_b: Transpose, m: u64, n: u64, k: u64, alpha: f64, a: [f64], lda: u64, b: [f64], ldb: u64, beta: f64, mut c: [f64], ldc: u64, ) fails { Error }
+fn blas.Blas.sgemv(trans: Transpose, m: u64, n: u64, alpha: f32, a: [f32], lda: u64, x: [f32], incx: u64, beta: f32, mut y: [f32], incy: u64,) fails { Error }
+fn blas.Blas.dgemv(trans: Transpose, m: u64, n: u64, alpha: f64, a: [f64], lda: u64, x: [f64], incx: u64, beta: f64, mut y: [f64], incy: u64,) fails { Error }
+fn blas.Blas.sgemm(trans_a: Transpose, trans_b: Transpose, m: u64, n: u64, k: u64, alpha: f32, a: [f32], lda: u64, b: [f32], ldb: u64, beta: f32, mut c: [f32], ldc: u64,) fails { Error }
+fn blas.Blas.dgemm(trans_a: Transpose, trans_b: Transpose, m: u64, n: u64, k: u64, alpha: f64, a: [f64], lda: u64, b: [f64], ldb: u64, beta: f64, mut c: [f64], ldc: u64,) fails { Error }
 fn blas.required_vec_len(n: u64, inc: u64) -> u64 fails { Error }
 fn blas.required_matrix_len(rows: u64, cols: u64, ld: u64) -> u64 fails { Error }
 fn blas.validate_vec(n: u64, inc: u64, actual: u64) fails { Error }
@@ -1980,7 +1984,7 @@ fn bls.Scheme.dst(scheme: Scheme) -> str
 fn bls.Scheme.dst_bytes(scheme: Scheme) -> [u8]
 enum bls.Error { InvalidLength { expected: u64, actual: u64 }, InsufficientKeyMaterial { min: u64, actual: u64 }, KeyInfoTooLong { max: u64, actual: u64 }, InvalidSecretKey, BadEncoding, PointNotOnCurve, PointNotInSubgroup, PublicKeyIsInfinity, SignatureIsInfinity, VerificationFailed, EmptyInput, CountMismatch { public_keys: u64, messages: u64 }, DuplicateMessage, EmptyDst, NativeFailure { code: u32 } }
 linear struct bls.SecretKey { priv scalar: std.crypto.Secret<[u8; 32]> }
-impl std.Show for SecretKey
+impl std.Show for bls.SecretKey
 fn bls.SecretKey.keygen(ikm: [u8], key_info: [u8]) -> SecretKey needs { BlstSys } fails { Error }
 fn bls.SecretKey.from_bytes(bytes: [u8]) -> SecretKey needs { BlstSys } fails { Error }
 fn bls.SecretKey.to_bytes(sk: SecretKey) -> std.crypto.Secret<[u8; 32]> needs { BlstSys }
@@ -2031,7 +2035,7 @@ enum brotli.Error { Truncated, InvalidStream, OutputTooLarge, TrailingGarbage }
 struct brotli.Bits { pub at: u64, pub buffer: u64, pub count: u64 }
 fn brotli.Bits.empty() -> Bits
 fn brotli.decompress(input: [u8], max_out: u64) -> Vec<u8> fails { Error }
-fn brotli.decompress_into(input: [u8], mut out: Vec<u8>, max_out: u64) -> u64 fails { Error }
+fn brotli.decompress_into(input: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
 struct brotli.Huffman { pub table: buf<u32> pub single: i32 }
 struct brotli.BlockState { pub ntypes: u64 pub current: u64 pub previous: u64 pub count: u64 pub type_code: Huffman pub len_code: Huffman }
 struct brotli.Decoder { pub bits: Bits pub window: u64 pub max_out: u64 pub base: u64 pub dist: [u64; 4] pub p1: u8 pub p2: u8 }
@@ -2143,8 +2147,8 @@ fn bsqlite.Database.exec(mut db: Database, sql: str) -> Outcome needs { std.sys.
 fn bsqlite.Database.exec_params(mut db: Database, sql: str, params: [OwnedVal]) -> i64 needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.returning_params(mut db: Database, sql: str, params: [OwnedVal]) -> RowSet needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.returning(mut db: Database, sql: str) -> RowSet needs { std.sys.Fs } fails { Error }
-fn bsqlite.Database.transaction<T>(mut db: Database, body: |mut Database| -> T from { body } fails E,) -> T needs { std.sys.Fs } fails { Error, E }
-fn bsqlite.Database.transaction_immediate<T>(mut db: Database, body: |mut Database| -> T from { body } fails E,) -> T needs { std.sys.Fs } fails { Error, E }
+fn bsqlite.Database.transaction<T>(mut db: Database, body: (mut Database) -> T from { body } fails E,) -> T needs { std.sys.Fs } fails { Error, E }
+fn bsqlite.Database.transaction_immediate<T>(mut db: Database, body: (mut Database) -> T from { body } fails E,) -> T needs { std.sys.Fs } fails { Error, E }
 struct bsqlite.RowSet { pub columns: Vec<ColSpec>, pub rows: Vec<OutRow>, pub outcome: Outcome }
 fn bsqlite.RowSet.len(r: RowSet) -> u64
 fn bsqlite.RowSet.is_empty(r: RowSet) -> bool
@@ -2273,10 +2277,10 @@ struct bsqlite.TableRef { pub cols: [ColSpec], pub rowid_alias: Option<u32>, pub
 struct bsqlite.ScanBuffers { page: std.bytes.Bytes, bytes: std.bytes.Bytes, rec: Rec }
 fn bsqlite.ScanBuffers.empty() -> ScanBuffers
 enum bsqlite.Plan { NoTable, Join, HashJoin, Derived, Compound, CountStar, RowidSeek(i64), RowidRange(RowRange), IndexEq, IndexRange, IndexScan, PrimaryIndex, TableScan, LimitZero }
-struct bsqlite.Outcome { pub rows: u64, pub plan: Plan, pub peak_rows: u64, pub changes: i64 = 0, pub total_changes: i64 = 0, pub last_insert_rowid: i64 = 0, pub used_outer: bool = false, pub ran: bool = false }
+struct bsqlite.Outcome { pub rows: u64, pub plan: Plan, pub peak_rows: u64, pub changes: i64 = 0, pub total_changes: i64 = 0, pub last_insert_rowid: i64 = 0, pub used_outer: bool = false, pub used_non_trig_outer: bool = false, pub ran: bool = false }
 fn bsqlite.plan_text(p: Plan) -> str
 enum bsqlite.IndexTail { Rowid, Primary(u64), Clustered(u64) }
-struct bsqlite.IndexPlan { tail: IndexTail = .Rowid, root: u32, unique_eq: bool = false, arity: u64, access: IndexAccess, all_stripped: bool = false, ord_key: Option<IndexKey> = .None }
+struct bsqlite.IndexPlan { tail: IndexTail = .Rowid, root: u32, unique_eq: bool = false, arity: u64, access: IndexAccess, all_stripped: bool = false }
 struct bsqlite.IndexCursor { frames: Vec<IndexFrame>, spare: std.bytes.Bytes, next_page: Option<u32>, remaining: u64, has_seek: bool = false, seek_mode: u8 = 0, seek_flags: u8 = 0, seek_unique: bool = false, seek_aff: Affinity = .None, seek_rng_aff: Affinity = .None, seek_tail: IndexTail = .Rowid, seek_root: u32 = 0, seek_arity: u64 = 0, seek_eq: i64 = 0, seek_lo: i64 = 0, seek_hi: i64 = 0, seek_t_off: u32 = 0, seek_t_len: u32 = 0, seek_col0: u32 = 0, seek_rng_col: u32 = 0, seek_plan: Vec<IndexPlan> = [], scratch: std.bytes.Bytes, rec: Rec, borrowed: bool = false, phase: u8 = 0, no_shortcut: bool = false, exhausted: bool = false, exhaust_depth: u64 = 0, exhaust_pgno: u32 = 0, exhaust_at: u64 = 0 }
 fn bsqlite.IndexCursor.open(p: Pager, root: u32, seek: Option<IndexPlan>) -> IndexCursor
 fn bsqlite.IndexCursor.open_borrowed(p: Pager, root: u32, seek: Option<IndexPlan>) -> IndexCursor
@@ -2307,15 +2311,15 @@ fn bsqlite.LocalArith.eval_int(la: LocalArith, f: LocalFields, payload: [u8], ro
 fn bsqlite.LocalArith.eval_val(la: LocalArith, f: LocalFields, payload: [u8], rowid: i64, buf: Buf) -> Val fails { Error }
 struct bsqlite.AggFilter { base: LocalFilter = LocalFilter {}, likes: Vec<LikePred> = [], arith: Vec<ArithPred> = [], arith_exprs: Vec<LocalArith> = [], need: u64 = 0, active: bool = false }
 fn bsqlite.AggFilter.test(af: AggFilter, q: Query, f: LocalFields, payload: [u8], rowid: i64, mut scratch: std.bytes.Bytes) -> Option<bool> fails { Error }
-impl StorageRows for Vec<OutRow>
-impl StorageRows for Vec<WriteRow>
-struct bsqlite.OutRow { pub vals: Vec<OwnedVal>, pub keys: Vec<OwnedVal>, pub ord: u64, pub bytes: u64 }
-impl RadixSortOrder for RowSortOrder
-struct bsqlite.Membership { keys: Vec<Val>, payload: Vec<Val>, errs: Vec<Error> = [], priv row_errs: Vec<SetRowErr> = [], poison_keys: Vec<Val> = [], poison_errs: Vec<Error> = [], index: std.SecureMap<Vec<u8>, u64>, priv int_set: IntSet = IntSet {}, has_null: bool = false, aff: Affinity, coll: Collation, coll_explicit: bool = false, inner_first: bool, priv probe_mode: KeyCoercion = .Direct, width: u32 = 1, probe_first: u32 = 0, cols_aff: Vec<Affinity> = [], cols_coll: Vec<Collation> = [], cols_explicit: Vec<bool> = [], compound_rhs: bool = false, priv between_mode: BetweenMode = .Value, null_rows: Vec<u32> = [], hash_key: std.crypto.SipKey = default_hash_key() }
-impl RadixSortOrder for FlatRowSortOrder
+impl bsqlite.StorageRows for Vec<OutRow>
+impl bsqlite.StorageRows for Vec<WriteRow>
+struct bsqlite.OutRow { pub vals: Vec<OwnedVal>, pub keys: Vec<OwnedVal>, pub ord: u64, pub bytes: u64, pub col0_json: bool = false }
+impl bsqlite.RadixSortOrder for bsqlite.RowSortOrder
+struct bsqlite.Membership { keys: Vec<Val>, payload: Vec<Val>, payload_json: Vec<bool> = [], errs: Vec<Error> = [], priv row_errs: Vec<SetRowErr> = [], poison_keys: Vec<Val> = [], poison_errs: Vec<Error> = [], index: std.SecureMap<Vec<u8>, u64>, priv int_set: IntSet = IntSet {}, has_null: bool = false, aff: Affinity, coll: Collation, coll_explicit: bool = false, inner_first: bool, priv probe_mode: KeyCoercion = .Direct, width: u32 = 1, probe_first: u32 = 0, priv deferred_args: u32 = 0, cols_aff: Vec<Affinity> = [], cols_coll: Vec<Collation> = [], cols_explicit: Vec<bool> = [], compound_rhs: bool = false, priv between_mode: BetweenMode = .Value, null_rows: Vec<u32> = [], hash_key: std.crypto.SipKey = default_hash_key() }
+impl bsqlite.RadixSortOrder for bsqlite.FlatRowSortOrder
 struct bsqlite.WinDef { name: StrSpan, spec: WinSpec, at: u32 = 0, expr_start: u32 = 0, expr_end: u32 = 0 }
 struct bsqlite.WinExpr { func: WinFunc, agg: AggArg = AggArg { func: .Count, arg: .None, separator: .None, filter: .None, distinct: false }, arg0: Option<ExprId> = .None, arg1: Option<ExprId> = .None, arg2: Option<ExprId> = .None, ref_name: Option<StrSpan> = .None, spec: WinSpec = WinSpec {}, at: u32 = 0, node: ExprId }
-struct bsqlite.ColSpec { pub name: str, pub decl: str, pub affinity: Affinity, pub coll: Collation, pub has_coll: bool = true, pub source: u32 = 0, priv visibility: Visibility = .Visible, pub pk: bool, pub integer_pk: bool, pub not_null: bool = false, pub slot: i64, priv dflt: Dflt, pub dflt_text: Option<str> = .None, pub generated: bool = false, pub generated_expr: str = "", pub generated_virtual: bool, pub autoincrement: bool = false }
+struct bsqlite.ColSpec { pub name: str, pub decl: str, pub affinity: Affinity, pub coll: Collation, pub has_coll: bool = true, pub source: u32 = 0, priv visibility: Visibility = .Visible, pub pk: bool, pub integer_pk: bool, pub not_null: bool = false, pub slot: i64, priv dflt: Dflt, pub dflt_text: Option<str> = .None, pub generated: bool = false, pub generated_expr: str = "", pub generated_virtual: bool, pub autoincrement: bool = false, priv is_json_tvf_val: bool = false }
 fn bsqlite.internal.parse_create_table(sql: str) -> Vec<ColSpec>
 struct bsqlite.IndexKey { pub column: u32, pub coll: Collation, pub desc: bool }
 struct bsqlite.GenExpr { pub col: u32, pub query: Query }
@@ -2340,7 +2344,7 @@ fn bsqlite.PragmaOp.writes(op: PragmaOp) -> bool
 fn bsqlite.internal.parse_pragma(sql: [u8]) fails { Error }
 fn bsqlite.execute_script(path: str, sql: str, header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
 fn bsqlite.execute_script_in(path: str, sql: str, header: bool, fd: i32, scratch: str) -> Outcome needs { std.sys.Fs } fails { Error }
-fn bsqlite.execute_script_stdio(path: str, sql: str, header: bool, scratch: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio } fails { Error }
+fn bsqlite.execute_script_stdio(path: str, sql: str, header: bool, scratch: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error }
 enum bsqlite.StepResult { Row, Done }
 linear struct bsqlite.Statement { priv life: std.sync.Shared<std.sync.Atomic<u64>>, priv gate: std.sync.Shared<std.sync.Atomic<u64>>, priv owner: u64, priv serial: u64, priv retained: u64, priv state: StatementPhase, priv failed_ext: i32 = 0, priv values: Vec<OwnedVal>, priv cells: Vec<OwnedVal>, priv single: OwnedVal = .Null, priv active_kind: ActiveKind = .None, priv rb_gate: u64 = 1, priv rb_pos: u32 = 0, priv rb_len: u32 = 0, priv res_miss: u8 = 0, priv res_skip: u8 = 0, priv rb_kind: DrainBufKind = .Int2, priv rb_has_keys: bool = false, priv eager_done: bool = false, priv rb_start_rem: u64 = 0, priv rb_start_last: Option<i64> = .None, priv rb_start_leaf: Option<CursorLeaf> = .None, priv rb_start_at: u64 = 0, priv rb_vals: Vec<i64> = [], priv rb_rowids: Vec<i64> = [], priv rb_keys: std.bytes.Bytes = std.bytes.Bytes.new(), priv rb_segs: Vec<RangeLeafSeg> = [], priv rb_popped: Vec<PgNode> = [], priv frame: Vec<ReadCursor> = [], priv reading: Vec<PendingRead> = [], priv clock: Option<SqlClock> = .None, priv plan: PreparedSql }
 enum bsqlite.StatementEnd { Closed, Failed(Error), WrongOwner(Statement) }
@@ -2362,7 +2366,7 @@ struct bsqlite.ExprId { priv raw: u32 }
 struct bsqlite.AggArg { priv func: Aggregate, pub arg: Option<ExprId>, pub separator: Option<ExprId>, pub filter: Option<ExprId>, pub distinct: bool }
 struct bsqlite.CommonTable { pub name: str, pub columns: Vec<str>, pub sql: str, pub base: Option<u64> = .None, pub definition: str = "", pub body_at: u32 = 0 }
 struct bsqlite.StrSpan { pub off: u32, pub len: u32 }
-struct bsqlite.Query { priv outer: Option<OuterScope> = .None, pub uses_outer: bool = false, priv sites: Vec<TokenSite> = [], priv operands: Vec<Operand> = [], priv bounds: Vec<LimitPlan> = [], pub stepped: bool = false, priv exprs: Vec<ExprNode>, pub args: Vec<ExprId>, priv facts: Vec<ExprFacts>, pub lits: Vec<u8>, priv cols: Vec<ProjCol>, priv sources: Vec<Source>, priv arms: Vec<Arm>, pub ctes: Vec<CommonTable>, priv subqueries: Vec<Subquery>, priv sets: Vec<Membership>, pub value_rows: Vec<Vec<ExprId>>, pub values_no_merge_from: u64 = std.u64.MAX, pub projected: u64 = 0, pub parameter: Option<ExprId> = .None, pub filter: Option<ExprId>, pub defer_filter: Option<ExprId> = .None, pub defer_key_err: bool = false, pub group_by: Vec<ExprId>, priv group_ord: Vec<Ordinal>, pub having: Option<ExprId>, priv order: Vec<OrderKey>, pub limit: Option<u64>, pub offset: u64, pub bad_limit: Option<u64> = .None, pub bad_limit_zero: bool = false, pub has_limit: bool = false, pub skip_proj: u64 = 0, priv union_one: UnionOne = .Bare, pub distinct: bool, pub row_order: Option<bool> = .None, pub needs_sample: bool = false, pub agg_args: Vec<AggArg>, priv windows: Vec<WinExpr> = [], priv window_defs: Vec<WinDef> = [], pub win_parts: Vec<ExprId> = [], priv win_orders: Vec<OrderKey> = [], pub need_cmp: u64, pub resident: Vec<bool>, pub need: u64, pub has_agg: bool, pub has_ordered_agg: bool = false, pub stream: bool, priv defaults: Vec<ColDefault>, pub sql: SqlState = SqlState {} }
+struct bsqlite.Query { priv outer: Option<OuterScope> = .None, priv outer_extra: Vec<OuterScope> = [], pub uses_outer: bool = false, priv min_non_trig_depth: u32 = std.u32.MAX, priv min_outer_depth: u32 = std.u32.MAX, priv has_per_row_sub: bool = false, priv derived: bool = false, priv has_empty_in_sub: bool = false, priv outer_refs: Vec<(u32, u32)> = [], priv per_row_need_cols: Vec<bool> = [], priv outer_track: Vec<OuterTrackSite> = [], priv sites: Vec<TokenSite> = [], priv operands: Vec<Operand> = [], priv syntax_ints: Vec<u32> = [], priv dup_coll_exprs: Vec<u32> = [], priv bounds: Vec<LimitPlan> = [], pub stepped: bool = false, priv exprs: Vec<ExprNode>, pub args: Vec<ExprId>, priv facts: Vec<ExprFacts>, pub lits: Vec<u8>, priv cols: Vec<ProjCol>, priv sources: Vec<Source>, priv arms: Vec<Arm>, pub ctes: Vec<CommonTable>, priv subqueries: Vec<Subquery>, priv sets: Vec<Membership>, pub value_rows: Vec<Vec<ExprId>>, pub values_no_merge_from: u64 = std.u64.MAX, pub projected: u64 = 0, pub parameter: Option<ExprId> = .None, pub filter: Option<ExprId>, pub defer_filter: Option<ExprId> = .None, pub defer_key_err: bool = false, pub group_by: Vec<ExprId>, priv group_ord: Vec<Ordinal>, pub having: Option<ExprId>, priv order: Vec<OrderKey>, pub limit: Option<u64>, pub offset: u64, pub bad_limit: Option<u64> = .None, pub bad_limit_zero: bool = false, pub has_limit: bool = false, pub has_offset: bool = false, pub skip_proj: u64 = 0, priv union_one: UnionOne = .Bare, pub distinct: bool, pub row_order: Option<bool> = .None, pub needs_sample: bool = false, pub agg_args: Vec<AggArg>, priv windows: Vec<WinExpr> = [], priv window_defs: Vec<WinDef> = [], pub win_parts: Vec<ExprId> = [], priv win_orders: Vec<OrderKey> = [], pub need_cmp: u64, pub resident: Vec<bool>, pub need: u64, pub has_agg: bool, pub has_ordered_agg: bool = false, pub stream: bool, priv defaults: Vec<ColDefault>, pub sql: SqlState = SqlState {} }
 struct bsqlite.Parser { b: [u8], toks: Vec<Token>, params: [OwnedVal], pos: u64, depth: u32 = 0, parameter_uses: u64 = 0, syntax: SyntaxUse = .Direct, slots: Option<SlotSource> = .None, seen_with: bool = false }
 fn bsqlite.Parser.peek(p: Parser) -> Token
 fn bsqlite.Parser.peek_at(p: Parser, k: u64) -> Token
@@ -2416,18 +2420,18 @@ fn bsqlite.internal.record_scan(payload: [u8], need: u64, mut types: Vec<u64>, m
 fn bsqlite.internal.decode_local_col(payload: [u8], column: u64, affinity: Affinity, fallback: Val) -> Val fails { Error }
 struct bsqlite.PageId { priv raw: u32 }
 struct bsqlite.ParamId { priv raw: u32 }
-impl std.arena.Ordinal for FrameId
-impl std.arena.Ordinal for SlabId
-impl std.arena.Ordinal for MetaSlotId
-impl std.arena.Ordinal for ClaimSlotId
-impl std.arena.Ordinal for LevelId
-impl std.arena.Ordinal for TreeId
-impl std.arena.Ordinal for TableId
-impl std.arena.Ordinal for IndexId
-impl std.arena.Ordinal for ColumnId
-impl std.arena.Ordinal for CellId
-impl std.arena.Ordinal for ProgramId
-impl std.arena.Ordinal for ParamId
+impl std.arena.Ordinal for bsqlite.FrameId
+impl std.arena.Ordinal for bsqlite.SlabId
+impl std.arena.Ordinal for bsqlite.MetaSlotId
+impl std.arena.Ordinal for bsqlite.ClaimSlotId
+impl std.arena.Ordinal for bsqlite.LevelId
+impl std.arena.Ordinal for bsqlite.TreeId
+impl std.arena.Ordinal for bsqlite.TableId
+impl std.arena.Ordinal for bsqlite.IndexId
+impl std.arena.Ordinal for bsqlite.ColumnId
+impl std.arena.Ordinal for bsqlite.CellId
+impl std.arena.Ordinal for bsqlite.ProgramId
+impl std.arena.Ordinal for bsqlite.ParamId
 enum bsqlite.Access { Reader, Exclusive, SharedWriter }
 enum bsqlite.MainMode { Rollback, Wal }
 enum bsqlite.SyncPolicy { Default, WalPending, AppleWal, Off, Normal, Full, Extra }
@@ -2436,10 +2440,10 @@ struct bsqlite.Published { pub change: u32, pub end: u32, pub pages: u32, pub si
 struct bsqlite.Pager { priv stepped: bool = false, priv observed: ProofWork = ProofWork {}, priv cache_size: Option<i64> = .None, priv files: Files, priv lease: Lease, priv snap: Snapshot, priv pool: BufferPool, priv work: Workspace, priv edits: Versions, priv proof: Proof, priv phase: Phase, priv clock: Epoch, priv mutation: Epoch, priv schema_epoch: Epoch, priv io: IoBuffers, priv memory: MemoryBase = MemoryBase {}, pub sql: SqlState = SqlState {}, pub live_sql: Option<SqlState> = .None, pub attempt: DmlAttempt = DmlAttempt {}, pub clock_wall_ns: Option<i64> = .None, pub zone_offset_s: Option<i64> = .None, pub real_clock: bool = false, pub fast_paths: bool = true, priv real_now_ns: Option<i64> = .None, priv tx_eager: bool = false, priv hash_key: std.crypto.SipKey, pub err_primary: i32 = 0, pub err_ext: i32 = 0, pub busy_timeout_ms: i64 = 0, priv wal_token: Option<Published> = .None, priv tx_snap: Option<Published> = .None, priv idle_append: Option<IdleAppend> = .None, pub tx_write_lock: bool = false, pub read_lock_held: bool = false, priv main_lock: MainLock = .None, priv rollback_dynamic: bool = false, priv lock_exclusive_mode: bool = false, priv shm_needs_sole_owner: Option<std.sys.FileId> = .None, priv memo: SeekMemo = SeekMemo {}, pub requests: u64, pub bytes_read: u64 }
 fn bsqlite.Pager.open(path: str) -> Pager needs { std.sys.Fs } fails { Error }
 fn bsqlite.Pager.close(move p: Pager) needs { std.sys.Fs }
-impl std.Eq for VersionKey
-impl std.Eq for Tag
+impl std.Eq for bsqlite.VersionKey
+impl std.Eq for bsqlite.Tag
 fn bsqlite.internal.inspect_index(bytes: [u8]) -> Published fails { Error }
-linear struct bsqlite.ShmMap { priv id: std.sys.FileId, priv map: std.SharedReadMap, priv rw: std.SharedReadWriteMap }
+linear enum bsqlite.ShmMap { priv ReadOnly { id: std.sys.FileId, map: std.SharedReadMap }, priv ReadWrite { id: std.sys.FileId, map: std.SharedReadWriteMap } }
 fn bsqlite.ShmMap.len(m: ShmMap) -> u64
 fn bsqlite.ShmMap.load_u32_le(m: ShmMap, at: u64) -> u32
 fn bsqlite.ShmMap.close(move m: ShmMap)
@@ -2487,9 +2491,9 @@ fn bsqlite.internal.rec_fill(payload: [u8], need: u64, mut rec: Rec) fails { Err
 fn bsqlite.internal.rec_val(payload: [u8], rec: Rec, i: u64) -> Val fails { Error }
 struct bsqlite.Spool { pub memory: std.bytes.Bytes, priv span: Option<SpillRange>, pub pos: u64, priv bk_mode: BkSpoolMode, priv bk_buf_at: u64 }
 fn bsqlite.internal.checked_record(prefix: [u8], total: u64, mut rec: Rec) fails { Error }
-impl NodeBytes for std.bytes.Bytes
-impl NodeBytes for SlabBytes
-impl NodeBytes for Encoded
+impl bsqlite.NodeBytes for std.bytes.Bytes
+impl bsqlite.NodeBytes for bsqlite.SlabBytes
+impl bsqlite.NodeBytes for bsqlite.Encoded
 enum bsqlite.Collation { Binary, NoCase, RTrim, Unknown }
 enum bsqlite.Affinity { None, Blob, Text, Integer, Real, Numeric }
 enum bsqlite.Val { Null, Int(i64), Real(f64), Text { off: u32, len: u32 }, LitText { off: u32, len: u32 }, Blob { off: u32, len: u32 }, LitBlob { off: u32, len: u32 }, AggText { off: u32, len: u32 }, JsonText { off: u32, len: u32 }, AggBlob { off: u32, len: u32 } }
@@ -2519,7 +2523,7 @@ fn cache.Cache.purge_expired<K, V>(mut c: Cache<K, V>, now_ns: u64) -> u64
 fn cache.Cache.next_expiry_ns<K, V>(c: Cache<K, V>) -> Option<u64>
 fn cache.Cache.get_at<K: Eq + Hash, V: Clone>(mut c: Cache<K, V>, k: K, now_ns: u64) -> Option<V>
 fn cache.Cache.get<K: Eq + Hash, V: Clone>(mut c: Cache<K, V>, k: K) -> Option<V>
-fn cache.Cache.with_get_mut_at<K: Eq + Hash, V, R>(mut c: Cache<K, V>, k: K, now_ns: u64, f: |mut V| -> R,) -> Option<R>
+fn cache.Cache.with_get_mut_at<K: Eq + Hash, V, R>(mut c: Cache<K, V>, k: K, now_ns: u64, f: (mut V) -> R,) -> Option<R>
 fn cache.Cache.peek_at<K: Eq + Hash, V: Clone>(c: Cache<K, V>, k: K, now_ns: u64) -> Option<V>
 fn cache.Cache.peek<K: Eq + Hash, V: Clone>(c: Cache<K, V>, k: K) -> Option<V>
 fn cache.Cache.peek_view_at<K: Eq + Hash, V>(c: Cache<K, V>, k: K, now_ns: u64) -> Option<view V>
@@ -2536,7 +2540,20 @@ fn cache.Cache.remove<K: Eq + Hash, V>(mut c: Cache<K, V>, k: K) -> Option<V>
 fn cache.Cache.with_capacity<K: Eq + Hash, V>(config: Config, initial_entries: u64,) -> Cache<K, V> fails { Error }
 fn cache.Cache.pop_victim<K, V>(mut c: Cache<K, V>) -> Option<(K, V)>
 fn cache.Cache.resize<K, V>(mut c: Cache<K, V>, new_max_entries: u64, new_max_weight: u64, now_ns: u64,) -> u64 fails { Error }
-fn cache.Cache.get_or_insert_at<K: Eq + Hash, V: Clone>(mut c: Cache<K, V>, move k: K, now_ns: u64, make: || -> V fails E,) -> V fails E
+fn cache.Cache.get_or_insert_at<K: Eq + Hash, V: Clone>(mut c: Cache<K, V>, move k: K, now_ns: u64, make: () -> V fails E,) -> V fails E
+struct cache.Loading.Config { pub max_entries: u64 = 0, pub max_weight: u64 = 0, pub policy: Policy = Policy.Lru, pub ttl_ns: u64, pub stale_ns: u64 = 0, pub retry_ns: u64 = 0, pub refresh_queue: u64 = 256 }
+struct cache.Loading.Stats { pub hits_fresh: u64, pub hits_stale: u64, pub hits_negative: u64, pub misses: u64, pub coalesced: u64, pub loads_ok: u64, pub loads_err: u64, pub refreshes_queued: u64, pub refreshes_dropped: u64 }
+struct cache.Loading<K, V, E> { priv config: Loading.Config, priv state_sem: std.sync.Shared<std.sync.Semaphore>, priv state_rx: std.sync.Receiver<LoadingState<K, V, E>>, priv state_tx: std.sync.Sink<LoadingState<K, V, E>>, priv refresh_rx: Option<std.sync.Receiver<LoadingRefreshItem<K>>>, priv refresh_tx: Option<std.sync.Sink<LoadingRefreshItem<K>>>, priv owner: std.sync.Shared<LoadingChannels<K, V, E>> }
+fn cache.Loading.new<K: Eq + Hash + std.Portable, V: std.Portable + std.Shareable, E: std.Portable>(config: Loading.Config,) -> Loading<K, V, E> fails { Error }
+fn cache.Loading.share<K: std.Portable, V: std.Portable + std.Shareable, E: std.Portable>(c: Loading<K, V, E>,) -> Loading<K, V, E>
+fn cache.Loading.close<K: std.Portable, V: std.Portable + std.Shareable, E: std.Portable>(c: Loading<K, V, E>,)
+fn cache.Loading.release<K: std.Portable, V: std.Portable + std.Shareable, E: std.Portable>(move c: Loading<K, V, E>,)
+fn cache.Loading.invalidate<K: Eq + Hash + std.Portable, V: std.Portable + std.Shareable, E: std.Portable>(c: Loading<K, V, E>, key: K,)
+fn cache.Loading.stats<K: std.Portable, V: std.Portable + std.Shareable, E: std.Portable>(c: Loading<K, V, E>,) -> Loading.Stats
+fn cache.Loading.get<K: Eq + Hash + Clone + std.Portable, V: std.Portable + std.Shareable, E: Clone + std.Portable>(c: Loading<K, V, E>, key: K, now_ns: u64, load: K -> std.Result<V, E>,) -> std.Result<std.sync.Shared<V>, E> fails { std.tasks.Cancelled }
+fn cache.Loading.get_weighted<K: Eq + Hash + Clone + std.Portable, V: std.Portable + std.Shareable, E: Clone + std.Portable>(c: Loading<K, V, E>, key: K, now_ns: u64, load: K -> std.Result<(V, u64), E>,) -> std.Result<std.sync.Shared<V>, E> fails { std.tasks.Cancelled }
+fn cache.Loading.run_refresher<K: Eq + Hash + Clone + std.Portable, V: std.Portable + std.Shareable, E: Clone + std.Portable>(c: Loading<K, V, E>, now: () -> u64, load: K -> std.Result<V, E>,)
+fn cache.Loading.run_refresher_weighted<K: Eq + Hash + Clone + std.Portable, V: std.Portable + std.Shareable, E: Clone + std.Portable>(c: Loading<K, V, E>, now: () -> u64, load: K -> std.Result<(V, u64), E>,)
 struct cache.Lru<K, V> { priv slots: buf<LruSlot<K, V>>, priv table: buf<u64>, priv max_entries: u32, priv max_load: u32, priv head: u32, priv tail: u32, priv hits: u64, priv misses: u64, priv inserts: u64, priv updates: u64, priv evicted: u64, priv removed: u64 }
 fn cache.Lru.new<K: Eq + Hash, V>(max_entries: u64) -> Lru<K, V> fails { Error }
 fn cache.Lru.with_capacity<K: Eq + Hash, V>(max_entries: u64) -> Lru<K, V> fails { Error }
@@ -2547,7 +2564,7 @@ fn cache.Lru.stats<K, V>(c: Lru<K, V>) -> Stats
 fn cache.Lru.reset_stats<K, V>(mut c: Lru<K, V>)
 fn cache.Lru.clear<K, V>(mut c: Lru<K, V>)
 fn cache.Lru.get<K: Eq + Hash, V: Clone>(mut c: Lru<K, V>, k: K) -> Option<V>
-fn cache.Lru.with_get_mut<K: Eq + Hash, V, R>(mut c: Lru<K, V>, k: K, f: |mut V| -> R) -> Option<R>
+fn cache.Lru.with_get_mut<K: Eq + Hash, V, R>(mut c: Lru<K, V>, k: K, f: (mut V) -> R) -> Option<R>
 fn cache.Lru.peek<K: Eq + Hash, V: Clone>(c: Lru<K, V>, k: K) -> Option<V>
 fn cache.Lru.peek_view<K: Eq + Hash, V>(c: Lru<K, V>, k: K) -> Option<view V>
 fn cache.Lru.contains<K: Eq + Hash, V>(c: Lru<K, V>, k: K) -> bool
@@ -2561,7 +2578,7 @@ fn cache.Lru.remove_entry<K: Eq + Hash, V>(mut c: Lru<K, V>, k: K) -> Option<(K,
 fn cache.Lru.pop_lru<K, V>(mut c: Lru<K, V>) -> Option<(K, V)>
 fn cache.Lru.peek_lru<K: Clone, V: Clone>(c: Lru<K, V>) -> Option<(K, V)>
 fn cache.Lru.peek_mru<K: Clone, V: Clone>(c: Lru<K, V>) -> Option<(K, V)>
-fn cache.Lru.get_or_insert_with<K: Eq + Hash, V: Clone>(mut c: Lru<K, V>, move k: K, make: || -> V fails E,) -> V fails E
+fn cache.Lru.get_or_insert_with<K: Eq + Hash, V: Clone>(mut c: Lru<K, V>, move k: K, make: () -> V fails E,) -> V fails E
 fn cache.Lru.resize<K, V>(mut c: Lru<K, V>, new_max_entries: u64) -> u64 fails { Error }
 fn cache.Lru.keys_mru<K: Clone, V>(c: Lru<K, V>) -> Vec<K>
 struct cache.ShardedLru<K, V> { priv shards: Vec<std.sync.CachePadded<std.sync.Mutex<Lru<K, V>>>>, priv shard_mask: u64, priv total_capacity: u64 }
@@ -2613,7 +2630,7 @@ fn cbor.Decoder.options(d: Decoder) -> Options
 fn cbor.Decoder.expect_end(d: Decoder) fails { Error }
 fn cbor.Decoder.peek_kind(d: Decoder, data: [u8]) -> Kind fails { Error }
 fn cbor.Decoder.next(mut d: Decoder, data: [u8]) -> Event fails { Error }
-fn cbor.Decoder.for_each(mut d: Decoder, data: [u8], on_event: |Event| -> () from { on_event },) fails { Error }
+fn cbor.Decoder.for_each(mut d: Decoder, data: [u8], on_event: Event -> () from { on_event },) fails { Error }
 fn cbor.Decoder.u64(mut d: Decoder, data: [u8]) -> u64 fails { Error }
 fn cbor.Decoder.neg(mut d: Decoder, data: [u8]) -> u64 fails { Error }
 fn cbor.Decoder.i64(mut d: Decoder, data: [u8]) -> i64 fails { Error }
@@ -2633,7 +2650,7 @@ fn cbor.validate(data: [u8], options: Options) fails { Error }
 struct cbor.NodeId { priv raw: u32 }
 fn cbor.NodeId.index(id: NodeId) -> u64
 fn cbor.NodeId.root() -> NodeId
-struct cbor.Doc { priv nodes: Vec<TapeNode> priv scratch: std.bytes.Bytes priv src_len: u64 priv consumed: u64 }
+struct cbor.Doc { priv nodes: Vec<TapeNode> priv scratch: std.bytes.Bytes priv consumed: u64 }
 fn cbor.Doc.new() -> Doc
 fn cbor.Doc.parse(data: [u8]) -> Doc fails { Error }
 fn cbor.Doc.parse_deterministic(data: [u8]) -> Doc fails { Error }
@@ -2727,7 +2744,7 @@ fn cbor.StreamDecoder.push(mut s: StreamDecoder, chunk: [u8]) fails { Error }
 fn cbor.StreamDecoder.try_push(mut s: StreamDecoder, chunk: [u8]) fails { Error }
 fn cbor.StreamDecoder.finish(mut s: StreamDecoder)
 fn cbor.StreamDecoder.next(mut s: StreamDecoder) -> Step fails { Error }
-fn cbor.StreamDecoder.drain(mut s: StreamDecoder, on_event: |Event, [u8]| -> () from { on_event },) -> Step fails { Error }
+fn cbor.StreamDecoder.drain(mut s: StreamDecoder, on_event: (Event, [u8]) -> () from { on_event },) -> Step fails { Error }
 const cbor.DEFAULT_MAX_BYTES: u64 = 16_777_216
 const cbor.DEFAULT_MAX_DEPTH: u64 = 64
 const cbor.DEFAULT_MAX_ITEMS: u64 = 1_048_576
@@ -2752,7 +2769,7 @@ fn cbor.Major.from_code(code: u8) -> Option<Major>
 fn cbor.Major.code(m: Major) -> u8
 enum cbor.Kind { Unsigned Negative Bytes Text Array Map Tag Bool Null Undefined Simple Float16 Float32 Float64 Break }
 enum cbor.FloatWidth { F16 F32 F64 }
-struct cbor.Options { pub max_bytes: u64 = 16_777_216 pub max_depth: u64 = 64 pub max_items: u64 = 1_048_576 pub max_string_bytes: u64 = 16_777_216 pub allow_indefinite: bool = true pub require_canonical: bool = false pub require_sorted_keys: bool = false pub reject_duplicate_keys: bool = false pub allow_trailing: bool = false }
+struct cbor.Options { pub max_bytes: u64 = DEFAULT_MAX_BYTES pub max_depth: u64 = DEFAULT_MAX_DEPTH pub max_items: u64 = DEFAULT_MAX_ITEMS pub max_string_bytes: u64 = DEFAULT_MAX_STRING_BYTES pub allow_indefinite: bool = true pub require_canonical: bool = false pub require_sorted_keys: bool = false pub reject_duplicate_keys: bool = false pub allow_trailing: bool = false }
 fn cbor.Options.standard() -> Options
 fn cbor.Options.deterministic() -> Options
 fn cbor.Options.sequence() -> Options
@@ -2763,7 +2780,7 @@ enum cbor.Step { Event { event: Event } NeedMore Eof }
 fn cbor.Event.kind(e: Event) -> Kind
 struct cbor.MapEntry { pub key: Value pub value: Value }
 enum cbor.Value { Unsigned { v: u64 } Negative { v: u64 } Bytes { v: Vec<u8> } Text { v: str } Array { items: Vec<Value> } Map { entries: Vec<MapEntry> } Tag { tag: u64, value: Box<Value> } Bool { v: bool } Null Undefined Simple { v: u8 } Float { v: f64 } }
-impl std.Eq for Value
+impl std.Eq for cbor.Value
 fn cbor.Value.from_i64(n: i64) -> Value
 fn cbor.Value.tagged(tag: u64, move value: Value) -> Value
 fn cbor.Value.kind(v: Value) -> Kind
@@ -2840,15 +2857,15 @@ fn color.white_balance(kelvin: f32, tint: f32) -> ColorMatrix
 struct config.ConfigAttrs { pub key: str = "", pub env: str = "" }
 trait config.Value
 fn config.Value.from_config(raw: str, key: str, origin: Origin) -> Self from {} fails { Error }
-impl Value for str
-impl Value for bool
-impl Value for u16
-impl Value for u64
-impl Value for i64
-impl Value for std.Redacted<str>
+impl config.Value for str
+impl config.Value for bool
+impl config.Value for u16
+impl config.Value for u64
+impl config.Value for i64
+impl config.Value for std.Redacted<str>
 trait config.Config
 fn config.Config.from_snapshot(snapshot: Snapshot) -> Self from {} fails { Error }
-fn config.derive_config(s: std.meta.Schema) -> std.meta.DerivePlan
+fn config.derive_config(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused }
 struct config.dotenv.Entry { pub key: str, pub value: str, pub line: u64, pub col: u64 }
 fn config.dotenv.parse(text: str, label: str) -> Vec<Entry> fails { config.Error }
 enum config.IssueKind { Missing, InvalidValue, InvalidSyntax, UnknownKey, DuplicateKey }
@@ -2859,15 +2876,15 @@ fn config.Error.new() -> Error
 fn config.Error.push(mut err: Error, move issue: Issue)
 fn config.Error.len(err: Error) -> u64
 fn config.Error.is_empty(err: Error) -> bool
-impl std.Show for Issue
-impl std.Show for Error
-fn config.internal.new_err() -> config.Error from {}
-fn config.internal.req<T: config.Value>(s: config.Snapshot, key: str, env: str, mut err: config.Error,) -> Option<T> from {}
-fn config.internal.opt<T: config.Value>(s: config.Snapshot, key: str, env: str, mut err: config.Error,) -> Option<T> from {}
-fn config.internal.opt_if_present<T: config.Value>(s: config.Snapshot, key: str, env: str, mut err: config.Error,) -> Option<Option<T>> from {}
-fn config.internal.finish_err(move err: config.Error) from {} fails { config.Error }
+impl std.Show for config.Issue
+impl std.Show for config.Error
+fn config.internal.new_err() -> config.Error
+fn config.internal.req<T: config.Value>(s: config.Snapshot, key: str, env: str, mut err: config.Error,) -> Option<T>
+fn config.internal.opt<T: config.Value>(s: config.Snapshot, key: str, env: str, mut err: config.Error,) -> Option<T>
+fn config.internal.opt_if_present<T: config.Value>(s: config.Snapshot, key: str, env: str, mut err: config.Error,) -> Option<Option<T>>
+fn config.internal.finish_err(move err: config.Error) fails { config.Error }
 fn config.internal.unwrap_req<T>(move v: Option<T>, key: str) -> T fails { config.Error }
-fn config.internal.apply_opt<T>(mut slot: T, move v: Option<T>) from {}
+fn config.internal.apply_opt<T>(mut slot: T, move v: Option<T>)
 fn config.load_env_prefixed(prefix: str, keys: [str]) -> Snapshot needs { std.sys.Env }
 fn config.load_env_keys(keys: [str]) -> Snapshot needs { std.sys.Env }
 fn config.parse_dotenv_config(text: str, label: str) -> Snapshot fails { Error }
@@ -2900,7 +2917,7 @@ fn config.Origin.dotenv(label: str, key: str, location: Option<Location>) -> Ori
 fn config.Origin.env(name: str) -> Origin
 fn config.Origin.cli(name: str) -> Origin
 fn config.Origin.inline(label: str, key: str) -> Origin
-impl std.Show for Origin
+impl std.Show for config.Origin
 struct config.Snapshot { priv entries: std.OrderedMap<str, Stamped> }
 fn config.Snapshot.new() -> Snapshot
 fn config.Snapshot.contains(s: Snapshot, key: str) -> bool
@@ -2915,7 +2932,7 @@ fn config.load_toml_file(path: str, optional: bool = false) -> Snapshot needs { 
 struct blood_core.WorkspacePath { priv raw: str }
 fn blood_core.WorkspacePath.parse(text: str) -> Option<WorkspacePath>
 fn blood_core.WorkspacePath.text(path: WorkspacePath) -> view str from { path }
-impl bind.Pack for WorkspacePath
+impl bind.Pack for blood_core.WorkspacePath
 enum blood_core.Stability { Sealed, HostVolatile }
 enum blood_core.FileMode { Regular, Executable, Symlink }
 enum blood_core.AssetKind { Text, Binary }
@@ -2934,11 +2951,11 @@ fn blood_core.facet_digest(packed_output: [u8]) -> ContentDigest
 fn blood_core.ready_digest(facet: Facet, payload: [u8]) -> ContentDigest
 fn blood_core.projection(output: Output) -> Projection
 struct blood_core.DefId { pub hi: u64, pub lo: u64 }
-impl std.Eq for DefId
-impl std.Hash for DefId
+impl std.Eq for blood_core.DefId
+impl std.Hash for blood_core.DefId
 struct blood_core.ContentDigest { pub a: u64, pub b: u64, pub c: u64, pub d: u64 }
-impl std.Eq for ContentDigest
-impl std.Hash for ContentDigest
+impl std.Eq for blood_core.ContentDigest
+impl std.Hash for blood_core.ContentDigest
 fn blood_core.digest(tag: str, bytes: [u8]) -> ContentDigest
 fn blood_core.packed<T: bind.Pack>(value: T) -> Vec<u8>
 fn blood_core.unpacked<T: bind.Pack>(bytes: [u8]) -> T fails { Malformed }
@@ -2947,17 +2964,17 @@ fn blood_core.ContentDigest.zero() -> ContentDigest
 fn blood_core.ContentDigest.is_zero(h: ContentDigest) -> bool
 fn blood_core.ContentDigest.append_le(h: ContentDigest, mut out: std.bytes.Bytes)
 fn blood_core.ContentDigest.load_le(raw: [u8], at: u64) -> Option<ContentDigest>
-const blood_core.CACHE_FORMAT: u32 = 29
+const blood_core.CACHE_FORMAT: u32 = 34
 struct blood_core.CacheSpace { pub toolchain: ContentDigest, pub format: u32 }
 struct blood_core.DomainDigest { pub space: CacheSpace, pub policy: ContentDigest }
 fn blood_core.domain(space: CacheSpace, rules: ContentDigest, target_options: ContentDigest, runtime: ContentDigest) -> DomainDigest
 enum blood_core.Subject { Member(DefId), Bucket(ContentDigest), Group(ContentDigest), Root(ContentDigest), Asset(ContentDigest) }
-impl std.Eq for Subject
+impl std.Eq for blood_core.Subject
 enum blood_core.InputKind { Form, Binding, Candidates, Membership, AssetBytes, AssetMetadata, Environment, Parameter }
-impl std.Eq for InputKind
-impl std.Hash for InputKind
+impl std.Eq for blood_core.InputKind
+impl std.Hash for blood_core.InputKind
 struct blood_core.InputKey { pub subject: Subject, pub kind: InputKind, pub argument: Option<ContentDigest> = .None }
-impl std.Eq for InputKey
+impl std.Eq for blood_core.InputKey
 enum blood_core.Phase { Expand, Members, Contract, Access, Check, Emit, Behavior, Link, Test, Bake, Instance, Verify, Unit, CountedUnit }
 struct blood_core.Product { pub subject: Subject, pub phase: Phase, pub specialization: Option<ContentDigest> = .None }
 enum blood_core.Facet { Generated, Members, Signature, Effects, Abi, TypedCore, ControlFlowLoan, CheckedUnit, EmbeddedBody, BakedValue, Behavior, Object, LinkInputs, Executable, Verdict, Diagnostics, Calls, Parameters, Failure, StepEdges, Body, DevRow, DevInput, TestCones, Fields, TestManifest }
@@ -2977,7 +2994,7 @@ trait blood_core.Stage<R>
 fn blood_core.Stage.produce(stage: Self, mut ctx: R, product: Product) -> Vec<Output> from {} fails { ReadFault }
 struct blood_core.Probe { pub domain: DomainDigest, pub product: Product }
 struct blood_core.CacheKey { pub probe: Probe, pub reads: Vec<Read> }
-impl bind.Pack for CacheKey
+impl bind.Pack for blood_core.CacheKey
 struct blood_core.Projection { pub facet: Facet, pub digest: ContentDigest }
 struct blood_core.CacheEntry { pub key: CacheKey, pub outputs: Vec<Projection>, pub peers: Vec<OutputKey> }
 enum blood_core.Evidence { Tracked(CacheEntry), RunOnly(Gap) }
@@ -3019,8 +3036,8 @@ trait blood_core.Catalog
 fn blood_core.Catalog.definitions(store: Self, at: Snapshot) -> Vec<DefEntry> from {} fails { SourceFault }
 fn blood_core.Catalog.assets(store: Self, at: Snapshot) -> Vec<AssetEntry> from {} fails { SourceFault }
 fn blood_core.Catalog.blob(store: Self, id: ContentDigest) -> [u8] from { store } fails { SourceFault }
-impl Checkpoints for NoopSink
-impl Checkpoints for Vec<u64>
+impl csv.Checkpoints for csv.NoopSink
+impl csv.Checkpoints for Vec<u64>
 fn csv.index_rows_prefix(data: [u8], start_at: u64, start_line: u64, o: Options, eof: bool, stride: u64, row_base: u64, abs_base: u64, mut offsets: Vec<u64>,) -> CountResult fails { Error }
 fn csv.count_rows_prefix(data: [u8], at: u64, line: u64, opts: Options, eof: bool) -> CountResult fails { Error }
 fn csv.count_rows(data: [u8], opts: Options) -> u64 fails { Error }
@@ -3041,8 +3058,8 @@ fn csv.FieldSink.on_row(mut s: Self, row: Row)
 trait csv.RowSink
 fn csv.RowSink.on_row(mut s: Self, data: [u8], opts: Options, row: Row, fields: [FieldSpan])
 struct csv.NoopSink {}
-impl FieldSink for NoopSink
-impl FieldSink for Vec<FieldSpan>
+impl csv.FieldSink for csv.NoopSink
+impl csv.FieldSink for Vec<FieldSpan>
 struct csv.OwnedRecord { priv buf: std.bytes.Bytes priv offs: Vec<u64> priv raw_len: u64 priv total: u64 priv nfields: u64 priv clean: bool priv clean_delim: u8 priv clean_quote: u8 priv spans: Vec<FieldSpan> }
 fn csv.OwnedRecord.new() -> OwnedRecord
 fn csv.OwnedRecord.with_capacity(bytes: u64) -> OwnedRecord
@@ -3062,7 +3079,7 @@ fn csv.parse_row(data: [u8], at: u64, opts: Options, line: u64, mut spans: Vec<F
 fn csv.Cursor.next_record(mut c: Cursor, data: [u8], opts: Options, mut rec: OwnedRecord) -> Option<Row> fails { Error }
 fn csv.StreamReader.next_record(mut r: StreamReader, mut rec: OwnedRecord) -> StreamStep fails { Error }
 fn csv.parse_record(data: [u8], at: u64, opts: Options, line: u64, mut rec: OwnedRecord) -> Option<Row> fails { Error }
-impl FieldSink for BatchSink
+impl csv.FieldSink for csv.BatchSink
 fn csv.scan_rows<R: RowSink>(data: [u8], o: Options, mut sink: R) -> ScanStats fails { Error }
 fn csv.fold_rows<R: RowSink>(data: [u8], o: Options, move sink_in: R) -> (ScanStats, R) fails { Error }
 fn csv.for_each_row(data: [u8], opts: Options, visit: (Row, [FieldSpan]) -> ()) fails { Error }
@@ -3076,16 +3093,16 @@ fn csv.bom_len(data: [u8]) -> u64
 fn csv.unescape_to_slice(src: [u8], qch: u8, mut out: [u8]) -> u64
 fn csv.unescape_into(data: [u8], opts: Options, start: u64, end: u64, mut out: std.bytes.Bytes)
 fn csv.Error.shifted(e: Error, delta: u64) -> Error
-impl FieldSink for StreamState
-impl LinePolicy for EagerLinePolicy
-impl LinePolicy for LazyLinePolicy
-impl CrMode for NoCr
-impl CrMode for AnyCr
-impl BatchSpan for AllRows
-impl BatchSpan for OneRow
-impl BatchSpan for RowBatch
-impl Pending for NoopSink
-impl Pending for StreamState
+impl csv.FieldSink for csv.StreamState
+impl csv.LinePolicy for csv.EagerLinePolicy
+impl csv.LinePolicy for csv.LazyLinePolicy
+impl csv.CrMode for csv.NoCr
+impl csv.CrMode for csv.AnyCr
+impl csv.BatchSpan for csv.AllRows
+impl csv.BatchSpan for csv.OneRow
+impl csv.BatchSpan for csv.RowBatch
+impl csv.Pending for csv.NoopSink
+impl csv.Pending for csv.StreamState
 enum csv.StreamStep { Row { row: Row } NeedMore Eof }
 struct csv.StreamReader { priv opts: Options priv buf: std.bytes.Bytes priv cur: Cursor priv base_offset: u64 priv eof: bool priv in_comment: bool priv probe_active: bool priv plain_dirty: bool priv probe_at: u64 priv plain_checked: u64 priv probe: RecordState priv state: StreamState priv ubuf: UnescBuf }
 fn csv.StreamReader.new(opts: Options) -> StreamReader
@@ -3163,7 +3180,7 @@ fn decimal.Decimal.write_le_into(x: Decimal, mut out: [u8]) -> u64 fails { std.O
 fn decimal.Decimal.write_be_into(x: Decimal, mut out: [u8]) -> u64 fails { std.Overflow }
 fn decimal.Decimal.to_json_number(x: Decimal, mut out: [u8], mut at: u64)
 fn decimal.Decimal.encode_json_number(x: Decimal) -> str
-impl std.Json for Decimal
+impl std.Json for decimal.Decimal
 const decimal.Decimal.MAX_SCALE: u8 = 28u8
 const decimal.Decimal.MAX_STR_LEN: u64 = 31u64
 const decimal.Decimal.BYTES: u64 = 16u64
@@ -3210,11 +3227,11 @@ fn decimal.Decimal.trunc_dp(x: Decimal, dp: u8) -> Decimal
 fn decimal.Decimal.trunc(x: Decimal) -> Decimal
 fn decimal.Decimal.fract(x: Decimal) -> Decimal
 fn decimal.Decimal.cmp(a: Decimal, b: Decimal) -> Ordering
-impl std.Eq for Decimal
-impl std.Ord for Decimal
-impl std.Hash for Decimal
-impl std.Default for Decimal
-impl std.Show for Decimal
+impl std.Eq for decimal.Decimal
+impl std.Ord for decimal.Decimal
+impl std.Hash for decimal.Decimal
+impl std.Default for decimal.Decimal
+impl std.Show for decimal.Decimal
 fn decimal.Decimal.lt(a: Decimal, b: Decimal) -> bool
 fn decimal.Decimal.le(a: Decimal, b: Decimal) -> bool
 fn decimal.Decimal.gt(a: Decimal, b: Decimal) -> bool
@@ -3336,6 +3353,10 @@ fn diff.advance_lines(d: [u8], pos: u64, context: u64) -> u64
 fn diff.line_count(d: [u8]) -> u64
 fn diff.is_binary(d: [u8]) -> bool
 struct diff.Window { priv start: u64, priv a_end: u64, priv b_end: u64, priv base: u64, priv lead: u64 = 0, priv trail: u64 = 0 }
+fn diff.Window.start(w: Window) -> u64
+fn diff.Window.a_end(w: Window) -> u64
+fn diff.Window.b_end(w: Window) -> u64
+fn diff.Window.base(w: Window) -> u64
 fn diff.window(a: [u8], b: [u8], context: u64) -> Window
 enum diff.ConflictStyle { Merge, Diff3, Zdiff3 }
 struct diff.Merge3Options { pub marker_size: u64 = 7 pub style: ConflictStyle = ConflictStyle.Merge pub base_label: str = "" pub ours_label: str = "" pub theirs_label: str = "" pub union_lists: bool = false pub eol: str = "" }
@@ -3356,8 +3377,8 @@ fn diff.patch_rows(patch: [u8]) -> PatchRows
 fn diff.PatchRows.next(mut r: PatchRows) -> Option<PatchRow>
 fn diff.format_unified(a: [u8], b: [u8], label_a: str, label_b: str, context: u64) -> std.bytes.Bytes
 fn diff.format_unified_raw(a: [u8], b: [u8], label_a: [u8], label_b: [u8], context: u64) -> std.bytes.Bytes
-impl PatchSink for std.bytes.SpareWriter
-impl PatchSink for std.bytes.Bytes
+impl diff.PatchSink for std.bytes.SpareWriter
+impl diff.PatchSink for std.bytes.Bytes
 fn diff.apply_unified(base: [u8], patch: [u8]) -> std.bytes.Bytes fails { PatchError }
 fn diff.hunk_header(d: [u8], start: u64, end: u64) -> Option<HunkHeader>
 struct diff.Presentation { pub color: bool = false pub expand_tabs: bool = false pub initial_tab: bool = false pub suppress_blank_empty: bool = false }
@@ -3373,20 +3394,56 @@ fn diff.Unified.new() -> Unified
 fn diff.Unified.push(mut w: Unified, mut out: std.bytes.Bytes, a: [u8], b: [u8], c: Comparison, h: Section, base: u64, p: Presentation, limit: u64) -> bool
 fn ffv1.configuration() -> Vec<u8>
 enum ffv1.Error { Truncated, Malformed, ChecksumMismatch, Unsupported, InvalidSize, InvalidBuffer }
+enum ffv1.PixelFormat { Gray8, Ya8p, Yuv420p, Yuv422p, Yuv444p, Yuva420p, Yuva422p, Yuva444p, Rgb8, Rgba8, Gray10le, Ya10ple, Yuv420p10le, Yuv422p10le, Yuv444p10le, Yuva420p10le, Yuva422p10le, Yuva444p10le, Gray12le, Ya12ple, Yuv420p12le, Yuv422p12le, Yuv444p12le, Yuva420p12le, Yuva422p12le, Yuva444p12le, Gray16le, Ya16ple, Yuv420p16le, Yuv422p16le, Yuv444p16le, Yuva420p16le, Yuva422p16le, Yuva444p16le, Rgb10le, Rgba10le, Rgb12le, Rgba12le, Rgb16le, Rgba16le }
 struct ffv1.Size { pub width: u64 pub height: u64 }
+fn ffv1.Size.frame_bytes(s: Size, format: PixelFormat) -> u64 fails { Error }
 fn ffv1.Size.byte_len(s: Size) -> u64 fails { Error }
-struct ffv1.Decoder { priv size: Size priv tables: Vec<Quant> }
+struct ffv1.Decoder { priv size: Size priv format: PixelFormat priv frame_bytes: u64 priv cols: u64 priv rows: u64 priv crc: bool priv intra_only: bool priv coder: Coder priv max_bits_per_byte: u64 priv tables: Vec<Quant> priv state: DecoderState = DecoderState {} }
 fn ffv1.Decoder.new(size: Size, record: [u8]) -> Decoder fails { Error }
-fn ffv1.Decoder.decode_into(d: Decoder, packet: [u8], mut yuv420p: [u8]) fails { Error }
-fn ffv1.Decoder.decode(d: Decoder, packet: [u8]) -> Vec<u8> fails { Error }
+fn ffv1.Decoder.format(d: Decoder) -> PixelFormat
+fn ffv1.Decoder.frame_bytes(d: Decoder) -> u64
+fn ffv1.Decoder.reset(mut d: Decoder)
+fn ffv1.Decoder.decode_into(mut d: Decoder, packet: [u8], mut pixels: [u8]) fails { Error }
+fn ffv1.Decoder.decode(mut d: Decoder, packet: [u8]) -> Vec<u8> fails { Error }
+struct ffv1.EncoderOptions { pub format: PixelFormat = .Yuv420p pub cols: u64 = 2 pub rows: u64 = 2 pub crc: bool = true pub gop: u64 = 1 }
+struct ffv1.Encoder { priv size: Size priv format: PixelFormat priv frame_bytes: u64 priv cols: u64 priv rows: u64 priv crc: bool priv gop: u64 priv frame_in_gop: u64 = 0 priv quant: Quant priv states: Vec<u8> priv rct_ring: Vec<i16> priv wide_ring: Vec<i32> }
+fn ffv1.Encoder.new(size: Size, options: EncoderOptions) -> Encoder fails { Error }
+fn ffv1.Encoder.configuration(e: Encoder) -> Vec<u8>
+fn ffv1.Encoder.format(e: Encoder) -> PixelFormat
+fn ffv1.Encoder.frame_bytes(e: Encoder) -> u64
+fn ffv1.Encoder.next_is_keyframe(e: Encoder) -> bool
+fn ffv1.Encoder.reset(mut e: Encoder)
+fn ffv1.Encoder.encode_into(mut e: Encoder, pixels: [u8], mut packet: Vec<u8>) fails { Error }
+fn ffv1.Encoder.encode(mut e: Encoder, pixels: [u8]) -> Vec<u8> fails { Error }
 fn ffv1.encode(size: Size, yuv420p: [u8]) -> Vec<u8> fails { Error }
+fn flac.Decoder.decode_frame_into(mut d: Decoder, packet: [u8], mut pcm: Vec<u8>) -> FrameInfo fails { Error }
 fn flac.decode_into(data: [u8], max_bytes: u64, mut pcm: Vec<u8>) -> Format fails { Error }
+struct flac.Encoder { priv format: Format priv stride: u64 priv block_index: u64 priv total: u64 priv min_frame: u64 priv max_frame: u64 priv finished: bool priv md5: StreamMd5 priv left: Vec<i32> priv right: Vec<i32> priv left32: Vec<i64> priv right32: Vec<i64> priv errors: Vec<u32> priv alt: Vec<u32> priv stage: Vec<u8> }
+fn flac.Encoder.new(format: Format) -> Encoder fails { Error }
+fn flac.Encoder.info(e: Encoder) -> Info
+fn flac.Encoder.block_size(e: Encoder) -> u64
+fn flac.Encoder.max_encoded_frame_bytes(e: Encoder) -> u64
+fn flac.Encoder.streaminfo(e: Encoder) -> [u8; 34]
+fn flac.Encoder.stream_header(e: Encoder) -> [u8; 42]
+fn flac.Encoder.dfla(e: Encoder) -> [u8; 42]
+fn flac.Encoder.encode_frame_into(mut e: Encoder, pcm_le: [u8], mut packet: Vec<u8>,) -> FrameInfo fails { Error }
+fn flac.Encoder.encode_frame(mut e: Encoder, pcm_le: [u8]) -> Vec<u8> fails { Error }
 fn flac.encode(format: Format, pcm_le: [u8]) -> Vec<u8> fails { Error }
 enum flac.Error { Truncated, Malformed, ChecksumMismatch, Unsupported, OutputTooLarge, InvalidInput }
 struct flac.Format { pub sample_rate: u32 pub channels: u8 pub bits_per_sample: u8 }
 fn flac.Format.frame_bytes(f: Format) -> u64 fails { Error }
 struct flac.Info { pub format: Format pub samples_per_channel: u64 }
 struct flac.Audio { pub format: Format pub pcm_le: Vec<u8> }
+enum flac.FramePosition { Frame(u64), Sample(u64) }
+struct flac.FrameInfo { pub samples_per_channel: u64 pub position: FramePosition }
+struct flac.Frame { pub info: FrameInfo pub pcm_le: Vec<u8> }
+struct flac.Decoder { priv info: StreamInfo priv stride: u64 priv scratch: Vec<i64> }
+fn flac.Decoder.from_streaminfo(streaminfo: [u8]) -> Decoder fails { Error }
+fn flac.Decoder.from_stream_header(data: [u8]) -> Decoder fails { Error }
+fn flac.Decoder.from_dfla(data: [u8]) -> Decoder fails { Error }
+fn flac.Decoder.info(d: Decoder) -> Info
+fn flac.Decoder.max_frame_bytes(d: Decoder) -> u64
+fn flac.Decoder.decode_frame(mut d: Decoder, packet: [u8]) -> Frame fails { Error }
 fn flac.probe(data: [u8]) -> Info fails { Error }
 fn flac.decode(data: [u8], max_bytes: u64) -> Audio fails { Error }
 enum fuzzy.CaseMode { Smart, Sensitive, Insensitive }
@@ -3618,7 +3675,7 @@ fn git.ObjectKind.from_name(raw: [u8]) -> Option<ObjectKind>
 fn git.ObjectKind.from_pack_type(code: u8) -> Option<ObjectKind>
 enum git.Error { NotARepo BadGitFile InvalidOid ObjectNotFound AmbiguousPrefix BadObject { at: u64 } BadPack { at: u64 } BadPackIndex { at: u64 } BadDelta { at: u64 } DeltaDepthExceeded DeltaCycle ObjectTooLarge { size: u64 } ChecksumMismatch DecompressFailed RefNotFound BadRef RefLoop BadRevSpec PathNotFound UnsupportedFormat Index { error: git.index.Error } }
 struct git.Oid { priv fmt: ObjectFormat priv bytes: [u8; 32] }
-impl std.Show for Oid
+impl std.Show for git.Oid
 fn git.Oid.zero(fmt: ObjectFormat) -> Oid
 fn git.Oid.from_sha1(raw: [u8; 20]) -> Oid
 fn git.Oid.from_sha256(raw: [u8; 32]) -> Oid
@@ -3634,6 +3691,7 @@ fn git.Oid.is_zero(id: Oid) -> bool
 fn git.Oid.to_hex(id: Oid) -> str
 fn git.Oid.short_hex(id: Oid, len: u64) -> str
 fn git.Oid.cmp(a: Oid, b: Oid) -> std.Ordering
+impl std.Ord for git.Oid
 fn git.Oid.matches_prefix(id: Oid, hex_prefix: [u8]) -> bool
 fn git.Oid.hash_object(fmt: ObjectFormat, kind: ObjectKind, payload: [u8]) -> Oid
 const git.pack.DEFAULT_MAX_OBJECT_BYTES: u64 = 67_108_864u64
@@ -3648,7 +3706,7 @@ fn git.pack.Index.find(ix: Index, oid: git.Oid) -> Option<u64>
 fn git.pack.Index.find_prefix(ix: Index, hex_prefix: [u8], limit: u64, mut out: Vec<git.Oid>)
 fn git.pack.apply_delta(base: [u8], delta: [u8], max_out: u64) -> Vec<u8> fails { git.Error }
 fn git.pack.validate_pack_header(fmt: git.ObjectFormat, header: [u8], file_size: u64) -> u32 fails { git.Error }
-struct git.pack.Set { pub format: git.ObjectFormat pub max_object_bytes: u64 = DEFAULT_MAX_OBJECT_BYTES pub max_delta_depth: u64 = DEFAULT_MAX_DELTA_DEPTH priv packs: Vec<PackEntry> priv scratch: std.compress.deflate.InflateScratch priv cache: Vec<CacheSlot> priv win_pack: u64 priv win_off: u64 priv win_buf: std.bytes.Bytes priv win_valid: bool }
+struct git.pack.Set { pub format: git.ObjectFormat pub max_object_bytes: u64 = DEFAULT_MAX_OBJECT_BYTES pub max_delta_depth: u64 = DEFAULT_MAX_DELTA_DEPTH priv packs: Vec<PackEntry> priv indexes: Vec<Index> priv pairs: Vec<(u64, u64)> priv seen_pairs: std.BTreeSet<(u64, u64)> priv disk_indexes: std.BTreeMap<DiskKey, DiskRecord> priv disk_packs: std.BTreeMap<DiskKey, DiskRecord> priv pack_aliases: std.BTreeSet<(u64, str)> priv unidentified_index_bytes: u64 = 0 priv scratch: std.compress.deflate.InflateScratch priv cache: Vec<CacheSlot> priv win_pack: u64 priv win_off: u64 priv win_buf: std.bytes.Bytes priv win_valid: bool }
 fn git.pack.Set.empty(fmt: git.ObjectFormat) -> Set
 fn git.pack.Set.add_memory(mut ps: Set, idx_bytes: [u8], pack_bytes: [u8]) fails { git.Error }
 fn git.pack.Set.open_dir(fmt: git.ObjectFormat, packs_dir: str) -> Set needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
@@ -3678,6 +3736,7 @@ fn git.refs.list_tags(repo: git.Repo) -> Vec<Ref> needs { std.sys.Fs } fails { g
 struct git.Repo { pub root: str pub git_dir: str pub common_dir: str pub prefix: str pub bare: bool = false }
 fn git.Repo.objects_dir(repo: Repo) -> str
 fn git.Repo.packs_dir(repo: Repo) -> str
+fn git.resolve_object_path(path: str) -> str needs { std.sys.Fs }
 fn git.Repo.index_path(repo: Repo) -> str
 fn git.Repo.object_format(repo: Repo) -> ObjectFormat needs { std.sys.Fs } fails { Error, std.sys.IoError }
 fn git.discover(start: str) -> Repo needs { std.sys.Fs } fails { Error, std.sys.IoError }
@@ -3689,6 +3748,7 @@ struct git.rev.WalkOptions { pub order: SortOrder = SortOrder.CommitDate pub fir
 fn git.rev.WalkOptions.default() -> WalkOptions
 struct git.rev.Entry { pub oid: git.Oid pub commit: git.object.Commit }
 fn git.rev.rev_parse(repo: git.Repo, mut store: git.object.Store, spec: str,) -> git.Oid needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
+impl std.Ord for git.rev.SeenOid
 struct git.rev.Walk { pub options: WalkOptions priv include: Vec<git.Oid> priv exclude: Vec<git.Oid> }
 fn git.rev.Walk.new(options: WalkOptions) -> Walk
 fn git.rev.Walk.push(mut w: Walk, oid: git.Oid)
@@ -3931,12 +3991,12 @@ const gpu.WEBGPU_UNIFORM_OFFSET_ALIGN: u64 = 256u64
 const gpu.WEBGPU_STORAGE_OFFSET_ALIGN: u64 = 256u64
 enum gpu.SimFaultKind { CreateBuffer CreateTexture CompileShader CreatePipeline BeginEncoder BeginCompute BeginRender FinishEncoder Submit }
 enum gpu.SimOp { CreateBuffer { id: u64, size: u64 } DestroyBuffer { id: u64 } WriteBuffer { id: u64, offset: u64, len: u64 } ReadBuffer { id: u64, offset: u64, len: u64 } CreateTexture { id: u64, width: u32, height: u32, format: TextureFormat } DestroyTexture { id: u64 } CompileShader { id: u64, format: ShaderFormat, len: u64 } DestroyShader { id: u64 } CreateComputePipeline { id: u64 } DestroyComputePipeline { id: u64 } CreateRenderPipeline { id: u64 } DestroyRenderPipeline { id: u64 } CopyBuffer { src: u64, dst: u64, len: u64 } CopyBufToTex { src: u64, dst: u64, width: u32, height: u32 } CopyTexToBuf { src: u64, dst: u64, width: u32, height: u32 } Dispatch { x: u32, y: u32, z: u32 } Draw { vertices: u32, instances: u32 } DrawIndexed { indices: u32, instances: u32 } Submit { fence: Fence } CompleteFence { fence: Fence } DeviceLost { device_gen: u64 } }
-impl SimIndexed for SimBuf
-impl SimIndexed for SimTex
-impl SimIndexed for SimObj
-impl SimIndexed for SimBindSet
-impl SimIndexed for SimEncoder
-impl SimIndexed for SimRenderPipe
+impl gpu.SimIndexed for gpu.SimBuf
+impl gpu.SimIndexed for gpu.SimTex
+impl gpu.SimIndexed for gpu.SimObj
+impl gpu.SimIndexed for gpu.SimBindSet
+impl gpu.SimIndexed for gpu.SimEncoder
+impl gpu.SimIndexed for gpu.SimRenderPipe
 fn grammar.bg_abi_version() -> u32
 fn grammar.bg_vocab_new(offsets: [u32], data: [u8], stop_ids: [u32], dialect: u32) -> u64
 fn grammar.bg_vocab_new_ex(offsets: [u32], data: [u8], stop_ids: [u32], special_ids: [u32], logits_vocab_size: u32, flags: u32, dialect: u32,) -> u64
@@ -3989,7 +4049,7 @@ fn graph.CsrDiGraph.out_degree<N, E>(g: CsrDiGraph<N, E>, node: NodeId) -> u64 f
 fn graph.CsrDiGraph.neighbor_ids_raw<N, E>(g: CsrDiGraph<N, E>, node: NodeId) -> [u32] fails { Error }
 fn graph.CsrDiGraph.edge_weights_of<N, E>(g: CsrDiGraph<N, E>, node: NodeId) -> [E] fails { Error }
 fn graph.CsrDiGraph.neighbors<N, E>(g: CsrDiGraph<N, E>, node: NodeId) -> Vec<NodeId> fails { Error }
-fn graph.CsrDiGraph.for_each_neighbor<N, E>(g: CsrDiGraph<N, E>, node: NodeId, f: |NodeId| -> () from { f }) fails { Error }
+fn graph.CsrDiGraph.for_each_neighbor<N, E>(g: CsrDiGraph<N, E>, node: NodeId, f: NodeId -> () from { f }) fails { Error }
 fn graph.CsrDiGraph.contains_edge<N, E>(g: CsrDiGraph<N, E>, from: NodeId, to: NodeId) -> bool
 fn graph.CsrDiGraph.reversed<N: std.Clone, E: std.Clone>(g: CsrDiGraph<N, E>) -> CsrDiGraph<N, E>
 struct graph.CsrUnGraph<N, E> { priv nodes: Vec<N>, priv offsets: Vec<u32>, priv targets: Vec<u32>, priv weights: Vec<E>, priv edge_count: u64 }
@@ -4004,7 +4064,7 @@ fn graph.CsrUnGraph.degree<N, E>(g: CsrUnGraph<N, E>, node: NodeId) -> u64 fails
 fn graph.CsrUnGraph.neighbor_ids_raw<N, E>(g: CsrUnGraph<N, E>, node: NodeId) -> [u32] fails { Error }
 fn graph.CsrUnGraph.edge_weights_of<N, E>(g: CsrUnGraph<N, E>, node: NodeId) -> [E] fails { Error }
 fn graph.CsrUnGraph.neighbors<N, E>(g: CsrUnGraph<N, E>, node: NodeId) -> Vec<NodeId> fails { Error }
-fn graph.CsrUnGraph.for_each_neighbor<N, E>(g: CsrUnGraph<N, E>, node: NodeId, f: |NodeId| -> () from { f }) fails { Error }
+fn graph.CsrUnGraph.for_each_neighbor<N, E>(g: CsrUnGraph<N, E>, node: NodeId, f: NodeId -> () from { f }) fails { Error }
 fn graph.CsrUnGraph.contains_edge<N, E>(g: CsrUnGraph<N, E>, a: NodeId, b: NodeId) -> bool
 const graph.MAX_NODES: u64 = 4_294_967_295u64
 const graph.MAX_DIRECTED_EDGES: u64 = 4_294_967_295u64
@@ -4094,9 +4154,9 @@ fn graph.DiGraph.neighbors<N, E>(g: DiGraph<N, E>, node: NodeId) -> Vec<NodeId> 
 fn graph.DiGraph.in_neighbors<N, E>(g: DiGraph<N, E>, node: NodeId) -> Vec<NodeId> fails { Error }
 fn graph.DiGraph.edges_from<N, E>(g: DiGraph<N, E>, node: NodeId) -> Vec<EdgeRef> fails { Error }
 fn graph.DiGraph.edges_to<N, E>(g: DiGraph<N, E>, node: NodeId) -> Vec<EdgeRef> fails { Error }
-fn graph.DiGraph.for_each_neighbor<N, E>(g: DiGraph<N, E>, node: NodeId, f: |NodeId| -> () from { f }) fails { Error }
-fn graph.DiGraph.for_each_out_edge<N, E>(g: DiGraph<N, E>, node: NodeId, f: |EdgeId, NodeId| -> () from { f }) fails { Error }
-fn graph.DiGraph.for_each_in_edge<N, E>(g: DiGraph<N, E>, node: NodeId, f: |EdgeId, NodeId| -> () from { f }) fails { Error }
+fn graph.DiGraph.for_each_neighbor<N, E>(g: DiGraph<N, E>, node: NodeId, f: NodeId -> () from { f }) fails { Error }
+fn graph.DiGraph.for_each_out_edge<N, E>(g: DiGraph<N, E>, node: NodeId, f: (EdgeId, NodeId) -> () from { f }) fails { Error }
+fn graph.DiGraph.for_each_in_edge<N, E>(g: DiGraph<N, E>, node: NodeId, f: (EdgeId, NodeId) -> () from { f }) fails { Error }
 struct graph.UnGraph<N, E> { priv nodes: Vec<N>, priv edges: Vec<E>, priv adj: Vec<NodeHead>, priv half_links: Vec<Link> }
 fn graph.UnGraph.new<N, E>() -> UnGraph<N, E>
 fn graph.UnGraph.with_capacity<N, E>(node_cap: u64, edge_cap: u64) -> UnGraph<N, E>
@@ -4118,18 +4178,18 @@ fn graph.UnGraph.find_edge<N, E>(g: UnGraph<N, E>, a: NodeId, b: NodeId) -> Opti
 fn graph.UnGraph.contains_edge<N, E>(g: UnGraph<N, E>, a: NodeId, b: NodeId) -> bool
 fn graph.UnGraph.neighbors<N, E>(g: UnGraph<N, E>, node: NodeId) -> Vec<NodeId> fails { Error }
 fn graph.UnGraph.edges_of<N, E>(g: UnGraph<N, E>, node: NodeId) -> Vec<EdgeRef> fails { Error }
-fn graph.UnGraph.for_each_neighbor<N, E>(g: UnGraph<N, E>, node: NodeId, f: |NodeId| -> () from { f }) fails { Error }
-fn graph.UnGraph.for_each_edge<N, E>(g: UnGraph<N, E>, node: NodeId, f: |EdgeId, NodeId| -> () from { f }) fails { Error }
+fn graph.UnGraph.for_each_neighbor<N, E>(g: UnGraph<N, E>, node: NodeId, f: NodeId -> () from { f }) fails { Error }
+fn graph.UnGraph.for_each_edge<N, E>(g: UnGraph<N, E>, node: NodeId, f: (EdgeId, NodeId) -> () from { f }) fails { Error }
 fn graph.DiGraph.dijkstra_distances_u64<N>(g: DiGraph<N, u64>, start: NodeId) -> DistancesU64 fails { Error }
 fn graph.DiGraph.dijkstra_u64<N>(g: DiGraph<N, u64>, start: NodeId) -> ShortestPathsU64 fails { Error }
 fn graph.DiGraph.dijkstra_u64_to<N>(g: DiGraph<N, u64>, start: NodeId, goal: NodeId) -> Option<PathU64> fails { Error }
 fn graph.DiGraph.bidirectional_dijkstra_u64<N>(g: DiGraph<N, u64>, start: NodeId, goal: NodeId,) -> Option<PathU64> fails { Error }
 fn graph.DiGraph.bidirectional_dijkstra_cost_u64<N>(g: DiGraph<N, u64>, start: NodeId, goal: NodeId,) -> Option<u64> fails { Error }
-fn graph.DiGraph.astar_u64<N>(g: DiGraph<N, u64>, start: NodeId, goal: NodeId, heuristic: |NodeId| -> u64 from { heuristic },) -> Option<PathU64> fails { Error }
+fn graph.DiGraph.astar_u64<N>(g: DiGraph<N, u64>, start: NodeId, goal: NodeId, heuristic: NodeId -> u64 from { heuristic },) -> Option<PathU64> fails { Error }
 fn graph.DiGraph.dijkstra_distances_f64<N>(g: DiGraph<N, f64>, start: NodeId) -> DistancesF64 fails { Error }
 fn graph.DiGraph.dijkstra_f64<N>(g: DiGraph<N, f64>, start: NodeId) -> ShortestPathsF64 fails { Error }
 fn graph.DiGraph.dijkstra_f64_to<N>(g: DiGraph<N, f64>, start: NodeId, goal: NodeId) -> Option<PathF64> fails { Error }
-fn graph.DiGraph.dijkstra_u64_by<N, E>(g: DiGraph<N, E>, start: NodeId, weight_of: |view E| -> u64 from { weight_of },) -> ShortestPathsU64 fails { Error }
+fn graph.DiGraph.dijkstra_u64_by<N, E>(g: DiGraph<N, E>, start: NodeId, weight_of: view E -> u64 from { weight_of },) -> ShortestPathsU64 fails { Error }
 fn graph.DiGraph.bellman_ford_i64<N>(g: DiGraph<N, i64>, start: NodeId) -> ShortestPathsI64 fails { Error }
 fn graph.DiGraph.bellman_ford_f64<N>(g: DiGraph<N, f64>, start: NodeId) -> ShortestPathsF64 fails { Error }
 fn graph.UnGraph.dijkstra_distances_u64<N>(g: UnGraph<N, u64>, start: NodeId) -> DistancesU64 fails { Error }
@@ -4137,17 +4197,17 @@ fn graph.UnGraph.dijkstra_u64<N>(g: UnGraph<N, u64>, start: NodeId) -> ShortestP
 fn graph.UnGraph.dijkstra_u64_to<N>(g: UnGraph<N, u64>, start: NodeId, goal: NodeId) -> Option<PathU64> fails { Error }
 fn graph.UnGraph.bidirectional_dijkstra_u64<N>(g: UnGraph<N, u64>, start: NodeId, goal: NodeId,) -> Option<PathU64> fails { Error }
 fn graph.UnGraph.bidirectional_dijkstra_cost_u64<N>(g: UnGraph<N, u64>, start: NodeId, goal: NodeId,) -> Option<u64> fails { Error }
-fn graph.UnGraph.astar_u64<N>(g: UnGraph<N, u64>, start: NodeId, goal: NodeId, heuristic: |NodeId| -> u64 from { heuristic },) -> Option<PathU64> fails { Error }
+fn graph.UnGraph.astar_u64<N>(g: UnGraph<N, u64>, start: NodeId, goal: NodeId, heuristic: NodeId -> u64 from { heuristic },) -> Option<PathU64> fails { Error }
 fn graph.UnGraph.dijkstra_distances_f64<N>(g: UnGraph<N, f64>, start: NodeId) -> DistancesF64 fails { Error }
 fn graph.UnGraph.dijkstra_f64<N>(g: UnGraph<N, f64>, start: NodeId) -> ShortestPathsF64 fails { Error }
 fn graph.UnGraph.dijkstra_f64_to<N>(g: UnGraph<N, f64>, start: NodeId, goal: NodeId) -> Option<PathF64> fails { Error }
-fn graph.UnGraph.dijkstra_u64_by<N, E>(g: UnGraph<N, E>, start: NodeId, weight_of: |view E| -> u64 from { weight_of },) -> ShortestPathsU64 fails { Error }
+fn graph.UnGraph.dijkstra_u64_by<N, E>(g: UnGraph<N, E>, start: NodeId, weight_of: view E -> u64 from { weight_of },) -> ShortestPathsU64 fails { Error }
 fn graph.UnGraph.bellman_ford_i64<N>(g: UnGraph<N, i64>, start: NodeId) -> ShortestPathsI64 fails { Error }
 fn graph.UnGraph.bellman_ford_f64<N>(g: UnGraph<N, f64>, start: NodeId) -> ShortestPathsF64 fails { Error }
 fn graph.CsrDiGraph.dijkstra_distances_u64<N>(g: CsrDiGraph<N, u64>, start: NodeId) -> DistancesU64 fails { Error }
 fn graph.CsrDiGraph.dijkstra_u64<N>(g: CsrDiGraph<N, u64>, start: NodeId) -> ShortestPathsU64 fails { Error }
 fn graph.CsrDiGraph.dijkstra_u64_to<N>(g: CsrDiGraph<N, u64>, start: NodeId, goal: NodeId,) -> Option<PathU64> fails { Error }
-fn graph.CsrDiGraph.astar_u64<N>(g: CsrDiGraph<N, u64>, start: NodeId, goal: NodeId, heuristic: |NodeId| -> u64 from { heuristic },) -> Option<PathU64> fails { Error }
+fn graph.CsrDiGraph.astar_u64<N>(g: CsrDiGraph<N, u64>, start: NodeId, goal: NodeId, heuristic: NodeId -> u64 from { heuristic },) -> Option<PathU64> fails { Error }
 fn graph.CsrDiGraph.dijkstra_distances_f64<N>(g: CsrDiGraph<N, f64>, start: NodeId) -> DistancesF64 fails { Error }
 fn graph.CsrDiGraph.dijkstra_f64<N>(g: CsrDiGraph<N, f64>, start: NodeId) -> ShortestPathsF64 fails { Error }
 fn graph.CsrDiGraph.dijkstra_f64_to<N>(g: CsrDiGraph<N, f64>, start: NodeId, goal: NodeId,) -> Option<PathF64> fails { Error }
@@ -4158,7 +4218,7 @@ fn graph.CsrUnGraph.dijkstra_u64<N>(g: CsrUnGraph<N, u64>, start: NodeId) -> Sho
 fn graph.CsrUnGraph.dijkstra_u64_to<N>(g: CsrUnGraph<N, u64>, start: NodeId, goal: NodeId,) -> Option<PathU64> fails { Error }
 fn graph.CsrUnGraph.bidirectional_dijkstra_u64<N>(g: CsrUnGraph<N, u64>, start: NodeId, goal: NodeId,) -> Option<PathU64> fails { Error }
 fn graph.CsrUnGraph.bidirectional_dijkstra_cost_u64<N>(g: CsrUnGraph<N, u64>, start: NodeId, goal: NodeId,) -> Option<u64> fails { Error }
-fn graph.CsrUnGraph.astar_u64<N>(g: CsrUnGraph<N, u64>, start: NodeId, goal: NodeId, heuristic: |NodeId| -> u64 from { heuristic },) -> Option<PathU64> fails { Error }
+fn graph.CsrUnGraph.astar_u64<N>(g: CsrUnGraph<N, u64>, start: NodeId, goal: NodeId, heuristic: NodeId -> u64 from { heuristic },) -> Option<PathU64> fails { Error }
 fn graph.CsrUnGraph.dijkstra_distances_f64<N>(g: CsrUnGraph<N, f64>, start: NodeId) -> DistancesF64 fails { Error }
 fn graph.CsrUnGraph.dijkstra_f64<N>(g: CsrUnGraph<N, f64>, start: NodeId) -> ShortestPathsF64 fails { Error }
 fn graph.CsrUnGraph.dijkstra_f64_to<N>(g: CsrUnGraph<N, f64>, start: NodeId, goal: NodeId,) -> Option<PathF64> fails { Error }
@@ -4172,6 +4232,8 @@ fn graph.CsrDiGraph.toposort<N, E>(g: CsrDiGraph<N, E>) -> Vec<NodeId> fails { E
 fn graph.CsrDiGraph.is_acyclic<N, E>(g: CsrDiGraph<N, E>) -> bool
 fn graph.CsrDiGraph.is_cyclic<N, E>(g: CsrDiGraph<N, E>) -> bool
 fn graph.CsrDiGraph.tarjan_scc<N, E>(g: CsrDiGraph<N, E>) -> Components
+impl graph.OutAdj for graph.LinkedAdj
+impl graph.OutAdj for graph.CsrAdj
 fn graph.DiGraph.bfs<N, E>(g: DiGraph<N, E>, start: NodeId) -> Vec<NodeId> fails { Error }
 fn graph.DiGraph.bfs_tree<N, E>(g: DiGraph<N, E>, start: NodeId) -> BfsTree fails { Error }
 fn graph.DiGraph.dfs_preorder<N, E>(g: DiGraph<N, E>, start: NodeId) -> Vec<NodeId> fails { Error }
@@ -4265,10 +4327,10 @@ fn grpc.Receiver.trailers<T, D>(r: Receiver<T, D>, ch: Channel) -> Metadata
 fn grpc.Receiver.cancel<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
 fn grpc.Receiver.take<T, D>(move r: Receiver<T, D>, n: u64) -> Receiver<T, D>
 fn grpc.Receiver.recv<T, D: Decoder<T>>(mut r: Receiver<T, D>, mut ch: Channel) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Receiver.for_each<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, f: |T| -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.for_each_if<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, keep: |T| -> bool fails E, f: |T| -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.fold<T, D: Decoder<T>, Acc>(move r: Receiver<T, D>, mut ch: Channel, move init: Acc, f: |move Acc, move T| -> Acc fails E,) -> Acc needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.find<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, pred: |T| -> bool fails E,) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.for_each<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.for_each_if<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, keep: T -> bool fails E, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.fold<T, D: Decoder<T>, Acc>(move r: Receiver<T, D>, mut ch: Channel, move init: Acc, f: (move Acc, move T) -> Acc fails E,) -> Acc needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.find<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, pred: T -> bool fails E,) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
 struct grpc.EnvelopeLimits { pub max_recv_message_bytes: u64 = 4_194_304, pub max_send_message_bytes: u64 = 4_194_304 }
 fn grpc.EnvelopeLimits.default() -> EnvelopeLimits
 fn grpc.frame_message(payload: [u8], encoding: Compression, limits: EnvelopeLimits) -> Vec<u8> fails { Status }
@@ -4325,9 +4387,9 @@ struct grpc.RequestHead { pub path: str, pub content_type: ContentType, pub enco
 fn grpc.parse_request_headers(fields: Vec<http.H2Field>) -> RequestHead fails { Status }
 trait grpc.FastUnaryHandler
 fn grpc.FastUnaryHandler.handle_unary_into(mut h: Self, path: str, payload: [u8], mut out: std.bytes.Bytes) -> Option<Status>
-fn grpc.serve_reactor<H: ServerHandler>(addr: u32, port: u16, workers: u64, make_handler: |u64| -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
-fn grpc.serve_unary_reactor<H: FastUnaryHandler>(addr: u32, port: u16, workers: u64, make_handler: |u64| -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
-impl<H: ServerHandler> ServerResponseSink for ReactorSlot<H>
+fn grpc.serve_reactor<H: ServerHandler>(addr: u32, port: u16, workers: u64, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
+fn grpc.serve_unary_reactor<H: FastUnaryHandler>(addr: u32, port: u16, workers: u64, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
+impl<H: ServerHandler> grpc.ServerResponseSink for grpc.ReactorSlot<H>
 enum grpc.ServerAction { InitialMetadata { metadata: Metadata } Message { payload: Vec<u8> } Trailers { status: Status, metadata: Metadata } }
 enum grpc.CancelCause { Reset { code: u32 } DeadlineExceeded ConnectionClosed ProtocolError }
 struct grpc.ServerCall { priv stream: u32 priv path: str priv request_metadata: Metadata priv encoding: Compression priv response_encoding: Compression priv peer_accepts_gzip: bool priv deadline: Option<u64> priv deframer: Deframer priv request_open: bool priv headers_sent: bool priv initial_queued: bool priv outgoing_closed: bool priv cancel_notified: bool priv actions: Vec<ServerAction> priv pending_msg: Vec<u8> = [] priv has_pending_msg: bool = false priv early_pos: u64 = std.u64.MAX priv queued_bytes: u64 priv trailing_metadata: Metadata priv limits: EnvelopeLimits }
@@ -4369,7 +4431,7 @@ fn grpc.ServerConnection.new<H: ServerHandler>(move socket: http.H2Socket, move 
 fn grpc.ServerConnection.new_with_limits<H: ServerHandler>(move socket: http.H2Socket, move handler: H, limits: EnvelopeLimits,) -> ServerConnection<H>
 fn grpc.ServerConnection.is_closed<H: ServerHandler>(c: ServerConnection<H>) -> bool
 fn grpc.ServerConnection.close<H: ServerHandler>(move c: ServerConnection<H>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-impl<H: ServerHandler> ServerResponseSink for ServerConnection<H>
+impl<H: ServerHandler> grpc.ServerResponseSink for grpc.ServerConnection<H>
 fn grpc.ServerConnection.apply_call_actions<H: ServerHandler>(mut c: ServerConnection<H>, mut call: ServerCall)
 fn grpc.ServerConnection.poll<H: ServerHandler>(mut c: ServerConnection<H>, wait_until: u64,) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
 enum grpc.Code { Ok, Cancelled, Unknown, InvalidArgument, DeadlineExceeded, NotFound, AlreadyExists, PermissionDenied, ResourceExhausted, FailedPrecondition, Aborted, OutOfRange, Unimplemented, Internal, Unavailable, DataLoss, Unauthenticated }
@@ -4440,9 +4502,9 @@ fn grpc.CallState.headers(c: CallState) -> Option<Metadata>
 fn grpc.CallState.trailers(c: CallState) -> Metadata
 fn grpc.UnaryReply.headers_copy(reply: UnaryReply) -> Metadata
 struct grpc.TypedUnary<T> { pub value: T pub headers: Metadata pub trailers: Metadata }
-fn grpc.internal.typed_unary<Resp>(mut ch: Channel, path: str, payload: [u8], move opts: CallOptions, decode: |[u8], u64| -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.internal.typed_recv<Resp>(mut ch: Channel, rx: CallReceiver, decode: |[u8], u64| -> Result<Resp, Status> from {},) -> Option<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.internal.typed_recv_one<Resp>(mut ch: Channel, rx: CallReceiver, decode: |[u8], u64| -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
+fn grpc.internal.typed_unary<Resp>(mut ch: Channel, path: str, payload: [u8], move opts: CallOptions, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
+fn grpc.internal.typed_recv<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> Option<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
+fn grpc.internal.typed_recv_one<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
 const grpc.SERVER_SINK_DEFAULT_MAX_MESSAGES: u64 = 64
 struct grpc.ServerContext { priv call_id: u32 priv path: str priv request_metadata: Metadata priv encoding: Compression priv deadline: Option<u64> priv headers_sent: bool priv initial_metadata: Option<Metadata> = .None priv trailing_metadata: Option<Metadata> = .None priv finish_status: Option<Status> = .None }
 fn grpc.internal.server_context_from_call(c: ServerCall) -> ServerContext
@@ -4465,8 +4527,8 @@ fn grpc.ServerSink.send<T>(mut s: ServerSink<T>, ctx: ServerContext, move msg: T
 fn grpc.ServerSink.take_messages<T>(move s: ServerSink<T>) -> Vec<T>
 fn grpc.internal.typed_server_complete(mut call: ServerCall, move ctx: ServerContext, move payloads: Vec<Vec<u8>>, move outcome: Result<(), Status>,) -> () fails { Status }
 fn grpc.internal.typed_server_step(mut call: ServerCall, move ctx: ServerContext, move payloads: Vec<Vec<u8>>, move outcome: Result<(), Status>,) -> bool fails { Status }
-fn grpc.internal.typed_server_complete_sink<T>(mut call: ServerCall, move ctx: ServerContext, move sink: ServerSink<T>, encode: |T| -> Vec<u8> from {}, move outcome: Result<(), Status>,) -> () fails { Status }
-fn grpc.internal.typed_server_step_sink<T>(mut call: ServerCall, move ctx: ServerContext, move sink: ServerSink<T>, encode: |T| -> Vec<u8> from {}, move outcome: Result<(), Status>,) -> bool fails { Status }
+fn grpc.internal.typed_server_complete_sink<T>(mut call: ServerCall, move ctx: ServerContext, move sink: ServerSink<T>, encode: T -> Vec<u8> from {}, move outcome: Result<(), Status>,) -> () fails { Status }
+fn grpc.internal.typed_server_step_sink<T>(mut call: ServerCall, move ctx: ServerContext, move sink: ServerSink<T>, encode: T -> Vec<u8> from {}, move outcome: Result<(), Status>,) -> bool fails { Status }
 struct http.MethodSet { priv mask: u32 = 0u32 }
 fn http.MethodSet.empty() -> MethodSet
 fn http.MethodSet.all_standard() -> MethodSet
@@ -4582,7 +4644,7 @@ fn http.dispatch(router: Router, mut req: Request) -> Response needs { App }
 fn http.call(method: Method, target: str, headers: str = "", body: str = "") -> Response needs { App }
 fn http.derive_api(s: std.meta.Schema) -> std.meta.DerivePlan
 enum http.ParamError { MalformedEscape { at: u64 }, Overflow { text: str, expected: str }, InvalidValue { text: str, expected: str } }
-impl Status for ParamError
+impl http.Status for http.ParamError
 fn http.ParamError.describe(err: ParamError) -> str
 struct http.ParamValueAttrs { pub rename: str = "" }
 trait http.ParamValue
@@ -4592,18 +4654,18 @@ fn http.internal.decode_param_raw(raw: str) -> str fails { ParamError }
 fn http.internal.param_write_val<T: ParamValue>(value: T, mut out: str)
 fn http.internal.param_write_lit(mut out: str, lit: str)
 fn http.format_param<T: ParamValue>(value: T) -> str
-impl ParamValue for str
-impl ParamValue for u8
-impl ParamValue for u16
-impl ParamValue for u32
-impl ParamValue for u64
-impl ParamValue for i8
-impl ParamValue for i16
-impl ParamValue for i32
-impl ParamValue for i64
-impl ParamValue for bool
+impl http.ParamValue for str
+impl http.ParamValue for u8
+impl http.ParamValue for u16
+impl http.ParamValue for u32
+impl http.ParamValue for u64
+impl http.ParamValue for i8
+impl http.ParamValue for i16
+impl http.ParamValue for i32
+impl http.ParamValue for i64
+impl http.ParamValue for bool
 enum http.QueryError { MalformedQuery { at: u64, detail: str }, MissingField { name: str }, DuplicateField { name: str }, InvalidField { name: str, detail: str } }
-impl Status for QueryError
+impl http.Status for http.QueryError
 fn http.QueryError.describe(err: QueryError) -> str
 struct http.QueryAttrs { pub rename: str = "", pub last_wins: bool = false }
 trait http.Query
@@ -4630,18 +4692,18 @@ fn http.Response.wrong_method_json(allow: str) -> Response
 fn http.Response.status_json_of<E: Status>(err: E) -> Response
 trait http.IntoResponse
 fn http.IntoResponse.into_response(move value: Self) -> Response
-impl IntoResponse for Response
-impl IntoResponse for Answered
+impl http.IntoResponse for http.Response
+impl http.IntoResponse for http.Answered
 fn http.Response.into_json_error(move a: Response) -> Response
 const http.NO_HOST: u32 = std.u32.MAX
 enum http.HostConflict { InvalidHost { host: str, reason: str }, DuplicateHost { host: str }, DuplicateDefault }
 enum http.HostSelect { Exact { index: u32 }, Wildcard { index: u32 }, Default { index: u32 }, NotFound, Mismatch, InvalidHost }
 enum http.HostMatch { Found { host_index: u32, index: u64, param_count: u8 }, WrongMethod { host_index: u32, allow: view str }, NotFound, HostMismatch, InvalidHost }
-impl std.Eq for HostMatch
-impl std.Show for HostMatch
+impl std.Eq for http.HostMatch
+impl std.Show for http.HostMatch
 enum http.HostTargetMatch { Found { host_index: u32, index: u64, param_count: u8, query: ParamSpan, has_query: bool, policy: PolicySummary }, OptionsStar { host_index: u32, allow: view str }, WrongMethod { host_index: u32, allow: view str }, NotFound, BadTarget, HostMismatch, InvalidHost }
-impl std.Eq for HostTargetMatch
-impl std.Show for HostTargetMatch
+impl std.Eq for http.HostTargetMatch
+impl std.Show for http.HostTargetMatch
 struct http.HostRouterBuilder { priv routers: Vec<Router>, priv exact_keys: Map<str, u32>, priv wildcard_keys: Map<str, u32>, priv exact_entries: Vec<HostEntry>, priv exact_buf: Vec<u8>, priv wildcard_entries: Vec<HostEntry>, priv wildcard_buf: Vec<u8>, priv ipv6_keys: Set<Ipv6HostKey>, priv ipv6_entries: Vec<Ipv6HostEntry>, priv default_router: u32 }
 struct http.HostRouter { priv routers: Vec<Router>, priv exact: HostTable, priv wildcard: HostTable, priv ipv6: Vec<Ipv6HostEntry>, priv default_router: u32 }
 fn http.HostRouterBuilder.new() -> HostRouterBuilder
@@ -4671,20 +4733,20 @@ fn http.OpenedResponse.retry_after_secs(r: OpenedResponse) -> Option<u64>
 fn http.Reply.retry_after_secs(r: Reply) -> Option<u64>
 const http.PROBLEM_MEDIA_TYPE: str = "application/problem+json"
 const http.PROBLEM_BLANK_TYPE: str = "about:blank"
-struct http.ProblemDetails {{}
+struct http.ProblemDetails { pub kind: str = "", pub title: str = "", pub status: Option<u16> = .None, pub detail: str = "", pub instance: str = "" }
 fn http.ProblemDetails.from_status(status: u16) -> ProblemDetails
 fn http.ProblemDetails.effective_type(p: ProblemDetails) -> str
-impl IntoResponse for ProblemDetails
+impl http.IntoResponse for http.ProblemDetails
 trait http.Problem
 fn http.Problem.into_problem(move value: Self) -> ProblemDetails from {}
-impl Problem for ProblemDetails
+impl http.Problem for http.ProblemDetails
 fn http.Response.problem_json<T: std.Json>(status: u16, value: T) -> Response
 fn http.Response.status_problem(status: u16) -> Response
 fn http.Response.problem<E: Problem>(move err: E) -> Response
 fn http.Response.status_problem_of<E: Status>(err: E) -> Response
 fn http.problem(status: u16, detail: str) -> Response
 enum http.ProblemPolicy { Redact, IncludeDetails }
-impl std.Default for ProblemPolicy
+impl std.Default for http.ProblemPolicy
 fn http.ProblemPolicy.production() -> ProblemPolicy
 fn http.ProblemPolicy.development() -> ProblemPolicy
 fn http.ProblemPolicy.exposes_details(policy: ProblemPolicy) -> bool
@@ -4713,11 +4775,11 @@ fn http.RoutePolicy.effective_max_body(policy: RoutePolicy) -> Option<u64>
 struct http.PolicySummary { pub route_kind: RouteKind = RouteKind.Reply, pub max_body: Option<u64> = Option<u64>.None, pub encoding: ParamEncoding = ParamEncoding.Strict, pub body_plan: BodyPlan = BodyPlan.Buffer {}, pub pattern_span: std.bytes.Span = std.bytes.Span { off: 0, len: 0 } }
 fn http.PolicySummary.effective_max_body(summary: PolicySummary) -> Option<u64>
 enum http.TargetMatch { Found { index: u64, param_count: u8, query: ParamSpan, has_query: bool, policy: PolicySummary }, OptionsStar { allow: view str }, WrongMethod { allow: view str }, NotFound, BadTarget }
-impl std.Eq for TargetMatch
-impl std.Show for TargetMatch
+impl std.Eq for http.TargetMatch
+impl std.Show for http.TargetMatch
 enum http.MatchResult { Found { index: u64, param_count: u8 }, WrongMethod { allow: view str }, NotFound }
-impl std.Eq for MatchResult
-impl std.Show for MatchResult
+impl std.Eq for http.MatchResult
+impl std.Show for http.MatchResult
 struct http.RouterBuilder { priv entries: Vec<BuilderEntry>, priv prefix_stack: Vec<str>, priv prefix: str }
 fn http.RouterBuilder.new() -> RouterBuilder
 fn http.RouterBuilder.len(b: RouterBuilder) -> u64
@@ -4742,7 +4804,7 @@ fn http.Router.param_name(r: Router, route_idx: u64, slot: u64) -> str
 fn http.Router.match_bytes(r: Router, method: Method, path: [u8], mut spans: [ParamSpan; 16],) -> MatchResult from { r }
 fn http.Router.match_target_bytes(r: Router, method: Method, target: [u8], mut spans: [ParamSpan; 16],) -> TargetMatch from { r }
 fn http.Router.resolve(r: Router, method: Method, path: str, query: str, mut hit: Hit) -> Found
-enum http.Body { Empty, Text(str), Bytes(Vec<u8>) }
+enum http.Body { Empty, Text(str), Bytes(Vec<u8>), SizedEmpty(u64) }
 fn http.Body.len(b: Body) -> u64
 fn http.Body.is_empty(b: Body) -> bool
 fn http.Body.as_bytes(b: Body) -> [u8]
@@ -4776,10 +4838,10 @@ fn http.Response.with_headers(move r: Response, move headers: HeaderBuf) -> Resp
 trait http.Status
 fn http.Status.status(e: Self) -> u16
 fn http.status_of<E: Status>(e: E) -> u16
-impl Status for NotFound
-impl Status for std.Malformed
-impl Status for std.Overflow
-impl Status for std.sys.IoError
+impl http.Status for NotFound
+impl http.Status for std.Malformed
+impl http.Status for std.Overflow
+impl http.Status for std.sys.IoError
 struct http.Param { pub name: str, pub value: str }
 struct http.Hit { pub index: u64, pub params: Vec<Param>, pub query: str }
 struct http.Endpoint { pub method: Method, pub path: str, pub summary: str, pub status: u16, pub max_body: Option<u64> = Option.None }
@@ -4795,7 +4857,7 @@ fn http.patch_route(path: str) -> Endpoint
 fn http.delete_route(path: str) -> Endpoint
 fn http.Endpoint.accepts(route: Endpoint, path: str, mut params: Vec<Param>) -> bool
 fn http.resolve(routes: Vec<Endpoint>, method: Method, path: str, query: str, mut hit: Hit) -> Found
-struct http.JsonBodyProblem { pub at: u64, pub expected: str, pub found: str }
+struct http.JsonBodyProblem { pub problem: ProblemDetails, pub at: u64, pub field: Option<str> = .None, pub expected: str, pub found: str }
 fn http.body_value<T: std.Json>(req: WireRequest, rx: [u8]) -> T fails { Answered }
 fn http.path_u64(hit: Hit, name: str) -> u64 fails { Answered }
 fn http.path_str(hit: Hit, name: str) -> str fails { Answered }
@@ -4828,8 +4890,8 @@ struct http.ServeOptions { pub addr: u32 = LOOPBACK, pub config: Config = Config
 trait http.TickHook
 fn http.TickHook.on_tick(mut h: Self, now_ms: u64) -> TickAction
 struct http.NoTick {}
-impl TickHook for NoTick
-fn http.serve_sharded_until<H: Handler + ?Discard>(listeners: [std.os.BorrowedFd], stop: std.sync.Atomic<bool>, idle_poll_ms: u64, make_handler: |u64| -> H from {}, close_handler: |move H| -> () from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
+impl http.TickHook for http.NoTick
+fn http.serve_sharded_until<H: Handler + ?Discard>(listeners: [std.os.BorrowedFd], stop: std.sync.Atomic<bool>, idle_poll_ms: u64, make_handler: u64 -> H from {}, close_handler: (move H) -> () from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
 struct http.SignalCycle { pub sig_fd: Option<std.os.BorrowedFd>, pub eff_tick: Option<u64>, pub next_tick_ms: u64, pub drain_ms: u64, pub date: DateCache }
 fn http.SignalCycle.open(listener: std.os.Fd, signals: std.sys.SignalWatcher, options: ServeOptions) -> (SignalCycle, Reactor, SocketTransport) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError }
 fn http.SignalCycle.close(c: SignalCycle, mut r: Reactor) needs { std.sys.Poll }
@@ -4936,7 +4998,7 @@ struct http.CookieJarLimits { pub max_cookie_bytes: u64 = COOKIE_DEFAULT_MAX_BYT
 fn http.CookieJarLimits.default() -> CookieJarLimits
 struct http.StoredCookie { pub name: str, pub value: str, pub domain: str, pub path: str, pub host_only: bool, pub secure: bool, pub http_only: bool, pub same_site: Option<SameSite>, pub expires_at: Option<i64>, pub creation_seq: u64 }
 struct http.CookieJar { priv entries: Vec<StoredCookie> = [], priv next_seq: u64 = 0, priv limits: CookieJarLimits = CookieJarLimits.default(), priv has_expiry: bool = false, priv min_expires_at: i64 = std.i64.MAX, priv by_domain: std.SecureMap<str, DomainBucket>, priv secure_by_name: std.SecureMap<str, DomainBucket>, priv entry_idx: std.SecureMap<str, u64>, priv entry_slot: Vec<u64> = [], priv slot_idx: Vec<u64> = [], priv slot_free: Vec<u64> = [], priv evict_queues: [CookieEvictQueue; 2] = [CookieEvictQueue {}, CookieEvictQueue {}], priv expiry_heap: Vec<CookieExpiryNode> = [] }
-impl std.Eq for CookieJar
+impl std.Eq for http.CookieJar
 fn http.CookieJar.new(limits: CookieJarLimits = CookieJarLimits {}) -> CookieJar needs { std.sys.Random } fails { std.sys.IoError }
 fn http.CookieJar.with_key(key: std.crypto.SipKey, limits: CookieJarLimits = CookieJarLimits {}) -> CookieJar
 fn http.CookieJar.limits(jar: CookieJar) -> CookieJarLimits
@@ -4947,6 +5009,13 @@ fn http.CookieJar.prune_expired(mut jar: CookieJar, now_secs: i64)
 fn http.CookieJar.store_set_cookie(mut jar: CookieJar, host: str, path: str, is_https: bool, header: str, now_secs: i64,) -> bool
 fn http.CookieJar.cookie_header(jar: CookieJar, host: str, path: str, is_https: bool, now_secs: i64,) -> Option<str>
 fn http.CookieJar.matching_cookies(jar: CookieJar, host: str, path: str, is_https: bool, now_secs: i64,) -> Vec<StoredCookie>
+struct http.ContentEncodings { pub gzip: bool = true, pub zstd: bool = true, pub deflate: bool = true }
+fn http.ContentEncodings.all() -> ContentEncodings
+fn http.ContentEncodings.gzip_only() -> ContentEncodings
+struct http.DecompressConfig { pub max_bytes: u64 = CLIENT_DEFAULT_MAX_RESPONSE_BYTES, pub max_zstd_window: u64 = DECOMPRESS_DEFAULT_MAX_ZSTD_WINDOW, pub encodings: ContentEncodings = ContentEncodings.all(), pub max_wire_bytes: Option<u64> = Option.None }
+fn http.decode_content(encoding: str, data: [u8], max_bytes: u64, max_zstd_window: u64 = DECOMPRESS_DEFAULT_MAX_ZSTD_WINDOW,) -> Vec<u8> fails { ResponseError }
+layer http.Client.Decompress(max_bytes: u64): Client needs { Client }
+layer http.Client.DecompressWith(config: DecompressConfig): Client needs { Client }
 enum http.TimeoutPhase { Connect, Header, Idle, Total }
 enum http.TlsErrorKind { Disabled, Handshake, BadCert, UnknownCa, HostnameMismatch, Expired, Protocol, Closed }
 enum http.RequestError { InvalidUrl { detail: str }, InvalidHeader { err: InvalidHeader }, Insecure, Downgrade { target: str }, BadRedirect { detail: str }, TooManyRedirects { max: u8 }, Connect { detail: str }, Dns { host: str, detail: str }, Tls { kind: TlsErrorKind, detail: str }, Timeout { phase: TimeoutPhase }, Cancelled, Transport { detail: str }, BodyRead { detail: str } }
@@ -4956,9 +5025,9 @@ fn http.Method.is_idempotent(m: Method) -> bool
 fn http.ClientError.is_retryable(err: ClientError) -> bool
 fn http.ClientError.status(err: ClientError) -> Option<u16>
 fn http.ClientError.describe(err: ClientError) -> str
-impl std.Show for ClientError
+impl std.Show for http.ClientError
 enum http.InvalidHeader { EmptyName, BadNameByte { name: str, at: u64, byte: u8 }, BadValueByte { name: str, at: u64, byte: u8 }, EmptyBearerToken }
-impl Status for InvalidHeader
+impl http.Status for http.InvalidHeader
 struct http.ClientHeader { pub name: str, pub value: Vec<u8> }
 struct http.ClientHeaders { priv entries: Vec<ClientHeader> = [] }
 fn http.validate_header_name(name: str) fails { InvalidHeader }
@@ -4994,6 +5063,7 @@ fn http.ClientFetchCtrl.issuer_id() -> u64
 fn http.from_fetch_headers(raw: str) -> ClientHeaders fails { ClientError }
 layer http.ClientFetch(config: ClientFetchConfig): Client, ClientFetchCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
 layer http.Client.Live: Client needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+bundle http.Client.Host = { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live }
 struct http.RedirectConfig { pub max_redirects: u32 = 10u32, pub strip_sensitive_cross_origin: bool = true, pub allow_https_downgrade: bool = false }
 fn http.execute_with_redirects(req: ClientRequest, config: RedirectConfig,) -> ClientResponse needs { http.Client } fails { ClientError }
 fn http.execute_with_retry_and_redirects(req: ClientRequest, move retry_config: RetryConfig, redirect_config: RedirectConfig,) -> ClientResponse needs { http.Client, std.sys.Clock } fails { ClientError }
@@ -5180,32 +5250,6 @@ fn http.write_sse_event(mut out: std.bytes.Bytes, event: Option<str>, id: Option
 fn http.format_sse_event(event: Option<str>, id: Option<str>, data: str, retry_ms: Option<u64>,) -> str
 fn http.encode_chunk(mut out: std.bytes.Bytes, data: [u8])
 fn http.encode_final_chunk(mut out: std.bytes.Bytes)
-const http.FETCH_MAX_BYTES: u64 = 8388608
-enum http.FetchError { BadUrl { url: str }, Insecure { url: str }, Downgrade { url: str }, BadRedirect { why: str }, TooManyRedirects { max: u8 }, NoAddress { host: str }, BadAddress { addr: str }, UnsupportedAddress { addr: str }, PrivateAddress { host: str, addr: str }, Timeout {}, Cancelled {}, Network { err: std.sys.IoError }, Tls { err: tls.Error }, Reply { err: http.BadReply }, TooLarge { err: http.BodyTooLarge }, Short {} }
-impl std.Show for http.FetchError
-enum http.Ip { V4 { addr: u32 }, V6 { hi: u64, lo: u64 } }
-fn http.parse_ip(s: str) -> Option<http.Ip>
-fn http.is_private(s: str) -> bool
-shareable service http.HostLookup
-fn http.HostLookup.resolve(host: str) -> Vec<str> fails { http.FetchError }
-layer http.LiteralLookup: http.HostLookup
-layer http.DnsLookup: http.HostLookup needs { std.sys.Dns }
-struct http.Reader { priv max_body: u64, priv head_only: bool, priv head: Option<http.ReplyHead>, priv plain: std.bytes.Bytes, priv scan: u64, priv decoder: http.ChunkedDecoder, priv body: std.bytes.Bytes, priv fed: u64, priv interim: u8, priv continued: bool = false }
-fn http.Reader.new(max_body: u64, head_only: bool) -> http.Reader
-fn http.Reader.process(mut r: http.Reader) -> () fails { http.FetchError }
-fn http.Reader.whole(r: http.Reader) -> bool
-fn http.Reader.open_ended(r: http.Reader) -> bool
-fn http.Reader.reply(r: http.Reader) -> http.Reply fails { http.FetchError }
-fn http.Reader.consumed(r: http.Reader) -> u64
-fn http.Reader.can_keep_alive(r: http.Reader) -> bool
-fn http.is_redirect(status: u16) -> bool
-fn http.redirects_to_get(status: u16, m: http.Method) -> bool
-fn http.same_origin(a: http.Url, b: http.Url) -> bool
-fn http.origin(u: http.Url) -> str
-fn http.url_text(u: http.Url) -> str
-fn http.resolve_location(base: http.Url, loc: str) -> http.Url fails { http.FetchError }
-enum http.UpstreamTarget { Tcp { host: str, port: u16 }, Unix { path: str } }
-fn http.parse_upstream_target(spec: str) -> http.UpstreamTarget fails { http.FetchError }
 struct http.Form {}
 enum http.SameSite { Strict, Lax, None }
 struct http.Cookie {}
@@ -5227,6 +5271,7 @@ fn http.ChunkedDecoder.feed_bounded(mut d: ChunkedDecoder, src: [u8], mut out: s
 fn http.ChunkedDecoder.feed_bounded_line(mut d: ChunkedDecoder, src: [u8], mut out: std.bytes.Bytes, max_body: u64, mut line_off: u64,) -> u64 fails { BadReply, BodyTooLarge }
 fn http.ChunkedDecoder.feed(mut d: ChunkedDecoder, src: [u8], mut out: std.bytes.Bytes) -> u64 fails { BadReply }
 fn http.ChunkedDecoder.feed_in_place(mut d: ChunkedDecoder, mut rx: std.bytes.Bytes, body_at: u64, mut out_len: u64, max_body: u64, max_wire: u64,) -> u64 fails { BadReply, BodyTooLarge }
+fn http.is_forbidden_trailer(name: [u8]) -> bool
 struct http.Config { pub max_body: u64 = 1048576, pub max_chunked_wire: u64 = 0, pub idle_ms: u64 = 60000, pub read_progress_ms: u64 = 0, pub write_ms: u64 = 30000, pub linger_ms: u64 = 2000, pub linger_max_bytes: u64 = 0, pub max_requests: u64 = 0, pub queue_at_cap: bool = false }
 trait http.Handler
 fn http.Handler.check_head(mut h: Self, head: RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool
@@ -5274,6 +5319,33 @@ fn http.ClientReactorCtrl.close_idle()
 fn http.ClientReactorCtrl.cancel_all()
 fn http.ClientReactorCtrl.close()
 layer http.Client.Reactor(config: ClientReactorConfig): Client, ClientReactorCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+const http.FETCH_MAX_BYTES: u64 = 8388608
+enum http.FetchError { BadUrl { url: str }, Insecure { url: str }, Downgrade { url: str }, BadRedirect { why: str }, TooManyRedirects { max: u8 }, NoAddress { host: str }, BadAddress { addr: str }, UnsupportedAddress { addr: str }, PrivateAddress { host: str, addr: str }, Timeout {}, Cancelled {}, Network { err: std.sys.IoError }, Tls { err: tls.Error }, Reply { err: http.BadReply }, TooLarge { err: http.BodyTooLarge }, Short {} }
+impl std.Show for http.FetchError
+enum http.Ip { V4 { addr: u32 }, V6 { hi: u64, lo: u64 } }
+fn http.parse_ip(s: str) -> Option<http.Ip>
+fn http.is_private(s: str) -> bool
+shareable service http.HostLookup
+fn http.HostLookup.resolve(host: str) -> Vec<str> fails { http.FetchError }
+layer http.LiteralLookup: http.HostLookup
+layer http.DnsLookup: http.HostLookup needs { std.sys.Dns }
+struct http.Reader { priv max_body: u64, priv head_only: bool, priv head: Option<http.ReplyHead>, priv head_start: u64 = 0, priv plain: std.bytes.Bytes, priv scan: u64, priv decoder: http.ChunkedDecoder, priv body: std.bytes.Bytes, priv fed: u64, priv interim: u8, priv continued: bool = false }
+fn http.Reader.new(max_body: u64, head_only: bool) -> http.Reader
+fn http.Reader.process(mut r: http.Reader) -> () fails { http.FetchError }
+fn http.Reader.whole(r: http.Reader) -> bool
+fn http.Reader.open_ended(r: http.Reader) -> bool
+fn http.Reader.reply(r: http.Reader) -> http.Reply fails { http.FetchError }
+fn http.Reader.consumed(r: http.Reader) -> u64
+fn http.Reader.can_keep_alive(r: http.Reader) -> bool
+fn http.is_redirect(status: u16) -> bool
+fn http.redirects_to_get(status: u16, m: http.Method) -> bool
+fn http.same_origin(a: http.Url, b: http.Url) -> bool
+fn http.origin(u: http.Url) -> str
+fn http.url_text(u: http.Url) -> str
+fn http.resolve_location(base: http.Url, loc: str) -> http.Url fails { http.FetchError }
+fn http.internal.io_kind_is_peer_closed(kind: std.sys.IoKind) -> bool
+enum http.UpstreamTarget { Tcp { host: str, port: u16 }, Unix { path: str } }
+fn http.parse_upstream_target(spec: str) -> http.UpstreamTarget fails { http.FetchError }
 const http.CLIENT_REACTOR_READ_CHUNK: u64 = 16_384u64
 const http.CLIENT_REACTOR_MAX_READ_CHUNK: u64 = 1_048_576u64
 const http.CLIENT_REACTOR_RX_POOL_CAP: u64 = 64u64
@@ -5293,10 +5365,11 @@ fn http.ClientReactorConfig.with_max_head_bytes(config: ClientReactorConfig, n: 
 fn http.ClientReactorConfig.with_max_stream_body_bytes(config: ClientReactorConfig, cap: Option<u64>) -> ClientReactorConfig
 struct http.ReactorTicket { slot: u32, gen: u32 }
 enum http.ReactorEvent { Opened { slot: u32, gen: u32, response: OpenedResponse }, OpenFailed { slot: u32, gen: u32, err: ClientError, retryable_stale: bool }, ReadDone { slot: u32, gen: u32, chunk: ClientBodyChunk }, ReadFailed { slot: u32, gen: u32, err: ClientError }, Closed { slot: u32, gen: u32 } }
-struct http.PreparedOpen { priv method: Method, priv url_text: str, priv secure: bool, priv allow_http: bool, priv allow_private_ips: bool, priv origin: str, priv port: u16, priv server_name: tls.ServerName, priv head_bytes: std.bytes.Bytes, priv body: ClientBody, priv deferred_body: bool, priv keep_alive_req: bool, priv timeout: ClientTimeout, priv connect_dl: Option<u64> = Option.None, priv total_dl: Option<u64> = Option.None, priv addrs: Vec<u32>, priv roots: Option<tls.TrustStore>, priv roots_digest: [u8; 32] }
+struct http.PreparedOpen { priv method: Method, priv url_text: str, priv secure: bool, priv allow_http: bool, priv allow_private_ips: bool, priv origin: str, priv port: u16, priv server_name: tls.ServerName, priv head_bytes: std.bytes.Bytes, priv body: ClientBody, priv deferred_body: bool, priv keep_alive_req: bool, priv skip_pool_checkout: bool = false, priv timeout: ClientTimeout, priv connect_dl: Option<u64> = Option.None, priv total_dl: Option<u64> = Option.None, priv addrs: Vec<std.sys.IpAddr>, priv roots: Option<std.sync.Shared<tls.TrustStore>>, priv roots_digest: [u8; 32] }
 fn http.PreparedOpen.zeroize(move prep: PreparedOpen)
 struct http.ClientReactorCore { priv inner: ClientReactorState, priv poll: std.sys.Poller }
 fn http.ClientReactorConfig.prepare_request(config: ClientReactorConfig, move req: ClientRequest, move roots: Option<tls.TrustStore>, raw_addrs: Vec<str>,) -> PreparedOpen fails { ClientError }
+fn http.ClientReactorConfig.prepare_request_shared(config: ClientReactorConfig, move req: ClientRequest, move roots: Option<std.sync.Shared<tls.TrustStore>>, raw_addrs: Vec<str>,) -> PreparedOpen fails { ClientError }
 fn http.ClientReactorConfig.resolve_request(config: ClientReactorConfig, move req: ClientRequest, move roots: Option<tls.TrustStore>,) -> PreparedOpen needs { http.HostLookup } fails { ClientError }
 fn http.ClientReactorCore.open(config: ClientReactorConfig) -> ClientReactorCore needs { std.sys.Poll } fails { std.sys.IoError }
 fn http.ClientReactorCore.waker(mut c: ClientReactorCore, token: std.sys.Token) -> std.sys.Waker fails { std.sys.IoError }
@@ -5365,13 +5438,13 @@ fn http.ResponseWriter.begin_body_sized(move r: ResponseWriter, mut tx: std.byte
 fn http.ResponseWriter.finish_headers(move r: ResponseWriter, mut tx: std.bytes.Bytes)
 fn http.ResponseWriter.begin_chunks(move r: ResponseWriter, mut tx: std.bytes.Bytes) -> ChunkWriter
 fn http.ResponseWriter.sse(move r: ResponseWriter, mut tx: std.bytes.Bytes) -> SseWriter
-fn http.ResponseWriter.chunked(move r: ResponseWriter, mut tx: std.bytes.Bytes, body: |ChunkWriter, mut std.bytes.Bytes| -> () fails E,) fails E
+fn http.ResponseWriter.chunked(move r: ResponseWriter, mut tx: std.bytes.Bytes, body: (ChunkWriter, mut std.bytes.Bytes) -> () fails E,) fails E
 fn http.ResponseWriter.write_json<T: std.Json>(move r: ResponseWriter, mut tx: std.bytes.Bytes, value: T)
 fn http.ResponseBody.finish(move r: ResponseBody, mut tx: std.bytes.Bytes)
 struct http.PreparedReply { priv fields: std.bytes.Bytes, priv fixed_len: u64, priv body: std.bytes.Bytes }
 fn http.PreparedReply.new(status: u16, content_type: str, move body: std.bytes.Bytes) -> PreparedReply
 fn http.PreparedReply.write(mut r: PreparedReply, mut tx: std.bytes.Bytes, date: [u8], close: bool, mode: BodyMode)
-impl Handler for PreparedReply
+impl http.Handler for http.PreparedReply
 fn http.write_json_response<T: std.Json>(mut tx: std.bytes.Bytes, status: u16, headers: str, value: T, date: [u8], close: bool, mode: BodyMode,)
 linear struct http.ChunkWriter { priv enabled: bool, priv raw: bool }
 fn http.begin_chunks(mut tx: std.bytes.Bytes, move response: ResponseWriter) -> ChunkWriter
@@ -5382,7 +5455,7 @@ fn http.ChunkWriter.write(w: ChunkWriter, mut tx: std.bytes.Bytes, bytes: [u8])
 fn http.ChunkWriter.write_str(w: ChunkWriter, mut tx: std.bytes.Bytes, text: str)
 fn http.ChunkWriter.finish(move w: ChunkWriter, mut tx: std.bytes.Bytes, trailers: str) -> bool
 fn http.ChunkWriter.abort(move w: ChunkWriter)
-fn http.with_chunks(mut tx: std.bytes.Bytes, move response: ResponseWriter, body: |ChunkWriter, mut std.bytes.Bytes| -> () fails E,) fails E
+fn http.with_chunks(mut tx: std.bytes.Bytes, move response: ResponseWriter, body: (ChunkWriter, mut std.bytes.Bytes) -> () fails E,) fails E
 const http.poll.MAX_SLICE_NS: u64 = FETCH_WAIT_SLICE_NS
 enum http.poll.Wait { Ready, TimedOut, Cancelled }
 fn http.poll.timeout_until(deadline_ns: Option<u64>, max_slice_ns: Option<u64>) -> Option<Option<u64>> needs { std.sys.Clock }
@@ -5440,10 +5513,10 @@ fn http.HttpStream.next_sse(mut s: HttpStream, mut parser: SseParser) -> Option<
 fn http.HttpStream.next_sse_with_cancel(mut s: HttpStream, mut parser: SseParser, cancel: std.tasks.CancelToken,) -> Option<SseEvent> from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { ClientError }
 fn http.HttpStream.abort(mut s: HttpStream) needs { http.Tls, std.sys.Net, std.sys.Poll }
 fn http.HttpStream.close(move s: HttpStream) needs { http.Tls, std.sys.Net, std.sys.Poll }
-fn http.HttpStream.for_each_sse(mut s: HttpStream, on_event: |SseEvent| -> bool) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError }
-fn http.HttpStream.for_each_sse_with_cancel(mut s: HttpStream, cancel: std.tasks.CancelToken, on_event: |SseEvent| -> bool,) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { ClientError }
-fn http.stream_request_body(req: ClientRequest, config: StreamConfig, on_chunk: |[u8]| -> bool,) -> ReplyHead from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { ClientError }
-fn http.stream_request_sse(req: ClientRequest, config: StreamConfig, on_event: |SseEvent| -> bool,) -> ReplyHead from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { ClientError }
+fn http.HttpStream.for_each_sse(mut s: HttpStream, on_event: SseEvent -> bool) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError }
+fn http.HttpStream.for_each_sse_with_cancel(mut s: HttpStream, cancel: std.tasks.CancelToken, on_event: SseEvent -> bool,) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { ClientError }
+fn http.stream_request_body(req: ClientRequest, config: StreamConfig, on_chunk: [u8] -> bool,) -> ReplyHead from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { ClientError }
+fn http.stream_request_sse(req: ClientRequest, config: StreamConfig, on_event: SseEvent -> bool,) -> ReplyHead from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { ClientError }
 fn http.HttpStream.read_all_bytes(mut s: HttpStream) -> Vec<u8> from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError }
 fn http.HttpStream.read_all_bytes_with_cancel(mut s: HttpStream, cancel: std.tasks.CancelToken,) -> Vec<u8> from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { ClientError }
 fn http.HttpStream.read_all_text(mut s: HttpStream) -> str from {} needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ClientError }
@@ -5541,13 +5614,14 @@ const http.H2_GRPC_ERR_INTERNAL_DUP_ENC: u8 = 10
 fn http.h2_text(fields: Vec<H2Field>, name: str) -> str fails { NotFound, std.Malformed }
 const http.H2_MAX_LIST: u64 = 65_536
 const http.H2_MAX_FIELDS: u64 = 128
-struct http.Hpack { priv entries: Vec<Option<HpackEntry>> = [], priv head: u64 = 0, priv count: u64 = 0, priv used: u64 = 0, priv capacity: u64 = HPACK_LIMIT, priv gen_next: u64 = 1, priv huff_name: std.bytes.Bytes = std.bytes.Bytes.new(), priv huff_val: std.bytes.Bytes = std.bytes.Bytes.new() }
+struct http.Hpack { priv entries: Vec<Option<HpackEntry>> = [], priv head: u64 = 0, priv count: u64 = 0, priv used: u64 = 0, priv capacity: u64 = HPACK_LIMIT, priv gen_next: u64 = 1, priv name_credit: u64 = HPACK_NAME_BURST, priv huff_name: std.bytes.Bytes = std.bytes.Bytes.new(), priv huff_val: std.bytes.Bytes = std.bytes.Bytes.new() }
 fn http.Hpack.new() -> Hpack
-enum http.HpackError { Compression, ListTooLarge }
+enum http.HpackError { Compression, ListTooLarge, WorkLimit }
 fn http.Hpack.decode(mut hp: Hpack, src: [u8]) -> Vec<H2Field> fails { HpackError }
 fn http.Hpack.decode_limits(mut hp: Hpack, src: [u8], max_fields: u64, max_list: u64) -> Vec<H2Field> fails { HpackError }
 fn http.hpack_encode_stateless(fields: Vec<H2Field>, mut out: std.bytes.Bytes)
 fn http.hpack_encode_date(value: [u8], mut out: std.bytes.Bytes)
+fn http.hpack_huffman_decode(src: [u8], mut out: std.bytes.Bytes) -> u64 fails { HpackError }
 fn http.H2Conn.grpc_path_cached(c: H2Conn, slot: u32, gen: u64) -> Option<str>
 fn http.H2Conn.receive(mut c: H2Conn, src: [u8], mut at: u64, mut out: std.bytes.Bytes) -> Option<H2Event> fails { H2Error }
 fn http.H2Conn.receive_stream(mut c: H2Conn, src: [u8], mut at: u64, mut out: std.bytes.Bytes) -> Option<H2StreamEvent> fails { H2Error }
@@ -5603,8 +5677,10 @@ fn http.H2Socket.poll_stream(mut s: H2Socket, deadline: u64) -> H2Poll needs { s
 fn http.H2Socket.next_stream(mut s: H2Socket, deadline: u64) -> Option<H2StreamEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError, H2Error }
 fn http.H2Socket.close(move socket: H2Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
 linear struct http.h3.Connection { priv qconn: quic.Connection, priv state: State, priv rx_buf: std.bytes.Bytes }
-fn http.h3.Connection.client_with_tls(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64,) -> Connection needs { quic.Native } fails { Error }
-fn http.h3.Connection.server_with_tls(tls: quic.ServerTlsCtx, initial_packet: [u8], transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64,) -> Connection needs { quic.Native } fails { Error }
+fn http.h3.Connection.client_with_tls(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64,) -> Connection needs { quic.Native, std.sys.Random } fails { Error }
+fn http.h3.Connection.client_with_tls_and_key(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64, key: std.crypto.SipKey,) -> Connection needs { quic.Native } fails { Error }
+fn http.h3.Connection.server_with_tls(tls: quic.ServerTlsCtx, initial_packet: [u8], transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64,) -> Connection needs { quic.Native, std.sys.Random } fails { Error }
+fn http.h3.Connection.server_with_tls_and_key(tls: quic.ServerTlsCtx, initial_packet: [u8], transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64, key: std.crypto.SipKey,) -> Connection needs { quic.Native } fails { Error }
 fn http.h3.Connection.is_handshake_completed(c: Connection) -> bool needs { quic.Native }
 fn http.h3.Connection.is_closed(c: Connection) -> bool needs { quic.Native }
 fn http.h3.Connection.negotiated_alpn(c: Connection) -> Option<str> needs { quic.Native }
@@ -5629,8 +5705,8 @@ fn http.h3.Connection.send_trailers(mut c: Connection, stream_id: quic.StreamId,
 fn http.h3.Connection.send_goaway(mut c: Connection, explicit_id: Option<u64>) -> u64 needs { quic.Native } fails { Error }
 fn http.h3.Connection.cancel_stream(mut c: Connection, stream_id: quic.StreamId, error_code: u64) needs { quic.Native }
 fn http.h3.Connection.send_datagram(mut c: Connection, stream_id: quic.StreamId, payload: [u8],) needs { quic.Native } fails { Error }
-linear struct http.h3.Client { priv qcli: quic.Client, priv state: State, priv rx_buf: std.bytes.Bytes, priv partials: Map<u64, PartialResponse>, priv completed: Map<u64, Response>, priv reset_streams: Map<u64, u64>, priv oversized_streams: Map<u64, u8>, priv active_streams: Map<u64, u8>, priv conn_closed: Option<(bool, u64, str)> }
-fn http.h3.Client.connect(remote: std.sys.SocketAddr, quic_config: quic.ClientConfig, h3_config: Config,) -> Client needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { Error }
+linear struct http.h3.Client { priv qcli: quic.Client, priv state: State, priv rx_buf: std.bytes.Bytes, priv partials: std.SecureMap<u64, PartialResponse>, priv completed: std.SecureMap<u64, Response>, priv reset_streams: std.SecureMap<u64, u64>, priv oversized_streams: std.SecureMap<u64, u8>, priv active_streams: std.SecureMap<u64, u8>, priv conn_closed: Option<(bool, u64, str)> }
+fn http.h3.Client.connect(remote: std.sys.SocketAddr, quic_config: quic.ClientConfig, h3_config: Config,) -> Client needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { Error }
 fn http.h3.Client.local_addr(c: Client) -> std.sys.SocketAddr
 fn http.h3.Client.remote_addr(c: Client) -> std.sys.SocketAddr
 fn http.h3.Client.negotiated_alpn(c: Client) -> Option<str> needs { quic.Native }
@@ -5654,12 +5730,12 @@ fn http.h3.Client.cancel_stream(mut c: Client, stream_id: quic.StreamId, error_c
 fn http.h3.Client.send_datagram(mut c: Client, stream_id: quic.StreamId, payload: [u8],) needs { quic.Native, std.sys.Net, std.sys.Clock } fails { Error }
 fn http.h3.Client.close(move c: Client, error_code: u64, reason: str,) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll }
 fn http.h3.Client.destroy(move c: Client) needs { quic.Native, std.sys.Net, std.sys.Poll }
-linear struct http.h3.Server { priv qsrv: quic.Server, priv config: Config, priv conns: Map<u64, State>, priv pending_drain: Vec<u64> = [], priv rx_buf: std.bytes.Bytes, priv qevents: Vec<quic.ServerEvent>, priv events: Vec<ServerEvent>, priv event_head: u64 }
-fn http.h3.Server.bind(local: std.sys.SocketAddr, quic_config: quic.ServerConfig, h3_config: Config,) -> Server needs { quic.Native, std.sys.Net, std.sys.Poll } fails { Error }
+linear struct http.h3.Server { priv qsrv: quic.Server, priv config: Config, priv conns: std.SecureMap<u64, State>, priv pending_drain: Vec<u64> = [], priv rx_buf: std.bytes.Bytes, priv qevents: Vec<quic.ServerEvent>, priv events: Vec<ServerEvent>, priv event_head: u64 }
+fn http.h3.Server.bind(local: std.sys.SocketAddr, quic_config: quic.ServerConfig, h3_config: Config,) -> Server needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Error }
 fn http.h3.Server.local_addr(s: Server) -> std.sys.SocketAddr
 fn http.h3.Server.recycle_buf(mut s: Server, conn_id: u64, move buf: std.bytes.Bytes)
 fn http.h3.Server.next_event(mut s: Server) -> Option<ServerEvent>
-fn http.h3.Server.drive_once(mut s: Server, timeout_ms: u64,) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { Error }
+fn http.h3.Server.drive_once(mut s: Server, timeout_ms: u64,) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { Error }
 fn http.h3.Server.flush_all(mut s: Server) needs { quic.Native, std.sys.Net, std.sys.Clock } fails { Error }
 fn http.h3.Server.send_headers(mut s: Server, conn_id: u64, stream_id: quic.StreamId, headers: Vec<Header>, end_stream: bool,) needs { quic.Native } fails { Error }
 fn http.h3.Server.send_data(mut s: Server, conn_id: u64, stream_id: quic.StreamId, data: [u8], end_stream: bool,) needs { quic.Native } fails { Error }
@@ -5695,8 +5771,9 @@ const http.h3.QPACK_STATIC_LEN: u64 = 99u64
 const http.h3.QPACK_ENTRY_OVERHEAD: u64 = 32u64
 enum http.h3.DecodeSectionResult { Decoded { headers: Vec<Header>, required_insert_count: u64 }, Blocked { required_insert_count: u64 } }
 fn http.h3.qpack_static_entry(idx: u64) -> Option<(str, str)>
-struct http.h3.QpackEncoder { priv table: DynTable, priv huffman: bool, priv max_blocked_streams: u64, priv known_received_count: u64, priv dec_buf: std.bytes.Bytes, priv stream_refs: Map<u64, Vec<StreamRef>>, priv active_ref_streams: Vec<ActiveStreamRef> }
-fn http.h3.QpackEncoder.new(max_table_capacity: u64, max_blocked_streams: u64, huffman: bool) -> QpackEncoder
+struct http.h3.QpackEncoder { priv table: DynTable, priv huffman: bool, priv max_blocked_streams: u64, priv known_received_count: u64, priv dec_buf: std.bytes.Bytes, priv stream_refs: std.SecureMap<u64, Vec<StreamRef>>, priv active_ref_streams: Vec<ActiveStreamRef> }
+fn http.h3.QpackEncoder.new(max_table_capacity: u64, max_blocked_streams: u64, huffman: bool) -> QpackEncoder needs { std.sys.Random } fails { Error }
+fn http.h3.QpackEncoder.with_key(key: std.crypto.SipKey, max_table_capacity: u64, max_blocked_streams: u64, huffman: bool) -> QpackEncoder
 fn http.h3.QpackEncoder.insert_count(e: QpackEncoder) -> u64
 fn http.h3.QpackEncoder.known_received_count(e: QpackEncoder) -> u64
 fn http.h3.QpackEncoder.configure(mut e: QpackEncoder, peer_max_capacity: u64, peer_blocked_streams: u64, desired_capacity: u64, desired_blocked: u64, mut enc_stream_out: std.bytes.Bytes,) fails { Error }
@@ -5711,8 +5788,9 @@ fn http.h3.QpackDecoder.emit_insert_count_increment(mut d: QpackDecoder, mut dec
 fn http.h3.QpackDecoder.feed_encoder_stream(mut d: QpackDecoder, chunk: [u8]) -> bool fails { Error }
 fn http.h3.QpackDecoder.decode_section(mut d: QpackDecoder, src: [u8]) -> DecodeSectionResult fails { Error }
 enum http.h3.TransportAction { ResetStream { stream_id: quic.StreamId, error_code: u64 }, StopSending { stream_id: quic.StreamId, error_code: u64 }, CloseConn { error_code: u64, reason: str } }
-struct http.h3.State { priv role: Role, priv config: Config, priv local_streams_ready: bool = false, priv local_ctrl_stream: Option<quic.StreamId> = .None, priv local_qpack_enc_stream: Option<quic.StreamId> = .None, priv local_qpack_dec_stream: Option<quic.StreamId> = .None, priv peer_ctrl_stream: Option<u64> = .None, priv peer_qpack_enc_stream: Option<u64> = .None, priv peer_qpack_dec_stream: Option<u64> = .None, priv peer_settings: Option<Settings> = .None, priv peer_unis: Map<u64, PeerUni> = Map.new(), priv ctrl_mode: FrameMode = .NeedHeader, priv ctrl_hdr_buf: std.bytes.Bytes = std.bytes.Bytes.new(), priv ctrl_payload_buf: std.bytes.Bytes = std.bytes.Bytes.new(), priv ctrl_frame_type: u64 = 0u64, priv ctrl_got_settings: bool = false, priv qpack_enc: QpackEncoder, priv qpack_dec: QpackDecoder, priv local_goaway_id: Option<u64> = .None, priv peer_goaway_id: Option<u64> = .None, priv peer_max_push_id: Option<u64> = .None, priv max_accepted_bidi_id: Option<u64> = .None, priv streams: Map<u64, ReqStream> = Map.new(), priv blocked_streams: Vec<u64> = [], priv ctrl_tx: CriticalTxBuf = critical_tx_new(), priv qpack_enc_tx: CriticalTxBuf = critical_tx_new(), priv qpack_dec_tx: CriticalTxBuf = critical_tx_new(), priv pending_tx: Map<u64, PendingTx> = Map.new(), priv actions: Vec<TransportAction> = [], priv action_head: u64 = 0u64, priv events: Vec<Event> = [], priv event_head: u64 = 0u64, priv qpack_scratch: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64), priv frame_scratch: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64), priv buf_pool_small: Vec<std.bytes.Bytes> = [], priv buf_pool_large: Vec<std.bytes.Bytes> = [], priv buf_pool_bytes: u64 = 0u64, priv closed_err: Option<(u64, str)> = .None, priv in_pending_drain: bool = false }
-fn http.h3.State.new(role: Role, config: Config) -> State
+struct http.h3.State { priv role: Role, priv config: Config, priv local_streams_ready: bool = false, priv local_ctrl_stream: Option<quic.StreamId> = .None, priv local_qpack_enc_stream: Option<quic.StreamId> = .None, priv local_qpack_dec_stream: Option<quic.StreamId> = .None, priv peer_ctrl_stream: Option<u64> = .None, priv peer_qpack_enc_stream: Option<u64> = .None, priv peer_qpack_dec_stream: Option<u64> = .None, priv peer_settings: Option<Settings> = .None, priv peer_unis: std.SecureMap<u64, PeerUni>, priv ctrl_mode: FrameMode = .NeedHeader, priv ctrl_hdr_buf: std.bytes.Bytes = std.bytes.Bytes.new(), priv ctrl_payload_buf: std.bytes.Bytes = std.bytes.Bytes.new(), priv ctrl_frame_type: u64 = 0u64, priv ctrl_got_settings: bool = false, priv qpack_enc: QpackEncoder, priv qpack_dec: QpackDecoder, priv local_goaway_id: Option<u64> = .None, priv peer_goaway_id: Option<u64> = .None, priv peer_max_push_id: Option<u64> = .None, priv max_accepted_bidi_id: Option<u64> = .None, priv streams: std.SecureMap<u64, ReqStream>, priv blocked_streams: Vec<u64> = [], priv ctrl_tx: CriticalTxBuf = critical_tx_new(), priv qpack_enc_tx: CriticalTxBuf = critical_tx_new(), priv qpack_dec_tx: CriticalTxBuf = critical_tx_new(), priv pending_tx: std.SecureMap<u64, PendingTx>, priv actions: Vec<TransportAction> = [], priv action_head: u64 = 0u64, priv events: Vec<Event> = [], priv event_head: u64 = 0u64, priv qpack_scratch: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64), priv frame_scratch: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64), priv buf_pool_small: Vec<std.bytes.Bytes> = [], priv buf_pool_large: Vec<std.bytes.Bytes> = [], priv buf_pool_bytes: u64 = 0u64, priv closed_err: Option<(u64, str)> = .None, priv closed_event_emitted: bool = false, priv in_pending_drain: bool = false }
+fn http.h3.State.new(role: Role, config: Config) -> State needs { std.sys.Random } fails { Error }
+fn http.h3.State.with_key(key: std.crypto.SipKey, role: Role, config: Config) -> State
 fn http.h3.State.role(s: State) -> Role
 fn http.h3.State.config(s: State) -> Config
 fn http.h3.State.peer_settings(s: State) -> Option<Settings>
@@ -5752,6 +5830,7 @@ const http.h3.ERR_REQUEST_INCOMPLETE: u64 = 0x010du64
 const http.h3.ERR_MESSAGE_ERROR: u64 = 0x010eu64
 const http.h3.ERR_CONNECT_ERROR: u64 = 0x010fu64
 const http.h3.ERR_VERSION_FALLBACK: u64 = 0x0110u64
+const http.h3.ERR_DATAGRAM_ERROR: u64 = 0x33u64
 const http.h3.ERR_QPACK_DECOMPRESSION_FAILED: u64 = 0x0200u64
 const http.h3.ERR_QPACK_ENCODER_STREAM_ERROR: u64 = 0x0201u64
 const http.h3.ERR_QPACK_DECODER_STREAM_ERROR: u64 = 0x0202u64
@@ -5865,7 +5944,9 @@ fn http.field_value_end(rx: [u8], from: u64, to: u64) -> u64 requires from <= to
 fn http.token_end(rx: [u8], from: u64, to: u64) -> u64 requires from <= to && to <= rx.len ensures { r => r >= from && r <= to }
 fn http.content_length(rx: [u8], from: u64, to: u64) -> u64 fails { std.Malformed, std.Overflow } requires from <= to && to <= rx.len
 fn http.parse_method(rx: [u8], line_end: u64, mut after_method: u64) -> http.Method fails { http.Rejected } requires line_end <= rx.len
-fn http.scan_head(rx: [u8], mut last_scan: u64) -> u64 fails { std.NotFound } ensures
+fn http.scan_head(rx: [u8], mut last_scan: u64) -> u64 fails { std.NotFound } ensures { r => r <= rx.len }
+fn http.is_valid_host(value: [u8]) -> bool
+fn http.is_valid_userinfo(value: [u8]) -> bool
 fn http.parse_head(rx: [u8], end: u64, limits: http.ConnLimits = http.ConnLimits {}) -> http.RequestHead fails { http.Rejected } requires end <= rx.len
 enum http.Parsed { Whole { req: http.WireRequest }, More, Refused { status: u16, at: u64 } }
 enum http.HeadStep { Whole { head: http.RequestHead, end: u64 }, More, Refused { status: u16, at: u64 } }
@@ -5991,7 +6072,7 @@ fn http.refusals.LowercaseVariantApi.get(id: u64) -> str
 service http.refusals.MissingRoute
 fn http.refusals.MissingRoute.orphan() -> str
 struct http.refusals.DummyRoutes { base_id: u32 = 0u32 }
-impl http.ApiTable for DummyRoutes
+impl http.ApiTable for http.refusals.DummyRoutes
 service http.refusals.MountWithBind
 fn http.refusals.MountWithBind.sub(mut r: http.At<DummyRoutes>) -> http.Response
 struct http.refusals.NotAService { x: u64 }
@@ -6051,9 +6132,9 @@ fn http.Reactor.dispatch_stream_service_sockets(mut r: Reactor, t: SocketTranspo
 fn http.Reactor.dispatch_handler_service<T: Transport>(mut r: Reactor, mut t: T, now: Now) needs { ConnHandler, std.sys.Poll } fails { std.sys.IoError }
 fn http.Reactor.dispatch_handler_service_sockets(mut r: Reactor, t: SocketTransport, now: Now) needs { ConnHandler, std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
 fn http.serve(port: u16) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict }
-fn http.serve_with(port: u16, options: ServeOptions, on_tick: |u64| -> TickAction) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict }
-fn http.serve_on(listener: std.os.Fd, options: ServeOptions, on_tick: |u64| -> TickAction) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict }
-fn http.serve_on_signals(listener: std.os.Fd, signals: std.sys.SignalWatcher, options: ServeOptions, on_tick: |u64| -> TickAction,) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
+fn http.serve_with(port: u16, options: ServeOptions, on_tick: u64 -> TickAction) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict }
+fn http.serve_on(listener: std.os.Fd, options: ServeOptions, on_tick: u64 -> TickAction) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict }
+fn http.serve_on_signals(listener: std.os.Fd, signals: std.sys.SignalWatcher, options: ServeOptions, on_tick: u64 -> TickAction,) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
 enum http.DuplexError { Io { error: std.sys.IoError }, Tls { error: tls.Error } }
 enum http.DuplexFlow { Moved { n: u64 }, Blocked, Ended, Failed { error: DuplexError } }
 enum http.DuplexFlush { Done, Pending, Failed { error: tls.Error } }
@@ -6089,9 +6170,15 @@ enum http.Outcome { Reply(Response), Pull { head: ResponseHead, flight: FlightId
 service http.Exchange
 fn http.Exchange.routes(mut b: RouterBuilder) fails { RouteConflict }
 fn http.Exchange.check_head(_meta: RequestMeta, _req: Request) -> ExchangeHeadVerdict
-fn http.Exchange.routes(mut b: RouterBuilder) fails { RouteConflict }
-fn http.Exchange.routes(mut b: RouterBuilder) fails { RouteConflict }
-fn http.Exchange.compile_exchange() -> Router needs { Exchange } fails { RouteConflict }
+fn http.Exchange.handle(meta: RequestMeta, mut req: Request, body: CompletedBody) -> Outcome
+fn http.Exchange.on_send(_meta: RequestMeta, mut _head: ResponseHead)
+fn http.Exchange.pull(_meta: RequestMeta, _flight: FlightId, mut _out: std.bytes.Bytes) -> PullStep
+fn http.Exchange.pipe_chunk(_meta: RequestMeta, _flight: FlightId, chunk: [u8], done: bool, mut out: std.bytes.Bytes) -> PullStep
+fn http.Exchange.on_upgrade(_meta: RequestMeta, _flight: FlightId, move detached: DetachedConn) -> Option<DetachedConn>
+fn http.Exchange.on_close(_meta: RequestMeta, _reason: StreamCloseReason)
+layer http.Exchange.FromApp: Exchange needs { App }
+layer http.Exchange.FromAppGated: Exchange needs { App, HeadGate }
+fn http.compile_exchange() -> Router needs { Exchange } fails { RouteConflict }
 struct http.ExchangeSession { priv state: std.sync.Mutex<ExchangeState>, priv is_tls: bool = false }
 fn http.ExchangeSession.new() -> ExchangeSession
 fn http.ExchangeSession.close(move s: ExchangeSession)
@@ -6111,8 +6198,8 @@ const http.DEFAULT_OFFLOAD_RETRY_AFTER_SECS: u64 = 1u64
 const http.OVERLOADED_503_WIRE: [u8; 136] = b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 19\r\nConnection: close\r\nRetry-After: 1\r\n\r\nService Unavailable"
 struct http.OffloadOptions { pub max_in_flight: u64 = DEFAULT_OFFLOAD_MAX_IN_FLIGHT, pub retry_after_secs: Option<u64> = Option.Some(DEFAULT_OFFLOAD_RETRY_AFTER_SECS) }
 struct http.Overloaded { pub in_flight: u64, pub max_in_flight: u64, pub retry_after_secs: Option<u64> }
-impl Status for Overloaded
-impl IntoResponse for Overloaded
+impl http.Status for http.Overloaded
+impl http.IntoResponse for http.Overloaded
 fn http.Overloaded.to_response(err: Overloaded) -> Response
 struct http.OffloadGate { priv inner: std.sync.Shared<OffloadInner> }
 linear struct http.OffloadPermit { priv inner: std.sync.Shared<OffloadInner> }
@@ -6123,7 +6210,7 @@ fn http.OffloadGate.max_in_flight(gate: OffloadGate) -> u64
 fn http.OffloadGate.in_flight(gate: OffloadGate) -> u64
 fn http.OffloadGate.retry_after_secs(gate: OffloadGate) -> Option<u64>
 fn http.OffloadGate.try_acquire(gate: OffloadGate) -> OffloadPermit fails { Overloaded }
-fn http.OffloadGate.try_run<R: ?Discard>(gate: OffloadGate, body: || -> R from { body }) -> R fails { Overloaded }
+fn http.OffloadGate.try_run<R: ?Discard>(gate: OffloadGate, body: () -> R from { body }) -> R fails { Overloaded }
 fn http.OffloadPermit.release(move permit: OffloadPermit)
 enum http.OffloadWake { None, Poll { waker: std.sys.Waker }, Uring { wake: std.sync.Shared<std.sys.UringWake> } }
 fn http.OffloadWake.none() -> OffloadWake
@@ -6153,22 +6240,22 @@ fn http.OffloadQueue.drain_wake<T: ?Discard>(queue: OffloadQueue<T>)
 fn http.OffloadQueue.try_recv<T: ?Discard + std.Portable>(queue: OffloadQueue<T>) -> Option<OffloadResult<T>>
 fn http.OffloadQueue.drain_into<T: ?Discard + std.Portable>(queue: OffloadQueue<T>, mut out: Vec<OffloadResult<T>>,) -> u64
 fn http.OffloadQueue.close<T: ?Discard + std.Portable>(queue: OffloadQueue<T>)
-fn http.OffloadQueue.close_drain<T: ?Discard + std.Portable>(move queue: OffloadQueue<T>, drop_item: |move OffloadResult<T>| -> () from { drop_item },)
+fn http.OffloadQueue.close_drain<T: ?Discard + std.Portable>(move queue: OffloadQueue<T>, drop_item: (move OffloadResult<T>) -> () from { drop_item },)
 fn http.OffloadQueue.release<T: std.Portable>(move queue: OffloadQueue<T>)
 fn http.write_overloaded_503(mut tx: std.bytes.Bytes, date: [u8], retry_after_secs: Option<u64>, close: bool,)
 const http.DEFAULT_PIPE_MAX_IN_FLIGHT: u64 = 1024u64
 struct http.PipeConfig { pub client: ClientReactorConfig = ClientReactorConfig.default(), pub max_in_flight: u64 = DEFAULT_PIPE_MAX_IN_FLIGHT }
 enum http.PipeAction { OpenedHead { conn: ConnId, meta: RequestMeta, status: u16, headers: ClientHeaders, head_only: bool, minor: u8, has_body: bool, }, OpenFailed { conn: ConnId, meta: RequestMeta, status: u16, head_only: bool, }, Chunk { conn: ConnId, meta: RequestMeta, flight: FlightId, chunk: Vec<u8>, done: bool, minor: u8, }, Abort { conn: ConnId, } }
 service http.PipeLane default PipeLane.None
-fn http.PipeLane default PipeLane.None.is_active() -> bool
-fn http.PipeLane default PipeLane.None.claim_reactor(reactor_id: u64) -> bool
-fn http.PipeLane default PipeLane.None.release_reactor(reactor_id: u64, mut poll: std.sys.Poller)
-fn http.PipeLane default PipeLane.None.next_deadline_ns(reactor_id: u64) -> Option<u64>
-fn http.PipeLane default PipeLane.None.enqueue( reactor_id: u64, conn: ConnId, meta: RequestMeta, move upstream: ClientRequest, flight: FlightId, head_only: bool, minor: u8, ) -> bool
-fn http.PipeLane default PipeLane.None.cancel(reactor_id: u64, conn: ConnId)
-fn http.PipeLane default PipeLane.None.step( reactor_id: u64, mut poll: std.sys.Poller, ready: [std.sys.PollEvent], now_ns: u64, mut out: Vec<PipeAction>, ) -> bool
-fn http.PipeLane default PipeLane.None.refill(reactor_id: u64, mut poll: std.sys.Poller, ready_conns: [ConnId], now_ns: u64, mut aborts: Vec<ConnId>) -> bool
-fn http.PipeLane default PipeLane.None.finish_conn(reactor_id: u64, mut poll: std.sys.Poller, conn: ConnId, abort: bool, now_ns: u64)
+fn http.PipeLane.is_active() -> bool
+fn http.PipeLane.claim_reactor(reactor_id: u64) -> bool
+fn http.PipeLane.release_reactor(reactor_id: u64, mut poll: std.sys.Poller)
+fn http.PipeLane.next_deadline_ns(reactor_id: u64) -> Option<u64>
+fn http.PipeLane.enqueue(reactor_id: u64, conn: ConnId, meta: RequestMeta, move upstream: ClientRequest, flight: FlightId, head_only: bool, minor: u8,) -> bool
+fn http.PipeLane.cancel(reactor_id: u64, conn: ConnId)
+fn http.PipeLane.step(reactor_id: u64, mut poll: std.sys.Poller, ready: [std.sys.PollEvent], now_ns: u64, mut out: Vec<PipeAction>,) -> bool
+fn http.PipeLane.refill(reactor_id: u64, mut poll: std.sys.Poller, ready_conns: [ConnId], now_ns: u64, mut aborts: Vec<ConnId>) -> bool
+fn http.PipeLane.finish_conn(reactor_id: u64, mut poll: std.sys.Poller, conn: ConnId, abort: bool, now_ns: u64)
 layer http.PipeLane.None: PipeLane
 layer http.PipeLane.Live(config: PipeConfig): PipeLane needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
 trait http.Transport
@@ -6185,7 +6272,7 @@ fn http.SocketTransport.read(t: SocketTransport, fd: i32, mut rx: std.bytes.Byte
 fn http.SocketTransport.write(t: SocketTransport, fd: i32, tx: std.bytes.Bytes, from: u64) -> Flow needs { std.sys.Net }
 fn http.SocketTransport.shutdown_write(t: SocketTransport, fd: i32) needs { std.sys.Net }
 fn http.SocketTransport.close(t: SocketTransport, fd: i32) needs { std.sys.Net }
-impl Transport for NoTransport
+impl http.Transport for http.NoTransport
 enum http.TickAction { Continue, Stop }
 struct http.Reactor { priv cfg: Config, priv poll: std.sys.Poller, priv listener: i32, priv slots: Vec<ConnSlot>, priv free: Vec<u32>, priv closed: Vec<u32>, priv timers: TimerWheel, priv ready: Vec<std.sys.PollEvent>, priv requeue: Vec<std.sys.PollEvent> = Vec.new(), priv pending_work: bool = false, priv open: u64, priv max_conns: u64, priv accept_paused: Option<u64>, priv listen_armed: bool, priv failed: u64, priv rx_pool: Vec<std.bytes.Bytes>, priv tx_spare: std.bytes.Bytes, priv phase: ReactorPhase = ReactorPhase.Serving, priv gens: Vec<u32> = Vec.new(), priv slot_kind: Vec<u8> = Vec.new(), priv watched: Vec<std.sys.Interest> = Vec.new(), priv sse: Map<u64, SseSlot> = Map.new<u64, SseSlot>(), priv closed_streams: Vec<ClosedStream> = Vec.new(), priv detached: Vec<DetachedSlot> = Vec.new(), priv rearm_failures: u64 = 0, priv rearm_retry_at: Option<u64> = Option.None, priv id: u64 = 0u64 }
 fn http.Reactor.pooled_rx_buffers(r: Reactor) -> u64
@@ -6280,22 +6367,40 @@ struct http.SseFrame { pub event: str = "", pub id: str = "", pub data: str = ""
 fn http.SseFrame.data(move data: str) -> SseFrame
 struct http.SseDelivery { pub conn: ConnId, pub frame: SseFrame }
 shareable service http.SseHub default SseHub.None
-fn http.SseHub default SseHub.None.subscribe(conn: ConnId, topic: str) -> bool
-fn http.SseHub default SseHub.None.unsubscribe(conn: ConnId, topic: str)
-fn http.SseHub default SseHub.None.unsubscribe_all(conn: ConnId)
-fn http.SseHub default SseHub.None.publish(topic: str, frame: SseFrame) -> u64
-fn http.SseHub default SseHub.None.push_to(conn: ConnId, frame: SseFrame) -> bool
-fn http.SseHub default SseHub.None.drain_pending() -> Vec<SseDelivery>
-fn http.SseHub default SseHub.None.subscriber_count(topic: str) -> u64
-fn http.SseHub default SseHub.None.claim_reactor(_reactor_id: u64) -> bool
-fn http.SseHub default SseHub.None.release_reactor(_reactor_id: u64)
+fn http.SseHub.subscribe(conn: ConnId, topic: str) -> bool
+fn http.SseHub.unsubscribe(conn: ConnId, topic: str)
+fn http.SseHub.unsubscribe_all(conn: ConnId)
+fn http.SseHub.publish(topic: str, frame: SseFrame) -> u64
+fn http.SseHub.push_to(conn: ConnId, frame: SseFrame) -> bool
+fn http.SseHub.drain_pending() -> Vec<SseDelivery>
+fn http.SseHub.subscriber_count(topic: str) -> u64
+fn http.SseHub.claim_reactor(_reactor_id: u64) -> bool
+fn http.SseHub.release_reactor(_reactor_id: u64)
 layer http.SseHub.None: SseHub
 layer http.SseHub.Memory(config: SseHubConfig): SseHub needs { std.sys.Random } fails { std.sys.IoError }
 layer http.SseHub.MemoryWithKey(key: std.crypto.SipKey, config: SseHubConfig): SseHub
 fn http.flush_sse_hub<T: Transport>(mut r: Reactor, mut t: T, now_ms: u64) needs { SseHub, std.sys.Poll }
 fn http.flush_sse_hub_sockets(mut r: Reactor, t: SocketTransport, now_ms: u64) needs { SseHub, std.sys.Net, std.sys.Poll }
+enum http.Precondition { Proceed, NotModified, PreconditionFailed }
+struct http.ByteRange { pub start: u64, pub end: u64 }
+fn http.ByteRange.len(r: ByteRange) -> u64
+enum http.ByteRangeResult { None, Satisfied(ByteRange), Unsatisfiable, Ignore }
+enum http.SymlinkPolicy { Forbid, WithinRoot }
+struct http.FileOptions { pub index: Option<str> = .Some("index.html"), pub cache_control: Option<str> = .None, pub symlinks: SymlinkPolicy = .Forbid, pub redirect_trailing_slash: bool = true, pub max_buffered_bytes: u64 = 16_777_216u64, pub nosniff: bool = true, pub sniff_content_type: bool = true }
+struct http.FileHead { pub status: u16, pub content_type: str, pub etag: str, pub last_modified: str, pub total_len: u64, pub range: Option<ByteRange>, pub cache_control: Option<str>, pub nosniff: bool, pub is_head: bool }
+enum http.StaticReply { Reply(Response), File { head: FileHead, file: std.os.Fd, offset: u64, len: u64 } }
+fn http.format_date(t: std.time.Timestamp) -> str
+fn http.file_etag(len: u64, modified: std.time.Timestamp) -> str
+fn http.check_conditions(req: WireRequest, rx: [u8], modified: Option<std.time.Timestamp>, etag: Option<str>,) -> Precondition
+fn http.parse_byte_range(header: str, size: u64) -> ByteRangeResult
+fn http.if_range_matches(header: str, modified: Option<std.time.Timestamp>, etag: Option<str>) -> bool
+fn http.open_static_file(root: std.path.OsPath, raw_path: str, req: Request, options: FileOptions = FileOptions {},) -> StaticReply needs { std.sys.Fs }
+fn http.StaticReply.close(move r: StaticReply) needs { std.sys.Fs }
+fn http.StaticReply.write_head(head: FileHead, mut tx: std.bytes.Bytes, date: [u8], close: bool)
+fn http.StaticReply.into_response(move r: StaticReply, max_bytes: u64) -> Response needs { std.sys.Fs }
+fn http.serve_file(root: std.path.OsPath, raw_path: str, req: Request, options: FileOptions = FileOptions {},) -> Response needs { std.sys.Fs }
 service http.Ticker default Ticker.None
-fn http.Ticker default Ticker.None.on_tick(now_ms: u64) -> TickAction
+fn http.Ticker.on_tick(now_ms: u64) -> TickAction
 layer http.Ticker.None: Ticker
 struct http.TimerWheel { priv slots: Vec<WheelSlot>, priv buckets: Vec<u8>, priv heads: [u32; 129], priv tails: [u32; 129], priv min_due: [u64; 129], priv min_count: [u32; 129], priv l0_mask: u64, priv l1_mask: u64, priv l0_dirty: u64, priv l1_dirty: u64, priv ovf_dirty: bool, priv cur_tick: u64, priv cur_tick_speculative: bool, priv len: u64 }
 fn http.TimerWheel.new() -> TimerWheel
@@ -6306,7 +6411,6 @@ fn http.TimerWheel.set(mut w: TimerWheel, slot: u64, due: Option<u64>) requires 
 fn http.TimerWheel.next(w: TimerWheel) -> Option<u64>
 fn http.TimerWheel.next_cached(mut w: TimerWheel) -> Option<u64>
 fn http.TimerWheel.pop_due(mut w: TimerWheel, now_ms: u64) -> Option<u64>
-const http.uring.TAG_SHIFT: u64 = 58u64
 const http.uring.TAG_ACCEPT: u64 = 0u64
 const http.uring.TAG_RECV: u64 = 1u64
 const http.uring.TAG_SEND: u64 = 2u64
@@ -6320,6 +6424,7 @@ const http.uring.LINUX_ENOTSOCK: i32 = -88
 const http.uring.LINUX_EOPNOTSUPP: i32 = -95
 const http.uring.LINUX_ENOBUFS: i32 = -105
 const http.uring.LINUX_ECANCELED: i32 = -125
+const http.uring.MAX_CQES_PER_TURN: u32 = 2048
 enum http.UringRunOutcome { Unavailable, Stopped }
 enum http.uring.ExitKind { Unavailable, Stopped, Failed }
 fn http.uring.user_data(tag: u64, gen: u64, slot: u64) -> u64
@@ -6343,22 +6448,22 @@ fn http.uring.push_cancel(mut ring: std.sys.Uring, mut pending_cancel: Vec<u64>,
 fn http.uring.push_poll(mut ring: std.sys.Uring, fd: i32, ud: u64) -> bool needs { std.sys.Net }
 fn http.uring.push_send_once(mut ring: std.sys.Uring, fd: i32, move tx: std.bytes.Bytes, from: u64, ud: u64) -> http.uring.SendPush needs { std.sys.Net }
 fn http.uring.push_send_retry(mut ring: std.sys.Uring, fd: i32, move tx: std.bytes.Bytes, from: u64, ud: u64) -> http.uring.SendPush needs { std.sys.Net }
-fn http.try_serve_router_uring(listener: std.os.Fd, router: Router, options: ServeOptions, on_tick: |u64| -> TickAction,) -> UringRunOutcome needs { App, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+fn http.try_serve_router_uring(listener: std.os.Fd, router: Router, options: ServeOptions, on_tick: u64 -> TickAction,) -> UringRunOutcome needs { App, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
 const http.DEFAULT_WORKER_MAX_RESPONSE_BYTES: u64 = 16_777_216u64
 struct http.WorkerConfig { pub offload: OffloadOptions = OffloadOptions {}, pub workers: u64 = 0u64, pub max_response_bytes: u64 = 0u64 }
 struct http.WorkerLimitExceeded { pub requested: u64, pub limit: u64 }
 shareable service http.WorkerHandler default WorkerHandler.None
-fn http.WorkerHandler default WorkerHandler.None.handle(meta: RequestMeta, mut req: Request, body: CompletedBody) -> Outcome
+fn http.WorkerHandler.handle(meta: RequestMeta, mut req: Request, body: CompletedBody) -> Outcome
 layer http.WorkerHandler.None: WorkerHandler
 service http.WorkerLane default WorkerLane.None
-fn http.WorkerLane default WorkerLane.None.is_active() -> bool
-fn http.WorkerLane default WorkerLane.None.is_closed() -> bool
-fn http.WorkerLane default WorkerLane.None.max_response_bytes() -> u64
-fn http.WorkerLane default WorkerLane.None.claim_reactor(reactor_id: u64, move wake: OffloadWake) -> bool
-fn http.WorkerLane default WorkerLane.None.release_reactor(reactor_id: u64)
-fn http.WorkerLane default WorkerLane.None.try_submit(reactor_id: u64, conn: ConnId, meta: RequestMeta, move req: Request, move body: CompletedBody) -> Result<(), (Overloaded, Request)>
-fn http.WorkerLane default WorkerLane.None.drain_into(reactor_id: u64, mut out: Vec<OffloadResult<Outcome>>) -> u64
-fn http.WorkerLane default WorkerLane.None.in_flight() -> u64
+fn http.WorkerLane.is_active() -> bool
+fn http.WorkerLane.is_closed() -> bool
+fn http.WorkerLane.max_response_bytes() -> u64
+fn http.WorkerLane.claim_reactor(reactor_id: u64, move wake: OffloadWake) -> bool
+fn http.WorkerLane.release_reactor(reactor_id: u64)
+fn http.WorkerLane.try_submit(reactor_id: u64, conn: ConnId, meta: RequestMeta, move req: Request, move body: CompletedBody) -> Result<(), (Overloaded, Request)>
+fn http.WorkerLane.drain_into(reactor_id: u64, mut out: Vec<OffloadResult<Outcome>>) -> u64
+fn http.WorkerLane.in_flight() -> u64
 layer http.WorkerLane.None: WorkerLane
 struct http.WorkerPool { priv inner: std.sync.Shared<WorkerPoolInner> }
 fn http.WorkerPool.max_workers() -> u64 needs { std.tasks.Tasks }
@@ -6375,7 +6480,7 @@ const http.SSE_DATA_MAX: u64 = 4194304u64
 struct http.SseParser { pub line: std.bytes.Bytes = std.bytes.Bytes.new(), pub data: std.bytes.Bytes = std.bytes.Bytes.new(), pub event_type: str = "", pub last_id: str = "", pub retry_ms: Option<u64> = Option.None, pub event_retry: Option<u64> = Option.None, pub has_data: bool = false, pub first_line: bool = true, pub pending_lf: bool = false, pub discard_line: bool = false, pub cancelled: bool = false }
 fn http.SseParser.new() -> http.SseParser
 fn http.SseParser.step(mut p: http.SseParser, src: [u8], mut at: u64) -> Option<http.SseEvent> fails { http.BadReply }
-fn http.SseParser.feed(mut p: http.SseParser, src: std.bytes.Bytes, from: u64, to: u64, on_event: |http.SseEvent| -> bool) -> bool fails { http.BadReply }
+fn http.SseParser.feed(mut p: http.SseParser, src: std.bytes.Bytes, from: u64, to: u64, on_event: http.SseEvent -> bool) -> bool fails { http.BadReply }
 fn http.read_deadline(now: u64, ms: u64) -> u64
 fn http.sse_request(method: http.Method, url: str, headers: str, body: str) -> str fails { http.BadUrl, http.NoTls }
 fn http.sse_request_tls(method: http.Method, url: str, headers: str, body: str) -> str fails { http.BadUrl }
@@ -6548,9 +6653,9 @@ const image.jpeg.HUFF_UNPACKED: u32 = 0x1000_0000
 const image.jpeg.HUFF_SUBTABLE: u32 = 0x4000_0000
 const image.jpeg.HUFF_SLOW: u32 = 0x8000_0000
 const image.jpeg.ZIGZAG: [u8; 64]
-const image.jpeg.NATURAL_PAD: [u8; 128]
+const image.jpeg.NATURAL_PAD: [u8; 128] = { ... }
 struct image.jpeg.Metadata { w: u32, h: u32, max_h: u32, max_v: u32, restart_interval: u32, adobe_transform: u8, has_adobe: bool, has_jfif: bool, rgb_component_ids: bool, scanned: u32, progressive: bool }
-const image.jpeg.NATURAL_PAD2: [u8; 256]
+const image.jpeg.NATURAL_PAD2: [u8; 256] = { ... }
 struct image.jpeg.Huffman { present: bool, counts: [u8; 17], symbols: Vec<u8>, prefix: [u32; 1024] = [0; 1024], secondary: [u32; 512] = [0; 512], fast_ac_n: [u8; 2048] = [0; 2048], fast_ac: [u64; 2048] = [0; 2048], safe_k: u32 = 48, maxcode: [i32; 17] = [-1; 17], valoffset: [i32; 17] = [0; 17], built: bool = false }
 fn image.jpeg.Huffman.empty() -> Huffman
 struct image.jpeg.Component { id: u8, h: u32, v: u32, tq: u32, quant: [u16; 64], quant_latched: bool, actual_x: u32, actual_y: u32, alloc_x: u32, alloc_y: u32, coeffs: Vec<i16>, plane: Vec<u8> }
@@ -6614,8 +6719,14 @@ fn image.png.store_rgb8_from_32(r: simd<u8, 32>, shuf: simd<u8, 32>, mut dst: [u
 fn image.png.zero_bytes(mut dst: [u8], from: u64, count: u64)
 fn image.png.try_same_row_tag(row: [u8], above: [u8], rgb: bool) -> u8
 fn image.png.try_same_or_zero_row(row: [u8], above: [u8], rgb: bool, mut out: [u8]) -> u8
-fn image.png.score_emit_rgba_sub(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() && rc.len() == dst.len() { score_emit_rgba_kind(rc, ac, rp, ap, mut dst, mut totals, 1u8) }  pub fn score_emit_rgba_up(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() && rc.len() == dst.len() { score_emit_rgba_kind(rc, ac, rp, ap, mut dst, mut totals, 2u8) }  pub fn score_emit_rgba_avg(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() && rc.len() == dst.len() { score_emit_rgba_kind(rc, ac, rp, ap, mut dst, mut totals, 3u8) }  pub fn score_emit_rgba_paeth(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() && rc.len() == dst.len() { score_emit_rgba_kind(rc, ac, rp, ap, mut dst, mut totals, 4u8) }  priv fn score_emit_rgb_kind(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5], kind: u8) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len()
-fn image.png.score_emit_rgb_sub(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() { score_emit_rgb_kind(rc, ac, rp, ap, mut dst, mut totals, 1u8) }  pub fn score_emit_rgb_up(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() { score_emit_rgb_kind(rc, ac, rp, ap, mut dst, mut totals, 2u8) }  pub fn score_emit_rgb_avg(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() { score_emit_rgb_kind(rc, ac, rp, ap, mut dst, mut totals, 3u8) }  pub fn score_emit_rgb_paeth(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len()
+fn image.png.score_emit_rgba_sub(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() && rc.len() == dst.len()
+fn image.png.score_emit_rgba_up(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() && rc.len() == dst.len()
+fn image.png.score_emit_rgba_avg(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() && rc.len() == dst.len()
+fn image.png.score_emit_rgba_paeth(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len() && rc.len() == dst.len()
+fn image.png.score_emit_rgb_sub(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len()
+fn image.png.score_emit_rgb_up(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len()
+fn image.png.score_emit_rgb_avg(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len()
+fn image.png.score_emit_rgb_paeth(rc: [u8], ac: [u8], rp: [u8], ap: [u8], mut dst: [u8], mut totals: [u32; 5]) requires rc.len() == ac.len() && rc.len() == rp.len() && rc.len() == ap.len()
 fn image.png_plte_entries(color: u8, depth: u8, len: u64) -> Option<u32>
 fn image.png_trns_len_ok(color: u8, len: u64, plte_entries: Option<u32>) -> bool
 fn image.png_paeth2(mut raw: [u8], data: u64, src: u64, prev: u64, row_bytes: u64)
@@ -6991,6 +7102,15 @@ fn jni.get_array_length(env: JniEnv, arr: JByteArray) -> i32 needs { std.Unsafe,
 fn jni.new_byte_array(env: JniEnv, len: i32) -> JByteArray needs { std.Unsafe, JniCall } fails { JniError }
 fn jni.get_byte_array_region(env: JniEnv, arr: JByteArray, start: i32, mut out: [u8]) needs { std.Unsafe, JniCall } fails { JniError }
 fn jni.set_byte_array_region(env: JniEnv, arr: JByteArray, start: i32, data: [u8]) needs { std.Unsafe, JniCall } fails { JniError }
+fn jni.get_static_int_field(env: JniEnv, cls: JClass, field: JFieldId) -> i32 needs { std.Unsafe, JniCall } fails { JniError }
+const jni.SLOT_NEW_OBJECT_ARRAY: u64 = 172
+fn jni.new_object_array(env: JniEnv, count: i32, cls: JClass, initial: JObject) -> JObject needs { std.Unsafe, JniCall } fails { JniError }
+const jni.SLOT_SET_BOOLEAN_FIELD: u64 = 105
+const jni.SLOT_SET_INT_FIELD: u64 = 109
+fn jni.get_object_field(env: JniEnv, obj: JObject, field: JFieldId) -> JObject needs { std.Unsafe, JniCall } fails { JniError }
+fn jni.get_int_field(env: JniEnv, obj: JObject, field: JFieldId) -> i32 needs { std.Unsafe, JniCall } fails { JniError }
+fn jni.set_int_field(env: JniEnv, obj: JObject, field: JFieldId, value: i32) needs { std.Unsafe, JniCall } fails { JniError }
+fn jni.set_boolean_field(env: JniEnv, obj: JObject, field: JFieldId, value: bool) needs { std.Unsafe, JniCall } fails { JniError }
 struct jsonrpc.Client.Config { pub limits: Options = Options.default(), pub max_pending: u64 = DEFAULT_MAX_PENDING, pub initial_id: i64 = 1i64 }
 fn jsonrpc.Client.Config.default() -> Client.Config
 struct jsonrpc.Client { priv config: Client.Config, priv next_id: i64, priv has_fast_int: bool, priv fast_int_id: i64, priv pending_int: Map<i64, u8>, priv pending_str: Map<str, u8>, priv pending_null: bool, priv pending_total: u64, priv response_scratch: Vec<ResponseSpan> }
@@ -7012,10 +7132,10 @@ fn jsonrpc.Client.notify_no_params_into(_c: Client, method: str, mut out: std.by
 fn jsonrpc.Client.notify<P: std.Json>(c: Client, method: str, params: P) -> str fails { Error }
 fn jsonrpc.Client.notify_no_params(c: Client, method: str) -> str
 fn jsonrpc.Client.receive_one_typed<R: std.Json>(mut c: Client, payload: [u8], expected_id: Id,) -> R fails { Error }
-fn jsonrpc.Client.receive_with(mut c: Client, payload: [u8], on_response: |ResponseView| -> () fails E,) fails { Error, E }
+fn jsonrpc.Client.receive_with(mut c: Client, payload: [u8], on_response: ResponseView -> () fails E,) fails { Error, E }
 fn jsonrpc.Client.receive(mut c: Client, payload: [u8]) -> Vec<Response> fails { Error }
-fn jsonrpc.Client.request_into<P: std.Json, R: std.Json>(mut c: Client, method: str, params: P, mut req_buf: std.bytes.Bytes, mut resp_buf: std.bytes.Bytes, exchange: |[u8], mut std.bytes.Bytes| -> () fails E,) -> R fails { Error, E }
-fn jsonrpc.Client.request<P: std.Json, R: std.Json>(mut c: Client, method: str, params: P, exchange: |[u8]| -> std.bytes.Bytes fails E,) -> R fails { Error, E }
+fn jsonrpc.Client.request_into<P: std.Json, R: std.Json>(mut c: Client, method: str, params: P, mut req_buf: std.bytes.Bytes, mut resp_buf: std.bytes.Bytes, exchange: ([u8], mut std.bytes.Bytes) -> () fails E,) -> R fails { Error, E }
+fn jsonrpc.Client.request<P: std.Json, R: std.Json>(mut c: Client, method: str, params: P, exchange: [u8] -> std.bytes.Bytes fails E,) -> R fails { Error, E }
 struct jsonrpc.BatchBuilder { priv buf: std.bytes.Bytes, priv count: u64, priv max_batch_len: u64, priv max_payload_bytes: u64 }
 fn jsonrpc.Client.begin_batch(c: Client) -> BatchBuilder
 fn jsonrpc.Client.begin_batch_with_capacity(c: Client, cap: u64) -> BatchBuilder
@@ -7083,7 +7203,7 @@ fn jsonrpc.ResultWriter.str(mut w: ResultWriter, v: str)
 fn jsonrpc.ResultWriter.value<T: std.Json>(mut w: ResultWriter, v: T)
 fn jsonrpc.ResultWriter.raw(mut w: ResultWriter, json: str) fails { Error }
 fn jsonrpc.ResultWriter.raw_bytes(mut w: ResultWriter, json: [u8]) fails { Error }
-fn jsonrpc.ResultWriter.with_json_writer(mut w: ResultWriter, body: |mut std.json.Writer| -> () fails E,) fails E
+fn jsonrpc.ResultWriter.with_json_writer(mut w: ResultWriter, body: (mut std.json.Writer) -> () fails E,) fails E
 trait jsonrpc.Handler
 fn jsonrpc.Handler.call(mut h: Self, req: RequestView, mut out: ResultWriter) fails { RpcError }
 fn jsonrpc.Handler.notify(mut h: Self, req: RequestView)
@@ -7174,8 +7294,8 @@ struct jsonrpc.ResponseView { pub id: IdView, pub is_error: bool, pub result_raw
 fn jsonrpc.ResponseView.decode_result<T: std.Json>(v: ResponseView) -> T fails { Error }
 fn jsonrpc.ResponseView.to_rpc_error(v: ResponseView) -> RpcError fails { Error }
 fn jsonrpc.ResponseView.to_response(v: ResponseView) -> Response fails { Error }
-impl std.Json for Id
-impl std.Json for RpcError
+impl std.Json for jsonrpc.Id
+impl std.Json for jsonrpc.RpcError
 fn jwt.sign_into(header: Header, claims: Claims, key: SigningKey, mut out: std.bytes.Bytes) fails { Error }
 fn jwt.sign(header: Header, claims: Claims, key: SigningKey) -> str fails { Error }
 fn jwt.sign_typed_into<T: std.Json>(header: Header, payload: T, key: SigningKey, mut out: std.bytes.Bytes,) fails { Error }
@@ -7192,8 +7312,8 @@ fn jwt.SigningKey.algorithm(k: SigningKey) -> Algorithm
 fn jwt.SigningKey.is_wiped(k: SigningKey) -> bool
 fn jwt.SigningKey.wipe(mut k: SigningKey)
 fn jwt.SigningKey.verifying_key(k: SigningKey) -> VerifyingKey fails { Error }
-impl std.Show for SigningKey
-impl std.crypto.Wipe for SigningKey
+impl std.Show for jwt.SigningKey
+impl std.crypto.Wipe for jwt.SigningKey
 struct jwt.VerifyingKey { priv mat: KeyMaterial }
 fn jwt.VerifyingKey.hs256(secret: [u8]) -> VerifyingKey fails { Error }
 fn jwt.VerifyingKey.hs384(secret: [u8]) -> VerifyingKey fails { Error }
@@ -7203,8 +7323,8 @@ fn jwt.VerifyingKey.ed25519_from_array(public_key: [u8; 32]) -> VerifyingKey
 fn jwt.VerifyingKey.algorithm(k: VerifyingKey) -> Algorithm
 fn jwt.VerifyingKey.is_wiped(k: VerifyingKey) -> bool
 fn jwt.VerifyingKey.wipe(mut k: VerifyingKey)
-impl std.Show for VerifyingKey
-impl std.crypto.Wipe for VerifyingKey
+impl std.Show for jwt.VerifyingKey
+impl std.crypto.Wipe for jwt.VerifyingKey
 enum jwt.Algorithm { HS256, HS384, HS512, EdDSA }
 fn jwt.Algorithm.as_str(alg: Algorithm) -> str
 fn jwt.Algorithm.parse(s: str) -> Algorithm fails { Error }
@@ -7222,6 +7342,7 @@ enum jwt.Segment { Header, Payload, Signature }
 enum jwt.ClaimName { Iss, Sub, Aud, Exp, Nbf, Iat, Jti }
 fn jwt.ClaimName.as_str(c: ClaimName) -> str
 enum jwt.Error { MalformedToken, TokenTooLarge { max: u64, actual: u64 }, InvalidBase64 { segment: Segment }, InvalidJson { segment: Segment, at: u64 }, DuplicateKey { segment: Segment }, InvalidHeader, UnsupportedHeaderParam, UnsupportedAlgorithm, EmptyAlgorithmPolicy, AlgorithmNotAllowed { actual: Algorithm }, KeyAlgorithmMismatch { key: Algorithm, token: Algorithm }, InvalidKeyLength { expected_min: u64, actual: u64 }, KeyWiped, InvalidSignature, InvalidType, InvalidClaimType { claim: ClaimName }, MissingClaim { claim: ClaimName }, Expired { exp: i64, now: i64 }, NotYetValid { nbf: i64, now: i64 }, IssuedInFuture { iat: i64, now: i64 }, InvalidIssuer, InvalidAudience, InvalidSubject, PayloadNotObject }
+const jwt.MAX_EXTERNAL_SIG_BYTES: u64 = 1024
 struct jwt.Limits { pub max_token_bytes: u64 = 16_384 pub max_header_bytes: u64 = 4_096 pub max_payload_bytes: u64 = 16_384 pub max_header_fields: u64 = 64 pub max_payload_fields: u64 = 256 pub max_audience_entries: u64 = 64 }
 fn jwt.Limits.default() -> Limits
 struct jwt.Header { pub alg: Algorithm pub typ: Option<str> = .Some("JWT") pub cty: Option<str> = .None pub kid: Option<str> = .None }
@@ -7229,11 +7350,12 @@ fn jwt.Header.new(alg: Algorithm) -> Header
 fn jwt.Header.with_kid(alg: Algorithm, kid: str) -> Header
 fn jwt.Header.with_typ(alg: Algorithm, typ: str) -> Header
 struct jwt.UnverifiedHeader { pub alg: Algorithm pub typ: Option<str> pub cty: Option<str> pub kid: Option<str> }
+struct jwt.RawHeader { pub alg: str pub typ: Option<str> pub cty: Option<str> pub kid: Option<str> }
 enum jwt.Audience { Single(str), Many(Vec<str>) }
 fn jwt.Audience.contains(aud: Audience, want: str) -> bool
 fn jwt.Audience.len(aud: Audience) -> u64
 fn jwt.Audience.is_empty(aud: Audience) -> bool
-impl std.Json for Audience
+impl std.Json for jwt.Audience
 struct jwt.Claims { pub iss: Option<str> = .None pub sub: Option<str> = .None pub aud: Option<Audience> = .None pub exp: Option<i64> = .None pub nbf: Option<i64> = .None pub iat: Option<i64> = .None pub jti: Option<str> = .None }
 fn jwt.Claims.empty() -> Claims
 struct jwt.Validation { pub allowed_algorithms: AlgorithmSet pub now: i64 pub leeway: u64 = 0 pub require_exp: bool = true pub require_nbf: bool = false pub require_iat: bool = false pub require_iss: bool = false pub require_aud: bool = false pub require_sub: bool = false pub require_jti: bool = false pub reject_future_iat: bool = false pub issuer: Option<str> = .None pub audience: Option<str> = .None pub subject: Option<str> = .None pub required_typ: Option<str> = .None pub limits: Limits = Limits.default() }
@@ -7242,11 +7364,14 @@ fn jwt.Validation.with_algorithms(allowed: AlgorithmSet, now: i64) -> Validation
 struct jwt.Token { pub header: Header pub claims: Claims pub payload_json: str }
 struct jwt.VerifiedClaims { pub header: Header pub claims: Claims }
 struct jwt.TypedToken<T> { pub header: Header pub payload: T }
+struct jwt.RawToken { pub header: RawHeader pub claims: Claims pub payload_json: str }
 fn jwt.peek_header(token: str) -> UnverifiedHeader fails { Error }
 fn jwt.peek_header_with(token: str, limits: Limits) -> UnverifiedHeader fails { Error }
+fn jwt.peek_raw_header_with(token: str, limits: Limits = Limits.default(),) -> RawHeader fails { Error }
 fn jwt.validate_claims(claims: Claims, validation: Validation) fails { Error }
 fn jwt.verify_claims(token: str, key: VerifyingKey, validation: Validation,) -> VerifiedClaims fails { Error }
 fn jwt.verify(token: str, key: VerifyingKey, validation: Validation) -> Token fails { Error }
+fn jwt.verify_with(token: str, allowed_algs: [str], validation: Validation, max_sig_bytes: u64, verify_sig: (RawHeader, [u8], [u8]) -> bool,) -> RawToken fails { Error }
 fn jwt.verify_typed<T: std.Json>(token: str, key: VerifyingKey, validation: Validation,) -> TypedToken<T> fails { Error }
 struct kmeans.Block { pub lo: u64 pub hi: u64 pub labels: Vec<u32> pub dists: Vec<f64> pub sums: Vec<f64> pub counts: Vec<u64> pub const_val: Vec<f64> pub const_left: Vec<u64> pub inertia: f64 }
 struct kmeans.Blocks { pub rows_per: u64 pub group: u64 pub serial: bool pub items: Vec<Block> }
@@ -7416,10 +7541,10 @@ fn kv.KvDb.blob_gc(mut db: KvDb, min_dead_pct: u64) -> u64 needs { std.sys.Fs } 
 fn kv.KvDb.scan(db: KvDb, from: Option<[u8]>, to: Option<[u8]>) -> Vec<Entry> needs { std.sys.Fs } fails { Error }
 fn kv.KvDb.scan_at(db: KvDb, from: Option<[u8]>, to: Option<[u8]>, snap: Snapshot) -> Vec<Entry> needs { std.sys.Fs } fails { Error }
 fn kv.KvDb.scan_prefix(db: KvDb, prefix: [u8]) -> Vec<Entry> needs { std.sys.Fs } fails { Error }
-fn kv.KvDb.scan_prefix_each(db: KvDb, prefix: [u8], each: |[u8], [u8]| -> ()) -> ScanStats needs { std.sys.Fs } fails { Error }
-fn kv.KvDb.scan_each(db: KvDb, from: Option<[u8]>, to: Option<[u8]>, each: |[u8], [u8]| -> ()) -> ScanStats needs { std.sys.Fs } fails { Error }
-fn kv.KvDb.scan_prefix_each_while(db: KvDb, prefix: [u8], each: |[u8], [u8]| -> bool) -> ScanStats needs { std.sys.Fs } fails { Error }
-fn kv.KvDb.scan_each_while(db: KvDb, from: Option<[u8]>, to: Option<[u8]>, each: |[u8], [u8]| -> bool) -> ScanStats needs { std.sys.Fs } fails { Error }
+fn kv.KvDb.scan_prefix_each(db: KvDb, prefix: [u8], each: ([u8], [u8]) -> ()) -> ScanStats needs { std.sys.Fs } fails { Error }
+fn kv.KvDb.scan_each(db: KvDb, from: Option<[u8]>, to: Option<[u8]>, each: ([u8], [u8]) -> ()) -> ScanStats needs { std.sys.Fs } fails { Error }
+fn kv.KvDb.scan_prefix_each_while(db: KvDb, prefix: [u8], each: ([u8], [u8]) -> bool) -> ScanStats needs { std.sys.Fs } fails { Error }
+fn kv.KvDb.scan_each_while(db: KvDb, from: Option<[u8]>, to: Option<[u8]>, each: ([u8], [u8]) -> bool) -> ScanStats needs { std.sys.Fs } fails { Error }
 fn kv.KvDb.scan_stats(db: KvDb) -> ScanStats needs { std.sys.Fs } fails { Error }
 fn kv.KvDb.count(db: KvDb) -> u64 needs { std.sys.Fs } fails { Error }
 fn kv.KvDb.is_poisoned(db: KvDb) -> bool
@@ -7515,7 +7640,7 @@ fn kv.WriteTx.delete(mut tx: WriteTx, key: [u8]) fails { Error }
 fn kv.WriteTx.rollback(move tx: WriteTx) -> KvDb
 fn kv.WriteTx.commit(move tx: WriteTx) -> TxOutcome needs { std.sys.Fs }
 fn kv.KvDb.write_tx(move db: KvDb, body: fn(mut WriteTx) -> Result<(), Error>) -> TxOutcome needs { std.sys.Fs }
-fn kv.KvDb.with_tx(mut db: KvDb, body: |mut WriteTx| -> Result<(), Error>) -> () needs { std.sys.Fs } fails { Error }
+fn kv.KvDb.with_tx(mut db: KvDb, body: (mut WriteTx) -> Result<(), Error>) -> () needs { std.sys.Fs } fails { Error }
 const kv.internal.SST_FOOTER_FLAGS_AT: u64 = 12u64
 const kv.internal.SST_FOOTER_CRC_AT: u64 = 64u64
 const kv.internal.SST_FOOTER_CRC_SPAN: u64 = kv.internal.SST_FOOTER_CRC_AT
@@ -7735,7 +7860,7 @@ fn log.otlp.Queue.close(move q: Queue)
 layer log.otlp.Exporter(queue: Queue, min_level: std.log.Level): std.Log needs { std.Log, std.sys.Clock }
 fn log.otlp.drain_once(queue: Queue, config: Config) -> u64 needs { http.Client, std.sys.Clock }
 fn log.otlp.run_worker(queue: Queue, config: Config, owner_tid: u64 = 0u64) needs { http.Client, std.sys.Clock }
-fn log.otlp.with_worker<R: ?Discard>(queue: Queue, config: Config, body: || -> R from { body } fails E) -> R needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails E
+fn log.otlp.with_worker<R: ?Discard>(queue: Queue, config: Config, body: () -> R from { body } fails E) -> R needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails E
 enum log.Record.Kind { Event, SpanBegin, SpanEnd }
 enum log.OwnedValue { Str(str), Int(i64), Uint(u64), Float(f64), Bool(bool) }
 struct log.OwnedField { pub key: str, pub value: OwnedValue }
@@ -7767,6 +7892,53 @@ fn log.Stderr.Control.dropped() -> u64
 fn log.Stderr.dropped() -> u64 needs { Stderr.Control }
 layer log.Stderr(config: Stderr.Config): std.Log, Stderr.Control needs { std.Log, std.sys.Stdio, std.sys.Clock }
 layer log.With(move fields: Vec<OwnedField>): std.Log needs { std.Log }
+fn lua.compile(src: [u8], limits: Limits = Limits.standard()) -> Chunk fails { Error }
+enum lua.ErrorKind { Syntax Runtime Limit Host }
+struct lua.Error { pub kind: ErrorKind pub message: str }
+impl std.Show for lua.Error
+fn lua.Error.host(message: str) -> Error
+struct lua.Limits { pub max_steps: u64 = 10_000_000 pub max_depth: u64 = 200 pub max_tables: u64 = 262_144 pub max_mem_bytes: u64 = 67_108_864 }
+fn lua.Limits.standard() -> Limits
+struct lua.Entry { pub key: Value pub value: Value }
+impl std.Eq for lua.Entry
+enum lua.Value { Nil Bool(bool) Num(f64) Str(Vec<u8>) Table(Vec<Entry>) Function }
+impl std.Eq for lua.Value
+fn lua.Value.from_str(s: str) -> Value
+fn lua.Value.from_i64(n: i64) -> Value
+fn lua.Value.is_nil(v: Value) -> bool
+fn lua.Value.as_bool(v: Value) -> Option<bool>
+fn lua.Value.as_num(v: Value) -> Option<f64>
+fn lua.Value.as_i64(v: Value) -> Option<i64>
+fn lua.Value.as_bytes_view(v: Value) -> Option<[u8]>
+fn lua.Value.to_str(v: Value) -> Option<str>
+fn lua.Value.type_name(v: Value) -> str
+fn lua.Value.get_view(v: Value, key: str) -> Option<view Value>
+service lua.Host default Host.Null
+fn lua.Host.call(name: str, args: [Value]) -> Vec<Value> fails { Error }
+fn lua.Host.print(line: str)
+layer lua.Host.Null: Host
+struct lua.Chunk { priv protos: Vec<Proto> priv hash: u64 }
+struct lua.Vm { priv state: VmState priv user_limits: Limits priv base_tables: u64 priv base_mem_bytes: u64 }
+fn lua.Vm.new() -> Vm fails { Error }
+fn lua.Vm.with_limits(limits: Limits) -> Vm fails { Error }
+fn lua.Vm.with_hash_key(key: std.crypto.SipKey, limits: Limits = Limits.standard(),) -> Vm fails { Error }
+fn lua.Vm.set_seed(mut vm: Vm, seed: u64)
+fn lua.Vm.set_limits(mut vm: Vm, limits: Limits)
+fn lua.Vm.register_fn(mut vm: Vm, name: str) fails { Error }
+fn lua.Vm.set_global(mut vm: Vm, name: str, value: Value) fails { Error }
+fn lua.Vm.get_global(mut vm: Vm, name: str) -> Value fails { Error }
+fn lua.Vm.run_all(mut vm: Vm, chunk: Chunk) -> Vec<Value> fails { Error }
+fn lua.Vm.run(mut vm: Vm, chunk: Chunk) -> Value fails { Error }
+fn lua.Vm.run_all_with_host(mut vm: Vm, chunk: Chunk) -> Vec<Value> needs { Host } fails { Error }
+fn lua.Vm.run_with_host(mut vm: Vm, chunk: Chunk) -> Value needs { Host } fails { Error }
+fn lua.Vm.eval(mut vm: Vm, src: [u8]) -> Value fails { Error }
+fn lua.Vm.eval_with_host(mut vm: Vm, src: [u8]) -> Value needs { Host } fails { Error }
+fn lua.Vm.call(mut vm: Vm, name: str, args: [Value]) -> Value fails { Error }
+fn lua.Vm.call_with_host(mut vm: Vm, name: str, args: [Value],) -> Value needs { Host } fails { Error }
+fn lua.Vm.take_output(mut vm: Vm) -> Vec<str>
+fn lua.Vm.collect(mut vm: Vm)
+fn lua.eval(src: [u8], limits: Limits = Limits.standard()) -> Value fails { Error }
+fn lua.eval_with_host(src: [u8], limits: Limits = Limits.standard(),) -> Value needs { Host } fails { Error }
 const lz4.MAX_BLOCK_INPUT: u64 = 0x7e00_0000u64
 fn lz4.compress_block_slice_accel(src: [u8], mut dst: [u8], acceleration: u32, mut scratch: CompressScratch,) -> u64 fails { Error }
 fn lz4.decompress_block_slice_at(src: [u8], mut dst: [u8], base: u64) -> u64 fails { Error }
@@ -7786,6 +7958,10 @@ fn lz4.compress_bound(input_len: u64) -> u64
 fn lz4.compress_block_slice(src: [u8], mut dst: [u8], mut scratch: CompressScratch) -> u64 fails { Error }
 fn lz4.compress_block_into(src: [u8], mut scratch: CompressScratch, mut out: Vec<u8>) -> u64 fails { Error }
 fn lz4.compress_block(src: [u8]) -> Vec<u8> fails { Error }
+fn lz4.compress_block_slice_with_dict_accel(src: [u8], dict: [u8], mut dst: [u8], acceleration: u32, mut scratch: CompressScratch,) -> u64 fails { Error }
+fn lz4.compress_block_slice_with_dict(src: [u8], dict: [u8], mut dst: [u8], mut scratch: CompressScratch,) -> u64 fails { Error }
+fn lz4.compress_block_with_dict_into(src: [u8], dict: [u8], mut scratch: CompressScratch, mut out: Vec<u8>,) -> u64 fails { Error }
+fn lz4.compress_block_with_dict(src: [u8], dict: [u8]) -> Vec<u8> fails { Error }
 fn lz4.decompress_block_slice(src: [u8], mut dst: [u8]) -> u64 fails { Error }
 fn lz4.decompress_block_into(src: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
 fn lz4.decompress_block(src: [u8], max_out: u64) -> Vec<u8> fails { Error }
@@ -7945,8 +8121,8 @@ fn math.tex.MathFont.lookup_glyph(f: MathFont, codepoint: u32) -> u16
 fn math.tex.MathFont.advance_width(f: MathFont, glyph_id: u16) -> f32
 fn math.tex.MathFont.italic_correction(f: MathFont, glyph_id: u16) -> f32
 fn math.tex.MathFont.top_accent(f: MathFont, glyph_id: u16) -> Option<f32>
-impl MathMetrics for FallbackMetrics
-impl MathMetrics for MathFont
+impl math.tex.MathMetrics for math.tex.FallbackMetrics
+impl math.tex.MathMetrics for math.tex.MathFont
 fn math.tex.parse_bytes(data: [u8]) -> MathDoc fails { ParseError }
 fn math.tex.parse(src: str) -> MathDoc fails { ParseError }
 fn math.tex.parse_font(data: [u8]) -> MathFont fails { FontError }
@@ -8208,8 +8384,8 @@ const merkle.NODE_PREFIX: u8 = 0x01
 const merkle.MAX_PROOF_DEPTH: u64 = 64
 enum merkle.HashAlg { Sha256, Blake3 }
 struct merkle.Digest { pub bytes: [u8; 32] }
-impl std.Eq for Digest
-impl std.Show for Digest
+impl std.Eq for merkle.Digest
+impl std.Show for merkle.Digest
 struct merkle.TreeHead { pub alg: HashAlg, pub tree_size: u64, pub root: Digest }
 enum merkle.Error { EmptyTree, IndexOutOfRange { index: u64, tree_size: u64 }, InvalidProofLength { expected: u64, actual: u64 }, AlgorithmMismatch { expected: HashAlg, actual: HashAlg }, TreeSizeMismatch { expected: u64, actual: u64 }, LeafIndexMismatch { expected: u64, actual: u64 }, RootMismatch, InvalidDigestLength { actual: u64 }, InvalidHex { at: u64 }, MalformedEncoding { at: u64 } }
 fn merkle.Digest.zero() -> Digest
@@ -8264,7 +8440,7 @@ fn merkle.Tree.root(t: Tree) -> Digest
 fn merkle.Tree.head(t: Tree) -> TreeHead
 fn merkle.Tree.leaf_hash(t: Tree, index: u64) -> Digest fails { Error }
 fn merkle.Tree.proof(t: Tree, index: u64) -> Proof fails { Error }
-impl TextMeasure for HeadlessMeasure
+impl mermaid.TextMeasure for mermaid.HeadlessMeasure
 fn mermaid.may_draw(src: str) -> bool
 fn mermaid.parse(src: str) -> Diagram fails { Error }
 fn mermaid.parse_with_limits(src: str, limits: Limits) -> Diagram fails { Error }
@@ -8374,7 +8550,7 @@ fn metrics.Counter.close(move c: Counter)
 fn metrics.Counter.inc(c: Counter)
 fn metrics.Counter.add(c: Counter, delta: u64)
 fn metrics.Counter.get(c: Counter) -> u64
-struct metrics.FloatCounter { priv inner: FloatCounterInner }
+struct metrics.FloatCounter { priv inner: CounterInner }
 fn metrics.FloatCounter.new() -> FloatCounter
 fn metrics.FloatCounter.share(c: FloatCounter) -> FloatCounter
 fn metrics.FloatCounter.close(move c: FloatCounter)
@@ -8459,9 +8635,9 @@ fn metrics.Registry.gather(r: Registry) -> Vec<MetricFamily>
 const metrics.CONTENT_TYPE_PROMETHEUS: str = "text/plain; version=0.0.4; charset=utf-8"
 const metrics.CONTENT_TYPE_OPENMETRICS: str = "application/openmetrics-text; version=1.0.0; charset=utf-8"
 enum metrics.Error { InvalidMetricName, InvalidLabelName, ReservedLabelName, DuplicateLabelName, LabelCountMismatch, DuplicateMetric, MetricNotFound, InvalidBuckets, NegativeCounterDelta, InvalidCounterDelta }
-impl std.Show for Error
+impl std.Show for metrics.Error
 enum metrics.MetricKind { Counter, Gauge, Histogram }
-impl std.Show for MetricKind
+impl std.Show for metrics.MetricKind
 struct metrics.Label { pub name: str, pub value: str }
 struct metrics.HistogramSnapshot { pub bounds: Vec<f64>, pub cumulative_counts: Vec<u64>, pub count: u64, pub sum: f64 }
 struct metrics.Sample { pub labels: Vec<Label>, pub value: f64 }
@@ -8692,7 +8868,6 @@ fn msgpack.Reader.read_bin(mut r: Reader) -> [u8] fails { Error }
 fn msgpack.Reader.read_bin_owned(mut r: Reader) -> Vec<u8> fails { Error }
 fn msgpack.Reader.read_array_len(mut r: Reader) -> u32 fails { Error }
 fn msgpack.Reader.read_map_len(mut r: Reader) -> u32 fails { Error }
-fn msgpack.Reader.read_ext_header(mut r: Reader) -> ExtHeader fails { Error }
 fn msgpack.Reader.read_ext(mut r: Reader) -> ExtRef fails { Error }
 fn msgpack.Reader.read_ext_owned(mut r: Reader) -> Ext fails { Error }
 fn msgpack.Reader.read_timestamp(mut r: Reader) -> Timestamp fails { Error }
@@ -8759,7 +8934,6 @@ fn msgpack.Timestamp.seconds(ts: Timestamp) -> i64
 fn msgpack.Timestamp.nanoseconds(ts: Timestamp) -> u32
 fn msgpack.Timestamp.encoded_payload_len(ts: Timestamp) -> u64
 fn msgpack.Timestamp.decode_payload(payload: [u8]) -> Timestamp fails { Error }
-struct msgpack.ExtHeader { pub kind: i8 pub len: u32 }
 struct msgpack.ExtRef { pub kind: i8 pub data: [u8] }
 fn msgpack.ExtRef.as_timestamp(e: ExtRef) -> Timestamp fails { Error }
 struct msgpack.Ext { pub kind: i8 pub data: Vec<u8> }
@@ -8893,8 +9067,8 @@ service objc.BlockRuntime
 fn objc.BlockRuntime.copy_ptr(move blk: BlockRaw) -> Option<BlockRaw>
 fn objc.BlockRuntime.release_ptr(move blk: BlockRaw)
 layer objc.DarwinBlockRuntime: BlockRuntime needs { BlockSys }
-fn objc.with_block_ref<Sig, R: ?Discard>(b: ObjcBlock<Sig>, f: |BlockRef<Sig>| -> R from { f }) -> R
-fn objc.with_block_view<Sig, R: ?Discard>(b: ObjcBlock<Sig>, f: |BlockView<Sig>| -> R from { f }) -> R
+fn objc.with_block_ref<Sig, R: ?Discard>(b: ObjcBlock<Sig>, f: BlockRef<Sig> -> R from { f }) -> R
+fn objc.with_block_view<Sig, R: ?Discard>(b: ObjcBlock<Sig>, f: BlockView<Sig> -> R from { f }) -> R
 fn objc.BlockRef.same<Sig>(a: BlockRef<Sig>, b: BlockRef<Sig>) -> bool
 fn objc.block_clone<Sig>(b: ObjcBlock<Sig>) -> ObjcBlock<Sig> needs { BlockRuntime }
 fn objc.block_release<Sig>(move b: ObjcBlock<Sig>) needs { BlockRuntime }
@@ -8950,7 +9124,7 @@ fn objc.object_class<T>(obj: Id<T>) -> Option<ObjcClass> needs { ClassRuntime }
 fn objc.ivar_ptr<T>(obj: Id<T>, iv: Ivar) -> std.ffi.MutPtr<u8> needs { std.Unsafe }
 fn objc.ivar_get<V: std.Copy, T>(obj: Id<T>, iv: Ivar) -> V needs { std.Unsafe }
 fn objc.ivar_set<V: std.Copy, T>(obj: Id<T>, iv: Ivar, move value: V) needs { std.Unsafe }
-fn objc.with_receiver<R: ?Discard>(this: std.ffi.Ptr<u8>, f: |Id<AnyObj>| -> R from { f }) -> R needs { std.Unsafe }
+fn objc.with_receiver<R: ?Discard>(this: std.ffi.Ptr<u8>, f: Id<AnyObj> -> R from { f }) -> R needs { std.Unsafe }
 struct objc.OffMainThread {}
 struct objc.DispatchQueueRaw { priv _opaque: u8 }
 service objc.MainThread
@@ -8973,7 +9147,7 @@ fn objc.Runtime.sel_register(name: std.ffi.CStr) -> ObjcSel = "sel_registerName"
 fn objc.Runtime.get_class(name: std.ffi.CStr) -> Option<ObjcClass> = "objc_getClass"
 service objc.AutoreleasePool
 layer objc.DarwinAutoreleasePool: AutoreleasePool needs { Runtime }
-fn objc.with_autorelease_pool<R: ?Discard>(f: || -> R from { f } fails E) -> R needs { AutoreleasePool } fails E
+fn objc.with_autorelease_pool<R: ?Discard>(f: () -> R from { f } fails E) -> R needs { AutoreleasePool } fails E
 linear struct objc.Id<T> { priv raw: u64 }
 linear struct objc.Retained<T> { priv raw: u64 }
 extern service objc.ArcRuntime
@@ -8985,8 +9159,8 @@ fn objc.ObjcArc.release_ptr(move obj: ArcRaw)
 fn objc.ObjcArc.copy_ptr(move obj: ArcRaw) -> Option<ArcRaw>
 layer objc.DarwinArc: ObjcArc needs { ArcRuntime, TryRuntime, Runtime }
 fn objc.end_autoreleased<T>(move id: Id<T>) needs { AutoreleasePool }
-fn objc.with_id<T, R: ?Discard>(r: Retained<T>, f: |Id<T>| -> R from { f }) -> R
-fn objc.with_any<T, R: ?Discard>(id: Id<T>, f: |Id<AnyObj>| -> R from { f }) -> R
+fn objc.with_id<T, R: ?Discard>(r: Retained<T>, f: Id<T> -> R from { f }) -> R
+fn objc.with_any<T, R: ?Discard>(id: Id<T>, f: Id<AnyObj> -> R from { f }) -> R
 fn objc.retain<T>(id: Id<T>) -> Retained<T> needs { ObjcArc }
 fn objc.release<T>(move r: Retained<T>) needs { ObjcArc }
 fn objc.retain_clone<T>(r: Retained<T>) -> Retained<T> needs { ObjcArc }
@@ -8999,7 +9173,7 @@ linear struct objc.SendableRetained<T> { priv raw: u64 }
 fn objc.into_sendable<T: Sendable>(move r: Retained<T>) -> SendableRetained<T>
 fn objc.copy_into_sendable<T: ImmutableCopySendable>(move r: Retained<T>) -> Option<SendableRetained<T>> needs { ObjcArc }
 fn objc.from_sendable<T>(move s: SendableRetained<T>) -> Retained<T>
-fn objc.with_sendable_id<T, R: ?Discard>(s: SendableRetained<T>, f: |Id<T>| -> R from { f }) -> R
+fn objc.with_sendable_id<T, R: ?Discard>(s: SendableRetained<T>, f: Id<T> -> R from { f }) -> R
 fn objc.SendableRetained.same<T>(a: SendableRetained<T>, b: SendableRetained<T>) -> bool
 fn objc.sendable_retain_clone<T>(s: SendableRetained<T>) -> SendableRetained<T> needs { ObjcArc }
 fn objc.sendable_release<T>(move s: SendableRetained<T>) needs { ObjcArc }
@@ -9012,13 +9186,13 @@ struct objc.NsUrl {}
 struct objc.DispatchQueue {}
 struct objc.NsWindow {}
 struct objc.NsView {}
-impl Sendable for MtlDevice
-impl Sendable for MtlCommandQueue
-impl Sendable for MtlTexture
-impl Sendable for NsUrl
-impl Sendable for DispatchQueue
-impl ImmutableCopySendable for NsString
-impl ImmutableCopySendable for NsData
+impl objc.Sendable for objc.MtlDevice
+impl objc.Sendable for objc.MtlCommandQueue
+impl objc.Sendable for objc.MtlTexture
+impl objc.Sendable for objc.NsUrl
+impl objc.Sendable for objc.DispatchQueue
+impl objc.ImmutableCopySendable for objc.NsString
+impl objc.ImmutableCopySendable for objc.NsData
 linear struct objc.RawException { priv raw: u64 }
 struct objc.Exception { pub name: str, pub reason: str }
 const objc.UNKNOWN_EXCEPTION: str = "BloodObjcUnknownException"
@@ -9127,13 +9301,13 @@ enum otel.OtlpProtocol { Protobuf, Json }
 fn otel.OtlpProtocol.content_type(p: OtlpProtocol) -> str
 enum otel.Compression { None, Gzip }
 struct otel.OtlpHttpConfig { pub endpoint: str = DEFAULT_OTLP_HTTP_ENDPOINT, pub protocol: OtlpProtocol = .Protobuf, pub compression: Compression = .None, pub headers: Vec<(str, str)> = [], pub timeout_ms: u64 = 10_000u64, pub max_retries: u32 = 3u32, pub initial_backoff_ms: u64 = 100u64, pub max_backoff_ms: u64 = 2000u64, pub max_response_bytes: u64 = 1_048_576u64 }
+impl std.Show for otel.OtlpHttpConfig
 fn otel.OtlpHttpConfig.default() -> OtlpHttpConfig
 fn otel.normalize_traces_endpoint(base: str) -> str
 fn otel.parse_otlp_headers_env(raw: str) -> Vec<(str, str)>
 fn otel.OtlpHttpConfig.from_env() -> OtlpHttpConfig needs { std.sys.Env } fails { Error }
 fn otel.resource_from_env() -> Resource needs { std.sys.Env }
 fn otel.is_otlp_retryable_status(status: u16) -> bool
-fn otel.gzip_compress_with_scratch_into(input: [u8], mut scratch: std.compress.deflate.CompressScratch, mut out: Vec<u8>,) -> u64
 struct otel.OtlpHttpExporter { pub config: OtlpHttpConfig, priv encode_buf: std.bytes.Bytes, priv gzip_buf: Vec<u8>, priv deflate_scratch: std.compress.deflate.CompressScratch, priv batch_buf: Vec<SpanData> }
 fn otel.OtlpHttpExporter.new(move config: OtlpHttpConfig = OtlpHttpConfig.default()) -> OtlpHttpExporter
 fn otel.OtlpHttpExporter.export_request(mut exp: OtlpHttpExporter, req: ExportTraceRequest,) -> ExportResponse needs { http.Client, std.sys.Clock } fails { Error }
@@ -9308,7 +9482,7 @@ struct parquet.Predicate { pub col_index: u64, pub op: CmpOp, pub value: PredVal
 struct parquet.QueryScratch { priv page_buf: Vec<u8>, priv dict_buf: Vec<u8>, priv dict_i32: Vec<i32>, priv dict_i64: Vec<i64>, priv dict_f64: Vec<f64>, priv dict_str_data: Vec<u8>, priv dict_str_off: Vec<u64>, priv codes: Vec<u32>, priv def_bits: Vec<u64>, priv sel_bits: Vec<u64>, priv delta_vals: Vec<i64>, priv zstd: std.compress.zstd.DecompressScratch }
 fn parquet.QueryScratch.new() -> QueryScratch
 struct parquet.SumResult { pub count: u64, pub nulls: u64, pub sum: I128 }
-struct parquet.ColStatsResult { pub count: u64, pub nulls: u64, pub has_int: bool, pub min_int: i64, pub max_int: i64, pub has_bytes: bool, pub min_bytes: Vec<u8>, pub max_bytes: Vec<u8>, pub has_float: bool, pub min_float: f64, pub max_float: f64 }
+struct parquet.ColStatsResult { pub count: u64, pub nulls: u64, pub has_int: bool, pub min_int: i64, pub max_int: i64, pub has_uint: bool, pub min_uint: u64, pub max_uint: u64, pub has_bytes: bool, pub min_bytes: Vec<u8>, pub max_bytes: Vec<u8>, pub has_float: bool, pub min_float: f64, pub max_float: f64 }
 struct parquet.FilterSumResult { pub count: u64, pub sums: Vec<I128>, pub has_val: Vec<bool> }
 fn parquet.read_metadata_slice(file: [u8]) -> FileMetaData fails { Error }
 fn parquet.sum_column_slice(file: [u8], meta: FileMetaData, col_idx: u64) -> SumResult fails { Error }
@@ -9339,6 +9513,7 @@ const pdf.MAX_DEPTH: u64 = 64
 const pdf.MAX_PAREN_DEPTH: u64 = 256
 const pdf.MAX_OBJSTM_SIZE: u64 = 67_108_864
 const pdf.MAX_OBJSTM_N: u64 = 500_000
+const pdf.MAX_TOTAL_OBJSTM_SLOTS: u64 = MAX_XREF_SIZE
 const pdf.MAX_STREAM_DECODE: u64 = 134_217_728
 const pdf.MAX_DOC_TEXT_DECODE: u64 = 268_435_456
 const pdf.MAX_DOC_TEXT_OUTPUT: u64 = 268_435_456
@@ -9403,8 +9578,8 @@ fn pg.encode_int_array(items: [i64]) -> str
 fn pg.decode_int_array(s: str) -> Vec<i64> fails { Error }
 enum pg.SslMode { Disable, Prefer, Require, VerifyFull }
 enum pg.PrepareMode { Auto, None }
-struct pg.Config { pub host: str, pub port: u16 = 5432u16, pub user: str, pub password: str = "", pub database: str, pub sslmode: SslMode = .Prefer, pub application_name: str = "", pub connect_timeout_ms: u64 = 10_000u64, pub max_cached_stmts: u64 = 128u64, pub max_queued_notifications: u64 = 1024u64, pub max_queued_notices: u64 = 1024u64, pub max_pipeline_rx_bytes: u64 = MAX_MESSAGE_LEN, pub prepare: PrepareMode = .Auto }
-impl std.Show for Config
+struct pg.Config { pub host: str, pub port: u16 = 5432u16, pub user: str, pub password: str = "", pub database: str, pub sslmode: SslMode = .Prefer, pub application_name: str = "", pub options: str = "", pub connect_timeout_ms: u64 = 10_000u64, pub max_cached_stmts: u64 = 128u64, pub max_queued_notifications: u64 = 1024u64, pub max_queued_notices: u64 = 1024u64, pub max_pipeline_rx_bytes: u64 = MAX_MESSAGE_LEN, pub prepare: PrepareMode = .Auto }
+impl std.Show for pg.Config
 fn pg.validate_config(config: Config) fails { Error }
 fn pg.Config.from_url(url: str) -> Config fails { Error }
 fn pg.Param.text(s: str) -> Param
@@ -9439,7 +9614,7 @@ fn pg.Conn.exec(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: P
 fn pg.Conn.query(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> QueryResult needs { std.sys.Net, std.sys.Poll } fails { Error }
 fn pg.quote_ident(ident: str) -> str fails { Error }
 fn pg.quote_literal(s: str) -> str fails { Error }
-fn pg.Conn.copy_out(mut c: Conn, sql: str, on_chunk: |[u8]| -> () from { on_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error, E }
+fn pg.Conn.copy_out(mut c: Conn, sql: str, on_chunk: [u8] -> () from { on_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error, E }
 fn pg.Conn.copy_out_chunks(mut c: Conn, sql: str) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Poll } fails { Error }
 linear struct pg.CopyIn { priv conn: Conn, priv io_failed: bool }
 enum pg.CopyInOpen { Opened { writer: CopyIn }, Failed { conn: Conn, error: Error } }
@@ -9447,7 +9622,7 @@ fn pg.CopyIn.open(move c: Conn, sql: str) -> CopyInOpen needs { std.sys.Net, std
 fn pg.CopyIn.write(mut w: CopyIn, data: [u8]) needs { std.sys.Net, std.sys.Poll } fails { Error }
 fn pg.CopyIn.finish(move w: CopyIn) -> (Conn, Result<u64, Error>) needs { std.sys.Net, std.sys.Poll }
 fn pg.CopyIn.abort(move w: CopyIn, reason: str) -> Conn needs { std.sys.Net, std.sys.Poll }
-fn pg.Conn.copy_in(mut c: Conn, sql: str, next_chunk: |mut Vec<u8>| -> bool from { next_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error, E }
+fn pg.Conn.copy_in(mut c: Conn, sql: str, next_chunk: (mut Vec<u8>) -> bool from { next_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error, E }
 fn pg.Conn.copy_in_chunks(mut c: Conn, sql: str, chunks: [Vec<u8>]) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error }
 struct pg.ServerError { pub severity: str = "", pub code: str = "", pub message: str = "", pub detail: str = "", pub hint: str = "", pub position: u32 = 0u32, pub schema: str = "", pub table: str = "", pub column: str = "", pub constraint: str = "" }
 fn pg.ServerError.is_unique(e: ServerError) -> bool
@@ -9512,7 +9687,7 @@ struct pg.ScramClient { priv client_nonce: str, priv client_first_bare: str, pri
 fn pg.ScramClient.client_first(nonce: str) -> (ScramClient, str) fails { Error }
 fn pg.ScramClient.client_first_with_user(user: str, nonce: str) -> (ScramClient, str) fails { Error }
 fn pg.ScramClient.handle_server_first(mut sc: ScramClient, password: str, msg: str) -> str fails { Error }
-fn pg.ScramClient.verify_server_final(sc: ScramClient, msg: str) fails { Error }
+fn pg.ScramClient.verify_server_final(mut sc: ScramClient, msg: str) fails { Error }
 linear struct pg.TcpTransport { priv fd: std.os.Fd }
 fn pg.TcpTransport.new(move fd: std.os.Fd) -> TcpTransport
 fn pg.TcpTransport.write_all(t: TcpTransport, data: [u8]) needs { std.sys.Net } fails { Error }
@@ -9522,9 +9697,9 @@ fn pg.dial_tcp(host: str, port: u16, timeout_ms: u64) -> TcpTransport needs { st
 enum pg.Isolation { ReadUncommitted, ReadCommitted, RepeatableRead, Serializable }
 struct pg.TxOptions { pub isolation: Isolation = .ReadCommitted, pub read_only: bool = false, pub deferrable: bool = false }
 fn pg.format_begin_sql(options: TxOptions) -> str
-fn pg.Conn.tx<T>(mut c: Conn, body: |mut Conn| -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.tx_with<T>(mut c: Conn, options: TxOptions, body: |mut Conn| -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.savepoint<T>(mut c: Conn, name: str, body: |mut Conn| -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
+fn pg.Conn.tx<T>(mut c: Conn, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
+fn pg.Conn.tx_with<T>(mut c: Conn, options: TxOptions, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
+fn pg.Conn.savepoint<T>(mut c: Conn, name: str, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
 struct pg.Jsonb { priv raw: str }
 fn pg.Jsonb.parse(s: str) -> Jsonb fails { Error }
 fn pg.Jsonb.from_binary(data: [u8]) -> Jsonb fails { Error }
@@ -9537,7 +9712,7 @@ fn pg.Uuid.from_bytes(bytes: [u8; 16]) -> Uuid
 fn pg.Uuid.parse(s: str) -> Uuid fails { Error }
 fn pg.Uuid.push_text(u: Uuid, mut out: str)
 fn pg.Uuid.to_text(u: Uuid) -> str
-impl std.Show for Uuid
+impl std.Show for pg.Uuid
 fn pg.Uuid.to_param(u: Uuid) -> Param
 struct pg.Date { pub days: i32 }
 fn pg.Date.from_days(days: i32) -> Date
@@ -9545,7 +9720,7 @@ fn pg.Date.from_ymd(year: i32, month: u8, day: u8) -> Date fails { Error }
 fn pg.Date.parse(s: str) -> Date fails { Error }
 fn pg.Date.to_std(d: Date) -> std.time.Date
 fn pg.Date.to_text(d: Date) -> str
-impl std.Show for Date
+impl std.Show for pg.Date
 fn pg.Date.to_param(d: Date) -> Param
 struct pg.Timestamptz { pub micros: i64 }
 fn pg.Timestamptz.from_micros(micros: i64) -> Timestamptz
@@ -9554,14 +9729,14 @@ fn pg.Timestamptz.to_timestamp(t: Timestamptz) -> std.time.Timestamp fails { Err
 fn pg.Timestamptz.parse(s: str) -> Timestamptz fails { Error }
 fn pg.Timestamptz.push_text(t: Timestamptz, mut out: str)
 fn pg.Timestamptz.to_text(t: Timestamptz) -> str
-impl std.Show for Timestamptz
+impl std.Show for pg.Timestamptz
 fn pg.Timestamptz.to_param(t: Timestamptz) -> Param
 struct pg.Numeric { priv raw: str }
 fn pg.Numeric.parse(s: str) -> Numeric fails { Error }
 fn pg.Numeric.is_nan(n: Numeric) -> bool
 fn pg.Numeric.is_infinite(n: Numeric) -> bool
 fn pg.Numeric.to_text(n: Numeric) -> str
-impl std.Show for Numeric
+impl std.Show for pg.Numeric
 fn pg.Numeric.to_param(n: Numeric) -> Param
 struct pg.Bytea { pub bytes: Vec<u8> }
 fn pg.Bytea.new(move bytes: Vec<u8>) -> Bytea
@@ -9583,8 +9758,8 @@ enum pg.Bound<T> { Unbounded, Inclusive(T), Exclusive(T) }
 enum pg.Range<T> { Empty, Bounded { lower: Bound<T>, upper: Bound<T> } }
 fn pg.decode_range_raw(s: str) -> Range<str> fails { Error }
 fn pg.encode_range_raw(r: Range<str>) -> str
-fn pg.decode_range<T>(s: str, parse_elem: |str| -> T from {} fails E,) -> Range<T> fails { Error, E }
-fn pg.encode_range<T>(r: Range<T>, fmt_elem: |T| -> str from {},) -> str
+fn pg.decode_range<T>(s: str, parse_elem: str -> T from {} fails E,) -> Range<T> fails { Error, E }
+fn pg.encode_range<T>(r: Range<T>, fmt_elem: T -> str from {},) -> str
 const pg.PROTOCOL_V3: u32 = 0x0003_0000u32
 const pg.SSL_REQUEST_CODE: u32 = 80_877_103u32
 const pg.MAX_MESSAGE_LEN: u64 = 67_108_864u64
@@ -9593,8 +9768,9 @@ struct pg.FieldDesc { pub name: str, pub table_oid: u32, pub col_attr: i16, pub 
 struct pg.Notification { pub pid: u32, pub channel: str, pub payload: str }
 struct pg.Param { pub oid: u32, pub binary: bool, pub bytes: Option<Vec<u8>> }
 enum pg.BackendMsg { AuthOk, AuthCleartext, AuthMd5 { salt: [u8; 4] }, AuthSasl { mechanisms: Vec<str> }, AuthSaslContinue { data: Vec<u8> }, AuthSaslFinal { data: Vec<u8> }, AuthUnknown(u32), ParameterStatus { name: str, value: str }, BackendKeyData { pid: u32, secret_key: u32 }, ReadyForQuery { status: TxStatus }, RowDescription { fields: Vec<FieldDesc> }, DataRow { values: Vec<Option<Vec<u8>>> }, CommandComplete { tag: str }, EmptyQueryResponse, ParseComplete, BindComplete, NoData, CloseComplete, PortalSuspended, ErrorResponse(ServerError), NoticeResponse(ServerError), NotificationResponse { pid: u32, channel: str, payload: str }, CopyInResponse { format: u8, col_formats: Vec<u16> }, CopyOutResponse { format: u8, col_formats: Vec<u16> }, CopyData { data: Vec<u8> }, CopyDone, Unknown { tag: u8 } }
-impl std.Show for BackendMsg
-fn pg.encode_startup(user: str, database: str, app_name: str, mut out: Vec<u8>) fails { Error }
+impl std.Show for pg.BackendMsg
+struct pg.StartupParams { pub user: str, pub database: str = "", pub application_name: str = "", pub options: str = "" }
+fn pg.encode_startup(params: StartupParams, mut out: Vec<u8>) fails { Error }
 fn pg.encode_ssl_request(mut out: Vec<u8>)
 fn pg.encode_password(password: str, mut out: Vec<u8>) fails { Error }
 fn pg.encode_sasl_initial_response(mechanism: str, data: [u8], mut out: Vec<u8>) fails { Error }
@@ -9681,6 +9857,7 @@ struct proto.gen.EmitProtoOptions { pub syntax: ProtoSyntax = .Proto3 }
 fn proto.gen.emit_proto_with(file: FileModel, options: EmitProtoOptions) -> str
 fn proto.gen.emit_proto_all(schema: Schema, options: EmitProtoOptions) -> Vec<GeneratedFile>
 const proto.gen.MANIFEST_FILE: str = "bproto.manifest"
+const proto.gen.DESCRIPTOR_MANIFEST_HEADER: str = "# @generated by blood-proto v1 descriptor manifest; DO NOT EDIT"
 const proto.gen.MANIFEST_HEADER: str = "# @generated by blood-proto v1 manifest; DO NOT EDIT"
 fn proto.gen.blood_output_path(source_path: str) -> str
 fn proto.gen.generate_content(schema: Schema, file: FileModel) -> str
@@ -9689,6 +9866,7 @@ fn proto.gen.generate_all(schema: Schema) -> Vec<GeneratedFile>
 struct proto.gen.MissingSchema { pub path: str }
 fn proto.gen.generate_selected(schema: Schema, paths: Vec<str>) -> Vec<GeneratedFile> fails { MissingSchema }
 fn proto.gen.render_manifest(generated: Vec<GeneratedFile>) -> str
+fn proto.gen.render_descriptor_manifest(generated: Vec<GeneratedFile>) -> str
 fn proto.gen.blood_grpc_output_path(source_path: str) -> str
 fn proto.gen.generate_grpc_content(schema: Schema, file: FileModel) -> str
 fn proto.gen.generate_grpc_file(schema: Schema, source_path: str) -> Option<GeneratedFile>
@@ -9697,18 +9875,19 @@ fn proto.gen.generate_selected_grpc(schema: Schema, paths: Vec<str>) -> Vec<Gene
 const proto.gen.LOCK_FILE: str = "proto.lock"
 struct proto.gen.LockError { pub message: str }
 struct proto.gen.LockRange { pub start: i64, pub end: i64 }
-struct proto.gen.LockField { pub name: str, pub number: u32, pub type_name: str, pub label: str, pub json_name: str, pub deprecated: bool = false }
+struct proto.gen.LockField { pub name: str, pub number: u32, pub type_name: str, pub label: str, pub map_key: str = "", pub map_value: str = "", pub json_name: str, pub oneof: str = "", pub packed: Option<bool> = .None, pub deprecated: bool = false }
 struct proto.gen.LockMessage { pub full_name: str, pub name: str, pub fields: Vec<LockField>, pub reserved_ranges: Vec<LockRange>, pub reserved_names: Vec<str>, pub deprecated: bool = false }
 struct proto.gen.LockEnumValue { pub name: str, pub number: i32, pub deprecated: bool = false }
 struct proto.gen.LockEnum { pub full_name: str, pub name: str, pub allow_alias: bool, pub values: Vec<LockEnumValue>, pub reserved_ranges: Vec<LockRange>, pub reserved_names: Vec<str>, pub deprecated: bool = false }
 struct proto.gen.LockMethod { pub name: str, pub input: str, pub output: str, pub client_streaming: bool, pub server_streaming: bool, pub deprecated: bool = false }
 struct proto.gen.LockService { pub full_name: str, pub name: str, pub methods: Vec<LockMethod>, pub deprecated: bool = false }
-struct proto.gen.LockFile { pub path: str, pub package: str, pub syntax: str, pub imports: Vec<str>, pub public_imports: Vec<str>, pub enums: Vec<LockEnum>, pub messages: Vec<LockMessage>, pub services: Vec<LockService> }
+struct proto.gen.LockFile { pub path: str, pub package: str, pub syntax: str, pub imports: Vec<str>, pub public_imports: Vec<str>, pub enums: Vec<LockEnum>, pub messages: Vec<LockMessage>, pub services: Vec<LockService>, pub deprecated: Option<bool> = .None }
 struct proto.gen.ProtoLock { priv version: u32, priv digest: str, priv files: Vec<LockFile> }
 fn proto.gen.build_lock(schema: Schema, options: EmitProtoOptions) -> ProtoLock
 fn proto.gen.render_lock(lock: ProtoLock) -> str
 fn proto.gen.parse_lock(text: str) -> ProtoLock fails { LockError }
 const proto.gen.MAX_NESTING_DEPTH: u64 = 100
+const proto.gen.MAX_SCHEMA_FILES: u64 = 8_192
 enum proto.gen.Code { Syntax, InvalidFieldNumber, InvalidEnum, InvalidImport, BloodNameCollision, IllegalTypeOrLabel, InvalidDescriptor }
 fn proto.gen.Code.code(c: Code) -> str
 fn proto.gen.Code.slug(c: Code) -> str
@@ -9720,18 +9899,18 @@ fn proto.gen.render_diagnostics(ds: Vec<Diagnostic>) -> str
 struct proto.gen.SourceFile { pub path: str pub source: str }
 struct proto.gen.SchemaResult { pub schema: Option<Schema> pub diagnostics: Vec<Diagnostic> }
 enum proto.gen.RawLabel { Singular, Optional, Repeated, Required }
-struct proto.gen.RawField { pub name: str pub number: i64 pub label: RawLabel pub type_name: str pub is_map: bool pub map_key: str pub map_value: str pub packed: Option<bool> pub json_name: Option<str> = .None pub span: Span }
+struct proto.gen.RawField { pub name: str pub number: i64 pub label: RawLabel pub type_name: str pub is_map: bool pub map_key: str pub map_value: str pub packed: Option<bool> pub json_name: Option<str> = .None pub deprecated: bool = false pub span: Span }
 struct proto.gen.RawOneof { pub name: str pub fields: Vec<RawField> pub span: Span }
 enum proto.gen.RawMember { Field { field: RawField }, Oneof { oneof: RawOneof } }
-struct proto.gen.RawEnumValue { pub name: str pub number: i64 pub span: Span }
+struct proto.gen.RawEnumValue { pub name: str pub number: i64 pub deprecated: bool = false pub span: Span }
 struct proto.gen.ReservedRange { pub start: i64 pub end: i64 pub span: Span }
 struct proto.gen.ReservedName { pub name: str pub span: Span }
-struct proto.gen.RawEnum { pub name: str pub values: Vec<RawEnumValue> pub allow_alias: bool pub reserved_ranges: Vec<ReservedRange> pub reserved_names: Vec<ReservedName> pub span: Span }
-struct proto.gen.RawMessage { pub name: str pub members: Vec<RawMember> pub nested_enums: Vec<RawEnum> pub nested_messages: Vec<RawMessage> pub reserved_ranges: Vec<ReservedRange> pub reserved_names: Vec<ReservedName> pub span: Span }
-struct proto.gen.RawMethod { pub name: str pub input: str pub output: str pub client_streaming: bool pub server_streaming: bool pub span: Span }
-struct proto.gen.RawService { pub name: str pub methods: Vec<RawMethod> pub span: Span }
+struct proto.gen.RawEnum { pub name: str pub values: Vec<RawEnumValue> pub allow_alias: bool pub reserved_ranges: Vec<ReservedRange> pub reserved_names: Vec<ReservedName> pub deprecated: bool = false pub span: Span }
+struct proto.gen.RawMessage { pub name: str pub members: Vec<RawMember> pub nested_enums: Vec<RawEnum> pub nested_messages: Vec<RawMessage> pub reserved_ranges: Vec<ReservedRange> pub reserved_names: Vec<ReservedName> pub deprecated: bool = false pub span: Span }
+struct proto.gen.RawMethod { pub name: str pub input: str pub output: str pub client_streaming: bool pub server_streaming: bool pub deprecated: bool = false pub span: Span }
+struct proto.gen.RawService { pub name: str pub methods: Vec<RawMethod> pub deprecated: bool = false pub span: Span }
 struct proto.gen.RawImport { pub path: str pub public: bool pub span: Span }
-struct proto.gen.RawFile { pub path: str pub syntax: str pub has_syntax: bool pub package: str pub imports: Vec<RawImport> pub enums: Vec<RawEnum> pub messages: Vec<RawMessage> pub services: Vec<RawService> pub span: Span pub source_sha256: str = "" pub from_descriptor: bool = false }
+struct proto.gen.RawFile { pub path: str pub syntax: str pub has_syntax: bool pub package: str pub imports: Vec<RawImport> pub enums: Vec<RawEnum> pub messages: Vec<RawMessage> pub services: Vec<RawService> pub deprecated: bool = false pub span: Span pub source_sha256: str = "" pub from_descriptor: bool = false }
 enum proto.gen.Scalar { Double, Float, Int32, Int64, Uint32, Uint64, Sint32, Sint64, Fixed32, Fixed64, Sfixed32, Sfixed64, Bool, String, Bytes }
 fn proto.gen.scalar_from_name(name: str) -> Option<Scalar>
 fn proto.gen.Scalar.proto_name(s: Scalar) -> str
@@ -9754,7 +9933,7 @@ struct proto.gen.Message { pub name: str pub blood_name: str pub full_name: str 
 struct proto.gen.Method { pub name: str pub input: str pub output: str pub client_streaming: bool pub server_streaming: bool pub span: Span pub deprecated: bool = false pub doc: str = "" }
 struct proto.gen.Service { pub name: str pub full_name: str pub methods: Vec<Method> pub span: Span pub deprecated: bool = false pub doc: str = "" }
 struct proto.gen.Import { pub path: str pub public: bool pub span: Span }
-struct proto.gen.FileModel { pub path: str pub package: str pub imports: Vec<Import> pub enums: Vec<Enum> pub messages: Vec<Message> pub services: Vec<Service> pub source_sha256: str pub from_descriptor: bool pub doc: str = "" }
+struct proto.gen.FileModel { pub path: str pub package: str pub imports: Vec<Import> pub enums: Vec<Enum> pub messages: Vec<Message> pub services: Vec<Service> pub deprecated: bool = false pub source_sha256: str pub from_descriptor: bool pub doc: str = "" }
 struct proto.gen.Schema { pub files: Vec<FileModel> }
 struct proto.gen.GeneratedFile { pub source_path: str pub output_path: str pub content: str pub source_sha256: str }
 fn proto.gen.Schema.file(schema: Schema, path: str) -> Option<FileModel>
@@ -9797,11 +9976,11 @@ fn proto.Reader.string(r: Reader, data: [u8], f: Field) -> str fails { Error }
 fn proto.Reader.child(r: Reader, _data: [u8], f: Field) -> Reader fails { Error }
 fn proto.Reader.group(r: Reader, _data: [u8], f: Field) -> Reader fails { Error }
 fn proto.Reader.keep_unknown(r: Reader, data: [u8], f: Field, mut out: UnknownFields) fails { Error }
-impl Fixed32Codec<u32> for F32U32
-impl Fixed32Codec<i32> for F32I32
-impl Fixed32Codec<f32> for F32F32
-impl Fixed64Codec<u64> for F64U64
-impl Fixed64Codec<i64> for F64I64
+impl proto.Fixed32Codec<u32> for proto.F32U32
+impl proto.Fixed32Codec<i32> for proto.F32I32
+impl proto.Fixed32Codec<f32> for proto.F32F32
+impl proto.Fixed64Codec<u64> for proto.F64U64
+impl proto.Fixed64Codec<i64> for proto.F64I64
 fn proto.Reader.read_repeated_fixed32(r: Reader, data: [u8], f: Field, mut out: Vec<u32>) fails { Error }
 fn proto.Reader.read_repeated_sfixed32(r: Reader, data: [u8], f: Field, mut out: Vec<i32>) fails { Error }
 fn proto.Reader.read_repeated_float(r: Reader, data: [u8], f: Field, mut out: Vec<f32>) fails { Error }
@@ -9828,7 +10007,7 @@ struct proto.Error { pub at: u64 pub fault: Fault }
 fn proto.field_key(number: u32, wire: WireType) -> u64 fails { Error }
 struct proto.UnknownFields { priv bytes: Vec<u8> = [] }
 fn proto.UnknownFields.empty() -> UnknownFields
-impl std.Default for UnknownFields
+impl std.Default for proto.UnknownFields
 fn proto.UnknownFields.len(u: UnknownFields) -> u64
 fn proto.UnknownFields.is_empty(u: UnknownFields) -> bool
 fn proto.UnknownFields.view_of(u: UnknownFields) -> [u8]
@@ -10132,7 +10311,7 @@ fn ratelimit.KeyedLimiter.reserve<K: Eq + Hash + Clone>(mut lim: KeyedLimiter<K>
 fn ratelimit.KeyedLimiter.reserve_n<K: Eq + Hash + Clone>(mut lim: KeyedLimiter<K>, key: K, now_ns: u64, weight: u64, max_wait_ns: u64,) -> ReserveDecision fails { Error }
 fn ratelimit.KeyedLimiter.cancel<K: Eq + Hash>(mut lim: KeyedLimiter<K>, key: K, now_ns: u64, reservation: Reservation,)
 fn ratelimit.KeyedLimiter.available_tokens<K: Eq + Hash>(lim: KeyedLimiter<K>, key: K, now_ns: u64,) -> u64
-struct ratelimit.Limiter { priv params: RateParams, priv state: BucketState }
+struct ratelimit.Limiter { priv params: RateParams, priv state: BucketState, priv rate_gen: u64 = 0u64, priv used: bool = false }
 fn ratelimit.Limiter.new(config: Config) -> Limiter
 fn ratelimit.Limiter.config(lim: Limiter) -> Config
 fn ratelimit.Limiter.rate(lim: Limiter) -> Rate
@@ -10224,7 +10403,7 @@ fn ratelimit.KeyedConfig.validate(config: KeyedConfig) fails { Error }
 enum ratelimit.Decision { Allowed, Denied { retry_after_ns: u64 }, ExceedsBurst }
 fn ratelimit.Decision.is_allowed(d: Decision) -> bool
 fn ratelimit.Decision.retry_after_ns(d: Decision) -> Option<u64>
-struct ratelimit.Reservation { pub issued_at_ns: u64, pub wait_ns: u64, pub ready_at_ns: u64, pub weight: u64, priv cost_hi: u64, priv cost_lo: u64, priv cost_rem: u64, priv rate_num: u64, priv rate_den: u64, priv zero_rate: bool }
+struct ratelimit.Reservation { pub issued_at_ns: u64, pub wait_ns: u64, pub ready_at_ns: u64, pub weight: u64, priv cost_hi: u64, priv cost_lo: u64, priv cost_rem: u64, priv rate_num: u64, priv rate_den: u64, priv zero_rate: bool, priv rate_gen: u64 = 0u64 }
 fn ratelimit.Reservation.is_ready(r: Reservation) -> bool
 enum ratelimit.ReserveDecision { Reserved(Reservation), Denied { retry_after_ns: u64 }, ExceedsBurst }
 fn ratelimit.ReserveDecision.is_reserved(d: ReserveDecision) -> bool
@@ -10237,7 +10416,7 @@ fn rational.Rational.format_into(x: Rational, mut buf: [u8]) -> u64 fails { std.
 fn rational.Rational.format_ratio_into(x: Rational, mut buf: [u8]) -> u64 fails { std.Overflow }
 fn rational.Rational.to_str(x: Rational) -> str
 fn rational.Rational.to_ratio_str(x: Rational) -> str
-impl std.Show for Rational
+impl std.Show for rational.Rational
 fn rational.Rational.to_decimal_str(x: Rational, scale: u64) -> str requires scale <= std.bigint.MAX_LIMBS * 19u64
 fn rational.Rational.to_exact_decimal_str(x: Rational) -> Option<str>
 struct rational.Rational { priv repr: Repr }
@@ -10259,10 +10438,10 @@ fn rational.Rational.signum(x: Rational) -> i64
 fn rational.Rational.num(x: Rational) -> std.bigint.BigInt
 fn rational.Rational.den(x: Rational) -> std.bigint.BigInt
 fn rational.Rational.to_ratio_i64(x: Rational) -> (i64, u64) fails { std.Overflow }
-impl std.Eq for Rational
-impl std.Ord for Rational
-impl std.Hash for Rational
-impl std.Default for Rational
+impl std.Eq for rational.Rational
+impl std.Ord for rational.Rational
+impl std.Hash for rational.Rational
+impl std.Default for rational.Rational
 fn rational.Rational.cmp(a: Rational, b: Rational) -> Ordering
 fn rational.Rational.lt(a: Rational, b: Rational) -> bool
 fn rational.Rational.le(a: Rational, b: Rational) -> bool
@@ -10299,7 +10478,7 @@ fn rational.Rational.round_even(x: Rational) -> Rational
 fn rational.Rational.fract(x: Rational) -> Rational
 fn rational.Rational.to_f64_exact(x: Rational) -> (f64, bool)
 fn rational.Rational.to_f64(x: Rational) -> f64
-linear struct redis.Client { priv transport: Transport, priv tx: std.bytes.Bytes, priv rx: std.bytes.Bytes, priv rx_pos: u64, priv decoder: Decoder, priv tape: RespTape, priv pushes: std.VecDeque<Vec<Value>>, priv max_queued_pushes: u64, priv dropped_pushes: u64, priv protocol: Protocol, priv server_version: str, priv client_id: i64, priv read_timeout_ms: u64, priv write_timeout_ms: u64, priv max_pipeline_rx_bytes: u64, priv closed: bool }
+linear struct redis.Client { priv transport: Transport, priv tx: std.bytes.Bytes, priv rx: std.bytes.Bytes, priv rx_pos: u64, priv decoder: Decoder, priv tape: RespTape, priv pushes: std.VecDeque<Vec<Value>>, priv push_bytes: std.VecDeque<u64>, priv max_queued_pushes: u64, priv queued_push_bytes: u64, priv dropped_pushes: u64, priv protocol: Protocol, priv server_version: str, priv client_id: i64, priv read_timeout_ms: u64, priv write_timeout_ms: u64, priv max_pipeline_rx_bytes: u64, priv closed: bool }
 fn redis.Client.is_closed(c: Client) -> bool
 fn redis.Client.protocol(c: Client) -> Protocol
 fn redis.Client.server_version(c: Client) -> str
@@ -10387,11 +10566,11 @@ fn redis.Client.unwatch(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sy
 fn redis.Client.eval(mut c: Client, script: str, keys: [str], args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
 enum redis.TlsMode { Disable, Require, VerifyFull }
 struct redis.Config { pub host: str = "127.0.0.1", pub port: u16 = 6379, pub username: str = "", pub password: str = "", pub db: u32 = 0, pub protocol: Protocol = .Resp3, pub client_name: str = "", pub tls: TlsMode = .Disable, pub connect_timeout_ms: u64 = 10_000, pub read_timeout_ms: u64 = 0, pub write_timeout_ms: u64 = 0, pub limits: Limits = Limits {}, pub max_pipeline_rx_bytes: u64 = 67_108_864, pub max_queued_pushes: u64 = 1024 }
-impl std.Show for Config
+impl std.Show for redis.Config
 fn redis.validate_config(config: Config) fails { Error }
 fn redis.Config.from_url(url: str) -> Config fails { Error }
 enum redis.DecodeStep { NeedMore, Complete(u64) }
-struct redis.Decoder { priv limits: Limits, priv state: DecodeState, priv line_buf: std.bytes.Bytes, priv stack: Vec<ContainerFrame>, priv frame_bytes: u64, priv root_idx: u64, priv root_data_off: u64, priv active: bool, priv stream_data_off: u64, priv stream_total_len: u64, priv scratch_tape: RespTape }
+struct redis.Decoder { priv limits: Limits, priv state: DecodeState, priv line_buf: std.bytes.Bytes, priv stack: Vec<ContainerFrame>, priv frame_bytes: u64, priv pending_min_wire: u64, priv bounded_depth: u64, priv root_idx: u64, priv root_data_off: u64, priv active: bool, priv stream_data_off: u64, priv stream_total_len: u64, priv scratch_tape: RespTape }
 fn redis.Decoder.new() -> Decoder
 fn redis.Decoder.with_limits(limits: Limits) -> Decoder
 fn redis.Decoder.limits(d: Decoder) -> Limits
@@ -10418,7 +10597,7 @@ fn redis.ServerError.is_try_again(e: ServerError) -> bool
 fn redis.ServerError.is_cluster_down(e: ServerError) -> bool
 enum redis.ProtocolError { InvalidTypePrefix(u8), InvalidLineEnding, InvalidInteger, InvalidFloat, InvalidBoolean, InvalidBigNumber, InvalidLength, InvalidVerbatimFormat, InvalidUtf8, InvalidStreamChunk, UnexpectedStreamEnd, MaxDepthExceeded, MaxBulkLenExceeded, MaxAggregateLenExceeded, MaxFrameBytesExceeded, MaxLineLenExceeded, UnexpectedEof }
 enum redis.Error { Config(str), Io(str), Timeout(str), Protocol(ProtocolError), Server(ServerError), Auth(str), Tls(str), TypeMismatch { expected: str, got: str }, Closed, BufferLimit(str), Unsupported(str) }
-linear struct redis.Pipeline { priv buf: std.bytes.Bytes, priv count: u64 }
+linear struct redis.Pipeline { priv buf: std.bytes.Bytes, priv count: u64, priv has_empty_cmd: bool }
 fn redis.Pipeline.new() -> Pipeline
 fn redis.Pipeline.with_capacity(byte_cap: u64) -> Pipeline
 fn redis.Pipeline.len(p: Pipeline) -> u64
@@ -10541,6 +10720,9 @@ fn regex.fast_icase_verify(src: [u8], cand: u64, needle: [u8], ip: FastIcasePair
 fn regex.fast_icase_find_from(src: [u8], from: u64, starts: u64, needle: [u8], ip: FastIcasePair) -> u64
 struct regex.Matcher { priv stride: u64, priv next: buf<u16>, priv accepts: buf<u64>, priv inv: buf<u64>, priv alphabet: Alphabet, priv anchored: bool, priv fwd: Dfa, priv un: Dfa, priv fast: bool, priv skip: SkipKind, priv lead: LeadSkip, priv inner: InnerSkip, priv teddy: Option<Teddy>, priv teddy_full: bool, priv wide: Option<AhoCorasick>, priv prefilter: Prefilter, priv word_mask: u64, priv word_start: u64, priv prog: PikeProg, priv use_pike: bool, priv wrap_word: bool = false, priv ill_prev_word: bool = false, priv word_uni: bool = false, priv has_uni_nwb: bool = false, priv single_lead: SingleLead = SingleLead.None, priv longest: bool = false }
 fn regex.Matcher.uses_pike(m: Matcher) -> bool
+fn regex.Matcher.is_anchored(m: Matcher) -> bool
+fn regex.Matcher.has_fast_wide_class(m: Matcher) -> bool
+fn regex.Matcher.prefilter(m: Matcher) -> Prefilter
 enum regex.Dialect { Default, PosixEre, PosixBre }
 struct regex.CompileOptions { pub unicode: bool = true, pub ucp: bool = false, pub word: bool = false, pub budget: BudgetMode = BudgetMode.ConstBounded, pub longest: bool = false, pub dialect: Dialect = Dialect.Default }
 fn regex.Matcher.compile(pattern: str, options: CompileOptions) -> Matcher fails { Refused }
@@ -10580,7 +10762,7 @@ fn regex.find_all_bytes_raw(m: Matcher, d: [u8]) -> buf<Span>
 fn regex.Matcher.next_candidate(m: Matcher, data: [u8], from: u64, to: u64) -> u64 requires from <= to && to <= data.len
 struct regex.Parsed { priv root: u64, priv parts: buf<Part>, priv sets: buf<Set>, priv anchored: bool, priv mixed_anchor: bool, priv has_lazy: bool, priv has_choice: bool, priv has_multiline: bool, priv has_lookaround: bool, priv captures: u64, priv capture_names: buf<str>, priv text_len: u64, priv has_upper: bool, priv ascii_fast: bool, priv word_unicode: bool, priv builtin: bool, priv raw_bytes: bool = false, priv byte_mode: bool = false, priv raw_ill: bool = false, priv literal_newline_at: Option<u64>, priv literal_cr_at: Option<u64>, priv literal_nul_at: Option<u64> }
 struct regex.RequiredLiteral { pub text: str, pub fold: bool }
-struct regex.PatternInfo { pub has_upper_literal: bool, pub allows_ascii_fast: bool, pub can_match_newline: bool, pub lead_literals: Vec<str>, pub required_literals: Vec<RequiredLiteral>, pub anchored_start: bool, pub literal_newline_at: Option<u64>, pub literal_cr_at: Option<u64>, pub literal_nul_at: Option<u64>, pub literal_alts: Vec<str>, pub required_non_ascii_atom: bool, pub has_lookaround: bool }
+struct regex.PatternInfo { pub has_upper_literal: bool, pub allows_ascii_fast: bool, pub can_match_newline: bool, pub lead_literals: Vec<str>, pub required_literals: Vec<RequiredLiteral>, pub anchored_start: bool, pub literal_newline_at: Option<u64>, pub literal_cr_at: Option<u64>, pub literal_nul_at: Option<u64>, pub literal_alts: Vec<str>, pub required_non_ascii_atom: bool, pub has_lookaround: bool, pub mixed_anchor: bool, pub has_lazy: bool, pub has_choice: bool, pub has_multiline: bool, pub captures: u64 }
 fn regex.parse(text: str, u: Unicode) -> Parsed fails { Refused }
 fn regex.parse_unicode(text: str) -> Parsed fails { Refused }
 fn regex.parse_runtime(text: str) -> Parsed fails { Refused }
@@ -10592,6 +10774,7 @@ fn regex.analyze_runtime(pattern: str) -> PatternInfo fails { Refused }
 fn regex.analyze(pattern: str) -> PatternInfo fails { Refused }
 fn regex.analyze_options(pattern: str, fold: bool) -> PatternInfo fails { Refused }
 fn regex.Parsed.info(parsed: Parsed) -> PatternInfo
+fn regex.Parsed.has_text_anchor(parsed: Parsed) -> bool
 fn regex.Parsed.clear_lazy(mut parsed: Parsed)
 fn regex.Parsed.required_literal_sets(parsed: Parsed) -> Vec<Vec<str>>
 struct regex.Unicode { pub general: buf<u8>, pub properties: buf<u8>, pub folding: buf<u8> }
@@ -10764,7 +10947,7 @@ struct schedule.CronError { pub kind: CronErrorKind, pub field: CronField = Cron
 enum schedule.GapPolicy { Skip, ShiftForward }
 enum schedule.FoldPolicy { First, Second, Both }
 struct schedule.CronSchedule { priv minutes: u64, priv hours: u32, priv days: u32, priv months: u16, priv weekdays: u8, priv day_match: DayMatch }
-impl std.Show for CronSchedule
+impl std.Show for schedule.CronSchedule
 fn schedule.CronSchedule.parse(expr: str) -> CronSchedule fails { CronError }
 fn schedule.CronSchedule.matches(s: CronSchedule, dt: std.time.DateTime) -> bool
 fn schedule.CronSchedule.matches_at_offset(s: CronSchedule, epoch_ns: i64, offset_secs: i64) -> bool
@@ -10808,8 +10991,8 @@ enum schedule.Step { Continue { delay_ns: u64, next_at_ns: u64, step: u64 }, Don
 enum schedule.ErrorKind { TooLarge, InvalidParam }
 struct schedule.Error { pub kind: ErrorKind, pub nodes: u16 = 0, pub slots: u16 = 0 }
 struct schedule.Schedule { priv nodes: [Node; 32], priv len: u8, priv slots: u8, priv has_jitter: bool }
-impl std.Eq for Schedule
-impl std.Show for Schedule
+impl std.Eq for schedule.Schedule
+impl std.Show for schedule.Schedule
 fn schedule.never() -> Schedule
 fn schedule.once() -> Schedule
 fn schedule.forever() -> Schedule
@@ -10876,9 +11059,9 @@ fn secp256k1.Context.recover(ctx: Context, message: Message, signature: Recovera
 enum semver.Position { Major Minor Patch Pre Build Op Req }
 enum semver.ErrorKind { Empty UnexpectedEnd UnexpectedChar LeadingZero Overflow EmptySegment IllegalCharacter ExpectedComma WildcardNotAlone UnexpectedAfterWildcard ExcessiveComparators }
 struct semver.Error { pub kind: ErrorKind pub position: Position pub at: u64 }
-impl std.Show for Position
-impl std.Show for ErrorKind
-impl std.Show for Error
+impl std.Show for semver.Position
+impl std.Show for semver.ErrorKind
+impl std.Show for semver.Error
 struct semver.Prerelease { priv raw: Option<str> = .None }
 const semver.Prerelease.EMPTY: Prerelease = Prerelease { raw: .None }
 struct semver.BuildMetadata { priv raw: Option<str> = .None }
@@ -10893,16 +11076,16 @@ fn semver.Prerelease.len(p: Prerelease) -> u64
 fn semver.BuildMetadata.as_str(b: BuildMetadata) -> view str
 fn semver.BuildMetadata.is_empty(b: BuildMetadata) -> bool
 fn semver.BuildMetadata.len(b: BuildMetadata) -> u64
-impl std.Eq for Prerelease
-impl std.Ord for Prerelease
-impl std.Hash for Prerelease
-impl std.Default for Prerelease
-impl std.Show for Prerelease
-impl std.Eq for BuildMetadata
-impl std.Ord for BuildMetadata
-impl std.Hash for BuildMetadata
-impl std.Default for BuildMetadata
-impl std.Show for BuildMetadata
+impl std.Eq for semver.Prerelease
+impl std.Ord for semver.Prerelease
+impl std.Hash for semver.Prerelease
+impl std.Default for semver.Prerelease
+impl std.Show for semver.Prerelease
+impl std.Eq for semver.BuildMetadata
+impl std.Ord for semver.BuildMetadata
+impl std.Hash for semver.BuildMetadata
+impl std.Default for semver.BuildMetadata
+impl std.Show for semver.BuildMetadata
 const semver.MAX_COMPARATORS: u64 = 32u64
 enum semver.Op { Exact Greater GreaterEq Less LessEq Tilde Caret Wildcard }
 struct semver.Comparator { pub op: Op = .Caret pub major: u64 pub minor: Option<u64> = .None pub patch: Option<u64> = .None pub pre: Prerelease = Prerelease.EMPTY }
@@ -10923,14 +11106,14 @@ fn semver.Comparator.push_to(cmp: Comparator, mut s: str)
 fn semver.Comparator.to_str(cmp: Comparator) -> str
 fn semver.VersionReq.push_to(req: VersionReq, mut s: str)
 fn semver.VersionReq.to_str(req: VersionReq) -> str
-impl std.Show for Op
-impl std.Eq for Comparator
-impl std.Hash for Comparator
-impl std.Show for Comparator
-impl std.Eq for VersionReq
-impl std.Hash for VersionReq
-impl std.Default for VersionReq
-impl std.Show for VersionReq
+impl std.Show for semver.Op
+impl std.Eq for semver.Comparator
+impl std.Hash for semver.Comparator
+impl std.Show for semver.Comparator
+impl std.Eq for semver.VersionReq
+impl std.Hash for semver.VersionReq
+impl std.Default for semver.VersionReq
+impl std.Show for semver.VersionReq
 struct semver.Version { pub major: u64 pub minor: u64 pub patch: u64 pub pre: Prerelease = Prerelease.EMPTY pub build: BuildMetadata = BuildMetadata.EMPTY }
 fn semver.Version.new(major: u64, minor: u64, patch: u64) -> Version
 fn semver.Version.parse(input: str) -> Version fails { Error }
@@ -10943,11 +11126,11 @@ fn semver.Version.formatted_len(v: Version) -> u64
 fn semver.Version.format_into(v: Version, mut buf: [u8]) -> u64 fails { std.Overflow }
 fn semver.Version.push_to(v: Version, mut s: str)
 fn semver.Version.to_str(v: Version) -> str
-impl std.Eq for Version
-impl std.Ord for Version
-impl std.Hash for Version
-impl std.Default for Version
-impl std.Show for Version
+impl std.Eq for semver.Version
+impl std.Ord for semver.Version
+impl std.Hash for semver.Version
+impl std.Default for semver.Version
+impl std.Show for semver.Version
 fn shader.color_bits(s: str) -> Option<u32>
 fn shader.hex_of(bits: u32) -> str
 struct shader.Setting { pub name: str, pub value: str }
@@ -11311,13 +11494,13 @@ fn sql.BatchResults.opt<T: Row>(r: BatchResults, slot: OptSlot<T>) -> Option<T> 
 fn sql.BatchResults.one<T: Row>(r: BatchResults, slot: OneSlot<T>) -> T fails { Error }
 enum sql.Step { Continue, Stop }
 fn sql.column<T: FromVal>(q: Query) -> Vec<T> needs { Db } fails { Error }
-fn sql.each<T: Row>(q: Query, f: |move T| -> Step from { f } fails E,) needs { Db } fails { Error, E }
-fn sql.load_many<T: Row, K: ToVal + std.Eq + std.Hash + std.Clone>(table: str, fk_col: str, ids: [K], key_of: |T| -> K from { key_of } fails E,) -> Map<K, Vec<T>> needs { Db } fails { Error, E }
-fn sql.load_many_chunked<T: Row, K: ToVal + std.Eq + std.Hash + std.Clone>(table: str, fk_col: str, ids: [K], max_binds: u64, key_of: |T| -> K from { key_of } fails E,) -> Map<K, Vec<T>> needs { Db } fails { Error, E }
-fn sql.load_many_with_key<T: Row, K: ToVal + std.Eq + std.SipHash + std.Clone>(table: str, fk_col: str, ids: [K], key: std.crypto.SipKey, key_of: |T| -> K from { key_of } fails E,) -> std.SecureMap<K, Vec<T>> needs { Db } fails { Error, E }
-fn sql.load_many_chunked_with_key<T: Row, K: ToVal + std.Eq + std.SipHash + std.Clone>(table: str, fk_col: str, ids: [K], max_binds: u64, key: std.crypto.SipKey, key_of: |T| -> K from { key_of } fails E,) -> std.SecureMap<K, Vec<T>> needs { Db } fails { Error, E }
-fn sql.insert_many<R>(table: str, cols: [str], rows: [R], encode: |R, mut Vec<Val>| -> () from { encode } fails E,) -> i64 needs { Db } fails { Error, E }
-fn sql.insert_many_chunked<R>(table: str, cols: [str], rows: [R], max_binds: u64, encode: |R, mut Vec<Val>| -> () from { encode } fails E,) -> i64 needs { Db } fails { Error, E }
+fn sql.each<T: Row>(q: Query, f: (move T) -> Step from { f } fails E,) needs { Db } fails { Error, E }
+fn sql.load_many<T: Row, K: ToVal + std.Eq + std.Hash + std.Clone>(table: str, fk_col: str, ids: [K], key_of: T -> K from { key_of } fails E,) -> Map<K, Vec<T>> needs { Db } fails { Error, E }
+fn sql.load_many_chunked<T: Row, K: ToVal + std.Eq + std.Hash + std.Clone>(table: str, fk_col: str, ids: [K], max_binds: u64, key_of: T -> K from { key_of } fails E,) -> Map<K, Vec<T>> needs { Db } fails { Error, E }
+fn sql.load_many_with_key<T: Row, K: ToVal + std.Eq + std.SipHash + std.Clone>(table: str, fk_col: str, ids: [K], key: std.crypto.SipKey, key_of: T -> K from { key_of } fails E,) -> std.SecureMap<K, Vec<T>> needs { Db } fails { Error, E }
+fn sql.load_many_chunked_with_key<T: Row, K: ToVal + std.Eq + std.SipHash + std.Clone>(table: str, fk_col: str, ids: [K], max_binds: u64, key: std.crypto.SipKey, key_of: T -> K from { key_of } fails E,) -> std.SecureMap<K, Vec<T>> needs { Db } fails { Error, E }
+fn sql.insert_many<R>(table: str, cols: [str], rows: [R], encode: (R, mut Vec<Val>) -> () from { encode } fails E,) -> i64 needs { Db } fails { Error, E }
+fn sql.insert_many_chunked<R>(table: str, cols: [str], rows: [R], max_binds: u64, encode: (R, mut Vec<Val>) -> () from { encode } fails E,) -> i64 needs { Db } fails { Error, E }
 fn sql.join_queries(parts: [Query], sep: str) -> Query
 fn sql.and_all(parts: [Query]) -> Query
 fn sql.or_all(parts: [Query]) -> Query
@@ -11325,7 +11508,7 @@ fn sql.where_clause(pred: Query) -> Query
 fn sql.where_all(parts: [Query]) -> Query
 fn sql.where_any(parts: [Query]) -> Query
 fn sql.set_all(parts: [Query]) -> Query
-fn sql.opt<T>(val: Option<T>, f: |T| -> Query from { f }) -> Query
+fn sql.opt<T>(val: Option<T>, f: T -> Query from { f }) -> Query
 fn sql.eq<C: Column, T: ToVal>(col: C, x: T) -> Query
 fn sql.ne<C: Column, T: ToVal>(col: C, x: T) -> Query
 fn sql.lt<C: Column, T: ToVal>(col: C, x: T) -> Query
@@ -11357,16 +11540,21 @@ service sql.Db
 fn sql.Db.dialect() -> Dialect
 fn sql.Db.run(tx: TxScope, kind: BatchKind, s: str, params: [Val], stmt_id: u64) -> BatchOut fails { Error }
 fn sql.Db.run_batch(tx: TxScope, ops: [BatchOp]) -> Vec<BatchOut> fails { Error }
-fn sql.Db.query_as<T: Row>(s: str, params: [Val]) -> Vec<T> needs { Db } fails { Error }
-fn sql.Db.query_one<T: Row>(s: str, params: [Val]) -> T needs { Db } fails { Error }
-fn sql.Db.query_opt<T: Row>(s: str, params: [Val]) -> Option<T> needs { Db } fails { Error }
-fn sql.Db.scalar<T: FromVal>(s: str, params: [Val]) -> T needs { Db } fails { Error }
-fn sql.Db.scalar_opt<T: FromVal>(s: str, params: [Val]) -> Option<T> needs { Db } fails { Error }
-fn sql.Db.exec(s: str, params: [Val]) -> i64 needs { Db } fails { Error }
-fn sql.Db.exec_script(s: str) needs { Db } fails { Error }
-fn sql.Db.returning_one<T: Row>(s: str, params: [Val]) -> T needs { Db } fails { Error }
-fn sql.Db.returning_opt<T: Row>(s: str, params: [Val]) -> Option<T> needs { Db } fails { Error }
-fn sql.Db.returning_all<T: Row>(s: str, params: [Val]) -> Vec<T> needs { Db } fails { Error }
+fn sql.Db.exec_script(s: str) fails { Error }
+fn sql.Db.begin(mode: TxMode) -> u64 fails { Error }
+fn sql.Db.commit(tx_id: u64) fails { Error }
+fn sql.Db.rollback(tx_id: u64) fails { Error }
+fn sql.Db.run_savepoint(tx_id: u64, op: SavepointOp, seq: u64) fails { Error }
+fn sql.query_as<T: Row>(s: str, params: [Val]) -> Vec<T> needs { Db } fails { Error }
+fn sql.query_one<T: Row>(s: str, params: [Val]) -> T needs { Db } fails { Error }
+fn sql.query_opt<T: Row>(s: str, params: [Val]) -> Option<T> needs { Db } fails { Error }
+fn sql.scalar<T: FromVal>(s: str, params: [Val]) -> T needs { Db } fails { Error }
+fn sql.scalar_opt<T: FromVal>(s: str, params: [Val]) -> Option<T> needs { Db } fails { Error }
+fn sql.exec(s: str, params: [Val]) -> i64 needs { Db } fails { Error }
+fn sql.exec_script(s: str) needs { Db } fails { Error }
+fn sql.returning_one<T: Row>(s: str, params: [Val]) -> T needs { Db } fails { Error }
+fn sql.returning_opt<T: Row>(s: str, params: [Val]) -> Option<T> needs { Db } fails { Error }
+fn sql.returning_all<T: Row>(s: str, params: [Val]) -> Vec<T> needs { Db } fails { Error }
 fn sql.derive_patch(s: std.meta.Schema) -> std.meta.DerivePlan
 fn sql.derive_row(s: std.meta.Schema) -> std.meta.DerivePlan
 fn sql.derive_table(s: std.meta.Schema) -> std.meta.DerivePlan
@@ -11407,7 +11595,7 @@ fn sql.TemplateBuilder.fragment<P>(mut b: TemplateBuilder<P>, q: Query)
 fn sql.TemplateBuilder.slot<P: Params, T>(mut b: TemplateBuilder<P>, s: Slot<P, T>)
 fn sql.TemplateBuilder.record_error<P>(mut b: TemplateBuilder<P>, err: Error)
 fn sql.TemplateBuilder.finish<P>(move b: TemplateBuilder<P>) -> Template<P>
-fn sql.tmpl<P: Params>(build: |mut TemplateBuilder<P>| -> () from { build }) -> Template<P>
+fn sql.tmpl<P: Params>(build: (mut TemplateBuilder<P>) -> () from { build }) -> Template<P>
 fn sql.Template.is_ok<P>(t: Template<P>) -> bool from {}
 fn sql.Template.slot_count<P>(t: Template<P>) -> u64 from {}
 fn sql.Template.bind<P: Params>(t: Template<P>, p: P) -> Query from {}
@@ -11420,33 +11608,33 @@ fn sql.Template.scalar<P: Params, R: FromVal>(t: Template<P>, p: P) -> R needs {
 fn sql.derive_params(s: std.meta.Schema) -> std.meta.DerivePlan
 trait sql.ToVal
 fn sql.ToVal.to_val(v: Self) -> Val from {} fails { Error }
-impl ToVal for bool
-impl ToVal for i8
-impl ToVal for i16
-impl ToVal for i32
-impl ToVal for i64
-impl ToVal for u8
-impl ToVal for u16
-impl ToVal for u32
-impl ToVal for u64
-impl ToVal for f32
-impl ToVal for f64
-impl ToVal for str
-impl ToVal for Vec<u8>
-impl ToVal for Val
-impl<T: ToVal> ToVal for Option<T>
+impl sql.ToVal for bool
+impl sql.ToVal for i8
+impl sql.ToVal for i16
+impl sql.ToVal for i32
+impl sql.ToVal for i64
+impl sql.ToVal for u8
+impl sql.ToVal for u16
+impl sql.ToVal for u32
+impl sql.ToVal for u64
+impl sql.ToVal for f32
+impl sql.ToVal for f64
+impl sql.ToVal for str
+impl sql.ToVal for Vec<u8>
+impl sql.ToVal for sql.Val
+impl<T: ToVal> sql.ToVal for Option<T>
 enum sql.FieldPatch<T> { Unchanged, Clear, Default, Set { value: T } }
 fn sql.FieldPatch.is_unchanged<T: ?Discard>(p: FieldPatch<T>) -> bool
 fn sql.FieldPatch.is_clear<T: ?Discard>(p: FieldPatch<T>) -> bool
 fn sql.FieldPatch.is_default<T: ?Discard>(p: FieldPatch<T>) -> bool
 fn sql.FieldPatch.is_set<T: ?Discard>(p: FieldPatch<T>) -> bool
 fn sql.FieldPatch.from_std<T: ?Discard>(move p: std.FieldPatch<T>) -> FieldPatch<T>
-impl<T: ?Discard> Default for FieldPatch<T>
+impl<T: ?Discard> Default for sql.FieldPatch<T>
 struct sql.PatchAttrs { pub column: str = "", pub not_null: bool = false }
 trait sql.PatchField
 fn sql.PatchField.apply_field(p: Self, mut up: Update, col: str, not_null: bool) fails { Error }
-impl<T: ToVal> PatchField for std.FieldPatch<T>
-impl<T: ToVal> PatchField for sql.FieldPatch<T>
+impl<T: ToVal> sql.PatchField for std.FieldPatch<T>
+impl<T: ToVal> sql.PatchField for sql.FieldPatch<T>
 trait sql.Patch
 fn sql.Patch.apply(patch: Self, mut up: Update) fails { Error }
 fn sql.internal.apply_patch_field<F: PatchField>(mut up: Update, col: str, field: F, not_null: bool,) fails { Error }
@@ -11469,7 +11657,7 @@ const sql.pg.DEFAULT_ACQUIRE_TIMEOUT_MS: u64 = 5_000u64
 struct sql.pg.PoolConfig { pub pg: pg.Config, pub max_size: u64 = DEFAULT_MAX_SIZE, pub min_idle: u64 = 0u64, pub idle_ttl_ns: u64 = 0u64, pub max_lifetime_ns: u64 = 0u64, pub acquire_timeout_ms: u64 = DEFAULT_ACQUIRE_TIMEOUT_MS, pub stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, pub test_on_checkout: bool = false }
 fn sql.pg.PoolConfig.from_pg(config: pg.Config) -> PoolConfig
 fn sql.pg.PoolConfig.to_pool_config(config: PoolConfig) -> pool.Config
-impl std.Show for PoolConfig
+impl std.Show for sql.pg.PoolConfig
 linear struct sql.pg.Lease { pub conn: pg.Conn, priv ticket: pool.LeaseTicket, priv cache_epoch: u64 }
 struct sql.pg.Pool { priv config: pg.Config, priv roots: Option<tls.TrustStore>, priv max_size: u64, priv min_idle: u64, priv acquire_timeout_ms: u64, priv test_on_checkout: bool, priv permits: std.sync.Shared<std.sync.Semaphore>, priv inner: std.sync.Shared<std.sync.Mutex<PoolState>> }
 fn sql.pg.Pool.open(config: PoolConfig) -> Pool fails { sql.Error }
@@ -11503,23 +11691,23 @@ fn sql.QueryBuilder.push_to_val<T: ToVal>(mut b: QueryBuilder, x: T)
 fn sql.QueryBuilder.push_query(mut b: QueryBuilder, q: Query)
 fn sql.QueryBuilder.record_error(mut b: QueryBuilder, err: Error)
 fn sql.QueryBuilder.finish(move b: QueryBuilder) -> Query
-impl Param for bool
-impl Param for i8
-impl Param for i16
-impl Param for i32
-impl Param for i64
-impl Param for u8
-impl Param for u16
-impl Param for u32
-impl Param for u64
-impl Param for f32
-impl Param for f64
-impl Param for str
-impl Param for Vec<u8>
-impl Param for Val
-impl<T: ToVal> Param for Option<T>
-impl Param for Query
-impl Column for Query
+impl sql.Param for bool
+impl sql.Param for i8
+impl sql.Param for i16
+impl sql.Param for i32
+impl sql.Param for i64
+impl sql.Param for u8
+impl sql.Param for u16
+impl sql.Param for u32
+impl sql.Param for u64
+impl sql.Param for f32
+impl sql.Param for f64
+impl sql.Param for str
+impl sql.Param for Vec<u8>
+impl sql.Param for sql.Val
+impl<T: ToVal> sql.Param for Option<T>
+impl sql.Param for sql.Query
+impl sql.Column for sql.Query
 fn sql.frag(s: str) -> Query
 fn sql.ident(name: str) -> Query
 fn sql.list<T: ToVal>(xs: [T]) -> Query
@@ -11572,9 +11760,9 @@ fn sql.RecorderCtrl.clear_calls()
 fn sql.RecorderCtrl.reset()
 layer sql.Recorder(dialect: Dialect): Db, RecorderCtrl
 fn sql.is_retryable(err: Error) -> bool
-fn sql.tx_retry_with<T>(mode: TxMode, attempts: u64, body: |mut Tx| -> Result<T, Error> from { body } fails E,) -> T needs { Db } fails { Error, E }
-fn sql.tx_retry<T>(attempts: u64, body: |mut Tx| -> Result<T, Error> from { body } fails E,) -> T needs { Db } fails { Error, E }
-fn sql.tx_retry_write<T>(attempts: u64, body: |mut Tx| -> Result<T, Error> from { body } fails E,) -> T needs { Db } fails { Error, E }
+fn sql.tx_retry_with<T>(mode: TxMode, attempts: u64, body: (mut Tx) -> Result<T, Error> from { body } fails E,) -> T needs { Db } fails { Error, E }
+fn sql.tx_retry<T>(attempts: u64, body: (mut Tx) -> Result<T, Error> from { body } fails E,) -> T needs { Db } fails { Error, E }
+fn sql.tx_retry_write<T>(attempts: u64, body: (mut Tx) -> Result<T, Error> from { body } fails E,) -> T needs { Db } fails { Error, E }
 struct sql.RowAttrs { pub column: str = "" }
 trait sql.Row
 fn sql.Row.columns() -> Vec<str>
@@ -11583,9 +11771,9 @@ fn sql.internal.decode_at<T: FromVal>(r: Record, map: [u32], slot: u64) -> T fro
 fn sql.resolve_columns(requested: [str], available: [str]) -> Vec<u32> fails { Error }
 struct sql.sqlite.OpenOptions { pub readers: u64 = 0u64, pub busy_ms: u64 = DEFAULT_BUSY_TIMEOUT_MS, pub stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, pub trusted: bool = false, pub scratch: Option<str> = .None }
 struct sql.sqlite.MemoryOptions { pub busy_ms: u64 = DEFAULT_BUSY_TIMEOUT_MS, pub stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, pub migrations: Vec<sql.Migration> = [] }
-layer sql.sqlite.Open(path: str, options: OpenOptions): sql.Db, Sqlite needs { std.sys.Fs } fails { sql.Error }
-layer sql.sqlite.Memory: sql.Db, Sqlite fails { sql.Error }
-layer sql.sqlite.MemoryWith(options: MemoryOptions): sql.Db, Sqlite fails { sql.Error }
+layer sql.sqlite.Open(path: str, options: OpenOptions): sql.Db, Sqlite needs { std.sys.Fs, std.sys.Clock } fails { sql.Error }
+layer sql.sqlite.Memory: sql.Db, Sqlite needs { std.sys.Clock } fails { sql.Error }
+layer sql.sqlite.MemoryWith(options: MemoryOptions): sql.Db, Sqlite needs { std.sys.Clock } fails { sql.Error }
 const sql.sqlite.DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000u64
 enum sql.sqlite.CheckpointMode { Passive, Full, Restart, Truncate }
 struct sql.sqlite.CheckpointStatus { pub busy: i64, pub log: i64, pub checkpointed: i64 }
@@ -11604,8 +11792,8 @@ fn sql.internal.derive_col<T>(table: str, name: str) -> Col<T> from {}
 fn sql.Col.name<T>(c: Col<T>) -> str from {}
 fn sql.Col.table<T>(c: Col<T>) -> str from {}
 fn sql.Col.of<T>(c: Col<T>, alias: str) -> Query from {}
-impl<T> Param for Col<T>
-impl<T> Column for Col<T>
+impl<T> sql.Param for sql.Col<T>
+impl<T> sql.Column for sql.Col<T>
 fn sql.internal.table_ident(name: str) -> Query from {}
 fn sql.internal.table_cols(cols_csv: str) -> Query from {}
 fn sql.internal.table_cols_as(alias: str, cols_csv: str) -> Query from {}
@@ -11625,10 +11813,10 @@ fn sql.Table.column_defs() -> Vec<ColumnDef> from {}
 fn sql.Table.create_table_sql(dialect: Dialect) -> str from {}
 linear struct sql.Tx { priv id: u64, priv committed: bool }
 fn sql.Tx.id(tx: Tx) -> u64
-fn sql.tx_with<T>(mode: TxMode, body: |mut Tx| -> T from { body } fails E,) -> T needs { Db } fails { Error, E }
-fn sql.tx<T>(body: |mut Tx| -> T from { body } fails E,) -> T needs { Db } fails { Error, E }
-fn sql.tx_write<T>(body: |mut Tx| -> T from { body } fails E,) -> T needs { Db } fails { Error, E }
-fn sql.savepoint<T>(body: || -> T from { body } fails E,) -> T needs { Db } fails { Error, E }
+fn sql.tx_with<T>(mode: TxMode, body: (mut Tx) -> T from { body } fails E,) -> T needs { Db } fails { Error, E }
+fn sql.tx<T>(body: (mut Tx) -> T from { body } fails E,) -> T needs { Db } fails { Error, E }
+fn sql.tx_write<T>(body: (mut Tx) -> T from { body } fails E,) -> T needs { Db } fails { Error, E }
+fn sql.savepoint<T>(body: () -> T from { body } fails E,) -> T needs { Db } fails { Error, E }
 fn sql.Tx.query_as<T: Row>(tx: Tx, q: Query) -> Vec<T> needs { Db } fails { Error }
 fn sql.Tx.query_one<T: Row>(tx: Tx, q: Query) -> T needs { Db } fails { Error }
 fn sql.Tx.query_opt<T: Row>(tx: Tx, q: Query) -> Option<T> needs { Db } fails { Error }
@@ -11676,20 +11864,20 @@ fn sql.Val.as_bytes(v: Val) -> Option<[u8]>
 fn sql.Val.as_ext(v: Val) -> Option<(Dialect, u32, bool, [u8])>
 trait sql.FromVal
 fn sql.FromVal.from_val(v: Val) -> Self from {} fails { Error }
-impl FromVal for bool
-impl FromVal for i8
-impl FromVal for i16
-impl FromVal for i32
-impl FromVal for i64
-impl FromVal for u8
-impl FromVal for u16
-impl FromVal for u32
-impl FromVal for u64
-impl FromVal for f32
-impl FromVal for f64
-impl FromVal for str
-impl FromVal for Vec<u8>
-impl<T: FromVal> FromVal for Option<T>
+impl sql.FromVal for bool
+impl sql.FromVal for i8
+impl sql.FromVal for i16
+impl sql.FromVal for i32
+impl sql.FromVal for i64
+impl sql.FromVal for u8
+impl sql.FromVal for u16
+impl sql.FromVal for u32
+impl sql.FromVal for u64
+impl sql.FromVal for f32
+impl sql.FromVal for f64
+impl sql.FromVal for str
+impl sql.FromVal for Vec<u8>
+impl<T: FromVal> sql.FromVal for Option<T>
 struct sql.Record { pub vals: Vec<Val> }
 fn sql.Record.len(r: Record) -> u64
 fn sql.Record.is_empty(r: Record) -> bool
@@ -11740,7 +11928,7 @@ fn svg.parse_path_d(data: [u8], s: Span, mut out: PathBuf)
 fn svg.build_rect_path(mut out: PathBuf, x: f64, y: f64, w: f64, h: f64, rx_in: f64, ry_in: f64)
 fn svg.build_ellipse_path(mut out: PathBuf, cx: f64, cy: f64, rx: f64, ry: f64)
 fn svg.build_points_path(data: [u8], s: Span, closed: bool, mut out: PathBuf)
-enum svg.Error { CanvasTooLarge { width: u64, height: u64 }, InvalidDimension }
+enum svg.Error { CanvasTooLarge { width: u64, height: u64 }, InvalidDimension, LimitExceeded }
 fn svg.error_message(e: Error) -> str
 fn svg.validate_canvas_size(width: u64, height: u64) -> u64 fails { Error }
 enum svg.FillRule { NonZero, EvenOdd }
@@ -11750,7 +11938,7 @@ struct svg.Surface { pub width: u64, pub height: u64, pub pixels: Vec<u8> }
 fn svg.canvas_to_rgba8(canvas: Canvas, mut out: Vec<u8>)
 fn svg.canvas_into_surface(move canvas: Canvas) -> Surface
 fn svg.canvas_clear(mut c: Canvas, bg_premul: u32)
-struct svg.RasterScratch { priv edges: Vec<Edge>, pub heads: Vec<u32>, pub active: Vec<u32>, pub delta: Vec<i32>, pub min_y: u64, pub max_y: u64, priv curve_stack: Vec<f64> }
+struct svg.RasterScratch { priv edges: Vec<Edge>, pub heads: Vec<u32>, pub active: Vec<u32>, pub delta: Vec<i32>, pub min_y: u64, pub max_y: u64, priv curve_stack: Vec<f64>, priv curve_steps: u64 = 0 }
 fn svg.raster_scratch_new(width: u64, height: u64) -> RasterScratch
 fn svg.raster_fill_solid(mut canvas: Canvas, path: PathBuf, tf: Transform, rule: FillRule, color: u32, mut sc: RasterScratch,)
 fn svg.raster_fill_gradient(mut canvas: Canvas, path: PathBuf, tf: Transform, rule: FillRule, shader: GradShader, mut sc: RasterScratch,)
@@ -11764,7 +11952,7 @@ fn svg.expand_stroke(src: PathBuf, st: StrokeStyle, tol: f64, mut sc: StrokeScra
 struct svg.RenderState { pub transform: Transform, pub fill: PaintRef, pub stroke: PaintRef, pub color: Rgba8, pub fill_opacity: f64, pub stroke_opacity: f64, pub stroke_width: f64, pub stroke_cap: LineCap, pub stroke_join: LineJoin, pub stroke_miter: f64, pub fill_rule: FillRule, pub display_none: bool, pub visible: bool, pub group_opacity: f64, pub in_defs: bool, pub pushed_ancestor: bool }
 struct svg.Viewport { pub width: u64, pub height: u64, pub root_tf: Transform, pub ref_w: f64, pub ref_h: f64 }
 struct svg.RenderStats { pub fills: u64, pub strokes: u64 }
-struct svg.Context { pub events: Vec<XmlEvent>, pub event_attrs: Vec<XmlAttr>, pub styles: Vec<XmlAttr>, pub state_stack: Vec<RenderState>, pub path: PathBuf, pub stroke_path: PathBuf, pub stroke_sc: StrokeScratch, pub raster_sc: RasterScratch, pub shader: GradShader, pub gradients: Vec<LinearGradient>, priv grad_index: Vec<u64>, priv ids: Vec<IdEntry>, priv id_index: Vec<u64>, pub layers: Vec<Canvas>, pub layer_ops: Vec<f64>, priv layer_pool: Vec<Canvas>, priv layer_dirty: Vec<u64>, priv dirty_min: u64, priv dirty_max: u64, priv layer_bytes: u64, priv layer_alloc_bytes: u64, pub entity_buf: std.bytes.Bytes, pub ancestor_starts: Vec<u64>, priv ancestor_counts: Map<u64, u64> = Map.new<u64, u64>(), pub visit_count: u64, pub stats: RenderStats }
+struct svg.Context { pub events: Vec<XmlEvent>, pub event_attrs: Vec<XmlAttr>, pub styles: Vec<XmlAttr>, pub state_stack: Vec<RenderState>, pub path: PathBuf, pub stroke_path: PathBuf, pub stroke_sc: StrokeScratch, pub raster_sc: RasterScratch, pub shader: GradShader, pub gradients: Vec<LinearGradient>, priv grad_index: Vec<u64>, priv ids: Vec<IdEntry>, priv id_index: Vec<u64>, pub layers: Vec<Canvas>, pub layer_ops: Vec<f64>, priv layer_pool: Vec<Canvas>, priv layer_dirty: Vec<u64>, priv dirty_min: u64, priv dirty_max: u64, priv layer_bytes: u64, priv layer_alloc_bytes: u64, pub entity_buf: std.bytes.Bytes, pub ancestor_starts: Vec<u64>, priv ancestor_counts: Map<u64, u64> = Map.new<u64, u64>(), pub visit_count: u64, priv path_commands: u64 = 0, priv outline_commands: u64 = 0, pub stats: RenderStats }
 fn svg.svg_context_new() -> Context
 fn svg.probe_svg_viewport(data: [u8], req_w: u64, req_h: u64) -> Viewport fails { Error }
 fn svg.render_svg_into(data: [u8], vp: Viewport, bg_premul: u32, clear: bool, mut canvas: Canvas, mut ctx: Context,)
@@ -11787,7 +11975,7 @@ fn svg.parse_transform(data: [u8], s: Span) -> Transform
 enum syntax.Tone { Plain, Space, Keyword, StringLit, Comment, Number, Type, Function, Property, Parameter, Variable, Constant, Operator, Punctuation, Addition, Deletion, Info }
 struct syntax.Run { pub end: u64, pub tone: Tone }
 struct syntax.Span { pub start: u64, pub end: u64, pub tone: Tone }
-enum syntax.Lang { Plain, Blood, Rust, WebScript, Python, Shell, Json, C, Sql, Diff }
+enum syntax.Lang { Plain, Blood, Rust, Swift, WebScript, Python, Shell, Json, C, Sql, Diff }
 enum syntax.State { Normal, BlockComment { depth: u64 }, LineComment, Template { depth: u8, in_block: bool, quote: u8 = 0, ws_prev: u8 = 0, ctrl_mask: u32 = 0u32, braces: [u16; 8], parens: [u8; 8] = [0u8; 8], }, ShellSub { depth: u8, cont_word: bool = false, frames: [u8; 30], }, Heredoc { hash: u64, len: u16, strip_tabs: bool, delim: [u8; 21], }, HeredocPending { hash: u64, len: u16, strip_tabs: bool, delim: [u8; 21], }, TripleDouble, TripleSingle, QuoteDouble, QuoteSingle, QuoteAnsiC, RawString { hashes: u64 }, DiffHunk { old_rem: u64, new_rem: u64 } }
 struct syntax.Lexer { pub language: Lang = .Plain priv flags: u8 = 0u8 priv tpl_block: u16 = 0u16 priv next_at: u32 = 0u32 priv next_fp: u64 = 0u64 priv state: State = .Normal priv ws: WsPacked = WsPacked {} }
 fn syntax.lang_from_name(name: str) -> Lang
@@ -11820,7 +12008,7 @@ enum tar.Step { Entry { header: Header } Data { at: u64, len: u64 } EntryEnd End
 struct tar.Reader { priv opts: Options priv buf: std.bytes.Bytes priv pos: u64 priv base_offset: u64 priv eof: bool priv phase: ReaderPhase priv meta_buf: Vec<u8> priv pending_pax: PaxAttrs priv has_pending_pax: bool priv pending_long_name: Option<str> priv pending_long_link: Option<str> priv globals: PaxAttrs priv has_globals: bool = false priv root_seen: bool = false priv global_bytes_seen: u64 priv last_uname: str = "" priv last_gname: str = "" priv paths: PathIndex }
 fn tar.Reader.new() -> Reader
 fn tar.Reader.with_options(opts: Options) -> Reader
-fn tar.Reader.fill(mut r: Reader, append: |mut std.bytes.Bytes| -> u64 from { append } fails E) -> u64 fails E
+fn tar.Reader.fill(mut r: Reader, append: (mut std.bytes.Bytes) -> u64 from { append } fails E) -> u64 fails E
 fn tar.Reader.push(mut r: Reader, chunk: [u8])
 fn tar.Reader.finish(mut r: Reader)
 fn tar.Reader.buffer(r: Reader) -> [u8]
@@ -12038,6 +12226,11 @@ fn terminal.HostSys.win_get_last_error() -> u32 = "GetLastError"
 fn terminal.HostSys.win_set_last_error(code: u32) = "SetLastError"
 fn terminal.HostSys.win_get_current_process_id() -> u32 = "GetCurrentProcessId"
 fn terminal.HostSys.win_create_event_a(sec: Option<TermWinHandle>, manual_reset: i32, initial_state: i32, mut name: WinLockName) -> u64 = "CreateEventA"
+fn terminal.HostSys.win_set_std_handle(std_handle: i32, handle: Option<TermWinHandle>) -> i32 = "SetStdHandle"
+fn terminal.HostSys.win_alloc_console() -> i32 = "AllocConsole"
+fn terminal.HostSys.win_free_console() -> i32 = "FreeConsole"
+fn terminal.HostSys.win_create_file_w(mut path: WinWideName8, desired_access: u32, share_mode: u32, sec_attrs: Option<TermWinHandle>, creation_disp: u32, flags_and_attrs: u32, template_file: u64) -> u64 = "CreateFileW"
+fn terminal.HostSys.win_create_console_screen_buffer(desired_access: u32, share_mode: u32, sec_attrs: Option<TermWinHandle>, flags: u32, reserved: Option<TermWinHandle>) -> u64 = "CreateConsoleScreenBuffer"
 fn terminal.HostSys.win_close_handle(handle: u64) -> i32 = "CloseHandle"
 const terminal.HOST_MIN_READ_BUF: u64 = HOST_SIZE_REPORT
 const terminal.HOST_READ_SHORT_BUF: i64 = -2i64
@@ -12179,9 +12372,9 @@ const terminal.WAIT_EXTRA: i32 = 8
 const terminal.WAIT_RESUMED: i32 = 16
 shareable extern service terminal.TermWakeSys
 extern service terminal.TermWakeCtlSys
-struct terminal.Waker { priv handle: std.os.TermWakeHandle }
+struct terminal.Waker { priv handle: std.os.TermWakeHandle, priv win_box: u64 = 0u64 }
 fn terminal.Waker.wake(w: Waker) -> i32 needs { TermWakeSys }
-struct terminal.WakeChannel { priv guard: WakeGuard, priv handle: std.os.TermWakeHandle, priv status: i32 }
+struct terminal.WakeChannel { priv guard: WakeGuard, priv handle: std.os.TermWakeHandle, priv win_box: u64 = 0u64, priv win_event: u64 = 0u64, priv win_lock: u64 = 0u64, priv status: i32 }
 fn terminal.WakeChannel.open() -> WakeChannel needs { TermWakeCtlSys, std.os.Libc }
 fn terminal.WakeChannel.is_open(ch: WakeChannel) -> bool
 fn terminal.WakeChannel.status(ch: WakeChannel) -> i32
@@ -12191,6 +12384,16 @@ fn terminal.WakeChannel.wait_host(ch: WakeChannel, mut h: Host, extra_fd: i32, n
 fn terminal.WakeChannel.close(move ch: WakeChannel) needs { TermWakeCtlSys, std.os.Libc }
 struct terminal.WinLockName { pub bytes: [u8; 40] }
 struct terminal.WinInputBatch { pub items: [std.sys.WinInputRecord; 32] }
+shareable extern service terminal.WinTestConsoleSys
+struct terminal.WinTestInput { priv con_in: u64 }
+fn terminal.WinTestInput.write_ascii(inp: WinTestInput, bytes: [u8]) -> bool needs { WinTestConsoleSys }
+fn terminal.WinTestInput.write_key_up(inp: WinTestInput) -> bool needs { WinTestConsoleSys }
+fn terminal.WinTestInput.write_resize(inp: WinTestInput, cols: i16, rows: i16) -> bool needs { WinTestConsoleSys }
+struct terminal.WinTestConsole { priv guard: WinTestConsoleGuard, priv con_in: u64, priv screen_buf: u64, priv saved_in: u64, priv saved_out: u64, priv saved_err: u64, priv alloced: bool, priv active: bool }
+fn terminal.WinTestConsole.open() -> WinTestConsole needs { HostSys }
+fn terminal.WinTestConsole.is_open(tc: WinTestConsole) -> bool
+fn terminal.WinTestConsole.input(tc: WinTestConsole) -> WinTestInput
+fn terminal.WinTestConsole.close(move tc: WinTestConsole) needs { HostSys }
 const time.DEFAULT_ZONEINFO_DIR: str = "/usr/share/zoneinfo"
 fn time.is_valid_zone_name(name: str) -> bool
 fn time.load_from_dir(dir: str, name: str) -> TimeZone needs { std.sys.Fs } fails { TzError, std.sys.IoError }
@@ -12241,7 +12444,7 @@ struct timeline.Timebase { priv num: u64 priv den: u64 }
 const timeline.Timebase.NTSC_23_976: Timebase = Timebase { num: 24_000, den: 1_001 }
 const timeline.Timebase.NTSC_29_97: Timebase = Timebase { num: 30_000, den: 1_001 }
 const timeline.Timebase.NTSC_59_94: Timebase = Timebase { num: 60_000, den: 1_001 }
-impl Ord for Timebase
+impl Ord for timeline.Timebase
 fn timeline.Timebase.new(num: u64, den: u64) -> Timebase fails { Error }
 fn timeline.Timebase.from_fps(fps: Fps) -> Timebase
 fn timeline.Timebase.num(tb: Timebase) -> u64
@@ -12349,7 +12552,11 @@ fn tls.KeySchedule.early(hash: HashAlg) -> KeySchedule requires hash.len() <= 48
 fn tls.KeySchedule.enter_handshake(mut ks: KeySchedule, move shared: Secret32)
 fn tls.KeySchedule.enter_master(mut ks: KeySchedule)
 fn tls.KeySchedule.derive(ks: KeySchedule, label: str, transcript_hash: [u8], mut out: [u8]) requires transcript_hash.len == ks.hash.len() && out.len == ks.hash.len()
-fn tls.TlsHandshake.client(cfg: ClientConfig, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake
+fn tls.Client.from_shared(move server_name: ServerName, move roots: std.sync.Shared<TrustStore>, move alpn: Vec<str>, move sig_schemes: Vec<SigScheme>,) -> Client
+fn tls.Client.from_config(move config: ClientConfig) -> Client
+fn tls.Client.handshake(c: Client, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake
+fn tls.Client.close(move c: Client)
+fn tls.TlsHandshake.client(move cfg: ClientConfig, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake
 fn tls.TlsHandshake.step(move hs: TlsHandshake, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> Progress fails { Error }
 fn tls.TlsHandshake.abort(move hs: TlsHandshake) -> Phase
 enum tls.UpdateRequest { NotRequested, Requested }
@@ -12377,9 +12584,11 @@ struct tls.io.Stream { priv wire: Wire, priv session: tls.Session, priv peer_clo
 enum tls.io.HandshakeError { Timeout, Io, Protocol }
 enum tls.io.Drive { Waiting { hs: Handshake } Open { stream: Stream } }
 fn tls.io.Handshake.server_manual(server: tls.TlsServer, move fd: std.os.Fd, seed: [u8; 32]) -> Handshake
-fn tls.io.Handshake.client_manual(cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp) -> Handshake
+fn tls.io.Handshake.client_manual(move cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp) -> Handshake
+fn tls.io.Handshake.from_client_manual(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp) -> Handshake
 fn tls.io.Handshake.server(server: tls.TlsServer, move fd: std.os.Fd, seed: [u8; 32], now_ms: u64, timeout_ms: u64) -> Handshake
-fn tls.io.Handshake.client(cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64) -> Handshake
+fn tls.io.Handshake.client(move cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64) -> Handshake
+fn tls.io.Handshake.from_client(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64) -> Handshake
 fn tls.io.Handshake.borrow_fd(h: Handshake) -> std.os.BorrowedFd from { h }
 fn tls.io.Stream.borrow_fd(s: Stream) -> std.os.BorrowedFd from { s }
 fn tls.io.Handshake.wants_write(h: Handshake) -> bool from { h }
@@ -12554,7 +12763,7 @@ fn tls.RecordKind.from_code(code: u8) -> Option<RecordKind>
 enum tls.ServerName { Dns { name: str } Ip4 { addr: u32 } Ip6 { hi: u64, lo: u64 } }
 enum tls.ServerKeyKind { Ed25519, P256, P384, Rsa }
 struct tls.ServerKey { priv guard: WipeGuard, priv kind: ServerKeyKind, priv secret: std.bytes.Bytes }
-impl std.Show for ServerKey
+impl std.Show for tls.ServerKey
 fn tls.ServerKey.ed25519(seed: [u8; 32]) -> ServerKey
 fn tls.ServerKey.p256(scalar: [u8; 32]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.p384(scalar: [u8; 48]) -> ServerKey fails { ServerConfigError }
@@ -12580,17 +12789,18 @@ linear struct tls.ServerHandshake { priv state: ServerHandshakeState }
 enum tls.ServerProgress { NeedMore { hs: ServerHandshake } Established { session: Session, peer: ServerPeer } }
 struct tls.ServerPeer { pub suite: CipherSuite pub group: Group pub alpn: Option<str> }
 struct tls.ClientConfig { pub server_name: ServerName pub roots: TrustStore pub alpn: Vec<str> = [] pub sig_schemes: Vec<SigScheme> = [] }
+linear struct tls.Client { priv cfg: ClientHandshakeConfig }
 struct tls.TrustAnchor { pub der: Vec<u8> pub cert: Cert }
 struct tls.TrustStore { priv anchors: Vec<TrustAnchor>, priv skipped: u64 = 0, priv digest: [u8; 32], priv denied: Vec<[u8; 32]> = [], priv fp: [u8; 32] }
 struct tls.PeerInfo { pub suite: CipherSuite pub group: Group pub scheme: SigScheme pub alpn: Option<str> pub chain_len: u8 pub not_after: i64 }
 linear struct tls.Secret32 { priv bytes: [u8; 32] }
-impl std.Show for Secret32
+impl std.Show for tls.Secret32
 fn tls.Secret32.from_array(bytes: [u8; 32]) -> Secret32
 fn tls.Secret32.expose(s: Secret32) -> [u8; 32]
 fn tls.Secret32.zeroize(mut s: Secret32)
 fn tls.Secret32.wipe(move s: Secret32)
 linear struct tls.Secret48 { priv bytes: [u8; 48] }
-impl std.Show for Secret48
+impl std.Show for tls.Secret48
 fn tls.Secret48.from_array(bytes: [u8; 48]) -> Secret48
 fn tls.Secret48.expose(s: Secret48) -> [u8; 48]
 fn tls.Secret48.zeroize(mut s: Secret48)
@@ -12605,6 +12815,7 @@ struct tls.Cert { pub tbs: std.bytes.Span pub sig_alg: SigAlg pub signature: std
 fn tls.Cert.parse(der: [u8]) -> Cert fails { CertRejected }
 fn tls.Cert.parse_anchor(der: [u8]) -> Cert fails { CertRejected }
 fn tls.ServerName.parse(host: str) -> ServerName fails { BadServerName }
+fn tls.looks_like_ipv4(host: [u8]) -> bool
 fn tls.dns_name_matches(pattern: [u8], host: [u8]) -> bool
 fn tls.verify_signature(alg: SigAlg, key: PublicKey, key_src: [u8], msg: [u8], sig: [u8]) fails { BadSignature }
 struct tls.Verified { pub leaf: Cert, pub chain_len: u8 }
@@ -13004,11 +13215,11 @@ fn tree_sitter.query_cursor_next_capture(mut c: QueryCursor, q: Query, tree: Tre
 trait tree_sitter.TextMatcher
 fn tree_sitter.TextMatcher.is_match(mut s: Self, regex_id: StringId, text: [u8]) -> bool
 struct tree_sitter.NoRegexMatcher {}
-impl TextMatcher for NoRegexMatcher
+impl tree_sitter.TextMatcher for tree_sitter.NoRegexMatcher
 trait tree_sitter.PropertyProvider
 fn tree_sitter.PropertyProvider.has_property(s: Self, capture: Option<CaptureId>, key: [u8], value: Option<[u8]>) -> bool
 struct tree_sitter.NoProperties {}
-impl PropertyProvider for NoProperties
+impl tree_sitter.PropertyProvider for tree_sitter.NoProperties
 fn tree_sitter.query_eval_predicates<M: TextMatcher, P: PropertyProvider>(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8], mut matcher: M, props: P,) -> bool
 fn tree_sitter.query_eval_text_predicates<M: TextMatcher>(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8], mut matcher: M,) -> bool
 fn tree_sitter.query_eval_exact_predicates(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8],) -> bool
@@ -13151,7 +13362,7 @@ fn trie.Ipv4Net.contains_net(n: Ipv4Net, other: Ipv4Net) -> bool
 fn trie.Ipv4Net.overlaps(n: Ipv4Net, other: Ipv4Net) -> bool
 fn trie.Ipv4Net.supernet(n: Ipv4Net, new_len: u8) -> Ipv4Net fails { Error }
 fn trie.Ipv4Net.text(n: Ipv4Net) -> str
-impl std.Show for Ipv4Net
+impl std.Show for trie.Ipv4Net
 struct trie.Ipv6Net { priv addr: std.sys.Ipv6Addr, priv prefix_len: u8 }
 fn trie.Ipv6Net.new(addr: std.sys.Ipv6Addr, prefix_len: u8) -> Ipv6Net fails { Error }
 fn trie.Ipv6Net.new_strict(addr: std.sys.Ipv6Addr, prefix_len: u8) -> Ipv6Net fails { Error }
@@ -13168,7 +13379,7 @@ fn trie.Ipv6Net.contains_net(n: Ipv6Net, other: Ipv6Net) -> bool
 fn trie.Ipv6Net.overlaps(n: Ipv6Net, other: Ipv6Net) -> bool
 fn trie.Ipv6Net.supernet(n: Ipv6Net, new_len: u8) -> Ipv6Net fails { Error }
 fn trie.Ipv6Net.text(n: Ipv6Net) -> str
-impl std.Show for Ipv6Net
+impl std.Show for trie.Ipv6Net
 enum trie.IpNet { V4(Ipv4Net), V6(Ipv6Net) }
 fn trie.IpNet.parse(s: str) -> IpNet fails { Error }
 fn trie.IpNet.parse_bytes(bs: [u8]) -> IpNet fails { Error }
@@ -13179,7 +13390,7 @@ fn trie.IpNet.contains(n: IpNet, ip: std.sys.IpAddr) -> bool
 fn trie.IpNet.contains_net(n: IpNet, other: IpNet) -> bool
 fn trie.IpNet.overlaps(n: IpNet, other: IpNet) -> bool
 fn trie.IpNet.text(n: IpNet) -> str
-impl std.Show for IpNet
+impl std.Show for trie.IpNet
 struct trie.RadixMap<V> { priv nodes: buf<RadixNode>, priv free_nodes: buf<u32>, priv n4: buf<Node4>, priv free_n4: buf<u32>, priv n16: buf<Node16>, priv free_n16: buf<u32>, priv n48: buf<Node48>, priv free_n48: buf<u32>, priv n256: buf<Node256>, priv free_n256: buf<u32>, priv prefix_pool: buf<u8>, priv prefix_live_bytes: u64, priv values: buf<V>, priv val_owner: buf<u32>, priv root: u32 }
 fn trie.RadixMap.new<V>() -> RadixMap<V>
 fn trie.RadixMap.with_capacity<V>(cap: u64) -> RadixMap<V>
@@ -13194,7 +13405,7 @@ fn trie.RadixMap.contains_str<V>(m: RadixMap<V>, key: str) -> bool
 fn trie.RadixMap.longest_prefix<V>(m: RadixMap<V>, key: [u8]) -> Option<(u64, view V)>
 fn trie.RadixMap.longest_prefix_str<V>(m: RadixMap<V>, key: str) -> Option<(u64, view V)>
 fn trie.RadixMap.longest_prefix_cloned<V: std.Clone>(m: RadixMap<V>, key: [u8]) -> Option<(u64, V)>
-fn trie.RadixMap.for_each_prefixes_of<V>(m: RadixMap<V>, key: [u8], f: |u64, V| -> () fails E) fails E
+fn trie.RadixMap.for_each_prefixes_of<V>(m: RadixMap<V>, key: [u8], f: (u64, V) -> () fails E) fails E
 fn trie.RadixMap.compact<V>(mut m: RadixMap<V>)
 fn trie.RadixMap.replace<V>(mut m: RadixMap<V>, key: [u8], move val: V) -> Option<V>
 fn trie.RadixMap.insert<V>(mut m: RadixMap<V>, key: [u8], move val: V)
@@ -13202,8 +13413,8 @@ fn trie.RadixMap.insert_str<V>(mut m: RadixMap<V>, key: str, move val: V)
 fn trie.RadixMap.replace_str<V>(mut m: RadixMap<V>, key: str, move val: V) -> Option<V>
 fn trie.RadixMap.remove<V>(mut m: RadixMap<V>, key: [u8]) -> Option<V>
 fn trie.RadixMap.remove_str<V>(mut m: RadixMap<V>, key: str) -> Option<V>
-fn trie.RadixMap.for_each<V>(m: RadixMap<V>, f: |[u8], V| -> () fails E) fails E
-fn trie.RadixMap.for_each_prefix<V>(m: RadixMap<V>, prefix: [u8], f: |[u8], V| -> () fails E) fails E
+fn trie.RadixMap.for_each<V>(m: RadixMap<V>, f: ([u8], V) -> () fails E) fails E
+fn trie.RadixMap.for_each_prefix<V>(m: RadixMap<V>, prefix: [u8], f: ([u8], V) -> () fails E) fails E
 fn trie.RadixMap.has_prefix<V>(m: RadixMap<V>, prefix: [u8]) -> bool
 fn trie.RadixMap.count_prefix<V>(m: RadixMap<V>, prefix: [u8]) -> u64
 fn trie.RadixMap.keys_with_prefix<V>(m: RadixMap<V>, prefix: [u8]) -> Vec<Vec<u8>>
@@ -13211,7 +13422,7 @@ fn trie.RadixMap.entries_with_prefix_cloned<V: std.Clone>(m: RadixMap<V>, prefix
 fn trie.RadixMap.remove_prefix<V>(mut m: RadixMap<V>, prefix: [u8]) -> u64
 fn trie.RadixMap.min_cloned<V: std.Clone>(m: RadixMap<V>) -> Option<(Vec<u8>, V)>
 fn trie.RadixMap.max_cloned<V: std.Clone>(m: RadixMap<V>) -> Option<(Vec<u8>, V)>
-impl<V> std.Default for RadixMap<V>
+impl<V> std.Default for trie.RadixMap<V>
 struct trie.RadixSet { priv inner: RadixMap<()> }
 fn trie.RadixSet.new() -> RadixSet
 fn trie.RadixSet.with_capacity(cap: u64) -> RadixSet
@@ -13227,9 +13438,9 @@ fn trie.RadixSet.remove_prefix(mut s: RadixSet, prefix: [u8]) -> u64
 fn trie.RadixSet.longest_prefix_len(s: RadixSet, key: [u8]) -> Option<u64>
 fn trie.RadixSet.has_prefix(s: RadixSet, prefix: [u8]) -> bool
 fn trie.RadixSet.count_prefix(s: RadixSet, prefix: [u8]) -> u64
-fn trie.RadixSet.for_each(s: RadixSet, f: |[u8]| -> () fails E) fails E
-fn trie.RadixSet.for_each_prefix(s: RadixSet, prefix: [u8], f: |[u8]| -> () fails E) fails E
-impl std.Default for RadixSet
+fn trie.RadixSet.for_each(s: RadixSet, f: [u8] -> () fails E) fails E
+fn trie.RadixSet.for_each_prefix(s: RadixSet, prefix: [u8], f: [u8] -> () fails E) fails E
+impl std.Default for trie.RadixSet
 struct trie.Ipv4Table<V> { priv nodes: buf<StrideNode>, priv free_nodes: buf<u32>, priv slab: U32Slab, priv leaves: buf<IpLeaf4>, priv free_leaves: buf<u32>, priv root_children: buf<u32>, priv values: buf<V>, priv val_owners: buf<ValOwner> }
 fn trie.Ipv4Table.new<V>() -> Ipv4Table<V>
 fn trie.Ipv4Table.len<V>(t: Ipv4Table<V>) -> u64
@@ -13242,13 +13453,13 @@ fn trie.Ipv4Table.contains<V>(t: Ipv4Table<V>, net: Ipv4Net) -> bool
 fn trie.Ipv4Table.longest_prefix<V>(t: Ipv4Table<V>, ip: std.sys.Ipv4Addr) -> Option<(Ipv4Net, view V)>
 fn trie.Ipv4Table.longest_prefix_view<V>(t: Ipv4Table<V>, ip: std.sys.Ipv4Addr) -> Option<view V>
 fn trie.Ipv4Table.remove<V>(mut t: Ipv4Table<V>, net: Ipv4Net) -> Option<V>
-fn trie.Ipv4Table.for_each_matching<V>(t: Ipv4Table<V>, ip: std.sys.Ipv4Addr, f: |Ipv4Net, V| -> () fails E) fails E
-fn trie.Ipv4Table.for_each_supernet<V>(t: Ipv4Table<V>, net: Ipv4Net, f: |Ipv4Net, V| -> () fails E) fails E
-fn trie.Ipv4Table.for_each<V>(t: Ipv4Table<V>, f: |Ipv4Net, V| -> () fails E) fails E
-fn trie.Ipv4Table.for_each_subnet<V>(t: Ipv4Table<V>, net: Ipv4Net, f: |Ipv4Net, V| -> () fails E) fails E
+fn trie.Ipv4Table.for_each_matching<V>(t: Ipv4Table<V>, ip: std.sys.Ipv4Addr, f: (Ipv4Net, V) -> () fails E) fails E
+fn trie.Ipv4Table.for_each_supernet<V>(t: Ipv4Table<V>, net: Ipv4Net, f: (Ipv4Net, V) -> () fails E) fails E
+fn trie.Ipv4Table.for_each<V>(t: Ipv4Table<V>, f: (Ipv4Net, V) -> () fails E) fails E
+fn trie.Ipv4Table.for_each_subnet<V>(t: Ipv4Table<V>, net: Ipv4Net, f: (Ipv4Net, V) -> () fails E) fails E
 fn trie.Ipv4Table.overlaps<V>(t: Ipv4Table<V>, net: Ipv4Net) -> bool
-impl<V> std.Default for Ipv4Table<V>
-struct trie.Ipv6Table<V> { priv nodes: buf<StrideNode6>, priv free_nodes: buf<u32>, priv skips: buf<Skip6>, priv free_skips: buf<u32>, priv slab: U32Slab, priv leaves: buf<IpLeaf6>, priv free_leaves: buf<u32>, priv root_children: buf<u32>, priv values: buf<V>, priv val_owners: buf<ValOwner> }
+impl<V> std.Default for trie.Ipv4Table<V>
+struct trie.Ipv6Table<V> { priv nodes: buf<StrideNode>, priv free_nodes: buf<u32>, priv skips: buf<Skip6>, priv free_skips: buf<u32>, priv slab: U32Slab, priv leaves: buf<IpLeaf6>, priv free_leaves: buf<u32>, priv root_children: buf<u32>, priv values: buf<V>, priv val_owners: buf<ValOwner> }
 fn trie.Ipv6Table.new<V>() -> Ipv6Table<V>
 fn trie.Ipv6Table.len<V>(t: Ipv6Table<V>) -> u64
 fn trie.Ipv6Table.is_empty<V>(t: Ipv6Table<V>) -> bool
@@ -13260,12 +13471,12 @@ fn trie.Ipv6Table.contains<V>(t: Ipv6Table<V>, net: Ipv6Net) -> bool
 fn trie.Ipv6Table.longest_prefix<V>(t: Ipv6Table<V>, ip: std.sys.Ipv6Addr) -> Option<(Ipv6Net, view V)>
 fn trie.Ipv6Table.longest_prefix_view<V>(t: Ipv6Table<V>, ip: std.sys.Ipv6Addr) -> Option<view V>
 fn trie.Ipv6Table.remove<V>(mut t: Ipv6Table<V>, net: Ipv6Net) -> Option<V>
-fn trie.Ipv6Table.for_each_matching<V>(t: Ipv6Table<V>, ip: std.sys.Ipv6Addr, f: |Ipv6Net, V| -> () fails E) fails E
-fn trie.Ipv6Table.for_each_supernet<V>(t: Ipv6Table<V>, net: Ipv6Net, f: |Ipv6Net, V| -> () fails E) fails E
-fn trie.Ipv6Table.for_each<V>(t: Ipv6Table<V>, f: |Ipv6Net, V| -> () fails E) fails E
-fn trie.Ipv6Table.for_each_subnet<V>(t: Ipv6Table<V>, net: Ipv6Net, f: |Ipv6Net, V| -> () fails E) fails E
+fn trie.Ipv6Table.for_each_matching<V>(t: Ipv6Table<V>, ip: std.sys.Ipv6Addr, f: (Ipv6Net, V) -> () fails E) fails E
+fn trie.Ipv6Table.for_each_supernet<V>(t: Ipv6Table<V>, net: Ipv6Net, f: (Ipv6Net, V) -> () fails E) fails E
+fn trie.Ipv6Table.for_each<V>(t: Ipv6Table<V>, f: (Ipv6Net, V) -> () fails E) fails E
+fn trie.Ipv6Table.for_each_subnet<V>(t: Ipv6Table<V>, net: Ipv6Net, f: (Ipv6Net, V) -> () fails E) fails E
 fn trie.Ipv6Table.overlaps<V>(t: Ipv6Table<V>, net: Ipv6Net) -> bool
-impl<V> std.Default for Ipv6Table<V>
+impl<V> std.Default for trie.Ipv6Table<V>
 struct trie.IpTable<V> { priv v4: Ipv4Table<V>, priv v6: Ipv6Table<V> }
 fn trie.IpTable.new<V>() -> IpTable<V>
 fn trie.IpTable.len<V>(t: IpTable<V>) -> u64
@@ -13281,8 +13492,8 @@ fn trie.IpTable.contains<V>(t: IpTable<V>, net: IpNet) -> bool
 fn trie.IpTable.longest_prefix<V>(t: IpTable<V>, ip: std.sys.IpAddr) -> Option<(IpNet, view V)>
 fn trie.IpTable.longest_prefix_view<V>(t: IpTable<V>, ip: std.sys.IpAddr) -> Option<view V>
 fn trie.IpTable.overlaps<V>(t: IpTable<V>, net: IpNet) -> bool
-fn trie.IpTable.for_each<V>(t: IpTable<V>, f: |IpNet, V| -> () fails E) fails E
-impl<V> std.Default for IpTable<V>
+fn trie.IpTable.for_each<V>(t: IpTable<V>, f: (IpNet, V) -> () fails E) fails E
+impl<V> std.Default for trie.IpTable<V>
 enum trie.Error { InvalidPrefixLen { len: u8, max: u8 }, NonZeroHostBits, MalformedCidr { at: u64 } }
 struct tui.Color { raw: u32 = 0u32 }
 const tui.COLOR_DEFAULT: Color = Color { raw: 0u32 }
@@ -13391,12 +13602,12 @@ fn tui.engine.PaintScratch.clear(mut s: PaintScratch)
 fn tui.engine.flatten_spans_into_scratch(spans: Vec<RichSpan>, attrs: Vec<u16>, span_off: u64, limit_s: u64, lo: u64, hi: u64, base_fg: u32, base_bg: u32, base_attr: u16, mut sc: PaintScratch,)
 fn tui.engine.flatten_spans_append(spans: Vec<RichSpan>, attrs: Vec<u16>, lo: u64, hi: u64, mut sc: PaintScratch, mut out_spans: Vec<RichSpan>, mut out_attrs: Vec<u16>,) -> u64
 const tui.RENDER_PASSES: u8 = 4u8
-fn tui.Runtime.render<Msg>(mut rt: Runtime<Msg>, now_ns: u64, draw: |mut View<Msg>| -> ()) -> u64
-fn tui.Runtime.paint_with_canvas<Msg>(mut rt: Runtime<Msg>, now_ns: u64, draw: |mut View<Msg>| -> (), after_paint: |tui.engine.Decl, tui.engine.Laid, mut terminal.Grid| -> (),)
+fn tui.Runtime.render<Msg>(mut rt: Runtime<Msg>, now_ns: u64, draw: (mut View<Msg>) -> ()) -> u64
+fn tui.Runtime.paint_with_canvas<Msg>(mut rt: Runtime<Msg>, now_ns: u64, draw: (mut View<Msg>) -> (), after_paint: (tui.engine.Decl, tui.engine.Laid, mut terminal.Grid) -> (),)
 fn tui.Runtime.commit<Msg>(mut rt: Runtime<Msg>) -> u64
-fn tui.Runtime.render_with_canvas<Msg>(mut rt: Runtime<Msg>, now_ns: u64, draw: |mut View<Msg>| -> (), after_paint: |tui.engine.Decl, tui.engine.Laid, mut terminal.Grid| -> (),) -> u64
+fn tui.Runtime.render_with_canvas<Msg>(mut rt: Runtime<Msg>, now_ns: u64, draw: (mut View<Msg>) -> (), after_paint: (tui.engine.Decl, tui.engine.Laid, mut terminal.Grid) -> (),) -> u64
 fn tui.Runtime.route_event<Msg>(mut rt: Runtime<Msg>, ev: terminal.Event) -> Option<u32>
-fn tui.run<S: std.Storable, Msg: std.Portable + std.Clone + std.Storable>(mut rt: Runtime<Msg>, mut state: S, config: RunConfig, wch: terminal.WakeChannel, rx_ch: std.sync.Channel<Msg>, draw: |mut S, mut View<Msg>| -> (), on: |mut S, move Msg| -> Action, on_event: |mut S, terminal.Event, [u8]| -> Action,) -> i32 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup }
+fn tui.run<S: std.Storable, Msg: std.Portable + std.Clone + std.Storable>(mut rt: Runtime<Msg>, mut state: S, config: RunConfig, wch: terminal.WakeChannel, rx_ch: std.sync.Channel<Msg>, draw: (mut S, mut View<Msg>) -> (), on: (mut S, move Msg) -> Action, on_event: (mut S, terminal.Event, [u8]) -> Action,) -> i32 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup }
 const tui.engine.NO_NODE: u32 = 0xffff_ffffu32
 const tui.engine.NO_MSG: i32 = -1i32
 const tui.engine.FOCUS_CAN: u8 = 1u8
@@ -13440,8 +13651,8 @@ fn tui.node_visible_rect(d: tui.engine.Decl, l: tui.engine.Laid, node: u64) -> u
 fn tui.canvas_area(d: tui.engine.Decl, l: tui.engine.Laid, target: Id) -> Option<ui.tokens.Area>
 fn tui.canvas_area_by_tag(d: tui.engine.Decl, l: tui.engine.Laid, tag: u32) -> Option<ui.tokens.Area>
 fn tui.canvas_origin(d: tui.engine.Decl, l: tui.engine.Laid, target: Id) -> Option<(i64, i64)>
-fn tui.paint_canvas(d: tui.engine.Decl, l: tui.engine.Laid, target: Id, mut g: terminal.Grid, draw: |ui.tokens.Area, mut terminal.Grid| -> ())
-fn tui.paint_each_canvas(d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Grid, draw: |tui.engine.CanvasSlot, ui.tokens.Area, mut terminal.Grid| -> ())
+fn tui.paint_canvas(d: tui.engine.Decl, l: tui.engine.Laid, target: Id, mut g: terminal.Grid, draw: (ui.tokens.Area, mut terminal.Grid) -> ())
+fn tui.paint_each_canvas(d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Grid, draw: (tui.engine.CanvasSlot, ui.tokens.Area, mut terminal.Grid) -> ())
 fn tui.engine.ascii_run_end(bytes: [u8], pos: u64, se: u64, lim: u64) -> u64
 fn tui.engine.paint_scrollbar(d: Decl, mut g: terminal.Grid, theme: tui.Theme, l: Laid, idx: u64, slot: ScrollSlot, eff_bg: u32, sel_attr: u16, ix: i64, iy: i64, inner_w: u64, inner_h: u64,)
 struct tui.TestApp<Msg> { rt: Runtime<Msg>, now_ns: u64 }
@@ -13457,7 +13668,7 @@ fn tui.TestApp.text<Msg>(a: TestApp<Msg>) -> str
 fn tui.TestApp.contains<Msg>(a: TestApp<Msg>, needle: str) -> bool
 fn tui.TestApp.ansi_len<Msg>(a: TestApp<Msg>) -> u64
 fn tui.TestApp.ansi_str<Msg>(a: TestApp<Msg>) -> str
-fn tui.TestApp.draw<Msg>(mut a: TestApp<Msg>, f: |mut View<Msg>| -> ()) -> u64
+fn tui.TestApp.draw<Msg>(mut a: TestApp<Msg>, f: (mut View<Msg>) -> ()) -> u64
 struct tui.LayoutIssue { node: u32, message: str }
 fn tui.lint_layout(d: tui.engine.Decl, l: tui.engine.Laid) -> Vec<LayoutIssue>
 fn tui.golden_diff(want: str, got: str) -> Option<str>
@@ -13502,7 +13713,7 @@ fn tui.TextInputState.sync_scroll(mut s: TextInputState, view_w: u16, view_h: u1
 fn tui.TextInputState.sync_scroll_with(mut s: TextInputState, view_w: u16, view_h: u16, method: ui.tokens.WidthMethod)
 struct tui.TextInputOptions { foreground: Color = Color {}, background: Color = Color {}, border_color: Color = Color {}, placeholder_color: Color = Color {}, padding: Insets = Insets {}, width: Sizing = Sizing.Fill, height: Sizing = Sizing.Hug, attributes: u16 = 0u16, border: Border = Border.None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, disabled: bool = false }
 fn tui.TextInputOptions.resolved_attributes(o: TextInputOptions) -> u16
-impl std.Eq for TextInputOptions
+impl std.Eq for tui.TextInputOptions
 fn tui.text_input<Msg>(mut v: View<Msg>, key: str, mut state: TextInputState, placeholder: str, options: TextInputOptions = TextInputOptions {})
 fn tui.text_input_themed<Msg>(mut v: View<Msg>, key: str, mut state: TextInputState, placeholder: str, options: TextInputOptions = TextInputOptions {},)
 struct tui.kit.KeyHint { key: str, label: str }
@@ -13510,14 +13721,14 @@ struct tui.kit.TabItem { label: str }
 fn tui.kit.emit_title<Msg>(mut v: tui.View<Msg>, title: str)
 fn tui.kit.resolve_panel_box(layout: tui.Box, th: tui.Theme) -> tui.Box
 fn tui.kit.resolve_card_box(layout: tui.Box, th: tui.Theme) -> tui.Box
-fn tui.kit.panel<Msg>(mut v: tui.View<Msg>, key: str, title: str, layout: tui.Box = tui.Box {}, body: |mut tui.View<Msg>| -> ())
-fn tui.kit.card<Msg>(mut v: tui.View<Msg>, key: str, layout: tui.Box = tui.Box {}, body: |mut tui.View<Msg>| -> ())
+fn tui.kit.panel<Msg>(mut v: tui.View<Msg>, key: str, title: str, layout: tui.Box = tui.Box {}, body: (mut tui.View<Msg>) -> ())
+fn tui.kit.card<Msg>(mut v: tui.View<Msg>, key: str, layout: tui.Box = tui.Box {}, body: (mut tui.View<Msg>) -> ())
 fn tui.kit.status_bar<Msg>(mut v: tui.View<Msg>, key: str, left: str, right: str)
 fn tui.kit.key_hints<Msg>(mut v: tui.View<Msg>, key: str, hints: Vec<KeyHint>)
 fn tui.kit.tabs<Msg>(mut v: tui.View<Msg>, key: str, items: Vec<TabItem>, active: u64)
 struct tui.kit.ConfirmOptions { ok_label: str = "OK", cancel_label: str = "Cancel", width: tui.Sizing = tui.Sizing.Fixed { cells: 44 }, height: tui.Sizing = tui.Sizing.Hug }
 fn tui.kit.resolve_modal_overlay(overlay: tui.Overlay, th: tui.Theme) -> tui.Overlay
-fn tui.kit.modal<Msg>(mut v: tui.View<Msg>, key: str, title: str, options: tui.Overlay = tui.Overlay {}, body: |mut tui.View<Msg>| -> ())
+fn tui.kit.modal<Msg>(mut v: tui.View<Msg>, key: str, title: str, options: tui.Overlay = tui.Overlay {}, body: (mut tui.View<Msg>) -> ())
 fn tui.kit.confirm_dialog<Msg>(mut v: tui.View<Msg>, key: str, title: str, prompt: str, move on_ok: Msg, move on_cancel: Msg, options: ConfirmOptions = ConfirmOptions {},)
 enum tui.kit.ToastKind { Info, Ok, Warn, Danger }
 enum tui.kit.SpinnerStyle { Braille, Ascii }
@@ -13536,7 +13747,7 @@ fn tui.kit.TableState.handle_key(mut st: TableState, ev: terminal.Event, row_cou
 fn tui.kit.table_resolve_widths_with(cols: Vec<TableCol>, rows: Vec<Vec<str>>, st: TableState, method: ui.tokens.WidthMethod,) -> Vec<TableCol>
 fn tui.kit.table_resolve_widths(cols: Vec<TableCol>, rows: Vec<Vec<str>>, st: TableState) -> Vec<TableCol>
 fn tui.kit.table_header<Msg>(mut v: tui.View<Msg>, key: str, cols: Vec<TableCol>, st: TableState, gap: u8)
-fn tui.kit.table_row<Msg>(mut v: tui.View<Msg>, row_idx: u64, selected: bool, gap: u8, body: |mut tui.View<Msg>| -> ())
+fn tui.kit.table_row<Msg>(mut v: tui.View<Msg>, row_idx: u64, selected: bool, gap: u8, body: (mut tui.View<Msg>) -> ())
 fn tui.kit.table_cell<Msg>(mut v: tui.View<Msg>, text: str, col: TableCol, foreground: tui.Color, attributes: u16)
 fn tui.View.text<Msg>(mut v: View<Msg>, s: str, options: TextOptions = TextOptions {})
 fn tui.View.text_with_suffix<Msg>(mut v: View<Msg>, s: str, suffix: str, options: TextOptions = TextOptions {})
@@ -13614,8 +13825,8 @@ fn tui.Style.plain() -> Style
 fn tui.Style.from_pen(pen: InkPen) -> Style
 fn tui.Style.resolved_attributes(s: Style) -> u16
 fn tui.Style.to_text(s: Style) -> TextOptions
-impl std.Eq for Style
-impl std.Hash for Style
+impl std.Eq for tui.Style
+impl std.Hash for tui.Style
 struct tui.Box { background: Color = Color {}, hover_background: Color = Color {}, border_color: Color = Color {}, padding: Insets = Insets {}, width: Sizing = Sizing.Hug, height: Sizing = Sizing.Hug, min_width: u16 = 0u16, max_width: u16 = 65535u16, min_height: u16 = 0u16, max_height: u16 = 65535u16, gap: u8 = 0u8, align: Align = Align.Stretch, justify: Justify = Justify.Start, border: Border = Border.None, clip: bool = false, focusable: bool = false, selected: bool = false }
 fn tui.Box.fill() -> Box
 fn tui.Box.hug() -> Box
@@ -13630,16 +13841,16 @@ fn tui.Overlay.to_box(o: Overlay) -> Box
 struct tui.TextOptions { foreground: Color = Color {}, background: Color = Color {}, width: Sizing = Sizing.Hug, height: Sizing = Sizing.Hug, attributes: u16 = 0u16, cut: ui.tokens.Cut = ui.tokens.Cut.Right, align: TextAlign = TextAlign.Start, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, wrap: bool = false }
 fn tui.TextOptions.resolved_attributes(o: TextOptions) -> u16
 fn tui.TextOptions.to_style(o: TextOptions) -> Style
-impl std.Eq for TextOptions
+impl std.Eq for tui.TextOptions
 struct tui.DividerOptions { foreground: Color = Color {}, background: Color = Color {}, attributes: u16 = 0u16, border: Border = Border.Single, axis: Axis = Axis.Horizontal }
 struct tui.ButtonOptions { foreground: Color = Color {}, background: Color = Color {}, border_color: Color = Color {}, padding: Insets = Insets { right: 1u8, left: 1u8 }, width: Sizing = Sizing.Hug, attributes: u16 = 0u16, border: Border = Border.None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, emphasis: Emphasis = Emphasis.Secondary, disabled: bool = false }
 fn tui.ButtonOptions.resolved_attributes(o: ButtonOptions) -> u16
-impl std.Eq for ButtonOptions
+impl std.Eq for tui.ButtonOptions
 struct tui.ProgressOptions { foreground: Color = Color {}, background: Color = Color {}, track_color: Color = Color {}, width: Sizing = Sizing.Fill, attributes: u16 = 0u16, permille: u16 = 0u16 }
 struct tui.CanvasOptions { background: Color = Color {}, tag: u32 = 0u32, width: Sizing = Sizing.Fill, height: Sizing = Sizing.Fill, focusable: bool = false }
 struct tui.InputOptions { foreground: Color = Color {}, background: Color = Color {}, border_color: Color = Color {}, placeholder_color: Color = Color {}, padding: Insets = Insets {}, cursor_col: u32 = 0u32, cursor_row: u32 = 0u32, scroll_x: u32 = 0u32, scroll_y: u32 = 0u32, width: Sizing = Sizing.Fill, height: Sizing = Sizing.Hug, attributes: u16 = 0u16, border: Border = Border.None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, multiline: bool = false, is_placeholder: bool = false, disabled: bool = false }
 fn tui.InputOptions.resolved_attributes(o: InputOptions) -> u16
-impl std.Eq for InputOptions
+impl std.Eq for tui.InputOptions
 struct tui.InkPen { foreground: Color = Color {}, attributes: u16 = 0u16 }
 struct tui.Theme { sunken: Color = Color {}, base: Color = Color {}, raised: Color = Color {}, overlay: Color = Color {}, selected: Color = Color {}, text: InkPen = InkPen {}, title: InkPen = InkPen {}, quiet: InkPen = InkPen {}, faint: InkPen = InkPen {}, accent: InkPen = InkPen {}, link: InkPen = InkPen {}, ok: InkPen = InkPen {}, warn: InkPen = InkPen {}, danger: InkPen = InkPen {}, border: Color = Color {}, border_focus: Color = Color {}, depth: terminal.ColorDepth = terminal.ColorDepth.Truecolor, mode: ui.tokens.Theme = ui.tokens.Theme.Dark }
 fn tui.Theme.from_ground(mode: ui.tokens.Theme, depth: terminal.ColorDepth, ground: terminal.Ground) -> Theme
@@ -13660,7 +13871,7 @@ fn tui.View.now<Msg>(v: View<Msg>) -> u64
 fn tui.View.theme<Msg>(v: View<Msg>) -> Theme
 fn tui.View.color_depth<Msg>(v: View<Msg>) -> terminal.ColorDepth
 fn tui.View.swap_theme<Msg>(mut v: View<Msg>, move next: Theme) -> Theme
-fn tui.View.with_theme<Msg>(mut v: View<Msg>, next: Theme, body: |mut View<Msg>| -> ())
+fn tui.View.with_theme<Msg>(mut v: View<Msg>, next: Theme, body: (mut View<Msg>) -> ())
 fn tui.View.scope_id<Msg>(v: View<Msg>) -> Id
 fn tui.View.child_id<Msg>(v: View<Msg>, key: str) -> Id
 fn tui.View.is_focused<Msg>(v: View<Msg>, id: Id) -> bool
@@ -13689,17 +13900,17 @@ fn tui.View.open_overlay<Msg>(mut v: View<Msg>, key: str, overlay: Overlay = Ove
 fn tui.View.end<Msg>(mut v: View<Msg>, move g: Group)
 fn tui.View.open_rich<Msg>(mut v: View<Msg>, options: TextOptions = TextOptions {}) -> RichGroup
 fn tui.View.end_rich<Msg>(mut v: View<Msg>, move g: RichGroup)
-fn tui.View.box<Msg>(mut v: View<Msg>, b: Box = Box {}, body: |mut View<Msg>| -> ())
-fn tui.View.box_keyed<Msg>(mut v: View<Msg>, key: str, b: Box = Box {}, body: |mut View<Msg>| -> ())
-fn tui.View.row<Msg>(mut v: View<Msg>, b: Box = Box {}, body: |mut View<Msg>| -> ())
-fn tui.View.row_keyed<Msg>(mut v: View<Msg>, key: str, b: Box = Box {}, body: |mut View<Msg>| -> ())
-fn tui.View.col<Msg>(mut v: View<Msg>, b: Box = Box {}, body: |mut View<Msg>| -> ())
-fn tui.View.col_keyed<Msg>(mut v: View<Msg>, key: str, b: Box = Box {}, body: |mut View<Msg>| -> ())
-fn tui.View.scroll<Msg>(mut v: View<Msg>, key: str, scroll: Scroll = Scroll {}, body: |mut View<Msg>| -> ())
-fn tui.View.overlay<Msg>(mut v: View<Msg>, key: str, overlay: Overlay = Overlay {}, body: |mut View<Msg>| -> ())
-fn tui.View.rich<Msg>(mut v: View<Msg>, options: TextOptions = TextOptions {}, body: |mut View<Msg>| -> ())
-fn tui.View.keyed<Msg>(mut v: View<Msg>, key: str, body: |mut View<Msg>| -> ())
-fn tui.View.indexed<Msg>(mut v: View<Msg>, at: u64, body: |mut View<Msg>| -> ())
+fn tui.View.box<Msg>(mut v: View<Msg>, b: Box = Box {}, body: (mut View<Msg>) -> ())
+fn tui.View.box_keyed<Msg>(mut v: View<Msg>, key: str, b: Box = Box {}, body: (mut View<Msg>) -> ())
+fn tui.View.row<Msg>(mut v: View<Msg>, b: Box = Box {}, body: (mut View<Msg>) -> ())
+fn tui.View.row_keyed<Msg>(mut v: View<Msg>, key: str, b: Box = Box {}, body: (mut View<Msg>) -> ())
+fn tui.View.col<Msg>(mut v: View<Msg>, b: Box = Box {}, body: (mut View<Msg>) -> ())
+fn tui.View.col_keyed<Msg>(mut v: View<Msg>, key: str, b: Box = Box {}, body: (mut View<Msg>) -> ())
+fn tui.View.scroll<Msg>(mut v: View<Msg>, key: str, scroll: Scroll = Scroll {}, body: (mut View<Msg>) -> ())
+fn tui.View.overlay<Msg>(mut v: View<Msg>, key: str, overlay: Overlay = Overlay {}, body: (mut View<Msg>) -> ())
+fn tui.View.rich<Msg>(mut v: View<Msg>, options: TextOptions = TextOptions {}, body: (mut View<Msg>) -> ())
+fn tui.View.keyed<Msg>(mut v: View<Msg>, key: str, body: (mut View<Msg>) -> ())
+fn tui.View.indexed<Msg>(mut v: View<Msg>, at: u64, body: (mut View<Msg>) -> ())
 fn tui.View.finish_build<Msg>(mut v: View<Msg>)
 struct tui.Seek { row: u64, top: i64 }
 struct tui.VisibleRange { first: u64, end: u64, first_y: i64, offset_y: i64, total_rows: i64, at_bottom: bool }
@@ -13734,6 +13945,7 @@ const ui.READ_ONLY: u8 = 32u8
 struct ui.engine.Sem { id: ui.Id parent: ui.Id role: ui.engine.Role label_at: u32 label_len: u32 label: u64 value_at: u32 value_len: u32 value: u64 flags: u8 pos_in_set: u64 set_size: u64 bounds: ui.Rect }
 struct ui.engine.SemTree { priv nodes: Vec<ui.engine.Sem>, priv ids: Vec<ui.Id>, priv bytes: Vec<u8>, priv index: ui.engine.IdIndex }
 fn ui.engine.SemTree.new(cap: u64) -> ui.engine.SemTree
+fn ui.engine.SemTree.name_bytes(t: ui.engine.SemTree) -> [u8] from { t }
 fn ui.engine.SemTree.find(t: ui.engine.SemTree, id: ui.Id) -> Option<u64>
 struct ui.engine.TreeUpdate { nodes: Vec<ui.engine.Sem>, removed: Vec<ui.Id>, focus: Option<ui.Id> }
 fn ui.engine.TreeUpdate.is_empty(u: ui.engine.TreeUpdate) -> bool
@@ -13741,7 +13953,7 @@ fn ui.engine.TreeUpdate.size(u: ui.engine.TreeUpdate) -> u64
 fn ui.engine.TreeUpdate.removes(u: ui.engine.TreeUpdate, id: ui.Id) -> bool
 enum ui.engine.Seat { Plain Row { pos: u64, of: u64 } Header }
 struct ui.engine.OverlayBackdrop { at: u64 end: u64 cover: ui.Rect }
-struct ui.engine.Access { curr: ui.engine.SemTree was: ui.engine.SemTree update: ui.engine.TreeUpdate seat: Vec<ui.engine.Seat> overlays: Vec<ui.engine.OverlayBackdrop> focus: ui.Id voice: ui.Id diffs: u64 marks: u64 = 0 vis_sig: u64 = 0 moving: bool = false scrolling: bool = false scroll_clock: u64 = 0 priv defer_sync: bool = false }
+struct ui.engine.Access { curr: ui.engine.SemTree was: ui.engine.SemTree update: ui.engine.TreeUpdate seat: Vec<ui.engine.Seat> overlays: Vec<ui.engine.OverlayBackdrop> priv vis_text: Vec<A11yVisibleText> priv pending_names: Vec<A11yPendingName> priv active_owners: Vec<A11yOwnerFrame> priv active_stacks: Vec<A11yStackFrame> focus: ui.Id voice: ui.Id diffs: u64 marks: u64 = 0 vis_sig: u64 = 0 moving: bool = false scrolling: bool = false scroll_clock: u64 = 0 priv defer_sync: bool = false }
 fn ui.engine.Access.new(cap: u64) -> ui.engine.Access
 fn ui.engine.a11y_inner_clip_rect(shown: ui.engine.Shown, i: u64) -> ui.Rect
 fn ui.engine.a11y_viewport_open(shown: ui.engine.Shown, i: u64, area: ui.Rect) -> bool
@@ -13756,10 +13968,27 @@ fn ui.engine.Access.pack_full(a: ui.engine.Access, mut nodes: Vec<ui.engine.A11y
 fn ui.engine.Access.pack_coalesced(a: ui.engine.Access, mut nodes: Vec<ui.engine.A11yNode>, mut removed: Vec<u64>, mut bytes: Vec<u8>,) -> Option<ui.Id>
 fn ui.engine.Access.node(a: ui.engine.Access, id: ui.Id) -> Option<ui.engine.Sem>
 fn ui.engine.Access.speak(a: ui.engine.Access, id: ui.Id) -> str
+const ui.android.EV_ACCESS: u32 = 263u32
+const ui.android.EV_ACCESS_ACTION: u32 = 264u32
+const ui.android.LONG_CLICK: u32 = 4u32
+const ui.android.SCROLL_FORWARD: u32 = 5u32
+const ui.android.SCROLL_BACKWARD: u32 = 6u32
+const ui.android.SET_TEXT: u32 = 7u32
+const ui.android.CUSTOM: u32 = 8u32
+fn ui.android.Surface.scroll_page<Msg>(mut s: Surface<Msg>, ev: ui.engine.HostEvent) -> bool
+fn ui.android.Surface.reader_enabled<Msg>(mut s: Surface<Msg>, ev: ui.engine.HostEvent) -> bool
+struct ui.android.ReaderAction { pub id: ui.Id pub label: str pub long_click: bool = false }
+fn ui.android.Surface.project_reader<Msg>(s: Surface<Msg>, actions: [ReaderAction]) -> Vec<u8>
+fn ui.android.font(handle: u64, face: u8, path: str, weight: u16, italic: bool) -> bool needs { ui.WindowHost }
 const ui.android.REQ_WANTS_FRAME: u32 = 1u32
 const ui.android.REQ_WANTS_KEYBOARD: u32 = 2u32
 const ui.android.REQ_SNAPSHOT: u32 = 4u32
+const ui.android.REQ_HANDLED: u32 = 8u32
+const ui.android.REQ_DRAGGING: u32 = ui.ios.REQ_DRAGGING
 const ui.android.MAX_EDITOR_BYTES: u32 = 0xFF_FFFFu32
+const ui.android.MAX_TEXT_RUN_PX: f32 = 1024.0
+const ui.android.MAX_TEXT_RUNS: u64 = 262_144u64
+fn ui.android.max_text_run_dp_for_scale(scale: f32) -> f32
 struct ui.android.Insets { pub left: f32 pub top: f32 pub right: f32 pub bottom: f32 }
 fn ui.android.Insets.zero() -> Insets
 struct ui.android.Surface<Msg> { pub inner: ui.ios.Surface<Msg> pub insets: Insets = Insets.zero() }
@@ -13767,32 +13996,57 @@ fn ui.android.Surface.new<Msg>(capacity: u64, theme: ui.tokens.Theme) -> Surface
 fn ui.android.Surface.set_insets<Msg>(mut s: Surface<Msg>, insets: Insets) -> bool
 fn ui.android.cancel<Msg>(mut w: ui.Scene<Msg>)
 fn ui.android.route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent)
-fn ui.android.route_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },)
+fn ui.android.route_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
 fn ui.android.visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>)
 fn ui.android.Surface.frame<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, handle: u64) needs { ui.WindowHost }
-fn ui.android.Surface.frame_with<A, Msg: std.Storable>(mut s: Surface<Msg>, app: A, handle: u64, draw: |A, mut ui.View<Msg>| -> () from { draw },) needs { ui.WindowHost }
+fn ui.android.Surface.step<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, handle: u64) needs { ui.WindowHost }
+fn ui.android.Surface.show<Msg>(mut s: Surface<Msg>, handle: u64) needs { ui.WindowHost }
+fn ui.android.Surface.frame_with<A, Msg: std.Storable>(mut s: Surface<Msg>, app: A, handle: u64, draw: (A, mut ui.View<Msg>) -> () from { draw },) needs { ui.WindowHost }
 fn ui.android.Surface.requests<Msg>(s: Surface<Msg>, editor_bytes: u32, dirty: bool) -> u32 requires editor_bytes <= MAX_EDITOR_BYTES
+const ui.android.EV_EDIT: u32 = 260u32
+const ui.android.EV_SUBMIT: u32 = 261u32
+const ui.android.EV_EDITOR_HEIGHT: u32 = 262u32
+enum ui.android.Keyboard { Text, Message, Password, Link, Number }
+enum ui.android.ReturnKey { Done, Next, Send, Newline }
+struct ui.android.Editor { pub value: str = "" pub selection: ui.FieldSelection = ui.FieldSelection {} pub keyboard: Keyboard = .Text pub action: ReturnKey = .Done pub height: f32 = 44.0 pub max_height: f32 = 160.0 pub line_height: f32 = 22.0 pub size: f32 = 16.0 pub face: u8 = 0u8 pub rgb: u32 = 0xFFFFFFu32 pub revision: u64 = 0u64 }
+fn ui.android.Editor.set(mut e: Editor, move value: str, anchor: u64, caret: u64)
+fn ui.android.Editor.receive(mut e: Editor, id: ui.Id, ev: ui.engine.HostEvent, data: [u8]) -> bool
+fn ui.android.Editor.display(e: Editor) -> str
+fn ui.android.Editor.spec<Msg>(e: Editor, mut v: ui.View<Msg>, style: ui.Style) -> ui.FieldSpec
+fn ui.android.Editor.declare<Msg>(e: Editor, mut v: ui.View<Msg>, key: str, label: str, style: ui.Style)
+fn ui.android.Surface.overlay<Msg>(mut s: Surface<Msg>, id: ui.Id) -> bool
+fn ui.android.Editor.write<Msg>(e: Editor, s: Surface<Msg>, id: ui.Id, mut out: [u8]) -> u64
+const ui.android.REQ_BACK: u32 = 32u32
+const ui.android.REQ_CAPTURE: u32 = 64u32
+const ui.android.EV_EXTERNAL: u32 = 265u32
+const ui.android.EV_TEXT_SCALE: u32 = 266u32
+const ui.android.EV_EDGES: u32 = 257u32
+const ui.android.EV_PINCH: u32 = 259u32
+struct ui.android.Edges { pub status: Insets pub navigation: Insets pub cutout: Insets pub ime: Insets }
+fn ui.android.Edges.decode(data: [u8]) -> Option<Edges>
+fn ui.android.Edges.combined(e: Edges) -> Insets
+fn ui.android.scaled_size(curve: [u8], sp: f32) -> f32
 enum ui.Effect<Msg> { Send { msg: Msg }, After { delay_ns: u64, msg: Msg }, Focus { key: ui.Id }, Animate { key: ui.Id, prop: ui.Prop, to: f32, token: ui.motion.Token }, Quit, Fullscreen, Authority { change: ui.engine.AuthorityChange } }
-fn ui.Effect.map<Msg, Out>(move e: ui.Effect<Msg>, wrap: |move Msg| -> Out) -> ui.Effect<Out>
+fn ui.Effect.map<Msg, Out>(move e: ui.Effect<Msg>, wrap: (move Msg) -> Out) -> ui.Effect<Out>
 struct ui.Cmds<Msg> { priv items: Vec<ui.Effect<Msg>> = [] }
 fn ui.Cmds.new<Msg>() -> ui.Cmds<Msg>
 fn ui.Cmds.len<Msg>(c: ui.Cmds<Msg>) -> u64
 fn ui.Cmds.is_empty<Msg>(c: ui.Cmds<Msg>) -> bool
 fn ui.Cmds.push<Msg>(mut c: ui.Cmds<Msg>, move effect: ui.Effect<Msg>)
 fn ui.Cmds.pop<Msg>(mut c: ui.Cmds<Msg>) -> Option<ui.Effect<Msg>>
-fn ui.Cmds.drain<Msg>(mut c: ui.Cmds<Msg>, visit: |move ui.Effect<Msg>| -> ())
+fn ui.Cmds.drain<Msg>(mut c: ui.Cmds<Msg>, visit: (move ui.Effect<Msg>) -> ())
 fn ui.Cmds.send<Msg>(mut c: ui.Cmds<Msg>, move msg: Msg)
 fn ui.Cmds.after<Msg>(mut c: ui.Cmds<Msg>, delay: std.time.Duration, move msg: Msg)
 fn ui.Cmds.focus<Msg>(mut c: ui.Cmds<Msg>, key: ui.Id)
 fn ui.Cmds.animate<Msg>(mut c: ui.Cmds<Msg>, key: ui.Id, prop: ui.Prop, to: f32, token: ui.motion.Token)
 fn ui.Cmds.quit<Msg>(mut c: ui.Cmds<Msg>)
 fn ui.Cmds.fullscreen<Msg>(mut c: ui.Cmds<Msg>)
-fn ui.Cmds.scope<Msg, Child, R>(mut c: ui.Cmds<Msg>, wrap: |move Child| -> Msg, body: |mut ui.Cmds<Child>| -> R from { body }) -> R
+fn ui.Cmds.scope<Msg, Child, R>(mut c: ui.Cmds<Msg>, wrap: (move Child) -> Msg, body: (mut ui.Cmds<Child>) -> R from { body }) -> R
 enum ui.engine.AuthorityChange { Enable { id: ui.Id, enabled: bool } Revoke { id: ui.Id } Retire { id: ui.Id } }
 fn ui.Cmds.set_enabled<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id, enabled: bool)
 fn ui.Cmds.revoke<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id)
 fn ui.Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id)
-struct ui.app.WindowSlot<WinId, Msg> { pub id: WinId priv seq: u64 pub sh: ui.Window pub session: ui.Session<Msg> priv spec: ui.app.WindowSpec priv title_bytes: Vec<u8> = [] priv pending_reveal: bool = false priv host_vis: HostVisibility = .Hidden priv opened_this_turn: bool = false priv focused: bool = false priv has_change: bool = false priv last_info: Option<ui.WindowInfo> = .None priv hidden_by_user: bool = false }
+struct ui.app.WindowSlot<WinId, Msg> { pub id: WinId priv seq: u64 pub sh: ui.Window pub session: ui.Session<Msg> priv spec: ui.app.WindowSpec priv title_bytes: Vec<u8> = [] priv pending_reveal: bool = false priv host_vis: HostVisibility = .Hidden priv opened_this_turn: bool = false priv focused: bool = false priv has_change: bool = false priv last_info: Option<ui.WindowInfo> = .None priv hidden_by_user: bool = false priv applied_origin: Option<ui.app.Point> = .None }
 enum ui.app.TurnPump<Msg> { Done Draw { pub slot: u64 } On { pub slot: Option<u64>, pub msg: Msg } ShellChange { pub slot: u64, pub info: ui.WindowInfo } }
 struct ui.app.Runner<WinId, Msg> { pub sh: ui.app.Shell<WinId, Msg> priv live: Vec<ui.app.WindowSlot<WinId, Msg>> priv fds: Vec<LiveFd> priv fonts: ui.app.FontSet priv fired_fds: Vec<i32> = [] priv everies: Vec<LiveEvery> = [] priv ats: Vec<LiveAt> = [] priv pending_shell: Vec<PendingShell<Msg>> = [] priv shell_eff_q: Vec<ui.Effect<Msg>> = [] priv shell_commit: ShellCommit = .None priv shell_on_window: bool = false priv quit_queued: bool = false priv carried_closes: Vec<u64> = [] priv carried_quit_seq: u64 = 0u64 priv carried_changes: Vec<CarriedChange> = [] priv shell_probe_change: Option<CarriedChange> = .None priv windowless_later: Vec<WindowlessLater<Msg>> = [] priv windowless_later_floor: u64 = 0u64 priv next_later_id: u64 = 1u64 priv route_ev_kind: u32 = 0u32 priv closed_by_user: Vec<WinId> = [] priv shell_cmd_buf: ui.Cmds<Msg> priv shell_cmd_floor: u64 = 0u64 priv shell_input: ui.engine.InputDriver = ui.engine.InputDriver.idle() priv shell_dirty: bool = false priv post_route: bool = false priv quit_fired: bool = false priv shell_then_step: bool = false priv open_errs: Vec<ui.app.OpenError<WinId>> priv quit_policy: ui.app.QuitPolicy = .LastWindowClosed priv idle_wait_ms: u64 = ui.app.DEFAULT_IDLE_WAIT_MS priv next_win_seq: u64 = 1u64 priv last_now_ns: u64 = 0u64 priv host_clock_ns: u64 = 0u64 priv headless: bool = false priv headless_scale: ui.BackingScale = ui.BackingScale.Retina2x priv quit_flag: bool = false priv quit_req: bool = false priv wake_now_flag: bool = false priv had_any_window: bool = false priv degraded_fd: bool = false priv phase: StepPhase = .Idle priv cur_slot: u64 = 0u64 priv step_ctx: ui.StepCtx = ui.StepCtx {} priv step_text: ui.engine.HostText = ui.engine.HostText.headless() priv measure_passes: u8 = 0u8 priv route: ui.engine.RouteDriver = ui.engine.RouteDriver.idle() priv ev_buf: buf<ui.engine.HostEvent> priv ev_win: Vec<u64> priv carried_wakes: Vec<CarriedWake> priv ev_i: u64 = 0u64 priv ev_n: u64 = 0u64 priv live_pool: ui.LiveRelayoutPool = ui.LiveRelayoutPool.empty() priv live_handles: Vec<u64> = [] priv live_parked: Vec<u64> = [] }
 fn ui.app.Runner.open<WinId, Msg>() -> ui.app.Runner<WinId, Msg>
@@ -13819,7 +14073,7 @@ fn ui.app.Runner.invalidate_others<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>,
 fn ui.app.Runner.find_slot<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> Option<u64>
 fn ui.app.Runner.take_slot<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ix: u64) -> Option<ui.app.WindowSlot<WinId, Msg>>
 fn ui.app.Runner.restore_slot<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ix: u64, move lw: ui.app.WindowSlot<WinId, Msg>)
-fn ui.app.Runner.with_window<WinId: std.Eq, Msg>(mut r: ui.app.Runner<WinId, Msg>, id: WinId, body: |mut ui.Window| -> (),) -> bool
+fn ui.app.Runner.with_window<WinId: std.Eq, Msg>(mut r: ui.app.Runner<WinId, Msg>, id: WinId, body: (mut ui.Window) -> (),) -> bool
 fn ui.app.Runner.slot_id<WinId: std.Copy, Msg>(r: ui.app.Runner<WinId, Msg>, slot: u64) -> WinId
 fn ui.app.Runner.should_exit<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> bool
 fn ui.app.Runner.reconcile_windows<WinId: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<WinId, Msg>) needs { ui.WindowHost }
@@ -13851,9 +14105,9 @@ fn ui.app.Runner.take_slot_cmds<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, sl
 fn ui.app.Runner.advance_slot_send<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, slot: u64, floor: u64, move sink: ui.Cmds<Msg>,) -> Option<Msg>
 fn ui.app.Runner.abort_send<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, slot: u64, floor: u64)
 fn ui.app.Runner.sync_slot_clock<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, slot: u64) needs { ui.WindowHost }
-fn ui.app.Runner.send<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Storable>(mut r: ui.app.Runner<WinId, Msg>, mut state: S, id: WinId, move msg: Msg, on: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),) -> bool from {} needs { ui.WindowHost }
-fn ui.app.Runner.next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(mut r: ui.app.Runner<WinId, Msg>, mut state: S, shell: |S, mut ui.app.Shell<WinId, Msg>| -> (), draw: |WinId, S, mut ui.View<Msg>| -> (), update: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),) -> bool from {} needs { ui.WindowHost }
-fn ui.app.run<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S, draw: |S, mut ui.View<Msg>| -> (), on: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),) -> u8 from {} needs { ui.WindowHost }
+fn ui.app.Runner.send<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Storable>(mut r: ui.app.Runner<WinId, Msg>, mut state: S, id: WinId, move msg: Msg, on: (mut S, move Msg, mut ui.Cmds<Msg>) -> (),) -> bool from {} needs { ui.WindowHost }
+fn ui.app.Runner.next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(mut r: ui.app.Runner<WinId, Msg>, mut state: S, shell: (S, mut ui.app.Shell<WinId, Msg>) -> (), draw: (WinId, S, mut ui.View<Msg>) -> (), update: (mut S, move Msg, mut ui.Cmds<Msg>) -> (),) -> bool from {} needs { ui.WindowHost }
+fn ui.app.run<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S, draw: (S, mut ui.View<Msg>) -> (), on: (mut S, move Msg, mut ui.Cmds<Msg>) -> (),) -> u8 from {} needs { ui.WindowHost }
 struct ui.app.WinDecl<WinId> { id: WinId title_off: u64 title_len: u64 spec: ui.app.WindowSpec close_msg: Option<u64> = .None has_change: bool = false }
 struct ui.app.EveryDecl { name_off: u64 name_len: u64 interval_ns: u64 msg_idx: u64 }
 struct ui.app.AtDecl { name_off: u64 name_len: u64 deadline_ns: u64 msg_idx: u64 }
@@ -13871,7 +14125,7 @@ fn ui.app.Shell.finish_probe<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>) -> Op
 fn ui.app.Shell.window_with<WinId: std.Copy + std.Eq, Msg>(mut sh: ui.app.Shell<WinId, Msg>, id: WinId, title: str, spec: ui.app.WindowSpec)
 fn ui.app.Shell.window<WinId: std.Copy + std.Eq, Msg>(mut sh: ui.app.Shell<WinId, Msg>, id: WinId, title: str, w: f32, h: f32)
 fn ui.app.Shell.on_close<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, move msg: Msg)
-fn ui.app.Shell.on_change<WinId: std.Eq, Msg>(mut sh: ui.app.Shell<WinId, Msg>, send: |ui.WindowInfo| -> Msg)
+fn ui.app.Shell.on_change<WinId: std.Eq, Msg>(mut sh: ui.app.Shell<WinId, Msg>, send: ui.WindowInfo -> Msg)
 fn ui.app.Shell.on_quit<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, move msg: Msg)
 fn ui.app.Shell.every<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, name: str, duration: std.time.Duration, move msg: Msg)
 fn ui.app.Shell.at<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, name: str, deadline_ns: u64, move msg: Msg)
@@ -14047,7 +14301,7 @@ fn ui.Choice.count() -> u64
 fn ui.Choice.index(v: Self) -> u64
 fn ui.Choice.from_index(index: u64) -> Option<Self>
 fn ui.Choice.label(index: u64) -> str
-fn ui.derive_choice(s: std.meta.Schema) -> std.meta.DerivePlan
+fn ui.derive_choice(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused }
 const ui.desktop.MAX_CREDENTIAL_KEY_BYTES: u64 = 256u64
 const ui.desktop.MAX_CREDENTIAL_SECRET_BYTES: u64 = 65536u64
 enum ui.desktop.CredentialError { NotFound, InvalidKey, InvalidSecret, AccessDenied, Unsupported, Failed }
@@ -14129,14 +14383,14 @@ fn ui.desktop.MemoryDesktopCtrl.clipboard_png_history() -> Vec<Vec<u8>>
 fn ui.desktop.MemoryDesktopCtrl.reset()
 layer ui.desktop.Host.Memory: Host, MemoryDesktopCtrl
 extern service ui.desktop.DesktopSys
-fn ui.desktop.DesktopSys.open_files( title: [u8], prompt: [u8], dir: [u8], exts_nl: [u8], flags: u32, mut out_token: u64, mut out_len: u64, ) -> i32 = "blood_ui_desktop_open_files"
-fn ui.desktop.DesktopSys.save_file( title: [u8], prompt: [u8], dir: [u8], default_name: [u8], exts_nl: [u8], mut out_token: u64, mut out_len: u64, ) -> i32 = "blood_ui_desktop_save_file"
+fn ui.desktop.DesktopSys.open_files(title: [u8], prompt: [u8], dir: [u8], exts_nl: [u8], flags: u32, mut out_token: u64, mut out_len: u64,) -> i32 = "blood_ui_desktop_open_files"
+fn ui.desktop.DesktopSys.save_file(title: [u8], prompt: [u8], dir: [u8], default_name: [u8], exts_nl: [u8], mut out_token: u64, mut out_len: u64,) -> i32 = "blood_ui_desktop_save_file"
 fn ui.desktop.DesktopSys.result_copy(token: u64, mut out: [u8]) -> u64 = "blood_ui_desktop_result_copy"
 fn ui.desktop.DesktopSys.result_free(token: u64) = "blood_ui_desktop_result_free"
 fn ui.desktop.DesktopSys.set_dock_badge(has_label: u32, label: [u8]) -> i32 = "blood_ui_desktop_set_dock_badge"
 fn ui.desktop.DesktopSys.open_url(url: [u8]) -> i32 = "blood_ui_desktop_open_url"
 fn ui.desktop.DesktopSys.reveal_file(path: [u8]) -> i32 = "blood_ui_desktop_reveal_file"
-fn ui.desktop.DesktopSys.notify( title: [u8], body: [u8], has_subtitle: u32, subtitle: [u8], has_identifier: u32, identifier: [u8], ) -> i32 = "blood_ui_desktop_notify"
+fn ui.desktop.DesktopSys.notify(title: [u8], body: [u8], has_subtitle: u32, subtitle: [u8], has_identifier: u32, identifier: [u8],) -> i32 = "blood_ui_desktop_notify"
 fn ui.desktop.DesktopSys.dismiss_notification(identifier: [u8]) -> i32 = "blood_ui_desktop_dismiss_notification"
 fn ui.desktop.DesktopSys.poll_notification_click(mut out_token: u64, mut out_len: u64) -> i32 = "blood_ui_desktop_poll_notification_click"
 fn ui.desktop.DesktopSys.clipboard_read_files(mut out_token: u64, mut out_len: u64) -> i32 = "blood_ui_desktop_clipboard_read_files"
@@ -14162,6 +14416,7 @@ fn ui.doc.Document.redo_len(doc: Document) -> u64
 fn ui.doc.Document.len(doc: Document) -> u64
 fn ui.doc.Document.line_count(doc: Document) -> u64
 fn ui.doc.Document.push_text(doc: Document, mut out: str)
+fn ui.doc.Document.text(doc: Document) -> view str from { doc }
 fn ui.doc.Document.to_str(doc: Document) -> str
 fn ui.doc.Document.apply(mut doc: Document, base_rev: u64, edit: Edit) -> Option<EditDelta>
 fn ui.doc.boundary(text: str, at: u64, edge: Edge) -> u64
@@ -14202,7 +14457,7 @@ enum ui.checklist.Msg { Toggle(u64), Publish }
 struct ui.checklist.State { done: [bool; 4] = [true, true, true, false] published: bool = false }
 fn ui.checklist.draw(s: State, mut v: ui.View<Msg>)
 fn ui.checklist.on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
-fn ui.checklist.main() -> u8 needs { ui.WindowHost }
+fn ui.checklist.main() -> u8
 const ui.motion_lab.W: u64 = 980
 const ui.motion_lab.H: u64 = 640
 enum ui.motion_lab.Page { Carry, Disclosure, Sticky, Segmented, Presence, Flow, Stream }
@@ -14211,15 +14466,14 @@ enum ui.motion_lab.PillStyle { ScaleFade, PopLayout, Slide }
 enum ui.motion_lab.DiscCurve { Reflow, Swift, Snap }
 enum ui.motion_lab.SegMode { LeadTrail, Uniform, Snap }
 enum ui.motion_lab.Msg { SelectPage(Page) SetDraft(str) TogglePause, Scale(u32), StepFrame, Pref(ui.MotionPref), Quit CarrySend(bool), CarryBurst, CarryReset, ToggleCarry, SetCarryTall(bool) DiscToggle(u64), DiscAll(bool), SetDiscCurve(DiscCurve) SnapSticky(f32), SpringSticky(f32) SetSeg(u64), SetSegMode(SegMode) PillAdd, PillRemove, PillReverse, SetPillCurve(PillCurve), SetPillStyle(PillStyle) ToggleBlock, SetSpace(ui.motion.Space), ToggleTall, ToggleSnapOver StreamChunk, StreamReset, SetStreamRate(u32) }
-impl ui.App<Msg> for Lab
-fn ui.motion_lab.main() -> u8 needs { ui.WindowHost }
+impl ui.App<Msg> for ui.motion_lab.Lab
+fn ui.motion_lab.main() -> u8
 fn ui.motion_lab.run() -> u8 needs { ui.WindowHost }
 struct ui.settings_profile.Setting { title: str, detail: str, status: str }
 struct ui.settings_profile.Scene { rows: Vec<Setting>, headings: Vec<str>, memo: bool = false, checked: bool = false }
 const ui.settings_profile.TOGGLE_ROW: u64 = 5
 fn ui.settings_profile.scene(n: u64) -> Scene
 fn ui.settings_profile.card(mut v: ui.View<u64>, radius: f32) -> ui.StyleId
-impl ui.App<u64> for Scene
 fn ui.settings_profile.settings_rows(s: Scene, first: u64, end: u64, mut v: ui.View<u64>)
 fn ui.settings_profile.measure(n: u64, profile: bool) -> (u64, u64) needs { ui.WindowHost, std.sys.Stdio }
 fn ui.settings_profile.check_edge(runs: Vec<ui.engine.TextRun>, bytes: [u8], row: Setting)
@@ -14232,7 +14486,6 @@ enum ui.smoke.Msg { Fullscreen, Quit }
 struct ui.smoke.Smoke { image: ui.ImageId, live: ui.ImageId, fullscreens: u64 = 0u64 }
 struct ui.smoke.Wire { lit: f32 }
 fn ui.smoke.wire_paint(s: ui.smoke.Wire, mut c: ui.canvas.Ctx)
-impl ui.App<Msg> for Smoke
 fn ui.smoke.checker(side: u64) -> Vec<u8>
 fn ui.smoke.gradient_bgra(side: u64) -> Vec<u8>
 fn ui.smoke.main() -> u8
@@ -14316,7 +14569,7 @@ fn ui.bidi_class(cp: u32) -> u8
 fn ui.bidi_offsets(text: Vec<u8>, bytes: Vec<u64>, mut out: Vec<f32>) -> u64 needs { ui.SpanWidth }
 fn ui.host_field_offsets(host: u64, text: Vec<u8>, size_pt: f32, face: u64, bytes: Vec<u64>, mut out: Vec<f32>) -> u64 needs { ui.WindowHost }
 struct ui.Color { r: f32 g: f32 b: f32 a: f32 }
-impl std.Eq for Color
+impl std.Eq for ui.Color
 fn ui.Color.clear() -> ui.Color
 fn ui.srgb_u8_to_linear(v: u8) -> f32
 fn ui.linear_to_srgb_u8(v: f32) -> u8
@@ -14359,11 +14612,13 @@ const ui.engine.IMAGE_OVERLAY_BAND_MASK: u32 = 65280u32
 const ui.engine.MAX_OVERLAY_BAND: u32 = 255u32
 const ui.engine.QUAD_FIELD_MARK: u32 = 64u32
 const ui.engine.RUN_TRIM_CAP: u8 = 4u8
+const ui.engine.RUN_WRAP_HEIGHT_RATIO: f32 = 2.2
+fn ui.engine.text_run_is_wrapped(align: u8, size_pt: f32, rect_h: f32) -> bool
 const ui.engine.RUN_BANDED: u8 = 8u8
 const ui.engine.RUN_CLIP_INDEX: u8 = 64u8
 const ui.engine.ICON_CLIP_INDEX: u8 = 64u8
 enum ui.Glass { Flat, Surface, Pill }
-impl std.Eq for Glass
+impl std.Eq for ui.Glass
 enum ui.CornerShape { Sharp Rounded Squircle Capsule Circle }
 enum ui.TextAlign { Left, Center, Right }
 enum ui.TextTrim { None, Cap }
@@ -14480,6 +14735,7 @@ fn ui.engine.same_clip_bits(a: ui.engine.ClipRect, b: ui.engine.ClipRect) -> boo
 fn ui.engine.clip_hash(c: ui.engine.ClipRect) -> u64
 fn ui.engine.ClipIndex.seed(mut ix: ui.engine.ClipIndex, clips: Vec<ui.engine.ClipRect>, at: u64)
 fn ui.engine.ClipIndex.intern(mut ix: ui.engine.ClipIndex, mut clips: Vec<ui.engine.ClipRect>, c: ui.engine.ClipRect) -> u32
+fn ui.engine.alpha_u8(a: f32) -> u8
 fn ui.engine.theme_palette(theme: ui.tokens.Theme) -> ui.Theme
 fn ui.engine.paint_state(state: u8, focus_visible: bool) -> u8
 fn ui.engine.resolve_quad_border(st: ui.Style, state: u8 = 0u8) -> Option<ui.Color>
@@ -14491,7 +14747,9 @@ fn ui.engine.lin_y(c: ui.Color) -> f32
 const ui.engine.CARET_LUMA_THRESHOLD: f32 = 0.214
 const ui.engine.CARET_INK_ALPHA: f32 = 0.95
 fn ui.engine.caret_ink_for_luma(bg_lin: f32) -> ui.Color
+fn ui.engine.tint_alpha_u8(tint: ui.IconTint, alpha: f32) -> u8
 fn ui.engine.FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown: ui.engine.Shown)
+fn ui.engine.safe_clip(clip: ui.Rect) -> ui.Rect
 fn ui.engine.resolve_clip_slot(shown: ui.engine.Shown, node: u64, raw_ix: u32) -> ui.Rect
 fn ui.engine.resolve_band_clip(raw_ix: u32, cull_clip: ui.Rect) -> ui.Rect
 fn ui.engine.apply_quad_clip(q: ui.engine.QuadInst, clip: ui.Rect, radii: [f32; 4], mut fb: FrameBuffers) -> ui.engine.QuadInst
@@ -14508,22 +14766,33 @@ const ui.engine.RANK_GLYPH: u8 = 5u8
 struct ui.engine.BandBox { x0: f32 = 0.0 y0: f32 = 0.0 x1: f32 = 0.0 y1: f32 = 0.0 max_rank: u8 = 0u8 }
 struct ui.engine.LayerBand { band: u32 = 0u32 count: u32 = 0u32 boxes: [BandBox; 16] = [BandBox {}; 16] }
 struct ui.engine.DrawBands { base: LayerBand = LayerBand {} ov: LayerBand = LayerBand {} img_cur: u64 = 0u64 icon_cur: u64 = 0u64 ghost_icon_cur: u64 = 0u64 tri_cur: u64 = 0u64 ov_tri_start: u64 = 0u64 ov_tri_cur: u64 = 0u64 saw_ov_tri: bool = false tris_mixed: bool = false stroke_cur: u64 = 0u64 ov_stroke_start: u64 = 0u64 ov_stroke_cur: u64 = 0u64 saw_ov_stroke: bool = false strokes_mixed: bool = false clip_n: u64 = 0u64 }
+fn ui.engine.clip_aabb(x0: f32, y0: f32, x1: f32, y1: f32, clip: ui.Rect) -> (f32, f32, f32, f32)
 fn ui.engine.LayerBand.place(mut lb: LayerBand, rank: u8, x0: f32, y0: f32, x1: f32, y1: f32) -> u32
+fn ui.engine.band_current(bands: DrawBands, overlay: bool) -> u32
+fn ui.engine.band_place_aabb(mut bands: DrawBands, overlay: bool, rank: u8, x0: f32, y0: f32, x1: f32, y1: f32, clip: ui.Rect) -> u32
+fn ui.engine.band_place_rect(mut bands: DrawBands, overlay: bool, rank: u8, r: ui.Rect, clip: ui.Rect) -> u32
 fn ui.engine.quad_flags_for_band(band: u32, overlay: bool) -> u32
 fn ui.engine.quad_band_flags(mut bands: DrawBands, overlay: bool, r: ui.Rect, clip: ui.Rect, advance: bool) -> u32
 fn ui.engine.push_shifted_strokes(src: Vec<StrokeInst>, rec: ui.canvas.Rec, shown: ui.engine.Shown, mut bands: DrawBands, mut dst: Vec<StrokeInst>)
+fn ui.engine.tri_node_at(shown: ui.engine.Shown, idx: u64) -> u64
+fn ui.engine.is_glass_style(st: ui.Style) -> bool
+enum ui.engine.FocusRing { Off, On }
+enum ui.engine.SurfaceBody { Absent, Present }
+fn ui.engine.surface_reach(st: ui.Style, at: ui.Rect, alpha: f32, focus: FocusRing, body: SurfaceBody) -> ui.Rect
 fn ui.engine.inset_rect(at: ui.Rect, pad: ui.Insets) -> ui.Rect
 struct ui.engine.EncodeAt { row: u64 = 0, binding: u64 = 0, slide: u64 = 0, field_slide: u64 = 0 }
 fn ui.engine.encode_through(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme, gctx: GhostTextCtx, end: u64, mut cur: EncodeAt, mut bands: DrawBands, mut fb: FrameBuffers)
 fn ui.engine.encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme, mut fb: ui.engine.FrameBuffers)
 enum ui.Pin { Start, Center, End }
-struct ui.PaintRect { at: Rect fill: Color radius: f32 = 0.0 pin_x: Pin = .Start pin_y: Pin = .Start border_w: f32 = 0.0 border_color: Color = Color.clear() }
+struct ui.PaintRect { at: Rect fill: Color radius: f32 = 0.0 pin_x: Pin = .Start pin_y: Pin = .Start border_w: f32 = 0.0 border_color: Color = Color.clear() material: u32 = 0u32 }
 fn ui.Pin.offset(p: Pin, room: f32) -> f32
 const ui.PAINT_HALF_MAX: f32 = 65504.0
 fn ui.paint_bounds_ok(r: Rect) -> bool
 fn ui.paint_color_ok(c: Color, opacity: f32) -> bool
 fn ui.normalized_border(p: PaintRect) -> (f32, Color)
+fn ui.PaintRect.emits(p: PaintRect, border_w: f32) -> bool
 fn ui.PaintRect.valid(p: PaintRect) -> bool
+fn ui.engine.is_material_kind(kind: u32) -> bool
 fn ui.engine.emit_paint_rect(p: ui.PaintRect, i: u64, s: ui.engine.Shown, own_clip: bool, mut bands: DrawBands, mut fb: FrameBuffers)
 struct ui.engine.PaintAt { node: u32, mark: ui.PaintRect, caret_ink: bool = false }
 fn ui.View.paint_rect<Msg>(mut v: View<Msg>, mark: ui.PaintRect) -> bool
@@ -14535,7 +14804,7 @@ fn ui.View.paint_text<Msg>(mut v: ui.View<Msg>, text: str, mark: ui.PaintText) -
 fn ui.Scene.reserve_paint_text<Msg>(mut w: ui.Scene<Msg>, count: u64)
 const ui.engine.FLIGHTS: u64 = 8
 struct ui.engine.NativeFlight { fence: ui.render_plan.Fence, token: u64 }
-struct ui.engine.RenderQueue { plan: ui.render_plan.RenderPlan priv leases: ui.render_plan.LeaseTracker priv slots: Vec<Option<ui.render_plan.Texture>> priv native: Vec<NativeFlight> error: Option<ui.render_plan.PlanError> = .None priv build_error: Option<ui.render_plan.PlanError> = .None priv auto_plan: bool = false }
+struct ui.engine.RenderQueue { plan: ui.render_plan.RenderPlan priv leases: ui.render_plan.LeaseTracker priv slots: Vec<Option<ui.render_plan.Texture>> priv native: Vec<NativeFlight> error: Option<ui.render_plan.PlanError> = .None priv empty_slots: u64 = 0 priv build_error: Option<ui.render_plan.PlanError> = .None priv auto_plan: bool = false }
 fn ui.engine.RenderQueue.new(device_gen: u64) -> RenderQueue
 fn ui.engine.RenderQueue.bind_external(mut q: RenderQueue, slot: ui.ExternalSlot) -> Option<ui.render_plan.Texture>
 fn ui.engine.RenderQueue.retire_external(mut q: RenderQueue, texture: ui.render_plan.Texture) -> bool
@@ -14677,10 +14946,10 @@ fn ui.WindowHost.set_overlay_hits(host: u64, rects: [ui.engine.ClipRect], blocki
 fn ui.WindowHost.toggle_fullscreen(host: u64) -> u64 = "blood_ui_toggle_fullscreen"
 fn ui.WindowHost.post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
 fn ui.WindowHost.poll(host: u64, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 = "blood_ui_poll"
-fn ui.WindowHost.poll_live( host: u64, wait_ms: u64, mut ev: [ui.engine.HostEvent], on_live: Option<std.ffi.CFn<ui.LiveEventCAbi>>, ctx: u64, ) -> u64 = "blood_ui_poll_live"
+fn ui.WindowHost.poll_live(host: u64, wait_ms: u64, mut ev: [ui.engine.HostEvent], on_live: Option<std.ffi.CFn<ui.LiveEventCAbi>>, ctx: u64,) -> u64 = "blood_ui_poll_live"
 fn ui.WindowHost.wait(wait_ms: u64) = "blood_ui_wait"
 fn ui.WindowHost.live_relayout_sym() -> std.ffi.CFn<ui.LiveEventCAbi>
-fn ui.WindowHost.present_frame( host: u64, quads: [ui.engine.QuadInst], tris: [ui.engine.TriInst], icons: [ui.engine.IconRun], runs: [ui.engine.TextRun], text_bytes: [u8], strokes: [ui.engine.StrokeInst], images: [ui.engine.ImageInst], clips: [ui.engine.ClipRect], flags: u64, sidebar_w_milli: u64, ) -> u64 = "blood_ui_present_frame"
+fn ui.WindowHost.present_frame(host: u64, quads: [ui.engine.QuadInst], tris: [ui.engine.TriInst], icons: [ui.engine.IconRun], runs: [ui.engine.TextRun], text_bytes: [u8], strokes: [ui.engine.StrokeInst], images: [ui.engine.ImageInst], clips: [ui.engine.ClipRect], flags: u64, sidebar_w_milli: u64,) -> u64 = "blood_ui_present_frame"
 fn ui.WindowHost.gpu_fence(host: u64, token: u64) -> u64 = "blood_ui_gpu_fence"
 fn ui.WindowHost.font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 = "blood_ui_font"
 fn ui.WindowHost.field_offsets(host: u64, text: [u8], size_pt: f32, face: u64, bytes: [u64], mut out: [f32]) -> u64 = "blood_ui_field_offsets"
@@ -14725,7 +14994,7 @@ extern service ui.MacUnsafeHost
 fn ui.MacUnsafeHost.set_external_texture(host: u64, slot: u64, kind: u64, object: u64, flags: u64) -> u64 = "blood_mac_set_external_texture"
 fn ui.host_capabilities() -> ui.Capabilities needs { ui.WindowHost }
 fn ui.host_abi_c_header() -> str
-impl std.Eq for LayoutSource
+impl std.Eq for ui.engine.LayoutSource
 struct ui.engine.HostProbe { font: ui.Font width: Option<f32> ink: GlyphMetrics len: u32 bytes: [u8; 96] = [0u8; 96] }
 struct ui.engine.HostMemo { source: Option<ui.engine.HostText> = .None entries: Vec<HostProbe> = [] limit: u64 next: u64 active: bool = false outline: Option<ui.OutlineText> = .None }
 fn ui.engine.HostMemo.new(cap: u64) -> HostMemo
@@ -14736,16 +15005,20 @@ fn ui.engine.HostMemo.find(m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, w
 fn ui.engine.HostMemo.record(mut m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width: Option<f32>, ink: GlyphMetrics) requires bytes.len <= HOST_MEMO_MAX_BYTES
 fn ui.engine.place_host(d: Decl, vw: f32, vh: f32, sh: ui.Window, mut laid: Laid) needs { ui.WindowHost }
 fn ui.engine.place_frame_host(d: Decl, vw: f32, vh: f32, sh: ui.Window, motion: Tracks, now: u64, mut sizes: SizeInputs, mut laid: Laid,) needs { ui.WindowHost }
-fn ui.Scene.step_host_with<A, Msg: std.Storable>(mut w: Scene<Msg>, app: A, mut sh: ui.Window, draw: |A, mut ui.View<Msg>| -> () from { draw },) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_host_with<A, Msg: std.Storable>(mut w: Scene<Msg>, app: A, mut sh: ui.Window, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind needs { ui.WindowHost }
 fn ui.Scene.step_host<A: App<Msg>, Msg>(mut w: Scene<Msg>, app: A, mut sh: ui.Window) -> ui.engine.FrameKind needs { ui.WindowHost }
 fn ui.Scene.step_host_deferred<A: App<Msg>, Msg>(mut w: Scene<Msg>, app: A, mut sh: ui.Window) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host_with_deferred<A, Msg: std.Storable>(mut w: Scene<Msg>, app: A, mut sh: ui.Window, draw: |A, mut ui.View<Msg>| -> () from { draw },) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_outline_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: Scene<Msg>, app: A, mut shell: S, text: ui.OutlineText, draw: |A, mut ui.View<Msg>| -> () from { draw },) -> ui.engine.FrameKind
+fn ui.Scene.step_host_with_deferred<A, Msg: std.Storable>(mut w: Scene<Msg>, app: A, mut sh: ui.Window, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_outline_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: Scene<Msg>, app: A, mut shell: S, text: ui.OutlineText, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind
 fn ui.Scene.step_outline<A: App<Msg>, Msg, S: ui.engine.Backend>(mut w: Scene<Msg>, app: A, mut shell: S, text: ui.OutlineText) -> ui.engine.FrameKind
 struct ui.engine.HostText { handle: u64 = 0u64 fallback_adv: f32 = 7.8 fontset_rev: u64 = 0u64 }
 fn ui.engine.HostText.headless() -> ui.engine.HostText
 fn ui.Window.host_text(sh: ui.Window) -> ui.engine.HostText
 fn ui.Window.font_metrics(sh: ui.Window, size_pt: f32, face: u8) -> Option<ui.FontMetrics> needs { ui.WindowHost }
+service ui.engine.HostTextProbe
+fn ui.engine.HostTextProbe.measure(handle: u64, text: [u8], size_pt: f32, face: u8) -> f32
+fn ui.engine.HostTextProbe.metrics(handle: u64, size_pt: f32, face: u8) -> Option<ui.FontMetrics>
+layer ui.engine.HostTextProbe.Live: HostTextProbe needs { ui.WindowHost }
 fn ui.engine.txa_metrics_from_host(got: u64, slots: [f32], sc: f32) -> ui.FontMetrics
 fn ui.next_utf8_cluster(bytes: [u8], at: u64, limit: u64) -> u64
 fn ui.utf8_scalar(bytes: [u8], at: u64, limit: u64) -> (u32, u64)
@@ -14753,8 +15026,12 @@ fn ui.prev_utf8_cluster(bytes: [u8], base: u64, at: u64) -> u64
 fn ui.snap_utf8_cluster(bytes: [u8], base: u64, limit: u64, at: u64) -> u64
 fn ui.engine.host_fallback_width(fallback_adv: f32, sc: f32, text: [u8]) -> f32
 fn ui.engine.HostText.line(t: ui.engine.HostText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics needs { ui.WindowHost }
+fn ui.engine.HostText.wrap_with(t: ui.engine.HostText, font: ui.Font, bytes: [u8], at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics needs { ui.engine.HostTextProbe }
 fn ui.engine.HostText.wrap(t: ui.engine.HostText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics needs { ui.WindowHost }
 fn ui.engine.HostText.empty(t: ui.engine.HostText, font: ui.Font) -> ui.engine.GlyphMetrics needs { ui.WindowHost }
+fn ui.engine.expand_single_line_runs_with(t: ui.engine.HostText, runs: [ui.engine.TextRun], bytes: [u8], clips: [ui.engine.ClipRect], max_run_dp: f32, max_runs: u64, mut out: Vec<ui.engine.TextRun>,) -> bool needs { ui.engine.HostTextProbe }
+fn ui.engine.expand_frame_runs_with(t: ui.engine.HostText, runs: [ui.engine.TextRun], bytes: [u8], clips: [ui.engine.ClipRect], max_run_dp: f32, max_runs: u64, ellipsize: bool, mut out: Vec<ui.engine.TextRun>, mut frame_bytes: Vec<u8>,) -> bool needs { ui.engine.HostTextProbe }
+fn ui.engine.expand_single_line_runs(t: ui.engine.HostText, runs: [ui.engine.TextRun], bytes: [u8], clips: [ui.engine.ClipRect], max_run_dp: f32, max_runs: u64, mut out: Vec<ui.engine.TextRun>,) -> bool needs { ui.WindowHost }
 service ui.engine.HostTextOps
 fn ui.engine.HostTextOps.line(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> Option<ui.engine.GlyphMetrics>
 fn ui.engine.HostTextOps.wrap(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> Option<ui.engine.GlyphMetrics>
@@ -14843,7 +15120,7 @@ fn ui.audit_check_fade(r: ui.Rect, vis: ui.Rect, band: ui.Rect, scroll_y: f32, m
 fn ui.audit_selection_limit(it: ui.AuditItem, idx: u64, panes: [ui.AuditPane], item_pane: [i32], cfg: ui.AuditConfig) -> ui.Rect
 fn ui.audit_item_visible(it: ui.AuditItem, idx: u64, panes: [ui.AuditPane], item_pane: [i32]) -> ui.Rect
 fn ui.audit_frame_panes(fb: ui.engine.FrameBuffers, extra_icons: [ui.engine.IconRun], run_advances: [f32], items: [ui.AuditItem], panes: [ui.AuditPane], quad_pane: [i32], icon_pane: [i32], extra_icon_pane: [i32], image_pane: [i32], run_pane: [i32], item_pane: [i32], cfg: ui.AuditConfig, mut out: Vec<ui.AuditWarning>,)
-enum ui.LayoutRule { PillPadAsymmetry, RowAlignmentDrift, ContentOverflow, ClipSlice, ZeroSizeInteractive, TinyHitTarget, SiblingOverlap, DuplicateSiblingKey, ViewportRead, TextBelow6pt, SquircleClip, ConcentricRadius, RedundantOverdraw, FocusInHiddenFade, LowContrast, HoverLayoutShift, AuditDefect { kind: ui.AuditKind } }
+enum ui.LayoutRule { PillPadAsymmetry, RowAlignmentDrift, ContentOverflow, ClipSlice, ZeroSizeInteractive, TinyHitTarget, SiblingOverlap, DuplicateSiblingKey, ViewportRead, TextBelow6pt, SquircleClip, ConcentricRadius, RedundantOverdraw, FocusInHiddenFade, LowContrast, HoverLayoutShift, CanvasOverflow, AuditDefect { kind: ui.AuditKind } }
 fn ui.LayoutRule.slug(r: ui.LayoutRule) -> str
 struct ui.LayoutFinding { rule: ui.LayoutRule, node: u32, other: u32, detail: str, rect: ui.Rect, target_rect: ui.Rect, measured: f32 = 0.0, limit: f32 = 0.0 }
 const ui.MIN_TEXT_PT: f32 = 6.0
@@ -14901,7 +15178,7 @@ fn ui.FakeShell.set_cursor(mut sh: ui.FakeShell, cursor: ui.PointerCursor)
 impl ui.engine.Backend for ui.FakeShell
 struct ui.Tape { steps: Vec<ui.Input> }
 struct ui.TapeRun { kinds: Vec<ui.engine.FrameKind>, allocs: Vec<u64>, a11y: Vec<u64> }
-fn ui.Tape.run_with<A, Msg: std.Clone + std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(t: ui.Tape, mut w: ui.Scene<Msg>, mut app: A, mut shell: S, text: T, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },) -> ui.TapeRun
+fn ui.Tape.run_with<A, Msg: std.Clone + std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(t: ui.Tape, mut w: ui.Scene<Msg>, mut app: A, mut shell: S, text: T, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> ui.TapeRun
 fn ui.Tape.run<A: ui.App<Msg>, Msg: std.Clone, S: ui.engine.Backend, T: ui.engine.TextSystem>(t: ui.Tape, mut w: ui.Scene<Msg>, mut app: A, mut shell: S, text: T) -> ui.TapeRun
 fn ui.TapeRun.kinds_text(r: ui.TapeRun) -> str
 fn ui.TapeRun.a11y_text(r: ui.TapeRun) -> str
@@ -14955,7 +15232,7 @@ fn ui.KeyRouter.bindings(r: ui.KeyRouter) -> [ui.KeyBinding]
 fn ui.KeyRouter.resolve(r: ui.KeyRouter, chord: ui.KeyChord, is_repeat: bool, contexts: ui.KeyContextStack) -> Option<u32>
 enum ui.KeyRoutePhase { Capture Target Bubble }
 struct ui.KeyRouteStep { pub node: u32 pub phase: ui.KeyRoutePhase }
-fn ui.dispatch_key_route(path: [u32], visit: |ui.KeyRouteStep| -> ui.KeyOutcome) -> ui.KeyOutcome
+fn ui.dispatch_key_route(path: [u32], visit: ui.KeyRouteStep -> ui.KeyOutcome) -> ui.KeyOutcome
 enum ui.FocusModality { Programmatic Pointer Keyboard }
 impl std.Default for ui.FocusModality
 fn ui.FocusModality.shows_focus_ring(m: ui.FocusModality) -> bool
@@ -14969,7 +15246,7 @@ fn ui.FocusManager.enqueue(mut m: ui.FocusManager, cmd: ui.FocusCmd) -> bool
 fn ui.FocusManager.pending(m: ui.FocusManager) -> u64
 fn ui.FocusManager.queue_cap(m: ui.FocusManager) -> u64
 fn ui.FocusManager.reset_queue(mut m: ui.FocusManager)
-fn ui.FocusManager.flush(mut m: ui.FocusManager, is_valid: |u32| -> bool) -> ui.FocusChange
+fn ui.FocusManager.flush(mut m: ui.FocusManager, is_valid: u32 -> bool) -> ui.FocusChange
 enum ui.ScrollUnit { Pixels Lines Pages }
 impl std.Default for ui.ScrollUnit
 struct ui.ScrollEvent { pub dx_pt64: i64 pub dy_pt64: i64 pub x_pt64: i64 pub y_pt64: i64 pub mods: u16 = 0u16 pub unit: ui.ScrollUnit = ui.ScrollUnit.Pixels pub phase: ui.ScrollPhase = ui.ScrollPhase.None pub momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None pub precise: bool = false }
@@ -14998,14 +15275,23 @@ fn ui.DragController.move_to(mut c: ui.DragController, x: i64, y: i64, hover_zon
 fn ui.DragController.drop(mut c: ui.DragController, x: i64, y: i64) -> ui.DragPhase
 fn ui.DragController.cancel(mut c: ui.DragController) -> ui.DragPhase
 fn ui.DragController.clear(mut c: ui.DragController)
-struct ui.ios.Surface<Msg> { window: ui.Scene<Msg> shell: ui.Window priv last_a11y_focus: ui.Id = ui.Id.none() }
+const ui.ios.REQ_WANTS_FRAME: u32 = 1u32
+const ui.ios.REQ_WANTS_KEYBOARD: u32 = 2u32
+const ui.ios.REQ_SNAPSHOT: u32 = 4u32
+const ui.ios.REQ_DRAGGING: u32 = 16u32
+const ui.ios.EV_SELECT: u32 = 256u32
+struct ui.ios.Surface<Msg> { window: ui.Scene<Msg> shell: ui.Window platform_semantics: bool = true priv last_a11y_focus: ui.Id = ui.Id.none() priv revealed_focus: ui.Id = ui.Id.none() priv revealed_h: f32 = 0.0 priv expanded_text: Vec<u8> = [] priv expanded_runs: Vec<ui.engine.TextRun> = [] priv unshown: bool = false }
 fn ui.ios.Surface.new<Msg>(capacity: u64, theme: ui.tokens.Theme) -> Surface<Msg>
 fn ui.ios.cancel<Msg>(mut w: ui.Scene<Msg>)
 fn ui.ios.route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent)
-fn ui.ios.route_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },)
+fn ui.ios.route_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
 fn ui.ios.visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>)
 fn ui.ios.Surface.frame<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, handle: u64) needs { ui.WindowHost }
-fn ui.ios.Surface.frame_with<A, Msg: std.Storable>(mut s: Surface<Msg>, app: A, handle: u64, draw: |A, mut ui.View<Msg>| -> () from { draw },) needs { ui.WindowHost }
+fn ui.ios.Surface.frame_single_line<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, handle: u64, max_run_dp: f32, max_runs: u64,) needs { ui.WindowHost }
+fn ui.ios.Surface.step_hidden<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, handle: u64) needs { ui.WindowHost }
+fn ui.ios.Surface.show_single_line<Msg>(mut s: Surface<Msg>, handle: u64, max_run_dp: f32, max_runs: u64) needs { ui.WindowHost }
+fn ui.ios.Surface.frame_with<A, Msg: std.Storable>(mut s: Surface<Msg>, app: A, handle: u64, draw: (A, mut ui.View<Msg>) -> () from { draw },) needs { ui.WindowHost }
+fn ui.ios.Surface.frame_single_line_with<A, Msg: std.Storable>(mut s: Surface<Msg>, app: A, handle: u64, max_run_dp: f32, max_runs: u64, draw: (A, mut ui.View<Msg>) -> () from { draw },) needs { ui.WindowHost }
 fn ui.ios.Surface.requests<Msg>(s: Surface<Msg>, editor_bytes: u32, dirty: bool) -> u32 requires editor_bytes <= 0xFFFFFF
 const ui.kit.ACCORDION_MAX_SECTIONS: u64 = 64u64
 enum ui.kit.AccordionMode { Single Multiple }
@@ -15017,7 +15303,7 @@ fn ui.kit.AccordionState.open(mut state: AccordionState, index: u64) -> bool
 fn ui.kit.AccordionState.close(mut state: AccordionState, index: u64) -> bool
 fn ui.kit.AccordionState.toggle(mut state: AccordionState, index: u64) -> bool
 fn ui.kit.AccordionState.collapse_all(mut state: AccordionState) -> bool
-fn ui.kit.accordion_section<Msg>(mut v: ui.View<Msg>, key: str, title: str, index: u64, state: AccordionState, theme: ui.tokens.Theme, move on_toggle: Msg, body: |mut ui.View<Msg>| -> (),)
+fn ui.kit.accordion_section<Msg>(mut v: ui.View<Msg>, key: str, title: str, index: u64, state: AccordionState, theme: ui.tokens.Theme, move on_toggle: Msg, body: (mut ui.View<Msg>) -> (),)
 const ui.kit.DEFAULT_AVATAR_PT: f32 = 28.0
 enum ui.kit.AvatarShape { Circle, Rounded }
 fn ui.kit.avatar_size(size_pt: f32) -> f32
@@ -15036,20 +15322,20 @@ fn ui.kit.button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: ButtonSty
 fn ui.kit.kit_button_fill_states(bg: ui.Color, fg: ui.Color) -> (Option<ui.Color>, Option<ui.Color>)
 fn ui.kit.icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, size: ButtonSize, kind: ButtonKind, theme: ui.tokens.Theme, move msg: Msg)
 enum ui.kit.CardTone { Default Elevated Outlined Subtle }
-fn ui.kit.card_toned<Msg>(mut v: ui.View<Msg>, key: str, tone: CardTone, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> (),)
-fn ui.kit.card_titled<Msg>(mut v: ui.View<Msg>, key: str, title: str, subtitle: str, tone: CardTone, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> (),)
+fn ui.kit.card_toned<Msg>(mut v: ui.View<Msg>, key: str, tone: CardTone, theme: ui.tokens.Theme, body: (mut ui.View<Msg>) -> (),)
+fn ui.kit.card_titled<Msg>(mut v: ui.View<Msg>, key: str, title: str, subtitle: str, tone: CardTone, theme: ui.tokens.Theme, body: (mut ui.View<Msg>) -> (),)
 enum ui.kit.CheckState { Unchecked, Checked, Indeterminate }
 fn ui.kit.checkbox<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: CheckState, move msg: Msg, theme: ui.tokens.Theme)
 fn ui.kit.segment_item<Msg>(mut v: ui.View<Msg>, lbl: str, width: f32, selected: bool, theme: ui.tokens.Theme, move msg: Msg)
-fn ui.kit.segments_shell<Msg>(mut v: ui.View<Msg>, key: str, count: u64, choice: u64, width: f32, theme: ui.tokens.Theme, items: |mut ui.View<Msg>, f32| -> (),)
-fn ui.kit.segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, width: f32, theme: ui.tokens.Theme, pick: |u64| -> Msg)
-fn ui.kit.field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg)
-fn ui.kit.dialog<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, open: bool, title: str, theme: ui.tokens.Theme, move on_close: Msg, body: |mut ui.View<Msg>| -> (),)
+fn ui.kit.segments_shell<Msg>(mut v: ui.View<Msg>, key: str, count: u64, choice: u64, width: f32, theme: ui.tokens.Theme, items: (mut ui.View<Msg>, f32) -> (),)
+fn ui.kit.segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, width: f32, theme: ui.tokens.Theme, pick: u64 -> Msg)
+fn ui.kit.field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, theme: ui.tokens.Theme, send: (move ui.FieldChange) -> Msg)
+fn ui.kit.dialog<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, open: bool, title: str, theme: ui.tokens.Theme, move on_close: Msg, body: (mut ui.View<Msg>) -> (),)
 enum ui.kit.DividerOrientation { Horizontal, Vertical }
 fn ui.kit.divider_oriented<Msg>(mut v: ui.View<Msg>, key: str, orientation: DividerOrientation, theme: ui.tokens.Theme,)
 enum ui.kit.DrawerEdge { Left, Right, Top, Bottom }
 struct ui.kit.DrawerSpec { pub edge: DrawerEdge = .Right pub size: f32 = 360.0 pub dismiss_on_scrim: bool = true pub dismiss_on_escape: bool = true }
-fn ui.kit.drawer<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, open: bool, title: str, theme: ui.tokens.Theme, spec: DrawerSpec, move on_close: Msg, body: |mut ui.View<Msg>| -> (),)
+fn ui.kit.drawer<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, open: bool, title: str, theme: ui.tokens.Theme, spec: DrawerSpec, move on_close: Msg, body: (mut ui.View<Msg>) -> (),)
 enum ui.kit.FeedbackTone { Info Ok Warn Danger }
 fn ui.kit.callout<Msg>(mut v: ui.View<Msg>, key: str, tone: FeedbackTone, title: str, message: str, theme: ui.tokens.Theme,)
 fn ui.kit.toast<Msg>(mut v: ui.View<Msg>, key: str, tone: FeedbackTone, message: str, dismiss_label: str, theme: ui.tokens.Theme, move on_dismiss: Option<Msg>,)
@@ -15070,7 +15356,7 @@ fn ui.kit.MenuState.move_next(mut s: MenuState, entries: [MenuEntry]) -> bool
 fn ui.kit.MenuState.move_prev(mut s: MenuState, entries: [MenuEntry]) -> bool
 fn ui.kit.MenuState.select_highlighted(s: MenuState, entries: [MenuEntry]) -> Option<u32>
 fn ui.kit.MenuState.typeahead(mut s: MenuState, entries: [MenuEntry], query: str) -> bool
-fn ui.kit.menu_with<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, state: MenuState, entries: [MenuEntry], theme: ui.tokens.Theme, config: MenuConfig, move on_close: Msg, on_select: |u32| -> Msg,)
+fn ui.kit.menu_with<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, state: MenuState, entries: [MenuEntry], theme: ui.tokens.Theme, config: MenuConfig, move on_close: Msg, on_select: u32 -> Msg,)
 enum ui.kit.PopoverAlign { Start Center End }
 impl std.Default for ui.kit.PopoverAlign
 enum ui.kit.PopoverSide { Top Bottom Left Right }
@@ -15085,12 +15371,12 @@ fn ui.kit.popover_close(mut s: PopoverState)
 fn ui.kit.popover_toggle(mut s: PopoverState)
 fn ui.kit.PopoverState.toggle(mut s: PopoverState)
 fn ui.kit.PopoverState.close(mut s: PopoverState)
-fn ui.kit.popover<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, open: bool, theme: ui.tokens.Theme, config: PopoverConfig, move on_close: Msg, body: |mut ui.View<Msg>| -> (),)
+fn ui.kit.popover<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, open: bool, theme: ui.tokens.Theme, config: PopoverConfig, move on_close: Msg, body: (mut ui.View<Msg>) -> (),)
 fn ui.kit.progress_bar<Msg>(mut v: ui.View<Msg>, key: str, value: f32, width: f32, theme: ui.tokens.Theme)
 fn ui.kit.meter<Msg>(mut v: ui.View<Msg>, key: str, value: f32, warn_at: f32, danger_at: f32, width: f32, theme: ui.tokens.Theme)
 fn ui.kit.spinner<Msg>(mut v: ui.View<Msg>, key: str, size_pt: f32, color: ui.Color)
 fn ui.kit.radio_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg, theme: ui.tokens.Theme)
-fn ui.kit.radio_group<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], selected: u64, theme: ui.tokens.Theme, pick: |u64| -> Msg)
+fn ui.kit.radio_group<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], selected: u64, theme: ui.tokens.Theme, pick: u64 -> Msg)
 struct ui.kit.Brake { from: f32, speed: f32, elapsed: f32, span: f32 }
 struct ui.kit.Wheel { phase: ui.motion.Value reveal: ui.motion.Value delay: f32 = 0.0 brake: Option<Brake> = .None }
 struct ui.kit.Odometer { wheels: Vec<Wheel> target: u64 label: str duration: f32 spring: ui.motion.Spring }
@@ -15112,28 +15398,28 @@ struct ui.kit.NumberType { column: f32 height: f32 size: f32 color: ui.Color ove
 fn ui.kit.NumberType.from_theme(theme: ui.tokens.Theme, size: f32) -> NumberType
 fn ui.kit.face<Msg>(mut v: ui.View<Msg>, key: str, digit: u64, offset: f32, f: NumberType)
 fn ui.kit.rolling_number<Msg>(mut v: ui.View<Msg>, key: str, o: Odometer, f: NumberType)
-fn ui.kit.segments_of<C: ui.Choice, Msg>(mut v: ui.View<Msg>, key: str, choice: C, width: f32, theme: ui.tokens.Theme, pick: |C| -> Msg from {},)
-fn ui.kit.select<Msg>(mut v: ui.View<Msg>, key: str, placeholder: str, options: [str], selected: Option<u64>, open: bool, theme: ui.tokens.Theme, move on_toggle: Msg, pick: |u64| -> Msg,)
-fn ui.kit.menu<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], theme: ui.tokens.Theme, pick: |u64| -> Msg)
+fn ui.kit.segments_of<C: ui.Choice, Msg>(mut v: ui.View<Msg>, key: str, choice: C, width: f32, theme: ui.tokens.Theme, pick: C -> Msg from {},)
+fn ui.kit.select<Msg>(mut v: ui.View<Msg>, key: str, placeholder: str, options: [str], selected: Option<u64>, open: bool, theme: ui.tokens.Theme, move on_toggle: Msg, pick: u64 -> Msg,)
+fn ui.kit.menu<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], theme: ui.tokens.Theme, pick: u64 -> Msg)
 const ui.kit.DEFAULT_SKELETON_LINE_PT: f32 = 12.0
 fn ui.kit.skeleton_fill(theme: ui.tokens.Theme) -> ui.Color
 fn ui.kit.skeleton<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, radius: f32, theme: ui.tokens.Theme,)
 fn ui.kit.skeleton_lines<Msg>(mut v: ui.View<Msg>, key: str, count: u64, line_h: f32, gap: f32, theme: ui.tokens.Theme,)
-fn ui.kit.accordion<Msg>(mut v: ui.View<Msg>, key: str, title: str, expanded: bool, theme: ui.tokens.Theme, move on_toggle: Msg, body: |mut ui.View<Msg>| -> (),)
+fn ui.kit.accordion<Msg>(mut v: ui.View<Msg>, key: str, title: str, expanded: bool, theme: ui.tokens.Theme, move on_toggle: Msg, body: (mut ui.View<Msg>) -> (),)
 struct ui.kit.SliderSpec { pub min: f32 = 0.0 pub max: f32 = 1.0 pub step: f32 = 0.0 pub width: f32 = 180.0 pub disabled: bool = false }
 fn ui.kit.slider_clamp(value: f32, spec: SliderSpec) -> f32
 fn ui.kit.slider_snap(value: f32, spec: SliderSpec) -> f32
 fn ui.kit.slider_ratio(value: f32, spec: SliderSpec) -> f32
 fn ui.kit.slider_from_ratio(ratio: f32, spec: SliderSpec) -> f32
 fn ui.kit.slider_step_by(value: f32, delta: i64, spec: SliderSpec) -> f32
-fn ui.kit.slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, value: f32, spec: SliderSpec, theme: ui.tokens.Theme, on_change: |f32| -> Msg,)
+fn ui.kit.slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, value: f32, spec: SliderSpec, theme: ui.tokens.Theme, on_change: f32 -> Msg,)
 fn ui.kit.kit_theme(theme: ui.tokens.Theme) -> ui.Theme
 fn ui.kit.kit_status_color(theme: ui.tokens.Theme, kind: FeedbackTone) -> ui.Color
 fn ui.kit.divider_h<Msg>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme)
 fn ui.kit.divider_v<Msg>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme)
 fn ui.kit.section_heading<Msg>(mut v: ui.View<Msg>, key: str, title: str, theme: ui.tokens.Theme)
-fn ui.kit.card<Msg>(mut v: ui.View<Msg>, key: str, pad: f32, gap: f32, radius: f32, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ())
-fn ui.kit.panel<Msg>(mut v: ui.View<Msg>, key: str, pad: f32, gap: f32, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ())
+fn ui.kit.card<Msg>(mut v: ui.View<Msg>, key: str, pad: f32, gap: f32, radius: f32, theme: ui.tokens.Theme, body: (mut ui.View<Msg>) -> ())
+fn ui.kit.panel<Msg>(mut v: ui.View<Msg>, key: str, pad: f32, gap: f32, theme: ui.tokens.Theme, body: (mut ui.View<Msg>) -> ())
 struct ui.kit.SwitchSize { w: f32, h: f32, thumb_w: f32 }
 const ui.kit.REGULAR_SWITCH: SwitchSize = SwitchSize { w: 44.0, h: 20.0, thumb_w: 26.0 }
 const ui.kit.COMPACT_SWITCH: SwitchSize = SwitchSize { w: 36.0, h: 22.0, thumb_w: 18.0 }
@@ -15149,7 +15435,7 @@ fn ui.kit.SwitchTrack.drive(mut t: SwitchTrack, checked: bool, clock: SwitchCloc
 fn ui.kit.switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg, theme: ui.tokens.Theme)
 fn ui.kit.switch_compact<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg, theme: ui.tokens.Theme)
 enum ui.kit.TabVariant { Underline Pill }
-fn ui.kit.tabs<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, variant: TabVariant, theme: ui.tokens.Theme, pick: |u64| -> Msg,)
+fn ui.kit.tabs<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, variant: TabVariant, theme: ui.tokens.Theme, pick: u64 -> Msg,)
 const ui.kit.MAX_TOASTS: u64 = 5u64
 const ui.kit.DEFAULT_TOAST_TTL_MS: u32 = 4000u32
 enum ui.kit.ToastTone { Info Success Warning Error }
@@ -15172,7 +15458,7 @@ fn ui.kit.ToastQueue.dismiss_all(mut q: ToastQueue)
 fn ui.kit.ToastQueue.pause(mut q: ToastQueue)
 fn ui.kit.ToastQueue.resume(mut q: ToastQueue)
 fn ui.kit.ToastQueue.tick(mut q: ToastQueue, dt_ms: u32) -> u64
-fn ui.kit.toast_stack<Msg>(mut v: ui.View<Msg>, key: str, items: [ToastItem], theme: ui.tokens.Theme, on_dismiss: |u64| -> Msg,)
+fn ui.kit.toast_stack<Msg>(mut v: ui.View<Msg>, key: str, items: [ToastItem], theme: ui.tokens.Theme, on_dismiss: u64 -> Msg,)
 const ui.kit.DEFAULT_TOOLTIP_OPEN_DELAY_MS: u32 = 450u32
 const ui.kit.DEFAULT_TOOLTIP_COOLDOWN_MS: u32 = 300u32
 const ui.kit.DEFAULT_TOOLTIP_MAX_WIDTH: f32 = 240.0
@@ -15285,8 +15571,50 @@ fn ui.LayoutOptionsTable.intern(mut t: ui.LayoutOptionsTable, options: ui.Layout
 fn ui.LayoutOptionsTable.get(t: ui.LayoutOptionsTable, id: ui.LayoutOptionsId) -> ui.LayoutOptions
 fn ui.LayoutOptionsTable.len(t: ui.LayoutOptionsTable) -> u64
 fn ui.LayoutOptionsTable.is_hashed(t: ui.LayoutOptionsTable) -> bool
+const ui.MENU_WIRE_VERSION: u8 = 1u8
+const ui.MENU_TAG_ITEM: u8 = 1u8
+const ui.MENU_TAG_LINE: u8 = 2u8
+const ui.MENU_TAG_SUBMENU_START: u8 = 3u8
+const ui.MENU_TAG_SUBMENU_END: u8 = 4u8
+const ui.MENU_FLAG_ENABLED: u8 = 1u8
+const ui.MENU_FLAG_CHECKED: u8 = 2u8
+const ui.MENU_FLAG_HAS_KEY: u8 = 4u8
+const ui.MAX_MENU_DEPTH: u8 = 8u8
+const ui.MAX_MENU_NODES: u64 = 512u64
+const ui.MAX_MENU_LABEL_BYTES: u64 = 256u64
+const ui.MAX_MENU_WIRE_BYTES: u64 = 1u64 + MAX_MENU_NODES * (14u64 + MAX_MENU_LABEL_BYTES)
+fn ui.cmd(ch: str) -> ui.KeyChord
+fn ui.cmd_shift(ch: str) -> ui.KeyChord
+fn ui.alt(ch: str) -> ui.KeyChord
+fn ui.keys(key: ui.KeyIn, mods: ui.Mods) -> ui.KeyChord
+enum ui.MenuNode { Item { pub id: u32 pub label: str pub chord: Option<ui.KeyChord> pub enabled: bool pub checked: bool } Line SubmenuStart { pub label: str } SubmenuEnd }
+struct ui.Menu<Msg> { priv nodes: Vec<ui.MenuNode> priv msgs: Vec<Option<Msg>> priv last_item: Option<u64> priv depth: u8 priv base_id: u32 priv reserved_ends: u64 priv overflowed: bool }
+fn ui.Menu.new<Msg>() -> ui.Menu<Msg>
+fn ui.Menu.with_base_id<Msg>(first_id: u32) -> ui.Menu<Msg>
+fn ui.Menu.clear<Msg>(mut m: ui.Menu<Msg>)
+fn ui.Menu.is_empty<Msg>(m: ui.Menu<Msg>) -> bool
+fn ui.Menu.node_count<Msg>(m: ui.Menu<Msg>) -> u64
+fn ui.Menu.item_count<Msg>(m: ui.Menu<Msg>) -> u64
+fn ui.Menu.next_id<Msg>(m: ui.Menu<Msg>) -> Option<u32>
+fn ui.Menu.overflowed<Msg>(m: ui.Menu<Msg>) -> bool
+fn ui.Menu.nodes<Msg>(m: ui.Menu<Msg>) -> [ui.MenuNode]
+fn ui.Menu.item<Msg>(mut m: ui.Menu<Msg>, label: str, move msg: Msg)
+fn ui.Menu.key<Msg>(mut m: ui.Menu<Msg>, chord: ui.KeyChord)
+fn ui.Menu.enabled<Msg>(mut m: ui.Menu<Msg>, on: bool)
+fn ui.Menu.checked<Msg>(mut m: ui.Menu<Msg>, on: bool)
+fn ui.Menu.line<Msg>(mut m: ui.Menu<Msg>)
+fn ui.Menu.menu<Msg>(mut m: ui.Menu<Msg>, label: str, body: (mut ui.Menu<Msg>) -> ())
+fn ui.Menu.take<Msg>(mut m: ui.Menu<Msg>, id: u32) -> Option<Msg>
+fn ui.Menu.is_enabled<Msg>(m: ui.Menu<Msg>, id: u32) -> bool
+fn ui.Menu.encode<Msg>(m: ui.Menu<Msg>, mut out: std.bytes.Bytes)
+fn ui.Menu.encode_bytes<Msg>(m: ui.Menu<Msg>) -> std.bytes.Bytes
+fn ui.Menu.matches_wire<Msg>(m: ui.Menu<Msg>, prev: [u8], mut scratch: std.bytes.Bytes) -> bool
+enum ui.MenuDecodeError { Empty UnsupportedVersion { pub found: u8 } TooLarge { pub have: u64, pub max: u64 } Truncated { pub at: u64 } UnknownTag { pub tag: u8 } InvalidFlags { pub flags: u8 } ZeroItemId DuplicateItemId { pub id: u32 } InvalidKeyChord LabelTooLong { pub have: u64, pub max: u64 } InvalidUtf8 InvalidLabel { pub at: u64 } TooDeep { pub max: u8 } UnmatchedSubmenuEnd UnclosedSubmenu { pub depth: u8 } TooManyNodes { pub max: u64 } }
+fn ui.decode_menu(bytes: [u8]) -> Vec<ui.MenuNode> fails { ui.MenuDecodeError }
 struct ui.engine.NamedSpring { id: ui.Id track: ui.motion.Track before: Option<ui.motion.Track> = .None seen: u64 = 0 }
-struct ui.engine.SpringBook { items: Vec<ui.engine.NamedSpring> = [] pref: ui.MotionPref = ui.MotionPref.Full probing: bool = false draw: u64 = 0 next: u64 = 0 moving: bool = false moved: bool = false slid: bool = false }
+struct ui.engine.SpringScope { len: u64 next: u64 rb_len: u64 }
+struct ui.engine.SpringRollback { idx: u64 track: ui.motion.Track before: Option<ui.motion.Track> seen: u64 }
+struct ui.engine.SpringBook { items: Vec<ui.engine.NamedSpring> = [] pref: ui.MotionPref = ui.MotionPref.Full probing: bool = false draw: u64 = 0 next: u64 = 0 moving: bool = false moved: bool = false slid: bool = false scope_depth: u64 = 0u64 rollback: Vec<ui.engine.SpringRollback> = [] }
 fn ui.engine.SpringBook.begin(mut b: ui.engine.SpringBook)
 fn ui.engine.SpringBook.at(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.motion.Token, now_ns: u64) -> f32
 fn ui.engine.SpringBook.commit(mut b: ui.engine.SpringBook, now_ns: u64)
@@ -15294,6 +15622,9 @@ fn ui.engine.SpringBook.show(mut b: ui.engine.SpringBook) -> bool
 fn ui.engine.SpringBook.slides(b: ui.engine.SpringBook) -> bool
 fn ui.engine.SpringBook.undo(mut b: ui.engine.SpringBook)
 fn ui.engine.SpringBook.rebase(mut b: ui.engine.SpringBook, now_ns: u64)
+fn ui.engine.SpringBook.enter_scope(mut b: ui.engine.SpringBook) -> ui.engine.SpringScope
+fn ui.engine.SpringBook.leave_scope(mut b: ui.engine.SpringBook)
+fn ui.engine.SpringBook.rollback_scope(mut b: ui.engine.SpringBook, snap: ui.engine.SpringScope)
 struct ui.engine.Morph { pending: bool = false priv samples: Vec<ui.handoff.MorphSnapshot> priv rows: Vec<u32> }
 fn ui.engine.Morph.new(cap: u64) -> Morph
 fn ui.engine.Morph.match_rows(mut m: Morph, d: Decl)
@@ -15459,6 +15790,7 @@ fn ui.engine.role_tag(d: Decl, i: u64) -> Action
 fn ui.engine.is_member_draggable(m: Membership, owner: ui.authority.Owner) -> bool
 fn ui.engine.drag_grip_live(a: ui.authority.ControlRegistry, m: Membership, dg: DragGrip) -> bool
 fn ui.engine.is_member_input_handler(m: Membership, owner: ui.authority.Owner) -> bool
+fn ui.engine.in_subtree(m: Membership, child: ui.authority.Owner, root: ui.authority.Owner) -> bool
 fn ui.engine.input_owner_live(a: ui.authority.ControlRegistry, m: Membership, tgt: InputTarget) -> bool
 fn ui.engine.input_grip_live(a: ui.authority.ControlRegistry, m: Membership, ig: InputGrip) -> bool
 fn ui.engine.mark_paths(mut m: Membership, d: Decl, fields: [FieldBinding])
@@ -15494,13 +15826,16 @@ struct ui.engine.InputGrip { owner: ui.authority.Owner window: u64 epoch: u64 bu
 struct ui.engine.InputClickTracker { has_last: bool = false last_owner: ui.authority.Owner = ui.authority.Owner { key: 0u64, gen: 0u64 } last_epoch: u64 = 0u64 last_button: ui.Button = ui.Button.Left last_x: f32 = 0.0 last_y: f32 = 0.0 last_ns: u64 = 0u64 count: u32 = 0u32 }
 fn ui.engine.InputClickTracker.record(mut t: InputClickTracker, owner: ui.authority.Owner, epoch: u64, button: ui.Button, x: f32, y: f32, now_ns: u64) -> u32
 fn ui.engine.InputClickTracker.reset(mut t: InputClickTracker)
-struct ui.engine.Ephemera { hover: ui.Id press: ui.Id grip: Option<ui.authority.Pick> = .None grip_serial: u64 = 0 drag: Option<ui.engine.DragGrip> = .None input_grip: Option<ui.engine.InputGrip> = .None input_hover: Option<ui.engine.InputTarget> = .None input_focused: Option<ui.engine.InputTarget> = .None input_focused_rect: ui.Rect = ui.Rect.zero() input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {} focus: ui.Id focus_owner: Option<ui.authority.Owner> = .None pointer_focus: bool = false voice: ui.Id pointer_x: f32 pointer_y: f32 pointer: ui.engine.Pointer = .Away caret: Option<ui.engine.Caret> selection: Option<ui.engine.Selection> declared_selection: Option<ui.engine.DeclaredSelection> = .None deferred_selection: Option<ui.engine.DeclaredSelection> = .None preedit: Option<ui.engine.Preedit> preedit_bytes: Vec<u8> preedit_document: Option<ui.authority.Owner> = .None cancel_ime: bool = false scroll: Vec<ui.engine.ScrollAt> scroll_cap: u64 scroll_clock: u64 }
+struct ui.engine.Ephemera { hover: ui.Id press: ui.Id grip: Option<ui.authority.Pick> = .None grip_serial: u64 = 0 held_field_tap: Option<ui.authority.Pick> = .None drag: Option<ui.engine.DragGrip> = .None input_grip: Option<ui.engine.InputGrip> = .None input_hover: Option<ui.engine.InputTarget> = .None input_ancestors: Vec<ui.engine.InputTarget> = [] input_focused: Option<ui.engine.InputTarget> = .None input_focused_rect: ui.Rect = ui.Rect.zero() input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {} focus: ui.Id focus_owner: Option<ui.authority.Owner> = .None pointer_focus: bool = false voice: ui.Id pointer_x: f32 pointer_y: f32 pointer: ui.engine.Pointer = .Away caret: Option<ui.engine.Caret> selection: Option<ui.engine.Selection> declared_selection: Option<ui.engine.DeclaredSelection> = .None deferred_selection: Option<ui.engine.DeclaredSelection> = .None preedit: Option<ui.engine.Preedit> preedit_bytes: Vec<u8> preedit_document: Option<ui.authority.Owner> = .None cancel_ime: bool = false scroll: Vec<ui.engine.ScrollAt> scroll_cap: u64 scroll_clock: u64 }
 fn ui.engine.Ephemera.with_capacity(cap: u64) -> ui.engine.Ephemera
 fn ui.engine.Ephemera.new() -> ui.engine.Ephemera
 fn ui.engine.Ephemera.follow_pointer(mut e: ui.engine.Ephemera, ev: ui.Input, serial: u64) -> bool
 fn ui.engine.Ephemera.state(e: ui.engine.Ephemera, id: ui.Id) -> u8
 fn ui.engine.Ephemera.hover_to(mut e: ui.engine.Ephemera, id: ui.Id) -> bool
 fn ui.engine.Ephemera.press_to(mut e: ui.engine.Ephemera, id: ui.Id) -> bool
+fn ui.engine.Ephemera.track_ancestor(mut e: Ephemera, target: InputTarget)
+fn ui.engine.Ephemera.forget_ancestor(mut e: Ephemera, target: InputTarget) -> bool
+fn ui.engine.Ephemera.tracks_input(e: Ephemera, target: InputTarget) -> bool
 fn ui.engine.Ephemera.clear_input_state(mut e: ui.engine.Ephemera)
 fn ui.engine.Ephemera.focus_to(mut e: ui.engine.Ephemera, id: ui.Id) -> bool
 fn ui.engine.Ephemera.voice_to(mut e: ui.engine.Ephemera, id: ui.Id) -> bool
@@ -15519,6 +15854,7 @@ fn ui.engine.Ephemera.scroll_at(e: ui.engine.Ephemera, id: ui.Id, t_ns: u64) -> 
 fn ui.engine.Ephemera.scroll_busy(e: ui.engine.Ephemera, t_ns: u64) -> bool
 fn ui.engine.Ephemera.scroll_by(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool
 fn ui.engine.Ephemera.pan(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, view: f32, t_ns: u64, spring: Option<ui.motion.Spring>) -> bool
+fn ui.engine.Ephemera.fit_scrolls(mut e: ui.engine.Ephemera, decl: ui.engine.Decl, laid: ui.engine.Laid, t_ns: u64) -> bool
 fn ui.engine.empty_clip() -> ui.Rect
 fn ui.engine.is_no_clip(r: ui.Rect) -> bool
 fn ui.engine.finite_rect(r: ui.Rect) -> bool
@@ -15550,21 +15886,21 @@ fn ui.engine.Bindings.reserve<Msg>(cap: u64) -> Vec<Bindings<Msg>>
 fn ui.engine.capture_messages<Msg>(mut b: Bindings<Msg>, mut v: ui.View<Msg>, a: ui.authority.ControlRegistry, check_dups: bool)
 fn ui.Scene.bind_messages<Msg>(mut w: Scene<Msg>)
 struct ui.engine.ScrollRange { key: u64, height: f32, most: f32 }
-struct ui.engine.DisplayedDrag { key: u64, rect: ui.Rect }
-struct ui.engine.DisplayedInput { key: u64, rect: ui.Rect }
+struct ui.engine.DisplayedRect { key: u64, rect: ui.Rect }
 struct ui.engine.FocusedInputRoute { target: ui.authority.Target, rect: ui.Rect }
 struct ui.engine.EditorTarget { field: ui.Id, document: ui.authority.Owner, target: ui.authority.Target }
 struct ui.engine.DisplayedField { target: ui.authority.Target text_rect: ui.Rect align: ui.TextAlign slide_dx: f32 wide_field: bool line_w: f32 value_len: u32 }
 struct ui.engine.DisplayedKey { node: u32, overlay: bool, occluded: bool = false }
-struct ui.engine.FrameData { block: Option<u64> = .None focus: Option<ui.authority.Target> = .None focused_field: Option<ui.authority.FieldRoute> = .None focused_input: Option<FocusedInputRoute> = .None top_modal: Option<u32> = .None tabs: Vec<ui.authority.Target> scrolls: Vec<ScrollRange> editors: Vec<EditorTarget> fields: Vec<DisplayedField> drags: Vec<DisplayedDrag> inputs: Vec<DisplayedInput> = [] keys: Vec<DisplayedKey> occluded: Vec<ui.Id> }
+struct ui.engine.FrameData { block: Option<u64> = .None focus: Option<ui.authority.Target> = .None focused_field: Option<ui.authority.FieldRoute> = .None focused_input: Option<FocusedInputRoute> = .None top_modal: Option<u32> = .None tabs: Vec<ui.authority.Target> scrolls: Vec<ScrollRange> editors: Vec<EditorTarget> fields: Vec<DisplayedField> drags: Vec<DisplayedRect> inputs: Vec<DisplayedRect> = [] keys: Vec<DisplayedKey> occluded: Vec<ui.Id> }
 fn ui.engine.FrameData.new(cap: u64) -> FrameData
 fn ui.engine.FrameData.is_occluded(f: FrameData, id: ui.Id) -> bool
-struct ui.engine.Routing { window: u64 revision: u64 = 0 routes_hash: u64 = 0 prepared: Option<ui.authority.Stamp> = .None current: Option<u64> = .None overlays: Vec<ui.authority.Region> scratch: ui.authority.RouteTable staged: FrameData submitted: FrameData displayed: FrameData pointer_routes: ui.authority.RouteTable pointer_frame: FrameData pointer_frozen: bool = false preserve_pointer: bool = false backdrops: Vec<u32> }
+struct ui.engine.Routing { window: u64 revision: u64 = 0 routes_hash: u64 = 0 prepared: Option<ui.authority.Stamp> = .None current: Option<u64> = .None overlays: Vec<ui.authority.Region> scratch: ui.authority.RouteTable staged: FrameData submitted: FrameData displayed: FrameData pointer_routes: ui.authority.RouteTable pointer_frame: FrameData pointer_frozen: bool = false hover_path: Vec<InputTarget> = [] published_path: Vec<InputTarget> = [] preserve_pointer: bool = false backdrops: Vec<u32> }
 fn ui.engine.Routing.new(window: u64, cap: u64) -> Routing
 fn ui.engine.Routing.freeze_pointer(mut r: Routing, src: ui.authority.RouteTable)
 fn ui.engine.push_field(mut r: Routing, target: ui.authority.Target, decl: Decl, laid: Laid, shown: Shown, fields: [FieldBinding], stops: [ui.authority.GlyphStop], mut slide: u64)
 fn ui.engine.add_region(mut r: Routing, overlay: bool, area: ui.authority.Region)
 fn ui.engine.push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, shown: Shown, fields: [FieldBinding], stops: [ui.authority.GlyphStop], mut slide: u64)
+fn ui.engine.Routing.prepare(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m: Membership, d: Decl, laid: Laid, shown: Shown, hits: [Hit], fields: [FieldBinding], stops: [ui.authority.GlyphStop]) -> bool
 fn ui.engine.Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m: Membership, d: Decl, laid: Laid, shown: Shown, hits: [Hit], fields: [FieldBinding], stops: [ui.authority.GlyphStop], pick_hover: bool, px: f32, py: f32, vw: f32, vh: f32, focus: ui.Id, use_m_index: bool) -> Option<ui.authority.Pick>
 fn ui.engine.Routing.submit(mut r: Routing, mut latch: ui.authority.DisplayedLatch, receipt: ui.authority.Submission) -> bool
 fn ui.engine.Routing.confirm(mut r: Routing, mut latch: ui.authority.DisplayedLatch, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool
@@ -15576,14 +15912,15 @@ fn ui.Scene.submit_present<Msg>(mut w: Scene<Msg>, receipt: ui.authority.Submiss
 fn ui.Scene.confirm_present<Msg>(mut w: Scene<Msg>, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool
 fn ui.Scene.control<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.authority.Pick>
 fn ui.Scene.pointer_routes_len<Msg>(w: Scene<Msg>) -> u64
+fn ui.Scene.refresh_pending_input_leave<Msg>(mut w: Scene<Msg>)
+fn ui.Scene.capture_hover_path<Msg>(mut w: Scene<Msg>, x: f32, y: f32)
 fn ui.Scene.pick<Msg>(w: Scene<Msg>, lane: ui.authority.Lane, x: f32, y: f32) -> Option<ui.authority.Pick>
 fn ui.Scene.field_route<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.authority.FieldRoute>
 fn ui.Scene.pointer_field_route<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.authority.FieldRoute>
 fn ui.engine.field_in_list(list: Vec<DisplayedField>, target: ui.authority.Target) -> Option<DisplayedField>
 fn ui.Scene.pointer_displayed_field<Msg>(w: Scene<Msg>, target: ui.authority.Target) -> Option<ui.engine.DisplayedField>
 fn ui.engine.scroll_in_list(list: Vec<ScrollRange>, key: u64) -> Option<ScrollRange>
-fn ui.engine.drag_in_list(list: Vec<DisplayedDrag>, key: u64) -> Option<ui.Rect>
-fn ui.engine.input_in_list(list: Vec<DisplayedInput>, key: u64) -> Option<ui.Rect>
+fn ui.engine.rect_in_list(list: Vec<DisplayedRect>, key: u64) -> Option<ui.Rect>
 fn ui.Scene.scroll_range_for<Msg>(w: Scene<Msg>, key: u64) -> Option<ui.engine.ScrollRange>
 fn ui.Scene.drag_rect_for<Msg>(w: Scene<Msg>, key: u64) -> Option<ui.Rect>
 fn ui.Scene.input_rect_for<Msg>(w: Scene<Msg>, key: u64) -> Option<ui.Rect>
@@ -15722,7 +16059,7 @@ fn ui.engine.text_probes_wrap(decl: ui.engine.Decl, w: ui.Sizing, h: ui.Sizing, 
 struct ui.engine.GridRow { h: f32, next: u64 }
 fn ui.engine.inset_span(start: f32, len: f32, bw: f32) -> (f32, f32)
 fn ui.engine.scroll_viewport_h(decl: ui.engine.Decl, i: u64, r: ui.Rect) -> f32
-impl ui.engine.TextSystem for NoText
+impl ui.engine.TextSystem for ui.engine.NoText
 fn ui.engine.place_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, vw: f32, vh: f32, t: T, mut laid: ui.engine.Laid) needs { HostTextOps }
 fn ui.engine.place<T: ui.engine.TextSystem>(decl: ui.engine.Decl, vw: f32, vh: f32, t: T, mut laid: ui.engine.Laid)
 fn ui.engine.place_host_text(decl: ui.engine.Decl, vw: f32, vh: f32, text: HostText, mut laid: ui.engine.Laid) needs { ui.WindowHost }
@@ -15768,12 +16105,14 @@ fn ui.engine.replay_memo<Msg: std.Clone>(mut entry: MemoEntry<Msg>, parent: u32,
 fn ui.View.begin_memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64) -> Option<MemoGroup>
 fn ui.View.begin_memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64) -> Option<MemoGroup>
 fn ui.View.begin_memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64) -> Option<MemoGroup>
-fn ui.View.memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64, body: |mut ui.View<Msg>| -> ())
-fn ui.View.memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64, body: |mut ui.View<Msg>| -> ())
-fn ui.View.memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64, body: |mut ui.View<Msg>| -> ())
+fn ui.View.memo<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, key: str, deps: D, body: fn(mut ui.View<Msg>, D) -> ())
+fn ui.View.memo2<Msg: std.Clone + std.Storable, A: ui.Stamp, B: ui.Stamp>(mut v: View<Msg>, key: str, a: A, b: B, body: fn(mut ui.View<Msg>, A, B) -> (),)
+fn ui.View.memo3<Msg: std.Clone + std.Storable, A: ui.Stamp, B: ui.Stamp, C: ui.Stamp>(mut v: View<Msg>, key: str, a: A, b: B, c: C, body: fn(mut ui.View<Msg>, A, B, C) -> (),)
+fn ui.View.memo_bytes<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, key: [u8], deps: D, body: fn(mut ui.View<Msg>, D) -> ())
+fn ui.View.memo_prefixed<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, prefix: str, ix: u64, deps: D, body: fn(mut ui.View<Msg>, D) -> (),)
 fn ui.View.end_memo<Msg: std.Clone>(mut v: View<Msg>, move group: MemoGroup)
 fn ui.View.abort_memo<Msg>(mut v: View<Msg>, move group: MemoGroup)
-struct ui.engine.MemoLayout { source: Option<ui.engine.HostText> = .None outline: Option<ui.OutlineText> = .None nat: Vec<ui.Size> = [] target: Vec<ui.Rect> = [] base: Vec<f32> = [] line: Vec<f32> = [] cap: Vec<f32> = [] line_h: Vec<f32> = [] lines: u64 = 0 wraps: u64 = 0 }
+struct ui.engine.MemoLayout { source: Option<ui.engine.HostText> = .None outline: Option<ui.OutlineText> = .None nat: Vec<ui.Size> = [] target: Vec<ui.Rect> = [] base: Vec<f32> = [] line: Vec<f32> = [] cap: Vec<f32> = [] line_h: Vec<f32> = [] lines: u64 = 0 wraps: u64 = 0 exact_x: bool = false exact_y: bool = false max_abs_x: f32 = 0.0 max_abs_y: f32 = 0.0 saves: u64 = 0u64 shifts: u64 = 0u64 }
 struct ui.engine.MemoRun { slot: u64, first: u64, end: u64 }
 struct ui.engine.LayoutSpan { first: u64 end: u64 slot: Option<u64> = .None line_at: u64 = 0 }
 fn ui.engine.saves_layout(d: Decl) -> bool
@@ -15781,7 +16120,6 @@ fn ui.engine.MemoBook.note_run<Msg>(mut m: MemoBook<Msg>, slot: u64, first: u64,
 fn ui.engine.save_column<T: std.Copy>(src: Vec<T>, run: MemoRun, mut dst: Vec<T>)
 fn ui.engine.remember_layout(mut saved: MemoLayout, host: ui.engine.HostText, d: Decl, run: MemoRun, l: Laid)
 fn ui.engine.restore_layout(saved: MemoLayout, d: Decl, run: MemoRun, mut l: Laid)
-fn ui.engine.same_axis(d: Decl, l: Laid, span: LayoutSpan, saved: MemoLayout, horizontal: bool) -> bool
 fn ui.engine.measure_span<T: TextSystem>(d: Decl, span: LayoutSpan, text: T, mut l: Laid) needs { HostTextOps }
 fn ui.engine.place_spans<Msg, T: TextSystem>(mut m: MemoBook<Msg>, d: Decl, vw: f32, vh: f32, text: T, mut l: Laid) needs { HostTextOps }
 fn ui.engine.solve_regions_if_ready<Msg, T: TextSystem>(mut m: MemoBook<Msg>, d: Decl, vw: f32, vh: f32, text: T, mut l: Laid) -> bool
@@ -15844,6 +16182,62 @@ fn ui.engine.Clean.ok(c: ui.engine.Clean) -> bool
 fn ui.engine.MotionTrace.assert_clean(tr: ui.engine.MotionTrace, target: f32, eps: f32) -> ui.engine.Clean
 fn ui.engine.MotionTrace.assert_bouncy(tr: ui.engine.MotionTrace, target: f32, eps: f32) -> ui.engine.Clean
 fn ui.engine.MotionTrace.late_frames(tr: ui.engine.MotionTrace, target: f32, eps: f32, settle_ns: u64) -> u64
+struct ui.rev.Inner<T> { priv value: T, priv stamp: u64 }
+fn ui.rev.Inner.new<T: std.Clone + std.Storable>(move value: T) -> ui.rev.Inner<T>
+fn ui.rev.Inner.stamp<T>(r: ui.rev.Inner<T>) -> u64
+fn ui.rev.Inner.get<T>(r: ui.rev.Inner<T>) -> view T from { r }
+fn ui.rev.Inner.edit<T, R: ?Discard>(mut r: ui.rev.Inner<T>, f: (mut T) -> R from { f } fails E) -> R fails E
+fn ui.rev.Inner.set<T>(mut r: ui.rev.Inner<T>, move value: T)
+fn ui.rev.Inner.replace<T>(mut r: ui.rev.Inner<T>, move value: T) -> T
+fn ui.rev.Inner.set_if_changed<T: std.Eq>(mut r: ui.rev.Inner<T>, move value: T) -> bool
+fn ui.rev.Inner.into_inner<T>(move r: ui.rev.Inner<T>) -> T
+struct ui.Rev<T> { priv inner: ui.rev.Inner<T> }
+fn ui.Rev.new<T: std.Clone + std.Storable>(move value: T) -> ui.Rev<T>
+fn ui.Rev.stamp<T>(r: ui.Rev<T>) -> u64
+fn ui.Rev.get<T>(r: ui.Rev<T>) -> view T from { r }
+fn ui.Rev.get_cloned<T: std.Clone + std.Storable>(r: ui.Rev<T>) -> T
+fn ui.Rev.edit<T, R: ?Discard>(mut r: ui.Rev<T>, f: (mut T) -> R from { f } fails E) -> R fails E
+fn ui.Rev.set<T>(mut r: ui.Rev<T>, move value: T)
+fn ui.Rev.replace<T>(mut r: ui.Rev<T>, move value: T) -> T
+fn ui.Rev.set_if_changed<T: std.Eq>(mut r: ui.Rev<T>, move value: T) -> bool
+fn ui.Rev.into_inner<T>(move r: ui.Rev<T>) -> T
+impl<T: std.Clone + std.Storable> std.Hash for ui.Rev<T>
+impl<T: std.Default + std.Clone + std.Storable> std.Default for ui.Rev<T>
+fn ui.stamp_mix(a: u64, b: u64) -> u64
+trait ui.Stamp
+fn ui.Stamp.stamp(v: Self) -> u64
+impl<T: std.Clone + std.Storable> ui.Stamp for ui.Rev<T>
+impl ui.Stamp for ()
+impl ui.Stamp for bool
+impl ui.Stamp for u8
+impl ui.Stamp for u16
+impl ui.Stamp for u32
+impl ui.Stamp for u64
+impl ui.Stamp for i8
+impl ui.Stamp for i16
+impl ui.Stamp for i32
+impl ui.Stamp for i64
+impl ui.Stamp for f32
+impl ui.Stamp for f64
+impl ui.Stamp for [u8]
+impl ui.Stamp for str
+impl<T: ui.Stamp> ui.Stamp for Option<T>
+impl<A: ui.Stamp, B: ui.Stamp> ui.Stamp for (A, B)
+impl<A: ui.Stamp, B: ui.Stamp, C: ui.Stamp> ui.Stamp for (A, B, C)
+impl<A: ui.Stamp, B: ui.Stamp, C: ui.Stamp, D: ui.Stamp> ui.Stamp for (A, B, C, D)
+impl ui.Stamp for ui.Id
+impl ui.Stamp for ui.Color
+impl ui.Stamp for ui.Size
+impl ui.Stamp for ui.Rect
+impl ui.Stamp for ui.Insets
+impl ui.Stamp for ui.Sizing
+impl ui.Stamp for ui.Align
+impl ui.Stamp for ui.Justify
+impl ui.Stamp for ui.TextAlign
+impl ui.Stamp for ui.MotionPref
+impl ui.Stamp for ui.tokens.Theme
+impl ui.Stamp for ui.Font
+impl ui.Stamp for ui.Theme
 enum ui.Sizing { Fixed { pt: f32 } Fill Hug }
 fn ui.Sizing.fixed(pt: f32) -> ui.Sizing
 fn ui.Sizing.fill() -> ui.Sizing
@@ -16005,7 +16399,7 @@ enum ui.Input { Move { x: f32, y: f32 } Down { x: f32, y: f32 } Up { x: f32, y: 
 struct ui.engine.Later<Msg> { due_ns: u64, msg: Msg }
 const ui.engine.LATER_RESERVE: u64 = 32
 enum ui.HostClip { Local, Wrote, Read, Rejected }
-struct ui.Scene<Msg> { slab: ui.engine.Frame<Msg> eph: ui.engine.Ephemera motion: ui.engine.Tracks priv clock: ui.motion.Clock = ui.motion.Clock.new(0) a11y: ui.engine.Access authority: ui.authority.ControlRegistry latch: ui.authority.DisplayedLatch auto_confirm: bool = true image_boundary: u64 = 0 routing: ui.engine.Routing members: ui.engine.Membership bindings: Vec<ui.engine.Bindings<Msg>> draft: View<Msg> staged: bool = false pending: ui.engine.FrameKind later: Vec<ui.engine.Later<Msg>> priv cmd_buf: ui.Cmds<Msg> priv cmd_pending: Vec<ui.Effect<Msg>> now_ns: u64 shown_ns: u64 frames: u64 quit: bool fullscreen: bool clipboard: str clipboard_dirty: bool = false host_clip: HostClip = .Local surfaces_dirty: bool = false scroll_moved: bool = false pending_focus: Option<ui.authority.Target> = .None live_routes_hash: u64 = 0 sidecars: ui.engine.SidecarCaps = ui.engine.SidecarCaps {} priv hover_only_paint: bool = false priv shown_pose_gen: u64 = 0u64 priv prev_pose_gen: u64 = 0u64 priv last_commit_focus: ui.Id = ui.Id.none() priv last_commit_press: ui.Id = ui.Id.none() priv last_commit_pointer_focus: bool = false priv last_projects_paint: bool = false priv last_commit_auto_confirm: bool = true priv last_commit_scroll_clock: u64 = 0u64 priv last_commit_sidecars: ui.engine.SidecarCaps = ui.engine.SidecarCaps {} priv last_step_frames: u64 = 0u64 priv last_commit_edit_gen: u64 = 0u64 priv last_commit_styles_len: u64 = 0u64 priv last_commit_palette_gen: u64 = 0u64 priv last_commit_style_sig: u64 = 0u64 priv last_commit_had_tracks: bool = false priv trim_gen: u64 = 0u64 priv last_commit_trim_gen: u64 = 0u64 hover_fast_hits: u64 = 0u64 input_stashed: Option<ui.Input> = .None input_pending_msg: Vec<Msg> = [] input_pending_grip: Option<ui.engine.InputGrip> = .None input_pending_leave: Option<ui.engine.InputTarget> = .None priv probe_view: Option<View<Msg>> = .None priv has_staged_backup: bool = false priv staged_measure_dropped: bool = false }
+struct ui.Scene<Msg> { slab: ui.engine.Frame<Msg> eph: ui.engine.Ephemera motion: ui.engine.Tracks priv clock: ui.motion.Clock = ui.motion.Clock.new(0) a11y: ui.engine.Access authority: ui.authority.ControlRegistry latch: ui.authority.DisplayedLatch auto_confirm: bool = true image_boundary: u64 = 0 routing: ui.engine.Routing members: ui.engine.Membership bindings: Vec<ui.engine.Bindings<Msg>> draft: View<Msg> staged: bool = false pending: ui.engine.FrameKind later: Vec<ui.engine.Later<Msg>> priv cmd_buf: ui.Cmds<Msg> priv cmd_pending: Vec<ui.Effect<Msg>> now_ns: u64 shown_ns: u64 frames: u64 quit: bool pub key_handled: bool = false fullscreen: bool clipboard: str clipboard_dirty: bool = false host_clip: HostClip = .Local surfaces_dirty: bool = false scroll_moved: bool = false pending_focus: Option<ui.authority.Target> = .None live_routes_hash: u64 = 0 sidecars: ui.engine.SidecarCaps = ui.engine.SidecarCaps {} priv hover_only_paint: bool = false priv shown_pose_gen: u64 = 0u64 priv prev_pose_gen: u64 = 0u64 priv last_commit_focus: ui.Id = ui.Id.none() priv last_commit_press: ui.Id = ui.Id.none() priv last_commit_pointer_focus: bool = false priv last_projects_paint: bool = false priv last_commit_auto_confirm: bool = true priv last_commit_scroll_clock: u64 = 0u64 priv last_commit_sidecars: ui.engine.SidecarCaps = ui.engine.SidecarCaps {} priv last_step_frames: u64 = 0u64 priv last_commit_edit_gen: u64 = 0u64 priv last_commit_styles_len: u64 = 0u64 priv last_commit_palette_gen: u64 = 0u64 priv last_commit_style_sig: u64 = 0u64 priv last_commit_had_tracks: bool = false priv trim_gen: u64 = 0u64 priv last_commit_trim_gen: u64 = 0u64 hover_fast_hits: u64 = 0u64 last_probe_nodes: u64 = 0u64 input_stashed: Option<ui.Input> = .None input_pending_msg: Vec<Msg> = [] input_pending_grip: Option<ui.engine.InputGrip> = .None input_pending_leave: Option<ui.engine.InputTarget> = .None priv probe_view: Option<View<Msg>> = .None priv has_staged_backup: bool = false priv staged_measure_dropped: bool = false priv drag_cleared_leave_target: Option<ui.engine.InputTarget> = .None }
 fn ui.Scene.open<Msg>(cap: u64, vw: f32, vh: f32) -> ui.Scene<Msg>
 fn ui.Scene.open_in<Msg>(window: u64, cap: u64, vw: f32, vh: f32) -> Scene<Msg>
 fn ui.Scene.prefer<Msg>(mut w: ui.Scene<Msg>, pref: ui.MotionPref)
@@ -16048,7 +16442,11 @@ fn ui.begin_drag_request<Msg>(mut w: Scene<Msg>, req: ui.engine.DragRequest)
 fn ui.finish_drag_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, bool, u64)
 fn ui.begin_input_request<Msg>(mut w: Scene<Msg>, key: u64, move event: ui.InputEvent)
 fn ui.finish_input_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, u8)
+fn ui.retry_unpruned_probe<Msg>(mut w: Scene<Msg>) -> bool
 fn ui.Scene.is_dragging<Msg>(w: Scene<Msg>) -> bool
+fn ui.Scene.has_pointer_capture<Msg>(w: Scene<Msg>) -> bool
+fn ui.pointer_hover_id<Msg>(w: Scene<Msg>, id: ui.Id) -> ui.Id
+fn ui.pick_hover_id<Msg>(w: Scene<Msg>, x: f32, y: f32) -> ui.Id
 fn ui.Scene.drag_id<Msg>(w: Scene<Msg>) -> ui.Id
 fn ui.finish_refresh_live<Msg>(mut w: Scene<Msg>)
 struct ui.StepCtx { kind: ui.engine.FrameKind = ui.engine.FrameKind.Idle flags: u8 = 0u8 }
@@ -16056,17 +16454,18 @@ const ui.STEP_FLAG_NEED_DRAW: u8 = 4u8
 fn ui.step_begin<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S) -> StepCtx
 fn ui.step_finish<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, mut shell: S, text: T, ctx: StepCtx,) -> ui.engine.FrameKind
 fn ui.step_abort_draw<Msg>(mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind)
-fn ui.Scene.step_with<A, Msg: std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: T, draw: |A, mut ui.View<Msg>| -> () from { draw },) -> ui.engine.FrameKind
+fn ui.Scene.step_with<A, Msg: std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: T, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind
 fn ui.Scene.step<A: ui.App<Msg>, Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: T) -> ui.engine.FrameKind
 fn ui.engine.step_finish_host<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S, text: HostText, ctx: ui.StepCtx,) -> FrameKind needs { ui.WindowHost }
 fn ui.Scene.step_host_text<A: ui.App<Msg>, Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host_text_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText, draw: |A, mut ui.View<Msg>| -> () from { draw }) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host_text_measured_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText, draw: |A, mut ui.View<Msg>| -> () from { draw }) -> ui.engine.FrameKind needs { ui.WindowHost, ui.engine.MeasureTextHost }
+fn ui.Scene.step_host_text_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText, draw: (A, mut ui.View<Msg>) -> () from { draw }) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_host_text_measured_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText, draw: (A, mut ui.View<Msg>) -> () from { draw }) -> ui.engine.FrameKind needs { ui.WindowHost, ui.engine.MeasureTextHost }
 fn ui.Scene.step_host_text_measured<A: ui.App<Msg>, Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText) -> ui.engine.FrameKind needs { ui.WindowHost, ui.engine.MeasureTextHost }
 fn ui.paint_if(moved: bool) -> ui.engine.FrameKind
 fn ui.scene_reads_hover<Msg>(w: ui.Scene<Msg>) -> bool
 fn ui.Scene.note_hover_changed<Msg>(mut w: ui.Scene<Msg>)
-fn ui.Scene.sync_pending_input_leave<Msg>(mut w: ui.Scene<Msg>, picked: Option<ui.authority.Pick>)
+fn ui.sync_pending_input_leave_uncaptured<Msg>(mut w: ui.Scene<Msg>, published: bool)
+fn ui.Scene.sync_pending_input_leave<Msg>(mut w: ui.Scene<Msg>)
 fn ui.Scene.note_measure_stale<Msg>(mut w: ui.Scene<Msg>)
 fn ui.dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg>
 fn ui.dispatch_commit<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>)
@@ -16075,7 +16474,7 @@ fn ui.pop_input_pending<Msg>(mut w: ui.Scene<Msg>) -> Option<Msg>
 enum ui.engine.Pump<Msg> { Done Draw On { msg: Msg } }
 enum ui.engine.EditDraft<Msg> { Ignored Consumed Reply { msg: Msg } }
 struct ui.engine.InputMeta { button: ui.Button = ui.Button.Left mods: ui.Mods = ui.Mods {} time_ns: u64 = 0u64 text_scalar: u32 = 0u32 repeat: bool = false from_text: bool = false }
-struct ui.engine.InputDriver { phase: InputPhase = .Done floor: u64 = 0u64 need: ui.engine.FrameKind = ui.engine.FrameKind.Idle edit_field: ui.Id = ui.Id.none() edit_op: ui.FieldOperation = ui.FieldOperation.Type edit_owner: ui.authority.Owner = ui.authority.Owner { key: 0u64, gen: 0u64 } edit_prev: Option<DeclaredSelection> = .None tick_now: u64 = 0u64 tick_idx: u64 = 0u64 tick_rem: u64 = 0u64 next_drag: Option<DragGrip> = .None flags: u8 = 0u8 probe_role: ProbeRole = .None next_leave: Option<InputTarget> = .None pending_extra: PendingHostKey = .None prev_input_focused: Option<InputTarget> = .None prev_input_focused_rect: ui.Rect = ui.Rect.zero() hover_undo: HoverUndo = .None input_serial: u64 = 0u64 input_meta: InputMeta = InputMeta {} input_flags: u8 = 0u8 focus_sync_steps: u8 = 0u8 }
+struct ui.engine.InputDriver { phase: InputPhase = .Done floor: u64 = 0u64 need: ui.engine.FrameKind = ui.engine.FrameKind.Idle edit_field: ui.Id = ui.Id.none() edit_op: ui.FieldOperation = ui.FieldOperation.Type edit_owner: ui.authority.Owner = ui.authority.Owner { key: 0u64, gen: 0u64 } edit_prev: Option<DeclaredSelection> = .None tick_now: u64 = 0u64 tick_idx: u64 = 0u64 tick_rem: u64 = 0u64 next_drag: Option<DragGrip> = .None flags: u8 = 0u8 probe_role: ProbeRole = .None next_leave: Option<InputTarget> = .None check_ancestors: Option<(f32, f32)> = .None next_ancestor: u64 = 0 ancestor_change: Option<(InputTarget, bool)> = .None pending_extra: PendingHostKey = .None prev_input_focused: Option<InputTarget> = .None prev_input_focused_rect: ui.Rect = ui.Rect.zero() hover_undo: HoverUndo = .None promoted_ancestor: Option<InputTarget> = .None input_serial: u64 = 0u64 input_meta: InputMeta = InputMeta {} input_flags: u8 = 0u8 focus_sync_steps: u8 = 0u8 caret_unit: ui.CaretUnit = ui.CaretUnit.Grapheme caret_right: bool = false caret_shift: bool = false }
 fn ui.engine.InputDriver.idle() -> InputDriver
 fn ui.engine.InputDriver.edited(d: InputDriver) -> bool
 fn ui.engine.InputDriver.for_dispatch(floor: u64) -> InputDriver
@@ -16092,21 +16491,21 @@ fn ui.engine.InputDriver.begin_key_up<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, 
 fn ui.engine.InputDriver.begin_mods<Msg>(mut w: ui.Scene<Msg>, mods: ui.Mods, time_ns: u64) -> (InputDriver, Pump<Msg>)
 fn ui.engine.InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Pump<Msg>
 fn ui.pump_input_app<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, mut drv: ui.engine.InputDriver, move first: ui.engine.Pump<Msg>,)
-fn ui.dispatch_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, move msg: Msg, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, msg, on },)
+fn ui.dispatch_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, move msg: Msg, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, msg, on },)
 fn ui.dispatch<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, msg: Msg)
 fn ui.focus_button(mut eph: ui.engine.Ephemera, id: ui.Id) -> bool
 fn ui.take_pick_msg<Msg: std.Clone>(mut w: Scene<Msg>, p: ui.authority.Pick) -> Option<Msg>
-fn ui.Scene.dispatch_pick_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, p: ui.authority.Pick, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },)
+fn ui.Scene.dispatch_pick_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, p: ui.authority.Pick, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
 fn ui.Scene.dispatch_pick<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, p: ui.authority.Pick)
 fn ui.begin_edit_field<Msg>(mut w: Scene<Msg>, id: ui.Id, change: ui.FieldChange) -> bool
 fn ui.begin_edit_refresh<Msg>(mut w: Scene<Msg>)
 fn ui.finish_edit_field_draft<Msg>(mut w: Scene<Msg>) -> ui.engine.EditDraft<Msg>
-fn ui.Scene.edit_field_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, id: ui.Id, change: ui.FieldChange, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },) -> bool
+fn ui.Scene.edit_field_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, id: ui.Id, change: ui.FieldChange, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool
 fn ui.Scene.edit_field<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, id: ui.Id, change: ui.FieldChange) -> bool
 fn ui.tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id
 fn ui.bound_owned_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)>
 fn ui.bound_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)>
-enum ui.InputAction<Msg> { Done Send { msg: Msg } UpSend { msg: Msg, released: bool } Edit { pending: ui.engine.PendingField } Commit { pending: ui.engine.PendingField, had: bool } Drag { key: u64, event: ui.DragEvent, next: Option<ui.engine.DragGrip> = .None } Tick { now_ns: u64, rem: u64 } }
+enum ui.InputAction<Msg> { Done Send { msg: Msg } UpSend { msg: Msg, released: bool } Edit { pending: ui.engine.PendingField } Commit { pending: ui.engine.PendingField, had: bool } Drag { key: u64, event: ui.DragEvent, next: Option<ui.engine.DragGrip> = .None } Tick { now_ns: u64, rem: u64 } Caret { unit: ui.CaretUnit, right: bool, shift: bool } }
 fn ui.finite_drag_pt(x: f32, y: f32, fb_x: f32, fb_y: f32, dg: ui.engine.DragGrip) -> (f32, f32)
 enum ui.InputPlan<Msg> { Skip Ready { need: ui.engine.FrameKind, action: InputAction<Msg> } }
 fn ui.sat_add_u64(a: u64, b: u64) -> u64
@@ -16118,10 +16517,10 @@ fn ui.input_tick_need<Msg>(w: ui.Scene<Msg>) -> ui.engine.FrameKind
 fn ui.input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> InputPlan<Msg>
 fn ui.input_finish_up<Msg>(mut w: Scene<Msg>, released: bool) -> ui.engine.FrameKind
 fn ui.input_finish<Msg>(mut w: Scene<Msg>, need: ui.engine.FrameKind)
-fn ui.Scene.input_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.Input, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },)
+fn ui.Scene.input_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.Input, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
 fn ui.Scene.input<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.Input)
 fn ui.Scene.input_serial<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, ev: Input, serial: u64)
-fn ui.Scene.input_serial_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, ev: Input, serial: u64, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },)
+fn ui.Scene.input_serial_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, ev: Input, serial: u64, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
 enum ui.terminal.ArtPrim { Rect { x: f32, y: f32, w: f32, h: f32, alpha: f32 } Line { x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32 } Quad { x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, thickness: f32 } Tri { x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, flags: u32 = 0u32 } }
 struct ui.terminal.ArtList { priv prims: [ArtPrim; 12] priv len: u8 }
 fn ui.terminal.ArtList.empty() -> ArtList
@@ -16230,14 +16629,14 @@ const ui.terminal.IDLE_COMPRESS_NS: u64 = 3_000_000_000u64
 const ui.terminal.EDGE_SCROLL_MARGIN_PT: f32 = 30.0
 const ui.terminal.EDGE_SCROLL_INTERVAL_NS: u64 = 50_000_000u64
 const ui.terminal.EDGE_SCROLL_MAX_LINES: u64 = 3u64
-struct ui.terminal.FindBar { query: str, matches: Vec<vt.SearchMatch>, active: u64, case_sensitive: bool }
+struct ui.terminal.FindBar { query: str, matches: Vec<vt.SearchMatch>, active: u64, case_sensitive: bool, all_selected: bool = false }
 struct ui.terminal.SafePastePrompt { text: str, line_count: u64, has_control: bool, has_bracket_end: bool, presented: bool = false }
 enum ui.terminal.Overlay { None, Find(FindBar), SafePaste(SafePastePrompt) }
 enum ui.terminal.DragState { None, LocalSelecting { anchor: vt.AbsPoint, anchor_row_id: vt.RowId, screen: vt.ActiveScreen, kind: vt.SelectionKind, moved: bool, drag_moved_ptr: bool, }, ForwardedMouse { button: vt.MouseButton, } }
 struct ui.terminal.HoverLink { row: u64, start_col: u64, end_col: u64, target: LinkTarget }
 enum ui.terminal.ImeState { Inactive, Preedit { text: str, cursor: u64 } }
 enum ui.terminal.PaneAction { SendBytes(std.bytes.Bytes), ResizePty { size: vt.GridSize, pixels: Option<vt.PixelSize> }, CopyText(str), OpenLink(LinkTarget), RequestPaste, Bell, TitleChanged(str), CwdChanged(str), OscExt(vt.OscExtEvent), TmuxControl(vt.TmuxCcEvent) }
-struct ui.terminal.PaneState { term: vt.Terminal, snap: vt.Snapshot, snap_palette: vt.Palette, snap_theme: Theme, snap_reverse_video: bool, snap_width_method: ui.tokens.WidthMethod, snap_top_continued: bool, priv snap_evicted_rows: u64, snap_cwd: str, priv snap_title: str, snap_unmerged_ri: Vec<u64>, snap_wide_pua: Vec<u64>, snap_dirty: bool, priv deferred_find_flush: bool, theme: Theme, priv theme_kind: ThemeKind, metrics: CellMetrics, priv view_h_pt: f32, selection: Option<vt.Selection>, sel_line_range: Option<(u64, u64)>, selection_from_hold: bool, priv held_sel_row_ids: Option<(vt.RowId, vt.RowId)>, priv held_anchor_row_id: Option<vt.RowId>, priv published_selection_text: Option<str>, priv published_selection_html: Option<str>, focused: bool, overlay: Overlay, priv safepaste_entry_focused: bool = false, priv safepaste_focus_pending: bool = false, priv safepaste_mouse_release: Option<PendingMouseRelease> = .None, priv safepaste_held_mouse: Option<vt.MouseButton> = .None, find_dirty: bool, find_dirty_since_ns: u64, drag: DragState, priv drag_last_x_pt: f32, priv drag_last_y_pt: f32, priv last_edge_scroll_ns: Option<u64>, last_mouse_cell: Option<(u64, u64)>, hover: Option<HoverLink>, ime: ImeState, priv password_input: bool, last_activity_ns: u64, blink_epoch_ns: u64, cursor_blink_on: bool, priv compress_pending: bool, priv compressed_since_trim: bool, priv last_compress_ns: Option<u64>, priv last_tick_compressed: u64, sync_hold_since_ns: Option<u64>, pending_resize: Option<vt.GridSize>, pending_resize_at_ns: Option<u64>, platform: HostPlatform, option_as_alt: vt.OptionAsAlt, min_contrast: f32, font_size_pt: f32, scrollback_lines: u64 = se_DEFAULT_SCROLLBACK_LINES, mono_face: u8, bold_face: u8, italic_face: u8, bold_italic_face: u8 = ui.FACE_MONO, pub color_emoji_icons: bool = false, pub bg_alpha: f32 = 1.0, pub dim_alpha: f32 = 0.0, pub cursor_blink_enabled: bool = true, pub copy_on_select: bool = false, media: MediaSnapshot, media_cache: MediaCache, priv kitty_anim: KittyAnimTracker, selection_bg_override: Option<Srgb>, selection_fg_override: Option<Srgb>, priv live_selection_bg_override: Option<Srgb>, priv live_selection_fg_override: Option<Srgb>, priv live_fg_color: Srgb, priv reported_pixel_size: Option<vt.PixelSize>, dirty: bool }
+struct ui.terminal.PaneState { term: vt.Terminal, snap: vt.Snapshot, snap_palette: vt.Palette, snap_theme: Theme, snap_reverse_video: bool, snap_bidi_implicit: bool, snap_width_method: ui.tokens.WidthMethod, snap_top_continued: bool, priv snap_evicted_rows: u64, snap_cwd: str, priv snap_title: str, snap_unmerged_ri: Vec<u64>, snap_wide_pua: Vec<u64>, snap_dirty: bool, priv deferred_find_flush: bool, theme: Theme, priv theme_kind: ThemeKind, metrics: CellMetrics, priv view_h_pt: f32, selection: Option<vt.Selection>, sel_line_range: Option<(u64, u64)>, selection_from_hold: bool, priv held_sel_row_ids: Option<(vt.RowId, vt.RowId)>, priv held_anchor_row_id: Option<vt.RowId>, priv published_selection_text: Option<str>, priv published_selection_html: Option<str>, focused: bool, overlay: Overlay, priv safepaste_entry_focused: bool = false, priv safepaste_focus_pending: bool = false, priv safepaste_mouse_release: Option<PendingMouseRelease> = .None, priv safepaste_held_mouse: Option<vt.MouseButton> = .None, find_dirty: bool, find_dirty_since_ns: u64, drag: DragState, priv drag_last_x_pt: f32, priv drag_last_y_pt: f32, priv last_edge_scroll_ns: Option<u64>, last_mouse_cell: Option<(u64, u64)>, hover: Option<HoverLink>, ime: ImeState, priv password_input: bool, last_activity_ns: u64, blink_epoch_ns: u64, cursor_blink_on: bool, priv compress_pending: bool, priv compressed_since_trim: bool, priv last_compress_ns: Option<u64>, priv last_tick_compressed: u64, sync_hold_since_ns: Option<u64>, pending_resize: Option<vt.GridSize>, pending_resize_at_ns: Option<u64>, platform: HostPlatform, option_as_alt: vt.OptionAsAlt, min_contrast: f32, font_size_pt: f32, scrollback_lines: u64 = se_DEFAULT_SCROLLBACK_LINES, mono_face: u8, bold_face: u8, italic_face: u8, bold_italic_face: u8 = ui.FACE_MONO, pub color_emoji_icons: bool = false, pub bg_alpha: f32 = 1.0, pub dim_alpha: f32 = 0.0, pub cursor_blink_enabled: bool = true, pub copy_on_select: bool = false, pub bidi_enabled: bool = false, pub bidi_direction: vt.BidiDirection = .Ltr, media: MediaSnapshot, media_cache: MediaCache, priv kitty_anim: KittyAnimTracker, selection_bg_override: Option<Srgb>, selection_fg_override: Option<Srgb>, priv live_selection_bg_override: Option<Srgb>, priv live_selection_fg_override: Option<Srgb>, priv live_fg_color: Srgb, priv reported_pixel_size: Option<vt.PixelSize>, dirty: bool }
 fn ui.terminal.default_option_as_alt(platform: HostPlatform) -> vt.OptionAsAlt
 fn ui.terminal.PaneState.new(rows: u64, cols: u64, theme_kind: ThemeKind) -> PaneState
 fn ui.terminal.PaneState.with_platform(rows: u64, cols: u64, theme_kind: ThemeKind, platform: HostPlatform) -> PaneState
@@ -16261,6 +16660,7 @@ fn ui.terminal.se_is_regional_indicator(cp: u32) -> bool
 fn ui.terminal.se_has_unmerged_ri(list: [u64], row_idx: u64, col: u64) -> bool
 fn ui.terminal.se_next_pinned_cluster(text: str, at: u64, lim: u64, method: ui.tokens.WidthMethod, row_idx: u64, cur_col: u64, unmerged_ri: [u64],) -> u64
 fn ui.terminal.snap_row_text_and_cols(row: vt.RowSnapshot, row_idx: u64, cols: u64, method: ui.tokens.WidthMethod, unmerged_ri: [u64], wide_pua: [u64], mut out_text: str, mut byte_row: Vec<u64>, mut byte_col_start: Vec<u64>, mut byte_col_end: Vec<u64>,)
+fn ui.terminal.PaneState.find_all_selected(state: PaneState) -> bool
 fn ui.terminal.PaneState.feed(mut state: PaneState, data: [u8], now_ns: u64, mut actions: Vec<PaneAction>,)
 fn ui.terminal.PaneState.feed_deferred(mut state: PaneState, data: [u8], now_ns: u64, mut actions: Vec<PaneAction>,)
 fn ui.terminal.PaneState.feed_local(mut state: PaneState, data: [u8], now_ns: u64, limits: KittyTransferLimits, mut actions: Vec<PaneAction>,) needs { KittyTransferSys }
@@ -16351,7 +16751,7 @@ fn ui.terminal.WsSession.is_closed(session: WsSession) -> bool
 fn ui.terminal.WsSession.close(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 fn ui.terminal.WsSession.abort(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
 fn ui.terminal.build_demo_sample() -> str
-struct ui.terminal.PaneProfile { pub platform: HostPlatform, pub metrics: CellMetrics, pub font_size_pt: f32, pub mono_face: u8, pub bold_face: u8, pub italic_face: u8, pub bold_italic_face: u8 = ui.FACE_MONO, pub option_as_alt: vt.OptionAsAlt, pub min_contrast: f32, pub color_emoji_icons: bool, pub scrollback_lines: u64 = se_DEFAULT_SCROLLBACK_LINES, pub bg_alpha: f32 = 1.0, pub dim_alpha: f32 = 0.0, pub cursor_blink_enabled: bool = true, pub copy_on_select: bool = false }
+struct ui.terminal.PaneProfile { pub platform: HostPlatform, pub metrics: CellMetrics, pub font_size_pt: f32, pub mono_face: u8, pub bold_face: u8, pub italic_face: u8, pub bold_italic_face: u8 = ui.FACE_MONO, pub option_as_alt: vt.OptionAsAlt, pub min_contrast: f32, pub color_emoji_icons: bool, pub scrollback_lines: u64 = se_DEFAULT_SCROLLBACK_LINES, pub bg_alpha: f32 = 1.0, pub dim_alpha: f32 = 0.0, pub cursor_blink_enabled: bool = true, pub copy_on_select: bool = false, pub bidi_enabled: bool = false, pub bidi_direction: vt.BidiDirection = .Ltr }
 fn ui.terminal.PaneProfile.default() -> PaneProfile
 struct ui.terminal.TabAction { pub tab_id: str, pub action: PaneAction }
 struct ui.terminal.DetachedTab { pub vt_snapshot: str, pub mode_restore_vt: str = "", pub size: vt.GridSize, pub title: str, pub cwd: str, pub cursor: Option<u64>, pub detached_at_ns: u64, pub theme_kind: ThemeKind, pub profile: PaneProfile, pub theme: Option<Theme> = .None }
@@ -16379,9 +16779,9 @@ fn ui.terminal.WorkspaceManager.live_count(m: WorkspaceManager) -> u64
 fn ui.terminal.WorkspaceManager.detached_count(m: WorkspaceManager) -> u64
 fn ui.terminal.WorkspaceManager.active_id(m: WorkspaceManager) -> Option<str>
 fn ui.terminal.WorkspaceManager.is_live(m: WorkspaceManager, id: str) -> bool
-fn ui.terminal.WorkspaceManager.with_pane<R>(m: WorkspaceManager, id: str, f: |PaneState| -> R from {}) -> Option<R>
-fn ui.terminal.WorkspaceManager.with_pane_mut<R>(mut m: WorkspaceManager, id: str, f: |mut PaneState| -> R from {}) -> Option<R>
-fn ui.terminal.WorkspaceManager.with_active_pane_mut<R>(mut m: WorkspaceManager, f: |mut PaneState| -> R from {}) -> Option<R>
+fn ui.terminal.WorkspaceManager.with_pane<R>(m: WorkspaceManager, id: str, f: PaneState -> R from {}) -> Option<R>
+fn ui.terminal.WorkspaceManager.with_pane_mut<R>(mut m: WorkspaceManager, id: str, f: (mut PaneState) -> R from {}) -> Option<R>
+fn ui.terminal.WorkspaceManager.with_active_pane_mut<R>(mut m: WorkspaceManager, f: (mut PaneState) -> R from {}) -> Option<R>
 enum ui.CaretUnit { Grapheme, Word, Line }
 enum ui.EditKey { Pass Move { unit: ui.CaretUnit, right: bool, extend: bool } Delete { unit: ui.CaretUnit, right: bool } SelectAll Copy Cut Paste Undo Redo }
 fn ui.edit_key(key: ui.KeyIn, mods: ui.Mods) -> ui.EditKey
@@ -16411,11 +16811,11 @@ fn ui.engine.TextMeasureCache.clear_pending(mut c: TextMeasureCache)
 fn ui.engine.TextMeasureCache.host_differs(c: TextMeasureCache, text: HostText) -> bool
 fn ui.engine.TextMeasureCache.sync_host(mut c: TextMeasureCache, text: HostText)
 fn ui.engine.TextMeasureCache.advance_frame(mut c: TextMeasureCache)
-fn ui.engine.TextMeasureCache.copy_meta_from(mut dst: TextMeasureCache, src: TextMeasureCache)
 fn ui.engine.TextMeasureCache.lookup_or_queue(mut c: TextMeasureCache, text: [u8], size_pt: f32, sc: f32, face: u8,) -> (f32, bool)
 fn ui.engine.TextMeasureCache.resolve_pending(mut c: TextMeasureCache) -> u64 needs { MeasureTextHost }
 fn ui.prepare_headless_measure<Msg>(mut w: ui.Scene<Msg>)
 fn ui.prepare_host_measure<Msg>(mut w: ui.Scene<Msg>, text: ui.engine.HostText) needs { ui.engine.MeasureTextHost }
+fn ui.Scene.keep_text_widths<Msg>(mut w: ui.Scene<Msg>)
 fn ui.prepare_host_measure_window<Msg>(mut w: ui.Scene<Msg>, text: ui.engine.HostText) needs { ui.WindowHost }
 fn ui.finish_or_retry_measure_draw_mode<Msg>(mut v: ui.View<Msg>, pass: u8, preserve_edit: bool) -> bool needs { ui.engine.MeasureTextHost }
 fn ui.finish_or_retry_measure_draw<Msg>(mut v: ui.View<Msg>, pass: u8) -> bool needs { ui.engine.MeasureTextHost }
@@ -16519,7 +16919,7 @@ fn ui.StyleSetTable.clear(mut t: StyleSetTable)
 fn ui.StyleSetTable.resolve(t: StyleSetTable, id: StyleSetId, table: ui.tokens.ThemeTable, surface: ui.tokens.Surface, fonts: FontRegistry, state: StyleState,) -> Option<ResolvedStyle>
 struct ui.ThemeScope { pub theme: ui.tokens.ThemeId pub surface: ui.tokens.Surface }
 struct ui.ThemeScopeStack { priv len: u64 = 0u64 priv frames: [ThemeScope; 64] = [EMPTY_SCOPE_FRAME; 64] }
-impl std.Eq for ThemeScopeStack
+impl std.Eq for ui.ThemeScopeStack
 fn ui.ThemeScopeStack.new() -> ThemeScopeStack
 fn ui.ThemeScopeStack.with_root(theme: ui.tokens.ThemeId, surface: ui.tokens.Surface) -> ThemeScopeStack
 fn ui.ThemeScopeStack.depth(s: ThemeScopeStack) -> u64
@@ -16571,6 +16971,23 @@ const ui.tokens.BIDI_WS: u8 = 9u8
 const ui.tokens.BIDI_ON: u8 = 10u8
 const ui.tokens.BIDI_BN: u8 = 11u8
 fn ui.tokens.bidi_class(cp: u32) -> u8
+const ui.tokens.BIDI_CLASS_MASK: u8 = 0x7Fu8
+const ui.tokens.BIDI_ORIG_L1_RESET: u8 = 0x80u8
+const ui.tokens.MAX_BIDI_LEVEL: u8 = 2u8
+const ui.tokens.BIDI_RTL_MIN_CP: u32 = 0x0590u32
+struct ui.tokens.BidiRun { pub start: u64, pub len: u64, pub level: u8 }
+fn ui.tokens.BidiRun.is_rtl(r: BidiRun) -> bool
+fn ui.tokens.bidi_is_isolate_formatter(cp: u32) -> bool
+fn ui.tokens.bidi_pack_class(raw_cls: u8, l1_reset: bool) -> u8
+struct ui.tokens.BidiCluster { priv base_cls: u8 = BIDI_NONE, priv base_l1: bool = false, priv promotable: bool = false, priv seen_nsm: bool = false, priv trailing_non_bn: bool = false }
+fn ui.tokens.BidiCluster.new() -> BidiCluster
+fn ui.tokens.BidiCluster.push(mut c: BidiCluster, cp: u32)
+fn ui.tokens.BidiCluster.finish(c: BidiCluster) -> u8
+fn ui.tokens.bidi_resolve_implicit_in_place(mut levels: Vec<u8>, base_rtl: bool)
+impl ui.tokens.BidiL2 for Vec<BidiRun>
+impl<T: std.Storable> ui.tokens.BidiL2 for ui.tokens.ParallelLevels<T>
+fn ui.tokens.bidi_reorder_runs_in_place(mut runs: Vec<BidiRun>)
+fn ui.tokens.bidi_coalesce_and_reorder(levels: [u8], mut runs: Vec<BidiRun>)
 const ui.tokens.CELL_GLYPH_MASK: u64 = 0xffff_ffff
 const ui.tokens.CELL_POOLED: u32 = 0x8000_0000
 const ui.tokens.CELL_ATTR_SHIFT: u64 = 32
@@ -16673,13 +17090,13 @@ enum ui.tokens.RichError { SpanOutOfBounds { item_ix: u32, start: u32, len: u32 
 struct ui.tokens.RichDoc { pub text: str pub styles: Vec<TextStyle> pub items: Vec<RichItem> }
 struct ui.tokens.PositionedRun { pub x: i64 = 0 pub y: i64 = 0 pub width: i64 = 0 pub line: u32 = 0 pub item_ix: u32 = 0 pub byte_start: u32 = 0 pub byte_len: u32 = 0 pub atom_id: u32 = 0 pub style_ix: u16 = 0 pub is_atom: bool = false pub is_ellipsis: bool = false }
 struct ui.tokens.RichLine { pub y: i64 = 0 pub baseline_y: i64 = 0 pub ascent: i64 = 0 pub descent: i64 = 0 pub height: i64 = 0 pub width: i64 = 0 pub run_start: u32 = 0 pub run_len: u32 = 0 pub fade_width: u32 = 0 pub truncated: bool = false pub rtl: bool = false }
-struct ui.tokens.RichLayout { pub lines: Vec<RichLine> pub runs: Vec<PositionedRun> pub total_width: i64 pub total_height: i64 pub truncated: bool priv scratch_ws: Vec<PositionedRun> priv scratch_word: Vec<PositionedRun> priv scratch_trunc: Vec<PositionedRun> priv scratch_bidi: Vec<PositionedRun> priv scratch_dirs: Vec<i8> }
+struct ui.tokens.RichLayout { pub lines: Vec<RichLine> pub runs: Vec<PositionedRun> pub total_width: i64 pub total_height: i64 pub truncated: bool priv scratch_ws: Vec<PositionedRun> priv scratch_word: Vec<PositionedRun> priv scratch_trunc: Vec<PositionedRun> priv scratch_bidi: Vec<PositionedRun> priv scratch_levels: Vec<u8> priv scratch_hard_break: Vec<bool> }
 trait ui.tokens.RichMeasurer
 fn ui.tokens.RichMeasurer.measure_text(m: Self, text: view str, style: TextStyle) -> i64
 fn ui.tokens.RichMeasurer.metrics(m: Self, style: TextStyle) -> RichFontMetrics
 struct ui.tokens.FixedMeasurer { pub char_width: i64 pub font_metrics: RichFontMetrics }
 fn ui.tokens.FixedMeasurer.new(char_width: i64, font_metrics: RichFontMetrics) -> FixedMeasurer
-impl RichMeasurer for FixedMeasurer
+impl ui.tokens.RichMeasurer for ui.tokens.FixedMeasurer
 fn ui.tokens.TextStyle.default() -> TextStyle
 fn ui.tokens.TextStyle.has_flag(s: TextStyle, flag: u8) -> bool
 fn ui.tokens.TextStyle.is_italic(s: TextStyle) -> bool
@@ -16928,7 +17345,7 @@ const ui.NO_NODE: u32 = 4294967295
 const ui.NO_KEY: Id = Id { bits: 0 }
 const ui.ROOT_KEY: Id = Id { bits: 14695981039346656037 }
 struct ui.Rect { x: f32, y: f32, w: f32, h: f32 }
-impl std.Eq for Rect
+impl std.Eq for ui.Rect
 const ui.MAX_LAYOUT_F32: f32 = 1.0e30
 fn ui.nonneg_f32(v: f32) -> f32
 fn ui.Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect
@@ -16946,7 +17363,7 @@ fn ui.Rect.split_top(r: Rect, h: f32, gap: f32) -> (Rect, Rect)
 fn ui.snapped_edge(v: f32) -> i64
 enum ui.Axis { Row, Col }
 struct ui.Id { bits: u64 }
-impl std.Eq for Id
+impl std.Eq for ui.Id
 fn ui.Id.root() -> Id
 fn ui.Id.none() -> Id
 fn ui.Id.is_none(k: Id) -> bool
@@ -16956,7 +17373,8 @@ fn ui.Id.index(parent: Id, at: u64) -> Id
 fn ui.key(name: str) -> Id
 fn ui.utf8_is_lead(b: u8) -> bool
 struct ui.engine.KeyScope { depth: u64 id: ui.Id }
-struct ui.View<Msg> { window: u64 = 1 decl: ui.engine.Decl priv memo: ui.engine.MemoBook<Msg> = ui.engine.MemoBook<Msg> { entries: [] } priv simple_fields: ui.engine.SimpleFieldBook = ui.engine.SimpleFieldBook {} springs: ui.engine.SpringBook = ui.engine.SpringBook {} msgs: Vec<Msg> fields: Vec<ui.engine.FieldBinding> field_stops: Vec<ui.authority.GlyphStop> request: Option<ui.engine.FieldRequest> = .None drag_request: Option<ui.engine.DragRequest> = .None input_request: Option<ui.engine.InputRequest> = .None input_reply: u8 = 0u8 is_probe: bool = false request_consumed: bool = false reply: Option<Msg> = .None open: Vec<u32> priv next_ord: Vec<u32> priv scopes: Vec<ui.engine.KeyScope> = [] priv msg_floor: u64 = 0u64 priv last_closed: u32 = ui.NO_NODE priv hover_trail: Vec<ui.Id> = [] priv measure: ui.engine.TextMeasureCache = ui.engine.TextMeasureCache.empty() vw: f32 vh: f32 now_ns: u64 priv hovered: ui.Id = ui.Id.none() reads_viewport: bool reads_hover: bool = false reads_measure: bool = false priv measure_miss: bool = false priv measure_font_epoch: u64 = 0u64 priv measure_fill_rev: u64 = 0u64 edit_gen: u64 = 0u64 priv memo_edit_floor: u64 = std.u64.MAX priv memo_poisoned: bool = false priv memo_uncached: bool = false priv group_gen: u64 = 0u64 }
+enum ui.engine.ProbePrune { Off Active Satisfied }
+struct ui.View<Msg> { window: u64 = 1 decl: ui.engine.Decl priv memo: ui.engine.MemoBook<Msg> = ui.engine.MemoBook<Msg> { entries: [] } priv simple_fields: ui.engine.SimpleFieldBook = ui.engine.SimpleFieldBook {} springs: ui.engine.SpringBook = ui.engine.SpringBook {} msgs: Vec<Msg> fields: Vec<ui.engine.FieldBinding> field_stops: Vec<ui.authority.GlyphStop> request: Option<ui.engine.FieldRequest> = .None drag_request: Option<ui.engine.DragRequest> = .None input_request: Option<ui.engine.InputRequest> = .None input_reply: u8 = 0u8 is_probe: bool = false request_consumed: bool = false reply: Option<Msg> = .None open: Vec<u32> priv next_ord: Vec<u32> priv scopes: Vec<ui.engine.KeyScope> = [] priv msg_floor: u64 = 0u64 priv last_closed: u32 = ui.NO_NODE priv hover_trail: Vec<ui.Id> = [] priv probe_trail: Vec<ui.Id> = [] priv probe_prune: ui.engine.ProbePrune = .Off probe_target_seen: bool = false priv measure: ui.engine.TextMeasureCache = ui.engine.TextMeasureCache.empty() vw: f32 vh: f32 now_ns: u64 priv hovered: ui.Id = ui.Id.none() reads_viewport: bool reads_hover: bool = false reads_measure: bool = false priv measure_miss: bool = false priv measure_font_epoch: u64 = 0u64 priv measure_fill_rev: u64 = 0u64 edit_gen: u64 = 0u64 priv memo_edit_floor: u64 = std.u64.MAX priv memo_poisoned: bool = false priv memo_uncached: bool = false priv group_gen: u64 = 0u64 }
 linear struct ui.Group { priv node: u32 priv gen: u64 }
 fn ui.View.finish_build<Msg>(v: ui.View<Msg>)
 fn ui.Scene.new<Msg>(vw: f32, vh: f32) -> ui.Scene<Msg>
@@ -16972,6 +17390,9 @@ fn ui.View.hovered<Msg>(mut v: ui.View<Msg>) -> ui.Id
 fn ui.View.is_hovered<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> bool
 fn ui.View.hover_within<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> bool
 fn ui.View.seed_hover<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, hover: ui.Id)
+fn ui.View.seed_probe<Msg>(mut v: ui.View<Msg>, prior: ui.engine.Decl, target: ui.Id, include_self: bool)
+fn ui.View.end_probe<Msg>(mut v: ui.View<Msg>)
+fn ui.View.probe_done<Msg>(v: ui.View<Msg>) -> bool
 fn ui.View.begin_with_hover<Msg>(mut v: ui.View<Msg>, hover: ui.Id)
 fn ui.View.measure_bytes<Msg>(mut v: ui.View<Msg>, text: [u8], font: ui.Font) -> f32
 fn ui.View.measure_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32
@@ -17005,38 +17426,38 @@ fn ui.View.open_stack_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box) -> u
 fn ui.View.open_scroll<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box) -> ui.Group
 fn ui.View.open_grid<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack]) -> ui.Group
 fn ui.View.open_list<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, at: ui.ListAt) -> ui.Group
-fn ui.View.row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.row_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.col<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.col_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.stack<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.stack_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.scroll<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.col_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.stack_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.row_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.col_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.stack_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.grid<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack], body: |mut ui.View<Msg>| -> ())
-fn ui.View.list<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, at: ui.ListAt, body: |mut ui.View<Msg>| -> ())
-fn ui.View.vstack<Msg>(mut v: ui.View<Msg>, gap: f32, body: |mut ui.View<Msg>| -> ())
-fn ui.View.hstack<Msg>(mut v: ui.View<Msg>, gap: f32, body: |mut ui.View<Msg>| -> ())
-fn ui.View.zstack<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ())
-fn ui.View.vstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.hstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.zstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.col_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ())
-fn ui.View.row_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ())
-fn ui.View.stack_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ())
-fn ui.View.scroll_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ())
-fn ui.View.grid_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack], ctx: C, body: |mut ui.View<Msg>, C| -> ())
-fn ui.View.col_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ())
-fn ui.View.row_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ())
-fn ui.View.stack_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: |mut ui.View<Msg>, C| -> ())
-fn ui.View.col_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.row_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ())
-fn ui.View.scope<Msg, Child>(mut v: ui.View<Msg>, key: str, wrap: |move Child| -> Msg, body: |mut ui.View<Child>| -> (),)
+fn ui.View.row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.row_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.col<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.col_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.stack<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.stack_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.scroll<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.col_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.stack_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.row_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.col_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.stack_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.grid<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack], body: (mut ui.View<Msg>) -> ())
+fn ui.View.list<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, at: ui.ListAt, body: (mut ui.View<Msg>) -> ())
+fn ui.View.vstack<Msg>(mut v: ui.View<Msg>, gap: f32, body: (mut ui.View<Msg>) -> ())
+fn ui.View.hstack<Msg>(mut v: ui.View<Msg>, gap: f32, body: (mut ui.View<Msg>) -> ())
+fn ui.View.zstack<Msg>(mut v: ui.View<Msg>, body: (mut ui.View<Msg>) -> ())
+fn ui.View.vstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.hstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.zstack_box<Msg>(mut v: ui.View<Msg>, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.col_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
+fn ui.View.row_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
+fn ui.View.stack_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
+fn ui.View.scroll_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
+fn ui.View.grid_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.GridTrack], ctx: C, body: (mut ui.View<Msg>, C) -> ())
+fn ui.View.col_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
+fn ui.View.row_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
+fn ui.View.stack_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
+fn ui.View.col_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.row_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.scope<Msg, Child>(mut v: ui.View<Msg>, key: str, wrap: (move Child) -> Msg, body: (mut ui.View<Child>) -> (),)
 fn ui.View.try_end<Msg>(mut v: ui.View<Msg>, move g: ui.Group) -> Option<ui.Group>
 fn ui.View.end<Msg>(mut v: ui.View<Msg>, move g: ui.Group)
 fn ui.View.text<Msg>(mut v: ui.View<Msg>, key: str, text: str, style: ui.StyleId)
@@ -17056,16 +17477,16 @@ enum ui.DragKind { Start Move End Cancel }
 struct ui.DragEvent { pub kind: ui.DragKind pub x: f32 pub y: f32 pub start_x: f32 pub start_y: f32 pub dx: f32 pub dy: f32 pub rect: ui.Rect }
 fn ui.DragEvent.ratio_x(ev: ui.DragEvent) -> f32
 fn ui.DragEvent.ratio_y(ev: ui.DragEvent) -> f32
-fn ui.View.on_drag<Msg>(mut v: ui.View<Msg>, send: |ui.DragEvent| -> Option<Msg>)
+fn ui.View.on_drag<Msg>(mut v: ui.View<Msg>, send: ui.DragEvent -> Option<Msg>)
 enum ui.Button { Left Right Middle }
 enum ui.Reply<Msg> { Send(Msg) Take Pass }
 enum ui.InputKind { Down { button: ui.Button, clicks: u32 } Move Up { button: ui.Button } Cancel Leave Wheel { dx: f32, dy: f32, precise: bool } Key { key: ui.KeyIn, repeat: bool } KeyUp { key: ui.KeyIn } Mods Text { text: str } Composing { text: str, caret: u64 } Focus Blur }
 struct ui.InputEvent { pub kind: ui.InputKind pub x: f32 pub y: f32 pub rect: ui.Rect pub mods: ui.Mods pub time_ns: u64 }
-fn ui.View.on_input<Msg>(mut v: ui.View<Msg>, send: |move ui.InputEvent| -> ui.Reply<Msg>)
+fn ui.View.on_input<Msg>(mut v: ui.View<Msg>, send: (move ui.InputEvent) -> ui.Reply<Msg>)
 fn ui.View.toggle<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, on_toggle: fn(bool) -> Msg)
 fn ui.View.toggle_styled<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, style: ui.StyleId, on_toggle: fn(bool) -> Msg)
-fn ui.View.toggle_on<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, on_toggle: |bool| -> Msg)
-fn ui.View.toggle_on_styled<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, style: ui.StyleId, on_toggle: |bool| -> Msg)
+fn ui.View.toggle_on<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, on_toggle: bool -> Msg)
+fn ui.View.toggle_on_styled<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, style: ui.StyleId, on_toggle: bool -> Msg)
 struct ui.engine.FieldBinding { node: u32 id: ui.Id selection: ui.FieldSelection text_rev: u64 first_stop: u32 stop_count: u32 kind: ui.authority.FieldKind value_len: u32 = 0 read_only: bool = false editor: Option<EditorTarget> = .None }
 struct ui.engine.FieldRequest { route: ui.authority.FieldRoute change: ui.FieldChange }
 struct ui.engine.DragRequest { key: u64 event: ui.DragEvent }
@@ -17076,9 +17497,11 @@ const ui.engine.INPUT_REPLY_PASS: u8 = 3u8
 struct ui.engine.InputRequest { key: u64 event: ui.InputEvent }
 fn ui.engine.is_draggable_node(d: ui.engine.Decl, node: u64) -> bool
 fn ui.engine.is_input_handler_node(d: ui.engine.Decl, node: u64) -> bool
+fn ui.engine.insert_mark_sorted(mut d: ui.engine.Decl, m: ui.engine.Mark)
 fn ui.engine.mark_draggable_last<Msg>(mut v: ui.View<Msg>) -> bool
 fn ui.engine.take_drag_event<Msg>(mut v: ui.View<Msg>) -> Option<ui.DragEvent>
 fn ui.engine.mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool
+fn ui.engine.probe_enter<Msg>(v: ui.View<Msg>) -> bool
 fn ui.engine.take_input_event<Msg>(mut v: ui.View<Msg>) -> Option<ui.InputEvent>
 struct ui.engine.SimpleFieldScope { len: u64 active: u64 next: u64 rb_len: u64 rb_floor: u64 armed: bool }
 struct ui.engine.SimpleFieldRollback { id: u64 state: ui.TextField seen: u64 seen_order: u64 owner_gen: u64 }
@@ -17102,8 +17525,9 @@ fn ui.View.rollback_simple_fields<Msg>(mut v: View<Msg>)
 fn ui.View.purge_retired_simple_fields<Msg>(mut v: View<Msg>, a: ui.authority.ControlRegistry, window: u64)
 fn ui.View.sync_simple_field_owners<Msg>(mut v: View<Msg>, a: ui.authority.ControlRegistry, window: u64)
 struct ui.FieldSpec { w: ui.Sizing = ui.Sizing.Fill h: ui.Sizing = ui.Sizing.Fixed { pt: 34.0 } font: Option<ui.Font> = Option.None style: ui.StyleId = ui.StyleId.none() }
-fn ui.View.text_field<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec, send: |move ui.FieldChange| -> Msg)
-fn ui.View.field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: |move str| -> Msg)
+fn ui.View.platform_field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, selection: ui.FieldSelection, rev: u64, multiline: bool, spec: ui.FieldSpec)
+fn ui.View.text_field<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec, send: (move ui.FieldChange) -> Msg)
+fn ui.View.field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: (move str) -> Msg)
 fn ui.View.last_id<Msg>(v: ui.View<Msg>) -> ui.Id
 fn ui.View.shared<Msg>(mut v: ui.View<Msg>, tag: str)
 fn ui.View.style<Msg>(mut v: ui.View<Msg>, s: ui.Style) -> ui.StyleId
@@ -17117,10 +17541,10 @@ fn ui.View.rect<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box)
 fn ui.canvas_begin<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size) -> (u32, u32)
 fn ui.canvas_begin_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, style: ui.StyleId) -> (u32, u32)
 fn ui.canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, c: ui.canvas.Ctx)
-fn ui.View.canvas<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, paint: |mut ui.canvas.Ctx, ui.Time| -> (),)
-fn ui.View.canvas_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, style: ui.StyleId, paint: |mut ui.canvas.Ctx, ui.Time| -> (),)
-fn ui.View.canvas_static<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, paint: |mut ui.canvas.Ctx| -> (),)
-fn ui.View.canvas_static_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, style: ui.StyleId, paint: |mut ui.canvas.Ctx| -> (),)
+fn ui.View.canvas<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, paint: (mut ui.canvas.Ctx, ui.Time) -> (),)
+fn ui.View.canvas_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, style: ui.StyleId, paint: (mut ui.canvas.Ctx, ui.Time) -> (),)
+fn ui.View.canvas_static<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, paint: (mut ui.canvas.Ctx) -> (),)
+fn ui.View.canvas_static_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, style: ui.StyleId, paint: (mut ui.canvas.Ctx) -> (),)
 fn ui.View.image<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, image: ui.ImageId)
 fn ui.View.image_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, image: ui.ImageId, style: ui.StyleId)
 fn ui.View.surface<Msg>(mut v: ui.View<Msg>, key: str, slot_id: u32, w: ui.Sizing, h: ui.Sizing)
@@ -17167,17 +17591,17 @@ const ui.web.EDIT_COMMIT: u32 = 8u32
 struct ui.web.SurfaceWire { slot_id: u32 flags: u32 x: f32 y: f32 w: f32 h: f32 tl: f32 tr: f32 br: f32 bl: f32 clip_x: f32 clip_y: f32 clip_w: f32 clip_h: f32 pad0: u32 pad1: u32 }
 enum ui.web.Wakeup { Idle At { deadline_ns: u64 } Now }
 struct ui.web.FrameHeader { focus_ring: bool wakeup: Wakeup quads: u32 tris: u32 icons: u32 runs: u32 glyphs: u32 strokes: u32 images: u32 clips: u32 text_bytes: u32 controls: u32 name_bytes: u32 surfaces: u32 focus: u64 selection_anchor: u32 selection_caret: u32 glass_layers: u32 glyph_layers: u32 quit: bool = false focus_rev: u64 = 0u64 has_focus_value: bool = false focus_value_at: u32 = 0u32 focus_value_len: u32 = 0u32 has_modal: bool = false }
-struct ui.web.Surface<Msg> { win: ui.Scene<Msg> shell: ui.Window mirror: ui.engine.Projected runs: Vec<ui.engine.TextRun> controls: Vec<ui.engine.A11yNode> surfaces: Vec<SurfaceWire> last_was_pointer: bool = false priv sel_override: bool = false priv sel_focus: ui.Id = ui.Id.none() priv sel_has_owner: bool = false priv sel_owner_key: u64 = 0u64 priv sel_owner_gen: u64 = 0u64 priv sel_rev: u64 = 0u64 priv sel_anchor: u32 = 0u32 priv sel_caret: u32 = 0u32 priv sel_decl_anchor: u64 = 0u64 priv sel_decl_caret: u64 = 0u64 priv has_focus_value: bool = false priv focus_value_at: u32 = 0u32 priv focus_value_len: u32 = 0u32 }
+struct ui.web.Surface<Msg> { win: ui.Scene<Msg> shell: ui.Window mirror: ui.engine.Projected runs: Vec<ui.engine.TextRun> controls: Vec<ui.engine.A11yNode> surfaces: Vec<SurfaceWire> last_was_pointer: bool = false priv sel_override: bool = false priv sel_focus: ui.Id = ui.Id.none() priv sel_has_owner: bool = false priv sel_owner_key: u64 = 0u64 priv sel_owner_gen: u64 = 0u64 priv sel_rev: u64 = 0u64 priv sel_anchor: u32 = 0u32 priv sel_caret: u32 = 0u32 priv sel_decl_anchor: u64 = 0u64 priv sel_decl_caret: u64 = 0u64 priv has_focus_value: bool = false priv focus_value_at: u32 = 0u32 priv focus_value_len: u32 = 0u32 priv field_control_nodes: Vec<u32> = [] }
 fn ui.web.Surface.open<Msg>(width: f32, height: f32, reduced: bool) -> Surface<Msg>
 fn ui.web.Surface.open_with_capacity<Msg>(capacity: u64, width: f32, height: f32, reduced: bool) -> Surface<Msg>
 fn ui.web.Surface.reserve<Msg>(mut s: Surface<Msg>, new_cap: u64)
 fn ui.web.Surface.focus_value<Msg>(s: Surface<Msg>) -> Option<str>
 fn ui.web.Surface.wakeup<Msg>(s: Surface<Msg>) -> Wakeup
-fn ui.web.Surface.step_with<A, Msg: std.Clone + std.Storable>(mut s: Surface<Msg>, mut app: A, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },) -> FrameHeader
+fn ui.web.Surface.step_with<A, Msg: std.Clone + std.Storable>(mut s: Surface<Msg>, mut app: A, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { s, on },) -> FrameHeader
 fn ui.web.Surface.step<A: ui.App<Msg>, Msg: std.Clone>(mut s: Surface<Msg>, mut app: A, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32,) -> FrameHeader
 fn ui.web.write_header(h: FrameHeader, mut out: [u32]) -> u32
 fn ui.web.Surface.edit<A: ui.App<Msg>, Msg: std.Clone>(mut s: Surface<Msg>, mut app: A, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],) -> bool
-fn ui.web.Surface.edit_with<A, Msg: std.Clone + std.Storable>(mut s: Surface<Msg>, mut app: A, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8], draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },) -> bool
+fn ui.web.Surface.edit_with<A, Msg: std.Clone + std.Storable>(mut s: Surface<Msg>, mut app: A, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8], draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { s, on },) -> bool
 fn ui.web.Surface.copy_quads<Msg>(s: Surface<Msg>, mut out: [ui.engine.QuadInst]) -> u32
 fn ui.web.Surface.copy_tris<Msg>(s: Surface<Msg>, mut out: [ui.engine.TriInst]) -> u32
 fn ui.web.Surface.copy_icons<Msg>(s: Surface<Msg>, mut out: [ui.engine.IconRun]) -> u32
@@ -17324,6 +17748,7 @@ fn ui.engine.RouteDriver.idle() -> RouteDriver
 fn ui.engine.RouteDriver.alive(d: RouteDriver) -> bool
 fn ui.engine.RouteDriver.before_dispatch(d: RouteDriver) -> bool
 fn ui.engine.RouteDriver.abort<Msg>(mut d: RouteDriver, mut w: ui.Scene<Msg>)
+fn ui.engine.begin_hostless_dispatch<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: HostEvent,) -> (bool, InputDriver, Pump<Msg>)
 fn ui.engine.RouteDriver.begin_tick<Msg: std.Clone>(ev: HostEvent, mut w: ui.Scene<Msg>) -> (RouteDriver, Pump<Msg>)
 fn ui.engine.RouteDriver.after_tick_draw<Msg: std.Clone>(mut d: RouteDriver, mut w: ui.Scene<Msg>) -> Pump<Msg>
 fn ui.engine.RouteDriver.begin_dispatch<Msg: std.Clone>(sh: ui.Window, ev: HostEvent, mut w: ui.Scene<Msg>) -> (RouteDriver, Pump<Msg>) needs { ui.WindowHost }
@@ -17334,16 +17759,18 @@ fn ui.engine.RouteDriver.begin_step_measured<Msg: std.Clone>(mut sh: ui.Window, 
 fn ui.engine.RouteDriver.begin_step<Msg: std.Clone>(mut sh: ui.Window, ev: HostEvent, mut w: ui.Scene<Msg>) -> (RouteDriver, Pump<Msg>) needs { ui.WindowHost }
 fn ui.engine.RouteDriver.after_step_draw_measured<Msg: std.Clone>(move d: RouteDriver, mut sh: ui.Window, mut w: ui.Scene<Msg>) -> (RouteDriver, Pump<Msg>) needs { ui.WindowHost, MeasureTextHost }
 fn ui.engine.RouteDriver.after_step_draw<Msg: std.Clone>(move d: RouteDriver, mut sh: ui.Window, mut w: ui.Scene<Msg>) -> (RouteDriver, Pump<Msg>) needs { ui.WindowHost }
-fn ui.engine.route_event_tick_with<A, Msg: std.Clone + std.Storable>(ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },) -> bool
+fn ui.engine.route_event_tick_with<A, Msg: std.Clone + std.Storable>(ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool
 fn ui.engine.route_event_tick<A: ui.App<Msg>, Msg: std.Clone>(ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A,) -> bool
-fn ui.engine.route_event_dispatch_with<A, Msg: std.Clone + std.Storable>(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },) -> bool needs { ui.WindowHost }
+fn ui.engine.dispatch_host_event_with<A, Msg: std.Clone + std.Storable>(ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool
+fn ui.engine.dispatch_host_event<A: ui.App<Msg>, Msg: std.Clone>(ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A,) -> bool
+fn ui.engine.route_event_dispatch_with<A, Msg: std.Clone + std.Storable>(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool needs { ui.WindowHost }
 fn ui.engine.route_event_dispatch<A: ui.App<Msg>, Msg: std.Clone>(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A,) -> bool needs { ui.WindowHost }
-fn ui.Window.route_event_with<A, Msg: std.Clone + std.Storable>(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },) -> bool needs { ui.WindowHost }
+fn ui.Window.route_event_with<A, Msg: std.Clone + std.Storable>(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool needs { ui.WindowHost }
 fn ui.Window.route_event<A: ui.App<Msg>, Msg: std.Clone>(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A,) -> bool needs { ui.WindowHost }
 fn ui.engine.ev_needs_routes(ev: ui.engine.HostEvent) -> bool
-fn ui.engine.route_event_step_with<A, Msg: std.Clone + std.Storable>(mut sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },) -> bool needs { ui.WindowHost }
+fn ui.engine.route_event_step_with<A, Msg: std.Clone + std.Storable>(mut sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool needs { ui.WindowHost }
 fn ui.engine.route_event_step<A: ui.App<Msg>, Msg: std.Clone>(mut sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut app: A,) -> bool needs { ui.WindowHost }
-fn ui.Window.poll_inputs_with<A, Msg: std.Clone + std.Storable>(mut sh: ui.Window, wait_ms: u64, mut ev: [ui.engine.HostEvent], mut w: ui.Scene<Msg>, mut app: A, text: ui.OutlineText, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },) -> bool needs { ui.WindowHost }
+fn ui.Window.poll_inputs_with<A, Msg: std.Clone + std.Storable>(mut sh: ui.Window, wait_ms: u64, mut ev: [ui.engine.HostEvent], mut w: ui.Scene<Msg>, mut app: A, text: ui.OutlineText, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool needs { ui.WindowHost }
 fn ui.Window.poll_inputs<A: ui.App<Msg>, Msg: std.Clone>(mut sh: ui.Window, wait_ms: u64, mut ev: [ui.engine.HostEvent], mut w: ui.Scene<Msg>, mut app: A, text: ui.OutlineText,) -> bool needs { ui.WindowHost }
 fn ui.engine.mac_key(code: i32) -> ui.KeyIn
 fn ui.engine.mac_mods(bits: u32) -> ui.Mods
@@ -17424,9 +17851,9 @@ fn ui.engine.RunDriver.begin<Msg: std.Clone>(mut sh: ui.Window, mut w: ui.Scene<
 fn ui.engine.RunDriver.after_draw_measured<Msg: std.Clone>(move d: RunDriver, mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost, MeasureTextHost }
 fn ui.engine.RunDriver.after_draw<Msg: std.Clone>(move d: RunDriver, mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost }
 fn ui.engine.RunDriver.abort<Msg>(mut d: RunDriver, mut w: ui.Scene<Msg>)
-fn ui.Window.run_with<S, Msg: std.Clone + std.Storable>(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut state: S, wait_ms: u64, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },) needs { ui.WindowHost }
+fn ui.Window.run_with<S, Msg: std.Clone + std.Storable>(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut state: S, wait_ms: u64, draw: (S, mut ui.View<Msg>) -> () from { draw }, on: (mut S, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) needs { ui.WindowHost }
 fn ui.Window.run_app<A: ui.App<Msg>, Msg: std.Clone>(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut app: A, wait_ms: u64,) needs { ui.WindowHost }
-fn ui.run<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S, draw: |S, mut ui.View<Msg>| -> () from { draw }, on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on },) -> u8 needs { ui.WindowHost }
+fn ui.run<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S, draw: (S, mut ui.View<Msg>) -> () from { draw }, on: (mut S, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { on },) -> u8 needs { ui.WindowHost }
 struct ui.Window { core: ui.engine.ShellCore mode: ui.SurfaceMode caps: ui.Capabilities last_gpu_us: u64 last_tris: u64 last_icons: u64 last_strokes: u64 a11y_nodes: Vec<ui.engine.A11yNode> a11y_removed: Vec<u64> a11y_bytes: Vec<u8> a11y_focus: u64 a11y_focus_changed: bool a11y_dirty: bool cursor: ui.PointerCursor fontset_rev: u64 live_box: u64 overlay_hits: Vec<ui.engine.ClipRect> = [] overlay_hits_blocking: u64 = 0u64 overlay_hits_dirty: bool = false overlay_hits_synced: bool = false priv defer_encode: bool = false priv last_onscreen_active: bool = false }
 fn ui.Window.headless(theme: ui.tokens.Theme) -> ui.Window
 fn ui.Window.headless_with(theme: ui.tokens.Theme, mode: ui.SurfaceMode, caps: ui.Capabilities) -> ui.Window
@@ -17510,6 +17937,12 @@ fn ui.engine.resolve_tris(decl: ui.engine.Decl, mut shown: ui.engine.Shown)
 fn ui.View.tri<Msg>(mut v: ui.View<Msg>, tri: ui.engine.TriInst)
 fn ui.View.tris<Msg>(mut v: ui.View<Msg>, tris: [ui.engine.TriInst])
 fn ui.View.describe_dialog<Msg>(mut v: ui.View<Msg>)
+enum ui.WaylandLayer { Background, Bottom, Top, Overlay }
+enum ui.WaylandKeyboard { None, OnDemand, Exclusive }
+struct ui.WaylandOptions { pub layer: Option<ui.WaylandLayer> = .None pub top: Option<i32> = .None pub right: Option<i32> = .None pub bottom: Option<i32> = .None pub left: Option<i32> = .None pub exclusive_zone: i32 = 0 pub keyboard: ui.WaylandKeyboard = .OnDemand pub output: Option<u32> = .None }
+extern service ui.WaylandHost
+fn ui.Window.open_layer(w: f32, h: f32, title: str, theme: ui.tokens.Theme, mode: ui.SurfaceMode, options: ui.WaylandOptions) -> ui.Window needs { ui.WindowHost, ui.WaylandHost }
+fn ui.Window.uses_layer_shell(sh: ui.Window) -> bool needs { ui.WaylandHost }
 struct uint.U128 { pub limbs: [u64; 2] = [0u64, 0u64] }
 const uint.U128.BITS: u64 = 128u64
 const uint.U128.BYTES: u64 = 16u64
@@ -17518,9 +17951,9 @@ const uint.U128.ZERO: U128 = U128 { limbs: [0u64, 0u64] }
 const uint.U128.ONE: U128 = U128 { limbs: [1u64, 0u64] }
 const uint.U128.MIN: U128 = U128 { limbs: [0u64, 0u64] }
 const uint.U128.MAX: U128 = U128 { limbs: [std.u64.MAX, std.u64.MAX] }
-impl std.Eq for U128
-impl std.Ord for U128
-impl std.Show for U128
+impl std.Eq for uint.U128
+impl std.Ord for uint.U128
+impl std.Show for uint.U128
 fn uint.U128.zero() -> U128
 fn uint.U128.one() -> U128
 fn uint.U128.from_limbs(limbs: [u64; 2]) -> U128
@@ -17637,9 +18070,9 @@ const uint.U256.ZERO: U256 = U256 { limbs: [0u64, 0u64, 0u64, 0u64] }
 const uint.U256.ONE: U256 = U256 { limbs: [1u64, 0u64, 0u64, 0u64] }
 const uint.U256.MIN: U256 = U256 { limbs: [0u64, 0u64, 0u64, 0u64] }
 const uint.U256.MAX: U256 = U256 { limbs: [std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX] }
-impl std.Eq for U256
-impl std.Ord for U256
-impl std.Show for U256
+impl std.Eq for uint.U256
+impl std.Ord for uint.U256
+impl std.Show for uint.U256
 fn uint.U256.zero() -> U256
 fn uint.U256.one() -> U256
 fn uint.U256.from_limbs(limbs: [u64; 4]) -> U256
@@ -17760,9 +18193,9 @@ const uint.U512.ZERO: U512 = U512 { limbs: [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 
 const uint.U512.ONE: U512 = U512 { limbs: [1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
 const uint.U512.MIN: U512 = U512 { limbs: [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
 const uint.U512.MAX: U512 = U512 { ... }
-impl std.Eq for U512
-impl std.Ord for U512
-impl std.Show for U512
+impl std.Eq for uint.U512
+impl std.Ord for uint.U512
+impl std.Show for uint.U512
 fn uint.U512.zero() -> U512
 fn uint.U512.one() -> U512
 fn uint.U512.from_limbs(limbs: [u64; 8]) -> U512
@@ -17884,14 +18317,14 @@ fn verify.BreakVerdict.assert_caught(v: BreakVerdict) needs { std.test.Asserts }
 fn verify.assert_all_break(checks: Vec<BreakVerdict>) needs { std.test.Asserts }
 fn verify.ReachTracker.assert_all(rt: ReachTracker) needs { std.test.Asserts }
 enum verify.SurvivedKind { Proved, Bounded, Sampled, Unknown }
-impl std.Show for SurvivedKind
+impl std.Show for verify.SurvivedKind
 struct verify.BreakOptions { pub op: Option<str> = .None, pub kind: Option<FailureKind> = .None }
 enum verify.BreakVerdict { Caught { mutant: str, id: FailureId, token: Option<str>, detail: str }, WrongFailure { mutant: str, id: FailureId, token: Option<str>, why: str }, Survived { mutant: str, kind: SurvivedKind, why: str } }
 fn verify.breaks<A>(mutant: str, proof: Proof<A>, options: BreakOptions) -> BreakVerdict
 fn verify.all_break(checks: Vec<BreakVerdict>) -> Result<u64, str>
 fn verify.BreakVerdict.render(v: BreakVerdict) -> str
-fn verify.check_compare<I: std.Show, O: std.Eq + std.Show>(options: TrialOptions, gen: |mut std.Tape| -> I from {}, fast: |I| -> O from {}, full: |I| -> O from {},) -> Proof<()>
-fn verify.compare<I: std.Show, O: std.Eq + std.Show>(options: TrialOptions, gen: |mut std.Tape| -> I from {}, fast: |I| -> O from {}, full: |I| -> O from {},) needs { std.test.Asserts }
+fn verify.check_compare<I: std.Show, O: std.Eq + std.Show>(options: TrialOptions, gen: (mut std.Tape) -> I from {}, fast: I -> O from {}, full: I -> O from {},) -> Proof<()>
+fn verify.compare<I: std.Show, O: std.Eq + std.Show>(options: TrialOptions, gen: (mut std.Tape) -> I from {}, fast: I -> O from {}, full: I -> O from {},) needs { std.test.Asserts }
 const verify.SC_OBJ: u64 = 0x7FFF_FFFF_FFFF_FFFFu64
 enum verify.ConcAccess { Read, Write, Rmw, Park, Wake, Fence, Fork, Join }
 struct verify.ConcEvent { pub actor: u16, pub obj: u64, pub access: ConcAccess, pub site: u32, pub value: u64, pub progress: u64 }
@@ -17930,10 +18363,10 @@ struct verify.ConformOptions { pub name: str = "", pub mode: SweepMode = SweepMo
 struct verify.RefineOptions { pub name: str = "", pub max_stutter: u64 = 0u64, pub mode: SweepMode = SweepMode.FirstFailure }
 fn verify.Spec.try_conform<M: Model<S, A> + Named<A>, T: Sut<S, A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone>(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: ConformOptions,) -> Proof<A>
 fn verify.Spec.conform<M: Model<S, A> + Named<A>, T: Sut<S, A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone>(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: ConformOptions,) needs { std.test.Asserts }
-fn verify.Spec.try_refine< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: |I| -> S from {},) -> Proof<A>
-fn verify.Spec.refine< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: |I| -> S from {},) needs { std.test.Asserts }
-fn verify.Spec.try_refine_out< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: |I| -> S from {}, check_out: |S, A, T| -> bool,) -> Proof<A>
-fn verify.Spec.refine_out< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: |I| -> S from {}, check_out: |S, A, T| -> bool,) needs { std.test.Asserts }
+fn verify.Spec.try_refine< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {},) -> Proof<A>
+fn verify.Spec.refine< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {},) needs { std.test.Asserts }
+fn verify.Spec.try_refine_out< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {}, check_out: (S, A, T) -> bool,) -> Proof<A>
+fn verify.Spec.refine_out< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {}, check_out: (S, A, T) -> bool,) needs { std.test.Asserts }
 fn verify.internal.chart_node(id: str, label: str, mark: verify.ChartMark, targets: [str], via: Option<str>) -> verify.ChartNode
 fn verify.internal.chart_push_nested(mut out: str, prefix: str, child_id: str, child_detail: str)
 fn verify.internal.chart_struct_id(type_name: str, detail: str) -> str
@@ -17941,9 +18374,9 @@ struct verify.Call<A> { pub client: u16, pub invoke_t: u64, pub return_t: Option
 fn verify.Call.completed<A>(client: u16, invoke_t: u64, return_t: u64, key: u64, move op: A) -> Call<A>
 fn verify.Call.indeterminate<A>(client: u16, invoke_t: u64, key: u64, move op: A) -> Call<A>
 struct verify.LinearOptions { pub max_configs: u64 = 1_000_000u64, pub shrink_replays: u64 = 512u64, pub name: str = "", pub replay: str = "" }
-impl std.Eq for TupleKey
-impl std.Hash for TupleKey
-impl<M: Model<S, A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone> Judge for HistoryJudge<M, S, A>
+impl std.Eq for verify.TupleKey
+impl std.Hash for verify.TupleKey
+impl<M: Model<S, A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone> verify.Judge for verify.HistoryJudge<M, S, A>
 fn verify.Spec.try_linearizable<M: Model<S, A> + Named<A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone>(move s: Spec<M, S, A, Exact<M, S>>, move calls: Vec<Call<A>>, options: LinearOptions,) -> Proof<Call<A>>
 fn verify.Spec.linearizable<M: Model<S, A> + Named<A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone>(move s: Spec<M, S, A, Exact<M, S>>, move calls: Vec<Call<A>>, options: LinearOptions,) needs { std.test.Asserts }
 enum verify.Property<P> { Eventually { pred: P }, AlwaysEventually { pred: P }, EventuallyAlways { pred: P }, LeadsTo { trigger: P, response: P } }
@@ -17962,7 +18395,7 @@ fn verify.render_enum_statechart<S: Statechart>(title: str) -> str
 fn verify.Spec.render_statechart<M: Model<S, A> + Named<A>, S: Clone + Eq + Hash + Statechart, A: Clone, C>(m: M, suite: str, found: Explored<S, A, C>,) -> str
 enum verify.FailureKind { DiffDiverge, ConformRefused, ConformAccepted, ConformDrift, ConformOutput, ConformReset, ConformRestore, HistoryMalformed, Linearizability, InitNone, StepNone, Deadlock, Liveness, DuplicateLawBit, SymmetryNonIdempotent, SymmetryUnsound, Reach { kind: ReachKind, name: str }, ReachSiteMismatch { name: str }, ReachWatermarkMismatch { name: str }, Custom(str) }
 fn verify.FailureKind.text(k: FailureKind) -> str
-impl std.Show for FailureKind
+impl std.Show for verify.FailureKind
 struct verify.FailureId { priv suite: Option<str>, pub op: str, pub kind: FailureKind }
 fn verify.FailureId.invariant(op: str, move kind: FailureKind) -> FailureId
 fn verify.FailureId.in_suite(suite: str, op: str, move kind: FailureKind) -> FailureId
@@ -18009,8 +18442,8 @@ trait verify.SymmetryMode<M, S>
 fn verify.SymmetryMode.key(c: Self, m: M, s: S) -> Option<S> from {}
 fn verify.SymmetryMode.folds(c: Self) -> bool
 fn verify.SymmetryMode.copy_mode(c: Self) -> Self
-impl<M, S> SymmetryMode<M, S> for Exact<M, S>
-impl<M: Symmetric<S>, S> SymmetryMode<M, S> for Folded<M, S>
+impl<M, S> verify.SymmetryMode<M, S> for verify.Exact<M, S>
+impl<M: Symmetric<S>, S> verify.SymmetryMode<M, S> for verify.Folded<M, S>
 struct verify.Spec<M, S, A, C> { pub model: M, priv mode: C }
 fn verify.spec<M, S, A>(move m: M) -> Spec<M, S, A, Exact<M, S>>
 fn verify.Spec.fold<M: Symmetric<S>, S, A>(move s: Spec<M, S, A, Exact<M, S>>) -> Spec<M, S, A, Folded<M, S>>
@@ -18019,10 +18452,10 @@ enum verify.Witness<A> { Trace { steps: Vec<A>, root: Option<u64> = .None }, Las
 enum verify.ProofStats { Graph { states: u64, edges: u64, depth: u32, folded: u64, sccs: u64, fair: u64 }, Linear { calls: u64, configs: u64, keys: u32 } }
 enum verify.Proof<A> { Proved { stats: ProofStats }, Bounded { states: u64, edges: u64, depth: u32, reason: StopReason }, Sampled { accepted: u64, rejected: u64, masked: u64 }, Violated { id: FailureId, detail: str, witness: Witness<A>, secondary: Vec<FailureId> }, Unknown { reason: UnknownReason, detail: str } }
 fn verify.Proof.token<A>(proof: Proof<A>) -> Option<str>
-impl<M: Model<S, A> + Named<A>, S: Clone, A: Clone> Judge for ModelJudge<M, S, A>
+impl<M: Model<S, A> + Named<A>, S: Clone, A: Clone> verify.Judge for verify.ModelJudge<M, S, A>
 struct verify.TrialOptions { pub seed: u64 = 0u64, pub trials: u64 = 100u64, pub shrink_replays: u64 = 256u64, pub replay: str = "", pub regress: Vec<str> = [], pub name: str = "" }
-fn verify.check(options: TrialOptions, body: |mut std.Tape| -> bool,) -> Proof<()>
-fn verify.property(options: TrialOptions, body: |mut std.Tape| -> bool,) needs { std.test.Asserts }
+fn verify.check(options: TrialOptions, body: (mut std.Tape) -> bool,) -> Proof<()>
+fn verify.property(options: TrialOptions, body: (mut std.Tape) -> bool,) needs { std.test.Asserts }
 enum verify.ReachKind { Always, AlwaysOrUnreachable, Sometimes, Reachable, Unreachable }
 struct verify.ReachSite { pub name: str, pub kind: ReachKind, pub hits: u64, pub true_hits: u64 }
 fn verify.ReachSite.false_hits(s: ReachSite) -> u64
@@ -18071,9 +18504,9 @@ fn verify.Spec.walk<M: Model<S, A> + Named<A>, S: std.Clone, A: std.Clone>(s: Sp
 fn verify.Spec.sweep<M: Model<S, A> + Named<A>, S: std.Clone, A: std.Clone>(move s: Spec<M, S, A, Exact<M, S>>, options: CampaignOptions, mode: SweepMode,) -> Harvest
 enum verify.Check { Pass, Fail { op: str, kind: FailureKind, detail: str }, Reject }
 fn verify.Check.fail(op: str, move kind: FailureKind, detail: str) -> Check
-fn verify.simulate_with(name: str, options: CampaignOptions, mut reach: ReachTracker, body: |mut std.Tape, mut ReachTracker| -> Check from {},) -> Proof<StepFrame>
-fn verify.simulate(name: str, options: CampaignOptions, body: |mut std.Tape, mut ReachTracker| -> Check from {},) -> Proof<StepFrame>
-fn verify.replay_simulate(token: str, mut reach: ReachTracker, body: |mut std.Tape, mut ReachTracker| -> Check from {},) -> Result<Check, str>
+fn verify.simulate_with(name: str, options: CampaignOptions, mut reach: ReachTracker, body: (mut std.Tape, mut ReachTracker) -> Check from {},) -> Proof<StepFrame>
+fn verify.simulate(name: str, options: CampaignOptions, body: (mut std.Tape, mut ReachTracker) -> Check from {},) -> Proof<StepFrame>
+fn verify.replay_simulate(token: str, mut reach: ReachTracker, body: (mut std.Tape, mut ReachTracker) -> Check from {},) -> Result<Check, str>
 trait verify.Judge
 fn verify.Judge.run(j: Self, mut tr: Trial) -> Check
 struct verify.ShrinkStats { pub steps: u64, pub accepted: u64, pub exhausted: bool }
@@ -18087,7 +18520,7 @@ fn verify.ShrinkCursor.record_tape(mut c: ShrinkCursor, move t: std.Tape) -> boo
 fn verify.shrink<J: Judge>(judge: J, lock: FailureId, max_steps: u64, budget: u64, move draws: Vec<u64>) -> Shrunk
 struct verify.ExploreOptions { pub name: str = "", pub max_states: Option<u64> = Option.None, pub max_depth: Option<u64> = Option.None, pub deadlock: bool = false }
 struct verify.StateId { priv raw: u32 }
-impl std.arena.Ordinal for StateId
+impl std.arena.Ordinal for verify.StateId
 enum verify.Arrival<A> { Root, Edge { from: StateId, act: A } }
 struct verify.Space<S, A, C> { priv states: std.arena.Arena<StateId, S>, priv arrivals: std.arena.Arena<StateId, Arrival<A>>, priv depth: std.arena.Arena<StateId, u32>, priv seen: std.Map<S, StateId>, priv queue: Vec<StateId>, priv generated: u64, priv deepest: u32, priv folded: u64, priv symmetry: bool, priv exhausted: bool, priv mode: C, priv edges: Vec<SpaceEdge<A>> = [] }
 fn verify.Space.states_len<S, A, C>(g: Space<S, A, C>) -> u64
@@ -18286,6 +18719,7 @@ fn vt.kitty_format_reply(r: KittyReply) -> std.bytes.Bytes
 fn vt.KittyGraphicsStore.new() -> KittyGraphicsStore
 fn vt.KittyGraphicsStore.with_limit(max_bytes: u64) -> KittyGraphicsStore
 fn vt.KittyGraphicsStore.execute(mut st: KittyGraphicsStore, payload: [u8], cursor_row: u32, cursor_col: u32, abs_row: u64, row_id: RowId, alt_screen: bool, grid: GridSize, pixel_size: Option<PixelSize>,) -> KittyExecResult
+fn vt.KittyGraphicsStore.place_rgba(mut st: KittyGraphicsStore, width: u32, height: u32, move rgba: Vec<u8>, cursor_col: u32, abs_row: u64, row_id: RowId, alt_screen: bool, grid: GridSize, pixel_size: Option<PixelSize>,) -> KittyExecResult
 fn vt.KittyGraphicsStore.revision(st: KittyGraphicsStore) -> u64
 fn vt.KittyGraphicsStore.has_pending_transmission(st: KittyGraphicsStore) -> bool
 fn vt.KittyGraphicsStore.image_count(st: KittyGraphicsStore) -> u64
@@ -18343,12 +18777,13 @@ fn vt.KittyFlags.apply(f: KittyFlags, op: KittyModeOp, other: KittyFlags) -> Kit
 const vt.KITTY_STACK_CAP: u64 = 8u64
 struct vt.KittyStack { priv entries: [u8; 8], priv len: u8 }
 fn vt.KittyStack.new() -> KittyStack
+fn vt.KittyStack.len(s: KittyStack) -> u8
 fn vt.KittyStack.current(s: KittyStack) -> KittyFlags
 fn vt.KittyStack.push(mut s: KittyStack, flags: KittyFlags)
 fn vt.KittyStack.pop(mut s: KittyStack, count: u64)
 fn vt.KittyStack.set(mut s: KittyStack, flags: KittyFlags, op: KittyModeOp)
 fn vt.KittyStack.reset(mut s: KittyStack)
-struct vt.Modes { pub screen: ActiveScreen, pub mouse_tracking: MouseTracking, pub mouse_encoding: MouseEncoding, priv mouse_tracking_bits: u8, priv mouse_encoding_bits: u8, pub color_scheme: ColorScheme, pub modify_other_keys: ModifyOtherKeys, pub autowrap: bool, pub origin: bool, pub left_right_margin: bool, pub cursor_visible: bool, pub cursor_blink: bool, pub app_cursor: bool, pub app_keypad: bool, pub insert_mode: bool, pub newline_mode: bool, pub bracketed_paste: bool, pub focus_events: bool, pub sync_output: bool, pub grapheme_cluster: bool, pub alt_scroll: bool, pub color_scheme_reports: bool, pub in_band_resize: bool, pub win32_input: bool, pub reverse_video: bool }
+struct vt.Modes { pub screen: ActiveScreen, pub mouse_tracking: MouseTracking, pub mouse_encoding: MouseEncoding, priv mouse_tracking_bits: u8, priv mouse_encoding_bits: u8, pub color_scheme: ColorScheme, pub modify_other_keys: ModifyOtherKeys, pub autowrap: bool, pub origin: bool, pub left_right_margin: bool, pub cursor_visible: bool, pub cursor_blink: bool, pub app_cursor: bool, pub app_keypad: bool, pub insert_mode: bool, pub bidi_implicit: bool, pub sixel_display: bool, pub newline_mode: bool, pub bracketed_paste: bool, pub focus_events: bool, pub sync_output: bool, pub grapheme_cluster: bool, pub alt_scroll: bool, pub color_scheme_reports: bool, pub in_band_resize: bool, pub win32_input: bool, pub reverse_video: bool }
 fn vt.Modes.default() -> Modes
 fn vt.Modes.set_mouse_tracking_bit(mut m: Modes, mode: u64, on: bool)
 fn vt.Modes.has_mouse_tracking_bit(m: Modes, mode: u64) -> bool
@@ -18381,7 +18816,6 @@ fn vt.Page.row_slot(p: Page, rip: u64) -> u64
 fn vt.Page.is_live_used_trusted(p: Page) -> bool
 fn vt.Page.mark_used_untrusted(mut p: Page)
 fn vt.Page.ensure_row_slots(mut p: Page, rows_cap: u64)
-fn vt.Page.normalize_slots(mut p: Page, cols: u64)
 fn vt.Page.scroll_up_one_meta(mut p: Page, rows_cap: u64, cols: u64, trip: u64, shift: u64, fill_raw: u64, bf: u16, bu: u16, cursor_rel: u64,) -> (u64, u16)
 fn vt.Page.scroll_general_meta(mut p: Page, rows_cap: u64, cols: u64, trip: u64, n: u64, shift: u64, fill_raw: u64, bf: u16, bu: u16, up: bool, cursor_rel: u64,) -> (u64, u16)
 fn vt.Page.release_buffers(mut p: Page)
@@ -18429,7 +18863,7 @@ struct vt.Hyperlink { pub id: str, pub uri: str }
 struct vt.LinkPool { pub links: Vec<Hyperlink>, pub refcounts: Vec<u32>, pub free_ids: Vec<u16>, pub buckets: Vec<u16>, pub bucket_used: u64, pub cell_links: Vec<u16>, pub live_links: u64, pub total_bytes: u64, pub has_bindings: bool, pub epoch: u64 }
 fn vt.LinkPool.new() -> LinkPool
 fn vt.LinkPool.clear(mut p: LinkPool)
-fn vt.LinkPool.rebuild_buckets(mut p: LinkPool)
+fn vt.LinkPool.rebuild_buckets(mut p: LinkPool) -> bool
 fn vt.LinkPool.bind(mut p: LinkPool, cell_off: u32, link_id: u16)
 fn vt.LinkPool.intern_and_bind(mut p: LinkPool, cell_off: u32, id: str, uri: str) -> Option<u16>
 fn vt.LinkPool.unbind(mut p: LinkPool, cell_off: u32)
@@ -18461,8 +18895,20 @@ fn vt.Parser.osc_push(mut p: Parser, b: u8)
 fn vt.Parser.str_clear(mut p: Parser)
 fn vt.Parser.str_push(mut p: Parser, b: u8, limit: u64)
 fn vt.map_dec_graphics(cp: u32) -> u32
+const vt.MAX_BIDI_LEVEL: u8 = ui.tokens.MAX_BIDI_LEVEL
+enum vt.BidiDirection { Ltr, Rtl, Auto }
+enum vt.BidiBase { Ltr, Rtl }
+fn vt.bidi_detect_base(codepoints: [u32], direction: BidiDirection) -> BidiBase
+fn vt.bidi_has_rtl(codepoints: [u32]) -> bool
+fn vt.bidi_needs_reorder(codepoints: [u32], direction: BidiDirection) -> bool
+fn vt.bidi_mirror_bracket(cp: u32) -> u32
+fn vt.bidi_resolve_levels(codepoints: [u32], base: BidiBase, mut levels: Vec<u8>)
+fn vt.bidi_reorder_runs(codepoints: [u32], direction: BidiDirection, mut levels: Vec<u8>, mut runs: Vec<ui.tokens.BidiRun>,) -> BidiBase
+fn vt.bidi_reorder_line(codepoints: [u32], widths: [u8], direction: BidiDirection, mut levels: Vec<u8>, mut runs: Vec<ui.tokens.BidiRun>, mut visual_cols: Vec<u64>,) -> BidiBase
+fn vt.bidi_visual_to_logical(visual_cols: [u64], visual_col: u64) -> Option<u64>
+fn vt.bidi_logical_to_visual(visual_cols: [u64], logical_col: u64) -> Option<u64>
 const vt.DCS_MAX_BYTES: u64 = 1024u64 * 1024u64
-enum vt.DcsKind { Ignore, Xtgettcap, Decrqss, TmuxControl }
+enum vt.DcsKind { Ignore, Xtgettcap, Decrqss, TmuxControl, Sixel }
 struct vt.DcsHeader { pub param0: u16, pub param_len: u8, pub inter0: u8, pub inter_len: u8, pub final_b: u8 }
 fn vt.dcs_classify(h: DcsHeader) -> DcsKind
 fn vt.dcs_xtgettcap_lookup(name: str) -> Option<str>
@@ -18471,8 +18917,8 @@ struct vt.DcsStateSnapshot { pub style: Style, pub scroll_top: u64, pub scroll_b
 fn vt.dcs_handle_decrqss(body: [u8], st: DcsStateSnapshot) -> std.bytes.Bytes
 fn vt.tmux_cc_unescape_octal(raw: [u8]) -> std.bytes.Bytes
 enum vt.TmuxCcEvent { Enter, Exit(str), Begin { time: u64, number: u64, flags: u64 }, End { time: u64, number: u64, flags: u64 }, Error { time: u64, number: u64, flags: u64 }, Output { pane_id: u64, data: std.bytes.Bytes }, ExtendedOutput { pane_id: u64, age_ms: u64, data: std.bytes.Bytes }, LayoutChange { window_id: u64, layout: str, visible_layout: str, raw_flags: str }, WindowAdd(u64), WindowClose(u64), UnlinkedWindowAdd(u64), UnlinkedWindowClose(u64), WindowRenamed { window_id: u64, name: str }, WindowPaneChanged { window_id: u64, pane_id: u64 }, SessionChanged { id: u64, name: str }, SessionRenamed(str), SessionWindowChanged { session_id: u64, window_id: u64 }, SessionsChanged, ClientDetached(str), ClientSessionChanged { client: str, session_id: u64, name: str }, Pause(u64), Continue(u64), Line(str) }
-impl std.Eq for TmuxCcEvent
-impl std.Show for TmuxCcEvent
+impl std.Eq for vt.TmuxCcEvent
+impl std.Show for vt.TmuxCcEvent
 fn vt.tmux_cc_parse_line(line: [u8]) -> TmuxCcEvent
 const vt.GLYPH_APC_PREFIX: str = "25a1"
 const vt.GLYPH_MAX_ENTRIES: u64 = 1024u64
@@ -18534,8 +18980,8 @@ enum vt.ProgramState { Idle, Working, Done, Waiting, Failed, Clear }
 enum vt.ProgramStatus { Query, Report { state: ProgramState, fields: Vec<KittyKv> } }
 struct vt.ContextSignal { pub id: str, pub fields: Vec<KittyKv> }
 struct vt.KittyClipboard { pub kind: str, pub metadata: Vec<KittyKv>, pub payload: Option<std.bytes.Bytes> }
-impl std.Eq for KittyClipboard
-impl std.Show for KittyClipboard
+impl std.Eq for vt.KittyClipboard
+impl std.Show for vt.KittyClipboard
 enum vt.SelectionColorSlot { Background, Foreground }
 enum vt.SelectionColorOp { Query(SelectionColorSlot), Set { slot: SelectionColorSlot, color: Rgb }, Reset(SelectionColorSlot) }
 enum vt.FontOp { Query, Set(str) }
@@ -18543,8 +18989,8 @@ enum vt.Osc133Redraw { True, False, Last }
 enum vt.Osc133ClickEvents { Absolute, Relative }
 struct vt.Osc133Meta { pub kind: str, pub aid: str, pub cl: str, pub redraw: Option<Osc133Redraw>, pub special_key: Option<bool>, pub click_events: Option<Osc133ClickEvents>, pub cmdline: str, pub cmdline_url: str, pub err: str, pub exit_code: Option<i32> }
 enum vt.OscExtEvent { KittyColor { ops: Vec<KittyColorOp>, term: OscTerminator }, TextSizing(TextSizing), KittyNotification { notification: KittyNotification, term: OscTerminator }, Iterm2(Iterm2Command), ProgramStatus { status: ProgramStatus, term: OscTerminator }, ContextSignal(ContextSignal), KittyClipboard { clipboard: KittyClipboard, term: OscTerminator }, SelectionColor { op: SelectionColorOp, term: OscTerminator }, Font { op: FontOp, term: OscTerminator } }
-impl std.Eq for OscExtEvent
-impl std.Show for OscExtEvent
+impl std.Eq for vt.OscExtEvent
+impl std.Show for vt.OscExtEvent
 fn vt.osc_ext_parse_color(raw: [u8]) -> Option<Rgb>
 fn vt.osc_ext_parse_kitty_color(rest: [u8]) -> Option<Vec<KittyColorOp>>
 fn vt.osc_ext_format_kitty_color_reply(entries: [KittyColorOp], term: OscTerminator) -> std.bytes.Bytes
@@ -18560,13 +19006,27 @@ fn vt.osc_ext_parse_kitty_clipboard(rest: [u8]) -> Option<KittyClipboard>
 fn vt.osc_ext_parse_133_meta(rest: [u8]) -> Osc133Meta
 fn vt.osc_ext_handles_cmd(cmd: u64) -> bool
 fn vt.osc_ext_parse(cmd: u64, rest: [u8], term: OscTerminator) -> Option<OscExtEvent>
+const vt.MAX_SIXEL_DIM: u32 = 4096u32
+const vt.MAX_SIXEL_COLORS: u64 = 1024u64
+const vt.MAX_SIXEL_REPEAT: u32 = 4096u32
+const vt.MAX_SIXEL_PIXEL_WRITES: u64 = 67_108_864u64
+const vt.MAX_SIXEL_DCS_BYTES: u64 = 32u64 * 1024u64 * 1024u64
+enum vt.SixelBgMode { Opaque, Transparent }
+struct vt.SixelOptions { pub max_width: u32 = MAX_SIXEL_DIM, pub max_height: u32 = MAX_SIXEL_DIM, pub max_bytes: u64 = 0u64, pub bg_mode: SixelBgMode = .Opaque, pub aspect_pad: u16 = 0u16, pub aspect_pan: u16 = 0u16 }
+struct vt.SixelImage { pub width: u32, pub height: u32, pub aspect_num: u16, pub aspect_den: u16, pub rgba: Vec<u8> }
+struct vt.SixelTooLarge { pub have: u64, pub max: u64 }
+fn vt.sixel_aspect_from_p1(p1: u16) -> (u16, u16)
+fn vt.sixel_bg_mode_from_p2(p2: u16) -> SixelBgMode
+fn vt.sixel_default_palette() -> [u32; 16]
+fn vt.sixel_hls_to_rgb(h_deg: u32, l_pct: u32, s_pct: u32) -> (u8, u8, u8)
+fn vt.sixel_decode(payload: [u8], options: SixelOptions) -> SixelImage fails { SixelTooLarge }
 enum vt.CursorShape { Block, Underline, Bar }
 enum vt.Charset { Ascii, DecSpecial }
 enum vt.LinkCache { Empty, Bound(u16), Full }
 struct vt.Cursor { pub row: u64, pub col: u64, pub shape: CursorShape, pub pending_wrap: bool, pub visible: bool, pub blink: bool }
 fn vt.Cursor.default() -> Cursor
 struct vt.SavedCursor { pub row: u64, pub col: u64, pub style: Style, pub origin: bool, pub pending_wrap: bool, pub g0: Charset, pub g1: Charset, pub active_charset: CharsetSlot }
-struct vt.Screen { pub pages: PageList, pub rows: u64, pub cols: u64, pub max_bytes: u64, pub has_scrollback: bool, pub cursor: Cursor, pub saved: Option<SavedCursor>, pub scroll_top: u64, pub scroll_bottom: u64, pub scroll_left: u64, pub scroll_right: u64, pub scroll_offset: u64, pub dirty: Vec<u64>, pub dirty_any: bool, pub all_dirty: bool, pub generation: u64, pub evicted_rows: u64, pub reflow_gen: u64, pub tabs: Vec<u64>, pub style: Style, pub semantic: SemanticKind, pub cached_style_id: u16, pub cached_page_id: u32, pub cached_page_epoch: u64, pub cached_ascii_base: u64, pub cached_erase_raw: u64, pub active_link: Option<Hyperlink>, pub cached_link: LinkCache, pub cached_link_page_id: u32, pub cached_link_epoch: u64, pub g0: Charset, pub g1: Charset, pub active_charset: CharsetSlot, pub last_cp: u32, pub cached_row: Option<RowLoc>, pub kitty: KittyStack, pub marks: PromptMarks, pub selection: Option<Selection>, pub in_feed_batch: bool, pub has_double_width: bool, priv sc_styles: [Style; 8], priv sc_ids: [u16; 8], priv sc_page_id: u32, priv sc_page_epoch: u64 }
+struct vt.Screen { pub pages: PageList, pub rows: u64, pub cols: u64, pub max_bytes: u64, pub has_scrollback: bool, pub cursor: Cursor, pub saved: Option<SavedCursor>, pub scroll_top: u64, pub scroll_bottom: u64, pub scroll_left: u64, pub scroll_right: u64, pub scroll_offset: u64, pub dirty: Vec<u64>, pub dirty_any: bool, pub all_dirty: bool, pub generation: u64, pub evicted_rows: u64, pub reflow_gen: u64, pub tabs: Vec<u64>, pub style: Style, pub semantic: SemanticKind, pub cached_style_id: u16, pub cached_page_id: u32, pub cached_page_epoch: u64, pub cached_ascii_base: u64, pub cached_erase_raw: u64, pub active_link: Option<Hyperlink>, pub cached_link: LinkCache, pub cached_link_page_id: u32, pub cached_link_epoch: u64, pub g0: Charset, pub g1: Charset, pub active_charset: CharsetSlot, pub last_cp: u32, pub cached_row: Option<RowLoc>, pub kitty: KittyStack, pub marks: PromptMarks, pub selection: Option<Selection>, pub in_feed_batch: bool, pub has_double_width: bool, priv sc_styles: [Style; 8], priv sc_ids: [u16; 8], priv sc_page_id: u32, priv sc_page_epoch: u64, priv compress_work: Option<CompressWork> }
 fn vt.Screen.new(rows: u64, cols: u64, max_bytes: u64, has_scrollback: bool, initial_row_id: u64) -> Screen
 fn vt.Screen.scrollback_len(s: Screen) -> u64
 fn vt.Screen.effective_left(s: Screen, modes: Modes) -> u64
@@ -18692,7 +19152,7 @@ fn vt.StyleTable.new() -> StyleTable
 fn vt.StyleTable.len(t: StyleTable) -> u64
 fn vt.StyleTable.clear(mut t: StyleTable)
 fn vt.StyleTable.get(t: StyleTable, id: u16) -> Style
-fn vt.StyleTable.rebuild_buckets(mut t: StyleTable)
+fn vt.StyleTable.rebuild_buckets(mut t: StyleTable) -> bool
 fn vt.StyleTable.try_intern(mut t: StyleTable, s: Style) -> Option<u16>
 enum vt.Scrollback { Disabled, Lines(u64), Bytes(u64) }
 struct vt.GridSize { pub rows: u64, pub cols: u64 }
@@ -18703,8 +19163,8 @@ enum vt.ScrollTarget { Delta(i64), Top, Bottom, PageUp, PageDown }
 struct vt.Config { pub size: GridSize = GridSize { rows: 24u64, cols: 80u64 }, pub scrollback: Scrollback = .Lines(default_scrollback_lines()), pub color_scheme: ColorScheme = .Dark }
 fn vt.Config.new(rows: u64, cols: u64) -> Config
 enum vt.Event { Bell, Title(str), IconTitle(str), Cwd(str), Reply(std.bytes.Bytes), PromptMark(PromptEvent), PaletteChanged { target: ColorTarget, color: Option<Rgb> }, OscExt(OscExtEvent), TmuxControl(TmuxCcEvent) }
-impl std.Eq for Event
-impl std.Show for Event
+impl std.Eq for vt.Event
+impl std.Show for vt.Event
 const vt.MAX_QUEUED_EVENTS: u64 = 1024u64
 const vt.MAX_QUEUED_REPLIES: u64 = 256u64
 const vt.MAX_QUEUED_TMUX: u64 = 65_536u64
@@ -18822,8 +19282,8 @@ fn walk.BulkMeta.none() -> BulkMeta
 enum walk.BulkRec { DotSkip { rec_end: u64 }, Malformed { rec_end: u64 }, Truncated, Entry { rec_end: u64, noff: u64, raw_len: u64, entry_err: i32, ret_cmn: u32, has_objtype: bool, objtype: u32, has_fileid: bool, ret_file: u32, dev: u64, ino: u64, nlink: u32, mtime_sec: i64, mtime_ns: i64, st_fl: u32, mnt_status: u32, dsize: u64, asize: u64, mode: u16, has_mode: bool, } }
 fn walk.bulk_decode_rec(raw: [u8], rec_at: u64, cur_dev: u64) -> BulkRec
 struct walk.Glob { pub pattern: str, pub negated: bool, pub dir_only: bool, pub anchored: bool, pub case_insensitive: bool = false, pub brace_pattern: str = "", pub brace_variants: Vec<str> = [] }
-impl std.Eq for Glob
-impl std.Show for Glob
+impl std.Eq for walk.Glob
+impl std.Show for walk.Glob
 fn walk.Glob.parse(text: str) -> Glob
 fn walk.Glob.parse_case_insensitive(text: str) -> Glob
 fn walk.Glob.matches(g: Glob, rel: str, kind: EntryKind) -> bool
@@ -18885,19 +19345,15 @@ fn walk.StealShared.finish(move sh: (std.sync.Channel<DirJob>, std.sync.Atomic<u
 struct walk.StealWorker { pins: std.os.DirPinPool, priv pin_budget: u32, priv local_stack: Vec<DirJob>, priv leftover: Vec<DirJob>, priv keep_scratch: Vec<DirJob> }
 fn walk.StealWorker.new(pin_budget: u32) -> StealWorker
 fn walk.detach_job_pin(mut job: DirJob, pins: std.os.DirPinPool) needs { std.os.Libc }
-fn walk.StealWorker.next_job(mut w: StealWorker, sh: (std.sync.Channel<DirJob>, std.sync.Atomic<u64>, std.sync.Atomic<u32>, std.sync.Atomic<u32>, StealConfig), move cur_active: Option<ActiveDirJob>, before_wait: || -> (),) -> Option<ActiveDirJob> needs { std.os.Libc }
+fn walk.StealWorker.next_job(mut w: StealWorker, sh: (std.sync.Channel<DirJob>, std.sync.Atomic<u64>, std.sync.Atomic<u32>, std.sync.Atomic<u32>, StealConfig), move cur_active: Option<ActiveDirJob>, before_wait: () -> (),) -> Option<ActiveDirJob> needs { std.os.Libc }
 fn walk.StealWorker.finish_failed_dir(sh: (std.sync.Channel<DirJob>, std.sync.Atomic<u64>, std.sync.Atomic<u32>, std.sync.Atomic<u32>, StealConfig)) -> bool
 fn walk.StealWorker.dispatch_children(mut w: StealWorker, sh: (std.sync.Channel<DirJob>, std.sync.Atomic<u64>, std.sync.Atomic<u32>, std.sync.Atomic<u32>, StealConfig), parent_depth: u32, move dir: std.os.DirFd, mut child_jobs: Vec<DirJob>,) -> (bool, Option<ActiveDirJob>) needs { std.os.Libc }
 fn walk.StealWorker.close(move w: StealWorker, move cur_active: Option<ActiveDirJob>,) -> Vec<DirJob> needs { std.os.Libc }
 fn walk.build_root_ignore_with_tool_options(root_path: [u8], root_dir: std.os.DirFd, dots: DirMeta, policy: GitIgnorePolicy, global_ignore: Option<str>, tool: ToolIgnore, iopts: IgnoreOptions, mut errors: Vec<str>,) -> RootIgnore needs { std.sys.Fs, std.os.Libc }
 fn walk.extend_dir_ignore_with_tool(mut dig: DirIgnore, dir: std.os.DirFd, display_dir: [u8], dir_rel: [u8], dots: DirMeta, policy: GitIgnorePolicy, tool: ToolIgnore, mut errors: Vec<str>,) -> bool needs { std.os.Libc }
 fn walk.extend_dir_ignore_with_tool_options(mut dig: DirIgnore, dir: std.os.DirFd, display_dir: [u8], dir_rel: [u8], dots: DirMeta, policy: GitIgnorePolicy, tool: ToolIgnore, iopts: IgnoreOptions, mut errors: Vec<str>,) -> bool needs { std.os.Libc }
-struct walk.DigBank { slots: Vec<DirIgnore>, refs: Vec<u64>, gens: Vec<u64>, free_slots: Vec<u64>, next_gen: u64 }
+struct walk.DigBank { priv snaps: std.SlotMap<DigSnapshot> }
 fn walk.DigBank.new() -> DigBank
-fn walk.dig_gen(dig_id: u64) -> u64
-fn walk.dig_slot_idx(dig_id: u64) -> u64
-fn walk.dig_slot(dig_id: u64) -> Option<u64>
-fn walk.DigBank.is_live(bank: DigBank, idx: u64, dig_id: u64) -> bool
 fn walk.DigBank.snapshot(bank: DigBank, dig_id: u64) -> DirIgnore
 fn walk.DigBank.live_slots(bank: DigBank) -> u64
 fn walk.bank_dec_one(mut bank: DigBank, dig_id: u64)
@@ -18925,7 +19381,7 @@ fn walk.open_dir_under(root_dir: std.os.DirFd, path_cstr: std.bytes.Bytes, rel_o
 fn walk.raw_root_stat(root: [u8]) -> std.sys.Stat needs { std.os.Libc } fails { std.sys.IoError }
 fn walk.resolve_dirent_kind(dir: std.os.DirFd, dent_buf: std.bytes.Bytes, ent: std.os.RawDirent, mut st: std.sys.CStat) -> std.sys.FileKind needs { std.os.Libc }
 struct walk.RawListConfig { pub scan_ignore_dots: bool = true, pub sort_entries: bool = true, pub files_and_dirs_only: bool = false, pub drop_hidden: bool = false, pub drop_hidden_dirs: bool = false, pub nul_terminate: bool = false, pub filter_files: bool = false, pub follow: bool = false, pub want_meta: bool = false }
-fn walk.list_dir_raw(dir: std.os.DirFd, cfg: RawListConfig, keep_file: |[u8]| -> bool, mut dent_buf: std.bytes.Bytes, mut names: std.bytes.Bytes, mut items: Vec<RawDirItem>,) -> DirMeta needs { std.os.Libc, DarwinBulkSys } fails { std.os.Errno }
+fn walk.list_dir_raw(dir: std.os.DirFd, cfg: RawListConfig, keep_file: [u8] -> bool, mut dent_buf: std.bytes.Bytes, mut names: std.bytes.Bytes, mut items: Vec<RawDirItem>,) -> DirMeta needs { std.os.Libc, DarwinBulkSys } fails { std.os.Errno }
 fn walk.read_ignore_path_bytes(path: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } fails { std.os.Errno }
 fn walk.RawWalk.next(mut w: RawWalk) -> Option<RawEntry> needs { std.sys.Fs, std.os.Libc, DarwinBulkSys }
 struct walk.RootIgnore { pub root: Ignore, pub global: Ignore, pub custom: Ignore, pub in_repo: bool, pub custom_on: bool = true, pub custom_fold: bool = false }
@@ -18973,7 +19429,7 @@ fn watch.cabi.c_open(root: [u8], coalesce_ms: u32, ignore: [u8]) -> u64
 fn watch.cabi.c_next(handle: u64, timeout_ms: u32, mut out: [u8]) -> i64
 fn watch.cabi.c_count(handle: u64) -> i32
 fn watch.cabi.c_close(handle: u64)
-struct watch.DarwinWatch { priv h: DarwinHandlesSlot, priv roots: Vec<DarwinRoot>, priv known: Vec<std.Map<Vec<u8>, bool>>, priv path: std.bytes.Bytes, priv rel: std.bytes.Bytes }
+struct watch.DarwinWatch { priv h: Option<std.Box<std.sys.DarwinWatchHandles>>, priv roots: Vec<DarwinRoot>, priv known: Vec<std.Map<Vec<u8>, bool>>, priv path: std.bytes.Bytes, priv rel: std.bytes.Bytes }
 fn watch.DarwinWatch.open() -> DarwinWatch needs { std.sys.Fs } fails { std.sys.IoError }
 fn watch.DarwinWatch.count(dw: DarwinWatch) -> u64
 fn watch.DarwinWatch.attach(mut dw: DarwinWatch, mut core: Core, root_arg: str) -> Option<u32> needs { std.sys.Fs }
@@ -19074,7 +19530,7 @@ fn watch.Watch.rescan(mut w: Watch) -> u64 needs { std.sys.Fs, std.sys.Clock }
 fn watch.Watch.take_overflow(mut w: Watch, mut out: Vec<Overflow>) -> u64
 fn watch.Watch.next_batch(mut w: Watch, mut out: Vec<Event>, wait_ms: u64,) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
 fn watch.Watch.close(move w: Watch) needs { std.sys.Fs }
-struct watch.WinWatch { priv port: WinPortSlot, priv meta: Vec<WinRootMeta>, priv paths: Vec<WinRootPaths>, priv default_buf_len: u32, priv completions: Vec<std.sys.WinWatchCompletion>, priv copy_buf: std.bytes.Bytes, priv recs: Vec<WinNotifyRec>, priv rel_slash: std.bytes.Bytes, priv rel_win: std.bytes.Bytes, priv full_path: std.bytes.Bytes }
+struct watch.WinWatch { priv port: Option<std.Box<std.sys.WinWatchPort>>, priv meta: Vec<WinRootMeta>, priv paths: Vec<WinRootPaths>, priv default_buf_len: u32, priv completions: Vec<std.sys.WinWatchCompletion>, priv copy_buf: std.bytes.Bytes, priv recs: Vec<WinNotifyRec>, priv rel_slash: std.bytes.Bytes, priv rel_win: std.bytes.Bytes, priv full_path: std.bytes.Bytes }
 fn watch.WinWatch.open() -> WinWatch needs { std.sys.Fs } fails { std.sys.IoError }
 fn watch.WinWatch.count(ww: WinWatch) -> u64
 fn watch.WinWatch.attach(mut ww: WinWatch, mut core: Core, root_arg: str) -> Option<u32> needs { std.sys.Fs }
@@ -19153,7 +19609,7 @@ fn yaml.EmitOptions.default() -> EmitOptions
 enum yaml.NodeKind { Doc, Map, Seq, Scalar, Alias }
 enum yaml.ScalarStyle { Plain, Single, Double, Literal, Folded }
 struct yaml.NodeId { pub idx: u32 }
-struct yaml.ParseScratch { priv frames: buf<Frame>, priv tag_handles: buf<TagHandle>, priv outer_props: buf<PendingProp>, priv hash_tab: buf<u32>, priv hash_vals: buf<u64>, priv anchor_tab: buf<u32>, priv anchor_hashes: buf<u64> }
+struct yaml.ParseScratch { priv frames: buf<Frame>, priv tag_handles: buf<TagHandle>, priv outer_props: buf<PendingProp>, priv keys: KeyClasses, priv anchor_tab: buf<u32>, priv anchor_hashes: buf<u64> }
 fn yaml.ParseScratch.new() -> ParseScratch
 fn yaml.ParseScratch.clear(mut scratch: ParseScratch)
 struct yaml.Doc { priv src: std.bytes.Bytes, priv has_src: bool, priv src_len: u64, priv nodes: buf<RawNode>, priv arena: std.bytes.Bytes, priv props: buf<NodeProps>, priv docs: buf<NodeId>, priv anchors: buf<AnchorEntry>, priv max_alias_expansions: u64 }

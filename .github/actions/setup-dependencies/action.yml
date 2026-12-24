@@ -32,15 +32,15 @@ runs:
         echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
         echo "CPATH=/opt/homebrew/opt/openssl@3/include:/opt/homebrew/opt/curl/include:/opt/homebrew/include" >> "$GITHUB_ENV"
         echo "LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib:/opt/homebrew/opt/curl/lib:/opt/homebrew/opt/sqlite/lib:/opt/homebrew/lib" >> "$GITHUB_ENV"
-    - name: Verify the Blood 0.0.19 distribution
+    - name: Verify the Blood 0.0.22 distribution
       if: runner.os != 'Windows'
       shell: bash
       env:
         HOST: ${{ runner.os == 'macOS' && 'macos-arm64' || runner.arch == 'ARM64' && 'linux-arm64' || 'linux-x86_64' }}
-        SHA: ${{ runner.os == 'macOS' && '7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128' || runner.arch == 'ARM64' && '248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90' || '1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8' }}
+        SHA: ${{ runner.os == 'macOS' && 'c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4' || runner.arch == 'ARM64' && '2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468' || 'f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b' }}
       working-directory: ${{ runner.temp }}
       run: |
-        curl --fail --location --retry 3 --proto '=https' --output blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-$HOST.tar.gz"
+        curl --fail --location --retry 3 --proto '=https' --output blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-$HOST.tar.gz"
         echo "$SHA  blood.tar.gz" | shasum -a 256 -c -
         mkdir blood
         tar -xzf blood.tar.gz -C blood

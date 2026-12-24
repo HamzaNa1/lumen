@@ -4,11 +4,11 @@
 # in std/ in this repo. Service and trait ops are qualified with their owner's name.
 # priv definitions, std.rt internals and test files are not shown.
 # Regenerate after editing std/: sh skills/blood/gen-std-sig > skills/blood/std.sig
-fn std.Map.union_with<K: std.Eq + std.Hash, V>(move a: Map<K, V>, move b: Map<K, V>, combine: |move V, move V| -> V fails E,) -> Map<K, V> fails E
-fn std.Map.intersection_with<K: std.Eq + std.Hash, V, W, U>(move a: Map<K, V>, move b: Map<K, W>, combine: |move V, move W| -> U fails E,) -> Map<K, U> fails E
+fn std.Map.union_with<K: std.Eq + std.Hash, V>(move a: Map<K, V>, move b: Map<K, V>, combine: (move V, move V) -> V fails E,) -> Map<K, V> fails E
+fn std.Map.intersection_with<K: std.Eq + std.Hash, V, W, U>(move a: Map<K, V>, move b: Map<K, W>, combine: (move V, move W) -> U fails E,) -> Map<K, U> fails E
 fn std.Map.difference<K: std.Eq + std.Hash, V, W>(move a: Map<K, V>, b: Map<K, W>) -> Map<K, V>
-fn std.Map.map_values<K, V, U>(move m: Map<K, V>, f: |move V| -> U fails E,) -> Map<K, U> fails E
-fn std.Map.filter<K, V>(move m: Map<K, V>, pred: |K, V| -> bool fails E,) -> Map<K, V> fails E
+fn std.Map.map_values<K, V, U>(move m: Map<K, V>, f: (move V) -> U fails E,) -> Map<K, U> fails E
+fn std.Map.filter<K, V>(move m: Map<K, V>, pred: (K, V) -> bool fails E,) -> Map<K, V> fails E
 fn std.Set.append<T: std.Eq + std.Hash>(mut s: Set<T>, move other: Set<T>)
 fn std.Set.union<T: std.Eq + std.Hash>(move a: Set<T>, move b: Set<T>) -> Set<T>
 fn std.Set.intersection<T: std.Eq + std.Hash>(move a: Set<T>, move b: Set<T>) -> Set<T>
@@ -40,8 +40,8 @@ fn std.arena.Arena.at<Id: Ordinal, T: std.Clone>(a: Arena<Id, T>, id: Id) -> T
 fn std.arena.Arena.at_view<I: Ordinal, T>(a: Arena<I, T>, id: I) -> view T from { a }
 fn std.arena.Arena.set<Id: Ordinal, T>(mut a: Arena<Id, T>, id: Id, move value: T) fails { NotFound }
 fn std.arena.Arena.set_at<Id: Ordinal, T>(mut a: Arena<Id, T>, id: Id, move value: T)
-fn std.arena.Arena.update<I: Ordinal, T>(mut a: Arena<I, T>, id: I, f: |mut T| -> () fails E,) fails { NotFound, E }
-fn std.arena.Arena.update_at<I: Ordinal, T>(mut a: Arena<I, T>, id: I, f: |mut T| -> () fails E,) fails E
+fn std.arena.Arena.update<I: Ordinal, T>(mut a: Arena<I, T>, id: I, f: (mut T) -> () fails E,) fails { NotFound, E }
+fn std.arena.Arena.update_at<I: Ordinal, T>(mut a: Arena<I, T>, id: I, f: (mut T) -> () fails E,) fails E
 fn std.arena.Arena.ensure_for<Id: Ordinal, T: std.Clone>(mut a: Arena<Id, T>, id: Id, fill: T)
 fn std.arena.Arena.clear<Id, T>(mut a: Arena<Id, T>)
 fn std.arena.Arena.truncate<Id, T>(mut a: Arena<Id, T>, len: u64)
@@ -62,16 +62,18 @@ fn std.arena.SlabArena.free(move s: SlabArena)
 fn std.arena.SlabArena.segments(s: SlabArena) -> u64
 fn std.arena.SlabArena.used(s: SlabArena) -> u64
 fn std.arena.SlabArena.capacity(s: SlabArena) -> u64
-service std.r#test.Asserts
-fn std.r#test.Asserts.check(site: u64, ok: bool)
-layer std.r#test.RecordAsserts: std.r#test.Asserts
-fn std.r#test.fail_msg(label: str) needs { std.r#test.Asserts }
-fn std.r#test.fail_tagged(tag: u64, label: str) needs { std.r#test.Asserts }
-fn std.r#test.assert_msg(ok: bool, label: str) needs { std.r#test.Asserts }
-fn std.r#test.assert_eq_str(label: str, got: str, want: str) needs { std.r#test.Asserts }
-fn std.r#test.assert_eq<T: std.Eq>(label: str, got: T, want: T) needs { std.r#test.Asserts }
-fn std.r#test.expect(got: str, content: str) needs { std.r#test.Asserts }
-fn std.r#test.expect_at(got: str, content: str, site: u64) needs { std.r#test.Asserts }
+service std.test.Asserts
+fn std.test.Asserts.check(site: u64, ok: bool)
+layer std.test.RecordAsserts: std.test.Asserts
+fn std.test.fail_msg_tag(label: str) -> str needs { std.test.Asserts }
+fn std.test.assert_msg_tag(ok: bool, label: str) -> str needs { std.test.Asserts }
+fn std.test.fail_msg(label: str) needs { std.test.Asserts }
+fn std.test.fail_tagged(tag: u64, label: str) needs { std.test.Asserts }
+fn std.test.assert_msg(ok: bool, label: str) needs { std.test.Asserts }
+fn std.test.assert_eq_str(label: str, got: str, want: str) needs { std.test.Asserts }
+fn std.test.assert_eq<T: std.Eq>(label: str, got: T, want: T) needs { std.test.Asserts }
+fn std.test.expect(got: str, content: str) needs { std.test.Asserts }
+fn std.test.expect_at(got: str, content: str, site: u64) needs { std.test.Asserts }
 struct std.bigint.BigInt { priv neg: bool, priv limbs: Vec<u64> }
 const std.bigint.MAX_LIMBS: u64 = 8_388_608
 fn std.bigint.BigInt.zero() -> BigInt
@@ -95,11 +97,11 @@ fn std.bigint.BigInt.neg(x: BigInt) -> BigInt
 fn std.bigint.BigInt.abs(x: BigInt) -> BigInt
 fn std.bigint.BigInt.add(a: BigInt, b: BigInt) -> BigInt
 fn std.bigint.BigInt.sub(a: BigInt, b: BigInt) -> BigInt
-impl std.Eq for BigInt
-impl std.Ord for BigInt
-impl std.Hash for BigInt
-impl std.Show for BigInt
-impl std.Default for BigInt
+impl std.Eq for std.bigint.BigInt
+impl std.Ord for std.bigint.BigInt
+impl std.Hash for std.bigint.BigInt
+impl std.Show for std.bigint.BigInt
+impl std.Default for std.bigint.BigInt
 fn std.bigint.BigInt.mul(a: BigInt, b: BigInt) -> BigInt
 fn std.bigint.BigInt.div_rem(a: BigInt, b: BigInt) -> (BigInt, BigInt) fails { std.DivByZero }
 fn std.bigint.BigInt.div(a: BigInt, b: BigInt) -> BigInt fails { std.DivByZero }
@@ -128,28 +130,29 @@ fn bind.byte(bytes: [u8], mut r: Reader) -> u8 fails { Malformed }
 trait bind.Pack
 fn bind.Pack.pack(x: Self, mut out: buf<u8>)
 fn bind.Pack.unpack(bytes: [u8], mut r: Reader) -> Self from {} fails { Malformed }
-impl Pack for u64
+impl bind.Pack for u64
 fn bind.pack_u8_buf(x: buf<u8>, mut out: buf<u8>)
 fn bind.unpack_u8_buf(bytes: [u8], mut r: Reader) -> buf<u8> fails { Malformed }
 fn bind.pack_u8_vec(x: Vec<u8>, mut out: buf<u8>)
 fn bind.unpack_u8_vec(bytes: [u8], mut r: Reader) -> Vec<u8> fails { Malformed }
+fn bind.open_vec_header<T>(bytes: [u8], mut r: Reader) -> u64 fails { Malformed }
 fn bind.open_vec_buf<T>(bytes: [u8], mut r: Reader, mut out_count: u64) -> buf<T> fails { Malformed }
 fn bind.charge_empty_item(mut r: Reader, start: u64, before: u64) fails { Malformed }
-impl<T: Pack> Pack for buf<T>
-impl<T: Pack> Pack for Vec<T>
-impl<K: std.Eq + std.Hash + std.Ord + Pack, V: Pack> Pack for Map<K, V>
-impl<T: std.Eq + std.Hash + std.Ord + Pack> Pack for Set<T>
+impl<T: Pack> bind.Pack for buf<T>
+impl<T: Pack> bind.Pack for Vec<T>
+impl<K: std.Eq + std.Hash + std.Ord + Pack, V: Pack> bind.Pack for Map<K, V>
+impl<T: std.Eq + std.Hash + std.Ord + Pack> bind.Pack for Set<T>
 fn bind.open_tagged(bytes: [u8], mut r: Reader) -> u8 fails { Malformed }
-impl<T: Pack> Pack for Option<T>
-impl<T: Pack, E: Pack> Pack for Result<T, E>
+impl<T: Pack> bind.Pack for Option<T>
+impl<T: Pack, E: Pack> bind.Pack for Result<T, E>
 fn bind.derive.vec_from_buf<T>(move b: buf<T>) -> Vec<T>
 fn bind.derive.field_cost(s: std.meta.Schema, fields: Vec<std.meta.Field>, spell: str, path: Vec<u64>) -> u64 fails { std.meta.Refused }
 fn bind.derive_pack(s: std.meta.Schema) -> std.meta.DerivePlan
-impl Pack for bool
-impl Pack for u8
+impl bind.Pack for bool
+impl bind.Pack for u8
 fn bind.unsigned(bytes: [u8], mut r: Reader, max: u64) -> u64 fails { Malformed }
-impl Pack for u16
-impl Pack for u32
+impl bind.Pack for u16
+impl bind.Pack for u32
 const bind.MAX_VARINT_U64_BYTES: u64 = 10
 fn bind.varint_len(x: u64) -> u64
 fn bind.put_u64_varint(mut dst: [u8], at: u64, x: u64) -> u64 requires at <= dst.len && dst.len - at >= varint_len(x)
@@ -159,17 +162,17 @@ fn bind.svarint_len(x: i64) -> u64
 fn bind.zigzag(x: i64) -> u64
 fn bind.unzigzag(n: u64) -> i64
 fn bind.signed(bytes: [u8], mut r: Reader, max_bits: u64) -> i64 fails { Malformed }
-impl Pack for i8
-impl Pack for i16
-impl Pack for i32
-impl Pack for i64
+impl bind.Pack for i8
+impl bind.Pack for i16
+impl bind.Pack for i32
+impl bind.Pack for i64
 fn bind.put_le(mut out: buf<u8>, bits: u64, width: u64) requires width <= 8
 fn bind.get_le(bytes: [u8], mut r: Reader, width: u64) -> u64 fails { Malformed }
-impl Pack for f32
-impl Pack for f64
-impl Pack for str
-impl<A: Pack, B: Pack> Pack for (A, B)
-impl<A: Pack, B: Pack, C: Pack> Pack for (A, B, C)
+impl bind.Pack for f32
+impl bind.Pack for f64
+impl bind.Pack for str
+impl<A: Pack, B: Pack> bind.Pack for (A, B)
+impl<A: Pack, B: Pack, C: Pack> bind.Pack for (A, B, C)
 trait std.BitFlags
 fn std.BitFlags.to_mask(flag: Self) -> u64
 fn std.BitFlags.all_mask() -> u64
@@ -292,7 +295,7 @@ fn std.BitMatrix.row_copy(mut m: std.BitMatrix, dst: u64, src: u64)
 fn std.BitMatrix.row_union_changed(mut m: std.BitMatrix, dst: u64, src: u64) -> bool
 fn std.BitMatrix.row_is_empty(m: std.BitMatrix, row: u64) -> bool
 fn std.BitMatrix.row_count_ones(m: std.BitMatrix, row: u64) -> u64
-fn std.BitMatrix.row_for_each_set(m: std.BitMatrix, row: u64, f: |u64| -> () fails E) fails E
+fn std.BitMatrix.row_for_each_set(m: std.BitMatrix, row: u64, f: u64 -> () fails E) fails E
 impl std.Default for std.BitMatrix
 struct std.BitSet64 { priv bits: u64 }
 fn std.BitSet64.empty() -> std.BitSet64
@@ -307,7 +310,7 @@ fn std.BitSet64.union(a: std.BitSet64, b: std.BitSet64) -> std.BitSet64
 fn std.BitSet64.intersection(a: std.BitSet64, b: std.BitSet64) -> std.BitSet64
 fn std.BitSet64.difference(a: std.BitSet64, b: std.BitSet64) -> std.BitSet64
 fn std.BitSet64.union_changed(mut s: std.BitSet64, other: std.BitSet64) -> bool
-fn std.BitSet64.for_each_set(s: std.BitSet64, f: |u64| -> () fails E) fails E
+fn std.BitSet64.for_each_set(s: std.BitSet64, f: u64 -> () fails E) fails E
 impl std.Default for std.BitSet64
 struct std.BitSet128 { priv lo: u64, priv hi: u64 }
 fn std.BitSet128.empty() -> std.BitSet128
@@ -322,7 +325,7 @@ fn std.BitSet128.union(a: std.BitSet128, b: std.BitSet128) -> std.BitSet128
 fn std.BitSet128.intersection(a: std.BitSet128, b: std.BitSet128) -> std.BitSet128
 fn std.BitSet128.difference(a: std.BitSet128, b: std.BitSet128) -> std.BitSet128
 fn std.BitSet128.union_changed(mut s: std.BitSet128, other: std.BitSet128) -> bool
-fn std.BitSet128.for_each_set(s: std.BitSet128, f: |u64| -> () fails E) fails E
+fn std.BitSet128.for_each_set(s: std.BitSet128, f: u64 -> () fails E) fails E
 impl std.Default for std.BitSet128
 struct std.BitSet { priv words: std.Vec<u64> }
 const std.BitSet.MAX_WORDS: u64 = 16_777_216u64
@@ -341,7 +344,7 @@ fn std.BitSet.clear_all(mut s: std.BitSet)
 fn std.BitSet.first_set(s: std.BitSet) -> std.Option<u64>
 fn std.BitSet.next_set(s: std.BitSet, from: u64) -> std.Option<u64>
 fn std.BitSet.last_set(s: std.BitSet) -> std.Option<u64>
-fn std.BitSet.for_each_set(s: std.BitSet, f: |u64| -> () fails E) fails E
+fn std.BitSet.for_each_set(s: std.BitSet, f: u64 -> () fails E) fails E
 fn std.BitSet.to_vec(s: std.BitSet) -> std.Vec<u64>
 fn std.BitSet.union_with(mut s: std.BitSet, other: std.BitSet)
 fn std.BitSet.union_changed(mut s: std.BitSet, other: std.BitSet) -> bool
@@ -437,8 +440,8 @@ fn std.BTreeMap.first_key_value_cloned<K: std.Clone, V: std.Clone>(m: BTreeMap<K
 fn std.BTreeMap.last_key_value_cloned<K: std.Clone, V: std.Clone>(m: BTreeMap<K, V>) -> Option<(K, V)>
 fn std.BTreeMap.pop_first<K, V>(mut m: BTreeMap<K, V>) -> Option<(K, V)>
 fn std.BTreeMap.pop_last<K, V>(mut m: BTreeMap<K, V>) -> Option<(K, V)>
-fn std.BTreeMap.for_each<K, V>(m: BTreeMap<K, V>, f: |K, V| -> () fails E) fails E
-fn std.BTreeMap.for_each_range<K: std.Ord, V>(m: BTreeMap<K, V>, lo: Bound<K>, hi: Bound<K>, f: |K, V| -> () fails E) fails E
+fn std.BTreeMap.for_each<K, V>(m: BTreeMap<K, V>, f: (K, V) -> () fails E) fails E
+fn std.BTreeMap.for_each_range<K: std.Ord, V>(m: BTreeMap<K, V>, lo: Bound<K>, hi: Bound<K>, f: (K, V) -> () fails E) fails E
 fn std.BTreeMap.range_cloned<K: std.Ord + std.Clone, V: std.Clone>(m: BTreeMap<K, V>, lo: Bound<K>, hi: Bound<K>) -> Vec<(K, V)>
 fn std.BTreeMap.keys_cloned<K: std.Clone, V>(m: BTreeMap<K, V>) -> Vec<K>
 fn std.BTreeMap.entries_cloned<K: std.Clone, V: std.Clone>(m: BTreeMap<K, V>) -> Vec<(K, V)>
@@ -457,8 +460,8 @@ fn std.BTreeSet.first_cloned<T: std.Clone>(s: BTreeSet<T>) -> Option<T>
 fn std.BTreeSet.last_cloned<T: std.Clone>(s: BTreeSet<T>) -> Option<T>
 fn std.BTreeSet.pop_first<T>(mut s: BTreeSet<T>) -> Option<T>
 fn std.BTreeSet.pop_last<T>(mut s: BTreeSet<T>) -> Option<T>
-fn std.BTreeSet.for_each<T>(s: BTreeSet<T>, f: |T| -> () fails E) fails E
-fn std.BTreeSet.for_each_range<T: std.Ord>(s: BTreeSet<T>, lo: Bound<T>, hi: Bound<T>, f: |T| -> () fails E) fails E
+fn std.BTreeSet.for_each<T>(s: BTreeSet<T>, f: T -> () fails E) fails E
+fn std.BTreeSet.for_each_range<T: std.Ord>(s: BTreeSet<T>, lo: Bound<T>, hi: Bound<T>, f: T -> () fails E) fails E
 fn std.BTreeSet.range_cloned<T: std.Ord + std.Clone>(s: BTreeSet<T>, lo: Bound<T>, hi: Bound<T>) -> Vec<T>
 fn std.BTreeSet.to_vec_cloned<T: std.Clone>(s: BTreeSet<T>) -> Vec<T>
 impl<T> std.Default for std.BTreeSet<T>
@@ -486,7 +489,7 @@ fn std.bytes.SpareWriter.total_len(w: std.bytes.SpareWriter) -> u64
 fn std.bytes.SpareWriter.remaining(w: std.bytes.SpareWriter) -> u64
 fn std.bytes.SpareWriter.capacity(w: std.bytes.SpareWriter) -> u64
 fn std.bytes.SpareWriter.push(mut w: std.bytes.SpareWriter, byte: u8)
-fn std.bytes.SpareWriter.push_with(mut w: std.bytes.SpareWriter, count: u64, f: || -> u8 fails E) fails E
+fn std.bytes.SpareWriter.push_with(mut w: std.bytes.SpareWriter, count: u64, f: () -> u8 fails E) fails E
 fn std.bytes.SpareWriter.push_bytes(mut w: std.bytes.SpareWriter, src: [u8])
 fn std.bytes.SpareWriter.fill(mut w: std.bytes.SpareWriter, byte: u8, count: u64)
 fn std.bytes.SpareWriter.push_xor(mut w: std.bytes.SpareWriter, a: [u8], b: [u8])
@@ -495,8 +498,8 @@ fn std.bytes.SpareWriter.byte_at(w: std.bytes.SpareWriter, index: u64) -> u8
 fn std.bytes.SpareWriter.last_byte(w: std.bytes.SpareWriter) -> u8
 fn std.bytes.SpareWriter.written(w: std.bytes.SpareWriter) -> [u8]
 fn std.bytes.SpareWriter.history(w: std.bytes.SpareWriter) -> [u8]
-fn std.bytes.Bytes.write_spare(mut b: std.bytes.Bytes, max_add: u64, f: |mut std.bytes.SpareWriter| -> () fails E) -> u64 fails E
-fn std.Vec.write_spare_u8(mut v: Vec<u8>, max_add: u64, f: |mut std.bytes.SpareWriter| -> () fails E) -> u64 fails E
+fn std.bytes.Bytes.write_spare(mut b: std.bytes.Bytes, max_add: u64, f: (mut std.bytes.SpareWriter) -> () fails E) -> u64 fails E
+fn std.Vec.write_spare_u8(mut v: Vec<u8>, max_add: u64, f: (mut std.bytes.SpareWriter) -> () fails E) -> u64 fails E
 fn std.bytes.Bytes.view_of(b: std.bytes.Bytes) -> [u8]
 fn std.bytes.Bytes.into_buf(move b: std.bytes.Bytes) -> buf<u8>
 fn std.bytes.Bytes.into_vec(move b: std.bytes.Bytes) -> Vec<u8>
@@ -545,8 +548,8 @@ fn std.bytes.put_byte(mut out: [u8], mut at: u64, b: u8)
 fn std.bytes.next_line(src: [u8], mut at: u64) -> u64 requires at < src.len
 fn std.bytes.parse_u64(src: [u8], radix: u8, mut at: u64) -> u64 fails { std.Malformed, std.Overflow } requires at <= src.len && radix >= 2 && radix <= 36
 fn std.bytes.parse_i64(src: [u8], radix: u8, mut at: u64) -> i64 fails { std.Malformed, std.Overflow } requires at <= src.len && radix >= 2 && radix <= 36
-fn std.bytes.each_line(src: [u8], mut out: std.bytes.Bytes, line: |[u8], mut std.bytes.Bytes| -> ())
-fn std.bytes.filter_str(input: str, body: |[u8], mut std.bytes.Bytes| -> ()) -> str fails { std.Malformed }
+fn std.bytes.each_line(src: [u8], mut out: std.bytes.Bytes, line: ([u8], mut std.bytes.Bytes) -> ())
+fn std.bytes.filter_str(input: str, body: ([u8], mut std.bytes.Bytes) -> ()) -> str fails { std.Malformed }
 fn std.bytes.Bytes.read_from_borrowed_fd(mut b: std.bytes.Bytes, fd: std.os.BorrowedFd, min_spare: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno }
 fn std.bytes.Bytes.read_from_fd(mut b: std.bytes.Bytes, fd: std.os.Fd, min_spare: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno }
 fn std.bytes.Bytes.read_from_borrowed_fd_upto(mut b: std.bytes.Bytes, fd: std.os.BorrowedFd, max_bytes: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno }
@@ -752,7 +755,7 @@ enum cli.HelpLevel { Short, Long, All }
 fn cli.help(s: cli.Spec, cmd: cli.CmdId, level: cli.HelpLevel) -> str
 fn cli.internal.derive_command(s: std.meta.Schema) -> std.meta.DerivePlan
 fn cli.internal.derive_value(s: std.meta.Schema) -> std.meta.DerivePlan
-struct cli.internal.CommandAttrs { name: str = "", about: str = "", version: str = "", after_help: str = "",  positional: bool = false, root: bool = false, flag: bool = false, count: bool = false, last_wins: bool = false, exclusive: bool = false, arity: u8 = 1, default_missing: str = "", delimiter: str = "",  short: str = "", long: str = "", alias: str = "", negatable: bool = false, negate: str = "", negate_help: str = "", expand: str = "",  allow_hyphen_values: bool = false, allow_non_letter_hyphens: bool = false, trailing_var_arg: bool = false, prescan: bool = false, early_exit: bool = false, env: str = "", require: str = "", conflicts: str = "",  section: str = "", help: str = "", default: str = "", value_name: str = "", hidden: bool = false, short_help: bool = true, complete: str = "" }
+struct cli.internal.CommandAttrs { name: str = "", about: str = "", version: str = "", after_help: str = "", positional: bool = false, root: bool = false, flag: bool = false, count: bool = false, last_wins: bool = false, exclusive: bool = false, arity: u8 = 1, default_missing: str = "", delimiter: str = "", short: str = "", long: str = "", alias: str = "", negatable: bool = false, negate: str = "", negate_help: str = "", expand: str = "", allow_hyphen_values: bool = false, allow_non_letter_hyphens: bool = false, trailing_var_arg: bool = false, prescan: bool = false, early_exit: bool = false, env: str = "", require: str = "", conflicts: str = "", section: str = "", help: str = "", default: str = "", value_name: str = "", hidden: bool = false, short_help: bool = true, complete: str = "" }
 struct cli.internal.ValueAttrs { name: str = "", alias: str = "", case_insensitive: bool = false, hidden: bool = false }
 fn cli.internal.first_line(text: str) -> str
 fn cli.internal.is_exact_alias(alias: str) -> bool
@@ -760,7 +763,7 @@ fn cli.internal.kebab_name(name: str) -> str
 fn cli.internal.last(texts: Vec<str>) -> str
 fn cli.internal.arg_arity(a: cli.Arg) -> u64
 fn cli.internal.count_positions_of(m: cli.Matches, arg: cli.ArgId) -> u64
-fn cli.internal.collect_active<T>(m: cli.Matches, cmd: cli.CmdId, field: str, use_fb: bool, push_hit: |u64, mut Vec<T>| -> (), fb: |move str| -> Option<T>,) -> Vec<T>
+fn cli.internal.collect_active<T>(m: cli.Matches, cmd: cli.CmdId, field: str, use_fb: bool, push_hit: (u64, mut Vec<T>) -> (), fb: (move str) -> Option<T>,) -> Vec<T>
 fn cli.internal.env_fallback_index(a: cli.Arg, env_vals: Vec<cli.EnvVal>) -> Option<u64>
 fn cli.internal.os_paths(m: cli.Matches, cmd: cli.CmdId, field: str) -> Vec<std.path.OsPath>
 fn cli.internal.os_path(m: cli.Matches, cmd: cli.CmdId, field: str) -> Option<std.path.OsPath>
@@ -844,8 +847,8 @@ fn cli.parse_versioned_bytes<T: cli.Command>(name: str, version: str, args: [std
 fn cli.match_env_bytes(move spec: cli.Spec) -> cli.Matches needs { std.sys.Env } fails { cli.Usage }
 fn cli.try_parse_env_as<T: cli.Command>(name: str, version: str) -> T needs { std.sys.Env } fails { cli.Usage }
 fn cli.parse_self<T: cli.Command>() -> T needs { std.sys.Env, std.sys.Process } fails { cli.Usage }
-fn cli.run<T: cli.Command>(body: |T| -> u8 fails E) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails E
-fn cli.run_as<T: cli.Command>(name: str, version: str, body: |T| -> u8 fails E) -> u8 needs { std.sys.Env, std.sys.Stdio } fails E
+fn cli.run<T: cli.Command>(body: T -> u8 fails E) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails E
+fn cli.run_as<T: cli.Command>(name: str, version: str, body: T -> u8 fails E) -> u8 needs { std.sys.Env, std.sys.Stdio } fails E
 fn cli.report(move u: cli.Usage) -> u8 needs { std.sys.Stdio }
 fn cli.show(move u: cli.Usage) -> str
 fn cli.prescan(s: cli.Spec, args: [str]) -> Vec<cli.Hit>
@@ -858,6 +861,7 @@ struct cli.Cmd { name: str, priv help: str, priv parent: u64, priv is_default: b
 struct cli.Arg { priv cmd: u64, field: str, priv kind: cli.Kind, priv help: str, priv default: Option<str>, priv form: ArgForm, priv value_name: str = "", priv opts: cli.ArgOptions = cli.ArgOptions {}, priv section: str = "", priv hidden: bool = false, priv short_help: bool = true, priv complete: str = "", priv choices: Vec<str> = [] }
 struct cli.Spec { cmds: Vec<cli.Cmd>, args: Vec<cli.Arg>, version: str = "", priv after_help: str = "", usage_lines: Vec<str> = [], wrap: u64 = 100, error_style: cli.ErrorStyle = cli.ErrorStyle.Clap }
 struct cli.Hit { arg: cli.ArgId, text: Option<str>, priv shown: str, after_double_dash: bool = false, priv extra: Vec<str> = [], priv reset: bool = false, arg_no: u64 = 0, priv raw: Option<std.bytes.Bytes> = .None, priv raw_extra: Vec<std.bytes.Bytes> = [] }
+fn cli.Hit.os_path(h: Hit) -> std.path.OsPath
 struct cli.EnvVal { name: str, value: str }
 struct cli.Matches { spec: cli.Spec, hits: Vec<cli.Hit>, priv path: Vec<u64>, priv index: HitIndex = HitIndex {}, env_vals: Vec<cli.EnvVal> = [] }
 fn cli.root(move name: str, move help: str) -> cli.Spec
@@ -881,7 +885,7 @@ fn cli.testing.raw_arg(prefix: str, tail: [u8]) -> std.bytes.Bytes
 fn cli.testing.bad_utf8(arg: u64, at: u64, byte: u8) -> str
 fn cli.testing.bad_utf8_prefixed(name: str, arg: u64, at: u64, byte: u8) -> str
 fn cli.testing.bad_utf8_line_prefixed(name: str, arg: u64, at: u64, byte: u8) -> str
-fn cli.testing.assert_bad_utf8_named(msg: str, arg: u64) needs { std.r#test.Asserts }
+fn cli.testing.assert_bad_utf8_named(msg: str, arg: u64) needs { std.test.Asserts }
 fn cli.testing.seed_sibling(raw_path: std.bytes.Bytes, raw_body: [u8], fffd_path: str, fffd_body: [u8]) needs { std.sys.Fs } fails { std.sys.IoError }
 const std.compress.deflate.DEFAULT_MAX_OUT: u64 = 67_108_864
 const std.compress.deflate.DEFAULT_MAX_BLOCKS: u64 = 1_000_000
@@ -963,6 +967,8 @@ fn std.compress.gzip.Decoder.members(d: Decoder) -> u64
 fn std.compress.gzip.Decoder.push_bounded(mut d: Decoder, chunk: [u8], max_step_out: u64, mut out: Vec<u8>) -> (u64, u64) fails { Error }
 fn std.compress.gzip.Decoder.finish_bounded(mut d: Decoder, max_step: u64, mut out: Vec<u8>) -> u64 fails { Error }
 fn std.compress.gzip.Decoder.finish(mut d: Decoder, mut out: Vec<u8>) -> u64 fails { Error }
+fn std.compress.gzip.compress_level_with_scratch_into(input: [u8], level: u8, mut scratch: std.compress.deflate.CompressScratch, mut out: Vec<u8>) -> u64
+fn std.compress.gzip.compress_with_scratch_into(input: [u8], mut scratch: std.compress.deflate.CompressScratch, mut out: Vec<u8>) -> u64
 fn std.compress.gzip.compress_level_into(input: [u8], level: u8, mut out: Vec<u8>) -> u64
 fn std.compress.gzip.compress_into(input: [u8], mut out: Vec<u8>) -> u64
 fn std.compress.gzip.compress_level(input: [u8], level: u8) -> Vec<u8>
@@ -972,7 +978,7 @@ fn std.compress.gzip.Reader.open(move fd: std.os.BorrowedFd) -> Reader
 fn std.compress.gzip.Reader.with_options(move fd: std.os.BorrowedFd, opts: Options) -> Reader
 fn std.compress.gzip.Reader.next(mut r: Reader, mut out: Vec<u8>, max_step: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno, Error }
 fn std.compress.gzip.Reader.bytes_out(r: Reader) -> u64
-fn std.compress.gzip.decompress_fd(move fd: std.os.BorrowedFd, max_out: u64, sink: |[u8]| -> bool) -> u64 needs { std.os.Libc } fails { std.os.Errno, Error }
+fn std.compress.gzip.decompress_fd(move fd: std.os.BorrowedFd, max_out: u64, sink: [u8] -> bool) -> u64 needs { std.os.Libc } fails { std.os.Errno, Error }
 struct std.compress.gzip.Huffman { pub counts: [u16; 16] pub symbols: buf<u16> pub codes: buf<u32> pub table: buf<u32> pub root_bits: u64 }
 fn std.compress.gzip.decompress_into(input: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
 fn std.compress.gzip.decompress(input: [u8], max_out: u64) -> Vec<u8> fails { Error }
@@ -1022,19 +1028,20 @@ fn std.compress.zstd.Decoder.with_dict(opts: DecodeOptions, dict: Dict) -> Decod
 fn std.compress.zstd.Decoder.with_options(opts: DecodeOptions) -> Decoder
 fn std.compress.zstd.Decoder.push(mut d: Decoder, chunk: [u8], mut out: Vec<u8>) fails { Error }
 fn std.compress.zstd.Decoder.push_bounded(mut d: Decoder, chunk: [u8], max_step_out: u64, mut out: Vec<u8>) -> (u64, u64) fails { Error }
-fn std.compress.zstd.Decoder.drain_with(mut d: Decoder, chunk: [u8], max_step_out: u64, sink: |[u8]| -> () from { sink },) -> (u64, u64) fails { Error }
+fn std.compress.zstd.Decoder.drain_with(mut d: Decoder, chunk: [u8], max_step_out: u64, sink: [u8] -> () from { sink },) -> (u64, u64) fails { Error }
 fn std.compress.zstd.Decoder.take_pending(mut d: Decoder, max_len: u64) -> [u8] from { d } fails { Error }
 fn std.compress.zstd.Decoder.pending(d: view Decoder, max_len: u64) -> [u8] from { d }
 fn std.compress.zstd.Decoder.consume_pending(mut d: Decoder, n: u64) -> u64 fails { Error }
 fn std.compress.zstd.Decoder.step(mut d: Decoder, chunk: [u8]) -> u64 fails { Error }
 fn std.compress.zstd.Decoder.finish_reuse(mut d: Decoder, mut out: Vec<u8>) -> u64 fails { Error }
-fn std.compress.zstd.Decoder.finish_with_reuse(mut d: Decoder, sink: |[u8]| -> () from { sink },) -> u64 fails { Error }
+fn std.compress.zstd.Decoder.finish_with_reuse(mut d: Decoder, sink: [u8] -> () from { sink },) -> u64 fails { Error }
 fn std.compress.zstd.Decoder.finish(move d: Decoder, mut out: Vec<u8>) -> u64 fails { Error }
-fn std.compress.zstd.Decoder.finish_with(move d: Decoder, sink: |[u8]| -> () from { sink },) -> u64 fails { Error }
+fn std.compress.zstd.Decoder.finish_with(move d: Decoder, sink: [u8] -> () from { sink },) -> u64 fails { Error }
 fn std.compress.zstd.Decoder.bytes_out(d: Decoder) -> u64
 fn std.compress.zstd.Decoder.frames(d: Decoder) -> u64
 fn std.compress.zstd.Decoder.window_slides(d: Decoder) -> u64
 fn std.compress.zstd.Decoder.reset(mut d: Decoder)
+const std.compress.zstd.ONESHOT_WINDOW_LOG: u64 = 22
 fn std.compress.zstd.compress_with_scratch_into(input: [u8], mut scratch: CompressScratch, mut out: Vec<u8>) -> u64
 fn std.compress.zstd.compress_with_scratch(input: [u8], mut scratch: CompressScratch) -> Vec<u8>
 fn std.compress.zstd.compress(input: [u8]) -> Vec<u8>
@@ -1077,6 +1084,10 @@ impl std.Show for f32
 fn std.num.min<T: std.Ord>(move a: T, move b: T) -> T
 fn std.num.max<T: std.Ord>(move a: T, move b: T) -> T
 fn std.num.clamp<T: std.Ord>(move x: T, move lo: T, move hi: T) -> T
+fn std.cpu.has_avx512_v4() -> bool
+fn std.cpu.has_avx512_vnni() -> bool
+fn std.cpu.has_avx512_vbmi2() -> bool
+fn std.cpu.has_avx512_bitalg() -> bool
 const std.crypto.AEAD_NONCE_LEN: u64 = 12
 const std.crypto.AEAD_TAG_LEN: u64 = 16
 enum std.crypto.AeadSealError { InputTooLong }
@@ -1087,7 +1098,7 @@ const std.crypto.AES256_KEY_LEN: u64 = 32
 const std.crypto.AES_BLOCK_LEN: u64 = 16
 const std.crypto.AES_GCM_MAX_LEN: u64 = (1u64 << 36) - 32
 const std.crypto.AES_GCM_MAX_AAD: u64 = std.u64.MAX >> 3
-struct std.crypto.AesGcmKey { priv rk: [u8; 240] priv ghash_h: [u8; 16] priv rounds: u8 }
+struct std.crypto.AesGcmKey { priv rk: [u8; 240] priv ghash: GhashTable priv rounds: u8 priv ghash_ready: u8 }
 fn std.crypto.AesGcmKey.new(key: [u8]) -> AesGcmKey fails { AeadError }
 fn std.crypto.AesGcmKey.init_in_place(mut k: AesGcmKey, key: [u8]) fails { AeadError }
 fn std.crypto.AesGcmKey.wipe(mut k: AesGcmKey)
@@ -1104,7 +1115,7 @@ fn std.crypto.AesGcmKey.seal_spans(k: AesGcmKey, nonce: [u8; 12], aad: [u8], s0:
 fn std.crypto.AesGcmKey.seal(k: AesGcmKey, nonce: [u8], aad: [u8], plain: [u8], mut out: std.bytes.Bytes,) fails { AeadError } requires k.rounds == 10u8 || k.rounds == 14u8
 fn std.crypto.AesGcmKey.seal_into(k: AesGcmKey, nonce: [u8; 12], aad: [u8], plain: [u8], mut out: [u8],) fails { AeadError } requires (k.rounds == 10u8 || k.rounds == 14u8) && out.len >= 16 && out.len - 16 == plain.len
 fn std.crypto.AesGcmKey.open(k: AesGcmKey, nonce: [u8], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes,) fails { AeadError }
-impl Wipe for AesGcmKey
+impl std.crypto.Wipe for std.crypto.AesGcmKey
 fn std.crypto.aes_gcm_seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut out: std.bytes.Bytes,) fails { AeadError }
 fn std.crypto.aes_gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes,) fails { AeadError }
 const std.crypto.ARGON2_VERSION_13: u32 = 0x13u32
@@ -1146,7 +1157,7 @@ fn std.crypto.Blake2b.fork(h: Blake2b) -> Blake2b
 fn std.crypto.Blake2b.finish_into_wipe(mut h: Blake2b, mut out: [u8]) requires !h.wiped && out.len >= h.out_len
 fn std.crypto.Blake2b.finish_into(h: Blake2b, mut out: [u8]) requires !h.wiped && out.len == h.out_len
 fn std.crypto.Blake2b.finish(mut h: Blake2b) -> [u8; 64] requires !h.wiped && h.out_len == BLAKE2B_OUT_LEN
-impl Wipe for Blake2b
+impl std.crypto.Wipe for std.crypto.Blake2b
 fn std.crypto.blake2b_512(data: [u8]) -> [u8; 64]
 fn std.crypto.blake2b_512_keyed(key: [u8], data: [u8]) -> [u8; 64] fails { Blake2bError }
 fn std.crypto.blake2b_into(data: [u8], mut out: [u8]) fails { Blake2bError }
@@ -1169,7 +1180,7 @@ fn std.crypto.Blake2s.fork(h: Blake2s) -> Blake2s
 fn std.crypto.Blake2s.finish_into_wipe(mut h: Blake2s, mut out: [u8]) requires !h.wiped && out.len >= h.out_len
 fn std.crypto.Blake2s.finish_into(h: Blake2s, mut out: [u8]) requires !h.wiped && out.len == h.out_len
 fn std.crypto.Blake2s.finish(mut h: Blake2s) -> [u8; 32] requires !h.wiped && h.out_len == BLAKE2S_OUT_LEN
-impl Wipe for Blake2s
+impl std.crypto.Wipe for std.crypto.Blake2s
 fn std.crypto.blake2s_256(data: [u8]) -> [u8; 32]
 fn std.crypto.blake2s_256_keyed(key: [u8], data: [u8]) -> [u8; 32] fails { Blake2sError }
 fn std.crypto.blake2s_into(data: [u8], mut out: [u8]) fails { Blake2sError }
@@ -1218,7 +1229,13 @@ const std.crypto.HKDF_SHA256_MAX_LEN: u64 = HKDF_MAX_BLOCKS * HMAC_SHA256_LEN
 const std.crypto.HKDF_SHA384_MAX_LEN: u64 = HKDF_MAX_BLOCKS * HMAC_SHA384_LEN
 const std.crypto.HKDF_SHA512_MAX_LEN: u64 = HKDF_MAX_BLOCKS * HMAC_SHA512_LEN
 enum std.crypto.HkdfError { OutputTooLong }
-fn std.crypto.hkdf_sha256_extract_into(salt: [u8], ikm: [u8], mut prk: [u8]) requires prk.len == HMAC_SHA256_LEN { hmac_sha256_into(salt, ikm, mut prk) }  pub fn hkdf_sha384_extract_into(salt: [u8], ikm: [u8], mut prk: [u8]) requires prk.len == HMAC_SHA384_LEN { hmac_sha384_into(salt, ikm, mut prk) }  pub fn hkdf_sha512_extract_into(salt: [u8], ikm: [u8], mut prk: [u8]) requires prk.len == HMAC_SHA512_LEN { hmac_sha512_into(salt, ikm, mut prk) }  pub fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] { hmac_sha256(salt, ikm) }  pub fn hkdf_sha384_extract(salt: [u8], ikm: [u8]) -> [u8; 48] { hmac_sha384(salt, ikm) }  pub fn hkdf_sha512_extract(salt: [u8], ikm: [u8]) -> [u8; 64] { hmac_sha512(salt, ikm) }  pub fn hkdf_sha256_expand_into(prk: [u8], info: [u8], mut okm: [u8]) fails { HkdfError }
+fn std.crypto.hkdf_sha256_extract_into(salt: [u8], ikm: [u8], mut prk: [u8]) requires prk.len == HMAC_SHA256_LEN
+fn std.crypto.hkdf_sha384_extract_into(salt: [u8], ikm: [u8], mut prk: [u8]) requires prk.len == HMAC_SHA384_LEN
+fn std.crypto.hkdf_sha512_extract_into(salt: [u8], ikm: [u8], mut prk: [u8]) requires prk.len == HMAC_SHA512_LEN
+fn std.crypto.hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32]
+fn std.crypto.hkdf_sha384_extract(salt: [u8], ikm: [u8]) -> [u8; 48]
+fn std.crypto.hkdf_sha512_extract(salt: [u8], ikm: [u8]) -> [u8; 64]
+fn std.crypto.hkdf_sha256_expand_into(prk: [u8], info: [u8], mut okm: [u8]) fails { HkdfError }
 fn std.crypto.hkdf_sha384_expand_into(prk: [u8], info: [u8], mut okm: [u8]) fails { HkdfError }
 fn std.crypto.hkdf_sha512_expand_into(prk: [u8], info: [u8], mut okm: [u8]) fails { HkdfError }
 fn std.crypto.hkdf_sha256_expand(prk: [u8], info: [u8], len: u64) -> Vec<u8> fails { HkdfError }
@@ -1237,7 +1254,7 @@ fn std.crypto.HmacSha256.finish_into_wipe(mut m: HmacSha256, mut out: [u8]) requ
 fn std.crypto.HmacSha256.fork(m: HmacSha256) -> HmacSha256
 fn std.crypto.HmacSha256.finish_into(m: HmacSha256, mut out: [u8]) requires !m.inner.is_wiped() && !m.outer.is_wiped() && out.len == HMAC_SHA256_LEN
 fn std.crypto.HmacSha256.finish(mut m: HmacSha256) -> [u8; 32] requires !m.inner.is_wiped() && !m.outer.is_wiped()
-impl Wipe for HmacSha256
+impl std.crypto.Wipe for std.crypto.HmacSha256
 struct std.crypto.HmacSha384 { priv inner: Sha384 priv outer: Sha384 }
 fn std.crypto.HmacSha384.new(key: [u8]) -> HmacSha384
 fn std.crypto.HmacSha384.update(mut m: HmacSha384, data: [u8]) requires !m.inner.is_wiped()
@@ -1247,7 +1264,7 @@ fn std.crypto.HmacSha384.finish_into_wipe(mut m: HmacSha384, mut out: [u8]) requ
 fn std.crypto.HmacSha384.fork(m: HmacSha384) -> HmacSha384
 fn std.crypto.HmacSha384.finish_into(m: HmacSha384, mut out: [u8]) requires !m.inner.is_wiped() && !m.outer.is_wiped() && out.len == HMAC_SHA384_LEN
 fn std.crypto.HmacSha384.finish(mut m: HmacSha384) -> [u8; 48] requires !m.inner.is_wiped() && !m.outer.is_wiped()
-impl Wipe for HmacSha384
+impl std.crypto.Wipe for std.crypto.HmacSha384
 struct std.crypto.HmacSha512 { priv inner: Sha512 priv outer: Sha512 }
 fn std.crypto.HmacSha512.new(key: [u8]) -> HmacSha512
 fn std.crypto.HmacSha512.update(mut m: HmacSha512, data: [u8]) requires !m.inner.is_wiped()
@@ -1257,7 +1274,7 @@ fn std.crypto.HmacSha512.finish_into_wipe(mut m: HmacSha512, mut out: [u8]) requ
 fn std.crypto.HmacSha512.fork(m: HmacSha512) -> HmacSha512
 fn std.crypto.HmacSha512.finish_into(m: HmacSha512, mut out: [u8]) requires !m.inner.is_wiped() && !m.outer.is_wiped() && out.len == HMAC_SHA512_LEN
 fn std.crypto.HmacSha512.finish(mut m: HmacSha512) -> [u8; 64] requires !m.inner.is_wiped() && !m.outer.is_wiped()
-impl Wipe for HmacSha512
+impl std.crypto.Wipe for std.crypto.HmacSha512
 fn std.crypto.hmac_sha1_into(key: [u8], data: [u8], mut out: [u8]) requires out.len == HMAC_SHA1_LEN
 fn std.crypto.hmac_sha256_into(key: [u8], data: [u8], mut out: [u8]) requires out.len == HMAC_SHA256_LEN
 fn std.crypto.hmac_sha384_into(key: [u8], data: [u8], mut out: [u8]) requires out.len == HMAC_SHA384_LEN
@@ -1273,6 +1290,16 @@ fn std.crypto.hmac_sha512_verify(key: [u8], data: [u8], tag: [u8]) -> bool
 const std.crypto.MD5_LEN: u64 = 16
 fn std.crypto.md5_into(data: [u8], mut out: [u8]) requires out.len == MD5_LEN
 fn std.crypto.md5(data: [u8]) -> [u8; 16]
+const std.crypto.PBKDF2_SHA1_MAX_LEN: u64 = 85_899_345_900u64
+const std.crypto.PBKDF2_SHA256_MAX_LEN: u64 = 137_438_953_440u64
+const std.crypto.PBKDF2_SHA512_MAX_LEN: u64 = 274_877_906_880u64
+enum std.crypto.Pbkdf2Error { InvalidIterations, EmptyOutput, OutputTooLong }
+fn std.crypto.pbkdf2_hmac_sha256_into(password: [u8], salt: [u8], iterations: u32, mut out: [u8],) fails { Pbkdf2Error }
+fn std.crypto.pbkdf2_hmac_sha256(password: [u8], salt: [u8], iterations: u32, out_len: u64,) -> Vec<u8> fails { Pbkdf2Error }
+fn std.crypto.pbkdf2_hmac_sha512_into(password: [u8], salt: [u8], iterations: u32, mut out: [u8],) fails { Pbkdf2Error }
+fn std.crypto.pbkdf2_hmac_sha512(password: [u8], salt: [u8], iterations: u32, out_len: u64,) -> Vec<u8> fails { Pbkdf2Error }
+fn std.crypto.pbkdf2_hmac_sha1_into(password: [u8], salt: [u8], iterations: u32, mut out: [u8],) fails { Pbkdf2Error }
+fn std.crypto.pbkdf2_hmac_sha1(password: [u8], salt: [u8], iterations: u32, out_len: u64,) -> Vec<u8> fails { Pbkdf2Error }
 struct std.Redacted<T> { priv value: T }
 fn std.Redacted.new<T>(move value: T) -> std.Redacted<T>
 fn std.Redacted.expose<T>(r: std.Redacted<T>) -> view T from { r }
@@ -1280,6 +1307,24 @@ fn std.Redacted.into_inner<T>(move r: std.Redacted<T>) -> T
 fn std.Redacted.eq_bytes<T: std.crypto.SecretBytes>(r: std.Redacted<T>, candidate: [u8]) -> bool
 fn std.Redacted.eq_str(r: std.Redacted<str>, candidate: str) -> bool
 impl<T: ?Discard> std.Show for std.Redacted<T>
+const std.crypto.SCRYPT_MIN_LOG_N: u8 = 1u8
+const std.crypto.SCRYPT_MAX_LOG_N: u8 = 22u8
+const std.crypto.SCRYPT_MIN_R: u32 = 1u32
+const std.crypto.SCRYPT_MIN_P: u32 = 1u32
+const std.crypto.SCRYPT_MAX_RP: u64 = 1_073_741_823u64
+const std.crypto.SCRYPT_DEFAULT_MAX_MEM: u64 = 134_217_728u64
+const std.crypto.SCRYPT_MAX_OUT_LEN: u64 = PBKDF2_SHA256_MAX_LEN
+enum std.crypto.ScryptError { InvalidLogN, InvalidBlockSize, InvalidParallelism, MemoryLimitExceeded, EmptyOutput, OutputTooLong }
+struct std.crypto.ScryptParams { priv log_n: u8 priv r: u32 priv p: u32 }
+fn std.crypto.ScryptParams.new(log_n: u8, r: u32, p: u32, max_mem: u64 = SCRYPT_DEFAULT_MAX_MEM,) -> ScryptParams fails { ScryptError }
+fn std.crypto.ScryptParams.interactive() -> ScryptParams
+fn std.crypto.ScryptParams.owasp() -> ScryptParams
+fn std.crypto.ScryptParams.log_n(params: ScryptParams) -> u8
+fn std.crypto.ScryptParams.r(params: ScryptParams) -> u32
+fn std.crypto.ScryptParams.p(params: ScryptParams) -> u32
+fn std.crypto.ScryptParams.memory_bytes(params: ScryptParams) -> u64
+fn std.crypto.scrypt_into(password: [u8], salt: [u8], params: ScryptParams, mut out: [u8],) fails { ScryptError }
+fn std.crypto.scrypt(password: [u8], salt: [u8], params: ScryptParams, out_len: u64,) -> Vec<u8> fails { ScryptError }
 trait std.crypto.Wipe
 fn std.crypto.Wipe.wipe_in_place(mut x: Self)
 fn std.crypto.Wipe.wipe_blank() -> Self
@@ -1288,15 +1333,15 @@ trait std.crypto.SecretBytes
 fn std.crypto.SecretBytes.as_secret_bytes(x: Self) -> [u8] from { x }
 trait std.crypto.SecretStruct
 linear struct std.crypto.Secret<T> { priv slot: buf<T> }
-impl<T: ?Discard> std.Show for Secret<T>
+impl<T: ?Discard> std.Show for std.crypto.Secret<T>
 fn std.crypto.Secret.new<T: Wipe>(move value: T) -> Secret<T>
-fn std.crypto.Secret.init_with<T: Wipe>(move initial: T, init: |mut T| -> () from { init }) -> Secret<T>
+fn std.crypto.Secret.init_with<T: Wipe>(move initial: T, init: (mut T) -> () from { init }) -> Secret<T>
 fn std.crypto.Secret.from_mut<T: Wipe>(mut src: T) -> Secret<T>
 fn std.crypto.Secret.expose_bytes<T: SecretBytes>(s: Secret<T>) -> [u8] from { s }
-fn std.crypto.Secret.with_bytes<T: SecretBytes, R: ?Discard>(s: Secret<T>, f: |[u8]| -> R from { f }) -> R
-fn std.crypto.Secret.with_bytes_try<T: SecretBytes, R: ?Discard>(s: Secret<T>, f: |[u8]| -> R from { f } fails E) -> R fails E
-fn std.crypto.Secret.with_secret<T: SecretStruct, R: ?Discard>(s: Secret<T>, f: |view T| -> R from { f }) -> R
-fn std.crypto.Secret.with_secret_try<T: SecretStruct, R: ?Discard>(s: Secret<T>, f: |view T| -> R from { f } fails E) -> R fails E
+fn std.crypto.Secret.with_bytes<T: SecretBytes, R: ?Discard>(s: Secret<T>, f: [u8] -> R from { f }) -> R
+fn std.crypto.Secret.with_bytes_try<T: SecretBytes, R: ?Discard>(s: Secret<T>, f: [u8] -> R from { f } fails E) -> R fails E
+fn std.crypto.Secret.with_secret<T: SecretStruct, R: ?Discard>(s: Secret<T>, f: view T -> R from { f }) -> R
+fn std.crypto.Secret.with_secret_try<T: SecretStruct, R: ?Discard>(s: Secret<T>, f: view T -> R from { f } fails E) -> R fails E
 fn std.crypto.Secret.sip_hash13(s: Secret<SipKey>, data: [u8]) -> u64
 fn std.crypto.Secret.sip_hash13_le(s: Secret<SipKey>, v: u64, n: u64) -> u64 requires n <= 8
 fn std.crypto.Secret.sip_hash24(s: Secret<SipKey>, data: [u8]) -> u64
@@ -1305,21 +1350,21 @@ fn std.crypto.Secret.ed25519_public(s: Secret<[u8; 32]>) -> [u8; 32]
 fn std.crypto.Secret.ed25519_sign_bytes(s: Secret<[u8; 32]>, message: [u8]) -> [u8; 64]
 fn std.crypto.Secret.zeroize<T: Wipe>(mut s: Secret<T>)
 fn std.crypto.Secret.wipe<T: Wipe>(move s: Secret<T>)
-fn std.crypto.Secret.wipe_with<T: Wipe>(move s: Secret<T>, f: |mut T| -> () from { f })
-impl SecretBytes for [u8; 12]
-impl SecretBytes for [u8; 16]
-impl SecretBytes for [u8; 32]
-impl SecretBytes for [u8; 48]
-impl SecretBytes for [u8; 64]
-impl SecretBytes for std.bytes.Bytes
-impl SecretBytes for Vec<u8>
-impl Wipe for [u8; 12]
-impl Wipe for [u8; 16]
-impl Wipe for [u8; 32]
-impl Wipe for [u8; 48]
-impl Wipe for [u8; 64]
-impl Wipe for std.bytes.Bytes
-impl Wipe for Vec<u8>
+fn std.crypto.Secret.wipe_with<T: Wipe>(move s: Secret<T>, f: (mut T) -> () from { f })
+impl std.crypto.SecretBytes for [u8; 12]
+impl std.crypto.SecretBytes for [u8; 16]
+impl std.crypto.SecretBytes for [u8; 32]
+impl std.crypto.SecretBytes for [u8; 48]
+impl std.crypto.SecretBytes for [u8; 64]
+impl std.crypto.SecretBytes for std.bytes.Bytes
+impl std.crypto.SecretBytes for Vec<u8>
+impl std.crypto.Wipe for [u8; 12]
+impl std.crypto.Wipe for [u8; 16]
+impl std.crypto.Wipe for [u8; 32]
+impl std.crypto.Wipe for [u8; 48]
+impl std.crypto.Wipe for [u8; 64]
+impl std.crypto.Wipe for std.bytes.Bytes
+impl std.crypto.Wipe for Vec<u8>
 struct std.crypto.Sha1 { priv state: [u32; 5] priv block: [u8; 64] priv fill: u64 priv total: u64 priv wiped: bool }
 fn std.crypto.Sha1.new() -> Sha1
 fn std.crypto.Sha1.update(mut h: Sha1, data: [u8]) requires !h.wiped
@@ -1363,7 +1408,7 @@ fn std.crypto.Sha3_224.wipe(mut h: Sha3_224)
 fn std.crypto.Sha3_224.finish_into(h: Sha3_224, mut out: [u8]) requires !h.inner.wiped && out.len == SHA3_224_LEN
 fn std.crypto.Sha3_224.finish_into_wipe(mut h: Sha3_224, mut out: [u8]) requires !h.inner.wiped && out.len >= SHA3_224_LEN
 fn std.crypto.Sha3_224.finish(mut h: Sha3_224) -> [u8; 28] requires !h.inner.wiped
-impl Wipe for Sha3_224
+impl std.crypto.Wipe for std.crypto.Sha3_224
 struct std.crypto.Sha3_256 { priv inner: KeccakSponge }
 fn std.crypto.Sha3_256.new() -> Sha3_256
 fn std.crypto.Sha3_256.is_wiped(h: Sha3_256) -> bool
@@ -1373,7 +1418,7 @@ fn std.crypto.Sha3_256.wipe(mut h: Sha3_256)
 fn std.crypto.Sha3_256.finish_into(h: Sha3_256, mut out: [u8]) requires !h.inner.wiped && out.len == SHA3_256_LEN
 fn std.crypto.Sha3_256.finish_into_wipe(mut h: Sha3_256, mut out: [u8]) requires !h.inner.wiped && out.len >= SHA3_256_LEN
 fn std.crypto.Sha3_256.finish(mut h: Sha3_256) -> [u8; 32] requires !h.inner.wiped
-impl Wipe for Sha3_256
+impl std.crypto.Wipe for std.crypto.Sha3_256
 struct std.crypto.Sha3_384 { priv inner: KeccakSponge }
 fn std.crypto.Sha3_384.new() -> Sha3_384
 fn std.crypto.Sha3_384.is_wiped(h: Sha3_384) -> bool
@@ -1383,7 +1428,7 @@ fn std.crypto.Sha3_384.wipe(mut h: Sha3_384)
 fn std.crypto.Sha3_384.finish_into(h: Sha3_384, mut out: [u8]) requires !h.inner.wiped && out.len == SHA3_384_LEN
 fn std.crypto.Sha3_384.finish_into_wipe(mut h: Sha3_384, mut out: [u8]) requires !h.inner.wiped && out.len >= SHA3_384_LEN
 fn std.crypto.Sha3_384.finish(mut h: Sha3_384) -> [u8; 48] requires !h.inner.wiped
-impl Wipe for Sha3_384
+impl std.crypto.Wipe for std.crypto.Sha3_384
 struct std.crypto.Sha3_512 { priv inner: KeccakSponge }
 fn std.crypto.Sha3_512.new() -> Sha3_512
 fn std.crypto.Sha3_512.is_wiped(h: Sha3_512) -> bool
@@ -1393,7 +1438,7 @@ fn std.crypto.Sha3_512.wipe(mut h: Sha3_512)
 fn std.crypto.Sha3_512.finish_into(h: Sha3_512, mut out: [u8]) requires !h.inner.wiped && out.len == SHA3_512_LEN
 fn std.crypto.Sha3_512.finish_into_wipe(mut h: Sha3_512, mut out: [u8]) requires !h.inner.wiped && out.len >= SHA3_512_LEN
 fn std.crypto.Sha3_512.finish(mut h: Sha3_512) -> [u8; 64] requires !h.inner.wiped
-impl Wipe for Sha3_512
+impl std.crypto.Wipe for std.crypto.Sha3_512
 struct std.crypto.Shake128 { priv inner: KeccakSponge }
 fn std.crypto.Shake128.new() -> Shake128
 fn std.crypto.Shake128.is_wiped(h: Shake128) -> bool
@@ -1404,7 +1449,7 @@ fn std.crypto.Shake128.fork(h: Shake128) -> Shake128 requires !h.inner.wiped
 fn std.crypto.Shake128.wipe(mut h: Shake128)
 fn std.crypto.Shake128.finish_into(h: Shake128, mut out: [u8]) requires !h.inner.wiped
 fn std.crypto.Shake128.finish_into_wipe(mut h: Shake128, mut out: [u8]) requires !h.inner.wiped
-impl Wipe for Shake128
+impl std.crypto.Wipe for std.crypto.Shake128
 struct std.crypto.Shake256 { priv inner: KeccakSponge }
 fn std.crypto.Shake256.new() -> Shake256
 fn std.crypto.Shake256.is_wiped(h: Shake256) -> bool
@@ -1415,7 +1460,7 @@ fn std.crypto.Shake256.fork(h: Shake256) -> Shake256 requires !h.inner.wiped
 fn std.crypto.Shake256.wipe(mut h: Shake256)
 fn std.crypto.Shake256.finish_into(h: Shake256, mut out: [u8]) requires !h.inner.wiped
 fn std.crypto.Shake256.finish_into_wipe(mut h: Shake256, mut out: [u8]) requires !h.inner.wiped
-impl Wipe for Shake256
+impl std.crypto.Wipe for std.crypto.Shake256
 struct std.crypto.Keccak256 { priv inner: KeccakSponge }
 fn std.crypto.Keccak256.new() -> Keccak256
 fn std.crypto.Keccak256.is_wiped(h: Keccak256) -> bool
@@ -1425,7 +1470,7 @@ fn std.crypto.Keccak256.wipe(mut h: Keccak256)
 fn std.crypto.Keccak256.finish_into(h: Keccak256, mut out: [u8]) requires !h.inner.wiped && out.len == KECCAK256_LEN
 fn std.crypto.Keccak256.finish_into_wipe(mut h: Keccak256, mut out: [u8]) requires !h.inner.wiped && out.len >= KECCAK256_LEN
 fn std.crypto.Keccak256.finish(mut h: Keccak256) -> [u8; 32] requires !h.inner.wiped
-impl Wipe for Keccak256
+impl std.crypto.Wipe for std.crypto.Keccak256
 fn std.crypto.sha3_224_into(data: [u8], mut out: [u8]) requires out.len == SHA3_224_LEN
 fn std.crypto.sha3_224(data: [u8]) -> [u8; 28]
 fn std.crypto.sha3_256_into(data: [u8], mut out: [u8]) requires out.len == SHA3_256_LEN
@@ -1463,7 +1508,7 @@ fn std.crypto.sha384_into(data: [u8], mut out: [u8]) requires out.len == 48
 fn std.crypto.sha384(data: [u8]) -> [u8; 48]
 fn std.crypto.sha512(data: [u8]) -> [u8; 64]
 struct std.crypto.SipKey { priv k0: u64, priv k1: u64 }
-impl Wipe for SipKey
+impl std.crypto.Wipe for std.crypto.SipKey
 fn std.crypto.SipKey.from_bytes(key: [u8; 16]) -> SipKey
 fn std.crypto.SipKey.random() -> SipKey needs { std.sys.Random } fails { std.os.Errno }
 fn std.crypto.SipKey.hash13(k: SipKey, data: [u8]) -> u64
@@ -1483,7 +1528,7 @@ const std.draw.MAX_VEC_LEN: u64 = 16u64
 fn std.draw.pick_tag(mut tape: std.Tape, total: u64, base: u64) -> u64 requires total >= 1
 fn std.draw.ascii_str(mut tape: std.Tape, max: u64) -> str
 fn std.draw.utf8_str(mut tape: std.Tape, max: u64) -> str
-fn std.draw.vec_of<T>(mut tape: std.Tape, max: u64, elem: |mut std.Tape| -> T from {}) -> Vec<T>
+fn std.draw.vec_of<T>(mut tape: std.Tape, max: u64, elem: (mut std.Tape) -> T from {}) -> Vec<T>
 fn std.draw.bytes(mut tape: std.Tape, max: u64) -> Vec<u8>
 fn std.draw.bytes_biased(mut tape: std.Tape, max: u64, palette: [u8], pct: u64) -> Vec<u8> requires pct <= 100u64
 fn std.draw.signed_i64(mut tape: std.Tape) -> i64
@@ -1493,35 +1538,35 @@ fn std.Tape.draw<T: std.Draw>(mut t: std.Tape) -> T
 fn std.Tape.bytes(mut t: std.Tape, max: u64) -> Vec<u8>
 fn std.Tape.ascii(mut t: std.Tape, max: u64) -> str
 fn std.Tape.utf8(mut t: std.Tape, max: u64) -> str
-fn std.Tape.vec<T>(mut t: std.Tape, max: u64, elem: |mut std.Tape| -> T from {}) -> Vec<T>
-impl Draw for ()
-impl Draw for bool
-impl Draw for u8
-impl Draw for u16
-impl Draw for u32
-impl Draw for u64
-impl Draw for i8
-impl Draw for i16
-impl Draw for i32
-impl Draw for i64
-impl Draw for f32
-impl Draw for f64
-impl Draw for str
-impl<T: Draw> Draw for Option<T>
-impl<T: Draw> Draw for Vec<T>
-impl<T: Draw> Draw for buf<T>
-impl<T: Draw> Draw for [T; 0]
-impl<T: Draw> Draw for [T; 1]
-impl<T: Draw> Draw for [T; 2]
-impl<T: Draw> Draw for [T; 3]
-impl<T: Draw> Draw for [T; 4]
-impl<T: Draw> Draw for [T; 8]
-impl<T: Draw> Draw for [T; 16]
-impl<T: Draw> Draw for [T; 24]
-impl<T: Draw> Draw for [T; 32]
-impl<A: Draw, B: Draw> Draw for (A, B)
-impl<A: Draw, B: Draw, C: Draw> Draw for (A, B, C)
-impl<A: Draw, B: Draw, C: Draw, D: Draw> Draw for (A, B, C, D)
+fn std.Tape.vec<T>(mut t: std.Tape, max: u64, elem: (mut std.Tape) -> T from {}) -> Vec<T>
+impl std.Draw for ()
+impl std.Draw for bool
+impl std.Draw for u8
+impl std.Draw for u16
+impl std.Draw for u32
+impl std.Draw for u64
+impl std.Draw for i8
+impl std.Draw for i16
+impl std.Draw for i32
+impl std.Draw for i64
+impl std.Draw for f32
+impl std.Draw for f64
+impl std.Draw for str
+impl<T: Draw> std.Draw for Option<T>
+impl<T: Draw> std.Draw for Vec<T>
+impl<T: Draw> std.Draw for buf<T>
+impl<T: Draw> std.Draw for [T; 0]
+impl<T: Draw> std.Draw for [T; 1]
+impl<T: Draw> std.Draw for [T; 2]
+impl<T: Draw> std.Draw for [T; 3]
+impl<T: Draw> std.Draw for [T; 4]
+impl<T: Draw> std.Draw for [T; 8]
+impl<T: Draw> std.Draw for [T; 16]
+impl<T: Draw> std.Draw for [T; 24]
+impl<T: Draw> std.Draw for [T; 32]
+impl<A: Draw, B: Draw> std.Draw for (A, B)
+impl<A: Draw, B: Draw, C: Draw> std.Draw for (A, B, C)
+impl<A: Draw, B: Draw, C: Draw, D: Draw> std.Draw for (A, B, C, D)
 fn std.draw.derive_draw(s: std.meta.Schema) -> std.meta.DerivePlan
 enum std.enc.Base64 { Standard, StandardNoPad, Url, UrlNoPad }
 enum std.enc.Base64Mode { Strict, Lenient }
@@ -1672,13 +1717,13 @@ fn std.Gen.mark(len_slot: u64, start: u64) needs { std.Gen }
 fn std.Gen.reject() needs { std.Gen }
 fn std.Gen.is_rejected() -> bool needs { std.Gen }
 fn std.Gen.show<T: std.Show>(name: str, value: T) needs { std.Gen }
-fn std.Gen.from<T>(draw: |mut std.Tape| -> T from {} fails E) -> T needs { std.Gen } fails E
-fn std.Gen.vec<T>(max: u64, elem: || -> T fails E) -> Vec<T> needs { std.Gen } fails E
-fn std.Gen.repeat(max: u64, each: |u64| -> () fails E) needs { std.Gen } fails E
+fn std.Gen.from<T>(draw: (mut std.Tape) -> T from {} fails E) -> T needs { std.Gen } fails E
+fn std.Gen.vec<T>(max: u64, elem: () -> T fails E) -> Vec<T> needs { std.Gen } fails E
+fn std.Gen.repeat(max: u64, each: u64 -> () fails E) needs { std.Gen } fails E
 fn std.gen.ascii(max: u64) -> str needs { std.Gen }
 fn std.gen.utf8(max: u64) -> str needs { std.Gen }
 fn std.gen.bytes_biased(max: u64, palette: [u8], pct: u64) -> Vec<u8> needs { std.Gen } requires pct <= 100u64
-const std.hash.BLAKE3_CHUNK_LEN: u64 = 1_024; // = CHUNK_LEN
+const std.hash.BLAKE3_CHUNK_LEN: u64 = 1_024
 struct std.hash.Blake3 { priv key: [u32; 8], priv flags: u32, priv cv: [u32; 8], priv block: [u8; 64], priv block_len: u64, priv blocks: u64, priv chunks: u64, priv stack: [[u32; 8]; 54], priv depth: u64 }
 fn std.hash.Blake3.new() -> std.hash.Blake3
 fn std.hash.Blake3.keyed(key: [u8; 32]) -> std.hash.Blake3
@@ -1785,10 +1830,10 @@ fn std.hot.try_box_lease<T: std.Storable + ?Discard>(raw: u64, key: BoxKey<T>) -
 fn std.hot.box_restore<T: std.Storable + ?Discard>(move lease: BoxLease<T>, move value: T)
 fn std.hot.box_retire<T: std.Storable + ?Discard>(move lease: BoxLease<T>)
 fn std.hot.box_retire_wipe<T: std.Storable + ?Discard>(move lease: BoxLease<T>)
-fn std.hot.with_box<T: std.Storable + ?Discard, R: ?Discard>(raw: u64, f: |T| -> R from { f }) -> R
-fn std.hot.with_box_mut<T: std.Storable + ?Discard, R: ?Discard>(raw: u64, f: |mut T| -> R from { f }) -> R
-fn std.hot.try_with_box<T: std.Storable + ?Discard, R: ?Discard>(raw: u64, f: |T| -> R from { f }) -> Option<R>
-fn std.hot.try_with_box_mut<T: std.Storable + ?Discard, R: ?Discard>(raw: u64, f: |mut T| -> R from { f }) -> Option<R>
+fn std.hot.with_box<T: std.Storable + ?Discard, R: ?Discard>(raw: u64, f: T -> R from { f }) -> R
+fn std.hot.with_box_mut<T: std.Storable + ?Discard, R: ?Discard>(raw: u64, f: (mut T) -> R from { f }) -> R
+fn std.hot.try_with_box<T: std.Storable + ?Discard, R: ?Discard>(raw: u64, f: T -> R from { f }) -> Option<R>
+fn std.hot.try_with_box_mut<T: std.Storable + ?Discard, R: ?Discard>(raw: u64, f: (mut T) -> R from { f }) -> Option<R>
 fn std.hot.box_into_inner<T: std.Storable + ?Discard>(raw: u64) -> T
 fn std.hot.try_box_into_inner<T: std.Storable + ?Discard>(raw: u64) -> Option<T>
 fn std.hot.box_drop<T: std.Storable>(raw: u64)
@@ -1834,7 +1879,7 @@ fn std.io.StdoutWriter.flush(mut w: std.io.StdoutWriter) needs { std.sys.Stdio }
 fn std.io.StdoutWriter.write_bytes(mut w: std.io.StdoutWriter, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError }
 fn std.io.StdoutWriter.write_str(mut w: std.io.StdoutWriter, text: str) needs { std.sys.Stdio } fails { std.sys.IoError }
 fn std.io.StdoutWriter.write_byte(mut w: std.io.StdoutWriter, b: u8) needs { std.sys.Stdio } fails { std.sys.IoError }
-fn std.io.StdoutWriter.write_with(mut w: std.io.StdoutWriter, f: |mut std.bytes.Bytes|) needs { std.sys.Stdio } fails { std.sys.IoError }
+fn std.io.StdoutWriter.write_with(mut w: std.io.StdoutWriter, f: (mut std.bytes.Bytes) -> ()) needs { std.sys.Stdio } fails { std.sys.IoError }
 fn std.io.StdoutWriter.finish(move w: std.io.StdoutWriter) needs { std.sys.Stdio } fails { std.sys.IoError }
 trait std.Iter<T>
 fn std.Iter.next(mut s: Self) -> Option<T> from {}
@@ -1845,7 +1890,7 @@ fn std.iter.inclusive_bound<T>(move end: T) -> T
 struct std.InclusiveRange { pub cur: u64, pub end: u64, pub done: bool }
 fn std.iter.range_inclusive(start: u64, end: u64) -> std.InclusiveRange
 impl std.Iter<u64> for std.InclusiveRange
-fn std.iter.filter_map_fold<T, U, Acc>(xs: [T], move init: Acc, keep: |T| -> bool, transform: |T| -> U from { transform }, step: |move Acc, move U| -> Acc from { init, transform, step },) -> Acc
+fn std.iter.filter_map_fold<T, U, Acc>(xs: [T], move init: Acc, keep: T -> bool, transform: T -> U from { transform }, step: (move Acc, move U) -> Acc from { init, transform, step },) -> Acc
 enum std.json.Token { Open, Close, OpenList, CloseList, Comma, Colon, Str, Number, True, False, Null, End, Missing, Other }
 struct std.json.Bad { pub at: u64, pub field: Option<str> = Option.None, pub expected: str, pub found: std.json.Token }
 struct std.json.Location { pub offset: u64, pub line: u64, pub column: u64 }
@@ -1854,7 +1899,7 @@ fn std.json.Bad.path(b: std.json.Bad) -> Option<str>
 fn std.json.Bad.location(b: std.json.Bad, src: [u8]) -> std.json.Location
 fn std.json.Bad.format(b: std.json.Bad) -> str
 fn std.json.Bad.format_in(b: std.json.Bad, src: [u8]) -> str
-struct std.json.Attrs { pub omit_empty: bool = false, pub rename: str = "", pub alias: str = "", pub rename_all: str = "", pub default: bool = false, pub flatten: bool = false, pub raw: bool = false, pub transparent: bool = false, pub tag: str = "", pub deny_unknown_fields: bool = false }
+struct std.json.Attrs { pub omit_empty: bool = false, pub rename: str = "", pub alias: str = "", pub rename_all: str = "", pub rename_all_fields: str = "", pub default: bool = false, pub flatten: bool = false, pub raw: bool = false, pub transparent: bool = false, pub tag: str = "", pub deny_unknown_fields: bool = false }
 trait std.Json
 fn std.Json.to_json(x: Self, mut out: [u8], mut at: u64)
 fn std.Json.from_json(bytes: [u8], mut at: u64) -> Self from {} fails { std.json.Bad }
@@ -2000,6 +2045,7 @@ enum std.json.Value { Null, Bool { value: bool }, Number { value: std.json.Numbe
 const std.json.MAX_DEPTH: u64 = 128
 const std.json.MAX_VALUE_DEPTH: u64 = 256
 impl std.Json for std.json.Value
+impl std.Show for std.json.Value
 fn std.json.decode_value_bytes(bytes: [u8], max_depth: u64) -> std.json.Value fails { std.json.Bad }
 fn std.json.Value.get(v: std.json.Value, key: str) -> std.json.Value fails { NotFound }
 struct std.json.ObjectBuilder { pub keys: buf<str>, pub values: buf<std.json.Value> }
@@ -2177,10 +2223,10 @@ fn std.log.Span.mark_error(mut s: Span)
 fn std.log.Span.end(move s: Span) needs { std.Log }
 fn std.log.Span.end_with(move s: Span, status: SpanStatus, fields: [Field]) needs { std.Log }
 shareable service std.Log default std.Log.Null
-fn std.Log default std.Log.Null.enabled(level: Level, target: str) -> bool
-fn std.Log default std.Log.Null.emit(level: Level, target: str, ctx: Option<SpanContext>, msg: str, fields: [Field])
-fn std.Log default std.Log.Null.begin_span(level: Level, target: str, parent: Option<SpanContext>, name: str, fields: [Field]) -> Option<SpanOpen>
-fn std.Log default std.Log.Null.end_span(move open: SpanOpen, status: SpanStatus, fields: [Field])
+fn std.Log.enabled(level: Level, target: str) -> bool
+fn std.Log.emit(level: Level, target: str, ctx: Option<SpanContext>, msg: str, fields: [Field])
+fn std.Log.begin_span(level: Level, target: str, parent: Option<SpanContext>, name: str, fields: [Field]) -> Option<SpanOpen>
+fn std.Log.end_span(move open: SpanOpen, status: SpanStatus, fields: [Field])
 layer std.Log.Null: std.Log
 fn std.Log.log(level: Level, target: str, msg: str, fields: [Field] = EMPTY_FIELDS, ctx: Option<SpanContext> = .None) needs { std.Log }
 fn std.Log.trace(msg: str, fields: [Field] = EMPTY_FIELDS) needs { std.Log }
@@ -2190,7 +2236,7 @@ fn std.Log.warn(msg: str, fields: [Field] = EMPTY_FIELDS) needs { std.Log }
 fn std.Log.error(msg: str, fields: [Field] = EMPTY_FIELDS) needs { std.Log }
 fn std.Log.span_at(level: Level, target: str, parent: Option<SpanContext>, name: str, fields: [Field] = EMPTY_FIELDS) -> Span needs { std.Log }
 fn std.Log.span(name: str, fields: [Field] = EMPTY_FIELDS) -> Span needs { std.Log }
-fn std.Log.with_span<R: ?Discard>(name: str, fields: [Field] = EMPTY_FIELDS, body: || -> R from { body } fails E,) -> R needs { std.Log } fails E
+fn std.Log.with_span<R: ?Discard>(name: str, fields: [Field] = EMPTY_FIELDS, body: () -> R from { body } fails E,) -> R needs { std.Log } fails E
 struct std.Map<K, V> { priv keys: buf<K>, priv values: buf<V>, priv ctrl: buf<u64>, priv idx: buf<u32>, priv hash_lo: buf<u32>, priv growth_left: u64 }
 fn std.Map.new<K, V>() -> std.Map<K, V>
 fn std.Map.with_capacity<K, V>(n: u64) -> std.Map<K, V>
@@ -2219,7 +2265,7 @@ fn std.Map.values<K, V: std.Clone>(m: std.Map<K, V>) -> std.Vec<V>
 fn std.Map.index_of<K: std.Eq + std.Hash, V>(m: std.Map<K, V>, k: K) -> u64 fails { std.NotFound }
 fn std.Map.index_of_str<V>(m: std.Map<str, V>, key: str) -> u64 fails { std.NotFound }
 fn std.Map.index_of_slice<T: std.Eq + std.Hash, V>(m: std.Map<std.Vec<T>, V>, k: [T]) -> u64 fails { std.NotFound }
-fn std.Map.find<K, V>(m: std.Map<K, V>, h: u64, is: |K| -> bool) -> u64 fails { std.NotFound }
+fn std.Map.find<K, V>(m: std.Map<K, V>, h: u64, is: K -> bool) -> u64 fails { std.NotFound }
 fn std.Map.index_of_opt<K: std.Eq + std.Hash, V>(m: Map<K, V>, k: K) -> Option<u64>
 fn std.Map.index_of_str_opt<V>(m: Map<str, V>, key: str) -> Option<u64>
 fn std.Map.index_of_slice_opt<T: std.Eq + std.Hash, V>(m: Map<Vec<T>, V>, k: [T]) -> Option<u64>
@@ -2229,7 +2275,7 @@ fn std.Map.ensure_default<K: std.Eq + std.Hash, V: std.Default>(mut m: Map<K, V>
 fn std.Map.push_entry<K: std.Eq + std.Hash, T>(mut m: Map<K, Vec<T>>, move k: K, move item: T)
 fn std.Map.push_at<K, T>(mut m: Map<K, Vec<T>>, i: u64, move item: T)
 fn std.Map.pop_at<K, T>(mut m: Map<K, Vec<T>>, i: u64) -> T fails { NotFound }
-fn std.Map.with_value_mut<K, V>(mut m: Map<K, V>, i: u64, f: |mut V| -> ())
+fn std.Map.with_value_mut<K, V>(mut m: Map<K, V>, i: u64, f: (mut V) -> ())
 fn std.Map.put<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, move k: K, move v: V) -> u64
 fn std.Map.replace<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, move k: K, move v: V) -> Option<V>
 fn std.Map.take_or<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, k: K, move fallback: V) -> V
@@ -2252,8 +2298,8 @@ fn std.OrderedMap.keys<K: std.Clone, V>(m: std.OrderedMap<K, V>) -> Vec<K>
 fn std.OrderedMap.values<K, V: std.Clone>(m: std.OrderedMap<K, V>) -> Vec<V>
 fn std.OrderedMap.entries<K: std.Clone, V: std.Clone>(m: std.OrderedMap<K, V>) -> Vec<(K, V)>
 fn std.OrderedMap.into_entries<K, V>(move m: std.OrderedMap<K, V>) -> Vec<(K, V)>
-fn std.OrderedMap.for_each<K, V>(m: std.OrderedMap<K, V>, f: |K, V| -> () fails E) fails E
-fn std.OrderedMap.for_each_mut<K, V>(mut m: std.OrderedMap<K, V>, f: |K, mut V| -> () fails E) fails E
+fn std.OrderedMap.for_each<K, V>(m: std.OrderedMap<K, V>, f: (K, V) -> () fails E) fails E
+fn std.OrderedMap.for_each_mut<K, V>(mut m: std.OrderedMap<K, V>, f: (K, mut V) -> () fails E) fails E
 fn std.OrderedMap.at_index<K: std.Clone, V: std.Clone>(m: std.OrderedMap<K, V>, i: u64) -> (K, V) fails { NotFound }
 fn std.OrderedMap.key_at<K: std.Clone, V>(m: std.OrderedMap<K, V>, i: u64) -> K fails { NotFound }
 fn std.OrderedMap.value_at<K, V: std.Clone>(m: std.OrderedMap<K, V>, i: u64) -> V fails { NotFound }
@@ -2264,19 +2310,19 @@ impl<K: std.Eq, V: std.Eq> std.Eq for std.OrderedMap<K, V>
 impl<K: std.Show, V: std.Show> std.Show for std.OrderedMap<K, V>
 trait std.SipHash
 fn std.SipHash.sip_hash(x: Self, key: std.crypto.SipKey) -> u64
-impl SipHash for str
-impl SipHash for [u8]
-impl SipHash for std.bytes.Bytes
-impl SipHash for Vec<u8>
-impl SipHash for bool
-impl SipHash for u8
-impl SipHash for u16
-impl SipHash for u32
-impl SipHash for u64
-impl SipHash for i8
-impl SipHash for i16
-impl SipHash for i32
-impl SipHash for i64
+impl std.SipHash for str
+impl std.SipHash for [u8]
+impl std.SipHash for std.bytes.Bytes
+impl std.SipHash for Vec<u8>
+impl std.SipHash for bool
+impl std.SipHash for u8
+impl std.SipHash for u16
+impl std.SipHash for u32
+impl std.SipHash for u64
+impl std.SipHash for i8
+impl std.SipHash for i16
+impl std.SipHash for i32
+impl std.SipHash for i64
 struct std.SecureMap<K, V> { priv key: std.crypto.SipKey, priv keys: Vec<K>, priv values: Vec<V>, priv hashes: Vec<u64>, priv slots: Vec<u64>, priv ctrl: Vec<u8> }
 fn std.SecureMap.new<K, V>() -> SecureMap<K, V> needs { std.sys.Random } fails { std.sys.IoError }
 fn std.SecureMap.with_key<K, V>(key: std.crypto.SipKey) -> SecureMap<K, V>
@@ -2300,27 +2346,28 @@ fn std.SecureMap.index_of_str_opt<V>(m: SecureMap<str, V>, key: str) -> Option<u
 fn std.SecureMap.index_of_slice<V>(m: SecureMap<Vec<u8>, V>, k: [u8]) -> u64 fails { NotFound }
 fn std.SecureMap.index_of_slice_opt<V>(m: SecureMap<Vec<u8>, V>, k: [u8]) -> Option<u64>
 fn std.SecureMap.push_at<K, T>(mut m: SecureMap<K, Vec<T>>, i: u64, move item: T)
-fn std.SecureMap.with_value_mut<K, V>(mut m: SecureMap<K, V>, i: u64, f: |mut V| -> ())
+fn std.SecureMap.with_value_mut<K, V>(mut m: SecureMap<K, V>, i: u64, f: (mut V) -> ())
 fn std.SecureMap.insert<K: Eq + SipHash, V>(mut m: SecureMap<K, V>, move k: K, move v: V)
 fn std.SecureMap.put<K: Eq + SipHash, V>(mut m: SecureMap<K, V>, move k: K, move v: V) -> u64
 fn std.SecureMap.ensure_str<V>(mut m: SecureMap<str, V>, key: view str, move val: V) -> u64
 fn std.SecureMap.remove<K: Eq + SipHash, V>(mut m: SecureMap<K, V>, k: K) -> Option<V>
 fn std.SecureMap.clear<K, V>(mut m: SecureMap<K, V>)
-fn std.SecureMap.for_each<K, V>(m: SecureMap<K, V>, f: |K, V| -> () fails E) fails E
-fn std.SecureMap.retain<K: Eq + SipHash, V>(mut m: SecureMap<K, V>, keep: |K, V| -> bool fails E) fails E
+fn std.SecureMap.for_each<K, V>(m: SecureMap<K, V>, f: (K, V) -> () fails E) fails E
+fn std.SecureMap.retain<K: Eq + SipHash, V>(mut m: SecureMap<K, V>, keep: (K, V) -> bool fails E) fails E
 fn std.json.encode_secure_map<T: std.Json>(m: std.SecureMap<str, T>) -> str
 fn std.json.decode_secure_map_bytes_with_key<T: std.Json>(bytes: [u8], key: std.crypto.SipKey) -> std.SecureMap<str, T> fails { std.json.Bad }
 fn std.json.decode_secure_map_bytes<T: std.Json>(bytes: [u8]) -> std.SecureMap<str, T> needs { std.sys.Random } fails { std.json.Bad, std.sys.IoError }
 fn std.json.decode_secure_map<T: std.Json>(text: str) -> std.SecureMap<str, T> needs { std.sys.Random } fails { std.json.Bad, std.sys.IoError }
-fn std.Map.for_each<K, V>(m: Map<K, V>, f: |K, V| -> () fails E) fails E
-fn std.Map.for_each_mut<K, V>(mut m: Map<K, V>, f: |K, mut V| -> () fails E) fails E
+fn std.Map.for_each<K, V>(m: Map<K, V>, f: (K, V) -> () fails E) fails E
+fn std.Map.for_each_mut<K, V>(mut m: Map<K, V>, f: (K, mut V) -> () fails E) fails E
 fn std.Map.values_view_mut<K, V>(mut m: Map<K, V>) -> [V]
 fn std.Map.entries<K: std.Clone, V: std.Clone>(m: Map<K, V>) -> Vec<(K, V)>
 fn std.Map.into_entries<K, V>(move m: Map<K, V>) -> Vec<(K, V)>
-fn std.Map.retain<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, keep: |K, V| -> bool fails E) fails E
-fn std.Map.get_or_insert_with<K: std.Eq + std.Hash, V: std.Clone>(mut m: Map<K, V>, move k: K, make: || -> V fails E) -> V fails E
-fn std.Map.update_or_insert<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, move k: K, make: || -> V from { make } fails E, update: |mut V| -> () fails E,) -> u64 fails E
-fn std.Map.modify<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, k: K, f: |mut V| -> () fails E,) -> bool fails E
+fn std.Map.retain<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, keep: (K, V) -> bool fails E) fails E
+fn std.Map.get_or_insert_with<K: std.Eq + std.Hash, V: std.Clone>(mut m: Map<K, V>, move k: K, make: () -> V fails E) -> V fails E
+fn std.Map.update_or_insert<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, move k: K, make: () -> V from { make } fails E, update: (mut V) -> () fails E,) -> u64 fails E
+fn std.Map.update_or_insert_str<V>(mut m: Map<str, V>, key: view str, make: () -> V from { make } fails E, update: (mut V) -> () fails E,) -> u64 fails E
+fn std.Map.modify<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, k: K, f: (mut V) -> () fails E,) -> bool fails E
 impl<K: std.Eq + std.Hash, V: std.Eq> std.Eq for Map<K, V>
 impl<K: std.Show, V: std.Show> std.Show for Map<K, V>
 struct std.Set<T> { priv map: Map<T, ()> }
@@ -2341,8 +2388,8 @@ fn std.Set.remove<T: std.Eq + std.Hash>(mut s: Set<T>, x: T) -> bool
 fn std.Set.shift_remove<T: std.Eq + std.Hash>(mut s: Set<T>, x: T) -> bool
 fn std.Set.items<T: std.Clone>(s: Set<T>) -> Vec<T>
 fn std.Set.items_view<T>(s: Set<T>) -> [T]
-fn std.Set.for_each<T>(s: Set<T>, f: |T| -> () fails E) fails E
-fn std.Set.retain<T: std.Eq + std.Hash>(mut s: Set<T>, keep: |T| -> bool fails E) fails E
+fn std.Set.for_each<T>(s: Set<T>, f: T -> () fails E) fails E
+fn std.Set.retain<T: std.Eq + std.Hash>(mut s: Set<T>, keep: T -> bool fails E) fails E
 impl<T: std.Eq + std.Hash> std.Eq for Set<T>
 impl<T: std.Show> std.Show for Set<T>
 fn std.Map.insert<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, move k: K, move v: V)
@@ -2482,9 +2529,11 @@ fn std.mem.replace<T: std.Storable + ?Discard>(mut place: T, move value: T) -> T
 fn std.mem.swap<T: std.Storable + ?Discard>(mut a: T, mut b: T)
 fn std.mem.take<T: std.Default + std.Storable + ?Discard>(mut place: T) -> T
 fn std.mem.trim_heap() -> bool
-struct std.Box<T> { pub slot: buf<T> }
+struct std.Box<T> { priv slot: buf<T> }
 fn std.Box.new<T>(move value: T) -> std.Box<T>
 fn std.Box.is_empty<T>(b: std.Box<T>) -> bool
+fn std.Box.view_of<T>(b: std.Box<T>) -> [T] from { b }
+fn std.Box.view_of_mut<T>(mut b: std.Box<T>) -> [T] from { b }
 fn std.Box.get<T: std.Clone>(b: std.Box<T>) -> T
 fn std.Box.view<T>(b: std.Box<T>) -> view T from { b }
 fn std.Box.set<T>(mut b: std.Box<T>, move value: T)
@@ -2657,7 +2706,6 @@ fn std.meta.def_info(s: std.meta.Schema, d: std.meta.Def) -> std.meta.DefInfo
 fn std.meta.instantiated_shape(mut b: std.meta.Builder, s: std.meta.Schema, def: std.meta.Def, args: std.Vec<std.meta.Ty>) -> std.meta.DefShape
 struct std.meta.Stack { pub name: str, pub elem: std.meta.Ty }
 fn std.meta.job_stack(mut b: std.meta.Builder) -> std.meta.Stack
-fn std.meta.value_stack(mut b: std.meta.Builder, target: std.meta.Def) -> std.meta.Stack
 fn std.meta.job_push(mut b: std.meta.Builder, pc: std.meta.Expr, flag: bool) -> std.meta.Expr
 fn std.meta.job_pop(mut b: std.meta.Builder, pc: str, flag: str, body: std.meta.Expr) -> std.meta.Expr
 fn std.meta.stack_local(mut b: std.meta.Builder, s: std.meta.Stack, body: std.meta.Expr) -> std.meta.Expr
@@ -2695,7 +2743,7 @@ fn std.meta.derive_hash(s: std.meta.Schema) -> std.meta.DerivePlan
 fn std.meta.derive_default(s: std.meta.Schema) -> std.meta.DerivePlan
 fn std.meta.derive_show(s: std.meta.Schema) -> std.meta.DerivePlan
 enum std.meta.TagAnswer { Eq, Ord { ordering: std.meta.Def } }
-fn std.meta.derive_dispatch(s: std.meta.Schema) -> std.meta.DerivePlan
+fn std.meta.derive_dispatch(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused }
 fn std.meta.derive_json(s: std.meta.Schema) -> std.meta.DerivePlan
 trait std.Name
 fn std.Name.name(x: Self) -> str from {}
@@ -2753,6 +2801,9 @@ fn std.meta.walks(s: std.meta.Schema) -> bool
 fn std.meta.zip_walk(mut b: std.meta.Builder, s: std.meta.Schema, z: std.meta.Zipper, variants: std.Vec<std.meta.Variant>) -> std.meta.Expr fails { std.meta.Refused }
 fn std.mime.from_extension(ext: str) -> Option<str> from {}
 fn std.mime.from_path(path: str) -> Option<str> from {}
+struct std.mime.SniffOptions { pub scriptable: bool = false }
+fn std.mime.sniff(bytes: [u8]) -> str from {}
+fn std.mime.sniff_with(bytes: [u8], options: SniffOptions) -> str from {}
 struct std.Overflow {}
 struct std.NotFound {}
 struct std.Malformed { at: u64 }
@@ -2842,6 +2893,14 @@ fn std.i8.wrapping_mul(lhs: i8, rhs: i8) -> i8 = @intrinsic("wrapping_mul")
 fn std.i16.wrapping_mul(lhs: i16, rhs: i16) -> i16 = @intrinsic("wrapping_mul")
 fn std.i32.wrapping_mul(lhs: i32, rhs: i32) -> i32 = @intrinsic("wrapping_mul")
 fn std.i64.wrapping_mul(lhs: i64, rhs: i64) -> i64 = @intrinsic("wrapping_mul")
+fn std.u8.wrapping_neg(x: u8) -> u8
+fn std.u16.wrapping_neg(x: u16) -> u16
+fn std.u32.wrapping_neg(x: u32) -> u32
+fn std.u64.wrapping_neg(x: u64) -> u64
+fn std.i8.wrapping_neg(x: i8) -> i8
+fn std.i16.wrapping_neg(x: i16) -> i16
+fn std.i32.wrapping_neg(x: i32) -> i32
+fn std.i64.wrapping_neg(x: i64) -> i64
 fn std.u8.carrying_add(lhs: u8, rhs: u8, carry: bool) -> (u8, bool) = @intrinsic("carrying_add")
 fn std.u16.carrying_add(lhs: u16, rhs: u16, carry: bool) -> (u16, bool) = @intrinsic("carrying_add")
 fn std.u32.carrying_add(lhs: u32, rhs: u32, carry: bool) -> (u32, bool) = @intrinsic("carrying_add")
@@ -3097,23 +3156,23 @@ fn std.bool.black_box(x: bool) -> bool = @intrinsic("black_box")
 enum std.Option<T> { None, Some { value: T } }
 impl<T: std.Eq> std.Eq for Option<T>
 fn std.Option.unwrap_or<T>(move o: Option<T>, move fallback: T) -> T
-fn std.Option.unwrap_or_else<T: ?Discard>(move o: Option<T>, f: || -> T) -> T
+fn std.Option.unwrap_or_else<T: ?Discard>(move o: Option<T>, f: () -> T) -> T
 fn std.Option.get<T: ?Discard>(move o: Option<T>) -> T fails { NotFound }
 fn std.Option.is_some<T: ?Discard>(o: Option<T>) -> bool
 fn std.Option.is_none<T: ?Discard>(o: Option<T>) -> bool
 fn std.Option.take<T: std.Storable + ?Discard>(mut o: Option<T>) -> Option<T>
 impl<T: ?Discard> std.Default for Option<T>
 impl<T: std.Show + ?Discard> std.Show for Option<T>
-fn std.Option.filter<T>(move o: Option<T>, keep: |T| -> bool fails E) -> Option<T> fails E
-fn std.Option.map<T: ?Discard, U: ?Discard>(move o: Option<T>, f: |move T| -> U fails E) -> Option<U> fails E
-fn std.Option.map_or<T: ?Discard, U>(move o: Option<T>, move default: U, f: |move T| -> U fails E) -> U fails E
-fn std.Option.and_then<T: ?Discard, U: ?Discard>(move o: Option<T>, f: |move T| -> Option<U> fails E) -> Option<U> fails E
+fn std.Option.filter<T>(move o: Option<T>, keep: T -> bool fails E) -> Option<T> fails E
+fn std.Option.map<T: ?Discard, U: ?Discard>(move o: Option<T>, f: (move T) -> U fails E) -> Option<U> fails E
+fn std.Option.map_or<T: ?Discard, U>(move o: Option<T>, move default: U, f: (move T) -> U fails E) -> U fails E
+fn std.Option.and_then<T: ?Discard, U: ?Discard>(move o: Option<T>, f: (move T) -> Option<U> fails E) -> Option<U> fails E
 fn std.Option.ok_or<T: ?Discard, X>(move o: Option<T>, move error: X) -> Result<T, X>
 fn std.Result.is_err<T: ?Discard, X: ?Discard>(r: Result<T, X>) -> bool
 fn std.Ordering.then(o: Ordering, other: Ordering) -> Ordering
-fn std.Ordering.then_with(o: Ordering, make: || -> Ordering fails E) -> Ordering fails E
+fn std.Ordering.then_with(o: Ordering, make: () -> Ordering fails E) -> Ordering fails E
 fn std.Ordering.reverse(o: Ordering) -> Ordering
-fn std.num.by_key<T, K: std.Ord>(a: T, b: T, key: |T| -> K) -> Ordering
+fn std.num.by_key<T, K: std.Ord>(a: T, b: T, key: T -> K) -> Ordering
 impl std.Eq for Ordering
 impl std.Hash for Ordering
 impl std.Show for Ordering
@@ -3181,7 +3240,7 @@ fn std.os.into_raw(move fd: std.os.Fd) -> i32
 fn std.os.from_raw(raw: i32) -> std.os.Fd
 fn std.os.print(s: str) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.eprint(s: str) needs { std.os.Libc } fails { std.os.Errno }
-fn std.os.filter(body: |[u8], mut std.bytes.Bytes| -> ()) needs { std.os.Libc } fails { std.os.Errno }
+fn std.os.filter(body: ([u8], mut std.bytes.Bytes) -> ()) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.exit(code: u8) needs { std.os.Libc }
 shareable extern service std.os.Argv
 fn std.os.Argv.get(index: u64) -> Option<str> = "blood_arg"
@@ -3611,7 +3670,7 @@ fn std.os.EpollSys.epoll_create1(flags: i32) -> i32 fails { std.os.Errno } = "ep
 fn std.os.EpollSys.epoll_ctl(ep: i32, op: i32, fd: i32, ev: std.os.EpollEntry) -> i32 fails { std.os.Errno } = "epoll_ctl"
 fn std.os.EpollSys.epoll_wait(ep: i32, mut events: std.os.EpollEvents, max: i32, timeout_ms: i32) -> i32 fails { std.os.Errno } = "epoll_wait"
 fn std.os.EpollSys.epoll_wait_512(ep: i32, mut events: std.os.EpollEvents512, max: i32, timeout_ms: i32) -> i32 fails { std.os.Errno } = "epoll_wait"
-fn std.os.EpollSys.epoll_pwait2_ts_512( nr: i64, ...ep: i64, mut events: std.os.EpollEvents512, max: i64, timeout: std.os.Timespec, sigmask: i64, sigsetsize: i64, ) -> i64 fails { std.os.Errno } = "syscall"
+fn std.os.EpollSys.epoll_pwait2_ts_512(nr: i64, ...ep: i64, mut events: std.os.EpollEvents512, max: i64, timeout: std.os.Timespec, sigmask: i64, sigsetsize: i64,) -> i64 fails { std.os.Errno } = "syscall"
 fn std.os.EpollSys.eventfd(initval: u32, flags: i32) -> i32 fails { std.os.Errno } = "eventfd"
 fn std.os.EpollSys.eventfd_read(fd: i32, mut buf: std.os.EventFdBuf, count: u64) -> i64 fails { std.os.Errno } = "read"
 fn std.os.EpollSys.eventfd_write(fd: i32, buf: std.os.EventFdBuf, count: u64) -> i64 fails { std.os.Errno } = "write"
@@ -3665,6 +3724,7 @@ fn std.os.UnixPeer.pid(peer: std.os.UnixPeer) -> Option<i32>
 fn std.os.UnixPeer.uid(peer: std.os.UnixPeer) -> u32
 fn std.os.UnixPeer.gid(peer: std.os.UnixPeer) -> u32
 fn std.os.unix_listen(path: str, backlog: i32) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno }
+fn std.os.unix_listen_with_mode(path: str, backlog: i32, mode: u32) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.unix_connect(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.unix_connect_nonblocking(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.unix_pair() -> (std.os.Fd, std.os.Fd) needs { std.os.Libc } fails { std.os.Errno }
@@ -3682,8 +3742,8 @@ const std.os.WIN_FD_FLAG_WRONLY: u32 = 8u32
 const std.os.WIN_FD_FLAG_RDWR: u32 = 16u32
 const std.os.WIN_FD_FLAG_STDIO: u32 = 32u32
 enum std.os.WinFdKind { Null, File, Pipe, Dir, Socket }
-fn std.os.with_win32_handle<R>(fd: std.os.BorrowedFd, body: |u64| -> R fails E) -> Option<R> fails E
-fn std.os.with_win32_socket<R>(fd: std.os.BorrowedFd, body: |u64| -> R fails E) -> Option<R> fails E
+fn std.os.with_win32_handle<R>(fd: std.os.BorrowedFd, body: u64 -> R fails E) -> Option<R> fails E
+fn std.os.with_win32_socket<R>(fd: std.os.BorrowedFd, body: u64 -> R fails E) -> Option<R> fails E
 fn std.num.digit_value(b: u8) -> u8
 fn std.num.parse_u64_radix(s: str, radix: u8) -> u64 fails { std.Malformed, std.Overflow } requires radix >= 2 && radix <= 36
 fn std.num.parse_u64(s: str) -> u64 fails { std.Malformed, std.Overflow }
@@ -3709,9 +3769,9 @@ fn std.FieldPatch.is_set<T: ?Discard>(p: FieldPatch<T>) -> bool
 fn std.FieldPatch.apply<T>(move p: FieldPatch<T>, mut target: Option<T>)
 fn std.FieldPatch.into_option<T: ?Discard>(move p: FieldPatch<T>) -> Option<Option<T>>
 fn std.FieldPatch.from_option<T: ?Discard>(move o: Option<T>) -> FieldPatch<T>
-fn std.FieldPatch.map<T: ?Discard, U: ?Discard>(move p: FieldPatch<T>, f: |move T| -> U fails E) -> FieldPatch<U> fails E
+fn std.FieldPatch.map<T: ?Discard, U: ?Discard>(move p: FieldPatch<T>, f: (move T) -> U fails E) -> FieldPatch<U> fails E
 fn std.FieldPatch.unwrap_or<T>(move p: FieldPatch<T>, move fallback: T) -> T
-impl<T: ?Discard> Default for FieldPatch<T>
+impl<T: ?Discard> Default for std.FieldPatch<T>
 const std.path.MAX_SYMLINKS: u64 = 40
 const std.path.WIN_TEMP_VARS: [str; 3] = ["TEMP", "TMP", "TMPDIR"]
 enum std.path.PathFlavor { Posix, Windows }
@@ -3805,11 +3865,11 @@ fn std.path.OsPath.ends_with_bytes(p: OsPath, suffix: [u8]) -> bool
 fn std.path.OsPath.eq_bytes(p: OsPath, other: [u8]) -> bool
 fn std.path.OsPath.normalize_in(p: OsPath, flavor: PathFlavor) -> OsPath
 fn std.path.OsPath.normalize(p: OsPath) -> OsPath
-impl std.Default for OsPath
-impl std.Eq for OsPath
-impl std.Ord for OsPath
-impl std.Hash for OsPath
-impl std.Show for OsPath
+impl std.Default for std.path.OsPath
+impl std.Eq for std.path.OsPath
+impl std.Ord for std.path.OsPath
+impl std.Hash for std.path.OsPath
+impl std.Show for std.path.OsPath
 const std.path.ROOTS: [str; 2] = ["/", "."]
 fn std.path.is_root(p: str) -> bool
 fn std.path.is_abs(p: str) -> bool
@@ -3976,7 +4036,7 @@ fn std.rand.Rng.normal(mut r: std.rand.Rng) -> f64
 fn std.rand.Rng.normal_f32(mut r: std.rand.Rng) -> f32
 fn std.rand.Rng.shuffle<T: ?Discard>(mut r: std.rand.Rng, mut xs: [T])
 shareable service std.sys.Random default std.sys.Random.Live
-fn std.sys.Random default std.sys.Random.Live.bytes(n: u64) -> Vec<u8> fails { std.os.Errno }
+fn std.sys.Random.bytes(n: u64) -> Vec<u8> fails { std.os.Errno }
 shareable extern service std.os.RandomSys
 fn std.os.RandomSys.getentropy(mut buf: [u8]) -> i32 fails { std.os.Errno } = "getentropy"
 layer std.sys.Random.Live: std.sys.Random
@@ -3991,11 +4051,11 @@ fn std.Result.value<T: std.Clone, E: ?Discard>(r: Result<T, E>) -> T fails { Not
 fn std.Result.ok<T: ?Discard, E>(move r: Result<T, E>) -> Option<T>
 fn std.Result.error<T: ?Discard, E: std.Clone>(r: Result<T, E>) -> E fails { NotFound }
 fn std.Result.err<T, X: ?Discard>(move r: Result<T, X>) -> Option<X>
-fn std.Result.map<T: ?Discard, X: ?Discard, U: ?Discard>(move r: Result<T, X>, f: |move T| -> U fails E) -> Result<U, X> fails E
-fn std.Result.map_err<T: ?Discard, X: ?Discard, Y: ?Discard>(move r: Result<T, X>, f: |move X| -> Y fails E) -> Result<T, Y> fails E
-fn std.Result.and_then<T: ?Discard, X: ?Discard, U: ?Discard>(move r: Result<T, X>, f: |move T| -> Result<U, X> fails E) -> Result<U, X> fails E
+fn std.Result.map<T: ?Discard, X: ?Discard, U: ?Discard>(move r: Result<T, X>, f: (move T) -> U fails E) -> Result<U, X> fails E
+fn std.Result.map_err<T: ?Discard, X: ?Discard, Y: ?Discard>(move r: Result<T, X>, f: (move X) -> Y fails E) -> Result<T, Y> fails E
+fn std.Result.and_then<T: ?Discard, X: ?Discard, U: ?Discard>(move r: Result<T, X>, f: (move T) -> Result<U, X> fails E) -> Result<U, X> fails E
 fn std.Result.unwrap_or<T, X>(move r: Result<T, X>, move fallback: T) -> T
-fn std.Result.unwrap_or_else<T: ?Discard, X: ?Discard>(move r: Result<T, X>, f: |move X| -> T fails E) -> T fails E
+fn std.Result.unwrap_or_else<T: ?Discard, X: ?Discard>(move r: Result<T, X>, f: (move X) -> T fails E) -> T fails E
 impl<T: std.Show + ?Discard, E: std.Show + ?Discard> std.Show for Result<T, E>
 fn std.dbg_site() -> u64 = @intrinsic("site_here")
 fn std.dbg<T: std.Show + ?Discard>(move x: T, site: u64) -> T
@@ -4139,6 +4199,7 @@ fn std.sim.sim_fs_run(mut fs: std.sim.SimFs, op: std.sim.SimOp) -> std.sim.SimOu
 fn std.sim.mem_tree_drop_ranges(mut ranges: Vec<std.sim.SimRangeLock>, slot: u64)
 fn std.sim.mem_tree_lock(mut fds: Vec<Option<std.sim.SimFd>>, mut ranges: Vec<std.sim.SimRangeLock>, move d: std.sim.SimFd, slot: u64, how: std.os.FlockMode,) fails { std.sys.IoError }
 fn std.sim.mem_tree_bind(mut ino: Map<str, u64>, mut next_id: u64, p: str) -> u64
+fn std.sim.mem_tree_nlink(ino: Map<str, u64>, id: u64) -> u64
 struct std.sim.MemTreeOpened { path: str, id: u64, existed: bool, is_dir: bool, raw: i32 }
 fn std.sim.mem_tree_open(mut tree: std.sim.MemTree, mut ino: Map<str, u64>, mut next_id: u64, mut fds: Vec<Option<std.sim.SimFd>>, path: str, how: std.sys.OpenHow,) -> std.sim.MemTreeOpened fails { std.sys.IoError }
 fn std.sim.sim_fs_crash(mut fs: std.sim.SimFs, seed: u64)
@@ -4174,7 +4235,9 @@ fn std.sim.mem_tree() -> std.sim.MemTree
 fn std.sim.mem_tree_has_nul(s: str) -> bool
 fn std.sim.mem_tree_norm(path: str) -> str fails { std.sys.IoError }
 fn std.sim.mem_tree_has_trailing_slash(path: str) -> bool
+fn std.sim.mem_tree_has_dot_leaf(path: str) -> bool
 fn std.sim.mem_tree_walk(fs: std.sim.MemTree, raw_path: str, require_dir_if_slash: bool) -> str fails { std.sys.IoError }
+fn std.sim.mem_tree_walk_follow(fs: std.sim.MemTree, raw_path: str) -> str fails { std.sys.IoError }
 fn std.sim.mem_tree_require_parent(fs: std.sim.MemTree, raw_path: str, norm: str) fails { std.sys.IoError }
 fn std.sim.mem_tree_symlink(mut fs: std.sim.MemTree, link_path: str, target: str) fails { std.sys.IoError }
 fn std.sim.mem_tree_set_times_key(fs: std.sim.MemTree, path: str, follow: bool) -> str fails { std.sys.IoError }
@@ -4226,13 +4289,53 @@ fn std.sim.NetCtrl.listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptio
 fn std.sim.NetCtrl.accept(listener: i32, nonblocking_client: bool, now_ns: u64, inject_eagain: bool) -> i32 fails { std.sys.IoError }
 fn std.sim.NetCtrl.connect(addr: std.sys.SocketAddr, now_ns: u64, force_timeout: bool) -> i32 fails { std.sys.IoError }
 fn std.sim.NetCtrl.connect_start(_addr: std.sys.SocketAddr, _now_ns: u64, _force_timeout: bool, _delay_ns: u64) -> (i32, bool) fails { std.sys.IoError }
-fn std.sim.NetCtrl.socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> i32 fails { std.sys.IoError }
-fn std.sim.NetCtrl.tape_partition_step(a: Endpoint, b: Endpoint, flip_one_in: u64) -> bool needs { NetCtrl, TapeCtrl }
-fn std.sim.NetCtrl.socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError }
-fn std.sim.NetCtrl.SimNet.pair() -> (std.os.Fd, std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError }
-fn std.sim.NetCtrl.simpoll_has_rw(interest: std.sys.Interest) -> bool
-fn std.sim.NetCtrl.simpoll_drop_stale(mut p: std.sys.Poller, pid: Option<u64>, fd: i32) needs { NetCtrl } fails { std.sys.IoError }
-fn std.sim.NetCtrl.open() -> std.sys.Poller fails { std.sys.IoError }
+fn std.sim.NetCtrl.connect_finish(_fd: i32, _now_ns: u64) fails { std.sys.IoError }
+fn std.sim.NetCtrl.set_nonblocking(fd: i32, on: bool) fails { std.sys.IoError }
+fn std.sim.NetCtrl.is_nonblocking(fd: i32) -> bool
+fn std.sim.NetCtrl.local_port(fd: i32) -> u16 fails { std.sys.IoError }
+fn std.sim.NetCtrl.send_chunk(fd: i32, bytes: Vec<u8>, now_ns: u64, dec: NetDecision) -> u64 fails { std.sys.IoError }
+fn std.sim.NetCtrl.recv_chunk(fd: i32, max_len: u64, now_ns: u64, dec: NetDecision) -> Vec<u8> fails { std.sys.IoError }
+fn std.sim.NetCtrl.readable(fd: i32, now_ns: u64) -> u64 fails { std.sys.IoError }
+fn std.sim.NetCtrl.shutdown_write(fd: i32, now_ns: u64, delay_ns: u64) fails { std.sys.IoError }
+fn std.sim.NetCtrl.bind(fd: i32, addr: std.sys.SocketAddr) fails { std.sys.IoError }
+fn std.sim.NetCtrl.send_to(fd: i32, addr: std.sys.SocketAddr, bytes: Vec<u8>, now_ns: u64, dec: NetDecision) -> u64 fails { std.sys.IoError }
+fn std.sim.NetCtrl.recv_from(fd: i32, max_len: u64, now_ns: u64, dec: NetDecision) -> (std.sys.DatagramInfo, Vec<u8>) fails { std.sys.IoError }
+fn std.sim.NetCtrl.connect_fd(_fd: i32, _addr: std.sys.SocketAddr, _now_ns: u64, _force_timeout: bool) fails { std.sys.IoError }
+fn std.sim.NetCtrl.is_connected_dgram(_fd: i32) -> bool
+fn std.sim.NetCtrl.is_unbound_stream(_fd: i32, _family: std.sys.IpFamily) -> bool
+fn std.sim.NetCtrl.close(fd: i32, now_ns: u64) fails { std.sys.IoError }
+fn std.sim.NetCtrl.deliver_due(now_ns: u64)
+fn std.sim.NetCtrl.next_delivery_ns() -> Option<u64>
+fn std.sim.NetCtrl.alloc_poller_id() -> u64
+fn std.sim.NetCtrl.live_pollers() -> Vec<u64>
+fn std.sim.NetCtrl.close_poller(poller_id: u64)
+fn std.sim.NetCtrl.track_poll_reg(poller_id: u64, fd: i32)
+fn std.sim.NetCtrl.untrack_poll_reg(poller_id: u64, fd: i32)
+fn std.sim.NetCtrl.has_poll_reg(poller_id: u64, fd: i32) -> bool
+fn std.sim.NetCtrl.untrack_edge(poller_id: u64, fd: i32)
+fn std.sim.NetCtrl.poll_fds(poller_id: u64) -> Vec<i32>
+fn std.sim.NetCtrl.poll_ready(poller_id: u64, fd: i32, interest: std.sys.Interest, consume_edge: bool) -> std.sys.ReadySet
+fn std.sim.NetCtrl.faults() -> NetFaults
+fn std.sim.NetCtrl.set_faults(f: NetFaults)
+fn std.sim.NetCtrl.partition(from: Endpoint, to: Endpoint)
+fn std.sim.NetCtrl.partition_both(a: Endpoint, b: Endpoint)
+fn std.sim.NetCtrl.heal(from: Endpoint, to: Endpoint)
+fn std.sim.NetCtrl.heal_both(a: Endpoint, b: Endpoint)
+fn std.sim.NetCtrl.heal_all()
+fn std.sim.NetCtrl.is_partitioned(src_addr: u32, src_port: u16, dst_addr: u32, dst_port: u16) -> bool
+fn std.sim.NetCtrl.reset_socket(fd: i32) fails { std.sys.IoError }
+fn std.sim.NetCtrl.open_socket_count() -> u64
+fn std.sim.NetCtrl.in_flight_count() -> u64
+fn std.sim.NetCtrl.partition_count() -> u64
+fn std.sim.NetCtrl.reset()
+layer std.sim.SimNetStore(): NetCtrl
+fn std.sim.tape_partition_step(a: Endpoint, b: Endpoint, flip_one_in: u64) -> bool needs { NetCtrl, TapeCtrl }
+layer std.sim.SimNet: std.sys.Net needs { NetCtrl, ClockCtrl, TapeCtrl }
+fn std.sim.SimNet.pair() -> (std.os.Fd, std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError }
+fn std.sim.simpoll_has_rw(interest: std.sys.Interest) -> bool
+fn std.sim.simpoll_drop_stale(mut p: std.sys.Poller, pid: Option<u64>, fd: i32) needs { NetCtrl } fails { std.sys.IoError }
+layer std.sim.SimPoll: std.sys.Poll needs { NetCtrl, ClockCtrl }
+layer std.sim.NetEnv = { SimClock, SimNet, SimPoll }
 fn std.simd.i8x16.splat(x: i8) -> simd<i8, 16> = @intrinsic("simd_splat")
 fn std.simd.i8x16.from_array(a: [i8; 16]) -> simd<i8, 16> = @intrinsic("simd_from_array")
 fn std.simd.i8x16.to_array(v: simd<i8, 16>) -> [i8; 16] = @intrinsic("simd_to_array")
@@ -4272,6 +4375,26 @@ fn std.simd.i8x32.reduce_max(v: simd<i8, 32>) -> i8
 fn std.simd.i8x32.clamp(v: simd<i8, 32>, lo: i8, hi: i8) -> simd<i8, 32> requires lo <= hi
 fn std.simd.i8x32.wrapping_add(a: simd<i8, 32>, b: simd<i8, 32>) -> simd<i8, 32>
 fn std.simd.i8x32.wrapping_sub(a: simd<i8, 32>, b: simd<i8, 32>) -> simd<i8, 32>
+fn std.simd.i8x64.splat(x: i8) -> simd<i8, 64> = @intrinsic("simd_splat")
+fn std.simd.i8x64.from_array(a: [i8; 64]) -> simd<i8, 64> = @intrinsic("simd_from_array")
+fn std.simd.i8x64.to_array(v: simd<i8, 64>) -> [i8; 64] = @intrinsic("simd_to_array")
+fn std.simd.i8x64.lane(v: simd<i8, 64>, i: u64) -> i8 = @intrinsic("simd_lane")
+fn std.simd.i8x64.load(bytes: [u8], at: u64) -> simd<i8, 64> = @intrinsic("simd_load")
+fn std.simd.i8x64.store(v: simd<i8, 64>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
+fn std.simd.i8x64.load_slice(xs: [i8], at: u64) -> simd<i8, 64> = @intrinsic("simd_load_slice")
+fn std.simd.i8x64.store_slice(v: simd<i8, 64>, mut dst: [i8], at: u64) = @intrinsic("simd_store_slice")
+fn std.simd.i8x64.popcount(v: simd<i8, 64>) -> simd<i8, 64> = @intrinsic("simd_popcount")
+fn std.simd.i8x64.reduce_add(v: simd<i8, 64>) -> i8 = @intrinsic("simd_reduce_add")
+fn std.simd.i8x64.sat_add(a: simd<i8, 64>, b: simd<i8, 64>) -> simd<i8, 64> = @intrinsic("simd_sat_add")
+fn std.simd.i8x64.sat_sub(a: simd<i8, 64>, b: simd<i8, 64>) -> simd<i8, 64> = @intrinsic("simd_sat_sub")
+fn std.simd.i8x64.select(m: simd<bool, 64>, t: simd<i8, 64>, f: simd<i8, 64>) -> simd<i8, 64> = @intrinsic("simd_select")
+fn std.simd.i8x64.min(a: simd<i8, 64>, b: simd<i8, 64>) -> simd<i8, 64>
+fn std.simd.i8x64.max(a: simd<i8, 64>, b: simd<i8, 64>) -> simd<i8, 64>
+fn std.simd.i8x64.reduce_min(v: simd<i8, 64>) -> i8
+fn std.simd.i8x64.reduce_max(v: simd<i8, 64>) -> i8
+fn std.simd.i8x64.clamp(v: simd<i8, 64>, lo: i8, hi: i8) -> simd<i8, 64> requires lo <= hi
+fn std.simd.i8x64.wrapping_add(a: simd<i8, 64>, b: simd<i8, 64>) -> simd<i8, 64>
+fn std.simd.i8x64.wrapping_sub(a: simd<i8, 64>, b: simd<i8, 64>) -> simd<i8, 64>
 fn std.simd.u8x16.splat(x: u8) -> simd<u8, 16> = @intrinsic("simd_splat")
 fn std.simd.u8x16.from_array(a: [u8; 16]) -> simd<u8, 16> = @intrinsic("simd_from_array")
 fn std.simd.u8x16.to_array(v: simd<u8, 16>) -> [u8; 16] = @intrinsic("simd_to_array")
@@ -4289,6 +4412,8 @@ fn std.simd.u8x16.sat_add(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> = @i
 fn std.simd.u8x16.sat_sub(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> = @intrinsic("simd_sat_sub")
 fn std.simd.u8x16.select(m: simd<bool, 16>, t: simd<u8, 16>, f: simd<u8, 16>) -> simd<u8, 16> = @intrinsic("simd_select")
 fn std.simd.u8x16.udot(acc: simd<u32, 4>, a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u32, 4> = @intrinsic("simd_udot")
+fn std.simd.u8x16.usdot(acc: simd<i32, 4>, a: simd<u8, 16>, b: simd<i8, 16>) -> simd<i32, 4> = @intrinsic("simd_usdot")
+fn std.simd.u8x16.compress(v: simd<u8, 16>, mask: simd<bool, 16>) -> simd<u8, 16> = @intrinsic("simd_compress")
 fn std.simd.u8x16.min(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16>
 fn std.simd.u8x16.max(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16>
 fn std.simd.u8x16.wrapping_add(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16>
@@ -4311,6 +4436,8 @@ fn std.simd.u8x32.swizzle(tbl: simd<u8, 32>, idx: simd<u8, 32>) -> simd<u8, 32> 
 fn std.simd.u8x32.sat_add(a: simd<u8, 32>, b: simd<u8, 32>) -> simd<u8, 32> = @intrinsic("simd_sat_add")
 fn std.simd.u8x32.sat_sub(a: simd<u8, 32>, b: simd<u8, 32>) -> simd<u8, 32> = @intrinsic("simd_sat_sub")
 fn std.simd.u8x32.select(m: simd<bool, 32>, t: simd<u8, 32>, f: simd<u8, 32>) -> simd<u8, 32> = @intrinsic("simd_select")
+fn std.simd.u8x32.usdot(acc: simd<i32, 8>, a: simd<u8, 32>, b: simd<i8, 32>) -> simd<i32, 8> = @intrinsic("simd_usdot")
+fn std.simd.u8x32.compress(v: simd<u8, 32>, mask: simd<bool, 32>) -> simd<u8, 32> = @intrinsic("simd_compress")
 fn std.simd.u8x32.min(a: simd<u8, 32>, b: simd<u8, 32>) -> simd<u8, 32>
 fn std.simd.u8x32.max(a: simd<u8, 32>, b: simd<u8, 32>) -> simd<u8, 32>
 fn std.simd.u8x32.wrapping_add(a: simd<u8, 32>, b: simd<u8, 32>) -> simd<u8, 32>
@@ -4333,6 +4460,8 @@ fn std.simd.u8x64.swizzle(tbl: simd<u8, 64>, idx: simd<u8, 64>) -> simd<u8, 64> 
 fn std.simd.u8x64.sat_add(a: simd<u8, 64>, b: simd<u8, 64>) -> simd<u8, 64> = @intrinsic("simd_sat_add")
 fn std.simd.u8x64.sat_sub(a: simd<u8, 64>, b: simd<u8, 64>) -> simd<u8, 64> = @intrinsic("simd_sat_sub")
 fn std.simd.u8x64.select(m: simd<bool, 64>, t: simd<u8, 64>, f: simd<u8, 64>) -> simd<u8, 64> = @intrinsic("simd_select")
+fn std.simd.u8x64.usdot(acc: simd<i32, 16>, a: simd<u8, 64>, b: simd<i8, 64>) -> simd<i32, 16> = @intrinsic("simd_usdot")
+fn std.simd.u8x64.compress(v: simd<u8, 64>, mask: simd<bool, 64>) -> simd<u8, 64> = @intrinsic("simd_compress")
 fn std.simd.u8x64.min(a: simd<u8, 64>, b: simd<u8, 64>) -> simd<u8, 64>
 fn std.simd.u8x64.max(a: simd<u8, 64>, b: simd<u8, 64>) -> simd<u8, 64>
 fn std.simd.u8x64.wrapping_add(a: simd<u8, 64>, b: simd<u8, 64>) -> simd<u8, 64>
@@ -4489,6 +4618,21 @@ fn std.simd.i32x8.wrapping_add(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8>
 fn std.simd.i32x8.wrapping_sub(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8>
 fn std.simd.i32x8.widen_i16(v: simd<i16, 8>) -> simd<i32, 8>
 fn std.simd.i32x8.to_f32(v: simd<i32, 8>) -> simd<f32, 8>
+fn std.simd.i32x16.splat(x: i32) -> simd<i32, 16> = @intrinsic("simd_splat")
+fn std.simd.i32x16.from_array(a: [i32; 16]) -> simd<i32, 16> = @intrinsic("simd_from_array")
+fn std.simd.i32x16.to_array(v: simd<i32, 16>) -> [i32; 16] = @intrinsic("simd_to_array")
+fn std.simd.i32x16.lane(v: simd<i32, 16>, i: u64) -> i32 = @intrinsic("simd_lane")
+fn std.simd.i32x16.load(bytes: [u8], at: u64) -> simd<i32, 16> = @intrinsic("simd_load")
+fn std.simd.i32x16.store(v: simd<i32, 16>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
+fn std.simd.i32x16.load_slice(xs: [i32], at: u64) -> simd<i32, 16> = @intrinsic("simd_load_slice")
+fn std.simd.i32x16.store_slice(v: simd<i32, 16>, mut dst: [i32], at: u64) = @intrinsic("simd_store_slice")
+fn std.simd.i32x16.reduce_add(v: simd<i32, 16>) -> i32 = @intrinsic("simd_reduce_add")
+fn std.simd.i32x16.select(m: simd<bool, 16>, t: simd<i32, 16>, f: simd<i32, 16>) -> simd<i32, 16> = @intrinsic("simd_select")
+fn std.simd.i32x16.min(a: simd<i32, 16>, b: simd<i32, 16>) -> simd<i32, 16>
+fn std.simd.i32x16.max(a: simd<i32, 16>, b: simd<i32, 16>) -> simd<i32, 16>
+fn std.simd.i32x16.clamp(v: simd<i32, 16>, lo: i32, hi: i32) -> simd<i32, 16> requires lo <= hi
+fn std.simd.i32x16.wrapping_add(a: simd<i32, 16>, b: simd<i32, 16>) -> simd<i32, 16>
+fn std.simd.i32x16.wrapping_sub(a: simd<i32, 16>, b: simd<i32, 16>) -> simd<i32, 16>
 fn std.simd.u32x8.splat(x: u32) -> simd<u32, 8> = @intrinsic("simd_splat")
 fn std.simd.u32x8.from_array(a: [u32; 8]) -> simd<u32, 8> = @intrinsic("simd_from_array")
 fn std.simd.u32x8.to_array(v: simd<u32, 8>) -> [u32; 8] = @intrinsic("simd_to_array")
@@ -4714,34 +4858,34 @@ fn std.slice.fill<T: std.Clone>(mut xs: [T], x: T)
 fn std.slice.copy_from<T: std.Copy>(mut dst: [T], src: [T]) -> u64
 fn std.slice.copy_within<T: std.Copy>(mut xs: [T], at: u64, from: u64, count: u64) requires at <= xs.len && count <= xs.len - at && from <= xs.len && count <= xs.len - from
 fn std.slice.copy_bytes(mut dst: [u8], src: [u8]) -> u64
-impl<T: std.Ord> SortOrder<T> for UseOrd<T>
-impl<T> SortOrder<T> for UseClosure<T>
+impl<T: std.Ord> std.SortOrder<T> for std.UseOrd<T>
+impl<T> std.SortOrder<T> for std.UseClosure<T>
 fn std.slice.sort<T: std.Ord>(mut xs: [T])
-fn std.slice.sort_by<T>(mut xs: [T], cmp: |T, T| -> Ordering fails E) fails E
-fn std.slice.sort_indexed_by<T>(mut xs: [T], cmp: |T, T| -> Ordering fails E) fails E
+fn std.slice.sort_by<T>(mut xs: [T], cmp: (T, T) -> Ordering fails E) fails E
+fn std.slice.sort_indexed_by<T>(mut xs: [T], cmp: (T, T) -> Ordering fails E) fails E
 fn std.slice.sort_unstable<T: std.Ord>(mut xs: [T])
-fn std.slice.sort_unstable_by<T>(mut xs: [T], cmp: |T, T| -> Ordering fails E) fails E
+fn std.slice.sort_unstable_by<T>(mut xs: [T], cmp: (T, T) -> Ordering fails E) fails E
 fn std.slice.rotate<T: ?Discard>(mut xs: [T], a: u64, m: u64, b: u64)
 fn std.slice.eq<T: std.Eq + ?Discard>(a: [T], b: [T]) -> bool
 fn std.slice.cmp<T: std.Ord + ?Discard>(a: [T], b: [T]) -> Ordering
 fn std.slice.hash<T: std.Hash + ?Discard>(xs: [T]) -> u64
 impl<T: std.Hash + ?Discard> std.Hash for [T]
 fn std.slice.to_vec<T: std.Clone>(xs: [T]) -> Vec<T>
-fn std.slice.for_each<T: ?Discard>(s: [T], f: |T| -> ())
-fn std.slice.find_index<T: ?Discard>(s: [T], pred: |T| -> bool) -> Option<u64>
-fn std.slice.any<T: ?Discard>(s: [T], pred: |T| -> bool) -> bool
-fn std.slice.all<T: ?Discard>(s: [T], pred: |T| -> bool) -> bool
-fn std.slice.binary_search_by<T: ?Discard>(xs: [T], cmp: |T| -> Ordering fails E) -> u64 fails { NotFound, E }
-fn std.slice.partition_point<T: ?Discard>(xs: [T], pred: |T| -> bool fails E) -> u64 fails E
-fn std.slice.chunks_mut_each<T>(mut items: [T], chunk_len: u64, f: |u64, mut [T]| -> () from {})
-impl RadixWord for u64
-impl RadixWord for i64
-impl RadixWord for u32
-impl RadixWord for i32
-impl RadixWord for f64
-impl RadixWord for f32
-impl<T: RadixWord> RadixKey<T> for UseRadix<T>
-impl<T: RadixWord> RadixKey<T> for UseStableRadix<T>
+fn std.slice.for_each<T: ?Discard>(s: [T], f: T -> ())
+fn std.slice.find_index<T: ?Discard>(s: [T], pred: T -> bool) -> Option<u64>
+fn std.slice.any<T: ?Discard>(s: [T], pred: T -> bool) -> bool
+fn std.slice.all<T: ?Discard>(s: [T], pred: T -> bool) -> bool
+fn std.slice.binary_search_by<T: ?Discard>(xs: [T], cmp: T -> Ordering fails E) -> u64 fails { NotFound, E }
+fn std.slice.partition_point<T: ?Discard>(xs: [T], pred: T -> bool fails E) -> u64 fails E
+fn std.slice.chunks_mut_each<T>(mut items: [T], chunk_len: u64, f: (u64, mut [T]) -> () from {})
+impl std.RadixWord for u64
+impl std.RadixWord for i64
+impl std.RadixWord for u32
+impl std.RadixWord for i32
+impl std.RadixWord for f64
+impl std.RadixWord for f32
+impl<T: RadixWord> std.RadixKey<T> for std.UseRadix<T>
+impl<T: RadixWord> std.RadixKey<T> for std.UseStableRadix<T>
 fn std.slice.sort_u64(mut xs: [u64])
 fn std.slice.sort_i64(mut xs: [i64])
 fn std.slice.sort_u32(mut xs: [u32])
@@ -4754,15 +4898,38 @@ fn std.slice.sort_u32_stable(mut xs: [u32])
 fn std.slice.sort_i32_stable(mut xs: [i32])
 fn std.slice.sort_f64_stable(mut xs: [f64])
 fn std.slice.sort_f32_stable(mut xs: [f32])
+struct std.SlotMap.Key<T> { priv word: u64 }
+impl<T: ?Discard> std.Eq for SlotMap.Key<T>
+impl<T: ?Discard> std.Hash for SlotMap.Key<T>
+impl<T: ?Discard> std.Show for SlotMap.Key<T>
+fn std.SlotMap.Key.raw<T: ?Discard>(k: SlotMap.Key<T>) -> u64
+fn std.SlotMap.Key.from_raw<T: ?Discard>(raw: u64) -> Option<SlotMap.Key<T>>
+struct std.SlotMap<T> { priv values: buf<T>, priv keys: Vec<SlotMap.Key<T>>, priv slots: Vec<SlotMap.Slot>, priv free: u32 }
+fn std.SlotMap.new<T: ?Discard>() -> SlotMap<T>
+fn std.SlotMap.with_capacity<T: ?Discard>(cap: u64) -> SlotMap<T>
+fn std.SlotMap.len<T: ?Discard>(m: SlotMap<T>) -> u64
+fn std.SlotMap.is_empty<T: ?Discard>(m: SlotMap<T>) -> bool
+fn std.SlotMap.insert<T: ?Discard>(mut m: SlotMap<T>, move value: T) -> SlotMap.Key<T>
+fn std.SlotMap.index_of<T: ?Discard>(m: SlotMap<T>, key: SlotMap.Key<T>) -> Option<u64>
+fn std.SlotMap.contains<T: ?Discard>(m: SlotMap<T>, key: SlotMap.Key<T>) -> bool
+fn std.SlotMap.get_view<T: ?Discard>(m: SlotMap<T>, key: SlotMap.Key<T>) -> Option<view T>
+fn std.SlotMap.update<T: ?Discard>(mut m: SlotMap<T>, key: SlotMap.Key<T>, f: (mut T) -> () fails E) fails { NotFound, E }
+fn std.SlotMap.remove<T: ?Discard>(mut m: SlotMap<T>, key: SlotMap.Key<T>) -> Option<T>
+fn std.SlotMap.values_view<T: ?Discard>(m: SlotMap<T>) -> [T]
+fn std.SlotMap.values_mut<T>(mut m: SlotMap<T>) -> [T]
+fn std.SlotMap.keys_view<T: ?Discard>(m: SlotMap<T>) -> [SlotMap.Key<T>]
+fn std.SlotMap.retain<T>(mut m: SlotMap<T>, keep: T -> bool fails E) fails E
+fn std.SlotMap.clear<T>(mut m: SlotMap<T>)
+fn std.SlotMap.into_values<T: ?Discard>(move m: SlotMap<T>) -> Vec<T>
 trait std.SoA
 fn std.derive_soa(s: std.meta.Schema) -> std.meta.DerivePlan
-impl<K: std.Eq> std.Eq for KeyIdx32<K>
-impl<K: std.Ord> std.Ord for KeyIdx32<K>
-impl<K: std.Eq> std.Eq for KeyIdx64<K>
-impl<K: std.Ord> std.Ord for KeyIdx64<K>
-fn std.sort.sort_by_key<T, K: std.Ord>(mut xs: [T], key: |T| -> K from { key } fails E) fails E
-fn std.slice.sort_by_key<T, K: std.Ord>(mut xs: [T], key: |T| -> K from { key } fails E) fails E
-fn std.Vec.sort_by_key<T, K: std.Ord>(mut v: Vec<T>, key: |T| -> K from { key } fails E) fails E
+impl<K: std.Eq> std.Eq for std.KeyIdx32<K>
+impl<K: std.Ord> std.Ord for std.KeyIdx32<K>
+impl<K: std.Eq> std.Eq for std.KeyIdx64<K>
+impl<K: std.Ord> std.Ord for std.KeyIdx64<K>
+fn std.sort.sort_by_key<T, K: std.Ord>(mut xs: [T], key: T -> K from { key } fails E) fails E
+fn std.slice.sort_by_key<T, K: std.Ord>(mut xs: [T], key: T -> K from { key } fails E) fails E
+fn std.Vec.sort_by_key<T, K: std.Ord>(mut v: Vec<T>, key: T -> K from { key } fails E) fails E
 enum std.sync.Ordering { Relaxed, Acquire, Release, AcqRel, SeqCst }
 struct std.sync.Atomic<T> { priv cell: T }
 fn std.sync.Atomic.new<T: std.Copy>(move v: T) -> Atomic<T>
@@ -4820,7 +4987,7 @@ fn std.sync.Channel.drain<T: ?Discard + std.Portable>(ch: Channel<T>, mut out: s
 fn std.sync.Channel.len<T: ?Discard + std.Portable>(ch: Channel<T>) -> u64
 fn std.sync.Channel.is_closed<T: ?Discard + std.Portable>(ch: Channel<T>) -> bool
 fn std.sync.Channel.wake_count<T: ?Discard + std.Portable>(ch: Channel<T>) -> u32
-fn std.sync.Channel.with_receiver<T: ?Discard + std.Portable, R: ?Discard>(ch: Channel<T>, body: |Receiver<T>| -> R from { body }) -> R
+fn std.sync.Channel.with_receiver<T: ?Discard + std.Portable, R: ?Discard>(ch: Channel<T>, body: Receiver<T> -> R from { body }) -> R
 fn std.sync.Receiver.share<T: ?Discard + std.Portable>(r: Receiver<T>) -> Receiver<T>
 fn std.sync.Receiver.release<T: ?Discard + std.Portable>(move r: Receiver<T>)
 fn std.sync.Receiver.try_recv<T: ?Discard + std.Portable>(r: Receiver<T>) -> std.Result<T, TryRecvError>
@@ -4829,8 +4996,17 @@ fn std.sync.Receiver.recv_timeout<T: ?Discard + std.Portable>(r: Receiver<T>, ti
 fn std.sync.Receiver.len<T: ?Discard + std.Portable>(r: Receiver<T>) -> u64
 fn std.sync.Receiver.is_closed<T: ?Discard + std.Portable>(r: Receiver<T>) -> bool
 fn std.sync.Channel.into_vec<T: ?Discard + std.Portable>(move ch: Channel<T>) -> std.Vec<T>
-fn std.sync.Channel.close_drain<T: ?Discard + std.Portable>(move ch: Channel<T>, drop_item: |move T| -> () from { drop_item })
+fn std.sync.Channel.close_drain<T: ?Discard + std.Portable>(move ch: Channel<T>, drop_item: (move T) -> () from { drop_item })
 fn std.sync.Channel.release<T: std.Portable>(move ch: Channel<T>)
+impl std.Hash for std.sync.FlightName
+struct std.sync.SingleFlight<K, V, E> { priv flying: Shared<Mutex<Map<FlightName, ()>>> }
+fn std.sync.SingleFlight.new<K: std.Eq + std.Hash + std.Portable + std.Shareable, V: std.Portable + std.Shareable, E: std.Portable + std.Shareable>() -> SingleFlight<K, V, E>
+fn std.sync.SingleFlight.share<K, V, E>(sf: SingleFlight<K, V, E>) -> SingleFlight<K, V, E>
+fn std.sync.SingleFlight.release<K, V, E>(move sf: SingleFlight<K, V, E>)
+fn std.sync.SingleFlight.in_flight<K, V, E>(sf: SingleFlight<K, V, E>) -> u64
+fn std.sync.SingleFlight.forget<K: std.Eq + std.Hash + std.Portable + std.Shareable, V: std.Portable + std.Shareable, E: std.Portable + std.Shareable>(sf: SingleFlight<K, V, E>, key: K) -> bool
+fn std.sync.SingleFlight.run_shared<K: std.Eq + std.Hash + std.Portable + std.Shareable, V: std.Portable + std.Shareable, E: std.Portable + std.Shareable>(sf: SingleFlight<K, V, E>, move key: K, work: () -> Result<V, E>,) -> Result<Shared<V>, Shared<E>> fails { std.tasks.Cancelled }
+fn std.sync.SingleFlight.run_cloned<K: std.Eq + std.Hash + std.Portable + std.Shareable, V: std.Clone + std.Portable + std.Shareable, E: std.Clone + std.Portable + std.Shareable>(sf: SingleFlight<K, V, E>, move key: K, work: () -> Result<V, E>,) -> Result<V, E> fails { std.tasks.Cancelled }
 linear struct std.sync.IoSlot { priv rows: Vec<IoRow>, priv free: Vec<u32>, priv timers: std.sys.TimerHeap, priv poller: std.sys.Poller, priv has_poller: bool, priv events: Vec<std.sys.PollEvent>, priv backlog: Vec<WaitSource>, priv head: u64, priv qbase: u64, priv core: u64, priv io_n: u64, priv inbox_n: u64, priv chan_n: u64, priv page: u64, priv pslot: u64 }
 linear struct std.sync.ChanSource<T> { priv src: WaitSource, priv rx: Receiver<T> }
 struct std.sync.InboxSignal { priv cell: std.rt.AtomicCell }
@@ -4883,9 +5059,8 @@ fn std.sync.Mutex.into_inner<T: ?Discard + std.Portable>(move m: Mutex<T>) -> T
 fn std.sync.Mutex.is_locked<T: ?Discard + std.Portable>(m: Mutex<T>) -> bool
 fn std.sync.Mutex.is_poisoned<T: ?Discard + std.Portable>(m: Mutex<T>) -> bool
 fn std.sync.Mutex.is_held_by_current_task<T: ?Discard + std.Portable>(m: Mutex<T>) -> bool
-fn std.sync.Mutex.with<T: ?Discard + std.Portable, R: ?Discard>(m: view Mutex<T>, body: |mut T| -> R from { body }) -> R
-fn std.sync.Mutex.with_try<T: ?Discard + std.Portable, R: ?Discard>(m: view Mutex<T>, body: |mut T| -> R from { body } fails E) -> R fails E
-fn std.sync.Mutex.try_with<T: ?Discard + std.Portable, R: ?Discard>(m: view Mutex<T>, body: |mut T| -> R from { body }) -> std.Option<R>
+fn std.sync.Mutex.with<T: ?Discard + std.Portable, R: ?Discard>(m: view Mutex<T>, body: (mut T) -> R from { body } fails E) -> R fails E
+fn std.sync.Mutex.try_with<T: ?Discard + std.Portable, R: ?Discard>(m: view Mutex<T>, body: (mut T) -> R from { body } fails E) -> Option<R> fails E
 struct std.Pinned {}
 struct std.sync.Semaphore { priv permits: Atomic<u64>, priv seq: Atomic<u32>, priv waiters: Atomic<u64>, priv poison: Atomic<u32>, priv poison_owner: Atomic<u64> }
 fn std.sync.Semaphore.new(permits: u64) -> Semaphore
@@ -4895,22 +5070,22 @@ fn std.sync.Semaphore.try_acquire_one(s: Semaphore) -> bool
 fn std.sync.Semaphore.acquire(s: Semaphore, n: u64)
 fn std.sync.Semaphore.acquire_timeout(s: Semaphore, n: u64, timeout: std.time.Duration) -> bool
 fn std.sync.Semaphore.release(s: Semaphore, n: u64)
-fn std.sync.Semaphore.with_permit<R: ?Discard>(s: view Semaphore, n: u64, body: || -> R from { body } fails E) -> R fails E
-fn std.sync.Semaphore.try_with_permit<R: ?Discard>(s: view Semaphore, n: u64, body: || -> R from { body } fails E) -> Option<R> fails E
+fn std.sync.Semaphore.with_permit<R: ?Discard>(s: view Semaphore, n: u64, body: () -> R from { body } fails E) -> R fails E
+fn std.sync.Semaphore.try_with_permit<R: ?Discard>(s: view Semaphore, n: u64, body: () -> R from { body } fails E) -> Option<R> fails E
 linear struct std.sync.Shared<T> { priv ptr: u64 }
 fn std.sync.Shared.new<T: ?Discard + std.Portable + std.Shareable>(move value: T) -> Shared<T>
 fn std.sync.Shared.share<T: ?Discard + std.Portable + std.Shareable>(s: Shared<T>) -> Shared<T>
 fn std.sync.Shared.strong_count<T: ?Discard + std.Portable + std.Shareable>(s: Shared<T>) -> u64
-fn std.sync.Shared.with<T: ?Discard + std.Portable + std.Shareable, R: ?Discard>(s: Shared<T>, f: |T| -> R from { f }) -> R
+fn std.sync.Shared.with<T: ?Discard + std.Portable + std.Shareable, R: ?Discard>(s: Shared<T>, f: T -> R from { f }) -> R
 fn std.sync.Shared.try_unwrap<T: ?Discard + std.Portable + std.Shareable>(move s: Shared<T>) -> Result<T, Shared<T>>
 fn std.sync.Shared.release<T: std.Portable + std.Shareable>(move s: Shared<T>)
-fn std.sync.Shared.release_with<T: ?Discard + std.Portable + std.Shareable>(move s: Shared<T>, drop_value: |move T| -> () from { drop_value })
+fn std.sync.Shared.release_with<T: ?Discard + std.Portable + std.Shareable>(move s: Shared<T>, drop_value: (move T) -> () from { drop_value })
 fn std.sync.Shared.new_mutex<T: ?Discard + std.Portable>(move value: T) -> Shared<Mutex<T>>
-fn std.sync.Shared.with_mutex<T: ?Discard + std.Portable, R: ?Discard>(s: view Shared<Mutex<T>>, f: |mut T| -> R from { f } fails E) -> R fails E
-fn std.sync.Shared.try_with_mutex<T: ?Discard + std.Portable, R: ?Discard>(s: view Shared<Mutex<T>>, f: |mut T| -> R from { f } fails E) -> Option<R> fails E
+fn std.sync.Shared.with_mutex<T: ?Discard + std.Portable, R: ?Discard>(s: view Shared<Mutex<T>>, f: (mut T) -> R from { f } fails E) -> R fails E
+fn std.sync.Shared.try_with_mutex<T: ?Discard + std.Portable, R: ?Discard>(s: view Shared<Mutex<T>>, f: (mut T) -> R from { f } fails E) -> Option<R> fails E
 fn std.sync.Shared.try_unwrap_mutex<T: ?Discard + std.Portable>(move s: Shared<Mutex<T>>) -> Result<T, Shared<Mutex<T>>>
 fn std.sync.Shared.release_mutex<T: std.Portable>(move s: Shared<Mutex<T>>)
-fn std.sync.Shared.release_mutex_with<T: ?Discard + std.Portable>(move s: Shared<Mutex<T>>, drop_value: |move T| -> () from { drop_value })
+fn std.sync.Shared.release_mutex_with<T: ?Discard + std.Portable>(move s: Shared<Mutex<T>>, drop_value: (move T) -> () from { drop_value })
 fn std.sync.Shared.new_atomic<T: std.Copy + std.Portable + std.Shareable>(init: T) -> Shared<Atomic<T>>
 fn std.sync.Shared.try_unwrap_atomic<T: std.Copy + std.Portable + std.Shareable>(move s: Shared<Atomic<T>>) -> Result<T, Shared<Atomic<T>>>
 fn std.sync.Shared.release_atomic<T: std.Copy + std.Portable + std.Shareable>(move s: Shared<Atomic<T>>)
@@ -4921,7 +5096,7 @@ fn std.sync.WaitSource.is_valid(src: WaitSource) -> bool
 fn std.sync.WaitSource.kind(src: WaitSource) -> WaitKind
 fn std.sync.wait_clock_ns() -> u64
 fn std.sync.wait_any(mut s: IoSlot, sources: [WaitSource], deadline_ns: Option<u64>) -> Option<u32> needs { std.sys.Poll } fails { std.sys.IoError, std.tasks.Cancelled }
-struct std.sync.WaitFlag { priv state: Atomic<u32>, priv wake: Atomic<u32> }
+struct std.sync.WaitFlag { priv state: Atomic<u32>, priv wake: Atomic<u32>, priv line: Atomic<u64>, priv line_lock: Atomic<u32> }
 fn std.sync.WaitFlag.new() -> WaitFlag
 fn std.sync.WaitFlag.close(move f: WaitFlag)
 fn std.sync.WaitFlag.notify_all(f: WaitFlag)
@@ -4929,10 +5104,10 @@ fn std.sync.WaitFlag.is_set(f: WaitFlag) -> bool
 fn std.sync.WaitFlag.wait_timeout(f: WaitFlag, timeout_ns: u64) -> bool
 fn std.sync.WaitFlag.wait_cancel(f: WaitFlag, timeout_ns: Option<u64>) -> bool
 shareable service std.sys.Clock default std.sys.Clock.Live
-fn std.sys.Clock default std.sys.Clock.Live.now() -> u64
-fn std.sys.Clock default std.sys.Clock.Live.wall() -> std.time.Timestamp
-fn std.sys.Clock default std.sys.Clock.Live.zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError }
-fn std.sys.Clock default std.sys.Clock.Live.sleep(d: std.time.Duration)
+fn std.sys.Clock.now() -> u64
+fn std.sys.Clock.wall() -> std.time.Timestamp
+fn std.sys.Clock.zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError }
+fn std.sys.Clock.sleep(d: std.time.Duration)
 struct std.sys.CTm { words: [i64; 7] }
 shareable extern service std.sys.SleepSys
 fn std.sys.SleepSys.usleep(us: i32) -> i32 = "usleep"
@@ -4963,12 +5138,12 @@ fn std.sys.io(kind: std.sys.IoKind, path: str) -> std.sys.IoError
 fn std.sys.io_of(code: i32, path: str) -> std.sys.IoError
 struct std.sys.NativeSpawnToken { priv _sealed: u8, priv _pin: std.Pinned }
 shareable service std.sys.Process default std.sys.SystemProcess
-fn std.sys.Process default std.sys.SystemProcess.run_status(cmd: std.sys.Command) -> std.sys.Output from {} fails { std.sys.IoError }
-fn std.sys.Process default std.sys.SystemProcess.self_path() -> str fails { std.sys.IoError }
-fn std.sys.Process default std.sys.SystemProcess.pid() -> u32
-fn std.sys.Process default std.sys.SystemProcess.kill(pid: u64, sig: i32) fails { std.os.Errno }
-fn std.sys.Process default std.sys.SystemProcess.ignore_sigpipe()
-fn std.sys.Process default std.sys.SystemProcess.exit(code: u8)
+fn std.sys.Process.run_status(cmd: std.sys.Command) -> std.sys.Output from {} fails { std.sys.IoError }
+fn std.sys.Process.self_path() -> str fails { std.sys.IoError }
+fn std.sys.Process.pid() -> u32
+fn std.sys.Process.kill(pid: u64, sig: i32) fails { std.os.Errno }
+fn std.sys.Process.ignore_sigpipe()
+fn std.sys.Process.exit(code: u8)
 fn std.sys.allows_native_spawn() -> bool needs { std.sys.Process }
 enum std.sys.FileAdvice { Normal, Random, Sequential, WillNeed, DontNeed }
 fn std.sys.advise_file(fd: std.os.BorrowedFd, offset: u64, len: u64, advice: std.sys.FileAdvice) needs { std.sys.Fs } fails { std.sys.IoError }
@@ -4985,7 +5160,7 @@ fn std.sys.CapSnapshot.get(s: std.sys.CapSnapshot, c: std.sys.Cap) -> std.sys.Ca
 fn std.sys.CapSnapshot.set(mut s: std.sys.CapSnapshot, c: std.sys.Cap, st: std.sys.CapState)
 fn std.sys.CapSnapshot.format(s: std.sys.CapSnapshot) -> str
 service std.sys.Caps default std.sys.Caps.Live
-fn std.sys.Caps default std.sys.Caps.Live.query(cap: std.sys.Cap) -> std.sys.CapState
+fn std.sys.Caps.query(cap: std.sys.Cap) -> std.sys.CapState
 layer std.sys.Caps.Live: std.sys.Caps needs { std.os.Libc }
 layer std.sys.Caps.Empty: std.sys.Caps
 layer std.sys.Caps.Denied: std.sys.Caps
@@ -5020,7 +5195,7 @@ fn std.sys.dns_error_of(host: str, code: i32) -> std.sys.DnsError
 fn std.sys.format_ipv4(octets: [u8; 4]) -> str
 fn std.sys.format_ipv6(bytes: [u8; 16]) -> str
 shareable service std.sys.Dns default std.sys.Dns.Live
-fn std.sys.Dns default std.sys.Dns.Live.resolve(host: str) -> Vec<str> fails { std.sys.DnsError }
+fn std.sys.Dns.resolve(host: str) -> Vec<str> fails { std.sys.DnsError }
 layer std.sys.Dns.Live: std.sys.Dns
 struct std.sys.DnsRecords { entries: Map<str, Vec<str>>, errors: Map<str, std.sys.DnsError> }
 shareable service std.sys.DnsTable
@@ -5035,7 +5210,7 @@ fn std.sys.EnvCase.host() -> std.sys.EnvCase
 struct std.sys.EnvEntryBytes { key: std.bytes.Bytes, value: std.bytes.Bytes }
 impl std.Eq for std.sys.EnvEntryBytes
 struct std.sys.EnvMap { priv case_mode: std.sys.EnvCase, priv entries: Vec<std.sys.EnvEntryBytes> }
-impl std.Eq for EnvPatchOp
+impl std.Eq for std.EnvPatchOp
 struct std.sys.EnvPatch { priv ops: Vec<EnvPatchOp> }
 enum std.sys.ChildEnv { Inherit, InheritWith { patch: std.sys.EnvPatch }, Exact { env: std.sys.EnvMap } }
 fn std.sys.ChildEnv.clear() -> std.sys.ChildEnv
@@ -5071,7 +5246,7 @@ layer std.sys.Env.Overlay(move patch: std.sys.EnvPatch): std.sys.Env needs { std
 enum std.sys.FileKind { File, Dir, Symlink, Other }
 impl std.Show for std.sys.FileKind
 struct std.sys.FileId { dev: u64, low: u64, high: u64 = 0 }
-struct std.sys.Stat { kind: std.sys.FileKind, len: u64, modified: std.time.Timestamp, inode: u64, inode_hi: u64 = 0, mode: u16 = 0u16, dev: u64 = 0u64, changed: std.time.Timestamp = std.time.Timestamp { ns: 0 } }
+struct std.sys.Stat { kind: std.sys.FileKind, len: u64, modified: std.time.Timestamp, inode: u64, inode_hi: u64 = 0, mode: u16 = 0u16, dev: u64 = 0u64, changed: std.time.Timestamp = std.time.Timestamp { ns: 0 }, pub nlink: u64 = 0 }
 fn std.sys.Stat.file_id(st: std.sys.Stat) -> Option<std.sys.FileId>
 struct std.sys.DirEntry { name: str, kind: std.sys.FileKind, hidden: bool = false }
 enum std.sys.FileTime { Omit, Now, At { value: std.time.Timestamp } }
@@ -5079,52 +5254,60 @@ struct std.sys.NativeFileFd { priv inner: std.os.BorrowedFd }
 struct std.sys.NativeWatchToken { priv _sealed: u8, priv _pin: std.Pinned }
 fn std.sys.allows_native_watch() -> bool needs { std.sys.Fs }
 shareable service std.sys.Fs default std.sys.SystemFs
-fn std.sys.Fs default std.sys.SystemFs.read(path: str) -> std.Vec<u8> fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.read_text(path: str) -> str fails { std.sys.IoError, std.Malformed }
-fn std.sys.Fs default std.sys.SystemFs.write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.list(dir: str) -> std.Vec<std.sys.DirEntry> fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.stat(path: str) -> std.sys.Stat fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.remove(path: str) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.rename(from: str, to: str) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.create_dir_mode(path: str, mode: u32) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.read_link(path: str) -> str fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.resolve(path: str) -> str fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.exists(path: str) -> bool fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.make_dir_all(path: str) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.remove_tree(path: str) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.open(path: str, how: std.sys.OpenHow) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.size(fd: std.os.Fd) -> u64 fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.temp_seed(leaf: str) -> (i32, u64)
-fn std.sys.Fs default std.sys.SystemFs.copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.native_fd(fd: std.os.Fd) -> std.Option<std.sys.NativeFileFd> from { fd }
-fn std.sys.Fs default std.sys.SystemFs.allow_native_child_mutations(_dir: std.os.Fd) -> bool
-fn std.sys.Fs default std.sys.SystemFs.close(move fd: std.os.Fd) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.write_os(path: std.path.OsPath, bytes: std.Vec<u8>) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.remove_os(path: std.path.OsPath) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.symlink(_target: str, link: str) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.mmap_ro_os(path: std.path.OsPath) -> std.ReadMap from {} fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap from {} fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.mmap_shm_ro_fd(fd: std.os.Fd) -> std.SharedReadMap from {} fails { std.sys.IoError }
-fn std.sys.Fs default std.sys.SystemFs.read_some_max(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError }
+fn std.sys.Fs.read(path: str) -> std.Vec<u8> fails { std.sys.IoError }
+fn std.sys.Fs.read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError }
+fn std.sys.Fs.read_text(path: str) -> str fails { std.sys.IoError, std.Malformed }
+fn std.sys.Fs.write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError }
+fn std.sys.Fs.list(dir: str) -> std.Vec<std.sys.DirEntry> fails { std.sys.IoError }
+fn std.sys.Fs.list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError }
+fn std.sys.Fs.stat(path: str) -> std.sys.Stat fails { std.sys.IoError }
+fn std.sys.Fs.stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError }
+fn std.sys.Fs.remove(path: str) fails { std.sys.IoError }
+fn std.sys.Fs.rename(from: str, to: str) fails { std.sys.IoError }
+fn std.sys.Fs.create_dir_mode(path: str, mode: u32) fails { std.sys.IoError }
+fn std.sys.Fs.read_link(path: str) -> str fails { std.sys.IoError }
+fn std.sys.Fs.resolve(path: str) -> str fails { std.sys.IoError }
+fn std.sys.Fs.exists(path: str) -> bool fails { std.sys.IoError }
+fn std.sys.Fs.make_dir_all(path: str) fails { std.sys.IoError }
+fn std.sys.Fs.remove_tree(path: str) fails { std.sys.IoError }
+fn std.sys.Fs.open(path: str, how: std.sys.OpenHow) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Fs.read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
+fn std.sys.Fs.write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError }
+fn std.sys.Fs.sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError }
+fn std.sys.Fs.lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError }
+fn std.sys.Fs.size(fd: std.os.Fd) -> u64 fails { std.sys.IoError }
+fn std.sys.Fs.read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
+fn std.sys.Fs.write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError }
+fn std.sys.Fs.truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError }
+fn std.sys.Fs.temp_seed(leaf: str) -> (i32, u64)
+fn std.sys.Fs.copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError }
+fn std.sys.Fs.native_fd(fd: std.os.Fd) -> std.Option<std.sys.NativeFileFd> from { fd }
+fn std.sys.Fs.allow_native_child_mutations(_dir: std.os.Fd) -> bool
+fn std.sys.Fs.close(move fd: std.os.Fd) fails { std.sys.IoError }
+fn std.sys.Fs.open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Fs.read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError }
+fn std.sys.Fs.write_os(path: std.path.OsPath, bytes: std.Vec<u8>) fails { std.sys.IoError }
+fn std.sys.Fs.stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError }
+fn std.sys.Fs.stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError }
+fn std.sys.Fs.exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError }
+fn std.sys.Fs.remove_os(path: std.path.OsPath) fails { std.sys.IoError }
+fn std.sys.Fs.rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError }
+fn std.sys.Fs.link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError }
+fn std.sys.Fs.symlink(_target: str, link: str) fails { std.sys.IoError }
+fn std.sys.Fs.create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError }
+fn std.sys.Fs.sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError }
+fn std.sys.Fs.mmap_ro_os(path: std.path.OsPath) -> std.ReadMap from {} fails { std.sys.IoError }
+fn std.sys.Fs.mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap from {} fails { std.sys.IoError }
+fn std.sys.Fs.mmap_shm_ro_fd(fd: std.os.Fd) -> std.SharedReadMap from {} fails { std.sys.IoError }
+fn std.sys.Fs.read_some_max(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError }
+fn std.sys.Fs.exchange(_from: str, _to: str) fails { std.sys.IoError }
+fn std.sys.Fs.set_times(path: str, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError }
+fn std.sys.Fs.set_times_nofollow(path: str, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError }
+fn std.sys.Fs.set_times_fd(_fd: std.os.Fd, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError }
+const std.sys.READ_SPARE: u64 = 4096
+const std.sys.MAX_FILE_LEN: u64 = 9223372036854775807
+const std.sys.COPY_CHUNK: u64 = 65_536
+enum std.sys.CopyOverwrite { Replace, FailIfExists }
 enum std.sys.CopyMode { Preserve, Default }
 struct std.sys.CopyOptions { overwrite: std.sys.CopyOverwrite = std.sys.CopyOverwrite.Replace, mode: std.sys.CopyMode = std.sys.CopyMode.Preserve }
 enum std.sys.OpenHow { Read, ReadNonBlock, ReadNonBlockNoFollow, WriteOnly, WriteOnlyNoFollow, ReadWrite, ReadWriteCreate, ReadWriteCreateNoFollow, ReadCreate, Truncate, Append, CreateNew, ReadWriteNoFollow, ReadWriteCreateNew, ReadWriteCreateTrunc }
@@ -5158,7 +5341,7 @@ fn std.sys.Fs.write_atomic(path: str, bytes: [u8]) needs { std.sys.Fs } fails { 
 fn std.sys.Fs.write_durable(path: str, bytes: [u8], mode: std.os.SyncMode) needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.Fs.write_durable_os(path: std.path.OsPath, bytes: [u8], mode: std.os.SyncMode) needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.Fs.read_exact_at(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError }
-fn std.sys.Fs.with_lock<R>(path: str, mode: std.os.FlockMode, f: || -> R from { f } fails E) -> R needs { std.sys.Fs } fails { std.sys.IoError, E }
+fn std.sys.Fs.with_lock<R>(path: str, mode: std.os.FlockMode, f: () -> R from { f } fails E) -> R needs { std.sys.Fs } fails { std.sys.IoError, E }
 fn std.resolve_next_is_parent(w: std.path.ResolveWalk) -> bool
 fn std.sys.resolve_needs_cwd_in(flavor: std.path.PathFlavor, path: str) -> bool
 fn std.sys.Fs.copy_file(from: str, to: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError }
@@ -5166,6 +5349,7 @@ fn std.sys.write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys
 fn std.sys.set_file_mode(fd: std.os.Fd, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.close_quiet(move fd: std.os.Fd) needs { std.sys.Fs }
 fn std.sys.Fs.close_quiet(move fd: std.os.Fd) needs { std.sys.Fs }
+fn std.sys.Fs.read_regular_bounded_fd(fd: std.os.Fd, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.Fs.read_regular_bounded(path: str, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.Fs.read_regular_bounded_nofollow(path: str, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError }
 shareable extern service std.sys.FsSys
@@ -5204,8 +5388,10 @@ const std.os.LOCK_SH: i32 = 1
 const std.os.LOCK_EX: i32 = 2
 const std.os.LOCK_NB: i32 = 4
 const std.os.LOCK_UN: i32 = 8
+const std.os.RENAME_NOREPLACE: u32 = 1u32
 const std.os.RENAME_EXCHANGE: u32 = 2u32
 const std.os.RENAME_SWAP: u32 = 2u32
+const std.os.RENAME_EXCL: u32 = 4u32
 fn std.os.current_pid() -> u32
 fn std.os.mkdir(path: str, mode: u32) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.rmdir(path: str) needs { std.os.Libc } fails { std.os.Errno }
@@ -5304,6 +5490,7 @@ fn std.os.lock_file(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.os
 fn std.os.lock_file_blocking(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.exists(path: str) -> bool needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.mkdir_all(path: str) needs { std.os.Libc } fails { std.os.Errno }
+fn std.os.DirFd.clear_tree(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno }
 fn std.remove_tree_target_in(flavor: std.path.PathFlavor, path: str) -> str fails { std.os.Errno }
 fn std.remove_tree_target(path: str) -> str fails { std.os.Errno }
 fn std.os.remove_all(path: str) needs { std.os.Libc } fails { std.os.Errno }
@@ -5315,13 +5502,13 @@ fn std.os.replace_file_bytes(path: [u8], bytes: [u8], durability: std.os.Durabil
 fn std.os.save_atomic_bytes(path: [u8], bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.exists_bytes(path: [u8]) -> bool needs { std.os.Libc } fails { std.os.Errno }
 service std.sys.Env default std.sys.SystemEnv
-fn std.sys.Env default std.sys.SystemEnv.var(name: str) -> std.Option<str>
-fn std.sys.Env default std.sys.SystemEnv.var_bytes(name: str) -> std.Option<std.bytes.Bytes>
-fn std.sys.Env default std.sys.SystemEnv.vars_bytes() -> Vec<std.sys.EnvEntryBytes>
-fn std.sys.Env default std.sys.SystemEnv.arg(i: u64) -> std.Option<str>
-fn std.sys.Env default std.sys.SystemEnv.arg0_bytes() -> std.Option<std.bytes.Bytes>
-fn std.sys.Env default std.sys.SystemEnv.arg_bytes(i: u64) -> std.Option<std.bytes.Bytes>
-fn std.sys.Env default std.sys.SystemEnv.hostname() -> str fails { std.sys.IoError }
+fn std.sys.Env.var(name: str) -> std.Option<str>
+fn std.sys.Env.var_bytes(name: str) -> std.Option<std.bytes.Bytes>
+fn std.sys.Env.vars_bytes() -> Vec<std.sys.EnvEntryBytes>
+fn std.sys.Env.arg(i: u64) -> std.Option<str>
+fn std.sys.Env.arg0_bytes() -> std.Option<std.bytes.Bytes>
+fn std.sys.Env.arg_bytes(i: u64) -> std.Option<std.bytes.Bytes>
+fn std.sys.Env.hostname() -> str fails { std.sys.IoError }
 fn std.sys.env_knob(suffix: str) -> std.Option<str> needs { std.sys.Env }
 extern service std.sys.EnvSys
 fn std.sys.EnvSys.getenv(name: str) -> std.Option<str> = "getenv"
@@ -5330,13 +5517,13 @@ fn std.sys.uts_nodename(name: std.os.UtsName) -> str fails { std.Malformed }
 layer std.sys.SystemEnv: std.sys.Env
 layer std.sys.Env.Snapshot: std.sys.Env
 shareable service std.sys.Stdio default std.sys.SystemStdio
-fn std.sys.Stdio default std.sys.SystemStdio.read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
-fn std.sys.Stdio default std.sys.SystemStdio.write_out(bytes: [u8]) fails { std.sys.IoError }
-fn std.sys.Stdio default std.sys.SystemStdio.write_err_bytes(bytes: [u8]) fails { std.sys.IoError }
-fn std.sys.Stdio default std.sys.SystemStdio.eprintln(s: str)
-fn std.sys.Stdio default std.sys.SystemStdio.is_tty(fd: i32) -> bool
-fn std.sys.Stdio default std.sys.SystemStdio.read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError }
-fn std.sys.Stdio default std.sys.SystemStdio.isatty(fd: i32) -> i32 = "isatty"
+fn std.sys.Stdio.read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
+fn std.sys.Stdio.write_out(bytes: [u8]) fails { std.sys.IoError }
+fn std.sys.Stdio.write_err_bytes(bytes: [u8]) fails { std.sys.IoError }
+fn std.sys.Stdio.eprintln(s: str)
+fn std.sys.Stdio.is_tty(fd: i32) -> bool
+fn std.sys.Stdio.read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError }
+fn std.sys.Stdio.write_err_bytes_no_sigpipe(bytes: [u8]) fails { std.sys.IoError }
 layer std.sys.SystemStdio: std.sys.Stdio
 fn std.sys.IoError.with_path(e: std.sys.IoError, label: str) -> std.sys.IoError
 fn std.sys.IoKind.is_interrupted(kind: std.sys.IoKind) -> bool
@@ -5353,9 +5540,9 @@ const std.os.TCSANOW: i32 = 0
 const std.os.TCSADRAIN: i32 = 1
 const std.os.TCSAFLUSH: i32 = 2
 service std.sys.Tty default std.sys.Tty.Live
-fn std.sys.Tty default std.sys.Tty.Live.winsize(fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError }
-fn std.sys.Tty default std.sys.Tty.Live.raw_mode(fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError }
-fn std.sys.Tty default std.sys.Tty.Live.restore(fd: std.os.Fd, mode: std.sys.TtyMode) fails { std.sys.IoError }
+fn std.sys.Tty.winsize(fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError }
+fn std.sys.Tty.raw_mode(fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError }
+fn std.sys.Tty.restore(fd: std.os.Fd, mode: std.sys.TtyMode) fails { std.sys.IoError }
 fn std.sys.Tty.prompt_no_echo(prompt: str, max_bytes: u64,) -> std.bytes.Bytes needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError }
 layer std.sys.Tty.Live: std.sys.Tty
 layer std.sys.Host = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live }
@@ -5402,29 +5589,33 @@ fn std.sys.sock_type(kind: std.sys.SockKind) -> i32
 struct std.sys.DatagramInfo { addr: std.sys.SocketAddr, len: u64 }
 struct std.sys.NativeSocketFd { priv inner: std.os.BorrowedFd }
 shareable service std.sys.Net default std.sys.Net.Live
-fn std.sys.Net default std.sys.Net.Live.socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.accept(listener: std.os.Fd) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.accept_nonblocking(listener: std.os.Fd) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart from {} fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.connect_finish(fd: std.os.Fd) fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.try_sendfile_os(fd: std.os.Fd, file: std.sys.NativeFileFd, offset: u64, len: u64) -> Option<u64> fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.native_fd(fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> from { fd }
-fn std.sys.Net default std.sys.Net.Live.recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.shutdown_write(fd: std.os.Fd) fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.bind(fd: std.os.Fd, addr: std.sys.SocketAddr) fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.send_to(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.std.sys.Net.recv(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
-fn std.sys.Net default std.sys.Net.Live.std.sys.Net.sendfile( fd: std.os.Fd, file: std.os.Fd, offset: u64, len: u64, ) -> u64 needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError }
+fn std.sys.Net.socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Net.listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Net.accept(listener: std.os.Fd) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Net.accept_nonblocking(listener: std.os.Fd) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Net.connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Net.connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart from {} fails { std.sys.IoError }
+fn std.sys.Net.connect_finish(fd: std.os.Fd) fails { std.sys.IoError }
+fn std.sys.Net.set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError }
+fn std.sys.Net.local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError }
+fn std.sys.Net.send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError }
+fn std.sys.Net.send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError }
+fn std.sys.Net.send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError }
+fn std.sys.Net.try_sendfile_os(fd: std.os.Fd, file: std.sys.NativeFileFd, offset: u64, len: u64) -> Option<u64> fails { std.sys.IoError }
+fn std.sys.Net.native_fd(fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> from { fd }
+fn std.sys.Net.recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError }
+fn std.sys.Net.readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError }
+fn std.sys.Net.shutdown_write(fd: std.os.Fd) fails { std.sys.IoError }
+fn std.sys.Net.bind(fd: std.os.Fd, addr: std.sys.SocketAddr) fails { std.sys.IoError }
+fn std.sys.Net.send_to(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError }
+fn std.sys.Net.recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError }
+fn std.sys.Net.local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError }
+fn std.sys.Net.join_multicast_v4(_fd: std.os.Fd, _multiaddr: std.sys.Ipv4Addr, _interface: std.sys.Ipv4Addr) fails { std.sys.IoError }
+fn std.sys.Net.set_mark(_fd: std.os.Fd, _mark: u32) fails { std.sys.IoError }
+fn std.sys.Net.connect_fd(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError }
+fn std.sys.Net.close(move fd: std.os.Fd) fails { std.sys.IoError }
+fn std.sys.Net.recv(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
+fn std.sys.Net.sendfile(fd: std.os.Fd, file: std.os.Fd, offset: u64, len: u64,) -> u64 needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError }
 layer std.sys.Net.Live: std.sys.Net
 struct std.sys.ListenOptions { pub reuse_addr: bool = true, pub reuse_port: bool = false, pub backlog: i32 = 128 }
 fn std.sys.Net.close_quiet(move fd: std.os.Fd) needs { std.sys.Net }
@@ -5678,13 +5869,13 @@ const std.sys.MOCK_QUEUE: i32 = -1
 const std.sys.CLOSED_QUEUE: i32 = -2
 const std.sys.POLL_BATCH: u64 = 64
 shareable service std.sys.Poll default std.sys.Poll.Live
-fn std.sys.Poll default std.sys.Poll.Live.open() -> std.sys.Poller fails { std.sys.IoError }
-fn std.sys.Poll default std.sys.Poll.Live.register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError }
-fn std.sys.Poll default std.sys.Poll.Live.modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError }
-fn std.sys.Poll default std.sys.Poll.Live.deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError }
-fn std.sys.Poll default std.sys.Poll.Live.wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError }
-fn std.sys.Poll default std.sys.Poll.Live.close(mut p: std.sys.Poller) fails { std.sys.IoError }
-fn std.sys.Poll default std.sys.Poll.Live.batch_capacity() -> u64
+fn std.sys.Poll.open() -> std.sys.Poller fails { std.sys.IoError }
+fn std.sys.Poll.register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError }
+fn std.sys.Poll.modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError }
+fn std.sys.Poll.deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError }
+fn std.sys.Poll.wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError }
+fn std.sys.Poll.close(mut p: std.sys.Poller) fails { std.sys.IoError }
+fn std.sys.Poll.batch_capacity() -> u64
 fn std.sys.Poll.register_fd(mut p: std.sys.Poller, fd: std.os.BorrowedFd, token: std.sys.Token, interest: std.sys.Interest) needs { std.sys.Poll } fails { std.sys.IoError }
 fn std.sys.Poll.modify_fd(mut p: std.sys.Poller, fd: std.os.BorrowedFd, token: std.sys.Token, interest: std.sys.Interest) needs { std.sys.Poll } fails { std.sys.IoError }
 fn std.sys.Poll.deregister_fd(mut p: std.sys.Poller, fd: std.os.BorrowedFd) needs { std.sys.Poll } fails { std.sys.IoError }
@@ -5798,13 +5989,13 @@ layer std.sys.SystemProcess: std.sys.Process
 layer std.sys.Process.Test: std.sys.Process
 struct std.sys.BatchProgress { total: u64, completed: u64, failed: u64, last_index: u64, stopped_early: bool, order: Vec<u64> }
 fn std.sys.batch_progress() -> std.sys.BatchProgress
-fn std.sys.run_prepared_batch(cmds: Vec<std.sys.Command>, width: u64, launch: |std.sys.Command, std.sys.SigSet| -> Result<std.sys.Child, std.sys.IoError>,) -> Vec<std.sys.BytesOutput> needs { std.sys.Process } fails { std.sys.IoError }
+fn std.sys.run_prepared_batch(cmds: Vec<std.sys.Command>, width: u64, launch: (std.sys.Command, std.sys.SigSet) -> Result<std.sys.Child, std.sys.IoError>,) -> Vec<std.sys.BytesOutput> needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.run_batch(cmds: Vec<std.sys.Command>, width: u64) -> Vec<std.sys.Output> needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.run_bytes_batch(cmds: Vec<std.sys.RawCommand>, width: u64) -> Vec<std.sys.BytesOutput> needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.run_capture_batch(window: Vec<std.sys.Command>, width: u64) -> Vec<std.sys.BytesOutput> needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.exec_replace(path: str, argv: Vec<str>, env: std.sys.EnvMap) needs { std.sys.ProcSys } fails { std.os.Errno }
 fn std.sys.slot_spawn_error(err: std.sys.IoError) -> std.sys.IoError
-fn std.sys.run_batch_each(cmds: Vec<std.sys.Command>, width: u64, mut out: Vec<std.sys.Output>, mut progress: std.sys.BatchProgress, on_done: |std.sys.BatchProgress, std.sys.Output| -> bool,) -> Option<std.sys.IoError> needs { std.sys.Process }
+fn std.sys.run_batch_each(cmds: Vec<std.sys.Command>, width: u64, mut out: Vec<std.sys.Output>, mut progress: std.sys.BatchProgress, on_done: (std.sys.BatchProgress, std.sys.Output) -> bool,) -> Option<std.sys.IoError> needs { std.sys.Process }
 fn std.sys.run_argvs(argvs: Vec<Vec<str>>, width: u64) -> Vec<std.sys.Output> needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.argv_command(argv: Vec<str>) -> std.sys.Command
 fn std.sys.default_width() -> std.sys.Width needs { std.os.Libc }
@@ -5857,6 +6048,7 @@ fn std.sys.ReadPipeChild.read_some(mut c: std.sys.ReadPipeChild, mut into: std.b
 fn std.sys.ReadPipeChild.close(move c: std.sys.ReadPipeChild) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.ReadPipeChild.abort(move c: std.sys.ReadPipeChild) needs { std.sys.Process }
 fn std.sys.run_raw_inherit(cmd: std.sys.RawCommand, opts: std.sys.SpawnOptions) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError }
+fn std.sys.actions_dir(mut actions: std.sys.SpawnActions, path: str) -> i32 needs { std.sys.ProcSys }
 struct std.sys.BytesOutput { status: std.sys.Exit, stdout: Vec<u8>, stderr: Vec<u8> = Vec.new(), truncated: bool = false, timed_out: bool = false, elapsed_ms: u64 = 0, spawn: Option<std.sys.IoError> = Option.None }
 fn std.sys.run_bytes(cmd: std.sys.Command, limit: u64) -> std.sys.BytesOutput needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.close_on_exec(raw: i32) needs { std.os.Libc } fails { std.os.Errno }
@@ -5924,11 +6116,11 @@ fn std.sys.Signal.from_number(n: i32) -> std.Option<std.sys.Signal>
 fn std.sys.Signal.mask_bit(s: std.sys.Signal) -> u8
 linear struct std.sys.SignalWatcher { priv fd: std.Option<std.os.Fd>, priv mask: u8, priv mock_id: u64, priv owner_tid: u64, priv win_cursor: u64 }
 service std.sys.Signals default std.sys.Signals.Live
-fn std.sys.Signals default std.sys.Signals.Live.open(signals: std.Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError }
-fn std.sys.Signals default std.sys.Signals.Live.poll_fd(w: view std.sys.SignalWatcher) -> std.Option<std.os.BorrowedFd> from { w }
-fn std.sys.Signals default std.sys.Signals.Live.try_recv(w: std.sys.SignalWatcher) -> std.Option<std.sys.Signal> fails { std.sys.IoError }
-fn std.sys.Signals default std.sys.Signals.Live.wait(w: std.sys.SignalWatcher, timeout_ns: std.Option<u64>) -> std.Option<std.sys.Signal> fails { std.sys.IoError }
-fn std.sys.Signals default std.sys.Signals.Live.close(move w: std.sys.SignalWatcher) fails { std.sys.IoError }
+fn std.sys.Signals.open(signals: std.Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError }
+fn std.sys.Signals.poll_fd(w: view std.sys.SignalWatcher) -> std.Option<std.os.BorrowedFd> from { w }
+fn std.sys.Signals.try_recv(w: std.sys.SignalWatcher) -> std.Option<std.sys.Signal> fails { std.sys.IoError }
+fn std.sys.Signals.wait(w: std.sys.SignalWatcher, timeout_ns: std.Option<u64>) -> std.Option<std.sys.Signal> fails { std.sys.IoError }
+fn std.sys.Signals.close(move w: std.sys.SignalWatcher) fails { std.sys.IoError }
 fn std.sys.SignalWatcher.close(move w: std.sys.SignalWatcher) needs { std.sys.Signals } fails { std.sys.IoError }
 linear struct std.sys.WatchedSpawn { priv tbl: u64, sigdef: u64, unblock: u64 }
 fn std.sys.WatchedSpawn.hold() -> std.sys.WatchedSpawn
@@ -5963,6 +6155,12 @@ fn std.sys.SocketAddr.scope_id(a: std.sys.SocketAddr) -> u32
 fn std.sys.SocketAddr.is_v4(a: std.sys.SocketAddr) -> bool
 fn std.sys.SocketAddr.is_v6(a: std.sys.SocketAddr) -> bool
 fn std.sys.SocketAddr.with_port(a: std.sys.SocketAddr, port: u16) -> std.sys.SocketAddr
+fn std.sys.SocketAddr.parse_bytes(bs: [u8]) -> std.sys.SocketAddr fails { std.Malformed }
+fn std.sys.SocketAddr.parse(s: str) -> std.sys.SocketAddr fails { std.Malformed }
+fn std.sys.SocketAddr.text(a: std.sys.SocketAddr) -> str
+impl std.Show for std.sys.SocketAddr
+fn std.sys.SocketAddr.parse_ip(ip: str, port: u16) -> std.sys.SocketAddr fails { std.Malformed }
+fn std.sys.SocketAddr.from_dns(hosts: Vec<str>, port: u16) -> Vec<std.sys.SocketAddr> fails { std.Malformed }
 const std.sys.TELEMETRY_DEFAULT_PERIOD_US: u64 = 100_000
 const std.sys.TELEMETRY_MAX_CPUS: u64 = 256
 const std.sys.TELEMETRY_MEM_PRESSURE_BP: u32 = 1000
@@ -5971,7 +6169,7 @@ const std.sys.TELEMETRY_CLOCK_PROCESS_CPUTIME_LINUX: i32 = 2
 const std.sys.TELEMETRY_CLOCK_PROCESS_CPUTIME_DARWIN: i32 = 12
 struct std.sys.TelemetrySnapshot { now_ns: u64 = 0, logical_cpus: u32 = 1, perf_cpus: u32 = 0, quota_us: u64 = 0, period_us: u64 = 100_000, nr_periods: u64 = 0, nr_throttled: u64 = 0, throttled_us: u64 = 0, psi_some_avg10_bp: u32 = 0, pids_max: u64 = 0, pids_current: u64 = 0, proc_cpu_ns: u64 = 0, cpu_total_ticks: u64 = 0, cpu_steal_ticks: u64 = 0, cpu_steal_pm: u32 = 0, mem_pressure_high: bool = false, jobserver_ceiling: u32 = 0 }
 service std.sys.HostTelemetry default std.sys.HostTelemetry.Live
-fn std.sys.HostTelemetry default std.sys.HostTelemetry.Live.sample() -> std.sys.TelemetrySnapshot
+fn std.sys.HostTelemetry.sample() -> std.sys.TelemetrySnapshot
 layer std.sys.HostTelemetry.Live: std.sys.HostTelemetry needs { std.os.Libc }
 fn std.sys.telemetry_ratio_lt(a: u64, b: u64, c: u64, d: u64) -> bool
 fn std.sys.telemetry_mul_div(a: u64, b: u64, c: u64) -> u64
@@ -6023,15 +6221,16 @@ fn std.sys.Poll.wait_timers(mut p: std.sys.Poller, mut timers: std.sys.TimerHeap
 enum std.sys.RootSource { Pem { bytes: std.bytes.Bytes }, Der { certs: Vec<Vec<u8>>, ca_only: bool = false, denied: Vec<Vec<u8>> = [] } }
 impl std.Eq for std.sys.RootSource
 shareable service std.sys.TlsRoots default std.sys.TlsRoots.Live
-fn std.sys.TlsRoots default std.sys.TlsRoots.Live.system_roots() -> std.sys.RootSource fails { std.sys.IoError }
+fn std.sys.TlsRoots.system_roots() -> std.sys.RootSource fails { std.sys.IoError }
 layer std.sys.TlsRoots.Live: std.sys.TlsRoots
 service std.sys.Unix default std.sys.Unix.Live
-fn std.sys.Unix default std.sys.Unix.Live.listen(path: str, backlog: i32) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Unix default std.sys.Unix.Live.connect(path: str) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Unix default std.sys.Unix.Live.accept(listener: std.os.Fd) -> std.os.Fd from {} fails { std.sys.IoError }
-fn std.sys.Unix default std.sys.Unix.Live.pair() -> (std.os.Fd, std.os.Fd) from {} fails { std.sys.IoError }
-fn std.sys.Unix default std.sys.Unix.Live.pair_nonblocking() -> (std.os.Fd, std.os.Fd) from {} fails { std.sys.IoError }
-fn std.sys.Unix default std.sys.Unix.Live.peer(fd: std.os.Fd) -> std.os.UnixPeer fails { std.sys.IoError }
+fn std.sys.Unix.listen(path: str, backlog: i32) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Unix.listen_with_mode(path: str, backlog: i32, mode: u32) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Unix.connect(path: str) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Unix.accept(listener: std.os.Fd) -> std.os.Fd from {} fails { std.sys.IoError }
+fn std.sys.Unix.pair() -> (std.os.Fd, std.os.Fd) from {} fails { std.sys.IoError }
+fn std.sys.Unix.pair_nonblocking() -> (std.os.Fd, std.os.Fd) from {} fails { std.sys.IoError }
+fn std.sys.Unix.peer(fd: std.os.Fd) -> std.os.UnixPeer fails { std.sys.IoError }
 layer std.sys.Unix.Live: std.sys.Unix
 const std.sys.URING_CQE_F_BUFFER: u32 = 0x1u32
 const std.sys.URING_CQE_F_MORE: u32 = 0x2u32
@@ -6044,7 +6243,7 @@ fn std.sys.UringWake.open(listener: std.sys.NativeSocketFd) -> std.Option<std.sy
 fn std.sys.UringWake.signal(w: std.sys.UringWake)
 fn std.sys.UringWake.drain(w: std.sys.UringWake)
 fn std.sys.UringWake.close(move w: std.sys.UringWake)
-linear struct std.sys.Uring { priv fd: i32 = -1, priv single_mmap: bool = false, priv sq_ring: u64 = 0, priv sq_ring_sz: u64 = 0, priv cq_ring: u64 = 0, priv cq_ring_sz: u64 = 0, priv sqes: u64 = 0, priv sqes_sz: u64 = 0, priv sq_head_ptr: u64 = 0, priv sq_tail_ptr: u64 = 0, priv sq_flags_ptr: u64 = 0, priv sq_mask: u32 = 0, priv sq_entries: u32 = 0, priv sq_tail_local: u32 = 0, priv sq_head_cached: u32 = 0, priv sq_pending: u32 = 0, priv cq_head_ptr: u64 = 0, priv cq_tail_ptr: u64 = 0, priv cq_mask: u32 = 0, priv cqes: u64 = 0, priv cq_head_local: u32 = 0, priv cq_tail_cached: u32 = 0, priv pbuf_ring: u64 = 0, priv pbuf_ring_sz: u64 = 0, priv pbuf_pool: u64 = 0, priv pbuf_pool_sz: u64 = 0, priv pbuf_tail_local: u32 = 0, priv pbuf_bid0: u16 = 0u16, priv pbuf_dirty: bool = false, priv scratch_page: u64 = 0, priv ts_scratch: u64 = 0, priv ts_scratch_sz: u64 = 0, priv pbuf_registered: bool = false, priv defer_taskrun: bool = false, priv has_submitted: bool = false, priv accept_uds: std.Vec<u64> = std.Vec.new<u64>(), priv recvs_inflight: u32 = 0u32, priv sends: UringSendTable = UringSendTable {}, priv cancel_wake_cell: u64 = 0u64, priv cancel_poll_gen: u64 = 0u64, priv cancel_poll_armed: bool = false }
+linear struct std.sys.Uring { priv fd: i32 = -1, priv single_mmap: bool = false, priv sq_ring: u64 = 0, priv sq_ring_sz: u64 = 0, priv cq_ring: u64 = 0, priv cq_ring_sz: u64 = 0, priv sqes: u64 = 0, priv sqes_sz: u64 = 0, priv sq_head_ptr: u64 = 0, priv sq_tail_ptr: u64 = 0, priv sq_flags_ptr: u64 = 0, priv sq_mask: u32 = 0, priv sq_entries: u32 = 0, priv sq_tail_local: u32 = 0, priv sq_head_cached: u32 = 0, priv sq_pending: u32 = 0, priv cq_head_ptr: u64 = 0, priv cq_tail_ptr: u64 = 0, priv cq_mask: u32 = 0, priv cqes: u64 = 0, priv cq_head_local: u32 = 0, priv cq_tail_cached: u32 = 0, priv pbuf_ring: u64 = 0, priv pbuf_ring_sz: u64 = 0, priv pbuf_pool: u64 = 0, priv pbuf_pool_sz: u64 = 0, priv pbuf_tail_local: u32 = 0, priv pbuf_bid0: u16 = 0u16, priv pbuf_dirty: bool = false, priv scratch_page: u64 = 0, priv ts_scratch: u64 = 0, priv ts_scratch_sz: u64 = 0, priv pbuf_registered: bool = false, priv pbuf_resv: u64 = 0u64, priv defer_taskrun: bool = false, priv has_submitted: bool = false, priv accept_uds: std.Vec<u64> = std.Vec.new<u64>(), priv recvs_inflight: u32 = 0u32, priv sends: UringSendTable = UringSendTable {}, priv cancel_wake_cell: u64 = 0u64, priv cancel_poll_gen: u64 = 0u64, priv cancel_poll_armed: bool = false }
 fn std.sys.Uring.open(listener: std.sys.NativeSocketFd) -> std.Option<std.sys.Uring> needs { std.sys.Net }
 fn std.sys.Uring.try_close(move u: std.sys.Uring) -> std.Result<(), std.sys.Uring>
 fn std.sys.Uring.close(move u: std.sys.Uring)
@@ -6135,7 +6334,7 @@ fn std.tasks.CancelToken.cancel(tok: CancelToken) needs { Tasks }
 fn std.tasks.CancelToken.is_cancelled(tok: CancelToken) -> bool needs { Tasks }
 fn std.tasks.job_id() -> u64
 struct std.tasks.CancelWaitNode { priv inner: CancelWaitCore }
-struct std.tasks.ScopeFrame { priv on_exit: std.rt.ScopeExit = .Cancel priv parent_cancel_addr: u64, max_concurrency: std.Option<u64> priv cancel_cell: ScopeCell, priv task_seq: ScopeCell, priv rng_cell: ScopeCell, priv live: ScopeCell priv owner: u64 priv node: ScopeNode priv hub: CancelHubSlot priv _pin: std.Pinned }
+struct std.tasks.ScopeFrame { priv on_exit: std.rt.ScopeExit = .Cancel priv outer_mask: u64 = 0u64 priv parent_cancel_addr: u64, max_concurrency: std.Option<u64> priv cancel_cell: ScopeCell, priv task_seq: ScopeCell, priv rng_cell: ScopeCell, priv live: ScopeCell priv owner: u64 priv node: ScopeNode priv hub: CancelHubSlot priv _pin: std.Pinned }
 fn std.tasks.ScopeFrame.token(f: ScopeFrame) -> CancelToken
 struct std.tasks.TaskCell { priv addr: u64 }
 const std.tasks.TASK_BOX_DONE: u64 = 1u64
@@ -6152,7 +6351,7 @@ fn std.tasks.Tasks.scope_enter(parent: CancelToken, max_concurrency: std.Option<
 fn std.tasks.Tasks.scope_exit(frame: ScopeFrame)
 fn std.tasks.Tasks.token(frame: ScopeFrame) -> CancelToken from { frame }
 fn std.tasks.Tasks.scope_context(next: Option<CancelToken>) -> CancelToken from {}
-fn std.tasks.Tasks.fork(frame: ScopeFrame, job: || -> ()) -> Task<(), NoError> from {}
+fn std.tasks.Tasks.fork(frame: ScopeFrame, job: () -> ()) -> Task<(), NoError> from {}
 fn std.tasks.Tasks.join(task_id: u64, cell: TaskCell)
 fn std.tasks.Tasks.join_raw(move task: Task<(), NoError>)
 fn std.tasks.Tasks.cancel(token: CancelToken)
@@ -6173,7 +6372,7 @@ fn std.tasks.CancelSource.token(s: CancelSource) -> CancelToken from { s }
 fn std.tasks.CancelSource.cancel(s: CancelSource)
 fn std.tasks.CancelSource.is_cancelled(s: CancelSource) -> bool
 fn std.tasks.CancelSource.close(move s: CancelSource)
-fn std.tasks.fiber_spawn(job: || -> ()) -> u64
+fn std.tasks.fiber_spawn(job: () -> ()) -> u64
 fn std.tasks.fiber_join(id: u64)
 fn std.tasks.fiber_yield()
 fn std.tasks.fiber_sleep(ns: u64)
@@ -6182,29 +6381,29 @@ fn std.tasks.fiber_seed(seed: u64)
 layer std.tasks.SimClock: std.sys.Clock
 layer std.tasks.Tasks.Deterministic: Tasks
 layer std.tasks.PoolTasks: Tasks
-fn std.tasks.par_map<T: ?Discard, U>(items: [T], f: |T| -> U from {}) -> Vec<U> needs { Tasks }
-fn std.tasks.par_for<T>(items: [T], f: |T| -> () from {}) needs { Tasks }
-fn std.tasks.parallel_for(workers: u64, f: |u64| -> () from {}) needs { Tasks }
-fn std.tasks.run_workers<T>(workers: u64, run_one: |u64| -> T from {}) -> Vec<T> needs { Tasks }
-fn std.tasks.par_for_chunks_mut<T: std.Portable>(mut items: [T], chunk_len: u64, f: |u64, mut [T]| -> () from {}) needs { Tasks }
-fn std.tasks.par_map_dynamic<T: std.Shareable, U: std.Portable>(items: [T], chunk_len: u64, f: |T| -> U from {}) -> Vec<U> needs { Tasks }
-fn std.tasks.for_n_bounded<T: std.Portable>(n: u64, max_concurrency: u64, f: |u64| -> T from {}) -> Vec<T> needs { Tasks } requires max_concurrency > 0u64
-fn std.tasks.for_n_unordered(n: u64, max_concurrency: u64, f: |u64| -> () from {}) needs { Tasks } requires max_concurrency > 0u64
-fn std.tasks.all_n<T: std.Portable, E: std.Portable>(n: u64, max_concurrency: u64, f: |u64| -> std.Result<T, E> from {}) -> std.Result<Vec<T>, E> needs { Tasks } requires max_concurrency > 0u64
-fn std.tasks.race_n_ok<T: std.Portable, E: std.Portable>(n: u64, max_concurrency: u64, f: |u64| -> std.Result<T, E> from {}) -> std.Result<T, E> needs { Tasks } requires n > 0u64 && max_concurrency > 0u64
+fn std.tasks.par_map<T: ?Discard, U>(items: [T], f: T -> U from {}) -> Vec<U> needs { Tasks }
+fn std.tasks.par_for<T>(items: [T], f: T -> () from {}) needs { Tasks }
+fn std.tasks.parallel_for(workers: u64, f: u64 -> () from {}) needs { Tasks }
+fn std.tasks.run_workers<T>(workers: u64, run_one: u64 -> T from {}) -> Vec<T> needs { Tasks }
+fn std.tasks.par_for_chunks_mut<T: std.Portable>(mut items: [T], chunk_len: u64, f: (u64, mut [T]) -> () from {}) needs { Tasks }
+fn std.tasks.par_map_dynamic<T: std.Shareable, U: std.Portable>(items: [T], chunk_len: u64, f: T -> U from {}) -> Vec<U> needs { Tasks }
+fn std.tasks.for_n_bounded<T: std.Portable>(n: u64, max_concurrency: u64, f: u64 -> T from {}) -> Vec<T> needs { Tasks } requires max_concurrency > 0u64
+fn std.tasks.for_n_unordered(n: u64, max_concurrency: u64, f: u64 -> () from {}) needs { Tasks } requires max_concurrency > 0u64
+fn std.tasks.all_n<T: std.Portable, E: std.Portable>(n: u64, max_concurrency: u64, f: u64 -> std.Result<T, E> from {}) -> std.Result<Vec<T>, E> needs { Tasks } requires max_concurrency > 0u64
+fn std.tasks.race_n_ok<T: std.Portable, E: std.Portable>(n: u64, max_concurrency: u64, f: u64 -> std.Result<T, E> from {}) -> std.Result<T, E> needs { Tasks } requires n > 0u64 && max_concurrency > 0u64
 layer std.sys.Fs.Empty: std.sys.Fs
-fn std.r#test.verify_copy_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed }
-fn std.r#test.verify_write_atomic_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed }
-fn std.r#test.verify_write_at_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError }
-fn std.r#test.verify_range_lock_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError }
-fn std.r#test.find_clang_in(flavor: std.path.PathFlavor) -> str needs { std.sys.Env, std.sys.Fs }
-fn std.r#test.find_clang() -> str needs { std.sys.Env, std.sys.Fs }
-struct std.r#test.ClangFile { pub name: str, pub text: str }
-fn std.r#test.assert_clang_c11(prefix: str, files: [ClangFile], checks: [str], extra_flags: [str],) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero }
-fn std.r#test.make_dir_link_in(flavor: std.path.PathFlavor, link_path: str, target: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
-fn std.r#test.make_dir_link(link_path: str, target: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
-fn std.r#test.try_make_file_link_in(flavor: std.path.PathFlavor, link_path: str, target: str) -> bool needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
-fn std.r#test.try_make_file_link(link_path: str, target: str) -> bool needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
+fn std.test.verify_copy_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed }
+fn std.test.verify_write_atomic_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed }
+fn std.test.verify_write_at_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError }
+fn std.test.verify_range_lock_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError }
+fn std.test.find_clang_in(flavor: std.path.PathFlavor) -> str needs { std.sys.Env, std.sys.Fs }
+fn std.test.find_clang() -> str needs { std.sys.Env, std.sys.Fs }
+struct std.test.ClangFile { pub name: str, pub text: str }
+fn std.test.assert_clang_c11(prefix: str, files: [ClangFile], checks: [str], extra_flags: [str],) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero }
+fn std.test.make_dir_link_in(flavor: std.path.PathFlavor, link_path: str, target: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
+fn std.test.make_dir_link(link_path: str, target: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
+fn std.test.try_make_file_link_in(flavor: std.path.PathFlavor, link_path: str, target: str) -> bool needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
+fn std.test.try_make_file_link(link_path: str, target: str) -> bool needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
 layer std.sys.Stdio.Null: std.sys.Stdio
 layer std.sys.Stdio.BrokenPipe: std.sys.Stdio
 layer std.sys.Stdio.Full: std.sys.Stdio
@@ -6268,60 +6467,60 @@ layer std.sys.TlsRoots.Test: std.sys.TlsRoots, std.sys.TlsRoots.TestControl
 fn std.sys.TlsRoots.Test.set_pem(bytes: [u8]) needs { std.sys.TlsRoots.TestControl }
 fn std.sys.TlsRoots.Test.set_der(certs: Vec<Vec<u8>>) needs { std.sys.TlsRoots.TestControl }
 fn std.sys.TlsRoots.Test.set_error(kind: std.sys.IoKind, path: str) needs { std.sys.TlsRoots.TestControl }
-struct std.r#test.MemFs { pub tree: std.sim.MemTree }
-fn std.r#test.MemFs.new() -> MemFs
-fn std.r#test.MemFs.symlink(mut fs: MemFs, link_path: str, target: str) fails { std.sys.IoError }
-fn std.r#test.MemFs.read(fs: MemFs, path: str) -> Vec<u8> fails { std.sys.IoError }
-fn std.r#test.MemFs.read_into(fs: MemFs, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError }
-fn std.r#test.MemFs.read_text(fs: MemFs, path: str) -> str fails { std.sys.IoError, std.Malformed }
-fn std.r#test.MemFs.write(mut fs: MemFs, path: str, bytes: Vec<u8>) fails { std.sys.IoError }
-fn std.r#test.MemFs.list(fs: MemFs, dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError }
-fn std.r#test.MemFs.stat(fs: MemFs, path: str) -> std.sys.Stat fails { std.sys.IoError }
-fn std.r#test.MemFs.remove(mut fs: MemFs, path: str) fails { std.sys.IoError }
-fn std.r#test.MemFs.rename(mut fs: MemFs, from: str, to: str) fails { std.sys.IoError }
-fn std.r#test.MemFs.exchange(mut fs: MemFs, from: str, to: str) fails { std.sys.IoError }
-fn std.r#test.MemFs.create_dir(mut fs: MemFs, path: str) fails { std.sys.IoError }
-fn std.r#test.MemFs.exists(fs: MemFs, path: str) -> bool fails { std.sys.IoError }
-fn std.r#test.MemFs.make_dir_all(mut fs: MemFs, path: str) fails { std.sys.IoError }
-fn std.r#test.MemFs.remove_tree(mut fs: MemFs, path: str) fails { std.sys.IoError }
-fn std.r#test.MemFs.read_link(fs: MemFs, path: str) -> str fails { std.sys.IoError }
-fn std.r#test.MemFs.resolve(fs: MemFs, path: str) -> str fails { std.sys.IoError }
+struct std.test.MemFs { pub tree: std.sim.MemTree }
+fn std.test.MemFs.new() -> MemFs
+fn std.test.MemFs.symlink(mut fs: MemFs, link_path: str, target: str) fails { std.sys.IoError }
+fn std.test.MemFs.read(fs: MemFs, path: str) -> Vec<u8> fails { std.sys.IoError }
+fn std.test.MemFs.read_into(fs: MemFs, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError }
+fn std.test.MemFs.read_text(fs: MemFs, path: str) -> str fails { std.sys.IoError, std.Malformed }
+fn std.test.MemFs.write(mut fs: MemFs, path: str, bytes: Vec<u8>) fails { std.sys.IoError }
+fn std.test.MemFs.list(fs: MemFs, dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError }
+fn std.test.MemFs.stat(fs: MemFs, path: str) -> std.sys.Stat fails { std.sys.IoError }
+fn std.test.MemFs.remove(mut fs: MemFs, path: str) fails { std.sys.IoError }
+fn std.test.MemFs.rename(mut fs: MemFs, from: str, to: str) fails { std.sys.IoError }
+fn std.test.MemFs.exchange(mut fs: MemFs, from: str, to: str) fails { std.sys.IoError }
+fn std.test.MemFs.create_dir(mut fs: MemFs, path: str) fails { std.sys.IoError }
+fn std.test.MemFs.exists(fs: MemFs, path: str) -> bool fails { std.sys.IoError }
+fn std.test.MemFs.make_dir_all(mut fs: MemFs, path: str) fails { std.sys.IoError }
+fn std.test.MemFs.remove_tree(mut fs: MemFs, path: str) fails { std.sys.IoError }
+fn std.test.MemFs.read_link(fs: MemFs, path: str) -> str fails { std.sys.IoError }
+fn std.test.MemFs.resolve(fs: MemFs, path: str) -> str fails { std.sys.IoError }
 linear struct std.sys.MemoryVolume { priv state: MemFsBox }
 fn std.sys.MemoryVolume.new() -> std.sys.MemoryVolume
 fn std.sys.MemoryVolume.close(move v: std.sys.MemoryVolume)
 service std.sys.VolumeSwap
 fn std.sys.VolumeSwap.swap(mut v: std.sys.MemoryVolume)
 layer std.sys.MemFs(): std.sys.Fs, std.sys.VolumeSwap
-linear struct std.r#test.TempDir { priv path: str, priv root: str }
-fn std.r#test.tmp_base_in(flavor: std.path.PathFlavor) -> str needs { std.sys.Env }
-fn std.r#test.tmp_root() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
-fn std.r#test.TempDir.new() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
-fn std.r#test.TempDir.with_prefix(prefix: str) -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
-fn std.r#test.TempDir.new_in(base: str, prefix: str) -> std.r#test.TempDir needs { std.sys.Fs } fails { std.sys.IoError }
-fn std.r#test.TempDir.path(t: std.r#test.TempDir) -> str
-fn std.r#test.TempDir.join(t: std.r#test.TempDir, rel: str) -> str fails { std.sys.IoError }
-fn std.r#test.TempDir.close(move t: std.r#test.TempDir) needs { std.sys.Fs } fails { std.sys.IoError }
-fn std.r#test.TempDir.close_quiet(move t: std.r#test.TempDir) needs { std.sys.Fs }
-fn std.r#test.TempDir.keep(move t: std.r#test.TempDir) -> str
-fn std.r#test.with_temp_dir<T>(prefix: str, body: |str| -> T from { body } fails E) -> T needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E }
-fn std.r#test.with_temp_dir_in<T>(base: str, prefix: str, body: |str| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { std.sys.IoError, E }
-enum std.r#test.TrapKind { IntegerOverflow, DivisionByZero, ShiftOutOfBounds, BoundsCheck, RequiresViolation, EnsuresViolation, ArenaOutOfMemory, StepBudgetExceeded, AssertionFailed, Utf8Boundary, HeapBudgetExceeded, CallbackOffThread, HostMemoryLimit, HostDepthLimit, BufferCopyBudgetExceeded, HostStepLimit, EmptyRead, UseAfterFree, DoubleFree, ChangeUnderView, Deadlock }
-fn std.r#test.TrapKind.code(k: TrapKind) -> u8
-fn std.r#test.TrapKind.label(k: TrapKind) -> str
-extern service std.r#test.TrapChild
-fn std.r#test.TrapChild.fork() -> i32 fails { std.os.Errno } = "fork"
-fn std.r#test.TrapChild.wait(pid: i32, mut status: std.sys.SpawnStatus, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
-fn std.r#test.TrapChild.pipe(mut fds: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe"
-fn std.r#test.TrapChild.dup2(oldfd: i32, newfd: i32) -> i32 fails { std.os.Errno } = "dup2"
-fn std.r#test.TrapChild.alarm(seconds: u32) -> u32 = "alarm"
-fn std.r#test.wait_status(pid: i32) -> i32 needs { std.r#test.TrapChild } fails { std.os.Errno }
-fn std.r#test.child_report(run: || -> ()) -> (i32, str) needs { std.os.Libc, std.r#test.TrapChild } fails { std.os.Errno }
-fn std.r#test.expect_trap(run: || -> ()) needs { std.test.TrapChild, std.test.Asserts }
-fn std.r#test.expect_trap_msg(needle: str, run: || -> ()) needs { std.test.TrapChild, std.test.Asserts }
-fn std.r#test.expect_trap_kind(kind: TrapKind, run: || -> ()) needs { std.test.TrapChild, std.test.Asserts }
-fn std.r#test.expect_exit(want: i32, run: || -> ()) needs { std.test.TrapChild, std.test.Asserts }
-fn std.r#test.expect_clean(run: || -> ()) needs { std.test.TrapChild, std.test.Asserts }
-fn std.r#test.run_child(run: || -> ()) -> i32 needs { std.r#test.TrapChild } fails { std.os.Errno }
+linear struct std.test.TempDir { priv path: str, priv root: str }
+fn std.test.tmp_base_in(flavor: std.path.PathFlavor) -> str needs { std.sys.Env }
+fn std.test.tmp_root() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
+fn std.test.TempDir.new() -> std.test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
+fn std.test.TempDir.with_prefix(prefix: str) -> std.test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
+fn std.test.TempDir.new_in(base: str, prefix: str) -> std.test.TempDir needs { std.sys.Fs } fails { std.sys.IoError }
+fn std.test.TempDir.path(t: std.test.TempDir) -> str
+fn std.test.TempDir.join(t: std.test.TempDir, rel: str) -> str fails { std.sys.IoError }
+fn std.test.TempDir.close(move t: std.test.TempDir) needs { std.sys.Fs } fails { std.sys.IoError }
+fn std.test.TempDir.close_quiet(move t: std.test.TempDir) needs { std.sys.Fs }
+fn std.test.TempDir.keep(move t: std.test.TempDir) -> str
+fn std.test.with_temp_dir<T>(prefix: str, body: str -> T from { body } fails E) -> T needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E }
+fn std.test.with_temp_dir_in<T>(base: str, prefix: str, body: str -> T from { body } fails E) -> T needs { std.sys.Fs } fails { std.sys.IoError, E }
+enum std.test.TrapKind { IntegerOverflow, DivisionByZero, ShiftOutOfBounds, BoundsCheck, RequiresViolation, EnsuresViolation, ArenaOutOfMemory, StepBudgetExceeded, AssertionFailed, Utf8Boundary, HeapBudgetExceeded, CallbackOffThread, HostMemoryLimit, HostDepthLimit, BufferCopyBudgetExceeded, HostStepLimit, EmptyRead, UseAfterFree, DoubleFree, ChangeUnderView, Deadlock }
+fn std.test.TrapKind.code(k: TrapKind) -> u8
+fn std.test.TrapKind.label(k: TrapKind) -> str
+extern service std.test.TrapChild
+fn std.test.TrapChild.fork() -> i32 fails { std.os.Errno } = "fork"
+fn std.test.TrapChild.wait(pid: i32, mut status: std.sys.SpawnStatus, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+fn std.test.TrapChild.pipe(mut fds: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe"
+fn std.test.TrapChild.dup2(oldfd: i32, newfd: i32) -> i32 fails { std.os.Errno } = "dup2"
+fn std.test.TrapChild.alarm(seconds: u32) -> u32 = "alarm"
+fn std.test.wait_status(pid: i32) -> i32 needs { std.test.TrapChild } fails { std.os.Errno }
+fn std.test.child_report(run: () -> ()) -> (i32, str) needs { std.os.Libc, std.test.TrapChild } fails { std.os.Errno }
+fn std.test.expect_trap(run: () -> ()) needs { std.test.TrapChild, std.test.Asserts }
+fn std.test.expect_trap_msg(needle: str, run: () -> ()) needs { std.test.TrapChild, std.test.Asserts }
+fn std.test.expect_trap_kind(kind: TrapKind, run: () -> ()) needs { std.test.TrapChild, std.test.Asserts }
+fn std.test.expect_exit(want: i32, run: () -> ()) needs { std.test.TrapChild, std.test.Asserts }
+fn std.test.expect_clean(run: () -> ()) needs { std.test.TrapChild, std.test.Asserts }
+fn std.test.run_child(run: () -> ()) -> i32 needs { std.test.TrapChild } fails { std.os.Errno }
 fn std.text.byte(s: str, i: u64) -> u8 = @intrinsic("str_byte")
 fn std.text.len(s: str) -> u64 = @intrinsic("str_len")
 fn std.text.concat(a: str, b: str) -> str = @intrinsic("str_concat")
@@ -6356,10 +6555,10 @@ fn std.text.trim_end(s: str) -> str
 fn std.text.trim_end_view(s: str) -> view str
 fn std.text.trim_view(s: str) -> view str
 fn std.text.trim(s: str) -> str
-fn std.text.skip_bytes(s: str, from: u64, pred: |u8| -> bool) -> u64
-fn std.text.rskip_bytes(s: str, to: u64, pred: |u8| -> bool) -> u64
-fn std.text.find_byte_from(s: str, from: u64, pred: |u8| -> bool) -> Option<u64>
-fn std.text.trim_bytes(s: str, pred: |u8| -> bool) -> str
+fn std.text.skip_bytes(s: str, from: u64, pred: u8 -> bool) -> u64
+fn std.text.rskip_bytes(s: str, to: u64, pred: u8 -> bool) -> u64
+fn std.text.find_byte_from(s: str, from: u64, pred: u8 -> bool) -> Option<u64>
+fn std.text.trim_bytes(s: str, pred: u8 -> bool) -> str
 fn std.text.replace(s: str, from: str, to: str) -> str
 fn std.text.replace_ascii_byte(s: str, from: u8, to: u8) -> str requires from < 128 && to < 128
 fn std.text.repeat(s: str, n: u64) -> str
@@ -6545,6 +6744,9 @@ fn std.time.push_time(mut out: str, t: std.time.TimeOfDay)
 fn std.time.format_time(t: std.time.TimeOfDay) -> str
 fn std.time.push_civil(mut out: str, dt: std.time.DateTime, fmt: str)
 fn std.time.format_civil(dt: std.time.DateTime, fmt: str) -> str
+impl std.Show for std.time.Date
+impl std.Show for std.time.TimeOfDay
+impl std.Show for std.time.DateTime
 fn std.time.format_datetime_utc(u: std.time.DateTime) -> str
 fn std.time.format_rfc3339(t: std.time.Timestamp) -> str
 impl<A: Eq, B: Eq> Eq for (A, B)
@@ -6587,7 +6789,7 @@ fn std.text.is_alphabetic(c: std.text.Char) -> bool
 fn std.text.is_alphanumeric(c: std.text.Char) -> bool
 struct std.url.Param { key: str, value: str }
 struct std.url.Url { text: str, scheme: str, userinfo: str, host: str, port: Option<u16>, path: str, query: Option<str>, fragment: Option<str> }
-struct std.url.UrlView { text: view str, scheme: view str, userinfo: view str, host: view str, port: Option<u16>, path: view str, query: Option<view str>, fragment: Option<view str> }
+struct std.url.View { text: view str, scheme: view str, userinfo: view str, host: view str, port: Option<u16>, path: view str, query: Option<view str>, fragment: Option<view str> }
 struct std.url.Builder { priv inline: str, priv heap: buf<u8>, priv heap_len: u64, priv is_heap: bool, priv st: UrlScanState, priv err: Option<std.Malformed> }
 trait std.url.ToPart
 fn std.url.ToPart.write_url_part(v: Self, mut b: std.url.Builder)
@@ -6629,7 +6831,7 @@ fn std.url.domain_to_unicode(domain: str) -> str fails { std.Malformed }
 fn std.url.domain_to_unicode_with(domain: str, options: std.url.IdnaOptions) -> str fails { std.Malformed }
 fn std.url.parse(s: str) -> std.url.Url from {} fails { std.Malformed }
 fn std.url.parse_bytes(raw: [u8]) -> std.url.Url from {} fails { std.Malformed }
-fn std.url.parse_view(s: str) -> std.url.UrlView from { s } fails { std.Malformed }
+fn std.url.parse_view(s: str) -> std.url.View from { s } fails { std.Malformed }
 fn std.url.resolve(base: str, reference: str) -> std.url.Url from {} fails { std.Malformed }
 fn std.url.Url.resolve(base: std.url.Url, reference: str) -> std.url.Url from {} fails { std.Malformed }
 fn std.url.Url.href(u: std.url.Url) -> str from {}
@@ -6670,6 +6872,7 @@ fn std.buf.get<T>(b: buf<T>, i: u64) -> T = @intrinsic("buf_get")
 fn std.buf.set<T>(mut b: buf<T>, i: u64, move x: T) = @intrinsic("buf_set")
 fn std.buf.swap<T: ?Discard>(mut b: buf<T>, i: u64, j: u64) = @intrinsic("buf_swap")
 fn std.buf.push<T: ?Discard>(mut b: buf<T>, move x: T) = @intrinsic("buf_push")
+fn std.buf.try_push<T: ?Discard>(mut b: buf<T>, move x: T) -> std.Result<(), T> = @intrinsic("buf_push_within_cap")
 fn std.buf.one<T: ?Discard>(move x: T) -> buf<T>
 fn std.buf.reserve<T: ?Discard>(mut b: buf<T>, spare: u64)
 fn std.buf.pop<T: ?Discard>(mut b: buf<T>) -> T = @intrinsic("buf_pop")
@@ -6692,18 +6895,19 @@ fn std.Vec.push_linear<T: ?Discard>(mut v: std.Vec<T>, move x: T)
 fn std.Vec.pop_linear<T: ?Discard>(mut v: std.Vec<T>) -> T fails { std.NotFound }
 fn std.Vec.view_linear<T: ?Discard>(v: std.Vec<T>) -> [T]
 fn std.Vec.into_empty<T: ?Discard>(move v: std.Vec<T>) -> std.Result<(), std.Vec<T>>
-fn std.Vec.drain_with<T: ?Discard>(move v: std.Vec<T>, f: |move T| -> () from { f })
+fn std.Vec.drain_with<T: ?Discard>(move v: std.Vec<T>, f: (move T) -> () from { f })
 fn std.Vec.with_capacity<T: ?Discard>(cap: u64) -> std.Vec<T>
 fn std.Vec.reserve<T: ?Discard>(mut v: std.Vec<T>, spare: u64)
 fn std.Vec.with_capacity_u8(cap: u64) -> std.Vec<u8>
 fn std.Vec.reserve_u8(mut v: std.Vec<u8>, spare: u64)
 fn std.Vec.with_capacity_default<T: std.Default + ?Discard>(cap: u64) -> std.Vec<T>
 fn std.Vec.filled<T>(n: u64, move x: T) -> std.Vec<T>
-fn std.Vec.from_fn<T>(n: u64, f: |u64| -> T from { f } fails E) -> Vec<T> fails E
+fn std.Vec.from_fn<T>(n: u64, f: u64 -> T from { f } fails E) -> Vec<T> fails E
 fn std.Vec.len<T: ?Discard>(v: std.Vec<T>) -> u64
 fn std.Vec.cap<T: ?Discard>(v: std.Vec<T>) -> u64
 fn std.Vec.push<T: ?Discard>(mut v: std.Vec<T>, move x: T)
-fn std.Vec.write_zeroed_u8(mut v: std.Vec<u8>, max_add: u64, f: |mut [u8]| -> u64 fails E) -> u64 fails E
+fn std.Vec.try_push<T: ?Discard>(mut v: std.Vec<T>, move x: T) -> std.Result<(), T>
+fn std.Vec.write_zeroed_u8(mut v: std.Vec<u8>, max_add: u64, f: (mut [u8]) -> u64 fails E) -> u64 fails E
 fn std.Vec.push_bytes(mut v: std.Vec<u8>, bytes: [u8])
 fn std.buf.push_le(mut b: buf<u8>, x: u64, width: u64) requires width <= 8
 fn std.buf.push_str(mut b: buf<u8>, s: str)
@@ -6740,16 +6944,16 @@ fn std.Vec.slice<T: std.Clone>(v: std.Vec<T>, from: u64, to: u64) -> std.Vec<T>
 fn std.Vec.slice_mut<T>(mut v: std.Vec<T>, from: u64, to: u64) -> [T]
 fn std.Vec.drop_front<T>(mut v: std.Vec<T>, n: u64)
 fn std.Vec.binary_search<T: std.Ord + ?Discard>(v: std.Vec<T>, x: T) -> u64 fails { std.NotFound }
-fn std.Vec.sort_by<T>(mut v: std.Vec<T>, cmp: |T, T| -> std.Ordering fails E) fails E
+fn std.Vec.sort_by<T>(mut v: std.Vec<T>, cmp: (T, T) -> std.Ordering fails E) fails E
 fn std.Vec.sort_unstable<T: std.Ord>(mut v: std.Vec<T>)
-fn std.Vec.sort_unstable_by<T>(mut v: std.Vec<T>, cmp: |T, T| -> std.Ordering fails E) fails E
+fn std.Vec.sort_unstable_by<T>(mut v: std.Vec<T>, cmp: (T, T) -> std.Ordering fails E) fails E
 fn std.Vec.dedup<T: std.Eq>(mut v: std.Vec<T>)
-fn std.Vec.retain<T>(mut v: std.Vec<T>, keep: |T| -> bool fails E) fails E
-fn std.Vec.dedup_by<T>(mut v: std.Vec<T>, same: |T, T| -> bool fails E) fails E
+fn std.Vec.retain<T>(mut v: std.Vec<T>, keep: T -> bool fails E) fails E
+fn std.Vec.dedup_by<T>(mut v: std.Vec<T>, same: (T, T) -> bool fails E) fails E
 fn std.Vec.reverse<T: ?Discard>(mut v: std.Vec<T>)
 fn std.Vec.for_each<T: ?Discard>(v: std.Vec<T>, f: (T) -> ())
-fn std.Vec.fold<T: ?Discard, U>(v: std.Vec<T>, move init: U, f: |U, T| -> U from { f }) -> U
-fn std.Vec.map<T: ?Discard, U: ?Discard>(v: std.Vec<T>, f: |T| -> U from { f }) -> std.Vec<U>
+fn std.Vec.fold<T: ?Discard, U>(v: std.Vec<T>, move init: U, f: (U, T) -> U from { f }) -> U
+fn std.Vec.map<T: ?Discard, U: ?Discard>(v: std.Vec<T>, f: T -> U from { f }) -> std.Vec<U>
 fn std.Vec.filter<T: std.Clone>(v: std.Vec<T>, keep: (T) -> bool) -> std.Vec<T>
 fn std.Vec.find_index<T: ?Discard>(v: std.Vec<T>, pred: (T) -> bool) -> std.Option<u64>
 fn std.Vec.insert_top_k<T>(mut v: std.Vec<T>, move cand: T, limit: u64, beats: (T, T) -> bool)
@@ -6768,10 +6972,10 @@ fn std.VecDeque.back<T>(d: std.VecDeque<T>) -> Option<view T>
 fn std.VecDeque.get<T>(d: std.VecDeque<T>, idx: u64) -> Option<view T>
 fn std.VecDeque.clear<T>(mut d: std.VecDeque<T>)
 impl<T> std.Default for std.VecDeque<T>
-fn std.Vec.any<T: ?Discard>(v: Vec<T>, pred: |T| -> bool) -> bool
-fn std.Vec.all<T: ?Discard>(v: Vec<T>, pred: |T| -> bool) -> bool
-fn std.Vec.find<T: std.Clone>(v: Vec<T>, pred: |T| -> bool) -> Option<T>
-fn std.Vec.count<T: ?Discard>(v: Vec<T>, pred: |T| -> bool) -> u64
+fn std.Vec.any<T: ?Discard>(v: Vec<T>, pred: T -> bool) -> bool
+fn std.Vec.all<T: ?Discard>(v: Vec<T>, pred: T -> bool) -> bool
+fn std.Vec.find<T: std.Clone>(v: Vec<T>, pred: T -> bool) -> Option<T>
+fn std.Vec.count<T: ?Discard>(v: Vec<T>, pred: T -> bool) -> u64
 fn std.Vec.is_empty<T: ?Discard>(v: Vec<T>) -> bool
 fn std.Vec.extend<T, I: std.Iter<T>>(mut v: Vec<T>, move it: I)
 fn std.Vec.sort_u64(mut v: Vec<u64>)
@@ -6800,7 +7004,7 @@ fn std.Worklist.is_empty(w: std.Worklist) -> bool
 fn std.Worklist.clear(mut w: std.Worklist)
 impl std.Default for std.Worklist
 enum ws.Severity { Error, Warning, Advice }
-enum ws.Stage { Sig, Check, Contract, Expand, Access, Lower, Solve, Lint }
+enum ws.Stage { Load, Sig, Check, Contract, Expand, Access, Lower, Solve, Lint }
 struct ws.FileSpan { pub file: Option<str> = .None pub byte_lo: Option<u32> = .None pub byte_hi: Option<u32> = .None pub line: Option<u32> = .None pub col: Option<u32> = .None pub snippet: Option<str> = .None }
 struct ws.Diagnostic { pub code: str pub stage: Stage pub severity: Severity = .Error pub symbol: Option<str> = .None pub message: str pub span: Option<FileSpan> = .None pub notes: Vec<str> = [] pub fix: Option<str> = .None pub blocked_callers: u32 = 0 }
 struct ws.LocalVal { pub name: str, pub value: str }

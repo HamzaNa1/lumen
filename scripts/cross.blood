@@ -8,8 +8,7 @@ priv fn gcc_dir(override_name:str, file:str) -> str needs { std.sys.Env,std.sys.
     (path.rsplit_once("/") ?? { fail wire.internal("Missing MinGW search directory") }).before
 }
 
-// Blood 0.0.19 publishes Linux and macOS hosts. The compiler emits COFF-ready
-// LLVM IR for Windows. MinGW supplies the CRT and system import libraries.
+// Blood emits Windows LLVM IR. MinGW supplies the CRT and system import libraries.
 priv fn windows_executable(entry:str, dest:str) needs { Hash,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random } fails { wire.Error } {
     if !host.linux() { fail wire.bad("Cross-compile for Windows on a Linux host.") }
     let runtime = gcc_dir("LUMEN_MINGW_SYSROOT","crt2.o")?

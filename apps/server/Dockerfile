@@ -1,8 +1,8 @@
 ARG TARGETARCH
 FROM scratch AS blood-amd64
-ADD --checksum=sha256:1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz /blood.tar.gz
+ADD --checksum=sha256:f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz /blood.tar.gz
 FROM scratch AS blood-arm64
-ADD --checksum=sha256:248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90 https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-arm64.tar.gz /blood.tar.gz
+ADD --checksum=sha256:2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-arm64.tar.gz /blood.tar.gz
 FROM blood-${TARGETARCH} AS compiler
 
 FROM debian:bookworm-slim AS build

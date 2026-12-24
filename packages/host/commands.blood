@@ -70,7 +70,7 @@ pub fn suffix() -> str needs { std.sys.Random } fails { wire.Error } {
 }
 
 
-// Blood 0.0.19's descriptor-relative tree removal leaves nested directories behind on Windows.
+// Windows test fixtures can leave nested directories behind after descriptor-relative removal.
 pub fn remove_temp(path:str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !windows() { std.sys.Fs.remove_tree(path)?; return }
     if std.path.file_name_view_in(.Windows,path) is .None { fail std.sys.io(.Invalid,path) }

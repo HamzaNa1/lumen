@@ -4,7 +4,7 @@ Bug reports and ideas are welcome in [Issues](https://github.com/HamzaNa1/lumen/
 
 ## Build from source
 
-Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and put `blood` on your path. The workspace pins this version. The [Blood skill](.agents/skills/blood/SKILL.md) covers the language, compiler and standard library. When upgrading the compiler, refresh `.agents/skills/blood` from the release's `share/skill` directory and include its license.
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and put `blood` on your path. The workspace pins this version. The [Blood skill](.agents/skills/blood/SKILL.md) covers the language, compiler and standard library. When upgrading the compiler, refresh `.agents/skills/blood` from the release's `share/skill` directory and include its license.
 
 The server needs FFmpeg and ffprobe. Use a recent Clang, LLD (including `wasm-ld`), WABT, tar, curl and the development libraries for OpenSSL 3, libcurl, libuv, Argon2 and SQLite. The following packages cover Ubuntu 24.04 or later.
 
@@ -34,7 +34,7 @@ out/lumen-server
 
 Open [the web app](http://127.0.0.1:3210/web). Each checkout defaults to its own `data/`. To change the port or database, see [.env.example](.env.example). Rebuild the web app with `out/lumen-build web` and refresh the browser. The server serves `apps/web/dist` directly. Set `LUMEN_WEB_ROOT` to serve another build. `LUMEN_WEB_APP=required` makes a missing build a startup error.
 
-The build tool targets baseline CPUs for native binaries so the same package can run on older home servers. Leave `BLOOD_CPU` unset for distributable builds. Blood's own compiler has [separate host requirements](https://github.com/anomalyco/blood/tree/v0.0.19#get-started).
+The build tool targets baseline CPUs for native binaries so the same package can run on older home servers. Leave `BLOOD_CPU` unset for distributable builds. Blood's own compiler has [separate host requirements](https://github.com/anomalyco/blood/tree/v0.0.22#get-started).
 
 Recompile the build tool after changing `scripts/` or run it directly with `blood run build.main -- <command>`. Use `out/lumen-build --help` for the other targets.
 
