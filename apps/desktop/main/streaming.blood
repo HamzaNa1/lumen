@@ -1,0 +1,212 @@
+namespace desktop
+
+priv const READABLE: u32 = 64
+priv const MEDIA_TIMEOUT: i64 = 20000
+
+@derive(Copy)
+priv enum Intent {
+    Playback
+    Startup
+    Download
+    Preload
+}
+
+priv struct Transfer {
+    owner: str = ""
+    start: i64 = 0
+    end: i64 = 0
+    cursor: i64 = 0
+    intent: Intent = .Playback
+    writing: bool = false
+    ended: bool = false
+    since: i64 = 0
+    sampled: i64 = 0
+}
+
+priv fn source_for(f: Media, download: bool) -> Option<Source> {
+    for source in f.sources { if source.download == download { return .Some(source.clone()) } }
+    if !download {
+        for source in f.sources { if source.download { return .Some(source.clone()) } }
+    }
+    .None
+}
+
+priv fn transfer_for(s: State, key: str, offset: i64) -> Option<u64> {
+    s.transfers.find_index(|t| t.stage == "bytes" && t.context == key && t.media.cursor <= offset && offset < t.media.end)
+}
+
+priv fn request_range(mut s: State, key: str, start: i64, end: i64, intent: Intent) -> bool needs { js.Host } {
+    let pos = file_pos(s.store,key) ?? { return false }
+    if start < 0 || end <= start || end > s.store.files[pos].spec.sizeBytes || s.store.files[pos].changed { return false }
+    if start%s.store.chunk != 0 && !(intent is .Startup) { return false }
+    let download = intent is .Download
+    let .Some(source) = source_for(s.store.files[pos],download) else { return false }
+    if source.token.is_empty() || !source.path.starts_with("/api/v1/media/") || !safe_path(source.path) { return false }
+    let headers = "{\"Accept\":\"*/*\",\"Range\":\"bytes=$start-${end-1}\",\"Accept-Encoding\":\"identity\"}"
+    let transfer = Transfer {owner:source.owner.clone(),start,end,cursor:start,intent,since:tick_time()}
+    let t = Http { stage:"bytes",origin:s.current.origin.clone(),path:source.path.clone(),headers,media:transfer,
+        token:source.token.clone(),cert:s.current.certificate.clone(),context:key.clone(),timeout:MEDIA_TIMEOUT,limit:end-start }
+    http_send(mut s,t)
+    true
+}
+
+priv fn stop_transfer(mut s: State, id: u32, outcome: str) needs { js.Host } {
+    let i = s.transfers.find_index(|r| r.id == id) ?? { return }
+    let t = s.transfers.swap_remove(i) ?? { return }
+    drop_transfer(t,!outcome.is_empty())
+    transfer_done(mut s,t,outcome)
+}
+
+priv fn cancel_streams(mut s: State, key: str, download: bool) needs { js.Host } {
+    let i = s.transfers.len()
+    while i > 0 {
+        i -= 1
+        let t = s.transfers[i]
+        if t.stage != "bytes" || (t.media.intent is .Download) != download || t.context != key { continue }
+        let removed = s.transfers.swap_remove(i) ?? { continue }
+        drop_transfer(removed,true)
+    }
+}
+
+priv fn media_transport(mut s: State, tag: u32, id: u32, v: js.Value) needs { js.Host } {
+    let i = s.transfers.find_index(|r| r.id == id) ?? { return }
+    let key = s.transfers[i].context.clone()
+    let pos = file_pos(s.store,key) ?? { stop_transfer(mut s,id,"cancel"); return }
+    if tag == HEADERS {
+        js.roots().set("in$id",v)
+        v.on("error",ERROR,id)
+        v.on("aborted",ERROR,id)
+        let status = v.get("statusCode").int()
+        let m = s.transfers[i].media
+        if status != 206 {
+            let reason = match status { 401 | 403 => "denied",404 | 409 | 410 | 412 | 416 => "changed",_ => "network" }
+            stop_transfer(mut s,id,reason)
+            return
+        }
+        let headers = js.encode(v.get("headers"))
+        if !client.valid_range(headers,s.store.files[pos].spec,m.start,m.end) {
+            stop_transfer(mut s,id,"changed")
+            return
+        }
+        v.on("readable",READABLE,id)
+        v.on("end",END,id)
+        read_bytes(mut s,id)
+    } else if tag == END {
+        if s.transfers[i].media.writing { s.transfers[i].media.ended = true; return }
+        let complete = s.transfers[i].media.cursor == s.transfers[i].media.end
+        stop_transfer(mut s,id,if complete { "" } else { "network" })
+    } else if tag == DEADLINE || tag == ERROR {
+        stop_transfer(mut s,id,"network")
+    }
+}
+
+priv fn read_bytes(mut s: State, id: u32) needs { js.Host } {
+    let i = s.transfers.find_index(|r| r.id == id && r.stage == "bytes") ?? { return }
+    let key = s.transfers[i].context.clone()
+    let pos = file_pos(s.store,key) ?? { stop_transfer(mut s,id,"cancel"); return }
+    let m = s.transfers[i].media.clone()
+    if m.writing { return }
+    let stream = js.roots().get("in$id")
+    if !stream.ok() { return }
+    if m.cursor >= m.end {
+        if m.ended || stream.get("complete").yes() { stop_transfer(mut s,id,"") }
+        else { stream.run("read",[js.int(0)]) }
+        return
+    }
+    let chunk = m.cursor/s.store.chunk
+    let base = s.store.files[pos].disk.start(chunk)
+    let next = s.store.files[pos].disk.end(chunk)
+    if next <= m.cursor || next > m.end { stop_transfer(mut s,id,"changed"); return }
+    let n = stream.get("readableLength").int()
+    if n <= 0 { stream.run("read",[js.int(0)]); return }
+    if n > next-m.cursor { n = next-m.cursor }
+    let part = stream.call("read",[js.int(n)])
+    if !part.ok() { return }
+    if part.get("length").int() != n { stop_transfer(mut s,id,"network"); return }
+    let data = part
+    if n != next-base {
+        let pending = js.roots().get("assembly$id")
+        if !pending.ok() {
+            pending = buffer().call("alloc",[js.int(next-base)])
+            js.roots().set("assembly$id",pending)
+        }
+        if part.call("copy",[pending,js.int(m.cursor-base)]).int() != n { stop_transfer(mut s,id,"network"); return }
+        data = pending
+    }
+    let now = tick_time()
+    js.clear(s.transfers[i].timer)
+    s.transfers[i].timer = js.timer(DEADLINE,id,MEDIA_TIMEOUT)
+    s.transfers[i].media.cursor += n
+    if s.movie.key == key && s.adaptive.generation == 0 && !s.movie.converted && !s.movie.offline && (m.intent is .Playback) {
+        let received = m.cursor+n-m.start
+        let seconds = (received-m.sampled).to_f64()*s.movie.duration/s.store.files[pos].disk.size.to_f64()
+        s.transfers[i].media.sampled = s.throughput.stream(received,m.sampled,now-m.since,seconds,js.now())
+    }
+    if m.cursor+n < next {
+        if !s.bridge.readers.is_empty() { wake_readers(mut s,key) }
+        return
+    }
+    js.roots().remove("assembly$id")
+    // Only whole chunks enter the durable index. An exact index seek can start inside a chunk.
+    let prefix = if m.start > base { m.start-base } else { 0 }
+    let disk = prefix == 0 && !(m.intent is .Preload) && (s.store.files[pos].pins > 0 || s.store.cache_budget > 0)
+    let missing = !s.store.files[pos].disk.has(chunk)
+    let write = disk && missing && s.store.files[pos].denied <= js.now()
+    let download = m.intent is .Download
+    if !download || s.store.files[pos].users > 0 {
+        hold_memory(mut s.store,key,chunk,data,prefix,(m.intent is .Startup) || (m.intent is .Preload))
+    }
+    if write && write_chunk(mut s,key,chunk,data,id) {
+        s.transfers[i].media.writing = true
+        media_changed(mut s,key,"")
+        return
+    }
+    if download && missing {
+        stop_transfer(mut s,id,"space")
+        return
+    }
+    media_changed(mut s,key,"")
+    let _ = js.timer(READABLE,id,0)
+}
+
+priv fn write_finished(mut s: State, id: u32, key: str, success: bool) needs { js.Host } {
+    let pos = s.transfers.find_index(|r| r.id == id) ?? { media_changed(mut s,key,""); return }
+    s.transfers[pos].media.writing = false
+    if !success && (s.transfers[pos].media.intent is .Download) { stop_transfer(mut s,id,"space"); return }
+    media_changed(mut s,key,"")
+    read_bytes(mut s,id)
+}
+
+priv fn transfer_done(mut s: State, t: Http, outcome: str) needs { js.Host } {
+    let key = t.context.clone()
+    let pos = file_pos(s.store,key) ?? { return }
+    if t.media.intent is .Preload {
+        if key == s.warm.key { warm_step(mut s,!outcome.is_empty()) }
+        return
+    }
+    if outcome == "changed" {
+        s.store.files[pos].changed = true
+        cancel_streams(mut s,key,true)
+        cancel_streams(mut s,key,false)
+    }
+    if s.store.files[pos].discard { discard_media(mut s,key) }
+    if !outcome.is_empty() && !(t.media.intent is .Download) {
+        let waiting: Vec<u32> = []
+        for r in s.bridge.readers {
+            if r.key == key && (outcome == "changed" || (r.cursor >= t.media.start && r.cursor < t.media.end)) { waiting.push(r.id) }
+        }
+        for id in waiting { finish_reader(mut s,id,true) }
+    }
+    media_changed(mut s,key,outcome)
+    if (t.media.intent is .Download) && outcome != "" && outcome != "cancel" { wait_download(mut s,t.media.owner,outcome) }
+    else if s.downloads.active != "" { schedule_downloads(mut s) }
+}
+
+priv fn media_changed(mut s: State, key: str, outcome: str) needs { js.Host } {
+    if outcome.is_empty() {
+        bytes_arrived(mut s,key)
+        wake_readers(mut s,key)
+        let i = file_pos(s.store,key) ?? { return }
+        if s.store.files[i].disk.complete() && s.store.files[i].modified { save_media(mut s.store) }
+    }
+}

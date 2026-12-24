@@ -1,0 +1,126 @@
+namespace server
+
+priv fn item_row(conn: db.Connection, s: Session, id: str, permission: str, now: i64) -> db.Row needs { db.Native } fails { wire.Error } {
+    let row = conn.one("SELECT library_id,kind,title FROM catalog_items WHERE id=?",[id.clone()])?
+    s.require(conn,row.get("library_id"),permission,now)?
+    row
+}
+
+priv fn children(r: net.Request, conn: db.Connection, uid: str, item: str, library_id: str) -> net.Response needs { db.Native } fails { wire.Error } {
+    let limit = r.limit()?
+    let offset = offset_of(r)?
+    let rows = conn.rows("""
+        SELECT ${cards(false)} $ITEM_JOINS WHERE i.parent_id=?2 AND i.library_id=?3
+        ORDER BY i.index_number,last_number,i.sort_title,i.id LIMIT ?4 OFFSET ?5
+    """,[uid.clone(),item.clone(),library_id.clone(),"${limit+1}","$offset"])?
+    page(render_cards(conn,uid,rows)?,limit,offset,"")
+}
+
+priv fn adjacent(conn: db.Connection, uid: str, id: str) -> net.Response needs { db.Native } fails { wire.Error } {
+    let show = conn.one("""
+        SELECT CASE p.kind WHEN 'show' THEN p.id WHEN 'season' THEN p.parent_id END AS show_id
+        FROM catalog_items i LEFT JOIN catalog_items p ON i.parent_id=p.id AND p.library_id=i.library_id WHERE i.id=?
+    """,[id.clone()])?.get("show_id")
+    if show.is_empty() { return net.json(r#"{"previous":null,"next":null}"#) }
+    let series = episodes(conn,uid,[show])?
+    let index = 0u64
+    while index < series.len() && series[index].get("id") != id { index += 1 }
+    let previous = placed_at(series,neighbor(series,index,-1))
+    let next = placed_at(series,neighbor(series,index,1))
+    net.json("{\"previous\":$previous,\"next\":$next}")
+}
+
+priv fn details(conn: db.Connection, uid: str, id: str) -> net.Response needs { db.Native } fails { wire.Error } {
+    let backdrop = art_value("id","i.id",.Backdrop)
+    let hash = art_value("content_hash","i.id",.Backdrop)
+    let row = conn.one("""
+        SELECT ${cards(false)},i.overview,m.release_date,m.content_rating,m.community_rating,
+            coalesce(m.genres_json,'[]') AS genres,coalesce(m.studios_json,'[]') AS studios,coalesce(m.tags_json,'[]') AS tags,
+            coalesce(m.external_ids_json,'{}') AS external_ids,$backdrop AS backdrop,$hash AS backdrop_hash,
+            w.position_seconds,w.hidden_from_continue_watching,w.completed AS marked,
+            EXISTS(SELECT 1 FROM item_favorites WHERE user_id=?1 AND item_id=i.id) AS favorite,
+            EXISTS(SELECT 1 FROM metadata_provider_settings WHERE provider='tmdb' AND length(api_key)>0) AS configured
+        $ITEM_JOINS WHERE i.id=?2
+    """,[uid.clone(),id.clone()])?
+    let extra = """
+        "seasonYear":${row.raw("season_year")},"overview":${row.json("overview")},"durationSeconds":${row.raw("duration_seconds")},
+        "releaseDate":${row.json("release_date")},"contentRating":${row.json("content_rating")},"communityRating":${row.raw("community_rating")},
+        "genresJson":${row.json("genres")},"studiosJson":${row.json("studios")},"tagsJson":${row.json("tags")},
+        "externalIdsJson":${row.json("external_ids")},"backdropId":${row.json("backdrop")},"backdropRevision":${row.json("backdrop_hash")}
+    """
+    let series = if row.get("kind") == "episode" { episodes(conn,uid,[row.get("show_id")])? } else { [] }
+    let item = placed(row,wire.extend(card(row),extra),series)
+    let watch = if row.has("marked") {
+        std.json.encode(wire.WatchState {
+            positionSeconds:row.int("position_seconds"),completed:row.flag("marked"),
+            hiddenFromContinueWatching:row.flag("hidden_from_continue_watching")
+        })
+    } else { "null" }
+    let sources = conn.array("""
+        SELECT json_object('id',ms.id,'generation',cs.source_generation,'available',json(CASE WHEN $AVAILABLE THEN 'true' ELSE 'false' END),
+            'size',ms.file_size_bytes,'modifiedAtMs',ms.modified_at_ms)
+        $SOURCE_JOINS WHERE cs.item_id=? ORDER BY cs.is_primary DESC,ms.id
+    """,[id.clone()])?
+    net.json("""
+        {"item":$item,"sources":$sources,"watchState":$watch,
+         "isFavorite":${row.flag("favorite")},"metadataProviderConfigured":${row.flag("configured")}}
+    """)
+}
+
+priv fn mark_item(conn: db.Connection, session: Session, lib: str, id: str, body: str, now: i64) needs { db.Native } fails { wire.Error } {
+    let position = wire.number(body,"positionSeconds",wire.MAX_INT)?
+    let completed = wire.boolean(body,"completed")?
+    let offline = wire.has(body,"observedAtMs")
+    let observed = if offline { wire.number(body,"observedAtMs",wire.MAX_INT)? } else { now }
+    let at = if observed < now { observed } else { now }
+    if offline && !completed && position < 5 { return }
+    conn.run("""
+        INSERT INTO item_watch_states(user_id,item_id,position_seconds,completed,ownership_generation,manual_version,updated_at_ms)
+        SELECT ?1,i.id,?2,?3,1,1,?4 FROM catalog_items i
+        WHERE i.library_id=?5 AND (i.id=?6 OR (i.parent_id=?6 AND i.kind='episode' AND
+            EXISTS(SELECT 1 FROM catalog_items WHERE id=?6 AND kind='season')))
+        ON CONFLICT(user_id,item_id) DO UPDATE SET position_seconds=excluded.position_seconds,completed=excluded.completed,
+            hidden_from_continue_watching=0,manual_version=manual_version+1,updated_at_ms=excluded.updated_at_ms
+        WHERE ?7='0' OR item_watch_states.updated_at_ms<=excluded.updated_at_ms
+    """,[session.user.id.clone(),"$position",wire.bit(completed),"$at",lib.clone(),id.clone(),wire.bit(offline)])?
+}
+
+priv fn set_favorite(conn: db.Connection, uid: str, id: str, body: str, track: bool, now: i64) needs { db.Native } fails { wire.Error } {
+    let table = if track { "favorites" } else { "item_favorites" }
+    let field = if track { "track_id" } else { "item_id" }
+    if wire.boolean(body,"isFavorite")? {
+        conn.run("INSERT INTO $table(user_id,$field,created_at_ms) VALUES(?,?,?) ON CONFLICT DO NOTHING",[uid.clone(),id.clone(),"$now"])?
+    } else {
+        conn.run("DELETE FROM $table WHERE user_id=? AND $field=?", [uid.clone(),id.clone()])?
+    }
+}
+
+priv fn item_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    let id = r.at(3)
+    if r.parts.len() != 4 && r.parts.len() != 5 { fail wire.missing() }
+    let sub = r.at(4)
+    if wire.one_of(sub,["match","episode-order","refresh"]) { s.require_admin()?; return provider_route(r,cfg,conn,now)? }
+    if sub == "metadata" && r.method == "PATCH" {
+        s.require_admin()?
+        let body = r.json(cfg.max_body)?
+        conn.begin()?
+        errdefer conn.rollback()
+        apply_metadata(conn,id,body,"user",now)?
+        conn.commit()?
+        return ack(now)
+    }
+    let perm = if sub == "favorite" { "favorites:write" } else { "library:read" }
+    let item = item_row(conn,s,id,perm,now)?
+    let lib = item.get("library_id")
+    if r.method == "GET" {
+        if sub == "children" { return children(r,conn,s.user.id,id,lib)? }
+        if sub == "next-up" && item.get("kind") == "show" { return next_up(conn,s.user.id,lib,id)? }
+        if sub == "adjacent-episodes" { return adjacent(conn,s.user.id,id)? }
+        if sub.is_empty() { return details(conn,s.user.id,id)? }
+    }
+    if r.method == "PUT" {
+        if sub == "watch-state" { mark_item(conn,s,lib,id,r.json(cfg.max_body)?,now)?; return ack(now) }
+        if sub == "favorite" { set_favorite(conn,s.user.id,id,r.json(cfg.max_body)?,false,now)?; return ack(now) }
+    }
+    fail wire.missing()
+}

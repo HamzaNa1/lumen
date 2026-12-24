@@ -1,0 +1,45 @@
+namespace server
+
+priv fn interface(name:str, address:str, tunnel:bool) -> net.Interface {
+    net.Interface {name:name.clone(),address:address.clone(),tunnel}
+}
+
+test "dual-stack routes omit link-local interfaces and keep older desktop VPN labels" {
+    provide { std.sys.Host } {
+        let cfg = config(true)?
+        cfg.host = "::"
+        cfg.lan = ["https://lumen.home.arpa"]
+        let interfaces:Vec<net.Interface> = [
+            interface("docker0","172.17.0.1",false),interface("en0","192.168.1.50",false),
+            interface("en0","fe80::1",false),interface("en0","fd00::50",false),
+            interface("utun4","100.64.0.5",false),interface("utun4","fd7a:115c:a1e0::5",false),
+            interface("utun4","fe80::5",false),interface("utun4","169.254.1.2",false),
+            interface("wg0","10.8.0.1",false),interface("tun0","203.0.113.9",false),
+            interface("office","10.9.0.1",true),interface("ZeroTier One","172.24.0.3",false)
+        ]
+        let dual = detected_routes(cfg,interfaces,3210,false)
+        let expected = ["https://lumen.home.arpa","http://127.0.0.1:3210","http://[::1]:3210",
+            "http://192.168.1.50:3210","http://172.17.0.1:3210","http://[fd00::50]:3210",
+            "http://10.8.0.1:3210","http://10.9.0.1:3210","http://172.24.0.3:3210","http://[fd7a:115c:a1e0::5]:3210"]
+        assert dual.routes.len() == expected.len()
+        for i in 0..expected.len() {
+            assert dual.routes[i].origin == expected[i]
+            assert dual.routes[i].scope == (if i == 1 || i == 2 { "local" } else { "lan" })
+        }
+        let vpn = ["10.8.0.1","10.9.0.1","100.64.0.5","172.24.0.3","[fd7a:115c:a1e0::5]"]
+        assert dual.vpn.len() == vpn.len()
+        for i in 0..vpn.len() { assert wire.text(dual.vpn[i],"origin") == "http://${vpn[i]}:3210" }
+        cfg.lan = []
+        for address in ["10.8.0.1","169.254.1.2","100.64.0.5"] {
+            cfg.host = address.clone()
+            let one = detected_routes(cfg,interfaces,3210,false)
+            assert one.vpn.len() == 1 && wire.text(one.vpn[0],"origin") == "http://$address:3210"
+            if address == "100.64.0.5" { assert one.routes.is_empty() }
+            else { assert one.routes.len() == 1 && one.routes[0].scope == "lan" }
+        }
+        cfg.host = "0.0.0.0"
+        let secure = detected_routes(cfg,[interface("en0","192.168.1.50",false)],3211,true)
+        assert secure.routes.len() == 2 && secure.routes[0].origin == "https://127.0.0.1:3211"
+        assert secure.routes[1].origin == "https://192.168.1.50:3211"
+    }
+}

@@ -1,0 +1,101 @@
+namespace build
+
+// Generate the ES imports for js.Host. Pointer/length arguments are borrowed
+// wasm32 slices. A browser callback owns a stack frame of temporary JS handles.
+priv struct Import {
+    name: str
+    args: str
+    expression: str
+    reference: bool = false
+}
+
+priv fn bindings() -> Vec<str> {
+    let imports = [
+        Import { name:"bytes", args:"p,n", expression:"bytes(p,n).slice()", reference:true },
+        Import { name:"copy", args:"i,p,n", expression:"(bytes(p,n).set(new Uint8Array(v[i])),1)" },
+        Import { name:"string", args:"p,n", expression:"str(p,n)", reference:true },
+        Import { name:"number", args:"n", expression:"n", reference:true },
+        Import { name:"callback", args:"t,c", expression:"(...xs)=>frame(()=>v[api.dispatch(state,t,c,ref(xs))])", reference:true },
+        Import { name:"later", args:"t,c", expression:"(...xs)=>queueMicrotask(()=>frame(()=>api.dispatch(state,t,c,ref(xs))))", reference:true },
+        Import { name:"try", args:"i,p,n,a,k", expression:"(Reflect.apply(v[i][str(p,n)],v[i],args(a,k)),1)" },
+        Import { name:"read", args:"i,p,n", expression:"encoder.encodeInto(String(v[i]),bytes(p,n)).written" },
+        Import { name:"size", args:"i", expression:"encoder.encode(String(v[i])).length" },
+        Import { name:"convert", args:"i", expression:"Number(v[i])" },
+        Import { name:"test", args:"i", expression:"Boolean(v[i])" },
+        Import { name:"equal", args:"i,j", expression:"Object.is(v[i],v[j])" },
+        Import { name:"get", args:"i,p,n", expression:"v[i][str(p,n)]", reference:true },
+        Import { name:"set", args:"i,p,n,j", expression:"Reflect.set(v[i],str(p,n),v[j])" },
+        Import { name:"remove", args:"i,p,n", expression:"Reflect.deleteProperty(v[i],str(p,n))" },
+        Import { name:"call", args:"i,p,n,a,k", expression:"Reflect.apply(v[i][str(p,n)],v[i],args(a,k))", reference:true },
+        Import { name:"new", args:"i,a,k", expression:"Reflect.construct(v[i],args(a,k))", reference:true }
+    ]
+    let declarations: Vec<str> = [
+        "let api,state=0n",
+        "const v=[undefined,null,globalThis,Object.create(null),true,false]",
+        "const decoder=new TextDecoder(),encoder=new TextEncoder()",
+        "const bytes=(p,n)=>new Uint8Array(api.memory.buffer,p,n)",
+        "const str=(p,n)=>decoder.decode(bytes(p,n))",
+        "const args=(p,n)=>Array.from(new Uint32Array(api.memory.buffer,p,n),i=>v[i])",
+        "const ref=x=>x===undefined?0:x===null?1:v.push(x)-1",
+        "const frame=f=>{const n=v.length;try{return f()}finally{v.length=n}}",
+        "const env=Object.create(null)"
+    ]
+    for item in imports {
+        let out = if item.reference { "ref(${item.expression})" } else { item.expression.clone() }
+        declarations.push("env.js_${item.name}=(${item.args})=>{try{return $out}catch{return 0}}")
+    }
+    declarations
+}
+
+priv fn finish(mut declarations: Vec<str>, code: str) -> str {
+    declarations.push("api=$code")
+    declarations.push("api.__wasm_call_ctors?.()")
+    declarations.push("state=frame(()=>api.mount())")
+    std.text.join(declarations,";\n")
+}
+
+priv fn loader(path: str, page:bool) -> str {
+    let declarations = bindings()
+    let load = "WebAssembly.instantiateStreaming(fetch(${wire.quote(path)}),{env})"
+    if !page { return finish(mut declarations,"(await $load).instance.exports") }
+    let start:Vec<str> = []
+    let mount = finish(mut start,"mod.instance.exports")
+    declarations.push("const mod=await $load.catch(console.warn)")
+    declarations.push("if(mod){$mount}")
+    std.text.join(declarations,";\n")
+}
+
+priv fn module_loader(modules: Vec<str>, wasm: str) -> str { load_modules(modules,wasm,[]) }
+
+priv fn load_modules(modules: Vec<str>, wasm:str, globals:Vec<str>) -> str {
+    let declarations = bindings()
+    for i in 0..modules.len() {
+        let path = modules[i]
+        declarations.push("import * as module$i from ${wire.quote(path)}")
+        declarations.push("v[3][${wire.quote(path)}]=module$i")
+    }
+    for name in globals {
+        let key = wire.quote(name)
+        declarations.push("v[3][$key]=globalThis[$key]")
+    }
+    declarations.push("v[3].url=new URL(${wire.quote(wasm)},import.meta.url).href")
+    let bytes = "v[3]['node:fs'].readFileSync(new URL(${wire.quote(wasm)},import.meta.url))"
+    finish(mut declarations,"new WebAssembly.Instance(new WebAssembly.Module($bytes),{env}).exports")
+}
+
+priv fn sandbox_loader(modules: Vec<str>, wasm: [u8]) -> str {
+    let declarations = bindings()
+    for path in modules { declarations.push("v[3][${wire.quote(path)}]=require(${wire.quote(path)})") }
+    declarations.push("v[3].process=process")
+    let bytes = "Buffer.from('${std.enc.base64_str(wasm,.Standard)}','base64')"
+    finish(mut declarations,"new WebAssembly.Instance(new WebAssembly.Module($bytes),{env}).exports")
+}
+
+priv fn test_browser() needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    wasm("probe","probe")?
+    let declarations = bindings()
+    let encoded = std.enc.base64_str(read("out/probe.wasm")?,.Standard)
+    let bytes = "Uint8Array.from(atob('$encoded'),c=>c.charCodeAt(0))"
+    let mount = finish(mut declarations,"new WebAssembly.Instance(new WebAssembly.Module($bytes),{env}).exports")
+    host.write("out/probe.js","(()=>{\n$mount\n})()")?
+}

@@ -1,0 +1,118 @@
+namespace server
+
+priv fn ready(cfg:Config) -> net.Response needs { db.Native,std.sys.Fs } {
+    let unavailable = net.status(503,r#"{"status":"not_ready"}"#)
+    let conn = open_catalog(cfg) ?? { return unavailable }
+    defer conn.close()
+    if !(conn.exists("SELECT 1 FROM server_identity WHERE singleton=1",[]) ?? false) { return unavailable }
+    net.json(r#"{"status":"ready"}"#)
+}
+
+priv fn server_health(conn: db.Connection, cfg: Config, now: i64, connected: Vec<str>) -> net.Response needs { db.Native } fails { wire.Error } {
+    conn.script("BEGIN")?
+    errdefer conn.rollback()
+    let watcher = conn.find("SELECT state FROM jobs WHERE kind='library-watcher' ORDER BY created_at_ms DESC LIMIT 1",[])? ?? db.Row.empty()
+    let report = wire.ServerHealth {
+        asOfMs:now, checkIntervalMs:cfg.watch_interval, watcher:watcher.optional_string("state"),
+        folders:[], moreFolders:false, scans:[], playback:[], morePlayback:false, devices:[]
+    }
+    for row in conn.rows("""
+        SELECT l.name,r.path,l.is_enabled AND r.is_enabled AS enabled,s.is_available,s.last_seen_at_ms,
+            s.unavailable_reason,s.last_check_at_ms,s.last_successful_check_at_ms
+        FROM library_roots r JOIN libraries l ON l.id=r.library_id LEFT JOIN library_root_states s ON s.root_id=r.id
+        ORDER BY l.is_enabled DESC,r.is_enabled DESC,s.is_available,l.name,r.priority,r.path LIMIT 101
+    """,[])? {
+        if report.folders.len() == 100 { report.moreFolders = true; break }
+        report.folders.push(wire.FolderHealth {
+            library:row.get("name"), path:row.get("path"), enabled:row.flag("enabled"),
+            isAvailable:row.optional_bool("is_available"), lastSeenAtMs:row.optional_int("last_seen_at_ms"),
+            unavailableReason:row.optional_string("unavailable_reason"), lastCheckAtMs:row.optional_int("last_check_at_ms"),
+            lastSuccessfulCheckAtMs:row.optional_int("last_successful_check_at_ms")
+        })
+    }
+    for row in conn.rows("""
+        SELECT l.name,r.id,r.incomplete_folders,r.origin,r.mode,r.status,r.created_at_ms,r.finished_at_ms,r.stats_json
+        FROM scan_runs r JOIN libraries l ON l.id=r.library_id WHERE r.mode!='refresh' OR r.origin IS NOT NULL
+        ORDER BY r.created_at_ms DESC,r.id DESC LIMIT 10
+    """,[])? {
+        let counts: Option<wire.ScanStats> = .None
+        if (try std.json.decode<wire.ScanStats>(row.raw("stats_json"))) is .Ok(stats) && stats.valid() { counts = .Some(stats) }
+        report.scans.push(wire.ScanHealth {
+            library:row.get("name"), id:row.get("id"), incompleteFolders:row.optional_int("incomplete_folders"),
+            origin:row.optional_string("origin"), mode:row.get("mode"), status:row.get("status"),
+            createdAtMs:row.int("created_at_ms"), finishedAtMs:row.optional_int("finished_at_ms"), stats:counts
+        })
+    }
+    let signed_in = "a.revoked_at_ms IS NULL AND a.expires_at_ms>?1 AND a.last_used_at_ms>?2"
+    for row in conn.rows("""
+        SELECT p.rowid AS playback_id,u.display_name,d.name,d.platform,t.title,p.state,p.last_seen_at_ms
+        FROM playback_sessions p JOIN tracks t ON t.id=p.active_track_id JOIN devices d ON d.id=p.device_id JOIN users u ON u.id=d.user_id
+        WHERE u.is_active AND d.revoked_at_ms IS NULL AND p.closed_at_ms IS NULL AND p.expires_at_ms>?1
+        AND p.last_seen_at_ms>?3 AND p.last_seen_at_ms<=?1 AND p.state IN ('playing','paused','buffering')
+        AND EXISTS(SELECT 1 FROM auth_sessions a WHERE a.device_id=d.id AND $signed_in)
+        ORDER BY p.last_seen_at_ms DESC LIMIT 51
+    """,["$now","${now-wire.SESSION_MS}","${now-60000}"])? {
+        if report.playback.len() == 50 { report.morePlayback = true; break }
+        report.playback.push(wire.ActivePlayback {
+            key:row.int("playback_id"), viewer:row.get("display_name"), device:row.get("name"), platform:row.get("platform"),
+            title:row.get("title"), state:row.get("state"), lastSeenAtMs:row.int("last_seen_at_ms")
+        })
+    }
+    for row in conn.rows("""
+        SELECT d.id,u.display_name,d.name,d.platform,d.last_seen_at_ms
+        FROM auth_sessions a JOIN devices d ON d.id=a.device_id JOIN users u ON u.id=d.user_id
+        WHERE u.is_active AND d.revoked_at_ms IS NULL AND $signed_in AND a.id IN (SELECT value FROM json_each(?3))
+        GROUP BY d.id ORDER BY d.last_seen_at_ms DESC
+    """,["$now","${now-wire.SESSION_MS}",std.json.encode(connected)])? {
+        report.devices.push(wire.ConnectedDevice {
+            id:row.get("id"), viewer:row.get("display_name"), device:row.get("name"),
+            platform:row.get("platform"), lastSeenAtMs:row.int("last_seen_at_ms")
+        })
+    }
+    conn.commit()?
+    net.json(std.json.encode(report))
+}
+
+priv fn event_batch(conn: db.Connection, uid: str, mut cursor: i64) -> str needs { db.Native } fails { wire.Error } {
+    let lines = ""
+    for row in conn.rows("""
+        SELECT id,topic,payload_json FROM server_event_log WHERE id>? AND (user_id IS NULL OR user_id=?) ORDER BY id LIMIT 100
+    """,["$cursor",uid.clone()])? {
+        cursor = row.int("id")
+        let topic = row.get("topic")
+        if topic.contains("\n") || topic.contains("\r") { continue }
+        let payload = row.get("payload_json").replace("\r","").replace("\n","\ndata: ")
+        lines.push("id: $cursor\nevent: $topic\ndata: $payload\n\n")
+    }
+    lines
+}
+
+priv fn event_stream(r: net.Request, conn: db.Connection, cfg: Config, s: Session) -> net.Response needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    let cursor = r.integer("after",0,0,wire.MAX_INT)?
+    let acquired = shared(r,|mut state| {
+        if state.listeners >= 8 { false } else { state.listeners += 1; true }
+    })
+    if !acquired { return limited(1) }
+    defer { shared(r,|mut state| { state.listeners -= 1 }) }
+    let response = net.Response { mime: "text/event-stream; charset=utf-8", cache: "no-cache", sent: true }
+    response.add("X-Request-Id",r.request_id)
+    if !s.cookie.is_empty() { response.add("Set-Cookie",s.cookie) }
+    let batch = event_batch(conn,s.user.id,mut cursor)?
+    response.prepared = std.sys.Clock.now()
+    if !response.start_chunks(r) { return response }
+    let ping = 0i64
+    loop {
+        if !batch.is_empty() || ping == 0 {
+            if !net.chunk(r.conn,if batch.is_empty() { ": keep-alive\n\n" } else { batch.clone() }) { break }
+            ping = 15
+        }
+        std.sys.Clock.sleep(std.time.millis(1000))
+        if shared(r,|mut state| state.stopping) { break }
+        ping -= 1
+        let row = session_row(conn,s.session,server_time(cfg)) ?? { break }
+        if !row.has("id") { break }
+        batch = event_batch(conn,s.user.id,mut cursor) ?? { break }
+    }
+    let _ = net.chunk(r.conn,"")
+    response
+}

@@ -1,0 +1,298 @@
+namespace qa
+
+priv fn hold_media_child(port:str) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let n = std.num.parse_u64(port) ?? { fail wire.bad("Invalid media fixture listener.") }
+    let stream = tcp(n.to_u16())?
+    defer disconnect(move stream)
+    while receive(mut stream,pw.deadline(pw.TIMEOUT))? {}
+}
+
+priv fn await_provider(source:std.os.Fd, target:str) -> Socket needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    readable(source,end)?
+    let fd = std.sys.Net.accept(source) ?? { fail wire.bad("No request from the metadata job.") }
+    let stream = Socket {fd:move fd}
+    errdefer disconnect(move stream)
+    let query = read_through(mut stream,"\r\n\r\n",end)?
+    check(request_target(query).starts_with(target),"Expected a metadata request to $target.")?
+    move stream
+}
+
+priv fn shutdown_probe(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Net,std.sys.Poll,std.sys.Random,db.Native,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let source = listen(0)?
+    defer std.sys.Net.close_quiet(move source)
+    let port = std.sys.Net.local_port(source) ?? { fail wire.bad("Cannot check the probe child.") }
+    let exe = std.sys.Process.self_path() ?? { fail wire.bad("Cannot find the probe fixture.") }
+    start(mut lab,["LUMEN_FFPROBE_PATH=$exe","LUMEN_E2E_PROBE_PORT=$port","LUMEN_FFPROBE_TIMEOUT_MS=6000",
+        "LUMEN_SHUTDOWN_GRACE_MS=100","LUMEN_MAX_CONCURRENT_REQUESTS=1","LUMEN_TRUSTED_PROXIES=127.0.0.1"])?
+    let admin = register(mut d,lab)?
+    let movies = new_library(lab,"Movies")?
+    let _ = media(lab,movies,"Film.mp4")?
+    create_library(mut d,lab,admin,movies,"movies")?
+    let run = wire.text(post(mut d,lab,admin,"/scans",scan_request(movies,"full"))?,"runId")
+    readable(source,pw.deadline(pw.TIMEOUT))?
+    let fd = std.sys.Net.accept(source) ?? { fail wire.bad("No probe process started.") }
+    let peer = Socket {fd:move fd}
+    defer disconnect(move peer)
+    let pending_login = hold_login(mut d,lab,credentials(ADMIN,uuid()?))?
+    defer disconnect(move pending_login)
+    let end = pw.deadline(4000)
+    let .Some(srv) = (move lab.running.take()) else { fail wire.bad("Test server already stopped.") }
+    let log = srv.log_path.clone()
+    let signalled = begin_shutdown(mut srv)
+    retain_server(mut lab,move srv)
+    check(signalled,"Unable to signal the server.")?
+    while !host.read(log)?.contains("server_stopping") { pending(end,"server to begin draining")? }
+    let body = "{\"sessionId\":\"${session_id(admin)?}\"}"
+    if (try api_call(mut d,lab,admin,"POST","/auth/logout",body)) is .Ok(response) {
+        check(response.status == 503,"A draining server accepted an account change (HTTP ${response.status}).")?
+    }
+    stop(mut lab)?
+    check(!receive(mut peer,end)?,"A probe child outlived its server.")?
+    pending(end,"server to shut down before the probe timeout")?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        let job = conn.one("SELECT * FROM scan_jobs WHERE run_id=? AND operation='probe'",[run.clone()])?
+        check(job.get("status") == "queued" && job.int("attempts") == 0 && !job.has("locked_by"),"A clean restart spent a probe attempt or left a stale lease.")?
+    }
+    let provider_settings:Vec<str> = ["LUMEN_E2E_TMDB_ORIGIN=http://127.0.0.1:$port","LUMEN_SHUTDOWN_GRACE_MS=100"]
+    start(mut lab,provider_settings)?
+    let _ = scan_result(mut d,lab,admin,run,"succeeded")?
+    let _ = item_id(mut d,lab,admin,movies,"Film")?
+    let _ = api(mut d,lab,admin,"PUT","/admin/metadata-settings",r#"{"tmdbApiKey":"test-provider-key"}"#)?
+    let id = ""
+    for phase in ["search","artwork"] {
+        if phase == "artwork" {
+            start(mut lab,provider_settings)?
+            let replies = [
+                ("/3/search/movie?",r#"{"results":[{"id":42,"title":"Film"}]}"#),
+                ("/3/movie/42?",r#"{"id":42,"title":"Film","poster_path":"/poster.png"}"#)
+            ]
+            for (endpoint,reply) in replies {
+                let stream = await_provider(source,endpoint)?
+                defer disconnect(move stream)
+                respond(stream,200,"application/json",reply)?
+            }
+        }
+        let target = if phase == "search" { "/3/search/movie?" } else { "/t/p/w780/poster.png" }
+        let provider = await_provider(source,target)?
+        defer disconnect(move provider)
+        let due = pw.deadline(4000)
+        stop(mut lab)?
+        pending(due,"shutdown while waiting for provider $phase")?
+        check(!receive(mut provider,due)?,"Metadata connection survived shutdown.")?
+        let conn = connect_database(lab)?
+        defer conn.close()
+        let job = conn.one("SELECT * FROM scan_jobs WHERE operation='metadata' ORDER BY rowid DESC LIMIT 1",[])?
+        if id.is_empty() { id = job.get("id") }
+        check(job.get("id") == id && job.get("status") == "queued" && job.int("attempts") == 0 && !job.has("locked_by"),"Interrupting $phase spent a metadata attempt or left a stale lease.")?
+    }
+    let resumed = open_listener(lab.config.root,"provider",r#"{"case":"provider-movie"}"#)?
+    defer close_listener(move resumed)
+    let origin = resumed.origin.strip_suffix("/") ?? { fail wire.bad("Invalid provider URL.") }
+    start(mut lab,["LUMEN_E2E_TMDB_ORIGIN=$origin"])?
+    settled(mut d,lab,admin)?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let job = conn.one("SELECT * FROM scan_jobs WHERE id=?",[id])?
+    check(job.get("status") == "succeeded" && job.int("attempts") == 1,"The interrupted metadata job failed to resume.")?
+}
+
+priv fn dead_worker(mut d:pw.Driver, mut lab:Lab, attempts:i64) needs { std.sys.Random,db.Native,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    stop(mut lab)?
+    let run = uuid()?
+    let job = uuid()?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.run("INSERT INTO scan_runs(id,library_id,mode,status,created_at_ms,started_at_ms) VALUES(?,?,'incremental','running',1,1)",[run.clone(),movies.id.clone()])?
+        conn.run("""
+            INSERT INTO scan_jobs(id,run_id,dedupe_key,operation,status,attempts,max_attempts,available_at_ms,started_at_ms,locked_at_ms,locked_by)
+            VALUES(?,?,?,'discover','running',?,3,1,1,1,'dead-worker')
+            """,[job.clone(),run.clone(),"discover:${movies.root}","$attempts"])?
+    }
+    start(mut lab,[])?
+    let _ = scan_result(mut d,lab,token,run,if attempts == 1 { "succeeded" } else { "failed" })?
+    let row = found(get(mut d,lab,token,"/scans/$run/jobs")?,"id",job)?
+    check(wire.integer(row,"attempts") >= attempts && wire.integer(row,"finishedAtMs") > 0 && wire.field(row,"lockedBy") == "null","Dead scanner did not release its lease.")?
+    let _ = only(items(mut d,lab,token,movies)?)?
+    let _ = scan(mut d,lab,token,movies)?
+}
+
+priv fn checked(mut d:pw.Driver, lab:Lab, token:str, last:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        let h = server_health(mut d,lab,token)?
+        if wire.integer(at(h,"folders.0"),"lastCheckAtMs") > last { return h }
+        pending(until,"a scheduled check")?
+    }
+}
+
+priv fn offline_root(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Process, std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    expect_json(server_health(mut d,lab,token)?,r#"{"folders":[{"lastSuccessfulCheckAtMs":null}]}"#)?
+    advance(mut lab,61000)?
+    let first = checked(mut d,lab,token,0)?
+    expect_json(first,r#"{"scans":[{"origin":"manual","mode":"incremental","stats":{"new":1}}]}"#)?
+    let successful = wire.integer(at(first,"folders.0"),"lastSuccessfulCheckAtMs")
+    check(successful > 0,"No successful folder check.")?
+    let before = items(mut d,lab,token,lib)?
+    let offline = "${lib.path}-offline"
+    move_path(lib.path,offline)?
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    expect_json(items(mut d,lab,token,lib)?,before)?
+    expect_json(get(mut d,lab,token,"/libraries/${lib.id}/roots")?,r#"[{"isAvailable":false}]"#)?
+    let status = server_health(mut d,lab,token)?
+    expect_json(status,"{\"folders\":[{\"isAvailable\":false,\"lastSuccessfulCheckAtMs\":$successful}]}")?
+    expect_json(at(status,"scans.0"),r#"{"origin":"manual","incompleteFolders":1}"#)?
+    advance(mut lab,61000)?
+    let next = checked(mut d,lab,token,wire.integer(at(first,"folders.0"),"lastCheckAtMs"))?
+    check(wire.integer(at(next,"folders.0"),"lastSuccessfulCheckAtMs") == successful,"Unavailable folder was recorded as a successful check.")?
+    move_path(offline,lib.path)?
+    let _ = scan(mut d,lab,token,lib)?
+    expect_json(items(mut d,lab,token,lib)?,before)?
+    expect_json(server_health(mut d,lab,token)?,r#"{"folders":[{"isAvailable":true,"unavailableReason":null}]}"#)?
+    let other = library(mut d,lab,token,"movies",["Other.mp4"])?
+    let _ = api(mut d,lab,token,"DELETE","/roots/${lib.root}","")?
+    expect_json(items(mut d,lab,token,lib)?,"[]")?
+    let _ = only(items(mut d,lab,token,other)?)?
+}
+
+priv fn wait_titles(mut d:pw.Driver, lab:Lab, token:str, lib:Library, expected:Vec<str>) needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(15000)
+    loop {
+        let titles:Vec<str> = []
+        for item in wire.elements(items(mut d,lab,token,lib)?) { titles.push(wire.text(item,"title")) }
+        titles.sort()
+        if std.json.encode(titles) == std.json.encode(expected) { return }
+        pending(until,"the watcher to find ${std.json.encode(expected)}")?
+    }
+}
+
+priv fn watcher(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["First.mp4"])?
+    stop(mut lab)?
+    start(mut lab,["LUMEN_LIBRARY_WATCH_INTERVAL_MS=1000"])?
+    let _ = media(lab,lib,"Second.mp4")?
+    advance(mut lab,60000)?
+    wait_titles(mut d,lab,token,lib,["First","Second"])?
+    let runs = wire.field(server_health(mut d,lab,token)?,"scans")
+    expect_json(found(runs,"origin","scheduled")?,r#"{"stats":{"new":1}}"#)?
+    let _ = found(runs,"origin","manual")?
+    host.remove_file(std.path.join(lib.path,"First.mp4"))?
+    host.write(std.path.join(lib.path,"keep.txt"),"The drive is still mounted.")?
+    advance(mut lab,1000)?
+    wait_titles(mut d,lab,token,lib,["Second"])?
+}
+
+priv fn scan_stats(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,db.Native,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let before = scan(mut d,lab,token,lib)?
+    let stats = wire.field(before,"stats")
+    expect_json(stats,r#"{"discovered":1,"unchanged":1,"skipped":1}"#)?
+    let id = id_of(before)?
+    let records = finish(mut lab)?
+    let started = false
+    let completed = false
+    for row in records.split("\n") {
+        if wire.text(row,"runId") != id || wire.text(row,"operation") != "discover" { continue }
+        if wire.text(row,"event") == "job_started" { started = true }
+        if wire.text(row,"event") == "job_succeeded" && number(row,"durationMs") >= 0.0 { completed = true }
+    }
+    check(started && completed && !records.contains(lib.path),"Debug logs must identify a discovery attempt and outcome without its private path.")?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        let sql = "SELECT stats_json FROM scan_runs WHERE id=?"
+        expect_json(conn.one(sql,[id.clone()])?.get("stats_json"),stats)?
+        conn.script("DELETE FROM media_sources")?
+        expect_json(conn.one(sql,[id.clone()])?.get("stats_json"),stats)?
+    }
+    start(mut lab,[])?
+    expect_json(wire.field(get(mut d,lab,token,"/scans/$id")?,"stats"),stats)?
+}
+
+priv fn unreadable(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,db.Native,std.sys.Clock,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["First.mp4","private/Hidden.mp4","Second.mp4"])?
+    let path = movies.path
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let private = "$path/private"
+    host.run(["chmod","0000",private.clone()])?
+    defer { host.run(["chmod","0700",private.clone()]) ?? () }
+    let run = scan(mut d,lab,token,movies)?
+    expect_json(run,r#"{"stats":{"missing":0,"unchanged":2,"discovered":2}}"#)?
+    check(conn.one("SELECT count(*) n FROM media_sources",[])?.int("n") == 3,"Unreadable subfolder was removed.")?
+    expect_json(get(mut d,lab,token,"/libraries/${movies.id}/roots")?,r#"[{"isAvailable":true}]"#)?
+    move_path("$path/First.mp4","${lab.config.root}/held.mp4")?
+    std.sys.Fs.symlink("$path/Second.mp4","$path/First.mp4") ?? { fail wire.bad("Cannot replace fixture with symlink.") }
+    expect_json(scan(mut d,lab,token,movies)?,r#"{"stats":{"missing":1,"discovered":1}}"#)?
+    let names = conn.values("SELECT relative_path FROM media_sources ORDER BY relative_path",[])?
+    check(std.text.join(names,",") == "Second.mp4,private/Hidden.mp4","Symlink kept an obsolete source.")?
+}
+
+priv fn offline_move(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,db.Native,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let destination = std.path.join(lab.config.root,"other")
+    host.ensure_dir(destination)?
+    let root = uuid()?
+    let body = """
+    {"id":"$root","libraryId":"${movies.id}","path":${wire.quote(destination)},"priority":1}
+    """
+    let _ = post(mut d,lab,token,"/libraries/${movies.id}/roots",body)?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let original = conn.one("SELECT id FROM media_sources",[])?.get("id")
+    let offline = "${movies.path}-offline"
+    move_path(movies.path,offline)?
+    move_path("$offline/Film.mp4","$destination/Film.mp4")?
+    expect_json(scan(mut d,lab,token,movies)?,r#"{"stats":{"missing":0,"moved":0,"new":1}}"#)?
+    check(conn.one("SELECT root_id FROM media_sources WHERE id=?",[original])?.get("root_id") == movies.root,"Move stole a source under an unmounted root.")?
+    check(conn.one("SELECT count(*) n FROM media_sources",[])?.int("n") == 2,"Movie under the available root was not indexed.")?
+    check(!conn.one("SELECT is_available FROM library_root_states WHERE root_id=?",[movies.root.clone()])?.flag("is_available"),"Disconnected root marked available.")?
+}
+
+priv fn legacy_move(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,db.Native,std.sys.Clock,std.sys.Fs,std.sys.Process,std.sys.Env } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let item = item_id(mut d,lab,token,lib,"Film")?
+    watch(mut d,lab,token,item,7,false)?
+    stop(mut lab)?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.script("UPDATE media_sources SET device=NULL")?
+    }
+    move_path("${lib.path}/Film.mp4","${lib.path}/Renamed.mp4")?
+    start(mut lab,[])?
+    expect_json(scan(mut d,lab,token,lib)?,r#"{"stats":{"moved":1,"missing":0,"probesEnqueued":0}}"#)?
+    expect_json(detail(mut d,lab,token,item)?,r#"{"watchState":{"positionSeconds":7}}"#)?
+}
+
+priv fn two_workers(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,db.Native,std.sys.Clock,std.sys.Fs,std.sys.Process,std.sys.Env } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",[])?
+    let other = spawn_server(lab.config,[])?
+    defer { let _ = stop_server(move other) }
+    check(other.origin != lab.origin,"Workers require separate listeners.")?
+    for i in 0..12u64 { let _ = media(lab,lib,"Film $i.mp4")? }
+    let run = scan(mut d,lab,token,lib)?
+    expect_json(run,r#"{"stats":{"new":12,"probesEnqueued":12}}"#)?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let count = conn.one("""
+        SELECT count(*) n FROM scan_jobs
+        WHERE run_id=? AND status='succeeded' AND attempts=1 AND locked_by IS NULL
+        """,[id_of(run)?])?
+    check(count.int("n") == 13,"Two workers interfered with the same discovery or probe.")?
+    check(wire.elements(items(mut d,lab,token,lib)?).len() == 12,"Concurrent probes dropped an item.")?
+    clean(conn)?
+}

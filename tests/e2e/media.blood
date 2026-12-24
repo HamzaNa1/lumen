@@ -1,0 +1,105 @@
+namespace qa
+
+priv struct Library {
+    id:str
+    path:str
+    root:str
+    name:str
+}
+
+priv fn new_library(lab:Lab, name:str) -> Library needs { std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let id = uuid()?
+    let path = std.path.join(lab.config.root,"library-$id")
+    host.ensure_dir(path)?
+    Library {id,path,root:uuid()?,name:name.clone()}
+}
+
+priv fn copy_fixture(root:str, filename:str, fixture:str) -> str needs { std.sys.Fs } fails { wire.Error } {
+    let path = std.path.join(root,filename)
+    host.ensure_dir(std.path.parent(path) ?? root)?
+    host.copy_file("tests/fixtures/$fixture",path)?
+    path
+}
+
+priv fn media(lab:Lab, lib:Library, name:str) -> str needs { std.sys.Fs } fails { wire.Error } {
+    if lab.config.project == "firefox" || lab.config.project == "webkit" {
+        let path = (name.rsplit_once(".") ?? { fail wire.bad("Missing media extension.") }).before
+        return copy_fixture(lib.path,"$path.webm","playback.webm")?
+    }
+    copy_fixture(lib.path,name,"playback.mp4")?
+}
+
+priv fn create_library(mut d:pw.Driver, lab:Lab, token:str, lib:Library, kind:str) needs { std.sys.Clock } fails { wire.Error } {
+    let library = """
+    {"id":"${lib.id}","slug":"${lib.id}","name":${wire.quote(lib.name)},"kind":"$kind"}
+    """
+    let root = """
+    {"id":"${lib.root}","libraryId":"${lib.id}","path":${wire.quote(lib.path)},"priority":0}
+    """
+    api_call(mut d,lab,token,"POST","/libraries",library)?.require(201)?
+    api_call(mut d,lab,token,"POST","/libraries/${lib.id}/roots",root)?.require(201)?
+}
+
+priv fn scan_request(lib:Library, mode:str) -> str {
+    "{\"libraryId\":\"${lib.id}\",\"mode\":\"$mode\"}"
+}
+
+priv fn scan_result(mut d:pw.Driver, lab:Lab, token:str, id:str, state:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(30000)
+    loop {
+        let run = get(mut d,lab,token,"/scans/$id")?
+        let status = wire.text(run,"status")
+        if status == state { return run }
+        if wire.one_of(status,["failed","cancelled","succeeded"]) { fail wire.bad("Scan $id finished with status $status, expected $state.") }
+        pending(until,"scan $id ($status)")?
+    }
+}
+
+priv fn scan_mode(mut d:pw.Driver, lab:Lab, token:str, lib:Library, mode:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(30000)
+    let run = ""
+    loop {
+        let response = api_call(mut d,lab,token,"POST","/scans",scan_request(lib,mode))?
+        if response.status == 409 && (response.text() ?? "").contains("already running") {
+            pending(until,"active scan on ${lib.id} to finish")?
+            continue
+        }
+        response.require(202)?
+        run = wire.text(response.json()?,"runId")
+        break
+    }
+    scan_result(mut d,lab,token,run,"succeeded")?
+}
+
+priv fn scan(mut d:pw.Driver, lab:Lab, token:str, lib:Library) -> str needs { std.sys.Clock } fails { wire.Error } {
+    scan_mode(mut d,lab,token,lib,"incremental")?
+}
+
+priv fn library(mut d:pw.Driver, lab:Lab, token:str, kind:str, files:Vec<str>) -> Library needs { std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let lib = new_library(lab,kind)?
+    for file in files { let _ = media(lab,lib,file)? }
+    create_library(mut d,lab,token,lib,kind)?
+    let _ = scan(mut d,lab,token,lib)?
+    lib
+}
+
+priv fn items(mut d:pw.Driver, lab:Lab, token:str, lib:Library) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let result = get(mut d,lab,token,"/items?libraryId=${lib.id}&limit=100")?
+    wire.field(result,"items")
+}
+
+priv fn detail(mut d:pw.Driver, lab:Lab, token:str, item:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    get(mut d,lab,token,"/items/$item")?
+}
+
+priv fn item_id(mut d:pw.Driver, lab:Lab, token:str, lib:Library, title:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    id_of(found(items(mut d,lab,token,lib)?,"title",title)?)?
+}
+
+priv fn play(mut d:pw.Driver, lab:Lab, token:str, item:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    post(mut d,lab,token,"/playback/sessions","{\"trackId\":\"$item\"}")?
+}
+
+priv fn watch(mut d:pw.Driver, lab:Lab, token:str, item:str, position:i64, completed:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = api(mut d,lab,token,"PUT","/items/$item/watch-state","{\"positionSeconds\":$position,\"completed\":$completed}")?
+}

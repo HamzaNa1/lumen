@@ -1,0 +1,28 @@
+namespace wire
+
+@derive(std.Json)
+pub struct JobLogEntry {
+    id: str
+    runId: str
+    libraryId: str
+    libraryName: str
+    mode: str
+    operation: str
+    status: str
+    attempts: i64
+    maxAttempts: i64
+    availableAtMs: i64
+    startedAtMs: Option<i64>
+    finishedAtMs: Option<i64>
+    errorCode: Option<str>
+    errorMessage: Option<str>
+}
+
+pub fn job_history(body: str) -> Option<Vec<JobLogEntry>> {
+    let list = std.json.decode<Vec<JobLogEntry>>(body) ?? { return .None }
+    for job in list {
+        if !uuid(job.runId) || !uuid(job.id) || !uuid(job.libraryId) ||
+            job.operation.is_empty() || job.attempts < 0 || job.maxAttempts < 1 { return .None }
+    }
+    .Some(move list)
+}

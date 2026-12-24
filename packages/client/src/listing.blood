@@ -1,0 +1,67 @@
+namespace client
+
+// Keep the response order for display and a separate index to merge overlapping pages.
+pub struct Listing {
+    version: u64 = 0
+    cursor: str = ""
+    items: Vec<str> = []
+    index: std.BTreeMap<str,u64> = std.BTreeMap.new()
+    bytes: u64 = 0
+}
+
+pub fn listing_key(key:str) -> bool { key.starts_with("/items?") || key.starts_with("/search?") }
+
+pub fn Listing.read(page:Listing, id:str) -> str {
+    let pos = page.index.get_cloned(id) ?? { return "" }
+    page.items[pos].clone()
+}
+
+pub fn Listing.add(mut page:Listing, body:str) {
+    let before = page.items.len()
+    for row in move wire.elements(wire.field(body,"items")) {
+        let id = wire.text(row,"id")
+        if id.is_empty() || page.index.contains(id) { continue }
+        page.bytes += row.len()+id.len()
+        page.index.insert(id,page.items.len())
+        page.items.push(row)
+    }
+    let next = wire.text(body,"nextCursor")
+    page.cursor = if before == page.items.len() || next == page.cursor { "" } else { next }
+}
+
+pub fn Cache.count(cache:Cache, key:str) -> u64 {
+    for e in cache.entries { if e.key == key { return e.listing.items.len() } }
+    0
+}
+
+pub fn Cache.cursor(cache:Cache, key:str) -> str {
+    for e in cache.entries { if e.key == key { return e.listing.cursor.clone() } }
+    ""
+}
+
+pub fn Cache.append(mut cache:Cache, key:str, page:str, now:i64) -> bool {
+    let entry = take_entry(mut cache,key) ?? { return false }
+    if entry.listing.cursor.is_empty() || entry.weight()+page.len() > CACHE_LIMIT {
+        cache.store(move entry)
+        return false
+    }
+    entry.listing.add(page)
+    entry.time = now
+    entry.status = 200
+    entry.error = ""
+    cache.store(move entry)
+    true
+}
+
+pub fn Cache.progress(mut cache:Cache, id:str, completed:bool, position:i64) {
+    let resume = if completed || position <= 0 { "null" } else { "$position" }
+    for entry in mut cache.entries {
+        if !listing_key(entry.key) { continue }
+        let .Some(pos) = entry.listing.index.get_cloned(id) else { continue }
+        let item = wire.overlay(entry.listing.items[pos],"{\"completed\":$completed,\"resumePositionSeconds\":$resume}")
+        let old = entry.listing.items[pos].len()
+        entry.listing.bytes = entry.listing.bytes-old+item.len()
+        entry.listing.items[pos] = item
+    }
+    count_bytes(mut cache)
+}

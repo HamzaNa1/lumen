@@ -1,0 +1,192 @@
+namespace server
+
+priv const PLAYBACK_LIFETIME: i64 = 3600000
+
+priv fn require_device(conn: db.Connection, s: Session) needs { db.Native } fails { wire.Error } {
+    if !conn.exists("SELECT 1 FROM devices WHERE id=? AND user_id=? AND revoked_at_ms IS NULL",[s.device.clone(),s.user.id.clone()])? {
+        fail wire.forbidden()
+    }
+}
+
+priv fn grant_playback(conn: db.Connection, session: str, track: str, expiry: i64) needs { db.Native } fails { wire.Error } {
+    conn.run("""
+        INSERT INTO playback_grants(id,session_id,track_id,expires_at_ms) VALUES(?,?,?,?)
+        ON CONFLICT(session_id,track_id) DO UPDATE SET expires_at_ms=excluded.expires_at_ms
+    """,[db.uuid()?,session.clone(),track.clone(),"$expiry"])?
+}
+
+priv fn start_playback(conn: db.Connection, s: Session, body: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    require_device(conn,s)?
+    let item = wire.id(body,"trackId")?
+    let track = playable_track(conn,s,item,now,body)?
+    let id = db.uuid()?
+    let token = db.token()?
+    let expiry = now + PLAYBACK_LIFETIME
+    conn.run("""
+        INSERT INTO playback_sessions(id,user_id,device_id,state,grant_token_hash,active_track_id,started_at_ms,last_seen_at_ms,expires_at_ms)
+        VALUES(?1,?2,?3,'paused',?4,?5,?6,?6,?7)
+    """,[id.clone(),s.user.id.clone(),s.device.clone(),db.digest(token)?,track.get("id"),"$now","$expiry"])?
+    conn.run("""
+        INSERT INTO server_playback_watch_versions(session_id,track_id,item_id,manual_version)
+        SELECT ?1,?2,i.id,coalesce(w.manual_version,0) FROM catalog_items i
+        LEFT JOIN item_watch_states w ON w.item_id=i.id AND w.user_id=?3 WHERE i.id=?4
+    """,[id.clone(),track.get("id"),s.user.id.clone(),track.get("item")])?
+    grant_playback(conn,id,track.get("id"),expiry)?
+    let playable = describe_track(conn,s.user.id,track)?
+    let settings = transcoding(conn)?
+    let adaptive = wire.adaptive(settings)
+    net.status(201,wire.extend(playable,"""
+        "sessionId":"$id","itemId":"$item","sourceGeneration":1,"streamUrl":"/api/v1/media/${track.get("id")}",
+        "grantToken":"$token","grantExpiresInSeconds":${PLAYBACK_LIFETIME/1000},"mode":"DirectPlay","adaptive":$adaptive
+    """))
+}
+
+priv fn playback_session(conn: db.Connection, s: Session, id: str, now: i64) -> db.Row needs { db.Native } fails { wire.Error } {
+    let row = conn.one("SELECT * FROM playback_sessions WHERE id=?", [id.clone()])?
+    if row.get("user_id") != s.user.id { fail wire.forbidden() }
+    if row.has("closed_at_ms") || row.int("expires_at_ms") <= now { fail wire.conflict("Playback session is closed") }
+    row
+}
+
+priv fn preload(conn: db.Connection, s: Session, session: db.Row, body: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    if !session.has("active_track_id") { fail wire.conflict("Nothing is playing in this session") }
+    let item = wire.id(body,"itemId")?
+    let track = playable_track(conn,s,item,now,"")?
+    conn.run("DELETE FROM playback_grants WHERE session_id=? AND track_id NOT IN (?,?)",
+        [session.get("id"),session.get("active_track_id"),track.get("id")])?
+    grant_playback(conn,session.get("id"),track.get("id"),session.int("expires_at_ms"))?
+    net.json("""
+        {"itemId":"$item","sourceId":${track.json("source_id")},"streamPath":"/api/v1/media/${track.get("id")}",
+        "durationSeconds":${duration_seconds(track)},"media":${describe_media(conn,track)?}}
+    """)
+}
+
+priv fn permitted(conn: db.Connection, s: Session, library: str, now: i64) -> bool needs { db.Native } fails { wire.Error } {
+    try {
+        s.require(conn,library,"playback:control",now)?
+        true
+    } catch { wire.Error { status, message, code } => {
+        if status != 403 { fail wire.Error { status,message,code } }
+        false
+    } }
+}
+
+priv fn heartbeat(conn: db.Connection, s: Session, session: db.Row, body: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    let state = wire.text(body,"state")
+    if !wire.one_of(state,["idle","playing","paused","buffering","ended","error"]) || !wire.has(body,"activeTrackId") {
+        fail wire.bad("Invalid heartbeat")
+    }
+    let error = wire.text(body,"errorCode")
+    if wire.field(body,"errorCode") != "null" && error.is_empty() { fail wire.bad("Invalid error code") }
+    for i in 0..error.len() {
+        let c = error.byte(i)
+        if c != '_' && !wire.digit(c) && !(c >= 'A' && c <= 'Z') { fail wire.bad("Invalid error code") }
+    }
+    let id = session.get("id")
+    let previous = session.get("active_track_id")
+    let active = ""
+    if wire.field(body,"activeTrackId") != "null" {
+        let track = resolve_track(conn,wire.id(body,"activeTrackId")?,previous)?
+        s.require(conn,track.get("library_id"),"playback:control",now)?
+        active = track.get("id")
+    }
+    let idle = active.is_empty() && !previous.is_empty()
+    for row in conn.rows("""
+        SELECT g.id,g.track_id,t.library_id FROM playback_grants g JOIN tracks t ON t.id=g.track_id WHERE g.session_id=?
+    """,[id.clone()])? {
+        let key = row.get("track_id")
+        if key == active || key == previous {
+            s.require(conn,row.get("library_id"),"playback:control",now)?
+        } else if idle || !permitted(conn,s,row.get("library_id"),now)? {
+            conn.run("DELETE FROM playback_grants WHERE id=?",[row.get("id")])?
+        }
+    }
+    let expiry = now + PLAYBACK_LIFETIME
+    let row = conn.one("""
+        UPDATE playback_sessions SET state=?,active_track_id=nullif(?,''),last_seen_at_ms=max(last_seen_at_ms,CAST(? AS INTEGER)),
+        expires_at_ms=max(expires_at_ms,CAST(? AS INTEGER)),error_code=nullif(?,'') WHERE id=? RETURNING *
+    """,[state,active,"$now","$expiry",error,id.clone()])?
+    conn.run("UPDATE playback_grants SET expires_at_ms=? WHERE session_id=? AND expires_at_ms>?",[row.get("expires_at_ms"),id,"$now"])?
+    net.json("""
+        {"id":${row.json("id")},"userId":${row.json("user_id")},"deviceId":${row.json("device_id")},"state":${row.json("state")},
+        "activeTrackId":${row.json("active_track_id")},"startedAtMs":${row.raw("started_at_ms")},"lastSeenAtMs":${row.raw("last_seen_at_ms")},
+        "expiresAtMs":${row.raw("expires_at_ms")},"closedAtMs":null,"errorCode":${row.json("error_code")}}
+    """)
+}
+
+priv fn report_progress(conn: db.Connection, s: Session, session: db.Row, body: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    let report = wire.progress_report(body)?
+    let position = report.positionMs
+    let seq = report.sequence
+    let duration = if report.durationMs is .Some(total) { total } else { -1i64 }
+    let track = resolve_track(conn,report.trackId,session.get("active_track_id"))?
+    s.require(conn,track.get("library_id"),"playback:control",now)?
+    let id = session.get("id")
+    let key = track.get("id")
+    let changed = conn.exec("""
+        INSERT INTO server_playback_sequences(session_id,track_id,sequence) VALUES(?,?,?)
+        ON CONFLICT(session_id,track_id) DO UPDATE SET sequence=excluded.sequence WHERE excluded.sequence>sequence
+    """,[id.clone(),key.clone(),"$seq"])?
+    if changed > 0 {
+        conn.run("""
+            INSERT INTO playback_progress(session_id,track_id,position_ms,duration_ms,updated_at_ms)
+            VALUES(?,?,?,nullif(?,'-1'),?) ON CONFLICT(session_id,track_id) DO UPDATE SET
+            position_ms=excluded.position_ms,duration_ms=excluded.duration_ms,updated_at_ms=excluded.updated_at_ms
+        """,[id.clone(),key.clone(),"$position","$duration","$now"])?
+        let completed = wire.complete(position,duration)
+        if wire.save_progress(position,completed) {
+            conn.run("""
+                INSERT INTO item_watch_states(user_id,item_id,position_seconds,completed,ownership_generation,manual_version,updated_at_ms)
+                SELECT ?,item_id,?,?,1,manual_version,? FROM server_playback_watch_versions WHERE session_id=? AND track_id=?
+                ON CONFLICT(user_id,item_id) DO UPDATE SET position_seconds=excluded.position_seconds,completed=excluded.completed,
+                hidden_from_continue_watching=0,updated_at_ms=excluded.updated_at_ms WHERE manual_version=excluded.manual_version
+            """,[s.user.id.clone(),"${(position+500)/1000}",wire.bit(completed),"$now",id.clone(),key.clone()])?
+        }
+    }
+    let row = conn.one("SELECT * FROM playback_progress WHERE session_id=? AND track_id=?",[id.clone(),key.clone()])?
+    net.json("""
+        {"sessionId":"$id","trackId":"$key","positionMs":${row.raw("position_ms")},"durationMs":${row.raw("duration_ms")},
+        "updatedAtMs":${row.raw("updated_at_ms")}}
+    """)
+}
+
+priv fn playback_action(r: net.Request, conn: db.Connection, s: Session, body: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    let id = r.at(4)
+    if r.path == "/api/v1/playback/sessions" && r.method == "POST" { return start_playback(conn,s,body,now)? }
+    if !wire.uuid(id) { fail wire.missing() }
+    if r.parts.len() != 6 { fail wire.missing() }
+    let session = playback_session(conn,s,id,now)?
+    if r.method == "PUT" && r.at(5) == "track-choice" { return save_choice(conn,s,session,body,now)? }
+    if r.method != "POST" { fail wire.missing() }
+    match r.at(5) {
+        "progress" | "finish" => report_progress(conn,s,session,body,now)?,
+        "heartbeat" => heartbeat(conn,s,session,body,now)?,
+        "preload" => preload(conn,s,session,body,now)?,
+        _ => { fail wire.missing() }
+    }
+}
+
+priv fn mark_closed(conn:db.Connection, id:str, user:str, now:i64) -> bool needs { db.Native } fails { wire.Error } {
+    let count = conn.exec("""
+        UPDATE playback_sessions SET state='ended',closed_at_ms=max(started_at_ms,CAST(?1 AS INTEGER)),last_seen_at_ms=max(started_at_ms,CAST(?1 AS INTEGER))
+        WHERE id=?2 AND user_id=?3 AND closed_at_ms IS NULL AND expires_at_ms>?1
+    """,["$now",id.clone(),user.clone()])?
+    count == 1
+}
+
+priv fn playback_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http, std.sys.Fs } fails { wire.Error } {
+    let id = r.at(4)
+    if r.method == "DELETE" {
+        if r.parts.len() != 5 || !wire.uuid(id) { fail wire.missing() }
+        if mark_closed(conn,id,s.user.id,now)? { cancel_encoders(r,id,s.user.id); clear_segments(r,id) }
+        return ack(now)
+    }
+    let body = r.json(cfg.max_body)?
+    conn.begin()?
+    errdefer conn.rollback()
+    let response = playback_action(r,conn,s,body,now)?
+    let finish = r.at(5) == "finish" && mark_closed(conn,id,s.user.id,now)?
+    conn.commit()?
+    if finish { cancel_encoders(r,id,s.user.id); clear_segments(r,id) }
+    response
+}

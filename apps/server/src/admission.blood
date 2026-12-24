@@ -1,0 +1,222 @@
+namespace server
+
+@derive(Copy)
+priv struct Window {
+    until: i64 = 0
+    count: i64 = 0
+}
+
+@derive(Copy)
+priv struct Budget {
+    active: i64 = 0
+    api: Window = Window {}
+    login: Window = Window {}
+    credit: i64 = 0
+    updated: i64 = 0
+    discard: i64 = 0
+}
+
+priv struct Limiter {
+    swept: i64 = 0
+    entries: std.SecureMap<str,Budget>
+}
+
+priv fn limiter() -> Limiter needs { std.sys.Random } fails { wire.Error } {
+    let entries: std.SecureMap<str,Budget> = std.SecureMap.new() ?? { fail wire.internal("Cannot seed request limiter") }
+    Limiter { entries }
+}
+
+priv struct Limits {
+    api: Limiter
+    web: Limiter
+    watch: Limiter
+    peers: Limiter
+    users: Limiter
+    sessions: Limiter
+}
+
+priv fn limits() -> Limits needs { std.sys.Random } fails { wire.Error } {
+    Limits { api:limiter()?,web:limiter()?,watch:limiter()?,peers:limiter()?,users:limiter()?,sessions:limiter()? }
+}
+
+priv struct State {
+    config: Config
+    started: i64
+    stopping: bool = false
+    cancel_at: u64 = 0
+    routes: str = "{\"routes\":[]}"
+    certificate: str = ""
+    setups: i64 = 0
+    listeners: i64 = 0
+    password_tasks: i64 = 0
+    encoders: Vec<Encoder> = []
+    segments: SegmentCache = SegmentCache {}
+    playing: Vec<JellyPlay> = []
+    videos: VideoCache = VideoCache {}
+    hub: Hub = Hub {}
+    limits: Limits
+}
+
+@inline
+priv fn shared<T>(r: net.Request, f: |mut State| -> T) -> T needs { net.Http } {
+    synchronized(net.Http.context(r.conn),r.data,|mut s| f(mut s))
+}
+
+@inline
+priv fn synchronized<T>(ctx: u64, data: u64, f: |mut State| -> T) -> T needs { net.Http } {
+    net.Http.lock(ctx)
+    let state = std.hot.box_take<State>(data)
+    let result = f(mut state)
+    std.hot.box_put<State>(data,move state)
+    net.Http.unlock(ctx)
+    result
+}
+
+// Each Argon2 job uses 64 MiB in addition to the request's working set.
+priv fn claim_password(mut state: State) -> bool {
+    if state.password_tasks >= 4 { return false }
+    state.password_tasks += 1
+    true
+}
+
+priv fn password_slot(r:net.Request) needs { net.Http } fails { wire.Error } {
+    if !shared(r,|mut state| claim_password(mut state)) { fail service_unavailable("Sign-ins are busy. Try again shortly.") }
+}
+
+priv fn password_done(r:net.Request) needs { net.Http } {
+    shared(r,|mut state| { state.password_tasks -= 1 })
+}
+
+priv fn normalize_address(s: str) -> str {
+    let lower = std.text.ascii_lower_str(s.trim())
+    let v = lower.strip_prefix("::ffff:") ?? lower.clone()
+    let ip = std.sys.IpAddr.parse(v) ?? { return "" }
+    ip.text()
+}
+
+priv fn client_key(r: net.Request, cfg: Config) -> str needs { net.Http } {
+    let peer = normalize_address(r.peer)
+    if peer.is_empty() || !cfg.trusted.contains(peer) { return peer }
+    let h = r.header(c"x-forwarded-for")
+    if h.is_empty() { h = r.header(c"x-real-ip") }
+    if h.is_empty() || h.len() > 4096 { return peer }
+    let parts = h.split(",")
+    if parts.len() > 32 { return peer }
+    let key = peer.clone()
+    let i = parts.len()
+    while i > 0 && cfg.trusted.contains(key) {
+        i -= 1
+        key = normalize_address(parts[i])
+        if key.is_empty() { return peer }
+    }
+    key
+}
+
+priv fn available(mut table: Limiter, key: str, now: i64) -> Option<Budget> {
+    if now-table.swept >= 60000 {
+        table.swept = now
+        table.entries.retain(|_,b| b.active > 0 || b.discard > now)
+    }
+    if table.entries.get_cloned(key) is .Some(entry) { return .Some(entry) }
+    if table.entries.len() >= 10000 { return .None }
+    .Some(Budget {})
+}
+
+priv fn enter_api(mut state: State, peer: str, web: bool, login: bool, now: i64) -> i64 {
+    let concurrent = state.config.max_active
+    if web { return enter_window(mut state.limits.web,peer,now,false,state.config.requests*4,concurrent) }
+    let limit = if login { state.config.logins } else { state.config.requests }
+    enter_window(mut state.limits.api,peer,now,login,limit,concurrent)
+}
+
+priv fn leave_api(mut state: State, peer: str, web: bool) {
+    if web { release(mut state.limits.web,peer) } else { release(mut state.limits.api,peer) }
+}
+
+priv fn occupy(mut table: Limiter, key: str, entry: Budget, concurrent: i64) -> i64 {
+    let b = entry
+    let full = b.active >= concurrent
+    if !full { b.active += 1 }
+    table.entries.insert(key.clone(),b)
+    if full { 1 } else { 0 }
+}
+
+priv fn enter_window(mut table: Limiter, key: str, now: i64, login: bool, limit: i64, concurrent: i64) -> i64 {
+    let .Some(b) = available(mut table,key,now) else { return 60 }
+    let window = if login { b.login } else { b.api }
+    if window.until <= now { window = Window { until: now+60000 } }
+    if window.count >= limit { return (window.until-now+999)/1000 }
+    window.count += 1
+    if login { b.login = window } else { b.api = window }
+    b.discard = if b.api.until > b.login.until { b.api.until } else { b.login.until }
+    occupy(mut table,key,b,concurrent)
+}
+
+// One request costs 60,000 credits. A rate of n requests/minute replenishes n per millisecond.
+priv fn enter_media(mut table: Limiter, key: str, rate: i64, burst: i64, concurrent: i64, now: i64) -> i64 {
+    let capacity = burst*60000
+    let .Some(b) = available(mut table,key,now) else { return 60 }
+    if b.discard == 0 { b.credit = capacity }
+    let elapsed = now-b.updated
+    if elapsed > 0 {
+        if elapsed > capacity/rate { b.credit = capacity } else { b.credit += elapsed*rate }
+        if b.credit > capacity { b.credit = capacity }
+    }
+    b.updated = now
+    let denied = b.credit < 60000
+    if !denied { b.credit -= 60000 }
+    let refill = (capacity-b.credit+rate-1)/rate
+    b.discard = now + if refill > 120000 { refill } else { 120000 }
+    if denied {
+        table.entries.insert(key.clone(),b)
+        return (60000-b.credit+rate*1000-1)/(rate*1000)
+    }
+    occupy(mut table,key,b,concurrent)
+}
+
+priv fn release(mut table: Limiter, key: str) {
+    let b = table.entries.get_cloned(key) ?? { return }
+    if b.active > 0 { b.active -= 1 }
+    table.entries.insert(key.clone(),b)
+}
+
+priv fn enter_peer(mut state: State, peer: str, now: i64) -> i64 {
+    let rate = state.config.media_peer
+    let burst = if rate/4 > state.config.media_burst { rate/4 } else { state.config.media_burst }
+    let concurrent = if state.setups >= state.config.media_global { 0 } else { state.config.media_active }
+    let retry = enter_media(mut state.limits.peers,peer,rate,burst,concurrent,now)
+    if retry == 0 { state.setups += 1 }
+    retry
+}
+
+priv fn enter_grant(mut state: State, media: Media, now: i64) -> i64 {
+    let rate = state.config.media_rate
+    let burst = state.config.media_burst
+    let concurrent = state.config.media_active
+    let retry = enter_media(mut state.limits.users,media.user,rate,burst,concurrent,now)
+    if retry != 0 { return retry }
+    let wait = enter_media(mut state.limits.sessions,media.session,rate,burst,concurrent,now)
+    if wait != 0 { release(mut state.limits.users,media.user) }
+    wait
+}
+
+priv fn end_media(r: net.Request, key: str, user: str, session: str) needs { net.Http } {
+    shared(r,|mut state| {
+        release(mut state.limits.peers,key)
+        state.setups -= 1
+        if !user.is_empty() { release(mut state.limits.users,user); release(mut state.limits.sessions,session) }
+    })
+}
+
+priv fn limited(seconds: i64) -> net.Response {
+    let response = net.status(429,r#"{"code":"rate_limited","message":"Too many requests"}"#)
+    response.add("Retry-After","$seconds")
+    response
+}
+
+priv fn login_path(path: str) -> bool {
+    wire.one_of(path,["/api/v1/auth/login","/api/v1/auth/register","/api/v1/auth/browser/login",
+        "/api/v1/auth/browser/register","/api/v1/auth/migrate-session","/jellyfin/users/authenticatebyname"])
+}
+
+priv fn web_path(path: str) -> bool { path == "/web" || path == "/" || path.starts_with("/web/") }

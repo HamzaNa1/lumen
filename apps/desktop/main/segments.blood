@@ -1,0 +1,153 @@
+namespace desktop
+
+priv fn segment_info(stat:js.Value, used:i64) -> Segment needs { js.Host } {
+    Segment { size:stat.get("size").int(),used,modified:stat.get("mtimeMs").num(),device:stat.get("dev").num(),inode:stat.get("ino").num() }
+}
+
+priv fn same_segment(record:Segment, stat:js.Value) -> bool needs { js.Host } {
+    stat.call("isFile",[]).yes() && stat.get("nlink").int() == 1 && stat.get("size").int() >= record.size &&
+        stat.get("dev").num() == record.device && stat.get("ino").num() == record.inode
+}
+
+priv fn current_segment(store: Store, pos: u64, slot: u64, stat: js.Value) -> bool needs { js.Host } {
+    let file = store.files[pos]
+    let record = file.segments[slot]
+    if !same_segment(record,stat) { return false }
+    if record.modified == stat.get("mtimeMs").num() && record.size == stat.get("size").int() { return true }
+    store.writes.any(|w| !w.invalid && w.key == file.key && w.slot == slot)
+}
+
+priv fn lose_segment(mut s:State, pos:u64, slot:u64) needs { js.Host } {
+    let step = s.store.segment/s.store.chunk
+    let first = slot.to_i64()*step
+    let key = s.store.files[pos].key.clone()
+    for w in mut s.store.writes { if w.key == key && w.slot == slot { w.invalid = true } }
+    for i in first..first+step { s.store.files[pos].disk.set(i,false) }
+    s.store.files[pos].segments[slot] = Segment {}
+    s.store.files[pos].modified = true
+    s.store.files[pos].checkpoint = true
+    schedule_store(mut s.store)
+    if s.movie.key == key { s.movie.from_device = false }
+    if s.store.files[pos].pins == 0 { return }
+    let changed = false
+    for d in mut s.downloads.entries {
+        if d.key == key && d.completed > 0 {
+            d.completed = 0
+            d.status = if d.paused { "paused" } else { "waiting" }
+            d.reason = if d.paused { "" } else { WAIT_SERVER.clone() }
+            changed = true
+        }
+    }
+    if changed { downloads_changed(mut s) }
+    schedule_downloads(mut s)
+}
+
+@derive(Copy)
+priv struct SegmentHandle {
+    fd: js.Value
+    stat: js.Value
+}
+
+priv fn open_segment(dir: str, slot: u64) -> Option<SegmentHandle> needs { js.Host } {
+    let source = path().call("dirname",[js.text(dir)]).string()
+    let server = path().call("dirname",[js.text(source)]).string()
+    if !ensure_dir(media_root()) || !ensure_dir(server) || !ensure_dir(source) || !ensure_dir(dir) { return .None }
+    let file = js.text(join(dir,client.segment_name(slot.to_i64())))
+    let stat = fs().call("lstatSync",[file])
+    if stat.ok() && (!stat.call("isFile",[]).yes() || stat.get("nlink").int() != 1) { return .None }
+    let fd = fs().call("openSync",[file,js.text(if stat.ok() { "r+" } else { "wx+" }),js.int(384)])
+    if !fd.ok() { return .None }
+    let actual = fs().call("fstatSync",[fd])
+    if !actual.call("isFile",[]).yes() || actual.get("nlink").int() != 1 ||
+        (stat.ok() && (!actual.get("ino").same(stat.get("ino")) || !actual.get("dev").same(stat.get("dev")))) {
+        fs().run("closeSync",[fd])
+        return .None
+    }
+    .Some(SegmentHandle {fd,stat:actual})
+}
+
+priv fn write_more(w: Write) -> bool needs { js.Host } {
+    fs().attempt("write",[js.int(w.fd),js.roots().get("write${w.id}"),js.int(w.done),
+        js.int(w.count-w.done),js.int(w.offset+w.done),js.callback(WRITE_DATA,w.id)])
+}
+
+priv fn write_chunk(mut s: State, key: str, chunk: i64, data: js.Value, fetch: u32) -> bool needs { js.Host } {
+    let pos = file_pos(s.store,key) ?? { return false }
+    if !s.downloads.loaded || s.store.writes.len() >= 16 || s.store.writes.any(|w| w.key == key && w.chunk == chunk) { return false }
+    let start = s.store.chunk*chunk
+    let count = data.get("length").int()
+    let slot = (start/s.store.segment).to_u64()
+    if chunk < 0 || slot >= s.store.files[pos].segments.len() || count != s.store.files[pos].disk.end(chunk)-start { return false }
+    let dir = s.store.files[pos].dir.clone()
+    let prior = s.store.files[pos].segments[slot]
+    if prior.size == 0 && !can_grow(mut s,key) { return false }
+    pos = file_pos(s.store,key) ?? { return false }
+    let handle = open_segment(dir,slot) ?? { return false }
+    let fd = handle.fd
+    let stat = handle.stat
+    if prior.size > 0 && !current_segment(s.store,pos,slot,stat) { lose_segment(mut s,pos,slot) }
+    // A write past EOF can make a lost chunk look present after a crash. Retire its index first.
+    let segment = s.store.segment
+    if s.store.files[pos].checkpoint && !save_index(mut s.store.files[pos],segment) {
+        fs().run("closeSync",[fd])
+        return false
+    }
+    s.store.files[pos].segments[slot] = segment_info(stat,js.now())
+    s.sequence += 1
+    let id = s.sequence
+    let w = Write { id,fetch,key:key.clone(),chunk,slot,fd:fd.int(),offset:start%s.store.segment,count }
+    js.roots().set("write$id",data)
+    if !write_more(w) {
+        fs().run("closeSync",[fd])
+        js.roots().remove("write$id")
+        return false
+    }
+    s.store.writes.push(move w)
+    true
+}
+
+priv fn disk_event(mut s: State, tag: u32, id: u32, args: js.Value) needs { js.Host } {
+    let i = s.store.writes.find_index(|w| w.id == id) ?? { return }
+    let ok = !args.get("0").ok() && !s.store.writes[i].invalid
+    if tag == WRITE_DATA && ok {
+        let n = args.get("1").int()
+        let remaining = s.store.writes[i].count-s.store.writes[i].done
+        if n > 0 && n <= remaining {
+            s.store.writes[i].done += n
+            if n < remaining {
+                if write_more(s.store.writes[i]) { return }
+            } else {
+                let fd = js.int(s.store.writes[i].fd)
+                if fs().attempt("fdatasync",[fd,js.callback(SYNC_DATA,id)]) { return }
+            }
+        }
+        ok = false
+    }
+    let w = s.store.writes.swap_remove(i) ?? { return }
+    js.roots().remove("write$id")
+    let fd = js.int(w.fd)
+    let written = fs().call("fstatSync",[fd])
+    if !fs().attempt("closeSync",[fd]) { ok = false }
+    let pos = file_pos(s.store,w.key) ?? { return }
+    if ok && tag == SYNC_DATA {
+        let path = join(s.store.files[pos].dir,client.segment_name(w.slot.to_i64()))
+        let stat = fs().call("lstatSync",[js.text(path)])
+        let segment = s.store.files[pos].segments[w.slot]
+        if same_segment(segment,written) && same_segment(segment,stat) && stat.get("size").int() >= w.offset+w.count {
+            let first = s.store.files[pos].disk.held == 0
+            s.store.files[pos].segments[w.slot] = segment_info(stat,js.now())
+            s.store.files[pos].disk.set(w.chunk,true)
+            s.store.files[pos].modified = true
+            let seg = s.store.segment
+            let flush = first || w.offset+w.count >= seg || s.store.files[pos].disk.complete()
+            if !flush || !save_index(mut s.store.files[pos],seg) { schedule_store(mut s.store) }
+        } else {
+            lose_segment(mut s,pos,w.slot)
+            ok = false
+        }
+    } else if !w.invalid {
+        s.store.files[pos].denied = js.now()+30000
+    }
+    if s.store.files[pos].discard { discard_media(mut s,w.key) }
+    write_finished(mut s,w.fetch,w.key,ok)
+}

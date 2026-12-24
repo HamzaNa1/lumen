@@ -1,0 +1,104 @@
+namespace preload
+
+priv const FRAME: u32 = 5
+priv const GENERATION: u32 = 6
+priv const RETURN_FRAME: u32 = 7
+priv const CONTEXT_LOST: u32 = 8
+
+priv fn install_video() needs { js.Host } {
+    let ipc = electron().get("ipcRenderer")
+    ipc.on("video:generation",GENERATION,0)
+    ipc.on("video:frame",FRAME,0)
+}
+
+priv fn dispose_video() needs { js.Host } {
+    let gl = js.roots().get("gl")
+    js.roots().remove("gl")
+    js.roots().remove("texture")
+    js.roots().remove("readBuffer")
+    gl.call("getExtension",[js.text("WEBGL_lose_context")]).run("loseContext",[])
+    js.roots().get("canvas").run("remove",[])
+    js.roots().remove("canvas")
+}
+
+priv fn video_context() -> js.Value needs { js.Host } {
+    let canvas = js.roots().get("canvas")
+    let gl = js.roots().get("gl")
+    // Never recreate a lost WebGL context silently; report the failure so the player resets cleanly.
+    if gl.ok() && gl.call("isContextLost",[]).yes() { return js.absent() }
+    if canvas.get("isConnected").yes() && gl.ok() { return gl }
+    dispose_video()
+    let target = js.query("[data-lumen-video-surface]")
+    if !target.ok() { return js.absent() }
+    canvas = js.document().call("createElement",[js.text("canvas")])
+    canvas.get("style").put("cssText","display:block;width:100%;height:100%;pointer-events:none")
+    target.run("replaceChildren",[canvas])
+    let opts = js.decode(r#"{"alpha":false,"depth":false,"stencil":false,"antialias":false,"failIfMajorPerformanceCaveat":true}"#)
+    gl = canvas.call("getContext",[js.text("webgl2"),opts])
+    if !gl.ok() { return js.absent() }
+    canvas.listen("webglcontextlost",CONTEXT_LOST,0)
+    let texture = gl.call("createTexture",[])
+    let read = gl.call("createFramebuffer",[])
+    if !texture.ok() || !read.ok() { return js.absent() }
+    let kind = gl.get("TEXTURE_2D")
+    gl.run("bindTexture",[kind,texture])
+    gl.run("texParameteri",[kind,gl.get("TEXTURE_MIN_FILTER"),gl.get("LINEAR")])
+    gl.run("texParameteri",[kind,gl.get("TEXTURE_MAG_FILTER"),gl.get("LINEAR")])
+    gl.run("bindFramebuffer",[gl.get("READ_FRAMEBUFFER"),read])
+    gl.run("framebufferTexture2D",[gl.get("READ_FRAMEBUFFER"),gl.get("COLOR_ATTACHMENT0"),kind,texture,js.int(0)])
+    js.roots().set("canvas",canvas)
+    js.roots().set("gl",gl)
+    js.roots().set("texture",texture)
+    js.roots().set("readBuffer",read)
+    gl
+}
+
+priv fn present(frame: js.Value) -> bool needs { js.Host } {
+    let gl = video_context()
+    if !gl.ok() { return false }
+    let canvas = js.roots().get("canvas")
+    let w = frame.get("displayWidth")
+    let h = frame.get("displayHeight")
+    if !(try wire.texture(w.int(),h.int())).is_ok() { return false }
+    if !canvas.get("width").same(w) || !canvas.get("height").same(h) {
+        canvas.set("width",w)
+        canvas.set("height",h)
+    }
+    let zero = js.int(0)
+    let rgba = gl.get("RGBA")
+    if !gl.attempt("texImage2D",[gl.get("TEXTURE_2D"),zero,rgba,rgba,gl.get("UNSIGNED_BYTE"),frame]) { return false }
+    // VideoFrame starts at the top left. WebGL’s drawing buffer starts at the bottom left.
+    if !gl.attempt("blitFramebuffer",[zero,zero,w,h,zero,h,w,zero,gl.get("COLOR_BUFFER_BIT"),gl.get("NEAREST")]) { return false }
+    gl.run("flush",[])
+    gl.call("getError",[]).same(gl.get("NO_ERROR"))
+}
+
+priv fn frame_status(ipc: js.Value, generation: js.Value, err: str) needs { js.Host } {
+    ipc.run("send",[js.text("video:status"),generation,if err.is_empty() { js.null_value() } else { js.text(err) }])
+}
+
+priv fn video_event(tag: u32, context: u32, args: js.Value) needs { js.Host } {
+    let ipc = electron().get("ipcRenderer")
+    let generation = js.roots().get("generation")
+    if tag == GENERATION {
+        let next = args.get("1")
+        if !next.same(generation) { dispose_video() }
+        js.roots().set("generation",next)
+        return
+    }
+    if tag == CONTEXT_LOST {
+        if args.get("0").get("target").same(js.roots().get("canvas")) { frame_status(ipc,generation,"The GPU context was lost.") }
+        return
+    }
+    if tag == RETURN_FRAME { ipc.run("send",[js.text("video:release"),js.int(context.to_i64())]); return }
+    let id = args.get("1")
+    if tag != FRAME || id.int() < 1 || id.int() > 4294967295 { return }
+    let imported = electron().get("sharedTexture").get("subtle").call("finishTransferSharedTexture",[args.get("3")])
+    if args.get("2").same(generation) {
+        let frame = imported.call("getVideoFrame",[])
+        let ok = frame.ok() && present(frame)
+        frame.run("close",[])
+        frame_status(ipc,generation,if ok { "" } else { "Could not present the video texture using WebGL2." })
+    }
+    if !imported.attempt("release",[js.later(RETURN_FRAME,id.int().to_u32())]) { ipc.run("send",[js.text("video:release"),id]) }
+}

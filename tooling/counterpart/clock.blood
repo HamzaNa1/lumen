@@ -1,0 +1,55 @@
+namespace counterpart
+
+priv const MESSAGE:u32 = 1
+priv const CLOSE:u32 = 2
+priv const ADVANCE:u32 = 3
+priv const STOP:u32 = 4
+priv const ERROR:u32 = 5
+
+// The released test server publishes its port and acknowledges virtual clock changes over Node IPC.
+@export("mount")
+pub fn mount() -> u64 {
+    provide { js.Host } {
+        let options = js.decode(r#"{"stdio":["ignore","ignore","inherit","ipc"],"windowsHide":true,"serialization":"json"}"#)
+        let child = js.roots().get("node:child_process").call("spawn",[js.text("bun"),js.string_list(["tests/e2e/support/server-entry.ts"]),options])
+        js.roots().set("fixture",child)
+        child.on("message",MESSAGE,0)
+        child.on("error",ERROR,0)
+        child.on("exit",CLOSE,0)
+        let process = js.global().get("process")
+        let input = js.object()
+        input.set("input",process.get("stdin"))
+        let reader = js.roots().get("node:readline").call("createInterface",[input])
+        reader.on("line",ADVANCE,0)
+        reader.on("close",STOP,0)
+        process.on("SIGTERM",STOP,0)
+        process.on("SIGINT",STOP,0)
+        1
+    }
+}
+
+@export("dispatch")
+pub fn dispatch(state:u64, tag:u32, context:u32, args:u32) {
+    provide { js.Host } {
+        let child = js.roots().get("fixture")
+        let process = js.global().get("process")
+        let value = js.Value {id:args}.get("0")
+        match tag {
+            MESSAGE => {
+                if value.get("origin").ok() {
+                    value.put("event","server_listening")
+                    value.set("fixturePid",child.get("pid"))
+                }
+                process.get("stdout").run("write",[js.text("${js.encode(value)}\n")])
+            },
+            ADVANCE => { child.run("send",[js.decode(value.string())]) },
+            STOP => { if child.get("connected").yes() { child.run("disconnect",[]) } },
+            CLOSE => { process.run("exit",[if value.ok() { value } else { js.int(1) }]) },
+            ERROR => {
+                js.global().get("console").run("error",[value])
+                process.run("exit",[js.int(1)])
+            },
+            _ => {}
+        }
+    }
+}

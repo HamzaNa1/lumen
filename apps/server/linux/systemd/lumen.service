@@ -9,6 +9,8 @@ User=lumen
 Group=lumen
 # Paths live here rather than in lumen.env so a missing settings file never starts an empty server.
 Environment=NODE_ENV=production
+Environment=LUMEN_MIGRATIONS=/opt/lumen/current/packages/database/drizzle
+Environment=LUMEN_WEB_ROOT=/opt/lumen/current/apps/web/dist
 Environment=LUMEN_DATA_DIR=/var/lib/lumen
 Environment=LUMEN_DATABASE_PATH=/var/lib/lumen/lumen.sqlite
 EnvironmentFile=-/etc/lumen/lumen.env

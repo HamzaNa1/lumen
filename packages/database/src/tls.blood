@@ -1,0 +1,90 @@
+namespace db
+
+pub struct Identity {
+    key: str
+    cert: str
+}
+
+priv fn pem(b: u64) -> str needs { Native } fails { wire.Error } {
+    let output: [u8; 8192] = [0; 8192]
+    let n = Native.read_buffer(b,mut output,8192)
+    if n <= 0 || n >= 8192 { fail wire.internal("Cannot encode identity") }
+    std.text.from_utf8_slice(output[0..n.to_u64()]) ?? { fail wire.internal("Invalid PEM data") }
+}
+
+pub fn create_identity() -> Identity needs { Native } fails { wire.Error } {
+    let error = "Cannot create server certificate"
+    let key = Native.new_key(0,0,c"EC",c"prime256v1".as_ptr())
+    if key == 0 { fail wire.internal(error) }
+    defer Native.free_key(key)
+    let cert = Native.x509()
+    if cert == 0 { fail wire.internal(error) }
+    defer Native.free_x509(cert)
+    let serial = std.bytes.load_u64_be(random_bytes()?,0) | 1
+    let name = Native.subject(cert)
+    if name == 0 || Native.version(cert,2) != 1 || Native.serial(Native.number(cert),serial) != 1 ||
+        Native.adjust(Native.not_before(cert),-86400) == 0 || Native.adjust(Native.not_after(cert),315360000) == 0 ||
+        Native.name_field(name,c"CN",4097,c"Lumen Server",-1,-1,0) != 1 ||
+        Native.issuer(cert,name) != 1 || Native.pubkey(cert,key) != 1 { fail wire.internal(error) }
+    let ext = Native.extension(0,0,87,c"critical,CA:FALSE")
+    if ext == 0 { fail wire.internal(error) }
+    defer Native.free_extension(ext)
+    if Native.add_extension(cert,ext,-1) != 1 || Native.sign(cert,key,Native.evp_sha256()) <= 0 { fail wire.internal(error) }
+    let b = Native.buffer(Native.memory())
+    if b == 0 { fail wire.internal(error) }
+    defer { let _ = Native.free_buffer(b) }
+    if Native.write_key(b,key,0,0,0,0,0) != 1 { fail wire.internal(error) }
+    let private = pem(b)?
+    if Native.write_cert(b,cert) != 1 { fail wire.internal(error) }
+    Identity { key: private,cert: pem(b)? }
+}
+
+priv fn read_certificate(text: str) -> u64 needs { Native } {
+    if text.len() > 32768 || !text.starts_with("-----BEGIN CERTIFICATE-----") { return 0 }
+    let b = Native.from_bytes(text,text.len().to_i32())
+    if b == 0 { return 0 }
+    defer { let _ = Native.free_buffer(b) }
+    Native.read_cert(b,0,0,0)
+}
+
+pub fn usable(identity: Identity, now: i64) -> bool needs { Native } {
+    if !identity.key.starts_with("-----BEGIN PRIVATE KEY-----") || identity.key.len() > 32768 { return false }
+    let cert = read_certificate(identity.cert)
+    if cert == 0 { return false }
+    defer Native.free_x509(cert)
+    let renewal = now/1000+2592000
+    if Native.compare_time(Native.not_after(cert),mut renewal) <= 0 { return false }
+    let memory = Native.from_bytes(identity.key,identity.key.len().to_i32())
+    if memory == 0 { return false }
+    defer { let _ = Native.free_buffer(memory) }
+    let key = Native.read_key(memory,0,0,0)
+    if key == 0 { return false }
+    defer Native.free_key(key)
+    Native.paired(cert,key) == 1
+}
+
+pub fn certificate_pin(pem: str) -> str needs { Native } fails { wire.Error } {
+    let invalid = "Invalid server certificate"
+    let cert = read_certificate(pem)
+    if cert == 0 { fail wire.bad(invalid) }
+    defer Native.free_x509(cert)
+    let key = Native.public_key(cert)
+    if key == 0 { fail wire.bad(invalid) }
+    defer Native.free_key(key)
+    let b = Native.buffer(Native.memory())
+    if b == 0 { fail wire.internal("Cannot allocate public key buffer") }
+    defer { let _ = Native.free_buffer(b) }
+    if Native.der_key(b,key) <= 0 { fail wire.bad(invalid) }
+    let out: [u8; 8192] = [0;8192]
+    let n = Native.read_buffer(b,mut out,8192)
+    if n <= 0 || n >= 8192 { fail wire.bad(invalid) }
+    let sum: [u8;32] = [0;32]
+    if Native.sha256(out[0..n.to_u64()],mut sum) == 0 { fail wire.internal("Cannot pin public key") }
+    "sha256//${std.enc.base64_str(sum,.Standard)}"
+}
+
+pub fn write_private(path: str, contents: [u8]) needs { std.sys.Fs } fails { wire.Error } {
+    let file = std.sys.AtomicFile.create(path,384) ?? { fail wire.internal("Cannot create private file") }
+    file.write_all(contents) ?? { file.abort(); fail wire.internal("Cannot write private file") }
+    file.commit_durable(.Stable) ?? { fail wire.internal("Cannot commit private file") }
+}

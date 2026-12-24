@@ -1,0 +1,191 @@
+namespace desktop
+
+@derive(Copy)
+priv struct PieceRequest {
+    index: i64 = 0
+    height: i64 = 0
+    started: i64 = 0
+}
+
+priv fn fragment_at(a: Adaptive, lane: str, index: i64) -> Option<u64> {
+    a.pieces.find_index(|f| f.index == index && (f.height == 0) == (lane == "a"))
+}
+
+priv fn fragment_available(s: State, lane: str, index: i64, serving: bool) -> bool {
+    let a = s.adaptive
+    let i = fragment_at(a,lane,index) ?? { return false }
+    if lane == "a" || s.movie.quality == "auto" || (!serving && index <= a.consumed) { return true }
+    a.pieces[i].height >= a.height
+}
+
+priv fn adaptive_end(s: State) -> i64 {
+    let schedule = s.adaptive.schedule
+    let position = client.media_clock(s.movie.position)
+    let end = position
+    for i in schedule.index(position)..schedule.count {
+        if !fragment_available(s,"v",i,false) || (s.adaptive.audio && !fragment_available(s,"a",i,false)) { break }
+        end = schedule.end(i)
+    }
+    end
+}
+
+priv fn adaptive_ranges(s: State) -> str {
+    let end = adaptive_end(s)
+    if end <= client.media_clock(s.movie.position) { return "[]" }
+    "[${clock_range(s.movie.position,end.to_f64()/1000.0)}]"
+}
+
+priv fn adapt_quality(mut s: State) needs { js.Host } {
+    if s.movie.quality != "auto" { s.adaptive.advance = 0; return }
+    let position = client.media_clock(s.movie.position)
+    let decision = client.adaptive_decision(s.movie.levels,s.adaptive.height,s.throughput,adaptive_end(s)-position,js.now())
+    s.adaptive.advance = decision.keep
+    if decision.height != s.adaptive.height {
+        s.adaptive.height = decision.height
+        recorded(mut s.movie,"adaptive_quality","{\"rendition\":\"${decision.height}p\"}")
+    }
+}
+
+priv fn next_piece(s: State, lane: str) -> i64 {
+    // MPV inspects the start of both playlists even when playback resumes farther in.
+    // Asking an older server for that header during a seek restarts its single encoder.
+    if !s.adaptive.primed { return if fragment_available(s,lane,0,true) { -1 } else { 0 } }
+    for r in s.bridge.readers {
+        if r.lane == lane && !fragment_available(s,lane,r.index,true) { return r.index }
+    }
+    let a = s.adaptive
+    let position = client.media_clock(s.movie.position)
+    let first = a.schedule.index(position)
+    let last = a.schedule.index(position+40000)
+    for i in first..last+1 {
+        if !fragment_available(s,lane,i,false) { return i }
+    }
+    if lane == "v" && a.advance >= 0 {
+        for i in first..last+1 {
+            if i <= a.consumed || i*wire.PIECE_MS < position+a.advance { continue }
+            let pos = fragment_at(a,lane,i) ?? { continue }
+            if a.pieces[pos].height < a.height { return i }
+        }
+    }
+    -1
+}
+
+priv fn request_piece(mut s: State, lane: str) needs { js.Host } {
+    let stage = "hls-$lane"
+    if s.transfers.any(|v| v.stage == stage) { return }
+    let index = next_piece(s,lane)
+    if index < 0 { return }
+    let height = if lane == "a" { 0 } else { s.adaptive.height }
+    let level = if height == 0 { "audio" } else { "${height}p" }
+    let req = hls_request(s,lane,"$level/$index.ts")
+    req.piece = PieceRequest {index,height,started:js.now()}
+    http_send(mut s,req)
+}
+
+priv fn send_fragment(mut s: State, id: u32) needs { js.Host } {
+    let i = s.bridge.readers.find_index(|r| r.id == id) ?? { return }
+    let reader = s.bridge.readers[i].clone()
+    if !fragment_available(s,reader.lane,reader.index,true) { return }
+    let j = fragment_at(s.adaptive,reader.lane,reader.index) ?? { return }
+    let piece = s.adaptive.pieces[j]
+    let bytes = js.roots().get("piece${piece.id}")
+    let response = js.roots().get("reply$id")
+    if !bytes.ok() { finish_reader(mut s,id,true); return }
+    let headers = js.object()
+    headers.put("Content-Type","video/mp2t")
+    headers.put("Content-Length","${piece.bytes}")
+    headers.put("Cache-Control","no-store")
+    response.run("writeHead",[js.int(200),headers])
+    if !reader.head {
+        if reader.lane == "v" && reader.index > s.adaptive.consumed { s.adaptive.consumed = reader.index }
+        sent_bytes(mut s,i,piece.bytes)
+        response.run("end",[bytes])
+    }
+    finish_reader(mut s,id,false)
+}
+
+priv fn trim_fragments(mut s: State) needs { js.Host } {
+    let position = s.adaptive.schedule.index(client.media_clock(s.movie.position))
+    let i = s.adaptive.pieces.len()
+    while i > 0 {
+        i -= 1
+        let held = s.adaptive.pieces[i].index
+        if held == 0 && (s.movie.loading || !s.adaptive.primed) { continue }
+        if held >= position-3 && held <= position+11 && s.adaptive.bytes <= s.adaptive.limit { continue }
+        if held >= position && held <= position+2 { continue }
+        if !s.bridge.readers.any(|r| r.index == held) { release_fragment(mut s.adaptive,i) }
+    }
+}
+
+priv fn pump_hls(mut s: State) needs { js.Host } {
+    if s.adaptive.schedule.count == 0 || s.movie.ended { return }
+    if !s.adaptive.primed && fragment_available(s,"v",0,true) && (!s.adaptive.audio || fragment_available(s,"a",0,true)) {
+        s.adaptive.primed = true
+    }
+    let waiters: Vec<u32> = []
+    for r in s.bridge.readers { if !r.lane.is_empty() { waiters.push(r.id) } }
+    for id in waiters { send_fragment(mut s,id) }
+    trim_fragments(mut s)
+    adapt_quality(mut s)
+    if s.adaptive.audio { request_piece(mut s,"a") }
+    if s.adaptive.schedule.count != 0 { request_piece(mut s,"v") }
+}
+
+priv fn receive_piece(mut s: State, t: Http, bytes: js.Value) needs { js.Host } {
+    let part = t.piece
+    let lane = if part.height == 0 { "a" } else { "v" }
+    let size = bytes.get("length").int()
+    if part.height > 0 {
+        let duration = wire.piece_duration(s.adaptive.schedule.duration,part.index).to_f64()/1000.0
+        s.throughput.sample(size,(js.now()-part.started).to_f64(),duration,js.now())
+    }
+    if fragment_at(s.adaptive,lane,part.index) is .Some(i) { release_fragment(mut s.adaptive,i) }
+    js.roots().set("piece${t.id}",bytes)
+    s.adaptive.pieces.push(Fragment {id:t.id,index:part.index,height:part.height,bytes:size})
+    s.adaptive.bytes += size
+    pump_hls(mut s)
+}
+
+priv fn answer_playlist(mut s: State, id: u32, text: str, head: bool) needs { js.Host } {
+    let response = js.roots().get("reply$id")
+    let headers = js.object()
+    headers.put("Content-Type","application/vnd.apple.mpegurl")
+    headers.put("Content-Length","${text.len()}")
+    headers.put("Cache-Control","no-store")
+    response.run("writeHead",[js.int(200),headers])
+    if !head { response.run("end",[js.text(text)]) }
+    finish_reader(mut s,id,false)
+}
+
+priv fn adaptive_reader(mut s: State, path: str, r: Reader) needs { js.Host } {
+    let id = r.id
+    let head = r.head
+    let a = s.adaptive
+    let text = ""
+    if path == "master.m3u8" {
+        let rate = 800i64
+        for q in s.movie.levels { if q.height == a.height { rate = q.kbps } }
+        text = client.single_master(rate,a.audio)
+    } else if path == "video.m3u8" { text = a.schedule.playlist("v") }
+    else if path == "audio.m3u8" && a.audio { text = a.schedule.playlist("a") }
+    if !text.is_empty() {
+        s.bridge.readers.push(r.clone())
+        answer_playlist(mut s,id,text,head)
+        return
+    }
+    let reader = r.clone()
+    if (try path.split_once("/")) is .Ok(segment) {
+        if segment.before == "v" || (segment.before == "a" && a.audio) {
+            let number = segment.after.strip_suffix(".ts") ?? ""
+            let n = std.num.parse_i64(number) ?? -1
+            if n >= 0 && n < a.schedule.count && "$n" == number {
+                reader.lane = segment.before.clone()
+                reader.index = n
+            }
+        }
+    }
+    let valid = !reader.lane.is_empty()
+    s.bridge.readers.push(move reader)
+    if !valid { no_content(js.roots().get("reply$id"),404); finish_reader(mut s,id,false); return }
+    pump_hls(mut s)
+}

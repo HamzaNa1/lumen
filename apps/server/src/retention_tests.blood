@@ -1,0 +1,76 @@
+namespace server
+
+priv const SUMMARY:str = r#"{"discovered":1,"new":0,"changed":0,"moved":0,"unchanged":1,"skipped":0,"missing":1,"probesEnqueued":1}"#
+
+priv fn history(conn:db.Connection, at:i64, status:str) -> str needs { db.Native } fails { wire.Error } {
+    let run = db.uuid()?
+    conn.run("""
+        INSERT INTO scan_runs(id,library_id,mode,status,started_at_ms,finished_at_ms,created_at_ms,stats_json)
+        VALUES(?1,'library','incremental',?2,1,CASE WHEN ?2<>'running' THEN ?3 END,1,?4)
+        """,[run.clone(),status.clone(),"$at",SUMMARY])?
+    let parent = db.uuid()?
+    for op in ["discover","probe"] {
+        let own = op == "discover"
+        conn.run("""
+            INSERT INTO scan_jobs(id,run_id,parent_job_id,dedupe_key,operation,status,available_at_ms,started_at_ms,finished_at_ms)
+            VALUES(?1,?2,nullif(?3,''),?1,?4,'succeeded',1,1,?5)
+            """,[if own { parent.clone() } else { db.uuid()? },run.clone(),if own { "" } else { parent.clone() },op.clone(),"$at"])?
+    }
+    run
+}
+
+priv fn history_size(conn:db.Connection, run:str) -> i64 needs { db.Native } fails { wire.Error } {
+    conn.one("SELECT count(*) n FROM scan_jobs WHERE run_id=?",[run.clone()])?.int("n")
+}
+
+test "retention ages terminal scans independently of their summaries and protects active jobs" {
+    provide { db.Native,std.sys.Host } {
+        let conn = scan_fixture()?
+        defer conn.close()
+        let day = 86400000i64
+        let now = day*50
+        let old = history(conn,now-30*day,"succeeded")?
+        let aged = history(conn,now-7*day,"failed")?
+        let recent = history(conn,now-7*day+1,"succeeded")?
+        let active = history(conn,now-40*day,"running")?
+        let inconsistent = history(conn,now-40*day,"succeeded")?
+        conn.run("UPDATE scan_jobs SET status='queued',started_at_ms=NULL,finished_at_ms=NULL WHERE run_id=? AND operation='probe'",[inconsistent.clone()])?
+        prune_history(conn,now)?
+        assert !conn.exists("SELECT 1 FROM scan_runs WHERE id=?",[old])?
+        assert history_size(conn,aged)? == 0
+        assert conn.one("SELECT stats_json FROM scan_runs WHERE id=? AND jobs_pruned_at_ms IS NOT NULL",[aged])?.get("stats_json") == SUMMARY
+        for id in [recent,active,inconsistent] {
+            assert conn.exists("SELECT 1 FROM scan_runs WHERE id=? AND jobs_pruned_at_ms IS NULL",[id.clone()])?
+            assert history_size(conn,id)? == 2
+        }
+        assert !conn.exists("PRAGMA foreign_key_check",[])?
+    }
+}
+
+test "cleanup commits two hundred children per batch and retains the parent across a failure" {
+    provide { db.Native,std.sys.Host } {
+        let conn = scan_fixture()?
+        defer conn.close()
+        let now = 4320000000i64
+        let run = history(conn,now-8*86400000,"succeeded")?
+        let parent = conn.one("SELECT id FROM scan_jobs WHERE operation='discover'",[])?.get("id")
+        conn.run("""
+            WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<449)
+            INSERT INTO scan_jobs(id,run_id,parent_job_id,dedupe_key,operation,status,available_at_ms,started_at_ms,finished_at_ms)
+            SELECT 'job-'||n,?1,?2,'job-'||n,'metadata','succeeded',1,1,?3 FROM seq
+            """,[run.clone(),parent.clone(),"${now-8*86400000}"])?
+        conn.script("""
+            CREATE TRIGGER halt BEFORE DELETE ON scan_jobs WHEN (SELECT count(*) FROM scan_jobs)<=251
+            BEGIN SELECT RAISE(ABORT,'interruption'); END
+            """)?
+        assert (try prune_history(conn,now)).is_err()
+        assert history_size(conn,run)? == 251
+        assert conn.exists("SELECT 1 FROM scan_jobs WHERE id=?",[parent])?
+        assert conn.exists("SELECT 1 FROM scan_runs WHERE jobs_pruned_at_ms IS NULL",[])?
+        conn.script("DROP TRIGGER halt")?
+        prune_history(conn,now+60000)?
+        assert history_size(conn,run)? == 0
+        assert conn.exists("SELECT 1 FROM scan_runs WHERE jobs_pruned_at_ms IS NOT NULL",[])?
+        assert !conn.exists("PRAGMA foreign_key_check",[])?
+    }
+}

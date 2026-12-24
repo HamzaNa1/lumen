@@ -1,0 +1,116 @@
+namespace build
+
+priv const RULES_ENDPOINT:str = "repos/HamzaNa1/lumen/rulesets/24072516"
+
+priv fn rule_json(body:str) -> str needs { std.sys.Env,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let args:Vec<str> = ["gh","api","--hostname","github.com",RULES_ENDPOINT,
+        "-H","Accept: application/vnd.github+json","-H","X-GitHub-Api-Version: 2022-11-28"]
+    let directory = std.path.join(std.sys.temp_dir(),"lumen-${host.suffix()?}")
+    let path = "$directory/policy.json"
+    if !body.is_empty() {
+        std.sys.Fs.make_dir_all(directory) ?? { fail wire.internal("Cannot make a temporary folder.") }
+        host.write(path,body)?
+        args.append_move(["--method","PUT","--input",path.clone()])
+    }
+    defer { if !body.is_empty() { let _ = try std.sys.Fs.remove_tree(directory) } }
+    let raw = host.capture(args)?
+    if !wire.valid_json(raw) || !wire.field(raw,"rules").starts_with("[") { fail wire.bad("Invalid ruleset.") }
+    let fields:Vec<str> = []
+    for key in ["name","target","enforcement","conditions","bypass_actors","rules"] {
+        fields.push("${wire.quote(key)}:${wire.field(raw,key)}")
+    }
+    "{${std.text.join(fields,",")}}"
+}
+
+priv fn check_parameters(existing:str, required:str) -> str {
+    let keep:Vec<str> = []
+    for check in wire.elements(wire.field(existing,"required_status_checks")) {
+        let context = wire.text(check,"context")
+        if wire.one_of(context,["browser","server-image","native-desktop / macOS lifecycle and MPV audio",
+            "native-desktop / Windows Electron and MPV playback","product-verification (server)","product-verification (desktop)"]) { continue }
+        keep.push(check.clone())
+    }
+    for check in wire.elements(wire.field(required,"required_status_checks")) {
+        let name = wire.text(check,"context")
+        if keep.find_index(|old| wire.text(old,"context") == name) is .Some(i) {
+            keep[i] = wire.overlay(keep[i],check)
+        } else { keep.push(check.clone()) }
+    }
+    wire.overlay(wire.overlay(existing,required),"{\"required_status_checks\":${wire.array(keep)}}")
+}
+
+priv fn rules_plan(source:str, policy:str) -> str fails { wire.Error } {
+    if wire.text(source,"target") != "branch" || wire.text(source,"target") != wire.text(policy,"target") ||
+        wire.normalize_json(wire.field(source,"conditions")) != wire.normalize_json(wire.field(policy,"conditions")) {
+        fail wire.bad("Main Protection must target only refs/heads/main. Refusing to change its scope.")
+    }
+    if !wire.field(source,"bypass_actors").starts_with("[") { fail wire.bad("GitHub hid bypass_actors. Ruleset write access is required.") }
+    let rules = wire.elements(wire.field(source,"rules"))
+    for required in wire.elements(wire.field(policy,"rules")) {
+        let kind = wire.text(required,"type")
+        let .Some(i) = rules.find_index(|rule| wire.text(rule,"type") == kind) else { rules.push(required.clone()); continue }
+        let existing = wire.field(rules[i],"parameters")
+        let params = wire.field(required,"parameters")
+        let merged = match kind {
+            "required_status_checks" => check_parameters(existing,params),
+            "pull_request" => wire.overlay(params,existing),
+            _ => { continue }
+        }
+        rules[i] = wire.overlay(rules[i],"{\"parameters\":$merged}")
+    }
+    wire.overlay(policy,"{\"name\":${wire.field(source,"name")},\"rules\":${wire.array(rules)}}")
+}
+
+priv fn retained(expected:str, actual:str) -> bool {
+    if wire.text(actual,"name") != wire.text(expected,"name") { return false }
+    let items = wire.elements(wire.field(actual,"rules"))
+    for wanted in wire.elements(wire.field(expected,"rules")) {
+        let .Some(i) = items.find_index(|rule| wire.text(rule,"type") == wire.text(wanted,"type")) else { return false }
+        let required = wire.field(wanted,"parameters")
+        let target = wire.field(items[i],"parameters")
+        for key in wire.fields(required) {
+            let got = wire.field(target,key)
+            let value = wire.field(required,key)
+            if key == "required_status_checks" {
+                let checks = wire.elements(got)
+                if checks.len() != wire.elements(value).len() { return false }
+                for check in wire.elements(value) {
+                    if !checks.any(|c| wire.normalize_json(c) == wire.normalize_json(check)) { return false }
+                }
+            } else if wire.normalize_json(got) != wire.normalize_json(value) { return false }
+        }
+    }
+    true
+}
+
+priv fn protect(op:str) needs { std.sys.Env,std.sys.Process,std.sys.Random,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    if !wire.one_of(op,["plan","apply","check"]) { fail wire.bad("Choose plan, apply or check.") }
+    let policy = host.read(".github/rulesets/main.json")?
+    if !wire.valid_json(policy) { fail wire.bad("Invalid repository ruleset policy.") }
+    let current = rule_json("")?
+    let desired = rules_plan(current,policy)?
+    if op == "plan" { host.output(desired); return }
+    if op == "apply" && wire.normalize_json(current) != wire.normalize_json(desired) { let _ = rule_json(desired)? }
+    let verified = rule_json("")?
+    if wire.normalize_json(verified) != wire.normalize_json(rules_plan(verified,policy)?) || !retained(desired,verified) {
+        fail wire.bad("The live main protection rules differ from the planned rules. Inspect the plan before applying changes.")
+    }
+    host.output("Verified main protection on $RULES_ENDPOINT.")
+}
+
+test "main protection preserves stricter approvals, unrelated rules and checks, and refuses scope changes" {
+    provide { std.sys.Host } {
+        let policy = host.read(".github/rulesets/main.json")?
+        let input = wire.overlay(policy,r#"{"rules":[{"type":"pull_request","parameters":{"required_approving_review_count":2}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"other"},{"context":"browser"},{"context":"check","integration_id":55}]}},{"type":"creation"}]}"#)
+        let plan = rules_plan(input,policy)?
+        let rules = wire.elements(wire.field(plan,"rules"))
+        assert wire.integer(wire.field(rules[0],"parameters"),"required_approving_review_count") == 2
+        let checks = wire.elements(wire.field(wire.field(rules[1],"parameters"),"required_status_checks"))
+        assert checks.len() == 2 && wire.text(checks[0],"context") == "other" && wire.integer(checks[1],"integration_id") == 15368
+        assert wire.text(rules[2],"type") == "creation"
+        assert retained(plan,rules_plan(plan,policy)?)
+        assert !retained(plan,policy)
+        assert (try rules_plan(wire.overlay(input,r#"{"conditions":{}}"#),policy)).is_err()
+        assert (try rules_plan(wire.overlay(input,r#"{"bypass_actors":null}"#),policy)).is_err()
+    }
+}

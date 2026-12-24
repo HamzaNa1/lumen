@@ -1,0 +1,111 @@
+namespace client
+
+@derive(Copy)
+pub struct Throughput {
+    fast: f64 = 0.0
+    slow: f64 = 0.0
+    measured: i64 = 0
+}
+
+pub fn Throughput.kbps(t: Throughput) -> f64 {
+    if t.slow < t.fast { t.slow } else { t.fast }
+}
+
+priv fn estimate(current: f64, kbps: f64, seconds: f64, half_life: f64) -> f64 {
+    if current <= 0.0 { return kbps }
+    let keep = std.f64.exp2(-seconds/half_life)
+    current*keep + kbps*(1.0-keep)
+}
+
+pub fn Throughput.sample(mut t: Throughput, bytes: i64, elapsed: f64, duration: f64, now: i64) {
+    if bytes < 16000 || duration <= 0.0 || elapsed < 0.0 { return }
+    let ms = if elapsed < 1.0 { 1.0 } else { elapsed }
+    let kbps = bytes.to_f64()*8.0/ms
+    t.fast = estimate(t.fast,kbps,duration,6.0)
+    t.slow = estimate(t.slow,kbps,duration,20.0)
+    t.measured = now
+}
+
+pub fn Throughput.cap(mut t: Throughput, limit: f64) {
+    if t.fast <= 0.0 || t.fast > limit { t.fast = limit }
+    if t.slow <= 0.0 || t.slow > limit { t.slow = limit }
+}
+
+@derive(Copy)
+pub struct Piece {
+    start: i64
+    height: i64
+}
+
+@derive(Copy)
+pub struct Decision {
+    height: i64
+    keep: i64 = -1
+}
+
+priv fn requires_kbps(q: wire.Quality) -> f64 { (q.kbps+wire.AUDIO_KBPS).to_f64() }
+
+priv fn best_fit(levels: Vec<wire.Quality>, kbps: f64) -> i64 {
+    let last = 0i64
+    for q in levels {
+        if requires_kbps(q) <= kbps { return q.height }
+        last = q.height
+    }
+    last
+}
+
+pub fn starting_quality(levels: Vec<wire.Quality>, kbps: f64) -> i64 {
+    if kbps <= 0.0 { for q in levels { if q.height <= 720 { return q.height } } }
+    best_fit(levels,kbps*0.7)
+}
+
+pub fn choose_quality(saved: str, levels: Vec<wire.Quality>, original: bool) -> str {
+    if levels.is_empty() || saved == "original" { return if original { "original" } else { "auto" } }
+    if saved == "auto" { return "auto" }
+    let max_height = std.num.parse_i64(saved.strip_suffix("p") ?? "") ?? 0
+    for q in levels { if q.height <= max_height { return q.id() } }
+    levels[levels.len()-1].id()
+}
+
+pub fn adaptive_decision(levels: Vec<wire.Quality>, current: i64, t: Throughput, ahead: i64, now: i64) -> Decision {
+    let same = Decision { height:current }
+    let speed = t.kbps()
+    if speed <= 0.0 || levels.is_empty() { return same }
+    let i = levels.find_index(|q| q.height == current) ?? { return same }
+    if ahead < 8000 {
+        let lower = best_fit(levels,speed*0.5)
+        return if lower < current { Decision {height:lower} } else { same }
+    }
+    let fresh = now-t.measured < 12000
+    if fresh && requires_kbps(levels[i]) > speed*0.9 { return Decision { height:best_fit(levels,speed*0.9) } }
+    let better = best_fit(levels,speed*0.7)
+    let target = if better > current { better } else if i > 0 && !fresh { levels[i-1].height } else { current }
+    let j = levels.find_index(|q| q.height == target) ?? { return same }
+    let keep = 4000 + (wire.PIECE_MS.to_f64()*requires_kbps(levels[j])/speed).ceil().to_i64()
+    Decision {height:target, keep:if keep < 2*wire.PIECE_MS { 2*wire.PIECE_MS } else { keep }}
+}
+
+pub fn upgrade_from(pieces: Vec<Piece>, decision: Decision, position: i64) -> i64 {
+    let from = -1i64
+    if decision.keep < 0 { return from }
+    for piece in pieces {
+        if piece.start >= position+decision.keep && piece.height < decision.height && (from < 0 || piece.start < from) {
+            from = piece.start
+        }
+    }
+    from
+}
+
+pub fn bitrate(bytes: i64, duration: i64) -> i64 {
+    if bytes <= 0 || duration <= 0 { 0 } else { (bytes.to_f64()*8.0/duration.to_f64()).round().to_i64() }
+}
+
+// A read after backpressure can drain several socket buffers at once. Count its
+// time from the request and weight the estimate by just the new media.
+pub fn Throughput.stream(mut t: Throughput, received: i64, last: i64, elapsed: i64, seconds: f64, now: i64) -> i64 {
+    let extra = received-last
+    if extra < 1048576 || elapsed <= 0 || seconds <= 0.0 { return last }
+    let ms = elapsed.to_f64()*extra.to_f64()/received.to_f64()
+    t.sample(extra,ms,seconds,now)
+    received
+}

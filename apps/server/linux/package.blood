@@ -1,0 +1,6 @@
+Package {
+    name: "ctl"
+    entry: "ctl.main"
+    ffi: Ffi { symbols:["execve"] }
+    deps: [Dep { name:"wire" },Dep { name:"host" }]
+}

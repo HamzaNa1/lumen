@@ -1,0 +1,215 @@
+namespace qa
+
+priv fn window_list(mut d:pw.Driver, app:pw.Desktop) -> Vec<str> needs { std.sys.Clock } fails { wire.Error } {
+    wire.elements(d.main_process(app.application,pw.global().method("__lumenWindows",[]))?)
+}
+
+priv fn aligned(rows:Vec<str>, parent:i64, full:bool) -> bool {
+    let count = 0i64
+    let bounds = "null"
+    for row in rows {
+        if wire.integer(row,"id") == parent {
+            if !wire.flag(row,"visible") || wire.field(row,"event") != "$full" || wire.field(row,"full") != "$full" { return false }
+            bounds = wire.field(row,"content")
+        }
+    }
+    if bounds == "null" { return false }
+    if !host.linux() { return rows.len() == 1 }
+    for row in rows {
+        if wire.integer(row,"parent") != parent { continue }
+        count += 1
+        let child = wire.field(row,"bounds")
+        for key in ["x","y","width","height"] {
+            let diff = wire.integer(bounds,key)-wire.integer(child,key)
+            if diff < -1 || diff > 1 { return false }
+        }
+    }
+    count > 0
+}
+
+priv fn alignment(mut d:pw.Driver, app:pw.Desktop, parent:i64, full:bool) -> Vec<str> needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let list = window_list(mut d,app)?
+        if aligned(list,parent,full) { return list }
+        pending(end,"video and controls aligned with their parent, ${wire.array(list)}")?
+    }
+}
+
+priv fn assert_x11(mut d:pw.Driver, app:pw.Desktop, windows:Vec<str>) needs { std.sys.Clock,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let id = 0i64
+    for row in windows { if wire.integer(row,"xid") > 0 { id = wire.integer(row,"xid") } }
+    check(id > 0,"Missing the X11 host window.")?
+    let end = pw.deadline(pw.TIMEOUT)
+    let child = ""
+    while child.is_empty() {
+        let tree = host.capture(["xwininfo","-tree","-id","$id"])?
+        for line in tree.split("\n") {
+            if line.contains("\"mpv\"") {
+                if (try line.trim().split_once(" ")) is .Ok(pair) { child = pair.before.clone() }
+            }
+        }
+        pending(end,"the embedded MPV window")?
+    }
+    let status = d.main_process(app.application,pw.electron().get("app").method("getGPUFeatureStatus",[]))?
+    if wire.text(status,"gpu_compositing").starts_with("enabled") || wire.text(status,"webgl").starts_with("enabled") { return }
+    check(child.starts_with("0x"),"Invalid X window identifier.")?
+    let meta = host.capture(["xprop","-id",child,"_NET_WM_PID"])?
+    let value = meta.strip_prefix("_NET_WM_PID(CARDINAL) = ") ?? { fail wire.bad("MPV did not declare a process ID.") }
+    let pid = std.num.parse_u64(value) ?? { fail wire.bad("Invalid MPV PID.") }
+    let args = host.read("/proc/$pid/cmdline")?
+    check(args.contains("--vo=x11"),"MPV did not choose the software output on a software display.")?
+}
+
+priv fn request_exit(mut d:pw.Driver, app:pw.Desktop) needs { std.sys.Clock } fails { wire.Error } {
+    let initiated = d.main_process(app.application,pw.global().method("__lumenQuit",[]))?
+    check(initiated == "true","Native quit event was not accepted.")?
+    let deadline = pw.deadline(pw.TIMEOUT)
+    while d.objects.any(|obj| obj.id == app.application) { d.pump(deadline)? }
+}
+
+priv fn window_lifetime(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,db.Native,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let film = item_id(mut d,lab,token,movies,"Film")?
+    let app = mpv_app(mut d,lab)?
+    let p = app.main
+    connect(mut d,lab,p)?
+    d.click(p,pw.link("movies"))?
+    let main = target_window(mut d,app)?
+    let id = std.num.parse_i64(d.main_process(app.application,main.get("id"))?) ?? { fail wire.bad("Missing parent window ID.") }
+    let play = pw.first(pw.button("Play Film"))
+    for cycle in 0..2 {
+        d.force_click(p,play)?
+        let state = wait_player(mut d,p,r#"{"paused":false}"#)?
+        let list = alignment(mut d,app,id,false)?
+        if host.linux() {
+            assert_x11(mut d,app,list)?
+            if cycle == 0 {
+                let pixels = screenshot_stats(mut d,app,"null","${lab.config.artifacts}/parent.png")?
+                check(wire.integer(pixels,"width") > 0 && wire.integer(pixels,"height") > 0,"Empty parent capture.")?
+                stall_renderer(mut d,app)?
+            }
+        }
+        let _ = d.main_process(app.application,main.method("hide",[]))?
+        let end = pw.deadline(pw.TIMEOUT)
+        while window_list(mut d,app)?.any(|v| wire.flag(v,"visible")) { pending(end,"all windows to hide")? }
+        let _ = d.main_process(app.application,main.method("show",[]))?
+        for full in [true,true,false] {
+            let _ = d.main_process(app.application,main.method("focus",[]))?
+            let _ = d.ipc(p,"player","fullscreen",["$full"])?
+            wait_fullscreen(mut d,p,full)?
+            let _ = alignment(mut d,app,id,full)?
+        }
+        let session = wire.text(state,"sessionId")
+        command_player(mut d,p,session,"pause","true")?
+        command_player(mut d,p,session,"seek","6")?
+        leave_player(mut d,p)?
+        d.visible(p,pw.role("navigation","Primary"))?
+    }
+    d.force_click(p,play)?
+    let _ = wait_player(mut d,p,"{\"itemId\":\"$film\"}")?
+    let _ = mpv_passed(mut d,p,5.0)?
+    request_exit(mut d,app)?
+    let db = connect_database(lab)?
+    defer db.close()
+    check(!db.exists("SELECT 1 FROM playback_sessions WHERE closed_at_ms IS NULL",[])?,"Quit left a playback session open.")?
+    let end = pw.deadline(pw.NATIVE_TIMEOUT)
+    loop {
+        let state = db.one("SELECT position_seconds >= 5 AS saved FROM item_watch_states WHERE item_id=?",[film.clone()])?
+        if state.flag("saved") { break }
+        pending(end,"watch state after desktop quit")?
+    }
+}
+
+priv fn isolated_accounts(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let _ = library(mut d,lab,token,"movies",["Private.mp4"])?
+    let _ = create_viewer(mut d,lab,token,"viewer","{}")?
+    let opts = desktop_options(lab,"switching")?
+    let app = d.launch(opts)?
+    let p = app.main
+    connect(mut d,lab,p)?
+    let first = wire.field(accounts(mut d,p)?,"activeConnectionId")
+    play_title(mut d,p,"movies","Private")?
+    let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let _ = add_account(mut d,p,lab.origin,"viewer")?
+    check(wire.elements(wire.field(accounts(mut d,p)?,"accounts")).len() == 2,"Missing the second connection.")?
+    check(player(mut d,p)? == "null" && d.ipc(p,"library","list",[])? == "[]","Switching accounts exposed a private library.")?
+    let _ = d.ipc(p,"accounts","activate",[first.clone()])?
+    let _ = only(d.ipc(p,"library","list",[])?)?
+    let _ = d.ipc(p,"accounts","remove",[first.clone()])?
+    expect_json(accounts(mut d,p)?,r#"{"accounts":[{"username":"viewer"}]}"#)?
+    check((try d.ipc(p,"accounts","activate",[first])) is .Err(_),"A removed account could still activate.")?
+    let file = std.path.join(opts.profile,"connections.json")
+    let data = host.read(file)?
+    check(!data.contains("accessToken") && !data.contains(SECRET),"Plaintext credentials in the public account file.")?
+    let info = std.sys.Fs.lstat(file) ?? { fail wire.bad("Missing account file.") }
+    check(host.windows() || (info.mode & 63) == 0,"Another local account can read private settings.")?
+    expect_json(d.ipc(p,"updates","status",[])?,r#"{"automatic":null,"update":null}"#)?
+    d.quit(app)?
+    let again = d.launch(opts)?
+    expect_json(accounts(mut d,again.main)?,r#"{"accounts":[{"username":"viewer"}]}"#)?
+    d.quit(again)?
+}
+
+priv fn slow_progress(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let _ = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let can_finish = wire.flag(wire.field(get(mut d,lab,"","/server")?,"capabilities"),wire.PLAYBACK_FINISH)
+    let app = d.launch(desktop_options(lab,"progress")?)?
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    play_title(mut d,p,"movies","Film")?
+    let id = wire.text(mpv_passed(mut d,p,0.2)?,"sessionId")
+    network(edge,r#"{"reset":true,"rules":[{"suffix":"/progress","action":"hold","ordinal":1}]}"#)?
+    command_player(mut d,p,id,"pause","true")?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    let _ = wait_player(mut d,p,r#"{"paused":true}"#)?
+    command_player(mut d,p,id,"seek","8")?
+    let _ = wait_mpv(mut d,p,8.0,0.01,true)?
+    let suffix = if can_finish { "/finish" } else { "/progress" }
+    set_rules(edge,[fixture_rule("/api/v1/playback/sessions/$id$suffix",503,"{}")])?
+    let _ = d.ipc(p,"player","stop",[])?
+    check(player(mut d,p)? == "null","Progress requests blocked stop.")?
+    d.quit(app)?
+    check(trace_count(edge,"/finish")? == (if can_finish { 1 } else { 0 }),"Selected the wrong close protocol for this server.")?
+    sessions_open(lab,0)?
+}
+
+priv fn cancelled_read(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = new_library(lab,"Movies")?
+    let bytes = padded_clip(std.path.join(movies.path,"Film.mp4"),64*MIB)?
+    create_library(mut d,lab,token,movies,"movies")?
+    let _ = scan(mut d,lab,token,movies)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = mpv_app(mut d,lab)?
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    let _ = arm(mut d,app,"hold-load")?
+    play_title(mut d,p,movies.name,"Film")?
+    let _ = captured(mut d,app)?
+    let source = bridge_source(mut d,app)?
+    let _ = wait_network(edge,r#"{"active":0}"#)?
+    network(edge,r#"{"block":[{"after":65536}]}"#)?
+    for i in 0..20u64 {
+        let from = (32+i)*MIB
+        {
+            let reader = read_from_bridge(source,"GET","$from-",true)?
+            defer disconnect(move reader)
+            bridge_bytes(mut reader,bytes,from,bytes.len(),4096)?
+        }
+        let _ = wait_network(edge,r#"{"active":0}"#)?
+    }
+    network(edge,r#"{"block":[]}"#)?
+    compare_bridge(source,bytes,32*MIB,33*MIB)?
+    released(mut d,app)?
+    let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let ready = d.main_process(app.application,pw.electron().get("app").method("isReady",[]))?
+    check(ready == "true","Aborting an active read brought down the desktop.")?
+    d.quit(app)?
+}

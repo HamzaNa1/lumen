@@ -1,11 +1,14 @@
-name: E2E runtime
-description: Install the real browser and media runtimes used by the E2E suite.
+name: Test runtime
+description: Set up the Blood runner, Playwright and media tools.
 inputs:
   browsers:
-    description: Space-separated Playwright browsers; empty skips browser downloads.
+    description: Browser names separated by spaces.
     default: ''
   native:
-    description: Install the Electron, MPV, display and audio runtimes.
+    description: Install Electron and MPV.
+    default: 'false'
+  legacy:
+    description: Run against a released counterpart.
     default: 'false'
 runs:
   using: composite
@@ -13,36 +16,39 @@ runs:
     - uses: ./.github/actions/setup-dependencies
       with:
         electron: ${{ inputs.native }}
-    - uses: ./.github/actions/setup-apt-mirrors
+        legacy: ${{ inputs.legacy }}
+    - uses: actions/cache@v4
+      if: inputs.browsers != ''
+      with:
+        path: |
+          ~/.cache/ms-playwright
+          ~/Library/Caches/ms-playwright
+          ~/AppData/Local/ms-playwright
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/package-lock.json') }}-${{ inputs.browsers }}
+    - name: Install Linux media tools
       if: runner.os == 'Linux'
-    - name: Resolve browser cache
-      if: inputs.browsers != ''
-      id: browsers
       shell: bash
-      run: |
-        bun -e 'console.log("version=" + (await Bun.file("node_modules/@playwright/test/package.json").json()).version)' >> "$GITHUB_OUTPUT"
-        bun -e 'import { homedir } from "node:os"; import { join } from "node:path"; console.log("PLAYWRIGHT_BROWSERS_PATH=" + join(homedir(), ".cache/ms-playwright"))' >> "$GITHUB_ENV"
-    - uses: actions/cache@v4
-      if: inputs.browsers != ''
-      with:
-        path: ~/.cache/ms-playwright
-        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ steps.browsers.outputs.version }}-${{ inputs.browsers }}-shell
-    - uses: actions/cache@v4
-      if: runner.os == 'Windows'
-      with:
-        path: ~/.cache/ffmpeg
-        key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-e2e-runtime.sh') }}
-    - name: Install media and browser runtimes
-      shell: bash
-      env:
-        E2E_BROWSERS: ${{ inputs.browsers }}
-        E2E_NATIVE: ${{ inputs.native }}
-      run: bash scripts/setup-e2e-runtime.sh
-    - name: Provide an audio output device for headless Linux playback
-      if: runner.os == 'Linux' && (inputs.native == 'true' || inputs.browsers != '')
+      run: sudo apt-get install -y --no-install-recommends ffmpeg mpv libmpv2 xvfb xauth openbox x11-utils pulseaudio pulseaudio-utils
+    - name: Start a virtual sound device
+      if: runner.os == 'Linux' && inputs.browsers != ''
       shell: bash
       run: |
         pulseaudio --start --exit-idle-time=-1
-        pactl load-module module-null-sink sink_name=lumen_e2e rate=48000 channels=2
-        pactl set-default-sink lumen_e2e
-        pactl info
+        pactl load-module module-null-sink sink_name=lumen
+        pactl set-default-sink lumen
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: brew install ffmpeg
+    - if: runner.os == 'Windows'
+      shell: bash
+      run: out/lumen-build ci windows-media
+    - if: inputs.native == 'true' && runner.os != 'Linux'
+      uses: ./.github/actions/bundle-mpv
+    - name: Install the test driver and browser engines
+      shell: bash
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+      run: |
+        ffmpeg -hide_banner -version
+        ffprobe -hide_banner -version
+        out/lumen-build setup test --with-deps $BROWSERS

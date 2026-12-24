@@ -1,0 +1,180 @@
+namespace build
+
+priv const ARCHES:[str;2] = ["amd64","arm64"]
+
+priv fn installer_kind(name:str, version:str) -> str fails { wire.Error } {
+    if name == "latest.yml" { return "feed" }
+    if name == "Lumen-Setup-$version.exe.blockmap" { return "blockmap" }
+    if name == "Lumen-Setup-$version.exe" { return "setup" }
+    if name == "Lumen-Portable-$version.exe" { return "portable" }
+    if name == "Lumen-$version.AppImage" { return "AppImage" }
+    if name == "lumen-desktop_${version}_amd64.deb" { return "deb" }
+    if name == "Lumen-$version-arm64.dmg" { return "dmg" }
+    if name == "Lumen-$version-arm64-mac.zip" { return "zip" }
+    fail wire.bad("Unexpected desktop artifact $name.")
+}
+
+priv fn desktop_assets(dir:str, version:str) -> Vec<str> needs { Hash,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let folders = std.sys.Fs.list(dir) ?? { fail wire.bad("Missing desktop release artifacts.") }
+    let kinds:Vec<str> = []
+    let assets:Vec<str> = []
+    for folder in folders {
+        if folder.kind != .Dir { fail wire.bad("Expected a release artifact directory.") }
+        let path = "$dir/${folder.name}"
+        let items = std.sys.Fs.list(path) ?? { fail wire.bad("Missing artifacts in $path.") }
+        for item in items {
+            if item.kind != .File { fail wire.bad("Expected a regular release file.") }
+            let kind = installer_kind(item.name,version)?
+            if kinds.contains(kind) { fail wire.bad("Duplicate $kind artifact.") }
+            if kind == "feed" { verify_feed(path)? }
+            kinds.push(kind)
+            assets.push("$path/${item.name}")
+        }
+    }
+    if kinds.len() != 8 { fail wire.bad("Expected six desktop installers, the Windows update feed and its block map.") }
+    assets
+}
+
+priv fn server_assets(dir:str, version:str) -> Vec<str> needs { Hash,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let assets:Vec<str> = []
+    let sums = ""
+    for cpu in ARCHES {
+        let tarball = "lumen-server-$version-linux-$cpu.tar.gz"
+        let path = "$dir/$tarball"
+        sums.push("${checksum(path)?}  $tarball\n")
+        let extract = "$dir/$cpu"
+        host.ensure_dir(extract)?
+        host.run(["tar","-xzf",path.clone(),"--no-same-owner","-C",extract.clone(),"bin/lumenctl"])?
+        let ctl = "lumenctl-linux-$cpu"
+        std.sys.Fs.rename("$extract/bin/lumenctl","$dir/$ctl") ?? { fail wire.bad("Missing $ctl.") }
+        sums.push("${checksum("$dir/$ctl")?}  $ctl\n")
+        assets.push(path)
+        assets.push("$dir/$ctl")
+    }
+    host.write("$dir/SHA256SUMS",sums)?
+    assets.push("$dir/SHA256SUMS")
+    assets
+}
+
+priv fn release_origin() -> str needs { std.sys.Process,std.sys.Env } fails { wire.Error } {
+    let sha = host.env("GITHUB_SHA")
+    let repo = host.env("GH_REPO")
+    if !repository_slug(repo) || repo != host.env("GITHUB_REPOSITORY") || !revision(sha) || sha != host.capture(["git","rev-parse","HEAD"])? {
+        fail wire.bad("Release repository or commit mismatch.")
+    }
+    sha
+}
+
+priv fn release_image() -> str needs { std.sys.Env } fails { wire.Error } {
+    let image = registry_image()?
+    let digest = host.env("SERVER_DIGEST")
+    if image != host.env("SERVER_IMAGE") || !image_digest(digest.strip_prefix("sha256:") ?? "") {
+        fail wire.bad("Invalid server image or digest.")
+    }
+    "$image@$digest"
+}
+
+priv fn publish_release(name:str) needs { std.sys.Env,std.sys.Process,Hash,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    product(name)?
+    let version = host.env("RELEASE_VERSION")
+    let sha = release_origin()?
+    let tag = "v$version+$name"
+    let previous = host.env("PREVIOUS_TAG")
+    let plan = preflight(name,version)?
+    if tag != host.env("RELEASE_TAG") || !plan.ends_with("\nprevious-tag=$previous") {
+        fail wire.bad("Release history changed after preflight.")
+    }
+    let dir = runner_dir()?
+    let assets = if name == "server" {
+        let _ = release_image()?
+        server_assets("$dir/linux-packages",version)?
+    } else { desktop_assets("release-assets",version)? }
+    let path = "$dir/release-notes.md"
+    host.write(path,notes(name,version,previous)?)?
+    let title = if name == "server" { "Lumen Server" } else { "Lumen Desktop" }
+    let args:Vec<str> = ["gh","release","create",tag,"--target",sha,"--title","$title v$version","--notes-file",path]
+    let prerelease = version.contains("-")
+    if prerelease { args.push("--prerelease") }
+    args.push(if name == "desktop" && !prerelease { "--latest" } else { "--latest=false" })
+    args.append_move(move assets)
+    host.run(args)?
+}
+
+priv fn promote_release() needs { std.sys.Env,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let version = host.env("RELEASE_VERSION")
+    let source = release_image()?
+    let sha = release_origin()?
+    let _ = plan_release("server",version,remote_tags()?,true)?
+    if version != wire.SERVER_VERSION { fail wire.bad("Expected the server built from the release commit.") }
+    let tag = "v$version+server"
+    let target = host.capture(["gh","release","view",tag.clone(),"--json","targetCommitish","--jq",".targetCommitish"])?
+    if target != sha { fail wire.bad("The published tag did not come from this commit.") }
+    let dir = runner_dir()?
+    let args:Vec<str> = ["gh","release","download",tag,"--dir",dir.clone()]
+    let upload:Vec<str> = ["gh","release","upload","server-latest","--clobber"]
+    for arch in ARCHES {
+        let name = "lumenctl-linux-$arch"
+        args.append_move(["--pattern",name.clone()])
+        upload.push("$dir/$name")
+    }
+    host.run(args)?
+    if (try host.capture(["gh","release","view","server-latest","--json","tagName"])) is .Err(_) {
+        host.run(["gh","release","create","server-latest","--target",sha,"--latest=false","--title","Lumen Server installer",
+            "--notes","Download lumenctl for your architecture and run it with setup to install the latest stable Linux service."])?
+    }
+    host.run(upload)?
+    let _ = plan_release("server",version,remote_tags()?,true)?
+    host.run(["docker","buildx","imagetools","create","--tag","${registry_image()?}:latest",source])?
+    host.write("$dir/latest-version","$version\n")?
+    host.run(["gh","release","upload","server-latest","$dir/latest-version","--clobber"])?
+}
+
+test "the release needs all six installers and a matching Windows feed" {
+    provide { std.sys.Host,Hash } {
+        let dir = scratch()?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let v = wire.DESKTOP_VERSION
+        let windows = "$dir/windows"
+        host.ensure_dir(windows)?
+        let installer = "Lumen-Setup-$v.exe"
+        let feed = "version: $v\npath: $installer\nsha512: ${sha512("installer")?}\n"
+        host.write("$windows/latest.yml",feed)?
+        host.write("$windows/$installer","installer")?
+        host.write("$windows/$installer.blockmap","map")?
+        host.write("$windows/Lumen-Portable-$v.exe","portable")?
+        assert (try desktop_assets(dir,v)) is .Err(_)
+        host.ensure_dir("$dir/linux")?
+        host.ensure_dir("$dir/mac")?
+        host.write("$dir/mac/Lumen-$v-arm64-mac.zip","zip")?
+        host.write("$dir/mac/Lumen-$v-arm64.dmg","dmg")?
+        host.write("$dir/linux/Lumen-$v.AppImage","image")?
+        host.write("$dir/linux/lumen-desktop_${v}_amd64.deb","deb")?
+        assert desktop_assets(dir,v)?.len() == 8
+        host.write("$dir/mac/Lumen-$v.AppImage","duplicate")?
+        assert (try desktop_assets(dir,v)) is .Err(_)
+        host.remove_file("$dir/mac/Lumen-$v.AppImage")?
+        host.write("$windows/$installer","different")?
+        assert (try desktop_assets(dir,v)) is .Err(_)
+    }
+}
+
+test "Linux releases expose the exact control binary from each checked archive" {
+    provide { std.sys.Host,Hash } {
+        let dir = scratch()?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let version = "1.2.3-rc.2"
+        host.ensure_dir("$dir/bin")?
+        for arch in ARCHES {
+            host.write("$dir/bin/lumenctl","control-$arch")?
+            host.run(["tar","-czf","$dir/lumen-server-$version-linux-$arch.tar.gz","-C",dir.clone(),"bin/lumenctl"])?
+        }
+        let assets = server_assets(dir,version)?
+        assert assets.len() == 5
+        let list = host.read("$dir/SHA256SUMS")?
+        for arch in ARCHES {
+            assert host.read("$dir/lumenctl-linux-$arch")? == "control-$arch"
+            assert list.contains("${digest("control-$arch")?}  lumenctl-linux-$arch\n")
+        }
+        in_dir(dir,["sha256sum","-c","SHA256SUMS"])?
+    }
+}

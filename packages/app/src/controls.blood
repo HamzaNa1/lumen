@@ -1,0 +1,128 @@
+namespace app
+
+priv fn h(s: str) -> str { client.escape(s) }
+
+priv fn icon(symbol: Icon, size: i64) -> str {
+    let name = icon_name(symbol)
+    let fill = if symbol is .Play || symbol is .Star { "currentColor" } else { "none" }
+    "<svg width='$size' height='$size' viewBox='0 0 24 24' fill='$fill' stroke='currentColor' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><use href='#i-$name'></use></svg>"
+}
+
+priv fn avatar(name:str, size:str) -> str {
+    let text = wire.trim_name(name)
+    let initial = if text.is_empty() { "?" } else { text[0..std.text.next_grapheme(text,0)].clone() }
+    "<span class='avatar avatar-$size' aria-hidden='true'>${h(std.text.ascii_upper_str(initial))}</span>"
+}
+
+priv fn logo() -> str {
+    "<svg aria-label='Lumen' role='img' class='brand-logo' focusable='false' viewBox='0 0 120 44'><use href='#lumen'></use></svg>"
+}
+
+priv fn disabled(flag: bool) -> str { if flag { " disabled" } else { "" } }
+priv fn checked(flag: bool) -> str { if flag { " checked" } else { "" } }
+priv fn selected(flag: bool) -> str { if flag { " selected" } else { "" } }
+priv fn active(flag: bool) -> str { if flag { " aria-current='page'" } else { "" } }
+
+priv fn segment(content:str, action_name:str, id:str, selected:bool) -> str {
+    let index = if selected { "0" } else { "-1" }
+    "<button class='segmented-item' type='button' role='tab' tabindex='$index' aria-selected='$selected' ${action(action_name,id)}>$content</button>"
+}
+
+priv fn segment_key(mut a:App, event:js.Value, key:str) -> bool needs { js.Host } {
+    if !wire.one_of(key,["ArrowRight","ArrowLeft","Home","End"]) { return false }
+    let tab = event.get("target").closest(".segmented-item[role=tab]")
+    if !tab.ok() { return false }
+    let list = tab.get("parentElement")
+    let last = list.get("lastElementChild")
+    let first = list.get("firstElementChild")
+    let next = match key {
+        "Home" => first,
+        "End" => last,
+        "ArrowRight" => if tab.same(last) { first } else { tab.get("nextElementSibling") },
+        _ => if tab.same(first) { last } else { tab.get("previousElementSibling") }
+    }
+    let act = next.attribute("data-act")
+    let id = next.attribute("data-id")
+    if !activity_click(mut a,act,id) && !match_action(mut a,act,id) { return false }
+    next.run("focus",[])
+    a.render = true
+    true
+}
+
+priv fn action(name: str, id: str) -> str { "data-act='${h(name)}' data-id='${h(id)}'" }
+
+priv struct Button {
+    id: str = ""
+    disabled: bool = false
+    style: str = "secondary"
+}
+
+priv fn button(label: str, act: str, props: Button) -> str {
+    "<button class='button button-${props.style}' type='button' ${action(act,props.id)}${disabled(props.disabled)}>${h(label)}</button>"
+}
+
+priv fn icon_button(label: str, symbol: Icon, act: str, id: str) -> str {
+    symbol_button(label,symbol,act,id,"icon")
+}
+
+priv fn symbol_button(label:str, symbol: Icon, act:str, id:str, style:str) -> str {
+    "<button class='button button-$style' type='button' ${action(act,id)} aria-label='${h(label)}' title='${h(label)}'>${icon(symbol,16)}</button>"
+}
+
+priv fn submit(label: str, cls: str, busy: bool) -> str {
+    "<button class='button button-$cls' type='submit'${disabled(busy)}>${h(label)}</button>"
+}
+
+priv struct Field {
+    value:str = ""
+    attrs:str = ""
+    hint:str = ""
+}
+
+priv fn field(label:str, name:str, f:Field) -> str {
+    let described = if f.hint.is_empty() { "" } else { " aria-describedby='hint-$name'" }
+    let hint = if f.hint.is_empty() { "" } else { "<p class='field-description' id='hint-$name'>${h(f.hint)}</p>" }
+    """
+    <div class="field" data-key="field-$name">
+        <label for="field-$name" class="field-label">${h(label)}</label>
+        <input id="field-$name" name="$name" class="text-input" value="${h(f.value)}" ${f.attrs}$described>$hint
+    </div>
+    """
+}
+
+priv fn input(name: str) -> str needs { js.Host } { js.element("field-$name").str("value") }
+priv fn is_checked(name: str) -> bool needs { js.Host } { js.element("field-$name").get("checked").yes() }
+priv fn value(name: str) -> str needs { js.Host } { js.element(name).str("value") }
+
+priv fn alert(message: str) -> str {
+    if message.is_empty() { return "" }
+    "<p class='form-error' role='alert'>${icon(.CircleAlert,15)}<span>${h(message)}</span></p>"
+}
+
+priv fn menu_item(symbol: Icon, label: str, name: str, id: str) -> str {
+    "<button type='button' role='menuitem' class='menu-item' ${action(name,id)}><span class='menu-item-icon'>${icon(symbol,15)}</span><span class='menu-item-label'>${h(label)}</span></button>"
+}
+
+priv struct Dialog {
+    title: str
+    description: str = ""
+    style: str = ""
+}
+
+priv fn modal(dialog: Dialog, body: str) -> str {
+    let desc = if dialog.description.is_empty() { "" } else { "<p class='dialog-description'>${h(dialog.description)}</p>" }
+    """
+    <div class="dialog-backdrop"></div><div class="dialog-viewport" data-dismiss>
+        <section class="dialog-popup ${dialog.style}" role="dialog" aria-modal="true" aria-label="${h(dialog.title)}" data-key="${h(dialog.title)}">
+            <div class="dialog-header"><div><h2 class="dialog-title">${h(dialog.title)}</h2>$desc</div>
+            ${icon_button("Close dialog",.X,"close","")}</div>$body
+        </section>
+    </div>
+    """
+}
+
+priv fn find(items: str, id: str) -> str {
+    if id.is_empty() { return "" }
+    for item in wire.elements(items) { if wire.text(item,"id") == id { return item.clone() } }
+    ""
+}

@@ -1,0 +1,280 @@
+namespace qa
+
+priv fn progress(mut d:pw.Driver, lab:Lab, token:str, playback:str, seq:i64, ms:i64, duration:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let path = "${playback_path(playback)}/progress"
+    status(mut d,lab,token,"POST",path,client.progress_json(wire.text(playback,"itemId"),ms,duration,seq),200)?
+}
+
+priv fn heartbeat(mut d:pw.Driver, lab:Lab, token:str, playback:str, state:str, expected:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let item = if state.is_empty() { "" } else { wire.text(playback,"itemId") }
+    let body = client.heart_json(item,if state.is_empty() { "paused" } else { state })
+    let _ = status(mut d,lab,token,"POST","${playback_path(playback)}/heartbeat",body,expected)?
+}
+
+priv fn film(mut d:pw.Driver, lab:Lab, token:str) -> str needs { std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    item_id(mut d,lab,token,lib,"Film")?
+}
+
+priv fn watched(mut d:pw.Driver, lab:Lab, token:str, item:str, expected:str) needs { std.sys.Clock } fails { wire.Error } {
+    expect_json(wire.field(detail(mut d,lab,token,item)?,"watchState"),expected)?
+}
+
+priv fn prevent_commit(conn:db.Connection) needs { db.Native } fails { wire.Error } {
+    conn.script("""
+        CREATE TABLE commit_test(id TEXT REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER reject_stop AFTER UPDATE OF closed_at_ms ON playback_sessions
+        WHEN NEW.closed_at_ms IS NOT NULL BEGIN INSERT INTO commit_test VALUES ('missing'); END;
+        """)?
+}
+
+priv fn restore_commit(conn:db.Connection) needs { db.Native } fails { wire.Error } {
+    conn.script("DROP TRIGGER reject_stop; DROP TABLE commit_test;")?
+}
+
+priv fn manual_watch(mut d:pw.Driver, mut lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Env,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let item = film(mut d,lab,token)?
+    let first = play(mut d,lab,token,item)?
+    heartbeat(mut d,lab,token,first,"paused",200)?
+    expect_json(progress(mut d,lab,token,first,2,4999,20000)?,r#"{"positionMs":4999}"#)?
+    expect_json(progress(mut d,lab,token,first,1,7000,20000)?,r#"{"positionMs":4999}"#)?
+    watched(mut d,lab,token,item,"null")?
+    expect_json(home(mut d,lab,token)?,r#"{"continueWatching":[]}"#)?
+    let _ = progress(mut d,lab,token,first,3,7000,20000)?
+    let _ = progress(mut d,lab,token,first,4,2000,20000)?
+    watched(mut d,lab,token,item,r#"{"positionSeconds":7,"completed":false}"#)?
+    watch(mut d,lab,token,item,0,true)?
+    restart(mut lab)?
+    let _ = progress(mut d,lab,token,first,5,8000,20000)?
+    watched(mut d,lab,token,item,r#"{"positionSeconds":0,"completed":true}"#)?
+    let replacement = play(mut d,lab,token,item)?
+    let _ = progress(mut d,lab,token,replacement,1,0,20000)?
+    watched(mut d,lab,token,item,r#"{"positionSeconds":0,"completed":true}"#)?
+    let _ = progress(mut d,lab,token,replacement,2,5000,20000)?
+    let _ = progress(mut d,lab,token,first,6,9000,20000)?
+    watched(mut d,lab,token,item,r#"{"positionSeconds":5,"completed":false}"#)?
+    let _ = create_viewer(mut d,lab,token,"other",r#"{"libraryAccess":{"scope":"all"}}"#)?
+    let other = login(mut d,lab,"other")?
+    heartbeat(mut d,lab,other,first,"playing",403)?
+    stop_playback(mut d,lab,token,first)?
+    heartbeat(mut d,lab,token,first,"playing",409)?
+    let finish = "${playback_path(replacement)}/finish"
+    let final = client.progress_json(item,11000,20000,3)
+    let _ = status(mut d,lab,other,"POST",finish,final,403)?
+    let _ = status(mut d,lab,token,"POST",finish,"{}",400)?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    prevent_commit(conn)?
+    let _ = status(mut d,lab,token,"POST",finish,final,409)?
+    restore_commit(conn)?
+    heartbeat(mut d,lab,token,replacement,"paused",200)?
+    watched(mut d,lab,token,item,r#"{"positionSeconds":5}"#)?
+    expect_json(status(mut d,lab,token,"POST",finish,final,200)?,r#"{"positionMs":11000}"#)?
+    heartbeat(mut d,lab,token,replacement,"playing",409)?
+    watched(mut d,lab,token,item,r#"{"positionSeconds":11}"#)?
+}
+
+priv fn short_watch(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let id = film(mut d,lab,token)?
+    let session = play(mut d,lab,token,id)?
+    let _ = progress(mut d,lab,token,session,1,2000,0)?
+    let _ = progress(mut d,lab,token,session,2,3599,4000)?
+    watched(mut d,lab,token,id,"null")?
+    let _ = progress(mut d,lab,token,session,3,3600,4000)?
+    watched(mut d,lab,token,id,r#"{"completed":true}"#)?
+    watch(mut d,lab,token,id,0,false)?
+    let _ = progress(mut d,lab,token,session,4,4000,4000)?
+    watched(mut d,lab,token,id,r#"{"completed":false,"positionSeconds":0}"#)?
+}
+
+priv fn choice(mut d:pw.Driver, lab:Lab, token:str, session:str, kind:str, value:str, code:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let body = "{\"kind\":\"$kind\",\"choice\":${wire.nullable(value)}}"
+    status(mut d,lab,token,"PUT","${playback_path(session)}/track-choice",body,code)?
+}
+
+priv fn preferences(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Env,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
+    let id = item_id(mut d,lab,token,movies,"Film")?
+    let other = item_id(mut d,lab,token,movies,"Other")?
+    expect_json(get(mut d,lab,"","/server")?,r#"{"capabilities":{"qualityMemory":true}}"#)?
+    let path = "/me/track-preferences"
+    expect_json(get(mut d,lab,token,path)?,r#"{"audioLanguage":"en","subtitleLanguage":null,"quality":"original"}"#)?
+    for body in [r#"{"subtitleLanguage":"fr"}"#,r#"{"quality":"auto"}"#] { let _ = api(mut d,lab,token,"PATCH",path,body)? }
+    let defaults = r#"{"audioLanguage":"en","subtitleLanguage":"fr","quality":"auto"}"#
+    expect_json(get(mut d,lab,token,path)?,defaults)?
+    let first = play(mut d,lab,token,id)?
+    let audio = stream_id(first,"audio")?
+    let foreign = stream_id(play(mut d,lab,token,other)?,"audio")?
+    let _ = choice(mut d,lab,token,first,"audio",audio,200)?
+    let _ = choice(mut d,lab,token,first,"subtitle","off",200)?
+    let _ = choice(mut d,lab,token,first,"quality","480p",200)?
+    let _ = choice(mut d,lab,token,first,"quality",audio,400)?
+    let _ = choice(mut d,lab,token,first,"audio",foreign,400)?
+    let device = login(mut d,lab,ADMIN)?
+    let expected = """
+    {"trackMemory":{"preferences":$defaults,"audio":{"streamId":"$audio"},"subtitle":"off","quality":"480p"}}
+    """
+    expect_json(play(mut d,lab,device,id)?,expected)?
+    let _ = choice(mut d,lab,device,first,"audio","",403)?
+    restart(mut lab)?
+    let again = play(mut d,lab,token,id)?
+    expect_json(again,expected)?
+    expect_json(play(mut d,lab,token,other)?,r#"{"trackMemory":{"quality":null}}"#)?
+    expect_json(choice(mut d,lab,token,again,"audio","",200)?,r#"{"audio":null,"subtitle":"off"}"#)?
+    expect_json(choice(mut d,lab,token,again,"subtitle","",200)?,r#"{"audio":null,"subtitle":null,"quality":"480p"}"#)?
+    expect_json(choice(mut d,lab,token,again,"quality","",200)?,r#"{"quality":null}"#)?
+    heartbeat(mut d,lab,token,again,"",200)?
+    let _ = choice(mut d,lab,token,again,"audio","",409)?
+    for body in [r#"{"audioLanguage":"not a language"}"#,r#"{"quality":"best"}"#] { let _ = status(mut d,lab,token,"PATCH",path,body,400)? }
+}
+
+priv fn subtitle_streams(session:str) -> Vec<wire.PlayableStream> fails { wire.Error } {
+    let streams = std.json.decode<Vec<wire.PlayableStream>>(wire.field(session,"streams")) ?? { fail wire.bad("Invalid stream list.") }
+    streams.retain(|v| v.kind == "subtitle")
+    check(streams.len() >= 2,"Missing test subtitle tracks.")?
+    streams
+}
+
+priv fn saved_ordinal(session:str) -> i64 fails { wire.Error } {
+    wire.selected_stream(subtitle_streams(session)?,wire.text(session,"sourceId"),wire.field(session,"trackMemory"),"subtitle")
+}
+
+priv fn untagged(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Shows")?
+    let folder = std.path.join(lib.path,"Show/Season 1")
+    host.ensure_dir(folder)?
+    let file = std.path.join(lab.config.root,"subs.srt")
+    host.write(file,"1\n00:00:00,000 --> 00:00:19,000\nTest\n")?
+    for i in 1..4u64 {
+        let args:Vec<str> = ["-i",CLIP,"-i",file.clone(),"-map","0:v","-map","0:a"]
+        if i == 2 { args.append_move(["-map","0:a"]) }
+        args.append_move(["-map","1:s","-map","1:s"])
+        if i == 3 { args.append_move(["-map","1:s"]) }
+        args.append_move(["-c","copy"])
+        ffmpeg(args,std.path.join(folder,"Show S01E0$i.mkv"))?
+    }
+    create_library(mut d,lab,token,lib,"shows")?
+    let _ = scan(mut d,lab,token,lib)?
+    let show = id_of(only(items(mut d,lab,token,lib)?)?)?
+    let season = id_of(only(children(mut d,lab,token,show)?)?)?
+    let episodes = wire.elements(children(mut d,lab,token,season)?)
+    check(episodes.len() == 3,"Wrong episode count.")?
+    let first = play(mut d,lab,token,id_of(episodes[0])?)?
+    check(saved_ordinal(first)? < 0,"Selected subtitle without a preference.")?
+    let target = subtitle_streams(first)?[1].id
+    let response = choice(mut d,lab,token,first,"subtitle",target,200)?
+    expect_json(response,r#"{"subtitle":{"language":null,"title":null,"position":{"index":1,"count":2}}}"#)?
+    let second = play(mut d,lab,token,id_of(episodes[1])?)?
+    let tracks = subtitle_streams(second)?
+    check(saved_ordinal(second)? == tracks[1].ordinal,"Choice did not follow the second subtitle across audio layouts.")?
+    let third = play(mut d,lab,token,id_of(episodes[2])?)?
+    check(saved_ordinal(third)? < 0,"Track choice applied to a different layout.")?
+    let source = wire.text(second,"sourceId")
+    let memory = wire.field(second,"trackMemory")
+    let old = wire.overlay(wire.field(memory,"subtitle"),r#"{"position":null}"#)
+    let legacy = wire.overlay(memory,"{\"subtitle\":$old}")
+    check(wire.selected_stream(tracks,source,legacy,"subtitle") < 0,"Chose a subtitle without a saved position.")?
+    tracks[0].language = .Some("eng")
+    check(wire.selected_stream(tracks,source,memory,"subtitle") < 0,"Untagged track choice applied to a tagged layout.")?
+}
+
+priv fn preload_item(mut d:pw.Driver, lab:Lab, token:str, path:str, id:str, code:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    status(mut d,lab,token,"POST","$path/preload","{\"itemId\":\"$id\"}",code)?
+}
+
+priv fn preload(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    expect_json(get(mut d,lab,"","/server")?,r#"{"capabilities":{"preload":true}}"#)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let extras = library(mut d,lab,token,"movies",["Other.mp4","Third.mp4"])?
+    let hidden = library(mut d,lab,token,"movies",["Hidden.mp4"])?
+    let current = item_id(mut d,lab,token,movies,"Film")?
+    let other = item_id(mut d,lab,token,extras,"Other")?
+    let third = item_id(mut d,lab,token,extras,"Third")?
+    let secret = item_id(mut d,lab,token,hidden,"Hidden")?
+    let access = selected([movies.id.clone(),extras.id.clone()])
+    let id = create_viewer(mut d,lab,token,"viewer",access)?
+    let viewer = login(mut d,lab,"viewer")?
+    let session = play(mut d,lab,viewer,current)?
+    let path = playback_path(session)
+    let stream = wire.text(session,"streamUrl")
+    let grant = wire.text(session,"grantToken")
+    let next = preload_item(mut d,lab,viewer,path,other,200)?
+    check(wire.text(next,"itemId") == other && !wire.text(wire.field(next,"media"),"revision").is_empty(),"Preload lost its item or revision.")?
+    let file = wire.text(next,"streamPath")
+    let range = "bytes=0-9"
+    media_request(mut d,lab,file,grant,range)?.require(206)?
+    media_request(mut d,lab,"$file?transcode=1",grant,range)?.require(400)?
+    media_request(mut d,lab,"$file/adaptive/0/master.m3u8",grant,range)?.require(400)?
+    media_request(mut d,lab,stream,grant,range)?.require(206)?
+    let _ = preload_item(mut d,lab,token,path,other,403)?
+    let _ = preload_item(mut d,lab,viewer,path,secret,403)?
+    let _ = preload_item(mut d,lab,viewer,"/playback/sessions/${uuid()?}",other,404)?
+    let updated = wire.text(preload_item(mut d,lab,viewer,path,third,200)?,"streamPath")
+    media_request(mut d,lab,file,grant,range)?.require(404)?
+    media_request(mut d,lab,updated,grant,range)?.require(206)?
+    media_request(mut d,lab,stream,grant,range)?.require(206)?
+    edit_user(mut d,lab,token,id,selected([movies.id.clone()]))?
+    heartbeat(mut d,lab,viewer,session,"playing",200)?
+    media_request(mut d,lab,updated,grant,range)?.require(404)?
+    media_request(mut d,lab,stream,grant,range)?.require(206)?
+    let _ = preload_item(mut d,lab,viewer,path,third,403)?
+    edit_user(mut d,lab,token,id,access)?
+    let idle = wire.text(preload_item(mut d,lab,viewer,path,other,200)?,"streamPath")
+    heartbeat(mut d,lab,viewer,session,"",200)?
+    heartbeat(mut d,lab,viewer,session,"",200)?
+    media_request(mut d,lab,"$idle?transcode=1",grant,range)?.require(404)?
+    media_request(mut d,lab,idle,grant,range)?.require(404)?
+    media_request(mut d,lab,stream,grant,range)?.require(206)?
+    let _ = preload_item(mut d,lab,viewer,path,other,409)?
+    stop_playback(mut d,lab,viewer,session)?
+    let _ = preload_item(mut d,lab,viewer,path,current,409)?
+}
+
+priv fn chapter_file(lab:Lab, path:str, source:str) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let metadata = std.path.join(lab.config.root,"chapters.ffmetadata")
+    // FFmpeg omits untitled chapters when writing an MP4 chapter track.
+    let middle = if path.ends_with(".mp4") { "title=Story" } else { "" }
+    host.write(metadata,"""
+        ;FFMETADATA1
+        [CHAPTER]
+        TIMEBASE=1/1000
+        START=0
+        END=5000
+        title=Opening
+        [CHAPTER]
+        TIMEBASE=1/1000
+        START=5000
+        END=12000
+        $middle
+        [CHAPTER]
+        TIMEBASE=1/1000
+        START=12000
+        END=20000
+        title=Credits
+        """)?
+    ffmpeg(["-i",source.clone(),"-i",metadata,"-map","0","-map_chapters","1","-c","copy"],path)?
+}
+
+priv fn chapters(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    chapter_file(lab,std.path.join(lib.path,"Film.mkv"),CLIP)?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let item = item_id(mut d,lab,token,lib,"Film")?
+    let expected = """
+    {"chapters":[{"title":"Opening","startSeconds":0,"endSeconds":5},{"title":"Chapter 2","startSeconds":5,"endSeconds":12},
+        {"title":"Credits","startSeconds":12,"endSeconds":20}]}
+    """
+    expect_json(play(mut d,lab,token,item)?,expected)?
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    expect_json(play(mut d,lab,token,item)?,expected)?
+    expect_json(ticket(mut d,lab,token,item)?,expected)?
+    let plain = film(mut d,lab,token)?
+    expect_json(play(mut d,lab,token,plain)?,r#"{"chapters":[]}"#)?
+}

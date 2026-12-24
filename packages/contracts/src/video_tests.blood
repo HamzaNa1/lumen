@@ -1,0 +1,32 @@
+namespace wire
+
+test "video leases cannot be overwritten before the compositor releases them" {
+    let queue = FrameQueue {}
+    for i in 0..FRAME_SLOTS {
+        assert (queue.free() ?? 9) == i
+        assert queue.issue(i)? == i.to_i64()+1
+    }
+    assert queue.free().is_none()
+    assert !(try queue.issue(2)).is_ok()
+    queue.control("resize 1920 1080")?
+    assert queue.resize && queue.size.width == 1920
+    queue.control("release 2")?
+    assert (queue.free() ?? 9) == 1
+    assert queue.issue(1)? == 4
+    for cmd in ["release 2","release 0","resize 2 3 4","resize 0 1","resize 8192 8192","release +3","resize 1 -2"] {
+        assert !(try queue.control(cmd)).is_ok()
+    }
+    queue.control("quit")?
+    assert queue.quit
+}
+
+test "video frame handles preserve every bit across the text protocol" {
+    let frame = TextureFrame { sequence:123,handle:"18446744073709551615",size:texture(8192,4096)? }
+    let line = frame.message()
+    assert texture_frame(line,122)?.handle == frame.handle
+    assert !(try texture_frame(line,123)).is_ok()
+    for handle in ["-3","+4","00","02","0","18446744073709551616"] {
+        frame.handle = handle.clone()
+        assert !(try texture_frame(frame.message(),0)).is_ok()
+    }
+}

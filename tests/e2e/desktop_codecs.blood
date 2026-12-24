@@ -1,0 +1,151 @@
+namespace qa
+
+priv fn converted_commands(mut d:pw.Driver, app:pw.Desktop, edge:Listener, session:str, first:str) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let p = app.main
+    command_player(mut d,p,session,"pause","false")?
+    let _ = arm(mut d,app,"hold-unpause")?
+    let seeking = async_player(mut d,p,session,"seek","6")?
+    let _ = captured(mut d,app)?
+    command_player(mut d,p,session,"pause","true")?
+    released(mut d,app)?
+    let _ = d.binding_result(seeking)?
+    check(mpv_property(mut d,app,"pause")? == "true","A late unpause resumed playback.")?
+    let _ = wait_player(mut d,p,r#"{"paused":true}"#)?
+    let before = trace_count(edge,"transcode=1")?
+    loss_of_audio(mut d,app,"not-a-decoder")?
+    let _ = wait_player(mut d,p,r#"{"paused":true}"#)?
+    command_player(mut d,p,session,"pause","false")?
+    check(trace_count(edge,"transcode=1")? > before && mpv_property(mut d,app,"audio-codec-name")? == "\"aac\"","MPV did not reopen with a working decoder.")?
+    let choices = trace_count(edge,"/track-choice")?
+    let _ = arm(mut d,app,"hold-unpause")?
+    let selecting = async_player(mut d,p,session,"selectAudio",wire.quote(first))?
+    let _ = captured(mut d,app)?
+    let replacing = async_player(mut d,p,session,"seek","8")?
+    let _ = wait_player(mut d,p,r#"{"positionSeconds":8}"#)?
+    released(mut d,app)?
+    let _ = d.binding_result(selecting)?
+    let _ = d.binding_result(replacing)?
+    check(trace_count(edge,"/track-choice")? == choices+1,"The track selection was lost or saved more than once.")?
+    check(wire.text(player(mut d,p)?,"selectedAudioStreamId") == first,"The new conversion lost the selected stream.")?
+    let _ = arm(mut d,app,"hold-unpause")?
+    let failing = async_player(mut d,p,session,"seek","3")?
+    let _ = captured(mut d,app)?
+    loss_of_audio(mut d,app,"not-a-decoder")?
+    released(mut d,app)?
+    check((try d.binding_result(failing)) is .Err(_),"A failed conversion was reported successful.")?
+    d.visible(overlay_page(mut d,app)?,partial("MPV could not decode the media"))?
+}
+
+priv fn decoder_fallback(mut d:pw.Driver, lab:Lab, kind:str) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",[])?
+    let video = if kind == "audio" { "libx264" } else { "mpeg4" }
+    let audio = if kind == "video" { "aac" } else { "ac3" }
+    ffmpeg(["-i",CLIP,"-map","0:v","-map","0:a","-map","0:a","-c:v",video,"-c:a",audio],std.path.join(movies.path,"Film.mkv"))?
+    let _ = scan(mut d,lab,token,movies)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    let limits = match kind {
+        "video" => r#"{"video":"h264"}"#,
+        "audio" => r#"{"audio":"aac"}"#,
+        _ => r#"{"video":"h264","audio":"aac"}"#
+    }
+    let _ = wire_call(mut d,app,"restrictDecoders",[limits])?
+    play_title(mut d,p,movies.name,"Film")?
+    if at(get(mut d,lab,"","/server")?,"capabilities.transcoding") != "true" {
+        d.visible(overlay_page(mut d,app)?,partial("This server does not support transcoding"))?
+        check(trace_count(edge,"transcode=1")? == 0,"Tried conversion on a server that does not support it.")?
+        d.quit(app)?
+        return
+    }
+    let _ = wait_timeline(mut d,p,r#"{"kind":"decoder_fallback"}"#)?
+    let _ = await_path(edge,"GET","transcode=1")?
+    let state = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let session = wire.text(state,"sessionId")
+    check(mpv_property(mut d,app,"video-codec")?.contains("264") && mpv_property(mut d,app,"audio-codec-name")? == "\"aac\"","Unexpected codecs after fallback.")?
+    expect_json(d.ipc(p,"player","info",[wire.quote(session)])?,r#"{"delivery":{"kind":"converted","video":"h264","audio":"aac"}}"#)?
+    command_player(mut d,p,session,"pause","true")?
+    command_player(mut d,p,session,"seek","12")?
+    let _ = wait_player(mut d,p,r#"{"paused":true,"positionSeconds":12,"durationSeconds":20}"#)?
+    let _ = await_path(edge,"GET","start=12")?
+    let tracks:Vec<str> = []
+    for stream in wire.elements(wire.field(state,"streams")) {
+        if wire.text(stream,"kind") == "audio" { tracks.push(id_of(stream)?) }
+    }
+    check(tracks.len() == 2,"Source audio streams unavailable on the converted stream.")?
+    command_player(mut d,p,session,"selectAudio",wire.quote(tracks[1]))?
+    check(wire.text(player(mut d,p)?,"selectedAudioStreamId") == tracks[1],"Audio stream did not change.")?
+    let _ = await_path(edge,"GET","audioIndex=1")?
+    let old = async_player(mut d,p,session,"seek","4")?
+    let latest = async_player(mut d,p,session,"seek","9")?
+    let _ = try d.binding_result(old)
+    let _ = d.binding_result(latest)?
+    let _ = wait_player(mut d,p,r#"{"paused":true,"positionSeconds":9}"#)?
+    if kind == "both" { converted_commands(mut d,app,edge,session,tracks[0])? }
+    let _ = d.ipc(p,"player","stop",[])?
+    let _ = wait_player(mut d,p,"null")?
+    let can_finish = wire.flag(wire.field(get(mut d,lab,"","/server")?,"capabilities"),wire.PLAYBACK_FINISH)
+    if can_finish { let _ = await_path(edge,"POST","/$session/finish")? }
+    else { let _ = await_path(edge,"DELETE",session)? }
+    playback_closed(mut d,lab,token,session,wire.text(state,"itemId"))?
+    save_trace(mut d,app,lab)
+    d.quit(app)?
+}
+
+priv fn conversion_stops(mut d:pw.Driver, lab:Lab, kind:str) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",[])?
+    let _ = copy_fixture(movies.path,"Film.mkv","playback-ac3.mkv")?
+    let _ = scan(mut d,lab,token,movies)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let info = get(mut d,lab,"","/server")?
+    let supported = at(info,"capabilities.transcoding") == "true"
+    if kind == "cancel" { set_rules(edge,[r#"{"contains":"transcode=1","action":"hold"}"#])? }
+    else if kind == "unsupported" {
+        let caps = wire.overlay(wire.field(info,"capabilities"),r#"{"transcoding":false}"#)
+        set_rules(edge,[fixture_rule("/api/v1/server",200,wire.overlay(info,"{\"capabilities\":$caps}"))])?
+    } else if supported {
+        disable_encoding(mut d,lab,token)?
+    }
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    let controls = overlay_page(mut d,app)?
+    if kind != "lost" { let _ = wire_call(mut d,app,"restrictDecoders",[r#"{"audio":"aac"}"#])? }
+    play_title(mut d,p,movies.name,"Film")?
+    let started = ""
+    if kind == "lost" {
+        started = wait_player(mut d,p,r#"{"paused":false}"#)?
+        check(trace_count(edge,"transcode=1")? == 0,"Converted a supported source.")?
+        loss_of_audio(mut d,app,"aac")?
+    }
+    if !supported || kind == "unsupported" {
+        d.visible(controls,partial("This server does not support transcoding"))?
+        check(trace_count(edge,"transcode=1")? == 0,"Converted on an incompatible server.")?
+    } else if kind == "cancel" {
+        let _ = wait_network(edge,r#"{"held":1}"#)?
+        let _ = d.ipc(p,"player","stop",[])?
+        let _ = wait_network(edge,r#"{"held":0}"#)?
+    } else {
+        d.visible(controls,partial("Server transcoding is unavailable"))?
+        let loads = 0i64
+        for line in wire.elements(wire.field(mpv_trace(mut d,app)?,"commands")) {
+            if at(line,"command.0") == "\"loadfile\"" { loads += 1 }
+        }
+        check(loads == 2,"Repeated a disabled conversion.")?
+    }
+    let _ = wait_player(mut d,p,"null")?
+    if !started.is_empty() && wire.flag(wire.field(info,"capabilities"),wire.PLAYBACK_FINISH) {
+        let session = wire.text(started,"sessionId")
+        let _ = await_path(edge,"POST","/$session/finish")?
+        playback_closed(mut d,lab,token,session,wire.text(started,"itemId"))?
+    } else { let _ = await_path(edge,"DELETE","/playback/sessions/")? }
+    save_trace(mut d,app,lab)
+    d.quit(app)?
+}

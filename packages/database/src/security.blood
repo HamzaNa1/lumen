@@ -1,0 +1,72 @@
+namespace db
+
+pub fn random_bytes() -> [u8; 32] needs { Native } fails { wire.Error } {
+    let bytes: [u8; 32] = [0; 32]
+    if Native.random(mut bytes, 32) != 1 { fail wire.internal("Random generator unavailable") }
+    bytes
+}
+
+pub fn uuid() -> str needs { Native } fails { wire.Error } {
+    let bytes = random_bytes()?
+    bytes[6] = (bytes[6] & 15) | 64
+    bytes[8] = (bytes[8] & 63) | 128
+    let h = std.enc.hex_str(bytes[0..16])
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+pub fn token() -> str needs { Native } fails { wire.Error } {
+    let bytes = random_bytes()?
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+pub fn digest(bytes: [u8]) -> str needs { Native } fails { wire.Error } {
+    let out: [u8; 32] = [0; 32]
+    if Native.sha256(bytes, mut out) == 0 { fail wire.internal("Digest unavailable") }
+    std.enc.hex_str(out)
+}
+
+pub fn proof(key: str, message: str) -> str needs { Native } fails { wire.Error } {
+    let out: [u8; 32] = [0; 32]
+    if Native.hmac(Native.evp_sha256(), key, key.len().to_i32(), message, mut out, 0) == 0 {
+        fail wire.internal("Session proof unavailable")
+    }
+    std.enc.hex_str(out)
+}
+
+pub fn equal(a: str, b: str) -> bool needs { Native } {
+    a.len() == b.len() && Native.compare(a, b) == 0
+}
+
+pub fn hash_password(password: str) -> str needs { Native } fails { wire.Error } {
+    let salt = random_bytes()?
+    let encoded: [u8; 256] = [0; 256]
+    if Native.hash(3, 65536, 1, password, salt, 32, mut encoded) != 0 {
+        fail wire.internal("Password hashing failed")
+    }
+    let end = std.bytes.find_byte(encoded, 0, 256, 0)
+    std.text.from_utf8_slice(encoded[0..end]) ?? { fail wire.internal("Invalid password encoding") }
+}
+
+pub fn verify_password(password: str, encoded: str) -> bool needs { Native } {
+    provide { std.mem.Arena } {
+        let hash = std.ffi.CStr.from_str(encoded) ?? { return false }
+        Native.verify(hash, password) == 0
+    }
+}
+
+// RFC 9562 v5 device identifiers must match the installed catalog.
+pub fn device_uuid(namespace_hex: str, name: str) -> str needs { Native } fails { wire.Error } {
+    let source = std.enc.hex_decode_vec(namespace_hex) ?? { fail wire.internal("Invalid device namespace") }
+    if source.len() != 16 { fail wire.internal("Device namespace has wrong size") }
+    for i in 0..name.len() { source.push(name.byte(i)) }
+    let bytes: [u8;20] = [0;20]
+    if Native.sha1(source,mut bytes) == 0 { fail wire.internal("Cannot name device") }
+    bytes[6] = (bytes[6] & 15) | 80
+    bytes[8] = (bytes[8] & 63) | 128
+    let h = std.enc.hex_str(bytes[0..16])
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+pub fn fill_random(mut bytes: [u8]) needs { Native } fails { wire.Error } {
+    if Native.random(mut bytes,bytes.len().to_i32()) != 1 { fail wire.internal("Random generator unavailable") }
+}

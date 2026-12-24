@@ -1,0 +1,37 @@
+namespace client
+
+pub const INCOMPATIBLE:str = "This server uses an incompatible API version. Update Lumen or connect to a server with API version 1."
+
+pub fn retry_seconds(header:str, now:i64) -> Option<i64> {
+    let text = header.trim()
+    if text.is_empty() || text.len() > 128 { return .None }
+    if wire.digit(text.byte(0)) {
+        for i in 1..text.len() { if !wire.digit(text.byte(i)) { return .None } }
+        let seconds = std.num.parse_u64(text) ?? { return .None }
+        if seconds > wire.MAX_INT.to_u64() { return .None }
+        return .Some(seconds.to_i64())
+    }
+    let time = wire.parse_http_date(text) ?? { return .None }
+    .Some(if time <= now { 0 } else { (time-now+999)/1000 })
+}
+
+pub fn rate_limit(body:str, header:str, now:i64) -> str {
+    let message = wire.text(body,"message")
+    if message.is_empty() || message.len() > 384 { message = "Too many requests." }
+    let retry = retry_seconds(header,now)
+    if retry is .Some(seconds) {
+        if seconds == 0 { message.push(" Try again now.") }
+        else if seconds == 1 { message.push(" Try again in 1 second.") }
+        else { message.push(" Try again in $seconds seconds.") }
+    }
+    "{\"message\":${wire.quote(message)},\"retryAfterSeconds\":${std.json.encode(retry)}}"
+}
+
+test "retry timing rounds a future HTTP date up and rejects ambiguous delays" {
+    let now = 1601899199999i64
+    assert retry_seconds("Mon, 05 Oct 2020 12:00:00 GMT",now) == .Some(1)
+    assert retry_seconds("Monday, 05-Oct-20 12:00:00 GMT",now-1000) == .Some(2)
+    assert retry_seconds("Mon Oct  5 12:00:00 2020",now+1) == .Some(0)
+    assert retry_seconds(" 010 ",now) == .Some(10)
+    for invalid in ["1.5","Friday","-1","+1","", "9007199254740992"] { assert retry_seconds(invalid,now).is_none() }
+}

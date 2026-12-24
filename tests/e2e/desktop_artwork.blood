@@ -1,0 +1,137 @@
+namespace qa
+
+priv fn add_account(mut d:pw.Driver, p:pw.Page, origin:str, username:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let host = origin.strip_suffix("/") ?? origin
+    let _ = d.ipc(p,"accounts","discoverServer",[wire.quote(host)])?
+    let input = """
+        {"origin":${wire.quote(host)},"username":${wire.quote(username)},"password":${wire.quote(SECRET)}}
+        """
+    let id = wire.text(d.ipc(p,"accounts","connect",[input])?,"activeConnectionId")
+    check(wire.uuid(id),"Account was not activated.")?
+    id
+}
+
+priv fn local_image(item:str) -> str fails { wire.Error } {
+    let id = wire.text(item,"artworkId")
+    let revision = wire.text(item,"artworkRevision")
+    check(wire.uuid(id) && revision.len() == 64,"No versioned artwork.")?
+    "lumen-artwork://artwork/$id?width=320&revision=$revision"
+}
+
+priv fn start_image(mut d:pw.Driver, app:pw.Desktop, url:str) -> i64 fails { wire.Error } {
+    let session = pw.electron().get("session").get("defaultSession")
+    d.start_handle(app.application,session.method("fetch",[wire.quote(url)]))?
+}
+
+priv fn finish_image(mut d:pw.Driver, ticket:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let response = d.handle(ticket)?
+    defer d.dispose(response)
+    if d.property(response,pw.electron().get("ok"))? != "true" { return "" }
+    let bytes = pw.electron().method("arrayBuffer",[]).awaited()
+    let encoded = pw.global().get("Buffer").pass("from",bytes).method("toString",["\"base64\""])
+    std.json.decode<str>(d.property(response,encoded)?) ?? { fail wire.bad("Invalid image body.") }
+}
+
+priv fn read_image(mut d:pw.Driver, app:pw.Desktop, url:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let ticket = start_image(mut d,app,url)?
+    finish_image(mut d,ticket)?
+}
+
+priv fn artwork_cache(mut d:pw.Driver, app:pw.Desktop, id:str) -> i64 needs { std.sys.Clock } fails { wire.Error } {
+    let storage = pw.electron().get("session").method("fromPartition",[wire.quote("persist:artwork-$id")])
+    std.num.parse_i64(d.main_process(app.application,storage.method("getCacheSize",[]))?) ?? { fail wire.bad("No partition size.") }
+}
+
+priv fn artwork_actor(edge:Listener) -> i64 needs { std.sys.Net,std.sys.Clock,std.sys.Poll } fails { wire.Error } {
+    let reads = requests_since(snapshot(edge)?,"/api/v1/artwork/")
+    check(!reads.is_empty(),"No artwork requests.")?
+    let id = wire.integer(reads[reads.len()-1],"actor")
+    check(id > 0,"Artwork request was anonymous.")?
+    id
+}
+
+priv fn account_art(mut d:pw.Driver, edge:Listener, app:pw.Desktop, url:str) needs { std.sys.Net,std.sys.Clock,std.sys.Poll } fails { wire.Error } {
+    let p = app.main
+    let first = wire.text(accounts(mut d,p)?,"activeConnectionId")
+    let image = read_image(mut d,app,url)?
+    check(!image.is_empty(),"The protocol did not serve a poster.")?
+    let actor = artwork_actor(edge)?
+    let second = add_account(mut d,p,edge.origin,"viewer")?
+    check(first != second,"The two accounts share an identity.")?
+    let before = trace_count(edge,"/artwork/")?
+    check(read_image(mut d,app,url)? == image,"Changed poster during a viewer switch.")?
+    check(trace_count(edge,"/artwork/")? > before && actor != artwork_actor(edge)?,"The viewer reused the administrator's cache or authorization.")?
+    let _ = d.ipc(p,"accounts","activate",[wire.quote(first)])?
+    let count = trace_count(edge,"/artwork/")?
+    check(read_image(mut d,app,url)? == image && trace_count(edge,"/artwork/")? == count,"The first account lost its cached image.")?
+    set_rules(edge,[r#"{"contains":"revision=000000000","action":"hold"}"#])?
+    let root = url.split_once("&revision=") ?? { fail wire.bad("Missing poster revision.") }
+    let old = start_image(mut d,app,"${root.before}&revision=0000000000000000000000000000000000000000000000000000000000000000")?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    let _ = d.ipc(p,"accounts","activate",[wire.quote(second)])?
+    set_rules(edge,[])?
+    let result = finish_image(mut d,old) ?? ""
+    check(result.is_empty(),"A late response escaped the previous account.")?
+    check(artwork_cache(mut d,app,first)? > 0 && artwork_cache(mut d,app,second)? > 0,"Missing per-account artwork cache.")?
+    let _ = d.ipc(p,"accounts","remove",[wire.quote(first)])?
+    let end = pw.deadline(pw.TIMEOUT)
+    while artwork_cache(mut d,app,first)? != 0 { pending(end,"removed account cache cleanup")? }
+    check(artwork_cache(mut d,app,second)? > 0,"Removing another account removed this viewer's artwork.")?
+    let reads = trace_count(edge,"/artwork/")?
+    check(read_image(mut d,app,url)? == image && reads == trace_count(edge,"/artwork/")?,"Remaining account fetched its poster again.")?
+    d.quit(app)?
+}
+
+priv fn artwork_scenario(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Env,std.sys.Fs,std.sys.Net,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    let folder = std.path.join(lib.path,"Film")
+    let _ = copy_fixture(folder,"Film.mp4","playback.mp4")?
+    poster(folder,"")?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let item = item_id(mut d,lab,token,lib,"Film")?
+    let url = local_image(wire.field(detail(mut d,lab,token,item)?,"item"))?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let opts = desktop_options(lab,"posters")?
+    let app = d.launch(opts)?
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    if name == "artwork-partitions" {
+        let _ = create_viewer(mut d,lab,token,"viewer",r#"{"libraryAccess":{"scope":"all"}}"#)?
+        account_art(mut d,edge,app,url)?
+        return
+    }
+    let card = ".library-tile img"
+    let end = pw.deadline(pw.TIMEOUT)
+    while (std.num.parse_u64(d.evaluate(p,pw.dom(card).get("naturalWidth")) ?? "0") ?? 0) == 0 { pending(end,"library poster to decode")? }
+    check(d.attribute(p,card,"src")?.starts_with("lumen-artwork://artwork/"),"The renderer received a remote artwork URL.")?
+    let image = read_image(mut d,app,url)?
+    let bytes = std.enc.base64_decode_vec(image,.Standard) ?? { fail wire.bad("Unreadable artwork.") }
+    let available = at(get(mut d,lab,"","/server")?,"capabilities.artworkWidths") == "true"
+    let expected = if available { 320u32 } else { 480 }
+    check(bytes.len() > 24 && std.bytes.load_u32_be(bytes,16) == expected,"Unexpected thumbnail width.")?
+    let before = trace_count(edge,"/artwork/")?
+    check(read_image(mut d,app,url)? == image && before == trace_count(edge,"/artwork/")?,"The repeat image was not cached.")?
+    d.quit(app)?
+    let again = d.launch(opts)?
+    let tab = again.main
+    d.visible(tab,pw.role("navigation","Primary"))?
+    check(read_image(mut d,again,url)? == image && before == trace_count(edge,"/artwork/")?,"Artwork was lost during restart.")?
+    poster(folder,"revision-two")?
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    let changed = wire.field(detail(mut d,lab,token,item)?,"item")
+    let update = local_image(changed)?
+    check(url != update && !read_image(mut d,again,update)?.is_empty(),"New artwork did not receive a new version.")?
+    let reads = trace_count(edge,"/artwork/")?
+    check(reads > before,"A changed poster reused stale bytes.")?
+    for path in ["lumen-artwork://artwork/https%3A%2F%2Fexample.invalid?width=320",update.replace("width=320","width=500"),
+        "lumen-artwork://elsewhere/${wire.text(changed,"artworkId")}?width=320"] {
+        check(read_image(mut d,again,path)?.is_empty(),"The protocol returned an invalid resource.")?
+    }
+    check(trace_count(edge,"/artwork/")? == reads,"An invalid request reached the server.")?
+    let _ = d.ipc(tab,"accounts","remove",[wire.field(accounts(mut d,tab)?,"activeConnectionId")])?
+    check(read_image(mut d,again,update)?.is_empty(),"Removed account still serves posters.")?
+    d.quit(again)?
+}

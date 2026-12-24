@@ -1,0 +1,211 @@
+namespace server
+
+priv struct Match {
+    provider: str
+    confidence: i64
+    payload: str
+    art: Vec<Art> = []
+}
+
+priv fn resolve_title(cfg: Config, key: str, item: db.Row) -> Option<Match> needs { net.Http } fails { wire.Error } {
+    let kind = provider_kind(item)
+    let id = identifier(item,"tmdb")
+    let imdb = identifier(item,"imdb")
+    let confidence = 100i64
+    if id.is_empty() && imdb.starts_with("tt") && decimal(imdb[2..]) {
+        let response = tmdb(cfg,key,"/find/$imdb?external_source=imdb_id")?
+        let rows = wire.elements(wire.field(response,"${kind}_results"))
+        if rows.len() != 1 { return .None }
+        id = wire.field(rows[0],"id")
+    }
+    if id.is_empty() {
+        let title = title_words(item.get("title"))
+        let query = wire.component(item.get("title"))
+        let filter = if kind == "tv" { "first_air_date_year" } else { "year" }
+        let year = if item.has("year") { "&$filter=${item.get("year")}" } else { "" }
+        let response = tmdb(cfg,key,"/search/$kind?query=$query$year")?
+        let rows = wire.elements(wire.field(response,"results"))
+        for candidate in rows {
+            let name = tmdb_title(candidate)
+            if name.is_empty() || title_words(name) != title { continue }
+            if item.has("year") && release_year(candidate) != item.get("year") { continue }
+            let candidate_id = wire.field(candidate,"id")
+            if !id.is_empty() { return .None }
+            id = candidate_id
+            confidence = 90
+        }
+    }
+    if !provider_id(id) { return .None }
+    let more = if kind == "tv" { "content_ratings" } else { "release_dates" }
+    let payload = tmdb(cfg,key,"/$kind/$id?append_to_response=$more,keywords,external_ids,images")?
+    if payload.is_empty() { fail service_unavailable("TMDb has no record for the selected match") }
+    .Some(Match { provider: id,confidence,payload })
+}
+
+priv fn combined_episodes(rows: Vec<str>) -> str {
+    if rows.len() == 1 { return rows[0].clone() }
+    let names: Vec<str> = []
+    let plots: Vec<str> = []
+    let complete = true
+    let still = ""
+    let sum = 0.0
+    let rated = 0i64
+    for row in rows {
+        let name = tmdb_title(row)
+        if name.is_empty() { complete = false } else if !names.contains(name) { names.push(name.clone()) }
+        let overview = wire.text(row,"overview").trim()
+        if !overview.is_empty() && !plots.contains(overview) { plots.push(overview) }
+        let rating = std.json.Cursor.new(row).f64_or("vote_average",0.0) ?? 0.0
+        if rating > 0.0 && rating <= 10.0 { sum += rating; rated += 1 }
+        if still.is_empty() { still = wire.text(row,"still_path") }
+    }
+    let title = if complete { std.text.join(names," / ") } else { "" }
+    let average = if rated > 0 { std.text.fmt_f64_fixed(sum/rated.to_f64(),1) } else { "null" }
+    """
+    {"name":${wire.nullable(title)},"overview":${wire.nullable(std.text.join(plots,"\n\n"))},
+     "vote_average":$average,"air_date":${wire.nullable(release_date(rows[0]))},
+     "still_path":${wire.nullable(still)},"episodes":${wire.array(rows)}}
+    """.trim()
+}
+
+priv fn resolve_episode(cfg: Config, conn: db.Connection, key: str, item: db.Row, candidates: Vec<Candidate>, series: str, strict: bool) -> Option<Match> needs { net.Http, db.Native } fails { wire.Error } {
+    let found = match_episode(conn,item,candidates)?
+    if found.episodes.is_empty() {
+        if strict { fail wire.bad("Selected episode order has no unique match. Choose another episode order.") }
+        return .None
+    }
+    let rows: Vec<str> = []
+    let ids: Vec<str> = []
+    for episode in found.episodes {
+        let response = tmdb(cfg,key,"/tv/$series/season/${episode.season}/episode/${episode.episode}")?
+        if response.is_empty() { fail service_unavailable("TMDb has no metadata for this episode") }
+        rows.push(response)
+        ids.push("$series:${episode.season}:${episode.episode}")
+    }
+    .Some(Match { provider: std.text.join(ids,","),confidence: found.confidence,payload: combined_episodes(rows) })
+}
+
+priv fn certification(payload: str) -> str {
+    for entry in wire.elements(wire.field(wire.field(payload,"release_dates"),"results")) {
+        if wire.text(entry,"iso_3166_1") != "US" { continue }
+        for release in wire.elements(wire.field(entry,"release_dates")) {
+            let rating = wire.text(release,"certification").trim()
+            if !rating.is_empty() { return rating }
+        }
+    }
+    for entry in wire.elements(wire.field(wire.field(payload,"content_ratings"),"results")) {
+        if wire.text(entry,"iso_3166_1") == "US" { return wire.text(entry,"rating").trim() }
+    }
+    ""
+}
+
+priv fn remote_names(raw: str) -> str {
+    let values: Vec<str> = []
+    for obj in wire.elements(raw) {
+        let name = wire.text(obj,"name").trim()
+        if !name.is_empty() && !values.contains(name) { values.push(name.clone()) }
+        if values.len() == 256 { break }
+    }
+    std.json.encode(values)
+}
+
+priv fn provider_fields(payload: str) -> str {
+    let values = "{}"
+    let text = [tmdb_title(payload),wire.text(payload,"overview").trim(),release_date(payload),certification(payload)]
+    let keys = ["title","overview","releaseDate","contentRating"]
+    for i in 0..4u64 {
+        if !text[i].is_empty() { values = wire.extend(values,"\"${keys[i]}\":${wire.quote(text[i])}") }
+    }
+    let year = release_year(payload)
+    if year != "null" { values = wire.extend(values,"\"year\":$year") }
+    let rating = std.json.Cursor.new(payload).f64_or("vote_average",-1.0) ?? -1.0
+    if rating >= 0.0 && rating <= 10.0 { values = wire.extend(values,"\"communityRating\":${std.json.encode(rating)}") }
+    let genres = remote_names(wire.field(payload,"genres"))
+    let companies = if wire.has(payload,"production_companies") { "production_companies" } else { "networks" }
+    let studios = remote_names(wire.field(payload,companies))
+    let keywords = wire.field(payload,"keywords")
+    let tags = remote_names(wire.field(keywords,if wire.has(keywords,"keywords") { "keywords" } else { "results" }))
+    wire.extend(values,"\"genres\":$genres,\"studios\":$studios,\"tags\":$tags")
+}
+
+priv fn save_match(conn: db.Connection, item: db.Row, found: Match, now: i64) needs { db.Native } fails { wire.Error } {
+    let id = item.get("id")
+    conn.run("""
+        INSERT INTO provider_records(id,item_id,provider,provider_item_id,payload_json,confidence,fetched_at_ms)
+        VALUES(?,?,'tmdb',?,?,?,?) ON CONFLICT(item_id,provider,provider_item_id) DO UPDATE SET
+            confidence=excluded.confidence,payload_json=excluded.payload_json,fetched_at_ms=excluded.fetched_at_ms
+    """,[db.uuid()?,id.clone(),found.provider.clone(),found.payload.clone(),"${found.confidence}","$now"])?
+    conn.run("DELETE FROM provider_records WHERE item_id=? AND provider='tmdb' AND provider_item_id<>?",[id.clone(),found.provider.clone()])?
+    apply_metadata(conn,id,provider_fields(found.payload),"tmdb",now)?
+    let ids = wire.field(found.payload,"external_ids")
+    let imdb = identifier(item,"imdb")
+    conn.run("""
+        UPDATE catalog_item_metadata SET external_ids_json=json_set(json_patch(external_ids_json,
+            (SELECT json_group_object(key,value) FROM json_each(?1) WHERE type='text' AND value<>'')),'$.tmdb',?2),
+            field_sources_json=CASE WHEN json_extract(field_sources_json,'$.tmdb') IN ('user','nfo') THEN field_sources_json
+                ELSE json_set(field_sources_json,'$.tmdb','tmdb') END WHERE item_id=?3
+    """,[ids,found.provider.clone(),id.clone()])?
+    if !imdb.is_empty() {
+        conn.run("UPDATE catalog_item_metadata SET external_ids_json=json_set(external_ids_json,'$.imdb',?) WHERE item_id=?",[imdb,id.clone()])?
+    }
+    for art in found.art { assign_art(conn,id,item.get("library_id"),"",art,"tmdb",now)? }
+}
+
+priv fn enrich(conn: db.Connection, cfg: Config, job: db.Row) needs { db.Native, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    let key = tmdb_key(conn)?
+    if key.is_empty() { return }
+    let source = job.get("source_id")
+    let row = conn.one("""
+        SELECT s.item_id,m.content_fingerprint FROM catalog_item_sources s JOIN media_sources m ON m.id=s.source_id
+        WHERE s.source_id=? ORDER BY s.is_primary DESC,s.item_id LIMIT 1
+    """,[source.clone()])?
+    let item = identified(conn,row.get("item_id"))?
+    let episode = item.get("kind") == "episode"
+    let root = item.clone()
+    let season = db.Row.empty()
+    if episode {
+        if !item.has("parent_id") { return }
+        season = identified(conn,item.get("parent_id"))?
+        if season.get("kind") != "season" || !season.has("index_number") { return }
+        root = identified(conn,season.get("parent_id"))?
+    } else if item.get("kind") != "movie" { return }
+    let .Some(title) = resolve_title(cfg,key,root)? else { return }
+    let series = title.provider.clone()
+    let order = if series == root.get("tmdb_series_id") { root.get("group_id") } else { "" }
+    let season_data: Option<Match> = .None
+    let episode_data: Option<Match> = .None
+    if episode {
+        let number = season.int("index_number")
+        let path = if order.is_empty() { "/tv/$series/season/$number" } else {
+            if !valid_filename(order) { fail wire.bad("Invalid episode group") }
+            "/tv/episode_group/$order"
+        }
+        let payload = tmdb(cfg,key,path)?
+        let options = candidates_for_season(payload,number,!order.is_empty())
+        let matched = resolve_episode(cfg,conn,key,item,options,series,!order.is_empty())?
+        if matched is .Some(v) {
+            let found = v.clone()
+            found.art = fetch_art(conn,cfg,found.payload,true)?
+            episode_data = .Some(found)
+        }
+        if order.is_empty() && !payload.is_empty() {
+            let art = fetch_art(conn,cfg,payload,false)?
+            season_data = .Some(Match { provider: "$series:$number",confidence: 95,payload,art })
+        }
+    }
+    title.art = fetch_art(conn,cfg,title.payload,false)?
+    let now = server_time(cfg)
+    conn.begin()?
+    errdefer conn.rollback()
+    let fresh = identified(conn,root.get("id"))?
+    if !owns(conn,job)? || tmdb_key(conn)? != key || identifier(fresh,"tmdb") != identifier(root,"tmdb") ||
+        fresh.get("group_id") != root.get("group_id") || !conn.exists("""
+            SELECT 1 FROM media_sources m JOIN catalog_item_sources s ON s.source_id=m.id
+            WHERE m.id=? AND s.item_id=? AND coalesce(m.content_fingerprint,'')=?
+        """,[source,item.get("id"),row.get("content_fingerprint")])? { fail wire.conflict("Metadata input changed during lookup") }
+    save_match(conn,root,title,now)?
+    if season_data is .Some(v) { save_match(conn,season,v,now)? }
+    if episode_data is .Some(v) { save_match(conn,item,v,now)? }
+    else if episode { revert_metadata(conn,item.get("id"),media_name("shows",item.get("relative_path")).title,now)? }
+    conn.commit()?
+}

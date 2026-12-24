@@ -1,0 +1,130 @@
+namespace probe
+
+priv const CLIPBOARD:u32 = 9
+priv const BLOCK:u32 = 10
+priv const PAUSE:u32 = 11
+priv const FRAME:u32 = 12
+priv const MUTATION:u32 = 13
+priv const POINTER:u32 = 14
+priv const POSITIONS:u32 = 15
+priv const STALL:u32 = 16
+
+priv fn active_cues() -> js.Value needs { js.Host } {
+    let tracks = js.query("video").get("textTracks")
+    let texts = js.list([])
+    for i in 0..tracks.get("length").int() {
+        let track = tracks.get("$i")
+        if track.str("mode") != "showing" { continue }
+        let cues = track.get("activeCues")
+        for j in 0..cues.get("length").int() { texts.run("push",[cues.get("$j").get("text")]) }
+    }
+    texts
+}
+
+priv fn install_media(name:str) needs { js.Host } {
+    let v = js.query("video")
+    match name {
+        "clipboard" => {
+            let clipboard = js.object()
+            clipboard.set("writeText",js.callback(CLIPBOARD,0))
+            let descriptor = js.object()
+            descriptor.set("configurable",js.boolean(true))
+            descriptor.set("value",clipboard)
+            js.global().get("Object").run("defineProperty",[js.global().get("navigator"),js.text("clipboard"),descriptor])
+        },
+        "buffer" => {
+            js.global().set("__lumenBuffer",js.list([]))
+            let observer = js.create("MutationObserver",[js.callback(MUTATION,0)])
+            observer.run("observe",[js.document().get("body"),js.decode(r#"{"subtree":true,"childList":true,"characterData":true}"#)])
+        },
+        "silence" => {
+            js.roots().put("held","timeupdate playing canplay seeked")
+            for kind in ["timeupdate","playing","canplay","seeked"] {
+                js.global().run("addEventListener",[js.text(kind),js.callback(BLOCK,0),js.boolean(true)])
+            }
+        },
+        "timeupdate" => js.roots().put("held","playing canplay seeked"),
+        "release" => js.roots().put("held",""),
+        "pointer" => js.global().listen("pointermove",POINTER,0),
+        "stalls" => {
+            js.global().set("__lumenStalls",js.int(0))
+            v.listen("waiting",STALL,0)
+        },
+        "timeline" => {
+            let input = js.query(".media-player-timeline input[type=range]")
+            js.global().set("__lumenPositions",js.list([]))
+            let observer = js.create("MutationObserver",[js.callback(POSITIONS,0)])
+            observer.run("observe",[input,js.decode(r#"{"attributeFilter":["aria-valuenow"]}"#)])
+        },
+        "pauses" => {
+            v.get("dataset").put("pauses","0")
+            v.listen("pause",PAUSE,0)
+        },
+        "frames" => {
+            js.roots().set("streak",js.int(0))
+            js.roots().remove("previous")
+            v.run("requestVideoFrameCallback",[js.callback(FRAME,0)])
+        },
+        "wheel" => {
+            for _i in 0..4 {
+                let opts = js.decode(r#"{"deltaY":-10,"bubbles":true,"cancelable":true}"#)
+                js.global().run("dispatchEvent",[js.create("WheelEvent",[js.text("wheel"),opts])])
+            }
+        },
+        _ => report(js.text("Unknown test condition $name"))
+    }
+}
+
+priv fn media_event(tag:u32, event:js.Value) -> js.Value needs { js.Host } {
+    match tag {
+        CLIPBOARD => {
+            js.global().set("__lumenCopy",event)
+            return js.global().get("Promise").call("resolve",[])
+        },
+        BLOCK => {
+            let name = event.str("type")
+            for kind in js.roots().str("held").split(" ") {
+                if kind == name { event.run("stopImmediatePropagation",[]) }
+            }
+        },
+        POINTER => js.global().set("__lumenPointer",event.get("clientX")),
+        POSITIONS => {
+            let slider = event.get("0").get("target")
+            js.global().get("__lumenPositions").run("push",[slider.call("getAttribute",[js.text("aria-valuenow")])])
+        },
+        STALL => {
+            if !event.get("target").get("seeking").yes() {
+                js.global().set("__lumenStalls",js.int(js.global().get("__lumenStalls").int()+1))
+            }
+        },
+        PAUSE => {
+            let data = event.get("target").get("dataset")
+            data.put("pauses","${data.get("pauses").int()+1}")
+        },
+        FRAME => {
+            let previous = js.roots().get("previous")
+            let gap = event.get("mediaTime").num()-previous.get("mediaTime").num()
+            let next = event.get("presentedFrames").int() == previous.get("presentedFrames").int()+1
+            let consecutive = if next && (gap-1.0/24.0).abs() < 0.002 { js.roots().get("streak").int()+1 } else { 1 }
+            js.roots().set("streak",js.int(consecutive))
+            js.roots().set("previous",event)
+            let v = js.query("video")
+            if consecutive < 3 { v.run("requestVideoFrameCallback",[js.callback(FRAME,0)]) }
+            else { v.get("dataset").put("measured","true") }
+        },
+        MUTATION => {
+            let time = js.query(".media-player-time").str("textContent")
+            let rows = js.document().call("querySelectorAll",[js.text(".media-player-info dl > div")])
+            for i in 0..rows.get("length").int() {
+                let row = rows.get("$i")
+                if row.query("dt").str("textContent") == "Buffered ahead" {
+                    let samples = js.global().get("__lumenBuffer")
+                    if samples.get("length").int() < 1024 { samples.run("push",[js.text("$time ${row.query("dd").str("textContent")}")]) }
+                    break
+                }
+            }
+        },
+        _ => {}
+    }
+    js.absent()
+}

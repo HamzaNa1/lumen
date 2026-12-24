@@ -1,0 +1,95 @@
+namespace client
+
+// A newer command supersedes the earlier one even if its acknowledgement arrives first.
+pub struct WatchActions {
+    playback: str = ""
+    leaving: str = ""
+}
+
+pub fn WatchActions.sent(mut a: WatchActions, id:str, kind:str) {
+    if kind == "leave" { a.leaving = id.clone(); a.playback = "" }
+    else if wire.one_of(kind,["play","pause","seek","stop"]) { a.playback = id.clone() }
+}
+
+pub fn WatchActions.answered(mut a: WatchActions, id:str) -> bool {
+    if id.is_empty() { return false }
+    if a.leaving == id { a.leaving = "" }
+    if a.playback != id { return false }
+    a.playback = ""
+    true
+}
+
+pub fn WatchActions.accepts(a: WatchActions, current:str, revision:i64, next:str, incoming:i64) -> bool {
+    next.is_empty() || (a.leaving.is_empty() && (current != next || incoming >= revision))
+}
+
+@derive(Copy)
+pub struct WatchClock {
+    round_trip: i64 = -1
+    best: i64 = -1
+    anchor: i64 = 0
+    received: i64 = 0
+}
+
+pub fn WatchClock.measure(mut clock: WatchClock, sent: i64, server: i64, received: i64) {
+    if received < sent || server <= 0 || server > wire.MAX_INT { return }
+    let elapsed = received-sent
+    clock.round_trip = elapsed
+    if clock.best >= 0 && clock.best <= elapsed { return }
+    clock.best = elapsed
+    clock.anchor = server+elapsed/2
+    clock.received = received
+}
+
+pub fn WatchClock.at(clock: WatchClock, elapsed: i64, wall_time: i64) -> i64 {
+    if clock.best < 0 { wall_time } else { clock.anchor+elapsed-clock.received }
+}
+
+@derive(Copy)
+pub struct Drift {
+    since: i64 = 0
+    last: i64 = 0
+    direction: i64 = 0
+    adjusting: bool = false
+}
+
+@derive(Copy)
+pub struct Correction {
+    seek: i64 = -1
+    speed: f64 = 1.0
+}
+
+pub fn Drift.correct(mut drift: Drift, position: i64, target: i64, paused: bool, now: i64) -> Correction {
+    let ms = target-position
+    let amount = if ms >= 0 { ms } else { -ms }
+    if amount >= 1000 || (paused && amount > 80) {
+        drift = Drift {}
+        return Correction {seek:target}
+    }
+    if paused || amount <= 50 { drift = Drift {}; return Correction {} }
+    let direction = if ms > 0 { 1i64 } else { -1 }
+    if drift.direction != direction || now < drift.last || now-drift.last > 1500 { drift = Drift {} }
+    drift.last = now
+    if !drift.adjusting {
+        if amount < 150 { drift.direction = 0; return Correction {} }
+        if drift.direction == 0 { drift.direction = direction; drift.since = now }
+        if now-drift.since < 1500 { return Correction {} }
+        drift.adjusting = true
+    }
+    let change = if amount >= 250 { 0.01 } else { (amount.to_f64()*0.04).round()/1000.0 }
+    Correction {speed:1.0+direction.to_f64()*change}
+}
+
+pub fn ready_buffer(ahead: i64, position: i64, duration: i64) -> bool {
+    ahead >= media_clock(wire.READY_BUFFER) || (duration > 0 && position+ahead >= duration-150)
+}
+
+pub fn group_label(status: wire.WatchPlayback, members: Vec<wire.WatchMember>) -> str {
+    if !status.waitingFor.is_empty() {
+        let waiting: Vec<str> = []
+        for m in members { if status.waitingFor.contains(m.id) { waiting.push(m.displayName.clone()) } }
+        if waiting.is_empty() { return "Holding for another viewer" }
+        return "Holding for ${std.text.join(waiting,", ")}"
+    }
+    if status.paused { "Paused" } else { "Playing" }
+}

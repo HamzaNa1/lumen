@@ -1,0 +1,95 @@
+namespace desktop
+
+priv fn heartbeat(mut s: State) needs { js.Host } {
+    let p = s.movie
+    if p.session.is_empty() || p.offline || s.transfers.any(|t| t.stage == "movie-heartbeat" && t.context == p.session) { return }
+    let status = if p.ended { "ended" } else if p.paused { "paused" } else if p.buffering { "buffering" } else { "playing" }
+    let body = client.heart_json(p.item,status)
+    let request = player_req(s,"heartbeat",.Post,"$PLAY_API/${p.session}/heartbeat",body)
+    s.movie.last_beat = js.now()
+    http_send(mut s,request)
+}
+
+priv fn progress(mut s: State, last: bool) needs { js.Host } {
+    let p = s.movie.clone()
+    if p.session.is_empty() || !p.loaded { return }
+    watched_locally(mut s,p)
+    if p.offline { s.movie.last_progress = js.now(); return }
+    if !last && s.transfers.any(|t| t.stage == "movie-progress" && t.context == p.session) { return }
+    s.movie.sequence += 1
+    s.movie.last_progress = js.now()
+    let body = client.progress_json(p.item,client.media_clock(p.position),client.media_clock(p.duration),s.movie.sequence)
+    let atomic = last && has_feature(s.current,wire.PLAYBACK_FINISH)
+    let stage = if atomic { "finish" } else if last { "final" } else { "progress" }
+    let action = if atomic { "finish" } else { "progress" }
+    let request = player_req(s,stage,.Post,"$PLAY_API/${p.session}/$action",body)
+    if last { request.timeout = 2300 }
+    http_send(mut s,request)
+}
+
+priv fn close_session(mut s: State, t: Http, id: str) needs { js.Host } {
+    if !wire.uuid(id) { return }
+    let req = Http { stage:"movie-close",origin:t.origin.clone(),path:"$PLAY_API/$id",method:"DELETE",
+        token:t.token.clone(),cert:t.cert.clone(),context:id.clone(),timeout:1500 }
+    http_send(mut s,req)
+}
+
+priv fn movie_reply(mut s: State, t: Http, body: str) needs { js.Host } {
+    let valid = t.status >= 200 && t.status < 300
+    let current = t.probe != 0 && s.movie.generation == t.probe
+    if current && valid && (t.stage == "movie-preload" || t.stage == "movie-next") { preload_reply(mut s,t.stage,body); return }
+    if t.stage == "movie-final" || t.stage == "movie-finish" {
+        if t.stage == "movie-final" || !valid { close_session(mut s,t,t.context) }
+        if !s.quitting && s.current.token == t.token && !t.token.is_empty() {
+            notify("player.onProgressSettled",js.text(wire.text(t.body,"trackId")))
+        }
+    }
+    if t.stage == "movie-session" {
+        if !current {
+            if valid { close_session(mut s,t,wire.text(body,"sessionId")) }
+        } else if valid { open_movie(mut s,body) }
+        else if t.status == 0 && play_saved(mut s) { return }
+        else {
+            let why = wire.text(body,"message")
+            player_failure(mut s,if why.is_empty() { "Couldn’t open this title on the server." } else { why })
+        }
+    }
+    if t.stage == "movie-memory" {
+        if current {
+            s.movie.saves.complete(valid)
+            publish_player(mut s)
+            next_save(mut s)
+        }
+        reply(mut s,t.call,200,"{\"ok\":true}")
+    }
+    if t.stage == "movie-heartbeat" && current && (t.status == 401 || t.status == 403 || t.status == 409) {
+        player_failure(mut s,"Playback is no longer authorized. Reopen this title to try again.")
+    }
+    if s.quitting { finish_quit(mut s,false) }
+}
+
+priv fn pending_shutdown(s: State) -> bool {
+    !s.store.writes.is_empty() || s.transfers.any(|t| wire.one_of(t.stage,["movie-final","movie-finish","movie-close","movie-session","movie-memory"]))
+}
+
+priv fn finish_quit(mut s: State, force: bool) needs { js.Host } {
+    if !s.quitting || s.drained || (!force && pending_shutdown(s)) { return }
+    s.drained = true
+    js.clear(s.quit_timer)
+    save_media(mut s.store)
+    destroy_surface()
+    let _ = js.timer(PLAYER_GRACE,0,0)
+}
+
+priv fn prepare_quit(mut s: State, event: js.Value) needs { js.Host } {
+    if s.drained { return }
+    event.run("preventDefault",[])
+    if s.quitting { return }
+    s.quitting = true
+    remember_window(mut s,8)
+    stop_movie(mut s,false)
+    disconnect_downloads(mut s)
+    close_watch(mut s)
+    s.quit_timer = js.timer(QUIT_LIMIT,0,4500)
+    finish_quit(mut s,false)
+}

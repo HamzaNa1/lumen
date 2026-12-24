@@ -2,21 +2,74 @@
 
 Bug reports and ideas are welcome in [Issues](https://github.com/HamzaNa1/lumen/issues).
 
-## Development
+## Build from source
+
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and put `blood` on your path. The workspace pins this version. The [Blood skill](.agents/skills/blood/SKILL.md) covers the language, compiler and standard library. When upgrading the compiler, refresh `.agents/skills/blood` from the release's `share/skill` directory and include its license.
+
+The server needs FFmpeg and ffprobe. Use a recent Clang, LLD (including `wasm-ld`), WABT, tar, curl and the development libraries for OpenSSL 3, libcurl, libuv, Argon2 and SQLite. The following packages cover Ubuntu 24.04 or later.
 
 ```sh
-bun install
-bun run dev:server    # the server on 127.0.0.1:3210, with its database in ./data
-bun run dev:web       # rebuilds the web app the dev server serves at /web
-bun run dev:desktop   # Electron, against your real desktop profile
-bun run lint
-bun run typecheck
+sudo apt-get install build-essential clang lld wabt patchelf curl git ffmpeg \
+    libssl-dev libsqlite3-dev libargon2-dev libcurl4-openssl-dev libuv1-dev
 ```
 
-The server needs FFmpeg and `ffprobe` on the path, and the desktop needs MPV. On macOS and Windows the desktop plays video through a helper process that must be built into `apps/desktop/resources/native` first: `bash apps/desktop/scripts/bundle-macos-mpv.sh` on macOS (it installs its Homebrew build dependencies), `apps/desktop/scripts/bundle-windows-mpv.ps1` on Windows.
+On Apple Silicon, install the Xcode command line tools and use Homebrew.
 
-Every test is a Playwright scenario in `tests/e2e`. Run one suite while you work with `bun scripts/test-e2e.ts source <suite>.e2e.ts --project <project>`; install the browsers once with `bunx playwright install --with-deps`. Native suites need an unlocked graphical session; Linux CI uses Xvfb with Openbox.
+```sh
+brew install llvm lld wabt openssl@3 argon2 libuv sqlite curl ffmpeg
+export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
+export CPATH=/opt/homebrew/opt/openssl@3/include:/opt/homebrew/opt/curl/include:/opt/homebrew/include
+export LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib:/opt/homebrew/opt/curl/lib:/opt/homebrew/opt/sqlite/lib:/opt/homebrew/lib
+```
 
-The desktop app and the web app are one React application (`packages/app`) with two adapters. `apps/desktop` supplies Electron IPC, saved credentials, and MPV; `apps/web` supplies the browser session, an HTML media player, and the Vite build. Shared API, playback, and watch-group logic lives in `packages/client`. The web app is a build, not a service: `bun run build:web` writes `apps/web/dist` and the server serves it under `/web`. A production server (`NODE_ENV=production`, as in the Docker image) refuses to start if the build is missing; set `LUMEN_WEB_ROOT` to serve a build from elsewhere.
+Run these commands from the repository root. The first server build downloads and verifies the pinned CivetWeb source.
 
-A browser signs in with a host-only, `HttpOnly`, `SameSite=Strict` cookie limited to `/api`, which lasts as long as the server-side session. Every cookie-authenticated change, including sign-in and sign-out, must carry an `Origin` matching the address the app was loaded from and the app's CSRF header.
+```sh
+blood pkg fetch
+mkdir -p out
+blood build build.main --dev -o out/lumen-build
+out/lumen-build server --dev
+out/lumen-server
+```
+
+Open [the web app](http://127.0.0.1:3210/web). Each checkout defaults to its own `data/`. To change the port or database, see [.env.example](.env.example). Rebuild the web app with `out/lumen-build web` and refresh the browser. The server serves `apps/web/dist` directly. Set `LUMEN_WEB_ROOT` to serve another build. `LUMEN_WEB_APP=required` makes a missing build a startup error.
+
+The build tool targets baseline CPUs for native binaries so the same package can run on older home servers. Leave `BLOOD_CPU` unset for distributable builds. Blood's own compiler has [separate host requirements](https://github.com/anomalyco/blood/tree/v0.0.22#get-started).
+
+Recompile the build tool after changing `scripts/` or run it directly with `blood run build.main -- <command>`. Use `out/lumen-build --help` for the other targets.
+
+## Desktop
+
+Install Node.js 24 and npm for Electron and Playwright. On Linux, install MPV and libmpv. On macOS, run `out/lumen-build native` to prepare the bundled runtime before launching the desktop. To build for Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml) and [native runtime setup](.github/actions/bundle-mpv/action.yml).
+
+```sh
+out/lumen-build setup desktop
+out/lumen-build desktop
+apps/desktop/node_modules/.bin/electron apps/desktop
+```
+
+Launching Electron this way uses your real desktop profile. Use the native tests for an isolated profile, server and media library.
+
+## How the clients fit together
+
+Blood compiles the server, Linux service tools and video helper to native executables. The shared app, browser media worker, Electron main process and sandboxed preload compile to WebAssembly. [The build tool](scripts/wasm.blood) emits the module loaders and host bindings. Generated output belongs in `out/` or `dist/`.
+
+The shared app in `packages/app` uses `packages/client` for playback, synchronization and cache policy. The desktop uses Electron IPC, saved credentials and MPV. The browser uses its media element and a host-only, HttpOnly, SameSite=Strict cookie scoped to `/api`. Every cookie-authenticated change, including sign-in and sign-out, must carry the app's CSRF header and an Origin matching the address the app was loaded from.
+
+## Verify a change
+
+```sh
+out/lumen-build setup test --with-deps chromium
+out/lumen-build test source api --list
+out/lumen-build test source api suite/catalog
+out/lumen-build test source chromium transcoding
+out/lumen-build test source native playback
+out/lumen-build test source tooling wire client
+out/lumen-build ci quality
+```
+
+Select individual scenarios or `suite/<name>`. The runner builds the affected binaries and clients first. Use `--no-build` to reuse current outputs. Native tests need an unlocked graphical session. Linux CI uses Xvfb with Openbox. Add `--trace` to capture a Playwright trace. Test artifacts go under `test-results/`.
+
+Replace `source` with `server` or `desktop` to exercise a product against its released counterpart. Fetch the release tags first. Checks against releases that use Bun also need Bun on the path. Their dependencies and builds live in a temporary directory.
+
+For measurements use `out/lumen-build bench --help`. The playback benchmarks need the desktop test environment. Set `LUMEN_BENCH_BASELINE` to a second built checkout for paired direct-play runs. The scan benchmark generates its own fixtures and can work from a copy of a SQLite catalog supplied through `LUMEN_BENCH_DATABASE`. Command timings use `/usr/bin/time` on Linux or macOS.

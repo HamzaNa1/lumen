@@ -1,0 +1,23 @@
+namespace wire
+
+test "per-title sound choices distinguish unlabelled tracks and keep unknown roles local" {
+    let a = PlayableStream { id:"a",kind:"audio",ordinal:1,forced:.Some(false),commentary:.Some(false),hearingImpaired:.Some(false) }
+    let b = a.clone()
+    b.id = "b"
+    b.ordinal = 3
+    let choice = "{\"audio\":${saved_track("film",b,1,2)}}"
+    assert selected_stream([b.clone(),a.clone()],"episode",choice,"audio") == 3
+    let third = a.clone()
+    third.ordinal = 4
+    assert selected_stream([a.clone(),b.clone(),third],"episode",choice,"audio") == 1
+    b.commentary = .None
+    let old = "{\"audio\":${saved_track("film",b,1,2)}}"
+    assert selected_stream([a.clone(),b.clone()],"film",old,"audio") == 3
+    assert selected_stream([a,b],"episode",old,"audio") == 1
+}
+
+test "language matching and explicit subtitle off survive a source change" {
+    let en = PlayableStream { id:"a",kind:"subtitle",language:.Some("eng"),ordinal:2 }
+    assert selected_stream([en.clone()],"film",r#"{"preferences":{"subtitleLanguage":"en-US"}}"#,"subtitle") == 2
+    assert selected_stream([en],"film",r#"{"preferences":{"subtitleLanguage":"en"},"subtitle":"off"}"#,"subtitle") == -1
+}

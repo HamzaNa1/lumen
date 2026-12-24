@@ -1,0 +1,44 @@
+namespace client
+
+test "parallel requests partition a partial last chunk and skip complete and in-flight bytes" {
+    let map = chunks(65536*47+5,65536,"")?
+    let work: Vec<Span> = []
+    for _ in 0..4 {
+        let span = map.region(0,work,4) ?? { assert(false); return }
+        assert span.start == work.len().to_i64()*12*65536
+        work.push(span)
+    }
+    assert work[3].end == map.size && map.region(0,work,4).is_none()
+    for i in 0..48 { map.set(i.to_i64(),i >= 4) }
+    let missing = map.region(0,[],1) ?? { assert(false); return }
+    assert missing.start == 0 && missing.end == 4*65536
+    let held = Span {start:0,end:2*65536}
+    let gap = map.region(0,[held],1) ?? { assert(false); return }
+    assert gap.start == 2*65536 && gap.end == 4*65536
+}
+
+test "a saved ticket is bound to the exact file and excludes its grant" {
+    let id = "32aed104-7146-47c0-be34-b44013065b7d"
+    let body = """
+        {"downloadId":"$id","itemId":"$id","sourceId":"$id","title":"A film","streamPath":"/api/v1/media/$id",
+        "expiresAtMs":1234,"sizeBytes":77,"mimeType":"video/mp4","revision":"v1","streams":[],"grantToken":"secret",
+        "media":{"sizeBytes":77,"revision":"v1"}}
+        """
+    let info = ticket(id,id,body)?
+    assert !info.data.contains("secret")
+    assert stream_path(info.session(id)) == "/api/v1/media/$id"
+    assert !(try ticket(id,id,body.replace("/api/v1/","//external/"))).is_ok()
+}
+
+test "concurrent startup reads share overlaps and disk writes cover only whole chunks" {
+    let map = chunks(20971520,1048576,"") ?? { assert(false); return }
+    let memory = startup_ranges(map,100.0,60.0,false)
+    assert memory.len() == 3 && memory[0].start == 0 && memory[0].end == map.step
+    assert memory[1].start == 12058624 && memory[1].end == 13631488
+    assert memory[2].start == map.size-131072 && memory[2].end == map.size
+    let disk = startup_ranges(map,100.0,60.0,true)
+    assert disk.len() == 3 && disk[1].start == map.step*11 && disk[2].start == map.size-map.step
+    let small = chunks(145000,1048576,"") ?? { assert(false); return }
+    let one = startup_ranges(small,3.0,9.0,false)
+    assert one.len() == 1 && one[0].start == 0 && one[0].end == small.size
+}

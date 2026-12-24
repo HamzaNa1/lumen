@@ -1,0 +1,128 @@
+namespace server
+
+priv fn jelly_views(conn: db.Connection, j: Jelly) -> Vec<db.Row> needs { db.Native } fails { wire.Error } {
+    let ids = accessible(conn,j.session,j.now)?
+    conn.rows("""
+        SELECT l.id,l.name,coalesce(p.kind,'movies') AS kind,
+            (SELECT count(*) FROM catalog_items i WHERE i.library_id=l.id AND i.parent_id IS NULL) AS children
+        FROM libraries l LEFT JOIN library_profiles p ON p.library_id=l.id
+        WHERE l.id IN (SELECT value FROM json_each(?)) AND coalesce(p.kind,'movies') IN ('movies','shows') ORDER BY l.name,l.id
+    """,[std.json.encode(ids)])?
+}
+
+priv fn jelly_view(row: db.Row, server: str) -> str {
+    let id = jelly_id(row.get("id"))
+    let kind = if row.get("kind") == "shows" { "tvshows" } else { "movies" }
+    """
+    {"Name":${row.json("name")},"Id":"$id","ServerId":"$server","Type":"CollectionFolder","CollectionType":"$kind",
+    "MediaType":"Unknown","IsFolder":true,"Etag":"$id","SortName":${wire.quote(std.text.lower(row.get("name")))},
+    "ChildCount":${row.raw("children")},"LocationType":"FileSystem","PlayAccess":"Full","ImageTags":{},"BackdropImageTags":[]}
+    """
+}
+
+priv fn jelly_table() -> str {
+    let episodes = """
+       FROM catalog_items e WHERE e.kind='episode' AND e.library_id=i.library_id AND
+       (e.parent_id=i.id OR e.parent_id IN (SELECT c.id FROM catalog_items c WHERE c.parent_id=i.id AND c.library_id=i.library_id))
+    """
+    let folder = "i.kind IN ('show','season')"
+    """
+    WITH base AS (
+        SELECT i.*,${PLACEMENT},m.release_date,m.content_rating,m.community_rating,
+        (SELECT json_group_array(value) FROM json_each(coalesce(m.genres_json,'[]')) WHERE type='text') AS genres,
+        (SELECT json_group_object(upper(substr(key,1,1))||lower(substr(key,2)),cast(value AS TEXT))
+            FROM json_each(coalesce(m.external_ids_json,'{}')) WHERE type IN ('text','integer','real')) AS providers,
+        CASE i.kind WHEN 'episode' THEN printf('%05d %05d ',CASE WHEN p.kind='season' THEN coalesce(p.index_number,0) ELSE 0 END,
+            coalesce(i.index_number,0))||i.sort_title WHEN 'season' THEN printf('%05d ',coalesce(i.index_number,0))||i.sort_title
+            ELSE i.sort_title END AS sort_name,
+        ${artwork_column("content_hash",false)} AS primary_tag,${art_value("content_hash","i.id",.Backdrop)} AS backdrop,
+        CASE WHEN p.kind='season' THEN p.id END AS season_id,CASE WHEN p.kind='season' THEN p.title END AS season_title,
+        coalesce(w.position_seconds,0) AS position,coalesce(w.completed,0) AS completed,w.updated_at_ms AS played_at,
+        EXISTS(SELECT 1 FROM item_favorites f WHERE f.user_id=?1 AND f.item_id=i.id) AS favorite,
+        CASE WHEN $folder THEN (SELECT count(*) FROM catalog_items c WHERE c.parent_id=i.id) END AS children,
+        CASE WHEN $folder THEN (SELECT count(*) $episodes) END AS episodes,
+        CASE WHEN $folder THEN (SELECT count(*) $episodes AND NOT EXISTS(SELECT 1 FROM item_watch_states x
+            WHERE x.item_id=e.id AND x.user_id=?1 AND x.completed)) END AS remaining,
+        CASE WHEN $folder THEN coalesce((SELECT max(e.added_at_ms) $episodes),i.added_at_ms) ELSE i.added_at_ms END AS latest
+        $ITEM_JOINS WHERE i.library_id IN (SELECT value FROM json_each(?2)) AND i.kind IN ('movie','show','season','episode')
+    ), items AS (
+        SELECT base.*,CASE WHEN episodes IS NOT NULL THEN episodes>0 AND remaining=0 ELSE completed END AS played,
+        ${art_value("content_hash","base.show_id",.Poster)} AS series_tag,
+        ${art_value("content_hash","base.show_id",.Backdrop)} AS series_backdrop FROM base
+    )
+    """
+}
+
+priv fn jelly_data(row: db.Row) -> str {
+    let folder = row.has("episodes")
+    let played = row.flag("played")
+    let position = if folder || played { 0i64 } else { row.int("position") }
+    let duration = row.int("duration_seconds")
+    let fields = ""
+    if duration > 0 && position > 0 {
+        let percent = if position >= duration { "100" } else { std.text.fmt_f64_fixed(position.to_f64()*100.0/duration.to_f64(),4) }
+        fields.push(",\"PlayedPercentage\":$percent")
+    }
+    if folder { fields.push(",\"UnplayedItemCount\":${row.raw("remaining")}") }
+    if row.has("played_at") { fields.push(",\"LastPlayedDate\":${iso_date(row.int("played_at"))}") }
+    """
+        {"PlaybackPositionTicks":${ticks(position)},"PlayCount":${wire.bit(played)},"IsFavorite":${row.flag("favorite")},
+        "Played":$played,"Key":${row.json("id")},"ItemId":"${jelly_id(row.get("id"))}"$fields}
+    """
+}
+
+priv fn jelly_item(conn: db.Connection, j: Jelly, row: db.Row, media: bool) -> str needs { db.Native } fails { wire.Error } {
+    let id = jelly_id(row.get("id"))
+    let parent = jelly_id(if row.has("parent_id") { row.get("parent_id") } else { row.get("library_id") })
+    let folder = row.has("episodes")
+    let kind = match row.get("kind") { "movie" => "Movie","show" => "Series","season" => "Season",_ => "Episode" }
+    let media_type = if folder { "Unknown" } else { "Video" }
+    let etag = if row.has("primary_tag") { row.json("primary_tag") } else { wire.quote(id) }
+    let images = if row.has("primary_tag") { "{\"Primary\":$etag}" } else { "{}" }
+    let backgrounds = if row.has("backdrop") { "[${row.json("backdrop")}]" } else { "[]" }
+    let duration = if row.has("duration_seconds") { ticks(row.int("duration_seconds")) } else { "null" }
+    let fields = if folder { ",\"ChildCount\":${row.raw("children")},\"RecursiveItemCount\":${row.raw("episodes")}" } else { ",\"VideoType\":\"VideoFile\"" }
+    let date = row.get("release_date")
+    if (try std.time.parse_date(date)) is .Err(_) { date = "${row.get("year")}-01-01" }
+    if (try std.time.parse_date(date)) is .Ok(_) { fields.push(",\"PremiereDate\":\"${date}T00:00:00.000Z\"") }
+    if row.has("show_id") {
+        let series = jelly_id(row.get("show_id"))
+        fields.push(",\"SeriesId\":\"$series\",\"SeriesName\":${row.json("series_title")},\"SeriesPrimaryImageTag\":${row.json("series_tag")}")
+        if !row.has("backdrop") && row.has("series_backdrop") {
+            fields.push(",\"ParentBackdropItemId\":\"$series\",\"ParentBackdropImageTags\":[${row.json("series_backdrop")}]")
+        }
+    }
+    if row.has("season_id") { fields.push(",\"SeasonId\":\"${jelly_id(row.get("season_id"))}\",\"SeasonName\":${row.json("season_title")}") }
+    if media && !folder { fields.push(jelly_media_fields(conn,row.get("id"))?) }
+    """
+    {"Name":${row.json("title")},"Id":"$id","ServerId":"${j.sid}","Type":"$kind","MediaType":"$media_type","IsFolder":$folder,
+    "Etag":$etag,"SortName":${row.json("sort_name")},"OriginalTitle":${row.json("original_title")},"Overview":${row.json("overview")},
+    "ProductionYear":${row.raw("year")},"DateCreated":${iso_date(row.int("added_at_ms"))},"OfficialRating":${row.json("content_rating")},
+    "CommunityRating":${row.raw("community_rating")},"Genres":${row.raw("genres")},"Tags":[],"ProviderIds":${row.raw("providers")},
+    "ParentId":"$parent","IndexNumber":${row.raw("index_number")},"IndexNumberEnd":${row.raw("index_number_end")},
+    "ParentIndexNumber":${row.raw("season_number")},"RunTimeTicks":$duration,"LocationType":"FileSystem","PlayAccess":"Full",
+    "CanDelete":false,"CanDownload":${j.session.user.canDownload && !folder},"UserData":${jelly_data(row)},
+    "ImageTags":$images,"BackdropImageTags":$backgrounds$fields}
+    """
+}
+
+priv fn jelly_row(conn: db.Connection,j: Jelly,scope: str,id: str) -> db.Row needs { db.Native } fails { wire.Error } {
+    conn.one("${jelly_table()} SELECT * FROM items WHERE id=?3",[j.session.user.id.clone(),scope.clone(),id.clone()])?
+}
+
+priv fn jelly_mark(conn: db.Connection, j: Jelly, scope: str, id: str, played: bool) -> net.Response needs { db.Native } fails { wire.Error } {
+    conn.begin()?
+    errdefer conn.rollback()
+    let row = jelly_row(conn,j,scope,id)?
+    let library = row.get("library_id")
+    j.session.require(conn,library,"playback:control",j.now)?
+    let body = "{\"positionSeconds\":0,\"completed\":$played}"
+    if row.get("kind") == "show" {
+        for child in conn.values("SELECT id FROM catalog_items WHERE parent_id=? AND kind IN ('season','episode') AND library_id=?",[id.clone(),library.clone()])? {
+            mark_item(conn,j.session,library,child,body,j.now)?
+        }
+    } else { mark_item(conn,j.session,library,id,body,j.now)? }
+    let result = jelly_data(jelly_row(conn,j,scope,id)?)
+    conn.commit()?
+    net.json(result)
+}

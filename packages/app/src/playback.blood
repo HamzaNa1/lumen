@@ -1,0 +1,312 @@
+namespace app
+
+priv const MEDIA_DEADLINE: u32 = 69
+priv const MEDIA_EVENT: u32 = 20
+priv const PLAY_FAILURE: u32 = 21
+priv const HEARTBEAT: u32 = 22
+priv const HIDE_CONTROLS: u32 = 23
+priv const SINGLE_CLICK: u32 = 24
+priv const VIDEO_FRAME: u32 = 25
+priv const TITLE_GRACE: u32 = 26
+priv const COPIED: u32 = 27
+priv const COPY_FAILED: u32 = 28
+priv const FULLSCREEN: u32 = 29
+
+pub struct Player {
+    item: str = ""
+    id: str = ""
+    status: str = "loading"
+    error: str = ""
+    warning: str = ""
+    memory_error: str = ""
+    saves: client.ChoiceSaves = client.ChoiceSaves {}
+    output: str = ""
+    report: str = ""
+    settings: bool = false
+    info: bool = false
+    drawer: bool = false
+    drawer_keyboard: bool = false
+    drawer_season: str = ""
+    copied: bool = false
+    hide: bool = false
+    show_duration: bool = false
+    title_ready: bool = false
+    title_timer: i64 = 0
+    series: str = ""
+    show: str = ""
+    previous: str = ""
+    next: str = ""
+    token: u32 = 0
+    generation: u32 = 0
+    session: str = ""
+    data: str = ""
+    title_id: str = ""
+    beats: i64 = 0
+    sequence: i64 = 0
+    idle: i64 = 0
+    click: i64 = 0
+    wheel: i64 = 0
+    frame: i64 = 0
+    frame_number: i64 = 0
+    frame_time: f64 = 0.0
+    frame_step: f64 = 0.041666666666666664
+    samples: i64 = 0
+    duration: i64 = 0
+    position: i64 = 0
+    start: i64 = 0
+    offset: i64 = 0
+    seeking: bool = false
+    deadline: i64 = 0
+    drag: bool = false
+    preview: i64 = 0
+    buffered: i64 = 0
+    volume: client.Volume = client.Volume {}
+    paused: bool = false
+    opened: bool = false
+    attached: bool = false
+    suspended: bool = false
+    ended: bool = false
+    adaptive: bool = false
+    quality_menu: bool = false
+    original: bool = true
+    levels: Vec<wire.Quality> = []
+    loading: i64 = 0
+    picture: i64 = 0
+    hls: Adaptive = Adaptive {}
+    held: Vec<client.Piece> = []
+    converted: bool = false
+    conversion: Option<client.Conversion> = .None
+    encode: bool = false
+    quality: str = "original"
+    audio: i64 = -1
+    subtitle: i64 = -1
+    pending_subtitle: i64 = -1
+    save_subtitle: bool = false
+    streams: Vec<wire.PlayableStream> = []
+    chapters: Vec<i64> = []
+    up_next_dismissed: bool = false
+}
+
+priv fn playing(a: App) -> bool { a.phase == "ready" && a.path == "/player" && !a.player.id.is_empty() }
+
+priv fn state_name(p: Player) -> str {
+    if p.ended { "ended" } else if p.status == "error" { "error" } else if p.paused || p.status == "blocked" { "paused" }
+    else if p.status == "buffering" { "buffering" } else { "playing" }
+}
+
+priv fn send_heartbeat(mut a: App) needs { js.Host } {
+    if a.desktop { return }
+    let sid = a.player.session.clone()
+    if !wire.uuid(sid) || a.waiting("pulse",sid) { return }
+    let body = client.heart_json(a.player.id,state_name(a.player))
+    request(mut a,"pulse",sid,.Post,"${client.SESSIONS}/$sid/heartbeat",body)
+}
+
+priv fn close_session(mut a: App, sid: str) needs { js.Host } {
+    if a.desktop { return }
+    if !wire.uuid(sid) || a.waiting("stop",sid) { return }
+    request(mut a,"stop",sid,.Delete,"${client.SESSIONS}/$sid","")
+}
+
+priv fn save_progress(mut a: App, final_write: bool) needs { js.Host } {
+    if a.desktop { return }
+    let sid = a.player.session.clone()
+    if !wire.uuid(sid) { return }
+    if !a.player.opened {
+        if final_write { close_session(mut a,sid) }
+        return
+    }
+    if !final_write && a.waiting("progress",sid) && js.document().str("visibilityState") != "hidden" { return }
+    a.player.sequence += 1
+    let body = client.progress_json(a.player.id,a.player.position,a.player.duration,a.player.sequence)
+    let finish = final_write && a.has(wire.PLAYBACK_FINISH)
+    let kind = if finish { "finish" } else if final_write { "last-progress" } else { "progress" }
+    let operation = if finish { "finish" } else { "progress" }
+    request(mut a,kind,sid,.Post,"${client.SESSIONS}/$sid/$operation",body)
+}
+
+priv fn suspend_playback(mut a:App) needs { js.Host } {
+    if !playing(a) || a.desktop || a.player.suspended || a.player.status == "error" { return }
+    sample_video(mut a.player)
+    save_progress(mut a,true)
+    js.clear(a.player.beats)
+    js.clear(a.player.click)
+    js.clear(a.player.idle)
+    release_video(mut a)
+    a.revision += 1
+    a.player.generation = a.revision
+    a.player.token = a.revision
+    a.player.suspended = true
+    a.player.session = ""
+}
+
+priv fn playback_tick(mut a: App) needs { js.Host } {
+    if !playing(a) || a.player.session.is_empty() { return }
+    send_heartbeat(mut a)
+    if !a.player.paused && a.player.opened { save_progress(mut a,false) }
+    a.player.beats = js.timer(HEARTBEAT,a.player.generation,10000)
+}
+
+priv fn clear_playback(mut a: App) needs { js.Host } {
+    let p = a.player
+    js.clear(p.click)
+    js.clear(p.beats)
+    js.clear(p.idle)
+    js.clear(p.title_timer)
+    let session = p.session.clone()
+    cancel(mut a,"pulse",session)
+    release_video(mut a)
+    a.player = Player {}
+    a.revision += 1
+}
+
+priv fn refresh_progress(mut a:App, id:str) needs { js.Host } {
+    if !wire.uuid(id) || a.phase != "ready" || a.offline || playing(a) { return }
+    if a.waiting("save","watch:$id") || a.waiting("save","unwatch:$id") { return }
+    if a.path == "/" {
+        cancel(mut a,"load","home")
+        update(mut a,"home","/home")
+    }
+    if a.cache.listed(id) || (detail_route(a) && a.library == id) {
+        cancel(mut a,"load","detail:$id")
+        update(mut a,"detail:$id","/items/$id")
+    }
+}
+
+priv fn remember_progress(mut a:App) {
+    if !a.player.opened { return }
+    let position = client.clamp_ms(a.player.position,a.player.duration)
+    let completed = wire.complete(position,a.player.duration)
+    if !wire.save_progress(position,completed) { return }
+    a.cache.progress(a.player.id,completed,(position+500)/1000)
+    changed_card(mut a.grid,a.player.id)
+}
+
+priv fn stop_playback(mut a: App) needs { js.Host } {
+    if a.player.id.is_empty() { return }
+    end_watch_video(mut a)
+    if a.desktop && !a.overlay { native_do("stop",[]) }
+    save_progress(mut a,true)
+    remember_progress(mut a)
+    clear_playback(mut a)
+    invalidate(mut a,.Playback)
+}
+
+priv fn want_session(mut a: App) needs { js.Host } {
+    let id = a.player.id.clone()
+    if !wire.uuid(id) { return }
+    a.revision += 1
+    a.player.generation = a.revision
+    if a.desktop { launch_native(mut a); return }
+    let body = client.start_json(id,a.has("mediaAvailability"),.None)
+    request(mut a,"playback","${a.revision}",.Post,client.SESSIONS,body)
+}
+
+priv fn begin_item(mut a: App, item: str, pos: i64, paused: bool) needs { js.Host } {
+    let id = wire.text(item,"id")
+    if !wire.uuid(id) { return }
+    let stay = playing(a)
+    let parent = a.player.show.clone()
+    let series = a.player.series.clone()
+    if stay {
+        save_progress(mut a,true)
+        remember_progress(mut a)
+        clear_playback(mut a)
+    }
+    let duration = wire.integer(item,"durationMs")
+    a.player = Player {id:id.clone(),item:item.clone(),position:pos,start:pos,duration,paused,
+        show_duration:saved_value("lumen.playerTimeDisplay") == "duration"}
+    if !stay { navigate(mut a,"/player",false) }
+    else { close_menu(mut a) }
+    want_session(mut a)
+    describe_player(mut a,parent,series)
+    a.render = true
+}
+
+priv fn retry_playback(mut a: App) needs { js.Host } {
+    if !watching(a) { a.player.paused = false }
+    reopen(mut a)
+}
+
+priv fn reopen(mut a: App) needs { js.Host } {
+    if a.desktop && a.watch.managed && watching(a) && a.watch.failures >= 4 {
+        a.watch.message = ""
+        a.watch.failures = 0
+        a.player.error = ""
+        a.player.status = "loading"
+        a.render = true
+        socket().call("retry",[]).run("catch",[js.callback(NATIVE_FAILED,0)])
+        return
+    }
+    if a.waiting("playback","${a.player.generation}") { return }
+    let session = a.player.session.clone()
+    close_session(mut a,session)
+    js.clear(a.player.beats)
+    release_video(mut a)
+    a.player.session = ""
+    a.player.start = a.player.position
+    a.player.status = "loading"
+    a.player.opened = false
+    a.player.error = ""
+    want_session(mut a)
+    a.render = true
+}
+
+priv fn fail_player(mut a: App, reason: str) needs { js.Host } {
+    a.player.error = reason.clone()
+    a.player.status = "error"
+    a.player.hide = false
+    a.player.settings = false
+    let session = a.player.session.clone()
+    close_session(mut a,session)
+    a.player.session = ""
+    release_video(mut a)
+    a.render = true
+}
+
+priv fn session_opened(mut a: App, r: Request, body: str) needs { js.Host } {
+    let sid = wire.text(body,"sessionId")
+    if !playing(a) || r.key != "${a.player.generation}" {
+        if r.ok() { close_session(mut a,sid) }
+        return
+    }
+    if !r.ok() { fail_player(mut a,r.message(body)); return }
+    a.player.session = sid.clone()
+    if !wire.uuid(sid) || client.stream_path(body).is_empty() || wire.text(body,"grantToken").is_empty() {
+        fail_player(mut a,"The server returned an invalid playback session.")
+        return
+    }
+    a.player.data = body.clone()
+    let duration = client.media_clock(client.real(body,"durationSeconds"))
+    if duration > 0 { a.player.duration = duration }
+    a.player.chapters = client.chapter_starts(body)
+    a.player.title_id = wire.text(body,"titleId")
+    a.player.volume = client.volume_memory(saved_value("lumen.volume")).for_title(a.player.title_id)
+    a.player.streams = std.json.decode<Vec<wire.PlayableStream>>(wire.field(body,"streams")) ?? []
+    let memory = wire.field(body,"trackMemory")
+    let source = wire.text(body,"sourceId")
+    a.player.audio = wire.selected_stream(a.player.streams,source,memory,"audio")
+    a.player.subtitle = if a.has("textSubtitles") { wire.selected_stream(a.player.streams,source,memory,"subtitle") } else { -1 }
+    a.player.quality = client.chosen_quality(memory)
+    a.player.beats = js.timer(HEARTBEAT,a.player.generation,10000)
+    begin_video(mut a)
+}
+
+priv fn playback_response(mut a: App, r: Request, body: str) -> bool needs { js.Host } {
+    match r.kind {
+        "remember" => remembered(mut a,r),
+        "playback" => session_opened(mut a,r,body),
+        "last-progress" | "finish" => {
+            if r.kind == "last-progress" || !r.ok() { close_session(mut a,r.key) }
+            refresh_progress(mut a,r.final_item)
+        },
+        "stop" => {},
+        "pulse" | "progress" => {
+            if !playing(a) || a.player.session != r.key || r.ok() { return true }
+            if r.status == 409 || r.status == 404 || r.status == 410 { reopen(mut a) }
+            else if r.status == 403 { fail_player(mut a,r.message(body)) }
+        },
+        _ => { return false }
+    }
+    true
+}

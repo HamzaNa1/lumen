@@ -1,0 +1,195 @@
+namespace app
+
+priv fn link(a: App, title: str, symbol: Icon, path: str) -> str {
+    let extra = if path == "/search" { "<kbd class='nav-shortcut'>⌘K</kbd>" } else { "" }
+    let device = if path == "/downloads" { " data-device-only" } else { "" }
+    "<a class='nav-item' data-key='${h(path)}'$device data-nav href='/web${h(path)}'${active(a.path == path)}>${icon(symbol,16)}<span class='nav-item-label'>${h(title)}</span>$extra</a>"
+}
+
+priv fn library_icon(kind: str) -> Icon {
+    match kind { "music" => .Music, "shows" => .Tv, _ => .Film }
+}
+
+priv fn sidebar(a: App) -> str {
+    let nav = "<div class='nav-group' data-key='primary'>"
+    if !a.offline {
+        nav.push(link(a,"Home",.House,"/"))
+        nav.push(link(a,"Search",.Search,"/search"))
+    }
+    if a.desktop { nav.push(link(a,"Downloads",.ArrowDownToLine,"/downloads")) }
+    nav.push("</div>")
+    if !a.offline {
+        nav.push("<div class='nav-group' data-key='libraries'><span class='nav-heading'>Libraries</span>")
+        let libs = a.data("libraries")
+        for lib in wire.elements(libs) {
+            let id = wire.text(lib,"id")
+            if wire.uuid(id) { nav.push(link(a,wire.text(lib,"name"),library_icon(wire.text(lib,"kind")),"/library/$id")) }
+        }
+        if libs == "[]" { nav.push("<span class='nav-empty'>No libraries yet</span>") }
+        nav.push("</div>")
+    }
+    if a.admin() && !a.offline {
+        nav.push("<div class='nav-group' data-key='admin'><span class='nav-heading'>Administration</span>")
+        if a.has("serverHealth") { nav.push(link(a,"Server health",.Gauge,"/admin/health")) }
+        nav.push(link(a,"Libraries",.FolderCog,"/admin"))
+        nav.push(link(a,"Users",.Users,"/admin/users"))
+        nav.push(link(a,"Job log",.Activity,"/admin/jobs"))
+        nav.push("</div>")
+    }
+    let close = if a.desktop { "" } else {
+        "<button id='nav-close' type='button' class='button button-icon' data-act='close-navigation' aria-label='Close navigation'>${icon(.X,20)}</button>"
+    }
+    let username = a.username()
+    let menu = if a.menu == "account" {
+        let logout = if a.desktop { "Sign out of ${a.name()}…" } else { "Sign out" }
+        """
+        <div class="menu-positioner account-position"><div role="menu" class="menu-popup account-menu">
+            ${saved_menu(a)}${menu_item(.Settings,"Settings","settings","")}
+            <div class="menu-separator"></div>${menu_item(.LogOut,logout,"sign-out","")}
+        </div></div>
+        """
+    } else { "" }
+    """
+    <div class="sidebar-brand">${logo()}${update_button(a)}$close</div><nav class="nav" aria-label="Primary">$nav</nav>
+    <div class="sidebar-footer">
+        ${group_button(a,false)}
+        <button class="account-trigger" data-act="account" aria-haspopup="menu" aria-expanded="${a.menu == "account"}">
+            ${avatar(username,"md")}
+            <span class="account-trigger-text"><strong>${h(username)}</strong><span>${h(a.name())}</span></span>${icon(.ChevronsUpDown,15)}
+        </button>$menu
+    </div>
+    """
+}
+
+priv fn web_navigation(a:App) -> str {
+    if a.desktop { return "" }
+    let blocked = if a.navigation_open { " inert" } else { "" }
+    """
+    <div class="nav-bar"$blocked>
+        <button id="nav-open" type="button" class="button button-icon" data-act="open-navigation"
+            aria-label="Open navigation" aria-expanded="${a.navigation_open}" aria-controls="sidebar">${icon(.Menu,21)}</button>
+        ${logo()}
+    </div>
+    <div class="nav-shade" data-act="close-navigation" aria-hidden="true"></div>
+    """
+}
+
+priv fn page_title(a: App) -> str {
+    match a.path {
+        "/" => "Home", "/search" => "Search", "/admin" | "/library" => "Libraries",
+        "/admin/users" => "Users", "/admin/health" => "Server health", "/admin/jobs" => "Job log",
+        "/downloads" => "Downloads", "/player" => "Media player",
+        _ => wire.text(find(a.data("libraries"),a.library),"name")
+    }
+}
+
+priv fn dialog(a: App) -> str {
+    if a.dialog == "logout" {
+        let description = if a.desktop { "This removes the saved sign-in and this account’s downloads from the device. Nothing on the server is deleted." }
+            else { "You will need to sign in again to keep watching in this browser." }
+        let actions = "<div class='dialog-actions'>${button("Cancel","close",Button {style:"ghost"})}${button("Sign out","logout",Button {style:"danger"})}</div>"
+        return modal(Dialog {title:"Sign out of ${a.name()}?",description},"${alert(a.form_error)}$actions")
+    }
+    if a.dialog == "item" { return item_settings(a) }
+    if a.dialog == "rename" { return rename_server(a) }
+    if a.dialog == "settings" { return settings(a) }
+    admin_dialog(a)
+}
+
+priv fn draw(mut a: App) needs { js.Host } {
+    a.render = false
+    if a.overlay {
+        if playing(a) { draw_player(mut a) }
+        else { js.patch("root","") }
+        return
+    }
+    if a.phase != "ready" {
+        clear_grid(mut a)
+        let prompt = saved_dialog(a)
+        js.element("root").set("inert",js.boolean(!prompt.is_empty()))
+        js.patch("layer",prompt)
+        js.patch("feedback","")
+        let before = js.query(".connect-form input")
+        js.patch("root",connect(a))
+        connect_controls(a)
+        let first = js.query(".connect-form input")
+        if !a.focus.is_empty() { js.element(a.focus).run("focus",[]) }
+        else if first.ok() && !first.same(before) { first.run("focus",[]) }
+        a.focus = ""
+        return
+    }
+    if watch_enabled(a) && a.watch.connection.is_empty() { start_watch(mut a) }
+    if playing(a) { draw_player(mut a); return }
+    if !a.offline {
+        load(mut a,"libraries","/libraries")
+        if a.path == "/" { load(mut a,"home","/home") }
+    }
+    prepare_downloads(mut a)
+    prepare_listing(mut a)
+    prepare_details(mut a)
+    prepare_match(mut a)
+    prepare_settings(mut a)
+    prepare_admin(mut a)
+    a.refresh = false
+    let body = page(a)
+    let mode = if detail_route(a) { "item-view" } else if a.path == HEALTH { "page page-narrow server-health" } else if a.path == "/admin" { "page page-narrow" } else { "page" }
+    let modal = if a.navigation_open { " role='dialog' aria-modal='true' aria-label='Navigation'" } else { "" }
+    let blocked = if a.navigation_open { " inert" } else { "" }
+    let content = "<div class='$mode' data-key='${h(a.path)}'>${alert(a.error)}$body</div>"
+    let retained = detail_route(a) && a.grid.count > 50 && a.cache.count(a.grid.key) > 0 && js.element("catalog-grid").ok()
+    if a.section == "library" || a.path == "/search" {
+        content = "<div id='catalog-pane'><div data-key='catalog'>$content</div></div>"
+    } else if retained {
+        content = "<div id='catalog-pane' inert aria-hidden='true'><div data-key='catalog' data-preserve></div></div>$content"
+    }
+    let doc = """
+        <div class="app-shell" data-key="workspace" data-navigation="${a.navigation_open}">
+            ${web_navigation(a)}
+            <aside id="sidebar" class="sidebar"$modal>${sidebar(a)}</aside>
+            <main class="main-content"$blocked>${offline_message(a)}$content</main>
+        </div>
+    """
+    let focus = if a.path == "/downloads" { js.document().get("activeElement") } else { js.absent() }
+    js.patch("root",doc)
+    follow_download_focus(focus)
+    if retained { a.grid.retained = true } else { refresh_grid(mut a) }
+    if a.path == "/" { measure_shelves() }
+    let overlay = dialog(a)
+    js.patch("layer",overlay)
+    let root = js.element("root")
+    root.set("inert",js.boolean(!overlay.is_empty()))
+    let prompt = if a.stale {
+        "<aside class='update-toast' role='status'>Lumen was updated. Reload to keep using it. ${button("Reload","reload",Button {style:"primary"})}</aside>"
+    } else { "" }
+    js.patch("feedback","$prompt${visibility_notice(a)}")
+    if a.restore_y > 0 {
+        js.query(".main-content").set("scrollTop",js.int(a.restore_y))
+        a.restore_y = 0
+    }
+    observe_more(a)
+    if !a.menu.is_empty() { fit_menu() }
+    focus_choice(a)
+    if !a.focus.is_empty() {
+        js.element(a.focus).run("focus",[])
+        a.focus = ""
+    }
+}
+
+priv fn page(a: App) -> str needs { js.Host } {
+    if a.path == "/downloads" {
+        if a.desktop { return downloads_page(a) }
+        return "${header("Downloads","","")}${empty(.Download,"Downloads need the desktop app","Use Lumen Desktop to keep movies and episodes for later.","")}"
+    }
+    if a.section == "admin" && !a.admin() {
+        return empty(.ShieldAlert,"Administrator access required","Only server administrators can open this page.","")
+    }
+    if a.admin() && a.path == "/admin" { return libraries_page(a) }
+    if a.admin() && a.path == "/admin/users" { return users_page(a) }
+    if a.admin() && a.path == HEALTH { return health_page(a) }
+    if a.admin() && a.path == "/admin/jobs" { return jobs_page(a) }
+    if detail_route(a) { return detail_page(a) }
+    if a.path == "/" { return home(a) }
+    if a.section == "search" || a.section == "library" { return listing(a) }
+    let title = page_title(a)
+    "<header class='page-header'><h1>${h(title)}</h1></header>"
+}

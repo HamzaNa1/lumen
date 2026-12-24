@@ -1,0 +1,178 @@
+namespace qa
+
+priv const TEXT_CHOICES:str = "internal:role=combobox[name=\"Subtitles\"s]"
+
+priv fn prefer_english(mut d:pw.Driver, lab:Lab, token:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = api(mut d,lab,token,"PATCH","/me/track-preferences",r#"{"subtitleLanguage":"en"}"#)?
+}
+
+priv fn subtitle_fixture(mut d:pw.Driver, lab:Lab, token:str, converted:bool) -> Library needs { std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let movies = library(mut d,lab,token,"movies",[])?
+    let en = std.path.join(lab.config.root,"english.srt")
+    let fr = std.path.join(lab.config.root,"french.srt")
+    host.write(en,"1\n00:00:00,000 --> 00:00:08,000\nWhere are we?\n\n2\n00:00:09,000 --> 00:00:19,000\nWe made it home.\n")?
+    host.write(fr,"1\n00:00:00,000 --> 00:00:19,000\nNous sommes chez nous.\n")?
+    let format = if converted { "mkv" } else if lab.config.project == "chromium" { "mp4" } else { "webm" }
+    let fixture = if converted { "playback-ac3.mkv" } else { "playback.$format" }
+    let args:Vec<str> = ["-i","tests/fixtures/$fixture","-i",en,"-i",fr,"-map","0:v","-map","0:a"]
+    if converted { for v in ["-map","0:a","-metadata:s:a:1","language=jpn"] { args.push(v.clone()) } }
+    for v in ["-map","1:s","-map","2:s","-c","copy"] { args.push(v.clone()) }
+    args.push(if converted { "-c:s:1" } else { "-c:s" })
+    args.push(if converted { "ass" } else if format == "mp4" { "mov_text" } else { "webvtt" })
+    for v in ["-metadata:s:s:0","language=eng","-metadata:s:s:1","language=fra"] { args.push(v.clone()) }
+    ffmpeg(args,std.path.join(movies.path,"Film.$format"))?
+    let _ = scan(mut d,lab,token,movies)?
+    prefer_english(mut d,lab,token)?
+    movies
+}
+
+priv fn actual_cues(mut d:pw.Driver, p:pw.Page, text:str) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    let target = if text.is_empty() { "[]" } else { "[${wire.quote(text)}]" }
+    loop {
+        let cues = d.evaluate(p,pw.global().method("__lumenProbe",["\"cues\""]))?
+        if target == cues { return }
+        pending(end,"active cues $target, got $cues")?
+    }
+}
+
+priv fn disable_transcoding(mut d:pw.Driver, lab:Lab, token:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let settings = get(mut d,lab,token,ENCODING)?
+    let _ = api(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,r#"{"enabled":false}"#))?
+    settings
+}
+
+priv fn select_subtitles(mut d:pw.Driver, p:pw.Page, label:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,TEXT_CHOICES)?
+    d.click(p,"internal:role=option[name=/^$label/]")?
+}
+
+priv fn saving() -> pw.Rule { pw.Rule {suffix:"/track-choice",method:"PUT",key:"choice"} }
+
+priv fn saved_selection(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let r = d.hold_request(p,"choice")?
+    let answer = d.forward(r)?
+    answer.require(200)?
+    let value = answer.json()?
+    d.fulfill(r,answer,value)?
+    value
+}
+
+priv fn save_caption(mut d:pw.Driver, p:pw.Page, label:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    select_subtitles(mut d,p,label)?
+    wire.field(saved_selection(mut d,p)?,"subtitle")
+}
+
+priv fn blocked_extraction(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) needs { std.sys.Clock } fails { wire.Error } {
+    let config = disable_transcoding(mut d,lab,token)?
+    select_subtitles(mut d,p,"French")?
+    d.visible(p,pw.role("alert",""))?
+    d.contains(p,TEXT_CHOICES,"English")?
+    actual_cues(mut d,p,"Where are we?")?
+    let _ = api(mut d,lab,token,"PUT",ENCODING,config)?
+    d.routes(p,[saving(),pw.Rule {contains:"/subtitles/",count:1,key:"extraction"}])?
+    select_subtitles(mut d,p,"French")?
+    let _ = d.hold_request(p,"extraction")?
+    d.contains(p,TEXT_CHOICES,"French")?
+    d.attribute_is(p,TEXT_CHOICES,"aria-busy","true")?
+}
+
+priv fn play_captions(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str, movies:Library, converted:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let format = if converted { "mp4" } else { "" }
+    play_with_format(mut d,lab,p,movies,format)?
+    pause_video(mut d,p)?
+    check(d.attribute(p,"video","src")?.contains("transcode=1") == converted,"Incorrect playback method for subtitled video.")?
+    actual_cues(mut d,p,"Where are we?")?
+    show_options(mut d,p)?
+    d.contains(p,TEXT_CHOICES,"English")?
+    if converted { d.routes(p,[saving()])? }
+    else { blocked_extraction(mut d,lab,p,token)? }
+    check(save_caption(mut d,p,"Off")? == "\"off\"","Off was lost or superseded by a late extraction.")?
+    d.exact_count(p,"[aria-label='Subtitles'][aria-busy=true]",0)?
+    actual_cues(mut d,p,"")?
+    select_subtitles(mut d,p,"French")?
+    let choice = d.hold_request(p,"choice")?
+    d.abort(choice)?
+    actual_cues(mut d,p,"Nous sommes chez nous.")?
+    d.activate(p,"Retry saving choice")?
+    let saved = saved_selection(mut d,p)?
+    check(wire.text(wire.field(saved,"subtitle"),"language") == "fr","Retry did not save the selected French subtitles. $saved")?
+    d.hidden(p,pw.button("Retry saving choice"))?
+    open_info(mut d,p)?
+    d.contains(p,info_value("Subtitles"),"French")?
+    d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
+    show_options(mut d,p)?
+    check(save_caption(mut d,p,"English .*Default")? == "null","Choosing the default persisted a subtitle override.")?
+    d.routes(p,[])?
+    d.activate(p,"Playback settings")?
+    d.key(p,"ArrowRight")?
+    actual_cues(mut d,p,"We made it home.")?
+    if converted {
+        show_options(mut d,p)?
+        d.click(p,pw.role("combobox","Audio track"))?
+        d.click(p,"internal:role=option[name=/Japanese/]")?
+        let end = pw.deadline(pw.TIMEOUT)
+        while !d.attribute(p,"video","src")?.contains("audioIndex=1") { pending(end,"the alternate audio track")? }
+        actual_cues(mut d,p,"We made it home.")?
+        d.activate(p,"Playback settings")?
+    }
+    back_to_library(mut d,p)?
+    d.exact_count(p,"video",0)?
+    play_with_format(mut d,lab,p,movies,format)?
+    pause_video(mut d,p)?
+    actual_cues(mut d,p,"We made it home.")?
+    seek_start(mut d,p)?
+    actual_cues(mut d,p,"Where are we?")?
+}
+
+priv fn older_browser_server(mut d:pw.Driver, lab:Lab, movies:Library) needs { std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let browser = d.browser(lab.config.project,"{}")?
+    let p = d.tab(d.context(browser,"{}")?)?
+    d.trace(p)?
+    d.routes(p,[pw.Rule {exact:"/api/v1/server",action:"omit",text:"capabilities"}])?
+    web_route(mut d,lab,p,"/")?
+    sign_in(mut d,p,ADMIN,false)?
+    open_settings(mut d,p,"Playback")?
+    d.key(p,"Escape")?
+    open_movie(mut d,lab,p,movies)?
+    pause_video(mut d,p)?
+    show_options(mut d,p)?
+    d.visible(p,pw.button("Playback info"))?
+    d.exact_count(p,TEXT_CHOICES,0)?
+    let typed = std.path.join(lab.config.root,"typed")
+    let moved = std.path.join(lab.config.root,"moved")
+    host.ensure_dir(typed)?
+    host.ensure_dir(moved)?
+    web_route(mut d,lab,p,"/admin")?
+    d.click(p,pw.first(pw.button("New library")))?
+    let create = pw.role("dialog","New library")
+    d.fill(p,within(create,pw.label("Folder on the server")),typed)?
+    d.click(p,within(create,pw.button("Next")))?
+    d.fill(p,within(create,pw.label("Name")),"Typed")?
+    d.click(p,within(create,pw.button("Create library")))?
+    d.hidden(p,create)?
+    let card = pw.has(pw.role("article",""),pw.text("Typed"))
+    d.visible(p,within(card,pw.text(absolute(typed)?)))?
+    let button = within(card,"internal:role=button[name=/^Change /]")
+    d.click(p,button)?
+    let change = pw.role("dialog","Change Typed folder")
+    d.fill(p,within(change,pw.label("Folder on the server")),moved)?
+    d.click(p,within(change,pw.button("Use this folder")))?
+    d.hidden(p,change)?
+    d.visible(p,within(card,pw.text(absolute(moved)?)))?
+    d.exact_count(p,button,1)?
+    for part in ["track-preferences","track-choice","subtitles","adjacent-episodes","watch-groups","directories"] {
+        check(d.times(p,"request","",part) == 0,"Called unsupported $part endpoint.")?
+    }
+    d.close(p.context)?
+}
+
+priv fn browser_captions(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Fs,std.sys.Random,std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let converted = name == "converted-captions"
+    let movies = subtitle_fixture(mut d,lab,token,converted)?
+    if name == "capabilities" { older_browser_server(mut d,lab,movies)?; return }
+    let p = logged_browser(mut d,lab)?
+    play_captions(mut d,lab,p,token,movies,converted)?
+    d.close(p.context)?
+}

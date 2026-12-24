@@ -1,0 +1,108 @@
+namespace desktop
+
+priv fn ensure_dir(dir: str) -> bool needs { js.Host } {
+    let created = fs().attempt("mkdirSync",[js.text(dir),js.decode(r#"{"recursive":true,"mode":448}"#)])
+    created && fs().call("lstatSync",[js.text(dir)]).call("isDirectory",[]).yes()
+}
+
+priv fn exists(file: str) -> bool needs { js.Host } { fs().call("existsSync",[js.text(file)]).yes() }
+
+priv fn read_file(file: str, max: i64) -> js.Value needs { js.Host } {
+    let stat = fs().call("lstatSync",[js.text(file)])
+    if !stat.ok() || !stat.call("isFile",[]).yes() || stat.get("size").int() > max { return js.absent() }
+    fs().call("readFileSync",[js.text(file)])
+}
+
+priv fn read_text(file: str, max: i64) -> str needs { js.Host } {
+    read_file(file,max).call("toString",[js.text("utf8")]).string()
+}
+
+priv fn delete_file(file: str) -> bool needs { js.Host } {
+    fs().attempt("unlinkSync",[js.text(file)]) || !exists(file)
+}
+
+priv fn sync_dir(dir: str) needs { js.Host } {
+    if os() == "win32" { return }
+    let fd = fs().call("openSync",[js.text(dir),js.text("r")])
+    if !fd.ok() { return }
+    fs().run("fsyncSync",[fd])
+    fs().run("closeSync",[fd])
+}
+
+priv fn write_private(file: str, value: js.Value) -> bool needs { js.Host } {
+    if !value.ok() { return false }
+    let dir = path().call("dirname",[js.text(file)]).string()
+    if !ensure_dir(dir) { return false }
+    let temp = "$file.${new_id()}.tmp"
+    let fd = fs().call("openSync",[js.text(temp),js.text("wx"),js.int(384)])
+    if !fd.ok() { return false }
+    let written = fs().attempt("writeFileSync",[fd,value]) && fs().attempt("fsyncSync",[fd])
+    let closed = fs().attempt("closeSync",[fd])
+    if !written || !closed || !fs().attempt("renameSync",[js.text(temp),js.text(file)]) {
+        let _ = delete_file(temp)
+        return false
+    }
+    sync_dir(dir)
+    true
+}
+
+priv fn write_json(file: str, data: str) -> bool needs { js.Host } { write_private(file,js.text(data)) }
+
+priv fn secure_storage() -> bool needs { js.Host } {
+    let storage = electron().get("safeStorage")
+    if !storage.call("isEncryptionAvailable",[]).yes() { return false }
+    if os() != "linux" { return true }
+    let backend = storage.call("getSelectedStorageBackend",[]).string()
+    !backend.is_empty() && backend != "basic_text"
+}
+
+priv fn write_secret(file: str, data: str) -> bool needs { js.Host } {
+    let bytes = if secure_storage() {
+        electron().get("safeStorage").call("encryptString",[js.text(data)])
+    } else { js.text(data) }
+    write_private(file,bytes)
+}
+
+priv fn read_secret(file: str, limit: i64) -> str needs { js.Host } {
+    let raw = read_file(file,limit)
+    if !raw.ok() { return "" }
+    let secure = secure_storage()
+    if secure {
+        let decrypted = electron().get("safeStorage").call("decryptString",[raw])
+        if decrypted.ok() { return decrypted.string() }
+    }
+    let plain = raw.call("toString",[js.text("utf8")]).string()
+    if !wire.valid_json(plain) || !plain.trim().starts_with("{") { return "" }
+    if secure { let _ = write_secret(file,plain) }
+    plain
+}
+
+priv const VAULT_LIMIT:i64 = 65536
+
+priv fn read_vault(id: str) -> str needs { js.Host } {
+    if !wire.uuid(id) { return "" }
+    let data = read_secret(setting("tokens-$id.bin"),VAULT_LIMIT)
+    if wire.text(data,"accessToken").is_empty() { "" } else { data }
+}
+
+priv fn installation() -> str needs { js.Host } {
+    let file = setting("installation.json")
+    let id = wire.text(read_text(file,2048),"id")
+    if wire.uuid(id) { return id }
+    id = new_id()
+    if write_json(file,"{\"id\":\"$id\"}") { id } else { "" }
+}
+
+priv fn digest(value: js.Value) -> js.Value needs { js.Host } {
+    node_crypto().call("createHash",[js.text("sha256")]).call("update",[value]).call("digest",[])
+}
+
+priv fn device_id(install: str, server: str, name: str) -> str needs { js.Host } {
+    let raw: Vec<str> = [install.clone(),server.clone(),wire.account_key(name)]
+    let hash = digest(js.text(std.json.encode(raw)))
+    if hash.get("length").int() != 32 { return "" }
+    hash.set("6",js.int((hash.get("6").int() & 15) | 64))
+    hash.set("8",js.int((hash.get("8").int() & 63) | 128))
+    let s = hash.call("toString",[js.text("hex")]).string()
+    "${s[0..8]}-${s[8..12]}-${s[12..16]}-${s[16..20]}-${s[20..32]}"
+}

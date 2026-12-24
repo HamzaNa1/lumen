@@ -1,0 +1,108 @@
+namespace qa
+
+priv fn matching_track(state:str, pattern:str) -> str fails { wire.Error } {
+    let tracks:Vec<str> = []
+    for track in wire.elements(wire.field(state,"streams")) {
+        if includes(track,pattern) { tracks.push(track.clone()) }
+    }
+    id_of(only(wire.array(tracks))?)?
+}
+
+priv fn track_memory(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let sub = std.path.join(lab.config.root,"test.srt")
+    host.write(sub,"1\n00:00:00,000 --> 00:00:19,000\nE2E subtitles\n")?
+    let lib = new_library(lab,"Movies")?
+    ffmpeg(["-i",CLIP,"-i",sub,"-map","0:v","-map","0:a","-map","0:a","-map","0:a","-map","1:s","-map","1:s","-c","copy",
+        "-metadata:s:a:0","language=eng","-metadata:s:a:1","language=jpn","-metadata:s:a:2","language=eng",
+        "-metadata:s:a:2","title=Commentary","-disposition:a:2","comment","-metadata:s:s:0","language=eng","-disposition:s:0","forced",
+        "-metadata:s:s:1","language=eng","-disposition:s:1","hearing_impaired"],std.path.join(lib.path,"Tracks.mkv"))?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    play_title(mut d,p,lib.name,"Tracks")?
+    let state = wait_player(mut d,p,r#"{"paused":false}"#)?
+    check(wire.elements(wire.field(state,"streams")).len() == 5,"Missing MPV streams.")?
+    let commentary = matching_track(state,r#"{"kind":"audio","commentary":true,"language":"eng","codec":"aac"}"#)?
+    let english = matching_track(state,r#"{"kind":"audio","language":"eng","commentary":false}"#)?
+    let japanese = matching_track(state,r#"{"kind":"audio","language":"jpn"}"#)?
+    let forced = matching_track(state,r#"{"kind":"subtitle","forced":true}"#)?
+    let _ = matching_track(state,r#"{"kind":"subtitle","hearingImpaired":true}"#)?
+    let session = wire.text(state,"sessionId")
+    let audio_call = async_player(mut d,p,session,"selectAudio",wire.quote(commentary))?
+    let sub_call = async_player(mut d,p,session,"selectSubtitle",wire.quote(forced))?
+    let _ = d.binding_result(audio_call)?
+    let _ = d.binding_result(sub_call)?
+    let loading = wire.elements(d.main_process(app.application,pw.global().get("__lumenLoading"))?)
+    check(loading.contains(wire.quote(forced)),"No loading state while switching the subtitle.")?
+    let selection = """
+        {"selectedAudioStreamId":"$commentary","selectedSubtitleStreamId":"$forced","loadingSubtitleStreamId":null}
+        """
+    let _ = wait_player(mut d,p,selection)?
+    let _ = d.ipc(p,"player","stop",[])?
+    let _ = d.ipc(p,"player","start",[wire.field(state,"itemId")])?
+    let current = wait_player(mut d,p,selection)?
+    command_player(mut d,p,wire.text(current,"sessionId"),"selectSubtitle","null")?
+    expect_json(current,r#"{"trackPreferences":{"audioLanguage":"en","subtitleLanguage":null}}"#)?
+    let panel = overlay_page(mut d,app)?
+    d.pointer(panel,300,300)?
+    d.pointer(panel,310,310)?
+    d.activate(panel,"Playback settings")?
+    d.click(panel,pw.role("combobox","Audio track"))?
+    let marked = "internal:role=option[name=/ · Default$/]"
+    d.visible(panel,marked)?
+    check(d.count(panel,marked)? == 1 && !d.content(panel,marked)?.contains("Commentary"),"Default audio picked a commentary track.")?
+    d.click(panel,marked)?
+    let _ = wait_player(mut d,p,"{\"selectedAudioStreamId\":\"$english\",\"selectedSubtitleStreamId\":null}")?
+    let _ = api(mut d,lab,token,"PATCH","/me/track-preferences",r#"{"audioLanguage":"ja"}"#)?
+    let _ = d.ipc(p,"player","stop",[])?
+    let _ = d.ipc(p,"player","start",[wire.field(state,"itemId")])?
+    let reopened = wait_player(mut d,p,"""
+        {"selectedAudioStreamId":"$japanese","selectedSubtitleStreamId":null,"trackPreferences":{"audioLanguage":"ja","subtitleLanguage":null}}
+        """)?
+    let reject = r#"{"suffix":"/track-choice","action":"respond","code":503,"body":"{\"message\":\"Unavailable\"}"}"#
+    set_rules(edge,[reject.clone()])?
+    let id = wire.text(reopened,"sessionId")
+    command_player(mut d,p,id,"selectAudio",wire.quote(commentary))?
+    let unsaved = player(mut d,p)?
+    check(wire.text(unsaved,"selectedAudioStreamId") == commentary && wire.text(unsaved,"trackMemoryError").contains("Could not save"),"Choosing an audio track required saving it first.")?
+    command_player(mut d,p,id,"selectSubtitle",wire.quote(forced))?
+    let attempts = trace_count(edge,"/track-choice")?
+    set_rules(edge,[])?
+    let reopened_panel = overlay_page(mut d,app)?
+    show_options(mut d,reopened_panel)?
+    d.activate(reopened_panel,"Retry saving choice")?
+    let _ = wait_player(mut d,p,r#"{"trackMemoryError":null}"#)?
+    d.hidden(reopened_panel,pw.button("Retry saving choice"))?
+    let after_retry = attempts+2
+    let until = pw.deadline(pw.TIMEOUT)
+    while trace_count(edge,"/track-choice")? < after_retry { pending(until,"both the failed audio and subtitle choices to be saved")? }
+    network(edge,r#"{"reset":true,"rules":[{"suffix":"/track-choice","action":"hold","ordinal":1}]}"#)?
+    let early = async_player(mut d,p,id,"selectAudio",wire.quote(english))?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    let superseded = async_player(mut d,p,id,"selectAudio",wire.quote(japanese))?
+    let _ = wait_player(mut d,p,"{\"selectedAudioStreamId\":\"$japanese\"}")?
+    let latest = async_player(mut d,p,id,"selectAudio",wire.quote(commentary))?
+    let _ = wait_player(mut d,p,"{\"selectedAudioStreamId\":\"$commentary\"}")?
+    let _ = d.binding_result(superseded)?
+    check(trace_count(edge,"/track-choice")? == 1,"A later choice reached the server while an older save could still overwrite it.")?
+    set_rules(edge,[])?
+    let _ = d.binding_result(early)?
+    let _ = d.binding_result(latest)?
+    check(trace_count(edge,"/track-choice")? == 2,"The latest selection was lost or a superseded one was saved.")?
+    let _ = d.ipc(p,"player","stop",[])?
+    let _ = d.ipc(p,"player","start",[wire.field(state,"itemId")])?
+    let again = wait_player(mut d,p,selection)?
+    let active = wire.text(again,"sessionId")
+    set_rules(edge,[reject])?
+    command_player(mut d,p,active,"selectSubtitle","null")?
+    let _ = d.ipc(p,"player","dismissTrackMemoryError",[wire.quote(active)])?
+    expect_json(player(mut d,p)?,r#"{"trackMemoryError":null,"selectedSubtitleStreamId":null}"#)?
+    let _ = d.ipc(p,"player","stop",[])?
+    d.quit(app)?
+}

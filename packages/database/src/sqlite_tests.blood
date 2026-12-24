@@ -1,0 +1,16 @@
+namespace db
+
+test "bindings are copied and a rollback leaves no partial writes" {
+    provide { Native } {
+        let conn = open(":memory:", true)?
+        defer conn.close()
+        conn.script("CREATE TABLE t(name TEXT, count INTEGER, other TEXT)")?
+        let value = "'; DROP TABLE t; --"
+        conn.run("INSERT INTO t(name, count) VALUES (?,?)", [value.clone(), "42"])?
+        conn.begin()?
+        conn.run("DELETE FROM t", [])?
+        conn.rollback()
+        let row = conn.one("SELECT * FROM t WHERE name = ?", [value.clone()])?
+        assert row.get("name") == value && row.int("count") == 42 && !row.has("other")
+    }
+}

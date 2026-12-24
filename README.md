@@ -122,12 +122,16 @@ Replace `192.168.1.10` with your server's address on your network. Images are pu
 
 ### Linux service
 
-On a systemd distribution with glibc (AMD64 or ARM64):
+On a systemd distribution with glibc, open the [Linux installer release](https://github.com/HamzaNa1/lumen/releases/tag/server-latest). If it offers only [install.sh](https://github.com/HamzaNa1/lumen/releases/download/server-latest/install.sh), download it and run `sudo sh install.sh`.
+
+For releases with a standalone installer, save `lumenctl-linux-amd64` or `lumenctl-linux-arm64` as `lumenctl` according to your machine's architecture. The corresponding versioned server release includes checksums in `SHA256SUMS`.
 
 ```sh
-curl -fsSL https://github.com/HamzaNa1/lumen/releases/download/server-latest/install.sh | sudo sh
-# Options go after `sh -s --`: --auto-update, or --version=X.Y.Z for a specific release.
+chmod +x ./lumenctl
+sudo ./lumenctl setup
 ```
+
+Add `--auto-update` to enable daily updates or `--version=X.Y.Z` to select a release.
 
 The installer sets up FFmpeg if it's missing and starts Lumen as the `lumen` service. Give the `lumen` user read access to your media folders. Settings live in `/etc/lumen/lumen.env` and data in `/var/lib/lumen`; both survive updates and uninstalls.
 
@@ -135,6 +139,7 @@ The installer sets up FFmpeg if it's missing and starts Lumen as the `lumen` ser
 sudo lumenctl status               # version, available update, service and FFmpeg state
 sudo lumenctl logs [-f]            # view or follow server logs (--update for updater logs)
 sudo lumenctl stats [--no-stream]  # live CPU, memory, network, disk I/O and PIDs
+sudo lumenctl backup               # take a live SQLite backup under /var/lib/lumen/backups
 sudo lumenctl update               # install the latest release now
 sudo lumenctl auto-update on       # or off: a daily check between 04:00 and 05:00
 sudo lumenctl uninstall [--purge]  # --purge also removes settings, data, and the user
@@ -209,7 +214,7 @@ Lumen works behind Caddy, nginx, Traefik, and friends. Browser sessions are tied
 - If your proxy rewrites `Host` without setting `X-Forwarded-Host`, list your public address in `LUMEN_ALLOWED_ORIGINS`, for example `https://media.example.com`.
 - List the proxy's IP in `LUMEN_TRUSTED_PROXIES` so rate limits apply per viewer rather than to the proxy as a whole.
 
-Over HTTPS the sign-in cookie is marked `Secure` automatically. Set `LUMEN_COOKIE_SECURE=always` to refuse sign-in over plain HTTP.
+Lumen marks the sign-in cookie `Secure` automatically over HTTPS. Set `LUMEN_COOKIE_SECURE=always` to always add that attribute. To reject plain HTTP requests, enforce HTTPS at the proxy.
 
 ## FAQ
 
@@ -257,7 +262,9 @@ Never. Library folders are read-only to Lumen. Mount them read-only (`:ro`) to m
 <details>
 <summary><b>How do I back up Lumen?</b></summary>
 
-Everything Lumen knows lives in its data directory (`/data` in Docker, `/var/lib/lumen` for the Linux service). Stop the server and copy that directory. That includes the HTTPS certificate desktop apps on your network have pinned. Your media is never touched, so it only needs whatever backup you already give it.
+For a live database snapshot, run `sudo lumenctl backup` on the Linux service. In Docker, use `docker exec lumen /app/bin/lumen-server --backup /data/backups`. Copy the backup off the server.
+
+For a complete backup, include the entire data directory (`/data` in Docker, `/var/lib/lumen` for the Linux service). Stop the server before copying the directory. This preserves the HTTPS certificate desktop apps on your network have pinned. Your media is never touched, so it only needs whatever backup you already give it.
 
 </details>
 

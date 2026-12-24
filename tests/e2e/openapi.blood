@@ -1,0 +1,90 @@
+namespace qa
+
+priv struct Spec {
+    paths:str
+    schemas:str
+}
+
+priv fn jelly_spec() -> Spec needs { std.sys.Fs } fails { wire.Error } {
+    let source = host.read("tests/fixtures/jellyfin-openapi-12.4.0.json")?
+    check(at(source,"info.version") == "\"12.4.0\"","Wrong pinned Jellyfin version.")?
+    Spec {paths:wire.field(source,"paths"),schemas:at(source,"components.schemas")}
+}
+
+priv fn guid(value:str) -> str {
+    let digits = ""
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '-' && (digits.len() == 8 || digits.len() == 12 || digits.len() == 16 || digits.len() == 20) && value.byte(i-1) != '-' { continue }
+        if std.enc.hex_nibble(c).is_none() { return "" }
+        digits.push(value[i..i+1])
+    }
+    if digits.len() != 32 { return "" }
+    std.text.ascii_lower_str("${digits[0..8]}-${digits[8..12]}-${digits[12..16]}-${digits[16..20]}-${digits[20..]}")
+}
+
+// Jellyfin's SDKs decode every non-nullable member, including those omitted
+// from the OpenAPI required list.
+priv fn validate_value(spec:Spec, schema:str, value:str, path:str, depth:u64) fails { wire.Error } {
+    check(depth < 96 && schema.starts_with("{"),"Missing or circular OpenAPI schema at $path.")?
+    let reference = wire.text(schema,r"$ref")
+    if !reference.is_empty() {
+        let key = reference.strip_prefix("#/components/schemas/") ?? { fail wire.bad("Unexpected OpenAPI reference $reference.") }
+        validate_value(spec,wire.field(spec.schemas,key),value,path,depth+1)?
+        return
+    }
+    if value == "null" {
+        check(wire.flag(schema,"nullable"),"Jellyfin SDKs expect a non-null value at $path.")?
+        return
+    }
+    for part in wire.elements(wire.field(schema,"allOf")) { validate_value(spec,part,value,path,depth+1)? }
+    if wire.has(schema,"oneOf") {
+        for part in wire.elements(wire.field(schema,"oneOf")) {
+            if (try validate_value(spec,part,value,path,depth+1)) is .Ok(_) { return }
+        }
+        fail wire.bad("$path does not match a declared variant.")
+    }
+    if wire.has(schema,"enum") {
+        check(wire.elements(wire.field(schema,"enum")).contains(value),"Unrecognized enum value $value at $path.")?
+    }
+    let kind = wire.text(schema,"type")
+    let wrong = "Expected Jellyfin $kind at $path."
+    match kind {
+        "string" => {
+            let text = std.json.decode<str>(value) ?? { fail wire.bad(wrong) }
+            let format = wire.text(schema,"format")
+            if format == "uuid" { check(!guid(text).is_empty(),"Invalid Jellyfin GUID at $path.")? }
+            if format == "date-time" {
+                let _ = std.time.parse_rfc3339(text) ?? { fail wire.bad("Invalid Jellyfin timestamp at $path.") }
+            }
+        },
+        "boolean" => check(value == "true" || value == "false",wrong)?,
+        "integer" => { let _ = std.num.parse_i64(value) ?? { fail wire.bad(wrong) } },
+        "number" => { let _ = std.num.parse_f64(value) ?? { fail wire.bad(wrong) } },
+        "array" => {
+            check(value.starts_with("["),wrong)?
+            if wire.has(schema,"items") {
+                let items = wire.field(schema,"items")
+                let entries = wire.elements(value)
+                for i in 0..entries.len() { validate_value(spec,items,entries[i],"$path[$i]",depth+1)? }
+            }
+        },
+        "object" => {
+            check(value.starts_with("{"),wrong)?
+            let props = wire.field(schema,"properties")
+            for key in wire.fields(props) { validate_value(spec,wire.field(props,key),wire.field(value,key),"$path.$key",depth+1)? }
+            let extra = wire.field(schema,"additionalProperties")
+            if extra.starts_with("{") {
+                for key in wire.fields(value) { validate_value(spec,extra,wire.field(value,key),"$path.$key",depth+1)? }
+            }
+        },
+        _ => {}
+    }
+}
+
+priv fn validate_response(spec:Spec, method:str, route:str, value:str) fails { wire.Error } {
+    let path = wire.field(spec.paths,route)
+    let operation = wire.field(path,std.text.ascii_lower_str(method))
+    let body = at(operation,"responses.200.content.application/json.schema")
+    validate_value(spec,body,value,route,0)?
+}

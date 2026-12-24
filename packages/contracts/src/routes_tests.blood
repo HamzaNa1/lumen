@@ -1,0 +1,40 @@
+namespace wire
+
+test "routes reject credentials and paths and keep bearer tokens off downgraded links" {
+    assert parse_origin("  HTTPS://BOX.local:443/ ")?.text() == "https://box.local"
+    assert parse_origin("http://[::1]:3120")?.text() == "http://[::1]:3120"
+    assert host_scope("::ffff:7f00:1") == "local"
+    assert host_scope("fd7a:115c:a1e0::3") == "vpn"
+    assert host_scope("100.64.10.1") == "vpn" && host_scope("100.128.0.1") == "remote"
+    assert host_scope("10.0.0.1") == "lan" && host_scope("host.tail.ts.net") == "vpn"
+    assert !may_send_token("http://10.0.0.1","https://home")
+    assert !may_send_token("http://10.0.0.1","http://localhost")
+    assert may_send_token("http://host","http://host:80/")
+    assert may_send_token("https://host","http://localhost")
+    for invalid in ["http://user:pass@host/","http://user@host","http://host/?a","ftp://server","http://server/path","http://lo\\path"] {
+        assert (try parse_origin(invalid)) is .Err(_)
+    }
+}
+
+priv fn assert_scopes(scope:str, hosts:Vec<str>) fails { Error } {
+    for host in hosts {
+        let endpoint = parse_origin("http://${authority(host)}:3210")?
+        assert host_scope(endpoint.host) == scope
+    }
+}
+
+test "route scopes include mapped v4, local names and VPN ranges" {
+    assert_scopes("local",["127.0.0.1","localhost","::1","::ffff:127.0.0.1"])?
+    assert_scopes("lan",["192.168.1.50","10.0.0.12","172.16.0.4","172.31.255.1","fd12:3456::1","::ffff:192.168.1.50",
+        "nas.local","lumen.home.arpa","homeserver","fd7a:115c:a1e1::1"])?
+    assert_scopes("vpn",["100.64.0.5","100.127.255.254","::ffff:100.101.102.103","fd7a:115c:a1e0::1","box.tail1234.ts.net."])?
+    assert_scopes("remote",["media.example.com","100.128.0.1","172.32.0.1","1.1.1.1"])?
+    let address = "http://192.168.1.20:3210"
+    for secure in ["https://media.example.com","http://127.0.0.1:3210","http://100.101.102.103:3210"] {
+        assert !may_send_token(address,secure)
+        assert may_send_token("https://lumen.home.arpa",secure)
+    }
+    assert may_send_token(address,"$address/")
+    assert may_send_token(address,"http://192.168.1.10:3210")
+    assert may_send_token("http://127.0.0.1:3210",address)
+}

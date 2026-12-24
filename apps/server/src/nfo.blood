@@ -1,0 +1,102 @@
+namespace server
+
+priv struct NfoField {
+    tag: str
+    provider: str
+    value: str
+}
+
+priv fn nfo_values(bytes: [u8]) -> Vec<NfoField> {
+    let scanner = xml.Scanner.with_options(xml.Options { max_token_bytes: 262144, max_attributes: 64 })
+    scanner.try_push(bytes) ?? { return [] }
+    scanner.finish()
+    let stack: Vec<str> = []
+    let fields: Vec<NfoField> = []
+    let value = ""
+    let provider = ""
+    loop {
+        let step = scanner.next() ?? { return [] }
+        let .Token { token } = step else { break }
+        let buf = scanner.buffer()
+        match token.kind {
+            .StartTag => {
+                if stack.len() >= 64 { return [] }
+                stack.push(std.text.ascii_lower_str(std.text.from_utf8_slice(token.local(buf)) ?? ""))
+                if stack.len() == 2 {
+                    value = ""
+                    provider = ""
+                    if token.attr(buf,"type") is .Some(attr) { provider = std.text.ascii_lower_str(attr.value(buf)) }
+                }
+            },
+            .EndTag => {
+                let tag = stack.pop() ?? { return [] }
+                if std.text.ascii_lower_str(std.text.from_utf8_slice(token.local(buf)) ?? "") != tag { return [] }
+                if stack.len() == 1 && !value.trim().is_empty() {
+                    fields.push(NfoField { tag, provider: provider.clone(), value: value.trim() })
+                    if fields.len() > 1024 { return [] }
+                }
+            },
+            .Text => { if stack.len() >= 2 { value.push(xml.decode(token.content(buf))) } },
+            .Cdata => { if stack.len() >= 2 { value.push(std.text.from_utf8_slice(token.content(buf)) ?? "") } },
+            .Declaration => { return [] },
+            _ => ()
+        }
+    }
+    if !stack.is_empty() { return [] }
+    fields
+}
+
+priv fn nfo_value(fields: Vec<NfoField>, names: Vec<str>) -> str {
+    for name in names {
+        for field in fields { if field.tag == name { return field.value.clone() } }
+    }
+    ""
+}
+
+priv fn nfo_json(bytes: [u8]) -> str {
+    let fields = nfo_values(bytes)
+    if fields.is_empty() { return "" }
+    let body = "{}"
+    let date = nfo_value(fields,["premiered","releasedate"])
+    let title = nfo_value(fields,["title"])
+    let plot = nfo_value(fields,["plot","outline"])
+    let mpaa = nfo_value(fields,["mpaa","contentrating"])
+    if !title.is_empty() { body = wire.extend(body,"\"title\":${wire.quote(title)}") }
+    if !plot.is_empty() { body = wire.extend(body,"\"overview\":${wire.quote(plot)}") }
+    if !mpaa.is_empty() { body = wire.extend(body,"\"contentRating\":${wire.quote(mpaa)}") }
+    if !date.is_empty() { body = wire.extend(body,"\"releaseDate\":${wire.quote(date)}") }
+    let year = std.num.parse_i64(nfo_value(fields,["year"])) ?? 0
+    if year == 0 && date.len() >= 4 { year = std.num.parse_i64_bytes(date[0..4]) ?? 0 }
+    if year >= 1800 && year <= 9999 { body = wire.extend(body,"\"year\":$year") }
+    let rating = std.num.parse_f64(nfo_value(fields,["rating"])) ?? -1.0
+    if rating >= 0.0 && rating <= 10.0 { body = wire.extend(body,"\"communityRating\":${std.json.encode(rating)}") }
+    for key in ["genre","studio","tag"] {
+        let values: Vec<str> = []
+        for field in fields { if field.tag == key { values.push(field.value.clone()) } }
+        if !values.is_empty() { body = wire.extend(body,"\"${key}s\":${std.json.encode(values)}") }
+    }
+    let ids = "{}"
+    for field in fields {
+        if field.tag != "uniqueid" || field.provider.is_empty() || field.provider.len() > 64 || wire.has(ids,field.provider) { continue }
+        ids = wire.extend(ids,"${wire.quote(field.provider)}:${wire.quote(field.value)}")
+    }
+    let tmdb = nfo_value(fields,["tmdbid"])
+    if !tmdb.is_empty() && !wire.has(ids,"tmdb") { ids = wire.extend(ids,"\"tmdb\":${wire.quote(tmdb)}") }
+    wire.extend(body,"\"externalIds\":$ids")
+}
+
+priv fn nfo(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,262144) ?? { return "" }
+    nfo_json(bytes.view_of())
+}
+
+priv fn import_nfo(conn: db.Connection, id: str, body: str, now: i64) needs { db.Native } fails { wire.Error } {
+    if id.is_empty() || body.is_empty() { return }
+    apply_metadata(conn,id,body,"nfo",now)?
+    conn.run("""
+        UPDATE catalog_item_metadata SET external_ids_json=json_patch(external_ids_json,
+            (SELECT json_group_object(key,value) FROM json_each(?1)
+             WHERE key NOT IN (SELECT value FROM json_each(locked_fields_json))))
+        WHERE item_id=?2
+    """,[wire.field(body,"externalIds"),id.clone()])?
+}

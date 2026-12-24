@@ -1,0 +1,180 @@
+namespace server
+
+priv struct FoundRoute {
+    address: str
+    rank: i64
+    vpn: bool
+}
+
+priv struct Advertisement {
+    routes: Vec<wire.Route> = []
+    vpn: Vec<str> = []
+    seen: Vec<str> = []
+}
+
+priv fn tunnel(info: net.Interface) -> bool {
+    if info.tunnel { return true }
+    let name = std.text.ascii_lower_str(info.name)
+    for prefix in ["tailscale","wg","zt","feth","utun","tun","tap","ipsec","nebula"] {
+        if name.starts_with(prefix) { return true }
+    }
+    if name.starts_with("wt") && name.len() > 2 && wire.digit(name.byte(2)) { return true }
+    for text in ["wireguard","zerotier","openvpn","netbird","vpn"] { if name.contains(text) { return true } }
+    false
+}
+
+priv fn advertise(mut result: Advertisement, addr: wire.Origin, vpn: bool) {
+    let origin = addr.text()
+    if result.seen.contains(origin) { return }
+    result.seen.push(origin.clone())
+    let scope = wire.host_scope(addr.host)
+    if vpn || scope == "vpn" {
+        result.vpn.push("{\"origin\":${wire.quote(origin)}}")
+        if scope == "lan" || addr.host.starts_with("fd7a:") { result.routes.push(wire.Route { origin,scope: "lan" }) }
+    } else { result.routes.push(wire.Route { origin,scope }) }
+}
+
+priv fn detected_routes(cfg: Config, interfaces: Vec<net.Interface>, port: i32, secure: bool) -> Advertisement {
+    let result = Advertisement {}
+    if !secure {
+        for extra in cfg.lan { advertise(mut result,wire.parse_origin(extra) ?? { continue },false) }
+    }
+    let wild = cfg.host == "0.0.0.0" || cfg.host == "::" || cfg.host == "[::]"
+    let host = if wild || cfg.host == "localhost" { "127.0.0.1" } else { cfg.host.clone() }
+    let vpn = false
+    for v in interfaces { if v.address == host && tunnel(v) { vpn = true } }
+    if wire.host_scope(host) != "remote" { advertise(mut result,wire.Origin { host,port: port.to_i64(),secure },vpn) }
+    if !wild { return result }
+    if cfg.host != "0.0.0.0" { advertise(mut result,wire.Origin { host:"::1",port:port.to_i64(),secure },false) }
+    let origins: Vec<FoundRoute> = []
+    for info in interfaces {
+        let ip = info.address
+        let v6 = ip.contains(":")
+        if v6 && cfg.host == "0.0.0.0" { continue }
+        let scope = wire.host_scope(ip)
+        if scope != "lan" && scope != "vpn" { continue }
+        let is_vpn = scope == "vpn" || tunnel(info)
+        let rank = if ip.starts_with("192.168.") { 0i64 }
+            else if ip.starts_with("10.") { 1 } else if ip.starts_with("172.") { 2 }
+            else if v6 && (ip.starts_with("fc") || ip.starts_with("fd")) { 3 }
+            else if scope == "vpn" { 4 } else { continue }
+        if is_vpn { rank = if v6 { 5 } else { 4 } }
+        origins.push(FoundRoute { address: ip.clone(),rank,vpn: is_vpn })
+    }
+    origins.sort_by(|a: FoundRoute,b: FoundRoute| -> std.Ordering {
+        if a.rank == b.rank { a.address.cmp(b.address) } else { a.rank.cmp(b.rank) }
+    })
+    for origin in origins {
+        advertise(mut result,wire.Origin { host: origin.address.clone(),port: port.to_i64(),secure },origin.vpn)
+    }
+    result
+}
+
+priv fn advertised_routes(cfg: Config, port: i32, encrypted: i32, cert: str) -> str needs { net.Http,std.Unsafe } {
+    let interfaces = net.interfaces()
+    let public = detected_routes(cfg,interfaces,port,false)
+    let tls = ""
+    if encrypted > 0 {
+        let secure = detected_routes(cfg,interfaces,encrypted,true)
+        tls = ",\"tls\":{\"certificate\":${wire.quote(cert)},\"routes\":${std.json.encode(secure.routes)}}"
+        for vpn in secure.vpn { public.vpn.push(vpn.clone()) }
+    }
+    let vpn = if public.vpn.is_empty() { "" } else { ",\"vpnRoutes\":${wire.array(public.vpn)}" }
+    "{\"routes\":${std.json.encode(public.routes)}$tls$vpn}"
+}
+
+priv struct Certificate {
+    path: str = ""
+    pem: str = ""
+}
+
+priv fn tls_identity(conn:db.Connection, cfg: Config, now: i64) -> Certificate needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    let dir = cache_directory(conn,cfg,"tls",true)?
+    let key = native_path(dir,"lan-key.pem")
+    let pem = native_path(dir,"lan-cert.pem")
+    let identity = db.Identity {
+        key: (std.sys.Fs.read_regular_bounded_nofollow(key,32768) ?? std.bytes.Bytes.new()).into_str() ?? "",
+        cert: (std.sys.Fs.read_regular_bounded_nofollow(pem,32768) ?? std.bytes.Bytes.new()).into_str() ?? ""
+    }
+    if !db.usable(identity,now) {
+        identity = db.create_identity()?
+        db.write_private(key,identity.key)?
+        db.write_private(pem,identity.cert)?
+    }
+    // CivetWeb reads the pair from one PEM file during listener initialization.
+    let path = native_path(dir,"listener-${db.uuid()?}.pem")
+    db.write_private(path,"${identity.cert}\n${identity.key}")?
+    Certificate { path,pem: identity.cert }
+}
+
+priv fn listen(conn:db.Connection, cfg: Config, data: u64, now: i64) -> u64 needs { db.Native,net.Http,Callbacks,std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.Unsafe } fails { wire.Error } {
+    let host = if cfg.host == "localhost" { "127.0.0.1" } else { wire.authority(cfg.host) }
+    // CivetWeb treats [::] as IPv6 only. Its + prefix enables both address families.
+    let prefix = if host == "[::]" { "+" } else { "$host:" }
+    let address = "$prefix${cfg.port}"
+    let tls = Certificate {}
+    let ctx = 0u64
+    if cfg.tls >= 0 {
+        tls = tls_identity(conn,cfg,now) ?? Certificate {}
+        if !tls.path.is_empty() {
+            ctx = net.listen("$address,$prefix${cfg.tls}s",data,Callbacks.handle().raw(),tls.path,cfg.http) ?? 0
+            std.sys.Fs.remove(tls.path) ?? ()
+        }
+        if ctx == 0 { log_line(cfg,"tls_unavailable",0,"") }
+    }
+    if ctx == 0 { ctx = net.listen(address,data,Callbacks.handle().raw(),"",cfg.http)? }
+    register_watch(ctx,data)
+    let encrypted = net.port(ctx,true)
+    let port = net.port(ctx,false)
+    let routes = advertised_routes(cfg,port,encrypted,tls.pem)
+    synchronized(ctx,data,|mut state| {
+        state.routes = routes.clone()
+        state.certificate = tls.pem.clone()
+    })
+    ctx
+}
+
+priv fn listen_discovery(cfg: Config) -> Option<std.os.Fd> from {} needs { std.sys.Net } {
+    if cfg.discovery < 0 { return .None }
+    let addr = if wire.host_scope(cfg.host) == "local" { std.sys.SocketAddr.localhost(cfg.discovery.to_u16()) }
+        else { std.sys.SocketAddr.unspecified(cfg.discovery.to_u16()) }
+    let fd = std.sys.bind_udp(addr) ?? { return .None }
+    std.sys.Net.set_nonblocking(fd,true) ?? { std.sys.Net.close_quiet(move fd); return .None }
+    if wire.host_scope(cfg.host) != "local" {
+        let group = std.sys.Ipv4Addr.from_octets([239,255,77,77])
+        for local in (std.sys.Net.local_addrs() ?? []) {
+            std.sys.Net.join_multicast_v4(fd,group,local) ?? ()
+        }
+    }
+    .Some(move fd)
+}
+
+priv struct Discovery {
+    until: i64 = 0
+    peers: Vec<str> = []
+}
+
+priv fn discover(fd: std.os.Fd, mut gate: Discovery, conn: db.Connection, port: i32, now: i64) needs { std.sys.Net, db.Native } {
+    if now >= gate.until {
+        gate.peers.clear()
+        gate.until = now+1000
+    }
+    let response = ""
+    for _ in 0..32 {
+        let packet = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(fd,mut packet,513) ?? { break }
+        if info.len > 512 || gate.peers.len() >= 256 { continue }
+        let peer = info.addr.with_port(0).text()
+        let count = 0i64
+        for ip in gate.peers { if ip == peer { count += 1 } }
+        if count >= 5 { continue }
+        let body = packet.into_str() ?? { continue }
+        if !wire.valid_json(body) || wire.text(body,"type") != "lumen.discover" || wire.field(body,"version") != "1" { continue }
+        if response.is_empty() {
+            let row = conn.one("SELECT installation_id,name FROM server_identity WHERE singleton=1",[]) ?? { break }
+            response = "{\"type\":\"lumen.server\",\"version\":1,\"serverId\":${row.json("installation_id")},\"displayName\":${row.json("name")},\"port\":$port}"
+        }
+        gate.peers.push(peer)
+        let _ = std.sys.Net.send_to(fd,info.addr,response) ?? { continue }
+    }
+}

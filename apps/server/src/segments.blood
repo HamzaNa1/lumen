@@ -1,0 +1,130 @@
+namespace server
+
+priv struct Segment {
+    session: str
+    path: str
+    digest: str
+    size: u64
+    expires: i64
+}
+
+priv struct SegmentCache {
+    entries: Vec<Segment> = []
+    size: u64 = 0
+}
+
+priv fn discard_segments(mut cache: SegmentCache, session: str, now: i64) -> Vec<str> {
+    let removed: Vec<str> = []
+    let keep: Vec<Segment> = []
+    let size = 0u64
+    for v in cache.entries {
+        if v.expires <= now || v.session == session || session == "*" {
+            removed.push(v.path.clone())
+        } else { size += v.size; keep.push(v.clone()) }
+    }
+    cache.entries = keep
+    cache.size = size
+    removed
+}
+
+priv fn cleanup_segments(paths: Vec<str>) needs { std.sys.Fs } {
+    for path in paths {
+        let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { continue }
+        if !canonical_dir(parent) { continue }
+        std.sys.Fs.remove(path) ?? ()
+        std.sys.Fs.remove(parent) ?? ()
+    }
+}
+
+priv fn sweep_segments(conn:db.Connection, cfg:Config, now:i64) needs { db.Native,std.sys.Fs } fails { wire.Error } {
+    let area = cache_directory(conn,cfg,"transcode",false) ?? { return }
+    let sessions = std.sys.Fs.list(area) ?? { return }
+    for entry in sessions {
+        if entry.kind != .Dir { continue }
+        let parts = entry.name.rsplit_once("-") ?? { continue }
+        if !decimal(parts.after) || parts.after.len() > 10 { continue }
+        let session = parts.before
+        if wire.uuid(session) {
+            if conn.exists("""
+                SELECT 1 FROM playback_sessions WHERE id=? AND closed_at_ms IS NULL AND expires_at_ms>?
+                """,[session.clone(),"$now"])? { continue }
+        } else {
+            // Jellyfin prefixes each playback ID with the viewer ID and keeps no database lease.
+            if session.len() != 73 || session.byte(36) != '-' ||
+                !wire.uuid(session[0..36]) || !wire.request_id_shape(session[37..]) { continue }
+        }
+        let dir = native_path(area,entry.name)
+        if !canonical_dir(dir) { continue }
+        let files = std.sys.Fs.list(dir) ?? { continue }
+        for file in files {
+            if file.kind != .File { continue }
+            let name = file.name.strip_suffix(".ts") ?? { continue }
+            if name.len() != 64 || (std.enc.hex_decode_vec(name) ?? []).len() != 32 { continue }
+            let path = native_path(dir,file.name)
+            let stat = std.sys.Fs.lstat(path) ?? { continue }
+            if stat.kind == .File && stat.modified.ns/1000000 <= now-600000 && canonical_dir(dir) {
+                std.sys.Fs.remove(path) ?? ()
+            }
+        }
+        if canonical_dir(dir) { std.sys.Fs.remove(dir) ?? () }
+    }
+}
+
+priv fn clear_segments(r: net.Request, session: str) needs { net.Http, std.sys.Fs } {
+    cleanup_segments(shared(r,|mut s| discard_segments(mut s.segments,session,0)))
+}
+
+priv fn segment_path(conn:db.Connection, cfg: Config, m: Media, audio: i64, level: wire.Quality, index: i64) -> str needs { db.Native,std.sys.Fs } fails { wire.Error } {
+    let folder = cache_directory(conn,cfg,"transcode",true)?
+    let dir = ensure_child(folder,"${m.session}-$audio")?
+    let name = db.digest("${m.source}:${m.size}:${m.modified}:${level.height}:${level.kbps}:$index")?
+    native_path(dir,"$name.ts")
+}
+
+priv fn load_segment(r: net.Request, path: str, now: i64) -> Option<Vec<u8>> needs { net.Http, std.sys.Fs, db.Native } {
+    let hash = shared(r,|mut state| {
+        let v = ""
+        for entry in state.segments.entries {
+            if entry.path == path && entry.expires > now { v = entry.digest.clone(); break }
+        }
+        v
+    })
+    if hash.is_empty() { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,16777216) ?? { return .None }
+    if (db.digest(bytes.view_of()) ?? "") != hash { return .None }
+    .Some(bytes.into_vec())
+}
+
+priv fn store_segment(r: net.Request, m: Media, path: str, bytes: [u8], now: i64) needs { net.Http, db.Native, std.sys.Fs } {
+    let parent = std.path.parent_in(std.path.host_flavor(),path) ?? { return }
+    let digest = db.digest(bytes) ?? { return }
+    if !canonical_dir(parent) { return }
+    std.sys.Fs.write_atomic(path,bytes) ?? { return }
+    let size = bytes.len()
+    let removed = shared(r,|mut state| {
+        let expired: Vec<str> = []
+        let cancelled = state.stopping
+        for e in state.encoders { if e.connection == r.conn && e.cancelled { cancelled = true } }
+        if cancelled { expired.push(path.clone()) }
+        else {
+            let replaced = 0u64
+            state.segments.entries.retain(|v: Segment| {
+                if v.path == path { replaced += v.size }
+                v.path != path
+            })
+            state.segments.size -= replaced
+            let evict = 0u64
+            while evict < state.segments.entries.len() && (state.segments.size+size > 268435456 || state.segments.entries.len()-evict >= 128) {
+                let v = state.segments.entries[evict]
+                expired.push(v.path.clone())
+                state.segments.size -= v.size
+                evict += 1
+            }
+            if evict > 0 { state.segments.entries.drop_front(evict) }
+            state.segments.entries.push(Segment { session:m.session.clone(),path:path.clone(),digest:digest.clone(),size,expires:now+120000 })
+            state.segments.size += size
+        }
+        expired
+    })
+    cleanup_segments(removed)
+}

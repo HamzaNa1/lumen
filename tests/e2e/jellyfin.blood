@@ -1,0 +1,137 @@
+namespace qa
+
+priv struct Jelly {
+    spec:Spec
+    token:str
+    user:str
+    device:str
+}
+
+priv fn media_browser(device:str, token:str) -> str {
+    let header = "MediaBrowser Client=\"Findroid\", Device=\"Pixel 8\", DeviceId=\"$device\", Version=\"0.15.0\""
+    if token.is_empty() { header } else { "$header, Token=\"$token\"" }
+}
+
+priv fn authenticate_jelly(mut d:pw.Driver, lab:Lab, name:str, device:str) -> Jelly needs { std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let body = "{\"Username\":${wire.quote(name)},\"Pw\":${wire.quote(SECRET)}}"
+    let path = "/Users/AuthenticateByName"
+    let headers:Vec<pw.Header> = [pw.header("Content-Type","application/json"),pw.header("Authorization",media_browser(device,""))]
+    let res = d.fetch(lab.http,pw.Request {method:"POST",body,headers,url:url_for(lab,"/jellyfin$path")})?
+    res.require(200)?
+    let result = res.json()?
+    let spec = jelly_spec()?
+    validate_response(spec,"POST",path,result)?
+    let user = wire.text(wire.field(result,"User"),"Id")
+    let token = wire.text(result,"AccessToken")
+    check(!user.is_empty() && !token.is_empty(),"No Jellyfin access token or user.")?
+    Jelly {spec,token,user,device:device.clone()}
+}
+
+priv fn jelly_call(mut d:pw.Driver, lab:Lab, j:Jelly, method:str, path:str, body:str, code:i64, route:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let headers:Vec<pw.Header> = [pw.header("Authorization",media_browser(j.device,j.token))]
+    if !body.is_empty() { headers.push(pw.header("Content-Type","application/json")) }
+    let res = d.fetch(lab.http,pw.Request {method:method.clone(),body:body.clone(),headers,url:url_for(lab,"/jellyfin$path")})?
+    check(res.status == code,"Unexpected Jellyfin $method $path response. Expected $code, received ${res.status}.")?
+    if code != 200 || res.bytes.is_empty() { return "null" }
+    let value = res.json()?
+    if !route.is_empty() { validate_response(j.spec,method,route,value)? }
+    value
+}
+
+priv fn jelly_get(mut d:pw.Driver, lab:Lab, j:Jelly, path:str, route:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    jelly_call(mut d,lab,j,"GET",path,"",200,route)?
+}
+
+priv fn jelly_auth(mut d:pw.Driver, lab:Lab, token:str, j:Jelly) needs { std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    let public = request(mut d,lab,"GET","/jellyfin/system/info/PUBLIC",[],200)?.json()?
+    validate_response(j.spec,"GET","/System/Info/Public",public)?
+    expect_json(public,r#"{"ProductName":"Jellyfin Server","Version":"12.4.0","StartupWizardCompleted":true}"#)?
+    let _ = request(mut d,lab,"GET","/jellyfin/System/Info",[],401)?
+    let uid = id_of(get(mut d,lab,token,"/auth/me")?)?
+    check(guid(j.user) == uid,"Wrong account behind Jellyfin.")?
+    let _ = found(get(mut d,lab,token,"/users/$uid/devices")?,"name","Pixel 8 (Jellyfin)")?
+    let origin = lab.origin.strip_suffix("/") ?? { fail wire.bad("Invalid origin.") }
+    let response = browser_auth(mut d,lab,"login",credentials(ADMIN,uuid()?),origin,true,"")?
+    response.require(200)?
+    let cookie = (response.header("set-cookie").split_once(";") ?? { fail wire.bad("No browser session cookie.") }).before
+    let path = "/jellyfin/Users/Me"
+    let auth = media_browser(j.device,j.token)
+    for header in [pw.header("authorization",auth),pw.header("x-emby-authorization",auth),pw.header("x-emby-token",j.token),pw.header("x-mediabrowser-token",j.token)] {
+        let _ = request(mut d,lab,"GET",path,[header.clone()],200)?
+    }
+    for key in ["api_key","ApiKey"] { let _ = request(mut d,lab,"GET","$path?$key=${j.token}",[],200)? }
+    let _ = request(mut d,lab,"GET",path,[pw.header("cookie",cookie)],401)?
+    let _ = request(mut d,lab,"GET",path,[bearer(token)],401)?
+    let user = jelly_get(mut d,lab,j,"/Users/Me","/Users/Me")?
+    expect_json(user,r#"{"Policy":{"IsAdministrator":false,"EnableContentDownloading":true}}"#)?
+    let _ = jelly_get(mut d,lab,j,"/Users/${j.user}",r"/Users/{userId}")?
+    let other = uuid()?.replace("-","")
+    for url in ["/Users/$other","/Users/$other/Items?Recursive=true","/Items?userId=$other"] {
+        let _ = jelly_call(mut d,lab,j,"GET",url,"",403,"")?
+    }
+    let probe = "/jellyfin/Playback/BitrateTest?size=300000"
+    let bytes = request(mut d,lab,"GET",probe,[pw.header("x-emby-token",j.token)],200)?
+    check(bytes.bytes.len() == 300000,"Jellyfin bitrate probe was truncated.")?
+    let _ = request(mut d,lab,"GET",probe,[],401)?
+    let _ = jelly_call(mut d,lab,j,"GET","/Playback/BitrateTest?size=0","",400,"")?
+    let _ = jelly_get(mut d,lab,j,"/DisplayPreferences/usersettings?client=emby",r"/DisplayPreferences/{displayPreferencesId}")?
+}
+
+priv fn jelly_browse(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    let _ = media(lab,lib,"Film (2019)/Film (2019).mp4")?
+    let _ = copy_fixture(lib.path,"Film (2019)/poster.png","still.png")?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let series_lib = library(mut d,lab,token,"shows",["Serial (2021)/Season 1/Serial S01E01 - Pilot.mp4","Serial (2021)/Season 1/Serial S01E02 - Second.mp4"])?
+    let _ = library(mut d,lab,token,"music",[])?
+    let j = authenticate_jelly(mut d,lab,ADMIN,"device-1")?
+    jelly_auth(mut d,lab,token,j)?
+    let views = jelly_get(mut d,lab,j,"/UserViews","/UserViews")?
+    expect_json(views,r#"{"Items":[{"CollectionType":"movies"},{"CollectionType":"tvshows"}]}"#)?
+    let movies = lib.id.replace("-","")
+    let shows = series_lib.id.replace("-","")
+    let list = jelly_get(mut d,lab,j,"/Items?ParentId=$movies&IncludeItemTypes=Movie&Recursive=true&SortBy=SortName&Fields=MediaSources","/Items")?
+    expect_json(list,r#"{"TotalRecordCount":1,"Items":[{"Name":"Film","Type":"Movie","ProductionYear":2019}]}"#)?
+    let movie = at(list,"Items.0")
+    check(!wire.elements(at(movie,"MediaSources.0.MediaStreams")).is_empty(),"Missing Jellyfin streams.")?
+    let tag = wire.text(wire.field(movie,"ImageTags"),"Primary")
+    check(tag.len() == 64 && (std.enc.hex_decode_vec(tag) ?? []).len() == 32,"Invalid primary image tag.")?
+    let id = wire.text(movie,"Id")
+    let info = jelly_get(mut d,lab,j,"/Items/$id",r"/Items/{itemId}")?
+    check(wire.elements(wire.field(info,"MediaSources")).len() == 1,"Movie detail lost its media source.")?
+    check(wire.text(jelly_get(mut d,lab,j,"/Users/${j.user}/Items/$id","")?,"Id") == id,"Jellyfin user detail returned the wrong item.")?
+    let image = "/jellyfin/Items/$id/Images/Primary"
+    let tagged = request(mut d,lab,"GET","$image?tag=$tag&maxWidth=200",[],200)?
+    check(tagged.header("content-type") == "image/png" && tagged.header("cache-control").contains("immutable"),"Tagged artwork was not cacheable.")?
+    for query in ["?quality=90&fillWidth=256&fillHeight=384","?tag=0000000000000000000000000000000000000000000000000000000000000000"] {
+        let untagged = request(mut d,lab,"GET","$image$query",[],200)?
+        check(!untagged.header("cache-control").contains("immutable"),"Missing revision was cached indefinitely.")?
+    }
+    let _ = request(mut d,lab,"GET","/jellyfin/Items/${uuid()?.replace("-","")}/Images/Primary",[],404)?
+    let _ = request(mut d,lab,"GET",image,[pw.header("x-emby-token",j.token)],200)?
+    let _ = request(mut d,lab,"GET","/jellyfin/Items/$id/Images/Backdrop",[pw.header("x-emby-token",j.token)],404)?
+    let series = only(wire.field(jelly_get(mut d,lab,j,"/Items?ParentId=$shows&IncludeItemTypes=Series&Recursive=true","/Items")?,"Items"))?
+    expect_json(series,r#"{"Name":"Serial","Type":"Series","IsFolder":true}"#)?
+    let sid = wire.text(series,"Id")
+    let season = only(wire.field(jelly_get(mut d,lab,j,"/Shows/$sid/Seasons",r"/Shows/{seriesId}/Seasons")?,"Items"))?
+    let episodes = jelly_get(mut d,lab,j,"/Shows/$sid/Episodes?SeasonId=${wire.text(season,"Id")}",r"/Shows/{seriesId}/Episodes")?
+    expect_json(episodes,r#"{"Items":[{"ParentIndexNumber":1,"IndexNumber":1},{"ParentIndexNumber":1,"IndexNumber":2}]}"#)?
+    let page = jelly_get(mut d,lab,j,"/Shows/$sid/Episodes?StartIndex=1&Limit=1","")?
+    expect_json(page,r#"{"TotalRecordCount":2,"StartIndex":1,"Items":[{"IndexNumber":2}]}"#)?
+    expect_json(jelly_get(mut d,lab,j,"/Items?SearchTerm=seri&Recursive=true&IncludeItemTypes=Movie,Series","")?,r#"{"Items":[{"Name":"Serial"}]}"#)?
+    expect_json(jelly_get(mut d,lab,j,"/Items/Latest?ParentId=$shows","/Items/Latest")?,"[{\"Id\":\"$sid\"}]")?
+    let first = wire.text(at(episodes,"Items.0"),"Id")
+    let second = wire.text(at(episodes,"Items.1"),"Id")
+    let mark = "/UserPlayedItems/$first"
+    let played = jelly_call(mut d,lab,j,"POST",mark,"",200,r"/UserPlayedItems/{itemId}")?
+    expect_json(played,r#"{"Played":true,"PlayCount":1}"#)?
+    for query in ["?SeriesId=$sid",""] {
+        let next = jelly_get(mut d,lab,j,"/Shows/NextUp$query","/Shows/NextUp")?
+        expect_json(next,"{\"Items\":[{\"Id\":\"$second\"}]}")?
+    }
+    let _ = jelly_call(mut d,lab,j,"DELETE",mark,"",200,r"/UserPlayedItems/{itemId}")?
+    expect_json(jelly_get(mut d,lab,j,"/Items/$first","")?,r#"{"UserData":{"Played":false}}"#)?
+    let _ = jelly_get(mut d,lab,j,"/UserItems/Resume","/UserItems/Resume")?
+}

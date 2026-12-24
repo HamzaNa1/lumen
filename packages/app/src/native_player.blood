@@ -1,0 +1,260 @@
+namespace app
+
+priv const NATIVE_STATE: u32 = 35
+priv const NATIVE_OPEN: u32 = 36
+priv const NATIVE_FAILED: u32 = 37
+priv const NATIVE_FULL: u32 = 38
+priv const NATIVE_DISPLAY: u32 = 39
+priv const NATIVE_ACTION: u32 = 40
+priv const NATIVE_INFO: u32 = 41
+priv const NATIVE_ERROR: u32 = 42
+priv const NATIVE_IGNORE: u32 = 43
+priv const NATIVE_SETTLED: u32 = 70
+
+priv fn native_player() -> js.Value needs { js.Host } { js.global().get("lumen").get("player") }
+
+priv fn native_do(name: str, args: Vec<js.Value>) needs { js.Host } {
+    let promise = native_player().call(name,args)
+    promise.run("catch",[js.callback(NATIVE_ERROR,0)])
+}
+
+priv fn install_native(mut a: App) needs { js.Host } {
+    let native = native_player()
+    a.overlay = js.create("URLSearchParams",[js.global().get("location").get("search")]).call("get",[js.text("overlay")]).string() == "1"
+    native.run("onState",[js.callback(NATIVE_STATE,0)])
+    native.run("onFullscreenChange",[js.callback(NATIVE_FULL,0)])
+    native.call("fullscreenState",[]).then(NATIVE_FULL,NATIVE_IGNORE,1)
+    if a.overlay {
+        a.phase = "ready"
+        a.path = "/player"
+        a.offline = true
+        a.render = false
+        js.document().get("documentElement").get("classList").run("add",[js.text("overlay-window")])
+        native.run("onDisplay",[js.callback(NATIVE_DISPLAY,0)])
+        native.call("displayState",[]).then(NATIVE_DISPLAY,NATIVE_IGNORE,0)
+        native.call("state",[]).then(NATIVE_STATE,NATIVE_IGNORE,0)
+    } else {
+        native.run("onFailure",[js.callback(NATIVE_FAILED,0)])
+        native.run("onProgressSettled",[js.callback(NATIVE_SETTLED,0)])
+        native.run("onOverlayAction",[js.callback(NATIVE_ACTION,0)])
+    }
+}
+
+priv fn launch_native(mut a: App) needs { js.Host } {
+    let p = a.player
+    let at = js.number(p.start.to_f64()/1000.0)
+    let args: Vec<js.Value> = [js.text(p.id),at,js.text(wire.text(p.item,"title")),js.null_value(),js.boolean(p.paused)]
+    native_player().call("start",args).then(NATIVE_OPEN,NATIVE_FAILED,p.generation)
+}
+
+priv fn overlay_action(a: App, kind: str, value: js.Value) needs { js.Host } {
+    let info = js.object()
+    info.put("session",a.player.session)
+    info.put("kind",kind)
+    info.set("value",value)
+    native_do("overlayAction",[info])
+}
+
+priv fn send_description(mut a: App) needs { js.Host } {
+    if !a.desktop || a.overlay || native_player().get("inline").yes() { return }
+    let p = a.player
+    let out = js.object()
+    out.put("id",p.id)
+    out.put("error",p.error)
+    out.put("show",p.show)
+    out.put("series",p.series)
+    out.put("season",p.drawer_season)
+    out.put("item",p.item)
+    out.put("previous",p.previous)
+    out.put("next",p.next)
+    out.put("identity",a.identity)
+    out.put("connection",a.session)
+    out.set("ready",js.boolean(p.title_ready))
+    out.set("managed",js.boolean(a.watch.managed))
+    let entries = js.list([])
+    for parent in episode_index(a).parents {
+        let key = "children:$parent"
+        let data = a.data(key)
+        let error = a.issue(key)
+        if data.is_empty() && error.is_empty() { continue }
+        entries.run("push",[js.list([js.text(key),js.text(data),js.text(error)])])
+    }
+    out.set("episodes",entries)
+    let encoded = js.encode(out)
+    if a.description == encoded { return }
+    a.description = encoded
+    native_do("display",[out])
+}
+
+priv fn overlay_display(mut a: App, data: js.Value) needs { js.Host } {
+    if !a.overlay || !data.ok() { return }
+    let id = data.str("id")
+    if !wire.uuid(id) { return }
+    if a.player.id != id {
+        clear_playback(mut a)
+        a.player = Player {id:id.clone(),show_duration:saved_value("lumen.playerTimeDisplay") == "duration"}
+        a.cache = client.Cache {}
+    }
+    a.identity = data.str("identity")
+    a.session = data.str("connection")
+    a.player.item = data.str("item")
+    a.player.next = data.str("next")
+    a.player.previous = data.str("previous")
+    a.player.show = data.str("show")
+    a.player.series = data.str("series")
+    a.player.drawer_season = data.str("season")
+    if data.get("error").yes() { a.player.status = "error"; a.player.error = data.str("error") }
+    a.player.title_ready = data.get("ready").yes()
+    a.watch.managed = data.get("managed").yes()
+    a.cache.clear("children:")
+    let episodes = data.get("episodes")
+    for n in 0..episodes.get("length").int() {
+        let row = episodes.get("$n")
+        let key = row.str("0")
+        a.cache.put(key,row.str("1"),js.now())
+        if row.get("2").yes() { a.cache.reject(key,502,row.str("2"),js.now()) }
+    }
+    a.render = true
+}
+
+priv fn native_state(mut a: App, state: js.Value) needs { js.Host } {
+    if !state.ok() {
+        if a.overlay { clear_playback(mut a); js.patch("root",""); a.render = false }
+        return
+    }
+    let item = state.str("itemId")
+    let sid = state.str("sessionId")
+    if !wire.uuid(item) || !wire.uuid(sid) || (!a.overlay && (!playing(a) || a.player.id != item)) { return }
+    let fresh = a.player.session != sid
+    if a.overlay && a.player.id != item {
+        clear_playback(mut a)
+        let summary = "{\"id\":\"$item\",\"title\":${wire.quote(state.str("title"))},\"kind\":\"movie\"}"
+        a.player = Player {id:item.clone(),item:summary,title_ready:true}
+    }
+    if fresh {
+        a.revision += 1
+        a.player.token = a.revision
+        a.player.session = sid
+        a.player.opened = true
+        a.player.attached = true
+        a.player.title_id = state.str("titleId")
+        a.player.streams = std.json.decode<Vec<wire.PlayableStream>>(js.encode(state.get("streams"))) ?? []
+        a.player.chapters = client.chapter_starts(js.encode(state))
+        let settings = js.object()
+        settings.set("preferences",state.get("trackPreferences"))
+        let data = js.object()
+        data.set("trackMemory",settings)
+        for key in ["sourceId","media","chapters","streams","titleId","title"] { data.set(key,state.get(key)) }
+        a.player.data = js.encode(data)
+        reveal_controls(mut a)
+    }
+    let old_up_next = show_up_next(a.player)
+    let paused = state.get("paused").yes()
+    let ended = state.get("ended").yes()
+    let status = if state.get("buffering").yes() { "buffering" } else { "ready" }
+    let changed = fresh || a.player.paused != paused || a.player.ended != ended || a.player.status != status
+    let auto_next = ended && !a.player.ended && !a.player.up_next_dismissed && !a.watch.managed && wire.uuid(wire.text(a.player.next,"id"))
+    a.player.ended = ended
+    a.player.paused = paused
+    a.player.status = status
+    a.player.position = client.media_clock(state.get("positionSeconds").num())
+    a.player.duration = client.media_clock(state.get("durationSeconds").num())
+    a.player.seeking = state.get("seeking").yes()
+    a.player.buffered = 0
+    let spans = state.get("bufferedRanges")
+    for n in 0..spans.get("length").int() {
+        let span = spans.get("$n")
+        let start = client.media_clock(span.get("startSeconds").num())
+        let end = client.media_clock(span.get("endSeconds").num())
+        if start <= a.player.position+125 && end > a.player.position { a.player.buffered = end-a.player.position }
+    }
+    let level = state.get("volume").int()
+    let muted = state.get("muted").yes()
+    if a.player.volume.volume != level || a.player.volume.muted != muted { changed = true }
+    a.player.volume = client.Volume {volume:level,muted}
+    let audio = -1i64
+    let sub = -1i64
+    let pending = -1i64
+    for v in a.player.streams {
+        if v.id == state.str("selectedAudioStreamId") { audio = v.ordinal }
+        if v.id == state.str("selectedSubtitleStreamId") { sub = v.ordinal }
+        if v.id == state.str("loadingSubtitleStreamId") { pending = v.ordinal }
+    }
+    let warn = state.str("trackWarning")
+    let memory = state.str("trackMemoryError")
+    if a.player.warning != warn || a.player.memory_error != memory || a.player.audio != audio || a.player.subtitle != sub || a.player.pending_subtitle != pending ||
+        a.player.output != state.str("audioOutput") || a.player.quality != state.str("choice") { changed = true }
+    let quality = state.get("quality")
+    let height = std.num.parse_i64(quality.str("playing").strip_suffix("p") ?? "") ?? 0
+    if a.player.picture != height || a.player.original != quality.ok() { changed = true }
+    if changed {
+        let options = quality.get("options")
+        a.player.levels = []
+        for i in 0..options.get("length").int() {
+            let item = options.get("$i")
+            let h = item.get("height").int()
+            if h > 0 && item.str("id") == "${h}p" { a.player.levels.push(wire.Quality { height:h,kbps:item.get("kbps").int()-wire.AUDIO_KBPS }) }
+        }
+        a.player.original = quality.ok()
+    }
+    a.player.adaptive = height > 0
+    a.player.picture = height
+    let measured = quality.get("measuredKbps").num()
+    if measured > 0.0 { a.speed.fast = measured; a.speed.slow = measured }
+    a.player.output = state.str("audioOutput")
+    a.player.quality = state.str("choice")
+    a.player.converted = state.get("converted").yes() || a.player.adaptive
+    a.player.warning = warn
+    a.player.memory_error = memory
+    a.player.audio = audio
+    a.player.subtitle = sub
+    a.player.pending_subtitle = pending
+    if a.watch.managed { group_buffer(mut a) }
+    if changed { reveal_controls(mut a) }
+    if auto_next && !a.overlay { adjacent_play(mut a,true); return }
+    if changed || old_up_next != show_up_next(a.player) { a.render = true }
+    else { refresh_clock(a) }
+}
+
+priv fn native_event(mut a: App, tag: u32, context: u32, arg: js.Value) needs { js.Host } {
+    match tag {
+        NATIVE_DISPLAY => overlay_display(mut a,arg),
+        NATIVE_STATE => native_state(mut a,arg),
+        NATIVE_OPEN => { if context == a.player.generation { native_state(mut a,arg) } },
+        NATIVE_ACTION => {
+            if !playing(a) || arg.str("session") != a.player.session { return }
+            let v = arg.get("value")
+            match arg.str("kind") {
+                "back" => leave_player(mut a),
+                "retry" => retry_playback(mut a),
+                "retry-episodes" => retry_episodes(mut a),
+                "season" => select_season(mut a,v.string()),
+                "more-episodes" => load_episodes(mut a,v.string()),
+                "pause" => pause_player(mut a,v.yes()),
+                "seek" => seek(mut a,v.int()),
+                "episode" => { let item = find_card(a,v.string()); play_item(mut a,item) },
+                "adjacent" => adjacent_play(mut a,v.yes()),
+                "cancel-next" => { a.player.up_next_dismissed = true },
+                _ => {}
+            }
+        },
+        NATIVE_FULL => {
+            if context == 0 { a.screen.observe(arg.yes()) } else { a.screen.initialize(arg.yes()) }
+            if playing(a) { reveal_controls(mut a); a.render = true }
+        },
+        NATIVE_FAILED => {
+            if !playing(a) || (context > 0 && context != a.player.generation) { return }
+            let reason = if arg.get("message").ok() { arg.str("message") } else { arg.string() }
+            let message = (reason.split_once("Error: ") ?? std.text.Pair {before:"",after:reason.clone()}).after
+            fail_player(mut a,message)
+        },
+        NATIVE_ERROR => { if playing(a) { a.player.warning = "The player couldn’t make that change."; a.render = true } },
+        NATIVE_INFO => {
+            if arg.str("sessionId") == a.player.session {
+                a.player.report = js.encode(arg)
+                a.render = true
+            }
+        },
+        _ => {}
+    }
+}

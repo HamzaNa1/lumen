@@ -1,0 +1,45 @@
+namespace desktop
+
+priv struct Nvidia {
+    checking: bool = false
+    supported: bool = false
+    enabled: bool = false
+    scale: client.Upscale = client.Upscale {}
+}
+
+priv fn gpu_result(mut s: State, info: js.Value) needs { js.Host } {
+    s.rtx.checking = false
+    s.rtx.supported = client.supports_rtx(os(),js.encode(info))
+    let pending: Vec<Call> = []
+    for c in s.calls { if c.name.starts_with("superResolution.") { pending.push(c.clone()) } }
+    for c in pending { scaling_call(mut s,c) }
+}
+
+priv fn scaling_call(mut s: State, c: Call) needs { js.Host } {
+    if s.rtx.checking { return }
+    if c.name == "superResolution.setEnabled" {
+        if !s.rtx.supported { reject_call(mut s,c.id,400,"This GPU cannot upscale video."); return }
+        let arg = js.decode(c.args).get("0")
+        if !arg.same(js.boolean(true)) && !arg.same(js.boolean(false)) { reject_call(mut s,c.id,400,"Expected a boolean setting."); return }
+        let enabled = arg.yes()
+        if !write_json(setting("video-settings.json"),"{\"superResolution\":$enabled}") {
+            reject_call(mut s,c.id,500,"Could not save the GPU setting.")
+            return
+        }
+        s.rtx.enabled = enabled
+        adjust_upscale(mut s)
+    }
+    let value = if s.rtx.supported { "${s.rtx.enabled}" } else { "null" }
+    reply(mut s,c.id,200,value)
+}
+
+priv fn adjust_upscale(mut s: State) needs { js.Host } {
+    if !s.rtx.supported || !s.mpv.ready || !s.movie.loaded { return }
+    let scale = client.Upscale {}
+    if s.rtx.enabled {
+        let screen = frame_size(true) ?? { return }
+        scale = client.rtx_filter(js.encode(properties().get("video-params")),screen)
+    }
+    if scale.filter == s.rtx.scale.filter { return }
+    if send_mpv(mut s,js.string_list(["set_property","vf",scale.filter.clone()]),"upscale") { s.rtx.scale = scale }
+}

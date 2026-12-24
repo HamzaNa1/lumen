@@ -1,0 +1,248 @@
+namespace app
+
+priv fn reveal_controls(mut a: App) needs { js.Host } {
+    js.clear(a.player.idle)
+    if a.player.hide { a.player.hide = false; a.render = true }
+    if !a.player.paused && a.player.status != "error" {
+        a.player.idle = js.timer(HIDE_CONTROLS,a.player.token,3000)
+    }
+}
+
+priv const FULLSCREEN_OK:u32 = 66
+priv const FULLSCREEN_DENIED:u32 = 67
+
+priv fn web_mode(mut a:App) needs { js.Host } {
+    let desired = a.screen.target
+    if js.document().get("fullscreenElement").ok() == desired {
+        a.screen.finish(a.screen.latest,.Some(desired))
+        return
+    }
+    let promise = if desired { js.element("player").call("requestFullscreen",[]) } else { js.document().call("exitFullscreen",[]) }
+    if promise.ok() { promise.then(FULLSCREEN_OK,FULLSCREEN_DENIED,a.screen.latest) }
+    else { a.screen.finish(a.screen.latest,.None) }
+}
+
+priv fn toggle_fullscreen(mut a:App) needs { js.Host } {
+    let busy = a.screen.busy
+    a.sequence += 1
+    let enabled = a.screen.request(a.sequence)
+    if a.desktop {
+        native_player().call("fullscreen",[js.boolean(enabled)]).then(FULLSCREEN_OK,FULLSCREEN_DENIED,a.sequence)
+    } else if !busy { web_mode(mut a) }
+}
+
+priv fn complete_fullscreen(mut a:App, tag:u32, context:u32, value:js.Value) needs { js.Host } {
+    if !a.desktop && context != a.screen.latest {
+        if a.screen.busy { web_mode(mut a) }
+        return
+    }
+    if tag == FULLSCREEN_DENIED { a.screen.finish(context,.None); return }
+    let enabled = if a.desktop { value.yes() } else { js.document().get("fullscreenElement").ok() }
+    a.screen.finish(context,.Some(enabled))
+}
+
+priv fn player_key(mut a: App, event: js.Value, key: str) -> bool needs { js.Host } {
+    if !playing(a) || event.get("shiftKey").yes() || event.get("altKey").yes() || event.get("metaKey").yes() || event.get("ctrlKey").yes() { return false }
+    let target = event.get("target")
+    let id = target.str("id")
+    if target.closest("input:not([type=range]),textarea,[contenteditable]").ok() { return false }
+    if key == "Escape" {
+        if !a.menu.is_empty() { close_menu(mut a) }
+        else if a.player.drawer { close_episodes(mut a) }
+        else if a.player.quality_menu && a.player.settings { a.player.quality_menu = false }
+        else if a.player.settings { a.player.settings = false }
+        else if a.player.info { a.player.info = false }
+        else if a.screen.target { toggle_fullscreen(mut a) }
+        else { return false }
+        a.render = true
+        reveal_controls(mut a)
+        return true
+    }
+    if key == "m" || key == "M" { if !event.get("repeat").yes() { toggle_mute(mut a) }; return true }
+    if key == "f" || key == "F" { if !event.get("repeat").yes() { toggle_fullscreen(mut a) }; return true }
+    if key == " " && target.str("tagName") == "BUTTON" { return false }
+    if (key == "." || key == ",") && a.player.paused && a.player.opened {
+        if a.desktop { native_do("frameStep",[js.text(a.player.session),js.int(if key == "." { 1 } else { -1 })]); return true }
+        let step = (a.player.frame_step*1000.0).round().to_i64()
+        let at = a.player.position + (if key == "." { step } else { -step })
+        seek(mut a,at)
+        return true
+    }
+    if id == "volume" && key != " " { return false }
+    if id == "timeline" {
+        if key == "Home" { seek(mut a,0); return true }
+        if key == "End" { let end = a.player.duration; seek(mut a,end); return true }
+        if key == "ArrowUp" || key == "ArrowDown" { return true }
+    }
+    match key {
+        " " => { if !event.get("repeat").yes() { let pause = !a.player.paused; pause_player(mut a,pause) } },
+        "ArrowLeft" | "ArrowRight" => {
+            let at = a.player.position + (if key == "ArrowLeft" { -10000 } else { 10000 })
+            seek(mut a,at)
+        },
+        "ArrowUp" | "ArrowDown" => {
+            if target.closest(".show-drawer,.media-player-settings-panel,.media-player-info").ok() { return false }
+            adjust_volume(mut a,if key == "ArrowUp" { 5 } else { -5 })
+        },
+        _ => { return false }
+    }
+    true
+}
+
+priv fn player_click(mut a: App, act: str, id: str, event: js.Value) -> bool needs { js.Host } {
+    if !playing(a) { return false }
+    if !event.get("target").closest(".media-player-settings").ok() { a.player.settings = false }
+    match act {
+        "player-back" => leave_player(mut a),
+        "video-click" => {
+            js.clear(a.player.click)
+            if event.get("detail").int() >= 2 { toggle_fullscreen(mut a) }
+            else { a.player.click = js.timer(SINGLE_CLICK,a.player.token,225) }
+        },
+        "episodes" => {
+            if a.player.drawer { close_episodes(mut a) }
+            else {
+                a.player.drawer_keyboard = event.get("detail").int() == 0
+                a.player.drawer = true
+            }
+        },
+        "open" | "play" => {
+            if a.player.drawer && a.player.id == id { close_episodes(mut a) }
+            else { let item = find_card(a,id); play_item(mut a,item) }
+        },
+        "pause" | "resume-video" => {
+            let pause = act != "resume-video" && !a.player.paused
+            pause_player(mut a,pause)
+        },
+        "retry-video" => { if a.overlay { overlay_action(a,"retry",js.null_value()) } else { retry_playback(mut a) } },
+        "retry" => {
+            if id != "episodes" { return false }
+            retry_episodes(mut a)
+        },
+        "mute" => toggle_mute(mut a),
+        "fullscreen" => toggle_fullscreen(mut a),
+        "more-episodes" => load_episodes(mut a,id),
+        "next-episode" | "prev-episode" => adjacent_play(mut a,act == "next-episode"),
+        "chapter-next" | "chapter-prev" => {
+            let at = client.step_chapter(a.player.chapters,a.player.position,act == "chapter-next")
+            if at >= 0 { seek(mut a,at) }
+        },
+        "cancel-next" => { a.player.up_next_dismissed = true; if a.overlay { overlay_action(a,"cancel-next",js.null_value()) } },
+        "player-settings" => { a.player.quality_menu = false; a.player.settings = !a.player.settings },
+        "quality-menu" => { a.player.quality_menu = !a.player.quality_menu },
+        "choose-quality" => {
+            a.player.quality_menu = false
+            a.player.settings = false
+            choose_quality(mut a,id)
+        },
+        "playback-info" => { a.player.info = !a.player.info; a.player.settings = false; a.player.copied = false
+            if a.player.info && !a.desktop { sample_video(mut a.player) }
+            if a.desktop && a.player.info { native_player().call("info",[js.text(a.player.session)]).then(NATIVE_INFO,NATIVE_ERROR,0) } },
+        "copy-info" => copy_report(mut a),
+        "retry-choice" => retry_choice(mut a),
+        "reset-track" => {
+            if a.desktop { native_do("resetTrack",[js.text(a.player.session),js.text(id)]) }
+            else { remember_track(mut a,id,"",true) }
+        },
+        "time-display" => {
+            a.player.show_duration = !a.player.show_duration
+            save_value("lumen.playerTimeDisplay",if a.player.show_duration { "duration" } else { "remaining" })
+        },
+        _ => { return false }
+    }
+    reveal_controls(mut a)
+    true
+}
+
+priv fn player_input(mut a: App, event: js.Value, target: js.Value) needs { js.Host } {
+    if !playing(a) { return }
+    let id = target.str("id")
+    match event.str("type") {
+        "wheel" => {
+            if event.get("ctrlKey").yes() || event.get("metaKey").yes() ||
+                target.closest(".show-drawer,.media-player-info,.media-player-settings-panel,[role=dialog],[role=listbox]").ok() { return }
+            let dy = event.get("deltaY").num()
+            if dy == 0.0 || dy.abs() <= event.get("deltaX").num().abs() { return }
+            if dy.abs() < 50.0 && event.get("deltaMode").int() == 0 {
+                let now = js.now()
+                if now-a.player.wheel < 75 { return }
+                a.player.wheel = now
+            }
+            adjust_volume(mut a,if dy < 0.0 { 5 } else { -5 })
+        },
+        "pointermove" => reveal_controls(mut a),
+        "pointerdown" => {
+            if id == "timeline" {
+                a.player.drag = true
+                a.player.preview = a.player.position
+            }
+            reveal_controls(mut a)
+        },
+        "pointercancel" => { a.player.drag = false; refresh_clock(a) },
+        "pointerup" => {
+            if a.player.drag {
+                let at = a.player.preview
+                a.player.drag = false
+                seek(mut a,at)
+            }
+        },
+        "input" => {
+            if id == "volume" { set_volume(mut a,target.get("value").int(),false) }
+            if id == "timeline" {
+                let at = client.media_clock(target.get("value").num())
+                if a.player.drag { a.player.preview = at; refresh_clock(a) }
+                else { seek(mut a,at) }
+            }
+        },
+        _ => {}
+    }
+}
+
+priv fn player_event(mut a: App, tag: u32, context: u32, args: js.Value) needs { js.Host } {
+    if !playing(a) { return }
+    if tag == HEARTBEAT { if context == a.player.generation { playback_tick(mut a) }; return }
+    if tag == TITLE_GRACE {
+        if context == a.player.generation { a.player.title_ready = true; a.render = true }
+        return
+    }
+    if tag == FULLSCREEN {
+        a.screen.observe(js.document().get("fullscreenElement").ok())
+        reveal_controls(mut a)
+        a.render = true
+        return
+    }
+    if context != a.player.token { return }
+    let event = args.get("0")
+    match tag {
+        MEDIA_EVENT => media_event(mut a,event),
+        MEDIA_DEADLINE => {
+            if a.player.deadline != 0 && a.player.attached {
+                let action = if a.player.seeking { "seek" } else { "load" }
+                fail_player(mut a,"Timed out waiting for media to $action.")
+            }
+        },
+        PLAY_FAILURE => {
+            if !a.player.attached { return }
+            if event.str("name") == "NotAllowedError" {
+                a.player.status = "blocked"
+                a.player.paused = true
+                a.render = true
+            } else if event.str("name") != "AbortError" { stream_error(mut a) }
+        },
+        HIDE_CONTROLS => {
+            if a.player.paused || !a.player.opened || a.player.status == "error" { return }
+            if a.player.drawer || a.player.settings || a.menu == "groups" || a.player.drag ||
+                js.query(":is(.media-player-header,.media-player-console):is(:hover,:has(:focus-visible),:has([data-popup-open]))").ok() {
+                a.player.idle = js.timer(HIDE_CONTROLS,a.player.token,1000)
+                return
+            }
+            a.player.hide = true
+            a.render = true
+        },
+        SINGLE_CLICK => { let pause = !a.player.paused; pause_player(mut a,pause) },
+        VIDEO_FRAME => observe_frame(mut a.player,args.get("1")),
+        COPIED => { a.player.copied = true; a.render = true },
+        COPY_FAILED => { a.player.warning = "Couldn’t copy playback info."; a.render = true },
+        _ => {}
+    }
+}

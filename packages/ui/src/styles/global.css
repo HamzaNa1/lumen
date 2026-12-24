@@ -11,3 +11,77 @@ body {
 #root {
   min-height: 100%;
 }
+
+.sidebar-footer {
+  position: relative;
+}
+.account-position {
+  position: absolute;
+  bottom: calc(100% - 5px);
+  left: 10px;
+  --anchor-width: 225px;
+}
+button.menu-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+.menu-item:hover, .menu-item:focus-visible {
+  background: var(--bg-active);
+}
+
+.select-field {
+  position: relative;
+}
+.select-positioner {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: max(100%, 170px);
+  --available-height: 38vh;
+  --anchor-width: 100%;
+}
+button.select-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  white-space: nowrap;
+  text-align: left;
+}
+.select-item:hover, .select-item:focus-visible, .select-item:focus {
+  background: var(--bg-active);
+}
+input.checkbox {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.poster:not([hidden]) + .poster-fallback {
+  display: none;
+}
+.shelf-arrows:not([hidden]) {
+  display: flex;
+}
+
+.item-menu {
+  position: relative;
+}
+.item-position {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  white-space: nowrap;
+}
+
+.library-card-actions {
+  position: relative;
+}
+.library-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  white-space: nowrap;
+}
+.switch-thumb {
+  display: block;
+}

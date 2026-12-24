@@ -1,0 +1,85 @@
+namespace wire
+
+priv struct Version {
+    parts:Vec<u64>
+    tags:Vec<str>
+}
+
+pub fn release_version(label:str) -> str {
+    let v = label.strip_prefix("v") ?? label.clone()
+    if (try v.split_once("+")) is .Ok(split) { return split.before }
+    v
+}
+
+priv fn number_part(part:str) -> Option<u64> {
+    if part.is_empty() || part.len() > 15 { return .None }
+    let n = std.num.parse_u64(part) ?? { return .None }
+    if "$n" != part { return .None }
+    .Some(n)
+}
+
+priv fn version(value:str) -> Option<Version> {
+    if value.len() > 128 { return .None }
+    let tags:Vec<str> = []
+    let core = value.clone()
+    if (try value.split_once("-")) is .Ok(split) {
+        for tag in split.after.split(".") {
+            if tag.is_empty() { return .None }
+            let numeric = true
+            for i in 0..tag.len() {
+                let c = tag.byte(i)
+                if !digit(c) {
+                    if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '-') { return .None }
+                    numeric = false
+                }
+            }
+            if numeric && number_part(tag).is_none() { return .None }
+            tags.push(tag.clone())
+        }
+        core = split.before.clone()
+    }
+    let parts:Vec<u64> = []
+    for part in core.split(".") { parts.push(number_part(part) ?? { return .None }) }
+    if parts.len() != 3 { return .None }
+    .Some(Version {parts,tags})
+}
+
+pub fn valid_release(v:str, allow_preview:bool) -> bool {
+    (allow_preview || !v.contains("-")) && version(v).is_some()
+}
+
+pub fn newer_release(candidate:str, current:str) -> bool {
+    let .Some(next) = version(release_version(candidate)) else { return false }
+    let .Some(installed) = version(release_version(current)) else { return false }
+    for i in 0..3 {
+        if next.parts[i] != installed.parts[i] { return next.parts[i] > installed.parts[i] }
+    }
+    if next.tags.is_empty() || installed.tags.is_empty() { return next.tags.is_empty() && !installed.tags.is_empty() }
+    for i in 0..next.tags.len() {
+        if i >= installed.tags.len() { return true }
+        let a = next.tags[i]
+        let b = installed.tags[i]
+        if a == b { continue }
+        if number_part(a) is .Some(n) {
+            let other = number_part(b) ?? { return false }
+            return n > other
+        }
+        if number_part(b).is_some() { return true }
+        return a > b
+    }
+    false
+}
+
+test "release ordering and package path validation" {
+    assert newer_release("v1.0.0-rc.11+server","1.0.0-rc.2")
+    assert !newer_release("1.0.0-a","1.0.0")
+    assert valid_release("0.1.0-rc.1",true) && !valid_release("0.1.0-rc.1",false)
+    for name in ["2.0","1.0.03","/etc","v2.0.0","1.0.0-../other","1.2.3+build","1.2.3-00"] {
+        assert !valid_release(name,true)
+    }
+}
+
+pub fn compatible_api(api:str) -> bool {
+    let v = version(api) ?? { return false }
+    v.parts[0] == 1 && v.tags.is_empty()
+}

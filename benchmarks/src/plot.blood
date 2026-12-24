@@ -1,0 +1,171 @@
+namespace bench
+
+priv const INK:str = "#162439"
+priv const MUTED:str = "#516078"
+priv const GOOD:str = "#057b69"
+priv const COST:str = "#b74428"
+
+priv fn label(x:i64, y:i64, size:i64, text:str, color:str, bold:bool, right:bool) -> str {
+    let anchor = if right { "end" } else { "start" }
+    let weight = if bold { 700i64 } else { 400 }
+    "<text x='$x' y='$y' font-size='$size' fill='$color' font-weight='$weight' text-anchor='$anchor'>$text</text>"
+}
+
+priv fn number(value:f64) -> str { std.text.fmt_f64_fixed(value,if value>100.0 { 0 } else if value>1.0 { 1 } else { 2 }) }
+
+priv fn delta(row:str) -> str {
+    let n = std.num.parse_f64(wire.field(row,"changePercent")) ?? { return "—" }
+    let sign = if n > 0.0 { "+" } else { "" }
+    "$sign${std.text.fmt_f64_fixed(n,1)}%"
+}
+
+priv fn panel(x:i64,y:i64,title:str,description:str) -> str {
+    let out = "<g transform='translate($x $y)'><rect width='654' height='322' fill='#ffffff' stroke='#d8dfe8' rx='14'/>"
+    out.push(label(26,39,23,title,INK,true,false))
+    out.push(label(26,68,16,description,MUTED,false,false))
+    out
+}
+
+priv fn magnitude(value:f64) -> f64 { if value<0.0 { -value } else { value } }
+
+priv fn transfer_plot(data:str, x:i64, speed:bool) -> str fails { wire.Error } {
+    let title = if speed { "Transfer rate" } else { "Server CPU time" }
+    let sub = if speed { "Median MiB/s    ·    Higher is better" } else { "Median ms per run    ·    Lower is better" }
+    let key = if speed { "throughputMiBps" } else { "serverCpuMs" }
+    let names = ["64 MiB  /  1 reader","64 MiB  /  4 readers","64 KiB  /  bridge","64 KiB  /  direct"]
+    let out = panel(x,109,title,sub)
+    out.push(label(282,105,14,"Before",MUTED,true,true))
+    out.push(label(368,105,14,"After",MUTED,true,true))
+    out.push(label(629,105,14,"Change",MUTED,true,true))
+    out.push("<path d='M 24 118 H 630 M 465 123 V 304' stroke='#c7d0de'/>")
+    let bound = 1.0
+    for name in MODES {
+        let series = wire.field(wire.field(data,name),key)
+        let values = wire.elements(wire.field(series,"pairedBootstrap95Percent"))
+        values.push(wire.field(series,"changePercent"))
+        for raw in values {
+            let n = magnitude(std.num.parse_f64(raw) ?? 0.0)
+            if bound < n { bound = n }
+        }
+    }
+    let scale = 76.0/bound
+    for i in 0..MODES.len() {
+        let y = 151i64+i.to_i64()*47
+        let v = wire.field(wire.field(data,MODES[i]),key)
+        let a = reading(v,"baselineMedian")?
+        let b = reading(v,"candidateMedian")?
+        let change = std.num.parse_f64(wire.field(v,"changePercent")) ?? 0.0
+        let color = if a == b || a == 0.0 { MUTED } else if (b>a) == speed { GOOD } else { COST }
+        out.push(label(26,y,17,names[i],INK,false,false))
+        out.push(label(282,y,17,number(a),MUTED,false,true))
+        out.push(label(368,y,17,number(b),INK,true,true))
+        out.push(label(629,y,16,delta(v),color,true,true))
+        let interval = wire.elements(wire.field(v,"pairedBootstrap95Percent"))
+        if interval.len() == 2 {
+            let low = 465.0+scale*(std.num.parse_f64(interval[0]) ?? 0.0)
+            let high = 465.0+scale*(std.num.parse_f64(interval[1]) ?? 0.0)
+            out.push("<path d='M $low ${y-6} H $high M $low ${y-10} v8 M $high ${y-10} v8' stroke='$color' stroke-width='2'/>")
+        }
+        if a != 0.0 { out.push("<circle cx='${465.0+change*scale}' cy='${y-6}' r='5' fill='$color'/>") }
+    }
+    "$out</g>"
+}
+
+priv fn cache_plot(cache:str) -> str fails { wire.Error } {
+    let out = panel(44,451,"Paused playback","MPV cache    ·    Median by profile")
+    let names = ["Buffered ahead","Forward cache","Peak RSS","Time to buffer 5 s"]
+    let keys = ["aheadSeconds","forwardMiB","peakRssMiB","fiveSecondsReadyMs"]
+    let units = ["s","MiB","MiB","ms"]
+    for i in 0..keys.len() {
+        let v = wire.field(cache,keys[i])
+        let a = reading(v,"baselineMedian")?
+        let b = reading(v,"candidateMedian")?
+        let peak = if a>b { a } else { b }
+        let y = 112i64+i.to_i64()*56
+        out.push(label(26,y+7,17,names[i],INK,false,false))
+        for k in 0..2 {
+            let n = if k == 0 { a } else { b }
+            let color = if k == 0 { "#8b99ae" } else { "#315db1" }
+            let pos = y-12i64+k.to_i64()*19
+            let length = if peak>0.0 { 198.0*n/peak } else { 0.0 }
+            out.push("<rect x='203' y='$pos' width='$length' height='11' rx='3' fill='$color'/>")
+            out.push(label(518,pos+10,15,"${number(n)} ${units[i]}",INK,k==1,true))
+        }
+        out.push(label(629,y+7,16,delta(v),MUTED,true,true))
+    }
+    "$out</g>"
+}
+
+priv fn success_count(report:str, version:str, kind:str) -> str {
+    for row in wire.elements(wire.field(report,"policy")) {
+        if wire.text(row,"version") == version && wire.text(row,"scenario") == kind {
+            let ok = wire.integer(wire.field(row,"statuses"),"206")
+            return "$ok / ${wire.integer(row,"requests")}"
+        }
+    }
+    "—"
+}
+
+priv fn release_summary(report:str, version:str) -> str {
+    let values:Vec<f64> = []
+    let total = 0u64
+    for row in wire.elements(wire.field(report,"cancellation")) {
+        if wire.text(row,"version") != version { continue }
+        total += 1
+        if wire.flag(row,"upstreamAbortedWithin1000ms") {
+            values.push(reading(row,"abortLatencyMs") ?? { continue })
+        }
+    }
+    if total == 0 { return "—" }
+    if values.len() < total { return "${values.len()} / $total in 1 s" }
+    "${number(metrics.median(values) ?? 0.0)} ms"
+}
+
+priv fn policy_plot(report:str) -> str fails { wire.Error } {
+    let out = panel(722,451,"Delivery and cancellation","Successful ranges, upstream release and first byte")
+    out.push(label(487,105,14,"Before",MUTED,true,true))
+    out.push(label(629,105,14,"After",MUTED,true,true))
+    out.push("<path d='M 24 118 H 630' stroke='#c7d0de'/>")
+    let latency = wire.field(wire.field(wire.field(report,"transport"),"bridge_64KiB_ranges"),"firstByteMedianMs")
+    let names = ["After API rate limit","Immediate burst","Release after cancellation","First byte   /   64 KiB bridge"]
+    for i in 0..names.len() {
+        let y = 151i64+i.to_i64()*47
+        out.push(label(26,y,17,names[i],INK,false,false))
+        for v in ["baseline","candidate"] {
+            let after = v == "candidate"
+            let text = if i == 0 { success_count(report,v,"api_budget_exhaustion") }
+                else if i == 1 { success_count(report,v,"immediate_range_burst") }
+                else if i == 2 { release_summary(report,v) }
+                else { "${number(reading(latency,"${v}Median")?)} ms" }
+            out.push(label(if after { 629 } else { 487 },y,17,text,if after { INK } else { MUTED },after,true))
+        }
+    }
+    "$out</g>"
+}
+
+priv fn ref_label(refs:str, key:str) -> str {
+    let ref = wire.text(refs,key)
+    if ref.len() < 7 { return "working tree" }
+    for i in 0..7 { if !std.text.is_ascii_hexdigit(ref.byte(i)) { return "working tree" } }
+    ref[0..7].clone()
+}
+
+priv fn plot(summary:str, destination:str) needs { std.sys.Fs } fails { wire.Error } {
+    let refs = wire.field(summary,"refs")
+    let transport = wire.field(summary,"transport")
+    let out = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="1420" height="868" viewBox="0 0 1420 868" font-family="DejaVu Sans, sans-serif">
+        <rect width="1420" height="868" fill="#f3f6fa"/>
+        """
+    out.push(label(45,55,31,"Lumen    /    Direct playback",INK,true,false))
+    out.push(label(45,86,17,"Loopback transport and paused player cache",MUTED,false,false))
+    out.push(label(1375,54,17,"Before    ${ref_label(refs,"baseline")}        After    ${ref_label(refs,"candidate")}",MUTED,true,true))
+    out.push(transfer_plot(transport,44,true)?)
+    out.push(transfer_plot(transport,722,false)?)
+    out.push(cache_plot(wire.field(summary,"cache"))?)
+    out.push(policy_plot(summary)?)
+    out.push(label(45,812,16,"Dots show median change. Lines show the paired 95% bootstrap interval when available. Each panel has its own scale.",MUTED,false,false))
+    out.push(label(45,839,16,"Cache comparisons show the baseline in gray and the candidate in blue. Burst measurements use default server limits.",MUTED,false,false))
+    out.push("</svg>")
+    host.write(std.path.join(destination,"comparison.svg"),out)?
+}

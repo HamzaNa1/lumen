@@ -1,0 +1,104 @@
+namespace build
+
+priv const RELEASE_HELP: str = "Usage: lumen-build release <preflight|notes|promotion-check|latest> <server|desktop> [version] [previous-tag]"
+
+priv fn tag_version(name:str, tag:str) -> str {
+    let v = tag.strip_prefix("$name-v") ?? ""
+    if tag.starts_with("v") {
+        let part = tag.strip_prefix("v") ?? ""
+        v = part.strip_suffix("+$name") ?? part.clone()
+    }
+    if wire.valid_release(v,true) { v } else { "" }
+}
+
+priv fn remote_tags() -> Vec<str> needs { std.sys.Process } fails { wire.Error } {
+    let tags: Vec<str> = []
+    let refs = host.capture(["git","ls-remote","--tags","--refs","origin"])?
+    for entry in refs.split("\n") {
+        if entry.is_empty() { continue }
+        let pair = entry.split_once("\trefs/tags/") ?? { fail wire.bad("Unexpected ref in git tag list.") }
+        tags.push(pair.after.clone())
+    }
+    tags
+}
+
+priv fn last_tag(name:str, tags:Vec<str>, preview:bool) -> str {
+    let tag = ""
+    let current = ""
+    for entry in tags {
+        let v = tag_version(name,entry)
+        if v.is_empty() || (!preview && v.contains("-")) { continue }
+        if current.is_empty() || wire.newer_release(v,current) || (current == v && entry == "v$v+$name") {
+            current = v.clone()
+            tag = entry.clone()
+        }
+    }
+    tag
+}
+
+priv fn plan_release(name:str, version:str, tags:Vec<str>, promote:bool) -> str fails { wire.Error } {
+    product(name)?
+    if !wire.valid_release(version,!promote) { fail wire.bad("Invalid release or promotion version.") }
+    let label = "v$version+$name"
+    let existing = ""
+    let history: Vec<str> = []
+    for tag in tags {
+        if tag_version(name,tag) == version {
+            if !promote || !existing.is_empty() || !(tag == label || tag == "$name-v$version") {
+                fail wire.bad("$tag already exists.")
+            }
+            existing = tag.clone()
+        } else { history.push(tag.clone()) }
+    }
+    if promote && existing.is_empty() { fail wire.bad("$label has not been published.") }
+    let preview = version.contains("-")
+    let prior = last_tag(name,history,preview)
+    if !prior.is_empty() && !wire.newer_release(version,tag_version(name,prior)) {
+        fail wire.bad("$label must be newer than $prior.")
+    }
+    "version=$version\ntag=$label\nprerelease=$preview\nprevious-tag=$prior"
+}
+
+priv fn release(args:Vec<str>) needs { std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    if args.len() < 3 || args.len() > 5 { fail wire.bad(RELEASE_HELP) }
+    let op = args[1]
+    let name = args[2]
+    product(name)?
+    if op == "latest" && args.len() == 3 {
+        let tag = last_tag(name,remote_tags()?,false)
+        if tag.is_empty() { fail wire.bad("Could not find a stable $name tag.") }
+        write_result("tag=$tag")?
+        return
+    }
+    if args.len() < 4 || !wire.valid_release(args[3],true) { fail wire.bad(RELEASE_HELP) }
+    let v = args[3]
+    if op == "notes" { host.output(notes(name,v,if args.len() == 5 { args[4].clone() } else { "" })?); return }
+    if args.len() != 4 { fail wire.bad(RELEASE_HELP) }
+    if op == "promotion-check" { let _ = plan_release(name,v,remote_tags()?,true)?; return }
+    if op != "preflight" { fail wire.bad(RELEASE_HELP) }
+    let result = preflight(name,v)?
+    if host.env("GITHUB_OUTPUT").is_empty() { fail wire.bad("GITHUB_OUTPUT is required.") }
+    write_result(result)?
+}
+
+priv fn preflight(name:str, v:str) -> str needs { std.sys.Env,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let branch = host.env("DEFAULT_BRANCH")
+    if branch.is_empty() || host.env("GITHUB_REF") != "refs/heads/$branch" { fail wire.bad("Run releases from the default branch.") }
+    verify_version(name,v)?
+    plan_release(name,v,remote_tags()?,false)?
+}
+
+test "component tags include stable legacy history and sort prereleases numerically" {
+    let tags:Vec<str> = ["v0.0.4","server-v0.0.5","v0.0.6+server","v0.0.7-rc.3+server","v0.0.7-rc.10+server","v1.0.0+desktop","v0.0.7+other","invalid"]
+    assert last_tag("server",tags,false) == "v0.0.6+server"
+    assert last_tag("desktop",tags,false) == "v1.0.0+desktop"
+    assert plan_release("server","0.0.7",tags,false)?.ends_with("previous-tag=v0.0.6+server")
+    assert plan_release("server","0.0.7-rc.12",tags,false)?.ends_with("previous-tag=v0.0.7-rc.10+server")
+    assert (try plan_release("server","0.0.7-rc.9",tags,false)).is_err()
+    assert (try plan_release("server","0.0.5",tags,false)).is_err()
+    assert (try plan_release("desktop","0.0.5",tags,false)).is_err()
+    assert (try plan_release("server","0.0.8",tags,true)).is_err()
+    assert (try plan_release("server","0.0.7-rc.10",tags,true)).is_err()
+    assert (try plan_release("server","0.0.5",tags,true)).is_err()
+    assert (try plan_release("server","0.0.6",tags,true)).is_ok()
+}

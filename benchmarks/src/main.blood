@@ -1,0 +1,14 @@
+namespace bench
+
+pub fn main() -> u8 {
+    provide { net.Http,db.Native,std.sys.Host } {
+        try {
+            let args = std.os.args()
+            if args.len() == 1 && args[0] == "scan" { server.scan_timings()? }
+            else if args.len() == 4 && args[0] == "summarize" { compare(args[1],args[2],args[3])? }
+            else if !args.is_empty() && wire.one_of(args[0],["typecheck","test-runner"]) { measure_commands(args)? }
+            else { fail wire.bad("Choose scan, summarize, typecheck or test-runner.") }
+            0
+        } catch { wire.Error {message,..} => { std.sys.Stdio.eprintln(message); 1 } }
+    }
+}

@@ -1,0 +1,147 @@
+namespace wire
+
+@derive(std.Json)
+pub struct CatalogItem {
+    id:str
+    libraryId:str
+    parentId:Option<str> = .None
+    title:str
+    kind:str
+    year:Option<i64>
+    durationMs:Option<i64>
+    indexNumber:Option<i64> = .None
+    indexNumberEnd:Option<i64> = .None
+    artworkId:Option<str>
+    artworkRevision:Option<str> = .None
+    completed:bool = false
+    resumePositionSeconds:Option<i64>
+    seriesTitle:Option<str> = .None
+    seasonNumber:Option<i64> = .None
+}
+
+@derive(std.Json)
+priv struct CatalogPage {
+    items:Vec<CatalogItem>
+    nextCursor:Option<str>
+    genres:Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct MusicHit {
+    entityType:str
+    entityId:str
+    title:str
+    subtitle:Option<str>
+    rank:f64
+}
+
+priv fn valid_card(card:CatalogItem) -> bool {
+    uuid(card.id) && uuid(card.libraryId) && !card.title.is_empty() && !card.kind.is_empty() &&
+        (card.durationMs ?? 0) >= 0 && (card.resumePositionSeconds ?? 0) >= 0
+}
+
+// Keep the original JSON for newer optional fields and episode placement. Older searches can return music entities.
+priv fn catalog_page(move body:str, search:bool) -> str fails { Error } {
+    if (try std.json.decode<CatalogPage>(body)) is .Ok(page) {
+        if page.items.any(|item| !valid_card(item)) { fail bad("Invalid catalog item") }
+        return body
+    }
+    if search {
+        let hits = std.json.decode<Vec<MusicHit>>(field(body,"items")) ?? { fail bad("Invalid search page") }
+        if !hits.is_empty() && hits.all(|hit| uuid(hit.entityId) && !hit.title.is_empty() && one_of(hit.entityType,["artist","album","track"])) {
+            return r#"{"items":[],"nextCursor":null}"#
+        }
+    }
+    fail bad("Invalid catalog page")
+}
+
+@derive(std.Json)
+priv struct HomeShelf { libraryId:str, libraryName:str, items:Vec<CatalogItem> }
+
+@derive(std.Json)
+priv struct Home {
+    libraryCount:i64
+    libraries:Vec<Library>
+    latest:Vec<HomeShelf>
+    continueWatching:Vec<CatalogItem>
+    continueListening:Vec<CatalogItem>
+    nextUp:Vec<CatalogItem>
+}
+
+priv fn valid_home(body:str) -> bool {
+    let home = std.json.decode<Home>(body) ?? { return false }
+    let ids = library_ids(home.libraries) ?? { return false }
+    if home.libraryCount < 0 || home.libraryCount.to_u64() != home.libraries.len() { return false }
+    for shelf in home.latest {
+        if !ids.contains(shelf.libraryId) || shelf.items.any(|item| item.libraryId != shelf.libraryId || !valid_card(item)) { return false }
+    }
+    for row in [home.continueWatching,home.continueListening,home.nextUp] {
+        if row.any(|item| !ids.contains(item.libraryId) || !valid_card(item)) { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Title {
+    id:str
+    libraryId:str
+    parentId:Option<str>
+    title:str
+    kind:str
+    durationSeconds:Option<i64>
+    artworkId:Option<str>
+    genresJson:str
+    studiosJson:str
+    tagsJson:str
+    externalIdsJson:str
+    backdropId:Option<str>
+}
+
+@derive(std.Json, Copy)
+priv struct DetailSource { available:bool = true }
+
+@derive(std.Json, Copy)
+pub struct WatchState {
+    positionSeconds:i64
+    completed:bool
+    hiddenFromContinueWatching:bool = false
+}
+
+@derive(std.Json)
+priv struct ItemDetails {
+    item:Title
+    sources:Vec<DetailSource>
+    watchState:Option<WatchState>
+    isFavorite:bool
+    metadataProviderConfigured:bool
+}
+
+priv fn valid_details(body:str, expected:str) -> bool {
+    let details = std.json.decode<ItemDetails>(body) ?? { return false }
+    let item = details.item
+    item.id == expected && uuid(item.libraryId) && !item.title.is_empty() && !item.kind.is_empty()
+}
+
+priv fn valid_neighbor(body:str, key:str) -> bool {
+    if !has(body,key) { return false }
+    let value = field(body,key)
+    if value == "null" { return true }
+    let item = std.json.decode<CatalogItem>(value) ?? { return false }
+    valid_card(item)
+}
+
+pub fn catalog_response(move body:str, path:str) -> str fails { Error } {
+    if path == "/home" && !valid_home(body) { fail bad("Invalid home content") }
+    if path.starts_with("/search?") { return catalog_page(move body,true)? }
+    if path.starts_with("/items?") { return catalog_page(move body,false)? }
+    if path.starts_with("/items/") {
+        let target = path[7..]
+        if uuid(target) && !valid_details(body,target) { fail bad("Invalid title details") }
+        if target.contains("/children?") { return catalog_page(move body,false)? }
+        if target.ends_with("/next-up") && !valid_neighbor(body,"item") { fail bad("Invalid next episode") }
+        if target.ends_with("/adjacent-episodes") && (!valid_neighbor(body,"previous") || !valid_neighbor(body,"next")) {
+            fail bad("Invalid adjacent episodes")
+        }
+    }
+    body
+}

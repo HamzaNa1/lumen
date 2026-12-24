@@ -1,0 +1,202 @@
+namespace qa
+
+priv const OPEN_SEARCH:str = "internal:role=link[name=/^Search/]"
+priv const HOME_URL:str = "/api/v1/home"
+priv const REFRESH_HOME:str = "internal:role=status >> internal:has-text=\"refresh Home\"i"
+
+priv fn mock_code(path:str, code:i64) -> pw.Rule { pw.Rule {exact:path.clone(),code,action:"reply",text:"{}"} }
+
+priv fn browser_home(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Random,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",if name == "home-access" { ["Private.mp4"] } else { ["Film.mp4","Other.mp4","Spring.mp4","Union.mp4"] })?
+    let p = open_browser(mut d,lab,lab.config.project)?
+    if name == "home-access" {
+        let home = get(mut d,lab,token,"/home")?
+        let invalid = wire.overlay(home,r#"{"latest":[{"items":[{}]}]}"#)
+        d.routes(p,[pw.Rule {exact:HOME_URL,action:"reply",text:invalid,count:1}])?
+        deny_home(mut d,p)?
+        let viewer = create_viewer(mut d,lab,token,"viewer",selected([movies.id.clone()]))?
+        let tab = open_browser(mut d,lab,lab.config.project)?
+        sign_in(mut d,tab,"viewer",false)?
+        d.visible(tab,pw.button("Play Private"))?
+        d.click(tab,OPEN_SEARCH)?
+        d.fill(tab,SEARCH_BOX,"Private")?
+        d.text_list(tab,GRID_TITLES,["Private"])?
+        edit_user(mut d,lab,token,viewer,selected([]))?
+        d.click(tab,pw.link("Home"))?
+        d.visible(tab,pw.role("heading","No libraries yet"))?
+        d.routes(tab,[pw.Rule {prefix:"/api/v1/search?",action:"abort"}])?
+        d.back(tab)?
+        d.has_value(tab,SEARCH_BOX,"Private")?
+        d.exact_count(tab,GRID_TITLES,0)?
+        d.visible(tab,pw.button("Try again"))?
+        edit_user(mut d,lab,token,viewer,selected([movies.id.clone()]))?
+        d.routes(tab,[])?
+        d.activate(tab,"Try again")?
+        d.text_list(tab,GRID_TITLES,["Private"])?
+        edit_user(mut d,lab,token,viewer,selected([]))?
+        d.routes(tab,[mock_code("/api/v1/libraries",503),pw.Rule {prefix:"/api/v1/search?",action:"abort"}])?
+        d.press(tab,"internal:role=button[name=/^Private/]","Enter")?
+        d.visible(tab,pw.text("Couldn’t load this title"))?
+        d.back(tab)?
+        d.has_value(tab,SEARCH_BOX,"Private")?
+        d.exact_count(tab,GRID_TITLES,0)?
+        d.visible(tab,pw.button("Try again"))?
+        d.close(tab.context)?
+    }
+    else {
+        watch(mut d,lab,token,item_id(mut d,lab,token,movies,"Film")?,5,false)?
+        if name == "home-refresh" { refresh_home(mut d,p)? }
+        else if name == "home-visibility" { browser_visibility(mut d,p)? }
+        else { fail wire.bad("Unknown Home case $name.") }
+    }
+    d.close(p.context)?
+}
+
+priv fn refresh_home(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    let retry = pw.button("Try again")
+    let watching = pw.role("heading","Continue watching")
+    let other = pw.button("Play Other")
+    let unavailable = pw.Rule {exact:HOME_URL,action:"abort"}
+    d.clock(p)?
+    d.routes(p,[unavailable.clone()])?
+    sign_in(mut d,p,ADMIN,false)?
+    d.visible(p,pw.text("Couldn’t load Home"))?
+    d.routes(p,[])?
+    d.click(p,retry)?
+    d.visible(p,watching)?
+    d.visible(p,pw.text("Under 1m left"))?
+    d.click(p,OPEN_SEARCH)?
+    d.routes(p,[unavailable.clone()])?
+    d.click(p,pw.link("Home"))?
+    d.visible(p,retry)?
+    d.visible(p,watching)?
+    let film = pw.first(containing(pw.role("article",""),"Film"))
+    d.hover(p,film)?
+    d.routes(p,[pw.Rule {exact:HOME_URL,count:1},unavailable])?
+    d.click(p,within(film,pw.button("Mark Film as watched")))?
+    let held = d.hold_request(p,"")?
+    d.enabled(p,within(REFRESH_HOME,pw.role("button","")),false)?
+    d.abort(held)?
+    d.enabled(p,retry,true)?
+    d.routes(p,[])?
+    d.click(p,retry)?
+    d.hidden(p,watching)?
+    d.visible(p,other)?
+    d.hidden(p,REFRESH_HOME)?
+    d.routes(p,[mock_code(HOME_URL,503)])?
+    d.advance(p,30001,false)?
+    d.visible(p,REFRESH_HOME)?
+    d.visible(p,other)?
+    d.routes(p,[])?
+    d.advance(p,30001,false)?
+    d.hidden(p,REFRESH_HOME)?
+    d.visible(p,other)?
+}
+
+priv fn browser_visibility(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    let path = "$HOME_URL/continue-watching"
+    let hide = pw.button("Hide Film from Continue watching")
+    let card = pw.has(pw.role("article",""),hide)
+    let undo = pw.button("Undo")
+    let heading = pw.role("heading","Continue watching")
+    sign_in(mut d,p,ADMIN,false)?
+    d.visible(p,heading)?
+    let forward = pw.button("Scroll Latest movies forward")
+    let back = pw.button("Scroll Latest movies back")
+    d.hidden(p,forward)?
+    d.viewport(p,780,800)?
+    d.enabled(p,back,false)?
+    d.click(p,forward)?
+    d.enabled(p,forward,false)?
+    d.click(p,back)?
+    d.enabled(p,back,false)?
+    d.viewport(p,390,844)?
+    let nav = pw.role("navigation","Primary")
+    let open = pw.button("Open navigation")
+    d.visible(p,open)?
+    d.hidden(p,nav)?
+    d.press(p,open,"Enter")?
+    d.visible(p,nav)?
+    d.focused(p,pw.button("Close navigation"))?
+    d.key(p,"Escape")?
+    d.focused(p,open)?
+    d.hidden(p,nav)?
+    d.click(p,open)?
+    d.click(p,OPEN_SEARCH)?
+    d.focused(p,pw.role("textbox","Search your libraries"))?
+    d.hidden(p,nav)?
+    d.click(p,open)?
+    d.click(p,pw.link("Home"))?
+    d.hidden(p,nav)?
+    d.visible(p,heading)?
+    d.click(p,open)?
+    d.visible(p,nav)?
+    d.attribute_is(p,".app-shell","data-navigation","true")?
+    d.viewport(p,1280,800)?
+    d.hidden(p,open)?
+    d.visible(p,nav)?
+    d.attribute_is(p,".app-shell","data-navigation","false")?
+    d.visible(p,heading)?
+    d.hidden(p,forward)?
+    d.trace(p)?
+    d.routes(p,[mock_code(path,503)])?
+    d.press(p,hide,"Enter")?
+    d.observed(p,"requestFinished","PUT",path,1)?
+    d.visible(p,pw.role("alert",""))?
+    d.visible(p,hide)?
+    d.routes(p,[mock_code(HOME_URL,503)])?
+    d.press(p,pw.button("Try again"),"Enter")?
+    d.focused(p,undo)?
+    d.visible(p,REFRESH_HOME)?
+    d.hidden(p,heading)?
+    d.routes(p,[])?
+    d.press(p,undo,"Enter")?
+    d.visible(p,hide)?
+    d.hover(p,card)?
+    d.click(p,hide)?
+    d.visible(p,undo)?
+    d.reload(p)?
+    d.exact_count(p,pw.button("Play Film"),1)?
+    d.hidden(p,heading)?
+    d.press(p,"internal:role=button[name=/^Film/]","Enter")?
+    let more = pw.button("More options for Film")
+    d.press(p,more,"Enter")?
+    d.press(p,pw.role("menuitem","Movie settings"),"Enter")?
+    let dialog = pw.role("dialog","Movie settings")
+    d.visible(p,dialog)?
+    d.key(p,"Escape")?
+    d.hidden(p,dialog)?
+    d.press(p,more,"Enter")?
+    d.press(p,pw.role("menuitem","Restore to Continue watching"),"Enter")?
+    d.click(p,pw.link("Home"))?
+    d.visible(p,hide)?
+    d.routes(p,[mock_code(path,403)])?
+    d.hover(p,card)?
+    d.click(p,hide)?
+    d.visible(p,pw.button("Try again"))?
+    d.exact_count(p,pw.button("Play Film"),0)?
+}
+
+priv fn deny_home(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    sign_in(mut d,p,ADMIN,false)?
+    let film = pw.button("Play Private")
+    let retry = pw.button("Try again")
+    d.visible(p,pw.text("Couldn’t load Home"))?
+    d.click(p,retry)?
+    d.visible(p,film)?
+    d.click(p,OPEN_SEARCH)?
+    d.routes(p,[mock_code(HOME_URL,403)])?
+    d.click(p,pw.link("Home"))?
+    d.visible(p,retry)?
+    d.exact_count(p,film,0)?
+    d.trace(p)?
+    d.routes(p,[mock_code(HOME_URL,503)])?
+    d.click(p,retry)?
+    d.observed(p,"requestFinished","GET",HOME_URL,1)?
+    d.enabled(p,retry,true)?
+    d.exact_count(p,film,0)?
+    d.routes(p,[mock_code(HOME_URL,401)])?
+    d.click(p,retry)?
+    d.visible(p,pw.label("Username"))?
+}

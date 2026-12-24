@@ -1,0 +1,282 @@
+namespace qa
+
+priv const BROWSER_ME:str = "/api/v1/auth/browser/session"
+
+priv fn logged_browser(mut d:pw.Driver, lab:Lab) -> pw.Page needs { std.sys.Clock } fails { wire.Error } {
+    let p = open_browser(mut d,lab,lab.config.project)?
+    sign_in(mut d,p,ADMIN,false)?
+    p
+}
+
+priv fn web_route(mut d:pw.Driver, lab:Lab, p:pw.Page, path:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.go(p,"${lab.origin}web$path")?
+}
+
+priv fn browser_users(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = new_library(lab,"Movies")?
+    let music = new_library(lab,"Music")?
+    create_library(mut d,lab,token,movies,"movies")?
+    create_library(mut d,lab,token,music,"music")?
+    let page = logged_browser(mut d,lab)?
+    web_route(mut d,lab,page,"/admin/users")?
+    let admin = within(pw.has(pw.role("row",""),pw.text("@admin")),pw.button("Edit"))
+    let download = "internal:role=switch[name=/^Can download/]"
+    let enabled = "internal:role=switch[name=/^Can sign in/]"
+    let save = pw.button("Save changes")
+    d.click(page,admin)?
+    d.visible(page,enabled)?
+    d.hidden(page,download)?
+    d.enter(page,"Display name","  ")?
+    d.enabled(page,save,false)?
+    d.activate(page,"Cancel")?
+    d.activate(page,"Add user")?
+    let add = within(pw.role("dialog","Add user"),pw.button("Add user"))
+    d.enabled(page,add,false)?
+    d.enter(page,"Username","viewer")?
+    d.enter(page,"Password",SECRET)?
+    d.routes(page,[pw.Rule {exact:"/api/v1/admin/libraries",method:"GET",count:1}])?
+    choose(mut d,page,"Library access","Selected libraries")?
+    let pending = d.hold_request(page,"")?
+    d.enabled(page,add,false)?
+    let result = d.forward(pending)?
+    result.require(200)?
+    d.fulfill(pending,result,"[{}]")?
+    d.visible(page,pw.role("alert",""))?
+    d.hidden(page,pw.text("This server has no libraries yet."))?
+    d.enabled(page,add,false)?
+    d.routes(page,[])?
+    d.activate(page,"Try again")?
+    d.click(page,pw.role("checkbox","Movies"))?
+    d.enabled(page,add,true)?
+    d.click(page,download)?
+    choose(mut d,page,"Role","Administrator")?
+    d.hidden(page,download)?
+    choose(mut d,page,"Role","User")?
+    d.checked_is(page,download,false)?
+    d.checked_is(page,pw.role("checkbox","Movies"),true)?
+    d.click(page,add)?
+    let row = pw.has(pw.role("row",""),pw.text("@viewer"))
+    let edit = within(row,pw.button("Edit"))
+    d.contains(page,row,"1 library")?
+    let viewer = login(mut d,lab,"viewer")?
+    expect_json(get(mut d,lab,viewer,"/auth/me")?,r#"{"canDownload":false}"#)?
+    check(id_of(only(get(mut d,lab,viewer,"/libraries")?)?)? == movies.id,"Incorrect library selection.")?
+    d.click(page,pw.role("link","Home"))?
+    d.routes(page,[pw.Rule {exact:"/api/v1/users",method:"GET",count:1}])?
+    d.click(page,pw.role("link","Users"))?
+    let stale = d.hold_request(page,"")?
+    d.click(page,edit)?
+    d.click(page,enabled)?
+    d.click(page,save)?
+    d.contains(page,row,"Disabled")?
+    d.release(stale)?
+    let _ = status(mut d,lab,viewer,"GET","/auth/me","",401)?
+    d.click(page,edit)?
+    d.click(page,enabled)?
+    d.click(page,download)?
+    choose(mut d,page,"Library access","All libraries")?
+    d.click(page,save)?
+    d.contains(page,row,"Active")?
+    let active = login(mut d,lab,"viewer")?
+    expect_json(get(mut d,lab,active,"/auth/me")?,r#"{"canDownload":true}"#)?
+    check(wire.elements(get(mut d,lab,active,"/libraries")?).len() == 2,"Library access was not restored.")?
+    let account = found(get(mut d,lab,token,"/users")?,"username","viewer")?
+    let id = id_of(account)?
+    d.click(page,edit)?
+    d.enter(page,"Display name","Edited name")?
+    let restrictions = wire.overlay(selected([music.id]),r#"{"isActive":false,"canDownload":false}"#)
+    edit_user(mut d,lab,token,id,restrictions)?
+    d.click(page,save)?
+    d.contains(page,row,"Edited name")?
+    let updated = found(get(mut d,lab,token,"/users")?,"id",id)?
+    expect_json(updated,restrictions)?
+    d.contains(page,row,"1 library")?
+    d.contains(page,row,"Disabled")?
+    let future = wire.overlay(updated,r#"{"libraryAccess":{"scope":"inherited"},"canCast":true}"#)
+    d.routes(page,[pw.Rule {exact:"/api/v1/users",method:"GET",action:"reply",text:"[$future]"}])?
+    web_route(mut d,lab,page,"/admin/users")?
+    d.contains(page,row,"Unknown access")?
+    d.enabled(page,edit,false)?
+    d.routes(page,[])?
+    d.reload(page)?
+    d.enabled(page,edit,true)?
+    d.click(page,edit)?
+    d.checked_is(page,download,false)?
+    d.checked_is(page,pw.role("checkbox","Music"),true)?
+    d.checked_is(page,pw.role("checkbox","Movies"),false)?
+    d.activate(page,"Cancel")?
+    d.close(page.context)?
+}
+
+priv fn log_out(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,".account-trigger")?
+    d.click(p,sign_out_button())?
+    d.activate(p,"Sign out")?
+    d.visible(p,pw.label("Username"))?
+}
+
+priv fn session_cookie(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let cookie = found(d.cookies(p.context)?,"name","lumen_session")?
+    expect_json(cookie,r#"{"httpOnly":true,"sameSite":"Strict","path":"/api"}"#)?
+    let secret = wire.text(cookie,"value")
+    check(!secret.is_empty(),"Missing browser session.")?
+    secret
+}
+
+priv fn settings_categories() -> str {
+    within(settings_panel(),within(pw.role("navigation","Settings"),pw.role("button","")))
+}
+
+priv fn browser_tabs(mut d:pw.Driver, lab:Lab, p:pw.Page, secret:str) needs { std.sys.Clock } fails { wire.Error } {
+    for source in [pw.document().get("cookie"),pw.global().get("localStorage"),pw.global().get("sessionStorage")] {
+        check(!d.evaluate(p,source)?.contains(secret),"The viewer's session is readable by page scripts.")?
+    }
+    let nav = pw.role("navigation","Primary")
+    for route in ["search","settings","admin","admin/health","admin/users","admin/jobs","library"] {
+        web_route(mut d,lab,p,"/$route")?
+        d.visible(p,nav)?
+        d.reload(p)?
+        d.visible(p,pw.first(".page"))?
+    }
+    web_route(mut d,lab,p,"/downloads")?
+    d.visible(p,pw.text("Downloads need the desktop app"))?
+    d.exact_count(p,pw.link("Downloads"),0)?
+    web_route(mut d,lab,p,"/search")?
+    open_settings(mut d,p,"Playback")?
+    d.text_list(p,settings_categories(),["Playback","About","General","Transcoding"])?
+    setting_tab(mut d,p,"About")?
+    let version = wire.text(get(mut d,lab,"","/server")?,"serverVersion")
+    for key in ["App","Server"] { d.text_is(p,settings_value(key),version)? }
+    d.exact_count(p,within(settings_panel(),pw.text("MPV")),0)?
+    setting_tab(mut d,p,"General")?
+    d.visible(p,within(settings_panel(),pw.button("Rename…")))?
+    d.key(p,"Escape")?
+    d.exact_count(p,settings_panel(),0)?
+    check(d.url(p).ends_with("/web/search"),"Closing settings did not restore the page underneath.")?
+    let second = d.tab(p.context)?
+    web_route(mut d,lab,second,"/settings")?
+    d.visible(second,nav)?
+    web_route(mut d,lab,p,"/settings")?
+    log_out(mut d,p)?
+    for tab in [p.clone(),second] { d.visible(tab,pw.role("heading","Sign in"))? }
+}
+
+priv fn stale_validation(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str, old:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.routes(p,[pw.Rule {exact:BROWSER_ME,count:1}])?
+    let call = pw.global().method("fetch",[wire.quote(BROWSER_ME)]).awaited().get("status")
+    let ticket = d.start_binding(p,call)?
+    let earlier = d.hold_request(p,"")?
+    let response = d.forward(earlier)?
+    response.require(401)?
+    let second = d.tab(p.context)?
+    web_route(mut d,lab,second,"/")?
+    sign_in(mut d,second,ADMIN,false)?
+    let current = session_cookie(mut d,second)?
+    check(old != current,"The new tab reused a revoked session.")?
+    d.fulfill(earlier,response,response.text()?)?
+    check(d.binding_result(ticket)? == "401","The stale request did not reach the tab.")?
+    check(session_cookie(mut d,p)? == current,"The stale response erased the newer cookie.")?
+    d.routes(p,[])?
+    d.reload(p)?
+    d.visible(p,pw.role("navigation","Primary"))?
+    let _ = create_viewer(mut d,lab,token,"visitor","{}")?
+    log_out(mut d,second)?
+    d.visible(p,pw.role("heading","Sign in"))?
+    sign_in(mut d,second,"visitor",false)?
+    d.reload(p)?
+    d.visible(p,pw.role("navigation","Primary"))?
+    d.exact_count(p,pw.link("Administration"),0)?
+    for route in ["/admin","/admin/health","/admin/users","/admin/jobs"] {
+        web_route(mut d,lab,p,route)?
+        d.visible(p,pw.text("Administrator access required"))?
+        d.exact_count(p,primary("Users"),0)?
+    }
+    for path in ["/api/v1/admin/","/api/v1/users","/api/v1/metadata"] {
+        check(d.times(p,"request","GET",path) == 0,"Viewer requested an administrator resource at $path.")?
+    }
+    open_settings(mut d,p,"Playback")?
+    d.exact_count(p,within(settings_panel(),pw.text("Server")),0)?
+    d.text_list(p,settings_categories(),["Playback","About"])?
+}
+
+priv fn browser_session(mut d:pw.Driver, lab:Lab, scenario:str) needs { std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let p = logged_browser(mut d,lab)?
+    let cookie = session_cookie(mut d,p)?
+    if scenario == "tabs" {
+        browser_tabs(mut d,lab,p,cookie)?
+    } else if scenario == "cancel" {
+        let user = get(mut d,lab,token,"/auth/me")?
+        let inactive = wire.overlay(user,r#"{"isActive":false}"#)
+        let stale = "{\"user\":$inactive,\"expiresAtMs\":4102444800000}"
+        d.routes(p,[pw.Rule {exact:BROWSER_ME,action:"reply",text:stale}])?
+        d.reload(p)?
+        d.visible(p,pw.role("heading","Cannot connect to the server"))?
+        d.exact_count(p,pw.role("navigation","Primary"),0)?
+        check(session_cookie(mut d,p)? == cookie,"An invalid response erased a valid cookie.")?
+        d.routes(p,[pw.Rule {exact:BROWSER_ME,skip:1,count:1}])?
+        d.activate(p,"Retry")?
+        let pending = d.hold_request(p,"")?
+        d.visible(p,pw.role("heading","Reconnecting…"))?
+        d.activate(p,"Cancel")?
+        d.visible(p,pw.role("heading","Choose a server"))?
+        for text in ["Add server","Back"] { d.exact_count(p,pw.button(text),0)? }
+        d.release(pending)?
+        d.routes(p,[])?
+        d.click(p,pw.first(".server-row-open"))?
+        d.visible(p,pw.role("navigation","Primary"))?
+    } else {
+        let origin = lab.origin.strip_suffix("/") ?? lab.origin
+        browser_auth(mut d,lab,"logout","{}",origin,true,"lumen_session=$cookie")?.require(200)?
+        if scenario == "revoked" {
+            d.reload(p)?
+            d.visible(p,pw.role("heading","Sign in"))?
+            sign_in(mut d,p,ADMIN,false)?
+            check(session_cookie(mut d,p)? != cookie,"The browser reused a revoked session.")?
+        } else { stale_validation(mut d,lab,p,token,cookie)? }
+    }
+    d.close(p.context)?
+}
+
+priv fn switch_browser_account(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Private.mp4"])?
+    let shared = library(mut d,lab,token,"shows",["Serial/Season 1/Serial S01E01.mp4"])?
+    let _ = create_viewer(mut d,lab,token,"visitor",selected([shared.id]))?
+    let p = logged_browser(mut d,lab)?
+    let navigation = pw.global().get("performance").get("timeOrigin")
+    let loaded = d.evaluate(p,navigation)?
+    let checkbox = pw.role("checkbox","Unwatched")
+    d.visible(p,pw.link("movies"))?
+    d.click(p,primary("shows"))?
+    d.check(p,checkbox,true)?
+    d.click(p,primary("movies"))?
+    check(!d.checked(p,checkbox)?,"Two libraries shared a filter preference.")?
+    d.routes(p,[pw.Rule {prefix:"/api/v1/search?",count:1}])?
+    d.click(p,"internal:role=link[name=/^Search/]")?
+    d.fill(p,pw.role("textbox","Search your libraries"),"Private")?
+    let earlier = d.hold_request(p,"")?
+    let pending = d.forward(earlier)?
+    expect_json(pending.json()?,r#"{"items":[{"title":"Private"}]}"#)?
+    log_out(mut d,p)?
+    sign_in(mut d,p,"visitor",false)?
+    d.fulfill(earlier,pending,pending.text()?)?
+    d.exact_count(p,pw.link("movies"),0)?
+    d.exact_count(p,pw.button("Play Private"),0)?
+    d.click(p,primary("shows"))?
+    check(!d.checked(p,checkbox)?,"A visitor inherited the administrator’s filters.")?
+    let _ = api(mut d,lab,token,"PATCH","/libraries/${movies.id}",r#"{"name":"Renamed catalog"}"#)?
+    log_out(mut d,p)?
+    d.routes(p,[pw.Rule {exact:"/api/v1/libraries",count:1}])?
+    sign_in(mut d,p,ADMIN,false)?
+    let next = d.hold_request(p,"")?
+    let reply = d.forward(next)?
+    d.exact_count(p,pw.link("movies"),0)?
+    d.fulfill(next,reply,reply.text()?)?
+    d.visible(p,primary("Renamed catalog"))?
+    d.click(p,primary("shows"))?
+    check(d.checked(p,checkbox)?,"The viewer’s library filter was lost.")?
+    check(d.evaluate(p,navigation)? == loaded,"Switching accounts reloaded the page.")?
+    d.close(p.context)?
+}

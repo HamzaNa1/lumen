@@ -1,0 +1,188 @@
+namespace build
+
+priv const TEST_HELP:str = """
+    Usage: lumen-build test <source|server|desktop> <project> <scenario|suite/name>... [--no-build] [--shard 1/2] [--repeat 2] [--trace]
+           lumen-build test <source|server|desktop> <project> --list | --all
+    Projects: api, chromium, firefox, webkit, native, tooling
+    """
+priv const DRIVER:str = "tests/node_modules/playwright/cli.js"
+priv const WEIGHTS:str = "tests/e2e/durations.json"
+
+priv fn in_dir(dir:str, args:Vec<str>) needs { std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.argv_command(args)
+    cmd.cwd = dir.clone()
+    host.inherit(move cmd)?
+}
+
+priv fn install_node(dir:str) needs { std.sys.Process } fails { wire.Error } {
+    let args:Vec<str> = []
+    if host.windows() { args.append_move(["cmd.exe","/d","/c"]) }
+    args.append_move(["npm","ci","--ignore-scripts","--no-fund","--no-audit","--workspaces=false"])
+    in_dir(dir,args)?
+}
+
+priv fn electron_runtime(dir:str) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let path = std.path.join(dir,"apps/desktop")
+    if !host.file(std.path.join(path,"node_modules/electron/path.txt")) {
+        in_dir(path,["node","node_modules/electron/install.js"])?
+    }
+}
+
+priv fn setup(args:Vec<str>) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    if args.len() == 2 && args[1] == "desktop" {
+        install_node("apps/desktop")?
+        electron_runtime(".")?
+        return
+    }
+    if args.len() < 2 || args[1] != "test" { fail wire.bad("Use setup desktop or setup test [--with-deps] [chromium] [firefox] [webkit].") }
+    let browsers:Vec<str> = ["node",DRIVER.clone(),"install","--only-shell"]
+    let deps = args.len() > 2 && args[2] == "--with-deps"
+    if deps && host.linux() { browsers.push("--with-deps") }
+    let from = if deps { 3u64 } else { 2u64 }
+    for i in from..args.len() {
+        let engine = args[i]
+        if !wire.one_of(engine,["chromium","firefox","webkit"]) { fail wire.bad("Unknown browser $engine.") }
+        browsers.push(engine.clone())
+    }
+    install_node("tests")?
+    if args.len() > from { host.run(browsers)? }
+}
+
+priv fn test_clock() needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    wasm("counterpart","counterpart")?
+    host.write("out/counterpart.mjs",module_loader(["node:child_process","node:fs","node:readline"],"./counterpart.wasm"))?
+}
+
+priv fn prepare_tests(project:str, product_name:str) needs { Hash,std.sys.Process,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    if host.windows() { fail wire.bad("Build the Windows test bundle on Linux with windows and windows-test, then use --no-build.") }
+    if project == "native" && product_name != "server" {
+        desktop()?
+        test_desktop()?
+        compile("installer.main","out/lumen-installer",false)?
+        if host.linux() { compile("video.main","out/Lumen Video Helper",false)? }
+        if host.macos() && !host.file("$RESOURCES/$CHECKSUMS") { bundle_native()? }
+    } else if product_name != "desktop" { web()? }
+    if project != "api" { test_browser()? }
+    if product_name != "desktop" {
+        if project == "api" { server(true,false)? }
+        server(true,true)?
+    } else {
+        if !http_ready() { http_library()? }
+        test_clock()?
+    }
+    if project == "native" && product_name == "server" { test_desktop()? }
+    compile("qa.main","out/lumen-test",true)?
+}
+
+priv fn counterpart(product_name:str, project:str) -> str {
+    if product_name == "desktop" && (project == "api" || project == "native") { "server" }
+    else if product_name == "server" && project == "native" { "desktop" }
+    else { "" }
+}
+
+priv fn release_tree(side:str, dir:str) needs { std.sys.Process,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let tag = last_tag(side,host.capture(["git","tag","--list"])?.split("\n"),false)
+    if tag.is_empty() { fail wire.bad("Fetch the release tags before checking the $side counterpart.") }
+    host.output("Checking compatibility with $tag")
+    let archive = std.path.join(dir,"source.tar")
+    host.run(["git","archive","--format=tar","--output=$archive","refs/tags/$tag"])?
+    in_dir(dir,["tar","-xf","source.tar"])?
+    host.remove_file(archive)?
+    if host.file(std.path.join(dir,"workspace.blood")) {
+        if side == "desktop" {
+            in_dir(dir,["blood","run","build.main","--","setup","desktop"])?
+            in_dir(dir,["blood","run","build.main","--","desktop"])?
+            if host.macos() { in_dir(dir,["blood","run","build.main","--","native"])? }
+        } else {
+            in_dir(dir,["blood","run","build.main","--","web"])?
+            in_dir(dir,["blood","run","build.main","--","fixture"])?
+        }
+        return
+    }
+    // Releases through desktop 0.0.53 and server 0.0.51 own their Bun dependency tree.
+    in_dir(dir,["bun","install","--frozen-lockfile"])?
+    if side == "desktop" {
+        electron_runtime(dir)?
+        in_dir(dir,["bun","run","--cwd","apps/desktop","build"])?
+    } else { in_dir(dir,["bun","run","build:web"])? }
+}
+
+priv fn scratch() -> str needs { std.sys.Random,std.sys.Fs,std.sys.Env } fails { wire.Error } {
+    let dir = std.path.join(std.sys.temp_dir(),"lumen-${host.suffix()?}")
+    if host.exists(dir) { fail wire.internal("Temporary directory already exists.") }
+    host.ensure_dir(dir)?
+    std.path.resolve(dir) ?? { fail wire.internal("Cannot resolve $dir.") }
+}
+
+priv fn run_tooling(args:Vec<str>, product_name:str) needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Stdio,Hash,std.sys.Random } fails { wire.Error } {
+    let groups:Vec<str> = ["build","selection","signal","pw","wire","client","metrics"]
+    if product_name != "desktop" { groups.append_move(["net","db","server","ctl","stream","bench"]) }
+    if args.len() == 4 && args[3] == "--list" { host.output(std.text.join(groups,"\n")); return }
+    let tests:Vec<str> = ["blood","test"]
+    if args.len() == 4 && args[3] == "--all" {
+        for name in groups { tests.push("$name.*") }
+    } else {
+        for i in 3..args.len() {
+            if !groups.contains(args[i]) { fail wire.bad("Unknown $product_name tooling group ${args[i]}.") }
+            tests.push("${args[i]}.*")
+        }
+    }
+    if (tests.contains("net.*") || tests.contains("server.*") || tests.contains("bench.*")) && !http_ready() { http_library()? }
+    host.run(tests)?
+    if tests.contains("build.*") {
+        let builder = std.sys.Process.self_path() ?? { fail wire.internal("Cannot find the build tool.") }
+        compile("cli_test.main","out/cli-test",true)?
+        host.run(["out/cli-test",builder])?
+    }
+}
+
+priv fn run_tests(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env } fails { wire.Error } {
+    if args.len() < 4 { fail wire.bad(TEST_HELP) }
+    let subject = args[1]
+    let project = args[2]
+    if subject != "source" { product(subject)? }
+    if project == "tooling" { run_tooling(args,subject)?; return }
+    let options:Vec<str> = [project.clone(),"--product",subject.clone()]
+    for i in 3..args.len() {
+        if args[i] == "--no-build" { continue }
+        if args[i] == "--product" { fail wire.bad(TEST_HELP) }
+        options.push(args[i].clone())
+    }
+    let q = selection.parse(options)?
+    let cases = selection.plan(q,if q.total > 1 {host.read(WEIGHTS)?} else {"{}"})?
+    if q.list {
+        for c in cases { host.output("$project / ${c.name} (${c.suite})") }
+        return
+    }
+    if cases.is_empty() {
+        if !q.changes.is_empty() || q.total > 1 { host.output("No matching $project scenarios on this shard."); return }
+        fail wire.bad("No $project scenarios for $subject.")
+    }
+    if !host.file(DRIVER) { fail wire.bad("Run setup test before using Playwright.") }
+    if project == "native" && subject != "server" {
+        if !host.file("apps/desktop/node_modules/electron/install.js") { fail wire.bad("Run setup desktop before testing the desktop.") }
+        electron_runtime(".")?
+    }
+    if !args.contains("--no-build") { prepare_tests(project,subject)? }
+    let program = host.exe("out/lumen-test")
+    if !host.file(program) { fail wire.bad("Missing $program. Build the runner first.") }
+    let argv:Vec<str> = if host.macos() { ["caffeinate","-di",program.clone()] } else { [program.clone()] }
+    argv.append_move(move options)
+    let cmd = std.sys.argv_command(argv)
+    let side = counterpart(subject,project)
+    let temp = scratch()?
+    defer { host.remove_temp(temp) ?? { std.sys.Stdio.eprintln("Could not remove $temp.") } }
+    if !side.is_empty() { release_tree(side,temp)? }
+    let server = if side == "server" { temp.clone() } else { "" }
+    let desktop = if side == "desktop" { temp.clone() } else { "" }
+    cmd.env = .Some(host.extend_environment(["LUMEN_TEST_RELEASED_SERVER=$server","LUMEN_TEST_RELEASED_DESKTOP=$desktop"]))
+    host.inherit(move cmd)?
+}
+
+test "release checks use only the opposite product's files, and portable server checks need no Electron" {
+    assert counterpart("desktop","native") == "server"
+    assert counterpart("server","native") == "desktop"
+    assert counterpart("desktop","api") == "server"
+    for project in selection.PROJECTS { assert counterpart("source",project).is_empty() }
+    for project in ["api","chromium","webkit","firefox"] { assert counterpart("server",project).is_empty() }
+}

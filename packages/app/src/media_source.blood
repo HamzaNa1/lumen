@@ -1,0 +1,151 @@
+namespace app
+
+@derive(Copy)
+priv struct BufferState {
+    format: i64 = 0
+    appended: Option<client.Piece> = .None
+    trim: i64 = -1
+    repairs: i64 = 0
+}
+
+priv fn lane(kind: str) -> js.Value needs { js.Host } { js.roots().get("media-$kind") }
+
+priv fn add_buffer(p: Player, kind: str, mime: str) -> bool needs { js.Host } {
+    let source = source_node().call("addSourceBuffer",[js.text(mime)])
+    if !source.ok() { return false }
+    source.listen("error",HLS_EVENT,p.token)
+    source.listen("updateend",HLS_EVENT,p.token)
+    js.roots().set("media-$kind",source)
+    true
+}
+
+priv fn prepare_buffers(mut a: App) needs { js.Host } {
+    if !a.player.hls.opened || !a.player.hls.worker || a.player.hls.schedule.count == 0 || lane("video").ok() { return }
+    js.clear(a.player.hls.deadline)
+    source_node().set("duration",js.number(a.player.duration.to_f64()/1000.0))
+    if !add_buffer(a.player,"video","video/mp4; codecs=\"avc1.4d4028\"") ||
+        (a.player.hls.variants.audio && !add_buffer(a.player,"audio","audio/mp4; codecs=\"mp4a.40.2\"")) {
+        adaptive_failure(mut a)
+        return
+    }
+    pump_buffers(mut a)
+}
+
+priv fn window_contains(ranges: js.Value, time: f64) -> bool needs { js.Host } {
+    for i in 0..ranges.get("length").int() {
+        if ranges.call("start",[js.int(i)]).num() <= time && ranges.call("end",[js.int(i)]).num() > time { return true }
+    }
+    false
+}
+
+priv fn remove_buffer(key: str, start: i64, end: i64) -> bool needs { js.Host } {
+    if end <= start { return false }
+    lane(key).attempt("remove",[js.number(start.to_f64()/1000.0),js.number(end.to_f64()/1000.0)])
+}
+
+priv fn next_fragment(mut a: App, key: str) -> bool needs { js.Host } {
+    let sb = lane(key)
+    if !sb.ok() || sb.get("updating").yes() || source_node().str("readyState") == "closed" { return false }
+    let schedule = a.player.hls.schedule
+    let pos = a.player.position
+    let first = schedule.index(pos)
+    let pending = a.player.hls.pending.find_index(|r| r.kind == key)
+    if pending is .Some(i) {
+        let index = a.player.hls.pending[i].index
+        if index >= first && index <= first+10 { return false }
+        let f = a.player.hls.pending.swap_remove(i) ?? { return false }
+        end_fragment(f,true)
+    }
+    let video_track = key == "video"
+    let current = if video_track { a.player.hls.video } else { a.player.hls.audio }
+    if current.appended.is_some() { return false }
+    let ranges = sb.get("buffered")
+    let length = ranges.get("length").int()
+    if video_track && a.player.hls.cut >= 0 {
+        let cut = a.player.hls.cut
+        a.player.hls.cut = -1
+        if cut > pos+wire.PIECE_MS && remove_buffer(key,cut,schedule.duration+1000) {
+            a.player.held.retain(|p| p.start < cut)
+            return false
+        }
+    }
+    if length > 0 {
+        let earliest = client.media_clock(ranges.call("start",[js.int(0)]).num())
+        let last = client.media_clock(ranges.call("end",[js.int(length-1)]).num())
+        let keep = if current.repairs > 0 { 1i64 } else { 6 }
+        let cut = (first-keep)*wire.PIECE_MS
+        if cut > 0 && earliest+100 < cut && current.trim != cut && remove_buffer(key,0,cut) {
+            if video_track { a.player.hls.video.trim = cut; a.player.held.retain(|p| p.start >= cut) }
+            else { a.player.hls.audio.trim = cut }
+            return false
+        }
+        let until = (first+11)*wire.PIECE_MS
+        if last > until+5000 && remove_buffer(key,until,last+1000) {
+            if video_track { a.player.held.retain(|p| p.start < until) }
+            return false
+        }
+    }
+    for i in first..first+10 {
+        if i >= schedule.count { return true }
+        let midpoint = ((i*wire.PIECE_MS+schedule.end(i)).to_f64()/2000.0)
+        if window_contains(ranges,midpoint) { continue }
+        // Future segments must not take bandwidth from a missing audio or video counterpart.
+        if a.player.hls.variants.audio && i > first {
+            let other = lane(if video_track { "audio" } else { "video" }).get("buffered")
+            let previous = ((i-1)*wire.PIECE_MS+schedule.end(i-1)).to_f64()/2000.0
+            if !window_contains(other,previous) { return false }
+        }
+        let height = if video_track { a.player.loading } else { 0 }
+        request_fragment(mut a,Fragment {kind:key.clone(),index:i,height})
+        return false
+    }
+    false
+}
+
+priv fn pump_buffers(mut a: App) needs { js.Host } {
+    if a.desktop || !a.player.adaptive || !a.player.attached || !lane("video").ok() { return }
+    let video_done = next_fragment(mut a,"video")
+    let audio_done = !a.player.hls.variants.audio || next_fragment(mut a,"audio")
+    if video_done && audio_done && a.player.duration-a.player.position < 8000 && source_node().str("readyState") == "open" {
+        source_node().run("endOfStream",[])
+    }
+}
+
+priv fn append_fragment(mut a: App, response: js.Value) needs { js.Host } {
+    let id = response.get("id").int()
+    let i = a.player.hls.pending.find_index(|r| r.id.to_i64() == id) ?? { return }
+    let f = a.player.hls.pending.swap_remove(i) ?? { return }
+    end_fragment(f,false)
+    let bytes = response.get("buffer")
+    if !bytes.ok() || bytes.get("byteLength").int() <= 0 { adaptive_failure(mut a); return }
+    let picture = f.kind == "video"
+    let sb = lane(f.kind)
+    if !sb.attempt("appendBuffer",[bytes]) {
+        let repairs = if picture { a.player.hls.video.repairs } else { a.player.hls.audio.repairs }
+        if repairs > 0 { adaptive_failure(mut a); return }
+        if picture { a.player.hls.video.repairs = 1 } else { a.player.hls.audio.repairs = 1 }
+        pump_buffers(mut a)
+        return
+    }
+    let piece = client.Piece { start:f.index*wire.PIECE_MS,height:f.height }
+    if picture { a.player.hls.video.appended = .Some(piece) }
+    else { a.player.hls.audio.appended = .Some(piece) }
+}
+
+priv fn buffer_updated(mut a: App, key: str) needs { js.Host } {
+    if key == "video" {
+        if a.player.hls.video.appended is .Some(piece) {
+            a.player.held.retain(|x| x.start != piece.start)
+            if a.player.held.len() >= 128 { a.player.held.drop_front(1) }
+            a.player.hls.video.format = piece.height
+            a.player.held.push(piece)
+            a.player.hls.video.appended = .None
+            a.player.hls.video.repairs = 0
+        }
+    } else if a.player.hls.audio.appended.is_some() {
+        a.player.hls.audio.format = 1
+        a.player.hls.audio.appended = .None
+        a.player.hls.audio.repairs = 0
+    }
+    adapt(mut a)
+}

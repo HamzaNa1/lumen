@@ -1,0 +1,211 @@
+namespace app
+
+priv const MATCH_PROGRESS: u32 = 17
+
+priv struct Match {
+    query: str = ""
+    candidate: str = ""
+    group: str = ""
+    order_edited: bool = false
+    run: str = ""
+    state: str = ""
+}
+
+priv fn match_path(a: App) -> str {
+    let name = if a.category == "Match" { "match" } else { "episode-order" }
+    let query = if a.category == "Match" && !a.metadata.query.is_empty() { "?query=${wire.component(a.metadata.query)}" } else { "" }
+    "/items/${a.dialog_id}/$name$query"
+}
+
+priv fn prepare_match(mut a: App) needs { js.Host } {
+    if !a.admin() || a.dialog != "item" || !wire.flag(details_for(a,a.dialog_id),"metadataProviderConfigured") { return }
+    let path = match_path(a)
+    load(mut a,path,path)
+}
+
+priv struct MatchOption {
+    id: str
+    title: str
+    label: str
+    description: str
+    image: str = ""
+}
+
+priv fn match_option(option: MatchOption, current: str, value: str, busy: bool) -> str {
+    let poster_html = if option.image.starts_with("data:image/") { "<span class='match-poster'><img alt='' src='${h(option.image)}'></span>" } else { "" }
+    let badge = if option.id == current { "<span class='settings-choice-badge'>Current</span>" } else { "" }
+    """
+    <li><button type="button" class="settings-choice" aria-pressed="${option.id == value}" ${action("select-match",option.id)}${disabled(busy)}>
+        $poster_html<span class="settings-choice-text">
+            <span class="settings-choice-title">${h(option.title)}$badge</span>
+            <span class="settings-choice-meta">${h(option.label)}</span>
+            <span class="settings-choice-description">${h(option.description)}</span>
+        </span>${icon(.Check,16)}</button></li>
+    """
+}
+
+priv fn item_settings(a: App) -> str {
+    let data = details_for(a,a.dialog_id)
+    let item = wire.field(data,"item")
+    let title = wire.text(item,"title")
+    let show = wire.text(item,"kind") == "show"
+    let label = if show { "Show settings" } else { "Movie settings" }
+    if !wire.flag(data,"metadataProviderConfigured") {
+        let start = empty(.KeyRound,"TMDb is not set up","Add a TMDb API key in Libraries to look up metadata and artwork.",button("Open Libraries","navigate",Button {id:"/admin",style:"primary"}))
+        return modal(Dialog {title:label,description:title,style:"item-settings-dialog"},start)
+    }
+    let matching = a.category == "Match"
+    let mode = if matching { "TMDb match" } else { "Episode order" }
+    let tabs = ""
+    if show {
+        tabs = """
+            <div class="item-settings-tabs"><div class="segmented" role="tablist" aria-label="Settings">
+                ${segment("TMDb match","match-tab","Match",matching)}
+                ${segment("Episode order","match-tab","Order",!matching)}
+            </div></div>
+        """
+    }
+    let path = match_path(a)
+    let result = a.data(path)
+    let busy = a.waiting("load",path) || a.waiting("save","match:${a.dialog_id}") || a.metadata.state == "running"
+    let err = a.issue(path)
+    let body = ""
+    let options = ""
+    let save = ""
+    let ready = false
+    if matching {
+        let current = wire.text(result,"tmdbId")
+        let chosen = if a.metadata.candidate.is_empty() { current.clone() } else { a.metadata.candidate.clone() }
+        let query = if a.metadata.query.is_empty() { title.clone() } else { a.metadata.query.clone() }
+        let candidates = wire.elements(wire.field(result,"candidates"))
+        let note = if result.is_empty() { "" } else if current.is_empty() { " Nothing is matched yet." }
+            else if candidates.any(|c| wire.text(c,"tmdbId") == current) { "" }
+            else { " Currently matched to TMDb ${h(current)}." }
+        body = """
+            <p class="item-settings-intro">Details and artwork come from the TMDb title you pick.$note</p>
+            <form class="match-search" data-form="match">
+                ${field("Title or TMDb ID","query",Field {value:query,attrs:"required maxlength='200'"})}
+                ${submit("Search","secondary",busy)}
+            </form>
+            """
+        for candidate in candidates {
+            let id = wire.text(candidate,"tmdbId")
+            let name = client.joined([wire.text(candidate,"title"),client.year(candidate)])
+            options.push(match_option(MatchOption {
+                id,title:name,label:"TMDb $id",description:wire.text(candidate,"overview"),image:wire.text(candidate,"posterUrl")
+            },current,chosen,busy))
+        }
+        if !result.is_empty() && options.is_empty() { body.push("<p>No matches found. Try the title or its TMDb ID.</p>") }
+        ready = chosen != current && !chosen.is_empty() && candidates.any(|c| wire.text(c,"tmdbId") == chosen)
+        save = "Use this match"
+    } else {
+        save = "Save order"
+        body = "<p class='item-settings-intro'>Choose the order that matches your season folders. Your files and episode numbers stay the same.</p>"
+        if !result.is_empty() {
+            let current = wire.text(result,"groupId")
+            let chosen = if a.metadata.order_edited { a.metadata.group.clone() } else { current.clone() }
+            let groups = wire.elements(wire.field(result,"groups"))
+            options.push(match_option(MatchOption {
+                id:"",title:"Default order",label:"TMDb",description:"The season and episode numbers listed by TMDb."
+            },current,chosen,busy))
+            for order in groups {
+                options.push(match_option(MatchOption {
+                    id:wire.text(order,"id"),title:wire.text(order,"name"),label:wire.text(order,"type"),description:wire.text(order,"description")
+                },current,chosen,busy))
+            }
+            if !current.is_empty() && !groups.any(|g| wire.text(g,"id") == current) {
+                options.push(match_option(MatchOption {
+                    id:current.clone(),title:"Saved order",label:"Unavailable",
+                    description:"TMDb no longer offers this order. Choose another before refreshing."
+                },current,chosen,true))
+            } else if groups.is_empty() {
+                body.push("<p class='item-settings-note'>No alternate orders are available for this show.</p>")
+            }
+            ready = chosen.is_empty() || groups.any(|g| wire.text(g,"id") == chosen)
+        }
+    }
+    let msg = match a.metadata.state {
+        "running" => "Saved. Refreshing details from TMDb…", "succeeded" => "Details refreshed.",
+        "failed" => "Saved, but the refresh could not finish. Check the Job log for details.", _ => ""
+    }
+    let retry_btn = if err.is_empty() { "" } else { button("Retry","match-retry",Button {}) }
+    let panel = """
+        $tabs<section class="item-settings-panel" aria-label="$mode">
+            <div class="item-settings-body">$body${alert(err)}${alert(a.form_error)}
+            <ul class="settings-choices" aria-label="$mode">$options</ul></div>
+            <footer class="item-settings-footer"><p role="status" class="item-settings-status">$msg</p>
+            <div class="item-settings-actions">$retry_btn
+            <button type="button" class="button button-primary" data-act="save-match"${disabled(!ready || busy || !err.is_empty())}>$save</button></div></footer>
+        </section>
+        """
+    modal(Dialog {title:label,description:title,style:"item-settings-dialog is-configured"},panel)
+}
+
+priv fn match_action(mut a: App, act: str, choice: str) -> bool needs { js.Host } {
+    if !a.admin() || a.dialog != "item" { return false }
+    match act {
+        "match-retry" | "match-search" => {
+            if act == "match-search" {
+                a.metadata.query = input("query")
+                a.metadata.candidate = ""
+            }
+            let path = match_path(a)
+            update(mut a,path,path)
+        },
+        "match-tab" => { a.category = choice.clone() },
+        "select-match" => {
+            if a.category == "Match" { a.metadata.candidate = choice.clone() }
+            else { a.metadata.group = choice.clone(); a.metadata.order_edited = true }
+            a.form_error = ""
+        },
+        "save-match" => {
+            let id = a.dialog_id.clone()
+            let data = a.data(match_path(a))
+            if a.category == "Match" {
+                send(mut a,"match:$id",.Put,"/items/$id/match","{\"tmdbId\":${wire.quote(a.metadata.candidate)}}")
+            } else {
+                let group = if a.metadata.order_edited { a.metadata.group.clone() } else { wire.text(data,"groupId") }
+                send(mut a,"match:$id",.Put,"/items/$id/episode-order","{\"tmdbSeriesId\":${wire.quote(wire.text(data,"tmdbSeriesId"))},\"groupId\":${wire.nullable(group)}}")
+            }
+        },
+        _ => { return false }
+    }
+    true
+}
+
+priv fn match_poll(mut a: App) needs { js.Host } {
+    if a.phase != "ready" || a.metadata.run.is_empty() || a.metadata.state != "running" { return }
+    let id = a.metadata.run.clone()
+    if !a.waiting("match-run",id) { request(mut a,"match-run",id,.Get,"/scans/$id","") }
+}
+
+priv fn match_result(mut a: App, r: Request, body: str) needs { js.Host } {
+    if r.kind == "save" {
+        let id = r.key.strip_prefix("match:") ?? { return }
+        let visible = a.dialog == "item" && id == a.dialog_id
+        if !r.ok() {
+            if visible { a.form_error = r.message(body) }
+            else { a.error = r.message(body) }
+            return
+        }
+        let prefix = "/items/$id/"
+        cancel_requests(mut a,|req| req.kind == "load" && req.key.starts_with(prefix))
+        a.cache.clear(prefix)
+        if !visible && a.dialog == "item" { return }
+        a.metadata.candidate = ""
+        a.metadata.order_edited = false
+        a.metadata.group = ""
+        let run = wire.text(body,"runId")
+        a.metadata.run = run
+        a.metadata.state = "running"
+        match_poll(mut a)
+    } else if a.metadata.run == r.key {
+        let status = wire.text(body,"status")
+        if status == "queued" || status == "running" { let _ = js.timer(MATCH_PROGRESS,0,1000); return }
+        a.metadata.state = if status == "succeeded" { "succeeded" } else { "failed" }
+        cancel_requests(mut a,|req| client.refresh_key(req.key,.Catalog))
+        a.cache.clear("/items?")
+        a.cache.clear("/search?")
+        a.refresh = true
+    }
+}

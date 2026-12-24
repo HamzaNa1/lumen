@@ -1,0 +1,125 @@
+namespace server
+
+priv fn retry_after(attempt: i64) -> i64 {
+    match attempt {
+        1 => 2000, 2 => 4000, 3 => 8000, 4 => 16000, 5 => 32000, _ => 60000
+    }
+}
+
+priv fn watcher_work(conn: db.Connection, job: db.Row, now: i64, started:u64, stop:Shutdown) needs { net.Http,db.Native, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { wire.Error } {
+    if job.get("kind") != "library-watcher" { fail wire.internal("Unsupported job kind") }
+    let remaining = job.int("lease_expires_at_ms") - now
+    if remaining <= 0 { fail wire.conflict("Library check exceeded its lease") }
+    let margin = if remaining < 50000 { remaining/10 } else { 5000 }
+    check_libraries(conn,job,now,ScanBudget { stop,deadline:started + (remaining-margin).to_u64()*1000000 })?
+}
+
+priv fn check_libraries(conn:db.Connection, job:db.Row, now:i64, limit:ScanBudget) needs { net.Http,db.Native,std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    for lib in conn.values("""
+        SELECT l.id FROM libraries l WHERE l.is_enabled AND NOT EXISTS
+        (SELECT 1 FROM scan_runs r WHERE r.library_id=l.id AND r.status IN ('queued','running')) ORDER BY l.id
+    """,[])? {
+        reconcile(conn,lib,job,now,limit)?
+    }
+}
+
+priv fn run_watcher(conn: db.Connection, cfg: Config, now: i64) -> bool needs { net.Http,db.Native, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { wire.Error } {
+    let started = std.sys.Clock.now()
+    let owner = db.uuid()?
+    let .Some(job) = conn.find("""
+        UPDATE jobs SET state='running',attempts=attempts+1,lease_owner=?1,lease_expires_at_ms=?2,updated_at_ms=?3
+        WHERE id=(SELECT id FROM jobs WHERE state='pending' AND next_run_at_ms<=?3 ORDER BY next_run_at_ms,id LIMIT 1)
+        AND state='pending' RETURNING *
+    """,[owner.clone(),"${now+cfg.scan_lease}","$now"])? else { return false }
+    log_attempt(cfg,job,"job_started",started)
+    let error = try {
+        watcher_work(conn,job,now,started,cfg.shutdown)?
+        ""
+    } catch {
+        wire.Error { code, message, .. } => {
+            if code == "server_stopping" {
+                let released = conn.exec("""
+                    UPDATE jobs SET state='pending',attempts=attempts-1,lease_owner=NULL,lease_expires_at_ms=NULL
+                    WHERE id=? AND state='running' AND lease_owner=?
+                """,[job.get("id"),owner])?
+                log_attempt(cfg,job,if released > 0 { "job_interrupted" } else { "job_lease_lost" },started)
+                return true
+            }
+            message
+        }
+    }
+    let retry = !error.is_empty() && job.int("attempts") < job.int("max_attempts")
+    let state = if error.is_empty() { "succeeded" } else if retry { "pending" } else { "failed" }
+    let finish = server_time(cfg)
+    let affected = conn.exec("""
+        UPDATE jobs SET state=?1,lease_owner=NULL,lease_expires_at_ms=NULL,completed_at_ms=CASE WHEN ?1<>'pending' THEN ?2 END,
+          updated_at_ms=?2,last_error_code=CASE WHEN ?3<>'' THEN 'JOB_FAILED' END,last_error_message=nullif(?3,''),next_run_at_ms=?4
+        WHERE id=?5 AND state='running' AND lease_owner=?6
+    """, [state,"$finish",error.clone(),"${finish + retry_after(job.int("attempts"))}",job.get("id"),owner])?
+    log_outcome(cfg,job,started,affected>0,!error.is_empty())
+    true
+}
+
+priv fn work(conn: db.Connection, cfg: Config, job: db.Row, now: i64) needs { net.Http, std.sys.Clock, std.sys.Process, db.Native, std.sys.Fs, std.sys.Random } fails { wire.Error } {
+    if job.get("operation") == "probe" { ingest(conn,cfg,job)?; return }
+    if job.get("operation") == "metadata" { enrich(conn,cfg,job)?; return }
+    let lib = conn.one("SELECT library_id FROM scan_runs WHERE id=?", [job.get("run_id")])?.get("library_id")
+    reconcile(conn,lib,job,now,ScanBudget { stop:cfg.shutdown })?
+}
+
+priv fn follow_up(conn:db.Connection, source:str, now:i64) needs { db.Native } fails { wire.Error } {
+    if tmdb_key(conn)?.is_empty() { return }
+    let .Some(item) = conn.find("""
+        SELECT i.library_id FROM catalog_item_sources s JOIN catalog_items i ON s.item_id=i.id
+        WHERE s.source_id=? AND i.kind IN ('movie','episode') LIMIT 1
+        """,[source.clone()])? else { return }
+    let run = new_run(conn,item.get("library_id"),"refresh","",now)?
+    enqueue(conn,run,.Metadata,source,now)?
+}
+
+priv fn finish_job(conn: db.Connection, job: db.Row, error: str, now: i64) -> bool needs { db.Native } fails { wire.Error } {
+    let retry = !error.is_empty() && job.int("attempts") < job.int("max_attempts")
+    let outcome = if error.is_empty() { "succeeded" } else if retry { "queued" } else { "failed" }
+    let next = now + retry_after(job.int("attempts"))
+    conn.begin()?
+    errdefer conn.rollback()
+    let affected = conn.exec("""
+        UPDATE scan_jobs SET status=?1,error_message=nullif(?2,''),error_code=CASE WHEN ?2<>'' THEN 'JOB_FAILED' END,
+            locked_at_ms=NULL,locked_by=NULL,available_at_ms=CASE WHEN ?1='queued' THEN ?3 ELSE available_at_ms END,
+            started_at_ms=CASE WHEN ?1<>'queued' THEN started_at_ms END,
+            finished_at_ms=CASE WHEN ?1<>'queued' THEN max(started_at_ms,cast(?4 AS INTEGER)) END
+        WHERE id=?5 AND status='running' AND locked_by=?6
+    """,[outcome,error.clone(),"$next","$now",job.get("id"),job.get("locked_by")])?
+    if affected > 0 && !retry {
+        if error.is_empty() && job.get("operation") == "probe" { follow_up(conn,job.get("source_id"),now)? }
+        settle(conn,job.get("run_id"),now)?
+    }
+    conn.commit()?
+    affected > 0
+}
+
+priv fn run_next(conn: db.Connection, cfg: Config, now: i64) -> bool needs { net.Http, std.sys.Process, db.Native, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { wire.Error } {
+    if run_watcher(conn,cfg,now)? { return true }
+    let .Some(job) = conn.claim_scan(now)? else { return false }
+    let started = std.sys.Clock.now()
+    log_attempt(cfg,job,"job_started",started)
+    let error = try {
+        work(conn,cfg,job,now)?
+        ""
+    } catch {
+        wire.Error { code, message, .. } => {
+            if code == "server_stopping" {
+                let released = conn.exec("""
+                    UPDATE scan_jobs SET status='queued',attempts=attempts-1,locked_at_ms=NULL,locked_by=NULL,started_at_ms=NULL
+                    WHERE id=? AND status='running' AND locked_by=?
+                """,[job.get("id"),job.get("locked_by")])?
+                log_attempt(cfg,job,if released > 0 { "job_interrupted" } else { "job_lease_lost" },started)
+                return true
+            }
+            message
+        }
+    }
+    let owned = finish_job(conn,job,error,server_time(cfg))?
+    log_outcome(cfg,job,started,owned,!error.is_empty())
+    true
+}

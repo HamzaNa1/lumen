@@ -1,0 +1,240 @@
+namespace app
+
+priv fn detail_route(a: App) -> bool { wire.one_of(a.section,["item","episode","show","season"]) && wire.uuid(a.library) }
+
+priv fn details_for(a: App, id: str) -> str { a.data("detail:$id") }
+
+priv fn item_for(a: App, id: str) -> str { wire.field(details_for(a,id),"item") }
+
+priv fn prepare_details(mut a: App) needs { js.Host } {
+    if !detail_route(a) { return }
+    let id = a.library.clone()
+    load(mut a,"detail:$id","/items/$id")
+    if a.cache.status("detail:$id") == 403 { return }
+    if a.section == "show" || a.section == "season" { load(mut a,"children:$id","/items/$id/children?limit=100") }
+    if a.section == "show" { load(mut a,"next:$id","/items/$id/next-up") }
+    let current = item_for(a,id)
+    let parent = wire.text(current,"parentId")
+    if wire.uuid(parent) {
+        load(mut a,"detail:$parent","/items/$parent")
+        let grand = wire.text(item_for(a,parent),"parentId")
+        if wire.uuid(grand) { load(mut a,"detail:$grand","/items/$grand") }
+    }
+}
+
+priv fn child_items(a: App, id: str) -> str { wire.field(a.data("children:$id"),"items") }
+
+priv fn first_to_play(a: App, id: str, kind: str) -> str {
+    if kind == "show" { return wire.field(a.data("next:$id"),"item") }
+    if kind == "season" {
+        let first = ""
+        for child in wire.elements(child_items(a,id)) {
+            if wire.text(child,"kind") != "episode" { continue }
+            if first.is_empty() { first = child.clone() }
+            if !wire.flag(child,"completed") { return child.clone() }
+        }
+        if wire.text(a.data("children:$id"),"nextCursor").is_empty() { return first }
+        return ""
+    }
+    item_for(a,id)
+}
+
+priv fn unavailable(data: str) -> bool {
+    let list = wire.elements(wire.field(data,"sources"))
+    for source in list {
+        if wire.field(source,"available") != "false" { return false }
+    }
+    !list.is_empty()
+}
+
+priv fn item_menu(a: App, item: str, data: str) -> str {
+    let id = wire.text(item,"id")
+    let kind = wire.text(item,"kind")
+    let restore = wire.flag(wire.field(data,"watchState"),"hiddenFromContinueWatching") && a.has("continueWatchingVisibility")
+    let edit = a.admin() && (kind == "movie" || kind == "show")
+    if !edit && !restore { return "" }
+    let label = h("More options for ${wire.text(item,"title")}")
+    let open = a.menu == "item"
+    let items = ""
+    if open {
+        if restore { items.push(menu_item(.RotateCcw,"Restore to Continue watching","restore",id)) }
+        if edit { items.push(menu_item(.Settings2,if kind == "show" { "Show settings" } else { "Movie settings" },"item-settings",id)) }
+        items = "<div class='menu-positioner item-position'><div role='menu' class='menu-popup'>$items</div></div>"
+    }
+    """
+    <div class="item-menu">
+        <button class="button button-lg details-icon-button" type="button" aria-label="$label" title="$label" aria-haspopup="menu" aria-expanded="$open"
+            ${action("item-menu",id)}>${icon(.Ellipsis,17)}</button>$items
+    </div>
+    """
+}
+
+priv fn detail_actions(a: App, item: str, data: str) -> str {
+    let id = wire.text(item,"id")
+    let kind = wire.text(item,"kind")
+    let actions = ""
+    let play = if kind == "show" || kind == "season" { first_to_play(a,id,kind) } else { item.clone() }
+    let asset = wire.text(play,"id")
+    if wire.uuid(asset) && wire.one_of(wire.text(play,"kind"),["movie","track","episode"]) {
+        if unavailable(data) {
+            let error = if a.issue("detail:$id").is_empty() { "This media is unavailable on the server. Try again later or ask an administrator to check the library folder." }
+                else { "Couldn’t check media availability. Try again." }
+            actions.push("<span class='media-unavailable' role='status'>$error</span>${button("Check again","detail-retry",Button {id,style:"primary button-lg"})}")
+        } else {
+            let resume = client.real(play,"resumePositionSeconds").to_i64()
+            let label = if resume <= 0 { "Play" } else if wire.text(play,"kind") == "episode" { "Resume ${client.episode_numbers(play,false)}" } else { "Resume from ${client.clock(resume)}" }
+            actions.push("<button class='button button-primary button-lg' ${action("play",asset)}>${icon(.Play,16)}${h(label)}</button>")
+        }
+    }
+    if wire.one_of(kind,["movie","episode","season"]) { actions.push(watched(a,item,false)) }
+    let download = detail_download(a,item)
+    if !download.is_empty() { actions.push("<span data-device-only>$download</span>") }
+    actions.push(item_menu(a,item,data))
+    actions
+}
+
+priv fn detail_meta(item: str, children: str, more: bool) -> str {
+    let kind = wire.text(item,"kind")
+    let parts: Vec<str> = []
+    if kind == "episode" { parts.push(client.episode_numbers(item,false)) }
+    parts.push(client.year(item))
+    if kind != "movie" && kind != "episode" && kind != "season" { parts.push(client.kind(kind)) }
+    if kind == "show" || kind == "season" {
+        let n = 0i64
+        for child in wire.elements(children) {
+            if kind == "show" && wire.text(child,"kind") == "season" { n += 1 }
+            else if kind == "season" {
+                let v = wire.integer(child,"indexNumber")
+                let end = wire.integer(child,"indexNumberEnd")
+                n += if end > v && end <= 100000 && v >= 0 { end-v+1 } else { 1 }
+            }
+        }
+        if n > 0 { parts.push(client.count(n,if kind == "show" { "season" } else { "episode" },more)) }
+    }
+    parts.push(client.runtime(wire.integer(item,"durationSeconds")))
+    let html = ""
+    for part in parts { if !part.is_empty() { html.push("<span class='details-meta-part'>${h(part)}</span>") } }
+    let rating = wire.text(item,"contentRating")
+    if !rating.is_empty() { html.push("<span class='rating-badge'>${h(rating)}</span>") }
+    let score = client.rating(item)
+    if !score.is_empty() { html.push("<span class='details-score'>${icon(.Star,13)}${h(score)}</span>") }
+    let genres = ""
+    for genre in std.json.decode<Vec<str>>(wire.text(item,"genresJson")) ?? [] { genres.push("<li>${h(genre)}</li>") }
+    if !genres.is_empty() { genres = "<ul class='details-genres' data-key='genres' aria-label='Genres'>$genres</ul>" }
+    "<div class='details-meta' data-key='meta'>$html</div>$genres"
+}
+
+priv fn detail_info(a: App, item: str, data: str) -> str {
+    let text = wire.text(item,"overview")
+    let intro = if text.is_empty() {
+        let none = if a.admin() && !wire.flag(data,"metadataProviderConfigured") { "No description yet. Add a TMDb API key under Administration → Libraries to fetch descriptions and artwork." } else { "No description available." }
+        "<p class='details-overview is-empty'>$none</p>"
+    } else { "<p class='details-overview'>${h(text)}</p>" }
+    let facts = ""
+    let date = wire.text(item,"releaseDate")
+    if !date.is_empty() { facts.push("<div><dt>Released</dt><dd>${h(date)}</dd></div>") }
+    for key in ["studiosJson","tagsJson"] {
+        let values = std.json.decode<Vec<str>>(wire.text(item,key)) ?? []
+        let label = if key == "studiosJson" { "Studios" } else { "Tags" }
+        if !values.is_empty() { facts.push("<div><dt>$label</dt><dd>${h(std.text.join(values,", "))}</dd></div>") }
+    }
+    if !facts.is_empty() { facts = "<dl class='details-facts'>$facts</dl>" }
+    "<div class='details-info'>$intro$facts</div>"
+}
+
+priv fn item_section(title: str, html: str) -> str {
+    "<section class='details-section' aria-label='${h(title)}'><h2>${h(title)}</h2>$html</section>"
+}
+
+priv fn detail_children(a: App, kind: str, id: str) -> str {
+    if kind != "show" && kind != "season" { return "" }
+    let view = ""
+    let next = wire.field(a.data("next:$id"),"item")
+    if kind == "show" && !wire.text(next,"id").is_empty() {
+        view.push(item_section("Next up","<div class='episode-grid'>${card(a,next,"episode")}</div>"))
+    }
+    let data = a.data("children:$id")
+    let error = a.issue("children:$id")
+    if !error.is_empty() { view.push(failure("Couldn’t load episodes",error,"children",false)) }
+    if data.is_empty() { return view }
+    let seasons = ""
+    let episodes = ""
+    for child in wire.elements(wire.field(data,"items")) {
+        if wire.text(child,"kind") == "season" { seasons.push(card(a,child,"grid")) }
+        else { episodes.push(card(a,child,"episode")) }
+    }
+    if !seasons.is_empty() { view.push(item_section("Seasons","<div class='media-grid'>$seasons</div>")) }
+    if !episodes.is_empty() { view.push(item_section("Episodes","<div class='episode-grid'>$episodes</div>")) }
+    if episodes.is_empty() && seasons.is_empty() { view.push(item_section("Episodes","<p class='details-empty'>No episodes have been scanned yet.</p>")) }
+    if error.is_empty() && !wire.text(data,"nextCursor").is_empty() {
+        view.push("<div class='details-section'>${button("Load more","child-more",Button {id:id.clone()})}</div>")
+    }
+    view
+}
+
+priv fn detail_page(a: App) -> str {
+    let id = a.library
+    let data = details_for(a,id)
+    let item = wire.field(data,"item")
+    if data.is_empty() {
+        let error = a.issue("detail:$id")
+        if !error.is_empty() { return failure("Couldn’t load this title",error,"detail",false) }
+        if wire.text(a.selection,"id") == id { item = a.selection.clone() }
+        else { return "<div class='details-page is-loading'><div class='details-hero'></div></div>" }
+    }
+    let kind = wire.text(item,"kind")
+    let title = wire.text(item,"title")
+    let art = artwork(a,item,false,440)
+    let hero = artwork(a,item,true,1920)
+    let parent = item_for(a,wire.text(item,"parentId"))
+    let grand = item_for(a,wire.text(parent,"parentId"))
+    let crumbs = ""
+    for ancestor in [grand,parent] {
+        let name = wire.text(ancestor,"title")
+        if name.is_empty() { continue }
+        if hero.is_empty() { hero = artwork(a,ancestor,true,1920) }
+        if !crumbs.is_empty() { crumbs.push(icon(.ChevronRight,13)) }
+        crumbs.push("<a data-nav href='/web${h(client.page_path(ancestor))}'>${h(name)}</a>")
+    }
+    if !crumbs.is_empty() { crumbs = "<nav class='details-eyebrow' data-key='eyebrow' aria-label='Breadcrumb'>$crumbs</nav>" }
+    let picture = if !hero.is_empty() { "<img class='details-hero-image' src='${h(hero)}' alt=''>" }
+        else if !art.is_empty() { "<img class='details-hero-image is-poster' src='${h(art)}' alt=''>" } else { "" }
+    let wide = if kind == "episode" { " is-landscape" } else { "" }
+    let meta = detail_meta(item,child_items(a,id),!wire.text(a.data("children:$id"),"nextCursor").is_empty())
+    let lib = wire.text(item,"libraryId")
+    """
+    <div class="details-page">
+        <header class="details-header$wide">
+            <div class="details-hero is-tinted" style="--poster-hue:${poster_hue(title)}">$picture</div>
+            <button type="button" class="button button-icon details-back" aria-label="Back" ${action("back",lib)}>${icon(.ChevronLeft,18)}</button>
+            <div class="details-body"><div class="details-poster">${poster(title,kind,art)}</div>
+                <div class="details-main">$crumbs<h1 class="details-title" data-key="title">${h(title)}</h1>$meta
+                   <div class="details-actions" data-key="actions">${detail_actions(a,item,data)}</div>
+                </div>
+            </div>
+        </header>
+        ${detail_info(a,item,data)}${detail_children(a,kind,id)}
+    </div>
+    """
+}
+
+priv fn detail_click(mut a: App, act: str, id: str) -> bool needs { js.Host } {
+    let current = a.library.clone()
+    match act {
+        "back" => {
+            if js.global().get("history").get("state").get("inApp").yes() { js.global().get("history").run("back",[]) }
+            else { navigate(mut a,if wire.uuid(id) { "/library/$id" } else { "/" },true) }
+        },
+        "item-menu" => { a.menu = if a.menu == "item" { "" } else { "item" }; a.menu_id = id.clone() },
+        "item-settings" => { a.metadata = Match {}; a.category = "Match"; open_dialog(mut a,"item",id) },
+        "detail-retry" => update(mut a,"detail:$id","/items/$id"),
+        "retry" => {
+            if id == "detail" { update(mut a,"detail:$current","/items/$current") }
+            else if id == "children" { retry_children(mut a,current) }
+            else { return false }
+        },
+        "child-more" => more_children(mut a,id),
+        _ => { return false }
+    }
+    true
+}

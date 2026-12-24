@@ -1,0 +1,106 @@
+namespace qa
+
+priv fn live(mut stream:Socket, lab:Lab) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    transmit(stream,"GET /health/live HTTP/1.1\r\nHost: ${authority(lab)?}\r\n\r\n")?
+    let packet = read_through(mut stream,"\r\n\r\n{\"status\":\"ok\"}",pw.deadline(5000))?
+    let headers = std.text.ascii_lower_str(packet)
+    check(packet.starts_with("HTTP/1.1 200") && headers.contains("content-length: 15\r\n") &&
+        headers.contains("keep-alive: timeout=1\r\n") && !headers.contains("transfer-encoding:") &&
+        !headers.contains("connection: close"),"Invalid keep-alive framing.")?
+}
+
+priv fn stalled(mut stream:Socket, end:u64) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    while receive(mut stream,end)? {
+        let response = std.text.from_utf8_slice(stream.data.view_of()) ?? { fail wire.bad("Invalid stalled response.") }
+        check(!response.contains("HTTP/1.1 200"),"Served an incomplete request.")?
+    }
+}
+
+priv fn keep_alive(lab:Lab) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    for duplicate in ["Content-Length: 0\r\nContent-Length: 0","Origin: http://localhost\r\nOrigin: http://example.test"] {
+        let invalid = socket(lab)?
+        defer disconnect(move invalid)
+        transmit(invalid,"GET /health/live HTTP/1.1\r\nHost: ${authority(lab)?}\r\n$duplicate\r\n\r\n")?
+        let packet = read_through(mut invalid,"\r\n\r\n",pw.deadline(5000))?
+        check(packet.starts_with("HTTP/1.1 400") && std.text.ascii_lower_str(packet).contains("connection: close\r\n"),"Ambiguous HTTP headers were accepted.")?
+    }
+    for first in ["HTTP/1.0","HTTP/1.1\r\nConnection: close","HTTP/1.1\r\nConnection: Keep-Alive, close"] {
+        let single = socket(lab)?
+        defer disconnect(move single)
+        transmit(single,"GET /health/live $first\r\nHost: ${authority(lab)?}\r\n\r\n")?
+        let packet = read_through(mut single,"\r\n\r\n{\"status\":\"ok\"}",pw.deadline(5000))?
+        check(std.text.ascii_lower_str(packet).contains("connection: close\r\n"),"Announced keep-alive for a closing HTTP connection.")?
+        check(!receive(mut single,pw.deadline(5000))?,"Closing connection still sent data.")?
+    }
+    let fresh = socket(lab)?
+    defer disconnect(move fresh)
+    let reused = socket(lab)?
+    defer disconnect(move reused)
+    let end = pw.deadline(5000)
+    transmit(fresh,"GET / HTTP/1.1\r\n")?
+    live(mut reused,lab)?
+    live(mut reused,lab)?
+    transmit(reused,"GET / HTTP/1.1\r\n")?
+    stalled(mut reused,end)?
+    stalled(mut fresh,end)?
+}
+
+priv fn live_group(peer:Peer, owner:str, viewer:str, expected:str) fails { wire.Error } {
+    check(peer.closed == 0,"Healthy watch socket closed.")?
+    expect_json(peer.group,expected)?
+    let members = wire.field(peer.group,"members")
+    check(wire.elements(members).len() == 2,"Lost a watch group member.")?
+    let _ = found(members,"id",owner)?
+    let _ = found(members,"id",viewer)?
+}
+
+priv fn monitor(mut owner:Peer, mut viewer:Peer, expected:str) needs { std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let events:Vec<std.sys.PollEvent> = []
+    let queue = std.sys.Poll.open() ?? { fail wire.internal("Cannot open a readiness poller.") }
+    defer { std.sys.Poll.close(mut queue) ?? () }
+    std.sys.Poll.register_fd(mut queue,owner.socket.fd.borrow(),std.sys.Token {raw:1},std.sys.Interest.of(.Readable)) ?? { fail wire.bad("Cannot monitor the host.") }
+    std.sys.Poll.register_fd(mut queue,viewer.socket.fd.borrow(),std.sys.Token {raw:2},std.sys.Interest.of(.Readable)) ?? { fail wire.bad("Cannot monitor the viewer.") }
+    // Exercise the HTTP and WebSocket transport deadlines with real traffic.
+    let until = pw.deadline(65000)
+    let next = std.sys.Clock.now()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= next {
+            ping(mut owner)?
+            ping(mut viewer)?
+            live_group(owner,owner.member,viewer.member,expected)?
+            live_group(viewer,owner.member,viewer.member,expected)?
+            if now >= until { break }
+            next = now+1000000000
+            continue
+        }
+        let _ = std.sys.Poll.wait(mut queue,mut events,.Some(next-now)) ?? { fail wire.bad("Watch sockets failed.") }
+        for event in events {
+            if event.token.raw == 1 { let _ = message(mut owner,pw.deadline(5000))? }
+            else { let _ = message(mut viewer,pw.deadline(5000))? }
+        }
+    }
+}
+
+priv fn watch_liveness(mut d:pw.Driver, lab:Lab) needs { std.sys.Net,std.sys.Poll,std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let item = film(mut d,lab,token)?
+    let settings = r#"{"readiness":true}"#
+    let host = join_socket(lab,token,settings)?
+    defer disconnect_watch(move host)
+    let viewer = join_socket(lab,login(mut d,lab,ADMIN)?,settings)?
+    defer disconnect_watch(move viewer)
+    let group = make_group(mut host,"")?
+    command(mut viewer,group_request(group,""))?
+    command(mut host,group_play(item))?
+    let revision = wire.integer(host.group,"revision")
+    peer_ready(mut host,revision)?
+    peer_ready(mut viewer,revision)?
+    let playing = r#"{"playback":{"paused":false}}"#
+    wait_group(mut host,playing)?
+    wait_group(mut viewer,playing)?
+    let expected = """
+        {"id":"$group","playback":${wire.field(host.group,"playback")},"revision":${wire.integer(host.group,"revision")}}
+        """
+    monitor(mut host,mut viewer,expected)?
+}

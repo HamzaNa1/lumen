@@ -1,0 +1,12 @@
+namespace server
+
+test "NFO reads bounded XML and rejects declarations" {
+    let v = nfo_json(r#"<movie><title>June &amp; Joe</title><plot><![CDATA[<Hello>]]></plot><premiered>2001-02-01</premiered><genre>Drama</genre><genre>Science</genre><uniqueid type="IMDB">tt65</uniqueid></movie>"#)
+    assert wire.text(v,"title") == "June & Joe"
+    assert wire.text(v,"overview") == "<Hello>"
+    assert wire.integer(v,"year") == 2001
+    assert wire.elements(wire.field(v,"genres")).len() == 2
+    assert wire.text(wire.field(v,"externalIds"),"imdb") == "tt65"
+    assert nfo_json("<!DOCTYPE movie><movie><title>Rejected</title></movie>").is_empty()
+    assert nfo_json("<movie><title>Oops</movie>").is_empty()
+}

@@ -1,0 +1,179 @@
+namespace pw
+
+// Playwright has separate remote objects for an Electron application and a frame.
+// Expression construction stays here so a scenario passes only method names and JSON data.
+pub struct Binding {
+    priv path:str
+}
+
+pub fn global() -> Binding { Binding {path:"globalThis"} }
+pub fn electron() -> Binding { Binding {path:"api"} }
+pub fn document() -> Binding { global().get("document") }
+
+pub fn Binding.get(b:Binding, key:str) -> Binding { Binding {path:"${b.path}[${wire.quote(key)}]"} }
+pub fn Binding.method(b:Binding, key:str, json_arguments:Vec<str>) -> Binding {
+    Binding {path:"${b.get(key).path}(${std.text.join(json_arguments,",")})"}
+}
+pub fn dom(css:str) -> Binding { document().method("querySelector",[wire.quote(css)]) }
+pub fn lumen(service:str, method:str, args:Vec<str>) -> Binding {
+    global().get("lumen").get(service).method(method,args)
+}
+
+priv fn expression(b:Binding, main:bool) -> str {
+    let async_call = b.path.starts_with("(await ")
+    let source = if main { "async (api)=>${b.path}" } else if async_call { "async ()=>${b.path}" } else { b.path.clone() }
+    """
+    {"expression":${wire.quote(source)},"isFunction":${main || async_call},"arg":{"value":{"v":"undefined"},"handles":[]}}
+    """
+}
+
+priv fn unpack(value:str) -> str fails { wire.Error } {
+    for k in ["s","n","b","d","u","bi"] {
+        if wire.has(value,k) { return wire.field(value,k) }
+    }
+    if wire.has(value,"v") {
+        let v = wire.text(value,"v")
+        if v == "-0" { return "0" }
+        return "null"
+    }
+    let parts:Vec<str> = []
+    if wire.has(value,"a") {
+        for item in wire.elements(wire.field(value,"a")) { parts.push(unpack(item)?) }
+        return wire.array(parts)
+    }
+    if wire.has(value,"o") {
+        for field in wire.elements(wire.field(value,"o")) {
+            parts.push("${wire.field(field,"k")}:${unpack(wire.field(field,"v"))?}")
+        }
+        return "{${std.text.join(parts,",")}}"
+    }
+    if wire.has(value,"e") { return wire.field(wire.field(value,"e"),"m") }
+    if wire.has(value,"ta") { return wire.field(wire.field(value,"ta"),"b") }
+    if wire.has(value,"ref") { fail wire.bad("Cycle or shared object in the Playwright result. Request an individual property.") }
+    fail wire.bad("Unsupported Playwright value.")
+}
+
+pub fn Driver.evaluate(mut d:Driver, p:Page, binding:Binding) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let result = d.call(p.frame,"evaluateExpression",expression(binding,false))?
+    unpack(wire.field(result,"value"))?
+}
+
+pub fn Driver.main_process(mut d:Driver, app:str, binding:Binding) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.main_result(app,binding,TIMEOUT)?
+}
+
+pub fn Driver.main_result(mut d:Driver, app:str, binding:Binding, limit:u64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let ticket = d.send(app,"evaluateExpression",expression(binding,true),limit)?
+    let result = d.wait(ticket,deadline(limit))?
+    unpack(wire.field(result,"value"))?
+}
+
+pub fn Driver.ipc(mut d:Driver, p:Page, service:str, method:str, args:Vec<str>) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.evaluate(p,lumen(service,method,args))?
+}
+
+pub fn Driver.perform(mut d:Driver, p:Page, binding:Binding) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.evaluate(p,binding)?
+}
+
+test "Playwright structured values preserve nulls, booleans and arrays" {
+    let value = r#"{"o":[{"k":"devices","v":{"a":[{"s":"a"},{"n":123},{"v":"null"}]}},{"k":"admin","v":{"b":false}}]}"#
+    assert unpack(value)? == r#"{"devices":["a",123,null],"admin":false}"#
+}
+
+pub fn Driver.requested_at(mut d:Driver, p:Page, binding:Binding) -> i64 needs { std.sys.Clock } fails { wire.Error } {
+    let now = global().get("Date").method("now",[])
+    let b = Binding {path:"[${now.path},${binding.path}][0]"}
+    std.num.parse_i64(d.evaluate(p,b)?) ?? { fail wire.bad("Cannot determine the action timestamp.") }
+}
+
+pub fn Driver.start_binding(mut d:Driver, p:Page, binding:Binding) -> i64 fails { wire.Error } {
+    d.send(p.frame,"evaluateExpression",expression(binding,false),TIMEOUT)?
+}
+
+pub fn Driver.binding_result(mut d:Driver, ticket:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    unpack(wire.field(d.wait(ticket,deadline(TIMEOUT))?,"value"))?
+}
+
+// Keep the promise on its page while the test drives other events on the same connection.
+pub fn Driver.observe(mut d:Driver, p:Page, binding:Binding) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let list = Binding {path:"[${binding.path}]"}
+    let settled = global().get("Promise").method("allSettled",[list.path])
+    let wrapper = Binding {path:"[${settled.path}]"}
+    let response = d.call(p.frame,"evaluateExpressionHandle",expression(wrapper,false))?
+    let handle = guid(response,"handle")
+    if handle.is_empty() { fail wire.bad("Playwright returned no handle for the request.") }
+    handle
+}
+
+pub fn Driver.settle(mut d:Driver, handle:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    defer { let _ = try d.call(handle,"dispose","{}") }
+    let raw = d.call(handle,"evaluateExpression",expression(electron().get("0"),true))?
+    let values = wire.elements(unpack(wire.field(raw,"value"))?)
+    if values.len() != 1 { fail wire.bad("Missing request result.") }
+    if wire.text(values[0],"status") != "fulfilled" { fail wire.bad(wire.text(values[0],"reason")) }
+    wire.field(values[0],"value")
+}
+
+pub fn Driver.start_handle(mut d:Driver, app:str, binding:Binding) -> i64 fails { wire.Error } {
+    d.send(app,"evaluateExpressionHandle",expression(binding,true),TIMEOUT)?
+}
+
+pub fn Driver.handle(mut d:Driver, ticket:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let v = guid(d.wait(ticket,deadline(TIMEOUT))?,"handle")
+    if v.is_empty() { fail wire.bad("Playwright returned no handle.") }
+    v
+}
+
+pub fn Driver.dispose(mut d:Driver, handle:str) needs { std.sys.Clock } {
+    let _ = try d.call(handle,"dispose","{}")
+}
+
+pub fn Driver.property(mut d:Driver, handle:str, accessor:Binding) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let reply = d.call(handle,"evaluateExpression",expression(accessor,true))?
+    unpack(wire.field(reply,"value"))?
+}
+
+pub fn Binding.awaited(b:Binding) -> Binding { Binding {path:"(await ${b.path})"} }
+pub fn Binding.pass(b:Binding, name:str, arg:Binding) -> Binding {
+    Binding {path:"${b.get(name).path}(${arg.path})"}
+}
+
+pub fn Binding.assign(b:Binding, key:str, value:str) -> Binding { Binding {path:"(${b.get(key).path}=$value)"} }
+
+pub fn Binding.apply_with(b:Binding, key:str, arg:Binding, value:str) -> Binding {
+    Binding {path:"${b.get(key).path}(${arg.path},$value)"}
+}
+
+pub fn Driver.cdp(mut d:Driver, p:Page) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let result = d.call(p.context,"newCDPSession","{\"page\":{\"guid\":${wire.quote(p.id)}}}")?
+    guid(result,"session")
+}
+
+pub fn Driver.devtools(mut d:Driver, session:str, method:str, args:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let result = d.call(session,"send","{\"method\":${wire.quote(method)},\"params\":$args}")?
+    wire.field(result,"result")
+}
+
+pub fn Driver.suspend(mut d:Driver, p:Page) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let session = d.cdp(p)?
+    let _ = d.devtools(session,"Debugger.enable","{}")?
+    let _ = d.devtools(session,"Debugger.pause","{}")?
+    let end = deadline(TIMEOUT)
+    while !d.events.any(|e| e.target == session && e.kind == "event") { d.pump(end)? }
+    session
+}
+
+pub fn Driver.resume(mut d:Driver, session:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.devtools(session,"Debugger.resume","{}")?
+    let _ = d.call(session,"detach","{}")?
+    d.events.retain(|e| e.target != session)
+}
+
+pub fn construct(name:str, args:Vec<str>) -> Binding {
+    Binding {path:"(new ${global().get(name).path}(${std.text.join(args,",")}))"}
+}
+
+pub fn Driver.fire(mut d:Driver, p:Page, target:Binding, event:Binding) needs { std.sys.Clock } fails { wire.Error } {
+    d.perform(p,target.pass("dispatchEvent",event))?
+}

@@ -1,0 +1,34 @@
+namespace qa
+
+priv fn within(selector:str, child:str) -> str { "$selector >> $child" }
+
+priv fn settings_panel() -> str { pw.role("dialog","Settings") }
+
+priv fn setting_tab(mut d:pw.Driver, p:pw.Page, name:str) needs { std.sys.Clock } fails { wire.Error } {
+    let nav = within(settings_panel(),pw.role("navigation","Settings"))
+    d.click(p,within(nav,pw.button(name)))?
+    d.visible(p,within(settings_panel(),pw.role("heading",name)))?
+}
+
+priv fn open_settings(mut d:pw.Driver, p:pw.Page, name:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,".account-trigger")?
+    d.click(p,pw.role("menuitem","Settings"))?
+    setting_tab(mut d,p,name)?
+}
+
+priv fn omit(row:str, remove:Vec<str>) -> str {
+    let parts:Vec<str> = []
+    for key in wire.fields(row) {
+        if !remove.contains(key) { parts.push("${wire.quote(key)}:${wire.field(row,key)}") }
+    }
+    "{${std.text.join(parts,",")}}"
+}
+
+priv fn has_attribute(mut d:pw.Driver, p:pw.Page, selector:str, key:str, expected:str) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let value = d.attribute(p,selector,key)?
+        if value == expected { return }
+        pending(end,"$selector $key=$expected, last value $value")?
+    }
+}

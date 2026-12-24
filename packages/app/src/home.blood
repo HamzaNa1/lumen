@@ -1,0 +1,135 @@
+namespace app
+
+priv const SHELF_SCROLL:u32 = 13
+
+priv fn measure_shelf(row:js.Value) needs { js.Host } {
+    if !row.str("id").starts_with("shelf-") { return }
+    let controls = row.get("parentElement").query(".shelf-arrows")
+    let left = row.get("scrollLeft").num()
+    let start = left <= 1.0
+    let end = left + row.get("clientWidth").num() >= row.get("scrollWidth").num() - 1.0
+    controls.set("hidden",js.boolean(start && end))
+    controls.get("firstElementChild").set("disabled",js.boolean(start))
+    controls.get("lastElementChild").set("disabled",js.boolean(end))
+}
+
+priv fn measure_shelves() needs { js.Host } {
+    let rows = js.document().call("querySelectorAll",[js.text(".shelf-row")])
+    for i in 0..rows.get("length").int() { measure_shelf(rows.get("$i")) }
+}
+
+priv fn shelf(label: str, name: str, content: str, link_to: Option<str>) -> str {
+    if content.is_empty() { return "" }
+    let open = if link_to is .Some(path) { "<a class='shelf-link' data-nav href='/web${h(path)}'>See all</a>" } else { "" }
+    let backward = symbol_button("Scroll $label back",.ChevronLeft,"shelf-back",name,"icon button-sm")
+    let forward = symbol_button("Scroll $label forward",.ChevronRight,"shelf-forward",name,"icon button-sm")
+    """
+    <section class="shelf" data-key="${h(name)}">
+        <header class="shelf-header"><h2>${h(label)}</h2><div class="shelf-actions">$open<div class="shelf-arrows">$backward$forward</div></div></header>
+        <div class="shelf-row" id="shelf-${h(name)}">$content</div>
+    </section>
+    """
+}
+
+priv fn tiles(a: App, libraries: str, latest: str) -> str {
+    let html = ""
+    for lib in wire.elements(libraries) {
+        let id = wire.text(lib,"id")
+        if !wire.uuid(id) { continue }
+        let name = wire.text(lib,"name")
+        let url = ""
+        for row in wire.elements(latest) {
+            if wire.text(row,"libraryId") != id { continue }
+            for item in wire.elements(wire.field(row,"items")) {
+                url = artwork(a,item,false,300)
+                if !url.is_empty() { break }
+            }
+        }
+        html.push("""
+            <article class="media-card" data-key="tile-$id">
+                <a class="media-card-open library-tile" aria-label="Open ${h(name)} library" href="/web/library/$id" data-nav>
+                    <span class="media-card-art">${poster(name,wire.text(lib,"kind"),url)}</span>
+                    <span class="media-card-title">${h(name)}</span>
+                </a>
+            </article>
+        """)
+    }
+    html
+}
+
+priv fn no_libraries(a: App) -> str {
+    let action_button = if a.admin() { button("Set up a library","navigate",Button {id:"/admin",style:"primary"}) } else { "" }
+    let message = if a.admin() { "Create a library and point it at a folder of movies or shows on the server." } else { "Ask the server administrator to share a library with you." }
+    empty(.Library,"No libraries yet",message,action_button)
+}
+
+priv fn home(a: App) -> str {
+    let data = a.data("home")
+    let error = a.issue("home")
+    let busy = a.waiting("load","home")
+    let notice = if !data.is_empty() && !error.is_empty() {
+        "<p role='status'>Couldn’t refresh Home. ${retry("Try again","home",busy)}</p>"
+    } else { "" }
+    let view = header("Home","",notice)
+    if data.is_empty() {
+        if error.is_empty() { view.push(skeleton()) }
+        else { view.push(failure("Couldn’t load Home",error,"home",busy)) }
+        return view
+    }
+    if wire.integer(data,"libraryCount") == 0 { view.push(no_libraries(a)); return view }
+    let watching = ""
+    for item in wire.elements(wire.field(data,"continueWatching")) {
+        if wire.text(item,"id") != a.hidden { watching.push(card(a,item,"continue")) }
+    }
+    view.push(shelf("Continue watching","watching",watching,.None))
+    view.push(shelf("Watch Next","next",cards(a,wire.field(data,"nextUp"),"next"),.None))
+    view.push(shelf("Continue listening","listening",cards(a,wire.field(data,"continueListening"),"listening"),.None))
+    let recent = wire.field(data,"latest")
+    view.push(shelf("My Media","libraries",tiles(a,wire.field(data,"libraries"),recent),.None))
+    for row in wire.elements(recent) {
+        let id = wire.text(row,"libraryId")
+        if wire.uuid(id) {
+            let label = "Latest ${wire.text(row,"libraryName")}"
+            view.push(shelf(label,id,cards(a,wire.field(row,"items"),"latest"),.Some("/library/$id")))
+        }
+    }
+    view
+}
+
+priv fn visibility_notice(a: App) -> str {
+    let failed = !a.failed_visibility.is_empty()
+    if a.undo.is_empty() && !failed { return "" }
+    let text = if failed { "<span role='alert'>Couldn’t update Continue watching.</span>" }
+        else { "<span role='status'>Hidden from Continue watching. Progress saved. Resume to bring it back.</span>" }
+    let label = if failed { "Try again" } else { "Undo" }
+    "<div class='toast'>$text<button class='button button-sm' id='visibility' data-act='undo'>$label</button>${icon_button("Dismiss notice",.X,"dismiss","")}</div>"
+}
+
+priv fn visibility(mut a: App, id: str, hide: bool) needs { js.Host } {
+    if !a.has("continueWatchingVisibility") || !wire.uuid(id) { return }
+    let op = if hide { "hide" } else { "restore" }
+    send(mut a,"$op:$id",.Put,"/home/continue-watching","{\"itemId\":${wire.quote(id)},\"hidden\":$hide}")
+}
+
+priv fn visibility_response(mut a: App, r: Request) needs { js.Host } {
+    let pair = r.key.split_once(":") ?? { return }
+    let hide = pair.before == "hide"
+    a.failed_visibility = ""
+    if !r.ok() {
+        a.undo = ""
+        if r.status == 403 || r.status == 404 {
+            cancel(mut a,"load","home")
+            a.cache.reject("home",r.status,"Check that you’re signed in and still have access.",js.now())
+        } else {
+            a.failed_visibility = r.key.clone()
+            a.focus = "visibility"
+        }
+        return
+    }
+    a.hidden = if hide { pair.after.clone() } else { "" }
+    a.undo = a.hidden.clone()
+    if hide { a.focus = "visibility" }
+    cancel(mut a,"load","home")
+    update(mut a,"home","/home")
+    if a.library == pair.after { update(mut a,"detail:${a.library}","/items/${a.library}") }
+}

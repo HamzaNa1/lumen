@@ -1,0 +1,146 @@
+namespace app
+
+priv const DOWNLOAD_STEP:i64 = 81
+priv const DOWNLOAD_PAGE:i64 = 800
+
+@derive(Copy)
+priv struct SavedRow {
+    index:u64
+    season:i64
+    episode:i64
+    created:i64
+}
+
+priv struct DownloadGroup {
+    title: str
+    sort: str
+    rows: Vec<SavedRow> = []
+    top: i64 = 0
+}
+
+@derive(Copy)
+priv struct DownloadSlice {
+    group: u64
+    first: u64
+    end: u64
+}
+
+priv struct DownloadList {
+    groups: Vec<DownloadGroup> = []
+    visible: Vec<DownloadSlice> = []
+    height: i64 = 0
+    watched: i64 = 0
+    bytes: i64 = 0
+    offset: i64 = 0
+}
+
+priv fn group_downloads(records:Vec<str>) -> DownloadList {
+    let list = DownloadList {}
+    let names = std.BTreeMap.new<str,u64>()
+    for i in 0..records.len() {
+        let entry = records[i]
+        if wire.integer(entry,"watchedAtMs") > 0 && !wire.flag(entry,"keep") { list.watched += 1 }
+        let bytes = wire.integer(entry,"sizeBytes")
+        if bytes > 0 && bytes <= 9223372036854775807-list.bytes { list.bytes += bytes }
+        let item = wire.field(entry,"item")
+        let placement = wire.field(item,"placement")
+        let show = wire.field(placement,"show")
+        let title = client.series_title(item)
+        let key = wire.text(show,"id")
+        let episode = wire.text(item,"kind") == "episode"
+        if title.is_empty() { title = if episode { "Episodes" } else { "Movies" } }
+        if key.is_empty() { key = if episode { "series:$title" } else { "movies" } }
+        let index = if names.get_cloned(key) is .Some(pos) { pos } else {
+            let at = list.groups.len()
+            let sort = if key == "movies" { "" } else { std.text.lower(title) }
+            names.insert(key,at)
+            list.groups.push(DownloadGroup { title,sort })
+            at
+        }
+        let season = if wire.has(placement,"seasonNumber") { wire.integer(placement,"seasonNumber") } else { wire.integer(item,"seasonNumber") }
+        list.groups[index].rows.push(SavedRow { index:i,season,episode:wire.integer(item,"indexNumber"),created:wire.integer(entry,"createdAtMs") })
+    }
+    list.groups.sort_by(|x:DownloadGroup,y:DownloadGroup| -> std.Ordering { std.text.cmp(x.sort,y.sort) })
+    for group in mut list.groups {
+        group.rows.sort_by(|x:SavedRow,y:SavedRow| -> std.Ordering {
+            if x.season != y.season { x.season.cmp(y.season) }
+            else if x.episode != y.episode { x.episode.cmp(y.episode) }
+            else if x.created != y.created { x.created.cmp(y.created) }
+            else { x.index.cmp(y.index) }
+        })
+    }
+    if records.len() > 64 {
+        for group in mut list.groups {
+            if list.height > 0 { list.height += 28 }
+            group.top = list.height
+            list.height += 32 + group.rows.len().to_i64()*DOWNLOAD_STEP
+        }
+    }
+    list
+}
+
+priv fn download_offset(top:i64) -> i64 { if top < 0 { 0 } else { top/DOWNLOAD_PAGE*DOWNLOAD_PAGE } }
+
+priv fn visible_downloads(mut list:DownloadList, y:i64, height:i64) {
+    list.offset = download_offset(y)
+    let low = list.offset-DOWNLOAD_PAGE
+    let high = list.offset+height+2*DOWNLOAD_PAGE
+    list.visible.clear()
+    for i in 0..list.groups.len() {
+        let group = list.groups[i]
+        let n = group.rows.len()
+        let first = 0u64
+        let end = n
+        if list.height > 0 {
+            if group.top >= high { break }
+            let start = group.top+31
+            if low > start { first = ((low-start)/DOWNLOAD_STEP).to_u64() }
+            if first >= n { continue }
+            let limit = ((high-group.top)/DOWNLOAD_STEP).to_u64()+1
+            if limit < end { end = limit }
+        }
+        list.visible.push(DownloadSlice { group:i,first,end })
+    }
+}
+
+priv fn prepare_downloads(mut a:App) needs { js.Host } {
+    if !a.desktop || a.path != "/downloads" { return }
+    let top = if a.restore_y > 0 { a.restore_y } else { js.query(".main-content").get("scrollTop").int() }
+    visible_downloads(mut a.downloads.list,top,js.global().get("innerHeight").int())
+    load_download_images(mut a)
+}
+
+priv fn download_rows(a:App) -> str {
+    let list = a.downloads.list
+    let content = ""
+    if list.height > 0 {
+        content.push("<div class='download-window' style='height:${list.height}px;--row-step:${DOWNLOAD_STEP}px'>")
+    }
+    for slice in list.visible {
+        let group = list.groups[slice.group]
+        let n = group.rows.len()
+        let pos = ""
+        let size = ""
+        if list.height > 0 {
+            pos = " style='top:${group.top}px'"
+            size = " style='padding-top:${slice.first.to_i64()*DOWNLOAD_STEP}px;height:${n.to_i64()*DOWNLOAD_STEP+2}px'"
+        }
+        let heading = h(group.title)
+        content.push("<section class='download-group' data-key='group-${slice.group}'$pos><h2 title='$heading'>$heading</h2><ul class='download-list'$size>")
+        for j in slice.first..slice.end {
+            content.push(download_row(a,a.downloads.entries[group.rows[j].index],j,n))
+        }
+        content.push("</ul></section>")
+    }
+    if list.height > 0 { content.push("</div>") }
+    content
+}
+
+
+priv fn follow_download_focus(old:js.Value) needs { js.Host } {
+    if !old.ok() || old.get("isConnected").yes() { return }
+    let act = old.attribute("data-act")
+    let id = old.attribute("data-id")
+    if !wire.uuid(id) || !wire.one_of(act,["dl-controls","dl-play","dl-keep","dl-resume","dl-pause","dl-remove"]) { return }
+    focus_button(js.query(".download-row [data-id='$id'][data-act='$act']"))
+}

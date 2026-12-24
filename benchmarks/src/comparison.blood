@@ -1,0 +1,126 @@
+namespace bench
+
+priv const MODES:[str;4] = ["bridge_1_reader","bridge_4_readers","bridge_64KiB_ranges","direct_64KiB_ranges"]
+priv const READINGS:[str;7] = ["throughputMiBps","bridgeCpuMs","bridgePeakRssMiB","serverCpuMs","serverPeakRssMiB","firstByteMedianMs","firstByteP95Ms"]
+
+priv fn reading(sample:str, key:str) -> f64 fails { wire.Error } {
+    let v = std.num.parse_f64(wire.field(sample,key)) ?? { fail wire.bad("Missing measurement for $key.") }
+    if !v.is_finite() || v < 0.0 { fail wire.bad("Invalid measurement for $key.") }
+    v
+}
+
+priv fn values(sample:str) -> Vec<f64> fails { wire.Error } {
+    let bridge = wire.field(sample,"bridge")
+    let server = wire.field(sample,"server")
+    let first:Vec<f64> = []
+    for transfer in wire.elements(wire.field(sample,"transfers")) { first.push(reading(transfer,"firstByteMs")?) }
+    let ordered = metrics.sorted(first)?
+    [reading(sample,"throughputMiBps")?,reading(bridge,"cpuMs")?,reading(bridge,"peakRssMiB")?,
+        reading(server,"cpuMs")?,reading(server,"peakRssMiB")?,metrics.quantile(ordered,0.5)?,metrics.quantile(ordered,0.95)?]
+}
+
+priv fn interval(before:Vec<f64>, after:Vec<f64>) -> str fails { wire.Error } {
+    if before.len() < 2 { return "null" }
+    let rng = 20261005u64
+    let changes:Vec<f64> = []
+    let a:Vec<f64> = []
+    let b:Vec<f64> = []
+    for _ in 0..20000 {
+        a.clear()
+        b.clear()
+        for _ in 0..before.len() {
+            rng = rng*48271%2147483647
+            let i = (rng-1)*before.len()/2147483646
+            a.push(before[i])
+            b.push(after[i])
+        }
+        let base = metrics.median(a)?
+        if base == 0.0 { return "null" }
+        changes.push((metrics.median(b)?/base-1.0)*100.0)
+    }
+    let ordered = metrics.sorted(changes)?
+    "[${metrics.quantile(ordered,0.025)?},${metrics.quantile(ordered,0.975)?}]"
+}
+
+priv fn bounds(values:Vec<f64>) -> str fails { wire.Error } {
+    let sorted = metrics.sorted(values)?
+    "[${sorted[0]},${sorted[sorted.len()-1]}]"
+}
+
+priv fn comparison(a:Vec<f64>, b:Vec<f64>, cache:bool) -> str fails { wire.Error } {
+    if a.len() != b.len() || a.is_empty() || a.len() > 100 { fail wire.bad("Expected 1 to 100 paired samples.") }
+    let left = metrics.median(a)?
+    let right = metrics.median(b)?
+    let change = if left > 0.0 { "${(right/left-1.0)*100.0}" } else { "null" }
+    let tail = if cache { "\"baselineSamples\":${std.json.encode(a)},\"candidateSamples\":${std.json.encode(b)}" }
+        else { "\"baselineMinMax\":${bounds(a)?},\"candidateMinMax\":${bounds(b)?},\"pairedBootstrap95Percent\":${interval(a,b)?}" }
+    "{\"baselineMedian\":$left,\"candidateMedian\":$right,\"changePercent\":$change,$tail}"
+}
+
+priv fn ordered_pairs(rows:Vec<str>, mode:str, name:str, rounds:i64) -> Vec<str> fails { wire.Error } {
+    let items:Vec<str> = []
+    for row in rows {
+        if wire.text(row,"version") == name && wire.text(row,"mode") == mode { items.push(row.clone()) }
+    }
+    items.sort_by(|x:str,y:str| -> std.Ordering { wire.integer(x,"round").cmp(wire.integer(y,"round")) })
+    if items.is_empty() || (rounds > 0 && items.len().to_i64() != rounds) {
+        fail wire.bad("Missing $name readings for $mode. Run a paired benchmark with LUMEN_BENCH_BASELINE set.")
+    }
+    for i in 0..items.len() {
+        if wire.integer(items[i],"round") != i.to_i64() { fail wire.bad("Expected consecutively paired readings starting at round zero.") }
+    }
+    items
+}
+
+priv fn transport_summary(report:str) -> str fails { wire.Error } {
+    let rows = wire.elements(wire.field(report,"samples"))
+    let rounds = wire.integer(wire.field(report,"methodology"),"rounds")
+    let summaries:Vec<str> = []
+    for mode in MODES {
+        let baseline = ordered_pairs(rows,mode,"baseline",rounds)?
+        let candidate = ordered_pairs(rows,mode,"candidate",rounds)?
+        if baseline.len() != candidate.len() { fail wire.bad("Unpaired $mode results.") }
+        let a:Vec<Vec<f64>> = []
+        let b:Vec<Vec<f64>> = []
+        for i in 0..baseline.len() { a.push(values(baseline[i])?); b.push(values(candidate[i])?) }
+        let entries:Vec<str> = []
+        for key in 0..READINGS.len() {
+            let from:Vec<f64> = []
+            let to:Vec<f64> = []
+            for i in 0..a.len() { from.push(a[i][key]); to.push(b[i][key]) }
+            entries.push("${wire.quote(READINGS[key])}:${comparison(from,to,false)?}")
+        }
+        summaries.push("${wire.quote(mode)}:{${std.text.join(entries,",")}}")
+    }
+    "{${std.text.join(summaries,",")}}"
+}
+
+priv fn cache_summary(report:str) -> str fails { wire.Error } {
+    let rows = wire.elements(wire.field(report,"samples"))
+    let baseline = ordered_pairs(rows,"","baseline",0)?
+    let candidate = ordered_pairs(rows,"","candidate",0)?
+    let values:Vec<str> = []
+    for key in ["aheadSeconds","forwardMiB","peakRssMiB","fiveSecondsReadyMs"] {
+        let a:Vec<f64> = []
+        let b:Vec<f64> = []
+        for sample in baseline { a.push(reading(sample,key)?) }
+        for sample in candidate { b.push(reading(sample,key)?) }
+        values.push("${wire.quote(key)}:${comparison(a,b,true)?}")
+    }
+    "{${std.text.join(values,",")}}"
+}
+
+priv fn compare(path:str, cache_path:str, destination:str) needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let playback = host.read(path)?
+    let buffering = host.read(cache_path)?
+    if !wire.valid_json(playback) || !wire.valid_json(buffering) { fail wire.bad("Invalid comparison input.") }
+    let report = """
+        {"refs":${wire.field(playback,"refs")},"cacheRefs":{"baseline":${wire.field(buffering,"base")},"candidate":${wire.field(buffering,"candidate")}},
+        "transport":${transport_summary(playback)?},"cache":${cache_summary(buffering)?},
+        "policy":${wire.field(playback,"policy")},"cancellation":${wire.field(playback,"cancellation")},
+        "statistics":"Medians of process runs. Paired 95% bootstrap intervals use 20000 draws and seed 20261005. Intervals require at least two pairs and nonzero baselines."}
+        """
+    host.ensure_dir(destination)?
+    plot(report,destination)?
+    metrics.report(std.path.join(destination,"summary.json"),report)?
+}

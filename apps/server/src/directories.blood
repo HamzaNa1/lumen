@@ -1,0 +1,81 @@
+namespace server
+
+priv fn within(parent: str, child: str) -> bool {
+    let flavor = std.path.host_flavor()
+    parent == child || std.path.is_under_in(flavor,child,parent) ||
+        (flavor is .Windows && std.path.relative_in(flavor,parent,child) == ".")
+}
+
+priv fn overlap(conn: db.Connection, path: str, exclude: str) -> Option<wire.Overlap> needs { db.Native } fails { wire.Error } {
+    for row in conn.rows("""
+        SELECT l.id,l.name,r.id AS root,r.path FROM library_roots r
+        JOIN libraries l ON r.library_id=l.id WHERE r.id<>? ORDER BY r.created_at_ms
+    """, [exclude.clone()])? {
+        let other = row.get("path")
+        if within(path,other) || within(other,path) {
+            return .Some(wire.Overlap { rootId: row.get("root"), libraryId: row.get("id"), libraryName: row.get("name") })
+        }
+    }
+    .None
+}
+
+priv fn readable(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) ?? { return false }
+    std.sys.Fs.close(move fd) ?? { return false }
+    true
+}
+
+priv fn readable_directory(path:str) -> bool needs { std.sys.Fs } {
+    if !std.os.windows() { return readable(path) }
+    // A normal file open rejects directories on Windows. Request FILE_LIST_DIRECTORY.
+    let .Some(dir) = std.sys.pal_watch_win_open_dir(path) else { return false }
+    std.sys.pal_watch_win_close_dir(move dir)
+    true
+}
+
+priv fn directory(path: str) -> wire.Folder {
+    wire.Folder { name: std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone(), path: path.clone() }
+}
+
+priv fn directories(conn: db.Connection, requested: str) -> net.Response needs { db.Native, std.sys.Fs, std.sys.Env } fails { wire.Error } {
+    let home = if std.os.windows() { std.sys.Env.var("USERPROFILE") ?? "." } else { std.sys.Env.var("HOME") ?? "/" }
+    let home_path = std.path.resolve(home) ?? home.clone()
+    let target = if requested.is_empty() { home_path.clone() } else { requested.clone() }
+    if !std.path.is_abs_in(std.path.host_flavor(),target) || target.contains("\u{0}") { fail wire.bad("Folder path must be absolute") }
+    let path = try { std.path.resolve(target)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { fail wire.missing() }
+            fail wire.conflict("Could not open folder")
+        }
+    }
+    if !(std.sys.Fs.exists(path) ?? { fail wire.conflict("Could not open folder") }) { fail wire.missing() }
+    let entries = std.sys.Fs.list(path) ?? { fail wire.conflict("Could not read folder") }
+    entries.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering { wire.natural(a.name,b.name) })
+    let above = std.path.parent_in(std.path.host_flavor(),path) ?? ""
+    let parent: Option<str> = if !above.is_empty() && above != path && readable_directory(above) { .Some(above) } else { .None }
+    let current = path.clone()
+    let trail = []
+    loop {
+        trail.push(directory(current))
+        let up = std.path.parent_in(std.path.host_flavor(),current) ?? { break }
+        if up == current || up.is_empty() { break }
+        current = up
+    }
+    trail.reverse()
+    let dirs: Vec<wire.Folder> = []
+    let files: Vec<wire.MediaFile> = []
+    let truncated = for entry in entries {
+        if entry.name.starts_with(".") { continue }
+        let child = native_path(path,entry.name)
+        let meta = std.sys.Fs.stat(child) ?? { continue }
+        let kind = wire.media_kind(entry.name)
+        if meta.kind == .Dir {
+            if !readable_directory(child) { continue }
+        } else if meta.kind != .File || kind.is_empty() { continue }
+        if dirs.len() + files.len() == 2000u64 { break true }
+        if meta.kind == .Dir { dirs.push(directory(child)) }
+        else { files.push(wire.MediaFile { name: entry.name.clone(), kind, size: meta.len }) }
+    } else { false }
+    let overlaps = overlap(conn,path,"")?
+    net.json(std.json.encode(wire.DirectoryListing { path, home: home_path, parent, trail, directories: dirs, files, truncated, overlaps }))
+}

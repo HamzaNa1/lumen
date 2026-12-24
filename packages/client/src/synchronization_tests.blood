@@ -1,0 +1,47 @@
+namespace client
+
+test "watch corrections wait for the newest command and delayed state cannot undo a leave" {
+    let a = WatchActions {}
+    a.sent("first","pause")
+    a.sent("second","seek")
+    assert !a.answered("first")
+    assert a.playback == "second"
+    assert a.answered("second")
+    assert a.playback.is_empty()
+    assert a.accepts("group",3,"group",3)
+    assert !a.accepts("group",3,"group",1)
+    assert a.accepts("group",3,"other",1)
+    a.sent("last","leave")
+    assert !a.accepts("",0,"group",5)
+    assert a.accepts("",0,"",0)
+    assert !a.answered("last")
+    assert a.accepts("",0,"group",6)
+}
+
+test "watch clock uses the lowest round-trip time and elapsed time across wall-clock corrections" {
+    let c = WatchClock {}
+    c.measure(10,10000,40)
+    c.measure(60,30000,200)
+    assert(c.at(210,1234567) == 10185)
+    assert(c.round_trip == 140 && c.best == 30)
+    c.measure(300,12000,310)
+    assert(c.at(350,8000) == 12045)
+}
+
+test "small persistent drift changes speed and discontinuities seek" {
+    let correction = Drift {}
+    assert(correction.correct(0,200,false,0).speed == 1.0)
+    assert(correction.correct(500,700,false,500).speed == 1.0)
+    assert(correction.correct(1500,1700,false,1500).speed > 1.0)
+    assert(correction.correct(1700,1790,false,1700).speed > 1.0)
+    assert(correction.correct(1800,1810,false,1800).speed == 1.0)
+    assert(correction.correct(1900,1800,true,1900).seek == 1800)
+    assert(correction.correct(2400,500,false,2400).seek == 500)
+}
+
+test "the end of an item counts as ready even inside a short buffer" {
+    assert(!ready_buffer(0,10,0))
+    assert(!ready_buffer(3200,10,8000))
+    assert(ready_buffer(3200,4750,8000))
+    assert(ready_buffer(5000,10,10000))
+}

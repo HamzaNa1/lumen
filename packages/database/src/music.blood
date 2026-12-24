@@ -1,0 +1,47 @@
+namespace db
+
+pub fn Connection.insert_chapter(conn:Connection, stream:str, ordinal:u64, title:str, start:i64, end:i64) needs { Native } fails { wire.Error } {
+    conn.run("INSERT INTO chapters(id,stream_id,ordinal,title,start_ms,end_ms) VALUES(?,?,?,?,?,?)",
+        [uuid()?,stream.clone(),"$ordinal",title.clone(),"$start","$end"])?
+}
+
+pub fn relative_sidecar(path:str) -> bool {
+    !path.is_empty() && !path.starts_with("/") && !path.contains("\\") && !path.split("/").contains("..") && !path.contains(":")
+}
+
+pub struct Sidecar {
+    kind: str
+    path: str
+    mime: str
+    digest: str
+}
+
+pub fn Connection.insert_sidecar(conn:Connection, stream:str, file:Sidecar) needs { Native } fails { wire.Error } {
+    if !relative_sidecar(file.path) { fail wire.bad("Invalid relative sidecar path") }
+    conn.run("""
+        INSERT INTO stream_sidecars(id,stream_id,kind,relative_path,media_type,content_hash)
+        VALUES(?,?,?,?,nullif(?,''),?)
+        """,[uuid()?,stream.clone(),file.kind.clone(),file.path.clone(),file.mime.clone(),file.digest.clone()])?
+}
+
+pub struct TrackMetadata {
+    track:str
+    section:str
+    key:str
+    json:str
+    source:str = ""
+    language:str = ""
+}
+
+pub fn Connection.put_track_metadata(conn:Connection, entry:TrackMetadata, now:i64) needs { Native } fails { wire.Error } {
+    // SQLite treats two missing languages as distinct in this composite key.
+    conn.script("SAVEPOINT track_metadata_write")?
+    errdefer { conn.script("ROLLBACK TO track_metadata_write; RELEASE track_metadata_write") ?? () }
+    conn.run("DELETE FROM track_metadata WHERE track_id=? AND namespace=? AND key=? AND language IS nullif(?,'')",
+        [entry.track.clone(),entry.section.clone(),entry.key.clone(),entry.language.clone()])?
+    conn.run("""
+        INSERT INTO track_metadata(track_id,namespace,key,value_json,language,source_id,updated_at_ms)
+        VALUES(?,?,?,?,nullif(?,''),nullif(?,''),?)
+        """,[entry.track.clone(),entry.section.clone(),entry.key.clone(),entry.json.clone(),entry.language.clone(),entry.source.clone(),"$now"])?
+    conn.script("RELEASE track_metadata_write")?
+}

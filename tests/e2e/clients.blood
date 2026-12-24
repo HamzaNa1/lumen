@@ -1,0 +1,136 @@
+namespace qa
+
+priv fn sign_in(mut d:pw.Driver, p:pw.Page, name:str, first:bool) needs { std.sys.Clock } fails { wire.Error } {
+    d.enter(p,"Username",name)?
+    d.enter(p,"Password",SECRET)?
+    d.activate(p,if first { "Create account" } else { "Sign in" })?
+    d.visible(p,pw.role("navigation","Primary"))?
+}
+
+priv fn open_browser(mut d:pw.Driver, lab:Lab, engine:str) -> pw.Page needs { std.sys.Clock } fails { wire.Error } {
+    let browser = d.browser(engine,"{}")?
+    let context = d.context(browser,"{}")?
+    let tab = d.tab(context)?
+    d.go(tab,"${lab.origin}web/")?
+    tab
+}
+
+priv fn connect(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    sign_in_at(mut d,p,lab.origin,ADMIN)?
+}
+
+priv fn sign_in_at(mut d:pw.Driver, p:pw.Page, origin:str, name:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.enter(p,"Server address",origin)?
+    d.activate(p,"Continue")?
+    sign_in(mut d,p,name,false)?
+}
+
+priv fn browser_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { db.Native,std.sys.Env,std.sys.Net,std.sys.Poll,std.sys.Process,std.sys.Random,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    if name == "tabs" || name == "revoked" || name == "cancel" || name == "newer-login" { browser_session(mut d,lab,name)?; return }
+    if name == "users" { browser_users(mut d,lab)?; return }
+    if name == "accounts" { switch_browser_account(mut d,lab)?; return }
+    if name.starts_with("home-") { browser_home(mut d,lab,name)?; return }
+    if name == "error-guard" { error_guard(mut d,lab)?; return }
+    if wire.one_of(name,["network-error","load-timeout","invalid-media","refused","replace","save","expired"]) { player_failures(mut d,lab,name)?; return }
+    if name == "provider-order" { provider(mut d,mut lab,name)?; return }
+    if name == "many-libraries" { many_libraries(mut d,lab)?; return }
+    if name == "library" { browser_library(mut d,lab)?; return }
+    if name == "search" { browser_search(mut d,lab)?; return }
+    if name == "health" { browser_health(mut d,lab)?; return }
+    if name == "availability" { browser_availability(mut d,lab)?; return }
+    if name == "preferences" || name == "transcoding" { browser_settings(mut d,lab,name)?; return }
+    if name == "report" { browser_report(mut d,lab)?; return }
+    if name == "buffer" { buffered_seek(mut d,lab)?; return }
+    if name == "chapters" { chapter_controls(mut d,lab)?; return }
+    if name == "volume" { volume_memory(mut d,lab)?; return }
+    if name == "gestures" { browser_gestures(mut d,lab)?; return }
+    if name == "season-resume" { season_resume(mut d,lab)?; return }
+    if name == "episode-drawer" { episode_drawer(mut d,lab)?; return }
+    if name == "title-movie" { movie_title(mut d,lab)?; return }
+    if wire.one_of(name,["title-fast","title-art","title-batch","title-timeout","title-failed","title-legacy"]) { episode_title(mut d,lab,name)?; return }
+    if name == "group" || name == "group-title" { browser_group(mut d,lab,name)?; return }
+    if wire.one_of(name,["convert-mp4","convert-webm","seek-again","seek-pause","reject-copy"]) { browser_conversion(mut d,lab,name)?; return }
+    if name == "capabilities" || name == "captions" || name == "converted-captions" { browser_captions(mut d,lab,name)?; return }
+    if name.starts_with("audio-") { browser_audio(mut d,lab,name[6..])?; return }
+    if name == "adaptive" || name == "original" { browser_quality(mut d,lab,name == "original")?; return }
+    if name == "playback" { browser_playback(mut d,lab)?; return }
+    if name != "setup" { fail wire.bad("Unknown browser scenario $name.") }
+    let page = open_browser(mut d,lab,lab.config.project)?
+    let create = pw.button("Create account")
+    d.enabled(page,create,false)?
+    d.focused(page,pw.label("Username"))?
+    d.enter(page,"Username",ADMIN)?
+    d.enter(page,"Password","🎬🎬a")?
+    d.enabled(page,create,false)?
+    d.enter(page,"Password","🎬🎬ab")?
+    d.enabled(page,create,true)?
+    d.enter(page,"Username","   ")?
+    d.enabled(page,create,false)?
+    sign_in(mut d,page,ADMIN,true)?
+    d.screenshot(page,"${lab.config.artifacts}/home.png")?
+    d.reload(page)?
+    d.visible(page,pw.role("navigation","Primary"))?
+    d.close(page.context)?
+}
+
+
+priv fn native_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { Screen, db.Native,std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    match name {
+        "helper-transport" => helper_transport()?,
+        "pinned" => encrypted_route(mut d,lab)?,
+        "route-guard" => route_guard(mut d,lab)?,
+        "route-probes" => probe_networks(mut d,lab)?,
+        "gateway" => switch_gateway(mut d,lab)?,
+        "discovery" => discovered_routes(mut d,lab)?,
+        "versions" => api_versions(mut d,lab)?,
+        "retry-after" => retry_delay(mut d,lab)?,
+        "capabilities" => capability_gates(mut d,lab)?,
+        "manage" => manage_ipc(mut d,lab)?,
+        "power" => display_power(mut d,lab)?,
+        "decoder-video" | "decoder-audio" | "decoder-both" => decoder_fallback(mut d,lab,name[8..])?,
+        "conversion-off" | "conversion-cancel" | "conversion-lost" | "conversion-unsupported" => conversion_stops(mut d,lab,name[11..])?,
+        "manual-quality" | "auto-quality" => desktop_quality(mut d,lab,name == "auto-quality")?,
+        "watch-busy" | "watch-missing" => rejoin_failure(mut d,mut lab,name == "watch-busy")?,
+        "watch-catchup" | "watch-interrupted" => resumed_watch(mut d,lab,name == "watch-interrupted")?,
+        "unanswered" | "wall-clock" => watch_deadline(mut d,lab,name == "wall-clock")?,
+        "unloaded" | "exhaustion" | "leave-loading" | "replace-loading" | "natural-end" | "mpv-crash" => sync_recovery(mut d,lab,name)?,
+        "late-sample" | "late-speed" | "speed-error" | "lost-during-speed" => sync_race(mut d,lab,name)?,
+        "startup-ranges" | "release-ahead" | "release-behind" | "bridge-headers" | "live-repair" => bridge_reads(mut d,lab,name)?,
+        "rapid-seeks" => rapid_seeks(mut d,lab)?,
+        "next-episode" => next_episode(mut d,lab)?,
+        "stream-speed" => stream_speed(mut d,lab)?,
+        "downloads-offline" => offline_movie(mut d,lab)?,
+        "downloads-partial" => partial_movie(mut d,lab)?,
+        "downloads-space" => storage_budget(mut d,lab)?,
+        "stream-cache" => stream_cache(mut d,lab)?,
+        "large-index" => large_index(mut d,lab)?,
+        "downloads-library" => many_downloads(mut d,lab)?,
+        "downloads-rollback" => rollback_download(mut d,lab)?,
+        "downloads-revoked" => replaced_download(mut d,lab)?,
+        "downloads-show" => automatic_episodes(mut d,lab)?,
+        "downloads-permission" => permission_during_transfer(mut d,lab)?,
+        "downloads-legacy" => older_download_server(mut d,lab)?,
+        "downloads-crash" => interrupted_movie(mut d,mut lab)?,
+        "downloads-retry" => dropped_download(mut d,lab)?,
+        "multitrack" => track_memory(mut d,lab)?,
+        "artwork-partitions" | "artwork-revisions" => artwork_scenario(mut d,lab,name)?,
+        "lifecycle" => window_lifetime(mut d,lab)?,
+        "account-switch" => isolated_accounts(mut d,lab)?,
+        "stalled-progress" => slow_progress(mut d,lab)?,
+        "cancel-read" => cancelled_read(mut d,lab)?,
+        "release-page" => release_button(mut d,lab)?,
+        "installer" => installer_updates(mut d,lab)?,
+        "eac3" | "ac3" | "dca" => audio_sync(mut d,lab,name)?,
+        "compositor" => recover_frames(mut d,lab)?,
+        "color" => frame_colors(mut d,lab)?,
+        "parity" => shared_routes(mut d,lab)?,
+        "accounts" => desktop_accounts(mut d,lab)?,
+        "profile" => unsaved_account(mut d,lab)?,
+        "saved-servers" => saved_servers(mut d,lab)?,
+        "reauthorize" => renew_session(mut d,lab)?,
+        "cancel" => cancel_reconnect(mut d,lab)?,
+        "playback" => desktop_playback(mut d,lab)?,
+        "together" => together(mut d,lab)?,
+        _ => fail wire.bad("Unknown native scenario $name.")
+    }
+}

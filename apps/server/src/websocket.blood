@@ -1,0 +1,193 @@
+namespace server
+
+priv fn watch_open(socket: u64, data: u64) -> i32 needs { net.Http, std.Unsafe } {
+    let r = net.request(socket) ?? { return 1 }
+    let ctx = net.Http.context(socket)
+    let cfg = synchronized(ctx,data,|mut state| state.config.clone())
+    if r.path != "/api/v1/watch-groups" || r.method != "GET" { return 1 }
+    if net.Http.header(socket,c"origin").is_some() && !trusted(r,cfg) { return 1 }
+    if synchronized(ctx,data,|mut state| state.stopping || state.hub.sockets.len() >= net.MAX_WATCH_SOCKETS) { return 1 }
+    0
+}
+
+priv fn watch_ready(socket: u64, data: u64) needs { net.Http, std.Unsafe, db.Native, std.sys.Clock, std.sys.Fs } {
+    let r = net.request(socket) ?? { close_websocket(socket,1008,"Invalid handshake"); return }
+    let cookie = if r.header(c"origin").is_empty() { "" } else { cookie_token(r) }
+    let id = db.uuid() ?? { close_websocket(socket,1011,"Cannot allocate member"); return }
+    let ctx = net.Http.context(socket)
+    let now = server_time(synchronized(ctx,data,|mut state| state.config.clone()))
+    let ok = synchronized(ctx,data,|mut state| {
+        if state.stopping || state.hub.sockets.len() >= net.MAX_WATCH_SOCKETS { false } else {
+            state.hub.sequence += 1
+            let p = Peer { conn: socket,id: id.clone(),cookie: cookie.clone(),last: now,sequence: state.hub.sequence }
+            state.hub.sockets.push(p)
+            true
+        }
+    })
+    if !ok { close_websocket(socket,1013,"Watch groups are busy") }
+}
+
+priv fn prepare_action(ctx: u64, data: u64, conn: db.Connection, s: Session, m: wire.WatchCommand, now: i64) -> Prepared needs { net.Http, db.Native } fails { wire.Error } {
+    if m.kind == "create" || m.kind == "join" {
+        let key = s.user.id.clone()
+        let permit = synchronized(ctx,data,|mut state| {
+            let wait = enter_window(mut state.limits.watch,key,now,false,10,4)
+            if wait > 0 { return wait }
+            if !claim_password(mut state) { release(mut state.limits.watch,key); return 1 }
+            0
+        })
+        if permit > 0 { return Prepared { error: "Too many attempts. Try again shortly.",retry: permit*1000 } }
+        defer {
+            synchronized(ctx,data,|mut state| {
+                release(mut state.limits.watch,key)
+                state.password_tasks -= 1
+            })
+        }
+        if m.kind == "create" {
+            let hash = if m.password.is_empty() { "" } else { db.hash_password(m.password)? }
+            return Prepared { id: db.uuid()?,hash }
+        }
+        let hash = synchronized(ctx,data,|mut state| {
+            let found: Option<str> = .None
+            if room_index(state.hub,m.group) is .Some(g) { found = .Some(state.hub.rooms[g].hash.clone()) }
+            found
+        }) ?? { fail wire.bad("This group is no longer available") }
+        if !hash.is_empty() && !db.verify_password(m.password,hash) { fail wire.bad("Incorrect group password") }
+        return Prepared { id: m.group.clone() }
+    }
+    if wire.one_of(m.kind,["play","pause","seek","stop"]) {
+        let row = item_row(conn,s,m.item,"library:read",now)?
+        s.require(conn,row.get("library_id"),"playback:control",now)?
+        if m.kind == "play" && wire.one_of(row.get("kind"),["show","season"]) { fail wire.bad("Choose a movie or episode") }
+        return Prepared { title: row.get("title") }
+    }
+    Prepared {}
+}
+
+priv fn watch_message(ctx: u64, data: u64, socket: u64, conn: db.Connection, message: str, now: i64) needs { net.Http, db.Native } fails { wire.Error } {
+    if !wire.valid_json(message) { fail wire.bad("Invalid message") }
+    let peer = synchronized(ctx,data,|mut state| {
+        let sender: Option<Peer> = .None
+        if peer_index(state.hub,socket) is .Some(i) {
+            if state.hub.sockets[i].window.until <= now { state.hub.sockets[i].window = Window { until: now+60000 } }
+            state.hub.sockets[i].window.count += 1
+            state.hub.sockets[i].last = now
+            if state.hub.sockets[i].closing == 0 && state.hub.sockets[i].window.count <= 240 &&
+                state.hub.sockets[i].responses.len() < 8 {
+                sender = .Some(state.hub.sockets[i].clone())
+            }
+        }
+        sender
+    }) ?? { fail wire.bad("Request limit exceeded") }
+    if peer.session.is_empty() {
+        let token = if wire.text(message,"session") == "cookie" { peer.cookie.clone() } else { wire.required(message,"token",512)? }
+        for field in ["clientId","resumeGroupId"] { if wire.has(message,field) { let _ = wire.id(message,field)? } }
+        for field in ["readiness","buffers"] { if wire.has(message,field) { let _ = wire.boolean(message,field)? } }
+        let session = authenticate(conn,token,now)?
+        synchronized(ctx,data,|mut state| {
+            if peer_index(state.hub,socket) is .Some(i) {
+                if state.hub.sockets[i].closing == 0 { hello(mut state.hub,i,session,token,message,now) }
+            }
+        })
+        return
+    }
+    let session = authenticate(conn,peer.token,now)?
+    let req = wire.id(message,"requestId")?
+    let m = wire.watch_command(wire.field(message,"action"))?
+    let info = try { prepare_action(ctx,data,conn,session,m,now)? } catch {
+        wire.Error { status,message: error,.. } => {
+            Prepared { error: if status == 500 { "Watch group request failed" } else { error } }
+        }
+    }
+    synchronized(ctx,data,|mut state| {
+        if peer_index(state.hub,socket) is .Some(i) {
+            if state.hub.sockets[i].closing == 0 {
+                let error = group_action(mut state.hub,i,m,info,now)
+                let retry = if info.retry > 0 { ",\"retryAfterMs\":${info.retry}" } else if error == "This group is full" { ",\"retryAfterMs\":5000" } else { "" }
+                let response = "{\"type\":\"reply\",\"requestId\":\"$req\",\"error\":${wire.nullable(error)}$retry}"
+                state.hub.sockets[i].responses.push(response)
+            }
+        }
+    })
+}
+
+priv fn watch_receive(socket: u64, bits: i32, address: u64, len: u64, data: u64) -> i32 needs { net.Http, std.Unsafe, db.Native, std.sys.Clock, std.sys.Fs } {
+    let ctx = net.Http.context(socket)
+    let opcode = bits & 15
+    if opcode == 8 { return 0 }
+    let cfg = synchronized(ctx,data,|mut state| state.config.clone())
+    let now = server_time(cfg)
+    let bytes = std.bytes.Bytes.new()
+    if address != 0 && len <= 4096 && (bits & 128) != 0 {
+        let ptr = std.ffi.Ptr.from_raw<u8>(address)
+        for i in 0..len { bytes.push_byte(ptr.read_at(i)) }
+    }
+    if opcode == 9 { let _ = net.Http.websocket_write(socket,10,bytes.view_of()); return 1 }
+    if opcode == 10 { return 1 }
+    let conn = open_catalog(cfg) ?? { close_websocket(socket,1011,"Cannot open server"); return 0 }
+    defer conn.close()
+    let message = if opcode == 1 { bytes.into_str() ?? "" } else { "" }
+    let received = try {
+        watch_message(ctx,data,socket,conn,message,now)?
+        1i32
+    } catch {
+        wire.Error { status,.. } => {
+            let reason = if status == 401 { "Sign-in required" } else { "Invalid watch group request" }
+            synchronized(ctx,data,|mut state| {
+                if peer_index(state.hub,socket) is .Some(i) { retire(mut state.hub,i,1008,reason,now) }
+            })
+            0i32
+        }
+    }
+    flush_watch(ctx,data,conn,now)
+    received
+}
+
+priv fn watch_closed(socket: u64, data: u64) needs { net.Http, db.Native, std.sys.Clock, std.sys.Fs } {
+    let ctx = net.Http.context(socket)
+    let cfg = synchronized(ctx,data,|mut state| state.config.clone())
+    let now = server_time(cfg)
+    // The transport can reuse a connection address after this callback returns.
+    loop {
+        let done = synchronized(ctx,data,|mut state| {
+            let quiescent = true
+            if peer_index(state.hub,socket) is .Some(i) {
+                retire(mut state.hub,i,1001,"Disconnected",now)
+                state.hub.sockets[i].closed = true
+                quiescent = !state.hub.sockets[i].sending
+                if quiescent { state.hub.sockets.retain(|p| p.conn != socket) }
+            }
+            quiescent
+        })
+        if done { break }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    let conn = open_catalog(cfg) ?? { return }
+    defer conn.close()
+    flush_watch(ctx,data,conn,now)
+}
+
+@c_fn("lumen_connect")
+pub fn ws_connect(socket: u64, data: u64) -> i32 {
+    provide { net.Http } { provide { std.Unsafe } { watch_open(socket,data) } }
+}
+
+@c_fn("lumen_ready")
+pub fn ws_ready(socket: u64, data: u64) {
+    provide { db.Native, net.Http, std.sys.Host } { provide { std.Unsafe } { watch_ready(socket,data) } }
+}
+
+@c_fn("lumen_data")
+pub fn ws_data(socket: u64, bits: i32, bytes: u64, len: u64, data: u64) -> i32 {
+    provide { db.Native, net.Http, std.sys.Host } { provide { std.Unsafe } { watch_receive(socket,bits,bytes,len,data) } }
+}
+
+@c_fn("lumen_closed")
+pub fn ws_closed(socket: u64, data: u64) {
+    provide { db.Native, net.Http, std.sys.Host } { watch_closed(socket,data) }
+}
+
+priv fn register_watch(ctx: u64, data: u64) needs { net.Http, Callbacks } {
+    net.Http.websocket(ctx,c"/api/v1/watch-groups",Callbacks.connect().raw(),Callbacks.ready().raw(),
+        Callbacks.message().raw(),Callbacks.close().raw(),data)
+}

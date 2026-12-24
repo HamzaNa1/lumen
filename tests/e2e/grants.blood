@@ -1,0 +1,154 @@
+namespace qa
+
+priv fn held(item:str) -> str {
+    "{\"downloadId\":${wire.field(item,"downloadId")},\"revision\":${wire.field(item,"revision")}}"
+}
+
+priv fn check_in(mut d:pw.Driver, lab:Lab, token:str, entry:str, state:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let result = post(mut d,lab,token,"/downloads/sync","{\"downloads\":[${held(entry)}]}")?
+    let row = only(wire.field(result,"downloads"))?
+    check(wire.text(row,"downloadId") == wire.text(entry,"downloadId") && wire.text(row,"status") == state,"Download check-in should report $state.")?
+    row
+}
+
+priv fn download_grant_status(mut d:pw.Driver, lab:Lab, entry:str, code:i64) needs { std.sys.Clock } fails { wire.Error } {
+    media_request(mut d,lab,wire.text(entry,"streamPath"),wire.text(entry,"grantToken"),"")?.require(code)?
+}
+
+priv fn days(mut d:pw.Driver, mut lab:Lab, token:str, length:i64) needs { std.sys.Process, std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let remaining = length
+    while remaining > 0 {
+        let n = if remaining > 5 { 5 } else { remaining }
+        advance(mut lab,n*86400000)?
+        let _ = get(mut d,lab,token,"/auth/me")?
+        remaining -= n
+    }
+}
+
+priv fn download_lease(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Process, std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    expect_json(get(mut d,lab,"","/server")?,r#"{"capabilities":{"downloads":true}}"#)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let id = item_id(mut d,lab,token,movies,"Film")?
+    let first = ticket(mut d,lab,token,id)?
+    held_play(mut d,lab,token,id,wire.overlay(held(first),r#"{"revision":42}"#),400)?
+    held_play(mut d,lab,token,id,omit(held(first),["revision"]),400)?
+    let bytes = fixture_bytes(CLIP)?
+    let size = bytes.len()
+    let revision = wire.text(first,"revision")
+    expect_json(first,"""
+        {"itemId":"$id","sizeBytes":$size,"mimeType":"video/mp4","media":{"revision":${wire.quote(revision)},"sizeBytes":$size}}
+        """)?
+    let path = wire.text(first,"streamPath")
+    let grant = wire.text(first,"grantToken")
+    let res = request(mut d,lab,"GET",path,[bearer(grant)],200)?
+    check(res.header("etag") == revision && std.bytes.eq(res.bytes,bytes.view_of()),"Download bytes or revision differ.")?
+    let part = media_request(mut d,lab,path,grant,"bytes=10-19")?
+    part.require(206)?
+    check(std.bytes.eq(part.bytes,bytes.view_range(10,20)),"Download range did not match the file.")?
+    let range = std.text.Builder.new()
+    range.push_str("bytes=0-")
+    for _i in 0..1100u64 { range.push_str("0") }
+    media_request(mut d,lab,path,grant,range.finish())?.require(200)?
+    let _ = request(mut d,lab,"GET",path,[bearer(grant),pw.header("if-modified-since","Thu, 01 Jan 2099 00:00:00 GMT")],304)?
+    media_request(mut d,lab,"$path?transcode=1",grant,"")?.require(400)?
+    let active = play(mut d,lab,token,id)?
+    advance(mut lab,7200000)?
+    media_request(mut d,lab,wire.text(active,"streamUrl"),wire.text(active,"grantToken"),"")?.require(404)?
+    download_grant_status(mut d,lab,first,200)?
+    let replacement = ticket(mut d,lab,token,id)?
+    check(wire.text(replacement,"downloadId") == wire.text(first,"downloadId"),"Replacing a grant duplicated the download.")?
+    download_grant_status(mut d,lab,first,404)?
+    days(mut d,mut lab,token,20)?
+    let synced = check_in(mut d,lab,token,replacement,"valid")?
+    expect_json(synced,"{\"revision\":${wire.quote(revision)},\"completed\":false}")?
+    days(mut d,mut lab,token,20)?
+    download_grant_status(mut d,lab,replacement,200)?
+    days(mut d,mut lab,token,11)?
+    download_grant_status(mut d,lab,replacement,404)?
+    let _ = check_in(mut d,lab,token,replacement,"valid")?
+    download_grant_status(mut d,lab,replacement,200)?
+}
+
+priv fn held_play(mut d:pw.Driver, lab:Lab, token:str, id:str, reference:str, code:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = status(mut d,lab,token,"POST","/playback/sessions","{\"trackId\":\"$id\",\"download\":$reference}",code)?
+}
+
+priv fn download_revoked(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
+    let first = item_id(mut d,lab,token,movies,"Film")?
+    let other = item_id(mut d,lab,token,movies,"Other")?
+    let viewer_id = create_viewer(mut d,lab,token,"viewer",selected([movies.id.clone()]))?
+    let viewer = login(mut d,lab,"viewer")?
+    expect_json(get(mut d,lab,viewer,"/auth/me")?,r#"{"canDownload":true}"#)?
+    let one = ticket(mut d,lab,viewer,first)?
+    let path = std.path.join(movies.path,"Film.mp4")
+    std.sys.Fs.set_times(path,.Omit,.At {value:std.time.Timestamp {ns:1000000000}}) ?? { fail wire.bad("Cannot retime fixture.") }
+    let _ = scan(mut d,lab,token,movies)?
+    let change = check_in(mut d,lab,viewer,one,"changed")?
+    check(wire.text(change,"revision") != wire.text(one,"revision"),"Changed file has the same revision.")?
+    download_grant_status(mut d,lab,one,200)?
+    let elsewhere = login(mut d,lab,"viewer")?
+    let _ = check_in(mut d,lab,elsewhere,one,"revoked")?
+    let _ = api(mut d,lab,viewer,"DELETE","/downloads/${wire.text(one,"downloadId")}","")?
+    download_grant_status(mut d,lab,one,404)?
+    let _ = check_in(mut d,lab,viewer,one,"revoked")?
+    let two = ticket(mut d,lab,viewer,other)?
+    download_grant_status(mut d,lab,two,200)?
+    let offline = "${movies.path}-offline"
+    move_path(movies.path,offline)?
+    let _ = scan(mut d,lab,token,movies)?
+    let file = held(two)
+    held_play(mut d,lab,viewer,other,"null",409)?
+    held_play(mut d,lab,viewer,other,wire.overlay(file,r#"{"revision":"stale"}"#),409)?
+    held_play(mut d,lab,elsewhere,other,file,409)?
+    held_play(mut d,lab,viewer,other,file,201)?
+    let _ = play(mut d,lab,viewer,other)?
+    download_grant_status(mut d,lab,two,404)?
+    let _ = check_in(mut d,lab,viewer,two,"valid")?
+    edit_user(mut d,lab,token,viewer_id,r#"{"canDownload":false}"#)?
+    held_play(mut d,lab,viewer,other,file,409)?
+    move_path(offline,movies.path)?
+    let _ = scan(mut d,lab,token,movies)?
+    download_grant_status(mut d,lab,two,404)?
+    let denied = status(mut d,lab,viewer,"POST","/downloads","{\"itemId\":\"$other\"}",403)?
+    expect_json(denied,r#"{"message":"Downloads are turned off for you"}"#)?
+    let _ = check_in(mut d,lab,viewer,two,"revoked")?
+    expect_json(found(get(mut d,lab,token,"/users")?,"id",viewer_id)?,r#"{"canDownload":false}"#)?
+    edit_user(mut d,lab,token,viewer_id,r#"{"canDownload":true}"#)?
+    let allowed = ticket(mut d,lab,viewer,other)?
+    download_grant_status(mut d,lab,allowed,200)?
+    edit_user(mut d,lab,token,viewer_id,selected([]))?
+    download_grant_status(mut d,lab,allowed,404)?
+    let _ = check_in(mut d,lab,viewer,allowed,"revoked")?
+    edit_user(mut d,lab,token,viewer_id,r#"{"libraryAccess":{"scope":"all"}}"#)?
+    let kept = ticket(mut d,lab,elsewhere,other)?
+    let lost = ticket(mut d,lab,viewer,other)?
+    download_grant_status(mut d,lab,lost,200)?
+    let sessions = get(mut d,lab,token,"/users/$viewer_id/sessions")?
+    let session = found(sessions,"id",session_id(viewer)?)?
+    let _ = api(mut d,lab,token,"DELETE","/devices/${wire.text(session,"deviceId")}","")?
+    download_grant_status(mut d,lab,lost,404)?
+    download_grant_status(mut d,lab,kept,200)?
+}
+
+priv fn offline_progress(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Process, std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let id = item_id(mut d,lab,token,movies,"Film")?
+    let film = ticket(mut d,lab,token,id)?
+    let now = std.sys.Clock.wall().ns/1000000
+    watch(mut d,lab,token,id,12,false)?
+    let path = "/items/$id/watch-state"
+    for position in [7i64,3i64] {
+        if position == 3 { advance(mut lab,60000)? }
+        let seen = if position == 3 { now+10000 } else { now-60000 }
+        let body = "{\"positionSeconds\":$position,\"observedAtMs\":$seen,\"completed\":false}"
+        let _ = status(mut d,lab,token,"PUT",path,body,200)?
+        expect_json(detail(mut d,lab,token,id)?,r#"{"watchState":{"positionSeconds":12,"completed":false}}"#)?
+    }
+    let _ = status(mut d,lab,token,"PUT",path,"{\"positionSeconds\":20,\"observedAtMs\":${now+30000},\"completed\":true}",200)?
+    expect_json(detail(mut d,lab,token,id)?,r#"{"watchState":{"positionSeconds":20,"completed":true}}"#)?
+    expect_json(check_in(mut d,lab,token,film,"valid")?,r#"{"completed":true}"#)?
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "desktop"
+    deps: [Dep { name: "wire" },Dep { name:"texture",allow_ffi:true }, Dep { name:"client" }, Dep { name:"js",allow_ffi:true }]
+    ffi: Ffi { symbols: ["mount","dispatch"] }
+}

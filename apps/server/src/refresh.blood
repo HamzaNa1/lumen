@@ -1,0 +1,133 @@
+namespace server
+
+priv const DESCENDANTS: str = """
+    WITH RECURSIVE tree(id) AS (
+        SELECT id FROM catalog_items WHERE id=?
+        UNION SELECT c.id FROM catalog_items c JOIN tree t ON t.id=c.parent_id
+    )
+"""
+
+priv fn refresh_sources(conn: db.Connection, item: db.Row, now: i64) -> str needs { db.Native } fails { wire.Error } {
+    let ids = conn.values("$DESCENDANTS SELECT DISTINCT source_id FROM catalog_item_sources WHERE item_id IN tree",[item.get("id")])?
+    if ids.is_empty() { fail wire.bad("Item has no source") }
+    let run = new_run(conn,item.get("library_id"),"refresh","",now)?
+    for id in ids { enqueue(conn,run,.Refresh,id,now)? }
+    run
+}
+
+priv fn backfill(conn: db.Connection, now: i64) -> u64 needs { db.Native } fails { wire.Error } {
+    if tmdb_key(conn)?.is_empty() { return 0 }
+    let sources = conn.rows("""
+        SELECT DISTINCT m.library_id,m.id FROM media_sources m JOIN library_profiles l ON l.library_id=m.library_id
+        JOIN catalog_item_sources s ON s.source_id=m.id JOIN catalog_items i ON s.item_id=i.id
+        LEFT JOIN media_source_availability a ON a.source_id=m.id
+        WHERE l.kind IN ('movies','shows') AND i.kind IN ('movie','episode') AND coalesce(a.is_available,1)
+        AND NOT EXISTS (SELECT 1 FROM provider_records WHERE item_id=i.id AND provider='tmdb')
+        AND NOT EXISTS (SELECT 1 FROM scan_jobs WHERE source_id=m.id AND operation='metadata' AND status IN ('queued','running'))
+        ORDER BY m.library_id,m.id
+    """,[])?
+    let lib = ""
+    let run = ""
+    for row in sources {
+        if lib != row.get("library_id") {
+            lib = row.get("library_id")
+            run = new_run(conn,lib,"refresh","",now)?
+        }
+        let id = row.get("id")
+        enqueue(conn,run,.Startup,id,now)?
+    }
+    sources.len()
+}
+
+priv fn provider_admin(r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    if r.method == "PUT" {
+        let body = r.json(cfg.max_body)?
+        if !wire.has(body,"tmdbApiKey") { fail wire.bad("Expected a TMDb key or null") }
+        conn.begin()?
+        errdefer conn.rollback()
+        if wire.field(body,"tmdbApiKey") == "null" {
+            conn.run("DELETE FROM metadata_provider_settings WHERE provider='tmdb'",[])?
+        } else {
+            let key = wire.required(body,"tmdbApiKey",512)?.trim()
+            conn.run("""
+                INSERT INTO metadata_provider_settings(provider,api_key,updated_at_ms) VALUES('tmdb',?,?)
+                ON CONFLICT(provider) DO UPDATE SET api_key=excluded.api_key,updated_at_ms=excluded.updated_at_ms
+            """,[key,"$now"])?
+            let _ = backfill(conn,now)?
+        }
+        conn.commit()?
+    } else if r.method != "GET" { fail wire.missing() }
+    let configured = !tmdb_key(conn)?.is_empty()
+    net.json("{\"tmdbConfigured\":$configured}")
+}
+
+priv fn choose_match(conn: db.Connection, item: db.Row, provider: str) needs { db.Native } fails { wire.Error } {
+    let id = item.get("id")
+    if wire.text(item.get("external_ids_json"),"tmdb") != provider {
+        conn.run("DELETE FROM series_episode_orders WHERE item_id=?",[id.clone()])?
+    }
+    conn.run("INSERT INTO catalog_item_metadata(item_id) VALUES(?) ON CONFLICT DO NOTHING",[id.clone()])?
+    conn.run("""
+        UPDATE catalog_item_metadata SET external_ids_json=json_set(external_ids_json,'$.tmdb',?),
+            field_sources_json=json_set(field_sources_json,'$.tmdb','user'),
+            locked_fields_json=CASE WHEN EXISTS (SELECT 1 FROM json_each(locked_fields_json) WHERE value='tmdb')
+                THEN locked_fields_json ELSE json_insert(locked_fields_json,'$[#]','tmdb') END
+        WHERE item_id=?
+    """,[provider.clone(),id.clone()])?
+    conn.run("$DESCENDANTS DELETE FROM provider_records WHERE item_id IN tree AND provider='tmdb'",[id])?
+}
+
+priv fn provider_route(r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { net.Http, db.Native } fails { wire.Error } {
+    let key = tmdb_key(conn)?
+    if key.is_empty() { fail wire.bad("Configure TMDb before choosing a match") }
+    let id = r.at(3)
+    let item = identified(conn,id)?
+    let sub = r.at(4)
+    if sub == "refresh" && r.method == "POST" {
+        conn.begin()?
+        errdefer conn.rollback()
+        let _ = refresh_sources(conn,item,now)?
+        conn.commit()?
+        return ack(now)
+    }
+    if r.method != "PUT" && r.method != "GET" { fail wire.missing() }
+    if !wire.one_of(item.get("kind"),["movie","show"]) { fail wire.bad("Choose a movie or series") }
+    let selected = ""
+    let order = ""
+    if sub == "match" {
+        if r.method == "GET" { return candidates(cfg,key,item,r.param("query"))? }
+        selected = wire.required(r.json(cfg.max_body)?,"tmdbId",9)?
+        if !provider_id(selected) || tmdb(cfg,key,"/${provider_kind(item)}/$selected")?.is_empty() {
+            fail wire.bad("TMDb has no matching title")
+        }
+    } else if sub == "episode-order" {
+        if item.get("kind") != "show" { fail wire.bad("Choose a series") }
+        selected = identifier(item,"tmdb")
+        let options = order_options(cfg,key,item,selected)?
+        if r.method == "GET" { return net.json(options) }
+        let input = r.json(cfg.max_body)?
+        if wire.text(input,"tmdbSeriesId") != selected { fail wire.bad("The series match changed. Reload its episode orders.") }
+        if !wire.has(input,"groupId") { fail wire.bad("Choose an episode order") }
+        if wire.field(input,"groupId") != "null" {
+            order = wire.required(input,"groupId",255)?
+            if !wire.elements(wire.field(options,"groups")).any(|entry| wire.text(entry,"id") == order) {
+                fail wire.bad("Unknown episode order")
+            }
+        }
+    } else { fail wire.missing() }
+    conn.begin()?
+    errdefer conn.rollback()
+    let current = identified(conn,id)?
+    if identifier(current,"tmdb") != identifier(item,"tmdb") || tmdb_key(conn)? != key { fail wire.conflict("Metadata changed. Reload this item.") }
+    if sub == "match" { choose_match(conn,current,selected)? }
+    else if order.is_empty() { conn.run("DELETE FROM series_episode_orders WHERE item_id=?",[id.clone()])? }
+    else {
+        conn.run("""
+            INSERT INTO series_episode_orders(item_id,tmdb_series_id,group_id) VALUES(?,?,?)
+            ON CONFLICT(item_id) DO UPDATE SET tmdb_series_id=excluded.tmdb_series_id,group_id=excluded.group_id
+        """,[id.clone(),selected,order])?
+    }
+    let run = refresh_sources(conn,current,now)?
+    conn.commit()?
+    net.json("{\"runId\":\"$run\"}")
+}

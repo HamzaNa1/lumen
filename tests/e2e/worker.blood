@@ -1,0 +1,93 @@
+namespace qa
+
+priv struct Listener {
+    process:std.sys.IoChild
+    origin:str
+    port:u16
+    directory:str
+}
+
+priv fn open_listener(root:str, service:str, options:str) -> Listener needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let dir = std.path.join(root,"$service-${host.suffix()?}")
+    host.ensure_dir(dir)?
+    // Keep using this runner even when a new build replaces its pathname mid-suite.
+    let exe = if host.linux() { "/proc/self/exe" } else {
+        std.sys.Process.self_path() ?? { fail wire.bad("Cannot find test executable.") }
+    }
+    let cmd = std.sys.argv_command([exe,"--listener",service.clone(),dir.clone(),options.clone()])
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {stdin:.Null,stdout:.Capture,stderr:.Inherit,own_group:true,reset_sigpipe:true}) ?? { fail wire.bad("Cannot launch $service.") }
+    errdefer child.abort()
+    let bytes = std.bytes.Bytes.new()
+    let until = pw.deadline(pw.TIMEOUT)
+    while bytes.len() < 32 {
+        let now = std.sys.Clock.now()
+        if now >= until { break }
+        let count = child.read_stdout_within(mut bytes,until-now) ?? { fail wire.bad("Cannot read $service port.") }
+        if count == 0 { break }
+        let line = std.text.from_utf8_slice(bytes.view_of()) ?? { break }
+        if !line.ends_with("\n") { continue }
+        let port = std.num.parse_u64(line.trim()) ?? { break }
+        if port == 0 || port > 65535 { break }
+        return Listener {process:move child,origin:"http://127.0.0.1:$port/",port:port.to_u16(),directory:dir}
+    }
+    fail wire.bad("$service failed before binding.")
+}
+
+priv fn close_listener(move endpoint:Listener) needs { std.sys.Process } {
+    endpoint.process.abort()
+}
+
+priv fn listen(port:u16) -> std.os.Fd needs { std.sys.Net } fails { wire.Error } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(port),std.sys.ListenOptions {backlog:64}) ?? { fail wire.bad("Cannot listen on loopback.") }
+}
+
+priv fn run_listener(service:str, directory:str, options:str) needs { std.sys.Stdio,std.sys.Clock,std.sys.Poll,std.sys.Net,std.sys.Fs } fails { wire.Error } {
+    let requested = wire.integer(options,"port")
+    check(requested >= 0 && requested <= 65535,"Invalid test port.")?
+    let listener = listen(requested.to_u16())?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? { fail wire.bad("Cannot determine test listener port.") }
+    host.output("$port")
+    match service {
+        "proxy" => { relay_all(listener,directory,wire.number(options,"upstream",65535)?.to_u16())? },
+        "installer" => {
+            let bytes = fixture_bytes(wire.text(options,"file"))?
+            loop {
+                let fd = std.sys.Net.accept(listener) ?? { return }
+                let stream = Socket {fd:move fd}
+                defer disconnect(move stream)
+                let head = read_through(mut stream,"\r\n\r\n",pw.deadline(pw.TIMEOUT)) ?? { continue }
+                if request_target(head).starts_with("/installer.exe") { respond(stream,200,"application/octet-stream",bytes.view_of()) ?? () }
+                else { respond(stream,404,"text/plain","No installer.") ?? () }
+            }
+        },
+        "provider" => {
+            loop {
+                let fd = std.sys.Net.accept(listener) ?? { return }
+                let stream = Socket {fd:move fd}
+                defer disconnect(move stream)
+                provider_request(mut stream,directory,wire.text(options,"case")) ?? ()
+            }
+        },
+        _ => { fail wire.bad("Unrecognized listener.") }
+    }
+}
+
+priv fn request_target(header:str) -> str {
+    let line = header.split_once(" ") ?? { return "" }
+    let target = line.after.split_once(" ") ?? { return "" }
+    target.before.clone()
+}
+
+priv fn http_response(code:i64, mime:str, size:u64) -> str {
+    let status = match code {
+        200 => "OK", 201 => "Created", 400 => "Bad Request", 404 => "Not Found",
+        503 => "Service Unavailable", _ => "Fixture"
+    }
+    "HTTP/1.1 $code $status\r\nContent-Type: $mime\r\nConnection: close\r\nContent-Length: $size\r\n\r\n"
+}
+
+priv fn respond(stream:Socket, code:i64, mime:str, body:[u8]) needs { std.sys.Net } fails { wire.Error } {
+    transmit(stream,http_response(code,mime,body.len()))?
+    if !body.is_empty() { transmit(stream,body)? }
+}

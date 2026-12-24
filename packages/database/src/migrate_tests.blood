@@ -1,0 +1,22 @@
+namespace db
+
+test "fresh and reopened catalogs share the released migration journal and validation fence" {
+    provide { Native, std.sys.Host } {
+        let conn = open(":memory:", true)?
+        defer conn.close()
+        let dir = "packages/database/drizzle"
+        let n = conn.migrate(dir)?
+        assert n >= 17
+        let first = conn.one("SELECT created_at, name FROM __drizzle_migrations WHERE id=1", [])?
+        assert first.int("created_at") == 1790328482000
+        assert first.get("name") == "20260925092802_shiny_killmonger"
+        assert conn.validate(1) { () }?
+        assert conn.migrate(dir)? == 0
+        assert !conn.validate(2) { () }?
+        assert conn.one("PRAGMA foreign_keys", [])?.int("foreign_keys") == 1
+        conn.script("PRAGMA foreign_keys=OFF; INSERT INTO library_profiles(library_id,kind) VALUES('missing','music'); PRAGMA foreign_keys=ON; DELETE FROM __lumen_foreign_key_validation")?
+        let checked = try conn.validate(3) { () }
+        assert checked.is_err()
+        assert !conn.exists("SELECT 1 FROM __lumen_foreign_key_validation", [])?
+    }
+}

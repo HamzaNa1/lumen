@@ -1,0 +1,78 @@
+namespace app
+
+priv const ACCOUNT_LIST: u32 = 34
+
+priv fn scope_label(scope: str) -> str {
+    match scope { "lan" => "LAN","local" => "Local","vpn" => "VPN",_ => "Remote" }
+}
+
+priv fn nearby(a: App) -> str {
+    let list = wire.elements(a.data("lan"))
+    if list.is_empty() { return "" }
+    let body = "<section class='lan-discovered'><h2 class='lan-discovered-heading'>On your network</h2><div class='server-list'>"
+    for item in list {
+        let origin = wire.text(item,"origin")
+        let name = h(wire.text(item,"displayName"))
+        let label = scope_label(wire.text(item,"scope"))
+        body.push("""
+            <div class="server-row"><button type="button" class="server-row-open" ${action("nearby",origin)}>
+            <span class="server-row-icon">${icon(.Server,16)}</span><span class="server-row-text"><strong>$name</strong>
+            <span>${h(server_host(origin))}</span></span><span class="status-pill">$label</span>${icon(.ChevronRight,16)}</button></div>
+        """)
+    }
+    "$body</div></section>"
+}
+
+priv fn route_account(a:App) -> str {
+    if a.dialog == "routes" { a.dialog_id.clone() } else { a.session.clone() }
+}
+
+priv fn route_settings(a: App) -> str {
+    let item = saved_account(a,route_account(a))
+    let multiple = wire.elements(wire.field(item,"routes")).len() > 1
+    let body = ""
+    for key in ["routes","routesNeedingSignIn"] {
+        for entry in wire.elements(wire.field(item,key)) {
+            let origin = wire.text(entry,"origin")
+            let badge = scope_label(wire.text(entry,"scope"))
+            let status = if key == "routesNeedingSignIn" { "Sign-in required" } else if origin == wire.text(item,"origin") { if a.phase == "ready" { "Active" } else { "Last used" } } else { "" }
+            let remove = if multiple || key == "routesNeedingSignIn" { icon_button("Remove route $origin",.Trash,"remove-route",origin) } else { "" }
+            let flag = if status.is_empty() { "" } else { "<span class='status-pill'>$status</span>" }
+            body.push("""
+                <div class="settings-row" data-key="${h(origin)}"><div class="settings-row-text"><strong class="route-origin">${h(origin)}</strong>
+                <span>${if wire.text(entry,"source") == "manual" { "Added manually" } else { "Detected" }}</span></div>
+                <div class="settings-row-value"><span>$badge</span>$flag$remove</div></div>
+            """)
+        }
+    }
+    let address = field("Route address","route",Field {attrs:"required maxlength='2048' placeholder='https://media.example.com' autocomplete='off' spellcheck='false'"})
+    let add = submit("Add route","secondary",a.waiting("routes","add"))
+    """
+    <div class="settings-stack"><section class="settings-section"><header><h3>Server addresses</h3>
+    <p>Lumen uses the closest reachable address for ${h(wire.text(item,"serverName"))}.</p></header>
+    <div class="settings-card">$body<div class="settings-row route-add-row">
+    <form class="route-add-form" data-form="route">$address$add</form></div></div></section></div>
+    """
+}
+
+priv fn change_route(mut a: App, origin: str, remove: bool) needs { js.Host } {
+    if !a.desktop || a.waiting("routes","add") || a.waiting("routes","remove") { return }
+    let data = "{\"connectionId\":${wire.quote(route_account(a))},\"origin\":${wire.quote(origin)}}"
+    a.form_error = ""
+    a.route_dialog = a.dialog_version
+    request(mut a,"routes",if remove { "remove" } else { "add" },if remove { .Delete } else { .Post },"/local/routes",data)
+}
+
+priv fn route_result(mut a: App, r: Request, body: str) needs { js.Host } {
+    if r.key == "lan" {
+        if r.ok() { a.cache.put("lan",body.clone(),js.now()) }
+        return
+    }
+    if r.ok() {
+        a.saved = body.clone()
+        if a.phase == "ready" { a.server = wire.text(saved_account(a,a.session),"origin") }
+    }
+    if a.route_dialog != a.dialog_version { return }
+    if !r.ok() { a.form_error = r.message(body); return }
+    if r.key == "add" { js.element("field-route").put("value","") }
+}

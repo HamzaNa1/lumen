@@ -1,0 +1,83 @@
+namespace server
+
+priv fn metadata_column(key: str) -> str {
+    match key {
+        "releaseDate" => "release_date", "contentRating" => "content_rating", "communityRating" => "community_rating",
+        "genres" => "genres_json", "studios" => "studios_json", "tags" => "tags_json", _ => key.clone()
+    }
+}
+
+priv fn apply_metadata(conn: db.Connection, id: str, body: str, source: str, now: i64) needs { db.Native } fails { wire.Error } {
+    let _ = conn.one("SELECT 1 FROM catalog_items WHERE id=?", [id.clone()])?
+    conn.run("INSERT INTO catalog_item_metadata(item_id) VALUES(?) ON CONFLICT DO NOTHING", [id.clone()])?
+    let old = conn.one("SELECT locked_fields_json,field_sources_json FROM catalog_item_metadata WHERE item_id=?", [id.clone()])?
+    let locks = std.json.decode<Vec<str>>(old.get("locked_fields_json")) ?? []
+    let manual = source == "user"
+    let fields: Vec<str> = ["title","overview","year","releaseDate","contentRating","communityRating","genres","studios","tags"]
+    for key in fields {
+        if !wire.has(body,key) || (!manual && locks.contains(key)) { continue }
+        if source == "tmdb" && wire.one_of(wire.text(old.get("field_sources_json"),key),["nfo","user"]) { continue }
+        let value = wire.field(body,key)
+        let column = metadata_column(key)
+        let table = if wire.one_of(key,["title","overview","year"]) { "catalog_items" } else { "catalog_item_metadata" }
+        let item = if table == "catalog_items" { "id" } else { "item_id" }
+        if key == "title" {
+            let title = wire.required(body,key,1048576)?
+            conn.run("UPDATE catalog_items SET title=?,sort_title=? WHERE id=?", [title.clone(),std.text.lower(title),id.clone()])?
+        } else if key == "genres" || key == "tags" || key == "studios" {
+            let values = wire.strings(body,key)?
+            conn.run("UPDATE catalog_item_metadata SET $column=? WHERE item_id=?", [std.json.encode(values),id.clone()])?
+        } else {
+            if value != "null" {
+                if key == "year" {
+                    if wire.number(body,key,9999)? < 1800 { fail wire.bad("Invalid year") }
+                } else if key == "communityRating" {
+                    let _ = std.json.Cursor.new(value).as_f64() ?? { fail wire.bad("Invalid rating") }
+                } else {
+                    let _ = std.json.Cursor.new(value).as_str() ?? { fail wire.bad("Invalid $key") }
+                }
+            }
+            conn.run("UPDATE $table SET $column=json_extract(?,'$') WHERE $item=?",[value,id.clone()])?
+        }
+        if manual && !locks.contains(key) { locks.push(key.clone()) }
+        conn.run("UPDATE catalog_item_metadata SET field_sources_json=json_set(field_sources_json,?,?) WHERE item_id=?",
+            ["$.$key",source.clone(),id.clone()])?
+    }
+    conn.run("UPDATE catalog_item_metadata SET locked_fields_json=? WHERE item_id=?", [std.json.encode(locks),id.clone()])?
+    conn.run("UPDATE catalog_items SET metadata_state=CASE WHEN metadata_state='user' THEN 'user' ELSE ? END,updated_at_ms=? WHERE id=?",
+        [source.clone(),"$now",id.clone()])?
+}
+
+priv fn revert_metadata(conn: db.Connection, id: str, title: Title, now: i64) needs { db.Native } fails { wire.Error } {
+    conn.run("DELETE FROM provider_records WHERE item_id=? AND provider='tmdb'", [id.clone()])?
+    conn.run("DELETE FROM catalog_item_artwork WHERE item_id=? AND source='tmdb'", [id.clone()])?
+    let old = conn.find("SELECT * FROM catalog_item_metadata WHERE item_id=?", [id.clone()])? ?? db.Row.empty()
+    let sources = old.get("field_sources_json")
+    let locks = std.json.decode<Vec<str>>(old.get("locked_fields_json")) ?? []
+    let path_title = false
+    let path_year = false
+    for key in ["title","overview","year","releaseDate","contentRating","communityRating","genres","studios","tags","tmdb"] {
+        let source = wire.text(sources,key)
+        if locks.contains(key) || source == "user" || (source == "nfo" && key != "tmdb") { continue }
+        match key {
+            "title" => {
+                conn.run("UPDATE catalog_items SET title=?,sort_title=? WHERE id=?", [title.name.clone(),std.text.lower(title.name),id.clone()])?
+                path_title = true
+            },
+            "year" => {
+                conn.run("UPDATE catalog_items SET year=nullif(?,'') WHERE id=?", [title.year.clone(),id.clone()])?
+                path_year = true
+            },
+            "overview" => conn.run("UPDATE catalog_items SET overview=NULL WHERE id=?", [id.clone()])?,
+            "tmdb" => conn.run("UPDATE catalog_item_metadata SET external_ids_json=json_remove(external_ids_json,'$.tmdb') WHERE item_id=?", [id.clone()])?,
+            _ => {
+                let empty = if wire.one_of(key,["genres","studios","tags"]) { "'[]'" } else { "NULL" }
+                conn.run("UPDATE catalog_item_metadata SET ${metadata_column(key)}=$empty WHERE item_id=?", [id.clone()])?
+            }
+        }
+        conn.run("UPDATE catalog_item_metadata SET field_sources_json=json_remove(field_sources_json,?) WHERE item_id=?", ["$.$key",id.clone()])?
+    }
+    if path_year && path_title {
+        conn.run("UPDATE catalog_items SET metadata_state='path',updated_at_ms=? WHERE id=? AND metadata_state='tmdb'",["$now",id.clone()])?
+    }
+}

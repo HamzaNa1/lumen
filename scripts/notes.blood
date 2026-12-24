@@ -1,0 +1,137 @@
+namespace build
+
+priv fn repository_slug(name:str) -> bool {
+    let parts = name.split("/")
+    if parts.len() != 2 { return false }
+    for p in parts {
+        if p.is_empty() || p == "." || p == ".." { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if !(std.text.is_ascii_alpha(b) || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.') { return false }
+        }
+    }
+    true
+}
+
+priv fn markdown(label:str) -> str {
+    let s = ""
+    let space = false
+    for ch in label.chars() {
+        if ch < 128 && std.text.is_ascii_space(ch.to_u8()) { space = true; continue }
+        if space && !s.is_empty() { s.push(" ") }
+        space = false
+        if ch == 92 || ch == 96 || ch == 42 || ch == 95 || ch == 91 || ch == 93 || ch == 60 || ch == 62 { s.push("\\") }
+        std.text.push_char(mut s,ch)
+    }
+    s
+}
+
+priv fn product_log(name:str, range:str) -> Vec<str> needs { std.sys.Process } fails { wire.Error } {
+    let args:Vec<str> = ["git","log","--first-parent","--format=%H%x00%s%x00%an",range.clone(),"--",
+        "packages/app","packages/browser","packages/client","packages/contracts","packages/host","packages/ui","apps/web",
+        "workspace.blood","package.lock","scripts",".github/workflows/release-$name.yml",".github/workflows/release-preflight.yml",
+        ".github/workflows/release-verify.yml","apps/$name"]
+    if name == "server" {
+        args.append_move(["packages/stream","packages/net","packages/database",":(exclude)packages/contracts/src/desktop_version.blood"])
+    } else {
+        args.append_move(["packages/texture",":(exclude)apps/web/worker",":(exclude)packages/contracts/src/server_version.blood"])
+    }
+    let history = host.capture(args)?
+    if history.is_empty() { return [] }
+    history.split("\n")
+}
+
+priv struct Notes {
+    seen: Vec<i64> = []
+    changes:Vec<str> = []
+    people:Vec<str> = []
+}
+
+priv fn contributor(mut n:Notes, user:str) -> str {
+    if user.is_empty() { return "" }
+    if !n.people.contains(user) { n.people.push(user.clone()) }
+    " by @$user"
+}
+
+priv fn include_pull(mut notes:Notes, repo:str, pr:str, commits:Vec<str>) -> bool fails { wire.Error } {
+    let slug = wire.text(wire.field(wire.field(pr,"base"),"repo"),"full_name")
+    let merged = wire.text(pr,"merge_commit_sha")
+    if wire.text(pr,"merged_at").is_empty() || merged.is_empty() || !commits.contains(merged) ||
+        std.text.ascii_lower_str(slug) != std.text.ascii_lower_str(repo) { return false }
+    let number = wire.integer(pr,"number")
+    let title = markdown(wire.text(pr,"title"))
+    if number <= 0 || title.is_empty() { fail wire.bad("Invalid pull request data.") }
+    if !notes.seen.contains(number) {
+        notes.seen.push(number)
+        let author = contributor(mut notes,wire.text(wire.field(pr,"user"),"login"))
+        notes.changes.push("* $title$author in https://github.com/$repo/pull/$number")
+    }
+    true
+}
+
+priv fn commit_notes(mut notes:Notes, repo:str, line:str, commits:Vec<str>) needs { std.sys.Process } fails { wire.Error } {
+    let entry = line.split("\u{0}")
+    if entry.len() != 3 || !revision(entry[0]) { fail wire.bad("Invalid git history entry.") }
+    let sha = entry[0]
+    let endpoint = "repos/$repo/commits/$sha"
+    let pages = host.capture(["gh","api","$endpoint/pulls?per_page=100","--paginate","--slurp"])?
+    if !wire.valid_json(pages) || !pages.starts_with("[") { fail wire.bad("Could not read the pull request list for $sha.") }
+    let included = false
+    for page in wire.elements(pages) {
+        if !page.starts_with("[") { fail wire.bad("Invalid page of pull requests.") }
+        for pr in wire.elements(page) {
+            if include_pull(mut notes,repo,pr,commits)? { included = true }
+        }
+    }
+    if included { return }
+    let details = host.capture(["gh","api",endpoint])?
+    if !wire.valid_json(details) || !wire.has(details,"author") { fail wire.bad("Could not read the author of $sha.") }
+    let user = wire.text(wire.field(details,"author"),"login")
+    let author = if user.is_empty() { " by ${markdown(entry[2])}" } else { contributor(mut notes,user) }
+    notes.changes.push("* ${markdown(entry[1])}$author in [${sha[0..7]}](https://github.com/$repo/commit/$sha)")
+}
+
+priv fn notes(name:str, version:str, previous:str) -> str needs { std.sys.Process,std.sys.Env } fails { wire.Error } {
+    let repo = host.env("GH_REPO")
+    if repo.is_empty() { repo = host.capture(["gh","repo","view","--json","nameWithOwner","--jq",".nameWithOwner"])? }
+    if !repository_slug(repo) { fail wire.bad("Expected an owner/repository name.") }
+    let sha = host.env("GITHUB_SHA")
+    if sha.is_empty() { sha = host.capture(["git","rev-parse","HEAD"])? }
+    if !revision(sha) || (!previous.is_empty() && !revision(previous) && tag_version("server",previous).is_empty() && tag_version("desktop",previous).is_empty()) {
+        fail wire.bad("Invalid release revision range.")
+    }
+    let range = if previous.is_empty() { sha.clone() } else { "$previous..$sha" }
+    let commits = host.capture(["git","rev-list",range.clone()])?.split("\n")
+    let list = Notes {}
+    for entry in product_log(name,range)? { commit_notes(mut list,repo,entry,commits)? }
+    let title = if name == "server" { "Lumen Server" } else { "Lumen Desktop" }
+    let output = "$title $version\n\n## What's Changed\n"
+    if list.changes.is_empty() { list.changes.push("No component changes since the previous release.") }
+    output.push(std.text.join(list.changes,"\n"))
+    if !list.people.is_empty() {
+        list.people.sort_by(|x:str,y:str| -> std.Ordering { x.cmp(y) })
+        output.push("\n\n## Contributors\n@${std.text.join(list.people,", @")}")
+    }
+    let tag = wire.component("v$version+$name")
+    let url = if previous.is_empty() { "commits/$tag" } else { "compare/${wire.component(previous)}...$tag" }
+    output.push("\n\n[Full changelog](https://github.com/$repo/$url)")
+    if name == "server" {
+        let image = host.env("SERVER_IMAGE")
+        let digest = host.env("SERVER_DIGEST")
+        if image.is_empty() || digest.is_empty() { fail wire.bad("SERVER_IMAGE and SERVER_DIGEST are required for server release notes.") }
+        output.push("\n\nContainer `$image:$version`\n\nDigest `$image@$digest`")
+        output.push("\n\nFor the [Linux service](https://github.com/$repo/blob/$tag/README.md#linux-service), run `sudo ./lumenctl setup --version=$version`.")
+    }
+    output
+}
+
+test "release attribution is limited to merged changes in this repository and revision range" {
+    let pr = r#"{"number":17,"title":"Fix  <image>","user":{"login":"viewer"},"merge_commit_sha":"abc","merged_at":"yesterday","base":{"repo":{"full_name":"Lumen/app"}}}"#
+    let rows = Notes {}
+    assert !include_pull(mut rows,"lumen/app",pr,["unrelated"])?
+    assert !include_pull(mut rows,"other/app",pr,["abc"])?
+    assert include_pull(mut rows,"lumen/app",pr,["abc"])?
+    assert include_pull(mut rows,"lumen/app",pr,["abc"])?
+    assert rows.changes.len() == 1
+    assert rows.changes[0] == "* Fix \\<image\\> by @viewer in https://github.com/lumen/app/pull/17"
+}

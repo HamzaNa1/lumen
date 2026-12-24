@@ -1,0 +1,189 @@
+namespace qa
+
+priv fn send_status(mut d:pw.Driver, app:pw.Desktop, value:str) needs { std.sys.Clock } fails { wire.Error } {
+    let window = target_window(mut d,app)?
+    let _ = d.main_process(app.application,window.get("webContents").method("send",["\"updates:changed\"",value.clone()]))?
+}
+
+priv fn release_button(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let _ = register(mut d,lab)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let path = "/releases/latest"
+    set_rules(edge,[fixture_rule(path,200,r#"{"tag_name":"v9999.0.0+desktop"}"#)])?
+    let opts = desktop_options(lab,"release")?
+    opts.env.push("LUMEN_E2E_RELEASES_URL=${edge.origin}releases")
+    let app = d.launch(opts)?
+    let p = app.main
+    connect(mut d,lab,p)?
+    let button = pw.button("Download Lumen 9999.0.0 from its release page")
+    has_attribute(mut d,p,button,"data-state","available")?
+    check(trace_count(edge,path)? == 1,"Duplicate release lookup.")?
+    expect_json(d.ipc(p,"updates","status",[])?,r#"{"automatic":null,"update":{"phase":"available","progress":0,"version":"9999.0.0"}}"#)?
+    d.click(p,button)?
+    has_attribute(mut d,p,button,"data-state","available")?
+    let _ = d.main_process(app.application,pw.global().assign("__lumenOpen","\"open\""))?
+    d.click(p,button)?
+    has_attribute(mut d,p,button,"data-state","active")?
+    let page = wire.quote("${edge.origin}releases/latest")
+    expect_json(d.main_process(app.application,pw.global().get("__lumenOpens"))?,"[$page,$page]")?
+    open_settings(mut d,p,"General")?
+    d.hidden(p,within(settings_panel(),pw.button("Updates")))?
+    d.key(p,"Escape")?
+    send_status(mut d,app,r#"{"automatic":true,"update":{"version":"9999.0.0","phase":"downloading","progress":0.4}}"#)?
+    has_attribute(mut d,p,pw.button("Downloading Lumen 9999.0.0, 40%"),"data-state","active")?
+    open_settings(mut d,p,"Updates")?
+    let toggle = within(settings_panel(),"internal:role=switch[name=/^Update automatically/]")
+    has_attribute(mut d,p,toggle,"aria-checked","true")?
+    d.click(p,toggle)?
+    d.visible(p,within(settings_panel(),pw.button("Save update settings")))?
+    d.activate(p,"Discard changes")?
+    has_attribute(mut d,p,toggle,"aria-checked","true")?
+    setting_tab(mut d,p,"General")?
+    d.activate(p,"Switch server…")?
+    d.hidden(p,pw.role("navigation","Primary"))?
+    send_status(mut d,app,r#"{"automatic":true,"update":{"version":"9999.0.0","phase":"ready","progress":1}}"#)?
+    d.activate(p,"Back")?
+    has_attribute(mut d,p,pw.button("Restart to update to Lumen 9999.0.0"),"data-state","ready")?
+    let _ = d.main_process(app.application,pw.global().assign("__lumenOpen","\"pending\""))?
+    send_status(mut d,app,r#"{"automatic":false,"update":{"version":"9999.0.0","phase":"available","progress":0}}"#)?
+    let manual = pw.button("Download Lumen 9999.0.0")
+    has_attribute(mut d,p,manual,"data-state","available")?
+    d.click(p,manual)?
+    has_attribute(mut d,p,manual,"data-state","active")?
+    send_status(mut d,app,r#"{"automatic":null,"update":null}"#)?
+    d.hidden(p,".update-button")?
+    d.quit(app)?
+}
+
+priv fn observed_updates(mut d:pw.Driver, app:pw.Desktop) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.main_process(app.application,pw.global().get("__lumenUpdates"))?
+}
+
+priv fn update_check(mut d:pw.Driver, app:pw.Desktop) needs { std.sys.Clock } fails { wire.Error } {
+    check(d.main_process(app.application,pw.global().method("__lumenCheck",[]))? == "true","No scheduled check.")?
+}
+
+priv fn wait_update(mut d:pw.Driver, p:pw.Page, expected:str) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let status = d.ipc(p,"updates","status",[])?
+        if includes(status,expected) { return }
+        pending(end,"update $expected, last $status")?
+    }
+}
+
+priv fn publish_feed(endpoint:Listener, info:str, version:str, rule:str) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let sha = wire.text(info,"hash")
+    let size = wire.integer(info,"size")
+    check(sha.len() == 88 && size > 0,"Invalid update fixture.")?
+    let body = """
+        version: $version
+        files:
+          - url: installer.exe
+            sha512: $sha
+            size: $size
+        path: installer.exe
+        sha512: $sha
+        releaseDate: 2026-01-01T00:00:00.000Z
+        """
+    let rules:Vec<str> = ["{\"contains\":\".yml\",\"action\":\"respond\",\"code\":200,\"body\":${wire.quote(body)}}"]
+    if !rule.is_empty() { rules.push(rule.clone()) }
+    set_rules(endpoint,rules)?
+}
+
+priv fn cache_download(mut d:pw.Driver, app:pw.Desktop, edge:Listener, settings:str) -> str needs { std.sys.Fs,std.sys.Clock,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let p = app.main
+    let end = pw.deadline(pw.TIMEOUT)
+    while wire.elements(wire.field(observed_updates(mut d,app)?,"errors")).is_empty() { pending(end,"the initial update check to fail")? }
+    update_check(mut d,app)?
+    let retry_end = pw.deadline(pw.TIMEOUT)
+    while wire.elements(wire.field(observed_updates(mut d,app)?,"errors")).len() < 2 {
+        pending(retry_end,"scheduled update check (${observed_updates(mut d,app)?}, requests ${snapshot(edge)?})")?
+    }
+    expect_json(d.ipc(p,"updates","status",[])?,r#"{"automatic":false,"update":null}"#)?
+    let allowed = d.main_process(app.application,pw.global().get("nsis").get("allowPrerelease"))?
+    check(allowed == "false","The updater could install a prerelease.")?
+    check((try d.ipc(p,"updates","install",[])) is .Err(_),"Installed before a download succeeded.")?
+    let info = observed_updates(mut d,app)?
+    let broken = r#"{"prefix":"/installer.exe","action":"respond","code":503,"body":"unavailable"}"#
+    publish_feed(edge,info,"9999.0.0",broken)?
+    update_check(mut d,app)?
+    let first = r#"{"update":{"version":"9999.0.0","phase":"available","progress":0}}"#
+    wait_update(mut d,p,first)?
+    check(trace_count(edge,"installer.exe")? == 0,"Downloaded without the viewer's approval.")?
+    check((try d.ipc(p,"updates","download",[])) is .Err(_),"Accepted an unavailable download.")?
+    check(trace_count(edge,"installer.exe")? > 0,"The updater never tried to download the installer.")?
+    wait_update(mut d,p,first)?
+    let held = r#"{"prefix":"/installer.exe","action":"hold"}"#
+    publish_feed(edge,info,"9999.0.0",held)?
+    let request = d.start_binding(p,pw.lumen("updates","download",[]))?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    publish_feed(edge,info,"9999.1.0",held)?
+    update_check(mut d,app)?
+    let until = pw.deadline(pw.TIMEOUT)
+    while !wire.elements(wire.field(observed_updates(mut d,app)?,"available")).contains("\"9999.1.0\"") {
+        pending(until,"the next periodic check during a download")?
+    }
+    wait_update(mut d,p,r#"{"update":{"version":"9999.0.0","phase":"downloading"}}"#)?
+    publish_feed(edge,info,"9999.1.0",broken)?
+    check((try d.binding_result(request)) is .Err(_),"The held download never failed.")?
+    wait_update(mut d,p,first)?
+    publish_feed(edge,info,"9999.1.0","")?
+    let _ = d.ipc(p,"updates","setAutomatic",["true"])?
+    wait_update(mut d,p,READY_UPDATE)?
+    let statuses = wire.elements(wire.field(observed_updates(mut d,app)?,"statuses"))
+    check(statuses.any(|s| includes(s,r#"{"update":{"phase":"downloading","progress":1}}"#)),"The installer omitted download progress.")?
+    expect_json(host.read(settings)?,CACHED_UPDATE)?
+    d.quit(app)?
+    info
+}
+
+priv const CACHED_UPDATE:str = r#"{"automatic":true,"downloaded":"9999.1.0","attempted":null}"#
+priv const READY_UPDATE:str = r#"{"automatic":true,"update":{"phase":"ready","version":"9999.1.0","progress":1}}"#
+
+priv fn installer_updates(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let file = std.path.join(lab.config.checkout,host.exe("out/lumen-installer"))
+    let download = open_listener(lab.config.root,"installer","{\"file\":${wire.quote(file)}}")?
+    defer close_listener(move download)
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let opts = desktop_options(lab,"installer")?
+    opts.entry = std.path.join(opts.cwd,"main/out/installer.mjs")
+    opts.env.push("LUMEN_E2E_UPDATE_URL=${edge.origin}")
+    opts.env.push("LUMEN_E2E_INSTALLER=$file")
+    host.ensure_dir(opts.profile)?
+    let settings = std.path.join(opts.profile,"update-settings.json")
+    let marker = std.path.join(opts.profile,"installer-arguments.json")
+    host.write(settings,r#"{"automatic":false,"downloaded":null,"attempted":null}"#)?
+    network(edge,"{\"upstream\":${download.port},\"rules\":[{\"contains\":\".yml\",\"action\":\"respond\",\"code\":503,\"body\":\"offline\"}]}")?
+    let first = d.launch(opts)?
+    let info = cache_download(mut d,first,edge,settings)?
+    let downloads = trace_count(edge,"installer.exe")?
+    hold(edge,"/")?
+    let blocked = d.launch(opts)?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    host.remove_file(settings)?
+    host.ensure_dir(settings)?
+    publish_feed(edge,info,"9999.1.0","")?
+    wait_update(mut d,blocked.main,READY_UPDATE)?
+    check(!host.exists(marker),"Ran an installer without recording the attempt.")?
+    d.quit(blocked)?
+    host.remove_temp(settings) ?? { fail wire.bad("Cannot restore update settings.") }
+    host.write(settings,CACHED_UPDATE)?
+    hold(edge,"/")?
+    let second = d.launch(opts)?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    publish_feed(edge,info,"9999.1.0","")?
+    let end = pw.deadline(30000)
+    while d.objects.any(|obj| obj.id == second.application) { d.pump(end)? }
+    while !host.file(marker) { pending(end,"the cached installer to start")? }
+    expect_json(host.read(marker)?,r#"["--updated","/S","--force-run"]"#)?
+    expect_json(host.read(settings)?,r#"{"automatic":true,"downloaded":"9999.1.0","attempted":"9999.1.0"}"#)?
+    host.remove_file(marker)?
+    let again = d.launch(opts)?
+    wait_update(mut d,again.main,READY_UPDATE)?
+    check(!host.exists(marker),"The same installer ran twice after it failed.")?
+    check(downloads == trace_count(edge,"installer.exe")?,"The update was not reused from disk.")?
+    d.quit(again)?
+}

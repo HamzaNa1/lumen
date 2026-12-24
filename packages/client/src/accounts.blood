@@ -1,0 +1,173 @@
+namespace client
+
+@derive(std.Json)
+pub struct SavedRoute {
+    origin: str
+    scope: str
+    source: str
+}
+
+@derive(std.Json)
+pub struct Pinned {
+    certificate: str
+    origins: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Account {
+    connectionId: str
+    serverId: str
+    serverName: str = "Lumen Server"
+    origin: str
+    credentialOrigin: str = ""
+    routes: Vec<SavedRoute> = []
+    dismissedRoutes: Vec<str> = []
+    tls: Option<Pinned> = .None
+    username: str
+    userId: str
+    role: str = "user"
+    lastConnectedAtMs: Option<i64> = .None
+}
+
+@derive(std.Json)
+pub struct Accounts {
+    activeConnectionId: Option<str> = .None
+    accounts: Vec<Account> = []
+}
+
+pub fn server_address(value: str) -> str fails { wire.Error } {
+    let v = value.trim()
+    if v.is_empty() || v.len() > 2048 { fail wire.bad("Enter a server address.") }
+    if v.contains("://") { return wire.parse_origin(v)?.text() }
+    let parsed = wire.parse_origin("http://$v")?
+    if wire.host_scope(parsed.host) == "remote" {
+        return wire.parse_origin("https://$v")?.text()
+    }
+    if parsed.port == 80 && !v.contains(":") { parsed.port = 3210 }
+    parsed.text()
+}
+
+pub fn Accounts.lookup(a: Accounts, id: str) -> Option<Account> {
+    for entry in a.accounts { if entry.connectionId == id { return .Some(entry.clone()) } }
+    .None
+}
+
+pub fn Accounts.rename_server(mut a:Accounts, server:str, name:str) {
+    for entry in mut a.accounts {
+        if entry.serverId == server { entry.serverName = name.clone() }
+    }
+}
+
+pub fn Accounts.put(mut a: Accounts, item: Account) {
+    a.rename_server(item.serverId,item.serverName)
+    for entry in mut a.accounts {
+        if entry.connectionId == item.connectionId { entry = item.clone(); return }
+    }
+    a.accounts.push(item.clone())
+}
+
+pub fn Account.offer(mut a: Account, value: str, manual: bool) -> bool {
+    let parsed = wire.parse_origin(value) ?? { return false }
+    let origin = parsed.text()
+    let dismissed = a.dismissedRoutes.find_index(|d| d == origin)
+    if dismissed is .Some(i) {
+        if !manual { return false }
+        let _ = a.dismissedRoutes.swap_remove(i) ?? { return false }
+    }
+    for route in mut a.routes {
+        if route.origin == origin {
+            if manual { route.source = "manual" }
+            return true
+        }
+    }
+    if a.routes.len() >= 64 { return false }
+    a.routes.push(SavedRoute {origin,scope:wire.host_scope(parsed.host),source:if manual { "manual" } else { "detected" }})
+    true
+}
+
+pub fn Account.priority(a: Account, r: SavedRoute) -> i64 {
+    let rank = wire.route_priority(wire.Route { origin:r.origin.clone(),scope:r.scope.clone() })
+    let tier = 2*rank+(if r.source == "manual" { 0 } else { 1 })
+    2*tier+(if r.origin == a.origin { 0 } else { 1 })
+}
+
+pub fn Account.sorted(a: Account, permitted: bool) -> Vec<SavedRoute> {
+    let routes: Vec<SavedRoute> = []
+    for r in a.routes {
+        if wire.may_send_token(r.origin,a.credentialOrigin) != permitted { continue }
+        routes.push(r.clone())
+    }
+    routes.sort_by(|x: SavedRoute,y: SavedRoute| -> std.Ordering { a.priority(x).cmp(a.priority(y)) })
+    routes
+}
+
+pub fn Account.summary(a: Account, secure: bool) -> str {
+    let usable = std.json.encode(a.sorted(true))
+    let unsafe_routes = std.json.encode(a.sorted(false))
+    """
+    {"connectionId":${wire.quote(a.connectionId)},"serverId":${wire.quote(a.serverId)},
+     "serverName":${wire.quote(a.serverName)},"username":${wire.quote(a.username)},
+     "origin":${wire.quote(a.origin)},"userId":${wire.quote(a.userId)},"role":${wire.quote(a.role)},
+     "routes":$usable,"routesNeedingSignIn":$unsafe_routes,"secureStorageAvailable":$secure,
+     "lastConnectedAtMs":${std.json.encode(a.lastConnectedAtMs)}}
+    """
+}
+
+pub fn Accounts.summary(a: Accounts, secure: bool) -> str {
+    let records: Vec<str> = []
+    for account in a.accounts { records.push(account.summary(secure)) }
+    "{\"activeConnectionId\":${std.json.encode(a.activeConnectionId)},\"accounts\":${wire.array(records)}}"
+}
+
+priv fn credential_origin(item:Account) -> str {
+    if !item.credentialOrigin.trim().is_empty() {
+        let issued = wire.parse_origin(item.credentialOrigin) ?? { return item.credentialOrigin.clone() }
+        return issued.text()
+    }
+    let first = ""
+    for r in item.routes {
+        if r.source != "manual" { continue }
+        let source = wire.parse_origin(r.origin) ?? { continue }
+        if !source.allows_plain_http() { return source.text() }
+        if first.is_empty() { first = source.text() }
+    }
+    if first.is_empty() { item.origin.clone() } else { first }
+}
+
+pub fn connections(data: str) -> Accounts {
+    let result = Accounts {}
+    let active = wire.text(data,"activeConnectionId")
+    for record in wire.elements(wire.field(data,"accounts")) {
+        let item = std.json.decode<Account>(record) ?? { continue }
+        if !wire.uuid(item.connectionId) || item.serverId.is_empty() || !wire.uuid(item.userId) { continue }
+        let origin = wire.parse_origin(item.origin) ?? { continue }
+        item.origin = origin.text()
+        if !wire.has(record,"serverName") && !wire.text(record,"serverLabel").is_empty() { item.serverName = wire.text(record,"serverLabel") }
+        item.credentialOrigin = credential_origin(item)
+        let raw = std.mem.replace(mut item.routes,[])
+        let found = false
+        for r in raw {
+            let url = wire.parse_origin(r.origin) ?? { continue }
+            let target = url.text()
+            if item.origin == target { found = true }
+            let manual = r.source == "manual"
+            if !manual && !wire.may_send_token(target,item.credentialOrigin) { continue }
+            if item.offer(target,manual) && r.scope == "vpn" {
+                for entry in mut item.routes { if entry.origin == target { entry.scope = "vpn" } }
+            }
+        }
+        if !found { let _ = item.offer(item.origin.clone(),true) }
+        if item.routes.is_empty() { let _ = item.offer(item.credentialOrigin.clone(),true) }
+        if !wire.may_send_token(item.origin,item.credentialOrigin) || !item.routes.any(|r| r.origin == item.origin) {
+            item.origin = item.credentialOrigin.clone()
+            if !item.routes.any(|r| r.origin == item.origin) {
+                let eligible = item.sorted(true)
+                if !eligible.is_empty() { item.origin = eligible[0].origin.clone() }
+            }
+        }
+        if item.role != "admin" { item.role = "user" }
+        if item.connectionId == active { result.activeConnectionId = .Some(active.clone()) }
+        result.put(item)
+    }
+    result
+}

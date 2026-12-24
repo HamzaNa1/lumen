@@ -1,0 +1,55 @@
+namespace client
+
+test "adaptation keeps playable pieces on a drop and probes when a full buffer goes quiet" {
+    let ladder = wire.qualities(1080,0,true)
+    let t = Throughput {}
+    t.sample(1000,1.0,4.0,100)
+    assert(starting_quality(ladder,t.kbps()) == 720)
+    t.sample(1000000,4000.0,4.0,100)
+    let decision = adaptive_decision(ladder,720,t,2000,110)
+    assert(decision.height == 360 && decision.keep < 0)
+    assert(adaptive_decision(ladder,360,t,18000,13000).height == 480)
+    t.sample(1000000,100.0,4.0,14000)
+    let up = adaptive_decision(ladder,360,t,18000,14100)
+    assert(up.height == 1080 && up.keep >= 8000)
+    let held: Vec<Piece> = [Piece { start:8000,height:360 }, Piece {start:12000,height:1080},Piece { start:16000,height:480 }]
+    assert(upgrade_from(held,up,1000) == 16000)
+    t.cap(1400.0)
+    assert(t.kbps() == 1400.0)
+}
+
+test "quality preference is constrained by the source and conversion capabilities" {
+    let choices = wire.qualities(600,0,true)
+    assert(choose_quality("original",choices,false) == "auto")
+    assert(choose_quality("720p",choices,true) == "480p")
+    assert(choose_quality("360p",[],true) == "original")
+    assert(choose_quality("auto",choices,true) == "auto")
+    assert(bitrate(1000000,4000) == 2000)
+}
+
+test "the local playlists keep the server's timeline without following manifest URLs" {
+    let source = "#EXTM3U\n#EXTINF:4.000,\nhttps://elsewhere.invalid\n#EXTINF:0.777,\n0.ts\n#EXT-X-ENDLIST"
+    let schedule = presentation(source) ?? { assert(false); return }
+    assert(schedule.duration == 4777 && schedule.index(4000) == 1 && schedule.index(4777) == 1)
+    assert(schedule.end(1) == 4777 && !schedule.playlist("a").contains("elsewhere"))
+    assert(schedule.playlist("a").contains("#EXTINF:0.777,\na/1.ts"))
+    assert(single_master(800,true).contains("audio.m3u8"))
+    assert(!single_master(800,false).contains("audio.m3u8"))
+    let bad = source.replace("4.000","8.000")
+    assert((try presentation(bad)) is .Err(_))
+}
+
+test "draining data that arrived while a reader was paused does not inflate the link estimate" {
+    let t = Throughput {}
+    let last = 0i64
+    let bytes = 0i64
+    let time = 0i64
+    for i in 0..40 {
+        if i == 17 { time += 4*1049 }
+        if i < 17 || i >= 21 { time += 1049 }
+        bytes += 1048576
+        last = t.stream(bytes,last,time,3.0,time)
+        assert t.kbps() > 0.0 && t.kbps() <= 8000.0
+    }
+    assert last == bytes
+}

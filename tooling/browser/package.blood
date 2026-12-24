@@ -1,0 +1,5 @@
+Package {
+    name: "probe"
+    deps: [Dep { name:"js",allow_ffi:true }]
+    ffi: Ffi { symbols: ["mount","dispatch"] }
+}

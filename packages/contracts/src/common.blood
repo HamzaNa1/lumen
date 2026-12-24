@@ -1,0 +1,170 @@
+namespace wire
+
+pub const DOWNLOAD_DISABLED: str = "Downloads are turned off for you"
+
+@derive(Copy)
+pub enum Method { Get, Post, Put, Patch, Delete }
+
+pub fn Method.name(method:Method) -> str {
+    match method {
+        .Get => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE"
+    }
+}
+
+pub fn api_method(value:str) -> bool {
+    for method in [Method.Get,Method.Post,Method.Put,Method.Patch,Method.Delete] {
+        if method.name() == value { return true }
+    }
+    false
+}
+
+pub struct Error {
+    status: i32
+    message: str
+    code: str = ""
+}
+
+pub fn bad(message: str) -> Error { Error { status: 400, message: message.clone() } }
+pub fn unauthorized() -> Error { Error { status: 401, message: "Unauthorized" } }
+pub fn forbidden() -> Error { Error { status: 403, message: "Forbidden" } }
+pub fn missing() -> Error { Error { status: 404, message: "Not found" } }
+pub fn conflict(message: str) -> Error { Error { status: 409, message: message.clone() } }
+pub fn internal(message: str) -> Error { Error { status: 500, message: message.clone() } }
+
+pub fn request_id_shape(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 {
+        let c = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if std.enc.hex_nibble(c).is_none() {
+            return false
+        }
+    }
+    true
+}
+
+pub fn uuid(s:str) -> bool {
+    if !request_id_shape(s) { return false }
+    let v = s.byte(14)
+    let variant = s.byte(19)
+    v >= '1' && v <= '8' && (variant == '8' || variant == '9' || variant == 'a' || variant == 'b' || variant == 'A' || variant == 'B')
+}
+
+pub fn valid_json(s: str) -> bool {
+    let c = std.json.Cursor.new(s)
+    try {
+        c.skip_value()?
+        c.at_end()
+    } catch { std.json.Bad { .. } => false }
+}
+
+pub fn quote(s: str) -> str { std.json.encode(s) }
+
+pub fn nullable(s: str) -> str {
+    if s.is_empty() { "null" } else { quote(s) }
+}
+
+pub fn array(values: Vec<str>) -> str {
+    let s = "["
+    for value in values {
+        if s.len() > 1 { s.push(",") }
+        s.push(value)
+    }
+    s.push("]")
+    s
+}
+
+pub fn raw(c: std.json.Cursor) -> str {
+    let bytes = c.raw() ?? { return "null" }
+    std.text.from_utf8_slice(bytes) ?? "null"
+}
+
+pub fn field(s: str, key: str) -> str {
+    let c = std.json.Cursor.new(s)
+    let v = c.field(key) ?? { return "null" }
+    raw(v)
+}
+
+pub fn text(s: str, key: str) -> str {
+    std.json.Cursor.new(s).str_or(key, "") ?? ""
+}
+
+pub fn integer(s: str, key: str) -> i64 {
+    std.json.Cursor.new(s).i64_or(key, 0) ?? 0
+}
+
+pub fn flag(s: str, key: str) -> bool {
+    std.json.Cursor.new(s).bool_or(key, false) ?? false
+}
+
+pub fn has(s: str, key: str) -> bool {
+    let v = std.json.Cursor.new(s).get_field(key) ?? .None
+    v.is_some()
+}
+
+pub fn elements(s: str) -> Vec<str> {
+    let c = std.json.Cursor.new(s)
+    let items = []
+    loop {
+        let .Some(v) = c.next_elem() ?? .None else { break }
+        items.push(raw(v))
+    }
+    items
+}
+
+// Released clients count JavaScript string lengths in UTF-16 code units.
+pub fn text_length(s:str) -> u64 {
+    let count = 0u64
+    for ch in s.chars() { count += if ch > 65535 { 2 } else { 1 } }
+    count
+}
+
+pub fn required(s: str, key: str, max: u64) -> str fails { Error } {
+    let value = text(s, key)
+    if value.trim().is_empty() || (value.len() > max && text_length(value) > max) || value.contains("\u{0}") {
+        fail bad("Invalid $key")
+    }
+    value
+}
+
+pub fn id(s: str, key: str) -> str fails { Error } {
+    let v = text(s, key)
+    if !uuid(v) { fail bad("Invalid $key") }
+    v
+}
+
+pub fn number(s: str, key: str, max: i64) -> i64 fails { Error } {
+    let n = std.json.Cursor.new(s).i64_or(key, -1) ?? -1
+    if n < 0 || n > max { fail bad("Invalid $key") }
+    n
+}
+
+pub fn boolean(s: str, key: str) -> bool fails { Error } {
+    let c = std.json.Cursor.new(s)
+    let value = c.field(key) ?? { fail bad("Missing $key") }
+    value.as_bool() ?? { fail bad("Invalid $key") }
+}
+
+pub fn one_of(s: str, values: Vec<str>) -> bool { values.contains(s) }
+
+pub fn strings(body: str, key: str) -> Vec<str> fails { Error } {
+    let value = field(body,key)
+    std.json.decode<Vec<str>>(value) ?? { fail bad("Invalid $key") }
+}
+
+pub fn optional_flag(body: str, key: str, fallback: bool) -> bool fails { Error } {
+    if !has(body,key) { return fallback }
+    boolean(body,key)?
+}
+
+pub fn optional_text(body: str, key: str, max: u64, fallback: str) -> str fails { Error } {
+    if !has(body,key) { return fallback.clone() }
+    required(body,key,max)?
+}
+
+pub fn component(value: str) -> str {
+    let encoded = ""
+    std.enc.push_percent(mut encoded,value,.Component)
+    encoded
+}

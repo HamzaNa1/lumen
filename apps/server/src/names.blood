@@ -1,0 +1,215 @@
+namespace server
+
+priv struct Title {
+    name: str = "Untitled"
+    year: str = ""
+    tmdb: str = ""
+    imdb: str = ""
+}
+
+priv struct MediaName {
+    kind: str
+    title: Title
+    show: Title = Title {}
+    show_path: str = ""
+    season_path: str = ""
+    season: str = ""
+    episode: str = ""
+    end: str = ""
+    episode_title: str = ""
+    warning: str = ""
+}
+
+priv fn stem(path: str) -> str {
+    let name = std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone()
+    let parts = name.rsplit_once(".") ?? { return name }
+    if parts.before.is_empty() { name } else { parts.before }
+}
+
+priv fn words(s: str) -> str {
+    std.text.join(s.split_whitespace()," ")
+}
+
+priv fn spaces(s: str) -> str { words(s.replace("_"," ").replace("."," ")) }
+
+priv fn decimal(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !wire.digit(s.byte(i)) { return false } }
+    true
+}
+
+priv fn title_of(label: str) -> Title {
+    let info = Title {}
+    let clean = ""
+    let start = 0u64
+    let i = 0u64
+    while i < label.len() {
+        if label.byte(i) == '[' {
+            let end = std.bytes.find_byte(label,i+1,label.len(),']')
+            if end < label.len() {
+                let tag = std.text.ascii_lower_str(label[i+1..end].clone())
+                if (try tag.split_once("-")) is .Ok(parts) {
+                    let movie = parts.before == "tmdb" || parts.before == "tmdbid"
+                    let imdb = parts.before == "imdb" || parts.before == "imdbid"
+                    if movie || imdb {
+                        if movie && decimal(parts.after) { info.tmdb = parts.after.clone() }
+                        if imdb && parts.after.starts_with("tt") && decimal(parts.after[2..]) { info.imdb = parts.after.clone() }
+                        clean.push(label[start..i])
+                        i = end+1
+                        start = i
+                        continue
+                    }
+                }
+            }
+        }
+        if i+6 <= label.len() && label.byte(i) == '(' && label.byte(i+5) == ')' {
+            let year = label[i+1..i+5]
+            if decimal(year) && (year.starts_with("19") || year.starts_with("20")) && info.year.is_empty() { info.year = year.clone() }
+        }
+        i += 1
+    }
+    clean.push(label[start..])
+    let title = clean.trim()
+    if !info.year.is_empty() { title = title.strip_suffix("(${info.year})") ?? title.clone() }
+    let display = spaces(title)
+    if !display.is_empty() { info.name = display }
+    info
+}
+
+priv fn tag_word(word: str) -> bool {
+    if (word.len() == 4 || word.len() == 5) && (word.ends_with("p") || word.ends_with("i")) && decimal(word[0..word.len()-1]) { return true }
+    match word {
+        "4k" | "uhd" | "webdl" | "webrip" | "bluray" | "bdrip" | "brrip" | "remux" | "hdtv" | "sdtv" | "pdtv" | "dvdrip" | "rawhd" | "x264" | "x265" | "h264" | "h265" | "hevc" | "xvid" => true,
+        _ => false
+    }
+}
+
+priv fn episode_title(s: str) -> str {
+    let text = spaces(s)
+    let lower = std.text.ascii_lower_str(text)
+    let start = 0u64
+    while start < text.len() && (text.byte(start) == '-' || text.byte(start) == ' ') { start += 1 }
+    let end = text.len()
+    let i = start
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '-' || c == ' ' || c == '[' || c == '(' { i += 1; continue }
+        let j = i
+        while j < text.len() {
+            let b = lower.byte(j)
+            if b == '-' || b == ' ' || b == ']' || b == ')' { break }
+            j += 1
+        }
+        let word = lower[i..j]
+        if tag_word(word) { end = i; break }
+        if j < text.len() && wire.one_of(word,["web","blu","bd","br","dvd","raw","h"]) {
+            let k = j+1
+            while k < text.len() && (std.text.is_ascii_alpha(lower.byte(k)) || wire.digit(lower.byte(k))) { k += 1 }
+            if tag_word("$word${lower[j+1..k]}") { end = i; break }
+        }
+        i = j
+        while i < text.len() && text.byte(i) != ' ' && text.byte(i) != '-' && text.byte(i) != '[' && text.byte(i) != '(' { i += 1 }
+    }
+    while end > start {
+        let c = text.byte(end-1)
+        if !(c == '-' || c == ' ' || c == '[' || c == '(') { break }
+        end -= 1
+    }
+    text[start..end].clone()
+}
+
+@derive(Copy)
+priv struct Position {
+    season: i64 = -1
+    number: i64 = -1
+    end: i64 = -1
+    offset: u64 = 0
+    invalid: bool = false
+}
+
+priv fn after_number(s: str, i: u64) -> u64 {
+    let n = i
+    while n < s.len() && wire.digit(s.byte(n)) { n += 1 }
+    n
+}
+
+priv fn boundary(s: str, i: u64) -> bool {
+    i >= s.len() || !(std.text.is_ascii_alpha(s.byte(i)) || wire.digit(s.byte(i)))
+}
+
+priv fn position(label: str) -> Position {
+    let s = std.text.ascii_lower_str(label)
+    for i in 0..s.len() {
+        if s.byte(i) != 's' || (i > 0 && !boundary(s,i-1)) { continue }
+        let e = after_number(s,i+1)
+        if e == i+1 || e > i+3 || e >= s.len() || s.byte(e) != 'e' { continue }
+        let first = after_number(s,e+1)
+        if first == e+1 || first > e+4 { continue }
+        let season = std.num.parse_i64(s[i+1..e]) ?? { continue }
+        let number = std.num.parse_i64(s[e+1..first]) ?? { continue }
+        let dashed = first < s.len() && s.byte(first) == '-'
+        let pos = Position { season, number, offset: first }
+        let count = 0i64
+        let last = number
+        let jump = false
+        while pos.offset < s.len() {
+            let j = pos.offset
+            if s.byte(j) == '-' { j += 1 }
+            let explicit = j < s.len() && s.byte(j) == 'e'
+            if explicit { j += 1 }
+            if j == pos.offset { break }
+            let end = after_number(s,j)
+            if end == j { break }
+            if !boundary(s,end) && !(s.byte(end) == 'e' && end+1 < s.len() && wire.digit(s.byte(end+1))) {
+                if explicit { pos.invalid = true; pos.offset = s.len() }
+                break
+            }
+            last = std.num.parse_i64(s[j..end]) ?? -1
+            count += 1
+            if last != number+count { jump = true }
+            pos.offset = end
+        }
+        if !boundary(s,pos.offset) { continue }
+        if count > 0 {
+            if (jump && (!dashed || count > 1)) || last <= number || last - number >= 10 { pos.invalid = true }
+            if !pos.invalid { pos.end = last }
+        }
+        return pos
+    }
+    Position {}
+}
+
+priv fn media_name(kind: str, relative: str) -> MediaName {
+    let parts = relative.replace("\\","/").split("/")
+    let n = parts.len()
+    let base = stem(relative)
+    if kind == "music" {
+        let name = words(base.replace("_"," "))
+        return MediaName { kind: "track", title: Title { name: if name.is_empty() { "Untitled" } else { name } } }
+    }
+    if kind == "movies" {
+        return MediaName { kind: "movie", title: title_of(if n > 1 { parts[n-2].clone() } else { base.clone() }) }
+    }
+    let show_path = if n > 1 { parts[0].clone() } else { "" }
+    let show = title_of(if show_path.is_empty() { "Unsorted" } else { show_path.clone() })
+    let label = if n > 2 { std.text.ascii_lower_str(parts[1]) } else { "" }
+    let season_text = (label.strip_prefix("season") ?? label.strip_prefix("series") ?? "").trim()
+    let folder = if decimal(season_text) { std.num.parse_i64(season_text) ?? -1 } else { -1 }
+    let pos = position(base)
+    let title = episode_title(base[pos.offset..])
+    let episode = if pos.number >= 0 { "${pos.number}" } else { "" }
+    let fallback = if episode.is_empty() { base.clone() } else { episode.clone() }
+    let name = if title.is_empty() { "Episode $fallback" } else { title.clone() }
+    let season = if folder >= 0 { folder } else { pos.season }
+    let path = if folder >= 0 { "$show_path/${parts[1]}" } else { "$show_path/Season $season" }
+    let warning = if show_path.is_empty() { "show_folder_missing" }
+        else if folder < 0 { "season_folder_missing" }
+        else if pos.season < 0 { "episode_coordinates_missing" }
+        else if pos.season != folder { "season_number_mismatch" }
+        else if pos.invalid { "episode_range_invalid" } else { "" }
+    MediaName {
+        kind: "episode", title: Title { name }, show, show_path, season_path: path,
+        season: if season >= 0 { "$season" } else { "" }, episode, episode_title: title,
+        end: if pos.end >= 0 { "${pos.end}" } else { "" }, warning
+    }
+}

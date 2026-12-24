@@ -1,0 +1,72 @@
+namespace build
+
+priv fn debian_license(file:str) -> str needs { std.sys.Fs,std.sys.Process } {
+    if !host.file("/usr/bin/dpkg-query") { return "" }
+    let short = file.strip_prefix("/usr") ?? file.clone()
+    let owner = host.capture(["dpkg-query","-S",file.clone()]) ?? (host.capture(["dpkg-query","-S",short]) ?? "")
+    let pair = owner.split_once(":") ?? { return "" }
+    let name = pair.before
+    if name.contains("/") { return "" }
+    let path = "/usr/share/doc/$name/copyright"
+    std.path.resolve(path) ?? ""
+}
+
+priv fn service() needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Random,std.sys.Stdio } fails { wire.Error } {
+    if !host.linux() { fail wire.bad("The systemd package is built on Linux.") }
+    let version = wire.text(host.read("apps/server/package.json")?,"version")
+    if version != wire.SERVER_VERSION || host.capture(["out/lumen-server","--version"])? != version {
+        fail wire.bad("Build the matching server before creating a service package.")
+    }
+    let stage = "out/service-${host.suffix()?}"
+    host.ensure_dir("$stage/bin")?
+    errdefer { std.sys.Fs.remove_tree(stage) ?? () }
+    compile("ctl.main","$stage/bin/lumenctl",false)?
+    let binary = "$stage/bin/lumen-server"
+    host.copy_file("out/lumen-server",binary)?
+    linux_libraries(stage,binary,false)?
+    host.run(["patchelf","--force-rpath","--set-rpath",r"$ORIGIN/../lib",binary.clone()])?
+    let links = host.capture(["ldd","-r",binary.clone()])?
+    if links.contains("not found") || links.contains("undefined symbol") { fail wire.internal(links) }
+    if host.capture(["$stage/bin/lumenctl","--version"])? != version || host.capture([binary,"--version"])? != version {
+        fail wire.internal("The service binaries do not match.")
+    }
+    if host.exists("out/service") { std.sys.Fs.remove_tree("out/service") ?? { fail wire.internal("Cannot remove the previous service build.") } }
+    std.sys.Fs.rename(stage,"out/service") ?? { fail wire.internal("Cannot install the Linux service binaries.") }
+    host.output("Built Linux service and installer $version")
+}
+
+// Use the service image's libc and native libraries for both sides of the upgrade.
+priv fn upgrade_package() needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs } fails { wire.Error } {
+    let dir = scratch()?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let version = current_version("server")?
+    if version != wire.SERVER_VERSION || host.capture(["out/service/bin/lumen-server","--version"])? != version {
+        fail wire.bad("Build the original service first.")
+    }
+    let base = version.split("-")[0].split(".")
+    let patch = std.num.parse_u64(base[2]) ?? { fail wire.bad("Invalid server patch version.") }
+    let next = "${base[0]}.${base[1]}.${patch+1}"
+    let work = "$dir/src"
+    host.ensure_dir(work)?
+    host.run(["cp","-R","workspace.blood","package.lock","apps","packages","scripts","tests","tooling","benchmarks",work.clone()])?
+    host.write("$work/${version_path("server")}",version_source("server",next))?
+    let manifest = "apps/server/package.json"
+    let output = "out/successor"
+    host.ensure_dir("$output/apps/server")?
+    host.ensure_dir("$output/bin")?
+    let folder = std.path.resolve(output) ?? { fail wire.internal("Missing test package directory.") }
+    let src = host.read(manifest)?
+    let updated = src.replace("\"version\": \"$version\"","\"version\": \"$next\"")
+    if wire.text(updated,"version") != next { fail wire.bad("Incomplete successor package.") }
+    host.write("$folder/$manifest",updated)?
+    in_dir(work,["blood","pkg","fetch"])?
+    for name in ["lumen-server","lumenctl"] {
+        let target = "$folder/bin/$name"
+        let entry = if name == "lumenctl" { "ctl.main" } else { "server.main" }
+        let cmd = native_command(["blood","build",entry,"--dev","-o",target.clone()])
+        cmd.cwd = work.clone()
+        host.inherit(move cmd)?
+        if name == "lumen-server" { host.run(["patchelf","--force-rpath","--set-rpath",r"$ORIGIN/../lib",target.clone()])? }
+        if host.capture([target,"--version"])? != next { fail wire.bad("Unexpected version for $name.") }
+    }
+}

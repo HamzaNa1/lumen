@@ -1,0 +1,61 @@
+namespace wire
+
+test "request fields preserve null, missing, escaped and typed values" {
+    let body = r#"{"name":"a\"b", "children":[{"name":"A"},null], "value":null,"n":3,"flag":true}"#
+    assert valid_json(body)
+    assert !valid_json("$body{}")
+    assert has(body, "value") && !has(body, "other")
+    assert required(body, "name", 10)? == "a\"b"
+    assert elements(field(body, "children")).len() == 2
+    assert number(body, "n", 10)? == 3 && boolean(body, "flag")?
+    assert !uuid("85693067-01e3-48fb-046c-80b87d9a3302")
+    assert uuid("85693067-01e3-48fb-946c-80b87d9a3302")
+}
+
+test "media revisions, completion boundaries and track names" {
+    assert revision(65536,255) == "W/\"10000-ff\""
+    assert revision(0,0) == "W/\"0-0\""
+    assert complete(900,1000) && !complete(899,1000)
+    assert language("eng") == "en" && language("fre") == "fr" && language("und") == ""
+    assert language("zh-Hans") == "zh" && track_language("zh-Hans-CN")
+    assert quality("480p") && !quality("00p")
+}
+
+test "the released token login shape requires a nullable platform device identifier" {
+    assert platform_device(r#"{"platformDeviceId":null}"#)? == ""
+    assert platform_device(r#"{"platformDeviceId":"device"}"#)? == "device"
+    assert (try platform_device("{}")).is_err()
+    assert (try platform_device(r#"{"platformDeviceId":42}"#)).is_err()
+}
+
+test "a client accepts released accounts and additional fields without accepting inactive sessions" {
+    let viewer_id = "feb9f935-36e5-4db4-b0ba-f9db21ec6dd1"
+    let session_id = "6a20e583-19ef-40bc-9b30-5b63fe2484bf"
+    let token = """
+        {"sessionId":"$session_id","userId":"$viewer_id","accessToken":"token","accessExpiresAtMs":12345678}
+        """
+    let session = std.json.decode<Login>(token)?
+    assert session.role == "user"
+    let user = """
+        {"id":"$viewer_id","role":"user","displayName":"Guest","username":"guest","isActive":true,
+         "createdAtMs":1,"updatedAtMs":2,"additional":{"key":"value"}}
+        """
+    let body = "{\"user\":$user,\"expiresAtMs\":999,\"more\":[true]}"
+    let .Some(viewer) = browser_viewer(body) else { assert false; return }
+    assert viewer.id == viewer_id && viewer.canDownload
+    for changes in [r#"{"isActive":false}"#,r#"{"id":"invalid"}"#,r#"{"canDownload":"false"}"#,r#"{"updatedAtMs":-1}"#] {
+        assert browser_viewer("{\"user\":${overlay(user,changes)},\"expiresAtMs\":999}").is_none()
+    }
+    assert browser_viewer("{\"user\":$user}").is_none()
+    let all = library_access(r#"{"scope":"all","newRule":"unavailable"}"#)?
+    let selected = library_access("{\"scope\":\"selected\",\"libraryIds\":[\"$viewer_id\",\"$session_id\"]}")?
+    assert selected.same(.Selected([session_id,viewer_id]))
+    assert !selected.same(all)
+    assert !all.same(.Selected([]))
+    let entry = (ManagedUser {user:viewer, access:selected.clone()}).json()
+    let .Some(managed) = managed_user(entry) else { assert false; return }
+    assert managed.access.same(selected)
+    for rule in [r#"{"scope":"inherited"}"#,r#"{"scope":"selected"}"#,r#"{"scope":"selected","libraryIds":["bad"]}"#] {
+        assert managed_user(overlay(entry,"{\"libraryAccess\":$rule}")).is_none()
+    }
+}

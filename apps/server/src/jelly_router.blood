@@ -1,0 +1,96 @@
+namespace server
+
+priv fn jelly_request(mut r: net.Request) {
+    for part in mut r.parts { part = std.text.ascii_lower_str(part) }
+    r.path = "/${std.text.join(r.parts,"/")}"
+    let pairs: Vec<str> = []
+    for value in r.query.split("&") {
+        let pair = value.split_once("=") ?? { pairs.push(std.text.ascii_lower_str(value)); continue }
+        pairs.push("${std.text.ascii_lower_str(pair.before)}=${pair.after}")
+    }
+    r.query = std.text.join(pairs,"&")
+}
+
+priv fn jelly_json(r: net.Request, cfg: Config) -> str needs { net.Http } fails { wire.Error } {
+    if r.method == "GET" || r.method == "HEAD" || r.length == 0 { return "{}" }
+    let body = r.body(cfg.max_body)?.trim()
+    if body.is_empty() { return "{}" }
+    if !body.starts_with("{") || !wire.valid_json(body) { fail wire.bad("Invalid JSON object") }
+    body
+}
+
+priv fn jelly_image(r: net.Request, cfg: Config, conn: db.Connection, client: JellyClient, now: i64) -> net.Response needs { net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.sys.Process } fails { wire.Error } {
+    let roles: Vec<str> = match r.at(4) {
+        "primary" => ["poster","still"], "backdrop" => ["backdrop"], "thumb" => ["still","backdrop"],_ => { fail wire.missing() }
+    }
+    if r.parts.len() != 5 && (r.parts.len() != 6 || r.at(5) != "0") { fail wire.missing() }
+    let art = conn.one("""
+        SELECT a.artwork_id FROM catalog_item_artwork a JOIN json_each(?) j ON j.value=a.role
+        WHERE a.item_id=? ORDER BY j.key LIMIT 1
+    """,[std.json.encode(roles),jelly_required(r.at(2))?])?
+    let row = artwork_row(conn,art.get("artwork_id"))?
+    if !client.token.is_empty() {
+        let s = authenticate(conn,client.token,now)?
+        if !accessible(conn,s,now)?.contains(row.get("library_id")) { fail wire.missing() }
+    }
+    let width = if r.has("maxwidth") { r.param("maxwidth") } else if r.has("fillwidth") { r.param("fillwidth") } else { r.param("width") }
+    serve_artwork(r,cfg,conn,row,width,r.param("tag"))?
+}
+
+priv fn jelly_server(conn: db.Connection, server: db.Row, details: bool) -> net.Response needs { db.Native } fails { wire.Error } {
+    let done = conn.exists("SELECT 1 FROM users",[])?
+    let extra = if details {
+        r#","HasPendingRestart":false,"IsShuttingDown":false,"SupportsLibraryMonitor":true,"WebSocketPortNumber":0,"CanSelfRestart":false,"CanLaunchWebBrowser":false,"HasUpdateAvailable":false,"CompletedInstallations":[]"#
+    } else { "" }
+    net.json("""
+        {"ServerName":${server.json("name")},"Version":"12.4.0","ProductName":"Jellyfin Server","OperatingSystem":"",
+        "Id":"${jelly_id(server.get("installation_id"))}","StartupWizardCompleted":$done$extra}
+    """)
+}
+
+priv struct Jelly {
+    session: Session
+    sid: str
+    now: i64
+}
+
+priv fn jelly_route(mut r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { wire.Error } {
+    let get = r.method == "GET"
+    let post = r.method == "POST"
+    let path = r.path.strip_prefix("/jellyfin") ?? { fail wire.missing() }
+    let server = conn.one("SELECT name,installation_id FROM server_identity WHERE singleton=1",[])?
+    if get && path == "/system/info/public" { return jelly_server(conn,server,false)? }
+    if (get || post) && path == "/system/ping" { return net.json(wire.quote("Jellyfin Server")) }
+    if get && path == "/branding/configuration" { return net.json(r#"{"LoginDisclaimer":"","CustomCss":"","SplashscreenEnabled":false}"#) }
+    if get && (path == "/branding/css" || path == "/branding/css.css") { return net.Response { mime:"text/css" } }
+    if get && path == "/quickconnect/enabled" { return net.json("false") }
+    if get && path == "/users/public" { return net.json("[]") }
+    let client = jelly_client(r)
+    if post && path == "/users/authenticatebyname" { return jelly_sign_in(r,conn,client,jelly_json(r,cfg)?,server,now)? }
+    if (get || r.method == "HEAD") && r.at(1) == "items" && r.at(3) == "images" { return jelly_image(r,cfg,conn,client,now)? }
+    if client.token.is_empty() { fail wire.unauthorized() }
+    let s = authenticate(conn,client.token,now)?
+    if get && path == "/system/info" { return jelly_server(conn,server,true)? }
+    if get && path == "/playback/bitratetest" { return jelly_bitrate(r)? }
+    if post && path == "/sessions/logout" { revoke(conn,s.session,now)?; return net.status(204,"") }
+    if post && (path == "/sessions/capabilities" || path == "/sessions/capabilities/full") { return net.status(204,"") }
+    let owner = if r.at(1) == "users" && r.at(2) != "me" { r.at(2) } else { r.param("userid") }
+    if !owner.is_empty() && lumen_id(owner) != s.user.id { fail wire.forbidden() }
+    if get && r.at(1) == "users" && r.parts.len() == 3 { return net.json(jelly_user(conn,s,server)?) }
+    if r.at(1) == "displaypreferences" && r.parts.len() == 3 {
+        if post { return net.status(204,"") }
+        if get {
+            let name = if r.has("client") { r.param("client") } else { "emby" }
+            return net.json("""
+                {"Id":${wire.quote(r.at(2))},"SortBy":"SortName","RememberIndexing":false,"PrimaryImageHeight":250,"PrimaryImageWidth":250,
+                "CustomPrefs":{},"ScrollDirection":"Horizontal","ShowBackdrop":true,"RememberSorting":false,"SortOrder":"Ascending",
+                "ShowSidebar":false,"Client":${wire.quote(name)}}
+            """)
+        }
+    }
+    let j = Jelly { session:s,sid:jelly_id(server.get("installation_id")),now }
+    if (get || post) && r.at(1) == "items" && r.at(3) == "playbackinfo" && r.parts.len() == 4 { return jelly_info(r,cfg,conn,j,client.token)? }
+    if r.at(1) == "videos" { return jelly_video(mut r,cfg,conn,j,client.token)? }
+    if r.at(1) == "sessions" { return jelly_result(r,cfg,conn,j)? }
+    jelly_browse(r,conn,j)?
+}

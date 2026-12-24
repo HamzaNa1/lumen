@@ -1,0 +1,60 @@
+namespace build
+
+priv const SURROUND: [str;3] = ["eac3","ac3","dca"]
+
+priv fn generate_surround(dir:str, codec:str) needs { std.sys.Process,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let path = "$dir/surround-$codec.mkv"
+    let tones:Vec<str> = []
+    for frequency in [440u64,440,440,80,440,440] { tones.push("0.15*sin(2*PI*$frequency*t)") }
+    host.run(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i","aevalsrc=${std.text.join(tones,"|")}:s=48000:d=30:c=5.1",
+        "-f","lavfi","-i","color=c=black:s=64x64:r=24:d=30","-c:v","mpeg4","-c:a",codec.clone(),"-strict","-2","-b:a",
+        if codec == "dca" { "768k" } else { "640k" },path.clone()])?
+    let info = host.capture(["ffprobe","-v","error","-select_streams","a","-show_streams","-show_format","-of","json",path.clone()])?
+    let streams = wire.elements(wire.field(info,"streams"))
+    let seconds = std.num.parse_f64(wire.text(wire.field(info,"format"),"duration")) ?? 0.0
+    let name = if codec == "dca" { "dts" } else { codec.clone() }
+    if streams.len() != 1 || wire.text(streams[0],"codec_name") != name || wire.text(streams[0],"sample_rate") != "48000" ||
+        wire.integer(streams[0],"channels") != 6 || !(seconds >= 30.0 && seconds < 30.1) { fail wire.bad("Invalid surround fixture $path.") }
+    let raw = "$dir/test-$codec.f32le"
+    host.run(["ffmpeg","-v","error","-nostdin","-i",path.clone(),"-map","0:a:0","-f","f32le","-acodec","pcm_f32le",raw.clone()])?
+    let audio = std.sys.Fs.read_regular_bounded_nofollow(raw,67108864) ?? { fail wire.internal("Cannot read decoded audio.") }
+    let trim = signal.FRAME_BYTES*4800
+    if audio.len() < trim*2 { fail wire.bad("Invalid decoded audio.") }
+    let report = signal.analyze(audio.view_of(),trim,audio.len()-trim)?
+    host.output("Verified $name 5.1 at 48 kHz across ${report.pitch.len()} pitch and ${report.energy.len()} energy windows.")
+}
+
+priv fn color_card(dir:str) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let pixels = std.bytes.Bytes.new()
+    for y in 0..360u64 {
+        for x in 0..640u64 {
+            let stripe = if y < 90 { 5 } else { x/64 }
+            pixels.push_bytes(signal.STRIPES[stripe])
+        }
+    }
+    host.write("$dir/color.rgb",pixels.view_of())?
+    host.run(["ffmpeg","-v","error","-nostdin","-f","rawvideo","-pixel_format","rgb24","-video_size","640x360","-framerate","24",
+        "-i","$dir/color.rgb","-vf","loop=loop=239:size=1:start=0,scale=in_range=full:out_range=limited:out_color_matrix=bt709",
+        "-c:v","libx264","-crf","0","-pix_fmt","yuv420p","-color_range","tv","-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709","$dir/sdr-colors.mp4"])?
+}
+
+priv fn media_fixtures(kind:str, folder:str) needs { Hash,std.sys.Random,std.sys.Process,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    if kind != "audio" && kind != "colors" { fail wire.bad("Choose audio or colors.") }
+    if folder.is_empty() { fail wire.bad("Provide the output directory.") }
+    let dir = "out/fixtures-${host.suffix()?}"
+    host.ensure_dir(dir)?
+    defer { host.remove_temp(dir) ?? () }
+    host.ensure_dir(folder)?
+    if kind == "colors" {
+        color_card(dir)?
+        host.copy_file("$dir/sdr-colors.mp4","$folder/sdr-colors.mp4")?
+        return
+    }
+    let hashes:Vec<str> = []
+    for codec in SURROUND {
+        generate_surround(dir,codec)?
+        hashes.push("  \"$codec\": \"${checksum("$dir/surround-$codec.mkv")?}\"")
+    }
+    for codec in SURROUND { host.copy_file("$dir/surround-$codec.mkv","$folder/surround-$codec.mkv")? }
+    host.write("$folder/surround-audio.json","{\n${std.text.join(hashes,",\n")}\n}\n")?
+}

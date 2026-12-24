@@ -1,0 +1,5 @@
+Package {
+    name: "app"
+    src: "src"
+    deps: [Dep { name: "client" }, Dep { name: "wire" }, Dep { name: "js", allow_ffi: true }]
+}

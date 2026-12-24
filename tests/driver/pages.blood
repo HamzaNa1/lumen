@@ -1,0 +1,258 @@
+namespace pw
+
+pub struct Page {
+    id:str
+    frame:str
+    context:str
+}
+
+pub struct Desktop {
+    application:str
+    main:Page
+    overlay:Option<Page>
+}
+
+pub fn Driver.page(mut d:Driver, context:str, id:str) -> Page fails { wire.Error } {
+    Page {id:id.clone(),frame:d.frame(id)?,context:context.clone()}
+}
+
+pub fn Driver.browser(mut d:Driver, name:str, settings:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let kind = guid(d.playwright,name)
+    if kind.is_empty() { fail wire.bad("Unknown Playwright browser $name.") }
+    let launched = d.invoke(kind,"launch",wire.overlay(r#"{"headless":true}"#,settings),30000)?
+    guid(launched,"browser")
+}
+
+pub fn Driver.context(mut d:Driver, browser:str, settings:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let options = wire.overlay(r#"{"viewport":{"width":1280,"height":800}}"#,settings)
+    let context = guid(d.call(browser,"newContext",options)?,"context")
+    if !d.trace_dir.is_empty() { d.start_capture(browser,context)? }
+    if !d.probe.is_empty() {
+        let _ = d.call(context,"exposeBinding",r#"{"name":"__reportLumenError"}"#)?
+        let _ = d.call(context,"addInitScript","{\"source\":${wire.quote(d.probe)}}")?
+    }
+    context
+}
+
+pub fn Driver.tab(mut d:Driver, context:str) -> Page needs { std.sys.Clock } fails { wire.Error } {
+    let created = d.call(context,"newPage","{}")?
+    d.page(context,guid(created,"page"))?
+}
+
+pub fn Driver.close(mut d:Driver, id:str) needs { std.sys.Clock } fails { wire.Error } {
+    if id.is_empty() { return }
+    d.stop_captures(id)?
+    let _ = d.call(id,"close","{}")?
+}
+
+pub fn Driver.go(mut d:Driver, p:Page, url:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.invoke(p.frame,"goto","{\"url\":${wire.quote(url)},\"waitUntil\":\"domcontentloaded\"}",30000)?
+}
+
+pub fn Driver.reload(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.invoke(p.id,"reload",r#"{"waitUntil":"domcontentloaded"}"#,30000)?
+}
+
+pub fn Driver.url(d:Driver, p:Page) -> str { wire.text(d.info(p.frame),"url") }
+
+pub fn Driver.screenshot(mut d:Driver, p:Page, path:str) needs { std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let shot = d.call(p.id,"screenshot",r#"{"type":"png","scale":"css"}"#)?
+    let encoded = wire.text(shot,"binary")
+    if !encoded.starts_with("iVBOR") { fail wire.internal("Missing Playwright screenshot.") }
+    let bytes = std.enc.base64_decode_vec(encoded,.Standard) ?? { fail wire.internal("Invalid Playwright screenshot.") }
+    host.write(path,bytes)?
+}
+
+pub fn role(kind:str, name:str) -> str {
+    if name.is_empty() { "internal:role=$kind" } else { "internal:role=$kind[name=${wire.quote(name)}s]" }
+}
+pub fn button(name:str) -> str { role("button",name) }
+pub fn link(name:str) -> str { role("link",name) }
+pub fn label(name:str) -> str { "internal:label=${wire.quote(name)}s" }
+pub fn text(label:str) -> str { "internal:text=${wire.quote(label)}s" }
+pub fn first(locator:str) -> str { "$locator >> nth=0" }
+pub fn last(locator:str) -> str { "$locator >> nth=-1" }
+
+priv fn location(selector:str) -> str { "{\"selector\":${wire.quote(selector)},\"strict\":true}" }
+
+pub fn Driver.wait_for(mut d:Driver, p:Page, selector:str, state:str, timeout:u64) needs { std.sys.Clock } fails { wire.Error } {
+    let args = wire.extend(location(selector),"\"state\":${wire.quote(state)},\"omitReturnValue\":true")
+    let _ = d.invoke(p.frame,"waitForSelector",args,timeout)?
+}
+
+pub fn Driver.visible(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.wait_for(p,selector,"visible",TIMEOUT)?
+}
+
+pub fn Driver.hidden(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.wait_for(p,selector,"hidden",TIMEOUT)?
+}
+
+pub fn Driver.shown(mut d:Driver, p:Page, selector:str) -> bool needs { std.sys.Clock } fails { wire.Error } {
+    wire.flag(d.call(p.frame,"isVisible",location(selector))?,"value")
+}
+
+pub fn Driver.click(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,"click",location(selector))?
+}
+
+pub fn Driver.activate(mut d:Driver, p:Page, name:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,button(name))?
+}
+
+pub fn Driver.force_click(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,"click",wire.extend(location(selector),"\"force\":true"))?
+}
+
+pub fn Driver.hover(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,"hover",location(selector))?
+}
+
+pub fn Driver.fill(mut d:Driver, p:Page, selector:str, value:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,"fill",wire.extend(location(selector),"\"value\":${wire.quote(value)}"))?
+}
+
+pub fn Driver.enter(mut d:Driver, p:Page, name:str, value:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.fill(p,label(name),value)?
+}
+
+pub fn Driver.press(mut d:Driver, p:Page, selector:str, key:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,"press",wire.extend(location(selector),"\"key\":${wire.quote(key)}"))?
+}
+
+pub fn Driver.key(mut d:Driver, p:Page, key:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.id,"keyboardPress","{\"key\":${wire.quote(key)}}")?
+}
+
+pub fn Driver.pointer(mut d:Driver, p:Page, x:i64, y:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.id,"mouseMove","{\"x\":$x,\"y\":$y,\"steps\":1}")?
+}
+
+pub fn Driver.check(mut d:Driver, p:Page, selector:str, checked:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,if checked { "check" } else { "uncheck" },location(selector))?
+}
+
+pub fn Driver.count(mut d:Driver, p:Page, selector:str) -> i64 needs { std.sys.Clock } fails { wire.Error } {
+    wire.integer(d.call(p.frame,"queryCount",location(selector))?,"value")
+}
+
+pub fn Driver.attribute(mut d:Driver, p:Page, selector:str, name:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let args = wire.extend(location(selector),"\"name\":${wire.quote(name)}")
+    wire.text(d.call(p.frame,"getAttribute",args)?,"value")
+}
+
+pub fn Driver.content(mut d:Driver, p:Page, selector:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire.text(d.call(p.frame,"textContent",location(selector))?,"value")
+}
+
+pub fn Driver.value(mut d:Driver, p:Page, selector:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire.text(d.call(p.frame,"inputValue",location(selector))?,"value")
+}
+
+pub fn Driver.expect(mut d:Driver, p:Page, selector:str, expression:str, data:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,"expect",wire.overlay("{\"selector\":${wire.quote(selector)},\"expression\":${wire.quote(expression)},\"isNot\":false}",data))?
+}
+
+pub fn Driver.contains(mut d:Driver, p:Page, selector:str, fragment:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.have.text","{\"expectedText\":[{\"string\":${wire.quote(fragment)},\"matchSubstring\":true,\"normalizeWhiteSpace\":true}]}")?
+}
+
+pub fn Driver.has_value(mut d:Driver, p:Page, selector:str, expected:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.have.value","{\"expectedText\":[{\"string\":${wire.quote(expected)}}]}")?
+}
+
+pub fn Driver.viewport(mut d:Driver, p:Page, width:i64, height:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.id,"setViewportSize","{\"viewportSize\":{\"width\":$width,\"height\":$height}}")?
+}
+
+pub fn Driver.inner(mut d:Driver, p:Page, selector:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire.text(d.call(p.frame,"innerText",location(selector))?,"value")
+}
+
+pub fn Driver.text_is(mut d:Driver, p:Page, selector:str, expected:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.have.text","{\"expectedText\":[{\"string\":${wire.quote(expected)},\"normalizeWhiteSpace\":true}]}")?
+}
+
+pub fn Driver.text_list(mut d:Driver, p:Page, selector:str, expected:Vec<str>) needs { std.sys.Clock } fails { wire.Error } {
+    let values:Vec<str> = []
+    for value in expected { values.push("{\"string\":${wire.quote(value)},\"normalizeWhiteSpace\":true}") }
+    d.expect(p,selector,"to.have.text.array","{\"expectedText\":${wire.array(values)}}")?
+}
+
+pub fn Driver.exact_count(mut d:Driver, p:Page, selector:str, n:i64) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.have.count","{\"expectedNumber\":$n}")?
+}
+
+pub fn Driver.checked(mut d:Driver, p:Page, selector:str) -> bool needs { std.sys.Clock } fails { wire.Error } {
+    wire.flag(d.call(p.frame,"isChecked",location(selector))?,"value")
+}
+
+pub fn Driver.enabled(mut d:Driver, p:Page, selector:str, yes:bool) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,if yes { "to.be.enabled" } else { "to.be.disabled" },"{}")?
+}
+
+pub fn Driver.focused(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.be.focused","{}")?
+}
+
+pub fn Driver.attribute_is(mut d:Driver, p:Page, selector:str, attribute:str, value:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.have.attribute.value","{\"expressionArg\":${wire.quote(attribute)},\"expectedText\":[{\"string\":${wire.quote(value)}}]}")?
+}
+
+pub fn Driver.focus(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,"focus",location(selector))?
+}
+
+pub fn has(selector:str, child:str) -> str { "$selector >> internal:has=${wire.quote(child)}" }
+pub fn nth(selector:str, index:i64) -> str { "$selector >> nth=$index" }
+
+pub fn Driver.lacks(mut d:Driver, p:Page, selector:str, fragment:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.have.text","{\"isNot\":true,\"expectedText\":[{\"string\":${wire.quote(fragment)},\"matchSubstring\":true,\"normalizeWhiteSpace\":true}]}")?
+}
+
+pub fn Driver.back(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.id,"goBack",r#"{"waitUntil":"domcontentloaded"}"#)?
+}
+
+pub fn Driver.url_contains(mut d:Driver, p:Page, value:str) needs { std.sys.Clock } fails { wire.Error } {
+    let end = deadline(TIMEOUT)
+    while !d.url(p).contains(value) { d.pump(end)? }
+}
+
+pub fn Driver.in_view(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.be.in.viewport",r#"{"expectedNumber":0}"#)?
+}
+
+pub fn Driver.scroll_end(mut d:Driver, p:Page, css:str) needs { std.sys.Clock } fails { wire.Error } {
+    let count = d.count(p,css)?
+    if count == 0 { fail wire.bad("No $css elements to scroll into view.") }
+    let target = nth(css,count-1)
+    let result = d.call(p.frame,"querySelector",location(target))?
+    let id = guid(result,"element")
+    if id.is_empty() { fail wire.bad("No $css elements to scroll into view.") }
+    defer d.dispose(id)
+    let _ = d.call(id,"scrollIntoViewIfNeeded","{}")?
+    d.in_view(p,target)?
+}
+
+pub fn Driver.checked_is(mut d:Driver, p:Page, selector:str, yes:bool) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.be.checked","""
+        {"expectedValue":{"value":{"o":[{"k":"checked","v":{"b":$yes}}]},"handles":[]}}
+        """)?
+}
+
+pub fn Driver.blur(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.frame,"blur",location(selector))?
+}
+
+pub fn Driver.mouse(mut d:Driver, p:Page, x:i64, y:i64, count:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.id,"mouseClick","{\"x\":$x,\"y\":$y,\"clickCount\":$count}")?
+}
+
+pub fn Driver.wheel(mut d:Driver, p:Page, x:i64, y:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.id,"mouseWheel","{\"deltaX\":$x,\"deltaY\":$y}")?
+}
+
+pub fn Driver.text_like(mut d:Driver, p:Page, selector:str, regex:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.expect(p,selector,"to.have.text","{\"expectedText\":[{\"regexSource\":${wire.quote(regex)},\"regexFlags\":\"\"}]}")?
+}

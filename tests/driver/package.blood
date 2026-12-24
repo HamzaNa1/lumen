@@ -1,0 +1,4 @@
+Package {
+    name: "pw"
+    deps: [Dep { name: "wire" },Dep { name: "host" }]
+}

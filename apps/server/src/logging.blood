@@ -1,0 +1,118 @@
+namespace server
+
+@derive(Copy, Eq, Ord)
+priv enum Level { Debug, Info, Warn, Error }
+
+priv fn level_name(level: Level) -> str {
+    match level { .Debug => "debug", .Info => "info", .Warn => "warn", .Error => "error" }
+}
+
+priv struct LogEntry {
+    event:str
+    level:Level
+    source:str
+    component:str
+    message:str
+    fields:str = ""
+}
+
+priv fn emit(cfg:Config, entry:LogEntry) needs { std.sys.Clock,std.sys.Stdio } {
+    if entry.level < cfg.level { return }
+    let time = std.time.format_rfc3339(std.sys.Clock.wall())
+    let line = if cfg.json_logs {
+        """
+        {"time":"$time","level":"${level_name(entry.level)}","service":"lumen-server","version":"${wire.SERVER_VERSION}","pid":${std.os.current_pid()},"event":"${entry.event}","source":"${entry.source}","component":"${entry.component}","msg":${wire.quote(entry.message)}${entry.fields}}
+        """
+    } else {
+        "$time [${entry.source}] ${entry.message}"
+    }
+    std.sys.Stdio.write_out("$line\n") ?? ()
+}
+
+priv fn log_line(cfg:Config, event:str, duration:i64, attrs:str) needs { std.sys.Clock,std.sys.Stdio } {
+    let level: Level = if event.ends_with("_failed") { .Error } else if event.ends_with("_unavailable") { .Warn } else { .Info }
+    let db_event = event.starts_with("database_")
+    let message = match event {
+        "server_starting" => "Starting Lumen server version ${wire.SERVER_VERSION}",
+        "server_listening" => "Listening on ${cfg.host} in $duration ms",
+        "server_stopping" => "Stopping Lumen server",
+        "server_stopped" => "Server stopped after $duration ms",
+        "server_services_initializing" => "Initializing server services",
+        "server_services_initialized" => "Server services initialized in $duration ms",
+        "database_open_started" => "Opening database",
+        "database_open_completed" => "Database opened in $duration ms",
+        "database_migrations_started" => "Applying pending database migrations",
+        "database_migrations_completed" => "Applied pending migrations in $duration ms",
+        "database_foreign_key_check_started" => "Validating foreign keys",
+        "database_foreign_key_check_completed" => "Foreign key validation passed in $duration ms",
+        "database_foreign_key_check_skipped" => "Skipping foreign key validation for a previously checked schema",
+        "database_foreign_key_check_failed" => "Foreign key validation failed",
+        "database_compacted" => "Compacted in $duration ms $attrs",
+        "database_compaction_failed" => "Compaction failed",
+        "tls_unavailable" => "The HTTPS listener could not start",
+        "discovery_unavailable" => "LAN discovery could not start",
+        _ => "$event ($duration ms)"
+    }
+    emit(cfg,LogEntry {event:event.clone(),level,message,source:if db_event { "Database" } else { "Server" },
+        component:if db_event { "database" } else { "server" },fields:",\"durationMs\":$duration$attrs"})
+}
+
+priv fn probe_path(path:str) -> bool {
+    path == "/health/live" || path == "/health/ready" || path == "/ready" || path == "/metrics"
+}
+
+// Only known path literals may enter diagnostics. Query strings, values and supplied IDs can carry credentials.
+priv fn route_label(r:net.Request) -> str {
+    if probe_path(r.path) || r.path == "/diagnostics" { return r.path.clone() }
+    if web_path(r.path) { return if r.path == "/" { "/" } else { "/web" } }
+    let jelly = r.at(0) == "jellyfin"
+    if (!jelly && !r.path.starts_with("/api/v1/")) || r.parts.len() > 8 { return "unmatched" }
+    let out = ""
+    for part in r.parts {
+        let known = match part {
+            "api"|"v1"|"auth"|"setup"|"register"|"login"|"migrate-session"|"browser"|"session"|"me"|"logout"|
+            "sessions"|"users"|"devices"|"admin"|"metadata-settings"|"libraries"|"jobs"|"roots"|"grants"|"scans"|
+            "home"|"items"|"episode-order"|"refresh"|"metadata"|"match"|"children"|"next-up"|"tracks"|"favorite"|
+            "watch-state"|"search"|"playback"|"heartbeat"|"progress"|"finish"|"events"|"artwork"|"sidecars"|"library-roots"|
+            "media"|"subtitles"|"cancel"|"retry"|"server"|"verify"|"downloads"|"directories"|"transcoding-settings"|
+            "routes"|"health"|"preload"|"adaptive"|"track-preferences" => true,
+            "jellyfin"|"system"|"info"|"public"|"authenticatebyname"|"videos"|"stream"|"stream.mp4"|"activeencodings"|
+            "playbackinfo"|"playing"|"stopped"|"images"|"shows"|"seasons"|"episodes"|"views"|"resume"|"latest"|
+            "playeditems"|"displaypreferences"|"branding"|"user"|"similar"|"localtrailers"|"counts"|"nextup" => jelly,
+            _ => false
+        }
+        out.push("/")
+        out.push(if known { part } else { ":id" })
+    }
+    out
+}
+
+priv fn media_fields(r:net.Request, response:net.Response) -> str needs { net.Http } {
+    let range = wire.range_diagnostic(r.header(c"range"))
+    let session = if r.session.is_empty() { "" } else { ",\"playbackSessionId\":${wire.quote(r.session)}" }
+    let admitted = if response.status == 429 { "rate_limited" } else { "accepted" }
+    let length = if r.method == "HEAD" { "0" } else if response.expected >= 0 { "${response.expected}" }
+        else if response.sent { "null" } else if !response.bytes.is_empty() { "${response.bytes.len()}" } else { "${response.body.len()}" }
+    ",\"range\":$range$session,\"admission\":\"$admitted\",\"expectedResponseBytes\":$length"
+}
+
+priv fn log_request(r:net.Request, cfg:Config, response:net.Response, start:u64, media:bool) needs { net.Http,std.sys.Clock,std.sys.Stdio } {
+    let status = response.status
+    let level: Level = if status >= 500 { .Error } else if status >= 400 { .Warn } else if probe_path(r.path) { .Debug } else { .Info }
+    if level < cfg.level { return }
+    let at = if response.prepared == 0 { std.sys.Clock.now() } else { response.prepared }
+    let duration = std.text.fmt_f64_fixed((at-start).to_f64()/1000000.0,2)
+    let method = match r.method {
+        "GET"|"HEAD"|"POST"|"PUT"|"PATCH"|"DELETE"|"OPTIONS"|"CONNECT"|"TRACE" => r.method.clone(),
+        _ => "OTHER"
+    }
+    let route = route_label(r)
+    let fields = ",\"requestId\":\"${r.request_id}\",\"method\":\"$method\",\"route\":\"$route\",\"status\":$status,\"durationMs\":$duration"
+    if status >= 400 {
+        let code = if status == 429 { "rate_limited" } else { wire.text(response.body,"code") }
+        if !code.is_empty() { fields.push(",\"errorCode\":${wire.quote(code)}") }
+    }
+    if media { fields.push(media_fields(r,response)) }
+    emit(cfg,LogEntry {event:"http_request",level,source:"HTTP",component:"http",
+        message:"$method $route responded $status in $duration ms",fields})
+}

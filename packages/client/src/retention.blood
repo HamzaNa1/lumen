@@ -1,0 +1,18 @@
+namespace client
+
+pub fn due_at(settings: wire.DownloadSettings, keep: bool, watched: i64, created: i64, finished: i64, opened: i64) -> i64 {
+    if keep { return 0 }
+    let due = 0i64
+    if watched > 0 {
+        due = match settings.deleteWatchedAfter {
+            "immediately" => watched,"1d" => watched+86400000,"7d" => watched+604800000,_ => 0
+        }
+    }
+    let days = match settings.removeUnopenedAfter { "30d" => 30i64,"60d" => 60,"90d" => 90,_ => 0 }
+    if days > 0 {
+        let start = if finished > 0 { finished } else { created }
+        let next = (if start > opened { start } else { opened })+days*86400000
+        if due == 0 || due > next { due = next }
+    }
+    due
+}

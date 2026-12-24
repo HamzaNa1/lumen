@@ -1,0 +1,103 @@
+namespace desktop
+
+priv fn audio_index(p: Movie) -> i64 {
+    let n = 0i64
+    for v in p.streams {
+        if v.kind != "audio" { continue }
+        if v.ordinal == p.audio { return n }
+        n += 1
+    }
+    0
+}
+
+priv fn mpv_track(p: Movie, kind: str, choice: i64) -> js.Value needs { js.Host } {
+    if choice < 0 { return js.text(if kind == "audio" { "auto" } else { "no" }) }
+    let tracks = properties().get("track-list")
+    for n in 0..tracks.get("length").int() {
+        let v = tracks.get("$n")
+        if v.str("type") == (if kind == "audio" { "audio" } else { "sub" }) && v.get("ff-index").int() == choice && v.get("id").int() > 0 {
+            return v.get("id")
+        }
+    }
+    let i = 0i64
+    for v in p.streams {
+        if v.kind != kind { continue }
+        i += 1
+        if v.ordinal == choice { return js.int(i) }
+    }
+    js.text("no")
+}
+
+priv fn apply_streams(mut s: State) needs { js.Host } {
+    if s.movie.converted || s.adaptive.generation != 0 { return }
+    let audio = mpv_track(s.movie,"audio",s.movie.audio)
+    let sub = mpv_track(s.movie,"subtitle",s.movie.subtitle)
+    prop(mut s,"aid",audio)
+    prop(mut s,"sid",sub)
+}
+
+priv fn persist_audio(p: Movie) needs { js.Host } {
+    let path = setting("audio-settings.json")
+    let prior = client.volume_memory(read_text(path,262144))
+    let saved = prior.with_title(wire.text(p.data,"titleId"),p.volume)
+    let json = wire.extend(std.json.encode(saved),"\"audioOutput\":${wire.quote(p.output)}")
+    if !write_json(path,json) { warn("Couldn’t save the audio settings.") }
+}
+
+priv fn save_choice(mut s: State, call: u32, body: str) needs { js.Host } {
+    let feature = if wire.text(body,"kind") == "quality" { "qualityMemory" } else { "trackMemory" }
+    if s.movie.offline || !has_feature(s.current,feature) {
+        reply(mut s,call,200,"{\"ok\":true}")
+        return
+    }
+    let replaced = s.movie.saves.queue(body,call)
+    if replaced != 0 { reply(mut s,replaced,200,"{\"ok\":true}") }
+    next_save(mut s)
+}
+
+priv fn next_save(mut s: State) needs { js.Host } {
+    let save = s.movie.saves.start() ?? { return }
+    let t = player_req(s,"memory",.Put,"$PLAY_API/${s.movie.session}/track-choice",save.body)
+    t.call = save.call
+    http_send(mut s,t)
+}
+
+priv fn select_stream(mut s: State, c: Call, kind: str, id: str, reset: bool) needs { js.Host } {
+    let prefs = wire.field(wire.field(s.movie.data,"trackMemory"),"preferences")
+    let default = wire.selected_stream(s.movie.streams,wire.text(s.movie.data,"sourceId"),"{\"preferences\":$prefs}",kind)
+    let ordinal = -1i64
+    let choice = "off"
+    if reset { ordinal = default }
+    else if !id.is_empty() || kind == "audio" {
+        let i = s.movie.streams.find_index(|r| r.kind == kind && r.id == id) ?? {
+            reject_call(mut s,c.id,400,"Unknown track.")
+            return
+        }
+        choice = id.clone()
+        ordinal = s.movie.streams[i].ordinal
+    }
+    if kind == "audio" { s.movie.audio = ordinal }
+    else {
+        if ordinal >= 0 {
+            s.movie.pending_subtitle = id.clone()
+            publish_player(mut s)
+        }
+        s.movie.subtitle = ordinal
+        s.movie.pending_subtitle = ""
+    }
+    apply_streams(mut s)
+    publish_player(mut s)
+    let value = if reset || ordinal == default { "null" } else { wire.quote(choice) }
+    let body = "{\"kind\":\"$kind\",\"choice\":$value}"
+    if kind == "audio" && s.adaptive.generation != 0 {
+        await_reload(mut s,c.id,body)
+        open_adaptive(mut s)
+        return
+    }
+    if kind == "audio" && s.movie.converted {
+        await_reload(mut s,c.id,body)
+        load_conversion(mut s)
+        return
+    }
+    save_choice(mut s,c.id,body)
+}

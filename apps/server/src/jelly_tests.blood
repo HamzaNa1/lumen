@@ -1,0 +1,105 @@
+namespace server
+
+priv fn probe_entry(fields:str) -> VideoFacts {
+    let stream = wire.overlay(r#"{"codec_type":"video"}"#,fields)
+    video_details("{\"streams\":[$stream]}") ?? VideoFacts {}
+}
+
+test "video profile, depth, range and display geometry use Jellyfin names" {
+    let hdr = probe_entry(r#"{"profile":"Main 10","level":153,"pix_fmt":"yuv420p10le","color_transfer":"smpte2084"}"#)
+    assert hdr.profile == "Main 10" && hdr.level == "153" && hdr.bits == "10" && hdr.range == "HDR10"
+    assert probe_entry(r#"{"color_transfer":"arib-std-b67"}"#).range == "HLG"
+    for id in ["0","1","2","4","6"] {
+        let expected = match id { "1" | "6" => "DOVIWithHDR10","2" => "DOVIWithSDR","4" => "DOVIWithHLG",_ => "DOVI" }
+        let v = probe_entry("""
+            {"color_transfer":"smpte2084","side_data_list":[
+             {"side_data_type":"DOVI configuration record","dv_bl_signal_compatibility_id":$id}]}
+            """)
+        assert v.range == expected
+    }
+    let tv = probe_entry(r#"{"field_order":"tt","sample_aspect_ratio":"4:3","refs":4,"avg_frame_rate":"24000/1001"}"#)
+    assert tv.interlaced && tv.anamorphic == "true" && tv.refs == "4" && tv.fps == "23.976"
+    let film = probe_entry(r#"{"field_order":"progressive","sample_aspect_ratio":"1:1","pix_fmt":"yuv420p"}"#)
+    assert !film.interlaced && film.anamorphic == "false" && film.bits == "8" && film.range == "SDR"
+    let unknown = probe_entry(r#"{"field_order":"unknown"}"#)
+    assert !unknown.interlaced && unknown.bits.is_empty()
+    assert video_details(r#"{"streams":[{"codec_type":"audio"}]}"#).is_none()
+}
+
+priv fn video_rule(operator:str, property:str, value:str, required:bool) -> str {
+    """
+    {"Condition":"$operator","Property":"$property","Value":"$value","IsRequired":$required}
+    """
+}
+
+priv fn mkv_profile(codec:str) -> str {
+    """
+    {"DirectPlayProfiles":[{"Container":"matroska,mp4","VideoCodec":"h264","AudioCodec":"aac","Type":"Video"}],"CodecProfiles":[$codec]}
+    """
+}
+
+priv fn with_condition(value:str) -> str {
+    mkv_profile("{\"Type\":\"Video\",\"Codec\":\"h264\",\"Conditions\":[$value]}")
+}
+
+test "Jellyfin profile constraints are scoped to matching tracks with known facts" {
+    provide { db.Native,std.sys.Host } {
+        let conn = db.open(":memory:",true)?
+        defer conn.close()
+        let input = ProfileInput {
+            video:conn.one("SELECT 0 ordinal,'h264' codec,1920 width,1080 height,7500000 bitrate",[])?,
+            audio:conn.one("SELECT 1 ordinal,'aac' codec,2 channels,192000 bitrate",[])?,
+            container:"mkv",facts:VideoFacts {}
+        }
+        let direct = mkv_profile("")
+        assert allows_direct(input,"null")
+        assert allows_direct(input,direct)
+        assert !allows_direct(input,r#"{"DirectPlayProfiles":[]}"#)
+        assert allows_direct(input,r#"{"DirectPlayProfiles":[{"Container":"mkv","VideoCodec":"","AudioCodec":null}]}"#)
+        assert !allows_direct(input,r#"{"DirectPlayProfiles":[{"Container":"mkv","Type":"Audio"}]}"#)
+        input.container = "mp4"
+        assert allows_direct(input,r#"{"DirectPlayProfiles":[{"Container":"mov","Type":"Video"}]}"#)
+        input.container = "mkv"
+        let width = video_rule("LessThanEqual","Width","1280",false)
+        assert !allows_direct(input,with_condition(width))
+        assert allows_direct(input,mkv_profile("{\"Type\":\"Video\",\"Codec\":\"hevc\",\"Conditions\":[$width]}"))
+        let height = video_rule("GreaterThanEqual","Height","2160",true)
+        assert allows_direct(input,mkv_profile("{\"Type\":\"Video\",\"ApplyConditions\":[$height],\"Conditions\":[$width]}"))
+        let channels = video_rule("LessThanEqual","AudioChannels","1",false)
+        assert !allows_direct(input,mkv_profile("{\"Type\":\"VideoAudio\",\"Codec\":\"aac\",\"Conditions\":[$channels]}"))
+        assert allows_direct(input,with_condition(video_rule("EqualsAny","VideoProfile","high|main",false)))
+        assert !allows_direct(input,with_condition(video_rule("EqualsAny","VideoProfile","high|main",true)))
+        assert allows_direct(input,with_condition(video_rule("EqualsAny","VideoRangeType","SDR|HDR10",true)))
+        assert allows_direct(input,with_condition(video_rule("Equals","VideoRangeType","sdr",true)))
+        assert !allows_direct(input,with_condition(video_rule("EqualsAny","VideoRangeType","HDR10|DOVI",true)))
+        assert !allows_direct(input,with_condition(video_rule("NotEquals","VideoRangeType","SDR",true)))
+        assert allows_direct(input,with_condition(video_rule("NotEquals","IsInterlaced","true",true)))
+        assert !allows_direct(input,with_condition(video_rule("LessThanEqual","Height","-1",true)))
+        input.audio = conn.one("SELECT 1 ordinal,'dts' codec,6 channels",[])?
+        assert !allows_direct(input,direct)
+        assert allows_direct(input,r#"{"DirectPlayProfiles":[{"Container":"mkv","AudioCodec":"dca","Type":"Video"}]}"#)
+        input.audio = conn.one("SELECT 1 ordinal,'eac3' codec,6 channels,640000 bitrate",[])?
+        let profile = std.sys.Fs.read_text("tests/fixtures/jellyfin-swiftfin-profile.json") ?? { fail wire.bad("Missing Swiftfin fixture.") }
+        assert allows_direct(input,profile)
+    }
+}
+
+test "Jellyfin subtitle delivery respects embeds, format preferences and conversion" {
+    for codec in ["subrip","hdmv_pgs_subtitle","ass"] { assert delivery_format("null",codec,false) == "embed" }
+    assert delivery_format("null","subrip",true) == "vtt"
+    assert delivery_format("null","hdmv_pgs_subtitle",true) == "drop"
+    assert delivery_format("null","ass",true) == "vtt"
+    let text = """
+        {"SubtitleProfiles":[{"Format":"srt","Method":"External"},{"Format":"pgssub","Method":"Embed"}]}
+        """
+    assert delivery_format(text,"subrip",false) == "srt"
+    assert delivery_format(text,"hdmv_pgs_subtitle",false) == "embed"
+    assert delivery_format(text,"ass",false) == "srt"
+    let formats = """
+        {"SubtitleProfiles":[{"Format":"ass","Method":"External"},{"Format":"srt","Method":"External"}]}
+        """
+    assert delivery_format(formats,"subrip",true) == "srt"
+    assert delivery_format(formats,"hdmv_pgs_subtitle",true) == "drop"
+    assert delivery_format(formats,"ass",true) == "ass"
+    assert jelly_ceiling(3000000) == 3000 && jelly_ceiling(-1) == 0 && jelly_ceiling(42) == 1
+}

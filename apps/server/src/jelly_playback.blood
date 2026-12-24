@@ -1,0 +1,98 @@
+namespace server
+
+priv fn jelly_parameters(r: net.Request, body: str, key: str) -> i64 {
+    let v = std.num.parse_i64(r.param(std.text.ascii_lower_str(key))) ?? { return jelly_option(body,key,-2) }
+    if v < -wire.MAX_INT || v > wire.MAX_INT { -2 } else { v }
+}
+
+priv fn jelly_enabled(r: net.Request, body: str, key: str) -> bool {
+    let name = std.text.ascii_lower_str(key)
+    if r.has(name) { jelly_flag(r,name) } else { wire.field(body,key) != "false" }
+}
+
+priv fn jelly_credentials(token: str, play: str) -> str { "?api_key=${wire.component(token)}&PlaySessionId=${jelly_id(play)}" }
+
+priv fn jelly_ceiling(cap: i64) -> i64 {
+    if cap <= 0 { 0 } else if cap < 1000 { 1 } else { cap/1000 }
+}
+
+priv fn jelly_info(r: net.Request, cfg: Config, conn: db.Connection, j: Jelly, token: str) -> net.Response needs { db.Native, net.Http, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { wire.Error } {
+    let item = jelly_required(r.at(2))?
+    let body = jelly_json(r,cfg)?
+    let profile = wire.field(body,"DeviceProfile")
+    if profile != "null" && !profile.starts_with("{") { fail wire.bad("Invalid device profile") }
+    for key in ["DirectPlayProfiles","CodecProfiles","SubtitleProfiles"] {
+        let v = wire.field(profile,key)
+        if v != "null" && (!v.starts_with("[") || wire.elements(v).len() > 500) { fail wire.bad("Invalid $key") }
+    }
+    let track = resolve_track(conn,item,"")?
+    if track.get("item") != item || !permitted(conn,j.session,track.get("library_id"),j.now)? ||
+        !conn.exists("SELECT 1 FROM catalog_items WHERE id=? AND kind IN ('movie','episode')",[item.clone()])? { fail wire.missing() }
+    if !track.flag("available") { fail unavailable() }
+    let source = jelly_source(conn,item,track.get("source_id"))? ?? { fail wire.missing() }
+    let options = streams(conn,source.id,"")?
+    let saved = memory(conn,j.session.user.id,track.get("title_id"))?
+    let preferred = wire.selected_stream(options,source.id,saved,"audio")
+    let audio_index = jelly_parameters(r,body,"AudioStreamIndex")
+    let subtitle_index = jelly_parameters(r,body,"SubtitleStreamIndex")
+    let selected = if audio_index >= 0 { audio_index } else { preferred }
+    let subtitles = if subtitle_index >= -1 { subtitle_index } else { wire.selected_stream(options,source.id,saved,"subtitle") }
+    let audio = db.Row.empty()
+    let audio_position = 0i64
+    let video = db.Row.empty()
+    let count = 0i64
+    for v in source.tracks {
+        if v.get("kind") == "audio" {
+            if count == 0 || v.int("ordinal") == selected { audio = v.clone(); audio_position = count }
+            count += 1
+        } else if v.get("kind") == "video" && !video.has("ordinal") { video = v.clone() }
+    }
+    let facts = if video.has("ordinal") { jelly_probe(r,cfg,track)? } else { VideoFacts {} }
+    let cap = jelly_parameters(r,body,"MaxStreamingBitrate")
+    let profile_cap = jelly_option(profile,"MaxStreamingBitrate",0)
+    if profile_cap > 0 && (cap <= 0 || profile_cap < cap) { cap = profile_cap }
+    let input = ProfileInput { container: source.container.clone(),audio:audio.clone(),video:video.clone(),facts:facts.clone() }
+    let direct = jelly_enabled(r,body,"EnableDirectPlay") && (cap <= 0 || source.bitrate <= cap) && allows_direct(input,profile)
+    let converting = !direct && video.has("ordinal") && jelly_enabled(r,body,"EnableTranscoding") && wire.adaptive(transcoding(conn)?)
+    let streams: Vec<str> = []
+    if !direct && !converting {
+        for v in source.tracks { streams.push(jelly_stream(v,facts,"","")) }
+        let info = jelly_media(source,wire.array(streams),false,false,"")
+        return net.json("{\"MediaSources\":[$info],\"ErrorCode\":\"NoCompatibleStream\"}")
+    }
+    conn.begin()?
+    errdefer conn.rollback()
+    let previous = current_play(r,j.session)
+    if previous is .Some(last) { end_play(conn,j,last)? }
+    let p = new_play(conn,j,item,"")?
+    if p.source != source.id { fail wire.conflict("Media source changed") }
+    jelly_choose(conn,j,mut p,audio_index,subtitle_index)?
+    commit_play(r,conn,j,previous,.Some(p.clone()))?
+    if previous is .Some(last) { stop_jelly_conversion(r,j.session.user.id,last.play) }
+    let auth = jelly_credentials(token,p.play)
+    let id = jelly_id(item)
+    for v in source.tracks {
+        let delivery = ""
+        let url = ""
+        if v.get("kind") == "subtitle" {
+            let format = delivery_format(profile,v.get("codec"),converting)
+            if format == "embed" { delivery = "Embed" }
+            else if format == "drop" { delivery = "Drop" }
+            else {
+                delivery = "External"
+                url = "/Videos/$id/$id/Subtitles/${v.int("ordinal")}/0/Stream.$format$auth"
+            }
+        }
+        streams.push(jelly_stream(v,facts,delivery,url))
+    }
+    let extra = ",\"DefaultSubtitleStreamIndex\":$subtitles"
+    if audio.has("ordinal") { extra.push(",\"DefaultAudioStreamIndex\":${audio.raw("ordinal")}") }
+    if converting {
+        let ceiling = jelly_ceiling(cap)
+        let limit = if ceiling > 0 { "&MaxStreamingBitrate=${ceiling*1000}" } else { "" }
+        let url = "/Videos/$id/adaptive/$audio_position/master.m3u8$auth$limit"
+        extra.push(",\"TranscodingUrl\":${wire.quote(url)},\"TranscodingContainer\":\"ts\"")
+    }
+    let info = jelly_media(source,wire.array(streams),direct,converting,extra)
+    net.json("{\"MediaSources\":[$info],\"PlaySessionId\":\"${jelly_id(p.play)}\"}")
+}

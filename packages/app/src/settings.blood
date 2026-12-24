@@ -1,0 +1,57 @@
+namespace app
+
+priv fn settings_link(a: App, name: str, symbol: Icon) -> str {
+    "<button class='nav-item' ${action("category",name)}${active(a.category == name)}>${icon(symbol,16)}<span class='nav-item-label'>$name</span></button>"
+}
+
+priv fn row(label: str, text: str) -> str {
+    "<div class='settings-row'><span class='settings-row-label'>${h(label)}</span><span class='settings-row-value'>${h(text)}</span></div>"
+}
+
+priv fn settings(a: App) -> str {
+    let nav = "<div class='nav-group'><span class='nav-heading'>Preferences</span>${settings_link(a,"Playback",.Play)}"
+    if a.desktop { nav.push(settings_link(a,"Downloads",.ArrowDownToLine)); nav.push(settings_link(a,"Routes",.Server)) }
+    if a.desktop && wire.field(a.release.status,"automatic") != "null" { nav.push(settings_link(a,"Updates",.Download)) }
+    nav.push("${settings_link(a,"About",.Info)}</div>")
+    if !a.admin() && a.desktop { nav.push(settings_link(a,"General",.Server)) }
+    if a.admin() {
+        nav.push("<div class='nav-group'><span class='nav-heading'>Server</span>${settings_link(a,"General",.Server)}")
+        if a.has("transcoding") { nav.push(settings_link(a,"Transcoding",.Video)) }
+        nav.push("</div>")
+    }
+    let content = ""
+    if a.category == "Playback" || a.category == "Transcoding" {
+        content = draft_form(a)
+    } else if a.desktop && a.category == "Downloads" {
+        content = download_settings(a)
+    } else if a.category == "Updates" && a.desktop {
+        content = update_settings(a)
+    } else if a.category == "Routes" && a.desktop {
+        content = route_settings(a)
+    } else if a.category == "About" {
+        let server = wire.text(a.identity,"serverVersion")
+        let version = wire.text(a.release.versions,"client")
+        let bundled = wire.text(wire.field(a.release.versions,"mpv"),"version")
+        let name = if !a.desktop { wire.SERVER_VERSION.clone() } else if version.is_empty() { wire.DESKTOP_VERSION.clone() } else { version }
+        let player = if a.desktop { row("MPV",if bundled.is_empty() { "Unknown" } else { bundled }) } else { "" }
+        content = "<div class='settings-stack'><section class='settings-section'><header><h3>Versions</h3></header><div class='settings-card'>${row("App",name)}${row("Server",if server.is_empty() { "Unknown" } else { server })}$player</div></section></div>"
+    } else if a.category == "General" {
+        let rename = if a.admin() && !a.offline { button("Rename…","rename",Button {}) } else { "" }
+        content = "<div class='settings-row'><span>${h(a.name())}</span>$rename</div>"
+        if a.desktop {
+            content.push("<div class='settings-row'><span>${h(a.username())}</span>${button("Switch server…","switch",Button {})}</div>")
+        }
+    }
+    """
+    <div class="dialog-backdrop"></div><div class="dialog-viewport" data-dismiss>
+        <section class="settings-dialog dialog-popup" role="dialog" aria-modal="true" aria-label="Settings">
+            <nav class="settings-dialog-nav" aria-label="Settings">$nav</nav>
+            <div class="settings-dialog-main">
+                <div class="settings-dialog-header"><span>Settings</span>${icon(.ChevronRight,14)}<h2>${h(a.category)}</h2></div>
+                <div class="settings-dialog-body" data-key="${h(a.category)}">${alert(a.form_error)}$content</div>
+            </div>
+            <button type="button" class="button button-icon dialog-close-floating" aria-label="Close" data-act="close">${icon(.X,18)}</button>
+        </section>
+    </div>
+    """
+}

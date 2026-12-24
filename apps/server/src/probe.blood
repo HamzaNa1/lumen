@@ -1,0 +1,160 @@
+namespace server
+
+priv fn pump(mut child:std.sys.IoChild, program:str, input:[u8], limit:u64, deadline:u64, stop:Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let bytes = std.bytes.Bytes.new()
+    let sent = 0u64
+    let eof = false
+    if input.len() == 0 { child.close_stdin() }
+    loop {
+        let now = std.sys.Clock.now()
+        if stop.expired(now) { fail shutting_down() }
+        if now >= deadline { fail wire.internal("$program timed out") }
+        if eof {
+            if (child.wait_within(100000000) ?? { fail wire.internal("Cannot wait for $program") }).is_some() { break }
+            continue
+        }
+        if sent < input.len() {
+            let count = try { child.write_some(input[sent..input.len()])? } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .WouldBlock { fail wire.internal("Cannot feed $program") }
+                    0u64
+                }
+            }
+            sent += count
+            if sent == input.len() { child.close_stdin() }
+            else if count > 0 { continue }
+        }
+        let wait = if sent < input.len() { 1000000u64 } else { 100000000u64 }
+        let n = try { child.read_stdout_within(mut bytes,wait)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .TimedOut { fail wire.internal("$program failed to read") }
+                continue
+            }
+        }
+        if bytes.len() > limit { fail wire.internal("$program output exceeded limit") }
+        if n == 0 {
+            if sent != input.len() { fail wire.internal("$program stopped reading") }
+            eof = true
+        }
+    }
+    bytes
+}
+
+priv fn capture(program: str, move args: Vec<str>, timeout_ms: i64, limit: u64, input: [u8], stop:Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = timeout_ms.to_u64()*1000000
+    let deadline = std.sys.Clock.now()+cmd.timeout_ns
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    }) ?? { fail wire.internal("Cannot start $program") }
+    let bytes = try { pump(mut child,program,input,limit,deadline,stop)? } catch {
+        error => { child.abort(); fail error }
+    }
+    let status = child.wait() ?? { fail wire.internal("$program timed out") }
+    if status != .Code(0) { fail wire.internal("$program exited unsuccessfully") }
+    bytes
+}
+
+priv struct Chapter {
+    title: str
+    start: i64
+    end: i64
+}
+
+priv struct Stream {
+    ordinal: i64
+    kind: str
+    codec: str
+    language: str
+    title: str
+    selected: bool
+    bitrate: str
+    rate: str
+    channels: str
+    width: str
+    height: str
+    commentary: str
+    forced: str
+    hearing: str
+}
+
+priv struct MediaDetails {
+    duration: i64
+    streams: Vec<Stream> = []
+    chapters: Vec<Chapter> = []
+    tags: str
+}
+
+priv fn millis(s: str) -> i64 {
+    let seconds = std.num.parse_f64(s) ?? { return -1 }
+    if !(seconds >= 0.0 && seconds <= 9007199254740.0) { return -1 }
+    (seconds * 1000.0 + 0.5).to_i64()
+}
+
+priv fn probe_number(raw: str, key: str) -> str {
+    let v = wire.field(raw,key)
+    let text = if v.starts_with("\"") { wire.text(raw,key) } else { v.clone() }
+    let n = std.num.parse_i64(text) ?? { return "" }
+    if n <= 0 || n > wire.MAX_INT { "" } else { "$n" }
+}
+
+priv fn disposition(raw: str, key: str) -> str {
+    if raw == "null" { "" } else { wire.bit(wire.integer(raw,key) == 1) }
+}
+
+priv fn parse_probe(data: str) -> MediaDetails fails { wire.Error } {
+    let raw = wire.field(data,"streams")
+    if !wire.valid_json(data) || !raw.starts_with("[") { fail wire.internal("Invalid FFprobe response") }
+    let format = wire.field(data,"format")
+    let result = MediaDetails { duration: millis(wire.text(format,"duration")),tags: wire.field(format,"tags") }
+    for value in wire.elements(raw) {
+        let kind = wire.text(value,"codec_type")
+        let flags = wire.field(value,"disposition")
+        if wire.integer(flags,"attached_pic") == 1 || !wire.one_of(kind,["audio","video","subtitle"]) { continue }
+        let tags = wire.field(value,"tags")
+        let ordinal = wire.number(value,"index",wire.MAX_INT)?
+        result.streams.push(Stream {
+            ordinal, kind, codec: wire.text(value,"codec_name"), language: wire.text(tags,"language"),
+            title: wire.text(tags,"title"), selected: wire.integer(flags,"default") == 1,
+            bitrate: probe_number(value,"bit_rate"),rate: probe_number(value,"sample_rate"),
+            channels: probe_number(value,"channels"),width: probe_number(value,"width"),height: probe_number(value,"height"),
+            commentary: disposition(flags,"comment"),forced: disposition(flags,"forced"),hearing: disposition(flags,"hearing_impaired")
+        })
+    }
+    for kind in ["audio","video","subtitle"] {
+        let selected = std.u64.MAX
+        for i in 0..result.streams.len() {
+            if result.streams[i].kind != kind { continue }
+            if result.streams[i].selected { selected = i; break }
+            if kind != "subtitle" && selected == std.u64.MAX { selected = i }
+        }
+        for i in 0..result.streams.len() {
+            if result.streams[i].kind == kind { result.streams[i].selected = selected == i }
+        }
+    }
+    let chapters: Vec<Chapter> = []
+    for value in wire.elements(wire.field(data,"chapters")) {
+        let start = millis(wire.text(value,"start_time"))
+        let end = millis(wire.text(value,"end_time"))
+        if start < 0 || end <= start { continue }
+        let title = wire.text(wire.field(value,"tags"),"title").trim()
+        chapters.push(Chapter { title,start,end })
+    }
+    chapters.sort_by(|a: Chapter,b: Chapter| -> std.Ordering { a.start.cmp(b.start) })
+    let last = -1i64
+    for chapter in move chapters {
+        if chapter.start == last { continue }
+        last = chapter.start
+        result.chapters.push(chapter)
+    }
+    result
+}
+
+priv fn ffprobe(executable: str, path: str, timeout: i64, limit: u64, stop:Shutdown) -> MediaDetails needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let bytes = capture(executable,[
+        "-v","error","-protocol_whitelist","file,pipe","-print_format","json",
+        "-show_format","-show_streams","-show_chapters",path.clone()
+    ],timeout,limit,"",stop)?
+    parse_probe(bytes.into_str() ?? { fail wire.internal("Invalid FFprobe encoding") })?
+}

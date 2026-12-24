@@ -53,9 +53,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
+      - uses: ./.github/actions/setup-dependencies
       - uses: actions/download-artifact@v4
         with:
           pattern: lumen-desktop-${{ needs.preflight.outputs.version }}-*
@@ -69,25 +67,5 @@ jobs:
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           PREVIOUS_TAG: ${{ needs.preflight.outputs.previous-tag }}
-        run: |
-          bun scripts/release.ts preflight desktop "$RELEASE_VERSION"
-          bun scripts/release.ts notes desktop "$RELEASE_VERSION" "$PREVIOUS_TAG" > release-notes.md
-          mapfile -d '' assets < <(find release-assets -mindepth 2 -maxdepth 2 -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.zip' -o -name '*.exe' \) -print0)
-          if [[ "${#assets[@]}" -ne 6 ]]; then
-            echo "Expected six desktop installers, found ${#assets[@]}." >&2
-            exit 1
-          fi
-          # Installed Windows apps read these from the Latest release to update themselves.
-          mapfile -d '' update_feed < <(find release-assets -mindepth 2 -maxdepth 2 -type f \( -name 'latest.yml' -o -name '*.exe.blockmap' \) -print0)
-          if [[ "${#update_feed[@]}" -ne 2 ]]; then
-            echo "Expected the Windows update feed and its block map, found ${#update_feed[@]} files." >&2
-            exit 1
-          fi
-          assets+=("${update_feed[@]}")
-          flags=(--latest)
-          if [[ "$RELEASE_VERSION" == *-* ]]; then flags=(--prerelease --latest=false); fi
-          gh release create "$RELEASE_TAG" "${assets[@]}" \
-            --target "$GITHUB_SHA" \
-            --title "Lumen Desktop v$RELEASE_VERSION" \
-            --notes-file release-notes.md \
-            "${flags[@]}"
+          PRODUCT: desktop
+        run: out/lumen-build ci publish

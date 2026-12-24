@@ -1,0 +1,192 @@
+namespace desktop
+
+priv fn disconnect_downloads(mut s: State) needs { js.Host } {
+    stop_download(mut s)
+    js.clear(s.downloads.schedule)
+    js.clear(s.downloads.retry)
+    js.clear(s.downloads.auto)
+    s.downloads.auto = 0
+    s.downloads.generation += 1
+    s.downloads.syncing = false
+    s.downloads.rules = []
+    s.downloads.watched = []
+    let i = s.transfers.len()
+    while i > 0 {
+        i -= 1
+        if !s.transfers[i].stage.starts_with("dl-") { continue }
+        let removed = s.transfers.swap_remove(i) ?? { continue }
+        drop_transfer(removed,true)
+    }
+    let pending = std.mem.replace(mut s.downloads.pending,[])
+    for q in pending { if q.call != 0 { reject_call(mut s,q.call,409,"The active server changed.") } }
+    for d in mut s.downloads.entries {
+        if !d.paused && d.completed == 0 && d.status != "failed" {
+            d.status = "waiting"
+            d.reason = WAIT_SERVER.clone()
+        }
+    }
+    save_media(mut s.store)
+    if s.downloads.loaded { downloads_changed(mut s) }
+}
+
+priv fn sync_downloads(mut s: State) needs { js.Host } {
+    if !s.downloads.loaded || s.current.token.is_empty() || s.quitting || s.downloads.syncing { return }
+    s.downloads.syncing = true
+    js.clear(s.downloads.schedule)
+    s.downloads.schedule = js.timer(DOWNLOAD_SYNC,0,21600000)
+    for d in mut s.downloads.entries {
+        if d.connection == s.current.id && !d.paused && d.status == "waiting" && d.reason == WAIT_SERVER {
+            d.reason = ""
+            d.status = "queued"
+            d.retry = 0
+        }
+    }
+    push_offline(mut s)
+}
+
+priv fn push_offline(mut s: State) needs { js.Host } {
+    for entry in s.downloads.outbox {
+        if entry.connectionId != s.current.id || !wire.uuid(entry.itemId) { continue }
+        let body = "{\"positionSeconds\":${entry.positionSeconds.round().to_i64()},\"completed\":${entry.completed},\"observedAtMs\":${entry.observedAtMs}}"
+        let req = download_request(s,"progress",.Put,"/items/${entry.itemId}/watch-state",body,entry.itemId)
+        http_send(mut s,req)
+        return
+    }
+    let revisions: Vec<wire.DownloadRevision> = []
+    if has_feature(s.current,"downloads") {
+        for d in s.downloads.entries {
+            if d.connection == s.current.id {
+                revisions.push(target_ticket(d).revision())
+            }
+        }
+    }
+    if !revisions.is_empty() {
+        let req = download_request(s,"sync",.Post,"/downloads/sync","{\"downloads\":${std.json.encode(revisions)}}","")
+        http_send(mut s,req)
+        return
+    }
+    finish_sync(mut s,true)
+}
+
+priv fn finish_sync(mut s: State, online: bool) needs { js.Host } {
+    s.downloads.syncing = false
+    if !online {
+        js.clear(s.downloads.schedule)
+        s.downloads.schedule = js.timer(DOWNLOAD_SYNC,0,60000)
+    }
+    if !s.downloads.entries.is_empty() { clean_downloads(mut s) }
+    if online { schedule_shows(mut s) }
+    emit_downloads(mut s)
+    schedule_downloads(mut s)
+}
+
+priv fn reconcile_response(mut s: State, t: Http, body: str) needs { js.Host } {
+    let valid = t.status >= 200 && t.status < 300
+    if t.stage == "dl-progress" {
+        if !valid && t.status != 403 && t.status != 404 {
+            finish_sync(mut s,false)
+            return
+        }
+        let stamp = wire.integer(t.body,"observedAtMs")
+        let connection = s.current.id.clone()
+        s.downloads.outbox.retain(|p| p.connectionId != connection || p.itemId != t.context || p.observedAtMs != stamp)
+        let _ = persist_downloads(s.downloads)
+        push_offline(mut s)
+        return
+    }
+    if !valid || !wire.valid_json(body) { finish_sync(mut s,false); return }
+    let by_ticket = std.BTreeMap.new<str,u64>()
+    for i in 0..s.downloads.entries.len() {
+        let d = s.downloads.entries[i]
+        if d.connection == s.current.id { by_ticket.insert(target_ticket(d).id.clone(),i) }
+    }
+    let ids: Vec<str> = []
+    for result in wire.elements(wire.field(body,"downloads")) {
+        let id = wire.text(result,"downloadId")
+        if !wire.uuid(id) { continue }
+        let i = by_ticket.remove(id) ?? { continue }
+        let status = wire.text(result,"status")
+        if status == "revoked" {
+            ids.push(s.downloads.entries[i].id.clone())
+            continue
+        }
+        let expires = wire.integer(result,"expiresAtMs")
+        if expires > 0 {
+            let ticket = target_ticket(s.downloads.entries[i])
+            let raw = js.decode(ticket.data)
+            raw.set("expiresAtMs",js.int(expires))
+            ticket.data = js.encode(raw)
+            ticket.expires = expires
+            if s.downloads.entries[i].next.is_some() { s.downloads.entries[i].next = .Some(ticket) }
+            else { s.downloads.entries[i].ticket = ticket }
+        }
+        if wire.flag(result,"completed") {
+            if s.downloads.entries[i].watched == 0 { s.downloads.entries[i].watched = js.now() }
+        } else if !in_use(s,s.downloads.entries[i]) { s.downloads.entries[i].watched = 0 }
+        if status == "changed" {
+            s.downloads.entries[i].renew = true
+            s.downloads.entries[i].retry = 0
+        }
+    }
+    let _ = remove_entries(mut s,ids,false)
+    downloads_changed(mut s)
+    finish_sync(mut s,true)
+}
+
+priv fn offline_account(mut s: State, key:str, call: u32) -> bool needs { js.Host } {
+    if !s.downloads.entries.any(|d| d.connection == key) { return false }
+    let a = s.registry.lookup(key) ?? { return false }
+    let name = wire.quote(a.username)
+    let user = "{\"id\":${wire.quote(a.userId)},\"username\":$name,\"displayName\":$name,\"role\":\"user\",\"isActive\":true,\"canDownload\":false}"
+    let info = "{\"serverId\":${wire.quote(a.serverId)},\"displayName\":${wire.quote(a.serverName)},\"capabilities\":{}}"
+    use_connection(mut s,Connection {id:key.clone(),origin:a.origin.clone(),identity:info.clone(),user:user.clone()})
+    let list = js.decode(summaries(s))
+    list.put("activeConnectionId",key)
+    list.set("offline",js.boolean(true))
+    list.set("identity",js.decode(info))
+    list.set("user",js.decode(user))
+    list.put("origin",a.origin)
+    reply(mut s,call,200,js.encode(list))
+    true
+}
+
+priv fn play_saved(mut s: State) -> bool needs { js.Host } {
+    let i = download_for(s,s.movie.item) ?? { return false }
+    let d = s.downloads.entries[i]
+    if file_pos(s.store,d.key).is_none() { return false }
+    let session = d.ticket.session(new_id())
+    s.movie.offline = true
+    s.movie.from_device = true
+    open_movie(mut s,session)
+    true
+}
+
+priv fn watched_locally(mut s: State, p: Movie) needs { js.Host } {
+    let position = client.media_clock(p.position)
+    let finished = wire.complete(position,client.media_clock(p.duration))
+    if !wire.save_progress(position,finished) { return }
+    let now = js.now()
+    let changed = false
+    if p.offline {
+        client.enqueue_progress(mut s.downloads.outbox,wire.OfflineProgress {connectionId:s.current.id.clone(),
+            itemId:p.item.clone(),positionSeconds:p.position.round(),completed:finished,observedAtMs:now})
+        changed = true
+    }
+    if download_for(s,p.item) is .Some(i) {
+        if finished && s.downloads.entries[i].watched == 0 {
+            s.downloads.entries[i].watched = now
+            changed = true
+        }
+        let item = js.decode(s.downloads.entries[i].item)
+        item.set("resumePositionSeconds",if finished { js.null_value() } else { js.number(p.position.round()) })
+        item.set("completed",js.boolean(finished))
+        s.downloads.entries[i].item = js.encode(item)
+        changed = true
+    }
+    if finished && !s.downloads.watched.contains(p.item) {
+        if s.downloads.watched.len() >= 500 { s.downloads.watched.drop_front(1) }
+        s.downloads.watched.push(p.item.clone())
+        schedule_shows(mut s)
+    }
+    if changed { downloads_changed(mut s); clean_downloads(mut s) }
+}

@@ -1,0 +1,13 @@
+Package {
+    name: "qa"
+    entry: "qa.main"
+    ffi: Ffi {
+        symbols: ["sqlite3_*","K32GetProcessMemoryInfo","CreateFileW","CreateSymbolicLinkW","ReadFile","WriteFile","PeekNamedPipe","GetProcessTimes","OpenProcess","CloseHandle","GetDC","ReleaseDC","GetDIBits","CreateCompatibleDC","CreateCompatibleBitmap","SelectObject","DeleteObject",
+            "DeleteDC","BitBlt","SetThreadDpiAwarenessContext","GetWindowRect","GetForegroundWindow","GetShellWindow","SetForegroundWindow",
+            "GetWindowThreadProcessId","ShowWindow","IsIconic","GetSystemMetrics","GetCursorPos","SetCursorPos","SendInput","CreateWindowExW",
+            "DestroyWindow","PeekMessageW","TranslateMessage","DispatchMessageW","DwmRegisterThumbnail","DwmUpdateThumbnailProperties",
+            "DwmUnregisterThumbnail","DwmFlush"]
+        windows: Link { libs:["gdi32","dwmapi","user32"] }
+    }
+    deps: [Dep { name:"metrics" },Dep { name: "selection" }, Dep { name: "db", allow_ffi: true }, Dep { name: "host" }, Dep { name: "wire" }, Dep { name: "client" }, Dep { name: "signal" }, Dep { name: "pw" }]
+}

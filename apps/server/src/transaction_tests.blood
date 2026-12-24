@@ -1,0 +1,242 @@
+namespace server
+
+priv fn test_library(path:str) -> db.Connection needs { db.Native,std.sys.Fs } fails { wire.Error } {
+    let conn = scan_fixture()?
+    errdefer conn.close()
+    conn.run("UPDATE library_roots SET path=?",[path.clone()])?
+    conn.run("UPDATE library_root_states SET canonical_path=?1,canonical_key=?1",[path.clone()])?
+    conn.script("INSERT INTO library_profiles(library_id,kind) VALUES('library','movies')")?
+    conn
+}
+
+priv fn test_run(conn:db.Connection, time:i64) -> db.Row needs { db.Native } fails { wire.Error } {
+    let run = new_run(conn,"library","incremental","manual",time)?
+    enqueue(conn,run,.Discover,"library",time)?
+    let job = conn.claim_scan(time)? ?? { fail wire.internal("Missing discovery") }
+    job
+}
+
+priv fn discover_file(conn:db.Connection) -> db.Row needs { net.Http,db.Native,std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let job = test_run(conn,1)?
+    reconcile(conn,"library",job,1,ScanBudget {})?
+    assert finish_job(conn,job,"",1)?
+    conn.claim_scan(2)? ?? { fail wire.internal("Missing probe") }
+}
+
+test "disconnecting a drive between observation and deletion rejects the stale plan" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        let path = "$home/media"
+        std.sys.Fs.make_dir_all(path)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let conn = test_library(std.path.resolve(path)?)?
+        defer conn.close()
+        let _ = std.sys.Fs.copy_file("tests/fixtures/playback.mp4","$path/Film.mp4")?
+        let probe = discover_file(conn)?
+        assert finish_job(conn,probe,"",3)?
+        std.sys.Fs.rename("$path/Film.mp4","$home/held.mp4")?
+        std.sys.Fs.write_atomic("$path/mounted.txt","mounted")?
+        let plan = prepare(conn,"library",false,false,ScanBudget {})?
+        assert plan.missing.len() == 1
+        std.sys.Fs.rename(path,"$home/removed")?
+        std.sys.Fs.create_dir(path)?
+        assert !apply_plan(conn,"library",plan,db.Row.empty(),4,ScanBudget {})?
+        reconcile(conn,"library",db.Row.empty(),4,ScanBudget {})?
+        assert conn.exists("SELECT 1 FROM media_sources WHERE id=?",[probe.get("source_id")])?
+        assert conn.exists("SELECT 1 FROM library_root_states WHERE is_available=0",[])?
+        let volume = conn.one("SELECT device FROM media_sources",[])?.get("device")
+        conn.run("UPDATE media_sources SET device='disconnected-volume'",[])?
+        std.sys.Fs.write_atomic("$path/.DS_Store","mount point")?
+        reconcile(conn,"library",db.Row.empty(),5,ScanBudget {})?
+        assert conn.exists("SELECT 1 FROM media_sources WHERE id=?",[probe.get("source_id")])?
+        assert conn.exists("SELECT 1 FROM library_root_states WHERE is_available=0",[])?
+        conn.run("UPDATE media_sources SET device=?",[volume])?
+        std.sys.Fs.rename("$home/held.mp4","$path/Film.mp4")?
+        reconcile(conn,"library",db.Row.empty(),6,ScanBudget {})?
+        assert conn.exists("SELECT 1 FROM media_sources WHERE id=?",[probe.get("source_id")])?
+        assert conn.exists("SELECT 1 FROM library_root_states WHERE is_available=1",[])?
+    }
+}
+
+test "a path restored after observation survives the final missing-file check" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        let path = "$home/media"
+        std.sys.Fs.make_dir_all(path)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let conn = test_library(std.path.resolve(path)?)?
+        defer conn.close()
+        let _ = std.sys.Fs.copy_file("tests/fixtures/playback.mp4","$path/Film.mp4")?
+        let probe = discover_file(conn)?
+        assert finish_job(conn,probe,"",3)?
+        std.sys.Fs.rename("$path/Film.mp4","$home/held.mp4")?
+        std.sys.Fs.write_atomic("$path/mounted.txt","mounted")?
+        let plan = prepare(conn,"library",false,false,ScanBudget {})?
+        assert plan.missing.len() == 1
+        std.sys.Fs.rename("$home/held.mp4","$path/Film.mp4")?
+        assert apply_plan(conn,"library",plan,db.Row.empty(),4,ScanBudget {})?
+        assert conn.exists("SELECT 1 FROM media_sources WHERE id=?",[probe.get("source_id")])?
+        assert !conn.exists("SELECT 1 FROM scan_runs WHERE json_extract(stats_json,'$.missing')>0",[])?
+    }
+}
+
+test "a failed follow-up or run settlement leaves a recoverable claim and no stray metadata work" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        std.sys.Fs.make_dir_all(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let _ = std.sys.Fs.copy_file("tests/fixtures/playback.mp4","$home/Film.mp4")?
+        for trigger in ["BEFORE INSERT ON scan_runs WHEN NEW.mode='refresh'","BEFORE UPDATE ON scan_runs WHEN NEW.status='succeeded'"] {
+            let conn = test_library(std.path.resolve(home)?)?
+            defer conn.close()
+            let probe = discover_file(conn)?
+            conn.script("INSERT INTO metadata_provider_settings(provider,api_key,updated_at_ms) VALUES('tmdb','fixture',1)")?
+            conn.script("CREATE TRIGGER reject_outcome $trigger BEGIN SELECT RAISE(ABORT,'write fault'); END")?
+            let cfg = config(true)?
+            let result = try {
+                ingest(conn,cfg,probe)?
+                assert finish_job(conn,probe,"",3)?
+            }
+            assert result.is_err()
+            assert owns(conn,probe)?
+            assert conn.one("SELECT count(*) n FROM scan_runs",[])?.int("n") == 1
+            assert conn.exists("SELECT 1 FROM scan_runs WHERE status='running'",[])?
+            conn.script("DROP TRIGGER reject_outcome")?
+            let _ = recover(conn,100,10)?
+            let second = conn.claim_scan(101)? ?? { fail wire.internal("Missing retried probe") }
+            assert second.get("id") == probe.get("id") && second.int("attempts") == 2
+            ingest(conn,cfg,second)?
+            assert finish_job(conn,second,"",102)?
+            assert conn.exists("SELECT 1 FROM scan_runs WHERE id=? AND status='succeeded'",[probe.get("run_id")])?
+            assert conn.one("SELECT count(*) n FROM scan_jobs WHERE operation='metadata'",[])?.int("n") == 1
+        }
+    }
+}
+
+test "a discovery retry reuses committed statistics and does not enqueue a second probe" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        std.sys.Fs.make_dir_all(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let _ = std.sys.Fs.copy_file("tests/fixtures/playback.mp4","$home/Film.mp4")?
+        let conn = test_library(std.path.resolve(home)?)?
+        defer conn.close()
+        let job = test_run(conn,1)?
+        conn.script("CREATE TRIGGER fault BEFORE UPDATE ON scan_jobs WHEN NEW.operation='discover' AND NEW.status='succeeded' BEGIN SELECT RAISE(ABORT,'fault'); END")?
+        reconcile(conn,"library",job,2,ScanBudget {})?
+        assert (try finish_job(conn,job,"",3)).is_err()
+        let stats = conn.one("SELECT stats_json FROM scan_runs",[])?.get("stats_json")
+        assert wire.integer(stats,"new") == 1 && wire.integer(stats,"probesEnqueued") == 1
+        conn.script("DROP TRIGGER fault")?
+        let _ = recover(conn,100,10)?
+        let probe = conn.claim_scan(101)? ?? { fail wire.internal("Missing original probe") }
+        assert finish_job(conn,probe,"",102)?
+        let next = conn.claim_scan(103)? ?? { fail wire.internal("Missing retried discovery") }
+        assert next.get("id") == job.get("id") && next.int("attempts") == 2
+        reconcile(conn,"library",next,103,ScanBudget {})?
+        assert finish_job(conn,next,"",104)?
+        assert conn.one("SELECT stats_json FROM scan_runs",[])?.get("stats_json") == stats
+        assert conn.one("SELECT count(*) n FROM scan_jobs WHERE operation='probe'",[])?.int("n") == 1
+    }
+}
+
+priv fn test_backfill(conn:db.Connection, at:i64) needs { db.Native } fails { wire.Error } {
+    conn.begin()?
+    errdefer conn.rollback()
+    let _ = backfill(conn,at)?
+    conn.commit()?
+}
+
+test "metadata backfill rolls back a failed write and expired workers cannot submit late outcomes" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        std.sys.Fs.make_dir_all(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let _ = std.sys.Fs.copy_file("tests/fixtures/playback.mp4","$home/Film.mp4")?
+        let conn = test_library(std.path.resolve(home)?)?
+        defer conn.close()
+        let probe = discover_file(conn)?
+        ingest(conn,config(true)?,probe)?
+        assert finish_job(conn,probe,"",4)?
+        conn.script("""
+            INSERT INTO metadata_provider_settings(provider,api_key,updated_at_ms) VALUES('tmdb','fixture',1);
+            CREATE TRIGGER reject_metadata BEFORE INSERT ON scan_jobs WHEN NEW.operation='metadata'
+            BEGIN SELECT RAISE(ABORT,'write fault'); END
+            """)?
+        assert (try test_backfill(conn,5)).is_err()
+        assert conn.one("SELECT count(*) n FROM scan_runs",[])?.int("n") == 1
+        assert !conn.exists("SELECT 1 FROM scan_jobs WHERE operation='metadata'",[])?
+        conn.script("DROP TRIGGER reject_metadata")?
+        test_backfill(conn,6)?
+        test_backfill(conn,7)?
+        assert conn.one("SELECT count(*) n FROM scan_jobs WHERE operation='metadata'",[])?.int("n") == 1
+        let first = conn.claim_scan(8)? ?? { fail wire.internal("Missing metadata claim") }
+        let _ = recover(conn,100,10)?
+        let successor = conn.claim_scan(101)? ?? { fail wire.internal("Missing metadata retry") }
+        assert successor.get("id") == first.get("id") && successor.int("attempts") == 2
+        for error in ["","lookup failed"] {
+            assert !finish_job(conn,first,error,102)?
+            assert owns(conn,successor)?
+            assert conn.exists("SELECT 1 FROM scan_runs WHERE id=? AND status='running'",[first.get("run_id")])?
+        }
+        assert finish_job(conn,successor,"",103)?
+        assert !active_scan(conn,"library")?
+    }
+}
+
+test "a pending user scan supersedes a watcher snapshot and incomplete probes require explicit retry" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        std.sys.Fs.make_dir_all(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let path = std.path.resolve(home)?
+        let conn = test_library(path)?
+        defer conn.close()
+        let _ = std.sys.Fs.copy_file("tests/fixtures/playback.mp4","$home/Film.mp4")?
+        let probe = discover_file(conn)?
+        assert finish_job(conn,probe,"",3)?
+        let prior = conn.one("SELECT scan_revision FROM libraries",[])?.int("scan_revision")
+        for t in 0..3i64 {
+            reconcile(conn,"library",db.Row.empty(),4+t,ScanBudget {})?
+            assert conn.one("SELECT count(*) n FROM scan_runs",[])?.int("n") == 1
+            assert conn.one("SELECT scan_revision FROM libraries",[])?.int("scan_revision") == prior
+        }
+        let _ = std.sys.Fs.copy_file("tests/fixtures/playback.mp4","$home/More.mp4")?
+        let plan = prepare(conn,"library",false,false,ScanBudget {})?
+        assert plan.stats.new == 1 && plan.stats.probesEnqueued == 1
+        let manual = test_run(conn,7)?
+        assert apply_plan(conn,"library",plan,db.Row.empty(),8,ScanBudget {})?
+        assert conn.one("SELECT scan_revision FROM libraries",[])?.int("scan_revision") == prior
+        assert conn.one("SELECT count(*) n FROM media_sources",[])?.int("n") == 1
+        reconcile(conn,"library",manual,9,ScanBudget {})?
+        assert conn.one("SELECT count(*) n FROM scan_jobs WHERE run_id=? AND operation='probe'",[manual.get("run_id")])?.int("n") == 2
+        assert !apply_plan(conn,"library",plan,db.Row.empty(),10,ScanBudget {})?
+        assert !conn.exists("PRAGMA foreign_key_check",[])?
+    }
+}
+
+test "a watcher cannot change the catalog after another worker takes over its lease" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        std.sys.Fs.make_dir_all(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let conn = test_library(std.path.resolve(home)?)?
+        defer conn.close()
+        let _ = std.sys.Fs.copy_file("tests/fixtures/playback.mp4","$home/Film.mp4")?
+        let job = conn.one("""
+            INSERT INTO jobs(id,kind,state,payload_json,idempotency_key,attempts,next_run_at_ms,lease_owner,
+                lease_expires_at_ms,created_at_ms,updated_at_ms)
+            VALUES('check','library-watcher','running','{}','scheduled',1,1,'first',60001,1,1) RETURNING *
+        """,[])?
+        conn.script("UPDATE jobs SET lease_owner='second',lease_expires_at_ms=120002")?
+        assert (try watcher_work(conn,job,1,std.sys.Clock.now(),Shutdown {})).is_err()
+        assert !conn.exists("SELECT 1 FROM media_sources",[])?
+        assert !conn.exists("SELECT 1 FROM library_root_states WHERE last_check_at_ms IS NOT NULL",[])?
+        let current = conn.one("SELECT * FROM jobs",[])?
+        assert (try check_libraries(conn,current,60002,ScanBudget {deadline:std.sys.Clock.now()})).is_err()
+        assert !conn.exists("SELECT 1 FROM media_sources",[])?
+        watcher_work(conn,current,60002,std.sys.Clock.now(),Shutdown {})?
+        assert conn.exists("SELECT 1 FROM scan_runs WHERE origin='scheduled'",[])?
+        assert conn.exists("SELECT 1 FROM media_sources",[])?
+    }
+}

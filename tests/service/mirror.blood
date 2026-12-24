@@ -1,0 +1,85 @@
+namespace service_test
+
+priv struct Mirror {
+    process:std.sys.IoChild
+    url:str
+}
+
+priv fn line(mut child:std.sys.IoChild) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let deadline = std.sys.Clock.now()+15000000000
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 8192 {
+        let now = std.sys.Clock.now()
+        if now >= deadline { break }
+        let count = child.read_stdout_within(mut bytes,deadline-now) ?? { break }
+        if count == 0 { break }
+        let text = std.text.from_utf8_slice(bytes.view_of()) ?? { break }
+        if (try text.split_once("\n")) is .Ok(lines) { return lines.before.clone() }
+    }
+    fail wire.internal("Missing service test output.")
+}
+
+priv fn start_mirror(dir:str) -> Mirror needs { std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    let cmd = std.sys.argv_command(["/proc/self/exe","--mirror",dir.clone()])
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {stdin:.Null,stdout:.Capture,stderr:.Inherit,own_group:true,reset_sigpipe:true}) ?? { fail wire.internal("Cannot start the release mirror.") }
+    errdefer child.abort()
+    let port = std.num.parse_u64(line(mut child)?) ?? { fail wire.internal("Invalid release mirror port.") }
+    if port == 0 || port > 65535 { fail wire.internal("Invalid release mirror address.") }
+    Mirror {process:move child,url:"http://127.0.0.1:$port"}
+}
+
+priv fn send_archive(fd:std.os.Fd, dir:str) needs { std.sys.Net,std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < 8192 {
+        let n = std.sys.Net.recv(fd,mut data) ?? { return }
+        if n == 0 { return }
+        let header = std.text.from_utf8_slice(data.view_of()) ?? { return }
+        if !header.contains("\r\n\r\n") { continue }
+        let words = header.split(" ")
+        if words.len() < 3 || words[0] != "GET" { return }
+        let parts = words[1].split("/")
+        if parts.len() != 4 || parts[0] != "" || parts[1] != "download" { return }
+        for i in 2..4 {
+            let part = parts[i]
+            if part.is_empty() || part.contains("..") || part.contains("\\") || part.contains("\u{0}") { return }
+        }
+        let path = "$dir/${parts[2]}/${parts[3]}"
+        let file = std.sys.Fs.read_regular_bounded_nofollow(path,536870912) ?? {
+            std.sys.Net.send(fd,"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n") ?? ()
+            return
+        }
+        std.sys.Net.send(fd,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${file.len()}\r\n\r\n") ?? { return }
+        std.sys.Net.send(fd,file.view_of()) ?? ()
+        return
+    }
+}
+
+priv fn mirror(dir:str) needs { std.sys.Fs,std.sys.Net,std.sys.Stdio } fails { wire.Error } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {backlog:8}) ?? { fail wire.internal("Cannot open a local release mirror.") }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? { fail wire.internal("Cannot read the release port.") }
+    host.output("$port")
+    loop {
+        let fd = std.sys.Net.accept(listener) ?? { return }
+        defer std.sys.Net.close_quiet(move fd)
+        send_archive(fd,dir)
+    }
+}
+
+priv fn publish(dir:str, version:str, file:str, broken:bool) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let arch = match host.capture(["uname","-m"])? {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => fail wire.bad("Unsupported service test architecture.")
+    }
+    let folder = "$dir/v$version%2Bserver"
+    let name = "lumen-server-$version-linux-$arch.tar.gz"
+    host.ensure_dir(folder)?
+    host.copy_file(file,"$folder/$name")?
+    let sums = host.capture(["sha256sum",file.clone()])?
+    let hash = sums.split_once(" ") ?? { fail wire.bad("Missing checksum.") }
+    host.write("$folder/SHA256SUMS","${hash.before}  $name\n")?
+    if broken { host.write("$folder/$name","Incomplete release")? }
+    host.ensure_dir("$dir/server-latest")?
+    host.write("$dir/server-latest/latest-version","$version\n")?
+}

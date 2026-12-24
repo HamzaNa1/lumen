@@ -1,0 +1,72 @@
+namespace wire
+
+pub const CHANNEL: str = "lumen:ipc"
+
+// The same manifest drives the isolated preload and validation of incoming messages.
+pub fn bridge_methods() -> Vec<str> {
+    [
+        "versions","request","cancel",
+        "accounts.list","accounts.discoverServer","accounts.connect","accounts.activate","accounts.cancelActivate","accounts.remove","accounts.onChange",
+        "routes.add","routes.remove","routes.discoverLan",
+        "library.home","library.setContinueWatchingVisibility","library.list","library.items","library.itemDetails","library.episodeOrder",
+        "library.setEpisodeOrder","library.matchOptions","library.setMatch","library.itemChildren","library.setWatched","library.nextUp","library.adjacentEpisodes","library.search",
+        "trackSettings.read","trackSettings.update",
+        "admin.serverHealth","admin.listUsers","admin.createUser","admin.updateUser","admin.listLibraries","admin.renameServer",
+        "admin.metadataSettings","admin.transcodingSettings","admin.updateTranscodingSettings","admin.updateMetadataSettings",
+        "admin.createLibrary","admin.updateLibrary","admin.deleteLibrary","admin.listRoots","admin.addRoot","admin.replaceRoot","admin.deleteRoot",
+        "admin.listDirectory","admin.startScan","admin.scanStatus","admin.jobLog",
+        "downloads.state","downloads.onChange","downloads.add","downloads.remove","downloads.pause","downloads.resume",
+        "downloads.keep","downloads.removeAll","downloads.clearCache","downloads.updateSettings","downloads.showRule","downloads.artwork",
+        "player.start","player.pause","player.stop","player.seek","player.frameStep","player.volume","player.surface","player.audioOutput","player.info",
+        "player.selectAudio","player.selectQuality","player.selectSubtitle","player.resetTrack","player.retryTrackMemory","player.dismissTrackMemoryError",
+        "player.state","player.timeline","player.display","player.displayState","player.overlayAction","player.fullscreen","player.fullscreenState",
+        "player.onFailure","player.onState","player.onProgressSettled","player.onOverlayAction","player.onDisplay","player.onFullscreenChange","player.speed",
+        "watch.retry","watch.state","watch.onState","watch.action","watch.open","watch.send","watch.close","watch.onMessage",
+        "updates.status","updates.onChange","updates.download","updates.install","updates.setAutomatic",
+        "superResolution.enabled","superResolution.setEnabled"
+    ]
+}
+
+pub fn bridge_subscription(name: str) -> bool { name.contains(".on") }
+
+@derive(std.Json, Copy)
+pub struct Rectangle {
+    x: i64 = 0
+    y: i64 = 0
+    width: i64 = 1440
+    height: i64 = 920
+}
+
+@derive(std.Json, Copy)
+pub struct WindowState {
+    bounds: Option<Rectangle> = .None
+    maximized: bool = false
+}
+
+priv fn clamp_number(n: i64, lo: i64, hi: i64) -> i64 {
+    if n > hi { hi } else if n < lo { lo } else { n }
+}
+
+priv fn overlap(x: i64, width: i64, target: i64, span: i64) -> i64 {
+    let left = if x > target { x } else { target }
+    let right = if x+width < target+span { x+width } else { target+span }
+    if right > left { right-left } else { 0 }
+}
+
+pub fn place_window(state: WindowState, primary: Rectangle, areas: Vec<Rectangle>) -> Rectangle {
+    let saved = state.bounds ?? Rectangle {}
+    let screen = primary
+    let max = 0i64
+    if state.bounds.is_some() && saved.x >= -1000000 && saved.x <= 1000000 && saved.y >= -1000000 && saved.y <= 1000000 &&
+        saved.width > 0 && saved.width <= 100000 && saved.height > 0 && saved.height <= 100000 {
+        for area in areas {
+            let pixels = overlap(area.x,area.width,saved.x,saved.width)*overlap(area.y,area.height,saved.y,saved.height)
+            if pixels > max { screen = area; max = pixels }
+        }
+    }
+    let width = clamp_number(saved.width,1024,screen.width)
+    let height = clamp_number(saved.height,680,screen.height)
+    let x = if max == 0 { screen.x+(screen.width-width)/2 } else { clamp_number(saved.x,screen.x,screen.x+screen.width-width) }
+    let y = if max == 0 { screen.y+(screen.height-height)/2 } else { clamp_number(saved.y,screen.y,screen.y+screen.height-height) }
+    Rectangle {x,y,width,height}
+}

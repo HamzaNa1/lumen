@@ -1,0 +1,169 @@
+namespace qa
+
+priv fn mpv_observation(mut d:pw.Driver, app:pw.Desktop) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire_call(mut d,app,"observe",[])?
+}
+
+priv fn last_command(trace:str, command:str) -> str {
+    let v = wire.elements(wire.field(trace,"commands"))
+    let pos = v.len()
+    while pos > 0 {
+        pos -= 1
+        if at(v[pos],"command.0") == wire.quote(command) { return v[pos].clone() }
+    }
+    "null"
+}
+
+priv fn wait_entry(mut d:pw.Driver, app:pw.Desktop, after:i64, pattern:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        for entry in wire.elements(wire.field(mpv_trace(mut d,app)?,"commands")) {
+            if wire.integer(entry,"id") > after && includes(entry,pattern) { return entry.clone() }
+        }
+        pending(until,"MPV command matching $pattern")?
+    }
+}
+
+priv fn late_observation(mut d:pw.Driver, app:pw.Desktop, mut owner:Peer, movies:GroupFilms) needs { std.sys.Clock,std.sys.Random,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let p = app.main
+    let _ = arm(mut d,app,"hold-sample")?
+    let old = captured(mut d,app)?
+    check(at(old,"command.0") == "\"expand-text\"","Held something other than the position sample.")?
+    command(mut owner,"{\"type\":\"play\",\"itemId\":\"${movies.other}\",\"positionSeconds\":0,\"replaces\":\"${movies.film}\"}")?
+    let item = wait_player(mut d,p,"{\"itemId\":\"${movies.other}\"}")?
+    let next = wire.integer(mpv_observation(mut d,app)?,"next")
+    released(mut d,app)?
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let sample = last_command(mpv_trace(mut d,app)?,"expand-text")
+        if wire.integer(sample,"id") > next && wire.text(sample,"error") == "success" { break }
+        pending(end,"position sample after changing the item")?
+    }
+    let _ = wait_player(mut d,p,"{\"itemId\":\"${movies.other}\",\"sessionId\":${wire.field(item,"sessionId")},\"paused\":false}")?
+    check(mpv_number(mut d,app,"speed")? == 1.0,"A delayed sample changed the playback speed of the new title.")?
+    let stats = mpv_trace(mut d,app)?
+    let connection = wire.integer(old,"connection")
+    check(at(stats,"captured.outcome") == "\"released\"" && wire.integer(last_command(stats,"loadfile"),"connection") == connection,"MPV was not reused for the replacement.")?
+    let _ = arm(mut d,app,"hold-stop")?
+    command(mut owner,"{\"type\":\"play\",\"itemId\":\"${movies.film}\",\"positionSeconds\":0,\"replaces\":\"${movies.other}\"}")?
+    let stuck = captured(mut d,app)?
+    expect_json(stuck,r#"{"command":["stop"],"outcome":"held"}"#)?
+    let deadline = pw.deadline(3000)
+    while !wire.elements(wire.field(mpv_observation(mut d,app)?,"closed")).contains(wire.field(stuck,"connection")) {
+        pending(deadline,"a new MPV after an unresponsive stop")?
+    }
+    released(mut d,app)?
+    let _ = wait_player(mut d,p,"{\"itemId\":\"${movies.film}\",\"paused\":false}")?
+    check(wire.integer(last_command(mpv_trace(mut d,app)?,"loadfile"),"connection") != connection,"A stuck MPV connection was reused.")?
+}
+
+priv fn speed_command(speed:f64) -> str { "[\"set_property\",\"speed\",$speed]" }
+
+priv fn applied_speed(mut d:pw.Driver, app:pw.Desktop, wanted:f64) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    while !close_to(mpv_number(mut d,app,"speed")?,wanted,0.00001) { pending(end,"MPV to apply speed $wanted")? }
+}
+
+priv fn disturb_playback(mut d:pw.Driver, app:pw.Desktop, group:wire.WatchPlayback, rate:f64) needs { std.sys.Clock } fails { wire.Error } {
+    let lead = if rate < 1.0 { 0.5 } else { -0.5 }
+    let compensation = 0.0
+    for i in 0..3 {
+        let state = mpv_observation(mut d,app)?
+        if wire.field(state,"captured") != "null" { return }
+        let count = wire.integer(state,"restarts")
+        let goal = wire.watch_position(group,std.sys.Clock.wall().ns/1000000)+lead+compensation
+        let _ = mpv_command(mut d,app,"[\"seek\",$goal,\"absolute+exact\"]")?
+        let deadline = pw.deadline(5000)
+        while wire.integer(mpv_observation(mut d,app)?,"restarts") <= count { pending(deadline,"seek to restart MPV")? }
+        let landed = mpv_number(mut d,app,"time-pos")?-wire.watch_position(group,std.sys.Clock.wall().ns/1000000)
+        if (landed >= 0.3 && landed < 0.8 && lead > 0.0) || (landed <= -0.3 && landed > -0.8 && lead < 0.0) { return }
+        compensation += lead-landed
+    }
+}
+
+priv fn speed_adjustment(mut d:pw.Driver, app:pw.Desktop, mut owner:Peer, rejected:bool) -> str needs { std.sys.Clock,std.sys.Random,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let mode = if rejected { "fail-speed" } else { "hold-speed" }
+    let rate:f64 = if mpv_number(mut d,app,"speed")? < 1.0 { 1.01 } else { 0.99 }
+    command(mut owner,r#"{"type":"list"}"#)?
+    let playback = std.json.decode<wire.WatchPlayback>(wire.field(owner.group,"playback")) ?? { fail wire.bad("Group playback has no clock.") }
+    check(!playback.paused,"Group paused during a speed correction.")?
+    let start = std.sys.Clock.wall().ns/1000000
+    let after = std.num.parse_i64(wire_call(mut d,app,"arm",[wire.quote(mode),"$rate"])?) ?? 0
+    disturb_playback(mut d,app,playback,rate)?
+    let command = speed_command(rate)
+    let change = if rejected {
+        wait_entry(mut d,app,after,r#"{"outcome":"rejected"}"#)?
+    } else { captured(mut d,app)? }
+    expect_json(wire.field(change,"command"),command)?
+    let timeline = d.ipc(app.main,"player","timeline",[])?
+    if timeline != "[]" {
+        let pattern = """
+        {"kind":"watch_synchronization","fields":{"event":"drift_sample","chosenSpeed":$rate,"advancing":true,"seek":false}}
+        """
+        let matching = false
+        for event in wire.elements(timeline) {
+            if wire.integer(event,"atMs") < start || !includes(event,pattern) { continue }
+            let drift = number(event,"fields.driftSeconds")
+            if (rate > 1.0 && drift >= 0.15 && drift < 1.0) || (rate < 1.0 && drift <= -0.15 && drift > -1.0) { matching = true }
+        }
+        check(matching,"The speed adjustment did not match the sampled drift.")?
+    }
+    change
+}
+
+priv fn correction_race(mut d:pw.Driver, app:pw.Desktop, edge:Listener, mut owner:Peer, name:str) needs { std.sys.Clock,std.sys.Random,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let p = app.main
+    let timeline = d.ipc(p,"player","timeline",[])?
+    if timeline != "[]" {
+        let _ = wait_timeline(mut d,p,r#"{"kind":"watch_synchronization","fields":{"event":"drift_sample","advancing":true,"seek":false}}"#)?
+    }
+    let reset = r#"{"command":["set_property","speed",1],"error":"success"}"#
+    if name == "speed-error" {
+        let rejected = speed_adjustment(mut d,app,mut owner,true)?
+        let _ = wait_entry(mut d,app,wire.integer(rejected,"id"),reset)?
+        released(mut d,app)?
+    }
+    let previous = 1.0
+    if name == "lost-during-speed" {
+        let first = speed_adjustment(mut d,app,mut owner,false)?
+        previous = number(first,"command.2")
+        released(mut d,app)?
+        applied_speed(mut d,app,previous)?
+    }
+    let delayed = speed_adjustment(mut d,app,mut owner,false)?
+    let id = wire.integer(delayed,"id")
+    check(number(delayed,"command.2") != previous,"Repeated the already applied speed.")?
+    let end = pw.deadline(2000)
+    if name == "lost-during-speed" {
+        network(edge,r#"{"breakWatch":true}"#)?
+        while wire.text(desktop_group(mut d,p)?,"connection") == "connected" { pending(end,"watch disconnect while the speed write is held")? }
+        released(mut d,app)?
+    } else {
+        let leaving = d.start_binding(p,pw.lumen("watch","action",[r#"{"type":"leave"}"#]))?
+        while wire.elements(wire.field(owner.group,"members")).len() != 1 { let _ = message(mut owner,end)? }
+        released(mut d,app)?
+        let _ = d.binding_result(leaving)?
+    }
+    applied_speed(mut d,app,1.0)?
+    let _ = wait_entry(mut d,app,id-1,"{\"id\":$id,\"outcome\":\"released\",\"error\":\"success\"}")?
+    let _ = wait_entry(mut d,app,id,reset)?
+}
+
+priv fn sync_race(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = group_films(mut d,lab,token)?
+    let owner = join_socket(lab,token,"{}")?
+    defer disconnect_watch(move owner)
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let _ = watch_film(mut d,app,edge,mut owner,movies.film,1)?
+    mpv_after(mut d,app,1.2)?
+    if name == "late-sample" { late_observation(mut d,app,mut owner,movies)? }
+    else { correction_race(mut d,app,edge,mut owner,name)? }
+    check(wire.field(mpv_observation(mut d,app)?,"expired") == "[]","MPV delay exceeded its four-second budget.")?
+    save_trace(mut d,app,lab)
+    let _ = d.ipc(app.main,"player","stop",[])?
+    d.quit(app)?
+}

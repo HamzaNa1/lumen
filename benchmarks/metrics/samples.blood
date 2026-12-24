@@ -1,0 +1,71 @@
+namespace metrics
+
+pub fn platform() -> str { if host.windows() { "win32" } else if host.macos() { "darwin" } else { "linux" } }
+
+pub fn parameter(key:str, default_value:f64, lower:f64, upper:f64) -> f64 needs { std.sys.Env } fails { wire.Error } {
+    let v = host.env(key)
+    if v.is_empty() { return default_value }
+    let n = std.num.parse_f64(v) ?? { fail wire.bad("$key must be a number.") }
+    if !n.is_finite() || n < lower || n > upper { fail wire.bad("$key must be between $lower and $upper.") }
+    n
+}
+
+pub fn count(key:str, default_value:i64, lower:i64, upper:i64) -> i64 needs { std.sys.Env } fails { wire.Error } {
+    let v = host.env(key)
+    if v.is_empty() { return default_value }
+    let n = std.num.parse_i64(v) ?? { fail wire.bad("$key must be a whole number.") }
+    if n < lower || n > upper { fail wire.bad("$key must be between $lower and $upper.") }
+    n
+}
+
+pub fn sorted(values:Vec<f64>) -> Vec<f64> fails { wire.Error } {
+    let v = values.clone()
+    if v.is_empty() { fail wire.bad("No measurements.") }
+    v.sort_by(|x:f64,y:f64| -> std.Ordering {
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    })
+    v
+}
+
+pub fn quantile(ordered:Vec<f64>, point:f64) -> f64 fails { wire.Error } {
+    if ordered.is_empty() || point < 0.0 || point > 1.0 || !point.is_finite() { fail wire.bad("Invalid percentile.") }
+    let position = (ordered.len()-1).to_f64()*point
+    let index = position.to_u64()
+    let x = ordered[index]
+    if index+1 == ordered.len() { return x }
+    x+(ordered[index+1]-x)*(position-index.to_f64())
+}
+
+pub fn median(values:Vec<f64>) -> f64 fails { wire.Error } {
+    let v = sorted(values)?
+    let index = v.len()/2
+    if v.len()%2 == 0 { (v[index-1]+v[index])/2.0 } else { v[index] }
+}
+
+pub fn summary(samples:Vec<str>, fields:Vec<str>) -> str fails { wire.Error } {
+    let result:Vec<str> = []
+    for name in fields {
+        let values:Vec<f64> = []
+        for sample in samples {
+            let raw = wire.field(sample,name)
+            if raw.is_empty() || raw == "null" { continue }
+            let n = std.num.parse_f64(raw) ?? { fail wire.bad("Non-numeric benchmark value for $name.") }
+            if !n.is_finite() { fail wire.bad("Invalid benchmark value for $name.") }
+            values.push(n)
+        }
+        let value = if values.is_empty() { "null" } else { "${median(values)?}" }
+        result.push("${wire.quote(name)}:$value")
+    }
+    "{${std.text.join(result,",")}}"
+}
+
+pub fn report(path:str, result:str) needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    if !wire.valid_json(result) { fail wire.bad("Invalid measurement report.") }
+    if !path.is_empty() { host.write(path,"$result\n")? }
+    host.output(result)
+}
+
+test "even sample counts interpolate only the two middle readings" {
+    assert median([20.0,13.0,10.0,12.0])? == 12.5
+    assert median([5.0,8.0,1.0])? == 5.0
+}

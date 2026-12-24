@@ -1,0 +1,40 @@
+namespace qa
+
+priv fn audio_art(mut d:pw.Driver, lab:Lab, token:str, movies:Library, codec:str) needs { std.sys.Random,db.Native,std.sys.Clock } fails { wire.Error } {
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let count = "SELECT count(*) AS n FROM streams WHERE kind='video'"
+    let primary = "SELECT id,primary_stream_id FROM tracks"
+    check(conn.one(count,[])?.int("n") == 0,"Attached artwork was treated as a video stream.")?
+    let track = conn.one(primary,[])?
+    conn.run("INSERT INTO streams(id,source_id,kind,codec,ordinal,is_default) SELECT ?,source_id,'video',?,1,1 FROM tracks",[uuid()?,codec.clone()])?
+    let _ = scan_mode(mut d,lab,token,movies,"full")?
+    check(conn.one(count,[])?.int("n") == 0,"A full scan left old artwork marked as video.")?
+    let repaired = conn.one(primary,[])?
+    check(repaired.get("id") == track.get("id") && repaired.get("primary_stream_id") == track.get("primary_stream_id"),
+        "Repairing cover art replaced the audio track.")?
+}
+
+priv fn browser_audio(mut d:pw.Driver, lab:Lab, name:str) needs { db.Native,std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let _ = disable_transcoding(mut d,lab,token)?
+    let movies = library(mut d,lab,token,"movies",[])?
+    let details = name.split("-")
+    let format = details[0]
+    let args:Vec<str> = ["-i",CLIP]
+    if details.len() == 1 { args.push("-vn") }
+    else {
+        for v in ["-i","tests/fixtures/still.png","-map","0:a:0","-map","1:v:0","-c:v",details[1].clone(),"-disposition:v:0","attached_pic"] {
+            args.push(v.clone())
+        }
+    }
+    ffmpeg(args,std.path.join(movies.path,"Film.$format"))?
+    let _ = scan(mut d,lab,token,movies)?
+    if details.len() == 2 { audio_art(mut d,lab,token,movies,details[1])? }
+    let p = logged_browser(mut d,lab)?
+    d.trace(p)?
+    open_movie(mut d,lab,p,movies)?
+    check(!d.attribute(p,"video","src")?.contains("transcode=1") && d.times(p,"request","","transcode=1") == 0,
+        "Expected direct $format playback.")?
+    d.close(p.context)?
+}

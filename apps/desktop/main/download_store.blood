@@ -1,0 +1,256 @@
+namespace desktop
+
+priv const DOWNLOAD_PUMP: u32 = 120
+priv const DOWNLOAD_NOTIFY: u32 = 121
+priv const DOWNLOAD_SYNC: u32 = 122
+priv const DOWNLOAD_RETRY: u32 = 123
+priv const DOWNLOAD_RETENTION: u32 = 124
+priv const DOWNLOAD_SHOWS: u32 = 125
+priv const WAIT_NETWORK: str = "Can’t reach the server. Retrying…"
+priv const WAIT_SPACE: str = "Paused: disk almost full"
+priv const WAIT_SERVER: str = "Waiting for the server"
+
+priv struct Download {
+    id: str
+    connection: str
+    server: str
+    item_id: str
+    item: str
+    ticket: client.Ticket
+    key: str
+    token: str = ""
+    next: Option<client.Ticket> = .None
+    next_key: str = ""
+    status: str = "queued"
+    paused: bool = false
+    reason: str = ""
+    keep: bool = false
+    show: str = ""
+    created: i64
+    completed: i64 = 0
+    watched: i64 = 0
+    opened: i64 = 0
+    art: bool = false
+    failures: i64 = 0
+    renewed: i64 = 0
+    retry: i64 = 0
+    renew: bool = false
+}
+
+priv struct Downloads {
+    entries: Vec<Download> = []
+    withdrawn: Vec<str> = []
+    settings: wire.DownloadSettings = wire.DownloadSettings {}
+    shows: Vec<wire.ShowRule> = []
+    outbox: Vec<wire.OfflineProgress> = []
+    pending: Vec<Acquisition> = []
+    rules: Vec<ShowSelection> = []
+    active: str = ""
+    watched: Vec<str> = []
+    syncing: bool = false
+    loaded: bool = false
+    notifications: i64 = 0
+    changed_files: std.BTreeSet<str> = std.BTreeSet.new()
+    pump: i64 = 0
+    retry: i64 = 0
+    retention: i64 = 0
+    schedule: i64 = 0
+    auto: i64 = 0
+    blocker: i64 = -1
+    generation: u32 = 0
+}
+
+priv fn download_file() -> str needs { js.Host } { setting("downloads/downloads.json") }
+priv fn art_file(id: str) -> str needs { js.Host } { setting("downloads/artwork/$id.txt") }
+priv fn download_by_id(d: Downloads, id: str) -> Option<u64> { d.entries.find_index(|e| e.id == id) }
+
+priv fn download_for(s: State, item: str) -> Option<u64> {
+    s.downloads.entries.find_index(|e| e.connection == s.current.id && e.item_id == item)
+}
+
+priv fn target_key(d: Download) -> str { if d.next_key.is_empty() { d.key.clone() } else { d.next_key.clone() } }
+priv fn target_ticket(d: Download) -> client.Ticket { if d.next is .Some(t) { t.clone() } else { d.ticket.clone() } }
+
+priv fn timestamp(ms: i64) -> str { if ms <= 0 { "null" } else { "$ms" } }
+
+priv fn common_entry(d: Download) -> str {
+    """
+    {"id":"${d.id}","connectionId":"${d.connection}","itemId":"${d.item_id}","item":${d.item},
+    "status":${wire.quote(d.status)},"reason":${wire.nullable(d.reason)},"keep":${d.keep},"autoShowId":${wire.nullable(d.show)},
+    "createdAtMs":${d.created},"completedAtMs":${timestamp(d.completed)},"watchedAtMs":${timestamp(d.watched)}}
+    """
+}
+
+priv fn download_state(s: State) -> str needs { js.Host } {
+    let list: Vec<str> = []
+    for d in s.downloads.entries {
+        if d.connection != s.current.id { continue }
+        let target = target_ticket(d)
+        let key = target_key(d)
+        let held = 0i64
+        if file_pos(s.store,key) is .Some(i) { held = s.store.files[i].disk.held }
+        list.push(wire.extend(common_entry(d),"\"downloadedBytes\":$held,\"sizeBytes\":${target.spec.sizeBytes}"))
+    }
+    let shows: Vec<wire.ShowRule> = []
+    for rule in s.downloads.shows { if rule.connectionId == s.current.id { shows.push(rule.clone()) } }
+    let available = !s.current.token.is_empty() && has_feature(s.current,"downloads") && s.downloads.loaded
+    let error = if s.downloads.loaded { "null" } else { wire.quote(wire.DOWNLOAD_INDEX_ERROR) }
+    """
+    {"available":$available,"error":$error,"entries":${wire.array(list)},"usage":${std.json.encode(usage(s.store))},
+    "settings":${std.json.encode(s.downloads.settings)},"shows":${std.json.encode(shows)}}
+    """
+}
+
+priv fn persist_downloads(book: Downloads) -> bool needs { js.Host } {
+    if !book.loaded { return false }
+    let entries: Vec<str> = []
+    for d in book.entries {
+        let next = if d.next is .Some(ticket) { ticket.data.clone() } else { "null" }
+        entries.push(wire.extend(common_entry(d),"""
+            "serverId":"${d.server}","ticket":${d.ticket.data},"next":$next,"pausedByUser":${d.paused},
+            "lastOpenedAtMs":${timestamp(d.opened)},"hasArtwork":${d.art}
+            """))
+    }
+    let body = """
+        {"downloads":${wire.array(entries)},"settings":${std.json.encode(book.settings)},
+        "shows":${std.json.encode(book.shows)},"outbox":${std.json.encode(book.outbox)}}
+        """
+    body.len() <= 67108864 && write_json(download_file(),body)
+}
+
+priv fn save_grants(book: Downloads) -> bool needs { js.Host } {
+    if !book.loaded { return false }
+    let grants = js.object()
+    for d in book.entries {
+        if !d.token.is_empty() { grants.put(target_ticket(d).id,d.token) }
+    }
+    for id in book.withdrawn { grants.put("removed:$id","1") }
+    write_secret(setting("download-grants.bin"),js.encode(grants))
+}
+
+priv fn emit_downloads(mut s: State) needs { js.Host } {
+    js.clear(s.downloads.notifications)
+    s.downloads.notifications = 0
+    s.downloads.changed_files.clear()
+    if !s.quitting { notify("downloads.onChange",js.null_value()) }
+}
+
+priv fn downloads_changed(mut s: State) needs { js.Host } {
+    if !persist_downloads(s.downloads) {
+        warn("Could not save downloads. Check free space and profile permissions.")
+    } else if !s.downloads.withdrawn.is_empty() {
+        s.downloads.withdrawn.clear()
+        let _ = save_grants(s.downloads)
+    }
+    emit_downloads(mut s)
+}
+
+priv fn download_progress(mut s: State, key:str) needs { js.Host } {
+    let _ = s.downloads.changed_files.insert(key.clone())
+    if s.downloads.notifications == 0 { s.downloads.notifications = js.timer(DOWNLOAD_NOTIFY,0,200) }
+}
+
+priv fn publish_download_bytes(mut s: State) needs { js.Host } {
+    s.downloads.notifications = 0
+    if s.quitting || s.downloads.changed_files.is_empty() { return }
+    let entries:Vec<wire.DownloadBytes> = []
+    for d in s.downloads.entries {
+        if d.connection != s.current.id { continue }
+        let key = target_key(d)
+        if !s.downloads.changed_files.contains(key) { continue }
+        let i = file_pos(s.store,key) ?? { continue }
+        entries.push(wire.DownloadBytes { id:d.id.clone(),itemId:d.item_id.clone(),downloadedBytes:s.store.files[i].disk.held })
+    }
+    s.downloads.changed_files.clear()
+    if entries.is_empty() { return }
+    let progress = wire.DownloadProgress {connectionId:s.current.id.clone(),usage:usage(s.store),entries}
+    notify("downloads.onChange",js.decode(std.json.encode(progress)))
+}
+
+priv fn pin_file(mut store: Store, ticket: client.Ticket) -> str needs { js.Host } fails { wire.Error } {
+    let i = media_open(mut store,ticket.spec)?
+    store.files[i].pins += 1
+    store.files[i].key.clone()
+}
+
+priv fn unpin_file(mut s: State, key: str, owner: str) needs { js.Host } {
+    let i = file_pos(s.store,key) ?? { return }
+    detach_source(mut s.store.files[i],owner)
+    if s.store.files[i].pins > 0 { s.store.files[i].pins -= 1 }
+    if s.store.files[i].pins == 0 { discard_media(mut s,key) }
+}
+
+priv fn apply_budget(mut s: State) needs { js.Host } {
+    let budget = s.downloads.settings.budget()
+    s.store.cache_budget = budget
+    s.store.free_percent = s.downloads.settings.minimumFreeSpacePercent
+    trim_cache(mut s,budget)
+}
+
+priv fn restore_download(mut s: State, data: str, grants: js.Value, mut seen: std.BTreeSet<str>) needs { js.Host } fails { wire.Error } {
+    let id = wire.id(data,"id")?
+    if grants.str("removed:$id") == "1" { s.downloads.withdrawn.push(id); return }
+    let connection = wire.id(data,"connectionId")?
+    let server = wire.id(data,"serverId")?
+    let item = wire.id(data,"itemId")?
+    let view = wire.field(data,"item")
+    if wire.text(view,"id") != item || !seen.insert(id.clone()) { fail wire.bad("Invalid download index") }
+    let account = s.registry.lookup(connection) ?? { return }
+    if account.serverId != server { fail wire.bad("Download does not belong to this server.") }
+    let ticket = client.ticket(server,item,wire.field(data,"ticket"))?
+    let key = pin_file(mut s.store,ticket)?
+    let next = wire.field(data,"next")
+    let d = Download { id,connection,server:server.clone(),item_id:item.clone(),item:view,ticket,key:key.clone(),
+        paused:wire.flag(data,"pausedByUser"),keep:wire.flag(data,"keep"),art:wire.flag(data,"hasArtwork"),
+        created:wire.integer(data,"createdAtMs"),completed:wire.integer(data,"completedAtMs"),
+        watched:wire.integer(data,"watchedAtMs"),opened:wire.integer(data,"lastOpenedAtMs"),
+        show:wire.text(data,"autoShowId"),reason:wire.text(data,"reason") }
+    if next != "null" {
+        let update = client.ticket(server,item,next)?
+        d.next_key = pin_file(mut s.store,update)?
+        d.next = .Some(update)
+    }
+    let i = file_pos(s.store,key) ?? { fail wire.bad("Missing media record") }
+    d.token = grants.str(target_ticket(d).id)
+    if !s.store.files[i].disk.complete() { d.completed = 0 }
+    if d.completed > 0 { d.status = "completed"; d.reason = "" }
+    else if d.paused { d.status = "paused"; d.reason = "" }
+    else if wire.text(data,"status") == "failed" { d.status = "failed" }
+    else { d.status = "waiting"; d.reason = WAIT_SERVER.clone() }
+    s.downloads.entries.push(move d)
+}
+
+priv fn restore_downloads(mut s: State) needs { js.Host } fails { wire.Error } {
+    if !s.registry_ready { fail wire.bad("Unreadable account registry") }
+    let file = download_file()
+    if exists(file) {
+        let data = read_text(file,67108864)
+        if !wire.valid_json(data) || !wire.field(data,"downloads").starts_with("[") { fail wire.bad("Invalid download index") }
+        let grants = js.decode(read_secret(setting("download-grants.bin"),8388608))
+        let settings = wire.field(data,"settings")
+        if !settings.starts_with("{") { fail wire.bad("Invalid download settings") }
+        s.downloads.settings = wire.DownloadSettings {}.patch(settings)?
+        s.downloads.shows = std.json.decode<Vec<wire.ShowRule>>(wire.field(data,"shows")) ?? { fail wire.bad("Invalid show rules") }
+        s.downloads.outbox = std.json.decode<Vec<wire.OfflineProgress>>(wire.field(data,"outbox")) ?? { fail wire.bad("Invalid offline progress") }
+        let seen = std.BTreeSet.new<str>()
+        for record in wire.elements(wire.field(data,"downloads")) { restore_download(mut s,record,grants,mut seen)? }
+    }
+    for dir in s.store.orphans { remove_media_dir(dir) }
+    s.store.orphans.clear()
+    s.downloads.loaded = true
+    if !s.downloads.withdrawn.is_empty() { downloads_changed(mut s) }
+    apply_budget(mut s)
+}
+
+priv fn setup_downloads(mut s: State) needs { js.Host } {
+    restore_downloads(mut s) ?? {
+        // Until all pins are restored, an apparent cache file can belong to a saved download.
+        s.downloads = Downloads {}
+        s.store.files.clear()
+        s.store.positions.clear()
+        s.store.orphans.clear()
+        warn(wire.DOWNLOAD_INDEX_ERROR)
+        return
+    }
+    clean_downloads(mut s)
+}

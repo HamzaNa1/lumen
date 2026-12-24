@@ -1,0 +1,98 @@
+namespace server
+
+priv struct Change {
+    id: str
+    file: File
+    moved: bool
+    changed: bool
+    insert: bool
+    write: bool
+    probe: bool
+}
+
+priv struct Plan {
+    revision: i64
+    observations: Vec<Observation>
+    changes: Vec<Change> = []
+    missing: Vec<Source> = []
+    stats: wire.ScanStats = wire.ScanStats.empty(0)
+    changed: bool = false
+    incomplete: i64 = 0
+}
+
+priv fn identity(file: File, legacy: bool) -> str {
+    let key = if legacy { "legacy:${file.root}" } else { file.device.clone() }
+    "$key:${file.inode}:${file.size}"
+}
+
+// Path ownership wins over inode reuse. Each absent old path is a candidate for at most one move.
+priv fn diff(move roots: Vec<Observation>, old: Vec<Source>, revision: i64, full: bool, manual: bool) -> Plan needs { std.sys.Random, db.Native } fails { wire.Error } {
+    let paths: std.SecureMap<str,u64> = std.SecureMap.new() ?? { fail wire.internal("Cannot seed path index") }
+    let candidates: std.SecureMap<str,u64> = std.SecureMap.new() ?? { fail wire.internal("Cannot seed file index") }
+    let none = std.u64.MAX
+    let claimed: Vec<bool> = []
+    let next: Vec<u64> = []
+    for root in roots {
+        for file in root.files { paths.insert(file.path.clone(),none) }
+    }
+    for i in 0..old.len() {
+        let file = old[i].file
+        let reserved = paths.contains_str(file.path)
+        let keep = reserved || !removable(roots,file)
+        claimed.push(keep)
+        let tail = none
+        if reserved {
+            paths.insert(file.path.clone(),i)
+        } else if !keep && !file.inode.is_empty() && file.size >= 0 {
+            let key = identity(file,file.device.is_empty())
+            tail = candidates.get_cloned_str(key) ?? none
+            candidates.insert(key,i)
+        }
+        next.push(tail)
+    }
+    let plan = Plan { revision, observations: [] }
+    for root in move roots {
+        if root.changed { plan.changed = true }
+        if !root.reason.is_empty() || !root.blocked.is_empty() { plan.incomplete += 1 }
+        for file in root.files {
+            let idx = paths.get_cloned_str(file.path) ?? none
+            if idx == none {
+                for legacy in [false,true] {
+                    let key = identity(file,legacy)
+                    let match_id = candidates.get_cloned_str(key) ?? none
+                    if match_id == none { continue }
+                    idx = match_id
+                    candidates.insert(key,next[idx])
+                    claimed[idx] = true
+                    break
+                }
+            }
+            let insert = idx == none
+            let moved = !insert && old[idx].file.path != file.path
+            let changed = !insert && (old[idx].file.size != file.size || old[idx].file.modified != file.modified || old[idx].file.inode != file.inode)
+            let write = insert || changed || moved || !old[idx].available || old[idx].file.device != file.device
+            let probe = insert || changed || full || (manual && old[idx].incomplete)
+            plan.stats.discovered += 1
+            if insert { plan.stats.new += 1 }
+            else if changed { plan.stats.changed += 1 }
+            else if moved { plan.stats.moved += 1 }
+            else { plan.stats.unchanged += 1 }
+            if probe { plan.stats.probesEnqueued += 1 } else { plan.stats.skipped += 1 }
+            if write || probe {
+                plan.changed = true
+                let id = if insert { db.uuid()? } else { old[idx].id.clone() }
+                plan.changes.push(Change { id, file: file.clone(), moved, changed, insert, write, probe })
+            }
+        }
+        root.files.clear()
+        plan.observations.push(root)
+    }
+    for i in 0..old.len() {
+        if !claimed[i] {
+            plan.changed = true
+            plan.missing.push(old[i].clone())
+            if !old[i].unavailable { plan.stats.missing += 1 }
+        }
+    }
+    plan
+}

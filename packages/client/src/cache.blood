@@ -1,0 +1,116 @@
+namespace client
+
+priv const CACHE_LIMIT:u64 = 33554432
+
+pub struct Entry {
+    listing: Listing = Listing {}
+    key: str
+    data: str = ""
+    error: str = ""
+    status: i32 = 200
+    time: i64 = 0
+}
+
+pub struct Cache {
+    libraries: Vec<str> = []
+    version: u64 = 0
+    entries: Vec<Entry> = []
+    bytes: u64 = 0
+}
+
+@derive(Copy)
+pub enum Refresh { Catalog, AccessLost, Playback, WatchFilter }
+
+pub fn refresh_key(key:str, change:Refresh) -> bool {
+    let all = change is .Catalog || change is .AccessLost
+    if key == "libraries" { return change is .AccessLost }
+    if key.starts_with("adjacent:") { return all }
+    if listing_key(key) { return all || key.contains("&watch=unwatched") }
+    !(change is .WatchFilter) && (key == "home" || key.starts_with("detail:") || key.starts_with("children:") || key.starts_with("next:"))
+}
+
+pub fn Cache.invalidate(mut cache:Cache, change:Refresh) {
+    // Keep sibling denials so a show and its seasons cannot keep requesting each other.
+    cache.entries.retain(|entry| !refresh_key(entry.key,change) || (change is .AccessLost && entry.status == 403))
+    count_bytes(mut cache)
+}
+
+pub fn Cache.listed(cache:Cache, id:str) -> bool {
+    cache.entries.any(|entry| entry.listing.index.contains(id))
+}
+
+pub fn Cache.access_reduced(mut cache:Cache, allowed:std.BTreeSet<str>) -> bool {
+    let lost = cache.libraries.any(|id| !allowed.contains(id))
+    cache.libraries = allowed.to_vec_cloned()
+    lost
+}
+
+pub fn Cache.read(cache: Cache, key: str) -> str {
+    for entry in cache.entries { if entry.key == key { return entry.data.clone() } }
+    ""
+}
+
+pub fn Cache.error(cache: Cache, key: str) -> str {
+    for entry in cache.entries { if entry.key == key { return entry.error.clone() } }
+    ""
+}
+
+pub fn Cache.status(cache: Cache, key: str) -> i32 {
+    for entry in cache.entries { if entry.key == key { return entry.status } }
+    0
+}
+
+pub fn Cache.time(cache: Cache, key: str) -> i64 {
+    for entry in cache.entries { if entry.key == key { return entry.time } }
+    0
+}
+
+pub fn Cache.clear(mut cache: Cache, prefix: str) {
+    cache.entries.retain(|entry| !entry.key.starts_with(prefix))
+    count_bytes(mut cache)
+}
+
+priv fn count_bytes(mut cache:Cache) {
+    cache.bytes = 0
+    for entry in cache.entries { cache.bytes += entry.weight() }
+}
+
+pub fn Entry.weight(e:Entry) -> u64 { e.data.len()+e.listing.bytes+e.listing.cursor.len() }
+
+priv fn take_entry(mut cache:Cache, key:str) -> Option<Entry> {
+    let pos = cache.entries.find_index(|old| old.key == key) ?? { return .None }
+    let previous = cache.entries.remove(pos) ?? { return .None }
+    cache.bytes -= previous.weight()
+    .Some(previous)
+}
+
+pub fn Cache.store(mut cache: Cache, move e: Entry) {
+    let _ = take_entry(mut cache,e.key)
+    cache.bytes += e.weight()
+    let evict = 0u64
+    while evict < cache.entries.len() && (cache.entries.len()-evict >= 256 || cache.bytes > CACHE_LIMIT) {
+        cache.bytes -= cache.entries[evict].weight()
+        evict += 1
+    }
+    if evict > 0 { cache.entries.drop_front(evict) }
+    cache.entries.push(move e)
+}
+
+pub fn Cache.put(mut cache: Cache, key: str, move data: str, now: i64) {
+    if listing_key(key) {
+        cache.version += 1
+        let listing = Listing { version:cache.version }
+        listing.add(data)
+        let meta = "{\"genres\":${wire.field(data,"genres")}}"
+        cache.store(Entry { key:key.clone(),data:meta,time:now,listing })
+    } else { cache.store(Entry { key:key.clone(),data,time:now }) }
+}
+
+pub fn Cache.reject(mut cache: Cache, key: str, status: i32, error: str, now: i64) {
+    let denied = status == 401 || status == 403 || status == 404 || status == 410
+    let entry = if denied { Entry { key:key.clone() } } else { take_entry(mut cache,key) ?? Entry { key:key.clone() } }
+    entry.status = status
+    entry.error = error.clone()
+    entry.time = now
+    cache.store(move entry)
+}

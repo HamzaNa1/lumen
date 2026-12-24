@@ -1,0 +1,135 @@
+namespace server
+
+priv struct Presentation {
+    duration: i64
+    width: i64
+    height: i64
+    audio: i64
+    levels: Vec<wire.Quality>
+}
+
+priv fn presentation(conn: db.Connection, media: Media, audio: i64, ceiling: i64) -> Presentation needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    let unreadable = "The file could not be read for conversion"
+    check_revision(media) ?? { fail service_unavailable(unreadable) }
+    let row = conn.one("""
+        SELECT t.duration_ms,v.width,v.height,(SELECT count(*) FROM streams a WHERE a.source_id=t.source_id AND a.kind='audio') audio
+        FROM tracks t LEFT JOIN streams v ON t.source_id=v.source_id AND v.kind='video' WHERE t.id=? ORDER BY v.ordinal LIMIT 1
+    """,[media.track.clone()])?
+    let duration = row.int("duration_ms")
+    let width = row.int("width")
+    let height = row.int("height")
+    if duration <= 0 || duration > 604800000 || width > 1000000 || height > 1000000 { fail service_unavailable(unreadable) }
+    if height < 1 { fail wire.bad("Only video can be streamed adaptively") }
+    let has_audio = audio >= 0 && audio < row.int("audio")
+    Presentation { duration, width, height, audio: if has_audio {audio} else {-1}, levels: wire.qualities(height,ceiling,has_audio) }
+}
+
+priv fn master(p: Presentation, query: str) -> str {
+    let lines: Vec<str> = ["#EXTM3U","#EXT-X-VERSION:3","#EXT-X-INDEPENDENT-SEGMENTS"]
+    let sound = ""
+    if p.audio >= 0 {
+        lines.push("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8$query\"")
+        sound = ",mp4a.40.2\",AUDIO=\"audio"
+    }
+    for q in p.levels {
+        let bitrate = (q.kbps+if p.audio >= 0 { wire.AUDIO_KBPS } else { 0 })*1000
+        let width = (p.width*q.height+p.height)/(2*p.height)*2
+        let resolution = if width > 0 { ",RESOLUTION=${width}x${q.height}" } else { "" }
+        lines.push("#EXT-X-STREAM-INF:BANDWIDTH=$bitrate$resolution,CODECS=\"avc1.4d4028$sound\"")
+        lines.push("${q.id()}.m3u8$query")
+    }
+    lines.push("")
+    std.text.join(lines,"\n")
+}
+
+priv fn playlist(duration: i64, level: str, query: str) -> str {
+    let lines: Vec<str> = ["#EXTM3U","#EXT-X-VERSION:3","#EXT-X-TARGETDURATION:5","#EXT-X-PLAYLIST-TYPE:VOD",
+        "#EXT-X-MEDIA-SEQUENCE:0","#EXT-X-INDEPENDENT-SEGMENTS"]
+    for i in 0..wire.piece_count(duration) {
+        let length = std.text.fmt_f64_fixed(wire.piece_duration(duration,i).to_f64()/1000.0,3)
+        lines.push("#EXTINF:$length,\n$level/$i.ts$query")
+    }
+    lines.push("#EXT-X-ENDLIST\n")
+    std.text.join(lines,"\n")
+}
+
+priv fn stream_number(text: str, len: u64) -> i64 fails { wire.Error } {
+    if text.is_empty() || text.len() > len { fail wire.missing() }
+    for i in 0..text.len() { if !wire.digit(text.byte(i)) { fail wire.missing() } }
+    std.num.parse_i64(text) ?? { fail wire.missing() }
+}
+
+priv fn segment_arguments(media: Media, settings: wire.Transcoding, gpu: str, level: wire.Quality, audio: i64, index: i64, duration:i64) -> Vec<str> {
+    let args = encoder_program(settings,gpu)
+    let start = index*wire.PIECE_MS/1000
+    let last = index > 0 && index+1 == wire.piece_count(duration)
+    let stub = last && level.height > 0 && duration <= start*1000+100
+    // Keep one cloned frame inside `-to` when a terminal audio tail is shorter than a frame.
+    let end_ms = if stub { start*1000+250 } else { duration }
+    let end = if last { std.text.fmt_f64_fixed(end_ms.to_f64()/1000.0,3) } else { "${start+wire.PIECE_MS/1000}" }
+    let seek = if last { start-1 } else { start }
+    // Preserve the original timestamp grid, even when the previous keyframe was far away.
+    args.append_move(["-ss","$seek","-copyts","-start_at_zero","-i",media.path.clone(),"-to",end,"-sn","-dn"])
+    // A container can end just after its final picture or audio sample. Decode
+    // the preceding second so both tracks reach the end of the last piece.
+    if level.height == 0 {
+        if last { args.append_move(["-af","apad=pad_dur=1,atrim=start=$start"]) }
+        args.append_move(["-map","0:a:$audio","-c:a","aac","-ac","2","-ar","48000","-b:a","${wire.AUDIO_KBPS}k"])
+    } else {
+        let tail = if last { "tpad=stop_mode=clone:stop_duration=1,trim=start=$start," } else { "" }
+        let scale = "${tail}scale=-2:${level.height}:out_color_matrix=bt709:out_range=tv"
+        let filter = if settings.encoder == "vaapi" { "$scale,format=nv12,hwupload" } else { "$scale,format=yuv420p" }
+        args.append_move(["-map","0:V:0","-vf",filter,"-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709",
+            "-c:v",h264_name(settings.encoder),"-profile:v","main","-g","100000","-threads","${settings.threads}"])
+        let rate = "${level.kbps*7/10}k"
+        match settings.encoder {
+            "vaapi" => args.append_move(["-rc_mode","VBR","-b:v",rate,"-bf","0"]),
+            "nvenc" => args.append_move(["-gpu",gpu.clone(),"-rc","vbr","-cq","25","-b:v",rate,"-no-scenecut","1","-forced-idr","1"]),
+            _ => args.append_move(["-preset","veryfast","-crf","23","-sc_threshold","0","-forced-idr","1"])
+        }
+        args.append_move(["-maxrate","${level.kbps}k","-bufsize","${level.kbps*2}k"])
+        if stub { args.append_move(["-frames:v","1"]) }
+    }
+    args.append_move(["-muxdelay","0","-output_ts_offset","1.4","-mpegts_copyts","1","-f","mpegts","pipe:1"])
+    args
+}
+
+priv fn hls(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str, audio: i64, target: str, query: str, ceiling: i64) -> net.Response needs { db.Native, net.Http, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    let settings = transcoding(conn)?
+    if !wire.adaptive(settings) { fail service_unavailable("Adaptive streaming is disabled") }
+    let p = presentation(conn,media,audio,ceiling)?
+    let res = net.Response { mime: "application/vnd.apple.mpegurl",cache: "no-store" }
+    if target == "master.m3u8" { res.body = master(p,query); return res }
+    let name = target.strip_suffix(".m3u8") ?? { let part = target.split_once("/") ?? { fail wire.missing() }; part.before }
+    let level = wire.Quality { height: 0,kbps: wire.AUDIO_KBPS }
+    for quality in p.levels { if quality.id() == name { level = quality; break } }
+    if level.id() != name || (p.audio < 0 && name == "audio") { fail wire.missing() }
+    if target == "$name.m3u8" { res.body = playlist(p.duration,name,query); return res }
+    let piece = target.split_once("/") ?? { fail wire.missing() }
+    let index = stream_number(piece.after.strip_suffix(".ts") ?? "",6)?
+    if index >= wire.piece_count(p.duration) { fail wire.missing() }
+    res.mime = "video/mp2t"
+    if r.method == "HEAD" { return res }
+    let path = segment_path(conn,cfg,media,audio,level,index) ?? ""
+    if !path.is_empty() {
+        if load_segment(r,path,clock_ms()) is .Some(cached) { res.bytes = cached; return res }
+    }
+    let codec = if level.height > 0 { "h264" } else { "copy" }
+    let gpu = wait_for_encoder(r,media,media.session,settings,codec,30000)?
+    defer finish_encoder(r)
+    let args = segment_arguments(media,settings,gpu,level,p.audio,index,p.duration)
+    let bytes = encode_file(r,settings.ffmpeg,move args,30,16777216)?
+    let current = revalidate_media(conn,media,grant,server_time(cfg))?
+    if current.session != media.session || current.path != media.path || current.modified != media.modified { fail wire.missing() }
+    check_revision(media)?
+    if !path.is_empty() { store_segment(r,media,path,bytes.view_of(),clock_ms()) }
+    res.bytes = bytes.into_vec()
+    res
+}
+
+priv fn adaptive_route(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str) -> net.Response needs { db.Native, net.Http, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    let audio = stream_number(r.at(5),4)?
+    let path = r.path.strip_prefix("/api/v1/media/${media.track}/adaptive/${r.at(5)}/") ?? { fail wire.missing() }
+    let query = if r.param("grant") == grant { "?grant=$grant" } else { "" }
+    hls(r,cfg,conn,media,grant,audio,path,query,0)?
+}

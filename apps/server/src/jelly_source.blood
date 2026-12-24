@@ -1,0 +1,120 @@
+namespace server
+
+priv struct JellySource {
+    id: str
+    item: str
+    name: str
+    path: str
+    container: str
+    size: i64
+    modified: i64
+    seconds: i64
+    tracks: Vec<db.Row>
+    bitrate: i64
+}
+
+priv fn jelly_source(conn: db.Connection, item: str, source: str) -> Option<JellySource> needs { db.Native } fails { wire.Error } {
+    let .Some(row) = conn.find("""
+        SELECT ms.*,i.duration_seconds,i.title
+        FROM catalog_item_sources cs JOIN catalog_items i ON i.id=cs.item_id
+        JOIN media_sources ms ON ms.id=cs.source_id AND ms.library_id=i.library_id
+        JOIN tracks t ON t.source_id=ms.id AND t.library_id=i.library_id
+        WHERE cs.item_id=?1 AND (?2='' OR ms.id=?2) ORDER BY cs.is_primary DESC,ms.id LIMIT 1
+    """,[item.clone(),source.clone()])? else { return .None }
+    let id = row.get("id")
+    let tracks = conn.rows("SELECT * FROM streams WHERE source_id=? AND ordinal IS NOT NULL ORDER BY ordinal",[id.clone()])?
+    let size = if row.has("file_size_bytes") { row.int("file_size_bytes") } else { -1 }
+    let seconds = if row.has("duration_seconds") { row.int("duration_seconds") } else { -1 }
+    let bitrate = if size >= 0 && seconds > 0 && size <= wire.MAX_INT { (size*8+seconds/2)/seconds } else { -1 }
+    .Some(JellySource { id,item:item.clone(),name:row.get("title"),path:row.get("absolute_path"),container:wire.extension(row.get("absolute_path")),
+        size,modified:row.int("modified_at_ms"),seconds,tracks,bitrate })
+}
+
+priv fn jelly_number(n: i64) -> str { if n < 0 { "null" } else { "$n" } }
+
+priv fn ticks(seconds: i64) -> str {
+    if seconds < 0 || seconds > 922337203685 { "null" } else { "${seconds*10000000}" }
+}
+
+priv fn jelly_stream_title(stream: db.Row) -> str {
+    let title = stream.get("title").trim()
+    if title.is_empty() { title = std.text.upper(stream.get("language").trim()) }
+    if title.is_empty() { title = "Unknown" }
+    if stream.has("codec") { title.push(" - ${std.text.upper(stream.get("codec"))}") }
+    if stream.get("kind") == "audio" && stream.has("channels") { title.push(" - ${stream.get("channels")} ch") }
+    if stream.flag("forced") { title.push(" - Forced") }
+    title
+}
+
+priv struct VideoFacts {
+    profile: str = ""
+    level: str = ""
+    bits: str = ""
+    range: str = "SDR"
+    interlaced: bool = false
+    anamorphic: str = ""
+    refs: str = ""
+    tag: str = ""
+    fps: str = ""
+}
+
+priv fn jelly_stream(stream: db.Row, details: VideoFacts, delivery: str, url: str) -> str {
+    let kind = match stream.get("kind") { "video" => "Video","audio" => "Audio",_ => "Subtitle" }
+    let video = kind == "Video"
+    let text = kind == "Subtitle" && wire.text_subtitle(stream.get("codec"))
+    let range = if !video { "Unknown" } else if details.range == "SDR" || details.range == "DOVIWithSDR" { "SDR" } else { "HDR" }
+    let mode = if video { details.range.clone() } else { "Unknown" }
+    let fields = ""
+    if video {
+        if !details.profile.is_empty() { fields.push(",\"Profile\":${wire.quote(details.profile)}") }
+        if !details.level.is_empty() { fields.push(",\"Level\":${details.level}") }
+        if !details.bits.is_empty() { fields.push(",\"BitDepth\":${details.bits}") }
+        if !details.anamorphic.is_empty() { fields.push(",\"IsAnamorphic\":${details.anamorphic}") }
+        if !details.refs.is_empty() { fields.push(",\"RefFrames\":${details.refs}") }
+        if !details.tag.is_empty() { fields.push(",\"CodecTag\":${wire.quote(details.tag)}") }
+        if !details.fps.is_empty() { fields.push(",\"AverageFrameRate\":${details.fps}") }
+    }
+    for pair in ["Width:width","Height:height","BitRate:bitrate","Channels:channels","SampleRate:sample_rate_hz"] {
+        let v = pair.split_once(":") ?? { continue }
+        if stream.has(v.after) { fields.push(",\"${v.before}\":${stream.raw(v.after)}") }
+    }
+    if !delivery.is_empty() { fields.push(",\"DeliveryMethod\":${wire.quote(delivery)}") }
+    if !url.is_empty() { fields.push(",\"DeliveryUrl\":${wire.quote(url)},\"IsExternalUrl\":false") }
+    """
+    {"Type":"$kind","Index":${stream.raw("ordinal")},"Codec":${stream.json("codec")},"Language":${wire.nullable(stream.get("language").trim())},
+    "Title":${stream.json("title")},"DisplayTitle":${wire.quote(jelly_stream_title(stream))},"IsDefault":${stream.flag("is_default")},
+    "IsForced":${stream.flag("forced")},"IsHearingImpaired":${stream.flag("hearing_impaired")},"IsExternal":false,"IsOriginal":true,
+    "IsInterlaced":${video && details.interlaced},"IsTextSubtitleStream":$text,"SupportsExternalStream":$text,
+    "VideoRange":"$range","VideoRangeType":"$mode","AudioSpatialFormat":"None"$fields}
+    """
+}
+
+priv fn jelly_media(source: JellySource, tracks: str, direct: bool, transcode: bool, extra: str) -> str {
+    let tag = if source.size >= 0 { wire.quote(wire.revision(source.size,source.modified)) } else { "null" }
+    let protocol = if transcode { "hls" } else { "http" }
+    """
+    {"Id":"${jelly_id(source.item)}","Name":${wire.quote(source.name)},"Protocol":"File","Type":"Default","Container":${wire.nullable(source.container)},
+    "Size":${jelly_number(source.size)},"ETag":$tag,"RunTimeTicks":${ticks(source.seconds)},"Bitrate":${jelly_number(source.bitrate)},
+    "IsRemote":false,"ReadAtNativeFramerate":false,"IgnoreDts":false,"IgnoreIndex":false,"GenPtsInput":false,
+    "SupportsTranscoding":$transcode,"SupportsDirectStream":false,"SupportsDirectPlay":$direct,"IsInfiniteStream":false,
+    "UseMostCompatibleTranscodingProfile":false,"RequiresOpening":false,"RequiresClosing":false,"RequiresLooping":false,
+    "SupportsProbing":false,"HasSegments":false,"VideoType":"VideoFile","MediaStreams":$tracks,"MediaAttachments":[],
+    "Formats":[],"RequiredHttpHeaders":{},"TranscodingSubProtocol":"$protocol"$extra}
+    """
+}
+
+priv fn jelly_media_fields(conn: db.Connection, id: str) -> str needs { db.Native } fails { wire.Error } {
+    let .Some(source) = jelly_source(conn,id,"")? else {
+        return r#","MediaSources":[],"MediaStreams":[],"Container":null,"HasSubtitles":false"#
+    }
+    let subtitles = false
+    let entries: Vec<str> = []
+    for track in source.tracks {
+        if track.get("kind") == "subtitle" { subtitles = true }
+        entries.push(jelly_stream(track,VideoFacts {},"",""))
+    }
+    let tracks = wire.array(entries)
+    """
+    ,"MediaSources":[${jelly_media(source,tracks,true,false,"")}],"MediaStreams":$tracks,"Container":${wire.nullable(source.container)},"HasSubtitles":$subtitles
+    """
+}

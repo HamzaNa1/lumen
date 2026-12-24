@@ -1,0 +1,7 @@
+Package {
+    name: "bench"
+    src: "src"
+    entry: "bench.main"
+    deps: [Dep { name:"metrics" },Dep { name:"net", allow_ffi:true },Dep { name:"server", allow_ffi:true },Dep { name:"db", allow_ffi:true },Dep { name:"wire" },Dep { name:"host" }]
+    ffi: Ffi { symbols:["lumen_*","mg_*"] }
+}

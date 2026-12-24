@@ -1,0 +1,95 @@
+namespace server
+
+priv const MANAGED:[str;5] = ["artwork","artwork-variants","subtitles","transcode","tls"]
+
+priv fn native_path(parent:str, name:str) -> str {
+    std.path.join_in(std.path.host_flavor(),parent,name)
+}
+
+priv fn canonical_dir(path:str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? { return false }
+    st.kind == .Dir && (std.path.resolve(path) ?? "") == path
+}
+
+priv fn ensure_child(parent:str, name:str) -> str needs { std.sys.Fs } fails { wire.Error } {
+    let flavor = std.path.host_flavor()
+    if name.is_empty() || (std.path.file_name_in(flavor,name) ?? "") != name || !canonical_dir(parent) {
+        fail wire.internal("Invalid server storage directory")
+    }
+    let dir = native_path(parent,name)
+    if !std.path.is_under_in(flavor,dir,parent) { fail wire.internal("Invalid server storage path") }
+    std.sys.Fs.create_dir_mode(dir,448) ?? {
+        if !canonical_dir(dir) { fail wire.internal("Cannot open server storage directory") }
+    }
+    dir
+}
+
+// Previously configured libraries can overlap managed folders. Leave those libraries readable and the cache disabled.
+priv fn cache_directory(conn:db.Connection, cfg:Config, area:str, create:bool) -> str needs { db.Native,std.sys.Fs } fails { wire.Error } {
+    let dir = native_path(cfg.directory,area)
+    if overlap(conn,dir,"")?.is_some() { fail wire.conflict("Library overlaps server storage") }
+    if create { return ensure_child(cfg.directory,area)? }
+    if !canonical_dir(dir) { fail wire.missing() }
+    dir
+}
+
+priv fn file_identity(path:str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) ?? { return .None }
+    if info.kind != .File { return .None }
+    info.file_id()
+}
+
+priv fn current_catalog(cfg:Config) -> bool needs { std.sys.Fs } {
+    cfg.database_id.is_some() && file_identity(cfg.database) == cfg.database_id
+}
+
+priv fn unavailable_catalog() -> wire.Error {
+    wire.Error { status:503, message:"Server database unavailable" }
+}
+
+priv fn open_catalog(cfg:Config) -> db.Connection needs { db.Native,std.sys.Fs } fails { wire.Error } {
+    if !current_catalog(cfg) { fail unavailable_catalog() }
+    let conn = db.reopen(cfg.database)?
+    errdefer conn.close()
+    if !current_catalog(cfg) { fail unavailable_catalog() }
+    conn
+}
+
+priv fn validate_database(conn:db.Connection, file:str) needs { db.Native } fails { wire.Error } {
+    if !conn.exists("SELECT 1 FROM sqlite_schema WHERE name='library_roots' AND type='table'",[])? { return }
+    for path in conn.values("SELECT path FROM library_roots",[])? {
+        if within(path,file) { fail wire.conflict("Move the server database outside library folders") }
+    }
+}
+
+priv fn output_folder(conn:db.Connection, target:str) -> str needs { db.Native,std.sys.Fs } fails { wire.Error } {
+    let flavor = std.path.host_flavor()
+    let prefix = if flavor is .Windows { std.path.parse_win_prefix(target).root_end }
+        else if target.starts_with("/") { 1u64 } else { 0u64 }
+    if prefix > 0 && !std.path.is_abs_in(flavor,target) { fail wire.bad("Incomplete output directory.") }
+    let base = if prefix == 0 { "." } else { target[0..prefix].clone() }
+    let directory = std.path.resolve(base) ?? { fail wire.internal("Cannot find the output directory.") }
+    let roots = conn.values("SELECT path FROM library_roots",[])?
+    let suffix = if flavor is .Windows { target[prefix..].clone().replace("\\","/") } else { target[prefix..].clone() }
+    for part in suffix.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if flavor is .Windows && part.contains(":") { fail wire.bad("Invalid output directory.") }
+        let path = native_path(directory,part)
+        let info = try std.sys.Fs.lstat(path)
+        if info is .Ok(entry) {
+            directory = std.path.resolve(path) ?? { fail wire.bad("Cannot resolve output directory.") }
+            if entry.kind != .Dir && entry.kind != .Symlink { fail wire.bad("Expected a directory.") }
+        } else {
+            if part == ".." { fail wire.bad("Cannot resolve output directory.") }
+            for root in roots {
+                if within(root,path) { fail wire.bad("Cannot write to a library folder.") }
+            }
+            directory = ensure_child(directory,part)?
+        }
+    }
+    for root in roots {
+        if within(root,directory) { fail wire.bad("Cannot write to a library folder.") }
+    }
+    if !canonical_dir(directory) { fail wire.bad("Invalid output directory.") }
+    directory
+}

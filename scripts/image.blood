@@ -1,0 +1,73 @@
+namespace build
+
+priv fn web_result(origin:str, path:str, expected:i32) -> str needs { std.sys.Process } fails { wire.Error } {
+    let result = host.capture(["curl","--disable","--silent","--max-time","5","--noproxy","*","-w","\n%{http_code}",
+        "--url","$origin$path"])?
+    if result == "$expected" { return "" }
+    let pair = result.rsplit_once("\n") ?? { fail wire.internal("Missing response status for $path") }
+    if pair.after != "$expected" { fail wire.internal("$path returned ${pair.after}. Expected $expected.") }
+    pair.before
+}
+
+priv fn smoke_image(name:str) needs { std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    if name.is_empty() || name.starts_with("-") { fail wire.bad("Specify a server image.") }
+    let id = host.capture(["docker","run","--detach","--read-only","--tmpfs","/tmp:rw,noexec,nosuid","--publish","127.0.0.1::3210",
+        "--env","LUMEN_LAN_DISCOVERY=off",name.clone()])?
+    defer { let _ = try host.capture(["docker","rm","--force","--volumes",id.clone()]) }
+    errdefer { let _ = try host.run(["docker","logs",id.clone()]) }
+    let codecs = host.capture(["docker","exec",id.clone(),"ffmpeg","-hide_banner","-encoders"])?
+    for codec in ["libx264","h264_nvenc","h264_vaapi","libvpx","aac","libopus"] {
+        if !codecs.contains(" $codec ") { fail wire.bad("The image is missing $codec.") }
+        if !codec.starts_with("h264_") { continue }
+        let profile = if codec == "h264_nvenc" { "baseline" } else { "constrained_baseline" }
+        let options = host.capture(["docker","exec",id.clone(),"ffmpeg","-hide_banner","-h","encoder=$codec"])?
+        if !options.contains(" $profile ") { fail wire.bad("Missing $profile support in $codec.") }
+    }
+    let port = host.capture(["docker","port",id.clone(),"3210/tcp"])?
+    if !port.starts_with("127.0.0.1:") { fail wire.internal("Missing loopback port.") }
+    let origin = "http://$port"
+    let _ = host.capture(["curl","--disable","--noproxy","*","--silent","--fail","--retry-connrefused","--retry","60",
+        "--retry-delay","1","--retry-max-time","60","--max-time","5","$origin/health/ready"])?
+    let _ = web_result(origin,"/web",308)?
+    let page = web_result(origin,"/web/",200)?
+    let urls = image_assets(page)?
+    for url in urls {
+        let _ = host.capture(["curl","--disable","--noproxy","*","--silent","--fail","--max-time","5","--output","/dev/null","$origin$url"])?
+    }
+    let _ = web_result(origin,"/web/library/anything",200)?
+    let _ = web_result(origin,"/web/assets/missing.mjs",404)?
+    let info = web_result(origin,"/api/v1/server",200)?
+    if !wire.flag(wire.field(info,"capabilities"),"browserSessions") { fail wire.bad("Missing browser sessions.") }
+    let _ = web_result(origin,"/api/v1/auth/browser/session",401)?
+    host.output("Verified $name on $origin with ${urls.len()} bundled assets.")
+}
+
+priv fn image_assets(page:str) -> Vec<str> fails { wire.Error } {
+    let urls:Vec<str> = []
+    for attr in ["src","href"] {
+        let segments = page.split(" $attr=\"")
+        for i in 1..segments.len() {
+            let item = segments[i].split_once("\"") ?? { fail wire.internal("Unterminated asset URL.") }
+            let url = item.before
+            if attr == "href" && url.starts_with("#") {
+                if url.len() == 1 || !page.contains(" id=\"${url[1..]}\"") { fail wire.internal("Missing target for $url") }
+                continue
+            }
+            if !url.starts_with("/web/assets/") { fail wire.internal("Unexpected asset $url") }
+            urls.push(url)
+        }
+    }
+    if urls.is_empty() { fail wire.bad("No built assets in /web/.") }
+    urls
+}
+
+test "image checks fetch bundled assets and resolve the startup logo within the document" {
+    let head = r#"<link href="/web/assets/style.css"><script src="/web/assets/client.mjs"></script>"#
+    let sprite = r#"<svg><symbol id="lumen"></symbol></svg>"#
+    let urls = image_assets("$head$sprite${startup(false)}")?
+    assert urls == ["/web/assets/client.mjs","/web/assets/style.css"]
+    assert (try image_assets("$head${startup(false)}")) is .Err(_)
+    assert (try image_assets("$sprite${startup(false)}")) is .Err(_)
+    assert (try image_assets("$head<link href=\"https://example.test/other.css\">")) is .Err(_)
+    assert (try image_assets("$head$sprite<script src=\"#lumen\"></script>")) is .Err(_)
+}

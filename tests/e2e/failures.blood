@@ -1,0 +1,100 @@
+namespace qa
+
+priv fn reject_setting(lab:Lab, name:str, values:Vec<str>) needs { std.sys.Env,std.sys.Process } fails { wire.Error } {
+    for value in values {
+        let log = cli(lab,[],["LUMEN_$name=$value"],1)?
+        check(log.contains("Server failed to start") && !log.contains("server_listening") && !log.contains("Server started"),
+            "Server did not reject LUMEN_$name=$value before listening.")?
+    }
+}
+
+priv fn invalid_settings(lab:Lab) needs { std.sys.Env,std.sys.Process } fails { wire.Error } {
+    reject_setting(lab,"PORT",["0","65536"])?
+    reject_setting(lab,"MAX_CONCURRENT_REQUESTS",["","-1","1.5","1e3","NaN","Infinity","9007199254740993","0","10001"])?
+    reject_setting(lab,"SCAN_LEASE_MS",["999","86400001"])?
+    reject_setting(lab,"ALLOWED_ORIGINS",["https://example.test/path","null"])?
+    for value in ["https://[bad", "https://my.screen.test:65536","https://example.test:invalid"] {
+        let log = cli(lab,["--migrate"],["LUMEN_ALLOWED_ORIGINS=$value"],1)?
+        check(log.contains("Invalid LUMEN_ALLOWED_ORIGINS"),"Malformed origin accepted.")?
+    }
+    reject_setting(lab,"LOG_FORMAT",["xml"])?
+    reject_setting(lab,"TLS_PORT",["on","65536"])?
+    reject_setting(lab,"WEB_ROOT",[std.path.join(lab.config.root,"missing-web")])?
+}
+
+priv fn migration_cli(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    stop(mut lab)?
+    let text:Vec<str> = ["LUMEN_LOG_FORMAT=text"]
+    let success = cli(lab,["--migrate"],text,0)?
+    check(success.contains("[Database] Applying pending database migrations") && success.contains("[Database] Skipping foreign key validation"),"Unexpected migration log.")?
+    let failure = cli(lab,["--migrate"],["LUMEN_DATABASE_PATH=${lab.config.root}","LUMEN_LOG_FORMAT=text"],1)?
+    check(failure.len() < 2048 && !failure.contains(lab.config.root),"Migration failure disclosed a private path.")?
+    start(mut lab,text)?
+    let _ = register(mut d,lab)?
+    expect_json(get(mut d,lab,"","/auth/setup")?,r#"{"setupRequired":false}"#)?
+    let summary = finish(mut lab)?
+    check(summary.contains("Skipping foreign key validation") && summary.contains("Server services initialized in ") &&
+        summary.contains("Stopping Lumen server") && !summary.contains(SECRET),"Unexpected service lifecycle log.")?
+}
+
+priv fn request_log(log:str, id:str) -> str fails { wire.Error } {
+    let count = 0u64
+    let row = ""
+    for line in log.split("\n") {
+        if line.is_empty() { continue }
+        check(wire.valid_json(line),"Invalid JSON record in server log.")?
+        if wire.text(line,"event") == "http_request" && wire.text(line,"requestId") == id { count += 1; row = line.clone() }
+    }
+    check(count == 1,"Expected one request log for $id. Got $count.")?
+    row
+}
+
+priv fn rejected_bodies(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Fs,std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let value = std.text.Builder.new()
+    for _i in 0..2000u64 { value.push_str("x") }
+    let large = value.finish()
+    for mime in ["text/plain","application/jsonx","application/json; charset=utf-8"] {
+        let response = d.fetch(lab.http,pw.Request {url:"${lab.origin}api/v1/libraries",method:"POST",
+            headers:[bearer(token),pw.header("Content-Type",mime)],body:"{}"})?
+        response.require(if mime.contains("charset=") { 400 } else { 415 })?
+    }
+    let request_ids:Vec<str> = []
+    for body in ["{\"name\":\"$large\"}","{broken"] {
+        let response = api_call(mut d,lab,token,"POST","/libraries",body)?
+        response.require(if body == "{broken" { 400 } else { 413 })?
+        let text = response.text()?
+        request_ids.push(response.header("x-request-id"))
+        check(!text.contains(lab.config.root) && !text.contains("INSERT") && wire.uuid(response.header("x-request-id")),"Missing request id or unsafe response.")?
+    }
+    let log = finish(mut lab)?
+    for i in 0..request_ids.len() {
+        let row = request_log(log,request_ids[i])?
+        check(wire.integer(row,"status") == (if i == 0 { 413i64 } else { 400 }) && wire.text(row,"level") == "warn","Rejected request severity or status was lost.")?
+        check(wire.text(row,"method") == "POST" && wire.text(row,"route") == "/api/v1/libraries" && number(row,"durationMs") >= 0.0,"Missing route or timing in request log.")?
+    }
+    for value in [SECRET,token,"{broken",large] { check(!log.contains(value),"Request credentials or content reached the server log.")? }
+}
+
+priv fn untrusted_peer(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Process, std.sys.Fs,std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    let admin = register(mut d,lab)?
+    advance(mut lab,60001)?
+    for _i in 0..4u64 { d.fetch(lab.http,pw.Request {url:"${lab.origin}web/"})?.require(200)? }
+    for i in 1..4u64 {
+        let headers:Vec<pw.Header> = [pw.header("content-type","application/json"),pw.header("x-forwarded-for","192.0.2.$i")]
+        let response = d.fetch(lab.http,pw.Request {url:"${lab.origin}api/v1/auth/login",method:"POST",headers,body:credentials(ADMIN,uuid()?)})?
+        response.require(if i == 3 { 429 } else { 200 })?
+    }
+    let pending:Vec<i64> = []
+    for _i in 0..5u64 {
+        pending.push(d.begin(lab.http,pw.Request {url:"${lab.origin}api/v1/libraries",headers:[pw.header("authorization","Bearer $admin")]})?)
+    }
+    let ok = 0i64
+    let busy = 0i64
+    for id in pending {
+        let status = d.response(lab.http,id,pw.deadline(pw.TIMEOUT))?.status
+        if status == 200 { ok += 1 }
+        if status == 429 { busy += 1 }
+    }
+    check(ok == 3 && busy == 2,"Inconsistent peer request limit under concurrent load.")?
+}

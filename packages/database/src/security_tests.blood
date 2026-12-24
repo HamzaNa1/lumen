@@ -1,0 +1,22 @@
+namespace db
+
+test "sessions use canonical unpadded secrets, hex digests and RFC 4122 identifiers" {
+    provide { Native } {
+        let secret = token()?
+        assert secret.len() == 43 && !secret.contains("=")
+        assert wire.uuid(uuid()?)
+        assert digest("abc")? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert equal(proof("key", "The quick brown fox jumps over the lazy dog")?, "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+    }
+}
+
+test "accept password hashes written by the released server" {
+    provide { Native } {
+        let legacy = r"$argon2id$v=19$m=256,t=1,p=1$Pim0XApAo09smccgnUEB/0mlmjyDmIiZVCv55Z3oScc$llUfmukqlzhPkM/eEk00niSBxswBFbHgI9P8Px+h5LE"
+        assert verify_password("correct-horse", legacy)
+        assert !verify_password("incorrect", legacy)
+        let encoded = hash_password("example password")?
+        assert verify_password("example password", encoded)
+        assert !verify_password("example", encoded)
+    }
+}

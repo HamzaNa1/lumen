@@ -10,7 +10,6 @@
     "category": "public.app-category.video",
     "icon": "resources/icons/icon.icns",
     "identity": "-",
-    "sign": "./scripts/sign-macos.mjs",
     "hardenedRuntime": false,
     "extendInfo": {
       "NSLocalNetworkUsageDescription": "Lumen connects to media servers on your local network."
@@ -36,6 +35,7 @@
   "nsis": { "artifactName": "${productName}-Setup-${version}.${ext}" },
   "portable": { "artifactName": "${productName}-Portable-${version}.${ext}" },
   "linux": {
+    "syncDesktopName": true,
     "icon": "resources/icons/icon.png",
     "target": ["AppImage", "deb"],
     "category": "AudioVideo",

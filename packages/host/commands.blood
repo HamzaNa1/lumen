@@ -1,0 +1,91 @@
+namespace host
+
+pub fn env(key:str) -> str needs { std.sys.Env } { std.sys.Env.var(key) ?? "" }
+
+pub fn extend_environment(extra: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let vars: Vec<str> = []
+    for (name,value) in std.sys.Env.vars() {
+        let prefix = "$name="
+        if !extra.any(|s| s.starts_with(prefix)) { vars.push("$name=$value") }
+    }
+    for line in extra { vars.push(line.clone()) }
+    vars
+}
+
+pub fn run(argv: Vec<str>) needs { std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.argv_command(argv)
+    inherit(move cmd)?
+}
+
+pub fn inherit(move cmd: std.sys.Command) needs { std.sys.Process } fails { wire.Error } {
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let name = cmd.program.clone()
+    let _ = std.sys.Process.run(cmd) ?? { fail wire.internal("$name failed") }
+}
+
+pub fn capture(argv: Vec<str>) -> str needs { std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    let output = std.sys.Process.run(cmd) ?? { fail wire.internal("Cannot run ${argv[0]}") }
+    output.stdout.trim().clone()
+}
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { wire.Error } {
+    std.sys.Fs.read_text(path) ?? { fail wire.internal("Cannot read $path") }
+}
+
+pub fn write(path: str, data: [u8]) needs { std.sys.Fs } fails { wire.Error } {
+    std.sys.Fs.write_atomic(path,data) ?? { fail wire.internal("Cannot write $path") }
+}
+
+pub fn ensure_dir(path:str) needs { std.sys.Fs } fails { wire.Error } {
+    std.sys.Fs.make_dir_all(path) ?? { fail wire.internal("Cannot create $path") }
+}
+
+pub fn exists(path:str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+pub fn file(path:str) -> bool needs { std.sys.Fs } {
+    let item = std.sys.Fs.lstat(path) ?? { return false }
+    item.kind == .File
+}
+
+pub fn copy_file(path:str, target:str) needs { std.sys.Fs } fails { wire.Error } {
+    let _ = std.sys.Fs.copy_file(path,target) ?? { fail wire.internal("Cannot copy $path to $target") }
+}
+
+pub fn remove_file(path:str) needs { std.sys.Fs } fails { wire.Error } {
+    std.sys.Fs.remove(path) ?? { fail wire.internal("Cannot remove $path") }
+}
+
+pub fn output(message:str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$message\n") ?? () }
+pub fn windows() -> bool { std.os.target() == std.os.Os.Windows }
+pub fn macos() -> bool { std.os.target() == std.os.Os.MacOs }
+pub fn linux() -> bool { std.os.target() == std.os.Os.Linux }
+pub fn exe(path:str) -> str { if windows() { "$path.exe" } else { path.clone() } }
+
+pub fn suffix() -> str needs { std.sys.Random } fails { wire.Error } {
+    let bytes = std.sys.Random.bytes(12) ?? { fail wire.internal("Cannot generate a temporary path.") }
+    std.enc.hex_str(bytes)
+}
+
+
+// Windows test fixtures can leave nested directories behind after descriptor-relative removal.
+pub fn remove_temp(path:str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !windows() { std.sys.Fs.remove_tree(path)?; return }
+    if std.path.file_name_view_in(.Windows,path) is .None { fail std.sys.io(.Invalid,path) }
+    let info = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError {kind,..} => {
+            if kind == .NotFound { return }
+            fail std.sys.io(kind,path)
+        }
+    }
+    if info.kind == .Dir {
+        let listing = std.sys.Fs.list_lossless(path)?
+        if !listing.invalid.is_empty() { fail std.sys.io(.Invalid,path) }
+        for item in listing.entries {
+            remove_temp(std.path.join_in(.Windows,path,item.name))?
+        }
+    }
+    std.sys.Fs.remove(path)?
+}

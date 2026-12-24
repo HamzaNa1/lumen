@@ -1,34 +1,19 @@
 name: E2E artifacts
-description: Retain reports, including failed runs.
+description: Retain scenario diagnostics, captures and measured durations.
 inputs:
   name:
     required: true
-    description: Unique report artifact name.
+    description: Unique artifact name.
 runs:
   using: composite
   steps:
-    - name: Collect macOS native crash reports
-      if: ${{ runner.os == 'macOS' }}
-      continue-on-error: true
+    - if: runner.os == 'macOS'
       shell: bash
-      run: |
-        mkdir -p test-results/native-crashes
-        shopt -s nullglob
-        reports=(
-          "$HOME"/Library/Logs/DiagnosticReports/Electron*.ips
-          "$HOME"/Library/Logs/DiagnosticReports/Electron*.crash
-          /Library/Logs/DiagnosticReports/Electron*.ips
-          /Library/Logs/DiagnosticReports/Electron*.crash
-        )
-        if (( ${#reports[@]} )); then
-          cp "${reports[@]}" test-results/native-crashes/
-        fi
-        system_profiler SPDisplaysDataType > test-results/native-crashes/displays.txt
+      continue-on-error: true
+      run: out/lumen-build ci crashes
     - uses: actions/upload-artifact@v4
       with:
         name: e2e-${{ inputs.name }}
-        path: |
-          test-results/
-          playwright-report/
+        path: test-results/
+        if-no-files-found: warn
         retention-days: 14
-        if-no-files-found: error

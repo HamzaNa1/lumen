@@ -1,0 +1,230 @@
+namespace qa
+
+priv struct Server {
+    process:std.sys.IoChild
+    origin:str
+    logs:str
+    log_path:str
+    discovery:i64
+    stop:str
+    stopping:bool = false
+    legacy:bool
+}
+
+priv struct Sandbox {
+    root:str
+    checkout:str
+    server:str
+    desktop:str
+    artifacts:str
+    project:str
+    released_server:bool = false
+    released_desktop:bool = false
+    settings:Vec<str> = []
+}
+
+priv fn option(mut vars:Vec<str>, name:str, value:str) {
+    vars.retain(|v| !v.starts_with("$name="))
+    vars.push("$name=$value")
+}
+
+priv fn server_environment(lab:Sandbox, extra:Vec<str>) -> Vec<str> needs { std.sys.Env } fails { wire.Error } {
+    let values:Vec<str> = []
+    for (name,value) in std.sys.Env.vars() {
+        if !name.starts_with("LUMEN_") && name != "LOG_LEVEL" { values.push("$name=$value") }
+    }
+    for entry in ["LUMEN_WEB_APP=required","LUMEN_LOG_FORMAT=json","LUMEN_LAN_DISCOVERY=off","LUMEN_TLS_PORT=off",
+        "LUMEN_MAX_REQUESTS_PER_MINUTE=100000","LUMEN_LOGIN_ATTEMPTS_PER_MINUTE=1000"] { values.push(entry.clone()) }
+    for entry in extra {
+        let v = entry.split_once("=") ?? { fail wire.bad("Invalid server fixture option.") }
+        if !v.before.starts_with("LUMEN_") { fail wire.bad("Unexpected fixture environment variable.") }
+        option(mut values,v.before,v.after)
+    }
+    option(mut values,"HOME",lab.root)
+    if host.windows() { option(mut values,"USERPROFILE",lab.root) }
+    option(mut values,"LUMEN_DATA_DIR",std.path.join(lab.root,"data"))
+    option(mut values,"LUMEN_DATABASE_PATH",std.path.join(lab.root,"data/catalog.sqlite"))
+    option(mut values,"LUMEN_HOST","127.0.0.1")
+    option(mut values,"LUMEN_WEB_ROOT",std.path.join(lab.server,"apps/web/dist"))
+    option(mut values,"LUMEN_MIGRATIONS",std.path.join(lab.server,"packages/database/drizzle"))
+    values
+}
+
+priv fn spawn_server(lab:Sandbox, extra:Vec<str>) -> Server needs { std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let legacy = lab.released_server && !host.file(std.path.join(lab.server,"workspace.blood"))
+    let program = std.path.join(lab.server,host.exe("out/fixture-server"))
+    if !legacy && !host.file(program) { fail wire.bad("Build the fixture server before running acceptance tests.") }
+    let adapter = std.path.join(lab.checkout,"out/counterpart.mjs")
+    // Resolve runtime managers before giving the server its own empty home directory.
+    let cmd = std.sys.argv_command(if legacy {
+        [host.capture(["node","-p","process.execPath"])?,adapter]
+    } else { [program,"--ephemeral"] })
+    cmd.cwd = lab.server.clone()
+    cmd.env = .Some(server_environment(lab,extra)?)
+    // The test may send thousands of requests without reading stdout. Only the old clock adapter needs a control pipe.
+    let log_path = std.path.join(lab.root,"server-${std.sys.Clock.now()}.log")
+    let proc = std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin:if legacy { .Pipe } else { .Null }, stdout:if legacy { .Capture } else { .File {path:log_path.clone()} },
+        stderr:.Inherit,own_group:true,reset_sigpipe:true
+    }) ?? { fail wire.internal("Cannot start the test server.") }
+    errdefer proc.abort()
+    let deadline = pw.deadline(30000)
+    let bytes = std.bytes.Bytes.new()
+    let origin = ""
+    let port = 0i64
+    let logs = ""
+    while origin.is_empty() {
+        let now = std.sys.Clock.now()
+        if now >= deadline || logs.len() > 262144 { fail wire.bad("Startup deadline or log bound exceeded.\n$logs") }
+        if legacy {
+            let n = proc.read_stdout_within(mut bytes,deadline-now) ?? { fail wire.internal("No startup response.\n$logs") }
+            if n == 0 { fail wire.bad("Server exited before opening a listener.\n$logs") }
+            logs = std.text.from_utf8_slice(bytes.view_of()) ?? { continue }
+        } else {
+            if (proc.try_wait() ?? .None).is_some() { fail wire.bad("Server exited before opening a listener.\n${host.read(log_path) ?? logs}") }
+            let size = (std.sys.Fs.lstat(log_path) ?? { continue }).len
+            if size == logs.len() { continue }
+            logs = host.read(log_path) ?? { continue }
+        }
+        for line in logs.split("\n") {
+            if line.starts_with("Server started at ") && line.ends_with("/") {
+                origin = line[18..line.len()].clone()
+                break
+            }
+            if !wire.valid_json(line) || wire.text(line,"event") != "server_listening" { continue }
+            origin = wire.text(line,"origin")
+            let bound = wire.integer(line,"port")
+            if origin.is_empty() && bound > 0 { origin = "http://127.0.0.1:$bound/" }
+            if wire.has(line,"discoveryPort") { port = wire.integer(line,"discoveryPort") }
+            break
+        }
+    }
+    if !origin.starts_with("http://127.0.0.1:") || !origin.ends_with("/") { fail wire.bad("Expected a loopback test listener.") }
+    let stop = std.path.join(lab.root,"data/clock.${proc.pid()}.stop")
+    Server {process:move proc,origin,logs,log_path,discovery:port,stop,legacy}
+}
+
+
+priv fn begin_shutdown(mut srv:Server) -> bool needs { std.sys.Process,std.sys.Fs } {
+    if srv.stopping { return true }
+    if (srv.process.try_wait() ?? .None).is_some() { return false }
+    if srv.legacy { srv.process.close_stdin() }
+    else if host.windows() { host.write(srv.stop,"1") ?? { return false } }
+    else { std.sys.Process.kill(srv.process.pid().to_u64(),15) ?? { return false } }
+    srv.stopping = true
+    true
+}
+
+priv fn drain_server(move srv:Server, mut logs:str) -> bool needs { std.sys.Process,std.sys.Fs } {
+    let shutdown = begin_shutdown(mut srv)
+    if (srv.process.wait_within(12000000000) ?? .None).is_some() {
+        if srv.legacy {
+            let extra = std.bytes.Bytes.new()
+            while extra.len() <= 262144 {
+                if (srv.process.read_stdout_within(mut extra,1000000000) ?? 0) == 0 { break }
+            }
+            logs = "${srv.logs}${extra.into_str() ?? ""}"
+        } else { logs = host.read(srv.log_path) ?? "" }
+        let status = srv.process.wait() ?? .Code(1)
+        if host.windows() && !srv.legacy { host.remove_file(srv.stop) ?? () }
+        return shutdown && status is .Code(0)
+    }
+    srv.process.abort()
+    false
+}
+
+priv fn abort_server(move srv:Server) needs { std.sys.Process } {
+    srv.process.abort()
+}
+
+priv fn stop_server(move srv:Server) -> bool needs { std.sys.Process,std.sys.Fs } {
+    let logs = ""
+    drain_server(move srv,mut logs)
+}
+
+priv fn finish(mut lab:Lab) -> str needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let .Some(server) = (move lab.running.take()) else { fail wire.bad("Test server already stopped.") }
+    let logs = ""
+    check(drain_server(move server,mut logs),"Server did not stop gracefully.")?
+    logs
+}
+
+priv fn stop(mut lab:Lab) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    if (move lab.running.take()) is .Some(server) {
+        if !stop_server(move server) { fail wire.internal("Test server did not shut down cleanly.") }
+    }
+}
+
+priv fn cleanup(move lab:Lab) needs { std.sys.Process,std.sys.Fs } {
+    if (move lab.running) is .Some(server) { let _ = stop_server(move server) }
+}
+
+priv fn start(mut lab:Lab, settings:Vec<str>) needs { std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    if lab.running.is_some() { fail wire.internal("Test server is already running.") }
+    let server = spawn_server(lab.config,settings)?
+    lab.origin = server.origin.clone()
+    lab.startup = server.logs.clone()
+    lab.discovery = server.discovery
+    retain_server(mut lab,move server)
+}
+
+priv fn retain_server(mut lab:Lab, move server:Server) needs { std.sys.Process,std.sys.Fs } {
+    let prior = std.mem.replace(mut lab.running,.Some(move server))
+    if (move prior) is .Some(stale) { let _ = stop_server(move stale) }
+}
+
+priv fn restart(mut lab:Lab) needs { std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    stop(mut lab)?
+    let settings = lab.config.settings.clone()
+    start(mut lab,settings)?
+}
+
+priv fn database(lab:Lab) -> str { std.path.join(lab.config.root,"data/catalog.sqlite") }
+
+priv fn connect_database(lab:Lab) -> db.Connection needs { db.Native } fails { wire.Error } {
+    db.open(database(lab),false)?
+}
+
+priv fn advance_clock(mut srv:Server, by:i64, offset:i64) fails { wire.Error } {
+    srv.process.write_all("{\"id\":\"$offset\",\"advanceMs\":$by}\n") ?? { fail wire.bad("Cannot advance the released fixture.") }
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 1024 {
+        let n = srv.process.read_stdout_within(mut bytes,5000000000) ?? { fail wire.bad("No clock acknowledgment from the released server.") }
+        if n == 0 { break }
+        let line = std.text.from_utf8_slice(bytes.view_of()) ?? { continue }
+        if line.ends_with("\n") && wire.text(line,"id") == "$offset" { return }
+    }
+    fail wire.bad("Unexpected response from the released test clock.")
+}
+
+priv fn advance(mut lab:Lab, ms:i64) needs { std.sys.Process, std.sys.Fs } fails { wire.Error } {
+    lab.offset += ms
+    if lab.config.released_server && !host.file(std.path.join(lab.config.server,"workspace.blood")) {
+        let .Some(srv) = (move lab.running.take()) else { fail wire.bad("Cannot advance a stopped server.") }
+        let result = try advance_clock(mut srv,ms,lab.offset)
+        retain_server(mut lab,move srv)
+        if result is .Err(err) { fail err }
+    } else { host.write(std.path.join(lab.config.root,"data/clock"),"${lab.offset}")? }
+}
+
+priv fn environment(name:str) -> Vec<str> {
+    match name {
+        "scan-stats" => ["LUMEN_LOG_LEVEL=debug"],
+        "routes" => ["LUMEN_LAN_DISCOVERY=auto","LUMEN_E2E_DISCOVERY_PORT=0","LUMEN_TLS_PORT=0",
+            "LUMEN_LAN_ORIGINS=http://192.168.1.50:3210,https://lumen.home.arpa,https://box.tail1234.ts.net:3211"],
+        "pinned" => ["LUMEN_TLS_PORT=0"],
+        "discovery" => ["LUMEN_LAN_DISCOVERY=auto","LUMEN_E2E_DISCOVERY_PORT=0"],
+        "keep-alive" => ["LUMEN_E2E_BRIEF_HTTP=1"],
+        "cookies" => ["LUMEN_ALLOWED_ORIGINS=https://My.SCREEN.test:443/"],
+        "cookie-always" => ["LUMEN_COOKIE_SECURE=always"],
+        "cookie-never" => ["LUMEN_COOKIE_SECURE=never"],
+        "silent-socket" | "idle-socket" => ["LUMEN_E2E_WATCH_TIMERS=1"],
+        "concurrency" | "bad-body" => ["LUMEN_MAX_CONCURRENT_REQUESTS=1","LUMEN_TRUSTED_PROXIES=127.0.0.1"],
+        "untrusted-peer" => ["LUMEN_MAX_REQUESTS_PER_MINUTE=3","LUMEN_LOGIN_ATTEMPTS_PER_MINUTE=2"],
+        "rejected-bodies" => ["LUMEN_MAX_REQUEST_BODY_BYTES=1024"],
+        "proxy" => ["LUMEN_MAX_REQUESTS_PER_MINUTE=2","LUMEN_TRUSTED_PROXIES=127.0.0.1"],
+        "direct-peer" => ["LUMEN_MAX_REQUESTS_PER_MINUTE=2"],
+        "rate-limit" => ["LUMEN_MAX_REQUESTS_PER_MINUTE=2","LUMEN_LOGIN_ATTEMPTS_PER_MINUTE=1","LUMEN_TRUSTED_PROXIES=127.0.0.1"],
+        _ => []
+    }
+}

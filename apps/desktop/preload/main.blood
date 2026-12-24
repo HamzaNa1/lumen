@@ -1,0 +1,68 @@
+namespace preload
+
+priv const INVOKE: u32 = 1
+priv const SUBSCRIBE: u32 = 2
+priv const NOTIFY: u32 = 3
+priv const UNSUBSCRIBE: u32 = 4
+
+priv fn electron() -> js.Value needs { js.Host } { js.roots().get("electron") }
+
+priv fn install() -> u64 needs { js.Host } {
+    let api = js.object()
+    let methods = wire.bridge_methods()
+    for i in 0..methods.len() {
+        let name = methods[i]
+        let tag = if wire.bridge_subscription(name) { SUBSCRIBE } else { INVOKE }
+        let fn_ref = js.callback(tag,i.to_u32())
+        if (try name.split_once(".")) is .Ok(pair) {
+            if !api.get(pair.before).ok() { api.set(pair.before,js.object()) }
+            api.get(pair.before).set(pair.after,fn_ref)
+        } else { api.set(name,fn_ref) }
+    }
+    let platform = js.roots().get("process").str("platform")
+    if platform == "darwin" || platform == "win32" { install_video() }
+    api.get("player").set("inline",js.boolean(platform == "darwin" || platform == "win32"))
+    electron().get("contextBridge").run("exposeInMainWorld",[js.text("lumen"),api])
+    js.roots().set("sequence",js.int(0))
+    1
+}
+
+priv fn handle(tag: u32, context: u32, args: js.Value) -> js.Value needs { js.Host } {
+    let ipc = electron().get("ipcRenderer")
+    if tag >= FRAME && tag <= CONTEXT_LOST { video_event(tag,context,args); return js.absent() }
+    if tag == NOTIFY {
+        let listener = js.roots().get("sub$context").get("callback")
+        listener.run("call",[js.absent(),args.get("1")])
+        return js.absent()
+    }
+    if tag == UNSUBSCRIBE {
+        let sub = js.roots().get("sub$context")
+        if sub.ok() {
+            ipc.run("removeListener",[sub.get("channel"),sub.get("listener")])
+            js.roots().remove("sub$context")
+        }
+        return js.absent()
+    }
+    let methods = wire.bridge_methods()
+    if context.to_u64() >= methods.len() { return js.absent() }
+    let key = methods[context.to_u64()]
+    if tag == INVOKE { return ipc.call("invoke",[js.text(wire.CHANNEL),js.text(key),args]) }
+    let seq = js.roots().get("sequence").int()+1
+    js.roots().set("sequence",js.int(seq))
+    let sub = js.object()
+    sub.set("callback",args.get("0"))
+    sub.put("channel",if key == "updates.onChange" { "updates:changed" } else { "${wire.CHANNEL}:$key" })
+    sub.set("listener",js.callback(NOTIFY,seq.to_u32()))
+    js.roots().set("sub$seq",sub)
+    ipc.run("on",[sub.get("channel"),sub.get("listener")])
+    js.callback(UNSUBSCRIBE,seq.to_u32())
+}
+
+@export("mount")
+pub fn mount() -> u64 { provide { js.Host } { install() } }
+
+@export("dispatch")
+pub fn dispatch(state: u64, tag: u32, context: u32, args: u32) -> u32 {
+    if state == 0 { return 0 }
+    provide { js.Host } { handle(tag,context,js.Value { id:args }).id }
+}

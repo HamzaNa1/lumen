@@ -1,0 +1,168 @@
+namespace qa
+
+priv const MEDIA_PREFIX:str = "/api/v1/media/"
+priv const MEDIA_PLAYER:str = "internal:role=region[name=\"Media player\"s]"
+
+priv fn probe_browser(mut d:pw.Driver, p:pw.Page, name:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.perform(p,pw.global().method("__lumenProbe",[wire.quote(name)]))?
+}
+
+priv fn error_guard(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock } fails { wire.Error } {
+    let browser = d.browser(lab.config.project,"{}")?
+    let context = d.context(browser,"{}")?
+    let p = d.tab(context)?
+    d.go(p,"${lab.origin}health/ready")?
+    let text = d.evaluate(p,pw.global().method("__lumenProbe",["\"response-text\""]))?
+    let rejected = d.evaluate(p,pw.global().method("__lumenProbe",["\"response-limit\""]))?
+    check(text == wire.quote("🎬") && rejected == wire.quote("rejected"),"The web client accepted an oversized body without Content-Length ($text, $rejected).")?
+    d.routes(p,[pw.Rule {suffix:"/guard-network",action:"abort"}])?
+    probe_browser(mut d,p,"resize")?
+    let end = pw.deadline(pw.TIMEOUT)
+    while d.evaluate(p,pw.global().get("__lumenResizeSeen"))? != "true" { pending(end,"ResizeObserver loop event")? }
+    probe_browser(mut d,p,"errors")?
+    while d.errors.len() < 2 { d.pump(end)? }
+    d.close(p.context)?
+    check(d.errors.len() == 2 && (d.errors[0].contains("SyntaxError") || d.errors[0] == "Script error.") && d.errors[1].contains("unhandled rejection control"),
+        "Unexpected browser errors ${std.json.encode(d.errors)}")?
+    d.errors.clear()
+    for prefix in ["/web/assets/client-","/web/assets/bindings-"] {
+        let session = d.context(browser,"{}")?
+        let tab = d.tab(session)?
+        d.routes(tab,[pw.Rule {prefix:prefix.clone(),action:"abort"}])?
+        d.go(tab,"${lab.origin}web/")?
+        d.visible(tab,pw.link("Reload"))?
+        d.routes(tab,[])?
+        d.click(tab,pw.link("Reload"))?
+        d.visible(tab,pw.label("Username"))?
+        d.hidden(tab,pw.link("Reload"))?
+        d.close(session)?
+    }
+}
+
+priv fn sessions_open(lab:Lab, count:i64) needs { db.Native,std.sys.Clock } fails { wire.Error } {
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let end = pw.deadline(pw.TIMEOUT)
+    while conn.one("SELECT count(*) AS n FROM playback_sessions WHERE closed_at_ms IS NULL",[])?.int("n") != count {
+        pending(end,"$count open playback sessions")?
+    }
+}
+
+priv fn after_suspension(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { db.Native,std.sys.Clock } fails { wire.Error } {
+    pause_video(mut d,p)?
+    d.key(p,"ArrowRight")?
+    let end = pw.deadline(pw.TIMEOUT)
+    while playback_seconds(mut d,p)? < 5.0 || video_property(mut d,p,"seeking")? == "true" { pending(end,"seek before suspend")? }
+    let position = playback_seconds(mut d,p)?
+    let before = video_property(mut d,p,"currentSrc")?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let old = conn.one("SELECT id FROM playback_sessions WHERE closed_at_ms IS NULL",[])?.get("id")
+    conn.run("UPDATE playback_sessions SET started_at_ms=1,last_seen_at_ms=1,expires_at_ms=2 WHERE closed_at_ms IS NULL",[])?
+    d.fire(p,pw.global(),pw.construct("PageTransitionEvent",["\"pageshow\"",r#"{"persisted":true}"#]))?
+    loop {
+        let active = conn.one("SELECT count(*) AS n FROM playback_sessions WHERE closed_at_ms IS NULL AND expires_at_ms>unixepoch()*1000 AND id<>?",[old.clone()])?
+        if active.int("n") == 1 { break }
+        pending(end,"fresh playback session after pageshow")?
+    }
+    loop {
+        let url = video_property(mut d,p,"currentSrc")?
+        if url != before && url != "\"\"" && video_property(mut d,p,"readyState")? != "0" { break }
+        pending(end,"playback with a new grant")?
+    }
+    wait_video(mut d,p,"paused","true")?
+    wait_position(mut d,p,position,1.0)?
+    d.attribute_is(p,MEDIA_PLAYER,"data-status","ready")?
+    let restored = video_property(mut d,p,"currentSrc")?
+    d.fire(p,pw.global(),pw.construct("PageTransitionEvent",["\"pagehide\"",r#"{"persisted":true}"#]))?
+    while conn.one("SELECT count(*) AS n FROM playback_sessions WHERE closed_at_ms IS NULL AND expires_at_ms>unixepoch()*1000",[])?.int("n") != 0 {
+        pending(end,"suspend playback before the page is frozen")?
+    }
+    d.fire(p,pw.global(),pw.construct("PageTransitionEvent",["\"pageshow\"",r#"{"persisted":true}"#]))?
+    while video_property(mut d,p,"currentSrc")? == restored || video_property(mut d,p,"readyState")? == "0" {
+        pending(end,"restore the cached page with a fresh grant")?
+    }
+    wait_video(mut d,p,"paused","true")?
+    wait_position(mut d,p,position,1.0)?
+}
+
+priv fn back_to_library(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.activate(p,"Back")?
+    d.visible(p,pw.role("navigation","Primary"))?
+}
+
+priv fn failed_media(mut d:pw.Driver, lab:Lab, p:pw.Page, scenario:str) needs { db.Native,std.sys.Clock } fails { wire.Error } {
+    d.clock(p)?
+    let action = if scenario == "invalid-media" { "reply" } else if scenario == "load-timeout" { "hold" } else { "abort" }
+    d.trace(p)?
+    d.routes(p,[pw.Rule {prefix:MEDIA_PREFIX,action,text:"not a media file",mime:"video/mp4"}])?
+    d.force_click(p,pw.first(pw.button("Play Film")))?
+    d.observed(p,"request","GET",MEDIA_PREFIX,1)?
+    if scenario == "load-timeout" { d.advance(p,20001,false)? }
+    d.visible(p,pw.text("Playback failed"))?
+    sessions_open(lab,0)?
+    d.unblock(p)?
+    if scenario == "load-timeout" {
+        d.activate(p,"Try again")?
+        playing(mut d,p)?
+        sessions_open(lab,1)?
+    }
+    back_to_library(mut d,p)?
+    sessions_open(lab,0)?
+}
+
+priv fn player_failures(mut d:pw.Driver, lab:Lab, name:str) needs { db.Native,std.sys.Random,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
+    let p = logged_browser(mut d,lab)?
+    web_route(mut d,lab,p,"/library/${movies.id}")?
+    match name {
+        "refused" => {
+            probe_browser(mut d,p,"refuse")?
+            d.force_click(p,pw.first(pw.button("Play Film")))?
+            d.attribute_is(p,MEDIA_PLAYER,"data-status","blocked")?
+            d.activate(p,"Play")?
+            d.attribute_is(p,MEDIA_PLAYER,"data-status","ready")?
+            playing(mut d,p)?
+        },
+        "replace" => {
+            d.routes(p,[pw.Rule {prefix:MEDIA_PREFIX,count:1}])?
+            d.force_click(p,pw.first(pw.button("Play Film")))?
+            let earlier = d.hold_request(p,"")?
+            back_to_library(mut d,p)?
+            d.force_click(p,pw.first(pw.button("Play Other")))?
+            playing(mut d,p)?
+            d.release(earlier)?
+            d.contains(p,MEDIA_PLAYER,"Other")?
+            sessions_open(lab,1)?
+        },
+        "save" | "expired" => {
+            d.force_click(p,pw.first(pw.button("Play Film")))?
+            playing(mut d,p)?
+            if name == "expired" { after_suspension(mut d,lab,p)? }
+            else {
+                d.routes(p,[pw.Rule {prefix:"/api/v1/playback/sessions/",suffix:"/progress"}])?
+                pause_video(mut d,p)?
+                let save = d.hold_request(p,"")?
+                d.release(save)?
+                d.unblock(p)?
+                back_to_library(mut d,p)?
+                sessions_open(lab,0)?
+                d.force_click(p,pw.first(pw.button("Play Other")))?
+                playing(mut d,p)?
+                d.key(p,"ArrowRight")?
+                let end = pw.deadline(pw.TIMEOUT)
+                while playback_seconds(mut d,p)? < 5.0 || video_property(mut d,p,"seeking")? == "true" { pending(end,"seek before reload")? }
+                let position = playback_seconds(mut d,p)?
+                d.reload(p)?
+                d.visible(p,pw.role("navigation","Primary"))?
+                sessions_open(lab,0)?
+                let film = item_id(mut d,lab,token,movies,"Other")?
+                let saved = number(detail(mut d,lab,token,film)?,"watchState.positionSeconds")
+                check(close_to(saved,position,1.0),"Lost playback position after reload ($position vs $saved).")?
+            }
+        },
+        _ => failed_media(mut d,lab,p,name)?
+    }
+    d.close(p.context)?
+}

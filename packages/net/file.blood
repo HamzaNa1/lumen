@@ -1,0 +1,62 @@
+namespace net
+
+pub fn conditions(r: Request, tag: str, modified: i64) -> i32 needs { Http } {
+    let required = r.header(c"if-match")
+    if !required.is_empty() && !wire.match_etag(required,tag) { return 412 }
+    let stamp = modified/1000*1000
+    let before = wire.parse_http_date(r.header(c"if-unmodified-since"))
+    if before is .Some(date) { if date < stamp { return 412 } }
+    let none = r.header(c"if-none-match")
+    if !none.is_empty() {
+        if wire.match_etag(none,tag) { return 304 }
+    } else {
+        let since = wire.parse_http_date(r.header(c"if-modified-since"))
+        if since is .Some(date) { if date >= stamp { return 304 } }
+    }
+    200
+}
+
+pub fn range(r: Request, mut response: Response, size: u64, modified: i64) -> wire.Range needs { Http } {
+    let tag = wire.revision(size.to_i64(),modified)
+    response.add("Accept-Ranges","bytes")
+    response.add("ETag",tag)
+    response.add("Last-Modified",wire.http_date(modified))
+    response.status = conditions(r,tag,modified)
+    if response.status != 200 { return wire.Range { status: response.status, end: 0 } }
+    let condition = r.header(c"if-range")
+    let header = if r.method == "HEAD" || (!condition.is_empty() && condition != tag) { "" } else { r.header(c"range") }
+    let interval = wire.byte_range(header,size)
+    response.status = interval.status
+    if interval.status == 416 { response.add("Content-Range","bytes */$size") }
+    if interval.status == 206 { response.add("Content-Range","bytes ${interval.start}-${interval.end-1}/$size") }
+    interval
+}
+
+priv fn send_file(r: Request, fd: std.os.Fd, move response: Response, info: std.sys.Stat) -> Response needs { Http, std.sys.Fs, std.sys.Clock } {
+    let interval = range(r,mut response,info.len,info.modified.ns/1000000)
+    response.sent = true
+    response.prepared = std.sys.Clock.now()
+    response.expected = (interval.end-interval.start).to_i64()
+    if !r.request_id.is_empty() && !response.headers.contains("X-Request-Id:") { response.add("X-Request-Id",r.request_id) }
+    if !response.head(r,interval.end-interval.start) || r.method == "HEAD" { return response }
+    let at = interval.start
+    while at < interval.end {
+        let length = if interval.end-at > 262144 { 262144u64 } else { interval.end-at }
+        let bytes = std.sys.Fs.read_exact_at(fd,at,length) ?? { Http.disable_keep_alive(r.conn); break }
+        let after = std.sys.Fs.stat_fd(fd) ?? { Http.disable_keep_alive(r.conn); break }
+        if after.len != info.len || after.modified.ns != info.modified.ns { Http.disable_keep_alive(r.conn); break }
+        if !write(r.conn,bytes) { Http.disable_keep_alive(r.conn); break }
+        at += length
+    }
+    response
+}
+
+pub fn file(r: Request, path: str, move response: Response, expected_size: i64, expected_modified: i64) -> Response needs { Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? { fail wire.missing() }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? { fail wire.missing() }
+    if info.kind != .File || info.len > wire.MAX_INT.to_u64() { fail wire.missing() }
+    let modified = info.modified.ns/1000000
+    if expected_size >= 0 && (expected_size != info.len.to_i64() || expected_modified != modified) { fail wire.missing() }
+    send_file(r,fd,move response,info)
+}

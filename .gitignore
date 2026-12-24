@@ -13,3 +13,5 @@ apps/desktop/resources/native/*
 /media/
 test-results/
 playwright-report/
+
+.blood/

@@ -1,0 +1,186 @@
+namespace server
+
+priv fn new_run(conn: db.Connection, library_id: str, mode: str, origin: str, now: i64) -> str needs { db.Native } fails { wire.Error } {
+    let run_id = db.uuid()?
+    conn.run("""
+        INSERT INTO scan_runs(id,library_id,mode,origin,status,started_at_ms,created_at_ms)
+        VALUES(?,?,?,nullif(?,''),'running',?,?)
+    """,[run_id.clone(),library_id.clone(),mode.clone(),origin.clone(),"$now","$now"])?
+    run_id
+}
+
+@derive(Copy)
+priv enum ScanTask { Discover, Probe, Metadata, Refresh, Startup }
+
+priv fn enqueue(conn: db.Connection, run: str, task: ScanTask, target: str, now: i64) needs { db.Native } fails { wire.Error } {
+    let source = if task is .Discover { "" } else { target.clone() }
+    let op = match task { .Discover => "discover", .Probe => "probe", _ => "metadata" }
+    let key = match task {
+        .Refresh => "metadata:refresh:$target:$run",
+        .Startup => "metadata:startup:$target",
+        _ => "$op:$target"
+    }
+    let priority = match task { .Probe => "500", .Refresh => "300", .Startup => "50", _ => "100" }
+    let attempts = if task is .Probe { "5" } else { "3" }
+    conn.run("""
+        INSERT INTO scan_jobs(id,run_id,source_id,operation,dedupe_key,priority,max_attempts,available_at_ms)
+        VALUES(?,?,nullif(?,''),?,?,?,?,?) ON CONFLICT(run_id,dedupe_key) DO NOTHING
+    """, [db.uuid()?,run.clone(),source,op,key,priority,attempts,"$now"])?
+}
+
+priv fn active_scan(conn: db.Connection, lib: str) -> bool needs { db.Native } fails { wire.Error } {
+    conn.exists("SELECT 1 FROM scan_runs WHERE library_id=? AND status IN ('queued','running')", [lib.clone()])?
+}
+
+priv fn start_scan(conn: db.Connection, body: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    let lib = wire.id(body,"libraryId")?
+    let mode = wire.text(body,"mode")
+    if !wire.one_of(mode,["full","incremental","refresh"]) { fail wire.bad("Invalid scan mode") }
+    conn.begin()?
+    errdefer conn.rollback()
+    if !conn.exists("SELECT 1 FROM libraries WHERE id=? AND is_enabled",[lib.clone()])? { fail wire.conflict("Library is disabled") }
+    if !conn.exists("SELECT 1 FROM library_roots WHERE library_id=? AND is_enabled",[lib.clone()])? { fail wire.conflict("Library has no enabled roots") }
+    if active_scan(conn,lib)? { fail wire.conflict("Library scan is already running") }
+    let id = new_run(conn,lib,mode,"manual",now)?
+    enqueue(conn,id,.Discover,lib,now)?
+    conn.commit()?
+    net.status(202,"{\"runId\":\"$id\"}")
+}
+
+priv fn run_stats(conn: db.Connection, run_id: str) -> str needs { db.Native } fails { wire.Error } {
+    let row = conn.one("SELECT count(*) AS n FROM scan_jobs WHERE run_id=? AND operation='probe'", [run_id.clone()])?
+    std.json.encode(wire.ScanStats.empty(row.int("n")))
+}
+
+priv const SCAN_JSON: str = """
+    json_object('id',r.id,'libraryId',r.library_id,'mode',r.mode,'status',r.status,'startedAtMs',r.started_at_ms,
+        'finishedAtMs',r.finished_at_ms,'errorCode',r.error_code,'errorMessage',r.error_message,'createdAtMs',r.created_at_ms)
+"""
+
+priv const JOB_FIELDS: str = """
+    'id',j.id,'runId',j.run_id,'operation',j.operation,'status',j.status,'attempts',j.attempts,'maxAttempts',j.max_attempts,
+    'availableAtMs',j.available_at_ms,'startedAtMs',j.started_at_ms,'finishedAtMs',j.finished_at_ms,
+    'errorCode',j.error_code,'errorMessage',j.error_message
+"""
+
+priv fn scans_route(r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    if r.method == "POST" && r.path == "/api/v1/scans" { return start_scan(conn,r.json(cfg.max_body)?,now)? }
+    if r.method != "GET" { fail wire.missing() }
+    if r.path == "/api/v1/admin/jobs" {
+        let n = r.limit()?
+        let list:Vec<wire.JobLogEntry> = []
+        for j in conn.rows("""
+            SELECT j.id,j.run_id,j.operation,j.status,j.attempts,j.max_attempts,j.available_at_ms,j.started_at_ms,
+                j.finished_at_ms,j.error_code,j.error_message,l.name,r.library_id,r.mode
+            FROM scan_jobs j JOIN scan_runs r ON r.id=j.run_id JOIN libraries l ON l.id=r.library_id
+            WHERE j.operation IN ('discover','probe','metadata')
+            ORDER BY coalesce(j.started_at_ms,j.available_at_ms) DESC,j.id DESC LIMIT ?
+        """,["$n"])? {
+            list.push(wire.JobLogEntry {
+                id:j.get("id"), runId:j.get("run_id"), libraryId:j.get("library_id"), libraryName:j.get("name"),
+                mode:j.get("mode"), operation:j.get("operation"), status:j.get("status"),
+                attempts:j.int("attempts"), maxAttempts:j.int("max_attempts"), availableAtMs:j.int("available_at_ms"),
+                startedAtMs:j.optional_int("started_at_ms"), finishedAtMs:j.optional_int("finished_at_ms"),
+                errorCode:j.optional_string("error_code"), errorMessage:j.optional_string("error_message")
+            })
+        }
+        return net.json(std.json.encode(list))
+    }
+    let id = r.at(3)
+    if r.parts.len() == 5 && r.at(4) == "jobs" {
+        return net.json(conn.array("""
+            SELECT json_object($JOB_FIELDS,'parentJobId',j.parent_job_id,'sourceId',j.source_id,'dedupeKey',j.dedupe_key,
+                'priority',j.priority,'lockedAtMs',j.locked_at_ms,'lockedBy',j.locked_by)
+            FROM scan_jobs j WHERE j.run_id=? AND j.operation IN ('discover','probe','metadata') ORDER BY j.available_at_ms,j.id
+        """, [id])?)
+    }
+    if r.parts.len() != 4 { fail wire.missing() }
+    let row = conn.one("SELECT $SCAN_JSON AS value,r.stats_json FROM scan_runs r WHERE r.id=?", [id.clone()])?
+    let stats = if row.has("stats_json") { row.raw("stats_json") } else { run_stats(conn,id)? }
+    if !wire.valid_json(stats) || !stats.trim().starts_with("{") { fail wire.internal("Scan statistics are unavailable") }
+    net.json(wire.extend(row.get("value"),"\"stats\":$stats"))
+}
+
+priv fn settle(conn: db.Connection, id: str, now: i64) needs { db.Native } fails { wire.Error } {
+    if conn.exists("SELECT 1 FROM scan_jobs WHERE run_id=? AND status IN ('queued','running')",[id.clone()])? { return }
+    let counts = conn.one("""
+        SELECT count(*) AS total,sum(status='failed') AS failed,sum(status='cancelled') AS cancelled
+        FROM scan_jobs WHERE run_id=?
+    """, [id.clone()])?
+    let code = ""
+    let message = ""
+    let state = "succeeded"
+    if counts.int("total") == 0 {
+        state = "failed"
+        code = "NO_JOBS"
+        message = "Scan run had no jobs"
+    } else if counts.int("failed") > 0 {
+        state = "failed"
+        code = "JOB_FAILED"
+        message = conn.one("""
+            SELECT coalesce(error_message,error_code) AS message FROM scan_jobs WHERE run_id=?
+            AND status='failed' ORDER BY finished_at_ms,id LIMIT 1
+        """, [id.clone()])?.get("message")
+    } else if counts.int("cancelled") > 0 { state = "cancelled" }
+    conn.run("""
+        UPDATE scan_runs SET status=?1,error_code=nullif(?2,''),error_message=nullif(?3,''),stats_json=coalesce(stats_json,?4),
+            started_at_ms=coalesce(started_at_ms,max(created_at_ms,cast(?5 AS INTEGER))),
+            finished_at_ms=max(created_at_ms,coalesce(started_at_ms,0),cast(?5 AS INTEGER))
+        WHERE id=?6 AND status IN ('queued','running')
+    """, [state,code,message,run_stats(conn,id)?,"$now",id.clone()])?
+}
+
+priv fn recover(conn: db.Connection, now: i64, lease: i64) -> (i64,u64) needs { db.Native } fails { wire.Error } {
+    let cutoff = now - lease
+    conn.begin()?
+    errdefer conn.rollback()
+    let claims = conn.exec("""
+        UPDATE scan_jobs SET locked_at_ms=NULL,locked_by=NULL,error_code='LEASE_EXPIRED',
+            error_message='The worker stopped responding on attempt '||attempts||' of '||max_attempts,
+            status=CASE WHEN attempts<max_attempts THEN 'queued' ELSE 'failed' END,
+            available_at_ms=CASE WHEN attempts<max_attempts THEN ?1 ELSE available_at_ms END,
+            started_at_ms=CASE WHEN attempts>=max_attempts THEN coalesce(started_at_ms,available_at_ms) END,
+            finished_at_ms=CASE WHEN attempts>=max_attempts THEN max(coalesce(started_at_ms,available_at_ms),cast(?1 AS INTEGER)) END
+        WHERE id IN (SELECT id FROM scan_jobs WHERE status='running' AND locked_at_ms<?2 ORDER BY locked_at_ms,id LIMIT 200)
+    """, ["$now","$cutoff"])?
+    let runs = conn.values("""
+        SELECT id FROM scan_runs r WHERE status IN ('queued','running') AND NOT EXISTS
+        (SELECT 1 FROM scan_jobs WHERE run_id=r.id AND status IN ('queued','running')) ORDER BY created_at_ms,id LIMIT 200
+    """, [])?
+    for id in runs { settle(conn,id,now)? }
+    conn.commit()?
+    (claims,runs.len())
+}
+
+priv const SETTLED: str = """
+    status IN ('succeeded','failed','cancelled') AND finished_at_ms IS NOT NULL AND stats_json IS NOT NULL
+    AND NOT EXISTS(SELECT 1 FROM scan_jobs WHERE run_id=r.id AND status IN ('queued','running'))
+"""
+
+priv fn prune_history(conn: db.Connection, now: i64) needs { db.Native, std.sys.Clock } fails { wire.Error } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 1000000000 {
+        conn.begin()?
+        errdefer conn.rollback()
+        let old = conn.find("""
+            SELECT id FROM scan_runs r WHERE $SETTLED AND jobs_pruned_at_ms IS NULL AND finished_at_ms<=?
+            ORDER BY finished_at_ms,id LIMIT 1
+        """, ["${now - 604800000}"])?
+        if old is .Some(row) {
+            let id = row.get("id")
+            conn.run("""
+                DELETE FROM scan_jobs WHERE id IN (
+                    SELECT j.id FROM scan_jobs j WHERE run_id=? AND NOT EXISTS
+                    (SELECT 1 FROM scan_jobs WHERE parent_job_id=j.id) LIMIT 200)
+            """, [id.clone()])?
+            conn.run("UPDATE scan_runs SET jobs_pruned_at_ms=?1 WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM scan_jobs WHERE run_id=?2)",["$now",id])?
+        }
+        let removed = conn.exec("""
+            DELETE FROM scan_runs WHERE id IN (
+                SELECT id FROM scan_runs r WHERE $SETTLED AND jobs_pruned_at_ms IS NOT NULL AND finished_at_ms<=?
+                AND NOT EXISTS(SELECT 1 FROM scan_jobs WHERE run_id=r.id) ORDER BY finished_at_ms,id LIMIT 200)
+        """, ["${now - 2592000000}"])?
+        conn.commit()?
+        if removed == 0 && old.is_none() { break }
+    }
+}

@@ -1,0 +1,150 @@
+namespace server
+
+priv struct TitleKey {
+    name: str
+    part: i64 = 0
+}
+
+priv struct Candidate {
+    position: i64
+    season: i64
+    episode: i64
+    key: TitleKey
+}
+
+priv struct Placement {
+    episodes: Vec<Candidate> = []
+    confidence: i64 = 0
+}
+
+priv fn title_words(title: str) -> str {
+    let v = std.text.lower(title)
+    let out = ""
+    let i = 0u64
+    while i < v.len() {
+        let c = std.text.scalar_at(v,i)
+        i += std.text.scalar_len(v.byte(i))
+        if c >= 768 && c <= 879 { continue }
+        if c >= 97 && c <= 122 || c >= 48 && c <= 57 { std.text.push_scalar(mut out,c); continue }
+        let ch = std.text.from_scalar(c)
+        let letter = match ch {
+            "à" | "á" | "â" | "ã" | "ä" | "å" | "ā" | "ă" | "ą" => "a",
+            "ç" | "ć" | "ĉ" | "č" => "c", "ď" => "d",
+            "è" | "é" | "ê" | "ë" | "ē" | "ė" | "ę" | "ě" => "e",
+            "ĝ" | "ğ" | "ģ" => "g", "ĥ" => "h", "ì" | "í" | "î" | "ï" | "ī" | "į" => "i",
+            "ĵ" => "j", "ķ" => "k", "ĺ" | "ľ" => "l", "ñ" | "ń" | "ň" => "n",
+            "ò" | "ó" | "ô" | "õ" | "ö" | "ō" | "ő" => "o", "ŕ" | "ř" => "r",
+            "ś" | "ş" | "š" => "s", "ť" | "ţ" => "t",
+            "ù" | "ú" | "û" | "ü" | "ū" | "ů" | "ű" => "u", "ŵ" => "w",
+            "ý" | "ÿ" | "ŷ" => "y", "ž" | "ź" | "ż" => "z", _ => " "
+        }
+        out.push(letter)
+    }
+    words(out)
+}
+
+priv fn episode_key(label: str) -> TitleKey {
+    let v = label.replace("&"," and ").replace("'","").replace("’","")
+    let tokens = title_words(v).split_whitespace()
+    let parts: Vec<str> = []
+    for token in tokens { if !wire.one_of(token,["a","an","the"]) { parts.push(token.clone()) } }
+    let n = parts.len()
+    let part = 0i64
+    if n > 1 {
+        let word = parts[n-1]
+        let suffix = wire.one_of(parts[n-2],["part","pt"])
+        let bracket = v.trim().ends_with(")") && v.contains("(")
+        let num = word.strip_prefix("part") ?? word.strip_prefix("pt") ?? word.clone()
+        if suffix || bracket || num != word {
+            part = match num {
+                "one" | "i" => 1, "two" | "ii" => 2, "three" | "iii" => 3,
+                _ => std.num.parse_i64(num) ?? 0
+            }
+            if part > 0 {
+                let _ = parts.pop() ?? ""
+                if suffix { let _ = parts.pop() ?? "" }
+            }
+        }
+    }
+    TitleKey { name: std.text.join(parts," "),part }
+}
+
+priv fn candidates_for_season(payload: str, season: i64, ordered: bool) -> Vec<Candidate> {
+    let entries = wire.field(payload,"episodes")
+    if ordered {
+        let matched = false
+        for group in wire.elements(wire.field(payload,"groups")) {
+            if (wire.number(group,"order",wire.MAX_INT) ?? -1) != season { continue }
+            if matched { return [] }
+            matched = true
+            entries = wire.field(group,"episodes")
+        }
+        if !matched { return [] }
+    }
+    let candidates: Vec<Candidate> = []
+    for episode in wire.elements(entries) {
+        let n = wire.number(episode,"episode_number",wire.MAX_INT) ?? { continue }
+        let position = if ordered { (wire.number(episode,"order",wire.MAX_INT) ?? { continue })+1 } else { n }
+        let source = if ordered { wire.number(episode,"season_number",wire.MAX_INT) ?? { continue } } else { season }
+        candidates.push(Candidate { position,season: source,episode: n,key: episode_key(wire.text(episode,"name")) })
+    }
+    candidates.sort_by(|a: Candidate,b: Candidate| -> std.Ordering { a.position.cmp(b.position) })
+    candidates
+}
+
+priv fn title_matches(label: str, options: Vec<Candidate>) -> Vec<Candidate> {
+    let key = episode_key(label)
+    if key.name.is_empty() { return [] }
+    let result: Vec<Candidate> = []
+    let previous = -1i64
+    for option in options {
+        if key.name != option.key.name || key.part > 0 && option.key.part > 0 && key.part != option.key.part { continue }
+        if result.len() >= 10 || (previous >= 0 && previous+1 != option.position) { return [] }
+        result.push(option.clone())
+        previous = option.position
+    }
+    result
+}
+
+priv fn place_episode(title: str, first: i64, last: i64, others: Vec<str>, options: Vec<Candidate>) -> Placement {
+    let named = title_matches(title,options)
+    if !named.is_empty() {
+        let agrees = named.len().to_i64() == last-first+1 && named[0].position == first
+        return Placement { episodes: named,confidence: if agrees { 95 } else { 90 } }
+    }
+    if first < 0 || last < first || last-first >= 10 { return Placement {} }
+    for other in others {
+        let matches = title_matches(other,options)
+        for option in matches {
+            if first <= option.position && option.position <= last { return Placement {} }
+        }
+    }
+    let found: Vec<Candidate> = []
+    for n in first..last+1 {
+        let unique = false
+        for option in options {
+            if option.position == n {
+                if unique { return Placement {} }
+                unique = true
+                found.push(option.clone())
+            }
+        }
+        if !unique { return Placement {} }
+    }
+    Placement { episodes: found,confidence: if title.is_empty() { 95 } else { 80 } }
+}
+
+priv fn match_episode(conn: db.Connection, item: db.Row, candidates: Vec<Candidate>) -> Placement needs { db.Native } fails { wire.Error } {
+    let name = media_name("shows",item.get("relative_path"))
+    let others: Vec<str> = []
+    if title_matches(name.episode_title,candidates).is_empty() {
+        let paths = conn.values("""
+            SELECT o.relative_path FROM catalog_items i JOIN catalog_item_origins o ON o.item_id=i.id
+            WHERE i.parent_id=? AND i.kind='episode' AND i.id<>?
+        """,[item.get("parent_id"),item.get("id")])?
+        for path in paths { others.push(media_name("shows",path).episode_title.clone()) }
+    }
+    let first = if item.has("index_number") { item.int("index_number") } else { -1 }
+    let last = if item.has("index_number_end") { item.int("index_number_end") } else { first }
+    place_episode(name.episode_title,first,last,others,candidates)
+}

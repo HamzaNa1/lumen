@@ -1,0 +1,11 @@
+namespace client
+
+test "download cleanup takes the earliest applicable date and never removes a kept copy" {
+    let settings = wire.DownloadSettings {}.patch(r#"{"streamingCache":"medium","removeUnopenedAfter":"30d"}"#)?
+    assert due_at(settings,true,10,5,11,45) == 0
+    assert due_at(settings,false,10,5,11,45) == 86400010
+    assert due_at(settings,false,0,5,11,45) == 2592000045
+    assert due_at(settings,false,0,5,11,0) == 2592000011
+    assert settings.budget() == 1610612736
+    assert !(try settings.patch(r#"{"minimumFreeSpacePercent":4}"#)).is_ok()
+}

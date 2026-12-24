@@ -1,0 +1,34 @@
+namespace server
+
+test "a full media peer table leaves the API and viewer quotas available" {
+    provide { std.sys.Host } {
+        let state = State { config:config(true)?,started:0,limits:limits()? }
+        for i in 0..10000 {
+            assert enter_media(mut state.limits.peers,"$i",600,1,1,0) == 0
+            release(mut state.limits.peers,"$i")
+        }
+        assert enter_api(mut state,"viewer",false,false,0) == 0
+        assert enter_api(mut state,"viewer",true,false,0) == 0
+        assert enter_media(mut state.limits.users,"viewer",600,1,1,0) == 0
+        assert enter_media(mut state.limits.peers,"overflow",600,1,1,0) == 60
+        assert enter_media(mut state.limits.peers,"overflow",600,1,1,120000) == 0
+    }
+}
+
+test "active grants survive a sweep and idle buckets retain their refill debt" {
+    provide { std.sys.Host } {
+        let table = limiter()?
+        assert enter_media(mut table,"active",600,1,1,0) == 0
+        for _ in 0..4 {
+            assert enter_media(mut table,"limited",1,4,1,0) == 0
+            release(mut table,"limited")
+        }
+        assert enter_media(mut table,"limited",1,4,1,500) == 60
+        assert enter_media(mut table,"active",600,1,1,120000) == 1
+        assert table.entries.len() == 2
+        release(mut table,"active")
+        assert enter_media(mut table,"limited",1,4,1,120000) == 0
+        assert enter_media(mut table,"limited",1,4,2,120000) == 0
+        assert enter_media(mut table,"limited",1,4,3,120000) == 60
+    }
+}

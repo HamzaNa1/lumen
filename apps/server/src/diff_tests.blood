@@ -1,0 +1,63 @@
+namespace server
+
+priv fn sample(path: str, root: str, device: str) -> File {
+    File { path: path.clone(), root: root.clone(), relative: "Film.mp4", size: 33, modified: 8, device: device.clone(), inode: "42" }
+}
+
+test "moves preserve identity only for files missing from a confirmed readable root" {
+    provide { db.Native, std.sys.Host } {
+        let a = Source { id: "a", file: sample("/a/x","a","1"), available: true, unavailable: false, incomplete: false }
+        for reason in ["UNAVAILABLE","EMPTY",""] {
+            let plan = diff([Observation { root: "a", reason: reason.clone() },Observation { root: "b", files: [sample("/b/y","b","1")] }],[a.clone()],9,false,true)?
+            assert plan.stats.missing == 0 && plan.changes.len() == 1
+            if reason == "" { assert plan.stats.moved == 1 && plan.changes[0].id == "a" && plan.stats.skipped == 1 }
+            else { assert plan.stats.new == 1 && plan.stats.probesEnqueued == 1 }
+        }
+        let untouched = diff([Observation { root: "a", blocked: ["/a"] }],[a.clone()],9,false,true)?
+        assert !untouched.changed && untouched.incomplete == 1
+    }
+}
+
+test "a watcher leaves incomplete ingest alone until a manual scan, and the path beats a hard link" {
+    provide { db.Native, std.sys.Host } {
+        let a = Source { id: "a", file: sample("/a/x","a","1"), available: true, unavailable: false, incomplete: true }
+        let plan = diff([Observation { root: "a", files: [a.file.clone()] }],[a.clone()],9,false,false)?
+        assert !plan.changed && plan.stats.skipped == 1
+        let user = diff([Observation { root: "a", files: [sample("/a/y","a","1"),a.file.clone()] }],[a.clone()],9,false,true)?
+        assert user.stats.probesEnqueued == 2 && user.stats.new == 1 && user.stats.unchanged == 1
+        assert user.changes[1].id == "a"
+    }
+}
+
+test "the watcher matches paths before hard links, including a same-root legacy rename" {
+    provide { db.Native,std.sys.Host } {
+        let first = Source { id:"1",file:sample("/a/film","a","1"),available:true,unavailable:false,incomplete:false }
+        let second = first.clone()
+        second.id = "2"
+        second.file.path = "/a/second"
+        let third = first.clone()
+        third.id = "3"
+        third.file.path = "/a/third"
+        let renamed = sample("/a/renamed","a","1")
+        let root = Observation { root:"a",files:[renamed.clone(),first.file.clone()] }
+        let links = diff([root],[third,first.clone(),second],2,false,false)?
+        assert links.changes.len() == 1 && links.changes[0].id == "2" && !links.changes[0].probe
+        assert links.missing.len() == 1 && links.missing[0].id == "3"
+        let legacy = first.clone()
+        legacy.file.device = ""
+        let same = diff([Observation { root:"a",files:[renamed] }],[legacy.clone()],2,false,false)?
+        assert same.stats.moved == 1 && same.stats.probesEnqueued == 0 && same.stats.missing == 0 && same.changes[0].write
+        let other = diff([Observation { root:"a" },Observation {root:"b",files:[sample("/b/new","b","1")]}],[legacy],2,false,false)?
+        assert other.stats.new == 1 && other.stats.missing == 1 && other.stats.probesEnqueued == 1
+        let device = diff([Observation { root:"a",files:[sample("/a/reused","a","2")] }],[first.clone()],2,false,false)?
+        assert device.stats.new == 1 && device.stats.missing == 1 && device.stats.moved == 0
+        let replacement = first.file.clone()
+        replacement.inode = "23"
+        let changed = diff([Observation { root:"a",files:[replacement] }],[first.clone()],2,false,false)?
+        assert changed.stats.changed == 1 && changed.stats.probesEnqueued == 1 && changed.stats.new == 0
+        let full = diff([Observation { root:"a",files:[first.file.clone()] }],[first.clone()],2,true,true)?
+        assert full.stats.unchanged == 1 && full.stats.probesEnqueued == 1
+        let missing = diff([Observation {root:"a"}],[first],2,false,false)?
+        assert missing.stats.missing == 1 && missing.stats.probesEnqueued == 0
+    }
+}

@@ -1,0 +1,248 @@
+namespace qa
+
+priv const INFO_PANEL:str = "internal:role=complementary[name=\"Playback info\"s]"
+priv const VIDEO_TIMELINE:str = "internal:role=slider[name=\"Playback position\"s]"
+
+priv fn open_browser_at(mut d:pw.Driver, lab:Lab, origin:str) -> pw.Page needs { std.sys.Clock } fails { wire.Error } {
+    let browser = d.browser(lab.config.project,"{}")?
+    let context = d.context(browser,"{}")?
+    let p = d.tab(context)?
+    d.go(p,"${origin}web/")?
+    sign_in(mut d,p,ADMIN,false)?
+    p
+}
+
+priv fn open_titles(mut d:pw.Driver, p:pw.Page, origin:str, lib:Library, titles:Vec<str>) needs { std.sys.Clock } fails { wire.Error } {
+    d.go(p,"${origin}web/library/${lib.id}")?
+    for title in titles { d.click(p,pw.first(pw.button("Play $title")))? }
+}
+
+priv fn open_movie(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library) needs { std.sys.Clock } fails { wire.Error } {
+    open_titles(mut d,p,lab.origin,movies,["Film"])?
+    playing(mut d,p)?
+}
+
+priv fn show_options(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.pointer(p,300,300)?
+    let selector = pw.button("Playback settings")
+    if d.attribute(p,selector,"aria-expanded")? != "true" { d.click(p,selector)? }
+}
+
+priv fn open_info(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    show_options(mut d,p)?
+    d.activate(p,"Playback info")?
+    d.visible(p,pw.first(within(INFO_PANEL,"dl")))?
+}
+
+priv fn info_value(label:str) -> str {
+    within(within(INFO_PANEL,pw.has("dl > div",pw.text(label))),"dd")
+}
+
+priv fn fullscreen(mut d:pw.Driver, p:pw.Page, yes:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    while (d.evaluate(p,pw.global().pass("Boolean",pw.document().get("fullscreenElement")))? == "true") != yes {
+        pending(end,"fullscreen = $yes")?
+    }
+    let toggle = if yes { "Exit fullscreen" } else { "Enter fullscreen" }
+    d.exact_count(p,"button[aria-label='$toggle']",1)?
+}
+
+priv fn seek_start(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.press(p,VIDEO_TIMELINE,"Home")?
+    wait_position(mut d,p,0.0,0.01)?
+    wait_video(mut d,p,"paused","true")?
+}
+
+priv fn browser_report(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film (2019).mp4"])?
+    let p = logged_browser(mut d,lab)?
+    open_movie(mut d,lab,p,movies)?
+    probe_browser(mut d,p,"silence")?
+    d.fire(p,pw.dom("video"),pw.construct("Event",["\"waiting\""]))?
+    d.attribute_is(p,MEDIA_PLAYER,"data-status","buffering")?
+    probe_browser(mut d,p,"timeupdate")?
+    d.attribute_is(p,MEDIA_PLAYER,"data-status","ready")?
+    probe_browser(mut d,p,"release")?
+    check(video_property(mut d,p,"src")?.contains("grant="),"Missing scoped grant.")?
+    for property in [pw.global().get("location").get("href"),pw.global().get("localStorage"),pw.global().get("sessionStorage")] {
+        check(!d.evaluate(p,property)?.contains("grant"),"The viewer’s grant escaped the media element.")?
+    }
+    pause_video(mut d,p)?
+    d.visible(p,"internal:text=/^Ends at [0-9]{1,2}:[0-9]{2}/")?
+    d.exact_count(p,pw.button("Next episode"),0)?
+    for yes in [true,false] { d.key(p,"f")?; fullscreen(mut d,p,yes)? }
+    d.focus(p,pw.role("slider","Volume"))?
+    d.key(p,"Home")?
+    wait_video(mut d,p,"volume","0")?
+    d.key(p,"End")?
+    wait_video(mut d,p,"volume","1")?
+    open_info(mut d,p)?
+    d.contains(p,INFO_PANEL,"Video resolution")?
+    d.text_is(p,info_value("Play method"),"Direct play")?
+    d.text_like(p,info_value("Buffered ahead"),"^([0-9]+[.][0-9] s|To the end)$")?
+    d.exact_count(p,within(INFO_PANEL,pw.role("heading","Sync")),0)?
+    probe_browser(mut d,p,"clipboard")?
+    d.click(p,within(INFO_PANEL,pw.button("Copy playback info")))?
+    d.visible(p,within(INFO_PANEL,pw.button("Copied playback info")))?
+    let copied = std.json.decode<str>(d.evaluate(p,pw.global().get("__lumenCopy"))?) ?? ""
+    check(copied.contains("  Play method: Direct play"),"Missing play method in report.")?
+    for value in ["Player: HTML video player","Player dimensions: ","Stream type: Video","Video resolution: 640","Original media info","Bitrate: ","Audio: "] {
+        check(copied.contains(value),"Missing $value in playback diagnostics. $copied")?
+    }
+    let metric = pw.dom("video").method("getVideoPlaybackQuality",[]).get("droppedVideoFrames")
+    check(copied.contains("Dropped frames: ${d.evaluate(p,metric)?}"),"The report did not use this player’s frame counters.")?
+    let session = d.inner(p,info_value("Session ID"))?
+    check(wire.uuid(session) && copied.contains("  Session ID: $session"),"Missing session in report.")?
+    check(!copied.contains("grant") && !copied.contains("http://") && !copied.contains("https://"),"The report exposed a media URL.")?
+    d.screenshot(p,"${lab.config.artifacts}/report.png")?
+    d.pointer(p,310,310)?
+    back_to_library(mut d,p)?
+    d.exact_count(p,"video",0)?
+    d.close(p.context)?
+}
+
+priv fn buffered_seek(mut d:pw.Driver, lab:Lab) needs { std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Random,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let movies = if lab.config.project == "webkit" {
+        // GStreamer probes the whole MP4 before it plays. Hold the second four-second piece instead.
+        let lib = quality_movie(mut d,lab,token,false)?
+        let rules:Vec<str> = []
+        for i in 1..10 { rules.push("{\"prefix\":\"$MEDIA_PREFIX\",\"contains\":\"/$i.ts?\",\"action\":\"hold\"}") }
+        set_rules(edge,rules)?
+        lib
+    } else {
+        let lib = library(mut d,lab,token,"movies",[])?
+        let file = std.path.join(lib.path,"Film.mp4")
+        ffmpeg(["-f","lavfi","-i","testsrc2=size=1280x720:rate=24","-f","lavfi","-i","sine=frequency=440:sample_rate=48000",
+            "-t","40","-c:v","libx264","-preset","ultrafast","-c:a","aac","-movflags","+faststart"],file)?
+        let _ = scan(mut d,lab,token,lib)?
+        let size = (std.sys.Fs.lstat(file) ?? { fail wire.bad("Cannot stat buffering fixture.") }).len
+        network(edge,"""
+            {"block":[{"prefix":"$MEDIA_PREFIX","method":"GET","untilByte":${size/10}}]}
+            """)?
+        lib
+    }
+    errdefer {
+        let diagnostic = snapshot(edge) ?? "{}"
+        let traffic:Vec<str> = []
+        for record in wire.elements(wire.field(diagnostic,"requests")) {
+            let path = wire.text(record,"path")
+            if !path.starts_with(MEDIA_PREFIX) { continue }
+            let method = if path.contains("transcode=1") { "converted" } else if path.contains("adaptive") { "adaptive" } else { "direct" }
+            traffic.push("$method ${wire.text(record,"range")}")
+        }
+        let _ = try host.write("${lab.config.artifacts}/proxy.json",wire.extend(omit(diagnostic,["requests"]),"\"traffic\":${std.json.encode(traffic)}"))
+    }
+    let p = open_browser_at(mut d,lab,edge.origin)?
+    open_titles(mut d,p,edge.origin,movies,["Film"])?
+    playing(mut d,p)?
+    pause_video(mut d,p)?
+    seek_start(mut d,p)?
+    open_info(mut d,p)?
+    let buffered = info_value("Buffered ahead")
+    d.text_like(p,buffered,"^([1-9][0-9]*[.][0-9]|0[.][1-9]) s$")?
+    probe_browser(mut d,p,"buffer")?
+    d.pointer(p,300,300)?
+    d.key(p,"ArrowRight")?
+    d.text_like(p,pw.first(".media-player-time"),"^0:1[0-9]$")?
+    d.text_is(p,buffered,"0.0 s")?
+    let samples = std.json.decode<Vec<str>>(d.evaluate(p,pw.global().get("__lumenBuffer"))?) ?? []
+    let n = 0u64
+    for sample in samples {
+        if sample.starts_with("0:1") {
+            check(sample.ends_with(" 0.0 s"),"Stale buffer after seek. $sample")?
+            n += 1
+        }
+    }
+    check(n > 0,"No updates observed in playback info.")?
+    network(edge,r#"{"block":[],"rules":[]}"#)?
+    d.close(p.context)?
+}
+
+priv fn chapter_controls(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Plain.mp4"])?
+    let webm = lab.config.project != "chromium"
+    let ext = if webm { "webm" } else { "mp4" }
+    chapter_file(lab,std.path.join(movies.path,"Film.$ext"),"tests/fixtures/playback.$ext")?
+    let _ = scan(mut d,lab,token,movies)?
+    let p = logged_browser(mut d,lab)?
+    let next = pw.button("Next chapter")
+    let previous = pw.button("Previous chapter")
+    open_titles(mut d,p,lab.origin,movies,["Plain"])?
+    playing(mut d,p)?
+    d.visible(p,pw.button("Pause playback"))?
+    d.exact_count(p,next,0)?
+    d.exact_count(p,previous,0)?
+    open_movie(mut d,lab,p,movies)?
+    pause_video(mut d,p)?
+    for seconds in [5.0f64,12.0] { d.click(p,next)?; wait_position(mut d,p,seconds,0.4)? }
+    d.enabled(p,next,false)?
+    for seconds in [5.0f64,0.0] { d.click(p,previous)?; wait_position(mut d,p,seconds,0.4)? }
+    d.enabled(p,previous,false)?
+    d.enabled(p,next,true)?
+    d.close(p.context)?
+}
+
+priv fn volume_is(mut d:pw.Driver, p:pw.Page, target:i64, muted:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let volume = std.num.parse_f64(video_property(mut d,p,"volume")?) ?? -1.0
+        let silent = video_property(mut d,p,"muted")? == "true"
+        if (volume*100.0).round().to_i64() == target && silent == muted { break }
+        pending(end,"volume $target (muted $muted) received $volume (muted $silent)")?
+    }
+}
+
+priv fn set_volume(mut d:pw.Driver, p:pw.Page, target:i64) needs { std.sys.Clock } fails { wire.Error } {
+    d.fill(p,pw.label("Volume"),"$target")?
+    volume_is(mut d,p,target,false)?
+}
+
+priv fn season_example() -> Vec<str> {
+    ["Serial/Season 1/Serial S01E01 - Pilot.mp4","Serial/Season 1/Serial S01E02-E03 - Together.mp4",
+        "Serial/Season 1/Serial S01E03 - Overlap.mp4","Serial/Season 2/Serial S02E01 - Return.mp4"]
+}
+
+priv fn volume_memory(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Fs,std.sys.Random } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let shows = library(mut d,lab,token,"shows",season_example())?
+    let p = logged_browser(mut d,lab)?
+    d.visible(p,pw.link("shows"))?
+    d.routes(p,[pw.Rule {exact:"/api/v1/libraries",count:1}])?
+    web_route(mut d,lab,p,"/library/${shows.id}")?
+    let names = d.hold_request(p,"")?
+    let (x,y) = center(mut d,p,".media-card-play[aria-label='Play Serial']")?
+    d.pointer(p,x,y)?
+    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.release(names)?
+    d.text_is(p,".page-header h1","shows")?
+    d.routes(p,[])?
+    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    d.activate(p,"Play Season 1")?
+    d.activate(p,"Play Pilot")?
+    playing(mut d,p)?
+    pause_video(mut d,p)?
+    set_volume(mut d,p,30)?
+    open_movie(mut d,lab,p,movies)?
+    pause_video(mut d,p)?
+    set_volume(mut d,p,80)?
+    open_titles(mut d,p,lab.origin,shows,["Serial","Season 2","Return"])?
+    playing(mut d,p)?
+    pause_video(mut d,p)?
+    volume_is(mut d,p,30,false)?
+    open_titles(mut d,p,lab.origin,shows,["Serial","Season 1","Together"])?
+    playing(mut d,p)?
+    pause_video(mut d,p)?
+    d.activate(p,"Next episode")?
+    playing(mut d,p)?
+    d.contains(p,MEDIA_PLAYER,"Return")?
+    d.reload(p)?
+    open_movie(mut d,lab,p,movies)?
+    volume_is(mut d,p,80,false)?
+    d.close(p.context)?
+}

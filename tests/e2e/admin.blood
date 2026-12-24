@@ -1,0 +1,198 @@
+namespace qa
+
+priv fn server_health(mut d:pw.Driver, lab:Lab, token:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    get(mut d,lab,token,"/admin/health")?
+}
+
+priv fn devices(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let user = create_viewer(mut d,lab,token,"viewer","{}")?
+    let first = login(mut d,lab,"viewer")?
+    let second = login(mut d,lab,"viewer")?
+    let _ = status(mut d,lab,"","GET","/admin/health","",401)?
+    let _ = status(mut d,lab,first,"GET","/admin/health","",403)?
+    expect_json(server_health(mut d,lab,token)?,r#"{"folders":[],"scans":[],"playback":[],"devices":[]}"#)?
+    {
+        let a = join_socket(lab,first,"{}")?
+        defer disconnect_watch(move a)
+        let b = join_socket(lab,first,"{}")?
+        defer disconnect_watch(move b)
+        let device = only(wire.field(server_health(mut d,lab,token)?,"devices"))?
+        expect_json(device,r#"{"viewer":"viewer","device":"Lumen test device","platform":"desktop"}"#)?
+        check(!wire.text(device,"id").is_empty() && wire.integer(device,"lastSeenAtMs") > 0,"Missing active device details.")?
+    }
+    let end = pw.deadline(pw.TIMEOUT)
+    while wire.field(server_health(mut d,lab,token)?,"devices") != "[]" { pending(end,"disconnected devices to clear")? }
+    let current = join_socket(lab,second,"{}")?
+    defer disconnect_watch(move current)
+    let path = "/users/$user"
+    let accounts = get(mut d,lab,token,"$path/devices")?
+    let logins = get(mut d,lab,token,"$path/sessions")?
+    check(wire.elements(logins).len() == 2 && wire.elements(accounts).len() == 2,"Device and session counts differ.")?
+    for entry in wire.elements(accounts) { expect_json(entry,"{\"userId\":\"$user\",\"platform\":\"desktop\"}")? }
+    for suffix in ["devices","sessions"] { let _ = status(mut d,lab,first,"GET","$path/$suffix","",403)? }
+    let _ = status(mut d,lab,token,"PATCH","$path/devices",r#"{"isActive":false}"#,404)?
+    for suffix in ["/devices/extra","//devices","/sessions/"] { let _ = status(mut d,lab,token,"GET","$path$suffix","",404)? }
+    let active = found(logins,"id",session_id(second)?)?
+    let old = found(logins,"id",session_id(first)?)?
+    let _ = status(mut d,lab,token,"DELETE","/devices/${wire.text(old,"deviceId")}/extra","",404)?
+    let _ = get(mut d,lab,first,"/auth/me")?
+    let _ = api(mut d,lab,token,"DELETE","/devices/${wire.text(old,"deviceId")}","")?
+    let _ = status(mut d,lab,first,"GET","/auth/me","",401)?
+    let _ = get(mut d,lab,second,"/auth/me")?
+    let _ = api(mut d,lab,token,"DELETE","/auth/sessions/${id_of(active)?}","")?
+    let _ = status(mut d,lab,second,"GET","/auth/me","",401)?
+    expect_json(server_health(mut d,lab,token)?,r#"{"devices":[]}"#)?
+    edit_user(mut d,lab,token,user,r#"{"displayName":"Renamed","isActive":false}"#)?
+    let _ = status(mut d,lab,"","POST","/auth/login",credentials("viewer",uuid()?),401)?
+    expect_json(found(get(mut d,lab,token,"/users")?,"id",user)?,r#"{"displayName":"Renamed","isActive":false}"#)?
+}
+
+priv fn health(mut d:pw.Driver, mut lab:Lab) needs { db.Native,std.sys.Process, std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let item = item_id(mut d,lab,token,lib,"Film")?
+    let _ = status(mut d,lab,token,"PATCH","/items/$item/metadata/extra",r#"{"title":"Unexpected edit"}"#,404)?
+    let _ = status(mut d,lab,token,"PUT","/items/$item/favorite/extra",r#"{"favorite":true}"#,404)?
+    let session = play(mut d,lab,token,item)?
+    let snapshot = server_health(mut d,lab,token)?
+    let playback = only(wire.field(snapshot,"playback"))?
+    expect_json(playback,r#"{"viewer":"admin","device":"Lumen test device","platform":"desktop","title":"Film","state":"paused"}"#)?
+    check(number(playback,"key") >= 0.0 && number(playback,"lastSeenAtMs") > 0.0,"Missing playback key or heartbeat.")?
+    let id = wire.text(session,"sessionId")
+    for secret in [token.clone(),id.clone(),wire.text(session,"grantToken"),wire.text(session,"streamUrl"),session_id(token)?] {
+        check(!snapshot.contains(secret),"Health exposed a session or media credential.")?
+    }
+    advance(mut lab,61000)?
+    expect_json(server_health(mut d,lab,token)?,r#"{"playback":[]}"#)?
+    let path = "/playback/sessions/$id"
+    let _ = post(mut d,lab,token,"$path/heartbeat",client.heart_json(item,"playing"))?
+    expect_json(server_health(mut d,lab,token)?,r#"{"playback":[{"state":"playing"}]}"#)?
+    let _ = api(mut d,lab,token,"DELETE",path,"")?
+    expect_json(server_health(mut d,lab,token)?,r#"{"playback":[]}"#)?
+
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let scan = only(wire.field(snapshot,"scans"))?
+    let counts = wire.field(scan,"stats")
+    expect_json(counts,r#"{"new":1,"discovered":1,"probesEnqueued":1}"#)?
+    let run = id_of(scan)?
+    for invalid in [r#"{"new":1}"#,wire.overlay(counts,r#"{"skipped":-1}"#),"broken"] {
+        conn.run("UPDATE scan_runs SET stats_json=? WHERE id=?",[invalid.clone(),run.clone()])?
+        let current = server_health(mut d,lab,token)?
+        check(wire.health(current).is_some(),"Invalid scan statistics prevented the rest of the health report from loading.")?
+        expect_json(only(wire.field(current,"scans"))?,r#"{"stats":null}"#)?
+    }
+    let _ = status(mut d,lab,token,"GET","/scans/$run","",500)?
+    conn.run("UPDATE scan_runs SET stats_json=? WHERE id=?",[wire.extend(counts,r#""futureCounter":2"#),run])?
+    let later = server_health(mut d,lab,token)?
+    expect_json(wire.field(only(wire.field(later,"scans"))?,"stats"),counts)?
+    conn.script("ALTER TABLE server_identity RENAME TO unavailable_identity")?
+    expect_json(request(mut d,lab,"GET","health/live",[],200)?.json()?,r#"{"status":"ok"}"#)?
+    for route in ["health/ready","ready"] {
+        expect_json(request(mut d,lab,"GET",route,[],503)?.json()?,r#"{"status":"not_ready"}"#)?
+    }
+    conn.script("ALTER TABLE unavailable_identity RENAME TO server_identity")?
+    expect_json(request(mut d,lab,"GET","health/ready",[],200)?.json()?,r#"{"status":"ready"}"#)?
+}
+
+priv fn edit_libraries(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",[])?
+    let path = "/libraries/${lib.id}"
+    let body = r#"{"kind":"shows","name":" Series ","slug":"series"}"#
+    expect_json(api(mut d,lab,token,"PATCH",path,body)?,r#"{"kind":"shows","name":"Series"}"#)?
+    let file = media(lab,lib,"Show/Season 1/Show S01E01.mp4")?
+    let _ = scan(mut d,lab,token,lib)?
+    let _ = status(mut d,lab,token,"PATCH",path,r#"{"kind":"music","name":"Must roll back"}"#,409)?
+    expect_json(found(get(mut d,lab,token,"/admin/libraries")?,"id",lib.id)?,r#"{"kind":"shows","name":"Series"}"#)?
+    let nested = std.path.join(lib.path,"nested")
+    host.ensure_dir(nested)?
+    let cache = std.path.join(lab.config.root,"data/artwork/new")
+    host.ensure_dir(cache)?
+    for folder in [lib.path.clone(),nested,std.path.join(lib.path,"missing"),file,cache] {
+        let input = "{\"id\":\"${uuid()?}\",\"libraryId\":\"${lib.id}\",\"path\":${wire.quote(folder)},\"priority\":0}"
+        let _ = status(mut d,lab,token,"POST","$path/roots",input,409)?
+    }
+    let _ = api(mut d,lab,token,"PATCH",path,r#"{"isEnabled":false}"#)?
+    let _ = status(mut d,lab,token,"POST","/scans",scan_request(lib,"full"),409)?
+    let _ = api(mut d,lab,token,"PATCH",path,r#"{"isEnabled":true}"#)?
+    let _ = scan(mut d,lab,token,lib)?
+    let _ = only(get(mut d,lab,token,"$path/roots")?)?
+}
+
+priv fn list_dir(mut d:pw.Driver, lab:Lab, token:str, path:str, code:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let query = if path.is_empty() { "" } else { "?path=${wire.component(path)}" }
+    status(mut d,lab,token,"GET","/admin/directories$query","",code)?
+}
+
+priv fn directory_browse(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let base = std.path.join_in(std.path.host_flavor(),lab.config.root,"browse")
+    let movies = std.path.join_in(std.path.host_flavor(),base,"Movies")
+    let shows = std.path.join_in(std.path.host_flavor(),base,"Shows")
+    let folder = std.path.join_in(std.path.host_flavor(),movies,"Film (2020)")
+    let _ = copy_fixture(movies,"Loose.mp4","playback.mp4")?
+    let _ = copy_fixture(folder,"Film.mp4","playback.mp4")?
+    host.write(std.path.join_in(std.path.host_flavor(),movies,"notes.txt"),"Not playable")?
+    host.ensure_dir(shows)?
+    host.ensure_dir(std.path.join_in(std.path.host_flavor(),base,".hidden"))?
+    let locked = std.path.join_in(std.path.host_flavor(),base,"locked")
+    std.sys.Fs.create_dir_mode(locked,0) ?? { fail wire.bad("Cannot create restricted folder.") }
+    if host.windows() { host.run(["icacls.exe",locked.clone(),"/deny","*S-1-1-0:(RD)"])? }
+    defer {
+        if host.windows() { host.run(["icacls.exe",locked.clone(),"/remove:d","*S-1-1-0"]) ?? () }
+        else { host.run(["chmod","0700",locked.clone()]) ?? () }
+    }
+    let top = list_dir(mut d,lab,token,base,200)?
+    expect_json(top,"""
+        {"path":${wire.quote(base)},"parent":${wire.quote(lab.config.root)},
+        "directories":[{"name":"Movies","path":${wire.quote(movies)}},{"name":"Shows","path":${wire.quote(shows)}}],
+        "files":[],"truncated":false,"overlaps":null}
+        """)?
+    let trail = wire.elements(wire.field(top,"trail"))
+    check(!trail.is_empty() && wire.text(trail[trail.len()-1],"path") == base && wire.text(trail[0],"path") == "/","Incomplete breadcrumb trail.")?
+    let loose = only(wire.field(list_dir(mut d,lab,token,movies,200)?,"files"))?
+    expect_json(loose,r#"{"name":"Loose.mp4","kind":"video"}"#)?
+    check(wire.integer(loose,"size") > 0,"Folder listing omitted movie size.")?
+    let home = list_dir(mut d,lab,token,"",200)?
+    check(wire.text(home,"home") == wire.text(home,"path") && wire.text(home,"path") == lab.config.root,"Wrong starting directory.")?
+    let _ = list_dir(mut d,lab,token,"relative/path",400)?
+    let _ = list_dir(mut d,lab,token,"$base/missing",404)?
+    let _ = list_dir(mut d,lab,token,locked,409)?
+    let _ = create_viewer(mut d,lab,token,"viewer","{}")?
+    let viewer = login(mut d,lab,"viewer")?
+    let _ = list_dir(mut d,lab,viewer,base,403)?
+    let lib = Library {id:uuid()?,root:uuid()?,name:"Movies",path:movies.clone()}
+    let create = """
+    {"id":"${lib.id}","name":"Movies","slug":"movies","kind":"movies","root":{"id":"${lib.root}","path":${wire.quote(movies)}}}
+    """
+    let _ = status(mut d,lab,token,"POST","/libraries",create,201)?
+    let path = "/libraries/${lib.id}/roots"
+    expect_json(get(mut d,lab,token,path)?,"[{\"id\":\"${lib.root}\",\"path\":${wire.quote(movies)}}]")?
+    expect_json(list_dir(mut d,lab,token,base,200)?,"""
+        {"overlaps":{"rootId":"${lib.root}","libraryId":"${lib.id}","libraryName":"Movies"}}
+        """)?
+    let overlap = uuid()?
+    let overlapping = """
+    {"id":"$overlap","name":"Everything","slug":"everything","root":{"id":"${uuid()?}","path":${wire.quote(base)}}}
+    """
+    let _ = status(mut d,lab,token,"POST","/libraries",overlapping,409)?
+    check(!get(mut d,lab,token,"/admin/libraries")?.contains(overlap),"Failed root left a library behind.")?
+    let _ = scan(mut d,lab,token,lib)?
+    check(wire.elements(items(mut d,lab,token,lib)?).len() == 2,"Initial folder scan missed a movie.")?
+    let other = library(mut d,lab,token,"shows",[])?
+    let replacement = uuid()?
+    let wrong = """
+    {"id":"$replacement","libraryId":"${lib.id}","path":${wire.quote(shows)},"priority":0,"replacesRootId":"${other.root}"}
+    """
+    let _ = status(mut d,lab,token,"POST",path,wrong,404)?
+    let right = wire.overlay(wrong,"{\"path\":${wire.quote(folder)},\"replacesRootId\":\"${lib.root}\"}")
+    let _ = status(mut d,lab,token,"POST","$path/extra",right,404)?
+    let _ = status(mut d,lab,token,"DELETE","/admin/libraries","",404)?
+    let _ = status(mut d,lab,token,"POST",path,right,201)?
+    expect_json(get(mut d,lab,token,path)?,"[{\"id\":\"$replacement\",\"path\":${wire.quote(folder)}}]")?
+    expect_json(items(mut d,lab,token,lib)?,"[]")?
+    let _ = scan(mut d,lab,token,lib)?
+    let _ = only(items(mut d,lab,token,lib)?)?
+}

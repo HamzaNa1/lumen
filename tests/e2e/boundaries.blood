@@ -1,0 +1,203 @@
+namespace qa
+
+priv fn desktop_request(mut d:pw.Driver, p:pw.Page, method:str, path:str, input:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.evaluate(p,pw.global().get("lumen").method("request",["1000000",wire.quote(method),wire.quote(path),wire.quote(input)]))?
+}
+
+priv fn login_input(origin:str) -> str {
+    "{\"origin\":${wire.quote(origin)},\"username\":\"$ADMIN\",\"password\":\"$SECRET\"}"
+}
+
+priv fn api_versions(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = d.launch(desktop_options(lab,"versions")?)?
+    let p = app.main
+    d.visible(p,pw.button("Continue"))?
+    let url = wire.quote(edge.origin)
+    let info = get(mut d,lab,"","/server")?
+    for bad in ["http://user:secret@localhost","${lab.origin}unexpected"] {
+        check((try d.ipc(p,"accounts","discoverServer",[wire.quote(bad)])) is .Err(_),"Accepted an invalid server origin.")?
+    }
+    for version in ["1.4.2","2.0.0","1.01.0","1.0","1.0.0-dev",""] {
+        let data = wire.overlay(info,"{\"apiVersion\":\"$version\"}")
+        set_rules(edge,[fixture_rule("/api/v1/server",200,data)])?
+        if version == "1.4.2" {
+            let compatible = d.ipc(p,"accounts","discoverServer",[url.clone()])?
+            expect_json(compatible,r#"{"setupRequired":true,"identity":{"apiVersion":"1.4.2"}}"#)?
+        } else {
+            check((try d.ipc(p,"accounts","discoverServer",[url.clone()])) is .Err(_),"Accepted incompatible API $version.")?
+            check((try d.ipc(p,"accounts","connect",[login_input(edge.origin)])) is .Err(_),"Connected to an incompatible server.")?
+        }
+    }
+    check(requests_since(snapshot(edge)?,"/api/v1/auth/register").is_empty(),"Posted credentials before API version validation.")?
+    let legacy = fixture_rule("/api/v1/server",200,omit(info,["capabilities","setupRequired"]))
+    set_rules(edge,[legacy.clone()])?
+    expect_json(d.ipc(p,"accounts","discoverServer",[url.clone()])?,r#"{"setupRequired":true}"#)?
+    set_rules(edge,[legacy.clone(),fixture_rule("/api/v1/auth/setup",503,"{}")])?
+    check((try d.ipc(p,"accounts","discoverServer",[url.clone()])) is .Err(_),"A failed setup check guessed the state of the server.")?
+    set_rules(edge,[legacy,fixture_rule("/api/v1/auth/setup",404,"{}")])?
+    expect_json(d.ipc(p,"accounts","discoverServer",[url])?,r#"{"setupRequired":false}"#)?
+    set_rules(edge,[])?
+    let _ = d.ipc(p,"accounts","connect",[login_input(edge.origin)])?
+    expect_json(current_account(mut d,p)?,r#"{"role":"admin","username":"admin"}"#)?
+    d.quit(app)?
+}
+
+priv fn retry_delay(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = d.launch(desktop_options(lab,"retry")?)?
+    let p = app.main
+    d.visible(p,pw.button("Continue"))?
+    check((try d.ipc(p,"library","list",[])) is .Err(_),"An unsigned desktop could use the library.")?
+    for header in ["42","1","0","invalid","1.5","-1","99999999999999999999","Mon, 05 Oct 2020 12:00:00 GMT","Monday, 05-Oct-20 12:00:00 GMT","Mon Oct  5 12:00:00 2020","3"] {
+        let expected = match header { "42" => "42","1" => "1","3" => "3", "invalid" | "-1" | "1.5" | "99999999999999999999" => "null", _ => "0" }
+        let reply = if header == "3" { "limited" } else { r#"{"message":"Busy"}"# }
+        let rule = fixture_rule("/api/v1/auth/login",429,reply)
+        network(edge,r#"{"reset":true}"#)?
+        set_rules(edge,[wire.overlay(rule,"{\"headers\":{\"Retry-After\":${wire.quote(header)}}}")])?
+        let data = desktop_request(mut d,p,"POST","/local/login",login_input(edge.origin))?
+        expect_json(data,r#"{"status":429}"#)?
+        let problem = wire.text(data,"body")
+        expect_json(problem,"{\"retryAfterSeconds\":$expected}")?
+        if expected == "1" { check(wire.text(problem,"message").contains("1 second."),"Incorrect delay message.")? }
+        check(requests_since(snapshot(edge)?,"/api/v1/auth/login").len() == 1,"Resent a login request.")?
+    }
+    set_rules(edge,[])?
+    let _ = d.ipc(p,"accounts","connect",[login_input(edge.origin)])?
+    network(edge,r#"{"reset":true}"#)?
+    set_rules(edge,[r#"{"method":"POST","path":"/api/v1/libraries","action":"drop"}"#])?
+    let library = "{\"id\":\"${uuid()?}\",\"slug\":\"no-retry\",\"name\":\"No retry\",\"kind\":\"movies\"}"
+    check((try d.ipc(p,"admin","createLibrary",[library])) is .Err(_),"A dropped mutation appeared successful.")?
+    check(requests_since(snapshot(edge)?,"/api/v1/libraries").len() == 1 && get(mut d,lab,token,"/libraries")? == "[]","Retried a mutation.")?
+    hold(edge,"/api/v1/libraries")?
+    let pending = d.start_binding(p,pw.lumen("library","list",[]))?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    let _ = d.ipc(p,"accounts","remove",[wire.field(accounts(mut d,p)?,"activeConnectionId")])?
+    set_rules(edge,[])?
+    check((try d.binding_result(pending)) is .Err(_),"A retired session answered an outstanding request.")?
+    d.quit(app)?
+}
+
+priv fn capability_gates(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let films = library(mut d,lab,token,"movies",["Alpha.mp4","Zulu.mp4"])?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = d.launch(desktop_options(lab,"legacy-capabilities")?)?
+    let p = app.main
+    d.visible(p,pw.button("Continue"))?
+    let info = get(mut d,lab,"","/server")?
+    let features = wire.field(info,"capabilities")
+    let _ = d.ipc(p,"accounts","connect",[login_input(edge.origin)])?
+    check(wire.flag(d.ipc(p,"library","home",[])?,"canHideContinueWatching") == wire.flag(features,"continueWatchingVisibility"),"Home disagreed with the advertised capabilities.")?
+    set_rules(edge,[fixture_rule("/api/v1/home",403,"{}")])?
+    check(d.ipc(p,"library","home",[])? == "null","Denied Home remained visible.")?
+    set_rules(edge,[])?
+    let health = d.ipc(p,"admin","serverHealth",[])?
+    if wire.flag(features,"serverHealth") { let _ = only(wire.field(health,"folders"))? }
+    else { check(health == "null","Used unavailable server health endpoint.")? }
+    set_rules(edge,[fixture_rule("/api/v1/server",200,omit(info,["capabilities"]))])?
+    let _ = d.ipc(p,"accounts","connect",[login_input(edge.origin)])?
+    expect_json(d.ipc(p,"library","home",[])?,r#"{"canHideContinueWatching":false}"#)?
+    network(edge,r#"{"reset":true}"#)?
+    let id = uuid()?
+    check(d.ipc(p,"admin","serverHealth",[])? == "null","Queried an unsupported health endpoint.")?
+    check(d.ipc(p,"trackSettings","read",[])? == "null","Read preferences without support.")?
+    check((try d.ipc(p,"trackSettings","update",[r#"{"audioLanguage":"en"}"#])) is .Err(_),"Changed preferences without support.")?
+    check((try d.ipc(p,"library","setContinueWatchingVisibility",["{\"itemId\":\"$id\",\"hidden\":true}"])) is .Err(_),"Changed unsupported visibility.")?
+    expect_json(d.ipc(p,"library","adjacentEpisodes",[wire.quote(id)])?,r#"{"next":null,"previous":null}"#)?
+    for path in ["/admin/health","/me/track-preferences","/home/continue-watching","/items"] {
+        check(requests_since(snapshot(edge)?,"/api/v1$path").is_empty(),"Called unavailable $path.")?
+    }
+    expect_json(only(d.ipc(p,"library","list",[])?)?,r#"{"supportsBrowsing":false}"#)?
+    let page = d.ipc(p,"library","items",[wire.quote(films.id),"null",r#"{"direction":"desc"}"#])?
+    expect_json(wire.field(page,"items"),r#"[{"title":"Alpha"},{"title":"Zulu"}]"#)?
+    let calls = requests_since(snapshot(edge)?,"/api/v1/items")
+    check(calls.len() == 1 && wire.text(calls[0],"path") == "/api/v1/items?libraryId=${films.id}&limit=50","Sent unsupported browse filters.")?
+    let music = """
+        {"items":[{"entityType":"track","entityId":"$id","title":"A song","subtitle":null,"rank":-2}],"nextCursor":"two"}
+        """
+    set_rules(edge,[fixture_rule("/api/v1/search?q=Song&limit=50",200,music)])?
+    let query:Vec<str> = [wire.quote("Song"),"null","null"]
+    expect_json(d.ipc(p,"library","search",query)?,r#"{"items":[],"nextCursor":null}"#)?
+    set_rules(edge,[fixture_rule("/api/v1/search?q=Song&limit=50",200,r#"{"items":[{}],"nextCursor":null}"#)])?
+    check((try d.ipc(p,"library","search",query)) is .Err(_),"Malformed search results appeared empty.")?
+    set_rules(edge,[])?
+    let job = at(d.ipc(p,"admin","jobLog",[])?,"0")
+    check(job != "null","Empty job log after scan.")?
+    let rows:Vec<str> = []
+    for op in ["cleanup","artwork","analyze","future-operation"] {
+        rows.push(wire.overlay(job,"{\"id\":\"${uuid()?}\",\"operation\":\"$op\"}"))
+    }
+    let entries = wire.array(rows)
+    set_rules(edge,[fixture_rule("/api/v1/admin/jobs?limit=100",200,entries)])?
+    expect_json(d.ipc(p,"admin","jobLog",[])?,entries)?
+    d.quit(app)?
+}
+
+priv fn manage_ipc(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let app = d.launch(desktop_options(lab,"manage")?)?
+    let p = app.main
+    connect(mut d,lab,p)?
+    let _ = d.ipc(p,"admin","renameServer",["\"Living room\""])?
+    expect_json(get(mut d,lab,token,"/server")?,r#"{"displayName":"Living room"}"#)?
+    expect_json(current_account(mut d,p)?,r#"{"serverName":"Living room"}"#)?
+    d.contains(p,".account-trigger","Living room")?
+    expect_json(d.ipc(p,"admin","updateMetadataSettings",[r#"{"tmdbApiKey":null}"#])?,r#"{"tmdbConfigured":false}"#)?
+    let user = d.ipc(p,"admin","createUser",["{\"username\":\"viewer\",\"displayName\":\"Viewer\",\"password\":\"$SECRET\"}"])?
+    let change = """
+    {"userId":"${id_of(user)?}","displayName":"Renamed","libraryAccess":{"scope":"selected","libraryIds":[]}}
+    """
+    expect_json(d.ipc(p,"admin","updateUser",[change])?,r#"{"displayName":"Renamed"}"#)?
+    let users = d.ipc(p,"admin","listUsers",[])?
+    check(wire.elements(users).len() == 2 && includes(get(mut d,lab,token,"/users")?,users),"The list of viewers was out of date.")?
+    let movies = new_library(lab,"movies")?
+    let folder = media(lab,movies,"Film.mp4")?
+    let lib = wire.quote(movies.id)
+    let create = "{\"id\":$lib,\"slug\":\"films\",\"name\":\"Films\",\"kind\":\"movies\"}"
+    let _ = d.ipc(p,"admin","createLibrary",[create])?
+    let root = """
+    {"id":"${movies.root}","libraryId":$lib,"path":${wire.quote(movies.path)},"priority":1}
+    """
+    let _ = d.ipc(p,"admin","addRoot",[root])?
+    let saved = only(d.ipc(p,"admin","listRoots",[lib.clone()])?)?
+    check(id_of(saved)? == movies.root,"The added library root is missing.")?
+    let update = "{\"libraryId\":$lib,\"name\":\"Movies\"}"
+    expect_json(d.ipc(p,"admin","updateLibrary",[update])?,r#"{"name":"Movies"}"#)?
+    let run = d.ipc(p,"admin","startScan",[scan_request(movies,"full")])?
+    let until = pw.deadline(30000)
+    loop {
+        let state = d.ipc(p,"admin","scanStatus",[wire.field(run,"runId")])?
+        let status = wire.text(state,"status")
+        if status == "succeeded" { break }
+        check(!wire.one_of(status,["failed","cancelled"]),"Scan $status.")?
+        pending(until,"desktop scan")?
+    }
+    let items = d.ipc(p,"library","items",[lib.clone()])?
+    let item = only(wire.field(items,"items"))?
+    let id = wire.field(item,"id")
+    let search = d.ipc(p,"library","search",["\"Film\"",lib.clone()])?
+    check(wire.field(only(wire.field(search,"items"))?,"id") == id,"Search returned the wrong title.")?
+    let _ = d.ipc(p,"library","setWatched",[id.clone(),"true"])?
+    expect_json(d.ipc(p,"library","itemDetails",[id.clone()])?,r#"{"watchState":{"completed":true}}"#)?
+    let preferences = r#"{"subtitleLanguage":null}"#
+    expect_json(d.ipc(p,"trackSettings","update",[preferences.clone()])?,preferences)?
+    check(!wire.elements(d.ipc(p,"admin","jobLog",[])?).is_empty(),"The job log has no scan entries.")?
+    for method in ["matchOptions","setMatch","episodeOrder","setEpisodeOrder"] {
+        let params:Vec<str> = [id.clone()]
+        if method == "matchOptions" { params.push("\"Film\"") }
+        if method == "setMatch" { params.push(r#"{"tmdbId":"42"}"#) }
+        if method == "setEpisodeOrder" { params.push(r#"{"tmdbSeriesId":"42","groupId":null}"#) }
+        check((try d.ipc(p,"library",method,params)) is .Err(_),"Accepted unsupported $method on a movie without metadata.")?
+    }
+    let _ = d.ipc(p,"admin","deleteRoot",[wire.quote(movies.root)])?
+    let list = d.ipc(p,"library","items",[lib.clone()])?
+    check(wire.field(list,"items") == "[]" && host.file(folder),"Unlinking a folder must remove items and preserve their sources.")?
+    let _ = d.ipc(p,"admin","deleteLibrary",[lib])?
+    check(d.ipc(p,"admin","listLibraries",[])? == "[]","The deleted library is still present.")?
+    d.quit(app)?
+}

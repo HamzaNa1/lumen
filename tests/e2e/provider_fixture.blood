@@ -1,0 +1,93 @@
+namespace qa
+
+priv const PROVIDER_GROUP:str = "641eb9d6b234b9007ac67063"
+
+priv fn production_order(path:str, missing:bool) -> str {
+    let series = r#"{"id":65942,"name":"Serial","first_air_date":"2021-01-01","overview":"Provider series"}"#
+    if path == "/3/search/tv" { return "{\"results\":[$series]}" }
+    if path == "/3/tv/65942" || path == "/3/tv/123" { return series }
+    if path.ends_with("/episode_groups") {
+        return """
+            {"results":[{"id":"$PROVIDER_GROUP","name":"Production seasons","description":"Production order","type":6}]}
+            """
+    }
+    if path == "/3/tv/episode_group/$PROVIDER_GROUP" {
+        let episodes:Vec<str> = []
+        if !missing {
+            for i in 0..10u64 {
+                episodes.push("{\"order\":$i,\"season_number\":1,\"episode_number\":${67+i}}")
+            }
+        }
+        return "{\"groups\":[{\"order\":4,\"episodes\":${wire.array(episodes)}}]}"
+    }
+    if (try path.split_once("/episode/")) is .Ok(parts) {
+        let episode = parts.after
+        return "{\"name\":\"Episode from provider $episode\",\"overview\":\"Synopsis $episode\"}"
+    }
+    ""
+}
+
+priv fn movie_result(path:str) -> str {
+    let film = """
+        {"id":42,"title":"Provider film","overview":"Provider synopsis","release_date":"2022-02-02","vote_average":8.4,
+         "poster_path":"/poster.png","backdrop_path":"/image.jpg","genres":[{"name":"Drama"}],
+         "production_companies":[{"name":"Studio"}],"keywords":{"keywords":[{"name":"Tag"}]},
+         "release_dates":{"results":[{"iso_3166_1":"US","release_dates":[{"certification":"PG"}]}]},
+         "external_ids":{"imdb_id":"tt42"},"images":{"logos":[{"file_path":"/image.webp"}]}}
+        """
+    if path == "/3/movie/42" { return film }
+    if path == "/3/search/movie" {
+        return """
+            {"results":[$film,$film,{"id":43,"title":null},{"id":44,"title":"Another","release_date":null}]}
+            """
+    }
+    ""
+}
+
+priv fn split_season(path:str, named:bool) -> str {
+    let series = r#"{"id":77,"name":"Paper Town","first_air_date":"2009-09-17"}"#
+    if path == "/3/search/tv" { return "{\"results\":[$series]}" }
+    if path == "/3/tv/77" { return series }
+    let names = ["Gossip Mill","The Long Night","Mafia Run","The Manager and the Salesman","Whistle Stop",
+        "Homecoming (1)","Homecoming (2)","Epilogue","Bonus Night","Last Call","The End"]
+    if path == "/3/tv/77/season/2" {
+        let episodes:Vec<str> = []
+        for i in 0..names.len() {
+            let name = if named { wire.quote(names[i]) } else { "null" }
+            episodes.push("{\"episode_number\":${i+1},\"name\":$name}")
+        }
+        return "{\"name\":\"Season 2\",\"episodes\":${wire.array(episodes)}}"
+    }
+    let episode = path.strip_prefix("/3/tv/77/season/2/episode/") ?? { return "" }
+    let n = std.num.parse_u64(episode) ?? { return "" }
+    if n < 1 || n > names.len() { return "" }
+    "{\"name\":${wire.quote(names[n-1])},\"overview\":\"Synopsis $n\"}"
+}
+
+priv fn provider_request(mut stream:Socket, folder:str, scenario:str) needs { std.sys.Clock,std.sys.Poll,std.sys.Net,std.sys.Fs } fails { wire.Error } {
+    let target = request_target(read_through(mut stream,"\r\n\r\n",pw.deadline(5000))?)
+    let path = if (try target.split_once("?")) is .Ok(parts) { parts.before.clone() } else { target.clone() }
+    let mode = host.read(std.path.join(folder,"mode")) ?? ""
+    if mode == "unavailable" { respond(stream,503,"application/json","{}")?; return }
+    if scenario == "provider-movie" {
+        let file = if path.ends_with("/poster.png") { "tests/fixtures/still.png" }
+            else if path.ends_with("/image.webp") { "tests/fixtures/still.webp" }
+            else if path.ends_with("/image.jpg") { std.path.join(folder,"image.jpg") }
+            else { "" }
+        if !file.is_empty() {
+            respond(stream,200,"application/octet-stream",fixture_bytes(file)?.view_of())?
+            return
+        }
+    }
+    if mode == "retired" && path.ends_with("/episode_groups") {
+        respond(stream,200,"application/json",r#"{"results":[]}"#)?
+        return
+    }
+    let payload = match scenario {
+        "provider-movie" => movie_result(path),
+        "provider-series" => production_order(path,mode == "missing"),
+        "provider-titles" => split_season(path,mode == "named"),
+        _ => ""
+    }
+    respond(stream,if payload.is_empty() { 404 } else { 200 },"application/json",payload)?
+}

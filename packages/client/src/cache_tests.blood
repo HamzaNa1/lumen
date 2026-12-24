@@ -1,0 +1,41 @@
+namespace client
+
+test "a transient failure retains a shelf but loss of permission evicts it" {
+    let cache = Cache {}
+    cache.put("home","movie",1)
+    cache.reject("home",503,"offline",2)
+    assert cache.read("home") == "movie"
+    assert cache.error("home") == "offline"
+    cache.reject("home",403,"expired",3)
+    assert cache.read("home").is_empty()
+    assert cache.bytes == 0
+    for n in 0..400i64 { cache.put("item/$n","abc",n) }
+    assert cache.read("item/0").is_empty() && cache.bytes == 768
+    cache.clear("item/")
+    assert cache.bytes == 0
+}
+
+test "library pagination keeps stable card order, updates watches across pages and discards denied data" {
+    let cache = Cache {}
+    let key = "/items?libraryId=first"
+    cache.put(key,r#"{"items":[{"id":"a"},{"id":"b"}],"genres":["Drama"],"nextCursor":"two"}"#,10)
+    assert cache.cursor(key) == "two"
+    assert cache.append(key,r#"{"items":[{"id":"b"},{"id":"c"}],"nextCursor":"two"}"#,20)
+    assert cache.cursor(key).is_empty() && cache.count(key) == 3
+    assert wire.field(cache.read(key),"genres") == r#"["Drama"]"#
+    assert wire.text(cache.entries[0].listing.items[2],"id") == "c"
+    cache.put("$key&watch=unwatched",r#"{"items":[{"id":"c"}]}"#,21)
+    cache.put("home","home data",22)
+    cache.invalidate(.Playback)
+    assert cache.entries.len() == 1
+    cache.progress("c",false,42)
+    assert wire.integer(cache.entries[0].listing.read("c"),"resumePositionSeconds") == 42
+    cache.progress("c",true,0)
+    assert wire.flag(cache.entries[0].listing.read("c"),"completed")
+    cache.reject(key,503,"unreachable",30)
+    assert cache.count(key) == 3 && cache.bytes == cache.entries[0].weight()
+    cache.reject(key,403,"denied",40)
+    assert cache.count(key) == 0 && cache.bytes == 0
+    assert !cache.append(key,r#"{"items":[{"id":"c"}]}"#,41)
+    assert cache.bytes == 0 && cache.status(key) == 403
+}

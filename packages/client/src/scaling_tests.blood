@@ -1,0 +1,40 @@
+namespace client
+
+test "only the active Windows RTX device can upscale video" {
+    let info = r#"{"gpuDevice":[{"active":true,"vendorId":4318,"deviceString":"NVIDIA GeForce RTX 4070"}]}"#
+    assert supports_rtx("win32",info)
+    for platform in ["linux","darwin"] { assert !supports_rtx(platform,info) }
+    for other in ["GTX","nortx","RTX4"] { assert !supports_rtx("win32",info.replace("RTX",other)) }
+    assert !supports_rtx("win32",info.replace("true","false"))
+    for v in ["{}","null",r#"{"gpuDevice":[{"active":false,"vendorId":4318,"deviceString":"RTX"},{"active":true,"vendorId":32902,"deviceString":"Intel UHD"}]}"#] {
+        assert !supports_rtx("win32",v)
+    }
+    assert !supports_rtx("win32",info.replace("4318","4098"))
+    assert supports_rtx("win32",r#"{"gpuDevice":[{"active":true,"vendorId":4318}],"auxAttributes":{"glRenderer":"ANGLE (NVIDIA, NVIDIA RTX A4000)"}}"#)
+}
+
+test "RTX scaling respects the viewport, source aspect ratio, SDR and fourfold ceiling" {
+    let screen = wire.texture(3840,2160)?
+    let picture = r#"{"dw":1920,"dh":800,"gamma":"bt.1886"}"#
+    let scope = rtx_filter(picture,screen)
+    assert scope.filter == "@lumen-super-resolution:d3d11vpp=scale=2:scaling-mode=nvidia"
+    assert (scope.output ?? screen).height == 1600
+    let small = rtx_filter(r#"{"dw":640,"dh":360}"#,screen)
+    assert (small.output ?? screen).width == 2560
+    assert rtx_filter(picture,wire.texture(1920,1080)?).filter.is_empty()
+    for hdr in ["hlg","pq"] { assert rtx_filter(picture.replace("bt.1886",hdr),screen).output.is_none() }
+    assert rtx_filter("null",screen).filter.is_empty()
+    let hd = wire.texture(1920,1080)?
+    let film = r#"{"dw":1920,"dh":1080}"#
+    let down = r#"{"dw":1280,"dh":720}"#
+    assert rtx_filter(film,hd).output.is_none()
+    assert rtx_filter(r#"{"dw":3840,"dh":2160}"#,screen).output.is_none()
+    let doubled = rtx_filter(film,screen)
+    assert doubled.filter == "@lumen-super-resolution:d3d11vpp=scale=2:scaling-mode=nvidia"
+    let .Some(s) = doubled.output else { assert false; return }
+    assert s.width == 3840 && s.height == 2160
+    let ratio = rtx_filter(down,hd)
+    assert ratio.filter == "@lumen-super-resolution:d3d11vpp=scale=1.5:scaling-mode=nvidia"
+    let .Some(h) = ratio.output else { assert false; return }
+    assert h.width == 1920 && h.height == 1080
+}

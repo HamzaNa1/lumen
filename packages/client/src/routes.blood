@@ -1,0 +1,79 @@
+namespace client
+
+// A missing response cannot retire saved routes. A complete, empty list can.
+pub struct RouteList {
+    complete:bool = false
+    advertised:Vec<str> = []
+    tunnels:Vec<str> = []
+    encrypted:Vec<str> = []
+    certificate:str = ""
+    answers:Vec<str> = []
+}
+
+pub fn Account.local_proxy(a:Account) -> bool {
+    a.routes.any(|r| r.source == "manual" && r.scope == "local")
+}
+
+pub fn Account.can_learn(a:Account, url:wire.Origin, udp:bool) -> bool {
+    let origin = url.text()
+    let scope = wire.host_scope(url.host)
+    if scope == "remote" && !udp { return false }
+    if scope == "local" && a.local_proxy() { return false }
+    !a.dismissedRoutes.contains(origin) && wire.may_send_token(origin,a.credentialOrigin)
+}
+
+pub fn RouteList.offer(mut set:RouteList, a:Account, value:str, udp:bool) {
+    let parsed = wire.parse_origin(value) ?? { return }
+    let origin = parsed.text()
+    if set.advertised.len() >= 24 || set.advertised.contains(origin) || !a.can_learn(parsed,udp) { return }
+    set.advertised.push(origin)
+}
+
+pub fn route_list(a:Account, body:str) -> RouteList {
+    let set = RouteList {}
+    if wire.valid_json(body) && wire.field(body,"routes").starts_with("[") {
+        let tls = wire.field(body,"tls")
+        set.certificate = wire.text(tls,"certificate")
+        set.complete = true
+        for group in ["vpnRoutes","tls","routes"] {
+            let routes = if group == "tls" { wire.field(tls,"routes") } else { wire.field(body,group) }
+            for item in wire.elements(routes) {
+                let url = wire.parse_origin(wire.text(item,"origin")) ?? { continue }
+                let origin = url.text()
+                if group == "vpnRoutes" && set.tunnels.len() < 64 && !set.tunnels.contains(origin) { set.tunnels.push(origin.clone()) }
+                if wire.text(item,"scope") == "remote" || wire.host_scope(url.host) == "remote" { continue }
+                if url.secure && set.encrypted.len() < 64 && !set.encrypted.contains(origin) { set.encrypted.push(origin.clone()) }
+                set.offer(a,origin,false)
+            }
+        }
+    }
+    for old in a.routes {
+        if old.scope == "vpn" && !set.tunnels.contains(old.origin) { set.tunnels.push(old.origin.clone()) }
+    }
+    set
+}
+
+pub fn RouteList.has_lan(set:RouteList) -> bool {
+    for answered in set.answers {
+        if set.tunnels.contains(answered) { continue }
+        let url = wire.parse_origin(answered) ?? { continue }
+        if wire.host_scope(url.host) == "lan" { return true }
+    }
+    false
+}
+
+pub fn Account.reconcile_routes(mut a:Account, set:RouteList) {
+    let home = set.has_lan()
+    let local = a.local_proxy()
+    for r in mut a.routes {
+        if set.tunnels.contains(r.origin) { r.scope = "vpn" }
+    }
+    let current = a.origin.clone()
+    a.routes.retain(|r| {
+        if r.source == "manual" || r.origin == current { return true }
+        if local && r.scope == "local" { return false }
+        if !set.complete || set.answers.contains(r.origin) { return true }
+        // Seeing a VPN or localhost says nothing about reachability on the home network.
+        set.advertised.contains(r.origin) && (!home || r.scope == "vpn")
+    })
+}

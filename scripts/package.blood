@@ -1,0 +1,10 @@
+Package {
+    name: "build"
+    entry: "build.main"
+    deps: [Dep { name: "selection" }, Dep { name: "signal" }, Dep { name: "host" }, Dep { name: "wire" }]
+    ffi: Ffi {
+        symbols: ["BCryptHash","CC_SHA256","SHA256","CC_SHA512","SHA512"]
+        linux: Link { libs:["crypto"] }
+        windows: Link { libs:["bcrypt"] }
+    }
+}

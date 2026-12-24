@@ -1,0 +1,92 @@
+namespace app
+
+priv fn audio_codec(name: str) -> str {
+    if name.starts_with("pcm_") { return "PCM" }
+    match name {
+        "eac3" => "Dolby Digital Plus",
+        "ac3" => "Dolby Digital",
+        "dca" => "DTS",
+        "truehd" => "Dolby TrueHD",
+        "opus" => "Opus",
+        "vorbis" => "Vorbis",
+        _ => std.text.ascii_upper_str(name)
+    }
+}
+
+priv fn subtitle_codec(name: str) -> str {
+    match name {
+        "subrip" => "SRT",
+        "webvtt" => "WebVTT",
+        "mov_text" => "MP4 text",
+        "hdmv_pgs_subtitle" => "PGS",
+        "dvd_subtitle" => "VobSub",
+        "dvb_subtitle" => "DVB",
+        _ => std.text.ascii_upper_str(name)
+    }
+}
+
+priv fn channel_name(channels: i64) -> str {
+    if channels == 1 { "Mono" } else if channels == 2 { "Stereo" }
+    else if channels > 2 { "$channels channels" } else { "" }
+}
+
+priv fn track_label(track: wire.PlayableStream, number: i64) -> str {
+    let parts: Vec<str> = []
+    let audio = track.kind == "audio"
+    for text in [language_name(track.language ?? ""),(track.title ?? "").clone(),
+        if track.commentary ?? false { "Commentary" } else { "" },
+        if track.forced ?? false { "Forced" } else { "" },
+        if track.hearingImpaired ?? false { "Hearing impaired" } else { "" },
+        if audio { audio_codec(track.codec ?? "") } else { "" },
+        if audio { channel_name(track.channels ?? 0) } else { "" }] {
+        let key = wire.normalized(text)
+        if key.is_empty() || parts.any(|part| wire.normalized(part) == key) { continue }
+        parts.push(text.clone())
+    }
+    if parts.is_empty() { "Track $number" } else { client.joined(parts) }
+}
+
+priv fn selected_stream(p: Player, kind: str) -> Option<wire.PlayableStream> {
+    let index = if kind == "audio" { p.audio } else { p.subtitle }
+    for track in p.streams {
+        if track.kind == kind && track.ordinal == index { return .Some(track.clone()) }
+    }
+    .None
+}
+
+priv fn display_number(v: f64, places: u64) -> str {
+    let label = decimal(v,places)
+    if !label.contains(".") { return label }
+    let end = label.len()
+    while end > 0 && label[end-1..end] == "0" { end -= 1 }
+    if end > 0 && label[end-1..end] == "." { end -= 1 }
+    label[0..end].clone()
+}
+
+priv fn media_rate(bps: i64) -> str {
+    if bps <= 0 { "" }
+    else if bps < 1000 { "$bps bps" }
+    else if bps < 1000000 { "${display_number(bps.to_f64()/1000.0,2)} kbps" }
+    else { "${display_number(bps.to_f64()/1000000.0,2)} Mbps" }
+}
+
+priv fn audio_detail(p: Player) -> str {
+    let track = selected_stream(p,"audio") ?? { return "" }
+    let hz = track.sampleRateHz ?? 0
+    let sample = if hz > 0 { "${display_number(hz.to_f64()/1000.0,3)} kHz" } else { "" }
+    client.joined([audio_codec(track.codec ?? ""),channel_name(track.channels ?? 0),sample,media_rate(track.bitrate ?? 0)])
+}
+
+priv fn unavailable_subtitles(a: App) -> bool {
+    if !a.player.streams.any(|s| s.kind == "subtitle") { return false }
+    if a.desktop { return a.player.converted }
+    !a.has("textSubtitles") || !a.player.streams.any(|s| s.kind == "subtitle" && wire.text_subtitle(s.codec ?? ""))
+}
+
+priv fn subtitle_detail(a: App) -> str {
+    if unavailable_subtitles(a) {
+        return if a.player.converted { "Unavailable while converting" } else { "Unavailable in this player" }
+    }
+    let track = selected_stream(a.player,"subtitle") ?? { return "Off" }
+    client.joined([track_label(track,track.ordinal+1),subtitle_codec(track.codec ?? "")])
+}

@@ -1,0 +1,101 @@
+namespace qa
+
+@derive(std.Json)
+priv struct Capture {
+    speed:str
+    start:u64
+    end:u64
+}
+
+priv fn pcm_size(file:str) -> u64 needs { std.sys.Fs } {
+    let stat = std.sys.Fs.lstat(file) ?? { return 0 }
+    stat.len
+}
+
+priv fn pcm_window(path:str, minimum:u64) -> u64 needs { std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        let n = pcm_size(path)
+        if n > minimum { return n }
+        pending(until,"MPV to write $minimum bytes of multichannel audio, got $n")?
+    }
+}
+
+priv fn measure_audio(mut d:pw.Driver, app:pw.Desktop) -> client.MpvSample needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    let request = std.json.encode(client.sample_command())
+    loop {
+        let sent = (std.sys.Clock.now()/1000000).to_i64()
+        let raw = mpv_command(mut d,app,request)?
+        let returned = (std.sys.Clock.now()/1000000).to_i64()
+        let text = std.json.decode<str>(raw) ?? ""
+        if client.mpv_sample(text,sent,returned) is .Some(sample) {
+            check(sample.at >= sent && sample.at <= returned,"MPV sample timestamp outside the round trip.")?
+            return sample
+        }
+        pending(until,"a fresh MPV sample, last $raw")?
+    }
+}
+
+priv fn analyze_captures(lab:Lab, path:str, captures:Vec<Capture>) needs { std.sys.Fs } fails { wire.Error } {
+    let output = fixture_bytes(path)?
+    let measurements:Vec<str> = []
+    for c in captures {
+        let data = signal.analyze(output.view_of(),c.start,c.end)?
+        measurements.push("{\"speed\":${c.speed},\"samples\":${std.json.encode(data)}}")
+    }
+    host.write("${lab.config.artifacts}/measurements.json",wire.array(measurements))?
+    let log = host.read("$path.log")?
+    check(log.split("[af] [scaletempo2]").len() == 2 && !log.contains("adding scaletempo2") && !log.contains("removing audio speed filter"),"A sync correction rebuilt the audio filter.")?
+    let start = captures[0].start
+    for i in start+4800*signal.FRAME_BYTES..start+7200*signal.FRAME_BYTES { output.set(i,0) }
+    match (try signal.analyze(output.view_of(),start,captures[0].end)) {
+        .Err(reason) => check(reason.message.contains("dropout"),"A missing channel caused the wrong error.")?,
+        .Ok(_) => fail wire.bad("Undetected PCM dropout.")
+    }
+}
+
+priv fn audio_sync(mut d:pw.Driver, lab:Lab, codec:str) needs { std.sys.Random,db.Native,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    let clip = copy_fixture(lib.path,"Tone.mkv","surround-$codec.mkv")?
+    let hashes = host.read("tests/fixtures/surround-audio.json")?
+    check(db.digest(fixture_bytes(clip)?.view_of())? == wire.text(hashes,codec),"Unexpected $codec fixture checksum.")?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let path = std.path.join(lab.config.root,"audio.pcm")
+    let opts = desktop_options(lab,"surround")?
+    host.ensure_dir(opts.profile)?
+    host.write(std.path.join(opts.profile,"audio-settings.json"),r#"{"audioOutput":"auto-safe"}"#)?
+    opts.env.push("LUMEN_E2E_MPV_WIRE=1")
+    opts.env.push("LUMEN_E2E_PCM=$path")
+    let app = d.launch(opts)?
+    let captures:Vec<Capture> = []
+    errdefer {
+        host.write("${lab.config.artifacts}/windows.json",std.json.encode(captures)) ?? ()
+        host.copy_file(path,"${lab.config.artifacts}/audio.pcm") ?? ()
+    }
+    defer { host.copy_file("$path.log","${lab.config.artifacts}/mpv.log") ?? () }
+    let p = app.main
+    connect(mut d,lab,p)?
+    play_title(mut d,p,lib.name,"Tone")?
+    let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let lead = 4800*signal.FRAME_BYTES
+    let _ = pcm_window(path,lead)?
+    expect_json(mpv_property(mut d,app,"audio-out-params")?,r#"{"channel-count":6,"samplerate":48000,"format":"float"}"#)?
+    check(mpv_property(mut d,app,"audio-pitch-correction")? == "true","MPV pitch correction disabled.")?
+    for speed in ["1","1.01","1.006","1","0.99","0.994","1"] {
+        let start = pcm_size(path)-lead
+        let _ = mpv_command(mut d,app,"[\"set_property\",\"speed\",$speed]")?
+        let end = pcm_window(path,pcm_size(path)+24000*signal.FRAME_BYTES)?
+        captures.push(Capture {speed:speed.clone(),start,end})
+        let sample = measure_audio(mut d,app)?
+        check(sample.advancing && sample.speed == (std.num.parse_f64(speed) ?? 0.0),"Wrong playback speed after correction to $speed.")?
+        expect_json(mpv_property(mut d,app,"af")?,r#"[{"name":"scaletempo2"}]"#)?
+    }
+    let _ = mpv_command(mut d,app,r#"["set_property","pause","yes"]"#)?
+    check(!measure_audio(mut d,app)?.advancing,"MPV sample advanced while paused.")?
+    let _ = d.ipc(p,"player","stop",[])?
+    d.quit(app)?
+    analyze_captures(lab,path,captures)?
+}

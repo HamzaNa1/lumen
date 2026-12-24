@@ -1,0 +1,183 @@
+namespace qa
+
+priv struct VideoTest {
+    title:str
+    size:str
+    rate:i64
+    bitrate:str
+}
+
+priv struct Reading {
+    at:u64
+    frames:i64
+    cpu:Vec<CpuTime> = []
+    counters:Vec<i64> = []
+}
+
+priv struct CpuTime {
+    name:str
+    seconds:f64
+}
+
+priv fn process_time(pid:i64, hz:f64) -> f64 needs { Screen,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    check(pid > 0 && pid <= 4294967295,"Missing process identifier.")?
+    if std.os.target() == std.os.Os.Windows {
+        let handle = Screen.process(4096,0,pid.to_u32())
+        check(handle != 0,"Cannot read process $pid.")?
+        defer { let _ = Screen.close_process(handle) }
+        let start = 0u64
+        let end = 0u64
+        let kernel = 0u64
+        let user = 0u64
+        check(Screen.times(handle,mut start,mut end,mut kernel,mut user) != 0,"Missing CPU usage for $pid.")?
+        return (kernel+user).to_f64()/10000000.0
+    }
+    if host.linux() {
+        let line = host.read("/proc/$pid/stat")?
+        let fields = (line.rsplit_once(") ") ?? { fail wire.bad("Invalid process statistics.") }).after.split(" ")
+        check(fields.len() > 12,"Invalid process statistics.")?
+        let ticks = 0u64
+        for i in [11u64,12u64] { ticks += std.num.parse_u64(fields[i]) ?? { fail wire.bad("Missing CPU time.") } }
+        return ticks.to_f64()/hz
+    }
+    let raw = host.capture(["ps","-o","time=","-p","$pid"])?
+    let seconds = 0.0
+    for part in raw.trim().split(":") {
+        let n = std.num.parse_f64(part) ?? { fail wire.bad("Invalid CPU time.") }
+        seconds = seconds*60.0+n
+    }
+    seconds
+}
+
+priv fn video_counters() -> Vec<str> {
+    ["frame-drop-count","decoder-frame-drop-count","mistimed-frame-count","vo-delayed-frame-count"]
+}
+
+priv fn account_cpu(mut result:Reading, name:str, seconds:f64) {
+    for entry in mut result.cpu {
+        if entry.name == name { entry.seconds += seconds; return }
+    }
+    result.cpu.push(CpuTime {name:name.clone(),seconds})
+}
+
+priv fn read_video(mut d:pw.Driver, app:pw.Desktop, hz:f64) -> Reading needs { Screen,std.sys.Process,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let source = mpv_observation(mut d,app)?
+    let result = Reading {at:std.sys.Clock.now(),frames:wire.integer(source,"frames")}
+    let processes = d.main_process(app.application,pw.electron().get("app").method("getAppMetrics",[]))?
+    for entry in wire.elements(processes) {
+        let seconds = process_time(wire.integer(entry,"pid"),hz) ?? { continue }
+        account_cpu(mut result,wire.text(entry,"type"),seconds)
+    }
+    check(!result.cpu.is_empty(),"No Electron CPU counters available.")?
+    account_cpu(mut result,"mpv",process_time(wire.integer(source,"playerPid"),hz)?)
+    for name in video_counters() {
+        let value = mpv_number(mut d,app,name) ?? 0.0
+        result.counters.push(value.to_i64())
+    }
+    result
+}
+
+priv fn wait_position_event(mut d:pw.Driver, app:pw.Desktop, target:f64, span:u64) needs { std.sys.Clock } fails { wire.Error } {
+    let request = pw.global().get("__lumenMpvWire").method("observe",["$target"])
+    let pos = std.num.parse_f64(d.main_result(app.application,request,span*1000+pw.TIMEOUT)?) ?? -1.0
+    check(pos >= target,"Playback ended before the measurement interval.")?
+}
+
+priv fn presentation_sample(mut d:pw.Driver, app:pw.Desktop, clip:VideoTest, round:i64, seconds:i64, inline:bool, hz:f64) -> str needs { Screen,std.sys.Process,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let p = app.main
+    play_title(mut d,p,"movies",clip.title)?
+    let state = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let session = wire.text(state,"sessionId")
+    command_player(mut d,p,session,"seek","0")?
+    let _ = wait_mpv(mut d,p,0.0,1.0,false)?
+    wait_position_event(mut d,app,1.0,1)?
+    let timeline = d.ipc(p,"player","timeline",[])?
+    let start = wire.integer(found(timeline,"kind","playback_start")?,"atMs")
+    let ready = wire.integer(found(timeline,"kind","playback_ready")?,"atMs")
+    let before = read_video(mut d,app,hz)?
+    let position = mpv_number(mut d,app,"time-pos")?
+    wait_position_event(mut d,app,position+seconds.to_f64(),seconds.to_u64())?
+    let after = read_video(mut d,app,hz)?
+    let elapsed = (after.at-before.at).to_f64()/1000000000.0
+    let row:Vec<str> = ["\"clip\":${wire.quote(clip.title)}","\"round\":$round","\"firstFrameMs\":${ready-start}","\"elapsed\":$elapsed"]
+    let total = 0.0
+    for entry in after.cpu {
+        let usage = entry.seconds
+        for previous in before.cpu { if entry.name == previous.name { usage -= previous.seconds } }
+        let percent = 100.0*usage/elapsed
+        row.push("${wire.quote("cpu ${entry.name}")}:$percent")
+        total += percent
+    }
+    row.push("\"cpuPercent\":$total")
+    if inline { row.push("\"presentedFps\":${(after.frames-before.frames).to_f64()/elapsed}") }
+    let names = video_counters()
+    for i in 0..names.len() { row.push("${wire.quote(names[i])}:${after.counters[i]-before.counters[i]}") }
+    let _ = d.ipc(p,"player","stop",[])?
+    let _ = wait_player(mut d,p,"null")?
+    d.perform(p,pw.global().get("history").method("back",[]))?
+    "{${std.text.join(row,",")}}"
+}
+
+priv fn clock_ticks() -> f64 needs { std.sys.Process } fails { wire.Error } {
+    let ticks = if host.linux() { std.num.parse_f64(host.capture(["getconf","CLK_TCK"])?.trim()) ?? 0.0 } else { 1.0 }
+    check(ticks > 0.0,"Missing system tick frequency.")?
+    ticks
+}
+
+priv fn video_benchmark(mut d:pw.Driver, lab:Lab) needs { Screen,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { wire.Error } {
+    let rounds = metrics.count("LUMEN_VIDEO_BENCH_ROUNDS",3,1,100)?
+    let seconds = metrics.count("LUMEN_VIDEO_BENCH_SECONDS",20,1,3600)?
+    let folder = host.env("LUMEN_VIDEO_BENCH_MEDIA")
+    if folder.is_empty() { folder = std.path.join(lab.config.root,"bench-media") }
+    let filter = host.env("LUMEN_VIDEO_BENCH_CLIPS")
+    let clips:Vec<VideoTest> = []
+    let available = [
+        VideoTest {title:"Bench 1080p60",size:"1920x1080",rate:60,bitrate:"12M"},
+        VideoTest {title:"Bench 2160p30",size:"3840x2160",rate:30,bitrate:"25M"},
+        VideoTest {title:"Bench 2160p60",size:"3840x2160",rate:60,bitrate:"40M"}
+    ]
+    host.ensure_dir(folder)?
+    let library = new_library(lab,"movies")?
+    for clip in available {
+        if !filter.is_empty() && !filter.split(",").any(|part| clip.title.contains(part.trim())) { continue }
+        let file = std.path.join(folder,"${clip.title}.mkv")
+        if !host.exists(file) {
+            let temporary = std.path.join(folder,"${host.suffix()?}.mkv")
+            defer { host.remove_file(temporary) ?? () }
+            make_clip(temporary,clip.size,clip.rate,clip.bitrate,seconds+20,"veryfast")?
+            std.sys.Fs.rename(temporary,file) ?? { fail wire.bad("Cannot save the generated clip.") }
+        }
+        host.copy_file(file,std.path.join(library.path,"${clip.title}.mkv"))?
+        clips.push(clip.clone())
+    }
+    check(!clips.is_empty(),"No video presentation clips matched.")?
+    let hz = clock_ticks()?
+    let token = register(mut d,lab)?
+    create_library(mut d,lab,token,library,"movies")?
+    let _ = scan(mut d,lab,token,library)?
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    connect(mut d,lab,app.main)?
+    let inline = d.evaluate(app.main,pw.global().get("lumen").get("player").get("inline"))? == "true"
+    let samples:Vec<str> = []
+    for round in 1..rounds+1 {
+        for clip in clips { samples.push(presentation_sample(mut d,app,clip,round,seconds,inline,hz)?) }
+    }
+    d.quit(app)?
+    let summary:Vec<str> = []
+    for clip in clips {
+        let rows:Vec<str> = []
+        let names:Vec<str> = []
+        for sample in samples {
+            if wire.text(sample,"clip") != clip.title { continue }
+            for key in wire.fields(sample) { if key != "clip" && key != "round" && !names.contains(key) { names.push(key.clone()) } }
+            rows.push(sample.clone())
+        }
+        summary.push("${wire.quote(clip.title)}:${metrics.summary(rows,names)?}")
+    }
+    let result = """
+        {"platform":"${metrics.platform()}","inline":$inline,"seconds":$seconds,"rounds":$rounds,
+        "summary":{${std.text.join(summary,",")}},"samples":${wire.array(samples)}}
+        """
+    metrics.report(host.env("LUMEN_VIDEO_BENCH_OUTPUT"),result)?
+}

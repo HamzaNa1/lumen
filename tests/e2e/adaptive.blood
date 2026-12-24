@@ -1,0 +1,96 @@
+namespace qa
+
+priv fn wide_clip(path:str, duration:i64) needs { std.sys.Process } fails { wire.Error } {
+    ffmpeg(["-f","lavfi","-i","testsrc2=size=1280x720:rate=24000/1001","-f","lavfi","-i","sine=frequency=440:sample_rate=48000",
+        "-t","$duration","-c:v","libx264","-preset","ultrafast","-g","240","-c:a","aac"],path)?
+}
+
+priv fn piece(mut d:pw.Driver, lab:Lab, base:str, grant:str, path:str, height:i64) -> f64 needs { std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let res = request(mut d,lab,"GET","$base/$path",[bearer(grant)],200)?
+    let filename = std.path.join(lab.config.artifacts,path.replace("/","-"))
+    host.write(filename,res.bytes)?
+    let probe = probe_file(filename,"stream=codec_name,height:packet=pts_time,flags")?
+    let stream = only(wire.field(probe,"streams"))?
+    let kind = if height > 0 { "h264" } else { "aac" }
+    check(wire.text(stream,"codec_name") == kind && wire.integer(stream,"height") == height,"Unexpected $path codec or height.")?
+    let packets = wire.elements(wire.field(probe,"packets"))
+    check(!packets.is_empty(),"No $path packets.")?
+    if height > 0 {
+        let keys = 0i64
+        for p in packets { if wire.text(p,"flags").starts_with("K") { keys += 1 } }
+        check(keys == 1 && wire.text(packets[0],"flags").starts_with("K"),"Video piece $path did not start at its only keyframe.")?
+    }
+    std.num.parse_f64(wire.text(packets[0],"pts_time")) ?? { fail wire.bad("Missing starting PTS.") }
+}
+
+priv fn adaptive(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let admin = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    wide_clip(std.path.join(lib.path,"Wide.mkv"),18)?
+    let file = media(lab,lib,"Broken.mp4")?
+    create_library(mut d,lab,admin,lib,"movies")?
+    let _ = scan(mut d,lab,admin,lib)?
+    let bad_id = item_id(mut d,lab,admin,lib,"Broken")?
+    let broken = play(mut d,lab,admin,bad_id)?
+    host.write(file,"Unreadable movie")?
+    let unavailable = request(mut d,lab,"GET","${wire.text(broken,"streamUrl")}/adaptive/0/master.m3u8",[bearer(wire.text(broken,"grantToken"))],503)?
+    expect_json(unavailable.json()?,r#"{"message":"The file could not be read for conversion"}"#)?
+    let id = item_id(mut d,lab,admin,lib,"Wide")?
+    let playback = play(mut d,lab,admin,id)?
+    let base = "${wire.text(playback,"streamUrl")}/adaptive/0"
+    let grant = wire.text(playback,"grantToken")
+    let _ = request(mut d,lab,"GET","$base/master.m3u8",[],401)?
+    let master = request(mut d,lab,"GET","$base/master.m3u8",[bearer(grant)],200)?.text()?
+    check(master.contains("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\"") && master.contains("RESOLUTION=640x360"),"Incomplete adaptive manifest.")?
+    let renditions:Vec<str> = []
+    for line in master.split("\n") { if line.ends_with("p.m3u8") { renditions.push(line.clone()) } }
+    check(std.text.join(renditions,",") == "720p.m3u8,480p.m3u8,360p.m3u8","Unexpected rendition list.")?
+    let shared = request(mut d,lab,"GET","$base/master.m3u8?grant=$grant",[],200)?.text()?
+    check(shared.contains("720p.m3u8?grant=$grant"),"Playlist lost the browser grant.")?
+    let playlist = request(mut d,lab,"GET","$base/360p.m3u8",[bearer(grant)],200)?.text()?
+    check(playlist.split("#EXTINF").len() == 6 && playlist.contains("#EXT-X-ENDLIST"),"Wrong 360p timeline.")?
+    for path in ["1080p.m3u8","360p/5.ts"] { let _ = request(mut d,lab,"GET","$base/$path",[bearer(grant)],404)? }
+    let late = piece(mut d,lab,base,grant,"720p/3.ts",720)?
+    let early = piece(mut d,lab,base,grant,"720p/1.ts",720)?
+    let other = piece(mut d,lab,base,grant,"360p/3.ts",360)?
+    let next = piece(mut d,lab,base,grant,"720p/2.ts",720)?
+    check(late == other && close_to(late-early,8.0,0.05) && close_to(late-next,4.0,0.05),"Playback timestamps shifted after a restart or quality change.")?
+    let audio = piece(mut d,lab,base,grant,"audio/3.ts",0)?
+    check(close_to(late,audio,2.0*1001.0/24000.0+1024.0/48000.0),"Audio and video pieces start too far apart.")?
+    let session = wire.text(playback,"sessionId")
+    let folder = std.path.join(lab.config.root,"data/transcode/$session-0")
+    check(host.exists(folder),"Adaptive encoder did not cache its pieces.")?
+    let _ = create_viewer(mut d,lab,admin,"another","{}")?
+    let other_viewer = login(mut d,lab,"another")?
+    stop_playback(mut d,lab,other_viewer,playback)?
+    check(host.exists(folder),"Another viewer cleared an active session's adaptive cache.")?
+    stop_playback(mut d,lab,admin,playback)?
+    check(!host.exists(folder),"Cached segments remained after the playback session closed.")?
+    let _ = request(mut d,lab,"GET","$base/master.m3u8",[bearer(grant)],404)?
+}
+
+priv fn adaptive_jump(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Env, std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let admin = register(mut d,lab)?
+    let item = fixed_clip(mut d,lab,admin,21600)?
+    let playback = play(mut d,lab,admin,item)?
+    let base = "${wire.text(playback,"streamUrl")}/adaptive/0"
+    for path in ["360p/0.ts","360p/2000.ts"] {
+        let r = request(mut d,lab,"GET","$base/$path",[bearer(wire.text(playback,"grantToken"))],200)?
+        check(!r.bytes.is_empty() && r.bytes[0] == 0x47,"Missing MPEG transport stream header at $path.")?
+    }
+    let session = wire.text(playback,"sessionId")
+    let folder = std.path.join(lab.config.root,"data/transcode/$session-0")
+    let segments = filenames(folder)?
+    check(segments.len() == 2,"Expected two cached segments before a forced shutdown.")?
+    let .Some(srv) = (move lab.running.take()) else { fail wire.bad("No fixture to interrupt.") }
+    abort_server(move srv)
+    let keep = std.path.join(folder,"unrelated.ts")
+    host.write(keep,"untouched")?
+    check(filenames(folder)?.len() == 3,"Fixture did not leave the expected files after a forced shutdown.")?
+    advance(mut lab,3600000)?
+    let settings = lab.config.settings.clone()
+    start(mut lab,settings)?
+    let until = pw.deadline(10000)
+    while filenames(folder)?.len() > 1 { pending(until,"expired process cache cleanup")? }
+    check(host.read(keep)? == "untouched","Cleanup removed a file outside the adaptive cache.")?
+}

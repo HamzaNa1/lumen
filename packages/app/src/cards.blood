@@ -1,0 +1,170 @@
+namespace app
+
+priv fn header(title: str, subtitle: str, actions: str) -> str {
+    let extra = if subtitle.is_empty() { "" } else { "<p>${h(subtitle)}</p>" }
+    let right = if actions.is_empty() { "" } else { "<div class='page-header-actions'>$actions</div>" }
+    "<header class='page-header'><div class='page-header-text'><h1>${h(title)}</h1>$extra</div>$right</header>"
+}
+
+priv fn empty(symbol: Icon, title: str, message: str, actions: str) -> str {
+    "<div class='empty-state'>${icon(symbol,28)}<h3>${h(title)}</h3><p>${h(message)}</p><div class='empty-state-action'>$actions</div></div>"
+}
+
+priv fn retry(label: str, key: str, busy: bool) -> str {
+    "<button class='button button-secondary' type='button' ${action("retry",key)}${disabled(busy)}>${h(label)}</button>"
+}
+
+priv fn failure(title: str, message: str, key: str, busy: bool) -> str {
+    "<section class='status-state' role='status'>${icon(.CircleAlert,20)}<h2>${h(title)}</h2><p>${h(message)}</p><div class='status-state-action'>${retry("Try again",key,busy)}</div></section>"
+}
+
+priv fn skeleton() -> str {
+    let html = "<div class='media-grid' aria-hidden='true'>"
+    for _i in 0..8 { html.push("<div class='media-card-skeleton'><div></div><span></span></div>") }
+    html.push("</div>")
+    html
+}
+
+priv fn artwork(a: App, item: str, backdrop: bool, width: i64) -> str {
+    let id = wire.text(item,if backdrop { "backdropId" } else { "artworkId" })
+    let revision = wire.text(item,if backdrop { "backdropRevision" } else { "artworkRevision" })
+    if !wire.uuid(id) { return "" }
+    if a.desktop {
+        let path = "lumen-artwork://artwork/$id?width=${wire.artwork_width(width)}"
+        if !revision.is_empty() { path.push("&revision=${wire.component(revision)}") }
+        return path
+    }
+    let path = "/api/v1/artwork/$id"
+    if !revision.is_empty() { path.push("?revision=${wire.component(revision)}") }
+    if a.has("artworkWidths") {
+        path.push(if revision.is_empty() { "?" } else { "&" })
+        path.push("width=${wire.artwork_width(width)}")
+    }
+    path
+}
+
+priv fn poster_hue(title: str) -> u64 {
+    let hue = 0u64
+    for ch in title.chars() { hue = (hue*31 + ch.to_u64())%360 }
+    hue
+}
+
+priv fn poster(title: str, kind: str, url: str) -> str {
+    let hue = poster_hue(title)
+    let symbol: Icon = match kind {
+        "track" | "music" | "album" | "artist" => .Music, "episode" | "season" | "show" | "shows" => .Tv, _ => .Film
+    }
+    let image = if url.is_empty() { "" } else {
+        "<img class='poster' src='${h(url)}' alt='' loading='lazy' draggable='false'>"
+    }
+    "$image<span aria-hidden='true' class='poster-fallback' style='--poster-hue:$hue'>${icon(symbol,18)}<span class='poster-fallback-title'>${h(title)}</span></span>"
+}
+
+priv fn watched(a: App, item: str, compact: bool) -> str {
+    let id = wire.text(item,"id")
+    let mark = a.waiting("save","watch:$id")
+    let unmark = a.waiting("save","unwatch:$id")
+    let pending = mark || unmark
+    let done = mark || (!unmark && wire.flag(item,"completed"))
+    let title = wire.text(item,"title")
+    let label = if done { "Mark $title as unwatched" } else { "Mark $title as watched" }
+    let marked = if done { " is-watched" } else { "" }
+    let symbol: Icon = if done { .CircleCheck } else { .Check }
+    let cls = if compact { "button-icon button-sm" } else { "button-secondary button-lg" }
+    let layout = if compact { " is-compact" } else { "" }
+    let act = if done { "unwatch" } else { "watch" }
+    let caption = if compact { "" } else if pending { "Saving…" } else if done { "Watched" } else { "Mark as watched" }
+    """
+    <div class="watch-control$layout">
+        <button class="button $cls watch-button$marked" ${action(act,id)} title="${h(label)}"
+          aria-pressed="$done" aria-busy="$pending" aria-disabled="$pending" aria-label="${h(label)}">
+          ${icon(symbol,16)}$caption
+        </button>
+    </div>
+    """
+}
+
+priv fn progress(item: str) -> str {
+    let resume = client.real(item,"resumePositionSeconds")
+    let duration = client.real(item,"durationMs")
+    if resume <= 0.0 || duration <= 0.0 || wire.flag(item,"completed") { return "" }
+    let percent = resume*100000.0/duration
+    let width = if percent > 100.0 { 100 } else { percent.round().to_i64() }
+    "<span class='media-card-progress' aria-hidden='true'><span style='width:$width%'></span></span>"
+}
+
+priv fn card_subtitle(item:str, style:str, group:str) -> str {
+    let year = client.year(item)
+    let kind = wire.text(item,"kind")
+    if style == "search" { return client.joined([year,client.kind(kind)]) }
+    if style == "rating" {
+        let n = client.rating(item)
+        return client.joined([year,if n.is_empty() { "Unrated" } else { "★ $n" }])
+    }
+    if style == "next" {
+        let title = if group.is_empty() { "" } else { wire.text(item,"title") }
+        return client.joined([client.episode_numbers(item,false),title])
+    }
+    if wire.one_of(style,["continue","listening","latest"]) {
+        if kind == "episode" { return client.joined([client.episode_numbers(item,false),group.clone()]) }
+        if !group.is_empty() || style != "latest" { return group.clone() }
+    }
+    if kind == "episode" { return client.joined([client.episode_numbers(item,false),year]) }
+    year
+}
+
+priv fn card_badges(a:App, item:str) -> str {
+    let content = if wire.flag(item,"isNew") { "<span class='new-episode-badge'>New episode</span>" } else { "" }
+    if a.desktop {
+        let entry = download_item(a,wire.text(item,"id"))
+        if !entry.is_empty() {
+            let status = h(wire.text(entry,"status"))
+            let label = h(download_label(entry))
+            content.push("<span class='download-badge is-$status' role='img' title='$label' aria-label='$label'>${icon(.Download,12)}</span>")
+        }
+    }
+    if content.is_empty() { "" } else { "<span class='media-card-badge'>$content</span>" }
+}
+
+priv fn card(a: App, item: str, style: str) -> str {
+    let id = wire.text(item,"id")
+    let kind = wire.text(item,"kind")
+    if !wire.uuid(id) { return "" }
+    let name = wire.text(item,"title")
+    let landscape = kind == "episode" || wire.one_of(style,["episode","next","drawer","wide"])
+    let group = client.series_title(item)
+    let title = if !group.is_empty() && style == "next" { group.clone() } else { name.clone() }
+    let art = poster(title,kind,artwork(a,item,false,if landscape { 440 } else { 300 }))
+    let badge = card_badges(a,item)
+    let current = style == "drawer" && a.player.id == id
+    let marker = if current { " aria-current='true'" } else { "" }
+    let secondary = if current { client.joined([client.episode_numbers(item,false),"Now playing"]) } else { card_subtitle(item,style,group) }
+    let play = if style == "next" { client.joined([title.clone(),secondary.clone()]) } else { title.clone() }
+    let subtitle = if secondary.is_empty() { "" } else { "<span class='media-card-subtitle'>${h(secondary)}</span>" }
+    if style == "continue" || style == "listening" {
+        subtitle.push("<span class='media-card-subtitle'>${client.remaining_time(item)}</span>")
+    }
+    let actions = ""
+    if style != "drawer" && wire.one_of(kind,["movie","season","episode"]) { actions.push(watched(a,item,true)) }
+    if style == "continue" && a.has("continueWatchingVisibility") {
+        let label = h("Hide $name from Continue watching")
+        actions.push("<button class='button button-sm button-icon watch-button' aria-label='$label' title='$label' ${action("hide",id)}>${icon(.X,16)}</button>")
+    }
+    if !actions.is_empty() { actions = "<div class='media-card-action'>$actions</div>" }
+    let wide = if landscape { " is-landscape" } else { "" }
+    """
+    <article class="media-card$wide" data-key="$style-$id"$marker>
+        <button class="media-card-open" type="button" ${action("open",id)}>
+            <span class="media-card-art">$art$badge${progress(item)}</span>
+            <span class="media-card-title">${h(title)}</span>$subtitle
+        </button>$actions
+        <button class="button button-icon media-card-play" type="button" ${action("play",id)} aria-label="Play ${h(play)}">${icon(.Play,18)}</button>
+    </article>
+    """
+}
+
+priv fn cards(a: App, items: str, style: str) -> str {
+    let s = ""
+    for item in wire.elements(items) { s.push(card(a,item,style)) }
+    s
+}

@@ -1,0 +1,85 @@
+namespace wire
+
+pub const DOWNLOAD_SAVE_ERROR: str = "Can’t save the download. Check disk space and permissions."
+pub const DOWNLOAD_INDEX_ERROR: str = "Lumen couldn’t read the downloads index. Your files are still on this device. Check access to your desktop profile and restart Lumen."
+
+@derive(std.Json)
+pub struct DownloadRevision {
+    downloadId: str
+    revision: str
+}
+
+pub fn download_revision(body: str) -> DownloadRevision fails { Error } {
+    let downloadId = id(body,"downloadId")?
+    let revision = std.json.Cursor.new(field(body,"revision")).as_str() ?? { fail bad("Invalid revision") }
+    DownloadRevision {downloadId,revision}
+}
+
+@derive(std.Json, Copy)
+pub struct StorageUsage {
+    downloadBytes: i64 = 0
+    cacheBytes: i64 = 0
+    freeBytes: i64 = 0
+    totalBytes: i64 = 0
+    minimumFreeBytes: i64 = 0
+}
+
+@derive(std.Json)
+pub struct DownloadBytes {
+    id:str
+    itemId:str
+    downloadedBytes:i64
+}
+
+@derive(std.Json)
+pub struct DownloadProgress {
+    connectionId:str
+    usage:StorageUsage
+    entries:Vec<DownloadBytes>
+}
+
+@derive(std.Json)
+pub struct DownloadSettings {
+    aggressiveDownloads: bool = false
+    streamingCache: str = "none"
+    minimumFreeSpacePercent: i64 = 10
+    deleteWatchedAfter: str = "1d"
+    removeUnopenedAfter: str = "never"
+}
+
+pub fn DownloadSettings.budget(settings: DownloadSettings) -> i64 {
+    match settings.streamingCache {
+        "low" => 536870912, "medium" => 1610612736, "high" => 5368709120, _ => 0
+    }
+}
+
+pub fn DownloadSettings.patch(settings: DownloadSettings, body: str) -> DownloadSettings fails { Error } {
+    let v = settings.clone()
+    if has(body,"aggressiveDownloads") { v.aggressiveDownloads = boolean(body,"aggressiveDownloads")? }
+    if has(body,"minimumFreeSpacePercent") { v.minimumFreeSpacePercent = number(body,"minimumFreeSpacePercent",75)? }
+    if has(body,"streamingCache") { v.streamingCache = required(body,"streamingCache",16)? }
+    if has(body,"deleteWatchedAfter") { v.deleteWatchedAfter = required(body,"deleteWatchedAfter",16)? }
+    if has(body,"removeUnopenedAfter") { v.removeUnopenedAfter = required(body,"removeUnopenedAfter",16)? }
+    if v.minimumFreeSpacePercent < 5 || !one_of(v.streamingCache,["none","low","medium","high"]) || !one_of(v.deleteWatchedAfter,["immediately","1d","7d","never"]) ||
+       !one_of(v.removeUnopenedAfter,["30d","60d","90d","never"]) {
+        fail bad("Invalid download settings.")
+    }
+    v
+}
+
+@derive(std.Json)
+pub struct ShowRule {
+    connectionId: str
+    showId: str
+    title: str
+    episodes: i64
+}
+
+@derive(std.Json)
+pub struct OfflineProgress {
+    connectionId: str
+    itemId: str
+    positionSeconds: f64
+    completed: bool
+    observedAtMs: i64
+}

@@ -1,0 +1,36 @@
+namespace client
+
+test "a missing route list, an empty route list and a reachable LAN have different meanings" {
+    let remote = "https://media.example.com"
+    let a = Account {connectionId:"id",userId:"user",username:"viewer",serverId:"server",origin:remote.clone(),credentialOrigin:remote.clone()}
+    let lan = "https://nas.local"
+    let vpn = "https://10.8.0.1"
+    let local = "https://127.0.0.1:3211"
+    assert a.offer(remote,true)
+    for origin in [vpn.clone(),local.clone(),lan.clone()] { assert a.offer(origin,false) }
+    let ad = """
+        {"routes":[{"origin":"$lan"},{"origin":"$vpn"},{"origin":"http://192.168.10.3:3210"},{"origin":"https://other.invalid"}],
+         "tls":{"certificate":"test","routes":[{"origin":"$local"}]},"vpnRoutes":[{"origin":"$vpn"}]}
+        """
+    let available = route_list(a,ad)
+    assert available.advertised.len() == 3 && available.encrypted.len() == 3 && available.tunnels.len() == 1
+    let broken = a.clone()
+    broken.reconcile_routes(route_list(a,"null"))
+    assert broken.routes.len() == 4
+    let empty = a.clone()
+    empty.reconcile_routes(route_list(a,r#"{"routes":[]}"#))
+    assert empty.routes.len() == 1 && empty.routes[0].origin == remote
+    available.answers = [local.clone(),vpn.clone()]
+    let away = a.clone()
+    away.reconcile_routes(available)
+    assert away.routes.len() == 4 && away.sorted(true)[2].scope == "vpn"
+    available.answers = [lan.clone()]
+    let home = a.clone()
+    home.reconcile_routes(available)
+    assert home.routes.len() == 3 && !home.routes.any(|r| r.origin == local)
+    assert home.sorted(true)[1].scope == "vpn"
+    assert away.offer("https://127.0.0.1:1234",true)
+    away.reconcile_routes(available)
+    assert !away.routes.any(|r| r.origin == local)
+    assert !route_list(away,ad).advertised.contains(local)
+}

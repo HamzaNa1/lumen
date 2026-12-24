@@ -1,0 +1,34 @@
+namespace app
+
+priv const GPU_READ: u32 = 57
+priv const GPU_SAVED: u32 = 58
+priv const GPU_FAILED: u32 = 59
+
+@derive(Copy)
+pub struct Upscaling {
+    available: bool = false
+    enabled: bool = false
+    draft: bool = false
+    busy: bool = false
+}
+
+pub fn Upscaling.changed(u: Upscaling) -> bool { u.available && u.draft != u.enabled }
+
+priv fn upscale_api() -> js.Value needs { js.Host } { js.global().get("lumen").get("superResolution") }
+
+priv fn save_gpu(mut a: App) needs { js.Host } {
+    if !a.gpu.changed() || a.gpu.busy { return }
+    a.gpu.busy = true
+    a.preferences.error = ""
+    upscale_api().call("setEnabled",[js.boolean(a.gpu.draft)]).then(GPU_SAVED,GPU_FAILED,0)
+}
+
+priv fn gpu_response(mut a: App, tag: u32, result: js.Value) needs { js.Host } {
+    a.gpu.busy = false
+    if tag == GPU_FAILED { a.preferences.error = "Could not save this device’s video settings." }
+    else if result.ok() {
+        a.gpu = Upscaling { available:true,enabled:result.yes(),draft:result.yes() }
+        if tag == GPU_SAVED { a.preferences.saved = true }
+    }
+    a.render = true
+}

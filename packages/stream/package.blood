@@ -1,0 +1,5 @@
+Package {
+    name: "stream"
+    src: "src"
+    deps: [Dep { name: "wire" }]
+}

@@ -1,0 +1,167 @@
+namespace server
+
+priv const MAX_ART: u64 = 20971520
+
+priv struct Image {
+    mime: str = ""
+    width: u32 = 0
+    height: u32 = 0
+}
+
+priv fn image_info(b: [u8]) -> Image {
+    if b.len() >= 24 && b[0] == 137 && std.bytes.eq(b[1..4],"PNG") {
+        return Image { mime: "image/png", width: std.bytes.load_u32_be(b,16), height: std.bytes.load_u32_be(b,20) }
+    }
+    if b.len() >= 12 && b[0] == 255 && b[1] == 216 {
+        let i = 2u64
+        while i+9 <= b.len() {
+            if b[i] != 255 || b[i+1] == 255 { i += 1; continue }
+            let n = std.bytes.load_u16_be(b,i+2).to_u64()
+            if n < 2 || i+2+n > b.len() { break }
+            if b[i+1] >= 192 && b[i+1] <= 195 && n >= 7 {
+                return Image { mime: "image/jpeg", width: std.bytes.load_u16_be(b,i+7).to_u32(), height: std.bytes.load_u16_be(b,i+5).to_u32() }
+            }
+            i += 2+n
+        }
+    }
+    if b.len() >= 30 && std.bytes.eq(b[0..4],"RIFF") && std.bytes.eq(b[8..12],"WEBP") {
+        let kind = b[12..16]
+        let mime = "image/webp"
+        if std.bytes.eq(kind,"VP8X") {
+            return Image { mime, width: 1+(std.bytes.load_u32_le(b,24)&16777215), height: 1+(std.bytes.load_u32_le(b,26)>>8) }
+        }
+        if std.bytes.eq(kind,"VP8L") && b[20] == 47 {
+            let v = std.bytes.load_u32_le(b,21)
+            return Image { mime, width: 1+(v&16383), height: 1+((v>>14)&16383) }
+        }
+        if std.bytes.eq(kind,"VP8 ") && b[23] == 157 && b[24] == 1 && b[25] == 42 {
+            return Image { mime, width: std.bytes.load_u16_le(b,26).to_u32()&16383, height: std.bytes.load_u16_le(b,28).to_u32()&16383 }
+        }
+    }
+    Image {}
+}
+
+priv struct Art {
+    target: str
+    role: str
+    image: Image
+    path: str
+    size: u64
+    hash: str
+}
+
+priv fn gather_art(mut found: Vec<Art>, folder: str, target: str, role: str, choices: Vec<str>) needs { std.sys.Fs, db.Native } fails { wire.Error } {
+    for name in choices {
+        let path = native_path(folder,name)
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,MAX_ART) ?? { continue }
+        let image = image_info(bytes.view_of())
+        if image.width == 0 || image.height == 0 { continue }
+        found.push(Art { target: target.clone(), role: role.clone(), image, path, size: bytes.len(), hash: db.digest(bytes.view_of())? })
+        return
+    }
+}
+
+priv struct SideFiles {
+    show: str = ""
+    season: str = ""
+    item: str = ""
+    art: Vec<Art> = []
+    companions: Vec<Companion> = []
+}
+
+priv fn image_names(stems: Vec<str>) -> Vec<str> {
+    let names = []
+    for stem in stems { for ext in ["jpg","jpeg","png","webp"] { names.push("$stem.$ext") } }
+    names
+}
+
+priv fn side_files(src: db.Row, name: MediaName) -> SideFiles needs { std.sys.Fs, db.Native } fails { wire.Error } {
+    let files = SideFiles {}
+    let path = src.get("absolute_path")
+    let folder = std.path.parent_in(std.path.host_flavor(),path) ?? { return files }
+    let base = stem(path)
+    files.companions = companions(src,folder,base)?
+    gather_art(mut files.art,folder,"track",if name.kind == "track" { "poster" } else { "" },image_names([base.clone()]))?
+    if name.kind == "track" { return files }
+    if name.kind == "episode" {
+        if !name.show_path.is_empty() {
+            let dir = native_path(src.get("root_path"),name.show_path)
+            files.show = nfo(native_path(dir,"tvshow.nfo"))
+            gather_art(mut files.art,dir,"show","poster",image_names(["poster","cover"]))?
+            gather_art(mut files.art,dir,"show","backdrop",image_names(["backdrop","fanart"]))?
+            gather_art(mut files.art,dir,"show","logo",image_names(["logo","clearlogo"]))?
+        }
+        if !name.season.is_empty() {
+            files.season = nfo(native_path(folder,"season.nfo"))
+            gather_art(mut files.art,folder,"season","poster",image_names(["poster","season-poster"]))?
+        }
+        files.item = nfo(native_path(folder,"$base.nfo"))
+        gather_art(mut files.art,folder,"item","still",image_names(["$base-thumb",base]))?
+    } else if src.get("relative_path").contains("/") {
+        files.item = nfo(native_path(folder,"movie.nfo"))
+        gather_art(mut files.art,folder,"item","poster",image_names(["poster",base]))?
+        gather_art(mut files.art,folder,"item","backdrop",image_names(["backdrop","fanart"]))?
+    } else {
+        files.item = nfo(native_path(folder,"$base.nfo"))
+        gather_art(mut files.art,folder,"item","poster",image_names([base]))?
+    }
+    files
+}
+
+priv fn store_art(conn:db.Connection, library:str, source:str, art:Art, now:i64) -> str needs { db.Native } fails { wire.Error } {
+    let kind = if art.target == "track" { "front" } else { "other" }
+    let row = conn.one("""
+        INSERT INTO artwork(id,library_id,source_id,kind,mime_type,width,height,byte_size,content_hash,relative_path,created_at_ms)
+        VALUES(?,?,nullif(?,''),?,?,?,?,?,?,?,?)
+        ON CONFLICT(library_id,relative_path) DO UPDATE SET mime_type=excluded.mime_type,width=excluded.width,height=excluded.height,
+        byte_size=excluded.byte_size,content_hash=excluded.content_hash RETURNING id
+    """,[db.uuid()?,library.clone(),source.clone(),kind,art.image.mime.clone(),"${art.image.width}","${art.image.height}",
+        "${art.size}",art.hash.clone(),art.path.clone(),"$now"])?
+    row.get("id")
+}
+
+priv fn track_art(conn:db.Connection, stream:str, artwork:str) needs { db.Native } fails { wire.Error } {
+    let track = conn.one("SELECT id FROM tracks WHERE primary_stream_id=?",[stream.clone()])?.get("id")
+    conn.run("""
+        DELETE FROM artwork_assignments WHERE track_id=? AND is_primary AND artwork_id IN (
+            SELECT id FROM artwork WHERE kind='front' AND source_id=(SELECT source_id FROM streams WHERE id=?)
+        )
+        """,[track.clone(),stream.clone()])?
+    conn.run("""
+        INSERT INTO artwork_assignments(artwork_id,track_id,is_primary)
+        SELECT ?1,?2,1 WHERE NOT EXISTS(SELECT 1 FROM artwork_assignments WHERE track_id=?2 AND is_primary)
+        """,[artwork.clone(),track])?
+}
+
+priv fn assign_art(conn: db.Connection, item: str, library: str, source: str, art: Art, origin: str, now: i64) needs { db.Native } fails { wire.Error } {
+    if item.is_empty() { return }
+    let id = store_art(conn,library,source,art,now)?
+    link_art(conn,item,id,art,origin)?
+}
+
+priv fn link_art(conn:db.Connection, item:str, id:str, art:Art, origin:str) needs { db.Native } fails { wire.Error } {
+    if item.is_empty() { return }
+    conn.run("""
+        INSERT INTO catalog_item_artwork(item_id,role,artwork_id,source) VALUES(?,?,?,?)
+        ON CONFLICT(item_id,role) DO UPDATE SET artwork_id=excluded.artwork_id,source=excluded.source
+        WHERE source!='user' AND (excluded.source!='tmdb' OR source='tmdb')
+    """,[item.clone(),art.role.clone(),id.clone(),origin.clone()])?
+}
+
+priv fn save_side_files(conn: db.Connection, src: db.Row, entry: Entry, stream: str, files: SideFiles, now: i64) needs { db.Native } fails { wire.Error } {
+    save_companions(conn,stream,files.companions)?
+    import_nfo(conn,entry.show,files.show,now)?
+    import_nfo(conn,entry.season,files.season,now)?
+    import_nfo(conn,entry.item,files.item,now)?
+    let library = src.get("library_id")
+    let source = src.get("id")
+    for art in files.art {
+        let id = store_art(conn,library,source,art,now)?
+        if art.target == "track" {
+            track_art(conn,stream,id)?
+            if art.role.is_empty() { continue }
+        }
+        let item = match art.target { "show" => entry.show, "season" => entry.season, _ => entry.item }
+        link_art(conn,item,id,art,"local")?
+    }
+}

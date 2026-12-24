@@ -1,0 +1,159 @@
+namespace server
+
+priv fn tmdb_key(conn: db.Connection) -> str needs { db.Native } fails { wire.Error } {
+    let row = conn.find("SELECT api_key FROM metadata_provider_settings WHERE provider='tmdb'",[])?
+    if row is .Some(v) { v.get("api_key") } else { "" }
+}
+
+priv fn provider_fetch(request:net.Fetch) -> net.Reply needs { net.Http } fails { wire.Error } {
+    try {
+        net.fetch(request)?
+    } catch {
+        wire.Error {code,..} => {
+            if code == "cancelled" { fail shutting_down() }
+            fail service_unavailable("Could not reach TMDb. Try again.")
+        }
+    }
+}
+
+priv fn tmdb(cfg: Config, key: str, path: str) -> str needs { net.Http } fails { wire.Error } {
+    let separator = if path.contains("?") { "&" } else { "?" }
+    let url = "${cfg.provider}/3$path${separator}api_key=${wire.component(key)}"
+    let res = provider_fetch(net.Fetch {
+        url,headers:["Accept: application/json"],timeout:10000,limit:2000000,progress:cfg.shutdown.transfer
+    })?
+    if res.status == 404 { return "" }
+    if res.status != 200 { fail service_unavailable("TMDb returned ${res.status}. Try again.") }
+    let body = res.bytes.into_str() ?? ""
+    if !wire.valid_json(body) || !body.trim().starts_with("{") { fail service_unavailable("TMDb returned invalid metadata") }
+    body
+}
+
+priv fn valid_filename(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 || name == "." || name == ".." { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(wire.digit(c) || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '.' || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+priv fn provider_image(cfg: Config, path: str, thumb: bool) -> std.bytes.Bytes needs { net.Http } fails { wire.Error } {
+    if !valid_filename(path.strip_prefix("/") ?? "") { fail wire.missing() }
+    let width = if thumb { "w92" } else { "w780" }
+    let reply = provider_fetch(net.Fetch {
+        progress:cfg.shutdown.transfer,
+        url: "${cfg.images}/t/p/$width$path",timeout: if thumb { 5000 } else { 10000 },
+        limit: if thumb { 200000 } else { MAX_ART }
+    })?
+    if reply.status != 200 { fail wire.missing() }
+    reply.bytes
+}
+
+priv fn candidate_poster(cfg: Config, path: str) -> str needs { net.Http } {
+    let bytes = provider_image(cfg,path,true) ?? { return "" }
+    let image = image_info(bytes.view_of())
+    if image.width == 0 || image.height == 0 { return "" }
+    "data:${image.mime};base64,${std.enc.base64_str(bytes.view_of(),.Standard)}"
+}
+
+priv fn tmdb_title(payload: str) -> str {
+    let title = wire.text(payload,"title").trim()
+    if title.is_empty() { wire.text(payload,"name").trim() } else { title }
+}
+
+priv fn release_date(payload: str) -> str {
+    for name in ["release_date","first_air_date","air_date"] {
+        let value = wire.text(payload,name)
+        if value.len() >= 4 && value.is_char_boundary(4) && decimal(value[0..4]) { return value }
+    }
+    ""
+}
+
+priv fn release_year(payload: str) -> str {
+    let date = release_date(payload)
+    if date.is_empty() { return "null" }
+    let n = std.num.parse_i64(date[0..4]) ?? 0
+    if n >= 1800 { "$n" } else { "null" }
+}
+
+priv fn provider_id(text: str) -> bool { text.len() <= 9 && decimal(text) }
+
+priv fn identified(conn: db.Connection, id: str) -> db.Row needs { db.Native } fails { wire.Error } {
+    conn.one("""
+        SELECT c.*,o.relative_path,m.external_ids_json,m.field_sources_json,m.locked_fields_json,s.tmdb_series_id,s.group_id
+        FROM catalog_items c LEFT JOIN catalog_item_origins o ON o.item_id=c.id
+        LEFT JOIN catalog_item_metadata m ON m.item_id=c.id LEFT JOIN series_episode_orders s ON s.item_id=c.id
+        WHERE c.id=?
+    """,[id.clone()])?
+}
+
+priv fn identifier(row: db.Row, service: str) -> str {
+    let found = wire.text(row.get("external_ids_json"),service)
+    if !found.is_empty() { return found }
+    let title = title_of(row.get("relative_path"))
+    if service == "tmdb" { title.tmdb } else { title.imdb }
+}
+
+priv fn provider_kind(item: db.Row) -> str {
+    if item.get("kind") == "movie" { "movie" } else { "tv" }
+}
+
+priv fn candidates(cfg: Config, key: str, item: db.Row, query: str) -> net.Response needs { net.Http } fails { wire.Error } {
+    let search = if query.trim().is_empty() { item.get("title") } else { query.trim() }
+    if wire.text_length(search) > 200 { fail wire.bad("Search for a shorter title") }
+    let kind = provider_kind(item)
+    let rows: Vec<str> = []
+    let ids: Vec<str> = []
+    if provider_id(search) {
+        let by_id = tmdb(cfg,key,"/$kind/$search")?
+        if !by_id.is_empty() { rows.push(by_id); ids.push(search.clone()) }
+    }
+    let response = tmdb(cfg,key,"/search/$kind?query=${wire.component(search)}")?
+    if response.is_empty() { fail service_unavailable("Could not search TMDb. Try again.") }
+    for row in wire.elements(wire.field(response,"results")) {
+        let id = wire.field(row,"id")
+        if !provider_id(id) || ids.contains(id) || tmdb_title(row).is_empty() { continue }
+        rows.push(row.clone())
+        ids.push(id)
+        if rows.len() == 12 { break }
+    }
+    let result: Vec<str> = []
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let title = tmdb_title(row)
+        if title.is_empty() { continue }
+        let poster = candidate_poster(cfg,wire.text(row,"poster_path"))
+        result.push("""
+            {"tmdbId":"${ids[i]}","title":${wire.quote(title)},"year":${release_year(row)},
+             "overview":${wire.quote(wire.text(row,"overview"))},"posterUrl":${wire.nullable(poster)}}
+        """.trim())
+    }
+    net.json("{\"tmdbId\":${wire.nullable(identifier(item,"tmdb"))},\"query\":${wire.quote(search)},\"candidates\":${wire.array(result)}}")
+}
+
+priv fn order_type(kind: i64) -> str {
+    match kind {
+        1 => "Original air date", 2 => "Absolute", 3 => "DVD", 4 => "Digital", 5 => "Story arc",
+        6 => "Production", 7 => "TV", _ => "Alternate"
+    }
+}
+
+priv fn order_options(cfg: Config, key: str, item: db.Row, series: str) -> str needs { net.Http } fails { wire.Error } {
+    if !provider_id(series) { fail wire.bad("Match this series before choosing an episode order") }
+    let list = tmdb(cfg,key,"/tv/$series/episode_groups")?
+    let rows = wire.field(list,"results")
+    if !rows.starts_with("[") { fail service_unavailable("Could not load episode orders from TMDb. Try again.") }
+    let saved = if item.get("tmdb_series_id") == series { item.get("group_id") } else { "" }
+    let options: Vec<str> = []
+    for entry in wire.elements(rows) {
+        let id = wire.text(entry,"id")
+        let name = wire.text(entry,"name")
+        if !valid_filename(id) || name.trim().is_empty() { continue }
+        options.push("""
+            {"id":${wire.quote(id)},"name":${wire.quote(name)},"description":${wire.quote(wire.text(entry,"description"))},
+             "type":${wire.quote(order_type(wire.integer(entry,"type")))}}
+        """.trim())
+    }
+    "{\"tmdbSeriesId\":\"$series\",\"groupId\":${wire.nullable(saved)},\"groups\":${wire.array(options)}}"
+}

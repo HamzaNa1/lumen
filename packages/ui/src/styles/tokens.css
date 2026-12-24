@@ -191,7 +191,6 @@ body:has(.app-shell) {
   flex-direction: column;
   gap: 18px;
   padding: 14px 10px 10px;
-  overflow-y: auto;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   user-select: none;
@@ -265,6 +264,9 @@ body:has(.app-shell) {
 }
 .nav {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: grid;
   align-content: start;
   gap: 18px;
@@ -448,6 +450,9 @@ button.nav-item {
 }
 .account-menu {
   width: max(var(--anchor-width), 232px);
+  max-height: calc(100dvh - 112px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .menu-item {
   display: flex;
@@ -853,7 +858,7 @@ button.nav-item {
   transition: color 120ms ease;
 }
 .segmented-item:hover,
-.segmented-item[data-active] {
+.segmented-item[aria-selected="true"] {
   color: var(--text);
 }
 .segmented-count {
@@ -861,20 +866,9 @@ button.nav-item {
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
-.segmented-indicator {
-  position: absolute;
-  z-index: 0;
-  top: 0;
-  left: 0;
-  width: var(--active-tab-width);
-  height: var(--active-tab-height);
-  translate: var(--active-tab-left) var(--active-tab-top);
-  border-radius: var(--radius-sm);
+.segmented-item[aria-selected="true"] {
   background: rgba(255, 255, 255, 0.1);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  transition:
-    translate 180ms ease,
-    width 180ms ease;
 }
 
 /* Dialogs */
@@ -1089,6 +1083,7 @@ button.nav-item {
   min-width: 0;
 }
 .page-header h1 {
+  min-height: 1lh;
   margin: 0;
   font-size: 22px;
   font-weight: 700;
@@ -1105,12 +1100,34 @@ button.nav-item {
   gap: 8px;
 }
 
+/* Keep long grids attached when inspecting a title. The pane retains its
+   column width without scrolling, painting or accepting input. */
+#catalog-pane[inert] {
+  content-visibility: hidden;
+  block-size: 0;
+  overflow: hidden;
+  contain: strict;
+}
+
 /* Posters */
 
 .media-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
   gap: 26px 18px;
+}
+.media-rows {
+  display: contents;
+}
+.media-grid:not(.reflow) > .media-rows {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: inherit;
+  gap: inherit;
+}
+.media-grid:not(.reflow) > .media-rows[style]:not(:last-of-type) {
+  content-visibility: auto;
+  min-block-size: var(--rows-height);
 }
 .media-card {
   position: relative;
@@ -1429,6 +1446,17 @@ button.nav-item {
 
 /* Connect */
 
+/* A missing module cannot report its own load failure. */
+#startup {
+  visibility: hidden;
+  animation: startup-delay 0s 3s forwards;
+}
+#startup a {
+  text-decoration: none;
+}
+@keyframes startup-delay {
+  to { visibility: visible; }
+}
 .connect-page {
   position: relative;
   min-height: 100vh;
@@ -2401,6 +2429,26 @@ button.nav-item {
   border-radius: var(--radius-lg);
   background: var(--bg-panel);
 }
+.library-page-controls,
+.library-page-range {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.library-page-controls {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.library-page-controls .text-input {
+  width: min(100%, 340px);
+  flex: 1 1 200px;
+}
+.library-page-range {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
 .admin-stack {
   display: grid;
   gap: 14px;
@@ -3250,6 +3298,9 @@ button.folder-browser-item:hover {
   background: transparent;
   text-align: right;
 }
+.media-player-remaining > span {
+  pointer-events: none;
+}
 .media-player-transport,
 .media-player-volume,
 .media-player-actions {
@@ -3781,6 +3832,36 @@ button.folder-browser-item:hover {
   margin: 10px 0 0;
   color: var(--text-tertiary);
   font-size: 12px;
+}
+.download-window {
+  position: relative;
+  overflow-anchor: none;
+}
+.download-window > section.download-group {
+  position: absolute;
+  inset-inline: 0;
+  margin: 0;
+}
+.download-row .item-position,
+.downloads-page .page-header .item-position {
+  right: 0;
+  left: auto;
+}
+.download-window h2 {
+  height: 20px;
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.download-window .download-row {
+  height: var(--row-step);
+}
+.download-window .download-row-status {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 .download-group + .download-group {
   margin-top: 28px;

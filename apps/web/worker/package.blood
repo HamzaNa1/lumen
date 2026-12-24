@@ -1,0 +1,5 @@
+Package {
+    name: "worker"
+    deps: [Dep { name:"stream" }, Dep { name:"js",allow_ffi:true }]
+    ffi: Ffi { symbols: ["mount","dispatch"] }
+}

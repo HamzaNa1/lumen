@@ -1,0 +1,103 @@
+namespace build
+
+priv const BUNDLES:str = "apps/desktop/release"
+priv const MAC_APP:str = "release/mac-arm64/Lumen.app"
+// Keychain access and local network permissions are tied to the signing identity.
+priv const CERTIFICATE:str = "E224F9615F086023C01181DED35B6B8A73430D9C"
+
+priv fn npm_tool(argv:Vec<str>) needs { std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = "apps/desktop"
+    host.inherit(move cmd)?
+}
+
+priv fn package_desktop(staging:bool) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio,Hash } fails { wire.Error } {
+    verify_native(RESOURCES)?
+    let main = host.read("apps/desktop/package.json")?
+    if wire.text(main,"version") != wire.DESKTOP_VERSION { fail wire.bad("Mismatched desktop version.") }
+    for file in ["main/main.wasm","main/index.js","preload/index.cjs","renderer/index.html"] {
+        if !host.file("$DESKTOP/$file") { fail wire.bad("Build the desktop application before packaging.") }
+    }
+    let builder:Vec<str> = ["node","node_modules/electron-builder/cli.js","--publish","never","--config.electronDist=node_modules/electron/dist"]
+    if staging || host.macos() { builder.push("--dir") }
+    npm_tool(builder)?
+    if host.macos() {
+        let key = host.env("LUMEN_MACOS_KEYCHAIN")
+        if !key.is_empty() {
+            npm_tool(["node","node_modules/@electron/osx-sign/bin/electron-osx-sign.js",MAC_APP.clone(),"--identity=$CERTIFICATE",
+                "--keychain=$key","--no-identityValidation","--no-hardened-runtime","--no-pre-auto-entitlements"])?
+        }
+        check_signature(!key.is_empty())?
+        if !staging {
+            npm_tool(["node","node_modules/electron-builder/cli.js","--publish","never","--prepackaged",MAC_APP.clone()])?
+            check_signature(!key.is_empty())?
+        }
+    } else if host.windows() && !staging { verify_feed(BUNDLES)? }
+}
+
+priv fn signature(move args:Vec<str>) -> str needs { std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.command("codesign")
+    args.push("apps/desktop/$MAC_APP")
+    cmd.args = move args
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let out = std.sys.Process.run(cmd) ?? { fail wire.internal("Cannot verify the macOS signature.") }
+    "${out.stdout}${out.stderr}"
+}
+
+priv fn check_signature(release:bool) needs { std.sys.Process } fails { wire.Error } {
+    let _ = signature(["--verify","--deep","--strict"])?
+    let display = signature(["--display","--verbose=1"])?
+    if !display.split("\n").contains("Identifier=dev.lumen.desktop") { fail wire.bad("Incorrect macOS bundle identifier.") }
+    if release {
+        let rule = "designated => identifier \"dev.lumen.desktop\" and certificate root = H\"${std.text.ascii_lower_str(CERTIFICATE)}\""
+        let requirements = signature(["--display","--requirements","-"])?
+        if !requirements.split("\n").contains(rule) { fail wire.bad("Incorrect macOS release signing certificate.") }
+    }
+}
+
+priv fn feed_value(data:str, name:str) -> str fails { wire.Error } {
+    let found = ""
+    for line in data.split("\n") {
+        let text = line.strip_prefix("$name:") ?? { continue }
+        if !found.is_empty() { fail wire.bad("Duplicate $name in desktop update feed.") }
+        found = text.trim().clone()
+        if found.len() > 1 && ((found.starts_with("'") && found.ends_with("'")) || (found.starts_with("\"") && found.ends_with("\""))) {
+            found = found[1..found.len()-1].clone()
+        }
+    }
+    if found.is_empty() { fail wire.bad("Missing $name in desktop update feed.") }
+    found
+}
+
+priv fn installer_name(data:str) -> str fails { wire.Error } {
+    if feed_value(data,"version")? != wire.DESKTOP_VERSION { fail wire.bad("Update feed references a different desktop release.") }
+    let name = feed_value(data,"path")?
+    if name.len() < 5 || !name.ends_with(".exe") { fail wire.bad("Missing NSIS installer.") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(wire.digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-') {
+            fail wire.bad("Update feed references an invalid installer name.")
+        }
+    }
+    name
+}
+
+priv fn verify_feed(dir:str) needs { Hash,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let feed = host.read("$dir/latest.yml")?
+    let filename = installer_name(feed)?
+    let path = "$dir/$filename"
+    if !host.file("$path.blockmap") { fail wire.bad("Installer block map missing.") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,536870912) ?? { fail wire.bad("Cannot read the packaged installer.") }
+    if sha512(bytes.view_of())? != feed_value(feed,"sha512")? { fail wire.bad("The installer checksum does not match the update feed.") }
+    std.sys.Stdio.eprintln("Verified update feed for $filename")
+}
+
+test "the updater must name a single installer in the same release" {
+    let header = "version: ${wire.DESKTOP_VERSION}\nfiles:\n  - url: Lumen-Setup.exe\n"
+    assert installer_name("${header}path: Lumen-Setup.exe")? == "Lumen-Setup.exe"
+    for name in ["../Lumen.exe","Lumen Setup.exe","Lumen.zip","f.exe\npath: other.exe"] {
+        assert (try installer_name("${header}path: $name")).is_err()
+    }
+    assert (try installer_name("version: 0.0.0\npath: Lumen.exe")).is_err()
+}

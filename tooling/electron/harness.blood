@@ -1,0 +1,129 @@
+namespace harness
+
+priv const LOOKUP:u32 = 1
+priv const UNHANDLED:u32 = 2
+priv const NOW:u32 = 3
+priv const ADVANCE:u32 = 4
+priv const BLOCK:u32 = 5
+priv const BLOCKERS:u32 = 6
+priv const TIMER:u32 = 7
+priv const EARLY:u32 = 8
+
+priv fn builtin(name:str) -> js.Value needs { js.Host } { js.roots().get("node:$name").get("default") }
+priv fn process() -> js.Value needs { js.Host } { js.global().get("process") }
+priv fn env(name:str) -> str needs { js.Host } { process().get("env").str(name) }
+priv fn app() -> js.Value needs { js.Host } { js.roots().get("electron").get("app") }
+
+priv fn stopped(reason:js.Value) needs { js.Host } {
+    js.global().get("console").run("error",[reason])
+    app().run("exit",[js.int(1)])
+}
+
+priv fn replace(target:js.Value, name:str, tag:u32) needs { js.Host } {
+    let saved = target.get(name).call("bind",[target])
+    js.roots().set("original-$name",saved)
+    target.set(name,js.callback(tag,0))
+}
+
+priv fn original(name:str, args:js.Value) -> js.Value needs { js.Host } {
+    js.roots().get("original-$name").call("apply",[js.absent(),args])
+}
+
+priv fn map_hosts() needs { js.Host } {
+    let rules = env("LUMEN_E2E_HOST_RESOLVER_RULES")
+    if rules.is_empty() { return }
+    let hosts = js.object()
+    for entry in rules.split(",") {
+        let map = entry.trim().split_once("MAP ") ?? { continue }
+        let rule = map.after.split_once(" ") ?? { continue }
+        if rule.after == "127.0.0.1" { hosts.put(rule.before,"127.0.0.1") }
+    }
+    js.roots().set("hosts",hosts)
+    replace(builtin("dns"),"lookup",LOOKUP)
+}
+
+priv fn setup() needs { js.Host } {
+    let profile = env("LUMEN_E2E_PROFILE")
+    let entry = env("LUMEN_E2E_ENTRY")
+    if !builtin("path").call("isAbsolute",[js.text(profile)]).yes() || !builtin("path").call("isAbsolute",[js.text(entry)]).yes() {
+        stopped(js.text("Expected private profile and application entry paths."))
+        return
+    }
+    app().run("setPath",[js.text("userData"),js.text(profile)])
+    js.roots().set("entry",builtin("url").call("pathToFileURL",[js.text(entry)]))
+    for name in ["uncaughtException","unhandledRejection"] { process().run("on",[js.text(name),js.callback(UNHANDLED,0)]) }
+    map_hosts()
+    observe_windows()
+    observe_updates()
+    if env("LUMEN_E2E_MPV_WIRE") == "1" { setup_wire() }
+    if env("LUMEN_E2E_OBSERVE_POWER") == "1" {
+        replace(js.roots().get("electron").get("powerSaveBlocker"),"start",BLOCK)
+        js.roots().set("blockers",js.list([]))
+        js.global().set("__lumenPower",js.callback(BLOCKERS,0))
+    }
+    js.global().set("__lumenAdvance",js.callback(ADVANCE,0))
+    js.global().set("__lumenEarly",js.callback(EARLY,0))
+    builtin("module").run("syncBuiltinESMExports",[])
+}
+
+@export("mount")
+pub fn mount() -> u64 { provide { js.Host } { setup(); 1 } }
+
+priv fn event(tag:u32, context:u32, args:js.Value) -> js.Value needs { js.Host } {
+    match tag {
+        LOOKUP => {
+            let address = js.roots().get("hosts").get(args.str("0"))
+            if address.ok() { args.set("0",address) }
+            return original("lookup",args)
+        },
+        BLOCK => {
+            let id = original("start",args)
+            let item = js.object()
+            item.set("id",id)
+            item.set("type",args.get("0"))
+            js.roots().get("blockers").run("push",[item])
+            return id
+        },
+        BLOCKERS => {
+            let data = js.object()
+            let observed = js.roots().get("blockers")
+            let active = js.list([])
+            for i in 0..observed.get("length").int() {
+                let item = observed.get("$i")
+                if js.roots().get("electron").get("powerSaveBlocker").call("isStarted",[item.get("id")]).yes() { active.run("push",[item]) }
+            }
+            data.set("active",active)
+            data.set("total",observed.get("length"))
+            return data
+        },
+        EARLY => {
+            if !js.roots().get("original-setTimeout").ok() { replace(js.global(),"setTimeout",TIMER) }
+            js.roots().set("early",args.get("0"))
+        },
+        TIMER => {
+            let time = args.get("1").int()
+            if time >= 5000 && js.roots().get("early").yes() { args.set("1",js.int(time-1000)) }
+            return original("setTimeout",args)
+        },
+        NOW => { return js.int(js.roots().call("original-now",[]).int()+js.roots().get("shift").int()) },
+        ADVANCE => {
+            if !js.roots().get("original-now").ok() { replace(js.global().get("Date"),"now",NOW) }
+            js.roots().set("shift",js.int(js.roots().get("shift").int()+args.get("0").int()))
+        },
+        UNHANDLED => stopped(args.get("0")),
+        _ => {
+            if tag >= OPEN_RELEASE { return update_event(tag,args) }
+            if tag >= WINDOW { return window_event(tag,context,args) }
+            return wire_event(tag,context,args)
+        }
+    }
+    js.absent()
+}
+
+@export("dispatch")
+pub fn dispatch(state:u64, tag:u32, context:u32, args:u32) -> u32 {
+    provide { js.Host } {
+        if state == 0 { return 0 }
+        event(tag,context,js.Value {id:args}).id
+    }
+}

@@ -1,0 +1,217 @@
+namespace desktop
+
+priv fn schedule_downloads(mut s: State) needs { js.Host } {
+    if !s.quitting && s.downloads.loaded && s.downloads.pump == 0 { s.downloads.pump = js.timer(DOWNLOAD_PUMP,0,0) }
+}
+
+priv fn suspend_sleep(mut book: Downloads, busy: bool) needs { js.Host } {
+    let source = electron().get("powerSaveBlocker")
+    if !busy && book.blocker >= 0 {
+        source.run("stop",[js.int(book.blocker)])
+        book.blocker = -1
+    } else if busy && book.blocker < 0 {
+        let id = source.call("start",[js.text("prevent-app-suspension")])
+        if id.ok() { book.blocker = id.int() }
+    }
+}
+
+priv fn stop_download(mut s: State) needs { js.Host } {
+    let id = s.downloads.active.clone()
+    if id.is_empty() { return }
+    s.downloads.active = ""
+    if download_by_id(s.downloads,id) is .Some(i) {
+        let key = target_key(s.downloads.entries[i])
+        cancel_streams(mut s,key,true)
+        if file_pos(s.store,key) is .Some(pos) { detach_source(mut s.store.files[pos],id) }
+        if s.downloads.entries[i].status == "downloading" { s.downloads.entries[i].status = "queued" }
+        wake_readers(mut s,key)
+    }
+    suspend_sleep(mut s.downloads,false)
+}
+
+priv fn wait_download(mut s: State, id: str, reason: str) needs { js.Host } {
+    let i = download_by_id(s.downloads,id) ?? { return }
+    if s.downloads.active == id { stop_download(mut s) }
+    if s.downloads.entries[i].paused { schedule_downloads(mut s); return }
+    let now = js.now()
+    let delay = 0i64
+    let message = reason.clone()
+    if reason == "space" {
+        delay = 30000
+        message = WAIT_SPACE.clone()
+    } else if reason == "network" {
+        s.downloads.entries[i].failures += 1
+        let n = s.downloads.entries[i].failures
+        if n > 1 {
+            delay = 5000
+            for _ in 2..n { delay *= 2; if delay >= 300000 { delay = 300000; break } }
+        }
+        message = WAIT_NETWORK.clone()
+    } else if reason == "denied" || reason == "changed" {
+        s.downloads.entries[i].renew = true
+        if s.downloads.entries[i].renewed > now-5000 { delay = 5000 }
+        message = "Checking the file with the server…"
+    }
+    let transient = wire.one_of(reason,["space","network","denied","changed"])
+    if transient { s.downloads.entries[i].retry = now+delay }
+    else { s.downloads.entries[i].retry = -1 }
+    if s.downloads.entries[i].completed == 0 {
+        s.downloads.entries[i].status = if transient { "waiting" } else { "failed" }
+    }
+    s.downloads.entries[i].reason = message
+    downloads_changed(mut s)
+    schedule_downloads(mut s)
+}
+
+priv fn allow_growth(mut s: State) needs { js.Host } {
+    for f in mut s.store.files { f.denied = 0 }
+    for d in mut s.downloads.entries {
+        if d.reason == WAIT_SPACE || d.reason == wire.DOWNLOAD_SAVE_ERROR { d.retry = 0 }
+    }
+    schedule_downloads(mut s)
+}
+
+priv fn defer_save(mut d: Download) needs { js.Host } {
+    d.reason = wire.DOWNLOAD_SAVE_ERROR.clone()
+    d.retry = js.now()+30000
+    if d.completed == 0 && !d.paused { d.status = "waiting" }
+}
+
+priv fn settle_files(mut s: State) needs { js.Host } {
+    let ready: Vec<u64> = []
+    let previous: Vec<Download> = []
+    let now = js.now()
+    let notify = false
+    for i in 0..s.downloads.entries.len() {
+        let d = s.downloads.entries[i]
+        if d.status == "completed" && d.next.is_none() { continue }
+        if d.reason == wire.DOWNLOAD_SAVE_ERROR && d.retry > now { continue }
+        let key = target_key(d)
+        let pos = file_pos(s.store,key) ?? { continue }
+        if !s.store.files[pos].disk.complete() || s.store.files[pos].changed { continue }
+        if d.id == s.downloads.active { stop_download(mut s) }
+        notify = true
+        if !save_index(mut s.store.files[pos],s.store.segment) {
+            defer_save(mut s.downloads.entries[i])
+            continue
+        }
+        ready.push(i)
+        previous.push(s.downloads.entries[i].clone())
+        if s.downloads.entries[i].next is .Some(ticket) {
+            s.downloads.entries[i].ticket = ticket.clone()
+            s.downloads.entries[i].next = .None
+            s.downloads.entries[i].key = key
+            s.downloads.entries[i].next_key = ""
+        }
+        s.downloads.entries[i].completed = now
+        s.downloads.entries[i].status = "completed"
+        s.downloads.entries[i].paused = false
+        s.downloads.entries[i].reason = ""
+        s.downloads.entries[i].retry = 0
+        s.downloads.entries[i].failures = 0
+    }
+    if !notify { return }
+    // Both revisions stay pinned until the manifest points to the durable new index.
+    if !ready.is_empty() && persist_downloads(s.downloads) {
+        for d in previous {
+            if d.next.is_some() { unpin_file(mut s,d.key,d.id) }
+        }
+        clean_downloads(mut s)
+    } else {
+        for j in 0..ready.len() {
+            let i = ready[j]
+            s.downloads.entries[i] = previous[j].clone()
+            defer_save(mut s.downloads.entries[i])
+        }
+    }
+    emit_downloads(mut s)
+}
+
+priv fn choose_download(mut s: State) -> str needs { js.Host } {
+    let chosen = ""
+    let retry = 0i64
+    let now = js.now()
+    for d in s.downloads.entries {
+        if d.connection != s.current.id || d.paused || d.status == "failed" || (d.completed != 0 && d.next.is_none() && !d.renew) || d.retry < 0 { continue }
+        if d.retry > now {
+            if retry == 0 || retry > d.retry { retry = d.retry }
+            continue
+        }
+        if chosen.is_empty() || d.item_id == s.movie.item { chosen = d.id.clone() }
+    }
+    js.clear(s.downloads.retry)
+    s.downloads.retry = if retry > now { js.timer(DOWNLOAD_RETRY,0,retry-now) } else { 0 }
+    chosen
+}
+
+priv fn fill_file(mut s: State, key: str, id: str) needs { js.Host } {
+    let lanes = if s.downloads.settings.aggressiveDownloads { 4i64 } else { 1 }
+    let count = 0i64
+    let spans: Vec<client.Span> = []
+    for t in s.transfers {
+        if t.stage != "bytes" || t.context != key { continue }
+        if t.media.intent is .Download { count += 1 }
+        spans.push(client.Span {start:t.media.start,end:t.media.end})
+    }
+    if count >= lanes { return }
+    for w in s.store.writes {
+        if w.key == key { spans.push(client.Span {start:w.chunk*s.store.chunk,end:(w.chunk+1)*s.store.chunk}) }
+    }
+    let pos = file_pos(s.store,key) ?? { return }
+    if s.store.files[pos].changed { wait_download(mut s,id,"changed"); return }
+    for _ in count..lanes {
+        let first = s.store.files[pos].focus
+        let range = s.store.files[pos].disk.region(first,spans,lanes) ?? { break }
+        if !request_range(mut s,key,range.start,range.end,.Download) { wait_download(mut s,id,"network"); return }
+        if s.downloads.active != id { break }
+        spans.push(range)
+    }
+}
+
+priv fn pump_downloads(mut s: State) needs { js.Host } {
+    s.downloads.pump = 0
+    if !s.downloads.loaded || s.quitting { return }
+    settle_files(mut s)
+    if s.current.token.is_empty() || s.downloads.syncing || !has_feature(s.current,"downloads") { return }
+    let id = choose_download(mut s)
+    if id != s.downloads.active { stop_download(mut s) }
+    if id.is_empty() { return }
+    let i = download_by_id(s.downloads,id) ?? { return }
+    let key = target_key(s.downloads.entries[i])
+    let ticket = target_ticket(s.downloads.entries[i])
+    if s.downloads.entries[i].renew || s.downloads.entries[i].token.is_empty() || ticket.expires <= js.now()+86400000 {
+        if !s.transfers.any(|r| r.stage == "dl-renew" && r.context == id) { renew_ticket(mut s,i) }
+        return
+    }
+    if s.downloads.active != id {
+        let pos = file_pos(s.store,key) ?? { return }
+        let source = Source {owner:id.clone(),download:true,path:ticket.path.clone(),token:s.downloads.entries[i].token.clone()}
+        attach_source(mut s.store.files[pos],source)
+        s.downloads.active = id.clone()
+        s.downloads.entries[i].retry = 0
+        if s.downloads.entries[i].completed == 0 { s.downloads.entries[i].status = "downloading" }
+        s.downloads.entries[i].reason = ""
+        suspend_sleep(mut s.downloads,true)
+        emit_downloads(mut s)
+    }
+    fill_file(mut s,key,id)
+}
+
+priv fn bytes_arrived(mut s: State, key: str) needs { js.Host } {
+    let i = file_pos(s.store,key) ?? { return }
+    if s.store.files[i].pins <= 0 { return }
+    download_progress(mut s,key)
+    if s.store.files[i].disk.complete() { schedule_downloads(mut s) }
+}
+
+priv fn download_event(mut s: State, tag: u32) needs { js.Host } {
+    match tag {
+        DOWNLOAD_PUMP => pump_downloads(mut s),
+        DOWNLOAD_NOTIFY => publish_download_bytes(mut s),
+        DOWNLOAD_RETRY => schedule_downloads(mut s),
+        DOWNLOAD_SYNC => sync_downloads(mut s),
+        DOWNLOAD_RETENTION => clean_downloads(mut s),
+        DOWNLOAD_SHOWS => check_shows(mut s),
+        _ => {}
+    }
+}

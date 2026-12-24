@@ -1,0 +1,92 @@
+namespace qa
+
+priv fn play_title(mut d:pw.Driver, p:pw.Page, kind:str, title:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,pw.link(kind))?
+    d.force_click(p,pw.first(pw.button("Play $title")))?
+}
+
+priv fn video_property(mut d:pw.Driver, p:pw.Page, field:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.evaluate(p,pw.dom("video").get(field))?
+}
+
+priv fn playback_seconds(mut d:pw.Driver, p:pw.Page) -> f64 needs { std.sys.Clock } fails { wire.Error } {
+    std.num.parse_f64(video_property(mut d,p,"currentTime")?) ?? { fail wire.bad("No video position.") }
+}
+
+priv fn wait_video(mut d:pw.Driver, p:pw.Page, field:str, expected:str) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    while video_property(mut d,p,field)? != expected { pending(end,"video.$field = $expected")? }
+}
+
+priv fn playing(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.visible(p,"[aria-label='Media player']:is([data-status=ready],[data-status=blocked])")?
+    if d.shown(p,"[aria-label='Media player'][data-status=blocked]")? { d.activate(p,"Play")? }
+    d.visible(p,"[aria-label='Media player'][data-status=ready]")?
+    let end = pw.deadline(pw.TIMEOUT)
+    let origin = video_property(mut d,p,"currentSrc")?
+    let initial = playback_seconds(mut d,p)?
+    loop {
+        let source = video_property(mut d,p,"currentSrc")?
+        let position = playback_seconds(mut d,p)?
+        if source != origin || position < initial { origin = source; initial = position }
+        if position > initial+0.1 && video_property(mut d,p,"paused")? == "false" { break }
+        pending(end,"video to advance past $initial s")?
+    }
+}
+
+priv fn pause_video(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.pointer(p,300,300)?
+    d.click(p,pw.last(pw.button("Pause playback")))?
+    wait_video(mut d,p,"paused","true")?
+}
+
+priv fn resume_video(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.pointer(p,320,320)?
+    d.click(p,pw.last(pw.button("Resume playback")))?
+    playing(mut d,p)?
+}
+
+priv fn wait_position(mut d:pw.Driver, p:pw.Page, target:f64, delta:f64) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let seconds = playback_seconds(mut d,p)?
+        if close_to(seconds,target,delta) && video_property(mut d,p,"seeking")? == "false" { break }
+        pending(end,"video at $target seconds (current $seconds)")?
+    }
+}
+
+priv fn player(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.ipc(p,"player","state",[])?
+}
+
+priv fn wait_player(mut d:pw.Driver, p:pw.Page, expected:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.NATIVE_TIMEOUT)
+    loop {
+        let data = player(mut d,p)?
+        if includes(data,expected) { return data }
+        pending(end,"native player state $expected")?
+    }
+}
+
+priv fn wait_mpv(mut d:pw.Driver, p:pw.Page, target:f64, delta:f64, paused:bool) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.NATIVE_TIMEOUT)
+    loop {
+        let data = player(mut d,p)?
+        let pos = number(data,"positionSeconds")
+        if close_to(pos,target,delta) && wire.field(data,"paused") == "$paused" { return data }
+        pending(end,"native playback at $target s (current $pos)")?
+    }
+}
+
+priv fn command_player(mut d:pw.Driver, p:pw.Page, session:str, method:str, argument:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.ipc(p,"player",method,[wire.quote(session),argument.clone()])?
+}
+
+priv fn watch_action(mut d:pw.Driver, p:pw.Page, action:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.ipc(p,"watch","action",[action.clone()])?
+}
+
+priv fn connected(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    while wire.text(d.ipc(p,"watch","state",[])?,"connection") != "connected" { pending(until,"watch connection")? }
+}

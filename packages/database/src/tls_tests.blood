@@ -1,0 +1,13 @@
+namespace db
+
+test "signed identities survive PEM encoding and reject a different private key" {
+    provide { Native,std.sys.Host } {
+        let now = std.sys.Clock.wall().ns/1000000
+        let first = create_identity()?
+        let second = create_identity()?
+        assert usable(first,now)
+        assert !usable(first,now+315360000000)
+        assert !usable(Identity { key: first.key.clone(),cert: second.cert.clone() },now)
+        assert certificate_pin(first.cert)? != certificate_pin(second.cert)?
+    }
+}

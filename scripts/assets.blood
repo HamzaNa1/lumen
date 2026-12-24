@@ -1,0 +1,14 @@
+namespace build
+
+priv fn cleanup_assets(dir:str, used:Vec<str>) needs { std.sys.Fs } fails { wire.Error } {
+    let list = std.sys.Fs.list(dir) ?? { fail wire.internal("Cannot list $dir") }
+    for f in list {
+        if f.kind != .File { continue }
+        let info = f.name.split_once("-") ?? { continue }
+        if !wire.one_of(info.before,["client","bindings","style","lumen","transport","hls"]) { continue }
+        let parts = info.after.split_once(".") ?? { continue }
+        if parts.before.len() != 16 || (try std.enc.hex_decode_vec(parts.before)).is_err() { continue }
+        let suffix = "/${f.name}"
+        if !used.any(|path| path.ends_with(suffix)) { host.remove_file("$dir/${f.name}")? }
+    }
+}

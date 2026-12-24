@@ -1,0 +1,177 @@
+namespace qa
+
+priv fn season_items(mut d:pw.Driver, lab:Lab, token:str, show:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let season = id_of(only(children(mut d,lab,token,show)?)?)?
+    children(mut d,lab,token,season)?
+}
+
+priv fn episode_names(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let cases:Vec<str> = [
+        "S03E10-11","S03E10-E11","S03E10E11","s03e10-e11","S03E10-E12","S03E10E11E12","S03E10-E11-E12","S03E10-11-12",
+        "S03E10","S03E10-1080p.WEB","S03E10-720p","S03E10 - 11 Monkeys","S03E10.x264-2160","S03E10-11-1080p","S03E10E11-2160p",
+        "S03E11-10","S03E10-E10","S03E10E12","S03E10E11E13","S03E01-E40","S03E10-11-13","S03E10-E11-E13","S03E10E11-13",
+        "S03E10-11-10","S03E10-E11-E1000","S03E10E1000","S03E10-1000","S03E10-E11-E12x","S03E01-E10"
+    ]
+    let paths:Vec<str> = []
+    for i in 0..cases.len() { paths.push("Case $i/Season 3/Show ${cases[i]}.mp4") }
+    let lib = library(mut d,lab,token,"shows",paths)?
+    let shows = items(mut d,lab,token,lib)?
+    check(wire.elements(shows).len() == cases.len(),"Episode range fixtures collapsed into one another.")?
+    for i in 0..cases.len() {
+        let start:i64 = if cases[i].starts_with("S03E01") { 1 } else if cases[i] == "S03E11-10" { 11 } else { 10 }
+        let end = match cases[i] {
+            "S03E10-11" | "S03E10-E11" | "S03E10E11" | "s03e10-e11" | "S03E10-11-1080p" | "S03E10E11-2160p" => "11",
+            "S03E10-E12" | "S03E10E11E12" | "S03E10-E11-E12" | "S03E10-11-12" => "12",
+            "S03E01-E10" => "10",
+            _ => "null"
+        }
+        let id = id_of(found(shows,"title","Case $i")?)?
+        let expected = "[{\"indexNumber\":$start,\"indexNumberEnd\":$end}]"
+        check(includes(season_items(mut d,lab,token,id)?,expected),"Incorrect range for ${cases[i]}.")?
+    }
+}
+
+priv fn episode_titles(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let names = ["Show - S01E01 - Gossip WEBDL-1080p","Show.S01E02.The.Meeting.1080p.WEB-DL.x264-GROUP","Show - S01E03 - The Promotion [Bluray-720p]",
+        "Show - S01E04-E05 - Niagara (HDTV-720p)","Show S01E06 - 11 Monkeys","Show S01E07 - Web of Lies","Show S01E08 WEBRip-2160p","Show S01E09.x265-2160"]
+    let files:Vec<str> = []
+    for name in names { files.push("Show/Season 1/$name.mp4") }
+    let lib = library(mut d,lab,token,"shows",files)?
+    let show = id_of(only(items(mut d,lab,token,lib)?)?)?
+    expect_json(season_items(mut d,lab,token,show)?,"""
+        [{"title":"Gossip"},{"title":"The Meeting"},{"title":"The Promotion"},{"title":"Niagara"},
+        {"title":"11 Monkeys"},{"title":"Web of Lies"},{"title":"Episode 8"},{"title":"Episode 9"}]
+        """)?
+}
+
+priv fn art_url(info:str) -> str fails { wire.Error } {
+    let id = wire.text(info,"artworkId")
+    let version = wire.text(info,"artworkRevision")
+    check(!id.is_empty() && !version.is_empty(),"Missing artwork or revision.")?
+    "/api/v1/artwork/$id?revision=$version"
+}
+
+priv fn poster(folder:str, suffix:str) needs { std.sys.Fs } fails { wire.Error } {
+    let bytes = fixture_bytes("tests/fixtures/still.png")?
+    bytes.push_str(suffix)
+    host.write(std.path.join(folder,"poster.png"),bytes.view_of())?
+}
+
+priv fn width(res:pw.Response) -> u32 fails { wire.Error } {
+    check(res.bytes.len() >= 24 && std.bytes.eq(res.bytes[1..4],"PNG"),"Missing PNG header.")?
+    std.bytes.load_u32_be(res.bytes,16)
+}
+
+priv fn local_art(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    let _ = media(lab,lib,"Arrival (2016)/Arrival.mp4")?
+    let folder = std.path.join(lib.path,"Arrival (2016)")
+    let file = std.path.join(folder,"movie.nfo")
+    host.write(file,"<movie><title>Local Arrival</title><year>2016</year><plot>A local synopsis.</plot><genre>Drama</genre></movie>")?
+    poster(folder,"")?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    let id = item_id(mut d,lab,token,lib,"Local Arrival")?
+    let info = wire.field(detail(mut d,lab,token,id)?,"item")
+    expect_json(info,r#"{"overview":"A local synopsis.","year":2016}"#)?
+    let path = art_url(info)?
+    let artwork = request(mut d,lab,"GET",path,[bearer(token)],200)?
+    let vary = std.text.ascii_lower_str(artwork.header("vary"))
+    check(artwork.header("cache-control").contains("immutable") && vary.contains("authorization") && vary.contains("cookie"),"Unsafe artwork caching headers.")?
+    let _ = request(mut d,lab,"GET",path,[],401)?
+    let scaled = request(mut d,lab,"GET","$path&width=300",[bearer(token)],200)?
+    check(scaled.header("cache-control").contains("immutable") && width(scaled)? == 320,"Wrong scale step.")?
+    check(width(request(mut d,lab,"GET","$path&width=640",[bearer(token)],200)?)? == 480,"Upscaled past source width.")?
+    let _ = request(mut d,lab,"GET","$path&width=300",[],401)?
+    poster(folder,"changed")?
+    let changed = request(mut d,lab,"GET",path,[bearer(token)],200)?
+    check(!changed.header("cache-control").contains("immutable"),"Changed poster returned with the old immutable revision.")?
+    let cached = request(mut d,lab,"GET","$path&width=320",[bearer(token)],200)?
+    check(cached.header("cache-control").contains("immutable") && std.bytes.eq(cached.bytes,scaled.bytes),"Cached variant did not retain the old bytes.")?
+    host.write(file,"<movie><title>Changed local title</title><plot>New synopsis</plot></movie>")?
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    expect_json(detail(mut d,lab,token,id)?,r#"{"item":{"title":"Changed local title","overview":"New synopsis"}}"#)?
+    let _ = found(search(mut d,lab,token,"Changed")?,"id",id)?
+}
+
+priv fn scale_art(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    for name in ["Alpha","Beta","Gamma","Delta"] {
+        let _ = media(lab,lib,"$name/$name.mp4")?
+        poster(std.path.join(lib.path,name),name)?
+    }
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    let urls:Vec<str> = []
+    for item in wire.elements(items(mut d,lab,token,lib)?) {
+        let path = art_url(wire.field(detail(mut d,lab,token,id_of(item)?)?,"item"))?
+        let url = url_for(lab,"$path&width=320")
+        check(!urls.contains(url),"Two artwork revisions collapsed.")?
+        urls.push(url)
+    }
+    check(urls.len() == 4,"Missing a fixture poster.")?
+    let waiting:Vec<i64> = []
+    for _i in 0..2u64 {
+        for url in urls { waiting.push(d.begin(lab.http,pw.Request {url:url.clone(),headers:[bearer(token)]})?) }
+    }
+    let until = pw.deadline(pw.TIMEOUT)
+    for id in waiting {
+        let res = d.response(lab.http,id,until)?
+        res.require(200)?
+        check(res.header("cache-control").contains("immutable") && width(res)? == 320,"Wrong size or cache policy on concurrent request.")?
+    }
+    let dir = std.path.join(lab.config.root,"data/artwork-variants")
+    let files = std.sys.Fs.list(dir) ?? { fail wire.bad("No artwork variants folder.") }
+    check(files.len() == 4,"Concurrent requests duplicated the same artwork scale.")?
+}
+
+priv fn renumber(mut d:pw.Driver, lab:Lab, name:str) needs { db.Native,std.sys.Random,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let edited = name == "renumber-edited"
+    let from = if name == "split" { "S01E01-E02" } else { "S01E01" }
+    let to = match name { "combine" => "S01E01-E02","split" => "S01E01",_ => "S01E03" }
+    let original = "Show/Season 1/Show $from.mp4"
+    let lib = library(mut d,lab,token,"shows",[original.clone()])?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let id = conn.one("SELECT id FROM catalog_items WHERE kind='episode'",[])?.get("id")
+    conn.run("UPDATE catalog_items SET title='Provider title',overview='Obsolete',year=2020,metadata_state='tmdb' WHERE id=?",[id.clone()])?
+    conn.run("""
+        INSERT INTO catalog_item_metadata(item_id,release_date,content_rating,community_rating,genres_json,studios_json,tags_json,external_ids_json,field_sources_json,locked_fields_json)
+        VALUES(?,'2020-01-01','PG',8,'["Drama"]','["Studio"]','["Old"]','{"tmdb":"1:1:1","imdb":"tt1"}',
+        '{"title":"tmdb","year":"tmdb","overview":"tmdb","releaseDate":"tmdb","contentRating":"tmdb","communityRating":"tmdb","genres":"tmdb","studios":"tmdb","tags":"tmdb"}','[]')
+        ON CONFLICT(item_id) DO UPDATE SET field_sources_json=excluded.field_sources_json,external_ids_json=excluded.external_ids_json,
+        release_date=excluded.release_date,genres_json=excluded.genres_json,studios_json=excluded.studios_json,tags_json=excluded.tags_json,
+        content_rating=excluded.content_rating,community_rating=excluded.community_rating
+        """,[id.clone()])?
+    if edited {
+        let body = """
+            {"title":"My title","releaseDate":"1999-01-01","genres":["My genre"],"studios":["My studio"],"tags":["My tag"],
+             "contentRating":"G","communityRating":9,"overview":"Mine","year":1999}
+            """
+        let _ = api(mut d,lab,token,"PATCH","/items/$id/metadata",body)?
+    }
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    check(wire.text(wire.field(detail(mut d,lab,token,id)?,"item"),"title") == (if edited { "My title" } else { "Provider title" }),"Full scan replaced metadata without a renumber.")?
+    move_path(std.path.join(lib.path,original),std.path.join(lib.path,"Show/Season 1/Show $to.mp4"))?
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    let item = wire.field(detail(mut d,lab,token,id)?,"item")
+    let end = if name == "combine" { "2" } else { "null" }
+    let title = if edited { "My title" } else if to == "S01E03" { "Episode 3" } else { "Episode 1" }
+    let overview = if edited { "\"Mine\"" } else { "null" }
+    let year = if edited { "1999" } else { "null" }
+    expect_json(item,"""
+        {"id":"$id","indexNumberEnd":$end,"title":${wire.quote(title)},"overview":$overview,"year":$year}
+        """)?
+    let row = conn.one("SELECT * FROM catalog_item_metadata WHERE item_id=?",[id])?
+    check(row.get("external_ids_json") == r#"{"imdb":"tt1"}"#,"Retained an obsolete provider identifier.")?
+    check(row.json("release_date") == (if edited { "\"1999-01-01\"" } else { "null" }),"Wrong retained release date.")?
+    for field in ["genres","studios","tags"] {
+        let word = field.strip_suffix("s") ?? field
+        expect_json(row.get("${field}_json"),if edited { "[\"My $word\"]" } else { "[]" })?
+    }
+}

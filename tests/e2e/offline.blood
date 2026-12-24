@@ -1,0 +1,176 @@
+namespace qa
+
+priv fn parallel_settings(mut d:pw.Driver, p:pw.Page, enabled:bool) needs { std.sys.Clock } fails { wire.Error } {
+    open_settings(mut d,p,"Downloads")?
+    let toggle = within(settings_panel(),"internal:role=switch[name=/Aggressive downloads/]")
+    d.click(p,toggle)?
+    check(at(downloads(mut d,p)?,"settings.aggressiveDownloads") != "$enabled","An unsaved switch changed the active download settings.")?
+    d.click(p,within(settings_panel(),pw.button("Save download settings")))?
+    let _ = wait_book(mut d,p,"{\"settings\":{\"aggressiveDownloads\":$enabled}}")?
+    d.key(p,"Escape")?
+}
+
+priv fn save_for_offline(mut d:pw.Driver, lab:Lab, opts:pw.Launch, film:Film, other:Film) -> u16 needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Net,std.sys.Poll,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = d.launch(opts)?
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    visit(mut d,p,"/item/${film.id}")?
+    allowance(edge,0)?
+    d.activate(p,"Download")?
+    let _ = wait_network(edge,r#"{"active":1}"#)?
+    if lab.config.desktop == lab.config.checkout {
+        parallel_settings(mut d,p,true)?
+        let _ = wait_network(edge,r#"{"active":4}"#)?
+        let saved = id_of(entry_for(mut d,p,film.id)?)?
+        download_op(mut d,p,"pause",saved)?
+        let _ = wait_network(edge,r#"{"active":0}"#)?
+        download_op(mut d,p,"resume",saved)?
+        let _ = wait_network(edge,r#"{"active":4}"#)?
+    }
+    allowance(edge,-1)?
+    let _ = download_status(mut d,p,film.id,"completed")?
+    d.visible(p,"internal:role=button[name=/^Downloaded\\. Download options/]")?
+    exact_download(opts.profile,film)?
+    d.click(p,primary("Downloads"))?
+    d.visible(p,containing(pw.role("listitem","Film"),"Downloaded"))?
+    check(wire.integer(snapshot(edge)?,"sent") == film.size,"The download read more than the file size.")?
+    if lab.config.desktop == lab.config.checkout { parallel_settings(mut d,p,false)? }
+    allowance(edge,film.size+other.size*3/10)?
+    add_downloads(mut d,p,[other.id.clone()])?
+    let _ = downloaded(mut d,p,other.id,other.size*15/100)?
+    d.quit(app)?
+    check(held_files(opts.profile)?.len() == 2,"Partial download was not saved before quitting.")?
+    edge.port
+}
+
+priv fn offline_movie(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Net,std.sys.Poll,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = download_movies(mut d,lab,token,["Film","Other"])?
+    let film = movie(movies,"Film")?
+    let other = movie(movies,"Other")?
+    let opts = download_options(lab)?
+    let port = save_for_offline(mut d,lab,opts,film,other)?
+    {
+        let stalled = proxy_at(lab,port)?
+        defer close_listener(move stalled)
+        hold(stalled,"/api/v1/server")?
+        let startup = d.launch(opts)?
+        let _ = wait_network(stalled,r#"{"held":1}"#)?
+        d.visible(startup.main,pw.role("heading","Reconnecting…"))?
+        d.activate(startup.main,"Open downloads")?
+        let _ = wait_network(stalled,r#"{"held":0}"#)?
+        d.visible(startup.main,pw.role("listitem","Film"))?
+        d.visible(startup.main,containing(pw.role("listitem","Other"),"Waiting for the server"))?
+        no_token(stalled)?
+        d.quit(startup)?
+    }
+    let app = d.launch(opts)?
+    let p = app.main
+    let offline = containing(pw.role("status",""),"Can’t reach")
+    d.visible(p,offline)?
+    d.visible(p,pw.role("listitem","Film"))?
+    d.wait_for(p,containing(pw.role("listitem","Other"),"Waiting for the server"),"visible",pw.NATIVE_TIMEOUT)?
+    let saved = entry_for(mut d,p,other.id)?
+    if wire.integer(saved,"downloadedBytes") <= 0 {
+        let indexes:Vec<str> = []
+        for dir in held_files(opts.profile)? {
+            let idx = host.read(std.path.join(dir,"index.json")) ?? "<missing>"
+            indexes.push("$dir=$idx")
+        }
+        fail wire.bad("Partial download lost its saved bytes: $saved (indexes: ${std.text.join(indexes," | ")})")
+    }
+    d.wait_for(p,pw.button("Play Other"),"visible",pw.NATIVE_TIMEOUT)?
+    d.activate(p,"Play Other")?
+    let controls = overlay_page(mut d,app)?
+    d.visible(controls,partial("This part of the media is not on this device"))?
+    check(player(mut d,p)? == "null","Started offline playback without the file index.")?
+    visit(mut d,p,"/downloads")?
+    let _ = play_saved(mut d,p,"Film")?
+    let state = mpv_passed(mut d,p,1.0)?
+    let id = wire.text(state,"sessionId")
+    command_player(mut d,p,id,"pause","true")?
+    command_player(mut d,p,id,"pause","false")?
+    let target = number(state,"durationSeconds")-1.0
+    command_player(mut d,p,id,"seek","$target")?
+    let _ = wait_player(mut d,p,r#"{"ended":true}"#)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while wire.integer(entry_for(mut d,p,film.id)?,"watchedAtMs") <= 0 { pending(end,"offline completion")? }
+    leave_player(mut d,p)?
+    if lab.config.desktop == lab.config.checkout {
+        let replay = play_saved(mut d,p,"Film")?
+        let session = wire.text(replay,"sessionId")
+        command_player(mut d,p,session,"pause","true")?
+        command_player(mut d,p,session,"seek","2")?
+        leave_player(mut d,p)?
+    }
+    let edge = proxy_at(lab,port)?
+    defer close_listener(move edge)
+    check(at(detail(mut d,lab,token,film.id)?,"watchState.completed") != "true","An offline play changed server progress.")?
+    hold(edge,"/api/v1/server")?
+    d.activate(p,"Try again")?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    d.visible(p,within(offline,pw.button("Cancel")))?
+    d.visible(p,pw.role("listitem","Film"))?
+    d.click(p,within(offline,pw.button("Cancel")))?
+    let _ = wait_network(edge,r#"{"held":0}"#)?
+    d.visible(p,pw.role("listitem","Film"))?
+    set_rules(edge,[])?
+    d.activate(p,"Try again")?
+    d.hidden(p,offline)?
+    let until = pw.deadline(pw.TIMEOUT)
+    while at(detail(mut d,lab,token,film.id)?,"watchState.completed") != "true" { pending(until,"offline completion to reach the server")? }
+    let _ = download_status(mut d,p,other.id,"completed")?
+    exact_download(opts.profile,other)?
+    d.quit(app)?
+}
+
+priv fn partial_movie(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Net,std.sys.Poll,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = download_movies(mut d,lab,token,["Film"])?
+    let film = movie(movies,"Film")?
+    let opts = download_options(lab)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    allowance(edge,0)?
+    let app = d.launch(opts)?
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    add_downloads(mut d,p,[film.id.clone()])?
+    visit(mut d,p,"/downloads")?
+    let bar = pw.role("progressbar","Film download progress")
+    d.attribute_is(p,bar,"aria-valuenow","0")?
+    let _ = wait_network(edge,r#"{"active":1}"#)?
+    allowance(edge,film.size*12/100)?
+    let saved = downloaded(mut d,p,film.id,film.size*6/100)?
+    d.visible(p,"[role=progressbar][aria-valuenow]:not([aria-valuenow='0'])")?
+
+    download_op(mut d,p,"pause",id_of(saved)?)?
+    let before = wire.integer(download_status(mut d,p,film.id,"paused")?,"downloadedBytes")
+    check(before < film.size*15/100,"Download ignored network allowance.")?
+    let missing = "${movies.lib.path}-missing"
+    move_path(movies.lib.path,missing)?
+    let _ = scan_mode(mut d,lab,token,movies.lib,"full")?
+    let outcome = try d.ipc(p,"player","start",[wire.quote(film.id)])
+    match outcome {
+        .Ok(_) => fail wire.bad("A partial download was presented to the server as a playable copy."),
+        .Err(error) => check(error.message.contains("unavailable on the server"),"An incomplete download overrode the server response: ${error.message}")?
+    }
+    move_path(missing,movies.lib.path)?
+    let _ = scan_mode(mut d,lab,token,movies.lib,"full")?
+    network(edge,r#"{"reset":true,"allowance":-1}"#)?
+    let _ = play_saved(mut d,p,"Film")?
+    let boundary = before.to_f64()*30.0/film.size.to_f64()
+    let playing = mpv_passed(mut d,p,boundary+2.0)?
+    let _ = downloaded(mut d,p,film.id,before+1)?
+    let began = false
+    for v in wire.elements(wire.field(snapshot(edge)?,"ranges")) { if (std.num.parse_i64(v) ?? 0) > 0 { began = true } }
+    check(began && !wire.elements(wire.field(playing,"downloadedRanges")).is_empty() && !wire.flag(playing,"paused"),"Streaming did not extend the saved ranges.")?
+    command_player(mut d,p,wire.text(playing,"sessionId"),"seek","24")?
+    let _ = mpv_passed(mut d,p,25.0)?
+    let _ = download_status(mut d,p,film.id,"completed")?
+    leave_player(mut d,p)?
+    exact_download(opts.profile,film)?
+    d.quit(app)?
+}

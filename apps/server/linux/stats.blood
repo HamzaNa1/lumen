@@ -1,0 +1,158 @@
+namespace ctl
+
+priv const STATS_HELP:str = "usage: lumenctl stats [--no-stream] [--json]"
+
+priv struct Sample {
+    time:u64 = 0
+    invocation:str = ""
+    active:str = ""
+    state:str = "unknown"
+    cpu:Option<u64> = .None
+    usage:Option<u64> = .None
+    limit:Option<u64> = .None
+    read:Option<u64> = .None
+    written:Option<u64> = .None
+    incoming:Option<u64> = .None
+    sent:Option<u64> = .None
+    pids:Option<u64> = .None
+}
+
+priv fn count(data:str, name:str) -> Option<u64> {
+    let v = prop(data,name)
+    if !decimal(v) { return .None }
+    let value = std.num.parse_u64(v) ?? { return .None }
+    if value == 18446744073709551615u64 { .None } else { .Some(value) }
+}
+
+priv fn parse_sample(data:str, at:u64, total:u64, inactive:u64) -> Sample {
+    let active = prop(data,"ActiveState")
+    let state = match active {
+        "active" => if prop(data,"SubState") == "running" { "running" } else { "active" },
+        "failed" => "failed", "inactive" => "stopped", "" => "unknown", _ => active.clone()
+    }
+    let cap = count(data,"MemoryMax") ?? 0
+    let limit = if cap == 0 || (total > 0 && cap > total) { total } else { cap }
+    let usage = count(data,"MemoryCurrent")
+    if usage is .Some(n) { usage = .Some(if n > inactive { n-inactive } else { 0 }) }
+    Sample { active,state,invocation:prop(data,"InvocationID"),time:at, cpu:count(data,"CPUUsageNSec"),usage,
+        limit: if limit == 0 { .None } else { .Some(limit) }, read:count(data,"IOReadBytes"),written:count(data,"IOWriteBytes"),
+        incoming:count(data,"IPIngressBytes"),sent:count(data,"IPEgressBytes"),pids:count(data,"TasksCurrent") }
+}
+
+priv fn metric(data:str, name:str) -> u64 {
+    for s in data.split("\n") {
+        let v = s.strip_prefix("$name ") ?? { continue }
+        return std.num.parse_u64(v.trim().split(" ")[0]) ?? 0
+    }
+    0
+}
+
+priv fn sample() -> Sample needs { std.sys.Process,std.sys.Clock,std.sys.Fs } {
+    let data = unit_properties("lumen.service","ActiveState SubState InvocationID ControlGroup CPUUsageNSec MemoryCurrent MemoryMax TasksCurrent IOReadBytes IOWriteBytes IPIngressBytes IPEgressBytes")
+    let stamp = std.sys.Clock.now()
+    let control = prop(data,"ControlGroup")
+    let stat = if control.starts_with("/") && !control.contains("..") {
+        host.read("/sys/fs/cgroup$control/memory.stat") ?? ""
+    } else { "" }
+    let mem = metric(host.read("/proc/meminfo") ?? "","MemTotal:")
+    parse_sample(data,stamp,mem * 1024,metric(stat,"inactive_file"))
+}
+
+priv fn bytes(n:Option<u64>, base:u64) -> str {
+    let .Some(value) = n else { return "--" }
+    if value < base { return "${value}B" }
+    let units = if base == 1024 { ["B","KiB","MiB","GiB","TiB","PiB"] } else { ["B","kB","MB","GB","TB","PB"] }
+    let at:u64 = 0
+    let current = value.to_f64()
+    while current >= base.to_f64() && at < 5 { current /= base.to_f64(); at += 1 }
+    let decimals:u64 = if current < 10.0 { 2 } else if current < 100.0 { 1 } else { 0 }
+    let number = std.text.fmt_f64_fixed(current,decimals)
+    if at < 5 && (std.num.parse_f64(number) ?? 0.0) >= base.to_f64() {
+        number = std.text.fmt_f64_fixed(current/base.to_f64(),2)
+        at += 1
+    }
+    "$number${units[at]}"
+}
+
+priv fn percent(amount:u64, total:u64) -> str {
+    if total == 0 { return "null" }
+    let value = ((amount.to_f64()/total.to_f64()) * 10000.0).round() / 100.0
+    std.text.fmt_f64_fixed(value,2)
+}
+
+priv fn percent_text(s:str) -> str { if s == "null" { "--" } else { "$s%" } }
+priv fn numeric(n:Option<u64>) -> str { if n is .Some(v) { "$v" } else { "null" } }
+priv fn pair(a:Option<u64>, b:Option<u64>, base:u64) -> str { "${bytes(a,base)} / ${bytes(b,base)}" }
+
+priv fn format_stats(s:Sample, before:Sample, json:bool) -> str {
+    let cpu = "null"
+    if before.active == "active" && s.active == "active" && !s.invocation.is_empty() && s.invocation == before.invocation &&
+        s.time > before.time && s.cpu.is_some() && before.cpu.is_some() && (s.cpu ?? 0) >= (before.cpu ?? 0) {
+        cpu = percent((s.cpu ?? 0) - (before.cpu ?? 0),s.time - before.time)
+    }
+    let memory = if s.usage.is_some() { percent(s.usage ?? 0,s.limit ?? 0) } else { "null" }
+    if json {
+        return "{\"name\":\"lumen\",\"state\":${wire.quote(s.state)},\"cpuPercent\":$cpu,\"memoryUsageBytes\":${numeric(s.usage)},\"memoryLimitBytes\":${numeric(s.limit)},\"memoryPercent\":$memory,\"netIngressBytes\":${numeric(s.incoming)},\"netEgressBytes\":${numeric(s.sent)},\"blockReadBytes\":${numeric(s.read)},\"blockWriteBytes\":${numeric(s.written)},\"pids\":${numeric(s.pids)}}"
+    }
+    let columns = ["NAME","STATE","CPU %","MEM USAGE / LIMIT","MEM %","NET I/O","BLOCK I/O","PIDS"]
+    let widths:[u64;8] = [5,8,7,19,6,17,17,4]
+    let output = ["lumen",s.state.clone(),percent_text(cpu),pair(s.usage,s.limit,1024),percent_text(memory),
+        pair(s.incoming,s.sent,1000),pair(s.read,s.written,1000),if s.pids.is_some() { numeric(s.pids) } else { "--" }]
+    let head = ""
+    let row = ""
+    for i in 0..8 {
+        head = "$head${columns[i]}"
+        row = "$row${output[i]}"
+        if i < 7 {
+            let width = widths[i]
+            if output[i].len() > width { width = output[i].len() }
+            if columns[i].len() > width { width = columns[i].len() }
+            for _ in columns[i].len()..width+3 { head = "$head " }
+            for _ in output[i].len()..width+3 { row = "$row " }
+        }
+    }
+    "$head\n$row"
+}
+
+priv fn stats(argv:Vec<str>) needs { std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Fs,std.sys.Signals } fails { wire.Error } {
+    for flag in argv {
+        if flag == "-h" || flag == "--help" { host.output(STATS_HELP); return }
+        if flag != "--json" && flag != "--no-stream" { fail wire.bad(STATS_HELP) }
+    }
+    let _ = installed()?
+    let single = argv.contains("--no-stream")
+    let json = argv.contains("--json")
+    let tty = std.sys.Stdio.is_tty(1) && !json && !single
+    let watch = std.sys.Signals.open([.Int,.Term]) ?? { fail wire.internal("Cannot watch the output stream.") }
+    defer { std.sys.Signals.close(move watch) ?? () }
+    let before = sample()
+    if single && (before.active != "active" || !before.cpu.is_some()) { host.output(format_stats(before,Sample {},json)); return }
+    let clear = if tty { "\x1b[H\x1b[2J" } else { "" }
+    if tty { host.output("$clear${format_stats(before,Sample {},false)}") }
+    loop {
+        let ns:u64 = if single { 500000000 } else { 1000000000 }
+        let signal = std.sys.Signals.wait(watch,.Some(ns)) ?? { return }
+        if signal.is_some() { return }
+        let current = sample()
+        std.sys.Stdio.write_out("$clear${format_stats(current,before,json)}\n") ?? { return }
+        if single { return }
+        before = move current
+    }
+}
+
+test "statistics use cgroup inactive pages, wall deltas and a single service invocation" {
+    let ram:u64 = 8589934592
+    let props = "ActiveState=active\nSubState=running\nMemoryCurrent=268435456\nMemoryMax=infinity\nTasksCurrent=14\nIPIngressBytes=14200000\nIPEgressBytes=1840000000\nIOReadBytes=512000000\nIOWriteBytes=12400000"
+    let before = parse_sample("$props\nInvocationID=one\nCPUUsageNSec=100000000",1000000000,ram,0)
+    let after = parse_sample("$props\nInvocationID=one\nCPUUsageNSec=1600000000",2000000000,ram,134217728)
+    let line = format_stats(after,before,false)
+    for expected in ["running","150.00%","128MiB / 8.00GiB","1.56%","14.2MB / 1.84GB","512MB / 12.4MB"] {
+        assert line.contains(expected)
+    }
+    let report = format_stats(after,before,true)
+    assert wire.integer(report,"memoryUsageBytes") == 134217728
+    let next = parse_sample("$props\nInvocationID=two\nCPUUsageNSec=2600000000",3000000000,ram,0)
+    assert wire.field(format_stats(next,after,true),"cpuPercent") == "null"
+    let stopped = parse_sample("ActiveState=inactive\nMemoryCurrent=18446744073709551615\nTasksCurrent=[not set]",4000000000,ram,0)
+    assert stopped.state == "stopped" && stopped.usage.is_none() && stopped.pids.is_none()
+}

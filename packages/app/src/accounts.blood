@@ -1,0 +1,275 @@
+namespace app
+
+priv const SESSION_EVENT: u32 = 12
+
+priv fn random_id() -> str needs { js.Host } {
+    let crypto = js.global().get("crypto")
+    let id = crypto.call("randomUUID",[]).string()
+    if wire.uuid(id) { return id }
+    let bytes = crypto.call("getRandomValues",[js.create("Uint8Array",[js.int(16)])])
+    if !bytes.ok() { return "" }
+    let buf: [u8;16] = [0;16]
+    for i in 0..16u64 { buf[i] = bytes.get("$i").int().to_u8() }
+    buf[6] = (buf[6] & 15u8) | 64u8
+    buf[8] = (buf[8] & 63u8) | 128u8
+    let s = std.enc.hex_str(buf)
+    "${s[0..8]}-${s[8..12]}-${s[12..16]}-${s[16..20]}-${s[20..32]}"
+}
+
+priv fn saved_value(key: str) -> str needs { js.Host } {
+    js.global().get("localStorage").call("getItem",[js.text(key)]).string()
+}
+
+priv fn save_value(key: str, data: str) needs { js.Host } {
+    js.global().get("localStorage").run("setItem",[js.text(key),js.text(data)])
+}
+
+priv fn device_id(server: str, username: str) -> str needs { js.Host } {
+    let key = "$server\n${wire.account_key(username)}"
+    let stored = js.decode(saved_value("lumen.devices"))
+    if !stored.ok() { stored = js.object() }
+    let id = stored.str(key)
+    if wire.uuid(id) { return id }
+    let next = random_id()
+    stored.put(key,next)
+    save_value("lumen.devices",js.encode(stored))
+    next
+}
+
+priv fn announce(event: str) needs { js.Host } {
+    let channel = js.roots().get("session")
+    if channel.ok() { channel.run("postMessage",[js.text(event)]) }
+    else { save_value("lumen.session","$event:${js.now()}") }
+}
+
+priv fn start_accounts(mut a: App) needs { js.Host } {
+    a.phase = "starting"
+    a.form_error = ""
+    if a.desktop {
+        request(mut a,"identity","desktop",.Get,"/local/accounts","")
+        request(mut a,"routes","lan",.Get,"/local/discover-lan","")
+    } else {
+        request(mut a,"identity","server",.Get,"/server","")
+    }
+}
+
+priv fn check_session(mut a: App, key: str) needs { js.Host } {
+    if a.desktop || a.waiting("auth","") || a.waiting("session",key) { return }
+    request(mut a,"session",key,.Get,"/auth/browser/session","")
+}
+
+priv fn account_event(mut a: App, event: js.Value) needs { js.Host } {
+    let action_name = if event.str("type") == "storage" {
+        if event.str("key") != "lumen.session" { return }
+        (event.str("newValue").split_once(":") ?? { return }).before
+    } else { event.str("data") }
+    if a.waiting("auth","") { return }
+    if action_name == "signed-out" { sign_out(mut a,false) }
+    if action_name == "signed-in" {
+        cancel(mut a,"session","")
+        check_session(mut a,"shared")
+    }
+    a.render = true
+}
+
+priv fn connect_controls(a:App) needs { js.Host } {
+    let form = js.query(".connect-form")
+    if !form.ok() { return }
+    let disabled = if form.attribute("data-form") == "server" {
+        input("address").trim().is_empty() || a.waiting("identity","discover")
+    } else {
+        let username = wire.trim_name(input("username"))
+        let register = wire.flag(a.identity,"setupRequired")
+        if register { js.element("field-display").put("placeholder",username) }
+        let length = js.element("field-password").get("value").get("length").int()
+        username.is_empty() || length < (if register { 6 } else { 1 }) || a.waiting("auth","")
+    }
+    form.query("button[type=submit]").set("disabled",js.boolean(disabled))
+}
+
+priv fn login(mut a: App) needs { js.Host } {
+    if a.waiting("auth","") { return }
+    let username = wire.trim_name(input("username"))
+    let password = input("password")
+    let display = input("display")
+    let registering = wire.flag(a.identity,"setupRequired")
+    let description = js.object()
+    description.put("username",username)
+    description.put("password",password)
+    if registering { description.put("displayName",if display.trim().is_empty() { username.clone() } else { display.trim() }) }
+    let kind = if registering { "register" } else { "login" }
+    let endpoint = if a.desktop {
+        description.put("origin",a.server)
+        description.put("serverId",wire.text(a.identity,"serverId"))
+        "/local/$kind"
+    } else {
+        description.put("deviceId",device_id(wire.text(a.identity,"serverId"),username))
+        description.put("deviceName","Web browser")
+        "/auth/browser/$kind"
+    }
+    a.form_error = ""
+    cancel(mut a,"session","")
+    request(mut a,"auth",kind,.Post,endpoint,js.encode(description))
+}
+
+priv fn sign_out(mut a: App, broadcast: bool) needs { js.Host } {
+    js.clear(a.poll)
+    js.clear(a.scan_timer)
+    js.clear(a.search_timer)
+    stop_watch(mut a)
+    clear_playback(mut a)
+    cancel(mut a,"","")
+    if broadcast && !a.desktop { announce("signed-out") }
+    let identity = a.identity.clone()
+    let fresh = App { desktop:a.desktop, release:a.release.clone(),gpu:a.gpu, secure:a.secure, identity, phase:"login", sequence:a.sequence, revision:a.revision, stale:a.stale }
+    a = move fresh
+    navigate(mut a,"/",true)
+}
+
+priv fn adopt(mut a: App, user: str, announce_user: bool) needs { js.Host } {
+    if wire.text(user,"id").is_empty() { a.form_error = "The server returned an invalid session."; a.phase = "login"; return }
+    if a.phase == "ready" && wire.text(a.user,"id") == wire.text(user,"id") {
+        a.user = user.clone()
+        return
+    }
+    if a.phase == "ready" { sign_out(mut a,false) }
+    a.user = user.clone()
+    a.phase = "ready"
+    a.form_error = ""
+    a.error = ""
+    let identity = js.decode(a.identity)
+    identity.set("setupRequired",js.boolean(false))
+    a.identity = js.encode(identity)
+    if announce_user && !a.desktop { announce("signed-in") }
+    route(mut a)
+}
+
+priv fn account_response(mut a: App, r: Request, body: str) needs { js.Host } {
+    if a.desktop && desktop_account_response(mut a,r,body) { return }
+    if r.kind == "identity" {
+        if r.key == "version" {
+            if r.ok() && !wire.text(body,"serverVersion").is_empty() && wire.text(body,"serverVersion") != wire.SERVER_VERSION { a.stale = true }
+            return
+        }
+        if !r.ok() {
+            a.phase = "unreachable"
+            a.form_error = r.message(body)
+            return
+        }
+        if r.key == "desktop" {
+            a.saved = body.clone()
+            a.phase = "saved"
+            return
+        }
+        if !wire.compatible_api(wire.text(body,"apiVersion")) {
+            a.phase = "unreachable"
+            a.form_error = client.INCOMPATIBLE
+            return
+        }
+        a.identity = body.clone()
+        if wire.flag(body,"setupRequired") { a.phase = "login"; return }
+        check_session(mut a,"restore")
+        return
+    }
+    let viewer = if r.ok() && r.key != "logout" {
+        let .Some(user) = wire.browser_viewer(body) else {
+            if a.phase == "ready" { sign_out(mut a,false) }
+            a.phase = if r.kind == "session" { "unreachable" } else { "login" }
+            a.form_error = "The server returned an invalid session."
+            return
+        }
+        std.json.encode(user)
+    } else { "" }
+    if r.kind == "session" {
+        if r.status == 401 {
+            if a.phase == "ready" { sign_out(mut a,true) }
+            else { a.phase = "login"; a.user = ""; a.form_error = "" }
+            return
+        }
+        if !r.ok() {
+            if r.key == "visible" || r.key == "shared" { return }
+            a.phase = if a.user.is_empty() { "unreachable" } else { "saved" }
+            a.form_error = r.message(body)
+            return
+        }
+        if r.key == "restore" {
+            a.user = viewer
+            a.phase = "reconnecting"
+            check_session(mut a,"activate")
+            return
+        }
+        adopt(mut a,viewer,false)
+        return
+    }
+    if r.key == "logout" && (r.ok() || r.status == 401) { sign_out(mut a,true); return }
+    if !r.ok() {
+        a.form_error = if r.status == 401 { "Incorrect username or password." } else { r.message(body) }
+        return
+    }
+    adopt(mut a,viewer,true)
+}
+
+priv fn connect(a: App) -> str needs { js.Host } {
+    let title = ""
+    let description = ""
+    let body = ""
+    let host = if a.desktop { server_host(a.server) } else { js.global().get("location").str("host") }
+    let chip = "<span class='server-row-icon'>${icon(.Server,16)}</span><span class='server-row-text'><strong>${h(a.name())}</strong><span>${h(host)}</span></span>"
+    if a.phase == "starting" { return "<main class='connect-page'>${logo()}</main>" }
+    if a.desktop && a.phase != "login" { return desktop_connect(a) }
+    if a.phase == "unreachable" {
+        title = "Cannot connect to the server"
+        body = button("Retry","retry-login",Button {style:"primary button-lg button-wide"})
+    } else if a.phase == "reconnecting" {
+        title = "Reconnecting…"
+        description = "Waiting for your last server to respond."
+        body = "<div class='server-chip is-connecting' role='status'>$chip</div>${button("Cancel","cancel-login",Button {style:"secondary button-lg button-wide"})}"
+    } else if a.phase == "saved" {
+        title = "Choose a server"
+        body = "<div class='server-list'><div class='server-row'><button class='server-row-open' data-act='activate'>$chip${icon(.ChevronRight,16)}</button></div></div>"
+    } else {
+        let register = wire.flag(a.identity,"setupRequired")
+        title = if register { "Create the admin account" } else { "Sign in" }
+        description = if register { "This server is new. The first account manages its users and libraries." } else { "Sign in to ${a.name()}." }
+        let busy = a.waiting("auth","")
+        let remembered = if a.login_account.is_empty() { "" } else { wire.text(saved_account(a,a.login_account),"username") }
+        let name = field("Username","username",Field {value:remembered,attrs:"required maxlength='100' autocomplete='username' autocapitalize='none' spellcheck='false'"})
+        let password = field("Password","password",Field {
+            hint:if register { "At least 6 characters." } else { "" },
+            attrs:if register { "type='password' required maxlength='1024' autocomplete='new-password' minlength='6'" } else { "type='password' required maxlength='1024' autocomplete='current-password'" }
+        })
+        let display = if register { field("Display name","display",Field {hint:"Shown to other people on this server.",attrs:"maxlength='200' autocomplete='nickname'"}) } else { "" }
+        let label = if register { "Create account" } else { "Sign in" }
+        body = """
+        <form class="connect-form" data-form="login" data-key="login">
+            <div class="server-chip">$chip</div>$name$display$password
+            ${submit(label,"primary button-lg button-wide",busy)}
+        </form>
+        """
+    }
+    if a.desktop { body.push(button("Back","back-servers",Button {style:"ghost button-wide"})) }
+    """
+    <main class="connect-page"><div class="connect-column">
+        <div class="connect-brand">${logo()}</div><section class="connect-card" data-key="${a.phase}">
+            <header class="connect-heading"><h1>${h(title)}</h1><p>${h(description)}</p></header>
+            ${alert(a.form_error)}$body
+        </section>
+    </div></main>
+    """
+}
+
+priv fn account_click(mut a: App, act: str, id: str) -> bool needs { js.Host } {
+    if a.desktop && desktop_account_click(mut a,act,id) { return true }
+    match act {
+        "account" => { a.menu = if a.menu == "account" { "" } else { "account" } },
+        "retry-login" => start_accounts(mut a),
+        "cancel-login" => { cancel(mut a,"session","activate"); a.phase = "saved" },
+        "activate" => { a.phase = "reconnecting"; check_session(mut a,"activate") },
+        "sign-out" => open_dialog(mut a,"logout",id),
+        "logout" => {
+            if !a.waiting("auth","logout") { request(mut a,"auth","logout",.Post,if a.desktop { "/local/logout" } else { "/auth/browser/logout" },"{}") }
+        },
+        _ => { return false }
+    }
+    true
+}

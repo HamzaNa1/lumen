@@ -1,0 +1,145 @@
+namespace server
+
+priv struct JellyPlay {
+    play: str
+    local: str
+    item: str
+    user: str
+    device: str
+    source: str
+    duration: i64
+    updated: i64
+    audio: i64
+    subtitle: i64
+    sequence: i64 = 0
+}
+
+priv fn jelly_key(uid: str, play: str) -> str { "$uid-$play" }
+
+priv fn current_play(r: net.Request, s: Session) -> Option<JellyPlay> needs { net.Http } {
+    shared(r,|mut state| {
+        let found: Option<JellyPlay> = .None
+        for p in state.playing {
+            if p.device == s.device && p.user == s.user.id { found = .Some(p.clone()); break }
+        }
+        found
+    })
+}
+
+priv fn remember_play(r: net.Request, j: Jelly, entry: Option<JellyPlay>) -> bool needs { net.Http } {
+    let full = shared(r,|mut state| {
+        state.playing.retain(|p: JellyPlay| p.device != j.session.device && p.updated+PLAYBACK_LIFETIME > j.now)
+        let full = state.playing.len() >= 4096
+        if entry is .Some(v) { if !full { state.playing.push(v.clone()) } }
+        full
+    })
+    !full || entry.is_none()
+}
+
+// BEGIN IMMEDIATE serializes reports. Restore the previous mapping before releasing the writer on failure.
+priv fn commit_play(r:net.Request, conn:db.Connection, j:Jelly, previous:Option<JellyPlay>, next:Option<JellyPlay>) needs { db.Native,net.Http } fails { wire.Error } {
+    if !remember_play(r,j,next) { fail service_unavailable("Too many playback sessions") }
+    errdefer { let _ = remember_play(r,j,previous) }
+    conn.commit()?
+}
+
+priv fn end_play(conn: db.Connection, j: Jelly, previous: JellyPlay) needs { db.Native } fails { wire.Error } {
+    conn.run("""
+        UPDATE playback_sessions SET state='ended',closed_at_ms=max(started_at_ms,cast(?1 AS INTEGER)),last_seen_at_ms=max(started_at_ms,cast(?1 AS INTEGER))
+        WHERE id=?2 AND user_id=?3 AND device_id=?4 AND closed_at_ms IS NULL
+    """,["${j.now}",previous.local.clone(),j.session.user.id.clone(),j.session.device.clone()])?
+}
+
+priv fn new_play(conn: db.Connection, j: Jelly, item: str, alias: str) -> JellyPlay needs { db.Native } fails { wire.Error } {
+    let start = start_playback(conn,j.session,"{\"trackId\":${wire.quote(item)}}",j.now)?.body
+    let local = wire.text(start,"sessionId")
+    let source = wire.text(start,"sourceId")
+    let tracks = streams(conn,source,"")?
+    let prefs = wire.field(start,"trackMemory")
+    let duration = if wire.field(start,"durationSeconds") == "null" { -1i64 } else { wire.integer(start,"durationSeconds")*1000 }
+    JellyPlay {
+        play:if alias.is_empty() { local.clone() } else { alias.clone() },local,item:item.clone(),
+        user:j.session.user.id.clone(),device:j.session.device.clone(),source:source.clone(),duration,updated:j.now,
+        audio:wire.selected_stream(tracks,source,prefs,"audio"),subtitle:wire.selected_stream(tracks,source,prefs,"subtitle")
+    }
+}
+
+priv fn jelly_choose(conn: db.Connection, j: Jelly, mut p: JellyPlay, audio: i64, subtitle: i64) needs { db.Native } fails { wire.Error } {
+    if (audio < 0 || p.audio == audio) && (subtitle < -1 || p.subtitle == subtitle) { return }
+    let session = playback_session(conn,j.session,p.local,j.now)?
+    for kind in ["audio","subtitle"] {
+        let index = if kind == "audio" { audio } else { subtitle }
+        if kind == "audio" && (index < 0 || p.audio == index) || kind == "subtitle" && (index < -1 || p.subtitle == index) { continue }
+        let choice = "off"
+        if index >= 0 {
+            let .Some(stream) = conn.find("SELECT id FROM streams WHERE source_id=? AND kind=? AND ordinal=?",[p.source.clone(),kind.clone(),"$index"])? else { continue }
+            choice = stream.get("id")
+        }
+        let _ = save_choice(conn,j.session,session,"{\"kind\":\"$kind\",\"choice\":${wire.quote(choice)}}",j.now)?
+        if kind == "audio" { p.audio = index } else { p.subtitle = index }
+    }
+}
+
+priv fn jelly_option(body: str, name: str, fallback: i64) -> i64 {
+    let v = wire.field(body,name)
+    let n = std.num.parse_i64(v) ?? { return fallback }
+    if n < -wire.MAX_INT || n > wire.MAX_INT { return fallback }
+    n
+}
+
+priv fn jelly_result(r: net.Request, cfg: Config, conn: db.Connection, j: Jelly) -> net.Response needs { db.Native, net.Http, std.sys.Fs } fails { wire.Error } {
+    let stop = r.at(3) == "stopped"
+    let ping = r.at(3) == "ping"
+    if r.method != "POST" || r.at(2) != "playing" || r.parts.len() > 4 || !wire.one_of(r.at(3),["","progress","stopped","ping"]) { fail wire.missing() }
+    let body = if ping { "{}" } else { jelly_json(r,cfg)? }
+    let id = lumen_id(if ping { r.param("playsessionid") } else { wire.text(body,"PlaySessionId") })
+    let item = lumen_id(wire.text(body,"ItemId"))
+    conn.begin()?
+    errdefer conn.rollback()
+    let last = current_play(r,j.session)
+    if last is .Some(previous) {
+        if id.is_empty() { id = previous.play.clone() }
+        if id == previous.play && item.is_empty() { item = previous.item.clone() }
+    }
+    if id.is_empty() || item.is_empty() { conn.rollback(); return net.status(204,"") }
+    let active = false
+    if last is .Some(previous) {
+        active = id == previous.play && item == previous.item && conn.exists("""
+            SELECT 1 FROM playback_sessions WHERE id=? AND closed_at_ms IS NULL AND expires_at_ms>? AND user_id=? AND device_id=?
+        """,[previous.local.clone(),"${j.now}",j.session.user.id.clone(),j.session.device.clone()])?
+        if !active { end_play(conn,j,previous)? }
+    }
+    let p = if active { last.clone() ?? { fail wire.conflict("Playback changed") } } else { new_play(conn,j,item,id)? }
+    let session = playback_session(conn,j.session,p.local,j.now)?
+    if !stop {
+        let status = if wire.flag(body,"IsPaused") { "paused" } else { "playing" }
+        let _ = heartbeat(conn,j.session,session,"{\"state\":\"$status\",\"activeTrackId\":${wire.quote(item)}}",j.now)?
+    }
+    if !ping && (!stop || !wire.flag(body,"Failed")) && wire.field(body,"PositionTicks") != "null" {
+        let position = jelly_option(body,"PositionTicks",0)/10000
+        if position < 0 { position = 0 }
+        if p.duration >= 0 && position > p.duration { position = p.duration }
+        p.sequence += 1
+        let progress = """
+            {"trackId":${wire.quote(item)},"positionMs":$position,"durationMs":${jelly_number(p.duration)},"sequence":${p.sequence}}
+        """
+        // A final position is optional. Its sequence, progress and watch state must still commit together.
+        if stop { conn.script("SAVEPOINT final_progress")? }
+        if (try report_progress(conn,j.session,session,progress,j.now)) is .Err(err) {
+            if !stop { fail err }
+            conn.script("ROLLBACK TO final_progress")?
+        }
+        if stop { conn.script("RELEASE final_progress")? }
+    }
+    if stop {
+        end_play(conn,j,p)?
+        commit_play(r,conn,j,last,.None)?
+    } else {
+        jelly_choose(conn,j,mut p,jelly_option(body,"AudioStreamIndex",-2),jelly_option(body,"SubtitleStreamIndex",-2))?
+        p.updated = j.now
+        commit_play(r,conn,j,last,.Some(p.clone()))?
+    }
+    if last is .Some(previous) { if !active && previous.play != p.play { stop_jelly_conversion(r,j.session.user.id,previous.play) } }
+    if stop { stop_jelly_conversion(r,j.session.user.id,id) }
+    net.status(204,"")
+}

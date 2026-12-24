@@ -1,0 +1,59 @@
+namespace client
+
+@derive(std.Json)
+pub struct Browse {
+    sort: str = "title"
+    direction: str = "asc"
+    watch: str = "all"
+    genre: str = ""
+    availability: str = "all"
+}
+
+pub fn browse(value: str) -> Browse {
+    let v = std.json.decode<Browse>(value) ?? { return Browse {} }
+    if !wire.one_of(v.sort,["title","added","year","rating"]) || !wire.one_of(v.direction,["asc","desc"]) ||
+        !wire.one_of(v.watch,["all","unwatched"]) || !wire.one_of(v.availability,["all","available","unavailable"]) ||
+        v.genre.len() > 1024 { return Browse {} }
+    v
+}
+
+pub fn Browse.restrict_to_music(mut b: Browse) -> bool {
+    let supported = b.sort == "title" || b.sort == "added"
+    if supported && b.watch == "all" && b.genre.is_empty() { return false }
+    b.watch = "all"
+    b.genre = ""
+    if !supported { b.sort = "title" }
+    true
+}
+
+pub fn Browse.query(b: Browse) -> str {
+    let genre = if b.genre.is_empty() { "" } else { "&genre=${wire.component(b.genre)}" }
+    "&sort=${b.sort}&direction=${b.direction}&watch=${b.watch}&availability=${b.availability}$genre"
+}
+
+pub fn Browse.filtered(b: Browse) -> bool { !b.genre.is_empty() || b.watch != "all" || b.availability != "all" }
+
+test "late music metadata drops only incompatible saved filters and sorts" {
+    let b = browse(r#"{"sort":"rating","direction":"desc","watch":"unwatched","genre":"Drama","availability":"available"}"#)
+    assert b.query() == "&sort=rating&direction=desc&watch=unwatched&availability=available&genre=Drama"
+    assert b.restrict_to_music()
+    assert b.query() == "&sort=title&direction=desc&watch=all&availability=available"
+    assert !b.restrict_to_music()
+    b.sort = "added"
+    assert !b.restrict_to_music() && b.sort == "added"
+}
+
+pub fn page_path(item: str) -> str {
+    let id = wire.text(item,"id")
+    let kind = wire.text(item,"kind")
+    if !wire.uuid(id) { return "/library" }
+    if wire.one_of(kind,["episode","show","season"]) { "/$kind/$id" } else { "/item/$id" }
+}
+
+pub fn append_page(previous: str, next: str) -> str {
+    let combined = Listing {}
+    combined.add(previous)
+    if combined.items.is_empty() { return next.clone() }
+    combined.add(next)
+    "{\"items\":${wire.array(combined.items)},\"nextCursor\":${wire.nullable(combined.cursor)},\"genres\":${wire.field(previous,"genres")}}"
+}

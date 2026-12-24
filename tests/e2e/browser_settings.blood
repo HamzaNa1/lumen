@@ -1,0 +1,92 @@
+namespace qa
+
+priv fn setting_element(role:str, name:str) -> str { within(settings_panel(),pw.role(role,name)) }
+
+priv fn browser_settings(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let p = logged_browser(mut d,lab)?
+    if name == "preferences" { playback_preferences(mut d,lab,p,token)? }
+    else { conversion_settings(mut d,lab,p)? }
+    d.close(p.context)?
+}
+
+priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) needs { std.sys.Clock } fails { wire.Error } {
+    open_settings(mut d,p,"Playback")?
+    let original = setting_element("radio","Original")
+    let auto = setting_element("radio","Auto")
+    let save = setting_element("button","Save playback settings")
+    d.checked_is(p,original,true)?
+    d.enabled(p,save,false)?
+    d.press(p,original,"ArrowRight")?
+    d.checked_is(p,auto,true)?
+    d.click(p,setting_element("button","Discard changes"))?
+    d.checked_is(p,original,true)?
+    d.click(p,auto)?
+    let audio = setting_element("combobox","Preferred audio")
+    let subtitles = setting_element("combobox","Preferred subtitles")
+    choose(mut d,p,"Preferred audio","French")?
+    d.exact_count(p,pw.role("listbox",""),0)?
+    choose(mut d,p,"Preferred subtitles","English")?
+    d.text_is(p,subtitles,"English")?
+    setting_tab(mut d,p,"About")?
+    setting_tab(mut d,p,"Playback")?
+    d.checked_is(p,auto,true)?
+    d.text_is(p,audio,"French")?
+    expect_json(get(mut d,lab,token,"/me/track-preferences")?,r#"{"quality":"original","audioLanguage":"en","subtitleLanguage":null}"#)?
+    d.offline(p,true)?
+    d.click(p,save)?
+    d.visible(p,setting_element("alert",""))?
+    d.checked_is(p,auto,true)?
+    d.text_is(p,subtitles,"English")?
+    d.offline(p,false)?
+    d.click(p,setting_element("button","Retry"))?
+    d.text_is(p,setting_element("status",""),"Playback settings saved.")?
+    d.enabled(p,save,false)?
+    d.reload(p)?
+    open_settings(mut d,p,"Playback")?
+    d.checked_is(p,auto,true)?
+    d.text_is(p,audio,"French")?
+    d.text_is(p,subtitles,"English")?
+}
+
+priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    open_settings(mut d,p,"Transcoding")?
+    let enable = within(settings_panel(),"internal:role=switch[name=/^Enable transcoding/]")
+    let save = setting_element("button","Save transcoding settings")
+    let status = setting_element("status","")
+    let saved = "Transcoding settings saved."
+    d.checked_is(p,enable,true)?
+    d.enter(p,"CPU threads per job","3")?
+    d.routes(p,[pw.Rule {exact:"/api/v1/admin/transcoding-settings",count:1}])?
+    d.click(p,save)?
+    let request = d.hold_request(p,"")?
+    let res = d.forward(request)?
+    res.require(200)?
+    d.text_is(p,status,"Saving changes…")?
+    d.enabled(p,setting_element("button","Discard changes"),false)?
+    d.enabled(p,enable,false)?
+    d.enabled(p,within(settings_panel(),"internal:role=switch[name=/^Allow software video encoding/]"),false)?
+    d.fulfill(request,res,res.text()?)?
+    d.text_is(p,status,saved)?
+    d.routes(p,[])?
+    d.reload(p)?
+    open_settings(mut d,p,"Transcoding")?
+    d.has_value(p,pw.label("CPU threads per job"),"3")?
+    d.screenshot(p,"${lab.config.artifacts}/transcoding-cpu.png")?
+    choose(mut d,p,"Video encoder","NVIDIA NVENC")?
+    d.enter(p,"GPU devices","0,1")?
+    d.enter(p,"Maximum jobs per GPU","3")?
+    d.click(p,save)?
+    d.text_is(p,status,saved)?
+    d.reload(p)?
+    open_settings(mut d,p,"Transcoding")?
+    d.has_value(p,pw.label("GPU devices"),"0,1")?
+    d.has_value(p,pw.label("Maximum jobs per GPU"),"3")?
+    d.screenshot(p,"${lab.config.artifacts}/transcoding-gpu.png")?
+    d.click(p,enable)?
+    d.click(p,save)?
+    d.text_is(p,status,saved)?
+    d.reload(p)?
+    open_settings(mut d,p,"Transcoding")?
+    d.checked_is(p,enable,false)?
+}

@@ -1,0 +1,116 @@
+namespace probe
+
+priv const ERROR:u32 = 1
+priv const UNHANDLED:u32 = 2
+priv const PROBE:u32 = 3
+priv const CHECK_TYPE:u32 = 4
+priv const REFUSE:u32 = 5
+priv const GROW:u32 = 6
+priv const RESIZE_SEEN:u32 = 7
+priv const HANDLED:u32 = 8
+priv const TOO_LARGE:u32 = 17
+
+priv fn report(value:js.Value) needs { js.Host } {
+    let details = if value.get("stack").ok() { "${value.string()}\n${value.str("stack")}" } else { value.string() }
+    js.global().run("__reportLumenError",[js.text(details)])
+}
+
+priv fn media() -> js.Value needs { js.Host } { js.global().get("HTMLMediaElement").get("prototype") }
+
+priv fn probe(name:str) needs { js.Host } {
+    let window = js.global()
+    match name {
+        "mp4" | "webm" => {
+            window.remove("MediaSource")
+            window.remove("ManagedMediaSource")
+            js.roots().set("canPlayType",media().get("canPlayType"))
+            js.roots().set("element",js.document().call("createElement",[js.text("video")]))
+            media().set("canPlayType",js.callback(CHECK_TYPE,if name == "webm" { 1 } else { 0 }))
+        },
+        "refuse" => {
+            js.roots().set("play",media().get("play"))
+            media().set("play",js.callback(REFUSE,0))
+        },
+        "resize" => {
+            let box = js.document().call("createElement",[js.text("div")])
+            js.document().get("body").run("appendChild",[box])
+            let observer = js.create("ResizeObserver",[js.callback(GROW,0)])
+            js.roots().set("box",box)
+            js.roots().set("observer",observer)
+            window.listen("error",RESIZE_SEEN,0)
+            observer.run("observe",[box])
+        },
+        "errors" => {
+            window.call("fetch",[js.text("/api/v1/guard-network")]).run("catch",[js.callback(HANDLED,0)])
+            let promise = window.get("Promise")
+            promise.call("reject",[js.text("handled rejection")]).run("catch",[js.callback(HANDLED,0)])
+            let invalid = window.get("JSON").get("parse").call("bind",[js.null_value(),js.text("uncaught exception control")])
+            window.run("queueMicrotask",[invalid])
+            promise.run("reject",[js.create("Error",[js.text("unhandled rejection control")])])
+        },
+        _ => install_media(name)
+    }
+}
+
+priv fn dispatched(tag:u32, context:u32, event:js.Value) -> js.Value needs { js.Host } {
+    match tag {
+        ERROR => {
+            let cause = event.get("error")
+            if cause.ok() { report(cause) }
+            else if !event.str("message").starts_with("ResizeObserver loop") { report(event.get("message")) }
+        },
+        TOO_LARGE => return js.text("rejected"),
+        UNHANDLED => report(event.get("reason")),
+        PROBE => {
+            if event.string() == "response-limit" || event.string() == "response-text" {
+                let body = js.create("Response",[js.text("🎬")])
+                let limit = if event.string() == "response-limit" { 3i64 } else { 4i64 }
+                return js.read_response(body,"text",limit).call("catch",[js.callback(TOO_LARGE,0)])
+            }
+            if event.string() == "cues" { return active_cues() }
+            probe(event.string())
+        },
+        CHECK_TYPE => {
+            let mime = event.string()
+            if mime.contains("matroska") || (context == 1 && mime.contains("mp4")) { return js.text("") }
+            return js.roots().get("canPlayType").call("call",[js.roots().get("element"),event])
+        },
+        REFUSE => {
+            media().set("play",js.roots().get("play"))
+            let err = js.create("DOMException",[js.text("Gesture required"),js.text("NotAllowedError")])
+            return js.global().get("Promise").call("reject",[err])
+        },
+        GROW => {
+            let box = js.roots().get("box")
+            box.get("style").put("height","${box.get("offsetHeight").int()+1}px")
+        },
+        RESIZE_SEEN => {
+            if event.str("message").starts_with("ResizeObserver loop") {
+                js.roots().get("observer").run("disconnect",[])
+                js.global().set("__lumenResizeSeen",js.boolean(true))
+            }
+        },
+        _ => return media_event(tag,event)
+    }
+    js.absent()
+}
+
+@export("mount")
+pub fn mount() -> u64 {
+    provide { js.Host } {
+        js.global().listen("error",ERROR,0)
+        js.global().listen("unhandledrejection",UNHANDLED,0)
+        js.global().set("__lumenProbe",js.callback(PROBE,0))
+        1
+    }
+}
+
+@export("dispatch")
+pub fn dispatch(state:u64, tag:u32, context:u32, args:u32) -> u32 {
+    provide { js.Host } {
+        if state == 0 { return 0 }
+        let list = js.Value {id:args}
+        if tag == js.RESPONSE_CHUNK { js.check_chunk(list); return 0 }
+        dispatched(tag,context,list.get(if tag == FRAME { "1" } else { "0" })).id
+    }
+}

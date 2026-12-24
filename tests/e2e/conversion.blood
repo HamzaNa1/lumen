@@ -1,0 +1,225 @@
+namespace qa
+
+priv const CLIP:str = "tests/fixtures/playback.mp4"
+priv const ENCODING:str = "/admin/transcoding-settings"
+
+priv fn ffmpeg(args:Vec<str>, destination:str) needs { std.sys.Process } fails { wire.Error } {
+    let argv:Vec<str> = ["ffmpeg","-v","error","-nostdin","-y"]
+    for arg in args { argv.push(arg.clone()) }
+    argv.push(destination.clone())
+    let cmd = std.sys.argv_command(argv)
+    cmd.timeout_ns = 120000000000
+    host.inherit(move cmd)?
+}
+
+priv fn probe_file(path:str, entries:str) -> str needs { std.sys.Process } fails { wire.Error } {
+    let result = host.capture(["ffprobe","-v","error","-show_entries",entries.clone(),"-of","json",path.clone()])?
+    check(wire.valid_json(result),"Invalid media probe result.")?
+    result
+}
+
+priv fn new_clip(mut d:pw.Driver, lab:Lab, token:str, args:Vec<str>, name:str) -> str needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let lib = new_library(lab,"Movies")?
+    ffmpeg(args,std.path.join(lib.path,name))?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    id_of(only(items(mut d,lab,token,lib)?)?)?
+}
+
+priv fn fixed_clip(mut d:pw.Driver, lab:Lab, token:str, seconds:i64) -> str needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    new_clip(mut d,lab,token,["-stream_loop","-1","-i",CLIP,"-t","$seconds","-c","copy"],"Long.mp4")?
+}
+
+priv fn stream_id(session:str, kind:str) -> str fails { wire.Error } {
+    id_of(found(wire.field(session,"streams"),"kind",kind)?)?
+}
+
+priv fn playback_path(session:str) -> str { "/playback/sessions/${wire.text(session,"sessionId")}" }
+
+priv fn subtitle_path(session:str, id:str, grant:str, revision:str) -> str {
+    "${wire.text(session,"streamUrl")}/subtitles/$id?grant=${wire.component(grant)}&revision=${wire.component(revision)}"
+}
+
+priv fn subtitles(session:str) -> str fails { wire.Error } {
+    subtitle_path(session,stream_id(session,"subtitle")?,wire.text(session,"grantToken"),wire.text(wire.field(session,"media"),"revision"))
+}
+
+priv fn ticket(mut d:pw.Driver, lab:Lab, token:str, item:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    post(mut d,lab,token,"/downloads","{\"itemId\":\"$item\"}")?
+}
+
+priv fn captions(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = new_library(lab,"Movies")?
+    let caption = std.path.join(lab.config.root,"captions.srt")
+    host.write(caption,"1\n00:00:00,000 --> 00:00:19,000\nE2E subtitles\n")?
+    let source = std.path.join(movies.path,"First.mkv")
+    ffmpeg(["-i",CLIP,"-i",caption,"-map","0:v","-map","0:a","-map","1:s","-c","copy"],source)?
+    host.copy_file(source,std.path.join(movies.path,"Second.mkv"))?
+    create_library(mut d,lab,token,movies,"movies")?
+    let _ = scan(mut d,lab,token,movies)?
+    let viewer_id = create_viewer(mut d,lab,token,"viewer",selected([movies.id.clone()]))?
+    let viewer = login(mut d,lab,"viewer")?
+    let one = item_id(mut d,lab,token,movies,"First")?
+    let two = item_id(mut d,lab,token,movies,"Second")?
+    let first = play(mut d,lab,token,one)?
+    let second = play(mut d,lab,token,two)?
+    let url = subtitles(first)?
+    let res = request(mut d,lab,"GET",url,[bearer(token)],200)?
+    check(res.header("content-type").contains("text/vtt") && res.text()?.contains("E2E subtitles"),"Subtitle extraction did not produce WebVTT.")?
+    let _ = request(mut d,lab,"GET",url,[],401)?
+    let _ = request(mut d,lab,"GET",url,[bearer(viewer)],404)?
+    let revision = wire.text(wire.field(first,"media"),"revision")
+    let grant = wire.text(first,"grantToken")
+    let stream = stream_id(first,"subtitle")?
+    for id in [stream_id(second,"subtitle")?,stream_id(first,"audio")?] {
+        let _ = request(mut d,lab,"GET",subtitle_path(first,id,grant,revision),[bearer(token)],404)?
+    }
+    let _ = request(mut d,lab,"GET",subtitle_path(first,stream,grant,"old"),[bearer(token)],404)?
+    let download = ticket(mut d,lab,token,one)?
+    let _ = post(mut d,lab,token,"${playback_path(second)}/preload","{\"itemId\":\"$one\"}")?
+    for other in [download,second] {
+        let _ = request(mut d,lab,"GET",subtitle_path(first,stream,wire.text(other,"grantToken"),revision),[bearer(token)],404)?
+    }
+    stop_playback(mut d,lab,token,first)?
+    let _ = request(mut d,lab,"GET",url,[bearer(token)],404)?
+    let cached = subtitles(play(mut d,lab,viewer,one)?)?
+    let _ = request(mut d,lab,"GET",cached,[bearer(viewer)],200)?
+    edit_user(mut d,lab,token,viewer_id,selected([]))?
+    let denied = media_request(mut d,lab,cached,viewer,"")?
+    check(denied.status == 403 || denied.status == 404,"Cached subtitles survived revocation.")?
+    let reopened = subtitles(play(mut d,lab,token,one)?)?
+    std.sys.Fs.set_times(source,.Omit,.At {value:std.time.Timestamp {ns:1000000000}}) ?? { fail wire.bad("Cannot retime subtitle fixture.") }
+    let _ = request(mut d,lab,"GET",reopened,[bearer(token)],404)?
+}
+
+priv fn conversion(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let id = item_id(mut d,lab,token,lib,"Film")?
+    let playback = play(mut d,lab,token,id)?
+    let path = wire.text(playback,"streamUrl")
+    let grant = wire.text(playback,"grantToken")
+    let url = "$path?transcode=1&video=copy&audio=copy&start=13"
+    let _ = request(mut d,lab,"GET",url,[],401)?
+    let res = request(mut d,lab,"GET",url,[bearer(grant)],200)?
+    check(res.header("accept-ranges") == "none","Converted stream advertised byte ranges.")?
+    let output = std.path.join(lab.config.artifacts,"converted.mp4")
+    host.write(output,res.bytes)?
+    let meta = probe_file(output,"stream=codec_name,duration")?
+    expect_json(meta,r#"{"streams":[{"codec_name":"h264"},{"codec_name":"aac"}]}"#)?
+    for info in wire.elements(wire.field(meta,"streams")) {
+        let duration = std.num.parse_f64(wire.text(info,"duration")) ?? 0.0
+        check(duration > 6.9 && duration < 7.3,"Wrong offset after conversion ($duration seconds).")?
+    }
+    let _ = request(mut d,lab,"GET","$path?transcode=1&start=-1",[bearer(grant)],400)?
+    stop_playback(mut d,lab,token,playback)?
+    let _ = request(mut d,lab,"GET",url,[bearer(grant)],404)?
+}
+
+priv fn no_conversion(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Env } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let settings = get(mut d,lab,token,ENCODING)?
+    let _ = api(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,r#"{"enabled":false}"#))?
+    let _ = create_viewer(mut d,lab,token,"viewer","{}")?
+    let viewer = login(mut d,lab,"viewer")?
+    let _ = status(mut d,lab,viewer,"GET",ENCODING,"",403)?
+    let _ = status(mut d,lab,viewer,"PUT",ENCODING,settings,403)?
+    for patch in [r#"{"threads":0}"#,r#"{"maxJobs":129}"#,r#"{"encoder":"unknown"}"#,r#"{"gpus":["0","0"]}"#,r#"{"encoder":"vaapi","gpus":["0"]}"#,r#"{"ffmpeg":" "}"#] {
+        let _ = status(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,patch),400)?
+    }
+    restart(mut lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let id = item_id(mut d,lab,token,lib,"Film")?
+    let playback = play(mut d,lab,token,id)?
+    let path = wire.text(playback,"streamUrl")
+    let grant = wire.text(playback,"grantToken")
+    expect_json(playback,r#"{"adaptive":false}"#)?
+    for suffix in ["?transcode=1","/adaptive/0/master.m3u8"] { media_request(mut d,lab,"$path$suffix",grant,"")?.require(503)? }
+    media_request(mut d,lab,path,grant,"")?.require(200)?
+    for enabled in [false,true] {
+        let body = "{\"enabled\":true,\"softwareVideo\":$enabled,\"encoder\":\"cpu\"}"
+        let _ = api(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,body))?
+        let next = play(mut d,lab,token,id)?
+        expect_json(next,"{\"adaptive\":$enabled}")?
+        if !enabled { media_request(mut d,lab,"$path/adaptive/0/master.m3u8",wire.text(next,"grantToken"),"")?.require(503)? }
+    }
+}
+
+priv fn open_conversion(mut stream:Socket, lab:Lab, session:str) -> i64 needs { std.sys.Poll,std.sys.Net,std.sys.Clock } fails { wire.Error } {
+    let url = "${wire.text(session,"streamUrl")}?transcode=1&video=h264&audio=aac"
+    transmit(stream,"GET $url HTTP/1.1\r\nX-Request-Id: 1cce1815-f980-4dda-829c-8a5e1cdd38a5\r\nHost: ${authority(lab)?}\r\nAuthorization: Bearer ${wire.text(session,"grantToken")}\r\n\r\n")?
+    let head = read_through(mut stream,"\r\n\r\n",pw.deadline(pw.TIMEOUT))?
+    check(head.starts_with("HTTP/1.1 ") && head.len() > 12,"Invalid conversion headers.")?
+    std.num.parse_i64(head[9..12]) ?? { fail wire.bad("Missing response status.") }
+}
+
+priv fn wait_encoder(lab:Lab, session:str) needs { std.sys.Poll,std.sys.Net,std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        let stream = socket(lab)?
+        defer disconnect(move stream)
+        let code = open_conversion(mut stream,lab,session)?
+        if code == 200 { return }
+        check(code == 503,"Unexpected response while waiting for an encoder ($code).")?
+        pending(until,"a free encoder after closing a stream")?
+    }
+}
+
+priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Poll,std.sys.Net,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let source = listen(0)?
+    defer std.sys.Net.close_quiet(move source)
+    let port = std.sys.Net.local_port(source) ?? { fail wire.bad("Cannot check the encoder child.") }
+    start(mut lab,["LUMEN_E2E_ENCODER_PORT=$port"])?
+    let admin = register(mut d,lab)?
+    let settings = get(mut d,lab,admin,ENCODING)?
+    let _ = api(mut d,lab,admin,"PUT",ENCODING,wire.overlay(settings,r#"{"maxJobs":1}"#))?
+    let item = fixed_clip(mut d,lab,admin,3600)?
+    let first = play(mut d,lab,admin,item)?
+    let second = play(mut d,lab,admin,item)?
+    {
+        let stream = socket(lab)?
+        defer disconnect(move stream)
+        check(open_conversion(mut stream,lab,first)? == 200,"No first encoder.")?
+        {
+            let competing = socket(lab)?
+            defer disconnect(move competing)
+            check(open_conversion(mut competing,lab,second)? == 503,"Exceeded encoder budget.")?
+        }
+        let _ = api(mut d,lab,admin,"PUT",ENCODING,wire.overlay(settings,r#"{"maxJobs":2}"#))?
+        {
+            let competing = socket(lab)?
+            defer disconnect(move competing)
+            check(open_conversion(mut competing,lab,second)? == 200,"Could not start an independent conversion.")?
+            stop_playback(mut d,lab,admin,first)?
+            let until = pw.deadline(pw.TIMEOUT)
+            while receive(mut stream,until)? { stream.data.clear() }
+            let _ = api(mut d,lab,admin,"PUT",ENCODING,wire.overlay(settings,r#"{"maxJobs":1}"#))?
+            let pending = play(mut d,lab,admin,item)?
+            let next = socket(lab)?
+            defer disconnect(move next)
+            check(open_conversion(mut next,lab,pending)? == 503,"Reusing a request ID released an unrelated conversion slot.")?
+            stop_playback(mut d,lab,admin,pending)?
+        }
+        wait_encoder(lab,second)?
+    }
+    let third = play(mut d,lab,admin,item)?
+    wait_encoder(lab,third)?
+    stop_playback(mut d,lab,admin,third)?
+
+    let exe = std.sys.Process.self_path() ?? { fail wire.bad("Cannot find the encoder fixture.") }
+    let stalled = wire.overlay(settings,"{\"maxJobs\":1,\"ffmpeg\":${wire.quote(exe)}}")
+    let _ = api(mut d,lab,admin,"PUT",ENCODING,stalled)?
+    let film = play(mut d,lab,admin,item)?
+    let stream = socket(lab)?
+    defer disconnect(move stream)
+    check(open_conversion(mut stream,lab,film)? == 200,"Cannot open a slow encoder.")?
+    readable(source,pw.deadline(pw.TIMEOUT))?
+    let fd = std.sys.Net.accept(source) ?? { fail wire.bad("No encoder process started.") }
+    let peer = Socket {fd:move fd}
+    defer disconnect(move peer)
+    stop_playback(mut d,lab,admin,film)?
+    check(!receive(mut peer,pw.deadline(4000))?,"Encoder outlived its session after closing stdout.")?
+    let _ = api(mut d,lab,admin,"PUT",ENCODING,settings)?
+    wait_encoder(lab,play(mut d,lab,admin,item)?)?
+}

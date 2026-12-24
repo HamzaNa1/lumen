@@ -1,0 +1,96 @@
+namespace client
+
+pub struct Ticket {
+    id: str
+    item: str
+    path: str
+    expires: i64
+    spec: MediaSpec
+    data: str
+}
+
+pub fn ticket(server: str, item: str, body: str) -> Ticket fails { wire.Error } {
+    let bad = "The server returned an invalid download ticket."
+    let id = wire.text(body,"downloadId")
+    let source = wire.text(body,"sourceId")
+    let size = wire.integer(body,"sizeBytes")
+    let rev = wire.text(body,"revision")
+    let path = wire.text(body,"streamPath")
+    let track = path.strip_prefix("/api/v1/media/") ?? ""
+    let expires = wire.integer(body,"expiresAtMs")
+    if !wire.uuid(id) || !wire.uuid(server) || !wire.uuid(item) || !wire.uuid(track) || !wire.uuid(source) ||
+        wire.text(body,"itemId") != item || rev.is_empty() || rev.len() > 256 || expires <= 0 ||
+        size <= 0 || size > wire.MAX_INT || wire.text(body,"title").is_empty() || !wire.field(body,"streams").starts_with("[") {
+        fail wire.bad(bad)
+    }
+    let spec = MediaSpec {serverId:server.clone(),sourceId:source,revision:rev,sizeBytes:size,mimeType:wire.text(body,"mimeType")}
+    if spec.mimeType.is_empty() || spec.mimeType.contains("\n") || spec.mimeType.contains("\r") { fail wire.bad(bad) }
+    let .Some(media) = media_spec(server,body) else { fail wire.bad(bad) }
+    if spec.revision != media.revision || spec.sizeBytes != media.sizeBytes { fail wire.bad(bad) }
+    let fields: Vec<str> = []
+    for name in ["downloadId","itemId","sourceId","titleId","title","streamPath","revision","sizeBytes","mimeType","durationSeconds",
+        "streams","chapters","media","trackMemory","expiresAtMs"] {
+        if wire.has(body,name) { fields.push("\"$name\":${wire.field(body,name)}") }
+    }
+    Ticket {id,item:item.clone(),path,expires,spec,data:"{${std.text.join(fields,",")}}"}
+}
+
+pub fn Ticket.revision(t: Ticket) -> wire.DownloadRevision {
+    wire.DownloadRevision { downloadId:t.id.clone(), revision:t.spec.revision.clone() }
+}
+
+pub fn Ticket.session(t: Ticket, id: str) -> str {
+    wire.extend(t.data,"\"sessionId\":${wire.quote(id)},\"streamUrl\":${wire.quote(t.path)},\"grantToken\":\"offline\",\"grantExpiresInSeconds\":1")
+}
+
+@derive(Copy)
+pub struct Span {
+    start: i64
+    end: i64
+}
+
+pub fn Chunks.region(m: Chunks, focus: i64, occupied: Vec<Span>, lanes: i64) -> Option<Span> {
+    if m.complete() { return .None }
+    let first = m.next(focus,8388608,16777216)
+    if first < 0 { return .None }
+    let cursor = first
+    let wrapped = false
+    loop {
+        if cursor >= m.count {
+            if wrapped { return .None }
+            wrapped = true
+            cursor = 0
+        }
+        let limit = if wrapped { first } else { m.count }
+        cursor = m.missing(cursor,limit)
+        if cursor < 0 {
+            if wrapped { return .None }
+            wrapped = true
+            cursor = 0
+            continue
+        }
+        let offset = m.start(cursor)
+        let next = cursor
+        for hold in occupied {
+            if offset >= hold.start && offset < hold.end { next = (hold.end+m.step-1)/m.step }
+        }
+        if next > cursor { cursor = next; continue }
+        let chunks = (m.size-m.held+m.step-1)/m.step
+        let span = if lanes > 1 { (chunks+lanes-1)/lanes } else { chunks }
+        let stop = m.count
+        if span < stop-cursor { stop = cursor+span }
+        let maximum = 134217728/m.step
+        if stop > cursor+maximum { stop = cursor+maximum }
+        for hold in occupied {
+            if hold.start > offset && hold.start/m.step < stop { stop = hold.start/m.step }
+        }
+        let end = cursor+1
+        while end < stop && !m.has(end) { end += 1 }
+        return .Some(Span { start:offset,end:m.end(end-1) })
+    }
+}
+
+pub fn enqueue_progress(mut entries: Vec<wire.OfflineProgress>, entry: wire.OfflineProgress) {
+    entries.retain(|p| p.connectionId != entry.connectionId || p.itemId != entry.itemId)
+    entries.push(entry.clone())
+}

@@ -1,0 +1,328 @@
+namespace qa
+
+priv struct Peer {
+    socket:Socket
+    member:str = ""
+    group:str = "null"
+    groups:str = "[]"
+    buffers:str = "[]"
+    closed:i64 = 0
+    reason:str = ""
+}
+
+priv fn websocket(lab:Lab) -> Peer needs { std.sys.Clock,std.sys.Random,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let nonce = std.sys.Random.bytes(16) ?? { fail wire.internal("Cannot generate WebSocket nonce.") }
+    let key = std.enc.base64_str(nonce,.Standard)
+    let stream = socket(lab)?
+    errdefer disconnect(move stream)
+    transmit(stream,"GET /api/v1/watch-groups HTTP/1.1\r\nHost: ${authority(lab)?}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n")?
+    let headers = read_through(mut stream,"\r\n\r\n",pw.deadline(5000))?
+    check(headers.starts_with("HTTP/1.1 101 "),"Watch WebSocket upgrade failed.")?
+    Peer {socket:move stream}
+}
+
+priv fn disconnect_watch(move peer:Peer) needs { std.sys.Net } { disconnect(move peer.socket) }
+
+priv fn send_frame(p:Peer, code:u8, payload:[u8]) needs { std.sys.Random,std.sys.Net } fails { wire.Error } {
+    check(payload.len() <= 65535,"Frame too large.")?
+    let key = std.sys.Random.bytes(4) ?? { fail wire.internal("Cannot generate a masking key.") }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(128|code)
+    if payload.len() < 126 { bytes.push_byte(128|payload.len().to_u8()) }
+    else { bytes.push_byte(254); bytes.push_u16_be(payload.len().to_u16()) }
+    bytes.push_bytes(key)
+    for i in 0..payload.len() { bytes.push_byte(payload[i]^key[i%4]) }
+    transmit(p.socket,bytes.view_of())?
+}
+
+priv fn message(mut p:Peer, end:u64) -> str needs { std.sys.Clock,std.sys.Random,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    loop {
+        check(p.closed == 0,"Watch connection closed with ${p.closed} ${p.reason}")?
+        ensure_bytes(mut p.socket,2,end)?
+        let opcode = p.socket.data.byte(0)
+        let n = p.socket.data.byte(1).to_u64()
+        let offset = 2u64
+        if n == 126 {
+            ensure_bytes(mut p.socket,4,end)?
+            offset = 4
+            n = std.bytes.load_u16_be(p.socket.data.view_of(),2).to_u64()
+        } else if n == 127 {
+            ensure_bytes(mut p.socket,10,end)?
+            offset = 10
+            n = std.bytes.load_u64_be(p.socket.data.view_of(),2)
+        }
+        check(n <= 131072 && p.socket.data.byte(1) < 128,"Invalid watch frame size or masking.")?
+        ensure_bytes(mut p.socket,n+offset,end)?
+        if opcode == 137 {
+            send_frame(p,10,p.socket.data.view_range(offset,n+offset))?
+            p.socket.data.consume(n+offset)
+            continue
+        }
+        if opcode == 136 {
+            check(n >= 2,"Missing watch close code.")?
+            p.closed = std.bytes.load_u16_be(p.socket.data.view_of(),offset).to_i64()
+            p.reason = std.text.from_utf8_slice(p.socket.data.view_range(offset+2,n+offset)) ?? ""
+            return "null"
+        }
+        check(opcode == 129,"Unexpected WebSocket opcode $opcode.")?
+        let msg = std.text.from_utf8_slice(p.socket.data.view_range(offset,n+offset)) ?? { fail wire.bad("Invalid watch message.") }
+        p.socket.data.consume(n+offset)
+        match wire.text(msg,"type") {
+            "ready" => p.member = wire.text(msg,"memberId"),
+            "state" => p.group = wire.field(msg,"group"),
+            "groups" => p.groups = wire.field(msg,"groups"),
+            "buffers" => p.buffers = wire.field(msg,"buffers"),
+            "reply" | "pong" => {},
+            _ => fail wire.bad("Unknown watch message.")
+        }
+        return msg
+    }
+}
+
+priv fn join_socket(lab:Lab, token:str, options:str) -> Peer needs { std.sys.Clock,std.sys.Random,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let peer = websocket(lab)?
+    errdefer disconnect_watch(move peer)
+    send_frame(peer,1,wire.overlay(options,"{\"token\":${wire.quote(token)}}"))?
+    let ready = message(mut peer,pw.deadline(5000))?
+    check(wire.text(ready,"type") == "ready" && wire.uuid(peer.member),"Expected a watch member id.")?
+    peer
+}
+
+priv fn expire_socket(mut d:pw.Driver, mut lab:Lab, auth:bool) needs { std.sys.Process, std.sys.Clock,std.sys.Random,std.sys.Poll,std.sys.Net,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let peer = if auth { join_socket(lab,token,"{}")? } else { websocket(lab)? }
+    defer disconnect_watch(move peer)
+    if auth { advance(mut lab,30001)? }
+    let end = pw.deadline(5000)
+    while peer.closed == 0 { let _ = message(mut peer,end)? }
+    if auth {
+        check(peer.closed == 1001 && peer.reason == "Watch client heartbeat expired","Unexpected idle client closure.")?
+    } else { check(peer.closed == 1008 && peer.reason == "Authentication required","Unauthenticated client was not expired.")? }
+}
+
+priv fn action(mut peer:Peer, request:str) -> str needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let id = uuid()?
+    send_frame(peer,1,"{\"requestId\":\"$id\",\"action\":$request}")?
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let reply = message(mut peer,end)?
+        if wire.text(reply,"type") == "reply" {
+            check(wire.text(reply,"requestId") == id,"Watch actions were reordered.")?
+            return wire.text(reply,"error")
+        }
+    }
+}
+
+priv fn command(mut peer:Peer, request:str) needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let error = action(mut peer,request)?
+    if !error.is_empty() { fail wire.bad("Watch ${wire.text(request,"type")} failed. $error") }
+}
+
+priv fn ping(mut peer:Peer) needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    command(mut peer,"{\"type\":\"ping\",\"sentAtMs\":${std.sys.Clock.wall().ns/1000000}}")?
+}
+
+priv fn wait_group(mut peer:Peer, expected:str) needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    while !includes(peer.group,expected) { let _ = message(mut peer,end)? }
+}
+
+priv fn group_request(id:str, password:str) -> str {
+    "{\"type\":\"join\",\"groupId\":\"$id\",\"password\":${wire.quote(password)}}"
+}
+
+priv fn group_play(item:str) -> str { "{\"type\":\"play\",\"itemId\":\"$item\",\"positionSeconds\":2}" }
+priv fn group_seek(item:str) -> str { "{\"type\":\"seek\",\"itemId\":\"$item\",\"positionSeconds\":8}" }
+
+priv fn make_group(mut peer:Peer, password:str) -> str needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    command(mut peer,"{\"type\":\"create\",\"name\":\"Film night\",\"password\":${wire.quote(password)}}")?
+    id_of(peer.group)?
+}
+
+priv fn groups(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let item = item_id(mut d,lab,token,movies,"Film")?
+    let owner = join_socket(lab,token,"{}")?
+    defer disconnect_watch(move owner)
+    let viewer = join_socket(lab,login(mut d,lab,ADMIN)?,"{}")?
+    defer disconnect_watch(move viewer)
+    let group = make_group(mut owner,"secret")?
+    command(mut viewer,r#"{"type":"list"}"#)?
+    expect_json(viewer.groups,"[{\"id\":\"$group\",\"hasPassword\":true}]")?
+    check(action(mut viewer,group_request(group,"wrong"))? == "Incorrect group password","Invalid watch password accepted.")?
+    check(viewer.group == "null","Failed join changed membership.")?
+    command(mut owner,group_play(item))?
+    command(mut viewer,group_request(group,"secret"))?
+    expect_json(viewer.group,"""
+        {"playback":{"itemId":"$item","positionSeconds":2,"paused":false}}
+        """)?
+    command(mut viewer,"{\"type\":\"pause\",\"itemId\":\"$item\",\"positionSeconds\":3,\"paused\":true}")?
+    wait_group(mut owner,r#"{"playback":{"positionSeconds":3,"paused":true}}"#)?
+    command(mut owner,group_seek(item))?
+    wait_group(mut viewer,r#"{"playback":{"positionSeconds":8,"paused":true}}"#)?
+    let revision = wire.integer(owner.group,"revision")
+    command(mut viewer,wire.extend(group_play(item),"\"replaces\":\"${uuid()?}\""))?
+    ping(mut owner)?
+    check(revision == wire.integer(owner.group,"revision"),"Outdated replacement changed the active item.")?
+    check(!action(mut viewer,group_seek(uuid()?))?.is_empty(),"Unknown item was seekable.")?
+    command(mut viewer,"{\"type\":\"stop\",\"itemId\":\"$item\"}")?
+    wait_group(mut owner,r#"{"playback":null}"#)?
+    command(mut viewer,r#"{"type":"leave"}"#)?
+    check(viewer.group == "null","Member retained the group after leaving.")?
+    wait_group(mut owner,r#"{"members":[{}]}"#)?
+    check(action(mut viewer,group_play(item))? == "Join a watch group first","Playback control succeeded after leaving.")?
+    command(mut owner,r#"{"type":"leave"}"#)?
+    command(mut viewer,r#"{"type":"list"}"#)?
+    expect_json(viewer.groups,"[]")?
+}
+
+priv fn grant(mut d:pw.Driver, lab:Lab, token:str, library:str, viewer:str, id:str, capabilities:Vec<str>) needs { std.sys.Clock } fails { wire.Error } {
+    let data = """
+    {"id":"$id","libraryId":"$library","userId":"$viewer","capabilities":${std.json.encode(capabilities)},"canDownload":false,"expiresAtMs":null}
+    """
+    let _ = api(mut d,lab,token,"PUT","/libraries/$library/grants",data)?
+}
+
+priv fn group_permissions(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Process,std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let item = item_id(mut d,lab,token,movies,"Film")?
+    let user = create_viewer(mut d,lab,token,"viewer","{}")?
+    let permit = uuid()?
+    let owner = join_socket(lab,token,"{}")?
+    defer disconnect_watch(move owner)
+    let account = login(mut d,lab,"viewer")?
+    let viewer = join_socket(lab,account,"{}")?
+    defer disconnect_watch(move viewer)
+    let group = make_group(mut owner,"")?
+    command(mut owner,group_play(item))?
+    command(mut viewer,group_request(group,""))?
+    expect_json(viewer.group,r#"{"playback":null}"#)?
+    check(!action(mut viewer,group_seek(item))?.is_empty(),"Non-member gained control.")?
+    grant(mut d,lab,token,movies.id,user,permit,["library:read"])?
+    ping(mut viewer)?
+    wait_group(mut viewer,"{\"playback\":{\"itemId\":\"$item\"}}")?
+    check(!action(mut viewer,group_seek(item))?.is_empty(),"Read-only member gained control.")?
+    grant(mut d,lab,token,movies.id,user,permit,["library:read","playback:control"])?
+    ping(mut viewer)?
+    command(mut viewer,group_seek(item))?
+    wait_group(mut owner,r#"{"playback":{"positionSeconds":8}}"#)?
+    grant(mut d,lab,token,movies.id,user,permit,[])?
+    ping(mut viewer)?
+    wait_group(mut viewer,r#"{"playback":null}"#)?
+    check(!viewer.groups.contains(item),"Directory disclosed a private movie.")?
+    for _ in 1..10u64 {
+        command(mut viewer,r#"{"type":"leave"}"#)?
+        command(mut viewer,group_request(group,""))?
+    }
+    check(!action(mut viewer,group_request(group,""))?.is_empty(),"Watch attempt limit was not enforced.")?
+    advance(mut lab,60001)?
+    let fresh = join_socket(lab,account,"{}")?
+    defer disconnect_watch(move fresh)
+    let _ = make_group(mut fresh,"")?
+}
+
+priv fn peer_ready(mut p:Peer, revision:i64) needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    command(mut p,"{\"type\":\"ready\",\"revision\":$revision}")?
+}
+
+priv fn buffering(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let item = item_id(mut d,lab,token,movies,"Film")?
+    let features = r#"{"readiness":true,"buffers":true}"#
+    let owner = join_socket(lab,token,features)?
+    defer disconnect_watch(move owner)
+    let viewer = join_socket(lab,login(mut d,lab,ADMIN)?,features)?
+    defer disconnect_watch(move viewer)
+    let group = make_group(mut owner,"")?
+    command(mut viewer,group_request(group,""))?
+    command(mut owner,group_play(item))?
+    wait_group(mut viewer,r#"{"playback":{"paused":true}}"#)?
+    check(wire.elements(at(viewer.group,"playback.waitingFor")).len() == 2,"Did not wait for both players.")?
+    let first = wire.integer(owner.group,"revision")
+    let paused = r#"{"playback":{"paused":true}}"#
+    let running = r#"{"playback":{"paused":false}}"#
+    peer_ready(mut owner,first)?
+    expect_json(owner.group,paused)?
+    peer_ready(mut viewer,first)?
+    wait_group(mut owner,running)?
+    command(mut viewer,"{\"type\":\"buffer\",\"itemId\":\"$item\",\"aheadSeconds\":6,\"toEnd\":false}")?
+    let end = pw.deadline(pw.TIMEOUT)
+    while !owner.buffers.contains(viewer.member) { let _ = message(mut owner,end)? }
+    expect_json(found(owner.buffers,"memberId",viewer.member)?,r#"{"aheadSeconds":6,"toEnd":false}"#)?
+    command(mut owner,group_seek(item))?
+    peer_ready(mut owner,first)?
+    expect_json(owner.group,paused)?
+    let next = wire.integer(owner.group,"revision")
+    check(first != next,"Seek did not fence the group revision.")?
+    wait_group(mut viewer,"{\"revision\":$next}")?
+    peer_ready(mut viewer,next)?
+    wait_group(mut owner,"{\"playback\":{\"waitingFor\":[\"${owner.member}\"],\"paused\":true}}")?
+    peer_ready(mut owner,next)?
+    wait_group(mut owner,running)?
+    command(mut viewer,"{\"type\":\"buffering\",\"revision\":${wire.integer(owner.group,"revision")}}")?
+    wait_group(mut owner,paused)?
+    command(mut viewer,r#"{"type":"leave"}"#)?
+    ping(mut owner)?
+    let rev = wire.integer(owner.group,"revision")
+    peer_ready(mut owner,rev)?
+    wait_group(mut owner,running)?
+}
+
+priv fn replace_socket(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let client = uuid()?
+    let first = join_socket(lab,token,"{\"clientId\":\"$client\"}")?
+    defer disconnect_watch(move first)
+    let id = make_group(mut first,"secret")?
+    let second = join_socket(lab,token,"{\"clientId\":\"$client\",\"resumeGroupId\":\"$id\"}")?
+    defer disconnect_watch(move second)
+    ping(mut second)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while first.closed == 0 { let _ = message(mut first,end)? }
+    check(first.closed == wire.WATCH_REPLACED.to_i64() && first.member != second.member,"Stale watch socket remained active.")?
+    expect_json(second.group,"{\"id\":\"$id\",\"members\":[{\"id\":\"${second.member}\"}]}")?
+}
+
+priv fn close_guests(move guests:Vec<Peer>) needs { std.sys.Net } {
+    loop {
+        match move guests.into_empty() {
+            .Ok(()) => break,
+            .Err(rest) => {
+                guests = move rest
+                if (try guests.pop()) is .Ok(peer) { disconnect_watch(move peer) }
+            }
+        }
+    }
+}
+
+priv fn group_capacity(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let viewers:Vec<str> = []
+    for i in 1..5u64 {
+        let _ = create_viewer(mut d,lab,token,"member$i","{}")?
+        viewers.push(login(mut d,lab,"member$i")?)
+    }
+    let owner = join_socket(lab,token,"{}")?
+    defer disconnect_watch(move owner)
+    let group = make_group(mut owner,"")?
+    let guests:Vec<Peer> = []
+    defer close_guests(move guests)
+    for i in 0..31u64 {
+        guests.push(join_socket(lab,viewers[i/8],"{}")?)
+        command(mut guests[i],group_request(group,""))?
+    }
+    wait_people(mut owner,32)?
+    let extra = join_socket(lab,viewers[3],"{}")?
+    defer disconnect_watch(move extra)
+    check(action(mut extra,group_request(group,""))? == "This group is full","Did not reject the 33rd watch group member.")?
+    check(extra.group == "null","Rejected viewer still joined the group.")?
+    let _ = get(mut d,lab,token,"/auth/me")?
+    command(mut guests[0],r#"{"type":"leave"}"#)?
+    wait_people(mut owner,31)?
+    command(mut extra,group_request(group,""))?
+    wait_people(mut owner,32)?
+    check(wire.elements(wire.field(extra.group,"members")).len() == 32,"Did not fill a newly available place.")?
+}

@@ -1,0 +1,27 @@
+namespace wire
+
+pub const PIECE_MS: i64 = 4000
+pub const AUDIO_KBPS: i64 = 192
+
+@derive(Copy)
+pub struct Quality {
+    height: i64
+    kbps: i64
+}
+
+pub fn Quality.id(q: Quality) -> str { if q.height == 0 { "audio" } else { "${q.height}p" } }
+
+pub fn qualities(height: i64, ceiling: i64, audio: bool) -> Vec<Quality> {
+    let offered: Vec<Quality> = []
+    let extra = if audio { AUDIO_KBPS } else { 0 }
+    for q in [Quality {height:1080,kbps:8000},Quality {height:720,kbps:4000},Quality {height:480,kbps:1500},Quality {height:360,kbps:800}] {
+        if q.height == 360 || ((height == 0 || q.height <= height) && (ceiling <= 0 || q.kbps+extra <= ceiling)) {
+            offered.push(q)
+        }
+    }
+    offered
+}
+
+pub fn piece_count(duration: i64) -> i64 { if duration <= 0 { 1 } else { (duration-1)/PIECE_MS+1 } }
+
+pub fn piece_duration(duration: i64, index: i64) -> i64 { let ms = duration-index*PIECE_MS; if ms < 1 {1} else if ms > PIECE_MS {PIECE_MS} else {ms} }

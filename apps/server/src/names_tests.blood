@@ -1,0 +1,14 @@
+namespace server
+
+test "video names keep provider identifiers, ranges and episode titles separate" {
+    let film = media_name("movies","A.Movie (2024) [tmdb-90] [imdb-tt150]/video.mkv")
+    assert film.title.name == "A Movie" && film.title.year == "2024"
+    assert film.title.tmdb == "90" && film.title.imdb == "tt150"
+    let combined = media_name("shows","Show/Season 1/Show - S01E04-E05 - Niagara (HDTV-720p).mp4")
+    assert combined.season == "1" && combined.episode == "4" && combined.end == "5" && combined.title.name == "Niagara"
+    for suffix in ["E12","-E11-E12x","-11-13","-1000","-E01","-E10","-E20"] { assert position("S03E10$suffix").invalid }
+    assert position("S03E01-E10").end == 10
+    assert position("S03E10-11-1080p").end == 11
+    assert episode_title("- Web of Lies [BluRay-720p]") == "Web of Lies"
+    assert episode_title(" WEBDL-1080p") == ""
+}

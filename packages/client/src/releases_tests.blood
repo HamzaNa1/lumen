@@ -1,0 +1,16 @@
+namespace client
+
+test "stable desktop release ordering and failed startup installers" {
+    assert newer_release("v1.10.0+desktop","1.9.9")
+    assert newer_release("v1.0.0","1.0.0-pre.3")
+    assert !newer_release("v0.9.3+desktop","1.0.0")
+    assert !newer_release("v1.0.3-rc","1.0.3")
+    assert !newer_release("v1.0.0+desktop","1.0.0+branch")
+    assert !newer_release("v2.0.1exe","1.0.0")
+    let preferences = UpdateSettings {downloaded:.Some("1.2.3"),automatic:false}
+    assert install_at_start(preferences,"1.2.1") == "1.2.3"
+    preferences.attempted = .Some("1.2.3")
+    assert install_at_start(preferences,"1.2.1").is_empty()
+    preferences.downloaded = .Some("1.2.5")
+    assert install_at_start(preferences,"1.2.3") == "1.2.5"
+}

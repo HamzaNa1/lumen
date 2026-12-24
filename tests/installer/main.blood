@@ -1,0 +1,11 @@
+namespace installer
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("LUMEN_E2E_PROFILE") ?? { return 1 }
+        if root.is_empty() { return 1 }
+        let result = std.path.join(root,"installer-arguments.json")
+        std.sys.Fs.write_atomic(result,std.json.encode(std.os.args())) ?? { return 1 }
+        0
+    }
+}

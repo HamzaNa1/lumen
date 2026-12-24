@@ -48,12 +48,19 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-dependencies
       - uses: ./.github/actions/build-server-image
         with:
           arch: ${{ matrix.arch }}
+  windows:
+    if: inputs.product == 'all' || inputs.product == 'desktop'
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      artifact: windows-package
+      tests: false
   desktop:
     name: Desktop / ${{ matrix.runner }}
-    if: ${{ inputs.product == 'all' || inputs.product == 'desktop' }}
+    needs: windows
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -62,47 +69,30 @@ jobs:
         runner: [ubuntu-24.04, macos-26, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/fetch-release-tags
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-package
       - uses: ./.github/actions/setup-dependencies
         with:
           electron: 'true'
-      - uses: ./.github/actions/setup-apt-mirrors
-        if: runner.os == 'Linux'
-      - run: bun run check:desktop typecheck
       - uses: ./.github/actions/bundle-mpv
-      - run: bun run --cwd apps/desktop build
+      - if: runner.os != 'Windows'
+        run: out/lumen-build desktop
       - name: Load the macOS release certificate
         if: runner.os == 'macOS' && inputs.release-certificate
-        shell: bash
         env:
           CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
           PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
-        run: |
-          keychain="$RUNNER_TEMP/lumen-signing.keychain-db"
-          keychain_password="$(openssl rand -hex 32)"
-          certificate="$RUNNER_TEMP/lumen-signing.p12"
-          printf '%s' "$CERTIFICATE" | base64 --decode > "$certificate"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$certificate" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
-          # codesign ignores --keychain unless the keychain is also on the search list.
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          security find-identity -p codesigning "$keychain"
-          rm "$certificate"
-          echo "LUMEN_MACOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-      - run: bun run --cwd apps/desktop package
+        run: out/lumen-build ci install-identity
+      - name: Package the desktop and verify signatures or the update feed
+        shell: bash
         env:
-          # electron-builder skips signing for pull requests; they never load the certificate, so
-          # sign them ad hoc like any other build without it.
           CSC_FOR_PULL_REQUEST: 'true'
-      - name: Verify the macOS signature
-        if: runner.os == 'macOS'
-        run: bun apps/desktop/scripts/verify-macos-signature.ts ${{ inputs.release-certificate && '--release' || '' }}
-      - name: Verify the update feed (Windows)
-        if: runner.os == 'Windows'
-        run: bun apps/desktop/scripts/verify-update-feed.ts
+        run: out/lumen-build package
+      - name: Remove the job keychain
+        if: always() && runner.os == 'macOS' && inputs.release-certificate
+        run: out/lumen-build ci remove-identity
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact-prefix }}-${{ matrix.runner }}

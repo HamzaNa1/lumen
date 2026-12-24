@@ -1,0 +1,36 @@
+namespace build
+
+@derive(std.Json)
+priv struct UcrtPackage {
+    archive:str
+    sha256:str
+    dlls:Vec<str>
+}
+
+// Windows runs the same server-backed desktop tests as Linux. The import
+// libraries and DLLs below belong to that fixture, never the desktop package.
+priv fn fixture_libraries(mut link:Vec<str>, dir:str, runtime:str, server:bool) needs { Hash,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    host.ensure_dir(NATIVE)?
+    let dependencies = std.json.decode<Vec<UcrtPackage>>(host.read("scripts/windows-fixture.json")?) ?? { fail wire.bad("Invalid Windows fixture manifest.") }
+    let root = "$dir/ucrt64"
+    for package in dependencies {
+        let name = package.archive
+        if !name.starts_with("mingw-w64-ucrt-x86_64-") || name.contains("/") || !name.ends_with(".pkg.tar.zst") {
+            fail wire.bad("Invalid UCRT package name.")
+        }
+        let file = "$NATIVE/$name"
+        checked_archive("https://repo.msys2.org/mingw/ucrt64/$name",file,package.sha256)?
+        host.run(["tar","-xf",file,"-C",dir.clone(),"ucrt64"])?
+        for dll in package.dlls {
+            if !dll.ends_with(".dll") || dll.contains("/") { fail wire.bad("Invalid UCRT library name.") }
+            host.copy_file("$root/bin/$dll","out/$dll")?
+        }
+    }
+    if !server { link.append_move(["-L$root/lib","-lsqlite3","-lcrypto","-largon2"]); return }
+    let source = http_source()?
+    host.run(["clang","--target=x86_64-w64-windows-gnu","--sysroot=$runtime/..","-D_UCRT","-D__USE_MINGW_ANSI_STDIO=1",
+        "-O2","-DNO_SSL_DL","-DOPENSSL_API_3_0","-DNO_CGI","-DUSE_WEBSOCKET","-DUSE_IPV6","-DUSE_STACK_SIZE=8388608",
+        "-I$root/include","-I$source/include","-c","$source/src/civetweb.c","-o","$dir/http.obj"])?
+    link.append_move(["-L$root/lib","$dir/http.obj","-lsqlite3","-largon2","-lssl","-lcrypto","-lcurl","-luv","-lcrypt32",
+        "-lwinpthread","-liphlpapi","-lshlwapi"])
+}

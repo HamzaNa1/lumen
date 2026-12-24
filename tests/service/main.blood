@@ -1,0 +1,198 @@
+namespace service_test
+
+priv const CTL:str = "/usr/local/bin/lumenctl"
+priv const DB:str = "/var/lib/lumen/lumen.sqlite"
+priv const ORIGIN:str = "http://127.0.0.1:3210"
+
+priv fn expect(ok:bool, message:str) fails { wire.Error } {
+    if !ok { fail wire.internal(message) }
+}
+
+priv fn command(args:Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.argv_command(args)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.Nonzero {output} => output,
+        std.sys.IoError {..} => fail wire.internal("Cannot run ${args[0]}")
+    }
+}
+
+priv fn run(args:Vec<str>) -> str needs { std.sys.Process } fails { wire.Error } {
+    let output = command(args)?
+    expect(output.status is .Code(0),"${args[0]} failed. ${output.stdout} ${output.stderr}")?
+    output.stdout.trim().clone()
+}
+
+priv fn reject(args:Vec<str>, cause:str) needs { std.sys.Process } fails { wire.Error } {
+    let output = command(args)?
+    expect(output.status != .Code(0) && output.stderr.contains(cause),"Expected '$cause'. ${output.stdout} ${output.stderr}")?
+}
+
+priv fn ctl(args:Vec<str>) -> str needs { std.sys.Process } fails { wire.Error } {
+    let argv:Vec<str> = ["sudo","-n",CTL.clone()]
+    for arg in args { argv.push(arg.clone()) }
+    run(argv)?
+}
+
+priv fn missing(path:str) needs { std.sys.Process } fails { wire.Error } {
+    let _ = run(["sudo","-n","test","!","-e",path.clone()])?
+    let _ = run(["sudo","-n","test","!","-L",path.clone()])?
+}
+
+// This test creates and removes a system account. Never run on a developer's host.
+priv fn clean_guest() needs { std.sys.Env,std.sys.Process,std.sys.Net,std.sys.Fs } fails { wire.Error } {
+    let mode = host.env("LUMEN_DISPOSABLE_GUEST")
+    let hosted = mode == "github-hosted" && host.env("GITHUB_ACTIONS") == "true"
+    let guest = mode == "qemu" && wire.one_of(host.capture(["systemd-detect-virt","--vm"]) ?? "",["qemu","kvm"])
+    expect(host.linux() && host.exists("/run/systemd/system") && (hosted || guest),"The service test needs a disposable Linux VM.")?
+    let _ = run(["sudo","-n","true"])?
+    for path in ["/opt/lumen","/var/lib/lumen","/etc/lumen",CTL,"/etc/systemd/system/lumen.service","/etc/systemd/system/lumen-update.service","/etc/systemd/system/lumen-update.timer"] { missing(path)? }
+    expect(command(["id","-u","lumen"])?.status is .Code(1),"Found an existing Lumen user.")?
+    expect(command(["getent","group","lumen"])?.status is .Code(2),"Found an existing Lumen group.")?
+    for unit in ["lumen.service","lumen-update.service","lumen-update.timer"] {
+        let state = run(["systemctl","show",unit.clone(),"-p","LoadState","--value"])?
+        expect(state == "not-found","Existing systemd unit $unit ($state)")?
+    }
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(3210),std.sys.ListenOptions {backlog:1}) ?? { fail wire.bad("Port 3210 is already in use.") }
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn current(version:str) needs { std.sys.Process } fails { wire.Error } {
+    let data = run(["curl","--disable","--noproxy","*","-fsS","--max-time","10","$ORIGIN/api/v1/server"])?
+    expect(wire.text(data,"serverVersion") == version,"Expected running server $version. $data")?
+    expect(run([CTL,"--version"])? == version,"Server and lumenctl versions do not match.")?
+}
+
+priv fn sign_in(password:str, action:str) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let display = if action == "register" { "\"displayName\":\"Administrator\"," } else { "" }
+    let device = host.read("/proc/sys/kernel/random/uuid")?.trim()
+    let form = """
+        {"username":"admin","password":"$password",$display"deviceId":"$device","deviceName":"Service test","platform":"desktop","platformDeviceId":null}
+        """
+    let code = run(["curl","--disable","--noproxy","*","-sS","--max-time","10","-o","/dev/null","-w","%{response_code}",
+        "-H","content-type: application/json","--data",form,"$ORIGIN/api/v1/auth/$action"])?
+    expect(code == if action == "register" { "201" } else { "200" },"$action returned HTTP $code.")?
+}
+
+priv fn stream_stats() needs { std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    let cmd = std.sys.argv_command([CTL,"stats","--json"])
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {stdin:.Null,stdout:.Capture,stderr:.Inherit,own_group:true,reset_sigpipe:true}) ?? { fail wire.internal("Cannot stream stats.") }
+    defer child.abort()
+    let row = line(mut child)?
+    expect(wire.text(row,"name") == "lumen","Invalid stream. $row")?
+    host.run(["kill","-INT","${child.pid()}"])?
+    let status = child.wait_within(5000000000) ?? .None
+    expect(status is .Some(.Code(0)),"Stats did not exit cleanly on interrupt.")?
+}
+
+priv fn diagnostics(version:str) needs { std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    let status = ctl(["status"])?
+    expect(status.contains("$version (up to date)") && status.contains("Auto-update:  off"),status)?
+    let recent = ctl(["logs","--since","10m"])?
+    let logs = ctl(["logs","-n","50"])?
+    for text in [recent,logs] { expect(text.contains("server_listening") || text.contains("Listening"),text)? }
+    let table = ctl(["stats","--no-stream"])?
+    for item in ["MEM USAGE / LIMIT","NET I/O","BLOCK I/O","running"] { expect(table.contains(item),table)? }
+    let stats = ctl(["stats","--no-stream","--json"])?
+    expect(wire.text(stats,"name") == "lumen" && wire.text(stats,"state") == "running" &&
+        wire.integer(stats,"memoryUsageBytes") > 0 && wire.integer(stats,"pids") > 0 && !stats.contains("\"cpuPercent\":null"),stats)?
+    stream_stats()?
+    let backup = ctl(["backup"])?
+    let file = wire.text(backup,"backup")
+    expect(wire.integer(backup,"bytes") > 0 && file.starts_with("/var/lib/lumen/backups/"),backup)?
+    expect(run(["sudo","-n","stat","-c","%a",file])? == "600","Backup must be private.")?
+}
+
+priv fn install(installer:str, url:str) needs { std.sys.Process } fails { wire.Error } {
+    let msg = run(["sudo","-n","env","LUMEN_RELEASE_URL=$url",installer.clone(),"setup"])?
+    expect(msg.contains("is running at"),msg)?
+}
+
+priv fn toggle(mode:str) needs { std.sys.Process } fails { wire.Error } {
+    let _ = ctl(["auto-update",mode.clone()])?
+    let result = command(["systemctl","is-enabled","lumen-update.timer"])?
+    let wanted = if mode == "on" { "enabled" } else { "disabled" }
+    expect(result.stdout.trim() == wanted,"Expected automatic updates $mode.")?
+}
+
+priv fn scenario(dir:str) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Random } fails { wire.Error } {
+    let original = host.env("LUMEN_LINUX_SERVER_PACKAGE")
+    let upgrade = host.env("LUMEN_UPGRADE_PACKAGE")
+    expect(host.file(original) && host.file(upgrade),"Missing service packages.")?
+    let target = "$dir/current"
+    let other = "$dir/next"
+    host.ensure_dir(target)?
+    host.ensure_dir(other)?
+    host.run(["tar","-xzf",original.clone(),"-C",target.clone()])?
+    host.run(["tar","-xf",upgrade.clone(),"-C",other.clone()])?
+    let compressed = "$dir/next.tar.gz"
+    host.run(["tar","-czf",compressed.clone(),"-C",other.clone(),"."])?
+    let installer = "$target/bin/lumenctl"
+    let version = run([installer.clone(),"--version"])?
+    let next = run(["$other/bin/lumenctl","--version"])?
+    expect(version == wire.SERVER_VERSION && wire.valid_release(next,false) && wire.newer_release(next,version),"Invalid upgrade fixture.")?
+    let password = "E2E-${host.suffix()?}"
+    let endpoint = start_mirror(dir)?
+    defer endpoint.process.abort()
+    publish(dir,version,original,false)?
+    install(installer,endpoint.url)?
+    current(version)?
+    let _ = run(["curl","--disable","--noproxy","*","-fsS","--max-time","10","-o","/dev/null","$ORIGIN/web/"])?
+    sign_in(password,"register")?
+    diagnostics(version)?
+    host.output("PASS systemd / install, web, journal, statistics, backup")
+    toggle("on")?
+    publish(dir,next,compressed,false)?
+    host.run(["sudo","-n","systemctl","start","lumen-update.service"])?
+    current(next)?
+    sign_in(password,"login")?
+    expect(run(["ls","/opt/lumen/versions"])? == next,"Obsolete versions were not removed.")?
+    let status = ctl(["status"])?
+    expect(status.contains("Last check:   succeeded") && status.contains("Auto-update:  on"),status)?
+    let logs = ctl(["logs","--update","-n","50"])?
+    expect(logs.contains("Updating Lumen $version to $next"),logs)?
+    let result = ctl(["update"])?
+    expect(result.contains("$next is up to date"),result)?
+    let parts = next.split(".")
+    let patch = std.num.parse_u64(parts[2]) ?? { fail wire.bad("Invalid test version.") }
+    publish(dir,"${parts[0]}.${parts[1]}.${patch+1}",compressed,true)?
+    reject(["sudo","-n",CTL,"update"],"failed checksum verification")?
+    reject(["sudo","-n","env","LUMEN_RELEASE_URL=${endpoint.url}",installer.clone(),"setup","--version=$version"],"is older")?
+    current(next)?
+    toggle("off")?
+    host.output("PASS systemd / update $version to $next, corrupt archive, downgrade")
+    let _ = ctl(["uninstall"])?
+    expect(command(["systemctl","cat","lumen.service"])?.status != .Code(0),"Service unit still installed.")?
+    missing("/opt/lumen")?
+    missing(CTL)?
+    let _ = run(["sudo","-n","test","-f",DB])?
+    publish(dir,next,compressed,false)?
+    install(installer,endpoint.url)?
+    sign_in(password,"login")?
+    let _ = ctl(["uninstall","--purge"])?
+    missing("/var/lib/lumen")?
+    missing("/etc/lumen")?
+    expect(command(["id","-u","lumen"])?.status is .Code(1),"Service user still exists.")?
+    host.output("PASS systemd / remove, reinstall, purge")
+}
+
+priv fn test_service(move args:Vec<str>) needs { std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Stdio,std.sys.Random,std.sys.Net } fails { wire.Error } {
+    if args.len() == 2 && args[0] == "--mirror" { mirror(args[1])?; return }
+    clean_guest()?
+    let dir = "/tmp/lumen-service-${host.suffix()?}"
+    host.ensure_dir(dir)?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    scenario(dir)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            test_service(std.os.args())?
+            0
+        } catch { wire.Error {message,..} => { std.sys.Stdio.eprintln(message); 1 } }
+    }
+}

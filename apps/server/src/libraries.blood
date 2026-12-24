@@ -1,0 +1,178 @@
+namespace server
+
+priv const LIBRARIES: str = """
+    SELECT l.*,coalesce(p.kind,'movies') AS kind FROM libraries l LEFT JOIN library_profiles p ON p.library_id=l.id
+"""
+
+priv fn library(row: db.Row) -> wire.Library {
+    wire.Library {
+        id: row.get("id"), name: row.get("name"), slug: row.get("slug"), kind: row.get("kind"),
+        isEnabled: row.flag("is_enabled"), createdAtMs: row.int("created_at_ms"), updatedAtMs: row.int("updated_at_ms")
+    }
+}
+
+priv fn accessible(conn: db.Connection, s: Session, now: i64) -> Vec<str> needs { db.Native } fails { wire.Error } {
+    conn.values("""
+        SELECT l.id FROM libraries l JOIN users u ON u.id=? WHERE u.is_active AND l.is_enabled AND
+        (u.role='admin' OR u.all_libraries OR EXISTS (
+            SELECT 1 FROM library_grants g,json_each(g.capabilities_json) c
+            WHERE g.user_id=u.id AND g.library_id=l.id AND c.value='library:read'
+            AND (g.expires_at_ms IS NULL OR g.expires_at_ms>?)
+        )) ORDER BY l.name
+    """, [s.user.id.clone(),"$now"])?
+}
+
+priv fn list_libraries(conn: db.Connection, s: Session, now: i64, all: bool) -> net.Response needs { db.Native } fails { wire.Error } {
+    let rows = if all {
+        s.require_admin()?
+        conn.rows("$LIBRARIES ORDER BY l.name", [])?
+    } else {
+        conn.rows("$LIBRARIES WHERE l.id IN (SELECT value FROM json_each(?)) ORDER BY l.name", [std.json.encode(accessible(conn,s,now)?)])?
+    }
+    let list: Vec<wire.Library> = []
+    for row in rows { list.push(library(row)) }
+    net.json(std.json.encode(list))
+}
+
+priv fn resolve_root(body: str, cfg: Config) -> str needs { std.sys.Fs } fails { wire.Error } {
+    let raw = wire.required(body, "path", 4096)?
+    if !std.path.is_abs_in(std.path.host_flavor(),raw) { fail wire.bad("Folder path must be absolute") }
+    let path = std.path.resolve(raw) ?? { fail wire.conflict("Root is not accessible") }
+    let stat = std.sys.Fs.lstat(path) ?? { fail wire.conflict("Root does not exist") }
+    if stat.kind != .Dir { fail wire.conflict("Root must be a directory") }
+    for target in [cfg.directory.clone(),cfg.database.clone()] {
+        let local = std.path.resolve(target) ?? { fail wire.internal("Cannot verify storage location") }
+        if within(path,local) { fail wire.conflict("Library root contains Lumen's storage") }
+    }
+    for name in MANAGED {
+        if within(native_path(cfg.directory,name),path) { fail wire.conflict("Library root overlaps server storage") }
+    }
+    path
+}
+
+priv fn insert_root(conn: db.Connection, lib: str, id: str, path: str, priority: i64, replaced: str, now: i64) -> wire.Root needs { db.Native } fails { wire.Error } {
+    if !conn.exists("SELECT 1 FROM libraries WHERE id=? AND is_enabled", [lib.clone()])? { fail wire.conflict("Library unavailable") }
+    if !replaced.is_empty() {
+        let _ = conn.one("SELECT 1 FROM library_roots WHERE id=? AND library_id=?", [replaced.clone(),lib.clone()])?
+        purge_root(conn,replaced,now)?
+    }
+    if overlap(conn,path,"")?.is_some() { fail wire.conflict("Library root overlaps another root") }
+    conn.run("INSERT INTO library_roots(id,library_id,path,priority,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?)",
+        [id.clone(),lib.clone(),path.clone(),"$priority","$now","$now"])?
+    conn.run("INSERT INTO library_root_states(root_id,library_id,canonical_path,canonical_key,updated_at_ms) VALUES(?,?,?,?,?)",
+        [id.clone(),lib.clone(),path.clone(),if std.os.windows() { std.text.lower(path) } else { path.clone() },"$now"])?
+    wire.Root { id: id.clone(), libraryId: lib.clone(), path: path.clone(), isEnabled: true, priority, createdAtMs: now, updatedAtMs: now }
+}
+
+priv fn save_library(conn: db.Connection, cfg: Config, route_id: str, body: str, now: i64) -> net.Response needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    let create = route_id.is_empty()
+    let id = if create { wire.id(body,"id")? } else { route_id.clone() }
+    let root = wire.field(body,"root")
+    let path = if create && wire.has(body,"root") { resolve_root(root,cfg)? } else { "" }
+    conn.begin()?
+    errdefer conn.rollback()
+    let old = if create { db.Row.empty() } else { conn.one("$LIBRARIES WHERE l.id=?", [id.clone()])? }
+    let name = wire.optional_text(body,"name",500,old.get("name"))?.trim()
+    let slug = wire.optional_text(body,"slug",100,old.get("slug"))?
+    let kind = wire.optional_text(body,"kind",20, if create { "movies" } else { old.get("kind") })?
+    if name.is_empty() || !wire.library_slug(slug) || !wire.one_of(kind,["movies","shows","music"]) { fail wire.bad("Invalid library") }
+    if create {
+        conn.run("INSERT INTO libraries(id,name,slug,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?)", [id.clone(),name,slug,"$now","$now"])?
+    } else {
+        let enabled = wire.optional_flag(body,"isEnabled",old.flag("is_enabled"))?
+        if kind != old.get("kind") && conn.exists("SELECT 1 FROM catalog_items WHERE library_id=?", [id.clone()])? {
+            fail wire.conflict("Library type cannot change after media has been indexed")
+        }
+        conn.run("UPDATE libraries SET name=?,slug=?,is_enabled=?,updated_at_ms=? WHERE id=?", [name,slug,wire.bit(enabled),"$now",id.clone()])?
+    }
+    if create || kind != old.get("kind") {
+        let mode = if kind == "music" { "incremental" } else { "full" }
+        conn.run("""
+            INSERT INTO library_profiles(library_id,kind,scan_mode) VALUES(?,?,?)
+            ON CONFLICT(library_id) DO UPDATE SET kind=excluded.kind,scan_mode=excluded.scan_mode
+        """, [id.clone(),kind,mode])?
+    }
+    if !path.is_empty() { let _ = insert_root(conn,id,wire.id(root,"id")?,path,0,"",now)? }
+    let result = library(conn.one("$LIBRARIES WHERE l.id=?", [id])?)
+    conn.commit()?
+    net.status(if create { 201 } else { 200 },std.json.encode(result))
+}
+
+priv fn roots_route(r: net.Request, cfg: Config, conn: db.Connection, lib: str, now: i64) -> net.Response needs { db.Native, net.Http, std.sys.Fs } fails { wire.Error } {
+    if r.method == "GET" {
+        let list: Vec<wire.Root> = []
+        for row in conn.rows("""
+            SELECT r.*,s.unavailable_reason,coalesce(s.is_available,1) AS available FROM library_roots r
+            LEFT JOIN library_root_states s ON s.root_id=r.id WHERE r.library_id=? ORDER BY r.priority,r.path
+        """, [lib.clone()])? {
+            list.push(wire.Root {
+                id: row.get("id"), libraryId: lib.clone(), path: row.get("path"), priority: row.int("priority"),
+                isEnabled: row.flag("is_enabled"), isAvailable: row.flag("available"),
+                unavailableReason: if row.has("unavailable_reason") { .Some(row.get("unavailable_reason")) } else { .None },
+                createdAtMs: row.int("created_at_ms"), updatedAtMs: row.int("updated_at_ms")
+            })
+        }
+        return net.json(std.json.encode(list))
+    }
+    if r.method != "POST" { fail wire.missing() }
+    let body = r.json(cfg.max_body)?
+    if wire.id(body,"libraryId")? != lib { fail wire.bad("Mismatched library") }
+    let id = wire.id(body,"id")?
+    let path = resolve_root(body,cfg)?
+    let priority = wire.number(body,"priority",10000)?
+    let old = if wire.has(body,"replacesRootId") { wire.id(body,"replacesRootId")? } else { "" }
+    conn.begin()?
+    errdefer conn.rollback()
+    let root = insert_root(conn,lib,id,path,priority,old,now)?
+    conn.commit()?
+    net.status(201,std.json.encode(root))
+}
+
+priv const GRANT_JSON: str = """
+    json_object('id',id,'libraryId',library_id,'userId',user_id,'capabilities',json(capabilities_json),
+        'expiresAtMs',expires_at_ms,'createdAtMs',created_at_ms,'updatedAtMs',updated_at_ms)
+"""
+
+priv fn grants_route(r: net.Request, cfg: Config, conn: db.Connection, lib: str, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    if r.method == "GET" {
+        return net.json(conn.array("SELECT $GRANT_JSON FROM library_grants WHERE library_id=?", [lib.clone()])?)
+    }
+    if r.method != "PUT" { fail wire.missing() }
+    let body = r.json(cfg.max_body)?
+    if wire.id(body,"libraryId")? != lib || !wire.has(body,"expiresAtMs") { fail wire.bad("Invalid grant") }
+    let id = wire.id(body,"id")?
+    let uid = wire.id(body,"userId")?
+    let caps = wire.strings(body,"capabilities")?
+    for cap in caps {
+        if !wire.one_of(cap,["library:read","playback:control","favorites:write"]) { fail wire.bad("Invalid capability") }
+    }
+    let expiry = if wire.field(body,"expiresAtMs") == "null" { "" } else { "${wire.number(body,"expiresAtMs",wire.MAX_INT)?}" }
+    let result = conn.one("""
+        INSERT INTO library_grants(id,library_id,user_id,capabilities_json,expires_at_ms,created_at_ms,updated_at_ms)
+        VALUES(?,?,?,?,nullif(?,''),?,?) ON CONFLICT(library_id,user_id) DO UPDATE SET capabilities_json=excluded.capabilities_json,
+            expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms RETURNING $GRANT_JSON AS result
+    """, [id,lib.clone(),uid,std.json.encode(caps),expiry,"$now","$now"])?
+    net.json(result.raw("result"))
+}
+
+priv fn libraries_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http, std.sys.Fs } fails { wire.Error } {
+    if r.method == "GET" && r.path == "/api/v1/libraries" { return list_libraries(conn,s,now,false)? }
+    s.require_admin()?
+    if r.method == "GET" && r.path == "/api/v1/admin/libraries" { return list_libraries(conn,s,now,true)? }
+    let id = r.at(3)
+    if r.at(2) == "libraries" {
+        if (r.method == "POST" && r.parts.len() == 3) || (r.method == "PATCH" && r.parts.len() == 4) {
+            return save_library(conn,cfg,id,r.json(cfg.max_body)?,now)?
+        }
+        if r.parts.len() == 5 && r.at(4) == "roots" { return roots_route(r,cfg,conn,id,now)? }
+        if r.parts.len() == 5 && r.at(4) == "grants" { return grants_route(r,cfg,conn,id,now)? }
+    }
+    if r.method == "DELETE" && r.parts.len() == 4 && (r.at(2) == "roots" || r.at(2) == "libraries") {
+        conn.begin()?
+        errdefer conn.rollback()
+        if r.at(2) == "roots" { purge_root(conn,id,now)? } else { purge_library(conn,id,now)? }
+        conn.commit()?
+        return ack(now)
+    }
+    fail wire.missing()
+}

@@ -1,0 +1,127 @@
+namespace ctl
+
+priv const DEFAULTS:str = """
+    # Restart Lumen after changing these settings with sudo systemctl restart lumen
+    LUMEN_HOST=0.0.0.0
+    LUMEN_PORT=3210
+    # LUMEN_LOG_LEVEL=info
+    # Use auto to follow the request, or choose always or never.
+    # LUMEN_COOKIE_SECURE=auto
+    # LUMEN_ALLOWED_ORIGINS=https://media.example
+"""
+
+priv fn ffmpeg() needs { std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    if !has("ffmpeg") || !has("ffprobe") {
+        host.output("Installing FFmpeg")
+        if has("apt-get") {
+            host.run(["apt-get","update"])?
+            host.run(["env","DEBIAN_FRONTEND=noninteractive","apt-get","install","-y","ffmpeg"])?
+        } else if has("dnf") { host.run(["dnf","install","-y","ffmpeg"])? }
+        else if has("pacman") { host.run(["pacman","-S","--needed","--noconfirm","ffmpeg"])? }
+        else if has("zypper") { host.run(["zypper","--non-interactive","install","ffmpeg"])? }
+    }
+    if !has("ffmpeg") || !has("ffprobe") { fail wire.bad("Install FFmpeg and ffprobe before installing Lumen.") }
+    let status = encoders()
+    if status != "ok" { std.sys.Stdio.eprintln("FFmpeg $status. Some media conversions may be unavailable.") }
+}
+
+priv fn system_user() needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    if (try host.capture(["id","-u","lumen"])).is_err() {
+        let shell = "/bin/false"
+        for path in ["/usr/sbin/nologin","/sbin/nologin","/usr/bin/nologin"] {
+            if host.exists(path) { shell = path.clone(); break }
+        }
+        host.run(["useradd","--system","--user-group","--home-dir",DATA.clone(),"--no-create-home","--shell",shell,"lumen"])?
+    }
+    for group in ["video","render"] {
+        if (try host.capture(["getent","group",group.clone()])).is_ok() { host.run(["usermod","-aG",group.clone(),"lumen"])? }
+    }
+}
+
+priv fn publish(path:str, bytes:[u8]) needs { std.sys.Fs } fails { wire.Error } {
+    let output = std.sys.AtomicFile.create(path,420) ?? { fail wire.internal("Cannot create $path") }
+    output.write_all(bytes) ?? { output.abort(); fail wire.internal("Cannot write $path") }
+    output.commit_durable(.Stable) ?? { fail wire.internal("Cannot save $path") }
+}
+
+priv fn link(path:str, dest:str) needs { std.sys.Fs,std.sys.Random } fails { wire.Error } {
+    let interim = "$path-${host.suffix()?}"
+    std.sys.Fs.symlink(dest,interim) ?? { fail wire.internal("Cannot link $path") }
+    errdefer { std.sys.Fs.remove(interim) ?? () }
+    std.sys.Fs.rename(interim,path) ?? { fail wire.internal("Cannot activate $path") }
+}
+
+priv fn start(version:str) needs { std.sys.Fs,std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    host.run(["systemctl","restart","lumen.service"])?
+    let id = prop(unit_properties("lumen.service","InvocationID"),"InvocationID")
+    let ready = "${url(false)}/health/ready"
+    let deadline = std.sys.Clock.now() + 3600000000000
+    loop {
+        let data = unit_properties("lumen.service","ActiveState SubState InvocationID")
+        if id.is_empty() || prop(data,"ActiveState") != "active" || prop(data,"SubState") != "running" || prop(data,"InvocationID") != id {
+            fail wire.internal("Lumen $version stopped while starting. Check sudo lumenctl logs.")
+        }
+        if (try host.capture(["curl","--disable","--noproxy","*","--silent","--fail","--max-time","3","--url",ready.clone()])).is_ok() { return }
+        if std.sys.Clock.now() >= deadline { fail wire.internal("Lumen $version is still starting after an hour. Check sudo lumenctl logs.") }
+        std.sys.Clock.sleep(std.time.Duration { ns:500000000 })
+    }
+}
+
+priv fn set_auto(enable:bool) needs { std.sys.Process } fails { wire.Error } {
+    host.run(["systemctl",if enable { "enable" } else { "disable" },"--now","--quiet","lumen-update.timer"])?
+}
+
+priv fn activate(release:str, source:str, auto_update:bool) needs { std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    let version = version_of(release)?
+    if release != "$VERSIONS/$version" { fail wire.bad("Run lumenctl install from the matching release in $VERSIONS.") }
+    if host.exists(CURRENT) {
+        let old = installed()?
+        if wire.newer_release(old,version) { fail wire.bad("Lumen $old is installed and $version is older. It may be unable to open the database.") }
+    }
+    if host.capture(["$release/bin/lumen-server","--version"])? != version { fail wire.bad("The server does not match the release.") }
+    ffmpeg()?
+    system_user()?
+    host.ensure_dir("/etc/lumen")?
+    host.ensure_dir("/usr/local/bin")?
+    if !host.exists(SETTINGS) { publish(SETTINGS,"$DEFAULTS\n")? }
+    publish(UPDATES,"LUMEN_RELEASE_URL=$source\n")?
+    for name in LUMEN { publish("$UNITS/$name",host.read("$release/apps/server/linux/systemd/$name")?)? }
+    link(CURRENT,release)?
+    link(SHIM,"$CURRENT/bin/lumenctl")?
+    host.run(["systemctl","daemon-reload"])?
+    host.run(["systemctl","enable","--quiet","lumen.service"])?
+    if auto_update { set_auto(true)? }
+    start(version)?
+    // Keep the previous binaries until the replacement server reports ready.
+    for entry in (std.sys.Fs.list(VERSIONS) ?? []) {
+        if entry.kind != .Dir || !wire.valid_release(entry.name,true) || entry.name == version { continue }
+        let dir = "$VERSIONS/${entry.name}"
+        if (version_of(dir) ?? "") == entry.name && host.file("$dir/bin/lumenctl") {
+            std.sys.Fs.remove_tree(dir) ?? { std.sys.Stdio.eprintln("Could not remove the old release at $dir") }
+        }
+    }
+    host.output("Lumen $version is running at ${url(true)}/web")
+    if !automatic() { host.output("Turn on automatic updates with sudo lumenctl auto-update on") }
+}
+
+priv fn remove_directory(path:str) needs { std.sys.Fs } fails { wire.Error } {
+    if !host.exists(path) { return }
+    std.sys.Fs.remove_tree(path) ?? { fail wire.internal("Cannot remove $path") }
+}
+
+priv fn uninstall(purge:bool) needs { std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    let _ = installed()?
+    host.run(["systemctl","disable","--now","--quiet","lumen-update.timer","lumen.service"])?
+    for name in LUMEN { if host.exists("$UNITS/$name") { host.remove_file("$UNITS/$name")? } }
+    host.run(["systemctl","daemon-reload"])?
+    host.remove_file(SHIM)?
+    remove_directory(INSTALL)?
+    if !purge {
+        host.output("Removed Lumen. Settings in /etc/lumen and data in $DATA are kept for a reinstall.")
+        return
+    }
+    remove_directory("/etc/lumen")?
+    remove_directory(DATA)?
+    if (try host.capture(["id","-u","lumen"])).is_ok() { host.run(["userdel","lumen"])? }
+    host.output("Removed Lumen, its settings and its data.")
+}

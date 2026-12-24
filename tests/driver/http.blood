@@ -1,0 +1,77 @@
+namespace pw
+
+@derive(std.Json)
+pub struct Header {
+    name:str
+    value:str
+}
+
+pub struct Request {
+    url:str
+    method:str = "GET"
+    body:str = ""
+    headers:Vec<Header> = []
+    timeout:u64 = TIMEOUT
+    self_signed:bool = false
+}
+
+pub struct Response {
+    status:i64
+    headers:Vec<Header>
+    bytes:Vec<u8>
+}
+
+pub fn header(name:str, value:str) -> Header { Header {name:name.clone(),value:value.clone()} }
+
+pub fn Response.header(res:Response, key:str) -> str {
+    let name = std.text.ascii_lower_str(key)
+    for h in res.headers { if std.text.ascii_lower_str(h.name) == name { return h.value.clone() } }
+    ""
+}
+
+pub fn Response.text(res:Response) -> str fails { wire.Error } {
+    std.text.from_utf8_slice(res.bytes) ?? { fail wire.bad("Non-UTF8 response body.") }
+}
+
+pub fn Response.json(res:Response) -> str fails { wire.Error } {
+    let body = res.text()?
+    if !wire.valid_json(body) { fail wire.bad("Expected a JSON body (HTTP ${res.status}).") }
+    body.trim().clone()
+}
+
+pub fn Response.require(res:Response, status:i64) fails { wire.Error } {
+    if res.status == status { return }
+    let body = res.text() ?? ""
+    let message = wire.text(body,"message")
+    fail wire.bad("Expected HTTP $status, received ${res.status}. $message")
+}
+
+pub fn Driver.http(mut d:Driver) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let request = d.call("Playwright","newRequest",r#"{"maxRedirects":0}"#)?
+    guid(request,"request")
+}
+
+pub fn Driver.begin(mut d:Driver, context:str, r:Request) -> i64 fails { wire.Error } {
+    let json = if r.body.is_empty() { "" } else { ",\"postData\":\"${std.enc.base64_str(r.body,.Standard)}\"" }
+    let params = """
+    {"url":${wire.quote(r.url)},"method":${wire.quote(r.method)},"headers":${std.json.encode(r.headers)}$json,
+    "failOnStatusCode":false,"maxRedirects":0,"maxRetries":0,"ignoreHTTPSErrors":${r.self_signed}}
+    """
+    d.send(context,"fetch",params,r.timeout)?
+}
+
+pub fn Driver.response(mut d:Driver, context:str, id:i64, until:u64) -> Response needs { std.sys.Clock } fails { wire.Error } {
+    let result = wire.field(d.wait(id,until)?,"response")
+    let uid = wire.text(result,"fetchUid")
+    let headers = std.json.decode<Vec<Header>>(wire.field(result,"headers")) ?? { fail wire.bad("Malformed HTTP headers from Playwright.") }
+    let data = "{\"fetchUid\":${wire.quote(uid)}}"
+    let received = d.call(context,"fetchResponseBody",data)?
+    let _ = d.call(context,"disposeAPIResponse",data)?
+    let bytes = std.enc.base64_decode_vec(wire.text(received,"binary"),.Standard) ?? { fail wire.bad("Unsupported HTTP response body.") }
+    Response {status:wire.integer(result,"status"),headers,bytes}
+}
+
+pub fn Driver.fetch(mut d:Driver, context:str, r:Request) -> Response needs { std.sys.Clock } fails { wire.Error } {
+    let id = d.begin(context,r)?
+    d.response(context,id,deadline(r.timeout+1000))?
+}

@@ -1,0 +1,75 @@
+namespace server
+
+priv fn due(conn: db.Connection, name: str, interval: i64, now: i64) -> bool needs { db.Native } fails { wire.Error } {
+    let next = now + interval
+    conn.run("""
+        INSERT INTO server_scheduled_jobs(name,interval_ms,next_run_at_ms,updated_at_ms)
+        VALUES(?1,?2,?3,?3) ON CONFLICT(name) DO UPDATE SET interval_ms=excluded.interval_ms,
+        next_run_at_ms=min(next_run_at_ms,cast(?4 AS INTEGER)),updated_at_ms=excluded.updated_at_ms
+        WHERE interval_ms<>excluded.interval_ms
+    """,[name.clone(),"$interval","$now","$next"])?
+    conn.exec("""
+        UPDATE server_scheduled_jobs SET next_run_at_ms=?1,last_started_at_ms=?2,updated_at_ms=?2
+        WHERE name=?3 AND next_run_at_ms<=?2
+    """,["$next","$now",name.clone()])? == 1
+}
+
+
+priv fn maintenance(conn:db.Connection, cfg:Config, name:str, now:i64) needs { std.sys.Fs, db.Native, std.sys.Clock } fails { wire.Error } {
+    if name == "library-watcher" {
+        conn.run("""
+            INSERT OR IGNORE INTO jobs(id,kind,payload_json,state,idempotency_key,next_run_at_ms,created_at_ms,updated_at_ms)
+            SELECT ?1,'library-watcher','{}','pending',?2,?3,?3,?3
+            WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE kind='library-watcher' AND state IN ('pending','running'))
+        """,[db.uuid()?,"library-watcher:$now","$now"])?
+    } else if name == "artwork-sweep" {
+        sweep_art(conn,cfg,now)?
+    } else if name == "transcode-sweep" {
+        sweep_segments(conn,cfg,now)?
+    } else {
+        prune_history(conn,now)?
+        conn.run("DELETE FROM jobs WHERE state IN ('succeeded','failed','cancelled') AND completed_at_ms<?",["${now-604800000}"])?
+    }
+}
+
+priv fn schedule(conn:db.Connection, cfg:Config, now:i64) needs { std.sys.Fs, db.Native, std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    let failed = false
+    for name in ["library-watcher","artwork-sweep","transcode-sweep","scan-history-retention"] {
+        let interval = match name {
+            "library-watcher" => cfg.watch_interval, "artwork-sweep" => 21600000,
+            "transcode-sweep" => 600000, _ => 60000
+        }
+        let ready = due(conn,name,interval,now) ?? { failed = true; continue }
+        if !ready { continue }
+        let started = std.sys.Clock.now()
+        let fields = ",\"operation\":\"$name\""
+        job_event(cfg,.Debug,"scheduled_job_started","Running scheduled task $name",fields)
+        let success = (try maintenance(conn,cfg,name,now)).is_ok()
+        let duration = ((std.sys.Clock.now()-started)/1000000).to_i64()
+        let result = if success { "succeeded" } else { "failed" }
+        let error = if success { "" } else { "Scheduled task $name failed" }
+        let level: Level = if success { .Debug } else { .Error }
+        job_event(cfg,level,"scheduled_job_finished","Scheduled task $name $result after $duration ms",
+            "$fields,\"result\":\"$result\",\"durationMs\":$duration")
+        // A later claim can finish first when more than one server opens the same catalog.
+        conn.run("""
+            UPDATE server_scheduled_jobs SET last_finished_at_ms=?1,last_error=nullif(?2,''),updated_at_ms=?1
+            WHERE name=?3 AND last_started_at_ms=?4
+        """,["${now+duration}",error,name.clone(),"$now"]) ?? { failed = true }
+    }
+    if failed { fail wire.internal("Cannot read or record scheduled tasks") }
+}
+
+priv fn recover_jobs(conn:db.Connection, cfg:Config, now:i64) needs { db.Native,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    let (claims,runs) = recover(conn,now,cfg.scan_lease)?
+    let recovered = conn.exec("""
+        UPDATE jobs SET state=CASE WHEN attempts>=max_attempts THEN 'failed' ELSE 'pending' END,
+            lease_owner=NULL,lease_expires_at_ms=NULL,next_run_at_ms=?1,updated_at_ms=?1,
+            completed_at_ms=CASE WHEN attempts>=max_attempts THEN ?1 END,
+            last_error_code='LEASE_EXPIRED',last_error_message='The worker stopped responding'
+        WHERE state='running' AND lease_expires_at_ms<?1
+    """,["$now"])?
+    let total = claims + recovered
+    if total > 0 { job_event(cfg,.Warn,"job_leases_recovered","Recovered $total expired job leases",",\"count\":$total") }
+    if runs > 0 { job_event(cfg,.Info,"scan_runs_reconciled","Settled $runs library scans",",\"count\":$runs") }
+}

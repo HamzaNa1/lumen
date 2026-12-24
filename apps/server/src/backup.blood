@@ -1,0 +1,15 @@
+namespace server
+
+priv fn backup(database:str, output:str) needs { db.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { wire.Error } {
+    if output.is_empty() || database.is_empty() { fail wire.bad("A database and backup directory are required.") }
+    let conn = db.open(database,false)?
+    defer conn.close()
+    let folder = output_folder(conn,output)?
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall()).replace(":","-").replace(".","-")
+    let nonce = db.uuid()?
+    let dest = native_path(folder,"lumen-$stamp-${nonce[0..8]}.sqlite")
+    conn.backup(dest)?
+    let info = std.sys.Fs.stat(dest) ?? { fail wire.internal("Cannot read completed backup.") }
+    let report = "{\"database\":${wire.quote(database)},\"backup\":${wire.quote(dest)},\"bytes\":${info.len}}\n"
+    std.sys.Stdio.write_out(report) ?? { fail wire.internal("Cannot report backup path.") }
+}

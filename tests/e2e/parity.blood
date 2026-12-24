@@ -1,0 +1,100 @@
+namespace qa
+
+priv fn region_style(mut d:pw.Driver, p:pw.Page, selector:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let element = pw.dom(selector)
+    let markers = element.method("querySelectorAll",["\"[data-device-only]\""])
+    let length = std.num.parse_u64(d.evaluate(p,markers.get("length"))?) ?? 0
+    for i in 0..length { d.perform(p,markers.get("$i").get("style").assign("display","\"none\""))? }
+    let text = d.evaluate(p,element.get("innerText"))?
+    for i in 0..length { d.perform(p,markers.get("$i").get("style").assign("display","\"\""))? }
+    let style = pw.global().pass("getComputedStyle",element)
+    let color = d.evaluate(p,style.get("color"))?
+    let font = d.evaluate(p,style.get("font"))?
+    let fill = d.evaluate(p,style.get("backgroundColor"))?
+    let width = d.evaluate(p,pw.global().get("Math").pass("round",element.method("getBoundingClientRect",[]).get("width")))?
+    "[$text,$width,$font,$color,$fill]"
+}
+
+priv fn settings_value(name:str) -> str {
+    let selector = ".settings-row >> internal:has=${wire.quote(pw.text(name))}"
+    within(settings_panel(),within(selector,".settings-row-value"))
+}
+
+priv fn sign_out_button() -> str { "internal:role=menuitem[name=/Sign out/]" }
+
+priv fn shared_routes(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Env,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let film = item_id(mut d,lab,token,movies,"Film")?
+    let browser = open_browser(mut d,lab,"chromium")?
+    let app = d.launch(desktop_options(lab,"parity")?)?
+    let desktop = app.main
+    let win = target_window(mut d,app)?
+    let _ = d.main_process(app.application,win.method("setContentSize",["1200","800"]))?
+    sign_in(mut d,browser,ADMIN,false)?
+    connect(mut d,lab,desktop)?
+    let content = d.main_process(app.application,win.method("getContentSize",[]))?
+    let width = std.num.parse_i64(at(content,"0")) ?? 0
+    let height = std.num.parse_i64(at(content,"1")) ?? 0
+    check(width >= 1024 && height >= 600,"Unexpected desktop content size $content.")?
+    d.viewport(browser,width,height)?
+    for route in ["/","/library","/library/${movies.id}","/item/$film","/search?q=Film","/admin","/admin/users","/admin/jobs"] {
+        d.go(browser,"${lab.origin}web$route")?
+        visit(mut d,desktop,route)?
+        for page in [browser.clone(),desktop.clone()] {
+            d.visible(page,primary("movies"))?
+            d.visible(page,pw.first(".main-content"))?
+        }
+        for selector in [".nav",".main-content"] {
+            let end = pw.deadline(pw.TIMEOUT)
+            loop {
+                let left = region_style(mut d,browser,selector)?
+                let right = region_style(mut d,desktop,selector)?
+                if left == right { break }
+                pending(end,"parity for $route $selector. Browser $left desktop $right")?
+            }
+        }
+    }
+    d.visible(desktop,primary("Downloads"))?
+    d.exact_count(browser,primary("Downloads"),0)?
+    let panel = settings_panel()
+    let audio = within(panel,pw.text("Preferred audio"))
+    let categories = within(panel,within(pw.role("navigation","Settings"),pw.role("button","")))
+    for tab in [browser.clone(),desktop.clone()] {
+        open_settings(mut d,tab,"Playback")?
+        d.visible(tab,audio)?
+    }
+    let content = within(panel,".settings-dialog-body")
+    check(d.inner(browser,content)? == d.inner(desktop,content)?,"Playback settings differ between clients.")?
+    d.text_list(browser,categories,["Playback","About","General","Transcoding"])?
+    d.text_list(desktop,categories,["Playback","Downloads","Routes","About","General","Transcoding"])?
+    let version = wire.text(get(mut d,lab,"","/server")?,"serverVersion")
+    for tab in [browser.clone(),desktop.clone()] {
+        setting_tab(mut d,tab,"About")?
+        d.text_is(tab,settings_value("Server"),version)?
+    }
+    d.text_is(browser,settings_value("App"),version)?
+    d.exact_count(browser,within(panel,pw.text("MPV")),0)?
+    let app_version = d.main_process(app.application,pw.electron().get("app").method("getVersion",[]))?
+    d.text_is(desktop,settings_value("App"),std.json.decode<str>(app_version) ?? "")?
+    let file = std.path.join(lab.config.desktop,"apps/desktop/resources/native/mpv-manifest.json")
+    let mpv = if host.file(file) { wire.text(host.read(file)?,"mpvVersion") } else { "Unknown" }
+    d.text_is(desktop,settings_value("MPV"),mpv)?
+    for tab in [browser.clone(),desktop.clone()] { setting_tab(mut d,tab,"General")? }
+    let switch = within(panel,pw.button("Switch server…"))
+    d.visible(desktop,switch)?
+    d.exact_count(browser,switch,0)?
+    for tab in [browser.clone(),desktop.clone()] {
+        d.key(tab,"Escape")?
+        d.exact_count(tab,panel,0)?
+        d.click(tab,".account-trigger")?
+        d.visible(tab,sign_out_button())?
+    }
+    let add = pw.role("menuitem","Add server…")
+    d.visible(desktop,add)?
+    d.exact_count(browser,add,0)?
+    d.screenshot(browser,"${lab.config.artifacts}/browser.png")?
+    d.screenshot(desktop,"${lab.config.artifacts}/desktop.png")?
+    d.quit(app)?
+    d.close(browser.context)?
+}
