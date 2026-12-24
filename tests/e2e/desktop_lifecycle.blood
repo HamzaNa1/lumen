@@ -197,9 +197,11 @@ priv fn cancelled_read(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.
     network(edge,r#"{"block":[{"after":65536}]}"#)?
     for i in 0..20u64 {
         let from = (32+i)*MIB
-        let reader = read_from_bridge(source,"GET","$from-",true)?
-        defer disconnect(move reader)
-        bridge_bytes(mut reader,bytes,from,bytes.len(),4096)?
+        {
+            let reader = read_from_bridge(source,"GET","$from-",true)?
+            defer disconnect(move reader)
+            bridge_bytes(mut reader,bytes,from,bytes.len(),4096)?
+        }
     }
     network(edge,r#"{"block":[]}"#)?
     compare_bridge(source,bytes,32*MIB,33*MIB)?

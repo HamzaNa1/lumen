@@ -62,6 +62,7 @@ priv fn decoder_fallback(mut d:pw.Driver, lab:Lab, kind:str) needs { std.sys.Ran
         d.quit(app)?
         return
     }
+    let _ = wait_timeline(mut d,p,r#"{"kind":"decoder_fallback"}"#)?
     let _ = await_path(edge,"GET","transcode=1")?
     let state = wait_player(mut d,p,r#"{"paused":false}"#)?
     let session = wire.text(state,"sessionId")

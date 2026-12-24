@@ -171,6 +171,7 @@ priv fn season_resume(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Rando
     web_route(mut d,lab,p,"/season/$first")?
     d.visible(p,play)?
     d.click(p,play)?
+    d.wait_for(p,HEADER_TITLE,"visible",pw.NATIVE_TIMEOUT)?
     d.text_is(p,HEADER_TITLE,"Opening")?
     d.close(p.context)?
 }
