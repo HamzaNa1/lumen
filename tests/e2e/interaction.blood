@@ -60,7 +60,7 @@ priv fn player(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } fails 
 }
 
 priv fn wait_player(mut d:pw.Driver, p:pw.Page, expected:str) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let end = pw.deadline(pw.TIMEOUT)
+    let end = pw.deadline(pw.NATIVE_TIMEOUT)
     loop {
         let data = player(mut d,p)?
         if includes(data,expected) { return data }
@@ -69,7 +69,7 @@ priv fn wait_player(mut d:pw.Driver, p:pw.Page, expected:str) -> str needs { std
 }
 
 priv fn wait_mpv(mut d:pw.Driver, p:pw.Page, target:f64, delta:f64, paused:bool) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let end = pw.deadline(pw.TIMEOUT)
+    let end = pw.deadline(pw.NATIVE_TIMEOUT)
     loop {
         let data = player(mut d,p)?
         let pos = number(data,"positionSeconds")

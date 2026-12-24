@@ -30,7 +30,7 @@ priv fn mpv_number(mut d:pw.Driver, app:pw.Desktop, name:str) -> f64 needs { std
 }
 
 priv fn mpv_after(mut d:pw.Driver, app:pw.Desktop, seconds:f64) needs { std.sys.Clock } fails { wire.Error } {
-    let deadline = pw.deadline(pw.TIMEOUT)
+    let deadline = pw.deadline(pw.NATIVE_TIMEOUT)
     while (mpv_number(mut d,app,"time-pos") ?? -1.0) <= seconds { pending(deadline,"MPV to cross $seconds seconds")? }
 }
 
@@ -44,7 +44,7 @@ priv fn watch_warning(mut d:pw.Driver, p:pw.Page, text:str) needs { std.sys.Cloc
 }
 
 priv fn mpv_reopened(mut d:pw.Driver, p:pw.Page, film:str, previous:str) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let deadline = pw.deadline(15000)
+    let deadline = pw.deadline(pw.NATIVE_TIMEOUT)
     loop {
         let state = player(mut d,p)?
         if wire.text(state,"sessionId") != previous && includes(state,"{\"itemId\":\"$film\",\"paused\":false}") { return state }

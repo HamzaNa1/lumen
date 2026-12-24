@@ -1,6 +1,7 @@
 namespace pw
 
 pub const TIMEOUT:u64 = 10000
+pub const NATIVE_TIMEOUT:u64 = 30000
 priv const MAX_PACKET:u64 = 67108864
 
 pub struct Object {
