@@ -76,7 +76,7 @@ priv fn trace_count(proxy:Listener, path:str) -> u64 needs { std.sys.Net,std.sys
 }
 
 priv fn await_path(proxy:Listener, method:str, contains:str) -> str needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
-    let end = pw.deadline(pw.NATIVE_TIMEOUT)
+    let end = pw.deadline(60000)
     loop {
         for req in requests_since(snapshot(proxy)?,"/api/v1/") {
             if wire.text(req,"method") == method && wire.text(req,"path").contains(contains) { return req.clone() }

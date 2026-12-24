@@ -176,7 +176,7 @@ priv fn sync_recovery(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Random
             if name == "exhaustion" { exhausted(mut d,app,edge)? }
             else {
                 let _ = mpv_command(mut d,app,r#"["stop"]"#)?
-                let _ = wait_timeline(mut d,p,"{\"kind\":\"playback_failure\",\"fields\":{\"sessionId\":\"$session\"}}")?
+                watch_warning(mut d,p,"Media was unloaded")?
             }
             let _ = mpv_reopened(mut d,p,movies.film,session)?
             mpv_after(mut d,app,2.0)?

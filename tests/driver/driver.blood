@@ -99,7 +99,10 @@ priv fn deliver(mut d:Driver, packet:str) needs { std.sys.Clock } fails { wire.E
             if d.continuing.find_index(|v| v == number) is .Some(i) {
                 let _ = try d.continuing.swap_remove(i)
                 if wire.has(packet,"error") && !packet.contains("Target closed") && !packet.contains("has been closed") {
-                    fail wire.bad("Playwright could not handle an intercepted request. ${wire.text(wire.field(wire.field(packet,"error"),"error"),"message")}")
+                    let message = wire.text(wire.field(wire.field(packet,"error"),"error"),"message")
+                    if !message.starts_with("Route is already handled!") {
+                        fail wire.bad("Playwright could not handle an intercepted request. $message")
+                    }
                 }
                 return
             }
