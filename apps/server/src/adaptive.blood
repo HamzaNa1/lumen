@@ -63,7 +63,9 @@ priv fn segment_arguments(media: Media, settings: wire.Transcoding, gpu: str, le
     let args = encoder_program(settings,gpu)
     let start = index*wire.PIECE_MS/1000
     let last = index > 0 && index+1 == wire.piece_count(duration)
-    let end = if last { std.text.fmt_f64_fixed(duration.to_f64()/1000.0,3) } else { "${start+wire.PIECE_MS/1000}" }
+    // Keep at least one cloned frame inside `-to` when an audio tail is shorter than a frame.
+    let end_ms = if last && level.height > 0 && duration < start*1000+250 { start*1000+250 } else { duration }
+    let end = if last { std.text.fmt_f64_fixed(end_ms.to_f64()/1000.0,3) } else { "${start+wire.PIECE_MS/1000}" }
     let seek = if last { start-1 } else { start }
     // Preserve the original timestamp grid, even when the previous keyframe was far away.
     args.append_move(["-ss","$seek","-copyts","-start_at_zero","-i",media.path.clone(),"-to",end,"-sn","-dn"])
