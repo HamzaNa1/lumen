@@ -170,8 +170,10 @@ priv fn set_volume(mut a: App, value: i64, muted: bool) needs { js.Host } {
         return
     }
     let v = video()
-    v.set("volume",js.number(n.to_f64()/100.0))
     v.set("muted",js.boolean(settings.muted))
+    v.set("volume",js.number(n.to_f64()/100.0))
+    // WebKit can restore the previous level during volumechange, so repeat the assignment.
+    v.set("volume",js.number(n.to_f64()/100.0))
     let memory = client.volume_memory(saved_value("lumen.volume")).with_title(a.player.title_id,settings)
     save_value("lumen.volume",std.json.encode(memory))
     reveal_controls(mut a)
@@ -194,7 +196,7 @@ priv fn buffer_end(v: js.Value, time: f64) -> f64 needs { js.Host } {
     for n in 0..ranges.get("length").int() {
         let start = ranges.call("start",[js.int(n)]).num()
         let end = ranges.call("end",[js.int(n)]).num()
-        if start <= time+0.05 && end > time { return end }
+        if start <= time+0.5 && end > time { return end }
     }
     time
 }

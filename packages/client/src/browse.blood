@@ -9,17 +9,21 @@ pub struct Browse {
     availability: str = "all"
 }
 
-pub fn browse(value: str, music: bool) -> Browse {
+pub fn browse(value: str) -> Browse {
     let v = std.json.decode<Browse>(value) ?? { return Browse {} }
     if !wire.one_of(v.sort,["title","added","year","rating"]) || !wire.one_of(v.direction,["asc","desc"]) ||
         !wire.one_of(v.watch,["all","unwatched"]) || !wire.one_of(v.availability,["all","available","unavailable"]) ||
         v.genre.len() > 1024 { return Browse {} }
-    if music {
-        v.watch = "all"
-        v.genre = ""
-        if v.sort != "added" { v.sort = "title" }
-    }
     v
+}
+
+pub fn Browse.restrict_to_music(mut b: Browse) -> bool {
+    let supported = b.sort == "title" || b.sort == "added"
+    if supported && b.watch == "all" && b.genre.is_empty() { return false }
+    b.watch = "all"
+    b.genre = ""
+    if !supported { b.sort = "title" }
+    true
 }
 
 pub fn Browse.query(b: Browse) -> str {
@@ -28,6 +32,16 @@ pub fn Browse.query(b: Browse) -> str {
 }
 
 pub fn Browse.filtered(b: Browse) -> bool { !b.genre.is_empty() || b.watch != "all" || b.availability != "all" }
+
+test "late music metadata drops only incompatible saved filters and sorts" {
+    let b = browse(r#"{"sort":"rating","direction":"desc","watch":"unwatched","genre":"Drama","availability":"available"}"#)
+    assert b.query() == "&sort=rating&direction=desc&watch=unwatched&availability=available&genre=Drama"
+    assert b.restrict_to_music()
+    assert b.query() == "&sort=title&direction=desc&watch=all&availability=available"
+    assert !b.restrict_to_music()
+    b.sort = "added"
+    assert !b.restrict_to_music() && b.sort == "added"
+}
 
 pub fn page_path(item: str) -> str {
     let id = wire.text(item,"id")

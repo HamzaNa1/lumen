@@ -44,8 +44,11 @@ priv fn start_browse(mut a: App) needs { js.Host } {
 
 priv fn select_library(mut a:App) needs { js.Host } {
     let libraries = a.data("libraries")
-    let lib = find(libraries,library_id(a))
-    if lib.is_empty() {
+    let requested = library_id(a)
+    let lib = find(libraries,requested)
+    // A direct link can load its authorized items while the sidebar is still loading.
+    let pending = !requested.is_empty() && libraries.is_empty() && a.waiting("load","libraries") && a.issue("libraries").is_empty()
+    if lib.is_empty() && !pending {
         a.listing = ""
         if libraries.is_empty() || !a.issue("libraries").is_empty() || a.waiting("load","libraries") { return }
         let first = wire.elements(libraries)
@@ -57,11 +60,11 @@ priv fn select_library(mut a:App) needs { js.Host } {
         navigate(mut a,"/library/$id",true)
         lib = first[0].clone()
     }
-    if !a.listing.is_empty() { return }
-    if a.has("libraryBrowsing") {
-        a.browse = client.browse(saved_value(preference_key(a)),wire.text(lib,"kind") == "music")
+    if a.listing.is_empty() && a.has("libraryBrowsing") {
+        a.browse = client.browse(saved_value(preference_key(a)))
     }
-    a.listing = list_path(a)
+    let adjusted = wire.text(lib,"kind") == "music" && a.browse.restrict_to_music()
+    if a.listing.is_empty() || adjusted { a.listing = list_path(a) }
 }
 
 priv fn prepare_listing(mut a: App) needs { js.Host } {
@@ -163,6 +166,7 @@ priv fn listing(a: App) -> str {
     let error = a.issue(a.listing)
     let busy = a.waiting("load",a.listing)
     let n = a.cache.count(a.listing).to_i64()
+    if !searching && lib.is_empty() && n == 0 { return skeleton() }
     let more = !a.cache.cursor(a.listing).is_empty()
     let view = ""
     if searching {

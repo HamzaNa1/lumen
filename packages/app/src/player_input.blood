@@ -136,6 +136,7 @@ priv fn player_click(mut a: App, act: str, id: str, event: js.Value) -> bool nee
             choose_quality(mut a,id)
         },
         "playback-info" => { a.player.info = !a.player.info; a.player.settings = false; a.player.copied = false
+            if a.player.info && !a.desktop { sample_video(mut a.player) }
             if a.desktop && a.player.info { native_player().call("info",[js.text(a.player.session)]).then(NATIVE_INFO,NATIVE_ERROR,0) } },
         "copy-info" => copy_report(mut a),
         "retry-choice" => retry_choice(mut a),

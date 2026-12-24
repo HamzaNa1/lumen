@@ -38,7 +38,7 @@ priv fn api_call(mut s: State, c: Call) needs { js.Host } {
         "library.items" => {
             if !wire.uuid(id) { reject_call(mut s,c.id,400,"Invalid library."); return }
             path = "/items?libraryId=$id&limit=50${page_cursor(next)}"
-            if last.ok() && has_feature(s.current,"libraryBrowsing") { path.push(client.browse(js.encode(last),false).query()) }
+            if last.ok() && has_feature(s.current,"libraryBrowsing") { path.push(client.browse(js.encode(last)).query()) }
         },
         "library.search" => {
             path = "/search?q=${wire.component(id)}&limit=50${page_cursor(last)}"
