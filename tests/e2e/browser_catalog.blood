@@ -231,7 +231,7 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     sign_in(mut d,p,ADMIN,false)?
     d.click(p,pw.link("Server health"))?
     let active = pw.role("region","Active playback")
-    d.contains(p,active,"Film")?
+    d.wait_for(p,containing(active,"Film"),"visible",pw.NATIVE_TIMEOUT)?
     let health = "/api/v1/admin/health"
     d.routes(p,[mock_code(health,200)])?
     d.activate(p,"Refresh")?
@@ -239,7 +239,7 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.exact_count(p,active,0)?
     d.routes(p,[])?
     d.activate(p,"Refresh")?
-    d.contains(p,active,"Film")?
+    d.wait_for(p,containing(active,"Film"),"visible",pw.NATIVE_TIMEOUT)?
     d.routes(p,[mock_code(health,503)])?
     d.advance(p,15001,false)?
     d.contains(p,pw.role("status",""),"unavailable")?
