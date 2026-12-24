@@ -75,7 +75,7 @@ priv fn callback(mut s: State, tag: u32, context: u32, args: js.Value) -> js.Val
     if tag >= PROBE_ROUTES && tag <= ROUTE_DONE { route_event(mut s,tag,context,args); return js.absent() }
     if tag >= SOCKET_OPEN && tag <= SOCKET_ERROR { socket_event(mut s,tag,context,args); return js.absent() }
     if tag >= HEADERS && tag <= DEADLINE { network_event(mut s,tag,context,args); return js.absent() }
-    if tag <= LOAD_FAILED { return window_event(mut s,tag,args) }
+    if tag <= LOAD_FAILED { return window_event(mut s,tag,context,args) }
     js.absent()
 }
 

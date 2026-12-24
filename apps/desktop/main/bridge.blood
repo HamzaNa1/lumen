@@ -44,7 +44,7 @@ priv struct Reader {
 }
 
 priv fn open_bridge() needs { js.Host } {
-    let opts = js.decode(r#"{"maxHeaderSize":8192,"headersTimeout":5000,"requestTimeout":15000,"keepAliveTimeout":2000}"#)
+    let opts = js.decode(r#"{"maxHeaderSize":8192,"headersTimeout":5000,"requestTimeout":40000,"keepAliveTimeout":10000}"#)
     let server = module("node:http").call("createServer",[opts,js.callback(BRIDGE_REQUEST,0)])
     js.roots().set("bridge",server)
     server.set("maxConnections",js.int(32))

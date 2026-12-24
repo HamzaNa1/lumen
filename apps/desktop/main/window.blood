@@ -30,14 +30,16 @@ priv fn window_bounds() -> wire.Rectangle needs { js.Host } {
     wire.place_window(main_state(),primary,bounds)
 }
 
-priv fn remember_window(mut s: State) needs { js.Host } {
+priv fn remember_window(mut s: State, attempt: u32) needs { js.Host } {
     js.clear(s.bounds_timer)
+    s.bounds_timer = 0
     let w = window()
     if !w.ok() || w.call("isDestroyed",[]).yes() || w.call("isFullScreen",[]).yes() || w.call("isMinimized",[]).yes() { return }
     let bounds = std.json.decode<wire.Rectangle>(js.encode(w.call("getNormalBounds",[]))) ?? { return }
     let state = std.json.encode(wire.WindowState {bounds:.Some(bounds),maximized:w.call("isMaximized",[]).yes()})
     if state == s.last_bounds { return }
     if write_json(setting("main-window-state.json"),state) { s.last_bounds = state }
+    else if attempt < 8 { s.bounds_timer = js.timer(SAVE_BOUNDS,attempt+1,100) }
 }
 
 priv fn preferences() -> js.Value needs { js.Host } {
@@ -135,7 +137,7 @@ priv fn startup(mut s: State) needs { js.Host } {
     start_updates(mut s)
 }
 
-priv fn window_event(mut s: State, tag: u32, args: js.Value) -> js.Value needs { js.Host } {
+priv fn window_event(mut s: State, tag: u32, context: u32, args: js.Value) -> js.Value needs { js.Host } {
     match tag {
         READY => startup(mut s),
         SHOW => {
@@ -146,6 +148,7 @@ priv fn window_event(mut s: State, tag: u32, args: js.Value) -> js.Value needs {
         CLOSED => {
             js.clear(s.updates.timer)
             js.clear(s.bounds_timer)
+            s.bounds_timer = 0
             save_media(mut s.store)
             stop_routes(mut s)
             close_bridge(mut s)
@@ -155,7 +158,7 @@ priv fn window_event(mut s: State, tag: u32, args: js.Value) -> js.Value needs {
             js.clear(s.bounds_timer)
             s.bounds_timer = js.timer(SAVE_BOUNDS,0,300)
         },
-        SAVE_BOUNDS => remember_window(mut s),
+        SAVE_BOUNDS => remember_window(mut s,context),
         START_FAILED | LOAD_FAILED => {
             warn("Lumen startup failed: ${args.get("0").str("message")}")
             app().run("exit",[js.int(1)])

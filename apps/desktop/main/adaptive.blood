@@ -146,6 +146,15 @@ priv fn hls_reply(mut s: State, t: Http, bytes: js.Value) needs { js.Host } {
     let empty_tail = t.stage == "hls-v" && s.adaptive.audio && s.adaptive.schedule.audio_tail(t.piece.index)
     if t.status != 200 || !bytes.ok() || (bytes.get("length").int() <= 0 && !empty_tail) {
         recorded(mut s.movie,"segment_failed","{\"stage\":\"${t.stage}\",\"status\":${t.status}}")
+        if (t.stage == "hls-v" || t.stage == "hls-a") && (t.status == 0 || t.status == 502 || t.status == 504) && !t.retried {
+            let retry = t.clone()
+            retry.retried = true
+            retry.status = 0
+            retry.received = 0
+            retry.piece.started = js.now()
+            http_send(mut s,retry)
+            return
+        }
         hls_failed(mut s)
         return
     }

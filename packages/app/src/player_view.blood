@@ -2,7 +2,14 @@ namespace app
 
 priv fn set_label(id: str, label: str) needs { js.Host } {
     let v = js.element(id)
-    if v.ok() && v.str("textContent") != label { v.put("textContent",label) }
+    if !v.ok() { return }
+    let first = v.get("firstChild")
+    // Mutate the existing Text node in place so WebKit does not drop clicks mid-tick.
+    if first.ok() && first.get("nodeType").int() == 3 && !first.get("nextSibling").ok() {
+        if first.str("nodeValue") != label { first.put("nodeValue",label) }
+    } else if v.str("textContent") != label {
+        v.put("textContent",label)
+    }
 }
 
 priv fn decimal(n: f64, places: u64) -> str { std.text.fmt_f64_fixed(n,places) }

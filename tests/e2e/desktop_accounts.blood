@@ -51,9 +51,10 @@ priv fn resize_desktop(mut d:pw.Driver, desktop:pw.Desktop, profile:str) -> str 
     let end = pw.deadline(pw.TIMEOUT)
     let path = std.path.join(profile,"main-window-state.json")
     loop {
+        let current = d.main_process(desktop.application,window.method("getNormalBounds",[]))?
         let saved = host.read(path) ?? "{}"
         if includes(wire.field(saved,"bounds"),size) { return size }
-        pending(end,"Electron to persist the main window bounds $size (saved $saved, actual $actual, before $before, area $area)")?
+        pending(end,"Electron to persist the main window bounds $size (saved $saved, actual $current, before $before, area $area)")?
     }
 }
 

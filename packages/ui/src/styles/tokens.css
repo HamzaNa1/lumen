@@ -3298,6 +3298,9 @@ button.folder-browser-item:hover {
   background: transparent;
   text-align: right;
 }
+.media-player-remaining > span {
+  pointer-events: none;
+}
 .media-player-transport,
 .media-player-volume,
 .media-player-actions {

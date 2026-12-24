@@ -24,7 +24,9 @@ priv fn dispose_video() needs { js.Host } {
 priv fn video_context() -> js.Value needs { js.Host } {
     let canvas = js.roots().get("canvas")
     let gl = js.roots().get("gl")
-    if canvas.get("isConnected").yes() && gl.ok() && !gl.call("isContextLost",[]).yes() { return gl }
+    // Never recreate a lost WebGL context silently; report the failure so the player resets cleanly.
+    if gl.ok() && gl.call("isContextLost",[]).yes() { return js.absent() }
+    if canvas.get("isConnected").yes() && gl.ok() { return gl }
     dispose_video()
     let target = js.query("[data-lumen-video-surface]")
     if !target.ok() { return js.absent() }

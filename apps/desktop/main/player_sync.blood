@@ -86,7 +86,7 @@ priv fn prepare_quit(mut s: State, event: js.Value) needs { js.Host } {
     event.run("preventDefault",[])
     if s.quitting { return }
     s.quitting = true
-    remember_window(mut s)
+    remember_window(mut s,8)
     stop_movie(mut s,false)
     disconnect_downloads(mut s)
     close_watch(mut s)
