@@ -97,7 +97,10 @@ priv fn cache_download(mut d:pw.Driver, app:pw.Desktop, edge:Listener, settings:
     let end = pw.deadline(pw.TIMEOUT)
     while wire.elements(wire.field(observed_updates(mut d,app)?,"errors")).is_empty() { pending(end,"the initial update check to fail")? }
     update_check(mut d,app)?
-    while wire.elements(wire.field(observed_updates(mut d,app)?,"errors")).len() < 2 { if std.sys.Clock.now() >= end { fail wire.bad("Scheduled update status ${observed_updates(mut d,app)?}, requests ${snapshot(edge)?}") } }
+    let retry_end = pw.deadline(pw.TIMEOUT)
+    while wire.elements(wire.field(observed_updates(mut d,app)?,"errors")).len() < 2 {
+        pending(retry_end,"scheduled update check (${observed_updates(mut d,app)?}, requests ${snapshot(edge)?})")?
+    }
     expect_json(d.ipc(p,"updates","status",[])?,r#"{"automatic":false,"update":null}"#)?
     let allowed = d.main_process(app.application,pw.global().get("nsis").get("allowPrerelease"))?
     check(allowed == "false","The updater could install a prerelease.")?

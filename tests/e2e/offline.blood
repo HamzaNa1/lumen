@@ -41,6 +41,7 @@ priv fn save_for_offline(mut d:pw.Driver, lab:Lab, opts:pw.Launch, film:Film, ot
     add_downloads(mut d,p,[other.id.clone()])?
     let _ = downloaded(mut d,p,other.id,other.size*15/100)?
     d.quit(app)?
+    check(held_files(opts.profile)?.len() == 2,"Partial download was not saved before quitting.")?
     edge.port
 }
 
@@ -71,11 +72,8 @@ priv fn offline_movie(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.P
     d.visible(p,offline)?
     d.visible(p,pw.role("listitem","Film"))?
     d.wait_for(p,containing(pw.role("listitem","Other"),"Waiting for the server"),"visible",pw.NATIVE_TIMEOUT)?
-    let until = pw.deadline(pw.NATIVE_TIMEOUT)
-    loop {
-        if !held_files(opts.profile)?.is_empty() { break }
-        pending(until,"the partial download to reach the media store")?
-    }
+    let saved = entry_for(mut d,p,other.id)?
+    check(wire.integer(saved,"downloadedBytes") > 0,"Partial download lost its saved bytes: $saved")?
     d.wait_for(p,pw.button("Play Other"),"visible",pw.NATIVE_TIMEOUT)?
     d.activate(p,"Play Other")?
     let controls = overlay_page(mut d,app)?

@@ -6,6 +6,7 @@ priv const VERSION:u32 = 42
 priv const ERROR:u32 = 43
 priv const SCHEDULE:u32 = 44
 priv const CHECK:u32 = 45
+priv const RECORD_ERROR:u32 = 46
 
 priv fn cache_directory() -> str needs { js.Host } {
     let path = builtin("path")
@@ -73,7 +74,11 @@ priv fn update_event(tag:u32, args:js.Value) -> js.Value needs { js.Host } {
             }
         },
         VERSION => info.get("available").run("push",[arg.get("version")]),
-        ERROR => info.get("errors").run("push",[arg.get("message")]),
+        ERROR => {
+            let msg = arg.get("message")
+            js.global().run("setImmediate",[js.callback(RECORD_ERROR,0),msg])
+        },
+        RECORD_ERROR => info.get("errors").run("push",[arg]),
         INSTALLER => {
             if process().str("platform") != "win32" {
                 let file = arg.str("downloadedFile")

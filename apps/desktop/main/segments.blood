@@ -134,10 +134,12 @@ priv fn disk_event(mut s: State, tag: u32, id: u32, args: js.Value) needs { js.H
         let stat = fs().call("lstatSync",[js.text(path)])
         let segment = s.store.files[pos].segments[w.slot]
         if same_segment(segment,written) && same_segment(segment,stat) && stat.get("size").int() >= w.offset+w.count {
+            let first = s.store.files[pos].disk.held == 0
             s.store.files[pos].segments[w.slot] = segment_info(stat,js.now())
             s.store.files[pos].disk.set(w.chunk,true)
             s.store.files[pos].modified = true
-            schedule_store(mut s.store)
+            let seg = s.store.segment
+            if !first || !save_index(mut s.store.files[pos],seg) { schedule_store(mut s.store) }
         } else {
             lose_segment(mut s,pos,w.slot)
             ok = false

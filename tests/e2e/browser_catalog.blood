@@ -229,6 +229,7 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     let p = open_browser(mut d,lab,lab.config.project)?
     d.clock(p)?
     sign_in(mut d,p,ADMIN,false)?
+    d.visible(p,pw.link("movies"))?
     d.click(p,pw.link("Server health"))?
     let active = pw.role("region","Active playback")
     d.wait_for(p,containing(active,"Film"),"visible",pw.NATIVE_TIMEOUT)?

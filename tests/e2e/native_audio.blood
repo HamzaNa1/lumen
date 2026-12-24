@@ -65,6 +65,8 @@ priv fn audio_sync(mut d:pw.Driver, lab:Lab, codec:str) needs { std.sys.Random,d
     let _ = scan(mut d,lab,token,lib)?
     let path = std.path.join(lab.config.root,"audio.pcm")
     let opts = desktop_options(lab,"surround")?
+    host.ensure_dir(opts.profile)?
+    host.write(std.path.join(opts.profile,"audio-settings.json"),r#"{"audioOutput":"auto-safe"}"#)?
     opts.env.push("LUMEN_E2E_MPV_WIRE=1")
     opts.env.push("LUMEN_E2E_PCM=$path")
     let app = d.launch(opts)?

@@ -3,7 +3,7 @@ namespace app
 priv fn link(a: App, title: str, symbol: Icon, path: str) -> str {
     let extra = if path == "/search" { "<kbd class='nav-shortcut'>⌘K</kbd>" } else { "" }
     let device = if path == "/downloads" { " data-device-only" } else { "" }
-    "<a class='nav-item'$device data-nav href='/web${h(path)}'${active(a.path == path)}>${icon(symbol,16)}<span class='nav-item-label'>${h(title)}</span>$extra</a>"
+    "<a class='nav-item' data-key='${h(path)}'$device data-nav href='/web${h(path)}'${active(a.path == path)}>${icon(symbol,16)}<span class='nav-item-label'>${h(title)}</span>$extra</a>"
 }
 
 priv fn library_icon(kind: str) -> Icon {
@@ -11,7 +11,7 @@ priv fn library_icon(kind: str) -> Icon {
 }
 
 priv fn sidebar(a: App) -> str {
-    let nav = "<div class='nav-group'>"
+    let nav = "<div class='nav-group' data-key='primary'>"
     if !a.offline {
         nav.push(link(a,"Home",.House,"/"))
         nav.push(link(a,"Search",.Search,"/search"))
@@ -19,7 +19,7 @@ priv fn sidebar(a: App) -> str {
     if a.desktop { nav.push(link(a,"Downloads",.ArrowDownToLine,"/downloads")) }
     nav.push("</div>")
     if !a.offline {
-        nav.push("<div class='nav-group'><span class='nav-heading'>Libraries</span>")
+        nav.push("<div class='nav-group' data-key='libraries'><span class='nav-heading'>Libraries</span>")
         let libs = a.data("libraries")
         for lib in wire.elements(libs) {
             let id = wire.text(lib,"id")
@@ -29,7 +29,7 @@ priv fn sidebar(a: App) -> str {
         nav.push("</div>")
     }
     if a.admin() && !a.offline {
-        nav.push("<div class='nav-group'><span class='nav-heading'>Administration</span>")
+        nav.push("<div class='nav-group' data-key='admin'><span class='nav-heading'>Administration</span>")
         if a.has("serverHealth") { nav.push(link(a,"Server health",.Gauge,"/admin/health")) }
         nav.push(link(a,"Libraries",.FolderCog,"/admin"))
         nav.push(link(a,"Users",.Users,"/admin/users"))

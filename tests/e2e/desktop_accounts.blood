@@ -23,17 +23,28 @@ priv fn target_window(mut d:pw.Driver, app:pw.Desktop) -> pw.Binding needs { std
 priv fn resize_desktop(mut d:pw.Driver, desktop:pw.Desktop, profile:str) -> str needs { std.sys.Fs,std.sys.Clock } fails { wire.Error } {
     let display = pw.electron().get("screen").method("getPrimaryDisplay",[])
     let area = d.main_process(desktop.application,display.get("workArea"))?
-    let width = if wire.integer(area,"width") > 1100 { 1100i64 } else { 1024 }
-    let height = if wire.integer(area,"height") > 750 { 750i64 } else { 680 }
-    let size = "{\"width\":$width,\"height\":$height}"
     let window = target_window(mut d,desktop)?
-    let _ = d.main_process(desktop.application,window.method("setBounds",[wire.overlay(area,size)]))?
+    let before = d.main_process(desktop.application,window.method("getBounds",[]))?
+    let aw = wire.integer(area,"width")
+    let ah = wire.integer(area,"height")
+    let width = if aw > 1100 { 1100i64 } else if aw > 1024 { aw } else { 1024 }
+    let height = if ah > 750 { 750i64 } else if ah >= 700 && wire.integer(before,"height") != 700 { 700 } else if ah > 680 { ah } else { 680 }
+    let x = wire.integer(area,"x")
+    let y = wire.integer(area,"y")
+    if width == wire.integer(before,"width") && height == wire.integer(before,"height") && x == wire.integer(before,"x") && y == wire.integer(before,"y") {
+        y += 10
+    }
+    let target = "{\"x\":$x,\"y\":$y,\"width\":$width,\"height\":$height}"
+    let _ = d.main_process(desktop.application,window.method("setBounds",[target]))?
+    let actual = d.main_process(desktop.application,window.method("getNormalBounds",[]))?
+    let size = "{\"width\":${wire.integer(actual,"width")},\"height\":${wire.integer(actual,"height")}}"
     let end = pw.deadline(pw.TIMEOUT)
     let path = std.path.join(profile,"main-window-state.json")
-    while !includes(wire.field(host.read(path) ?? "{}","bounds"),size) {
-        pending(end,"Electron to persist the main window bounds")?
+    loop {
+        let saved = host.read(path) ?? "{}"
+        if includes(wire.field(saved,"bounds"),size) { return size }
+        pending(end,"Electron to persist the main window bounds $size (saved $saved, actual $actual, before $before, area $area)")?
     }
-    size
 }
 
 priv fn desktop_accounts(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {

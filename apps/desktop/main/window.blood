@@ -126,6 +126,7 @@ priv fn startup(mut s: State) needs { js.Host } {
     electron().get("protocol").run("handle",[js.text("lumen"),js.callback(SCHEME,0)])
     electron().get("protocol").run("handle",[js.text("lumen-artwork"),js.callback(ART_START,0)])
     electron().get("ipcMain").run("handle",[js.text(wire.CHANNEL),js.callback(IPC,0)])
+    app().run("on",[js.text("before-quit"),js.callback(PREPARE_QUIT,0)])
     create_window()
     electron().get("powerMonitor").on("resume",PROBE_ROUTES,0)
     init_surface()

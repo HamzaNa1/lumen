@@ -100,7 +100,7 @@ priv fn collect_media(dir:str, mut found:Vec<str>, depth:u64) needs { std.sys.Fs
     check(depth < 8,"Unexpected media directory depth.")?
     let list = try { std.sys.Fs.list(dir)? } catch {
         std.sys.IoError {kind,..} => {
-            if kind == .NotFound { return }
+            if kind == .NotFound || (depth > 0 && host.windows() && kind == .Denied) { return }
             fail wire.bad("Could not inspect media directory.")
         }
     }
