@@ -87,7 +87,7 @@ priv fn click(mut a: App, event: js.Value, target: js.Value) needs { js.Host } {
     a.render = true
     if download_click(mut a,act,id) || update_action(mut a,act,id) || group_click(mut a,act,id) || player_click(mut a,act,id,event) || activity_click(mut a,act,id) || admin_click(mut a,act,id,node) || settings_click(mut a,act,id) || match_action(mut a,act,id) || account_click(mut a,act,id) || browse_click(mut a,act,id,node) || detail_click(mut a,act,id) { return }
     match act {
-        "open-navigation" => toggle_navigation(mut a,true),
+        "open-navigation" => if js.element("nav-open").get("offsetWidth").int() > 0 { toggle_navigation(mut a,true) },
         "close-navigation" => toggle_navigation(mut a,false),
         "reload" => js.global().get("location").run("reload",[]),
         "close" => close_dialog(mut a),

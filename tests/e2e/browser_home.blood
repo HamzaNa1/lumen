@@ -131,11 +131,15 @@ priv fn browser_visibility(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } f
     d.hidden(p,nav)?
     d.visible(p,heading)?
     d.click(p,open)?
+    d.visible(p,nav)?
+    d.attribute_is(p,".app-shell","data-navigation","true")?
     d.viewport(p,1280,800)?
     d.hidden(p,open)?
     d.visible(p,nav)?
+    d.attribute_is(p,".app-shell","data-navigation","false")?
     d.visible(p,heading)?
     d.hidden(p,forward)?
+    d.trace(p)?
     d.routes(p,[mock_code(path,503)])?
     d.press(p,hide,"Enter")?
     d.observed(p,"requestFinished","PUT",path,1)?

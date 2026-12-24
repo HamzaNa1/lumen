@@ -169,6 +169,7 @@ priv fn season_resume(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Rando
     d.visible(p,play)?
     watch(mut d,lab,token,first,0,true)?
     web_route(mut d,lab,p,"/season/$first")?
+    d.visible(p,pw.link("Serial"))?
     d.visible(p,play)?
     d.click(p,play)?
     d.wait_for(p,HEADER_TITLE,"visible",pw.NATIVE_TIMEOUT)?

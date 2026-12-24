@@ -38,6 +38,12 @@ pub fn Driver.launch(mut d:Driver, options:Launch) -> Desktop needs { std.sys.En
     if !host.file(options.harness) { fail wire.bad("Missing Electron test harness.") }
     let arguments:Vec<str> = [options.harness.clone(),"--user-data-dir=${options.profile}"]
     if host.linux() { arguments.push("--no-sandbox") }
+    // Hosted Windows runners expose Microsoft Basic Render Driver. Exercise D3D11
+    // sharing there; this is software-driver coverage, not physical-GPU evidence.
+    if host.windows() && host.env("GITHUB_ACTIONS") == "true" {
+        arguments.push("--ignore-gpu-blocklist")
+        arguments.push("--use-angle=d3d11")
+    }
     for flag in options.flags {
         if !flag.starts_with("--") || flag.starts_with("--user-data-dir") { fail wire.bad("Invalid launch argument.") }
         arguments.push(flag.clone())

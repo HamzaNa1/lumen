@@ -170,6 +170,8 @@ priv fn bridge_reads(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Process
         let _ = download_status(mut d,p,film,"completed")?
     }
     if startup { network(edge,r#"{"block":[{"maxStart":0,"after":65536},{"minStart":15728640,"maxStart":20447231,"after":3670016}]}"#)? }
+    let surface = r#"<div data-lumen-video-surface style="width:640px;height:360px"></div>"#
+    d.perform(p,pw.document().get("body").method("insertAdjacentHTML",[wire.quote("beforeend"),wire.quote(surface)]))?
     let _ = arm(mut d,app,"hold-load")?
     let offset = if startup { duration*0.6 } else { 0.0 }
     let starting = d.start_binding(p,pw.lumen("player","start",[wire.quote(film),"$offset"]))?

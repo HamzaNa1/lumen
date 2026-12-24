@@ -27,13 +27,17 @@ priv fn shared_routes(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Env,s
     let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
     let film = item_id(mut d,lab,token,movies,"Film")?
     let browser = open_browser(mut d,lab,"chromium")?
-    d.viewport(browser,1200,800)?
     let app = d.launch(desktop_options(lab,"parity")?)?
     let desktop = app.main
     let win = target_window(mut d,app)?
     let _ = d.main_process(app.application,win.method("setContentSize",["1200","800"]))?
     sign_in(mut d,browser,ADMIN,false)?
     connect(mut d,lab,desktop)?
+    let content = d.main_process(app.application,win.method("getContentSize",[]))?
+    let width = std.num.parse_i64(at(content,"0")) ?? 0
+    let height = std.num.parse_i64(at(content,"1")) ?? 0
+    check(width >= 1024 && height >= 600,"Unexpected desktop content size $content.")?
+    d.viewport(browser,width,height)?
     for route in ["/","/library","/library/${movies.id}","/item/$film","/search?q=Film","/admin","/admin/users","/admin/jobs"] {
         d.go(browser,"${lab.origin}web$route")?
         visit(mut d,desktop,route)?

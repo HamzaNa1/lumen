@@ -56,9 +56,18 @@ priv fn scan_result(mut d:pw.Driver, lab:Lab, token:str, id:str, state:str) -> s
 }
 
 priv fn scan_mode(mut d:pw.Driver, lab:Lab, token:str, lib:Library, mode:str) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let response = api_call(mut d,lab,token,"POST","/scans",scan_request(lib,mode))?
-    response.require(202)?
-    let run = wire.text(response.json()?,"runId")
+    let until = pw.deadline(30000)
+    let run = ""
+    loop {
+        let response = api_call(mut d,lab,token,"POST","/scans",scan_request(lib,mode))?
+        if response.status == 409 && (response.text() ?? "").contains("already running") {
+            pending(until,"active scan on ${lib.id} to finish")?
+            continue
+        }
+        response.require(202)?
+        run = wire.text(response.json()?,"runId")
+        break
+    }
     scan_result(mut d,lab,token,run,"succeeded")?
 }
 

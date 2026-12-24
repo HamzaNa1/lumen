@@ -23,10 +23,8 @@ priv fn target_window(mut d:pw.Driver, app:pw.Desktop) -> pw.Binding needs { std
 priv fn resize_desktop(mut d:pw.Driver, desktop:pw.Desktop, profile:str) -> str needs { std.sys.Fs,std.sys.Clock } fails { wire.Error } {
     let display = pw.electron().get("screen").method("getPrimaryDisplay",[])
     let area = d.main_process(desktop.application,display.get("workArea"))?
-    let width = wire.integer(area,"width")
-    let height = wire.integer(area,"height")
-    if width > 1100 { width = 1100 } else if width < 1024 { width = 1024 }
-    if height > 750 { height = 750 } else if height < 680 { height = 680 }
+    let width = if wire.integer(area,"width") > 1100 { 1100i64 } else { 1024 }
+    let height = if wire.integer(area,"height") > 750 { 750i64 } else { 680 }
     let size = "{\"width\":$width,\"height\":$height}"
     let window = target_window(mut d,desktop)?
     let _ = d.main_process(desktop.application,window.method("setBounds",[wire.overlay(area,size)]))?

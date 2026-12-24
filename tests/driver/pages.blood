@@ -196,7 +196,7 @@ pub fn Driver.focused(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock 
 }
 
 pub fn Driver.attribute_is(mut d:Driver, p:Page, selector:str, attribute:str, value:str) needs { std.sys.Clock } fails { wire.Error } {
-    d.expect(p,selector,"to.have.attribute","{\"expressionArg\":${wire.quote(attribute)},\"expectedText\":[{\"string\":${wire.quote(value)}}]}")?
+    d.expect(p,selector,"to.have.attribute.value","{\"expressionArg\":${wire.quote(attribute)},\"expectedText\":[{\"string\":${wire.quote(value)}}]}")?
 }
 
 pub fn Driver.focus(mut d:Driver, p:Page, selector:str) needs { std.sys.Clock } fails { wire.Error } {

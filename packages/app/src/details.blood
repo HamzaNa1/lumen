@@ -120,8 +120,8 @@ priv fn detail_meta(item: str, children: str, more: bool) -> str {
     if !score.is_empty() { html.push("<span class='details-score'>${icon(.Star,13)}${h(score)}</span>") }
     let genres = ""
     for genre in std.json.decode<Vec<str>>(wire.text(item,"genresJson")) ?? [] { genres.push("<li>${h(genre)}</li>") }
-    if !genres.is_empty() { genres = "<ul class='details-genres' aria-label='Genres'>$genres</ul>" }
-    "<div class='details-meta'>$html</div>$genres"
+    if !genres.is_empty() { genres = "<ul class='details-genres' data-key='genres' aria-label='Genres'>$genres</ul>" }
+    "<div class='details-meta' data-key='meta'>$html</div>$genres"
 }
 
 priv fn detail_info(a: App, item: str, data: str) -> str {
@@ -196,7 +196,7 @@ priv fn detail_page(a: App) -> str {
         if !crumbs.is_empty() { crumbs.push(icon(.ChevronRight,13)) }
         crumbs.push("<a data-nav href='/web${h(client.page_path(ancestor))}'>${h(name)}</a>")
     }
-    if !crumbs.is_empty() { crumbs = "<nav class='details-eyebrow' aria-label='Breadcrumb'>$crumbs</nav>" }
+    if !crumbs.is_empty() { crumbs = "<nav class='details-eyebrow' data-key='eyebrow' aria-label='Breadcrumb'>$crumbs</nav>" }
     let picture = if !hero.is_empty() { "<img class='details-hero-image' src='${h(hero)}' alt=''>" }
         else if !art.is_empty() { "<img class='details-hero-image is-poster' src='${h(art)}' alt=''>" } else { "" }
     let wide = if kind == "episode" { " is-landscape" } else { "" }
@@ -208,8 +208,8 @@ priv fn detail_page(a: App) -> str {
             <div class="details-hero is-tinted" style="--poster-hue:${poster_hue(title)}">$picture</div>
             <button type="button" class="button button-icon details-back" aria-label="Back" ${action("back",lib)}>${icon(.ChevronLeft,18)}</button>
             <div class="details-body"><div class="details-poster">${poster(title,kind,art)}</div>
-                <div class="details-main">$crumbs<h1 class="details-title">${h(title)}</h1>$meta
-                   <div class="details-actions">${detail_actions(a,item,data)}</div>
+                <div class="details-main">$crumbs<h1 class="details-title" data-key="title">${h(title)}</h1>$meta
+                   <div class="details-actions" data-key="actions">${detail_actions(a,item,data)}</div>
                 </div>
             </div>
         </header>
