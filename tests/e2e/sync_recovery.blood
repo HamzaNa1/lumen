@@ -112,7 +112,7 @@ priv fn exhausted(mut d:pw.Driver, app:pw.Desktop, edge:Listener) needs { std.sy
         rules.push(wire.overlay(fixture_rule(req,503,msg),"{\"method\":\"POST\",\"ordinal\":$i}"))
     }
     set_rules(edge,rules)?
-    let _ = mpv_command(mut d,app,r#"["stop"]"#)?
+    let _ = wire_call(mut d,app,"crash",[])?
     watch_warning(mut d,app.main,"Reloading media")?
     advance_desktop(mut d,app,1000)?
     for i in 1..3 {
@@ -134,7 +134,7 @@ priv fn exhausted(mut d:pw.Driver, app:pw.Desktop, edge:Listener) needs { std.sy
 
 priv fn cancel_reload(mut d:pw.Driver, app:pw.Desktop, edge:Listener, mut owner:Peer, replacement:str, leave:bool) needs { std.sys.Net,std.sys.Poll,std.sys.Clock,std.sys.Random } fails { wire.Error } {
     set_rules(edge,[r#"{"method":"POST","path":"/api/v1/playback/sessions","ordinal":1,"action":"hold"}"#])?
-    let _ = mpv_command(mut d,app,r#"["stop"]"#)?
+    let _ = wire_call(mut d,app,"crash",[])?
     let _ = wait_network(edge,r#"{"held":1}"#)?
     if leave {
         let _ = watch_action(mut d,app.main,r#"{"type":"leave"}"#)?
@@ -163,6 +163,7 @@ priv fn sync_recovery(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Random
     errdefer save_trace(mut d,app,lab)
     let p = app.main
     let original = watch_film(mut d,app,edge,mut owner,movies.film,if name == "natural-end" { 58 } else { 2 })?
+    if name != "natural-end" { mpv_after(mut d,app,3.0)? }
     let session = wire.text(original,"sessionId")
     let member = wire.text(desktop_group(mut d,p)?,"memberId")
     let revision = wire.integer(owner.group,"revision")

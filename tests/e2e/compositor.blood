@@ -74,6 +74,7 @@ priv fn video_in_capture(mut d:pw.Driver, app:pw.Desktop, path:str) needs { std.
     let end = pw.deadline(pw.TIMEOUT)
     let linux_path = if host.linux() { path.clone() } else { "" }
     loop {
+        if host.linux() && host.exists(linux_path) { host.remove_file(linux_path)? }
         let data = window_pixels(mut d,app,"null",linux_path)?
         if wire.integer(data,"red") > 100 { return }
         pending(end,"red test video in the composited window, last frame $data")?
