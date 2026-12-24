@@ -113,8 +113,12 @@ priv fn window_lifetime(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,db.Nati
     let db = connect_database(lab)?
     defer db.close()
     check(!db.exists("SELECT 1 FROM playback_sessions WHERE closed_at_ms IS NULL",[])?,"Quit left a playback session open.")?
-    let state = db.one("SELECT position_seconds >= 5 AS saved FROM item_watch_states WHERE item_id=?",[film])?
-    check(state.flag("saved"),"Quit lost the seek and resume position.")?
+    let end = pw.deadline(pw.NATIVE_TIMEOUT)
+    loop {
+        let state = db.one("SELECT position_seconds >= 5 AS saved FROM item_watch_states WHERE item_id=?",[film.clone()])?
+        if state.flag("saved") { break }
+        pending(end,"watch state after desktop quit")?
+    }
 }
 
 priv fn isolated_accounts(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
