@@ -1,0 +1,103 @@
+namespace client
+
+@derive(Copy)
+pub struct Schedule {
+    duration: i64 = 0
+    count: i64 = 0
+}
+
+pub fn presentation(playlist: str) -> Schedule fails { wire.Error } {
+    let bad = "The server returned an invalid piece list."
+    if !playlist.starts_with("#EXTM3U") || !playlist.contains("#EXT-X-ENDLIST") || playlist.len() > 16777216 { fail wire.bad(bad) }
+    let schedule = Schedule {}
+    let previous = wire.PIECE_MS
+    for line in playlist.split("\n") {
+        let v = line.strip_prefix("#EXTINF:") ?? { continue }
+        if previous != wire.PIECE_MS { fail wire.bad(bad) }
+        let info = v.split_once(",") ?? { fail wire.bad(bad) }
+        let length = std.num.parse_f64(info.before) ?? { fail wire.bad(bad) }
+        let ms = media_clock(length)
+        if ms <= 0 || ms > wire.PIECE_MS || schedule.count >= 151200 { fail wire.bad(bad) }
+        schedule.count += 1
+        schedule.duration += ms
+        previous = ms
+    }
+    if schedule.count <= 0 { fail wire.bad(bad) }
+    schedule
+}
+
+pub fn Schedule.index(s: Schedule, time: i64) -> i64 {
+    if time <= 0 || s.count == 0 { return 0 }
+    let n = (time+1)/wire.PIECE_MS
+    if n < s.count { n } else { s.count-1 }
+}
+
+pub fn Schedule.end(s: Schedule, index: i64) -> i64 {
+    if index+1 >= s.count { s.duration } else { (index+1)*wire.PIECE_MS }
+}
+
+pub fn Schedule.playlist(s: Schedule, lane: str) -> str {
+    let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n"
+    for i in 0..s.count {
+        let ms = wire.piece_duration(s.duration,i)
+        out.push("#EXTINF:${std.text.fmt_f64_fixed(ms.to_f64()/1000.0,3)},\n$lane/$i.ts\n")
+    }
+    out.push("#EXT-X-ENDLIST\n")
+    out
+}
+
+pub fn single_master(kbps: i64, sound: bool) -> str {
+    let out = "#EXTM3U\n#EXT-X-VERSION:3\n"
+    if sound { out.push("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n") }
+    out.push("#EXT-X-STREAM-INF:BANDWIDTH=${kbps*1000}")
+    if sound { out.push(",AUDIO=\"audio\"") }
+    out.push("\nvideo.m3u8\n")
+    out
+}
+
+@derive(Copy)
+pub struct Rendition {
+    width: i64
+    height: i64
+}
+
+pub struct Variants {
+    levels: Vec<Rendition> = []
+    audio: bool = false
+}
+
+pub fn variants(data: str) -> Variants fails { wire.Error } {
+    let bad = "Invalid adaptive playback manifest."
+    if !data.starts_with("#EXTM3U") || data.len() > 262144 { fail wire.bad(bad) }
+    let out = Variants {}
+    let size = wire.Texture { width:0,height:0 }
+    for line in data.split("\n") {
+        if line.starts_with("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") && line.contains("URI=\"audio.m3u8") { out.audio = true }
+        if line.starts_with("#EXT-X-STREAM-INF:") {
+            let at = line.split_once("RESOLUTION=") ?? { fail wire.bad(bad) }
+            let value = at.after.split(",")
+            let pair = value[0].split_once("x") ?? { fail wire.bad(bad) }
+            size = wire.texture(std.num.parse_i64(pair.before) ?? 0,std.num.parse_i64(pair.after) ?? 0)?
+        } else if !line.is_empty() && !line.starts_with("#") {
+            if size.height == 0 || line.split("?")[0] != "${size.height}p.m3u8" || out.levels.len() >= 16 { fail wire.bad(bad) }
+            out.levels.push(Rendition {width:size.width,height:size.height})
+            size = wire.Texture {width:0,height:0}
+        }
+    }
+    if out.levels.is_empty() || size.height != 0 { fail wire.bad(bad) }
+    out
+}
+
+// Released servers can emit an empty terminal video part when the last
+// fraction of a frame is audio only. MPV accepts it as end of video.
+pub fn Schedule.audio_tail(s:Schedule, index:i64) -> bool {
+    index > 0 && index+1 == s.count && wire.piece_duration(s.duration,index) <= 100
+}
+
+test "partial audio at EOF may outlive video but does not excuse a missing regular piece" {
+    let list = Schedule {duration:20010,count:6}
+    assert list.audio_tail(5)
+    assert !list.audio_tail(4)
+    let regular = Schedule {duration:23900,count:6}
+    assert !regular.audio_tail(5)
+}

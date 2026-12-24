@@ -1,0 +1,163 @@
+namespace server
+
+priv struct Envelope {
+    token: str = ""
+    hello: str = ""
+    state: bool = false
+    directory: bool = false
+    group: str = ""
+    groups: Vec<wire.WatchGroup> = []
+    replies: Vec<str> = []
+    buffers: str = ""
+    close: i32 = 0
+    reason: str = ""
+}
+
+priv fn pending(p: Peer) -> bool {
+    !p.closed && (p.closing != 0 || p.directory || p.state || !p.responses.is_empty() || p.sync_buffers || !p.hello.is_empty())
+}
+
+priv fn buffer_data(h: Hub, group: str, now: i64) -> str {
+    let reports: Vec<str> = []
+    for p in h.sockets {
+        if p.group == group && !p.report.is_empty() && now-p.reported < 3*wire.BUFFER_REPORT_MS {
+            reports.push(p.report.clone())
+        }
+    }
+    wire.array(reports)
+}
+
+priv fn drain(mut h: Hub, socket: u64, now: i64, first: bool) -> Option<Envelope> {
+    let .Some(i) = peer_index(h,socket) else { return .None }
+    if first && h.sockets[i].sending { return .None }
+    if !pending(h.sockets[i]) { h.sockets[i].sending = false; return .None }
+    h.sockets[i].sending = true
+    if h.sockets[i].closing != 0 {
+        h.sockets[i].closed = true
+        return .Some(Envelope { close: h.sockets[i].closing,reason: h.sockets[i].reason.clone() })
+    }
+    let batch = Envelope {
+        token: h.sockets[i].token.clone(),hello: h.sockets[i].hello.clone(),state: h.sockets[i].state,
+        directory: h.sockets[i].directory,group: h.sockets[i].group.clone(),replies: h.sockets[i].responses.clone()
+    }
+    h.sockets[i].state = false
+    h.sockets[i].directory = false
+    h.sockets[i].hello = ""
+    h.sockets[i].responses = []
+    if h.sockets[i].sync_buffers {
+        h.sockets[i].sync_buffers = false
+        if !batch.group.is_empty() {
+            let reports = buffer_data(h,batch.group,now)
+            if reports != h.sockets[i].sent_buffers {
+                h.sockets[i].sent_buffers = reports.clone()
+                batch.buffers = reports
+            }
+        }
+    }
+    if batch.state || batch.directory {
+        for room in h.rooms {
+            if room.empty != 0 || (!batch.directory && room.id != batch.group) { continue }
+            let play: Option<wire.WatchPlayback> = if room.play.itemId.is_empty() { .None } else { .Some(room.play.clone()) }
+            batch.groups.push(wire.WatchGroup {
+                id: room.id.clone(),name: room.name.clone(),hasPassword: !room.hash.is_empty(),revision: room.rev,
+                playback: play, members: members(h,room.id)
+            })
+        }
+    }
+    .Some(batch)
+}
+
+priv fn write_message(socket: u64, message: str) -> bool needs { net.Http } {
+    message.len() <= 131072 && net.Http.websocket_write(socket,1,message) > 0
+}
+
+priv fn close_websocket(socket: u64, code: i32, reason: str) needs { net.Http } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte((code/256).to_u8())
+    buf.push_byte((code%256).to_u8())
+    buf.push_bytes(reason)
+    let _ = net.Http.websocket_write(socket,8,buf.view_of())
+}
+
+priv fn visible_group(conn: db.Connection, s: Session, group: wire.WatchGroup, now: i64) -> str needs { db.Native } {
+    let playback = "null"
+    if group.playback is .Some(p) {
+        if (try item_row(conn,s,p.itemId,"library:read",now)) is .Ok(_) {
+            let waiting = if p.waitingFor.is_empty() { "" } else { ",\"waitingFor\":${std.json.encode(p.waitingFor)}" }
+            playback = """
+                {"itemId":"${p.itemId}","title":${wire.quote(p.title)},"positionSeconds":${std.json.encode(p.positionSeconds)},
+                 "paused":${p.paused},"updatedAtMs":${p.updatedAtMs}$waiting}
+            """.trim()
+        }
+    }
+    """
+    {"id":"${group.id}","name":${wire.quote(group.name)},"hasPassword":${group.hasPassword},"revision":${group.revision},
+     "members":${std.json.encode(group.members)},"playback":$playback}
+    """.trim()
+}
+
+priv fn send_envelope(conn: db.Connection, socket: u64, batch: Envelope, now: i64) -> bool needs { net.Http, db.Native } {
+    if batch.close != 0 { close_websocket(socket,batch.close,batch.reason); return true }
+    if batch.hello.is_empty() && !batch.directory && !batch.state && batch.replies.is_empty() && batch.buffers.is_empty() { return true }
+    let s = authenticate(conn,batch.token,now) ?? { close_websocket(socket,1008,"Sign-in required"); return false }
+    if !batch.hello.is_empty() && !write_message(socket,batch.hello) { return false }
+    let own = "null"
+    let groups: Vec<str> = []
+    for room in batch.groups {
+        let visible = visible_group(conn,s,room,now)
+        if room.id == batch.group { own = visible.clone() }
+        groups.push(visible)
+    }
+    if batch.directory && !write_message(socket,"{\"type\":\"groups\",\"groups\":${wire.array(groups)}}") { return false }
+    if batch.state && !write_message(socket,"{\"type\":\"state\",\"group\":$own}") { return false }
+    if !batch.buffers.is_empty() && !write_message(socket,"{\"type\":\"buffers\",\"buffers\":${batch.buffers}}") { return false }
+    for message in batch.replies { if !write_message(socket,message) { return false } }
+    true
+}
+
+priv fn flush_watch(ctx: u64, data: u64, conn: db.Connection, now: i64) needs { db.Native, net.Http } {
+    let sockets = synchronized(ctx,data,|mut state| {
+        let result: Vec<u64> = []
+        for p in state.hub.sockets { if !p.sending && pending(p) { result.push(p.conn) } }
+        result
+    })
+    for socket in sockets {
+        let first = true
+        loop {
+            let .Some(batch) = synchronized(ctx,data,|mut state| drain(mut state.hub,socket,now,first)) else { break }
+            first = false
+            if !send_envelope(conn,socket,batch,now) {
+                synchronized(ctx,data,|mut state| {
+                    if peer_index(state.hub,socket) is .Some(i) {
+                        retire(mut state.hub,i,1008,"Connection lost",now)
+                        state.hub.sockets[i].closed = true
+                        state.hub.sockets[i].sending = false
+                    }
+                })
+                break
+            }
+        }
+    }
+}
+
+priv fn sweep_watch(ctx: u64, data: u64, conn: db.Connection, now: i64) needs { db.Native, net.Http } {
+    let active = synchronized(ctx,data,|mut state| {
+        state.hub.clients.retain(|c| c.retired == 0 || now-c.retired < wire.WATCH_TIMEOUT_MS)
+        state.hub.rooms.retain(|g| g.empty == 0 || now-g.empty < wire.WATCH_TIMEOUT_MS)
+        let share = now-state.hub.sent >= 1000
+        if share { state.hub.sent = now }
+        for i in 0..state.hub.sockets.len() {
+            let age = now-state.hub.sockets[i].last
+            if state.stopping { retire(mut state.hub,i,1001,"Server stopping",now) }
+            else if state.hub.sockets[i].session.is_empty() && age >= state.config.watch_auth_ms {
+                retire(mut state.hub,i,1008,"Authentication required",now)
+            } else if age >= wire.WATCH_TIMEOUT_MS {
+                retire(mut state.hub,i,1001,"Watch client heartbeat expired",now)
+            } else if share && state.hub.sockets[i].buffers && !state.hub.sockets[i].group.is_empty() {
+                state.hub.sockets[i].sync_buffers = true
+            }
+        }
+        !state.hub.sockets.is_empty()
+    })
+    if active { flush_watch(ctx,data,conn,now) }
+}

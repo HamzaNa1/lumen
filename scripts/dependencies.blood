@@ -1,0 +1,35 @@
+namespace build
+
+priv const CIVET_REVISION: str = "3309a6cac05335aa4371a0c3750b42fbe05d3cb4"
+priv const CIVET_DIGEST: str = "b99ad9a02783ae92f6cd17a335fbd07547ac80d195876d348fe1c14d4e12533e"
+priv const NATIVE: str = "packages/net/out"
+
+priv fn checked_archive(url: str, dest: str, sha: str) needs { std.sys.Random, std.sys.Process, std.sys.Fs, Hash } fails { wire.Error } {
+    if !url.starts_with("https://") || sha.len() != 64 { fail wire.bad("Invalid native dependency.") }
+    if host.file(dest) && checksum(dest)? == sha { return }
+    let file = "$dest.${host.suffix()?}.part"
+    defer { std.sys.Fs.remove(file) ?? () }
+    host.run(["curl","--fail","--location","--silent","--show-error","--proto","=https","--max-filesize","536870912",
+        "--connect-timeout","15","--max-time","240","--output",file.clone(),url.clone()])?
+    if checksum(file)? != sha { fail wire.internal("Checksum mismatch for $url") }
+    std.sys.Fs.rename(file,dest) ?? { fail wire.internal("Cannot store $dest") }
+}
+
+priv fn http_source() -> str needs { Hash, std.sys.Random, std.sys.Process, std.sys.Fs } fails { wire.Error } {
+    std.sys.Fs.make_dir_all(NATIVE) ?? { fail wire.internal("Cannot create $NATIVE") }
+    let source = "$NATIVE/civetweb-$CIVET_REVISION"
+    let archive = "$source.tar.gz"
+    checked_archive("https://codeload.github.com/civetweb/civetweb/tar.gz/$CIVET_REVISION",archive,CIVET_DIGEST)?
+    host.run(["tar","-xzf",archive,"-C",NATIVE.clone(),"civetweb-$CIVET_REVISION/include","civetweb-$CIVET_REVISION/src"])?
+    source
+}
+
+priv fn http_library() needs { Hash, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
+    let source = http_source()?
+    // Link the OpenSSL 3 API directly. Runtime lookup in older builds can select removed symbols.
+    host.run(["cc","-O2","-fPIC","-DNO_SSL_DL","-DOPENSSL_API_3_0","-DNO_CGI","-DUSE_WEBSOCKET","-DUSE_IPV6",
+        "-DUSE_STACK_SIZE=8388608","-I$source/include","-c","$source/src/civetweb.c","-o","$NATIVE/civetweb.o"])?
+    host.run(["ar","rcs","$NATIVE/liblumen_http.a","$NATIVE/civetweb.o"])?
+    host.write("$NATIVE/revision",CIVET_REVISION)?
+    std.sys.Stdio.eprintln("Built HTTP, TLS and WebSocket transport")
+}

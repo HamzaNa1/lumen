@@ -1,0 +1,84 @@
+namespace server
+
+priv const TRACK_SOURCE: str = """
+    FROM tracks t JOIN media_sources ms ON ms.id=t.source_id AND ms.library_id=t.library_id
+    JOIN library_roots r ON r.id=ms.root_id AND r.library_id=t.library_id
+    LEFT JOIN library_root_states rs ON rs.root_id=r.id
+    LEFT JOIN media_source_availability av ON av.source_id=ms.id
+"""
+
+priv fn resolve_track(conn: db.Connection, requested: str, active: str) -> db.Row needs { db.Native } fails { wire.Error } {
+    conn.one("""
+        SELECT t.*,ms.absolute_path,ms.file_size_bytes,coalesce(ms.modified_at_ms,0) AS modified_at_ms,
+            r.path AS root_path,($AVAILABLE) AS available,i.id AS item,
+            CASE p.kind WHEN 'show' THEN p.id WHEN 'season' THEN coalesce(g.id,i.id) ELSE i.id END AS title_id
+        $TRACK_SOURCE
+        LEFT JOIN catalog_item_sources cs ON cs.source_id=t.source_id AND (t.id=?1 OR cs.item_id=?1)
+        LEFT JOIN catalog_items i ON i.id=cs.item_id AND i.library_id=t.library_id
+        LEFT JOIN catalog_items p ON p.id=i.parent_id AND p.library_id=t.library_id
+        LEFT JOIN catalog_items g ON g.id=p.parent_id AND g.library_id=t.library_id AND g.kind='show'
+        WHERE t.id=?1 OR i.id=?1
+        ORDER BY t.id=?2 DESC,available DESC,cs.is_primary DESC,ms.id,i.id LIMIT 1
+    """,[requested.clone(),active.clone()])?
+}
+
+priv fn unavailable() -> wire.Error {
+    wire.Error { status: 409, code: "media_unavailable", message: wire.MEDIA_UNAVAILABLE }
+}
+
+priv fn revision_of(row: db.Row) -> str { wire.revision(row.int("file_size_bytes"),row.int("modified_at_ms")) }
+
+priv fn playable_track(conn: db.Connection, s: Session, id: str, now: i64, playback: str) -> db.Row needs { db.Native } fails { wire.Error } {
+    let track = resolve_track(conn,id,"")?
+    s.require(conn,track.get("library_id"),"playback:control",now)?
+    let held = wire.field(playback,"download")
+    let specified = held != "null"
+    let grant = if specified { wire.download_revision(held)? } else { wire.DownloadRevision {downloadId:"",revision:""} }
+    if track.flag("available") { return track }
+    if playback.is_empty() || (!specified && wire.has(playback,"download")) || (!s.admin() && !s.user.canDownload) { fail unavailable() }
+    let row = conn.find("""
+        SELECT g.track_id FROM download_grants g JOIN tracks t ON t.id=g.track_id
+        JOIN catalog_item_sources cs ON cs.source_id=t.source_id AND cs.item_id=g.item_id
+        WHERE g.device_id=?1 AND g.user_id=?2 AND g.item_id=?3 AND g.revoked_at_ms IS NULL AND (?4='' OR g.id=?4)
+    """,[s.device.clone(),s.user.id.clone(),id.clone(),grant.downloadId.clone()])? ?? { fail unavailable() }
+    let local = resolve_track(conn,row.get("track_id"),"")?
+    if !local.has("file_size_bytes") || (specified && revision_of(local) != grant.revision) { fail unavailable() }
+    s.require(conn,local.get("library_id"),"playback:control",now)?
+    local
+}
+
+priv fn describe_media(conn: db.Connection, track: db.Row) -> str needs { db.Native } fails { wire.Error } {
+    let path = track.get("absolute_path")
+    let video = conn.find("""
+        SELECT codec,width,height,bitrate FROM streams WHERE source_id=? AND kind='video' ORDER BY is_default DESC,ordinal LIMIT 1
+    """,[track.get("source_id")])? ?? db.Row.empty()
+    let size = if video.has("width") && video.has("height") {
+        "{\"width\":${video.raw("width")},\"height\":${video.raw("height")}}"
+    } else { "null" }
+    let picture = if video.has("codec") || video.has("width") {
+        "{\"codec\":${video.json("codec")},\"size\":$size,\"bitrate\":${video.raw("bitrate")}}"
+    } else { "null" }
+    let rev = if track.has("file_size_bytes") { ",\"revision\":${wire.quote(revision_of(track))}" } else { "" }
+    """
+    {"container":${wire.nullable(wire.extension(path))},"mimeType":${wire.quote(wire.media_type(path))},
+     "sizeBytes":${track.raw("file_size_bytes")}$rev,"video":$picture}
+    """
+}
+
+priv fn duration_seconds(track: db.Row) -> str {
+    if track.has("duration_ms") { "${(track.int("duration_ms")+500)/1000}" } else { "null" }
+}
+
+priv fn describe_track(conn: db.Connection, uid: str, track: db.Row) -> str needs { db.Native } fails { wire.Error } {
+    let chapters = conn.array("""
+        SELECT json_object('title',title,'startSeconds',start_ms/1000.0,'endSeconds',end_ms/1000.0)
+        FROM chapters WHERE stream_id=? ORDER BY start_ms,ordinal
+    """,[track.get("primary_stream_id")])?
+    let media = describe_media(conn,track)?
+    let options = std.json.encode(streams(conn,track.get("source_id"),"")?)
+    let saved = memory(conn,uid,track.get("title_id"))?
+    """
+    {"titleId":${track.json("title_id")},"sourceId":${track.json("source_id")},"title":${track.json("title")},
+     "durationSeconds":${duration_seconds(track)},"streams":$options,"chapters":$chapters,"media":$media,"trackMemory":$saved}
+    """.trim()
+}

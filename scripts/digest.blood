@@ -1,0 +1,44 @@
+namespace build
+
+pub extern service Hash {
+    priv fn sha512(bytes: [u8], @ptr mut out: [u8]) -> u64 = "SHA512"
+    priv fn mac512(@ptr bytes: [u8], len: u32, @ptr mut out: [u8]) -> u64 = "CC_SHA512"
+    priv fn sha256(bytes: [u8], @ptr mut out: [u8]) -> u64 = "SHA256"
+    priv fn cc(@ptr bytes: [u8], len: u32, @ptr mut out: [u8]) -> u64 = "CC_SHA256"
+    priv fn cng(provider: u64, secret: u64, key_len: u32, @ptr bytes: [u8], size: u32, @ptr mut out: [u8], len: u32) -> i32 = "BCryptHash"
+}
+
+pub fn digest(bytes: [u8]) -> str needs { Hash } fails { wire.Error } {
+    if bytes.len() > 4294967295 { fail wire.bad("File exceeds the checksum limit.") }
+    let out: [u8;32] = [0;32]
+    let ok = if std.os.target() == std.os.Os.Windows {
+        Hash.cng(0x41,0,0,bytes,bytes.len().to_u32(),mut out,32) == 0
+    } else if std.os.target() == std.os.Os.MacOs {
+        Hash.cc(bytes,bytes.len().to_u32(),mut out) != 0
+    } else { Hash.sha256(bytes,mut out) != 0 }
+    if !ok { fail wire.internal("Cannot calculate a SHA-256 checksum.") }
+    std.enc.hex_str(out)
+}
+
+pub fn sha512(bytes:[u8]) -> str needs { Hash } fails { wire.Error } {
+    if bytes.len() > 4294967295 { fail wire.bad("File exceeds the checksum limit.") }
+    let out: [u8;64] = [0;64]
+    let ok = if std.os.target() == std.os.Os.Windows {
+        Hash.cng(0x61,0,0,bytes,bytes.len().to_u32(),mut out,64) == 0
+    } else if std.os.target() == std.os.Os.MacOs {
+        Hash.mac512(bytes,bytes.len().to_u32(),mut out) != 0
+    } else { Hash.sha512(bytes,mut out) != 0 }
+    if !ok { fail wire.internal("Cannot calculate a SHA-512 checksum.") }
+    std.enc.base64_str(out,.Standard)
+}
+
+pub fn checksum(file: str) -> str needs { Hash,std.sys.Fs } fails { wire.Error } {
+    let source = std.sys.Fs.read_regular_bounded_nofollow(file,536870912) ?? { fail wire.internal("Cannot read $file") }
+    digest(source.view_of())?
+}
+
+test "release checksums use the platform implementation" {
+    provide { Hash } {
+        assert digest("abc")? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}

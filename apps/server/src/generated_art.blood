@@ -1,0 +1,50 @@
+namespace server
+
+priv fn fetch_art(conn:db.Connection, cfg: Config, payload: str, episode: bool) -> Vec<Art> needs { db.Native, std.sys.Fs, net.Http } fails { wire.Error } {
+    let result: Vec<Art> = []
+    let logos = wire.elements(wire.field(wire.field(payload,"images"),"logos"))
+    for role in ["poster","backdrop","logo","still"] {
+        if episode != (role == "still") { continue }
+        let image_path = if role == "logo" {
+            if logos.is_empty() { continue }
+            wire.text(logos[0],"file_path")
+        } else { wire.text(payload,"${role}_path") }
+        let bytes = try { provider_image(cfg,image_path,false)? } catch {
+            wire.Error {code,..} => {
+                if code == "server_stopping" { fail shutting_down() }
+                continue
+            }
+        }
+        let image = image_info(bytes.view_of())
+        if image.width == 0 || image.height == 0 { continue }
+        let extension = match image.mime { "image/jpeg" => "jpg", "image/png" => "png", _ => "webp" }
+        let hash = db.digest(bytes.view_of())?
+        let dir = cache_directory(conn,cfg,"artwork",true) ?? { continue }
+        let path = native_path(dir,"$hash.$extension")
+        std.sys.Fs.write_atomic(path,bytes.view_of()) ?? { fail wire.internal("Cannot store artwork") }
+        result.push(Art { target: "",role: role.clone(),image,path,size: bytes.len(),hash })
+    }
+    result
+}
+
+priv fn sweep_art(conn: db.Connection, cfg: Config, now: i64) needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    for sub in ["artwork","artwork-variants"] {
+        let dir = cache_directory(conn,cfg,sub,false) ?? { continue }
+        let files = std.sys.Fs.list(dir) ?? { continue }
+        for file in files {
+            if file.kind != .File || file.name.len() < 68 || !file.name.is_char_boundary(64) { continue }
+            let revision = file.name[0..64]
+            if (std.enc.hex_decode_vec(revision) ?? []).len() != 32 { continue }
+            let tail = file.name[64..]
+            let clean = if sub == "artwork" { wire.one_of(tail,[".jpg",".webp",".png"]) }
+            else { tail.starts_with("-") && (tail.ends_with(".jpg") || tail.ends_with(".png")) }
+            if !clean { continue }
+            let path = native_path(dir,file.name)
+            let stat = std.sys.Fs.lstat(path) ?? { continue }
+            if stat.kind != .File || stat.modified.ns/1000000 > now-600000 { continue }
+            if !conn.exists("SELECT 1 FROM artwork WHERE content_hash=?",[revision.clone()])? {
+                std.sys.Fs.remove(path) ?? ()
+            }
+        }
+    }
+}

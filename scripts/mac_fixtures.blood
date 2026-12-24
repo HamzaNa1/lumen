@@ -1,0 +1,73 @@
+namespace build
+
+priv const TEST_PATH:str = "@loader_path/lib/"
+
+priv fn add_duplicates(image:str, copies:u64) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let source = std.sys.Fs.read_regular_bounded_nofollow(image,16777216) ?? { fail wire.internal("Cannot read the Mach-O fixture.") }
+    // Linkers reject duplicate search paths. Use equal-length paths so the other load commands stay intact.
+    for i in 1..copies {
+        let marker = "@loader_path/p$i-/"
+        let offset = std.bytes.find(source.view_of(),0,source.len(),marker)
+        if offset+marker.len() > source.len() || marker.len() != TEST_PATH.len() { fail wire.internal("Missing Mach-O load command.") }
+        for j in 0..marker.len() { source.set(offset+j,TEST_PATH.byte(j)) }
+    }
+    host.write(image,source.view_of())?
+    host.run(["chmod","+x",image.clone()])?
+    host.run(["codesign","--force","--sign","-",image.clone()])?
+}
+
+priv fn check_repair(root:str, image:str) needs { Hash,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    repair_libraries(root)?
+    let before = checksum(image)?
+    repair_libraries(root)?
+    if checksum(image)? != before { fail wire.internal("Repairing $image twice changed the result.") }
+}
+
+priv fn damaged_image(archive:str, loader:str, root:str, name:str, copies:u64) needs { Hash,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let image = "$root/$name"
+    let command:Vec<str> = ["clang","-arch","arm64","-Wl,-headerpad_max_install_names","-Wl,-force_load,$archive",
+        "-Wl,-rpath,$TEST_PATH","-Wl,-rpath,/usr/lib/swift","-o",image.clone()]
+    if name.ends_with(".dylib") { command.push("-dynamiclib") }
+    else { command.push("-Wl,-e,_lumen_answer") }
+    for i in 1..copies { command.push("-Wl,-rpath,@loader_path/p$i-/") }
+    host.run(command)?
+    add_duplicates(image,copies)?
+    if (try verify_macos(root)).is_ok() { fail wire.bad("Accepted duplicate run paths in $name.") }
+    check_repair(root,image)?
+    let paths = load_paths(image)?
+    if paths.len() != 2 || !paths.contains(TEST_PATH) || !paths.contains("/usr/lib/swift") {
+        fail wire.bad("Incorrect run paths in $image")
+    }
+    if name.ends_with(".dylib") { host.run([loader.clone(),image])? }
+    else {
+        let result = try { std.sys.Process.run(std.sys.command(image))? }
+            catch {
+                std.sys.Nonzero {output} => output,
+                std.sys.IoError {..} => fail wire.internal("Repaired Mach-O cannot run.")
+            }
+        if result.status != .Code(42) { fail wire.internal("Wrong Mach-O entry point.") }
+    }
+}
+
+priv fn check_macos_libraries() needs { Hash,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random } fails { wire.Error } {
+    if !host.macos() { fail wire.bad("Use a macOS arm64 runner.") }
+    let dir = scratch()?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let root = "$dir/bundle"
+    host.ensure_dir("$root/lib")?
+    let archive = "$dir/fixture.a"
+    let loader = "$dir/load"
+    compile("loader.main",loader,true)?
+    host.run(["blood","build","loader.answer","--emit","staticlib","--dev","-o",archive.clone()])?
+    damaged_image(archive,loader,root,"module.dylib",2)?
+    damaged_image(archive,loader,root,"lib/test.dylib",3)?
+    damaged_image(archive,loader,root,"mpv",2)?
+    let leaf = "$root/lib/leaf.dylib"
+    let parent = "$root/lib/parent.dylib"
+    host.run(["clang","-dynamiclib","-Wl,-force_load,$archive","-Wl,-install_name,@loader_path/lib/leaf.dylib","-o",leaf.clone()])?
+    host.run(["clang","-dynamiclib","-Wl,-force_load,$archive","-Wl,-headerpad_max_install_names","-Wl,-needed_library,$leaf","-o",parent.clone()])?
+    if (try host.capture([loader.clone(),parent.clone()])).is_ok() { fail wire.bad("Broken dependency path passed.") }
+    check_repair(root,parent)?
+    host.run([loader,parent])?
+    host.output("PASS macOS / executable and library search paths, dependent images, loading and ad hoc signatures")
+}

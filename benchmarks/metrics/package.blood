@@ -1,0 +1,4 @@
+Package {
+    name: "metrics"
+    deps: [Dep { name:"wire" },Dep { name:"host" }]
+}

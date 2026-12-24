@@ -1,0 +1,5 @@
+Package {
+    name: "service_test"
+    entry: "service_test.main"
+    deps: [Dep { name:"wire" },Dep { name:"host" }]
+}

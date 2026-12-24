@@ -1,0 +1,159 @@
+namespace qa
+
+priv struct CacheLink {
+    channel:Option<Socket> = .None
+    pipe:u64 = 0
+    data:std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn open_cache_link(path:str, deadline:u64) -> CacheLink needs { Screen,std.os.Libc,std.sys.Clock } fails { wire.Error } {
+    loop {
+        if std.os.target() == std.os.Os.Windows {
+            let name = std.sys.utf8_to_utf16_nul(path)
+            let handle = Screen.open_pipe(name,3221225472,0,0,3,0,0)
+            if handle != 18446744073709551615 && handle != 0 { return CacheLink {pipe:handle} }
+        } else if (try std.os.unix_connect(path)) is .Ok(fd) {
+            return CacheLink {channel:.Some(Socket {fd:move fd})}
+        }
+        pending(deadline,"the MPV socket")?
+    }
+}
+
+priv fn close_cache_link(move link:CacheLink) needs { Screen,std.sys.Net } {
+    if std.os.target() == std.os.Os.Windows { let _ = Screen.close_process(link.pipe) }
+    if (move link.channel) is .Some(stream) { disconnect(move stream) }
+}
+
+priv fn cache_observe(mut link:CacheLink) needs { Screen,std.sys.Net } fails { wire.Error } {
+    let request = "{\"command\":[\"observe_property\",1,\"demuxer-cache-state\"]}\n"
+    if std.os.target() == std.os.Os.Windows {
+        let n = 0u32
+        check(Screen.write_pipe(link.pipe,request,request.len().to_u32(),mut n,0) != 0 && n.to_u64() == request.len(),"Cannot write the MPV pipe.")?
+    } else if link.channel is .Some(stream) { transmit(stream,request)? }
+}
+
+priv fn cache_event(mut link:CacheLink, deadline:u64) -> str needs { Screen,std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    if std.os.target() == std.os.Os.Windows {
+        loop {
+            let end = std.bytes.find(link.data.view_of(),0,link.data.len(),"\n")
+            if end < link.data.len() {
+                let value = std.text.from_utf8_slice(link.data.view_range(0,end)) ?? { fail wire.bad("Invalid MPV event.") }
+                link.data.consume(end+1)
+                return value
+            }
+            pending(deadline,"MPV pipe data")?
+            let ready = 0u32
+            check(Screen.pending_pipe(link.pipe,0,0,0,mut ready,0) != 0,"MPV pipe closed.")?
+            if ready == 0 { continue }
+            check(ready < 4194304 && link.data.len() < 4194304,"Oversized MPV response.")?
+            let bytes = std.bytes.Bytes.zeroed(ready.to_u64())
+            let read = 0u32
+            check(Screen.read_pipe(link.pipe,mut bytes.slice_mut(0,bytes.len()),ready,mut read,0) != 0 && read > 0,"Cannot read MPV event.")?
+            link.data.push_bytes(bytes.view_range(0,read.to_u64()))
+        }
+    }
+    let channel = std.mem.replace(mut link.channel,.None)
+    let .Some(s) = move channel else { fail wire.bad("Disconnected cache probe.") }
+    errdefer disconnect(move s)
+    let line = read_through(mut s,"\n",deadline)?
+    let previous = std.mem.replace(mut link.channel,.Some(move s))
+    if (move previous) is .Some(old) { disconnect(move old) }
+    line
+}
+
+priv fn memory_mib(pid:i64) -> f64 needs { Screen,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    if std.os.target() == std.os.Os.Windows {
+        let h = Screen.process(4096,0,pid.to_u32())
+        check(h != 0,"Cannot query memory counters for $pid.")?
+        defer { let _ = Screen.close_process(h) }
+        let counts:[u64;9] = [0;9]
+        counts[0] = 72
+        check(Screen.memory_usage(h,mut counts,72) != 0,"Missing memory counters for $pid.")?
+        return counts[1].to_f64()/1048576.0
+    }
+    if host.linux() {
+        for line in host.read("/proc/$pid/status")?.split("\n") {
+            if !line.starts_with("VmHWM:") { continue }
+            let kb = (line.strip_prefix("VmHWM:") ?? "").strip_suffix("kB") ?? ""
+            let n = std.num.parse_f64(kb.trim()) ?? { break }
+            return n/1024.0
+        }
+        fail wire.bad("Cannot read high-water RSS for PID $pid.")
+    }
+    let kb = host.capture(["ps","-o","rss=","-p","$pid"])?
+    let n = std.num.parse_f64(kb.trim()) ?? { fail wire.bad("Cannot read resident size.") }
+    n/1024.0
+}
+
+priv fn cache_pass(lab:Lab, url:str, version:str, round:i64) -> str needs { Screen,std.os.Libc,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let profile:Vec<str> = if version == "baseline" { ["--cache=yes"] } else { client.mpv_cache_arguments() }
+    let socket = if host.windows() { "\\\\.\\pipe\\lumen-cache-${host.suffix()?}" } else { std.path.join(lab.config.root,"cache-$round-$version") }
+    let argv:Vec<str> = ["mpv","--no-config","--load-scripts=no","--idle=yes","--no-terminal","--vo=null","--ao=null","--pause","--input-ipc-server=$socket"]
+    argv.append_move(profile.clone())
+    argv.push(url.clone())
+    let started = std.sys.Clock.now()
+    let deadline = pw.deadline(15000)
+    let proc = std.sys.spawn_io(std.sys.argv_command(argv),std.sys.SpawnOptions {stdin:.Null,stdout:.Null,stderr:.Inherit,own_group:true,reset_sigpipe:true}) ?? { fail wire.bad("Cannot start mpv.") }
+    defer proc.abort()
+    let channel = open_cache_link(socket,deadline)?
+    defer close_cache_link(move channel)
+    cache_observe(mut channel)?
+    let samples:Vec<str> = []
+    let peak = 0.0
+    let ready = "null"
+    loop {
+        let message = cache_event(mut channel,deadline)?
+        let cache = wire.field(message,"data")
+        if wire.text(message,"event") != "property-change" || wire.text(message,"name") != "demuxer-cache-state" { continue }
+        let bytes = wire.integer(cache,"fw-bytes")
+        if bytes <= 0 { continue }
+        let now = (std.sys.Clock.now()-started).to_f64()/1000000.0
+        let ahead = number(cache,"cache-duration")
+        if ahead >= 5.0 && ready == "null" { ready = "$now" }
+        let rss = memory_mib(proc.pid().to_i64())?
+        if peak < rss { peak = rss }
+        if samples.len() < 1024 { samples.push("{\"elapsedMs\":$now,\"rssMiB\":$rss,\"cache\":$cache}") }
+        if (wire.flag(cache,"idle") || wire.flag(cache,"eof")) && ahead > 0.0 {
+            return """
+                {"version":"$version","round":$round,"args":${std.json.encode(profile)},"fiveSecondsReadyMs":$ready,
+                "peakRssMiB":$peak,"aheadSeconds":$ahead,"forwardMiB":${bytes.to_f64()/1048576.0},"samples":${wire.array(samples)}}
+                """
+        }
+        pending(deadline,"MPV to stop reading ahead")?
+    }
+}
+
+priv fn cache_benchmark(mut d:pw.Driver, lab:Lab) needs { Screen,std.os.Libc,std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll,std.sys.Stdio } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"movies")?
+    let media = std.path.join(lib.path,"Constant.mkv")
+    let from = host.env("LUMEN_CACHE_BENCH_MEDIA")
+    if from.is_empty() {
+        host.run(["ffmpeg","-v","error","-nostdin","-n","-f","lavfi","-i","testsrc2=size=640x360:rate=30","-t","120","-c:v","libx264",
+            "-preset","ultrafast","-b:v","24M","-minrate","24M","-maxrate","24M","-bufsize","48M","-x264-params","nal-hrd=cbr:force-cfr=1",
+            "-g","60","-an",media.clone()])?
+    } else { host.copy_file(from,media)? }
+    let bytes = (std.sys.Fs.lstat(media) ?? { fail wire.bad("Missing cache fixture.") }).len
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let item = id_of(only(items(mut d,lab,token,lib)?)?)?
+    let rounds = metrics.count("LUMEN_CACHE_BENCH_ROUNDS",3,1,100)?
+    let samples:Vec<str> = []
+    for round in 0..rounds {
+        for j in 0..2i64 {
+            let session = play(mut d,lab,token,item)?
+            let path = client.stream_path(session)
+            let url = "http://${authority(lab)?}$path?grant=${wire.text(session,"grantToken")}"
+            let version = if (round+j)%2 == 0 { "baseline" } else { "candidate" }
+            samples.push(cache_pass(lab,url,version,round)?)
+            let _ = api(mut d,lab,token,"DELETE","/playback/sessions/${wire.text(session,"sessionId")}","")?
+        }
+    }
+    let version = (host.capture(["mpv","--version"])?.split("\n"))[0].clone()
+    let result = """
+        {"base":"mpv --cache=yes","candidate":"Lumen","mpvVersion":${wire.quote(version)},"fixtureBytes":$bytes,
+        "methodology":"Alternating paired runs with a paused native player. Observe the MPV demuxer entering idle or EOF.",
+        "samples":${wire.array(samples)}}
+        """
+    metrics.report(host.env("LUMEN_CACHE_BENCH_OUTPUT"),result)?
+}

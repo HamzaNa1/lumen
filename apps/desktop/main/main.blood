@@ -1,0 +1,98 @@
+namespace desktop
+
+priv struct State {
+    installation: str = ""
+    bounds_timer: i64 = 0
+    last_bounds: str = ""
+    sequence: u32 = 0
+    calls: Vec<Call> = []
+    transfers: Vec<Http> = []
+    paths: Routing = Routing {}
+    discovery: Discovery = Discovery {}
+    artwork: Vec<Artwork> = []
+    store: Store = Store {}
+    downloads: Downloads = Downloads {}
+    bridge: Bridge = Bridge {}
+    movie: Movie = Movie {}
+    warm: Warmup = Warmup {}
+    adaptive: Adaptive = Adaptive {}
+    throughput: client.Throughput = client.Throughput {}
+    placement: i64 = 0
+    transitions: Vec<Transition> = []
+    compositor: Compositor = Compositor {}
+    rtx: Nvidia = Nvidia {}
+    mpv: Mpv = Mpv {}
+    blocker: i64 = -1
+    quitting: bool = false
+    drained: bool = false
+    quit_timer: i64 = 0
+    registry: client.Accounts = client.Accounts {}
+    registry_ready: bool = false
+    current: Connection = Connection {}
+    opening: Opening = Opening {}
+    discovered: str = ""
+    watch: Watch = Watch {}
+    alignment: Alignment = Alignment {}
+    last_timeline: Vec<str> = []
+    updates: Updates = Updates {}
+}
+
+priv fn begin() -> u64 needs { js.Host } {
+    init_protocol()
+    app().call("whenReady",[]).then(READY,START_FAILED,0)
+    std.hot.box_new(State {})
+}
+
+@export("mount")
+pub fn mount() -> u64 { provide { js.Host } { begin() } }
+
+priv fn callback(mut s: State, tag: u32, context: u32, args: js.Value) -> js.Value needs { js.Host } {
+    if tag >= FRAME_BYTES && tag <= GPU_ERROR { compositor_event(mut s,tag,context,args); return js.absent() }
+    if tag == RECOVER_VIDEO { retry_group_video(mut s,context); return js.absent() }
+    if tag == STOP_GRACE || tag == RATE_LIMIT { mpv_timeout(mut s,tag,context); return js.absent() }
+    if tag == RPC_DEADLINE {
+        if s.calls.any(|c| c.name == "watch.action" && c.id == context) {
+            reject_call(mut s,context,504,"The watch command timed out.")
+            watch_closed(mut s,1006)
+        }
+        return js.absent()
+    }
+    if tag >= DOWNLOAD_PUMP && tag <= DOWNLOAD_SHOWS { download_event(mut s,tag); return js.absent() }
+    if tag >= UPDATE_CHECK && tag <= UPDATE_ERROR { update_event(mut s,tag,context,args.get("0")); return js.absent() }
+    if tag == ALIGN { update_surface(s.movie.loaded); return js.absent() }
+    if tag >= SHOW_SURFACE && tag <= BLUR { surface_event(mut s,tag); return js.absent() }
+    if tag >= MPV_CONNECT && tag <= MPV_EXIT_LATE { mpv_event(mut s,tag,context,args); return js.absent() }
+    if tag == QUIT_LIMIT { finish_quit(mut s,true); return js.absent() }
+    if tag == PLAYER_GRACE { app().run("quit",[]); return js.absent() }
+    if tag == IPC { return ipc(mut s,args) }
+    if tag >= BRIDGE_REQUEST && tag <= PROXY_DATA { bridge_event(mut s,tag,context,args); return js.absent() }
+    if tag == FLUSH_STORE { save_media(mut s.store); return js.absent() }
+    if tag == WRITE_DATA || tag == SYNC_DATA { disk_event(mut s,tag,context,args); if s.quitting { finish_quit(mut s,false) }; return js.absent() }
+    if tag == READABLE { read_bytes(mut s,context); return js.absent() }
+    if tag == ART_START { return load_artwork(mut s,args.get("0")) }
+    if tag >= ART_READY && tag <= ART_TIMEOUT { artwork_reply(mut s,tag,context,args.get("0")); return js.absent() }
+    if tag >= FIND_BOUND && tag <= FIND_DONE { discovery_event(mut s,tag,context,args); return js.absent() }
+    if tag >= WINDOW_MODE && tag <= WINDOW_TIMEOUT { transition_event(mut s,tag,context); return js.absent() }
+    if tag >= PROBE_ROUTES && tag <= ROUTE_DONE { route_event(mut s,tag,context,args); return js.absent() }
+    if tag >= SOCKET_OPEN && tag <= SOCKET_ERROR { socket_event(mut s,tag,context,args); return js.absent() }
+    if tag >= HEADERS && tag <= DEADLINE { network_event(mut s,tag,context,args); return js.absent() }
+    if tag <= LOAD_FAILED { return window_event(mut s,tag,args) }
+    js.absent()
+}
+
+priv fn handle(state: u64, tag: u32, context: u32, args: js.Value) -> js.Value needs { js.Host } {
+    if tag == ART_CERT { trust_artwork(context,args); return js.absent() }
+    if tag == VERIFY_PIN { return check_pin(context,args) }
+    if tag == DENY_POPUP { return js.decode(r#"{"action":"deny"}"#) }
+    if tag == NO_NAVIGATION { args.get("0").run("preventDefault",[]); return js.absent() }
+    if tag == SCHEME { return static_asset(args.get("0")) }
+    let .Some(s) = std.hot.try_box_take<State>(state) else { return js.absent() }
+    let output = callback(mut s,tag,context,args)
+    std.hot.box_put<State>(state,move s)
+    output
+}
+
+@export("dispatch")
+pub fn dispatch(state: u64, tag: u32, context: u32, args: u32) -> u32 {
+    provide { js.Host } { handle(state,tag,context,js.Value { id: args }).id }
+}

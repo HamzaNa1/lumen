@@ -1,0 +1,92 @@
+namespace qa
+
+priv fn join_together(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,".watch-group-trigger")?
+    d.click(p,"internal:role=button[name=/Together.*Join/]")?
+    d.visible(p,".watch-group-trigger.is-active")?
+    d.key(p,"Escape")?
+}
+
+priv fn wait_people(mut owner:Peer, n:u64) needs { std.sys.Clock,std.sys.Random,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    while wire.elements(wire.field(owner.group,"members")).len() != n { let _ = message(mut owner,end)? }
+}
+
+priv fn browser_group(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Clock,std.sys.Random,std.sys.Net,std.sys.Poll,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
+    let film = item_id(mut d,lab,token,movies,"Film")?
+    let other = item_id(mut d,lab,token,movies,"Other")?
+    let owner = join_socket(lab,token,"{}")?
+    defer disconnect_watch(move owner)
+    errdefer {
+        let _ = try command(mut owner,r#"{"type":"list"}"#)
+        let _ = try host.write("${lab.config.artifacts}/playback.json",wire.field(owner.group,"playback"))
+    }
+    command(mut owner,r#"{"type":"create","name":"Together","password":""}"#)?
+    let p = logged_browser(mut d,lab)?
+    join_together(mut d,p)?
+    wait_people(mut owner,2)?
+    if name == "group-title" {
+        no_title_lookups(mut d,p)?
+        play_title(mut d,p,"movies","Film")?
+        wait_group(mut owner,"{\"playback\":{\"itemId\":\"$film\"}}")?
+        playing(mut d,p)?
+        movie_header(mut d,p)?
+        d.close(p.context)?
+        return
+    }
+    let second = web_tab(mut d,lab,p,"/")?
+    join_together(mut d,second)?
+    wait_people(mut owner,3)?
+    d.routes(second,[pw.Rule {prefix:MEDIA_PREFIX}])?
+    command(mut owner,group_play(film))?
+    let stalled = d.hold_request(second,"")?
+    d.wait_for(p,"video","attached",pw.TIMEOUT)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while wire.elements(at(owner.group,"playback.waitingFor")).is_empty() { let _ = message(mut owner,end)? }
+    wait_video(mut d,p,"paused","true")?
+    open_info(mut d,p)?
+    d.text_like(p,info_value("Group"),"^Holding for ")?
+    d.text_is(p,info_value("Connection"),"Connected")?
+    d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
+    command(mut owner,"{\"type\":\"pause\",\"itemId\":\"$film\",\"paused\":true,\"positionSeconds\":3}")?
+    d.release(stalled)?
+    d.unblock(second)?
+    for member in [p.clone(),second.clone()] {
+        d.visible(member,"[aria-label='Media player']:is([data-status=ready],[data-status=blocked])")?
+    }
+    command(mut owner,"{\"type\":\"pause\",\"itemId\":\"$film\",\"paused\":false,\"positionSeconds\":3}")?
+    playing(mut d,p)?
+    playing(mut d,second)?
+    let ahead = playback_seconds(mut d,second)?+3.0
+    d.perform(second,pw.dom("video").assign("currentTime","$ahead"))?
+    let sync = pw.deadline(pw.TIMEOUT)
+    while (playback_seconds(mut d,p)?-playback_seconds(mut d,second)?).abs() >= 1.5 {
+        pending(sync,"two real media elements to resynchronize")?
+    }
+    open_info(mut d,second)?
+    d.text_is(second,info_value("Group"),"Playing")?
+    d.text_like(second,info_value("Catch-up seeks"),"^[1-9][0-9]*$")?
+    d.text_like(second,info_value("Drift"),"^[0-9]+ ms( behind| ahead)?$")?
+    d.text_like(second,info_value("Round trip"),"^[0-9]+ ms [(]best [0-9]+ ms[)]$")?
+    d.text_like(second,info_value("Clock offset"),"^[+-]?[0-9]+ ms$")?
+    d.screenshot(second,"${lab.config.artifacts}/sync.png")?
+    d.click(second,within(INFO_PANEL,pw.button("Close playback info")))?
+    command(mut owner,"{\"type\":\"play\",\"itemId\":\"$other\",\"positionSeconds\":0,\"replaces\":\"$film\"}")?
+    for member in [p.clone(),second.clone()] {
+        d.contains(member,MEDIA_PLAYER,"Other")?
+        playing(mut d,member)?
+    }
+    d.activate(second,"Together, 3 people")?
+    d.activate(second,"Leave")?
+    wait_people(mut owner,2)?
+    d.key(second,"Escape")?
+    d.text_is(second,HEADER_TITLE,"Other")?
+    playing(mut d,second)?
+    command(mut owner,"{\"type\":\"stop\",\"itemId\":\"$other\"}")?
+    d.exact_count(p,"video",0)?
+    expect_json(owner.group,r#"{"playback":null}"#)?
+    playing(mut d,second)?
+    d.close(p.context)?
+}

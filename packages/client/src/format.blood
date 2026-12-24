@@ -1,0 +1,118 @@
+namespace client
+
+pub fn escape(raw: str) -> str {
+    raw.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
+}
+
+pub fn two(n: i64) -> str { if n >= 0 && n < 10 { "0$n" } else { "$n" } }
+
+pub fn clock(seconds: i64) -> str {
+    if seconds < 0 { return "0:00" }
+    let h = seconds/3600
+    let m = (seconds/60)%60
+    let s = two(seconds%60)
+    if h == 0 { "$m:$s" } else { "$h:${two(m)}:$s" }
+}
+
+pub fn runtime(seconds: i64) -> str {
+    if seconds < 30 || seconds > wire.MAX_INT { return "" }
+    let minutes = (seconds+30)/60
+    let rest = minutes%60
+    if minutes < 60 { "${minutes}m" } else if rest == 0 { "${minutes/60}h" } else { "${minutes/60}h ${rest}m" }
+}
+
+pub fn joined(parts: Vec<str>) -> str {
+    let v = ""
+    for part in parts {
+        if part.is_empty() { continue }
+        if !v.is_empty() { v.push(" · ") }
+        v.push(part)
+    }
+    v
+}
+
+pub fn year(item: str) -> str {
+    let n = wire.integer(item,"year")
+    if n > 0 { "$n" } else { "" }
+}
+
+pub fn episode_numbers(item: str, compact: bool) -> str {
+    let n = wire.integer(item,"indexNumber")
+    let source = if wire.field(item,"seasonNumber") != "null" { item.clone() } else { wire.field(item,"placement") }
+    let season = wire.integer(source,"seasonNumber")
+    let end = wire.integer(item,"indexNumberEnd")
+    let code = ""
+    if wire.field(source,"seasonNumber") != "null" { code.push(if compact { "S${two(season)}" } else { "S$season" }) }
+    if wire.field(item,"indexNumber") != "null" {
+        if !compact && !code.is_empty() { code.push(" ") }
+        code.push(if compact { "E${two(n)}" } else { "E$n" })
+        if end > n { code.push(if compact { "–E${two(end)}" } else { "–$end" }) }
+    }
+    code
+}
+
+pub fn series_title(item:str) -> str {
+    let series = wire.text(item,"seriesTitle")
+    if !series.is_empty() { return series }
+    wire.text(wire.field(wire.field(item,"placement"),"show"),"title")
+}
+
+pub fn remaining_time(item:str) -> str {
+    let position = real(item,"resumePositionSeconds")
+    let left = real(item,"durationMs")/1000.0-position
+    if left <= 0.0 { return "Resume at ${clock(position.to_i64())}" }
+    if left < 60.0 { return "Under 1m left" }
+    "${runtime(left.to_i64())} left"
+}
+
+pub fn rating(item:str) -> str {
+    if wire.field(item,"communityRating") == "null" { return "" }
+    std.text.fmt_f64_fixed(real(item,"communityRating"),1)
+}
+
+test "remaining time distinguishes the last minute and an unknown runtime" {
+    assert remaining_time(r#"{"durationMs":61000,"resumePositionSeconds":1.1}"#) == "Under 1m left"
+    assert remaining_time(r#"{"durationMs":61000,"resumePositionSeconds":1}"#) == "1m left"
+    assert remaining_time(r#"{"durationMs":5402000,"resumePositionSeconds":2}"#) == "1h 30m left"
+    assert remaining_time(r#"{"durationMs":null,"resumePositionSeconds":4321}"#) == "Resume at 1:12:01"
+}
+
+pub fn context(item: str) -> str {
+    if wire.text(item,"kind") != "episode" {
+        let v = year(item)
+        return if v.is_empty() { "" } else { "($v)" }
+    }
+    let series = wire.text(item,"seriesTitle")
+    let when = wire.integer(item,"seasonYear")
+    if series.is_empty() { series = wire.text(wire.field(wire.field(item,"placement"),"show"),"title") }
+    if !series.is_empty() && when > 0 { series.push(" ($when)") }
+    joined([series,episode_numbers(item,true)])
+}
+
+pub fn kind(kind: str) -> str {
+    match kind {
+        "show" => "TV series", "movie" => "Movie", "season" => "Season", "episode" => "Episode", "album" => "Album",
+        "artist" => "Artist", "track" => "Track", "movies" => "Movies", "shows" => "TV shows", "music" => "Music",
+        _ => "Title"
+    }
+}
+
+pub fn count(n: i64, single: str, more: bool) -> str {
+    let suffix = if more { "+" } else { "" }
+    let word = if n == 1 && !more { single.clone() } else { "${single}s" }
+    "$n$suffix $word"
+}
+
+pub fn bytes_label(bytes: i64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let divisor = 1024i64
+    for unit in ["KB","MB","GB","TB","PB"] {
+        if bytes/divisor < 1024 || unit == "PB" {
+            let whole = bytes/divisor
+            let part = (bytes%divisor)*10/divisor
+            return if whole >= 100 || part == 0 { "$whole $unit" } else { "$whole.$part $unit" }
+        }
+        divisor *= 1024
+    }
+    ""
+}

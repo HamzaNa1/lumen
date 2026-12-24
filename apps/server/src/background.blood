@@ -1,0 +1,72 @@
+namespace server
+
+priv fn startup_metadata(conn:db.Connection) -> u64 needs { db.Native,std.sys.Clock } fails { wire.Error } {
+    conn.begin()?
+    errdefer conn.rollback()
+    let count = backfill(conn,clock_ms())?
+    conn.commit()?
+    count
+}
+
+priv fn background(ctx:u64, scheduling:bool) needs { db.Native,net.Http,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.sys.Process,std.sys.Random } {
+    let data = net.Http.user_data(ctx)
+    let cfg = synchronized(ctx,data,|mut state| state.config.clone())
+    let component = if scheduling { "scheduler" } else { "job_worker" }
+    let label = if scheduling { "Scheduled task manager" } else { "Background job worker" }
+    job_event(cfg,.Info,"${component}_started","$label started","")
+    defer job_event(cfg,.Info,"${component}_stopped","$label stopped","")
+    let database = TaskStatus {}
+    let dispatch = TaskStatus {}
+    let recovery = TaskStatus {}
+    let metadata = TaskStatus {}
+    let backfilling = !scheduling
+    let next = 0u64
+    while !synchronized(ctx,data,|mut state| state.stopping) {
+        let conn = open_catalog(cfg) ?? {
+            report_task(cfg,mut database,"${component}_database",false)
+            std.sys.Clock.sleep(std.time.millis(250))
+            continue
+        }
+        defer conn.close()
+        report_task(cfg,mut database,"${component}_database",true)
+        while !synchronized(ctx,data,|mut state| state.stopping) {
+            let time = std.sys.Clock.now()
+            if time >= next {
+                if !current_catalog(cfg) { break }
+                next = time + 1000000000
+                if scheduling {
+                    let now = server_time(cfg)
+                    let restored = (try recover_jobs(conn,cfg,now)).is_ok()
+                    report_task(cfg,mut recovery,"job_recovery",restored)
+                    let ok = (try schedule(conn,cfg,now)).is_ok()
+                    report_task(cfg,mut dispatch,"scheduler",ok)
+                    if !ok || !restored { break }
+                } else if backfilling {
+                    if (try startup_metadata(conn)) is .Ok(count) {
+                        report_task(cfg,mut metadata,"metadata_backfill",true)
+                        backfilling = false
+                        if count > 0 {
+                            job_event(cfg,.Info,"metadata_backfill_queued","Queued metadata refresh for $count sources",",\"count\":$count")
+                        }
+                    } else { report_task(cfg,mut metadata,"metadata_backfill",false) }
+                }
+            }
+            if !scheduling {
+                let busy = run_next(conn,cfg,server_time(cfg)) ?? {
+                    report_task(cfg,mut dispatch,"job_dispatch",false)
+                    std.sys.Clock.sleep(std.time.millis(100))
+                    break
+                }
+                report_task(cfg,mut dispatch,"job_dispatch",true)
+                if busy { continue }
+            }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+}
+
+@c_fn("lumen_jobs")
+pub fn jobs(ctx:u64) { provide { db.Native,net.Http,std.sys.Host } { background(ctx,false) } }
+
+@c_fn("lumen_scheduler")
+pub fn scheduler(ctx:u64) { provide { db.Native,net.Http,std.sys.Host } { background(ctx,true) } }

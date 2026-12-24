@@ -1,0 +1,109 @@
+namespace wire
+
+@derive(std.Json)
+pub struct Library {
+    id: str
+    name: str
+    slug: str
+    kind: str = "movies"
+    isEnabled: bool
+    createdAtMs: i64
+    updatedAtMs: i64
+}
+
+pub fn library_keys(body:str) -> Option<std.BTreeSet<str>> {
+    let list = std.json.decode<Vec<Library>>(body) ?? { return .None }
+    library_ids(list)
+}
+
+priv fn library_ids(list:Vec<Library>) -> Option<std.BTreeSet<str>> {
+    let ids = std.BTreeSet.new<str>()
+    for lib in list {
+        if !uuid(lib.id) || lib.name.is_empty() || lib.slug.is_empty() ||
+            lib.createdAtMs < 0 || lib.updatedAtMs < 0 || !ids.insert(lib.id.clone()) { return .None }
+    }
+    .Some(ids)
+}
+
+@derive(std.Json)
+pub struct Root {
+    id: str
+    libraryId: str
+    path: str
+    isEnabled: bool
+    isAvailable: bool = true
+    unavailableReason: Option<str> = .None
+    priority: i64
+    createdAtMs: i64
+    updatedAtMs: i64
+}
+
+@derive(std.Json)
+pub struct Folder { name: str, path: str }
+
+@derive(std.Json)
+pub struct MediaFile { name: str, kind: str, size: u64 }
+
+@derive(std.Json)
+pub struct Overlap { rootId: str, libraryId: str, libraryName: str }
+
+@derive(std.Json)
+pub struct DirectoryListing {
+    path: str
+    home: str
+    parent: Option<str>
+    trail: Vec<Folder>
+    directories: Vec<Folder>
+    files: Vec<MediaFile>
+    truncated: bool
+    overlaps: Option<Overlap>
+}
+
+pub fn library_slug(s: str) -> bool {
+    if s.is_empty() || s.len() > 100 || s.starts_with("-") || s.ends_with("-") || s.contains("--") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(std.text.is_ascii_lower(c) || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+pub fn extension(path: str) -> str {
+    std.text.ascii_lower_str(std.path.extension(path) ?? "")
+}
+
+pub fn media_kind(path: str) -> str {
+    match extension(path) {
+        "aac" | "ac3" | "aif" | "aiff" | "alac" | "ape" | "dts" | "flac" | "m4a" | "mka" | "mp2" | "mp3" | "oga" | "ogg" | "opus" | "wav" | "wma" => "audio",
+        "3g2" | "3gp" | "asf" | "avi" | "divx" | "f4v" | "flv" | "m2ts" | "m2v" | "m4v" | "mkv" | "mov" | "mp4" | "mpeg" | "mpg" | "mts" | "mxf" | "ogv" | "rm" | "rmvb" | "ts" | "vob" | "webm" | "wmv" => "video",
+        _ => ""
+    }
+}
+
+pub fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+pub fn natural(a: str, b: str) -> std.Ordering {
+    let i = 0u64
+    let j = 0u64
+    while i < a.len() && j < b.len() {
+        let x = std.text.ascii_lower(a.byte(i))
+        let y = std.text.ascii_lower(b.byte(j))
+        if digit(x) && digit(y) {
+            let start = i
+            let other = j
+            while i < a.len() && digit(a.byte(i)) { i += 1 }
+            while j < b.len() && digit(b.byte(j)) { j += 1 }
+            while start < i && a.byte(start) == '0' { start += 1 }
+            while other < j && b.byte(other) == '0' { other += 1 }
+            if i - start != j - other { return (i - start).cmp(j - other) }
+            let left = a[start..i]
+            let right = b[other..j]
+            if left != right { return left.cmp(right) }
+        } else {
+            if x != y { return x.cmp(y) }
+            i += 1
+            j += 1
+        }
+    }
+    (a.len() - i).cmp(b.len() - j)
+}

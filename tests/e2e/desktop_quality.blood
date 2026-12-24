@@ -1,0 +1,108 @@
+namespace qa
+
+priv fn disable_encoding(mut d:pw.Driver, lab:Lab, token:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = disable_transcoding(mut d,lab,token)?
+}
+
+priv fn wait_height(mut d:pw.Driver, app:pw.Desktop, height:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    while (mpv_property(mut d,app,"video-params/h") ?? "") != "$height" { pending(end,"MPV to display $height lines")? }
+}
+
+priv fn buffered_end(state:str) -> f64 {
+    let ranges = wire.elements(wire.field(state,"bufferedRanges"))
+    if ranges.is_empty() { return 0.0 }
+    number(ranges[ranges.len()-1],"endSeconds")
+}
+
+priv fn mpv_passed(mut d:pw.Driver, p:pw.Page, seconds:f64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let v = player(mut d,p)?
+        if number(v,"positionSeconds") >= seconds { return v }
+        pending(end,"MPV to play past $seconds seconds")?
+    }
+}
+
+priv fn live_auto(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    let v = wait_player(mut d,p,r#"{"paused":false,"quality":{"choice":"auto"}}"#)?
+    let session = wire.text(v,"sessionId")
+    let deadline = pw.deadline(pw.TIMEOUT)
+    while !wire.text(wire.field(player(mut d,p)?,"quality"),"playing").ends_with("p") {
+        pending(deadline,"a converted rendition on Auto")?
+    }
+    command_player(mut d,p,session,"seek","30")?
+    let quality = wire.field(mpv_passed(mut d,p,30.0)?,"quality")
+    check(wire.text(quality,"choice") == "auto" && wire.text(quality,"playing").ends_with("p"),"A seek took Auto off converted pieces.")?
+}
+
+priv fn manual_quality(mut d:pw.Driver, lab:Lab, token:str, app:pw.Desktop, edge:Listener) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let p = app.main
+    let original = r#"{"paused":false,"quality":{"choice":"original","playing":"original"}}"#
+    let initial = wait_player(mut d,p,original)?
+    let session = wire.text(initial,"sessionId")
+    expect_json(at(initial,"quality.options"),r#"[{"id":"original"},{"id":"720p"},{"id":"480p"},{"id":"360p"}]"#)?
+    command_player(mut d,p,session,"pause","true")?
+    command_player(mut d,p,session,"seek","7")?
+    let _ = wait_mpv(mut d,p,7.0,0.08,true)?
+    command_player(mut d,p,session,"selectQuality","\"360p\"")?
+    let _ = wait_player(mut d,p,r#"{"quality":{"choice":"360p","playing":"360p"}}"#)?
+    wait_height(mut d,app,360)?
+    let loaded = pw.deadline(pw.TIMEOUT)
+    while mpv_property(mut d,app,"seeking")? == "true" { pending(loaded,"paused rendition to load")? }
+    let frame = mpv_property(mut d,app,"time-pos")?
+    check(close_to(std.num.parse_f64(frame) ?? -1.0,7.0,0.08),"Switching quality moved paused playback from 7 to $frame.")?
+    command_player(mut d,p,session,"pause","false")?
+    expect_json(d.ipc(p,"player","info",[wire.quote(session)])?,r#"{"delivery":{"kind":"adaptive","rendition":"360p"},"protocol":"HLS over http","quality":{"choice":"360p","playing":"360p"}}"#)?
+    check(trace_count(edge,"/master.m3u8")? == 1,"Quality selection fetched the master playlist more than once.")?
+    let end = pw.deadline(pw.TIMEOUT)
+    while buffered_end(player(mut d,p)?) < 28.0 { pending(end,"the 360p buffer")? }
+    set_rules(edge,[r#"{"contains":"/adaptive/0/720p/","action":"hold"}"#])?
+    command_player(mut d,p,session,"selectQuality","\"720p\"")?
+    let short = pw.deadline(pw.TIMEOUT)
+    loop {
+        let state = player(mut d,p)?
+        if buffered_end(state)-number(state,"positionSeconds") < 16.0 { break }
+        pending(short,"old low quality pieces to leave the displayed buffer")?
+    }
+    set_rules(edge,[])?
+    command_player(mut d,p,session,"seek","24")?
+    wait_height(mut d,app,720)?
+    let _ = wait_player(mut d,p,r#"{"paused":false,"quality":{"playing":"720p"}}"#)?
+    let _ = mpv_passed(mut d,p,24.0)?
+    let _ = await_path(edge,"GET","/adaptive/0/720p/6.ts")?
+    command_player(mut d,p,session,"selectQuality","\"original\"")?
+    let _ = wait_player(mut d,p,original)?
+    wait_height(mut d,app,720)?
+    check(trace_count(edge,"/master.m3u8")? == 1,"Reloaded the playlist on a rendition change or seek.")?
+    disable_encoding(mut d,lab,token)?
+    command_player(mut d,p,session,"selectQuality","\"480p\"")?
+    let _ = wait_player(mut d,p,r#"{"quality":{"choice":"original","playing":"original","options":[{"id":"original"}]}}"#)?
+    wait_height(mut d,app,720)?
+}
+
+priv fn desktop_quality(mut d:pw.Driver, lab:Lab, auto:bool) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",[])?
+    wide_clip(std.path.join(movies.path,"Film.mkv"),40)?
+    let _ = scan(mut d,lab,token,movies)?
+    let features = wire.field(get(mut d,lab,"","/server")?,"capabilities")
+    let supported = wire.flag(features,"adaptiveStreaming") && (!auto || wire.flag(features,"qualityMemory"))
+    if supported && auto { let _ = api(mut d,lab,token,"PATCH","/me/track-preferences",r#"{"quality":"auto"}"#)? }
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    play_title(mut d,p,"movies","Film")?
+    if !supported {
+        let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+        wait_height(mut d,app,720)?
+        check(trace_count(edge,"/master.m3u8")? == 0,"Tried adaptive streaming without server support.")?
+    } else if auto { live_auto(mut d,p)? }
+    else { manual_quality(mut d,lab,token,app,edge)? }
+    let _ = d.ipc(p,"player","stop",[])?
+    save_trace(mut d,app,lab)
+    d.quit(app)?
+}

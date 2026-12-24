@@ -19,13 +19,20 @@ jobs:
       project: native
   portable-tests:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [api, tooling, chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/e2e-runtime
         with:
-          browsers: chromium firefox webkit
-      - run: bun scripts/test-e2e.ts source --project api --project tooling --project chromium --project firefox --project webkit
+          browsers: ${{ contains(fromJSON('["chromium","firefox","webkit"]'), matrix.project) && matrix.project || '' }}
+      - run: out/lumen-build test source "$PROJECT" --all
+        env:
+          PROJECT: ${{ matrix.project }}
       - uses: ./.github/actions/e2e-artifacts
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.project != 'tooling' }}
         with:
-          name: scheduled-portable
+          name: scheduled-${{ matrix.project }}

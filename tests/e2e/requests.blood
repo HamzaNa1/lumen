@@ -1,0 +1,196 @@
+namespace qa
+
+priv fn api_call(mut d:pw.Driver, lab:Lab, token:str, method:str, path:str, body:str) -> pw.Response needs { std.sys.Clock } fails { wire.Error } {
+    let headers:Vec<pw.Header> = []
+    if !token.is_empty() { headers.push(pw.header("Authorization","Bearer $token")) }
+    if !body.is_empty() { headers.push(pw.header("Content-Type","application/json")) }
+    let url = "${lab.origin}api/v1$path"
+    d.fetch(lab.http,pw.Request {url,method:method.clone(),headers,body:body.clone()})?
+}
+
+priv fn api(mut d:pw.Driver, lab:Lab, token:str, method:str, path:str, body:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let res = api_call(mut d,lab,token,method,path,body)?
+    if res.status < 200 || res.status >= 300 {
+        let msg = wire.text(res.text() ?? "","message")
+        fail wire.bad("$method $path returned ${res.status}. $msg")
+    }
+    if res.bytes.is_empty() { return "null" }
+    res.json()?
+}
+
+priv fn get(mut d:pw.Driver, lab:Lab, token:str, path:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    api(mut d,lab,token,"GET",path,"")?
+}
+
+priv fn post(mut d:pw.Driver, lab:Lab, token:str, path:str, body:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    api(mut d,lab,token,"POST",path,body)?
+}
+
+priv fn credentials(user:str, device:str) -> str {
+    """
+    {"username":${wire.quote(user)},"password":${wire.quote(SECRET)},"displayName":${wire.quote(user)},
+    "deviceId":${wire.quote(device)},"deviceName":"Lumen test device","platform":"desktop","platformDeviceId":null}
+    """
+}
+
+priv fn register(mut d:pw.Driver, lab:Lab) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let login = api_call(mut d,lab,"","POST","/auth/register",credentials(ADMIN,DEVICE))?
+    login.require(201)?
+    let body = login.json()?
+    let token = wire.text(body,"accessToken")
+    check(wire.uuid(wire.text(body,"sessionId")) && token.starts_with("${wire.text(body,"sessionId")}.") && wire.text(body,"role") == "admin","First user did not become an administrator.")?
+    token
+}
+
+priv fn api_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { FileLinks,std.sys.Net,std.sys.Poll,db.Native,std.sys.Clock,std.sys.Process,std.sys.Fs,std.sys.Env,std.sys.Random } fails { wire.Error } {
+    match name {
+        "shutdown-probe" => { shutdown_probe(mut d,mut lab)?; return },
+        "crash-retry" | "crash-failed" => { dead_worker(mut d,mut lab,if name == "crash-failed" { 3 } else { 1 })?; return },
+        "unreadable" => { unreadable(mut d,lab)?; return },
+        "move-offline" => { offline_move(mut d,lab)?; return },
+        "legacy-move" => { legacy_move(mut d,mut lab)?; return },
+        "two-workers" => { two_workers(mut d,lab)?; return },
+        "offline-root" => { offline_root(mut d,mut lab)?; return },
+        "watcher" => { watcher(mut d,mut lab)?; return },
+        "scan-stats" => { scan_stats(mut d,mut lab)?; return },
+        "captions" => { captions(mut d,lab)?; return },
+        "conversion" => { conversion(mut d,lab)?; return },
+        "no-conversion" => { no_conversion(mut d,mut lab)?; return },
+        "slots" => { slots(mut d,mut lab)?; return },
+        "adaptive" => { adaptive(mut d,lab)?; return },
+        "adaptive-jump" => { adaptive_jump(mut d,mut lab)?; return },
+        "home" => { home_order(mut d,lab)?; return },
+        "music" => { music(mut d,lab)?; return },
+        "provider-movie" | "provider-series" | "provider-titles" => { provider(mut d,mut lab,name)?; return },
+        "jellyfin-libraries" => { jelly_access(mut d,lab)?; return },
+        "jellyfin-direct" => { jelly_direct(mut d,mut lab)?; return },
+        "jellyfin-conversion" => { jelly_conversion(mut d,lab)?; return },
+        "jellyfin-profiles" => { jelly_profiles(mut d,lab)?; return },
+        "jellyfin" => { jelly_browse(mut d,lab)?; return },
+        "episode-names" => { episode_names(mut d,lab)?; return },
+        "episode-titles" => { episode_titles(mut d,lab)?; return },
+        "local-art" => { local_art(mut d,lab)?; return },
+        "scale-art" => { scale_art(mut d,lab)?; return },
+        "renumber" | "combine" | "split" | "renumber-edited" => { renumber(mut d,lab,name)?; return },
+        "download-lease" => { download_lease(mut d,mut lab)?; return },
+        "download-revoked" => { download_revoked(mut d,lab)?; return },
+        "offline-progress" => { offline_progress(mut d,mut lab)?; return },
+        "manual-watch" => { manual_watch(mut d,mut lab)?; return },
+        "short-watch" => { short_watch(mut d,lab)?; return },
+        "preferences" => { preferences(mut d,mut lab)?; return },
+        "untagged" => { untagged(mut d,lab)?; return },
+        "preload" => { preload(mut d,lab)?; return },
+        "chapters" => { chapters(mut d,lab)?; return },
+        "ranges" => { ranges(mut d,lab)?; return },
+        "assets" => { assets(mut d,lab)?; return },
+        "media-burst" => { media_burst(mut d,mut lab)?; return },
+        "proxy" | "direct-peer" => { proxy_budget(mut d,lab,name == "proxy")?; return },
+        "invalid-settings" => { invalid_settings(lab)?; return },
+        "rejected-bodies" => { rejected_bodies(mut d,mut lab)?; return },
+        "untrusted-peer" => { untrusted_peer(mut d,mut lab)?; return },
+        "migration-cli" => { migration_cli(mut d,mut lab)?; return },
+        "orphan" => { orphan(mut d,mut lab)?; return },
+        "storage" => { music_transaction(mut d,mut lab)?; return },
+        "validation" => { validation(lab)?; return },
+        "scan-history" | "large-history" => { scan_history(lab,name == "large-history")?; return },
+        "compact" => { compaction(mut d,mut lab)?; return },
+        "startup" => { startup(mut lab)?; return },
+        "legacy" => { legacy(mut d,mut lab)?; return },
+        "upgrade-3" | "upgrade-6" | "upgrade-8" | "upgrade-9" => {
+            upgrade(mut d,mut lab,std.num.parse_u64(name[8..name.len()]) ?? 0)?
+            return
+        },
+        "groups" => { groups(mut d,lab)?; return },
+        "group-capacity" => { group_capacity(mut d,lab)?; return },
+        "group-permissions" => { group_permissions(mut d,mut lab)?; return },
+        "buffering" => { buffering(mut d,lab)?; return },
+        "replace-socket" => { replace_socket(mut d,lab)?; return },
+        "library-edits" => { edit_libraries(mut d,lab)?; return },
+        "directories" => { directory_browse(mut d,lab)?; return },
+        "devices" => { devices(mut d,lab)?; return },
+        "health" => { health(mut d,mut lab)?; return },
+        "routes" => { routes(mut d,mut lab)?; return },
+        "watch-liveness" => { watch_liveness(mut d,lab)?; return },
+        "keep-alive" => { keep_alive(lab)?; return },
+        "relay" => { relay_boundary(mut d,mut lab)?; return },
+        "events" => { events(mut d,lab)?; return },
+        "concurrency" | "bad-body" => { held_body(mut d,mut lab,name == "concurrency")?; return },
+        "silent-socket" | "idle-socket" => { expire_socket(mut d,mut lab,name == "idle-socket")?; return },
+        "authorization" => { authorization(mut d,mut lab)?; return },
+        "cookies" | "cookie-always" | "cookie-never" => { cookies(mut d,lab,name)?; return },
+        "sessions" => { sessions(mut d,lab)?; return },
+        "expired" | "stopped" | "revoked" => { playback_lifetime(mut d,lab,name)?; return },
+        "rate-limit" => { rate_limit(mut d,mut lab)?; return },
+        "returning" => { returning_show(mut d,lab)?; return },
+        "next-up" => { next_and_resume(mut d,lab)?; return },
+        "scan" => { scan_lifecycle(mut d,lab)?; return },
+        "episodes" => { episodes(mut d,mut lab)?; return },
+        "availability" => { availability(mut d,lab)?; return },
+        "filters" => { filters(mut d,lab)?; return },
+        _ => {}
+    }
+    if name != "setup" { fail wire.bad("Unknown API scenario $name.") }
+    let info = get(mut d,lab,"","/server")?
+    check(wire.flag(info,"setupRequired"),"A fresh server should ask for setup.")?
+    let token = register(mut d,lab)?
+    let me = get(mut d,lab,token,"/auth/me")?
+    check(wire.text(me,"username") == ADMIN,"The registration token did not identify its owner.")?
+    restart(mut lab)?
+    expect_json(get(mut d,lab,token,"/auth/me")?,me)?
+    let after = get(mut d,lab,"","/server")?
+    check(!wire.flag(after,"setupRequired"),"Setup was still available after registering.")?
+    let repeated = api_call(mut d,lab,"","POST","/auth/register",credentials("repeat",DEVICE))?
+    repeated.require(403)?
+}
+
+priv fn status(mut d:pw.Driver, lab:Lab, token:str, method:str, path:str, body:str, code:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let result = api_call(mut d,lab,token,method,path,body)?
+    if result.status != code {
+        let message = wire.text(result.text() ?? "","message")
+        fail wire.bad("$method $path should return $code, received ${result.status}. $message")
+    }
+    if result.bytes.is_empty() { "null" } else { result.json()? }
+}
+
+priv fn login(mut d:pw.Driver, lab:Lab, name:str) -> str needs { std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    let result = status(mut d,lab,"","POST","/auth/login",credentials(name,uuid()?),200)?
+    let token = wire.text(result,"accessToken")
+    check(!token.is_empty(),"Missing access token for $name.")?
+    token
+}
+
+priv fn selected(ids:Vec<str>) -> str {
+    "{\"libraryAccess\":{\"scope\":\"selected\",\"libraryIds\":${std.json.encode(ids)}}}"
+}
+
+priv fn create_viewer(mut d:pw.Driver, lab:Lab, token:str, name:str, settings:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let input = """
+    {"username":${wire.quote(name)},"displayName":${wire.quote(name)},"password":${wire.quote(SECRET)}}
+    """
+    let viewer = status(mut d,lab,token,"POST","/users",wire.overlay(input,settings),201)?
+    id_of(viewer)?
+}
+
+priv fn edit_user(mut d:pw.Driver, lab:Lab, token:str, id:str, changes:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = api(mut d,lab,token,"PATCH","/users/$id",changes)?
+}
+
+priv fn children(mut d:pw.Driver, lab:Lab, token:str, id:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire.field(get(mut d,lab,token,"/items/$id/children")?,"items")
+}
+
+priv fn next_up(mut d:pw.Driver, lab:Lab, token:str, id:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire.field(get(mut d,lab,token,"/items/$id/next-up")?,"item")
+}
+
+priv fn home(mut d:pw.Driver, lab:Lab, token:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    get(mut d,lab,token,"/home")?
+}
+
+priv fn media_request(mut d:pw.Driver, lab:Lab, path:str, grant:str, range:str) -> pw.Response needs { std.sys.Clock } fails { wire.Error } {
+    let headers:Vec<pw.Header> = []
+    if !grant.is_empty() { headers.push(pw.header("Authorization","Bearer $grant")) }
+    if !range.is_empty() { headers.push(pw.header("Range",range)) }
+    let url = "${lab.origin}${path.strip_prefix("/") ?? path}"
+    d.fetch(lab.http,pw.Request {url,headers})?
+}

@@ -1,0 +1,49 @@
+namespace desktop
+
+priv fn as_handle(pointer: js.Value) -> js.Value needs { js.Host } {
+    let raw = buffer().call("alloc",[js.int(8)])
+    let wide = js.global().call("BigInt",[pointer])
+    if !wide.yes() || !raw.attempt("writeBigUInt64LE",[wide]) { return js.absent() }
+    raw
+}
+
+priv fn import_mac(port:i64, pid:i64, frame:wire.TextureFrame) -> js.Value needs { js.Host } {
+    let surface = texture.acquire(port,pid,frame)
+    if !surface.ok() { return js.absent() }
+    defer texture.release(surface)
+    import_texture(frame.size,"bgra","ioSurface",surface)
+}
+
+priv fn import_windows(pid: i64, frame: wire.TextureFrame) -> js.Value needs { js.Host } {
+    let api = js.roots().get("dxgi")
+    if !api.ok() {
+        api = texture.native_library("kernel32.dll",[
+            "open:uintptr_t __stdcall OpenProcess(uint32_t, int, uint32_t)",
+            "clone:int __stdcall DuplicateHandle(uintptr_t, uintptr_t, uintptr_t, _Out_ uintptr_t *, uint32_t, int, uint32_t)",
+            "current:uintptr_t __stdcall GetCurrentProcess()",
+            "close:int __stdcall CloseHandle(uintptr_t)"
+        ])
+        if !api.ok() { return js.absent() }
+        js.roots().set("dxgi",api)
+    }
+    let child = api.call("open",[js.int(0x40),js.int(0),js.int(pid)])
+    if !child.yes() { return js.absent() }
+    defer api.run("close",[child])
+    let source = js.global().call("BigInt",[js.text(frame.handle)])
+    let out = js.list([js.int(0)])
+    if !api.call("clone",[child,source,api.call("current",[]),out,js.int(0),js.int(0),js.int(2)]).yes() { return js.absent() }
+    let handle = out.get("0")
+    if !handle.yes() { return js.absent() }
+    defer api.run("close",[handle])
+    import_texture(frame.size,"rgba","ntHandle",handle)
+}
+
+priv fn import_texture(size: wire.Texture, kind: str, name: str, ptr: js.Value) -> js.Value needs { js.Host } {
+    let bytes = as_handle(ptr)
+    if !bytes.ok() { return js.absent() }
+    let spec = js.decode(r#"{"colorSpace":{"primaries":"bt709","transfer":"srgb","matrix":"rgb","range":"full"},"handle":{}}"#)
+    spec.put("pixelFormat",kind)
+    spec.set("codedSize",js.decode(std.json.encode(size)))
+    spec.get("handle").set(name,bytes)
+    electron().get("sharedTexture").get("subtle").call("importSharedTexture",[spec])
+}

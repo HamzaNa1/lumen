@@ -1,0 +1,253 @@
+namespace qa
+
+priv fn choose(mut d:pw.Driver, p:pw.Page, name:str, value:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,pw.role("combobox",name))?
+    d.click(p,pw.role("option",value))?
+}
+
+priv fn finish_saved(mut d:pw.Driver, p:pw.Page, title:str) needs { std.sys.Clock } fails { wire.Error } {
+    let state = play_saved(mut d,p,title)?
+    let seconds = number(state,"durationSeconds")-1.0
+    command_player(mut d,p,wire.text(state,"sessionId"),"seek","$seconds")?
+    let _ = wait_player(mut d,p,r#"{"ended":true}"#)?
+    leave_player(mut d,p)?
+}
+
+priv fn storage_budget(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = download_movies(mut d,lab,token,["Film","Other"])?
+    let film = movie(movies,"Film")?
+    let other = movie(movies,"Other")?
+    let opts = download_options(lab)?
+    host.write(std.path.join(lab.config.root,"space.json"),r#"{"totalBytes":100000000,"freeBytes":10655360}"#)?
+    let app = d.launch(opts)?
+    let p = app.main
+    connect(mut d,lab,p)?
+    add_downloads(mut d,p,[film.id.clone()])?
+    let entry = download_status(mut d,p,film.id,"waiting")?
+    expect_json(entry,r#"{"reason":"Paused: disk almost full"}"#)?
+    check(wire.integer(entry,"downloadedBytes") < film.size,"The download exceeded the free-space limit.")?
+    if !lab.config.released_desktop {
+        let path = std.path.join(opts.profile,"downloads/downloads.json")
+        move_path(path,"$path.saved")?
+        host.ensure_dir(path)?
+        let pause = try download_op(mut d,p,"pause",id_of(entry)?)
+        check(pause.is_err() && wire.text(entry_for(mut d,p,film.id)?,"status") == "waiting","An unsaved pause changed the queue.")?
+        host.remove_temp(path) ?? { fail wire.bad("Cannot restore the manifest.") }
+        move_path("$path.saved",path)?
+        download_op(mut d,p,"pause",id_of(entry)?)?
+        let _ = download_status(mut d,p,film.id,"paused")?
+        move_path(path,"$path.saved")?
+        host.ensure_dir(path)?
+        let add = try add_downloads(mut d,p,[film.id.clone(),other.id.clone()])
+        check(add.is_err() && wire.text(entry_for(mut d,p,film.id)?,"status") == "paused","Adding a paused title resumed it after a failed save.")?
+        host.remove_temp(path) ?? { fail wire.bad("Cannot restore the manifest.") }
+        move_path("$path.saved",path)?
+        add_downloads(mut d,p,[film.id.clone()])?
+        let _ = download_status(mut d,p,film.id,"waiting")?
+        check(entry_for(mut d,p,other.id)? == "null","A rejected request left items in the queue.")?
+    }
+    let _ = play_saved(mut d,p,"Film")?
+    let _ = mpv_passed(mut d,p,8.0)?
+    leave_player(mut d,p)?
+    open_settings(mut d,p,"Downloads")?
+    d.visible(p,partial("10% of 100 MB: downloads pause at 10.0 MB free"))?
+    let field = pw.role("spinbutton","Free space limit percent")
+    d.fill(p,field,"4")?
+    d.press(p,field,"Enter")?
+    check(d.evaluate(p,pw.document().get("activeElement").get("value"))? == "\"4\"" &&
+        number(downloads(mut d,p)?,"settings.minimumFreeSpacePercent") == 10.0,"Saved an invalid free-space limit.")?
+    d.fill(p,field,"5")?
+    d.press(p,field,"Enter")?
+    let _ = download_status(mut d,p,film.id,"completed")?
+    let _ = wait_book(mut d,p,r#"{"settings":{"minimumFreeSpacePercent":5}}"#)?
+    free_space(lab,500000000000)?
+    choose(mut d,p,"Delete watched downloads","Right after watching")?
+    if !autosave(mut d,p,lab)? { d.activate(p,"Save download settings")? }
+    let _ = wait_book(mut d,p,r#"{"settings":{"deleteWatchedAfter":"immediately"}}"#)?
+    d.key(p,"Escape")?
+    add_downloads(mut d,p,[other.id.clone()])?
+    let saved = download_status(mut d,p,other.id,"completed")?
+    let _ = d.ipc(p,"downloads","keep",[wire.field(saved,"id"),"true"])?
+    for title in ["Film","Other"] { finish_saved(mut d,p,title)? }
+    let _ = download_status(mut d,p,film.id,"removed")?
+    let kept = entry_for(mut d,p,other.id)?
+    check(wire.flag(kept,"keep") && wire.integer(kept,"watchedAtMs") > 0 && held_files(opts.profile)?.len() == 1,"Cleanup removed a protected movie or kept a watched one.")?
+    visit(mut d,p,"/downloads")?
+    d.activate(p,"Clean up")?
+    check(d.attribute(p,pw.role("menuitem","Delete watched (0)"),"aria-disabled")? == "true","Cleanup would remove protected movies.")?
+    d.click(p,pw.role("menuitem","Delete all downloads"))?
+    let _ = wait_book(mut d,p,r#"{"entries":[]}"#)?
+    check(held_files(opts.profile)?.is_empty(),"Removed movies still consume space.")?
+    d.visible(p,partial("Nothing downloaded yet"))?
+    d.quit(app)?
+}
+
+priv fn verify_chunks(profile:str, original:std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { wire.Error } {
+    let n = 0u64
+    for folder in held_files(profile)? {
+        let path = std.path.join(folder,"index.json")
+        if !host.file(path) { continue }
+        let index = host.read(path)?
+        let map = client.chunks(original.len().to_i64(),CHUNK,wire.text(index,"chunks"))?
+        for chunk in 0..map.count {
+            if !map.has(chunk) { continue }
+            let start = map.start(chunk)
+            let end = map.end(chunk)
+            let offset = start%SEGMENT
+            let file = std.path.join(folder,client.segment_name(start/SEGMENT))
+            let data = fixture_bytes(file)?
+            check(data.len() >= (offset+end-start).to_u64() && std.bytes.eq(data.view_range(offset.to_u64(),(offset+end-start).to_u64()),
+                original.view_range(start.to_u64(),end.to_u64())),"Invalid cached bytes in segment ${start/SEGMENT} at $offset.")?
+            n += 1
+        }
+    }
+    n
+}
+
+// Older desktops saved each field as soon as its value changed.
+priv fn autosave(mut d:pw.Driver, p:pw.Page, lab:Lab) -> bool needs { std.sys.Clock } fails { wire.Error } {
+    lab.config.released_desktop && !wire.has(wire.field(downloads(mut d,p)?,"settings"),"aggressiveDownloads")
+}
+
+priv fn stream_cache(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let film = movie(download_movies(mut d,lab,token,["Film"])?,"Film")?
+    let opts = download_options(lab)?
+    let app = d.launch(opts)?
+    let p = app.main
+    connect(mut d,lab,p)?
+    play_title(mut d,p,"movies","Film")?
+    let _ = mpv_passed(mut d,p,1.0)?
+    leave_player(mut d,p)?
+    check(held_files(opts.profile)?.is_empty() && number(downloads(mut d,p)?,"usage.cacheBytes") == 0.0,"Streaming wrote a file with the cache disabled.")?
+    open_settings(mut d,p,"Downloads")?
+    choose(mut d,p,"Streaming cache","Low (0.5 GB)")?
+    if !autosave(mut d,p,lab)? {
+        check(at(downloads(mut d,p)?,"settings.streamingCache") == "\"none\"","Unsaved cache settings affected playback.")?
+        d.activate(p,"Save download settings")?
+    }
+    let _ = wait_book(mut d,p,r#"{"settings":{"streamingCache":"low"}}"#)?
+    d.key(p,"Escape")?
+    play_title(mut d,p,"movies","Film")?
+    let _ = mpv_passed(mut d,p,1.0)?
+    leave_player(mut d,p)?
+    let original = fixture_bytes(film.path)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while verify_chunks(opts.profile,original)? == 0 { pending(end,"retained chunks")? }
+    let usage = number(downloads(mut d,p)?,"usage.cacheBytes")
+    check(usage > 0.0 && usage <= 536870912.0 && entry_for(mut d,p,film.id)? == "null","Streaming cache exceeded its budget or created a download.")?
+    open_settings(mut d,p,"Downloads")?
+    d.click(p,within(settings_panel(),"internal:role=button[name=/^Clear /]"))?
+    let _ = wait_book(mut d,p,r#"{"usage":{"cacheBytes":0}}"#)?
+    check(held_files(opts.profile)?.is_empty(),"Clearing cache left media on disk.")?
+    d.key(p,"Escape")?
+    for _ in 0..2 {
+        play_title(mut d,p,"movies","Film")?
+        let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+        let _ = d.ipc(p,"downloads","clearCache",[])?
+        let _ = mpv_passed(mut d,p,0.1)?
+        leave_player(mut d,p)?
+    }
+    d.quit(app)?
+}
+
+priv fn large_index(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Net,std.sys.Poll,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"movies")?
+    let file = std.path.join(lib.path,"Long Film.mp4")
+    let intro = std.path.join(lab.config.root,"clip.mp4")
+    ffmpeg(["-f","lavfi","-i","testsrc=duration=10:size=160x90:rate=60","-f","lavfi","-i","sine=frequency=440:duration=10",
+        "-c:v","libx264","-preset","ultrafast","-b:v","150k","-c:a","aac","-b:a","32k"],intro)?
+    ffmpeg(["-stream_loop","-1","-i",intro,"-c","copy","-t","600"],file)?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let size = (std.sys.Fs.lstat(file) ?? { fail wire.bad("Cannot stat the index fixture.") }).len
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = d.launch(download_options(lab)?)?
+    let p = app.main
+    network(edge,"{\"block\":[{\"maxStart\":0,\"after\":2097152},{\"minStart\":${size/2+1},\"after\":307200}]}")?
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    let _ = wait_book(mut d,p,r#"{"settings":{"streamingCache":"none"}}"#)?
+    play_title(mut d,p,"movies","Long Film")?
+    let _ = wait_timeline(mut d,p,r#"{"kind":"bridge_transfer","fields":{"termination":"cancel"}}"#)?
+    network(edge,r#"{"block":[{"maxStart":0,"after":2097152}]}"#)?
+    let playing = mpv_passed(mut d,p,3.0)?
+    check(number(playing,"positionSeconds") < 60.0 && !wire.flag(playing,"ended"),"The player jumped to the end of the movie.")?
+    for event in wire.elements(d.ipc(p,"player","timeline",[])?) {
+        check(!includes(event,r#"{"kind":"bridge_transfer","fields":{"termination":"upstream_failure"}}"#),"A seek cut an active transfer.")?
+    }
+    leave_player(mut d,p)?
+    d.quit(app)?
+}
+
+priv fn many_downloads(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Net,std.sys.Poll,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let film = movie(download_movies(mut d,lab,token,["Film"])?,"Film")?
+    let opts = download_options(lab)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let seed = d.launch(opts)?
+    sign_in_at(mut d,seed.main,edge.origin,ADMIN)?
+    add_downloads(mut d,seed.main,[film.id.clone()])?
+    let _ = download_status(mut d,seed.main,film.id,"completed")?
+    d.quit(seed)?
+    let path = std.path.join(opts.profile,"downloads/downloads.json")
+    let data = host.read(path)?
+    let records = wire.elements(wire.field(data,"downloads"))
+    let series_ids = [uuid()?,uuid()?]
+    let last = ""
+    for i in 1..360i64 {
+        last = uuid()?
+        let series = if i%2 == 0 { "Series A" } else { "Series B" }
+        let show = series_ids[(i%2).to_u64()]
+        let item = wire.overlay(wire.field(records[0],"item"),"""
+            {"id":"$last","kind":"episode","title":"Title $i","indexNumber":$i,
+             "placement":{"show":{"id":"$show","title":"$series"},"seasonNumber":1}}
+            """)
+        let ticket = wire.overlay(wire.field(records[0],"ticket"),"""
+            {"downloadId":"${uuid()?}","sourceId":"${uuid()?}","itemId":"$last"}
+            """)
+        records.push(wire.overlay(records[0],"""
+            {"id":"${uuid()?}","itemId":"$last","item":$item,"ticket":$ticket,"status":"paused","keep":false,"pausedByUser":true,"completedAtMs":null}
+            """))
+    }
+    host.write(path,wire.overlay(data,"{\"downloads\":${wire.array(records)}}"))?
+    hold(edge,"/api/v1/downloads/sync")?
+    let app = d.launch(opts)?
+    let p = app.main
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    visit(mut d,p,"/downloads")?
+    let top = pw.role("listitem","Film")
+    let bottom = pw.role("listitem","Title 359")
+    d.in_view(p,top)?
+    d.visible(p,pw.role("heading","Series A"))?
+    d.visible(p,pw.role("progressbar","Title 2 download progress"))?
+    check(d.count(p,".download-row")? < 100,"A large library mounted every saved title.")?
+    let list = pw.dom(".main-content")
+    let _ = d.evaluate(p,list.method("scrollTo",["0","1480"]))?
+    let row = pw.role("listitem","Title 38")
+    let control = within(row,pw.role("button","Options for Title 38"))
+    d.in_view(p,row)?
+    d.press(p,control,"Enter")?
+    d.key(p,"End")?
+    d.focused(p,pw.role("menuitem","Remove download"))?
+    d.key(p,"Escape")?
+    d.focused(p,control)?
+    let _ = d.evaluate(p,list.method("scrollTo",["0","1660"]))?
+    d.exact_count(p,top,0)?
+    d.focused(p,control)?
+    let _ = d.evaluate(p,list.method("scrollTo",["0","1000000"]))?
+    d.in_view(p,bottom)?
+    let opt = within(bottom,pw.role("button","Options for Title 359"))
+    d.click(p,opt)?
+    d.click(p,pw.role("menuitem","Keep, never clean up"))?
+    d.visible(p,within(bottom,partial("Kept")))?
+    d.in_view(p,bottom)?
+    let _ = d.evaluate(p,list.method("scrollTo",["0","0"]))?
+    d.in_view(p,top)?
+    check(!wire.flag(entry_for(mut d,p,wire.text(records[358],"itemId"))?,"keep") && wire.flag(entry_for(mut d,p,last)?,"keep"),
+        "Scrolling applied a change to the wrong download.")?
+    d.quit(app)?
+}

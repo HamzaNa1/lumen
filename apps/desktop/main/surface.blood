@@ -1,0 +1,152 @@
+namespace desktop
+
+priv const SHOW_SURFACE: u32 = 81
+priv const HIDE_SURFACE: u32 = 82
+priv const FOCUS: u32 = 83
+priv const RESIZE_SURFACE: u32 = 84
+priv const BLUR: u32 = 85
+priv const ALIGN: u32 = 86
+
+priv fn video_window() -> js.Value needs { js.Host } { js.roots().get("host") }
+priv fn overlay() -> js.Value needs { js.Host } { js.roots().get("overlay") }
+priv fn inline_video() -> bool needs { js.Host } { os() == "darwin" || os() == "win32" }
+
+priv fn update_surface(visible: bool) needs { js.Host } {
+    let host = video_window()
+    let controls = overlay()
+    let parent = window()
+    if !host.ok() || host.call("isDestroyed",[]).yes() { return }
+    if !visible || parent.call("isDestroyed",[]).yes() || !parent.call("isVisible",[]).yes() || parent.call("isMinimized",[]).yes() {
+        host.run("hide",[])
+        controls.run("hide",[])
+        return
+    }
+    let area = parent.call("getContentBounds",[])
+    for child in [host,controls] {
+        if !child.ok() || child.call("isDestroyed",[]).yes() { continue }
+        child.run("setBounds",[area])
+        if !child.call("isVisible",[]).yes() { child.run("showInactive",[]) }
+    }
+    controls.run("moveTop",[])
+}
+
+priv fn child_options() -> js.Value needs { js.Host } {
+    let options = js.decode("""
+        {"frame":false,"show":false,"skipTaskbar":true,"hasShadow":false,"roundedCorners":false,
+        "resizable":false,"fullscreenable":false,"minimizable":false,"maximizable":false,"movable":false}
+        """)
+    options.set("parent",window())
+    options
+}
+
+priv fn init_surface() needs { js.Host } {
+    let w = window()
+    for evt in ["show","restore"] { w.on(evt,SHOW_SURFACE,0) }
+    for evt in ["minimize","hide"] { w.on(evt,HIDE_SURFACE,0) }
+    for evt in ["move","resize","enter-full-screen","leave-full-screen"] { w.on(evt,RESIZE_SURFACE,0) }
+    for evt in ["enter-full-screen","leave-full-screen"] { w.on(evt,WINDOW_CHANGED,0) }
+    w.on("focus",FOCUS,0)
+    w.on("blur",BLUR,0)
+    if inline_video() { return }
+    let options = child_options()
+    options.set("transparent",js.boolean(true))
+    options.put("backgroundColor","#00000000")
+    options.set("webPreferences",preferences())
+    let controls = electron().get("BrowserWindow").create([options])
+    if !controls.ok() { return }
+    protect_window(controls)
+    js.roots().set("overlay",controls)
+    controls.on("focus",FOCUS,0)
+    controls.on("blur",BLUR,0)
+    controls.call("loadURL",[js.text("lumen://app/web/?overlay=1")]).run("catch",[js.callback(LOAD_FAILED,0)])
+}
+
+priv fn prepare_surface() -> str needs { js.Host } {
+    if inline_video() { return "" }
+    let host = video_window()
+    if !host.ok() || host.call("isDestroyed",[]).yes() {
+        let options = child_options()
+        options.set("focusable",js.boolean(false))
+        options.set("closable",js.boolean(false))
+        options.put("backgroundColor","#000000")
+        host = electron().get("BaseWindow").create([options])
+        if !host.ok() { return "" }
+        host.run("setMenuBarVisibility",[js.boolean(false)])
+        js.roots().set("host",host)
+    }
+    update_surface(true)
+    let id = host.call("getNativeWindowHandle",[])
+    if id.get("length").int() >= 8 { id.call("readBigUInt64LE",[js.int(0)]).string() }
+    else { id.call("readUInt32LE",[js.int(0)]).string() }
+}
+
+priv fn destroy_surface() needs { js.Host } {
+    for name in ["host","overlay"] {
+        let w = js.roots().get(name)
+        if w.ok() && !w.call("isDestroyed",[]).yes() { w.run("destroy",[]) }
+        js.roots().remove(name)
+    }
+}
+
+priv fn notify_overlay(key: str, data: js.Value) needs { js.Host } {
+    let w = overlay()
+    if w.ok() && !w.call("isDestroyed",[]).yes() { w.get("webContents").run("send",[js.text("${wire.CHANNEL}:$key"),data]) }
+}
+
+priv fn surface_event(mut s: State, tag: u32) needs { js.Host } {
+    if tag == FOCUS && tick_time()-s.paths.focused >= 10000 { sync_routes(mut s) }
+    if tag == BLUR && (window().call("isFocused",[]).yes() || overlay().call("isFocused",[]).yes()) { return }
+    js.clear(s.placement)
+    if tag == RESIZE_SURFACE || tag == SHOW_SURFACE || tag == FOCUS {
+        s.placement = js.timer(ALIGN,0,0)
+    }
+    if tag == RESIZE_SURFACE {
+        if inline_video() && s.mpv.id != 0 {
+            js.clear(s.compositor.resize)
+            s.compositor.resize = js.timer(FRAME_RESIZE,s.mpv.id,50)
+        }
+        let enabled = window().call("isFullScreen",[])
+        notify("player.onFullscreenChange",enabled)
+        notify_overlay("player.onFullscreenChange",enabled)
+    }
+    update_surface(s.movie.loaded && tag != HIDE_SURFACE && tag != BLUR)
+}
+
+priv fn surface_action(mut s: State, c: Call, inputs: js.Value) -> bool needs { js.Host } {
+    let first = inputs.get("0")
+    match c.name {
+        "player.fullscreen" => {
+            if !first.same(js.boolean(true)) && !first.same(js.boolean(false)) { reject_call(mut s,c.id,400,"Invalid window mode."); return true }
+            request_mode(mut s,c.id,first.yes())
+            return true
+        },
+        "player.fullscreenState" => { reply(mut s,c.id,200,js.encode(window().call("isFullScreen",[]))); return true },
+        "player.surface" => update_surface(first.ok() && s.movie.loaded),
+        "player.display" => {
+            js.roots().set("display",first)
+            notify_overlay("player.onDisplay",first)
+            if first.get("error").yes() { update_surface(true) }
+        },
+        "player.displayState" => {
+            let display = js.roots().get("display")
+            reply(mut s,c.id,200,if display.ok() { js.encode(display) } else { "null" })
+            return true
+        },
+        "player.overlayAction" => notify("player.onOverlayAction",first),
+        _ => { return false }
+    }
+    reply(mut s,c.id,200,"null")
+    true
+}
+
+priv fn prevent_sleep(mut s: State, active: bool) needs { js.Host } {
+    let block = electron().get("powerSaveBlocker")
+    if !active && s.blocker >= 0 {
+        block.run("stop",[js.int(s.blocker)])
+        s.blocker = -1
+    }
+    if active && s.blocker < 0 {
+        let id = block.call("start",[js.text("prevent-display-sleep")])
+        if id.ok() { s.blocker = id.int() }
+    }
+}

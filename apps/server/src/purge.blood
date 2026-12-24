@@ -1,0 +1,83 @@
+namespace server
+
+priv fn schedule_sweep(conn: db.Connection, now: i64) needs { db.Native } fails { wire.Error } {
+    conn.run("""
+        INSERT INTO server_scheduled_jobs(name,interval_ms,next_run_at_ms,updated_at_ms)
+        VALUES('artwork-sweep',21600000,?,?) ON CONFLICT(name) DO UPDATE SET
+        next_run_at_ms=min(next_run_at_ms,excluded.next_run_at_ms),updated_at_ms=excluded.updated_at_ms
+    """, ["$now","$now"])?
+}
+
+priv fn purge_library(conn: db.Connection, id: str, now: i64) needs { db.Native } fails { wire.Error } {
+    conn.run("DELETE FROM outbox_events WHERE id IN (SELECT event_id FROM catalog_item_outbox WHERE library_id=?)", [id.clone()])?
+    if conn.exec("DELETE FROM artwork WHERE library_id=?", [id.clone()])? > 0 { schedule_sweep(conn,now)? }
+    let tables: Vec<str> = ["tracks","albums","artists","catalog_items","media_sources","scan_runs"]
+    for table in tables { conn.run("DELETE FROM $table WHERE library_id=?", [id.clone()])? }
+    conn.run("DELETE FROM libraries WHERE id=?", [id.clone()])?
+}
+
+// Capture the affected subgraph before cascades erase its links. Unrelated orphans stay untouched.
+priv fn purge_sources(conn: db.Connection, sources: Vec<str>, now: i64) needs { db.Native } fails { wire.Error } {
+    if sources.is_empty() { return }
+    conn.script("CREATE TEMP TABLE removed_sources(id TEXT PRIMARY KEY) WITHOUT ROWID")?
+    conn.run("INSERT OR IGNORE INTO removed_sources SELECT value FROM json_each(?)", [std.json.encode(sources)])?
+    conn.script("""
+        CREATE TEMP TABLE linked_items AS SELECT DISTINCT item_id AS id FROM catalog_item_sources WHERE source_id IN removed_sources;
+        CREATE TEMP TABLE affected_items AS WITH RECURSIVE tree(id) AS (
+            SELECT id FROM linked_items UNION
+            SELECT c.parent_id FROM catalog_items c JOIN tree ON c.id=tree.id WHERE c.parent_id IS NOT NULL
+        ) SELECT id FROM tree;
+        CREATE TEMP TABLE old_tracks AS SELECT id,album_id FROM tracks WHERE source_id IN removed_sources;
+        CREATE TEMP TABLE old_albums AS SELECT DISTINCT album_id FROM old_tracks WHERE album_id IS NOT NULL;
+        CREATE TEMP TABLE old_artists AS
+            SELECT artist_id FROM track_artists WHERE track_id IN (SELECT id FROM old_tracks)
+            UNION SELECT album_artist_id FROM albums WHERE id IN old_albums
+            UNION SELECT artist_id FROM album_artists WHERE album_id IN old_albums;
+        CREATE TEMP TABLE old_artwork AS
+            SELECT id FROM artwork WHERE source_id IN removed_sources
+            UNION SELECT artwork_id FROM catalog_item_artwork WHERE item_id IN affected_items
+            UNION SELECT artwork_id FROM artwork_assignments WHERE track_id IN (SELECT id FROM old_tracks)
+                OR album_id IN old_albums OR artist_id IN old_artists;
+        UPDATE artwork SET source_id=(
+            SELECT alt.id FROM media_sources original JOIN media_sources alt USING(root_id)
+            WHERE original.id=artwork.source_id AND alt.id NOT IN removed_sources ORDER BY alt.relative_path LIMIT 1
+        ) WHERE source_id IN removed_sources;
+        DELETE FROM media_sources WHERE id IN removed_sources;
+        DELETE FROM catalog_items WHERE id IN linked_items AND NOT EXISTS
+            (SELECT 1 FROM catalog_item_sources WHERE item_id=catalog_items.id);
+        UPDATE catalog_item_sources AS link SET is_primary=1 WHERE item_id IN linked_items
+            AND source_id=(SELECT min(source_id) FROM catalog_item_sources WHERE item_id=link.item_id)
+            AND NOT EXISTS (SELECT 1 FROM catalog_item_sources WHERE item_id=link.item_id AND is_primary);
+        DELETE FROM albums WHERE id IN old_albums AND NOT EXISTS(SELECT 1 FROM tracks WHERE album_id=albums.id);
+        DELETE FROM artists WHERE id IN old_artists
+            AND NOT EXISTS(SELECT 1 FROM track_artists WHERE artist_id=artists.id)
+            AND NOT EXISTS(SELECT 1 FROM album_artists WHERE artist_id=artists.id)
+            AND NOT EXISTS(SELECT 1 FROM albums WHERE album_artist_id=artists.id);
+    """)?
+    loop {
+        if conn.exec("""
+            DELETE FROM catalog_items WHERE id IN affected_items AND kind IN ('show','season')
+                AND NOT EXISTS(SELECT 1 FROM catalog_item_sources WHERE item_id=catalog_items.id)
+                AND NOT EXISTS(SELECT 1 FROM catalog_items child WHERE child.parent_id=catalog_items.id)
+                AND NOT EXISTS(SELECT 1 FROM catalog_item_parents WHERE parent_id=catalog_items.id)
+        """, [])? == 0 { break }
+    }
+    conn.script("""
+        DELETE FROM outbox_events WHERE id IN (SELECT event_id FROM catalog_item_outbox WHERE
+            item_id IN affected_items AND NOT EXISTS(SELECT 1 FROM catalog_items WHERE id=item_id));
+    """)?
+    if conn.exec("""
+        DELETE FROM artwork WHERE id IN old_artwork
+            AND NOT EXISTS(SELECT 1 FROM catalog_item_artwork WHERE artwork_id=artwork.id)
+            AND NOT EXISTS(SELECT 1 FROM artwork_assignments WHERE artwork_id=artwork.id)
+    """, [])? > 0 { schedule_sweep(conn,now)? }
+    conn.script("""
+        DROP TABLE temp.removed_sources; DROP TABLE temp.linked_items; DROP TABLE temp.affected_items;
+        DROP TABLE temp.old_tracks; DROP TABLE temp.old_albums; DROP TABLE temp.old_artists; DROP TABLE temp.old_artwork;
+    """)?
+}
+
+priv fn purge_root(conn: db.Connection, id: str, now: i64) needs { db.Native } fails { wire.Error } {
+    purge_sources(conn,conn.values("SELECT id FROM media_sources WHERE root_id=?", [id.clone()])?,now)?
+    conn.run("DELETE FROM library_roots WHERE id=?", [id.clone()])?
+}

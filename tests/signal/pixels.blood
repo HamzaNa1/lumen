@@ -1,0 +1,76 @@
+namespace signal
+
+pub fn red_pixels(bgra:[u8], width:u64, height:u64) -> u64 {
+    if width > 16384 || height > 16384 || width*height*4 != bgra.len() { return 0 }
+    let count = 0u64
+    let y = height/4
+    while y < height*65/100 {
+        let x = width/4
+        while x < width*3/4 {
+            let at = (y*width+x)*4
+            if bgra[at+2] > 200 && bgra[at+1] < 40 && bgra[at] < 40 { count += 1 }
+            x += 4
+        }
+        y += 4
+    }
+    count
+}
+
+@derive(std.Json, Copy)
+pub struct View {
+    width:f64
+    height:f64
+    x:f64
+    y:f64
+    viewportWidth:f64
+    viewportHeight:f64
+}
+
+pub fn chart(bgra:[u8], width:u64, height:u64, box:View) -> Vec<Vec<u8>> {
+    let values:Vec<Vec<u8>> = []
+    if width > 16384 || height > 16384 || width*height*4 != bgra.len() { return values }
+    if box.width <= 0.0 || box.height <= 0.0 || box.viewportWidth <= 0.0 || box.viewportHeight <= 0.0 { return values }
+    let w = if box.width > box.height*16.0/9.0 { box.height*16.0/9.0 } else { box.width }
+    let h = w*9.0/16.0
+    let left = box.x+(box.width-w)/2.0
+    let top = box.y+(box.height-h)/2.0
+    for i in 0..12u64 {
+        let column = if i < 10 { i } else { 0 }
+        let row = if i == 10 { 0.125 } else if i == 11 { 0.875 } else { 0.5 }
+        let x = (left+(column.to_f64()+0.5)*w/10.0)*width.to_f64()/box.viewportWidth
+        let y = (top+row*h)*height.to_f64()/box.viewportHeight
+        if x < 0.0 || y < 0.0 || x >= width.to_f64() || y >= height.to_f64() { return [] }
+        let offset = (y.to_u64()*width+x.to_u64())*4
+        values.push([bgra[offset+2],bgra[offset+1],bgra[offset]])
+    }
+    values
+}
+
+pub fn faithful(pixels:Vec<Vec<u8>>) -> bool {
+    if pixels.len() != 12 { return false }
+    for i in 0..12u64 {
+        if pixels[i].len() != 3 { return false }
+        for j in 0..3u64 {
+            let source = if i == 10 { 255u8 } else if i == 11 { 0u8 } else { STRIPES[i][j] }
+            let delta = pixels[i][j].to_i64()-source.to_i64()
+            if delta < -4 || delta > 4 { return false }
+        }
+    }
+    true
+}
+
+test "sample a letterboxed SDR frame in BGRA order and detect a vertical flip" {
+    let bytes = std.bytes.Bytes.zeroed(160*100*4)
+    for y in 5..95u64 {
+        for x in 0..160u64 {
+            let offset = (160*y+x)*4
+            for j in 0..3u64 { bytes.set(offset+j,if y < 27 { 255u8 } else { STRIPES[x/16][2-j] }) }
+        }
+    }
+    let box = View {width:80.0,height:50.0,x:0.0,y:0.0,viewportWidth:80.0,viewportHeight:50.0}
+    let pixels = chart(bytes.view_of(),160,100,box)
+    assert faithful(pixels)
+    pixels[10][0] = 0
+    assert !faithful(pixels)
+    assert red_pixels(bytes.view_of(),160,100) == 0
+}

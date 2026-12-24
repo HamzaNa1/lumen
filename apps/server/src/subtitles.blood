@@ -1,0 +1,63 @@
+namespace server
+
+priv fn subtitle_index(conn: db.Connection, media: Media, stream: str) -> i64 needs { db.Native } fails { wire.Error } {
+    let row = conn.one("""
+        SELECT s.ordinal,s.codec FROM streams s JOIN tracks t ON t.source_id=s.source_id
+        JOIN playback_sessions p ON p.active_track_id=t.id AND p.device_id=? AND p.id=?
+        WHERE t.id=? AND s.id=? AND s.kind='subtitle' AND s.ordinal IS NOT NULL
+    """,[media.device.clone(),media.session.clone(),media.track.clone(),stream.clone()])?
+    if !wire.text_subtitle(row.get("codec")) { fail wire.missing() }
+    row.int("ordinal")
+}
+
+priv fn subtitle_format(format: str) -> str {
+    match format { "srt" => "application/x-subrip; charset=utf-8", "ass" => "text/x-ssa; charset=utf-8", _ => "text/vtt; charset=utf-8" }
+}
+
+priv fn cached_subtitle(path:str) -> bool needs { std.sys.Fs } {
+    let entry = std.sys.Fs.lstat(path) ?? { return false }
+    entry.kind == .File && entry.len <= 33554432 && readable(path)
+}
+
+priv fn extract_subtitle(r: net.Request, cfg: Config, conn: db.Connection, media: Media, index: i64, format: str) -> str needs { net.Http, db.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let dir = cache_directory(conn,cfg,"subtitles",true) ?? { fail service_unavailable("Cannot open subtitle cache") }
+    let size = std.text.fmt_hex_u64(media.size.to_u64(),0)
+    let stamp = std.text.fmt_hex_u64(media.modified.to_u64(),0)
+    let name = "${media.track}-$size-$stamp-$index.$format"
+    let path = native_path(dir,name)
+    check_revision(media)?
+    if cached_subtitle(path) { return path }
+    let lane = (media.track.byte(0).to_u64()+index.to_u64())%16
+    let fd = std.sys.Fs.open(native_path(cfg.directory,".subtitle-$lane"),.ReadWriteCreateNoFollow) ?? { fail service_unavailable("Cannot lock subtitle cache") }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd,.Exclusive) ?? { fail service_unavailable("Cannot lock subtitle cache") }
+    check_revision(media)?
+    if cached_subtitle(path) { return path }
+    let settings = transcoding(conn)?
+    let _ = reserve_encoder(r,media,"subtitle:$name",settings,"copy")?
+    defer finish_encoder(r)
+    let codec = match format { "srt" => "srt", "ass" => "ass", _ => "webvtt" }
+    let args = encoder_program(settings,"")
+    args.append_move(["-i",media.path.clone(),"-map","0:$index","-c:s",codec.clone(),"-f",codec,"pipe:1"])
+    let bytes = encode_file(r,settings.ffmpeg,move args,120,33554432)?
+    check_revision(media)?
+    if !canonical_dir(dir) { fail service_unavailable("Cannot save subtitle") }
+    std.sys.Fs.write_atomic(path,bytes.view_of()) ?? { fail service_unavailable("Cannot save subtitle") }
+    path
+}
+
+priv fn serve_subtitle(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str, now: i64) -> net.Response needs { net.Http, db.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let session = authorize(r,cfg,conn,now)?
+    if media.user != session.user.id || media.device != session.device || media.preload || media.download ||
+        wire.revision(media.size,media.modified) != r.param("revision") { fail wire.missing() }
+    let index = subtitle_index(conn,media,r.at(5))?
+    let path = extract_subtitle(r,cfg,conn,media,index,"vtt")?
+    let current = authorize_grant(conn,grant,media.track,server_time(cfg))?
+    let _ = authorize(r,cfg,conn,server_time(cfg))?
+    if current.session != media.session || current.path != media.path || subtitle_index(conn,current,r.at(5))? != index { fail wire.missing() }
+    check_revision(media)?
+    let res = net.Response { mime: subtitle_format("vtt") }
+    res.add("X-Request-Id",r.request_id)
+    if !session.cookie.is_empty() { res.add("Set-Cookie",session.cookie) }
+    net.file(r,path,move res,-1,0)?
+}

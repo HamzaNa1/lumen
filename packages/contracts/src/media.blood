@@ -1,0 +1,171 @@
+namespace wire
+
+pub const PLAYBACK_FINISH:str = "playbackFinish"
+
+@derive(std.Json)
+pub struct StartPlayback {
+    trackId: str
+    download: Option<DownloadRevision>
+}
+
+@derive(std.Json)
+pub struct ProgressReport {
+    trackId:str
+    positionMs:i64
+    durationMs:Option<i64>
+    sequence:i64
+}
+
+pub fn progress_report(body:str) -> ProgressReport fails { Error } {
+    let ms = number(body,"positionMs",MAX_INT)?
+    let sequence = number(body,"sequence",MAX_INT)?
+    if !has(body,"durationMs") { fail bad("Missing duration") }
+    let duration:Option<i64> = .None
+    if field(body,"durationMs") != "null" {
+        let n = number(body,"durationMs",MAX_INT)?
+        if ms > n { fail bad("Position exceeds duration") }
+        duration = .Some(n)
+    }
+    ProgressReport { trackId:id(body,"trackId")?,positionMs:ms,durationMs:duration,sequence }
+}
+
+pub fn artwork_width(width: i64) -> i64 {
+    if width <= 320 { 320 } else if width <= 640 { 640 } else if width <= 960 { 960 } else { 1920 }
+}
+
+@derive(std.Json)
+pub struct Transcoding {
+    enabled: bool = true
+    softwareVideo: bool = true
+    ffmpeg: str = "ffmpeg"
+    threads: i64 = 2
+    maxJobs: i64 = 4
+    gpuJobs: i64 = 2
+    gpus: Vec<str> = ["0"]
+    encoder: str = "cpu"
+}
+
+pub const MEDIA_UNAVAILABLE: str = "This media is unavailable on the server. Try again later or ask an administrator to check the library folder."
+
+pub fn revision(size: i64, modified: i64) -> str {
+    let a = std.text.fmt_hex_u64(size.to_u64(),0)
+    let b = if modified < 0 { "-${std.text.fmt_hex_u64(modified.unsigned_abs(),0)}" } else { std.text.fmt_hex_u64(modified.to_u64(),0) }
+    "W/\"$a-$b\""
+}
+
+pub fn complete(position_ms: i64, duration_ms: i64) -> bool {
+    position_ms > 0 && duration_ms > 0 && position_ms.to_f64()/duration_ms.to_f64() >= 0.9
+}
+
+pub fn save_progress(position_ms: i64, completed: bool) -> bool { completed || position_ms >= 5000 }
+
+pub fn media_type(path: str) -> str {
+    match extension(path) {
+        "mp4" | "m4v" | "f4v" => "video/mp4", "webm" => "video/webm", "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime", "avi" | "divx" => "video/x-msvideo", "ts" | "mts" | "m2ts" => "video/mp2t",
+        "mpg" | "mpeg" | "m2v" | "vob" => "video/mpeg", "wmv" => "video/x-ms-wmv", "ogv" => "video/ogg",
+        "flv" => "video/x-flv", "3gp" => "video/3gpp", "3g2" => "video/3gpp2", "asf" => "video/x-ms-asf",
+        "mp3" | "mp2" => "audio/mpeg", "m4a" | "alac" => "audio/mp4", "ogg" | "oga" | "opus" => "audio/ogg",
+        "wav" => "audio/wav", "flac" => "audio/flac", "aac" => "audio/aac", "ac3" => "audio/ac3", "dts" => "audio/vnd.dts",
+        "aiff" | "aif" => "audio/x-aiff", "wma" => "audio/x-ms-wma", "mka" => "audio/x-matroska",
+        _ => "application/octet-stream"
+    }
+}
+
+pub fn quality(value: str) -> bool {
+    if value == "original" || value == "auto" { return true }
+    let pixels = value.strip_suffix("p") ?? { return false }
+    if pixels.len() < 3 || pixels.len() > 4 || pixels.starts_with("0") { return false }
+    for i in 0..pixels.len() { if !digit(pixels.byte(i)) { return false } }
+    true
+}
+
+priv fn letters(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_lower(std.text.ascii_lower(s.byte(i))) { return false } }
+    !s.is_empty()
+}
+
+pub fn track_language(value: str) -> bool {
+    if value.len() > 35 { return false }
+    let parts = value.split("-")
+    if parts.is_empty() || parts.len() > 3 || parts[0].len() < 2 || parts[0].len() > 3 || !letters(parts[0]) { return false }
+    let at = 1u64
+    if parts.len() > 1 && parts[1].len() == 4 && letters(parts[1]) { at += 1 }
+    if at == parts.len() { return true }
+    if at + 1 != parts.len() { return false }
+    let area = parts[at]
+    (area.len() == 2 && letters(area)) ||
+        (area.len() == 3 && digit(area.byte(0)) && digit(area.byte(1)) && digit(area.byte(2)))
+}
+
+// ISO 639-2 terminology and bibliographic codes followed by their two-letter forms.
+priv const LANGUAGES: str = "aaraa abkab afraf akaak albsq amham araar argan armhy asmas avaav aveae aymay azeaz bakba bambm baqeu belbe benbn bisbi bodbo bosbs brebr bulbg burmy catca cescs chach chece chizh chucu chvcv corkw cosco crecr cymcy czecs danda deude divdv dutnl dzodz ellel engen epoeo estet euseu eweee faofo fasfa fijfj finfi frafr frefr fryfy fulff geoka gerde glagd glega glggl glvgv greel grngn gujgu hatht hauha hebhe herhz hinhi hmoho hrvhr hunhu hyehy iboig iceis idoio iiiii ikuiu ileie inaia indid ipkik islis itait javjv jpnja kalkl kankn kasks katka kaukr kazkk khmkm kikki kinrw kirky komkv konkg korko kuakj kurku laolo latla lavlv limli linln litlt ltzlb lublu luglg macmk mahmh malml maomi marmr mayms mkdmk mlgmg mltmt monmn mrimi msams myamy nauna navnv nblnr ndend ndong nepne nldnl nnonn nobnb norno nyany ocioc ojioj orior ormom ossos panpa perfa plipi polpl porpt pusps quequ rohrm ronro rumro runrn rusru sagsg sansa sinsi slksk slosk slvsl smese smosm snasn sndsd somso sotst spaes sqisq srdsc srpsr sswss sunsu swasw swesv tahty tamta tattt telte tgktg tgltl thath tibbo tirti tonto tsntn tsots tuktk turtr twitw uigug ukruk urdur uzbuz venve vievi volvo welcy wlnwa wolwo xhoxh yidyi yoryo zhaza zhozh zulzu"
+
+pub fn language(s: str) -> str {
+    let code = std.text.ascii_lower_str(s.trim().replace("_","-")).split("-")[0]
+    if code.len() < 2 || code.len() > 8 || !letters(code) || one_of(code,["und","unk","unknown","zxx"]) { return "" }
+    if code.len() == 3 {
+        let start = 0u64
+        while start+5 <= LANGUAGES.len() {
+            if LANGUAGES[start..start+3] == code { return LANGUAGES[start+3..start+5].clone() }
+            start += 6
+        }
+    }
+    code.clone()
+}
+
+@derive(std.Json)
+pub struct PlayableStream {
+    id: str
+    kind: str
+    ordinal: i64
+    codec: Option<str> = .None
+    language: Option<str> = .None
+    title: Option<str> = .None
+    isDefault: bool = false
+    channels: Option<i64> = .None
+    commentary: Option<bool> = .None
+    forced: Option<bool> = .None
+    hearingImpaired: Option<bool> = .None
+    bitrate: Option<i64> = .None
+    sampleRateHz: Option<i64> = .None
+}
+
+pub fn normalized(value: str) -> str { std.text.lower(std.text.join(value.split_whitespace()," ")) }
+
+pub fn saved_track(source: str, stream: PlayableStream, index: u64, count: u64) -> str {
+    """
+    {"sourceId":${quote(source)},"streamId":${quote(stream.id)},"language":${nullable(language(stream.language ?? ""))},
+      "title":${nullable(normalized(stream.title ?? ""))},"codec":${nullable(normalized(stream.codec ?? ""))},
+      "channels":${std.json.encode(stream.channels)},"commentary":${std.json.encode(stream.commentary)},
+      "forced":${std.json.encode(stream.forced)},"hearingImpaired":${std.json.encode(stream.hearingImpaired)},
+      "position":{"index":$index,"count":$count}}
+    """.trim()
+}
+
+pub fn text_subtitle(codec: str) -> bool {
+    one_of(codec,["subrip","srt","ass","ssa","webvtt","mov_text","text"])
+}
+
+pub fn adaptive(settings: Transcoding) -> bool {
+    settings.enabled && (settings.softwareVideo || settings.encoder != "cpu")
+}
+
+pub fn conversion_settings(body: str) -> Transcoding fails { Error } {
+    let v = std.json.decode<Transcoding>(body) ?? { fail bad("Invalid conversion settings") }
+    for key in ["enabled","softwareVideo","ffmpeg","threads","maxJobs","gpuJobs","gpus","encoder"] {
+        if !has(body,key) { fail bad("Missing $key") }
+    }
+    if v.ffmpeg.trim().is_empty() || v.ffmpeg.contains("\u{0}") || v.ffmpeg.len() > 1024 ||
+        v.threads < 1 || v.threads > 256 || v.maxJobs < 1 || v.maxJobs > 128 || v.gpuJobs < 1 || v.gpuJobs > 32 ||
+        !one_of(v.encoder,["cpu","nvenc","vaapi"]) || v.gpus.is_empty() || v.gpus.len() > 32 { fail bad("Invalid conversion settings") }
+    let devices: Vec<str> = []
+    for device in v.gpus {
+        if devices.contains(device) { fail bad("Duplicate GPU") }
+        let digits = if v.encoder == "vaapi" { device.strip_prefix("/dev/dri/renderD") ?? "" } else { device.clone() }
+        if digits.is_empty() { fail bad("Invalid GPU") }
+        for i in 0..digits.len() { if !digit(digits.byte(i)) { fail bad("Invalid GPU") } }
+        devices.push(device.clone())
+    }
+    v
+}

@@ -1,0 +1,115 @@
+namespace server
+
+priv fn managed_user(conn: db.Connection, row: db.Row, now: i64) -> str needs { db.Native } fails { wire.Error } {
+    let access:wire.LibraryAccess = if row.flag("all_libraries") {
+        .All
+    } else {
+        .Selected(conn.values("""
+            SELECT library_id FROM library_grants g JOIN libraries l ON l.id=g.library_id
+            WHERE g.user_id=? AND (g.expires_at_ms IS NULL OR g.expires_at_ms>?) ORDER BY l.name
+        """, [row.get("id"),"$now"])?)
+    }
+    (wire.ManagedUser {user:user(row),access}).json()
+}
+
+priv fn set_access(conn: db.Connection, uid: str, access: wire.LibraryAccess, now: i64) needs { db.Native } fails { wire.Error } {
+    let ids:Vec<str> = match access { .All => [], .Selected(list) => list.clone() }
+    conn.run("UPDATE users SET all_libraries=? WHERE id=?", [wire.bit(access is .All),uid.clone()])?
+    conn.run("""
+        DELETE FROM library_grants WHERE user_id=? AND
+        (library_id NOT IN (SELECT value FROM json_each(?)) OR expires_at_ms<=?)
+    """, [uid.clone(),std.json.encode(ids),"$now"])?
+    for id in ids {
+        if !conn.exists("SELECT 1 FROM libraries WHERE id=?", [id.clone()])? {
+            fail wire.bad("Library not found")
+        }
+        conn.run("""
+            INSERT INTO library_grants(id,library_id,user_id,capabilities_json,created_at_ms,updated_at_ms)
+            VALUES(?,?,?,'["library:read","playback:control","favorites:write"]',?,?) ON CONFLICT DO NOTHING
+        """, [db.uuid()?,id.clone(),uid.clone(),"$now","$now"])?
+    }
+}
+
+priv fn save_user(r: net.Request, conn: db.Connection, s: Session, id: str, body: str, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    let create = id.is_empty()
+    let uid = if create { db.uuid()? } else { id.clone() }
+    let hash = if create || wire.has(body, "password") {
+        password_slot(r)?
+        defer password_done(r)
+        db.hash_password(wire.password(body,true)?)?
+    } else { "" }
+    conn.begin()?
+    errdefer conn.rollback()
+    let current = if create { db.Row.empty() } else { conn.one("SELECT * FROM users WHERE id=?", [uid.clone()])? }
+    let role = wire.optional_text(body, "role", 10, if create { "user" } else { current.get("role") })?
+    if role != "admin" && role != "user" { fail wire.bad("Invalid role") }
+    let active = create || wire.optional_flag(body, "isActive", current.flag("is_active"))?
+    let download = wire.optional_flag(body, "canDownload", create || current.flag("can_download"))?
+    if create {
+        let name = wire.trim_name(wire.required(body, "username", 100)?)
+        let display = wire.required(body, "displayName", 200)?.trim()
+        let normalized = wire.username(name)?
+        conn.run("""
+            INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,can_download,created_at_ms,updated_at_ms)
+            VALUES(?,?,?,?,?,?,?,?,?)
+        """, [uid.clone(),name,normalized,display,hash,role,wire.bit(download),"$now","$now"])?
+    } else {
+        if current.get("role") == "admin" && current.flag("is_active") && (!active || role != "admin")
+            && !conn.exists("SELECT 1 FROM users WHERE id<>? AND role='admin' AND is_active", [uid.clone()])? {
+            fail wire.conflict("The last active administrator cannot be removed")
+        }
+        let display = wire.optional_text(body, "displayName", 200, current.get("display_name"))?.trim()
+        if !hash.is_empty() {
+            conn.run("UPDATE auth_sessions SET revoked_at_ms=coalesce(revoked_at_ms,?) WHERE user_id=? AND id<>?",
+                ["$now",uid.clone(),s.session.clone()])?
+        }
+        conn.run("""
+            UPDATE users SET display_name=?,password_hash=coalesce(nullif(?,''),password_hash),
+                role=?,is_active=?,can_download=?,updated_at_ms=? WHERE id=?
+        """, [display,hash,role,wire.bit(active),wire.bit(download),"$now",uid.clone()])?
+    }
+    if wire.has(body, "libraryAccess") { set_access(conn,uid,wire.library_access(wire.field(body,"libraryAccess"))?,now)? }
+    let result = managed_user(conn, conn.one("SELECT * FROM users WHERE id=?", [uid])?, now)?
+    conn.commit()?
+    net.status(if create { 201 } else { 200 }, move result)
+}
+
+priv fn users_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    s.require_admin()?
+    let id = r.at(3)
+    if r.at(2) == "devices" {
+        if r.method != "DELETE" || r.parts.len() != 4 || !wire.uuid(id) { fail wire.missing() }
+        conn.begin()?
+        errdefer conn.rollback()
+        conn.run("UPDATE devices SET revoked_at_ms=coalesce(revoked_at_ms,?) WHERE id=?", ["$now",id.clone()])?
+        conn.run("UPDATE auth_sessions SET revoked_at_ms=coalesce(revoked_at_ms,?) WHERE device_id=?", ["$now",id])?
+        conn.commit()?
+        return ack(now)
+    }
+    if r.method == "GET" && id.is_empty() {
+        let users = []
+        for row in conn.rows("SELECT * FROM users ORDER BY username", [])? {
+            users.push(managed_user(conn, row, now)?)
+        }
+        return net.json(wire.array(users))
+    }
+    if (r.method == "POST" && id.is_empty()) || (r.method == "PATCH" && r.parts.len() == 4 && wire.uuid(id)) {
+        return save_user(r, conn, s, id, r.json(cfg.max_body)?, now)?
+    }
+    if r.method != "GET" || r.parts.len() != 5 { fail wire.missing() }
+    if r.at(4) == "devices" {
+        return net.json(conn.array("""
+            SELECT json_object('id',id,'userId',user_id,'name',name,'platform',platform,'platformDeviceId',platform_device_id,
+                    'lastSeenAtMs',last_seen_at_ms,'createdAtMs',created_at_ms,'revokedAtMs',revoked_at_ms)
+            FROM devices WHERE user_id=? ORDER BY created_at_ms DESC
+        """, [id])?)
+    }
+    if r.at(4) == "sessions" {
+        return net.json(conn.array("""
+            SELECT json_object('id',id,'userId',user_id,'deviceId',device_id,'issuedAtMs',issued_at_ms,
+                    'lastSeenAtMs',last_used_at_ms,'expiresAtMs',expires_at_ms,'revokedAtMs',revoked_at_ms)
+            FROM auth_sessions WHERE user_id=? AND expires_at_ms>? ORDER BY issued_at_ms DESC
+        """, [id,"$now"])?)
+    }
+    fail wire.missing()
+}

@@ -1,0 +1,63 @@
+namespace server
+
+priv fn job_event(cfg:Config, level:Level, event:str, message:str, fields:str) needs { std.sys.Clock,std.sys.Stdio } {
+    let scheduler = event.starts_with("schedule")
+    emit(cfg,LogEntry {level,event:event.clone(),message:message.clone(),fields:fields.clone(),
+        component:if scheduler { "scheduled_jobs" } else { "jobs" },
+        source:if scheduler { "Scheduled tasks" } else { "Jobs" }})
+}
+
+priv fn log_attempt(cfg:Config, job:db.Row, event:str, start:u64) needs { std.sys.Clock,std.sys.Stdio } {
+    let level: Level = match event { "job_failed"=>.Error, "job_lease_lost"|"job_retry_scheduled"=>.Warn, _=>.Debug }
+    if level < cfg.level { return }
+    let operation = if job.has("operation") { job.get("operation") }
+        else if job.get("kind") == "library-watcher" { "library-watcher" } else { "unknown" }
+    let attempt = job.int("attempts")
+    let limit = job.int("max_attempts")
+    let duration = (std.sys.Clock.now()-start)/1000000
+    let fields = ",\"operation\":${wire.quote(operation)},\"attempt\":$attempt,\"maxAttempts\":$limit,\"jobId\":${job.json("id")}"
+    if job.has("run_id") { fields.push(",\"runId\":${job.json("run_id")},\"sourceId\":${job.json("source_id")}") }
+    if event != "job_started" { fields.push(",\"durationMs\":$duration") }
+    let message = match event {
+        "job_started"=>"Running $operation (attempt $attempt/$limit)",
+        "job_interrupted"=>"Returned $operation to the queue during shutdown",
+        "job_succeeded"=>"$operation completed after $duration ms",
+        "job_retry_scheduled"=>{
+            let delay = retry_after(attempt)
+            fields.push(",\"retryDelayMs\":$delay")
+            "$operation failed on attempt $attempt/$limit, retrying in $delay ms"
+        },
+        "job_lease_lost"=>"Discarded the result of $operation after its lease changed",
+        _=>"$operation failed after $duration ms (attempt $attempt/$limit)"
+    }
+    job_event(cfg,level,event,message,fields)
+}
+
+priv fn log_outcome(cfg:Config, job:db.Row, start:u64, owned:bool, failed:bool) needs { std.sys.Clock,std.sys.Stdio } {
+    let event = if !owned { "job_lease_lost" } else if !failed { "job_succeeded" }
+        else if job.int("attempts") < job.int("max_attempts") { "job_retry_scheduled" }
+        else { "job_failed" }
+    log_attempt(cfg,job,event,start)
+}
+
+// A broken disk can fail every poll. Report the first failure, periodic totals and the recovery.
+@derive(Copy)
+priv struct TaskStatus { failures:u64 = 0, next:u64 = 0 }
+
+priv fn report_task(cfg:Config, mut status:TaskStatus, operation:str, ok:bool) needs { std.sys.Clock,std.sys.Stdio } {
+    if ok && status.failures == 0 { return }
+    let now = std.sys.Clock.now()
+    if !ok {
+        status.failures += 1
+        if status.failures > 1 && now < status.next { return }
+        status.next = now + 30000000000
+    }
+    let count = status.failures
+    let fields = ",\"operation\":${wire.quote(operation)},\"failures\":$count"
+    if ok {
+        job_event(cfg,.Info,"background_task_recovered","$operation recovered after $count failures",fields)
+        status.failures = 0
+    } else {
+        job_event(cfg,.Error,"background_task_failed","$operation failed ($count consecutive failures)",fields)
+    }
+}

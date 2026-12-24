@@ -1,0 +1,185 @@
+namespace qa
+
+priv fn session_id(token:str) -> str fails { wire.Error } {
+    let parts = token.split_once(".") ?? { fail wire.bad("Invalid login token format.") }
+    check(wire.uuid(parts.before) && parts.after.len() == 43,"Invalid session identifier or secret length.")?
+    parts.before
+}
+
+priv fn authorization(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Process } fails { wire.Error } {
+    expect_json(get(mut d,lab,"","/auth/setup")?,r#"{"setupRequired":true}"#)?
+    let token = register(mut d,lab)?
+    let id = session_id(token)?
+    expect_json(get(mut d,lab,"","/auth/setup")?,r#"{"setupRequired":false}"#)?
+    let invalid:Vec<str> = ["","invalid","$id.invalid",std.text.ascii_upper_str(token),"$token=","$token.extra"]
+    for credential in invalid { let _ = status(mut d,lab,credential,"GET","/auth/me","",401)? }
+    for path in ["/auth/login/extra","/auth/register/","/auth//migrate-session","/auth/browser/logout/extra"] {
+        let _ = status(mut d,lab,"","POST",path,"{}",404)?
+    }
+    let uid = create_viewer(mut d,lab,token,"viewer",r#"{"role":"user"}"#)?
+    let viewer = login(mut d,lab,"\u{feff} ViEwEr\u{a0}")?
+    let _ = status(mut d,lab,"","POST","/auth/login",credentials("not a user",uuid()?),401)?
+    let other = create_viewer(mut d,lab,token,"\u{3000}Kate\u{2009}",r#"{"role":"user"}"#)?
+    let account = login(mut d,lab,"kate")?
+    check(id_of(get(mut d,lab,account,"/auth/me")?)? == other,"Account spelling changed during normalization.")?
+    let movies = library(mut d,lab,token,"movies",[])?
+    let shows = library(mut d,lab,token,"shows",[])?
+    expect_json(get(mut d,lab,viewer,"/libraries")?,"[]")?
+    for path in ["/users","/admin/libraries","/admin/jobs","/items?libraryId=${movies.id}"] {
+        let _ = status(mut d,lab,viewer,"GET",path,"",403)?
+    }
+    edit_user(mut d,lab,token,uid,selected([movies.id.clone()]))?
+    check(id_of(only(get(mut d,lab,viewer,"/libraries")?)?)? == movies.id,"Viewer did not receive selected library.")?
+    let _ = status(mut d,lab,viewer,"GET","/items?libraryId=${shows.id}","",403)?
+    edit_user(mut d,lab,token,uid,r#"{"libraryAccess":{"scope":"all"}}"#)?
+    check(wire.elements(get(mut d,lab,viewer,"/libraries")?).len() == 2,"All-library access excluded a library.")?
+    let _ = status(mut d,lab,token,"PATCH","/users/$uid",selected([uuid()?]),400)?
+    check(wire.elements(get(mut d,lab,viewer,"/libraries")?).len() == 2,"An invalid edit partially committed.")?
+    let _ = status(mut d,lab,viewer,"PUT","/admin/server",r#"{"displayName":"Forbidden"}"#,403)?
+    let long = ""
+    for _i in 0..201i64 { long.push("x") }
+    let name = ""
+    for _i in 0..100u64 { name.push("🎬") }
+    let renamed = api(mut d,lab,token,"PUT","/admin/server","{\"displayName\":\"$name\"}")?
+    check(wire.text(renamed,"displayName") == name,"Display name changed during a Unicode round trip.")?
+    for value in [" ",long,"${name}x"] {
+        let _ = status(mut d,lab,token,"PUT","/admin/server","{\"displayName\":${wire.quote(value)}}",400)?
+    }
+    let _ = api(mut d,lab,token,"PUT","/admin/server",r#"{"displayName":"  Living room  "}"#)?
+    let info = get(mut d,lab,"","/server")?
+    expect_json(info,r#"{"displayName":"Living room"}"#)?
+    restart(mut lab)?
+    check(wire.normalize_json(get(mut d,lab,"","/server")?) == wire.normalize_json(info),"Identity changed after restart.")?
+    let _ = get(mut d,lab,token,"/auth/me")?
+    edit_user(mut d,lab,token,uid,selected([]))?
+    expect_json(get(mut d,lab,viewer,"/libraries")?,"[]")?
+}
+
+priv fn browser_auth(mut d:pw.Driver, lab:Lab, endpoint:str, data:str, origin:str, csrf:bool, cookie:str) -> pw.Response needs { std.sys.Clock } fails { wire.Error } {
+    let headers:Vec<pw.Header> = [pw.header("Content-Type","application/json")]
+    if !origin.is_empty() { headers.push(pw.header("Origin",origin)) }
+    if csrf { headers.push(pw.header("X-Lumen-Csrf","1")) }
+    if !cookie.is_empty() { headers.push(pw.header("Cookie",cookie)) }
+    let url = "${lab.origin}api/v1/auth/browser/$endpoint"
+    d.fetch(lab.http,pw.Request {url,method:if endpoint == "session" {"GET"} else {"POST"},body:data.clone(),headers})?
+}
+
+priv fn cookies(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let body = credentials(ADMIN,uuid()?)
+    let origin = lab.origin.strip_suffix("/") ?? { fail wire.bad("Missing server origin.") }
+    if name == "cookies" {
+        for proof in [true,false] { browser_auth(mut d,lab,"login",body,"",proof,"")?.require(403)? }
+        browser_auth(mut d,lab,"login",body,origin,false,"")?.require(403)?
+        browser_auth(mut d,lab,"login",body,"https://other.invalid",true,"")?.require(403)?
+    }
+    let response = browser_auth(mut d,lab,"login",body,origin,true,"")?
+    response.require(200)?
+    let cookie = response.header("set-cookie")
+    check(cookie.contains("Secure") == (name == "cookie-always"),"Secure attribute did not match cookie policy.")?
+    let proxied = d.fetch(lab.http,pw.Request {
+        url:"${lab.origin}api/v1/auth/browser/login",method:"POST",body:body.clone(),headers:[
+            pw.header("Origin","https://http.media.test"),pw.header("X-Forwarded-Host","HTTP.media.test:443, proxy"),
+            pw.header("X-Forwarded-Proto","https, http"),pw.header("Content-Type","application/json"),pw.header("X-Lumen-Csrf","1")
+        ]
+    })?
+    proxied.require(200)?
+    check(proxied.header("set-cookie").contains("Secure") == (name != "cookie-never"),"Incorrect Secure cookie behind HTTPS proxy.")?
+    if name != "cookies" { return }
+    browser_auth(mut d,lab,"login",body,"https://my.screen.test",true,"")?.require(200)?
+    for attr in ["HttpOnly","SameSite=Strict","Path=/api"] { check(cookie.contains(attr),"Missing $attr cookie attribute.")? }
+    check(!cookie.contains("Domain="),"Cookie was shared across domains.")?
+    let pair = (cookie.split_once(";") ?? { fail wire.bad("Missing cookie.") }).before
+    let secret = (pair.split_once("=") ?? { fail wire.bad("Invalid session cookie.") }).after
+    let json = response.json()?
+    check(!json.contains("accessToken") && !json.contains(secret),"Browser response exposed session credentials.")?
+    let restored = browser_auth(mut d,lab,"session","","",false,pair)?
+    restored.require(200)?
+    check(restored.header("set-cookie").contains("Max-Age="),"Missing session renewal.")?
+    browser_auth(mut d,lab,"logout","{}","https://other.invalid",true,pair)?.require(403)?
+    browser_auth(mut d,lab,"logout","{}",origin,true,pair)?.require(200)?
+    let revoked = browser_auth(mut d,lab,"session","","",false,pair)?
+    revoked.require(401)?
+    check(revoked.header("set-cookie").is_empty(),"Old cookie cleared a newer browser session.")?
+    let _ = get(mut d,lab,token,"/auth/me")?
+}
+
+priv fn sessions(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let id = session_id(token)?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let secret = conn.one("SELECT session_token_hash FROM auth_sessions WHERE id=?",[id.clone()])?.get("session_token_hash")
+    check(secret.len() == 64 && !token.contains(secret),"Session secret was stored in clear text.")?
+    let password = conn.one("SELECT password_hash FROM users LIMIT 1",[])?.get("password_hash")
+    check(password.starts_with(r#"$argon2id$v=19$m=65536,t=3,p=1$"#),"Unexpected password hashing policy.")?
+    let before = std.sys.Clock.wall().ns/1000000-7200000
+    conn.run("UPDATE auth_sessions SET issued_at_ms=?,last_used_at_ms=? WHERE id=?",["${before-1}","$before",id.clone()])?
+    let _ = get(mut d,lab,token,"/auth/me")?
+    check(conn.one("SELECT last_used_at_ms FROM auth_sessions WHERE id=?",[id.clone()])?.int("last_used_at_ms") > before,"Session idle timer did not refresh.")?
+    conn.run("UPDATE auth_sessions SET issued_at_ms=1,last_used_at_ms=1 WHERE id=?",[id])?
+    let _ = status(mut d,lab,token,"GET","/auth/me","",401)?
+    let replacement = login(mut d,lab,ADMIN)?
+    let _ = status(mut d,lab,replacement,"POST","/auth/logout","{\"sessionId\":\"${session_id(replacement)?}\"}",200)?
+    let _ = status(mut d,lab,replacement,"GET","/auth/me","",401)?
+}
+
+priv fn playback_lifetime(mut d:pw.Driver, lab:Lab, ending:str) needs { db.Native,std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let admin = register(mut d,lab)?
+    let lib = library(mut d,lab,admin,"movies",["Film.mp4"])?
+    let movie = item_id(mut d,lab,admin,lib,"Film")?
+    let user = create_viewer(mut d,lab,admin,"viewer",r#"{"libraryAccess":{"scope":"all"}}"#)?
+    let viewer = login(mut d,lab,"viewer")?
+    let session = play(mut d,lab,viewer,movie)?
+    let id = wire.text(session,"sessionId")
+    let path = "/playback/sessions/$id"
+    if ending == "expired" {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.run("UPDATE playback_sessions SET started_at_ms=1,last_seen_at_ms=1,expires_at_ms=2 WHERE id=?",[id.clone()])?
+    } else if ending == "stopped" {
+        let _ = api(mut d,lab,viewer,"DELETE",path,"")?
+    } else { edit_user(mut d,lab,admin,user,selected([]))? }
+    let code = if ending == "revoked" { 403i64 } else { 409i64 }
+    let _ = status(mut d,lab,viewer,"POST","$path/heartbeat",r#"{"state":"playing","activeTrackId":null,"errorCode":null}"#,code)?
+    let _ = status(mut d,lab,viewer,"POST","$path/progress",client.progress_json(movie,3000,20000,1),code)?
+    let url = wire.text(session,"streamUrl")
+    let key = wire.text(session,"grantToken")
+    if ending == "revoked" {
+        let denied = media_request(mut d,lab,url,key,"bytes=0-9")?
+        check(denied.status == 403 || denied.status == 404,"An existing grant retained playback access.")?
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.run("UPDATE playback_grants SET expires_at_ms=1 WHERE session_id=?",[id])?
+    }
+    media_request(mut d,lab,url,key,"")?.require(404)?
+    let _ = api(mut d,lab,viewer,"DELETE",path,"")?
+}
+
+priv fn rate_request(mut d:pw.Driver, lab:Lab, path:str) -> pw.Response needs { std.sys.Clock } fails { wire.Error } {
+    let origin = lab.origin.strip_suffix("/") ?? ""
+    let headers:Vec<pw.Header> = [pw.header("X-Forwarded-For","192.0.2.20"),pw.header("Content-Type","application/json"),pw.header("Origin",origin),pw.header("X-Lumen-Csrf","1")]
+    if path.is_empty() { return d.fetch(lab.http,pw.Request {url:"${lab.origin}health/live",headers})? }
+    d.fetch(lab.http,pw.Request {url:"${lab.origin}api/v1/auth/$path",method:"POST",body:"{}",headers})?
+}
+
+priv fn rate_limit(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Process, std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let _ = register(mut d,lab)?
+    for code in [200i64,200i64,429i64] { rate_request(mut d,lab,"")?.require(code)? }
+    advance(mut lab,30000)?
+    rate_request(mut d,lab,"login")?.require(400)?
+    advance(mut lab,30001)?
+    rate_request(mut d,lab,"")?.require(200)?
+    let limited = rate_request(mut d,lab,"login")?
+    limited.require(429)?
+    let retry = std.num.parse_i64(limited.header("retry-after")) ?? 0
+    check(retry > 0 && retry <= 30,"Invalid Retry-After value.")?
+    advance(mut lab,30001)?
+    let paths = ["login","register","migrate-session","browser/login","browser/register"]
+    for first in paths {
+        advance(mut lab,60001)?
+        rate_request(mut d,lab,first)?.require(400)?
+        for path in paths { rate_request(mut d,lab,path)?.require(429)? }
+        rate_request(mut d,lab,"")?.require(200)?
+    }
+}

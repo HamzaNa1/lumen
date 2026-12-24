@@ -1,0 +1,56 @@
+namespace app
+
+priv fn focus_button(button:js.Value) needs { js.Host } {
+    button.run("focus",[js.decode(r#"{"preventScroll":true}"#)])
+}
+
+priv fn action_menu_key(mut a:App, event:js.Value, key:str) -> bool needs { js.Host } {
+    if a.menu.is_empty() || !wire.one_of(key,["Escape","Home","End","ArrowUp","ArrowDown"]) { return false }
+    let menu = js.query(".menu-positioner")
+    if !menu.ok() { return false }
+    let target = event.get("target")
+    let trigger = menu.get("previousElementSibling")
+    if !target.same(trigger) && !menu.call("contains",[target]).yes() { return false }
+    if key == "Escape" {
+        close_menu(mut a)
+        a.render = true
+        focus_button(trigger)
+        return true
+    }
+    let options = menu.call("querySelectorAll",[js.text("[role=menuitem]:enabled")])
+    let n = options.get("length").int()
+    if n == 0 { return false }
+    let next = if key == "End" || key == "ArrowUp" { n-1 } else { 0i64 }
+    if key == "ArrowUp" || key == "ArrowDown" {
+        for i in 0..n {
+            if options.get("$i").same(target) {
+                next = (i+if key == "ArrowDown" { 1 } else { n-1 })%n
+                break
+            }
+        }
+    }
+    options.get("$next").run("focus",[])
+    true
+}
+
+priv fn fit_menu() needs { js.Host } {
+    let menu = js.query(".menu-positioner")
+    if !menu.ok() { return }
+    let style = menu.get("style")
+    style.put("translate","")
+    let rect = menu.call("getBoundingClientRect",[])
+    let left = rect.get("left").int()
+    let top = rect.get("top").int()
+    let right = js.document().get("documentElement").get("clientWidth").int()-12
+    let bottom = js.global().get("innerHeight").int()-12
+    let x = right-rect.get("right").int()
+    if x > 0 { x = 0 }
+    if left+x < 12 { x = 12-left }
+    let y = 0i64
+    if rect.get("bottom").int() > bottom {
+        let trigger = menu.get("previousElementSibling").call("getBoundingClientRect",[])
+        y = trigger.get("top").int()-6-rect.get("bottom").int()
+    }
+    if top+y < 12 { y = 12-top }
+    if x != 0 || y != 0 { style.put("translate","${x}px ${y}px") }
+}

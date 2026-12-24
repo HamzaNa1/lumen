@@ -1,0 +1,183 @@
+namespace server
+
+priv fn frame_rate(value: str) -> str {
+    let pair = value.split_once("/") ?? { return "" }
+    let a = std.num.parse_i64(pair.before) ?? { return "" }
+    let b = std.num.parse_i64(pair.after) ?? { return "" }
+    if a <= 0 || b <= 0 { return "" }
+    std.text.fmt_f64_fixed(a.to_f64()/b.to_f64(),3)
+}
+
+priv fn video_details(json: str) -> Option<VideoFacts> {
+    for s in wire.elements(wire.field(json,"streams")) {
+        if wire.text(s,"codec_type") != "video" { continue }
+        let range = match wire.text(s,"color_transfer") { "smpte2084" => "HDR10","arib-std-b67" => "HLG",_ => "SDR" }
+        for item in wire.elements(wire.field(s,"side_data_list")) {
+            if wire.text(item,"side_data_type") == "DOVI configuration record" {
+                range = match probe_number(item,"dv_bl_signal_compatibility_id") {
+                    "1" | "6" => "DOVIWithHDR10","2" => "DOVIWithSDR","4" => "DOVIWithHLG",_ => "DOVI"
+                }
+                break
+            }
+        }
+        let pixels = wire.text(s,"pix_fmt")
+        let bits = probe_number(s,"bits_per_raw_sample")
+        if bits.is_empty() && !pixels.is_empty() {
+            bits = "8"
+            let n = pixels.len()
+            if n >= 5 && pixels.byte(n-5) == 'p' && (pixels.ends_with("le") || pixels.ends_with("be")) &&
+                wire.digit(pixels.byte(n-4)) && wire.digit(pixels.byte(n-3)) {
+                let v = std.num.parse_i64(pixels[n-4..n-2]) ?? 0
+                if v > 0 { bits = "$v" }
+            }
+        }
+        let field = wire.text(s,"field_order")
+        let aspect = wire.text(s,"sample_aspect_ratio")
+        let tag = wire.text(s,"codec_tag_string")
+        let rate = frame_rate(wire.text(s,"avg_frame_rate"))
+        if rate.is_empty() { rate = frame_rate(wire.text(s,"r_frame_rate")) }
+        return .Some(VideoFacts {
+            profile:wire.text(s,"profile"),level:probe_number(s,"level"),bits,range,
+            interlaced:!wire.one_of(field,["","progressive","unknown"]),
+            anamorphic:if wire.one_of(aspect,["","0:1","N/A"]) { "" } else { "${aspect != "1:1"}" },
+            refs:probe_number(s,"refs"),tag:if tag.starts_with("[") { "" } else { tag },fps:rate
+        })
+    }
+    .None
+}
+
+priv struct ProbedVideo { key: str, details: VideoFacts }
+priv struct VideoCache {
+    entries: Vec<ProbedVideo> = []
+    active: i64 = 0
+}
+
+priv fn jelly_probe(r: net.Request, cfg: Config, track: db.Row) -> VideoFacts needs { net.Http,std.sys.Clock,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let _ = verify_file(track)?
+    let key = "${track.get("source_id")}:${revision_of(track)}"
+    let hit = shared(r,|mut state| {
+        let found: Option<VideoFacts> = .None
+        for entry in state.videos.entries {
+            if entry.key == key { found = .Some(entry.details.clone()); break }
+        }
+        if found.is_none() {
+            if state.videos.active >= 4 { found = .Some(VideoFacts {}) } else { state.videos.active += 1 }
+        }
+        found
+    })
+    if hit is .Some(details) { return details }
+    defer { shared(r,|mut state| { state.videos.active -= 1 }) }
+    let data = capture(cfg.ffprobe,["-v","error","-select_streams","V:0","-show_streams","-of","json","-protocol_whitelist","file",track.get("absolute_path")],10000,262144,"",cfg.shutdown) ?? { return VideoFacts {} }
+    let details = video_details(data.into_str() ?? "") ?? { return VideoFacts {} }
+    let _ = verify_file(track)?
+    shared(r,|mut state| {
+        if state.videos.entries.len() >= 1000 { state.videos.entries.drop_front(1) }
+        state.videos.entries.push(ProbedVideo { key: key.clone(),details:details.clone() })
+    })
+    details
+}
+
+priv fn codec_name(text: str) -> str {
+    match std.text.ascii_lower_str(text.trim()) {
+        "mkv" | "matroska" | "webm" => "mkv","mp4" | "m4v" | "mov" => "mp4","hevc" | "h265" => "hevc",
+        "dts" | "dca" => "dts","srt" | "subrip" => "srt","vtt" | "webvtt" => "vtt","ass" | "ssa" => "ass",
+        "pgssub" | "hdmv_pgs_subtitle" => "pgssub","dvdsub" | "dvd_subtitle" => "dvdsub",
+        other => other
+    }
+}
+
+priv fn supports_codec(values: str, codec: str) -> bool {
+    let list = jelly_csv(values)
+    if list.is_empty() { return true }
+    let name = codec_name(codec)
+    for entry in list { if codec_name(entry) == name { return true } }
+    false
+}
+
+priv struct ProfileInput {
+    container: str
+    audio: db.Row
+    video: db.Row
+    facts: VideoFacts
+}
+
+priv fn profile_value(profile: ProfileInput, property: str) -> str {
+    match property {
+        "AudioChannels" => { return profile.audio.get("channels") },
+        "AudioBitrate" => { return profile.audio.get("bitrate") },
+        _ => {}
+    }
+    if !profile.video.has("ordinal") { return "" }
+    match property {
+        "Width" => profile.video.get("width"), "Height" => profile.video.get("height"),
+        "VideoBitrate" => profile.video.get("bitrate"),"VideoProfile" => profile.facts.profile.clone(),
+        "VideoRangeType" => profile.facts.range.clone(),"VideoLevel" => profile.facts.level.clone(),
+        "VideoBitDepth" => profile.facts.bits.clone(),"IsInterlaced" => "${profile.facts.interlaced}",
+        "IsAnamorphic" => profile.facts.anamorphic.clone(),"RefFrames" => profile.facts.refs.clone(),
+        "VideoCodecTag" => profile.facts.tag.clone(),"VideoFramerate" => profile.facts.fps.clone(),_ => ""
+    }
+}
+
+priv fn meets(profile: ProfileInput, rule: str) -> bool {
+    let property = wire.text(rule,"Property")
+    let actual = profile_value(profile,property)
+    if actual.is_empty() { return !wire.flag(rule,"IsRequired") }
+    let operator = wire.text(rule,"Condition")
+    let numeric = !wire.one_of(property,["VideoProfile","VideoRangeType","VideoCodecTag","IsAnamorphic","IsInterlaced"])
+    for value in wire.text(rule,"Value").split("|") {
+        let same = std.text.ascii_lower_str(actual) == std.text.ascii_lower_str(value.trim())
+        if numeric {
+            let a = std.num.parse_f64(actual) ?? { return !wire.flag(rule,"IsRequired") }
+            let b = if value.trim().is_empty() { 0.0 } else {
+                std.num.parse_f64(value.trim()) ?? {
+                    if operator == "EqualsAny" { continue }
+                    return operator != "Equals"
+                }
+            }
+            same = a == b
+            if operator == "LessThanEqual" { return a <= b }
+            if operator == "GreaterThanEqual" { return a >= b }
+        }
+        if operator == "Equals" { return same }
+        if operator == "NotEquals" { return !same }
+        if operator != "EqualsAny" || same { return true }
+    }
+    false
+}
+
+priv fn allows_direct(input: ProfileInput, profile: str) -> bool {
+    let direct = wire.field(profile,"DirectPlayProfiles")
+    if direct == "null" { return true }
+    if !wire.elements(direct).any(|v| {
+        wire.one_of(wire.text(v,"Type"),["","Video"]) && supports_codec(wire.text(v,"Container"),input.container) &&
+            supports_codec(wire.text(v,"VideoCodec"),input.video.get("codec")) &&
+            (!input.audio.has("ordinal") || supports_codec(wire.text(v,"AudioCodec"),input.audio.get("codec")))
+    }) { return false }
+    for p in wire.elements(wire.field(profile,"CodecProfiles")) {
+        let kind = wire.text(p,"Type")
+        if !wire.one_of(kind,["","Video","VideoAudio"]) { continue }
+        let codec = if kind == "VideoAudio" { input.audio.get("codec") } else { input.video.get("codec") }
+        if !supports_codec(wire.text(p,"Codec"),codec) || !supports_codec(wire.text(p,"Container"),input.container) { continue }
+        if wire.elements(wire.field(p,"ApplyConditions")).all(|rule| meets(input,rule)) &&
+            !wire.elements(wire.field(p,"Conditions")).all(|rule| meets(input,rule)) { return false }
+    }
+    true
+}
+
+priv fn delivery_format(profile: str, codec: str, converting: bool) -> str {
+    if !wire.text_subtitle(codec) { return if converting { "drop" } else { "embed" } }
+    let external = false
+    let formats: Vec<str> = []
+    for entry in wire.elements(wire.field(profile,"SubtitleProfiles")) {
+        let method = wire.text(entry,"Method")
+        let format = wire.text(entry,"Format")
+        if !converting && method == "Embed" && supports_codec(format,codec) { return "embed" }
+        if method == "External" {
+            external = true
+            for name in jelly_csv(format) { formats.push(codec_name(name)) }
+        }
+    }
+    if !external && !converting { return "embed" }
+    if codec_name(codec) == "ass" && formats.contains("ass") { return "ass" }
+    if formats.contains("vtt") || !formats.contains("srt") { "vtt" } else { "srt" }
+}

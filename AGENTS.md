@@ -1,6 +1,6 @@
 # Lumen
 
-Lumen is a self-hosted media server. A Bun server scans library roots on its filesystem into a SQLite catalog and serves media to an Electron desktop app, which plays it in MPV, and to a web app the server hosts at `/web`.
+Lumen is a self-hosted media server. A native Blood server scans library roots on its filesystem into a SQLite catalog and serves media to an Electron desktop app, which plays it in MPV, and to a web app the server hosts at `/web`.
 
 You can think of Lumen as a self-hosted alternative to Jellyfin and Plex.
 
@@ -40,7 +40,7 @@ We need to be on the same page with terminology. When communicating, use this la
 - **we, us, and the developer** mean the people building Lumen. These are who you are talking to now.
 - **viewer** means a person signed in to a server to watch or listen. An **administrator** is a viewer who also manages that server.
 - **server** means one running Lumen server with its own database, accounts, and libraries. Accounts belong to one server.
-- **client** means the desktop app or the web app. Both are the same React app with a different **adapter**.
+- **client** means the desktop app or the web app. Both are the same Blood app compiled to WebAssembly with a different **adapter**.
 - **adapter** means what a client supplies to the shared app: its session, saved credentials, and player.
 - **product** means something we release: `server` or `desktop`. The **released counterpart** is the latest stable release of the other product.
 - **library** means a named collection built from one or more roots. A **root** is a directory on the server's filesystem.
@@ -56,8 +56,8 @@ We need to be on the same page with terminology. When communicating, use this la
 ## The three ways to do damage
 
 1. **Killing by pattern.** Never `pkill`, `killall`, `pgrep | kill`, or `kill` a PID you found by matching a name or path. `bun`, `electron`, `mpv`, and `ffmpeg` also match the developer's own Lumen app, the coding app you are running in, and other worktrees' servers and tests. Kill only a PID you captured at spawn, or the owner of your port from `lsof -nP -iTCP:<port> -sTCP:LISTEN` after confirming with `lsof -a -p <pid> -d cwd` that it runs from your worktree.
-2. **Touching the real install.** The desktop profile (`~/Library/Application Support/lumen-desktop` on macOS, the matching `userData` directory elsewhere) holds the developer's saved servers, tokens, and downloads, and `bun run dev:desktop` opens that same profile. Reading it is fine. Never clean it, never write to it from a script, and do not start `dev:desktop` unless the task needs the real app. The same goes for real media: never point a dev server or a test at the developer's library, and never write under any root. Tests build their own fixtures in temporary directories.
-3. **Rewriting what has shipped.** A migration in `packages/database/drizzle` that is on `main` is immutable. Editing one breaks the upgrade for every existing database. Add a new migration instead (`bun run db:generate`, or handwritten when it needs a backfill) and an upgrade case in `tests/e2e/database-upgrade.e2e.ts`. The same applies to the wire: do not change the meaning of a field a released client or server already reads.
+2. **Touching the real install.** The desktop profile (`~/Library/Application Support/lumen-desktop` on macOS, the matching `userData` directory elsewhere) holds the developer's saved servers, tokens, and downloads, and starting Electron directly opens that same profile. Reading it is fine. Never clean it, never write to it from a script, and do not start Electron directly unless the task needs the real app. The same goes for real media: never point a dev server or a test at the developer's library, and never write under any root. Tests build their own fixtures in temporary directories.
+3. **Rewriting what has shipped.** A migration in `packages/database/drizzle` that is on `main` is immutable. Editing one breaks the upgrade for every existing database. Add a timestamped migration directory with a new `migration.sql` file and an upgrade case in `tests/e2e/database.blood`. The same applies to the wire: do not change the meaning of a field a released client or server already reads.
 
 ## Hit every surface
 
@@ -76,30 +76,29 @@ The most common defect in a repo like this is a change that works on the path yo
 
 ## Dev servers
 
-- `bun install` installs. A fresh worktree has no `node_modules`; if module resolution looks broken, it probably did not run.
-- `bun run dev:server` starts the server on `127.0.0.1:3210`. Its database lives in the checkout's gitignored `data/`, so each worktree gets its own. The port is fixed, so set `LUMEN_PORT` when another worktree already holds it. `.env.example` lists the settings.
-- `bun run dev:web` is a watching build, not a server. It rewrites `apps/web/dist` on every change and the dev server serves the result at `/web`, with the same routing, cookies, and content security policy as production. There is no proxy and no origin to configure.
-- `bun run dev:desktop` starts Electron against the real desktop profile. See rule 2.
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md) to install the pinned Blood toolchain, build `out/lumen-build` and prepare runtime dependencies. Rebuild that executable when you change the build tool.
+- `out/lumen-build server --dev` builds the server and web app. Run `out/lumen-server` from the repository root. It listens on `127.0.0.1:3210` by default. Its database lives in the checkout's gitignored `data/`. Set `LUMEN_PORT` when another worktree holds the port. `.env.example` lists the settings.
+- `out/lumen-build web` rebuilds `apps/web/dist`. The server serves it at `/web` with the same routing, cookies and content security policy as production.
+- `out/lumen-build desktop` rebuilds the desktop and shared app. Launching Electron directly opens the real desktop profile. See rule 2.
 - The server needs `ffprobe` and FFmpeg on the path; the desktop needs MPV.
 - Stop what you started, by the PID you tracked. See rule 1.
 
 ## Verifying
 
-- Every test is a Playwright scenario in `tests/e2e` that runs at a real boundary: server processes with their own SQLite files, real browsers, Electron, and MPV. There is no unit runner and production services are not mocked. Pure logic is tested in the same runner without I/O, as `library-diff.e2e.ts` does.
-- While you iterate, run the suite that owns the behavior: `bun scripts/test-e2e.ts source <suite>.e2e.ts --project <project> -g "<name>"`. Projects are `api`, `tooling`, `chromium`, `firefox`, `webkit`, and `native`.
-  - The runner builds the web and desktop apps first. Add `--no-build` when client code has not changed since the last build. Server-backed suites still need `apps/web/dist` to exist; `bun run build:web` creates it in seconds.
-  - Add `--no-deps` with `--project native`, or Playwright runs every other project before it.
-  - Native suites open real Electron windows and need an unlocked graphical session. Run the suite you need, not the whole project.
-- Before you push, run `bun run lint` and `bun run typecheck` (seconds each), plus the suites that own what you changed, in each project they belong to. One browser is enough locally.
-- **Do not run the full suite.** No `bun run check`, `bun run test`, `check:server`, or `check:desktop` unless I ask. CI owns three browsers, native runs on three operating systems, release compatibility, and packaging.
-- A new suite file must be registered in `scripts/lib/verification.ts` with its runtime and products, or the runner refuses to start.
+- Blood scenarios in `tests/e2e` drive server processes with their own SQLite files, real browsers, Electron and MPV through Playwright. Keep examples of pure logic and invariants beside the code with Blood's `test` declarations. Avoid mocks of production services.
+- While you iterate, run the suite that owns the behavior with `out/lumen-build test source <project> <case|suite/name>...`. Projects are `api`, `tooling`, `chromium`, `firefox`, `webkit`, and `native`. Use `--list` in place of the cases to see the choices. For pure logic use `blood test 'client.*'` or another relevant package.
+  - The runner builds the affected clients and server first. Add `--no-build` only when the binaries, test harness and client assets are current.
+  - Native suites open real Electron windows and need an unlocked graphical session. Run the suite you need.
+- Before you push, run `out/lumen-build ci quality` for `blood check` and `blood lint`, plus the suites that own what you changed in each project they belong to. One browser is enough locally.
+- **Do not run the full suite.** No unfiltered test run or `--all` unless I ask. CI owns three browsers, native runs on three operating systems, release compatibility and packaging.
+- Register new scenarios in `tests/selection/registry.blood` with their project and products. Route each case through the appropriate project in `tests/e2e`.
 - Test behavior that can break, such as scanning and reconciliation, auth and permission checks, migrations, media delivery and range handling, playback state, races, version compatibility, and the logic a bug fix changed. Leave out tests for what types already guarantee, trivial logic, copy text, and static markup.
 - Extend before you add. When an existing scenario or table covers the behavior, add a row or an assertion there. Write a new `test` only when no case fits.
 - Test at one layer: the lowest project that fails on `main`. Prefer `api` over a browser and a browser over `native`. Do not repeat the case at each layer above it.
-- Never wait on time. Wait for an observable condition or an event. No sleeps, no `waitForTimeout`, no timer delays; `tooling/biome/no-test-delays.grit` fails lint on them. No retries, no raised timeouts, and no skips to turn a failure into a pass. A flaky test is a bug in the test or the product, and it gets fixed.
+- Never wait on time. Wait for an observable condition or an event. No sleeps, no `waitForTimeout`, no timer delays; `out/lumen-build ci quality` rejects them. No retries, no raised timeouts, and no skips to turn a failure into a pass. A flaky test is a bug in the test or the product, and it gets fixed.
 - Proof for a bug fix depends on the bug. Logic, data, state, and protocol bugs get a failing scenario first, then the fix. Purely visual bugs (spacing, colour, alignment, a layout shift) get before/after captures as their proof and no test. A server-only fix with no visible surface ships the test plus a short runtime transcript.
 - User-visible changes get one pass in a real client before you call them done. Use Playwright to take the screenshots or video.
-- A performance claim needs a measurement from before and after. `apps/server/scripts/benchmark-scan.ts` is the scan harness; `benchmarks/` holds the others.
+- A performance claim needs a measurement from before and after. Run `out/lumen-build bench --help` for the scan, playback and tooling harnesses.
 
 ## Pull requests
 
@@ -134,21 +133,20 @@ Decisions and their alternatives: `docs/adr/`. Setup: `README.md`. Development: 
 
 ## Where code lives
 
-- `apps/server` - `http/` transport, `services/`, `jobs/` and the watcher, `media/` for ffprobe, FFmpeg, and metadata providers. Built from Effect services and layers.
-- `apps/desktop` - Electron. `main/` owns accounts, the bridge and media store, downloads, MPV, and updates; `renderer/` is the desktop adapter.
-- `apps/web` - the browser adapter and the Vite build. A build, not a service.
-- `packages/app` - the shared React app: routes, pages, and the player view.
-- `packages/ui` - presentational components and design tokens.
-- `packages/client` - client logic shared by both adapters: the server API, playback, watch groups, media cache rules.
-- `packages/contracts` - Effect Schema contracts for the API, IPC, and WebSocket, plus small pure helpers. No heavy runtime logic.
-- `packages/database` - Drizzle tables, migrations, and repositories.
-- `tests/e2e` - the suites, with fixtures in `support/`. `scripts/` holds check and release tooling.
+- `apps/server/src` owns HTTP, WebSocket, accounts, catalog, watcher, media, conversions and jobs. `apps/server/linux` owns installation and service control.
+- `apps/desktop/main` handles accounts, the bridge, media store, downloads, MPV and updates. `preload` exposes the adapter. `native` is the video helper.
+- `apps/web` contains the shared renderer entry point and the media worker.
+- `packages/app` is the shared Blood UI. `packages/ui` holds styles, icons and design tokens. `packages/browser` provides host bindings and DOM updates.
+- `packages/client` holds shared playback, watch group and media cache policy. `packages/stream` handles browser media segments.
+- `packages/contracts` holds shared wire formats, validation and protocol helpers.
+- `packages/database` contains SQLite bindings, migrations and repositories. `packages/net` binds the HTTP runtime.
+- `tests/e2e` contains the scenarios. `tests/driver` and `tooling/` provide Playwright, browser and Electron test adapters. `scripts/` owns builds, verification and distribution.
 
 ## Taste
 
 - Before adding functionality, check whether shared logic can be extracted to a module. Duplicate logic across files is a code smell. Do not be afraid to change existing code, and do not take the shortcut of local logic that solves only your case.
-- Inferred types over annotations. `any` is the enemy, and Biome fails lint on it.
+- Prefer inferred types where they are unambiguous. Keep host handles at the boundary and pass typed values into the app.
 - Default to no comment. Write one only for a constraint, an external quirk, or an invariant the code can't show, in one line where you can and four at most. Don't restate names or signatures, narrate steps, record history, or explain the fix you just made; the PR carries that.
-- React effects are for synchronizing with something outside React. Derive in render and act in handlers instead of syncing state, but don't hide real lifecycle work in refs or stores to dodge one.
+- Derive values in the render pass and act in event handlers. Keep lifecycle work explicit. A host handle lasts for one callback unless it is rooted and later released.
 - Viewers notice a dropped frame, a lying spinner, and a stale label. No continuously repainting animations; they peg the GPU on high-refresh displays and compete with the video.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.

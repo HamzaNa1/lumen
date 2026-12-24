@@ -1,8 +1,11 @@
-name: Project dependencies
-description: Install pinned tools and restore download caches before installing dependencies.
+name: Build tools
+description: Install the pinned Blood compiler and native libraries and compile Lumen's build tool.
 inputs:
   electron:
-    description: Restore Electron downloads for jobs that launch or package the desktop app.
+    description: Install the desktop dependencies and Electron.
+    default: 'false'
+  legacy:
+    description: Supply Bun to the released counterpart during compatibility checks.
     default: 'false'
 runs:
   using: composite
@@ -11,31 +14,53 @@ runs:
       with:
         node-version: 24
     - uses: oven-sh/setup-bun@v2
+      if: inputs.legacy == 'true'
       with:
         bun-version: 1.4.5
-    - name: Resolve download caches
-      id: versions
+    - name: Install Linux build dependencies
+      if: runner.os == 'Linux'
       shell: bash
       run: |
-        bun -e 'console.log("electron=" + (await Bun.file("apps/desktop/package.json").json()).devDependencies.electron)' >> "$GITHUB_OUTPUT"
-        bun -e 'import { homedir } from "node:os"; import { join } from "node:path"; console.log("BUN_INSTALL_CACHE_DIR=" + join(homedir(), ".bun/install/cache")); console.log("electron_config_cache=" + join(homedir(), ".cache/electron"))' >> "$GITHUB_ENV"
-    - uses: actions/cache@v4
-      with:
-        path: ~/.bun/install/cache
-        key: bun-${{ runner.os }}-${{ runner.arch }}-1.4.5-${{ hashFiles('bun.lock') }}
-        restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-1.4.5-
+        sudo apt-get -o Acquire::Retries=3 update
+        sudo apt-get install -y --no-install-recommends clang lld wabt patchelf build-essential libssl-dev libsqlite3-dev libargon2-dev libcurl4-openssl-dev libuv1-dev
+    - name: Install Apple Silicon build dependencies
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install llvm lld wabt openssl@3 argon2 libuv sqlite curl
+        echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+        echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
+        echo "CPATH=/opt/homebrew/opt/openssl@3/include:/opt/homebrew/opt/curl/include:/opt/homebrew/include" >> "$GITHUB_ENV"
+        echo "LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib:/opt/homebrew/opt/curl/lib:/opt/homebrew/opt/sqlite/lib:/opt/homebrew/lib" >> "$GITHUB_ENV"
+    - name: Verify the Blood 0.0.19 distribution
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        HOST: ${{ runner.os == 'macOS' && 'macos-arm64' || runner.arch == 'ARM64' && 'linux-arm64' || 'linux-x86_64' }}
+        SHA: ${{ runner.os == 'macOS' && '7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128' || runner.arch == 'ARM64' && '248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90' || '1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8' }}
+      working-directory: ${{ runner.temp }}
+      run: |
+        curl --fail --location --retry 3 --proto '=https' --output blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-$HOST.tar.gz"
+        echo "$SHA  blood.tar.gz" | shasum -a 256 -c -
+        mkdir blood
+        tar -xzf blood.tar.gz -C blood
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+    - name: Compile the build tool
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        blood pkg fetch
+        mkdir -p out
+        blood build build.main --dev -o out/lumen-build
     - uses: actions/cache@v4
       if: inputs.electron == 'true'
       with:
-        path: ~/.cache/electron
-        key: electron-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.electron }}
-    - name: Install dependencies
+        path: |
+          ~/.cache/electron
+          ~/Library/Caches/electron
+          ~/AppData/Local/electron/Cache
+          ~/.npm
+        key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
+    - if: inputs.electron == 'true'
       shell: bash
-      # Packages missing from the cache come from the registry, whose connections drop at times.
-      run: |
-        for attempt in 1 2; do
-          bun install --frozen-lockfile && exit 0
-          echo "::warning::bun install failed (attempt $attempt); trying again"
-          sleep $(( attempt * 10 ))
-        done
-        bun install --frozen-lockfile
+      run: out/lumen-build setup desktop

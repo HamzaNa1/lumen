@@ -1,0 +1,130 @@
+namespace js
+
+// Values returned by the host are valid for one callback. A persistent reference
+// must belong to a browser object or be stored in the per-instance roots object.
+pub extern service Host {
+    fn copy_out(data: [u8]) -> u32 = "js_bytes"
+    fn copy_in(source: u32, mut dest: [u8]) -> u32 = "js_copy"
+    fn push_string(s: [u8]) -> u32 = "js_string"
+    fn push_number(n: f64) -> u32 = "js_number"
+    fn try_call(target: u32, key: [u8], args: [u32]) -> u32 = "js_try"
+    fn later(tag: u32, context: u32) -> u32 = "js_later"
+    fn push_callback(tag: u32, context: u32) -> u32 = "js_callback"
+    fn read(value: u32, mut dest: [u8]) -> u32 = "js_read"
+    fn size(value: u32) -> u32 = "js_size"
+    fn convert(value: u32) -> f64 = "js_convert"
+    fn truth(value: u32) -> u32 = "js_test"
+    fn equal(a: u32, b: u32) -> u32 = "js_equal"
+    fn get(target: u32, key: [u8]) -> u32 = "js_get"
+    fn set(target: u32, key: [u8], value: u32) -> u32 = "js_set"
+    fn remove(target: u32, key: [u8]) -> u32 = "js_remove"
+    fn call(target: u32, key: [u8], args: [u32]) -> u32 = "js_call"
+    fn create(target: u32, args: [u32]) -> u32 = "js_new"
+}
+
+@derive(Copy)
+pub struct Value { id: u32 }
+
+pub fn absent() -> Value { Value { id: 0 } }
+pub fn null_value() -> Value { Value { id: 1 } }
+pub fn global() -> Value { Value { id: 2 } }
+pub fn roots() -> Value { Value { id: 3 } }
+pub fn boolean(yes: bool) -> Value { Value { id: if yes { 4 } else { 5 } } }
+pub fn bytes(data: [u8]) -> Value needs { Host } { Value { id:Host.copy_out(data) } }
+
+pub fn Value.binary(v: Value, limit: u64) -> std.bytes.Bytes needs { Host } {
+    let count = v.get("byteLength").int()
+    if count <= 0 || count.to_u64() > limit { return std.bytes.Bytes.new() }
+    let b = std.bytes.Bytes.zeroed(count.to_u64())
+    if Host.copy_in(v.id,mut b.slice_mut(0,count.to_u64())) == 0 { return std.bytes.Bytes.new() }
+    b
+}
+
+pub fn text(s: str) -> Value needs { Host } { Value { id: Host.push_string(s) } }
+pub fn number(n: f64) -> Value needs { Host } { Value { id: Host.push_number(n) } }
+pub fn int(n: i64) -> Value needs { Host } { number(n.to_f64()) }
+pub fn later(tag: u32, context: u32) -> Value needs { Host } { Value { id: Host.later(tag,context) } }
+pub fn callback(tag: u32, context: u32) -> Value needs { Host } { Value { id: Host.push_callback(tag,context) } }
+
+pub fn Value.ok(v: Value) -> bool { v.id > 1 }
+pub fn Value.same(v: Value, other: Value) -> bool needs { Host } { Host.equal(v.id,other.id) != 0 }
+pub fn Value.yes(v: Value) -> bool needs { Host } { Host.truth(v.id) != 0 }
+pub fn Value.num(v: Value) -> f64 needs { Host } { Host.convert(v.id) }
+pub fn Value.int(v: Value) -> i64 needs { Host } {
+    let n = v.num()
+    if n >= -9007199254740991.0 && n <= 9007199254740991.0 { n.to_i64() } else { 0 }
+}
+
+pub fn Value.string(v: Value) -> str needs { Host } {
+    if !v.ok() { return "" }
+    let size = Host.size(v.id).to_u64()
+    if size == 0 || size > 33554432 { return "" }
+    let b = std.bytes.Bytes.zeroed(size)
+    if Host.read(v.id,mut b.slice_mut(0,size)).to_u64() != size { return "" }
+    b.into_str() ?? ""
+}
+
+pub fn Value.get(v: Value, key: str) -> Value needs { Host } {
+    if !v.ok() { return absent() }
+    Value { id: Host.get(v.id,key) }
+}
+pub fn Value.str(v: Value, key: str) -> str needs { Host } { v.get(key).string() }
+pub fn Value.set(v: Value, key: str, value: Value) needs { Host } {
+    if v.ok() { let _ = Host.set(v.id,key,value.id) }
+}
+pub fn Value.put(v: Value, key: str, s: str) needs { Host } { v.set(key,text(s)) }
+pub fn Value.remove(v: Value, key: str) needs { Host } {
+    if v.ok() { let _ = Host.remove(v.id,key) }
+}
+priv fn ids(args: Vec<Value>) -> Vec<u32> {
+    let raw = []
+    for arg in args { raw.push(arg.id) }
+    raw
+}
+pub fn Value.call(v: Value, key: str, args: Vec<Value>) -> Value needs { Host } {
+    if !v.ok() { return absent() }
+    Value { id: Host.call(v.id,key,ids(args)) }
+}
+pub fn Value.attempt(v: Value, key: str, args: Vec<Value>) -> bool needs { Host } {
+    v.ok() && Host.try_call(v.id,key,ids(args)) != 0
+}
+pub fn Value.on(v: Value, name: str, tag: u32, context: u32) needs { Host } {
+    v.run("on",[text(name),later(tag,context)])
+}
+pub fn Value.then(v: Value, good: u32, bad: u32, context: u32) needs { Host } {
+    v.run("then",[callback(good,context),callback(bad,context)])
+}
+pub fn Value.run(v: Value, key: str, args: Vec<Value>) needs { Host } { let _ = v.call(key,args) }
+pub fn Value.create(v: Value, args: Vec<Value>) -> Value needs { Host } {
+    if !v.ok() { return absent() }
+    Value { id: Host.create(v.id,ids(args)) }
+}
+pub fn create(name: str, args: Vec<Value>) -> Value needs { Host } { global().get(name).create(args) }
+pub fn list(values: Vec<Value>) -> Value needs { Host } {
+    let v = create("Array",[])
+    for item in values { v.run("push",[item]) }
+    v
+}
+pub fn string_list(values: Vec<str>) -> Value needs { Host } {
+    let v = create("Array",[])
+    for item in values { v.run("push",[text(item)]) }
+    v
+}
+pub fn object() -> Value needs { Host } { create("Object",[]) }
+pub fn document() -> Value needs { Host } { global().get("document") }
+pub fn Value.query(v: Value, selector: str) -> Value needs { Host } { v.call("querySelector",[text(selector)]) }
+pub fn query(selector: str) -> Value needs { Host } { document().query(selector) }
+pub fn element(id: str) -> Value needs { Host } { document().call("getElementById",[text(id)]) }
+pub fn Value.attribute(v: Value,key: str) -> str needs { Host } { v.call("getAttribute",[text(key)]).string() }
+pub fn Value.attr(v: Value,key: str, value: str) needs { Host } { v.run("setAttribute",[text(key),text(value)]) }
+pub fn Value.closest(v: Value, selector: str) -> Value needs { Host } { v.call("closest",[text(selector)]) }
+pub fn Value.listen(v: Value, name: str, tag: u32, context: u32) needs { Host } {
+    v.run("addEventListener",[text(name),callback(tag,context)])
+}
+pub fn decode(json: str) -> Value needs { Host } { global().get("JSON").call("parse",[text(json)]) }
+pub fn encode(v: Value) -> str needs { Host } { global().get("JSON").call("stringify",[v]).string() }
+pub fn now() -> i64 needs { Host } { global().get("Date").call("now",[]).int() }
+pub fn timer(tag: u32, context: u32, ms: i64) -> i64 needs { Host } {
+    global().call("setTimeout",[callback(tag,context),int(ms)]).int()
+}
+pub fn clear(id: i64) needs { Host } { if id != 0 { global().run("clearTimeout",[int(id)]) } }

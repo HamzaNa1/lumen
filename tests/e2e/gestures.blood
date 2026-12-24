@@ -1,0 +1,174 @@
+namespace qa
+
+priv const SHOW_TOTAL:str = "internal:role=button[name=\"Show total duration\"s]"
+priv const SHOW_REMAINING:str = "internal:role=button[name=\"Show remaining time\"s]"
+
+priv fn bounds(mut d:pw.Driver, p:pw.Page, css:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.visible(p,css)?
+    d.evaluate(p,pw.dom(css).method("getBoundingClientRect",[]).method("toJSON",[]))?
+}
+
+priv fn center(mut d:pw.Driver, p:pw.Page, css:str) -> (i64,i64) needs { std.sys.Clock } fails { wire.Error } {
+    let area = bounds(mut d,p,css)?
+    ((number(area,"x")+number(area,"width")/2.0).round().to_i64(),(number(area,"y")+number(area,"height")/2.0).round().to_i64())
+}
+
+priv fn gesture_clicks(mut d:pw.Driver, p:pw.Page, x:i64, y:i64) needs { std.sys.Clock } fails { wire.Error } {
+    d.mouse(p,x,y,1)?
+    wait_video(mut d,p,"paused","true")?
+    d.key(p,"Space")?
+    wait_video(mut d,p,"paused","false")?
+    check(d.evaluate(p,pw.document().get("activeElement").get("tagName"))? == "\"BODY\"","Clicking the video stole keyboard focus.")?
+    probe_browser(mut d,p,"pauses")?
+    for yes in [true,false] {
+        let start = playback_seconds(mut d,p)?
+        d.mouse(p,x,y,2)?
+        fullscreen(mut d,p,yes)?
+        let end = pw.deadline(pw.TIMEOUT)
+        while playback_seconds(mut d,p)? <= start+0.5 { pending(end,"uninterrupted fullscreen transition")? }
+        d.attribute_is(p,"video","data-pauses","0")?
+    }
+    probe_browser(mut d,p,"frames")?
+    d.attribute_is(p,"video","data-measured","true")?
+    pause_video(mut d,p)?
+}
+
+priv fn volume_controls(mut d:pw.Driver, p:pw.Page, x:i64, y:i64) needs { std.sys.Clock } fails { wire.Error } {
+    volume_is(mut d,p,100,false)?
+    for _i in 0..2 { d.key(p,"ArrowDown")? }
+    volume_is(mut d,p,90,false)?
+    d.key(p,"ArrowUp")?
+    volume_is(mut d,p,95,false)?
+    d.key(p,"m")?
+    volume_is(mut d,p,95,true)?
+    d.visible(p,pw.button("Unmute"))?
+    d.key(p,"m")?
+    volume_is(mut d,p,95,false)?
+    d.visible(p,pw.button("Mute"))?
+    d.key(p,"m")?
+    volume_is(mut d,p,95,true)?
+    d.key(p,"ArrowUp")?
+    volume_is(mut d,p,100,false)?
+    let slider = pw.role("slider","Volume")
+    d.focus(p,slider)?
+    d.key(p,"Home")?
+    volume_is(mut d,p,0,true)?
+    d.key(p,"m")?
+    volume_is(mut d,p,5,false)?
+    d.blur(p,slider)?
+    d.key(p,"ArrowDown")?
+    volume_is(mut d,p,0,true)?
+    d.key(p,"ArrowUp")?
+    volume_is(mut d,p,5,false)?
+    d.pointer(p,x,y)?
+    d.wheel(p,0,-100)?
+    d.wheel(p,0,-100)?
+    volume_is(mut d,p,15,false)?
+    d.wheel(p,0,100)?
+    volume_is(mut d,p,10,false)?
+    probe_browser(mut d,p,"wheel")?
+    volume_is(mut d,p,15,false)?
+    d.wheel(p,120,0)?
+    d.fire(p,pw.global(),pw.construct("WheelEvent",["\"wheel\"",r#"{"deltaY":-100,"ctrlKey":true,"bubbles":true,"cancelable":true}"#]))?
+    volume_is(mut d,p,15,false)?
+}
+
+priv fn paused_step(mut d:pw.Driver, p:pw.Page, direction:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let frames = (playback_seconds(mut d,p)?-10.0)*24.0*direction.to_f64()
+        if frames >= 0.45 && video_property(mut d,p,"seeking")? == "false" && video_property(mut d,p,"paused")? == "true" {
+            check(frames <= 1.55,"Frame step landed $frames frames away.")?
+            return
+        }
+        pending(end,"frame step $direction")?
+    }
+}
+
+priv fn paused_timeline(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    seek_start(mut d,p)?
+    d.key(p,"ArrowRight")?
+    wait_position(mut d,p,10.0,0.001)?
+    d.key(p,".")?
+    paused_step(mut d,p,1)?
+    d.key(p,",")?
+    d.key(p,",")?
+    paused_step(mut d,p,-1)?
+    d.key(p,"ArrowUp")?
+    volume_is(mut d,p,15,false)?
+    let duration = std.num.parse_f64(video_property(mut d,p,"duration")?) ?? 0.0
+    let total = client.clock(duration.floor().to_i64())
+    d.text_like(p,SHOW_TOTAL,"^-[0-9]+:[0-9]{2}$")?
+    check(d.inner(p,SHOW_TOTAL)? != "-$total","Elapsed time was missing from the remaining time.")?
+    d.click(p,SHOW_TOTAL)?
+    d.text_is(p,SHOW_REMAINING,total)?
+    d.focus(p,SHOW_REMAINING)?
+    d.key(p,"Space")?
+    d.text_like(p,SHOW_TOTAL,"^-[0-9]+:[0-9]{2}$")?
+    wait_video(mut d,p,"paused","true")?
+    d.blur(p,SHOW_TOTAL)?
+}
+
+priv fn hidden_seconds(mut d:pw.Driver, p:pw.Page) -> f64 needs { std.sys.Clock } fails { wire.Error } {
+    let value = d.attribute(p,".media-player-timeline input[type=range]","aria-valuenow")?
+    std.num.parse_f64(value) ?? { fail wire.bad("No position on hidden timeline.") }
+}
+
+priv fn idle_controls(mut d:pw.Driver, p:pw.Page, x:i64, y:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let controls = ".media-player.controls-visible"
+    d.activate(p,"Playback settings")?
+    let panel = ".media-player-settings-panel"
+    let (a,b) = center(mut d,p,panel)?
+    d.pointer(p,a,b)?
+    d.wheel(p,0,-100)?
+    volume_is(mut d,p,15,false)?
+    d.pointer(p,x,y)?
+    d.activate(p,"Resume playback")?
+    wait_video(mut d,p,"paused","false")?
+    d.attribute_is(p,MEDIA_PLAYER,"data-status","ready")?
+    probe_browser(mut d,p,"pointer")?
+    d.pointer(p,x+5,y)?
+    let move_end = pw.deadline(pw.TIMEOUT)
+    while d.evaluate(p,pw.global().get("__lumenPointer"))? != "${x+5}" { pending(move_end,"pointer movement before idle")? }
+    d.pause_time(p,4000)?
+    d.exact_count(p,controls,0)?
+    d.exact_count(p,".media-player-header[inert],.media-player-console[inert]",2)?
+    d.wheel(p,0,-100)?
+    volume_is(mut d,p,20,false)?
+    d.visible(p,controls)?
+    d.advance(p,4000,true)?
+    d.exact_count(p,controls,0)?
+    d.key(p,"m")?
+    volume_is(mut d,p,20,true)?
+    d.visible(p,controls)?
+    d.pointer(p,x+10,y)?
+    d.hidden(p,panel)?
+    d.advance(p,4000,true)?
+    d.exact_count(p,controls,0)?
+    let start = hidden_seconds(mut d,p)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while hidden_seconds(mut d,p)? <= start { pending(end,"timeline to advance while hidden")? }
+    d.key(p,"Space")?
+    wait_video(mut d,p,"paused","true")?
+    d.pointer(p,x+15,y)?
+    d.visible(p,controls)?
+    let area = bounds(mut d,p,".media-player-timeline .media-slider-indicator")?
+    d.visible(p,".media-player-timeline .media-slider-thumb")?
+    check(number(area,"width") > 0.0,"Revealing the controls lost the progress indicator.")?
+}
+
+priv fn browser_gestures(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let p = open_browser(mut d,lab,lab.config.project)?
+    d.clock(p)?
+    sign_in(mut d,p,ADMIN,false)?
+    open_movie(mut d,lab,p,movies)?
+    d.exact_count(p,pw.button("Episodes"),0)?
+    let (x,y) = center(mut d,p,".media-player")?
+    gesture_clicks(mut d,p,x,y)?
+    volume_controls(mut d,p,x,y)?
+    paused_timeline(mut d,p)?
+    idle_controls(mut d,p,x,y)?
+    d.close(p.context)?
+}

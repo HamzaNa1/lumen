@@ -1,0 +1,31 @@
+namespace client
+
+@derive(std.Json)
+pub struct Conversion {
+    video: str
+    audio: str
+    format: str = "mp4"
+}
+
+pub fn Conversion.query(plan: Conversion, start: f64, track: i64) -> str {
+    let at = std.text.fmt_f64_fixed(start,3)
+    "transcode=1&video=${plan.video}&audio=${plan.audio}&format=${plan.format}&start=$at&audioIndex=$track"
+}
+
+pub fn Conversion.description(plan: Conversion) -> str {
+    if plan.video == "copy" && plan.audio == "copy" { return "Repackaging" }
+    let audio = match plan.audio { "copy" => "original audio", "aac" => "AAC", "opus" => "Opus", _ => std.text.ascii_upper_str(plan.audio) }
+    if plan.video == "none" || plan.video == "copy" { return "Converting audio to $audio" }
+    let video = if plan.video == "h264" { "H.264" } else { std.text.ascii_upper_str(plan.video) }
+    "Converting to $video and $audio"
+}
+
+test "playback diagnostics describe the media streams requested from the server" {
+    let audio = Conversion {video:"copy",audio:"aac"}
+    assert(audio.query(12.125,2) == "transcode=1&video=copy&audio=aac&format=mp4&start=12.125&audioIndex=2")
+    assert(audio.description() == "Converting audio to AAC")
+    let copy = Conversion {video:"copy",audio:"copy"}
+    assert(copy.description() == "Repackaging")
+    let video = Conversion {video:"vp8",audio:"opus",format:"webm"}
+    assert(video.description() == "Converting to VP8 and Opus")
+}

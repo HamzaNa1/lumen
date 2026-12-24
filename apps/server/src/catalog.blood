@@ -1,0 +1,262 @@
+namespace server
+
+priv const AVAILABLE: str = """
+    r.is_enabled AND coalesce(rs.is_available,1) AND coalesce(av.is_available,1)
+"""
+
+priv const SOURCE_JOINS: str = """
+    FROM catalog_item_sources cs JOIN media_sources ms ON ms.id=cs.source_id
+    JOIN library_roots r ON r.id=ms.root_id
+    LEFT JOIN library_root_states rs ON rs.root_id=r.id
+    LEFT JOIN media_source_availability av ON av.source_id=ms.id
+"""
+
+priv fn playable(item: str) -> str {
+    """
+    EXISTS(SELECT 1 $SOURCE_JOINS JOIN tracks t ON t.source_id=ms.id AND t.library_id=$item.library_id
+      WHERE cs.item_id=$item.id AND ms.library_id=$item.library_id AND $AVAILABLE)
+    """
+}
+
+priv const COMPLETED: str = """
+    CASE WHEN i.kind='season' THEN
+        EXISTS(SELECT 1 FROM catalog_items e WHERE e.parent_id=i.id AND e.kind='episode' AND e.library_id=i.library_id)
+        AND NOT EXISTS(SELECT 1 FROM catalog_items e LEFT JOIN item_watch_states ew ON ew.item_id=e.id AND ew.user_id=?1
+          WHERE e.parent_id=i.id AND e.library_id=i.library_id AND e.kind='episode' AND coalesce(ew.completed,0)=0)
+        ELSE coalesce(w.completed,0) END
+"""
+
+priv const PLACEMENT: str = """
+    CASE p.kind WHEN 'show' THEN p.id WHEN 'season' THEN g.id END AS show_id,
+    CASE p.kind WHEN 'show' THEN p.title WHEN 'season' THEN g.title END AS series_title,
+    CASE WHEN p.kind='season' THEN p.index_number END AS season_number,
+    CASE p.kind WHEN 'show' THEN p.year WHEN 'season' THEN coalesce(p.year,g.year) END AS season_year
+"""
+
+priv const ITEM_JOINS: str = """
+    FROM catalog_items i
+    LEFT JOIN item_watch_states w ON w.item_id=i.id AND w.user_id=?1
+    LEFT JOIN catalog_item_metadata m ON m.item_id=i.id
+    LEFT JOIN catalog_items p ON p.id=i.parent_id AND p.library_id=i.library_id
+    LEFT JOIN catalog_items g ON g.id=p.parent_id AND g.library_id=i.library_id AND g.kind='show'
+"""
+
+@derive(Copy)
+priv enum Cover { Poster, Backdrop, PosterOrStill, StillOrPoster, BackdropOrPoster }
+
+priv fn art_value(field: str, item: str, cover: Cover) -> str {
+    let roles = match cover {
+        .Poster => "'poster'",
+        .Backdrop => "'backdrop'",
+        .PosterOrStill | .StillOrPoster => "'poster','still'",
+        .BackdropOrPoster => "'backdrop','poster'"
+    }
+    let order = if cover is .StillOrPoster { "DESC" } else { "ASC" }
+    """
+       (SELECT a.$field FROM catalog_item_artwork ca JOIN artwork a ON a.id=ca.artwork_id
+       WHERE ca.item_id=$item AND ca.role IN ($roles) ORDER BY ca.role $order LIMIT 1)
+    """
+}
+
+priv fn artwork_column(field: str, home: bool) -> str {
+    if !home { return art_value(field,"i.id",.PosterOrStill) }
+    let own = art_value(field,"i.id",.StillOrPoster)
+    let show = art_value(field,"CASE WHEN p.kind='show' THEN p.id ELSE g.id END",.BackdropOrPoster)
+    "coalesce($own,CASE WHEN i.kind='episode' THEN $show END)"
+}
+
+priv fn cards(home: bool) -> str {
+    let poster = artwork_column("id",home)
+    let hash = artwork_column("content_hash",home)
+    """
+        i.id,i.library_id,i.parent_id,i.title,i.kind,i.year,i.duration_seconds,i.index_number,i.index_number_end,
+        coalesce(i.index_number_end,i.index_number) AS last_number,
+        $PLACEMENT,$COMPLETED AS completed,CASE WHEN w.completed THEN NULL ELSE w.position_seconds END AS resume,
+        $poster AS art,$hash AS revision
+    """
+}
+
+priv fn card(row: db.Row) -> str {
+    let duration:Option<i64> = if row.has("duration_seconds") { .Some(row.int("duration_seconds") * 1000) } else { .None }
+    let value = std.json.encode(wire.CatalogItem {
+        id:row.get("id"),libraryId:row.get("library_id"),parentId:row.optional_string("parent_id"),
+        title:row.get("title"),kind:row.get("kind"),year:row.optional_int("year"),durationMs:duration,
+        indexNumber:row.optional_int("index_number"),indexNumberEnd:row.optional_int("index_number_end"),
+        artworkId:row.optional_string("art"),artworkRevision:row.optional_string("revision"),
+        completed:row.flag("completed"),resumePositionSeconds:row.optional_int("resume"),
+        seriesTitle:row.optional_string("series_title"),seasonNumber:row.optional_int("season_number")
+    })
+    if row.has("rating_sort") { value = wire.extend(value,"\"communityRating\":${row.raw("community_rating")}") }
+    if row.has("new_flag") { value = wire.extend(value,"\"isNew\":${row.flag("new_flag")}") }
+    value
+}
+
+priv fn episodes(conn: db.Connection, uid: str, shows: Vec<str>) -> Vec<db.Row> needs { db.Native } fails { wire.Error } {
+    if shows.is_empty() { return [] }
+    conn.rows("""
+        SELECT ${cards(false)} $ITEM_JOINS
+        WHERE i.kind='episode' AND (p.id IN (SELECT value FROM json_each(?2)) OR g.id IN (SELECT value FROM json_each(?2)))
+        ORDER BY show_id,coalesce(p.index_number,0),i.index_number,last_number,i.sort_title,i.id
+    """,[uid.clone(),std.json.encode(shows)])?
+}
+
+priv fn neighbor(rows: Vec<db.Row>, index: u64, step: i64) -> u64 {
+    if index >= rows.len() { return std.u64.MAX }
+    let current = rows[index]
+    let i = index.to_i64() + step
+    while i >= 0 && i < rows.len().to_i64() {
+        let other = rows[i.to_u64()]
+        if current.get("show_id") != other.get("show_id") { break }
+        if current.int("season_number") != other.int("season_number") || !other.has("index_number") || !current.has("index_number")
+            || (step < 0 && other.int("index_number") < current.int("index_number"))
+            || (step > 0 && other.int("last_number") > current.int("last_number")) { return i.to_u64() }
+        i += step
+    }
+    std.u64.MAX
+}
+
+priv fn plain_at(rows: Vec<db.Row>, i: u64) -> str {
+    if i < rows.len() { card(rows[i]) } else { "null" }
+}
+
+priv fn placed(row: db.Row, value: str, series: Vec<db.Row>) -> str {
+    if row.get("kind") != "episode" || !row.has("show_id") { return value.clone() }
+    let index = 0u64
+    while index < series.len() && series[index].get("id") != row.get("id") { index += 1 }
+    let previous = plain_at(series,neighbor(series,index,-1))
+    let next = plain_at(series,neighbor(series,index,1))
+    wire.extend(value,"""
+        "placement":{"show":{"id":${row.json("show_id")},"title":${row.json("series_title")}},
+          "seasonNumber":${row.raw("season_number")},"seasonYear":${row.raw("season_year")},"previous":$previous,"next":$next}
+    """)
+}
+
+priv fn placed_at(series: Vec<db.Row>, i: u64) -> str {
+    if i < series.len() { placed(series[i],card(series[i]),series) } else { "null" }
+}
+
+priv fn show_ids(rows: Vec<db.Row>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in rows {
+        if row.get("kind") == "episode" && row.has("show_id") && !ids.contains(row.get("show_id")) { ids.push(row.get("show_id")) }
+    }
+    ids
+}
+
+priv fn render_cards(conn: db.Connection, uid: str, rows: Vec<db.Row>) -> Vec<str> needs { db.Native } fails { wire.Error } {
+    let series = episodes(conn,uid,show_ids(rows))?
+    let list = []
+    for row in rows { list.push(placed(row,card(row),series)) }
+    list
+}
+
+priv fn offset_of(r: net.Request) -> i64 fails { wire.Error } {
+    if !r.has("cursor") { return 0 }
+    let raw = std.enc.base64_decode_vec(r.param("cursor"),.UrlNoPad) ?? { fail wire.bad("Invalid cursor") }
+    let value = std.num.parse_i64_bytes(raw) ?? { fail wire.bad("Invalid cursor") }
+    if value < 0 || value > wire.MAX_INT-100 { fail wire.bad("Invalid cursor") }
+    value
+}
+
+priv fn page(move items: Vec<str>, limit: i64, offset: i64, extra: str) -> net.Response {
+    let cursor = "null"
+    if items.len() > limit.to_u64() {
+        let _ = items.pop() ?? ""
+        cursor = wire.quote(std.enc.base64_str("${offset+limit}",.UrlNoPad))
+    }
+    net.json("{\"items\":${wire.array(items)},\"nextCursor\":$cursor$extra}")
+}
+
+priv fn library_scope(conn: db.Connection, r: net.Request, s: Session, now: i64) -> str needs { db.Native } fails { wire.Error } {
+    if !r.has("libraryId") { return std.json.encode(accessible(conn,s,now)?) }
+    let lib = r.param("libraryId")
+    if !wire.uuid(lib) { fail wire.bad("Invalid library ID") }
+    s.require(conn,lib,"library:read",now)?
+    wire.array([wire.quote(lib)])
+}
+
+priv fn browse_param(r: net.Request, key: str, allowed: Vec<str>) -> str fails { wire.Error } {
+    if !r.has(key) { return allowed[0].clone() }
+    let v = r.param(key)
+    if !allowed.contains(v) { fail wire.bad("Invalid $key") }
+    v
+}
+
+priv fn list_items(r: net.Request, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    let limit = r.limit()?
+    let offset = offset_of(r)?
+    let scope = library_scope(conn,r,s,now)?
+    if scope == "[]" { return page([],limit,offset,"") }
+    let sort = browse_param(r,"sort",["title","year","rating","added"])?
+    let order = browse_param(r,"direction",["asc","desc"])?
+    let watch = browse_param(r,"watch",["all","unwatched"])?
+    let available = browse_param(r,"availability",["all","available","unavailable"])?
+    let column = match sort { "year" => "i.year", "rating" => "m.community_rating", "added" => "i.added_at_ms", _ => "i.sort_title" }
+    let select = if sort == "rating" { ",1 AS rating_sort,m.community_rating" } else { "" }
+    let genre = r.param("genre")
+    let filters = "i.library_id IN (SELECT value FROM json_each(?2)) AND i.parent_id IS NULL"
+    let args: Vec<str> = [s.user.id.clone(),scope.clone(),"${limit+1}","$offset"]
+    if !genre.is_empty() {
+        filters.push(" AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(m.genres_json) THEN m.genres_json ELSE '[]' END) j WHERE j.type='text' AND trim(j.value)=trim(?5) COLLATE NOCASE)")
+        args.push(genre)
+    }
+    let episodes_of = """
+        FROM catalog_items e JOIN catalog_items ep ON ep.id=e.parent_id AND ep.library_id=e.library_id
+        WHERE e.library_id=i.library_id AND e.kind='episode' AND (ep.id=i.id OR (ep.kind='season' AND ep.parent_id=i.id))
+    """
+    if watch == "unwatched" {
+        filters.push("""
+            AND CASE WHEN i.kind='show' THEN NOT EXISTS (SELECT 1 $episodes_of)
+              OR EXISTS(SELECT 1 $episodes_of AND NOT EXISTS(SELECT 1 FROM item_watch_states ew WHERE ew.item_id=e.id AND ew.user_id=?1 AND ew.completed))
+            ELSE coalesce(w.completed,0)=0 END
+        """)
+    }
+    if available != "all" {
+        let flag = wire.bit(available=="available")
+        filters.push("""
+            AND (CASE WHEN i.kind='show' THEN EXISTS (SELECT 1 $episodes_of AND ${playable("e")})
+            ELSE ${playable("i")} END)=$flag
+        """)
+    }
+    let rows = conn.rows("""
+        SELECT ${cards(false)}$select $ITEM_JOINS WHERE $filters
+        ORDER BY $column $order NULLS LAST,i.sort_title,i.id LIMIT ?3 OFFSET ?4
+    """,args)?
+    let extra = ""
+    if offset == 0 && (r.has("sort") || r.has("direction") || r.has("genre") || r.has("availability") || r.has("watch")) {
+        let genres = conn.values("""
+            SELECT min(trim(j.value)) FROM catalog_items i JOIN catalog_item_metadata m ON m.item_id=i.id,
+                json_each(CASE WHEN json_valid(m.genres_json) THEN m.genres_json ELSE '[]' END) j
+            WHERE i.library_id IN (SELECT value FROM json_each(?)) AND i.parent_id IS NULL AND j.type='text' AND trim(j.value)<>''
+            GROUP BY trim(j.value) COLLATE NOCASE ORDER BY trim(j.value) COLLATE NOCASE
+        """,[scope])?
+        extra = ",\"genres\":${std.json.encode(genres)}"
+    }
+    page(render_cards(conn,s.user.id,rows)?,limit,offset,extra)
+}
+
+priv fn search_items(r: net.Request, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    let q = r.param("q")
+    if q.trim().is_empty() || wire.text_length(q)>500 { fail wire.bad("Invalid search text") }
+    let limit = r.limit()?
+    let offset = offset_of(r)?
+    let scope = library_scope(conn,r,s,now)?
+    let terms: Vec<str> = []
+    for term in q.split_whitespace() { terms.push("\"${term.replace("\"","\"\"")}\"*") }
+    let query = std.text.join(terms," AND ")
+    let rows = conn.rows("""
+        SELECT ${cards(false)} $ITEM_JOINS JOIN catalog_item_fts ON catalog_item_fts.item_id=i.id
+        WHERE catalog_item_fts MATCH ?2 AND i.library_id IN (SELECT value FROM json_each(?3))
+        ORDER BY bm25(catalog_item_fts),i.sort_title,i.id LIMIT ?4 OFFSET ?5
+    """,[s.user.id.clone(),query.clone(),scope.clone(),"${limit+1}","$offset"])?
+    if !rows.is_empty() { return page(render_cards(conn,s.user.id,rows)?,limit,offset,"") }
+    let old = conn.values("""
+        SELECT json_object('entityType',entity_type,'entityId',entity_id,'title',title,'subtitle',nullif(subtitle,''),'rank',bm25(catalog_fts))
+        FROM catalog_fts WHERE catalog_fts MATCH ?1 AND
+        (CASE entity_type WHEN 'artist' THEN (SELECT library_id FROM artists WHERE id=entity_id)
+           WHEN 'album' THEN (SELECT library_id FROM albums WHERE id=entity_id)
+           WHEN 'track' THEN (SELECT library_id FROM tracks WHERE id=entity_id) END) IN (SELECT value FROM json_each(?2))
+        ORDER BY bm25(catalog_fts),entity_type,entity_id LIMIT ?3 OFFSET ?4
+    """,[query,scope,"${limit+1}","$offset"])?
+    page(move old,limit,offset,"")
+}

@@ -1,0 +1,138 @@
+namespace build
+
+priv fn screen_tests(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock } fails { wire.Error } {
+    if !host.linux() || host.env("LUMEN_TEST_WINDOW_MANAGER") != "openbox" {
+        run_tests(args)?
+        return
+    }
+    let wm = std.sys.spawn_io(std.sys.command("openbox"),std.sys.SpawnOptions {
+        stdin:.Null, stdout:.Null, stderr:.Inherit, own_group:true, reset_sigpipe:true
+    }) ?? { fail wire.bad("Cannot start Openbox.") }
+    defer wm.abort()
+    let stop = std.sys.Clock.now()+5000000000
+    loop {
+        if (wm.try_wait() ?? .None).is_some() { fail wire.bad("Openbox stopped.") }
+        if host.capture(["xprop","-root","_NET_SUPPORTING_WM_CHECK"])?.contains("window id") { break }
+        if std.sys.Clock.now() >= stop { fail wire.bad("Openbox did not become ready.") }
+    }
+    run_tests(args)?
+}
+
+priv fn append_env(key:str, entry:str) needs { std.sys.Env,std.sys.Fs } fails { wire.Error } {
+    let path = host.env(key)
+    if entry.contains("\n") || entry.contains("\r") || path.is_empty() { fail wire.bad("Invalid workflow environment.") }
+    let fd = std.sys.Fs.open(path,.Append) ?? { fail wire.internal("Cannot open $key.") }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd,"$entry\n") ?? { fail wire.internal("Cannot update $key.") }
+}
+
+priv fn windows_media() needs { Hash,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random } fails { wire.Error } {
+    if !host.windows() { fail wire.bad("Windows FFmpeg is only required by the Windows test runner.") }
+    let name = "ffmpeg-9.0.2-essentials_build"
+    let path = "out/$name.7z"
+    checked_archive("https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/$name.7z",path,
+        "4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077")?
+    host.run(["7z","x","-y","-bso0",path,"-oout"])?
+    let directory = std.path.resolve("out/$name/bin") ?? { fail wire.bad("Missing FFmpeg distribution.") }
+    for tool in ["ffmpeg.exe","ffprobe.exe"] {
+        let _ = host.capture([std.path.join(directory,tool),"-hide_banner","-version"])?
+    }
+    append_env("GITHUB_PATH",directory)?
+}
+
+priv fn certificates(list:str) -> Vec<str> {
+    let entries:Vec<str> = []
+    for line in list.split("\n") {
+        let path = line.trim()
+        if path.len() > 2 && path.starts_with("\"") && path.ends_with("\"") {
+            entries.push(path[1..path.len()-1].clone())
+        }
+    }
+    entries
+}
+
+priv fn install_identity() needs { std.sys.Env,std.sys.Random,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    if !host.macos() { fail wire.bad("Release signing requires macOS.") }
+    let cert = std.enc.base64_decode_vec(host.env("CERTIFICATE").trim(),.Standard) ?? { fail wire.bad("Invalid signing certificate.") }
+    if cert.is_empty() { fail wire.bad("No release certificate supplied.") }
+    let dir = runner_dir()?
+    let key = "$dir/lumen-${host.suffix()?}.keychain-db"
+    let secret = (std.sys.Random.bytes(32) ?? { fail wire.internal("Cannot generate a keychain password.") })
+    let password = std.enc.hex_str(secret)
+    let filename = "$dir/lumen-${host.suffix()?}.p12"
+    host.write(filename,cert)?
+    defer { std.sys.Fs.remove(filename) ?? () }
+    let existing = certificates(host.capture(["security","list-keychains","-d","user"])?)
+    if existing.is_empty() { fail wire.bad("Cannot read the existing keychain search list.") }
+    let _ = host.capture(["security","create-keychain","-p",password.clone(),key.clone()])?
+    errdefer { let _ = host.capture(["security","delete-keychain",key.clone()]) ?? "" }
+    let _ = host.capture(["security","set-keychain-settings",key.clone()])?
+    let _ = host.capture(["security","unlock-keychain","-p",password.clone(),key.clone()])?
+    let _ = host.capture(["security","import",filename.clone(),"-k",key.clone(),"-P",host.env("PASSWORD"),"-T","/usr/bin/codesign"])?
+    let _ = host.capture(["security","set-key-partition-list","-S","apple-tool:,apple:","-s","-k",password,key.clone()])?
+    let add:Vec<str> = ["security","list-keychains","-d","user","-s",key.clone()]
+    add.append_move(move existing)
+    host.run(add)?
+    if !host.capture(["security","find-identity","-p","codesigning",key.clone()])?.contains(CERTIFICATE) {
+        fail wire.bad("The supplied certificate does not match the desktop signing identity.")
+    }
+    append_env("GITHUB_ENV","LUMEN_MACOS_KEYCHAIN=$key")?
+}
+
+priv fn remove_identity() needs { std.sys.Env,std.sys.Process } fails { wire.Error } {
+    let path = host.env("LUMEN_MACOS_KEYCHAIN")
+    if !host.macos() || path.is_empty() { return }
+    let dir = runner_dir()?
+    if !path.starts_with("$dir/lumen-") || !path.ends_with(".keychain-db") || path[dir.len()+1..].contains("/") {
+        fail wire.bad("Cannot remove a keychain outside the release staging directory.")
+    }
+    host.run(["security","delete-keychain",path])?
+}
+
+priv fn crash_reports() needs { std.sys.Process,std.sys.Env,std.sys.Fs } fails { wire.Error } {
+    if !host.macos() { return }
+    let target = "test-results/native-crashes"
+    host.ensure_dir(target)?
+    for dir in ["${host.env("HOME")}/Library/Logs/DiagnosticReports","/Library/Logs/DiagnosticReports"] {
+        let entries = std.sys.Fs.list(dir) ?? { continue }
+        for item in entries {
+            let name = item.name
+            if item.kind == .File && (name.starts_with("Electron") || name.starts_with("Lumen")) &&
+                (name.ends_with(".ips") || name.ends_with(".crash")) {
+                host.copy_file("$dir/$name","$target/$name")?
+            }
+        }
+    }
+    host.write("$target/displays.txt",host.capture(["system_profiler","SPDisplaysDataType"])?)?
+}
+
+priv fn snapshot_version(base:str, run:str) -> str fails { wire.Error } {
+    let n = std.num.parse_u64(run) ?? 0
+    if n == 0 || run != "$n" || !wire.valid_release(base,true) { fail wire.bad("Invalid test build identifiers.") }
+    let pieces = base.split("-")[0].split(".")
+    let patch = std.num.parse_u64(pieces[2]) ?? { fail wire.bad("Missing version patch.") }
+    "${pieces[0]}.${pieces[1]}.${patch+1}-fullscreen.$run"
+}
+
+priv fn test_installers() needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Stdio,Hash } fails { wire.Error } {
+    if !host.windows() { fail wire.bad("Test installers are built on Windows.") }
+    let version = snapshot_version(wire.DESKTOP_VERSION,host.env("GITHUB_RUN_ID"))?
+    verify_native(RESOURCES)?
+    npm_tool(["node","node_modules/electron-builder/cli.js","--win","--x64","--publish","never",
+        "--config.electronDist=node_modules/electron/dist","--config.extraMetadata.version=$version"])?
+    let sums = ""
+    for kind in ["Setup","Portable"] {
+        let file = "Lumen-$kind-$version.exe"
+        sums.push("${checksum("$BUNDLES/$file")?}  $file\n")
+    }
+    host.write("$BUNDLES/SHA256SUMS.txt",sums)?
+    let info = "Version: $version\nCommit: ${host.env("GITHUB_SHA")}\nBranch: ${host.env("GITHUB_REF_NAME")}\n"
+    host.write("$BUNDLES/build-info.txt",info)?
+    let file = host.env("GITHUB_STEP_SUMMARY")
+    if !file.is_empty() { host.write(file,info)? }
+}
+
+test "Windows test installers carry a unique version without changing the product version" {
+    assert snapshot_version("1.2.9-rc.2","99877")? == "1.2.10-fullscreen.99877"
+    assert (try snapshot_version("1.2.3","../../")) is .Err(_)
+}

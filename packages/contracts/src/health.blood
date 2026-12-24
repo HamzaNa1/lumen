@@ -1,0 +1,94 @@
+namespace wire
+
+@derive(std.Json, Copy)
+pub struct ScanStats {
+    discovered: i64
+    new: i64
+    changed: i64
+    moved: i64
+    unchanged: i64
+    skipped: i64
+    missing: i64
+    probesEnqueued: i64
+}
+
+pub fn ScanStats.empty(probes: i64) -> ScanStats {
+    ScanStats {
+        discovered:0, new:0, changed:0, moved:0,
+        unchanged:0, skipped:0, missing:0, probesEnqueued:probes
+    }
+}
+
+pub fn ScanStats.valid(s: ScanStats) -> bool {
+    for n in [s.discovered,s.new,s.changed,s.moved,s.unchanged,s.skipped,s.missing,s.probesEnqueued] {
+        if n < 0 || n > MAX_INT { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+pub struct FolderHealth {
+    library: str
+    path: str
+    enabled: bool
+    isAvailable: Option<bool>
+    lastSeenAtMs: Option<i64>
+    unavailableReason: Option<str>
+    lastCheckAtMs: Option<i64>
+    lastSuccessfulCheckAtMs: Option<i64>
+}
+
+@derive(std.Json)
+pub struct ScanHealth {
+    library: str
+    id: str
+    incompleteFolders: Option<i64>
+    origin: Option<str>
+    mode: str
+    status: str
+    createdAtMs: i64
+    finishedAtMs: Option<i64>
+    stats: Option<ScanStats>
+}
+
+@derive(std.Json)
+pub struct ActivePlayback {
+    key: i64
+    viewer: str
+    device: str
+    platform: str
+    title: str
+    state: str
+    lastSeenAtMs: i64
+}
+
+@derive(std.Json)
+pub struct ConnectedDevice {
+    id: str
+    viewer: str
+    device: str
+    platform: str
+    lastSeenAtMs: i64
+}
+
+@derive(std.Json)
+pub struct ServerHealth {
+    asOfMs: i64
+    checkIntervalMs: i64
+    watcher: Option<str>
+    folders: Vec<FolderHealth>
+    moreFolders: bool
+    scans: Vec<ScanHealth>
+    playback: Vec<ActivePlayback>
+    morePlayback: bool
+    devices: Vec<ConnectedDevice>
+}
+
+pub fn health(body: str) -> Option<ServerHealth> {
+    let report = std.json.decode<ServerHealth>(body) ?? { return .None }
+    if report.asOfMs < 0 || report.asOfMs > MAX_INT { return .None }
+    for scan in report.scans {
+        if scan.stats is .Some(stats) && !stats.valid() { return .None }
+    }
+    .Some(move report)
+}

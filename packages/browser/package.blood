@@ -1,0 +1,8 @@
+Package {
+    name: "js"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["js_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

@@ -1,0 +1,44 @@
+namespace stream
+
+priv fn audio_transport() -> std.bytes.Bytes {
+    let packet = std.bytes.Bytes.new()
+    let prefix: Vec<u8> = [0x47,0x41,0,0x30,161,0]
+    packet.push_bytes(prefix)
+    packet.resize(166,0xff)
+    let pes: Vec<u8> = [0,0,1,0xc0,0,16,0x80,0x80,5,0x21,0,1,0,1]
+    packet.push_bytes(pes)
+    let adts: Vec<u8> = [255,241,76,128,1,31,252,1]
+    packet.push_bytes(adts)
+    packet
+}
+
+test "transport parsing bounds-checks every PES and ADTS length and detects damaged packets" {
+    let spec = Segment {index:0,duration:20,audio:true}
+    let data = audio_transport()
+    assert data.len() == PACKET
+    let out = fragment(data.view_of(),spec)?
+    assert std.bytes.find(out.view_of(),0,out.len(),"mdat") < out.len()
+    for n in 0..data.len() {
+        assert (try fragment(data.view_range(0,n),spec)).is_err()
+    }
+    for i in [0u64,1,3,4,166,167,168,169,170,171,173,174,175,177,179,180,181,182,183,184,185,186] {
+        let changed = audio_transport()
+        changed.set(i,if changed.byte(i) == 255 || i == 173 || i == 175 || i == 177 || i == 179 { 0 } else { 255 })
+        assert (try fragment(changed.view_of(),spec)).is_err()
+    }
+    let lost = audio_transport()
+    lost.push_bytes(data.view_of())
+    assert (try fragment(lost.view_of(),spec)).is_err()
+    lost.set(191,0x31)
+    assert (try fragment(lost.view_of(),spec)).is_ok()
+}
+
+test "a long film keeps a 64-bit time base across the transport timestamp wrap" {
+    assert relative(2200,WRAP-500) == 2700
+    let packet = audio_transport()
+    let spec = Segment {index:47000,duration:20,audio:true,initialize:false}
+    let output = fragment(packet.view_of(),spec)?
+    let tfdt = std.bytes.find(output.view_of(),0,output.len(),"tfdt")
+    assert tfdt < output.len() && output.byte(tfdt+4) == 1
+    assert std.bytes.load_u64_be(output.view_of(),tfdt+8) == sound_block(47000*wire.PIECE_MS).to_u64()*1024
+}

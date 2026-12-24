@@ -1,0 +1,59 @@
+namespace cli_test
+
+priv fn preflight(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    for tag in ["v0.0.5","v0.0.6+server","v9.0.0+desktop","v0.0.8-rc.1+server"] { let _ = r.git(["tag",tag.clone()])? }
+    r.write("response","")?
+    let env:Vec<str> = ["GITHUB_REF=refs/heads/main","DEFAULT_BRANCH=main","GITHUB_OUTPUT=response"]
+    let plan:Vec<str> = ["release","preflight","server","0.0.7"]
+    let _ = r.tool(plan,env,false)?
+    let out = host.read("${r.dir}/response")?
+    check(out.contains("previous-tag=v0.0.6+server") && out.contains("tag=v0.0.7+server"),out)?
+    let _ = r.tool(plan,["GITHUB_REF=refs/heads/other","DEFAULT_BRANCH=main","GITHUB_OUTPUT=response"],true)?
+    let _ = r.git(["tag","v0.0.7+server"])?
+    let _ = r.tool(plan,env,true)?
+    let _ = r.tool(["release","promotion-check","server","0.0.5"],[],true)?
+    let _ = r.tool(["release","promotion-check","server","0.0.7"],[],false)?
+}
+
+priv fn version_cli(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let head = r.git(["rev-parse","HEAD"])?
+    for v in ["1","01.0.0","1.0.0-01","1.0.0+meta","../bad","1.0.0;echo bad",""] {
+        let _ = r.tool(["version","set","server",v.clone()],[],true)?
+    }
+    check(r.git(["status","--porcelain"])?.is_empty(),"Invalid version left changes.")?
+    for file in ["apps/server/package.json","apps/desktop/package.json","workspace.blood","packages/contracts/src/server_version.blood","apps/desktop/package-lock.json"] {
+        let old = host.read("${r.dir}/$file")?
+        r.write(file,"$old\n")?
+        let reason = r.tool(["version","set","server","0.0.8"],[],true)?
+        check(reason.contains("Commit or stash"),"Dirty $file was ignored. $reason")?
+        r.write(file,old)?
+    }
+    check(r.git(["rev-parse","HEAD"])? == head,"Invalid version command changed HEAD.")?
+    let _ = r.tool(["version","check","server","0.0.9"],[],true)?
+    r.write("unrelated.txt","keep staged")?
+    let _ = r.git(["add","unrelated.txt"])?
+    let _ = r.tool(["version","set","server","0.0.8"],[],false)?
+    let files = r.git(["show","--format=","--name-only","HEAD"])?
+    check(files == "apps/server/package.json\npackages/contracts/src/server_version.blood",files)?
+    let _ = r.tool(["version","check","desktop","0.0.7"],[],false)?
+    let _ = r.tool(["version","set","desktop","0.0.9-rc.1"],[],false)?
+    check(r.git(["log","-1","--format=%s"])? == "chore: release desktop 0.0.9-rc.1","Wrong release title.")?
+    check(r.git(["diff","--cached","--name-only"])? == "unrelated.txt","Staged work was disturbed.")?
+    let lock = host.read("${r.dir}/apps/desktop/package-lock.json")?
+    r.write("apps/desktop/package-lock.json",lock.replace("0.0.9-rc.1","0.0.8"))?
+    let _ = r.tool(["version","check","desktop","0.0.9-rc.1"],[],true)?
+    r.write("apps/desktop/package-lock.json",lock)?
+    let _ = r.tool(["version","check","server","0.0.8"],[],false)?
+}
+
+priv fn changes(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let base = r.git(["rev-parse","HEAD"])?
+    let sha = r.commit("apps/desktop/main/watch.blood","Desktop only")?
+    let selected = r.tool(["changes"],["GITHUB_EVENT_NAME=pull_request","CI_BASE_SHA=$base","CI_HEAD_SHA=$sha"],false)?
+    check(selected.ends_with("products=desktop"),selected)?
+    let shared = r.commit("packages/contracts/src/items.blood","Shared data")?
+    let both = r.tool(["changes"],["GITHUB_EVENT_NAME=pull_request","CI_BASE_SHA=$base","CI_HEAD_SHA=$shared"],false)?
+    check(both.ends_with("products=server,desktop"),both)?
+    let missing = r.tool(["changes"],["GITHUB_EVENT_NAME=pull_request","CI_BASE_SHA=0000000000000000000000000000000000000000","CI_HEAD_SHA=$shared"],false)?
+    check(missing.ends_with("products=server,desktop"),missing)?
+}

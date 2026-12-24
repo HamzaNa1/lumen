@@ -1,0 +1,85 @@
+namespace qa
+
+priv fn at(value:str, path:str) -> str {
+    let v = value.trim()
+    if path.is_empty() { return v }
+    for k in path.split(".") {
+        if v.starts_with("[") {
+            let i = std.num.parse_u64(k) ?? { return "" }
+            let items = wire.elements(v)
+            if i >= items.len() { return "" }
+            v = items[i].clone()
+        } else {
+            if !wire.has(v,k) { return "" }
+            v = wire.field(v,k)
+        }
+    }
+    v
+}
+
+priv fn number(value:str, path:str) -> f64 {
+    std.num.parse_f64(at(value,path)) ?? -1.0
+}
+
+priv fn close_to(value:f64, expected:f64, delta:f64) -> bool {
+    value > expected-delta && value < expected+delta
+}
+
+priv fn includes(input:str, wanted:str) -> bool {
+    let value = input.trim()
+    let expected = wanted.trim()
+    if value == expected { return true }
+    if expected.starts_with("{") {
+        if !value.starts_with("{") { return false }
+        for k in wire.fields(expected) {
+            if !wire.has(value,k) || !includes(wire.field(value,k),wire.field(expected,k)) { return false }
+        }
+        return true
+    }
+    if expected.starts_with("[") {
+        if !value.starts_with("[") { return false }
+        let left = wire.elements(value)
+        let right = wire.elements(expected)
+        if left.len() != right.len() { return false }
+        for i in 0..left.len() { if !includes(left[i],right[i]) { return false } }
+        return true
+    }
+    if (try std.num.parse_f64(expected)) is .Ok(n) {
+        if (try std.num.parse_f64(value)) is .Ok(actual) { return n == actual }
+    }
+    false
+}
+
+priv fn expect_json(actual:str, expected:str) fails { wire.Error } {
+    if !wire.valid_json(expected) || !includes(actual,expected) { fail wire.bad("Response did not contain $expected.") }
+}
+
+priv fn found(items:str, key:str, value:str) -> str fails { wire.Error } {
+    for row in wire.elements(items) { if wire.text(row,key) == value { return row.clone() } }
+    fail wire.bad("No $key equal to $value among ${wire.elements(items).len()} entries.")
+}
+
+priv fn only(items:str) -> str fails { wire.Error } {
+    let rows = wire.elements(items)
+    check(rows.len() == 1,"Expected a single record, received ${rows.len()}.")?
+    rows[0].clone()
+}
+
+priv fn id_of(row:str) -> str fails { wire.Error } {
+    let id = wire.text(row,"id")
+    check(!id.is_empty(),"Missing id.")?
+    id
+}
+
+priv fn pending(until:u64, what:str) needs { std.sys.Clock } fails { wire.Error } {
+    if std.sys.Clock.now() >= until { fail wire.bad("Timed out waiting for $what.") }
+}
+
+priv fn uuid() -> str needs { std.sys.Random } fails { wire.Error } {
+    let raw = std.enc.hex_str(std.sys.Random.bytes(16) ?? { fail wire.internal("Cannot generate a fixture id.") })
+    "${raw[0..8]}-${raw[8..12]}-4${raw[13..16]}-a${raw[17..20]}-${raw[20..32]}"
+}
+
+priv fn move_path(from:str, to:str) needs { std.sys.Fs } fails { wire.Error } {
+    std.sys.Fs.rename(from,to) ?? { fail wire.internal("Could not rename fixture $from.") }
+}

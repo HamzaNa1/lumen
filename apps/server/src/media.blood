@@ -1,0 +1,93 @@
+namespace server
+
+priv struct Media {
+    session: str
+    user: str
+    device: str
+    track: str
+    source: str
+    library: str
+    path: str
+    size: i64
+    modified: i64
+    mime: str
+    jelly: bool = false
+    download: bool = false
+    preload: bool = false
+}
+
+priv fn media_for(row: db.Row, session: str, download: bool) -> Media needs { std.sys.Fs } fails { wire.Error } {
+    let file = asset_path(row.get("root_path"),row.get("absolute_path"))?
+    let track = row.get("id")
+    let preload = !download && row.has("active_track_id") && row.get("active_track_id") != track
+    Media { session: session.clone(), user: row.get("user_id"), device: row.get("device_id"), track,
+        source: row.get("source_id"), library: row.get("library_id"), mime: wire.media_type(file),path: file,
+        size: row.int("file_size_bytes"), modified: row.int("modified_at_ms"), download, preload }
+}
+
+priv fn authorize_grant(conn: db.Connection, token: str, track: str, now: i64) -> Media needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    if token.is_empty() { fail wire.unauthorized() }
+    if !wire.uuid(track) || token.len() > 1024 { fail wire.missing() }
+    let hash = db.digest(token)?
+    let select = """
+        SELECT t.id,t.source_id,t.library_id,ms.absolute_path,ms.file_size_bytes,ms.modified_at_ms,r.path AS root_path,
+            x.id AS session,x.user_id,x.device_id
+    """
+    let live = """
+        JOIN users u ON u.id=x.user_id JOIN devices d ON d.id=x.device_id AND d.user_id=u.id
+        WHERE t.id=?2 AND d.revoked_at_ms IS NULL AND u.is_active AND x.expires_at_ms>?1 AND $CAN_PLAY
+        AND $AVAILABLE AND ms.file_size_bytes IS NOT NULL
+    """
+    let session = conn.find("""
+        $select,x.active_track_id $TRACK_SOURCE JOIN playback_grants pg ON pg.track_id=t.id
+        JOIN playback_sessions x ON x.id=pg.session_id $live
+        AND x.grant_token_hash=?3 AND x.closed_at_ms IS NULL AND pg.expires_at_ms>?1
+    """,["$now",track.clone(),hash.clone()])?
+    if session is .Some(row) { return media_for(row,row.get("session"),false)? }
+    let row = conn.one("""
+        $select $TRACK_SOURCE JOIN download_grants x ON x.track_id=t.id $live
+        AND x.token_hash=?3 AND x.revoked_at_ms IS NULL AND (u.role='admin' OR u.can_download)
+    """,["$now",track.clone(),hash])?
+    media_for(row,"download:${row.get("session")}",true)?
+}
+
+priv fn media_request(r: net.Request) -> bool {
+    if (r.method != "GET" && r.method != "HEAD") || !r.path.starts_with("/api/v1/media/") || r.at(3).is_empty() { return false }
+    if r.path == "/api/v1/media/${r.at(3)}" { return true }
+    if r.at(4) == "subtitles" && r.parts.len() == 6 { return r.path == "/api/v1/media/${r.at(3)}/subtitles/${r.at(5)}" }
+    r.parts.len() >= 6 && r.path.starts_with("/api/v1/media/${r.at(3)}/adaptive/") && !r.path.contains("//")
+}
+
+priv fn media_route(mut r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { std.sys.Process, std.sys.Clock, db.Native, std.sys.Fs, net.Http } fails { wire.Error } {
+    if !media_request(r) { fail wire.missing() }
+    let key = client_key(r,cfg)
+    let retry = shared(r,|mut state| enter_peer(mut state,key,now))
+    if retry > 0 { return limited(retry) }
+    let setup = true
+    let owner = ""
+    let session = ""
+    defer { if setup { end_media(r,key,owner,session) } }
+    let grant = bearer(r)
+    if grant.is_empty() || r.at(4) == "subtitles" { grant = r.param("grant") }
+    let media = authorize_grant(conn,grant,r.at(3),now)?
+    let wait = shared(r,|mut state| enter_grant(mut state,media,now))
+    if wait > 0 { return limited(wait) }
+    owner = media.user.clone()
+    session = media.session.clone()
+    r.session = session.clone()
+    if r.at(4) == "subtitles" { return serve_subtitle(r,cfg,conn,media,grant,now)? }
+    if r.param("transcode") == "1" || r.at(4) == "adaptive" {
+        if media.download { fail wire.bad("Downloads keep the original file") }
+        if media.preload { fail wire.bad("Only the item a session plays can be converted") }
+        setup = false
+        end_media(r,key,owner,session)
+        if r.at(4).is_empty() { return convert(r,conn,cfg,media,grant)? }
+        return adaptive_route(r,cfg,conn,media,grant)?
+    }
+    if !r.at(4).is_empty() { fail wire.missing() }
+    let res = net.Response { mime: media.mime.clone(), cache: "private, max-age=0, must-revalidate" }
+    res.add("X-Request-Id",r.request_id)
+    setup = false
+    end_media(r,key,owner,session)
+    net.file(r,media.path,move res,media.size,media.modified)?
+}

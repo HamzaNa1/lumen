@@ -1,0 +1,30 @@
+namespace pw
+
+pub struct Capture {
+    context:str
+    browser:str
+    tracing:str
+    output:str
+    stopped:bool = false
+}
+
+pub fn Driver.start_capture(mut d:Driver, browser:str, context:str) needs { std.sys.Clock } fails { wire.Error } {
+    let tracing = guid(d.info(context),"tracing")
+    let _ = d.call(tracing,"tracingStart",r#"{"snapshotDom":true,"snapshotAria":true,"screencast":true}"#)?
+    let _ = d.call(tracing,"tracingStartChunk","{}")?
+    let output = "${d.trace_dir}/trace-${d.captures.len()}.zip"
+    d.captures.push(Capture {browser:browser.clone(),context:context.clone(),tracing,output})
+}
+
+pub fn Driver.stop_captures(mut d:Driver, id:str) needs { std.sys.Clock } fails { wire.Error } {
+    for index in 0..d.captures.len() {
+        let c = d.captures[index].clone()
+        if c.stopped || (!id.is_empty() && c.browser != id && c.context != id) { continue }
+        d.captures[index].stopped = true
+        let result = d.call(c.tracing,"tracingStopChunk",r#"{"mode":"archive"}"#)?
+        let file = guid(result,"artifact")
+        let _ = d.call(file,"saveAs","{\"path\":${wire.quote(c.output)}}")?
+        let _ = d.call(file,"delete","{}")?
+        let _ = d.call(c.tracing,"tracingStop","{}")?
+    }
+}

@@ -1,0 +1,129 @@
+namespace stream
+
+priv const WRAP: i64 = 8589934592
+priv const PACKET: u64 = 188
+
+@derive(Copy)
+priv struct Unit {
+    size: u32
+    key: bool
+    dts: i64
+    pts: i64
+}
+
+priv struct Track {
+    audio: bool
+    payload: std.bytes.Bytes = std.bytes.Bytes.new()
+    units: Vec<Unit> = []
+    sps: std.bytes.Bytes = std.bytes.Bytes.new()
+    pps: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn invalid() -> wire.Error { wire.bad("Invalid adaptive media segment.") }
+
+priv fn start_code(data: [u8], at: u64) -> u64 {
+    let code: [u8;3] = [0,0,1]
+    std.bytes.find(data,at,data.len(),code)
+}
+
+// The server puts one H.264 access unit in each video PES. Convert Annex B
+// start codes to AVC lengths and carry parameter sets in the sample description.
+priv fn picture(mut t: Track, data: [u8], dts: i64, pts: i64) fails { wire.Error } {
+    let before = t.payload.len()
+    let key = false
+    let picture = false
+    let at = start_code(data,0)
+    let count = 0u64
+    while at < data.len() {
+        let start = at+3
+        if start >= data.len() { fail invalid() }
+        at = start_code(data,start)
+        let end = at
+        while end > start && data[end-1] == 0 { end -= 1 }
+        count += 1
+        if end <= start || count > 4096 || data[start]&128 != 0 { fail invalid() }
+        let kind = data[start]&31
+        if kind == 7 || kind == 8 {
+            if end-start > 65535 { fail invalid() }
+            if kind == 7 && t.sps.is_empty() { t.sps.push_bytes(data[start..end]) }
+            else if kind == 8 && t.pps.is_empty() { t.pps.push_bytes(data[start..end]) }
+            continue
+        }
+        if kind == 9 { continue }
+        if kind == 1 || kind == 5 { picture = true }
+        if kind == 5 { key = true }
+        t.payload.push_u32_be((end-start).to_u32())
+        t.payload.push_bytes(data[start..end])
+    }
+    if !picture || (t.units.is_empty() && !key) || t.units.len() >= 4096 { fail invalid() }
+    t.units.push(Unit { size:(t.payload.len()-before).to_u32(),key,dts,pts })
+}
+
+priv fn sound(mut t: Track, data: [u8], pts: i64) fails { wire.Error } {
+    let at = 0u64
+    let now = pts
+    while at < data.len() {
+        if at+7 > data.len() || data[at] != 255 || data[at+1]&0xf6 != 0xf0 || data[at+6]&3 != 0 { fail invalid() }
+        let frame = ((data[at+3]&3).to_u64()<<11) | (data[at+4].to_u64()<<3) | (data[at+5]>>5).to_u64()
+        let header = if data[at+1]&1 == 1 { 7u64 } else { 9u64 }
+        let channels = ((data[at+2]&1)<<2) | (data[at+3]>>6)
+        if data[at+2]&0xfc != 0x4c || channels != 2 || frame <= header || at+frame > data.len() || t.units.len() >= 512 { fail invalid() }
+        t.payload.push_bytes(data[at+header..at+frame])
+        t.units.push(Unit {size:(frame-header).to_u32(),key:true,dts:now,pts:now})
+        at += frame
+        now = (now+1920)%WRAP
+    }
+}
+
+priv fn timestamp(data: [u8], offset: u64) -> i64 fails { wire.Error } {
+    if offset+5 > data.len() || data[offset]&1 == 0 || data[offset+2]&1 == 0 || data[offset+4]&1 == 0 { fail invalid() }
+    ((data[offset]&14).to_i64()<<29) | (data[offset+1].to_i64()<<22) | ((data[offset+2]>>1).to_i64()<<15) |
+        (data[offset+3].to_i64()<<7) | (data[offset+4]>>1).to_i64()
+}
+
+priv fn parse_pes(mut t: Track, packet: [u8]) fails { wire.Error } {
+    if packet.len() < 15 || packet[0] != 0 || packet[1] != 0 || packet[2] != 1 || packet[7]&0x80 == 0 { fail invalid() }
+    let count = std.bytes.load_u16_be(packet,4).to_u64()
+    let start = 9+packet[8].to_u64()
+    let end = if count == 0 { packet.len() } else { count+6 }
+    if start < 14 || start >= end || end > packet.len() { fail invalid() }
+    let pts = timestamp(packet,9)?
+    if t.audio { sound(mut t,packet[start..end],pts)?; return }
+    let dts = if packet[7]&0x40 != 0 { timestamp(packet,14)? } else { pts }
+    picture(mut t,packet[start..end],dts,pts)?
+}
+
+priv fn elementary(data: [u8], audio: bool) -> Track fails { wire.Error } {
+    if data.is_empty() || data.len() > 16777216 || data.len()%PACKET != 0 { fail invalid() }
+    let out = Track {audio}
+    let packet = std.bytes.Bytes.new()
+    let selected = 8192u16
+    let continuity = 0u8
+    for i in 0..data.len()/PACKET {
+        let at = i*PACKET
+        if data[at] != 0x47 || data[at+1]&0x80 != 0 { fail invalid() }
+        let control = data[at+3]
+        if control&16 == 0 { continue }
+        let pid = ((data[at+1]&31).to_u16()<<8)|data[at+2].to_u16()
+        let start = at+4+if control&32 == 0 { 0u64 } else { data[at+4].to_u64()+1 }
+        let end = at+PACKET
+        if start >= end { fail invalid() }
+        let first = data[at+1]&64 != 0
+        if selected == 8192 && first && start+4 <= end && data[start] == 0 && data[start+1] == 0 && data[start+2] == 1 {
+            let code = data[start+3]
+            if (audio && code&0xe0 == 0xc0) || (!audio && code&0xf0 == 0xe0) { selected = pid; continuity = control&15 }
+        }
+        if selected != pid { continue }
+        if control&0xc0 != 0 || control&15 != continuity { fail invalid() }
+        continuity = (continuity+1)&15
+        if first && !packet.is_empty() {
+            parse_pes(mut out,packet.view_of())?
+            packet.clear()
+        }
+        packet.push_bytes(data[start..end])
+    }
+    if packet.is_empty() { fail invalid() }
+    parse_pes(mut out,packet.view_of())?
+    if out.units.is_empty() || (!audio && (out.sps.len() < 4 || out.pps.is_empty())) { fail invalid() }
+    out
+}

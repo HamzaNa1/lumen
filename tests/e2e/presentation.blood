@@ -1,0 +1,233 @@
+namespace qa
+
+priv extern service Screen {
+    fn memory_usage(handle:u64, @ptr mut counts:[u64], size:u32) -> i32 = "K32GetProcessMemoryInfo"
+    fn open_pipe(@ptr path:[u16], access:u32, share:u32, attributes:u64, mode:u32, flags:u32, template:u64) -> u64 = "CreateFileW"
+    fn pending_pipe(pipe:u64, data:u64, size:u32, read:u64, mut available:u32, remaining:u64) -> i32 = "PeekNamedPipe"
+    fn read_pipe(pipe:u64, @ptr mut data:[u8], size:u32, mut read:u32, async_request:u64) -> i32 = "ReadFile"
+    fn write_pipe(pipe:u64, @ptr data:[u8], size:u32, mut written:u32, async_request:u64) -> i32 = "WriteFile"
+    fn process(access:u32, inherit:i32, pid:u32) -> u64 = "OpenProcess"
+    fn times(handle:u64, mut start:u64, mut end:u64, mut kernel:u64, mut user:u64) -> i32 = "GetProcessTimes"
+    fn close_process(handle:u64) -> i32 = "CloseHandle"
+    fn dpi(value:i64) -> i64 = "SetThreadDpiAwarenessContext"
+    fn rect(window:u64,@ptr mut data:[i32]) -> i32 = "GetWindowRect"
+    fn front() -> u64 = "GetForegroundWindow"
+    fn shell() -> u64 = "GetShellWindow"
+    fn focus(window:u64) -> i32 = "SetForegroundWindow"
+    fn pid(window:u64,mut id:u32) -> u32 = "GetWindowThreadProcessId"
+    fn show(window:u64, mode:i32) -> i32 = "ShowWindow"
+    fn minimized(window:u64) -> i32 = "IsIconic"
+    fn extent(axis:i32) -> i32 = "GetSystemMetrics"
+    fn mouse(@ptr mut xy:[i32]) -> i32 = "GetCursorPos"
+    fn cursor(x:i32, y:i32) -> i32 = "SetCursorPos"
+    fn input(count:u32,@ptr event:[u32],size:i32) -> u32 = "SendInput"
+    fn create(extra:u32,@ptr kind:[u16],@ptr name:[u16],style:u32,x:i32,y:i32,w:i32,h:i32,
+        parent:u64,menu:u64,module:u64,options:u64) -> u64 = "CreateWindowExW"
+    fn destroy(window:u64) -> i32 = "DestroyWindow"
+    fn peek(@ptr mut event:[u64],window:u64,first:u32,last:u32,remove:u32) -> i32 = "PeekMessageW"
+    fn translate(@ptr event:[u64]) -> i32 = "TranslateMessage"
+    fn dispatch(@ptr event:[u64]) -> i64 = "DispatchMessageW"
+    fn dc(window:u64) -> u64 = "GetDC"
+    fn release(window:u64,context:u64) -> i32 = "ReleaseDC"
+    fn memory(dc:u64) -> u64 = "CreateCompatibleDC"
+    fn bitmap(dc:u64,w:i32,h:i32) -> u64 = "CreateCompatibleBitmap"
+    fn select(dc:u64,object:u64) -> u64 = "SelectObject"
+    fn discard(object:u64) -> i32 = "DeleteObject"
+    fn close(dc:u64) -> i32 = "DeleteDC"
+    fn blit(dest:u64,x:i32,y:i32,w:i32,h:i32,source:u64,sx:i32,sy:i32,rop:u32) -> i32 = "BitBlt"
+    fn pixels(dc:u64,bitmap:u64,start:u32,lines:u32,@ptr mut buffer:[u8],@ptr mut format:[i32],usage:u32) -> i32 = "GetDIBits"
+    fn preview(dest:u64,source:u64,mut thumbnail:u64) -> i32 = "DwmRegisterThumbnail"
+    fn position(thumbnail:u64,@ptr properties:[u8]) -> i32 = "DwmUpdateThumbnailProperties"
+    fn unregister(thumbnail:u64) -> i32 = "DwmUnregisterThumbnail"
+    fn flush() -> i32 = "DwmFlush"
+}
+
+@derive(Copy)
+priv struct Area { x:i32,y:i32,w:i32,h:i32 }
+
+priv fn desktop_pixels(r:Area) -> std.bytes.Bytes needs { Screen } fails { wire.Error } {
+    check(r.w > 0 && r.h > 0 && r.w <= 16384 && r.h <= 16384,"Invalid screen capture size.")?
+    let screen = Screen.dc(0)
+    check(screen != 0,"Cannot read the Windows desktop.")?
+    defer { let _ = Screen.release(0,screen) }
+    let dc = Screen.memory(screen)
+    check(dc != 0,"Cannot allocate a screen capture context.")?
+    defer { let _ = Screen.close(dc) }
+    let bitmap = Screen.bitmap(screen,r.w,r.h)
+    check(bitmap != 0,"Cannot allocate the desktop bitmap.")?
+    defer { let _ = Screen.discard(bitmap) }
+    let previous = Screen.select(dc,bitmap)
+    check(previous != 0,"Cannot select the screen bitmap.")?
+    let ok = Screen.blit(dc,0,0,r.w,r.h,screen,r.x,r.y,0x00cc0020)
+    let _ = Screen.select(dc,previous)
+    check(ok != 0,"Cannot capture the Windows desktop.")?
+    let n = 4*r.w.to_u64()*r.h.to_u64()
+    let bytes = std.bytes.Bytes.zeroed(n)
+    let header:[i32;11] = [40,r.w,-r.h,0x00200001,0,0,0,0,0,0,0]
+    let lines = Screen.pixels(dc,bitmap,0,r.h.to_u32(),mut bytes.slice_mut(0,n),mut header,0)
+    check(lines == r.h,"Incomplete screen capture.")?
+    bytes
+}
+
+priv fn save_screen(bytes:std.bytes.Bytes, area:Area, path:str) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    host.write("$path.bgra",bytes.view_of())?
+    defer { host.remove_file("$path.bgra") ?? () }
+    ffmpeg(["-f","rawvideo","-pix_fmt","bgra","-s","${area.w}x${area.h}","-i","$path.bgra","-frames:v","1","-update","1"],"$path.png")?
+}
+
+priv fn pump_screen() needs { Screen } {
+    let msg:[u64;6] = [0;6]
+    while Screen.peek(mut msg,0,0,0,1) != 0 {
+        let _ = Screen.translate(msg)
+        let _ = Screen.dispatch(msg)
+    }
+    let _ = Screen.flush()
+}
+
+priv fn focus_window(window:u64) needs { Screen,std.sys.Clock } fails { wire.Error } {
+    let _ = Screen.show(window,9)
+    let _ = Screen.focus(window)
+    let end = pw.deadline(5000)
+    while Screen.minimized(window) != 0 || Screen.front() != window {
+        pending(end,"the test window to take focus")?
+        pump_screen()
+    }
+}
+
+priv fn capture_video(window:u64, path:str) needs { Screen,std.sys.Clock,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let end = pw.deadline(5000)
+    loop {
+        pump_screen()
+        let box:[i32;4] = [0;4]
+        check(Screen.rect(window,mut box) != 0,"Cannot read the native window bounds.")?
+        let r = Area {x:box[0],y:box[1],w:box[2]-box[0],h:box[3]-box[1]}
+        let shot = desktop_pixels(r)?
+        let count = signal.red_pixels(shot.view_of(),r.w.to_u64(),r.h.to_u64())
+        if count > 100 || std.sys.Clock.now() >= end {
+            save_screen(shot,r,path)?
+            check(count > 100,"Missing native video in $path.")?
+            return
+        }
+    }
+}
+
+priv fn foreground_shell() -> bool needs { Screen } {
+    let shell = 0u32
+    let current = 0u32
+    let _ = Screen.pid(Screen.shell(),mut shell)
+    let _ = Screen.pid(Screen.front(),mut current)
+    shell > 0 && current == shell
+}
+
+priv fn keyboard(scan:u32, up:bool) needs { Screen } fails { wire.Error } {
+    // INPUT is 40 bytes on Win64. The KEYBDINPUT union starts at byte 8.
+    let key:[u32;10] = [1,0,scan << 16,if up {10} else {8},0,0,0,0,0,0]
+    check(Screen.input(1,key,40) == 1,"Windows rejected a test keyboard event.")?
+}
+
+priv fn changed_pixels(a:[u8], b:[u8], r:Area) -> bool {
+    if a.len() != b.len() || a.len() != 4*r.w.to_u64()*r.h.to_u64() { return false }
+    let total = 0u64
+    let changed = 0u64
+    let y = r.h/4
+    while y < 3*r.h/4 {
+        let x = r.w/4
+        while x < 3*r.w/4 {
+            let at = (y*r.w+x).to_u64()*4
+            let diff = 0i64
+            for i in 0..3u64 {
+                let delta = a[at+i].to_i64()-b[at+i].to_i64()
+                diff += if delta < 0 { -delta } else { delta }
+            }
+            if diff > 48 { changed += 1 }
+            total += 1
+            x += 8
+        }
+        y += 8
+    }
+    total > 0 && changed*4 >= total
+}
+
+priv fn switch_window(r:Area, path:str) needs { Screen,std.sys.Fs,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let before = desktop_pixels(r)?
+    let after = std.bytes.Bytes.new()
+    {
+        keyboard(0x38,false)?
+        defer { keyboard(0x38,true) ?? () }
+        keyboard(0x0f,false)?
+        keyboard(0x0f,true)?
+        let end = pw.deadline(5000)
+        loop {
+            pending(end,"Alt+Tab to draw the window switcher")?
+            pump_screen()
+            if !foreground_shell() { continue }
+            after = desktop_pixels(r)?
+            if changed_pixels(before.view_of(),after.view_of(),r) { break }
+        }
+        keyboard(0x1c,false)?
+        keyboard(0x1c,true)?
+    }
+    if !path.is_empty() { save_screen(after,r,path)? }
+}
+
+priv fn native_presentation(window:u64, path:str) needs { Screen,std.sys.Clock,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let context = Screen.dpi(-4)
+    defer { if context != 0 { let _ = Screen.dpi(context) } }
+    let xy:[i32;2] = [0;2]
+    let reset = Screen.mouse(mut xy) != 0
+    defer {
+        if reset { let _ = Screen.cursor(xy[0],xy[1]) }
+        if foreground_shell() { keyboard(1,false) ?? (); keyboard(1,true) ?? () }
+    }
+    focus_window(window)?
+    capture_video(window,"$path/native-window")?
+    let _ = Screen.show(window,6)
+    let start = pw.deadline(5000)
+    while Screen.minimized(window) == 0 { pending(start,"minimize")?; pump_screen() }
+    focus_window(window)?
+    capture_video(window,"$path/native-restored")?
+    let size = Area {x:0,y:0,w:Screen.extent(0),h:Screen.extent(1)}
+    let kind:[u16;7] = [83,84,65,84,73,67,0]
+    let title:[u16;6] = [76,117,109,101,110,0]
+    let preview = Screen.create(0x40000,kind,title,0x90000000,(size.w-640)/2,(size.h-400)/2,640,400,0,0,0,0)
+    check(preview != 0,"Cannot create the thumbnail window.")?
+    defer { let _ = Screen.destroy(preview) }
+    focus_window(preview)?
+    let thumbnail = 0u64
+    check(Screen.preview(preview,window,mut thumbnail) == 0,"Cannot register the DWM thumbnail.")?
+    {
+        defer { let _ = Screen.unregister(thumbnail) }
+        // dwmapi.h packs both BOOLs after the single opacity byte.
+        let props = std.bytes.Bytes.zeroed(45)
+        props.put_u32_le(0,29)
+        props.put_u32_le(12,640)
+        props.put_u32_le(16,400)
+        props.set(36,255)
+        props.put_u32_le(37,1)
+        check(Screen.position(thumbnail,props.view_of()) == 0,"Cannot set the DWM thumbnail bounds.")?
+        capture_video(preview,"$path/native-thumbnail")?
+    }
+    focus_window(preview)?
+    focus_window(window)?
+    let _ = Screen.cursor(size.w-4,size.h-4)
+    switch_window(size,"$path/native-alt-tab")?
+    let switched = pw.deadline(5000)
+    while Screen.front() == 0 || Screen.front() == window || foreground_shell() {
+        pending(switched,"Alt+Tab to switch away from playback")?
+        pump_screen()
+    }
+    switch_window(size,"")?
+    let back = pw.deadline(5000)
+    while Screen.front() != window { pending(back,"Alt+Tab to return to playback")?; pump_screen() }
+    capture_video(window,"$path/native-after-alt-tab")?
+}
+
+priv fn verify_presentation(mut d:pw.Driver, app:pw.Desktop, path:str) needs { Screen,std.sys.Clock,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    if std.os.target() == std.os.Os.Windows {
+        let window = target_window(mut d,app)?
+        let hwnd = window.method("getNativeWindowHandle",[]).method("readBigUInt64LE",[]).method("toString",[])
+        let text = std.json.decode<str>(d.main_process(app.application,hwnd)?) ?? ""
+        let id = std.num.parse_u64(text) ?? { fail wire.bad("Cannot find the Electron HWND.") }
+        native_presentation(id,path)?
+    }
+}

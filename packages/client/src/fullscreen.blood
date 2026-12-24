@@ -1,0 +1,57 @@
+namespace client
+
+@derive(Copy)
+pub struct Fullscreen {
+    actual:bool = false
+    target:bool = false
+    observed:bool = false
+    latest:u32 = 0
+    busy:bool = false
+}
+
+pub fn Fullscreen.initialize(mut s:Fullscreen, enabled:bool) {
+    if !s.observed && s.latest == 0 { s.observe(enabled) }
+}
+
+pub fn Fullscreen.observe(mut s:Fullscreen, enabled:bool) {
+    s.observed = true
+    s.actual = enabled
+    if !s.busy { s.target = enabled }
+}
+
+pub fn Fullscreen.request(mut s:Fullscreen, id:u32) -> bool {
+    s.latest = id
+    s.target = !s.target
+    s.busy = true
+    s.target
+}
+
+pub fn Fullscreen.finish(mut s:Fullscreen, id:u32, result:Option<bool>) {
+    if id != s.latest || !s.busy { return }
+    s.busy = false
+    s.target = result ?? s.actual
+}
+
+test "fullscreen controls reverse pending requests and recover from denial or an external exit" {
+    let v = Fullscreen {}
+    assert v.request(1)
+    assert !v.request(2)
+    v.observe(true)
+    v.finish(1,.Some(true))
+    assert !v.target && v.busy
+    v.observe(false)
+    v.finish(2,.Some(false))
+    assert v.request(3)
+    v.finish(3,.Some(true))
+    assert !v.actual && !v.request(4)
+    v.finish(4,.Some(false))
+    assert v.request(5)
+    v.finish(5,.None)
+    assert v.request(6)
+    v.finish(6,.Some(true))
+    v.observe(true)
+    v.initialize(false)
+    assert v.actual
+    v.observe(false)
+    assert v.request(7)
+}

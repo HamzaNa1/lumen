@@ -1,0 +1,37 @@
+Workspace {
+    toolchain: "0.0.19"
+    members: [
+        "apps/desktop/main",
+        "apps/desktop/native",
+        "apps/desktop/preload",
+        "apps/server",
+        "apps/server/linux",
+        "apps/web",
+        "apps/web/worker",
+        "benchmarks",
+        "benchmarks/metrics",
+        "packages/app",
+        "packages/browser",
+        "packages/client",
+        "packages/contracts",
+        "packages/database",
+        "packages/host",
+        "packages/net",
+        "packages/stream",
+        "packages/texture",
+        "scripts",
+        "tests/cli",
+        "tests/driver",
+        "tests/e2e",
+        "tests/fixture",
+        "tests/installer",
+        "tests/loader",
+        "tests/selection",
+        "tests/service",
+        "tests/signal",
+        "tooling/browser",
+        "tooling/counterpart",
+        "tooling/electron",
+        "tooling/transport"
+    ]
+}

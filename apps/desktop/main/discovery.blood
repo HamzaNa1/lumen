@@ -1,0 +1,128 @@
+namespace desktop
+
+priv const FIND_BOUND: u32 = 41
+priv const FIND_PACKET: u32 = 42
+priv const FIND_DONE: u32 = 44
+priv const FIND_ERROR: u32 = 43
+
+priv struct Discovery {
+    id: u32 = 0
+    timer: i64 = 0
+    seen: Vec<str> = []
+    servers: Vec<str> = []
+}
+
+priv fn broadcasts() -> Vec<str> needs { js.Host } {
+    let result: Vec<str> = [wire.MULTICAST,"255.255.255.255"]
+    let interfaces = module("node:os").call("networkInterfaces",[])
+    let ips = js.global().get("Object").call("values",[interfaces]).call("flat",[])
+    for i in 0..ips.get("length").int() {
+        let item = ips.get("$i")
+        if item.str("family") != "IPv4" || item.get("internal").yes() { continue }
+        let addr = std.sys.Ipv4Addr.parse(item.str("address")) ?? { continue }
+        let netmask = std.sys.Ipv4Addr.parse(item.str("netmask")) ?? { continue }
+        let broadcast = std.sys.Ipv4Addr.from_bits(addr.addr | (netmask.addr ^ 4294967295)).text()
+        if !result.contains(broadcast) && result.len() < 32 { result.push(broadcast) }
+    }
+    result
+}
+
+priv fn probe_lan(mut s: State, origin: str, server: str) needs { js.Host } {
+    if s.discovery.seen.len() >= 16 { return }
+    let parsed = wire.parse_origin(origin) ?? { return }
+    if wire.host_scope(parsed.host) == "remote" || s.discovery.seen.contains(parsed.text()) { return }
+    s.discovery.seen.push(parsed.text())
+    let req = Http {call:s.discovery.id,origin:parsed.text(),stage:"discover",context:server.clone(),path:"/api/v1/server",limit:262144,timeout:1200}
+    http_send(mut s,req)
+}
+
+priv fn end_discovery(mut s: State) needs { js.Host } {
+    js.clear(s.discovery.timer)
+    js.roots().get("udp").run("close",[])
+    js.roots().remove("udp")
+    if s.discovery.id == 0 { return }
+    let data = wire.array(s.discovery.servers)
+    let id = s.discovery.id
+    s.discovery = Discovery {}
+    reply(mut s,id,200,data)
+}
+
+priv fn discovered(mut s: State, t: Http, data: str) needs { js.Host } {
+    if s.discovery.id != t.call || t.status != 200 || !wire.valid_json(data) { return }
+    let id = wire.text(data,"serverId")
+    let name = wire.text(data,"displayName")
+    if !wire.compatible_api(wire.text(data,"apiVersion")) || !wire.uuid(id) || name.is_empty() || name.len() > 512 || (!t.context.is_empty() && id != t.context) { return }
+    let parsed = wire.parse_origin(t.origin) ?? { return }
+    let scope = wire.host_scope(parsed.host)
+    let item = "{\"origin\":${wire.quote(t.origin)},\"serverId\":\"$id\",\"displayName\":${wire.quote(name)},\"scope\":\"$scope\"}"
+    if s.discovery.servers.find_index(|v| wire.text(v,"serverId") == id) is .Some(i) {
+        if scope == "local" { s.discovery.servers[i] = move item }
+    } else { s.discovery.servers.push(move item) }
+}
+
+priv fn discovery_port() -> i64 needs { js.Host } {
+    let v = env("LUMEN_E2E_DISCOVERY_PORT")
+    if v.is_empty() { return wire.DISCOVERY_PORT }
+    let port = std.num.parse_i64(v) ?? 0
+    if port < 1 || port > 65535 { 0 } else { port }
+}
+
+priv fn local_origins() -> Vec<str> needs { js.Host } {
+    let local = env("LUMEN_E2E_LOCAL_ORIGINS")
+    if local.is_empty() {
+        if discovery_port() == wire.DISCOVERY_PORT { return ["http://127.0.0.1:3210"] }
+        return []
+    }
+    let result:Vec<str> = []
+    if local != "off" { for target in local.split(",") { result.push(target.trim()) } }
+    result
+}
+
+priv fn udp_listen(key:str, first:u32, context:u32) needs { js.Host } {
+    let socket = module("node:dgram").call("createSocket",[js.text("udp4")])
+    js.roots().set(key,socket)
+    socket.on("listening",first,context)
+    socket.on("message",first+1,context)
+    socket.on("error",first+2,context)
+    let local = !env("LUMEN_E2E_DISCOVERY_PORT").is_empty()
+    socket.run("bind",[js.int(0),js.text(if local { "127.0.0.1" } else { "0.0.0.0" })])
+}
+
+priv fn udp_search(key:str) needs { js.Host } {
+    let socket = js.roots().get(key)
+    let targets:Vec<str> = if !env("LUMEN_E2E_DISCOVERY_PORT").is_empty() { ["127.0.0.1"] } else { broadcasts() }
+    socket.run("setBroadcast",[js.boolean(true)])
+    socket.run("setMulticastTTL",[js.int(1)])
+    for address in targets { socket.run("send",[js.text(wire.DISCOVERY),js.int(discovery_port()),js.text(address)]) }
+}
+
+priv fn udp_packet(args:js.Value) -> (str,str) needs { js.Host } fails { wire.Error } {
+    if args.get("0").get("length").int() > 2048 { fail wire.bad("Oversized discovery packet.") }
+    let data = args.get("0").call("toString",[]).string()
+    let port = wire.integer(data,"port")
+    let host = args.get("1").str("address")
+    let id = wire.text(data,"serverId")
+    if !wire.valid_json(data) || wire.text(data,"type") != "lumen.server" || wire.integer(data,"version") != 1
+        || !wire.uuid(id) || port < 1 || port > 65535 { fail wire.bad("Invalid discovery packet.") }
+    ("http://$host:$port",id)
+}
+
+priv fn discover(mut s:State, call:u32) needs { js.Host } {
+    end_discovery(mut s)
+    s.discovery = Discovery {id:call}
+    for target in local_origins() { probe_lan(mut s,target,"") }
+    if discovery_port() != 0 { udp_listen("udp",FIND_BOUND,call) }
+    else if s.discovery.seen.is_empty() { end_discovery(mut s); return }
+    s.discovery.timer = js.timer(FIND_DONE,call,1000)
+}
+
+
+priv fn discovery_event(mut s:State, tag:u32, id:u32, args:js.Value) needs { js.Host } {
+    if s.discovery.id != id { return }
+    if tag == FIND_BOUND { udp_search("udp") }
+    else if tag == FIND_PACKET {
+        let (origin,server) = udp_packet(args) ?? { return }
+        probe_lan(mut s,origin,server)
+    } else if tag == FIND_DONE { end_discovery(mut s) }
+    else if tag == FIND_ERROR { js.roots().get("udp").run("close",[]) }
+}

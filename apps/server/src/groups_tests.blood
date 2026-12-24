@@ -1,0 +1,45 @@
+namespace server
+
+test "a replacement socket inherits a held group but must report its own readiness" {
+    let h = Hub {
+        sockets: [
+            Peer { conn: 1,id: "a",sequence: 1,last: 0,ready: true },
+            Peer { conn: 2,id: "b",sequence: 2,last: 0,ready: true },
+            Peer { conn: 3,id: "c",sequence: 3,last: 0,ready: true },
+            Peer { conn: 4,id: "d",sequence: 0,last: 0,ready: true }
+        ],
+        rooms: [Room { id: "group",name: "Group",hash: "" }]
+    }
+    let connection = r#"{"clientId":"97ef9056-8601-46b0-ab35-58983f49f889","readiness":true,"resumeGroupId":"group"}"#
+    let s = Session { user: wire.User {id:"u",username:"abc",displayName:"Viewer",role:"viewer",isActive:true,createdAtMs:0,updatedAtMs:0},
+        session:"s",device:"d",expires:1000,renewed:false }
+    hello(mut h,0,s,"token",connection,0)
+    enter_group(mut h,0,0,0)
+    enter_group(mut h,1,0,0)
+    let play = wire.WatchCommand {kind:"play",item:"track",position:23.0}
+    assert group_action(mut h,0,play,Prepared {title:"Film"},300).is_empty()
+    ready_member(mut h.rooms[0],"a",321)
+    hello(mut h,2,s,"token",connection,330)
+    assert h.sockets[0].closing == wire.WATCH_REPLACED
+    assert h.rooms[0].rev == 1 && h.rooms[0].play.waitingFor.len() == 2
+    assert h.rooms[0].play.waitingFor.contains("c")
+    hello(mut h,3,s,"token",connection,335)
+    assert h.sockets[3].closing == wire.WATCH_REPLACED && h.sockets[2].closing == 0
+    ready_member(mut h.rooms[0],"b",350)
+    assert h.rooms[0].play.paused
+    ready_member(mut h.rooms[0],"c",355)
+    assert !h.rooms[0].play.paused && h.rooms[0].rev == 2
+    assert wire.watch_position(h.rooms[0].play,2355) == 25.0
+}
+
+test "adaptive video keeps the lowest rendition when no other one fits the link" {
+    let all = wire.qualities(720,0,true)
+    assert all.len() == 3 && all[0].height == 720
+    assert wire.qualities(1080,1550,true).len() == 1
+    assert wire.qualities(1080,1550,false).len() == 2
+    assert wire.qualities(200,40,false)[0].height == 360
+    assert wire.piece_count(8000) == 2 && wire.piece_count(8001) == 3
+    assert wire.piece_duration(8001,2) == 1
+    let list = playlist(8001,"360p","?grant=g")
+    assert list.ends_with("#EXTINF:0.001,\n360p/2.ts?grant=g\n#EXT-X-ENDLIST\n")
+}

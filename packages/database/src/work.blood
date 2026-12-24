@@ -1,0 +1,37 @@
+namespace db
+
+pub fn Connection.claim_scan(conn:Connection, now:i64) -> Option<Row> needs { Native } fails { wire.Error } {
+    conn.find("""
+        UPDATE scan_jobs SET status='running',attempts=attempts+1,locked_at_ms=?1,started_at_ms=?1,locked_by=?2
+        WHERE id=(SELECT j.id FROM scan_jobs j JOIN scan_runs r ON r.id=j.run_id
+          WHERE j.status='queued' AND r.status IN ('queued','running') AND j.available_at_ms<=?1
+            AND j.operation IN ('discover','probe','metadata')
+          ORDER BY j.priority DESC,j.available_at_ms,j.id LIMIT 1) AND status='queued'
+        RETURNING *
+    """,["$now",uuid()?])?
+}
+
+pub struct OutboxEvent {
+    aggregate: str
+    target: str
+    kind: str
+    payload: str
+}
+
+pub fn Connection.enqueue_event(conn:Connection, event:OutboxEvent, now:i64) -> str needs { Native } fails { wire.Error } {
+    let id = uuid()?
+    conn.run("""
+        INSERT INTO outbox_events(id,aggregate_type,aggregate_id,event_type,payload_json,available_at_ms,created_at_ms)
+        VALUES(?1,?2,?3,?4,?5,?6,?6)
+        """,[id.clone(),event.aggregate.clone(),event.target.clone(),event.kind.clone(),event.payload.clone(),"$now"])?
+    id
+}
+
+pub fn Connection.claim_event(conn:Connection, now:i64) -> Option<Row> needs { Native } fails { wire.Error } {
+    conn.find("""
+        UPDATE outbox_events SET status='processing',attempts=attempts+1,locked_at_ms=?1
+        WHERE id=(SELECT id FROM outbox_events WHERE status IN ('pending','failed') AND available_at_ms<=?1
+                  ORDER BY available_at_ms,created_at_ms,id LIMIT 1)
+        AND status IN ('pending','failed') RETURNING *
+        """,["$now"])?
+}

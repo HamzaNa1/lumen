@@ -1,0 +1,176 @@
+namespace desktop
+
+priv fn remove_entries(mut s: State, ids: Vec<str>, revoke: bool) -> bool needs { js.Host } {
+    if ids.is_empty() { return true }
+    if ids.contains(s.downloads.active) { stop_download(mut s) }
+    let old = s.downloads.entries.clone()
+    s.downloads.entries.retain(|d| !ids.contains(d.id))
+    if !persist_downloads(s.downloads) {
+        if revoke {
+            s.downloads.entries = move old
+            schedule_downloads(mut s)
+            return false
+        }
+        // Revocation and account removal are final. Fence a stale manifest in the grant store.
+        for id in ids { s.downloads.withdrawn.push(id.clone()) }
+    }
+    if !save_grants(s.downloads) { warn("Could not update the saved download grants.") }
+    for d in old {
+        if !ids.contains(d.id) { continue }
+        unpin_file(mut s,d.key,d.id)
+        if !d.next_key.is_empty() { unpin_file(mut s,d.next_key,d.id) }
+        let _ = delete_file(art_file(d.id))
+        if !revoke || d.connection != s.current.id || s.current.token.is_empty() { continue }
+        let target = target_ticket(d)
+        let request = download_request(s,"delete",.Delete,"/downloads/${target.id}","",d.id)
+        http_send(mut s,request)
+        if d.ticket.id != target.id {
+            let previous = download_request(s,"delete",.Delete,"/downloads/${d.ticket.id}","",d.id)
+            http_send(mut s,previous)
+        }
+    }
+    allow_growth(mut s)
+    emit_downloads(mut s)
+    true
+}
+
+priv fn remove_account_downloads(mut s: State, connection: str) needs { js.Host } {
+    let ids: Vec<str> = []
+    for d in s.downloads.entries { if d.connection == connection { ids.push(d.id.clone()) } }
+    s.downloads.shows.retain(|v| v.connectionId != connection)
+    s.downloads.outbox.retain(|v| v.connectionId != connection)
+    if !remove_entries(mut s,ids,false) { warn("Some files could not be removed from this device.") }
+    downloads_changed(mut s)
+}
+
+priv fn in_use(s: State, d: Download) -> bool {
+    !s.movie.ended && s.movie.item == d.item_id && s.current.id == d.connection
+}
+
+priv fn clean_downloads(mut s: State) needs { js.Host } {
+    if !s.downloads.loaded || s.quitting { return }
+    js.clear(s.downloads.retention)
+    let now = js.now()
+    let delay = 3600000i64
+    let ids: Vec<str> = []
+    for d in s.downloads.entries {
+        let due = client.due_at(s.downloads.settings,d.keep,d.watched,d.created,d.completed,d.opened)
+        if due == 0 { continue }
+        if due <= now {
+            if !in_use(s,d) { ids.push(d.id.clone()) }
+            else if delay > 5000 { delay = 5000 }
+        } else if due-now < delay { delay = due-now }
+    }
+    if !remove_entries(mut s,ids,true) { delay = 30000 }
+    s.downloads.retention = js.timer(DOWNLOAD_RETENTION,0,delay)
+}
+
+priv fn resume_download(mut d: Download, connected: bool) {
+    if d.completed != 0 && d.next.is_none() { return }
+    d.retry = 0
+    d.failures = 0
+    d.paused = false
+    if d.status == "failed" { d.renew = true }
+    d.reason = if connected { "" } else { WAIT_SERVER.clone() }
+    if d.completed == 0 { d.status = if connected { "queued" } else { "waiting" } }
+}
+
+priv fn edit_download(mut s:State, c:Call, i:u64, keep:js.Value) -> bool needs { js.Host } {
+    let old = s.downloads.entries[i].clone()
+    match c.name {
+        "downloads.pause" => {
+            if old.completed != 0 { return true }
+            s.downloads.entries[i].paused = true
+            s.downloads.entries[i].status = "paused"
+            s.downloads.entries[i].reason = ""
+        },
+        "downloads.resume" => resume_download(mut s.downloads.entries[i],!s.current.token.is_empty()),
+        "downloads.keep" => {
+            if !keep.same(js.boolean(keep.yes())) { reject_call(mut s,c.id,400,"Choose whether to keep this download."); return false }
+            s.downloads.entries[i].keep = keep.yes()
+        },
+        _ => { return false }
+    }
+    if !persist_downloads(s.downloads) {
+        s.downloads.entries[i] = move old
+        reject_call(mut s,c.id,507,"Could not save your download changes. Check disk space and permissions.")
+        return false
+    }
+    if c.name == "downloads.pause" {
+        if old.id == s.downloads.active { stop_download(mut s) }
+        save_media(mut s.store)
+        schedule_downloads(mut s)
+    } else if c.name == "downloads.keep" { clean_downloads(mut s) }
+    else { allow_growth(mut s) }
+    emit_downloads(mut s)
+    true
+}
+
+priv fn save_budget(mut s: State, c: Call, patch: str) needs { js.Host } {
+    let next = s.downloads.settings.patch(patch) ?? { reject_call(mut s,c.id,400,"Invalid download settings."); return }
+    let old = s.downloads.settings.clone()
+    s.downloads.settings = next.clone()
+    if !persist_downloads(s.downloads) {
+        s.downloads.settings = old
+        reject_call(mut s,c.id,507,"Could not save your download settings.")
+        return
+    }
+    if old.aggressiveDownloads != next.aggressiveDownloads { stop_download(mut s) }
+    apply_budget(mut s)
+    allow_growth(mut s)
+    clean_downloads(mut s)
+    emit_downloads(mut s)
+    reply(mut s,c.id,200,"null")
+}
+
+priv fn downloads_call(mut s: State, c: Call) needs { js.Host } {
+    if !s.downloads.loaded && c.name != "downloads.state" {
+        reject_call(mut s,c.id,503,wire.DOWNLOAD_INDEX_ERROR)
+        return
+    }
+    let args = js.decode(c.args)
+    let first = args.get("0")
+    let id = first.string()
+    match c.name {
+        "downloads.state" => {
+            let data = download_state(s)
+            reply(mut s,c.id,200,data)
+            return
+        },
+        "downloads.add" => {
+            let ids = std.json.decode<Vec<str>>(js.encode(first)) ?? []
+            request_downloads(mut s,ids,c.id,"")
+            return
+        },
+        "downloads.showRule" => { set_rule(mut s,c,first,args.get("1")); return },
+        "downloads.updateSettings" => { save_budget(mut s,c,js.encode(first)); return },
+        "downloads.clearCache" => {
+            trim_cache(mut s,0)
+            for f in mut s.store.files { if f.pins == 0 && f.users > 0 { f.discard = true } }
+            allow_growth(mut s)
+            emit_downloads(mut s)
+        },
+        "downloads.removeAll" => {
+            if !first.same(js.boolean(first.yes())) { reject_call(mut s,c.id,400,"Choose which downloads to remove."); return }
+            let ids: Vec<str> = []
+            for d in s.downloads.entries {
+                if d.connection == s.current.id && (!first.yes() || (d.watched > 0 && !d.keep)) { ids.push(d.id.clone()) }
+            }
+            if !remove_entries(mut s,ids,true) { reject_call(mut s,c.id,507,"Could not save changes."); return }
+        },
+        "downloads.pause" | "downloads.resume" | "downloads.remove" | "downloads.keep" | "downloads.artwork" => {
+            let i = download_by_id(s.downloads,id) ?? { reply(mut s,c.id,200,"null"); return }
+            if s.downloads.entries[i].connection != s.current.id { reject_call(mut s,c.id,403,"Choose this server first."); return }
+            if c.name == "downloads.artwork" {
+                let value = if s.downloads.entries[i].art { read_text(art_file(id),6291456) } else { "" }
+                reply(mut s,c.id,200,wire.nullable(value))
+                return
+            }
+            if c.name == "downloads.remove" {
+                if !remove_entries(mut s,[id],true) { reject_call(mut s,c.id,507,"Could not remove this download."); return }
+            } else if !edit_download(mut s,c,i,args.get("1")) { return }
+        },
+        _ => { reject_call(mut s,c.id,400,"Invalid download operation."); return }
+    }
+    reply(mut s,c.id,200,"null")
+}

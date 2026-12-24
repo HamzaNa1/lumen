@@ -1,0 +1,98 @@
+namespace app
+
+pub struct App {
+    desktop: bool = false
+    navigation_open: bool = false
+    screen: client.Fullscreen = client.Fullscreen {}
+    overlay: bool = false
+    description: str = ""
+    release: Release = Release {}
+    gpu: Upscaling = Upscaling {}
+    downloads: DownloadView = DownloadView {}
+    returning: str = ""
+    login_account: str = ""
+    route_dialog: u32 = 0
+    last_identity: str = ""
+    secure: bool = false
+    phase: str = "starting"
+    identity: str = ""
+    user: str = ""
+    offline: bool = false
+    stale: bool = false
+    session: str = ""
+    saved: str = ""
+    server: str = ""
+    form_error: str = ""
+    error: str = ""
+    note: str = ""
+    pending: Vec<Request> = []
+    sequence: u32 = 0
+    cache: client.Cache = client.Cache {}
+    path: str = "/"
+    previous: str = "/"
+    search: str = ""
+    section: str = ""
+    library: str = ""
+    menu: str = ""
+    menu_id: str = ""
+    dialog: str = ""
+    dialog_id: str = ""
+    category: str = "Playback"
+    dialog_version: u32 = 0
+    library_filter: str = ""
+    library_offset: u64 = 0
+    library_edit: LibraryEdit = LibraryEdit {}
+    user_edit: UserEdit = UserEdit {}
+    saving: AdminEdit = AdminEdit {}
+    scans: Vec<Scan> = []
+    scan_timer: i64 = 0
+    expanded: Vec<str> = []
+    job_filter: str = "all"
+    preferences: Draft = Draft {}
+    encoding: Draft = Draft {}
+    metadata: Match = Match {}
+    browse: client.Browse = client.Browse {}
+    listing: str = ""
+    grid: Grid = Grid {}
+    page_more: str = ""
+    recover_items: u64 = 0
+    selection: str = ""
+    undo: str = ""
+    hidden: str = ""
+    failed_visibility: str = ""
+    search_timer: i64 = 0
+    poll: i64 = 0
+    restore_y: i64 = 0
+    input: str = ""
+    watch: Watch = Watch {}
+    player: Player = Player {}
+    speed: client.Throughput = client.Throughput {}
+    revision: u32 = 0
+    focus: str = ""
+    refresh: bool = false
+    render: bool = true
+}
+
+pub fn App.admin(a: App) -> bool { wire.text(a.user,"role") == "admin" }
+pub fn App.username(a: App) -> str { wire.text(a.user,"username") }
+pub fn App.name(a: App) -> str { wire.text(a.identity,"displayName") }
+pub fn App.has(a: App, feature: str) -> bool { wire.flag(wire.field(a.identity,"capabilities"),feature) }
+pub fn App.key(a: App) -> str { "${wire.text(a.identity,"serverId")}:${wire.text(a.user,"id")}" }
+pub fn App.data(a: App, key: str) -> str { a.cache.read(key) }
+pub fn App.issue(a: App, key: str) -> str { a.cache.error(key) }
+
+priv fn close_menu(mut a: App) {
+    a.menu = ""
+    a.menu_id = ""
+}
+
+priv fn open_dialog(mut a: App, name: str, id: str) {
+    close_menu(mut a)
+    a.dialog_version += 1
+    a.dialog = name.clone()
+    a.dialog_id = id.clone()
+    a.form_error = ""
+    a.input = ""
+}
+
+priv fn close_dialog(mut a: App) { open_dialog(mut a,"","") }

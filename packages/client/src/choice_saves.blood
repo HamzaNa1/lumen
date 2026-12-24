@@ -1,0 +1,84 @@
+namespace client
+
+pub struct ChoiceWrite {
+    call: u32 = 0
+    body: str
+}
+
+pub struct ChoiceSaves {
+    active: Option<ChoiceWrite> = .None
+    waiting: Vec<ChoiceWrite> = []
+    failed: Vec<str> = []
+}
+
+// A session can have one save in flight and one more per setting. Earlier replies
+// must never overwrite a later choice or resurrect an error for a superseded save.
+pub fn ChoiceSaves.queue(mut saves: ChoiceSaves, body: str, call: u32) -> u32 {
+    let kind = wire.text(body,"kind")
+    if !wire.one_of(kind,["audio","subtitle","quality"]) { return call }
+    saves.failed.retain(|v| wire.text(v,"kind") != kind)
+    let replaced = 0u32
+    if saves.waiting.find_index(|v| wire.text(v.body,"kind") == kind) is .Some(i) {
+        let previous = saves.waiting.remove(i) ?? { return call }
+        replaced = previous.call
+    }
+    saves.waiting.push(ChoiceWrite {call,body:body.clone()})
+    replaced
+}
+
+pub fn ChoiceSaves.start(mut saves: ChoiceSaves) -> Option<ChoiceWrite> {
+    if saves.active is .Some(_) { return .None }
+    let item = saves.waiting.remove(0) ?? { return .None }
+    saves.active = .Some(item.clone())
+    .Some(item)
+}
+
+pub fn ChoiceSaves.complete(mut saves: ChoiceSaves, success: bool) {
+    let item = std.mem.replace(mut saves.active,.None) ?? { return }
+    if success { return }
+    let kind = wire.text(item.body,"kind")
+    if !saves.waiting.any(|v| wire.text(v.body,"kind") == kind) { saves.failed.push(item.body) }
+}
+
+pub fn ChoiceSaves.retry(mut saves: ChoiceSaves, call: u32) -> bool {
+    if saves.failed.is_empty() { return false }
+    let left = saves.failed.len()
+    for body in std.mem.replace(mut saves.failed,[]) {
+        left -= 1
+        saves.waiting.push(ChoiceWrite {call:if left == 0 { call } else { 0 },body:body.clone()})
+    }
+    true
+}
+
+pub fn ChoiceSaves.error(saves: ChoiceSaves) -> str {
+    if saves.failed.is_empty() { "" } else { "Could not save your choice for next time." }
+}
+
+test "one late failure cannot overwrite a newer choice or erase an unrelated retry" {
+    let saves = ChoiceSaves {}
+    let audio = r#"{"kind":"audio","choice":"en"}"#
+    let french = r#"{"kind":"audio","choice":"fr"}"#
+    let subtitle = r#"{"kind":"subtitle","choice":"off"}"#
+    assert(saves.queue(audio,11) == 0)
+    assert(saves.start() is .Some(_))
+    assert(saves.queue(subtitle,12) == 0)
+    assert(saves.queue(audio,13) == 0)
+    assert(saves.queue(french,14) == 13)
+    assert(saves.start() is .None)
+    saves.complete(false)
+    assert(saves.error().is_empty())
+    let a = saves.start() ?? { assert(false); return }
+    assert(a.body == subtitle)
+    saves.complete(false)
+    let b = saves.start() ?? { assert(false); return }
+    assert(b.body == french)
+    saves.complete(false)
+    assert(saves.retry(15))
+    let c = saves.start() ?? { assert(false); return }
+    assert(c.body == subtitle && c.call == 0)
+    saves.complete(true)
+    let d = saves.start() ?? { assert(false); return }
+    assert(d.body == french && d.call == 15)
+    saves.complete(true)
+    assert(saves.start() is .None && !saves.retry(16))
+}

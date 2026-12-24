@@ -1,0 +1,48 @@
+namespace build
+
+priv fn gcc_dir(override_name:str, file:str) -> str needs { std.sys.Env,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let dir = host.env(override_name)
+    if !dir.is_empty() { return dir }
+    let location = host.capture(["x86_64-w64-mingw32-gcc","-print-file-name=$file"])?
+    let path = std.path.resolve(location) ?? { fail wire.internal("Missing MinGW runtime component $file") }
+    (path.rsplit_once("/") ?? { fail wire.internal("Missing MinGW search directory") }).before
+}
+
+// Blood 0.0.19 publishes Linux and macOS hosts. The compiler emits COFF-ready
+// LLVM IR for Windows. MinGW supplies the CRT and system import libraries.
+priv fn windows_executable(entry:str, dest:str) needs { Hash,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random } fails { wire.Error } {
+    if !host.linux() { fail wire.bad("Cross-compile for Windows on a Linux host.") }
+    let runtime = gcc_dir("LUMEN_MINGW_SYSROOT","crt2.o")?
+    let gcc = gcc_dir("LUMEN_MINGW_GCC","libgcc.a")?
+    let dir = "out/windows-${host.suffix()?}"
+    host.ensure_dir(dir)?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    host.inherit(native_command(["blood","build",entry.clone(),"--release","--target","x86_64-pc-windows-msvc","--emit","ir","-o","$dir/ir"]))?
+    let files = std.sys.Fs.list("$dir/ir") ?? { fail wire.internal("Missing LLVM output") }
+    let cmd: Vec<str> = ["clang","--target=x86_64-w64-windows-gnu","-Wno-override-module","-O2","-ffunction-sections","-c"]
+    let link: Vec<str> = ["ld.lld","-m","i386pep","--subsystem","console","--stack","8388608","--gc-sections","-L$runtime","-L$gcc",
+        "$runtime/crt2.o","$gcc/crtbegin.o"]
+    let bits: Vec<str> = []
+    for file in files { if file.kind == .File && file.name.ends_with(".ll") { bits.push(file.name.clone()) } }
+    bits.sort_by(|x:str,y:str| -> std.Ordering { x.cmp(y) })
+    for name in bits {
+        let stem = name.strip_suffix(".ll") ?? { continue }
+        cmd.push("ir/$name")
+        link.push("$dir/$stem.o")
+    }
+    let compile = std.sys.argv_command(cmd)
+    compile.cwd = dir.clone()
+    host.inherit(move compile)?
+    let server = entry == "server.main" || entry == "fixture.main"
+    if server || entry == "qa.main" { fixture_libraries(mut link,dir,runtime,server)? }
+    if entry == "qa.main" { link.append_move(["-lgdi32","-ldwmapi"]) }
+    link.append_move(["-lmingw32","-lgcc","-lmingwex","-lucrt","-lucrtbase","-ld3d11","-lbcrypt","-lkernel32","-ladvapi32",
+        "-luser32","-lshell32","-lws2_32","-lsynchronization","$gcc/crtend.o","-o",dest.clone()])
+    host.run(link)?
+}
+
+priv fn windows_artifacts() needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random,Hash,std.sys.Stdio } fails { wire.Error } {
+    desktop()?
+    windows_executable("video.main","out/Lumen Video Helper.exe")?
+    windows_executable("build.main","out/lumen-build.exe")?
+}

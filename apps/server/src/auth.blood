@@ -1,0 +1,259 @@
+namespace server
+
+pub struct Session {
+    user: wire.User
+    session: str
+    device: str
+    expires: i64
+    renewed: bool
+    cookie: str = ""
+}
+
+pub fn Session.admin(s: Session) -> bool { s.user.role == "admin" && s.user.isActive }
+
+pub fn Session.require_admin(s: Session) fails { wire.Error } {
+    if !s.admin() { fail wire.forbidden() }
+}
+
+pub fn Session.require(s: Session, conn: db.Connection, library: str, capability: str, now: i64) needs { db.Native } fails { wire.Error } {
+    if s.admin() { return }
+    let allowed = conn.exists("""
+        SELECT 1 FROM users u WHERE u.id=? AND u.is_active AND
+        (u.all_libraries OR EXISTS (
+            SELECT 1 FROM library_grants g, json_each(g.capabilities_json) c
+            WHERE g.user_id=u.id AND g.library_id=? AND c.value=?
+            AND (g.expires_at_ms IS NULL OR g.expires_at_ms>?)
+        ))
+    """, [s.user.id.clone(), library.clone(), capability.clone(), "$now"])?
+    if !allowed { fail wire.forbidden() }
+}
+
+priv fn user(row: db.Row) -> wire.User {
+    wire.User {
+        id: row.get("id"), username: row.get("username"), displayName: row.get("display_name"),
+        role: row.get("role"), isActive: row.flag("is_active"), canDownload: row.flag("can_download"),
+        createdAtMs: row.int("created_at_ms"), updatedAtMs: row.int("updated_at_ms")
+    }
+}
+
+priv fn ack(now: i64) -> net.Response {
+    net.json("{\"ok\":true,\"nowMs\":$now}")
+}
+
+priv fn first_header(s: str) -> str { s.split(",")[0].trim() }
+
+priv fn request_origin(r: net.Request) -> str needs { net.Http } {
+    let forwarded = first_header(r.header(c"x-forwarded-host"))
+    let proto = first_header(r.header(c"x-forwarded-proto"))
+    let scheme = if proto == "https" || (r.tls && proto != "http") { "https" } else { "http" }
+    for host in [forwarded,r.header(c"host")] {
+        if valid_host(host) && (try wire.parse_origin("$scheme://$host")) is .Ok(origin) { return origin.text() }
+    }
+    ""
+}
+
+priv fn trusted(r: net.Request, cfg: Config) -> bool needs { net.Http } {
+    let origin = r.header(c"origin")
+    !origin.is_empty() && (origin == request_origin(r) || cfg.origins.contains(origin))
+}
+
+priv fn csrf(r: net.Request, cfg: Config) needs { net.Http } fails { wire.Error } {
+    if !trusted(r, cfg) || net.Http.header(r.conn, c"x-lumen-csrf").is_none() {
+        fail wire.Error { status: 403, message: "Invalid browser request" }
+    }
+}
+
+priv fn session_cookie(r: net.Request, cfg: Config, token: str, age: i64) -> str needs { net.Http } {
+    let secure = cfg.cookie == "always" || (cfg.cookie == "auto" && request_origin(r).starts_with("https://"))
+    let suffix = if secure { "; Secure" } else { "" }
+    "lumen_session=$token; Path=/api; Max-Age=$age; HttpOnly; SameSite=Strict$suffix"
+}
+
+priv fn cookie_token(r: net.Request) -> str needs { net.Http } {
+    for pair in r.header(c"cookie").split(";") {
+        let p = pair.split_once("=") ?? { continue }
+        if p.before.trim() == "lumen_session" { return p.after.trim() }
+    }
+    ""
+}
+
+priv fn bearer(r: net.Request) -> str needs { net.Http } {
+    r.header(c"authorization").strip_prefix("Bearer ") ?? ""
+}
+
+priv fn session_row(conn: db.Connection, session_id: str, now: i64) -> db.Row needs { db.Native } fails { wire.Error } {
+    let recent = now - wire.SESSION_MS
+    let row = conn.find("""
+        SELECT u.*,s.device_id,s.session_token_hash,s.last_used_at_ms,s.expires_at_ms
+        FROM auth_sessions s JOIN users u ON u.id=s.user_id
+        JOIN devices d ON d.id=s.device_id AND d.user_id=u.id
+        WHERE s.id=? AND s.revoked_at_ms IS NULL AND s.expires_at_ms>?
+            AND s.last_used_at_ms>? AND d.revoked_at_ms IS NULL AND u.is_active
+    """, [session_id.clone(), "$now", "$recent"])?
+    row ?? { fail wire.unauthorized() }
+}
+
+priv fn authenticate(conn: db.Connection, token: str, now: i64) -> Session needs { db.Native } fails { wire.Error } {
+    if token.len() != 80 || token.byte(36) != '.' || !token.is_char_boundary(36) { fail wire.unauthorized() }
+    let session = token[0..36].clone()
+    if !wire.uuid(session) { fail wire.unauthorized() }
+    let encoded = token[37..80]
+    let secret = std.enc.base64_decode_vec(encoded, .UrlNoPad) ?? { fail wire.unauthorized() }
+    if secret.len() != 32 || std.enc.base64_str(secret, .UrlNoPad) != encoded { fail wire.unauthorized() }
+    let row = session_row(conn, session, now)?
+    if !db.equal(db.digest(secret)?, row.get("session_token_hash")) { fail wire.unauthorized() }
+    let device = row.get("device_id")
+    let renewed = now - row.int("last_used_at_ms") >= 3600000
+    let expires = if renewed { now + wire.SESSION_MS } else { row.int("expires_at_ms") }
+    if renewed {
+        conn.run("UPDATE auth_sessions SET last_used_at_ms=?,expires_at_ms=? WHERE id=? AND revoked_at_ms IS NULL", ["$now", "$expires", session.clone()])?
+    }
+    conn.run("UPDATE devices SET last_seen_at_ms=? WHERE id=? AND last_seen_at_ms<?", ["$now", device.clone(), "$now"])?
+    Session { user: user(row), session, device, renewed, expires }
+}
+
+priv fn authorize(r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> Session needs { db.Native, net.Http } fails { wire.Error } {
+    let token = bearer(r)
+    if !token.is_empty() { return authenticate(conn, token, now)? }
+    let cookie = cookie_token(r)
+    if cookie.is_empty() { fail wire.unauthorized() }
+    if r.method != "GET" && r.method != "HEAD" { csrf(r, cfg)? }
+    let session = authenticate(conn, cookie, now)?
+    if session.renewed { session.cookie = session_cookie(r, cfg, cookie, (session.expires - now) / 1000) }
+    session
+}
+
+priv fn issue(conn: db.Connection, user_id: str, role: str, device_id: str, now: i64) -> wire.Login needs { db.Native } fails { wire.Error } {
+    let session = db.uuid()?
+    let secret = db.random_bytes()?
+    let token = "$session.${std.enc.base64_str(secret, .UrlNoPad)}"
+    let expires = now + wire.SESSION_MS
+    conn.run("""
+        INSERT INTO auth_sessions(id,user_id,device_id,session_token_hash,issued_at_ms,last_used_at_ms,expires_at_ms)
+        VALUES(?,?,?,?,?,?,?)
+    """, [session.clone(), user_id.clone(), device_id.clone(), db.digest(secret)?, "$now", "$now", "$expires"])?
+    wire.Login { userId: user_id.clone(), role: role.clone(), sessionId: session, accessToken: token, accessExpiresAtMs: expires }
+}
+
+priv fn sign_in(r: net.Request, conn: db.Connection, body: str, register: bool, browser: bool, now: i64) -> wire.Login needs { db.Native, net.Http } fails { wire.Error } {
+    let username = wire.trim_name(wire.required(body, "username", 100)?)
+    let normalized = if register { wire.username(username) ?? { fail wire.conflict("Username contains unsupported characters") } }
+        else { wire.account_key(username) }
+    let password = wire.password(body, register)?
+    let device = wire.id(body, "deviceId")?
+    let name = wire.required(body, "deviceName", 200)?
+    let platform = if browser { "web" } else { wire.required(body, "platform", 20)? }
+    if !wire.one_of(platform, ["web","desktop","ios","android","other"]) { fail wire.bad("Invalid platform") }
+    let platform_id = if browser { "" } else { wire.platform_device(body)? }
+    let username_error = wire.Error { status: 401, message: "Invalid username or password" }
+    let uid = ""
+    let role = ""
+    if register {
+        let display = wire.required(body, "displayName", 200)?.trim()
+        if conn.exists("SELECT 1 FROM users", [])? { fail wire.forbidden() }
+        password_slot(r)?
+        defer password_done(r)
+        let hash = db.hash_password(password)?
+        uid = db.uuid()?
+        role = "admin"
+        conn.begin()?
+        errdefer conn.rollback()
+        if conn.exists("SELECT 1 FROM users", [])? { fail wire.forbidden() }
+        conn.run("""
+            INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms)
+            VALUES(?,?,?,?,?,'admin',?,?)
+        """, [uid.clone(),username,normalized,display,hash,"$now","$now"])?
+    } else {
+        let row = conn.find("SELECT * FROM users WHERE username_normalized=? AND is_active", [normalized])? ?? { fail username_error }
+        let hash = row.get("password_hash")
+        password_slot(r)?
+        defer password_done(r)
+        if !db.verify_password(password, hash) { fail username_error }
+        uid = row.get("id")
+        conn.begin()?
+        errdefer conn.rollback()
+        let current = conn.find("SELECT role FROM users WHERE id=? AND password_hash=? AND is_active", [uid.clone(),hash])? ?? { fail username_error }
+        role = current.get("role")
+    }
+    errdefer conn.rollback()
+    let changed = conn.exec("""
+        INSERT INTO devices(id,user_id,name,platform,platform_device_id,last_seen_at_ms,created_at_ms)
+        VALUES(?,?,?,?,nullif(?,''),?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name,platform=excluded.platform,
+            platform_device_id=excluded.platform_device_id,last_seen_at_ms=excluded.last_seen_at_ms
+        WHERE devices.user_id=excluded.user_id AND devices.revoked_at_ms IS NULL
+    """, [device.clone(),uid.clone(),name,platform,platform_id,"$now","$now"])?
+    if changed == 0 { fail wire.Error { status: 401, message: "Device is unavailable" } }
+    let login = issue(conn, uid, role, device, now)?
+    conn.commit()?
+    login
+}
+
+priv fn migrate_session(conn: db.Connection, body: str, now: i64) -> wire.Login needs { db.Native } fails { wire.Error } {
+    let token = wire.required(body, "refreshToken", 1024)?
+    if token.len() < 32 { fail wire.bad("Invalid refresh token") }
+    conn.begin()?
+    errdefer conn.rollback()
+    let row = conn.find("""
+        SELECT t.id,t.session_id,s.user_id,s.device_id,u.role FROM refresh_tokens t
+        JOIN auth_sessions s ON s.id=t.session_id JOIN users u ON u.id=s.user_id
+        JOIN devices d ON d.id=s.device_id AND d.user_id=u.id
+        WHERE t.token_hash=? AND t.used_at_ms IS NULL AND t.revoked_at_ms IS NULL AND t.expires_at_ms>?
+        AND s.revoked_at_ms IS NULL AND d.revoked_at_ms IS NULL AND u.is_active
+    """, [db.digest(token)?, "$now"])? ?? { fail wire.unauthorized() }
+    conn.run("UPDATE refresh_tokens SET used_at_ms=?,revoked_at_ms=? WHERE id=?", ["$now","$now",row.get("id")])?
+    revoke(conn, row.get("session_id"), now)?
+    let login = issue(conn, row.get("user_id"), row.get("role"), row.get("device_id"), now)?
+    conn.commit()?
+    login
+}
+
+priv fn revoke(conn: db.Connection, session: str, now: i64) needs { db.Native } fails { wire.Error } {
+    conn.run("UPDATE auth_sessions SET revoked_at_ms=coalesce(revoked_at_ms,?) WHERE id=?", ["$now",session.clone()])?
+}
+
+priv fn browser_response(r: net.Request, cfg: Config, conn: db.Connection, token: str, now: i64, status: i32) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    let s = authenticate(conn, token, now)?
+    let res = net.status(status, std.json.encode(wire.BrowserSession { user: s.user.clone(), expiresAtMs: s.expires }))
+    res.add("Set-Cookie", session_cookie(r, cfg, token, (s.expires - now) / 1000))
+    res.cache = "no-store"
+    res
+}
+
+priv fn auth_route(r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    let browser = r.at(3) == "browser"
+    let action = r.at(if browser { 4 } else { 3 })
+    let prefix = if browser { "/api/v1/auth/browser/" } else { "/api/v1/auth/" }
+    if r.path != "$prefix$action" { fail wire.missing() }
+    if r.method == "GET" && browser && action == "session" {
+        return browser_response(r, cfg, conn, cookie_token(r), now, 200)?
+    }
+    if r.method != "POST" { fail wire.missing() }
+    if browser { csrf(r, cfg)? }
+    if browser && action == "logout" {
+        let token = cookie_token(r)
+        if !token.is_empty() {
+            try {
+                let s = authenticate(conn, token, now)?
+                revoke(conn, s.session, now)?
+            } catch {
+                wire.Error { status, message, code } => {
+                    if status != 401 { fail wire.Error { status, message, code } }
+                }
+            }
+        }
+        let res = ack(now)
+        res.add("Set-Cookie", session_cookie(r, cfg, "", 0))
+        return res
+    }
+    let body = r.json(cfg.max_body)?
+    if !browser && action == "migrate-session" {
+        return net.json(std.json.encode(migrate_session(conn, body, now)?))
+    }
+    if action != "login" && action != "register" { fail wire.missing() }
+    let register = action == "register"
+    let login = sign_in(r, conn, body, register, browser, now)?
+    let status: i32 = if register { 201 } else { 200 }
+    if browser { return browser_response(r, cfg, conn, login.accessToken, now, status)? }
+    net.status(status, std.json.encode(login))
+}

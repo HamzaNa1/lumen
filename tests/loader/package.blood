@@ -1,0 +1,6 @@
+Package {
+    name: "loader"
+    ffi: Ffi {
+        symbols: ["lumen_answer","dlopen","dlclose","dlsym","@indirect"]
+    }
+}

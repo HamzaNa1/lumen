@@ -1,0 +1,231 @@
+namespace qa
+
+priv fn visibility(mut d:pw.Driver, lab:Lab, token:str, item:str, hidden:bool, code:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = status(mut d,lab,token,"PUT","/home/continue-watching","{\"itemId\":\"$item\",\"hidden\":$hidden}",code)?
+}
+
+priv fn resume_order(rows:str, all:Vec<str>, first:u64) fails { wire.Error } {
+    let list = wire.elements(rows)
+    check(list.len() == 12 && first >= 11 && first < all.len(),"Incorrect resume shelf size.")?
+    for i in 0..list.len() {
+        check(id_of(list[i])? == id_of(all[first-i])?,"Continue Watching is not ordered by the last update.")?
+    }
+}
+
+priv fn home_order(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let files:Vec<str> = []
+    for i in 0..65u64 { files.push(if i < 10 { "Film 0$i.mp4" } else { "Film $i.mp4" }) }
+    let lib = library(mut d,lab,token,"movies",files)?
+    let other = library(mut d,lab,token,"movies",["Private.mp4"])?
+    let all = wire.elements(items(mut d,lab,token,lib)?)
+    check(all.len() == 65,"Catalog fixture lost files.")?
+    let user = create_viewer(mut d,lab,token,"viewer",selected([lib.id.clone()]))?
+    let viewer = login(mut d,lab,"viewer")?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        for i in 0..all.len() {
+            let item = id_of(all[i])?
+            conn.run("UPDATE catalog_items SET added_at_ms=?1,updated_at_ms=?1 WHERE id=?2",["${i+1}",item.clone()])?
+            if i >= 51 {
+                watch(mut d,lab,viewer,item,5,false)?
+                conn.run("UPDATE item_watch_states SET updated_at_ms=? WHERE item_id=?",["${i+1}",item])?
+            }
+        }
+    }
+    let h = home(mut d,lab,viewer)?
+    let last = id_of(all[64])?
+    expect_json(h,"{\"libraries\":[{\"id\":\"${lib.id}\"}]}")?
+    resume_order(wire.field(h,"continueWatching"),all,64)?
+    let latest = wire.elements(at(h,"latest.0.items"))
+    check(latest.len() == 16 && id_of(latest[0])? == last && !wire.field(h,"latest").contains(other.id),"Latest failed to filter and limit the complete catalog.")?
+    watch(mut d,lab,token,last,8,false)?
+    visibility(mut d,lab,viewer,last,true,200)?
+    resume_order(wire.field(home(mut d,lab,viewer)?,"continueWatching"),all,63)?
+    expect_json(home(mut d,lab,token)?,"{\"continueWatching\":[{\"id\":\"$last\"}]}")?
+    watched(mut d,lab,viewer,last,r#"{"completed":false,"positionSeconds":5,"hiddenFromContinueWatching":true}"#)?
+    visibility(mut d,lab,viewer,last,false,200)?
+    resume_order(wire.field(home(mut d,lab,viewer)?,"continueWatching"),all,64)?
+    visibility(mut d,lab,viewer,last,true,200)?
+    let playback = play(mut d,lab,viewer,last)?
+    let _ = progress(mut d,lab,viewer,playback,1,2000,20000)?
+    check(!wire.field(home(mut d,lab,viewer)?,"continueWatching").contains(last),"Brief play restored a hidden item.")?
+    let _ = progress(mut d,lab,viewer,playback,2,9000,20000)?
+    check(id_of(at(home(mut d,lab,viewer)?,"continueWatching.0"))? == last,"Continued playback did not restore an item.")?
+    stop_playback(mut d,lab,viewer,playback)?
+    watch(mut d,lab,viewer,last,0,true)?
+    watched(mut d,lab,viewer,last,r#"{"completed":true,"positionSeconds":0}"#)?
+    check(!at(home(mut d,lab,viewer)?,"latest.0.items").contains(last),"Completed item remained on Latest.")?
+    edit_user(mut d,lab,token,user,selected([]))?
+    expect_json(home(mut d,lab,viewer)?,r#"{"libraries":[],"latest":[],"continueWatching":[],"nextUp":[]}"#)?
+    for hide in [true,false] { visibility(mut d,lab,viewer,last,hide,403)? }
+    let _ = status(mut d,lab,viewer,"PUT","/items/$last/watch-state",r#"{"positionSeconds":0,"completed":false}"#,403)?
+}
+
+priv fn music_files(lib:Library) -> str needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let folder = std.path.join(lib.path,"E2E Artist/E2E Album")
+    host.ensure_dir(folder)?
+    for title in ["First Song","Second Song"] {
+        let track = if title == "First Song" { "1" } else { "2" }
+        ffmpeg(["-i",CLIP,"-vn","-c:a","flac","-metadata","title=$title","-metadata","artist=E2E Artist",
+            "-metadata","album=E2E Album","-metadata","track=$track"],std.path.join(folder,"$title.mkv"))?
+    }
+    folder
+}
+
+priv fn search(mut d:pw.Driver, lab:Lab, token:str, query:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire.field(get(mut d,lab,token,"/search?q=${wire.component(query)}")?,"items")
+}
+
+priv fn track_files(mut d:pw.Driver, lab:Lab, token:str, album:str) needs { std.sys.Fs,std.sys.Clock,db.Native } fails { wire.Error } {
+    let tracks = wire.field(get(mut d,lab,token,"/tracks")?,"items")
+    let track = id_of(found(tracks,"title","First Song")?)?
+    let details = get(mut d,lab,token,"/tracks/$track")?
+    let stream = wire.text(wire.field(details,"track"),"primaryStreamId")
+    let conn = connect_database(lab)?
+    defer conn.close()
+    let companions = conn.rows("SELECT id,kind FROM stream_sidecars WHERE stream_id=?",[stream.clone()])?
+    check(companions.len() == 4,"Expected lyrics, cue, NFO and chapters for the primary stream.")?
+    for row in companions {
+        let path = "/sidecars/${row.get("id")}"
+        let res = api_call(mut d,lab,token,"GET",path,"")?
+        res.require(200)?
+        check(res.text()? == "Contents of ${row.get("kind")}","Incorrect companion file.")?
+        let _ = status(mut d,lab,"","GET",path,"",401)?
+    }
+    let covers = wire.elements(wire.field(details,"artwork"))
+    check(covers.len() == 1,"Missing or duplicate primary track artwork.")?
+    let art = api_call(mut d,lab,token,"GET","/artwork/${id_of(covers[0])?}","")?
+    art.require(200)?
+    check(std.bytes.eq(art.bytes,fixture_bytes("tests/fixtures/still.png")?.view_of()),"Track cover did not match the file.")?
+    check(conn.exists("SELECT 1 FROM stream_sidecars WHERE stream_id!=? AND content_hash=?",[stream.clone(),db.digest("Another song")?])?,"A duplicate companion prevented a song from being indexed.")?
+    let lyrics = conn.one("SELECT id FROM stream_sidecars WHERE stream_id=? AND kind='lyrics'",[stream])?.get("id")
+    let slice = media_request(mut d,lab,"/api/v1/sidecars/$lyrics",token,"bytes=12-17")?
+    slice.require(206)?
+    check(slice.text()? == "lyrics","Incorrect range of lyrics.")?
+    let lyric_path = std.path.join(album,"First Song.lrc")
+    conn.run("UPDATE stream_sidecars SET relative_path=? WHERE id=?",[lyric_path.clone(),lyrics.clone()])?
+    check(api_call(mut d,lab,token,"GET","/sidecars/$lyrics","")?.text()? == "Contents of lyrics","Cannot open an existing absolute sidecar path.")?
+    conn.run("UPDATE stream_sidecars SET relative_path=? WHERE id=?", [database(lab),lyrics.clone()])?
+    let _ = status(mut d,lab,token,"GET","/sidecars/$lyrics","",404)?
+    conn.run("UPDATE stream_sidecars SET relative_path=? WHERE id=?", [lyric_path,lyrics])?
+}
+
+priv fn music(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,std.sys.Random,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Music")?
+    let album = music_files(lib)?
+    for ext in ["lrc","cue","nfo","chapters"] {
+        let kind = if ext == "lrc" { "lyrics" } else { ext }
+        host.write(std.path.join(album,"First Song.$ext"),"Contents of $kind")?
+    }
+    host.write(std.path.join(album,"Second Song.cue"),"Another song")?
+    host.write(std.path.join(album,"Second Song.lrc"),"Another song")?
+    host.write(std.path.join(album,"First Song.png"),fixture_bytes("tests/fixtures/still.png")?.view_of())?
+    create_library(mut d,lab,token,lib,"music")?
+    let _ = scan(mut d,lab,token,lib)?
+    track_files(mut d,lab,token,album)?
+    let results = search(mut d,lab,token,"Song")?
+    check(wire.elements(results).len() == 2,"Song search did not return both tracks.")?
+    for title in ["First Song","Second Song"] { let _ = found(results,"title",title)? }
+    let song = id_of(at(results,"0"))?
+    let session = play(mut d,lab,token,song)?
+    media_request(mut d,lab,wire.text(session,"streamUrl"),wire.text(session,"grantToken"),"bytes=0-99")?.require(206)?
+    let _ = progress(mut d,lab,token,session,1,5000,20000)?
+    expect_json(home(mut d,lab,token)?,"{\"continueListening\":[{\"id\":\"$song\"}],\"continueWatching\":[]}")?
+    watch(mut d,lab,token,song,0,true)?
+    let h = home(mut d,lab,token)?
+    expect_json(h,r#"{"continueListening":[]}"#)?
+    let music = found(wire.field(h,"latest"),"libraryId",lib.id)?
+    check(!wire.elements(wire.field(music,"items")).is_empty(),"No music in Latest.")?
+    stop_playback(mut d,lab,token,session)?
+    for file in ["First Song.mkv","Second Song.mkv"] { host.remove_file(std.path.join(album,file))? }
+    host.write(std.path.join(lib.path,"mounted.txt"),"This drive is available.")?
+    let _ = scan(mut d,lab,token,lib)?
+    for query in ["Song","E2E Artist","E2E Album"] { expect_json(search(mut d,lab,token,query)?,"[]")? }
+    expect_json(items(mut d,lab,token,lib)?,"[]")?
+}
+
+priv fn returning_show(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,db.Native,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let files:Vec<str> = ["Serial/Season 1/Serial S01E01 - Pilot.mp4"]
+    for i in 0..24u64 {
+        files.push("Backlog $i/Season 1/Backlog S01E01 - Opening.mp4")
+        files.push("Backlog $i/Season 1/Backlog S01E02 - Sequel.mp4")
+    }
+    let lib = library(mut d,lab,token,"shows",files)?
+    let user = create_viewer(mut d,lab,token,"viewer",selected([lib.id.clone()]))?
+    let viewer = login(mut d,lab,"viewer")?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        let now = std.sys.Clock.wall().ns/1000000
+        conn.run("""
+            INSERT INTO item_watch_states(user_id,item_id,completed,updated_at_ms)
+            SELECT ?,id,1,CASE WHEN title='Pilot' THEN ? ELSE ? END FROM catalog_items
+            WHERE library_id=? AND kind='episode' AND index_number=1
+            """,[user.clone(),"${now-730*86400000}","$now",lib.id.clone()])?
+    }
+    let backlog = wire.elements(wire.field(home(mut d,lab,viewer)?,"nextUp"))
+    check(backlog.len() == 24,"Expected a full Next Up shelf.")?
+    for entry in backlog { expect_json(entry,r#"{"title":"Sequel"}"#)? }
+    for file in ["Serial/Season 2/Serial S02E02 - Finale.mp4","Serial/Season 2/Serial S02E01 - Return.mp4","Backlog 0/Season 1/Backlog S01E03 - Later.mp4"] {
+        let _ = media(lab,lib,file)?
+    }
+    let _ = scan(mut d,lab,token,lib)?
+    let after = wire.elements(wire.field(home(mut d,lab,viewer)?,"nextUp"))
+    check(after.len() == 24,"A returning show should replace the last entry.")?
+    expect_json(after[0],r#"{"title":"Return","seriesTitle":"Serial","seasonNumber":2,"indexNumber":1,"isNew":true,"placement":{"next":{"title":"Finale"}}}"#)?
+    for i in 1..after.len() { expect_json(after[i],r#"{"title":"Sequel","isNew":false}"#)? }
+    expect_json(home(mut d,lab,token)?,r#"{"nextUp":[]}"#)?
+    watch(mut d,lab,viewer,id_of(after[0])?,0,true)?
+    expect_json(at(home(mut d,lab,viewer)?,"nextUp.0"),r#"{"title":"Finale","isNew":false}"#)?
+    edit_user(mut d,lab,token,user,selected([]))?
+    expect_json(home(mut d,lab,viewer)?,r#"{"nextUp":[]}"#)?
+}
+
+priv fn next_and_resume(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Shows")?
+    let names = ["Pilot","Detour","Return","Finale"]
+    for i in 0..4u64 { let _ = media(lab,lib,"Serial/Season 1/Serial S01E0${i+1} - ${names[i]}.mp4")? }
+    let _ = copy_fixture(lib.path,"Serial/backdrop.webp","still.webp")?
+    let _ = copy_fixture(lib.path,"Serial/Season 1/Serial S01E04 - Finale-thumb.png","still.png")?
+    create_library(mut d,lab,token,lib,"shows")?
+    let _ = scan(mut d,lab,token,lib)?
+    let show = id_of(only(items(mut d,lab,token,lib)?)?)?
+    let season = id_of(only(children(mut d,lab,token,show)?)?)?
+    let episodes = wire.elements(children(mut d,lab,token,season)?)
+    check(episodes.len() == 4,"Expected all four episodes.")?
+    let first = id_of(episodes[0])?
+    let skipped = id_of(episodes[1])?
+    let third = id_of(episodes[2])?
+    let finale = id_of(episodes[3])?
+    expect_json(home(mut d,lab,token)?,r#"{"nextUp":[]}"#)?
+    check(id_of(next_up(mut d,lab,token,show)?)? == first,"Wrong starting episode.")?
+    let series = wire.field(detail(mut d,lab,token,show)?,"item")
+    check(!wire.text(series,"backdropId").is_empty(),"Missing series backdrop.")?
+    watch(mut d,lab,token,first,0,true)?
+    expect_json(home(mut d,lab,token)?,"""
+        {"nextUp":[{"id":"$skipped","artworkId":${wire.field(series,"backdropId")},"artworkRevision":${wire.field(series,"backdropRevision")}}]}
+        """)?
+    watch(mut d,lab,token,third,7,false)?
+    expect_json(home(mut d,lab,token)?,"{\"nextUp\":[],\"continueWatching\":[{\"id\":\"$third\",\"resumePositionSeconds\":7}]}")?
+    watch(mut d,lab,token,third,0,true)?
+    let episode = wire.field(detail(mut d,lab,token,finale)?,"item")
+    check(!wire.text(episode,"artworkId").is_empty(),"Missing episode thumbnail.")?
+    expect_json(home(mut d,lab,token)?,"""
+        {"nextUp":[{"id":"$finale","artworkId":${wire.field(episode,"artworkId")},"artworkRevision":${wire.field(episode,"artworkRevision")}}]}
+        """)?
+    check(id_of(next_up(mut d,lab,token,show)?)? == finale,"Skipped episode replaced the finale.")?
+    watch(mut d,lab,token,finale,7,false)?
+    let resume = "{\"id\":\"$finale\",\"resumePositionSeconds\":7}"
+    expect_json(home(mut d,lab,token)?,"{\"nextUp\":[],\"continueWatching\":[$resume]}")?
+    visibility(mut d,lab,token,finale,true,200)?
+    expect_json(home(mut d,lab,token)?,r#"{"nextUp":[],"continueWatching":[]}"#)?
+    expect_json(next_up(mut d,lab,token,show)?,resume)?
+    watch(mut d,lab,token,finale,0,true)?
+    expect_json(next_up(mut d,lab,token,show)?,"null")?
+    expect_json(at(children(mut d,lab,token,season)?,"1"),"{\"id\":\"$skipped\",\"completed\":false}")?
+}

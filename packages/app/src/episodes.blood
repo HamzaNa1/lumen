@@ -1,0 +1,267 @@
+namespace app
+
+priv fn describe_player(mut a: App, previous_show: str, series_title: str) needs { js.Host } {
+    let item = a.player.item.clone()
+    if wire.text(item,"kind") != "episode" { a.player.title_ready = true; return }
+    if a.offline { a.player.series = wire.text(item,"seriesTitle"); a.player.title_ready = true; return }
+    let id = a.player.id.clone()
+    let place = wire.field(item,"placement")
+    let show = wire.field(place,"show")
+    a.player.series = wire.text(show,"title")
+    a.player.show = wire.text(show,"id")
+    if !wire.uuid(a.player.show) && wire.uuid(previous_show) && wire.text(item,"seriesTitle") == series_title {
+        a.player.series = series_title.clone()
+        a.player.show = previous_show.clone()
+    }
+    if wire.uuid(a.player.show) {
+        a.player.previous = wire.field(place,"previous")
+        a.player.next = wire.field(place,"next")
+        a.player.title_ready = true
+    } else {
+        update(mut a,"detail:$id","/items/$id")
+        a.player.title_timer = js.timer(TITLE_GRACE,a.player.generation,1000)
+    }
+    if a.has("adjacentEpisodes") { update(mut a,"adjacent:$id","/items/$id/adjacent-episodes") }
+}
+
+priv fn automatic_page(data:str) -> bool { data.len() < 524288 && wire.elements(wire.field(data,"items")).len() < 5000 }
+
+priv fn gather_episodes(mut a: App, parent: str) needs { js.Host } {
+    let key = "children:$parent"
+    if a.cache.time(key) == 0 { load(mut a,key,"/items/$parent/children?limit=100"); return }
+    let data = a.data(key)
+    if a.issue(key).is_empty() && !wire.text(data,"nextCursor").is_empty() && automatic_page(data) { more_children(mut a,parent) }
+}
+
+priv fn more_children(mut a:App, parent:str) needs { js.Host } {
+    let key = "children:$parent"
+    if a.waiting("load",key) || a.waiting("child-more",key) { return }
+    let data = a.data(key)
+    let cursor = wire.text(data,"nextCursor")
+    if !cursor.is_empty() {
+        request(mut a,"child-more",key,.Get,"/items/$parent/children?limit=100&cursor=${wire.component(cursor)}","")
+    }
+}
+
+priv fn retry_children(mut a:App, parent:str) needs { js.Host } {
+    if wire.text(a.data("children:$parent"),"nextCursor").is_empty() { update(mut a,"children:$parent","/items/$parent/children?limit=100") }
+    else { more_children(mut a,parent) }
+}
+
+priv struct EpisodeIndex {
+    parents:Vec<str> = []
+    seasons:Vec<Choice> = []
+    selected:str = ""
+}
+
+priv fn episode_index(a:App) -> EpisodeIndex {
+    let show = a.player.show
+    if !wire.uuid(show) { return EpisodeIndex {} }
+    let index = EpisodeIndex {parents:[show.clone()]}
+    let loose = false
+    let current = wire.text(a.player.item,"parentId")
+    let season_number = wire.field(a.player.item,"seasonNumber")
+    for entry in wire.elements(child_items(a,show)) {
+        let kind = wire.text(entry,"kind")
+        let id = wire.text(entry,"id")
+        if kind == "episode" { loose = true; continue }
+        if kind != "season" || !wire.uuid(id) { continue }
+        if current.is_empty() && season_number != "null" && season_number == wire.field(entry,"indexNumber") { current = id.clone() }
+        index.seasons.push(option(id,wire.text(entry,"title")))
+    }
+    // Prefetch short series together. A long series could evict its own first page and request it forever.
+    if index.seasons.len() <= 24 {
+        for season in index.seasons { index.parents.push(season.value.clone()) }
+        return index
+    }
+    if loose { index.seasons.push(option(show,"Other episodes")) }
+    let chosen = a.player.drawer_season
+    if index.seasons.any(|season| season.value == chosen) { current = chosen.clone() }
+    if !index.seasons.any(|season| season.value == current) { current = index.seasons[0].value.clone() }
+    if current != show { index.parents.push(current.clone()) }
+    index.selected = current
+    index
+}
+
+priv fn select_season(mut a:App, id:str) needs { js.Host } {
+    if !id.is_empty() && (!wire.uuid(id) || !episode_index(a).seasons.any(|season| season.value == id)) { return }
+    if a.overlay { overlay_action(a,"season",js.text(id)) }
+    a.player.drawer_season = id.clone()
+    a.render = true
+}
+
+priv fn load_episodes(mut a:App, id:str) needs { js.Host } {
+    if !episode_index(a).parents.contains(id) { return }
+    if a.overlay { overlay_action(a,"more-episodes",js.text(id)) }
+    else { more_children(mut a,id) }
+}
+
+priv fn retry_episodes(mut a:App) needs { js.Host } {
+    if a.overlay { overlay_action(a,"retry-episodes",js.null_value()); return }
+    for parent in episode_index(a).parents {
+        if a.pending.len() >= 10 { break }
+        if !a.issue("children:$parent").is_empty() { retry_children(mut a,parent) }
+    }
+}
+
+priv fn prepare_episodes(mut a: App) needs { js.Host } {
+    if wire.text(a.player.item,"kind") != "episode" { return }
+    let id = a.player.id.clone()
+    let waiting = a.waiting("load","adjacent:$id")
+    let adj = a.data("adjacent:$id")
+    if !waiting && !adj.is_empty() {
+        a.player.previous = wire.field(adj,"previous")
+        a.player.next = wire.field(adj,"next")
+    }
+    let known = true
+    if a.player.show.is_empty() {
+        let detail = item_for(a,id)
+        known = !a.waiting("load","detail:$id")
+        let current = if wire.text(detail,"id") == id { detail.clone() } else { a.player.item.clone() }
+        let parent = wire.text(current,"parentId")
+        if wire.uuid(parent) {
+            if a.cache.time("detail:$parent") == 0 { load(mut a,"detail:$parent","/items/$parent") }
+            let container = item_for(a,parent)
+            let grand = wire.text(container,"parentId")
+            let show_id = if wire.text(container,"kind") == "season" { grand } else { parent.clone() }
+            if wire.uuid(show_id) && a.cache.time("detail:$show_id") == 0 { load(mut a,"detail:$show_id","/items/$show_id") }
+            if a.waiting("load","detail:$parent") || a.waiting("load","detail:$show_id") { known = false }
+            let show = item_for(a,show_id)
+            if wire.text(show,"kind") == "show" {
+                a.player.show = show_id
+                a.player.series = wire.text(show,"title")
+            }
+        }
+        if a.player.series.is_empty() { a.player.series = wire.text(current,"seriesTitle") }
+    }
+    if !a.player.title_ready && known && !waiting && !a.waiting("load","detail:$id") {
+        js.clear(a.player.title_timer)
+        a.player.title_ready = true
+    }
+    for parent in episode_index(a).parents {
+        if a.pending.len() >= 10 { break }
+        gather_episodes(mut a,parent)
+    }
+}
+
+priv fn episodes_button(p:Player) -> str {
+    if !p.title_ready || !wire.uuid(p.show) { return "" }
+    """
+    <button class="button button-icon" type="button" id="episode-toggle" data-act="episodes"
+        aria-label="Episodes" title="Episodes" aria-expanded="${p.drawer}" aria-controls="show-drawer">${icon(.ListVideo,19)}</button>
+    """
+}
+
+priv fn close_episodes(mut a:App) needs { js.Host } {
+    if js.query("#show-drawer :focus-visible").ok() || (a.player.drawer_keyboard && js.query("#show-drawer :focus").ok()) {
+        focus_button(js.element("episode-toggle"))
+    }
+    a.player.drawer = false
+    if !a.player.drawer_season.is_empty() { select_season(mut a,"") }
+}
+
+priv fn reveal_episode(p:Player) needs { js.Host } {
+    let current = js.query("#show-drawer [aria-current=true]")
+    if !current.ok() || current.get("__positioned").yes() { return }
+    current.set("__positioned",js.boolean(true))
+    current.run("scrollIntoView",[js.decode(r#"{"block":"center"}"#)])
+    if p.drawer_keyboard && js.element("episode-toggle").same(js.document().get("activeElement")) {
+        focus_button(current.call("querySelector",[js.text(".media-card-open")]))
+    }
+}
+
+priv fn load_episodes_button(a:App, id:str) -> str {
+    let key = "children:$id"
+    let page = a.data(key)
+    if !a.issue(key).is_empty() || wire.text(page,"nextCursor").is_empty() || automatic_page(page) { return "" }
+    let title = if id == a.player.show { "Load more from this show" } else { "Load more episodes" }
+    button(title,"more-episodes",Button {id:id.clone()})
+}
+
+priv fn episode_section(a:App, id:str, label:str) -> str {
+    let rows = ""
+    for item in wire.elements(child_items(a,id)) {
+        if wire.text(item,"kind") == "episode" {
+            rows.push("<li data-key='${wire.text(item,"id")}'>${card(a,item,"drawer")}</li>")
+        }
+    }
+    let more = load_episodes_button(a,id)
+    if rows.is_empty() { return more }
+    let heading = if label.is_empty() { "" } else { "<h3>${h(label)}</h3>" }
+    "<section class='show-drawer-season' data-key='$id'>$heading<ul>$rows</ul>$more</section>"
+}
+
+priv fn episodes_panel(a: App) -> str {
+    if !a.player.drawer { return "" }
+    let show = a.player.show
+    let index = episode_index(a)
+    let picker = ""
+    let body = ""
+    let error = a.issue("children:$show")
+    if !index.selected.is_empty() {
+        picker = combo(a,"drawer-season","Season",index.selected,index.seasons)
+        let id = index.selected
+        if !a.issue("children:$id").is_empty() { error = a.issue("children:$id") }
+        body.push(episode_section(a,id,""))
+    } else {
+        for season in index.seasons {
+            let id = season.value
+            if !a.issue("children:$id").is_empty() { error = a.issue("children:$id") }
+            body.push(episode_section(a,id,season.label))
+        }
+        let label = if body.is_empty() { "" } else { "Other episodes" }
+        body.push(episode_section(a,show,label))
+    }
+    if index.selected != show && !index.selected.is_empty() { body.push(load_episodes_button(a,show)) }
+    if !error.is_empty() { body.push(failure("Couldn’t load episodes",error,"episodes",false)) }
+    """
+    <div class="show-drawer-scrim" data-act="episodes"></div>
+    <aside class="show-drawer" id="show-drawer" aria-label="Episodes" data-key="episodes">
+        <header class="show-drawer-header">
+            <div class="show-drawer-title"><h2>${h(a.player.series)}</h2><p>Episodes</p></div>
+            ${icon_button("Close episodes",.X,"episodes","")}
+        </header>
+        $picker
+        <div class="show-drawer-body" data-key="episodes-${index.selected}">$body</div>
+    </aside>
+    """
+}
+
+priv fn player_heading(p: Player) -> str {
+    if !p.title_ready { return "" }
+    let name = wire.text(p.item,"title")
+    let info = if wire.text(p.item,"kind") == "episode" { client.joined([p.series.clone(),client.episode_numbers(p.item,true)]) }
+        else { client.year(p.item) }
+    let sub = if !info.is_empty() { "<p>${h(info)}</p>" } else { "" }
+    "<div class='media-player-title'><h1>${h(name)}</h1>$sub</div>"
+}
+
+priv fn adjacent_play(mut a: App, next: bool) needs { js.Host } {
+    if a.overlay { overlay_action(a,"adjacent",js.boolean(next)); return }
+    let item = if next { a.player.next.clone() } else { a.player.previous.clone() }
+    if wire.uuid(wire.text(item,"id")) { play_item(mut a,item) }
+    else if !next { seek(mut a,0) }
+}
+
+priv fn show_up_next(p: Player) -> bool {
+    !p.up_next_dismissed && p.status == "ready" && p.duration > 0 && p.duration-p.position < 15000 &&
+        p.position >= p.duration*8/10 && wire.uuid(wire.text(p.next,"id"))
+}
+
+priv fn up_next(a: App) -> str {
+    let p = a.player
+    if !show_up_next(p) { return "" }
+    let next = p.next
+    let image = artwork(a,next,false,320)
+    let picture = if image.is_empty() { "" } else { "<img alt='' src='${h(image)}'>" }
+    """
+    <aside class="media-player-up-next" aria-label="Up next">$picture
+        <div class="media-player-up-next-body">
+            <span class="media-player-up-next-label">Up next · ${h(client.episode_numbers(next,true))}</span>
+            <strong>${h(wire.text(next,"title"))}</strong>
+            <div class="media-player-up-next-actions">${button("Play now","next-episode",Button {style:"primary"})}${button("Cancel","cancel-next",Button {style:"ghost"})}</div>
+            <progress class="media-player-up-next-progress" id="until-next" max="15000" value="${15000-p.duration+p.position}"></progress>
+        </div>
+    </aside>
+    """
+}

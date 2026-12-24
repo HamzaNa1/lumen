@@ -1,0 +1,169 @@
+namespace qa
+
+priv const CHUNK:i64 = 65536
+priv const SEGMENT:i64 = 262144
+
+priv fn free_space(lab:Lab, bytes:i64) needs { std.sys.Fs } fails { wire.Error } {
+    host.write(std.path.join(lab.config.root,"space.json"),"{\"totalBytes\":1000000000000,\"freeBytes\":$bytes}")?
+}
+
+priv fn download_options(lab:Lab) -> pw.Launch needs { std.sys.Fs } fails { wire.Error } {
+    let opts = desktop_options(lab,"downloads")?
+    free_space(lab,500000000000)?
+    let space = std.path.join(lab.config.root,"space.json")
+    opts.env.append_move(["LUMEN_E2E_MEDIA_CHUNK_BYTES=$CHUNK","LUMEN_E2E_MEDIA_SEGMENT_BYTES=$SEGMENT","LUMEN_E2E_DISK_FILE=$space"])
+    opts
+}
+
+priv fn encode_movie(path:str, seconds:i64, tone:i64) needs { std.sys.Process } fails { wire.Error } {
+    ffmpeg(["-f","lavfi","-i","testsrc=duration=$seconds:size=640x360:rate=24","-f","lavfi","-i","sine=frequency=$tone:duration=$seconds",
+        "-c:v","libx264","-preset","ultrafast","-b:v","800k","-c:a","aac"],path)?
+}
+
+priv struct MovieFolder {
+    lib:Library
+    items:str
+}
+
+priv struct Film {
+    id:str
+    path:str
+    size:i64
+}
+
+priv fn download_movies(mut d:pw.Driver, lab:Lab, token:str, titles:Vec<str>) -> MovieFolder needs { std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let lib = new_library(lab,"movies")?
+    for i in 0..titles.len() {
+        encode_movie(std.path.join(lib.path,"${titles[i]}.mp4"),30,300+i.to_i64()*100)?
+    }
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    MovieFolder {lib:lib.clone(),items:items(mut d,lab,token,lib)?}
+}
+
+priv fn movie(folder:MovieFolder, name:str) -> Film needs { std.sys.Fs } fails { wire.Error } {
+    let path = std.path.join(folder.lib.path,"$name.mp4")
+    let info = std.sys.Fs.lstat(path) ?? { fail wire.bad("No $name fixture.") }
+    Film {id:id_of(found(folder.items,"title",name)?)?,path,size:info.len.to_i64()}
+}
+
+priv fn downloads(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.ipc(p,"downloads","state",[])?
+}
+
+priv fn entry_for(mut d:pw.Driver, p:pw.Page, item:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let entries = wire.field(downloads(mut d,p)?,"entries")
+    found(entries,"itemId",item) ?? "null"
+}
+
+priv fn download_status(mut d:pw.Driver, p:pw.Page, item:str, status:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let deadline = pw.deadline(60000)
+    loop {
+        let v = entry_for(mut d,p,item)?
+        if (v == "null" && status == "removed") || wire.text(v,"status") == status { return v }
+        pending(deadline,"download $item to be $status (${wire.text(v,"status")}, ${wire.text(v,"reason")}, ${wire.integer(v,"downloadedBytes")} bytes)")?
+    }
+}
+
+priv fn downloaded(mut d:pw.Driver, p:pw.Page, item:str, min:i64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(30000)
+    loop {
+        let v = entry_for(mut d,p,item)?
+        if wire.integer(v,"downloadedBytes") >= min { return v }
+        pending(until,"at least $min bytes of $item")?
+    }
+}
+
+priv fn wait_book(mut d:pw.Driver, p:pw.Page, expected:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let deadline = pw.deadline(pw.TIMEOUT)
+    loop {
+        let value = downloads(mut d,p)?
+        if includes(value,expected) { return value }
+        pending(deadline,"downloads $expected")?
+    }
+}
+
+priv fn add_downloads(mut d:pw.Driver, p:pw.Page, ids:Vec<str>) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.ipc(p,"downloads","add",[std.json.encode(ids)])?
+}
+
+priv fn download_op(mut d:pw.Driver, p:pw.Page, mode:str, id:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.ipc(p,"downloads",mode,[wire.quote(id)])?
+}
+
+priv fn download_settings(mut d:pw.Driver, p:pw.Page, settings:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.ipc(p,"downloads","updateSettings",[settings.clone()])?
+    let _ = wait_book(mut d,p,"{\"settings\":$settings}")?
+}
+
+priv fn collect_media(dir:str, mut found:Vec<str>, depth:u64) needs { std.sys.Fs } fails { wire.Error } {
+    check(depth < 8,"Unexpected media directory depth.")?
+    let list = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError {kind,..} => {
+            if kind == .NotFound { return }
+            fail wire.bad("Could not inspect media directory.")
+        }
+    }
+    let data = false
+    for entry in list {
+        if entry.kind == .Dir { collect_media(std.path.join(dir,entry.name),mut found,depth+1)? }
+        if entry.kind == .File && entry.name.starts_with("seg-") && entry.name.ends_with(".bin") { data = true }
+    }
+    if data { found.push(dir.clone()) }
+}
+
+priv fn held_files(profile:str) -> Vec<str> needs { std.sys.Fs } fails { wire.Error } {
+    let dirs:Vec<str> = []
+    collect_media(std.path.join(profile,"media"),mut dirs,0)?
+    dirs
+}
+
+priv fn held_matches(directory:str, expected:std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { wire.Error } {
+    let mut_at = 0u64
+    while mut_at < expected.len() {
+        let file = std.path.join(directory,client.segment_name((mut_at/SEGMENT.to_u64()).to_i64()))
+        if !host.file(file) { return false }
+        let bytes = fixture_bytes(file)?
+        if bytes.is_empty() || mut_at+bytes.len() > expected.len() || !std.bytes.eq(bytes.view_of(),expected.view_range(mut_at,mut_at+bytes.len())) { return false }
+        mut_at += bytes.len()
+    }
+    !host.file(std.path.join(directory,client.segment_name(((mut_at+SEGMENT.to_u64()-1)/SEGMENT.to_u64()).to_i64())))
+}
+
+priv fn exact_download(profile:str, film:Film) needs { std.sys.Fs } fails { wire.Error } {
+    let expected = fixture_bytes(film.path)?
+    let files = held_files(profile)?
+    for dir in files {
+        if held_matches(dir,expected)? {
+            let metadata = host.read(std.path.join(dir,"index.json"))?
+            let map = client.chunks(expected.len().to_i64(),CHUNK,wire.text(metadata,"chunks"))?
+            check(map.complete(),"The index does not describe the completed download.")?
+            return
+        }
+    }
+    fail wire.bad("No exact copy of ${film.path} in ${files.len()} media directories.")
+}
+
+priv fn visit(mut d:pw.Driver, p:pw.Page, path:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.perform(p,pw.global().get("location").method("assign",[wire.quote("#$path")]))?
+}
+
+priv fn primary(name:str) -> str { within(pw.role("navigation","Primary"),pw.link(name)) }
+
+priv fn containing(selector:str, text:str) -> str { within(selector,"internal:has-text=${wire.quote(text)}i") }
+
+priv fn play_saved(mut d:pw.Driver, p:pw.Page, title:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,primary("Downloads"))?
+    d.activate(p,"Play $title")?
+    wait_player(mut d,p,r#"{"paused":false}"#)?
+}
+
+priv fn leave_player(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.ipc(p,"player","stop",[])?
+    let _ = d.call(p.id,"goBack","{}")?
+    let _ = wait_player(mut d,p,"null")?
+}
+
+priv fn allowance(edge:Listener, bytes:i64) needs { std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    network(edge,"{\"allowance\":$bytes}")?
+}

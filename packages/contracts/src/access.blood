@@ -1,0 +1,55 @@
+namespace wire
+
+pub enum LibraryAccess {
+    All
+    Selected(Vec<str>)
+}
+
+pub fn library_access(body:str) -> LibraryAccess fails { Error } {
+    let scope = text(body,"scope")
+    if scope == "all" { return .All }
+    if scope != "selected" { fail bad("Invalid library access") }
+    let ids = strings(body,"libraryIds")?
+    for id in ids {
+        if !uuid(id) { fail bad("Invalid library identifier") }
+    }
+    .Selected(ids)
+}
+
+pub fn LibraryAccess.json(access:LibraryAccess) -> str {
+    match access {
+        .All => r#"{"scope":"all"}"#,
+        .Selected(ids) => "{\"scope\":\"selected\",\"libraryIds\":${std.json.encode(ids)}}"
+    }
+}
+
+pub fn LibraryAccess.same(access:LibraryAccess, other:LibraryAccess) -> bool {
+    match access {
+        .All => other is .All,
+        .Selected(ids) => {
+            let .Selected(list) = other else { return false }
+            if ids.len() != list.len() { return false }
+            let a = ids.clone()
+            let b = list.clone()
+            a.sort_by(|x:str,y:str| -> std.Ordering { x.cmp(y) })
+            b.sort_by(|x:str,y:str| -> std.Ordering { x.cmp(y) })
+            a == b
+        }
+    }
+}
+
+pub struct ManagedUser {
+    user: User
+    access: LibraryAccess
+}
+
+pub fn ManagedUser.json(account:ManagedUser) -> str {
+    extend(std.json.encode(account.user),"\"libraryAccess\":${account.access.json()}")
+}
+
+pub fn managed_user(record:str) -> Option<ManagedUser> {
+    let user = std.json.decode<User>(record) ?? { return .None }
+    if !user.valid() || !one_of(user.role,["admin","user"]) { return .None }
+    let access = library_access(field(record,"libraryAccess")) ?? { return .None }
+    .Some(ManagedUser {user,access})
+}

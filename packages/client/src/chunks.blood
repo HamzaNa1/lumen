@@ -1,0 +1,162 @@
+namespace client
+
+@derive(std.Json)
+pub struct MediaSpec {
+    serverId: str
+    sourceId: str
+    revision: str
+    sizeBytes: i64
+    mimeType: str = "application/octet-stream"
+}
+
+pub fn header_text(value:str) -> bool {
+    if value.is_empty() || value.len() > 256 { return false }
+    for i in 0..value.len() { if value.byte(i) < 32 || value.byte(i) > 126 { return false } }
+    true
+}
+
+pub fn media_spec(server: str, data: str) -> Option<MediaSpec> {
+    let source = wire.text(data,"sourceId")
+    let media = wire.field(data,"media")
+    let size = wire.integer(media,"sizeBytes")
+    let revision = wire.text(media,"revision")
+    if !wire.uuid(server) || !wire.uuid(source) || size <= 0 || size > wire.MAX_INT || revision.is_empty() || revision.len() > 256 {
+        return .None
+    }
+    let ty = wire.text(media,"mimeType")
+    let mime = if !header_text(ty) { "application/octet-stream" } else { ty }
+    .Some(MediaSpec {serverId:server.clone(),sourceId:source,revision,sizeBytes:size,mimeType:mime})
+}
+
+pub struct Chunks {
+    size: i64
+    step: i64
+    count: i64
+    held: i64 = 0
+    bits: Vec<u8>
+}
+
+pub fn chunks(size: i64, step: i64, data: str) -> Chunks fails { wire.Error } {
+    if size <= 0 || size > wire.MAX_INT || step <= 0 || step > 16777216 { fail wire.bad("Invalid chunk size") }
+    let count = (size+step-1)/step
+    if count > 33554432 { fail wire.bad("File is too large for the media store.") }
+    let width = ((count+7)/8).to_u64()
+    let map = Chunks { size, step, count, bits:std.Vec.zeroed_u8(width) }
+    if !data.is_empty() {
+        let n = std.enc.base64_decode_into(data,.Standard,mut map.bits) ?? { fail wire.bad("Unreadable chunk map") }
+        if n != width { fail wire.bad("Invalid chunk map") }
+        for i in 0..count {
+            if map.has(i) { map.held += map.end(i)-map.start(i) }
+        }
+    }
+    map
+}
+
+pub fn Chunks.start(m: Chunks, i: i64) -> i64 { m.step*i }
+pub fn Chunks.end(m: Chunks, i: i64) -> i64 { if i >= m.count-1 { m.size } else { (i+1)*m.step } }
+pub fn Chunks.complete(m: Chunks) -> bool { m.held == m.size }
+
+priv fn bit_mask(i: i64) -> u8 { 1u8 << (i%8).to_u8() }
+
+pub fn Chunks.has(m: Chunks, i: i64) -> bool {
+    i >= 0 && i < m.count && (m.bits[(i/8).to_u64()] & bit_mask(i)) != 0
+}
+
+pub fn Chunks.set(mut m: Chunks, i: i64, held: bool) {
+    if i < 0 || i >= m.count || m.has(i) == held { return }
+    let length = m.end(i)-m.start(i)
+    let offset = (i/8).to_u64()
+    m.bits[offset] = m.bits[offset] ^ bit_mask(i)
+    m.held += if held { length } else { -length }
+}
+
+pub fn Chunks.missing(m: Chunks, start: i64, end: i64) -> i64 {
+    let i = if start < 0 { 0i64 } else { start }
+    while i < end && i < m.count {
+        if i%8 == 0 && m.bits[(i/8).to_u64()] == 255 { i += 8; continue }
+        if !m.has(i) { return i }
+        i += 1
+    }
+    -1
+}
+
+pub fn Chunks.until(m: Chunks, offset: i64) -> i64 {
+    if offset < 0 || offset >= m.size { return offset }
+    let hole = m.missing(offset/m.step,m.count)
+    if hole < 0 { return m.size }
+    let end = m.start(hole)
+    if end > offset { end } else { offset }
+}
+
+pub fn Chunks.next(m: Chunks, focus: i64, head_bytes: i64, tail_bytes: i64) -> i64 {
+    if m.complete() { return -1 }
+    let first = m.missing(0,(head_bytes+m.step-1)/m.step)
+    if first >= 0 { return first }
+    let last = m.missing(m.count-(tail_bytes+m.step-1)/m.step,m.count)
+    if last >= 0 { return last }
+    let nearby = m.missing(focus/m.step,m.count)
+    if nearby >= 0 { nearby } else { m.missing(0,focus/m.step) }
+}
+
+pub fn Chunks.ranges(m: Chunks) -> str {
+    let start = 0i64
+    let body: Vec<str> = []
+    while start < m.count {
+        if !m.has(start) { start += 1; continue }
+        let end = m.until(m.start(start))
+        body.push("[${m.start(start)},$end]")
+        start = (end+m.step-1)/m.step
+    }
+    wire.array(body)
+}
+
+pub fn Chunks.encode(m: Chunks) -> str { std.enc.base64_str(m.bits,.Standard) }
+
+pub fn Chunks.repair(mut m: Chunks, segment: i64, sizes: Vec<i64>) -> bool {
+    if segment <= 0 || segment % m.step != 0 { return false }
+    let fixed = false
+    for i in 0..m.count {
+        if !m.has(i) { continue }
+        let slot = (m.start(i)/segment).to_u64()
+        if slot >= sizes.len() || sizes[slot] < m.end(i)-slot.to_i64()*segment {
+            m.set(i,false)
+            fixed = true
+        }
+    }
+    fixed
+}
+
+pub fn valid_range(headers: str, spec: MediaSpec, start: i64, end: i64) -> bool {
+    let encoding = std.text.ascii_lower_str(wire.text(headers,"content-encoding"))
+    if !encoding.is_empty() && encoding != "identity" { return false }
+    let length = wire.text(headers,"content-length")
+    if !length.is_empty() && length != "${end-start}" { return false }
+    let etag = wire.text(headers,"etag")
+    (etag.is_empty() || etag == spec.revision) && wire.text(headers,"content-range") == "bytes $start-${end-1}/${spec.sizeBytes}"
+}
+
+pub fn segment_name(slot: i64) -> str {
+    let suffix = "$slot"
+    let prefix = "000000"
+    if suffix.len() < 6 { "seg-${prefix[suffix.len()..]}$suffix.bin" } else { "seg-$suffix.bin" }
+}
+
+// MPV may request headers, a tail index and the cluster at a saved position in quick succession.
+pub fn startup_ranges(map: Chunks, duration: f64, position: f64, whole: bool) -> Vec<Span> {
+    let tail = if map.size > 131072 { map.size-131072 } else { 0 }
+    let wanted: Vec<Span> = [Span {start:0,end:65536},Span {start:tail,end:map.size}]
+    if duration > 0.0 && position > 0.0 {
+        let middle = if position >= duration { map.size } else { (map.size.to_f64()*position/duration).round().to_i64() }
+        wanted.push(Span { start:if middle > 524288 { middle-524288 } else { 0 },end:middle+524288 })
+    }
+    wanted.sort_by(|x: Span, y: Span| -> std.Ordering { x.start.cmp(y.start) })
+    let spans: Vec<Span> = []
+    let reached = 0i64
+    for range in wanted {
+        let start = if whole { map.start(range.start/map.step) } else { range.start }
+        let end = map.end((range.end-1)/map.step)
+        if start < reached { start = reached }
+        if end > start { spans.push(Span {start,end}); reached = end }
+    }
+    spans
+}

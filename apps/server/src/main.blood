@@ -1,0 +1,341 @@
+namespace server
+
+pub extern service Callbacks {
+    @c_symbol("lumen_transfer_progress")
+    fn progress() -> std.ffi.CFn<fn(u64,i64,i64,i64,i64) -> i32>
+    @c_symbol("lumen_jobs")
+    fn jobs() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lumen_scheduler")
+    fn scheduler() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("lumen_connect")
+    fn connect() -> std.ffi.CFn<fn(u64,u64) -> i32>
+    @c_symbol("lumen_ready")
+    fn ready() -> std.ffi.CFn<fn(u64,u64) -> ()>
+    @c_symbol("lumen_data")
+    fn message() -> std.ffi.CFn<fn(u64,i32,u64,u64,u64) -> i32>
+    @c_symbol("lumen_closed")
+    fn close() -> std.ffi.CFn<fn(u64,u64) -> ()>
+    @c_symbol("lumen_request")
+    fn handle() -> std.ffi.CFn<fn(u64, u64) -> i32>
+}
+
+priv fn clock_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+priv fn init(mut cfg: Config) -> db.Connection needs { db.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { wire.Error } {
+    let parent = std.path.parent_in(std.path.host_flavor(),cfg.database) ?? "."
+    std.sys.Fs.make_dir_all(parent) ?? { fail wire.internal("Cannot create database directory") }
+    let start = clock_ms()
+    log_line(cfg, "database_open_started", 0, "")
+    if (try std.path.resolve(cfg.database)) is .Ok(catalog) { cfg.database = catalog }
+    let previous = file_identity(cfg.database)
+    let conn = db.open(cfg.database, true)?
+    errdefer conn.close()
+    cfg.database = std.path.resolve(cfg.database) ?? { fail wire.internal("Cannot locate server database") }
+    cfg.database_id = file_identity(cfg.database)
+    if cfg.database_id.is_none() || (previous.is_some() && previous != cfg.database_id) { fail unavailable_catalog() }
+    validate_database(conn,cfg.database)?
+    log_line(cfg, "database_open_completed", clock_ms() - start, "")
+    let migrating = clock_ms()
+    log_line(cfg, "database_migrations_started", 0, "")
+    let n = conn.migrate(cfg.migrations)?
+    log_line(cfg, "database_migrations_completed", clock_ms() - migrating, ",\"applied\":$n")
+    cfg.directory = output_folder(conn,cfg.directory)?
+    let validating = clock_ms()
+    let checked = try {
+        conn.validate(validating) { log_line(cfg, "database_foreign_key_check_started", 0, "") }?
+    } catch {
+        wire.Error { status, message, code } => {
+            log_line(cfg, "database_foreign_key_check_failed", clock_ms() - validating, "")
+            fail wire.Error { status, message, code }
+        }
+    }
+    log_line(cfg, if checked { "database_foreign_key_check_completed" } else { "database_foreign_key_check_skipped" }, clock_ms() - validating, "")
+    conn.run("INSERT OR IGNORE INTO server_identity(singleton,installation_id,created_at_ms,updated_at_ms) VALUES(1,?,?,?)", [db.uuid()?, "$start", "$start"])?
+    conn
+}
+
+
+priv fn error_response(status: i32, message: str, request_id: str) -> net.Response {
+    let text = if status == 500 { "Internal server error" } else { message.clone() }
+    let res = net.status(status, "{\"message\":${wire.quote(text)},\"requestId\":${wire.quote(request_id)}}")
+    if status == 401 { res.add("WWW-Authenticate", "Bearer") }
+    res
+}
+
+priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
+    if web_path(r.path) {
+        let origin = request_origin(r)
+        let socket = if origin.starts_with("http") { "ws${origin[4..]}" } else { "" }
+        return net.web(r,cfg.web,socket)?
+    }
+    if r.path == "/metrics" && r.method == "GET" {
+        let started = shared(r,|mut state| state.started)
+        return net.Response { body: "lumen_uptime_ms ${now-started}\n",mime: "text/plain; version=0.0.4" }
+    }
+    if (r.path == "/health/ready" || r.path == "/ready") && r.method == "GET" { return ready(cfg) }
+    let conn = open_catalog(cfg)?
+    defer conn.close()
+    if r.at(0) == "jellyfin" { return jelly_route(mut r,cfg,conn,now)? }
+    if r.path == "/api/v1/auth/setup" && r.method == "GET" {
+        let setup = !conn.exists("SELECT 1 FROM users", [])?
+        return net.json("{\"setupRequired\":$setup}")
+    }
+    if r.path == "/api/v1/server" && r.method == "GET" {
+        let row = conn.one("SELECT installation_id,name FROM server_identity WHERE singleton=1", [])?
+        let setup = !conn.exists("SELECT 1 FROM users", [])?
+        let caps: Map<str, bool> = Map.new()
+        caps.insert("browserSessions", true)
+        caps.insert(wire.PLAYBACK_FINISH.clone(),true)
+        for key in ["libraryFolders","libraryBrowsing","mediaAvailability","adjacentEpisodes","continueWatchingVisibility","artworkWidths","preload","trackMemory","qualityMemory","downloads","transcoding","directPlayOnly","textSubtitles","adaptiveStreaming","watchGroups","serverHealth","serverRoutes"] { caps.insert(key.clone(),true) }
+        return net.json(std.json.encode(wire.ServerInfo {
+            serverId: row.get("installation_id"), displayName: row.get("name"),
+            apiVersion: wire.API_VERSION, serverVersion: wire.SERVER_VERSION,
+            setupRequired: setup, capabilities: caps
+        }))
+    }
+    if r.path == "/api/v1/server/verify" && r.method == "POST" {
+        let body = r.json(cfg.max_body)?
+        let challenge = wire.required(body, "challenge", 128)?
+        if challenge.len() < 16 { fail wire.bad("Invalid challenge") }
+        let row = session_row(conn, wire.id(body, "sessionId")?, now)?
+        let server_id = conn.one("SELECT installation_id FROM server_identity WHERE singleton=1", [])?.get("installation_id")
+        let proof = db.proof(row.get("session_token_hash"), "$server_id:$challenge")?
+        return net.json("{\"proof\":\"$proof\"}")
+    }
+    if r.path.starts_with("/api/v1/auth/") && !wire.one_of(r.at(3), ["me","logout","sessions"]) {
+        return auth_route(r, cfg, conn, now)?
+    }
+    if r.path.starts_with("/api/v1/media/") { return media_route(mut r,cfg,conn,now)? }
+    let s = authorize(r, cfg, conn, now)?
+    let res = api(r, cfg, conn, s, now)?
+    if !s.cookie.is_empty() { res.add("Set-Cookie", s.cookie) }
+    res
+}
+
+priv fn api(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
+    if r.path == "/diagnostics" && r.method == "GET" {
+        s.require_admin()?
+        let started = shared(r,|mut state| state.started)
+        let identity = conn.one("SELECT installation_id FROM server_identity WHERE singleton=1",[])?
+        return net.json("{\"installationId\":${identity.json("installation_id")},\"startedAtMs\":$started,\"uptimeMs\":${now-started},\"version\":${wire.quote(wire.SERVER_VERSION)}}")
+    }
+    if r.path == "/api/v1/server/routes" && r.method == "GET" { return net.json(shared(r,|mut state| state.routes.clone())) }
+    if !r.path.starts_with("/api/v1/") || r.path.contains("//") || r.path.ends_with("/") { fail wire.missing() }
+    if r.at(2) == "users" || r.at(2) == "devices" { return users_route(r, cfg, conn, s, now)? }
+    if r.at(2) == "admin" { s.require_admin()? }
+    if r.path == "/api/v1/admin/health" && r.method == "GET" { return server_health(conn,cfg,now,shared(r,|mut state| online(state.hub,now)))? }
+    if r.path == "/api/v1/admin/transcoding-settings" { return conversion_admin(r,cfg,conn)? }
+    if r.path == "/api/v1/admin/metadata-settings" { return provider_admin(r,cfg,conn,now)? }
+    if r.path == "/api/v1/events" && r.method == "GET" { return event_stream(r,conn,cfg,s)? }
+    if r.path == "/api/v1/items" && r.method == "GET" { return list_items(r,conn,s,now)? }
+    if r.path == "/api/v1/search" && r.method == "GET" { return search_items(r,conn,s,now)? }
+    if r.at(2) == "tracks" { return tracks_route(r,cfg,conn,s,now)? }
+    if r.at(2) == "library-roots" && r.method == "GET" && r.parts.len() == 4 {
+        s.require_admin()?
+        return roots_route(r,cfg,conn,r.at(3),now)?
+    }
+    if r.at(2) == "items" { return item_route(r,cfg,conn,s,now)? }
+    if r.at(2) == "home" { return home_route(r,cfg,conn,s,now)? }
+    if r.at(2) == "downloads" { return download_route(r,cfg,conn,s,now)? }
+    if r.path == "/api/v1/me/track-preferences" { return preferences_route(r,cfg,conn,s.user.id)? }
+    if r.at(2) == "playback" && r.at(3) == "sessions" { return playback_route(r,cfg,conn,s,now)? }
+    if r.at(2) == "artwork" || r.at(2) == "sidecars" { return asset_route(r,cfg,conn,s,now)? }
+    if r.at(2) == "scans" || r.path == "/api/v1/admin/jobs" { s.require_admin()?; return scans_route(r,cfg,conn,now)? }
+    if r.at(2) == "libraries" || r.at(2) == "roots" || r.path == "/api/v1/admin/libraries" { return libraries_route(r,cfg,conn,s,now)? }
+    if r.path == "/api/v1/admin/directories" && r.method == "GET" { return directories(conn, r.param("path"))? }
+    if r.path == "/api/v1/admin/server" && r.method == "PUT" {
+        let name = wire.required(r.json(cfg.max_body)?, "displayName", 200)?.trim()
+        conn.run("UPDATE server_identity SET name=?,updated_at_ms=? WHERE singleton=1", [name.clone(),"$now"])?
+        return net.json("{\"displayName\":${wire.quote(name)}}")
+    }
+    if r.path == "/api/v1/auth/me" && r.method == "GET" { return net.json(std.json.encode(s.user)) }
+    if (r.path == "/api/v1/auth/logout" && r.method == "POST") || (r.method == "DELETE" && r.path == "/api/v1/auth/sessions/${r.at(4)}" && !r.at(4).is_empty()) {
+        let id = if r.method == "POST" { wire.id(r.json(cfg.max_body)?, "sessionId")? } else { r.at(4) }
+        if !s.admin() && !conn.exists("SELECT 1 FROM auth_sessions WHERE id=? AND user_id=?", [id.clone(), s.user.id.clone()])? {
+            fail wire.forbidden()
+        }
+        revoke(conn, id, now)?
+        return ack(now)
+    }
+    fail wire.missing()
+}
+
+priv fn request_id(r: net.Request) -> str needs { net.Http, db.Native } {
+    let supplied = r.header(c"x-request-id")
+    if wire.request_id_shape(supplied) { std.text.ascii_lower_str(supplied) } else { db.uuid() ?? "" }
+}
+
+priv fn accept(conn: u64, data: u64) -> i32 needs { db.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, net.Http, std.Unsafe } {
+    let start = std.sys.Clock.now()
+    let r = net.request(conn) ?? { return error_response(400,"Invalid request","").reject(conn) }
+    if std.text.ascii_lower_str(r.at(0)) == "jellyfin" { jelly_request(mut r) }
+    r.data = data
+    r.request_id = request_id(r)
+    let available: Option<Config> = shared(r,|mut state| {
+        if state.stopping { .None } else { .Some(state.config.clone()) }
+    })
+    let .Some(cfg) = available else {
+        r.keep_alive = false
+        let cause = shutting_down()
+        let res = error_response(cause.status,cause.message,r.request_id)
+        res.add("X-Request-Id",r.request_id)
+        return res.send(r)
+    }
+    let now = server_time(cfg)
+    let peer = client_key(r,cfg)
+    let web = web_path(r.path)
+    let normal = !media_request(r) && !(r.at(0) == "jellyfin" && r.at(1) == "videos" && (r.method == "GET" || r.method == "HEAD"))
+    if normal {
+        let probe = r.path == "/health/live" && r.method == "GET"
+        let wait = shared(r,|mut state| {
+            let blocked = enter_api(mut state,peer,web,login_path(r.path),now)
+            if probe && blocked == 0 { leave_api(mut state,peer,web) }
+            blocked
+        })
+        if wait > 0 || probe {
+            let res = if probe && wait == 0 { net.json(r#"{"status":"ok"}"#) } else { limited(wait) }
+            res.add("X-Request-Id",r.request_id)
+            log_request(r,cfg,res,start,false)
+            return res.send(r)
+        }
+    }
+    defer { if normal { shared(r,|mut state| leave_api(mut state,peer,web)) } }
+    handle(mut r,cfg,now,start,!normal)
+}
+
+priv fn handle(mut r: net.Request, cfg:Config, now:i64, start:u64, media:bool) -> i32 needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http, std.sys.Stdio } {
+    let id = r.request_id.clone()
+    let res = try {
+        dispatch(mut r, cfg, now)?
+    } catch {
+        wire.Error { status, message, code } => {
+            let response = error_response(status, message, id)
+            if !code.is_empty() { response.body = wire.extend(response.body,"\"code\":${wire.quote(code)}") }
+            response
+        }
+    }
+    if !res.sent { res.add("X-Request-Id", id) }
+    log_request(r,cfg,res,start,media)
+    res.send(r)
+}
+
+@c_fn("lumen_request")
+pub fn request(conn: u64, data: u64) -> i32 {
+    provide { db.Native,net.Http,std.sys.Host } { provide { std.Unsafe } { accept(conn,data) } }
+}
+
+priv fn run(test_clock: bool) needs { std.sys.Random, db.Native, net.Http, Callbacks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals, std.Unsafe } fails { wire.Error } {
+    let args = std.os.args()
+    if args.contains("--version") { std.sys.Stdio.write_out("${wire.SERVER_VERSION}\n") ?? (); return }
+    if !test_clock { load_defaults()? }
+    if !args.is_empty() && args[0] == "--backup" {
+        if args.len() > 2 { fail wire.bad("Usage: lumen-server --backup [directory]") }
+        let folder = if args.len() == 2 { args[1].clone() } else { native_path(env("DATA_DIR","data"),"backups") }
+        backup(env("DATABASE_PATH","data/lumen.sqlite"),folder)?
+        return
+    }
+    if args.len() > 1 || (!args.is_empty() && !wire.one_of(args[0],["--migrate","--compact","--ephemeral"])) {
+        fail wire.bad("Usage: lumen-server [--version | --ephemeral | --migrate | --compact | --backup [directory]]")
+    }
+    let cfg = config(args.contains("--ephemeral"))?
+    if test_clock { cfg.clock = native_path(cfg.directory,"clock") }
+    if test_clock && env("E2E_BRIEF_HTTP","") == "1" { cfg.http = net.Timeouts { active_ms: 500, idle_seconds: 1 } }
+    if test_clock && env("E2E_WATCH_TIMERS","") != "" { cfg.watch_auth_ms = 1000 }
+    if test_clock {
+        if env("E2E_DISCOVERY_PORT","") != "" && env("LAN_DISCOVERY","") != "off" {
+            cfg.discovery = setting("E2E_DISCOVERY_PORT",0,0,65535)?
+        }
+        let server = env("E2E_TMDB_ORIGIN","")
+        if server.starts_with("http://127.0.0.1:") { cfg.provider = server.clone(); cfg.images = server }
+    }
+    let started = clock_ms()
+    log_line(cfg, "server_starting", 0, "")
+    log_line(cfg, "server_services_initializing", 0, "")
+    let compacting = args.contains("--compact")
+    errdefer { if compacting { log_line(cfg,"database_compaction_failed",clock_ms()-started,"") } }
+    let before = if compacting { (std.sys.Fs.stat(cfg.database) ?? { fail wire.internal("Cannot inspect database before compaction") }).len } else { 0u64 }
+    let conn = init(mut cfg)?
+    defer conn.close()
+    if args.contains("--migrate") { return }
+    if compacting {
+        conn.script("VACUUM")?
+        let checkpoint = conn.one("PRAGMA wal_checkpoint(TRUNCATE)",[])?
+        if checkpoint.int("busy") != 0 { fail wire.conflict("Could not checkpoint the compacted database") }
+        let after = (std.sys.Fs.stat(cfg.database) ?? { fail wire.internal("Cannot inspect compacted database") }).len
+        let stats = ",\"beforeBytes\":$before,\"afterBytes\":$after"
+        log_line(cfg,"database_compacted",clock_ms()-started,stats)
+        return
+    }
+    net.init_client()?
+    defer net.Http.global_cleanup()
+    let watcher = std.sys.Signals.open([.Int, .Term]) ?? { fail wire.internal("Cannot watch signals") }
+    defer { std.sys.Signals.close(move watcher) ?? () }
+    let data = std.hot.box_new_shared(State { config:cfg.clone(), started, limits:limits()? })
+    defer std.hot.box_drop<State>(data)
+    log_line(cfg, "server_services_initialized", clock_ms() - started, "")
+    let ctx = listen(conn,cfg,data,started)?
+    defer { net.Http.stop(ctx); log_line(cfg,"server_stopped",clock_ms()-started,"") }
+    defer { cleanup_segments(synchronized(ctx,data,|mut state| discard_segments(mut state.segments,"*",0))) }
+    let progress = net.TransferProgress {context:ctx,callback:Callbacks.progress()}
+    synchronized(ctx,data,|mut state| { state.config.shutdown = Shutdown {ctx,transfer:.Some(progress)} })
+    let worker = 0u64
+    let timer = 0u64
+    if net.Http.thread(mut worker,Callbacks.jobs().raw(),ctx) != 0 { fail wire.internal("Cannot start job worker") }
+    defer {
+        let cancel_at = std.sys.Clock.now() + cfg.grace.to_u64()*1000000
+        synchronized(ctx,data,|mut state| { state.stopping = true; state.cancel_at = cancel_at })
+        log_line(cfg,"server_stopping",0,"")
+        sweep_watch(ctx,data,conn,server_time(cfg))
+        let _ = net.Http.join(mut worker)
+        if timer != 0 { let _ = net.Http.join(mut timer) }
+    }
+    if net.Http.thread(mut timer,Callbacks.scheduler().raw(),ctx) != 0 { fail wire.internal("Cannot start scheduler") }
+    let port = net.port(ctx,false)
+    let encrypted = net.port(ctx,true)
+    let origin = "http://${wire.authority(cfg.host)}:$port/"
+    let stop = if test_clock { "${cfg.clock}.${std.os.current_pid()}.stop" } else { "" }
+    let udp = listen_discovery(cfg)
+    defer { if (move udp) is .Some(fd) { std.sys.Net.close_quiet(move fd) } }
+    let discovery = if udp is .Some(fd) { (std.sys.Net.local_port(fd) ?? 0).to_i64() } else { 0 }
+    let extra = if discovery > 0 { ",\"discoveryPort\":$discovery" } else { "" }
+    if discovery == 0 && cfg.discovery >= 0 { log_line(cfg,"discovery_unavailable",0,"") }
+    log_line(cfg, "server_listening", clock_ms() - started, ",\"host\":${wire.quote(cfg.host)},\"port\":$port,\"origin\":${wire.quote(origin)}$extra")
+    if !cfg.json_logs && cfg.level <= Level.Info { std.sys.Stdio.write_out("Server started at $origin\n") ?? () }
+    let next = 0i64
+    let refresh = started+30000
+    let gate = Discovery {}
+    loop {
+        let signal = std.sys.Signals.wait(watcher, .Some(50000000)) ?? { fail wire.internal("Signal wait failed") }
+        if signal.is_some() || (test_clock && (std.sys.Fs.exists(stop) ?? false)) { break }
+        let now = server_time(cfg)
+        if udp is .Some(fd) { discover(fd,mut gate,conn,port,now) }
+        if now >= next {
+            next = now + 1000
+            let wall = clock_ms()
+            cleanup_segments(synchronized(ctx,data,|mut state| discard_segments(mut state.segments,"",wall)))
+            sweep_watch(ctx,data,conn,now)
+        }
+        if now >= refresh {
+            refresh = now+30000
+            let cert = synchronized(ctx,data,|mut state| state.certificate.clone())
+            let routes = advertised_routes(cfg,port,encrypted,cert)
+            synchronized(ctx,data,|mut state| { state.routes = routes.clone() })
+        }
+    }
+}
+
+pub fn start(test_clock: bool) -> u8 needs { std.sys.Random, db.Native, net.Http, Callbacks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Signals, std.sys.Net, std.Unsafe } {
+    try {
+        run(test_clock)?
+        0
+    } catch {
+        wire.Error { message, .. } => {
+            std.sys.Stdio.eprintln("Server failed to start: $message")
+            1
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { db.Native, net.Http, Callbacks, std.sys.Host } { provide { std.Unsafe } { start(false) } }
+}

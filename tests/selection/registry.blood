@@ -1,0 +1,243 @@
+namespace selection
+
+pub const PROJECTS:[str;5] = ["api","chromium","firefox","webkit","native"]
+
+@derive(Copy)
+pub enum Ownership { Server, Desktop, Both, Pair }
+
+pub struct Case {
+    name:str
+    suite:str
+    owner:Ownership
+    weight:u64 = 0
+}
+
+priv fn register(mut cases:Vec<Case>, owner:Ownership, suite:str, names:str) {
+    for name in names.split(" ") { cases.push(Case {name:name.clone(),suite:suite.clone(),owner:owner}) }
+}
+
+priv fn api_cases(mut cases:Vec<Case>) {
+    register(mut cases,.Server,"administration","library-edits directories devices health events")
+    register(mut cases,.Server,"authentication","setup authorization cookies cookie-always cookie-never sessions")
+    register(mut cases,.Server,"catalog","scan episodes availability filters returning next-up")
+    register(mut cases,.Server,"catalog-metadata","episode-names episode-titles local-art scale-art renumber combine split renumber-edited")
+    register(mut cases,.Server,"database-storage","storage two-workers")
+    register(mut cases,.Server,"database-upgrade","migration-cli orphan validation startup legacy upgrade-3 upgrade-6 upgrade-8 upgrade-9")
+    register(mut cases,.Server,"download-grants","download-lease download-revoked offline-progress")
+    register(mut cases,.Server,"home-music","home music")
+    register(mut cases,.Server,"jellyfin-api","jellyfin jellyfin-libraries jellyfin-direct jellyfin-conversion jellyfin-profiles")
+    register(mut cases,.Server,"media-admission","media-burst")
+    register(mut cases,.Server,"media-delivery","ranges assets captions conversion no-conversion slots adaptive adaptive-jump")
+    register(mut cases,.Server,"metadata-provider","provider-movie provider-series provider-titles")
+    register(mut cases,.Server,"playback-state","manual-watch short-watch preferences untagged preload chapters")
+    register(mut cases,.Server,"rate-limit-races","rate-limit proxy direct-peer untrusted-peer")
+    register(mut cases,.Server,"scan-recovery","crash-retry crash-failed unreadable shutdown-probe")
+    register(mut cases,.Server,"scan-retention","scan-history large-history compact scan-stats")
+    register(mut cases,.Server,"scanner-transactions","watcher offline-root move-offline legacy-move")
+    register(mut cases,.Server,"server-failures","invalid-settings rejected-bodies concurrency bad-body")
+    register(mut cases,.Server,"server-routes","routes")
+    register(mut cases,.Server,"session-expiry","expired stopped revoked")
+    register(mut cases,.Server,"transport-timeouts","keep-alive")
+    register(mut cases,.Both,"transport","relay")
+    register(mut cases,.Both,"watch-groups","groups group-capacity group-permissions buffering replace-socket")
+    register(mut cases,.Server,"watch-transport","watch-liveness silent-socket idle-socket")
+}
+
+priv fn native_cases(mut cases:Vec<Case>) {
+    register(mut cases,.Pair,"client-parity","parity")
+    register(mut cases,.Desktop,"desktop","accounts profile cancel saved-servers reauthorize playback")
+    register(mut cases,.Desktop,"desktop-artwork","artwork-partitions artwork-revisions")
+    register(mut cases,.Desktop,"desktop-lifecycle","lifecycle account-switch stalled-progress cancel-read power")
+    register(mut cases,.Desktop,"desktop-routes","pinned route-guard route-probes gateway discovery versions retry-after capabilities manage")
+    register(mut cases,.Desktop,"desktop-sync-races","watch-busy watch-missing watch-catchup watch-interrupted unanswered wall-clock unloaded exhaustion leave-loading replace-loading natural-end mpv-crash late-sample late-speed speed-error lost-during-speed")
+    register(mut cases,.Desktop,"desktop-tracks","multitrack")
+    register(mut cases,.Desktop,"desktop-transcoding","decoder-video decoder-audio decoder-both conversion-off conversion-cancel conversion-lost conversion-unsupported manual-quality auto-quality")
+    register(mut cases,.Desktop,"desktop-updates","release-page installer")
+    register(mut cases,.Desktop,"desktop-video-color","compositor color helper-transport")
+    register(mut cases,.Desktop,"downloads","downloads-rollback downloads-library")
+    register(mut cases,.Both,"downloads","downloads-offline downloads-partial downloads-space stream-cache large-index downloads-revoked downloads-show downloads-permission downloads-legacy downloads-crash downloads-retry")
+    register(mut cases,.Desktop,"media-streaming","startup-ranges release-ahead release-behind bridge-headers live-repair rapid-seeks next-episode stream-speed")
+    register(mut cases,.Both,"mixed-playback","together")
+    register(mut cases,.Desktop,"native-audio","eac3 ac3 dca")
+}
+
+priv fn browser_cases(mut cases:Vec<Case>, engine:str) {
+    register(mut cases,.Server,"browser-accounts","setup tabs revoked cancel newer-login accounts users")
+    register(mut cases,.Server,"browser-controls","gestures chapters volume episode-drawer season-resume title-movie title-fast title-art title-batch title-timeout title-failed title-legacy")
+    register(mut cases,.Server,"browser-failures","error-guard network-error load-timeout invalid-media refused replace save expired")
+    register(mut cases,.Server,"browser-groups","group group-title")
+    register(mut cases,.Server,"browser-journeys","playback report buffer library many-libraries search health provider-order availability preferences transcoding home-access home-refresh home-visibility capabilities captions converted-captions convert-mp4 convert-webm seek-again seek-pause reject-copy audio-wav audio-flac audio-opus audio-aac audio-mp3-png audio-flac-mjpeg")
+    register(mut cases,.Server,"browser-journeys","original")
+    if engine == "chromium" { register(mut cases,.Server,"browser-journeys","adaptive") }
+}
+
+pub fn registry(project:str) -> Vec<Case> fails { wire.Error } {
+    let list:Vec<Case> = []
+    match project {
+        "api" => api_cases(mut list),
+        "native" => native_cases(mut list),
+        "chromium" | "firefox" | "webkit" => browser_cases(mut list,project),
+        _ => fail wire.bad("Unknown project $project.")
+    }
+    let names:Vec<str> = []
+    for c in list {
+        if c.name.is_empty() || names.contains(c.name) { fail wire.bad("Invalid or repeated $project scenario ${c.name}.") }
+        names.push(c.name.clone())
+    }
+    list
+}
+
+priv fn includes_product(c:Case, product:str) -> bool {
+    if product == "source" { return true }
+    match c.owner {
+        .Server => product == "server",
+        .Desktop => product == "desktop",
+        .Both => true,
+        .Pair => false
+    }
+}
+
+priv fn affected(c:Case, project:str, changes:Vec<str>) -> bool {
+    if changes.is_empty() || project == "native" { return true }
+    changes.any(|p| includes_product(c,p))
+}
+
+pub struct Query {
+    project:str
+    product:str = "source"
+    changes:Vec<str> = []
+    names:Vec<str> = []
+    list:bool = false
+    trace:bool = false
+    repetitions:u64 = 1
+    all:bool = false
+    part:u64 = 1
+    total:u64 = 1
+}
+
+priv fn shard(mut q:Query, value:str) fails { wire.Error } {
+    let split = value.split_once("/") ?? { fail wire.bad("Use a shard like 1/3.") }
+    q.part = std.num.parse_u64(split.before) ?? 0
+    q.total = std.num.parse_u64(split.after) ?? 0
+    if q.part < 1 || q.part > q.total || q.total > 1024 { fail wire.bad("Invalid shard $value.") }
+}
+
+pub fn parse(args:Vec<str>) -> Query fails { wire.Error } {
+    if args.is_empty() { fail wire.bad("Choose api, native, chromium, firefox, or webkit.") }
+    let query = Query {project:args[0].clone()}
+    let i = 1u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--trace" { query.trace = true; continue }
+        if arg == "--list" { query.list = true; continue }
+        if arg == "--all" { query.all = true; continue }
+        if wire.one_of(arg,["--product","--changed","--shard","--repeat"]) {
+            if i == args.len() { fail wire.bad("Missing value for $arg.") }
+            let value = args[i]
+            i += 1
+            if arg == "--shard" { shard(mut query,value)? }
+            else if arg == "--repeat" {
+                query.repetitions = std.num.parse_u64(value) ?? 0
+                if query.repetitions < 1 || query.repetitions > 1000 { fail wire.bad("Invalid repetition count.") }
+            } else if arg == "--product" {
+                if !wire.one_of(value,["source","desktop","server"]) { fail wire.bad("Unknown product $value.") }
+                query.product = value.clone()
+            } else if !value.is_empty() {
+                query.changes = value.split(",")
+                for name in query.changes {
+                    if !wire.one_of(name,["desktop","server"]) { fail wire.bad("Unknown changed product $name.") }
+                }
+            }
+        } else if arg.starts_with("-") { fail wire.bad("Unknown test option $arg.") }
+        else { query.names.push(arg.clone()) }
+    }
+    if query.names.is_empty() && !query.all && !query.list { fail wire.bad("Select a scenario, a suite, --all or --list.") }
+    if !query.names.is_empty() && query.all { fail wire.bad("Choose named scenarios or --all.") }
+    query
+}
+
+pub fn plan(q:Query, durations:str) -> Vec<Case> fails { wire.Error } {
+    let cases = registry(q.project)?
+    let available:Vec<Case> = []
+    for c in cases {
+        if !includes_product(c,q.product) || !affected(c,q.project,q.changes) { continue }
+        available.push(c.clone())
+    }
+    let chosen:Vec<Case> = []
+    if q.names.is_empty() { chosen = move available }
+    else {
+        for name in q.names {
+            let suite = name.strip_prefix("suite/") ?? ""
+            let before = chosen.len()
+            for c in available {
+                if c.name == name || c.suite == suite { chosen.push(c.clone()) }
+            }
+            if before == chosen.len() { fail wire.bad("No ${q.product} scenario ${q.project} / $name.") }
+        }
+    }
+    if q.total <= 1 || chosen.is_empty() { return chosen }
+    let recorded = wire.field(durations,q.project)
+    let total = 0u64
+    let known = 0u64
+    for c in mut chosen {
+        let value = wire.integer(recorded,c.name)
+        if value > 0 {
+            c.weight = value.to_u64()
+            known += 1
+            total += c.weight
+        }
+    }
+    let typical = if known > 0 { total/known } else { 1u64 }
+    for c in mut chosen { if c.weight == 0 { c.weight = typical } }
+    chosen.sort_by(|x:Case,y:Case| -> std.Ordering {
+        if x.weight == y.weight { x.name.cmp(y.name) } else { y.weight.cmp(x.weight) }
+    })
+    let loads:Vec<u64> = []
+    for _i in 0..q.total { loads.push(0) }
+    let subset:Vec<Case> = []
+    for task in chosen {
+        let target = 0u64
+        for n in 1..loads.len() { if loads[n] < loads[target] { target = n } }
+        loads[target] += task.weight
+        if target+1 == q.part { subset.push(task.clone()) }
+    }
+    subset
+}
+
+test "release checks select the candidate's responsibilities while changed products select every reachable test" {
+    let desktop = plan(parse(["native","--product","desktop","--list"])?, "{}")?
+    let server = plan(parse(["native","--product","server","--list"])?, "{}")?
+    let change = plan(parse(["native","--changed","server","--list"])?, "{}")?
+    assert desktop.any(|c| c.name == "accounts")
+    assert !server.any(|c| c.name == "profile")
+    assert server.any(|c| c.name == "downloads-offline")
+    assert desktop.any(|c| c.name == "together") && server.any(|c| c.name == "together")
+    assert !desktop.any(|c| c.name == "parity")
+    assert change.any(|c| c.name == "parity") && change.any(|c| c.name == "profile")
+    assert plan(parse(["firefox","--changed","desktop","--list"])?, "{}")?.is_empty()
+    assert (try plan(parse(["api","misspelled"])?, "{}")) is .Err(_)
+    assert (try parse(["api","--shard","0/2","--all"])) is .Err(_)
+    assert (try parse(["api","--shard","2/1","--all"])) is .Err(_)
+    assert (try parse(["webkit","--repeat","0","volume"])) is .Err(_)
+    assert parse(["webkit","--trace","--repeat","20","volume"])?.repetitions == 20
+}
+
+test "deterministic weighted shards partition each project exactly once" {
+    let durations = r#"{"native":{"together":40,"profile":20,"accounts":25}}"#
+    for project in PROJECTS {
+        let selected:Vec<str> = []
+        for i in 1..5 {
+            let q = parse([project.clone(),"--list","--shard","$i/4"])?
+            for c in plan(q,durations)? {
+                assert !selected.contains(c.name)
+                selected.push(c.name.clone())
+            }
+        }
+        let cases = registry(project)?
+        assert selected.len() == cases.len()
+        for c in cases { assert selected.contains(c.name) }
+    }
+    let first = plan(parse(["native","--list","--shard","1/2"])?,durations)?
+    assert first[0].name == "together"
+}

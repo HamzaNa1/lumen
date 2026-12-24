@@ -1,0 +1,38 @@
+namespace server
+
+test "ffprobe reads the shipped fixture and enforces the output cap" {
+    provide { net.Http,std.sys.Host } {
+        let path = "tests/fixtures/playback.mp4"
+        let probe = ffprobe("ffprobe",path,15000,1048576,Shutdown {})?
+        assert probe.duration > 0 && !probe.streams.is_empty()
+        assert (try ffprobe("ffprobe",path,15000,128,Shutdown {})).is_err()
+    }
+}
+
+test "attached pictures, duplicate chapters and bad intervals stay out of playback" {
+    let media = parse_probe(r#"{"format":{"duration":"83.685"},"streams":[{"index":0,"codec_type":"video","disposition":{"attached_pic":1}},{"index":1,"codec_type":"audio","sample_rate":"44100"}],"chapters":[{"start_time":"1","end_time":"2"},{"start_time":"1","end_time":"3"},{"start_time":"5","end_time":"4"}]}"#)?
+    assert media.duration == 83685 && media.streams.len() == 1
+    assert media.streams[0].selected && media.streams[0].rate == "44100"
+    assert media.chapters.len() == 1 && media.chapters[0].start == 1000
+}
+
+test "the browser decodes the final audio and video segments when the sound lasts ten milliseconds longer" {
+    provide { net.Http,std.sys.Host } {
+        let media = Media {session:"",user:"",device:"",track:"",source:"",library:"",size:0,modified:0,
+            path:"tests/fixtures/playback.mp4",mime:"video/mp4"}
+        let probe = ffprobe("ffprobe",media.path,15000,1048576,Shutdown {})?
+        let index = wire.piece_count(probe.duration)-1
+        let duration = wire.piece_duration(probe.duration,index)
+        assert index == 5 && duration == 10
+        for audio in [false,true] {
+            let level = if audio { wire.Quality {height:0,kbps:192} } else { wire.Quality {height:360,kbps:800} }
+            let args = segment_arguments(media,wire.Transcoding {},"",level,0,index,probe.duration)
+            let data = capture("ffmpeg",move args,15000,262144,"",Shutdown {})?
+            let spec = stream.Segment {index,duration,audio,width:640,height:360}
+            let fragment = stream.fragment(data.view_of(),spec)?
+            let decoder: Vec<str> = ["-v","error","-xerror","-i","pipe:0","-f","null","-"]
+            let _ = capture("ffmpeg",move decoder,15000,65536,fragment.view_of(),Shutdown {})?
+            assert (try stream.fragment(data.view_range(0,data.len()-1),spec)).is_err()
+        }
+    }
+}

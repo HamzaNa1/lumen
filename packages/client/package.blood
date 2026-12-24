@@ -1,0 +1,5 @@
+Package {
+    name: "client"
+    src: "src"
+    deps: [Dep { name: "wire" }]
+}

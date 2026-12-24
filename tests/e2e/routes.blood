@@ -1,0 +1,76 @@
+namespace qa
+
+priv fn probe_discovery(lab:Lab, info:str) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    check(lab.discovery > 0 && lab.discovery <= 65535,"No UDP discovery port.")?
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(0)) ?? { fail wire.bad("Cannot open a discovery socket.") }
+    defer std.sys.Net.close_quiet(move fd)
+    let target = std.sys.SocketAddr.localhost(lab.discovery.to_u16())
+    let sent = std.sys.Net.send_to(fd,target,wire.DISCOVERY) ?? { fail wire.bad("Failed to send discovery request.") }
+    check(sent == wire.DISCOVERY.len(),"Truncated discovery packet.")?
+    readable(fd,pw.deadline(5000))?
+    let buffer = std.bytes.Bytes.new()
+    let reply = std.sys.Net.recv_from(fd,mut buffer,4096) ?? { fail wire.bad("Missing response to discovery request.") }
+    let body = buffer.into_str() ?? { fail wire.bad("Invalid discovery packet.") }
+    let addr = wire.parse_origin(lab.origin)?
+    check(reply.addr.text() == target.text(),"Unexpected discovery responder.")?
+    expect_json(body,"""
+        {"type":"lumen.server","version":1,"serverId":${wire.field(info,"serverId")},"displayName":${wire.field(info,"displayName")},"port":${addr.port}}
+        """)?
+}
+
+priv fn check_certificate(lab:Lab, routes:str) -> str needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let tls = wire.field(routes,"tls")
+    let route = only(wire.field(tls,"routes"))?
+    let endpoint = wire.parse_origin(wire.text(route,"origin"))?
+    check(endpoint.secure && endpoint.host == "127.0.0.1" && wire.text(route,"scope") == "local","Expected an encrypted loopback route.")?
+    let cert = wire.text(tls,"certificate")
+    check(cert.starts_with("-----BEGIN CERTIFICATE-----"),"No advertised certificate.")?
+    let file = std.path.join(lab.config.root,"test.pem")
+    host.write(file,cert)?
+    let cmd = std.sys.argv_command(["openssl","s_client","-connect","127.0.0.1:${endpoint.port}","-CAfile",file,"-verify_return_error","-showcerts"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 6000000000
+    let report = std.sys.Process.run(cmd) ?? { fail wire.bad("TLS handshake failed.") }
+    check(report.stdout.replace("\r","").contains(cert.trim()) && report.stdout.contains("Verify return code: 0 (ok)"),"The listener presented a different certificate.")?
+    cert
+}
+
+priv fn routes(mut d:pw.Driver, mut lab:Lab) needs { db.Native,std.sys.Net,std.sys.Poll,std.sys.Env,std.sys.Process,std.sys.Random,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let info = get(mut d,lab,"","/server")?
+    expect_json(info,r#"{"capabilities":{"serverRoutes":true}}"#)?
+    let path = "/server/routes"
+    let _ = status(mut d,lab,"","GET",path,"",401)?
+    let token = register(mut d,lab)?
+    let advertised = get(mut d,lab,token,path)?
+    expect_json(advertised,"""
+        {"routes":[{"origin":"http://192.168.1.50:3210","scope":"lan"},{"origin":"https://lumen.home.arpa","scope":"lan"},
+        {"origin":"${wire.parse_origin(lab.origin)?.text()}","scope":"local"}],
+        "vpnRoutes":[{"origin":"https://box.tail1234.ts.net:3211"}]}
+        """)?
+    let cert = check_certificate(lab,advertised)?
+    let split = token.split_once(".") ?? { fail wire.bad("Missing bearer secret.") }
+    let secret = std.enc.base64_decode_vec(split.after,.UrlNoPad) ?? { fail wire.bad("Invalid session token.") }
+    let challenge = uuid()?.replace("-","")
+    let verify = "/server/verify"
+    let response = post(mut d,lab,"",verify,"{\"sessionId\":\"${split.before}\",\"challenge\":\"$challenge\"}")?
+    let proof = db.proof(db.digest(secret)?,"${wire.text(info,"serverId")}:$challenge")?
+    check(wire.text(response,"proof") == proof,"Challenge response disagreed with the advertised identity.")?
+    let _ = status(mut d,lab,"","POST",verify,"{\"sessionId\":\"${uuid()?}\",\"challenge\":\"$challenge\"}",401)?
+    probe_discovery(lab,info)?
+    restart(mut lab)?
+    check(check_certificate(lab,get(mut d,lab,token,path)?)? == cert,"The server changed its certificate on restart.")?
+    stop(mut lab)?
+    let held = listen(0)?
+    defer std.sys.Net.close_quiet(move held)
+    let busy = std.sys.Net.local_port(held) ?? { fail wire.bad("Cannot obtain occupied port.") }
+    let settings = lab.config.settings.clone()
+    option(mut settings,"LUMEN_TLS_PORT","$busy")
+    start(mut lab,settings)?
+    let plain = get(mut d,lab,token,path)?
+    check(!wire.has(plain,"tls"),"Advertised an unavailable TLS port.")?
+    let route = found(wire.field(plain,"routes"),"origin",wire.parse_origin(lab.origin)?.text())?
+    expect_json(route,r#"{"scope":"local"}"#)?
+    let _ = post(mut d,lab,token,"/auth/logout","{\"sessionId\":\"${split.before}\"}")?
+    let _ = status(mut d,lab,"","POST",verify,"{\"sessionId\":\"${split.before}\",\"challenge\":\"$challenge\"}",401)?
+}

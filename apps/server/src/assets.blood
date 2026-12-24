@@ -1,0 +1,106 @@
+namespace server
+
+priv fn transcoding(conn: db.Connection) -> wire.Transcoding needs { db.Native } fails { wire.Error } {
+    let .Some(row) = conn.find("SELECT settings FROM transcoding_settings LIMIT 1",[])? else { return wire.Transcoding {} }
+    std.json.decode<wire.Transcoding>(row.get("settings")) ?? { fail wire.internal("Invalid conversion settings") }
+}
+
+priv fn asset_path(root: str, path: str) -> str needs { std.sys.Fs } fails { wire.Error } {
+    let dir = std.path.resolve(root) ?? { fail wire.missing() }
+    let candidate = if std.path.is_abs_in(std.path.host_flavor(),path) { path.clone() } else { native_path(dir,path) }
+    let file = std.path.resolve(candidate) ?? { fail wire.missing() }
+    if dir.is_empty() || !within(dir,file) || file != candidate { fail wire.missing() }
+    let st = std.sys.Fs.lstat(file) ?? { fail wire.missing() }
+    if st.kind != .File { fail wire.missing() }
+    file
+}
+
+priv fn image_response(move bytes: std.bytes.Bytes, mime: str, tag: str) -> net.Response {
+    let res = net.Response { mime: mime.clone(), bytes: bytes.into_vec() }
+    res.add("Vary","Cookie, Authorization")
+    if !tag.is_empty() {
+        res.cache = "private, max-age=31536000, immutable"
+        res.add("ETag","\"$tag\"")
+    }
+    res
+}
+
+priv fn scale(ffmpeg: str, input: [u8], mime: str, width: i64, stop:Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let format = match mime {
+        "image/jpeg" => "jpeg_pipe", "image/png" => "png_pipe", "image/webp" => "webp_pipe", _ => { fail wire.missing() }
+    }
+    let codec = if mime == "image/jpeg" { "mjpeg" } else { "png" }
+    let args: Vec<str> = ["-v","error","-protocol_whitelist","pipe","-f",format,"-i","pipe:0","-frames:v","1",
+        "-vf","scale=$width:-2:flags=lanczos","-threads","1","-c:v",codec,"-q:v","3","-f","image2pipe","pipe:1"]
+    let bytes = capture(ffmpeg,move args,30000,MAX_ART,input,stop)?
+    if image_info(bytes.view_of()).width.to_i64() != width { fail wire.internal("Invalid artwork variant") }
+    bytes
+}
+
+priv fn variant(conn: db.Connection, cfg: Config, file: str, mime: str, revision: str, width: i64) -> net.Response needs { net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.sys.Process } fails { wire.Error } {
+    let dir = cache_directory(conn,cfg,"artwork-variants",true) ?? ""
+    let ext = if mime == "image/jpeg" { "jpg" } else { "png" }
+    let output = if ext == "jpg" { "image/jpeg" } else { "image/png" }
+    let tag = "$revision-$width"
+    let path = native_path(dir,"$tag.$ext")
+    // Two lanes cap FFmpeg processes and serialize requests for the same variant.
+    let lane = revision.byte(0)%2
+    let fd = std.sys.Fs.open(native_path(cfg.directory,".scale-$lane"),.ReadWriteCreateNoFollow) ?? { fail wire.internal("No scale lock") }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd,.Exclusive) ?? { fail wire.internal("Cannot lock artwork cache") }
+    let stored = if dir.is_empty() { std.bytes.Bytes.new() }
+        else { std.sys.Fs.read_regular_bounded_nofollow(path,MAX_ART) ?? std.bytes.Bytes.new() }
+    if image_info(stored.view_of()).width.to_i64() == width { return image_response(move stored,output,tag) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file,MAX_ART) ?? { fail wire.missing() }
+    if db.digest(bytes.view_of())? != revision { return image_response(move bytes,mime,"") }
+    let scaled = scale(transcoding(conn)?.ffmpeg,bytes.view_of(),mime,width,cfg.shutdown)?
+    if !dir.is_empty() && canonical_dir(dir) { std.sys.Fs.write_atomic(path,scaled.view_of()) ?? () }
+    image_response(move scaled,output,tag)
+}
+
+priv fn serve_artwork(r: net.Request, cfg: Config, conn: db.Connection, row: db.Row, query_width: str, revision: str) -> net.Response needs { net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.sys.Process } fails { wire.Error } {
+    let root = if row.has("root") { row.get("root") } else { cfg.directory.clone() }
+    let file = asset_path(root,row.get("relative_path"))?
+    let mime = row.get("mime_type")
+    let valid = revision.len() == 64 && revision == row.get("content_hash")
+    if valid && !query_width.starts_with("0") && query_width.len() <= 5 && decimal(query_width) {
+        let n = std.num.parse_i64(query_width) ?? 0
+        let width = wire.artwork_width(n)
+        if width < row.int("width") {
+            return variant(conn,cfg,file,mime,revision,width) ?? {
+                let bytes = std.sys.Fs.read_regular_bounded_nofollow(file,MAX_ART) ?? { fail wire.missing() }
+                return image_response(move bytes,mime,"")
+            }
+        }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file,MAX_ART) ?? { fail wire.missing() }
+    let tag = if valid && db.digest(bytes.view_of())? == revision { revision.clone() } else { "" }
+    image_response(move bytes,mime,tag)
+}
+
+priv fn artwork_row(conn: db.Connection, id: str) -> db.Row needs { db.Native } fails { wire.Error } {
+    conn.one("""
+        SELECT a.*,r.path AS root FROM artwork a LEFT JOIN media_sources ms ON a.source_id=ms.id
+        LEFT JOIN library_roots r ON r.id=ms.root_id WHERE a.id=?
+    """,[id.clone()])?
+}
+
+priv fn asset_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http, std.sys.Clock, std.sys.Process, std.sys.Fs } fails { wire.Error } {
+    if r.parts.len() != 4 || (r.method != "GET" && r.method != "HEAD") { fail wire.missing() }
+    if r.at(2) == "artwork" {
+        let row = artwork_row(conn,r.at(3))?
+        s.require(conn,row.get("library_id"),"library:read",now)?
+        return serve_artwork(r,cfg,conn,row,r.param("width"),r.param("revision"))?
+    }
+    let side = conn.one("""
+        SELECT r.path AS root,m.library_id,c.relative_path,coalesce(c.media_type,'application/octet-stream') AS mime
+        FROM stream_sidecars c JOIN streams st ON st.id=c.stream_id JOIN media_sources m ON m.id=st.source_id
+        JOIN library_roots r ON r.id=m.root_id WHERE c.id=?
+    """,[r.at(3)])?
+    s.require(conn,side.get("library_id"),"library:read",now)?
+    let file = asset_path(side.get("root"),side.get("relative_path"))?
+    let res = net.Response { mime: side.get("mime"), cache: "private, max-age=0, must-revalidate" }
+    res.add("X-Request-Id",r.request_id)
+    if !s.cookie.is_empty() { res.add("Set-Cookie",s.cookie) }
+    net.file(r,file,move res,-1,0)?
+}

@@ -2,30 +2,5 @@
   "name": "lumen-server",
   "version": "0.0.51",
   "private": true,
-  "license": "MIT",
-  "type": "module",
-  "scripts": {
-    "dev": "bun --watch src/main.ts",
-    "start": "bun src/main.ts",
-    "build": "bun ../../scripts/typecheck.ts --noEmit",
-    "typecheck": "bun ../../scripts/typecheck.ts --noEmit",
-    "test": "bun ../../scripts/test-e2e.ts server",
-    "db:migrate": "bun src/database/migrate.ts",
-    "db:compact": "bun src/database/compact.ts"
-  },
-  "dependencies": {
-    "@effect/platform-bun": "4.0.0-beta.83",
-    "@effect/sql-sqlite-bun": "4.0.0-beta.83",
-    "@lumen/contracts": "workspace:*",
-    "@lumen/database": "workspace:*",
-    "drizzle-orm": "1.0.0-rc.4",
-    "effect": "4.0.0-beta.83",
-    "mime": "4.1.2",
-    "pino": "10.3.1",
-    "ws": "8.21.3"
-  },
-  "devDependencies": {
-    "@types/bun": "1.4.5",
-    "@types/ws": "8.18.2"
-  }
+  "license": "MIT"
 }

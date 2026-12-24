@@ -1,0 +1,318 @@
+namespace qa
+
+priv const HEADER_TITLE:str = ".media-player-header >> internal:role=heading"
+priv const HEADER_DETAIL:str = ".media-player-header .media-player-title p"
+priv const EPISODE_LIST:str = "internal:role=complementary[name=\"Episodes\"s]"
+priv const ADJACENT_SUFFIX:str = "/adjacent-episodes"
+
+priv fn playing_episode(mut d:pw.Driver, p:pw.Page, title:str, before:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.text_is(p,HEADER_TITLE,title)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while video_property(mut d,p,"currentSrc")? == before { pending(end,"new media for $title")? }
+    playing(mut d,p)?
+    video_property(mut d,p,"currentSrc")?
+}
+
+priv fn long_series(lab:Lab, lib:Library, show:str) needs { db.Native,std.sys.Random } fails { wire.Error } {
+    let conn = connect_database(lab)?
+    defer conn.close()
+    conn.begin()?
+    errdefer conn.rollback()
+    let insert = "INSERT INTO catalog_items(id,library_id,kind,parent_id,title,sort_title,index_number,added_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,0,0)"
+    for n in 3..267u64 {
+        let id = uuid()?
+        conn.run(insert,[id.clone(),lib.id.clone(),"season",show.clone(),"Season $n","season $n","$n"])?
+        conn.run(insert,[uuid()?,lib.id.clone(),"episode",id,"Visit $n","visit $n","1"])?
+    }
+    conn.commit()?
+}
+
+priv fn choose_season(mut d:pw.Driver, p:pw.Page, title:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,within(EPISODE_LIST,pw.role("combobox","Season")))?
+    d.click(p,pw.role("option",title))?
+}
+
+priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let shows = library(mut d,lab,token,"shows",["Serial/Season 1/Serial S01E01-E02 - Together.mp4",
+        "Serial/Season 1/Serial S01E02 - Overlap.mp4","Serial/Season 2/Serial S02E01 - Return.mp4"])?
+    let p = logged_browser(mut d,lab)?
+    let show = id_of(only(items(mut d,lab,token,shows)?)?)?
+    let season = id_of(at(children(mut d,lab,token,show)?,"0"))?
+    let wrong = get(mut d,lab,token,"/items/$season")?
+    d.routes(p,[pw.Rule {exact:"/api/v1/items/$show",action:"reply",text:wrong}])?
+    web_route(mut d,lab,p,"/show/$show")?
+    d.visible(p,pw.text("Couldn’t load this title"))?
+    d.exact_count(p,".details-actions",0)?
+    d.routes(p,[])?
+    d.activate(p,"Try again")?
+    d.visible(p,pw.role("heading","Serial"))?
+    let open:Vec<str> = ["Serial","Season 1","Together"]
+    open_titles(mut d,p,lab.origin,shows,open)?
+    let source = playing_episode(mut d,p,"Together","")?
+    d.activate(p,"Episodes")?
+    let cards = within(EPISODE_LIST,pw.role("article",""))
+    d.exact_count(p,cards,3)?
+    let current = within(EPISODE_LIST,"[aria-current=true]")
+    d.contains(p,current,"Together")?
+    d.contains(p,current,"E1–2")?
+    let volume = video_property(mut d,p,"volume")?
+    let (x,y) = center(mut d,p,".show-drawer")?
+    d.pointer(p,x,y)?
+    d.wheel(p,0,100)?
+    wait_video(mut d,p,"volume",volume)?
+    d.key(p,"Escape")?
+    d.press(p,pw.button("Episodes"),"Enter")?
+    d.focused(p,within(current,".media-card-open"))?
+    d.in_view(p,current)?
+    d.key(p,"Escape")?
+    d.focused(p,pw.button("Episodes"))?
+    d.press(p,pw.button("Episodes"),"Enter")?
+    d.focused(p,within(current,".media-card-open"))?
+    d.key(p,"Enter")?
+    d.hidden(p,EPISODE_LIST)?
+    d.focused(p,pw.button("Episodes"))?
+    check(video_property(mut d,p,"currentSrc")? == source,"Selecting the current episode restarted playback.")?
+    d.routes(p,[pw.Rule {prefix:"/api/v1/items/",suffix:"/children",action:"abort"}])?
+    d.activate(p,"Episodes")?
+    d.exact_count(p,cards,3)?
+    d.click(p,within(EPISODE_LIST,pw.button("Play Return")))?
+    d.hidden(p,EPISODE_LIST)?
+    source = playing_episode(mut d,p,"Return",source)?
+    d.routes(p,[])?
+    d.activate(p,"Previous")?
+    source = playing_episode(mut d,p,"Overlap",source)?
+    let duration = std.num.parse_f64(video_property(mut d,p,"duration")?) ?? 0.0
+    check(duration > 1.0,"Missing episode duration.")?
+    d.perform(p,pw.dom("video").assign("currentTime","${duration-0.2}"))?
+    source = playing_episode(mut d,p,"Return",source)?
+    d.click(p,SHOW_TOTAL)?
+    d.text_like(p,SHOW_REMAINING,"^[0-9]+:[0-9]{2}$")?
+    d.activate(p,"Previous")?
+    source = playing_episode(mut d,p,"Overlap",source)?
+    d.text_like(p,SHOW_REMAINING,"^[0-9]+:[0-9]{2}$")?
+    d.reload(p)?
+    open_titles(mut d,p,lab.origin,shows,open)?
+    source = playing_episode(mut d,p,"Together",source)?
+    d.text_like(p,SHOW_REMAINING,"^[0-9]+:[0-9]{2}$")?
+    d.click(p,SHOW_REMAINING)?
+    d.text_like(p,SHOW_TOTAL,"^-[0-9]+:[0-9]{2}$")?
+    long_series(lab,shows,show)?
+    d.reload(p)?
+    open_titles(mut d,p,lab.origin,shows,open)?
+    let _ = playing_episode(mut d,p,"Together",source)?
+    d.text_like(p,SHOW_TOTAL,"^-[0-9]+:[0-9]{2}$")?
+    d.activate(p,"Episodes")?
+    d.contains(p,current,"Together")?
+    choose_season(mut d,p,"Season 266")?
+    d.contains(p,EPISODE_LIST,"Visit 266")?
+    d.exact_count(p,cards,1)?
+    d.key(p,"Escape")?
+    d.press(p,pw.button("Episodes"),"Enter")?
+    d.focused(p,within(current,".media-card-open"))?
+    choose_season(mut d,p,"Season 2")?
+    d.click(p,within(EPISODE_LIST,pw.button("Play Return")))?
+    d.hidden(p,EPISODE_LIST)?
+    d.text_is(p,HEADER_TITLE,"Return")?
+    d.close(p.context)?
+}
+
+priv fn episode_pair() -> Vec<str> { ["Serial/Season 1/Serial S01E01 - Opening.mp4","Serial/Season 1/Serial S01E02 - Sequel.mp4"] }
+
+priv fn season_resume(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let files = episode_pair()
+    files.push("Serial/Season 2/Serial S02E01 - Return.mp4")
+    let shows = library(mut d,lab,token,"shows",files)?
+    let show = id_of(only(items(mut d,lab,token,shows)?)?)?
+    let seasons = children(mut d,lab,token,show)?
+    let first = id_of(at(seasons,"0"))?
+    let second = id_of(at(seasons,"1"))?
+    let episodes = children(mut d,lab,token,first)?
+    let opening = id_of(at(episodes,"0"))?
+    let sequel = id_of(at(episodes,"1"))?
+    watch(mut d,lab,token,opening,0,true)?
+    watch(mut d,lab,token,sequel,7,false)?
+    let p = logged_browser(mut d,lab)?
+    let resume = within(".details-actions",pw.button("Resume S1 E2"))
+    let play = within(".details-actions",pw.button("Play"))
+    let path = "/api/v1/items/$first/children?limit=100"
+    let page = get(mut d,lab,token,"/items/$first/children?limit=1")?
+    let partial = pw.Rule {exact:path.clone(),action:"reply",text:page}
+    d.routes(p,[partial.clone(),pw.Rule {prefix:"$path&cursor=",action:"reply",text:r#"{"items":[{}],"nextCursor":null}"#}])?
+    web_route(mut d,lab,p,"/season/$first")?
+    d.activate(p,"Load more")?
+    d.visible(p,pw.text("Couldn’t load episodes"))?
+    d.exact_count(p,".episode-grid article",1)?
+    d.routes(p,[partial])?
+    d.activate(p,"Try again")?
+    d.visible(p,resume)?
+    d.exact_count(p,".episode-grid article",2)?
+    d.routes(p,[])?
+    for route in ["/season/$first","/episode/$sequel"] {
+        web_route(mut d,lab,p,route)?
+        d.visible(p,resume)?
+    }
+    d.click(p,pw.link("Home"))?
+    let hide = pw.button("Hide Sequel from Continue watching")
+    d.hover(p,pw.has(pw.role("article",""),hide))?
+    d.click(p,hide)?
+    d.visible(p,pw.button("Undo"))?
+    web_route(mut d,lab,p,"/show/$show")?
+    d.click(p,resume)?
+    playing(mut d,p)?
+    d.pointer(p,300,300)?
+    back_to_library(mut d,p)?
+    d.click(p,pw.link("Home"))?
+    d.visible(p,hide)?
+    web_route(mut d,lab,p,"/season/$second")?
+    d.visible(p,play)?
+    watch(mut d,lab,token,first,0,true)?
+    web_route(mut d,lab,p,"/season/$first")?
+    d.click(p,play)?
+    d.text_is(p,HEADER_TITLE,"Opening")?
+    d.close(p.context)?
+}
+
+priv fn item_lookup() -> pw.Rule { pw.Rule {prefix:"/api/v1/items/",single:true,action:"abort"} }
+priv fn adjacent_lookup() -> pw.Rule { pw.Rule {suffix:ADJACENT_SUFFIX,key:"adjacent"} }
+
+priv fn old_episodes(mut rules:Vec<pw.Rule>) {
+    rules.push(pw.Rule {prefix:"/api/v1/items",action:"omit",text:"placement"})
+    rules.push(pw.Rule {prefix:"/api/v1/home",action:"omit",text:"placement"})
+}
+
+priv fn no_title_lookups(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.trace(p)?
+    let adjacent = adjacent_lookup()
+    adjacent.action = "abort"
+    d.routes(p,[item_lookup(),adjacent])?
+}
+
+priv fn movie_header(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.text_is(p,HEADER_TITLE,"Film")?
+    check(d.hits(p,item_lookup()) == 0 && d.hits(p,adjacent_lookup()) == 0,"Showing the movie title depended on another request.")?
+}
+
+priv fn movie_title(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let p = logged_browser(mut d,lab)?
+    no_title_lookups(mut d,p)?
+    open_movie(mut d,lab,p,movies)?
+    movie_header(mut d,p)?
+    d.close(p.context)?
+}
+
+priv fn episode_art(mut d:pw.Driver, lab:Lab, p:pw.Page, shows:Library) needs { std.sys.Clock } fails { wire.Error } {
+    d.routes(p,[pw.Rule {exact:"/api/v1/playback/sessions"}])?
+    let still = ".media-player-artwork"
+    let previous = ""
+    for i in 0..2 {
+        if i == 0 { open_titles(mut d,p,lab.origin,shows,["Serial","Season 1","Opening"])? }
+        else { d.activate(p,"Next episode")? }
+        let held = d.hold_request(p,"")?
+        let source = d.attribute(p,still,"src")?
+        check(source.contains("/api/v1/artwork/") && source.contains("width=1920") && source != previous,"Missing or stale episode artwork.")?
+        previous = source
+        d.release(held)?
+        playing(mut d,p)?
+        d.exact_count(p,still,0)?
+    }
+}
+
+priv fn opening_header(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.text_is(p,HEADER_TITLE,"Opening")?
+    d.text_is(p,HEADER_DETAIL,"Serial · S01E01")?
+    d.visible(p,pw.button("Episodes"))?
+}
+
+priv fn season_displayed(mut d:pw.Driver, lab:Lab, p:pw.Page, shows:Library) needs { std.sys.Clock } fails { wire.Error } {
+    open_titles(mut d,p,lab.origin,shows,["Serial","Season 1"])?
+    d.visible(p,pw.role("heading","Season 1"))?
+    d.visible(p,pw.link("Serial"))?
+    d.visible(p,pw.first(pw.button("Play Opening")))?
+}
+
+priv fn placed_titles(mut d:pw.Driver, lab:Lab, p:pw.Page, shows:Library) needs { std.sys.Clock } fails { wire.Error } {
+    season_displayed(mut d,lab,p,shows)?
+    let lookup = item_lookup()
+    lookup.action = "hold"
+    let adjacent = adjacent_lookup()
+    adjacent.count = 1
+    d.trace(p)?
+    d.routes(p,[lookup,adjacent])?
+    d.force_click(p,pw.first(pw.button("Play Opening")))?
+    let held = d.hold_request(p,"adjacent")?
+    opening_header(mut d,p)?
+    d.visible(p,pw.button("Next episode"))?
+    playing(mut d,p)?
+    d.release(held)?
+    d.observed_exact(p,"requestFinished",held.path)?
+    d.activate(p,"Next episode")?
+    d.text_is(p,HEADER_TITLE,"Sequel")?
+    d.text_is(p,HEADER_DETAIL,"Serial · S01E02")?
+    check(d.hits(p,item_lookup()) == 0,"Playing a placed episode fetched more details.")?
+    d.unblock(p)?
+}
+
+priv fn unplaced_titles(mut d:pw.Driver, lab:Lab, p:pw.Page, shows:Library, name:str) needs { std.sys.Clock } fails { wire.Error } {
+    let rules:Vec<pw.Rule> = []
+    let wait = name == "title-batch" || name == "title-timeout"
+    if wait { rules.push(adjacent_lookup()) }
+    old_episodes(mut rules)
+    d.trace(p)?
+    d.routes(p,rules)?
+    if name == "title-timeout" || name == "title-failed" { d.clock(p)? }
+    if name == "title-failed" {
+        season_displayed(mut d,lab,p,shows)?
+        let overrides:Vec<pw.Rule> = [item_lookup()]
+        old_episodes(mut overrides)
+        d.routes(p,overrides)?
+        d.force_click(p,pw.first(pw.button("Play Opening")))?
+        d.observed(p,"requestFailed","GET","/api/v1/items/",1)?
+        d.advance(p,1000,false)?
+        d.text_is(p,HEADER_TITLE,"Opening")?
+        d.contains(p,HEADER_DETAIL,"E01")?
+        return
+    }
+    open_titles(mut d,p,lab.origin,shows,["Serial","Season 1","Opening"])?
+    if wait {
+        let held = d.hold_request(p,"adjacent")?
+        let details = held.path.strip_suffix(ADJACENT_SUFFIX) ?? { fail wire.bad("Unrecognized neighbours request.") }
+        if name == "title-batch" {
+            d.observed_exact(p,"requestFinished",details)?
+            d.visible(p,within(".media-player-header",pw.button("Back")))?
+            for absent in [HEADER_TITLE,HEADER_DETAIL,pw.button("Episodes"),pw.button("Next episode")] { d.exact_count(p,absent,0)? }
+        } else {
+            d.advance(p,1500,false)?
+            opening_header(mut d,p)?
+            d.exact_count(p,pw.button("Next episode"),0)?
+        }
+        d.without_fields(held,["placement"])?
+        opening_header(mut d,p)?
+        d.visible(p,pw.button("Next episode"))?
+        playing(mut d,p)?
+    } else {
+        playing(mut d,p)?
+        opening_header(mut d,p)?
+        d.activate(p,"Episodes")?
+        d.exact_count(p,within(EPISODE_LIST,pw.role("article","")),2)?
+    }
+}
+
+priv fn episode_title(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let shows = new_library(lab,"shows")?
+    for path in episode_pair() {
+        let _ = media(lab,shows,path)?
+        if name == "title-art" { let _ = copy_fixture(shows.path,path.replace(".mp4","-thumb.png"),"still.png")? }
+    }
+    create_library(mut d,lab,token,shows,"shows")?
+    let _ = scan(mut d,lab,token,shows)?
+    let p = logged_browser(mut d,lab)?
+    if name == "title-fast" { placed_titles(mut d,lab,p,shows)? }
+    else if name == "title-art" { episode_art(mut d,lab,p,shows)? }
+    else { unplaced_titles(mut d,lab,p,shows,name)? }
+    d.close(p.context)?
+}

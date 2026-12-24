@@ -1,0 +1,138 @@
+namespace video
+
+priv extern service Core {
+    fn allocate(count: u64, size: u64) -> u64 = "calloc"
+    fn free(addr: u64) = "free"
+    @c_symbol("lumen_video_wake")
+    fn wake() -> std.ffi.CFn<fn(u64)->()>
+    @c_symbol("lumen_gl_symbol")
+    fn gl_symbol() -> std.ffi.CFn<fn(u64,u64)->u64>
+}
+
+priv fn block(words: u64) -> u64 needs { Core } fails { wire.Error } {
+    let raw = Core.allocate(words,8)
+    if raw == 0 { fail wire.internal("Cannot allocate video buffer.") }
+    raw
+}
+
+priv fn read64(addr: u64, i: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(addr).read_at(i)
+}
+
+priv fn write64(addr: u64, i: u64, value: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u64>(addr).write_at(i,value)
+}
+
+priv fn packed(a: u32, b: u32) -> u64 { a.to_u64() | (b.to_u64()<<32) }
+
+priv extern service Mpv {
+    @indirect fn version(fp: u64) -> u32
+    @indirect fn create(fp: u64) -> u64
+    @indirect fn option(fp: u64, player: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32
+    @indirect fn init(fp: u64, player: u64) -> i32
+    @indirect fn command(fp: u64, player: u64, @ptr args: [u64]) -> i32
+    @indirect fn destroy(fp: u64, handle: u64)
+    @indirect fn wait(fp: u64, player: u64, timeout: f64) -> u64
+    @indirect fn listen(fp: u64, target: u64, callback: u64, ctx: u64)
+    @indirect fn renderer(fp: u64, mut ctx: u64, player: u64, @ptr params: [u64]) -> i32
+    @indirect fn update(fp: u64, ctx: u64) -> u64
+    @indirect fn render(fp: u64, ctx: u64, @ptr params: [u64]) -> i32
+}
+
+priv struct Api {
+    version: u64
+    create: u64
+    option: u64
+    init: u64
+    command: u64
+    terminate: u64
+    event: u64
+    wakeup: u64
+    renderer: u64
+    updates: u64
+    update: u64
+    render: u64
+    free: u64
+}
+
+priv fn symbol(lib: u64, name: std.ffi.CStr) -> u64 needs { Win,Sys } fails { wire.Error } {
+    let address = if std.os.target() == std.os.Os.Windows { Win.symbol(lib,name) } else { Sys.symbol(lib,name.as_ptr()) }
+    if address == 0 { fail wire.internal("Incomplete libmpv installation.") }
+    address
+}
+
+priv fn load_api(lib: u64) -> Api needs { Win,Sys } fails { wire.Error } {
+    Api {
+        version:symbol(lib,c"mpv_client_api_version")?,create:symbol(lib,c"mpv_create")?,
+        option:symbol(lib,c"mpv_set_option_string")?,init:symbol(lib,c"mpv_initialize")?,
+        command:symbol(lib,c"mpv_command")?,terminate:symbol(lib,c"mpv_terminate_destroy")?,
+        event:symbol(lib,c"mpv_wait_event")?,wakeup:symbol(lib,c"mpv_set_wakeup_callback")?,
+        renderer:symbol(lib,c"mpv_render_context_create")?,updates:symbol(lib,c"mpv_render_context_set_update_callback")?,
+        update:symbol(lib,c"mpv_render_context_update")?,render:symbol(lib,c"mpv_render_context_render")?,
+        free:symbol(lib,c"mpv_render_context_free")?
+    }
+}
+
+priv fn set_option(api: Api, player: u64, arg: str) needs { Mpv } fails { wire.Error } {
+    let key = arg.strip_prefix("--") ?? { fail wire.bad("Bad MPV option.") }
+    let value = "yes"
+    if (try key.split_once("=")) is .Ok(pair) { key = pair.before; value = pair.after }
+    else if key.starts_with("no-") { key = key.strip_prefix("no-") ?? ""; value = "no" }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(key) ?? { fail wire.bad("Bad MPV option name.") }
+        let v = std.ffi.CStr.from_str(value) ?? { fail wire.bad("Bad MPV option value.") }
+        if Mpv.option(api.option,player,name,v) < 0 { fail wire.bad("Unsupported MPV option $key.") }
+    }
+}
+
+priv fn open_player(api: Api, args: Vec<str>) -> u64 needs { Mpv } fails { wire.Error } {
+    let version = Mpv.version(api.version)
+    let win = std.os.target() == std.os.Os.Windows
+    if version>>16 != 2 || (win && version < 0x20006) { fail wire.internal("Incompatible libmpv client API.") }
+    let player = Mpv.create(api.create)
+    if player == 0 { fail wire.internal("Cannot open libmpv.") }
+    for option in args { set_option(api,player,option)? }
+    let decoder = if win { "d3d11va" } else if std.os.target() == std.os.Os.MacOs { "videotoolbox" } else { "no" }
+    for option in ["--vo=libmpv","--hwdec=$decoder","--terminal=no","--load-scripts=no","--config=no","--idle=yes",
+        "--target-colorspace-hint=no","--target-prim=bt.709","--target-trc=auto","--target-peak=auto","--tone-mapping=bt.2390"] {
+        set_option(api,player,option)?
+    }
+    if Mpv.init(api.init,player) < 0 { fail wire.internal("Cannot initialize libmpv.") }
+    player
+}
+
+priv fn shutdown_requested(api: Api, player: u64) -> bool needs { Mpv,std.Unsafe } {
+    for _ in 0..64 {
+        let ptr = Mpv.wait(api.event,player,0.0)
+        if ptr == 0 { return true }
+        let id = std.ffi.Ptr.from_raw<i32>(ptr).read()
+        if id == 0 { break }
+        if id == 1 { return true }
+    }
+    false
+}
+
+priv fn renderer(api: Api, mpv: u64, name: std.ffi.CStr, key: u64, value: u64) -> u64 needs { Mpv } fails { wire.Error } {
+    let params: Vec<u64> = [1,name.as_ptr(),key,value,0,0]
+    let handle = 0u64
+    if Mpv.renderer(api.renderer,mut handle,mpv,params) < 0 || handle == 0 { fail wire.internal("Cannot initialize the libmpv renderer.") }
+    handle
+}
+
+priv fn render_one(api: Api, ctx: u64, key: u64, space: u64, words: Vec<u64>) needs { Mpv,std.Unsafe } fails { wire.Error } {
+    for i in 0..words.len() { write64(space,i,words[i]) }
+    let params: Vec<u64> = [key,space,0,0]
+    if Mpv.render(api.render,ctx,params) < 0 { fail wire.internal("libmpv rendering failed.") }
+}
+
+priv fn paint_pattern(address: u64, size: wire.Texture, stride: u64) needs { std.Unsafe } {
+    let pixels = std.ffi.MutPtr.from_raw<u32>(address)
+    let colours: [u32;4] = [0xff0000ff,0xff00ff00,0xffff0000,0xffffffff]
+    for y in 0..size.height.to_u64() {
+        let row = if y >= size.height.to_u64()/2 { 2u64 } else { 0 }
+        for x in 0..size.width.to_u64() {
+            let i = if x >= size.width.to_u64()/2 { row+1 } else { row }
+            pixels.write_at(y*stride+x,colours[i])
+        }
+    }
+}

@@ -1,0 +1,172 @@
+namespace server
+
+priv fn jelly_csv(value: str) -> Vec<str> {
+    let list: Vec<str> = []
+    for field in value.split(",") {
+        let v = std.text.ascii_lower_str(field.trim())
+        if !v.is_empty() { list.push(v) }
+    }
+    list
+}
+
+priv fn jelly_flag(r: net.Request, key: str) -> bool { std.text.ascii_lower_str(r.param(key)) == "true" }
+
+priv fn jelly_integer(r: net.Request, key: str, fallback: i64, maximum: i64) -> i64 {
+    let n = std.num.parse_i64(r.param(key)) ?? { return fallback }
+    if n < 0 || n > wire.MAX_INT { fallback } else if n > maximum { maximum } else { n }
+}
+
+priv fn jelly_kinds(r: net.Request, action: str) -> Vec<str> {
+    if action == "seasons" { return ["season"] }
+    if action == "episodes" || action == "nextup" { return ["episode"] }
+    let include = jelly_csv(r.param("includeitemtypes"))
+    let exclude = jelly_csv(r.param("excludeitemtypes"))
+    if action == "latest" && include.is_empty() { include = ["movie","series"] }
+    let kinds: Vec<str> = []
+    for kind in ["movie","series","season","episode"] {
+        if action == "resume" && kind != "movie" && kind != "episode" { continue }
+        if !include.is_empty() && !include.contains(kind) || exclude.contains(kind) { continue }
+        kinds.push(if kind == "series" { "show" } else { kind.clone() })
+    }
+    kinds
+}
+
+priv fn jelly_order(r: net.Request, action: str) -> str {
+    if action == "latest" { return "latest" }
+    if action == "resume" { return "played_at" }
+    if action != "seasons" {
+        for name in jelly_csv(r.param("sortby")) {
+            match name {
+                "sortname" | "name" | "default" => { break },
+                "datecreated" => { return "added_at_ms" },
+                "premieredate" | "productionyear" => { return "coalesce(release_date,cast(year AS TEXT))" },
+                "dateplayed" => { return "played_at" },
+                "datelastcontentadded" => { return "latest" },
+                _ => {}
+            }
+        }
+    }
+    "sort_name"
+}
+
+priv fn jelly_results(entries: Vec<str>, total: i64, start: i64) -> net.Response {
+    net.json("{\"Items\":${wire.array(entries)},\"TotalRecordCount\":$total,\"StartIndex\":$start}")
+}
+
+priv fn jelly_next(conn: db.Connection, j: Jelly, scope: str, series: str, start: i64, limit: i64, media: bool) -> net.Response needs { db.Native } fails { wire.Error } {
+    let uid = j.session.user.id
+    let ids = if series.is_empty() {
+        conn.values("""
+            ${up_next_query(false)}
+            SELECT id FROM candidates WHERE position=1 AND coalesce(pending,0)=0
+            ORDER BY CASE WHEN added_at_ms>last_activity AND added_at_ms>=cast(?3 AS INTEGER) THEN added_at_ms END DESC,
+                last_activity DESC,id DESC LIMIT 24
+        """,[uid.clone(),scope.clone(),"${j.now-2592000000}"])?
+    } else {
+        conn.values("${up_next_query(true)} SELECT id FROM candidates WHERE position=1",[uid.clone(),scope.clone(),series.clone()])?
+    }
+    let entries: Vec<str> = []
+    for i in 0..ids.len() {
+        if i.to_i64() >= start && entries.len().to_i64() < limit {
+            entries.push(jelly_item(conn,j,jelly_row(conn,j,scope,ids[i])?,media)?)
+        }
+    }
+    jelly_results(entries,ids.len().to_i64(),start)
+}
+
+priv fn jelly_list(r: net.Request, conn: db.Connection, j: Jelly, libs: Vec<str>, action: str, show: str) -> net.Response needs { db.Native } fails { wire.Error } {
+    let scope = std.json.encode(libs)
+    let latest = action == "latest"
+    let resume = action == "resume"
+    let start = if latest { 0i64 } else { jelly_integer(r,"startindex",0,wire.MAX_INT) }
+    let limit = if latest { jelly_integer(r,"limit",20,100) } else { jelly_integer(r,"limit",500,500) }
+    let fields = jelly_csv(r.param("fields"))
+    let media = fields.contains("mediasources") || fields.contains("mediastreams")
+    if action == "nextup" { return jelly_next(conn,j,scope,lumen_id(r.param("seriesid")),start,limit,media)? }
+    let recursive = latest || resume || jelly_flag(r,"recursive")
+    let parent = r.param("parentid")
+    if !parent.is_empty() { parent = jelly_required(parent)? }
+    if action == "seasons" { parent = show.clone(); recursive = false }
+    if action == "episodes" {
+        let season = lumen_id(r.param("seasonid"))
+        recursive = season.is_empty()
+        parent = if recursive { show.clone() } else { season }
+    }
+    let sql = "${jelly_table()} SELECT * FROM items WHERE kind IN (SELECT value FROM json_each(?3))"
+    let args: Vec<str> = [j.session.user.id.clone(),scope,std.json.encode(jelly_kinds(r,action))]
+    if parent.is_empty() {
+        if !recursive { sql.push(" AND parent_id IS NULL") }
+    } else if libs.contains(parent) {
+        sql.push(" AND library_id=?")
+        if !recursive { sql.push(" AND parent_id IS NULL") }
+        args.push(parent)
+    } else if recursive {
+        sql.push(" AND (parent_id=? OR parent_id IN (SELECT id FROM catalog_items WHERE parent_id=?))")
+        args.push(parent.clone())
+        args.push(parent)
+    } else { sql.push(" AND parent_id=?"); args.push(parent) }
+    let wanted = jelly_csv(r.param("ids"))
+    if !wanted.is_empty() {
+        let ids: Vec<str> = []
+        for id in wanted { let v = lumen_id(id); if !v.is_empty() { ids.push(v) } }
+        sql.push(" AND id IN (SELECT value FROM json_each(?))")
+        args.push(std.json.encode(ids))
+    }
+    let search = r.param("searchterm").trim()
+    if !search.is_empty() { sql.push(" AND instr(lower(title),lower(?))>0"); args.push(search) }
+    let filters = jelly_csv(r.param("filters"))
+    if filters.contains("isfavorite") || !r.param("isfavorite").is_empty() {
+        sql.push(if filters.contains("isfavorite") || jelly_flag(r,"isfavorite") { " AND favorite" } else { " AND NOT favorite" })
+    }
+    if latest || filters.contains("isplayed") || filters.contains("isunplayed") || !r.param("isplayed").is_empty() {
+        let played = if latest { jelly_flag(r,"isplayed") } else { filters.contains("isplayed") || !filters.contains("isunplayed") && jelly_flag(r,"isplayed") }
+        sql.push(if played { " AND played" } else { " AND NOT played" })
+    }
+    if resume || filters.contains("isresumable") { sql.push(" AND NOT completed AND position>0") }
+    if action == "episodes" && r.has("season") {
+        sql.push(" AND season_number=cast(? AS INTEGER)")
+        args.push("${jelly_integer(r,"season",-1,wire.MAX_INT)}")
+    }
+    let desc = (jelly_csv(r.param("sortorder")).get_cloned(0) ?? "") == "descending"
+    let order = if latest || resume || desc { "DESC" } else { "ASC" }
+    let rows = conn.rows("$sql ORDER BY ${jelly_order(r,action)} $order,sort_name $order,id LIMIT $limit OFFSET $start",args)?
+    let entries: Vec<str> = []
+    for row in rows { entries.push(jelly_item(conn,j,row,media)?) }
+    if latest { return net.json(wire.array(entries)) }
+    let total = if start == 0 && rows.len().to_i64() < limit { rows.len().to_i64() }
+        else { conn.one("SELECT count(*) AS total FROM ($sql)",args)?.int("total") }
+    jelly_results(entries,total,start)
+}
+
+priv fn jelly_browse(r: net.Request, conn: db.Connection, j: Jelly) -> net.Response needs { db.Native } fails { wire.Error } {
+    let views = jelly_views(conn,j)?
+    let libs: Vec<str> = []
+    for view in views { libs.push(view.get("id")) }
+    let base = if r.at(1) == "users" { 3u64 } else { 1u64 }
+    let resource = r.at(base)
+    let tail = r.at(base+1)
+    let n = r.parts.len()-base
+    if n == 2 && (r.method == "POST" || r.method == "DELETE") && wire.one_of(resource,["userplayeditems","playeditems"]) {
+        return jelly_mark(conn,j,std.json.encode(libs),jelly_required(tail)?,r.method == "POST")?
+    }
+    if r.method != "GET" { fail wire.missing() }
+    if n == 1 && (resource == "userviews" || resource == "views") {
+        let entries: Vec<str> = []
+        for view in views { entries.push(jelly_view(view,j.sid)) }
+        return jelly_results(entries,views.len().to_i64(),0)
+    }
+    if resource == "shows" {
+        if n == 2 && tail == "nextup" { return jelly_list(r,conn,j,libs,"nextup","")? }
+        if n == 3 && wire.one_of(r.at(base+2),["episodes","seasons"]) {
+            return jelly_list(r,conn,j,libs,r.at(base+2),jelly_required(tail)?)?
+        }
+    }
+    if resource == "useritems" && tail == "resume" && n == 2 { return jelly_list(r,conn,j,libs,"resume","")? }
+    if resource != "items" { fail wire.missing() }
+    if n == 1 { return jelly_list(r,conn,j,libs,"items","")? }
+    if n != 2 { fail wire.missing() }
+    if tail == "latest" || tail == "resume" { return jelly_list(r,conn,j,libs,tail,"")? }
+    let id = jelly_required(tail)?
+    for view in views { if view.get("id") == id { return net.json(jelly_view(view,j.sid)) } }
+    net.json(jelly_item(conn,j,jelly_row(conn,j,std.json.encode(libs),id)?,true)?)
+}

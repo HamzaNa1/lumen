@@ -1,0 +1,89 @@
+namespace wire
+
+pub const FRAME_SLOTS: u64 = 3
+pub const MAX_TEXTURE: i64 = 8192
+pub const MAX_PIXELS: i64 = 33554432
+
+@derive(std.Json, Copy)
+pub struct Texture {
+    width: i64
+    height: i64
+}
+
+pub fn texture(width: i64, height: i64) -> Texture fails { Error } {
+    if width <= 0 || height <= 0 || width > MAX_TEXTURE || height > MAX_TEXTURE || width*height > MAX_PIXELS {
+        fail bad("Unsupported video texture dimensions.")
+    }
+    Texture {width,height}
+}
+
+pub struct TextureFrame {
+    sequence: i64
+    handle: str
+    size: Texture
+}
+
+pub fn TextureFrame.message(f: TextureFrame) -> str {
+    """
+    {"type":"frame","sequence":${f.sequence},"handle":${quote(f.handle)},"width":${f.size.width},"height":${f.size.height}}
+    """
+}
+
+pub fn texture_frame(line: str, previous: i64) -> TextureFrame fails { Error } {
+    if line.len() > 4096 || !valid_json(line) || text(line,"type") != "frame" { fail bad("Invalid video helper message.") }
+    let handle = text(line,"handle")
+    let sequence = number(line,"sequence",MAX_INT)?
+    if sequence <= previous || handle.is_empty() || handle.len() > 20 || handle.starts_with("0") ||
+       (std.num.parse_u64(handle) ?? 0) == 0 { fail bad("Invalid video frame handle or sequence.") }
+    for ch in handle.chars() { if ch < '0' || ch > '9' { fail bad("Invalid video handle.") } }
+    let size = texture(number(line,"width",MAX_TEXTURE)?,number(line,"height",MAX_TEXTURE)?)?
+    TextureFrame {sequence,handle,size}
+}
+
+@derive(Copy)
+pub struct FrameQueue {
+    leases: [i64;3] = [0,0,0]
+    sequence: i64 = 0
+    size: Texture = Texture { width:1280,height:720 }
+    resize: bool = true
+    quit: bool = false
+}
+
+pub fn FrameQueue.free(q: FrameQueue) -> Option<u64> {
+    for i in 0..FRAME_SLOTS { if q.leases[i] == 0 { return .Some(i) } }
+    .None
+}
+
+pub fn FrameQueue.issue(mut q: FrameQueue, index: u64) -> i64 fails { Error } {
+    if index >= FRAME_SLOTS || q.leases[index] != 0 || q.sequence >= MAX_INT { fail bad("Video lease unavailable.") }
+    q.sequence += 1
+    q.leases[index] = q.sequence
+    q.resize = false
+    q.sequence
+}
+
+pub fn control_number(s: str) -> i64 fails { Error } {
+    for c in s.chars() { if c < '0' || c > '9' { fail bad("Invalid unsigned integer.") } }
+    let n = std.num.parse_i64(s) ?? { fail bad("Invalid unsigned integer.") }
+    if n < 0 || n > MAX_INT { fail bad("Number out of range.") }
+    n
+}
+
+pub fn FrameQueue.control(mut q: FrameQueue, line: str) fails { Error } {
+    if line.len() > 128 || q.quit { fail bad("Unexpected helper command.") }
+    if line == "quit" { q.quit = true; return }
+    let args = line.split(" ")
+    if args.len() == 2 && args[0] == "release" {
+        let n = control_number(args[1])?
+        for i in 0..FRAME_SLOTS {
+            if n > 0 && q.leases[i] == n { q.leases[i] = 0; return }
+        }
+        fail bad("Unknown or duplicate video lease.")
+    }
+    if args.len() == 3 && args[0] == "resize" {
+        q.size = texture(control_number(args[1])?,control_number(args[2])?)?
+        q.resize = true
+        return
+    }
+    fail bad("Invalid helper command.")
+}

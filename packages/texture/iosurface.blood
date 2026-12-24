@@ -1,0 +1,101 @@
+namespace texture
+
+pub fn native_library(name: str, methods: Vec<str>) -> js.Value needs { js.Host } {
+    let lib = js.roots().get("koffi").call("load",[js.text(name)])
+    let api = js.object()
+    if !lib.ok() { return js.absent() }
+    api.set("library",lib)
+    for signature in methods {
+        let item = signature.split_once(":") ?? { return js.absent() }
+        let call = lib.call("func",[js.text(item.after)])
+        if !call.ok() { return js.absent() }
+        api.set(item.before,call)
+    }
+    return api
+}
+
+priv fn mac_bindings() -> js.Value needs { js.Host } {
+    let existing = js.roots().get("mach")
+    if existing.ok() { return existing }
+    let mach = native_library("/usr/lib/libSystem.B.dylib",[
+        "bootstrap:int task_get_special_port(uint32_t, int, _Out_ uint32_t *)",
+        "register:int bootstrap_check_in(uint32_t, const char *, _Out_ uint32_t *)",
+        "receive:int mach_msg(void *, int, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)",
+        "destroy:void mach_msg_destroy(void *)",
+        "refs:int mach_port_mod_refs(uint32_t, uint32_t, int, int)",
+        "drop:int mach_port_deallocate(uint32_t, uint32_t)"
+    ])
+    let cf = native_library("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",["release:void CFRelease(void *)"])
+    let io = native_library("/System/Library/Frameworks/IOSurface.framework/IOSurface",[
+        "lookup:void *IOSurfaceLookupFromMachPort(uint32_t)",
+        "width:size_t IOSurfaceGetWidth(void *)",
+        "height:size_t IOSurfaceGetHeight(void *)"
+    ])
+    if !mach.ok() || !cf.ok() || !io.ok() { return js.absent() }
+    let sym = mach.get("library").call("symbol",[js.text("mach_task_self_")])
+    let task = js.roots().get("koffi").call("decode",[sym,js.text("uint32_t")])
+    if task.int() == 0 { return js.absent() }
+    mach.set("task",task)
+    mach.set("cf",cf)
+    mach.set("surface",io)
+    js.roots().set("mach",mach)
+    mach
+}
+
+pub fn mac_start(name: str) -> i64 needs { js.Host } {
+    let mach = mac_bindings()
+    let task = mach.get("task")
+    let bootstrap = js.list([js.int(0)])
+    let port = js.list([js.int(0)])
+    if !mach.call("bootstrap",[task,js.int(4),bootstrap]).same(js.int(0)) { return 0 }
+    let result = mach.call("register",[bootstrap.get("0"),js.text(name),port])
+    mach.run("drop",[task,bootstrap.get("0")])
+    if result.same(js.int(0)) { port.get("0").int() } else { 0 }
+}
+
+pub fn mac_end(port: i64) needs { js.Host } {
+    if port == 0 { return }
+    let mach = mac_bindings()
+    mach.run("refs",[mach.get("task"),js.int(port),js.int(1),js.int(-1)])
+}
+
+priv fn read_u32(bytes: js.Value, at: i64) -> i64 needs { js.Host } {
+    bytes.call("readUInt32LE",[js.int(at)]).int()
+}
+
+pub fn acquire(port: i64, pid: i64, frame: wire.TextureFrame) -> js.Value needs { js.Host } {
+    let mach = mac_bindings()
+    let io = mach.get("surface")
+    let msg = js.global().get("Buffer").call("alloc",[js.int(256)])
+    let zero = js.int(0)
+    for _ in 0..8 {
+        msg.run("fill",[zero])
+        // Receive the audit token with the descriptor, so a foreign sender cannot supply a surface.
+        let result = mach.call("receive",[msg,js.int(0x03000102),zero,js.int(256),js.int(port),zero,zero])
+        if result.int() == 0x10004004 { continue }
+        if !result.same(zero) { return js.absent() }
+        let valid = read_u32(msg,0) >= 0x80000000 && read_u32(msg,4) == 48 && read_u32(msg,20) == 0x4c554d &&
+            read_u32(msg,24) == 1 && msg.call("readUInt8",[js.int(39)]).int() == 0 && read_u32(msg,52) >= 52
+        let sender = read_u32(msg,88)
+        let sequence = msg.call("readBigUInt64LE",[js.int(40)]).int()
+        if !valid || sender != pid || sequence != frame.sequence {
+            mach.run("destroy",[msg])
+            if valid && sender == pid && sequence > frame.sequence { return js.absent() }
+            continue
+        }
+        let name = js.int(read_u32(msg,28))
+        let surface = io.call("lookup",[name])
+        mach.run("drop",[mach.get("task"),name])
+        if !surface.yes() { return js.absent() }
+        if io.call("width",[surface]).int() != frame.size.width || io.call("height",[surface]).int() != frame.size.height {
+            release(surface)
+            return js.absent()
+        }
+        return surface
+    }
+    js.absent()
+}
+
+pub fn release(surface:js.Value) needs { js.Host } {
+    mac_bindings().get("cf").run("release",[surface])
+}

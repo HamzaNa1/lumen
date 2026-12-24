@@ -1,0 +1,58 @@
+namespace wire
+
+priv fn descriptor_matches(saved: str, candidate: str, names: Vec<str>, nullable: bool) -> bool {
+    for name in names {
+        let v = field(saved,name)
+        if (!nullable || v != "null") && v != field(candidate,name) { return false }
+    }
+    true
+}
+
+priv fn match_override(tracks: Vec<PlayableStream>, source: str, saved: str) -> i64 {
+    let attributes: Vec<str> = ["language","title","codec","channels","commentary","forced","hearingImpaired"]
+    if text(saved,"sourceId") == source {
+        for track in tracks {
+            if track.id == text(saved,"streamId") && descriptor_matches(saved,saved_track(source,track,0,0),attributes,true) {
+                return track.ordinal
+            }
+        }
+    }
+    for role in ["commentary","forced","hearingImpaired"] { if field(saved,role) == "null" { return -1 } }
+    if field(saved,"language") == "null" {
+        let pos = field(saved,"position")
+        let index = integer(pos,"index")
+        if integer(pos,"count") != tracks.len().to_i64() || index < 0 || index >= tracks.len().to_i64() { return -1 }
+        for track in tracks { if !language(track.language ?? "").is_empty() { return -1 } }
+        let target = tracks[index.to_u64()]
+        return if descriptor_matches(saved,saved_track(source,target,0,0),attributes,false) { target.ordinal } else { -1 }
+    }
+    let candidates: Vec<i64> = []
+    let precise: Vec<i64> = []
+    for track in tracks {
+        let descriptor = saved_track(source,track,0,0)
+        if descriptor_matches(saved,descriptor,["language","title","commentary","forced","hearingImpaired"],false) {
+            candidates.push(track.ordinal)
+            if descriptor_matches(saved,descriptor,["codec","channels"],true) { precise.push(track.ordinal) }
+        }
+    }
+    if candidates.len() == 1 { candidates[0] } else if precise.len() == 1 { precise[0] } else { -1 }
+}
+
+pub fn selected_stream(streams: Vec<PlayableStream>, source: str, memory: str, kind: str) -> i64 {
+    let override = field(memory,kind)
+    if override == "\"off\"" { return -1 }
+    let tracks: Vec<PlayableStream> = []
+    for track in streams { if track.kind == kind { tracks.push(track.clone()) } }
+    tracks.sort_by(|a: PlayableStream,b: PlayableStream| -> std.Ordering { a.ordinal.cmp(b.ordinal) })
+    if tracks.is_empty() { return -1 }
+    if override.starts_with("{") {
+        let choice = match_override(tracks,source,override)
+        if choice >= 0 { return choice }
+    }
+    let prefs = field(memory,"preferences")
+    let wanted = language(if kind == "audio" && !has(prefs,"audioLanguage") { "en" } else { text(prefs,"${kind}Language") })
+    if !wanted.is_empty() {
+        for track in tracks { if language(track.language ?? "") == wanted { return track.ordinal } }
+    }
+    if kind == "audio" { tracks[0].ordinal } else { -1 }
+}

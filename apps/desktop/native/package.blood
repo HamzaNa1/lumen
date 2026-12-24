@@ -1,0 +1,11 @@
+Package {
+    name: "video"
+    entry: "video.main"
+    deps: [Dep { name:"wire" }]
+    ffi: Ffi {
+        symbols: ["@indirect","malloc","calloc","free","memcpy","lumen_*","dlopen","dlsym","_exit","pipe","fcntl","poll","read","write","close","getppid","signal","memfd_create","ftruncate","mmap","munmap","pthread_create","pthread_detach","_NSGetExecutablePath","mach_*","task_get_special_port","bootstrap_look_up","gl*","CGL*","CF*","IOSurface*","Get*","OpenProcess","SetDefaultDllDirectories","AddDllDirectory","LoadLibraryExW","WaitFor*","CloseHandle","CreateEventW","SetEvent","CreateThread","PeekNamedPipe","ReadFile","WriteFile","TerminateProcess","D3D11CreateDevice"]
+        windows: Link { libs:["D3D11","kernel32"] }
+        macos: Link { frameworks:["OpenGL","CoreFoundation","IOSurface"] }
+        linux: Link { libs:["dl"] }
+    }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "cli_test"
+    entry: "cli_test.main"
+    deps: [Dep { name:"wire" },Dep { name:"host" }]
+}

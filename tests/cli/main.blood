@@ -1,0 +1,112 @@
+namespace cli_test
+
+pub struct Repo {
+    dir:str
+    builder:str
+    path:str
+}
+
+priv fn check(ok:bool, message:str) fails { wire.Error } {
+    if !ok { fail wire.bad(message) }
+}
+
+pub fn Repo.invoke(r:Repo, args:Vec<str>, variables:Vec<str>, negative:bool) -> str needs { std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.argv_command(args)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.cwd = r.dir.clone()
+    let settings:Vec<str> = ["HOME=${r.dir}/home","TMPDIR=${r.dir}/tmp","GIT_CONFIG_NOSYSTEM=1","GIT_TERMINAL_PROMPT=0",
+        "GIT_AUTHOR_NAME=Test","GIT_AUTHOR_EMAIL=test@example.org","GIT_COMMITTER_NAME=Test","GIT_COMMITTER_EMAIL=test@example.org",
+        "NPM_CONFIG_OFFLINE=true","LC_ALL=C"]
+    // The branch protection exercise must be unable to find the real GitHub CLI.
+    if args.contains("protection") { settings.push("PATH=${r.dir}/bin") }
+    else { settings.push("PATH=${r.dir}/bin:${r.path}") }
+    for option in variables { settings.push(option.clone()) }
+    cmd.env = .Some(settings)
+    let result = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.Nonzero {output} => output,
+        std.sys.IoError {..} => fail wire.internal("Cannot execute ${args[0]}.")
+    }
+    let passed = result.status is .Code(0)
+    if passed == negative {
+        fail wire.bad("Unexpected exit from ${std.text.join(args," ")}. ${result.stdout} ${result.stderr}")
+    }
+    if passed { result.stdout.trim().clone() } else { result.stderr.trim().clone() }
+}
+
+pub fn Repo.git(r:Repo, args:Vec<str>) -> str needs { std.sys.Process } fails { wire.Error } {
+    let argv:Vec<str> = ["git"]
+    argv.append_move(args.clone())
+    r.invoke(argv,[],false)?
+}
+
+pub fn Repo.tool(r:Repo, args:Vec<str>, vars:Vec<str>, negative:bool) -> str needs { std.sys.Process } fails { wire.Error } {
+    let argv:Vec<str> = [r.builder.clone()]
+    argv.append_move(args.clone())
+    r.invoke(argv,vars,negative)?
+}
+
+pub fn Repo.write(r:Repo, path:str, value:str) needs { std.sys.Fs } fails { wire.Error } {
+    if (try path.rsplit_once("/")) is .Ok(parts) { host.ensure_dir("${r.dir}/${parts.before}")? }
+    host.write("${r.dir}/$path",value)?
+}
+
+pub fn Repo.commit(r:Repo, path:str, title:str) -> str needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    r.write(path,title)?
+    let _ = r.git(["add",path.clone()])?
+    let _ = r.git(["commit","--only","-m",title.clone(),"--",path.clone()])?
+    r.git(["rev-parse","HEAD"])?
+}
+
+priv fn repository(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    for name in ["home","bin","tmp"] { host.ensure_dir("${r.dir}/$name")? }
+    r.write(".gitignore","/.blood/\n/bin/\n/tmp/\n/home/\n/response\n/remote.json\n/attribution.json\n")?
+    r.write("package.lock","Lock { deps: [] }\n")?
+    r.write("workspace.blood","Workspace {\n    members: [\"packages/contracts\"]\n}\n")?
+    r.write("packages/contracts/package.blood","Package { name: \"wire\" }\n")?
+    r.write("packages/contracts/src/server_version.blood","namespace wire\n\npub const SERVER_VERSION: str = \"0.0.7\"\n")?
+    r.write("packages/contracts/src/desktop_version.blood","namespace wire\n\npub const DESKTOP_VERSION: str = \"0.0.7\"\n")?
+    r.write(".github/rulesets/main.json",host.read(".github/rulesets/main.json")?)?
+    for name in ["server","desktop"] {
+        r.write("apps/$name/package.json","{\n  \"name\": \"lumen-$name\",\n  \"version\": \"0.0.7\",\n  \"private\": true\n}\n")?
+    }
+    r.write("apps/desktop/package-lock.json",r#"{"name":"lumen-desktop","version":"0.0.7","lockfileVersion":3,"requires":true,"packages":{"":{"name":"lumen-desktop","version":"0.0.7"}}}"#)?
+    let path = std.sys.Process.self_path() ?? { fail wire.internal("Cannot locate test binary.") }
+    host.run(["ln","-s",path,"${r.dir}/bin/gh"])?
+    let _ = r.git(["init","--initial-branch=main"])?
+    let _ = r.invoke(["blood","pkg","fetch"],[],false)?
+    let _ = r.git(["add","."])?
+    let _ = r.git(["commit","-m","Initial fixture"])?
+    let _ = r.git(["remote","add","origin","."])?
+}
+
+priv fn exercise(args:Vec<str>) needs { std.sys.Env,std.sys.Random,std.sys.Process,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    if args.len() != 1 { fail wire.bad("Provide the absolute path to the build tool.") }
+    let root = std.path.join(std.sys.temp_dir(),"lumen-release-${host.suffix()?}")
+    check(!host.exists(root),"Fixture folder already in use.")?
+    host.ensure_dir(root)?
+    defer { std.sys.Fs.remove_tree(root) ?? () }
+    let dir = std.path.resolve(root) ?? { fail wire.internal("Missing test directory.") }
+    let r = Repo {dir,builder:args[0].clone(),path:host.env("PATH")}
+    repository(r)?
+    preflight(r)?
+    version_cli(r)?
+    host.output("PASS tooling / release preflight, version locks and staged work")
+    changes(r)?
+    notes(r)?
+    protection(r)?
+    host.output("PASS tooling / ownership, git history, release attribution and persisted branch rules")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            if !args.is_empty() && args[0] == "api" { github(args)? }
+            else { exercise(args)? }
+            0
+        } catch { wire.Error {message,..} => { std.sys.Stdio.eprintln(message); 1 } }
+    }
+}

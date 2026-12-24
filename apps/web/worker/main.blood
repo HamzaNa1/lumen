@@ -1,0 +1,32 @@
+namespace worker
+
+priv fn listen() -> u64 needs { js.Host } {
+    js.global().listen("message",1,0)
+    js.global().run("postMessage",[js.text("ready")])
+    1
+}
+
+priv fn process(event: js.Value) needs { js.Host } {
+    let input = event.get("data")
+    let id = input.get("id")
+    let output = js.object()
+    output.set("id",id)
+    let bytes = input.get("buffer").binary(16777216)
+    let spec = stream.Segment {
+        index:input.get("index").int(),duration:input.get("duration").int(),width:input.get("width").int(),height:input.get("height").int(),
+        audio:input.get("audio").yes(),initialize:input.get("initialize").yes()
+    }
+    let data = stream.fragment(bytes.view_of(),spec) ?? { js.global().run("postMessage",[output]); return }
+    let result = js.bytes(data.view_of()).get("buffer")
+    output.set("buffer",result)
+    js.global().run("postMessage",[output,js.list([result])])
+}
+
+@export("mount")
+pub fn mount() -> u64 { provide { js.Host } { listen() } }
+
+@export("dispatch")
+pub fn dispatch(state: u64, tag: u32, context: u32, args: u32) {
+    if state == 0 || tag != 1 || context != 0 { return }
+    provide { js.Host } { process((js.Value { id:args }).get("0")) }
+}

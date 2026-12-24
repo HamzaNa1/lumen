@@ -1,0 +1,195 @@
+namespace video
+
+priv extern service Mac {
+    fn special(task: u32, kind: i32, mut result: u32) -> i32 = "task_get_special_port"
+    fn lookup(bootstrap: u32, name: std.ffi.CStr, mut port: u32) -> i32 = "bootstrap_look_up"
+    fn send(@ptr mut message: [u32], options: u32, length: u32, receive: u32, port: u32, ms: u32, notify: u32) -> i32 = "mach_msg"
+    fn deallocate(task: u32, name: u32) -> i32 = "mach_port_deallocate"
+    fn choose(@ptr attribs: [i32], mut format: u64, mut formats: i32) -> i32 = "CGLChoosePixelFormat"
+    fn release_format(format: u64) = "CGLReleasePixelFormat"
+    fn make(format: u64, share: u64, mut context: u64) -> i32 = "CGLCreateContext"
+    fn use_context(ctx: u64) -> i32 = "CGLSetCurrentContext"
+    fn destroy(ctx: u64) -> i32 = "CGLDestroyContext"
+    fn image(context: u64, target: u32, format: u32, width: i32, height: i32, channels: u32, kind: u32, surface: u64, plane: u32) -> i32 = "CGLTexImageIOSurface2D"
+    fn dict(alloc: u64, count: i64, keys: u64, values: u64) -> u64 = "CFDictionaryCreateMutable"
+    fn set(dict: u64, key: u64, value: u64) = "CFDictionarySetValue"
+    fn number(alloc: u64, kind: i64, mut value: i32) -> u64 = "CFNumberCreate"
+    fn release(value: u64) = "CFRelease"
+    fn surface(properties: u64) -> u64 = "IOSurfaceCreate"
+    fn id(surface: u64) -> u32 = "IOSurfaceGetID"
+    fn port(surface: u64) -> u32 = "IOSurfaceCreateMachPort"
+    fn textures(count: i32, mut name: u32) = "glGenTextures"
+    fn bind(target: u32, name: u32) = "glBindTexture"
+    fn delete(count: i32, mut name: u32) = "glDeleteTextures"
+    fn buffers(count: i32, mut name: u32) = "glGenFramebuffers"
+    fn framebuffer(target: u32, name: u32) = "glBindFramebuffer"
+    fn attach(target: u32, point: u32, texture_target: u32, name: u32, level: i32) = "glFramebufferTexture2D"
+    fn status(target: u32) -> u32 = "glCheckFramebufferStatus"
+    fn discard(count: i32, mut name: u32) = "glDeleteFramebuffers"
+    fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport"
+    fn enable(key: u32) = "glEnable"
+    fn disable(key: u32) = "glDisable"
+    fn scissor(x: i32, y: i32, w: i32, h: i32) = "glScissor"
+    fn colour(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
+    fn clear(mask: u32) = "glClear"
+    fn fence(condition: u32, flags: u32) -> u64 = "glFenceSync"
+    fn flush() = "glFlush"
+    fn wait(fence: u64, flags: u32, timeout: u64) -> u32 = "glClientWaitSync"
+    fn dispose(fence: u64) = "glDeleteSync"
+}
+
+priv const FBO: u32 = 0x8d40
+priv const RECTANGLE: u32 = 0x84f5
+
+priv fn mac_global(name: std.ffi.CStr) -> u64 needs { Sys } {
+    Sys.symbol(0xfffffffffffffffe,name.as_ptr())
+}
+
+priv fn task_port() -> u32 needs { Sys,std.Unsafe } {
+    let addr = mac_global(c"mach_task_self_")
+    if addr == 0 { 0 } else { std.ffi.Ptr.from_raw<u32>(addr).read() }
+}
+
+priv fn mac_connect(name: str) -> u32 needs { Mac,Sys,std.Unsafe } fails { wire.Error } {
+    let task = task_port()
+    let bootstrap = 0u32
+    if task == 0 || name.is_empty() || name.len() > 127 || Mac.special(task,4,mut bootstrap) != 0 { fail wire.internal("Cannot reach the bootstrap server.") }
+    defer { let _ = Mac.deallocate(task,bootstrap) }
+    let port = 0u32
+    provide { std.mem.Arena } {
+        let c_name = std.ffi.CStr.from_str(name) ?? { fail wire.bad("Invalid texture port.") }
+        if Mac.lookup(bootstrap,c_name,mut port) != 0 || port == 0 { fail wire.internal("Cannot connect to the texture port.") }
+    }
+    port
+}
+
+priv fn mac_init(mut v: Video, api: Api, player: u64, port: str) needs { Core,Sys,Mac,Mpv,std.Unsafe } fails { wire.Error } {
+    v.port = mac_connect(port)?
+    let gl = Sys.open(c"/System/Library/Frameworks/OpenGL.framework/OpenGL",6)
+    if gl == 0 { fail wire.internal("Cannot initialize OpenGL.") }
+    let hardware: Vec<i32> = [99,0x3200,73,96,0]
+    let software: Vec<i32> = [99,0x3200,70,0x20400,0]
+    let format = 0u64
+    let count = 0i32
+    if Mac.choose(hardware,mut format,mut count) != 0 || format == 0 {
+        if Mac.choose(software,mut format,mut count) != 0 || format == 0 { fail wire.internal("No OpenGL 3.2 renderer is available.") }
+        let profile: Vec<u64> = [c"apply-profile".as_ptr(),c"fast".as_ptr(),0]
+        if Mpv.command(api.command,player,profile) < 0 { fail wire.internal("Cannot select the software rendering profile.") }
+    }
+    defer Mac.release_format(format)
+    if Mac.make(format,0,mut v.context) != 0 || v.context == 0 || Mac.use_context(v.context) != 0 {
+        fail wire.internal("Cannot create the video OpenGL context.")
+    }
+    let init = block(2)?
+    defer Core.free(init)
+    write64(init,0,Core.gl_symbol().raw())
+    write64(init,1,gl)
+    v.renderer = renderer(api,player,c"opengl",2,init)?
+}
+
+priv fn mac_free(slot: Slot) needs { Mac } {
+    if slot.framebuffer != 0 { let name = slot.framebuffer; Mac.discard(1,mut name) }
+    if slot.texture != 0 { let texture = slot.texture.to_u32(); Mac.delete(1,mut texture) }
+    if slot.handle != 0 { Mac.release(slot.handle) }
+}
+
+priv fn mac_close(v: Video) needs { Mac,Sys,std.Unsafe } {
+    if v.context != 0 {
+        for slot in v.slots { mac_free(slot) }
+        let _ = Mac.use_context(0)
+        let _ = Mac.destroy(v.context)
+    }
+    if v.port != 0 { let _ = Mac.deallocate(task_port(),v.port) }
+}
+
+priv fn surface_field(dict: u64, key: std.ffi.CStr, n: i32) needs { Mac,Sys,std.Unsafe } fails { wire.Error } {
+    let address = mac_global(key)
+    if address == 0 { fail wire.internal("Missing IOSurface property.") }
+    let value = n
+    let number = Mac.number(0,9,mut value)
+    if number == 0 { fail wire.internal("Cannot create IOSurface property.") }
+    Mac.set(dict,read64(address,0),number)
+    Mac.release(number)
+}
+
+priv fn apple_texture(size: wire.Texture) -> u64 needs { Mac,Sys,std.Unsafe } fails { wire.Error } {
+    let keys = mac_global(c"kCFTypeDictionaryKeyCallBacks")
+    let values = mac_global(c"kCFTypeDictionaryValueCallBacks")
+    if keys == 0 || values == 0 { fail wire.internal("Missing Core Foundation dictionary callbacks.") }
+    let properties = Mac.dict(0,0,keys,values)
+    if properties == 0 { fail wire.internal("Cannot allocate surface properties.") }
+    defer Mac.release(properties)
+    surface_field(properties,c"kIOSurfaceWidth",size.width.to_i32())?
+    surface_field(properties,c"kIOSurfaceHeight",size.height.to_i32())?
+    surface_field(properties,c"kIOSurfaceBytesPerElement",4)?
+    surface_field(properties,c"kIOSurfacePixelFormat",0x42475241)?
+    let surface = Mac.surface(properties)
+    if surface == 0 { fail wire.internal("Cannot allocate a shared IOSurface.") }
+    surface
+}
+
+priv fn mac_prepare(mut slot: Slot, context: u64, size: wire.Texture) needs { Mac,Sys,std.Unsafe } fails { wire.Error } {
+    if slot.texture != 0 && slot.size.width == size.width && slot.size.height == size.height { return }
+    mac_free(slot)
+    slot = Slot { size:size }
+    slot.handle = apple_texture(size)?
+    let name = 0u32
+    Mac.textures(1,mut name)
+    slot.texture = name.to_u64()
+    Mac.bind(RECTANGLE,name)
+    if Mac.image(context,RECTANGLE,0x1908,size.width.to_i32(),size.height.to_i32(),0x80e1,0x8367,slot.handle,0) != 0 {
+        fail wire.internal("Cannot map IOSurface into OpenGL.")
+    }
+    Mac.bind(RECTANGLE,0)
+    Mac.buffers(1,mut slot.framebuffer)
+    Mac.framebuffer(FBO,slot.framebuffer)
+    Mac.attach(FBO,0x8ce0,RECTANGLE,name,0)
+    if Mac.status(FBO) != 0x8cd5 { fail wire.internal("IOSurface framebuffer is incomplete.") }
+}
+
+priv fn mac_pattern(w: i32, h: i32) needs { Mac } {
+    Mac.viewport(0,0,w,h)
+    Mac.enable(0x0c11)
+    for i in 0..4 {
+        let x = if i%2 == 0 { 0i32 } else { w/2 }
+        let y = if i < 2 { 0i32 } else { h/2 }
+        Mac.scissor(x,y,if x == 0 { w/2 } else { w-x },if y == 0 { h/2 } else { h-y })
+        let r = if i == 0 || i == 3 { 1.0f32 } else { 0.0f32 }
+        let g = if i == 1 || i == 3 { 1.0f32 } else { 0.0f32 }
+        let b = if i >= 2 { 1.0f32 } else { 0.0f32 }
+        Mac.colour(r,g,b,1.0f32)
+        Mac.clear(0x4000)
+    }
+    Mac.disable(0x0c11)
+}
+
+priv fn mac_frame(mut v: Video, api: Api, index: u64, size: wire.Texture, sequence: i64, pattern: bool, scratch: u64) -> u64
+    needs { Mac,Sys,Mpv,std.sys.Clock,std.Unsafe } fails { wire.Error } {
+    mac_prepare(mut v.slots[index],v.context,size)?
+    let slot = v.slots[index]
+    Mac.framebuffer(FBO,slot.framebuffer)
+    if pattern { mac_pattern(size.width.to_i32(),size.height.to_i32()) }
+    else {
+        render_one(api,v.renderer,3,scratch,[packed(slot.framebuffer,size.width.to_u32()),size.height.to_u64()])?
+    }
+    let fence = Mac.fence(0x9117,0)
+    if fence == 0 { fail wire.internal("Cannot create the OpenGL completion fence.") }
+    defer Mac.dispose(fence)
+    Mac.flush()
+    let deadline = std.sys.Clock.now()+2000000000
+    loop {
+        let result = Mac.wait(fence,0,1000000)
+        if result == 0x911a || result == 0x911c { break }
+        if result == 0x911d || std.sys.Clock.now() >= deadline { fail wire.internal("OpenGL could not finish rendering a frame.") }
+    }
+    let port = Mac.port(slot.handle)
+    if port == 0 { fail wire.internal("Cannot export the IOSurface.") }
+    // A complex Mach message with one move-send descriptor and the frame sequence.
+    let msg: Vec<u32> = [0x80000013,48,v.port,0,0,0x4c554d,1,port,0,0x00110000,
+        (sequence.to_u64()&0xffffffff).to_u32(),(sequence.to_u64()>>32).to_u32()]
+    if Mac.send(mut msg,17,48,0,0,2000,0) != 0 {
+        let _ = Mac.deallocate(task_port(),port)
+        fail wire.internal("Cannot send the video texture to the client.")
+    }
+    Mac.id(slot.handle).to_u64()
+}

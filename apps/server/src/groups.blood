@@ -1,0 +1,270 @@
+namespace server
+
+priv struct Peer {
+    conn: u64
+    id: str
+    sequence: u64 = 0
+    token: str = ""
+    cookie: str = ""
+    session: str = ""
+    name: str = ""
+    ready: bool = false
+    buffers: bool = false
+    group: str = ""
+    last: i64
+    window: Window = Window {}
+    report: str = ""
+    reported: i64 = 0
+    sent_buffers: str = "[]"
+    directory: bool = false
+    state: bool = false
+    sync_buffers: bool = false
+    responses: Vec<str> = []
+    hello: str = ""
+    sending: bool = false
+    closing: i32 = 0
+    reason: str = ""
+    closed: bool = false
+}
+
+priv struct Room {
+    id: str
+    name: str
+    hash: str
+    rev: i64 = 0
+    empty: i64 = 0
+    play: wire.WatchPlayback = wire.WatchPlayback { itemId: "",title: "",positionSeconds: 0.0,paused: true,updatedAtMs: 0 }
+}
+
+priv struct Generation {
+    key: str
+    id: str
+    sequence: u64
+    retired: i64 = 0
+}
+
+priv struct Hub {
+    sockets: Vec<Peer> = []
+    rooms: Vec<Room> = []
+    clients: Vec<Generation> = []
+    sequence: u64 = 0
+    sent: i64 = 0
+}
+
+priv fn online(h: Hub, now: i64) -> Vec<str> {
+    let result: Vec<str> = []
+    for p in h.sockets {
+        if p.closing == 0 && !p.session.is_empty() && now-p.last < wire.WATCH_TIMEOUT_MS && !result.contains(p.session) { result.push(p.session.clone()) }
+    }
+    result
+}
+
+priv fn room_index(h: Hub, id: str) -> Option<u64> {
+    for i in 0..h.rooms.len() { if h.rooms[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn peer_index(h: Hub, socket: u64) -> Option<u64> {
+    for i in 0..h.sockets.len() { if h.sockets[i].conn == socket { return .Some(i) } }
+    .None
+}
+
+priv fn members(h: Hub, group: str) -> Vec<wire.WatchMember> {
+    let result = []
+    for p in h.sockets {
+        if p.group == group { result.push(wire.WatchMember { id: p.id.clone(),displayName: p.name.clone() }) }
+    }
+    result
+}
+
+priv fn announce(mut h: Hub, id: str) {
+    for i in 0..h.sockets.len() {
+        if h.sockets[i].session.is_empty() { continue }
+        h.sockets[i].directory = true
+        if h.sockets[i].group == id {
+            h.sockets[i].state = true
+            h.sockets[i].sync_buffers = h.sockets[i].buffers
+        }
+    }
+}
+
+priv fn start_clock(mut h: Hub, room: u64, now: i64, run: bool) {
+    let waiting: Vec<str> = []
+    for i in 0..h.sockets.len() {
+        if h.sockets[i].group != h.rooms[room].id { continue }
+        if run && h.sockets[i].ready { waiting.push(h.sockets[i].id.clone()) }
+        h.sockets[i].report = ""
+    }
+    h.rooms[room].play.paused = !run || !waiting.is_empty()
+    h.rooms[room].play.waitingFor = waiting
+    h.rooms[room].play.updatedAtMs = now
+    h.rooms[room].rev += 1
+}
+
+priv fn hold(mut h: Hub, g: u64, now: i64) {
+    if h.rooms[g].play.paused || h.rooms[g].play.itemId.is_empty() { return }
+    let pos = wire.watch_position(h.rooms[g].play,now)
+    h.rooms[g].play.positionSeconds = pos
+    start_clock(mut h,g,now,true)
+}
+
+priv fn ready_member(mut room: Room, id: str, now: i64) {
+    if !room.play.waitingFor.contains(id) { return }
+    room.play.waitingFor.retain(|v| v != id)
+    if room.play.waitingFor.is_empty() {
+        room.play.paused = false
+        room.play.updatedAtMs = now
+        room.rev += 1
+    }
+}
+
+priv fn leave_group(mut h: Hub, peer: u64, now: i64) {
+    let id = h.sockets[peer].group.clone()
+    h.sockets[peer].group = ""
+    h.sockets[peer].report = ""
+    h.sockets[peer].sent_buffers = "[]"
+    h.sockets[peer].state = true
+    let .Some(g) = room_index(h,id) else { return }
+    ready_member(mut h.rooms[g],h.sockets[peer].id,now)
+    if members(h,id).is_empty() { h.rooms[g].empty = now }
+    announce(mut h,id)
+}
+
+priv fn retire(mut h: Hub, i: u64, code: i32, reason: str, now: i64) {
+    if h.sockets[i].closing != 0 { return }
+    for j in 0..h.clients.len() {
+        if h.clients[j].id == h.sockets[i].id { h.clients[j].retired = now }
+    }
+    h.sockets[i].closing = code
+    h.sockets[i].reason = reason.clone()
+    h.sockets[i].token = ""
+    h.sockets[i].session = ""
+    leave_group(mut h,i,now)
+}
+
+priv fn enter_group(mut h: Hub, i: u64, g: u64, now: i64) {
+    let id = h.rooms[g].id.clone()
+    if h.sockets[i].group == id { h.sockets[i].state = true; return }
+    leave_group(mut h,i,now)
+    h.sockets[i].group = id.clone()
+    h.rooms[g].empty = 0
+    if h.sockets[i].ready {
+        if !h.rooms[g].play.waitingFor.is_empty() { h.rooms[g].play.waitingFor.push(h.sockets[i].id.clone()) }
+        hold(mut h,g,now)
+    }
+    announce(mut h,id)
+}
+
+priv fn hello(mut h: Hub, i: u64, s: Session, token: str, body: str, now: i64) {
+    let id = h.sockets[i].id.clone()
+    let sequence = h.sockets[i].sequence
+    h.sockets[i].token = token.clone()
+    h.sockets[i].cookie = ""
+    h.sockets[i].session = s.session.clone()
+    h.sockets[i].name = s.user.displayName.clone()
+    h.sockets[i].ready = wire.flag(body,"readiness")
+    h.sockets[i].buffers = wire.flag(body,"buffers")
+    h.sockets[i].directory = true
+    h.sockets[i].hello = """
+        {"type":"ready","memberId":"$id","holdsForBuffering":true,"sharesBuffers":true,"displayName":${wire.quote(s.user.displayName)}}
+    """.trim()
+    let client = wire.text(body,"clientId")
+    if !wire.uuid(client) { return }
+    let key = "${s.user.id}:${s.session}:$client"
+    let previous = ""
+    for entry in h.clients {
+        if entry.key == key {
+            if entry.sequence > sequence {
+                retire(mut h,i,wire.WATCH_REPLACED,"Watch connection replaced",now)
+                return
+            }
+            previous = entry.id.clone()
+            break
+        }
+    }
+    h.clients.retain(|c| c.key != key)
+    h.clients.push(Generation { key, id, sequence })
+    if previous.is_empty() { return }
+    for j in 0..h.sockets.len() {
+        if h.sockets[j].id != previous { continue }
+        let group = h.sockets[j].group.clone()
+        if !group.is_empty() && group == wire.text(body,"resumeGroupId") {
+            if room_index(h,group) is .Some(g) { enter_group(mut h,i,g,now) }
+        }
+        retire(mut h,j,wire.WATCH_REPLACED,"Watch connection replaced",now)
+        break
+    }
+}
+
+priv struct Prepared {
+    id: str = ""
+    hash: str = ""
+    title: str = ""
+    retry: i64 = 0
+    error: str = ""
+}
+
+priv fn group_action(mut h: Hub, i: u64, m: wire.WatchCommand, info: Prepared, now: i64) -> str {
+    if !info.error.is_empty() { return info.error.clone() }
+    if m.kind == "ping" || m.kind == "list" {
+        h.sockets[i].directory = true
+        if m.kind == "ping" {
+            if !h.sockets[i].group.is_empty() { h.sockets[i].state = true }
+            h.sockets[i].responses.push("{\"type\":\"pong\",\"sentAtMs\":${m.sent},\"serverTimeMs\":$now}")
+        }
+        return ""
+    }
+    if m.kind == "leave" { leave_group(mut h,i,now); return "" }
+    if m.kind == "create" || m.kind == "join" {
+        if m.kind == "create" {
+            if h.rooms.len() >= 64 { return "Too many watch groups. Try again later." }
+            h.rooms.push(Room { id: info.id.clone(),name: m.name.clone(),hash: info.hash.clone() })
+        }
+        let .Some(g) = room_index(h,info.id) else { return "This group is no longer available" }
+        if h.sockets[i].group != info.id && members(h,info.id).len() >= 32 { return "This group is full" }
+        enter_group(mut h,i,g,now)
+        return ""
+    }
+    let group = h.sockets[i].group.clone()
+    let .Some(g) = room_index(h,group) else {
+        return if wire.one_of(m.kind,["buffer","ready","buffering"]) { "" } else { "Join a watch group first" }
+    }
+    if m.kind == "buffer" {
+        if h.rooms[g].play.itemId == m.item {
+            let first = h.sockets[i].report.is_empty()
+            h.sockets[i].reported = now
+            h.sockets[i].report = std.json.encode(wire.WatchBuffer { memberId: h.sockets[i].id.clone(),aheadSeconds: m.ahead,toEnd: m.end })
+            if first {
+                for j in 0..h.sockets.len() {
+                    if h.sockets[j].group == group && h.sockets[j].buffers { h.sockets[j].sync_buffers = true }
+                }
+            }
+        }
+        return ""
+    }
+    if m.kind == "ready" || m.kind == "buffering" {
+        if h.rooms[g].rev != m.revision { return "" }
+        if m.kind == "ready" { ready_member(mut h.rooms[g],h.sockets[i].id,now) }
+        else if h.sockets[i].ready { hold(mut h,g,now) }
+    } else if m.kind == "play" {
+        if !m.replaces.is_empty() && m.replaces != h.rooms[g].play.itemId { return "" }
+        h.rooms[g].play.itemId = m.item.clone()
+        h.rooms[g].play.title = info.title.clone()
+        h.rooms[g].play.positionSeconds = m.position
+        start_clock(mut h,g,now,true)
+    } else {
+        if h.rooms[g].play.itemId != m.item { return "The group is watching something else" }
+        let held = !h.rooms[g].play.waitingFor.is_empty()
+        if m.kind == "stop" {
+            h.rooms[g].play.itemId = ""
+            start_clock(mut h,g,now,false)
+        } else {
+            let run = if m.kind == "pause" { !m.paused } else { held || !h.rooms[g].play.paused }
+            if run && held && m.kind == "pause" { return "" }
+            h.rooms[g].play.positionSeconds = m.position
+            start_clock(mut h,g,now,run)
+        }
+    }
+    announce(mut h,group)
+    ""
+}

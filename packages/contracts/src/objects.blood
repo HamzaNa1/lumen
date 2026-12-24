@@ -1,0 +1,45 @@
+namespace wire
+
+pub fn fields(object:str) -> Vec<str> {
+    let names:Vec<str> = []
+    let cur = std.json.Cursor.new(object)
+    loop {
+        let .Some(f) = cur.next_field() ?? .None else { break }
+        let name = f.key_str() ?? { break }
+        names.push(name.clone())
+    }
+    names
+}
+
+pub fn overlay(base:str, overrides:str) -> str {
+    let parts:Vec<str> = []
+    for key in fields(base) {
+        if !has(overrides,key) { parts.push("${quote(key)}:${field(base,key)}") }
+    }
+    for key in fields(overrides) { parts.push("${quote(key)}:${field(overrides,key)}") }
+    "{${std.text.join(parts,",")}}"
+}
+
+pub fn normalize_json(src:str) -> str {
+    let s = src.trim()
+    if s.starts_with("{") {
+        let parts:Vec<str> = []
+        for key in fields(s) { parts.push("${quote(key)}:${normalize_json(field(s,key))}") }
+        parts.sort_by(|x:str,y:str| -> std.Ordering { x.cmp(y) })
+        return "{${std.text.join(parts,",")}}"
+    }
+    if s.starts_with("[") {
+        let items:Vec<str> = []
+        for item in elements(s) { items.push(normalize_json(item)) }
+        return array(items)
+    }
+    if s.starts_with("\"") { return quote(std.json.decode<str>(s) ?? "") }
+    s.clone()
+}
+
+test "overlay replaces nullable keys and canonical comparison keeps array order" {
+    let a = r#"{"c": [2,3], "b": "x", "a": 1}"#
+    let b = overlay(a,r#"{"b":null,"c":[3,2]}"#)
+    assert normalize_json(b) == r#"{"a":1,"b":null,"c":[3,2]}"#
+    assert normalize_json(a) != normalize_json(b)
+}

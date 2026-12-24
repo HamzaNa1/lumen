@@ -1,0 +1,231 @@
+namespace desktop
+
+priv struct Acquisition {
+    id: str
+    call: u32
+    show: str
+    item: str = ""
+}
+
+priv fn download_request(s: State, stage: str, method: wire.Method, path: str, body: str, key: str) -> Http {
+    Http { stage:"dl-$stage",probe:s.downloads.generation,origin:s.current.origin.clone(),method:method.name(),
+        path:"/api/v1$path",token:s.current.token.clone(),cert:s.current.certificate.clone(),body:body.clone(),context:key.clone() }
+}
+
+priv fn permission_error(status: i32, body: str) -> str {
+    if status == 403 && wire.text(body,"message").is_empty() { return wire.DOWNLOAD_DISABLED.clone() }
+    if status == 401 { return "Sign in again to continue downloading." }
+    let message = wire.text(body,"message")
+    if !message.is_empty() { message } else if status == 404 { "This file is unavailable." } else { WAIT_NETWORK.clone() }
+}
+
+priv fn download_permission(s: State) -> str {
+    if !s.downloads.loaded { return "The download index could not be opened." }
+    if s.current.token.is_empty() { return "Connect to the server to download." }
+    if !has_feature(s.current,"downloads") { return "This server does not support downloads" }
+    if wire.text(s.current.user,"role") != "admin" && wire.field(s.current.user,"canDownload") == "false" { return wire.DOWNLOAD_DISABLED.clone() }
+    ""
+}
+
+priv fn continue_add(mut s: State) needs { js.Host } {
+    if s.transfers.any(|t| t.stage == "dl-item" || t.stage == "dl-add") { return }
+    let served = 0u64
+    while served < s.downloads.pending.len() {
+        let call = s.downloads.pending[served].call
+        let changed:Vec<u64> = []
+        let before:Vec<Download> = []
+        let start = served
+        while served < s.downloads.pending.len() && s.downloads.pending[served].call == call {
+            let q = s.downloads.pending[served]
+            let i = download_for(s,q.id) ?? { break }
+            served += 1
+            if !q.show.is_empty() { continue }
+            let d = s.downloads.entries[i]
+            let resume = d.paused || d.status == "failed"
+            if !resume && d.show.is_empty() { continue }
+            changed.push(i)
+            before.push(d.clone())
+            s.downloads.entries[i].show = ""
+            if resume { resume_download(mut s.downloads.entries[i],true) }
+        }
+        if served == start { break }
+        if !changed.is_empty() {
+            if !persist_downloads(s.downloads) {
+                for j in 0..changed.len() { s.downloads.entries[changed[j]] = before[j].clone() }
+                while served < s.downloads.pending.len() && s.downloads.pending[served].call == call { served += 1 }
+                reject_call(mut s,call,507,"Could not save your download changes. Check disk space and permissions.")
+                continue
+            }
+            allow_growth(mut s)
+            emit_downloads(mut s)
+        }
+        if served < s.downloads.pending.len() && s.downloads.pending[served].call == call { break }
+        if call != 0 { reply(mut s,call,200,"null") }
+    }
+    if served > 0 { s.downloads.pending.drop_front(served) }
+    if s.downloads.pending.is_empty() { return }
+    let id = s.downloads.pending[0].id.clone()
+    let req = download_request(s,"item",.Get,"/items/$id","",id)
+    http_send(mut s,req)
+}
+
+priv fn request_downloads(mut s: State, ids: Vec<str>, call: u32, show: str) needs { js.Host } {
+    let blocked = download_permission(s)
+    if !blocked.is_empty() { reject_call(mut s,call,403,blocked); return }
+    let queued = ids.len()+s.downloads.pending.len()
+    if ids.is_empty() || queued > 1000 || ids.any(|id| !wire.uuid(id)) {
+        reject_call(mut s,call,400,"Choose between 1 and 1,000 items to download.")
+        return
+    }
+    if s.downloads.entries.len()+queued > 10000 {
+        reject_call(mut s,call,409,"There are too many downloads. Remove some downloads before adding more.")
+        return
+    }
+    for id in ids {
+        s.downloads.pending.push(Acquisition { id:id.clone(),call,show:show.clone() })
+    }
+    continue_add(mut s)
+}
+
+priv fn request_poster(mut s: State, d: Download) needs { js.Host } {
+    let id = wire.text(d.item,"artworkId")
+    if !wire.uuid(id) { return }
+    let path = "/artwork/$id"
+    if has_feature(s.current,"artworkWidths") { path.push("?width=320") }
+    let req = download_request(s,"art",.Get,path,"",d.id)
+    req.limit = 4194304
+    req.headers = r#"{"Accept":"image/*"}"#
+    http_send(mut s,req)
+}
+
+priv fn keep_poster(mut s: State, t: Http, bytes: js.Value) needs { js.Host } {
+    let i = download_by_id(s.downloads,t.context) ?? { return }
+    if t.status != 200 || !bytes.ok() || bytes.get("length").int() < 4 { return }
+    let mime = wire.text(t.headers,"content-type").split(";")[0].clone()
+    if !wire.one_of(mime,["image/jpeg","image/png","image/webp","image/gif","image/avif"]) { return }
+    let data = "data:$mime;base64,${bytes.call("toString",[js.text("base64")]).string()}"
+    if write_json(art_file(t.context),data) { s.downloads.entries[i].art = true; downloads_changed(mut s) }
+}
+
+priv fn store_acquisition(mut s: State, q: Acquisition, body: str) needs { js.Host } fails { wire.Error } {
+    let server = wire.text(s.current.identity,"serverId")
+    let token = wire.text(body,"grantToken")
+    if token.is_empty() || token.len() > 16384 { fail wire.bad("Invalid download grant.") }
+    let ticket = client.ticket(server,q.id,body)?
+    let key = pin_file(mut s.store,ticket)?
+    let now = js.now()
+    let record = Download {id:new_id(),connection:s.current.id.clone(),server,item_id:q.id.clone(),item:q.item.clone(),
+        ticket,key:key.clone(),token,created:now,watched:if wire.flag(q.item,"completed") { now } else { 0 },show:q.show.clone()}
+    let id = record.id.clone()
+    s.downloads.entries.push(record.clone())
+    if !save_grants(s.downloads) || !persist_downloads(s.downloads) {
+        s.downloads.entries.truncate(s.downloads.entries.len()-1)
+        unpin_file(mut s,key,id)
+        let _ = save_grants(s.downloads)
+        fail wire.internal("Could not save your download. Check disk space and permissions.")
+    }
+    emit_downloads(mut s)
+    schedule_downloads(mut s)
+    request_poster(mut s,record)
+}
+
+priv fn add_response(mut s: State, t: Http, body: str) needs { js.Host } {
+    if s.downloads.pending.is_empty() || s.downloads.pending[0].id != t.context { return }
+    let ok = t.status >= 200 && t.status < 300
+    if ok && t.stage == "dl-item" {
+        let data = wire.field(body,"item")
+        if wire.text(data,"id") == t.context {
+            s.downloads.pending[0].item = data
+            let req = download_request(s,"add",.Post,"/downloads","{\"itemId\":\"${t.context}\"}",t.context)
+            http_send(mut s,req)
+            return
+        }
+    }
+    let q = s.downloads.pending.remove(0) ?? { return }
+    let problem = ""
+    if ok && t.stage == "dl-add" {
+        try { store_acquisition(mut s,q,body)? }
+        catch { wire.Error { message,.. } => { problem = message } }
+    } else { problem = permission_error(t.status,body) }
+    if !problem.is_empty() {
+        if q.call != 0 {
+            s.downloads.pending.retain(|v| v.call != q.call)
+            reject_call(mut s,q.call,400,problem)
+        } else { warn("An episode could not be downloaded.") }
+    } else if q.call != 0 && (s.downloads.pending.is_empty() || s.downloads.pending[0].call != q.call) {
+        reply(mut s,q.call,200,"null")
+    }
+    continue_add(mut s)
+}
+
+priv fn renew_ticket(mut s: State, i: u64) needs { js.Host } {
+    let id = s.downloads.entries[i].id.clone()
+    let item = s.downloads.entries[i].item_id.clone()
+    let req = download_request(s,"renew",.Post,"/downloads","{\"itemId\":\"$item\"}",id)
+    http_send(mut s,req)
+}
+
+priv fn install_ticket(mut s: State, i: u64, body: str) needs { js.Host } fails { wire.Error } {
+    let old = s.downloads.entries[i].clone()
+    let token = wire.text(body,"grantToken")
+    if token.is_empty() || token.len() > 16384 { fail wire.bad("Invalid download grant.") }
+    let ticket = client.ticket(old.server,old.item_id,body)?
+    let key = media_key(ticket.spec)
+    let target = target_key(old)
+    if s.downloads.active == old.id { stop_download(mut s) }
+    let d = old.clone()
+    d.token = token
+    d.renewed = js.now()
+    d.renew = false
+    d.retry = 0
+    d.reason = ""
+    if !d.paused && d.completed == 0 { d.status = "queued" }
+    if key == d.key {
+        d.ticket = ticket
+        d.next_key = ""
+        d.next = .None
+    } else {
+        if key != target { let _ = pin_file(mut s.store,ticket)? }
+        if d.completed != 0 {
+            d.next = .Some(ticket)
+            d.next_key = key.clone()
+        } else {
+            d.ticket = ticket
+            d.key = key.clone()
+            d.next = .None
+            d.next_key = ""
+        }
+    }
+    s.downloads.entries[i] = move d
+    if !save_grants(s.downloads) || !persist_downloads(s.downloads) {
+        if key != old.key && key != target { unpin_file(mut s,key,old.id) }
+        s.downloads.entries[i] = old
+        let _ = save_grants(s.downloads)
+        fail wire.internal("Could not save a new download grant.")
+    }
+    if target != key && target != s.downloads.entries[i].key { unpin_file(mut s,target,old.id) }
+    if file_pos(s.store,key) is .Some(pos) { s.store.files[pos].changed = false }
+}
+
+priv fn download_reply(mut s: State, t: Http, bytes: js.Value) needs { js.Host } {
+    if t.probe != s.downloads.generation || s.quitting || t.stage == "dl-delete" { return }
+    if t.stage == "dl-art" { keep_poster(mut s,t,bytes); return }
+    let body = bytes.call("toString",[js.text("utf8")]).string()
+    if t.stage == "dl-item" || t.stage == "dl-add" { add_response(mut s,t,body); return }
+    if t.stage == "dl-renew" {
+        let i = download_by_id(s.downloads,t.context) ?? { return }
+        if t.status >= 200 && t.status < 300 {
+            try {
+                install_ticket(mut s,i,body)?
+                emit_downloads(mut s)
+                schedule_downloads(mut s)
+            } catch { wire.Error {message,..} => wait_download(mut s,t.context,message) }
+        } else {
+            let reason = if t.status == 0 || t.status == 429 || t.status >= 500 { "network" } else { permission_error(t.status,body) }
+            wait_download(mut s,t.context,reason)
+        }
+        return
+    }
+    if t.stage == "dl-show" { show_response(mut s,t,body); return }
+    reconcile_response(mut s,t,body)
+}

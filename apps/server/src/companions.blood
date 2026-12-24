@@ -1,0 +1,39 @@
+namespace server
+
+priv struct Companion {
+    file: db.Sidecar
+    absolute: str
+}
+
+priv fn companions(src:db.Row, folder:str, base:str) -> Vec<Companion> needs { db.Native,std.sys.Fs } fails { wire.Error } {
+    let result:Vec<Companion> = []
+    let parent = std.path.parent_in(.Posix,src.get("relative_path")) ?? ""
+    for extension in ["lrc","cue","nfo","chapters"] {
+        let name = "$base.$extension"
+        let relative = if parent.is_empty() || parent == "." { name.clone() } else { "$parent/$name" }
+        if !db.relative_sidecar(relative) { continue }
+        let absolute = native_path(folder,name)
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(absolute,262144) ?? { continue }
+        let kind = if extension == "lrc" { "lyrics" } else { extension.clone() }
+        let file = db.Sidecar { kind,path:relative,mime:"text/plain",digest:db.digest(bytes.view_of())? }
+        result.push(Companion { file,absolute })
+    }
+    result
+}
+
+priv fn save_companions(conn:db.Connection, stream:str, files:Vec<Companion>) needs { db.Native } fails { wire.Error } {
+    for f in files {
+        // Older rows can contain the absolute filename. Keep its id on a repeat probe.
+        let old = conn.find("""
+            SELECT id,content_hash FROM stream_sidecars WHERE stream_id=? AND kind=? AND relative_path IN (?,?)
+            """,[stream.clone(),f.file.kind.clone(),f.file.path.clone(),f.absolute.clone()])?
+        if old is .Some(row) {
+            if row.get("content_hash") == f.file.digest { continue }
+            conn.run("DELETE FROM stream_sidecars WHERE id=?",[row.get("id")])?
+        }
+        // The released schema permits only one reference to identical sidecar contents.
+        if !conn.exists("SELECT 1 FROM stream_sidecars WHERE content_hash=?",[f.file.digest.clone()])? {
+            conn.insert_sidecar(stream,f.file)?
+        }
+    }
+}

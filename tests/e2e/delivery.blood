@@ -1,0 +1,186 @@
+namespace qa
+
+priv fn bearer(token:str) -> pw.Header { pw.header("authorization","Bearer $token") }
+
+priv fn url_for(lab:Lab, path:str) -> str {
+    "${lab.origin}${path.strip_prefix("/") ?? path}"
+}
+
+priv fn request(mut d:pw.Driver, lab:Lab, method:str, path:str, headers:Vec<pw.Header>, status:i64) -> pw.Response needs { std.sys.Clock } fails { wire.Error } {
+    let res = d.fetch(lab.http,pw.Request {method:method.clone(),url:url_for(lab,path),headers:headers.clone()})?
+    res.require(status)?
+    res
+}
+
+priv fn stop_playback(mut d:pw.Driver, lab:Lab, token:str, playback:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = api(mut d,lab,token,"DELETE","/playback/sessions/${wire.text(playback,"sessionId")}","")?
+}
+
+priv fn fixture_bytes(file:str) -> std.bytes.Bytes needs { std.sys.Fs } fails { wire.Error } {
+    std.sys.Fs.read_regular_bounded_nofollow(file,134217728) ?? { fail wire.bad("Cannot read fixture $file.") }
+}
+
+priv fn extend_file(path:str, at:u64) needs { std.sys.Fs } fails { wire.Error } {
+    let fd = std.sys.Fs.open(path,.ReadWriteCreateNoFollow) ?? { fail wire.bad("Cannot edit media fixture.") }
+    defer std.sys.Fs.close_quiet(move fd)
+    check((std.sys.write_at_non_append_fd(fd,at,"x") ?? 0) == 1,"Cannot extend media fixture.")?
+}
+
+priv fn revision_change(mut d:pw.Driver, lab:Lab, token:str, library:Library) needs { std.sys.Clock,std.sys.Net,std.sys.Poll,std.sys.Fs } fails { wire.Error } {
+    let file = media(lab,library,"Growing.mp4")?
+    let size = 33554432u64
+    extend_file(file,size-1)?
+    let _ = scan(mut d,lab,token,library)?
+    let ticket = play(mut d,lab,token,item_id(mut d,lab,token,library,"Growing")?)?
+    let url = wire.text(ticket,"streamUrl")
+    let grant = wire.text(ticket,"grantToken")
+    let peer = socket(lab)?
+    defer disconnect(move peer)
+    transmit(peer,"GET $url HTTP/1.1\r\nHost: ${authority(lab)?}\r\nConnection: close\r\nAuthorization: Bearer $grant\r\n\r\n")?
+    let end = pw.deadline(pw.TIMEOUT)
+    let header = read_through(mut peer,"\r\n\r\n",end)?
+    check(header.starts_with("HTTP/1.1 200") && std.text.ascii_lower_str(header).contains("content-length: $size\r\n"),"Unexpected stream size.")?
+    extend_file(file,size)?
+    let received = peer.data.len()
+    peer.data.clear()
+    while receive(mut peer,end)? {
+        received += peer.data.len()
+        peer.data.clear()
+    }
+    check(received < size,"The server completed a transfer after its file revision changed.")?
+    media_request(mut d,lab,url,grant,"bytes=0-9")?.require(404)?
+    stop_playback(mut d,lab,token,ticket)?
+}
+
+priv fn ranges(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film (2019).mp4","Other.mp4"])?
+    let playback = play(mut d,lab,token,item_id(mut d,lab,token,movies,"Film")?)?
+    let path = wire.text(playback,"streamUrl")
+    let grant = wire.text(playback,"grantToken")
+    let bytes = fixture_bytes("tests/fixtures/playback.mp4")?
+    let n = bytes.len()
+    let full = request(mut d,lab,"GET",path,[bearer(grant)],200)?
+    check(full.header("content-length") == "$n" && full.header("content-type") == "video/mp4","Wrong full response headers.")?
+    check(std.bytes.eq(full.bytes,bytes.view_of()),"Full stream changed file bytes.")?
+    for spec in ["2-5","7-","-3","8-999999999999999999999","-999999999999999999999"] {
+        let start = match spec { "2-5"=>2u64, "7-"=>7, "-3"=>n-3, _=>if spec.starts_with("8") { 8 } else { 0 } }
+        let end = if spec == "2-5" { 5u64 } else { n-1 }
+        let r = media_request(mut d,lab,path,grant,"bytes=$spec")?
+        r.require(206)?
+        check(r.header("content-range") == "bytes $start-$end/$n" && std.bytes.eq(r.bytes,bytes.view_range(start,end+1)),"Wrong partial content for bytes=$spec.")?
+    }
+    for value in ["bytes=$n-","bytes=999999999999999999999-","bytes=-0"] {
+        let res = media_request(mut d,lab,path,grant,value)?
+        res.require(416)?
+        check(res.header("content-range") == "bytes */$n","Wrong unsatisfied range size.")?
+    }
+    for value in ["bytes=5-1","bytes=0-1,3-4","bytes=abc","items=0-1"] {
+        media_request(mut d,lab,path,grant,value)?.require(200)?
+    }
+    let head = request(mut d,lab,"HEAD",path,[bearer(grant),pw.header("range","bytes=2-5")],200)?
+    check(head.bytes.is_empty() && head.header("content-length") == "$n","HEAD returned a body or partial size.")?
+    let tag = full.header("etag")
+    check(!tag.is_empty(),"Missing entity tag.")?
+    let _ = request(mut d,lab,"GET",path,[bearer(grant),pw.header("if-none-match",tag)],304)?
+    let _ = request(mut d,lab,"GET",path,[bearer(grant),pw.header("if-match","\"other\"")],412)?
+    let _ = request(mut d,lab,"GET",path,[bearer(grant),pw.header("if-none-match","\"other\""),pw.header("if-modified-since","Thu, 01 Jan 2099 00:00:00 GMT")],200)?
+    let _ = request(mut d,lab,"GET",path,[bearer(grant),pw.header("if-unmodified-since","Tue, 01 Jan 1980 00:00:00 GMT")],412)?
+    let _ = request(mut d,lab,"GET",path,[],401)?
+    for value in ["invalid",token.clone()] { let _ = request(mut d,lab,"GET",path,[bearer(value)],404)? }
+    stop_playback(mut d,lab,token,playback)?
+    media_request(mut d,lab,path,grant,"")?.require(404)?
+    revision_change(mut d,lab,token,movies)?
+}
+
+priv fn assets(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock } fails { wire.Error } {
+    let redir = request(mut d,lab,"GET","/web?source=e2e",[],308)?
+    check(redir.header("location") == "/web/?source=e2e","Web redirect lost the query string.")?
+    let page = request(mut d,lab,"GET","/web/",[],200)?
+    let html = page.text()?
+    let policy = page.header("content-security-policy")
+    check(html.contains("<html") && policy.contains("default-src 'self'"),"Missing application HTML or content policy.")?
+    let forged = request(mut d,lab,"GET","/web/index.html",[pw.header("x-forwarded-host","x; script-src *")],200)?
+    check(forged.header("content-security-policy") == policy,"A forwarded header changed the script policy.")?
+    let proxy = request(mut d,lab,"GET","/web/",[
+        pw.header("X-Forwarded-Host","http.media.test:8443"),pw.header("X-Forwarded-Proto","https")
+    ],200)?
+    check(proxy.header("content-security-policy").contains("wss://http.media.test:8443"),"Incorrect watch group origin behind HTTPS proxy.")?
+    for route in ["search","settings","admin/users","library/unknown"] {
+        let r = request(mut d,lab,"GET","/web/$route",[],200)?
+        check(r.text()? == html,"Web route $route did not serve the entry point.")?
+    }
+    let wasm = false
+    let loader = false
+    let style = false
+    for value in html.split("\"") {
+        if !value.starts_with("/web/assets/") { continue }
+        let res = request(mut d,lab,"GET",value,[],200)?
+        check(res.header("cache-control").contains("immutable"),"Immutable cache policy missing for $value.")?
+        let mime = res.header("content-type")
+        if value.ends_with(".wasm") {
+            check(mime.contains("application/wasm") && res.bytes.len() > 8 && std.bytes.eq(res.bytes[0..4],"\u{0}asm"),"Invalid Blood WASM module.")?
+            wasm = true
+        } else if value.ends_with(".js") || value.ends_with(".mjs") {
+            check(mime.contains("javascript"),"Incorrect module content type.")?
+            loader = true
+        } else if value.ends_with(".css") {
+            check(mime.contains("text/css"),"Incorrect stylesheet content type.")?
+            style = true
+        }
+        let head = request(mut d,lab,"HEAD",value,[],200)?
+        check(head.bytes.is_empty() && head.header("content-length") == res.header("content-length"),"HEAD disagrees with GET on $value.")?
+        let _ = request(mut d,lab,"GET",value,[pw.header("if-none-match",res.header("etag"))],304)?
+    }
+    check(wasm && style && loader,"Incomplete web application.")?
+    let _ = request(mut d,lab,"POST","/web/",[],405)?
+    let _ = request(mut d,lab,"GET","/web/assets/missing.js",[],404)?
+    let invalid = d.fetch(lab.http,pw.Request {url:url_for(lab,"/api/v1/unknown")})?
+    check(!invalid.header("content-type").contains("text/html"),"Server returned web app HTML for an API route.")?
+}
+
+priv fn media_burst(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Env,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let item = item_id(mut d,lab,token,lib,"Film")?
+    let first = play(mut d,lab,token,item)?
+    let another = login(mut d,lab,ADMIN)?
+    let second = play(mut d,lab,another,item)?
+    stop(mut lab)?
+    start(mut lab,["LUMEN_MAX_REQUESTS_PER_MINUTE=1","LUMEN_MEDIA_BURST=3","LUMEN_MEDIA_REQUESTS_PER_MINUTE=1","LUMEN_MEDIA_PEER_REQUESTS_PER_MINUTE=10000"])?
+    let _ = request(mut d,lab,"GET","health/ready",[],200)?
+    let _ = status(mut d,lab,token,"GET","/libraries","",429)?
+    let path = wire.text(first,"streamUrl")
+    let grant = wire.text(first,"grantToken")
+    let ids:Vec<i64> = []
+    for _i in 0..3u64 {
+        ids.push(d.begin(lab.http,pw.Request {url:url_for(lab,path),headers:[bearer(grant),pw.header("range","bytes=0-9")]})?)
+    }
+    let request_ids:Vec<str> = []
+    for id in ids {
+        let r = d.response(lab.http,id,pw.deadline(pw.TIMEOUT))?
+        r.require(206)?
+        check(r.bytes.len() == 10,"Burst returned a truncated range.")?
+        request_ids.push(r.header("x-request-id"))
+    }
+    for v in [grant.clone(),wire.text(second,"grantToken")] { media_request(mut d,lab,path,v,"bytes=0-9")?.require(429)? }
+    for alias in ["$path/extra","/api/v1/media/",path.replace("/media/","/media//")] {
+        let _ = request(mut d,lab,"GET",alias,[bearer(grant),pw.header("x-forwarded-for",uuid()?)],429)?
+    }
+    let _ = request(mut d,lab,"GET","web/",[],200)?
+    let log = finish(mut lab)?
+    check(!log.contains(grant) && !log.contains(token) && !log.contains(lab.config.root),"Private data leaked to the server log.")?
+    for id in request_ids {
+        let row = request_log(log,id)?
+        expect_json(row,r#"{"level":"info","component":"http","method":"GET","route":"/api/v1/media/:id","status":206,"admission":"accepted","range":{"kind":"bounded","start":0,"end":9},"expectedResponseBytes":10}"#)?
+        check(wire.text(row,"playbackSessionId") == wire.text(first,"sessionId"),"Missing authorized playback session in media request log.")?
+    }
+}
+
+priv fn proxy_budget(mut d:pw.Driver, lab:Lab, trusted:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = request(mut d,lab,"GET","health/ready",[],200)?
+    from_peer(mut d,lab,"health/live","203.0.113.1")?.require(200)?
+    for peer in ["203.0.113.1","203.0.113.2","not-an-ip"] {
+        from_peer(mut d,lab,"health/live",peer)?.require(if trusted { 200 } else { 429 })?
+    }
+}

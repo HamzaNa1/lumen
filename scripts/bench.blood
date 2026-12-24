@@ -1,0 +1,47 @@
+namespace build
+
+priv const BENCH_HELP:str = """
+    Usage: lumen-build bench <benchmark> [arguments] [--no-build]
+      scan                         clone LUMEN_BENCH_DATABASE or scan LUMEN_BENCH_FILES fixtures
+      startup | next-episode       measure MPV through a controlled network link
+      video-presentation           measure playback and presentation for generated or supplied clips
+      cache                        compare MPV cache profiles
+      direct-play                  verify throughput, admission and cancellation
+      summarize DATA CACHE DIR     compare paired direct-play and cache measurements
+      typecheck | test-runner      --before DIR --after DIR --output FILE [--only NAME...] [--runs N]
+    """
+
+priv fn benchmark(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env } fails { wire.Error } {
+    if args.len() < 2 || args[1] == "--help" { host.output(BENCH_HELP); return }
+    let kind = args[1]
+    let rebuild = !args.contains("--no-build")
+    let extras:Vec<str> = []
+    for i in 2..args.len() { if args[i] != "--no-build" { extras.push(args[i].clone()) } }
+    if wire.one_of(kind,["scan","summarize","typecheck","test-runner"]) {
+        if (kind == "scan" && !extras.is_empty()) || (kind == "summarize" && extras.len() != 3) { fail wire.bad(BENCH_HELP) }
+        if rebuild {
+            if !http_ready() { http_library()? }
+            compile("bench.main","out/lumen-bench",false)?
+        }
+        let argv:Vec<str> = [host.exe("out/lumen-bench"),kind.clone()]
+        argv.append_move(move extras)
+        host.run(argv)?
+        return
+    }
+    if !wire.one_of(kind,["startup","next-episode","video-presentation","cache","direct-play"]) || !extras.is_empty() { fail wire.bad(BENCH_HELP) }
+    if !host.file(DRIVER) { fail wire.bad("Run setup test before the playback benchmarks.") }
+    if rebuild {
+        if host.windows() { fail wire.bad("Cross-compile the desktop and runner, then use --no-build.") }
+        if kind == "cache" { web()? }
+        else {
+            desktop()?
+            test_desktop()?
+            if host.linux() { compile("video.main","out/Lumen Video Helper",false)? }
+            if host.macos() && !host.file("$RESOURCES/$CHECKSUMS") { bundle_native()? }
+        }
+        if kind == "direct-play" { test_clock()? }
+        server(false,true)?
+        compile("qa.main","out/lumen-test",false)?
+    }
+    host.run([host.exe("out/lumen-test"),"--bench",kind.clone()])?
+}

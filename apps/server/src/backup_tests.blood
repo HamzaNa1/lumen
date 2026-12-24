@@ -1,0 +1,111 @@
+namespace server
+
+test "a live WAL snapshot includes only committed transactions and cannot write through a library alias" {
+    provide { db.Native, std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        let media = "$home/media"
+        std.sys.Fs.make_dir_all(media)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        std.sys.Fs.symlink(media,"$home/alias")?
+        let path = "$home/database"
+        let conn = db.open(path,true)?
+        defer conn.close()
+        let _ = conn.migrate("packages/database/drizzle")?
+        conn.script("INSERT INTO libraries(id,name,slug) VALUES('library','Movies','movies')")?
+        conn.run("INSERT INTO library_roots(id,library_id,path) VALUES('root','library',?)",[media.clone()])?
+        let dest = output_folder(conn,"$home/output")?
+        for target in [media.clone(),"$media/new","$home/alias/new"] {
+            assert (try output_folder(conn,target)).is_err()
+        }
+        let cfg = config(true)?
+        cfg.database = path.clone()
+        cfg.directory = "$home/alias/nested/server"
+        let opened = try init(mut cfg)
+        if opened is .Ok(other) { other.close() }
+        assert opened.is_err()
+        assert std.sys.Fs.list(media)?.is_empty()
+        let writer = db.open(path,false)?
+        defer writer.close()
+        writer.script("BEGIN; UPDATE libraries SET name='Not committed'")?
+        defer writer.rollback()
+        let file = "$dest/snapshot.sqlite"
+        conn.backup(file)?
+        let restored = db.open(file,false)?
+        defer restored.close()
+        assert restored.one("SELECT name FROM libraries",[])?.get("name") == "Movies"
+        assert restored.one("PRAGMA integrity_check",[])?.get("integrity_check") == "ok"
+    }
+}
+
+test "the artwork sweeper preserves a root already stored inside its cache" {
+    provide { db.Native, std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        let folder = "$home/artwork"
+        std.sys.Fs.make_dir_all(folder)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let media = "$folder/${db.digest("image")?}.jpg"
+        std.sys.Fs.write_atomic(media,"private photograph")?
+        let conn = test_library(std.path.resolve(folder)?)?
+        defer conn.close()
+        let cfg = config(true)?
+        cfg.directory = std.path.resolve(home)?
+        sweep_art(conn,cfg,clock_ms()+900000)?
+        assert std.sys.Fs.read_text(media)? == "private photograph"
+    }
+}
+
+test "a generated cache cannot redirect a write through a link" {
+    provide { db.Native, std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        let folder = "$home/media"
+        std.sys.Fs.make_dir_all(folder)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        std.sys.Fs.symlink(folder,"$home/tls")?
+        let cfg = config(true)?
+        cfg.directory = std.path.resolve(home)?
+        let conn = test_library(std.path.resolve(folder)?)?
+        defer conn.close()
+        assert (try tls_identity(conn,cfg,clock_ms())).is_err()
+        assert std.sys.Fs.list(folder)?.is_empty()
+    }
+}
+
+test "new connections stay on the catalog opened at startup when a storage alias changes" {
+    provide { db.Native, std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        let media = "$home/media"
+        std.sys.Fs.make_dir_all(media)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let catalog = "$home/catalog"
+        let other = "$media/other"
+        db.open(catalog,true)?.close()
+        let sibling = config(true)?
+        sibling.database = other.clone()
+        sibling.directory = home.clone()
+        init(mut sibling)?.close()
+        let cfg = config(true)?
+        cfg.database = "$home/current"
+        cfg.directory = home.clone()
+        std.sys.Fs.symlink(catalog,cfg.database)?
+        let initial = init(mut cfg)?
+        initial.script("INSERT INTO libraries(id,name,slug) VALUES('library','Movies','movies')")?
+        initial.run("INSERT INTO library_roots(id,library_id,path) VALUES('root','library',?)",[media.clone()])?
+        initial.close()
+        std.sys.Fs.remove("$home/current")?
+        std.sys.Fs.symlink(other,"$home/current")?
+        assert ready(cfg).status == 200
+        let live = open_catalog(cfg)?
+        let correct = live.exists("SELECT 1 FROM libraries WHERE name='Movies'",[])?
+        live.close()
+        assert correct
+        std.sys.Fs.rename(catalog,"$home/held")?
+        std.sys.Fs.symlink(other,catalog)?
+        assert ready(cfg).status == 503
+        std.sys.Fs.remove(catalog)?
+        let _ = std.sys.Fs.copy_file(other,catalog)?
+        assert ready(cfg).status == 503
+        std.sys.Fs.remove(catalog)?
+        std.sys.Fs.rename("$home/held",catalog)?
+        assert ready(cfg).status == 200
+    }
+}

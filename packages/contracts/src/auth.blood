@@ -1,0 +1,98 @@
+namespace wire
+
+pub const API_VERSION: str = "1.0.0"
+pub const SESSION_MS: i64 = 864000000
+pub const MAX_INT: i64 = 9007199254740991
+
+@derive(std.Json)
+pub struct User {
+    id: str
+    username: str
+    displayName: str
+    role: str
+    isActive: bool
+    canDownload: bool = true
+    createdAtMs: i64
+    updatedAtMs: i64
+}
+
+@derive(std.Json)
+pub struct Login {
+    userId: str
+    role: str = "user"
+    sessionId: str
+    accessToken: str
+    accessExpiresAtMs: i64
+}
+
+@derive(std.Json)
+pub struct BrowserSession {
+    user: User
+    expiresAtMs: i64
+}
+
+pub fn User.usable(user: User) -> bool { user.isActive && user.valid() }
+
+pub fn User.valid(user:User) -> bool {
+    uuid(user.id) && !user.username.is_empty() && !user.displayName.is_empty() &&
+        !user.role.is_empty() && user.createdAtMs >= 0 && user.updatedAtMs >= 0
+}
+
+pub fn browser_viewer(body: str) -> Option<User> {
+    let session = std.json.decode<BrowserSession>(body) ?? { return .None }
+    if session.expiresAtMs < 0 || !session.user.usable() { return .None }
+    .Some(session.user)
+}
+
+@derive(std.Json)
+pub struct ServerInfo {
+    serverId: str
+    displayName: str
+    apiVersion: str
+    serverVersion: str
+    setupRequired: bool
+    capabilities: Map<str, bool>
+}
+
+// Account keys and device IDs must use the same trimming as released JS clients.
+pub fn trim_name(s:str) -> str {
+    std.text.trim_matches(s,"\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}")
+}
+
+pub fn account_key(s:str) -> str { std.text.lower(trim_name(s)) }
+
+pub fn username(s: str) -> str fails { Error } {
+    let v = account_key(s)
+    if v.is_empty() || v.len() > 100 { fail bad("Invalid username") }
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if !(std.text.is_ascii_lower(c) || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') {
+            fail bad("Username contains unsupported characters")
+        }
+    }
+    v
+}
+
+pub fn password(body: str, new_password: bool) -> str fails { Error } {
+    let s = text(body, "password")
+    let units = text_length(s)
+    if units > 1024 || units < (if new_password { 6 } else { 1 }) { fail bad("Invalid password length") }
+    s
+}
+
+pub fn bit(value: bool) -> str { if value { "1" } else { "0" } }
+
+pub fn extend(object: str, fields: str) -> str {
+    if object == "{}" { return "{$fields}" }
+    if !object.ends_with("}") { return "null" }
+    "${object[0..object.len()-1]},$fields}"
+}
+
+pub fn platform_device(body:str) -> str fails { Error } {
+    if !has(body,"platformDeviceId") { fail bad("Missing platform device") }
+    let raw = field(body,"platformDeviceId")
+    if raw == "null" { return "" }
+    let id = std.json.decode<str>(raw) ?? { fail bad("Invalid platform device") }
+    if text_length(id) > 500 || id.contains("\u{0}") { fail bad("Invalid platform device") }
+    id
+}

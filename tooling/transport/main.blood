@@ -1,0 +1,153 @@
+namespace transport_test
+
+priv const RECORD:u32 = 1
+priv const CLOSED:u32 = 2
+priv const CRASH:u32 = 3
+
+priv fn process() -> js.Value needs { js.Host } { js.global().get("process") }
+priv fn platform() -> str needs { js.Host } { process().str("platform") }
+priv fn child() -> js.Value needs { js.Host } { js.roots().get("helper") }
+
+priv fn start() needs { js.Host } fails { wire.Error } {
+    let binary = process().get("argv").get("2")
+    if !binary.yes() { fail wire.bad("Provide the helper executable.") }
+    let pid = process().str("pid")
+    let args:Vec<str> = ["--lumen-parent-pid=$pid","--lumen-width=320","--lumen-height=180","--lumen-test-pattern",
+        "--no-config","--load-scripts=no","--idle=yes","--no-terminal","--ao=null"]
+    if platform() == "darwin" {
+        let name = "dev.lumen.test.video.$pid.${js.now()}"
+        let port = texture.mac_start(name)
+        if port == 0 { fail wire.internal("Cannot register a Mach receiver.") }
+        js.roots().set("port",js.int(port))
+        args.push("--lumen-port=$name")
+    }
+    let helper = js.roots().get("node:child_process").call("spawn",[binary,js.string_list(args),js.decode(r#"{"windowsHide":true,"stdio":["pipe","pipe","inherit"]}"#)])
+    if !helper.ok() { fail wire.bad("Cannot launch the video helper.") }
+    js.roots().set("helper",helper)
+    js.roots().set("step",js.int(0))
+    js.roots().set("sequence",js.int(0))
+    let delimiter = js.object()
+    delimiter.set("input",helper.get("stdout"))
+    let lines = js.roots().get("node:readline").call("createInterface",[delimiter])
+    helper.on("error",CRASH,0)
+    helper.get("stdin").on("error",CRASH,0)
+    lines.on("line",RECORD,0)
+    helper.on("close",CLOSED,0)
+}
+
+priv fn check_pixel(red:i64, green:i64, blue:i64, index:u64) fails { wire.Error } {
+    let value = (if red >= 128 { 4 } else { 0 })+(if green >= 128 { 2 } else { 0 })+(if blue >= 128 { 1 } else { 0 })
+    let expected:[i64;4] = [4,2,1,7]
+    if value != expected[index] { fail wire.bad("Pattern corner $index has RGB($red,$green,$blue).") }
+}
+
+priv fn mac_pixels(pid:i64, frame:wire.TextureFrame) needs { js.Host } fails { wire.Error } {
+    let surface = texture.acquire(js.roots().get("port").int(),pid,frame)
+    if !surface.ok() { fail wire.bad("Invalid IOSurface message.") }
+    defer texture.release(surface)
+    let api = texture.native_library("/System/Library/Frameworks/IOSurface.framework/IOSurface",[
+        "lock:int IOSurfaceLock(void *, uint32_t, void *)","unlock:int IOSurfaceUnlock(void *, uint32_t, void *)",
+        "pixels:void *IOSurfaceGetBaseAddress(void *)","stride:size_t IOSurfaceGetBytesPerRow(void *)"])
+    let flag = js.int(1)
+    if !api.call("lock",[surface,flag,js.null_value()]).same(js.int(0)) { fail wire.bad("Cannot read IOSurface.") }
+    defer api.run("unlock",[surface,flag,js.null_value()])
+    let bytes = api.call("pixels",[surface])
+    let stride = api.call("stride",[surface]).int()
+    if !bytes.yes() || stride < frame.size.width*4 { fail wire.bad("Invalid IOSurface storage.") }
+    for i in 0..4 {
+        let x = if i%2 == 0 { 1 } else { frame.size.width-2 }
+        let y = if i < 2 { 1 } else { frame.size.height-2 }
+        let color = js.roots().get("koffi").call("decode",[bytes,js.int(y*stride+x*4),js.text("uint8_t"),js.int(3)])
+        check_pixel(color.get("2").int(),color.get("1").int(),color.get("0").int(),i)?
+    }
+}
+
+priv fn linux_pixels(pid:i64, frame:wire.TextureFrame) needs { js.Host } fails { wire.Error } {
+    let pixels = js.roots().get("node:fs").call("readFileSync",[js.text("/proc/$pid/fd/${frame.handle}")])
+    let stride = (frame.size.width*4+63)/64*64
+    if pixels.get("length").int() != stride*frame.size.height { fail wire.bad("Invalid frame memory.") }
+    for i in 0..4 {
+        let x = if i%2 == 0 { 1 } else { frame.size.width-2 }
+        let y = if i < 2 { 1 } else { frame.size.height-2 }
+        let at = y*stride+x*4
+        check_pixel(pixels.get("$at").int(),pixels.get("${at+1}").int(),pixels.get("${at+2}").int(),i)?
+    }
+}
+
+priv fn input(command:str) needs { js.Host } fails { wire.Error } {
+    if !child().get("stdin").attempt("write",[js.text("$command\n")]) { fail wire.bad("Video control channel is closed.") }
+}
+
+priv fn consume(record:str) needs { js.Host } fails { wire.Error } {
+    let root = js.roots()
+    let step = root.get("step").int()
+    let kind = wire.text(record,"type")
+    if step == 0 {
+        if kind != "ready" { fail wire.bad("Missing helper ready message. $record") }
+    } else if step == 5 {
+        if kind != "error" || !wire.text(record,"message").contains("duplicate") {
+            fail wire.bad("Expected a duplicate release error. $record")
+        }
+    } else {
+        if step > 4 || kind != "frame" { fail wire.bad("Unexpected video message. $record") }
+        let frame = wire.texture_frame(record,root.get("sequence").int())?
+        let widths:[i64;4] = [320,640,800,960]
+        let w = widths[(step-1).to_u64()]
+        if frame.size.width != w || frame.size.height != w*9/16 { fail wire.bad("Wrong size. $record") }
+        let pid = child().get("pid").int()
+        if platform() == "darwin" { mac_pixels(pid,frame)? }
+        if platform() == "linux" { linux_pixels(pid,frame)? }
+        root.set("sequence",js.int(frame.sequence))
+        if step <= 3 {
+            for n in 1..step.to_u64() {
+                if root.str("slot$n") == frame.handle { fail wire.bad("Two occupied frames share storage.") }
+            }
+            root.put("slot$step",frame.handle)
+        }
+        let first = root.str("first")
+        match step {
+            1 => { root.put("first","${frame.sequence}"); input("resize 640 360")? },
+            2 => input("resize 800 450")?,
+            // A fourth frame cannot be published at the intermediate size while all slots are leased.
+            3 => input("resize 912 513\nresize 960 540\nrelease $first")?,
+            _ => input("release $first")?
+        }
+    }
+    root.set("step",js.int(step+1))
+}
+
+priv fn stop(reason:str) needs { js.Host } {
+    texture.mac_end(js.roots().get("port").int())
+    if !reason.is_empty() {
+        js.global().get("console").run("error",[js.text(reason)])
+        if !child().get("exitCode").ok() { child().run("kill",[js.text("SIGKILL")]) }
+        process().set("exitCode",js.int(1))
+    }
+    js.roots().set("done",js.int(1))
+}
+
+@export("mount")
+pub fn mount() -> u64 {
+    provide { js.Host } {
+        try { start()? } catch { wire.Error {message,..} => stop(message) }
+        1
+    }
+}
+
+@export("dispatch")
+pub fn dispatch(state:u64, tag:u32, context:u32, args:u32) -> u32 {
+    provide { js.Host } {
+        if state == 0 || context != 0 || js.roots().get("done").yes() { return 0 }
+        let value = js.Value {id:args}.get("0")
+        match tag {
+            RECORD => { try { consume(value.string())? } catch { wire.Error {message,..} => stop(message) } },
+            CLOSED => {
+                if js.roots().get("step").int() != 6 || !value.ok() || value.int() == 0 {
+                    stop("The helper closed without rejecting a duplicate release.")
+                } else { stop("") }
+            },
+            _ => stop("Video helper failed. ${value.str("message")}")
+        }
+        0
+    }
+}

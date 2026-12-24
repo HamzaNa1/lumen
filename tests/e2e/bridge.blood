@@ -1,0 +1,199 @@
+namespace qa
+
+priv const MIB:u64 = 1048576
+
+// A valid MP4 followed by a free box with a distinct byte pattern in every 8 KiB.
+priv fn padded_clip(path:str, size:u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { wire.Error } {
+    let v = fixture_bytes("tests/fixtures/playback-sync.mp4")?
+    check(v.len()+8 <= size && size < 4294967296,"Invalid movie padding.")?
+    v.reserve(size-v.len())
+    v.push_u32_be((size-v.len()).to_u32())
+    v.push_str("free")
+    while v.len() < size {
+        let n = v.len()
+        let end = if size < n+8192 { size } else { n+8192 }
+        v.resize(end,(n/8192%239).to_u8())
+        if end-n >= 4 { v.put_u32_be(n,n.to_u32()) }
+    }
+    host.write(path,v.view_of())?
+    move v
+}
+
+priv struct Loopback {
+    port:u16
+    path:str
+}
+
+priv fn bridge_source(mut d:pw.Driver, app:pw.Desktop) -> Loopback needs { std.sys.Clock } fails { wire.Error } {
+    let url = std.json.decode<str>(wire_call(mut d,app,"bridge",[])?) ?? { fail wire.bad("MPV received no bridge URL.") }
+    let rest = url.strip_prefix("http://127.0.0.1:") ?? { fail wire.bad("MPV did not use loopback.") }
+    let parts = rest.split_once("/") ?? { fail wire.bad("Bad MPV path.") }
+    let port = std.num.parse_u64(parts.before) ?? 0
+    check(port > 0 && port < 65536 && parts.after.ends_with("/file"),"Unexpected media bridge.")?
+    Loopback {port:port.to_u16(),path:"/${parts.after}"}
+}
+
+priv fn read_from_bridge(source:Loopback, method:str, range:str, correct:bool) -> Socket needs { std.sys.Net } fails { wire.Error } {
+    let client = tcp(source.port)?
+    errdefer disconnect(move client)
+    let target = if correct { source.path } else { "/invalid/file" }
+    transmit(client,"$method $target HTTP/1.1\r\nHost: 127.0.0.1:${source.port}\r\nRange: bytes=$range\r\nConnection: close\r\n\r\n")?
+    move client
+}
+
+priv fn bridge_bytes(mut stream:Socket, bytes:std.bytes.Bytes, from:u64, to:u64, count:u64) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(3000)
+    let line = std.text.ascii_lower_str(read_through(mut stream,"\r\n\r\n",end)?)
+    check(line.starts_with("http/1.1 206 ") && line.contains("\r\ncontent-range: bytes $from-${to-1}/${bytes.len()}\r\n") &&
+        line.contains("\r\ncontent-length: ${to-from}\r\n"),"Bridge range response was $line.")?
+    let pos = from
+    while pos < from+count {
+        let n = if from+count-pos < 65536 { from+count-pos } else { 65536 }
+        ensure_bytes(mut stream,n,end)?
+        check(std.bytes.eq(stream.data.view_range(0,n),bytes.view_range(pos,pos+n)),"Bridge changed media at $pos.")?
+        stream.data.consume(n)
+        pos += n
+    }
+}
+
+priv fn compare_bridge(source:Loopback, bytes:std.bytes.Bytes, from:u64, to:u64) needs { std.sys.Net,std.sys.Clock,std.sys.Poll } fails { wire.Error } {
+    let client = read_from_bridge(source,"GET","$from-${to-1}",true)?
+    defer disconnect(move client)
+    bridge_bytes(mut client,bytes,from,to,to-from)?
+}
+
+priv fn startup_reads(edge:Listener, source:Loopback, bytes:std.bytes.Bytes, middle:u64) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let current = snapshot(edge)?
+    let starts = std.json.decode<Vec<u64>>(wire.field(current,"ranges")) ?? { fail wire.bad("No opening requests.") }
+    let last = bytes.len()-131072
+    let at = middle-524288
+    check(starts.len() == 3 && starts.contains(0) && starts.contains(last) && starts.contains(at),
+        "Expected header, index and resume ranges [0,$last,$at], received ${wire.field(current,"ranges")}.")?
+    compare_bridge(source,bytes,0,4096)?
+    compare_bridge(source,bytes,bytes.len()-7000,bytes.len())?
+    compare_bridge(source,bytes,middle-102400,middle+307200)?
+    for i in [3u64,6,9,16] {
+        let read = read_from_bridge(source,"GET","${i*MIB}-",true)?
+        defer disconnect(move read)
+        bridge_bytes(mut read,bytes,i*MIB,bytes.len(),65536)?
+    }
+    network(edge,r#"{"block":[]}"#)?
+    compare_bridge(source,bytes,0,MIB)?
+    compare_bridge(source,bytes,bytes.len()-7000,bytes.len())?
+    compare_bridge(source,bytes,middle-102400,middle+307200)?
+    let observed = wire.elements(wire.field(snapshot(edge)?,"ranges"))
+    for offset in starts {
+        let count = 0i64
+        for start in observed { if start == "$offset" { count += 1 } }
+        check(count == 1,"Refetched startup range $offset while playing.")?
+    }
+}
+
+priv fn bridge_headers(source:Loopback, bytes:std.bytes.Bytes) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    for expected in [404i64,405,416,206] {
+        let method = match expected { 405 => "PUT",206 => "HEAD",_=>"GET" }
+        let range = if expected == 416 { "${bytes.len()}-" } else { "-30" }
+        let client = read_from_bridge(source,method,range,expected != 404)?
+        defer disconnect(move client)
+        let end = pw.deadline(3000)
+        let line = std.text.ascii_lower_str(read_through(mut client,"\r\n\r\n",end)?)
+        check(line.starts_with("http/1.1 $expected "),"Wrong range status $line.")?
+        if expected == 206 { check(line.contains("content-length: 30") && client.data.is_empty() && !receive(mut client,end)?,"HEAD included message bytes.")? }
+        if expected == 416 { check(line.contains("content-range: bytes */${bytes.len()}"),"Missing range size.")? }
+    }
+    compare_bridge(source,bytes,0,2*MIB)?
+    compare_bridge(source,bytes,bytes.len()-716800,bytes.len())?
+    compare_bridge(source,bytes,7899,7899+MIB)?
+    compare_bridge(source,bytes,2*MIB,6*MIB)?
+    compare_bridge(source,bytes,0,MIB)?
+}
+
+priv fn overlap_reads(edge:Listener, source:Loopback, bytes:std.bytes.Bytes, left:u64, right:u64) -> Socket needs { std.sys.Net,std.sys.Clock,std.sys.Poll } fails { wire.Error } {
+    let old = read_from_bridge(source,"GET","$left-",true)?
+    defer disconnect(move old)
+    bridge_bytes(mut old,bytes,left,bytes.len(),2*MIB)?
+    let other = read_from_bridge(source,"GET","$right-",true)?
+    errdefer disconnect(move other)
+    bridge_bytes(mut other,bytes,right,bytes.len(),MIB)?
+    expect_json(snapshot(edge)?,r#"{"active":2}"#)?
+    move other
+}
+
+priv fn abandoned(edge:Listener, source:Loopback, bytes:std.bytes.Bytes, forward:bool) needs { std.sys.Net,std.sys.Clock,std.sys.Poll } fails { wire.Error } {
+    let left = if forward { 2*MIB } else { 40*MIB }
+    let right = if forward { 48*MIB } else { 2*MIB }
+    let until = pw.deadline(3000)
+    while wire.integer(snapshot(edge)?,"active") != 0 { pending(until,"startup transfers to finish")? }
+    network(edge,"{\"reset\":true,\"block\":[{\"minStart\":$left,\"maxStart\":$left,\"after\":2097152},{\"minStart\":$right,\"maxStart\":$right,\"after\":1048576}]}")?
+    let other = overlap_reads(edge,source,bytes,left,right)?
+    defer disconnect(move other)
+    let end = pw.deadline(2000)
+    while wire.integer(snapshot(edge)?,"active") != 1 { pending(end,"the seek to release an abandoned upstream request")? }
+    network(edge,r#"{"block":[]}"#)?
+    ensure_bytes(mut other,4096,pw.deadline(3000))?
+    check(std.bytes.eq(other.data.view_range(0,4096),bytes.view_range(right+MIB,right+MIB+4096)),"A seek cancelled the surviving reader.")?
+}
+
+priv fn repair_live(source:Loopback, profile:str, bytes:std.bytes.Bytes) needs { std.sys.Net,std.sys.Poll,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let folders = held_files(profile)?
+    check(folders.len() == 1,"Missing completed download.")?
+    let segment = std.path.join(folders[0],client.segment_name(0))
+    host.remove_file(segment)?
+    compare_bridge(source,bytes,4*MIB,5*MIB)?
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        if (try std.sys.Fs.stat(segment)) is .Ok(info) { if info.len >= 5*MIB { break } }
+        pending(end,"replacement segment")?
+    }
+    compare_bridge(source,bytes,MIB,2*MIB)?
+    compare_bridge(source,bytes,0,MIB)?
+}
+
+priv fn bridge_reads(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Process,std.sys.Clock,std.sys.Net,std.sys.Poll,std.sys.Fs,std.sys.Env,std.sys.Random } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    let startup = name == "startup-ranges"
+    let bytes = padded_clip(std.path.join(lib.path,"Stream.mp4"),if name.starts_with("release-") { 64*MIB } else { 20*MIB })?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let film = item_id(mut d,lab,token,lib,"Stream")?
+    let duration = number(detail(mut d,lab,token,film)?,"item.durationSeconds")
+    check(duration > 0.0,"Missing duration for streaming fixture.")?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    if name == "live-repair" {
+        add_downloads(mut d,p,[film.clone()])?
+        let _ = download_status(mut d,p,film,"completed")?
+    }
+    if startup { network(edge,r#"{"block":[{"maxStart":0,"after":65536},{"minStart":15728640,"maxStart":20447231,"after":3670016}]}"#)? }
+    let _ = arm(mut d,app,"hold-load")?
+    let offset = if startup { duration*0.6 } else { 0.0 }
+    let starting = d.start_binding(p,pw.lumen("player","start",[wire.quote(film),"$offset"]))?
+    let _ = captured(mut d,app)?
+    let source = bridge_source(mut d,app)?
+    if startup { startup_reads(edge,source,bytes,(bytes.len().to_f64()*0.6).round().to_u64())? }
+    else if name == "live-repair" { repair_live(source,desktop_options(lab,"faults")?.profile,bytes)? }
+    else if name == "bridge-headers" { bridge_headers(source,bytes)? }
+    else { abandoned(edge,source,bytes,name == "release-ahead")? }
+    released(mut d,app)?
+    let _ = d.binding_result(starting)?
+    let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let _ = d.ipc(p,"player","stop",[])?
+    if name == "live-repair" {
+        let _ = download_status(mut d,p,film,"completed")?
+        let profile = desktop_options(lab,"faults")?.profile
+        let directories = held_files(profile)?
+        check(directories.len() == 1,"Repair left duplicate copies.")?
+        let payload = fixture_bytes(std.path.join(directories[0],client.segment_name(0)))?
+        check(std.bytes.eq(payload.view_of(),bytes.view_of()),"The repaired download does not match the entire source.")?
+    }
+    let expired = read_from_bridge(source,"HEAD","0-",true)?
+    defer disconnect(move expired)
+    let line = read_through(mut expired,"\r\n\r\n",pw.deadline(3000))?
+    check(line.starts_with("HTTP/1.1 404 "),"An old MPV URL still works after stop.")?
+    d.quit(app)?
+}

@@ -1,0 +1,66 @@
+namespace server
+
+priv const TRACK_JSON: str = """
+    'id',id,'libraryId',library_id,'title',title,'normalizedTitle',normalized_title,
+    'durationMs',duration_ms,'albumId',album_id,'trackNumber',track_number,'discNumber',disc_number
+"""
+
+priv fn track_details(conn: db.Connection, id: str) -> net.Response needs { db.Native } fails { wire.Error } {
+    let track = conn.one("""
+        SELECT primary_stream_id,json_object($TRACK_JSON,'sourceId',source_id,'primaryStreamId',primary_stream_id,
+        'isExplicit',json(CASE is_explicit WHEN 1 THEN 'true' ELSE 'false' END),
+        'createdAtMs',created_at_ms,'updatedAtMs',updated_at_ms) AS track FROM tracks WHERE id=?
+    """,[id.clone()])?
+    let chapters = conn.array("""
+        SELECT json_object('id',id,'streamId',stream_id,'ordinal',ordinal,'title',title,'startMs',start_ms,'endMs',end_ms)
+        FROM chapters WHERE stream_id=? ORDER BY ordinal
+    """,[track.get("primary_stream_id")])?
+    let metadata = conn.array("""
+        SELECT json_object('trackId',track_id,'namespace',namespace,'key',key,'valueJson',value_json,
+        'language',language,'sourceId',source_id,'updatedAtMs',updated_at_ms) FROM track_metadata WHERE track_id=?
+    """,[id.clone()])?
+    let art = conn.array("""
+        SELECT json_object('id',a.id,'mimeType',a.mime_type,'width',a.width,'height',a.height,'relativePath',a.relative_path)
+        FROM artwork a JOIN artwork_assignments x ON a.id=x.artwork_id WHERE x.track_id=? AND x.is_primary LIMIT 1
+    """,[id.clone()])?
+    net.json("{\"track\":${track.raw("track")},\"chapters\":$chapters,\"metadata\":$metadata,\"artwork\":$art}")
+}
+
+priv fn tracks_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    if r.path == "/api/v1/tracks" && r.method == "GET" {
+        let scope = library_scope(conn,r,s,now)?
+        let limit = r.limit()?
+        let offset = offset_of(r)?
+        let tracks = conn.values("""
+            SELECT json_object($TRACK_JSON) FROM tracks WHERE library_id IN (SELECT value FROM json_each(?))
+            ORDER BY created_at_ms,id LIMIT ? OFFSET ?
+        """,[scope,"${limit+1}","$offset"])?
+        return page(tracks,limit,offset,"")
+    }
+    let id = r.at(3)
+    let library = conn.one("SELECT library_id FROM tracks WHERE id=?",[id.clone()])?.get("library_id")
+    if r.method == "GET" && r.parts.len() == 4 {
+        s.require(conn,library,"library:read",now)?
+        return track_details(conn,id)?
+    }
+    if r.method != "PUT" || r.parts.len() != 5 { fail wire.missing() }
+    let body = r.json(cfg.max_body)?
+    if r.at(4) == "favorite" {
+        s.require(conn,library,"favorites:write",now)?
+        set_favorite(conn,s.user.id,id,body,true,now)?
+        return ack(now)
+    }
+    if r.at(4) != "watch-state" { fail wire.missing() }
+    s.require(conn,library,"library:read",now)?
+    let position = wire.number(body,"positionMs",wire.MAX_INT)?
+    let done = wire.boolean(body,"completed")?
+    let row = conn.one("""
+        INSERT INTO watch_states(id,user_id,track_id,position_ms,completed,updated_at_ms) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(user_id,track_id) DO UPDATE SET position_ms=excluded.position_ms,completed=excluded.completed,updated_at_ms=excluded.updated_at_ms
+        RETURNING *
+    """,[db.uuid()?,s.user.id.clone(),id.clone(),"$position",wire.bit(done),"$now"])?
+    net.json("""
+        {"id":${row.json("id")},"userId":${row.json("user_id")},"trackId":${row.json("track_id")},
+        "positionMs":$position,"completed":$done,"updatedAtMs":$now}
+    """)
+}

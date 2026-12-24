@@ -1,0 +1,130 @@
+namespace harness
+
+priv fn hold(entry:js.Value, send:js.Value, args:js.Value) needs { js.Host } {
+    let root = js.roots()
+    if root.get("held").ok() { stopped(js.text("An MPV frame is already delayed.")); return }
+    root.remove("fault")
+    entry.put("outcome","held")
+    entry.set("heldAtMs",js.int(js.now()))
+    root.set("captured",entry)
+    let held = js.object()
+    held.set("send",send)
+    held.set("args",args)
+    held.set("timer",js.int(js.timer(EXPIRE,0,4000)))
+    root.set("held",held)
+}
+
+priv fn release(outcome:str) needs { js.Host } {
+    let root = js.roots()
+    root.remove("fault")
+    root.remove("speed")
+    let held = root.get("held")
+    if !held.ok() { return }
+    root.remove("held")
+    js.clear(held.get("timer").int())
+    let entry = root.get("captured")
+    if outcome == "expired" { root.get("expired").run("push",[entry.get("id")]) }
+    entry.put("outcome",outcome)
+    entry.set("releasedAtMs",js.int(js.now()))
+    held.get("send").run("apply",[js.absent(),held.get("args")])
+}
+
+priv fn restrict(channel:js.Value) needs { js.Host } {
+    let rules = js.roots().get("restrictions")
+    if !rules.ok() { return }
+    for kind in ["audio","video"] {
+        let codec = rules.str(kind)
+        if codec.is_empty() { continue }
+        let property = if kind == "video" { "vd" } else { "ad" }
+        let command = js.string_list(["set_property",property,"$codec,-"])
+        channel.run("write",[js.text("{\"command\":${js.encode(command)}}\n"),js.text("utf8")])
+    }
+}
+
+priv fn write_command(id:u32, args:js.Value) -> js.Value needs { js.Host } {
+    let root = js.roots()
+    let channel = root.get("conn$id")
+    let frame = js.decode(args.str("0"))
+    let command = frame.get("command")
+    if !command.ok() { return channel.get("write").call("apply",[js.absent(),args]) }
+    let entry = js.object()
+    entry.set("id",js.int(advance_id("next").to_i64()))
+    entry.set("connection",js.int(id.to_i64()))
+    entry.set("requestId",frame.get("request_id"))
+    let loading = command.str("0") == "loadfile"
+    entry.set("command",if loading { js.string_list(["loadfile","<redacted>"]) } else { command })
+    entry.set("sentAtMs",js.int(js.now()))
+    for name in ["repliedAtMs","error","sample","heldAtMs","releasedAtMs"] { entry.set(name,js.null_value()) }
+    entry.put("outcome","sent")
+    if frame.get("request_id").ok() { channel.get("requests").set(frame.str("request_id"),entry) }
+    let commands = root.get("commands")
+    commands.run("push",[entry])
+    if commands.get("length").int() > 512 { commands.run("shift",[]) }
+    let speed = command.str("0") == "set_property" && command.str("1") == "speed" && command.get("2").num() != 1.0
+    if speed && (!root.get("speed").ok() || root.get("speed").num() == command.get("2").num()) {
+        let fault = root.str("fault")
+        if fault == "hold-speed" { hold(entry,channel.get("write"),args); return js.boolean(true) }
+        if fault == "fail-speed" {
+            root.put("fault","hold-speed")
+            entry.put("outcome","rejected")
+            entry.put("error","injected speed write failure")
+            entry.set("repliedAtMs",js.int(js.now()))
+            channel.get("requests").remove(frame.str("request_id"))
+            let data = "{\"request_id\":${frame.str("request_id")},\"error\":\"injected speed write failure\"}\n"
+            let emit = channel.get("emit").call("bind",[js.absent(),js.text("data"),js.text(data)])
+            js.global().run("queueMicrotask",[emit])
+            return js.boolean(true)
+        }
+    }
+    if loading {
+        restrict(channel)
+        let url = command.str("1")
+        if url.starts_with("http://127.0.0.1:") { root.put("url",url) }
+        if root.str("fault") == "hold-load" {
+            hold(entry,channel.get("write"),args)
+            return js.boolean(true)
+        }
+    }
+    channel.get("write").call("apply",[js.absent(),args])
+}
+
+priv fn read_line(channel:js.Value, line:str) needs { js.Host } {
+    let root = js.roots()
+    let frame = js.decode(line)
+    if frame.str("event") == "playback-restart" {
+        let _ = advance_id("restarts")
+        let pending = root.get("waiters")
+        while pending.get("length").int() > 0 { pending.call("shift",[]).run("resolve",[]) }
+    }
+    let key = frame.str("request_id")
+    if key.starts_with("-") { resolve_probe(key,frame); return }
+    let entry = channel.get("requests").get(key)
+    if entry.ok() {
+        channel.get("requests").remove(key)
+        entry.set("repliedAtMs",js.int(js.now()))
+        entry.put("error",if frame.str("error").is_empty() { "success" } else { frame.str("error") })
+        let command = entry.get("command")
+        let name = command.str("0")
+        if name == "expand-text" { entry.set("sample",frame.get("data")) }
+        let unpause = name == "set_property" && command.str("1") == "pause" && command.str("2") == "no"
+        let fault = root.str("fault")
+        if (fault == "hold-stop" && name == "stop") || (fault == "hold-sample" && name == "expand-text") || (fault == "hold-unpause" && unpause) {
+            hold(entry,channel.get("emit"),js.list([js.text("data"),js.text("$line\n")]))
+            return
+        }
+    }
+    channel.run("emit",[js.text("data"),js.text("$line\n")])
+}
+
+priv fn on_frame(id:u32, args:js.Value) -> js.Value needs { js.Host } {
+    let channel = js.roots().get("conn$id")
+    if args.str("0") != "data" { return channel.get("emit").call("apply",[js.absent(),args]) }
+    let incoming = channel.str("incoming")
+    incoming.push(args.str("1"))
+    while (try incoming.split_once("\n")) is .Ok(parts) {
+        if !parts.before.trim().is_empty() { read_line(channel,parts.before) }
+        incoming = parts.after
+    }
+    channel.put("incoming",incoming)
+    js.boolean(true)
+}

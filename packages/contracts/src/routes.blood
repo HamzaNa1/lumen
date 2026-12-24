@@ -1,0 +1,111 @@
+namespace wire
+
+pub const DISCOVERY_PORT: i64 = 32101
+pub const MULTICAST: str = "239.255.77.77"
+pub const DISCOVERY: str = r#"{"type":"lumen.discover","version":1}"#
+
+pub struct Origin {
+    secure: bool
+    host: str
+    port: i64
+}
+
+pub fn authority(host: str) -> str {
+    if host.contains(":") && !host.starts_with("[") { "[$host]" } else { host.clone() }
+}
+
+pub fn Origin.text(o: Origin) -> str {
+    let protocol = if o.secure { "https" } else { "http" }
+    let port = if (o.secure && o.port == 443) || (!o.secure && o.port == 80) { "" } else { ":${o.port}" }
+    "$protocol://${authority(o.host)}$port"
+}
+
+pub fn parse_origin(value: str) -> Origin fails { Error } {
+    let invalid = "Enter an HTTP or HTTPS server address without a path"
+    let raw = std.text.ascii_lower_str(value.trim())
+    let split = raw.split_once("://") ?? { fail bad(invalid) }
+    if split.before != "http" && split.before != "https" { fail bad(invalid) }
+    let secure = split.before == "https"
+    let addr = split.after.strip_suffix("/") ?? split.after.clone()
+    let host = addr.clone()
+    let suffix = ""
+    if addr.starts_with("[") {
+        let v = addr.split_once("]") ?? { fail bad(invalid) }
+        let ip = std.sys.Ipv6Addr.parse(v.before[1..]) ?? { fail bad(invalid) }
+        host = ip.text()
+        suffix = v.after.clone()
+    } else {
+        if (try addr.split_once(":")) is .Ok(parts) { host = parts.before.clone(); suffix = ":${parts.after}" }
+        if host.is_empty() || host.len() > 253 || host.starts_with(".") || host.contains("..") { fail bad(invalid) }
+        for i in 0..host.len() {
+            let c = host.byte(i)
+            if !(digit(c) || c >= 'a' && c <= 'z' || c == '.' || c == '-') { fail bad(invalid) }
+        }
+        let last = (host.rsplit_once(".") ?? std.text.Pair { before:"",after:host.clone() }).after
+        if !last.is_empty() && digit(last.byte(0)) {
+            let ip = std.sys.Ipv4Addr.parse(host) ?? { fail bad(invalid) }
+            host = ip.text()
+        }
+    }
+    let port = if secure { 443i64 } else { 80i64 }
+    if !suffix.is_empty() {
+        let p = suffix.strip_prefix(":") ?? { fail bad(invalid) }
+        for i in 0..p.len() { if !digit(p.byte(i)) { fail bad(invalid) } }
+        port = std.num.parse_i64(p) ?? { fail bad(invalid) }
+        if port < 1 || port > 65535 { fail bad(invalid) }
+    }
+    Origin { secure,host,port }
+}
+
+priv fn ipv4_scope(bits: u32) -> str {
+    let a = bits>>24
+    let b = (bits>>16)&255
+    if a == 127 { return "local" }
+    if a == 100 && b >= 64 && b < 128 { return "vpn" }
+    if a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168 || a == 169 && b == 254 { return "lan" }
+    "remote"
+}
+
+pub fn host_scope(value: str) -> str {
+    let address = std.text.ascii_lower_str(value)
+    let host = (address.strip_prefix("[") ?? address.clone()).strip_suffix("]") ?? address.clone()
+    if (try std.sys.Ipv4Addr.parse(host)) is .Ok(v) { return ipv4_scope(v.addr) }
+    if (try std.sys.Ipv6Addr.parse(host)) is .Ok(v) {
+        if v.hi == 0 && v.lo == 1 { return "local" }
+        if v.hi == 0 && v.lo >> 32 == 65535 { return ipv4_scope((v.lo&4294967295).to_u32()) }
+        if v.hi>>16 == 0xfd7a115ca1e0 { return "vpn" }
+        let first = v.hi>>48
+        if (first&0xfe00) == 0xfc00 || (first&0xffc0) == 0xfe80 { return "lan" }
+        return "remote"
+    }
+    let name = host.strip_suffix(".") ?? host.clone()
+    if name == "localhost" || name.ends_with(".localhost") { return "local" }
+    if name.ends_with(".ts.net") { return "vpn" }
+    if !name.contains(".") { return "lan" }
+    for suffix in [".local",".home.arpa",".home",".lan",".localdomain",".internal"] {
+        if name.ends_with(suffix) { return "lan" }
+    }
+    "remote"
+}
+
+@derive(std.Json)
+pub struct Route {
+    origin: str
+    scope: str
+}
+
+pub fn route_priority(route: Route) -> i64 {
+    let rank = match route.scope { "local" => 0i64,"lan" => 1,"vpn" => 2,_ => 3 }
+    rank*2+if route.origin.starts_with("https://") { 0 } else { 1 }
+}
+
+pub fn Origin.allows_plain_http(source:Origin) -> bool {
+    !source.secure && !one_of(host_scope(source.host),["local","vpn"])
+}
+
+pub fn may_send_token(target: str, issued_by: str) -> bool {
+    let to = parse_origin(target) ?? { return false }
+    if to.secure { return true }
+    let source = parse_origin(issued_by) ?? { return false }
+    to.text() == source.text() || source.allows_plain_http()
+}

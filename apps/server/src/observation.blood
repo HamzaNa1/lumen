@@ -1,0 +1,158 @@
+namespace server
+
+priv struct File {
+    root: str
+    path: str
+    relative: str
+    size: i64
+    modified: i64
+    inode: str
+    device: str
+}
+
+priv struct Source {
+    id: str
+    file: File
+    available: bool
+    unavailable: bool
+    incomplete: bool
+}
+
+priv struct Observation {
+    root: str
+    path: str = ""
+    device: str = ""
+    inode: str = ""
+    reason: str = ""
+    blocked: Vec<str> = []
+    files: Vec<File> = []
+    changed: bool = false
+}
+
+priv fn inode_of(stat: std.sys.Stat) -> str {
+    if stat.inode_hi == 0 { "${stat.inode}" } else { "${stat.inode_hi}:${stat.inode}" }
+}
+
+@derive(Copy)
+priv struct ScanBudget {
+    deadline:u64 = 0
+    stop:Shutdown = Shutdown {}
+    next_poll:u64 = 0
+}
+
+priv fn check_budget(mut budget:ScanBudget) needs { net.Http,std.sys.Clock } fails { wire.Error } {
+    let now = std.sys.Clock.now()
+    if budget.deadline != 0 && now >= budget.deadline { fail wire.conflict("Library check exceeded its lease") }
+    if now >= budget.next_poll {
+        if budget.stop.expired(now) { fail shutting_down() }
+        budget.next_poll = now+50000000
+    }
+}
+
+priv fn observe(root: db.Row, prior: Vec<Source>, limit:ScanBudget) -> Observation needs { net.Http,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let budget = limit
+    let path = root.get("path")
+    let result = Observation { root: root.get("id"), path:path.clone() }
+    let pending: Vec<str> = [path.clone()]
+    while !pending.is_empty() {
+        check_budget(mut budget)?
+        let dir = pending.pop() ?? { break }
+        let info = std.sys.Fs.lstat(dir) ?? {
+            if dir == path { result.reason = "UNAVAILABLE" } else { result.blocked.push(dir) }
+            continue
+        }
+        if info.kind != .Dir || (std.path.resolve(dir) ?? "") != dir {
+            if dir == path { result.reason = "UNAVAILABLE" } else { result.blocked.push(dir) }
+            continue
+        }
+        if dir == path { result.device = "${info.dev}"; result.inode = inode_of(info) }
+        let listing = std.sys.Fs.list_lossless(dir) ?? {
+            if dir == path { result.reason = "UNAVAILABLE" } else { result.blocked.push(dir) }
+            continue
+        }
+        if !listing.invalid.is_empty() { result.blocked.push(dir.clone()) }
+        if dir == path && listing.entries.is_empty() && listing.invalid.is_empty() && root.flag("populated") {
+            result.reason = "EMPTY"
+        }
+        for entry in listing.entries {
+            check_budget(mut budget)?
+            if entry.kind == .Symlink { continue }
+            if entry.kind == .File && wire.media_kind(entry.name).is_empty() { continue }
+            let child = native_path(dir,entry.name)
+            let stat = try { std.sys.Fs.lstat(child)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .NotFound && kind != .NotDir { result.blocked.push(child) }
+                    continue
+                }
+            }
+            if stat.kind == .Dir { pending.push(child) }
+            else if stat.kind == .File && !wire.media_kind(child).is_empty() {
+                let relative = std.path.relative_in(std.path.host_flavor(),path,child)
+                result.files.push(File {
+                    root: result.root.clone(), relative: if std.os.windows() { relative.replace("\\","/") } else { relative }, path: child,
+                    size: stat.len.to_i64(), modified: stat.modified.ns / 1000000, inode: inode_of(stat), device: "${stat.dev}"
+                })
+            }
+        }
+    }
+    // An unmounted drive can leave a readable folder with housekeeping files on the parent volume.
+    if result.reason.is_empty() && result.files.is_empty() && root.flag("populated") {
+        let known = false
+        for source in prior {
+            if source.file.root != result.root || source.file.device.is_empty() { continue }
+            known = true
+            if source.file.device == result.device { break }
+        } else {
+            if known { result.reason = "UNAVAILABLE" }
+        }
+    }
+    result.changed = root.flag("is_available") != result.reason.is_empty() || result.reason != root.get("unavailable_reason")
+    result
+}
+
+priv fn same_root(root:Observation) -> bool needs { std.sys.Fs } {
+    if !root.reason.is_empty() || root.path.is_empty() { return true }
+    let stat = std.sys.Fs.lstat(root.path) ?? { return false }
+    stat.kind == .Dir && root.device == "${stat.dev}" && root.inode == inode_of(stat) && (std.path.resolve(root.path) ?? "") == root.path
+}
+
+priv fn still_missing(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.kind != .File } catch {
+        std.sys.IoError { kind, .. } => kind == .NotFound || kind == .NotDir
+    }
+}
+
+priv fn removable(roots: Vec<Observation>, file: File) -> bool {
+    for root in roots {
+        if root.root != file.root { continue }
+        if !root.reason.is_empty() { return false }
+        for prefix in root.blocked {
+            if within(prefix,file.path) { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn snapshot(conn: db.Connection, library_id: str) -> Vec<Source> needs { db.Native } fails { wire.Error } {
+    let old: Vec<Source> = []
+    for row in conn.rows("""
+        SELECT s.id,s.root_id,s.relative_path,s.absolute_path,s.inode,s.device,s.file_size_bytes,s.modified_at_ms,a.is_available,
+          (s.content_fingerprint IS NULL OR NOT EXISTS(SELECT 1 FROM catalog_item_sources WHERE source_id=s.id)
+           OR EXISTS(SELECT 1 FROM streams WHERE source_id=s.id AND ordinal IS NULL)) AS incomplete
+        FROM media_sources s LEFT JOIN media_source_availability a ON s.id=a.source_id
+        WHERE s.library_id=? ORDER BY s.id DESC
+    """, [library_id.clone()])? {
+        old.push(Source {
+            id: row.get("id"), available: row.flag("is_available"),
+            unavailable: row.get("is_available") == "0", incomplete: row.flag("incomplete"),
+            file: File {
+                root: row.get("root_id"), relative: row.get("relative_path"), path: row.get("absolute_path"),
+                size: if row.has("file_size_bytes") { row.int("file_size_bytes") } else { -1 },
+                modified: if row.has("modified_at_ms") { row.int("modified_at_ms") } else { -1 },
+                inode: row.get("inode"), device: row.get("device")
+            }
+        })
+    }
+    old
+}

@@ -1,0 +1,123 @@
+namespace qa
+
+priv fn claim_worker(path:str) needs { std.sys.Stdio,std.sys.Clock,db.Native } fails { wire.Error } {
+    let conn = db.open(path,false)?
+    defer conn.close()
+    let now = std.sys.Clock.wall().ns/1000000
+    let job = conn.claim_scan(now)? ?? db.Row.empty()
+    let event = conn.claim_event(now)? ?? db.Row.empty()
+    host.output("""
+        {"job":${job.json("id")},"owner":${job.json("locked_by")},"event":${event.json("id")}}
+        """)
+}
+
+priv fn rival(path:str) -> std.sys.IoChild needs { std.sys.Process } fails { wire.Error } {
+    let exe = std.sys.Process.self_path() ?? { fail wire.bad("Cannot find claim worker.") }
+    let cmd = std.sys.argv_command([exe,"--claim-worker",path.clone()])
+    std.sys.spawn_io(cmd,std.sys.SpawnOptions {stdin:.Null,stdout:.Capture,stderr:.Inherit,own_group:true,reset_sigpipe:true}) ?? { fail wire.bad("Cannot start claim worker.") }
+}
+
+priv fn claimed_by(mut child:std.sys.IoChild) -> str fails { wire.Error } {
+    let status = child.wait_within(15000000000) ?? .None
+    check(status is .Some(.Code(0)),"Claim worker did not finish.")?
+    let output = std.bytes.Bytes.new()
+    while output.len() <= 4096 {
+        if (child.read_stdout_within(mut output,1000000000) ?? 0) == 0 { break }
+    }
+    let result = output.into_str() ?? { fail wire.bad("Invalid worker output.") }
+    check(result.len() <= 4096 && wire.valid_json(result),"Invalid claim result.")?
+    result
+}
+
+priv fn persist_music(conn:db.Connection, row:db.Row, now:i64) needs { db.Native } fails { wire.Error } {
+    let id = row.get("id")
+    let stream = row.get("primary_stream_id")
+    conn.begin()?
+    errdefer conn.rollback()
+    conn.insert_chapter(stream,0,"Opening",0,30000)?
+    conn.insert_sidecar(stream,db.Sidecar {kind:"lyrics",path:"Track.lrc",mime:"text/plain",digest:db.digest("Sidecar")?})?
+    let entry = db.TrackMetadata {track:id,key:"replaygain",section:"core",json:"{}",source:row.get("source_id")}
+    conn.put_track_metadata(entry,now)?
+    entry.json = r#"{"trackGain":-7.2}"#
+    conn.put_track_metadata(entry,now)?
+    entry.json = "{"
+    check((try conn.put_track_metadata(entry,now)).is_err(),"Invalid metadata was committed.")?
+    let art = db.uuid()?
+    conn.run("""
+        INSERT INTO artwork(id,library_id,source_id,kind,mime_type,width,height,byte_size,content_hash,relative_path,created_at_ms)
+        VALUES(?,?,?,'other','image/png',480,270,99,?,'cover.png',?)
+        """,[art.clone(),row.get("library_id"),row.get("source_id"),db.digest("cover")?,"$now"])?
+    conn.run("INSERT INTO artwork_assignments(artwork_id,album_id,ordinal,is_primary) VALUES(?,?,0,1)",[art,row.get("album_id")])?
+    conn.commit()?
+}
+
+priv fn race_claims(lab:Lab, conn:db.Connection, row:db.Row, now:i64) needs { db.Native,std.sys.Process } fails { wire.Error } {
+    let run = db.uuid()?
+    let job = db.uuid()?
+    let track = row.get("id")
+    conn.begin()?
+    errdefer conn.rollback()
+    conn.run("INSERT INTO scan_runs(id,library_id,mode,created_at_ms) VALUES(?,?,'incremental',?)",[run.clone(),row.get("library_id"),"$now"])?
+    conn.run("""
+        INSERT INTO scan_jobs(id,run_id,source_id,dedupe_key,operation,priority,max_attempts,available_at_ms)
+        VALUES(?,?,?,'storage-probe','probe',500,3,?)
+        """,[job.clone(),run,row.get("source_id"),"$now"])?
+    let event = conn.enqueue_event(db.OutboxEvent {aggregate:"track",target:track.clone(),kind:"track.changed",payload:"{\"trackId\":\"$track\"}"},now)?
+    let a = rival(database(lab))?
+    defer a.abort()
+    let b = rival(database(lab))?
+    defer b.abort()
+    conn.commit()?
+    let left = claimed_by(mut a)?
+    let right = claimed_by(mut b)?
+    check((wire.text(left,"job") == job) != (wire.text(right,"job") == job),"Exactly one worker must claim the pending scan.")?
+    check((wire.text(left,"event") == event) != (wire.text(right,"event") == event),"Exactly one worker must claim the pending event.")?
+    let owner = if wire.text(left,"job") == job { wire.text(left,"owner") } else { wire.text(right,"owner") }
+    check(wire.uuid(owner) && conn.exists("SELECT 1 FROM scan_jobs WHERE id=? AND status='running' AND attempts=1 AND locked_by=?",[job,owner])?,"The job claim did not persist.")?
+    check(conn.exists("SELECT 1 FROM outbox_events WHERE id=? AND status='processing' AND attempts=1 AND locked_at_ms IS NOT NULL",[event])?,"Missing persisted event claim.")?
+}
+
+priv fn music_transaction(mut d:pw.Driver, mut lab:Lab) needs { db.Native,std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let admin = register(mut d,lab)?
+    let lib = library(mut d,lab,admin,"music",["Artist/Road Album/Track.mp4"])?
+    let viewer = create_viewer(mut d,lab,admin,"ada",selected([lib.id.clone()]))?
+    let token = login(mut d,lab,"ada")?
+    let row = {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        let song = conn.one("SELECT * FROM tracks WHERE library_id=?",[lib.id.clone()])?
+        check(song.has("album_id"),"Music track was not attached to its album.")?
+        persist_music(conn,song,std.sys.Clock.wall().ns/1000000)?
+        song
+    }
+    let track = row.get("id")
+    let path = "/tracks/$track"
+    let _ = api(mut d,lab,token,"PUT","$path/watch-state",r#"{"positionMs":12000,"completed":false}"#)?
+    for enabled in [true,true,false,true] { let _ = api(mut d,lab,token,"PUT","$path/favorite","{\"isFavorite\":$enabled}")? }
+    let session = play(mut d,lab,token,track)?
+    for seq in 1..3u64 {
+        let body = client.progress_json(track,if seq == 1 { 15000 } else { 17000 },245000,seq.to_i64())
+        let _ = post(mut d,lab,token,"${playback_path(session)}/progress",body)?
+    }
+    restart(mut lab)?
+    let _ = only(get(mut d,lab,token,"/libraries")?)?
+    let info = get(mut d,lab,token,path)?
+    expect_json(info,r#"{"chapters":[{"title":"Opening","endMs":30000}],"metadata":[{"key":"replaygain"}]}"#)?
+    check(wire.text(at(info,"metadata.0"),"valueJson") == r#"{"trackGain":-7.2}"#,"Replacing metadata lost its JSON value.")?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    check(conn.exists("SELECT 1 FROM auth_sessions WHERE id=? AND user_id=? AND revoked_at_ms IS NULL",[session_id(token)?,viewer.clone()])?,"Lost a persisted account.")?
+    check(conn.exists("SELECT 1 FROM library_grants WHERE user_id=? AND capabilities_json LIKE '%playback:control%'",[viewer.clone()])?,"Playback grant was not persisted.")?
+    check(conn.exists("SELECT 1 FROM watch_states WHERE user_id=? AND track_id=? AND position_ms=12000",[viewer.clone(),track.clone()])?,"Lost a saved listening position.")?
+    check(conn.exists("SELECT 1 FROM favorites WHERE user_id=? AND track_id=?",[viewer.clone(),track.clone()])?,"Lost a favorite.")?
+    check(conn.exists("SELECT 1 FROM playback_progress WHERE session_id=? AND track_id=? AND position_ms=17000",[wire.text(session,"sessionId"),track.clone()])?,"Progress update was not durable.")?
+    check(conn.exists("SELECT 1 FROM stream_sidecars WHERE stream_id=? AND kind='lyrics'",[row.get("primary_stream_id")])?,"Lost a stream sidecar.")?
+    let indexed = conn.values("SELECT entity_type FROM catalog_fts WHERE catalog_fts MATCH 'Road' ORDER BY entity_type",[])?
+    expect_json(std.json.encode(indexed),r#"["album","track"]"#)?
+    let _ = post(mut d,lab,token,"/auth/logout","{\"sessionId\":\"${session_id(token)?}\"}")?
+    let _ = status(mut d,lab,token,"GET","/auth/me","",401)?
+    stop(mut lab)?
+    check(!conn.exists("SELECT 1 FROM auth_sessions WHERE user_id=? AND revoked_at_ms IS NULL",[viewer])?,"Logged-out account remained active.")?
+    race_claims(lab,conn,row,std.sys.Clock.wall().ns/1000000)?
+    check(!conn.exists("PRAGMA foreign_key_check",[])?,"Music transaction broke a foreign key.")?
+}

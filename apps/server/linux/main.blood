@@ -1,0 +1,114 @@
+namespace ctl
+
+priv const HELP:str = """
+    usage: lumenctl setup [--version=X.Y.Z] [--auto-update]
+           lumenctl status | logs [options] | stats [--no-stream] [--json]
+           lumenctl update | auto-update on|off | backup [directory] | uninstall [--purge]
+"""
+
+priv fn status() needs { std.sys.Fs,std.sys.Stdio,std.sys.Process } fails { wire.Error } {
+    let v = installed()?
+    let source = saved_site()?
+    let notice = try {
+        let next = latest(source)?
+        if wire.newer_release(next,v) { "$next available" } else { "up to date" }
+    } catch { wire.Error { message,.. } => "could not check for updates: $message" }
+    let service = unit_properties("lumen.service","ActiveState SubState")
+    let update = unit_properties("lumen-update.service","Result ExecMainExitTimestamp")
+    let timestamp = prop(update,"ExecMainExitTimestamp")
+    host.output("Version:      $v ($notice)")
+    host.output("Service:      ${prop(service,"ActiveState")} (${prop(service,"SubState")})")
+    host.output("Address:      ${url(true)}/web")
+    host.output("Auto-update:  ${if automatic() { "on" } else { "off" }}")
+    if !timestamp.is_empty() {
+        let result = if prop(update,"Result") == "success" { "succeeded" } else { "failed, see sudo lumenctl logs --update" }
+        host.output("Last check:   $result ($timestamp)")
+    }
+    host.output("FFmpeg:       ${encoders()}")
+}
+
+priv fn backup(args:Vec<str>) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let _ = installed()?
+    let settings = host.read(SETTINGS) ?? ""
+    let file = prop(settings,"LUMEN_DATABASE_PATH")
+    let database = if file.is_empty() { "$DATA/lumen.sqlite" } else { std.path.join(DATA,file) }
+    let output = if args.is_empty() { "$DATA/backups" } else { args[0].clone() }
+    // Backups are made with the service's filesystem permissions.
+    host.run(["runuser","-u","lumen","--","env","LUMEN_DATABASE_PATH=$database","$CURRENT/bin/lumen-server","--backup",output])?
+}
+
+priv fn mode(args:Vec<str>) -> bool fails { wire.Error } {
+    if args.is_empty() { return false }
+    if args.len() == 1 && args[0] == "--auto-update" { return true }
+    fail wire.bad(HELP)
+}
+
+priv fn change(cmd:str, args:Vec<str>) needs { std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Env,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    if !host.linux() { fail wire.bad("The Lumen service needs Linux with glibc and systemd.") }
+    require_root()?
+    if !host.exists("/run/systemd/system") { fail wire.bad("The Lumen service needs systemd.") }
+    let site_url = host.env("LUMEN_RELEASE_URL")
+    // Released installers hold the process lock while executing this subcommand.
+    if cmd == "install" {
+        let path = std.path.resolve("/proc/self/exe") ?? { fail wire.bad("Cannot find the release path.") }
+        let release = path.strip_suffix("/bin/lumenctl") ?? { fail wire.bad("Run install from a Lumen release.") }
+        activate(release,site(site_url)?,mode(args)?)?
+        return
+    }
+    let lock = std.sys.Fs.open("/run/lumen-install.lock",.ReadWriteCreateNoFollow) ?? { fail wire.internal("Cannot open the installation lock.") }
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking) ?? { fail wire.internal("Another Lumen install or update is running.") }
+    match cmd {
+        "setup" => {
+            let source = if site_url.is_empty() { SOURCE.clone() } else { site(site_url)? }
+            let version = ""
+            let auto_update = false
+            for arg in args {
+                if arg == "--auto-update" { auto_update = true; continue }
+                if !version.is_empty() { fail wire.bad(HELP) }
+                version = arg.strip_prefix("--version=") ?? { fail wire.bad(HELP) }
+                if !wire.valid_release(version,true) { fail wire.bad("Invalid release version.") }
+            }
+            fetch(source,version,auto_update,false)?
+        },
+        "update" if args.is_empty() => fetch(saved_site()?,"",false,true)?,
+        "auto-update" if args.len() == 1 && wire.one_of(args[0],["on","off"]) => {
+            let _ = installed()?
+            set_auto(args[0] == "on")?
+            host.output("Automatic updates are ${args[0]}")
+        },
+        "uninstall" if args.is_empty() || (args.len() == 1 && args[0] == "--purge") => uninstall(!args.is_empty())?,
+        "backup" if args.len() < 2 => backup(args)?,
+        _ => { fail wire.bad(HELP) }
+    }
+}
+
+priv fn command(move args:Vec<str>) needs { std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Env,std.sys.Random,std.sys.Clock,std.sys.Signals,std.sys.ProcSys } fails { wire.Error } {
+    let cmd = args.remove(0) ?? { fail wire.bad(HELP) }
+    match cmd {
+        "-h" | "--help" => host.output(HELP),
+        "--version" => host.output(wire.SERVER_VERSION),
+        "status" if args.is_empty() => status()?,
+        "logs" => {
+            let query = journal(args)?
+            if query.is_empty() { host.output(LOG_HELP); return }
+            let _ = installed()?
+            std.sys.exec_replace("/usr/bin/journalctl",query,std.sys.Env.snapshot()) ?? { fail wire.internal("Cannot run journalctl.") }
+        },
+        "stats" => stats(args)?,
+        "setup" | "install" | "update" | "auto-update" | "uninstall" | "backup" => change(cmd,args)?,
+        _ => { fail wire.bad(HELP) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        try {
+            command(std.os.args())?
+            0
+        } catch { wire.Error { message,status,.. } => {
+            std.sys.Stdio.eprintln("lumen: $message")
+            if status == 400 && message.contains("usage:") { 2 } else { 1 }
+        } }
+    }
+}

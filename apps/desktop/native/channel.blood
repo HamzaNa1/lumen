@@ -1,0 +1,203 @@
+namespace video
+
+@repr(C)
+@derive(Copy)
+priv struct Poll {
+    fd: i32
+    events: i16 = 1
+    ready: i16 = 0
+}
+
+priv extern service Sys {
+    fn open(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn symbol(handle: u64, name: u64) -> u64 = "dlsym"
+    @c_symbol("lumen_watch_parent")
+    fn watch() -> std.ffi.CFn<fn(u64)->u64>
+    fn create(mut handle: u64, attr: u64, fn_ptr: u64, arg: u64) -> i32 = "pthread_create"
+    fn detach(handle:u64) -> i32 = "pthread_detach"
+    fn exit_process(status:i32) = "_exit"
+    fn wait(addr:u64, count:u64, timeout:i32) -> i32 = "poll"
+    fn parent() -> i32 = "getppid"
+    fn executable(@ptr mut path: [u8], mut size:u32) -> i32 = "_NSGetExecutablePath"
+    fn signal(sig: i32, action: u64) -> u64 = "signal"
+    fn pipe(@ptr mut pair: [i32]) -> i32 = "pipe"
+    fn control(fd: i32, key: i32, ...value: i32) -> i32 = "fcntl"
+    fn poll(@ptr mut handles: [Poll], count: u64, ms: i32) -> i32 = "poll"
+    fn read(fd: i32, mut bytes: [u8]) -> i64 = "read"
+    fn write(fd: i32, bytes: [u8]) -> i64 = "write"
+    fn close(fd: i32) -> i32 = "close"
+    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    fn truncate(fd: i32, size: u64) -> i32 = "ftruncate"
+    fn map(addr: u64, size: u64, flags: i32, mode: i32, fd: i32, offset: u64) -> u64 = "mmap"
+    fn unmap(addr: u64, len: u64) -> i32 = "munmap"
+}
+
+priv extern service Win {
+    fn library(@ptr path: [u16], file: u64, options: u32) -> u64 = "LoadLibraryExW"
+    fn symbol(lib: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn path(module: u64, @ptr mut path: [u16], length: u32) -> u32 = "GetModuleFileNameW"
+    fn restrict(flags: u32) -> i32 = "SetDefaultDllDirectories"
+    fn directory(@ptr path: [u16]) -> u64 = "AddDllDirectory"
+    @c_symbol("lumen_watch_win_parent")
+    fn watch() -> std.ffi.CFn<fn(u64)->u32>
+    fn thread(attrs:u64, bytes:u64, callback:u64, arg:u64, flags:u32, id:u64) -> u64 = "CreateThread"
+    fn close_thread(thread:u64) -> i32 = "CloseHandle"
+    fn current() -> u64 = "GetCurrentProcess"
+    fn pid() -> u32 = "GetCurrentProcessId"
+    fn open(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn terminate(handle: u64, code: u32) -> i32 = "TerminateProcess"
+    fn handle(index: i32) -> u64 = "GetStdHandle"
+    fn new_event(security: u64, manual: i32, initial: i32, name: u64) -> u64 = "CreateEventW"
+    fn set(handle: u64) -> i32 = "SetEvent"
+    fn wait(count: u32, @ptr handles: [u64], all: i32, ms: u32) -> u32 = "WaitForMultipleObjects"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn peek(handle: u64, buf: u64, size: u32, read: u64, mut available: u32, remaining: u64) -> i32 = "PeekNamedPipe"
+    fn read(handle: u64, @ptr mut buf: [u8], len: u32, mut read: u32, overlapped: u64) -> i32 = "ReadFile"
+    fn write(handle: u64, @ptr buf: [u8], len: u32, mut written: u32, overlapped: u64) -> i32 = "WriteFile"
+    fn device(adapter: u64, kind: u32, software: u64, flags: u32, list: u64, count: u32, sdk: u32,
+        mut device: u64, mut level: u32, mut ctx: u64) -> i32 = "D3D11CreateDevice"
+}
+
+@c_fn("lumen_video_wake")
+pub fn wake(target: u64) {
+    provide { Win,Sys } {
+        if std.os.target() == std.os.Os.Windows { let _ = Win.set(target) }
+        else { let _ = Sys.write(target.to_i32(),"x") }
+    }
+}
+
+@target(os: "macos")
+@c_fn("lumen_gl_symbol")
+pub fn gl_lookup(lib: u64, name: u64) -> u64 { provide { Sys } { Sys.symbol(lib,name) } }
+
+priv fn win_open(pid: i64) -> Channel needs { Win } fails { wire.Error } {
+    if pid == Win.pid().to_i64() { fail wire.bad("Invalid parent.") }
+    let parent = Win.open(0x100000,0,pid.to_u32())
+    let wakeup = Win.new_event(0,0,1,0)
+    if parent == 0 || wakeup == 0 { fail wire.internal("Cannot monitor player.") }
+    let thread = Win.thread(0,0,Win.watch().raw(),parent,0,0)
+    if thread == 0 { fail wire.internal("Cannot start video helper monitor.") }
+    let _ = Win.close_thread(thread)
+    Channel {input:Win.handle(-10),output:Win.handle(-11),parent,wakeup,pid}
+}
+
+priv fn win_library() -> u64 needs { Win } fails { wire.Error } {
+    let path: Vec<u16> = []
+    for _ in 0..32768 { path.push(0) }
+    if Win.restrict(0xc00) == 0 { fail wire.internal("Cannot restrict native library search.") }
+    let n = Win.path(0,mut path,32768).to_u64()
+    if n == 0 || n >= 32768 { fail wire.internal("Cannot locate video helper.") }
+    let cut = n
+    while cut > 0 && path[cut-1] != 92 && path[cut-1] != 47 { cut -= 1 }
+    if cut == 0 { fail wire.internal("Expected an absolute helper path.") }
+    path[cut] = 0
+    if Win.directory(path) == 0 { fail wire.internal("Cannot configure the library directory.") }
+    while path.len() > cut { let _ = path.pop() ?? 0 }
+    for ch in std.sys.utf8_to_utf16_nul("libmpv-2.dll") { path.push(ch) }
+    let lib = Win.library(path,0,0x900)
+    if lib == 0 { fail wire.internal("Cannot load the packaged libmpv-2.dll.") }
+    lib
+}
+
+priv fn win_read(mut ch: Channel, mut queue: wire.FrameQueue) needs { Win } fails { wire.Error } {
+    let targets: Vec<u64> = [ch.parent,ch.wakeup]
+    let status = Win.wait(2,targets,0,40)
+    if status == 0 { queue.quit = true; return }
+    if status != 1 && status != 258 { fail wire.internal("Cannot wait for the player.") }
+    let available = 0u32
+    if Win.peek(ch.input,0,0,0,mut available,0) == 0 { queue.quit = true; return }
+    if available == 0 { return }
+    let n = 0u32
+    let size = if available > 8192 { 8192u32 } else { available }
+    let bytes = std.bytes.Bytes.zeroed(size.to_u64())
+    if Win.read(ch.input,mut bytes.slice_mut(0,size.to_u64()),size,mut n,0) == 0 || n == 0 {
+        queue.quit = true
+        return
+    }
+    consume(mut ch,mut queue,bytes.slice_mut(0,n.to_u64()))?
+}
+
+priv fn posix_open(pid: i64) -> Channel needs { Sys } fails { wire.Error } {
+    if pid != Sys.parent().to_i64() { fail wire.bad("Unexpected video helper parent.") }
+    let _ = Sys.signal(13,1)
+    let thread = 0u64
+    if Sys.create(mut thread,0,Sys.watch().raw(),pid.to_u64()) != 0 { fail wire.internal("Cannot start video helper monitor.") }
+    let _ = Sys.detach(thread)
+    let pair: Vec<i32> = [-1,-1]
+    if Sys.pipe(mut pair) != 0 { fail wire.internal("Cannot create the player event pipe.") }
+    let flags = if std.os.target() == std.os.Os.MacOs { 4i32 } else { 2048 }
+    for fd in pair {
+        if Sys.control(fd,4,flags) != 0 || Sys.control(fd,2,1) != 0 { fail wire.internal("Cannot configure video notifications.") }
+    }
+    Channel { pid,output:1,reader:pair[0].to_u64(),wakeup:pair[1].to_u64() }
+}
+
+priv fn posix_library() -> u64 needs { Sys,std.sys.Fs } fails { wire.Error } {
+    let lib = 0u64
+    if std.os.target() == std.os.Os.MacOs {
+        let raw: [u8;4096] = [0;4096]
+        let size = 4096u32
+        if Sys.executable(mut raw,mut size) == 0 {
+            let end = std.bytes.find_byte(raw,0,raw.len(),0)
+            let file = std.text.from_utf8_slice(raw[0..end]) ?? { fail wire.internal("Cannot read the video helper path.") }
+            let path = std.path.resolve(file) ?? ""
+            let dir = path.rsplit_once("/") ?? { fail wire.internal("Cannot locate the video helper.") }
+            provide { std.mem.Arena } {
+                let name = std.ffi.CStr.from_str("${dir.before}/libmpv.dylib") ?? { fail wire.bad("Invalid helper path.") }
+                if (try std.sys.Fs.stat("${dir.before}/libmpv.dylib")).is_ok() { lib = Sys.open(name,6) }
+                else {
+                    lib = Sys.open(c"/opt/homebrew/opt/mpv/lib/libmpv.dylib",6)
+                    if lib == 0 { lib = Sys.open(c"/usr/local/opt/mpv/lib/libmpv.dylib",6) }
+                }
+            }
+        }
+    } else { lib = Sys.open(c"libmpv.so.2",2) }
+    if lib == 0 { fail wire.internal("Cannot load the libmpv shared library.") }
+    lib
+}
+
+priv fn posix_read(mut ch: Channel, mut queue: wire.FrameQueue) needs { Sys } fails { wire.Error } {
+    if ch.pid != Sys.parent().to_i64() { queue.quit = true; return }
+    let fds: Vec<Poll> = [Poll {fd:0},Poll {fd:ch.reader.to_i32()}]
+    if Sys.poll(mut fds,2,250) <= 0 { return }
+    if fds[1].ready != 0 {
+        let pending: [u8;256] = [0;256]
+        let _ = Sys.read(ch.reader.to_i32(),mut pending)
+    }
+    if fds[0].ready == 0 { return }
+    let bytes: [u8;8192] = [0;8192]
+    let n = Sys.read(0,mut bytes)
+    if n <= 0 { queue.quit = true; return }
+    consume(mut ch,mut queue,bytes[0..n.to_u64()])?
+}
+
+priv fn publish(ch: Channel, data: str) needs { Sys,Win } fails { wire.Error } {
+    let line = "$data\n"
+    if std.os.target() == std.os.Os.Windows {
+        let n = 0u32
+        if Win.write(ch.output,line,line.len().to_u32(),mut n,0) == 0 || n.to_u64() != line.len() { fail wire.internal("Cannot write video descriptor.") }
+    } else if Sys.write(1,line) != line.len().to_i64() { fail wire.internal("Cannot write video descriptor.") }
+}
+
+// The driver or libmpv may be blocked when the process holding our textures exits.
+@c_fn("lumen_watch_parent")
+pub fn watch_posix_parent(pid: u64) -> u64 {
+    provide { Sys } {
+        if std.os.target() != std.os.Os.Windows {
+            while Sys.parent().to_u64() == pid { let _ = Sys.wait(0,0,200) }
+            Sys.exit_process(1)
+        }
+    }
+    0
+}
+
+@target(os: "windows")
+@c_fn("lumen_watch_win_parent")
+pub fn watch_win_parent(handle:u64) -> u32 {
+    provide { Win } {
+        let handles: Vec<u64> = [handle]
+        let _ = Win.wait(1,handles,1,4294967295)
+        let _ = Win.terminate(Win.current(),1)
+        1
+    }
+}

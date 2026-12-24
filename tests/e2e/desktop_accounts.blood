@@ -1,0 +1,310 @@
+namespace qa
+
+priv fn accounts(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.ipc(p,"accounts","list",[])?
+}
+
+priv fn current_account(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let list = accounts(mut d,p)?
+    found(wire.field(list,"accounts"),"connectionId",wire.text(list,"activeConnectionId"))?
+}
+
+priv fn target_window(mut d:pw.Driver, app:pw.Desktop) -> pw.Binding needs { std.sys.Clock } fails { wire.Error } {
+    let windows = pw.electron().get("BrowserWindow").method("getAllWindows",[])
+    let count = std.num.parse_u64(d.main_process(app.application,windows.get("length"))?) ?? 0
+    for i in 0..count {
+        let w = windows.get("$i")
+        let page = d.main_process(app.application,w.get("webContents").method("getURL",[]))?
+        if !page.contains("overlay=1") && page != "\"\"" { return w }
+    }
+    fail wire.bad("Missing Electron main window.")
+}
+
+priv fn resize_desktop(mut d:pw.Driver, desktop:pw.Desktop, profile:str) -> str needs { std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let display = pw.electron().get("screen").method("getPrimaryDisplay",[])
+    let area = d.main_process(desktop.application,display.get("workArea"))?
+    let width = wire.integer(area,"width")
+    let height = wire.integer(area,"height")
+    if width > 1100 { width = 1100 } else if width < 1024 { width = 1024 }
+    if height > 750 { height = 750 } else if height < 680 { height = 680 }
+    let size = "{\"width\":$width,\"height\":$height}"
+    let window = target_window(mut d,desktop)?
+    let _ = d.main_process(desktop.application,window.method("setBounds",[wire.overlay(area,size)]))?
+    let end = pw.deadline(pw.TIMEOUT)
+    let path = std.path.join(profile,"main-window-state.json")
+    while !includes(wire.field(host.read(path) ?? "{}","bounds"),size) {
+        pending(end,"Electron to persist the main window bounds")?
+    }
+    size
+}
+
+priv fn desktop_accounts(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let options = desktop_options(lab,"client")?
+    let desktop = d.launch(options)?
+    let page = desktop.main
+    connect(mut d,lab,page)?
+    let account = accounts(mut d,page)?
+    let id = wire.text(account,"activeConnectionId")
+    check(!id.is_empty() && wire.elements(wire.field(account,"accounts")).len() == 1,"Missing active account.")?
+    let public = host.read(std.path.join(options.profile,"connections.json"))?
+    for value in [account,public,d.evaluate(page,pw.global().get("localStorage"))?,d.evaluate(page,pw.global().get("sessionStorage"))?] {
+        for secret in [token.clone(),"accessToken","refreshToken",SECRET] { check(!value.contains(secret),"Exposed desktop credentials.")? }
+    }
+    let list = d.ipc(page,"library","list",[])?
+    check(id_of(only(list)?)? == movies.id,"IPC library list did not match the catalog.")?
+    let info = get(mut d,lab,"","/server")?
+    let health = d.ipc(page,"admin","serverHealth",[])?
+    if wire.flag(wire.field(info,"capabilities"),"serverHealth") {
+        check(wire.elements(wire.field(health,"folders")).len() == 1,"Missing library health.")?
+    } else { check(health == "null","Expected health to be unavailable on this server.")? }
+    let size = resize_desktop(mut d,desktop,options.profile)?
+    d.screenshot(page,"${lab.config.artifacts}/signed-in.png")?
+    d.quit(desktop)?
+    let reopened = d.launch(options)?
+    d.visible(reopened.main,pw.role("navigation","Primary"))?
+    let next = accounts(mut d,reopened.main)?
+    check(wire.text(next,"activeConnectionId") == id,"The saved account did not reopen.")?
+    let restored = target_window(mut d,reopened)?
+    expect_json(d.main_process(reopened.application,restored.method("getBounds",[]))?,size)?
+    d.quit(reopened)?
+}
+
+priv fn unsaved_account(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let bootstrap = session_id(token)?
+    let remote = proxy(lab)?
+    defer close_listener(move remote)
+    let user = get(mut d,lab,token,"/auth/me")?
+    let inactive = wire.overlay(user,r#"{"isActive":false}"#)
+    let failed = d.launch(desktop_options(lab,"refused")?)?
+    let attempts = 0i64
+    for rule in [fixture_rule("/api/v1/auth/me",503,"{}"),fixture_rule("/api/v1/auth/me",200,inactive)] {
+        set_rules(remote,[rule.clone()])?
+        check((try add_account(mut d,failed.main,remote.origin,ADMIN)) is .Err(_),"An unverified session became active.")?
+        expect_json(accounts(mut d,failed.main)?,r#"{"activeConnectionId":null,"accounts":[]}"#)?
+        let conn = connect_database(lab)?
+        defer conn.close()
+        attempts += 1
+        let sessions = "FROM auth_sessions WHERE id<>?"
+        check(conn.one("SELECT count(*) AS n $sessions",[bootstrap.clone()])?.int("n") == attempts,"Sign-in never reached the server.")?
+        let until = pw.deadline(pw.TIMEOUT)
+        while conn.exists("SELECT 1 $sessions AND revoked_at_ms IS NULL",[bootstrap.clone()])? { pending(until,"the desktop to revoke the unverified session")? }
+        check(conn.exists("SELECT 1 FROM auth_sessions WHERE id=? AND revoked_at_ms IS NULL",[bootstrap.clone()])?,"The first device was signed out.")?
+    }
+    d.quit(failed)?
+    let options = desktop_options(lab,"profile")?
+    host.ensure_dir(std.path.join(options.profile,"connections.json"))?
+    let app = d.launch(options)?
+    let p = app.main
+    d.enter(p,"Server address",lab.origin)?
+    d.activate(p,"Continue")?
+    d.enter(p,"Username",ADMIN)?
+    d.enter(p,"Password",SECRET)?
+    d.activate(p,"Sign in")?
+    d.contains(p,"body","could not save the connection")?
+    expect_json(accounts(mut d,p)?,r#"{"activeConnectionId":null,"accounts":[]}"#)?
+    let files = std.sys.Fs.list(options.profile) ?? { fail wire.bad("Cannot inspect the profile.") }
+    for file in files { check(!file.name.starts_with("tokens-"),"Orphaned desktop credentials.")? }
+    d.quit(app)?
+    let file = std.path.join(options.profile,"connections.json")
+    host.remove_temp(file) ?? { fail wire.bad("Cannot prepare the damaged account registry.") }
+    let partial = r#"{"accounts":[{"userId":"truncated"}]}"#
+    host.write(file,partial)?
+    let damaged = d.launch(options)?
+    let page = damaged.main
+    d.enter(page,"Server address",lab.origin)?
+    d.activate(page,"Continue")?
+    d.enter(page,"Username",ADMIN)?
+    d.enter(page,"Password",SECRET)?
+    d.activate(page,"Sign in")?
+    let end = pw.deadline(pw.TIMEOUT)
+    while host.read(file)? == partial && !(d.inner(page,"body")?.contains("could not save the connection")) {
+        pending(end,"sign-in with a damaged registry")?
+    }
+    d.quit(damaged)?
+    check(host.read(file)? == partial,"Signing in overwrote a damaged account registry.")?
+}
+
+priv fn revoke_desktop(mut d:pw.Driver, lab:Lab, token:str, viewer:str) needs { std.sys.Clock } fails { wire.Error } {
+    let count = 0u64
+    for session in wire.elements(get(mut d,lab,token,"/users/$viewer/sessions")?) {
+        if wire.integer(session,"revokedAtMs") > 0 { continue }
+        let _ = api(mut d,lab,token,"DELETE","/auth/sessions/${id_of(session)?}","")?
+        count += 1
+    }
+    check(count == 1,"Expected one active desktop session for the viewer.")?
+}
+
+priv fn renew_desktop(mut d:pw.Driver, p:pw.Page, first:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.visible(p,pw.role("heading","Sign in"))?
+    d.has_value(p,pw.label("Username"),"viewer")?
+    d.has_value(p,pw.label("Password"),"")?
+    d.enter(p,"Password",SECRET)?
+    d.activate(p,"Sign in")?
+    d.contains(p,".account-trigger","viewer")?
+    d.hidden(p,pw.link("movies"))?
+    let list = accounts(mut d,p)?
+    check(wire.elements(wire.field(list,"accounts")).len() == 2 && wire.text(list,"activeConnectionId") == first,
+        "Signing in again discarded a saved account.")?
+    check(d.ipc(p,"library","list",[])? == "[]","The viewer had access to the other account’s library.")?
+}
+
+priv fn renew_session(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let _ = library(mut d,lab,token,"movies",["Private.mp4"])?
+    let viewer = create_viewer(mut d,lab,token,"viewer","{}")?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let opts = desktop_options(lab,"renew")?
+    let desktop = d.launch(opts)?
+    let p = desktop.main
+    sign_in_at(mut d,p,edge.origin,"viewer")?
+    let first = wire.text(accounts(mut d,p)?,"activeConnectionId")
+    d.click(p,".account-trigger")?
+    d.click(p,pw.role("menuitem","Add server…"))?
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    d.visible(p,pw.link("movies"))?
+    let _ = api(mut d,lab,token,"PUT","/admin/server",r#"{"displayName":"Household"}"#)?
+    revoke_desktop(mut d,lab,token,viewer)?
+    d.click(p,".account-trigger")?
+    d.click(p,"internal:role=menuitem[name=/viewer ·/]")?
+    renew_desktop(mut d,p,first)?
+    d.contains(p,".account-trigger","Household")?
+    for entry in wire.elements(wire.field(accounts(mut d,p)?,"accounts")) {
+        check(wire.text(entry,"serverName") == "Household","Saved accounts disagree about the name of their server.")?
+    }
+    revoke_desktop(mut d,lab,token,viewer)?
+    d.click(p,"internal:role=link[name=/^Search/]")?
+    d.visible(p,pw.role("heading","Sign in"))?
+    let calls = requests_since(snapshot(edge)?,"/api/v1/libraries").len()
+    check((try d.ipc(p,"library","list",[])) is .Err(_),"The revoked account could read the library.")?
+    check(requests_since(snapshot(edge)?,"/api/v1/libraries").len() == calls,"The desktop kept sending a revoked credential.")?
+    renew_desktop(mut d,p,first)?
+    d.click(p,".account-trigger")?
+    d.click(p,"internal:role=menuitem[name=/admin ·/]")?
+    d.visible(p,pw.link("movies"))?
+    d.click(p,".account-trigger")?
+    d.click(p,"internal:role=menuitem[name=/viewer ·/]")?
+    d.contains(p,".account-trigger","viewer")?
+    d.hidden(p,pw.link("movies"))?
+    d.quit(desktop)?
+}
+
+priv fn saved_servers(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let main = proxy(lab)?
+    defer close_listener(move main)
+    let spare = proxy(lab)?
+    defer close_listener(move spare)
+    let first = lan(main)
+    let backup = wan(spare)
+    let opts = desktop_options(lab,"client")?
+    opts.env = [MAP_LOCAL]
+    set_rules(main,[fixture_rule("/api/v1/server/routes",200,r#"{"routes":[]}"#)])?
+    let app = d.launch(opts)?
+    sign_in_at(mut d,app.main,first,ADMIN)?
+    let active = current_account(mut d,app.main)?
+    let id = wire.text(active,"connectionId")
+    let name = wire.text(active,"serverName")
+    let vault = std.path.join(opts.profile,"tokens-$id.bin")
+    d.quit(app)?
+    hold(main,"/api/v1/server")?
+    let restored = d.launch(opts)?
+    let p = restored.main
+    let _ = wait_network(main,r#"{"held":1}"#)?
+    d.key(p,"Escape")?
+    let _ = wait_network(main,r#"{"held":0}"#)?
+    d.activate(p,"Remove $name")?
+    let confirm = pw.role("dialog","Remove $name?")
+    d.visible(p,confirm)?
+    d.activate(p,"Cancel")?
+    d.hidden(p,confirm)?
+    check(host.exists(vault) && wire.text(current_account(mut d,p)?,"connectionId") == id,"Cancel removed saved credentials.")?
+    d.activate(p,"Routes for $name")?
+    let dialog = pw.role("dialog","Routes for $name")
+    d.visible(p,within(dialog,pw.text(first)))?
+    let info = get(mut d,lab,"","/server")?
+    let foreign = wire.overlay(info,"{\"serverId\":${wire.quote(uuid()?)}}")
+    set_rules(spare,[fixture_rule("/api/v1/server",200,foreign)])?
+    add_route(mut d,p,backup)?
+    d.visible(p,within(dialog,pw.role("alert","")))?
+    d.hidden(p,within(dialog,pw.text(backup)))?
+    set_rules(spare,[fixture_rule("/api/v1/server/routes",200,r#"{"routes":[]}"#)])?
+    add_route(mut d,p,backup)?
+    d.visible(p,within(dialog,pw.text(backup)))?
+    d.activate(p,"Remove route ${first}")?
+    d.hidden(p,within(dialog,pw.text(first)))?
+    d.screenshot(p,"${lab.config.artifacts}/saved-addresses.png")?
+    let _ = on_route(mut d,p,backup)?
+    no_token(spare)?
+    check((try d.ipc(p,"library","list",[])) is .Err(_),"Editing a saved address activated a session.")?
+    d.key(p,"Escape")?
+    d.click(p,pw.first(".server-row-open"))?
+    d.visible(p,pw.role("navigation","Primary"))?
+    let _ = on_route(mut d,p,backup)?
+    d.quit(restored)?
+    hold(spare,"/api/v1/server")?
+    let final_app = d.launch(opts)?
+    let page = final_app.main
+    let _ = wait_network(spare,r#"{"held":1}"#)?
+    d.visible(page,pw.role("heading","Reconnecting…"))?
+    d.activate(page,"Cancel")?
+    d.activate(page,"Remove $name")?
+    d.visible(page,confirm)?
+    let credentials = fixture_bytes(vault)?
+    let connections = std.path.join(opts.profile,"connections.json")
+    for path in [vault.clone(),connections] {
+        move_path(path,"$path.saved")?
+        host.ensure_dir(path)?
+        d.activate(page,"Remove server")?
+        d.visible(page,pw.role("alert",""))?
+        check(wire.text(current_account(mut d,page)?,"connectionId") == id,"Failed removal hid the saved account.")?
+        host.remove_temp(path) ?? { fail wire.internal("Cannot restore desktop profile.") }
+        move_path("$path.saved",path)?
+        check(std.bytes.eq(fixture_bytes(vault)?.view_of(),credentials.view_of()),"Failed removal changed the saved credentials.")?
+        d.activate(page,"Remove $name")?
+        d.visible(page,confirm)?
+    }
+    d.activate(page,"Remove server")?
+    d.visible(page,pw.role("heading","Connect to a server"))?
+    check(!host.exists(vault) && wire.elements(wire.field(accounts(mut d,page)?,"accounts")).is_empty(),"Removed sign-in remained on this device.")?
+    let _ = get(mut d,lab,token,"/auth/me")?
+    d.quit(final_app)?
+}
+
+priv fn cancel_reconnect(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let _ = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let remote = proxy(lab)?
+    defer close_listener(move remote)
+    let options = desktop_options(lab,"client")?
+    let desktop = d.launch(options)?
+    sign_in_at(mut d,desktop.main,remote.origin,ADMIN)?
+    d.quit(desktop)?
+    hold(remote,"/api/v1/server")?
+    let reopened = d.launch(options)?
+    let p = reopened.main
+    let row = pw.first(".server-row-open")
+    for step in 0..2 {
+        if step == 1 { d.click(p,row)? }
+        let _ = wait_network(remote,r#"{"held":1}"#)?
+        if step == 0 {
+            d.visible(p,pw.role("heading","Reconnecting…"))?
+            d.contains(p,"body","127.0.0.1:${remote.port}")?
+        }
+        d.activate(p,"Cancel")?
+        let _ = wait_network(remote,r#"{"held":0}"#)?
+        d.visible(p,pw.role("heading","Choose a server"))?
+        for selector in [pw.role("alert",""),pw.button("Back"),pw.text("Current")] {
+            check(d.count(p,selector)? == 0,"Cancelled sign-in left an active server or error.")?
+        }
+        check((try d.ipc(p,"library","list",[])) is .Err(_),"Cancelled request activated the account.")?
+    }
+    set_rules(remote,[])?
+    d.click(p,row)?
+    d.visible(p,pw.role("navigation","Primary"))?
+    d.visible(p,pw.link("movies"))?
+    d.quit(reopened)?
+}

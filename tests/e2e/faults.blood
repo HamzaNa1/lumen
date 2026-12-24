@@ -1,0 +1,150 @@
+namespace qa
+
+priv fn proxy_at(lab:Lab, port:u16) -> Listener needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let upstream = wire.parse_origin(lab.origin)?
+    open_listener(lab.config.root,"proxy","{\"port\":$port,\"upstream\":${upstream.port}}")?
+}
+
+priv fn proxy(lab:Lab) -> Listener needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    proxy_at(lab,0)?
+}
+
+priv fn test_key(directory:str) -> str { std.enc.base64_str(directory,.UrlNoPad) }
+
+priv fn control(endpoint:Listener, update:str) -> str needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let stream = tcp(endpoint.port)?
+    defer disconnect(move stream)
+    let key = test_key(endpoint.directory)
+    let plan = std.enc.base64_str(update,.UrlNoPad)
+    transmit(stream,"GET /control/$key HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Plan: $plan\r\nConnection: close\r\n\r\n")?
+    let end = pw.deadline(pw.TIMEOUT)
+    let header = read_through(mut stream,"\r\n\r\n",end)?
+    check(header.starts_with("HTTP/1.1 200"),"Test proxy rejected control request.")?
+    while receive(mut stream,end)? {}
+    let state = std.text.from_utf8_slice(stream.data.view_of()) ?? { fail wire.bad("Invalid test proxy state.") }
+    check(wire.valid_json(state),"Test proxy state is malformed.")?
+    state
+}
+
+priv fn network(endpoint:Listener, changes:str) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let _ = control(endpoint,changes)?
+}
+
+priv fn snapshot(endpoint:Listener) -> str needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    control(endpoint,"{}")?
+}
+
+priv fn wait_network(endpoint:Listener, expected:str) -> str needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let state = snapshot(endpoint)?
+        if includes(state,expected) { return state }
+        pending(end,"proxy $expected, last state $state")?
+    }
+}
+
+priv fn requests_since(state:str, prefix:str) -> Vec<str> {
+    let requests:Vec<str> = []
+    for req in wire.elements(wire.field(state,"requests")) {
+        if wire.text(req,"path").starts_with(prefix) { requests.push(req.clone()) }
+    }
+    requests
+}
+
+priv fn await_requests(endpoint:Listener, prefix:str, count:u64) -> Vec<str> needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let matching = requests_since(snapshot(endpoint)?,prefix)
+        if matching.len() >= count { return matching }
+        pending(end,"$count requests for $prefix")?
+    }
+}
+
+priv fn fixture_rule(path:str, code:i64, body:str) -> str {
+    "{\"path\":${wire.quote(path)},\"action\":\"respond\",\"code\":$code,\"body\":${wire.quote(body)}}"
+}
+
+priv fn set_rules(endpoint:Listener, rules:Vec<str>) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    network(endpoint,"{\"rules\":${wire.array(rules)}}")?
+}
+
+priv fn hold(endpoint:Listener, prefix:str) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    set_rules(endpoint,["{\"prefix\":${wire.quote(prefix)},\"action\":\"hold\"}"])?
+}
+
+priv fn relay_upgrade(network:Listener) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let source = listen(0)?
+    defer std.sys.Net.close_quiet(move source)
+    let port = std.sys.Net.local_port(source) ?? { fail wire.bad("Cannot get source port.") }
+    let _ = control(network,"{\"upstream\":$port}")?
+    for cause in ["pending","viewer","server"] {
+        let front = tcp(network.port)?
+        defer disconnect(move front)
+        let end = pw.deadline(5000)
+        transmit(front,"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")?
+        readable(source,end)?
+        let fd = std.sys.Net.accept(source) ?? { fail wire.bad("Missing WebSocket relay.") }
+        let back = Socket {fd:move fd}
+        defer disconnect(move back)
+        let header = read_through(mut back,"\r\n\r\n",end)?
+        check(header.contains("Upgrade: websocket"),"Upgrade headers lost.")?
+        if cause != "pending" {
+            transmit(back,"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")?
+            let response = read_through(mut front,"\r\n\r\n",end)?
+            check(response.starts_with("HTTP/1.1 101"),"Missing WebSocket upgrade.")?
+        }
+        if cause == "server" {
+            std.sys.Net.shutdown_write(back.fd) ?? { fail wire.bad("Disconnected early.") }
+            check(!receive(mut front,end)?,"Upstream close did not reach viewer.")?
+        } else {
+            std.sys.Net.shutdown_write(front.fd) ?? { fail wire.bad("Lost viewer.") }
+            check(!receive(mut back,end)?,"Viewer close did not reach server.")?
+        }
+        let _ = wait_network(network,r#"{"sockets":0}"#)?
+    }
+}
+
+priv fn relay_boundary(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let endpoint = proxy(lab)?
+    defer close_listener(move endpoint)
+    let old = lab.origin.clone()
+    lab.origin = endpoint.origin.clone()
+    let token = register(mut d,lab)?
+    let item = film(mut d,lab,token)?
+    let part = ticket(mut d,lab,token,item)?
+    let path = wire.text(part,"streamPath")
+    let grant = wire.text(part,"grantToken")
+    let file = fixture_bytes(CLIP)?
+    network(endpoint,r#"{"allowance":1024}"#)?
+    let reads:Vec<i64> = []
+    for i in 0..4 {
+        let offset = i*4096
+        reads.push(d.begin(lab.http,pw.Request {url:url_for(lab,path),headers:[bearer(grant),pw.header("Range","bytes=$offset-${offset+4095}")]})?)
+    }
+    let pending = wait_network(endpoint,r#"{"active":4,"sent":1024}"#)?
+    check(requests_since(pending,"/api/v1/media/").len() == 4,"Expected four pending downloads.")?
+    hold(endpoint,"/api/v1/server")?
+    let answer = d.begin(lab.http,pw.Request {url:url_for(lab,"/api/v1/server")})?
+    let _ = wait_network(endpoint,r#"{"active":4,"held":1}"#)?
+    network(endpoint,r#"{"allowance":-1,"rules":[]}"#)?
+    let end = pw.deadline(pw.TIMEOUT)
+    for i in 0..reads.len() {
+        let result = d.response(lab.http,reads[i],end)?
+        result.require(206)?
+        check(std.bytes.eq(result.bytes,file.view_range(i*4096,(i+1)*4096)),"Relayed bytes differ from the source.")?
+    }
+    d.response(lab.http,answer,end)?.require(200)?
+    let _ = wait_network(endpoint,r#"{"sent":16384,"held":0,"active":0}"#)?
+    {
+        let peer = join_socket(lab,token,"{}")?
+        defer disconnect_watch(move peer)
+        ping(mut peer)?
+        let _ = wait_network(endpoint,r#"{"sockets":1}"#)?
+        network(endpoint,r#"{"breakWatch":true}"#)?
+        let _ = wait_network(endpoint,r#"{"sockets":0}"#)?
+        let closed_by = pw.deadline(3000)
+        while receive(mut peer.socket,closed_by)? {}
+    }
+    lab.origin = old
+    relay_upgrade(endpoint)?
+}

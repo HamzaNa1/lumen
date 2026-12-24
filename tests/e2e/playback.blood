@@ -1,0 +1,181 @@
+namespace qa
+
+priv fn browser_playback(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
+    let film = item_id(mut d,lab,token,movies,"Film")?
+    let page = open_browser(mut d,lab,lab.config.project)?
+    sign_in(mut d,page,ADMIN,false)?
+    play_title(mut d,page,"movies","Film")?
+    playing(mut d,page)?
+    pause_video(mut d,page)?
+    d.press(page,pw.role("slider","Playback position"),"Home")?
+    wait_position(mut d,page,0.0,0.001)?
+    d.press(page,pw.role("slider","Playback position"),"ArrowRight")?
+    let until = pw.deadline(pw.TIMEOUT)
+    while playback_seconds(mut d,page)? < 1.0 { pending(until,"keyboard seek")? }
+    let position = playback_seconds(mut d,page)?
+    wait_video(mut d,page,"paused","true")?
+    d.screenshot(page,"${lab.config.artifacts}/paused.png")?
+    d.pointer(page,280,280)?
+    d.activate(page,"Back")?
+    d.visible(page,pw.role("navigation","Primary"))?
+    let deadline = pw.deadline(pw.TIMEOUT)
+    while !close_to(number(detail(mut d,lab,token,film)?,"watchState.positionSeconds"),position,1.0) {
+        pending(deadline,"saved movie position")?
+    }
+    d.close(page.context)?
+}
+
+priv fn playback_closed(mut d:pw.Driver, lab:Lab, token:str, session:str, film:str) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let response = api_call(mut d,lab,token,"POST","/playback/sessions/$session/heartbeat",client.heart_json(film,"paused"))?
+        if response.status == 409 { break }
+        pending(end,"playback session to stop")?
+    }
+}
+
+priv fn desktop_playback(mut d:pw.Driver, lab:Lab) needs { std.sys.Env,std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
+    let other = item_id(mut d,lab,token,lib,"Other")?
+    let app = d.launch(desktop_options(lab,"playback")?)?
+    let p = app.main
+    connect(mut d,lab,p)?
+    play_title(mut d,p,lib.name,"Film")?
+    let state = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let timeline = d.ipc(p,"player","timeline",[])?
+    let previous = 0i64
+    for kind in ["playback_requested","playback_start","session_started","player_ready","bridge_request","media_delivery","playback_ready"] {
+        let event = found(timeline,"kind",kind)?
+        let at = wire.integer(event,"atMs")
+        check(at > 0 && at >= previous,"Desktop reported $kind out of order.")?
+        previous = at
+    }
+    expect_json(found(timeline,"kind","media_delivery")?,r#"{"fields":{"transcoded":false,"adaptive":null,"startSeconds":0}}"#)?
+    let session = wire.text(state,"sessionId")
+    let film = wire.text(state,"itemId")
+    check(!session.is_empty() && !film.is_empty(),"MPV started without a session.")?
+    command_player(mut d,p,session,"pause","true")?
+    command_player(mut d,p,session,"seek","5")?
+    let _ = wait_mpv(mut d,p,5.0,0.001,true)?
+    let frame = 0i64
+    for step in [1i64,1i64,-1i64] {
+        frame += step
+        command_player(mut d,p,session,"frameStep","$step")?
+        let _ = wait_mpv(mut d,p,5.0+frame.to_f64()/24.0,0.0005,true)?
+    }
+    let _ = d.ipc(p,"player","volume",[wire.quote(session),"35","false"])?
+    let _ = wait_player(mut d,p,r#"{"volume":35,"muted":false,"paused":true}"#)?
+    let info = d.ipc(p,"player","info",[wire.quote(session)])?
+    expect_json(info,"""
+        {"sessionId":"$session","delivery":{"kind":"original","fromDevice":false},"protocol":"http",
+        "videoSize":{"width":640,"height":360},"superResolution":null,"sync":null}
+        """)?
+    check(wire.text(info,"player").contains("mpv") && !wire.text(info,"pixelFormat").is_empty() &&
+        wire.field(info,"decoding") != "null" && number(info,"frameRate") > 0.0,"Missing native playback information.")?
+    let overlay = overlay_page(mut d,app)?
+    open_info(mut d,overlay)?
+    d.text_like(overlay,info_value("Player"),"mpv")?
+    d.text_like(overlay,info_value("Video resolution"),"640.*360")?
+    d.text_like(overlay,info_value("Decoder"),"^(Software|Hardware)")?
+    d.text_like(overlay,info_value("Frame rate"),"^24([.]0+)? fps$")?
+    d.click(overlay,within(INFO_PANEL,pw.button("Close playback info")))?
+    command_player(mut d,p,session,"audioOutput","\"stereo\"")?
+    let audio = found(wire.field(state,"streams"),"kind","audio")?
+    command_player(mut d,p,session,"selectAudio",wire.quote(id_of(audio)?))?
+    let _ = d.ipc(p,"player","start",[wire.quote(other)])?
+    let _ = wait_player(mut d,p,"{\"itemId\":\"$other\"}")?
+    let replacement = d.ipc(p,"player","timeline",[])?
+    expect_json(found(replacement,"kind","player_ready")?,r#"{"fields":{"reused":true}}"#)?
+    playback_closed(mut d,lab,token,session,film)?
+    expect_json(detail(mut d,lab,token,film)?,r#"{"watchState":{"positionSeconds":5}}"#)?
+    if (try d.ipc(p,"player","start",["\"missing\""])) is .Ok(_) { fail wire.bad("Invalid item started playback.") }
+    let _ = wait_player(mut d,p,"null")?
+    let _ = d.ipc(p,"player","start",[wire.quote(other)])?
+    let _ = wait_player(mut d,p,"{\"itemId\":\"$other\",\"paused\":false}")?
+    expect_json(found(d.ipc(p,"player","timeline",[])?,"kind","player_ready")?,r#"{"fields":{"reused":false}}"#)?
+    if (try command_player(mut d,p,session,"seek","2")) is .Ok(_) { fail wire.bad("An old seek changed the replacement session.") }
+    let _ = d.ipc(p,"player","stop",[])?
+    let _ = wait_player(mut d,p,"null")?
+    check(!d.pages(p.context).is_empty(),"Closing playback quit Electron.")?
+    d.quit(app)?
+}
+
+priv fn create_group(mut d:pw.Driver, page:pw.Page, name:str, password:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(page,".watch-group-trigger")?
+    d.activate(page,"New group")?
+    d.enter(page,"Name",name)?
+    if !password.is_empty() { d.enter(page,"Password",password)? }
+    d.activate(page,"Create group")?
+    d.visible(page,".watch-group-trigger.is-active")?
+    d.key(page,"Escape")?
+}
+
+priv fn sync_details(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } {
+    let group = d.ipc(p,"watch","state",[]) ?? ""
+    let current = player(mut d,p) ?? ""
+    let details = "desktop=${wire.text(group,"memberId")} playback=${at(group,"group.playback")}"
+    for field in ["positionSeconds","paused","bufferedRanges","seeking","quality"] {
+        details.push(" $field=${wire.field(current,field)}")
+    }
+    details
+}
+
+priv fn together(mut d:pw.Driver, lab:Lab) needs { std.sys.Env,std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let browser = open_browser(mut d,lab,"chromium")?
+    let app = d.launch(desktop_options(lab,"together")?)?
+    let p = app.main
+    sign_in(mut d,browser,ADMIN,false)?
+    connect(mut d,lab,p)?
+    create_group(mut d,browser,"Together","secret")?
+    connected(mut d,p)?
+    let end = pw.deadline(pw.TIMEOUT)
+    let id = ""
+    while id.is_empty() {
+        let groups = watch_action(mut d,p,r#"{"type":"list"}"#)?
+        if (try found(wire.field(groups,"groups"),"name","Together")) is .Ok(g) { id = id_of(g)? }
+        pending(end,"watch group in desktop list")?
+    }
+    let join = """
+    {"type":"join","groupId":"$id","password":"secret"}
+    """
+    let _ = watch_action(mut d,p,join)?
+    play_title(mut d,browser,lib.name,"Film")?
+    playing(mut d,browser)?
+    let state = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let seconds = playback_seconds(mut d,browser)?
+    let native = number(player(mut d,p)?,"positionSeconds")
+    if !close_to(seconds,native,1.5) {
+        fail wire.bad("Playback out of sync. Browser $seconds, MPV $native. ${sync_details(mut d,p)}")
+    }
+    pause_video(mut d,browser)?
+    let _ = wait_player(mut d,p,r#"{"paused":true}"#)?
+    let group = d.ipc(p,"watch","state",[])?
+    let track = at(group,"group.playback.itemId")
+    check(track == wire.field(state,"itemId"),"Group and player disagree about the active movie.")?
+    let _ = watch_action(mut d,p,"{\"type\":\"seek\",\"itemId\":$track,\"positionSeconds\":7}")?
+    wait_position(mut d,browser,7.0,0.5)?
+    let _ = wait_mpv(mut d,p,7.0,0.5,true)?
+    if !lab.config.released_desktop {
+        command_player(mut d,p,wire.text(state,"sessionId"),"selectQuality","\"360p\"")?
+        let _ = wait_player(mut d,p,r#"{"quality":{"playing":"360p"}}"#)?
+        if (try resume_video(mut d,browser)) is .Err(err) {
+            fail wire.bad("${err.message} ${sync_details(mut d,p)}")
+        }
+        let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+        let deadline = pw.deadline(pw.TIMEOUT)
+        while number(player(mut d,p)?,"positionSeconds") <= 8.5 { pending(deadline,"MPV to cross a converted segment boundary")? }
+    }
+    let _ = watch_action(mut d,p,r#"{"type":"leave"}"#)?
+    expect_json(d.ipc(p,"watch","state",[])?,r#"{"group":null}"#)?
+    d.pointer(browser,320,320)?
+    d.activate(browser,"Back")?
+    d.visible(browser,pw.role("navigation","Primary"))?
+    let _ = d.ipc(p,"player","stop",[])?
+    d.close(browser.context)?
+    d.quit(app)?
+}

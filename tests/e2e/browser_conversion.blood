@@ -1,0 +1,95 @@
+namespace qa
+
+priv fn play_with_format(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library, format:str) needs { std.sys.Clock } fails { wire.Error } {
+    web_route(mut d,lab,p,"/library/${movies.id}")?
+    let button = pw.first(pw.button("Play Film"))
+    d.visible(p,button)?
+    if !format.is_empty() { probe_browser(mut d,p,format)? }
+    d.click(p,button)?
+    playing(mut d,p)?
+}
+
+priv fn video_start(mut d:pw.Driver, p:pw.Page) -> f64 needs { std.sys.Clock } fails { wire.Error } {
+    let source = d.attribute(p,"video","src")?
+    if (try source.split_once("?")) is .Ok(url) {
+        for pair in url.after.split("&") {
+            if (try pair.strip_prefix("start=")) is .Ok(start) { return std.num.parse_f64(start) ?? 0.0 }
+        }
+    }
+    0.0
+}
+
+priv fn wait_decoded(mut d:pw.Driver, p:pw.Page, minimum:f64) -> f64 needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let start = video_start(mut d,p)?
+        let state = std.num.parse_i64(video_property(mut d,p,"readyState")?) ?? 0
+        if start > minimum && state >= 2 { return start }
+        pending(end,"decoded video beyond $minimum s")?
+    }
+}
+
+priv fn converted_seek(mut d:pw.Driver, p:pw.Page, format:str) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    while playback_seconds(mut d,p)? <= 0.3 { pending(end,"converted playback")? }
+    let source = d.attribute(p,"video","src")?
+    check(source.contains("transcode=1") && source.contains("format=$format"),"Expected $format conversion.")?
+    pause_video(mut d,p)?
+    open_info(mut d,p)?
+    d.text_like(p,info_value("Play method"),"^Converting ")?
+    d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
+    d.key(p,"ArrowRight")?
+    let _ = wait_decoded(mut d,p,0.0)?
+    probe_browser(mut d,p,"timeline")?
+    let area = bounds(mut d,p,".media-player-timeline .media-slider-control")?
+    let x = number(area,"x")+number(area,"width")*0.9
+    let y = number(area,"y")+number(area,"height")*0.5
+    d.mouse(p,x.round().to_i64(),y.round().to_i64(),1)?
+    let target = wait_decoded(mut d,p,15.0)?
+    let positions = std.json.decode<Vec<str>>(d.evaluate(p,pw.global().get("__lumenPositions"))?) ?? []
+    check(!positions.is_empty(),"A conversion seek never updated the timeline.")?
+    for pos in positions {
+        check((std.num.parse_f64(pos) ?? -1.0) >= target-0.5,"Seek jumped from $target to $pos.")?
+    }
+    d.pointer(p,310,310)?
+    back_to_library(mut d,p)?
+    d.exact_count(p,"video",0)?
+}
+
+priv fn interrupted_seek(mut d:pw.Driver, p:pw.Page, again:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let initial = d.times(p,"request","GET",MEDIA_PREFIX)
+    d.routes(p,[pw.Rule {prefix:MEDIA_PREFIX}])?
+    d.key(p,"ArrowRight")?
+    d.observed(p,"request","GET",MEDIA_PREFIX,initial+1)?
+    if again {
+        d.key(p,"ArrowLeft")?
+        d.observed(p,"request","GET",MEDIA_PREFIX,initial+2)?
+    } else { pause_video(mut d,p)? }
+    d.unblock(p)?
+    let _ = wait_decoded(mut d,p,-1.0)?
+    if !again {
+        wait_video(mut d,p,"paused","true")?
+        d.key(p,"Space")?
+    }
+    playing(mut d,p)?
+}
+
+priv fn browser_conversion(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",[])?
+    let _ = copy_fixture(movies.path,"Film.mkv","playback-ac3.mkv")?
+    let _ = scan(mut d,lab,token,movies)?
+    let p = logged_browser(mut d,lab)?
+    d.trace(p)?
+    if name == "reject-copy" {
+        d.routes(p,[pw.Rule {prefix:MEDIA_PREFIX,contains:"video=copy",action:"reply",mime:"video/mp4",text:"unsupported copied video"}])?
+    }
+    let format = if name == "convert-webm" { "webm" } else { "mp4" }
+    play_with_format(mut d,lab,p,movies,format)?
+    if name == "reject-copy" {
+        check(d.times(p,"request","GET","video=copy") > 0,"No copied video was requested.")?
+        check(d.attribute(p,"video","src")?.contains("video=h264"),"A rejected copy never retried with encoding.")?
+    } else if name.starts_with("seek-") { interrupted_seek(mut d,p,name == "seek-again")? }
+    else { converted_seek(mut d,p,format)? }
+    d.close(p.context)?
+}

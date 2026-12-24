@@ -1,0 +1,195 @@
+namespace app
+
+priv struct AdminEdit {
+    dialog: str = ""
+    id: str = ""
+    order: u32 = 0
+    edit: LibraryEdit = LibraryEdit {}
+    failure: str = ""
+}
+
+priv fn admin_route(a: App) -> bool { a.admin() && a.section == "admin" && !a.offline }
+
+priv fn admin_dialog(a: App) -> str {
+    if !admin_route(a) { return "" }
+    match a.dialog {
+        "folder" => folder_dialog(a), "library-edit" => library_editor(a), "library-delete" => library_confirm(a),
+        "metadata" => metadata_dialog(a), "user" => user_dialog(a), _ => ""
+    }
+}
+
+priv fn prepare_admin(mut a: App) needs { js.Host } {
+    if !admin_route(a) { return }
+    prepare_activity(mut a)
+    if a.path == "/admin/users" {
+        load(mut a,USERS,USERS)
+        if a.dialog == "user" && a.user_edit.role != "admin" && !a.user_edit.all { load(mut a,ADMIN_LIBRARIES,ADMIN_LIBRARIES) }
+    }
+    if a.path != "/admin" { return }
+    load(mut a,ADMIN_LIBRARIES,ADMIN_LIBRARIES)
+    load(mut a,METADATA,METADATA)
+    let roots = 0i64
+    for pending in a.pending { if pending.path.ends_with("/roots") { roots += 1 } }
+    for lib in library_page(a).entries {
+        if roots >= 6 { break }
+        let id = wire.text(lib,"id")
+        let path = root_path(id)
+        if wire.uuid(id) && a.cache.time(path) == 0 && !a.waiting("load",path) {
+            load(mut a,path,path)
+            roots += 1
+        }
+    }
+}
+
+priv fn admin_mutation(mut a: App, key: str, method: wire.Method, path: str, body: str) needs { js.Host } {
+    if !admin_route(a) || a.waiting("admin","") { return }
+    a.saving = AdminEdit { dialog:a.dialog.clone(),id:a.dialog_id.clone(),edit:a.library_edit.clone(),order:a.dialog_version }
+    a.form_error = ""
+    a.error = ""
+    request(mut a,"admin",key,method,path,body)
+}
+
+priv fn root_payload(edit: LibraryEdit, native: bool) -> str needs { js.Host } {
+    let v = js.object()
+    v.put("id",random_id())
+    v.put("path",edit.folder)
+    v.put("libraryId",edit.id)
+    v.set("priority",js.int(edit.priority))
+    if native && !edit.root.is_empty() { v.put("replacesRootId",edit.root) }
+    js.encode(v)
+}
+
+priv fn save_library_edit(mut a: App) needs { js.Host } {
+    let id = a.library_edit.id.clone()
+    let modern = a.has("libraryFolders")
+    if a.dialog == "folder" && wire.uuid(id) {
+        let body = root_payload(a.library_edit,modern)
+        let key = if modern || a.library_edit.root.is_empty() { "root" } else { "replace" }
+        admin_mutation(mut a,key,.Post,root_path(id),body)
+        return
+    }
+    let body = js.object()
+    body.put("name",a.library_edit.name.trim())
+    body.put("slug",a.library_edit.slug.trim())
+    body.put("kind",a.library_edit.kind)
+    if id.is_empty() {
+        let generated = random_id()
+        body.put("id",generated)
+        if modern {
+            let folder = js.object()
+            folder.put("id",random_id())
+            folder.put("path",a.library_edit.folder)
+            body.set("root",folder)
+        }
+        admin_mutation(mut a,if modern { "library" } else { "create" },.Post,"/libraries",js.encode(body))
+        a.saving.edit.id = generated
+    } else {
+        body.set("isEnabled",js.boolean(a.library_edit.enabled))
+        admin_mutation(mut a,"library",.Patch,"/libraries/$id",js.encode(body))
+    }
+}
+
+priv fn finish_admin(mut a: App, r: Request, body: str) needs { js.Host } {
+    let id = a.saving.edit.id.clone()
+    let valid = a.saving.order == a.dialog_version && a.dialog == a.saving.dialog && a.dialog_id == a.saving.id
+    if r.key == "create" && r.ok() {
+        let root = root_payload(a.saving.edit,false)
+        request(mut a,"admin","attach",.Post,root_path(id),root)
+        return
+    }
+    if r.key == "attach" && !r.ok() && r.status >= 400 && r.status < 500 {
+        a.saving.failure = r.message(body)
+        request(mut a,"admin","rollback",.Delete,"/libraries/$id","")
+        return
+    }
+    if r.key == "replace" && r.ok() {
+        request(mut a,"admin","detach",.Delete,"/roots/${a.saving.edit.root}","")
+        return
+    }
+    if !r.ok() || r.key == "rollback" {
+        let msg = if r.key == "rollback" { a.saving.failure.clone() } else { r.message(body) }
+        if valid && !a.dialog.is_empty() { a.form_error = msg } else { a.error = msg }
+    } else if valid && !a.dialog.is_empty() { close_dialog(mut a) }
+    if r.key == "user" {
+        if r.ok() && wire.text(body,"id") == wire.text(a.user,"id") {
+            a.user = body.clone()
+            if !wire.flag(body,"isActive") { sign_out(mut a,false); return }
+            if !a.admin() {
+                a.cache = client.Cache {}
+                navigate(mut a,"/",true)
+                return
+            }
+        }
+        revalidate(mut a,USERS,USERS)
+    } else if r.key == "metadata" {
+        a.cache.clear("detail:")
+        revalidate(mut a,METADATA,METADATA)
+    } else {
+        if wire.uuid(id) {
+            let path = root_path(id)
+            cancel(mut a,"load",path)
+            a.cache.clear(path)
+        }
+        for key in ["libraries",ADMIN_LIBRARIES] { cancel(mut a,"load",key); a.cache.clear(key) }
+        invalidate_catalog(mut a)
+    }
+}
+
+priv fn admin_submit(mut a: App, name: str) needs { js.Host } {
+    if !admin_route(a) || a.dialog != name || a.waiting("admin","") { return }
+    match name {
+        "folder" => choose_folder(mut a),
+        "library-edit" => save_library_edit(mut a),
+        "library-delete" => admin_mutation(mut a,"remove",.Delete,"/libraries/${a.dialog_id}",""),
+        "metadata" => admin_mutation(mut a,"metadata",.Put,METADATA,"{\"tmdbApiKey\":${wire.quote(input("tmdbKey").trim())}}"),
+        "user" => save_user(mut a),
+        _ => {}
+    }
+}
+
+priv fn admin_click(mut a: App, act: str, id: str, node: js.Value) -> bool needs { js.Host } {
+    if !admin_route(a) { return false }
+    match act {
+        "library-new" => open_picker(mut a,"",""),
+        "library-page" => { a.library_offset = std.num.parse_u64(id) ?? 0 },
+        "retry-folders" => {
+            let path = root_path(id)
+            update(mut a,path,path)
+        },
+        "folder-add" => open_picker(mut a,id,""),
+        "folder-change" => open_picker(mut a,node.attribute("data-library"),id),
+        "folder-go" => change_folder(mut a,id),
+        "folder-remove" => {
+            a.library_edit = LibraryEdit { id:node.attribute("data-library") }
+            admin_mutation(mut a,"root",.Delete,"/roots/$id","")
+        },
+        "change-selection" => open_dialog(mut a,"folder",""),
+        "scan" => start_scan(mut a,id),
+        "library-menu" => {
+            if a.menu == "library" && a.menu_id == id { close_menu(mut a) }
+            else { a.menu = "library"; a.menu_id = id.clone() }
+        },
+        "library-edit" | "library-toggle" | "library-delete" => {
+            close_menu(mut a)
+            let current = find(a.data(ADMIN_LIBRARIES),id)
+            let enabled = wire.flag(current,"isEnabled")
+            a.library_edit = LibraryEdit {id:id.clone(),name:wire.text(current,"name"),slug:wire.text(current,"slug"),kind:wire.text(current,"kind"),enabled}
+            if act == "library-toggle" { admin_mutation(mut a,"library",.Patch,"/libraries/$id","{\"isEnabled\":${!enabled}}") }
+            else { open_dialog(mut a,act,id) }
+        },
+        "metadata" => { open_dialog(mut a,"metadata",""); a.focus = "field-tmdbKey" },
+        "key-remove" => admin_mutation(mut a,"metadata",.Put,METADATA,r#"{"tmdbApiKey":null}"#),
+        "user" => open_user(mut a,id),
+        "toggle" => { if a.dialog == "settings" { return false }; admin_toggle(mut a,id) },
+        "retry" => {
+            if id == "user-libraries" && a.dialog == "user" {
+                update(mut a,ADMIN_LIBRARIES,ADMIN_LIBRARIES)
+                return true
+            }
+            if id != "admin" { return false }
+            a.refresh = true
+        },
+        _ => { return false }
+    }
+    true
+}

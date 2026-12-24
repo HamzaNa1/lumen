@@ -1,0 +1,257 @@
+namespace desktop
+
+priv struct Probe {
+    id:u32 = 0
+    call:u32 = 0
+    target:str
+    cert:str = ""
+    scope:str = ""
+    manual:bool = false
+    challenge:str = ""
+    retry:Option<Http> = .None
+    remove:str = ""
+    remaining:Vec<client.SavedRoute> = []
+    attempt:u32 = 0
+    timer:i64 = 0
+}
+
+priv struct Routing {
+    timer:i64 = 0
+    monitor:i64 = 0
+    fingerprint:str = ""
+    focused:i64 = 0
+    cycle:u32 = 0
+    collecting:bool = false
+    hints:Vec<str> = []
+    waiting:bool = false
+    udp:i64 = 0
+    pending:Vec<Probe> = []
+    offers:client.RouteList = client.RouteList {}
+}
+
+priv fn route_call(mut s: State, c: Call) -> bool needs { js.Host } {
+    let name = if c.name == "request" { c.path.clone() } else { c.name.clone() }
+    if name == "routes.discoverLan" || name == "/local/discover-lan" { discover(mut s,c.id); return true }
+    if !wire.one_of(name,["routes.add","routes.remove","/local/routes"]) { return false }
+    let input = js.decode(c.args)
+    let id = if name == "/local/routes" { wire.text(c.body,"connectionId") } else { input.str("0") }
+    let .Some(account) = s.registry.lookup(id) else { reject_call(mut s,c.id,404,"Connection not found."); return true }
+    let value = if name == "/local/routes" { wire.text(c.body,"origin") } else { input.str("1") }
+    let origin = client.server_address(value) ?? { reject_call(mut s,c.id,400,"Enter a valid server address."); return true }
+    if name == "routes.remove" || c.method == "DELETE" {
+        remove_route(mut s,c.id,account,origin)
+    } else if id != s.current.id || s.current.token.is_empty() {
+        http_send(mut s,Http {call:c.id,stage:"route-saved",context:id,origin:origin.clone(),path:"/api/v1/server",
+            cert:certificate_for(account,origin),timeout:3500,limit:262144})
+    } else {
+        probe(mut s,Probe {call:c.id,target:origin.clone(),manual:true,cert:certificate_for(account,origin)})
+    }
+    true
+}
+
+priv fn update_routes(mut s: State, a: client.Account) -> bool needs { js.Host } {
+    if !wire.may_send_token(a.origin,a.credentialOrigin) { return false }
+    let next = s.registry.clone()
+    next.put(a)
+    if !save_accounts(mut s,next) { return false }
+    if a.connectionId != s.current.id { account_notice(s); return true }
+    let changed = s.current.origin != a.origin
+    s.current.origin = a.origin.clone()
+    s.current.certificate = certificate_for(a,a.origin)
+    account_notice(s)
+    if changed { init_artwork(s) }
+    if changed && ws().ok() { watch_closed(mut s,1012) }
+    true
+}
+
+priv fn sort_routes(mut a: client.Account) {
+    let ordered = a.sorted(true)
+    for r in a.sorted(false) { if r.source == "manual" { ordered.push(r.clone()) } }
+    a.routes = move ordered
+}
+
+
+priv fn discard(mut a:client.Account, origin:str) -> bool {
+    let pos = a.routes.find_index(|r| r.origin == origin) ?? { return false }
+    let removed = a.routes.remove(pos) ?? { return false }
+    if removed.source == "detected" && !a.dismissedRoutes.contains(origin) { a.dismissedRoutes.push(origin.clone()) }
+    true
+}
+
+priv fn remove_route(mut s:State, call:u32, account:client.Account, origin:str) needs { js.Host } {
+    let a = account.clone()
+    if !discard(mut a,origin) { reject_call(mut s,call,404,"Route not found."); return }
+    let choices = a.sorted(true)
+    let replacement = choices.remove(0) ?? { reject_call(mut s,call,409,"Keep at least one usable route."); return }
+    if a.origin == origin && a.connectionId == s.current.id && !s.current.token.is_empty() {
+        // A previously verified IP can belong to a different machine by now.
+        probe(mut s,Probe {call,remove:origin.clone(),remaining:choices,target:replacement.origin.clone(),
+            cert:certificate_for(a,replacement.origin)})
+        return
+    }
+    if a.origin == origin { a.origin = replacement.origin.clone() }
+    if !update_routes(mut s,a) { login_error(mut s,call); return }
+    reply(mut s,call,200,summaries(s))
+}
+
+priv fn probe(mut s:State, plan:Probe) needs { js.Host } {
+    if s.paths.pending.len() >= 32 {
+        if plan.call != 0 { reject_call(mut s,plan.call,429,"Too many routes to check. Try again.") }
+        return
+    }
+    s.sequence += 1
+    let p = plan.clone()
+    p.timer = 0
+    p.id = s.sequence
+    let req = Http {call:p.call,stage:"route-check",origin:p.target.clone(),path:"/api/v1/server",cert:p.cert.clone(),
+        context:s.current.id.clone(),probe:p.id,timeout:if p.manual { 3500 } else { 1000 },limit:262144}
+    s.paths.pending.push(move p)
+    http_send(mut s,req)
+}
+
+priv fn adopt_route(mut s:State, p:Probe, verified:bool) needs { js.Host } {
+    let .Some(a) = s.registry.lookup(s.current.id) else { return }
+    let changing = p.retry.is_some() || !p.remove.is_empty()
+    if changing && (!verified || !a.routes.any(|r| r.origin == p.target)) {
+        reject_call(mut s,p.call,409,"This address is no longer available.")
+        return
+    }
+    if !p.manual && (a.dismissedRoutes.contains(p.target) || !wire.may_send_token(p.target,a.credentialOrigin)) {
+        if p.call != 0 { reject_call(mut s,p.call,409,"The address is no longer available.") }
+        return
+    }
+    if p.call == 0 && a.local_proxy() && wire.host_scope((wire.parse_origin(p.target) ?? { return }).host) == "local" { return }
+    let before = std.json.encode(a)
+    if !a.offer(p.target,p.manual) {
+        if p.call != 0 { reject_call(mut s,p.call,409,"Couldn’t add this address.") }
+        return
+    }
+    if !p.remove.is_empty() && !discard(mut a,p.remove) {
+        reject_call(mut s,p.call,404,"Route not found.")
+        return
+    }
+    if p.scope == "vpn" {
+        for r in mut a.routes { if r.origin == p.target { r.scope = "vpn" } }
+    }
+    if verified && wire.may_send_token(p.target,a.credentialOrigin) {
+        if p.call == 0 && !s.paths.offers.answers.contains(p.target) { s.paths.offers.answers.push(p.target.clone()) }
+        if changing { a.origin = p.target.clone() }
+        else {
+            for r in a.sorted(true) {
+                if r.origin == a.origin || r.origin == p.target { a.origin = r.origin.clone(); break }
+            }
+        }
+    }
+    sort_routes(mut a)
+    if std.json.encode(a) != before && !update_routes(mut s,a) {
+        if p.call != 0 { login_error(mut s,p.call) }
+        return
+    }
+    if p.retry is .Some(again) {
+        let req = again.clone()
+        req.retried = true
+        req.origin = s.current.origin.clone()
+        req.cert = s.current.certificate.clone()
+        req.status = 0
+        req.headers = "{}"
+        req.received = 0
+        http_send(mut s,req)
+    } else if p.call != 0 { reply(mut s,p.call,200,summaries(s)) }
+}
+
+priv fn failover(mut s:State, t:Http) -> bool needs { js.Host } {
+    let .Some(a) = s.registry.lookup(s.current.id) else { return false }
+    if t.token != s.current.token { return false }
+    let routes = a.sorted(true)
+    routes.retain(|r| r.origin != t.origin)
+    let next = routes.remove(0) ?? { return false }
+    probe(mut s,Probe {call:t.call,target:next.origin.clone(),cert:certificate_for(a,next.origin),retry:.Some(t.clone()),remaining:routes})
+    true
+}
+
+priv fn reject_route(mut s:State, p:Probe, transient:bool) needs { js.Host } {
+    if p.retry.is_some() || !p.remove.is_empty() {
+        let again = p.clone()
+        if (try again.remaining.remove(0)) is .Ok(next) {
+            if s.registry.lookup(s.current.id) is .Some(a) {
+                again.target = next.origin.clone()
+                again.cert = certificate_for(a,next.origin)
+                probe(mut s,again)
+                return
+            }
+        }
+        reject_call(mut s,p.call,503,"The server is unavailable on all its saved addresses.")
+        return
+    }
+    if transient && p.manual { adopt_route(mut s,p,false); return }
+    if p.call != 0 { reject_call(mut s,p.call,409,"That address belongs to a different Lumen server."); return }
+    if transient && p.attempt < 4 {
+        let delay = match p.attempt { 0 | 1 => 1000i64, 2 => 2000, _ => 4000 }
+        let next = p.clone()
+        next.attempt += 1
+        next.timer = js.timer(RETRY_ROUTE,p.id,delay)
+        s.paths.pending.push(move next)
+    }
+}
+
+priv fn answer_probe(mut s:State, p:Probe, t:Http, body:str) needs { js.Host } {
+    let server = wire.text(s.current.identity,"serverId")
+    if t.status != 200 || !wire.valid_json(body) {
+        let transient = t.status == 0 || (p.call == 0 && (t.status >= 500 || t.status == 408 || t.status == 429))
+        reject_route(mut s,p,transient)
+        return
+    }
+    if t.stage == "route-verify" {
+        if verify_token(s.current,p.challenge,wire.text(body,"proof")) { adopt_route(mut s,p,true) }
+        else { reject_route(mut s,p,false) }
+        return
+    }
+    if wire.text(body,"serverId") != server || !wire.compatible_api(wire.text(body,"apiVersion")) { reject_route(mut s,p,false); return }
+    let next = p.clone()
+    next.challenge = new_id()
+    let payload = challenge_body(s.current.token,next.challenge)
+    if !wire.flag(wire.field(body,"capabilities"),"serverRoutes") || payload.is_empty() {
+        let trusted = s.registry.lookup(s.current.id) is .Some(a) && a.routes.any(|r| r.origin == p.target && r.source == "manual")
+        if p.manual || (p.call != 0 && trusted && !has_feature(s.current,"serverRoutes")) { adopt_route(mut s,p,true) }
+        else { reject_route(mut s,p,false) }
+        return
+    }
+    let req = Http { call:p.call,stage:"route-verify",origin:p.target.clone(),path:"/api/v1/server/verify",method:"POST",
+        body:payload,cert:p.cert.clone(),context:t.context.clone(),probe:p.id,timeout:if p.call == 0 { 1000 } else { 2200 },limit:8192 }
+    s.paths.pending.push(move next)
+    http_send(mut s,req)
+}
+
+// Route edits before sign-in may check server identity, but activation alone can authorize a credential.
+priv fn saved_route_result(mut s:State, t:Http, body:str) needs { js.Host } {
+    let .Some(a) = s.registry.lookup(t.context) else { reject_call(mut s,t.call,404,"Connection not found."); return }
+    if a.connectionId == s.current.id && !s.current.token.is_empty() {
+        reject_call(mut s,t.call,409,"The active connection changed.")
+        return
+    }
+    if t.status != 0 && (t.status != 200 || wire.text(body,"serverId") != a.serverId || !wire.compatible_api(wire.text(body,"apiVersion"))) {
+        reject_call(mut s,t.call,409,"That address belongs to a different Lumen server.")
+        return
+    }
+    if !a.offer(t.origin,true) { reject_call(mut s,t.call,409,"Couldn’t add this address."); return }
+    sort_routes(mut a)
+    if !update_routes(mut s,a) { login_error(mut s,t.call); return }
+    reply(mut s,t.call,200,summaries(s))
+}
+
+priv fn route_response(mut s:State, t:Http, body:str) needs { js.Host } {
+    if t.stage == "route-saved" { saved_route_result(mut s,t,body); return }
+    if t.context != s.current.id || s.current.id.is_empty() {
+        if t.call != 0 { reject_call(mut s,t.call,409,"The active connection changed.") }
+        return
+    }
+    if t.stage == "route-list" {
+        if t.probe != s.paths.cycle || t.token != s.current.token { return }
+        advertised(mut s,if t.status == 200 { body.clone() } else { "" })
+        return
+    }
+    let i = s.paths.pending.find_index(|r| r.id == t.probe) ?? { return }
+    let p = s.paths.pending.swap_remove(i) ?? { return }
+    answer_probe(mut s,p,t,body)
+    if p.call == 0 { prune_routes(mut s) }
+}

@@ -1,0 +1,175 @@
+namespace qa
+
+priv fn screenshot_stats(mut d:pw.Driver, app:pw.Desktop, dimensions:str, path:str) -> str needs { std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let window = target_window(mut d,app)?
+    let ticket = d.start_handle(app.application,window.get("webContents").method("capturePage",[]))?
+    let image = d.handle(ticket)?
+    defer d.dispose(image)
+    let stats = d.property(image,pw.global().apply_with("__lumenImage",pw.electron(),dimensions))?
+    if !path.is_empty() {
+        let png = d.property(image,pw.electron().method("toPNG",[]).method("toString",["\"base64\""]))?
+        let data = std.json.decode<str>(png) ?? { fail wire.bad("Cannot capture the desktop.") }
+        let bytes = std.enc.base64_decode_vec(data,.Standard) ?? { fail wire.bad("Invalid desktop screenshot.") }
+        host.write(path,bytes)?
+    }
+    stats
+}
+
+// An MPV child window is outside Electron's page bitmap on X11.
+priv fn window_pixels(mut d:pw.Driver, app:pw.Desktop, dimensions:str, path:str) -> str needs { std.sys.Process,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    if !host.linux() { return screenshot_stats(mut d,app,dimensions,path)? }
+    let file = std.path.join(absolute(".")?,path)
+    let _ = mpv_command(mut d,app,"[\"screenshot-to-file\",${wire.quote(file)},\"window\"]")?
+    // nativeImage applies the PNG transfer function. Compare the output code values before color management.
+    let png = fixture_bytes(file)?
+    check(png.len() >= 24,"Missing MPV screenshot header.")?
+    let w = std.bytes.load_u32_be(png.view_of(),16).to_u64()
+    let h = std.bytes.load_u32_be(png.view_of(),20).to_u64()
+    check(w > 0 && h > 0 && w <= 16384 && h <= 16384,"Unexpected screenshot size.")?
+    let output = "$file.bgra"
+    defer { std.sys.Fs.remove(output) ?? () }
+    ffmpeg(["-i",file,"-frames:v","1","-pix_fmt","bgra","-f","rawvideo"],output)?
+    let raw = fixture_bytes(output)?
+    let view = signal.View {x:0.0,y:0.0,width:w.to_f64(),height:h.to_f64(),viewportWidth:w.to_f64(),viewportHeight:h.to_f64()}
+    let red = signal.red_pixels(raw.view_of(),w,h)
+    let chart = signal.chart(raw.view_of(),w,h,view)
+    "{\"width\":$w,\"height\":$h,\"red\":$red,\"chart\":${std.json.encode(chart)}}"
+}
+
+priv fn frame_colors(mut d:pw.Driver, lab:Lab) needs { std.sys.Process,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    let _ = copy_fixture(lib.path,"Colors.mp4","sdr-colors.mp4")?
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    let app = mpv_app(mut d,lab)?
+    let p = app.main
+    connect(mut d,lab,p)?
+    play_title(mut d,p,lib.name,"Colors")?
+    let state = wait_player(mut d,p,r#"{"paused":false}"#)?
+    command_player(mut d,p,wire.text(state,"sessionId"),"pause","true")?
+    let canvas = if host.linux() { ".watch-surface" } else { ".watch-surface canvas" }
+    d.visible(p,canvas)?
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let rect = d.evaluate(p,pw.dom(canvas).method("getBoundingClientRect",[]).method("toJSON",[]))?
+        let w = d.evaluate(p,pw.global().get("innerWidth"))?
+        let h = d.evaluate(p,pw.global().get("innerHeight"))?
+        let bounds = wire.overlay(rect,"{\"viewportWidth\":$w,\"viewportHeight\":$h}")
+        let path = "${lab.config.artifacts}/colors.png"
+        let sample = window_pixels(mut d,app,bounds,if host.linux() { path.clone() } else { "" })?
+        let chart = std.json.decode<Vec<Vec<u8>>>(wire.field(sample,"chart")) ?? []
+        let ok = signal.faithful(chart)
+        if ok || std.sys.Clock.now() >= end {
+            if !host.linux() { let _ = screenshot_stats(mut d,app,bounds,path)? }
+            host.write("${lab.config.artifacts}/colors.json",sample)?
+            check(ok,"SDR chart differs from the source or was inverted. Measured $sample")?
+            break
+        }
+    }
+    d.quit(app)?
+}
+
+priv fn video_in_capture(mut d:pw.Driver, app:pw.Desktop, path:str) needs { std.sys.Process,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    let linux_path = if host.linux() { path.clone() } else { "" }
+    loop {
+        let data = window_pixels(mut d,app,"null",linux_path)?
+        if wire.integer(data,"red") > 100 { return }
+        pending(end,"red test video in the composited window, last frame $data")?
+    }
+}
+
+priv fn helper_count(mut d:pw.Driver, app:pw.Desktop, n:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    while wire.integer(mpv_observation(mut d,app)?,"players") != n { pending(end,"$n live player processes")? }
+}
+
+// Keep the renderer suspended while MPV crosses Electron's one-second texture transfer deadline.
+priv fn stall_renderer(mut d:pw.Driver, app:pw.Desktop) needs { std.sys.Clock } fails { wire.Error } {
+    let p = app.main
+    let _ = mpv_passed(mut d,p,0.2)?
+    let session = d.suspend(p)?
+    {
+        errdefer { d.resume(session) ?? () }
+        let end = pw.deadline(pw.TIMEOUT)
+        let now = std.num.parse_f64(mpv_property(mut d,app,"time-pos")?) ?? { fail wire.bad("No MPV position.") }
+        while (std.num.parse_f64(mpv_property(mut d,app,"time-pos")?) ?? 0.0) < now+1.2 {
+            pending(end,"native playback while the renderer is suspended")?
+        }
+    }
+    d.resume(session)?
+    let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+    d.hidden(p,pw.button("Try again"))?
+    if !host.linux() {
+        let limit = pw.deadline(pw.TIMEOUT)
+        let before = wire.integer(mpv_observation(mut d,app)?,"frames")
+        while wire.integer(mpv_observation(mut d,app)?,"frames") < before+4 { pending(limit,"four new presented frames after renderer recovery")? }
+    }
+}
+
+priv fn recover_frames(mut d:pw.Driver, lab:Lab) needs { Screen, std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let p = app.main
+    connect(mut d,lab,p)?
+    play_title(mut d,p,movies.name,"Film")?
+    let state = wait_player(mut d,p,r#"{"paused":false}"#)?
+    let ui = overlay_page(mut d,app)?
+    if host.linux() { assert_x11(mut d,app,window_list(mut d,app)?)? }
+    else {
+        d.visible(p,".watch-page.has-inline-controls canvas")?
+        check(window_list(mut d,app)?.len() == 1,"Composited playback created a second window.")?
+    }
+    let output = "${lab.config.artifacts}/composited.png"
+    d.pointer(ui,300,300)?
+    d.visible(ui,pw.button("Pause playback"))?
+    video_in_capture(mut d,app,output)?
+    stall_renderer(mut d,app)?
+    let main = target_window(mut d,app)?
+    let _ = d.main_process(app.application,main.method("setContentSize",["960","640"]))?
+    video_in_capture(mut d,app,output)?
+    let session = wire.text(state,"sessionId")
+    command_player(mut d,p,session,"pause","true")?
+    command_player(mut d,p,session,"seek","5")?
+    let _ = wait_player(mut d,p,r#"{"paused":true}"#)?
+    video_in_capture(mut d,app,output)?
+    let _ = d.ipc(p,"player","fullscreen",["true"])?
+    wait_fullscreen(mut d,p,true)?
+    video_in_capture(mut d,app,output)?
+    if !host.linux() { let _ = screenshot_stats(mut d,app,"null",output)? }
+    let _ = d.ipc(p,"player","fullscreen",["false"])?
+    wait_fullscreen(mut d,p,false)?
+    d.pointer(p,300,300)?
+    let presentation = try verify_presentation(mut d,app,lab.config.artifacts)
+    let failures:Vec<str> = if host.linux() { ["decoder"] } else { ["decoder","surface"] }
+    for failure in failures {
+        helper_count(mut d,app,1)?
+        if failure == "decoder" { let _ = wire_call(mut d,app,"crash",[])? }
+        else {
+            let context = pw.dom(".watch-surface canvas").method("getContext",["\"webgl2\""])
+            let extension = context.method("getExtension",["\"WEBGL_lose_context\""])
+            let _ = d.evaluate(p,extension.method("loseContext",[]))?
+        }
+        d.visible(ui,pw.button("Try again"))?
+        helper_count(mut d,app,0)?
+        d.activate(ui,"Try again")?
+        let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
+        video_in_capture(mut d,app,output)?
+        helper_count(mut d,app,1)?
+    }
+    let _ = d.ipc(p,"player","stop",[])?
+    helper_count(mut d,app,0)?
+    d.quit(app)?
+    if presentation is .Err(reason) { fail reason }
+}
+
+priv fn helper_transport() needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let dir = if host.linux() { "out" } else { "apps/desktop/resources/native" }
+    let path = absolute(host.exe("$dir/Lumen Video Helper"))?
+    let cmd = std.sys.argv_command(["node","apps/desktop/main/out/test-video.mjs",path])
+    cmd.timeout_ns = 20000000000
+    host.inherit(move cmd)?
+}

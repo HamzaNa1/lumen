@@ -1,0 +1,39 @@
+namespace net
+
+@repr(C)
+@derive(Copy)
+priv struct InterfaceInfo {
+    name: u64
+    hardware: [u8; 6]
+    internal: i32
+    address: [u8; 28]
+    mask: [u8; 28]
+}
+
+pub struct Interface {
+    name: str
+    address: str
+    tunnel: bool
+}
+
+pub fn interfaces() -> Vec<Interface> needs { Http, std.Unsafe } {
+    let list = 0u64
+    let count = 0i32
+    if Http.interfaces(mut list,mut count) != 0 { return [] }
+    defer Http.free_interfaces(list,count)
+    let entries = std.ffi.Ptr.from_raw<InterfaceInfo>(list)
+    let result: Vec<Interface> = []
+    for i in 0..count {
+        let v = entries.read_at(i.to_u64())
+        if v.internal != 0 { continue }
+        let name = string(v.name) ?? { continue }
+        let host: [u8; 128] = [0;128]
+        if Http.address(v.address,mut host) != 0 { continue }
+        let end = std.bytes.find_byte(host,0,128,0)
+        let address = std.text.from_utf8_slice(host[0..end]) ?? { continue }
+        let tunnel = true
+        for n in 0..6u64 { if v.hardware[n] != 0 { tunnel = false } }
+        result.push(Interface { name,address,tunnel })
+    }
+    result
+}

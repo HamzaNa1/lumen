@@ -1,0 +1,80 @@
+namespace client
+
+test "a saved HTTPS sign-in cannot silently use a plaintext address, even one in a legacy profile" {
+    let v = connections("""
+        {"activeConnectionId":"781588bb-2b9c-426e-b94f-9561629155ae","accounts":[{
+            "connectionId":"781588bb-2b9c-426e-b94f-9561629155ae","serverId":"server","serverLabel":"Shelf",
+            "origin":"http://192.168.10.11:3210","username":"viewer","userId":"f463c743-658b-4efb-95bf-b77ee1fdeb1d",
+            "routes":[{"origin":"https://my.domain.org","scope":"remote","source":"manual"}]}]}
+        """)
+    assert v.accounts.len() == 1
+    let a = v.accounts[0].clone()
+    assert a.serverName == "Shelf"
+    assert a.origin == "https://my.domain.org"
+    assert a.sorted(true).len() == 1 && a.sorted(false).len() == 1
+    assert a.offer("https://127.0.0.1:3211",false)
+    assert a.offer("https://127.0.0.1:3211",true)
+    assert a.sorted(true)[0].source == "manual"
+    a.serverName = "Library"
+    v.put(a)
+    assert v.accounts.len() == 1 && v.accounts[0].serverName == "Library"
+    let text = v.summary(false)
+    assert !text.contains("credentialOrigin") && wire.valid_json(text)
+}
+
+test "saved routes honor manual choices and the active route within each transport tier" {
+    let a = Account {connectionId:"test",serverId:"server",userId:"user",username:"viewer",
+        origin:"http://10.0.0.5:3210",credentialOrigin:"http://10.0.0.5:3210"}
+    for host in ["https://media.example.com","http://192.168.1.50:3210","http://nas.local:3210","http://10.0.0.5:3210",
+        "http://127.0.0.1:3210","https://192.168.1.50:3211","http://100.64.0.5:3210","http://10.8.0.1:3210"] {
+        assert a.offer(host,host.contains("nas.local") || host.contains("media.example.com"))
+    }
+    a.routes[7].scope = "vpn"
+    let ordered = a.sorted(true)
+    let hosts = ["http://127.0.0.1:3210","https://192.168.1.50:3211","http://nas.local:3210","http://10.0.0.5:3210",
+        "http://192.168.1.50:3210","http://100.64.0.5:3210","http://10.8.0.1:3210","https://media.example.com"]
+    assert ordered.len() == hosts.len()
+    for i in 0..ordered.len() { assert ordered[i].origin == hosts[i] }
+    let hidden = "http://172.17.0.2:3210"
+    a.dismissedRoutes.push(hidden.clone())
+    assert !a.offer(hidden,false)
+    assert a.offer(hidden,true)
+    assert a.dismissedRoutes.is_empty()
+    assert a.offer(hidden,false) && a.routes.len() == 9
+    assert a.routes[8].source == "manual"
+    a.credentialOrigin = "https://media.example.com"
+    assert a.sorted(true).len() == 2 && a.sorted(false).len() == 7
+}
+
+test "connection reload retains tunnel classification and drops stale detected addresses" {
+    let own = "https://media.example.com"
+    let record = """
+        {"connectionId":"4376565c-2254-4259-8299-ad384c570da0","serverId":"identity",
+         "username":"viewer","userId":"274a2c25-0296-481a-8aa2-bec49785c325","origin":"http://127.0.0.1:3210",
+         "routes":[{"origin":"http://127.0.0.1:3210","scope":"local","source":"detected"},
+                   {"origin":"https://10.8.0.1","scope":"vpn","source":"detected"},
+                   {"origin":"$own","scope":"remote","source":"manual"}]}
+        """
+    let list = connections("{\"accounts\":[$record]}")
+    assert list.accounts.len() == 1
+    let a = list.accounts[0]
+    assert a.credentialOrigin == own && a.origin == own
+    assert a.sorted(true)[0].scope == "vpn"
+    assert a.sorted(false).is_empty() && a.routes.len() == 2
+}
+
+test "a legacy private sign-in only authenticates on its own plaintext address" {
+    for private in ["http://localhost:3210","http://100.64.0.5:3210"] {
+        let v = connections("""
+            {"accounts":[{"connectionId":"4376565c-2254-4259-8299-ad384c570da0","serverId":"identity",
+             "username":"viewer","userId":"274a2c25-0296-481a-8aa2-bec49785c325","origin":"http://192.168.1.50:3210",
+             "routes":[{"origin":"http://192.168.1.50:3210","scope":"lan","source":"detected"},
+                       {"origin":"http://remote.example.org","scope":"remote","source":"manual"},
+                       {"origin":"$private","scope":"local","source":"manual"}]}]}
+            """)
+        let a = v.accounts[0]
+        assert a.credentialOrigin == private
+        assert a.sorted(true).len() == 1 && a.sorted(true)[0].origin == private
+        assert a.sorted(false).len() == 1 && a.sorted(false)[0].source == "manual"
+    }
+}

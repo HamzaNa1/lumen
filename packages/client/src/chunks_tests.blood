@@ -1,0 +1,44 @@
+namespace client
+
+test "the v1 media index keeps the short tail, rejects truncated data and repairs a partial segment" {
+    let m = chunks(36,4,"")?
+    m.set(0,true)
+    m.set(0,true)
+    m.set(2,true)
+    m.set(7,true)
+    m.set(8,true)
+    assert m.encode() == "hQE="
+    assert m.ranges() == "[[0,4],[8,12],[28,36]]"
+    let n = chunks(34,4,m.encode())?
+    assert n.held == 14 && n.until(29) == 34 && n.until(7) == 7
+    assert n.repair(16,[16,15,2])
+    assert n.ranges() == "[[0,4],[8,12],[32,34]]"
+    assert n.repair(16,[16,16]) && n.held == 8
+    assert !(try chunks(34,4,"AA==")).is_ok()
+    assert segment_name(0) == "seg-000000.bin" && segment_name(324) == "seg-000324.bin"
+}
+
+test "downloads fill both ends then continue near the current reader" {
+    let m = chunks(63,8,"")?
+    let order: Vec<i64> = []
+    for _ in 0..m.count {
+        let next = m.next(40,8,16)
+        m.set(next,true)
+        order.push(next)
+    }
+    assert std.json.encode(order) == "[0,6,7,5,1,2,3,4]"
+    assert m.complete() && m.held == 63 && m.next(0,8,16) == -1
+    m.set(4,false)
+    assert !m.complete() && m.next(0,8,16) == 4 && m.until(0) == 32
+}
+
+test "a proxy must not change the encoding, length or revision of a media range" {
+    let source = MediaSpec {serverId:"",sourceId:"",revision:"\"abc\"",sizeBytes:301}
+    let partial = r#"{"content-range":"bytes 20-219/301"}"#
+    assert valid_range(partial,source,20,220)
+    assert valid_range(wire.overlay(partial,r#"{"content-encoding":"Identity","content-length":"200","etag":"\"abc\""}"#),source,20,220)
+    assert !valid_range(wire.overlay(partial,r#"{"content-encoding":"gzip"}"#),source,20,220)
+    assert !valid_range(wire.overlay(partial,r#"{"content-length":"120"}"#),source,20,220)
+    assert !valid_range(wire.overlay(partial,r#"{"etag":"\"def\""}"#),source,20,220)
+    assert !valid_range(partial,source,21,220)
+}

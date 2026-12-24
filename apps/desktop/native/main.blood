@@ -1,0 +1,148 @@
+namespace video
+
+priv struct Options {
+    size: wire.Texture = wire.Texture { width:1280,height:720 }
+    pid: i64 = 0
+    port: str = ""
+    pattern: bool = false
+    args: Vec<str> = []
+}
+
+priv fn options(args: Vec<str>) -> Options fails { wire.Error } {
+    let o = Options {}
+    for arg in args {
+        if arg == "--lumen-test-pattern" { o.pattern = true; continue }
+        if !arg.starts_with("--") { fail wire.bad("Expected a player option.") }
+        if !arg.starts_with("--lumen-") { o.args.push(arg.clone()); continue }
+        let pair = arg.split_once("=") ?? { fail wire.bad("Expected helper option value.") }
+        match pair.before {
+            "--lumen-width" => o.size.width = wire.control_number(pair.after)?,
+            "--lumen-height" => o.size.height = wire.control_number(pair.after)?,
+            "--lumen-parent-pid" => o.pid = wire.control_number(pair.after)?,
+            "--lumen-port" => o.port = pair.after.clone(),
+            _ => { fail wire.bad("Unknown video helper option.") }
+        }
+    }
+    o.size = wire.texture(o.size.width,o.size.height)?
+    if o.pid <= 0 || o.pid > 4294967295 { fail wire.bad("Invalid parent PID.") }
+    o
+}
+
+priv struct Channel {
+    input: u64 = 0
+    output: u64 = 0
+    parent: u64 = 0
+    pid: i64 = 0
+    reader: u64 = 0
+    wakeup: u64 = 0
+    line: str = ""
+}
+
+@derive(Copy)
+priv struct Slot {
+    size: wire.Texture = wire.Texture {width:0,height:0}
+    texture: u64 = 0
+    handle: u64 = 0
+    framebuffer: u32 = 0
+    bytes: u64 = 0
+}
+
+priv struct Video {
+    renderer: u64 = 0
+    context: u64 = 0
+    device: u64 = 0
+    query: u64 = 0
+    port: u32 = 0
+    slots: Vec<Slot> = []
+}
+
+priv fn consume(mut ch: Channel, mut queue: wire.FrameQueue, bytes: [u8]) fails { wire.Error } {
+    let commands = 0u64
+    for b in bytes {
+        if b == 10 {
+            commands += 1
+            if commands > 64 { fail wire.bad("Video control queue overflow.") }
+            queue.control(ch.line)?
+            ch.line = ""
+            if queue.quit { return }
+        } else {
+            if b < 32 || b > 126 || ch.line.len() >= 128 { fail wire.bad("Invalid video control record.") }
+            ch.line.push_char(std.text.windows_1252_char(b))
+        }
+    }
+}
+
+priv fn start(opts: Options) needs { Core,Sys,Win,Mac,Mpv,Com,std.sys.Clock,std.sys.Fs,std.Unsafe } fails { wire.Error } {
+    let ch = if std.os.target() == std.os.Os.Windows { win_open(opts.pid)? } else { posix_open(opts.pid)? }
+    let lib = if std.os.target() == std.os.Os.Windows { win_library()? } else { posix_library()? }
+    let api = load_api(lib)?
+    let mpv = open_player(api,opts.args)?
+    defer Mpv.destroy(api.terminate,mpv)
+    let wake = Core.wake().raw()
+    Mpv.listen(api.wakeup,mpv,wake,ch.wakeup)
+    defer Mpv.listen(api.wakeup,mpv,0,0)
+    let video = Video {}
+    for _ in 0..wire.FRAME_SLOTS { video.slots.push(Slot {}) }
+    defer {
+        if video.renderer != 0 {
+            Mpv.listen(api.updates,video.renderer,0,0)
+            Mpv.destroy(api.free,video.renderer)
+        }
+        if std.os.target() == std.os.Os.Windows { win_close(video) }
+        else if std.os.target() == std.os.Os.MacOs { mac_close(video) }
+        else { for i in 0..video.slots.len() { close_software(video.slots[i]) } }
+    }
+    if std.os.target() == std.os.Os.Windows { win_init(mut video,api,mpv)? }
+    else if std.os.target() == std.os.Os.MacOs { mac_init(mut video,api,mpv,opts.port)? }
+    else { video.renderer = renderer(api,mpv,c"sw",0,0)? }
+    Mpv.listen(api.updates,video.renderer,wake,ch.wakeup)
+    publish(ch,r#"{"type":"ready"}"#)?
+    let queue = wire.FrameQueue { size:opts.size }
+    let repaint = true
+    let scratch = block(16)?
+    defer Core.free(scratch)
+    loop {
+        if std.os.target() == std.os.Os.Windows { win_read(mut ch,mut queue)? }
+        else { posix_read(mut ch,mut queue)? }
+        if queue.quit || shutdown_requested(api,mpv) { return }
+        let updated = Mpv.update(api.update,video.renderer)&1 != 0
+        if !updated && !queue.resize && !repaint { continue }
+        let .Some(index) = queue.free() else {
+            if updated { render_one(api,video.renderer,13,scratch,[1])? }
+            repaint = true
+            continue
+        }
+        let sequence = queue.issue(index)?
+        let handle = if std.os.target() == std.os.Os.Windows { win_frame(mut video,api,index,queue.size,opts.pattern,scratch)? }
+            else if std.os.target() == std.os.Os.MacOs { mac_frame(mut video,api,index,queue.size,sequence,opts.pattern,scratch)? }
+            else { software_frame(mut video.slots[index],video.renderer,api,queue.size,opts.pattern,scratch)? }
+        if handle == 0 { fail wire.internal("Cannot share the video frame.") }
+        let frame = wire.TextureFrame { sequence,handle:"$handle",size:queue.size }
+        publish(ch,frame.message())?
+        repaint = false
+    }
+}
+
+priv fn run() -> u8 needs { Core,Sys,Win,Mac,Mpv,Com,std.sys.Clock,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.Unsafe } {
+    let args = std.os.args()
+    if !args.is_empty() && !args[0].starts_with("--") { let _ = args.remove(0) ?? "" }
+    try {
+        start(options(args)?)?
+        0u8
+    } catch {
+        wire.Error { message,.. } => {
+            std.sys.Stdio.write_out("{\"type\":\"error\",\"message\":${wire.quote(message)}}\n") ?? ()
+            1u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { Core,Sys,Win,Mac,Mpv,Com,std.sys.Host } {
+            let code = run()
+            if std.os.target() == std.os.Os.Windows { let _ = Win.terminate(Win.current(),code.to_u32()) }
+            code
+        }
+    }
+}

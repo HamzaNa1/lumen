@@ -1,0 +1,141 @@
+namespace net
+
+@derive(Copy)
+pub struct TransferProgress {
+    context: u64
+    callback: std.ffi.CFn<fn(u64,i64,i64,i64,i64) -> i32>
+}
+
+pub struct Fetch {
+    url: str
+    method: str = "GET"
+    body: str = ""
+    headers: Vec<str> = []
+    timeout: u64 = 15000
+    connect_timeout: u64 = 5000
+    limit: u64 = 8388608
+    pin: str = ""
+    progress: Option<TransferProgress> = .None
+}
+
+pub struct Reply {
+    status: i32
+    headers: Vec<str>
+    bytes: std.bytes.Bytes
+}
+
+pub fn Reply.header(reply: Reply, key: str) -> str {
+    let name = std.text.ascii_lower_str(key)
+    for line in reply.headers {
+        let header = line.split_once(":") ?? { continue }
+        if std.text.ascii_lower_str(header.before) == name { return header.after.trim() }
+    }
+    ""
+}
+
+priv struct Collector {
+    limit: u64
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+@c_fn("lumen_collect_bytes")
+pub fn collect(address: u64, size: u64, count: u64, data: u64) -> u64 {
+    provide { Http } {
+        if size != 1 || address == 0 { return 0 }
+        let c = std.hot.box_take<Collector>(data)
+        let at = c.bytes.len()
+        let n = if count > c.limit-at { 0u64 } else { count }
+        if n > 0 {
+            c.bytes.resize(at+n,0)
+            let _ = Http.copy(mut c.bytes.slice_mut(at,at+n),address,n)
+        }
+        std.hot.box_put<Collector>(data,move c)
+        n
+    }
+}
+
+priv fn option(handle: u64, key: i32, value: u64) needs { Http } fails { wire.Error } {
+    if Http.setopt(handle,key,value) != 0 { fail wire.internal("Cannot configure HTTP option $key") }
+}
+
+priv fn set_string(handle: u64, key: i32, value: str) needs { Http } fails { wire.Error } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(value) ?? { fail wire.bad("Invalid HTTP option") }
+        option(handle,key,c.as_ptr())?
+    }
+}
+
+pub fn init_client() needs { Http } fails { wire.Error } {
+    if Http.global_init(3) != 0 { fail wire.internal("Cannot initialize HTTP transport") }
+}
+
+pub fn fetch(request: Fetch) -> Reply needs { Http } fails { wire.Error } {
+    let h = Http.easy_init()
+    if h == 0 { fail wire.internal("Cannot allocate HTTP transport") }
+    let body = std.hot.box_new(Collector { limit: request.limit })
+    let head = std.hot.box_new(Collector { limit: 65536 })
+    errdefer std.hot.box_drop<Collector>(body)
+    errdefer std.hot.box_drop<Collector>(head)
+    let list = 0u64
+    defer { if list != 0 { Http.slist_free(list) } }
+    defer Http.easy_cleanup(h)
+    option(h,99,1)? // CURLOPT_NOSIGNAL
+    if request.progress is .Some(progress) {
+        option(h,10057,progress.context)? // CURLOPT_XFERINFODATA
+        option(h,20219,progress.callback.raw())? // CURLOPT_XFERINFOFUNCTION
+        option(h,43,0)? // CURLOPT_NOPROGRESS
+    }
+    option(h,155,request.timeout)?
+    option(h,156,request.connect_timeout)?
+    option(h,30117,request.limit)?
+    option(h,20011,Http.collect().raw())?
+    option(h,20079,Http.collect().raw())?
+    option(h,10001,body)?
+    option(h,10029,head)?
+    set_string(h,10318,"http,https")?
+    set_string(h,10002,request.url)?
+    set_string(h,10018,"Lumen/${wire.SERVER_VERSION}")?
+    set_string(h,10036,request.method)?
+    if request.method == "HEAD" { option(h,44,1)? }
+    if !request.pin.is_empty() {
+        if !request.url.starts_with("https://") || !request.pin.starts_with("sha256//") { fail wire.bad("Invalid TLS pin") }
+        set_string(h,10230,request.pin)?
+        // A pinned, self-signed LAN server is identified by its public key across address changes.
+        option(h,64,0)?
+        option(h,81,0)?
+    }
+    if !request.body.is_empty() {
+        option(h,30120,request.body.len())?
+        set_string(h,10165,request.body)?
+    }
+    provide { std.mem.Arena } {
+        for line in request.headers {
+            if line.contains("\n") || line.contains("\r") { fail wire.bad("Invalid HTTP header") }
+            let c = std.ffi.CStr.from_str(line) ?? { fail wire.bad("Invalid HTTP header") }
+            let next = Http.slist_append(list,c)
+            if next == 0 { fail wire.internal("Cannot allocate request headers") }
+            list = next
+        }
+    }
+    if list != 0 { option(h,10023,list)? }
+    let result = Http.perform(h)
+    if result == 42 { fail wire.Error {status:503,message:"HTTP transfer cancelled",code:"cancelled"} }
+    if result != 0 { fail wire.Error { status: 503,message: "HTTP transfer failed ($result)",code: "network" } }
+    let raw = std.hot.box_take<Collector>(head)
+    let lines = raw.bytes.to_str() ?? ""
+    std.hot.box_put<Collector>(head,move raw)
+    let status = 0i32
+    let headers: Vec<str> = []
+    for line in lines.split("\r\n") {
+        if line.starts_with("HTTP/") {
+            let parts = line.split(" ")
+            if parts.len() < 2 { fail wire.bad("Invalid HTTP response") }
+            status = std.num.parse_i32(parts[1]) ?? 0
+            headers = []
+        } else if line.contains(":") { headers.push(line.clone()) }
+    }
+    if status < 100 || status > 599 { fail wire.bad("Invalid HTTP status") }
+    std.hot.box_drop<Collector>(head)
+    let value = std.hot.box_into_inner<Collector>(body)
+    Reply { status,headers,bytes: value.bytes }
+}

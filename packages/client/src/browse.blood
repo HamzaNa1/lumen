@@ -1,0 +1,45 @@
+namespace client
+
+@derive(std.Json)
+pub struct Browse {
+    sort: str = "title"
+    direction: str = "asc"
+    watch: str = "all"
+    genre: str = ""
+    availability: str = "all"
+}
+
+pub fn browse(value: str, music: bool) -> Browse {
+    let v = std.json.decode<Browse>(value) ?? { return Browse {} }
+    if !wire.one_of(v.sort,["title","added","year","rating"]) || !wire.one_of(v.direction,["asc","desc"]) ||
+        !wire.one_of(v.watch,["all","unwatched"]) || !wire.one_of(v.availability,["all","available","unavailable"]) ||
+        v.genre.len() > 1024 { return Browse {} }
+    if music {
+        v.watch = "all"
+        v.genre = ""
+        if v.sort != "added" { v.sort = "title" }
+    }
+    v
+}
+
+pub fn Browse.query(b: Browse) -> str {
+    let genre = if b.genre.is_empty() { "" } else { "&genre=${wire.component(b.genre)}" }
+    "&sort=${b.sort}&direction=${b.direction}&watch=${b.watch}&availability=${b.availability}$genre"
+}
+
+pub fn Browse.filtered(b: Browse) -> bool { !b.genre.is_empty() || b.watch != "all" || b.availability != "all" }
+
+pub fn page_path(item: str) -> str {
+    let id = wire.text(item,"id")
+    let kind = wire.text(item,"kind")
+    if !wire.uuid(id) { return "/library" }
+    if wire.one_of(kind,["episode","show","season"]) { "/$kind/$id" } else { "/item/$id" }
+}
+
+pub fn append_page(previous: str, next: str) -> str {
+    let combined = Listing {}
+    combined.add(previous)
+    if combined.items.is_empty() { return next.clone() }
+    combined.add(next)
+    "{\"items\":${wire.array(combined.items)},\"nextCursor\":${wire.nullable(combined.cursor)},\"genres\":${wire.field(previous,"genres")}}"
+}

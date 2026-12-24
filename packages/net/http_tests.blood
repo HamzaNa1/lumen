@@ -1,0 +1,8 @@
+namespace net
+
+test "request target and query components decode exactly once" {
+    let r = Request { conn: 0, method: "GET", path: "/", parts: [], query: "q=one+two%26three&after=%2520", peer: "", tls: false, length: -1 }
+    assert r.param("q") == "one two&three"
+    assert r.param("after") == "%20"
+    assert r.param("limit") == ""
+}

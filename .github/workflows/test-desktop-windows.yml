@@ -9,23 +9,32 @@ concurrency:
   group: test-desktop-windows-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  windows:
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      artifact: windows-canary
   installer:
+    needs: windows
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/windows-playback
-      - name: Package test installers
-        shell: pwsh
-        run: |
-          $baseVersion = (Get-Content apps/desktop/package.json | ConvertFrom-Json).version.Split('-')[0].Split('.')
-          $patch = [int]$baseVersion[2] + 1
-          $version = "$($baseVersion[0]).$($baseVersion[1]).$patch-fullscreen.${{ github.run_id }}"
-          bun run --cwd apps/desktop package --win --x64 "--config.extraMetadata.version=$version"
-          if ($LASTEXITCODE -ne 0) { throw "Installer packaging failed" }
-          "Version: $version`nCommit: ${{ github.sha }}`nBranch: ${{ github.ref_name }}" | Set-Content apps/desktop/release/build-info.txt
-          Get-ChildItem apps/desktop/release/*.exe | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content apps/desktop/release/SHA256SUMS.txt
-          Get-Content apps/desktop/release/build-info.txt >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-canary
+      - uses: ./.github/actions/e2e-runtime
+        with:
+          native: 'true'
+          browsers: chromium
+      - run: out/lumen-build test source native --no-build --all
+      - uses: ./.github/actions/e2e-artifacts
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-canary
+      - run: out/lumen-build ci test-installers
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-windows-test-${{ github.sha }}

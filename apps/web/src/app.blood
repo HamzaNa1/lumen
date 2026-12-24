@@ -1,0 +1,12 @@
+namespace web
+
+@export("mount")
+pub fn mount() -> u64 {
+    provide { js.Host } { app.mount() }
+}
+
+@export("dispatch")
+pub fn dispatch(state: u64, tag: u32, context: u32, args: u32) {
+    if state == 0 { return }
+    provide { js.Host } { app.dispatch(state,tag,context,js.Value { id: args }) }
+}

@@ -1,0 +1,109 @@
+namespace server
+
+priv fn elapsed_ms(start:u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now()-start).to_f64()/1000000.0 }
+
+priv fn settle_benchmark(conn:db.Connection) needs { db.Native,std.sys.Clock } fails { wire.Error } {
+    let now = clock_ms()
+    conn.script("""
+        UPDATE scan_jobs SET status='succeeded',locked_at_ms=NULL,locked_by=NULL,started_at_ms=max(available_at_ms,$now),
+        finished_at_ms=max(available_at_ms,$now) WHERE status IN ('queued','running');
+        UPDATE scan_runs SET status='succeeded',finished_at_ms=max(created_at_ms,coalesce(started_at_ms,0),$now),
+        started_at_ms=coalesce(started_at_ms,created_at_ms) WHERE status IN ('queued','running');
+    """)?
+}
+
+priv fn synthetic(conn:db.Connection, root:str, count:u64) -> (f64,f64) needs { net.Http,db.Native,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    std.sys.Fs.make_dir_all(root) ?? { fail wire.internal("Cannot create the synthetic library.") }
+    for i in 0..count {
+        std.sys.Fs.write_atomic("$root/$i.mp4","media") ?? { fail wire.internal("Cannot create benchmark media.") }
+    }
+    conn.script("""
+        INSERT INTO libraries(id,name,slug) VALUES('library','Benchmark','benchmark');
+        INSERT INTO library_profiles(library_id,kind) VALUES('library','movies');
+    """)?
+    conn.run("INSERT INTO library_roots(id,library_id,path) VALUES('root','library',?)",[root.clone()])?
+    conn.run("INSERT INTO library_root_states(root_id,library_id,canonical_path,canonical_key,updated_at_ms) VALUES('root','library',?1,?1,1)",[root.clone()])?
+    let start = std.sys.Clock.now()
+    let plan = prepare(conn,"library",false,false,ScanBudget {})?
+    let apply = std.sys.Clock.now()
+    if !apply_plan(conn,"library",plan,db.Row.empty(),clock_ms(),ScanBudget {})? { fail wire.bad("Unexpected library revision conflict.") }
+    let duration = elapsed_ms(apply)
+    let total = elapsed_ms(start)
+    let imported = conn.one("SELECT count(*) AS n FROM media_sources",[])?.int("n")
+    if imported != count.to_i64() { fail wire.bad("Expected $count sources and found $imported.") }
+    // Complete fixture ingest at the durable boundary so the measured checks do not time probing.
+    conn.script("""
+        UPDATE media_sources SET content_fingerprint='benchmark';
+        INSERT INTO catalog_items(id,library_id,kind,title,sort_title,added_at_ms,updated_at_ms)
+            SELECT id,library_id,'movie',id,id,1,1 FROM media_sources;
+        INSERT INTO catalog_item_sources(item_id,source_id,is_primary) SELECT id,id,1 FROM media_sources;
+    """)?
+    (total,duration)
+}
+
+priv fn benchmark_snapshot(conn:db.Connection) -> (i64,i64) needs { db.Native } fails { wire.Error } {
+    let version = conn.one("PRAGMA data_version",[])?.int("data_version")
+    let runs = conn.one("SELECT count(*) AS n FROM scan_runs",[])?.int("n")
+    (version,runs)
+}
+
+pub fn scan_timings() needs { net.Http,db.Native,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Stdio } fails { wire.Error } {
+    let existing = std.sys.Env.var("LUMEN_BENCH_DATABASE") ?? ""
+    let total = std.sys.Env.var("LUMEN_BENCH_FILES") ?? "20000"
+    let count = std.num.parse_u64(total) ?? { fail wire.bad("Expected a file count.") }
+    if count == 0 || count > 1000000 { fail wire.bad("Choose 1 to 1000000 files.") }
+    let dir = std.path.join(std.sys.temp_dir(),"lumen-bench-${db.uuid()?}")
+    std.sys.Fs.make_dir_all(dir) ?? { fail wire.internal("Cannot create a benchmark directory.") }
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let path = "$dir/catalog.sqlite"
+    if !existing.is_empty() {
+        let source = db.read_only(existing)?
+        defer source.close()
+        source.backup(path)?
+    }
+    let start = std.sys.Clock.now()
+    let conn = db.open(path,true)?
+    defer conn.close()
+    let opened = elapsed_ms(start)
+    let migrate = std.sys.Clock.now()
+    let applied = conn.migrate("packages/database/drizzle")?
+    let migrated = elapsed_ms(migrate)
+    let validate = std.sys.Clock.now()
+    let checked = conn.validate(clock_ms()) {}?
+    let validated = elapsed_ms(validate)
+    let elapsed = elapsed_ms(start)
+    let files = "null"
+    let first = "null"
+    let write = "null"
+    if existing.is_empty() {
+        let (import_ms,apply_ms) = synthetic(conn,"$dir/media",count)?
+        files = "$count"
+        first = "$import_ms"
+        write = "$apply_ms"
+    }
+    settle_benchmark(conn)?
+    let observer = db.read_only(path)?
+    defer observer.close()
+    let samples:Vec<str> = []
+    for i in 0..4 {
+        let (v0,r0) = benchmark_snapshot(observer)?
+        let begin = std.sys.Clock.now()
+        check_libraries(conn,db.Row.empty(),clock_ms(),ScanBudget {})?
+        let duration = elapsed_ms(begin)
+        let (v1,r1) = benchmark_snapshot(observer)?
+        samples.push("""
+            {"iteration":$i,"elapsedMs":$duration,"runsStarted":${r1-r0},"dataVersionBefore":{"data_version":$v0},
+            "dataVersionAfter":{"data_version":$v1},"runsBefore":{"count":$r0},"runsAfter":{"count":$r1}}
+            """)
+        if i == 0 && !existing.is_empty() { settle_benchmark(conn)? }
+        if existing.is_empty() && r1 != r0 { fail wire.internal("A check produced a phantom change.") }
+    }
+    let validation = if checked { "completed" } else { "skipped" }
+    let output = """
+        {"implementation":"reconciler","syntheticFiles":$files,"startupMs":$elapsed,
+        "startup":[{"type":"open_started"},{"type":"open_completed","durationMs":$opened},{"type":"migrations_started"},
+        {"type":"migrations_completed","applied":$applied,"durationMs":$migrated},{"type":"foreign_key_check_$validation","durationMs":$validated}],
+        "firstImportMs":$first,"applyMs":$write,"samples":${wire.array(samples)}}
+        """
+    std.sys.Stdio.write_out("$output\n") ?? { fail wire.internal("Cannot write benchmark results.") }
+}

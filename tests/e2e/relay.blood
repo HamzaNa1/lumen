@@ -1,0 +1,577 @@
+namespace qa
+
+priv struct Relay {
+    upstream:u16
+    route:str
+    plan:str = "{}"
+    media_epoch:u64 = 0
+    watch_epoch:u64 = 0
+    all_epoch:u64 = 0
+    sent:u64 = 0
+    allowance:i64 = -1
+    rtt_ns:u64 = 0
+    kbps:u64 = 0
+    free_at:u64 = 0
+    now:u64 = 0
+    wall_ms:i64 = 0
+    ranges:Vec<u64> = []
+    requests:Vec<str> = []
+    credentials:Vec<str> = []
+    active:i64 = 0
+    held:i64 = 0
+    sockets:i64 = 0
+    watches:i64 = 0
+    pongs:i64 = 0
+    creates:i64 = 0
+    quiet:bool = false
+    interrupt_hello:bool = false
+    pauses:i64 = 0
+    leaves:i64 = 0
+    joins:i64 = 0
+    reverse_at:i64 = -1
+    staged:bool = false
+    swapped:bool = false
+    exclude:Vec<str> = []
+}
+
+priv struct Flow {
+    front:std.os.Fd
+    back:Option<std.os.Fd> = .None
+    request:std.bytes.Bytes = std.bytes.Bytes.new()
+    response:std.bytes.Bytes = std.bytes.Bytes.new()
+    method:str = ""
+    path:str = ""
+    media:bool = false
+    websocket:bool = false
+    ordinal:i64 = 1
+    remove_path:str = ""
+    client_header:u64 = 0
+    client_frames:std.bytes.Bytes = std.bytes.Bytes.new()
+    server_frames:std.bytes.Bytes = std.bytes.Bytes.new()
+    saved_state:std.bytes.Bytes = std.bytes.Bytes.new()
+    closing:bool = false
+    held:bool = false
+    open_at:u64 = 0
+    ready_at:u64 = 0
+    scheduled:u64 = 0
+    response_ready:bool = false
+    header_left:u64 = 0
+    written:u64 = 0
+    start:u64 = 0
+    end:u64 = 9007199254740991
+    epoch:u64 = 0
+    all_epoch:u64 = 0
+}
+
+priv fn cancel_flow(move f:Flow) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move f.front)
+    if (move f.back) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn close_flows(move flows:Vec<Flow>) needs { std.sys.Net } {
+    loop {
+        match move flows.into_empty() {
+            .Ok(()) => break,
+            .Err(rest) => {
+                flows = move rest
+                if (try flows.pop()) is .Ok(f) { cancel_flow(move f) }
+            }
+        }
+    }
+}
+
+priv fn http_field(header:str, name:str) -> str {
+    for line in header.split("\r\n") {
+        let pair = line.split_once(":") ?? { continue }
+        if std.text.ascii_lower_str(pair.before) == name { return pair.after.trim() }
+    }
+    ""
+}
+
+priv fn closed_header(header:str) -> str {
+    let lines = ""
+    for line in header.split("\r\n") {
+        if line.is_empty() || std.text.ascii_lower_str(line).starts_with("connection:") { continue }
+        lines.push(line)
+        lines.push("\r\n")
+    }
+    lines.push("Connection: close\r\n\r\n")
+    lines
+}
+
+priv fn replace_header(mut data:std.bytes.Bytes, before:u64, header:str) {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(header)
+    bytes.push_bytes(data.view_range(before,data.len()))
+    data = move bytes
+}
+
+priv fn header_block(bytes:std.bytes.Bytes) -> str fails { wire.Error } {
+    let end = std.bytes.find(bytes.view_of(),0,bytes.len(),"\r\n\r\n")
+    check(end <= 131072,"Request header too large.")?
+    if end == bytes.len() { return "" }
+    std.text.from_utf8_slice(bytes.view_range(0,end+4)) ?? { fail wire.bad("Invalid HTTP header.") }
+}
+
+priv fn relay_reply(mut f:Flow, status:i64, body:str, headers:str) {
+    f.response.clear()
+    let prefix = "HTTP/1.1 $status Fixture\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n"
+    f.response.push_str(prefix)
+    for name in wire.fields(headers) {
+        f.response.push_str("$name: ${wire.text(headers,name)}\r\n")
+    }
+    if !wire.has(headers,"Content-Type") { f.response.push_str("Content-Type: application/json\r\n") }
+    f.response.push_str("\r\n")
+    f.response.push_str(body)
+    f.response_ready = true
+    f.closing = true
+}
+
+priv fn control_request(mut s:Relay, mut f:Flow, header:str) fails { wire.Error } {
+    let cmd = std.enc.base64_decode_vec(http_field(header,"x-plan"),.UrlNoPad) ?? { fail wire.bad("Missing network plan.") }
+    let changes = std.text.from_utf8_slice(cmd) ?? { fail wire.bad("Bad network plan.") }
+    if wire.flag(changes,"reset") { s.sent = 0; s.ranges.clear(); s.requests.clear() }
+    if wire.flag(changes,"breakMedia") { s.media_epoch += 1 }
+    if wire.flag(changes,"interruptHello") { s.interrupt_hello = true }
+    if wire.has(changes,"reverseStatesAt") { s.reverse_at = wire.number(changes,"reverseStatesAt",10000)? }
+    if wire.flag(changes,"breakWatch") { s.watch_epoch += 1 }
+    if wire.flag(changes,"disconnect") { s.all_epoch += 1 }
+    if wire.has(changes,"upstream") { s.upstream = wire.number(changes,"upstream",65535)?.to_u16() }
+    if wire.has(changes,"rttMs") { s.rtt_ns = wire.number(changes,"rttMs",60000)?.to_u64() * 1000000 }
+    if wire.has(changes,"kbps") { s.kbps = wire.number(changes,"kbps",100000000)?.to_u64() }
+    if wire.has(changes,"allowance") { s.allowance = wire.integer(changes,"allowance") }
+    if wire.has(changes,"pauseWatch") { s.quiet = wire.flag(changes,"pauseWatch") }
+    if wire.has(changes,"block") { s.exclude = wire.elements(wire.field(changes,"block")) }
+    s.plan = wire.overlay(s.plan,changes)
+    let value = """
+        {"sent":${s.sent},"active":${s.active},"held":${s.held},"sockets":${s.sockets},"watches":${s.watches},
+        "pauses":${s.pauses},"leaves":${s.leaves},"joins":${s.joins},"staged":${s.staged},"swapped":${s.swapped},
+        "pongs":${s.pongs},"creates":${s.creates},"ranges":${std.json.encode(s.ranges)},"requests":${wire.array(s.requests)}}
+        """
+    relay_reply(mut f,200,value,"{}")
+    f.all_epoch = s.all_epoch
+}
+
+priv fn matches_request(f:Flow, rule:str) -> bool {
+    if wire.has(rule,"ordinal") && wire.integer(rule,"ordinal") != f.ordinal { return false }
+    if wire.has(rule,"method") && wire.text(rule,"method") != f.method { return false }
+    if wire.has(rule,"path") && wire.text(rule,"path") != f.path { return false }
+    if wire.has(rule,"prefix") && !f.path.starts_with(wire.text(rule,"prefix")) { return false }
+    if wire.has(rule,"contains") && !f.path.contains(wire.text(rule,"contains")) { return false }
+    if wire.has(rule,"suffix") && !f.path.ends_with(wire.text(rule,"suffix")) { return false }
+    if wire.has(rule,"minEnd") && f.end.to_i64() < wire.integer(rule,"minEnd") { return false }
+    if wire.has(rule,"minStart") && f.start.to_i64() < wire.integer(rule,"minStart") { return false }
+    if wire.has(rule,"maxStart") && f.start.to_i64() > wire.integer(rule,"maxStart") { return false }
+    true
+}
+
+priv fn may_open(s:Relay, mut f:Flow) -> bool fails { wire.Error } {
+    if wire.flag(s.plan,"offline") || (f.websocket && wire.flag(s.plan,"watchOffline")) { fail wire.bad("Offline.") }
+    for rule in wire.elements(wire.field(s.plan,"rules")) {
+        if !matches_request(f,rule) { continue }
+        match wire.text(rule,"action") {
+            "hold" => { f.held = true; return false },
+            "omit" => { f.remove_path = wire.text(rule,"remove"); return true },
+            "drop" => fail wire.bad("Connection dropped."),
+            "respond" => {
+                relay_reply(mut f,wire.integer(rule,"code"),wire.text(rule,"body"),wire.field(rule,"headers"))
+                return false
+            },
+            _ => {}
+        }
+    }
+    true
+}
+
+priv fn read_request(mut s:Relay, mut f:Flow) needs { std.sys.Net } fails { wire.Error } {
+    if f.path.is_empty() {
+        let header = header_block(f.request)?
+        if header.is_empty() { return }
+        f.path = request_target(header)
+        if f.path == s.route { control_request(mut s,mut f,header)?; return }
+        f.open_at = s.now+s.rtt_ns
+        let method = header.split_once(" ") ?? { fail wire.bad("Missing request method.") }
+        f.method = method.before.clone()
+        f.websocket = std.text.ascii_lower_str(http_field(header,"upgrade")) == "websocket"
+        f.media = f.path.starts_with("/api/v1/media/")
+        let range = http_field(header,"range")
+        if f.websocket { f.epoch = s.watch_epoch; f.client_header = header.len(); s.watches += 1 }
+        else { replace_header(mut f.request,header.len(),closed_header(header)) }
+        if f.media {
+            let from = range.strip_prefix("bytes=") ?? ""
+            if (try from.split_once("-")) is .Ok(bytes) {
+                f.start = std.num.parse_u64(bytes.before) ?? 0
+                f.end = std.num.parse_u64(bytes.after) ?? f.end
+            }
+            f.epoch = s.media_epoch
+            s.ranges.push(f.start)
+        }
+        let authorization = http_field(header,"authorization")
+        let auth = !authorization.is_empty()
+        let actor = 0u64
+        if auth {
+            if !s.credentials.contains(authorization) && s.credentials.len() < 32 { s.credentials.push(authorization.clone()) }
+            if s.credentials.find_index(|v| v == authorization) is .Some(i) { actor = i+1 }
+        }
+        if !wire.field(s.plan,"rules").is_empty() {
+            for previous in s.requests {
+                if wire.text(previous,"method") == f.method && wire.text(previous,"path") == f.path { f.ordinal += 1 }
+            }
+        }
+        if s.requests.len() == 768 { let _ = try s.requests.remove(0) }
+        s.requests.push("""
+            {"method":${wire.quote(f.method)},"path":${wire.quote(f.path)},"authorized":$auth,"actor":$actor,"atMs":${s.wall_ms},"range":${wire.quote(range)}}
+            """)
+    }
+    f.held = f.open_at > s.now
+    if f.held { return }
+    if !may_open(s,mut f)? { return }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.upstream),std.sys.poll_timespec(.Some(2000000000))) ?? {
+        relay_reply(mut f,502,"{}","{}")
+        return
+    }
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd,true) ?? { fail wire.bad("Cannot relay request.") }
+    let previous = std.mem.replace(mut f.back,.Some(move fd))
+    if (move previous) is .Some(stale) { std.sys.Net.close_quiet(move stale) }
+}
+
+priv fn available_count(s:Relay, f:Flow) -> u64 {
+    if !f.response_ready { return 0 }
+    let count = f.response.len()
+    if f.closing && f.back is .None { return count }
+    if f.websocket && s.quiet { return f.header_left }
+    if !f.media { return count }
+    if s.allowance >= 0 {
+        let max_bytes = s.allowance.to_u64()
+        if max_bytes <= s.sent { return f.header_left }
+        let available = max_bytes-s.sent+f.header_left
+        if available < count { count = available }
+    }
+    for rule in s.exclude {
+        if !matches_request(f,rule) { continue }
+        let after = wire.integer(rule,"after").to_u64()
+        if wire.has(rule,"untilByte") {
+            let boundary = wire.integer(rule,"untilByte").to_u64()
+            if f.start >= boundary { return f.header_left }
+            after = boundary-f.start
+        }
+        if after <= f.written { return f.header_left }
+        let available = after-f.written+f.header_left
+        if available < count { count = available }
+    }
+    count
+}
+
+priv fn ready_count(s:Relay, f:Flow) -> u64 {
+    let count = available_count(s,f)
+    if s.kbps == 0 || f.path == s.route { return count }
+    if s.now < f.ready_at { return 0 }
+    if f.scheduled < count { f.scheduled } else { count }
+}
+
+// Reserve bytes across all connections before enabling writability on a shaped link.
+priv fn reserve_packets(mut s:Relay, mut flows:Vec<Flow>) {
+    if s.kbps == 0 { return }
+    for f in mut flows {
+        if f.path == s.route || f.scheduled > 0 { continue }
+        let count = available_count(s,f)
+        if count == 0 { continue }
+        f.scheduled = if count > 32768 { 32768 } else { count }
+        if s.free_at < s.now { s.free_at = s.now }
+        s.free_at += (f.scheduled*8000000+s.kbps-1)/s.kbps
+        f.ready_at = s.free_at
+    }
+}
+
+priv fn receive_data(fd:std.os.Fd, mut bytes:std.bytes.Bytes) -> bool needs { std.sys.Net } fails { wire.Error } {
+    match (try std.sys.Net.recv_upto(fd,mut bytes,65536)) {
+        .Ok(n) => n > 0,
+        .Err(reason) => {
+            if reason.kind == .WouldBlock { return true }
+            fail wire.bad("Disconnected.")
+        }
+    }
+}
+
+priv fn pump_response(mut s:Relay, mut f:Flow) needs { std.sys.Net } fails { wire.Error } {
+    let count = ready_count(s,f)
+    if count == 0 { return }
+    let n = 0u64
+    match (try std.sys.Net.send_vectored2(f.front,f.response.view_range(0,count),"")) {
+        .Ok(sent) => n = sent,
+        .Err(reason) => {
+            if reason.kind == .WouldBlock { return }
+            fail wire.bad("Viewer disconnected.")
+        }
+    }
+    if n < f.scheduled { f.scheduled -= n } else { f.scheduled = 0 }
+    f.response.consume(n)
+    if n <= f.header_left { f.header_left -= n; return }
+    let written = n-f.header_left
+    f.header_left = 0
+    f.written += written
+    if f.media && f.back is .Some(_) { s.sent += written }
+}
+
+priv fn filter_input(f:Flow, header:str) -> Option<str> fails { wire.Error } {
+    let bytes = f.response
+    let pos = header.len()
+    let limit = bytes.len()
+    check(limit < 524288,"Upstream response exceeded the filter buffer.")?
+    if std.text.ascii_lower_str(http_field(header,"transfer-encoding")) == "chunked" {
+        let data = std.bytes.Bytes.new()
+        loop {
+            let at = std.bytes.find(bytes.view_of(),pos,limit,"\r\n")
+            if at == limit { return .None }
+            let size = std.text.from_utf8_slice(bytes.view_range(pos,at)) ?? { fail wire.bad("Invalid chunk.") }
+            let count = std.num.parse_u64_radix(size,16) ?? { fail wire.bad("Invalid chunk size.") }
+            check(count <= 262144-data.len(),"JSON filter exceeded the fixture limit.")?
+            pos = at+2
+            if pos+count+2 > limit { return .None }
+            if count == 0 { return .Some(std.text.from_utf8_slice(data.view_of()) ?? { fail wire.bad("Expected UTF-8.") }) }
+            data.push_bytes(bytes.view_range(pos,pos+count))
+            pos += count+2
+        }
+    }
+    let count = std.num.parse_u64(http_field(header,"content-length")) ?? {
+        if !f.closing { return .None }
+        limit-pos
+    }
+    check(count <= 262144,"JSON filter exceeded the fixture limit.")?
+    if limit < pos+count { return .None }
+    .Some(std.text.from_utf8_slice(bytes.view_range(pos,pos+count)) ?? { fail wire.bad("Expected UTF-8.") })
+}
+
+priv fn filtered_response(mut f:Flow, header:str) fails { wire.Error } {
+    let code = std.num.parse_i64(header[9..12]) ?? { fail wire.bad("Invalid upstream status.") }
+    let .Some(json) = filter_input(f,header)? else {
+        check(!f.closing,"Truncated upstream response.")?
+        return
+    }
+    check(wire.valid_json(json),"Non-JSON filter input.")?
+    let path = f.remove_path.split_once(".") ?? { fail wire.bad("Missing nested response field.") }
+    let nested = wire.field(json,path.before)
+    let data = omit(nested,[path.after.clone()])
+    let changed = wire.overlay(json,"{${wire.quote(path.before)}:$data}")
+    relay_reply(mut f,code,changed,"{}")
+}
+
+priv fn update_flow(mut s:Relay, mut f:Flow, front:bool, event:std.sys.PollEvent) needs { std.sys.Net } fails { wire.Error } {
+    if front {
+        if event.readable || event.hangup || event.error {
+            check(receive_data(f.front,mut f.request)?,"Viewer disconnected.")?
+            if f.path.is_empty() { read_request(mut s,mut f)? }
+        }
+        if event.writable { pump_response(mut s,mut f)? }
+    } else {
+        let .Some(fd) = f.back else { return }
+        if event.writable && !f.request.is_empty() {
+            match (try std.sys.Net.send_from(fd,f.request,0)) {
+                .Ok(n) => {
+                    if f.websocket && n > f.client_header {
+                        f.client_frames.push_bytes(f.request.view_range(f.client_header,n))
+                        inspect_commands(mut s,mut f.client_frames)?
+                        f.client_header = 0
+                    } else if f.websocket { f.client_header -= n }
+                    f.request.consume(n)
+                },
+                .Err(reason) => { if reason.kind != .WouldBlock { fail wire.bad("Server closed the connection.") } }
+            }
+        }
+        if event.readable || event.hangup || event.error {
+            if f.websocket && f.response_ready {
+                if !receive_data(fd,mut f.server_frames)? { f.closing = true }
+                forward_watch(mut s,mut f)?
+                return
+            }
+            if !receive_data(fd,mut f.response)? { f.closing = true }
+            if !f.response_ready {
+                let header = header_block(f.response)?
+                if !header.is_empty() {
+                    if !f.remove_path.is_empty() {
+                        check(header.len() >= 12,"Invalid upstream reply.")?
+                        filtered_response(mut f,header)?
+                        return
+                    }
+                    if f.websocket {
+                        check(header.starts_with("HTTP/1.1 101"),"Watch upgrade failed.")?
+                        f.server_frames.push_bytes(f.response.view_range(header.len(),f.response.len()))
+                        f.response.clear()
+                        f.response.push_bytes(header)
+                        f.header_left = header.len()
+                        f.response_ready = true
+                        forward_watch(mut s,mut f)?
+                        return
+                    }
+                    let rewritten = closed_header(header)
+                    replace_header(mut f.response,header.len(),rewritten)
+                    f.header_left = rewritten.len()
+                    f.response_ready = true
+                }
+            }
+        }
+    }
+}
+
+priv fn relay_interest(mut poll:std.sys.Poller, fd:std.os.Fd, token:u64, read:bool, write:bool) needs { std.sys.Poll } fails { wire.Error } {
+    if !read && !write { return }
+    let interest = std.sys.Interest.empty()
+    if read { interest = interest.with(.Readable) }
+    if write { interest = interest.with(.Writable) }
+    std.sys.Poll.register_fd(mut poll,fd.borrow(),std.sys.Token {raw:token},interest) ?? { fail wire.bad("Cannot register a test connection.") }
+}
+
+priv fn ready_flows(listener:std.os.Fd, flows:Vec<Flow>, state:Relay) -> Vec<std.sys.PollEvent> needs { std.sys.Poll } fails { wire.Error } {
+    let poll = std.sys.Poll.open() ?? { fail wire.bad("Cannot watch test connections.") }
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    relay_interest(mut poll,listener,0,true,false)?
+    let deadline = 0u64
+    for i in 0..flows.len() {
+        let f = flows[i]
+        for at in [f.open_at,f.ready_at] {
+            if at > state.now && (deadline == 0 || at < deadline) { deadline = at }
+        }
+        let id = (i+1)*2
+        relay_interest(mut poll,f.front,id,f.request.len() < 524288,ready_count(state,f)>0)?
+        if !f.closing && f.back is .Some(fd) {
+            relay_interest(mut poll,fd,id+1,f.response.len() < 524288,!f.request.is_empty())?
+        }
+    }
+    let events:Vec<std.sys.PollEvent> = []
+    let remaining:Option<u64> = if deadline == 0 { .None } else { .Some(deadline-state.now) }
+    let _ = std.sys.Poll.wait(mut poll,mut events,remaining) ?? { fail wire.bad("Test connection poll failed.") }
+    events
+}
+
+priv fn refresh_flows(mut s:Relay, mut flows:Vec<Flow>) needs { std.sys.Net } {
+    let i = flows.len()
+    s.active = 0
+    s.held = 0
+    s.sockets = 0
+    while i > 0 {
+        i -= 1
+        let remove = false
+        {
+            let f = flows[i]
+            remove = (f.closing && (f.response.is_empty() || !f.response_ready)) || f.all_epoch != s.all_epoch ||
+                (f.media && f.epoch != s.media_epoch) || (f.websocket && f.epoch != s.watch_epoch)
+        }
+        if !remove && flows[i].held { if (try read_request(mut s,mut flows[i])) is .Err(_) { remove = true } }
+        if remove {
+            if (try flows.swap_remove(i)) is .Ok(f) { cancel_flow(move f) }
+        } else {
+            if flows[i].held { s.held += 1 }
+            if flows[i].media { s.active += 1 }
+            if flows[i].websocket { s.sockets += 1 }
+        }
+    }
+}
+
+priv fn relay_all(listener:std.os.Fd, directory:str, upstream:u16) needs { std.sys.Poll,std.sys.Net,std.sys.Clock } fails { wire.Error } {
+    let s = Relay {upstream,route:"/control/${test_key(directory)}"}
+    let flows:Vec<Flow> = []
+    defer close_flows(move flows)
+    loop {
+        s.now = std.sys.Clock.now()
+        refresh_flows(mut s,mut flows)
+        reserve_packets(mut s,mut flows)
+        let events = ready_flows(listener,flows,s)?
+        s.now = std.sys.Clock.now()
+        s.wall_ms = std.sys.Clock.wall().ns/1000000
+        for event in events {
+            let id = event.token.raw
+            if id == 0 {
+                let fd = std.sys.Net.accept_nonblocking(listener) ?? { return }
+                if flows.len() >= 128 { std.sys.Net.close_quiet(move fd); continue }
+                flows.push(Flow {front:move fd,all_epoch:s.all_epoch})
+                continue
+            }
+            let i = id/2-1
+            if (try update_flow(mut s,mut flows[i],id%2 == 0,event)) is .Err(_) {
+                flows[i].closing = true
+                flows[i].response.clear()
+            }
+        }
+    }
+}
+
+priv struct RelayFrame {
+    size:u64
+    text:str
+}
+
+priv fn relay_frame(stream:std.bytes.Bytes, masked:bool) -> Option<RelayFrame> fails { wire.Error } {
+    if stream.len() < 2 { return .None }
+    let n = (stream.byte(1) & 127).to_u64()
+    let offset = 2u64
+    if n == 126 {
+        if stream.len() < 4 { return .None }
+        n = std.bytes.load_u16_be(stream.view_of(),2).to_u64()
+        offset = 4
+    } else if n == 127 {
+        if stream.len() < 10 { return .None }
+        n = std.bytes.load_u64_be(stream.view_of(),2)
+        offset = 10
+    }
+    check(n <= 131072 && (stream.byte(1) >= 128) == masked,"Invalid proxied frame.")?
+    if masked { offset += 4 }
+    if stream.len() < n+offset { return .None }
+    let text = ""
+    if stream.byte(0) == 129 {
+        if masked {
+            let payload = std.bytes.Bytes.new()
+            for i in 0..n { payload.push_byte(stream.byte(offset+i) ^ stream.byte(offset-4+i%4)) }
+            text = payload.into_str() ?? ""
+        } else { text = std.text.from_utf8_slice(stream.view_range(offset,n+offset)) ?? "" }
+    }
+    .Some(RelayFrame {size:n+offset,text})
+}
+
+priv fn inspect_commands(mut s:Relay, mut stream:std.bytes.Bytes) fails { wire.Error } {
+    loop {
+        let .Some(frame) = relay_frame(stream,true)? else { return }
+        match wire.text(wire.field(frame.text,"action"),"type") {
+            "create" => s.creates += 1,
+            "leave" => s.leaves += 1,
+            "join" => s.joins += 1,
+            "pause" => s.pauses += 1,
+            _ => {}
+        }
+        stream.consume(frame.size)
+    }
+}
+
+priv fn forward_watch(mut s:Relay, mut f:Flow) fails { wire.Error } {
+    loop {
+        let .Some(frame) = relay_frame(f.server_frames,false)? else { return }
+        let kind = wire.text(frame.text,"type")
+        if kind == "ready" && s.interrupt_hello {
+            s.interrupt_hello = false
+            fail wire.bad("Interrupted watch handshake.")
+        }
+        if kind == "pong" { s.pongs += 1 }
+        let queue = false
+        let flush = false
+        if kind == "state" && s.reverse_at >= 0 {
+            let playback = wire.field(wire.field(frame.text,"group"),"playback")
+            let pos = client.real(playback,"positionSeconds").to_i64()
+            queue = pos == s.reverse_at
+            flush = s.staged && pos > s.reverse_at
+        }
+        let bytes = f.server_frames.view_range(0,frame.size)
+        if queue {
+            if !s.staged { f.saved_state.push_bytes(bytes); s.staged = true }
+        } else {
+            f.response.push_bytes(bytes)
+            if flush {
+                f.response.push_bytes(f.saved_state.view_of())
+                f.saved_state.clear()
+                s.reverse_at = -1
+                s.staged = false
+                s.swapped = true
+            }
+        }
+        f.server_frames.consume(frame.size)
+    }
+}

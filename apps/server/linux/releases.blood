@@ -1,0 +1,114 @@
+namespace ctl
+
+priv const SOURCE:str = "https://github.com/HamzaNa1/lumen/releases"
+
+priv fn site(value:str) -> str fails { wire.Error } {
+    let bad = "Invalid Lumen release URL."
+    let split = value.split_once("://") ?? { fail wire.bad(bad) }
+    let parts = split.after.split("/")
+    let _ = wire.parse_origin("${split.before}://${parts[0]}")?
+    for i in 1..parts.len() {
+        let part = parts[i]
+        if part == ".." || part == "." { fail wire.bad(bad) }
+        for j in 0..part.len() {
+            let c = part.byte(j)
+            if !(wire.digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-' || c == '.') { fail wire.bad(bad) }
+        }
+    }
+    value.strip_suffix("/") ?? value.clone()
+}
+
+priv fn saved_site() -> str needs { std.sys.Fs } fails { wire.Error } {
+    site(prop(host.read(UPDATES)?,"LUMEN_RELEASE_URL"))?
+}
+
+priv fn download(url:str, limit:u64) -> Vec<str> {
+    let allowed = if url.starts_with("https://") { "=https" } else { "=http,https" }
+    ["curl","--disable","--fail","--location","--max-redirs","8","--silent","--show-error","--proto",allowed.clone(),
+        "--proto-redir",allowed,"--connect-timeout","10","--max-time",if limit > 65536 { "600" } else { "30" },"--max-filesize","$limit","--url",url.clone()]
+}
+
+priv fn latest(source:str) -> str needs { std.sys.Process } fails { wire.Error } {
+    let v = host.capture(download("$source/download/server-latest/latest-version",512)) ?? { fail wire.internal("Cannot find the latest Lumen server release.") }
+    if !wire.valid_release(v,false) { fail wire.bad("Invalid server release version.") }
+    v
+}
+
+priv fn expected_digest(data:str, name:str) -> str fails { wire.Error } {
+    let digest = ""
+    for line in data.split("\n") {
+        let pair = line.trim().split_once("  ") ?? { continue }
+        if pair.after != name { continue }
+        if !digest.is_empty() || pair.before.len() != 64 { fail wire.bad("Invalid release checksum for $name") }
+        for i in 0..64 { if std.enc.hex_nibble(pair.before.byte(i)).is_none() { fail wire.bad("Invalid release checksum for $name") } }
+        digest = std.text.ascii_lower_str(pair.before)
+    }
+    if digest.is_empty() { fail wire.bad("The release has no checksum for $name") }
+    digest
+}
+
+priv fn architecture() -> str needs { std.sys.Process } fails { wire.Error } {
+    match host.capture(["uname","-m"])? {
+        "x86_64" | "amd64" => "amd64",
+        "aarch64" | "arm64" => "arm64",
+        _ => { fail wire.bad("The Linux service needs x86-64 or ARM64.") }
+    }
+}
+
+priv fn archive(target:str, source:str, version:str) needs { std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random } fails { wire.Error } {
+    let arch = architecture()?
+    let root = "$VERSIONS/.fetch-${host.suffix()?}"
+    let stage = "$root/content"
+    host.ensure_dir(stage)?
+    defer { std.sys.Fs.remove_tree(root) ?? () }
+    let name = "lumen-server-$version-linux-$arch.tar.gz"
+    host.output("Downloading Lumen $version for $arch")
+    let base = "$source/download/v$version%2Bserver"
+    let checksums = host.capture(download("$base/SHA256SUMS",65536))?
+    let expected = expected_digest(checksums,name)?
+    let path = "$root/$name"
+    let cmd = download("$base/$name",536870912)
+    cmd.push("--output")
+    cmd.push(path.clone())
+    host.run(cmd)?
+    let actual = host.capture(["sha256sum",path.clone()])?
+    if expected_digest(actual,path)? != expected { fail wire.bad("$name failed checksum verification.") }
+    for line in host.capture(["tar","-tvzf",path.clone()])?.split("\n") {
+        if !line.starts_with("-") && !line.starts_with("d") { fail wire.bad("Invalid release archive entry.") }
+    }
+    host.run(["tar","--no-same-owner","--no-same-permissions","-xzf",path,"-C",stage.clone()])?
+    if version_of(stage)? != version || !host.file("$stage/bin/lumenctl") || !host.file("$stage/bin/lumen-server") {
+        fail wire.bad("The release is incomplete or does not match $version.")
+    }
+    std.sys.Fs.rename(stage,target) ?? { fail wire.internal("Cannot install $target") }
+}
+
+priv fn fetch(source:str, requested:str, auto_update:bool, updating:bool) needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio,std.sys.Random } fails { wire.Error } {
+    let version = if requested.is_empty() { latest(source)? } else { requested.clone() }
+    if !wire.valid_release(version,true) { fail wire.bad("Invalid release version.") }
+    let old = if updating || host.exists(CURRENT) { installed()? } else { "" }
+    if updating {
+        if !wire.newer_release(version,old) { host.output("Lumen $old is up to date"); return }
+        host.output("Updating Lumen $old to $version")
+    }
+    if wire.newer_release(old,version) { fail wire.bad("Lumen $old is installed and $version is older. It may be unable to open the database.") }
+    let target = "$VERSIONS/$version"
+    if !host.exists(target) { archive(target,source,version)? }
+    if version_of(target)? != version { fail wire.bad("Invalid local release.") }
+    let cmd = std.sys.command("$target/bin/lumenctl")
+    cmd.args = ["install"]
+    if auto_update { cmd.args.push("--auto-update") }
+    cmd.env = .Some(host.extend_environment(["LUMEN_RELEASE_URL=$source"]))
+    host.inherit(move cmd)?
+}
+
+test "release checksums require an exact unique file name and complete hash" {
+    let hash = "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8"
+    let line = "$hash  release.tar.gz"
+    assert expected_digest("$line\n","release.tar.gz")? == hash
+    assert (try expected_digest("$line\n$line","release.tar.gz")).is_err()
+    assert (try expected_digest(line,"release_tar.gz")).is_err()
+    assert (try expected_digest("xyz  name","name")).is_err()
+    assert site(SOURCE)? == SOURCE && site("http://127.0.0.1:3210/")? == "http://127.0.0.1:3210"
+    assert (try site("http://example.test/a\nPATH=/tmp")).is_err()
+}

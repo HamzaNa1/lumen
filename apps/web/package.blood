@@ -1,0 +1,6 @@
+Package {
+    name: "web"
+    src: "src"
+    deps: [Dep { name: "wire" }, Dep { name: "app", allow_ffi: true }, Dep { name: "js", allow_ffi: true }]
+    ffi: Ffi { symbols: ["mount","dispatch"] }
+}

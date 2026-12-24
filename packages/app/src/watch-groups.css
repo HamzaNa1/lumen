@@ -326,3 +326,31 @@
 .watch-group-buffer.is-low .watch-group-buffer-meter > span {
   background: var(--warning);
 }
+
+.watch-group-control {
+  position: relative;
+}
+.watch-group-control .watch-group-panel {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  bottom: calc(100% + 6px);
+  padding: 0;
+  background: var(--bg-elevated, #202023);
+  color: var(--text);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 40%);
+}
+.sidebar .watch-group-panel {
+  max-height: min(520px, calc(100dvh - 126px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.media-player .watch-group-control .watch-group-panel {
+  left: auto;
+  right: 0;
+  bottom: auto;
+  top: calc(100% + 6px);
+}
+.watch-group-panel > .form-error {
+  margin: 4px 14px;
+}

@@ -1,0 +1,31 @@
+namespace js
+
+pub const RESPONSE_CHUNK:u32 = 4096
+
+pub fn check_chunk(args:Value) needs { Host } {
+    let budget = args.get("0")
+    let chunk = args.get("1")
+    let sink = args.get("2")
+    let remaining = budget.get("bytes").int() - chunk.get("byteLength").int()
+    if remaining < 0 {
+        sink.run("error",[create("RangeError",[text("Response too large")])])
+        return
+    }
+    budget.set("bytes",int(remaining))
+    sink.run("enqueue",[chunk])
+}
+
+// Content-Length can be absent or describe the compressed representation.
+pub fn read_response(response:Value, method:str, limit:i64) -> Value needs { Host } {
+    let length = response.get("headers").call("get",[text("content-length")]).int()
+    if length > limit { return absent() }
+    let body = response.get("body")
+    if !body.ok() { return response.call(method,[]) }
+    let budget = object()
+    budget.set("bytes",int(limit))
+    let filter = object()
+    filter.set("transform",callback(RESPONSE_CHUNK,0).call("bind",[null_value(),budget]))
+    let stream = body.call("pipeThrough",[create("TransformStream",[filter])])
+    if !stream.ok() { return absent() }
+    create("Response",[stream]).call(method,[])
+}

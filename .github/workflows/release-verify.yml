@@ -16,36 +16,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - uses: ./.github/actions/fetch-release-tags
       - uses: ./.github/actions/setup-dependencies
-      - name: Lint
+      - run: out/lumen-build ci quality
+      - run: out/lumen-build "$PRODUCT"
         env:
-          RELEASE_PRODUCT: ${{ inputs.product }}
-        run: bun scripts/check.ts "$RELEASE_PRODUCT" lint
-      - name: Build and typecheck
-        env:
-          RELEASE_PRODUCT: ${{ inputs.product }}
-        run: |
-          bun scripts/check.ts "$RELEASE_PRODUCT" typecheck &
-          types_pid=$!
-          status=0
-          bun scripts/check.ts "$RELEASE_PRODUCT" build || status=$?
-          wait "$types_pid" || status=$?
-          exit "$status"
+          PRODUCT: ${{ inputs.product }}
   api:
     name: API & tooling
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
       - uses: ./.github/actions/fetch-release-tags
       - uses: ./.github/actions/e2e-runtime
+        with:
+          legacy: ${{ inputs.product == 'desktop' }}
       - name: Run API and tooling scenarios
         env:
-          RELEASE_PRODUCT: ${{ inputs.product }}
-        run: bun scripts/test-e2e.ts "$RELEASE_PRODUCT" --project api --project tooling --no-deps
+          PRODUCT: ${{ inputs.product }}
+        run: |
+          out/lumen-build test "$PRODUCT" api --all
+          out/lumen-build test "$PRODUCT" tooling --all
       - uses: ./.github/actions/e2e-artifacts
         if: ${{ !cancelled() }}
         with:

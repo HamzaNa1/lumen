@@ -1,0 +1,88 @@
+namespace server
+
+priv fn streams(conn: db.Connection, src: str, kind: str) -> Vec<wire.PlayableStream> needs { db.Native } fails { wire.Error } {
+    let tracks: Vec<wire.PlayableStream> = []
+    for row in conn.rows("""
+        SELECT * FROM streams WHERE source_id=?1 AND kind IN ('audio','subtitle')
+        AND (?2='' OR kind=?2) AND ordinal IS NOT NULL ORDER BY ordinal
+    """,[src.clone(),kind.clone()])? {
+        tracks.push(wire.PlayableStream {
+            id: row.get("id"), kind: row.get("kind"), ordinal: row.int("ordinal"), isDefault: row.flag("is_default"),
+            codec: row.optional_string("codec"), language: row.optional_string("language"), title: row.optional_string("title"),
+            channels: row.optional_int("channels"), commentary: row.optional_bool("commentary"), forced: row.optional_bool("forced"),
+            hearingImpaired: row.optional_bool("hearing_impaired"), bitrate: row.optional_int("bitrate"), sampleRateHz: row.optional_int("sample_rate_hz")
+        })
+    }
+    tracks
+}
+
+priv fn preferences(conn: db.Connection, uid: str) -> str needs { db.Native } fails { wire.Error } {
+    let .Some(row) = conn.find("SELECT * FROM user_track_preferences WHERE user_id=?", [uid.clone()])? else {
+        return r#"{"audioLanguage":"en","subtitleLanguage":null,"quality":"original"}"#
+    }
+    """
+    {"audioLanguage":${row.json("audio_language")},"subtitleLanguage":${row.json("subtitle_language")},"quality":${row.json("quality")}}
+    """
+}
+
+priv fn preferences_route(r: net.Request, cfg: Config, conn: db.Connection, uid: str) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    if r.method == "GET" { return net.json(preferences(conn,uid)?) }
+    if r.method != "PATCH" { fail wire.missing() }
+    let body = r.json(cfg.max_body)?
+    conn.begin()?
+    errdefer conn.rollback()
+    conn.run("INSERT INTO user_track_preferences(user_id) VALUES(?) ON CONFLICT DO NOTHING",[uid.clone()])?
+    for key in ["audioLanguage","subtitleLanguage","quality"] {
+        if !wire.has(body,key) { continue }
+        let value = wire.text(body,key)
+        let valid = if key == "quality" { wire.quality(value) } else { wire.track_language(value) }
+        if !valid && !(key == "subtitleLanguage" && wire.field(body,key) == "null") { fail wire.bad("Invalid $key") }
+        let field = match key { "audioLanguage" => "audio_language", "subtitleLanguage" => "subtitle_language", _ => "quality" }
+        conn.run("UPDATE user_track_preferences SET $field=nullif(?,'') WHERE user_id=?", [value,uid.clone()])?
+    }
+    let result = preferences(conn,uid)?
+    conn.commit()?
+    net.json(result)
+}
+
+priv fn memory(conn: db.Connection, uid: str, title: str) -> str needs { db.Native } fails { wire.Error } {
+    let row = conn.find("SELECT * FROM media_track_overrides WHERE user_id=? AND item_id=?", [uid.clone(),title.clone()])? ?? db.Row.empty()
+    let prefs = preferences(conn,uid)?
+    """
+    {"preferences":$prefs,"audio":${row.raw("audio_json")},"subtitle":${row.raw("subtitle_json")},"quality":${row.json("quality")}}
+    """
+}
+
+priv fn save_choice(conn: db.Connection, s: Session, session: db.Row, body: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    if session.get("device_id") != s.device { fail wire.forbidden() }
+    if !session.has("active_track_id") { fail wire.conflict("Playback session is closed") }
+    let track = resolve_track(conn,session.get("active_track_id"),"")?
+    s.require(conn,track.get("library_id"),"playback:control",now)?
+    let scope = track.get("title_id")
+    if scope.is_empty() { fail wire.conflict("Media has no catalog identity") }
+    let kind = wire.text(body,"kind")
+    if !wire.one_of(kind,["audio","subtitle","quality"]) || !wire.has(body,"choice") { fail wire.bad("Invalid choice") }
+    let choice = ""
+    if wire.field(body,"choice") != "null" {
+        let v = wire.required(body,"choice",100)?
+        if kind == "quality" {
+            if !wire.quality(v) { fail wire.bad("Unknown quality") }
+            choice = v
+        } else if kind == "subtitle" && v == "off" {
+            choice = wire.quote("off")
+        } else {
+            let src = track.get("source_id")
+            let siblings = streams(conn,src,kind)?
+            for i in 0..siblings.len() {
+                if siblings[i].id == v { choice = wire.saved_track(src,siblings[i],i,siblings.len()); break }
+            }
+            if choice.is_empty() { fail wire.bad("Stream does not belong to this media") }
+        }
+    }
+    let field = match kind { "quality" => "quality", "audio" => "audio_json", _ => "subtitle_json" }
+    conn.run("""
+        INSERT INTO media_track_overrides(user_id,item_id,$field) VALUES(?,?,nullif(?,''))
+        ON CONFLICT(user_id,item_id) DO UPDATE SET $field=excluded.$field
+    """,[s.user.id.clone(),scope.clone(),choice])?
+    net.json(memory(conn,s.user.id,scope)?)
+}

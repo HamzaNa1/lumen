@@ -1,0 +1,95 @@
+namespace harness
+
+priv const OPEN_RELEASE:u32 = 40
+priv const INSTALLER:u32 = 41
+priv const VERSION:u32 = 42
+priv const ERROR:u32 = 43
+priv const SCHEDULE:u32 = 44
+priv const CHECK:u32 = 45
+
+priv fn cache_directory() -> str needs { js.Host } {
+    let path = builtin("path")
+    let home = builtin("os").call("homedir",[])
+    if process().str("platform") == "darwin" { return path.call("join",[home,js.text("Library"),js.text("Caches")]).string() }
+    if process().str("platform") == "win32" {
+        if !env("LOCALAPPDATA").is_empty() { return env("LOCALAPPDATA") }
+        return path.call("join",[home,js.text("AppData"),js.text("Local")]).string()
+    }
+    if !env("XDG_CACHE_HOME").is_empty() { return env("XDG_CACHE_HOME") }
+    path.call("join",[home,js.text(".cache")]).string()
+}
+
+priv fn observe_updates() needs { js.Host } {
+    if env("LUMEN_E2E_RELEASES_URL").starts_with("http://127.0.0.1:") {
+        replace(js.roots().get("electron").get("shell"),"openExternal",OPEN_RELEASE)
+        js.global().set("__lumenOpens",js.list([]))
+    }
+    let url = env("LUMEN_E2E_UPDATE_URL")
+    if !url.starts_with("http://127.0.0.1:") { return }
+    let profile = env("LUMEN_E2E_PROFILE")
+    let path = builtin("path")
+    let file = path.call("join",[js.text(profile),js.text("update.yml")])
+    let base = path.call("relative",[js.text(cache_directory()),js.text(profile)]).string().replace("\\","/")
+    let config = "provider: generic\nurl: $url\nupdaterCacheDirName: ${wire.quote(base)}\n"
+    if !builtin("fs").attempt("writeFileSync",[file,js.text(config)]) { stopped(js.text("Cannot configure the update feed.")); return }
+    app().run("setPath",[js.text("cache"),js.text(profile)])
+    let require = builtin("module").call("createRequire",[js.text(env("LUMEN_E2E_ENTRY"))])
+    let updater = invoke(require,[js.text("electron-updater")])
+    let feed = js.object()
+    feed.put("provider","generic")
+    feed.put("url",url)
+    let nsis = updater.get("NsisUpdater").create([feed])
+    if !nsis.ok() { stopped(js.text("Cannot initialize the NSIS updater.")); return }
+    nsis.set("forceDevUpdateConfig",js.boolean(true))
+    nsis.set("updateConfigPath",file)
+    nsis.set("autoInstallOnAppQuit",js.boolean(false))
+    nsis.set("disableDifferentialDownload",js.boolean(true))
+    nsis.run("on",[js.text("update-downloaded"),js.callback(INSTALLER,0)])
+    nsis.on("update-available",VERSION,0)
+    nsis.on("error",ERROR,0)
+    js.global().set("nsis",nsis)
+    let info = js.decode(r#"{"available":[],"errors":[],"statuses":[]}"#)
+    let bytes = builtin("fs").call("readFileSync",[js.text(env("LUMEN_E2E_INSTALLER"))])
+    let hash = builtin("crypto").call("createHash",[js.text("sha512")])
+    hash.run("update",[bytes])
+    info.set("hash",hash.call("digest",[js.text("base64")]))
+    info.set("size",bytes.get("length"))
+    js.global().set("__lumenUpdates",info)
+    if env("LUMEN_E2E_MPV_WIRE") != "1" { app().run("on",[js.text("web-contents-created"),js.callback(PAGE_CREATED,0)]) }
+    replace(js.global(),"setTimeout",SCHEDULE)
+    js.global().set("__lumenCheck",js.callback(CHECK,0))
+}
+
+priv fn update_event(tag:u32, args:js.Value) -> js.Value needs { js.Host } {
+    let info = js.global().get("__lumenUpdates")
+    let arg = args.get("0")
+    match tag {
+        OPEN_RELEASE => {
+            js.global().get("__lumenOpens").run("push",[arg])
+            match js.global().str("__lumenOpen") {
+                "open" => { return js.global().get("Promise").call("resolve",[]) },
+                "pending" => { return js.global().get("Promise").call("withResolvers",[]).get("promise") },
+                _ => { return failed("No browser.") }
+            }
+        },
+        VERSION => info.get("available").run("push",[arg.get("version")]),
+        ERROR => info.get("errors").run("push",[arg.get("message")]),
+        INSTALLER => {
+            if process().str("platform") != "win32" {
+                let file = arg.str("downloadedFile")
+                let base = builtin("path").call("resolve",[js.text(env("LUMEN_E2E_PROFILE"))]).string()
+                if file.starts_with("$base/") { builtin("fs").run("chmodSync",[js.text(file),js.int(448)]) }
+            }
+        },
+        SCHEDULE => {
+            if args.get("1").int() == 1800000 {
+                js.roots().set("scheduled",arg)
+                info.set("schedules",js.int(info.get("schedules").int()+1))
+            }
+            return original("setTimeout",args)
+        },
+        CHECK => { return js.boolean(js.roots().attempt("scheduled",[])) },
+        _ => {}
+    }
+    js.absent()
+}

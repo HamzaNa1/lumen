@@ -19,8 +19,15 @@ on:
 permissions:
   contents: read
 jobs:
+  windows:
+    if: inputs.runner == 'windows-latest'
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      artifact: windows-test-${{ inputs.product }}
   test:
     name: E2E (${{ matrix.shard }})
+    needs: windows
+    if: ${{ !cancelled() && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 25
     strategy:
@@ -29,29 +36,27 @@ jobs:
         shard: ${{ fromJSON(inputs.shards) }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-test-${{ inputs.product }}
       - uses: ./.github/actions/fetch-release-tags
-        if: ${{ inputs.product != 'source' }}
+        if: inputs.product != 'source'
       - uses: ./.github/actions/e2e-runtime
         with:
-          # Mixed-client native scenarios launch Chromium alongside Electron.
           browsers: ${{ inputs.project == 'native' && 'chromium' || inputs.project }}
           native: ${{ inputs.project == 'native' }}
-      - uses: ./.github/actions/bundle-mpv
-        if: ${{ runner.os != 'Linux' && inputs.project == 'native' }}
+          legacy: ${{ inputs.product != 'source' }}
       - name: Run client scenarios
         shell: bash
         env:
           PRODUCT: ${{ inputs.product }}
           PROJECT: ${{ inputs.project }}
-          LUMEN_E2E_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-          LUMEN_E2E_WORKERS: ${{ runner.os == 'Linux' && inputs.project != 'native' && '3' || '2' }}
-        run: |
-          command=(bun scripts/test-e2e.ts "$PRODUCT" --project "$PROJECT" --no-deps)
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a bash scripts/with-window-manager.sh "${command[@]}"
-          else
-            "${command[@]}"
-          fi
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          LUMEN_TEST_WINDOW_MANAGER: openbox
+          DISPLAY_COMMAND: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }}
+          BUILD_FLAGS: ${{ runner.os == 'Windows' && '--no-build' || '' }}
+        run: $DISPLAY_COMMAND out/lumen-build test "$PRODUCT" "$PROJECT" --all --shard "$SHARD" $BUILD_FLAGS
       - uses: ./.github/actions/e2e-artifacts
         if: ${{ !cancelled() }}
         with:

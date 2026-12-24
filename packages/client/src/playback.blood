@@ -1,0 +1,140 @@
+namespace client
+
+pub const SESSIONS: str = "/playback/sessions"
+
+pub fn real(v: str, field: str) -> f64 {
+    let n = std.num.parse_f64(wire.field(v,field)) ?? 0.0
+    if n > 0.0 && n < 9007199254740991.0 { n } else { 0.0 }
+}
+
+pub fn clamp_ms(position: i64, duration: i64) -> i64 {
+    if position < 0 { 0 } else if duration > 0 && position > duration { duration } else { position }
+}
+
+pub fn start_json(item: str, availability: bool, download: Option<wire.DownloadRevision>) -> str {
+    if !availability { return "{\"trackId\":${wire.quote(item)}}" }
+    std.json.encode(wire.StartPlayback {trackId:item.clone(),download:download.clone()})
+}
+
+pub fn progress_json(id: str, position: i64, duration: i64, sequence: i64) -> str {
+    std.json.encode(wire.ProgressReport {
+        trackId:id.clone(), positionMs:clamp_ms(position,duration), sequence,
+        durationMs:if duration <= 0 { .None } else { .Some(duration) }
+    })
+}
+
+pub fn heart_json(item: str, state: str) -> str {
+    "{\"activeTrackId\":${wire.nullable(item)},\"state\":${wire.quote(state)},\"errorCode\":null}"
+}
+
+pub fn stream_path(data: str) -> str {
+    let path = wire.text(data,"streamUrl")
+    let track = path.strip_prefix("/api/v1/media/") ?? { return "" }
+    if !wire.uuid(track) { return "" }
+    path
+}
+
+pub fn chosen_quality(memory: str) -> str {
+    let quality = wire.text(memory,"quality")
+    let fallback = wire.text(wire.field(memory,"preferences"),"quality")
+    if wire.quality(quality) { quality } else if wire.quality(fallback) { fallback } else { "original" }
+}
+
+@derive(std.Json, Copy)
+pub struct Volume {
+    volume: i64 = 100
+    muted: bool = false
+}
+
+@derive(std.Json)
+pub struct TitleVolume {
+    titleId: str
+    volume: i64
+    muted: bool
+}
+
+@derive(std.Json)
+pub struct VolumeMemory {
+    volume: i64 = 100
+    muted: bool = false
+    titleVolumes: Vec<TitleVolume> = []
+}
+
+pub fn volume_memory(raw: str) -> VolumeMemory {
+    let data = std.json.decode<VolumeMemory>(raw) ?? VolumeMemory {}
+    if data.volume < 0 || data.volume > 100 { return VolumeMemory {} }
+    for item in data.titleVolumes {
+        if item.volume < 0 || item.volume > 100 || item.titleId.is_empty() { return VolumeMemory {} }
+    }
+    data
+}
+
+pub fn VolumeMemory.for_title(memory: VolumeMemory, title: str) -> Volume {
+    for entry in memory.titleVolumes {
+        if entry.titleId == title { return Volume { volume:entry.volume, muted:entry.muted } }
+    }
+    Volume { volume:memory.volume, muted:memory.muted }
+}
+
+pub fn VolumeMemory.with_title(memory: VolumeMemory, title: str, setting: Volume) -> VolumeMemory {
+    let result = VolumeMemory { volume:setting.volume,muted:setting.muted }
+    if !title.is_empty() { result.titleVolumes.push(TitleVolume { titleId:title.clone(),volume:setting.volume,muted:setting.muted }) }
+    for entry in memory.titleVolumes {
+        if result.titleVolumes.len() >= 500 { break }
+        if entry.titleId != title { result.titleVolumes.push(entry.clone()) }
+    }
+    result
+}
+
+pub fn step_chapter(chapters: Vec<i64>, at: i64, forward: bool) -> i64 {
+    let previous = -1i64
+    let current = -1i64
+    for start in chapters {
+        if start > at + 1000 {
+            if forward { return start }
+            break
+        }
+        previous = current
+        current = start
+    }
+    if forward { -1 } else if current >= 0 && at-current >= 3000 { current } else { previous }
+}
+
+pub fn chapter_starts(data: str) -> Vec<i64> {
+    let times: Vec<i64> = []
+    for row in wire.elements(wire.field(data,"chapters")) {
+        let start = real(row,"startSeconds")
+        if start > 1000000000.0 { continue }
+        let ms = (start*1000.0).round().to_i64()
+        if times.is_empty() || ms > times[times.len()-1] { times.push(ms) }
+    }
+    times
+}
+
+pub fn media_clock(seconds: f64) -> i64 {
+    if seconds >= 0.0 && seconds <= 9007199254740.0 { (seconds*1000.0).round().to_i64() } else { 0 }
+}
+
+@derive(Copy)
+pub enum Step { Forward, Backward }
+
+// A sample of the previous frame can arrive before MPV starts the step.
+pub fn step_landed(before:f64, position:f64, direction:Step, seeking:bool) -> bool {
+    if seeking || !(position >= 0.0) { return false }
+    if direction is .Backward { position < before } else { position > before }
+}
+
+test "a pending back-step survives an old frame and the decoder's intermediate seek" {
+    let second = 5.0+2.0/24.0
+    assert !step_landed(second,second,.Backward,false)
+    assert !step_landed(second,5.0,.Backward,true)
+    assert !step_landed(second,second+1.0/24.0,.Backward,false)
+    assert step_landed(second,second-1.0/24.0,.Backward,false)
+    assert !step_landed(5.0,5.0,.Forward,false)
+    assert step_landed(5.0,5.0+1.0/24.0,.Forward,false)
+}
+
+pub fn mpv_cache_arguments() -> Vec<str> {
+    ["--cache=yes","--cache-secs=60","--demuxer-max-bytes=256MiB","--demuxer-max-back-bytes=32MiB",
+        "--cache-pause=yes","--cache-pause-wait=2","--cache-pause-initial=no"]
+}

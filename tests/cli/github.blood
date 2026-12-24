@@ -1,0 +1,73 @@
+namespace cli_test
+
+// The fixture is a separate executable in a private PATH. Rules and commit attribution live in the test repository.
+priv fn github(args:Vec<str>) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { wire.Error } {
+    if host.env("API_FAILURE") == "1" { fail wire.internal("GitHub is unavailable.") }
+    if args.contains("repos/HamzaNa1/lumen/rulesets/24072516") {
+        if args.contains("PUT") {
+            let input = args.find_index(|s| s == "--input") ?? { fail wire.bad("Missing policy input.") }
+            check(input+1 < args.len(),"Missing policy path.")?
+            let body = host.read(args[input+1])?
+            if host.env("READ_ONLY") != "1" { host.write("remote.json",body)? }
+            host.output(body)
+        } else { host.output(host.read("remote.json")?) }
+        return
+    }
+    check(args.len() >= 2 && args[1].starts_with("repos/owner/lumen/commits/"),"Unexpected API request.")?
+    let path = args[1].split("/")
+    check(path.len() >= 5,"Expected commit identifier.")?
+    if args[1].contains("/pulls") {
+        let data = host.read("attribution.json")?
+        let rows = wire.field(data,path[4])
+        host.output(if rows.starts_with("[") { "[$rows]" } else { "[[]]" })
+    } else { host.output(r#"{"author":{"login":"dana"}}"#) }
+}
+
+priv fn pull(number:i64, revision:str, name:str) -> str {
+    """
+    {"number":$number,"title":"Change $number","user":{"login":"$name"},"merged_at":"2026-01-01","merge_commit_sha":"$revision","base":{"repo":{"full_name":"owner/lumen"}}}
+    """
+}
+
+priv fn notes(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let _ = r.git(["tag","server-v0.0.8"])?
+    let first = r.commit("apps/server/src/one.blood","First half")?
+    let second = r.commit("apps/server/src/two.blood","Second half")?
+    let desktop = r.commit("packages/texture/src/fix.blood","Desktop only")?
+    let shared = r.commit("packages/contracts/src/base.blood","Shared data")?
+    let direct = r.commit("apps/server/src/direct.blood","Direct <fix>")?
+    let future = r.commit("apps/server/src/next.blood","Unreleased")?
+    let one = pull(1,second,"alice")
+    let two = pull(2,desktop,"bob")
+    let three = pull(3,shared,"carol")
+    let invalid = wire.array([pull(4,future,"future"),pull(5,direct,"other").replace("owner/lumen","owner/fork"),
+        wire.overlay(pull(6,direct,"open"),r#"{"merged_at":null}"#)])
+    r.write("attribution.json","{\"$first\":[$one],\"$second\":[$one],\"$desktop\":[$two],\"$shared\":[$three],\"$direct\":$invalid}")?
+    let env:Vec<str> = ["GH_REPO=owner/lumen","GITHUB_SHA=$direct","SERVER_IMAGE=ghcr.io/owner/lumen","SERVER_DIGEST=sha256:0123"]
+    let plan:Vec<str> = ["release","notes","server","0.0.9","server-v0.0.8"]
+    let server = r.tool(plan,env,false)?
+    check(server.split("Change 1").len() == 2 && server.contains("Change 3") && server.contains("Direct \\<fix\\> by @dana"),server)?
+    for label in ["@bob","@future","@other","@open","Unreleased","First half"] { check(!server.contains(label),server)? }
+    let app = r.tool(["release","notes","desktop","0.0.9","server-v0.0.8"],env,false)?
+    check(app.contains("@bob") && app.contains("@carol") && !app.contains("@alice") && !app.contains("@dana"),app)?
+    env.push("API_FAILURE=1")
+    let _ = r.tool(plan,env,true)?
+}
+
+priv fn protection(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let policy = host.read(".github/rulesets/main.json")?
+    let state = wire.overlay(policy,r#"{"enforcement":"disabled","rules":[{"type":"required_signatures"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"browser","integration_id":15368},{"context":"external-security","integration_id":42}]}}]}"#)
+    r.write("remote.json",state)?
+    let plan = r.tool(["protection","plan"],[],false)?
+    check(plan.contains("required_signatures") && plan.contains("external-security") && !plan.contains("\"browser\""),plan)?
+    let _ = r.tool(["protection","check"],[],true)?
+    check(host.read("${r.dir}/remote.json")? == state,"Planning mutated the ruleset.")?
+    let _ = r.tool(["protection","apply"],["READ_ONLY=1"],true)?
+    let _ = r.tool(["protection","apply"],[],false)?
+    let _ = r.tool(["protection","check"],[],false)?
+    check(wire.normalize_json(host.read("${r.dir}/remote.json")?) == wire.normalize_json(plan),"Wrong rules persisted.")?
+    for path in ["conditions","bypass_actors"] {
+        r.write("remote.json",wire.overlay(state,"{\"$path\":null}"))?
+        let _ = r.tool(["protection","apply"],[],true)?
+    }
+}

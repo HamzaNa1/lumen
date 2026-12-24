@@ -1,0 +1,89 @@
+namespace ctl
+
+priv const LOG_HELP:str = "usage: lumenctl logs [-f|--follow] [-n|--tail <N|all>] [--since <time>] [--until <time>] [--update] [-- <journalctl args>]"
+
+priv fn decimal(value:str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() { if !wire.digit(value.byte(i)) { return false } }
+    true
+}
+
+priv fn timespec(value:str) -> str {
+    let v = value.trim()
+    if v.len() < 2 { return value.clone() }
+    let unit = match v.byte(v.len()-1) {
+        's' => "seconds", 'm' => "minutes", 'h' => "hours", 'd' => "days",
+        'w' => "weeks", _ => { return value.clone() }
+    }
+    let n = v[0..v.len()-1]
+    if decimal(n) { "$n $unit ago" } else { value.clone() }
+}
+
+priv fn journal(argv:Vec<str>) -> Vec<str> fails { wire.Error } {
+    let lines = ""
+    let since = ""
+    let until = ""
+    let follow = false
+    let updates = false
+    let i:u64 = 0
+    while i < argv.len() {
+        let flag = argv[i]
+        i += 1
+        if flag == "--" { break }
+        if flag == "--help" || flag == "-h" { return [] }
+        if flag == "-f" || flag == "--follow" { follow = true; continue }
+        if flag == "--update" { updates = true; continue }
+        let key = flag.clone()
+        let value = ""
+        if (try flag.split_once("=")) is .Ok(pair) {
+            key = pair.before
+            value = pair.after
+        } else if flag.starts_with("-n") && flag.len() > 2 {
+            key = "-n"
+            value = flag[2..].clone()
+        } else if i < argv.len() {
+            value = argv[i].clone()
+            i += 1
+        }
+        if value.is_empty() { fail wire.bad("$flag requires a value.\n$LOG_HELP") }
+        match key {
+            "-n" | "--tail" | "--lines" => {
+                if value != "all" && !decimal(value) { fail wire.bad("Invalid line count.\n$LOG_HELP") }
+                lines = value.clone()
+            },
+            "-S" | "--since" => { since = timespec(value) },
+            "-U" | "--until" => { until = timespec(value) },
+            _ => { fail wire.bad("Unknown option $flag\n$LOG_HELP") }
+        }
+    }
+    let unit = if updates { "lumen-update.service" } else { "lumen.service" }
+    let args:Vec<str> = ["journalctl","-u",unit,"--no-pager","--output=cat"]
+    // With --follow, journalctl limits even a requested time range to ten lines.
+    if lines.is_empty() {
+        if since.is_empty() && until.is_empty() { lines = "100" } else if follow { lines = "all" }
+    }
+    if !lines.is_empty() { args.push("--lines=$lines") }
+    if !since.is_empty() { args.push("--since=$since") }
+    if !until.is_empty() { args.push("--until=$until") }
+    if follow { args.push("--follow") }
+    for n in i..argv.len() { args.push(argv[n].clone()) }
+    args
+}
+
+test "journal ranges, line counts and additional flags preserve journalctl semantics" {
+    assert journal([])?[5] == "--lines=100"
+    assert journal(["-n20"])?[5] == "--lines=20"
+    assert journal(["-n","25","--follow"])?[6] == "--follow"
+    assert journal(["--tail=50"])?[5] == "--lines=50"
+    assert journal(["--lines","all"])?[5] == "--lines=all"
+    let range = journal(["--since","10m","--until","30s"])?
+    assert range[5] == "--since=10 minutes ago" && range[6] == "--until=30 seconds ago"
+    let live = journal(["--since=2h","-f"])?
+    assert live[5] == "--lines=all" && live[6] == "--since=2 hours ago" && live[7] == "--follow"
+    let extra = journal(["--since","2026-11-26 12:00:00","--update","--","-o","short-iso"])?
+    assert extra[2] == "lumen-update.service" && extra[5] == "--since=2026-11-26 12:00:00" && extra[7] == "short-iso"
+    assert (try journal(["-n","abc"])).is_err()
+    assert (try journal(["--unknown"])).is_err()
+    assert (try journal(["--since"])).is_err()
+    assert journal(["--help"])?.is_empty()
+}

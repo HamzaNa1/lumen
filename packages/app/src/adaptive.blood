@@ -1,0 +1,257 @@
+namespace app
+
+priv const HLS_EVENT: u32 = 31
+priv const MEDIA_HEADERS: u32 = 60
+priv const MEDIA_BYTES: u32 = 61
+priv const MEDIA_ERROR: u32 = 62
+priv const MEDIA_LIMIT: u32 = 63
+priv const MEDIA_RETRY: u32 = 64
+priv const MEDIA_OPEN_LIMIT: u32 = 65
+
+priv struct Fragment {
+    id: u32 = 0
+    kind: str
+    index: i64 = 0
+    height: i64 = 0
+    attempts: i64 = 0
+    deadline: i64 = 0
+    first: i64 = 0
+}
+
+priv struct Adaptive {
+    base: str = ""
+    grant: str = ""
+    url: str = ""
+    worker: bool = false
+    opened: bool = false
+    deadline: i64 = 0
+    pending: Vec<Fragment> = []
+    schedule: client.Schedule = client.Schedule {}
+    variants: client.Variants = client.Variants {}
+    video: BufferState = BufferState {}
+    audio: BufferState = BufferState {}
+    cut: i64 = -1
+}
+
+priv fn source_node() -> js.Value needs { js.Host } { js.roots().get("media-source") }
+priv fn transmuxer() -> js.Value needs { js.Host } { js.roots().get("media-worker") }
+
+priv fn end_fragment(f: Fragment, abort: bool) needs { js.Host } {
+    js.clear(f.deadline)
+    let key = "cancel-media${f.id}"
+    if abort { js.roots().get(key).run("abort",[]) }
+    js.roots().remove(key)
+}
+
+priv fn close_hls(mut p: Player) needs { js.Host } {
+    for f in p.hls.pending { end_fragment(f,true) }
+    js.clear(p.hls.deadline)
+    transmuxer().run("terminate",[])
+    for key in ["audio","video"] {
+        let sb = lane(key)
+        if sb.get("updating").yes() { sb.run("abort",[]) }
+        js.roots().remove("media-$key")
+    }
+    if !p.hls.url.is_empty() { js.global().get("URL").run("revokeObjectURL",[js.text(p.hls.url)]) }
+    js.roots().remove("media-worker")
+    js.roots().remove("media-source")
+    p.hls = Adaptive {}
+    p.held = []
+    p.picture = 0
+}
+
+priv fn open_hls(mut p: Player, path: str, grant: str) -> bool needs { js.Host } {
+    let worker_path = js.query("meta[name=media-worker]").attribute("content")
+    if !worker_path.starts_with("/web/assets/") || path.is_empty() { return false }
+    let worker = js.create("Worker",[js.text(worker_path),js.decode(r#"{"type":"module","name":"Lumen media"}"#)])
+    if !worker.ok() { return false }
+    js.roots().set("media-worker",worker)
+    let source = js.create("MediaSource",[])
+    if !source.ok() {
+        source = js.create("ManagedMediaSource",[])
+        video().set("disableRemotePlayback",js.boolean(true))
+    }
+    if !source.ok() { return false }
+    let url = js.global().get("URL").call("createObjectURL",[source])
+    if !url.ok() { return false }
+    js.roots().set("media-source",source)
+    let base = "$path/adaptive/${audio_index(p)}"
+    p.hls = Adaptive {base,grant:grant.clone(),url:url.string(),deadline:js.timer(MEDIA_OPEN_LIMIT,p.token,20000)}
+    worker.listen("message",HLS_EVENT,p.token)
+    worker.listen("error",HLS_EVENT,p.token)
+    worker.listen("messageerror",HLS_EVENT,p.token)
+    source.listen("sourceopen",HLS_EVENT,p.token)
+    source.listen("startstreaming",HLS_EVENT,p.token)
+    video().set("src",url)
+    true
+}
+
+priv fn apply_level(mut a: App, decision: client.Decision) needs { js.Host } {
+    if !a.player.levels.any(|q| q.height == decision.height) { return }
+    if decision.height != a.player.loading {
+        a.player.loading = decision.height
+        a.render = true
+    }
+    let from = client.upgrade_from(a.player.held,decision,a.player.position)
+    if from >= 0 && (a.player.hls.cut < 0 || from < a.player.hls.cut) { a.player.hls.cut = from }
+}
+
+priv fn adapt(mut a: App) needs { js.Host } {
+    if !a.player.adaptive || a.desktop { return }
+    sample_video(mut a.player)
+    let height = video().get("videoHeight").int()
+    if height > 0 && height != a.player.picture { a.player.picture = height; a.render = true }
+    if a.player.quality == "auto" {
+        let choice = client.adaptive_decision(a.player.levels,a.player.loading,a.speed,a.player.buffered,js.now())
+        apply_level(mut a,choice)
+    }
+    pump_buffers(mut a)
+}
+
+priv fn adaptive_failure(mut a: App) needs { js.Host } {
+    a.player.adaptive = false
+    a.player.levels = []
+    a.player.quality = "original"
+    a.player.start = a.player.position
+    a.player.converted = !a.player.original || !can_direct(a.player)
+    a.player.encode = a.player.converted
+    change_source(mut a)
+}
+
+priv fn request_fragment(mut a: App, move f: Fragment) needs { js.Host } {
+    let file = match f.kind {
+        "master" => "master.m3u8",
+        "list" => "${f.height}p.m3u8",
+        "audio" => "audio/${f.index}.ts",
+        _ => "${f.height}p/${f.index}.ts"
+    }
+    let url = "${a.player.hls.base}/$file?grant=${a.player.hls.grant}"
+    let opts = js.decode(r#"{"credentials":"same-origin","redirect":"error","cache":"no-store"}"#)
+    let controller = js.create("AbortController",[])
+    opts.set("signal",controller.get("signal"))
+    a.revision += 1
+    let id = a.revision
+    js.roots().set("cancel-media$id",controller)
+    let task = js.global().call("fetch",[js.text(url),opts])
+    if !task.ok() { js.roots().remove("cancel-media$id"); adaptive_failure(mut a); return }
+    f.id = id
+    f.deadline = js.timer(MEDIA_LIMIT,id,45000)
+    f.first = 0
+    a.player.hls.pending.push(move f)
+    task.then(MEDIA_HEADERS,MEDIA_ERROR,id)
+}
+
+priv fn fragment_failure(mut a: App, id: u32, retry: bool) needs { js.Host } {
+    let i = a.player.hls.pending.find_index(|f| f.id == id) ?? { return }
+    let f = a.player.hls.pending.swap_remove(i) ?? { return }
+    end_fragment(f,true)
+    if !retry || f.attempts >= 3 { adaptive_failure(mut a); return }
+    a.revision += 1
+    f.id = a.revision
+    f.attempts += 1
+    f.deadline = js.timer(MEDIA_RETRY,f.id,if f.attempts == 1 { 400 } else if f.attempts == 2 { 1000 } else { 2500 })
+    a.player.hls.pending.push(move f)
+}
+
+priv fn playlist_loaded(mut a: App, f: Fragment, body: str) needs { js.Host } {
+    if f.kind == "master" {
+        let variants = client.variants(body) ?? { adaptive_failure(mut a); return }
+        a.player.levels.retain(|q| variants.levels.any(|v| v.height == q.height))
+        if a.player.levels.is_empty() { adaptive_failure(mut a); return }
+        let current = a.player.loading
+        if !a.player.levels.any(|q| q.height == current) { a.player.loading = a.player.levels[0].height }
+        a.player.hls.variants = variants
+        let height = a.player.loading
+        request_fragment(mut a,Fragment {kind:"list",height})
+    } else {
+        let schedule = client.presentation(body) ?? { adaptive_failure(mut a); return }
+        a.player.duration = schedule.duration
+        a.player.hls.schedule = schedule
+        prepare_buffers(mut a)
+    }
+}
+
+priv fn media_result(mut a: App, tag: u32, id: u32, result: js.Value) needs { js.Host } {
+    if !playing(a) || !a.player.attached || !a.player.adaptive { return }
+    if tag == MEDIA_OPEN_LIMIT {
+        if id == a.player.token && (!a.player.hls.opened || !a.player.hls.worker) { adaptive_failure(mut a) }
+        return
+    }
+    let i = a.player.hls.pending.find_index(|r| r.id == id) ?? { return }
+    let f = a.player.hls.pending[i].clone()
+    let playlist = f.kind == "master" || f.kind == "list"
+    if tag == MEDIA_HEADERS {
+        let status = result.get("status").int()
+        if status != 200 {
+            if status == 401 { check_session(mut a,"media") }
+            fragment_failure(mut a,id,status == 429 || status >= 500)
+            return
+        }
+        let method = if playlist { "text" } else { "arrayBuffer" }
+        let task = js.read_response(result,method,16777216)
+        if !task.ok() { fragment_failure(mut a,id,false); return }
+        js.clear(f.deadline)
+        a.player.hls.pending[i].deadline = js.timer(MEDIA_LIMIT,id,120000)
+        a.player.hls.pending[i].first = steady_now()
+        task.then(MEDIA_BYTES,MEDIA_ERROR,id)
+        return
+    }
+    if tag == MEDIA_ERROR || tag == MEDIA_LIMIT { fragment_failure(mut a,id,true); return }
+    if tag == MEDIA_RETRY {
+        let next = a.player.hls.pending.swap_remove(i) ?? { return }
+        request_fragment(mut a,move next)
+        return
+    }
+    if tag != MEDIA_BYTES { return }
+    end_fragment(f,false)
+    if playlist {
+        let completed = a.player.hls.pending.swap_remove(i) ?? { return }
+        playlist_loaded(mut a,completed,result.string())
+        return
+    }
+    let size = result.get("byteLength").int()
+    if size <= 0 || size > 16777216 { fragment_failure(mut a,id,false); return }
+    let audio = f.kind == "audio"
+    let height = f.height
+    let duration = wire.piece_duration(a.player.hls.schedule.duration,f.index)
+    let width = 0i64
+    if !audio {
+        for v in a.player.hls.variants.levels { if v.height == height { width = v.width } }
+        let time = (steady_now()-f.first).to_f64()
+        a.speed.sample(size,time,duration.to_f64()/1000.0,js.now())
+        if a.player.info { a.render = true }
+    }
+    let initialize = if audio { a.player.hls.audio.format == 0 } else { a.player.hls.video.format != height }
+    let job = js.decode("""
+        {"id":$id,"audio":$audio,"index":${f.index},"duration":$duration,"width":$width,"height":$height,"initialize":$initialize}
+        """)
+    job.set("buffer",result)
+    a.player.hls.pending[i].deadline = js.timer(MEDIA_LIMIT,id,10000)
+    if !transmuxer().attempt("postMessage",[job,js.list([result])]) { fragment_failure(mut a,id,false) }
+}
+
+priv fn hls_event(mut a: App, token: u32, args: js.Value) needs { js.Host } {
+    if !playing(a) || !a.player.adaptive || !a.player.attached || token != a.player.token { return }
+    let event = args.get("0")
+    match event.str("type") {
+        "sourceopen" => {
+            if a.player.hls.opened { return }
+            a.player.hls.opened = true
+            request_fragment(mut a,Fragment {kind:"master"})
+        },
+        "startstreaming" => pump_buffers(mut a),
+        "message" => {
+            let data = event.get("data")
+            if data.same(js.text("ready")) {
+                a.player.hls.worker = true
+                prepare_buffers(mut a)
+            } else { append_fragment(mut a,data) }
+        },
+        "updateend" => {
+            if event.get("target").same(lane("video")) { buffer_updated(mut a,"video") }
+            else if event.get("target").same(lane("audio")) { buffer_updated(mut a,"audio") }
+        },
+        "error" | "messageerror" => adaptive_failure(mut a),
+        _ => {}
+    }
+}

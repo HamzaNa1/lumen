@@ -1,0 +1,241 @@
+namespace app
+
+priv const SCAN_POLL: u32 = 19
+
+priv struct Scan {
+    library: str
+    run: str = ""
+    done: bool = false
+    error: str = ""
+}
+
+priv fn scan_index(a: App, lib: str) -> u64 { a.scans.find_index(|s| s.library == lib) ?? a.scans.len() }
+
+priv fn start_scan(mut a: App, lib: str) needs { js.Host } {
+    let i = scan_index(a,lib)
+    if i < a.scans.len() {
+        if !a.scans[i].done { return }
+        a.scans[i] = Scan {library:lib.clone()}
+    } else { a.scans.push(Scan {library:lib.clone()}) }
+    request(mut a,"scan",lib,.Post,"/scans","{\"libraryId\":\"$lib\",\"mode\":\"full\"}")
+}
+
+priv fn scan_tick(mut a: App) needs { js.Host } {
+    js.clear(a.scan_timer)
+    a.scan_timer = 0
+    if a.phase != "ready" || !a.admin() { return }
+    for i in 0..a.scans.len() {
+        let run = a.scans[i].run.clone()
+        let lib = a.scans[i].library.clone()
+        if !a.scans[i].done && !run.is_empty() && !a.waiting("scan",lib) { request(mut a,"scan",lib,.Get,"/scans/$run","") }
+    }
+}
+
+priv fn scan_result(mut a: App, r: Request, body: str) needs { js.Host } {
+    let i = scan_index(a,r.key)
+    if i == a.scans.len() { return }
+    let status = wire.text(body,"status")
+    if !r.ok() { a.scans[i].error = r.message(body) }
+    else if r.path == "/scans" && wire.uuid(wire.text(body,"runId")) {
+        a.scans[i].run = wire.text(body,"runId")
+        scan_tick(mut a)
+        return
+    } else if status == "running" || status == "queued" {
+        if a.scan_timer == 0 { a.scan_timer = js.timer(SCAN_POLL,0,500) }
+        return
+    } else if status != "succeeded" {
+        let message = wire.text(body,"errorMessage")
+        a.scans[i].error = if message.is_empty() { "Library scan failed" } else { message }
+    }
+    a.scans[i].done = true
+    let path = root_path(r.key)
+    revalidate(mut a,path,path)
+    invalidate_catalog(mut a)
+}
+
+priv fn invalidate_catalog(mut a: App) needs { js.Host } {
+    invalidate(mut a,.Catalog)
+    a.cache.clear("/admin/jobs")
+    a.selection = ""
+    a.refresh = true
+}
+
+priv const LIBRARIES_PER_PAGE:u64 = 24
+
+priv struct LibraryPage {
+    entries: Vec<str> = []
+    total:u64 = 0
+    start:u64 = 0
+    controls:bool = false
+}
+
+priv fn library_page(a:App) -> LibraryPage {
+    let list = wire.elements(a.data(ADMIN_LIBRARIES))
+    let controls = list.len() > LIBRARIES_PER_PAGE
+    if controls && !a.library_filter.is_empty() {
+        let term = std.text.lower(a.library_filter.trim())
+        list.retain(|lib| std.text.lower(wire.text(lib,"name")).contains(term))
+    }
+    let total = list.len()
+    let last = if total == 0 { 0u64 } else { (total-1)/LIBRARIES_PER_PAGE*LIBRARIES_PER_PAGE }
+    let start = if a.library_offset > last { last } else { a.library_offset }
+    let page = LibraryPage {total,start,controls}
+    for i in start..total {
+        if page.entries.len() >= LIBRARIES_PER_PAGE { break }
+        page.entries.push(list[i].clone())
+    }
+    page
+}
+
+priv fn library_step(label:str, arrow:Icon, offset:u64, blocked:bool) -> str {
+    """
+    <button class="button button-icon button-sm" type="button" aria-label="$label"
+        ${action("library-page","$offset")}${disabled(blocked)}>${icon(arrow,16)}</button>
+    """
+}
+
+priv fn admin_library_controls(a:App, page:LibraryPage) -> str {
+    if !page.controls { return "" }
+    let before = if page.start > 0 { page.start-LIBRARIES_PER_PAGE } else { 0u64 }
+    let end = page.start+page.entries.len()
+    let range = if page.total > 0 { "${page.start+1}–$end of ${page.total}" } else { "No matches" }
+    """
+    <div class="library-page-controls" data-key="library-pages">
+        <input type="search" class="text-input" name="library-filter" aria-label="Filter libraries"
+            placeholder="Filter libraries" data-controlled value="${h(a.library_filter)}">
+        <div class="library-page-range">
+            ${library_step("Previous libraries",.ChevronLeft,before,page.start == 0)}
+            <span role="status">$range</span>
+            ${library_step("Next libraries",.ChevronRight,end,end == page.total)}
+        </div>
+    </div>
+    """
+}
+
+priv fn admin_library_card(a: App, library: str) -> str {
+    let id = wire.text(library,"id")
+    let name = wire.text(library,"name")
+    let enabled = wire.flag(library,"isEnabled")
+    let kind = wire.text(library,"kind")
+    let label = match kind { "music" => "Music", "shows" => "TV shows", _ => "Movies" }
+    let key = root_path(id)
+    let roots = wire.elements(a.data(key))
+    let i = scan_index(a,id)
+    let running = i < a.scans.len() && !a.scans[i].done
+    let unavailable = 0i64
+    let folders = ""
+    let blocked = disabled(a.waiting("admin","") || roots.len() <= 1)
+    for root in roots {
+        let root_id = wire.text(root,"id")
+        let path = h(wire.text(root,"path"))
+        let note = ""
+        if wire.field(root,"isAvailable") == "false" {
+            unavailable += 1
+            note = "<span class='folder-warning'>Unavailable. ${warning(wire.text(root,"unavailableReason"))}</span>"
+        }
+        let data = "data-library='$id'"
+        folders.push("""
+            <div class="folder-row" data-key="root-$root_id">${icon(if note.is_empty() { .Folder } else { .CircleAlert },15)}
+                <div class="folder-path"><code title="$path">$path</code>$note</div>
+                <button class="button button-ghost button-sm" $data aria-label="Change $path" ${action("folder-change",root_id)}>Change…</button>
+                <button class="button button-icon button-sm" $data aria-label="Remove $path" ${action("folder-remove",root_id)}$blocked>${icon(.X,14)}</button>
+            </div>
+        """)
+    }
+    if roots.is_empty() && !a.data(key).is_empty() {
+        folders = "<p class='folder-empty'>No folder yet. Choose the folder on the server that holds this library’s media.</p>"
+    }
+    let add = if roots.is_empty() { "Choose folder…" } else { "Add another folder" }
+    let count = client.count(roots.len().to_i64(),"folder",false)
+    let sub = if std.text.lower(label) == std.text.lower(name) { count } else { "$label · $count" }
+    let menu = ""
+    if a.menu == "library" && a.menu_id == id {
+        menu = """
+            <div class="menu-positioner library-menu"><div role="menu" class="menu-popup">
+            ${menu_item(.Pencil,"Edit library…","library-edit",id)}
+            ${menu_item(.Power,if enabled { "Disable" } else { "Enable" },"library-toggle",id)}
+            ${menu_item(.Trash,"Delete library…","library-delete",id)}
+            </div></div>
+        """
+    }
+    let status = alert(a.issue(key))
+    if !status.is_empty() {
+        let act = action("retry-folders",id)
+        status.push("<button type='button' class='button button-secondary button-sm' $act${disabled(a.waiting("load",key))}>Retry</button>")
+    }
+    if i < a.scans.len() && a.scans[i].done && !a.waiting("load",key) && status.is_empty() {
+        if !a.scans[i].error.is_empty() { status = alert(a.scans[i].error) }
+        else if unavailable == 0 { status = "<p class='form-success' role='status'>Scan finished.</p>" }
+        else { status = "<p class='folder-warning' role='status'>Scan finished with ${client.count(unavailable,"folder",false)} unavailable. Items from unavailable folders were kept.</p>" }
+    }
+    let badge = if !enabled { pill("Disabled") } else { "" }
+    let cls = if enabled { "" } else { " is-disabled" }
+    """
+    <article class="panel library-card$cls" data-key="library-$id">
+        <header class="library-card-header">
+            <span class="library-card-icon">${icon(library_icon(kind),17)}</span>
+            <div class="library-card-title"><h3>${h(name)}$badge</h3><p>$sub</p></div>
+            <div class="library-card-actions">
+                <button class="button button-secondary button-sm" ${action("scan",id)}${disabled(!enabled || roots.is_empty() || running)}>${icon(.RefreshCw,14)}${if running { "Scanning…" } else { "Scan" }}</button>
+                ${icon_button("More options for $name",.Ellipsis,"library-menu",id)}$menu
+            </div>
+        </header>
+        $status<div class="folder-list">$folders
+            <button type="button" class="folder-add" ${action("folder-add",id)}${disabled(!enabled)}>${icon(.Plus,14)}$add</button>
+        </div>
+    </article>
+    """
+}
+
+priv fn metadata_card(a: App) -> str {
+    let configured = wire.flag(a.data(METADATA),"tmdbConfigured")
+    let state = if configured { "TMDb connected" } else { "Not configured" }
+    let note = if configured { "Descriptions, artwork, and ratings for movies and shows are fetched from TMDb." }
+        else { "Add a TMDb API key to fetch descriptions, artwork, and ratings for movies and shows. Local .nfo files and artwork are always used." }
+    let label = if configured { "Change key…" } else { "Add API key…" }
+    """
+    <section class="panel metadata-panel"><div class="metadata-panel-text">
+        <h2>Metadata ${pill(state)}</h2><p>$note</p></div>${button(label,"metadata",Button {})}
+    </section>
+    """
+}
+
+priv fn metadata_dialog(a: App) -> str {
+    let configured = wire.flag(a.data(METADATA),"tmdbConfigured")
+    let title = if configured { "Change TMDb API key" } else { "Add TMDb API key" }
+    let remove = if configured { button("Remove key","key-remove",Button {style:"ghost dialog-actions-start"}) } else { "" }
+    let content = """
+        <form class="dialog-form" data-form="metadata">
+            ${field("TMDb API key (v3)","tmdbKey",Field {attrs:"required type='password' autocomplete='off' maxlength='512'"})}
+            ${alert(a.form_error)}<div class="dialog-actions">$remove${button("Cancel","close",Button {style:"ghost"})}${submit("Save key","primary",a.waiting("admin",""))}</div>
+        </form>
+    """
+    modal(Dialog {title,description:"Lumen stores the key on this server and never sends it to your other devices."},content)
+}
+
+priv fn library_confirm(a: App) -> str {
+    let name = wire.text(find(a.data(ADMIN_LIBRARIES),a.dialog_id),"name")
+    let panel = """
+        <form class="dialog-form" data-form="library-delete">${alert(a.form_error)}
+            <div class="dialog-actions">${button("Cancel","close",Button {style:"ghost"})}${submit("Delete library","danger",a.waiting("admin",""))}</div></form>
+    """
+    modal(Dialog {title:"Delete $name?",description:"This removes the library and its catalog entries from Lumen. Your files stay on disk."},panel)
+}
+
+priv fn libraries_page(a: App) -> str {
+    let create = "<button class='button button-primary' type='button' ${action("library-new","")}>${icon(.Plus,15)}New library</button>"
+    let head = header("Libraries","Choose which folders on the server Lumen scans for media.",create)
+    let issue = a.issue(ADMIN_LIBRARIES)
+    if !issue.is_empty() { return "$head${failure("Couldn’t load libraries",issue,"admin",false)}" }
+    let data = a.data(ADMIN_LIBRARIES)
+    if data.is_empty() { return "$head<div class='panel-skeleton' aria-hidden='true'></div>" }
+    let page = library_page(a)
+    let cards_html = ""
+    for lib in page.entries {
+        if wire.uuid(wire.text(lib,"id")) { cards_html.push(admin_library_card(a,lib)) }
+    }
+    if cards_html.is_empty() && page.controls { cards_html = empty(.Search,"No matching libraries","Try another library name.","") }
+    else if cards_html.is_empty() { cards_html = empty(.Folder,"No libraries yet","Choose a folder on this server to get started.",create) }
+    let metadata = if a.issue(METADATA).is_empty() { metadata_card(a) } else { failure("Couldn’t load server settings",a.issue(METADATA),"admin",false) }
+    "$head<div class='admin-stack'>${admin_library_controls(a,page)}$cards_html$metadata</div>"
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "fixture"
+    entry: "fixture.main"
+    deps: [Dep { name: "server", allow_ffi: true }, Dep { name: "net", allow_ffi: true }, Dep { name: "wire" }, Dep { name: "db", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["mg_*", "lumen_*"]
+    }
+}

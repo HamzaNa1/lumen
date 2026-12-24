@@ -1,0 +1,27 @@
+namespace loader
+
+@export("lumen_answer")
+pub fn answer() -> i32 { 42 }
+
+priv extern service Library {
+    fn open(path:std.ffi.CStr, flags:i32) -> u64 = "dlopen"
+    fn close(handle:u64) -> i32 = "dlclose"
+    fn symbol(handle:u64, name:std.ffi.CStr) -> u64 = "dlsym"
+    @indirect fn call(address:u64) -> i32
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { std.mem.Arena, Library, std.sys.Host } {
+            let args = std.os.args()
+            if args.is_empty() { return 0 }
+            let name = std.ffi.CStr.from_str(args[0]) ?? { return 2 }
+            let handle = Library.open(name,2)
+            if handle == 0 { return 3 }
+            defer { let _ = Library.close(handle) }
+            let function = Library.symbol(handle,c"lumen_answer")
+            if function == 0 || Library.call(function) != 42 { return 4 }
+            0
+        }
+    }
+}

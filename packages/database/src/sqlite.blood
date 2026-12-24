@@ -1,0 +1,261 @@
+namespace db
+
+pub extern service Native {
+    priv fn new_key(ctx: u64, query: u64, kind: std.ffi.CStr, ...curve: u64) -> u64 = "EVP_PKEY_Q_keygen"
+    priv fn free_key(key: u64) = "EVP_PKEY_free"
+    priv fn x509() -> u64 = "X509_new"
+    priv fn free_x509(c: u64) = "X509_free"
+    priv fn version(c: u64, v: i64) -> i32 = "X509_set_version"
+    priv fn number(c: u64) -> u64 = "X509_get_serialNumber"
+    priv fn serial(c: u64, serial: u64) -> i32 = "ASN1_INTEGER_set_uint64"
+    priv fn not_before(c: u64) -> u64 = "X509_getm_notBefore"
+    priv fn not_after(c: u64) -> u64 = "X509_getm_notAfter"
+    priv fn adjust(time: u64, seconds: i64) -> u64 = "X509_gmtime_adj"
+    priv fn compare_time(time: u64, mut seconds: i64) -> i32 = "X509_cmp_time"
+    priv fn subject(c: u64) -> u64 = "X509_get_subject_name"
+    priv fn name_field(name: u64, attr: std.ffi.CStr, kind: i32, text: std.ffi.CStr, len: i32, loc: i32, set: i32) -> i32 = "X509_NAME_add_entry_by_txt"
+    priv fn issuer(c: u64, name: u64) -> i32 = "X509_set_issuer_name"
+    priv fn pubkey(c: u64, key: u64) -> i32 = "X509_set_pubkey"
+    priv fn public_key(c: u64) -> u64 = "X509_get_pubkey"
+    priv fn der_key(b: u64, key: u64) -> i32 = "i2d_PUBKEY_bio"
+    priv fn extension(conf: u64, ctx: u64, id: i32, value: std.ffi.CStr) -> u64 = "X509V3_EXT_conf_nid"
+    priv fn add_extension(c: u64, ext: u64, pos: i32) -> i32 = "X509_add_ext"
+    priv fn free_extension(ext: u64) = "X509_EXTENSION_free"
+    priv fn sign(c: u64, key: u64, digest: u64) -> i32 = "X509_sign"
+    priv fn paired(c: u64, key: u64) -> i32 = "X509_check_private_key"
+    priv fn memory() -> u64 = "BIO_s_mem"
+    priv fn buffer(method: u64) -> u64 = "BIO_new"
+    priv fn from_bytes(@ptr bytes: [u8], length: i32) -> u64 = "BIO_new_mem_buf"
+    priv fn free_buffer(b: u64) -> i32 = "BIO_free"
+    priv fn read_buffer(b: u64, @ptr mut out: [u8], len: i32) -> i32 = "BIO_read"
+    priv fn read_cert(b: u64, cert: u64, cb: u64, data: u64) -> u64 = "PEM_read_bio_X509"
+    priv fn read_key(b: u64, key: u64, cb: u64, data: u64) -> u64 = "PEM_read_bio_PrivateKey"
+    priv fn write_key(b: u64, key: u64, cipher: u64, kstr: u64, len: i32, cb: u64, data: u64) -> i32 = "PEM_write_bio_PrivateKey"
+    priv fn write_cert(b: u64, cert: u64) -> i32 = "PEM_write_bio_X509"
+    priv fn random(@ptr mut out: [u8], n: i32) -> i32 = "RAND_bytes"
+    priv fn sha1(bytes: [u8], @ptr mut out: [u8]) -> u64 = "SHA1"
+    priv fn sha256(bytes: [u8], @ptr mut out: [u8]) -> u64 = "SHA256"
+    priv fn evp_sha256() -> u64 = "EVP_sha256"
+    priv fn hmac(md: u64, @ptr key: [u8], n: i32, data: [u8], @ptr mut out: [u8], len: u64) -> u64 = "HMAC"
+    priv fn compare(@ptr a: [u8], b: [u8]) -> i32 = "CRYPTO_memcmp"
+    priv fn hash(t: u32, m: u32, p: u32, password: [u8], salt: [u8], n: u64, mut out: [u8]) -> i32 = "argon2id_hash_encoded"
+    priv fn verify(hash: std.ffi.CStr, password: [u8]) -> i32 = "argon2id_verify"
+    fn open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close_v2"
+    priv fn backup_init(dest:u64, name:std.ffi.CStr, src:u64, db:std.ffi.CStr) -> u64 = "sqlite3_backup_init"
+    priv fn backup_step(handle:u64, pages:i32) -> i32 = "sqlite3_backup_step"
+    priv fn backup_finish(handle:u64) -> i32 = "sqlite3_backup_finish"
+    fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn errmsg(db: u64) -> std.ffi.CStr = "sqlite3_errmsg"
+    fn exec(db: u64, sql: std.ffi.CStr, callback: u64, data: u64, error: u64) -> i32 = "sqlite3_exec"
+    fn changes(db: u64) -> i64 = "sqlite3_changes64"
+    fn prepare(db: u64, sql: std.ffi.CStr, len: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn params(stmt: u64) -> i32 = "sqlite3_bind_parameter_count"
+    fn bind(stmt: u64, index: i32, value: std.ffi.CStr, n: i32, destructor: u64) -> i32 = "sqlite3_bind_text"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn columns(stmt: u64) -> i32 = "sqlite3_column_count"
+    fn kind(stmt: u64, i: i32) -> i32 = "sqlite3_column_type"
+    fn name(stmt: u64, i: i32) -> std.ffi.CStr = "sqlite3_column_name"
+    fn value(stmt: u64, i: i32) -> std.ffi.CStr = "sqlite3_column_text"
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+}
+
+@derive(Copy)
+pub struct Connection { priv handle: u64 }
+
+pub struct Row {
+    priv fields: Map<str, str> = Map.new()
+}
+
+pub fn Row.optional_string(row: Row, field: str) -> Option<str> {
+    if row.has(field) { .Some(row.get(field)) } else { .None }
+}
+
+pub fn Row.optional_int(row: Row, field: str) -> Option<i64> {
+    if row.has(field) { .Some(row.int(field)) } else { .None }
+}
+
+pub fn Row.optional_bool(row: Row, field: str) -> Option<bool> {
+    if row.has(field) { .Some(row.flag(field)) } else { .None }
+}
+
+pub fn Row.empty() -> Row { Row {} }
+pub fn Row.get(r: Row, name: str) -> str { r.fields.lookup(name) ?? "" }
+pub fn Row.has(r: Row, name: str) -> bool { r.fields.contains(name) }
+pub fn Row.int(r: Row, name: str) -> i64 { std.num.parse_i64(r.get(name)) ?? 0 }
+pub fn Row.flag(r: Row, name: str) -> bool { r.get(name) == "1" }
+pub fn Row.json(r: Row, name: str) -> str {
+    if r.has(name) { wire.quote(r.get(name)) } else { "null" }
+}
+pub fn Row.raw(r: Row, name: str) -> str { r.fields.lookup(name) ?? "null" }
+
+priv fn cstring(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { wire.Error } {
+    std.ffi.CStr.from_str(s) ?? { fail wire.bad("Text contains a zero byte") }
+}
+
+pub fn open(path: str, create: bool) -> Connection needs { Native } fails { wire.Error } {
+    open_mode(path,if create { 6 } else { 2 })?
+}
+
+// A running server opens new connections to the canonical startup path. An exchanged symlink must never select another catalog.
+pub fn reopen(path:str) -> Connection needs { Native } fails { wire.Error } {
+    let nofollow = 0x01000000
+    open_mode(path,2 | nofollow)?
+}
+
+pub fn read_only(path:str) -> Connection needs { Native } fails { wire.Error } {
+    open_mode(path,1)?
+}
+
+priv fn open_mode(path:str, flags:i32) -> Connection needs { Native } fails { wire.Error } {
+    let handle: u64 = 0
+    let code = provide { std.mem.Arena } { Native.open(cstring(path)?, mut handle, flags, 0) }
+    if code != 0 {
+        if handle != 0 { let _ = Native.close(handle) }
+        fail wire.internal("Cannot open database")
+    }
+    let conn = Connection { handle }
+    errdefer conn.close()
+    conn.check(Native.busy_timeout(handle, 5000))?
+    conn.script("PRAGMA foreign_keys = ON")?
+    conn
+}
+
+pub fn Connection.close(conn: Connection) needs { Native } {
+    let _ = Native.close(conn.handle)
+}
+
+priv fn Connection.check(conn: Connection, rc: i32) needs { Native } fails { wire.Error } {
+    if rc == 0 { return }
+    if rc == 19 { fail wire.conflict("Database constraint failed") }
+    if rc == 5 || rc == 6 { fail wire.Error { status: 503, message: "Database busy" } }
+    fail wire.internal(Native.errmsg(conn.handle).to_str() ?? "Database operation failed")
+}
+
+pub fn Connection.script(conn: Connection, sql: str) needs { Native } fails { wire.Error } {
+    provide { std.mem.Arena } {
+        conn.check(Native.exec(conn.handle, cstring(sql)?, 0, 0, 0))?
+    }
+}
+
+pub fn Connection.begin(conn: Connection) needs { Native } fails { wire.Error } {
+    conn.script("BEGIN IMMEDIATE")?
+}
+
+pub fn Connection.commit(conn: Connection) needs { Native } fails { wire.Error } {
+    conn.script("COMMIT")?
+}
+
+pub fn Connection.rollback(conn: Connection) needs { Native } {
+    let _ = Native.exec(conn.handle, c"ROLLBACK", 0, 0, 0)
+}
+
+priv fn Connection.statement(conn: Connection, sql: str, args: Vec<str>) -> u64 needs { Native } fails { wire.Error } {
+    let stmt: u64 = 0
+    provide { std.mem.Arena } {
+        conn.check(Native.prepare(conn.handle, cstring(sql)?, -1, mut stmt, 0))?
+    }
+    if stmt == 0 { fail wire.internal("Expected a SQL statement") }
+    errdefer { let _ = Native.finalize(stmt) }
+    if Native.params(stmt).to_u64() != args.len() { fail wire.internal("Wrong number of SQL bindings") }
+    for i in 0..args.len() {
+        provide { std.mem.Arena } {
+            // SQLITE_TRANSIENT copies each value before the arena is released.
+            conn.check(Native.bind(stmt, (i + 1).to_i32(), cstring(args[i])?, -1, std.u64.MAX))?
+        }
+    }
+    stmt
+}
+
+pub fn Connection.exec(conn: Connection, sql: str, args: Vec<str>) -> i64 needs { Native } fails { wire.Error } {
+    let stmt = conn.statement(sql, args)?
+    defer { let _ = Native.finalize(stmt) }
+    let rc = Native.step(stmt)
+    if rc != 101 { conn.check(rc)? }
+    Native.changes(conn.handle)
+}
+
+pub fn Connection.run(conn: Connection, sql: str, args: Vec<str>) needs { Native } fails { wire.Error } {
+    let _ = conn.exec(sql, args)?
+}
+
+pub fn Connection.rows(conn: Connection, sql: str, args: Vec<str>) -> Vec<Row> needs { Native } fails { wire.Error } {
+    let stmt = conn.statement(sql, args)?
+    defer { let _ = Native.finalize(stmt) }
+    let names: Vec<str> = []
+    for i in 0..Native.columns(stmt).to_u64() {
+        names.push(Native.name(stmt, i.to_i32()).to_str() ?? { fail wire.internal("Invalid SQL column") })
+    }
+    let rows = []
+    loop {
+        let rc = Native.step(stmt)
+        if rc == 101 { break }
+        if rc != 100 { conn.check(rc)? }
+        let row = Row {}
+        for i in 0..names.len() {
+            if Native.kind(stmt, i.to_i32()) == 5 { continue }
+            let value = Native.value(stmt, i.to_i32()).to_str() ?? { fail wire.internal("Invalid database text") }
+            row.fields.insert(names[i].clone(), value)
+        }
+        rows.push(row)
+    }
+    rows
+}
+
+pub fn Connection.find(conn: Connection, sql: str, args: Vec<str>) -> Option<Row> needs { Native } fails { wire.Error } {
+    let rows = conn.rows(sql, args)?
+    rows.get_cloned(0)
+}
+
+pub fn Connection.one(conn: Connection, sql: str, args: Vec<str>) -> Row needs { Native } fails { wire.Error } {
+    conn.find(sql, args)? ?? { fail wire.missing() }
+}
+
+pub fn Connection.exists(conn: Connection, sql: str, args: Vec<str>) -> bool needs { Native } fails { wire.Error } {
+    let stmt = conn.statement(sql, args)?
+    defer { let _ = Native.finalize(stmt) }
+    let rc = Native.step(stmt)
+    if rc == 100 { return true }
+    if rc != 101 { conn.check(rc)? }
+    false
+}
+
+pub fn Connection.values(conn: Connection, sql: str, args: Vec<str>) -> Vec<str> needs { Native } fails { wire.Error } {
+    let stmt = conn.statement(sql, args)?
+    defer { let _ = Native.finalize(stmt) }
+    if Native.columns(stmt) != 1 { fail wire.internal("Expected a single column") }
+    let out = []
+    loop {
+        let rc = Native.step(stmt)
+        if rc == 101 { break }
+        if rc != 100 { conn.check(rc)? }
+        if Native.kind(stmt, 0) == 5 { fail wire.internal("Unexpected null column") }
+        out.push(Native.value(stmt, 0).to_str() ?? { fail wire.internal("Invalid database text") })
+    }
+    out
+}
+
+pub fn Connection.array(conn: Connection, sql: str, args: Vec<str>) -> str needs { Native } fails { wire.Error } {
+    wire.array(conn.values(sql, args)?)
+}
+
+priv fn copy_pages(conn:Connection, path:str) needs { Native } fails { wire.Error } {
+    let dest = open(path,false)?
+    defer dest.close()
+    let handle = Native.backup_init(dest.handle,c"main",conn.handle,c"main")
+    if handle == 0 { fail wire.internal("Cannot start SQLite backup.") }
+    let status = Native.backup_step(handle,-1)
+    let done = Native.backup_finish(handle)
+    if status != 101 || done != 0 { fail wire.internal("SQLite could not finish the backup.") }
+    dest.script("PRAGMA journal_mode=DELETE")?
+    if !dest.exists("SELECT 1 FROM pragma_quick_check WHERE quick_check='ok'",[])? {
+        fail wire.internal("Backup failed SQLite validation.")
+    }
+}
+
+pub fn Connection.backup(conn:Connection, path:str) needs { Native,std.sys.Fs } fails { wire.Error } {
+    let file = std.sys.AtomicFile.create(path,384) ?? { fail wire.internal("Cannot open a private backup file.") }
+    let partial = file.temp_path().to_str() ?? { file.abort(); fail wire.internal("Invalid backup file name.") }
+    copy_pages(conn,partial) ?? { file.abort(); fail wire.internal("Could not save a consistent backup.") }
+    file.commit_durable(.Stable) ?? { fail wire.internal("Cannot publish the backup.") }
+}

@@ -1,0 +1,163 @@
+namespace desktop
+
+priv const SHOW: u32 = 1
+priv const CLOSED: u32 = 2
+priv const RESIZE: u32 = 3
+priv const SAVE_BOUNDS: u32 = 4
+priv const DENY_POPUP: u32 = 5
+priv const NO_NAVIGATION: u32 = 6
+priv const SCHEME: u32 = 7
+priv const READY: u32 = 8
+priv const IPC: u32 = 9
+priv const START_FAILED: u32 = 10
+priv const PREPARE_QUIT: u32 = 11
+priv const LOAD_FAILED: u32 = 12
+
+priv fn main_state() -> wire.WindowState needs { js.Host } {
+    std.json.decode<wire.WindowState>(read_text(setting("main-window-state.json"),16384)) ?? wire.WindowState {}
+}
+
+priv fn window_bounds() -> wire.Rectangle needs { js.Host } {
+    let displays = electron().get("screen")
+    let default_area = displays.call("getPrimaryDisplay",[]).get("workArea")
+    let primary = std.json.decode<wire.Rectangle>(js.encode(default_area)) ?? wire.Rectangle {}
+    let all = displays.call("getAllDisplays",[])
+    let bounds: Vec<wire.Rectangle> = []
+    for i in 0..all.get("length").int() {
+        let area = std.json.decode<wire.Rectangle>(js.encode(all.get("$i").get("workArea"))) ?? { continue }
+        bounds.push(area)
+    }
+    wire.place_window(main_state(),primary,bounds)
+}
+
+priv fn remember_window(mut s: State) needs { js.Host } {
+    js.clear(s.bounds_timer)
+    let w = window()
+    if !w.ok() || w.call("isDestroyed",[]).yes() || w.call("isFullScreen",[]).yes() || w.call("isMinimized",[]).yes() { return }
+    let bounds = std.json.decode<wire.Rectangle>(js.encode(w.call("getNormalBounds",[]))) ?? { return }
+    let state = std.json.encode(wire.WindowState {bounds:.Some(bounds),maximized:w.call("isMaximized",[]).yes()})
+    if state == s.last_bounds { return }
+    if write_json(setting("main-window-state.json"),state) { s.last_bounds = state }
+}
+
+priv fn preferences() -> js.Value needs { js.Host } {
+    let options = js.decode(r#"{"contextIsolation":true,"sandbox":true,"nodeIntegration":false,"webSecurity":true,"webviewTag":false}"#)
+    options.put("preload",join(root_dir(),"preload/index.cjs"))
+    options
+}
+
+priv fn protect_window(w: js.Value) needs { js.Host } {
+    let view = w.get("webContents")
+    view.run("setWindowOpenHandler",[js.callback(DENY_POPUP,0)])
+    for name in ["will-navigate","will-redirect","will-attach-webview"] { view.run("on",[js.text(name),js.callback(NO_NAVIGATION,0)]) }
+    if os() == "win32" || os() == "linux" { w.run("removeMenu",[]) }
+}
+
+priv fn create_window() needs { js.Host } {
+    let options = js.decode(std.json.encode(window_bounds()))
+    options.put("title","Lumen")
+    options.set("webPreferences",preferences())
+    options.set("minWidth",js.int(1024))
+    options.set("minHeight",js.int(680))
+    options.put("backgroundColor","#0c0c0e")
+    options.set("show",js.boolean(false))
+    let w = electron().get("BrowserWindow").create([options])
+    if !w.ok() { warn("Couldn’t open the Lumen window."); app().run("exit",[js.int(1)]); return }
+    js.roots().set("window",w)
+    protect_window(w)
+    w.run("once",[js.text("ready-to-show"),js.later(SHOW,0)])
+    w.on("closed",CLOSED,0)
+    w.run("on",[js.text("close"),js.callback(PREPARE_QUIT,0)])
+    for name in ["resize","move","maximize","unmaximize","enter-full-screen","leave-full-screen"] { w.on(name,RESIZE,0) }
+    let page = w.call("loadURL",[js.text("lumen://app/web/")])
+    page.run("catch",[js.callback(LOAD_FAILED,0)])
+}
+
+priv fn http_response(status: i64, data: js.Value, mime: str) -> js.Value needs { js.Host } {
+    let options = js.object()
+    options.set("status",js.int(status))
+    let headers = js.object()
+    headers.put("Content-Type",mime)
+    headers.put("X-Content-Type-Options","nosniff")
+    headers.put("Cache-Control","no-store")
+    headers.put("Content-Security-Policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' lumen-artwork: blob: data:; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    options.set("headers",headers)
+    js.create("Response",[data,options])
+}
+
+priv fn not_found() -> js.Value needs { js.Host } { http_response(404,js.text("Not found"),"text/plain") }
+
+priv fn static_asset(req: js.Value) -> js.Value needs { js.Host } {
+    if req.str("method") != "GET" || !req.str("url").starts_with("lumen://app/web/") { return not_found() }
+    let url = js.create("URL",[req.get("url")])
+    let resource = url.str("pathname").strip_prefix("/web/") ?? { return not_found() }
+    let file = "index.html"
+    let mime = "text/html; charset=utf-8"
+    if resource.starts_with("assets/") {
+        let name = resource[7..]
+        for i in 0..name.len() {
+            let b = name.byte(i)
+            if !(wire.digit(b) || std.text.is_ascii_lower(b) || b == '-' || b == '.') { return not_found() }
+        }
+        let ext = wire.extension(name)
+        mime = match ext {
+            "svg" => "image/svg+xml", "css" => "text/css", "mjs" => "text/javascript", "wasm" => "application/wasm", _ => { return not_found() }
+        }
+        file = resource.clone()
+    }
+    let bytes = read_file(join(root_dir(),"renderer/$file"),33554432)
+    if bytes.ok() { http_response(200,bytes,mime) } else { not_found() }
+}
+
+priv fn init_protocol() needs { js.Host } {
+    let scheme = js.decode("""
+        [{"scheme":"lumen","privileges":{"standard":true,"secure":true,"supportFetchAPI":true,"corsEnabled":true}},
+        {"scheme":"lumen-artwork","privileges":{"standard":true,"secure":true,"supportFetchAPI":true}}]
+        """)
+    electron().get("protocol").run("registerSchemesAsPrivileged",[scheme])
+}
+
+priv fn startup(mut s: State) needs { js.Host } {
+    s.store = open_store()
+    open_bridge()
+    s.installation = installation()
+    s.registry_ready = load_accounts(mut s)
+    setup_downloads(mut s)
+    electron().get("protocol").run("handle",[js.text("lumen"),js.callback(SCHEME,0)])
+    electron().get("protocol").run("handle",[js.text("lumen-artwork"),js.callback(ART_START,0)])
+    electron().get("ipcMain").run("handle",[js.text(wire.CHANNEL),js.callback(IPC,0)])
+    create_window()
+    electron().get("powerMonitor").on("resume",PROBE_ROUTES,0)
+    init_surface()
+    install_compositor(mut s)
+    start_updates(mut s)
+}
+
+priv fn window_event(mut s: State, tag: u32, args: js.Value) -> js.Value needs { js.Host } {
+    match tag {
+        READY => startup(mut s),
+        SHOW => {
+            if main_state().maximized { window().run("maximize",[]) }
+            window().run("show",[])
+        },
+        PREPARE_QUIT => prepare_quit(mut s,args.get("0")),
+        CLOSED => {
+            js.clear(s.updates.timer)
+            js.clear(s.bounds_timer)
+            stop_routes(mut s)
+            close_bridge(mut s)
+            app().run("quit",[])
+        },
+        RESIZE => {
+            js.clear(s.bounds_timer)
+            s.bounds_timer = js.timer(SAVE_BOUNDS,0,300)
+        },
+        SAVE_BOUNDS => remember_window(mut s),
+        START_FAILED | LOAD_FAILED => {
+            warn("Lumen startup failed: ${args.get("0").str("message")}")
+            app().run("exit",[js.int(1)])
+        },
+        _ => {}
+    }
+    js.absent()
+}

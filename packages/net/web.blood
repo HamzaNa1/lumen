@@ -1,0 +1,58 @@
+namespace net
+
+pub fn static_type(path: str) -> str {
+    match wire.extension(path) {
+        "html" => "text/html; charset=utf-8", "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8", "wasm" => "application/wasm",
+        "json" | "map" => "application/json; charset=utf-8", "webmanifest" => "application/manifest+json",
+        "txt" => "text/plain; charset=utf-8", "svg" => "image/svg+xml", "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "ico" => "image/x-icon",
+        "woff" => "font/woff", "woff2" => "font/woff2", "ttf" => "font/ttf",
+        _ => "application/octet-stream"
+    }
+}
+
+pub fn redirect(location: str) -> Response {
+    let response = Response { status: 308, cache: "no-store" }
+    response.add("Location",location)
+    response
+}
+
+pub fn web(r: Request, root: str, socket_origin: str) -> Response needs { Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    if r.method != "HEAD" && r.method != "GET" {
+        let response = Response { status: 405, mime: "text/plain", body: "Method not allowed" }
+        response.add("Allow","GET, HEAD")
+        return response
+    }
+    if r.path == "/web" || r.path == "/" {
+        let query = if r.query.is_empty() { "" } else { "?${r.query}" }
+        return redirect("/web/$query")
+    }
+    let raw = r.path.strip_prefix("/web/") ?? { fail wire.missing() }
+    let name = ""
+    std.enc.push_percent_decode(mut name,raw) ?? { fail wire.missing() }
+    if name.contains("\u{0}") || name.contains("\\") || name.contains(":") || std.path.is_abs(name) { fail wire.missing() }
+    for part in name.split("/") { if part == "." || part == ".." { fail wire.missing() } }
+    let hashed = name.starts_with("assets/")
+    if !hashed && wire.extension(name).is_empty() { name = "index.html" }
+    let dir = std.path.resolve(root) ?? { fail wire.missing() }
+    let flavor = std.path.host_flavor()
+    let path = std.path.resolve(std.path.join_in(flavor,dir,name)) ?? { fail wire.missing() }
+    if !std.path.is_under_in(flavor,path,dir) { fail wire.missing() }
+    let page = wire.extension(name) == "html"
+    let cache = if hashed && !page { "public, max-age=31536000, immutable" } else { "no-cache" }
+    let response = Response { mime: static_type(name), cache }
+    response.add("X-Request-Id",r.request_id)
+    response.add("Referrer-Policy","no-referrer")
+    if page {
+        let policy = std.text.join(["default-src 'self'","script-src 'self' 'wasm-unsafe-eval'","style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:","media-src 'self' blob:","worker-src 'self'","connect-src 'self' $socket_origin",
+            "object-src 'none'","base-uri 'self'","form-action 'self'","frame-ancestors 'none'"],"; ")
+        response.add("Content-Security-Policy",policy)
+        response.add("X-Frame-Options","DENY")
+    }
+    if name == "index.html" && !(std.sys.Fs.exists(path) ?? false) {
+        return Response { status: 503, mime: "text/plain", body: "The web app has not been built." }
+    }
+    file(r,path,move response,-1,0)?
+}

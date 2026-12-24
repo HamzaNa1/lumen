@@ -1,0 +1,231 @@
+namespace qa
+
+priv fn provider(mut d:pw.Driver, mut lab:Lab, name:str) needs { db.Native,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Random } fails { wire.Error } {
+    let scenario = if name == "provider-order" { "provider-series" } else { name }
+    let source = open_listener(lab.config.root,"provider","{\"case\":\"$scenario\"}")?
+    defer close_listener(move source)
+    let origin = source.origin.strip_suffix("/") ?? { fail wire.bad("Invalid provider URL.") }
+    lab.config.settings.push("LUMEN_E2E_TMDB_ORIGIN=$origin")
+    let settings = lab.config.settings.clone()
+    start(mut lab,settings)?
+    let mode = std.path.join(source.directory,"mode")
+    let token = register(mut d,lab)?
+    match name {
+        "provider-order" => browser_order(mut d,lab,token,mode)?,
+        "provider-series" => provider_series(mut d,mut lab,token,mode)?,
+        "provider-movie" => {
+            ffmpeg(["-i","tests/fixtures/still.png","-frames:v","1"],std.path.join(source.directory,"image.jpg"))?
+            provider_movie(mut d,mut lab,token,mode)?
+        },
+        _ => provider_titles(mut d,lab,token,mode)?
+    }
+}
+
+priv fn settled(mut d:pw.Driver, lab:Lab, token:str) needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(30000)
+    loop {
+        let busy = false
+        for job in wire.elements(get(mut d,lab,token,"/admin/jobs")?) {
+            if wire.one_of(wire.text(job,"status"),["running","queued"]) { busy = true; break }
+        }
+        if !busy { return }
+        pending(until,"metadata jobs to finish")?
+    }
+}
+
+priv fn configure_provider(mut d:pw.Driver, lab:Lab, token:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = api(mut d,lab,token,"PUT","/admin/metadata-settings",r#"{"tmdbApiKey":"test-provider-key"}"#)?
+    settled(mut d,lab,token)?
+}
+
+priv fn match_item(mut d:pw.Driver, lab:Lab, token:str, item:str, tmdb:str) needs { std.sys.Clock } fails { wire.Error } {
+    let run = api(mut d,lab,token,"PUT","/items/$item/match","{\"tmdbId\":\"$tmdb\"}")?
+    let _ = scan_result(mut d,lab,token,wire.text(run,"runId"),"succeeded")?
+}
+
+priv fn refresh(mut d:pw.Driver, lab:Lab, token:str, item:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = post(mut d,lab,token,"/items/$item/refresh","{}")?
+    settled(mut d,lab,token)?
+}
+
+priv fn open_order(mut d:pw.Driver, lab:Lab, page:pw.Page, show:str) needs { std.sys.Clock } fails { wire.Error } {
+    web_route(mut d,lab,page,"/show/$show")?
+    d.activate(page,"More options for Serial")?
+    d.click(page,pw.role("menuitem","Show settings"))?
+    d.click(page,pw.role("tab","Episode order"))?
+}
+
+priv fn browser_order(mut d:pw.Driver, lab:Lab, token:str, mode:str) needs { db.Native,std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let lib = library(mut d,lab,token,"shows",["Serial/Season 4/Serial S04E01.mp4"])?
+    let show = id_of(only(items(mut d,lab,token,lib)?)?)?
+    configure_provider(mut d,lab,token)?
+    match_item(mut d,lab,token,show,"65942")?
+    let path = "/items/$show/episode-order"
+    let page = logged_browser(mut d,lab)?
+    let dialog = pw.role("dialog","Show settings")
+    let save = within(dialog,pw.button("Save order"))
+    let current = within(dialog,"button[aria-pressed=true]")
+    open_order(mut d,lab,page,show)?
+    d.click(page,within(dialog,"internal:role=button[name=/Production seasons/]"))?
+    d.routes(page,[pw.Rule {exact:"/api/v1/items/$show",count:1}])?
+    d.click(page,save)?
+    let refresh = d.hold_request(page,"")?
+    d.contains(page,current,"Production seasons")?
+    d.release(refresh)?
+    d.routes(page,[])?
+    d.contains(page,dialog,"Details refreshed")?
+    expect_json(get(mut d,lab,token,path)?,"{\"groupId\":\"$PROVIDER_GROUP\"}")?
+    host.write(mode,"unavailable")?
+    open_order(mut d,lab,page,show)?
+    d.visible(page,within(dialog,pw.role("alert","")))?
+    d.enabled(page,save,false)?
+    host.write(mode,"retired")?
+    d.click(page,within(dialog,pw.button("Retry")))?
+    d.contains(page,current,"Unavailable")?
+    d.enabled(page,current,false)?
+    d.enabled(page,save,false)?
+    d.click(page,within(dialog,"internal:role=button[name=/Default order/]"))?
+    d.enabled(page,save,true)?
+    d.click(page,save)?
+    d.contains(page,dialog,"Details refreshed")?
+    expect_json(get(mut d,lab,token,path)?,r#"{"groupId":null}"#)?
+    d.click(page,pw.role("tab","TMDb match"))?
+    d.enter(page,"Title or TMDb ID","123")?
+    d.click(page,within(dialog,pw.button("Search")))?
+    d.click(page,within(dialog,"internal:role=button[name=/TMDb 123/]"))?
+    d.click(page,within(dialog,pw.button("Use this match")))?
+    d.contains(page,current,"TMDb 123")?
+    d.contains(page,dialog,"Details refreshed")?
+    expect_json(get(mut d,lab,token,path)?,r#"{"tmdbSeriesId":"123","groupId":null}"#)?
+    d.close(page.context)?
+}
+
+priv fn provider_series(mut d:pw.Driver, mut lab:Lab, token:str, mode:str) needs { std.sys.Env,std.sys.Process,std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let lib = library(mut d,lab,token,"shows",["Serial/Season 4/Serial S04E01.mp4","Serial/Season 4/Serial S04E02-E03.mp4"])?
+    let show = id_of(only(items(mut d,lab,token,lib)?)?)?
+    let original = season_items(mut d,lab,token,show)?
+    configure_provider(mut d,lab,token)?
+    match_item(mut d,lab,token,show,"65942")?
+    let path = "/items/$show/episode-order"
+    expect_json(get(mut d,lab,token,path)?,r#"{"tmdbSeriesId":"65942"}"#)?
+    let _ = create_viewer(mut d,lab,token,"viewer",selected([lib.id.clone()]))?
+    let viewer = login(mut d,lab,"viewer")?
+    let body = "{\"tmdbSeriesId\":\"65942\",\"groupId\":\"$PROVIDER_GROUP\"}"
+    let _ = status(mut d,lab,viewer,"PUT",path,body,403)?
+    let run = api(mut d,lab,token,"PUT",path,body)?
+    let _ = scan_result(mut d,lab,token,wire.text(run,"runId"),"succeeded")?
+    let mapped = season_items(mut d,lab,token,show)?
+    for i in 0..2u64 { check(id_of(at(original,"$i"))? == id_of(at(mapped,"$i"))?,"Matching changed an episode ID.")? }
+    expect_json(mapped,r#"[{"title":"Episode from provider 67"},{"indexNumber":2,"indexNumberEnd":3}]"#)?
+    check(at(mapped,"1.title").contains("Episode from provider 68"),"Combined episode was matched to the wrong provider entry.")?
+    restart(mut lab)?
+    expect_json(get(mut d,lab,token,path)?,"{\"groupId\":\"$PROVIDER_GROUP\"}")?
+    host.write(mode,"unavailable")?
+    let _ = status(mut d,lab,token,"GET",path,"",503)?
+    expect_json(season_items(mut d,lab,token,show)?,mapped)?
+    host.write(mode,"missing")?
+    let failing = wire.text(api(mut d,lab,token,"PUT",path,body)?,"runId")
+    for attempt in 1..3u64 {
+        let until = pw.deadline(10000)
+        let queued = "{\"status\":\"queued\",\"attempts\":$attempt}"
+        loop {
+            let jobs = get(mut d,lab,token,"/scans/$failing/jobs")?
+            if includes(jobs,"[$queued,$queued]") { break }
+            pending(until,"metadata retry $attempt")?
+        }
+        advance(mut lab,if attempt == 1 { 2000 } else { 4000 })?
+    }
+    let _ = scan_result(mut d,lab,token,failing,"failed")?
+    expect_json(season_items(mut d,lab,token,show)?,mapped)?
+}
+
+priv fn filenames(directory:str) -> Vec<str> needs { std.sys.Fs } fails { wire.Error } {
+    let files = std.sys.Fs.list(directory) ?? { fail wire.bad("Cannot list $directory.") }
+    let result:Vec<str> = []
+    for file in files { result.push(file.name.clone()) }
+    result
+}
+
+priv fn provider_movie(mut d:pw.Driver, mut lab:Lab, token:str, mode:str) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let lib = library(mut d,lab,token,"movies",["Provider film (2022).mp4"])?
+    let id = id_of(only(items(mut d,lab,token,lib)?)?)?
+    let path = "/items/$id/match"
+    let _ = status(mut d,lab,token,"GET",path,"",400)?
+    configure_provider(mut d,lab,token)?
+    let options = get(mut d,lab,token,"$path?query=42")?
+    expect_json(options,r#"{"candidates":[{"tmdbId":"42"},{"tmdbId":"44"}]}"#)?
+    check(at(options,"candidates.0.posterUrl").contains("data:image/png;base64,"),"Missing candidate preview.")?
+    let _ = status(mut d,lab,token,"PUT",path,r#"{"tmdbId":"999"}"#,400)?
+    match_item(mut d,lab,token,id,"42")?
+    settled(mut d,lab,token)?
+    let item = wire.field(detail(mut d,lab,token,id)?,"item")
+    expect_json(item,r#"{"title":"Provider film","overview":"Provider synopsis","year":2022}"#)?
+    let originals = std.path.join(lab.config.root,"data/artwork")
+    let variants = std.path.join(lab.config.root,"data/artwork-variants")
+    let art = filenames(originals)?
+    let formats:Vec<str> = []
+    for entry in art {
+        let split = entry.rsplit_once(".") ?? { fail wire.bad("Artwork file missing an extension.") }
+        formats.push(split.after.clone())
+    }
+    check(formats.len() == 3 && formats.contains("jpg") && formats.contains("png") && formats.contains("webp"),"Unexpected downloaded artwork formats.")?
+    let uri = "/api/v1/artwork/${wire.text(item,"backdropId")}?revision=${wire.text(item,"backdropRevision")}&width=320"
+    let backdrop = request(mut d,lab,"GET",uri,[bearer(token)],200)?
+    check(backdrop.header("content-type") == "image/jpeg","Wrong MIME type for JPEG backdrop.")?
+    let image = std.path.join(lab.config.root,"backdrop.jpg")
+    host.write(image,backdrop.bytes)?
+    check(host.capture(["ffprobe","-v","error","-show_entries","stream=width","-of","csv=p=0",image])? == "320","JPEG variant has the wrong width.")?
+    check(filenames(variants)?.len() == 1,"Missing or duplicated JPEG variant.")?
+    let _ = api(mut d,lab,token,"PATCH","/items/$id/metadata",r#"{"title":"Mine","overview":"Keep this"}"#)?
+    refresh(mut d,lab,token,id)?
+    expect_json(detail(mut d,lab,token,id)?,r#"{"item":{"title":"Mine","overview":"Keep this"}}"#)?
+    host.write(mode,"unavailable")?
+    let _ = status(mut d,lab,token,"GET","$path?query=42","",503)?
+    host.write(mode,"")?
+    advance(mut lab,601000)?
+    let _ = api(mut d,lab,token,"DELETE","/libraries/${lib.id}","")?
+    let until = pw.deadline(15000)
+    while !filenames(originals)?.is_empty() || !filenames(variants)?.is_empty() { pending(until,"unreferenced artwork cleanup")? }
+    expect_json(search(mut d,lab,token,"Mine")?,"[]")?
+}
+
+priv fn provider_titles(mut d:pw.Driver, lab:Lab, token:str, mode:str) needs { std.sys.Random,std.sys.Clock,std.sys.Fs,db.Native } fails { wire.Error } {
+    let local = ["Gossip Mill","The Long Night","Mafia Run","Manager and Salesman","Whistle Stop","Homecoming",
+        "Episode 8","Le Retour","Bonus Night","Fin","Encore"]
+    let by_number = ["Gossip Mill","The Long Night / Mafia Run","The Manager and the Salesman","Whistle Stop","Homecoming (1)",
+        "Homecoming (2)","Epilogue","Bonus Night","Last Call","The End","Encore"]
+    let by_name = ["Gossip Mill","The Long Night","Mafia Run","The Manager and the Salesman","Whistle Stop",
+        "Homecoming (1) / Homecoming (2)","Epilogue","Le Retour","Bonus Night","The End","Encore"]
+    let confidence:Vec<i64> = [95,90,90,90,90,90,95,0,90,80,0]
+    let files:Vec<str> = []
+    let numbers = ["01","02-E03","04","05","06","07","08","09","10","11","12"]
+    for i in 0..local.len() {
+        let title = if i == 6 { "" } else { " - ${local[i]} WEBDL-1080p" }
+        files.push("Paper Town/Season 2/Paper Town - S02E${numbers[i]}$title.mp4")
+    }
+    let lib = library(mut d,lab,token,"shows",files)?
+    let show = id_of(only(items(mut d,lab,token,lib)?)?)?
+    let original = wire.elements(season_items(mut d,lab,token,show)?)
+    check(original.len() == local.len(),"Wrong initial number of episode files.")?
+    for i in 0..original.len() { check(wire.text(original[i],"title") == local[i],"Incorrect local episode name at position $i.")? }
+    configure_provider(mut d,lab,token)?
+    let numbered = wire.elements(season_items(mut d,lab,token,show)?)
+    check(numbered.len() == original.len(),"Episode numbers changed the available files.")?
+    for i in 0..numbered.len() { check(wire.text(numbered[i],"title") == by_number[i],"Wrong fallback episode at position $i.")? }
+    host.write(mode,"named")?
+    refresh(mut d,lab,token,show)?
+    let matched = wire.elements(season_items(mut d,lab,token,show)?)
+    check(matched.len() == original.len(),"Matching by title changed the number of files.")?
+    expect_json(matched[1],r#"{"indexNumber":2,"indexNumberEnd":3}"#)?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    for i in 0..matched.len() {
+        let id = id_of(original[i])?
+        check(id_of(matched[i])? == id && wire.text(matched[i],"title") == by_name[i],"Wrong title or identity at position $i.")?
+        let records = conn.array("SELECT confidence FROM provider_records WHERE item_id=? AND provider='tmdb'",[id])?
+        expect_json(records,if confidence[i] == 0 { "[]" } else { "[${confidence[i]}]" })?
+    }
+    for job in wire.elements(get(mut d,lab,token,"/admin/jobs")?) {
+        check(wire.text(job,"status") != "failed","Episode matching job failed.")?
+    }
+}

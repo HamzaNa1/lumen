@@ -1,0 +1,153 @@
+namespace server
+
+priv fn jelly_id(id: str) -> str { std.text.ascii_lower_str(id.replace("-","")) }
+
+priv fn lumen_id(id: str) -> str {
+    if id.len() < 32 || id.len() > 36 { return "" }
+    let hex = ""
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if c == '-' && (hex.len() == 8 || hex.len() == 12 || hex.len() == 16 || hex.len() == 20) && id.byte(i-1) != '-' { continue }
+        if std.enc.hex_nibble(c).is_none() { return "" }
+        hex.push(id[i..i+1])
+    }
+    if hex.len() != 32 { return "" }
+    std.text.ascii_lower_str("${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}")
+}
+
+priv fn jelly_required(id: str) -> str fails { wire.Error } {
+    let parsed = lumen_id(id)
+    if parsed.is_empty() { fail wire.bad("Invalid ID") }
+    parsed
+}
+
+priv fn iso_date(ms: i64) -> str {
+    if ms < -9223372036854 || ms > 9223372036854 { return "null" }
+    wire.quote(std.time.format_rfc3339(std.time.Timestamp { ns: ms*1000000 }))
+}
+
+priv fn bounded_text(raw: str, limit: u64) -> str {
+    let n = limit
+    if n >= raw.len() { return raw.clone() }
+    while n > 0 && (raw.byte(n)&192) == 128 { n -= 1 }
+    raw[0..n]
+}
+
+priv struct JellyClient {
+    device: str = ""
+    id: str = ""
+    client: str = ""
+    version: str = ""
+    token: str = ""
+}
+
+priv fn jelly_header(mut client: JellyClient, value: str) {
+    let prefix = value.trim().split_once(" ") ?? { return }
+    if !wire.one_of(std.text.ascii_lower_str(prefix.before),["mediabrowser","emby"]) { return }
+    let text = prefix.after
+    let pos = 0u64
+    while pos < text.len() {
+        let start = pos
+        while pos < text.len() && text.byte(pos) != '=' { pos += 1 }
+        if pos == text.len() { break }
+        let name = std.text.ascii_lower_str(text[start..pos].trim())
+        pos += 1
+        while pos < text.len() && text.byte(pos) == ' ' { pos += 1 }
+        let quoted = pos < text.len() && text.byte(pos) == '"'
+        if quoted { pos += 1 }
+        let first = pos
+        while pos < text.len() {
+            let c = text.byte(pos)
+            if (quoted && c == '"') || (!quoted && (c == ',' || c == ' ')) { break }
+            pos += 1
+        }
+        let raw = text[first..pos]
+        let decoded = ""
+        std.enc.push_percent_decode(mut decoded,raw) ?? { decoded = raw.clone() }
+        match name {
+            "device" => { client.device = decoded },
+            "deviceid" => { client.id = decoded },
+            "client" => { client.client = decoded },
+            "version" => { client.version = decoded },
+            "token" => { client.token = decoded },
+            _ => {}
+        }
+        if quoted && pos < text.len() { pos += 1 }
+        while pos < text.len() && (text.byte(pos) == ',' || text.byte(pos) == ' ') { pos += 1 }
+    }
+}
+
+priv fn jelly_client(r: net.Request) -> JellyClient needs { net.Http } {
+    let client = JellyClient {}
+    jelly_header(mut client,r.header(c"x-emby-authorization"))
+    jelly_header(mut client,r.header(c"authorization"))
+    if client.token.is_empty() { client.token = r.header(c"x-emby-token") }
+    if client.token.is_empty() { client.token = r.header(c"x-mediabrowser-token") }
+    if client.token.is_empty() { client.token = r.param("api_key") }
+    if client.token.is_empty() { client.token = r.param("apikey") }
+    client
+}
+
+priv fn jelly_user(conn: db.Connection, s: Session, server: db.Row) -> str needs { db.Native } fails { wire.Error } {
+    let prefs = preferences(conn,s.user.id)?
+    let sub = wire.text(prefs,"subtitleLanguage")
+    let mode = if sub.is_empty() { "None" } else { "Default" }
+    """
+    {"Name":${wire.quote(s.user.username)},"ServerId":"${jelly_id(server.get("installation_id"))}","ServerName":${server.json("name")},
+    "Id":"${jelly_id(s.user.id)}","HasPassword":true,"HasConfiguredPassword":true,"HasConfiguredEasyPassword":false,"EnableAutoLogin":false,
+    "Configuration":{"AudioLanguagePreference":${wire.field(prefs,"audioLanguage")},"SubtitleLanguagePreference":${wire.quote(sub)},
+    "PlayDefaultAudioTrack":true,"DisplayMissingEpisodes":false,"GroupedFolders":[],"SubtitleMode":"$mode","DisplayCollectionsView":false,
+    "EnableLocalPassword":false,"OrderedViews":[],"LatestItemsExcludes":[],"MyMediaExcludes":[],"HidePlayedInLatest":true,
+    "RememberAudioSelections":true,"RememberSubtitleSelections":true,"EnableNextEpisodeAutoPlay":true},
+    "Policy":{"IsAdministrator":false,"IsHidden":false,"EnableCollectionManagement":false,"EnableSubtitleManagement":false,
+    "EnableLyricManagement":false,"IsDisabled":${!s.user.isActive},"BlockedTags":[],"AllowedTags":[],"EnableUserPreferenceAccess":false,
+    "AccessSchedules":[],"BlockUnratedItems":[],"EnableRemoteControlOfOtherUsers":false,"EnableSharedDeviceControl":false,
+    "EnableRemoteAccess":true,"EnableLiveTvManagement":false,"EnableLiveTvAccess":false,"EnableMediaPlayback":true,
+    "EnableAudioPlaybackTranscoding":false,"EnableVideoPlaybackTranscoding":true,"EnablePlaybackRemuxing":false,
+    "ForceRemoteSourceTranscoding":false,"EnableContentDeletion":false,"EnableContentDeletionFromFolders":[],
+    "EnableContentDownloading":${s.user.canDownload},"EnableSyncTranscoding":false,"EnableMediaConversion":false,
+    "EnabledDevices":[],"EnableAllDevices":true,"EnabledChannels":[],"EnableAllChannels":false,"EnabledFolders":[],"EnableAllFolders":true,
+    "InvalidLoginAttemptCount":0,"LoginAttemptsBeforeLockout":-1,"MaxActiveSessions":0,"EnablePublicSharing":false,"BlockedMediaFolders":[],
+    "BlockedChannels":[],"RemoteClientBitrateLimit":0,"AuthenticationProviderId":"Lumen","PasswordResetProviderId":"Lumen","SyncPlayAccess":"None"}}
+    """
+}
+
+priv fn jelly_sign_in(r: net.Request, conn: db.Connection, client: JellyClient, body: str, server: db.Row, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    if client.id.is_empty() { fail wire.bad("The DeviceId header field is required") }
+    let username = wire.trim_name(wire.required(body,"Username",200)?)
+    let id = db.device_uuid("5f0e8d4c2b7a4c1e9a630d8f3e7b6a21","${wire.account_key(username)}\n${client.id}")?
+    let device = if !client.device.is_empty() { client.device.clone() } else if !client.client.is_empty() { client.client.clone() } else { "Jellyfin app" }
+    let name = "${bounded_text(device,188)} (Jellyfin)"
+    let login = sign_in(r,conn,"""
+        {"username":${wire.quote(username)},"password":${wire.quote(wire.text(body,"Pw"))},"deviceId":"$id","deviceName":${wire.quote(name)},
+        "platform":"other","platformDeviceId":${wire.quote(bounded_text(client.id,500))}}
+    """,false,false,now)?
+    let s = authenticate(conn,login.accessToken,now)?
+    let sid = jelly_id(server.get("installation_id"))
+    let date = iso_date(now)
+    net.json("""
+        {"User":${jelly_user(conn,s,server)?},"AccessToken":${wire.quote(login.accessToken)},"ServerId":"$sid",
+        "SessionInfo":{"Id":"${jelly_id(s.session)}","UserId":"${jelly_id(s.user.id)}","UserName":${wire.quote(s.user.username)},
+        "Client":${wire.nullable(client.client)},"DeviceId":${wire.nullable(client.id)},"DeviceName":${wire.nullable(client.device)},
+        "ApplicationVersion":${wire.nullable(client.version)},"ServerId":"$sid","LastActivityDate":$date,"LastPlaybackCheckIn":$date,
+        "IsActive":true,"SupportsMediaControl":false,"SupportsRemoteControl":false,"HasCustomDeviceName":false,
+        "PlayableMediaTypes":["Video"],"SupportedCommands":[]}}
+    """)
+}
+
+priv fn jelly_bitrate(r: net.Request) -> net.Response needs { db.Native,net.Http } fails { wire.Error } {
+    let left = r.integer("size",102400,1,100000000)?.to_u64()
+    let chunk = std.bytes.Bytes.new()
+    chunk.resize(65536,0)
+    db.fill_random(mut chunk.slice_mut(0,65536))?
+    let res = net.Response { mime: "application/octet-stream",sent: true }
+    res.add("X-Request-Id",r.request_id)
+    if res.head(r,left) {
+        while left > 0 {
+            let n = if left < chunk.len() { left } else { chunk.len() }
+            if !net.write(r.conn,chunk.view_of()[0..n]) { break }
+            left -= n
+        }
+    }
+    res
+}

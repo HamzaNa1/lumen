@@ -1,0 +1,138 @@
+namespace qa
+
+priv const QUALITY_DISPLAY:str = ".media-player-quality-value"
+priv const QUALITY_CHOICE:str = ".media-player-quality-row"
+priv const ORIGINAL_QUALITY:str = "internal:role=menuitemradio[name=/^Original/]"
+priv const ADAPTIVE_DURATION:u64 = 40
+
+priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool) -> Library needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let movies = library(mut d,lab,token,"movies",[])?
+    let args:Vec<str> = ["-f","lavfi","-i","testsrc2=size=1280x720:rate=24","-f","lavfi","-i","sine=frequency=440:sample_rate=48000"]
+    if original {
+        let path = std.path.join(lab.config.root,"captions.srt")
+        host.write(path,"1\n00:00:00,000 --> 00:00:08,000\nOriginal\n\n2\n00:00:09,000 --> 00:00:39,000\nAfter the seek\n")?
+        for v in ["-i",path,"-c:v","libx264","-preset","ultrafast","-metadata:s:s:0","language=eng"] { args.push(v.clone()) }
+    } else {
+        for v in ["-c:v","mpeg4","-q:v","4"] { args.push(v.clone()) }
+    }
+    for v in ["-t","$ADAPTIVE_DURATION","-c:a","aac"] { args.push(v.clone()) }
+    ffmpeg(args,std.path.join(movies.path,"Film.mkv"))?
+    let _ = scan(mut d,lab,token,movies)?
+    if original { prefer_english(mut d,lab,token)? }
+    movies
+}
+
+priv fn video_blob(mut d:pw.Driver, p:pw.Page, blob:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let source = d.attribute(p,"video","src")?
+        if !source.is_empty() && source.starts_with("blob:") == blob { return }
+        pending(end,if blob { "MediaSource" } else { "direct playback" })?
+    }
+}
+
+priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Library) needs { std.sys.Clock } fails { wire.Error } {
+    open_movie(mut d,lab,p,movies)?
+    video_blob(mut d,p,false)?
+    actual_cues(mut d,p,"Original")?
+    show_options(mut d,p)?
+    d.click(p,QUALITY_CHOICE)?
+    d.contains(p,ORIGINAL_QUALITY,"Default")?
+    d.click(p,"internal:role=menuitemradio[name=/^Auto/]")?
+    video_blob(mut d,p,true)?
+    playing(mut d,p)?
+    d.key(p,"ArrowRight")?
+    let end = pw.deadline(pw.TIMEOUT)
+    while playback_seconds(mut d,p)? < 10.0 { pending(end,"seek on Auto")? }
+    playing(mut d,p)?
+    video_blob(mut d,p,true)?
+    actual_cues(mut d,p,"After the seek")?
+    show_options(mut d,p)?
+    d.click(p,QUALITY_CHOICE)?
+    d.routes(p,[saving()])?
+    d.click(p,ORIGINAL_QUALITY)?
+    let _ = saved_selection(mut d,p)?
+    d.routes(p,[])?
+    video_blob(mut d,p,false)?
+    actual_cues(mut d,p,"After the seek")?
+    disable_encoding(mut d,lab,token)?
+    open_movie(mut d,lab,p,movies)?
+    video_blob(mut d,p,false)?
+    show_options(mut d,p)?
+    d.text_is(p,QUALITY_DISPLAY,"Original")?
+    d.click(p,QUALITY_CHOICE)?
+    d.exact_count(p,pw.role("menuitemradio",""),1)?
+    d.attribute_is(p,ORIGINAL_QUALITY,"aria-checked","true")?
+}
+
+priv fn media_rate(mut d:pw.Driver, session:str, origin:str, bytes:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(session,"send","""
+    {"method":"Network.emulateNetworkConditionsByRule","params":{"matchedNetworkConditions":[
+        {"urlPattern":"${origin}api/v1/media/*","latency":0,"downloadThroughput":$bytes,"uploadThroughput":-1}
+    ]}}
+    """)?
+}
+
+priv fn auto_quality(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library) needs { std.sys.Clock } fails { wire.Error } {
+    let session = pw.guid(d.call(p.context,"newCDPSession","{\"page\":{\"guid\":\"${p.id}\"}}")?,"session")
+    let _ = d.call(session,"send",r#"{"method":"Network.enable"}"#)?
+    media_rate(mut d,session,lab.origin,250000)?
+    d.trace(p)?
+    open_movie(mut d,lab,p,movies)?
+    video_blob(mut d,p,true)?
+    let first_video = false
+    for hit in d.requests {
+        if hit.page != p.id || !hit.path.contains("/adaptive/") { continue }
+        if hit.kind == "requestFinished" && hit.path.contains("p/0.ts") { first_video = true; break }
+        check(hit.kind != "request" || !hit.path.contains("/audio/1.ts"),"Audio prefetch competed with the first video segment.")?
+    }
+    check(first_video,"Playback began without a video segment.")?
+    d.observed(p,"request","GET","/360p/",1)?
+    show_options(mut d,p)?
+    d.text_is(p,QUALITY_DISPLAY,"Auto (360p)")?
+    open_info(mut d,p)?
+    d.text_is(p,info_value("Play method"),"Converting (360p)")?
+    d.text_is(p,info_value("Protocol"),"HLS over http")?
+    d.text_is(p,info_value("Quality"),"Auto (360p)")?
+    d.text_like(p,info_value("Network speed"),"bps$")?
+    d.text_like(p,info_value("Quality bitrate"),"bps$")?
+    d.text_like(p,info_value("Video resolution"),"360$")?
+    d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
+    show_options(mut d,p)?
+    d.click(p,QUALITY_CHOICE)?
+    d.contains(p,"internal:role=menuitemradio[name=/^720p/]","May buffer")?
+    d.activate(p,"Back to settings")?
+    d.activate(p,"Playback settings")?
+    probe_browser(mut d,p,"stalls")?
+    media_rate(mut d,session,lab.origin,-1)?
+    let end = pw.deadline(ADAPTIVE_DURATION*1000)
+    while video_property(mut d,p,"videoHeight")? != "720" {
+        check(video_property(mut d,p,"ended")? != "true","The connection recovered but playback never stepped back up.")?
+        pending(end,"the first 720p frame")?
+    }
+    show_options(mut d,p)?
+    d.text_is(p,QUALITY_DISPLAY,"Auto (720p)")?
+    check(d.evaluate(p,pw.global().get("__lumenStalls"))? == "0","Playback stalled during adaptive recovery.")?
+    d.click(p,QUALITY_CHOICE)?
+    d.exact_count(p,ORIGINAL_QUALITY,0)?
+    d.routes(p,[saving()])?
+    d.click(p,"internal:role=menuitemradio[name=/^480p/]")?
+    d.hidden(p,pw.role("menu","Quality"))?
+    let _ = saved_selection(mut d,p)?
+    d.routes(p,[])?
+    show_options(mut d,p)?
+    d.text_is(p,QUALITY_DISPLAY,"480p")?
+    open_movie(mut d,lab,p,movies)?
+    show_options(mut d,p)?
+    d.text_is(p,QUALITY_DISPLAY,"480p")?
+    let _ = d.call(session,"detach","{}")?
+}
+
+priv fn browser_quality(mut d:pw.Driver, lab:Lab, original:bool) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = quality_movie(mut d,lab,token,original)?
+    let p = logged_browser(mut d,lab)?
+    if original { play_original(mut d,lab,token,p,movies)? }
+    else { auto_quality(mut d,lab,p,movies)? }
+    d.close(p.context)?
+}

@@ -1,0 +1,16 @@
+namespace client
+
+@derive(std.Json)
+pub struct UpdateSettings {
+    automatic: bool = true
+    downloaded: Option<str> = .None
+    attempted: Option<str> = .None
+}
+
+pub fn release_version(label:str) -> str { wire.release_version(label) }
+pub fn newer_release(candidate:str, current:str) -> bool { wire.newer_release(candidate,current) }
+
+pub fn install_at_start(settings: UpdateSettings, running: str) -> str {
+    let downloaded = settings.downloaded ?? ""
+    if (settings.attempted ?? "") != downloaded && newer_release(downloaded,running) { downloaded.clone() } else { "" }
+}

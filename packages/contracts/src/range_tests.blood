@@ -1,0 +1,21 @@
+namespace wire
+
+test "single byte ranges distinguish unknown, unsatisfiable and huge bounds" {
+    let suffix = byte_range("bytes=-12",40)
+    assert suffix.status == 206 && suffix.start == 28 && suffix.end == 40
+    assert byte_range("bytes=99-",12).status == 416
+    assert byte_range("bytes=-0",120).status == 416
+    assert byte_range("bytes=2-9999999999999999999999999",10).end == 10
+    assert byte_range("bytes=9-3",100).status == 200
+    assert byte_range("bytes=0-8,20-30",100).status == 200
+    assert byte_range("bytes=5-6",100).end == 7
+    assert http_date(0) == "Thu, 01 Jan 1970 00:00:00 GMT"
+    assert (parse_http_date("Tue, 01 Jan 1980 00:00:00 GMT") ?? 0) == 315532800000
+}
+
+test "the three HTTP date formats in a Retry-After header agree" {
+    let now = 1601899200000i64
+    for date in ["Mon, 05 Oct 2020 12:00:00 GMT","Monday, 05-Oct-20 12:00:00 GMT","Mon Oct  5 12:00:00 2020"] {
+        assert parse_http_date(date) == .Some(now)
+    }
+}

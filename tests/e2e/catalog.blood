@@ -1,0 +1,225 @@
+namespace qa
+
+priv extern service FileLinks {
+    fn create(@ptr name:[u16], @ptr target:[u16], flags:u32) -> u8 = "CreateSymbolicLinkW"
+}
+
+priv fn file_link(target:str, path:str) needs { FileLinks,std.sys.Fs } fails { wire.Error } {
+    if std.os.target() is .Windows {
+        let name = std.sys.utf8_to_utf16_nul(std.path.normalize_in(.Windows,path))
+        let file = std.sys.utf8_to_utf16_nul(std.path.normalize_in(.Windows,target))
+        if FileLinks.create(name,file,2) == 0 && FileLinks.create(name,file,0) == 0 {
+            fail wire.bad("Windows could not create the symlink fixture.")
+        }
+    } else {
+        std.sys.Fs.symlink(target,path) ?? { fail wire.bad("Cannot create the symlink fixture.") }
+    }
+    let info = std.sys.Fs.lstat(path) ?? { fail wire.bad("Missing symlink fixture.") }
+    check(info.kind == .Symlink,"The fixture must be a symbolic link.")?
+}
+
+priv fn scan_lifecycle(mut d:pw.Driver, lab:Lab) needs { FileLinks,std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Arrival (2016).MKV","Heat (1995).mp4"])?
+    let first = items(mut d,lab,token,movies)?
+    expect_json(first,r#"[{"title":"Arrival"},{"title":"Heat"}]"#)?
+    let arrival = id_of(at(first,"0"))?
+    watch(mut d,lab,token,arrival,7,false)?
+    expect_json(scan(mut d,lab,token,movies)?,r#"{"stats":{"discovered":2,"unchanged":2,"skipped":2,"probesEnqueued":0}}"#)?
+    let path = movies.path
+    move_path(path,"$path-offline")?
+    let _ = scan_mode(mut d,lab,token,movies,"full")?
+    expect_json(detail(mut d,lab,token,arrival)?,r#"{"sources":[{"available":false}],"watchState":{"positionSeconds":7}}"#)?
+    move_path("$path-offline",path)?
+    let _ = scan(mut d,lab,token,movies)?
+    expect_json(detail(mut d,lab,token,arrival)?,r#"{"sources":[{"available":true}],"watchState":{"positionSeconds":7}}"#)?
+    move_path("$path/Arrival (2016).MKV","$path/Arrival renamed (2016).MKV")?
+    expect_json(scan(mut d,lab,token,movies)?,r#"{"stats":{"moved":1,"missing":0,"probesEnqueued":0}}"#)?
+    expect_json(detail(mut d,lab,token,arrival)?,r#"{"watchState":{"positionSeconds":7}}"#)?
+    let heat = "$path/Heat (1995).mp4"
+    std.sys.Fs.set_times(heat,.Omit,.At {value:std.time.Timestamp {ns:1000000000000}}) ?? { fail wire.bad("Cannot retime the fixture.") }
+    expect_json(scan(mut d,lab,token,movies)?,r#"{"stats":{"changed":1,"probesEnqueued":1}}"#)?
+    let temp = media(lab,movies,"replacement.tmp")?
+    move_path(temp,heat)?
+    expect_json(scan(mut d,lab,token,movies)?,r#"{"stats":{"changed":1,"probesEnqueued":1}}"#)?
+    file_link(heat,"$path/Forbidden.mp4")?
+    expect_json(scan_mode(mut d,lab,token,movies,"full")?,r#"{"stats":{"discovered":2,"probesEnqueued":2}}"#)?
+    host.remove_file(heat)?
+    expect_json(scan(mut d,lab,token,movies)?,r#"{"stats":{"missing":1}}"#)?
+    expect_json(scan(mut d,lab,token,movies)?,r#"{"stats":{"missing":0}}"#)?
+    let _ = only(items(mut d,lab,token,movies)?)?
+    let _ = api(mut d,lab,token,"DELETE","/libraries/${movies.id}","")?
+    expect_json(get(mut d,lab,token,"/libraries")?,"[]")?
+    let _ = status(mut d,lab,token,"GET","/items/$arrival","",404)?
+    expect_json(get(mut d,lab,token,"/search?q=Arrival")?,r#"{"items":[]}"#)?
+    check(host.file("$path/Arrival renamed (2016).MKV"),"Deleting a library removed a media file.")?
+}
+
+priv fn listing(mut d:pw.Driver, lab:Lab, token:str, query:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    get(mut d,lab,token,"/items?$query")?
+}
+
+priv fn titles(mut d:pw.Driver, lab:Lab, token:str, query:str, expected:Vec<str>) needs { std.sys.Clock } fails { wire.Error } {
+    let actual:Vec<str> = []
+    for item in wire.elements(wire.field(listing(mut d,lab,token,query)?,"items")) { actual.push(wire.text(item,"title")) }
+    check(std.json.encode(actual) == std.json.encode(expected),"Unexpected order or membership for $query: ${std.json.encode(actual)}")?
+}
+
+priv fn episodes(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Env,std.sys.Process,std.sys.Random,std.sys.Clock,std.sys.Fs,db.Native } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"shows",[
+        "Serial (2021)/Season 1/Serial S01E01 - Pilot.mp4",
+        "Serial (2021)/Season 1/Serial S01E02-E03 - Together.mp4",
+        "Serial (2021)/Season 1/Serial S01E03 - Overlap.mp4",
+        "Serial (2021)/Season 2/Serial S02E01 - Return.mp4"
+    ])?
+    let shows = items(mut d,lab,token,lib)?
+    expect_json(shows,r#"[{"title":"Serial","kind":"show"}]"#)?
+    let show = id_of(only(shows)?)?
+    let seasons = children(mut d,lab,token,show)?
+    expect_json(seasons,r#"[{"indexNumber":1},{"indexNumber":2}]"#)?
+    let one = id_of(at(seasons,"0"))?
+    let two = id_of(at(seasons,"1"))?
+    let first = children(mut d,lab,token,one)?
+    expect_json(first,r#"[{"indexNumber":1,"indexNumberEnd":null},{"indexNumber":2,"indexNumberEnd":3},{"indexNumber":3,"indexNumberEnd":null}]"#)?
+    let pilot = id_of(at(first,"0"))?
+    let combined = id_of(at(first,"1"))?
+    let overlap = id_of(at(first,"2"))?
+    let episode = only(children(mut d,lab,token,two)?)?
+    let after = id_of(episode)?
+    expect_json(at(first,"0"),"""
+        {"placement":{"show":{"id":"$show","title":"Serial"},"seasonNumber":1,"seasonYear":2021,"previous":null,"next":{"id":"$combined"}}}
+        """)?
+    expect_json(episode,"""
+        {"indexNumber":1,"indexNumberEnd":null,"placement":{"seasonNumber":2,"previous":{"id":"$overlap"},"next":null}}
+        """)?
+    expect_json(detail(mut d,lab,token,after)?,"""
+        {"item":{"placement":{"show":{"id":"$show"},"previous":{"id":"$overlap"}}}}
+        """)?
+    check(id_of(next_up(mut d,lab,token,show)?)? == pilot,"Pilot must start the show.")?
+    watch(mut d,lab,token,pilot,0,true)?
+    check(id_of(next_up(mut d,lab,token,show)?)? == combined,"Next-up missed a combined episode.")?
+    expect_json(get(mut d,lab,token,"/items/$combined/adjacent-episodes")?,"""
+        {"previous":{"id":"$pilot","placement":{"next":{"id":"$combined"}}},
+         "next":{"id":"$after","placement":{"previous":{"id":"$overlap"}}}}
+        """)?
+    expect_json(get(mut d,lab,token,"/items/$after/adjacent-episodes")?,"{\"previous\":{\"id\":\"$overlap\"},\"next\":null}")?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        let now = std.sys.Clock.wall().ns/1000000
+        conn.run("UPDATE media_source_availability SET is_available=0 WHERE source_id IN (SELECT source_id FROM catalog_item_sources WHERE item_id=?)",[combined.clone()])?
+        conn.run("UPDATE item_watch_states SET updated_at_ms=? WHERE item_id=?",["${now-60*86400000}",pilot.clone()])?
+        conn.run("UPDATE catalog_items SET added_at_ms=? WHERE id=?",["${now-31*86400000}",overlap.clone()])?
+    }
+    check(id_of(next_up(mut d,lab,token,show)?)? == overlap,"Unavailable source took priority over an available episode.")?
+    expect_json(home(mut d,lab,token)?,"{\"nextUp\":[{\"id\":\"$overlap\",\"isNew\":false}]}")?
+    watch(mut d,lab,token,combined,0,true)?
+    check(id_of(next_up(mut d,lab,token,show)?)? == after,"Episode range did not cover its overlap.")?
+    expect_json(home(mut d,lab,token)?,"{\"nextUp\":[{\"id\":\"$after\"}]}")?
+    let _ = scan_mode(mut d,lab,token,lib,"full")?
+    restart(mut lab)?
+    check(id_of(next_up(mut d,lab,token,show)?)? == after,"Rescan and restart changed the next episode.")?
+    let query = "libraryId=${lib.id}"
+    titles(mut d,lab,token,"$query&watch=unwatched&availability=available",["Serial"])?
+    titles(mut d,lab,token,"$query&availability=unavailable",[])?
+    watch(mut d,lab,token,one,0,true)?
+    watch(mut d,lab,token,two,0,true)?
+    titles(mut d,lab,token,"$query&watch=unwatched",[])?
+    watch(mut d,lab,token,pilot,7,false)?
+    titles(mut d,lab,token,"$query&watch=unwatched",["Serial"])?
+    watch(mut d,lab,token,pilot,0,true)?
+    check(next_up(mut d,lab,token,show)? == "null","Finished show still had a next episode.")?
+    expect_json(detail(mut d,lab,token,after)?,r#"{"watchState":{"completed":true,"positionSeconds":0}}"#)?
+}
+
+priv fn availability(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs,db.Native } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let film = item_id(mut d,lab,token,lib,"Film")?
+    let _ = create_viewer(mut d,lab,token,"viewer",selected([]))?
+    let viewer = login(mut d,lab,"viewer")?
+    let offline = "${lib.path}-offline"
+    move_path(lib.path,offline)?
+    let _ = scan(mut d,lab,token,lib)?
+    let available = "libraryId=${lib.id}&availability=available"
+    let _ = status(mut d,lab,viewer,"GET","/items?$available","",403)?
+    titles(mut d,lab,token,available,[])?
+    titles(mut d,lab,token,"libraryId=${lib.id}&availability=unavailable",["Film"])?
+    let request = "{\"trackId\":\"$film\"}"
+    let _ = status(mut d,lab,viewer,"POST","/playback/sessions",request,403)?
+    let response = status(mut d,lab,token,"POST","/playback/sessions",request,409)?
+    expect_json(response,r#"{"code":"media_unavailable"}"#)?
+    check(!response.contains(lib.path),"Playback error revealed a library folder.")?
+    let download = "{\"itemId\":\"$film\"}"
+    let _ = status(mut d,lab,token,"POST","/downloads",download,409)?
+    let other = new_library(lab,"alternate")?
+    let _ = media(lab,other,"Backup.mp4")?
+    let root = """
+    {"id":"${other.root}","libraryId":"${lib.id}","path":${wire.quote(other.path)},"priority":1}
+    """
+    let _ = post(mut d,lab,token,"/libraries/${lib.id}/roots",root)?
+    let _ = scan(mut d,lab,token,lib)?
+    let backup = item_id(mut d,lab,token,lib,"Backup")?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        check(!conn.exists("SELECT 1 FROM playback_sessions",[])?,"Failed playback left a session.")?
+        conn.run("UPDATE catalog_item_sources SET item_id=?,is_primary=0 WHERE item_id=?",[film.clone(),backup])?
+    }
+    titles(mut d,lab,token,available,["Film"])?
+    let session = play(mut d,lab,token,film)?
+    let stream = wire.text(session,"streamUrl")
+    media_request(mut d,lab,stream,wire.text(session,"grantToken"),"bytes=0-9")?.require(206)?
+    check(wire.text(post(mut d,lab,token,"/downloads",download)?,"streamPath") == stream,"Download and playback chose different sources.")?
+    move_path(offline,lib.path)?
+    let _ = scan(mut d,lab,token,lib)?
+    let _ = post(mut d,lab,token,"/playback/sessions/${wire.text(session,"sessionId")}/progress",client.progress_json(film,7000,20000,1))?
+    expect_json(detail(mut d,lab,token,film)?,r#"{"watchState":{"positionSeconds":7}}"#)?
+}
+
+priv fn set_rating(mut d:pw.Driver, lab:Lab, token:str, id:str, genres:Vec<str>, rating:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let body = "{\"genres\":${std.json.encode(genres)},\"communityRating\":$rating}"
+    let _ = api(mut d,lab,token,"PATCH","/items/$id/metadata",body)?
+}
+
+priv fn filters(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,std.sys.Fs,db.Native } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let lib = library(mut d,lab,token,"movies",["Alpha.mp4","Beta (2019).mp4","Gamma (1998).mp4","Zulu (2019).mp4"])?
+    let all = items(mut d,lab,token,lib)?
+    let alpha = id_of(at(all,"0"))?
+    let beta = id_of(at(all,"1"))?
+    let gamma = id_of(at(all,"2"))?
+    let zulu = id_of(at(all,"3"))?
+    let private = library(mut d,lab,token,"movies",["Hidden.mp4"])?
+    set_rating(mut d,lab,token,item_id(mut d,lab,token,private,"Hidden")?,["Private"],10)?
+    set_rating(mut d,lab,token,beta,["Drama"],7)?
+    set_rating(mut d,lab,token,gamma,["Dramatic"],7)?
+    set_rating(mut d,lab,token,zulu,[" drama ","Sci-Fi"],9)?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.run("UPDATE catalog_items SET added_at_ms=CASE WHEN id=? THEN 2 ELSE 1 END WHERE library_id=?",[gamma.clone(),lib.id.clone()])?
+    }
+    let _ = create_viewer(mut d,lab,token,"viewer",selected([lib.id.clone()]))?
+    let viewer = login(mut d,lab,"viewer")?
+    let sort = "sort=rating&direction=desc&limit=2"
+    let page = listing(mut d,lab,viewer,sort)?
+    expect_json(page,"""
+        {"items":[{"id":"$zulu"},{"id":"$beta"}],"genres":["Drama","Dramatic","Sci-Fi"]}
+        """)?
+    let cursor = wire.text(page,"nextCursor")
+    check(!cursor.is_empty(),"Missing next page.")?
+    expect_json(listing(mut d,lab,viewer,"$sort&cursor=$cursor")?,"""
+        {"items":[{"id":"$gamma"},{"id":"$alpha"}],"nextCursor":null}
+        """)?
+    titles(mut d,lab,viewer,"sort=year&direction=asc",["Gamma","Beta","Zulu","Alpha"])?
+    titles(mut d,lab,viewer,"sort=rating&direction=asc",["Beta","Gamma","Zulu","Alpha"])?
+    titles(mut d,lab,viewer,"sort=added&direction=desc&limit=1",["Gamma"])?
+    titles(mut d,lab,viewer,"sort=title&direction=desc&genre=DRAMA",["Zulu","Beta"])?
+    watch(mut d,lab,token,beta,0,true)?
+    let query = "libraryId=${lib.id}&watch=unwatched&genre=Drama&availability=available"
+    titles(mut d,lab,token,query,["Zulu"])?
+    titles(mut d,lab,viewer,query,["Beta","Zulu"])?
+    let _ = status(mut d,lab,token,"GET","/items?sort=bogus","",400)?
+}

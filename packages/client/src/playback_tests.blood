@@ -1,0 +1,25 @@
+namespace client
+
+test "legacy volumes act as defaults, while each title remembers its own volume" {
+    let v = volume_memory(r#"{"volume":30,"muted":true}"#)
+    assert(v.for_title("a").muted)
+    let w = v.with_title("a",Volume { volume:70 }).with_title("b",Volume { volume:9 })
+    assert(w.for_title("a").volume == 70)
+    assert(w.for_title("c").volume == 9)
+    assert(volume_memory(std.json.encode(w)).for_title("b").volume == 9)
+}
+
+test "chapter stepping tolerates timestamp rounding at keyframes" {
+    let chapters: Vec<i64> = [0,6000,14000]
+    assert(step_chapter(chapters,5992,true) == 14000)
+    assert(step_chapter(chapters,5992,false) == 0)
+    assert(step_chapter(chapters,0,false) < 0)
+    assert(step_chapter(chapters,15990,true) < 0)
+    assert step_chapter(chapters,5500,true) == 14000
+    assert step_chapter(chapters,5500,false) == 0
+    assert step_chapter(chapters,7000,false) == 0
+    assert step_chapter(chapters,8999,false) == 0
+    assert step_chapter(chapters,9000,false) == 6000
+    assert step_chapter(chapters,18000,false) == 14000
+    assert step_chapter([90000,600000],30000,false) < 0
+}

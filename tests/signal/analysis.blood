@@ -1,0 +1,94 @@
+namespace signal
+
+pub const FRAME_BYTES:u64 = 24
+pub const SAMPLE_RATE:u64 = 48000
+pub const TONES:[u64;5] = [0,1,2,4,5]
+pub const STRIPES:[[u8;3];10] = [[0,0,0],[32,32,32],[64,64,64],[128,128,128],[192,192,192],
+    [255,255,255],[160,80,64],[64,144,96],[64,96,160],[192,144,112]]
+
+@derive(std.Json, Copy)
+pub struct Power {
+    offsetMs:f64
+    meanSquare:f64
+}
+
+@derive(std.Json)
+pub struct Pitch {
+    offsetMs:f64
+    frequenciesHz:Vec<f64>
+}
+
+@derive(std.Json)
+pub struct Transition {
+    pitchWindowMs:u64 = 50
+    pitchHopMs:u64 = 10
+    energyWindowMs:u64 = 10
+    energyHopMs:u64 = 5
+    pitch:Vec<Pitch> = []
+    energy:Vec<Power> = []
+}
+
+priv fn sample(audio:[u8], frame:u64, channel:u64) -> f64 fails { wire.Error } {
+    let n = std.f32.from_bits(std.bytes.load_u32_le(audio,frame*FRAME_BYTES+4*channel))
+    if !n.is_finite() { fail wire.bad("Non-finite PCM sample at frame $frame.") }
+    n.to_f64()
+}
+
+priv fn pitch(audio:[u8], frame:u64, channel:u64) -> f64 fails { wire.Error } {
+    let first = 0.0
+    let last = 0.0
+    let n = 0u64
+    let prev = sample(audio,frame,channel)?
+    for i in frame+1..frame+2400 {
+        let v = sample(audio,i,channel)?
+        if prev <= 0.0 && v > 0.0 {
+            last = (i-1).to_f64()-prev/(v-prev)
+            if n == 0 { first = last }
+            n += 1
+        }
+        prev = v
+    }
+    if n <= 10 { fail wire.bad("Missing output from channel $channel at frame $frame.") }
+    let frequency = ((n-1)*SAMPLE_RATE).to_f64()/(last-first)
+    if (frequency-440.0).abs() >= 1.5 { fail wire.bad("Unexpected pitch at frame $frame in channel $channel ($frequency Hz).") }
+    frequency
+}
+
+pub fn analyze(audio:[u8], from_byte:u64, until_byte:u64) -> Transition fails { wire.Error } {
+    if from_byte > until_byte || until_byte > audio.len() { fail wire.bad("Invalid PCM capture bounds.") }
+    let start = (from_byte+FRAME_BYTES-1)/FRAME_BYTES
+    let end = until_byte/FRAME_BYTES
+    if end < start+2400 { fail wire.bad("Less than 50 ms of PCM for transition analysis.") }
+    let result = Transition {}
+    let frame = start
+    loop {
+        let sum = 0.0
+        for i in frame..frame+480 {
+            let v = sample(audio,i,2)?
+            sum += v*v
+        }
+        let energy = sum/480.0
+        // Two thirds of the expected mean-square energy of a 0.15-amplitude sine wave.
+        if !(energy > 0.0075) { fail wire.bad("Center-channel dropout at frame $frame.") }
+        result.energy.push(Power {offsetMs:(frame-start).to_f64()/48.0,meanSquare:energy})
+        if frame+480 == end { break }
+        frame = if frame+720 > end { end-480 } else { frame+240 }
+    }
+    frame = start
+    loop {
+        let values:Vec<f64> = []
+        for channel in TONES { values.push(pitch(audio,frame,channel)?) }
+        result.pitch.push(Pitch {offsetMs:(frame-start).to_f64()/48.0,frequenciesHz:values})
+        if frame+2400 == end { break }
+        frame = if frame+2880 > end { end-2400 } else { frame+480 }
+    }
+    result
+}
+
+test "empty, short or silent channel captures fail transition analysis" {
+    let pcm = std.bytes.Bytes.new()
+    pcm.resize(57600,0)
+    assert (try analyze(pcm.view_of(),0,pcm.len())).is_err()
+    assert (try analyze(pcm.view_of(),1,pcm.len())).is_err()
+    assert (try analyze(pcm.view_of(),pcm.len(),0)).is_err()
+}

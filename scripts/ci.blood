@@ -1,0 +1,179 @@
+namespace build
+
+priv const JOBS:[str;12] = ["changes","quality","server","chromium","firefox","webkit",
+    "desktop-macos","desktop-windows","desktop-linux","release-compatibility","packaging-server","packaging-desktop"]
+
+priv fn flag(fields:str, key:str) -> bool fails { wire.Error } {
+    match wire.text(fields,key) {
+        "true" => true,
+        "false" => false,
+        _ => fail wire.bad("Invalid or missing selection for $key.")
+    }
+}
+
+priv fn gate(results:str) fails { wire.Error } {
+    let choices = wire.field(wire.field(results,"changes"),"outputs")
+    let server = flag(choices,"server")?
+    let desktop = flag(choices,"desktop")?
+    let tests = flag(choices,"tests")?
+    if (server || desktop) && !tests { fail wire.bad("A selected product requires tests.") }
+    for job in JOBS {
+        let needed = match job {
+            "changes" | "quality" => true,
+            "server" | "desktop-linux" => tests,
+            "desktop-macos" | "desktop-windows" | "packaging-desktop" => desktop,
+            "release-compatibility" => server || desktop,
+            _ => server
+        }
+        let status = wire.text(wire.field(results,job),"result")
+        if status != "success" && (needed || status != "skipped") {
+            fail wire.bad("Unexpected result for $job ($status).")
+        }
+    }
+    for key in wire.fields(results) {
+        for job in JOBS { if key == job { break } }
+        else { fail wire.bad("Unregistered CI check $key.") }
+    }
+}
+
+priv fn registry_image() -> str needs { std.sys.Env } fails { wire.Error } {
+    let repo = host.env("GITHUB_REPOSITORY")
+    if !repository_slug(repo) { fail wire.bad("Missing GitHub repository.") }
+    "ghcr.io/${std.text.ascii_lower_str(repo)}-server"
+}
+
+priv fn image_digest(value:str) -> bool {
+    if value.len() != 64 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !(wire.digit(b) || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn store_digest(dir:str, value:str) needs { std.sys.Fs } fails { wire.Error } {
+    let hex = value.strip_prefix("sha256:") ?? ""
+    if !image_digest(hex) { fail wire.bad("Invalid image digest.") }
+    host.ensure_dir(dir)?
+    host.write("$dir/$hex","")?
+}
+
+priv fn image_sources(image:str, hashes:Vec<str>) -> Vec<str> fails { wire.Error } {
+    if hashes.len() != 2 || hashes[0] == hashes[1] { fail wire.bad("Expected two distinct native image digests.") }
+    let sources:Vec<str> = []
+    for value in hashes {
+        if !image_digest(value) { fail wire.bad("Invalid digest for $image.") }
+        sources.push("$image@sha256:$value")
+    }
+    sources
+}
+
+priv fn publish_manifest(folder:str) needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    let list = std.sys.Fs.list(folder) ?? { fail wire.bad("Missing image digests.") }
+    let hashes:Vec<str> = []
+    for item in list {
+        if item.kind != .File { fail wire.bad("Unexpected folder in the image digests.") }
+        hashes.push(item.name.clone())
+    }
+    let image = registry_image()?
+    let version = host.env("RELEASE_VERSION")
+    let sha = host.env("GITHUB_SHA")
+    if !wire.valid_release(version,true) || version != wire.SERVER_VERSION || !revision(sha) { fail wire.bad("Invalid image version or commit.") }
+    let args:Vec<str> = ["docker","buildx","imagetools","create","--tag","$image:$version","--tag","$image:sha-$sha"]
+    args.append_move(image_sources(image,hashes)?)
+    host.run(args)?
+    let inspect = host.capture(["docker","buildx","imagetools","inspect","$image:$version","--format","{{json .Manifest}}"])?
+    let digest = wire.text(inspect,"digest")
+    if !image_digest(digest.strip_prefix("sha256:") ?? "") { fail wire.bad("Missing multi-architecture digest.") }
+    write_result("name=$image\ndigest=$digest")?
+}
+
+priv fn runner_dir() -> str needs { std.sys.Env } fails { wire.Error } {
+    let dir = host.env("RUNNER_TEMP")
+    if dir.is_empty() { fail wire.bad("Missing runner directory.") }
+    dir
+}
+
+priv fn compress_package(arch:str) needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    let dir = runner_dir()?
+    if !wire.one_of(arch,["amd64","arm64"]) { fail wire.bad("Unknown server architecture.") }
+    let version = current_version("server")?
+    if version != wire.SERVER_VERSION { fail wire.bad("Server version mismatch.") }
+    let name = "lumen-server-$version-linux-$arch.tar.gz"
+    host.run(["gzip","-9","--keep","$dir/linux-package.tar"])?
+    std.sys.Fs.rename("$dir/linux-package.tar.gz","$dir/$name") ?? { fail wire.bad("Cannot store package.") }
+    write_result("path=$dir/$name")?
+}
+
+priv fn ci(args:Vec<str>) needs { Hash,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    if args.len() < 2 { fail wire.bad("Missing CI task.") }
+    match args[1] {
+        "macos-libraries" => check_macos_libraries()?,
+        "upgrade-package" => upgrade_package()?,
+        "linux-service" => {
+            compile("service_test.main","out/service-test",true)?
+            host.run(["out/service-test"])?
+        },
+        "quality" => quality()?,
+        "test-installers" => test_installers()?,
+        "crashes" => crash_reports()?,
+        "windows-media" => windows_media()?,
+        "install-identity" => install_identity()?,
+        "remove-identity" => remove_identity()?,
+        "gate" => gate(host.env("RESULTS"))?,
+        "image" => write_result("name=${registry_image()?}")?,
+        "digest" => store_digest("${runner_dir()?}/digests",host.env("DIGEST"))?,
+        "publish" => publish_release(host.env("PRODUCT"))?,
+        "promote" => promote_release()?,
+        "manifest" => publish_manifest("${runner_dir()?}/digests")?,
+        "compress" => compress_package(host.env("ARCH"))?,
+        _ => fail wire.bad("Unknown CI task.")
+    }
+}
+
+test "the required gate rejects incomplete, cancelled, failed and unexpectedly skipped jobs" {
+    let flags = r#"{"tests":"true","desktop":"true","server":"true"}"#
+    let report = "{}"
+    for job in JOBS { report = wire.extend(report,"\"$job\":{\"result\":\"success\",\"outputs\":$flags}") }
+    gate(report)?
+    for job in JOBS {
+        for status in ["failure","skipped","cancelled",""] {
+            let item = "{\"$job\":{\"result\":\"$status\",\"outputs\":$flags}}"
+            assert (try gate(wire.overlay(report,item))) is .Err(_)
+        }
+    }
+    assert (try gate(wire.extend(report,r#""other":{"result":"success"}"#))) is .Err(_)
+    assert (try gate(wire.overlay(report,r#"{"firefox":null}"#))) is .Err(_)
+    let docs = report.replace("\"true\"","\"false\"")
+    for job in JOBS {
+        if job != "changes" && job != "quality" { docs = wire.overlay(docs,"{\"$job\":{\"result\":\"skipped\"}}") }
+    }
+    gate(docs)?
+    assert (try gate(docs.replace("\"false\"","\"invalid\""))) is .Err(_)
+    assert (try gate(wire.overlay(docs,r#"{"quality":{"result":"skipped"}}"#))) is .Err(_)
+}
+
+test "image tags require the complete pair of platform digests" {
+    let a = "2222222222222222222222222222222222222222222222222222222222222222"
+    let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert (try image_sources("example",[a.clone()])) is .Err(_)
+    assert (try image_sources("example",[a.clone(),a.clone()])) is .Err(_)
+    assert (try image_sources("example",[a.clone(),b.clone(),"extra"])) is .Err(_)
+    assert (try image_sources("example",[a.clone(),"../file"])) is .Err(_)
+    assert (try image_sources("example",[a.clone(),"Z${b[1..]}"])) is .Err(_)
+    let list = image_sources("example",[a.clone(),b.clone()])?
+    assert list.len() == 2 && list[0] == "example@sha256:$a" && list[1] == "example@sha256:$b"
+}
+
+priv fn quality() needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    host.run(["blood","check"])?
+    host.run(["blood","lint"])?
+    let files = host.capture(["git","ls-files","-z","--cached","--others","--exclude-standard","--","tests/*.blood","tooling/*.blood"])?
+    for path in files.split("\u{0}") {
+        if path.is_empty() || !host.file(path) { continue }
+        let code = host.read(path)?
+        for delay in ["waitForTimeout",".call(\"setTimeout\"",".run(\"setTimeout\"","setTimeout(","setInterval","Clock.sleep","Thread.sleep","spin_for"] {
+            if code.contains(delay) { fail wire.bad("$path uses $delay. Wait on an observable condition or advance the fixture clock.") }
+        }
+    }
+}

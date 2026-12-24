@@ -1,0 +1,222 @@
+namespace pw
+
+pub const TIMEOUT:u64 = 10000
+priv const MAX_PACKET:u64 = 67108864
+
+pub struct Object {
+    id:str
+    parent:str
+    kind:str
+    data:str
+}
+
+pub struct Event {
+    target:str
+    kind:str
+    data:str
+}
+
+pub struct Driver {
+    priv child:std.sys.IoChild
+    priv lower:u64 = 0
+    priv buffer:std.bytes.Bytes = std.bytes.Bytes.new()
+    priv sequence:i64 = 0
+    priv replies:Vec<str> = []
+    objects:Vec<Object> = []
+    events:Vec<Event> = []
+    errors:Vec<str> = []
+    probe:str = ""
+    trace_dir:str = ""
+    priv captures:Vec<Capture> = []
+    requests:Vec<Traffic> = []
+    priv hooks:Vec<Hooks> = []
+    priv held:Vec<Intercept> = []
+    priv continuing:Vec<i64> = []
+    playwright:str = ""
+}
+
+pub fn start(path:str) -> Driver needs { std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.argv_command(["node",path.clone(),"run-driver"])
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin:.Pipe, stdout:.Capture, stderr:.Inherit, own_group:true,reset_sigpipe:true
+    }) ?? { fail wire.internal("Cannot start the Playwright driver. Install dependencies in tests first.") }
+    Driver {child:move child}
+}
+
+pub fn Driver.shutdown(move d:Driver) needs { std.sys.Process } {
+    d.child.close_stdin()
+    if (d.child.wait_within(5000000000) ?? .None).is_some() {
+        let _ = d.child.wait() ?? .Code(1)
+    } else { d.child.abort() }
+}
+
+pub fn Driver.info(d:Driver, id:str) -> str {
+    if d.objects.find_index(|o| o.id == id) is .Some(i) { return d.objects[i].data.clone() }
+    ""
+}
+
+pub fn guid(input:str, key:str) -> str { wire.text(wire.field(input,key),"guid") }
+
+pub fn Driver.pages(d:Driver, context:str) -> Vec<str> {
+    let pages:Vec<str> = []
+    for p in d.objects {
+        if p.parent == context && p.kind == "Page" { pages.push(p.id.clone()) }
+    }
+    pages
+}
+
+pub fn Driver.frame(d:Driver, page:str) -> str fails { wire.Error } {
+    let id = guid(d.info(page),"mainFrame")
+    if id.is_empty() { fail wire.bad("Page has no main frame.") }
+    id
+}
+
+priv fn receive(mut d:Driver, until:u64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    loop {
+        if d.buffer.len()-d.lower >= 4 {
+            let n = std.bytes.load_u32_le(d.buffer.view_of(),d.lower).to_u64()
+            if n == 0 || n > MAX_PACKET { fail wire.bad("Invalid Playwright message size $n.") }
+            let start = d.lower+4
+            if d.buffer.len() >= start+n {
+                let text = std.text.from_utf8_slice(d.buffer.view_range(start,start+n)) ?? { fail wire.bad("Non-UTF8 Playwright reply.") }
+                d.lower = start+n
+                if d.lower >= d.buffer.len() || d.lower >= 1048576 { d.buffer.consume(d.lower); d.lower = 0 }
+                return text
+            }
+        }
+        let now = std.sys.Clock.now()
+        if now >= until { fail wire.internal("Timed out waiting for Playwright.") }
+        let n = d.child.read_stdout_within(mut d.buffer,until-now) ?? { fail wire.internal("No response from Playwright.") }
+        if n == 0 { fail wire.internal("The Playwright driver stopped.") }
+    }
+}
+
+priv fn deliver(mut d:Driver, packet:str) needs { std.sys.Clock } fails { wire.Error } {
+    if wire.has(packet,"id") {
+        if !d.continuing.is_empty() {
+            let number = wire.integer(packet,"id")
+            if d.continuing.find_index(|v| v == number) is .Some(i) {
+                let _ = try d.continuing.swap_remove(i)
+                if wire.has(packet,"error") && !packet.contains("Target closed") && !packet.contains("has been closed") {
+                    fail wire.bad("Playwright could not handle an intercepted request. ${wire.text(wire.field(wire.field(packet,"error"),"error"),"message")}")
+                }
+                return
+            }
+        }
+        if d.replies.len() >= 256 { fail wire.internal("Too many outstanding Playwright replies.") }
+        d.replies.push(packet.clone())
+        return
+    }
+    let kind = wire.text(packet,"method")
+    let target = wire.text(packet,"guid")
+    let params = wire.field(packet,"params")
+    let id = wire.text(params,"guid")
+    match kind {
+        "__create__" => {
+            let name = wire.text(params,"type")
+            let data = wire.field(params,"initializer")
+            if name == "Playwright" { d.playwright = data.clone() }
+            if wire.one_of(name,["Page","Frame","Browser","BrowserContext","ElectronApplication","WebSocket","BindingCall","Request","Response","APIRequestContext","Route","Download","Dialog","Worker","ConsoleMessage"]) {
+                if d.objects.len() >= 30000 { fail wire.internal("Playwright object limit reached.") }
+                d.objects.push(Object {id,parent:target,kind:name,data})
+            }
+            return
+        },
+        "__dispose__" => {
+            if d.objects.find_index(|o| o.id == id) is .Some(i) { let _ = d.objects.swap_remove(i) ?? { return } }
+            return
+        },
+        "__adopt__" => {
+            if d.objects.find_index(|o| o.id == id) is .Some(i) { d.objects[i].parent = target }
+            return
+        },
+        "navigated" => {
+            if d.objects.find_index(|o| o.id == target) is .Some(i) {
+                d.objects[i].data = wire.overlay(d.objects[i].data,params)
+            }
+        },
+        "pageError" | "webError" | "crash" => {
+            // WebKit can also emit pageError for a cancelled load with a handled rejection.
+            if (kind == "crash" || d.probe.is_empty()) && d.errors.len() < 32 { d.errors.push("$kind $params") }
+        },
+        "bindingCall" => {
+            let call = guid(params,"binding")
+            let binding = d.info(call)
+            if wire.text(binding,"name") != "__reportLumenError" { fail wire.bad("Unexpected page binding.") }
+            let values = wire.elements(wire.field(binding,"args"))
+            if !values.is_empty() && d.errors.len() < 32 { d.errors.push(wire.text(values[0],"s")) }
+            let result = d.send(call,"resolve",r#"{"result":{"value":{"v":"undefined"},"handles":[]}}"#,TIMEOUT)?
+            d.continuing.push(result)
+            return
+        },
+        "close" => d.objects.retain(|o| o.id != target),
+        "event" => {
+            if wire.text(params,"method") != "Debugger.paused" { return }
+        },
+        "route" => { d.intercepted(target,guid(params,"route"))?; return },
+        "request" | "requestFinished" | "requestFailed" => {
+            d.track(kind,params)
+            return
+        },
+        "page" | "dialog" | "fileChooser" | "download" | "webSocket" | "frameReceived" | "frameSent" => {},
+        _ => { return }
+    }
+    if d.events.len() >= 4096 { fail wire.internal("Too many unconsumed Playwright events.") }
+    d.events.push(Event {target,kind,data:params})
+}
+
+pub fn Driver.pump(mut d:Driver, until:u64) needs { std.sys.Clock } fails { wire.Error } {
+    let line = receive(mut d,until)?
+    deliver(mut d,line)?
+}
+
+pub fn Driver.send(mut d:Driver, target:str, method:str, params:str, timeout:u64) -> i64 fails { wire.Error } {
+    d.sequence += 1
+    let query = """
+    {"id":${d.sequence},"guid":${wire.quote(target)},"method":${wire.quote(method)},"params":$params,
+    "metadata":{"internal":${d.trace_dir.is_empty()},"title":${wire.quote(method)},"timeout":$timeout}}
+    """
+    if query.len() > MAX_PACKET || !wire.valid_json(query) { fail wire.bad("Invalid $method arguments.") }
+    let frame = std.bytes.Bytes.new()
+    frame.push_u32_le(query.len().to_u32())
+    frame.push_str(query)
+    d.child.write_all(frame.view_of()) ?? { fail wire.internal("Cannot send $method to Playwright.") }
+    d.sequence
+}
+
+pub fn Driver.wait(mut d:Driver, id:i64, until:u64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    loop {
+        if d.replies.find_index(|packet| wire.integer(packet,"id") == id) is .Some(i) {
+            let packet = d.replies.swap_remove(i) ?? { fail wire.bad("Missing response $id.") }
+            if wire.has(packet,"error") {
+                let error = wire.field(packet,"error")
+                let msg = wire.text(wire.field(error,"error"),"message")
+                let log = wire.field(packet,"log")
+                fail wire.bad(if msg.is_empty() { error.clone() } else if log != "null" { "$msg $log" } else { msg.clone() })
+            }
+            return wire.field(packet,"result")
+        }
+        d.pump(until)?
+    }
+}
+
+pub fn deadline(timeout:u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now()+timeout*1000000 }
+
+pub fn Driver.invoke(mut d:Driver, target:str, method:str, args:str, timeout:u64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let id = d.send(target,method,args,timeout)?
+    try { return d.wait(id,deadline(timeout+2000))? } catch {
+        wire.Error {message,..} => {
+            if message == "No response from Playwright." { fail wire.bad("Playwright did not answer $method.") }
+            fail wire.bad(message)
+        }
+    }
+}
+
+pub fn Driver.call(mut d:Driver, target:str, method:str, params:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    d.invoke(target,method,params,TIMEOUT)?
+}
+
+pub fn Driver.initialize(mut d:Driver) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call("","initialize",r#"{"sdkLanguage":"javascript"}"#)?
+    if d.playwright.is_empty() { fail wire.internal("Playwright did not initialize.") }
+}

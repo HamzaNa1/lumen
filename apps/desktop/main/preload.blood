@@ -1,0 +1,125 @@
+namespace desktop
+
+priv struct Warmup {
+    item: str = ""
+    key: str = ""
+    owner: str = ""
+    generation: u32 = 0
+    failed: bool = false
+    complete: bool = false
+    start: i64 = 0
+    head: i64 = 0
+    tail: i64 = 0
+}
+
+priv fn drop_warmup(mut s: State, adopted: str) needs { js.Host } {
+    let old = s.warm.clone()
+    s.warm = Warmup {}
+    let key = old.key
+    if key.is_empty() { return }
+    let i = file_pos(s.store,key) ?? { return }
+    cancel_streams(mut s,key,false)
+    detach_source(mut s.store.files[i],old.owner)
+    if adopted == key {
+        let bytes = warm_bytes(s.store,key)
+        if bytes > 0 { recorded(mut s.movie,"preload_adopted","{\"bytes\":$bytes}") }
+    } else {
+        release_memory(mut s.store,key)
+        if s.store.files[i].disk.held == 0 && s.store.files[i].pins == 0 { discard_media(mut s,key) }
+    }
+}
+
+priv fn warm_bytes(store: Store, key: str) -> i64 {
+    let n = 0i64
+    for v in store.memory { if v.key == key { n += v.size } }
+    n
+}
+
+priv fn maybe_preload(mut s: State) needs { js.Host } {
+    if s.movie.offline || s.movie.converted || s.movie.preloaded || !s.movie.loaded ||
+        !wire.complete(client.media_clock(s.movie.position),client.media_clock(s.movie.duration)) { return }
+    s.movie.preloaded = true
+    if !has_feature(s.current,"preload") || !has_feature(s.current,"adjacentEpisodes") { return }
+    let request = player_req(s,"next",.Get,"/api/v1/items/${s.movie.item}/adjacent-episodes","")
+    http_send(mut s,request)
+}
+
+priv fn preload_reply(mut s: State, stage: str, body: str) needs { js.Host } {
+    if stage == "movie-next" {
+        let id = wire.text(wire.field(body,"next"),"id")
+        if !wire.uuid(id) || id == s.movie.item { return }
+        let request = player_req(s,"preload",.Post,"$PLAY_API/${s.movie.session}/preload","{\"itemId\":\"$id\"}")
+        http_send(mut s,request)
+        return
+    }
+    let item = wire.text(body,"itemId")
+    let path = wire.text(body,"streamPath")
+    if !wire.uuid(item) || !wire.uuid(path.strip_prefix("/api/v1/media/") ?? "") { return }
+    let .Some(spec) = client.media_spec(wire.text(s.current.identity,"serverId"),body) else { return }
+    let key = media_key(spec)
+    if key.is_empty() || key == s.movie.key { return }
+    drop_warmup(mut s,"")
+    let index = media_open(mut s.store,spec) ?? { return }
+    let owner = "preload:${s.movie.session}"
+    attach_source(mut s.store.files[index],Source { owner:owner.clone(),path,token:wire.text(s.movie.data,"grantToken") })
+    let step = s.store.chunk
+    let size = spec.sizeBytes
+    let duration = client.real(body,"durationSeconds")
+    let want = 8388608i64
+    if duration > 0.0 && duration < size.to_f64()*15.0/8388608.0 {
+        want = if duration <= size.to_f64()*15.0/50331648.0 { 50331648 } else { (size.to_f64()*15.0/duration).round().to_i64() }
+    }
+    let head = (want+step-1)/step*step
+    if head > size { head = size }
+    let tail = if size > 4194304 { (size-4194304)/step*step } else { 0 }
+    s.warm = Warmup {item:item.clone(),key,owner,head,tail,generation:s.movie.generation}
+    recorded(mut s.movie,"preload_started","{\"itemId\":\"$item\"}")
+    warm_step(mut s,false)
+}
+
+priv fn warm_step(mut s: State, failed: bool) needs { js.Host } {
+    if s.warm.key.is_empty() || s.warm.generation != s.movie.generation || s.warm.complete { return }
+    let key = s.warm.key.clone()
+    let i = file_pos(s.store,key) ?? { return }
+    let disk = s.store.files[i].disk
+    let from = s.warm.start
+    let step = disk.step
+    while !failed && from < disk.size {
+        if from >= s.warm.head && from < s.warm.tail { from = s.warm.tail }
+        if disk.has(from/step) || js.roots().get("mem:$key:${from/step}").ok() { from += step; continue }
+        let end = if from < s.warm.head { s.warm.head } else { disk.size }
+        let at = from+step
+        while at < end {
+            if disk.has(at/step) { end = at; break }
+            at += step
+        }
+        s.warm.start = end
+        if request_range(mut s,key,from,end,.Preload) { return }
+        s.warm.failed = true
+        break
+    }
+    let n = warm_bytes(s.store,key)
+    let error = failed || s.warm.failed
+    s.warm.complete = true
+    recorded(mut s.movie,"preload_finished","{\"bytes\":$n,\"failed\":$error}")
+}
+
+priv fn warm_start(mut s: State, key: str) needs { js.Host } {
+    let pos = file_pos(s.store,key) ?? { return }
+    if s.store.files[pos].pins > 0 { return }
+    let disk = s.store.files[pos].disk.clone()
+    for range in client.startup_ranges(disk,s.movie.duration,s.movie.position,s.store.cache_budget > 0) {
+        let start = range.start
+        while start < range.end {
+            let i = start/disk.step
+            if disk.has(i) || read_memory(mut s.store,key,i,start%disk.step).ok() || transfer_for(s,key,start).is_some() {
+                start = disk.end(i)
+                continue
+            }
+            let end = disk.end(i)
+            while end < range.end && !disk.has(end/disk.step) && !js.roots().get("mem:$key:${end/disk.step}").ok() { end = disk.end(end/disk.step) }
+            let _ = request_range(mut s,key,start,end,.Startup)
+            start = end
+        }
+    }
+}

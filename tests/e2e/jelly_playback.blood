@@ -1,0 +1,230 @@
+namespace qa
+
+priv fn jelly_movie(mut d:pw.Driver, lab:Lab, token:str) -> str needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let subtitles = std.path.join(lab.config.root,"test.srt")
+    host.write(subtitles,"1\n00:00:00,500 --> 00:00:03,000\nHello from Lumen\n")?
+    new_clip(mut d,lab,token,["-f","lavfi","-i","testsrc2=size=1280x720:rate=24","-f","lavfi","-i","sine=frequency=440:sample_rate=48000",
+        "-i",subtitles,"-t","9","-map","0:v","-map","1:a","-map","2:s","-c:v","libx264","-preset","ultrafast","-c:a","aac","-c:s","srt"],
+        "Film.mkv")?.replace("-","")
+}
+
+priv fn jelly_access(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let admin = register(mut d,lab)?
+    let film = jelly_movie(mut d,lab,admin)?
+    let _ = authenticate_jelly(mut d,lab,ADMIN,"device-1")?
+    let _ = create_viewer(mut d,lab,admin,"viewer","{}")?
+    let viewer = authenticate_jelly(mut d,lab,"viewer","device-1")?
+    expect_json(jelly_get(mut d,lab,viewer,"/UserViews","/UserViews")?,r#"{"Items":[]}"#)?
+    expect_json(jelly_get(mut d,lab,viewer,"/Items?Recursive=true","/Items")?,r#"{"TotalRecordCount":0}"#)?
+    let _ = jelly_call(mut d,lab,viewer,"POST","/Items/$film/PlaybackInfo","{}",404,"")?
+    let _ = jelly_call(mut d,lab,viewer,"POST","/UserPlayedItems/$film","",404,"")?
+    for path in ["/Items/$film","/Videos/$film/stream?static=true","/Videos/$film/adaptive/0/master.m3u8",
+        "/Videos/$film/$film/Subtitles/2/0/Stream.vtt","/Items/$film/Images/Primary"] {
+        let _ = jelly_call(mut d,lab,viewer,"GET",path,"",404,"")?
+    }
+}
+
+priv fn playback_info(mut d:pw.Driver, lab:Lab, j:Jelly, film:str, body:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    jelly_call(mut d,lab,j,"POST","/Items/$film/PlaybackInfo",body,200,r"/Items/{itemId}/PlaybackInfo")?
+}
+
+priv fn report_playing(mut d:pw.Driver, lab:Lab, j:Jelly, suffix:str, report:str, patch:str) needs { std.sys.Clock } fails { wire.Error } {
+    let body = if report.is_empty() { "" } else { wire.overlay(report,patch) }
+    let _ = jelly_call(mut d,lab,j,"POST","/Sessions/Playing$suffix",body,204,"")?
+}
+
+priv fn remembered_subtitle(mut d:pw.Driver, lab:Lab, token:str, film:str, enabled:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let session = play(mut d,lab,token,guid(film))?
+    stop_playback(mut d,lab,token,session)?
+    let value = at(session,"trackMemory.subtitle")
+    if !enabled { expect_json(value,"\"off\"")?; return }
+    check(wire.text(value,"streamId") == stream_id(session,"subtitle")?,"Jellyfin subtitle choice did not reach Lumen.")?
+}
+
+priv fn jelly_direct(mut d:pw.Driver, mut lab:Lab) needs { db.Native,std.sys.Env,std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let admin = register(mut d,lab)?
+    let film = jelly_movie(mut d,lab,admin)?
+    let j = authenticate_jelly(mut d,lab,ADMIN,"device-1")?
+    let info = playback_info(mut d,lab,j,film,"""
+        {"UserId":"${j.user}","MaxStreamingBitrate":120000000,"DeviceProfile":{
+         "DirectPlayProfiles":[{"Container":"mp4,matroska","VideoCodec":"h264,hevc","AudioCodec":"aac,ac3","Type":"Video"}],
+         "CodecProfiles":[{"Type":"Video","Codec":"h264","Conditions":[
+           {"Condition":"LessThanEqual","Property":"Width","Value":"1920","IsRequired":false},
+           {"Condition":"LessThanEqual","Property":"VideoLevel","Value":"51","IsRequired":false}]}],
+         "SubtitleProfiles":[{"Format":"srt","Method":"Embed"}]}}
+        """)?
+    let source = only(wire.field(info,"MediaSources"))?
+    expect_json(source,"""
+        {"SupportsDirectPlay":true,"Container":"mkv","MediaStreams":[{"Type":"Video","Index":0},{"Type":"Audio","Index":1},
+         {"Type":"Subtitle","Index":2,"DeliveryMethod":"Embed","IsTextSubtitleStream":true}]}
+        """)?
+    check(!wire.has(source,"TranscodingUrl"),"Direct play gave a conversion URL.")?
+    let session = wire.text(info,"PlaySessionId")
+    let range = request(mut d,lab,"GET","/jellyfin/Videos/$film/stream?static=true&api_key=${j.token}&PlaySessionId=$session",[pw.header("range","bytes=0-99")],206)?
+    check(range.header("content-range").starts_with("bytes 0-99/") && range.bytes.len() == 100,"Incorrect direct play range.")?
+    let report = "{\"ItemId\":\"$film\",\"PlaySessionId\":\"$session\",\"MediaSourceId\":\"$film\"}"
+    report_playing(mut d,lab,j,"",report,r#"{"PositionTicks":0,"AudioStreamIndex":1,"SubtitleStreamIndex":-1}"#)?
+    report_playing(mut d,lab,j,"/Progress",report,r#"{"PositionTicks":30000000,"IsPaused":true,"AudioStreamIndex":1,"SubtitleStreamIndex":2}"#)?
+    expect_json(detail(mut d,lab,admin,guid(film))?,r#"{"watchState":null}"#)?
+    let path = "/UserItems/Resume"
+    expect_json(jelly_get(mut d,lab,j,path,path)?,r#"{"Items":[]}"#)?
+    remembered_subtitle(mut d,lab,admin,film,true)?
+    report_playing(mut d,lab,j,"/Progress",report,r#"{"PositionTicks":60000000,"AudioStreamIndex":1,"SubtitleStreamIndex":-1}"#)?
+    remembered_subtitle(mut d,lab,admin,film,false)?
+    expect_json(jelly_get(mut d,lab,j,path,path)?,"{\"Items\":[{\"Id\":\"$film\",\"UserData\":{\"PlaybackPositionTicks\":60000000}}]}")?
+    report_playing(mut d,lab,j,"/Ping?playSessionId=$session","","")?
+    restart(mut lab)?
+    report_playing(mut d,lab,j,"/Progress",report,r#"{"PositionTicks":50000000,"AudioStreamIndex":1,"SubtitleStreamIndex":-1}"#)?
+    watched(mut d,lab,admin,guid(film),r#"{"positionSeconds":5}"#)?
+    report_playing(mut d,lab,j,"/Stopped",report,r#"{"PositionTicks":70000000}"#)?
+    watched(mut d,lab,admin,guid(film),r#"{"positionSeconds":7}"#)?
+    let next = playback_info(mut d,lab,j,film,r#"{"SubtitleStreamIndex":2}"#)?
+    remembered_subtitle(mut d,lab,admin,film,true)?
+    let id = guid(wire.text(next,"PlaySessionId"))
+    let conn = connect_database(lab)?
+    defer conn.close()
+    prevent_commit(conn)?
+    let _ = jelly_call(mut d,lab,j,"POST","/Sessions/Playing/Stopped",r#"{"PositionTicks":60000000}"#,409,"")?
+    check(conn.exists("SELECT 1 FROM playback_sessions WHERE id=? AND closed_at_ms IS NULL",[id.clone()])?,"Failed commit closed playback.")?
+    restore_commit(conn)?
+    conn.script("""
+        CREATE TRIGGER reject_progress BEFORE INSERT ON item_watch_states BEGIN SELECT RAISE(ABORT,'no space'); END;
+        """)?
+    report_playing(mut d,lab,j,"/Stopped","{}",r#"{"PositionTicks":60000000}"#)?
+    check(conn.exists("SELECT 1 FROM playback_sessions WHERE id=? AND closed_at_ms IS NOT NULL",[id.clone()])?,"Retry lost the active playback session.")?
+    check(!conn.exists("SELECT 1 FROM playback_progress WHERE session_id=?",[id.clone()])? &&
+        !conn.exists("SELECT 1 FROM server_playback_sequences WHERE session_id=?",[id])?,"A rejected final progress update partially committed.")?
+    watched(mut d,lab,admin,guid(film),r#"{"positionSeconds":7}"#)?
+}
+
+priv fn variants(mut d:pw.Driver, lab:Lab, path:str, expected:Vec<str>) needs { std.sys.Clock } fails { wire.Error } {
+    let master = request(mut d,lab,"GET","/jellyfin$path",[],200)?.text()?
+    let levels:Vec<str> = []
+    for line in master.split("\n") {
+        if line.starts_with("#") || line.trim().is_empty() { continue }
+        let split = line.split_once(".m3u8?api_key=") ?? { fail wire.bad("Unauthenticated HLS variant.") }
+        levels.push(split.before.clone())
+    }
+    check(levels == expected,"Unexpected conversion qualities.")?
+}
+
+priv fn jelly_pieces(lab:Lab, user:str, info:str) -> str {
+    let session = guid(wire.text(info,"PlaySessionId"))
+    std.path.join(lab.config.root,"data/transcode/$user-$session-0")
+}
+
+priv fn await_removal(file:str) needs { std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    while host.exists(file) { pending(until,"removal of $file")? }
+}
+
+priv fn cue_seconds(stamp:str) -> f64 fails { wire.Error } {
+    let t = stamp.trim().split(":")
+    check(t.len() == 3 && t[2].contains(","),"Invalid SRT timestamp.")?
+    let hours = std.num.parse_f64(t[0]) ?? { fail wire.bad("Invalid SRT hour.") }
+    let minutes = std.num.parse_f64(t[1]) ?? { fail wire.bad("Invalid SRT minute.") }
+    let seconds = std.num.parse_f64(t[2].replace(",",".")) ?? { fail wire.bad("Invalid SRT seconds.") }
+    3600.0*hours+minutes*60.0+seconds
+}
+
+priv fn jelly_captions(mut d:pw.Driver, lab:Lab, source:str) needs { std.sys.Clock } fails { wire.Error } {
+    let track = found(wire.field(source,"MediaStreams"),"Type","Subtitle")?
+    expect_json(track,r#"{"DeliveryMethod":"External","Index":2}"#)?
+    let path = "/jellyfin${wire.text(track,"DeliveryUrl")}"
+    for _i in 0..2u64 {
+        let vtt = request(mut d,lab,"GET",path,[],200)?
+        let text = vtt.text()?
+        check(vtt.header("content-type").contains("text/vtt") && text.starts_with("WEBVTT") && text.contains("Hello from Lumen"),"Missing WebVTT cue.")?
+    }
+    let srt = request(mut d,lab,"GET",path.replace("Stream.vtt","Stream.srt"),[],200)?.text()?
+    let lines = srt.replace("\r","").split("\n")
+    check(lines.len() >= 3 && lines[2] == "Hello from Lumen","Missing SRT cue.")?
+    let cue = lines[1].split_once(" --> ") ?? { fail wire.bad("Missing SRT timestamps.") }
+    check(close_to(cue_seconds(cue.before)?,0.5,0.05) && close_to(cue_seconds(cue.after)?,3.0,0.05),"Wrong extracted cue timestamps.")?
+    let _ = request(mut d,lab,"GET",path.replace("Stream.vtt","Stream.ass"),[],400)?
+}
+
+priv fn jelly_conversion(mut d:pw.Driver, lab:Lab) needs { std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let admin = id_of(get(mut d,lab,token,"/auth/me")?)?
+    let film = jelly_movie(mut d,lab,token)?
+    let j = authenticate_jelly(mut d,lab,ADMIN,"device-1")?
+    let profile = """
+        {"DirectPlayProfiles":[{"Container":"mp4","VideoCodec":"hevc","AudioCodec":"aac","Type":"Video"}],
+         "SubtitleProfiles":[{"Format":"vtt","Method":"External"},{"Format":"srt","Method":"External"}]}
+        """
+    let info = playback_info(mut d,lab,j,film,"{\"MaxStreamingBitrate\":3000000,\"DeviceProfile\":$profile}")?
+    let source = only(wire.field(info,"MediaSources"))?
+    expect_json(source,"""
+        {"SupportsDirectPlay":false,"SupportsTranscoding":true,"TranscodingSubProtocol":"hls",
+         "TranscodingContainer":"ts","DefaultAudioStreamIndex":1}
+        """)?
+    let url = wire.text(source,"TranscodingUrl")
+    let base = "/Videos/$film/adaptive/0"
+    check(url.starts_with("$base/master.m3u8?"),"Wrong Jellyfin conversion URL.")?
+    variants(mut d,lab,url,["480p","360p"])?
+    let query = (url.split_once("?") ?? { fail wire.bad("Missing playlist credentials.") }).after
+    let playlist = request(mut d,lab,"GET","/jellyfin$base/480p.m3u8?$query",[],200)?.text()?
+    check(playlist.contains("480p/0.ts?api_key="),"Playlist did not authorize pieces.")?
+    let _ = request(mut d,lab,"GET","/jellyfin$base/720p.m3u8?$query",[],404)?
+    let piece = request(mut d,lab,"GET","/jellyfin$base/480p/0.ts?$query",[],200)?
+    check(piece.header("content-type") == "video/mp2t" && !piece.bytes.is_empty(),"Missing first TS segment.")?
+    let pieces = jelly_pieces(lab,admin,info)
+    check(host.exists(pieces),"Transcode session did not retain the piece.")?
+    jelly_captions(mut d,lab,source)?
+    let low = wire.overlay(profile,r#"{"MaxStreamingBitrate":1000000}"#)
+    let lower = playback_info(mut d,lab,j,film,"{\"DeviceProfile\":$low}")?
+    await_removal(pieces)?
+    let lower_url = wire.text(at(lower,"MediaSources.0"),"TranscodingUrl")
+    variants(mut d,lab,lower_url,["360p"])?
+    let params = (lower_url.split_once("?") ?? { fail wire.bad("Missing new playlist credentials.") }).after
+    let _ = request(mut d,lab,"GET","/jellyfin$base/360p/0.ts?$params",[],200)?
+    let other = jelly_pieces(lab,admin,lower)
+    check(host.exists(other),"New conversion session did not retain its first piece.")?
+    let report = "{\"ItemId\":\"$film\",\"PlaySessionId\":${wire.field(lower,"PlaySessionId")}}"
+    report_playing(mut d,lab,j,"/Stopped",report,r#"{"PositionTicks":10000000}"#)?
+    await_removal(other)?
+    expect_json(detail(mut d,lab,token,guid(film))?,r#"{"watchState":null}"#)?
+    let blocked = playback_info(mut d,lab,j,film,r#"{"EnableDirectPlay":false,"EnableTranscoding":false}"#)?
+    expect_json(blocked,r#"{"ErrorCode":"NoCompatibleStream"}"#)?
+    let over = playback_info(mut d,lab,j,film,r#"{"MaxStreamingBitrate":4000000}"#)?
+    check(!wire.flag(at(over,"MediaSources.0"),"SupportsDirectPlay"),"Ignored the supplied bitrate cap.")?
+    let stricter = playback_info(mut d,lab,j,film,r#"{"MaxStreamingBitrate":10000000,"DeviceProfile":{"MaxStreamingBitrate":2000000}}"#)?
+    check(at(stricter,"MediaSources.0.TranscodingUrl").contains("MaxStreamingBitrate=2000000"),"Ignored the stricter device limit.")?
+    let settings = get(mut d,lab,token,ENCODING)?
+    let _ = api(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,r#"{"enabled":false}"#))?
+    let refused = playback_info(mut d,lab,j,film,"{\"DeviceProfile\":$profile}")?
+    check(wire.text(refused,"ErrorCode") == "NoCompatibleStream" && !wire.has(refused,"PlaySessionId"),"Created an unsupported stream while conversion was disabled.")?
+    let direct = playback_info(mut d,lab,j,film,"{}")?
+    expect_json(at(direct,"MediaSources.0"),r#"{"SupportsDirectPlay":true,"SupportsTranscoding":false}"#)?
+}
+
+priv fn jelly_profiles(mut d:pw.Driver, lab:Lab) needs { std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let admin = register(mut d,lab)?
+    let lib = new_library(lab,"Movies")?
+    for name in ["Hevc","Hdr"] {
+        let args:Vec<str> = ["-f","lavfi","-i","testsrc2=size=640x360:rate=24","-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","3"]
+        if name == "Hevc" { args.append_move(["-c:v","libx265","-preset","ultrafast","-x265-params","log-level=error:pools=2"]) }
+        else { args.append_move(["-c:v","libx264","-preset","ultrafast","-x264-params","colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"]) }
+        args.append_move(["-c:a","aac"])
+        ffmpeg(args,std.path.join(lib.path,"$name.mkv"))?
+    }
+    create_library(mut d,lab,admin,lib,"movies")?
+    let _ = scan(mut d,lab,admin,lib)?
+    let j = authenticate_jelly(mut d,lab,ADMIN,"device-1")?
+    for client in ["moonfin","swiftfin"] {
+        let profile = host.read("tests/fixtures/jellyfin-$client-profile.json")?
+        let title = if client == "moonfin" { "Hevc" } else { "Hdr" }
+        let id = item_id(mut d,lab,admin,lib,title)?.replace("-","")
+        let info = playback_info(mut d,lab,j,id,"{\"MaxStreamingBitrate\":120000000,\"DeviceProfile\":$profile}")?
+        let source = only(wire.field(info,"MediaSources"))?
+        let video = found(wire.field(source,"MediaStreams"),"Type","Video")?
+        if client == "moonfin" {
+            check(wire.flag(source,"SupportsDirectPlay"),"HEVC Main profile should play directly.")?
+            expect_json(video,r#"{"Profile":"Main","BitDepth":8,"VideoRangeType":"SDR"}"#)?
+        } else {
+            expect_json(source,r#"{"SupportsDirectPlay":false,"SupportsTranscoding":true}"#)?
+            expect_json(video,r#"{"VideoRange":"HDR","VideoRangeType":"HDR10"}"#)?
+        }
+    }
+}

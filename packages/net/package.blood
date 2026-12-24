@@ -1,0 +1,8 @@
+Package {
+    name: "net"
+    deps: [Dep { name: "wire" }]
+    ffi: Ffi {
+        symbols: ["mg_*","lumen_*","memcpy","curl_*","uv_*"]
+        common: Link { lib_dirs: ["out"], libs: ["lumen_http","ssl","crypto","curl","uv"] }
+    }
+}

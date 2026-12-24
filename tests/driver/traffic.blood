@@ -1,0 +1,256 @@
+namespace pw
+
+pub struct Traffic {
+    page:str
+    kind:str
+    method:str
+    path:str
+}
+
+pub struct Rule {
+    prefix:str = ""
+    contains:str = ""
+    suffix:str = ""
+    exact:str = ""
+    method:str = ""
+    single:bool = false
+    action:str = "hold"
+    key:str = ""
+    skip:i64 = 0
+    count:i64 = -1
+    code:i64 = 200
+    text:str = ""
+    mime:str = "application/json"
+}
+
+priv struct Hooks {
+    page:str
+    context:str
+    rules:Vec<Rule>
+}
+
+pub struct Intercept {
+    route:str
+    context:str
+    page:str
+    key:str
+    request:str
+    path:str
+}
+
+priv fn route_path(url:str) -> str {
+    let v = url.split_once("://") ?? { return "" }
+    let path = v.after.split_once("/") ?? { return "/" }
+    "/${path.after}"
+}
+
+pub fn Driver.track(mut d:Driver, event:str, params:str) {
+    let req = d.info(guid(params,"request"))
+    let path = route_path(wire.text(req,"url"))
+    if !path.starts_with("/api/") { return }
+    if d.requests.len() >= 4096 { let _ = try d.requests.remove(0) }
+    d.requests.push(Traffic {page:guid(params,"page"),kind:event.clone(),method:wire.text(req,"method"),path})
+}
+
+pub fn Driver.trace(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire.Error } {
+    for name in ["request","requestFinished","requestFailed"] {
+        let _ = d.call(p.id,"updateSubscription","{\"event\":\"$name\",\"enabled\":true}")?
+    }
+}
+
+pub fn Driver.times(d:Driver, page:Page, event:str, method:str, part:str) -> u64 {
+    let n = 0u64
+    for r in d.requests {
+        if r.page == page.id && r.kind == event && (method.is_empty() || r.method == method) && r.path.contains(part) { n += 1 }
+    }
+    n
+}
+
+pub fn Driver.routes(mut d:Driver, p:Page, rules:Vec<Rule>) needs { std.sys.Clock } fails { wire.Error } {
+    let paths:Vec<str> = []
+    for r in rules {
+        let path = if !r.prefix.is_empty() { "**${r.prefix}**" }
+            else if !r.exact.is_empty() { "**${r.exact}" }
+            else if !r.suffix.is_empty() { "**/api/v1/**${r.suffix}**" }
+            else { "**/api/v1/**" }
+        let pattern = "{\"glob\":${wire.quote(path)}}"
+        if !paths.contains(pattern) { paths.push(pattern) }
+    }
+    let patterns = wire.array(paths)
+    d.hooks.retain(|v| v.page != p.id)
+    if !rules.is_empty() { d.hooks.push(Hooks {page:p.id.clone(),context:p.context.clone(),rules:rules.clone()}) }
+    let _ = d.call(p.id,"setNetworkInterceptionPatterns","{\"patterns\":$patterns}")?
+}
+
+priv fn accepts(r:Rule, path:str, method:str) -> bool {
+    if r.count == 0 || (!r.method.is_empty() && r.method != method) { return false }
+    if !r.exact.is_empty() && path != r.exact { return false }
+    let base = if (try path.split_once("?")) is .Ok(parts) { parts.before.clone() } else { path.clone() }
+    if !r.suffix.is_empty() && !base.ends_with(r.suffix) { return false }
+    if !r.contains.is_empty() && !path.contains(r.contains) { return false }
+    if !path.starts_with(r.prefix) { return false }
+    if r.single {
+        let segment = base.strip_prefix(r.prefix) ?? { return false }
+        if segment.is_empty() || segment.contains("/") { return false }
+    }
+    true
+}
+
+priv fn rule_for(mut hooks:Vec<Hooks>, page:str, path:str, method:str) -> (str,Rule) {
+    for group in mut hooks {
+        if group.page != page { continue }
+        for r in mut group.rules {
+            if !accepts(r,path,method) { continue }
+            if r.skip > 0 { r.skip -= 1; continue }
+            if r.count > 0 { r.count -= 1 }
+            return (group.context.clone(),r.clone())
+        }
+    }
+    ("",Rule {action:"continue"})
+}
+
+priv fn stripping(value:str, keys:Vec<str>, depth:u64) -> str fails { wire.Error } {
+    if depth > 64 { fail wire.bad("Unexpected response nesting.") }
+    if value.starts_with("[") {
+        let rows:Vec<str> = []
+        for v in wire.elements(value) { rows.push(stripping(v,keys,depth+1)?) }
+        return wire.array(rows)
+    }
+    if !value.starts_with("{") { return value.clone() }
+    let fields:Vec<str> = []
+    for key in wire.fields(value) {
+        if keys.contains(key) { continue }
+        fields.push("${wire.quote(key)}:${stripping(wire.field(value,key),keys,depth+1)?}")
+    }
+    "{${std.text.join(fields,",")}}"
+}
+
+priv fn answer(code:i64, body:str, headers:Vec<Header>) -> str {
+    "{\"status\":$code,\"headers\":${std.json.encode(headers)},\"body\":${wire.quote(body)},\"isBase64\":false}"
+}
+
+pub fn Driver.forward(mut d:Driver, request:Intercept) -> Response needs { std.sys.Clock } fails { wire.Error } {
+    let info = request.request
+    let data = wire.text(info,"postData")
+    let body = if data.is_empty() { "" } else { ",\"postData\":\"$data\"" }
+    let args = """
+        {"url":${wire.field(info,"url")},"method":${wire.field(info,"method")},"headers":${wire.field(info,"headers")}$body,"maxRedirects":0,"maxRetries":0}
+        """
+    let api = guid(d.info(request.context),"requestContext")
+    let ticket = d.send(api,"fetch",args,TIMEOUT)?
+    d.response(api,ticket,deadline(TIMEOUT))?
+}
+
+pub fn Driver.fulfill(mut d:Driver, request:Intercept, result:Response, body:str) needs { std.sys.Clock } fails { wire.Error } {
+    let headers:Vec<Header> = []
+    for h in result.headers {
+        if !wire.one_of(std.text.ascii_lower_str(h.name),["content-length","content-encoding","transfer-encoding","connection"]) {
+            headers.push(h.clone())
+        }
+    }
+    let _ = d.call(request.route,"fulfill",answer(result.status,body,headers))?
+}
+
+pub fn Driver.intercepted(mut d:Driver, page:str, id:str) needs { std.sys.Clock } fails { wire.Error } {
+    let request = d.info(guid(d.info(id),"request"))
+    let path = route_path(wire.text(request,"url"))
+    let (context,rule) = rule_for(mut d.hooks,page,path,wire.text(request,"method"))
+    let hit = Intercept {route:id.clone(),page:page.clone(),context,key:rule.key.clone(),request,path}
+    let ticket = match rule.action {
+        "hold" => {
+            if d.held.len() >= 128 { fail wire.bad("Too many stalled requests.") }
+            d.held.push(hit)
+            return
+        },
+        "abort" => d.send(id,"abort",r#"{"errorCode":"connectionreset"}"#,TIMEOUT)?,
+        "reply" => d.send(id,"fulfill",answer(rule.code,rule.text,[header("content-type",rule.mime)]),TIMEOUT)?,
+        "omit" => {
+            d.without_fields(hit,rule.text.split(","))?
+            return
+        },
+        "continue" => d.send(id,"continue",r#"{"isFallback":false}"#,TIMEOUT)?,
+        _ => fail wire.bad("Unknown route action.")
+    }
+    d.continuing.push(ticket)
+}
+
+pub fn Driver.hold_request(mut d:Driver, p:Page, key:str) -> Intercept needs { std.sys.Clock } fails { wire.Error } {
+    let end = deadline(TIMEOUT)
+    loop {
+        if d.held.find_index(|r| r.page == p.id && r.key == key) is .Some(i) {
+            return d.held.remove(i) ?? { fail wire.bad("Missing network request.") }
+        }
+        d.pump(end)?
+    }
+}
+
+pub fn Driver.release(mut d:Driver, r:Intercept) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(r.route,"continue",r#"{"isFallback":false}"#)?
+}
+
+pub fn Driver.abort(mut d:Driver, r:Intercept) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(r.route,"abort",r#"{"errorCode":"failed"}"#)?
+}
+
+pub fn Driver.unblock(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire.Error } {
+    d.hooks.retain(|v| v.page != p.id)
+    while d.held.find_index(|r| r.page == p.id) is .Some(i) {
+        let r = d.held.remove(i) ?? { break }
+        try { d.release(r)? } catch {
+            wire.Error {message,..} => {
+                if !message.starts_with("Route is already handled!") { fail wire.bad(message) }
+            }
+        }
+    }
+    d.routes(p,[])?
+}
+
+pub fn Driver.cookies(mut d:Driver, context:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire.field(d.call(context,"cookies",r#"{"urls":[]}"#)?,"cookies")
+}
+
+pub fn Driver.offline(mut d:Driver, p:Page, yes:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.context,"setOffline","{\"offline\":$yes}")?
+}
+
+pub fn Driver.clock(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.context,"clockInstall","{}")?
+}
+
+pub fn Driver.pause_time(mut d:Driver, p:Page, ms:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let value = std.num.parse_i64(d.evaluate(p,global().get("Date").method("now",[]))?) ?? { fail wire.bad("No browser clock.") }
+    let _ = d.call(p.context,"clockPauseAt","{\"timeNumber\":${value+ms}}")?
+}
+
+pub fn Driver.advance(mut d:Driver, p:Page, ms:i64, ticks:bool) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.context,if ticks { "clockRunFor" } else { "clockFastForward" },"{\"ticksNumber\":$ms}")?
+}
+
+pub fn Driver.observed(mut d:Driver, p:Page, event:str, method:str, path:str, count:u64) needs { std.sys.Clock } fails { wire.Error } {
+    let end = deadline(TIMEOUT)
+    while d.times(p,event,method,path) < count { d.pump(end)? }
+}
+
+pub fn Driver.observed_exact(mut d:Driver, p:Page, event:str, path:str) needs { std.sys.Clock } fails { wire.Error } {
+    let end = deadline(TIMEOUT)
+    loop {
+        for req in d.requests {
+            if req.page == p.id && req.kind == event && req.path == path { return }
+        }
+        d.pump(end)?
+    }
+}
+
+pub fn Driver.hits(d:Driver, p:Page, rule:Rule) -> u64 {
+    let n = 0u64
+    for req in d.requests {
+        if req.page == p.id && req.kind == "request" && accepts(rule,req.path,req.method) { n += 1 }
+    }
+    n
+}
+
+pub fn Driver.without_fields(mut d:Driver, r:Intercept, fields:Vec<str>) needs { std.sys.Clock } fails { wire.Error } {
+    let response = d.forward(r)?
+    let body = stripping(response.json()?,fields,0)?
+    d.fulfill(r,response,body)?
+}

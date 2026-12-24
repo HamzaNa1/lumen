@@ -21,26 +21,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Fetch commit ancestry for a reliable merge-base, but only materialize
-          # the manifests and classifier. Missing diffs default to all checks.
           fetch-depth: 0
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /package.json
-            /apps/*/package.json
-            /packages/*/package.json
-            /scripts/ci-changes.ts
-            /scripts/lib/ci-changes.ts
-            /scripts/lib/products.ts
-            /scripts/lib/verification.ts
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
+      - uses: ./.github/actions/setup-dependencies
       - id: changes
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bun scripts/ci-changes.ts
+        run: out/lumen-build changes
   quality:
     name: Quality
     runs-on: ubuntu-24.04
@@ -48,21 +35,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-dependencies
-      - run: bun run lint
-      - name: Build and typecheck
-        run: |
-          bun run typecheck &
-          types_pid=$!
-          status=0
-          bun run build || status=$?
-          wait "$types_pid" || status=$?
-          exit "$status"
-      - name: Tooling E2E
-        run: bun scripts/test-e2e.ts source --project tooling --no-deps --no-build
-      - uses: ./.github/actions/e2e-artifacts
-        if: ${{ !cancelled() }}
-        with:
-          name: quality
+      - run: out/lumen-build ci quality
+      - run: out/lumen-build server
+      - run: out/lumen-build desktop
+      - run: out/lumen-build test source tooling --all
   server:
     name: Server / Linux
     needs: changes
@@ -72,9 +48,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/e2e-runtime
-      - run: bun scripts/test-e2e.ts source --project api --no-deps
+      - run: out/lumen-build test source api --all --changed "$PRODUCTS"
         env:
-          LUMEN_E2E_CHANGED_PRODUCTS: ${{ needs.changes.outputs.products }}
+          PRODUCTS: ${{ needs.changes.outputs.products }}
       - uses: ./.github/actions/e2e-artifacts
         if: ${{ !cancelled() }}
         with:
@@ -152,28 +128,15 @@ jobs:
     with:
       product: desktop
   check:
-    # Keep the branch-protection status stable. No checkout or runtime install.
     name: check
     if: ${{ always() }}
     needs: [changes, quality, server, chromium, firefox, webkit, desktop-macos, desktop-windows, desktop-linux, release-compatibility, packaging-server, packaging-desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-dependencies
       - name: Require every selected job
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: |
-          jq -e '
-            . as $jobs | .changes.outputs as $flags |
-            {changes: "true", quality: "true",
-             server: $flags.tests, chromium: $flags.server,
-             firefox: $flags.server, webkit: $flags.server,
-             "desktop-linux": $flags.tests,
-             "desktop-macos": $flags.desktop, "desktop-windows": $flags.desktop,
-             "packaging-desktop": $flags.desktop, "packaging-server": $flags.server,
-             "release-compatibility": (if $flags.server == "true" or $flags.desktop == "true" then "true" else "false" end)} |
-            to_entries | all(.[];
-              (.value == "true" or .value == "false") and
-              ($jobs[.key].result == "success" or
-               (.value == "false" and $jobs[.key].result == "skipped")))
-          ' <<< "$RESULTS"
+        run: out/lumen-build ci gate

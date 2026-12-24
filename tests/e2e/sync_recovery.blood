@@ -1,0 +1,187 @@
+namespace qa
+
+priv struct GroupFilms {
+    film:str
+    other:str
+}
+
+priv fn group_films(mut d:pw.Driver, lab:Lab, token:str) -> GroupFilms needs { std.sys.Random,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let lib = library(mut d,lab,token,"movies",[])?
+    for name in ["Film.mp4","Other.mp4"] { let _ = copy_fixture(lib.path,name,"playback-sync.mp4")? }
+    let _ = scan(mut d,lab,token,lib)?
+    GroupFilms {film:item_id(mut d,lab,token,lib,"Film")?,other:item_id(mut d,lab,token,lib,"Other")?}
+}
+
+priv fn watch_film(mut d:pw.Driver, app:pw.Desktop, edge:Listener, mut owner:Peer, item:str, position:i64) -> str needs { std.sys.Random,std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let group = make_group(mut owner,"")?
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    connected(mut d,p)?
+    let _ = watch_action(mut d,p,group_request(group,""))?
+    command(mut owner,"{\"type\":\"play\",\"itemId\":\"$item\",\"positionSeconds\":$position}")?
+    let player = wait_player(mut d,p,"{\"itemId\":\"$item\",\"paused\":false}")?
+    command(mut owner,r#"{"type":"list"}"#)?
+    wait_group(mut owner,"{\"playback\":{\"itemId\":\"$item\",\"paused\":false}}")?
+    player
+}
+
+priv fn mpv_number(mut d:pw.Driver, app:pw.Desktop, name:str) -> f64 needs { std.sys.Clock } fails { wire.Error } {
+    std.num.parse_f64(mpv_property(mut d,app,name)?) ?? { fail wire.bad("MPV property $name was not numeric.") }
+}
+
+priv fn mpv_after(mut d:pw.Driver, app:pw.Desktop, seconds:f64) needs { std.sys.Clock } fails { wire.Error } {
+    let deadline = pw.deadline(pw.TIMEOUT)
+    while (mpv_number(mut d,app,"time-pos") ?? -1.0) <= seconds { pending(deadline,"MPV to cross $seconds seconds")? }
+}
+
+priv fn watch_warning(mut d:pw.Driver, p:pw.Page, text:str) needs { std.sys.Clock } fails { wire.Error } {
+    let deadline = pw.deadline(15000)
+    loop {
+        let v = wire.text(desktop_group(mut d,p)?,"error")
+        if v.contains(text) { return }
+        pending(deadline,"watch error '$text', received '$v'")?
+    }
+}
+
+priv fn mpv_reopened(mut d:pw.Driver, p:pw.Page, film:str, previous:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let deadline = pw.deadline(15000)
+    loop {
+        let state = player(mut d,p)?
+        if wire.text(state,"sessionId") != previous && includes(state,"{\"itemId\":\"$film\",\"paused\":false}") { return state }
+        pending(deadline,"a new playing session to replace $previous")?
+    }
+}
+
+priv fn wait_timeline(mut d:pw.Driver, p:pw.Page, pattern:str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let deadline = pw.deadline(pw.TIMEOUT)
+    loop {
+        let history = wire.elements(d.ipc(p,"player","timeline",[])?)
+        let i = history.len()
+        while i > 0 {
+            i -= 1
+            if includes(history[i],pattern) { return history[i].clone() }
+        }
+        pending(deadline,"timeline entry $pattern")?
+    }
+}
+
+priv fn runtime_failure(mut d:pw.Driver, app:pw.Desktop, film:str, session:str) needs { std.sys.Clock } fails { wire.Error } {
+    let p = app.main
+    let previous = session.clone()
+    let delay = 1000i64
+    for i in 0..4 {
+        let _ = wire_call(mut d,app,"crash",[])?
+        if i < 3 {
+            let _ = wait_timeline(mut d,p,"{\"kind\":\"playback_failure\",\"fields\":{\"sessionId\":\"$previous\"}}")?
+            advance_desktop(mut d,app,delay)?
+            previous = wire.text(mpv_reopened(mut d,p,film,previous)?,"sessionId")
+            delay *= 2
+        }
+    }
+    watch_warning(mut d,p,"Retry playback")?
+    advance_desktop(mut d,app,-7000)?
+    let _ = d.ipc(p,"watch","retry",[])?
+    let _ = mpv_reopened(mut d,p,film,previous)?
+    let _ = wait_timeline(mut d,p,r#"{"kind":"playback_failure"}"#)?
+}
+
+priv fn natural_end(mut d:pw.Driver, app:pw.Desktop, mut owner:Peer, film:str, session:str) needs { std.sys.Random,std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let p = app.main
+    let _ = wait_player(mut d,p,r#"{"ended":true}"#)?
+    let _ = watch_action(mut d,p,r#"{"type":"list"}"#)?
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let samples = 0i64
+        for line in wire.elements(wire.field(mpv_trace(mut d,app)?,"commands")) {
+            if at(line,"command.0") == "\"expand-text\"" { samples += 1 }
+        }
+        if samples > 5 { break }
+        pending(end,"MPV observations after completion")?
+    }
+    check(wire.field(desktop_group(mut d,p)?,"error") == "null" && wire.text(player(mut d,p)?,"sessionId") == session,"Normal completion started recovery.")?
+    command(mut owner,"{\"type\":\"seek\",\"itemId\":\"$film\",\"positionSeconds\":3}")?
+    let deadline = pw.deadline(pw.TIMEOUT)
+    while (mpv_number(mut d,app,"time-pos") ?? 100.0) >= 10.0 { pending(deadline,"MPV to follow a seek after completion")? }
+}
+
+priv fn exhausted(mut d:pw.Driver, app:pw.Desktop, edge:Listener) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let req = "/api/v1/playback/sessions"
+    let rules:Vec<str> = []
+    for i in 1..5 {
+        let msg = "{\"message\":\"Injected media outage $i\"}"
+        rules.push(wire.overlay(fixture_rule(req,503,msg),"{\"method\":\"POST\",\"ordinal\":$i}"))
+    }
+    set_rules(edge,rules)?
+    let _ = mpv_command(mut d,app,r#"["stop"]"#)?
+    watch_warning(mut d,app.main,"Reloading media")?
+    advance_desktop(mut d,app,1000)?
+    for i in 1..3 {
+        watch_warning(mut d,app.main,"Injected media outage $i")?
+        advance_desktop(mut d,app,if i == 1 { 2000 } else { 4000 })?
+    }
+    watch_warning(mut d,app.main,"Retry playback")?
+    advance_desktop(mut d,app,60000)?
+    let _ = watch_action(mut d,app.main,r#"{"type":"list"}"#)?
+    advance_desktop(mut d,app,-67000)?
+    let starts = 0i64
+    for call in requests_since(snapshot(edge)?,req) {
+        if wire.text(call,"method") == "POST" && wire.text(call,"path") == req { starts += 1 }
+    }
+    check(starts == 3,"Recovery attempted $starts sessions during an outage.")?
+    set_rules(edge,[])?
+    let _ = d.ipc(app.main,"watch","retry",[])?
+}
+
+priv fn cancel_reload(mut d:pw.Driver, app:pw.Desktop, edge:Listener, mut owner:Peer, replacement:str, leave:bool) needs { std.sys.Net,std.sys.Poll,std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    set_rules(edge,[r#"{"method":"POST","path":"/api/v1/playback/sessions","ordinal":1,"action":"hold"}"#])?
+    let _ = mpv_command(mut d,app,r#"["stop"]"#)?
+    let _ = wait_network(edge,r#"{"held":1}"#)?
+    if leave {
+        let _ = watch_action(mut d,app.main,r#"{"type":"leave"}"#)?
+        let _ = wait_player(mut d,app.main,"null")?
+        expect_json(desktop_group(mut d,app.main)?,r#"{"group":null}"#)?
+    } else {
+        command(mut owner,"{\"type\":\"play\",\"itemId\":\"$replacement\",\"positionSeconds\":4}")?
+        let _ = wait_player(mut d,app.main,"{\"itemId\":\"$replacement\",\"paused\":false}")?
+        mpv_after(mut d,app,4.0)?
+    }
+    set_rules(edge,[])?
+    let _ = wait_network(edge,r#"{"held":0}"#)?
+    let _ = watch_action(mut d,app.main,r#"{"type":"list"}"#)?
+    if leave { check(player(mut d,app.main)? == "null","A late reload revived a departed viewer.")? }
+    else { check(wire.text(player(mut d,app.main)?,"itemId") == replacement,"A late reload replaced the active title.")? }
+}
+
+priv fn sync_recovery(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = group_films(mut d,lab,token)?
+    let owner = join_socket(lab,token,"{}")?
+    defer disconnect_watch(move owner)
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let p = app.main
+    let original = watch_film(mut d,app,edge,mut owner,movies.film,if name == "natural-end" { 58 } else { 2 })?
+    let session = wire.text(original,"sessionId")
+    let member = wire.text(desktop_group(mut d,p)?,"memberId")
+    let revision = wire.integer(owner.group,"revision")
+    network(edge,r#"{"reset":true}"#)?
+    match name {
+        "natural-end" => natural_end(mut d,app,mut owner,movies.film,session)?,
+        "mpv-crash" => runtime_failure(mut d,app,movies.film,session)?,
+        "leave-loading" | "replace-loading" => cancel_reload(mut d,app,edge,mut owner,movies.other,name == "leave-loading")?,
+        _ => {
+            if name == "exhaustion" { exhausted(mut d,app,edge)? }
+            else { let _ = mpv_command(mut d,app,r#"["stop"]"#)? }
+            let _ = mpv_reopened(mut d,p,movies.film,session)?
+            mpv_after(mut d,app,2.0)?
+            command(mut owner,r#"{"type":"list"}"#)?
+            check(wire.integer(owner.group,"revision") == revision,"A player failure changed group playback.")?
+        }
+    }
+    check(wire.text(desktop_group(mut d,p)?,"memberId") == member,"Recovery changed the member identity.")?
+    save_trace(mut d,app,lab)
+    let _ = d.ipc(p,"player","stop",[])?
+    d.quit(app)?
+}

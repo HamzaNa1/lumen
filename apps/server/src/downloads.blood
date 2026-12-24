@@ -1,0 +1,96 @@
+namespace server
+
+priv const DOWNLOAD_LIFETIME: i64 = 2592000000
+
+priv fn issue_download(conn: db.Connection, s: Session, item: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    if !s.admin() && !s.user.canDownload { fail wire.Error { status: 403, message: wire.DOWNLOAD_DISABLED } }
+    require_device(conn,s)?
+    let track = playable_track(conn,s,item,now,"")?
+    if track.int("file_size_bytes") <= 0 || !track.has("item") { fail wire.missing() }
+    let track_id = track.get("id")
+    let token = db.token()?
+    let expires = now+DOWNLOAD_LIFETIME
+    let grant = conn.one("""
+        INSERT INTO download_grants(id,user_id,device_id,track_id,item_id,token_hash,created_at_ms,expires_at_ms)
+        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(device_id,track_id) DO UPDATE SET item_id=excluded.item_id,
+        token_hash=excluded.token_hash,created_at_ms=excluded.created_at_ms,expires_at_ms=excluded.expires_at_ms,
+        revoked_at_ms=NULL RETURNING id
+    """,[db.uuid()?,s.user.id.clone(),s.device.clone(),track_id.clone(),track.get("item"),db.digest(token)?,"$now","$expires"])?
+    let description = describe_track(conn,s.user.id,track)?
+    net.status(201,wire.extend(description,"""
+        "downloadId":${grant.json("id")},"itemId":${track.json("item")},"streamPath":"/api/v1/media/$track_id",
+        "grantToken":"$token","revision":${wire.quote(revision_of(track))},"sizeBytes":${track.raw("file_size_bytes")},
+        "mimeType":${wire.quote(wire.media_type(track.get("absolute_path")))},"expiresAtMs":$expires
+    """))
+}
+
+priv const CAN_PLAY: str = """
+    (u.role='admin' OR u.all_libraries OR EXISTS (
+        SELECT 1 FROM library_grants g, json_each(g.capabilities_json) c WHERE g.user_id=u.id AND
+        g.library_id=t.library_id AND c.value='playback:control' AND (g.expires_at_ms IS NULL OR g.expires_at_ms>?1)))
+"""
+
+priv fn sync_downloads(conn: db.Connection, s: Session, body: str, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    let list = wire.field(body,"downloads")
+    if !list.starts_with("[") { fail wire.bad("Invalid downloads") }
+    let held = wire.elements(list)
+    if held.len() > 10000 { fail wire.bad("Too many downloads") }
+    for value in held {
+        let _ = wire.download_revision(value)?
+    }
+    let rows = conn.rows("""
+        SELECT json_extract(h.value,'$.downloadId') AS id,json_extract(h.value,'$.revision') AS held,
+            x.id AS owned,ms.file_size_bytes,ms.modified_at_ms,coalesce(w.completed,0) AS completed,
+            (x.revoked_at_ms IS NULL AND d.revoked_at_ms IS NULL AND u.is_active AND
+             (u.role='admin' OR u.can_download) AND $CAN_PLAY AND ms.file_size_bytes IS NOT NULL) AS allowed
+        FROM json_each(?2) h
+        LEFT JOIN download_grants x ON x.id=json_extract(h.value,'$.downloadId') AND x.user_id=?3 AND x.device_id=?4
+        LEFT JOIN tracks t ON t.id=x.track_id LEFT JOIN media_sources ms ON ms.id=t.source_id
+        LEFT JOIN devices d ON d.id=x.device_id AND d.user_id=x.user_id LEFT JOIN users u ON u.id=x.user_id
+        LEFT JOIN item_watch_states w ON w.user_id=x.user_id AND w.item_id=x.item_id ORDER BY h.key
+    """,["$now",list,s.user.id.clone(),s.device.clone()])?
+    let renew: Vec<str> = []
+    let withdraw: Vec<str> = []
+    let results: Vec<str> = []
+    let expires = now+DOWNLOAD_LIFETIME
+    for row in rows {
+        let base = "\"downloadId\":${row.json("id")},\"completed\":${row.flag("completed")}"
+        if !row.flag("allowed") || !row.has("owned") {
+            if row.has("owned") { withdraw.push(row.get("id")) }
+            results.push("{$base,\"status\":\"revoked\",\"revision\":null,\"expiresAtMs\":null}")
+            continue
+        }
+        let rev = revision_of(row)
+        let status = if rev == row.get("held") { "valid" } else { "changed" }
+        renew.push(row.get("id"))
+        results.push("{$base,\"status\":\"$status\",\"revision\":${wire.quote(rev)},\"expiresAtMs\":$expires}")
+    }
+    if !renew.is_empty() {
+        conn.run("UPDATE download_grants SET expires_at_ms=? WHERE id IN (SELECT value FROM json_each(?)) AND revoked_at_ms IS NULL",
+            ["$expires",std.json.encode(renew)])?
+    }
+    if !withdraw.is_empty() {
+        conn.run("UPDATE download_grants SET revoked_at_ms=? WHERE id IN (SELECT value FROM json_each(?)) AND revoked_at_ms IS NULL",
+            ["$now",std.json.encode(withdraw)])?
+    }
+    net.json("{\"downloads\":${wire.array(results)}}")
+}
+
+priv fn download_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    if r.method == "DELETE" && r.parts.len() == 4 && wire.uuid(r.at(3)) {
+        conn.run("UPDATE download_grants SET revoked_at_ms=coalesce(revoked_at_ms,?) WHERE id=? AND user_id=? AND device_id=?",
+            ["$now",r.at(3),s.user.id.clone(),s.device.clone()])?
+        return ack(now)
+    }
+    if r.method != "POST" { fail wire.missing() }
+    let body = r.json(cfg.max_body)?
+    conn.begin()?
+    errdefer conn.rollback()
+    let response = match r.path {
+        "/api/v1/downloads" => issue_download(conn,s,wire.id(body,"itemId")?,now)?,
+        "/api/v1/downloads/sync" => sync_downloads(conn,s,body,now)?,
+        _ => { fail wire.missing() }
+    }
+    conn.commit()?
+    response
+}

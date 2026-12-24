@@ -1,0 +1,79 @@
+namespace ctl
+
+priv const INSTALL:str = "/opt/lumen"
+priv const VERSIONS:str = "/opt/lumen/versions"
+priv const CURRENT:str = "/opt/lumen/current"
+priv const SETTINGS:str = "/etc/lumen/lumen.env"
+priv const UPDATES:str = "/etc/lumen/updates.env"
+priv const DATA:str = "/var/lib/lumen"
+priv const SHIM:str = "/usr/local/bin/lumenctl"
+priv const UNITS:str = "/etc/systemd/system"
+priv const LUMEN:[str;3] = ["lumen.service","lumen-update.service","lumen-update.timer"]
+
+priv fn prop(text:str, key:str) -> str {
+    for s in text.split("\n") {
+        let v = s.trim().strip_prefix("$key=") ?? { continue }
+        let input = v.trim()
+        if input.len() >= 2 && ((input.starts_with("'") && input.ends_with("'")) || (input.starts_with("\"") && input.ends_with("\""))) {
+            return input[1..input.len()-1].clone()
+        }
+        return input.clone()
+    }
+    ""
+}
+
+priv fn unit_properties(unit:str, names:str) -> str needs { std.sys.Process } {
+    let cmd: Vec<str> = ["systemctl","show",unit.clone()]
+    for key in names.split(" ") { cmd.push("-p$key") }
+    host.capture(cmd) ?? ""
+}
+
+priv fn version_of(dir:str) -> str needs { std.sys.Fs } fails { wire.Error } {
+    let manifest = host.read("$dir/apps/server/package.json")?
+    let v = wire.text(manifest,"version")
+    if !wire.valid_release(v,true) { fail wire.bad("Invalid server version in $dir") }
+    v
+}
+
+priv fn installed() -> str needs { std.sys.Fs } fails { wire.Error } {
+    if !host.exists(CURRENT) { fail wire.bad("Lumen is not installed") }
+    version_of(CURRENT)?
+}
+
+priv fn automatic() -> bool needs { std.sys.Process } {
+    (host.capture(["systemctl","is-enabled","lumen-update.timer"]) ?? "") == "enabled"
+}
+
+priv fn url(public_address:bool) -> str needs { std.sys.Fs,std.sys.Process } {
+    let settings = host.read(SETTINGS) ?? ""
+    let address = prop(settings,"LUMEN_HOST")
+    let port = prop(settings,"LUMEN_PORT")
+    if address == "" || address == "0.0.0.0" || address == "::" {
+        address = if address == "::" { "::1" } else { "127.0.0.1" }
+        if public_address {
+            for s in (host.capture(["hostname","-I"]) ?? "").split(" ") {
+                if !s.starts_with("127.") && (try std.sys.Ipv4Addr.parse(s)).is_ok() { address = s.clone(); break }
+            }
+        }
+    }
+    if address.contains(":") && !address.starts_with("[") { address = "[$address]" }
+    if port.is_empty() { port = "3210" }
+    "http://$address:$port"
+}
+
+priv fn has(name:str) -> bool needs { std.sys.Process } {
+    (try host.capture(["which",name.clone()])).is_ok()
+}
+
+priv fn encoders() -> str needs { std.sys.Process } {
+    let data = host.capture(["ffmpeg","-hide_banner","-encoders"]) ?? { return "missing" }
+    let missing:Vec<str> = []
+    for codec in ["libx264","libvpx","aac","libopus"] {
+        if !data.contains(" $codec ") { missing.push(codec.clone()) }
+    }
+    if missing.is_empty() { "ok" } else { "lacks ${std.text.join(missing,", ")}" }
+}
+
+priv fn require_root() needs { std.sys.Process } fails { wire.Error } {
+    if host.capture(["id","-u"])? != "0" { fail wire.bad("Run lumenctl as root, for example with sudo.") }
+}

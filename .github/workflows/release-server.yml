@@ -40,10 +40,11 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-dependencies
       - name: Set image name
         id: image
         shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}-server" >> "$GITHUB_OUTPUT"
+        run: out/lumen-build ci image
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -59,10 +60,7 @@ jobs:
         shell: bash
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Invalid image digest' >&2; exit 1; }
-          mkdir -p "$RUNNER_TEMP/digests"
-          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+        run: out/lumen-build ci digest
       - uses: actions/upload-artifact@v4
         with:
           name: server-linux-package-${{ matrix.arch }}
@@ -84,13 +82,11 @@ jobs:
       contents: read
       packages: write
     outputs:
-      name: ${{ steps.image.outputs.name }}
+      name: ${{ steps.manifest.outputs.name }}
       digest: ${{ steps.manifest.outputs.digest }}
     steps:
-      - name: Set image name
-        id: image
-        shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}-server" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-dependencies
       - uses: actions/download-artifact@v4
         with:
           pattern: server-digest-*
@@ -104,24 +100,9 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - name: Tag the multi-arch image
         id: manifest
-        shell: bash
-        working-directory: ${{ runner.temp }}/digests
         env:
-          IMAGE: ${{ steps.image.outputs.name }}
-          VERSION: ${{ needs.preflight.outputs.version }}
-        run: |
-          digests=(*)
-          [[ "${#digests[@]}" == 2 ]] || { echo 'Expected two native image digests' >&2; exit 1; }
-          sources=()
-          for digest in "${digests[@]}"; do
-            [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || { echo 'Invalid image digest' >&2; exit 1; }
-            sources+=("$IMAGE@sha256:$digest")
-          done
-          docker buildx imagetools create \
-            --tag "$IMAGE:$VERSION" --tag "$IMAGE:sha-$GITHUB_SHA" "${sources[@]}"
-          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -er .digest)
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Invalid manifest digest' >&2; exit 1; }
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: out/lumen-build ci manifest
   publish:
     needs: [preflight, server-manifest]
     runs-on: ubuntu-24.04
@@ -132,9 +113,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
+      - uses: ./.github/actions/setup-dependencies
       - uses: actions/download-artifact@v4
         with:
           pattern: server-linux-package-*
@@ -151,19 +130,8 @@ jobs:
           PREVIOUS_TAG: ${{ needs.preflight.outputs.previous-tag }}
           SERVER_IMAGE: ${{ needs.server-manifest.outputs.name }}
           SERVER_DIGEST: ${{ needs.server-manifest.outputs.digest }}
-        run: |
-          bun scripts/release.ts preflight server "$RELEASE_VERSION"
-          bun scripts/release.ts notes server "$RELEASE_VERSION" "$PREVIOUS_TAG" > release-notes.md
-          packages="$RUNNER_TEMP/linux-packages"
-          (cd "$packages" && sha256sum "lumen-server-$RELEASE_VERSION-linux-amd64.tar.gz" "lumen-server-$RELEASE_VERSION-linux-arm64.tar.gz" > SHA256SUMS)
-          flags=(--latest=false)
-          if [[ "$RELEASE_VERSION" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" \
-            --target "$GITHUB_SHA" \
-            --title "Lumen Server v$RELEASE_VERSION" \
-            --notes-file release-notes.md \
-            "${flags[@]}" \
-            "$packages"/lumen-server-*.tar.gz "$packages/SHA256SUMS"
+          PRODUCT: server
+        run: out/lumen-build ci publish
   promote:
     if: needs.preflight.outputs.prerelease == 'false'
     needs: [preflight, server-manifest, publish]
@@ -173,34 +141,18 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
+      - uses: ./.github/actions/setup-dependencies
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v4
-      - name: Promote stable image without moving latest backward
-        env:
-          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
-          SERVER_IMAGE: ${{ needs.server-manifest.outputs.name }}
-          SERVER_DIGEST: ${{ needs.server-manifest.outputs.digest }}
-        run: |
-          bun scripts/release.ts promotion-check server "$RELEASE_VERSION"
-          docker buildx imagetools create --tag "$SERVER_IMAGE:latest" "$SERVER_IMAGE@$SERVER_DIGEST"
-      - name: Point the Linux installer at this release
+      - name: Promote the stable image and Linux release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
-        run: |
-          gh release view server-latest > /dev/null 2>&1 ||
-            gh release create server-latest --target "$GITHUB_SHA" --latest=false \
-              --title "Lumen Server installer" \
-              --notes "Installs the latest stable Lumen server as a Linux service: \`curl -fsSL https://github.com/$GH_REPO/releases/download/server-latest/install.sh | sudo sh\`"
-          printf '%s\n' "$RELEASE_VERSION" > "$RUNNER_TEMP/latest-version"
-          # The script first, so the version it is pointed at always has an installer that knows it.
-          gh release upload server-latest apps/server/linux/install.sh --clobber
-          gh release upload server-latest "$RUNNER_TEMP/latest-version" --clobber
+          SERVER_IMAGE: ${{ needs.server-manifest.outputs.name }}
+          SERVER_DIGEST: ${{ needs.server-manifest.outputs.digest }}
+        run: out/lumen-build ci promote

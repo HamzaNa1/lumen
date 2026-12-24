@@ -1,0 +1,81 @@
+namespace server
+
+priv fn stop_jelly_conversion(r: net.Request, user: str, play: str) needs { net.Http, std.sys.Fs } {
+    let key = jelly_key(user,play)
+    cancel_encoders(r,key,user)
+    clear_segments(r,key)
+}
+
+priv fn jelly_authorized(conn: db.Connection, s: Session, item: str, key: str, now: i64) -> Media needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    let t = resolve_track(conn,item,"")?
+    if !t.flag("available") || !t.has("file_size_bytes") || !permitted(conn,s,t.get("library_id"),now)? { fail wire.missing() }
+    let m = media_for(t,key,false)?
+    m.user = s.user.id.clone()
+    m.device = s.device.clone()
+    m.jelly = true
+    m
+}
+
+priv fn revalidate_media(conn: db.Connection, media: Media, token: str, now: i64) -> Media needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    if !media.jelly { return authorize_grant(conn,token,media.track,now)? }
+    let s = authenticate(conn,token,now)?
+    if s.user.id != media.user || s.device != media.device { fail wire.missing() }
+    jelly_authorized(conn,s,media.track,media.session,now)?
+}
+
+priv fn jelly_subtitle(r: net.Request, cfg: Config, conn: db.Connection, media: Media, token: str) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let index = std.num.parse_i64(r.at(5)) ?? -1
+    let format = codec_name(r.at(r.parts.len()-1).strip_prefix("stream.") ?? "")
+    if index < 0 || !wire.one_of(format,["vtt","srt","ass"]) { fail wire.bad("Unsupported subtitle request") }
+    let row = conn.one("SELECT codec FROM streams WHERE source_id=? AND kind='subtitle' AND ordinal=?",[media.source.clone(),"$index"])?
+    let codec = row.get("codec")
+    if !wire.text_subtitle(codec) { fail wire.missing() }
+    if format == "ass" && codec_name(codec) != "ass" { fail wire.bad("Only ASS subtitles are delivered as ASS") }
+    let path = extract_subtitle(r,cfg,conn,media,index,format)?
+    let current = revalidate_media(conn,media,token,server_time(cfg))?
+    if current.source != media.source || current.modified != media.modified || current.path != media.path { fail wire.missing() }
+    check_revision(media)?
+    net.file(r,path,net.Response { mime:subtitle_format(format) },-1,0)?
+}
+
+priv fn jelly_video(mut r: net.Request, cfg: Config, conn: db.Connection, j: Jelly, token: str) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let s = j.session
+    let play = lumen_id(r.param("playsessionid"))
+    if r.path == "/jellyfin/videos/activeencodings" && r.method == "DELETE" {
+        if play.is_empty() { if current_play(r,s) is .Some(entry) { play = entry.play.clone() } }
+        if !play.is_empty() { stop_jelly_conversion(r,s.user.id,play) }
+        return net.status(204,"")
+    }
+    if r.method != "GET" && r.method != "HEAD" { fail wire.missing() }
+    let item = jelly_required(r.at(2))?
+    if play.is_empty() { play = s.session.clone() }
+    let peer = client_key(r,cfg)
+    let retry = shared(r,|mut state| enter_peer(mut state,peer,j.now))
+    if retry > 0 { return limited(retry) }
+    let owner = ""
+    let session = ""
+    let setup = true
+    defer { if setup { end_media(r,peer,owner,session) } }
+    let media = jelly_authorized(conn,s,item,jelly_key(s.user.id,play),j.now)?
+    let wait = shared(r,|mut state| enter_grant(mut state,media,j.now))
+    if wait > 0 { return limited(wait) }
+    owner = media.user.clone()
+    session = media.session.clone()
+    r.session = session.clone()
+    if r.at(4) == "subtitles" && (r.parts.len() == 7 || r.parts.len() == 8) { return jelly_subtitle(r,cfg,conn,media,token)? }
+    end_media(r,peer,owner,session)
+    setup = false
+    if r.at(3) == "adaptive" && (r.parts.len() == 6 || r.parts.len() == 7) {
+        let audio = std.num.parse_i64(r.at(4)) ?? -1
+        if audio < 0 || audio > 1024 { fail wire.bad("Invalid audio track") }
+        let target = if r.parts.len() == 6 { r.at(5) } else { "${r.at(5)}/${r.at(6)}" }
+        let cap = jelly_integer(r,"maxstreamingbitrate",0,wire.MAX_INT)
+        let query = jelly_credentials(token,play)
+        if cap > 0 { query.push("&MaxStreamingBitrate=$cap") }
+        return hls(r,cfg,conn,media,token,audio,target,query,jelly_ceiling(cap))?
+    }
+    if r.parts.len() != 4 || !(r.at(3) == "stream" || r.at(3).starts_with("stream.")) { fail wire.missing() }
+    let res = net.Response { mime:media.mime.clone(),cache:"private, max-age=0, must-revalidate" }
+    res.add("X-Request-Id",r.request_id)
+    net.file(r,media.path,move res,media.size,media.modified)?
+}

@@ -1,0 +1,109 @@
+[
+  {
+    "archive": "mingw-w64-ucrt-x86_64-argon2-20190702-3-any.pkg.tar.zst",
+    "sha256": "df5cb9ddda19f3e36deb6937b4ae5a98d1d3c08fe4ff49c485ed6dcea00cfd6f",
+    "dlls": [
+      "libargon2.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-brotli-1.2.1-2-any.pkg.tar.zst",
+    "sha256": "bbb3902c8d814bb32e8dee71859ec8742f74ed94ef3e8d2da23518caf329e168",
+    "dlls": [
+      "libbrotlicommon.dll",
+      "libbrotlidec.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-curl-winssl-8.24.0-1-any.pkg.tar.zst",
+    "sha256": "106c46e4aef6c2f5e9b3bd21fd2e48ad5c1bce0cfb77b6cd8c4987cfb9e50d1b",
+    "dlls": [
+      "libcurl-4.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst",
+    "sha256": "ba693dda4ac375af76ce481ff3a6e7481286546cc7dc6d56c7021dae34084157",
+    "dlls": [
+      "libintl-8.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst",
+    "sha256": "8a45dc317a285a036bddd79e01505d67b79e44ff49fc3f6e7177a5ea98d098cf",
+    "dlls": [
+      "libiconv-2.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-libidn2-2.3.8-5-any.pkg.tar.zst",
+    "sha256": "64d0be239a20c841919f5f3d085c77cb9c631e4ecbfcfb14ba7ca668b5026ebc",
+    "dlls": [
+      "libidn2-0.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-libpsl-0.23.3-1-any.pkg.tar.zst",
+    "sha256": "3e7ff095afb0443626e3b8496d78431429675c6af683c3610268a92600ad5b22",
+    "dlls": [
+      "libpsl-5.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-libssh2-wincng-1.11.1-4-any.pkg.tar.zst",
+    "sha256": "6d0a2fd0c4364cd5fd6a5c033c0387995ccffbf0b5a71ea9db23404b90883d0a",
+    "dlls": [
+      "libssh2-1.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-libunistring-1.5-1-any.pkg.tar.zst",
+    "sha256": "4e95c884bba699a77973645ea39a106708c68011e40d793088a72e58ebbc25f5",
+    "dlls": [
+      "libunistring-5.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-libuv-1.53.0-1-any.pkg.tar.zst",
+    "sha256": "5a89b3afb8ce3a2a6e64704f7fe2ffbf57e1fc88d6033b8dae09a4c74328bcbb",
+    "dlls": [
+      "libuv-1.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst",
+    "sha256": "521ff237e112e56378d0a29457e88dabdccc1d8d1718d26cd813ab22e25ea875",
+    "dlls": [
+      "libwinpthread-1.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-openssl-4.1.1-3-any.pkg.tar.zst",
+    "sha256": "1359ca71bb15cabd8104a0421eaf88af72e3fbaec56c8789fcb28678908e9a12",
+    "dlls": [
+      "libcrypto-4-x64.dll",
+      "libssl-4-x64.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-sqlite-3.55.0-1-any.pkg.tar.zst",
+    "sha256": "ac1a654ae3960c515bde4d9c474422847436dd13f09710e521bffb39bae27423",
+    "dlls": [
+      "libsqlite3-0.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst",
+    "sha256": "6fdf77245cf360cb487e5494178092fc6108fdc6271f8c058af84cf679be9356",
+    "dlls": [
+      "libz-1.dll"
+    ]
+  },
+  {
+    "archive": "mingw-w64-ucrt-x86_64-zstd-1.6.0-1-any.pkg.tar.zst",
+    "sha256": "d3595d9ea9f2f8dc40c497c7386a4a666479833d9b46cc3a4ea8b70cf524e0e5",
+    "dlls": [
+      "libzstd.dll"
+    ]
+  }
+]

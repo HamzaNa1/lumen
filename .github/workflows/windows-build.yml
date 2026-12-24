@@ -1,0 +1,39 @@
+name: Build Windows desktop and native test executables
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+      tests:
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-dependencies
+      - run: sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix zstd
+      - run: out/lumen-build windows
+      - if: inputs.tests
+        run: out/lumen-build windows-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: |
+            out/*.exe
+            out/*.dll
+            out/harness.wasm
+            out/harness.mjs
+            out/probe.js
+            apps/desktop/main/out/installer.mjs
+            apps/desktop/main/out/test-video.mjs
+            out/test-video.wasm
+            apps/desktop/out/
+            apps/web/dist/
+          if-no-files-found: error
+          retention-days: 1

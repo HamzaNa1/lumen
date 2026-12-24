@@ -1,0 +1,66 @@
+namespace db
+
+priv fn migration_time(name: str) -> i64 fails { wire.Error } {
+    if name.len() < 15 { fail wire.internal("Invalid migration name") }
+    for i in 0..14u64 {
+        if name.byte(i) < '0' || name.byte(i) > '9' { fail wire.internal("Invalid migration name") }
+    }
+    let date = "${name[0..4]}-${name[4..6]}-${name[6..8]}T${name[8..10]}:${name[10..12]}:${name[12..14]}Z"
+    let ts = std.time.parse_rfc3339(date) ?? { fail wire.internal("Invalid migration date") }
+    ts.ns / 1000000
+}
+
+pub fn Connection.migrate(conn: Connection, directory: str) -> u64 needs { Native, std.sys.Fs } fails { wire.Error } {
+    let entries = std.sys.Fs.list(directory) ?? { fail wire.internal("Cannot read migration directory") }
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.kind is .Dir && !entry.name.starts_with(".") { names.push(entry.name.clone()) }
+    }
+    if names.is_empty() { fail wire.internal("Missing migrations") }
+    names.sort()
+    // Rebuilding a table with cascading references requires switching enforcement off before BEGIN.
+    conn.script("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = OFF")?
+    defer { let _ = Native.exec(conn.handle, c"PRAGMA foreign_keys = ON", 0, 0, 0) }
+    conn.begin()?
+    errdefer conn.rollback()
+    conn.script("CREATE TABLE IF NOT EXISTS \"__drizzle_migrations\" (\n\t\t\t\tid INTEGER PRIMARY KEY,\n\t\t\t\thash text NOT NULL,\n\t\t\t\tcreated_at numeric,\n\t\t\t\tname text,\n\t\t\t\tapplied_at TEXT\n\t\t\t)")?
+    if !conn.exists("SELECT 1 FROM pragma_table_info('__drizzle_migrations') WHERE name='name'", [])? {
+        conn.script("ALTER TABLE __drizzle_migrations ADD COLUMN name TEXT; ALTER TABLE __drizzle_migrations ADD COLUMN applied_at TEXT")?
+    }
+    let applied = conn.rows("SELECT hash, name FROM __drizzle_migrations ORDER BY id", [])?
+    if applied.len() > names.len() { fail wire.internal("Database requires a newer server") }
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        let created = migration_time(name)?
+        let path = std.path.join(std.path.join(directory, name), "migration.sql")
+        let sql = std.sys.Fs.read_text(path) ?? { fail wire.internal("Cannot read migration $name") }
+        let hash = digest(sql)?
+        if i < applied.len() {
+            if hash != applied[i].get("hash") { fail wire.internal("Migration history mismatch at $name") }
+            continue
+        }
+        conn.script(sql)?
+        conn.run("INSERT INTO __drizzle_migrations(hash,created_at,name,applied_at) VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", [hash, "$created", name])?
+    }
+    conn.commit()?
+    names.len() - applied.len()
+}
+
+@inline
+pub fn Connection.validate(conn: Connection, now: i64, starting: || -> ()) -> bool needs { Native } fails { wire.Error } {
+    conn.begin()?
+    errdefer conn.rollback()
+    conn.script("CREATE TABLE IF NOT EXISTS __lumen_foreign_key_validation (\n        id INTEGER PRIMARY KEY CHECK (id = 1),\n        migration_state TEXT NOT NULL,\n        validated_at_ms INTEGER NOT NULL\n      )")?
+    let hashes = conn.one("SELECT group_concat(hash,char(10)) AS hashes FROM (SELECT hash FROM __drizzle_migrations ORDER BY id)", [])?
+    let state = digest(hashes.get("hashes"))?
+    let saved = conn.exists("SELECT 1 FROM __lumen_foreign_key_validation WHERE id=1 AND migration_state=?", [state.clone()])?
+    if !saved {
+        starting()
+        if conn.exists("PRAGMA foreign_key_check", [])? {
+            fail wire.internal("Database has foreign key violations")
+        }
+        conn.run("INSERT OR REPLACE INTO __lumen_foreign_key_validation VALUES(1,?,?)", [state, "$now"])?
+    }
+    conn.commit()?
+    !saved
+}

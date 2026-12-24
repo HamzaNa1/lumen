@@ -1,0 +1,38 @@
+namespace client
+
+pub fn supports_rtx(platform: str, info: str) -> bool {
+    if platform != "win32" { return false }
+    for gpu in wire.elements(wire.field(info,"gpuDevice")) {
+        if !wire.flag(gpu,"active") { continue }
+        if wire.integer(gpu,"vendorId") != 0x10de { return false }
+        let name = std.text.ascii_lower_str("${wire.text(gpu,"deviceString")} ${wire.text(wire.field(info,"auxAttributes"),"glRenderer")}")
+        let token = ""
+        for ch in name.chars() {
+            if ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' { token.push_char(ch) }
+            else { if token == "rtx" { return true }; token = "" }
+        }
+        return token == "rtx"
+    }
+    false
+}
+
+pub struct Upscale {
+    filter: str = ""
+    output: Option<wire.Texture> = .None
+}
+
+pub fn rtx_filter(video: str, display: wire.Texture) -> Upscale {
+    let width = wire.integer(video,"dw")
+    let height = wire.integer(video,"dh")
+    let gamma = wire.text(video,"gamma")
+    if width <= 0 || height <= 0 || width > 8192 || height > 8192 || gamma == "pq" || gamma == "hlg" { return Upscale {} }
+    let scale = display.width*100/width
+    let fit = display.height*100/height
+    if fit < scale { scale = fit }
+    if scale < 110 { return Upscale {} }
+    if scale > 400 { scale = 400 }
+    let size = wire.texture((width*scale+50)/100,(height*scale+50)/100) ?? { return Upscale {} }
+    let factor = if scale%100 == 0 { "${scale/100}" } else if scale%10 == 0 { "${scale/100}.${scale%100/10}" }
+        else { std.text.fmt_f64_fixed(scale.to_f64()/100.0,2) }
+    Upscale { filter:"@lumen-super-resolution:d3d11vpp=scale=$factor:scaling-mode=nvidia",output:.Some(size) }
+}

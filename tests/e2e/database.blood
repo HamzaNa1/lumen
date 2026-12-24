@@ -1,0 +1,243 @@
+namespace qa
+
+priv const MIGRATIONS:str = "packages/database/drizzle"
+priv const ORPHAN:str = "INSERT INTO devices(id,user_id,name,platform,last_seen_at_ms,created_at_ms) VALUES('orphan','absent','Orphan','web',1,1)"
+
+priv fn initial_server(name:str) -> bool {
+    !name.starts_with("upgrade-") && !name.starts_with("provider-") && !wire.one_of(name,["large-history","scan-history","validation","orphan","invalid-settings","shutdown-probe","slots"])
+}
+
+priv fn cli(lab:Lab, args:Vec<str>, environment:Vec<str>, expected:u8) -> str needs { std.sys.Process,std.sys.Env } fails { wire.Error } {
+    let argv:Vec<str> = [std.path.join(lab.config.server,host.exe("out/lumen-server"))]
+    for arg in args { argv.push(arg.clone()) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = lab.config.server.clone()
+    let vars = server_environment(lab.config,environment)?
+    for entry in environment {
+        let v = entry.split_once("=") ?? { continue }
+        if wire.one_of(v.before,["LUMEN_WEB_ROOT","LUMEN_MIGRATIONS","LUMEN_DATABASE_PATH"]) {
+            check(v.after.starts_with(lab.config.root),"CLI path outside the test fixture.")?
+            option(mut vars,v.before,v.after)
+        }
+    }
+    cmd.env = .Some(vars)
+    cmd.timeout_ns = 15000000000
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let result = std.sys.Process.run_status(cmd) ?? { fail wire.bad("Could not run the Lumen CLI.") }
+    if result.status is .Code(code) {
+        if code == expected { return "${result.stdout}\n${result.stderr}" }
+        fail wire.bad("CLI returned $code. ${result.stderr}")
+    }
+    fail wire.bad("The Lumen CLI did not exit normally.")
+}
+
+priv fn shipped() -> Vec<str> needs { std.sys.Fs } fails { wire.Error } {
+    let entries = std.sys.Fs.list(MIGRATIONS) ?? { fail wire.internal("Cannot list migrations.") }
+    let names:Vec<str> = []
+    for entry in entries { if entry.kind == .Dir && !entry.name.starts_with(".") { names.push(entry.name.clone()) } }
+    names.sort()
+    check(names.len() >= 17,"Missing a shipped migration.")?
+    names
+}
+
+priv fn before(lab:Lab, through:u64) -> db.Connection needs { std.sys.Fs,db.Native } fails { wire.Error } {
+    let list = shipped()?
+    check(through > 0 && through < list.len(),"Invalid migration cutoff.")?
+    let path = database(lab)
+    check(!host.exists(path) && lab.running.is_none(),"Upgrade fixture requires a clean database.")?
+    host.ensure_dir(std.path.join(lab.config.root,"data"))?
+    let conn = db.open(path,true)?
+    errdefer conn.close()
+    conn.script("PRAGMA foreign_keys=OFF; CREATE TABLE __drizzle_migrations(id INTEGER PRIMARY KEY,hash TEXT NOT NULL,created_at NUMERIC,name TEXT,applied_at TEXT)")?
+    for i in 0..through {
+        let name = list[i]
+        let sql = host.read("$MIGRATIONS/$name/migration.sql")?
+        conn.script(sql)?
+        conn.run("INSERT INTO __drizzle_migrations(hash,name) VALUES(?,?)",[db.digest(sql)?,name.clone()])?
+    }
+    conn.script("PRAGMA foreign_keys=ON")?
+    conn
+}
+
+priv fn db_size(lab:Lab) -> u64 needs { std.sys.Fs } fails { wire.Error } {
+    (std.sys.Fs.stat(database(lab)) ?? { fail wire.bad("Cannot stat catalog.") }).len
+}
+
+priv fn clean(conn:db.Connection) needs { db.Native } fails { wire.Error } {
+    check(!conn.exists("PRAGMA foreign_key_check",[])?,"Foreign key violation in the catalog.")?
+}
+
+priv fn compaction(mut d:pw.Driver, mut lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let old = items(mut d,lab,token,movies)?
+    stop(mut lab)?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.script("CREATE TABLE disposable(bytes BLOB); INSERT INTO disposable VALUES(zeroblob(8000000)); DROP TABLE disposable; PRAGMA wal_checkpoint(TRUNCATE)")?
+        check(conn.one("PRAGMA freelist_count",[])?.int("freelist_count") > 0,"No reclaimable space in the fixture.")?
+    }
+    let size = db_size(lab)?
+    let report = cli(lab,["--compact"],[],0)?
+    let info = log_event(report,"database_compacted")?
+    check(wire.integer(info,"beforeBytes") == size.to_i64() && wire.integer(info,"afterBytes") == db_size(lab)?.to_i64(),"Compaction byte counts did not match the database.")?
+    check(db_size(lab)? < size/2,"Vacuum did not shrink the file.")?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        clean(conn)?
+        check(conn.one("PRAGMA freelist_count",[])?.int("freelist_count") == 0,"Compaction retained unused pages.")?
+    }
+    start(mut lab,[])?
+    check(wire.normalize_json(items(mut d,lab,token,movies)?) == wire.normalize_json(old),"Compaction changed the catalog.")?
+}
+
+priv fn legacy(mut d:pw.Driver, mut lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let refresh = uuid()?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        let now = std.sys.Clock.wall().ns/1000000
+        conn.run("""
+            INSERT INTO refresh_tokens(id,session_id,token_hash,family_id,generation,issued_at_ms,expires_at_ms)
+            VALUES(?,?,?,?,0,?,?)
+            """,[uuid()?,session_id(token)?,db.digest(refresh)?,uuid()?,"$now","${now+86400000}"])?
+    }
+    restart(mut lab)?
+    let body = "{\"refreshToken\":\"$refresh\"}"
+    let login = status(mut d,lab,"","POST","/auth/migrate-session",body,200)?
+    check(wire.text(login,"sessionId") != session_id(token)?,"Legacy login reused its session.")?
+    let _ = get(mut d,lab,wire.text(login,"accessToken"),"/auth/me")?
+    let _ = status(mut d,lab,token,"GET","/auth/me","",401)?
+    let _ = status(mut d,lab,"","POST","/auth/migrate-session",body,401)?
+}
+
+priv fn log_event(lines:str, event:str) -> str fails { wire.Error } {
+    for s in lines.split("\n") { if wire.text(s,"event") == event { return s.clone() } }
+    fail wire.bad("Missing $event log entry.")
+}
+
+priv fn timed(logs:str, validated:bool, applied:i64) fails { wire.Error } {
+    let expected:Vec<str> = ["server_starting","server_services_initializing","database_open_started","database_open_completed",
+        "database_migrations_started","database_migrations_completed"]
+    if validated { expected.push("database_foreign_key_check_started"); expected.push("database_foreign_key_check_completed") }
+    else { expected.push("database_foreign_key_check_skipped") }
+    expected.push("server_services_initialized")
+    expected.push("server_listening")
+    let actual:Vec<str> = []
+    for line in logs.split("\n") {
+        let name = wire.text(line,"event")
+        if !name.starts_with("server_") && !name.starts_with("database_") { continue }
+        if name.ends_with("_completed") || name.ends_with("_initialized") || name.ends_with("_listening") {
+            check(number(line,"durationMs") >= 0.0,"Missing duration for $name.")?
+        }
+        actual.push(name)
+    }
+    check(std.json.encode(actual) == std.json.encode(expected),"Unexpected startup phases. ${std.json.encode(actual)}")?
+    expect_json(log_event(logs,"database_migrations_completed")?,"{\"applied\":$applied}")?
+}
+
+priv fn startup(mut lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    timed(lab.startup,true,shipped()?.len().to_i64())?
+    restart(mut lab)?
+    timed(lab.startup,false,0)?
+    stop(mut lab)?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.script("DROP TABLE __lumen_foreign_key_validation")?
+    }
+    start(mut lab,[])?
+    timed(lab.startup,true,0)?
+    restart(mut lab)?
+    timed(lab.startup,false,0)?
+}
+
+priv fn seed_upgrade(conn:db.Connection, through:u64, ids:Vec<str>, root_path:str) needs { db.Native } fails { wire.Error } {
+    let lib = ids[0]
+    let root = ids[1]
+    let source = ids[2]
+    let run = ids[3]
+    let user = ids[4]
+    let item = ids[5]
+    conn.run("INSERT INTO libraries(id,name,slug,created_at_ms,updated_at_ms) VALUES(?,'Archive','archive',1,1)",[lib.clone()])?
+    conn.run("INSERT INTO library_roots(id,library_id,path,created_at_ms,updated_at_ms) VALUES(?,?,?,1,1)",[root.clone(),lib.clone(),root_path.clone()])?
+    conn.run("INSERT INTO media_sources(id,library_id,root_id,relative_path,absolute_path,scanned_at_ms) VALUES(?,?,?,'film.mkv','/offline/film.mkv',1)",[source.clone(),lib.clone(),root.clone()])?
+    conn.run("INSERT INTO scan_runs(id,library_id,mode,status,created_at_ms) VALUES(?,?,'incremental','succeeded',1)",[run.clone(),lib.clone()])?
+    conn.run("INSERT INTO server_scan_missing(run_id,source_id,missing_at_ms) VALUES(?,?,2)",[run.clone(),source.clone()])?
+    if through < 6 { return }
+    conn.run("""
+        INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms)
+        VALUES(?,'visitor','visitor','Visitor',?,?,1,1)
+        """,[user.clone(),db.hash_password(SECRET)?,if through < 7 {"guest"} else {"user"}])?
+    conn.run("INSERT INTO devices(id,user_id,name,platform,last_seen_at_ms,created_at_ms) VALUES('device',?,'Old device','web',1,1)",[user.clone()])?
+    let role = if through < 7 { "role," } else { "" }
+    let value = if through < 7 { "'user'," } else { "" }
+    conn.run("""
+        INSERT INTO library_grants(id,library_id,user_id,${role}capabilities_json,created_at_ms,updated_at_ms)
+        VALUES('grant',?,?,${value}'["library:read"]',1,1)
+        """,[lib.clone(),user.clone()])?
+    conn.run("INSERT INTO streams(id,source_id,kind,codec,language,ordinal,is_default) VALUES('stream',?,'audio','aac','eng',1,1)",[source.clone()])?
+    conn.run("INSERT INTO catalog_items(id,library_id,kind,title,sort_title,index_number,added_at_ms,updated_at_ms) VALUES(?,?,'episode','Pilot','pilot',10,1,1)",[item.clone(),lib.clone()])?
+    conn.run("INSERT INTO item_watch_states(user_id,item_id,position_seconds,completed,updated_at_ms) VALUES(?,?,321,0,1)",[user.clone(),item.clone()])?
+    if through >= 9 {
+        conn.run("INSERT INTO user_track_preferences(user_id,audio_language) VALUES(?,'ja')",[user.clone()])?
+        conn.run("INSERT INTO media_track_overrides(user_id,item_id,subtitle_json) VALUES(?,?,'\"off\"')",[user.clone(),item.clone()])?
+    }
+}
+
+priv fn upgrade(mut d:pw.Driver, mut lab:Lab, through:u64) needs { db.Native,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+    let ids:Vec<str> = [uuid()?,uuid()?,uuid()?,uuid()?,uuid()?,uuid()?]
+    {
+        let conn = before(lab,through)?
+        defer conn.close()
+        seed_upgrade(conn,through,ids,std.path.join(lab.config.root,"offline"))?
+    }
+    start(mut lab,[])?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    clean(conn)?
+    let lib = ids[0]
+    let run = ids[3]
+    let user = ids[4]
+    let item = ids[5]
+    check(conn.one("SELECT count(*) n FROM __drizzle_migrations",[])?.int("n") == shipped()?.len().to_i64(),"Incomplete migration journal.")?
+    if through == 3 {
+        let admin = register(mut d,lab)?
+        expect_json(server_health(mut d,lab,admin)?,"""
+            {"folders":[{"lastSuccessfulCheckAtMs":null}],"scans":[{"id":"$run","origin":null,"incompleteFolders":null,"stats":{"missing":1}}]}
+            """)?
+    }
+    conn.run("DELETE FROM media_sources WHERE id=?",[ids[2].clone()])?
+    expect_json(conn.one("SELECT stats_json FROM scan_runs WHERE id=?",[run.clone()])?.get("stats_json"),r#"{"missing":1}"#)?
+    if (try conn.script(ORPHAN)) is .Ok(_) { fail wire.bad("Upgrade lost the devices foreign key.") }
+    if (try conn.script("INSERT INTO libraries(id,name,slug,created_at_ms,updated_at_ms) VALUES('invalid','Bad','Bad',1,0)")) is .Ok(_) {
+        fail wire.bad("Invalid library timestamps accepted.")
+    }
+    if through >= 6 {
+        let account = login(mut d,lab,"visitor")?
+        expect_json(get(mut d,lab,account,"/auth/me")?,r#"{"role":"user"}"#)?
+        expect_json(detail(mut d,lab,account,item)?,r#"{"item":{"indexNumber":10,"indexNumberEnd":null},"watchState":{"positionSeconds":321,"hiddenFromContinueWatching":false}}"#)?
+        conn.run("UPDATE catalog_items SET title='Pilot Parts',index_number_end=11 WHERE id=?",[item.clone()])?
+        for end in ["9","10"] {
+            if (try conn.run("UPDATE catalog_items SET index_number_end=? WHERE id=?",[end.clone(),item.clone()])) is .Ok(_) { fail wire.bad("Invalid episode range after upgrade.") }
+        }
+        if (try conn.run("UPDATE catalog_items SET parent_id='missing' WHERE id=?",[item.clone()])) is .Ok(_) { fail wire.bad("Missing item parent accepted.") }
+        check(conn.one("SELECT item_id FROM catalog_item_fts WHERE catalog_item_fts MATCH 'parts'",[])?.get("item_id") == item,"Search index did not follow title changes.")?
+        if through >= 9 {
+            expect_json(get(mut d,lab,account,"/me/track-preferences")?,r#"{"audioLanguage":"ja","subtitleLanguage":null,"quality":"original"}"#)?
+            let saved = conn.one("SELECT subtitle_json, quality FROM media_track_overrides",[])?
+            check(saved.get("subtitle_json") == "\"off\"" && !saved.has("quality"),"Old subtitle choice changed during upgrade.")?
+        }
+        conn.run("INSERT OR IGNORE INTO user_track_preferences(user_id) VALUES(?)",[user.clone()])?
+        conn.run("INSERT OR IGNORE INTO media_track_overrides(user_id,item_id,subtitle_json) VALUES(?,?,'\"off\"')",[user.clone(),item.clone()])?
+        conn.run("DELETE FROM users WHERE id=?",[user.clone()])?
+        for table in ["user_track_preferences","media_track_overrides"] { check(!conn.exists("SELECT 1 FROM $table",[])?,"Orphaned preferences.")? }
+    }
+    conn.run("DELETE FROM libraries WHERE id=?",[lib.clone()])?
+    check(!conn.exists("SELECT id FROM scan_runs WHERE library_id=?",[lib.clone()])?,"Detached scan history.")?
+    clean(conn)?
+}

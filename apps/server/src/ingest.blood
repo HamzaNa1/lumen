@@ -1,0 +1,202 @@
+namespace server
+
+priv fn ensure_folder(conn: db.Connection, src: db.Row, kind: str, path: str, title: Title, parent: str, index: str, now: i64) -> str needs { db.Native } fails { wire.Error } {
+    let root = src.get("root_id")
+    let prior = conn.find("SELECT item_id FROM catalog_item_origins WHERE root_id=? AND relative_path=? AND kind=?",
+        [root.clone(),path.clone(),kind.clone()])?
+    if prior is .Some(row) { return row.get("item_id") }
+    let id = db.uuid()?
+    conn.run("""
+        INSERT INTO catalog_items(id,library_id,kind,parent_id,title,sort_title,year,index_number,metadata_state,added_at_ms,updated_at_ms)
+        VALUES(?1,?2,?3,nullif(?4,''),?5,?6,nullif(?7,''),nullif(?8,''),'path',?9,?9)
+    """,[id.clone(),src.get("library_id"),kind.clone(),parent.clone(),title.name.clone(),std.text.lower(title.name),title.year.clone(),index.clone(),"$now"])?
+    conn.run("INSERT INTO catalog_item_origins(item_id,root_id,relative_path,kind) VALUES(?,?,?,?)",[id.clone(),root,path.clone(),kind.clone()])?
+    id
+}
+
+priv struct Entry {
+    item: str
+    show: str = ""
+    season: str = ""
+}
+
+priv fn store_item(conn: db.Connection, src: db.Row, name: MediaName, duration: i64, now: i64) -> Entry needs { db.Native } fails { wire.Error } {
+    let source = src.get("id")
+    let old = conn.find("""
+        SELECT c.* FROM catalog_item_sources s JOIN catalog_items c ON c.id=s.item_id
+        WHERE s.source_id=? ORDER BY s.is_primary DESC,s.item_id LIMIT 1
+    """,[source.clone()])? ?? db.Row.empty()
+    let item = if old.has("id") { old.get("id") } else { db.uuid()? }
+    let entry = Entry { item: item.clone() }
+    let parent = ""
+    if name.kind == "episode" {
+        entry.show = ensure_folder(conn,src,"show",name.show_path,name.show,"","",now)?
+        parent = entry.show.clone()
+        if !name.season.is_empty() {
+            let label = if name.season == "0" { "Specials" } else { "Season ${name.season}" }
+            entry.season = ensure_folder(conn,src,"season",name.season_path,Title { name: label },entry.show,name.season,now)?
+            parent = entry.season.clone()
+        }
+        if old.has("id") && (old.get("index_number") != name.episode || old.get("index_number_end") != name.end) {
+            revert_metadata(conn,item,name.title,now)?
+        }
+    }
+    let seconds = if duration < 0 { "" } else { "${(duration+500)/1000}" }
+    conn.run("""
+        INSERT INTO catalog_items(id,library_id,kind,parent_id,title,sort_title,year,index_number,index_number_end,
+            duration_seconds,metadata_state,added_at_ms,updated_at_ms)
+        VALUES(?1,?2,?3,nullif(?4,''),?5,?6,nullif(?7,''),nullif(?8,''),nullif(?9,''),nullif(?10,''),'path',?11,?11)
+        ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,parent_id=excluded.parent_id,index_number=excluded.index_number,
+            index_number_end=excluded.index_number_end,duration_seconds=excluded.duration_seconds,updated_at_ms=excluded.updated_at_ms,
+            title=CASE WHEN metadata_state IN ('path','local') THEN excluded.title ELSE title END,
+            sort_title=CASE WHEN metadata_state IN ('path','local') THEN excluded.sort_title ELSE sort_title END,
+            year=CASE WHEN metadata_state IN ('path','local') THEN excluded.year ELSE year END
+    """,[item.clone(),src.get("library_id"),name.kind.clone(),parent,name.title.name.clone(),std.text.lower(name.title.name),
+        name.title.year.clone(),name.episode.clone(),name.end.clone(),seconds,"$now"])?
+    if name.kind != "track" {
+        conn.run("""
+            INSERT INTO catalog_item_origins(item_id,root_id,relative_path,kind) VALUES(?,?,?,?)
+            ON CONFLICT(item_id) DO UPDATE SET root_id=excluded.root_id,relative_path=excluded.relative_path,kind=excluded.kind
+        """,[item.clone(),src.get("root_id"),src.get("relative_path"),name.kind.clone()])?
+    }
+    conn.run("INSERT INTO catalog_item_sources(item_id,source_id,is_primary) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+        [item,source,wire.bit(!old.has("id"))])?
+    entry
+}
+
+priv fn store_stream(conn: db.Connection, id: str, source: str, stream: Stream) needs { db.Native } fails { wire.Error } {
+    conn.run("""
+        INSERT INTO streams(id,source_id,kind,codec,language,title,ordinal,is_default,bitrate,sample_rate_hz,channels,width,height,
+            commentary,forced,hearing_impaired)
+        VALUES(?,?,?,nullif(?,''),nullif(?,''),nullif(?,''),?,?,nullif(?,''),nullif(?,''),nullif(?,''),
+            nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''))
+        ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,codec=excluded.codec,language=excluded.language,title=excluded.title,
+            ordinal=excluded.ordinal,is_default=excluded.is_default,bitrate=excluded.bitrate,sample_rate_hz=excluded.sample_rate_hz,
+            channels=excluded.channels,width=excluded.width,height=excluded.height,commentary=excluded.commentary,
+            forced=excluded.forced,hearing_impaired=excluded.hearing_impaired
+    """,[id.clone(),source.clone(),stream.kind.clone(),stream.codec.clone(),stream.language.clone(),stream.title.clone(),
+        "${stream.ordinal}",wire.bit(stream.selected),stream.bitrate.clone(),stream.rate.clone(),stream.channels.clone(),
+        stream.width.clone(),stream.height.clone(),stream.commentary.clone(),stream.forced.clone(),stream.hearing.clone()])?
+}
+
+priv fn store_streams(conn: db.Connection, source: str, primary: str, media: MediaDetails) -> str needs { db.Native } fails { wire.Error } {
+    let previous = conn.rows("SELECT id,ordinal FROM streams WHERE source_id=?",[source.clone()])?
+    let selected = -1i64
+    for stream in media.streams {
+        if stream.kind == "subtitle" { continue }
+        if selected == -1 { selected = stream.ordinal }
+        for row in previous {
+            if row.get("id") == primary && row.has("ordinal") && row.int("ordinal") == stream.ordinal { selected = stream.ordinal }
+        }
+    }
+    if selected == -1 { fail wire.internal("No playable stream") }
+    // Clear the two unique indexes inside the write transaction to allow streams to swap ordinals.
+    conn.run("UPDATE streams SET ordinal=NULL,is_default=0 WHERE source_id=?", [source.clone()])?
+    let first = ""
+    for stream in media.streams {
+        let id = ""
+        if stream.ordinal == selected { id = primary.clone() }
+        if id.is_empty() {
+            for row in previous {
+                if row.has("ordinal") && row.int("ordinal") == stream.ordinal && row.get("id") != primary {
+                    id = row.get("id")
+                    break
+                }
+            }
+        }
+        if id.is_empty() { id = db.uuid()? }
+        store_stream(conn,id,source,stream)?
+        if stream.ordinal == selected { first = id }
+    }
+    conn.run("DELETE FROM streams WHERE source_id=? AND ordinal IS NULL",[source.clone()])?
+    conn.run("DELETE FROM chapters WHERE stream_id=?", [first.clone()])?
+    for i in 0..media.chapters.len() {
+        let chapter = media.chapters[i]
+        let title = if chapter.title.is_empty() { "Chapter ${i+1}" } else { chapter.title.clone() }
+        conn.insert_chapter(first,i,title,chapter.start,chapter.end)?
+    }
+    first
+}
+
+priv fn store_track(conn: db.Connection, src: db.Row, media: MediaDetails, now: i64) -> str needs { db.Native } fails { wire.Error } {
+    let source = src.get("id")
+    let lib = src.get("library_id")
+    let relative = src.get("relative_path")
+    let old = conn.find("SELECT * FROM tracks WHERE source_id=? LIMIT 1",[source.clone()])? ?? db.Row.empty()
+    let primary = store_streams(conn,source,old.get("primary_stream_id"),media)?
+    let ms = if media.duration < 0 { "" } else { "${media.duration}" }
+    if old.has("id") {
+        conn.run("UPDATE tracks SET duration_ms=nullif(?,''),updated_at_ms=? WHERE id=?", [ms,"$now",old.get("id")])?
+        return primary
+    }
+    let parts = relative.split("/")
+    let n = parts.len()
+    let album = ""
+    let artist = ""
+    if src.get("library_kind") == "music" && n >= 3 {
+        let name = parts[n-3]
+        let label = parts[n-2]
+        let normalized = std.text.lower(name.trim())
+        let title = std.text.lower(label.trim())
+        conn.run("""
+            INSERT INTO artists(id,library_id,name,normalized_name,created_at_ms,updated_at_ms)
+            VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT DO NOTHING
+        """,[db.uuid()?,lib.clone(),name.clone(),normalized.clone(),"$now"])?
+        artist = conn.one("SELECT id FROM artists WHERE library_id=? AND normalized_name=?",[lib.clone(),normalized])?.get("id")
+        conn.run("""
+            INSERT INTO albums(id,library_id,title,normalized_title,album_artist_id,created_at_ms,updated_at_ms)
+            VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT DO NOTHING
+        """,[db.uuid()?,lib.clone(),label.clone(),title.clone(),artist.clone(),"$now"])?
+        album = conn.one("SELECT id FROM albums WHERE library_id=? AND normalized_title=? AND album_artist_id=?",
+            [lib.clone(),title,artist.clone()])?.get("id")
+        conn.run("INSERT INTO album_artists(album_id,artist_id,ordinal) VALUES(?,?,0) ON CONFLICT DO NOTHING",[album.clone(),artist.clone()])?
+    }
+    let id = db.uuid()?
+    let title = media_name("music",relative).title.name
+    conn.run("""
+        INSERT INTO tracks(id,library_id,source_id,primary_stream_id,album_id,title,normalized_title,duration_ms,created_at_ms,updated_at_ms)
+        VALUES(?1,?2,?3,?4,nullif(?5,''),?6,?7,nullif(?8,''),?9,?9)
+    """,[id.clone(),lib,source,primary.clone(),album,title.clone(),std.text.lower(title),ms,"$now"])?
+    if !artist.is_empty() { conn.run("INSERT INTO track_artists(track_id,artist_id,ordinal) VALUES(?,?,0)",[id,artist])? }
+    primary
+}
+
+priv fn verify_file(src: db.Row) -> std.sys.Stat needs { std.sys.Fs } fails { wire.Error } {
+    let path = src.get("absolute_path")
+    let root = src.get("root_path")
+    if !within(root,path) || (std.path.resolve(path) ?? "") != path { fail wire.conflict("Media path changed") }
+    let info = std.sys.Fs.lstat(path) ?? { fail wire.conflict("Media file is unavailable") }
+    if info.kind != .File || info.len.to_i64() != src.int("file_size_bytes") || info.modified.ns/1000000 != src.int("modified_at_ms") {
+        fail wire.conflict("Media file changed")
+    }
+    info
+}
+
+priv fn ingest(conn: db.Connection, cfg: Config, job: db.Row) needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { wire.Error } {
+    let id = job.get("source_id")
+    let src = conn.one("""
+        SELECT m.*,r.path AS root_path,coalesce(p.kind,'movies') AS library_kind
+        FROM media_sources m JOIN library_roots r ON r.id=m.root_id LEFT JOIN library_profiles p ON p.library_id=m.library_id
+        WHERE m.id=?
+    """,[id.clone()])?
+    let info = verify_file(src)?
+    let path = src.get("absolute_path")
+    let timeout = if cfg.probe_timeout < cfg.scan_lease { cfg.probe_timeout } else { cfg.scan_lease*9/10 }
+    let details = ffprobe(cfg.ffprobe,path,timeout,cfg.probe_limit.to_u64(),cfg.shutdown)?
+    let name = media_name(src.get("library_kind"),src.get("relative_path"))
+    let files = side_files(src,name)?
+    let fingerprint = db.digest("$path:${info.len}:${info.modified.ns/1000000}")?
+    let now = server_time(cfg)
+    if verify_file(src)? != info { fail wire.conflict("Media file changed during probe") }
+    conn.begin()?
+    errdefer conn.rollback()
+    if !owns(conn,job)? { fail wire.conflict("Probe lease lost") }
+    let updated = conn.exec("""
+        UPDATE media_sources SET content_fingerprint=? WHERE id=? AND absolute_path=? AND file_size_bytes=? AND modified_at_ms=?
+    """,[fingerprint,id,path,src.get("file_size_bytes"),src.get("modified_at_ms")])?
+    if updated != 1 { fail wire.conflict("Source changed during probe") }
+    let entry = store_item(conn,src,name,details.duration,now)?
+    let stream = store_track(conn,src,details,now)?
+    save_side_files(conn,src,entry,stream,files,now)?
+    conn.commit()?
+}

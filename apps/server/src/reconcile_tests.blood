@@ -1,0 +1,110 @@
+namespace server
+
+priv fn scan_fixture() -> db.Connection needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    let conn = db.open(":memory:",true)?
+    errdefer conn.close()
+    let _ = conn.migrate("packages/database/drizzle")?
+    conn.script("""
+        INSERT INTO libraries(id,name,slug) VALUES('library','Movies','movies');
+        INSERT INTO library_roots(id,library_id,path) VALUES('root','library','/movies');
+        INSERT INTO library_root_states(root_id,library_id,canonical_path,canonical_key,updated_at_ms)
+            VALUES('root','library','/movies','/movies',1);
+    """)?
+    conn
+}
+
+test "a rejected probe rolls back the scan plan and its library revision" {
+    provide { net.Http,db.Native, std.sys.Host } {
+        let conn = scan_fixture()?
+        defer conn.close()
+        let revision = conn.one("SELECT scan_revision FROM libraries",[])?.int("scan_revision")
+        let root = Observation { root: "root", files: [sample("/movies/Film.mp4","root","1")] }
+        let plan = diff([root],[],revision,false,false)?
+        conn.script("CREATE TRIGGER reject_probe BEFORE INSERT ON scan_jobs WHEN NEW.operation='probe' BEGIN SELECT RAISE(ABORT,'write fault'); END")?
+        let result = try apply_plan(conn,"library",plan,db.Row.empty(),1,ScanBudget {})
+        assert result.is_err()
+        assert conn.one("SELECT scan_revision FROM libraries",[])?.int("scan_revision") == revision
+        assert !conn.exists("SELECT 1 FROM media_sources",[])?
+        assert !conn.exists("SELECT 1 FROM scan_runs",[])?
+        conn.script("DROP TRIGGER reject_probe")?
+        assert apply_plan(conn,"library",plan,db.Row.empty(),2,ScanBudget {})?
+        assert conn.one("SELECT count(*) AS n FROM scan_jobs",[])?.int("n") == 2
+        assert !apply_plan(conn,"library",plan,db.Row.empty(),3,ScanBudget {})?
+        let job = conn.one("SELECT run_id FROM scan_jobs WHERE operation='probe'",[])?
+        purge_root(conn,"root",4)?
+        assert !conn.exists("SELECT 1 FROM media_sources",[])?
+        assert !conn.exists("PRAGMA foreign_key_check",[])?
+        let _ = recover(conn,10,5)?
+        let row = conn.one("SELECT status,stats_json FROM scan_runs WHERE id=?", [job.get("run_id")])?
+        assert row.get("status") == "succeeded" && wire.integer(row.get("stats_json"),"new") == 1
+    }
+}
+
+test "exhausted leases settle, and stale workers cannot overwrite a new claim" {
+    provide { net.Http,db.Native, std.sys.Host } {
+        let conn = scan_fixture()?
+        defer conn.close()
+        let run_id = new_run(conn,"library","incremental","manual",1)?
+        enqueue(conn,run_id,.Discover,"library",1)?
+        let a = conn.claim_scan(1)? ?? { fail wire.internal("Missing initial claim") }
+        assert conn.claim_scan(2)?.is_none()
+        let _ = recover(conn,10,5)?
+        let b = conn.claim_scan(10)? ?? { fail wire.internal("Missing second claim") }
+        assert !finish_job(conn,a,"",11)?
+        assert owns(conn,b)?
+        let _ = recover(conn,20,5)?
+        let _ = conn.claim_scan(20)?
+        let _ = recover(conn,30,5)?
+        assert conn.one("SELECT status FROM scan_runs WHERE id=?",[run_id])?.get("status") == "failed"
+    }
+}
+
+test "a failed scheduled task records its outcome without suppressing the next task" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        std.sys.Fs.make_dir_all(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let cfg = config(true)?
+        cfg.directory = home.clone()
+        cfg.watch_interval = 1000
+        cfg.level = .Error
+        let conn = test_library(std.path.resolve(home)?)?
+        defer conn.close()
+        conn.script("""
+            CREATE TRIGGER reject_job BEFORE INSERT ON jobs
+            BEGIN SELECT RAISE(ABORT,'secret error from fixture'); END
+        """)?
+        schedule(conn,cfg,1000)?
+        let row = conn.one("SELECT * FROM server_scheduled_jobs WHERE name='library-watcher'",[])?
+        assert row.has("last_error") && row.int("last_finished_at_ms") >= 1000
+        assert conn.exists("SELECT 1 FROM server_scheduled_jobs WHERE name='scan-history-retention' AND last_finished_at_ms>=1000",[])?
+        conn.script("DROP TRIGGER reject_job")?
+        schedule(conn,cfg,2000)?
+        assert conn.exists("SELECT 1 FROM jobs WHERE kind='library-watcher' AND state='pending'",[])?
+        assert conn.exists("SELECT 1 FROM server_scheduled_jobs WHERE name='library-watcher' AND last_error IS NULL",[])?
+    }
+}
+
+test "expired Jellyfin pieces are reclaimed only outside library roots" {
+    provide { net.Http,db.Native,std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        let session = jelly_key(db.uuid()?,db.uuid()?)
+        let folder = native_path(native_path(home,"transcode"),"$session-0")
+        std.sys.Fs.make_dir_all(folder)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let piece = native_path(folder,"${db.digest("video")?}.ts")
+        std.sys.Fs.write_atomic(piece,"video")?
+        let cfg = config(true)?
+        cfg.directory = std.path.resolve(home)?
+        let conn = test_library(std.path.resolve(folder)?)?
+        defer conn.close()
+        let now = clock_ms()
+        sweep_segments(conn,cfg,now+3600000)?
+        assert std.sys.Fs.exists(piece)?
+        conn.run("UPDATE library_roots SET path=?",[native_path(cfg.directory,"movies")])?
+        sweep_segments(conn,cfg,now)?
+        assert std.sys.Fs.exists(piece)?
+        sweep_segments(conn,cfg,now+3600000)?
+        assert !std.sys.Fs.exists(folder)?
+    }
+}

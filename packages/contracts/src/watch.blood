@@ -1,0 +1,97 @@
+namespace wire
+
+pub const WATCH_HEARTBEAT_MS: i64 = 5000
+pub const WATCH_TIMEOUT_MS: i64 = 30000
+pub const WATCH_REPLACED: i32 = 4001
+pub const BUFFER_REPORT_MS: i64 = 2000
+pub const READY_BUFFER: f64 = 5.0
+
+@derive(std.Json)
+pub struct WatchMember {
+    id: str
+    displayName: str
+}
+
+@derive(std.Json)
+pub struct WatchBuffer {
+    memberId: str
+    aheadSeconds: f64
+    toEnd: bool
+}
+
+@derive(std.Json)
+pub struct WatchPlayback {
+    itemId: str
+    title: str
+    positionSeconds: f64
+    paused: bool
+    updatedAtMs: i64
+    waitingFor: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct WatchGroup {
+    id: str
+    name: str
+    hasPassword: bool
+    revision: i64
+    members: Vec<WatchMember>
+    playback: Option<WatchPlayback> = .None
+}
+
+pub fn watch_position(p: WatchPlayback, now: i64) -> f64 {
+    if p.paused || now <= p.updatedAtMs { return p.positionSeconds }
+    let position = p.positionSeconds+(now-p.updatedAtMs).to_f64()/1000.0
+    if position < 604800.0 { position } else { 604800.0 }
+}
+
+pub struct WatchCommand {
+    kind: str
+    item: str = ""
+    replaces: str = ""
+    group: str = ""
+    name: str = ""
+    password: str = ""
+    position: f64 = 0.0
+    paused: bool = false
+    revision: i64 = 0
+    sent: str = ""
+    ahead: f64 = 0.0
+    end: bool = false
+}
+
+priv fn seconds(body: str, key: str) -> f64 fails { Error } {
+    let v = std.json.Cursor.new(body).f64_or(key,-1.0) ?? -1.0
+    if v >= 0.0 && v <= 604800.0 { v } else { fail bad("Invalid $key") }
+}
+
+pub fn watch_command(body: str) -> WatchCommand fails { Error } {
+    let kind = required(body,"type",24)?
+    let m = WatchCommand { kind: kind.clone() }
+    match kind {
+        "ping" => {
+            m.sent = field(body,"sentAtMs")
+            let _ = std.json.Cursor.new(m.sent).as_f64() ?? { fail bad("Invalid time") }
+        },
+        "create" | "join" => {
+            m.password = std.json.decode<str>(field(body,"password")) ?? { fail bad("Invalid password") }
+            if m.password.len() > 512 || m.password.contains("\u{0}") { fail bad("Invalid password") }
+            if kind == "join" { m.group = id(body,"groupId")? } else { m.name = required(body,"name",320)?.trim() }
+        },
+        "buffer" => {
+            m.item = id(body,"itemId")?
+            m.ahead = seconds(body,"aheadSeconds")?
+            m.end = boolean(body,"toEnd")?
+        },
+        "ready" | "buffering" => { m.revision = number(body,"revision",MAX_INT)? },
+        "play" | "seek" | "pause" | "stop" => {
+            m.item = id(body,"itemId")?
+            if kind != "stop" { m.position = seconds(body,"positionSeconds")? }
+            if kind == "pause" { m.paused = boolean(body,"paused")? }
+            if kind == "play" && has(body,"replaces") { m.replaces = id(body,"replaces")? }
+        },
+        "leave" | "list" => {},
+        _ => { fail bad("Invalid watch action") }
+    }
+    m
+}

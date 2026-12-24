@@ -1,0 +1,265 @@
+namespace stream
+
+@derive(Copy)
+pub struct Segment {
+    index: i64
+    duration: i64
+    audio: bool
+    width: i64 = 0
+    height: i64 = 0
+    initialize: bool = true
+}
+
+priv fn atom(mut bytes: std.bytes.Bytes, name: str) -> u64 {
+    let at = bytes.len()
+    bytes.push_u32_be(0)
+    bytes.push_str(name)
+    at
+}
+
+priv fn end(mut bytes: std.bytes.Bytes, at: u64) {
+    bytes.put_u32_be(at,(bytes.len()-at).to_u32())
+}
+
+priv fn zeroes(mut bytes: std.bytes.Bytes, count: u64) {
+    let to = bytes.len()+count
+    bytes.resize(to,0)
+}
+
+priv fn matrix(mut b: std.bytes.Bytes) {
+    b.push_u32_be(65536)
+    zeroes(mut b,12)
+    b.push_u32_be(65536)
+    zeroes(mut b,12)
+    b.push_u32_be(0x40000000)
+}
+
+priv fn avc(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
+    let sample = atom(mut b,"avc1")
+    zeroes(mut b,6)
+    b.push_u16_be(1)
+    zeroes(mut b,16)
+    b.push_u16_be(spec.width.to_u16())
+    b.push_u16_be(spec.height.to_u16())
+    b.push_u32_be(0x00480000)
+    b.push_u32_be(0x00480000)
+    b.push_u32_be(0)
+    b.push_u16_be(1)
+    zeroes(mut b,32)
+    b.push_u16_be(24)
+    b.push_u16_be(65535)
+    let config = atom(mut b,"avcC")
+    b.push_byte(1)
+    b.push_bytes(track.sps.view_range(1,4))
+    b.push_byte(255)
+    b.push_byte(225)
+    b.push_u16_be(track.sps.len().to_u16())
+    b.push_bytes(track.sps.view_of())
+    b.push_byte(1)
+    b.push_u16_be(track.pps.len().to_u16())
+    b.push_bytes(track.pps.view_of())
+    end(mut b,config)
+    end(mut b,sample)
+}
+
+priv fn aac(mut b: std.bytes.Bytes) {
+    let sample = atom(mut b,"mp4a")
+    zeroes(mut b,6)
+    b.push_u16_be(1)
+    zeroes(mut b,8)
+    b.push_u16_be(2)
+    b.push_u16_be(16)
+    b.push_u32_be(0)
+    b.push_u32_be(48000u32<<16)
+    let esds = atom(mut b,"esds")
+    b.push_u32_be(0)
+    // MPEG-4 AAC LC, 48 kHz stereo. The server always converts this rendition.
+    let descriptor: Vec<u8> = [3,25,0,1,0,4,17,0x40,0x15,0,0,0]
+    b.push_bytes(descriptor)
+    b.push_u32_be((wire.AUDIO_KBPS*1000).to_u32())
+    b.push_u32_be((wire.AUDIO_KBPS*1000).to_u32())
+    let config: Vec<u8> = [5,2,0x11,0x90,6,1,2]
+    b.push_bytes(config)
+    end(mut b,esds)
+    end(mut b,sample)
+}
+
+priv fn movie(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
+    let audio = track.audio
+    let scale = if audio { 48000u32 } else { 90000u32 }
+    let kind = atom(mut b,"ftyp")
+    b.push_str("iso6")
+    b.push_u32_be(1)
+    b.push_str("iso6isommp41")
+    end(mut b,kind)
+    let moov = atom(mut b,"moov")
+    let header = atom(mut b,"mvhd")
+    zeroes(mut b,12)
+    b.push_u32_be(1000)
+    b.push_u32_be(0)
+    b.push_u32_be(65536)
+    b.push_u16_be(256)
+    zeroes(mut b,10)
+    matrix(mut b)
+    zeroes(mut b,24)
+    b.push_u32_be(2)
+    end(mut b,header)
+    let trak = atom(mut b,"trak")
+    let tk = atom(mut b,"tkhd")
+    b.push_u32_be(7)
+    zeroes(mut b,8)
+    b.push_u32_be(1)
+    zeroes(mut b,20)
+    b.push_u16_be(if audio { 256 } else { 0 })
+    b.push_u16_be(0)
+    matrix(mut b)
+    b.push_u32_be(if audio { 0 } else { spec.width.to_u32()<<16 })
+    b.push_u32_be(if audio { 0 } else { spec.height.to_u32()<<16 })
+    end(mut b,tk)
+    let mdia = atom(mut b,"mdia")
+    let timing = atom(mut b,"mdhd")
+    zeroes(mut b,12)
+    b.push_u32_be(scale)
+    b.push_u32_be(0)
+    b.push_u16_be(0x55c4)
+    b.push_u16_be(0)
+    end(mut b,timing)
+    let handler = atom(mut b,"hdlr")
+    zeroes(mut b,8)
+    b.push_str(if audio { "soun" } else { "vide" })
+    zeroes(mut b,13)
+    end(mut b,handler)
+    let media = atom(mut b,"minf")
+    if audio {
+        let sm = atom(mut b,"smhd")
+        zeroes(mut b,8)
+        end(mut b,sm)
+    } else {
+        let vm = atom(mut b,"vmhd")
+        b.push_u32_be(1)
+        zeroes(mut b,8)
+        end(mut b,vm)
+    }
+    let dinf = atom(mut b,"dinf")
+    let dref = atom(mut b,"dref")
+    b.push_u32_be(0)
+    b.push_u32_be(1)
+    let location = atom(mut b,"url ")
+    b.push_u32_be(1)
+    end(mut b,location)
+    end(mut b,dref)
+    end(mut b,dinf)
+    let table = atom(mut b,"stbl")
+    let description = atom(mut b,"stsd")
+    b.push_u32_be(0)
+    b.push_u32_be(1)
+    if audio { aac(mut b) } else { avc(mut b,track,spec) }
+    end(mut b,description)
+    for name in ["stts","stsc","stsz","stco"] {
+        let empty = atom(mut b,name)
+        zeroes(mut b,if name == "stsz" { 12 } else { 8 })
+        end(mut b,empty)
+    }
+    end(mut b,table)
+    end(mut b,media)
+    end(mut b,mdia)
+    end(mut b,trak)
+    let ext = atom(mut b,"mvex")
+    let defaults = atom(mut b,"trex")
+    b.push_u32_be(0)
+    b.push_u32_be(1)
+    b.push_u32_be(1)
+    zeroes(mut b,12)
+    end(mut b,defaults)
+    end(mut b,ext)
+    end(mut b,moov)
+}
+
+priv fn relative(t: i64, base: i64) -> i64 { (t+WRAP-base)%WRAP }
+
+priv fn sound_block(ms: i64) -> i64 { (ms*48+1023)/1024 }
+
+priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64) -> (u64,u64) fails { wire.Error } {
+    let blocks = (sound_block(until)-sound_block(start)).to_u64()
+    let count = if blocks == 0 { 1u64 } else { blocks }
+    let total = track.units.len()
+    if count > total+2 { fail invalid() }
+    // A fresh AAC encoder can add a priming access unit at the beginning of each piece.
+    let first = if total > count { 1u64 } else { 0u64 }
+    let last = if count+first > total { total } else { count+first }
+    let from = if first == 1 { track.units[0].size.to_u64() } else { 0u64 }
+    let length = 0u64
+    for i in first..last {
+        let duration = if i+1 == last { (count+first-i)*1024 } else { 1024u64 }
+        let size = track.units[i].size
+        b.push_u32_be(duration.to_u32())
+        b.push_u32_be(size)
+        length += size.to_u64()
+    }
+    (from,from+length)
+}
+
+priv fn emit_video(mut b: std.bytes.Bytes, track: Track, ticks: i64) fails { wire.Error } {
+    let units = track.units
+    let n = units.len()
+    let base = units[0].dts
+    let first = units[0].pts
+    let span = if n == 1 { ticks } else { relative(units[n-1].dts,base)*n.to_i64()/(n-1).to_i64() }
+    if span <= 0 || span > 900000 { fail invalid() }
+    let dts = 0i64
+    for i in 0..n {
+        let next = if i+1 == n { ticks } else { relative(units[i+1].dts,base)*ticks/span }
+        let pts = relative(units[i].pts,first)*ticks/span
+        if next <= dts || next > ticks || pts < 0 || pts >= ticks { fail invalid() }
+        let offset = pts-dts
+        b.push_u32_be((next-dts).to_u32())
+        b.push_u32_be(units[i].size)
+        b.push_u32_be(if units[i].key { 0x02000000 } else { 0x01010000 })
+        b.push_u32_be((if offset < 0 { 4294967296+offset } else { offset }).to_u32())
+        dts = next
+    }
+}
+
+pub fn fragment(data: [u8], spec: Segment) -> std.bytes.Bytes fails { wire.Error } {
+    if spec.index < 0 || spec.index >= 151200 || spec.duration <= 0 || spec.duration > wire.PIECE_MS { fail invalid() }
+    if !spec.audio { let _ = wire.texture(spec.width,spec.height)? }
+    let track = elementary(data,spec.audio)?
+    let bytes = std.bytes.Bytes.new()
+    bytes.grow(track.payload.len()+2048+track.units.len()*16)
+    if spec.initialize { movie(mut bytes,track,spec) }
+    let start = spec.index*wire.PIECE_MS
+    let moof = atom(mut bytes,"moof")
+    let head = atom(mut bytes,"mfhd")
+    bytes.push_u32_be(0)
+    bytes.push_u32_be((spec.index+1).to_u32())
+    end(mut bytes,head)
+    let traf = atom(mut bytes,"traf")
+    let header = atom(mut bytes,"tfhd")
+    bytes.push_u32_be(0x20000)
+    bytes.push_u32_be(1)
+    end(mut bytes,header)
+    let timing = atom(mut bytes,"tfdt")
+    bytes.push_u32_be(0x01000000)
+    bytes.push_u64_be((if spec.audio { sound_block(start)*1024 } else { start*90 }).to_u64())
+    end(mut bytes,timing)
+    let run = atom(mut bytes,"trun")
+    bytes.push_u32_be(if spec.audio { 0x301 } else { 0x01000f01 })
+    bytes.push_u32_be(0)
+    bytes.push_u32_be(0)
+    let (from,to) = if spec.audio {
+        emit_audio(mut bytes,track,start,start+spec.duration)?
+    } else {
+        emit_video(mut bytes,track,spec.duration*90)?
+        (0u64,track.payload.len())
+    }
+    let count = (bytes.len()-run-20)/if spec.audio { 8u64 } else { 16u64 }
+    bytes.put_u32_be(run+12,count.to_u32())
+    bytes.put_u32_be(run+16,(bytes.len()-moof+8).to_u32())
+    end(mut bytes,run)
+    end(mut bytes,traf)
+    end(mut bytes,moof)
+    let media = atom(mut bytes,"mdat")
+    bytes.push_bytes(track.payload.view_range(from,to))
+    end(mut bytes,media)
+    bytes
+}

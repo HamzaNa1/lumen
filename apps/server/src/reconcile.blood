@@ -1,0 +1,141 @@
+namespace server
+
+priv fn prepare(conn: db.Connection, library_id: str, manual: bool, full: bool, limit:ScanBudget) -> Plan needs { net.Http,db.Native, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { wire.Error } {
+    let revision = conn.one("SELECT scan_revision FROM libraries WHERE id=? AND is_enabled",[library_id.clone()])?.int("scan_revision")
+    let prior = snapshot(conn,library_id)?
+    let roots: Vec<Observation> = []
+    for row in conn.rows("""
+        SELECT r.id,r.path,s.is_available,s.unavailable_reason,EXISTS(SELECT 1 FROM media_sources WHERE root_id=r.id) AS populated
+        FROM library_roots r JOIN library_root_states s ON s.root_id=r.id
+        WHERE r.library_id=? AND r.is_enabled ORDER BY r.priority,r.path
+    """,[library_id.clone()])? {
+        roots.push(observe(row,prior,limit)?)
+    }
+    diff(move roots,prior,revision,full,manual)?
+}
+
+priv fn write_change(conn: db.Connection, library_id: str, run_id: str, change: Change, now: i64) needs { db.Native } fails { wire.Error } {
+    let id = change.id
+    let file = change.file
+    if change.insert {
+        conn.run("""
+            INSERT INTO media_sources(id,library_id,root_id,relative_path,absolute_path,file_size_bytes,modified_at_ms,inode,device,scanned_at_ms)
+            VALUES(?,?,?,?,?,?,?,?,?,?)
+        """,[id.clone(),library_id.clone(),file.root.clone(),file.relative.clone(),file.path.clone(),"${file.size}","${file.modified}",file.inode.clone(),file.device.clone(),"$now"])?
+    } else if change.write {
+        conn.run("""
+            UPDATE media_sources SET root_id=?,relative_path=?,absolute_path=?,file_size_bytes=?,modified_at_ms=?,inode=?,device=?,scanned_at_ms=?,
+                content_fingerprint=CASE WHEN ?='1' THEN NULL ELSE content_fingerprint END WHERE id=?
+        """,[file.root.clone(),file.relative.clone(),file.path.clone(),"${file.size}","${file.modified}",file.inode.clone(),file.device.clone(),"$now",wire.bit(change.changed),id.clone()])?
+        if change.moved {
+            conn.run("""
+                UPDATE catalog_item_origins SET root_id=?,relative_path=?
+                WHERE item_id IN (SELECT item_id FROM catalog_item_sources WHERE source_id=?)
+            """,[file.root.clone(),file.relative.clone(),id.clone()])?
+        }
+    }
+    if change.write {
+        conn.run("""
+            INSERT INTO media_source_availability(source_id,is_available,last_seen_at_ms,updated_at_ms)
+            VALUES(?,1,?,?) ON CONFLICT(source_id) DO UPDATE SET is_available=1,last_seen_at_ms=excluded.last_seen_at_ms,
+            updated_at_ms=excluded.updated_at_ms,missing_since_ms=NULL
+        """,[id.clone(),"$now","$now"])?
+    }
+    if change.probe { enqueue(conn,run_id,.Probe,id,now)? }
+}
+
+priv fn owns(conn: db.Connection, job: db.Row) -> bool needs { db.Native } fails { wire.Error } {
+    conn.exists("SELECT 1 FROM scan_jobs WHERE id=? AND status='running' AND locked_by=?",[job.get("id"),job.get("locked_by")])?
+}
+
+priv fn record_check(conn: db.Connection, root: Observation, now: i64, manual: bool) needs { db.Native } fails { wire.Error } {
+    let available = root.reason.is_empty()
+    if manual || root.changed {
+        conn.run("""
+            UPDATE library_root_states SET is_available=?1,unavailable_reason=nullif(?2,''),
+            last_seen_at_ms=CASE WHEN ?1='1' THEN ?3 ELSE last_seen_at_ms END, updated_at_ms=?3 WHERE root_id=?4
+        """,[wire.bit(available),root.reason.clone(),"$now",root.root.clone()])?
+    }
+    if !manual {
+        let ok = available && root.blocked.is_empty()
+        conn.run("""
+            UPDATE library_root_states SET last_check_at_ms=?1,
+              last_successful_check_at_ms=CASE WHEN ?2='1' THEN ?1 ELSE last_successful_check_at_ms END WHERE root_id=?3
+        """,["$now",wire.bit(ok),root.root.clone()])?
+    }
+}
+
+priv fn apply_plan(conn: db.Connection, library_id: str, plan: Plan, job: db.Row, now: i64, limit:ScanBudget) -> bool needs { net.Http,db.Native, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    let budget = limit
+    let manual = job.has("run_id")
+    conn.begin()?
+    errdefer conn.rollback()
+    check_budget(mut budget)?
+    if job.has("lease_owner") && !conn.exists("""
+        SELECT 1 FROM jobs WHERE id=? AND state='running' AND lease_owner=?
+        """,[job.get("id"),job.get("lease_owner")])? { fail wire.conflict("Library check lease lost") }
+    if manual && !owns(conn,job)? { fail wire.conflict("Discovery lease lost") }
+    if !conn.exists("SELECT 1 FROM libraries WHERE id=? AND scan_revision=? AND is_enabled",[library_id.clone(),"${plan.revision}"])? {
+        conn.rollback()
+        return false
+    }
+    if !manual && active_scan(conn,library_id)? {
+        conn.rollback()
+        return true
+    }
+    for root in plan.observations { record_check(conn,root,now,manual)? }
+    if !manual && !plan.changed {
+        check_budget(mut budget)?
+        conn.commit()?
+        return true
+    }
+    conn.run("UPDATE libraries SET scan_revision=scan_revision+1 WHERE id=?", [library_id.clone()])?
+    let run_id = if manual { job.get("run_id") } else { new_run(conn,library_id,"incremental","scheduled",now)? }
+    if !manual {
+        conn.run("""
+            INSERT INTO scan_jobs(id,run_id,dedupe_key,operation,status,attempts,available_at_ms,started_at_ms,finished_at_ms)
+            VALUES(?1,?2,?3,'discover','succeeded',1,?4,?4,?4)
+        """,[db.uuid()?,run_id.clone(),"discover:$library_id","$now"])?
+    }
+    for change in plan.changes {
+        check_budget(mut budget)?
+        write_change(conn,library_id,run_id,change,now)?
+    }
+    let missing: Vec<str> = []
+    let stats = plan.stats
+    stats.missing = 0
+    for source in plan.missing {
+        check_budget(mut budget)?
+        if still_missing(source.file.path) {
+            missing.push(source.id.clone())
+            if !source.unavailable { stats.missing += 1 }
+        }
+    }
+    purge_sources(conn,missing,now)?
+    conn.run("UPDATE scan_runs SET incomplete_folders=?,stats_json=? WHERE id=? AND stats_json IS NULL",
+        ["${plan.incomplete}",std.json.encode(stats),run_id.clone()])?
+    if !manual { settle(conn,run_id,now)? }
+    for root in plan.observations {
+        if !same_root(root) { conn.rollback(); return false }
+    }
+    check_budget(mut budget)?
+    conn.commit()?
+    true
+}
+
+priv fn reconcile(conn: db.Connection, library_id: str, job: db.Row, now: i64, limit:ScanBudget) needs { net.Http,db.Native, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { wire.Error } {
+    let budget = limit
+    let manual = job.has("run_id")
+    let full = false
+    if manual {
+        let run = conn.one("SELECT mode,stats_json FROM scan_runs WHERE id=?", [job.get("run_id")])?
+        if run.has("stats_json") { return }
+        full = run.get("mode") == "full"
+    }
+    for _ in 0..2u64 {
+        check_budget(mut budget)?
+        let plan = prepare(conn,library_id,manual,full,limit)?
+        if apply_plan(conn,library_id,plan,job,now,limit)? { return }
+    }
+    fail wire.conflict("Library changed during discovery")
+}

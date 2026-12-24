@@ -1,0 +1,346 @@
+namespace qa
+
+priv const GRID_TITLES:str = ".media-grid .media-card-title"
+priv const SEARCH_BOX:str = "internal:role=textbox[name=\"Search your libraries\"s]"
+
+priv fn next_page_rule(endpoint:str, forbidden:bool) -> pw.Rule {
+    pw.Rule {prefix:"/api/v1/$endpoint?",contains:"cursor=",action:if forbidden { "reply" } else { "abort" },code:403}
+}
+
+priv fn many_libraries(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    let _ = register(mut d,lab)?
+    let first = ""
+    let last = ""
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.begin()?
+        errdefer conn.rollback()
+        for i in 100..357u64 {
+            let id = uuid()?
+            if i == 100 { first = id.clone() }
+            if i == 356 { last = id.clone() }
+            conn.run("INSERT INTO libraries(id,name,slug) VALUES(?,?,?)",[id.clone(),"Archive $i","archive-$i"])?
+            conn.run("INSERT INTO library_profiles(library_id,kind) VALUES(?,'movies')",[id])?
+        }
+        conn.commit()?
+    }
+    let page = logged_browser(mut d,lab)?
+    let start = "/api/v1/libraries/$first/roots"
+    let end = "/api/v1/libraries/$last/roots"
+    let first_card = pw.has(pw.role("article",""),pw.text("Archive 100"))
+    let last_card = pw.has(pw.role("article",""),pw.text("Archive 356"))
+    d.trace(page)?
+    d.routes(page,[pw.Rule {exact:start.clone(),method:"GET",count:1,code:503,action:"reply",text:r#"{"message":"Folder list unavailable"}"#}])?
+    web_route(mut d,lab,page,"/admin")?
+    d.visible(page,within(first_card,pw.role("alert","")))?
+    d.click(page,within(first_card,pw.button("Retry")))?
+    d.visible(page,within(first_card,pw.button("Choose folder…")))?
+    d.observed(page,"requestFinished","GET",start,2)?
+    d.activate(page,"Next libraries")?
+    d.hidden(page,first_card)?
+    check(d.times(page,"request","GET",end) == 0,"Requested roots for a library outside the visible pages.")?
+    d.activate(page,"Previous libraries")?
+    d.visible(page,first_card)?
+    check(d.times(page,"request","GET",start) == 2,"Evicted a folder list while it was still visible.")?
+    d.enter(page,"Filter libraries","aRchive 356")?
+    d.observed(page,"requestFinished","GET",end,1)?
+    d.visible(page,within(last_card,pw.button("Choose folder…")))?
+    d.exact_count(page,pw.role("article",""),1)?
+    d.enter(page,"Filter libraries","")?
+    d.visible(page,first_card)?
+    d.hidden(page,last_card)?
+    check(d.times(page,"request","GET","/roots") < 100,"Paging downloaded the whole catalog of folders.")?
+    d.close(page.context)?
+}
+
+priv fn browser_library(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Fs,std.sys.Random } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Zulu (2020).mp4"])?
+    let film = item_id(mut d,lab,token,movies,"Zulu")?
+    let _ = api(mut d,lab,token,"PATCH","/items/$film/metadata",r#"{"genres":["Mystery"],"communityRating":8}"#)?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        for i in 0..150 {
+            conn.run("INSERT INTO catalog_items(id,library_id,kind,title,sort_title,added_at_ms,updated_at_ms) VALUES(?,?,'movie',?,?,1,1)",
+                [uuid()?,movies.id.clone(),"Film $i","film $i"])?
+        }
+    }
+    let p = logged_browser(mut d,lab)?
+    let gone = uuid()?
+    d.routes(p,[mock_code("/api/v1/libraries",503)])?
+    web_route(mut d,lab,p,"/library/$gone")?
+    d.visible(p,pw.text("Couldn’t load your libraries"))?
+    d.exact_count(p,GRID_TITLES,0)?
+    d.routes(p,[pw.Rule {exact:"/api/v1/libraries",method:"GET",action:"reply",text:"[{}]"}])?
+    d.reload(p)?
+    d.visible(p,pw.text("Couldn’t load your libraries"))?
+    d.exact_count(p,GRID_TITLES,0)?
+    d.routes(p,[])?
+    d.activate(p,"Try again")?
+    d.url_contains(p,"/library/${movies.id}")?
+    d.exact_count(p,GRID_TITLES,50)?
+    d.routes(p,[pw.Rule {prefix:"/api/v1/items?",action:"reply",text:r#"{"items":[{}],"nextCursor":null}"#}])?
+    d.reload(p)?
+    d.visible(p,pw.text("Couldn’t load this library"))?
+    d.exact_count(p,GRID_TITLES,0)?
+    d.routes(p,[])?
+    d.activate(p,"Try again")?
+    d.exact_count(p,GRID_TITLES,50)?
+    d.routes(p,[next_page_rule("items",false)])?
+    web_route(mut d,lab,p,"/library")?
+    d.url_contains(p,"/library/${movies.id}")?
+    d.exact_count(p,GRID_TITLES,50)?
+    d.enabled(p,pw.button("Reset"),false)?
+    d.press(p,"internal:role=combobox[name=/Genre/]","Enter")?
+    d.click(p,pw.role("option","Mystery"))?
+    d.text_list(p,GRID_TITLES,["Zulu"])?
+    let sort = "internal:role=combobox[name=/Sort by/]"
+    d.press(p,sort,"Enter")?
+    d.focused(p,pw.role("option","Title"))?
+    d.key(p,"End")?
+    d.focused(p,pw.role("option","Rating"))?
+    d.key(p,"Enter")?
+    d.text_is(p,sort,"Rating")?
+    d.visible(p,pw.text("2020 · ★ 8.0"))?
+    let unwatched = pw.role("checkbox","Unwatched")
+    d.press(p,unwatched,"Space")?
+    d.reload(p)?
+    d.text_list(p,GRID_TITLES,["Zulu"])?
+    d.text_is(p,sort,"Rating")?
+    check(d.checked(p,unwatched)?,"Lost library filters after reload.")?
+    d.press(p,unwatched,"Space")?
+    d.hover(p,pw.first(GRID_TITLES))?
+    d.activate(p,"Mark Zulu as watched")?
+    d.enabled(p,pw.button("Mark Zulu as unwatched"),true)?
+    d.press(p,unwatched,"Space")?
+    d.visible(p,pw.text("No matching titles"))?
+    d.press(p,unwatched,"Space")?
+    d.hover(p,pw.first(GRID_TITLES))?
+    d.activate(p,"Mark Zulu as unwatched")?
+    d.enabled(p,pw.button("Mark Zulu as watched"),true)?
+    d.press(p,unwatched,"Space")?
+    d.text_list(p,GRID_TITLES,["Zulu"])?
+    d.click(p,"internal:role=combobox[name=/Availability/]")?
+    d.click(p,pw.role("option","Unavailable"))?
+    d.activate(p,"Clear filters")?
+    d.text_is(p,pw.first(GRID_TITLES),"Zulu")?
+    d.text_is(p,sort,"Rating")?
+    d.activate(p,"Reset")?
+    d.enabled(p,pw.button("Reset"),false)?
+    d.text_is(p,pw.first(GRID_TITLES),"Film 0")?
+    d.scroll_end(p,GRID_TITLES)?
+    d.visible(p,pw.button("Try again"))?
+    d.exact_count(p,GRID_TITLES,50)?
+    d.routes(p,[next_page_rule("items",true)])?
+    d.activate(p,"Try again")?
+    d.exact_count(p,GRID_TITLES,0)?
+    d.routes(p,[])?
+    d.activate(p,"Try again")?
+    for n in [100i64,150,151] {
+        d.exact_count(p,GRID_TITLES,n)?
+        if n < 151 { d.scroll_end(p,GRID_TITLES)? }
+    }
+    d.click(p,pw.last(GRID_TITLES))?
+    d.url_contains(p,"/item/$film")?
+    d.visible(p,pw.role("heading","Zulu"))?
+    d.exact_count(p,pw.button("Play Film 0"),0)?
+    d.back(p)?
+    d.text_is(p,pw.last(GRID_TITLES),"Zulu")?
+    d.in_view(p,pw.last(GRID_TITLES))?
+    d.routes(p,[next_page_rule("items",false)])?
+    for action in ["watched","unwatched"] {
+        let next = if action == "watched" { "unwatched" } else { "watched" }
+        d.press(p,pw.button("Mark Zulu as $action"),"Enter")?
+        d.enabled(p,pw.button("Mark Zulu as $next"),true)?
+        d.focused(p,pw.button("Mark Zulu as $next"))?
+        d.exact_count(p,GRID_TITLES,151)?
+        d.in_view(p,pw.last(GRID_TITLES))?
+    }
+    d.force_click(p,pw.button("Play Zulu"))?
+    playing(mut d,p)?
+    pause_video(mut d,p)?
+    d.routes(p,[next_page_rule("items",false),pw.Rule {prefix:"/api/v1/playback/sessions/",suffix:"/finish"}])?
+    back_to_library(mut d,p)?
+    let final_save = d.hold_request(p,"")?
+    d.exact_count(p,GRID_TITLES,151)?
+    d.in_view(p,pw.last(GRID_TITLES))?
+    watch(mut d,lab,token,film,0,true)?
+    d.release(final_save)?
+    d.enabled(p,pw.button("Mark Zulu as unwatched"),true)?
+    d.in_view(p,pw.last(GRID_TITLES))?
+    d.close(p.context)?
+}
+
+priv fn browser_search(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Fs,std.sys.Random } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let titles:Vec<str> = []
+    let files:Vec<str> = []
+    let first_page:Vec<str> = []
+    for i in 1..66 {
+        let title = if i < 10 { "Film 0$i" } else { "Film $i" }
+        titles.push(title.clone())
+        if i <= 50 { first_page.push(title.clone()) }
+        files.push("$title.mp4")
+    }
+    let _ = library(mut d,lab,token,"movies",files)?
+    let p = logged_browser(mut d,lab)?
+    d.click(p,OPEN_SEARCH)?
+    d.routes(p,[next_page_rule("search",false)])?
+    d.fill(p,SEARCH_BOX,"Film")?
+    d.exact_count(p,GRID_TITLES,50)?
+    d.scroll_end(p,GRID_TITLES)?
+    d.visible(p,pw.button("Try again"))?
+    d.text_list(p,GRID_TITLES,first_page)?
+    d.text_is(p,".results-summary","50+ results")?
+    d.routes(p,[pw.Rule {prefix:"/api/v1/search?",contains:"cursor=",count:1}])?
+    d.activate(p,"Try again")?
+    let pending = d.hold_request(p,"")?
+    let second = d.forward(pending)?
+    second.require(200)?
+    d.hidden(p,pw.button("Try again"))?
+    d.fulfill(pending,second,wire.overlay(second.text()?,r#"{"nextCursor":false}"#))?
+    d.visible(p,pw.button("Try again"))?
+    d.text_list(p,GRID_TITLES,first_page)?
+    d.text_is(p,".results-summary","50+ results")?
+    d.routes(p,[])?
+    d.activate(p,"Try again")?
+    d.text_list(p,GRID_TITLES,titles)?
+    d.text_is(p,".results-summary","65 results")?
+    d.scroll_end(p,GRID_TITLES)?
+    d.click(p,pw.last(GRID_TITLES))?
+    d.url_contains(p,"/item/")?
+    d.back(p)?
+    d.has_value(p,SEARCH_BOX,"Film")?
+    d.in_view(p,pw.last(GRID_TITLES))?
+    d.text_list(p,GRID_TITLES,titles)?
+    d.fill(p,SEARCH_BOX,"Film 65")?
+    d.text_list(p,GRID_TITLES,["Film 65"])?
+    d.activate(p,"Clear search")?
+    d.exact_count(p,GRID_TITLES,0)?
+    d.close(p.context)?
+}
+
+priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Fs,std.sys.Random } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movie = film(mut d,lab,token)?
+    let session = play(mut d,lab,token,movie)?
+    let p = open_browser(mut d,lab,lab.config.project)?
+    d.clock(p)?
+    sign_in(mut d,p,ADMIN,false)?
+    d.click(p,pw.link("Server health"))?
+    let active = pw.role("region","Active playback")
+    d.contains(p,active,"Film")?
+    let health = "/api/v1/admin/health"
+    d.routes(p,[mock_code(health,200)])?
+    d.activate(p,"Refresh")?
+    d.contains(p,pw.role("status",""),"unavailable")?
+    d.exact_count(p,active,0)?
+    d.routes(p,[])?
+    d.activate(p,"Refresh")?
+    d.contains(p,active,"Film")?
+    d.routes(p,[mock_code(health,503)])?
+    d.advance(p,15001,false)?
+    d.contains(p,pw.role("status",""),"unavailable")?
+    d.exact_count(p,active,0)?
+    stop_playback(mut d,lab,token,session)?
+    d.routes(p,[])?
+    d.activate(p,"Refresh")?
+    d.visible(p,active)?
+    d.lacks(p,active,"Film")?
+    d.click(p,pw.link("View job log"))?
+    let all = pw.role("tab","All 1")
+    let failed = pw.role("tab","Failed 0")
+    let run = pw.first(".job-run-toggle")
+    d.visible(p,run)?
+    d.press(p,all,"ArrowRight")?
+    d.focused(p,pw.role("tab","Active 0"))?
+    d.key(p,"ArrowRight")?
+    d.focused(p,failed)?
+    d.attribute_is(p,failed,"aria-selected","true")?
+    d.hidden(p,run)?
+    d.key(p,"Home")?
+    d.focused(p,all)?
+    d.click(p,run)?
+    d.visible(p,pw.first(".job-detail"))?
+    d.click(p,run)?
+    d.hidden(p,pw.first(".job-detail"))?
+    let jobs = get(mut d,lab,token,"/admin/jobs?limit=100")?
+    let future = wire.overlay(at(jobs,"0"),r#"{"operation":"future-operation","futureField":17}"#)
+    d.routes(p,[pw.Rule {prefix:"/api/v1/admin/jobs",code:200,action:"reply",text:wire.array([future])}])?
+    d.activate(p,"Refresh")?
+    d.visible(p,within(".job-table",pw.text("1 job")))?
+    d.click(p,run)?
+    d.visible(p,pw.text("future-operation"))?
+    d.click(p,run)?
+    d.routes(p,[pw.Rule {prefix:"/api/v1/admin/jobs",code:200,action:"reply",text:"[{}]"}])?
+    d.activate(p,"Refresh")?
+    d.visible(p,pw.text("Couldn’t load the job log"))?
+    d.exact_count(p,run,0)?
+    d.routes(p,[])?
+    d.activate(p,"Refresh")?
+    d.visible(p,run)?
+    d.click(p,pw.link("Home"))?
+    d.exact_count(p,active,0)?
+    d.trace(p)?
+    d.advance(p,30001,false)?
+    check(d.times(p,"request","GET",health) == 0,"Health still refreshed on Home.")?
+    d.close(p.context)?
+}
+
+priv fn web_tab(mut d:pw.Driver, lab:Lab, p:pw.Page, path:str) -> pw.Page needs { std.sys.Clock } fails { wire.Error } {
+    let tab = d.tab(p.context)?
+    web_route(mut d,lab,tab,path)?
+    tab
+}
+
+priv fn browser_availability(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Fs,std.sys.Random } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4"])?
+    let movie = item_id(mut d,lab,token,movies,"Film")?
+    let other = std.path.join(lab.config.root,"other")
+    let _ = copy_fixture(other,"Other.mp4","playback.mp4")?
+    let _ = post(mut d,lab,token,"/libraries/${movies.id}/roots","""
+        {"id":"${uuid()?}","libraryId":"${movies.id}","path":${wire.quote(other)},"priority":1}
+        """)?
+    let p = logged_browser(mut d,lab)?
+    web_route(mut d,lab,p,"/admin")?
+    let card = containing(pw.role("article",""),"movies")
+    let scan = within(card,pw.button("Scan"))
+    let offline = "${movies.path}-offline"
+    d.visible(p,within(card,pw.text(absolute(movies.path)?)))?
+    move_path(movies.path,offline)?
+    d.click(p,scan)?
+    let status = within(card,pw.role("status",""))
+    d.contains(p,status,"1 folder unavailable")?
+    d.reload(p)?
+    let affected = within(card,containing(".folder-row",movies.id))
+    d.contains(p,affected,"Unavailable")?
+    d.lacks(p,within(card,containing(".folder-row","other")),"Unavailable")?
+    host.ensure_dir(movies.path)?
+    d.click(p,scan)?
+    d.contains(p,affected,"appears empty")?
+    let health = web_tab(mut d,lab,p,"/admin/health")?
+    let folders = pw.role("region","Library folders")
+    d.contains(health,folders,"appears empty")?
+    let details = web_tab(mut d,lab,p,"/item/$movie")?
+    d.visible(details,pw.button("Check again"))?
+    let player = web_tab(mut d,lab,p,"/library/${movies.id}")?
+    d.force_click(player,pw.first(pw.button("Play Film")))?
+    d.visible(player,"internal:text=/media is unavailable/i")?
+    d.lacks(player,"body",movies.path)?
+    host.remove_temp(movies.path) ?? { fail wire.bad("Could not remove empty test directory.") }
+    move_path(offline,movies.path)?
+    d.click(p,scan)?
+    d.text_is(p,status,"Scan finished.")?
+    d.lacks(p,affected,"Unavailable")?
+    d.activate(health,"Refresh")?
+    d.lacks(health,folders,"appears empty")?
+    d.exact_count(health,within(folders,pw.text("Available")),2)?
+    d.activate(details,"Check again")?
+    d.visible(details,pw.button("Play"))?
+    d.activate(player,"Try again")?
+    playing(mut d,player)?
+    d.close(p.context)?
+}

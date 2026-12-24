@@ -1,0 +1,137 @@
+namespace qa
+
+// Use a stream socket when the test owns HTTP framing, pauses halfway through a
+// request body or needs to observe a WebSocket close frame.
+priv struct Socket {
+    fd:std.os.Fd
+    data:std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn authority(lab:Lab) -> str fails { wire.Error } {
+    let host = lab.origin.strip_suffix("/") ?? { fail wire.bad("Invalid server origin.") }
+    host.strip_prefix("http://") ?? { fail wire.bad("Expected HTTP loopback origin.") }
+}
+
+priv fn tcp(port:u16) -> Socket needs { std.sys.Net } fails { wire.Error } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port),std.sys.poll_timespec(.Some(5000000000))) ?? { fail wire.internal("Cannot connect to port $port.") }
+    Socket {fd:move fd}
+}
+
+priv fn socket(lab:Lab) -> Socket needs { std.sys.Net } fails { wire.Error } {
+    let target = authority(lab)?
+    let parts = target.rsplit_once(":") ?? { fail wire.bad("Missing server port.") }
+    let port = std.num.parse_u64(parts.after) ?? { fail wire.bad("Invalid server port.") }
+    tcp(port.to_u16())?
+}
+
+priv fn disconnect(move stream:Socket) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move stream.fd)
+}
+
+priv fn transmit(stream:Socket, bytes:[u8]) needs { std.sys.Net } fails { wire.Error } {
+    std.sys.Net.send(stream.fd,bytes) ?? { fail wire.bad("Socket closed while sending data.") }
+}
+
+priv fn readable(fd:std.os.Fd, until:u64) needs { std.sys.Clock,std.sys.Poll } fails { wire.Error } {
+    let poller = std.sys.Poll.open() ?? { fail wire.internal("Cannot open a readiness poller.") }
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller,fd.borrow(),std.sys.Token {raw:1},std.sys.Interest.of(.Readable)) ?? { fail wire.internal("Cannot watch the test socket.") }
+    let result:Vec<std.sys.PollEvent> = []
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { fail wire.bad("Timed out waiting for a test socket.") }
+        let count = std.sys.Poll.wait(mut poller,mut result,.Some(until-now)) ?? { fail wire.internal("Cannot wait for the test socket.") }
+        if count > 0 { return }
+    }
+}
+
+priv fn receive(mut stream:Socket, until:u64) -> bool needs { std.sys.Clock,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    readable(stream.fd,until)?
+    if stream.data.len() > 4194304 { fail wire.bad("Response exceeded the test socket limit.") }
+    let n = std.sys.Net.recv(stream.fd,mut stream.data) ?? { fail wire.internal("Cannot read from the test socket.") }
+    n != 0
+}
+
+priv fn ensure_bytes(mut stream:Socket, count:u64, until:u64) needs { std.sys.Clock,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    while stream.data.len() < count {
+        if !receive(mut stream,until)? { fail wire.bad("Socket closed before sending $count bytes.") }
+    }
+}
+
+priv fn read_through(mut stream:Socket, delimiter:str, until:u64) -> str needs { std.sys.Clock,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    loop {
+        let offset = std.bytes.find(stream.data.view_of(),0,stream.data.len(),delimiter)
+        if offset < stream.data.len() {
+            let count = offset+delimiter.len()
+            let text = std.text.from_utf8_slice(stream.data.view_range(0,count)) ?? { fail wire.bad("Non-text HTTP message.") }
+            stream.data.consume(count)
+            return text
+        }
+        if !receive(mut stream,until)? { fail wire.bad("Socket closed before completing the response.") }
+    }
+}
+
+priv fn events(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Clock,std.sys.Random,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let viewer = id_of(get(mut d,lab,token,"/auth/me")?)?
+    let first = 0i64
+    let final = 0i64
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        let sql = "INSERT INTO server_event_log(created_at_ms,topic,user_id,payload_json) VALUES(?,?,nullif(?,''),?) RETURNING id"
+        let now = "${std.sys.Clock.wall().ns/1000000}"
+        first = conn.one(sql,[now.clone(),"catalog.changed","",r#"{"order":1}"#])?.int("id")
+        let _ = conn.one(sql,[now.clone(),"private.changed",uuid()?,r#"{"secret":true}"#])?
+        final = conn.one(sql,[now.clone(),"session.changed",viewer,r#"{"order":2}"#])?.int("id")
+    }
+    {
+        let stream = socket(lab)?
+        defer disconnect(move stream)
+        transmit(stream,"GET /api/v1/events?after=$first HTTP/1.1\r\nHost: ${authority(lab)?}\r\nAuthorization: Bearer $token\r\n\r\n")?
+        let end = pw.deadline(pw.TIMEOUT)
+        let headers = read_through(mut stream,"\r\n\r\n",end)?
+        check(headers.contains("text/event-stream"),"No event stream.")?
+        let chunk = read_through(mut stream,"\n\n",end)?
+        check(chunk.contains("id: $final\nevent: session.changed\ndata: {\"order\":2}") && !chunk.contains("secret") && !chunk.contains("\"order\":1"),
+            "The event cursor or viewer filter was not applied.")?
+    }
+    let _ = status(mut d,lab,token,"GET","/events?after=-1","",400)?
+    d.fetch(lab.http,pw.Request {url:"${lab.origin}health/ready"})?.require(200)?
+}
+
+priv fn from_peer(mut d:pw.Driver, lab:Lab, path:str, peer:str) -> pw.Response needs { std.sys.Clock } fails { wire.Error } {
+    d.fetch(lab.http,pw.Request {url:"${lab.origin}$path",headers:[pw.header("X-Forwarded-For",peer)]})?
+}
+
+priv const HELD_PEER:str = "192.0.2.30"
+
+priv fn hold_login(mut d:pw.Driver, lab:Lab, body:str) -> Socket needs { std.sys.Clock,std.sys.Net } fails { wire.Error } {
+    let stream = socket(lab)?
+    errdefer disconnect(move stream)
+    let peer = HELD_PEER
+    let prefix = "POST /api/v1/auth/login HTTP/1.1\r\nHost: ${authority(lab)?}\r\nX-Forwarded-For: $peer\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n"
+    transmit(stream,"$prefix${body[0..1]}")?
+    let until = pw.deadline(pw.TIMEOUT)
+    while from_peer(mut d,lab,"health/live",peer)?.status != 429 { pending(until,"the held body to reserve a slot")? }
+    move stream
+}
+
+priv fn held_body(mut d:pw.Driver, mut lab:Lab, valid:bool) needs { std.sys.Process, std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    let _ = register(mut d,lab)?
+    let body = if valid { credentials(ADMIN,uuid()?) } else { "{}" }
+    let stream = hold_login(mut d,lab,body)?
+    defer disconnect(move stream)
+    let peer = HELD_PEER
+    advance(mut lab,60001)?
+    for path in ["health/live","api/v1/auth/login"] {
+        let response = from_peer(mut d,lab,path,peer)?
+        response.require(429)?
+        check(response.header("Retry-After") == "1","Overload omitted the retry hint.")?
+    }
+    from_peer(mut d,lab,"health/live","192.0.2.31")?.require(200)?
+    transmit(stream,body[1..body.len()])?
+    let header = read_through(mut stream,"\r\n\r\n",pw.deadline(pw.TIMEOUT))?
+    check(header.starts_with(if valid { "HTTP/1.1 200" } else { "HTTP/1.1 400" }),"Wrong status for held body.")?
+    from_peer(mut d,lab,"health/live",peer)?.require(200)?
+}

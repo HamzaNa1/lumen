@@ -1,0 +1,145 @@
+namespace qa
+
+priv struct Measurements {
+    samples:Vec<str> = []
+    requests:Vec<str> = []
+}
+
+priv fn sample_times(mut report:Measurements, edge:Listener, start:i64, played:i64, timeline:str, marks:Vec<str>) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
+    let fields:Vec<str> = []
+    for mark in marks {
+        let at = if mark == "playing" { played } else { wire.integer(found(timeline,"kind",mark)?,"atMs") }
+        check(at >= start,"$mark happened before the action.")?
+        fields.push("${wire.quote(mark)}:${at-start}")
+    }
+    let ranges:Vec<str> = []
+    for request in wire.elements(wire.field(snapshot(edge)?,"requests")) {
+        let at = wire.integer(request,"atMs")
+        let bytes = wire.text(request,"range")
+        if at >= start && at <= played && !bytes.is_empty() {
+            ranges.push("{\"atMs\":${at-start},\"range\":${wire.quote(bytes)}}")
+        }
+    }
+    report.samples.push("{${std.text.join(fields,",")}}")
+    report.requests.push(wire.array(ranges))
+}
+
+priv fn make_clip(path:str, size:str, fps:i64, bitrate:str, seconds:i64, preset:str) needs { std.sys.Process } fails { wire.Error } {
+    host.run(["ffmpeg","-v","error","-nostdin","-n","-f","lavfi","-i","testsrc2=size=$size:rate=$fps",
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000","-t","$seconds","-c:v","libx264","-preset",preset.clone(),
+        "-b:v",bitrate.clone(),"-g","${fps*2}","-c:a","aac","-b:a","192k",path.clone()])?
+}
+
+priv fn benchmark_library(mut d:pw.Driver, lab:Lab, token:str, episodes:bool, rounds:i64, media_path:str) -> (str,f64) needs { std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Fs } fails { wire.Error } {
+    let lib = new_library(lab,if episodes { "shows" } else { "movies" })?
+    let src = media_path.clone()
+    if src.is_empty() {
+        src = std.path.join(lab.config.root,"clip.mkv")
+        make_clip(src,"1920x1080",24,if episodes { "8M" } else { "6M" },if episodes { 90 } else { 600 },if episodes { "veryfast" } else { "ultrafast" })?
+    }
+    check(host.file(src),"Missing benchmark media.")?
+    let raw = host.capture(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",src.clone()])?
+    let duration = std.num.parse_f64(raw.trim()) ?? { fail wire.bad("Invalid clip duration.") }
+    check(duration.is_finite() && duration > 3.0 && duration < 604800.0,"Use a clip longer than three seconds.")?
+    let ext = (src.rsplit_once(".") ?? { fail wire.bad("Supply a file with an extension.") }).after
+    check(!ext.contains("/") && !ext.contains("\\") && ext.len() <= 16,"Invalid media extension.")?
+    if episodes {
+        let folder = std.path.join(lib.path,"Show/Season 1")
+        host.ensure_dir(folder)?
+        for n in 1..rounds+2 {
+            let code = if n < 10 { "0$n" } else { "$n" }
+            host.copy_file(src,std.path.join(folder,"Show S01E$code.$ext"))?
+        }
+    } else { host.copy_file(src,std.path.join(lib.path,"Movie.$ext"))? }
+    create_library(mut d,lab,token,lib,lib.name)?
+    let _ = scan(mut d,lab,token,lib)?
+    (id_of(only(items(mut d,lab,token,lib)?)?)?,duration)
+}
+
+priv fn mpv_playing(mut d:pw.Driver, app:pw.Desktop, target:i64) -> i64 needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(60000)
+    loop {
+        if (mpv_number(mut d,app,"time-pos") ?? -1.0) >= target.to_f64() &&
+            (mpv_property(mut d,app,"seeking") ?? "") == "false" && (mpv_property(mut d,app,"pause") ?? "") == "false" {
+            return std.sys.Clock.wall().ns/1000000
+        }
+        pending(until,"MPV to play at or beyond $target seconds")?
+    }
+}
+
+priv fn startup_round(mut d:pw.Driver, lab:Lab, app:pw.Desktop, token:str, id:str, position:i64) -> i64 needs { std.sys.Clock } fails { wire.Error } {
+    let p = app.main
+    let _ = d.ipc(p,"player","stop",[])?
+    let _ = wait_player(mut d,p,"null")?
+    watch(mut d,lab,token,id,position,false)?
+    visit(mut d,p,"/item/$id")?
+    d.visible(p,"internal:role=button[name=/^Resume from/]")?
+    d.requested_at(p,pw.dom("[data-act='play'][data-id='$id']").method("click",[]))?
+}
+
+priv fn next_round(mut d:pw.Driver, app:pw.Desktop) -> i64 needs { std.sys.Clock } fails { wire.Error } {
+    let p = app.main
+    mpv_after(mut d,app,2.0)?
+    let current = player(mut d,p)?
+    let session = wire.text(current,"sessionId")
+    let target = (number(current,"durationSeconds")*0.95).to_i64()
+    command_player(mut d,p,session,"pause","true")?
+    command_player(mut d,p,session,"seek","$target")?
+    let _ = wait_timeline(mut d,p,r#"{"kind":"preload_finished"}"#)?
+    let panel = overlay_page(mut d,app)?
+    d.visible(panel,pw.button("Next episode"))?
+    d.requested_at(panel,pw.dom("[aria-label='Next episode']").method("click",[]))?
+}
+
+priv fn benchmark(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Fs,std.sys.Env,std.sys.Net,std.sys.Poll,std.sys.Stdio } fails { wire.Error } {
+    let episodes = name == "bench-next-episode"
+    let prefix = if episodes { "LUMEN_NEXT_EPISODE" } else { "LUMEN_STARTUP" }
+    let rounds = metrics.count("${prefix}_ROUNDS",8,1,98)?
+    let rtt = metrics.count("${prefix}_RTT_MS",if episodes { 0 } else { 80 },0,60000)?
+    let mbps = metrics.parameter("${prefix}_MBPS",if episodes { 0.0 } else { 50.0 },0.0,100000.0)?
+    let share = if episodes { 0.0 } else { metrics.parameter("LUMEN_STARTUP_RESUME",0.6,0.0,1.0)? }
+    let token = register(mut d,lab)?
+    let (id,duration) = benchmark_library(mut d,lab,token,episodes,rounds,host.env("${prefix}_MEDIA"))?
+    let position = (duration*share).to_i64()
+    if !episodes { check(position > 0 && !wire.complete(position*1000,(duration*1000.0).to_i64()),"Choose a resume position before the completion threshold.")? }
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    network(edge,"{\"rttMs\":$rtt,\"kbps\":${(mbps*1000.0).round().to_i64()}}")?
+    let app = mpv_app(mut d,lab)?
+    errdefer save_trace(mut d,app,lab)
+    let p = app.main
+    sign_in_at(mut d,p,edge.origin,ADMIN)?
+    connected(mut d,p)?
+    let last = ""
+    if episodes {
+        visit(mut d,p,"/show/$id")?
+        d.force_click(p,pw.first("internal:role=button[name=/^Play (Show S01E01|Episode 1)$/]"))?
+        last = wire.text(wait_player(mut d,p,r#"{"paused":false}"#)?,"itemId")
+    }
+    let marks:Vec<str> = ["playing","playback_start","session_started","player_ready","media_delivery","playback_ready"]
+    let measurements = Measurements {}
+    for _ in 0..rounds {
+        network(edge,r#"{"reset":true}"#)?
+        let requested = if episodes { next_round(mut d,app)? } else { startup_round(mut d,lab,app,token,id,position)? }
+        let until = pw.deadline(60000)
+        loop {
+            let state = player(mut d,p)?
+            let item = wire.text(state,"itemId")
+            if wire.uuid(item) && !wire.flag(state,"paused") && (if episodes { item != last } else { item == id }) {
+                last = item.clone()
+                break
+            }
+            pending(until,"playing the requested item")?
+        }
+        let playing_at = mpv_playing(mut d,app,position)?
+        sample_times(mut measurements,edge,requested,playing_at,d.ipc(p,"player","timeline",[])?,marks)?
+    }
+    let _ = d.ipc(p,"player","stop",[])?
+    d.quit(app)?
+    let result = """
+        {"platform":"${metrics.platform()}","rttMs":$rtt,"megabitsPerSecond":$mbps,"resumeShare":$share,
+        "durationSeconds":$duration,"summary":${metrics.summary(measurements.samples,marks)?},
+        "samples":${wire.array(measurements.samples)},"requests":${wire.array(measurements.requests)}}
+        """
+    metrics.report(host.env("${prefix}_OUTPUT"),result)?
+}

@@ -1,0 +1,91 @@
+namespace video
+
+priv extern service Com {
+    @indirect fn release(fp: u64, obj: u64) -> u32
+    @indirect fn resource(fp: u64, texture: u64, @ptr iid: [u32], mut result: u64) -> i32
+    @indirect fn share(fp: u64, resource: u64, security: u64, access: u32, name: u64, mut handle: u64) -> i32
+    @indirect fn texture(fp: u64, device: u64, @ptr desc: [u32], data: u64, mut result: u64) -> i32
+    @indirect fn query(fp: u64, device: u64, @ptr desc: [u32], mut result: u64) -> i32
+    @indirect fn end(fp: u64, context: u64, query: u64)
+    @indirect fn flush(fp: u64, context: u64)
+    @indirect fn data(fp: u64, context: u64, query: u64, out: u64, bytes: u32, flags: u32) -> i32
+    @indirect fn removed(fp: u64, device: u64) -> i32
+}
+
+priv fn method(obj: u64, index: u64) -> u64 needs { std.Unsafe } { read64(read64(obj,0),index) }
+
+priv fn release(obj: u64) needs { Com,std.Unsafe } {
+    if obj != 0 { let _ = Com.release(method(obj,2),obj) }
+}
+
+priv fn win_init(mut v: Video, api: Api, player: u64) needs { Win,Core,Com,Mpv,std.Unsafe } fails { wire.Error } {
+    let level = 0u32
+    if Win.device(0,1,0,32,0,0,7,mut v.device,mut level,mut v.context) < 0 || v.device == 0 || v.context == 0 {
+        fail wire.internal("D3D11 hardware decoding is unavailable.")
+    }
+    let event: Vec<u32> = [0,0]
+    if Com.query(method(v.device,24),v.device,event,mut v.query) < 0 || v.query == 0 { fail wire.internal("Cannot create the D3D11 completion query.") }
+    let device = block(1)?
+    defer Core.free(device)
+    write64(device,0,v.device)
+    v.renderer = renderer(api,player,c"d3d11",21,device)?
+}
+
+priv fn win_free(slot: Slot) needs { Win,Com,std.Unsafe } {
+    if slot.handle != 0 { let _ = Win.close(slot.handle) }
+    release(slot.texture)
+}
+
+priv fn win_close(v: Video) needs { Win,Com,std.Unsafe } {
+    for slot in v.slots { win_free(slot) }
+    release(v.query)
+    release(v.context)
+    release(v.device)
+}
+
+priv fn win_prepare(mut slot: Slot, device: u64, size: wire.Texture, pattern: bool, scratch: u64)
+    needs { Core,Win,Com,std.Unsafe } fails { wire.Error } {
+    if slot.texture != 0 && slot.size.width == size.width && slot.size.height == size.height { return }
+    win_free(slot)
+    slot = Slot { size:size }
+    // D3D11_TEXTURE2D_DESC. Shader resource and render target, with an NT shared handle.
+    let desc: Vec<u32> = [size.width.to_u32(),size.height.to_u32(),1,1,28,1,0,0,0x28,0,0x802]
+    let pixels = if pattern { block((size.width*size.height).to_u64()/2+1)? } else { 0u64 }
+    defer { if pixels != 0 { Core.free(pixels) } }
+    if pattern {
+        paint_pattern(pixels,size,size.width.to_u64())
+        write64(scratch,0,pixels)
+        write64(scratch,1,size.width.to_u64()*4)
+    }
+    let data = if pattern { scratch } else { 0u64 }
+    if Com.texture(method(device,5),device,desc,data,mut slot.texture) < 0 || slot.texture == 0 {
+        fail wire.internal("Cannot create a shareable Direct3D texture.")
+    }
+    // IDXGIResource1, 30961379-4609-4a41-998e-54fe567ee0c1.
+    let iid: Vec<u32> = [0x30961379,0x4a414609,0xfe548e99,0xc1e07e56]
+    let resource = 0u64
+    if Com.resource(method(slot.texture,0),slot.texture,iid,mut resource) < 0 || resource == 0 {
+        fail wire.internal("DXGI texture sharing is unavailable.")
+    }
+    defer release(resource)
+    if Com.share(method(resource,13),resource,0,0x80000001,0,mut slot.handle) < 0 || slot.handle == 0 {
+        fail wire.internal("Cannot create an NT texture handle.")
+    }
+}
+
+priv fn win_frame(mut v: Video, api: Api, index: u64, size: wire.Texture, pattern: bool, scratch: u64) -> u64
+    needs { Win,Com,Core,Mpv,std.sys.Clock,std.Unsafe } fails { wire.Error } {
+    win_prepare(mut v.slots[index],v.device,size,pattern,scratch)?
+    if !pattern { render_one(api,v.renderer,22,scratch,[v.slots[index].texture])? }
+    let ctx = v.context
+    Com.end(method(ctx,28),ctx,v.query)
+    Com.flush(method(ctx,111),ctx)
+    let deadline = std.sys.Clock.now()+2000000000
+    loop {
+        let result = Com.data(method(ctx,29),ctx,v.query,0,0,0)
+        if result == 0 { return v.slots[index].handle }
+        if result != 1 || Com.removed(method(v.device,39),v.device) < 0 { fail wire.internal("The Direct3D device disconnected.") }
+        if std.sys.Clock.now() >= deadline { fail wire.internal("The Direct3D renderer timed out.") }
+        std.time.sleep(std.time.Duration { ns:1000000 })
+    }
+}

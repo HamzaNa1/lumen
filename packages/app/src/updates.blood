@@ -1,0 +1,105 @@
+namespace app
+
+priv const UPDATE_STATUS: u32 = 44
+priv const UPDATE_START: u32 = 45
+priv const UPDATE_REJECT: u32 = 46
+priv const UPDATE_RESET: u32 = 47
+
+priv struct Release {
+    status: str = ""
+    versions: str = ""
+    busy: bool = false
+    timer: i64 = 0
+    automatic: Option<bool> = .None
+}
+
+priv fn update_api() -> js.Value needs { js.Host } { js.global().get("lumen").get("updates") }
+
+priv fn install_updates() needs { js.Host } {
+    js.global().get("lumen").call("versions",[]).then(APP_VERSIONS,NATIVE_IGNORE,0)
+    upscale_api().call("enabled",[]).then(GPU_READ,NATIVE_IGNORE,0)
+    let source = update_api()
+    source.run("onChange",[js.callback(UPDATE_STATUS,0)])
+    source.call("status",[]).then(UPDATE_STATUS,NATIVE_IGNORE,0)
+}
+
+priv fn update_button(a: App) -> str {
+    if !a.desktop { return "" }
+    let status = a.release.status
+    let update = wire.field(status,"update")
+    let version = wire.text(update,"version")
+    if version.is_empty() { return "" }
+    let phase = wire.text(update,"phase")
+    let manual = wire.field(status,"automatic") == "null"
+    let progress = std.num.parse_f64(wire.field(update,"progress")) ?? 0.0
+    let percent = if progress >= 0.0 && progress <= 1.0 { (progress*100.0).round().to_i64() } else { 0 }
+    let label = if phase == "ready" { "Restart to update to Lumen $version" }
+        else if phase == "downloading" { "Downloading Lumen $version, $percent%" }
+        else if manual { "Download Lumen $version from its release page" } else { "Download Lumen $version" }
+    let state = if phase == "ready" { "ready" } else if a.release.busy || phase == "downloading" { "active" } else { "available" }
+    let mark = icon(if phase == "ready" { .RotateCcw } else { .ArrowDown },13)
+    """
+    <button class="update-button" data-act="update" data-state="$state" title="${h(label)}" aria-label="${h(label)}"${disabled(state == "active")}>
+        <svg class="update-button-ring" viewBox="0 0 24 24" aria-hidden="true"><circle class="update-button-track" cx="12" cy="12" r="10"/>
+        <circle class="update-button-progress" cx="12" cy="12" r="10" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${100-percent}"/></svg>$mark
+    </button>
+    """
+}
+
+priv fn update_settings(a: App) -> str {
+    let saved = wire.flag(a.release.status,"automatic")
+    let automatic = a.release.automatic ?? saved
+    let changed = automatic != saved
+    let field = toggle("Update automatically","Download new versions in the background and install on exit.","updates",automatic,false)
+    let blocked = disabled(!changed)
+    """
+    <div class="settings-form"><div class="settings-form-body">$field</div>
+        <footer class="settings-footer"><div class="dialog-actions">
+        <button type="button" class="button button-ghost" data-act="discard-update"$blocked>Discard changes</button>
+        <button type="button" class="button button-primary" data-act="save-update" aria-label="Save update settings"$blocked>Save</button>
+        </div></footer>
+    </div>
+    """
+}
+
+priv fn update_action(mut a: App, act: str, id: str) -> bool needs { js.Host } {
+    if !a.desktop { return false }
+    match act {
+        "update" => {
+            if a.release.busy { return true }
+            let phase = wire.text(wire.field(a.release.status,"update"),"phase")
+            let name = if phase == "ready" { "install" } else { "download" }
+            a.release.busy = true
+            update_api().call(name,[]).then(UPDATE_START,UPDATE_REJECT,0)
+        },
+        "toggle" => {
+            if id != "updates" { return false }
+            a.release.automatic = .Some(!(a.release.automatic ?? wire.flag(a.release.status,"automatic")))
+        },
+        "discard-update" => a.release.automatic = .None,
+        "save-update" => {
+            let v = a.release.automatic ?? { return true }
+            update_api().call("setAutomatic",[js.boolean(v)]).then(UPDATE_STATUS,UPDATE_REJECT,1)
+        },
+        _ => { return false }
+    }
+    true
+}
+
+priv fn update_result(mut a: App, tag: u32, context: u32, result: js.Value) needs { js.Host } {
+    js.clear(a.release.timer)
+    a.release.busy = false
+    if tag == UPDATE_STATUS && result.ok() {
+        a.release.status = js.encode(result)
+        if context == 1 { a.release.automatic = .None }
+    }
+    if tag == UPDATE_START && wire.field(a.release.status,"automatic") == "null" {
+        a.release.busy = true
+        a.release.timer = js.timer(UPDATE_RESET,0,3500)
+    }
+    if tag == UPDATE_REJECT {
+        if context == 1 { a.form_error = "Could not save your update preferences." }
+        else { a.note = "Could not start the update. Try again." }
+    }
+    a.render = true
+}

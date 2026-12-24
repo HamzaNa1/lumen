@@ -1,0 +1,133 @@
+namespace server
+
+priv fn home_items() -> str {
+    """
+    WITH items AS (
+        SELECT ${cards(true)},i.added_at_ms,w.hidden_from_continue_watching AS hidden,w.updated_at_ms AS activity,
+            CASE p.kind WHEN 'season' THEN p.id END AS season_id,
+            CASE p.kind WHEN 'season' THEN p.index_number ELSE 1 END AS season_order,${playable("i")} AS available
+        $ITEM_JOINS WHERE i.library_id IN (SELECT value FROM json_each(?2))
+    )
+    """
+}
+
+priv fn up_next_query(show: bool) -> str {
+    let restrict_show = if show { "AND show_id=?3" } else { "" }
+    let started = if show { "" } else { "HAVING last_activity IS NOT NULL" }
+    """
+    ${home_items()}, episodes AS (
+        SELECT * FROM items WHERE kind='episode' AND show_id IS NOT NULL AND season_order>0 $restrict_show
+    ), shows AS (
+        SELECT show_id,max(activity) FILTER(WHERE completed OR resume>0) AS last_activity
+        FROM episodes GROUP BY show_id $started
+    ), watched AS (
+        SELECT *,row_number() OVER(PARTITION BY show_id ORDER BY season_order DESC,last_number DESC,id DESC) AS position
+        FROM episodes WHERE completed
+    ), candidates AS (
+        SELECT e.*,s.last_activity,max(e.resume) OVER(PARTITION BY e.show_id) AS pending,
+            row_number() OVER(PARTITION BY e.show_id ORDER BY e.season_order,
+              CASE WHEN e.season_order=w.season_order AND e.index_number<=w.last_number THEN w.last_number+1 ELSE e.index_number END,
+              e.index_number DESC,e.last_number,e.id) AS position
+        FROM episodes e JOIN shows s USING(show_id) LEFT JOIN watched w ON w.show_id=e.show_id AND w.position=1
+        WHERE e.available AND NOT e.completed AND e.index_number IS NOT NULL AND
+            (w.id IS NULL OR e.season_order>w.season_order OR (e.season_order=w.season_order AND e.last_number>w.last_number))
+    )
+    """
+}
+
+priv fn next_up(conn: db.Connection, uid: str, lib: str, id: str) -> net.Response needs { db.Native } fails { wire.Error } {
+    let rows = conn.rows("${up_next_query(true)} SELECT * FROM candidates WHERE position=1",[uid.clone(),wire.array([wire.quote(lib)]),id.clone()])?
+    let item = render_cards(conn,uid,rows)?.get_cloned(0) ?? "null"
+    net.json("{\"item\":$item}")
+}
+
+priv fn latest_episodes() -> str {
+    """
+    ${home_items()}, eligible AS (
+        SELECT * FROM items WHERE kind='episode' AND available AND NOT completed
+    ), ranked AS (
+        SELECT *,row_number() OVER(PARTITION BY coalesce(show_id,id) ORDER BY added_at_ms DESC,id DESC) AS position FROM eligible
+    ), newest AS (
+        SELECT * FROM ranked WHERE position=1 ORDER BY added_at_ms DESC,id DESC LIMIT 16
+    ), batches AS (
+        SELECT n.id,count(*) AS episode_count,count(DISTINCT coalesce(e.season_id,e.show_id)) AS season_count
+        FROM newest n JOIN eligible e ON coalesce(e.show_id,e.id)=coalesce(n.show_id,n.id)
+          AND e.added_at_ms>=n.added_at_ms-86400000 GROUP BY n.id
+    ), representatives AS (
+        SELECT n.added_at_ms AS latest,n.id AS latest_id,
+          CASE WHEN n.show_id IS NULL THEN n.id
+          WHEN b.season_count>1 THEN n.show_id
+          WHEN b.episode_count>1 OR (n.season_id IS NOT NULL AND
+            (SELECT count(*) FROM items e WHERE e.parent_id=n.season_id AND e.kind='episode')=1)
+          THEN CASE WHEN n.season_id IS NOT NULL AND
+            (SELECT count(*) FROM items s WHERE s.parent_id=n.show_id AND s.kind='season')>1 THEN n.season_id ELSE n.show_id END
+          ELSE n.id END AS entry
+        FROM newest n JOIN batches b ON n.id=b.id
+    )
+    SELECT items.* FROM items JOIN representatives rep ON items.id=rep.entry ORDER BY rep.latest DESC,rep.latest_id DESC
+    """
+}
+
+priv fn resume_list(conn: db.Connection, uid: str, scope: str, audio: bool) -> str needs { db.Native } fails { wire.Error } {
+    let filter = if audio { "kind='track'" } else { "kind IN ('movie','episode') AND NOT hidden" }
+    let rows = conn.rows("""
+        ${home_items()} SELECT * FROM items WHERE available AND NOT completed AND resume>0 AND $filter
+        ORDER BY activity DESC,id DESC LIMIT 12
+    """,[uid.clone(),scope.clone()])?
+    wire.array(render_cards(conn,uid,rows)?)
+}
+
+priv fn home_content(conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native } fails { wire.Error } {
+    let ids = accessible(conn,s,now)?
+    let scope = std.json.encode(ids)
+    let uid = s.user.id
+    let watching = resume_list(conn,uid,scope,false)?
+    let listening = resume_list(conn,uid,scope,true)?
+    let upcoming = conn.rows("""
+        ${up_next_query(false)}
+        SELECT *, (added_at_ms>last_activity AND added_at_ms>=cast(?3 AS INTEGER)) AS new_flag
+        FROM candidates WHERE position=1 AND coalesce(pending,0)=0
+        ORDER BY CASE WHEN new_flag THEN added_at_ms END DESC,last_activity DESC,id DESC LIMIT 24
+    """,[uid.clone(),scope.clone(),"${now-2592000000}"])?
+    let next = wire.array(render_cards(conn,uid,upcoming)?)
+    let libraries: Vec<wire.Library> = []
+    let latest: Vec<str> = []
+    for row in conn.rows("$LIBRARIES WHERE l.id IN (SELECT value FROM json_each(?)) ORDER BY l.name,l.id",[scope])? {
+        let lib = library(row)
+        let limit = if lib.kind == "music" { "30" } else { "16" }
+        let query = if lib.kind == "shows" { latest_episodes() } else {
+            """
+                ${home_items()} SELECT * FROM items
+                WHERE available AND kind IN ('movie','track') AND (kind='track' OR NOT completed)
+                ORDER BY added_at_ms DESC,id DESC LIMIT $limit
+            """
+        }
+        let rows = conn.rows(query,[uid.clone(),wire.array([wire.quote(lib.id)])])?
+        if !rows.is_empty() {
+            let cards = wire.array(render_cards(conn,uid,rows)?)
+            latest.push("{\"libraryId\":${wire.quote(lib.id)},\"libraryName\":${wire.quote(lib.name)},\"items\":$cards}")
+        }
+        libraries.push(lib)
+    }
+    net.json("""
+        {"libraryCount":${ids.len()},"libraries":${std.json.encode(libraries)},"latest":${wire.array(latest)},
+         "continueWatching":$watching,"continueListening":$listening,"nextUp":$next}
+    """)
+}
+
+priv fn home_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
+    if r.path == "/api/v1/home" && r.method == "GET" { return home_content(conn,s,now)? }
+    if r.path == "/api/v1/home/continue-watching" && r.method == "PUT" {
+        let body = r.json(cfg.max_body)?
+        let id = wire.id(body,"itemId")?
+        let hidden = wire.boolean(body,"hidden")?
+        let item = item_row(conn,s,id,"library:read",now)?
+        if !wire.one_of(item.get("kind"),["movie","episode"]) { fail wire.bad("Only movies and episodes appear in Continue watching") }
+        conn.run("""
+            UPDATE item_watch_states SET hidden_from_continue_watching=? WHERE user_id=? AND item_id=?
+            AND NOT completed AND position_seconds>0
+        """,[wire.bit(hidden),s.user.id.clone(),id])?
+        return ack(now)
+    }
+    fail wire.missing()
+}

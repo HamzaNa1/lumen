@@ -1,0 +1,169 @@
+namespace qa
+
+priv fn orphan(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,db.Native } fails { wire.Error } {
+    let count = shipped()?.len().to_i64()
+    {
+        let conn = before(lab,9)?
+        defer conn.close()
+        conn.script("PRAGMA foreign_keys=OFF")?
+        conn.script(ORPHAN)?
+    }
+    for applied in [count-9,0i64] {
+        let logs = cli(lab,["--ephemeral"],[],1)?
+        expect_json(log_event(logs,"database_migrations_completed")?,"{\"applied\":$applied}")?
+        let _ = log_event(logs,"database_foreign_key_check_failed")?
+        check(!logs.contains("server_listening"),"Invalid database reached the listener.")?
+    }
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        check(conn.one("SELECT count(*) n FROM __drizzle_migrations",[])?.int("n") == count,"Migration journal did not commit.")?
+        conn.script("DELETE FROM devices WHERE id='orphan'")?
+    }
+    start(mut lab,[])?
+    timed(lab.startup,true,0)?
+    expect_json(get(mut d,lab,"","/auth/setup")?,r#"{"setupRequired":true}"#)?
+}
+
+priv fn validation_worker(path:str) needs { db.Native,std.sys.Stdio,std.sys.Clock } fails { wire.Error } {
+    let conn = db.open(path,false)?
+    defer conn.close()
+    let _ = conn.validate(std.sys.Clock.wall().ns/1000000) {
+        std.sys.Stdio.write_out("validating\n") ?? ()
+        let input = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut input) ?? 0
+    }?
+}
+
+priv fn copy_migration(folder:str, name:str) needs { std.sys.Fs } fails { wire.Error } {
+    host.ensure_dir("$folder/$name")?
+    host.copy_file("$MIGRATIONS/$name/migration.sql","$folder/$name/migration.sql")?
+}
+
+priv fn validation(lab:Lab) needs { db.Native,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    let migrations = shipped()?
+    let n = migrations.len()
+    let path = database(lab)
+    let folder = std.path.join(lab.config.root,"history")
+    let settings:Vec<str> = ["LUMEN_MIGRATIONS=$folder"]
+    let new = "database_foreign_key_check_completed"
+    let skip = "database_foreign_key_check_skipped"
+    for i in 0..n-2 { copy_migration(folder,migrations[i])? }
+    let initial = cli(lab,["--migrate"],settings,0)?
+    let _ = log_event(initial,new)?
+    expect_json(log_event(initial,"database_migrations_completed")?,"{\"applied\":${n-2}}")?
+    let _ = log_event(cli(lab,["--migrate"],settings,0)?,skip)?
+    copy_migration(folder,migrations[n-2])?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        check(conn.migrate(folder)? == 1,"Missing intermediate migration.")?
+        let executable = std.sys.Process.self_path() ?? { fail wire.bad("Cannot find validation process.") }
+        let cmd = std.sys.argv_command([executable,"--validation-worker",path.clone()])
+        let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped()) ?? { fail wire.bad("Could not start validation process.") }
+        defer child.abort()
+        let ready = std.bytes.Bytes.new()
+        let deadline = pw.deadline(pw.TIMEOUT)
+        while ready.len() < 11 {
+            let time = std.sys.Clock.now()
+            if time >= deadline { fail wire.bad("Validation never started.") }
+            let size = child.read_stdout_within(mut ready,deadline-time) ?? { fail wire.bad("No validation signal.") }
+            check(size > 0,"Validation exited before taking the write lock.")?
+        }
+        check((ready.into_str() ?? "") == "validating\n","Missing ready signal.")?
+        conn.script("PRAGMA busy_timeout=1")?
+        let blocked = try {
+            conn.begin()?
+            conn.rollback()
+            false
+        } catch { wire.Error {status,..} => status == 503 }
+        check(blocked,"A writer acquired the lock during validation.")?
+    }
+    let resumed = cli(lab,["--migrate"],settings,0)?
+    let _ = log_event(resumed,new)?
+    expect_json(log_event(resumed,"database_migrations_completed")?,r#"{"applied":0}"#)?
+    let _ = log_event(cli(lab,["--migrate"],settings,0)?,skip)?
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.script("PRAGMA foreign_keys=OFF")?
+        conn.script(ORPHAN)?
+    }
+    let _ = log_event(cli(lab,["--migrate"],settings,0)?,skip)?
+    copy_migration(folder,migrations[n-1])?
+    for count in [1i64,0i64] {
+        let failed = cli(lab,["--migrate"],settings,1)?
+        let _ = log_event(failed,"database_foreign_key_check_failed")?
+        expect_json(log_event(failed,"database_migrations_completed")?,"{\"applied\":$count}")?
+    }
+    {
+        let conn = connect_database(lab)?
+        defer conn.close()
+        conn.script("DELETE FROM devices WHERE id='orphan'")?
+        check(conn.one("SELECT count(*) n FROM __drizzle_migrations",[])?.int("n") == n.to_i64(),"Missing migrations after repair.")?
+    }
+    let _ = log_event(cli(lab,["--migrate"],settings,0)?,new)?
+    let _ = log_event(cli(lab,["--migrate"],settings,0)?,skip)?
+}
+
+priv fn scan_history(lab:Lab, large:bool) needs { db.Native,std.sys.Fs,std.sys.Env,std.sys.Process } fails { wire.Error } {
+    let names = shipped()?
+    let cursor = names.find_index(|s| s.ends_with("_library_reconciliation")) ?? { fail wire.bad("Missing library reconciliation migration.") }
+    {
+        let conn = before(lab,cursor)?
+        defer conn.close()
+        conn.script("""
+            BEGIN;
+            INSERT INTO libraries(id,name,slug,created_at_ms,updated_at_ms) VALUES('library','Library','library',1,1);
+            INSERT INTO library_roots(id,library_id,path,created_at_ms,updated_at_ms) VALUES('root','library','/offline',1,1);
+            INSERT INTO media_sources(id,library_id,root_id,relative_path,absolute_path,scanned_at_ms) VALUES('source','library','root','film.mp4','/offline/film.mp4',1);
+            """)?
+        if large {
+            conn.script("""
+                WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < 25000)
+                INSERT INTO scan_runs(id,library_id,mode,status,created_at_ms,started_at_ms,finished_at_ms)
+                SELECT 'run-' || n, 'library', 'incremental', 'succeeded', 1, 1, 2 FROM history;
+                INSERT INTO server_scan_seen(run_id,source_id,seen_at_ms,change) SELECT id,'source',1,'unchanged' FROM scan_runs;
+                """)?
+        } else {
+            conn.script("""
+                INSERT INTO scan_runs(id,library_id,mode,status,created_at_ms,started_at_ms,finished_at_ms) VALUES
+                ('finished','library','incremental','succeeded',1,1,2),('active','library','full','running',1,1,NULL),('preserved','library','full','succeeded',1,1,2);
+                UPDATE scan_runs SET stats_json='{"discovered":9}' WHERE id='preserved';
+                INSERT INTO server_scan_seen(run_id,source_id,seen_at_ms,change) VALUES('finished','source',1,'new');
+                INSERT INTO server_scan_missing(run_id,source_id,missing_at_ms) VALUES('finished','gone',1);
+                INSERT INTO scan_jobs(id,run_id,source_id,dedupe_key,operation,status,available_at_ms,started_at_ms,finished_at_ms)
+                VALUES('probe','finished','source','probe','probe','succeeded',1,1,2),('retry-probe','finished','source','retry-probe','probe','succeeded',1,1,2);
+                INSERT INTO scan_jobs(id,run_id,dedupe_key,operation,available_at_ms)
+                VALUES('discover','active','discover','discover',1),('cleanup','active','cleanup','cleanup',9007199254740991),
+                ('queued-probe','active','probe','probe',1),('metadata','active','metadata','metadata',1);
+                """)?
+        }
+        conn.commit()?
+    }
+    let _ = cli(lab,["--migrate"],[],0)?
+    let conn = connect_database(lab)?
+    defer conn.close()
+    clean(conn)?
+    if large {
+        let row = conn.one("SELECT count(*) n FROM scan_runs WHERE json_extract(stats_json,'$.unchanged')=1 AND json_extract(stats_json,'$.skipped')=1",[])?
+        check(row.int("n") == 25000,"Incomplete scan history.")?
+        return
+    }
+    let stats = conn.one("SELECT stats_json FROM scan_runs WHERE id='finished'",[])?.get("stats_json")
+    expect_json(stats,r#"{"discovered":1,"new":1,"changed":0,"moved":0,"unchanged":0,"skipped":0,"missing":1,"probesEnqueued":2}"#)?
+    check(conn.one("SELECT stats_json FROM scan_runs WHERE id='preserved'",[])?.get("stats_json") == r#"{"discovered":9}"#,"Existing statistics changed.")?
+    check(conn.one("SELECT status FROM scan_runs WHERE id='active'",[])?.get("status") == "cancelled","Migration retained a running scan.")?
+    let jobs = conn.values("SELECT operation||':'||status FROM scan_jobs WHERE run_id='active' ORDER BY operation",[])?
+    check(std.text.join(jobs,",") == "cleanup:cancelled,discover:cancelled,metadata:queued,probe:queued","Unexpected recovered jobs.")?
+    for sql in [
+        "SELECT name FROM sqlite_master WHERE name IN ('server_scan_seen','server_scan_missing','server_library_watch_state')",
+        "SELECT name FROM pragma_table_info('scan_runs') WHERE name='files_pruned_at_ms'",
+        "SELECT name FROM pragma_table_info('library_root_states') WHERE name='scan_generation'",
+        "SELECT device FROM media_sources WHERE device IS NOT NULL"
+    ] { check(!conn.exists(sql,[])?,"Legacy scan data survived reconciliation migration.")? }
+    for enabled in [0i64,1i64] {
+        conn.run("UPDATE library_roots SET is_enabled=? WHERE id='root'",["$enabled"])?
+        check(conn.one("SELECT scan_revision FROM libraries",[])?.int("scan_revision") == enabled+1,"Changing root did not fence the scan revision.")?
+    }
+}

@@ -1,0 +1,279 @@
+namespace desktop
+
+priv const PLAY_API: str = "/api/v1/playback/sessions"
+priv const QUIT_LIMIT: u32 = 101
+priv const PLAYER_GRACE: u32 = 102
+priv const TRACK_WAIT: u32 = 103
+
+priv struct Movie {
+    generation: u32 = 0
+    start_call: u32 = 0
+    item: str = ""
+    title: str = ""
+    session: str = ""
+    data: str = ""
+    key: str = ""
+    url: str = ""
+    opened: i64 = 0
+    loaded: bool = false
+    reused: bool = false
+    paused: bool = true
+    seeking: bool = false
+    buffering: bool = false
+    ended: bool = false
+    moved: i64 = 0
+    target: f64 = -1.0
+    backward: bool = false
+    steps: Vec<i64> = []
+    stepping: bool = false
+    position: f64 = 0.0
+    duration: f64 = 0.0
+    offset: f64 = 0.0
+    buffered: f64 = 0.0
+    sequence: i64 = 0
+    last_progress: i64 = 0
+    last_beat: i64 = 0
+    last_publication: i64 = 0
+    offline: bool = false
+    preloaded: bool = false
+    from_device: bool = false
+    converted: bool = false
+    conversion_error: bool = false
+    loading: bool = false
+    queued: bool = false
+    changes: Vec<Change> = []
+    volume: client.Volume = client.Volume {}
+    output: str = "auto-safe"
+    streams: Vec<wire.PlayableStream> = []
+    audio: i64 = -1
+    subtitle: i64 = -1
+    quality: str = "original"
+    levels: Vec<wire.Quality> = []
+    warning: str = ""
+    saves: client.ChoiceSaves = client.ChoiceSaves {}
+    pending_subtitle: str = ""
+    timeline: Vec<str> = []
+}
+
+priv fn recorded(mut p: Movie, kind: str, fields: str) needs { js.Host } {
+    if p.timeline.len() >= 200 { p.timeline.drop_front(1) }
+    p.timeline.push("{\"kind\":${wire.quote(kind)},\"atMs\":${js.now()},\"fields\":$fields}")
+}
+
+priv fn player_req(s: State, stage: str, method: wire.Method, path: str, body: str) -> Http {
+    Http { stage:"movie-$stage",origin:s.current.origin.clone(),path:path.clone(),method:method.name(),
+        body:body.clone(),token:s.current.token.clone(),cert:s.current.certificate.clone(),context:s.movie.session.clone(),probe:s.movie.generation }
+}
+
+priv fn player_start(mut s: State, c: Call, item: str, pos: f64, title: str, paused: bool) needs { js.Host } {
+    let reuse = s.mpv.ready && wire.uuid(item)
+    if !s.movie.item.is_empty() { stop_movie(mut s,reuse) }
+    if item != s.warm.item { drop_warmup(mut s,"") }
+    if !wire.uuid(item) || !pos.is_finite() || pos < 0.0 || pos > 604800.0 || s.current.id.is_empty() {
+        reject_call(mut s,c.id,400,"Choose an available title.")
+        return
+    }
+    s.sequence += 1
+    s.movie = Movie { generation:s.sequence,start_call:c.id,item:item.clone(),position:pos,title:title.clone(),paused,reused:reuse,opened:js.now() }
+    if s.alignment.item == item && s.alignment.reloading { s.movie.timeline = s.alignment.held.clone() }
+    recorded(mut s.movie,"playback_requested","{}")
+    recorded(mut s.movie,"playback_start","{}")
+    let copy: Option<wire.DownloadRevision> = .None
+    if download_for(s,item) is .Some(i) {
+        s.downloads.entries[i].opened = js.now()
+        schedule_downloads(mut s)
+        if s.current.token.is_empty() && play_saved(mut s) { return }
+        let d = s.downloads.entries[i]
+        if d.completed != 0 {
+            if file_pos(s.store,d.key) is .Some(index) {
+                if s.store.files[index].disk.complete() && !s.store.files[index].changed { copy = .Some(d.ticket.revision()) }
+            }
+        }
+    }
+    let body = client.start_json(item,has_feature(s.current,"mediaAvailability"),copy)
+    let req = player_req(s,"session",.Post,PLAY_API,body)
+    http_send(mut s,req)
+}
+
+priv fn open_movie(mut s: State, body: str) needs { js.Host } {
+    let session = wire.text(body,"sessionId")
+    let resource = client.stream_path(body)
+    let grant = wire.text(body,"grantToken")
+    if !wire.uuid(session) || resource.is_empty() || grant.is_empty() || wire.text(body,"itemId") != s.movie.item {
+        player_failure(mut s,"The server returned an invalid player session.")
+        return
+    }
+    recorded(mut s.movie,"session_started","{}")
+    s.movie.session = session.clone()
+    s.movie.data = body.clone()
+    s.movie.duration = client.real(body,"durationSeconds")
+    if s.movie.duration > 0.0 && s.movie.position > s.movie.duration { s.movie.position = s.movie.duration }
+    if s.movie.title.is_empty() { s.movie.title = wire.text(body,"title") }
+    let settings = read_text(setting("audio-settings.json"),262144)
+    s.movie.volume = client.volume_memory(settings).for_title(wire.text(body,"titleId"))
+    let output = wire.text(settings,"audioOutput")
+    if wire.one_of(output,["auto","stereo","auto-safe"]) { s.movie.output = output }
+    else if os() == "win32" { s.movie.output = "stereo" }
+    s.movie.streams = std.json.decode<Vec<wire.PlayableStream>>(wire.field(body,"streams")) ?? []
+    let memory = wire.field(body,"trackMemory")
+    let source = wire.text(body,"sourceId")
+    s.movie.audio = wire.selected_stream(s.movie.streams,source,memory,"audio")
+    s.movie.subtitle = wire.selected_stream(s.movie.streams,source,memory,"subtitle")
+    s.movie.quality = client.chosen_quality(memory)
+    let server = wire.text(s.current.identity,"serverId")
+    if client.media_spec(server,body) is .Some(spec) {
+        if (try media_open(mut s.store,spec)) is .Ok(i) {
+            s.movie.key = s.store.files[i].key.clone()
+            s.store.files[i].users += 1
+            s.movie.from_device = s.store.files[i].disk.complete() && s.store.files[i].pins > 0
+            if !s.movie.offline { attach_source(mut s.store.files[i],Source { owner:session.clone(),path:resource.clone(),token:grant.clone() }) }
+        }
+    }
+    let key = s.movie.key.clone()
+    drop_warmup(mut s,key)
+    if !s.movie.offline { s.movie.levels = native_levels(s.current,s.movie) }
+    else if key.is_empty() { player_failure(mut s,"This file is unavailable on this device."); return }
+    s.movie.quality = client.choose_quality(s.movie.quality,s.movie.levels,true)
+    if s.movie.quality != "original" { open_adaptive(mut s) } else { open_original(mut s) }
+}
+
+priv fn load_ready(mut s: State) needs { js.Host } {
+    if !s.mpv.ready || s.movie.session.is_empty() || s.mpv.stopping != 0 { return }
+    s.movie.loading = true
+    s.mpv.serial += 1
+    js.clear(s.mpv.sample)
+    if !s.movie.loaded && !s.movie.converted { recorded(mut s.movie,"player_ready","{\"reused\":${s.movie.reused}}") }
+    s.mpv.reading = 0
+    js.clear(s.mpv.timer)
+    s.mpv.timer = js.timer(MPV_DEADLINE,s.mpv.id,20000)
+    let level = s.movie.volume
+    let output = s.movie.output.clone()
+    prop(mut s,"pause",js.boolean(true))
+    prop(mut s,"volume",js.int(level.volume))
+    prop(mut s,"mute",js.boolean(level.muted))
+    prop(mut s,"audio-channels",js.text(output))
+    request_speed(mut s,1.0)
+    prop(mut s,"cache-secs",js.int(if s.adaptive.generation != 0 { 4 } else { 60 }))
+    // libavformat can start at the next HLS keyframe. Let MPV decode from the preceding segment for exact seeks.
+    let preroll = if s.adaptive.generation != 0 { wire.PIECE_MS/1000 } else { 0 }
+    prop(mut s,"hr-seek-demuxer-offset",js.int(preroll))
+    prop(mut s,"sid",js.text("no"))
+    prop(mut s,"aid",js.text("auto"))
+    let offset = s.movie.position-s.movie.offset
+    prop(mut s,"start",js.text(if offset > 0.0 { std.text.fmt_f64_fixed(offset,6) } else { "0" }))
+    let list = js.string_list(["loadfile",s.movie.url.clone(),"replace"])
+    if !send_mpv(mut s,list,"load") { player_failure(mut s,"MPV did not accept the stream.") }
+}
+
+priv fn mpv_loaded(mut s: State) needs { js.Host } {
+    js.clear(s.mpv.timer)
+    s.mpv.loading = false
+    s.movie.loading = false
+    if s.movie.queued {
+        s.movie.queued = false
+        load_conversion(mut s)
+        return
+    }
+    let adaptive = if s.adaptive.generation != 0 { wire.quote("${playing_height(s)}p") } else { "null" }
+    let position = js.encode(js.number(s.movie.position))
+    let delivered = "{\"transcoded\":${s.movie.converted},\"adaptive\":$adaptive,\"startSeconds\":$position}"
+    recorded(mut s.movie,"media_delivery",delivered)
+    let startup = !s.movie.loaded
+    s.movie.loaded = true
+    alignment_loaded(mut s)
+    s.movie.last_beat = js.now()
+    s.movie.last_progress = js.now()
+    s.movie.target = s.movie.position
+    s.movie.moved = js.now()
+    if startup { recorded(mut s.movie,"playback_ready","{}") }
+    for key in ["video-params","audio-params","container-fps","mpv-version","hwdec-current","track-list","filename","video-format"] {
+        get_property(mut s,key)
+    }
+    update_surface(true)
+    resolve_changes(mut s,true)
+    publish_player(mut s)
+    let id = s.movie.start_call
+    s.movie.start_call = 0
+    if id != 0 { reply(mut s,id,200,player_state(s)) }
+    heartbeat(mut s)
+    sample(mut s)
+}
+
+priv fn player_failure(mut s: State, message: str) needs { js.Host } {
+    let stage = if s.movie.loaded { "runtime" } else { "startup" }
+    let session = wire.nullable(s.movie.session)
+    recorded(mut s.movie,"playback_failure","{\"stage\":\"$stage\",\"sessionId\":$session}")
+    if playback_fault(mut s,message) { return }
+    if s.movie.start_call != 0 {
+        let call = s.movie.start_call
+        s.movie.start_call = 0
+        reject_call(mut s,call,502,message)
+    }
+    let show = !s.movie.item.is_empty()
+    stop_movie(mut s,false)
+    if show {
+        notify("player.onFailure",js.text(message))
+    }
+}
+
+priv fn detach_source(mut file: Media, owner: str) { file.sources.retain(|v| v.owner != owner) }
+
+priv fn retire_source(mut s: State) needs { js.Host } {
+    release_bridge(mut s)
+    let key = s.movie.key.clone()
+    if key.is_empty() { return }
+    let i = file_pos(s.store,key) ?? { return }
+    let session = s.movie.session.clone()
+    detach_source(mut s.store.files[i],session)
+    s.store.files[i].users -= 1
+    if s.store.files[i].users <= 0 {
+        cancel_streams(mut s,key,false)
+        release_memory(mut s.store,key)
+        if s.store.files[i].pins <= 0 && (s.store.files[i].discard || s.store.cache_budget == 0) { discard_media(mut s,key) }
+        else { let budget = s.store.cache_budget; trim_cache(mut s,budget) }
+    }
+}
+
+priv fn stop_movie(mut s: State, reuse: bool) needs { js.Host } {
+    prevent_sleep(mut s,false)
+    resolve_changes(mut s,false)
+    let pending = std.mem.replace(mut s.movie.saves.waiting,[])
+    for change in pending {
+        if change.call != 0 { reject_call(mut s,change.call,409,"Playback changed before this choice could be saved.") }
+    }
+    close_adaptive(mut s)
+    if !s.movie.session.is_empty() {
+        if s.movie.loaded { progress(mut s,true) }
+        else if !s.movie.offline { let req = player_req(s,"close",.Delete,"$PLAY_API/${s.movie.session}",""); http_send(mut s,req) }
+    }
+    let waiting = s.movie.start_call
+    if waiting != 0 {
+        recorded(mut s.movie,"playback_cancelled",r#"{"stage":"startup"}"#)
+        reject_call(mut s,waiting,409,"Playback was cancelled.")
+    }
+    retire_source(mut s)
+    if !reuse {
+        drop_warmup(mut s,"")
+        end_mpv(mut s)
+        update_surface(false)
+        if window().call("isFullScreen",[]).yes() { window().run("setFullScreen",[js.boolean(false)]) }
+    } else {
+        js.clear(s.mpv.sample)
+        js.clear(s.mpv.timer)
+        s.mpv.loading = false
+        if s.mpv.stopping == 0 {
+            if send_mpv(mut s,js.string_list(["stop"]),"replace") {
+                s.mpv.stopping = s.mpv.request
+                s.mpv.stop_timer = js.timer(STOP_GRACE,s.mpv.id,1000)
+            } else { end_mpv(mut s) }
+        }
+    }
+    if !s.movie.timeline.is_empty() { s.last_timeline = s.movie.timeline.clone() }
+    s.movie = Movie {}
+    schedule_downloads(mut s)
+    if !reuse {
+        notify("player.onState",js.null_value())
+        notify_overlay("player.onState",js.null_value())
+        js.roots().remove("display")
+    }
+}
