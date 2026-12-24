@@ -1,1 +1,2 @@
 *.blood text eol=lf
+.agents/skills/blood/*.sig linguist-generated=true

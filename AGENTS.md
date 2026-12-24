@@ -76,6 +76,7 @@ The most common defect in a repo like this is a change that works on the path yo
 
 ## Dev servers
 
+- The [Blood skill](.agents/skills/blood/SKILL.md) includes working examples and searchable API signatures for the pinned compiler.
 - Follow [CONTRIBUTING.md](CONTRIBUTING.md) to install the pinned Blood toolchain, build `out/lumen-build` and prepare runtime dependencies. Rebuild that executable when you change the build tool.
 - `out/lumen-build server --dev` builds the server and web app. Run `out/lumen-server` from the repository root. It listens on `127.0.0.1:3210` by default. Its database lives in the checkout's gitignored `data/`. Set `LUMEN_PORT` when another worktree holds the port. `.env.example` lists the settings.
 - `out/lumen-build web` rebuilds `apps/web/dist`. The server serves it at `/web` with the same routing, cookies and content security policy as production.

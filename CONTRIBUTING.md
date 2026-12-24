@@ -4,7 +4,7 @@ Bug reports and ideas are welcome in [Issues](https://github.com/HamzaNa1/lumen/
 
 ## Build from source
 
-Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and put `blood` on your path. The workspace pins this version. The [Blood skill](https://github.com/anomalyco/blood/blob/v0.0.19/skills/blood/SKILL.md) covers the language, compiler and standard library.
+Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and put `blood` on your path. The workspace pins this version. The [Blood skill](.agents/skills/blood/SKILL.md) covers the language, compiler and standard library. When upgrading the compiler, refresh `.agents/skills/blood` from the release's `share/skill` directory and include its license.
 
 The server needs FFmpeg and ffprobe. Use a recent Clang, LLD (including `wasm-ld`), WABT, tar, curl and the development libraries for OpenSSL 3, libcurl, libuv, Argon2 and SQLite. The following packages cover Ubuntu 24.04 or later.
 
