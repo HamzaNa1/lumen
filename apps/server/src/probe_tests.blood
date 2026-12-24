@@ -27,8 +27,9 @@ test "the browser decodes the final audio and video segments when the sound last
         for audio in [false,true] {
             let level = if audio { wire.Quality {height:0,kbps:192} } else { wire.Quality {height:360,kbps:800} }
             let args = segment_arguments(media,wire.Transcoding {},"",level,0,index,probe.duration)
-            let want = if audio { "-to 20.010" } else { "-to 20.250" }
-            assert std.text.join(args," ").contains(want)
+            let joined = std.text.join(args," ")
+            assert joined.contains(if audio { "-to 20.010" } else { "-to 20.250" })
+            assert joined.contains("-frames:v 1") == !audio
             let data = capture("ffmpeg",move args,15000,262144,"",Shutdown {})?
             let spec = stream.Segment {index,duration,audio,width:640,height:360}
             let fragment = stream.fragment(data.view_of(),spec)?

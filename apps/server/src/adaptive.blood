@@ -63,8 +63,9 @@ priv fn segment_arguments(media: Media, settings: wire.Transcoding, gpu: str, le
     let args = encoder_program(settings,gpu)
     let start = index*wire.PIECE_MS/1000
     let last = index > 0 && index+1 == wire.piece_count(duration)
-    // Keep at least one cloned frame inside `-to` when an audio tail is shorter than a frame.
-    let end_ms = if last && level.height > 0 && duration < start*1000+250 { start*1000+250 } else { duration }
+    let stub = last && level.height > 0 && duration <= start*1000+100
+    // Keep one cloned frame inside `-to` when a terminal audio tail is shorter than a frame.
+    let end_ms = if stub { start*1000+250 } else { duration }
     let end = if last { std.text.fmt_f64_fixed(end_ms.to_f64()/1000.0,3) } else { "${start+wire.PIECE_MS/1000}" }
     let seek = if last { start-1 } else { start }
     // Preserve the original timestamp grid, even when the previous keyframe was far away.
@@ -87,6 +88,7 @@ priv fn segment_arguments(media: Media, settings: wire.Transcoding, gpu: str, le
             _ => args.append_move(["-preset","veryfast","-crf","23","-sc_threshold","0","-forced-idr","1"])
         }
         args.append_move(["-maxrate","${level.kbps}k","-bufsize","${level.kbps*2}k"])
+        if stub { args.append_move(["-frames:v","1"]) }
     }
     args.append_move(["-muxdelay","0","-output_ts_offset","1.4","-mpegts_copyts","1","-f","mpegts","pipe:1"])
     args
