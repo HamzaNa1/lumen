@@ -174,7 +174,10 @@ priv fn sync_recovery(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Random
         "leave-loading" | "replace-loading" => cancel_reload(mut d,app,edge,mut owner,movies.other,name == "leave-loading")?,
         _ => {
             if name == "exhaustion" { exhausted(mut d,app,edge)? }
-            else { let _ = mpv_command(mut d,app,r#"["stop"]"#)? }
+            else {
+                let _ = mpv_command(mut d,app,r#"["stop"]"#)?
+                let _ = wait_timeline(mut d,p,"{\"kind\":\"playback_failure\",\"fields\":{\"sessionId\":\"$session\"}}")?
+            }
             let _ = mpv_reopened(mut d,p,movies.film,session)?
             mpv_after(mut d,app,2.0)?
             command(mut owner,r#"{"type":"list"}"#)?

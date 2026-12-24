@@ -109,6 +109,7 @@ priv fn window_lifetime(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,db.Nati
     }
     d.force_click(p,play)?
     let _ = wait_player(mut d,p,"{\"itemId\":\"$film\"}")?
+    let _ = mpv_passed(mut d,p,5.0)?
     request_exit(mut d,app)?
     let db = connect_database(lab)?
     defer db.close()

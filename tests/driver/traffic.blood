@@ -202,7 +202,11 @@ pub fn Driver.unblock(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire
             }
         }
     }
-    d.routes(p,[])?
+    try { d.routes(p,[])? } catch {
+        wire.Error {message,..} => {
+            if !message.starts_with("Route is already handled!") { fail wire.bad(message) }
+        }
+    }
 }
 
 pub fn Driver.cookies(mut d:Driver, context:str) -> str needs { std.sys.Clock } fails { wire.Error } {
