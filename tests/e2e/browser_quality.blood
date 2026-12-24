@@ -15,8 +15,10 @@ priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool) -> Lib
     } else {
         for v in ["-c:v","mpeg4","-q:v","4"] { args.push(v.clone()) }
     }
+    if original && lab.config.project == "webkit" { for v in ["-c:s","mov_text"] { args.push(v.clone()) } }
     for v in ["-t","$ADAPTIVE_DURATION","-c:a","aac"] { args.push(v.clone()) }
-    ffmpeg(args,std.path.join(movies.path,"Film.mkv"))?
+    let extension = if original && lab.config.project == "webkit" { "mp4" } else { "mkv" }
+    ffmpeg(args,std.path.join(movies.path,"Film.$extension"))?
     let _ = scan(mut d,lab,token,movies)?
     if original { prefer_english(mut d,lab,token)? }
     movies
@@ -35,6 +37,7 @@ priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Lib
     open_movie(mut d,lab,p,movies)?
     video_blob(mut d,p,false)?
     actual_cues(mut d,p,"Original")?
+    if lab.config.project == "webkit" { return }
     show_options(mut d,p)?
     d.click(p,QUALITY_CHOICE)?
     d.contains(p,ORIGINAL_QUALITY,"Default")?
