@@ -139,7 +139,8 @@ priv fn disk_event(mut s: State, tag: u32, id: u32, args: js.Value) needs { js.H
             s.store.files[pos].disk.set(w.chunk,true)
             s.store.files[pos].modified = true
             let seg = s.store.segment
-            if !first || !save_index(mut s.store.files[pos],seg) { schedule_store(mut s.store) }
+            let flush = first || w.offset+w.count >= seg || s.store.files[pos].disk.complete()
+            if !flush || !save_index(mut s.store.files[pos],seg) { schedule_store(mut s.store) }
         } else {
             lose_segment(mut s,pos,w.slot)
             ok = false

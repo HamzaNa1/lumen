@@ -73,7 +73,14 @@ priv fn offline_movie(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.P
     d.visible(p,pw.role("listitem","Film"))?
     d.wait_for(p,containing(pw.role("listitem","Other"),"Waiting for the server"),"visible",pw.NATIVE_TIMEOUT)?
     let saved = entry_for(mut d,p,other.id)?
-    check(wire.integer(saved,"downloadedBytes") > 0,"Partial download lost its saved bytes: $saved")?
+    if wire.integer(saved,"downloadedBytes") <= 0 {
+        let indexes:Vec<str> = []
+        for dir in held_files(opts.profile)? {
+            let idx = host.read(std.path.join(dir,"index.json")) ?? "<missing>"
+            indexes.push("$dir=$idx")
+        }
+        fail wire.bad("Partial download lost its saved bytes: $saved (indexes: ${std.text.join(indexes," | ")})")
+    }
     d.wait_for(p,pw.button("Play Other"),"visible",pw.NATIVE_TIMEOUT)?
     d.activate(p,"Play Other")?
     let controls = overlay_page(mut d,app)?
