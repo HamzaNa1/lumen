@@ -149,7 +149,7 @@ priv fn window_event(mut s: State, tag: u32, args: js.Value) -> js.Value needs {
             save_media(mut s.store)
             stop_routes(mut s)
             close_bridge(mut s)
-            app().run("quit",[])
+            let _ = js.timer(PLAYER_GRACE,0,0)
         },
         RESIZE => {
             js.clear(s.bounds_timer)

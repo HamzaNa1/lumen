@@ -93,7 +93,12 @@ priv fn update_event(tag:u32, args:js.Value) -> js.Value needs { js.Host } {
             }
             return original("setTimeout",args)
         },
-        CHECK => { return js.boolean(js.roots().attempt("scheduled",[])) },
+        CHECK => {
+            let scheduled = js.roots().get("scheduled")
+            if !scheduled.ok() { return js.boolean(false) }
+            js.global().run("setImmediate",[scheduled])
+            return js.boolean(true)
+        },
         _ => {}
     }
     js.absent()

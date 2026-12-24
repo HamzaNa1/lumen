@@ -190,10 +190,11 @@ priv fn cancelled_read(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.
     let app = mpv_app(mut d,lab)?
     let p = app.main
     sign_in_at(mut d,p,edge.origin,ADMIN)?
+    let _ = arm(mut d,app,"hold-load")?
     play_title(mut d,p,movies.name,"Film")?
-    let state = wait_player(mut d,p,r#"{"paused":false}"#)?
-    command_player(mut d,p,wire.text(state,"sessionId"),"pause","true")?
+    let _ = captured(mut d,app)?
     let source = bridge_source(mut d,app)?
+    let _ = wait_network(edge,r#"{"active":0}"#)?
     network(edge,r#"{"block":[{"after":65536}]}"#)?
     for i in 0..20u64 {
         let from = (32+i)*MIB
@@ -202,9 +203,12 @@ priv fn cancelled_read(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.
             defer disconnect(move reader)
             bridge_bytes(mut reader,bytes,from,bytes.len(),4096)?
         }
+        let _ = wait_network(edge,r#"{"active":0}"#)?
     }
     network(edge,r#"{"block":[]}"#)?
     compare_bridge(source,bytes,32*MIB,33*MIB)?
+    released(mut d,app)?
+    let _ = wait_player(mut d,p,r#"{"paused":false}"#)?
     let ready = d.main_process(app.application,pw.electron().get("app").method("isReady",[]))?
     check(ready == "true","Aborting an active read brought down the desktop.")?
     d.quit(app)?

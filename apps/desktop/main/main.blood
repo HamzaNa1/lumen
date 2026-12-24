@@ -63,7 +63,6 @@ priv fn callback(mut s: State, tag: u32, context: u32, args: js.Value) -> js.Val
     if tag >= SHOW_SURFACE && tag <= BLUR { surface_event(mut s,tag); return js.absent() }
     if tag >= MPV_CONNECT && tag <= MPV_EXIT_LATE { mpv_event(mut s,tag,context,args); return js.absent() }
     if tag == QUIT_LIMIT { finish_quit(mut s,true); return js.absent() }
-    if tag == PLAYER_GRACE { app().run("quit",[]); return js.absent() }
     if tag == IPC { return ipc(mut s,args) }
     if tag >= BRIDGE_REQUEST && tag <= PROXY_DATA { bridge_event(mut s,tag,context,args); return js.absent() }
     if tag == FLUSH_STORE { save_media(mut s.store); return js.absent() }
@@ -86,7 +85,18 @@ priv fn handle(state: u64, tag: u32, context: u32, args: js.Value) -> js.Value n
     if tag == DENY_POPUP { return js.decode(r#"{"action":"deny"}"#) }
     if tag == NO_NAVIGATION { args.get("0").run("preventDefault",[]); return js.absent() }
     if tag == SCHEME { return static_asset(args.get("0")) }
-    let .Some(s) = std.hot.try_box_take<State>(state) else { return js.absent() }
+    if tag == PLAYER_GRACE { app().run("quit",[]); return js.absent() }
+    let .Some(s) = std.hot.try_box_take<State>(state) else {
+        if tag == PREPARE_QUIT {
+            args.get("0").run("preventDefault",[])
+            let _ = js.timer(PLAYER_GRACE,0,0)
+        } else if tag == RESIZE || tag == SAVE_BOUNDS || tag == SHOW || tag == CLOSED || tag == UPDATE_CHECK ||
+            tag == FLUSH_STORE || tag == SHOW_SURFACE || tag == HIDE_SURFACE || tag == FOCUS || tag == BLUR ||
+            tag == RESIZE_SURFACE || tag == WINDOW_CHANGED {
+            let _ = js.timer(tag,context,0)
+        }
+        return js.absent()
+    }
     let output = callback(mut s,tag,context,args)
     std.hot.box_put<State>(state,move s)
     output

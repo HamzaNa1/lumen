@@ -83,7 +83,7 @@ priv fn player_slider(p: Player) -> str {
     <div class="media-player-progress" data-key="slider-${p.generation}">
         <span class="media-player-time" id="current-time" data-preserve></span>
         ${slider("timeline","Playback position",markers)}
-        <button type="button" class="media-player-time media-player-remaining" data-act="time-display" id="remaining" aria-label="$name"></button>
+        <button type="button" class="media-player-time media-player-remaining" data-act="time-display" aria-label="$name"><span id="remaining" data-preserve></span></button>
     </div>
     """
 }
