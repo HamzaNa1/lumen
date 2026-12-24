@@ -175,7 +175,9 @@ priv fn next_output(r: net.Request, mut child: std.sys.IoChild, mut buf: std.byt
         if cancelled(r) { fail service_unavailable("Conversion cancelled") }
         let n = try { child.read_stdout_within(mut buf,200000000)? } catch {
             std.sys.IoError { kind, .. } => {
-                if kind != .TimedOut || std.sys.Clock.now()-started > seconds*1000000000 { fail service_unavailable("FFmpeg stopped producing output") }
+                if kind is .BrokenPipe { return false }
+                let retry = kind is .TimedOut || kind is .WouldBlock || kind is .Other { code: 4 }
+                if !retry || std.sys.Clock.now()-started > seconds*1000000000 { fail service_unavailable("FFmpeg stopped producing output") }
                 continue
             }
         }
@@ -186,7 +188,12 @@ priv fn next_output(r: net.Request, mut child: std.sys.IoChild, mut buf: std.byt
 // A closed output pipe does not guarantee that the encoder has exited.
 priv fn encoder_exited(r:net.Request, move child:std.sys.IoChild, deadline:u64) -> bool needs { net.Http,std.sys.Clock,std.sys.Process } {
     while std.sys.Clock.now() < deadline && !cancelled(r) {
-        let status = child.wait_within(100000000) ?? { break }
+        let status = try { child.wait_within(100000000)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut || kind is .WouldBlock || kind is .Other { code: 4 } { continue }
+                break
+            }
+        }
         if status.is_some() { return (child.wait() ?? .Code(1)) == .Code(0) }
     }
     child.abort()
@@ -199,7 +206,7 @@ priv fn encode_file(r: net.Request, executable: str, move args: Vec<str>, second
     let buf = std.bytes.Bytes.new()
     let started = std.sys.Clock.now()
     loop {
-        let more = next_output(r,mut child,mut buf,seconds) ?? { child.abort(); fail service_unavailable("Cannot convert this media") }
+        let more = try { next_output(r,mut child,mut buf,seconds)? } catch { err => { child.abort(); fail err } }
         if !more { break }
         if bytes.len()+buf.len() > limit || std.sys.Clock.now()-started > seconds*1000000000 {
             child.abort()

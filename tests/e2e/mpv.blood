@@ -35,6 +35,11 @@ priv fn mpv_trace(mut d:pw.Driver, app:pw.Desktop) -> str needs { std.sys.Clock 
 }
 
 priv fn save_trace(mut d:pw.Driver, app:pw.Desktop, lab:Lab) needs { std.sys.Fs,std.sys.Clock } {
+    if lab.running is .Some(srv) && !srv.log_path.is_empty() {
+        if (try host.read(srv.log_path)) is .Ok(logs) {
+            host.write("${lab.config.artifacts}/server.log",logs) ?? ()
+        }
+    }
     if (try d.ipc(app.main,"player","timeline",[])) is .Ok(timeline) {
         host.write("${lab.config.artifacts}/timeline.json",timeline) ?? ()
     }

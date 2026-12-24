@@ -21,6 +21,7 @@ priv struct Http {
     context: str = ""
     probe: u32 = 0
     retried: bool = false
+    retries: u8 = 0
     media: Transfer = Transfer {}
     piece: PieceRequest = PieceRequest {}
     status: i32 = 0

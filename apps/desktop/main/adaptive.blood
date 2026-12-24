@@ -145,10 +145,12 @@ priv fn hls_reply(mut s: State, t: Http, bytes: js.Value) needs { js.Host } {
     if t.probe != s.adaptive.generation || t.context != s.movie.session { return }
     let empty_tail = t.stage == "hls-v" && s.adaptive.audio && s.adaptive.schedule.audio_tail(t.piece.index)
     if t.status != 200 || !bytes.ok() || (bytes.get("length").int() <= 0 && !empty_tail) {
-        recorded(mut s.movie,"segment_failed","{\"stage\":\"${t.stage}\",\"status\":${t.status}}")
-        if (t.stage == "hls-v" || t.stage == "hls-a") && (t.status == 0 || t.status == 502 || t.status == 504) && !t.retried {
+        let reason = if bytes.ok() { wire.text(bytes.call("toString",[js.text("utf8")]).string(),"message") } else { "" }
+        recorded(mut s.movie,"segment_failed","{\"stage\":\"${t.stage}\",\"status\":${t.status},\"index\":${t.piece.index},\"message\":${wire.quote(reason)}}")
+        let transient = t.status == 0 || t.status == 502 || t.status == 504 || (t.status == 503 && !reason.contains("disabled"))
+        if (t.stage == "hls-v" || t.stage == "hls-a") && transient && t.retries < 2 {
             let retry = t.clone()
-            retry.retried = true
+            retry.retries += 1
             retry.status = 0
             retry.received = 0
             retry.piece.started = js.now()
