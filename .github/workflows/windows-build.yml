@@ -89,7 +89,7 @@ jobs:
           $objs = Get-ChildItem -Path $objDir | Where-Object { $_.Extension -in @('.obj','.o') } | ForEach-Object { $_.FullName }
           $ucrtLib = "$stage\ucrt64\lib"
           $ucrtLibs = @()
-          foreach ($name in @("sqlite3","argon2","ssl","crypto","curl","uv","winpthread")) {
+          foreach ($name in @("sqlite3","argon2","ssl","crypto","curl","uv")) {
             $dllA = Join-Path $ucrtLib "lib$name.dll.a"
             $statA = Join-Path $ucrtLib "lib$name.a"
             if (Test-Path $dllA) { $ucrtLibs += $dllA }

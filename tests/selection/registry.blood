@@ -46,7 +46,7 @@ priv fn api_cases(mut cases:Vec<Case>) {
 priv fn native_cases(mut cases:Vec<Case>) {
     register(mut cases,.Pair,"client-parity","parity")
     register(mut cases,.Desktop,"desktop","accounts saved-servers boundaries playback")
-    register(mut cases,.Both,"downloads","downloads")
+    register(mut cases,.Desktop,"downloads","downloads")
 }
 
 priv fn browser_cases(mut cases:Vec<Case>, engine:str) {
@@ -199,7 +199,7 @@ test "release checks select the candidate's responsibilities while changed produ
     let change = plan(parse(["native","--changed","server","--list"])?, "{}")?
     assert desktop.any(|c| c.name == "accounts")
     assert !server.any(|c| c.name == "accounts")
-    assert server.any(|c| c.name == "downloads") && desktop.any(|c| c.name == "downloads")
+    assert desktop.any(|c| c.name == "downloads") && !server.any(|c| c.name == "downloads")
     assert !desktop.any(|c| c.name == "parity")
     assert change.any(|c| c.name == "parity") && change.any(|c| c.name == "accounts")
     assert plan(parse(["firefox","--changed","desktop","--list"])?, "{}")?.is_empty()
