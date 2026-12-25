@@ -98,7 +98,7 @@ jobs:
           }
 
           $sysLibs = @(
-            "msvcrt.lib","ucrt.lib","vcruntime.lib","oldnames.lib",
+            "msvcrt.lib","ucrt.lib","vcruntime.lib","oldnames.lib","legacy_stdio_definitions.lib",
             "d3d12.lib","dxgi.lib","dwrite.lib","dcomp.lib","dwmapi.lib",
             "imm32.lib","ole32.lib","oleaut32.lib","dxguid.lib","user32.lib",
             "gdi32.lib","shell32.lib","uuid.lib","ws2_32.lib","bcrypt.lib",
