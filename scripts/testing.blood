@@ -51,7 +51,8 @@ priv fn prepare_tests(project:str, product_name:str) needs { Hash,std.sys.Proces
         compile("installer.main","out/lumen-installer",false)?
         if host.linux() { compile("video.main","out/Lumen Video Helper",false)? }
         if host.macos() && !host.file("$RESOURCES/$CHECKSUMS") { bundle_native()? }
-    } else if product_name != "desktop" { web()? }
+    }
+    if product_name != "desktop" { web()? }
     if project != "api" && project != "native" { test_browser()? }
     if product_name != "desktop" {
         if project == "api" { server(true,false)? }

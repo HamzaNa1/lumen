@@ -49,6 +49,16 @@ priv fn package_desktop(staging: bool) needs { std.sys.Fs, std.sys.Env, std.sys.
         let dir = "$BUNDLES/lumen-$ver-win-x64"
         host.ensure_dir(dir)?
         host.copy_file(bin, "$dir/Lumen.exe")?
+        for item in std.sys.Fs.list("out") ?? [] {
+            if item.kind == .File && item.name.ends_with(".dll") {
+                host.copy_file("out/${item.name}", "$dir/${item.name}")?
+            }
+        }
+        for item in std.sys.Fs.list(RESOURCES) ?? [] {
+            if item.kind == .File {
+                host.copy_file("$RESOURCES/${item.name}", "$dir/${item.name}")?
+            }
+        }
         if !staging {
             let archive = "$BUNDLES/Lumen-$ver-win-x64.zip"
             host.run(["tar", "-a", "-cf", archive, "-C", BUNDLES, "lumen-$ver-win-x64"])?

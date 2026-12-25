@@ -32,8 +32,29 @@ priv fn windows_executable(entry:str, dest:str) needs { Hash,std.sys.Env,std.sys
     let compile = std.sys.argv_command(cmd)
     compile.cwd = dir.clone()
     host.inherit(move compile)?
-    let server = entry == "server.main" || entry == "fixture.main"
+    let server = entry == "server.main" || entry == "fixture.main" || entry == "desktop.main"
     if server || entry == "qa.main" { fixture_libraries(mut link,dir,runtime,server)? }
+    if entry == "desktop.main" {
+        let ui_dir = blood_pkg_dir("ui")?
+        let ui_desk = blood_pkg_dir("ui.desktop")?
+        let ui_sources: Vec<str> = [
+            "$ui_dir/linux/wayland_stubs.c",
+            "$ui_dir/win/d3d12_win.c",
+            "$ui_dir/win/text_win.c",
+            "$ui_dir/win/shell_win.c",
+            "$ui_dir/win/uia_win.c",
+            "$ui_desk/win/desktop_win.c",
+        ]
+        for i in 0..ui_sources.len() {
+            let obj = "$dir/ui_win_$i.obj"
+            host.run(["clang","--target=x86_64-w64-windows-gnu","--sysroot=$runtime/..","-D_UCRT",
+                "-std=c23","-O2","-DWIN32_LEAN_AND_MEAN","-DNOMINMAX","-DUNICODE","-D_UNICODE","-DCOBJMACROS",
+                "-I$ui_dir","-I$ui_dir/win","-I$ui_dir/mac","-I$ui_desk",
+                "-c",ui_sources[i].clone(),"-o",obj.clone()])?
+            link.push(obj)
+        }
+        link.append_move(["-ld3d12","-ldxgi","-ldwrite","-ldcomp","-ldwmapi","-limm32","-lole32","-loleaut32","-ldxguid","-lgdi32","-luuid"])
+    }
     if entry == "qa.main" { link.append_move(["-lgdi32","-ldwmapi"]) }
     link.append_move(["-lmingw32","-lgcc","-lmingwex","-lucrt","-lucrtbase","-ld3d11","-lbcrypt","-lkernel32","-ladvapi32",
         "-luser32","-lshell32","-lws2_32","-lsynchronization","$gcc/crtend.o","-o",dest.clone()])
