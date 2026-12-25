@@ -320,6 +320,74 @@ pub fn draw_icon(mut v: ui.View<Msg>, key: str, name: str, size: f32, ink: ui.Co
                 c.line(pt(4.0 * s, 12.0 * s), pt(20.0 * s, 12.0 * s), st)
                 c.line(pt(4.0 * s, 17.0 * s), pt(20.0 * s, 17.0 * s), st)
             }
+            "circle-check" => {
+                c.arc(pt(12.0 * s, 12.0 * s), 8.5 * s, 0.0, 6.2831853, st)
+                c.line(pt(8.5 * s, 12.2 * s), pt(10.8 * s, 14.5 * s), st)
+                c.line(pt(10.8 * s, 14.5 * s), pt(15.8 * s, 9.2 * s), st)
+            }
+            "rotate-ccw" => {
+                c.arc(pt(12.0 * s, 12.0 * s), 7.5 * s, -2.5, 2.7, st)
+                c.line(pt(4.5 * s, 5.5 * s), pt(4.5 * s, 10.0 * s), st)
+                c.line(pt(4.5 * s, 10.0 * s), pt(9.0 * s, 10.0 * s), st)
+            }
+            "pencil" => {
+                c.line(pt(5.0 * s, 19.0 * s), pt(16.5 * s, 7.5 * s), st)
+                c.line(pt(14.0 * s, 5.0 * s), pt(19.0 * s, 10.0 * s), st)
+                c.line(pt(16.5 * s, 7.5 * s), pt(19.0 * s, 5.0 * s), st)
+                c.line(pt(4.0 * s, 20.0 * s), pt(8.0 * s, 19.0 * s), st)
+            }
+            "power" => {
+                c.line(pt(12.0 * s, 3.5 * s), pt(12.0 * s, 11.5 * s), st)
+                c.arc(pt(12.0 * s, 13.0 * s), 7.5 * s, -0.8, 3.94, st)
+            }
+            "user-plus" => {
+                c.arc(pt(9.5 * s, 8.0 * s), 3.5 * s, 0.0, 6.2831853, st)
+                c.arc(pt(9.5 * s, 20.5 * s), 6.0 * s, 3.3, 6.1, st)
+                c.line(pt(18.5 * s, 8.5 * s), pt(18.5 * s, 14.5 * s), st)
+                c.line(pt(15.5 * s, 11.5 * s), pt(21.5 * s, 11.5 * s), st)
+            }
+            "languages" => {
+                c.line(pt(4.0 * s, 6.5 * s), pt(13.0 * s, 6.5 * s), st)
+                c.line(pt(8.5 * s, 4.0 * s), pt(8.5 * s, 6.5 * s), st)
+                c.line(pt(11.5 * s, 6.5 * s), pt(5.5 * s, 14.5 * s), st)
+                c.line(pt(6.0 * s, 9.5 * s), pt(12.0 * s, 14.5 * s), st)
+                c.line(pt(13.5 * s, 20.0 * s), pt(17.0 * s, 11.5 * s), st)
+                c.line(pt(17.0 * s, 11.5 * s), pt(20.5 * s, 20.0 * s), st)
+                c.line(pt(14.8 * s, 17.5 * s), pt(19.2 * s, 17.5 * s), st)
+            }
+            "monitor" => {
+                c.line(pt(3.5 * s, 5.0 * s), pt(20.5 * s, 5.0 * s), st)
+                c.line(pt(20.5 * s, 5.0 * s), pt(20.5 * s, 15.5 * s), st)
+                c.line(pt(20.5 * s, 15.5 * s), pt(3.5 * s, 15.5 * s), st)
+                c.line(pt(3.5 * s, 15.5 * s), pt(3.5 * s, 5.0 * s), st)
+                c.line(pt(12.0 * s, 15.5 * s), pt(12.0 * s, 19.5 * s), st)
+                c.line(pt(8.0 * s, 19.5 * s), pt(16.0 * s, 19.5 * s), st)
+            }
+            "clock" => {
+                c.arc(pt(12.0 * s, 12.0 * s), 8.5 * s, 0.0, 6.2831853, st)
+                c.line(pt(12.0 * s, 7.0 * s), pt(12.0 * s, 12.0 * s), st)
+                c.line(pt(12.0 * s, 12.0 * s), pt(15.5 * s, 14.0 * s), st)
+            }
+            "copy" => {
+                c.line(pt(9.0 * s, 9.0 * s), pt(19.5 * s, 9.0 * s), st)
+                c.line(pt(19.5 * s, 9.0 * s), pt(19.5 * s, 19.5 * s), st)
+                c.line(pt(19.5 * s, 19.5 * s), pt(9.0 * s, 19.5 * s), st)
+                c.line(pt(9.0 * s, 19.5 * s), pt(9.0 * s, 9.0 * s), st)
+                c.line(pt(5.0 * s, 15.0 * s), pt(5.0 * s, 5.0 * s), st)
+                c.line(pt(5.0 * s, 5.0 * s), pt(15.0 * s, 5.0 * s), st)
+            }
+            "pin" => {
+                c.line(pt(12.0 * s, 17.0 * s), pt(12.0 * s, 21.0 * s), st)
+                c.line(pt(6.0 * s, 14.0 * s), pt(18.0 * s, 14.0 * s), st)
+                c.line(pt(8.5 * s, 5.0 * s), pt(15.5 * s, 5.0 * s), st)
+                c.line(pt(9.5 * s, 5.0 * s), pt(8.0 * s, 14.0 * s), st)
+                c.line(pt(14.5 * s, 5.0 * s), pt(16.0 * s, 14.0 * s), st)
+            }
+            "library" => {
+                c.line(pt(5.0 * s, 5.0 * s), pt(5.0 * s, 19.0 * s), st)
+                c.line(pt(9.5 * s, 5.0 * s), pt(9.5 * s, 19.0 * s), st)
+                c.line(pt(14.0 * s, 6.0 * s), pt(18.5 * s, 19.0 * s), st)
+            }
             _ => {
                 c.arc(pt(12.0 * s, 12.0 * s), 6.0 * s, 0.0, 6.2831853, st)
             }

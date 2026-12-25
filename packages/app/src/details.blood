@@ -85,9 +85,12 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
     let f_st = st_faint(mut v)
     let b_st = st_bold(mut v)
 
-    v.col("details", ui.Box { gap: 28.0 }, |mut v| {
-        // Full-width hero backdrop with gradient fade into col_bg()
-        let hero_h: f32 = 250.0
+    v.col("details", ui.Box { gap: 0.0 }, |mut v| {
+        // Poster-overlapping-backdrop hero stack matching origin/main ItemHero.tsx
+        let vp_w = v.vp().w
+        let raw_hh = vp_w * 0.24
+        let hero_h: f32 = if raw_hh < 220.0 { 220.0 } else if raw_hh > 340.0 { 340.0 } else { raw_hh }
+        let body_top: f32 = hero_h - (if landscape { 110.0 } else { 140.0 })
         let hero_bg = if backdrop_img.is_none() {
             v.style(ui.Style { gradient: .Some(poster_gradient(title)), clip_children: true })
         } else {
@@ -95,336 +98,367 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
         }
         let back_st = v.style(ui.Style {
             bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.45))
-            hover_bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.70))
-            border_w: 1.0
-            border: .Some(col_border_strong())
+            hover_bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.72))
             corners: .Circle
         })
-        v.stack("hero_band", ui.Box { style: hero_bg, w: .Fill, h: .Fixed { pt: hero_h } }, |mut v| {
-            let bw = if v.vp().w > 240.0 { v.vp().w - 228.0 } else { 960.0 }
-            if !backdrop_img.is_none() {
-                v.image("bg_img", ui.Size { w: bw, h: hero_h }, backdrop_img)
-            }
-            v.canvas_static("fade_c", ui.Size { w: bw, h: hero_h }, |mut c| {
-                let bands = 64u64
-                let band_h = hero_h / 64.0
-                for bi in 0..bands {
-                    let t = (bi.to_f32() + 0.5) / 64.0
-                    let a_val = 0.14 + t * t * 0.86
-                    let col = ui.Color.srgb(12u8, 12u8, 14u8, a_val)
-                    let y0 = ((bi.to_f32() * band_h).floor())
-                    let y1 = (((bi + 1u64).to_f32() * band_h).floor())
-                    if y1 > y0 {
-                        c.tri_solid(ui.canvas.Pt { x: 0.0, y: y0 }, ui.canvas.Pt { x: bw, y: y0 }, ui.canvas.Pt { x: bw, y: y1 }, col, 0u32)
-                        c.tri_solid(ui.canvas.Pt { x: 0.0, y: y0 }, ui.canvas.Pt { x: bw, y: y1 }, ui.canvas.Pt { x: 0.0, y: y1 }, col, 0u32)
-                    }
+        v.stack("hero_stack", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+            // Layer 1: full-bleed backdrop + smooth GPU per-vertex gradient fade & left vignette + back button
+            v.stack("hero_band", ui.Box { style: hero_bg, w: .Fill, h: .Fixed { pt: hero_h } }, |mut v| {
+                let bw = if vp_w > 240.0 { vp_w - 228.0 } else { 960.0 }
+                if !backdrop_img.is_none() {
+                    v.image("bg_img", ui.Size { w: bw, h: hero_h }, backdrop_img)
                 }
-            })
-            v.row("back_wrap", ui.Box { pad: ui.Insets { left: gutter - 6.0, top: 16.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
-                v.stack("back", ui.Box { style: back_st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }, |mut v| {
-                    v.on_click(Msg.NavBack)
-                    v.canvas_static("dot", ui.Size { w: 34.0, h: 34.0 }, |mut c| {
-                        c.line(ui.canvas.Pt { x: 17.0, y: 17.0 }, ui.canvas.Pt { x: 17.01, y: 17.0 }, ui.canvas.StrokeStyle { width: 34.0, ink: ui.Color.srgb(12u8, 12u8, 14u8, 0.58) })
-                    })
-                    v.row("ic_w", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-                        draw_icon(mut v, "ic", "arrow-left", 16.0, col_text())
+                v.canvas_static("fade_c", ui.Size { w: bw, h: hero_h }, |mut c| {
+                    let c_top = ui.Color.srgb(12u8, 12u8, 14u8, 0.15)
+                    let c_mid = ui.Color.srgb(12u8, 12u8, 14u8, 0.58)
+                    let c_bot = col_bg()
+                    let y_mid = hero_h * 0.55
+                    // Vertical 3-stop gradient (top -> 55% -> bottom)
+                    c.tri(ui.canvas.Pt { x: 0.0, y: 0.0 }, ui.canvas.Pt { x: bw, y: 0.0 }, ui.canvas.Pt { x: bw, y: y_mid }, c_top, c_top, c_mid, 0u32)
+                    c.tri(ui.canvas.Pt { x: 0.0, y: 0.0 }, ui.canvas.Pt { x: bw, y: y_mid }, ui.canvas.Pt { x: 0.0, y: y_mid }, c_top, c_mid, c_mid, 0u32)
+                    c.tri(ui.canvas.Pt { x: 0.0, y: y_mid }, ui.canvas.Pt { x: bw, y: y_mid }, ui.canvas.Pt { x: bw, y: hero_h }, c_mid, c_mid, c_bot, 0u32)
+                    c.tri(ui.canvas.Pt { x: 0.0, y: y_mid }, ui.canvas.Pt { x: bw, y: hero_h }, ui.canvas.Pt { x: 0.0, y: hero_h }, c_mid, c_bot, c_bot, 0u32)
+                    // Left-to-right vignette (0% -> 65% width)
+                    let c_left = ui.Color.srgb(12u8, 12u8, 14u8, 0.55)
+                    let c_zero = ui.Color.srgb(12u8, 12u8, 14u8, 0.0)
+                    let vw = bw * 0.65
+                    c.tri(ui.canvas.Pt { x: 0.0, y: 0.0 }, ui.canvas.Pt { x: vw, y: 0.0 }, ui.canvas.Pt { x: vw, y: hero_h }, c_left, c_zero, c_zero, 0u32)
+                    c.tri(ui.canvas.Pt { x: 0.0, y: 0.0 }, ui.canvas.Pt { x: vw, y: hero_h }, ui.canvas.Pt { x: 0.0, y: hero_h }, c_left, c_zero, c_left, 0u32)
+                })
+                v.row("back_wrap", ui.Box { pad: ui.Insets { left: gutter - 6.0, top: 16.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
+                    v.row("back", ui.Box { style: back_st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
+                        v.on_click(Msg.NavBack)
+                        draw_icon(mut v, "ic", "chevron-left", 18.0, col_text())
                     })
                 })
             })
-        })
 
-        // Main body container with page gutter
-        v.col("body", ui.Box { pad: ui.Insets.xy(gutter, 0.0), gap: 28.0 }, |mut v| {
-            v.row("hero_row", ui.Box { gap: 26.0, align: .Start }, |mut v| {
-                artwork_box_kind(mut v, "poster", art_w, art_h, poster_img, title, item_kind_icon(kind))
-                v.col("info", ui.Box { w: .Fill, gap: 12.0 }, |mut v| {
-                    // Eyebrow breadcrumb
-                    let show_id = wire.text(item, "showId")
-                    let show_title = wire.text(item, "showTitle")
-                    let season_id = wire.text(item, "seasonId")
-                    let season_num = wire.integer(item, "seasonNumber")
-                    if !show_id.is_empty() && !show_title.is_empty() {
-                        v.row("crumb", ui.Box { gap: 6.0, align: .Center }, |mut v| {
-                            btn_sm(mut v, "show_l", show_title, .Ghost, false, Msg.Nav("/show/$show_id"))
-                            if !season_id.is_empty() && season_num > 0 {
-                                draw_icon(mut v, "sep", "chevron-right", 13.0, col_faint())
-                                btn_sm(mut v, "seas_l", "Season $season_num", .Ghost, false, Msg.Nav("/season/$season_id"))
-                            }
-                        })
-                    }
-
-                    v.text("title", title, h1_st)
-
-                    // Meta line + boxed rating + gold star score
-                    v.row("meta_row", ui.Box { gap: 10.0, align: .Center }, |mut v| {
-                        let meta: Vec<str> = []
-                        if kind == "episode" {
-                            let sn = wire.integer(item, "seasonNumber")
-                            let en = wire.integer(item, "episodeNumber")
-                            if sn > 0 && en > 0 { meta.push("S${sn} E${en}") }
-                        }
-                        if year > 0 { meta.push("$year") }
-                        if kind == "show" {
-                            meta.push("Show")
-                            if !children.is_empty() { meta.push("${children.len()} ${if children.len() == 1 { "season" } else { "seasons" }}") }
-                        } else if kind == "season" && !children.is_empty() {
-                            meta.push("${children.len()} ${if children.len() == 1 { "episode" } else { "episodes" }}")
-                        }
-                        if runtime > 0 { meta.push("${runtime} min") }
-                        if !meta.is_empty() {
-                            v.text("meta", std.text.join(meta, " · "), m_st)
-                        }
-                        if !content_rating.is_empty() {
-                            let r_st = v.style(ui.Style {
-                                border_w: 1.0
-                                border: .Some(ui.Color.srgb(72u8, 72u8, 76u8, 1.0))
-                                radius: 4.0
-                                pad: ui.Insets.xy(6.0, 1.0)
-                                font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
-                                color: .Some(col_text())
+            // Layer 2: main body overlapping the lower edge of the hero backdrop
+            v.col("body", ui.Box { pad: ui.Insets { top: body_top, left: gutter, right: gutter, bottom: 0.0, specified: true }, gap: 28.0 }, |mut v| {
+                v.row("hero_row", ui.Box { gap: 28.0, align: .End }, |mut v| {
+                    artwork_box_hero(mut v, "poster", art_w, art_h, poster_img, title, item_kind_icon(kind))
+                    v.col("info", ui.Box { w: .Fill, gap: 12.0 }, |mut v| {
+                        // Eyebrow breadcrumb (flush inline text links)
+                        let show_id = wire.text(item, "showId")
+                        let show_title = wire.text(item, "showTitle")
+                        let season_id = wire.text(item, "seasonId")
+                        let season_num = wire.integer(item, "seasonNumber")
+                        if !show_id.is_empty() && !show_title.is_empty() {
+                            let crumb_st = v.style(ui.Style {
+                                color: .Some(col_muted())
+                                hover_color: .Some(col_text())
+                                font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
                             })
-                            v.row("cr", ui.Box { style: r_st, w: .Hug, h: .Hug, align: .Center }, |mut v| { v.text("t", content_rating, r_st) })
-                        }
-                        if score > 0.0 {
-                            v.row("star_row", ui.Box { w: .Hug, gap: 4.0, align: .Center }, |mut v| {
-                                draw_icon(mut v, "star", "star", 13.0, col_star())
-                                v.text("sc", std.text.fmt_f64_fixed(score, 1), b_st)
-                            })
-                        }
-                    })
-
-                    // Genres pills
-                    let genres = wire.elements(wire.field(item, "genres"))
-                    if !genres.is_empty() {
-                        v.row("genres", ui.Box { gap: 6.0 }, |mut v| {
-                            for i in 0..genres.len() {
-                                let raw_g = genres[i]
-                                let g = (raw_g.strip_prefix("\"") ?? raw_g.clone()).strip_suffix("\"") ?? raw_g.clone()
-                                status_pill(mut v, "g_$i", g, .Neutral)
-                            }
-                        })
-                    }
-
-                    // Primary & secondary actions row
-                    v.row("actions", ui.Box { gap: 10.0, align: .Center }, |mut v| {
-                        if playable {
-                            if unavailable {
-                                status_pill(mut v, "unavail", "Unavailable", .Warn)
-                                btn_secondary_lg(mut v, "recheck", "Check again", false, Msg.Action { name: "refresh-item", id: id.clone() })
-                            } else {
-                                let play_label = if pos > 5.0 && !watched { "Resume from ${client.clock(pos.to_i64())}" } else { "Play" }
-                                btn_primary_lg(mut v, "play", play_label, false, Msg.Action { name: "play-item", id: id.clone() })
-                                if pos > 5.0 && !watched {
-                                    btn_secondary_lg(mut v, "restart", "Play from start", false, Msg.Action { name: "play-start", id: id.clone() })
-                                }
-                            }
-                        } else if kind == "show" {
-                            let nu_raw = wire.field(next_up, "item")
-                            let nu = if !nu_raw.is_empty() && nu_raw != "null" { nu_raw } else { next_up.clone() }
-                            let nid = wire.text(nu, "id")
-                            if !nid.is_empty() {
-                                let sn = wire.integer(nu, "seasonNumber")
-                                let en = wire.integer(nu, "indexNumber")
-                                if en <= 0 { en = wire.integer(nu, "episodeNumber") }
-                                let npos = client.real(nu, "resumePositionSeconds")
-                                if npos <= 0.0 { npos = client.real(wire.field(nu, "watchState"), "positionSeconds") }
-                                let lbl = if sn > 0 && en > 0 && npos > 5.0 { "Resume S${sn} E${en}" }
-                                    else if sn > 0 && en > 0 { "Play S${sn} E${en}" }
-                                    else { "Play" }
-                                btn_primary_lg(mut v, "play_show", lbl, false, Msg.Action { name: "play-card", id: nid })
-                            }
-                        } else if kind == "season" {
-                            let target = first_playable_episode(children)
-                            let tid = wire.text(target, "id")
-                            if !tid.is_empty() {
-                                let sn = wire.integer(target, "seasonNumber")
-                                let en = wire.integer(target, "indexNumber")
-                                if en <= 0 { en = wire.integer(target, "episodeNumber") }
-                                let tpos = client.real(target, "resumePositionSeconds")
-                                if tpos <= 0.0 { tpos = client.real(wire.field(target, "watchState"), "positionSeconds") }
-                                let lbl = if sn > 0 && en > 0 && tpos > 5.0 { "Resume S${sn} E${en}" } else { "Play" }
-                                btn_primary_lg(mut v, "play_season", lbl, false, Msg.Action { name: "play-card", id: tid })
-                            }
-                        }
-
-                        if kind == "movie" || kind == "episode" || kind == "season" {
-                            btn_secondary_lg(mut v, "watched", if watched { "Watched" } else { "Mark as watched" }, false,
-                                Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
-                        }
-                        if a.desktop && !a.offline && (playable || kind == "season") {
-                            btn_secondary_lg(mut v, "dl", if kind == "season" { "Download season" } else { "Download" }, false,
-                                Msg.Action { name: "download-item", id: id.clone() })
-                        }
-                        if a.desktop && !a.offline && kind == "show" {
-                            v.stack("auto_anchor", ui.Box { w: .Hug, h: .Fixed { pt: 38.0 } }, |mut v| {
-                                btn_secondary_lg(mut v, "auto_dl", "Auto-download", false, Msg.OpenMenu { name: "dl-auto", id: id.clone() })
-                                if a.menu == "dl-auto" && a.menu_id == id {
-                                    let labels: [str; 4] = ["Off", "Next episode", "Next 3 episodes", "Next 5 episodes"]
-                                    let counts: [str; 4] = ["0", "1", "3", "5"]
-                                    let pop_st = v.style(ui.Style {
-                                        overlay: true
-                                        blocks_input: false
-                                        bg: .Some(col_raised())
-                                        border_w: 1.0
-                                        border: .Some(col_border_strong())
-                                        radius: 10.0
-                                        pad: ui.Insets.all(4.0)
-                                        shadow_blur: 28.0
-                                        shadow_dy: 12.0
-                                        shadow_alpha: 0.50
-                                    })
-                                    let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
-                                    v.col("auto_pop_anchor", ui.Box {
-                                        w: .Fixed { pt: 196.0 }
-                                        h: .Fixed { pt: 42.0 + 136.0 }
-                                        pad: ui.Insets { top: 42.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
-                                    }, |mut v| {
-                                        v.col("auto_menu", ui.Box { style: pop_st, w: .Fill, gap: 2.0 }, |mut v| {
-                                            for i in 0..labels.len() {
-                                                v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
-                                                    v.on_click(Msg.Action { name: "set-show-rule", id: "$id:${counts[i]}" })
-                                                    v.text("t", labels[i], st_body(mut v))
-                                                })
-                                            }
-                                        })
-                                    })
-                                }
-                            })
-                        }
-                        let has_restore = hidden_cw && a.has("continueWatchingVisibility")
-                        let has_cfg = a.admin() && !a.offline && (kind == "movie" || kind == "show")
-                        let has_item_menu = has_cfg || has_restore
-                        if has_item_menu {
-                            let more_st = v.style(ui.Style {
-                                bg: .Some(col_control_btn())
-                                hover_bg: .Some(col_control_btn_hover())
-                                border_w: 1.0
-                                border: .Some(col_border_control())
-                                radius: 8.0
-                            })
-                            v.stack("more_anchor", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 } }, |mut v| {
-                                v.row("item_more", ui.Box { style: more_st, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }, |mut v| {
-                                    v.on_click(Msg.OpenMenu { name: "item-more", id: id.clone() })
-                                    draw_icon(mut v, "ic", "more", 16.0, col_text())
+                            v.row("crumb", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                                v.row("show_l", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                                    v.on_click(Msg.Nav("/show/$show_id"))
+                                    v.text("t", show_title, crumb_st)
                                 })
-                                if a.menu == "item-more" && a.menu_id == id {
-                                    let items_n = (if has_restore { 1.0 } else { 0.0 }) + (if has_cfg { 1.0 } else { 0.0 })
-                                    let pop_h = items_n * 32.0 + 10.0
-                                    let pop_st = v.style(ui.Style {
-                                        overlay: true
-                                        blocks_input: false
-                                        bg: .Some(col_raised())
-                                        border_w: 1.0
-                                        border: .Some(col_border_strong())
-                                        radius: 10.0
-                                        pad: ui.Insets.all(4.0)
-                                        shadow_blur: 28.0
-                                        shadow_dy: 12.0
-                                        shadow_alpha: 0.50
-                                    })
-                                    let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
-                                    v.col("more_pop_anchor", ui.Box {
-                                        w: .Fixed { pt: 224.0 }
-                                        h: .Fixed { pt: 42.0 + pop_h }
-                                        pad: ui.Insets { top: 42.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
-                                    }, |mut v| {
-                                        v.col("more_menu", ui.Box { style: pop_st, w: .Fill, gap: 2.0 }, |mut v| {
-                                            if has_restore {
-                                                v.row("restore", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
-                                                    v.on_click(Msg.Action { name: "undo-cw", id: id.clone() })
-                                                    v.text("t", "Restore to Continue watching", st_body(mut v))
-                                                })
-                                            }
-                                            if has_cfg {
-                                                v.row("cfg", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
-                                                    v.on_click(Msg.Action { name: "open-match", id: id.clone() })
-                                                    v.text("t", if kind == "show" { "Show settings" } else { "Movie settings" }, st_body(mut v))
-                                                })
-                                            }
-                                        })
+                                if !season_id.is_empty() && season_num > 0 {
+                                    draw_icon(mut v, "sep", "chevron-right", 13.0, col_faint())
+                                    v.row("seas_l", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                                        v.on_click(Msg.Nav("/season/$season_id"))
+                                        v.text("t", "Season $season_num", crumb_st)
                                     })
                                 }
                             })
                         }
-                    })
-                })
-            })
 
-            // Overview + Facts
-            let released = wire.text(item, "releaseDate")
-            let studios = wire.elements(wire.field(item, "studios"))
-            let has_facts = !released.is_empty() || !studios.is_empty()
-            v.row("info_sec", ui.Box { gap: 32.0, align: .Start }, |mut v| {
-                v.col("ov_col", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                    if !overview.is_empty() {
-                        v.text("overview", overview, ov_st)
-                    } else if a.admin() && !wire.flag(item, "metadataProviderConfigured") {
-                        v.text("tmdb_hint", "Connect a TMDb API key in Libraries settings to fetch descriptions and posters.", m_st)
-                    }
-                })
-                if has_facts {
-                    v.col("facts", ui.Box { w: .Fixed { pt: 220.0 }, gap: 10.0 }, |mut v| {
-                        if !released.is_empty() {
-                            v.col("rel", ui.Box { gap: 2.0 }, |mut v| {
-                                v.text("k", "Released", f_st)
-                                v.text("v", released, st_body(mut v))
+                        v.text("title", title, h1_st)
+
+                        // Meta line + boxed rating + gold star score
+                        v.row("meta_row", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+                            let meta: Vec<str> = []
+                            if kind == "episode" {
+                                let code = episode_code(item)
+                                if !code.is_empty() { meta.push(code) }
+                            }
+                            if year > 0 { meta.push("$year") }
+                            if kind == "show" {
+                                meta.push("Show")
+                                if !children.is_empty() { meta.push("${children.len()} ${if children.len() == 1 { "season" } else { "seasons" }}") }
+                            } else if kind == "season" && !children.is_empty() {
+                                meta.push("${children.len()} ${if children.len() == 1 { "episode" } else { "episodes" }}")
+                            }
+                            if runtime > 0 { meta.push("${runtime} min") }
+                            if !meta.is_empty() {
+                                v.text("meta", std.text.join(meta, " · "), m_st)
+                            }
+                            if !content_rating.is_empty() {
+                                let r_st = v.style(ui.Style {
+                                    border_w: 1.0
+                                    border: .Some(ui.Color.srgb(72u8, 72u8, 76u8, 1.0))
+                                    radius: 4.0
+                                    pad: ui.Insets.xy(6.0, 1.0)
+                                    font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+                                    color: .Some(col_text())
+                                })
+                                v.row("cr", ui.Box { style: r_st, w: .Hug, h: .Hug, align: .Center }, |mut v| { v.text("t", content_rating, r_st) })
+                            }
+                            if score > 0.0 {
+                                v.row("star_row", ui.Box { w: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                                    draw_icon(mut v, "star", "star", 13.0, col_star())
+                                    v.text("sc", std.text.fmt_f64_fixed(score, 1), b_st)
+                                })
+                            }
+                        })
+
+                        // Genres pills
+                        let genres = wire.elements(wire.field(item, "genres"))
+                        if !genres.is_empty() {
+                            v.row("genres", ui.Box { gap: 6.0 }, |mut v| {
+                                for i in 0..genres.len() {
+                                    let raw_g = genres[i]
+                                    let g = (raw_g.strip_prefix("\"") ?? raw_g.clone()).strip_suffix("\"") ?? raw_g.clone()
+                                    status_pill(mut v, "g_$i", g, .Neutral)
+                                }
                             })
                         }
-                        if !studios.is_empty() {
-                            let clean_s: Vec<str> = []
-                            for s in studios {
-                                clean_s.push((s.strip_prefix("\"") ?? s.clone()).strip_suffix("\"") ?? s.clone())
+
+                        // Unavailable notice above actions when applicable
+                        if playable && unavailable {
+                            let un_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(col_warn_text()) })
+                            v.text("unavail_msg", "This file isn’t available right now.", un_st)
+                        }
+
+                        // Primary & secondary actions row
+                        v.row("actions", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+                            if playable {
+                                if unavailable {
+                                    btn_primary_lg(mut v, "recheck", "Check again", false, Msg.Action { name: "refresh-item", id: id.clone() })
+                                } else {
+                                    let play_label = if pos > 5.0 && !watched { "Resume from ${client.clock(pos.to_i64())}" } else { "Play" }
+                                    btn_primary_lg_icon(mut v, "play", "play", play_label, false, Msg.Action { name: "play-item", id: id.clone() })
+                                }
+                            } else if kind == "show" {
+                                let nu_raw = wire.field(next_up, "item")
+                                let nu = if !nu_raw.is_empty() && nu_raw != "null" { nu_raw } else { next_up.clone() }
+                                let nid = wire.text(nu, "id")
+                                if !nid.is_empty() {
+                                    let code = episode_code(nu)
+                                    let npos = client.real(nu, "resumePositionSeconds")
+                                    if npos <= 0.0 { npos = client.real(wire.field(nu, "watchState"), "positionSeconds") }
+                                    let lbl = if !code.is_empty() && npos > 5.0 { "Resume $code" }
+                                        else if !code.is_empty() { "Play $code" }
+                                        else { "Play" }
+                                    btn_primary_lg_icon(mut v, "play_show", "play", lbl, false, Msg.Action { name: "play-card", id: nid })
+                                }
+                            } else if kind == "season" {
+                                let target = first_playable_episode(children)
+                                let tid = wire.text(target, "id")
+                                if !tid.is_empty() {
+                                    let code = episode_code(target)
+                                    let tpos = client.real(target, "resumePositionSeconds")
+                                    if tpos <= 0.0 { tpos = client.real(wire.field(target, "watchState"), "positionSeconds") }
+                                    let lbl = if !code.is_empty() && tpos > 5.0 { "Resume $code" } else { "Play" }
+                                    btn_primary_lg_icon(mut v, "play_season", "play", lbl, false, Msg.Action { name: "play-card", id: tid })
+                                }
                             }
-                            v.col("st", ui.Box { gap: 2.0 }, |mut v| {
-                                v.text("k", if clean_s.len() == 1 { "Studio" } else { "Studios" }, f_st)
-                                v.text("v", std.text.join(clean_s, ", "), st_body(mut v))
+
+                            if kind == "movie" || kind == "episode" || kind == "season" {
+                                btn_secondary_lg_icon(mut v, "watched", if watched { "circle-check" } else { "check" },
+                                    if watched { "Watched" } else { "Mark as watched" }, watched, false,
+                                    Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
+                            }
+                            if a.desktop && !a.offline && (playable || kind == "season") {
+                                btn_secondary_lg_icon(mut v, "dl", "downloads", if kind == "season" { "Download season" } else { "Download" }, false, false,
+                                    Msg.Action { name: "download-item", id: id.clone() })
+                            }
+                            if a.desktop && !a.offline && kind == "show" {
+                                let cur_rule = "0"
+                                for r in wire.elements(wire.field(a.downloads_json, "showRules")) {
+                                    if wire.text(r, "showId") == id {
+                                        let ep_n = wire.integer(r, "episodes")
+                                        if ep_n > 0 { cur_rule = "$ep_n" }
+                                    }
+                                }
+                                v.stack("auto_anchor", ui.Box { w: .Hug, h: .Fixed { pt: 38.0 } }, |mut v| {
+                                    btn_secondary_lg_icon(mut v, "auto_dl", "downloads", "Auto-download", false, false, Msg.OpenMenu { name: "dl-auto", id: id.clone() })
+                                    if a.menu == "dl-auto" && a.menu_id == id {
+                                        let labels: [str; 4] = ["Off", "Next episode", "Next 3 episodes", "Next 5 episodes"]
+                                        let counts: [str; 4] = ["0", "1", "3", "5"]
+                                        let pop_st = v.style(ui.Style {
+                                            overlay: true
+                                            blocks_input: false
+                                            bg: .Some(col_raised())
+                                            border_w: 1.0
+                                            border: .Some(col_border_strong())
+                                            radius: 10.0
+                                            pad: ui.Insets.all(5.0)
+                                            shadow_blur: 40.0
+                                            shadow_dy: 16.0
+                                            shadow_alpha: 0.50
+                                        })
+                                        let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+                                        v.col("auto_pop_anchor", ui.Box {
+                                            w: .Fixed { pt: 204.0 }
+                                            h: .Fixed { pt: 42.0 + 132.0 }
+                                            pad: ui.Insets { top: 42.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
+                                        }, |mut v| {
+                                            v.col("auto_menu", ui.Box { style: pop_st, w: .Fill, gap: 1.0 }, |mut v| {
+                                                for i in 0..labels.len() {
+                                                    v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 8.0 }, |mut v| {
+                                                        v.on_click(Msg.Action { name: "set-show-rule", id: "$id:${counts[i]}" })
+                                                        v.text_box("t", labels[i], .Fill, .Hug, st_body(mut v))
+                                                        if cur_rule == counts[i] { draw_icon(mut v, "chk", "check", 14.0, col_accent()) }
+                                                    })
+                                                }
+                                            })
+                                        })
+                                    }
+                                })
+                            }
+                            let has_restore = hidden_cw && a.has("continueWatchingVisibility")
+                            let has_cfg = a.admin() && !a.offline && (kind == "movie" || kind == "show")
+                            let has_item_menu = has_cfg || has_restore
+                            if has_item_menu {
+                                let more_st = v.style(ui.Style {
+                                    bg: .Some(col_control_btn())
+                                    hover_bg: .Some(col_control_btn_hover())
+                                    border_w: 1.0
+                                    border: .Some(col_border_control())
+                                    radius: 8.0
+                                })
+                                v.stack("more_anchor", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 } }, |mut v| {
+                                    v.row("item_more", ui.Box { style: more_st, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }, |mut v| {
+                                        v.on_click(Msg.OpenMenu { name: "item-more", id: id.clone() })
+                                        draw_icon(mut v, "ic", "more", 16.0, col_text())
+                                    })
+                                    if a.menu == "item-more" && a.menu_id == id {
+                                        let items_n = (if has_restore { 1.0 } else { 0.0 }) + (if has_cfg { 1.0 } else { 0.0 })
+                                        let pop_h = items_n * 32.0 + 10.0
+                                        let pop_st = v.style(ui.Style {
+                                            overlay: true
+                                            blocks_input: false
+                                            bg: .Some(col_raised())
+                                            border_w: 1.0
+                                            border: .Some(col_border_strong())
+                                            radius: 10.0
+                                            pad: ui.Insets.all(5.0)
+                                            shadow_blur: 40.0
+                                            shadow_dy: 16.0
+                                            shadow_alpha: 0.50
+                                        })
+                                        let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+                                        v.col("more_pop_anchor", ui.Box {
+                                            w: .Fixed { pt: 232.0 }
+                                            h: .Fixed { pt: 42.0 + pop_h }
+                                            pad: ui.Insets { top: 42.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
+                                        }, |mut v| {
+                                            v.col("more_menu", ui.Box { style: pop_st, w: .Fill, gap: 1.0 }, |mut v| {
+                                                if has_restore {
+                                                    v.row("restore", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
+                                                        v.on_click(Msg.Action { name: "undo-cw", id: id.clone() })
+                                                        draw_icon(mut v, "ic", "rotate-ccw", 15.0, col_faint())
+                                                        v.text("t", "Restore to Continue watching", st_body(mut v))
+                                                    })
+                                                }
+                                                if has_cfg {
+                                                    v.row("cfg", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
+                                                        v.on_click(Msg.Action { name: "open-match", id: id.clone() })
+                                                        draw_icon(mut v, "ic", "settings", 15.0, col_faint())
+                                                        v.text("t", if kind == "show" { "Show settings" } else { "Movie settings" }, st_body(mut v))
+                                                    })
+                                                }
+                                            })
+                                        })
+                                    }
+                                })
+                            }
+                        })
+                    })
+                })
+
+                // Overview + Facts
+                let released = wire.text(item, "releaseDate")
+                let studios = wire.elements(wire.field(item, "studios"))
+                let has_facts = !released.is_empty() || !studios.is_empty()
+                v.row("info_sec", ui.Box { gap: 36.0, align: .Start }, |mut v| {
+                    v.col("ov_col", ui.Box { w: .Fill, max_w: 640.0, gap: 6.0 }, |mut v| {
+                        if !overview.is_empty() {
+                            v.text("overview", overview, ov_st)
+                        } else if a.admin() && !wire.flag(item, "metadataProviderConfigured") {
+                            v.text("tmdb_hint", "Connect a TMDb API key in Libraries settings to fetch descriptions and posters.", m_st)
+                        } else {
+                            v.text("no_ov", "No description available.", m_st)
+                        }
+                    })
+                    if has_facts {
+                        v.col("facts", ui.Box { w: .Fixed { pt: 220.0 }, gap: 10.0 }, |mut v| {
+                            if !released.is_empty() {
+                                v.col("rel", ui.Box { gap: 2.0 }, |mut v| {
+                                    v.text("k", "Released", f_st)
+                                    v.text("v", released, m_st)
+                                })
+                            }
+                            if !studios.is_empty() {
+                                let clean_s: Vec<str> = []
+                                for s in studios {
+                                    clean_s.push((s.strip_prefix("\"") ?? s.clone()).strip_suffix("\"") ?? s.clone())
+                                }
+                                v.col("st", ui.Box { gap: 2.0 }, |mut v| {
+                                    v.text("k", if clean_s.len() == 1 { "Studio" } else { "Studios" }, f_st)
+                                    v.text("v", std.text.join(clean_s, ", "), m_st)
+                                })
+                            }
+                        })
+                    }
+                })
+
+                // Next up (Show) — unwrap `{ item: ... }` envelope if present
+                let nu_raw = wire.field(next_up, "item")
+                let nu_card = if !nu_raw.is_empty() && nu_raw != "null" { nu_raw } else { next_up.clone() }
+                if kind == "show" && !nu_card.is_empty() && !wire.text(nu_card, "id").is_empty() {
+                    v.col("next_sec", ui.Box { gap: 14.0 }, |mut v| {
+                        v.text("h", "Next up", h2_st)
+                        draw_media_card(a, mut v, "next_card", nu_card, 288.0, true, false, "", remaining_label(nu_card))
+                    })
+                }
+
+                // Children: Seasons (portrait) or Episodes (16:9) with fluid responsive columns
+                if !children.is_empty() {
+                    let heading = if kind == "show" { "Seasons" } else { "Episodes" }
+                    let is_ep = kind == "season" || wire.text(children[0], "kind") == "episode"
+                    let min_cw: f32 = if is_ep { 248.0 } else { 148.0 }
+                    let col_gap: f32 = 18.0
+                    let narrow = !a.desktop && vp_w < 780.0
+                    let side_w: f32 = if narrow { 0.0 } else if vp_w <= 820.0 { 201.0 } else { 229.0 }
+                    let avail_w = vp_w - side_w - gutter * 2.0
+                    let cols_f = if avail_w > min_cw { (avail_w + col_gap) / (min_cw + col_gap) } else { 2.0 }
+                    let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 7.0 { 7u64 } else { cols_f.to_u64() }
+                    let raw_cw = if cols > 0u64 { (avail_w - (cols - 1u64).to_f32() * col_gap) / cols.to_f32() } else { min_cw }
+                    let cap_cw: f32 = if is_ep { 320.0 } else { 210.0 }
+                    let cw = if raw_cw < min_cw { min_cw } else if raw_cw > cap_cw { cap_cw } else { raw_cw }
+                    let rows = (children.len() + cols - 1u64) / cols
+                    v.col("children_sec", ui.Box { gap: 14.0 }, |mut v| {
+                        v.text("h", heading, h2_st)
+                        v.col("child_grid", ui.Box { w: .Fill, gap: 26.0 }, |mut v| {
+                            for r in 0..rows {
+                                v.row_ix(r, ui.Box { w: .Fill, gap: col_gap, align: .Start }, |mut v| {
+                                    for c in 0..cols {
+                                        let ix = r * cols + c
+                                        if ix < children.len() {
+                                            let ch = children[ix]
+                                            let csub = if is_ep {
+                                                let code = episode_code(ch)
+                                                let rm = wire.integer(ch, "runtimeMinutes")
+                                                if !code.is_empty() && rm > 0 { "$code · ${rm} min" }
+                                                else { code }
+                                            } else { "" }
+                                            draw_media_card(a, mut v, "ch_$ix", ch, cw, is_ep, false, csub, "")
+                                        }
+                                    }
+                                })
+                            }
+                        })
+                        if !children_next.is_empty() {
+                            v.row("ch_more", ui.Box { justify: .Center }, |mut v| {
+                                btn_ghost(mut v, "load_more_ch", "Load more", a.waiting("more-children", id), Msg.Action { name: "load-more-children", id: "$id:$children_next" })
                             })
                         }
                     })
                 }
             })
-
-            // Next up (Show)
-            if kind == "show" && !next_up.is_empty() && !wire.text(next_up, "id").is_empty() {
-                v.col("next_sec", ui.Box { gap: 14.0 }, |mut v| {
-                    v.text("h", "Next up", h2_st)
-                    draw_media_card(a, mut v, "next_card", next_up, 288.0, true, false, "", remaining_label(next_up))
-                })
-            }
-
-            // Children: Seasons (148px portrait) or Episodes (240px 16:9)
-            if !children.is_empty() {
-                let heading = if kind == "show" { "Seasons" } else { "Episodes" }
-                let is_ep = kind == "season" || wire.text(children[0], "kind") == "episode"
-                let cw: f32 = if is_ep { 248.0 } else { 148.0 }
-                v.col("children_sec", ui.Box { gap: 14.0 }, |mut v| {
-                    v.text("h", heading, h2_st)
-                    let avail_w = v.vp().w - 300.0
-                    let cols_f = if avail_w > cw { (avail_w + 18.0) / (cw + 18.0) } else { 2.0 }
-                    let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 7.0 { 7u64 } else { cols_f.to_u64() }
-                    let tracks: Vec<ui.GridTrack> = []
-                    for _ in 0..cols { tracks.push(.Fixed { pt: cw }) }
-                    v.grid("child_grid", ui.Box { gap: 18.0 }, tracks.view_of(), |mut v| {
-                        for i in 0..children.len() {
-                            let ch = children[i]
-                            let csub = if is_ep {
-                                let sn = wire.integer(ch, "seasonNumber")
-                                let en = wire.integer(ch, "episodeNumber")
-                                let rm = wire.integer(ch, "runtimeMinutes")
-                                if sn > 0 && en > 0 && rm > 0 { "S${sn} E${en} · ${rm} min" }
-                                else if sn > 0 && en > 0 { "S${sn} E${en}" }
-                                else { "" }
-                            } else { "" }
-                            draw_media_card(a, mut v, "ch_$i", ch, cw, is_ep, false, csub, "")
-                        }
-                    })
-                    if !children_next.is_empty() {
-                        v.row("ch_more", ui.Box { justify: .Center }, |mut v| {
-                            btn_secondary(mut v, "load_more_ch", "Load more", a.waiting("more-children", id), Msg.Action { name: "load-more-children", id: "$id:$children_next" })
-                        })
-                    }
-                })
-            }
         })
     })
 }
@@ -432,19 +466,37 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
 pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
     let m = a.match_state
     let title = if m.kind == "show" { "Show settings" } else { "Movie settings" }
-    let mg = open_modal(mut v, "item_settings_dialog", title, 560.0)
-    defer close_modal(mut v, move mg)
     let item = a.data("item:${m.item_id}")
+    let mg = open_modal_desc(mut v, "item_settings_dialog", title, wire.text(item, "title"), 560.0)
+    defer close_modal(mut v, move mg)
     if !wire.flag(item, "metadataProviderConfigured") {
         empty_state(mut v, "no_tmdb", "TMDb is not set up", "Add a TMDb API key in Libraries to match metadata.",
             "Open Libraries", Msg.Nav("/admin"))
         return
     }
     if m.kind == "show" {
+        let wrap_st = v.style(ui.Style {
+            bg: .Some(ui.Color.srgb(28u8, 28u8, 31u8, 1.0))
+            border_w: 1.0
+            border: .Some(col_border())
+            radius: 9.0
+            pad: ui.Insets.all(3.0)
+        })
         let labels: [str; 2] = ["TMDb match", "Episode order"]
         let active = if m.tab == "order" { 1u64 } else { 0u64 }
-        lumen_segmented(mut v, "match_tabs", labels, active, |ix| {
-            Msg.Action { name: "match-tab", id: if ix == 1u64 { "order" } else { "match" } }
+        v.row("match_tabs", ui.Box { style: wrap_st, w: .Fill, gap: 2.0, align: .Center }, |mut v| {
+            for i in 0..labels.len() {
+                let sel = i == active
+                let st = v.style(ui.Style {
+                    bg: .Some(if sel { col_control_btn_hover() } else { ui.Color.clear() })
+                    hover_bg: .Some(col_hover())
+                    radius: 6.0
+                    color: .Some(if sel { col_text() } else { col_muted() })
+                    font: ui.Font.aligned(12.5, if sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
+                })
+                v.button_box("seg_$i", labels[i], .Fill, .Fixed { pt: 28.0 }, st,
+                    Msg.Action { name: "match-tab", id: if i == 1u64 { "order" } else { "match" } })
+            }
         })
     }
     alert_banner(mut v, "err", m.error)
@@ -541,6 +593,9 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
                 })
                 v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 12.0 }, |mut v| {
                     v.on_click(Msg.Action { name: "pick-match", id: tid.clone() })
+                    let purl = wire.text(r, "posterUrl")
+                    let pimg = a.images.lookup(purl)
+                    artwork_box_kind(mut v, "thumb", 42.0, 63.0, pimg, "", item_kind_icon(m.kind))
                     v.col("t", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
                         v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
                             v.text("n", name, b_st)

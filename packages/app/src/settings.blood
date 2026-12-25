@@ -38,8 +38,8 @@ pub fn draw_settings_footer(
     let ok_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_ok()) })
     let err_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_danger_text()) })
     let m_st = st_muted(mut v)
-    lumen_divider_strong(mut v, "foot_sep")
-    v.row("settings_footer", ui.Box { w: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(0.0, 4.0) }, |mut v| {
+    lumen_divider(mut v, "foot_sep")
+    v.row("settings_footer", ui.Box { w: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(24.0, 14.0) }, |mut v| {
         v.row("st_wrap", ui.Box { w: .Fill, align: .Center, gap: 6.0 }, |mut v| {
             if !save_error.is_empty() {
                 draw_icon(mut v, "eic", "alert", 14.0, col_danger())
@@ -101,11 +101,11 @@ priv fn settings_nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, labe
     })
     let t_st = v.style(ui.Style {
         color: .Some(if active { col_text() } else { col_muted() })
-        font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0 }, |mut v| {
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }, |mut v| {
         v.on_click(Msg.SetCategory(label.clone()))
-        draw_icon(mut v, "ic", icon, 15.0, if active { col_text() } else { col_muted() })
+        draw_icon(mut v, "ic", icon, 15.0, if active { col_text() } else { col_faint() })
         v.text("t", label, t_st)
     })
 }
@@ -114,8 +114,8 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim()) })
     let vp_w = v.vp().w
     let vp_h = v.vp().h
-    let modal_w: f32 = if vp_w > 1000.0 { 940.0 } else if vp_w > 680.0 { vp_w - 48.0 } else { 620.0 }
-    let modal_h: f32 = if vp_h > 740.0 { 660.0 } else if vp_h > 460.0 { vp_h - 48.0 } else { 420.0 }
+    let modal_w: f32 = if vp_w > 1008.0 { 960.0 } else if vp_w > 680.0 { vp_w - 48.0 } else { 620.0 }
+    let modal_h: f32 = if vp_h > 740.0 { 680.0 } else if vp_h > 460.0 { vp_h - 48.0 } else { 420.0 }
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -124,19 +124,16 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
         border: .Some(col_border_strong())
         radius: 14.0
         clip_children: true
-        shadow_blur: 48.0
-        shadow_dy: 20.0
+        shadow_blur: 80.0
+        shadow_dy: 24.0
         shadow_alpha: 0.60
     })
     let nav_st = v.style(ui.Style {
         bg: .Some(col_sidebar())
-        border_w: 1.0
-        border: .Some(col_border())
         pad: ui.Insets { left: 10.0, right: 10.0, top: 16.0, bottom: 14.0, specified: true }
     })
+    let sep_st = v.style(ui.Style { bg: .Some(col_border()) })
     let crumb_st = v.style(ui.Style {
-        border_w: 1.0
-        border: .Some(col_border())
         pad: ui.Insets.xy(24.0, 12.0)
     })
     let f_st = st_faint(mut v)
@@ -150,10 +147,10 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
             v.row("panel", ui.Box { style: panel_st, w: .Fixed { pt: modal_w }, h: .Fixed { pt: modal_h } }, |mut v| {
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
-                // Left sidebar navigation (220px, --bg-sidebar)
+                // Left sidebar navigation (220px, --bg-sidebar) with right-only 1px hairline
                 v.col("cats", ui.Box { style: nav_st, w: .Fixed { pt: 220.0 }, h: .Fill, gap: 16.0 }, |mut v| {
-                    v.col("client_grp", ui.Box { gap: 2.0 }, |mut v| {
-                        v.row("ch", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }, |mut v| { v.text("t", "Client", f_st) })
+                    v.col("client_grp", ui.Box { gap: 1.0 }, |mut v| {
+                        v.row("ch", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 5.0, specified: true } }, |mut v| { v.text("t", "Client", f_st) })
                         settings_nav_item(a, mut v, "cat_pb", "play", "Playback")
                         if a.desktop {
                             settings_nav_item(a, mut v, "cat_dl", "hard-drive", "Downloads")
@@ -165,8 +162,8 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
                         settings_nav_item(a, mut v, "cat_ab", "info", "About")
                     })
                     if a.admin() || a.desktop {
-                        v.col("server_grp", ui.Box { gap: 2.0 }, |mut v| {
-                            v.row("sh", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }, |mut v| { v.text("t", "Server", f_st) })
+                        v.col("server_grp", ui.Box { gap: 1.0 }, |mut v| {
+                            v.row("sh", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 5.0, specified: true } }, |mut v| { v.text("t", "Server", f_st) })
                             settings_nav_item(a, mut v, "cat_gen", "server", "General")
                             if a.admin() && !a.offline && a.has("transcoding") {
                                 settings_nav_item(a, mut v, "cat_tc", "cpu", "Transcoding")
@@ -174,16 +171,18 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
                         })
                     }
                 })
+                v.rect("nav_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
 
-                // Right content pane with breadcrumb header
+                // Right content pane with breadcrumb header + scrolling body + pinned footer
                 v.col("right", ui.Box { w: .Fill, h: .Fill }, |mut v| {
                     v.row("crumb", ui.Box { style: crumb_st, w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, gap: 8.0 }, |mut v| {
                         v.text("s", "Settings", m_st)
                         v.text("sep", "/", f_st)
                         v.text("c", a.category, b_st)
                         v.space()
-                        btn_icon(mut v, "close", "x", 28.0, false, Msg.CloseDialog)
+                        btn_icon_circle(mut v, "close", "x", 32.0, false, Msg.CloseDialog)
                     })
+                    lumen_divider(mut v, "crumb_sep")
                     v.scroll("pane", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0), gap: 18.0 }, |mut v| {
                         alert_banner(mut v, "err", a.form_error)
                         match a.category {
@@ -197,6 +196,22 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
                             _ => draw_playback_prefs(a, mut v)
                         }
                     })
+                    // Pinned footer outside scroll area matching origin/main
+                    match a.category {
+                        "Playback" => {
+                            let p = a.preferences
+                            draw_settings_footer(mut v, p.dirty, p.saving, p.saved_note, p.save_error, "Save", "prefs-discard", "preferences")
+                        }
+                        "Downloads" => {
+                            let d = a.dl_draft
+                            draw_settings_footer(mut v, d.dirty, d.saving, d.saved_note, d.save_error, "Save", "dl-discard", "downloads")
+                        }
+                        "Transcoding" => {
+                            let e = a.encoding
+                            draw_settings_footer(mut v, e.dirty, e.saving, e.saved_note, e.save_error, "Save", "tc-discard", "transcoding")
+                        }
+                        _ => {}
+                    }
                 })
             })
         })
@@ -213,26 +228,28 @@ priv fn lang_index(code: str) -> Option<u64> {
 priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>) {
     let p = a.preferences
     v.col("pb_prefs", ui.Box { gap: 20.0 }, |mut v| {
-        settings_section_header(mut v, "sec_lang", "volume", "Languages", "Choose your preferred audio and subtitle languages for new titles.")
-        v.col("aud", ui.Box { gap: 6.0 }, |mut v| {
-            v.text("l", "Preferred audio", st_label(mut v))
-            lumen_select(mut v, "aud_sel", "Preferred audio", LANG_LABELS, lang_index(p.audio), a.choice_open == "pref_audio",
-                Msg.OpenMenu { name: "choice", id: "pref_audio" },
-                |ix| Msg.SelectChoice { name: "pref_audio", value: LANG_CODES[ix].clone() })
-        })
-        v.col("sub", ui.Box { gap: 6.0 }, |mut v| {
-            v.text("l", "Preferred subtitles", st_label(mut v))
-            lumen_select(mut v, "sub_sel", "Preferred subtitles", LANG_LABELS, lang_index(p.subtitle), a.choice_open == "pref_subtitle",
-                Msg.OpenMenu { name: "choice", id: "pref_subtitle" },
-                |ix| Msg.SelectChoice { name: "pref_subtitle", value: LANG_CODES[ix].clone() })
+        settings_section_header(mut v, "sec_lang", "languages", "Languages", "Choose your preferred audio and subtitle languages for new titles.")
+        v.row("lang_grid", ui.Box { w: .Fill, gap: 14.0, align: .Start }, |mut v| {
+            v.col("aud", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
+                v.text("l", "Preferred audio", st_label(mut v))
+                lumen_select(mut v, "aud_sel", "Preferred audio", LANG_LABELS, lang_index(p.audio), a.choice_open == "pref_audio",
+                    Msg.OpenMenu { name: "choice", id: "pref_audio" },
+                    |ix| Msg.SelectChoice { name: "pref_audio", value: LANG_CODES[ix].clone() })
+            })
+            v.col("sub", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
+                v.text("l", "Preferred subtitles", st_label(mut v))
+                lumen_select(mut v, "sub_sel", "Preferred subtitles", LANG_LABELS, lang_index(p.subtitle), a.choice_open == "pref_subtitle",
+                    Msg.OpenMenu { name: "choice", id: "pref_subtitle" },
+                    |ix| Msg.SelectChoice { name: "pref_subtitle", value: LANG_CODES[ix].clone() })
+            })
         })
 
         if a.has("qualityMemory") {
-            lumen_divider_strong(mut v, "div1")
-            settings_section_header(mut v, "sec_q", "gauge", "Default video quality", "Select the starting video quality for playback.")
-            let qopts: [str; 5] = ["original", "auto", "1080p", "720p", "480p"]
-            let qlabels: [str; 5] = ["Original", "Auto", "1080p", "720p", "480p"]
-            v.row("qual_grid", ui.Box { gap: 8.0 }, |mut v| {
+            lumen_divider(mut v, "div1")
+            settings_section_header(mut v, "sec_q", "monitor", "Default video quality", "Select the starting video quality for playback.")
+            let qopts: [str; 6] = ["original", "auto", "1080p", "720p", "480p", "360p"]
+            let qlabels: [str; 6] = ["Original", "Auto", "1080p", "720p", "480p", "360p"]
+            v.row("qual_grid", ui.Box { w: .Fill, gap: 8.0 }, |mut v| {
                 for i in 0..qopts.len() {
                     let q = qopts[i].clone()
                     let sel = p.quality == q
@@ -245,18 +262,17 @@ priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>) {
                         color: .Some(if sel { col_accent() } else { col_text() })
                         font: ui.Font.aligned(13.0, if sel { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
                     })
-                    v.button_box("q_$i", qlabels[i], .Fixed { pt: 112.0 }, .Fixed { pt: 36.0 }, st,
+                    v.button_box("q_$i", qlabels[i], .Fill, .Fixed { pt: 36.0 }, st,
                         Msg.SelectChoice { name: "pref_quality", value: q })
                 }
             })
+            v.text("q_note", "Original plays the file untouched when your device supports it.", st_faint(mut v))
         }
 
         if a.desktop && a.gpu_available {
-            lumen_divider_strong(mut v, "div2")
+            lumen_divider(mut v, "div2")
             lumen_switch(mut v, "rtx", "RTX Video Super Resolution", "Upscale lower-resolution video with your NVIDIA GPU.", a.gpu_enabled, Msg.ToggleField("rtx_vsr"))
         }
-
-        draw_settings_footer(mut v, p.dirty, p.saving, p.saved_note, p.save_error, "Save playback settings", "prefs-discard", "preferences")
     })
 }
 
@@ -286,16 +302,22 @@ priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
     let b_st = st_bold(mut v)
     let m_st = st_muted(mut v)
     let srv_ver = wire.text(a.identity, "serverVersion")
-    let card_st = st_card(mut v)
+    let flush_card = v.style(ui.Style {
+        bg: .Some(col_panel())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 12.0
+        clip_children: true
+    })
     v.col("about", ui.Box { gap: 16.0 }, |mut v| {
         settings_section_header(mut v, "sec_ab", "info", "Versions", "Software versions for this client and connected server.")
-        v.col("ver_card", ui.Box { style: card_st, gap: 12.0 }, |mut v| {
-            v.row("r1", ui.Box { align: .Center }, |mut v| { v.text("k", "App", m_st); v.space(); v.text("v", a.app_version, b_st) })
+        v.col("ver_card", ui.Box { style: flush_card, w: .Fill }, |mut v| {
+            v.row("r1", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "App", b_st); v.space(); v.text("v", a.app_version, m_st) })
             lumen_divider(mut v, "d1")
-            v.row("r2", ui.Box { align: .Center }, |mut v| { v.text("k", "Server", m_st); v.space(); v.text("v", if srv_ver.is_empty() { "Unknown" } else { srv_ver }, b_st) })
+            v.row("r2", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "Server", b_st); v.space(); v.text("v", if srv_ver.is_empty() { "Unknown" } else { srv_ver }, m_st) })
             if a.desktop && !a.mpv_version.is_empty() {
                 lumen_divider(mut v, "d2")
-                v.row("r3", ui.Box { align: .Center }, |mut v| { v.text("k", "MPV", m_st); v.space(); v.text("v", a.mpv_version, b_st) })
+                v.row("r3", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "MPV", b_st); v.space(); v.text("v", a.mpv_version, m_st) })
             }
         })
     })
@@ -304,11 +326,17 @@ priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
 priv fn draw_general_settings(a: App, mut v: ui.View<Msg>) {
     let b_st = st_bold(mut v)
     let m_st = st_muted(mut v)
-    let card_st = st_card(mut v)
+    let flush_card = v.style(ui.Style {
+        bg: .Some(col_panel())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 12.0
+        clip_children: true
+    })
     v.col("gen", ui.Box { gap: 16.0 }, |mut v| {
         settings_section_header(mut v, "sec_gen", "server", "Current server", "Manage your connected server name and account.")
-        v.col("srv_card", ui.Box { style: card_st, gap: 12.0 }, |mut v| {
-            v.row("srv", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+        v.col("srv_card", ui.Box { style: flush_card, w: .Fill }, |mut v| {
+            v.row("srv", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 8.0 }, |mut v| {
                 v.col("t", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                     v.text("k", a.server_name(), b_st)
                     v.text("v", if a.server.is_empty() { "Connected server" } else { server_host(a.server) }, m_st)
@@ -318,7 +346,7 @@ priv fn draw_general_settings(a: App, mut v: ui.View<Msg>) {
                 }
             })
             lumen_divider(mut v, "d1")
-            v.row("usr", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+            v.row("usr", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 8.0 }, |mut v| {
                 v.col("t", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                     v.text("k", "Signed in as", m_st)
                     v.text("v", a.username(), b_st)
@@ -343,31 +371,33 @@ priv fn draw_transcoding_settings(a: App, mut v: ui.View<Msg>) {
     v.col("tc", ui.Box { gap: 20.0 }, |mut v| {
         lumen_switch(mut v, "en", "Enable transcoding", "Convert incompatible media on the server for clients that cannot direct play.", e.enabled, Msg.ToggleField("tc_enabled"))
 
-        lumen_divider_strong(mut v, "div1")
+        lumen_divider(mut v, "div1")
         settings_section_header(mut v, "sec_enc", "cpu", "Encoding", "Select the video encoder and FFmpeg path used for server transcoding.")
-        v.col("enc", ui.Box { gap: 6.0 }, |mut v| {
-            v.text("l", "Video encoder", st_label(mut v))
-            lumen_select(mut v, "esel", "Video encoder", elabels, eix, a.choice_open == "tc_encoder",
-                Msg.OpenMenu { name: "choice", id: "tc_encoder" },
-                |ix| Msg.SelectChoice { name: "tc_encoder", value: encs[ix].clone() })
+        v.row("enc_grid", ui.Box { w: .Fill, gap: 14.0, align: .Start }, |mut v| {
+            v.col("enc", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
+                v.text("l", "Video encoder", st_label(mut v))
+                lumen_select(mut v, "esel", "Video encoder", elabels, eix, a.choice_open == "tc_encoder",
+                    Msg.OpenMenu { name: "choice", id: "tc_encoder" },
+                    |ix| Msg.SelectChoice { name: "tc_encoder", value: encs[ix].clone() })
+            })
+            v.col("ff_c", ui.Box { w: .Fill }, |mut v| {
+                text_input(mut v, "ff", "FFmpeg executable", e.ffmpeg, "tc_ffmpeg")
+            })
         })
         lumen_switch(mut v, "swv", "Allow software video encoding", "Fall back to CPU encoding when hardware encoding is unavailable.", e.software_video, Msg.ToggleField("tc_sw"))
-        text_input(mut v, "ff", "FFmpeg executable", e.ffmpeg, "tc_ffmpeg")
         if e.encoder != "cpu" {
             text_input(mut v, "gp", "GPU devices", e.gpus, "tc_gpus")
         }
 
-        lumen_divider_strong(mut v, "div2")
+        lumen_divider(mut v, "div2")
         settings_section_header(mut v, "sec_lim", "gauge", "Job limits", "Cap concurrent transcoding jobs and per-job CPU threads.")
-        v.row("limits", ui.Box { gap: 12.0 }, |mut v| {
+        v.row("limits", ui.Box { gap: 14.0 }, |mut v| {
             v.col("c1", ui.Box { w: .Fill }, |mut v| { text_input(mut v, "th", "CPU threads per job", e.threads, "tc_threads") })
             v.col("c2", ui.Box { w: .Fill }, |mut v| { text_input(mut v, "mj", "Maximum concurrent jobs", e.max_jobs, "tc_max_jobs") })
             if e.encoder != "cpu" {
                 v.col("c3", ui.Box { w: .Fill }, |mut v| { text_input(mut v, "gj", "Maximum jobs per GPU", e.gpu_jobs, "tc_gpu_jobs") })
             }
         })
-
-        draw_settings_footer(mut v, e.dirty, e.saving, e.saved_note, e.save_error, "Save transcoding settings", "tc-discard", "transcoding")
     })
 }
 

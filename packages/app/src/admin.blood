@@ -87,14 +87,29 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
 
     v.col("admin_libs", ui.Box { w: .Fill, max_w: 920.0, gap: 20.0 }, |mut v| {
         v.row("top", ui.Box { align: .Center }, |mut v| {
-            page_header(mut v, "hdr", "Libraries", "${libs.len()} configured")
+            page_header(mut v, "hdr", "Libraries", "Choose which folders on the server Lumen scans for media.")
             v.space()
-            btn_primary(mut v, "new_lib", "New library", false, Msg.Action { name: "new-library", id: "" })
+            btn_primary_icon(mut v, "new_lib", "plus", "New library", false, Msg.Action { name: "new-library", id: "" })
         })
         alert_banner(mut v, "err", a.issue("admin_libraries"))
         if libs.len() > ADMIN_LIB_PAGE_SIZE {
             text_input(mut v, "filter", "Filter libraries", a.library_filter, "library_filter")
         }
+        let folder_box_st = v.style(ui.Style {
+            bg: .Some(ui.Color.srgb(15u8, 15u8, 18u8, 1.0))
+            border_w: 1.0
+            border: .Some(col_border())
+            radius: 10.0
+            pad: ui.Insets.all(8.0)
+        })
+        let add_folder_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(col_hover())
+            border_w: 1.0
+            border: .Some(col_border())
+            radius: 8.0
+            pad: ui.Insets.xy(10.0, 0.0)
+        })
         for i in start..end {
             let lib = filtered[i]
             let lid = wire.text(lib, "id")
@@ -106,7 +121,7 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
             let roots = wire.elements(roots_json)
             let roots_err = a.library_roots_err.lookup(lid) ?? ""
             let scanning = a.scans.any(|s| s.library_id == lid && s.status == "running")
-            let icon_bg = v.style(ui.Style { bg: .Some(col_control()), border_w: 1.0, border: .Some(col_border()), radius: 9.0 })
+            let icon_bg = v.style(ui.Style { bg: .Some(col_control_btn()), radius: 9.0 })
             let lib_card_st = v.style(ui.Style {
                 bg: .Some(col_panel())
                 border_w: 1.0
@@ -118,18 +133,18 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
             v.col_ix(i, ui.Box { style: lib_card_st, gap: 12.0 }, |mut v| {
                 v.stack("head_anchor", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 } }, |mut v| {
                     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 12.0 }, |mut v| {
-                        v.row("ic_w", ui.Box { style: icon_bg, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }, |mut v| {
+                        v.row("ic_w", ui.Box { style: icon_bg, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
                             draw_icon(mut v, "ic", library_icon_name(kind), 17.0, col_muted())
                         })
                         v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                             v.row("nm", ui.Box { gap: 8.0, align: .Center }, |mut v| {
                                 v.text("name", name, b_st)
-                                if !enabled { status_pill(mut v, "dis", "Disabled", .Warn) }
+                                if !enabled { status_pill(mut v, "dis", "Disabled", .Neutral) }
                             })
                             let kl = match kind { "shows" => "Shows", "music" => "Music", _ => "Movies" }
                             v.text("sub", "$kl · ${roots.len()} ${if roots.len() == 1 { "folder" } else { "folders" }}", f_st)
                         })
-                        btn_sm(mut v, "scan", if scanning { "Scanning…" } else { "Scan" }, .Secondary, scanning || !enabled,
+                        btn_sm_icon(mut v, "scan", "refresh", if scanning { "Scanning…" } else { "Scan" }, .Secondary, scanning || !enabled,
                             Msg.Action { name: "scan-library", id: lid.clone() })
                         btn_icon(mut v, "more", "more", 28.0, a.menu == "lib-more" && a.menu_id == lid, Msg.OpenMenu { name: "lib-more", id: lid.clone() })
                     })
@@ -141,32 +156,35 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
                             border_w: 1.0
                             border: .Some(col_border_strong())
                             radius: 10.0
-                            pad: ui.Insets.all(4.0)
-                            shadow_blur: 28.0
-                            shadow_dy: 12.0
+                            pad: ui.Insets.all(5.0)
+                            shadow_blur: 40.0
+                            shadow_dy: 16.0
                             shadow_alpha: 0.50
                         })
-                        let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
+                        let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
                         let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
                         v.row("lm_pos", ui.Box {
                             w: .Fill
-                            h: .Fixed { pt: 40.0 + 114.0 }
+                            h: .Fixed { pt: 40.0 + 118.0 }
                             justify: .End
                             align: .Start
                             pad: ui.Insets { top: 40.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
                         }, |mut v| {
-                            v.col("lm", ui.Box { style: pop_st, w: .Fixed { pt: 184.0 }, gap: 2.0 }, |mut v| {
-                                v.row("edit", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
+                            v.col("lm", ui.Box { style: pop_st, w: .Fixed { pt: 196.0 }, gap: 1.0 }, |mut v| {
+                                v.row("edit", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
                                     v.on_click(Msg.Action { name: "edit-library", id: lid.clone() })
+                                    draw_icon(mut v, "ic", "pencil", 15.0, col_faint())
                                     v.text("t", "Edit library…", st_body(mut v))
                                 })
-                                v.row("tog", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
+                                v.row("tog", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
                                     v.on_click(Msg.Action { name: if enabled { "disable-library" } else { "enable-library" }, id: lid.clone() })
+                                    draw_icon(mut v, "ic", "power", 15.0, col_faint())
                                     v.text("t", if enabled { "Disable" } else { "Enable" }, st_body(mut v))
                                 })
-                                lumen_divider(mut v, "d")
-                                v.row("del", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
+                                v.col("d_w", ui.Box { pad: ui.Insets.xy(4.0, 4.0) }, |mut v| { lumen_divider(mut v, "d") })
+                                v.row("del", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
                                     v.on_click(Msg.OpenDialog { name: "library-delete", id: lid.clone() })
+                                    draw_icon(mut v, "ic", "trash", 15.0, col_danger_text())
                                     v.text("t", "Delete library…", danger_t)
                                 })
                             })
@@ -178,30 +196,34 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
                         v.text("scan_msg", s.summary, m_st)
                     }
                 }
-                lumen_divider(mut v, "div")
-                if !roots_err.is_empty() {
-                    v.row("r_err", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
-                        v.text("m", roots_err, m_st)
-                        btn_sm(mut v, "r_retry", "Try again", .Secondary, false, Msg.Action { name: "retry-roots", id: lid.clone() })
-                    })
-                }
-                for r_ix in 0..roots.len() {
-                    let r = roots[r_ix]
-                    let rid = wire.text(r, "id")
-                    let rpath = wire.text(r, "path")
-                    let avail = wire.text(r, "availability") != "unavailable"
-                    v.row_at("root", r_ix, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
-                        draw_icon(mut v, "fic", if avail { "folder" } else { "alert" }, 15.0, if avail { col_muted() } else { col_warn() })
-                        v.row("p_wrap", ui.Box { w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
-                            v.text("path", rpath, st_mono(mut v))
-                            if !avail { status_pill(mut v, "unavail", "Unavailable", .Warn) }
+                v.col("folder_list", ui.Box { style: folder_box_st, w: .Fill, gap: 6.0 }, |mut v| {
+                    if !roots_err.is_empty() {
+                        v.row("r_err", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                            v.text("m", roots_err, m_st)
+                            btn_sm(mut v, "r_retry", "Try again", .Secondary, false, Msg.Action { name: "retry-roots", id: lid.clone() })
                         })
-                        btn_sm(mut v, "chg", "Change…", .Ghost, false, Msg.Action { name: "replace-root", id: "$lid:$rid" })
-                        btn_icon(mut v, "rm", "x", 26.0, false, if roots.len() <= 1 { Msg.Noop } else { Msg.Action { name: "remove-root", id: "$lid:$rid" } })
+                    }
+                    for r_ix in 0..roots.len() {
+                        if r_ix > 0 { lumen_divider(mut v, "rd_$r_ix") }
+                        let r = roots[r_ix]
+                        let rid = wire.text(r, "id")
+                        let rpath = wire.text(r, "path")
+                        let avail = wire.text(r, "availability") != "unavailable"
+                        v.row_at("root", r_ix, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(4.0, 2.0) }, |mut v| {
+                            draw_icon(mut v, "fic", if avail { "folder" } else { "alert" }, 15.0, if avail { col_faint() } else { col_warn() })
+                            v.row("p_wrap", ui.Box { w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                                v.text("path", rpath, st_mono(mut v))
+                                if !avail { status_pill(mut v, "unavail", "Unavailable", .Warn) }
+                            })
+                            btn_sm_icon(mut v, "chg", "pencil", "Change…", .Ghost, false, Msg.Action { name: "replace-root", id: "$lid:$rid" })
+                            btn_icon_circle(mut v, "rm", "x", 26.0, roots.len() <= 1, Msg.Action { name: "remove-root", id: "$lid:$rid" })
+                        })
+                    }
+                    v.row("add_folder", ui.Box { style: add_folder_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, gap: 6.0 }, |mut v| {
+                        v.on_click(Msg.Action { name: "add-root", id: lid })
+                        draw_icon(mut v, "pic", "plus", 14.0, col_muted())
+                        v.text("lbl", if roots.is_empty() { "Choose folder…" } else { "Add another folder" }, m_st)
                     })
-                }
-                v.row("add_r", ui.Box { justify: .Start }, |mut v| {
-                    btn_sm(mut v, "add_folder", if roots.is_empty() { "Choose folder…" } else { "+ Add another folder" }, .Ghost, false, Msg.Action { name: "add-root", id: lid })
                 })
             })
         }
@@ -234,6 +256,7 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
     let users = wire.elements(a.data("admin_users"))
     let me = wire.text(a.user, "id")
     let b_st = st_bold(mut v)
+    let body_st = st_body(mut v)
     let m_st = st_muted(mut v)
     let f_st = st_faint(mut v)
     let panel_st = v.style(ui.Style {
@@ -243,16 +266,20 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
         radius: 12.0
         clip_children: true
     })
+    let thead_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(24u8, 24u8, 28u8, 1.0))
+        pad: ui.Insets.xy(16.0, 10.0)
+    })
     v.col("admin_users", ui.Box { w: .Fill, max_w: 920.0, gap: 18.0 }, |mut v| {
         v.row("top", ui.Box { align: .Center }, |mut v| {
             page_header(mut v, "hdr", "Users", "${users.len()} ${if users.len() == 1 { "account" } else { "accounts" }}")
             v.space()
-            btn_primary(mut v, "add_user", "Add user", false, Msg.Action { name: "new-user", id: "" })
+            btn_primary_icon(mut v, "add_user", "user-plus", "Add user", false, Msg.Action { name: "new-user", id: "" })
         })
         alert_banner(mut v, "err", a.issue("admin_users"))
         v.col("table", ui.Box { style: panel_st, w: .Fill }, |mut v| {
-            // Table header row
-            v.row("thead", ui.Box { pad: ui.Insets.xy(16.0, 10.0), align: .Center, gap: 12.0 }, |mut v| {
+            // Subtle tinted table header row
+            v.row("thead", ui.Box { style: thead_st, align: .Center, gap: 12.0 }, |mut v| {
                 v.col("c1", ui.Box { w: .Fill }, |mut v| { v.text("h", "Name", f_st) })
                 v.col("c2", ui.Box { w: .Fixed { pt: 124.0 } }, |mut v| { v.text("h", "Role", f_st) })
                 v.col("c3", ui.Box { w: .Fixed { pt: 132.0 } }, |mut v| { v.text("h", "Libraries", f_st) })
@@ -270,17 +297,21 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
                 let access = wire.field(u, "libraryAccess")
                 let scope = wire.text(access, "scope")
                 let lib_n = wire.elements(wire.field(access, "libraryIds")).len()
-                let access_label = match scope {
-                    "all" => "All libraries",
-                    "selected" => if lib_n == 0 { "None" } else if lib_n == 1 { "1 library" } else { "$lib_n libraries" },
-                    "" => "All libraries",
-                    _ => "Unknown access"
+                let access_label = if role == "admin" {
+                    "All libraries"
+                } else {
+                    match scope {
+                        "all" => "All libraries",
+                        "selected" => if lib_n == 0 { "None" } else if lib_n == 1 { "1 library" } else { "$lib_n libraries" },
+                        "" => "All libraries",
+                        _ => "Unknown access"
+                    }
                 }
                 let unknown = access_label == "Unknown access"
                 let dot_st = v.style(ui.Style { bg: .Some(if active { col_ok() } else { col_faint() }), corners: .Circle })
                 v.row_ix(i, ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 12.0 }, |mut v| {
                     v.row("c1", ui.Box { w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
-                        lumen_avatar(mut v, "av", if dname.is_empty() { uname } else { dname }, 32.0)
+                        lumen_avatar(mut v, "av", if dname.is_empty() { uname } else { dname }, 30.0)
                         v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                             v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
                                 v.text("dn", if dname.is_empty() { uname } else { dname }, b_st)
@@ -290,10 +321,10 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
                         })
                     })
                     v.col("c2", ui.Box { w: .Fixed { pt: 124.0 } }, |mut v| {
-                        v.text("r", if role == "admin" { "Administrator" } else { "Viewer" }, m_st)
+                        v.text("r", if role == "admin" { "Administrator" } else { "Viewer" }, body_st)
                     })
                     v.col("c3", ui.Box { w: .Fixed { pt: 132.0 } }, |mut v| {
-                        v.text("l", access_label, m_st)
+                        v.text("l", access_label, body_st)
                     })
                     v.row("c4", ui.Box { w: .Fixed { pt: 104.0 }, align: .Center, gap: 6.0 }, |mut v| {
                         v.rect("dot", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
@@ -308,12 +339,40 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
     })
 }
 
+priv fn scan_mode_label(mode: str) -> str {
+    match mode {
+        "full" => "Full scan",
+        "incremental" => "Incremental scan",
+        "metadata" => "Metadata refresh",
+        "probe" => "Media probe",
+        _ => if mode.is_empty() { "Scan" } else { mode.clone() }
+    }
+}
+
+priv fn status_label(st: str) -> str {
+    match st {
+        "succeeded" => "Succeeded",
+        "failed" => "Failed",
+        "running" => "Running",
+        "queued" => "Queued",
+        "cancelled" => "Cancelled",
+        "playing" => "Playing",
+        "paused" => "Paused",
+        _ => st.clone()
+    }
+}
+
 priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
     let h = a.data("admin_health")
     let h_err = a.issue("admin_health")
     let b_st = st_bold(mut v)
     let m_st = st_muted(mut v)
     let f_st = st_faint(mut v)
+    let link_st = v.style(ui.Style {
+        color: .Some(col_muted())
+        hover_color: .Some(col_text())
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
     let card_st = st_card(mut v)
     let valid_h = !h.is_empty() && !wire.field(h, "folders").is_empty()
 
@@ -321,7 +380,7 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
         v.row("top", ui.Box { align: .Center }, |mut v| {
             page_header(mut v, "hdr", "Server health", "Refreshes every 15 seconds")
             v.space()
-            btn_secondary(mut v, "ref", "Refresh", a.waiting("load", "admin_health"), Msg.Action { name: "refresh-health", id: "" })
+            btn_secondary_icon(mut v, "ref", "refresh", "Refresh", a.waiting("load", "admin_health"), Msg.Action { name: "refresh-health", id: "" })
         })
         if !h_err.is_empty() || (!h.is_empty() && !valid_h) {
             empty_state(mut v, "herr", "Server health unavailable",
@@ -332,10 +391,14 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
 
         let folders = wire.elements(wire.field(h, "folders"))
         v.col("folders_card", ui.Box { style: card_st, gap: 10.0 }, |mut v| {
-            v.row("fh_row", ui.Box { align: .Center }, |mut v| {
+            v.row("fh_row", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                draw_icon(mut v, "ic", "folder", 16.0, col_muted())
                 v.text("fh", "Library folders", st_heading(mut v, 15.0))
                 v.space()
-                btn_sm(mut v, "mng", "Manage libraries", .Ghost, false, Msg.Nav("/admin"))
+                v.row("mng", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                    v.on_click(Msg.Nav("/admin"))
+                    v.text("t", "Manage libraries", link_st)
+                })
             })
             if folders.is_empty() { v.text("none", "No library folders configured.", m_st) }
             for i in 0..folders.len() {
@@ -369,6 +432,7 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
         v.row("activity_row", ui.Box { gap: 16.0, align: .Start }, |mut v| {
             v.col("play_card", ui.Box { style: card_st, w: .Fill, gap: 10.0 }, |mut v| {
                 v.row("ph", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                    draw_icon(mut v, "ic", "play", 16.0, col_muted())
                     v.text("t", "Active playback", st_heading(mut v, 15.0))
                     status_pill(mut v, "c", "${sessions.len()}", .Neutral)
                 })
@@ -376,20 +440,26 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
                 for i in 0..sessions.len() {
                     if i > 0 { lumen_divider(mut v, "pd_$i") }
                     let s = sessions[i]
-                    let who = wire.text(s, "displayName")
+                    let who = wire.text(s, "viewer")
+                    if who.is_empty() { who = wire.text(s, "displayName") }
                     if who.is_empty() { who = wire.text(s, "username") }
+                    let dev = wire.text(s, "device")
+                    if dev.is_empty() { dev = wire.text(s, "deviceName") }
+                    let pstate = wire.text(s, "state")
+                    let ptone: ui.kit.BadgeTone = if pstate == "playing" { .Ok } else { .Neutral }
                     v.row_ix(i, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
                         v.col("p", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                             v.text("t", wire.text(s, "title"), b_st)
-                            v.text("u", "$who · ${wire.text(s, "deviceName")}", f_st)
+                            v.text("u", if dev.is_empty() { who } else { "$who · $dev" }, f_st)
                         })
-                        status_pill(mut v, "st", wire.text(s, "state"), .Ok)
+                        status_pill(mut v, "st", status_label(pstate), ptone)
                     })
                 }
             })
 
             v.col("dev_card", ui.Box { style: card_st, w: .Fill, gap: 10.0 }, |mut v| {
                 v.row("dh", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                    draw_icon(mut v, "ic", "monitor", 16.0, col_muted())
                     v.text("t", "Connected devices", st_heading(mut v, 15.0))
                     status_pill(mut v, "c", "${devices.len()}", .Neutral)
                 })
@@ -397,12 +467,16 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
                 for i in 0..devices.len() {
                     if i > 0 { lumen_divider(mut v, "dd_$i") }
                     let d = devices[i]
-                    let who = wire.text(d, "displayName")
+                    let who = wire.text(d, "viewer")
+                    if who.is_empty() { who = wire.text(d, "displayName") }
                     if who.is_empty() { who = wire.text(d, "username") }
+                    let dev = wire.text(d, "device")
+                    if dev.is_empty() { dev = wire.text(d, "deviceName") }
+                    let plat = wire.text(d, "platform")
                     v.row_ix(i, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
                         v.col("p", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                            v.text("t", wire.text(d, "deviceName"), b_st)
-                            v.text("u", "$who · ${wire.text(d, "platform")}", f_st)
+                            v.text("t", dev, b_st)
+                            v.text("u", if plat.is_empty() { who } else { "$who · $plat" }, f_st)
                         })
                         status_pill(mut v, "st", "Connected", .Ok)
                     })
@@ -414,10 +488,14 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
         let recent_scans = wire.elements(wire.field(h, "scans"))
         if recent_scans.is_empty() { recent_scans = wire.elements(wire.field(h, "recentScans")) }
         v.col("scans_card", ui.Box { style: card_st, gap: 10.0 }, |mut v| {
-            v.row("sh", ui.Box { align: .Center }, |mut v| {
+            v.row("sh", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                draw_icon(mut v, "ic", "search", 16.0, col_muted())
                 v.text("t", "Recent scans", st_heading(mut v, 15.0))
                 v.space()
-                btn_sm(mut v, "jl", "View job log", .Ghost, false, Msg.Nav("/admin/jobs"))
+                v.row("jl", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                    v.on_click(Msg.Nav("/admin/jobs"))
+                    v.text("t", "View job log", link_st)
+                })
             })
             if recent_scans.is_empty() { v.text("none", "No recent scans.", m_st) }
             for i in 0..recent_scans.len() {
@@ -430,26 +508,128 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
                 v.row_ix(i, ui.Box { align: .Center, gap: 10.0 }, |mut v| {
                     v.col("p", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                         v.text("l", slib, b_st)
-                        v.text("m", wire.text(sc, "mode"), f_st)
+                        v.text("m", scan_mode_label(wire.text(sc, "mode")), f_st)
                     })
-                    status_pill(mut v, "st", st, tone)
+                    status_pill(mut v, "st", status_label(st), tone)
                 })
             }
         })
     })
 }
 
-priv fn extract_job_runs(payload: str) -> Vec<str> {
-    if payload.trim().starts_with("[") {
-        return wire.elements(payload)
+priv struct JobRunGroup {
+    run_id: str
+    library_name: str
+    mode: str
+    status: str
+    started_ms: i64
+    finished_ms: i64
+    jobs: Vec<str> = []
+}
+
+priv fn job_op_label(op: str) -> str {
+    match op {
+        "discover" => "Discover files",
+        "probe" => "Probe media",
+        "metadata" => "Fetch metadata",
+        _ => if op.is_empty() { "Job" } else { op.clone() }
     }
-    wire.elements(wire.field(payload, "runs"))
+}
+
+priv fn format_duration_ms(ms: i64) -> str {
+    if ms <= 0 { return "<1s" }
+    if ms < 1000 { return "${ms}ms" }
+    let secs = ms / 1000
+    if secs < 60 { return "${secs}s" }
+    let mins = secs / 60
+    let rem_s = secs % 60
+    "${mins}m ${rem_s}s"
+}
+
+priv fn relative_time_label(ts_ms: i64, now_ms: i64) -> str {
+    if ts_ms <= 0 { return "—" }
+    if now_ms <= 0 || now_ms < ts_ms { return "Just now" }
+    let diff_s = (now_ms - ts_ms) / 1000
+    if diff_s < 45 { return "Just now" }
+    let mins = diff_s / 60
+    if mins < 60 { return "${mins}m ago" }
+    let hrs = mins / 60
+    if hrs < 24 { return "${hrs}h ago" }
+    let days = hrs / 24
+    "${days}d ago"
+}
+
+priv fn merge_run_status(cur: str, next: str) -> str {
+    if cur == "failed" || next == "failed" { return "failed" }
+    if cur == "running" || next == "running" { return "running" }
+    if cur == "queued" || next == "queued" { return "queued" }
+    if cur == "succeeded" || next == "succeeded" { return "succeeded" }
+    next.clone()
+}
+
+priv fn group_job_runs(payload: str) -> Vec<JobRunGroup> {
+    let entries = if payload.trim().starts_with("[") {
+        wire.elements(payload)
+    } else {
+        wire.elements(wire.field(payload, "runs"))
+    }
+    let groups: Vec<JobRunGroup> = []
+    for e in entries {
+        let rid = wire.text(e, "runId")
+        if rid.is_empty() { rid = wire.text(e, "id") }
+        let nested_jobs = wire.elements(wire.field(e, "jobs"))
+        if !nested_jobs.is_empty() {
+            let st_ms = wire.integer(e, "startedAtMs")
+            let fin_ms = wire.integer(e, "finishedAtMs")
+            groups.push(JobRunGroup {
+                run_id: rid
+                library_name: wire.text(e, "libraryName")
+                mode: wire.text(e, "mode")
+                status: wire.text(e, "status")
+                started_ms: st_ms
+                finished_ms: fin_ms
+                jobs: nested_jobs
+            })
+            continue
+        }
+        let st = wire.text(e, "status")
+        let st_ms = wire.integer(e, "startedAtMs")
+        if st_ms <= 0 { st_ms = wire.integer(e, "availableAtMs") }
+        let fin_ms = wire.integer(e, "finishedAtMs")
+        let found: Option<u64> = .None
+        for gi in 0..groups.len() {
+            if groups[gi].run_id == rid { found = .Some(gi); break }
+        }
+        if found is .Some(gi) {
+            groups[gi].status = merge_run_status(groups[gi].status, st)
+            if st_ms > 0 && (groups[gi].started_ms <= 0 || st_ms < groups[gi].started_ms) {
+                groups[gi].started_ms = st_ms
+            }
+            if fin_ms > groups[gi].finished_ms {
+                groups[gi].finished_ms = fin_ms
+            }
+            groups[gi].jobs.push(e.clone())
+        } else {
+            let js: Vec<str> = [e.clone()]
+            groups.push(JobRunGroup {
+                run_id: rid
+                library_name: wire.text(e, "libraryName")
+                mode: wire.text(e, "mode")
+                status: st
+                started_ms: st_ms
+                finished_ms: fin_ms
+                jobs: js
+            })
+        }
+    }
+    groups
 }
 
 priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
     let payload = a.data("admin_jobs")
-    let runs = extract_job_runs(payload)
+    let runs = group_job_runs(payload)
     let b_st = st_bold(mut v)
+    let body_st = st_body(mut v)
     let m_st = st_muted(mut v)
     let f_st = st_faint(mut v)
     let panel_st = v.style(ui.Style {
@@ -459,6 +639,10 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
         radius: 12.0
         clip_children: true
     })
+    let thead_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(24u8, 24u8, 28u8, 1.0))
+        pad: ui.Insets.xy(16.0, 10.0)
+    })
 
     let n_all = runs.len()
     let n_act = 0u64
@@ -466,11 +650,10 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
     let n_ok = 0u64
     let total_jobs = 0u64
     for r in runs {
-        let st = wire.text(r, "status")
-        if st == "running" || st == "queued" { n_act += 1u64 }
-        else if st == "failed" { n_fail += 1u64 }
-        else if st == "succeeded" { n_ok += 1u64 }
-        total_jobs += wire.elements(wire.field(r, "jobs")).len()
+        if r.status == "running" || r.status == "queued" { n_act += 1u64 }
+        else if r.status == "failed" { n_fail += 1u64 }
+        else if r.status == "succeeded" { n_ok += 1u64 }
+        total_jobs += r.jobs.len()
     }
     let filters: [str; 4] = ["all", "active", "failed", "succeeded"]
     let flabels: [str; 4] = ["All $n_all", "Active $n_act", "Failed $n_fail", "Succeeded $n_ok"]
@@ -478,59 +661,102 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
 
     v.col("admin_jobs", ui.Box { gap: 18.0 }, |mut v| {
         v.row("top", ui.Box { align: .Center }, |mut v| {
-            page_header(mut v, "hdr", "Job log", "")
+            page_header(mut v, "hdr", "Job log", "Library scans and background work on this server. Updates every few seconds.")
             v.space()
-            btn_secondary(mut v, "ref", "Refresh", a.waiting("load", "admin_jobs"), Msg.Action { name: "refresh-jobs", id: "" })
+            btn_secondary_icon(mut v, "ref", "refresh", "Refresh", a.waiting("load", "admin_jobs"), Msg.Action { name: "refresh-jobs", id: "" })
         })
         v.row("toolbar", ui.Box { align: .Center }, |mut v| {
             lumen_segmented(mut v, "jfilter", flabels, active_ix, |ix| {
                 Msg.Action { name: "job-filter", id: filters[ix].clone() }
             })
             v.space()
-            v.text("sum", "$total_jobs jobs across $n_all runs", f_st)
+            v.text("sum", "$total_jobs ${if total_jobs == 1 { "job" } else { "jobs" }} across $n_all ${if n_all == 1 { "run" } else { "runs" }}", f_st)
         })
         alert_banner(mut v, "err", a.issue("admin_jobs"))
         v.col("runs", ui.Box { style: panel_st, w: .Fill }, |mut v| {
+            // 6-column table header: Run | Library | Status | Jobs | Started | Duration
+            v.row("thead", ui.Box { style: thead_st, align: .Center, gap: 12.0 }, |mut v| {
+                v.col("c1", ui.Box { w: .Fill }, |mut v| { v.text("h", "Run", f_st) })
+                v.col("c2", ui.Box { w: .Fixed { pt: 140.0 } }, |mut v| { v.text("h", "Library", f_st) })
+                v.col("c3", ui.Box { w: .Fixed { pt: 112.0 } }, |mut v| { v.text("h", "Status", f_st) })
+                v.col("c4", ui.Box { w: .Fixed { pt: 76.0 } }, |mut v| { v.text("h", "Jobs", f_st) })
+                v.col("c5", ui.Box { w: .Fixed { pt: 120.0 } }, |mut v| { v.text("h", "Started", f_st) })
+                v.col("c6", ui.Box { w: .Fixed { pt: 84.0 } }, |mut v| { v.text("h", "Duration", f_st) })
+            })
             if runs.is_empty() {
+                lumen_divider(mut v, "d_none")
                 v.row("none_r", ui.Box { pad: ui.Insets.all(20.0) }, |mut v| {
                     v.text("none", "No background jobs recorded yet.", m_st)
                 })
             }
             for i in 0..runs.len() {
                 let run = runs[i]
-                let rid = wire.text(run, "runId")
-                let st = wire.text(run, "status")
+                let rid = run.run_id
+                let st = run.status
                 if a.job_filter == "active" && st != "running" && st != "queued" { continue }
                 if a.job_filter == "failed" && st != "failed" { continue }
                 if a.job_filter == "succeeded" && st != "succeeded" { continue }
                 let expanded = a.expanded_runs.contains(rid)
                 let dot_col = match st { "succeeded" => col_ok(), "failed" => col_danger(), "running" | "queued" => col_warn(), _ => col_faint() }
                 let dot_st = v.style(ui.Style { bg: .Some(dot_col), corners: .Circle })
-                let jobs = wire.elements(wire.field(run, "jobs"))
-                if i > 0 { lumen_divider(mut v, "rd_$i") }
+                let dur_txt = if st == "running" || st == "queued" {
+                    "Running"
+                } else if run.finished_ms > 0 && run.started_ms > 0 {
+                    format_duration_ms(run.finished_ms - run.started_ms)
+                } else { "—" }
+                let lib_n = if run.library_name.is_empty() { "—" } else { run.library_name }
+                lumen_divider(mut v, "rd_$i")
                 v.col_ix(i, ui.Box { w: .Fill }, |mut v| {
-                    v.row("row", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 10.0 }, |mut v| {
+                    v.row("row", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 12.0 }, |mut v| {
                         v.on_click(Msg.Action { name: "toggle-run", id: rid.clone() })
-                        draw_icon(mut v, "chev", if expanded { "chevron-down" } else { "chevron-right" }, 14.0, col_muted())
-                        v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                            v.text("t", "${wire.text(run, "mode")} · ${wire.text(run, "libraryName")}", b_st)
-                            v.text("s", if rid.len() > 8 { rid[0..8].clone() } else { rid.clone() }, st_mono(mut v))
+                        v.row("c1", ui.Box { w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                            draw_icon(mut v, "chev", if expanded { "chevron-down" } else { "chevron-right" }, 14.0, col_faint())
+                            v.col("info", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                                v.text("t", scan_mode_label(run.mode), b_st)
+                                v.text("s", if rid.len() > 8 { rid[0..8].clone() } else { rid.clone() }, st_mono(mut v))
+                            })
                         })
-                        v.row("st_r", ui.Box { w: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.col("c2", ui.Box { w: .Fixed { pt: 140.0 } }, |mut v| { v.text("l", lib_n, body_st) })
+                        v.row("c3", ui.Box { w: .Fixed { pt: 112.0 }, gap: 6.0, align: .Center }, |mut v| {
                             v.rect("d", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
-                            v.text("s", st, m_st)
+                            v.text("s", status_label(st), body_st)
                         })
-                        v.text("cnt", "${jobs.len()} ${if jobs.len() == 1 { "job" } else { "jobs" }}", f_st)
+                        v.col("c4", ui.Box { w: .Fixed { pt: 76.0 } }, |mut v| {
+                            v.text("cnt", "${run.jobs.len()}", m_st)
+                        })
+                        v.col("c5", ui.Box { w: .Fixed { pt: 120.0 } }, |mut v| {
+                            v.text("st_t", relative_time_label(run.started_ms, a.wall_ms), m_st)
+                        })
+                        v.col("c6", ui.Box { w: .Fixed { pt: 84.0 } }, |mut v| {
+                            v.text("dur", dur_txt, m_st)
+                        })
                     })
                     if expanded {
-                        let sub_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(16u8, 16u8, 19u8, 1.0)), pad: ui.Insets { left: 40.0, right: 16.0, top: 8.0, bottom: 8.0, specified: true } })
-                        for j in 0..jobs.len() {
-                            let job = jobs[j]
-                            let err = wire.text(job, "error")
+                        let sub_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(15u8, 15u8, 18u8, 1.0)), pad: ui.Insets { left: 40.0, right: 16.0, top: 8.0, bottom: 8.0, specified: true } })
+                        for j in 0..run.jobs.len() {
+                            let job = run.jobs[j]
+                            let jst = wire.text(job, "status")
+                            let op = wire.text(job, "operation")
+                            if op.is_empty() { op = wire.text(job, "kind") }
+                            let err = wire.text(job, "errorMessage")
+                            if err.is_empty() { err = wire.text(job, "error") }
+                            let jst_ms = wire.integer(job, "startedAtMs")
+                            let jfin_ms = wire.integer(job, "finishedAtMs")
+                            let jdur_txt = if jfin_ms > 0 && jst_ms > 0 { format_duration_ms(jfin_ms - jst_ms) } else { "—" }
+                            let jdot_col = match jst { "succeeded" => col_ok(), "failed" => col_danger(), "running" | "queued" => col_warn(), _ => col_faint() }
+                            let jdot_st = v.style(ui.Style { bg: .Some(jdot_col), corners: .Circle })
                             v.row_at("job", j, ui.Box { style: sub_st, gap: 12.0, align: .Center }, |mut v| {
-                                v.text("op", wire.text(job, "kind"), b_st)
-                                v.text("st", wire.text(job, "status"), m_st)
-                                if !err.is_empty() { v.text("er", err, st_body(mut v)) }
+                                v.col("jc1", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                                    v.text("op", job_op_label(op), b_st)
+                                    if !err.is_empty() { v.text("er", err, m_st) }
+                                })
+                                v.row("jc3", ui.Box { w: .Fixed { pt: 112.0 }, gap: 6.0, align: .Center }, |mut v| {
+                                    v.rect("jd", ui.Box { style: jdot_st, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                                    v.text("st", status_label(jst), m_st)
+                                })
+                                v.col("jc6", ui.Box { w: .Fixed { pt: 84.0 } }, |mut v| {
+                                    v.text("jdur", jdur_txt, f_st)
+                                })
                             })
                         }
                     }

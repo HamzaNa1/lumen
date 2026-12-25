@@ -11,7 +11,7 @@ priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str, p
     })
     let t_st = v.style(ui.Style {
         color: .Some(if active { col_text() } else { col_muted() })
-        font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
     })
     let kbd_st = v.style(ui.Style {
         border_w: 1.0
@@ -21,9 +21,9 @@ priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str, p
         color: .Some(col_faint())
         font: ui.Font.sized(11.0, ui.FACE_REGULAR)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0 }, |mut v| {
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }, |mut v| {
         v.on_click(Msg.Nav(path.clone()))
-        draw_icon(mut v, "ic", icon, 15.0, if active { col_text() } else { col_muted() })
+        draw_icon(mut v, "ic", icon, 16.0, if active { col_text() } else { col_faint() })
         v.text_box("lbl", label, .Fill, .Hug, t_st)
         if !shortcut.is_empty() {
             v.row("kbd", ui.Box { style: kbd_st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
@@ -33,12 +33,24 @@ priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str, p
     })
 }
 
+priv fn watch_sidebar_sub(a: App) -> str {
+    if a.watch.reconnecting { return "Reconnecting…" }
+    let pb = wire.field(a.watch.active_json, "playback")
+    let title = wire.text(pb, "itemTitle")
+    if title.is_empty() { title = wire.text(wire.field(pb, "item"), "title") }
+    if !title.is_empty() {
+        return if wire.flag(pb, "paused") { "Paused on $title" } else { "Watching $title" }
+    }
+    "Nothing playing"
+}
+
 priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
     let f_st = st_faint(mut v)
     let b_st = st_bold(mut v)
     let m_st = st_faint(mut v)
+    let sec_pad = ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 5.0, specified: true }
 
-    v.row("brand", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 2.0) }, |mut v| {
+    v.row("brand", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 4.0) }, |mut v| {
         lumen_logo(mut v, "logo", 20.0)
         v.space()
         if a.desktop && (a.updates.status == "available" || a.updates.status == "downloaded") {
@@ -55,12 +67,12 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
             })
         }
         if show_close {
-            btn_icon(mut v, "close_nav", "x", 28.0, false, Msg.ToggleMobileNav(false))
+            btn_icon_circle(mut v, "close_nav", "x", 28.0, false, Msg.ToggleMobileNav(false))
         }
     })
 
     v.scroll("nav_scroll", ui.Box { h: .Fill, gap: 18.0 }, |mut v| {
-        v.col("primary", ui.Box { gap: 2.0 }, |mut v| {
+        v.col("primary", ui.Box { gap: 1.0 }, |mut v| {
             if !a.offline {
                 nav_item(a, mut v, "home", "home", "Home", "/", "")
                 nav_item(a, mut v, "search", "search", "Search", "/search", "⌘K")
@@ -72,8 +84,8 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
 
         if !a.offline {
             let libs = wire.elements(a.data("libraries"))
-            v.col("libraries", ui.Box { gap: 2.0 }, |mut v| {
-                v.row("h_row", ui.Box { pad: ui.Insets.xy(10.0, 3.0) }, |mut v| {
+            v.col("libraries", ui.Box { gap: 1.0 }, |mut v| {
+                v.row("h_row", ui.Box { pad: sec_pad }, |mut v| {
                     v.text("h", "Libraries", f_st)
                 })
                 if libs.is_empty() {
@@ -94,8 +106,8 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
         }
 
         if a.admin() && !a.offline {
-            v.col("admin", ui.Box { gap: 2.0 }, |mut v| {
-                v.row("h_row", ui.Box { pad: ui.Insets.xy(10.0, 3.0) }, |mut v| {
+            v.col("admin", ui.Box { gap: 1.0 }, |mut v| {
+                v.row("h_row", ui.Box { pad: sec_pad }, |mut v| {
                     v.text("h", "Administration", f_st)
                 })
                 if a.has("serverHealth") {
@@ -108,36 +120,39 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
         }
     })
 
-    lumen_divider(mut v, "foot_div")
-
-    v.col("footer", ui.Box { gap: 6.0 }, |mut v| {
+    v.col("footer", ui.Box { gap: 4.0 }, |mut v| {
+        v.col("foot_div_wrap", ui.Box { pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 4.0, specified: true } }, |mut v| {
+            lumen_divider(mut v, "foot_div")
+        })
         if a.has("watchGroups") && !a.offline {
             let active_wg = in_watch_group(a)
             let wg_st = v.style(ui.Style {
-                bg: .Some(if active_wg { col_accent_soft() } else { ui.Color.clear() })
-                hover_bg: .Some(if active_wg { col_accent_soft() } else { col_hover() })
-                border_w: if active_wg { 1.0 } else { 0.0 }
-                border: if active_wg { .Some(col_accent_ring()) } else { .None }
-                radius: 8.0
-                pad: ui.Insets.xy(10.0, 7.0)
+                bg: .Some(if a.menu == "groups" { col_hover() } else { ui.Color.clear() })
+                hover_bg: .Some(col_hover())
+                radius: 7.0
+                pad: ui.Insets.xy(10.0, 6.0)
             })
             let wg_t = v.style(ui.Style {
                 color: .Some(if active_wg { col_text() } else { col_muted() })
                 font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
             })
+            let cnt_t = v.style(ui.Style {
+                color: .Some(col_faint())
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+            })
             let gname = wire.text(a.watch.active_json, "name")
             let mem_n = wire.elements(wire.field(a.watch.active_json, "members")).len()
-            v.row("wg_btn", ui.Box { style: wg_st, w: .Fill, align: .Center, gap: 9.0 }, |mut v| {
+            v.row("wg_btn", ui.Box { style: wg_st, w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
                 v.on_click(Msg.OpenMenu { name: "groups", id: "" })
-                draw_icon(mut v, "ic", "users", 15.0, if active_wg { col_accent() } else { col_muted() })
+                draw_icon(mut v, "ic", "users", 16.0, if active_wg { col_accent() } else { col_faint() })
                 v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
                     v.text("lbl", if active_wg && !gname.is_empty() { gname } else { "Watch together" }, wg_t)
-                    if active_wg && a.watch.reconnecting {
-                        v.text("sub", "Reconnecting…", m_st)
+                    if active_wg {
+                        v.text("sub", watch_sidebar_sub(a), m_st)
                     }
                 })
                 if active_wg {
-                    status_pill(mut v, "cnt", "$mem_n", .Accent)
+                    v.text("cnt", "$mem_n", cnt_t)
                 }
             })
         }
@@ -168,10 +183,9 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
     let bg_st = v.style(ui.Style { bg: .Some(col_bg()) })
     let side_st = v.style(ui.Style {
         bg: .Some(col_sidebar())
-        border_w: 1.0
-        border: .Some(col_border())
         pad: ui.Insets { left: 10.0, right: 10.0, top: 14.0, bottom: 10.0, specified: true }
     })
+    let sep_st = v.style(ui.Style { bg: .Some(col_border()) })
 
     v.stack("workspace", ui.Box { style: bg_st, w: .Fill, h: .Fill }, |mut v| {
         v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
@@ -179,18 +193,20 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
 
         v.col("shell_col", ui.Box.fill(), |mut v| {
             if narrow {
-                let top_st = v.style(ui.Style { bg: .Some(col_sidebar()), border_w: 1.0, border: .Some(col_border()), pad: ui.Insets.xy(14.0, 10.0) })
+                let top_st = v.style(ui.Style { bg: .Some(col_sidebar()), pad: ui.Insets.xy(14.0, 10.0) })
                 v.row("nav_bar", ui.Box { style: top_st, align: .Center, gap: 10.0 }, |mut v| {
                     btn_icon(mut v, "open_nav", "menu", 30.0, false, Msg.ToggleMobileNav(true))
                     lumen_logo(mut v, "logo", 18.0)
                 })
+                lumen_divider(mut v, "nav_sep")
             }
 
             v.row("body_row", ui.Box.fill(), |mut v| {
                 if !narrow {
-                    v.col("sidebar", ui.Box { style: side_st, w: .Fixed { pt: side_w }, h: .Fill, gap: 14.0 }, |mut v| {
+                    v.col("sidebar", ui.Box { style: side_st, w: .Fixed { pt: side_w }, h: .Fill, gap: 18.0 }, |mut v| {
                         draw_sidebar_body(a, mut v, false)
                     })
+                    v.rect("side_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
                 }
 
                 let is_details = detail_route(a)
@@ -204,8 +220,8 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                         let off_st = v.style(ui.Style {
                             bg: .Some(col_warn_soft())
                             border_w: 1.0
-                            border: .Some(col_warn())
-                            radius: 10.0
+                            border: .Some(ui.Color.srgb(66u8, 53u8, 34u8, 1.0))
+                            radius: 12.0
                             pad: ui.Insets.xy(14.0, 10.0)
                         })
                         let wt = v.style(ui.Style { color: .Some(col_warn_text()), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
@@ -227,8 +243,11 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
             v.stack("mobile_nav", ui.Box { style: scrim, w: .Fill, h: .Fill }, |mut v| {
                 v.rect("back", ui.Box { w: .Fill, h: .Fill })
                 v.on_click(Msg.ToggleMobileNav(false))
-                v.col("drawer", ui.Box { style: side_st, w: .Fixed { pt: 260.0 }, h: .Fill, gap: 14.0 }, |mut v| {
-                    draw_sidebar_body(a, mut v, true)
+                v.row("drawer_wrap", ui.Box { w: .Hug, h: .Fill }, |mut v| {
+                    v.col("drawer", ui.Box { style: side_st, w: .Fixed { pt: 260.0 }, h: .Fill, gap: 18.0 }, |mut v| {
+                        draw_sidebar_body(a, mut v, true)
+                    })
+                    v.rect("drawer_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
                 })
             })
         }
@@ -243,19 +262,27 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                 border_w: 1.0
                 border: .Some(col_border_strong())
                 radius: 10.0
-                pad: ui.Insets.all(4.0)
-                shadow_blur: 28.0
-                shadow_dy: 12.0
+                pad: ui.Insets.all(5.0)
+                shadow_blur: 40.0
+                shadow_dy: 16.0
                 shadow_alpha: 0.50
             })
             let item_st = v.style(ui.Style {
                 bg: .Some(ui.Color.clear())
                 hover_bg: .Some(col_active())
                 radius: 6.0
-                pad: ui.Insets.xy(8.0, 7.0)
+                pad: ui.Insets.xy(8.0, 0.0)
+            })
+            let srv_item_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(col_active())
+                radius: 6.0
+                pad: ui.Insets.xy(8.0, 6.0)
             })
             let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-            let menu_w: f32 = 240.0
+            let body_t = st_body(mut v)
+            let faint_t = st_faint(mut v)
+            let menu_w: f32 = 248.0
             v.stack("acct_overlay", ui.Box { w: .Fill, h: .Fill }, |mut v| {
                 v.rect("acct_back", ui.Box { style: back_st, w: .Fill, h: .Fill })
                 v.on_click(Msg.CloseMenu)
@@ -267,29 +294,52 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                     justify: .End
                     pad: ui.Insets { left: 10.0, bottom: 62.0, top: 0.0, right: 0.0, specified: true }
                 }, |mut v| {
-                    v.col("acct_menu", ui.Box { style: menu_st, w: .Fixed { pt: menu_w }, gap: 2.0 }, |mut v| {
+                    v.col("acct_menu", ui.Box { style: menu_st, w: .Fixed { pt: menu_w }, gap: 1.0 }, |mut v| {
                         if a.desktop {
-                            v.row("sw", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
-                                v.on_click(Msg.Action { name: "switch-server", id: "" })
-                                draw_icon(mut v, "ic", "server", 14.0, col_muted())
-                                v.text_box("t", "Switch server…", .Fill, .Hug, st_body(mut v))
+                            let accounts = wire.elements(wire.field(a.saved, "accounts"))
+                            v.row("srv_lbl", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 5.0, bottom: 4.0, specified: true } }, |mut v| {
+                                v.text("h", "Servers", faint_t)
                             })
-                            v.row("add", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                            for i in 0..accounts.len() {
+                                let acct = accounts[i]
+                                let cid = wire.text(acct, "connectionId")
+                                let sname = wire.text(acct, "serverName")
+                                let uname = wire.text(acct, "username")
+                                let orig = wire.text(acct, "origin")
+                                let is_cur = cid == a.session
+                                v.row_ix(i, ui.Box { style: srv_item_st, w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
+                                    if is_cur {
+                                        v.on_click(Msg.CloseMenu)
+                                    } else {
+                                        v.on_click(Msg.Action { name: "activate-account", id: cid })
+                                    }
+                                    draw_icon(mut v, "ic", "server", 15.0, col_faint())
+                                    v.col("info", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                                        v.text("n", sname, body_t)
+                                        v.text("s", "$uname · ${server_host(orig)}", faint_t)
+                                    })
+                                    if is_cur {
+                                        draw_icon(mut v, "chk", "check", 14.0, col_accent())
+                                    }
+                                })
+                            }
+                            v.row("add", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
                                 v.on_click(Msg.Action { name: "add-server", id: "" })
-                                draw_icon(mut v, "ic", "plus", 14.0, col_muted())
-                                v.text_box("t", "Add server…", .Fill, .Hug, st_body(mut v))
+                                draw_icon(mut v, "ic", "plus", 15.0, col_faint())
+                                v.text_box("t", "Add server…", .Fill, .Hug, body_t)
                             })
-                            lumen_divider(mut v, "d1")
+                            v.col("d1_w", ui.Box { pad: ui.Insets.xy(4.0, 4.0) }, |mut v| {
+                                lumen_divider(mut v, "d1")
+                            })
                         }
-                        v.row("cfg", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                        v.row("cfg", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
                             v.on_click(Msg.Action { name: "open-settings", id: "" })
-                            draw_icon(mut v, "ic", "settings", 14.0, col_muted())
-                            v.text_box("t", "Settings", .Fill, .Hug, st_body(mut v))
+                            draw_icon(mut v, "ic", "settings", 15.0, col_faint())
+                            v.text_box("t", "Settings", .Fill, .Hug, body_t)
                         })
-                        lumen_divider(mut v, "d2")
-                        v.row("out", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                        v.row("out", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
                             v.on_click(Msg.Action { name: "sign-out", id: "" })
-                            draw_icon(mut v, "ic", "logout", 14.0, col_danger_text())
+                            draw_icon(mut v, "ic", "logout", 15.0, col_danger_text())
                             v.text_box("t", "Sign out of ${a.server_name()}…", .Fill, .Hug, danger_t)
                         })
                     })
@@ -335,8 +385,8 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                 if !a.undo_item_id.is_empty() {
                     v.row("undo_toast", ui.Box { style: toast_st, w: .Hug, align: .Center, gap: 10.0 }, |mut v| {
                         v.text("m", "Hidden from Continue watching. Progress saved. Resume to bring it back.", st_body(mut v))
-                        btn_sm(mut v, "undo", "Undo", .Primary, false, Msg.Action { name: "undo-cw", id: a.undo_item_id.clone() })
-                        btn_icon(mut v, "x", "x", 24.0, false, Msg.Action { name: "dismiss-undo", id: "" })
+                        btn_sm(mut v, "undo", "Undo", .Secondary, false, Msg.Action { name: "undo-cw", id: a.undo_item_id.clone() })
+                        btn_icon_circle(mut v, "x", "x", 24.0, false, Msg.Action { name: "dismiss-undo", id: "" })
                     })
                 }
                 if !a.failed_visibility_id.is_empty() {

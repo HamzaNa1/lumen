@@ -167,13 +167,14 @@ priv fn quality_badge_text(p: PlayerState) -> str {
 priv fn player_icon_btn(mut v: ui.View<Msg>, key: str, icon: str, size: f32, active: bool, move msg: Msg) {
     let st = v.style(ui.Style {
         bg: .Some(if active { col_control_btn_hover() } else { ui.Color.clear() })
-        hover_bg: .Some(col_active())
-        radius: 8.0
+        hover_bg: .Some(col_control_btn_hover())
+        corners: .Circle
     })
     let ink = if active { col_accent() } else { col_text() }
+    let ic_sz: f32 = if size >= 40.0 { 22.0 } else if icon == "arrow-left" { 21.0 } else { 19.0 }
     v.row(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }, |mut v| {
         v.on_click(move msg)
-        draw_icon(mut v, "ic", icon, if size >= 40.0 { 20.0 } else { 17.0 }, ink)
+        draw_icon(mut v, "ic", icon, ic_sz, ink)
     })
 }
 
@@ -201,7 +202,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
     let title_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
     let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
     let time_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(col_text()) })
-    let ends_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
+    let ends_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_text()) })
     let vp = v.vp()
     let chrome_visible = p.controls_visible || p.paused || p.settings_open || p.drawer_open || !p.error.is_empty() || p.blocked
 
@@ -255,7 +256,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
             // Top Header Bar
             if chrome_visible {
                 v.row("top_bar", ui.Box { style: top_grad, align: .Center, gap: 12.0 }, |mut v| {
-                    player_icon_btn(mut v, "back", "arrow-left", 34.0, false, Msg.Action { name: "player-back", id: "" })
+                    player_icon_btn(mut v, "back", "arrow-left", 36.0, false, Msg.Action { name: "player-back", id: "" })
                     v.col("titles", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                         if !p.header_pending {
                             v.text("t", p.title, title_st)
@@ -265,41 +266,44 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
                     if a.has("watchGroups") && !a.offline {
                         let active_wg = in_watch_group(a)
                         let mem_n = wire.elements(wire.field(a.watch.active_json, "members")).len()
-                        let chip_st = v.style(ui.Style {
-                            bg: .Some(if active_wg { col_accent_soft() } else { ui.Color.clear() })
-                            hover_bg: .Some(col_active())
-                            border_w: if active_wg { 1.0 } else { 0.0 }
-                            border: if active_wg { .Some(col_accent_ring()) } else { .None }
-                            corners: .Capsule
-                            pad: ui.Insets.xy(10.0, 6.0)
-                        })
-                        v.row("wg", ui.Box { style: chip_st, w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
-                            v.on_click(Msg.OpenMenu { name: "groups", id: "" })
-                            draw_icon(mut v, "ic", "users", 16.0, if active_wg { col_accent() } else { col_text() })
-                            if active_wg { v.text("c", "$mem_n", title_st) }
-                        })
+                        if active_wg {
+                            let chip_st = v.style(ui.Style {
+                                bg: .Some(col_control_btn_hover())
+                                hover_bg: .Some(col_border_control_hover())
+                                corners: .Capsule
+                                pad: ui.Insets.xy(12.0, 0.0)
+                            })
+                            v.row("wg", ui.Box { style: chip_st, w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, gap: 6.0 }, |mut v| {
+                                v.on_click(Msg.OpenMenu { name: "groups", id: "" })
+                                draw_icon(mut v, "ic", "users", 18.0, col_text())
+                                v.text("c", "$mem_n", title_st)
+                            })
+                        } else {
+                            player_icon_btn(mut v, "wg", "users", 36.0, a.menu == "groups", Msg.OpenMenu { name: "groups", id: "" })
+                        }
                     }
                     if !p.header_pending && (!p.show_id.is_empty() || !p.drawer_season_id.is_empty() || !wire.elements(p.seasons_json).is_empty()) {
-                        player_icon_btn(mut v, "episodes", "episodes", 34.0, p.drawer_open, Msg.Action { name: "player-drawer", id: "" })
+                        player_icon_btn(mut v, "episodes", "episodes", 36.0, p.drawer_open, Msg.Action { name: "player-drawer", id: "" })
                     }
                 })
             }
 
-            // Center state (error / blocked / buffering)
+            // Center state (borderless floating error / blocked / buffering matching origin/main)
             v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }, |mut v| {
                 if !p.error.is_empty() {
-                    let err_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_hud()), border_w: 1.0, border: .Some(col_danger_border()), radius: 12.0, pad: ui.Insets.all(22.0) })
-                    v.col("err_card", ui.Box { style: err_st, align: .Center, gap: 10.0 }, |mut v| {
-                        draw_icon(mut v, "ic", "alert", 24.0, col_danger())
+                    let err_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.all(20.0) })
+                    v.col("err_card", ui.Box { style: err_st, max_w: 380.0, align: .Center, gap: 10.0 }, |mut v| {
+                        draw_icon(mut v, "ic", "alert", 28.0, col_warn())
                         v.text("eh", "Playback failed", st_heading(mut v, 16.0))
                         v.text("em", p.error, st_muted(mut v))
                         btn_primary(mut v, "retry", "Try again", false, Msg.Action { name: "player-retry", id: "" })
                     })
                 } else if p.blocked {
-                    let blk_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_hud()), border_w: 1.0, border: .Some(col_border_strong()), radius: 12.0, pad: ui.Insets.all(22.0) })
-                    v.col("blocked_card", ui.Box { style: blk_st, align: .Center, gap: 10.0 }, |mut v| {
-                        v.text("bh", "Ready to play", st_heading(mut v, 16.0))
-                        btn_primary_lg(mut v, "resume", "Play", false, Msg.Action { name: "player-play-pause", id: "" })
+                    let blk_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.all(20.0) })
+                    v.col("blocked_card", ui.Box { style: blk_st, max_w: 360.0, align: .Center, gap: 10.0 }, |mut v| {
+                        v.text("bh", "Click to start playback", st_heading(mut v, 16.0))
+                        v.text("bm", "Your browser blocked autoplay for this video.", st_muted(mut v))
+                        btn_primary_lg_icon(mut v, "resume", "play", "Play", false, Msg.Action { name: "player-play-pause", id: "" })
                     })
                 } else if p.buffering {
                     ui.kit.spinner(mut v, "buf_spin", 28.0, col_accent())
@@ -311,7 +315,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
                 }
             })
 
-            // Up Next Card (last 30s)
+            // Up Next Card (last 30s — 460px, edge-to-edge 168x95 left thumbnail, flush 3px lime bar)
             if !p.next_episode_json.is_empty() && !p.next_dismissed && p.duration > 30.0 && (p.duration - p.position) <= 30.0 {
                 let up_st = v.style(ui.Style {
                     overlay: true
@@ -320,48 +324,65 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
                     border_w: 1.0
                     border: .Some(col_border_strong())
                     radius: 12.0
-                    pad: ui.Insets.all(14.0)
+                    clip_children: true
+                    shadow_blur: 40.0
+                    shadow_dy: 16.0
+                    shadow_alpha: 0.55
                 })
                 let nt = wire.text(p.next_episode_json, "title")
                 let nid = wire.text(p.next_episode_json, "id")
-                let nsn = wire.integer(p.next_episode_json, "seasonNumber")
-                let nen = wire.integer(p.next_episode_json, "episodeNumber")
+                let code_part = episode_code(p.next_episode_json)
                 let rem_s = (p.duration - p.position).ceil().to_i64()
                 if rem_s < 0 { rem_s = 0 }
                 let cd_ratio = if rem_s > 0 { 1.0 - (rem_s.to_f32() / 30.0) } else { 1.0 }
                 let up_lbl_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(col_accent()) })
                 let thumb = a.images.lookup(item_landscape_url(a, p.next_episode_json, 320))
+                let bar_fill_st = v.style(ui.Style { bg: .Some(col_accent()) })
+                let thumb_bg = v.style(ui.Style { bg: .Some(col_placeholder()), clip_children: true })
                 v.row("up_next_row", ui.Box { justify: .End, pad: ui.Insets.xy(18.0, 10.0) }, |mut v| {
-                    v.col("up_next", ui.Box { style: up_st, w: .Fixed { pt: 440.0 }, gap: 10.0 }, |mut v| {
-                        v.row("un_body", ui.Box { gap: 14.0, align: .Center }, |mut v| {
-                            artwork_box_kind(mut v, "thumb", 148.0, 83.0, thumb, "", "tv")
-                            v.col("un_txt", ui.Box { w: .Fill, gap: 5.0 }, |mut v| {
-                                let code = if nsn > 0 && nen > 0 { "UP NEXT · S${nsn}E${nen}" } else { "UP NEXT" }
+                    v.col("up_next", ui.Box { style: up_st, w: .Fixed { pt: 460.0 }, gap: 0.0 }, |mut v| {
+                        v.row("un_body", ui.Box { gap: 0.0, align: .Center }, |mut v| {
+                            v.stack("thumb_w", ui.Box { style: thumb_bg, w: .Fixed { pt: 168.0 }, h: .Fixed { pt: 95.0 } }, |mut v| {
+                                if !thumb.is_none() {
+                                    v.image("img", ui.Size { w: 168.0, h: 95.0 }, thumb)
+                                } else {
+                                    v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                                        draw_icon(mut v, "ic", "tv", 20.0, col_muted())
+                                    })
+                                }
+                            })
+                            v.col("un_txt", ui.Box { w: .Fill, pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0, bottom: 12.0, specified: true }, gap: 5.0 }, |mut v| {
+                                let code = if !code_part.is_empty() { "UP NEXT · $code_part" } else { "UP NEXT" }
                                 v.text("uh", code, up_lbl_st)
                                 v.text("ut", nt, title_st)
-                                v.row("ua", ui.Box { gap: 8.0, align: .Center }, |mut v| {
-                                    btn_sm(mut v, "play_next", "Start now", .Primary, false, Msg.Action { name: "player-episode", id: nid })
+                                v.row("ua", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+                                    btn_sm_icon(mut v, "play_next", "play", "Start now", .Primary, false, Msg.Action { name: "player-episode", id: nid })
                                     v.text("cd", "Plays in ${rem_s}s", sub_st)
                                 })
                             })
                         })
-                        lumen_progress_bar(mut v, "un_bar", cd_ratio, 412.0, 3.0, col_accent())
+                        v.row("un_bar_row", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 } }, |mut v| {
+                            let fw = 460.0 * (if cd_ratio < 0.0 { 0.0 } else if cd_ratio > 1.0 { 1.0 } else { cd_ratio })
+                            if fw > 0.0 {
+                                v.rect("un_fill", ui.Box { style: bar_fill_st, w: .Fixed { pt: fw }, h: .Fill })
+                            }
+                        })
                     })
                 })
             }
 
             // Bottom Console
             if chrome_visible {
-                let slider_w: f32 = if vp.w > 220.0 { vp.w - 176.0 } else { 240.0 }
+                let slider_w: f32 = if vp.w > 220.0 { vp.w - 192.0 } else { 240.0 }
                 let max_t: f32 = if p.duration > 0.0 { p.duration.to_f32() } else { 1.0 }
                 let buf_r: f32 = if p.duration > 0.0 { (p.buffered_end / p.duration).to_f32() } else { 0.0 }
                 let dl_r: f32 = if p.duration > 0.0 { (p.downloaded_end / p.duration).to_f32() } else { 0.0 }
                 let chapters = wire.elements(p.chapters_json)
                 let has_chapters = chapters.len() > 1
 
-                v.col("console", ui.Box { style: bot_grad, gap: 10.0 }, |mut v| {
+                v.col("console", ui.Box { style: bot_grad, gap: 6.0 }, |mut v| {
                     // Timeline row: elapsed | lime scrubber | clickable remaining/total
-                    v.row("tl_row", ui.Box { align: .Center, gap: 12.0 }, |mut v| {
+                    v.row("tl_row", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0) }, |mut v| {
                         v.text("elapsed", client.clock(p.position.to_i64()), time_st)
                         lumen_slider(mut v, "timeline", "Playback position", p.position.to_f32(), max_t, buf_r, dl_r, slider_w,
                             |sec| Msg.PlayerSeek(sec))
@@ -372,31 +393,31 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
                         }
                         let rt_st = v.style(ui.Style {
                             bg: .Some(ui.Color.clear())
-                            hover_bg: .Some(col_active())
-                            radius: 6.0
-                            pad: ui.Insets.xy(6.0, 4.0)
+                            hover_bg: .Some(col_control_btn_hover())
+                            radius: 4.0
+                            pad: ui.Insets.xy(4.0, 2.0)
                             color: .Some(col_text())
                             font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
                         })
-                        v.button_box("time_tog", right_time, .Hug, .Fixed { pt: 26.0 }, rt_st, Msg.Action { name: "player-toggle-time", id: "" })
+                        v.button_box("time_tog", right_time, .Hug, .Fixed { pt: 24.0 }, rt_st, Msg.Action { name: "player-toggle-time", id: "" })
                     })
 
                     // Toolbar row: transport | Ends at | volume + settings(badge) + fullscreen
-                    v.row("controls", ui.Box { align: .Center, gap: 6.0 }, |mut v| {
+                    v.row("controls", ui.Box { align: .Center, gap: 4.0 }, |mut v| {
                         let prev_id = wire.text(p.prev_episode_json, "id")
                         let next_id = wire.text(p.next_episode_json, "id")
-                        player_icon_btn(mut v, "prev_ep", "skip-back", 34.0, false,
+                        player_icon_btn(mut v, "prev_ep", "skip-back", 36.0, false,
                             Msg.Action { name: "player-prev", id: prev_id })
                         if has_chapters {
-                            player_icon_btn(mut v, "prev_ch", "rewind", 34.0, false, Msg.Action { name: "player-prev-chapter", id: "" })
+                            player_icon_btn(mut v, "prev_ch", "rewind", 36.0, false, Msg.Action { name: "player-prev-chapter", id: "" })
                         }
                         player_icon_btn(mut v, "play_pause", if p.paused { "play" } else { "pause" }, 42.0, false,
                             Msg.Action { name: "player-play-pause", id: "" })
                         if has_chapters {
-                            player_icon_btn(mut v, "next_ch", "fast-forward", 34.0, false, Msg.Action { name: "player-next-chapter", id: "" })
+                            player_icon_btn(mut v, "next_ch", "fast-forward", 36.0, false, Msg.Action { name: "player-next-chapter", id: "" })
                         }
                         if !next_id.is_empty() {
-                            player_icon_btn(mut v, "next_ep", "skip-forward", 34.0, false, Msg.Action { name: "player-episode", id: next_id })
+                            player_icon_btn(mut v, "next_ep", "skip-forward", 36.0, false, Msg.Action { name: "player-episode", id: next_id })
                         }
 
                         let ends = ends_at_label(a)
@@ -408,14 +429,14 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
 
                         v.space()
 
-                        player_icon_btn(mut v, "mute", if p.muted || p.volume <= 0.0 { "volume-mute" } else { "volume" }, 34.0, false,
+                        player_icon_btn(mut v, "mute", if p.muted || p.volume <= 0.0 { "volume-mute" } else { "volume" }, 36.0, false,
                             Msg.Action { name: "player-mute", id: "" })
                         lumen_slider(mut v, "volume", "Volume", if p.muted { 0.0 } else { p.volume.to_f32() }, 100.0, 0.0, 0.0, 84.0,
                             |vol| Msg.PlayerVolume(vol))
 
                         let qbadge = quality_badge_text(p)
-                        v.stack("cfg_wrap", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 34.0 } }, |mut v| {
-                            player_icon_btn(mut v, "cfg", "settings", 34.0, p.settings_open, Msg.Action { name: "player-settings", id: "" })
+                        v.stack("cfg_wrap", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 } }, |mut v| {
+                            player_icon_btn(mut v, "cfg", "settings", 36.0, p.settings_open, Msg.Action { name: "player-settings", id: "" })
                             if !qbadge.is_empty() {
                                 let qb_st = v.style(ui.Style {
                                     bg: .Some(col_accent())
@@ -430,7 +451,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
                             }
                         })
 
-                        player_icon_btn(mut v, "fs", if p.fullscreen { "minimize" } else { "maximize" }, 34.0, false,
+                        player_icon_btn(mut v, "fs", if p.fullscreen { "minimize" } else { "maximize" }, 36.0, false,
                             Msg.Action { name: "player-fullscreen", id: "" })
                     })
                 })
@@ -462,11 +483,11 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
         bg: .Some(col_hud())
         border_w: 1.0
         border: .Some(col_border_strong())
-        radius: 12.0
-        pad: ui.Insets.all(14.0)
-        shadow_blur: 32.0
-        shadow_dy: 14.0
-        shadow_alpha: 0.55
+        radius: 14.0
+        pad: ui.Insets.all(16.0)
+        shadow_blur: 40.0
+        shadow_dy: 16.0
+        shadow_alpha: 0.58
     })
     let row_btn_st = v.style(ui.Style {
         bg: .Some(col_control_btn())
@@ -476,11 +497,12 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
     })
     let m_st = st_muted(mut v)
     let b_st = st_bold(mut v)
+    let acc_b_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(col_accent()) })
     v.col("pset_pos", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { top: 0.0, left: 0.0, right: 16.0, bottom: 92.0, specified: true } }, |mut v| {
-        v.col("pset", ui.Box { style: panel_st, w: .Fixed { pt: 320.0 }, gap: 10.0 }, |mut v| {
+        v.col("pset", ui.Box { style: panel_st, w: .Fixed { pt: 320.0 }, gap: 14.0 }, |mut v| {
             if p.quality_menu_open {
                 v.row("qh", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
-                    btn_icon(mut v, "qback", "chevron-left", 28.0, false, Msg.Action { name: "player-quality-close", id: "" })
+                    btn_icon_circle(mut v, "qback", "chevron-left", 28.0, false, Msg.Action { name: "player-quality-close", id: "" })
                     v.text("t", "Quality", st_heading(mut v, 14.0))
                 })
                 lumen_divider(mut v, "qd")
@@ -521,9 +543,12 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                 })
 
                 if !p.track_warning.is_empty() {
-                    let w_st = v.style(ui.Style { bg: .Some(col_warn_soft()), border_w: 1.0, border: .Some(col_warn()), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) })
+                    let w_st = v.style(ui.Style { bg: .Some(col_warn_soft()), border_w: 1.0, border: .Some(ui.Color.srgb(66u8, 53u8, 34u8, 1.0)), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) })
                     let wt_st = v.style(ui.Style { color: .Some(col_warn_text()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-                    v.row("tw", ui.Box { style: w_st }, |mut v| { v.text("m", p.track_warning, wt_st) })
+                    v.row("tw", ui.Box { style: w_st, align: .Center, gap: 8.0 }, |mut v| {
+                        draw_icon(mut v, "wic", "alert", 15.0, col_warn())
+                        v.text_box("m", p.track_warning, .Fill, .Hug, wt_st)
+                    })
                 }
 
                 let streams = wire.elements(p.streams_json)
@@ -578,17 +603,19 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                             |ix| Msg.SelectChoice { name: "pl_sub", value: sub_ids[ix].clone() })
                     })
                 }
+                if aud_labels.is_empty() && sub_labels.len() <= 1 {
+                    v.text("no_tr", "This file has no alternate audio or subtitle tracks.", m_st)
+                }
 
                 if !p.track_memory_error.is_empty() {
                     alert_banner(mut v, "tm_err", p.track_memory_error)
                     btn_sm(mut v, "tm_retry", "Retry saving choice", .Secondary, false, Msg.Action { name: "player-retry-track-save", id: "" })
                 }
 
-                lumen_divider(mut v, "d")
                 v.row("info_btn", ui.Box { style: row_btn_st, align: .Center, gap: 10.0 }, |mut v| {
                     v.on_click(Msg.Action { name: "player-toggle-info", id: "" })
                     draw_icon(mut v, "iic", "activity", 16.0, if p.info_open { col_accent() } else { col_muted() })
-                    v.text("il", "Playback info", b_st)
+                    v.text("il", "Playback info", if p.info_open { acc_b_st } else { b_st })
                 })
             }
         })
@@ -597,10 +624,10 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
 
 priv fn info_row(mut v: ui.View<Msg>, key: str, k: str, val: str) {
     if val.is_empty() { return }
-    let k_st = st_faint(mut v)
-    let v_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(col_text()) })
+    let k_st = st_muted(mut v)
+    let v_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_text()) })
     v.row(key, ui.Box { gap: 10.0, align: .Center }, |mut v| {
-        v.col("kc", ui.Box { w: .Fixed { pt: 132.0 } }, |mut v| { v.text("k", k, k_st) })
+        v.col("kc", ui.Box { w: .Fixed { pt: 128.0 } }, |mut v| { v.text("k", k, k_st) })
         v.text("v", val, v_st)
     })
 }
@@ -620,23 +647,22 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) {
         shadow_dy: 12.0
         shadow_alpha: 0.48
     })
-    let sec_st = st_faint(mut v)
+    let sec_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
     let player_name = if a.desktop { "MPV" } else { "HTML video player" }
     let method = if p.converted { "Converted" } else { "Direct play" }
     let buf_ahead = if p.buffered_end > p.position { "${(p.buffered_end - p.position).round().to_i64()}s" } else { "0s" }
 
     v.col("pinfo_pos", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, pad: ui.Insets { top: 72.0, left: 16.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
         v.col("pinfo", ui.Box { style: panel_st, w: .Fixed { pt: 440.0 }, max_h: 560.0, gap: 10.0 }, |mut v| {
-            v.row("h", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+            v.row("h", ui.Box { align: .Center, gap: 4.0 }, |mut v| {
                 v.text("t", "Playback info", st_heading(mut v, 14.0))
                 v.space()
-                btn_sm(mut v, "cp", if a.copied_info { "Copied" } else { "Copy" }, .Ghost, false, Msg.Action { name: "player-copy-info", id: "" })
-                btn_icon(mut v, "cl", "x", 26.0, false, Msg.Action { name: "player-toggle-info", id: "" })
+                btn_icon_circle(mut v, "cp", if a.copied_info { "check" } else { "copy" }, 26.0, false, Msg.Action { name: "player-copy-info", id: "" })
+                btn_icon_circle(mut v, "cl", "x", 26.0, false, Msg.Action { name: "player-toggle-info", id: "" })
             })
-            lumen_divider(mut v, "d0")
-            v.scroll("pinfo_sc", ui.Box { max_h: 480.0, gap: 10.0 }, |mut v| {
-                v.col("s1", ui.Box { gap: 4.0 }, |mut v| {
-                    v.text("sh", "PLAYBACK INFO", sec_st)
+            v.scroll("pinfo_sc", ui.Box { max_h: 480.0, gap: 12.0 }, |mut v| {
+                v.col("s1", ui.Box { gap: 2.0 }, |mut v| {
+                    v.text("sh", "Playback info", sec_st)
                     info_row(mut v, "r1", "Player", player_name)
                     info_row(mut v, "r2", "Play method", method)
                     info_row(mut v, "r3", "Protocol", wire.text(info, "protocol"))
@@ -644,18 +670,16 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) {
                     info_row(mut v, "r5", "Quality", if p.active_quality.is_empty() { p.quality } else { "${p.quality} (${p.active_quality})" })
                     info_row(mut v, "r6", "Buffered ahead", buf_ahead)
                 })
-                lumen_divider(mut v, "d1")
-                v.col("s2", ui.Box { gap: 4.0 }, |mut v| {
-                    v.text("sh", "VIDEO INFO", sec_st)
+                v.col("s2", ui.Box { gap: 2.0 }, |mut v| {
+                    v.text("sh", "Video info", sec_st)
                     info_row(mut v, "v1", "Player dimensions", wire.text(info, "playerDimensions"))
                     info_row(mut v, "v2", "Video resolution", wire.text(info, "videoResolution"))
                     info_row(mut v, "v3", "Decoder", wire.text(info, "decoder"))
                     info_row(mut v, "v4", "Dropped frames", wire.text(info, "droppedFrames"))
                 })
                 if in_watch_group(a) {
-                    lumen_divider(mut v, "d2")
-                    v.col("s3", ui.Box { gap: 4.0 }, |mut v| {
-                        v.text("sh", "SYNC", sec_st)
+                    v.col("s3", ui.Box { gap: 2.0 }, |mut v| {
+                        v.text("sh", "Sync", sec_st)
                         info_row(mut v, "g1", "Connection", if a.watch.connected { "Connected" } else { "Reconnecting" })
                         info_row(mut v, "g2", "Group", wire.text(a.watch.active_json, "name"))
                         info_row(mut v, "g3", "Drift", "${a.watch.drift_ms} ms")
@@ -665,9 +689,8 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) {
                         info_row(mut v, "g6", "Clock offset", "$clk_off ms")
                     })
                 }
-                lumen_divider(mut v, "d3")
-                v.col("s4", ui.Box { gap: 4.0 }, |mut v| {
-                    v.text("sh", "SESSION", sec_st)
+                v.col("s4", ui.Box { gap: 2.0 }, |mut v| {
+                    v.text("sh", "Session", sec_st)
                     info_row(mut v, "x1", "Session ID", p.session_id)
                     info_row(mut v, "x2", "App version", a.app_version)
                 })
@@ -683,28 +706,35 @@ priv fn draw_episodes_drawer(a: App, mut v: ui.View<Msg>) {
     let b_st = st_bold(mut v)
     let m_st = st_muted(mut v)
     let cur_sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_accent()) })
-    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim()) })
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
     let drawer_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
         bg: .Some(col_drawer_bg())
-        border_w: 1.0
-        border: .Some(col_border_strong())
         pad: ui.Insets.all(18.0)
+        shadow_blur: 40.0
+        shadow_dy: 0.0
+        shadow_alpha: 0.55
     })
+    let sep_st = v.style(ui.Style { overlay: true, bg: .Some(col_border_strong()) })
 
     v.stack("ep_drawer_root", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         v.rect("back", ui.Box { w: .Fill, h: .Fill })
         v.on_click(Msg.Action { name: "player-drawer", id: "" })
         v.row("pos", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
+            v.rect("dr_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
             v.col("ep_drawer", ui.Box { style: drawer_st, w: .Fixed { pt: 420.0 }, h: .Fill, gap: 14.0 }, |mut v| {
                 v.row("dh", ui.Box { align: .Center }, |mut v| {
                     v.col("dt", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                        let sh = wire.text(p.item_json, "showTitle")
-                        if !sh.is_empty() { v.text("sh", sh, m_st) }
-                        v.text("t", "Episodes", st_heading(mut v, 16.0))
+                        let sh = episode_show_title(p.item_json)
+                        if !sh.is_empty() {
+                            v.text("sh", sh, st_heading(mut v, 14.0))
+                            v.text("t", "Episodes", m_st)
+                        } else {
+                            v.text("t", "Episodes", st_heading(mut v, 14.0))
+                        }
                     })
-                    btn_icon(mut v, "cl", "x", 28.0, false, Msg.Action { name: "player-drawer", id: "" })
+                    btn_icon_circle(mut v, "cl", "x", 28.0, false, Msg.Action { name: "player-drawer", id: "" })
                 })
                 if !seasons.is_empty() {
                     let slabels: Vec<str> = []
@@ -725,8 +755,8 @@ priv fn draw_episodes_drawer(a: App, mut v: ui.View<Msg>) {
                             let ep = episodes[i]
                             let eid = wire.text(ep, "id")
                             let current = eid == p.id
-                            let sn = wire.integer(ep, "seasonNumber")
-                            let en = wire.integer(ep, "episodeNumber")
+                            let code = episode_code(ep)
+                            let ratio = progress_ratio(ep)
                             let img = a.images.lookup(item_landscape_url(a, ep, 320))
                             let wrap_st = v.style(ui.Style {
                                 border_w: if current { 2.0 } else { 0.0 }
@@ -738,12 +768,17 @@ priv fn draw_episodes_drawer(a: App, mut v: ui.View<Msg>) {
                                 v.on_click(Msg.Action { name: "player-episode", id: eid })
                                 v.stack("art_w", ui.Box { style: wrap_st, w: .Fixed { pt: 184.0 }, h: .Fixed { pt: 103.5 } }, |mut v| {
                                     artwork_box_kind(mut v, "art", 184.0, 103.5, img, "", "tv")
+                                    if ratio > 0.0 {
+                                        v.col("prog_w", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.all(6.0) }, |mut v| {
+                                            lumen_progress_bar(mut v, "prog", ratio, 172.0, 3.0, col_accent())
+                                        })
+                                    }
                                 })
                                 v.text("t", wire.text(ep, "title"), b_st)
                                 let ep_sub = if current {
-                                    if sn > 0 && en > 0 { "S${sn} E${en} · Now playing" } else { "Now playing" }
+                                    if !code.is_empty() { "$code · Now playing" } else { "Now playing" }
                                 } else {
-                                    if sn > 0 && en > 0 { "S${sn} E${en}" } else { item_subtitle(ep) }
+                                    if !code.is_empty() { code } else { item_subtitle(ep) }
                                 }
                                 v.text("s", ep_sub, if current { cur_sub_st } else { m_st })
                             })

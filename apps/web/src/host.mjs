@@ -104,8 +104,10 @@ function drawTris2d(ctx, frame, scale, overlay) {
     const flags = dv.getUint32(off + 52, true)
     const isOver = (flags & 4) !== 0
     if (isOver !== overlay) continue
-    const color = decodeHalfColor(dv, off + 24)
-    if (!color) continue
+    const colorA = decodeHalfColor(dv, off + 24)
+    const colorB = decodeHalfColor(dv, off + 32)
+    const colorC = decodeHalfColor(dv, off + 40)
+    if (!colorA && !colorB && !colorC) continue
     const ax = dv.getFloat32(off + 0, true)
     const ay = dv.getFloat32(off + 4, true)
     const bx = dv.getFloat32(off + 8, true)
@@ -113,6 +115,36 @@ function drawTris2d(ctx, frame, scale, overlay) {
     const cx = dv.getFloat32(off + 16, true)
     const cy = dv.getFloat32(off + 20, true)
     const clipIx = dv.getUint32(off + 48, true)
+
+    // Coalesce axis-aligned gradient quads (two triangles sharing a diagonal) to avoid AA diagonal seams
+    if (i + 1 < frame.triCount && (colorA !== colorB || colorB !== colorC)) {
+      const off2 = (i + 1) * STRIDE.tri
+      const flags2 = dv.getUint32(off2 + 52, true)
+      const clipIx2 = dv.getUint32(off2 + 48, true)
+      if (((flags2 & 4) !== 0) === overlay && clipIx2 === clipIx) {
+        const ax2 = dv.getFloat32(off2 + 0, true), ay2 = dv.getFloat32(off2 + 4, true)
+        const bx2 = dv.getFloat32(off2 + 8, true), by2 = dv.getFloat32(off2 + 12, true)
+        const cx2 = dv.getFloat32(off2 + 16, true), cy2 = dv.getFloat32(off2 + 20, true)
+        if (ax === ax2 && ay === ay2 && cx === bx2 && cy === by2 && ay === by && bx === cx && cx2 === ax && cy2 === cy) {
+          ctx.save()
+          applyClipIndex(ctx, frame.clips, frame.clipCount, clipIx)
+          const c0 = colorA || 'rgba(0,0,0,0)'
+          const c1 = colorB || 'rgba(0,0,0,0)'
+          const c2 = colorC || 'rgba(0,0,0,0)'
+          const grad = (c0 === c1)
+            ? ctx.createLinearGradient(ax, ay, ax, cy)
+            : ctx.createLinearGradient(ax, ay, bx, ay)
+          grad.addColorStop(0, c0)
+          grad.addColorStop(1, c0 === c1 ? c2 : c1)
+          ctx.fillStyle = grad
+          ctx.fillRect(ax, ay, bx - ax, cy - ay)
+          ctx.restore()
+          i++
+          continue
+        }
+      }
+    }
+
     ctx.save()
     applyClipIndex(ctx, frame.clips, frame.clipCount, clipIx)
     ctx.beginPath()
@@ -120,7 +152,7 @@ function drawTris2d(ctx, frame, scale, overlay) {
     ctx.lineTo(bx, by)
     ctx.lineTo(cx, cy)
     ctx.closePath()
-    ctx.fillStyle = color
+    ctx.fillStyle = colorA || colorB || colorC
     ctx.fill()
     ctx.restore()
   }

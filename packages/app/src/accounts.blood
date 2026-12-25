@@ -25,12 +25,12 @@ priv fn draw_server_chip(mut v: ui.View<Msg>, key: str, name: str, sub: str, con
     let chip_st = v.style(ui.Style {
         bg: .Some(col_control())
         border_w: 1.0
-        border: .Some(if connecting { col_accent_ring() } else { col_border() })
+        border: .Some(col_border_strong())
         radius: 10.0
         pad: ui.Insets.xy(12.0, 10.0)
     })
     let badge_st = v.style(ui.Style {
-        bg: .Some(if connecting { col_accent_soft() } else { col_active() })
+        bg: .Some(if connecting { col_accent_soft() } else { col_control_btn() })
         radius: 8.0
     })
     let b_st = st_bold(mut v)
@@ -56,7 +56,7 @@ pub fn draw_connect(a: App, mut v: ui.View<Msg>) {
     v.stack("connect_root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
         if !a.returning.is_empty() {
             v.row("top_back", ui.Box { pad: ui.Insets.all(20.0), align: .Start }, |mut v| {
-                btn_ghost(mut v, "back_ws", "← Back", false, Msg.Action { name: "return-workspace", id: "" })
+                btn_sm_icon(mut v, "back_ws", "arrow-left", "Back", .Ghost, false, Msg.Action { name: "return-workspace", id: "" })
             })
         }
         v.col("center_col", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 48.0) }, |mut v| {
@@ -68,11 +68,11 @@ pub fn draw_connect(a: App, mut v: ui.View<Msg>) {
                     border: .Some(col_border())
                     radius: 14.0
                     pad: ui.Insets { left: 26.0, right: 26.0, top: 26.0, bottom: 24.0, specified: true }
-                    shadow_blur: 40.0
-                    shadow_dy: 18.0
-                    shadow_alpha: 0.35
+                    shadow_blur: 64.0
+                    shadow_dy: 24.0
+                    shadow_alpha: 0.45
                 })
-                v.col("card", ui.Box { style: card_st, w: .Fill, gap: 16.0 }, |mut v| {
+                v.col("card", ui.Box { style: card_st, w: .Fill, gap: 18.0 }, |mut v| {
                     match a.phase {
                         "starting" => draw_starting(a, mut v),
                         "unreachable" => draw_unreachable(a, mut v),
@@ -125,7 +125,7 @@ priv fn draw_unreachable(a: App, mut v: ui.View<Msg>) {
     v.col("acts", ui.Box { gap: 8.0 }, |mut v| {
         btn_primary_wide(mut v, "retry", "Try again", false, Msg.Action { name: "retry-connect", id: "" })
         if a.desktop {
-            btn_ghost(mut v, "other", "Choose a server", false, Msg.Action { name: "show-address", id: "" })
+            btn_ghost_wide(mut v, "other", "Choose a server", false, Msg.Action { name: "show-address", id: "" })
         }
     })
 }
@@ -149,7 +149,7 @@ priv fn draw_reconnecting(a: App, mut v: ui.View<Msg>) {
     v.col("acts", ui.Box { gap: 8.0 }, |mut v| {
         if has_offline {
             btn_secondary_wide(mut v, "offline", "Open downloads", false, Msg.Action { name: "open-offline", id: off_id })
-            btn_ghost(mut v, "cancel", "Cancel", false, Msg.Action { name: "cancel-login", id: "" })
+            btn_ghost_wide(mut v, "cancel", "Cancel", false, Msg.Action { name: "cancel-login", id: "" })
         } else {
             btn_secondary_wide(mut v, "cancel", "Cancel", false, Msg.Action { name: "cancel-login", id: "" })
         }
@@ -161,13 +161,19 @@ priv fn draw_saved_list(a: App, mut v: ui.View<Msg>) {
     let b_st = st_bold(mut v)
     let m_st = st_muted(mut v)
     let f_st = st_faint(mut v)
+    let cur_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_faint()) })
     let row_st = v.style(ui.Style {
         bg: .Some(col_control())
         hover_bg: .Some(col_hover())
+        hover_border: .Some(col_border_strong())
         border_w: 1.0
         border: .Some(col_border())
         radius: 10.0
         pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let tile_st = v.style(ui.Style {
+        bg: .Some(col_control_btn())
+        radius: 8.0
     })
     v.col("head", ui.Box { gap: 4.0 }, |mut v| {
         v.text("h", "Choose a server", h_st)
@@ -186,33 +192,38 @@ priv fn draw_saved_list(a: App, mut v: ui.View<Msg>) {
                 let routes_n = wire.elements(wire.field(item, "routes")).len()
                 let is_cur = cid == a.returning && !a.returning.is_empty()
                 let meta = if routes_n > 1 { "$user · ${server_host(origin)} · $routes_n routes" } else { "$user · ${server_host(origin)}" }
-                v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
-                    v.row("open", ui.Box { w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
+                v.row_ix(i, ui.Box { w: .Fill, align: .Center, gap: 4.0 }, |mut v| {
+                    v.row("open", ui.Box { style: row_st, w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
                         v.on_click(Msg.Action { name: "activate-account", id: cid.clone() })
-                        draw_icon(mut v, "ic", "server", 16.0, col_muted())
+                        v.row("ic_bg", ui.Box { style: tile_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
+                            draw_icon(mut v, "ic", "server", 16.0, col_muted())
+                        })
                         v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                             v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
                                 v.text("name", name, b_st)
-                                if is_cur { status_pill(mut v, "cur", "Current", .Accent) }
+                                if is_cur { v.text("cur", "Current", cur_st) }
                             })
                             v.text("sub", meta, f_st)
                         })
+                        draw_icon(mut v, "go", "chevron-right", 16.0, col_faint())
                     })
-                    btn_icon(mut v, "routes", "route", 28.0, false, Msg.OpenDialog { name: "routes", id: cid.clone() })
-                    btn_icon(mut v, "forget", "trash", 28.0, false, Msg.OpenDialog { name: "forget", id: cid })
+                    btn_icon(mut v, "routes", "route", 32.0, false, Msg.OpenDialog { name: "routes", id: cid.clone() })
+                    btn_icon(mut v, "forget", "trash", 32.0, false, Msg.OpenDialog { name: "forget", id: cid })
                 })
             }
         })
-        btn_secondary_wide(mut v, "add", "+ Add server", false, Msg.Action { name: "show-address", id: "" })
+        btn_secondary_wide_icon(mut v, "add", "plus", "Add server", "lg", false, Msg.Action { name: "show-address", id: "" })
     } else {
         v.row("web_srv", ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
             v.on_click(Msg.Action { name: "web-login-open", id: "" })
-            draw_icon(mut v, "ic", "server", 16.0, col_muted())
+            v.row("ic_bg", ui.Box { style: tile_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
+                draw_icon(mut v, "ic", "server", 16.0, col_muted())
+            })
             v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                 v.text("name", a.server_name(), b_st)
                 v.text("sub", "Reconnect to this server", f_st)
             })
-            draw_icon(mut v, "go", "chevron-right", 16.0, col_muted())
+            draw_icon(mut v, "go", "chevron-right", 16.0, col_faint())
         })
     }
 }
@@ -226,8 +237,8 @@ priv fn draw_address_form(a: App, mut v: ui.View<Msg>) {
         v.text("h", "Connect to a server", h_st)
         v.text("d", "Enter the address of a Lumen server on your network.", m_st)
     })
-    alert_banner(mut v, "err", a.form_error)
     text_input(mut v, "srv_addr", "Server address", a.field("server_address"), "server_address")
+    alert_banner(mut v, "err", a.form_error)
     let busy = a.waiting("account", "discover")
     let addr = a.field("server_address").trim()
     btn_primary_wide(mut v, "connect", if busy { "Connecting…" } else { "Continue" }, busy || addr.is_empty(), Msg.SubmitForm("server"))
@@ -238,10 +249,15 @@ priv fn draw_address_form(a: App, mut v: ui.View<Msg>) {
         let row_st = v.style(ui.Style {
             bg: .Some(col_control())
             hover_bg: .Some(col_hover())
+            hover_border: .Some(col_border_strong())
             border_w: 1.0
             border: .Some(col_border())
             radius: 10.0
             pad: ui.Insets.xy(12.0, 10.0)
+        })
+        let tile_st = v.style(ui.Style {
+            bg: .Some(col_control_btn())
+            radius: 8.0
         })
         v.col("lan_rows", ui.Box { gap: 6.0 }, |mut v| {
             for i in 0..lan.len() {
@@ -251,18 +267,21 @@ priv fn draw_address_form(a: App, mut v: ui.View<Msg>) {
                 let scope = scope_label(wire.text(item, "scope"))
                 v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
                     v.on_click(Msg.Action { name: "nearby", id: origin.clone() })
+                    v.row("ic_bg", ui.Box { style: tile_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
+                        draw_icon(mut v, "ic", "server", 16.0, col_muted())
+                    })
                     v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                         v.text("name", name, b_st)
                         v.text("host", server_host(origin), f_st)
                     })
                     status_pill(mut v, "scope", scope, .Neutral)
-                    draw_icon(mut v, "ch", "chevron-right", 15.0, col_muted())
+                    draw_icon(mut v, "ch", "chevron-right", 16.0, col_faint())
                 })
             }
         })
     }
     if !saved_accounts(a).is_empty() {
-        btn_ghost(mut v, "back_saved", "Back to saved servers", false, Msg.Action { name: "show-saved", id: "" })
+        btn_ghost_wide(mut v, "back_saved", "Back to saved servers", false, Msg.Action { name: "show-saved", id: "" })
     }
 }
 
@@ -282,7 +301,6 @@ priv fn draw_login_form(a: App, mut v: ui.View<Msg>) {
     if a.desktop || !a.server.is_empty() {
         draw_server_chip(mut v, "chip", a.server_name(), server_host(a.server), false, a.desktop)
     }
-    alert_banner(mut v, "err", a.form_error)
     text_input(mut v, "user", "Username", a.field("username"), "username")
     if setup {
         v.col("disp_wrap", ui.Box { gap: 4.0 }, |mut v| {
@@ -296,6 +314,7 @@ priv fn draw_login_form(a: App, mut v: ui.View<Msg>) {
             v.text("pass_hint", "Use at least 6 characters.", f_st)
         }
     })
+    alert_banner(mut v, "err", a.form_error)
     let busy = a.waiting("account", "login")
     let u = a.field("username").trim()
     let p = a.field("password")
