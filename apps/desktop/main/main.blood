@@ -39,8 +39,351 @@ priv struct Runtime {
     bridge: BridgeState = BridgeState {}
     bridge_box: u64 = 0u64
     player: NativePlayer = NativePlayer {}
+    player_gen: u64 = 0u64
     timers: Vec<TimerEntry> = []
     silent_audio: bool = false
+}
+
+priv enum BgJob {
+    Http { id: u32, origin: str, method: str, path: str, body: str, token: str, pin: str }
+    LanDiscover { id: u32, custom_origins: str }
+    Image { id: u32, origin: str, token: str, pin: str, url: str }
+    PlayerSession { gen: u64, origin: str, token: str, pin: str, item_id: str, start_sec: f64, paused: bool, local_file: str }
+    FireAndForget { origin: str, method: str, path: str, body: str, token: str, pin: str }
+    Updates { releases_url: str, automatic: bool }
+}
+
+priv enum BgResult {
+    Http { id: u32, status: i32, body: str }
+    Local { id: u32, status: i32, body: str }
+    Image { id: u32, w: u64, h: u64, pixels: Vec<u8> }
+    PlayerSession { gen: u64, item_id: str, start_sec: f64, paused: bool, local_file: str, status: i32, body: str }
+    Updates { body: str }
+}
+
+priv fn bg_discover_lan(custom: str) -> str needs { net.Http } {
+    if custom == "off" { return "[]" }
+    let origins: Vec<str> = ["http://127.0.0.1:3210"]
+    if !custom.is_empty() {
+        origins.clear()
+        for part in custom.split(",") {
+            let t = part.trim()
+            if !t.is_empty() { origins.push(t) }
+        }
+    }
+    let found: Vec<str> = []
+    for orig in origins {
+        let r = api_fetch_pinned(orig.clone(), "GET", "/server", "", "", "", 1000u64)
+        if r.status == 200 {
+            let name = wire.text(r.body, "displayName")
+            let sid = wire.text(r.body, "serverId")
+            if !sid.is_empty() {
+                found.push("{\"origin\":${wire.quote(orig)},\"serverId\":${wire.quote(sid)},\"displayName\":${wire.quote(name)},\"scope\":\"local\"}")
+            }
+        }
+    }
+    "[${std.text.join(found,",")}]"
+}
+
+priv shareable extern service WinWake {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, WinWake } {
+    loop {
+        let job = match try req_ch.recv() {
+            .Ok(j) => j
+            .Err(_) => break
+        }
+        let reply: Option<BgResult> = match move job {
+            .Http { id, origin, method, path, body, token, pin } => {
+                let r = api_fetch_pinned(origin, method, path, body, token, pin, 15000u64)
+                .Some(.Http { id, status: r.status, body: r.body })
+            }
+            .LanDiscover { id, custom_origins } => {
+                let body = bg_discover_lan(custom_origins)
+                .Some(.Local { id, status: 200, body })
+            }
+            .Image { id, origin, token, pin, url } => {
+                match fetch_and_decode_artwork_pinned(origin, token, pin, url) {
+                    .Some(art) => .Some(.Image { id, w: art.w, h: art.h, pixels: art.pixels })
+                    .None => .None
+                }
+            }
+            .PlayerSession { gen, origin, token, pin, item_id, start_sec, paused, local_file } => {
+                let r = api_fetch_pinned(origin, "POST", "/playback/sessions",
+                    "{\"trackId\":${wire.quote(item_id)}}",
+                    token, pin, 10000u64)
+                .Some(.PlayerSession { gen, item_id, start_sec, paused, local_file, status: r.status, body: r.body })
+            }
+            .FireAndForget { origin, method, path, body, token, pin } => {
+                let _ = api_fetch_pinned(origin, method, path, body, token, pin, 4000u64)
+                .None
+            }
+            .Updates { releases_url, automatic } => {
+                .Some(.Updates { body: fetch_updates_json(releases_url, automatic) })
+            }
+        }
+        if reply is .Some(res) {
+            let _ = res_ch.try_send(move res)
+            if win_handle != 0u64 {
+                let _ = WinWake.post_event(win_handle, 1u64, 0u64, 0, 0)
+            }
+        }
+    }
+}
+
+priv fn pump_commands_async(
+    mut rt: Runtime,
+    mut win: ui.Window,
+    mut scene: ui.Scene<app.Msg>,
+    mut a: app.App,
+    req_ch: std.sync.Channel<BgJob>,
+) needs { net.Http, db.Native, MpvCall, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net } {
+    for _pass in 0..8 {
+        let batch = a.take_commands()
+        if batch.is_empty() { break }
+        for cmd in batch {
+            match cmd.kind {
+                "local" => {
+                    if cmd.method == "GET" && cmd.path == "/local/discover-lan" {
+                        let _ = req_ch.try_send(.LanDiscover { id: cmd.id, custom_origins: host.env("LUMEN_E2E_LOCAL_ORIGINS") })
+                    } else {
+                        let r = handle_local_request(mut rt.profile, mut rt.conn, cmd.method, cmd.path, cmd.body)
+                        deliver(mut scene, mut a, app.HostEvent { kind: "local", id: cmd.id, status: r.status, body: r.body })
+                    }
+                }
+                "http" => {
+                    let _ = req_ch.try_send(.Http {
+                        id: cmd.id
+                        origin: rt.conn.origin.clone()
+                        method: cmd.method.clone()
+                        path: cmd.path.clone()
+                        body: cmd.body.clone()
+                        token: rt.conn.token.clone()
+                        pin: pin_for(rt.conn.certificate)
+                    })
+                }
+                "title" => {
+                    if win.is_open() { let _ = win.set_title(cmd.body) }
+                }
+                "fullscreen" => {
+                    deliver(mut scene, mut a, app.HostEvent { kind: "fullscreen", flag: cmd.flag })
+                }
+                "image.load" => {
+                    if win.is_open() && !rt.conn.origin.is_empty() {
+                        let _ = req_ch.try_send(.Image {
+                            id: cmd.id
+                            origin: rt.conn.origin.clone()
+                            token: rt.conn.token.clone()
+                            pin: pin_for(rt.conn.certificate)
+                            url: cmd.path.clone()
+                        })
+                    }
+                }
+                "downloads" => {
+                    let json = handle_downloads_command(mut rt.profile, rt.conn, cmd.method, cmd.body)
+                    deliver(mut scene, mut a, app.HostEvent { kind: "downloads", body: json })
+                }
+                "updates" => {
+                    match cmd.method {
+                        "status" => {
+                            let _ = req_ch.try_send(.Updates {
+                                releases_url: host.env("LUMEN_E2E_RELEASES_URL")
+                                automatic: wire.flag(rt.profile.update_json, "automatic")
+                            })
+                        }
+                        "setAutomatic" => {
+                            save_update_automatic(mut rt.profile, cmd.body == "true")
+                            let _ = req_ch.try_send(.Updates {
+                                releases_url: host.env("LUMEN_E2E_RELEASES_URL")
+                                automatic: wire.flag(rt.profile.update_json, "automatic")
+                            })
+                        }
+                        _ => {}
+                    }
+                }
+                "super_res" => {
+                    save_super_resolution(mut rt.profile, cmd.flag)
+                    deliver(mut scene, mut a, app.HostEvent { kind: "super_res", flag: true, value: if cmd.flag { "true" } else { "false" } })
+                }
+                "open.external" => {
+                    let _ = try ui.desktop.open_url(cmd.path)
+                }
+                "player" => {
+                    match cmd.method {
+                        "start" => {
+                            rt.player_gen += 1u64
+                            let gen = rt.player_gen
+                            if rt.player.stop_local(mut rt.profile, rt.conn) is .Some(fin) {
+                                let _ = req_ch.try_send(.FireAndForget {
+                                    origin: rt.conn.origin.clone()
+                                    method: "POST"
+                                    path: fin.0
+                                    body: fin.1
+                                    token: rt.conn.token.clone()
+                                    pin: pin_for(rt.conn.certificate)
+                                })
+                            }
+                            let item_id = wire.text(cmd.body, "itemId")
+                            let start_sec = client.real(cmd.body, "startSeconds")
+                            let paused = wire.flag(cmd.body, "paused")
+                            if item_id.is_empty() {
+                                deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: "No item specified for playback." })
+                            } else {
+                                let local_file = find_downloaded_file(rt.profile, item_id)
+                                if rt.conn.offline {
+                                    match rt.player.open_from_session(rt.conn, mut rt.bridge, rt.bridge_box, item_id, start_sec, paused, local_file, true, 200, "", rt.silent_audio) {
+                                        .Some(err) => deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
+                                        .None => deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: rt.player.poll_state() })
+                                    }
+                                } else if rt.conn.origin.is_empty() {
+                                    deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: "No active server connection." })
+                                } else {
+                                    let _ = req_ch.try_send(.PlayerSession {
+                                        gen
+                                        origin: rt.conn.origin.clone()
+                                        token: rt.conn.token.clone()
+                                        pin: pin_for(rt.conn.certificate)
+                                        item_id
+                                        start_sec
+                                        paused
+                                        local_file
+                                    })
+                                }
+                            }
+                        }
+                        "stop" => {
+                            rt.player_gen += 1u64
+                            let iid = rt.player.item_id.clone()
+                            if rt.player.stop_local(mut rt.profile, rt.conn) is .Some(fin) {
+                                let _ = req_ch.try_send(.FireAndForget {
+                                    origin: rt.conn.origin.clone()
+                                    method: "POST"
+                                    path: fin.0
+                                    body: fin.1
+                                    token: rt.conn.token.clone()
+                                    pin: pin_for(rt.conn.certificate)
+                                })
+                            }
+                            deliver(mut scene, mut a, app.HostEvent { kind: "player.settled", key: iid })
+                        }
+                        "info" => {
+                            let info = rt.player.diagnostics_json()
+                            deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
+                        }
+                        _ => {
+                            rt.player.control(mut rt.profile, rt.conn, mut rt.bridge, rt.bridge_box, cmd.method, cmd.body)
+                            let st = rt.player.poll_state()
+                            deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
+                        }
+                    }
+                }
+                "timer.set" => {
+                    let due = std.sys.Clock.now() + cmd.delay_ms * 1000000u64
+                    rt.timers.retain(|t| t.id != cmd.id)
+                    rt.timers.push(TimerEntry { id: cmd.id, due_ns: due })
+                }
+                "timer.clear" => rt.timers.retain(|t| t.id != cmd.id),
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn drain_bg_results(
+    mut rt: Runtime,
+    mut win: ui.Window,
+    mut scene: ui.Scene<app.Msg>,
+    mut a: app.App,
+    res_ch: std.sync.Channel<BgResult>,
+) -> bool needs { net.Http, db.Native, MpvCall, ui.WindowHost } {
+    let uploads = 0u64
+    let processed = 0u64
+    while processed < 64u64 {
+        let item = match res_ch.try_recv() {
+            .Ok(r) => r
+            .Err(_) => return false
+        }
+        processed += 1u64
+        match move item {
+            .Http { id, status, body } => {
+                deliver(mut scene, mut a, app.HostEvent { kind: "http", id, status, body })
+            }
+            .Local { id, status, body } => {
+                deliver(mut scene, mut a, app.HostEvent { kind: "local", id, status, body })
+            }
+            .Image { id, w, h, pixels } => {
+                if win.is_open() {
+                    let tex = win.upload_image(pixels.view_of(), w, h)
+                    if !tex.is_none() {
+                        deliver(mut scene, mut a, app.HostEvent { kind: "image.ready", id, code: tex.raw })
+                    }
+                }
+                uploads += 1u64
+                if uploads >= 4u64 { return true }
+            }
+            .PlayerSession { gen, item_id, start_sec, paused, local_file, status, body } => {
+                if gen == rt.player_gen && a.playing() {
+                    match rt.player.open_from_session(rt.conn, mut rt.bridge, rt.bridge_box, item_id, start_sec, paused, local_file, false, status, body, rt.silent_audio) {
+                        .Some(err) => deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
+                        .None => deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: rt.player.poll_state() })
+                    }
+                }
+            }
+            .Updates { body } => {
+                deliver(mut scene, mut a, app.HostEvent { kind: "updates", body })
+            }
+        }
+    }
+    true
+}
+
+priv fn pump_timers_async(
+    mut rt: Runtime,
+    mut scene: ui.Scene<app.Msg>,
+    mut a: app.App,
+    req_ch: std.sync.Channel<BgJob>,
+) needs { std.sys.Clock, MpvCall, db.Native } {
+    let now = std.sys.Clock.now()
+    a.now_ms = (now / 1000000u64).to_i64()
+    if a.playing() && now >= rt.player.last_poll_ns + 250000000u64 {
+        rt.player.last_poll_ns = now
+        let st = rt.player.poll_state()
+        deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
+        if a.player.info_open {
+            let info = rt.player.diagnostics_json()
+            deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
+        }
+        if rt.player.prepare_heartbeat(rt.conn, now) is .Some(b) {
+            let pin = pin_for(rt.conn.certificate)
+            let _ = req_ch.try_send(.FireAndForget {
+                origin: rt.conn.origin.clone()
+                method: "POST"
+                path: b.hb_path
+                body: b.hb_body
+                token: rt.conn.token.clone()
+                pin: pin.clone()
+            })
+            let _ = req_ch.try_send(.FireAndForget {
+                origin: rt.conn.origin.clone()
+                method: "POST"
+                path: b.prog_path
+                body: b.prog_body
+                token: rt.conn.token.clone()
+                pin
+            })
+        }
+    }
+    let fired: Vec<u32> = []
+    let kept: Vec<TimerEntry> = []
+    for t in rt.timers {
+        if now >= t.due_ns { fired.push(t.id) } else { kept.push(TimerEntry { id: t.id, due_ns: t.due_ns }) }
+    }
+    rt.timers = move kept
+    for id in fired {
+        deliver(mut scene, mut a, app.HostEvent { kind: "timer", id })
+    }
 }
 
 priv fn deliver(mut scene: ui.Scene<app.Msg>, mut a: app.App, move ev: app.HostEvent) {
@@ -257,8 +600,8 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
 }
 
 priv fn run_desktop() -> u8 needs {
-    net.Http, db.Native, BridgeC, LibLoad, MpvCall, ui.WindowHost, ui.desktop.Host,
-    std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
+    net.Http, db.Native, BridgeC, LibLoad, WinLib, WinWake, MpvCall, ui.WindowHost, ui.desktop.Host,
+    std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
     let opts = parse_options(std.os.args())
     let _ = try net.init_client()
@@ -280,7 +623,7 @@ priv fn run_desktop() -> u8 needs {
         silent_audio: host.env("LUMEN_E2E_SILENT_AUDIO") == "1"
     }
     defer {
-        rt.player.stop(mut rt.profile, rt.conn)
+        rt.player.shutdown(mut rt.profile, rt.conn)
         close_bridge(mut rt.bridge, rt.bridge_box)
     }
 
@@ -335,35 +678,55 @@ priv fn run_desktop() -> u8 needs {
         return 0u8
     }
 
-    let open = true
-    while open {
-        open = {
-            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
-            win.poll_inputs_with(16u64, mut into, mut scene, mut a, text, app.draw, on_msg)
-        }
-        if open {
-            pump_timers(mut rt, mut scene, mut a)
-            pump_commands(mut rt, mut win, mut scene, mut a)
-            if a.playing() {
-                let px = win.pixel_size()
-                let rw = if px.w > 0u32 { px.w.to_u64() } else { 1280u64 }
-                let rh = if px.h > 0u32 { px.h.to_u64() } else { 720u64 }
-                if rt.player.render_frame(mut win, rw, rh) is .Some(tex_id) {
-                    deliver(mut scene, mut a, app.HostEvent { kind: "player.video_image", code: tex_id })
+    let req_ch: std.sync.Channel<BgJob> = std.sync.Channel.unbounded()
+    let res_ch: std.sync.Channel<BgResult> = std.sync.Channel.unbounded()
+    let win_handle = win.host_handle()
+    scope {
+        let w1 = fork { bg_worker(req_ch, res_ch, win_handle) }
+        let w2 = fork { bg_worker(req_ch, res_ch, win_handle) }
+        let w3 = fork { bg_worker(req_ch, res_ch, win_handle) }
+        let w4 = fork { bg_worker(req_ch, res_ch, win_handle) }
+        let open = true
+        let has_more_bg = false
+        while open {
+            let wait_ms = if has_more_bg { 0u64 } else if a.playing() { 8u64 } else { 16u64 }
+            open = {
+                let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+                win.poll_inputs_with(wait_ms, mut into, mut scene, mut a, text, app.draw, on_msg)
+            }
+            if open {
+                has_more_bg = drain_bg_results(mut rt, mut win, mut scene, mut a, res_ch)
+                pump_timers_async(mut rt, mut scene, mut a, req_ch)
+                pump_commands_async(mut rt, mut win, mut scene, mut a, req_ch)
+                if a.playing() {
+                    let px = win.pixel_size()
+                    let rw = if px.w > 0u32 { px.w.to_u64() } else { 1280u64 }
+                    let rh = if px.h > 0u32 { px.h.to_u64() } else { 720u64 }
+                    if rt.player.render_frame(mut win, rw, rh) is .Some(tex_id) {
+                        deliver(mut scene, mut a, app.HostEvent { kind: "player.video_image", code: tex_id })
+                    }
+                }
+                let kind = scene.step_with(a, mut win, text, app.draw)
+                if !(kind is ui.engine.FrameKind.Idle) {
+                    let _ = win.present(mut scene, kind, scene.wants_frame())
                 }
             }
-            let kind = scene.step_with(a, mut win, text, app.draw)
-            if !(kind is ui.engine.FrameKind.Idle) {
-                let _ = win.present(mut scene, kind, scene.wants_frame())
-            }
         }
+        std.sync.Channel.close(req_ch)
+        std.sync.Channel.close(res_ch)
+        std.tasks.Task.join_ok(move w1)
+        std.tasks.Task.join_ok(move w2)
+        std.tasks.Task.join_ok(move w3)
+        std.tasks.Task.join_ok(move w4)
     }
+    std.sync.Channel.release(move req_ch)
+    std.sync.Channel.release(move res_ch)
     0u8
 }
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { std.sys.Host, net.Http, db.Native, BridgeC, LibLoad, MpvCall, ui.WindowHost, ui.desktop.Host.Live } {
+        provide { std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, BridgeC, LibLoad, WinLib, WinWake, MpvCall, ui.WindowHost, ui.desktop.Host.Live } {
             run_desktop()
         }
     }

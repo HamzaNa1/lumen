@@ -24,9 +24,8 @@ priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str, p
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0 }, |mut v| {
         v.on_click(Msg.Nav(path.clone()))
         draw_icon(mut v, "ic", icon, 15.0, if active { col_text() } else { col_muted() })
-        v.text("lbl", label, t_st)
+        v.text_box("lbl", label, .Fill, .Hug, t_st)
         if !shortcut.is_empty() {
-            v.space()
             v.row("kbd", ui.Box { style: kbd_st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
                 v.text("s", shortcut, kbd_st)
             })
@@ -143,54 +142,6 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
             })
         }
 
-        if a.menu == "account" {
-            let menu_st = v.style(ui.Style {
-                overlay: true
-                blocks_input: true
-                bg: .Some(col_raised())
-                border_w: 1.0
-                border: .Some(col_border_strong())
-                radius: 10.0
-                pad: ui.Insets.all(4.0)
-                shadow_blur: 28.0
-                shadow_dy: 12.0
-                shadow_alpha: 0.50
-            })
-            let item_st = v.style(ui.Style {
-                bg: .Some(ui.Color.clear())
-                hover_bg: .Some(col_active())
-                radius: 6.0
-                pad: ui.Insets.xy(8.0, 6.0)
-            })
-            let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-            v.col("acct_menu", ui.Box { style: menu_st, w: .Fill, gap: 2.0 }, |mut v| {
-                if a.desktop {
-                    v.row("sw", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
-                        v.on_click(Msg.Action { name: "switch-server", id: "" })
-                        draw_icon(mut v, "ic", "server", 14.0, col_muted())
-                        v.text("t", "Switch server…", st_body(mut v))
-                    })
-                    v.row("add", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
-                        v.on_click(Msg.Action { name: "add-server", id: "" })
-                        draw_icon(mut v, "ic", "plus", 14.0, col_muted())
-                        v.text("t", "Add server…", st_body(mut v))
-                    })
-                    lumen_divider(mut v, "d1")
-                }
-                v.row("cfg", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
-                    v.on_click(Msg.Action { name: "open-settings", id: "" })
-                    draw_icon(mut v, "ic", "settings", 14.0, col_muted())
-                    v.text("t", "Settings", st_body(mut v))
-                })
-                lumen_divider(mut v, "d2")
-                v.row("out", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
-                    v.on_click(Msg.Action { name: "sign-out", id: "" })
-                    draw_icon(mut v, "ic", "logout", 14.0, col_danger_text())
-                    v.text("t", "Sign out of ${a.server_name()}…", danger_t)
-                })
-            })
-        }
-
         let acct_st = v.style(ui.Style {
             bg: .Some(if a.menu == "account" { col_hover() } else { ui.Color.clear() })
             hover_bg: .Some(col_hover())
@@ -259,8 +210,7 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                         })
                         let wt = v.style(ui.Style { color: .Some(col_warn_text()), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
                         v.row("offline_bar", ui.Box { style: off_st, align: .Center, gap: 10.0 }, |mut v| {
-                            v.text("msg", "Can’t reach ${a.server_name()}. Your downloads still play; progress is saved when the server is back.", wt)
-                            v.space()
+                            v.text_box("msg", "Can’t reach ${a.server_name()}. Your downloads still play; progress is saved when the server is back.", .Fill, .Hug, wt)
                             btn_sm(mut v, "retry", "Try again", .Secondary, false, Msg.Action { name: "activate-account", id: a.session.clone() })
                         })
                     }
@@ -283,18 +233,88 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
             })
         }
 
-        // Watch group popover overlay
-        if a.menu == "groups" {
-            v.col("wg_overlay", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad: ui.Insets { left: side_w + 10.0, bottom: 16.0, top: 0.0, right: 0.0, specified: true } }, |mut v| {
-                draw_watch_panel(a, mut v)
+        // Account popover overlay (anchored above sidebar footer with click-outside dismiss)
+        if a.menu == "account" {
+            let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+            let menu_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: false
+                bg: .Some(col_raised())
+                border_w: 1.0
+                border: .Some(col_border_strong())
+                radius: 10.0
+                pad: ui.Insets.all(4.0)
+                shadow_blur: 28.0
+                shadow_dy: 12.0
+                shadow_alpha: 0.50
+            })
+            let item_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(col_active())
+                radius: 6.0
+                pad: ui.Insets.xy(8.0, 7.0)
+            })
+            let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+            let menu_w: f32 = 240.0
+            v.stack("acct_overlay", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.rect("acct_back", ui.Box { style: back_st, w: .Fill, h: .Fill })
+                v.on_click(Msg.CloseMenu)
+                v.decorative()
+                v.col("acct_pos", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Start
+                    justify: .End
+                    pad: ui.Insets { left: 10.0, bottom: 62.0, top: 0.0, right: 0.0, specified: true }
+                }, |mut v| {
+                    v.col("acct_menu", ui.Box { style: menu_st, w: .Fixed { pt: menu_w }, gap: 2.0 }, |mut v| {
+                        if a.desktop {
+                            v.row("sw", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                                v.on_click(Msg.Action { name: "switch-server", id: "" })
+                                draw_icon(mut v, "ic", "server", 14.0, col_muted())
+                                v.text_box("t", "Switch server…", .Fill, .Hug, st_body(mut v))
+                            })
+                            v.row("add", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                                v.on_click(Msg.Action { name: "add-server", id: "" })
+                                draw_icon(mut v, "ic", "plus", 14.0, col_muted())
+                                v.text_box("t", "Add server…", .Fill, .Hug, st_body(mut v))
+                            })
+                            lumen_divider(mut v, "d1")
+                        }
+                        v.row("cfg", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                            v.on_click(Msg.Action { name: "open-settings", id: "" })
+                            draw_icon(mut v, "ic", "settings", 14.0, col_muted())
+                            v.text_box("t", "Settings", .Fill, .Hug, st_body(mut v))
+                        })
+                        lumen_divider(mut v, "d2")
+                        v.row("out", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                            v.on_click(Msg.Action { name: "sign-out", id: "" })
+                            draw_icon(mut v, "ic", "logout", 14.0, col_danger_text())
+                            v.text_box("t", "Sign out of ${a.server_name()}…", .Fill, .Hug, danger_t)
+                        })
+                    })
+                })
             })
         }
 
-        // Feedback toasts (bottom-right)
+        // Watch group popover overlay
+        if a.menu == "groups" {
+            let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+            v.stack("wg_overlay", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.rect("wg_back", ui.Box { style: back_st, w: .Fill, h: .Fill })
+                v.on_click(Msg.CloseMenu)
+                v.decorative()
+                v.col("wg_pos", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad: ui.Insets { left: side_w + 10.0, bottom: 16.0, top: 0.0, right: 0.0, specified: true } }, |mut v| {
+                    draw_watch_panel(a, mut v)
+                })
+            })
+        }
+
+        // Feedback toasts (bottom-right, non-blocking)
         if a.stale || !a.undo_item_id.is_empty() || !a.failed_visibility_id.is_empty() {
             let toast_st = v.style(ui.Style {
                 overlay: true
-                blocks_input: true
+                blocks_input: false
                 bg: .Some(col_toast())
                 border_w: 1.0
                 border: .Some(col_border_strong())
@@ -306,21 +326,21 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
             })
             v.col("toasts", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(20.0), gap: 8.0 }, |mut v| {
                 if a.stale {
-                    v.row("stale_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
+                    v.row("stale_toast", ui.Box { style: toast_st, w: .Hug, align: .Center, gap: 10.0 }, |mut v| {
                         draw_icon(mut v, "ic", "refresh", 15.0, col_accent())
                         v.text("m", "Lumen was updated. Reload to keep using it.", st_body(mut v))
                         btn_sm(mut v, "reload", "Reload", .Primary, false, Msg.ReloadApp)
                     })
                 }
                 if !a.undo_item_id.is_empty() {
-                    v.row("undo_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
+                    v.row("undo_toast", ui.Box { style: toast_st, w: .Hug, align: .Center, gap: 10.0 }, |mut v| {
                         v.text("m", "Hidden from Continue watching. Progress saved. Resume to bring it back.", st_body(mut v))
                         btn_sm(mut v, "undo", "Undo", .Primary, false, Msg.Action { name: "undo-cw", id: a.undo_item_id.clone() })
                         btn_icon(mut v, "x", "x", 24.0, false, Msg.Action { name: "dismiss-undo", id: "" })
                     })
                 }
                 if !a.failed_visibility_id.is_empty() {
-                    v.row("vis_err_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
+                    v.row("vis_err_toast", ui.Box { style: toast_st, w: .Hug, align: .Center, gap: 10.0 }, |mut v| {
                         draw_icon(mut v, "ic", "alert", 15.0, col_danger())
                         v.text("m", "Couldn’t update Continue watching.", st_body(mut v))
                         btn_sm(mut v, "retry", "Try again", .Secondary, false, Msg.Action { name: "hide-cw", id: a.failed_visibility_id.clone() })

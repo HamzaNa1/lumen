@@ -1,18 +1,25 @@
 namespace desktop
 
-pub fn load_artwork_texture(
-    mut win: ui.Window,
-    conn: ActiveConnection,
+pub struct DecodedArt {
+    w: u64
+    h: u64
+    pixels: Vec<u8>
+}
+
+pub fn fetch_and_decode_artwork_pinned(
+    origin: str,
+    token: str,
+    pin: str,
     url: str,
-) -> Option<u32> needs { net.Http, db.Native, ui.WindowHost } {
-    if conn.origin.is_empty() { return .None }
+) -> Option<DecodedArt> needs { net.Http } {
+    if origin.is_empty() { return .None }
     let rel = url.strip_prefix("lumen-artwork://") ?? (url.strip_prefix("/api/v1/") ?? url)
     let api_path = if rel.starts_with("/") { rel } else { "/$rel" }
     let headers: Vec<str> = []
-    if !conn.token.is_empty() { headers.push("Authorization: Bearer ${conn.token}") }
-    let full = "${conn.origin}/api/v1$api_path"
-    let pin = if full.starts_with("https://") { pin_for(conn.certificate) } else { "" }
-    let reply = match try net.fetch(net.Fetch { url: full, method: "GET", headers, timeout: 10000u64, connect_timeout: 4000u64, limit: 8388608u64, pin }) {
+    if !token.is_empty() { headers.push("Authorization: Bearer $token") }
+    let full = "$origin/api/v1$api_path"
+    let eff_pin = if full.starts_with("https://") { pin.clone() } else { "" }
+    let reply = match try net.fetch(net.Fetch { url: full, method: "GET", headers, timeout: 10000u64, connect_timeout: 4000u64, limit: 8388608u64, pin: eff_pin }) {
         .Ok(r) => r
         .Err(_) => return .None
     }
@@ -21,17 +28,24 @@ pub fn load_artwork_texture(
         .Ok(decoded) => decoded
         .Err(_) => return .None
     }
-    let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+    .Some(DecodedArt { w: img.w.to_u64(), h: img.h.to_u64(), pixels: img.pixels })
+}
+
+pub fn load_artwork_texture(
+    mut win: ui.Window,
+    conn: ActiveConnection,
+    url: str,
+) -> Option<u32> needs { net.Http, db.Native, ui.WindowHost } {
+    let .Some(art) = fetch_and_decode_artwork_pinned(conn.origin, conn.token, pin_for(conn.certificate), url) else { return .None }
+    let id = win.upload_image(art.pixels.view_of(), art.w, art.h)
     if id.is_none() { .None } else { .Some(id.raw) }
 }
 
-pub fn check_updates_json(p: Profile) -> str needs { net.Http, std.sys.Env } {
-    let auto_val = wire.flag(p.update_json, "automatic")
-    let url = host.env("LUMEN_E2E_RELEASES_URL")
-    if url.is_empty() {
+pub fn fetch_updates_json(releases_url: str, auto_val: bool) -> str needs { net.Http } {
+    if releases_url.is_empty() {
         return "{\"status\":\"idle\",\"version\":\"\",\"automatic\":$auto_val,\"releaseUrl\":\"\"}"
     }
-    let reply = match try net.fetch(net.Fetch { url, method: "GET", timeout: 5000u64, connect_timeout: 3000u64, limit: 262144u64 }) {
+    let reply = match try net.fetch(net.Fetch { url: releases_url.clone(), method: "GET", timeout: 5000u64, connect_timeout: 3000u64, limit: 262144u64 }) {
         .Ok(r) => r
         .Err(_) => return "{\"status\":\"idle\",\"version\":\"\",\"automatic\":$auto_val,\"releaseUrl\":\"\"}"
     }
@@ -46,6 +60,10 @@ pub fn check_updates_json(p: Profile) -> str needs { net.Http, std.sys.Env } {
         return "{\"status\":\"available\",\"version\":${wire.quote(ver)},\"automatic\":$auto_val,\"releaseUrl\":${wire.quote(html)}}"
     }
     "{\"status\":\"idle\",\"version\":${wire.quote(wire.DESKTOP_VERSION)},\"automatic\":$auto_val,\"releaseUrl\":\"\"}"
+}
+
+pub fn check_updates_json(p: Profile) -> str needs { net.Http, std.sys.Env } {
+    fetch_updates_json(host.env("LUMEN_E2E_RELEASES_URL"), wire.flag(p.update_json, "automatic"))
 }
 
 pub fn save_update_automatic(mut p: Profile, enabled: bool) needs { std.sys.Fs } {

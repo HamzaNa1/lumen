@@ -23,15 +23,15 @@ pub fn pin_for(cert: str) -> str needs { db.Native } {
     }
 }
 
-pub fn api_fetch(
+pub fn api_fetch_pinned(
     origin: str,
     method: str,
     path: str,
     body: str,
     token: str,
-    cert: str,
+    pin: str,
     timeout_ms: u64,
-) -> LocalReply needs { net.Http, db.Native } {
+) -> LocalReply needs { net.Http } {
     let url = if path.starts_with("http://") || path.starts_with("https://") {
         path.clone()
     } else if path.starts_with("/api/") {
@@ -42,14 +42,26 @@ pub fn api_fetch(
     let headers: Vec<str> = []
     if !token.is_empty() { headers.push("Authorization: Bearer $token") }
     if !body.is_empty() { headers.push("Content-Type: application/json") }
-    let pin = if url.starts_with("https://") { pin_for(cert) } else { "" }
-    match try net.fetch(net.Fetch { url, method: method.clone(), body: body.clone(), headers, timeout: timeout_ms, connect_timeout: 5000u64, pin }) {
+    let eff_pin = if url.starts_with("https://") { pin.clone() } else { "" }
+    match try net.fetch(net.Fetch { url, method: method.clone(), body: body.clone(), headers, timeout: timeout_ms, connect_timeout: 5000u64, pin: eff_pin }) {
         .Ok(reply) => {
             let text = reply.bytes.to_str() ?? ""
             LocalReply { status: reply.status, body: text }
         }
         .Err(_) => LocalReply { status: 0, body: "{\"message\":\"Cannot reach the server.\"}" }
     }
+}
+
+pub fn api_fetch(
+    origin: str,
+    method: str,
+    path: str,
+    body: str,
+    token: str,
+    cert: str,
+    timeout_ms: u64,
+) -> LocalReply needs { net.Http, db.Native } {
+    api_fetch_pinned(origin, method, path, body, token, pin_for(cert), timeout_ms)
 }
 
 priv fn flush_offline_outbox(mut p: Profile, conn: ActiveConnection) needs { net.Http, db.Native, std.sys.Fs } {

@@ -1,6 +1,8 @@
 namespace app
 
 // Exact color tokens from origin/main packages/ui/src/styles/tokens.css
+// Surface/border/pill tints are pre-blended to opaque sRGB so native linear-space GPU
+// blending (Windows D3D12 / Metal / Vulkan) matches CSS sRGB compositing pixel-for-pixel.
 pub fn col_bg() -> ui.Color { ui.Color.srgb(12u8, 12u8, 14u8, 1.0) }
 pub fn col_sidebar() -> ui.Color { ui.Color.srgb(18u8, 18u8, 20u8, 1.0) }
 pub fn col_surface() -> ui.Color { ui.Color.srgb(20u8, 20u8, 23u8, 1.0) }
@@ -8,16 +10,16 @@ pub fn col_panel() -> ui.Color { ui.Color.srgb(20u8, 20u8, 23u8, 1.0) }
 pub fn col_raised() -> ui.Color { ui.Color.srgb(27u8, 27u8, 31u8, 1.0) }
 pub fn col_placeholder() -> ui.Color { ui.Color.srgb(25u8, 25u8, 28u8, 1.0) }
 pub fn col_toast() -> ui.Color { ui.Color.srgb(31u8, 31u8, 35u8, 1.0) }
-pub fn col_control() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.045) }
-pub fn col_control_btn() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.06) }
-pub fn col_control_btn_hover() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) }
-pub fn col_hover() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.055) }
-pub fn col_active() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.09) }
-pub fn col_border() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.075) }
-pub fn col_border_subtle() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.075) }
-pub fn col_border_control() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) }
-pub fn col_border_control_hover() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.16) }
-pub fn col_border_strong() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.12) }
+pub fn col_control() -> ui.Color { ui.Color.srgb(31u8, 31u8, 34u8, 1.0) }
+pub fn col_control_btn() -> ui.Color { ui.Color.srgb(35u8, 35u8, 38u8, 1.0) }
+pub fn col_control_btn_hover() -> ui.Color { ui.Color.srgb(44u8, 44u8, 48u8, 1.0) }
+pub fn col_hover() -> ui.Color { ui.Color.srgb(31u8, 31u8, 34u8, 1.0) }
+pub fn col_active() -> ui.Color { ui.Color.srgb(39u8, 39u8, 42u8, 1.0) }
+pub fn col_border() -> ui.Color { ui.Color.srgb(36u8, 36u8, 39u8, 1.0) }
+pub fn col_border_subtle() -> ui.Color { ui.Color.srgb(36u8, 36u8, 39u8, 1.0) }
+pub fn col_border_control() -> ui.Color { ui.Color.srgb(44u8, 44u8, 48u8, 1.0) }
+pub fn col_border_control_hover() -> ui.Color { ui.Color.srgb(58u8, 58u8, 62u8, 1.0) }
+pub fn col_border_strong() -> ui.Color { ui.Color.srgb(49u8, 49u8, 53u8, 1.0) }
 
 pub fn col_text() -> ui.Color { ui.Color.srgb(237u8, 237u8, 240u8, 1.0) }
 pub fn col_muted() -> ui.Color { ui.Color.srgb(161u8, 161u8, 170u8, 1.0) }
@@ -28,19 +30,19 @@ pub fn col_overview() -> ui.Color { ui.Color.srgb(207u8, 207u8, 213u8, 1.0) }
 pub fn col_accent() -> ui.Color { ui.Color.srgb(201u8, 245u8, 96u8, 1.0) }
 pub fn col_accent_hover() -> ui.Color { ui.Color.srgb(215u8, 251u8, 128u8, 1.0) }
 pub fn col_accent_ink() -> ui.Color { ui.Color.srgb(21u8, 27u8, 6u8, 1.0) }
-pub fn col_accent_soft() -> ui.Color { ui.Color.srgb(201u8, 245u8, 96u8, 0.12) }
-pub fn col_accent_ring() -> ui.Color { ui.Color.srgb(201u8, 245u8, 96u8, 0.55) }
+pub fn col_accent_soft() -> ui.Color { ui.Color.srgb(42u8, 47u8, 32u8, 1.0) }
+pub fn col_accent_ring() -> ui.Color { ui.Color.srgb(120u8, 144u8, 63u8, 1.0) }
 
 pub fn col_ok() -> ui.Color { ui.Color.srgb(91u8, 212u8, 138u8, 1.0) }
-pub fn col_ok_soft() -> ui.Color { ui.Color.srgb(91u8, 212u8, 138u8, 0.13) }
+pub fn col_ok_soft() -> ui.Color { ui.Color.srgb(29u8, 45u8, 38u8, 1.0) }
 pub fn col_warn() -> ui.Color { ui.Color.srgb(240u8, 181u8, 65u8, 1.0) }
 pub fn col_warn_text() -> ui.Color { ui.Color.srgb(247u8, 213u8, 140u8, 1.0) }
-pub fn col_warn_soft() -> ui.Color { ui.Color.srgb(240u8, 181u8, 65u8, 0.10) }
+pub fn col_warn_soft() -> ui.Color { ui.Color.srgb(42u8, 36u8, 27u8, 1.0) }
 pub fn col_danger() -> ui.Color { ui.Color.srgb(248u8, 113u8, 113u8, 1.0) }
 pub fn col_danger_text() -> ui.Color { ui.Color.srgb(252u8, 165u8, 165u8, 1.0) }
-pub fn col_danger_soft() -> ui.Color { ui.Color.srgb(248u8, 113u8, 113u8, 0.11) }
-pub fn col_danger_hover() -> ui.Color { ui.Color.srgb(248u8, 113u8, 113u8, 0.18) }
-pub fn col_danger_border() -> ui.Color { ui.Color.srgb(248u8, 113u8, 113u8, 0.22) }
+pub fn col_danger_soft() -> ui.Color { ui.Color.srgb(45u8, 30u8, 33u8, 1.0) }
+pub fn col_danger_hover() -> ui.Color { ui.Color.srgb(61u8, 37u8, 39u8, 1.0) }
+pub fn col_danger_border() -> ui.Color { ui.Color.srgb(70u8, 40u8, 43u8, 1.0) }
 
 pub fn col_star() -> ui.Color { ui.Color.srgb(245u8, 196u8, 81u8, 1.0) }
 pub fn col_cache() -> ui.Color { ui.Color.srgb(122u8, 162u8, 247u8, 1.0) }
@@ -218,9 +220,9 @@ priv fn draw_lumen_btn(
         _ => (col_control_btn(), col_control_btn_hover(), col_text(), col_border_control(), 1.0)
     }
     let (h, px, font_pt, face): (f32, f32, f32, u8) = match size {
-        "sm" => (28.0, 10.0, 12.5, if kind == "primary" { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
-        "lg" => (38.0, 16.0, 14.0, ui.FACE_SEMIBOLD),
-        _ => (32.0, 12.0, 13.0, if kind == "primary" { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        "sm" => (28.0, 12.0, 12.5, if kind == "primary" { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+        "lg" => (38.0, 18.0, 14.0, ui.FACE_SEMIBOLD),
+        _ => (32.0, 14.0, 13.0, if kind == "primary" { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
     }
     let st = v.style(ui.Style {
         font: ui.Font.aligned(font_pt, face, .Center)
@@ -311,7 +313,7 @@ pub fn lumen_avatar(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
             vertical: true
         })
         border_w: 1.0
-        border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06))
+        border: .Some(ui.Color.srgb(55u8, 55u8, 61u8, 1.0))
         corners: .Circle
     })
     let t_st = v.style(ui.Style {
@@ -325,7 +327,7 @@ pub fn lumen_avatar(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
 
 pub fn lumen_switch(mut v: ui.View<Msg>, key: str, label: str, desc: str, checked: bool, move msg: Msg) {
     let track_st = v.style(ui.Style {
-        bg: .Some(if checked { col_accent() } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.16) })
+        bg: .Some(if checked { col_accent() } else { ui.Color.srgb(58u8, 58u8, 62u8, 1.0) })
         corners: .Capsule
         pad: ui.Insets.all(2.0)
     })
@@ -361,7 +363,7 @@ pub fn lumen_checkbox(mut v: ui.View<Msg>, key: str, label: str, checked: bool, 
         radius: 4.0
     })
     let l_st = st_body(mut v)
-    v.row(key, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 8.0 }, |mut v| {
         v.on_click(move msg)
         v.row("box", ui.Box { style: box_st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }, |mut v| {
             if checked { draw_icon(mut v, "chk", "check", 12.0, col_accent_ink()) }
@@ -372,7 +374,7 @@ pub fn lumen_checkbox(mut v: ui.View<Msg>, key: str, label: str, checked: bool, 
 
 pub fn lumen_progress_bar(mut v: ui.View<Msg>, key: str, ratio: f32, width: f32, height: f32, fill: ui.Color) {
     let r = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
-    let track = ui.Color.srgb(255u8, 255u8, 255u8, 0.24)
+    let track = ui.Color.srgb(72u8, 72u8, 78u8, 1.0)
     let cy = height * 0.5
     let pad = cy
     let span = if width > height { width - height } else { 1.0 }
@@ -429,9 +431,9 @@ pub fn lumen_slider(
         v.stack("visual", ui.Box.fill(), |mut v| {
             v.decorative()
             v.row("track_row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-                let trk = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.22)), corners: .Capsule, clip_children: true })
-                let dl_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(201u8, 245u8, 96u8, 0.42)), corners: .Capsule })
-                let bf_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.46)), corners: .Capsule })
+                let trk = v.style(ui.Style { bg: .Some(ui.Color.srgb(68u8, 68u8, 74u8, 1.0)), corners: .Capsule, clip_children: true })
+                let dl_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(98u8, 118u8, 52u8, 1.0)), corners: .Capsule })
+                let bf_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(122u8, 122u8, 128u8, 1.0)), corners: .Capsule })
                 let pl_st = v.style(ui.Style { bg: .Some(col_accent()), corners: .Capsule })
                 v.stack("track", ui.Box { style: trk, w: .Fill, h: .Fixed { pt: track_h } }, |mut v| {
                     if dr > 0.0 { v.rect("dl", ui.Box { style: dl_st, w: .Fixed { pt: width * dr }, h: .Fill }) }
@@ -477,17 +479,19 @@ pub fn lumen_select(
         pad: ui.Insets.xy(11.0, 0.0)
     })
     let t_st = st_body(mut v)
-    v.col(key, ui.Box { gap: 4.0 }, |mut v| {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 } }, |mut v| {
         v.row("trig", ui.Box { style: trig_st, w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0 }, |mut v| {
             v.on_click(move on_toggle)
-            v.text("val", cur, t_st)
-            v.space()
+            v.text_box("val", cur, .Fill, .Hug, t_st)
             draw_icon(mut v, "chev", "chevron-down", 14.0, col_muted())
         })
-        if open {
+        if open && !options.is_empty() {
+            let raw_h = options.len().to_f32() * 30.0 + 10.0
+            let needs_scroll = raw_h > 250.0
+            let pop_h = if needs_scroll { 250.0 } else { raw_h }
             let pop_st = v.style(ui.Style {
                 overlay: true
-                blocks_input: true
+                blocks_input: false
                 bg: .Some(col_raised())
                 border_w: 1.0
                 border: .Some(col_border_strong())
@@ -497,20 +501,44 @@ pub fn lumen_select(
                 shadow_dy: 12.0
                 shadow_alpha: 0.48
             })
-            v.col("popup", ui.Box { style: pop_st, w: .Fill, gap: 2.0 }, |mut v| {
-                for i in 0..options.len() {
-                    let is_sel = selected == .Some(i)
-                    let row_st = v.style(ui.Style {
-                        bg: .Some(if is_sel { col_active() } else { ui.Color.clear() })
-                        hover_bg: .Some(col_active())
-                        radius: 6.0
-                        pad: ui.Insets.xy(8.0, 6.0)
+            v.col("pop_anchor", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 38.0 + pop_h }
+                pad: ui.Insets { top: 38.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
+            }, |mut v| {
+                if needs_scroll {
+                    v.scroll("popup", ui.Box { style: pop_st, w: .Fill, h: .Fixed { pt: pop_h }, gap: 2.0 }, |mut v| {
+                        for i in 0..options.len() {
+                            let is_sel = selected == .Some(i)
+                            let row_st = v.style(ui.Style {
+                                bg: .Some(if is_sel { col_active() } else { ui.Color.clear() })
+                                hover_bg: .Some(col_active())
+                                radius: 6.0
+                                pad: ui.Insets.xy(8.0, 0.0)
+                            })
+                            v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }, |mut v| {
+                                v.on_click(on_pick(i))
+                                v.text_box("opt", options[i], .Fill, .Hug, t_st)
+                                if is_sel { draw_icon(mut v, "chk", "check", 14.0, col_accent()) }
+                            })
+                        }
                     })
-                    v.row_ix(i, ui.Box { style: row_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
-                        v.on_click(on_pick(i))
-                        v.text("opt", options[i], t_st)
-                        v.space()
-                        if is_sel { draw_icon(mut v, "chk", "check", 14.0, col_accent()) }
+                } else {
+                    v.col("popup", ui.Box { style: pop_st, w: .Fill, h: .Fixed { pt: pop_h }, gap: 2.0 }, |mut v| {
+                        for i in 0..options.len() {
+                            let is_sel = selected == .Some(i)
+                            let row_st = v.style(ui.Style {
+                                bg: .Some(if is_sel { col_active() } else { ui.Color.clear() })
+                                hover_bg: .Some(col_active())
+                                radius: 6.0
+                                pad: ui.Insets.xy(8.0, 0.0)
+                            })
+                            v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }, |mut v| {
+                                v.on_click(on_pick(i))
+                                v.text_box("opt", options[i], .Fill, .Hug, t_st)
+                                if is_sel { draw_icon(mut v, "chk", "check", 14.0, col_accent()) }
+                            })
+                        }
                     })
                 }
             })
@@ -520,17 +548,17 @@ pub fn lumen_select(
 
 pub fn lumen_segmented(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, on_pick: |u64| -> Msg) {
     let wrap_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.035))
+        bg: .Some(ui.Color.srgb(28u8, 28u8, 31u8, 1.0))
         border_w: 1.0
         border: .Some(col_border())
         radius: 9.0
         pad: ui.Insets.all(3.0)
     })
-    v.row(key, ui.Box { style: wrap_st, gap: 2.0, align: .Center }, |mut v| {
+    v.row(key, ui.Box { style: wrap_st, w: .Hug, gap: 2.0, align: .Center }, |mut v| {
         for i in 0..labels.len() {
             let sel = i == active
             let st = v.style(ui.Style {
-                bg: .Some(if sel { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) } else { ui.Color.clear() })
+                bg: .Some(if sel { col_control_btn_hover() } else { ui.Color.clear() })
                 hover_bg: .Some(col_hover())
                 radius: 6.0
                 pad: ui.Insets.xy(11.0, 0.0)
@@ -565,7 +593,7 @@ pub fn alert_banner(mut v: ui.View<Msg>, key: str, message: str) {
     let txt_st = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
     v.row(key, ui.Box { style: box_st, align: .Center, gap: 8.0 }, |mut v| {
         draw_icon(mut v, "ic", "alert", 15.0, col_danger())
-        v.text("msg", message, txt_st)
+        v.text_box("msg", message, .Fill, .Hug, txt_st)
     })
 }
 
@@ -580,7 +608,7 @@ pub fn info_banner(mut v: ui.View<Msg>, key: str, message: str) {
     })
     let txt_st = v.style(ui.Style { color: .Some(col_text()), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
     v.row(key, ui.Box { style: box_st, align: .Center, gap: 8.0 }, |mut v| {
-        v.text("msg", message, txt_st)
+        v.text_box("msg", message, .Fill, .Hug, txt_st)
     })
 }
 
@@ -604,7 +632,7 @@ pub fn empty_state(mut v: ui.View<Msg>, key: str, title: str, detail: str, cta_l
 pub fn page_header(mut v: ui.View<Msg>, key: str, title: str, subtitle: str) {
     let h_st = st_heading(mut v, 22.0)
     let m_st = st_muted(mut v)
-    v.col(key, ui.Box { gap: 4.0 }, |mut v| {
+    v.col(key, ui.Box { w: .Hug, gap: 4.0 }, |mut v| {
         v.text("title", title, h_st)
         if !subtitle.is_empty() { v.text("sub", subtitle, m_st) }
     })
@@ -616,7 +644,7 @@ pub fn status_pill(mut v: ui.View<Msg>, key: str, label: str, tone: ui.kit.Badge
         .Warn => (col_warn_soft(), col_warn_text()),
         .Danger => (col_danger_soft(), col_danger_text()),
         .Accent => (col_accent_soft(), col_accent()),
-        _ => (ui.Color.srgb(255u8, 255u8, 255u8, 0.07), col_muted())
+        _ => (ui.Color.srgb(36u8, 36u8, 39u8, 1.0), col_muted())
     }
     let st = v.style(ui.Style {
         bg: .Some(bg)

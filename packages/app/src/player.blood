@@ -166,8 +166,8 @@ priv fn quality_badge_text(p: PlayerState) -> str {
 
 priv fn player_icon_btn(mut v: ui.View<Msg>, key: str, icon: str, size: f32, active: bool, move msg: Msg) {
     let st = v.style(ui.Style {
-        bg: .Some(if active { ui.Color.srgb(255u8, 255u8, 255u8, 0.14) } else { ui.Color.clear() })
-        hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.12))
+        bg: .Some(if active { col_control_btn_hover() } else { ui.Color.clear() })
+        hover_bg: .Some(col_active())
         radius: 8.0
     })
     let ink = if active { col_accent() } else { col_text() }
@@ -199,9 +199,9 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
         pad: ui.Insets { left: 16.0, right: 16.0, top: 40.0, bottom: 14.0, specified: true }
     })
     let title_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
-    let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.62)) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
     let time_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(col_text()) })
-    let ends_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.62)) })
+    let ends_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
     let vp = v.vp()
     let chrome_visible = p.controls_visible || p.paused || p.settings_open || p.drawer_open || !p.error.is_empty() || p.blocked
 
@@ -267,7 +267,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
                         let mem_n = wire.elements(wire.field(a.watch.active_json, "members")).len()
                         let chip_st = v.style(ui.Style {
                             bg: .Some(if active_wg { col_accent_soft() } else { ui.Color.clear() })
-                            hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.12))
+                            hover_bg: .Some(col_active())
                             border_w: if active_wg { 1.0 } else { 0.0 }
                             border: if active_wg { .Some(col_accent_ring()) } else { .None }
                             corners: .Capsule
@@ -372,7 +372,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
                         }
                         let rt_st = v.style(ui.Style {
                             bg: .Some(ui.Color.clear())
-                            hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.10))
+                            hover_bg: .Some(col_active())
                             radius: 6.0
                             pad: ui.Insets.xy(6.0, 4.0)
                             color: .Some(col_text())
@@ -441,8 +441,14 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
         if p.info_open { draw_playback_info_overlay(a, mut v) }
         if p.drawer_open { draw_episodes_drawer(a, mut v) }
         if a.menu == "groups" {
-            v.row("wg_pos", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 56.0, right: 16.0, left: 0.0, bottom: 0.0, specified: true } }, |mut v| {
-                draw_watch_panel(a, mut v)
+            let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+            v.stack("wg_overlay", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.rect("wg_back", ui.Box { style: back_st, w: .Fill, h: .Fill })
+                v.on_click(Msg.CloseMenu)
+                v.decorative()
+                v.row("wg_pos", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 56.0, right: 16.0, left: 0.0, bottom: 0.0, specified: true } }, |mut v| {
+                    draw_watch_panel(a, mut v)
+                })
             })
         }
     })
@@ -452,7 +458,7 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
     let p = a.player
     let panel_st = v.style(ui.Style {
         overlay: true
-        blocks_input: true
+        blocks_input: false
         bg: .Some(col_hud())
         border_w: 1.0
         border: .Some(col_border_strong())
@@ -463,8 +469,8 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
         shadow_alpha: 0.55
     })
     let row_btn_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.07))
-        hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.11))
+        bg: .Some(col_control_btn())
+        hover_bg: .Some(col_control_btn_hover())
         radius: 8.0
         pad: ui.Insets.xy(12.0, 9.0)
     })
@@ -480,7 +486,7 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                 lumen_divider(mut v, "qd")
                 let quals: [str; 5] = ["original", "auto", "1080p", "720p", "480p"]
                 let qlabels: [str; 5] = ["Original", "Auto", "1080p", "720p", "480p"]
-                let opt_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.09)), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) })
+                let opt_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) })
                 for i in 0..quals.len() {
                     if i == 1 { lumen_divider(mut v, "qsep") }
                     let q = quals[i].clone()

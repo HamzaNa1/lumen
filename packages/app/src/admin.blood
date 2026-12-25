@@ -116,42 +116,63 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
                 opacity: if enabled { 1.0 } else { 0.65 }
             })
             v.col_ix(i, ui.Box { style: lib_card_st, gap: 12.0 }, |mut v| {
-                v.row("head", ui.Box { align: .Center, gap: 12.0 }, |mut v| {
-                    v.row("ic_w", ui.Box { style: icon_bg, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }, |mut v| {
-                        draw_icon(mut v, "ic", library_icon_name(kind), 17.0, col_muted())
-                    })
-                    v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                        v.row("nm", ui.Box { gap: 8.0, align: .Center }, |mut v| {
-                            v.text("name", name, b_st)
-                            if !enabled { status_pill(mut v, "dis", "Disabled", .Warn) }
+                v.stack("head_anchor", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 } }, |mut v| {
+                    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 12.0 }, |mut v| {
+                        v.row("ic_w", ui.Box { style: icon_bg, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }, |mut v| {
+                            draw_icon(mut v, "ic", library_icon_name(kind), 17.0, col_muted())
                         })
-                        let kl = match kind { "shows" => "Shows", "music" => "Music", _ => "Movies" }
-                        v.text("sub", "$kl · ${roots.len()} ${if roots.len() == 1 { "folder" } else { "folders" }}", f_st)
+                        v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                            v.row("nm", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                                v.text("name", name, b_st)
+                                if !enabled { status_pill(mut v, "dis", "Disabled", .Warn) }
+                            })
+                            let kl = match kind { "shows" => "Shows", "music" => "Music", _ => "Movies" }
+                            v.text("sub", "$kl · ${roots.len()} ${if roots.len() == 1 { "folder" } else { "folders" }}", f_st)
+                        })
+                        btn_sm(mut v, "scan", if scanning { "Scanning…" } else { "Scan" }, .Secondary, scanning || !enabled,
+                            Msg.Action { name: "scan-library", id: lid.clone() })
+                        btn_icon(mut v, "more", "more", 28.0, a.menu == "lib-more" && a.menu_id == lid, Msg.OpenMenu { name: "lib-more", id: lid.clone() })
                     })
-                    btn_sm(mut v, "scan", if scanning { "Scanning…" } else { "Scan" }, .Secondary, scanning || !enabled,
-                        Msg.Action { name: "scan-library", id: lid.clone() })
-                    btn_icon(mut v, "more", "more", 28.0, a.menu == "lib-more" && a.menu_id == lid, Msg.OpenMenu { name: "lib-more", id: lid.clone() })
+                    if a.menu == "lib-more" && a.menu_id == lid {
+                        let pop_st = v.style(ui.Style {
+                            overlay: true
+                            blocks_input: false
+                            bg: .Some(col_raised())
+                            border_w: 1.0
+                            border: .Some(col_border_strong())
+                            radius: 10.0
+                            pad: ui.Insets.all(4.0)
+                            shadow_blur: 28.0
+                            shadow_dy: 12.0
+                            shadow_alpha: 0.50
+                        })
+                        let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
+                        let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+                        v.row("lm_pos", ui.Box {
+                            w: .Fill
+                            h: .Fixed { pt: 40.0 + 114.0 }
+                            justify: .End
+                            align: .Start
+                            pad: ui.Insets { top: 40.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
+                        }, |mut v| {
+                            v.col("lm", ui.Box { style: pop_st, w: .Fixed { pt: 184.0 }, gap: 2.0 }, |mut v| {
+                                v.row("edit", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
+                                    v.on_click(Msg.Action { name: "edit-library", id: lid.clone() })
+                                    v.text("t", "Edit library…", st_body(mut v))
+                                })
+                                v.row("tog", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
+                                    v.on_click(Msg.Action { name: if enabled { "disable-library" } else { "enable-library" }, id: lid.clone() })
+                                    v.text("t", if enabled { "Disable" } else { "Enable" }, st_body(mut v))
+                                })
+                                lumen_divider(mut v, "d")
+                                v.row("del", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
+                                    v.on_click(Msg.OpenDialog { name: "library-delete", id: lid.clone() })
+                                    v.text("t", "Delete library…", danger_t)
+                                })
+                            })
+                        })
+                    }
                 })
-                if a.menu == "lib-more" && a.menu_id == lid {
-                    let pop_st = v.style(ui.Style {
-                        overlay: true
-                        blocks_input: true
-                        bg: .Some(col_raised())
-                        border_w: 1.0
-                        border: .Some(col_border_strong())
-                        radius: 10.0
-                        pad: ui.Insets.all(4.0)
-                    })
-                    v.row("lm_pos", ui.Box { justify: .End }, |mut v| {
-                        v.col("lm", ui.Box { style: pop_st, w: .Fixed { pt: 180.0 }, gap: 2.0 }, |mut v| {
-                            btn_sm(mut v, "edit", "Edit library…", .Ghost, false, Msg.Action { name: "edit-library", id: lid.clone() })
-                            btn_sm(mut v, "tog", if enabled { "Disable" } else { "Enable" }, .Ghost, false,
-                                Msg.Action { name: if enabled { "disable-library" } else { "enable-library" }, id: lid.clone() })
-                            lumen_divider(mut v, "d")
-                            btn_sm(mut v, "del", "Delete library…", .Danger, false, Msg.OpenDialog { name: "library-delete", id: lid.clone() })
-                        })
-                    })
-                }
                 for s in a.scans {
                     if s.library_id == lid && !s.summary.is_empty() {
                         v.text("scan_msg", s.summary, m_st)
@@ -171,9 +192,10 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
                     let avail = wire.text(r, "availability") != "unavailable"
                     v.row_at("root", r_ix, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
                         draw_icon(mut v, "fic", if avail { "folder" } else { "alert" }, 15.0, if avail { col_muted() } else { col_warn() })
-                        v.text("path", rpath, st_mono(mut v))
-                        if !avail { status_pill(mut v, "unavail", "Unavailable", .Warn) }
-                        v.space()
+                        v.row("p_wrap", ui.Box { w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                            v.text("path", rpath, st_mono(mut v))
+                            if !avail { status_pill(mut v, "unavail", "Unavailable", .Warn) }
+                        })
                         btn_sm(mut v, "chg", "Change…", .Ghost, false, Msg.Action { name: "replace-root", id: "$lid:$rid" })
                         btn_icon(mut v, "rm", "x", 26.0, false, if roots.len() <= 1 { Msg.Noop } else { Msg.Action { name: "remove-root", id: "$lid:$rid" } })
                     })
@@ -232,9 +254,9 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
             // Table header row
             v.row("thead", ui.Box { pad: ui.Insets.xy(16.0, 10.0), align: .Center, gap: 12.0 }, |mut v| {
                 v.col("c1", ui.Box { w: .Fill }, |mut v| { v.text("h", "Name", f_st) })
-                v.col("c2", ui.Box { w: .Fixed { pt: 120.0 } }, |mut v| { v.text("h", "Role", f_st) })
-                v.col("c3", ui.Box { w: .Fixed { pt: 120.0 } }, |mut v| { v.text("h", "Libraries", f_st) })
-                v.col("c4", ui.Box { w: .Fixed { pt: 90.0 } }, |mut v| { v.text("h", "Status", f_st) })
+                v.col("c2", ui.Box { w: .Fixed { pt: 124.0 } }, |mut v| { v.text("h", "Role", f_st) })
+                v.col("c3", ui.Box { w: .Fixed { pt: 132.0 } }, |mut v| { v.text("h", "Libraries", f_st) })
+                v.col("c4", ui.Box { w: .Fixed { pt: 104.0 } }, |mut v| { v.text("h", "Status", f_st) })
                 v.col("c5", ui.Box { w: .Fixed { pt: 64.0 } }, |mut v| { v.text("h", "", f_st) })
             })
             for i in 0..users.len() {
@@ -267,13 +289,13 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
                             v.text("un", "@$uname", f_st)
                         })
                     })
-                    v.col("c2", ui.Box { w: .Fixed { pt: 120.0 } }, |mut v| {
+                    v.col("c2", ui.Box { w: .Fixed { pt: 124.0 } }, |mut v| {
                         v.text("r", if role == "admin" { "Administrator" } else { "Viewer" }, m_st)
                     })
-                    v.col("c3", ui.Box { w: .Fixed { pt: 120.0 } }, |mut v| {
+                    v.col("c3", ui.Box { w: .Fixed { pt: 132.0 } }, |mut v| {
                         v.text("l", access_label, m_st)
                     })
-                    v.row("c4", ui.Box { w: .Fixed { pt: 90.0 }, align: .Center, gap: 6.0 }, |mut v| {
+                    v.row("c4", ui.Box { w: .Fixed { pt: 104.0 }, align: .Center, gap: 6.0 }, |mut v| {
                         v.rect("dot", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
                         v.text("s", if active { "Active" } else { "Disabled" }, m_st)
                     })
@@ -494,14 +516,14 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
                             v.text("t", "${wire.text(run, "mode")} · ${wire.text(run, "libraryName")}", b_st)
                             v.text("s", if rid.len() > 8 { rid[0..8].clone() } else { rid.clone() }, st_mono(mut v))
                         })
-                        v.row("st_r", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                        v.row("st_r", ui.Box { w: .Hug, gap: 6.0, align: .Center }, |mut v| {
                             v.rect("d", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
                             v.text("s", st, m_st)
                         })
                         v.text("cnt", "${jobs.len()} ${if jobs.len() == 1 { "job" } else { "jobs" }}", f_st)
                     })
                     if expanded {
-                        let sub_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.18)), pad: ui.Insets { left: 40.0, right: 16.0, top: 8.0, bottom: 8.0, specified: true } })
+                        let sub_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(16u8, 16u8, 19u8, 1.0)), pad: ui.Insets { left: 40.0, right: 16.0, top: 8.0, bottom: 8.0, specified: true } })
                         for j in 0..jobs.len() {
                             let job = jobs[j]
                             let err = wire.text(job, "error")

@@ -18,8 +18,8 @@ Package {
         symbols: [
             "@indirect",
             "dlopen", "dlsym", "dlclose", "calloc", "free",
-            "LoadLibraryExW", "GetProcAddress", "FreeLibrary",
-            "lumen_bridge_handler"
+            "LoadLibraryExW", "GetProcAddress", "FreeLibrary", "GetModuleFileNameW",
+            "lumen_bridge_handler", "blood_ui_post_event"
         ]
         linux: Link { libs: ["dl"] }
         macos: Link { libs: ["dl"] }

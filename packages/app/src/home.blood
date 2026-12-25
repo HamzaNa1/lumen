@@ -165,7 +165,7 @@ pub fn draw_media_card(
         hover_bg: .Some(col_accent())
         pressed_bg: .Some(col_accent_hover())
         border_w: 1.0
-        border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.16))
+        border: .Some(col_border_control_hover())
         corners: .Circle
         opacity: 0.0
         hover_opacity: .Some(1.0)
@@ -351,7 +351,7 @@ pub fn draw_home(a: App, mut v: ui.View<Msg>) {
             page_header(mut v, "hdr", "Home", "")
             v.space()
             if !home.is_empty() && !home_err.is_empty() {
-                v.row("stale_err", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                v.row("stale_err", ui.Box { w: .Hug, gap: 8.0, align: .Center }, |mut v| {
                     v.text("m", "Couldn’t refresh Home.", st_muted(mut v))
                     btn_sm(mut v, "retry_ref", "Try again", .Ghost, false, Msg.Action { name: "retry-home", id: "" })
                 })

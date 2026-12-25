@@ -30,7 +30,7 @@ pub struct Info {
     headers: [Header; 64]
 }
 
-pub extern service Http {
+pub shareable extern service Http {
     fn set_env(name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "uv_os_setenv"
     fn user_data(ctx: u64) -> u64 = "mg_get_user_data"
     fn thread(mut thread: u64, entry: u64, data: u64) -> i32 = "uv_thread_create"

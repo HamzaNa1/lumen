@@ -40,18 +40,19 @@ pub fn draw_settings_footer(
     let m_st = st_muted(mut v)
     lumen_divider_strong(mut v, "foot_sep")
     v.row("settings_footer", ui.Box { w: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(0.0, 4.0) }, |mut v| {
-        if !save_error.is_empty() {
-            draw_icon(mut v, "eic", "alert", 14.0, col_danger())
-            v.text("st", save_error, err_st)
-        } else if saving {
-            v.text("st", "Saving changes…", m_st)
-        } else if dirty {
-            v.text("st", "Unsaved changes", m_st)
-        } else if !saved_note.is_empty() {
-            draw_icon(mut v, "okic", "check", 14.0, col_ok())
-            v.text("st", saved_note, ok_st)
-        }
-        v.space()
+        v.row("st_wrap", ui.Box { w: .Fill, align: .Center, gap: 6.0 }, |mut v| {
+            if !save_error.is_empty() {
+                draw_icon(mut v, "eic", "alert", 14.0, col_danger())
+                v.text_box("st", save_error, .Fill, .Hug, err_st)
+            } else if saving {
+                v.text("st", "Saving changes…", m_st)
+            } else if dirty {
+                v.text("st", "Unsaved changes", m_st)
+            } else if !saved_note.is_empty() {
+                draw_icon(mut v, "okic", "check", 14.0, col_ok())
+                v.text("st", saved_note, ok_st)
+            }
+        })
         btn_ghost(mut v, "disc", "Discard changes", !dirty || saving, Msg.Action { name: discard_action.clone(), id: "" })
         let lbl = if saving { "Saving…" } else if !save_error.is_empty() { "Retry" } else { save_label }
         btn_primary(mut v, "save", lbl, (!dirty && save_error.is_empty()) || saving, Msg.SubmitForm(submit_form.clone()))
@@ -236,7 +237,7 @@ priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>) {
                     let q = qopts[i].clone()
                     let sel = p.quality == q
                     let st = v.style(ui.Style {
-                        bg: .Some(if sel { ui.Color.srgb(201u8, 245u8, 96u8, 0.09) } else { col_panel() })
+                        bg: .Some(if sel { col_accent_soft() } else { col_panel() })
                         hover_bg: .Some(col_hover())
                         border_w: 1.0
                         border: .Some(if sel { col_accent() } else { col_border_control() })

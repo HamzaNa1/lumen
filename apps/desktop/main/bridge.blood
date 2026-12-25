@@ -16,6 +16,28 @@ priv struct BridgeTarget {
     local_file: str = ""
 }
 
+priv const BRIDGE_CHUNK_BYTES: u64 = 2097152u64
+priv const BRIDGE_MAX_RANGE_BYTES: u64 = 4194304u64
+
+priv fn cap_bridge_range(range: str) -> str {
+    let trimmed = range.trim()
+    let .Ok(spec) = (try trimmed.strip_prefix("bytes=")) else { return trimmed }
+    if spec.contains(",") { return trimmed }
+    let .Ok(pair) = (try spec.split_once("-")) else { return trimmed }
+    let start_s = pair.before.trim()
+    let end_s = pair.after.trim()
+    if start_s.is_empty() { return trimmed }
+    let start = std.num.parse_u64(start_s) ?? { return trimmed }
+    if end_s.is_empty() {
+        return "bytes=$start-${start + BRIDGE_CHUNK_BYTES - 1u64}"
+    }
+    let end = std.num.parse_u64(end_s) ?? { return trimmed }
+    if end >= start && (end - start + 1u64) > BRIDGE_MAX_RANGE_BYTES {
+        return "bytes=$start-${start + BRIDGE_CHUNK_BYTES - 1u64}"
+    }
+    trimmed
+}
+
 @c_fn("lumen_bridge_handler")
 pub fn bridge_handler(conn: u64, data: u64) -> i32 {
     provide { net.Http, std.sys.Host, std.Unsafe } {
@@ -51,14 +73,19 @@ pub fn bridge_handler(conn: u64, data: u64) -> i32 {
         }
         let headers: Vec<str> = []
         let range = req.header(c"range")
-        if !range.is_empty() { headers.push("Range: $range") }
+        let is_transcode = up_url.contains("transcode=1")
+        if !range.is_empty() {
+            let eff_range = if req.method == "GET" && !is_transcode { cap_bridge_range(range) } else { range }
+            headers.push("Range: $eff_range")
+        }
+        let limit = if is_transcode { 67108864u64 } else { 8388608u64 }
         let reply = match try net.fetch(net.Fetch {
             url: up_url
             method: req.method.clone()
             headers
             timeout: 30000u64
             connect_timeout: 5000u64
-            limit: 67108864u64
+            limit
             pin: up_pin
         }) {
             .Ok(r) => r

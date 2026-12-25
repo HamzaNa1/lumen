@@ -31,7 +31,7 @@ pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) {
     if a.menu != "groups" { return }
     let panel_st = v.style(ui.Style {
         overlay: true
-        blocks_input: true
+        blocks_input: false
         bg: .Some(col_raised())
         border_w: 1.0
         border: .Some(col_border_strong())

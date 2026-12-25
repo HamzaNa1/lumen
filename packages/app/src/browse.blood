@@ -221,8 +221,8 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
 
             v.row("filters", ui.Box { gap: 10.0, align: .Center }, |mut v| {
                 // Joined sort select + direction button
-                v.row("sort_grp", ui.Box { gap: 4.0, align: .Center }, |mut v| {
-                    v.col("sort_c", ui.Box { w: .Fixed { pt: 136.0 } }, |mut v| {
+                v.row("sort_grp", ui.Box { w: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                    v.col("sort_c", ui.Box { w: .Fixed { pt: 156.0 } }, |mut v| {
                         lumen_select(mut v, "sort", "Sort by", sort_labels.view_of(), sort_ix, a.choice_open == "browse_sort",
                             Msg.OpenMenu { name: "choice", id: "browse_sort" },
                             |ix| Msg.SelectChoice { name: "browse_sort", value: sort_opts[ix].clone() })
@@ -241,14 +241,14 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
                 })
 
                 if !is_music && genre_opts.len() > 1 {
-                    v.col("genre_c", ui.Box { w: .Fixed { pt: 148.0 } }, |mut v| {
+                    v.col("genre_c", ui.Box { w: .Fixed { pt: 172.0 } }, |mut v| {
                         lumen_select(mut v, "genre", "Genre", genre_labels.view_of(), genre_ix, a.choice_open == "browse_genre",
                             Msg.OpenMenu { name: "choice", id: "browse_genre" },
                             |ix| Msg.SelectChoice { name: "browse_genre", value: genre_opts[ix].clone() })
                     })
                 }
 
-                v.col("avail_c", ui.Box { w: .Fixed { pt: 152.0 } }, |mut v| {
+                v.col("avail_c", ui.Box { w: .Fixed { pt: 176.0 } }, |mut v| {
                     lumen_select(mut v, "avail", "Availability", avail_labels, avail_ix, a.choice_open == "browse_avail",
                         Msg.OpenMenu { name: "choice", id: "browse_avail" },
                         |ix| Msg.SelectChoice { name: "browse_avail", value: avail_opts[ix].clone() })
