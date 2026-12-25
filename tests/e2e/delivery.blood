@@ -112,7 +112,6 @@ priv fn assets(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock } fails { wire.Er
     }
     let wasm = false
     let loader = false
-    let style = false
     for value in html.split("\"") {
         if !value.starts_with("/web/assets/") { continue }
         let res = request(mut d,lab,"GET",value,[],200)?
@@ -126,7 +125,6 @@ priv fn assets(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock } fails { wire.Er
             loader = true
         } else if value.ends_with(".css") {
             check(mime.contains("text/css"),"Incorrect stylesheet content type.")?
-            style = true
         }
         let head = request(mut d,lab,"HEAD",value,[],200)?
         check(head.bytes.is_empty() && head.header("content-length") == res.header("content-length"),"HEAD disagrees with GET on $value.")?
