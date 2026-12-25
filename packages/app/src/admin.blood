@@ -1,195 +1,653 @@
 namespace app
 
-priv struct AdminEdit {
-    dialog: str = ""
-    id: str = ""
-    order: u32 = 0
-    edit: LibraryEdit = LibraryEdit {}
-    failure: str = ""
+pub fn admin_route(a: App) -> bool {
+    a.section == "admin"
 }
 
-priv fn admin_route(a: App) -> bool { a.admin() && a.section == "admin" && !a.offline }
-
-priv fn admin_dialog(a: App) -> str {
-    if !admin_route(a) { return "" }
-    match a.dialog {
-        "folder" => folder_dialog(a), "library-edit" => library_editor(a), "library-delete" => library_confirm(a),
-        "metadata" => metadata_dialog(a), "user" => user_dialog(a), _ => ""
-    }
-}
-
-priv fn prepare_admin(mut a: App) needs { js.Host } {
-    if !admin_route(a) { return }
-    prepare_activity(mut a)
-    if a.path == "/admin/users" {
-        load(mut a,USERS,USERS)
-        if a.dialog == "user" && a.user_edit.role != "admin" && !a.user_edit.all { load(mut a,ADMIN_LIBRARIES,ADMIN_LIBRARIES) }
-    }
-    if a.path != "/admin" { return }
-    load(mut a,ADMIN_LIBRARIES,ADMIN_LIBRARIES)
-    load(mut a,METADATA,METADATA)
-    let roots = 0i64
-    for pending in a.pending { if pending.path.ends_with("/roots") { roots += 1 } }
-    for lib in library_page(a).entries {
-        if roots >= 6 { break }
-        let id = wire.text(lib,"id")
-        let path = root_path(id)
-        if wire.uuid(id) && a.cache.time(path) == 0 && !a.waiting("load",path) {
-            load(mut a,path,path)
-            roots += 1
+pub fn prepare_admin(mut a: App) {
+    if !a.admin() || a.offline { return }
+    match a.path {
+        "/admin" => {
+            a.load_get("admin_libraries", "/admin/libraries")
+            a.load_get("admin_metadata", "/admin/metadata-settings")
         }
-    }
-}
-
-priv fn admin_mutation(mut a: App, key: str, method: wire.Method, path: str, body: str) needs { js.Host } {
-    if !admin_route(a) || a.waiting("admin","") { return }
-    a.saving = AdminEdit { dialog:a.dialog.clone(),id:a.dialog_id.clone(),edit:a.library_edit.clone(),order:a.dialog_version }
-    a.form_error = ""
-    a.error = ""
-    request(mut a,"admin",key,method,path,body)
-}
-
-priv fn root_payload(edit: LibraryEdit, native: bool) -> str needs { js.Host } {
-    let v = js.object()
-    v.put("id",random_id())
-    v.put("path",edit.folder)
-    v.put("libraryId",edit.id)
-    v.set("priority",js.int(edit.priority))
-    if native && !edit.root.is_empty() { v.put("replacesRootId",edit.root) }
-    js.encode(v)
-}
-
-priv fn save_library_edit(mut a: App) needs { js.Host } {
-    let id = a.library_edit.id.clone()
-    let modern = a.has("libraryFolders")
-    if a.dialog == "folder" && wire.uuid(id) {
-        let body = root_payload(a.library_edit,modern)
-        let key = if modern || a.library_edit.root.is_empty() { "root" } else { "replace" }
-        admin_mutation(mut a,key,.Post,root_path(id),body)
-        return
-    }
-    let body = js.object()
-    body.put("name",a.library_edit.name.trim())
-    body.put("slug",a.library_edit.slug.trim())
-    body.put("kind",a.library_edit.kind)
-    if id.is_empty() {
-        let generated = random_id()
-        body.put("id",generated)
-        if modern {
-            let folder = js.object()
-            folder.put("id",random_id())
-            folder.put("path",a.library_edit.folder)
-            body.set("root",folder)
+        "/admin/users" => {
+            a.load_get("admin_users", "/users")
+            a.load_get("admin_libraries", "/admin/libraries")
         }
-        admin_mutation(mut a,if modern { "library" } else { "create" },.Post,"/libraries",js.encode(body))
-        a.saving.edit.id = generated
-    } else {
-        body.set("isEnabled",js.boolean(a.library_edit.enabled))
-        admin_mutation(mut a,"library",.Patch,"/libraries/$id",js.encode(body))
-    }
-}
-
-priv fn finish_admin(mut a: App, r: Request, body: str) needs { js.Host } {
-    let id = a.saving.edit.id.clone()
-    let valid = a.saving.order == a.dialog_version && a.dialog == a.saving.dialog && a.dialog_id == a.saving.id
-    if r.key == "create" && r.ok() {
-        let root = root_payload(a.saving.edit,false)
-        request(mut a,"admin","attach",.Post,root_path(id),root)
-        return
-    }
-    if r.key == "attach" && !r.ok() && r.status >= 400 && r.status < 500 {
-        a.saving.failure = r.message(body)
-        request(mut a,"admin","rollback",.Delete,"/libraries/$id","")
-        return
-    }
-    if r.key == "replace" && r.ok() {
-        request(mut a,"admin","detach",.Delete,"/roots/${a.saving.edit.root}","")
-        return
-    }
-    if !r.ok() || r.key == "rollback" {
-        let msg = if r.key == "rollback" { a.saving.failure.clone() } else { r.message(body) }
-        if valid && !a.dialog.is_empty() { a.form_error = msg } else { a.error = msg }
-    } else if valid && !a.dialog.is_empty() { close_dialog(mut a) }
-    if r.key == "user" {
-        if r.ok() && wire.text(body,"id") == wire.text(a.user,"id") {
-            a.user = body.clone()
-            if !wire.flag(body,"isActive") { sign_out(mut a,false); return }
-            if !a.admin() {
-                a.cache = client.Cache {}
-                navigate(mut a,"/",true)
-                return
+        "/admin/health" => {
+            if a.has("serverHealth") {
+                a.load_get("admin_health", "/admin/health")
+                a.emit(cmd_timer(TIMER_ADMIN_POLL, 15000u64))
             }
         }
-        revalidate(mut a,USERS,USERS)
-    } else if r.key == "metadata" {
-        a.cache.clear("detail:")
-        revalidate(mut a,METADATA,METADATA)
-    } else {
-        if wire.uuid(id) {
-            let path = root_path(id)
-            cancel(mut a,"load",path)
-            a.cache.clear(path)
+        "/admin/jobs" => {
+            a.load_get("admin_jobs", "/admin/jobs?limit=100")
+            a.emit(cmd_timer(TIMER_ADMIN_POLL, 5000u64))
         }
-        for key in ["libraries",ADMIN_LIBRARIES] { cancel(mut a,"load",key); a.cache.clear(key) }
-        invalidate_catalog(mut a)
-    }
-}
-
-priv fn admin_submit(mut a: App, name: str) needs { js.Host } {
-    if !admin_route(a) || a.dialog != name || a.waiting("admin","") { return }
-    match name {
-        "folder" => choose_folder(mut a),
-        "library-edit" => save_library_edit(mut a),
-        "library-delete" => admin_mutation(mut a,"remove",.Delete,"/libraries/${a.dialog_id}",""),
-        "metadata" => admin_mutation(mut a,"metadata",.Put,METADATA,"{\"tmdbApiKey\":${wire.quote(input("tmdbKey").trim())}}"),
-        "user" => save_user(mut a),
         _ => {}
     }
 }
 
-priv fn admin_click(mut a: App, act: str, id: str, node: js.Value) -> bool needs { js.Host } {
-    if !admin_route(a) { return false }
-    match act {
-        "library-new" => open_picker(mut a,"",""),
-        "library-page" => { a.library_offset = std.num.parse_u64(id) ?? 0 },
-        "retry-folders" => {
-            let path = root_path(id)
-            update(mut a,path,path)
-        },
-        "folder-add" => open_picker(mut a,id,""),
-        "folder-change" => open_picker(mut a,node.attribute("data-library"),id),
-        "folder-go" => change_folder(mut a,id),
-        "folder-remove" => {
-            a.library_edit = LibraryEdit { id:node.attribute("data-library") }
-            admin_mutation(mut a,"root",.Delete,"/roots/$id","")
-        },
-        "change-selection" => open_dialog(mut a,"folder",""),
-        "scan" => start_scan(mut a,id),
-        "library-menu" => {
-            if a.menu == "library" && a.menu_id == id { close_menu(mut a) }
-            else { a.menu = "library"; a.menu_id = id.clone() }
-        },
-        "library-edit" | "library-toggle" | "library-delete" => {
-            close_menu(mut a)
-            let current = find(a.data(ADMIN_LIBRARIES),id)
-            let enabled = wire.flag(current,"isEnabled")
-            a.library_edit = LibraryEdit {id:id.clone(),name:wire.text(current,"name"),slug:wire.text(current,"slug"),kind:wire.text(current,"kind"),enabled}
-            if act == "library-toggle" { admin_mutation(mut a,"library",.Patch,"/libraries/$id","{\"isEnabled\":${!enabled}}") }
-            else { open_dialog(mut a,act,id) }
-        },
-        "metadata" => { open_dialog(mut a,"metadata",""); a.focus = "field-tmdbKey" },
-        "key-remove" => admin_mutation(mut a,"metadata",.Put,METADATA,r#"{"tmdbApiKey":null}"#),
-        "user" => open_user(mut a,id),
-        "toggle" => { if a.dialog == "settings" { return false }; admin_toggle(mut a,id) },
-        "retry" => {
-            if id == "user-libraries" && a.dialog == "user" {
-                update(mut a,ADMIN_LIBRARIES,ADMIN_LIBRARIES)
-                return true
-            }
-            if id != "admin" { return false }
-            a.refresh = true
-        },
-        _ => { return false }
+pub fn draw_admin_page(a: App, mut v: ui.View<Msg>) {
+    if !a.admin() {
+        empty_state(mut v, "no_admin", "Administrator access required", "Only server administrators can open this page.", "Go Home", Msg.Nav("/"))
+        return
     }
-    true
+    match a.path {
+        "/admin" => draw_admin_libraries(a, mut v),
+        "/admin/users" => draw_admin_users(a, mut v),
+        "/admin/health" => draw_admin_health(a, mut v),
+        "/admin/jobs" => draw_admin_jobs(a, mut v),
+        _ => draw_admin_libraries(a, mut v)
+    }
+}
+
+priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
+    let libs = wire.elements(a.data("admin_libraries"))
+    let meta = a.data("admin_metadata")
+    let tmdb_ok = wire.flag(meta, "configured")
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    let card_st = st_card(mut v)
+    v.col("admin_libs", ui.Box { gap: 20.0 }, |mut v| {
+        v.row("top", ui.Box { align: .Center }, |mut v| {
+            page_header(mut v, "hdr", "Libraries", "${libs.len()} configured")
+            v.space()
+            btn_primary(mut v, "new_lib", "New library", false, Msg.Action { name: "new-library", id: "" })
+        })
+        alert_banner(mut v, "err", a.issue("admin_libraries"))
+        if libs.len() > 12 {
+            text_input(mut v, "filter", "Filter libraries", a.library_filter, "library_filter")
+        }
+        let f = std.text.ascii_lower_str(a.library_filter.trim())
+        for i in 0..libs.len() {
+            let lib = libs[i]
+            let lid = wire.text(lib, "id")
+            let name = wire.text(lib, "name")
+            if !f.is_empty() && !std.text.ascii_lower_str(name).contains(f) { continue }
+            let kind = wire.text(lib, "kind")
+            let enabled = wire.flag(lib, "isEnabled")
+            let roots = wire.elements(wire.field(lib, "roots"))
+            let scanning = a.scans.any(|s| s.library_id == lid && s.status == "running")
+            v.col_ix(i, ui.Box { style: card_st, gap: 10.0 }, |mut v| {
+                v.row("head", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                    v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                        v.text("name", name, b_st)
+                        v.text("sub", "$kind · ${roots.len()} folders", m_st)
+                    })
+                    if !enabled { status_pill(mut v, "dis", "Disabled", .Warn) }
+                    btn_sm(mut v, "scan", if scanning { "Scanning…" } else { "Scan" }, .Secondary, scanning || !enabled,
+                        Msg.Action { name: "scan-library", id: lid.clone() })
+                    btn_sm(mut v, "edit", "Edit", .Ghost, false, Msg.Action { name: "edit-library", id: lid.clone() })
+                    btn_sm(mut v, "tog", if enabled { "Disable" } else { "Enable" }, .Ghost, false,
+                        Msg.Action { name: if enabled { "disable-library" } else { "enable-library" }, id: lid.clone() })
+                    btn_sm(mut v, "del", "Delete", .Danger, false, Msg.OpenDialog { name: "library-delete", id: lid.clone() })
+                })
+                for s in a.scans {
+                    if s.library_id == lid && !s.summary.is_empty() {
+                        v.text("scan_msg", s.summary, m_st)
+                    }
+                }
+                ui.kit.divider_h(mut v, "div", .Dark)
+                for r_ix in 0..roots.len() {
+                    let r = roots[r_ix]
+                    let rid = wire.text(r, "id")
+                    let rpath = wire.text(r, "path")
+                    let avail = wire.text(r, "availability") != "unavailable"
+                    v.row_at("root", r_ix, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                        v.text("path", rpath, st_mono(mut v))
+                        if !avail { status_pill(mut v, "unavail", "Unavailable", .Warn) }
+                        v.space()
+                        btn_sm(mut v, "chg", "Change…", .Ghost, false, Msg.Action { name: "replace-root", id: "$lid:$rid" })
+                        btn_sm(mut v, "rm", "Remove", .Ghost, roots.len() <= 1, Msg.Action { name: "remove-root", id: "$lid:$rid" })
+                    })
+                }
+                v.row("add_r", ui.Box { justify: .Start }, |mut v| {
+                    btn_sm(mut v, "add_folder", "Add folder…", .Secondary, false, Msg.Action { name: "add-root", id: lid })
+                })
+            })
+        }
+
+        v.col("meta_panel", ui.Box { style: card_st, gap: 10.0 }, |mut v| {
+            v.row("mh", ui.Box { align: .Center, gap: 10.0 }, |mut v| {
+                v.col("mt", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                    v.text("h", "Metadata provider", b_st)
+                    v.text("d", "Use TMDb to fetch posters, overviews, cast, and episode titles.", m_st)
+                })
+                status_pill(mut v, "st", if tmdb_ok { "TMDb connected" } else { "Not configured" }, if tmdb_ok { .Ok } else { .Neutral })
+                btn_secondary(mut v, "key", if tmdb_ok { "Change key…" } else { "Add API key…" }, false,
+                    Msg.OpenDialog { name: "metadata", id: "" })
+            })
+        })
+    })
+}
+
+priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
+    let users = wire.elements(a.data("admin_users"))
+    let me = wire.text(a.user, "id")
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    let card_st = st_card(mut v)
+    v.col("admin_users", ui.Box { gap: 18.0 }, |mut v| {
+        v.row("top", ui.Box { align: .Center }, |mut v| {
+            page_header(mut v, "hdr", "Users", "${users.len()} accounts")
+            v.space()
+            btn_primary(mut v, "add_user", "Add user", false, Msg.Action { name: "new-user", id: "" })
+        })
+        alert_banner(mut v, "err", a.issue("admin_users"))
+        v.col("table", ui.Box { style: card_st, gap: 10.0 }, |mut v| {
+            for i in 0..users.len() {
+                if i > 0 { ui.kit.divider_h(mut v, "d_$i", .Dark) }
+                let u = users[i]
+                let uid = wire.text(u, "id")
+                let uname = wire.text(u, "username")
+                let dname = wire.text(u, "displayName")
+                let role = wire.text(u, "role")
+                let active = wire.flag(u, "isActive")
+                let access = wire.field(u, "libraryAccess")
+                let scope = wire.text(access, "scope")
+                let lib_n = wire.elements(wire.field(access, "libraryIds")).len()
+                let access_label = match scope {
+                    "all" => "All libraries",
+                    "selected" => if lib_n == 0 { "None" } else if lib_n == 1 { "1 library" } else { "$lib_n libraries" },
+                    "" => "All libraries",
+                    _ => "Unknown access"
+                }
+                let unknown = access_label == "Unknown access"
+                v.row_ix(i, ui.Box { align: .Center, gap: 12.0 }, |mut v| {
+                    ui.kit.avatar_initials(mut v, "av", if dname.is_empty() { uname } else { dname }, 32.0, col_accent_soft(), col_text(), .Circle)
+                    v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                        v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                            v.text("dn", if dname.is_empty() { uname } else { dname }, b_st)
+                            if uid == me { status_pill(mut v, "you", "You", .Accent) }
+                        })
+                        v.text("un", "@$uname · ${if role == "admin" { "Administrator" } else { "User" }} · $access_label", m_st)
+                    })
+                    status_pill(mut v, "st", if active { "Active" } else { "Disabled" }, if active { .Ok } else { .Danger })
+                    btn_sm(mut v, "edit", "Edit", .Secondary, unknown, Msg.Action { name: "edit-user", id: uid })
+                })
+            }
+        })
+    })
+}
+
+priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
+    let h = a.data("admin_health")
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    let card_st = st_card(mut v)
+    v.col("admin_health", ui.Box { gap: 18.0 }, |mut v| {
+        v.row("top", ui.Box { align: .Center }, |mut v| {
+            page_header(mut v, "hdr", "Server health", a.server_name())
+            v.space()
+            btn_secondary(mut v, "ref", "Refresh", a.waiting("load", "admin_health"), Msg.Action { name: "refresh-health", id: "" })
+        })
+        alert_banner(mut v, "err", a.issue("admin_health"))
+
+        let folders = wire.elements(wire.field(h, "folders"))
+        v.col("folders_card", ui.Box { style: card_st, gap: 8.0 }, |mut v| {
+            v.text("fh", "Library folders (${folders.len()})", st_heading(mut v, 16.0))
+            for i in 0..folders.len() {
+                let f = folders[i]
+                let path = wire.text(f, "path")
+                let status = wire.text(f, "status")
+                let tone: ui.kit.BadgeTone = match status { "available" => .Ok, "unavailable" => .Danger, "disabled" => .Neutral, _ => .Warn }
+                v.row_ix(i, ui.Box { align: .Center, gap: 10.0 }, |mut v| {
+                    v.col("p", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                        v.text("l", wire.text(f, "libraryName"), b_st)
+                        v.text("path", path, st_mono(mut v))
+                    })
+                    status_pill(mut v, "st", status, tone)
+                })
+            }
+        })
+
+        let sessions = wire.elements(wire.field(h, "activePlayback"))
+        v.col("play_card", ui.Box { style: card_st, gap: 8.0 }, |mut v| {
+            v.text("ph", "Active playback (${sessions.len()})", st_heading(mut v, 16.0))
+            if sessions.is_empty() { v.text("none", "No active playback sessions.", m_st) }
+            for i in 0..sessions.len() {
+                let s = sessions[i]
+                v.row_ix(i, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                    v.col("p", ui.Box { w: .Fill }, |mut v| {
+                        v.text("t", wire.text(s, "title"), b_st)
+                        v.text("u", "${wire.text(s, "username")} · ${wire.text(s, "deviceName")}", m_st)
+                    })
+                    status_pill(mut v, "st", wire.text(s, "state"), .Accent)
+                })
+            }
+        })
+
+        let devices = wire.elements(wire.field(h, "connectedDevices"))
+        v.col("dev_card", ui.Box { style: card_st, gap: 8.0 }, |mut v| {
+            v.text("dh", "Connected devices (${devices.len()})", st_heading(mut v, 16.0))
+            if devices.is_empty() { v.text("none", "No connected devices.", m_st) }
+            for i in 0..devices.len() {
+                let d = devices[i]
+                v.row_ix(i, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                    v.col("p", ui.Box { w: .Fill }, |mut v| {
+                        v.text("t", wire.text(d, "deviceName"), b_st)
+                        v.text("u", "${wire.text(d, "username")} · ${wire.text(d, "platform")}", m_st)
+                    })
+                    status_pill(mut v, "st", "Connected", .Ok)
+                })
+            }
+        })
+    })
+}
+
+priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
+    let payload = a.data("admin_jobs")
+    let runs = wire.elements(wire.field(payload, "runs"))
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    let card_st = st_card(mut v)
+    let filters: [str; 4] = ["all", "active", "failed", "succeeded"]
+    let flabels: [str; 4] = ["All", "Active", "Failed", "Succeeded"]
+    let active_ix = match a.job_filter { "active" => 1u64, "failed" => 2u64, "succeeded" => 3u64, _ => 0u64 }
+    v.col("admin_jobs", ui.Box { gap: 18.0 }, |mut v| {
+        v.row("top", ui.Box { align: .Center }, |mut v| {
+            page_header(mut v, "hdr", "Job log", "${runs.len()} recent runs")
+            v.space()
+            btn_secondary(mut v, "ref", "Refresh", a.waiting("load", "admin_jobs"), Msg.Action { name: "refresh-jobs", id: "" })
+        })
+        ui.kit.tabs(mut v, "jfilter", flabels, active_ix, .Pill, .Dark, |ix| {
+            Msg.Action { name: "job-filter", id: filters[ix].clone() }
+        })
+        alert_banner(mut v, "err", a.issue("admin_jobs"))
+        v.col("runs", ui.Box { style: card_st, gap: 10.0 }, |mut v| {
+            if runs.is_empty() { v.text("none", "No background jobs recorded yet.", m_st) }
+            for i in 0..runs.len() {
+                let run = runs[i]
+                let rid = wire.text(run, "runId")
+                let st = wire.text(run, "status")
+                if a.job_filter == "active" && st != "running" && st != "queued" { continue }
+                if a.job_filter == "failed" && st != "failed" { continue }
+                if a.job_filter == "succeeded" && st != "succeeded" { continue }
+                let expanded = a.expanded_runs.contains(rid)
+                let tone: ui.kit.BadgeTone = match st { "succeeded" => .Ok, "failed" => .Danger, "running" => .Accent, _ => .Neutral }
+                v.col_ix(i, ui.Box { gap: 6.0 }, |mut v| {
+                    v.row("row", ui.Box { align: .Center, gap: 10.0 }, |mut v| {
+                        v.on_click(Msg.Action { name: "toggle-run", id: rid.clone() })
+                        v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                            v.text("t", "${wire.text(run, "mode")} · ${wire.text(run, "libraryName")}", b_st)
+                            v.text("s", "Run $rid", st_mono(mut v))
+                        })
+                        status_pill(mut v, "st", st, tone)
+                        btn_sm(mut v, "exp", if expanded { "Hide" } else { "Details" }, .Ghost, false,
+                            Msg.Action { name: "toggle-run", id: rid })
+                    })
+                    if expanded {
+                        let jobs = wire.elements(wire.field(run, "jobs"))
+                        for j in 0..jobs.len() {
+                            let job = jobs[j]
+                            let err = wire.text(job, "error")
+                            v.row_at("job", j, ui.Box { pad: ui.Insets.xy(16.0, 4.0), gap: 8.0, align: .Center }, |mut v| {
+                                v.text("op", wire.text(job, "kind"), m_st)
+                                v.text("st", wire.text(job, "status"), m_st)
+                                if !err.is_empty() { v.text("er", err, st_body(mut v)) }
+                            })
+                        }
+                    }
+                })
+            }
+        })
+    })
+}
+
+pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) {
+    match a.dialog {
+        "folder" => {
+            let mg = open_modal(mut v, "folder_dialog", "Choose folder", 560.0)
+            let le = a.library_edit
+            alert_banner(mut v, "err", if !le.dir_error.is_empty() { le.dir_error } else { a.form_error })
+            text_input(mut v, "fpath", "Server directory path", le.folder_path, "folder_path")
+            if a.has("libraryFolders") && !le.dir_json.is_empty() {
+                let parent = wire.text(le.dir_json, "parent")
+                let dirs = wire.elements(wire.field(le.dir_json, "directories"))
+                v.row("nav", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                    btn_sm(mut v, "up", "↑ Up", .Secondary, parent.is_empty(), Msg.Action { name: "browse-dir", id: parent })
+                    v.text("cur", wire.text(le.dir_json, "path"), st_mono(mut v))
+                })
+                v.scroll("dirs", ui.Box { max_h: 240.0, gap: 4.0 }, |mut v| {
+                    for i in 0..dirs.len() {
+                        let d = dirs[i]
+                        let dp = wire.text(d, "path")
+                        let dn = wire.text(d, "name")
+                        btn_sm(mut v, "d_$i", "📁 $dn", .Ghost, false, Msg.Action { name: "browse-dir", id: dp })
+                    }
+                })
+            }
+            v.row("acts", ui.Box { gap: 8.0, justify: .End }, |mut v| {
+                btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
+                btn_primary(mut v, "use", if le.mode == "create" { "Next" } else { "Select folder" },
+                    le.folder_path.trim().is_empty(), Msg.Action { name: "confirm-folder", id: "" })
+            })
+            close_modal(mut v, move mg)
+        }
+        "library-edit" => {
+            let le = a.library_edit
+            let is_new = le.id.is_empty()
+            let mg = open_modal(mut v, "lib_edit_dialog", if is_new { "New library" } else { "Edit library" }, 480.0)
+            alert_banner(mut v, "err", a.form_error)
+            if is_new && !le.folder_path.is_empty() {
+                v.row("fsum", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                    v.text("fp", le.folder_path, st_mono(mut v))
+                    v.space()
+                    btn_sm(mut v, "chg", "Change", .Ghost, false, Msg.Action { name: "new-library", id: "" })
+                })
+            }
+            text_input(mut v, "lname", "Library name", le.name, "lib_name")
+            text_input(mut v, "lslug", "Slug", le.slug, "lib_slug")
+            let kinds: [str; 3] = ["movies", "shows", "music"]
+            let klabels: [str; 3] = ["Movies", "Shows", "Music"]
+            let kix: Option<u64> = match le.kind { "shows" => .Some(1u64), "music" => .Some(2u64), _ => .Some(0u64) }
+            ui.kit.select(mut v, "lkind", "Media type", klabels, kix, a.choice_open == "lib_kind", .Dark,
+                Msg.OpenMenu { name: "choice", id: "lib_kind" },
+                |ix| Msg.SelectChoice { name: "lib_kind", value: kinds[ix].clone() })
+            if !is_new {
+                ui.kit.switch(mut v, "len", "Enabled", le.enabled, Msg.ToggleField("lib_enabled"), .Dark)
+            }
+            v.row("acts", ui.Box { gap: 8.0, justify: .End }, |mut v| {
+                btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
+                btn_primary(mut v, "save", if is_new { "Create library" } else { "Save changes" },
+                    le.name.trim().is_empty() || le.slug.trim().is_empty(), Msg.SubmitForm("library-edit"))
+            })
+            close_modal(mut v, move mg)
+        }
+        "library-delete" => {
+            let mg = open_modal(mut v, "lib_del_dialog", "Delete library?", 420.0)
+            v.text("desc", "Catalog entries will be removed from Lumen. Your media files on disk will not be touched.", st_muted(mut v))
+            alert_banner(mut v, "err", a.form_error)
+            v.row("acts", ui.Box { gap: 8.0, justify: .End }, |mut v| {
+                btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
+                btn_danger(mut v, "del", "Delete library", false, Msg.Action { name: "delete-library-confirm", id: a.dialog_id.clone() })
+            })
+            close_modal(mut v, move mg)
+        }
+        "metadata" => {
+            let configured = wire.flag(a.data("admin_metadata"), "configured")
+            let mg = open_modal(mut v, "meta_dialog", "TMDb API key", 440.0)
+            alert_banner(mut v, "err", a.form_error)
+            text_input(mut v, "key", "TMDb v3 API key", a.field("tmdb_key"), "tmdb_key")
+            v.row("acts", ui.Box { gap: 8.0 }, |mut v| {
+                if configured {
+                    btn_danger(mut v, "rm", "Remove key", false, Msg.Action { name: "remove-tmdb", id: "" })
+                }
+                v.space()
+                btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
+                btn_primary(mut v, "save", "Save key", a.field("tmdb_key").trim().is_empty(), Msg.SubmitForm("metadata"))
+            })
+            close_modal(mut v, move mg)
+        }
+        "user" => {
+            let ue = a.user_edit
+            let is_new = ue.id.is_empty()
+            let mg = open_modal(mut v, "user_dialog", if is_new { "Add user" } else { "Edit user" }, 500.0)
+            alert_banner(mut v, "err", a.form_error)
+            if is_new {
+                text_input(mut v, "u_user", "Username", ue.username, "user_username")
+            }
+            text_input(mut v, "u_disp", "Display name", ue.display_name, "user_display")
+            text_input(mut v, "u_pass", if is_new { "Password" } else { "New password (optional)" }, ue.password, "user_password")
+            let roles: [str; 2] = ["user", "admin"]
+            let rlabels: [str; 2] = ["User", "Administrator"]
+            let rix: Option<u64> = if ue.role == "admin" { .Some(1u64) } else { .Some(0u64) }
+            ui.kit.select(mut v, "u_role", "Role", rlabels, rix, a.choice_open == "user_role", .Dark,
+                Msg.OpenMenu { name: "choice", id: "user_role" },
+                |ix| Msg.SelectChoice { name: "user_role", value: roles[ix].clone() })
+            if ue.role != "admin" {
+                let scopes: [str; 2] = ["all", "selected"]
+                let slabels: [str; 2] = ["All libraries", "Selected libraries"]
+                let six: Option<u64> = if ue.scope == "selected" { .Some(1u64) } else { .Some(0u64) }
+                ui.kit.select(mut v, "u_scope", "Library access", slabels, six, a.choice_open == "user_scope", .Dark,
+                    Msg.OpenMenu { name: "choice", id: "user_scope" },
+                    |ix| Msg.SelectChoice { name: "user_scope", value: scopes[ix].clone() })
+                if ue.scope == "selected" {
+                    let libs = wire.elements(a.data("admin_libraries"))
+                    for i in 0..libs.len() {
+                        let lid = wire.text(libs[i], "id")
+                        let lname = wire.text(libs[i], "name")
+                        let checked = ue.library_ids.contains(lid)
+                        ui.kit.checkbox(mut v, "ulib_$i", lname, if checked { .Checked } else { .Unchecked },
+                            Msg.Action { name: "toggle-user-lib", id: lid }, .Dark)
+                    }
+                }
+                if a.has("downloads") {
+                    ui.kit.switch(mut v, "u_dl", "Can download", ue.can_download, Msg.ToggleField("user_can_dl"), .Dark)
+                }
+            }
+            if !is_new {
+                ui.kit.switch(mut v, "u_act", "Can sign in", ue.is_active, Msg.ToggleField("user_active"), .Dark)
+            }
+            let valid = if is_new {
+                !ue.username.trim().is_empty() && ue.password.len() >= 6 && (ue.role == "admin" || ue.scope == "all" || !ue.library_ids.is_empty())
+            } else {
+                !ue.display_name.trim().is_empty() && (ue.password.is_empty() || ue.password.len() >= 6)
+            }
+            v.row("acts", ui.Box { gap: 8.0, justify: .End }, |mut v| {
+                btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
+                btn_primary(mut v, "save", if is_new { "Add user" } else { "Save changes" }, !valid, Msg.SubmitForm("user"))
+            })
+            close_modal(mut v, move mg)
+        }
+        _ => {}
+    }
+}
+
+pub fn handle_admin_action(mut a: App, name: str, id: str) -> bool {
+    match name {
+        "new-library" => {
+            a.library_edit = LibraryEdit { mode: "create" }
+            a.open_dialog("folder", "")
+            if a.has("libraryFolders") {
+                let _ = a.send("dir", "browse", "GET", "/admin/directories", "", false)
+            }
+            true
+        }
+        "add-root" => {
+            a.library_edit = LibraryEdit { id: id.clone(), mode: "add-root" }
+            a.open_dialog("folder", id)
+            if a.has("libraryFolders") {
+                let _ = a.send("dir", "browse", "GET", "/admin/directories", "", false)
+            }
+            true
+        }
+        "replace-root" => {
+            if (try id.split_once(":")) is .Ok(pair) {
+                a.library_edit = LibraryEdit { id: pair.before.clone(), root_id: pair.after.clone(), mode: "replace-root" }
+                a.open_dialog("folder", pair.before)
+                if a.has("libraryFolders") {
+                    let _ = a.send("dir", "browse", "GET", "/admin/directories", "", false)
+                }
+            }
+            true
+        }
+        "remove-root" => {
+            if (try id.split_once(":")) is .Ok(pair) {
+                let _ = a.send("admin", "remove-root", "DELETE", "/roots/${pair.after}", "", false)
+            }
+            true
+        }
+        "browse-dir" => {
+            a.library_edit.folder_path = id.clone()
+            let _ = a.send("dir", "browse", "GET", "/admin/directories?path=${wire.component(id)}", "", false)
+            true
+        }
+        "confirm-folder" => {
+            let p = a.library_edit.folder_path.trim()
+            if p.is_empty() { a.form_error = "Enter a directory path."; return true }
+            if a.library_edit.mode == "create" {
+                let base = match try p.rsplit_once("/") {
+                    .Ok(pair) => pair.after
+                    .Err(_) => p.clone()
+                }
+                a.library_edit.name = base.clone()
+                a.library_edit.slug = slugify(base)
+                a.open_dialog("library-edit", "")
+            } else if a.library_edit.mode == "add-root" {
+                let lid = a.library_edit.id.clone()
+                let _ = a.send("admin", "add-root", "POST", "/libraries/$lid/roots", "{\"path\":${wire.quote(p)}}", false)
+            } else if a.library_edit.mode == "replace-root" {
+                let lid = a.library_edit.id.clone()
+                let rid = a.library_edit.root_id.clone()
+                let _ = a.send("admin", "replace-root", "POST", "/libraries/$lid/roots", "{\"path\":${wire.quote(p)},\"replacesRootId\":${wire.quote(rid)}}", false)
+            }
+            true
+        }
+        "edit-library" => {
+            let lib = find_by_id(a.data("admin_libraries"), id)
+            a.library_edit = LibraryEdit {
+                id: id.clone()
+                name: wire.text(lib, "name")
+                slug: wire.text(lib, "slug")
+                slug_manual: true
+                kind: wire.text(lib, "kind")
+                enabled: wire.flag(lib, "isEnabled")
+            }
+            a.open_dialog("library-edit", id)
+            true
+        }
+        "disable-library" => {
+            let _ = a.send("admin", "toggle-lib", "PATCH", "/libraries/$id", "{\"isEnabled\":false}", false)
+            true
+        }
+        "enable-library" => {
+            let _ = a.send("admin", "toggle-lib", "PATCH", "/libraries/$id", "{\"isEnabled\":true}", false)
+            true
+        }
+        "delete-library-confirm" => {
+            let _ = a.send("admin", "delete-lib", "DELETE", "/libraries/$id", "", false)
+            true
+        }
+        "scan-library" => {
+            let _ = a.send("scan", id.clone(), "POST", "/scans", "{\"libraryId\":${wire.quote(id)},\"mode\":\"full\"}", false)
+            true
+        }
+        "remove-tmdb" => {
+            let _ = a.send("admin", "metadata", "PUT", "/admin/metadata-settings", "{\"tmdbApiKey\":null}", false)
+            true
+        }
+        "new-user" => {
+            a.user_edit = UserEdit {}
+            a.open_dialog("user", "")
+            true
+        }
+        "edit-user" => {
+            let u = find_by_id(a.data("admin_users"), id)
+            let access = wire.field(u, "libraryAccess")
+            let ids: Vec<str> = []
+            for el in wire.elements(wire.field(access, "libraryIds")) {
+                let clean_el = (el.strip_prefix("\"") ?? el.clone()).strip_suffix("\"") ?? el.clone()
+                ids.push(clean_el)
+            }
+            a.user_edit = UserEdit {
+                id: id.clone()
+                username: wire.text(u, "username")
+                display_name: wire.text(u, "displayName")
+                role: wire.text(u, "role")
+                scope: { let sc = wire.text(access, "scope"); if sc.is_empty() { "all" } else { sc } }
+                library_ids: move ids
+                can_download: wire.flag(u, "canDownload")
+                is_active: wire.flag(u, "isActive")
+            }
+            a.open_dialog("user", id)
+            true
+        }
+        "toggle-user-lib" => {
+            if a.user_edit.library_ids.contains(id) {
+                a.user_edit.library_ids.retain(|x| x != id)
+            } else {
+                a.user_edit.library_ids.push(id.clone())
+            }
+            true
+        }
+        "refresh-health" => {
+            a.force_get("admin_health", "/admin/health")
+            true
+        }
+        "refresh-jobs" => {
+            a.force_get("admin_jobs", "/admin/jobs?limit=100")
+            true
+        }
+        "job-filter" => {
+            a.job_filter = id.clone()
+            true
+        }
+        "toggle-run" => {
+            if a.expanded_runs.contains(id) { a.expanded_runs.retain(|x| x != id) }
+            else { a.expanded_runs.push(id.clone()) }
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn slugify(name: str) -> str {
+    let out = ""
+    let lower = std.text.ascii_lower_str(name)
+    let dash = false
+    for i in 0..lower.len() {
+        let c = lower.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            out.push_char(std.text.Char(c.to_u32()))
+            dash = false
+        } else if !out.is_empty() && !dash {
+            out.push("-")
+            dash = true
+        }
+    }
+    while out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+pub fn submit_admin_form(mut a: App, form: str) -> bool {
+    match form {
+        "library-edit" => {
+            let le = a.library_edit
+            if le.id.is_empty() {
+                let body = if a.has("libraryFolders") {
+                    "{\"name\":${wire.quote(le.name.trim())},\"slug\":${wire.quote(le.slug.trim())},\"kind\":${wire.quote(le.kind)},\"root\":{\"path\":${wire.quote(le.folder_path.trim())}}}"
+                } else {
+                    "{\"name\":${wire.quote(le.name.trim())},\"slug\":${wire.quote(le.slug.trim())},\"kind\":${wire.quote(le.kind)}}"
+                }
+                let _ = a.send("admin", "create-lib", "POST", "/libraries", body, false)
+            } else {
+                let body = "{\"name\":${wire.quote(le.name.trim())},\"slug\":${wire.quote(le.slug.trim())},\"kind\":${wire.quote(le.kind)},\"isEnabled\":${le.enabled}}"
+                let _ = a.send("admin", "save-lib", "PATCH", "/libraries/${le.id}", body, false)
+            }
+            true
+        }
+        "metadata" => {
+            let key = a.field("tmdb_key").trim()
+            let _ = a.send("admin", "metadata", "PUT", "/admin/metadata-settings", "{\"tmdbApiKey\":${wire.quote(key)}}", false)
+            true
+        }
+        "user" => {
+            let ue = a.user_edit
+            let lib_json: Vec<str> = []
+            for lid in ue.library_ids { lib_json.push(wire.quote(lid)) }
+            let access = if ue.role == "admin" || ue.scope == "all" {
+                "{\"scope\":\"all\"}"
+            } else {
+                "{\"scope\":\"selected\",\"libraryIds\":[${std.text.join(lib_json,",")}]}"
+            }
+            if ue.id.is_empty() {
+                let dn = if ue.display_name.trim().is_empty() { ue.username.trim() } else { ue.display_name.trim() }
+                let body = """
+                {"username":${wire.quote(ue.username.trim())},"displayName":${wire.quote(dn)},"password":${wire.quote(ue.password)},"role":${wire.quote(ue.role)},"libraryAccess":$access,"canDownload":${ue.can_download}}
+                """
+                let _ = a.send("admin", "save-user", "POST", "/users", body, false)
+            } else {
+                let pw_part = if ue.password.is_empty() { "" } else { ",\"password\":${wire.quote(ue.password)}" }
+                let body = """
+                {"displayName":${wire.quote(ue.display_name.trim())},"role":${wire.quote(ue.role)},"libraryAccess":$access,"canDownload":${ue.can_download},"isActive":${ue.is_active}$pw_part}
+                """
+                let _ = a.send("admin", "save-user", "PATCH", "/users/${ue.id}", body, false)
+            }
+            true
+        }
+        _ => false
+    }
 }

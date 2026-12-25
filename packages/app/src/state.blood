@@ -1,98 +1,421 @@
 namespace app
 
+pub struct PendingRequest {
+    id: u32
+    group: str
+    key: str
+    local: bool = false
+}
+
+pub struct ScanRun {
+    library_id: str
+    run_id: str
+    status: str = "running"
+    summary: str = ""
+}
+
+pub struct LibraryEdit {
+    id: str = ""
+    root_id: str = ""
+    mode: str = ""
+    name: str = ""
+    slug: str = ""
+    slug_manual: bool = false
+    kind: str = "movies"
+    enabled: bool = true
+    folder_path: str = ""
+    dir_json: str = ""
+    dir_loading: bool = false
+    dir_error: str = ""
+}
+
+pub struct UserEdit {
+    id: str = ""
+    username: str = ""
+    display_name: str = ""
+    password: str = ""
+    role: str = "user"
+    scope: str = "all"
+    library_ids: Vec<str> = []
+    can_download: bool = true
+    is_active: bool = true
+}
+
+pub struct PrefDraft {
+    loaded: bool = false
+    dirty: bool = false
+    audio: str = ""
+    subtitle: str = ""
+    quality: str = "original"
+}
+
+pub struct EncodingDraft {
+    loaded: bool = false
+    dirty: bool = false
+    enabled: bool = false
+    encoder: str = "cpu"
+    ffmpeg: str = ""
+    gpus: str = ""
+    software_video: bool = true
+    threads: str = ""
+    max_jobs: str = ""
+    gpu_jobs: str = ""
+}
+
+pub struct DownloadDraft {
+    loaded: bool = false
+    dirty: bool = false
+    aggressive: bool = false
+    free_percent: i64 = 10
+    delete_watched: str = "never"
+    remove_unopened: str = "never"
+    streaming_cache: str = "medium"
+}
+
+pub struct MatchState {
+    item_id: str = ""
+    kind: str = ""
+    tab: str = "match"
+    query: str = ""
+    results_json: str = ""
+    selected_id: str = ""
+    orders_json: str = ""
+    selected_order: str = ""
+    scan_run_id: str = ""
+    scan_status: str = ""
+    loading: bool = false
+    error: str = ""
+}
+
+pub struct UpdateState {
+    status: str = "idle"
+    version: str = ""
+    progress: f32 = 0.0
+    automatic: Option<bool> = .None
+    automatic_draft: bool = true
+    automatic_dirty: bool = false
+    release_url: str = ""
+    error: str = ""
+}
+
+pub struct WatchState {
+    client_id: str = ""
+    connected: bool = false
+    reconnecting: bool = false
+    groups_json: str = "[]"
+    active_json: str = ""
+    buffers_json: str = "{}"
+    mode: str = "list"
+    password_group_id: str = ""
+    error: str = ""
+    retry_attempts: u32 = 0u32
+    clock: client.WatchClock = client.WatchClock {}
+}
+
+pub struct PlayerState {
+    id: str = ""
+    title: str = ""
+    subtitle: str = ""
+    item_json: str = ""
+    session_id: str = ""
+    grant: str = ""
+    stream_path: str = ""
+    streams_json: str = "[]"
+    chapters_json: str = "[]"
+    position: f64 = 0.0
+    duration: f64 = 0.0
+    buffered_end: f64 = 0.0
+    volume: f64 = 100.0
+    muted: bool = false
+    paused: bool = false
+    buffering: bool = false
+    seeking: bool = false
+    ended: bool = false
+    blocked: bool = false
+    error: str = ""
+    quality: str = "original"
+    audio_id: str = ""
+    subtitle_id: str = ""
+    audio_output: str = "auto-safe"
+    converted: bool = false
+    show_remaining: bool = false
+    controls_visible: bool = true
+    drawer_open: bool = false
+    drawer_season_id: str = ""
+    seasons_json: str = "[]"
+    episodes_json: str = "[]"
+    episodes_cursor: str = ""
+    settings_open: bool = false
+    quality_menu_open: bool = false
+    info_open: bool = false
+    info_json: str = ""
+    fullscreen: bool = false
+    next_episode_json: str = ""
+    prev_episode_json: str = ""
+    next_dismissed: bool = false
+    track_warning: str = ""
+    track_memory_error: str = ""
+    video_image_id: u32 = 0u32
+    poster_url: str = ""
+    pending_click: bool = false
+}
+
 pub struct App {
     desktop: bool = false
-    navigation_open: bool = false
-    screen: client.Fullscreen = client.Fullscreen {}
-    overlay: bool = false
-    description: str = ""
-    release: Release = Release {}
-    gpu: Upscaling = Upscaling {}
-    downloads: DownloadView = DownloadView {}
-    returning: str = ""
-    login_account: str = ""
-    route_dialog: u32 = 0
-    last_identity: str = ""
-    secure: bool = false
     phase: str = "starting"
-    identity: str = ""
-    user: str = ""
     offline: bool = false
     stale: bool = false
+    secure: bool = false
+    identity: str = ""
+    user: str = ""
     session: str = ""
     saved: str = ""
     server: str = ""
-    form_error: str = ""
-    error: str = ""
-    note: str = ""
-    pending: Vec<Request> = []
-    sequence: u32 = 0
-    cache: client.Cache = client.Cache {}
+    returning: str = ""
+    login_account: str = ""
+    app_version: str = ""
+    mpv_version: str = ""
     path: str = "/"
     previous: str = "/"
-    search: str = ""
     section: str = ""
     library: str = ""
+    search: str = ""
+    navigation_open: bool = false
     menu: str = ""
     menu_id: str = ""
+    choice_open: str = ""
     dialog: str = ""
     dialog_id: str = ""
+    dialog_version: u32 = 0u32
     category: str = "Playback"
-    dialog_version: u32 = 0
+    error: str = ""
+    form_error: str = ""
+    note: str = ""
+    undo_item_id: str = ""
+    failed_visibility_id: str = ""
+    copied_info: bool = false
+    sequence: u32 = 0u32
+    pending: Vec<PendingRequest> = []
+    cache: client.Cache = client.Cache {}
+    cmds: Vec<HostCmd> = []
+    images: ImageBook = ImageBook {}
+    fields: Map<str, str> = Map.new()
+    browse: client.Browse = client.Browse {}
+    listing_key: str = ""
+    listing_cursor: str = ""
     library_filter: str = ""
-    library_offset: u64 = 0
+    library_offset: u64 = 0u64
     library_edit: LibraryEdit = LibraryEdit {}
     user_edit: UserEdit = UserEdit {}
-    saving: AdminEdit = AdminEdit {}
-    scans: Vec<Scan> = []
-    scan_timer: i64 = 0
-    expanded: Vec<str> = []
+    scans: Vec<ScanRun> = []
+    expanded_runs: Vec<str> = []
     job_filter: str = "all"
-    preferences: Draft = Draft {}
-    encoding: Draft = Draft {}
-    metadata: Match = Match {}
-    browse: client.Browse = client.Browse {}
-    listing: str = ""
-    grid: Grid = Grid {}
-    page_more: str = ""
-    recover_items: u64 = 0
-    selection: str = ""
-    undo: str = ""
-    hidden: str = ""
-    failed_visibility: str = ""
-    search_timer: i64 = 0
-    poll: i64 = 0
-    restore_y: i64 = 0
-    input: str = ""
-    watch: Watch = Watch {}
-    player: Player = Player {}
+    preferences: PrefDraft = PrefDraft {}
+    encoding: EncodingDraft = EncodingDraft {}
+    dl_draft: DownloadDraft = DownloadDraft {}
+    downloads_json: str = ""
+    dl_artworks: Map<str, str> = Map.new()
+    match_state: MatchState = MatchState {}
+    updates: UpdateState = UpdateState {}
+    gpu_available: bool = false
+    gpu_enabled: bool = false
+    watch: WatchState = WatchState {}
+    player: PlayerState = PlayerState {}
     speed: client.Throughput = client.Throughput {}
-    revision: u32 = 0
-    focus: str = ""
-    refresh: bool = false
-    render: bool = true
+    now_ms: i64 = 0
 }
 
-pub fn App.admin(a: App) -> bool { wire.text(a.user,"role") == "admin" }
-pub fn App.username(a: App) -> str { wire.text(a.user,"username") }
-pub fn App.name(a: App) -> str { wire.text(a.identity,"displayName") }
-pub fn App.has(a: App, feature: str) -> bool { wire.flag(wire.field(a.identity,"capabilities"),feature) }
-pub fn App.key(a: App) -> str { "${wire.text(a.identity,"serverId")}:${wire.text(a.user,"id")}" }
+pub fn App.new(desktop: bool) -> App {
+    App {
+        desktop
+        app_version: if desktop { wire.DESKTOP_VERSION } else { wire.SERVER_VERSION }
+    }
+}
+
+pub fn App.admin(a: App) -> bool { wire.text(a.user, "role") == "admin" }
+pub fn App.username(a: App) -> str { wire.text(a.user, "username") }
+pub fn App.server_name(a: App) -> str {
+    let n = wire.text(a.identity, "displayName")
+    if n.is_empty() { "Lumen Server" } else { n }
+}
+pub fn App.has(a: App, feature: str) -> bool { wire.flag(wire.field(a.identity, "capabilities"), feature) }
 pub fn App.data(a: App, key: str) -> str { a.cache.read(key) }
 pub fn App.issue(a: App, key: str) -> str { a.cache.error(key) }
+pub fn App.playing(a: App) -> bool { a.path == "/player" && !a.player.id.is_empty() }
 
-priv fn close_menu(mut a: App) {
-    a.menu = ""
-    a.menu_id = ""
+pub fn App.field(a: App, name: str) -> str {
+    a.fields.lookup(name) ?? ""
 }
 
-priv fn open_dialog(mut a: App, name: str, id: str) {
-    close_menu(mut a)
-    a.dialog_version += 1
+pub fn App.set_field(mut a: App, name: str, value: str) {
+    a.fields.insert(name.clone(), value.clone())
+}
+
+pub fn App.emit(mut a: App, move cmd: HostCmd) {
+    a.cmds.push(move cmd)
+}
+
+pub fn App.take_commands(mut a: App) -> Vec<HostCmd> {
+    std.mem.take(mut a.cmds)
+}
+
+pub fn App.waiting(a: App, group: str, key: str) -> bool {
+    a.pending.any(|p| p.group == group && (key.is_empty() || p.key == key))
+}
+
+pub fn App.cancel_group(mut a: App, group: str) {
+    let kept: Vec<PendingRequest> = []
+    for p in a.pending {
+        if p.group == group { a.emit(cmd_cancel(p.id)) }
+        else { kept.push(PendingRequest { id: p.id, group: p.group.clone(), key: p.key.clone(), local: p.local }) }
+    }
+    a.pending = move kept
+}
+
+pub fn App.send(mut a: App, group: str, key: str, method: str, path: str, body: str, keepalive: bool) -> u32 {
+    a.sequence += 1u32
+    let id = a.sequence
+    a.pending.push(PendingRequest { id, group: group.clone(), key: key.clone(), local: false })
+    a.emit(cmd_http(id, method, path, body, keepalive))
+    id
+}
+
+pub fn App.send_local(mut a: App, group: str, key: str, method: str, path: str, body: str) -> u32 {
+    a.sequence += 1u32
+    let id = a.sequence
+    a.pending.push(PendingRequest { id, group: group.clone(), key: key.clone(), local: true })
+    a.emit(cmd_local(id, method, path, body))
+    id
+}
+
+pub fn App.load_get(mut a: App, key: str, path: str) {
+    if a.waiting("load", key) { return }
+    let t = a.cache.time(key)
+    if !a.data(key).is_empty() && (a.now_ms - t) < 30000 { return }
+    let _ = a.send("load", key, "GET", path, "", false)
+}
+
+pub fn App.force_get(mut a: App, key: str, path: str) {
+    if a.waiting("load", key) { return }
+    let _ = a.send("load", key, "GET", path, "", false)
+}
+
+pub fn App.artwork_url(a: App, id: str, width: i64, revision: str) -> str {
+    if id.is_empty() { return "" }
+    let rev = if revision.is_empty() { "" } else { "revision=$revision" }
+    let w = if width > 0 && (a.desktop || a.has("artworkWidths")) { "width=$width" } else { "" }
+    let q = if !rev.is_empty() && !w.is_empty() { "?$rev&$w" }
+        else if !rev.is_empty() { "?$rev" }
+        else if !w.is_empty() { "?$w" }
+        else { "" }
+    if a.desktop { "lumen-artwork://artwork/$id$q" } else { "/api/v1/artwork/$id$q" }
+}
+
+pub fn App.ensure_artwork(mut a: App, url: str) {
+    if url.is_empty() { return }
+    let _ = a.images.ensure(url, mut a.cmds)
+}
+
+pub fn App.close_menus(mut a: App) {
+    a.menu = ""
+    a.menu_id = ""
+    a.choice_open = ""
+}
+
+pub fn App.open_dialog(mut a: App, name: str, id: str) {
+    a.close_menus()
+    a.dialog_version += 1u32
     a.dialog = name.clone()
     a.dialog_id = id.clone()
     a.form_error = ""
-    a.input = ""
 }
 
-priv fn close_dialog(mut a: App) { open_dialog(mut a,"","") }
+pub fn App.close_dialog(mut a: App) {
+    a.open_dialog("", "")
+}
+
+pub fn App.boot(mut a: App) {
+    if a.desktop {
+        let _ = a.send_local("account", "accounts", "GET", "/local/accounts", "")
+        let _ = a.send_local("lan", "lan", "GET", "/local/discover-lan", "")
+        a.emit(cmd_updates("status", ""))
+        a.emit(cmd_downloads("state", ""))
+    } else {
+        let _ = a.send("account", "server", "GET", "/server", "", false)
+    }
+}
+
+pub fn App.set_route(mut a: App, raw_path: str, query: str) {
+    let next = raw_path
+    if next.is_empty() { next = "/" }
+    if next != "/player" && !a.player.id.is_empty() {
+        stop_playback(mut a)
+    }
+    if (next == "/player" && a.player.id.is_empty()) || next == "/settings" {
+        next = "/"
+        a.emit(cmd_navigate("/", true))
+    }
+    if a.path != next { a.previous = a.path.clone() }
+    if a.offline && next != "/player" { next = "/downloads" }
+    a.navigation_open = false
+    a.path = next.clone()
+    let parts = a.path.split("/")
+    a.section = if parts.len() > 1 { parts[1].clone() } else { "" }
+    a.library = if parts.len() > 2 { parts[2].clone() } else { "" }
+    if !query.is_empty() {
+        let q = query.strip_prefix("?") ?? query
+        for pair in q.split("&") {
+            if (try pair.split_once("=")) is .Ok(kv) && kv.before == "q" {
+                a.search = kv.after.clone()
+                a.set_field("search", a.search.clone())
+            }
+        }
+    }
+    a.close_dialog()
+    a.error = ""
+    a.note = ""
+    if a.phase == "ready" {
+        fetch_route_data(mut a)
+    }
+    a.emit(cmd_title("Lumen — ${page_title(a)}"))
+}
+
+pub fn error_message(status: i32, body: str) -> str {
+    let msg = wire.text(body, "message")
+    if !msg.is_empty() { return msg }
+    let err = wire.text(body, "error")
+    if !err.is_empty() { return err }
+    if status == 0 { "Cannot reach the server." }
+    else if status == 401 { "Your session expired. Sign in again." }
+    else if status == 403 { "You do not have permission for this action." }
+    else if status == 404 { "The requested item was not found." }
+    else if status == 429 { "Too many requests. Wait a moment and try again." }
+    else { "Request failed (HTTP $status)." }
+}
+
+pub fn find_by_id(json_array: str, id: str) -> str {
+    for item in wire.elements(json_array) {
+        if wire.text(item, "id") == id { return item.clone() }
+    }
+    ""
+}
+
+pub fn page_title(a: App) -> str {
+    match a.path {
+        "/" => "Home",
+        "/search" => "Search",
+        "/admin" | "/library" => "Libraries",
+        "/admin/users" => "Users",
+        "/admin/health" => "Server health",
+        "/admin/jobs" => "Job log",
+        "/downloads" => "Downloads",
+        "/player" => if a.player.title.is_empty() { "Media player" } else { a.player.title.clone() },
+        _ => {
+            if a.section == "library" {
+                let name = wire.text(find_by_id(a.data("libraries"), a.library), "name")
+                if !name.is_empty() { return name }
+            }
+            "Lumen"
+        }
+    }
+}

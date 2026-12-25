@@ -1,135 +1,226 @@
 namespace app
 
-priv const SHELF_SCROLL:u32 = 13
-
-priv fn measure_shelf(row:js.Value) needs { js.Host } {
-    if !row.str("id").starts_with("shelf-") { return }
-    let controls = row.get("parentElement").query(".shelf-arrows")
-    let left = row.get("scrollLeft").num()
-    let start = left <= 1.0
-    let end = left + row.get("clientWidth").num() >= row.get("scrollWidth").num() - 1.0
-    controls.set("hidden",js.boolean(start && end))
-    controls.get("firstElementChild").set("disabled",js.boolean(start))
-    controls.get("lastElementChild").set("disabled",js.boolean(end))
+pub fn item_route(item: str) -> str {
+    let id = wire.text(item, "id")
+    match wire.text(item, "kind") {
+        "show" => "/show/$id",
+        "season" => "/season/$id",
+        "episode" => "/episode/$id",
+        _ => "/item/$id"
+    }
 }
 
-priv fn measure_shelves() needs { js.Host } {
-    let rows = js.document().call("querySelectorAll",[js.text(".shelf-row")])
-    for i in 0..rows.get("length").int() { measure_shelf(rows.get("$i")) }
+pub fn item_artwork_url(a: App, item: str, width: i64) -> str {
+    let art = wire.field(item, "artwork")
+    let id = wire.text(art, "posterId")
+    if id.is_empty() { id = wire.text(art, "stillId") }
+    if id.is_empty() { id = wire.text(art, "backdropId") }
+    if id.is_empty() { id = wire.text(item, "posterArtworkId") }
+    let rev = wire.text(art, "revision")
+    a.artwork_url(id, width, rev)
 }
 
-priv fn shelf(label: str, name: str, content: str, link_to: Option<str>) -> str {
-    if content.is_empty() { return "" }
-    let open = if link_to is .Some(path) { "<a class='shelf-link' data-nav href='/web${h(path)}'>See all</a>" } else { "" }
-    let backward = symbol_button("Scroll $label back",.ChevronLeft,"shelf-back",name,"icon button-sm")
-    let forward = symbol_button("Scroll $label forward",.ChevronRight,"shelf-forward",name,"icon button-sm")
-    """
-    <section class="shelf" data-key="${h(name)}">
-        <header class="shelf-header"><h2>${h(label)}</h2><div class="shelf-actions">$open<div class="shelf-arrows">$backward$forward</div></div></header>
-        <div class="shelf-row" id="shelf-${h(name)}">$content</div>
-    </section>
-    """
+pub fn item_subtitle(item: str) -> str {
+    let kind = wire.text(item, "kind")
+    if kind == "episode" {
+        let s = wire.integer(item, "seasonNumber")
+        let e = wire.integer(item, "episodeNumber")
+        let show = wire.text(item, "showTitle")
+        if s > 0 && e > 0 {
+            if !show.is_empty() { return "$show · S${s}E${e}" }
+            return "S${s}E${e}"
+        }
+    }
+    let year = wire.integer(item, "year")
+    if year > 0 { return "$year" }
+    let sub = wire.text(item, "subtitle")
+    if !sub.is_empty() { return sub }
+    kind
 }
 
-priv fn tiles(a: App, libraries: str, latest: str) -> str {
-    let html = ""
-    for lib in wire.elements(libraries) {
-        let id = wire.text(lib,"id")
-        if !wire.uuid(id) { continue }
-        let name = wire.text(lib,"name")
-        let url = ""
-        for row in wire.elements(latest) {
-            if wire.text(row,"libraryId") != id { continue }
-            for item in wire.elements(wire.field(row,"items")) {
-                url = artwork(a,item,false,300)
-                if !url.is_empty() { break }
+pub fn progress_ratio(item: str) -> f32 {
+    let ws = wire.field(item, "watchState")
+    if ws.is_empty() { return 0.0 }
+    let dur = client.real(ws, "durationSeconds")
+    let pos = client.real(ws, "positionSeconds")
+    if dur <= 0.0 || pos <= 0.0 { return 0.0 }
+    let r = (pos / dur).to_f32()
+    if r > 1.0 { 1.0 } else if r < 0.0 { 0.0 } else { r }
+}
+
+pub fn draw_media_card(a: App, mut v: ui.View<Msg>, key: str, item: str, width: f32, landscape: bool, allow_hide: bool) {
+    let id = wire.text(item, "id")
+    let title = wire.text(item, "title")
+    let sub = item_subtitle(item)
+    let ratio = progress_ratio(item)
+    let watched = wire.flag(wire.field(item, "watchState"), "completed")
+    let unavailable = wire.text(item, "availability") == "unavailable"
+    let img_h = if landscape { width * 0.5625 } else { width * 1.48 }
+    let img_url = item_artwork_url(a, item, 320)
+    let img = a.images.lookup(img_url)
+    let card_st = v.style(ui.Style {
+        bg: .Some(col_surface())
+        hover_bg: .Some(col_raised())
+        border_w: 1.0
+        border: .Some(col_border_subtle())
+        radius: 10.0
+        pad: ui.Insets.all(8.0)
+        clip_children: true
+    })
+    let t_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    v.col(key, ui.Box { style: card_st, w: .Fixed { pt: width }, h: .Hug, gap: 6.0 }, |mut v| {
+        v.on_click(Msg.Nav(item_route(item)))
+        artwork_box(mut v, "art", width - 16.0, img_h, img, title)
+        if ratio > 0.0 {
+            ui.kit.progress_bar(mut v, "prog", ratio, width - 16.0, .Dark)
+        }
+        v.text("title", title, t_st)
+        if !sub.is_empty() { v.text("sub", sub, m_st) }
+        v.row("meta", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+            if watched { status_pill(mut v, "w", "Watched", .Ok) }
+            if unavailable { status_pill(mut v, "u", "Unavailable", .Warn) }
+            v.space()
+            if allow_hide {
+                btn_sm(mut v, "watch_tog", if watched { "Unwatch" } else { "Watched" }, .Ghost, false, Msg.Action { name: "toggle-watched", id: id.clone() })
+                if a.has("continueWatchingVisibility") {
+                    btn_sm(mut v, "hide", "Hide", .Ghost, false, Msg.Action { name: "hide-cw", id })
+                }
             }
+        })
+    })
+}
+
+priv fn draw_shelf(a: App, mut v: ui.View<Msg>, key: str, title: str, items: Vec<str>, see_all_path: str, landscape: bool, allow_hide: bool) {
+    if items.is_empty() { return }
+    let h_st = st_heading(mut v, 17.0)
+    let card_w = if landscape { 248.0 } else { 172.0 }
+    v.col(key, ui.Box { gap: 10.0 }, |mut v| {
+        v.row("head", ui.Box { align: .Center }, |mut v| {
+            v.text("title", title, h_st)
+            v.space()
+            if !see_all_path.is_empty() {
+                btn_sm(mut v, "all", "See all", .Ghost, false, Msg.Nav(see_all_path.clone()))
+            }
+        })
+        let avail_w = v.vp().w - 280.0
+        let cols_f = if avail_w > card_w { avail_w / (card_w + 14.0) } else { 2.0 }
+        let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 6.0 { 6u64 } else { cols_f.to_u64() }
+        let tracks: Vec<ui.GridTrack> = []
+        for _ in 0..cols { tracks.push(.Fixed { pt: card_w }) }
+        let limit = if items.len() > cols * 2 { cols * 2 } else { items.len() }
+        v.grid("items", ui.Box { gap: 14.0 }, tracks.view_of(), |mut v| {
+            for i in 0..limit {
+                draw_media_card(a, mut v, "c_$i", items[i], card_w, landscape, allow_hide)
+            }
+        })
+    })
+}
+
+pub fn draw_home(a: App, mut v: ui.View<Msg>) {
+    let home = a.data("home")
+    let libs = wire.elements(a.data("libraries"))
+    v.col("home", ui.Box { gap: 24.0 }, |mut v| {
+        page_header(mut v, "hdr", "Home", a.server_name())
+        alert_banner(mut v, "err", a.issue("home"))
+        if home.is_empty() && a.waiting("load", "home") {
+            v.row("loading", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+                ui.kit.spinner(mut v, "sp", 18.0, col_accent())
+                v.text("msg", "Loading your library…", st_muted(mut v))
+            })
+            return
         }
-        html.push("""
-            <article class="media-card" data-key="tile-$id">
-                <a class="media-card-open library-tile" aria-label="Open ${h(name)} library" href="/web/library/$id" data-nav>
-                    <span class="media-card-art">${poster(name,wire.text(lib,"kind"),url)}</span>
-                    <span class="media-card-title">${h(name)}</span>
-                </a>
-            </article>
-        """)
-    }
-    html
+        if libs.is_empty() && !a.waiting("load", "libraries") {
+            let cta = if a.admin() { "Set up a library" } else { "" }
+            empty_state(mut v, "empty", "No libraries yet", "Add media folders to start browsing and watching.", cta, Msg.Nav("/admin"))
+            return
+        }
+        let cw = wire.elements(wire.field(home, "continueWatching"))
+        draw_shelf(a, mut v, "cw", "Continue watching", cw, "", true, true)
+        let next_up = wire.elements(wire.field(home, "nextUp"))
+        draw_shelf(a, mut v, "next", "Watch Next", next_up, "", true, false)
+        let listen = wire.elements(wire.field(home, "continueListening"))
+        draw_shelf(a, mut v, "listen", "Continue listening", listen, "", false, false)
+
+        if !libs.is_empty() {
+            let h_st = st_heading(mut v, 17.0)
+            let card_st = v.style(ui.Style {
+                bg: .Some(col_surface())
+                hover_bg: .Some(col_raised())
+                border_w: 1.0
+                border: .Some(col_border())
+                radius: 10.0
+                pad: ui.Insets.all(14.0)
+            })
+            let b_st = st_bold(mut v)
+            let m_st = st_muted(mut v)
+            v.col("my_media", ui.Box { gap: 10.0 }, |mut v| {
+                v.text("h", "My Media", h_st)
+                v.row("libs", ui.Box { gap: 12.0 }, |mut v| {
+                    for i in 0..libs.len() {
+                        let lib = libs[i]
+                        let lid = wire.text(lib, "id")
+                        let name = wire.text(lib, "name")
+                        let kind = wire.text(lib, "kind")
+                        v.col_ix(i, ui.Box { style: card_st, w: .Fixed { pt: 190.0 }, gap: 4.0 }, |mut v| {
+                            v.on_click(Msg.Nav("/library/$lid"))
+                            v.text("name", name, b_st)
+                            v.text("kind", kind, m_st)
+                        })
+                    }
+                })
+            })
+        }
+
+        let latest = wire.elements(wire.field(home, "latest"))
+        for i in 0..latest.len() {
+            let group = latest[i]
+            let lid = wire.text(group, "libraryId")
+            let name = wire.text(group, "libraryName")
+            let items = wire.elements(wire.field(group, "items"))
+            draw_shelf(a, mut v, "latest_$i", "Latest $name", items, "/library/$lid", false, false)
+        }
+    })
 }
 
-priv fn no_libraries(a: App) -> str {
-    let action_button = if a.admin() { button("Set up a library","navigate",Button {id:"/admin",style:"primary"}) } else { "" }
-    let message = if a.admin() { "Create a library and point it at a folder of movies or shows on the server." } else { "Ask the server administrator to share a library with you." }
-    empty(.Library,"No libraries yet",message,action_button)
-}
-
-priv fn home(a: App) -> str {
-    let data = a.data("home")
-    let error = a.issue("home")
-    let busy = a.waiting("load","home")
-    let notice = if !data.is_empty() && !error.is_empty() {
-        "<p role='status'>Couldn’t refresh Home. ${retry("Try again","home",busy)}</p>"
-    } else { "" }
-    let view = header("Home","",notice)
-    if data.is_empty() {
-        if error.is_empty() { view.push(skeleton()) }
-        else { view.push(failure("Couldn’t load Home",error,"home",busy)) }
-        return view
-    }
-    if wire.integer(data,"libraryCount") == 0 { view.push(no_libraries(a)); return view }
-    let watching = ""
-    for item in wire.elements(wire.field(data,"continueWatching")) {
-        if wire.text(item,"id") != a.hidden { watching.push(card(a,item,"continue")) }
-    }
-    view.push(shelf("Continue watching","watching",watching,.None))
-    view.push(shelf("Watch Next","next",cards(a,wire.field(data,"nextUp"),"next"),.None))
-    view.push(shelf("Continue listening","listening",cards(a,wire.field(data,"continueListening"),"listening"),.None))
-    let recent = wire.field(data,"latest")
-    view.push(shelf("My Media","libraries",tiles(a,wire.field(data,"libraries"),recent),.None))
-    for row in wire.elements(recent) {
-        let id = wire.text(row,"libraryId")
-        if wire.uuid(id) {
-            let label = "Latest ${wire.text(row,"libraryName")}"
-            view.push(shelf(label,id,cards(a,wire.field(row,"items"),"latest"),.Some("/library/$id")))
+pub fn prefetch_home_art(mut a: App, home: str) {
+    for key in ["continueWatching", "nextUp", "continueListening"] {
+        for item in wire.elements(wire.field(home, key)) {
+            a.ensure_artwork(item_artwork_url(a, item, 320))
         }
     }
-    view
-}
-
-priv fn visibility_notice(a: App) -> str {
-    let failed = !a.failed_visibility.is_empty()
-    if a.undo.is_empty() && !failed { return "" }
-    let text = if failed { "<span role='alert'>Couldn’t update Continue watching.</span>" }
-        else { "<span role='status'>Hidden from Continue watching. Progress saved. Resume to bring it back.</span>" }
-    let label = if failed { "Try again" } else { "Undo" }
-    "<div class='toast'>$text<button class='button button-sm' id='visibility' data-act='undo'>$label</button>${icon_button("Dismiss notice",.X,"dismiss","")}</div>"
-}
-
-priv fn visibility(mut a: App, id: str, hide: bool) needs { js.Host } {
-    if !a.has("continueWatchingVisibility") || !wire.uuid(id) { return }
-    let op = if hide { "hide" } else { "restore" }
-    send(mut a,"$op:$id",.Put,"/home/continue-watching","{\"itemId\":${wire.quote(id)},\"hidden\":$hide}")
-}
-
-priv fn visibility_response(mut a: App, r: Request) needs { js.Host } {
-    let pair = r.key.split_once(":") ?? { return }
-    let hide = pair.before == "hide"
-    a.failed_visibility = ""
-    if !r.ok() {
-        a.undo = ""
-        if r.status == 403 || r.status == 404 {
-            cancel(mut a,"load","home")
-            a.cache.reject("home",r.status,"Check that you’re signed in and still have access.",js.now())
-        } else {
-            a.failed_visibility = r.key.clone()
-            a.focus = "visibility"
+    for group in wire.elements(wire.field(home, "latest")) {
+        for item in wire.elements(wire.field(group, "items")) {
+            a.ensure_artwork(item_artwork_url(a, item, 320))
         }
-        return
     }
-    a.hidden = if hide { pair.after.clone() } else { "" }
-    a.undo = a.hidden.clone()
-    if hide { a.focus = "visibility" }
-    cancel(mut a,"load","home")
-    update(mut a,"home","/home")
-    if a.library == pair.after { update(mut a,"detail:${a.library}","/items/${a.library}") }
+}
+
+pub fn handle_home_action(mut a: App, name: str, id: str) -> bool {
+    match name {
+        "hide-cw" => {
+            a.undo_item_id = id.clone()
+            a.failed_visibility_id = ""
+            let _ = a.send("visibility", id.clone(), "PUT", "/home/continue-watching", "{\"itemId\":${wire.quote(id)},\"hidden\":true}", false)
+            a.emit(cmd_timer(TIMER_UNDO_HIDE, 7000u64))
+            true
+        }
+        "undo-cw" => {
+            let target = if id.is_empty() { a.undo_item_id.clone() } else { id }
+            a.undo_item_id = ""
+            a.failed_visibility_id = ""
+            let _ = a.send("visibility", target.clone(), "PUT", "/home/continue-watching", "{\"itemId\":${wire.quote(target)},\"hidden\":false}", false)
+            true
+        }
+        "dismiss-undo" => {
+            a.undo_item_id = ""
+            a.failed_visibility_id = ""
+            true
+        }
+        "toggle-watched" => {
+            let _ = a.send("watch-state", id.clone(), "PUT", "/items/$id/watch-state", "{\"positionSeconds\":0,\"completed\":true}", false)
+            true
+        }
+        _ => false
+    }
 }

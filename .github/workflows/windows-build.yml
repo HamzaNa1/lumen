@@ -27,13 +27,7 @@ jobs:
           path: |
             out/*.exe
             out/*.dll
-            out/harness.wasm
-            out/harness.mjs
             out/probe.js
-            apps/desktop/main/out/installer.mjs
-            apps/desktop/main/out/test-video.mjs
-            out/test-video.wasm
-            apps/desktop/out/
             apps/web/dist/
           if-no-files-found: error
           retention-days: 1

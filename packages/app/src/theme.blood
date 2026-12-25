@@ -1,0 +1,301 @@
+namespace app
+
+pub fn col_bg() -> ui.Color { ui.Color.srgb(11u8, 12u8, 14u8, 1.0) }
+pub fn col_sidebar() -> ui.Color { ui.Color.srgb(15u8, 17u8, 21u8, 1.0) }
+pub fn col_surface() -> ui.Color { ui.Color.srgb(20u8, 22u8, 26u8, 1.0) }
+pub fn col_raised() -> ui.Color { ui.Color.srgb(27u8, 30u8, 36u8, 1.0) }
+pub fn col_hover() -> ui.Color { ui.Color.srgb(35u8, 39u8, 48u8, 1.0) }
+pub fn col_active() -> ui.Color { ui.Color.srgb(44u8, 50u8, 62u8, 1.0) }
+pub fn col_border() -> ui.Color { ui.Color.srgb(42u8, 46u8, 56u8, 1.0) }
+pub fn col_border_subtle() -> ui.Color { ui.Color.srgb(30u8, 33u8, 41u8, 1.0) }
+pub fn col_text() -> ui.Color { ui.Color.srgb(241u8, 243u8, 245u8, 1.0) }
+pub fn col_muted() -> ui.Color { ui.Color.srgb(155u8, 163u8, 176u8, 1.0) }
+pub fn col_faint() -> ui.Color { ui.Color.srgb(108u8, 116u8, 130u8, 1.0) }
+pub fn col_accent() -> ui.Color { ui.Color.srgb(91u8, 141u8, 239u8, 1.0) }
+pub fn col_accent_soft() -> ui.Color { ui.Color.srgb(91u8, 141u8, 239u8, 0.16) }
+pub fn col_ok() -> ui.Color { ui.Color.srgb(52u8, 199u8, 89u8, 1.0) }
+pub fn col_warn() -> ui.Color { ui.Color.srgb(245u8, 166u8, 35u8, 1.0) }
+pub fn col_danger() -> ui.Color { ui.Color.srgb(239u8, 68u8, 68u8, 1.0) }
+pub fn col_danger_soft() -> ui.Color { ui.Color.srgb(239u8, 68u8, 68u8, 0.16) }
+pub fn col_scrim() -> ui.Color { ui.Color.srgb(0u8, 0u8, 0u8, 0.68) }
+pub fn col_hud() -> ui.Color { ui.Color.srgb(10u8, 11u8, 14u8, 0.86) }
+
+pub struct ImageEntry {
+    id: u32
+    url: str
+    image_id: u32 = 0u32
+    requested: bool = false
+}
+
+pub struct ImageBook {
+    next_id: u32 = 1u32
+    entries: Vec<ImageEntry> = []
+}
+
+pub fn ImageBook.lookup(b: ImageBook, url: str) -> ui.ImageId {
+    if url.is_empty() { return ui.ImageId.none() }
+    for e in b.entries {
+        if e.url == url && e.image_id != 0u32 {
+            return ui.ImageId { raw: e.image_id }
+        }
+    }
+    ui.ImageId.none()
+}
+
+pub fn ImageBook.ensure(mut b: ImageBook, url: str, mut cmds: Vec<HostCmd>) -> u32 {
+    if url.is_empty() { return 0u32 }
+    for e in b.entries {
+        if e.url == url { return e.id }
+    }
+    let id = b.next_id
+    b.next_id += 1u32
+    b.entries.push(ImageEntry { id, url: url.clone(), requested: true })
+    cmds.push(cmd_load_image(id, url))
+    id
+}
+
+pub fn ImageBook.set_ready(mut b: ImageBook, id: u32, image_id: u32) {
+    for i in 0..b.entries.len() {
+        if b.entries[i].id == id {
+            b.entries[i].image_id = image_id
+            return
+        }
+    }
+}
+
+pub fn ImageBook.clear(mut b: ImageBook) {
+    b.entries.clear()
+}
+
+pub fn st_heading(mut v: ui.View<Msg>, size: f32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
+}
+
+pub fn st_body(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(col_text()) })
+}
+
+pub fn st_bold(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
+}
+
+pub fn st_muted(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_muted()) })
+}
+
+pub fn st_faint(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_faint()) })
+}
+
+pub fn st_mono(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(col_muted()) })
+}
+
+pub fn st_card(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col_surface())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 10.0
+        pad: ui.Insets.all(16.0)
+        clip_children: true
+    })
+}
+
+pub fn st_field(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col_bg())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        color: .Some(col_text())
+        font: ui.Font.sized(13.5, ui.FACE_REGULAR)
+    })
+}
+
+priv fn draw_disabled_btn(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, sm: bool) {
+    let bg = match kind {
+        .Primary => ui.Color.srgb(220u8, 45u8, 38u8, 1.0)
+        .Danger => col_danger()
+        .Secondary => col_raised()
+        _ => ui.Color.clear()
+    }
+    let border: Option<ui.Color> = match kind {
+        .Secondary => .Some(col_border())
+        _ => .None
+    }
+    let h: f32 = if sm { 28.0 } else { 36.0 }
+    let pad = if sm { ui.Insets.xy(10.0, 4.0) } else { ui.Insets.xy(14.0, 8.0) }
+    let font_pt: f32 = if sm { 12.5 } else { 13.5 }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(font_pt, ui.FACE_MEDIUM, .Center)
+        bg: .Some(bg)
+        color: .Some(col_text())
+        border_w: if border.is_some() { 1.0 } else { 0.0 }
+        border
+        radius: 6.0
+        pad
+        opacity: 0.45
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: h }, st, Msg.Noop)
+    v.describe(ui.DISABLED, "")
+}
+
+pub fn btn_primary(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, .Primary, false); return }
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Primary, size: .Md, disabled: false }, .Dark, move msg)
+}
+
+pub fn btn_secondary(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, .Secondary, false); return }
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Secondary, size: .Md, disabled: false }, .Dark, move msg)
+}
+
+pub fn btn_ghost(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, .Ghost, false); return }
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Ghost, size: .Md, disabled: false }, .Dark, move msg)
+}
+
+pub fn btn_danger(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, .Danger, false); return }
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Danger, size: .Md, disabled: false }, .Dark, move msg)
+}
+
+pub fn btn_sm(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, disabled: bool, move msg: Msg) {
+    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, kind, true); return }
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, size: .Sm, disabled: false }, .Dark, move msg)
+}
+
+pub fn text_input(mut v: ui.View<Msg>, key: str, label: str, value: str, field_name: str) {
+    let f_st = st_field(mut v)
+    let l_st = st_muted(mut v)
+    v.col(key, ui.Box { gap: 5.0 }, |mut v| {
+        v.text("label", label, l_st)
+        v.field("input", label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: f_st }, |move next| {
+            Msg.FieldChanged { name: field_name.clone(), value: next }
+        })
+    })
+}
+
+pub fn alert_banner(mut v: ui.View<Msg>, key: str, message: str) {
+    if message.is_empty() { return }
+    let box_st = v.style(ui.Style {
+        bg: .Some(col_danger_soft())
+        border_w: 1.0
+        border: .Some(col_danger())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let txt_st = v.style(ui.Style { color: .Some(col_text()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    v.row(key, ui.Box { style: box_st, align: .Center, gap: 8.0 }, |mut v| {
+        v.text("msg", message, txt_st)
+    })
+}
+
+pub fn info_banner(mut v: ui.View<Msg>, key: str, message: str) {
+    if message.is_empty() { return }
+    let box_st = v.style(ui.Style {
+        bg: .Some(col_accent_soft())
+        border_w: 1.0
+        border: .Some(col_accent())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let txt_st = st_body(mut v)
+    v.row(key, ui.Box { style: box_st, align: .Center, gap: 8.0 }, |mut v| {
+        v.text("msg", message, txt_st)
+    })
+}
+
+pub fn empty_state(mut v: ui.View<Msg>, key: str, title: str, detail: str, cta_label: str, move cta_msg: Msg) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(col_surface())
+        border_w: 1.0
+        border: .Some(col_border_subtle())
+        radius: 12.0
+        pad: ui.Insets.all(32.0)
+    })
+    let h_st = st_heading(mut v, 17.0)
+    let m_st = st_muted(mut v)
+    v.col(key, ui.Box { style: box_st, align: .Center, gap: 10.0 }, |mut v| {
+        v.text("title", title, h_st)
+        if !detail.is_empty() { v.text("detail", detail, m_st) }
+        if !cta_label.is_empty() { btn_primary(mut v, "cta", cta_label, false, move cta_msg) }
+    })
+}
+
+pub fn page_header(mut v: ui.View<Msg>, key: str, title: str, subtitle: str) {
+    let h_st = st_heading(mut v, 24.0)
+    let m_st = st_muted(mut v)
+    v.col(key, ui.Box { gap: 4.0 }, |mut v| {
+        v.text("title", title, h_st)
+        if !subtitle.is_empty() { v.text("sub", subtitle, m_st) }
+    })
+}
+
+pub fn status_pill(mut v: ui.View<Msg>, key: str, label: str, tone: ui.kit.BadgeTone) {
+    ui.kit.badge(mut v, key, label, tone, .Dark)
+}
+
+pub linear struct ModalGuard {
+    root: ui.Group
+    center: ui.Group
+    panel: ui.Group
+}
+
+pub fn open_modal(mut v: ui.View<Msg>, key: str, title: str, width: f32) -> ModalGuard {
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim()) })
+    let root = v.open_stack(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill })
+    let back_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.rect("backdrop", ui.Box { style: back_st, w: .Fill, h: .Fill })
+    v.on_click(Msg.CloseDialog)
+    v.decorative()
+    let center = v.open_col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center })
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(col_surface())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 12.0
+        pad: ui.Insets.all(20.0)
+    })
+    let h_st = st_heading(mut v, 17.0)
+    let panel = v.open_col("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, max_h: 640.0, h: .Hug, gap: 14.0 })
+    v.describe_dialog()
+    v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+    v.row("head", ui.Box { w: .Fill, align: .Center }, |mut v| {
+        v.text("title", title, h_st)
+        v.space()
+        btn_sm(mut v, "close", "Close", .Ghost, false, Msg.CloseDialog)
+    })
+    ModalGuard { root: move root, center: move center, panel: move panel }
+}
+
+pub fn close_modal(mut v: ui.View<Msg>, move g: ModalGuard) {
+    let ModalGuard { root, center, panel } = move g
+    v.end(move panel)
+    v.end(move center)
+    v.end(move root)
+}
+
+pub fn artwork_box(mut v: ui.View<Msg>, key: str, w: f32, h: f32, img: ui.ImageId, fallback: str) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(col_raised())
+        border_w: 1.0
+        border: .Some(col_border_subtle())
+        radius: 8.0
+        clip_children: true
+    })
+    let f_st = st_muted(mut v)
+    v.stack(key, ui.Box { style: box_st, w: .Fixed { pt: w }, h: .Fixed { pt: h } }, |mut v| {
+        if !img.is_none() {
+            v.image("img", ui.Size { w, h }, img)
+        } else {
+            v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(8.0) }, |mut v| {
+                v.text("label", fallback, f_st)
+            })
+        }
+    })
+}

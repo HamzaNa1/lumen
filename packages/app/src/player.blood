@@ -1,0 +1,541 @@
+namespace app
+
+pub fn start_playback(mut a: App, item_id: str, item_json: str, start_sec: f64, paused: bool) {
+    let title = wire.text(item_json, "title")
+    let sub = item_subtitle(item_json)
+    let poster = item_artwork_url(a, item_json, 640)
+    a.ensure_artwork(poster.clone())
+    a.player = PlayerState {
+        id: item_id.clone()
+        title: if title.is_empty() { "Playing" } else { title.clone() }
+        subtitle: sub
+        item_json: item_json.clone()
+        position: start_sec
+        paused
+        buffering: true
+        controls_visible: true
+        poster_url: poster
+    }
+    a.previous = a.path.clone()
+    a.path = "/player"
+    a.section = "player"
+    a.close_dialog()
+    a.close_menus()
+    a.emit(cmd_navigate("/player", false))
+    a.emit(cmd_title("Lumen — ${a.player.title}"))
+    if a.desktop {
+        let body = "{\"itemId\":${wire.quote(item_id)},\"startSeconds\":$start_sec,\"title\":${wire.quote(a.player.title)},\"paused\":$paused}"
+        a.emit(cmd_desktop_player("start", body))
+    } else {
+        let body = "{\"itemId\":${wire.quote(item_id)},\"mediaAvailability\":\"available\"}"
+        let _ = a.send("player", "open", "POST", "/playback/sessions", body, false)
+    }
+    if a.has("adjacentEpisodes") && !a.offline {
+        let _ = a.send("player", "adjacent", "GET", "/items/$item_id/adjacent-episodes", "", false)
+    }
+    let show_id = wire.text(item_json, "showId")
+    if !show_id.is_empty() && !a.offline {
+        let _ = a.send("player", "seasons", "GET", "/items/$show_id/children?limit=100", "", false)
+    }
+}
+
+pub fn stop_playback(mut a: App) {
+    if a.player.id.is_empty() { return }
+    let sid = a.player.session_id.clone()
+    let iid = a.player.id.clone()
+    let pos = a.player.position
+    let dur = a.player.duration
+    if a.desktop {
+        a.emit(cmd_desktop_player("stop", "{}"))
+    } else {
+        a.emit(cmd_web_media("stop", "{}"))
+        if !sid.is_empty() {
+            if a.has("playbackFinish") {
+                let body = "{\"itemId\":${wire.quote(iid)},\"positionSeconds\":$pos,\"durationSeconds\":$dur}"
+                let _ = a.send("player", "finish", "POST", "/playback/sessions/$sid/finish", body, true)
+            } else {
+                let _ = a.send("player", "close", "DELETE", "/playback/sessions/$sid", "", true)
+            }
+        }
+    }
+    a.emit(cmd_clear_timer(TIMER_PLAYER_TICK))
+    a.emit(cmd_clear_timer(TIMER_CONTROLS_HIDE))
+    a.player = PlayerState {}
+}
+
+pub fn draw_player(a: App, mut v: ui.View<Msg>) {
+    let p = a.player
+    let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+    let hud_st = v.style(ui.Style { overlay: true, bg: .Some(col_hud()), pad: ui.Insets.xy(18.0, 12.0) })
+    let title_st = st_heading(mut v, 16.0)
+    let m_st = st_muted(mut v)
+    let vp = v.vp()
+
+    v.stack("player_root", ui.Box { style: black, w: .Fill, h: .Fill }, |mut v| {
+        // Player keyboard shortcuts
+        v.key(.Space, ui.Mods {}, Msg.PlayerKey("space"))
+        v.key(.Left, ui.Mods {}, Msg.PlayerKey("left"))
+        v.key(.Right, ui.Mods {}, Msg.PlayerKey("right"))
+        v.key(.Up, ui.Mods {}, Msg.PlayerKey("up"))
+        v.key(.Down, ui.Mods {}, Msg.PlayerKey("down"))
+        v.key(.Home, ui.Mods {}, Msg.PlayerKey("home"))
+        v.key(.End, ui.Mods {}, Msg.PlayerKey("end"))
+        v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
+        v.key(.Char { ch: 109u32 }, ui.Mods {}, Msg.PlayerKey("m"))
+        v.key(.Char { ch: 102u32 }, ui.Mods {}, Msg.PlayerKey("f"))
+        v.key(.Char { ch: 46u32 }, ui.Mods {}, Msg.PlayerKey("."))
+        v.key(.Char { ch: 44u32 }, ui.Mods {}, Msg.PlayerKey(","))
+
+        // Base video layer: native MPV texture on desktop, DOM <video> surface portal on web
+        if a.desktop {
+            if p.video_image_id != 0u32 {
+                v.image("video_tex", ui.Size { w: vp.w, h: vp.h }, ui.ImageId { raw: p.video_image_id })
+            } else {
+                let poster = a.images.lookup(p.poster_url)
+                if !poster.is_none() {
+                    v.image("video_poster", ui.Size { w: vp.w, h: vp.h }, poster)
+                }
+            }
+        } else {
+            v.surface("video_portal", VIDEO_SURFACE_SLOT, .Fill, .Fill)
+        }
+
+        // Click target on video area
+        let hit_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("video_hit", ui.Box { style: hit_st, w: .Fill, h: .Fill })
+        v.on_click(Msg.PlayerClickSurface)
+
+        // Overlay HUD chrome
+        v.col("hud", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            // Top bar
+            if p.controls_visible || p.paused || p.settings_open || p.drawer_open || !p.error.is_empty() {
+                v.row("top_bar", ui.Box { style: hud_st, align: .Center, gap: 12.0 }, |mut v| {
+                    btn_sm(mut v, "back", "← Back", .Ghost, false, Msg.Action { name: "player-back", id: "" })
+                    v.col("titles", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                        v.text("t", p.title, title_st)
+                        if !p.subtitle.is_empty() { v.text("s", p.subtitle, m_st) }
+                    })
+                    if !wire.elements(p.seasons_json).is_empty() {
+                        btn_sm(mut v, "episodes", "Episodes", .Secondary, false, Msg.Action { name: "player-drawer", id: "" })
+                    }
+                    if a.has("watchGroups") && !a.offline {
+                        btn_sm(mut v, "wg", if in_watch_group(a) { "Watch group (Active)" } else { "Watch group" },
+                            if in_watch_group(a) { .Primary } else { .Secondary }, false,
+                            Msg.OpenMenu { name: "groups", id: "" })
+                    }
+                })
+            }
+
+            // Center state (error / blocked / buffering)
+            v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }, |mut v| {
+                if !p.error.is_empty() {
+                    let err_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_surface()), border_w: 1.0, border: .Some(col_danger()), radius: 10.0, pad: ui.Insets.all(20.0) })
+                    v.col("err_card", ui.Box { style: err_st, align: .Center, gap: 10.0 }, |mut v| {
+                        v.text("eh", "Playback error", title_st)
+                        v.text("em", p.error, m_st)
+                        btn_primary(mut v, "retry", "Try again", false, Msg.Action { name: "player-retry", id: "" })
+                    })
+                } else if p.blocked {
+                    let blk_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_surface()), radius: 10.0, pad: ui.Insets.all(20.0) })
+                    v.col("blocked_card", ui.Box { style: blk_st, align: .Center, gap: 10.0 }, |mut v| {
+                        v.text("bh", "Playback paused by browser", title_st)
+                        btn_primary(mut v, "resume", "Play", false, Msg.Action { name: "player-play-pause", id: "" })
+                    })
+                } else if p.buffering {
+                    ui.kit.spinner(mut v, "buf_spin", 28.0, col_accent())
+                }
+            })
+
+            // Up Next card (last 15s when >= 80% watched)
+            if !p.next_episode_json.is_empty() && !p.next_dismissed && p.duration > 30.0 && (p.duration - p.position) <= 15.0 && (p.position / p.duration) >= 0.8 {
+                let up_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_surface()), border_w: 1.0, border: .Some(col_border()), radius: 10.0, pad: ui.Insets.all(14.0) })
+                let nt = wire.text(p.next_episode_json, "title")
+                let nid = wire.text(p.next_episode_json, "id")
+                v.row("up_next_row", ui.Box { justify: .End, pad: ui.Insets.xy(18.0, 8.0) }, |mut v| {
+                    v.col("up_next", ui.Box { style: up_st, w: .Fixed { pt: 300.0 }, gap: 8.0 }, |mut v| {
+                        v.text("uh", "Up next", m_st)
+                        v.text("ut", nt, title_st)
+                        v.row("ua", ui.Box { gap: 8.0 }, |mut v| {
+                            btn_primary(mut v, "play_next", "Play now", false, Msg.Action { name: "player-episode", id: nid })
+                            btn_ghost(mut v, "cancel_next", "Cancel", false, Msg.Action { name: "player-cancel-next", id: "" })
+                        })
+                    })
+                })
+            }
+
+            // Bottom transport console
+            if p.controls_visible || p.paused || p.settings_open || p.drawer_open {
+                let slider_w = if vp.w > 120.0 { vp.w - 72.0 } else { 320.0 }
+                let max_t = if p.duration > 0.0 { p.duration.to_f32() } else { 1.0 }
+                v.col("console", ui.Box { style: hud_st, gap: 10.0 }, |mut v| {
+                    ui.kit.slider(mut v, "timeline", "Playback timeline", p.position.to_f32(),
+                        ui.kit.SliderSpec { min: 0.0, max: max_t, step: 1.0, width: slider_w }, .Dark,
+                        |sec| Msg.PlayerSeek(sec))
+                    v.row("controls", ui.Box { align: .Center, gap: 10.0 }, |mut v| {
+                        let prev_id = wire.text(p.prev_episode_json, "id")
+                        let next_id = wire.text(p.next_episode_json, "id")
+                        if !prev_id.is_empty() {
+                            btn_sm(mut v, "prev_ep", "⏮", .Ghost, false, Msg.Action { name: "player-episode", id: prev_id })
+                        }
+                        btn_sm(mut v, "play_pause", if p.paused { "▶ Play" } else { "⏸ Pause" }, .Primary, false,
+                            Msg.Action { name: "player-play-pause", id: "" })
+                        if !next_id.is_empty() {
+                            btn_sm(mut v, "next_ep", "⏭", .Ghost, false, Msg.Action { name: "player-episode", id: next_id })
+                        }
+                        let right_time = if p.show_remaining && p.duration > p.position {
+                            "-${client.clock((p.duration - p.position).to_i64())}"
+                        } else {
+                            client.clock(p.duration.to_i64())
+                        }
+                        btn_sm(mut v, "time", "${client.clock(p.position.to_i64())} / $right_time", .Ghost, false,
+                            Msg.Action { name: "player-toggle-time", id: "" })
+                        v.space()
+                        btn_sm(mut v, "mute", if p.muted || p.volume <= 0.0 { "🔇" } else { "🔊" }, .Ghost, false,
+                            Msg.Action { name: "player-mute", id: "" })
+                        ui.kit.slider(mut v, "volume", "Volume", if p.muted { 0.0 } else { p.volume.to_f32() },
+                            ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 1.0, width: 96.0 }, .Dark,
+                            |vol| Msg.PlayerVolume(vol))
+                        btn_sm(mut v, "cfg", "Settings", if p.settings_open { .Primary } else { .Secondary }, false,
+                            Msg.Action { name: "player-settings", id: "" })
+                        btn_sm(mut v, "fs", if p.fullscreen { "Exit Fullscreen" } else { "Fullscreen" }, .Ghost, false,
+                            Msg.Action { name: "player-fullscreen", id: "" })
+                    })
+                })
+            }
+        })
+
+        // Floating overlays inside player: Settings popover, Playback Info, Episodes drawer, Watch panel
+        if p.settings_open {
+            draw_player_settings_popover(a, mut v)
+        }
+        if p.info_open {
+            draw_playback_info_overlay(a, mut v)
+        }
+        if p.drawer_open {
+            draw_episodes_drawer(a, mut v)
+        }
+        if a.menu == "groups" {
+            v.row("wg_pos", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { top: 56.0, right: 16.0, left: 0.0, bottom: 0.0 } }, |mut v| {
+                draw_watch_panel(a, mut v)
+            })
+        }
+    })
+}
+
+priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
+    let p = a.player
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(col_surface())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 10.0
+        pad: ui.Insets.all(14.0)
+    })
+    let m_st = st_muted(mut v)
+    v.col("pset_pos", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { top: 0.0, left: 0.0, right: 18.0, bottom: 96.0 } }, |mut v| {
+        v.col("pset", ui.Box { style: panel_st, w: .Fixed { pt: 320.0 }, gap: 10.0 }, |mut v| {
+            if p.quality_menu_open {
+                v.row("qh", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+                    btn_sm(mut v, "qback", "←", .Ghost, false, Msg.Action { name: "player-quality-close", id: "" })
+                    v.text("t", "Video quality", st_heading(mut v, 15.0))
+                })
+                let quals: [str; 5] = ["auto", "original", "1080p", "720p", "480p"]
+                let qlabels: [str; 5] = ["Auto", "Original", "1080p", "720p", "480p"]
+                for i in 0..quals.len() {
+                    let q = quals[i].clone()
+                    btn_sm(mut v, "q_$i", qlabels[i], if p.quality == q { .Primary } else { .Ghost }, false,
+                        Msg.Action { name: "player-quality", id: q })
+                }
+            } else {
+                v.text("h", "Playback settings", st_heading(mut v, 15.0))
+                if !p.track_warning.is_empty() { alert_banner(mut v, "tw", p.track_warning) }
+                v.row("qrow", ui.Box { align: .Center }, |mut v| {
+                    v.text("ql", "Quality", m_st)
+                    v.space()
+                    btn_sm(mut v, "qbtn", "${p.quality} ›", .Secondary, false, Msg.Action { name: "player-quality-open", id: "" })
+                })
+                let streams = wire.elements(p.streams_json)
+                let aud_ids: Vec<str> = []
+                let aud_labels: Vec<str> = []
+                let sub_ids: Vec<str> = [""]
+                let sub_labels: Vec<str> = ["Off"]
+                for s in streams {
+                    let k = wire.text(s, "kind")
+                    let sid = wire.text(s, "id")
+                    let lbl = wire.text(s, "title")
+                    if lbl.is_empty() { lbl = wire.text(s, "language") }
+                    if lbl.is_empty() { lbl = "Track $sid" }
+                    if k == "audio" { aud_ids.push(sid); aud_labels.push(lbl) }
+                    else if k == "subtitle" { sub_ids.push(sid); sub_labels.push(lbl) }
+                }
+                if !aud_labels.is_empty() {
+                    let aix: Option<u64> = aud_ids.find_index(|x| x == p.audio_id)
+                    v.col("ac", ui.Box { gap: 4.0 }, |mut v| {
+                        v.text("al", "Audio track", m_st)
+                        ui.kit.select(mut v, "aud", "Audio track", aud_labels.view_of(), aix, a.choice_open == "pl_audio", .Dark,
+                            Msg.OpenMenu { name: "choice", id: "pl_audio" },
+                            |ix| Msg.SelectChoice { name: "pl_audio", value: aud_ids[ix].clone() })
+                    })
+                }
+                if sub_labels.len() > 1 {
+                    let six: Option<u64> = sub_ids.find_index(|x| x == p.subtitle_id)
+                    v.col("sc", ui.Box { gap: 4.0 }, |mut v| {
+                        v.text("sl", "Subtitles", m_st)
+                        ui.kit.select(mut v, "sub", "Subtitles", sub_labels.view_of(), six, a.choice_open == "pl_sub", .Dark,
+                            Msg.OpenMenu { name: "choice", id: "pl_sub" },
+                            |ix| Msg.SelectChoice { name: "pl_sub", value: sub_ids[ix].clone() })
+                    })
+                }
+                if a.desktop {
+                    let outs: [str; 3] = ["auto-safe", "stereo", "auto"]
+                    let olabels: [str; 3] = ["Automatic", "Stereo", "Surround"]
+                    let oix: Option<u64> = match p.audio_output { "stereo" => .Some(1u64), "auto" => .Some(2u64), _ => .Some(0u64) }
+                    v.col("oc", ui.Box { gap: 4.0 }, |mut v| {
+                        v.text("ol", "Audio output", m_st)
+                        ui.kit.select(mut v, "out", "Audio output", olabels, oix, a.choice_open == "pl_out", .Dark,
+                            Msg.OpenMenu { name: "choice", id: "pl_out" },
+                            |ix| Msg.SelectChoice { name: "pl_out", value: outs[ix].clone() })
+                    })
+                }
+                ui.kit.divider_h(mut v, "d", .Dark)
+                ui.kit.switch(mut v, "info_tog", "Playback info", p.info_open, Msg.Action { name: "player-toggle-info", id: "" }, .Dark)
+            }
+        })
+    })
+}
+
+priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) {
+    let p = a.player
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(col_hud())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 10.0
+        pad: ui.Insets.all(14.0)
+    })
+    let m_st = st_mono(mut v)
+    v.col("pinfo_pos", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, pad: ui.Insets { top: 64.0, left: 18.0, right: 0.0, bottom: 0.0 } }, |mut v| {
+        v.col("pinfo", ui.Box { style: panel_st, w: .Fixed { pt: 360.0 }, gap: 6.0 }, |mut v| {
+            v.row("h", ui.Box { align: .Center }, |mut v| {
+                v.text("t", "Playback info", st_heading(mut v, 14.0))
+                v.space()
+                btn_sm(mut v, "cp", if a.copied_info { "Copied" } else { "Copy" }, .Ghost, false, Msg.Action { name: "player-copy-info", id: "" })
+                btn_sm(mut v, "cl", "Close", .Ghost, false, Msg.Action { name: "player-toggle-info", id: "" })
+            })
+            v.text("l1", "Player: ${if a.desktop { "MPV (Native Blood UI)" } else { "Web Media Element" }}", m_st)
+            v.text("l2", "Method: ${if p.converted { "Converted" } else { "Direct play" }} · Quality: ${p.quality}", m_st)
+            v.text("l3", "Position: ${client.clock(p.position.to_i64())} / ${client.clock(p.duration.to_i64())}", m_st)
+            v.text("l4", "Buffered ahead: ${if p.buffered_end > p.position { "${(p.buffered_end - p.position).round().to_i64()}s" } else { "0s" }}", m_st)
+            if !p.session_id.is_empty() { v.text("l5", "Session: ${p.session_id}", m_st) }
+            if !p.info_json.is_empty() {
+                let dec = wire.text(p.info_json, "decoder")
+                if !dec.is_empty() { v.text("l6", "Decoder: $dec", m_st) }
+            }
+        })
+    })
+}
+
+priv fn draw_episodes_drawer_body(a: App, mut v: ui.View<Msg>) {
+    let p = a.player
+    let seasons = wire.elements(p.seasons_json)
+    let episodes = wire.elements(p.episodes_json)
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    v.row("dh", ui.Box { align: .Center }, |mut v| {
+        v.text("t", "Episodes", st_heading(mut v, 17.0))
+        v.space()
+        btn_sm(mut v, "cl", "Close", .Ghost, false, Msg.Action { name: "player-drawer", id: "" })
+    })
+    if !seasons.is_empty() {
+        let slabels: Vec<str> = []
+        let sids: Vec<str> = []
+        for s in seasons {
+            sids.push(wire.text(s, "id"))
+            slabels.push(wire.text(s, "title"))
+        }
+        let six = sids.find_index(|x| x == p.drawer_season_id) ?? 0u64
+        ui.kit.select(mut v, "s_sel", "Season", slabels.view_of(), .Some(six), a.choice_open == "pl_season", .Dark,
+            Msg.OpenMenu { name: "choice", id: "pl_season" },
+            |ix| Msg.SelectChoice { name: "pl_season", value: sids[ix].clone() })
+    }
+    v.scroll("eps", ui.Box { h: .Fill, gap: 6.0 }, |mut v| {
+        for i in 0..episodes.len() {
+            let ep = episodes[i]
+            let eid = wire.text(ep, "id")
+            let current = eid == p.id
+            let row_st = v.style(ui.Style {
+                bg: .Some(if current { col_active() } else { col_raised() })
+                border_w: 1.0
+                border: .Some(if current { col_accent() } else { col_border_subtle() })
+                radius: 8.0
+                pad: ui.Insets.all(10.0)
+            })
+            v.col_ix(i, ui.Box { style: row_st, gap: 2.0 }, |mut v| {
+                v.on_click(Msg.Action { name: "player-episode", id: eid })
+                v.text("t", wire.text(ep, "title"), b_st)
+                v.text("s", item_subtitle(ep), m_st)
+            })
+        }
+    })
+}
+
+priv fn draw_episodes_drawer(a: App, mut v: ui.View<Msg>) {
+    ui.kit.drawer(mut v, "ep_drawer", a.player.drawer_open, "Episodes", .Dark, ui.kit.DrawerSpec { edge: .Right, size: 360.0 },
+        Msg.Action { name: "player-drawer", id: "" }, |mut v| {
+            draw_episodes_drawer_body(a, mut v)
+        })
+}
+
+pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
+    match name {
+        "player-back" => {
+            let dest = if a.previous.is_empty() || a.previous == "/player" { "/" } else { a.previous.clone() }
+            stop_playback(mut a)
+            a.set_route(dest, "")
+            a.emit(cmd_navigate(a.path.clone(), false))
+            true
+        }
+        "player-play-pause" => {
+            let next = !a.player.paused
+            a.player.paused = next
+            a.player.blocked = false
+            if in_watch_group(a) {
+                watch_send(mut a, "{\"type\":${if next { "\"pause\"" } else { "\"play\"" }},\"positionSeconds\":${a.player.position}}")
+            }
+            if a.desktop {
+                a.emit(cmd_desktop_player("pause", "{\"session\":${wire.quote(a.player.session_id)},\"paused\":$next}"))
+            } else {
+                a.emit(cmd_web_media("pause", if next { "true" } else { "false" }))
+            }
+            true
+        }
+        "player-mute" => {
+            a.player.muted = !a.player.muted
+            apply_volume(mut a)
+            true
+        }
+        "player-toggle-time" => {
+            a.player.show_remaining = !a.player.show_remaining
+            a.emit(cmd_storage_set("lumen.playerTimeDisplay", if a.player.show_remaining { "remaining" } else { "duration" }))
+            true
+        }
+        "player-fullscreen" => {
+            let next = !a.player.fullscreen
+            a.player.fullscreen = next
+            a.emit(cmd_fullscreen(next))
+            true
+        }
+        "player-settings" => {
+            a.player.settings_open = !a.player.settings_open
+            a.player.quality_menu_open = false
+            true
+        }
+        "player-quality-open" => { a.player.quality_menu_open = true; true }
+        "player-quality-close" => { a.player.quality_menu_open = false; true }
+        "player-quality" => {
+            a.player.quality = id.clone()
+            a.player.quality_menu_open = false
+            if a.desktop {
+                a.emit(cmd_desktop_player("selectQuality", "{\"session\":${wire.quote(a.player.session_id)},\"quality\":${wire.quote(id)}}"))
+            } else {
+                a.emit(cmd_web_media("quality", id))
+            }
+            true
+        }
+        "player-toggle-info" => {
+            a.player.info_open = !a.player.info_open
+            a.copied_info = false
+            if a.player.info_open && a.desktop {
+                a.emit(cmd_desktop_player("info", "{\"session\":${wire.quote(a.player.session_id)}}"))
+            }
+            true
+        }
+        "player-copy-info" => {
+            let text = "Lumen Playback Info\nTitle: ${a.player.title}\nQuality: ${a.player.quality}\nPosition: ${a.player.position}/${a.player.duration}\nSession: ${a.player.session_id}"
+            a.copied_info = true
+            a.emit(cmd_copy(text))
+            true
+        }
+        "player-drawer" => {
+            a.player.drawer_open = !a.player.drawer_open
+            if a.player.drawer_open && a.player.episodes_json == "[]" {
+                let sid = a.player.drawer_season_id.clone()
+                if !sid.is_empty() {
+                    let _ = a.send("player", "episodes", "GET", "/items/$sid/children?limit=100", "", false)
+                }
+            }
+            true
+        }
+        "player-episode" => {
+            let item = find_by_id(a.player.episodes_json, id)
+            let use_item = if !item.is_empty() { item } else if wire.text(a.player.next_episode_json, "id") == id { a.player.next_episode_json.clone() } else if wire.text(a.player.prev_episode_json, "id") == id { a.player.prev_episode_json.clone() } else { "{\"id\":${wire.quote(id)}}" }
+            stop_playback(mut a)
+            start_playback(mut a, id, use_item, 0.0, false)
+            true
+        }
+        "player-cancel-next" => { a.player.next_dismissed = true; true }
+        "player-retry" => {
+            let id = a.player.id.clone()
+            let item = a.player.item_json.clone()
+            let pos = a.player.position
+            stop_playback(mut a)
+            start_playback(mut a, id, item, pos, false)
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn apply_seek(mut a: App, sec: f64) {
+    let clamped = if sec < 0.0 { 0.0 } else if a.player.duration > 0.0 && sec > a.player.duration { a.player.duration } else { sec }
+    a.player.position = clamped
+    if in_watch_group(a) {
+        watch_send(mut a, "{\"type\":\"seek\",\"positionSeconds\":$clamped}")
+    }
+    if a.desktop {
+        a.emit(cmd_desktop_player("seek", "{\"session\":${wire.quote(a.player.session_id)},\"seconds\":$clamped}"))
+    } else {
+        a.emit(cmd_web_media("seek", "$clamped"))
+    }
+}
+
+pub fn apply_volume(mut a: App) {
+    let v = if a.player.volume < 0.0 { 0.0 } else if a.player.volume > 100.0 { 100.0 } else { a.player.volume }
+    a.player.volume = v
+    if a.desktop {
+        a.emit(cmd_desktop_player("volume", "{\"session\":${wire.quote(a.player.session_id)},\"volume\":$v,\"muted\":${a.player.muted}}"))
+    } else {
+        a.emit(cmd_web_media("volume", "{\"volume\":$v,\"muted\":${a.player.muted}}"))
+    }
+}
+
+pub fn handle_player_key(mut a: App, key: str) {
+    match key {
+        "space" => { let _ = handle_player_action(mut a, "player-play-pause", "") }
+        "left" => apply_seek(mut a, a.player.position - 10.0),
+        "right" => apply_seek(mut a, a.player.position + 10.0),
+        "up" => { a.player.volume += 5.0; a.player.muted = false; apply_volume(mut a) }
+        "down" => { a.player.volume -= 5.0; apply_volume(mut a) }
+        "home" => apply_seek(mut a, 0.0),
+        "end" => apply_seek(mut a, a.player.duration),
+        "m" => { let _ = handle_player_action(mut a, "player-mute", "") }
+        "f" => { let _ = handle_player_action(mut a, "player-fullscreen", "") }
+        "." => {
+            if a.player.paused {
+                if a.desktop { a.emit(cmd_desktop_player("frameStep", "{\"session\":${wire.quote(a.player.session_id)},\"delta\":1}")) }
+                else { a.emit(cmd_web_media("frameStep", "1")) }
+            }
+        }
+        "," => {
+            if a.player.paused {
+                if a.desktop { a.emit(cmd_desktop_player("frameStep", "{\"session\":${wire.quote(a.player.session_id)},\"delta\":-1}")) }
+                else { a.emit(cmd_web_media("frameStep", "-1")) }
+            }
+        }
+        _ => {}
+    }
+}

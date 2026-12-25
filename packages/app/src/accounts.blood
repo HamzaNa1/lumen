@@ -1,275 +1,595 @@
 namespace app
 
-priv const SESSION_EVENT: u32 = 12
-
-priv fn random_id() -> str needs { js.Host } {
-    let crypto = js.global().get("crypto")
-    let id = crypto.call("randomUUID",[]).string()
-    if wire.uuid(id) { return id }
-    let bytes = crypto.call("getRandomValues",[js.create("Uint8Array",[js.int(16)])])
-    if !bytes.ok() { return "" }
-    let buf: [u8;16] = [0;16]
-    for i in 0..16u64 { buf[i] = bytes.get("$i").int().to_u8() }
-    buf[6] = (buf[6] & 15u8) | 64u8
-    buf[8] = (buf[8] & 63u8) | 128u8
-    let s = std.enc.hex_str(buf)
-    "${s[0..8]}-${s[8..12]}-${s[12..16]}-${s[16..20]}-${s[20..32]}"
+priv fn saved_accounts(a: App) -> Vec<str> {
+    wire.elements(wire.field(a.saved, "accounts"))
 }
 
-priv fn saved_value(key: str) -> str needs { js.Host } {
-    js.global().get("localStorage").call("getItem",[js.text(key)]).string()
+pub fn saved_account(a: App, id: str) -> str {
+    for item in saved_accounts(a) {
+        if wire.text(item, "connectionId") == id { return item.clone() }
+    }
+    ""
 }
 
-priv fn save_value(key: str, data: str) needs { js.Host } {
-    js.global().get("localStorage").run("setItem",[js.text(key),js.text(data)])
+priv fn scope_label(scope: str) -> str {
+    match scope { "lan" => "LAN", "local" => "Local", "vpn" => "VPN", _ => "Remote" }
 }
 
-priv fn device_id(server: str, username: str) -> str needs { js.Host } {
-    let key = "$server\n${wire.account_key(username)}"
-    let stored = js.decode(saved_value("lumen.devices"))
-    if !stored.ok() { stored = js.object() }
-    let id = stored.str(key)
-    if wire.uuid(id) { return id }
-    let next = random_id()
-    stored.put(key,next)
-    save_value("lumen.devices",js.encode(stored))
-    next
+priv fn server_host(origin: str) -> str {
+    let s = origin.strip_prefix("https://") ?? (origin.strip_prefix("http://") ?? origin.clone())
+    while s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    s
 }
 
-priv fn announce(event: str) needs { js.Host } {
-    let channel = js.roots().get("session")
-    if channel.ok() { channel.run("postMessage",[js.text(event)]) }
-    else { save_value("lumen.session","$event:${js.now()}") }
+pub fn draw_connect(a: App, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: .Some(col_bg()) })
+    v.stack("connect_root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
+        v.col("center_col", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            v.col("col", ui.Box { w: .Fixed { pt: 440.0 }, h: .Hug, gap: 20.0 }, |mut v| {
+                let brand_st = st_heading(mut v, 26.0)
+                let sub_st = st_muted(mut v)
+                v.col("brand", ui.Box { w: .Fill, align: .Center, gap: 4.0 }, |mut v| {
+                    v.text("logo", "LUMEN", brand_st)
+                    v.text("tagline", if a.desktop { "Desktop Media Player" } else { "Self-Hosted Media Server" }, sub_st)
+                })
+                let card_st = st_card(mut v)
+                v.col("card", ui.Box { style: card_st, w: .Fill, gap: 14.0 }, |mut v| {
+                    match a.phase {
+                        "starting" => draw_starting(a, mut v),
+                        "unreachable" => draw_unreachable(a, mut v),
+                        "saved" => draw_saved_list(a, mut v),
+                        "address" => draw_address_form(a, mut v),
+                        "reconnecting" => draw_reconnecting(a, mut v),
+                        "login" => draw_login_form(a, mut v),
+                        _ => draw_starting(a, mut v)
+                    }
+                })
+            })
+        })
+        if a.dialog == "routes" {
+            let mg = open_modal(mut v, "routes_dialog", "Server addresses", 520.0)
+            draw_route_settings(a, mut v)
+            close_modal(mut v, move mg)
+        } else if a.dialog == "forget" {
+            let item = saved_account(a, a.dialog_id)
+            let name = wire.text(item, "serverName")
+            let mg = open_modal(mut v, "forget_dialog", "Remove $name?", 420.0)
+            let m_st = st_muted(mut v)
+            v.text("desc", "This removes the saved sign-in and this account's downloads from this device. Nothing on the server is deleted.", m_st)
+            alert_banner(mut v, "err", a.form_error)
+            v.row("actions", ui.Box { gap: 8.0, justify: .End }, |mut v| {
+                btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
+                btn_danger(mut v, "confirm", "Remove server", a.waiting("account", "forget"), Msg.Action { name: "forget-confirm", id: a.dialog_id.clone() })
+            })
+            close_modal(mut v, move mg)
+        }
+    })
 }
 
-priv fn start_accounts(mut a: App) needs { js.Host } {
-    a.phase = "starting"
-    a.form_error = ""
+priv fn draw_starting(a: App, mut v: ui.View<Msg>) {
+    let h_st = st_heading(mut v, 17.0)
+    let m_st = st_muted(mut v)
+    v.col("starting", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(0.0, 12.0) }, |mut v| {
+        ui.kit.spinner(mut v, "spin", 22.0, col_accent())
+        v.text("h", "Connecting to Lumen…", h_st)
+        if !a.server.is_empty() { v.text("srv", a.server, m_st) }
+    })
+}
+
+priv fn draw_unreachable(a: App, mut v: ui.View<Msg>) {
+    let h_st = st_heading(mut v, 18.0)
+    let m_st = st_muted(mut v)
+    v.text("h", "Server unreachable", h_st)
+    v.text("d", if a.error.is_empty() { "Check your connection to the server and try again." } else { a.error }, m_st)
+    v.row("acts", ui.Box { gap: 8.0 }, |mut v| {
+        btn_primary(mut v, "retry", "Retry", false, Msg.Action { name: "retry-connect", id: "" })
+        if a.desktop {
+            btn_secondary(mut v, "other", "Choose server", false, Msg.Action { name: "show-address", id: "" })
+        }
+    })
+}
+
+priv fn draw_reconnecting(a: App, mut v: ui.View<Msg>) {
+    let h_st = st_heading(mut v, 17.0)
+    let m_st = st_muted(mut v)
+    v.row("top", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+        ui.kit.spinner(mut v, "spin", 18.0, col_accent())
+        v.text("h", "Connecting…", h_st)
+    })
+    if !a.server.is_empty() { v.text("srv", a.server, m_st) }
+    alert_banner(mut v, "err", a.form_error)
+    v.row("acts", ui.Box { gap: 8.0 }, |mut v| {
+        btn_secondary(mut v, "cancel", "Cancel", false, Msg.Action { name: "cancel-login", id: "" })
+        let off_id = wire.text(a.saved, "offlineConnectionId")
+        if a.desktop && !off_id.is_empty() && off_id == a.session {
+            btn_ghost(mut v, "offline", "Open downloads", false, Msg.Action { name: "open-offline", id: off_id })
+        }
+    })
+}
+
+priv fn draw_saved_list(a: App, mut v: ui.View<Msg>) {
+    let h_st = st_heading(mut v, 18.0)
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    let row_st = v.style(ui.Style {
+        bg: .Some(col_raised())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 8.0
+        pad: ui.Insets.all(12.0)
+    })
+    v.row("head", ui.Box { align: .Center }, |mut v| {
+        v.text("h", if a.desktop { "Saved servers" } else { "Sign in" }, h_st)
+        v.space()
+        if !a.returning.is_empty() {
+            btn_sm(mut v, "back", "Back", .Ghost, false, Msg.Action { name: "return-workspace", id: "" })
+        }
+    })
+    alert_banner(mut v, "err", a.form_error)
     if a.desktop {
-        request(mut a,"identity","desktop",.Get,"/local/accounts","")
-        request(mut a,"routes","lan",.Get,"/local/discover-lan","")
+        let list = saved_accounts(a)
+        for i in 0..list.len() {
+            let item = list[i]
+            let cid = wire.text(item, "connectionId")
+            let name = wire.text(item, "serverName")
+            let user = wire.text(item, "username")
+            let origin = wire.text(item, "origin")
+            let routes_n = wire.elements(wire.field(item, "routes")).len()
+            v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
+                v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                    v.text("name", name, b_st)
+                    v.text("sub", "$user · ${server_host(origin)} ($routes_n routes)", m_st)
+                })
+                btn_sm(mut v, "open", "Open", .Primary, false, Msg.Action { name: "activate-account", id: cid.clone() })
+                btn_sm(mut v, "routes", "Routes", .Ghost, false, Msg.OpenDialog { name: "routes", id: cid.clone() })
+                btn_sm(mut v, "forget", "Remove", .Danger, false, Msg.OpenDialog { name: "forget", id: cid })
+            })
+        }
+        btn_secondary(mut v, "add", "Add a server", false, Msg.Action { name: "show-address", id: "" })
     } else {
-        request(mut a,"identity","server",.Get,"/server","")
+        v.row("web_srv", ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
+            v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                v.text("name", a.server_name(), b_st)
+                v.text("sub", "Reconnect to this server", m_st)
+            })
+            btn_primary(mut v, "reconnect", "Sign in", false, Msg.Action { name: "web-login-open", id: "" })
+        })
     }
 }
 
-priv fn check_session(mut a: App, key: str) needs { js.Host } {
-    if a.desktop || a.waiting("auth","") || a.waiting("session",key) { return }
-    request(mut a,"session",key,.Get,"/auth/browser/session","")
+priv fn draw_address_form(a: App, mut v: ui.View<Msg>) {
+    let h_st = st_heading(mut v, 18.0)
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    v.row("head", ui.Box { align: .Center }, |mut v| {
+        v.text("h", "Connect to a server", h_st)
+        v.space()
+        if !saved_accounts(a).is_empty() {
+            btn_sm(mut v, "back", "Back", .Ghost, false, Msg.Action { name: "show-saved", id: "" })
+        }
+    })
+    alert_banner(mut v, "err", a.form_error)
+    text_input(mut v, "srv_addr", "Server address", a.field("server_address"), "server_address")
+    let busy = a.waiting("account", "discover")
+    let addr = a.field("server_address").trim()
+    btn_primary(mut v, "connect", if busy { "Connecting…" } else { "Continue" }, busy || addr.is_empty(), Msg.SubmitForm("server"))
+    let lan = wire.elements(a.data("lan"))
+    if !lan.is_empty() {
+        ui.kit.divider_h(mut v, "div", .Dark)
+        v.text("lan_h", "On your network", m_st)
+        let row_st = v.style(ui.Style {
+            bg: .Some(col_raised())
+            border_w: 1.0
+            border: .Some(col_border())
+            radius: 8.0
+            pad: ui.Insets.xy(12.0, 10.0)
+        })
+        for i in 0..lan.len() {
+            let item = lan[i]
+            let origin = wire.text(item, "origin")
+            let name = wire.text(item, "displayName")
+            let scope = scope_label(wire.text(item, "scope"))
+            v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
+                v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                    v.text("name", name, b_st)
+                    v.text("host", server_host(origin), m_st)
+                })
+                status_pill(mut v, "scope", scope, .Accent)
+                btn_sm(mut v, "pick", "Connect", .Secondary, false, Msg.Action { name: "nearby", id: origin })
+            })
+        }
+    }
 }
 
-priv fn account_event(mut a: App, event: js.Value) needs { js.Host } {
-    let action_name = if event.str("type") == "storage" {
-        if event.str("key") != "lumen.session" { return }
-        (event.str("newValue").split_once(":") ?? { return }).before
-    } else { event.str("data") }
-    if a.waiting("auth","") { return }
-    if action_name == "signed-out" { sign_out(mut a,false) }
-    if action_name == "signed-in" {
-        cancel(mut a,"session","")
-        check_session(mut a,"shared")
+priv fn draw_login_form(a: App, mut v: ui.View<Msg>) {
+    let setup = wire.flag(a.identity, "setupRequired")
+    let h_st = st_heading(mut v, 18.0)
+    let m_st = st_muted(mut v)
+    v.row("head", ui.Box { align: .Center }, |mut v| {
+        v.text("h", if setup { "Create the admin account" } else { "Sign in to ${a.server_name()}" }, h_st)
+        v.space()
+        if a.desktop {
+            btn_sm(mut v, "back", "Back", .Ghost, false, Msg.Action { name: "login-back", id: "" })
+        }
+    })
+    if !a.server.is_empty() { v.text("srv", server_host(a.server), m_st) }
+    alert_banner(mut v, "err", a.form_error)
+    text_input(mut v, "user", "Username", a.field("username"), "username")
+    if setup {
+        text_input(mut v, "display", "Display name", a.field("display_name"), "display_name")
     }
-    a.render = true
+    text_input(mut v, "pass", "Password", a.field("password"), "password")
+    let busy = a.waiting("account", "login")
+    let u = a.field("username").trim()
+    let p = a.field("password")
+    let can_submit = !busy && !u.is_empty() && (!setup || wire.text_length(p) >= 6) && !p.is_empty()
+    btn_primary(mut v, "submit", if busy { "Signing in…" } else if setup { "Create account" } else { "Sign in" }, !can_submit, Msg.SubmitForm("login"))
 }
 
-priv fn connect_controls(a:App) needs { js.Host } {
-    let form = js.query(".connect-form")
-    if !form.ok() { return }
-    let disabled = if form.attribute("data-form") == "server" {
-        input("address").trim().is_empty() || a.waiting("identity","discover")
-    } else {
-        let username = wire.trim_name(input("username"))
-        let register = wire.flag(a.identity,"setupRequired")
-        if register { js.element("field-display").put("placeholder",username) }
-        let length = js.element("field-password").get("value").get("length").int()
-        username.is_empty() || length < (if register { 6 } else { 1 }) || a.waiting("auth","")
+pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
+    let cid = if a.dialog == "routes" { a.dialog_id.clone() } else { a.session.clone() }
+    let item = saved_account(a, cid)
+    let m_st = st_muted(mut v)
+    let b_st = st_bold(mut v)
+    let row_st = v.style(ui.Style {
+        bg: .Some(col_raised())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    v.text("desc", "Lumen uses the closest reachable address for ${wire.text(item, "serverName")}.", m_st)
+    alert_banner(mut v, "err", a.form_error)
+    let routes = wire.elements(wire.field(item, "routes"))
+    let needs = wire.elements(wire.field(item, "routesNeedingSignIn"))
+    let multi = routes.len() > 1
+    for i in 0..routes.len() {
+        let r = routes[i]
+        let origin = wire.text(r, "origin")
+        let scope = scope_label(wire.text(r, "scope"))
+        let src = if wire.text(r, "source") == "manual" { "Added manually" } else { "Detected" }
+        let active = origin == wire.text(item, "origin")
+        v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 8.0 }, |mut v| {
+            v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                v.text("orig", origin, b_st)
+                v.text("src", "$src · $scope", m_st)
+            })
+            if active { status_pill(mut v, "act", if a.phase == "ready" { "Active" } else { "Last used" }, .Ok) }
+            if multi {
+                btn_sm(mut v, "rm", "Remove", .Danger, a.waiting("routes", "remove"), Msg.Action { name: "remove-route", id: origin })
+            }
+        })
     }
-    form.query("button[type=submit]").set("disabled",js.boolean(disabled))
+    for i in 0..needs.len() {
+        let r = needs[i]
+        let origin = wire.text(r, "origin")
+        v.row_at("need", i, ui.Box { style: row_st, align: .Center, gap: 8.0 }, |mut v| {
+            v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                v.text("orig", origin, b_st)
+                v.text("src", "Sign-in required", m_st)
+            })
+            btn_sm(mut v, "rm", "Remove", .Danger, a.waiting("routes", "remove"), Msg.Action { name: "remove-route", id: origin })
+        })
+    }
+    v.row("add_row", ui.Box { gap: 8.0, align: .End }, |mut v| {
+        v.col("in", ui.Box { w: .Fill }, |mut v| {
+            text_input(mut v, "route_in", "Route address", a.field("route"), "route")
+        })
+        let busy = a.waiting("routes", "add")
+        btn_secondary(mut v, "add", if busy { "Adding…" } else { "Add route" }, busy || a.field("route").trim().is_empty(), Msg.SubmitForm("route"))
+    })
 }
 
-priv fn login(mut a: App) needs { js.Host } {
-    if a.waiting("auth","") { return }
-    let username = wire.trim_name(input("username"))
-    let password = input("password")
-    let display = input("display")
-    let registering = wire.flag(a.identity,"setupRequired")
-    let description = js.object()
-    description.put("username",username)
-    description.put("password",password)
-    if registering { description.put("displayName",if display.trim().is_empty() { username.clone() } else { display.trim() }) }
-    let kind = if registering { "register" } else { "login" }
-    let endpoint = if a.desktop {
-        description.put("origin",a.server)
-        description.put("serverId",wire.text(a.identity,"serverId"))
-        "/local/$kind"
-    } else {
-        description.put("deviceId",device_id(wire.text(a.identity,"serverId"),username))
-        description.put("deviceName","Web browser")
-        "/auth/browser/$kind"
+pub fn handle_account_action(mut a: App, name: str, id: str) -> bool {
+    match name {
+        "retry-connect" => {
+            a.phase = "starting"
+            a.error = ""
+            a.boot()
+            true
+        }
+        "show-address" => {
+            a.phase = "address"
+            a.form_error = ""
+            if a.desktop { let _ = a.send_local("lan", "lan", "GET", "/local/discover-lan", "") }
+            true
+        }
+        "show-saved" => {
+            a.phase = "saved"
+            a.form_error = ""
+            true
+        }
+        "login-back" => {
+            a.form_error = ""
+            a.phase = if saved_accounts(a).is_empty() { "address" } else { "saved" }
+            true
+        }
+        "return-workspace" => {
+            a.phase = "ready"
+            a.returning = ""
+            true
+        }
+        "switch-server" => {
+            a.close_dialog()
+            a.close_menus()
+            a.returning = a.session.clone()
+            a.phase = "saved"
+            true
+        }
+        "add-server" => {
+            a.close_dialog()
+            a.close_menus()
+            a.returning = a.session.clone()
+            a.phase = "address"
+            if a.desktop { let _ = a.send_local("lan", "lan", "GET", "/local/discover-lan", "") }
+            true
+        }
+        "web-login-open" => {
+            a.phase = "login"
+            a.form_error = ""
+            true
+        }
+        "nearby" => {
+            a.set_field("server_address", id.clone())
+            submit_discover(mut a, id)
+            true
+        }
+        "activate-account" => {
+            a.close_menus()
+            a.close_dialog()
+            a.session = id.clone()
+            a.phase = "reconnecting"
+            a.form_error = ""
+            let _ = a.send_local("account", "activate", "POST", "/local/activate", "{\"connectionId\":${wire.quote(id)}}")
+            true
+        }
+        "open-offline" => {
+            let _ = a.send_local("account", "offline", "POST", "/local/open-downloads", "{\"connectionId\":${wire.quote(id)}}")
+            true
+        }
+        "cancel-login" => {
+            a.cancel_group("account")
+            a.phase = if a.desktop && !saved_accounts(a).is_empty() { "saved" } else if a.desktop { "address" } else { "login" }
+            true
+        }
+        "forget-confirm" => {
+            let _ = a.send_local("account", "forget", "DELETE", "/local/account", "{\"connectionId\":${wire.quote(id)}}")
+            true
+        }
+        "sign-out" => {
+            a.open_dialog("logout", "")
+            true
+        }
+        "logout" => {
+            if a.desktop {
+                let _ = a.send_local("account", "logout", "POST", "/local/logout", "{}")
+            } else {
+                let _ = a.send("account", "logout", "POST", "/auth/browser/logout", "{}", false)
+            }
+            true
+        }
+        "remove-route" => {
+            let cid = if a.dialog == "routes" { a.dialog_id.clone() } else { a.session.clone() }
+            let body = "{\"connectionId\":${wire.quote(cid)},\"origin\":${wire.quote(id)}}"
+            let _ = a.send_local("routes", "remove", "DELETE", "/local/routes", body)
+            true
+        }
+        _ => false
     }
+}
+
+pub fn submit_discover(mut a: App, origin: str) {
+    let trimmed = origin.trim()
+    if trimmed.is_empty() { a.form_error = "Enter a server address."; return }
     a.form_error = ""
-    cancel(mut a,"session","")
-    request(mut a,"auth",kind,.Post,endpoint,js.encode(description))
+    a.server = trimmed.clone()
+    let _ = a.send_local("account", "discover", "POST", "/local/discover", "{\"origin\":${wire.quote(trimmed)}}")
 }
 
-priv fn sign_out(mut a: App, broadcast: bool) needs { js.Host } {
-    js.clear(a.poll)
-    js.clear(a.scan_timer)
-    js.clear(a.search_timer)
-    stop_watch(mut a)
-    clear_playback(mut a)
-    cancel(mut a,"","")
-    if broadcast && !a.desktop { announce("signed-out") }
-    let identity = a.identity.clone()
-    let fresh = App { desktop:a.desktop, release:a.release.clone(),gpu:a.gpu, secure:a.secure, identity, phase:"login", sequence:a.sequence, revision:a.revision, stale:a.stale }
-    a = move fresh
-    navigate(mut a,"/",true)
+@overflow(wrap)
+priv fn mix64(seed: u64, data: str) -> u64 {
+    let h = seed
+    for i in 0..data.len() {
+        h = (h ^ data.byte(i).to_u64()) * 1099511628211u64
+    }
+    h ^= h >> 33
+    h *= 18397679294719823053u64
+    h ^= h >> 33
+    h
 }
 
-priv fn adopt(mut a: App, user: str, announce_user: bool) needs { js.Host } {
-    if wire.text(user,"id").is_empty() { a.form_error = "The server returned an invalid session."; a.phase = "login"; return }
-    if a.phase == "ready" && wire.text(a.user,"id") == wire.text(user,"id") {
-        a.user = user.clone()
+priv fn hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..16 {
+        let shift = (15 - i) * 4
+        let nib = (v >> shift) & 15u64
+        out.push(digits[nib..nib + 1])
+    }
+    out
+}
+
+priv fn browser_device_id(server_id: str, username: str) -> str {
+    let key = "${server_id}:${std.text.ascii_lower_str(username.trim())}"
+    let a = mix64(14695981039346656037u64, key)
+    let b = mix64(11400714819323198485u64, "lumen-web:$key")
+    let ha = hex_u64(a)
+    let hb = hex_u64(b)
+    "${ha[0..8]}-${ha[8..12]}-4${ha[13..16]}-8${hb[1..4]}-${hb[4..16]}"
+}
+
+pub fn submit_login(mut a: App) {
+    let setup = wire.flag(a.identity, "setupRequired")
+    let username = a.field("username").trim()
+    let password = a.field("password")
+    let display = a.field("display_name").trim()
+    if username.is_empty() || password.is_empty() {
+        a.form_error = "Enter a username and password."
         return
     }
-    if a.phase == "ready" { sign_out(mut a,false) }
-    a.user = user.clone()
+    if setup && wire.text_length(password) < 6 {
+        a.form_error = "Password must be at least 6 characters."
+        return
+    }
+    a.form_error = ""
+    let base = "\"username\":${wire.quote(username)},\"password\":${wire.quote(password)}"
+    let extra = if setup {
+        let dn = if display.is_empty() { username.clone() } else { display }
+        ",\"displayName\":${wire.quote(dn)}"
+    } else {
+        ""
+    }
+    if a.desktop {
+        let ep = if setup { "/local/register" } else { "/local/login" }
+        let _ = a.send_local("account", "login", "POST", ep, "{$base$extra}")
+    } else {
+        let dev = browser_device_id(wire.text(a.identity, "serverId"), username)
+        let ep = if setup { "/auth/browser/register" } else { "/auth/browser/login" }
+        let body = "{$base$extra,\"deviceId\":${wire.quote(dev)},\"deviceName\":\"Web browser\"}"
+        let _ = a.send("account", "login", "POST", ep, body, false)
+    }
+}
+
+pub fn submit_add_route(mut a: App) {
+    let origin = a.field("route").trim()
+    if origin.is_empty() { return }
+    let cid = if a.dialog == "routes" { a.dialog_id.clone() } else { a.session.clone() }
+    let body = "{\"connectionId\":${wire.quote(cid)},\"origin\":${wire.quote(origin)}}"
+    a.form_error = ""
+    let _ = a.send_local("routes", "add", "POST", "/local/routes", body)
+}
+
+pub fn enter_workspace(mut a: App) {
     a.phase = "ready"
+    a.returning = ""
     a.form_error = ""
     a.error = ""
-    let identity = js.decode(a.identity)
-    identity.set("setupRequired",js.boolean(false))
-    a.identity = js.encode(identity)
-    if announce_user && !a.desktop { announce("signed-in") }
-    route(mut a)
+    a.set_field("password", "")
+    a.cache.clear("")
+    a.images.clear()
+    if a.offline && a.path != "/player" { a.path = "/downloads" }
+    fetch_route_data(mut a)
+    if a.has("watchGroups") && !a.offline && !a.watch.connected {
+        start_watch(mut a)
+    }
+    if !a.desktop {
+        a.emit(cmd_broadcast("signed-in"))
+    }
 }
 
-priv fn account_response(mut a: App, r: Request, body: str) needs { js.Host } {
-    if a.desktop && desktop_account_response(mut a,r,body) { return }
-    if r.kind == "identity" {
-        if r.key == "version" {
-            if r.ok() && !wire.text(body,"serverVersion").is_empty() && wire.text(body,"serverVersion") != wire.SERVER_VERSION { a.stale = true }
-            return
+pub fn handle_account_response(mut a: App, key: str, status: i32, body: str) {
+    let ok = status >= 200 && status < 300
+    match key {
+        "server" => {
+            if !ok {
+                a.phase = "unreachable"
+                a.error = error_message(status, body)
+                return
+            }
+            a.identity = body.clone()
+            if wire.flag(body, "setupRequired") {
+                a.phase = "login"
+                return
+            }
+            let _ = a.send("account", "session", "GET", "/auth/browser/session", "", false)
         }
-        if !r.ok() {
-            a.phase = "unreachable"
-            a.form_error = r.message(body)
-            return
+        "session" => {
+            if ok {
+                let usr = wire.field(body, "user")
+                a.user = if !usr.is_empty() && usr != "null" { usr } else { body.clone() }
+                enter_workspace(mut a)
+            } else {
+                a.phase = "login"
+            }
         }
-        if r.key == "desktop" {
+        "accounts" => {
+            if !ok {
+                a.phase = "unreachable"
+                a.error = error_message(status, body)
+                return
+            }
             a.saved = body.clone()
-            a.phase = "saved"
-            return
+            let active = wire.text(body, "activeConnectionId")
+            if !active.is_empty() {
+                a.session = active.clone()
+                a.phase = "reconnecting"
+                let _ = a.send_local("account", "activate", "POST", "/local/activate", "{\"connectionId\":${wire.quote(active)}}")
+            } else if !saved_accounts(a).is_empty() {
+                a.phase = "saved"
+            } else {
+                a.phase = "address"
+            }
         }
-        if !wire.compatible_api(wire.text(body,"apiVersion")) {
-            a.phase = "unreachable"
-            a.form_error = client.INCOMPATIBLE
-            return
+        "discover" => {
+            if !ok {
+                a.form_error = error_message(status, body)
+                return
+            }
+            let id = wire.field(body, "identity")
+            a.identity = if !id.is_empty() && id != "null" { id } else { body.clone() }
+            let orig = wire.text(body, "origin")
+            if !orig.is_empty() { a.server = orig }
+            a.phase = "login"
         }
-        a.identity = body.clone()
-        if wire.flag(body,"setupRequired") { a.phase = "login"; return }
-        check_session(mut a,"restore")
-        return
-    }
-    let viewer = if r.ok() && r.key != "logout" {
-        let .Some(user) = wire.browser_viewer(body) else {
-            if a.phase == "ready" { sign_out(mut a,false) }
-            a.phase = if r.kind == "session" { "unreachable" } else { "login" }
-            a.form_error = "The server returned an invalid session."
-            return
+        "activate" | "offline" => {
+            if !ok {
+                a.form_error = error_message(status, body)
+                a.phase = if saved_accounts(a).is_empty() { "address" } else { "saved" }
+                return
+            }
+            a.offline = wire.flag(body, "offline")
+            let id = wire.field(body, "identity")
+            if !id.is_empty() && id != "null" { a.identity = id }
+            let usr = wire.field(body, "user")
+            if !usr.is_empty() && usr != "null" { a.user = usr }
+            let orig = wire.text(body, "origin")
+            if !orig.is_empty() { a.server = orig }
+            let cid = wire.text(body, "connectionId")
+            if !cid.is_empty() { a.session = cid }
+            enter_workspace(mut a)
         }
-        std.json.encode(user)
-    } else { "" }
-    if r.kind == "session" {
-        if r.status == 401 {
-            if a.phase == "ready" { sign_out(mut a,true) }
-            else { a.phase = "login"; a.user = ""; a.form_error = "" }
-            return
+        "login" => {
+            if !ok {
+                a.form_error = error_message(status, body)
+                return
+            }
+            a.offline = false
+            let id = wire.field(body, "identity")
+            if !id.is_empty() && id != "null" { a.identity = id }
+            let usr = wire.field(body, "user")
+            a.user = if !usr.is_empty() && usr != "null" { usr } else { body.clone() }
+            let cid = wire.text(body, "connectionId")
+            if !cid.is_empty() { a.session = cid }
+            let orig = wire.text(body, "origin")
+            if !orig.is_empty() { a.server = orig }
+            enter_workspace(mut a)
         }
-        if !r.ok() {
-            if r.key == "visible" || r.key == "shared" { return }
-            a.phase = if a.user.is_empty() { "unreachable" } else { "saved" }
-            a.form_error = r.message(body)
-            return
-        }
-        if r.key == "restore" {
-            a.user = viewer
-            a.phase = "reconnecting"
-            check_session(mut a,"activate")
-            return
-        }
-        adopt(mut a,viewer,false)
-        return
-    }
-    if r.key == "logout" && (r.ok() || r.status == 401) { sign_out(mut a,true); return }
-    if !r.ok() {
-        a.form_error = if r.status == 401 { "Incorrect username or password." } else { r.message(body) }
-        return
-    }
-    adopt(mut a,viewer,true)
-}
-
-priv fn connect(a: App) -> str needs { js.Host } {
-    let title = ""
-    let description = ""
-    let body = ""
-    let host = if a.desktop { server_host(a.server) } else { js.global().get("location").str("host") }
-    let chip = "<span class='server-row-icon'>${icon(.Server,16)}</span><span class='server-row-text'><strong>${h(a.name())}</strong><span>${h(host)}</span></span>"
-    if a.phase == "starting" { return "<main class='connect-page'>${logo()}</main>" }
-    if a.desktop && a.phase != "login" { return desktop_connect(a) }
-    if a.phase == "unreachable" {
-        title = "Cannot connect to the server"
-        body = button("Retry","retry-login",Button {style:"primary button-lg button-wide"})
-    } else if a.phase == "reconnecting" {
-        title = "Reconnecting…"
-        description = "Waiting for your last server to respond."
-        body = "<div class='server-chip is-connecting' role='status'>$chip</div>${button("Cancel","cancel-login",Button {style:"secondary button-lg button-wide"})}"
-    } else if a.phase == "saved" {
-        title = "Choose a server"
-        body = "<div class='server-list'><div class='server-row'><button class='server-row-open' data-act='activate'>$chip${icon(.ChevronRight,16)}</button></div></div>"
-    } else {
-        let register = wire.flag(a.identity,"setupRequired")
-        title = if register { "Create the admin account" } else { "Sign in" }
-        description = if register { "This server is new. The first account manages its users and libraries." } else { "Sign in to ${a.name()}." }
-        let busy = a.waiting("auth","")
-        let remembered = if a.login_account.is_empty() { "" } else { wire.text(saved_account(a,a.login_account),"username") }
-        let name = field("Username","username",Field {value:remembered,attrs:"required maxlength='100' autocomplete='username' autocapitalize='none' spellcheck='false'"})
-        let password = field("Password","password",Field {
-            hint:if register { "At least 6 characters." } else { "" },
-            attrs:if register { "type='password' required maxlength='1024' autocomplete='new-password' minlength='6'" } else { "type='password' required maxlength='1024' autocomplete='current-password'" }
-        })
-        let display = if register { field("Display name","display",Field {hint:"Shown to other people on this server.",attrs:"maxlength='200' autocomplete='nickname'"}) } else { "" }
-        let label = if register { "Create account" } else { "Sign in" }
-        body = """
-        <form class="connect-form" data-form="login" data-key="login">
-            <div class="server-chip">$chip</div>$name$display$password
-            ${submit(label,"primary button-lg button-wide",busy)}
-        </form>
-        """
-    }
-    if a.desktop { body.push(button("Back","back-servers",Button {style:"ghost button-wide"})) }
-    """
-    <main class="connect-page"><div class="connect-column">
-        <div class="connect-brand">${logo()}</div><section class="connect-card" data-key="${a.phase}">
-            <header class="connect-heading"><h1>${h(title)}</h1><p>${h(description)}</p></header>
-            ${alert(a.form_error)}$body
-        </section>
-    </div></main>
-    """
-}
-
-priv fn account_click(mut a: App, act: str, id: str) -> bool needs { js.Host } {
-    if a.desktop && desktop_account_click(mut a,act,id) { return true }
-    match act {
-        "account" => { a.menu = if a.menu == "account" { "" } else { "account" } },
-        "retry-login" => start_accounts(mut a),
-        "cancel-login" => { cancel(mut a,"session","activate"); a.phase = "saved" },
-        "activate" => { a.phase = "reconnecting"; check_session(mut a,"activate") },
-        "sign-out" => open_dialog(mut a,"logout",id),
         "logout" => {
-            if !a.waiting("auth","logout") { request(mut a,"auth","logout",.Post,if a.desktop { "/local/logout" } else { "/auth/browser/logout" },"{}") }
-        },
-        _ => { return false }
+            a.close_dialog()
+            a.close_menus()
+            stop_watch(mut a)
+            if !a.player.id.is_empty() { stop_playback(mut a) }
+            a.user = ""
+            a.session = ""
+            a.offline = false
+            a.cache.clear("")
+            if a.desktop {
+                if ok && !body.is_empty() { a.saved = body.clone() }
+                a.phase = if saved_accounts(a).is_empty() { "address" } else { "saved" }
+            } else {
+                a.emit(cmd_broadcast("signed-out"))
+                a.phase = "login"
+            }
+        }
+        "forget" => {
+            if !ok {
+                a.form_error = error_message(status, body)
+                return
+            }
+            a.saved = body.clone()
+            a.close_dialog()
+            if saved_accounts(a).is_empty() { a.phase = "address" }
+        }
+        _ => {}
     }
-    true
 }

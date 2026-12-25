@@ -1,0 +1,190 @@
+namespace desktop
+
+pub struct Profile {
+    dir: str
+    installation_id: str = ""
+    registry: client.Accounts = client.Accounts {}
+    registry_ready: bool = false
+    downloads_json: str = ""
+    downloads_loaded: bool = false
+    audio_json: str = ""
+    video_json: str = ""
+    update_json: str = ""
+    window_json: str = ""
+}
+
+pub fn resolve_profile_dir(override_dir: str) -> str needs { std.sys.Env, std.sys.Fs } fails { wire.Error } {
+    if !override_dir.is_empty() {
+        host.ensure_dir(override_dir)?
+        return override_dir.clone()
+    }
+    let e2e = host.env("LUMEN_E2E_PROFILE")
+    if !e2e.is_empty() {
+        host.ensure_dir(e2e)?
+        return e2e
+    }
+    let home = host.env("HOME")
+    if home.is_empty() { home = host.env("APPDATA") }
+    if home.is_empty() { home = "." }
+    let dir = if host.macos() {
+        std.path.join(home, "Library/Application Support/lumen-desktop")
+    } else if host.windows() {
+        std.path.join(home, "lumen-desktop")
+    } else {
+        let xdg = host.env("XDG_CONFIG_HOME")
+        let base = if xdg.is_empty() { std.path.join(home, ".config") } else { xdg }
+        std.path.join(base, "lumen-desktop")
+    }
+    host.ensure_dir(dir)?
+    dir
+}
+
+pub fn Profile.path(p: Profile, name: str) -> str {
+    std.path.join(p.dir, name)
+}
+
+pub fn read_bounded(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, limit) ?? { return .None }
+    match try bytes.to_str() {
+        .Ok(s) => .Some(s)
+        .Err(_) => .None
+    }
+}
+
+pub fn write_json_private(path: str, content: str) -> bool needs { std.sys.Fs } {
+    if (try std.path.parent(path)) is .Ok(parent) {
+        let _ = try std.sys.Fs.make_dir_all(parent)
+    }
+    match try db.write_private(path, std.bytes.of_str(content).view_of()) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+pub fn load_profile(dir: str) -> Profile needs { db.Native, std.sys.Fs } fails { wire.Error } {
+    let p = Profile { dir: dir.clone() }
+    // 1. installation.json
+    let inst_path = p.path("installation.json")
+    if read_bounded(inst_path, 2048u64) is .Some(raw) {
+        p.installation_id = wire.text(raw, "id")
+    }
+    if !wire.uuid(p.installation_id) {
+        p.installation_id = db.uuid()?
+        let _ = write_json_private(inst_path, "{\"id\":${wire.quote(p.installation_id)}}")
+    }
+
+    // 2. connections.json (preserve exact released compatibility invariant)
+    let conn_path = p.path("connections.json")
+    let dl_path = p.path("downloads/downloads.json")
+    if !host.exists(conn_path) {
+        if !host.exists(dl_path) {
+            p.registry_ready = true
+        } else if read_bounded(dl_path, 67108864u64) is .Some(dl_raw) {
+            p.registry_ready = wire.valid_json(dl_raw) && wire.elements(wire.field(dl_raw, "downloads")).is_empty()
+        }
+    } else if read_bounded(conn_path, 4194304u64) is .Some(raw) {
+        if wire.valid_json(raw) {
+            let records = wire.field(raw, "accounts")
+            if records.starts_with("[") {
+                let reg = client.connections(raw)
+                if reg.accounts.len() == wire.elements(records).len() {
+                    p.registry = move reg
+                    p.registry_ready = true
+                }
+            }
+        }
+    }
+
+    // 3. downloads/downloads.json
+    if p.registry_ready {
+        if !host.exists(dl_path) {
+            p.downloads_json = default_downloads_json()
+            p.downloads_loaded = true
+        } else if read_bounded(dl_path, 67108864u64) is .Some(raw) {
+            if wire.valid_json(raw) {
+                p.downloads_json = raw
+                p.downloads_loaded = true
+            }
+        }
+    }
+
+    // 4. audio, video, updates, window bounds
+    p.audio_json = read_bounded(p.path("audio-settings.json"), 262144u64) ?? "{\"volume\":100,\"muted\":false,\"titleVolumes\":[],\"audioOutput\":\"auto-safe\"}"
+    p.video_json = read_bounded(p.path("video-settings.json"), 65536u64) ?? "{\"superResolution\":false}"
+    p.update_json = read_bounded(p.path("update-settings.json"), 16384u64) ?? "{\"automatic\":true,\"downloaded\":null,\"attempted\":null}"
+    p.window_json = read_bounded(p.path("main-window-state.json"), 16384u64) ?? "{\"bounds\":null,\"maximized\":false}"
+    p
+}
+
+pub fn default_downloads_json() -> str {
+    """
+    {"downloads":[],"settings":{"aggressiveDownloads":false,"streamingCache":"medium","minimumFreeSpacePercent":10,"deleteWatchedAfter":"never","removeUnopenedAfter":"never"},"shows":[],"outbox":[]}
+    """
+}
+
+pub fn Profile.save_accounts(mut p: Profile, reg: client.Accounts) -> bool needs { std.sys.Fs } {
+    if !p.registry_ready { return false }
+    let data = std.json.encode(reg)
+    if data.len() > 4194304u64 { return false }
+    if !write_json_private(p.path("connections.json"), data) { return false }
+    p.registry = reg.clone()
+    true
+}
+
+pub fn Profile.read_vault(p: Profile, connection_id: str) -> str needs { std.sys.Fs } {
+    if !wire.uuid(connection_id) { return "" }
+    let file = p.path("tokens-$connection_id.bin")
+    match read_bounded(file, 65536u64) {
+        .Some(raw) => if wire.valid_json(raw) { raw } else { "" }
+        .None => ""
+    }
+}
+
+pub fn Profile.write_vault(p: Profile, connection_id: str, session_json: Option<str>) -> bool needs { std.sys.Fs } {
+    if !wire.uuid(connection_id) { return false }
+    let file = p.path("tokens-$connection_id.bin")
+    match session_json {
+        .Some(data) => write_json_private(file, data)
+        .None => {
+            if host.exists(file) { let _ = try host.remove_file(file) }
+            true
+        }
+    }
+}
+
+pub fn Profile.save_window_state(mut p: Profile, x: i64, y: i64, w: i64, h: i64, maximized: bool) needs { std.sys.Fs } {
+    let json = "{\"bounds\":{\"x\":$x,\"y\":$y,\"width\":$w,\"height\":$h},\"maximized\":$maximized}"
+    p.window_json = json.clone()
+    let _ = write_json_private(p.path("main-window-state.json"), json)
+}
+
+pub fn Profile.save_audio_settings(mut p: Profile, json: str) needs { std.sys.Fs } {
+    p.audio_json = json.clone()
+    let _ = write_json_private(p.path("audio-settings.json"), json)
+}
+
+pub fn Profile.save_downloads(mut p: Profile, json: str) -> bool needs { std.sys.Fs } {
+    if !p.downloads_loaded { return false }
+    p.downloads_json = json.clone()
+    write_json_private(p.path("downloads/downloads.json"), json)
+}
+
+pub fn device_id_for(installation_id: str, server_id: str, username: str) -> str needs { db.Native } fails { wire.Error } {
+    let key = std.text.ascii_lower_str(username.trim())
+    let payload = "[${wire.quote(installation_id)},${wire.quote(server_id)},${wire.quote(key)}]"
+    let hex = db.digest(std.bytes.of_str(payload).view_of())?
+    if hex.len() < 32 { fail wire.internal("Digest too short") }
+    // Format first 16 bytes of SHA-256 as RFC 4122 UUIDv4 (matching released desktop derivation)
+    let p1 = hex[0..8]
+    let p2 = hex[8..12]
+    let p3 = "4${hex[13..16]}"
+    let v_nib = match hex.byte(16) {
+        '0' | '4' | '8' | 'c' => "8",
+        '1' | '5' | '9' | 'd' => "9",
+        '2' | '6' | 'a' | 'e' => "a",
+        _ => "b"
+    }
+    let p4 = "$v_nib${hex[17..20]}"
+    let p5 = hex[20..32]
+    "$p1-$p2-$p3-$p4-$p5"
+}

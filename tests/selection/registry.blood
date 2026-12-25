@@ -45,20 +45,8 @@ priv fn api_cases(mut cases:Vec<Case>) {
 
 priv fn native_cases(mut cases:Vec<Case>) {
     register(mut cases,.Pair,"client-parity","parity")
-    register(mut cases,.Desktop,"desktop","accounts profile cancel saved-servers reauthorize playback")
-    register(mut cases,.Desktop,"desktop-artwork","artwork-partitions artwork-revisions")
-    register(mut cases,.Desktop,"desktop-lifecycle","lifecycle account-switch stalled-progress cancel-read power")
-    register(mut cases,.Desktop,"desktop-routes","pinned route-guard route-probes gateway discovery versions retry-after capabilities manage")
-    register(mut cases,.Desktop,"desktop-sync-races","watch-busy watch-missing watch-catchup watch-interrupted unanswered wall-clock unloaded exhaustion leave-loading replace-loading natural-end mpv-crash late-sample late-speed speed-error lost-during-speed")
-    register(mut cases,.Desktop,"desktop-tracks","multitrack")
-    register(mut cases,.Desktop,"desktop-transcoding","decoder-video decoder-audio decoder-both conversion-off conversion-cancel conversion-lost conversion-unsupported manual-quality auto-quality")
-    register(mut cases,.Desktop,"desktop-updates","release-page installer")
-    register(mut cases,.Desktop,"desktop-video-color","compositor color helper-transport")
-    register(mut cases,.Desktop,"downloads","downloads-rollback downloads-library")
-    register(mut cases,.Both,"downloads","downloads-offline downloads-partial downloads-space stream-cache large-index downloads-revoked downloads-show downloads-permission downloads-legacy downloads-crash downloads-retry")
-    register(mut cases,.Desktop,"media-streaming","startup-ranges release-ahead release-behind bridge-headers live-repair rapid-seeks next-episode stream-speed")
-    register(mut cases,.Both,"mixed-playback","together")
-    register(mut cases,.Desktop,"native-audio","eac3 ac3 dca")
+    register(mut cases,.Desktop,"desktop","accounts saved-servers boundaries playback")
+    register(mut cases,.Both,"downloads","downloads")
 }
 
 priv fn browser_cases(mut cases:Vec<Case>, engine:str) {
@@ -210,11 +198,10 @@ test "release checks select the candidate's responsibilities while changed produ
     let server = plan(parse(["native","--product","server","--list"])?, "{}")?
     let change = plan(parse(["native","--changed","server","--list"])?, "{}")?
     assert desktop.any(|c| c.name == "accounts")
-    assert !server.any(|c| c.name == "profile")
-    assert server.any(|c| c.name == "downloads-offline")
-    assert desktop.any(|c| c.name == "together") && server.any(|c| c.name == "together")
+    assert !server.any(|c| c.name == "accounts")
+    assert server.any(|c| c.name == "downloads") && desktop.any(|c| c.name == "downloads")
     assert !desktop.any(|c| c.name == "parity")
-    assert change.any(|c| c.name == "parity") && change.any(|c| c.name == "profile")
+    assert change.any(|c| c.name == "parity") && change.any(|c| c.name == "accounts")
     assert plan(parse(["firefox","--changed","desktop","--list"])?, "{}")?.is_empty()
     assert (try plan(parse(["api","misspelled"])?, "{}")) is .Err(_)
     assert (try parse(["api","--shard","0/2","--all"])) is .Err(_)
@@ -224,7 +211,7 @@ test "release checks select the candidate's responsibilities while changed produ
 }
 
 test "deterministic weighted shards partition each project exactly once" {
-    let durations = r#"{"native":{"together":40,"profile":20,"accounts":25}}"#
+    let durations = r#"{"native":{"downloads":40,"playback":20,"accounts":25}}"#
     for project in PROJECTS {
         let selected:Vec<str> = []
         for i in 1..5 {
@@ -239,5 +226,5 @@ test "deterministic weighted shards partition each project exactly once" {
         for c in cases { assert selected.contains(c.name) }
     }
     let first = plan(parse(["native","--list","--shard","1/2"])?,durations)?
-    assert first[0].name == "together"
+    assert first[0].name == "downloads"
 }

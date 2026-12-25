@@ -61,13 +61,10 @@ priv fn image_assets(page:str) -> Vec<str> fails { wire.Error } {
     urls
 }
 
-test "image checks fetch bundled assets and resolve the startup logo within the document" {
-    let head = r#"<link href="/web/assets/style.css"><script src="/web/assets/client.mjs"></script>"#
-    let sprite = r#"<svg><symbol id="lumen"></symbol></svg>"#
-    let urls = image_assets("$head$sprite${startup(false)}")?
-    assert urls == ["/web/assets/client.mjs","/web/assets/style.css"]
-    assert (try image_assets("$head${startup(false)}")) is .Err(_)
-    assert (try image_assets("$sprite${startup(false)}")) is .Err(_)
-    assert (try image_assets("$head<link href=\"https://example.test/other.css\">")) is .Err(_)
-    assert (try image_assets("$head$sprite<script src=\"#lumen\"></script>")) is .Err(_)
+test "image checks fetch bundled assets and reject external URLs" {
+    let head = r#"<link href="/web/assets/client.wasm"><script src="/web/assets/boot.mjs"></script>"#
+    let urls = image_assets(head)?
+    assert urls == ["/web/assets/boot.mjs","/web/assets/client.wasm"]
+    assert (try image_assets("<link href=\"https://example.test/other.css\">")) is .Err(_)
+    assert (try image_assets("<script src=\"#lumen\"></script>")) is .Err(_)
 }

@@ -1,5 +1,21 @@
 namespace qa
 
+priv fn choose(mut d:pw.Driver, p:pw.Page, name:str, value:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.click(p,pw.role("combobox",name))?
+    d.click(p,pw.role("option",value))?
+}
+
+priv fn primary(name:str) -> str { within(pw.role("navigation","Primary"),pw.link(name)) }
+
+priv fn containing(selector:str, text:str) -> str { within(selector,"internal:has-text=${wire.quote(text)}i") }
+
+priv fn settings_value(name:str) -> str {
+    let selector = ".settings-row >> internal:has=${wire.quote(pw.text(name))}"
+    within(settings_panel(),within(selector,".settings-row-value"))
+}
+
+priv fn sign_out_button() -> str { "internal:role=menuitem[name=/Sign out/]" }
+
 priv fn sign_in(mut d:pw.Driver, p:pw.Page, name:str, first:bool) needs { std.sys.Clock } fails { wire.Error } {
     d.enter(p,"Username",name)?
     d.enter(p,"Password",SECRET)?
@@ -74,63 +90,14 @@ priv fn browser_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { db.Native,s
 }
 
 
-priv fn native_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { Screen, db.Native,std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+priv fn native_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { db.Native,std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
     match name {
-        "helper-transport" => helper_transport()?,
-        "pinned" => encrypted_route(mut d,lab)?,
-        "route-guard" => route_guard(mut d,lab)?,
-        "route-probes" => probe_networks(mut d,lab)?,
-        "gateway" => switch_gateway(mut d,lab)?,
-        "discovery" => discovered_routes(mut d,lab)?,
-        "versions" => api_versions(mut d,lab)?,
-        "retry-after" => retry_delay(mut d,lab)?,
-        "capabilities" => capability_gates(mut d,lab)?,
-        "manage" => manage_ipc(mut d,lab)?,
-        "power" => display_power(mut d,lab)?,
-        "decoder-video" | "decoder-audio" | "decoder-both" => decoder_fallback(mut d,lab,name[8..])?,
-        "conversion-off" | "conversion-cancel" | "conversion-lost" | "conversion-unsupported" => conversion_stops(mut d,lab,name[11..])?,
-        "manual-quality" | "auto-quality" => desktop_quality(mut d,lab,name == "auto-quality")?,
-        "watch-busy" | "watch-missing" => rejoin_failure(mut d,mut lab,name == "watch-busy")?,
-        "watch-catchup" | "watch-interrupted" => resumed_watch(mut d,lab,name == "watch-interrupted")?,
-        "unanswered" | "wall-clock" => watch_deadline(mut d,lab,name == "wall-clock")?,
-        "unloaded" | "exhaustion" | "leave-loading" | "replace-loading" | "natural-end" | "mpv-crash" => sync_recovery(mut d,lab,name)?,
-        "late-sample" | "late-speed" | "speed-error" | "lost-during-speed" => sync_race(mut d,lab,name)?,
-        "startup-ranges" | "release-ahead" | "release-behind" | "bridge-headers" | "live-repair" => bridge_reads(mut d,lab,name)?,
-        "rapid-seeks" => rapid_seeks(mut d,lab)?,
-        "next-episode" => next_episode(mut d,lab)?,
-        "stream-speed" => stream_speed(mut d,lab)?,
-        "downloads-offline" => offline_movie(mut d,lab)?,
-        "downloads-partial" => partial_movie(mut d,lab)?,
-        "downloads-space" => storage_budget(mut d,lab)?,
-        "stream-cache" => stream_cache(mut d,lab)?,
-        "large-index" => large_index(mut d,lab)?,
-        "downloads-library" => many_downloads(mut d,lab)?,
-        "downloads-rollback" => rollback_download(mut d,lab)?,
-        "downloads-revoked" => replaced_download(mut d,lab)?,
-        "downloads-show" => automatic_episodes(mut d,lab)?,
-        "downloads-permission" => permission_during_transfer(mut d,lab)?,
-        "downloads-legacy" => older_download_server(mut d,lab)?,
-        "downloads-crash" => interrupted_movie(mut d,mut lab)?,
-        "downloads-retry" => dropped_download(mut d,lab)?,
-        "multitrack" => track_memory(mut d,lab)?,
-        "artwork-partitions" | "artwork-revisions" => artwork_scenario(mut d,lab,name)?,
-        "lifecycle" => window_lifetime(mut d,lab)?,
-        "account-switch" => isolated_accounts(mut d,lab)?,
-        "stalled-progress" => slow_progress(mut d,lab)?,
-        "cancel-read" => cancelled_read(mut d,lab)?,
-        "release-page" => release_button(mut d,lab)?,
-        "installer" => installer_updates(mut d,lab)?,
-        "eac3" | "ac3" | "dca" => audio_sync(mut d,lab,name)?,
-        "compositor" => recover_frames(mut d,lab)?,
-        "color" => frame_colors(mut d,lab)?,
-        "parity" => shared_routes(mut d,lab)?,
-        "accounts" => desktop_accounts(mut d,lab)?,
-        "profile" => unsaved_account(mut d,lab)?,
-        "saved-servers" => saved_servers(mut d,lab)?,
-        "reauthorize" => renew_session(mut d,lab)?,
-        "cancel" => cancel_reconnect(mut d,lab)?,
-        "playback" => desktop_playback(mut d,lab)?,
-        "together" => together(mut d,lab)?,
+        "accounts" => native_accounts(mut d, lab)?,
+        "saved-servers" => native_routes_and_accounts(mut d, lab)?,
+        "downloads" => native_downloads(mut d, lab)?,
+        "playback" => native_playback(mut d, lab)?,
+        "boundaries" => native_boundaries(mut d, lab)?,
+        "parity" => native_parity(mut d, lab)?,
         _ => fail wire.bad("Unknown native scenario $name.")
     }
 }

@@ -41,7 +41,8 @@ priv fn windows_executable(entry:str, dest:str) needs { Hash,std.sys.Env,std.sys
 }
 
 priv fn windows_artifacts() needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random,Hash,std.sys.Stdio } fails { wire.Error } {
-    desktop()?
+    web()?
+    windows_executable("desktop.main","out/lumen-desktop.exe")?
     windows_executable("video.main","out/Lumen Video Helper.exe")?
     windows_executable("build.main","out/lumen-build.exe")?
 }

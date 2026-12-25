@@ -1,0 +1,125 @@
+namespace qa
+
+priv fn native_options(lab: Lab, name: str) -> pw.NativeLaunch needs { std.sys.Fs } fails { wire.Error } {
+    let exe = absolute(host.exe("out/lumen-desktop"))?
+    let profile = std.path.join(lab.config.root, "profile-$name")
+    pw.NativeLaunch { executable: exe, profile }
+}
+
+priv fn native_sign_in(mut app: pw.NativeApp, origin: str, username: str) needs { std.sys.Clock } fails { wire.Error } {
+    app.field("server_address", origin)?
+    let _ = app.submit("server")?
+    let st = app.state()?
+    check(wire.text(st, "phase") == "login", "Desktop did not transition to login phase: $st")?
+    app.field("username", username)?
+    app.field("password", SECRET)?
+    let res = app.submit("login")?
+    check(wire.text(res, "phase") == "ready", "Desktop sign-in failed: $res")?
+}
+
+priv fn native_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d, lab)?
+    let movies = library(mut d, lab, token, "movies", ["Film.mp4"])?
+    let opts = native_options(lab, "accounts")?
+    {
+        let app = pw.launch_native(opts.clone())?
+        defer app.quit()
+        check(app.version == wire.DESKTOP_VERSION, "Desktop version mismatch.")?
+        native_sign_in(mut app, lab.origin, ADMIN)?
+
+        let public = host.read(std.path.join(opts.profile, "connections.json"))?
+        for secret in [token.clone(), "accessToken", "refreshToken", SECRET] {
+            check(!public.contains(secret), "Exposed credentials in connections.json.")?
+        }
+        let libs = app.api("GET", "/libraries", "")?
+        check(wire.flag(libs, "ok"), "Desktop API libraries request failed: $libs")?
+        check(id_of(only(wire.field(libs, "body"))?)? == movies.id, "Desktop libraries did not match catalog.")?
+        let _ = app.resize(20, 40, 1200, 760, false)?
+    }
+
+    let reopened = pw.launch_native(opts)?
+    defer reopened.quit()
+    let st = reopened.state()?
+    check(wire.text(st, "phase") == "ready", "Saved account did not auto-restore on reopen: $st")?
+    check(wire.text(st, "username") == ADMIN, "Restored username mismatch.")?
+    let b = reopened.bounds()?
+    let rect = wire.field(wire.field(b, "state"), "bounds")
+    check(wire.integer(rect, "width") == 1200 && wire.integer(rect, "height") == 760, "Restored bounds mismatch: $b")?
+}
+
+priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let _ = register(mut d, lab)?
+    let opts = native_options(lab, "routes")?
+    let app = pw.launch_native(opts)?
+    defer app.quit()
+    native_sign_in(mut app, lab.origin, ADMIN)?
+    let accts = wire.field(app.local("GET", "/local/accounts", "")?, "body")
+    let cid = wire.text(accts, "activeConnectionId")
+    check(!cid.is_empty(), "Missing activeConnectionId.")?
+    let added = app.local("POST", "/local/routes", "{\"connectionId\":${wire.quote(cid)},\"origin\":\"http://127.0.0.1:9999\"}")?
+    check(wire.flag(added, "ok"), "Adding route failed: $added")?
+    let removed = app.local("DELETE", "/local/routes", "{\"connectionId\":${wire.quote(cid)},\"origin\":\"http://127.0.0.1:9999\"}")?
+    check(wire.flag(removed, "ok"), "Removing route failed: $removed")?
+    let out = app.local("POST", "/local/logout", "{}")?
+    check(wire.flag(out, "ok"), "Logout failed.")?
+}
+
+priv fn native_downloads(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d, lab)?
+    let _ = library(mut d, lab, token, "movies", ["Film.mp4"])?
+    let opts = native_options(lab, "downloads")?
+    let app = pw.launch_native(opts)?
+    defer app.quit()
+    native_sign_in(mut app, lab.origin, ADMIN)?
+    let _ = app.nav("/downloads")?
+    let st = app.state()?
+    check(wire.text(st, "path") == "/downloads", "Could not navigate to /downloads: $st")?
+}
+
+priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d, lab)?
+    let movies = library(mut d, lab, token, "movies", ["Film.mp4"])?
+    let items = wire.elements(wire.field(get(mut d, lab, token, "/items?libraryId=${movies.id}")?, "items"))
+    let item_id = id_of(items[0])?
+    let opts = native_options(lab, "playback")?
+    let app = pw.launch_native(opts)?
+    defer app.quit()
+    native_sign_in(mut app, lab.origin, ADMIN)?
+    let _ = app.nav("/item/$item_id")?
+    app.action("play-item", item_id)?
+    let st = app.state()?
+    check(wire.flag(st, "playing"), "Native desktop did not enter player: $st")?
+    app.action("player-play-pause", "")?
+    let st2 = app.state()?
+    check(wire.flag(st2, "paused"), "Native desktop did not pause playback: $st2")?
+    app.action("player-back", "")?
+    let st3 = app.state()?
+    check(!wire.flag(st3, "playing"), "Native desktop did not exit player: $st3")?
+}
+
+priv fn native_boundaries(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let _ = register(mut d, lab)?
+    let opts = native_options(lab, "boundaries")?
+    host.ensure_dir(opts.profile)?
+    host.write(std.path.join(opts.profile, "connections.json"), "{invalid")?
+    {
+        let app = pw.launch_native(opts.clone())?
+        defer app.quit()
+        let bad = app.local("POST", "/local/discover", "{\"origin\":\"ftp://example.com\"}")?
+        check(!wire.flag(bad, "ok"), "Accepted invalid server origin.")?
+    }
+    check(host.read(std.path.join(opts.profile, "connections.json"))? == "{invalid", "Corrupted connections.json was overwritten.")?
+}
+
+priv fn native_parity(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d, lab)?
+    let movies = library(mut d, lab, token, "movies", ["Film.mp4"])?
+    let opts = native_options(lab, "parity")?
+    let app = pw.launch_native(opts)?
+    defer app.quit()
+    native_sign_in(mut app, lab.origin, ADMIN)?
+    for route in ["/", "/search", "/library/${movies.id}", "/downloads", "/admin", "/admin/users", "/admin/jobs"] {
+        let res = app.nav(route)?
+        check(wire.text(res, "path") == route, "Failed to navigate to $route: $res")?
+    }
+}

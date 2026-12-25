@@ -1,195 +1,238 @@
 namespace app
 
-priv fn link(a: App, title: str, symbol: Icon, path: str) -> str {
-    let extra = if path == "/search" { "<kbd class='nav-shortcut'>⌘K</kbd>" } else { "" }
-    let device = if path == "/downloads" { " data-device-only" } else { "" }
-    "<a class='nav-item' data-key='${h(path)}'$device data-nav href='/web${h(path)}'${active(a.path == path)}>${icon(symbol,16)}<span class='nav-item-label'>${h(title)}</span>$extra</a>"
+priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, label: str, path: str, shortcut: str) {
+    let active = a.path == path
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(if active { col_active() } else { ui.Color.clear() })
+        hover_bg: .Some(col_hover())
+        pressed_bg: .Some(col_active())
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 7.0)
+        color: .Some(if active { col_text() } else { col_muted() })
+        font: ui.Font.aligned(13.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Left)
+        focus_for: id
+    })
+    let text = if shortcut.is_empty() { label } else { "$label   $shortcut" }
+    v.button_box(key, text, .Fill, .Fixed { pt: 34.0 }, st, Msg.Nav(path.clone()))
 }
 
-priv fn library_icon(kind: str) -> Icon {
-    match kind { "music" => .Music, "shows" => .Tv, _ => .Film }
-}
-
-priv fn sidebar(a: App) -> str {
-    let nav = "<div class='nav-group' data-key='primary'>"
-    if !a.offline {
-        nav.push(link(a,"Home",.House,"/"))
-        nav.push(link(a,"Search",.Search,"/search"))
-    }
-    if a.desktop { nav.push(link(a,"Downloads",.ArrowDownToLine,"/downloads")) }
-    nav.push("</div>")
-    if !a.offline {
-        nav.push("<div class='nav-group' data-key='libraries'><span class='nav-heading'>Libraries</span>")
-        let libs = a.data("libraries")
-        for lib in wire.elements(libs) {
-            let id = wire.text(lib,"id")
-            if wire.uuid(id) { nav.push(link(a,wire.text(lib,"name"),library_icon(wire.text(lib,"kind")),"/library/$id")) }
+priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
+    let f_st = st_faint(mut v)
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    v.row("brand", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+        v.text("logo", "LUMEN", st_heading(mut v, 18.0))
+        v.space()
+        if a.desktop && (a.updates.status == "available" || a.updates.status == "downloaded") {
+            btn_sm(mut v, "upd", if a.updates.status == "downloaded" { "Restart" } else { "Update" }, .Primary, false,
+                Msg.Action { name: if a.updates.status == "downloaded" { "update-install" } else { "update-download" }, id: "" })
         }
-        if libs == "[]" { nav.push("<span class='nav-empty'>No libraries yet</span>") }
-        nav.push("</div>")
-    }
-    if a.admin() && !a.offline {
-        nav.push("<div class='nav-group' data-key='admin'><span class='nav-heading'>Administration</span>")
-        if a.has("serverHealth") { nav.push(link(a,"Server health",.Gauge,"/admin/health")) }
-        nav.push(link(a,"Libraries",.FolderCog,"/admin"))
-        nav.push(link(a,"Users",.Users,"/admin/users"))
-        nav.push(link(a,"Job log",.Activity,"/admin/jobs"))
-        nav.push("</div>")
-    }
-    let close = if a.desktop { "" } else {
-        "<button id='nav-close' type='button' class='button button-icon' data-act='close-navigation' aria-label='Close navigation'>${icon(.X,20)}</button>"
-    }
-    let username = a.username()
-    let menu = if a.menu == "account" {
-        let logout = if a.desktop { "Sign out of ${a.name()}…" } else { "Sign out" }
-        """
-        <div class="menu-positioner account-position"><div role="menu" class="menu-popup account-menu">
-            ${saved_menu(a)}${menu_item(.Settings,"Settings","settings","")}
-            <div class="menu-separator"></div>${menu_item(.LogOut,logout,"sign-out","")}
-        </div></div>
-        """
-    } else { "" }
-    """
-    <div class="sidebar-brand">${logo()}${update_button(a)}$close</div><nav class="nav" aria-label="Primary">$nav</nav>
-    <div class="sidebar-footer">
-        ${group_button(a,false)}
-        <button class="account-trigger" data-act="account" aria-haspopup="menu" aria-expanded="${a.menu == "account"}">
-            ${avatar(username,"md")}
-            <span class="account-trigger-text"><strong>${h(username)}</strong><span>${h(a.name())}</span></span>${icon(.ChevronsUpDown,15)}
-        </button>$menu
-    </div>
-    """
+        if show_close {
+            btn_sm(mut v, "close_nav", "✕", .Ghost, false, Msg.ToggleMobileNav(false))
+        }
+    })
+
+    v.scroll("nav_scroll", ui.Box { h: .Fill, gap: 16.0 }, |mut v| {
+        v.col("primary", ui.Box { gap: 3.0 }, |mut v| {
+            if !a.offline {
+                nav_item(a, mut v, "home", "Home", "/", "")
+                nav_item(a, mut v, "search", "Search", "/search", "⌘K")
+            }
+            if a.desktop {
+                nav_item(a, mut v, "downloads", "Downloads", "/downloads", "")
+            }
+        })
+
+        if !a.offline {
+            let libs = wire.elements(a.data("libraries"))
+            v.col("libraries", ui.Box { gap: 3.0 }, |mut v| {
+                v.text("h", "LIBRARIES", f_st)
+                if libs.is_empty() {
+                    v.text("empty", "No libraries yet", m_st)
+                }
+                for i in 0..libs.len() {
+                    let lib = libs[i]
+                    let lid = wire.text(lib, "id")
+                    let lname = wire.text(lib, "name")
+                    if !lid.is_empty() {
+                        nav_item(a, mut v, "lib_$i", lname, "/library/$lid", "")
+                    }
+                }
+            })
+        }
+
+        if a.admin() && !a.offline {
+            v.col("admin", ui.Box { gap: 3.0 }, |mut v| {
+                v.text("h", "ADMINISTRATION", f_st)
+                if a.has("serverHealth") {
+                    nav_item(a, mut v, "health", "Server health", "/admin/health", "")
+                }
+                nav_item(a, mut v, "admin_libs", "Libraries", "/admin", "")
+                nav_item(a, mut v, "admin_users", "Users", "/admin/users", "")
+                nav_item(a, mut v, "admin_jobs", "Job log", "/admin/jobs", "")
+            })
+        }
+    })
+
+    ui.kit.divider_h(mut v, "foot_div", .Dark)
+
+    v.col("footer", ui.Box { gap: 8.0 }, |mut v| {
+        if a.has("watchGroups") && !a.offline {
+            btn_secondary(mut v, "wg_btn", if in_watch_group(a) { "Watch group · Active" } else { "Watch group" }, false,
+                Msg.OpenMenu { name: "groups", id: "" })
+        }
+        let acct_st = v.style(ui.Style {
+            bg: .Some(col_raised())
+            hover_bg: .Some(col_hover())
+            border_w: 1.0
+            border: .Some(col_border_subtle())
+            radius: 8.0
+            pad: ui.Insets.xy(10.0, 8.0)
+        })
+        v.row("account_btn", ui.Box { style: acct_st, align: .Center, gap: 10.0 }, |mut v| {
+            v.on_click(Msg.OpenMenu { name: "account", id: "" })
+            ui.kit.avatar_initials(mut v, "av", a.username(), 28.0, col_accent_soft(), col_text(), .Circle)
+            v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                v.text("u", a.username(), b_st)
+                v.text("s", a.server_name(), m_st)
+            })
+        })
+        if a.menu == "account" {
+            let menu_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(col_surface())
+                border_w: 1.0
+                border: .Some(col_border())
+                radius: 8.0
+                pad: ui.Insets.all(6.0)
+            })
+            v.col("acct_menu", ui.Box { style: menu_st, gap: 4.0 }, |mut v| {
+                if a.desktop {
+                    btn_sm(mut v, "switch", "Switch server…", .Ghost, false, Msg.Action { name: "switch-server", id: "" })
+                    btn_sm(mut v, "add", "Add server…", .Ghost, false, Msg.Action { name: "add-server", id: "" })
+                    ui.kit.divider_h(mut v, "d1", .Dark)
+                }
+                btn_sm(mut v, "cfg", "Settings", .Ghost, false, Msg.Action { name: "open-settings", id: "" })
+                ui.kit.divider_h(mut v, "d2", .Dark)
+                btn_sm(mut v, "out", if a.desktop { "Sign out of ${a.server_name()}…" } else { "Sign out" }, .Danger, false,
+                    Msg.Action { name: "sign-out", id: "" })
+            })
+        }
+    })
 }
 
-priv fn web_navigation(a:App) -> str {
-    if a.desktop { return "" }
-    let blocked = if a.navigation_open { " inert" } else { "" }
-    """
-    <div class="nav-bar"$blocked>
-        <button id="nav-open" type="button" class="button button-icon" data-act="open-navigation"
-            aria-label="Open navigation" aria-expanded="${a.navigation_open}" aria-controls="sidebar">${icon(.Menu,21)}</button>
-        ${logo()}
-    </div>
-    <div class="nav-shade" data-act="close-navigation" aria-hidden="true"></div>
-    """
+pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
+    let narrow = !a.desktop && v.vp().w < 780.0
+    let bg_st = v.style(ui.Style { bg: .Some(col_bg()) })
+    let side_st = v.style(ui.Style {
+        bg: .Some(col_sidebar())
+        border_w: 1.0
+        border: .Some(col_border_subtle())
+        pad: ui.Insets.all(14.0)
+    })
+
+    v.stack("workspace", ui.Box { style: bg_st, w: .Fill, h: .Fill }, |mut v| {
+        v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
+        v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.KeySearch)
+
+        v.col("shell_col", ui.Box.fill(), |mut v| {
+            if narrow {
+                let top_st = v.style(ui.Style { bg: .Some(col_sidebar()), border_w: 1.0, border: .Some(col_border_subtle()), pad: ui.Insets.xy(14.0, 10.0) })
+                v.row("nav_bar", ui.Box { style: top_st, align: .Center, gap: 10.0 }, |mut v| {
+                    btn_sm(mut v, "open_nav", "☰ Menu", .Ghost, false, Msg.ToggleMobileNav(true))
+                    v.text("brand", "LUMEN", st_heading(mut v, 16.0))
+                })
+            }
+
+            v.row("body_row", ui.Box.fill(), |mut v| {
+                if !narrow {
+                    v.col("sidebar", ui.Box { style: side_st, w: .Fixed { pt: 240.0 }, h: .Fill, gap: 12.0 }, |mut v| {
+                        draw_sidebar_body(a, mut v, false)
+                    })
+                }
+
+                v.scroll("main_content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0), gap: 16.0 }, |mut v| {
+                    if a.offline {
+                        let off_st = v.style(ui.Style { bg: .Some(col_raised()), border_w: 1.0, border: .Some(col_warn()), radius: 8.0, pad: ui.Insets.xy(14.0, 10.0) })
+                        v.row("offline_bar", ui.Box { style: off_st, align: .Center, gap: 10.0 }, |mut v| {
+                            v.text("msg", "Offline mode — showing saved downloads.", st_body(mut v))
+                            v.space()
+                            btn_sm(mut v, "retry", "Try again", .Primary, false, Msg.Action { name: "activate-account", id: a.session.clone() })
+                        })
+                    }
+                    alert_banner(mut v, "global_err", a.error)
+                    info_banner(mut v, "global_note", a.note)
+                    draw_active_page(a, mut v)
+                })
+            })
+        })
+
+        // Mobile slide-over navigation drawer
+        if narrow && a.navigation_open {
+            ui.kit.drawer(mut v, "mobile_nav", true, "Navigation", .Dark, ui.kit.DrawerSpec { edge: .Left, size: 260.0 },
+                Msg.ToggleMobileNav(false), |mut v| {
+                    draw_sidebar_body(a, mut v, true)
+                })
+        }
+
+        // Watch group popover overlay
+        if a.menu == "groups" {
+            v.col("wg_overlay", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad: ui.Insets { left: 252.0, bottom: 20.0, top: 0.0, right: 0.0 } }, |mut v| {
+                draw_watch_panel(a, mut v)
+            })
+        }
+
+        // Feedback toasts (bottom-right)
+        if a.stale || !a.undo_item_id.is_empty() || !a.failed_visibility_id.is_empty() {
+            let toast_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(col_raised())
+                border_w: 1.0
+                border: .Some(col_border())
+                radius: 10.0
+                pad: ui.Insets.xy(14.0, 10.0)
+            })
+            v.col("toasts", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(18.0), gap: 8.0 }, |mut v| {
+                if a.stale {
+                    v.row("stale_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
+                        v.text("m", "Lumen was updated. Reload to keep using it.", st_body(mut v))
+                        btn_sm(mut v, "reload", "Reload", .Primary, false, Msg.ReloadApp)
+                    })
+                }
+                if !a.undo_item_id.is_empty() {
+                    v.row("undo_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
+                        v.text("m", "Hidden from Continue watching.", st_body(mut v))
+                        btn_sm(mut v, "undo", "Undo", .Primary, false, Msg.Action { name: "undo-cw", id: a.undo_item_id.clone() })
+                        btn_sm(mut v, "x", "✕", .Ghost, false, Msg.Action { name: "dismiss-undo", id: "" })
+                    })
+                }
+                if !a.failed_visibility_id.is_empty() {
+                    v.row("vis_err_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
+                        v.text("m", "Couldn't update Continue watching.", st_body(mut v))
+                        btn_sm(mut v, "retry", "Try again", .Secondary, false, Msg.Action { name: "hide-cw", id: a.failed_visibility_id.clone() })
+                        btn_sm(mut v, "x", "✕", .Ghost, false, Msg.Action { name: "dismiss-undo", id: "" })
+                    })
+                }
+            })
+        }
+
+        // Modal dialog layer
+        if !a.dialog.is_empty() {
+            if a.dialog == "item" { draw_match_dialog(a, mut v) }
+            else if wire.one_of(a.dialog, ["settings", "rename", "logout"]) { draw_settings_dialogs(a, mut v) }
+            else { draw_admin_dialogs(a, mut v) }
+        }
+    })
 }
 
-priv fn page_title(a: App) -> str {
-    match a.path {
-        "/" => "Home", "/search" => "Search", "/admin" | "/library" => "Libraries",
-        "/admin/users" => "Users", "/admin/health" => "Server health", "/admin/jobs" => "Job log",
-        "/downloads" => "Downloads", "/player" => "Media player",
-        _ => wire.text(find(a.data("libraries"),a.library),"name")
-    }
-}
-
-priv fn dialog(a: App) -> str {
-    if a.dialog == "logout" {
-        let description = if a.desktop { "This removes the saved sign-in and this account’s downloads from the device. Nothing on the server is deleted." }
-            else { "You will need to sign in again to keep watching in this browser." }
-        let actions = "<div class='dialog-actions'>${button("Cancel","close",Button {style:"ghost"})}${button("Sign out","logout",Button {style:"danger"})}</div>"
-        return modal(Dialog {title:"Sign out of ${a.name()}?",description},"${alert(a.form_error)}$actions")
-    }
-    if a.dialog == "item" { return item_settings(a) }
-    if a.dialog == "rename" { return rename_server(a) }
-    if a.dialog == "settings" { return settings(a) }
-    admin_dialog(a)
-}
-
-priv fn draw(mut a: App) needs { js.Host } {
-    a.render = false
-    if a.overlay {
-        if playing(a) { draw_player(mut a) }
-        else { js.patch("root","") }
-        return
-    }
-    if a.phase != "ready" {
-        clear_grid(mut a)
-        let prompt = saved_dialog(a)
-        js.element("root").set("inert",js.boolean(!prompt.is_empty()))
-        js.patch("layer",prompt)
-        js.patch("feedback","")
-        let before = js.query(".connect-form input")
-        js.patch("root",connect(a))
-        connect_controls(a)
-        let first = js.query(".connect-form input")
-        if !a.focus.is_empty() { js.element(a.focus).run("focus",[]) }
-        else if first.ok() && !first.same(before) { first.run("focus",[]) }
-        a.focus = ""
-        return
-    }
-    if watch_enabled(a) && a.watch.connection.is_empty() { start_watch(mut a) }
-    if playing(a) { draw_player(mut a); return }
-    if !a.offline {
-        load(mut a,"libraries","/libraries")
-        if a.path == "/" { load(mut a,"home","/home") }
-    }
-    prepare_downloads(mut a)
-    prepare_listing(mut a)
-    prepare_details(mut a)
-    prepare_match(mut a)
-    prepare_settings(mut a)
-    prepare_admin(mut a)
-    a.refresh = false
-    let body = page(a)
-    let mode = if detail_route(a) { "item-view" } else if a.path == HEALTH { "page page-narrow server-health" } else if a.path == "/admin" { "page page-narrow" } else { "page" }
-    let modal = if a.navigation_open { " role='dialog' aria-modal='true' aria-label='Navigation'" } else { "" }
-    let blocked = if a.navigation_open { " inert" } else { "" }
-    let content = "<div class='$mode' data-key='${h(a.path)}'>${alert(a.error)}$body</div>"
-    let retained = detail_route(a) && a.grid.count > 50 && a.cache.count(a.grid.key) > 0 && js.element("catalog-grid").ok()
-    if a.section == "library" || a.path == "/search" {
-        content = "<div id='catalog-pane'><div data-key='catalog'>$content</div></div>"
-    } else if retained {
-        content = "<div id='catalog-pane' inert aria-hidden='true'><div data-key='catalog' data-preserve></div></div>$content"
-    }
-    let doc = """
-        <div class="app-shell" data-key="workspace" data-navigation="${a.navigation_open}">
-            ${web_navigation(a)}
-            <aside id="sidebar" class="sidebar"$modal>${sidebar(a)}</aside>
-            <main class="main-content"$blocked>${offline_message(a)}$content</main>
-        </div>
-    """
-    let focus = if a.path == "/downloads" { js.document().get("activeElement") } else { js.absent() }
-    js.patch("root",doc)
-    follow_download_focus(focus)
-    if retained { a.grid.retained = true } else { refresh_grid(mut a) }
-    if a.path == "/" { measure_shelves() }
-    let overlay = dialog(a)
-    js.patch("layer",overlay)
-    let root = js.element("root")
-    root.set("inert",js.boolean(!overlay.is_empty()))
-    let prompt = if a.stale {
-        "<aside class='update-toast' role='status'>Lumen was updated. Reload to keep using it. ${button("Reload","reload",Button {style:"primary"})}</aside>"
-    } else { "" }
-    js.patch("feedback","$prompt${visibility_notice(a)}")
-    if a.restore_y > 0 {
-        js.query(".main-content").set("scrollTop",js.int(a.restore_y))
-        a.restore_y = 0
-    }
-    observe_more(a)
-    if !a.menu.is_empty() { fit_menu() }
-    focus_choice(a)
-    if !a.focus.is_empty() {
-        js.element(a.focus).run("focus",[])
-        a.focus = ""
-    }
-}
-
-priv fn page(a: App) -> str needs { js.Host } {
-    if a.path == "/downloads" {
-        if a.desktop { return downloads_page(a) }
-        return "${header("Downloads","","")}${empty(.Download,"Downloads need the desktop app","Use Lumen Desktop to keep movies and episodes for later.","")}"
-    }
-    if a.section == "admin" && !a.admin() {
-        return empty(.ShieldAlert,"Administrator access required","Only server administrators can open this page.","")
-    }
-    if a.admin() && a.path == "/admin" { return libraries_page(a) }
-    if a.admin() && a.path == "/admin/users" { return users_page(a) }
-    if a.admin() && a.path == HEALTH { return health_page(a) }
-    if a.admin() && a.path == "/admin/jobs" { return jobs_page(a) }
-    if detail_route(a) { return detail_page(a) }
-    if a.path == "/" { return home(a) }
-    if a.section == "search" || a.section == "library" { return listing(a) }
-    let title = page_title(a)
-    "<header class='page-header'><h1>${h(title)}</h1></header>"
+priv fn draw_active_page(a: App, mut v: ui.View<Msg>) {
+    if a.path == "/downloads" { draw_downloads_page(a, mut v); return }
+    if admin_route(a) { draw_admin_page(a, mut v); return }
+    if detail_route(a) { draw_details(a, mut v); return }
+    if a.path == "/" { draw_home(a, mut v); return }
+    if a.path == "/search" || a.section == "library" { draw_browse(a, mut v); return }
+    page_header(mut v, "fallback_hdr", page_title(a), "")
 }

@@ -1,0 +1,131 @@
+namespace app
+
+priv fn step_app(mut w: ui.Scene<Msg>, a: App) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn dispatch_msg(mut w: ui.Scene<Msg>, mut a: App, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, move msg, mut cmds)
+    step_app(mut w, a)
+}
+
+test "web bootstrap transitions from starting to login and into ready workspace" {
+    let a = App.new(false)
+    let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+    a.boot()
+    let cmds = a.take_commands()
+    assert cmds.len() == 1
+    assert cmds[0].kind == "http" && cmds[0].path == "/server"
+    step_app(mut w, a)
+
+    // Server returns setupRequired: false -> probes browser session
+    dispatch_msg(mut w, mut a, .Host(HostEvent {
+        kind: "http"
+        id: cmds[0].id
+        status: 200
+        body: r#"{"displayName":"Home Media","serverVersion":"0.0.51","setupRequired":false,"capabilities":{"serverHealth":true,"watchGroups":true,"libraryBrowsing":true}}"#
+    }))
+    let cmds2 = a.take_commands()
+    assert cmds2.len() == 1 && cmds2[0].path == "/auth/browser/session"
+
+    // 401 on session -> enters login phase
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: cmds2[0].id, status: 401, body: "{}" }))
+    assert a.phase == "login"
+
+    // Fill login fields and submit
+    dispatch_msg(mut w, mut a, .FieldChanged { name: "username", value: "admin" })
+    dispatch_msg(mut w, mut a, .FieldChanged { name: "password", value: "secret123" })
+    dispatch_msg(mut w, mut a, .SubmitForm("login"))
+    let login_cmds = a.take_commands()
+    assert login_cmds.len() == 1 && login_cmds[0].path == "/auth/browser/login"
+
+    // Login succeeds -> workspace ready + loads libraries & home
+    dispatch_msg(mut w, mut a, .Host(HostEvent {
+        kind: "http"
+        id: login_cmds[0].id
+        status: 200
+        body: r#"{"id":"u1","username":"admin","role":"admin"}"#
+    }))
+    assert a.phase == "ready"
+    assert a.admin()
+    let ready_cmds = a.take_commands()
+    assert ready_cmds.any(|c| c.kind == "http" && c.path == "/libraries")
+    assert ready_cmds.any(|c| c.kind == "http" && c.path == "/home")
+}
+
+test "desktop bootstrap handles saved servers, LAN discovery, downloads, and native player" {
+    let a = App.new(true)
+    let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+    a.boot()
+    let cmds = a.take_commands()
+    assert cmds.any(|c| c.kind == "local" && c.path == "/local/accounts")
+    assert cmds.any(|c| c.kind == "local" && c.path == "/local/discover-lan")
+
+    let acct_id = cmds[0].id
+    dispatch_msg(mut w, mut a, .Host(HostEvent {
+        kind: "local"
+        id: acct_id
+        status: 200
+        body: r#"{"activeConnectionId":null,"accounts":[]}"#
+    }))
+    assert a.phase == "address"
+
+    // Sign in directly to workspace and start desktop playback
+    a.identity = r#"{"displayName":"Studio","capabilities":{"watchGroups":true,"downloads":true,"adjacentEpisodes":true}}"#
+    a.user = r#"{"id":"u1","username":"hamza","role":"admin"}"#
+    enter_workspace(mut a)
+    let _ = a.take_commands()
+    step_app(mut w, a)
+
+    // Navigate to downloads and settings
+    dispatch_msg(mut w, mut a, .Nav("/downloads"))
+    assert a.path == "/downloads"
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    assert a.dialog == "settings"
+    dispatch_msg(mut w, mut a, .SetCategory("Downloads"))
+    assert a.category == "Downloads"
+    dispatch_msg(mut w, mut a, .KeyEscape)
+    assert a.dialog == ""
+
+    // Open player and test Escape precedence + keyboard controls
+    start_playback(mut a, "item-1", r#"{"id":"item-1","title":"Interstellar","kind":"movie"}"#, 42.0, false)
+    step_app(mut w, a)
+    assert a.playing()
+    let p_cmds = a.take_commands()
+    assert p_cmds.any(|c| c.kind == "player" && c.method == "start")
+
+    dispatch_msg(mut w, mut a, .Action { name: "player-settings", id: "" })
+    dispatch_msg(mut w, mut a, .Action { name: "player-quality-open", id: "" })
+    assert a.player.settings_open && a.player.quality_menu_open
+    dispatch_msg(mut w, mut a, .KeyEscape)
+    assert a.player.settings_open && !a.player.quality_menu_open
+    dispatch_msg(mut w, mut a, .KeyEscape)
+    assert !a.player.settings_open
+    dispatch_msg(mut w, mut a, .PlayerKey("space"))
+    assert a.player.paused
+}
+
+test "admin routes, user dialog, and watch group panel render without errors" {
+    let a = App.new(false)
+    let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+    a.identity = r#"{"displayName":"Lab","capabilities":{"serverHealth":true,"watchGroups":true,"libraryFolders":true,"transcoding":true}}"#
+    a.user = r#"{"id":"u1","username":"admin","role":"admin"}"#
+    enter_workspace(mut a)
+    let _ = a.take_commands()
+
+    for route in ["/admin", "/admin/users", "/admin/health", "/admin/jobs", "/search"] {
+        dispatch_msg(mut w, mut a, .Nav(route.clone()))
+        assert a.path == route
+    }
+    dispatch_msg(mut w, mut a, .Action { name: "new-user", id: "" })
+    assert a.dialog == "user"
+    dispatch_msg(mut w, mut a, .KeyEscape)
+    assert a.dialog == ""
+
+    dispatch_msg(mut w, mut a, .OpenMenu { name: "groups", id: "" })
+    assert a.menu == "groups"
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "watch.message", body: r#"{"type":"ready"}"# }))
+    assert a.watch.connected
+}

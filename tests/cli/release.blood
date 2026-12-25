@@ -21,7 +21,7 @@ priv fn version_cli(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Er
         let _ = r.tool(["version","set","server",v.clone()],[],true)?
     }
     check(r.git(["status","--porcelain"])?.is_empty(),"Invalid version left changes.")?
-    for file in ["apps/server/package.json","apps/desktop/package.json","workspace.blood","packages/contracts/src/server_version.blood","apps/desktop/package-lock.json"] {
+    for file in ["apps/server/package.json","workspace.blood","packages/contracts/src/server_version.blood","packages/contracts/src/desktop_version.blood"] {
         let old = host.read("${r.dir}/$file")?
         r.write(file,"$old\n")?
         let reason = r.tool(["version","set","server","0.0.8"],[],true)?
@@ -39,10 +39,8 @@ priv fn version_cli(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Er
     let _ = r.tool(["version","set","desktop","0.0.9-rc.1"],[],false)?
     check(r.git(["log","-1","--format=%s"])? == "chore: release desktop 0.0.9-rc.1","Wrong release title.")?
     check(r.git(["diff","--cached","--name-only"])? == "unrelated.txt","Staged work was disturbed.")?
-    let lock = host.read("${r.dir}/apps/desktop/package-lock.json")?
-    r.write("apps/desktop/package-lock.json",lock.replace("0.0.9-rc.1","0.0.8"))?
-    let _ = r.tool(["version","check","desktop","0.0.9-rc.1"],[],true)?
-    r.write("apps/desktop/package-lock.json",lock)?
+    let _ = r.tool(["version","check","desktop","0.0.9-rc.1"],[],false)?
+    let _ = r.tool(["version","check","desktop","0.0.8"],[],true)?
     let _ = r.tool(["version","check","server","0.0.8"],[],false)?
 }
 

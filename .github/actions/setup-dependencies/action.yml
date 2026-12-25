@@ -1,9 +1,6 @@
 name: Build tools
 description: Install the pinned Blood compiler and native libraries and compile Lumen's build tool.
 inputs:
-  electron:
-    description: Install the desktop dependencies and Electron.
-    default: 'false'
   legacy:
     description: Supply Bun to the released counterpart during compatibility checks.
     default: 'false'
@@ -52,15 +49,3 @@ runs:
         blood pkg fetch
         mkdir -p out
         blood build build.main --dev -o out/lumen-build
-    - uses: actions/cache@v4
-      if: inputs.electron == 'true'
-      with:
-        path: |
-          ~/.cache/electron
-          ~/Library/Caches/electron
-          ~/AppData/Local/electron/Cache
-          ~/.npm
-        key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
-    - if: inputs.electron == 'true'
-      shell: bash
-      run: out/lumen-build setup desktop

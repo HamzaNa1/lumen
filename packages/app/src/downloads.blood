@@ -1,239 +1,220 @@
 namespace app
 
-priv const DOWNLOAD_STATE: u32 = 48
-priv const DOWNLOAD_CHANGE: u32 = 49
-priv const DOWNLOAD_OK: u32 = 50
-priv const DOWNLOAD_FAIL: u32 = 51
-priv const DOWNLOAD_IMAGE: u32 = 52
-priv const DOWNLOAD_SAVE: u32 = 53
-priv const DOWNLOAD_IMAGE_FAIL: u32 = 54
-priv const DOWNLOAD_READ_FAIL: u32 = 55
-
-priv struct DownloadView {
-    read: u32 = 0
-    pending: bool = false
-    active: u32 = 0
-    loaded: bool = false
-    error: str = ""
-    allowed: bool = false
-    saving: bool = false
-    entries: Vec<str> = []
-    list: DownloadList = DownloadList {}
-    by_item: std.BTreeMap<str,u64> = std.BTreeMap.new()
-    shows: Vec<wire.ShowRule> = []
-    settings: wire.DownloadSettings = wire.DownloadSettings {}
-    draft: wire.DownloadSettings = wire.DownloadSettings {}
-    dirty: bool = false
-    saved: bool = false
-    usage: wire.StorageUsage = wire.StorageUsage {}
-    images: Vec<DownloadImage> = []
+priv fn format_bytes(bytes: i64) -> str {
+    client.bytes_label(bytes)
 }
 
-priv struct DownloadImage {
-    token: u32
-    id: str
-    ready: bool = false
-    data: str = ""
-}
-
-priv fn download_api() -> js.Value needs { js.Host } { js.global().get("lumen").get("downloads") }
-
-priv fn read_downloads(mut a: App) needs { js.Host } {
-    if !a.desktop || a.overlay || a.phase != "ready" { return }
-    if a.downloads.read != 0 { a.downloads.pending = true; return }
-    a.sequence += 1
-    a.downloads.read = a.sequence
-    download_api().call("state",[]).then(DOWNLOAD_STATE,DOWNLOAD_READ_FAIL,a.sequence)
-}
-
-priv fn download_item(a: App, id: str) -> str {
-    let pos = a.downloads.by_item.get_cloned(id) ?? { return "" }
-    a.downloads.entries[pos].clone()
-}
-
-priv fn download_record(a: App, id: str) -> str {
-    for d in a.downloads.entries {
-        if wire.text(d,"id") == id { return d.clone() }
+pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
+    if !a.desktop {
+        v.col("dl_web", ui.Box { gap: 18.0 }, |mut v| {
+            page_header(mut v, "hdr", "Downloads", "")
+            empty_state(mut v, "need", "Downloads need the desktop app",
+                "Use Lumen Desktop to keep movies and episodes on your device for offline playback.", "", Msg.Noop)
+        })
+        return
     }
-    ""
-}
+    let state = a.downloads_json
+    let entries = wire.elements(wire.field(state, "downloads"))
+    let storage = wire.field(state, "storage")
+    let dl_bytes = wire.integer(storage, "downloadsBytes")
+    let cache_bytes = wire.integer(storage, "cacheBytes")
+    let free_bytes = wire.integer(storage, "freeBytes")
+    let total_bytes = wire.integer(storage, "totalBytes")
 
-priv fn download_image(a: App, id: str) -> str {
-    for v in a.downloads.images { if v.id == id { return v.data.clone() } }
-    ""
-}
-
-priv fn load_download_images(mut a: App) needs { js.Host } {
-    if !a.desktop || a.path != "/downloads" { return }
-    let visible:Vec<str> = []
-    for slice in a.downloads.list.visible {
-        let group = a.downloads.list.groups[slice.group]
-        for j in slice.first..slice.end {
-            let d = a.downloads.entries[group.rows[j].index]
-            let item = wire.field(d,"item")
-            if !wire.text(item,"artworkId").is_empty() || !wire.text(item,"seriesArtworkId").is_empty() {
-                visible.push(wire.text(d,"id"))
+    v.col("downloads", ui.Box { gap: 20.0 }, |mut v| {
+        v.row("top", ui.Box { align: .Center, gap: 10.0 }, |mut v| {
+            page_header(mut v, "hdr", "Downloads", "${entries.len()} items · ${format_bytes(dl_bytes)}")
+            v.space()
+            btn_secondary(mut v, "cfg", "Settings", false, Msg.Action { name: "open-dl-settings", id: "" })
+            if !entries.is_empty() {
+                btn_secondary(mut v, "tidy", "Clean up", false, Msg.OpenMenu { name: "dl-tidy", id: "" })
             }
+        })
+        if a.menu == "dl-tidy" {
+            let labels: [str; 2] = ["Delete watched downloads", "Delete all downloads"]
+            ui.kit.menu(mut v, "tidy_menu", labels, .Dark, |ix| {
+                Msg.Action { name: if ix == 0u64 { "dl-remove-watched" } else { "dl-remove-all" }, id: "" }
+            })
         }
-    }
-    a.downloads.images.retain(|v| !v.ready || visible.contains(v.id))
-    let busy = 0i64
-    for v in a.downloads.images { if !v.ready { busy += 1 } }
-    for id in visible {
-        if busy >= 4 { break }
-        if a.downloads.images.any(|e| e.id == id) { continue }
-        a.sequence += 1
-        a.downloads.images.push(DownloadImage {token:a.sequence,id:id.clone()})
-        download_api().call("artwork",[js.text(id)]).then(DOWNLOAD_IMAGE,DOWNLOAD_IMAGE_FAIL,a.sequence)
-        busy += 1
-    }
-}
 
-priv fn download_operation(mut a: App, method: str, args: Vec<js.Value>) needs { js.Host } {
-    if !a.desktop || a.overlay || a.downloads.active != 0 { return }
-    a.error = ""
-    a.form_error = ""
-    a.sequence += 1
-    a.downloads.active = a.sequence
-    a.downloads.saving = method == "updateSettings"
-    download_api().call(method,args).then(if a.downloads.saving { DOWNLOAD_SAVE } else { DOWNLOAD_OK },DOWNLOAD_FAIL,a.sequence)
-}
-
-priv fn apply_download_progress(mut a:App, data:js.Value) -> bool needs { js.Host } {
-    if !data.ok() || !a.downloads.loaded || a.downloads.read != 0 { return false }
-    let current = std.json.decode<wire.DownloadProgress>(js.encode(data)) ?? { return false }
-    if current.connectionId != a.session { return true }
-    for change in current.entries {
-        let i = a.downloads.by_item.get_cloned(change.itemId) ?? { return false }
-        let old = a.downloads.entries[i]
-        if wire.text(old,"id") != change.id || change.downloadedBytes > wire.integer(old,"sizeBytes") { return false }
-        let next = wire.overlay(old,"{\"downloadedBytes\":${change.downloadedBytes}}")
-        if download_label(old) != download_label(next) { changed_card(mut a.grid,change.itemId) }
-        a.downloads.entries[i] = move next
-    }
-    a.downloads.usage = current.usage
-    a.render = !playing(a)
-    true
-}
-
-priv fn download_result(mut a: App, tag: u32, token: u32, data: js.Value) needs { js.Host } {
-    if a.phase != "ready" || !a.desktop || a.overlay { return }
-    if tag == DOWNLOAD_CHANGE {
-        if !apply_download_progress(mut a,data) { read_downloads(mut a) }
-        return
-    }
-    if tag == DOWNLOAD_IMAGE || tag == DOWNLOAD_IMAGE_FAIL {
-        let i = a.downloads.images.find_index(|e| e.token == token) ?? { return }
-        a.downloads.images[i].ready = true
-        if tag == DOWNLOAD_IMAGE && data.ok() {
-            let url = data.string()
-            if url.starts_with("data:image/") && url.len() < 6291456 { a.downloads.images[i].data = url }
+        if total_bytes > 0 {
+            let card_st = st_card(mut v)
+            let used = total_bytes - free_bytes
+            let ratio = if total_bytes > 0 { used.to_f32() / total_bytes.to_f32() } else { 0.0 }
+            v.col("storage", ui.Box { style: card_st, gap: 8.0 }, |mut v| {
+                v.row("sh", ui.Box { align: .Center }, |mut v| {
+                    v.text("t", "Device storage", st_bold(mut v))
+                    v.space()
+                    v.text("free", "${format_bytes(free_bytes)} free of ${format_bytes(total_bytes)}", st_muted(mut v))
+                })
+                ui.kit.meter(mut v, "bar", ratio, 0.8, 0.92, 520.0, .Dark)
+                v.text("breakdown", "Downloads: ${format_bytes(dl_bytes)} · Streaming cache: ${format_bytes(cache_bytes)}", st_muted(mut v))
+            })
         }
-        a.render = a.path == "/downloads"
-        return
-    }
-    if tag == DOWNLOAD_STATE || tag == DOWNLOAD_READ_FAIL {
-        if token != a.downloads.read { return }
-        a.downloads.read = 0
-        if tag == DOWNLOAD_STATE {
-            a.downloads.loaded = true
-            a.downloads.error = data.str("error")
-            a.downloads.allowed = data.get("available").yes() && wire.field(a.user,"canDownload") != "false"
-            let records: Vec<str> = []
-            let by_item:std.BTreeMap<str,u64> = std.BTreeMap.new()
-            for entry in wire.elements(js.encode(data.get("entries"))) {
-                if wire.text(entry,"connectionId") != a.session { continue }
-                let item = wire.text(entry,"itemId")
-                let old = download_item(a,item)
-                if old != entry && (old.is_empty() || wire.text(entry,"status") != wire.text(old,"status") || download_label(entry) != download_label(old)) {
-                    changed_card(mut a.grid,item)
+
+        if entries.is_empty() {
+            empty_state(mut v, "empty", "No downloads yet", "Download movies or episodes from any item page to watch offline.", "Browse Home", Msg.Nav("/"))
+            return
+        }
+
+        let row_st = v.style(ui.Style {
+            bg: .Some(col_surface())
+            border_w: 1.0
+            border: .Some(col_border())
+            radius: 10.0
+            pad: ui.Insets.all(12.0)
+        })
+        let b_st = st_bold(mut v)
+        let m_st = st_muted(mut v)
+        for i in 0..entries.len() {
+            let entry = entries[i]
+            let did = wire.text(entry, "id")
+            let item = wire.field(entry, "item")
+            let iid = wire.text(entry, "itemId")
+            let title = wire.text(item, "title")
+            let status = wire.text(entry, "status")
+            let reason = wire.text(entry, "reason")
+            let keep = wire.flag(entry, "keep")
+            let got = wire.integer(entry, "downloadedBytes")
+            let size = wire.integer(entry, "sizeBytes")
+            let pct = if size > 0 { got.to_f32() / size.to_f32() } else if status == "completed" { 1.0 } else { 0.0 }
+            let tone: ui.kit.BadgeTone = match status {
+                "completed" => .Ok, "failed" => .Danger, "downloading" => .Accent, "waiting" => .Warn, _ => .Neutral
+            }
+            v.col_ix(i, ui.Box { style: row_st, gap: 8.0 }, |mut v| {
+                v.row("main", ui.Box { align: .Center, gap: 12.0 }, |mut v| {
+                    v.col("info", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+                        v.text("t", title, b_st)
+                        let detail = if !reason.is_empty() { "$status · $reason" } else { "${format_bytes(got)} / ${format_bytes(size)}" }
+                        v.text("d", detail, m_st)
+                    })
+                    status_pill(mut v, "st", status, tone)
+                    if keep { status_pill(mut v, "kp", "Kept", .Neutral) }
+                    if status == "completed" {
+                        btn_sm(mut v, "play", "Play", .Primary, false, Msg.Action { name: "play-download", id: iid.clone() })
+                    } else if status == "downloading" || status == "queued" {
+                        btn_sm(mut v, "pause", "Pause", .Secondary, false, Msg.Action { name: "dl-pause", id: did.clone() })
+                    } else {
+                        btn_sm(mut v, "resume", "Resume", .Secondary, false, Msg.Action { name: "dl-resume", id: did.clone() })
+                    }
+                    btn_sm(mut v, "keep", if keep { "Auto-clean" } else { "Keep" }, .Ghost, false,
+                        Msg.Action { name: if keep { "dl-unkeep" } else { "dl-keep" }, id: did.clone() })
+                    btn_sm(mut v, "rm", "Remove", .Danger, false, Msg.Action { name: "dl-remove", id: did })
+                })
+                if status != "completed" {
+                    ui.kit.progress_bar(mut v, "pbar", pct, 420.0, .Dark)
                 }
-                by_item.insert(item,records.len())
-                records.push(entry.clone())
-            }
-            for entry in a.downloads.entries {
-                let item = wire.text(entry,"itemId")
-                if !by_item.contains(item) { changed_card(mut a.grid,item) }
-            }
-            a.downloads.by_item = move by_item
-            a.downloads.list = group_downloads(records)
-            a.downloads.entries = move records
-            a.downloads.images.retain(|v| !v.ready || !v.data.is_empty())
-            a.downloads.settings = std.json.decode<wire.DownloadSettings>(js.encode(data.get("settings"))) ?? wire.DownloadSettings {}
-            a.downloads.usage = std.json.decode<wire.StorageUsage>(js.encode(data.get("usage"))) ?? wire.StorageUsage {}
-            a.downloads.shows = std.json.decode<Vec<wire.ShowRule>>(js.encode(data.get("shows"))) ?? []
-            if !a.downloads.dirty { a.downloads.draft = a.downloads.settings.clone() }
-        } else if a.path == "/downloads" { a.error = "Couldn’t load your downloads. Try again." }
-        if a.downloads.pending { a.downloads.pending = false; read_downloads(mut a) }
-        a.render = !playing(a)
-        return
-    }
-    if a.downloads.active != token { return }
-    a.downloads.active = 0
-    a.downloads.saving = false
-    if tag == DOWNLOAD_FAIL {
-        let problem = data.str("message")
-        if problem.is_empty() { problem = "Couldn’t update your downloads. Try again." }
-        if a.dialog.is_empty() { a.error = problem } else { a.form_error = problem }
-    } else {
-        if tag == DOWNLOAD_SAVE {
-            a.downloads.dirty = false
-            a.downloads.saved = true
+            })
         }
-        read_downloads(mut a)
+    })
+}
+
+pub fn draw_download_settings(a: App, mut v: ui.View<Msg>) {
+    let d = a.dl_draft
+    let m_st = st_muted(mut v)
+    let cache_opts: [str; 4] = ["none", "low", "medium", "high"]
+    let cache_labels: [str; 4] = ["Off", "Low (0.5 GB)", "Medium (1.5 GB)", "High (5 GB)"]
+    let cache_ix: Option<u64> = match d.streaming_cache {
+        "none" => .Some(0u64), "low" => .Some(1u64), "high" => .Some(3u64), _ => .Some(2u64)
     }
-    a.render = true
-}
-
-priv fn download_menu(mut a: App, kind: str, id: str) {
-    if a.menu == kind && a.menu_id == id { close_menu(mut a); return }
-    a.menu = kind.clone()
-    a.menu_id = id.clone()
-}
-
-priv fn download_click(mut a: App, act: str, id: str) -> bool needs { js.Host } {
-    if !a.desktop || a.overlay || !act.starts_with("dl-") { return false }
-    match act {
-        "dl-controls" | "dl-tidy" | "dl-auto" => { download_menu(mut a,act,id); return true },
-        "dl-add" => download_operation(mut a,"add",[js.string_list([id.clone()])]),
-        "dl-season" => {
-            let missing: Vec<str> = []
-            for child in wire.elements(child_items(a,id)) {
-                let item = wire.text(child,"id")
-                if wire.text(child,"kind") == "episode" && download_item(a,item).is_empty() { missing.push(item) }
+    let watched_opts: [str; 4] = ["immediately", "1d", "7d", "never"]
+    let watched_labels: [str; 4] = ["Immediately", "After 1 day", "After 7 days", "Never"]
+    let watched_ix: Option<u64> = match d.delete_watched {
+        "immediately" => .Some(0u64), "1d" => .Some(1u64), "7d" => .Some(2u64), _ => .Some(3u64)
+    }
+    let unopened_opts: [str; 4] = ["30d", "60d", "90d", "never"]
+    let unopened_labels: [str; 4] = ["After 30 days", "After 60 days", "After 90 days", "Never"]
+    let unopened_ix: Option<u64> = match d.remove_unopened {
+        "30d" => .Some(0u64), "60d" => .Some(1u64), "90d" => .Some(2u64), _ => .Some(3u64)
+    }
+    v.col("dl_settings", ui.Box { gap: 14.0 }, |mut v| {
+        ui.kit.switch(mut v, "aggr", "Aggressive downloads (4 parallel lanes)", d.aggressive, Msg.ToggleField("dl_aggressive"), .Dark)
+        v.col("free_box", ui.Box { gap: 4.0 }, |mut v| {
+            v.text("fl", "Minimum free disk space: ${d.free_percent}%", m_st)
+            ui.kit.slider(mut v, "free_slider", "Minimum free space", d.free_percent.to_f32(),
+                ui.kit.SliderSpec { min: 5.0, max: 75.0, step: 1.0, width: 320.0 }, .Dark,
+                |val| Msg.FieldChanged { name: "dl_free", value: "${val.round().to_i64()}" })
+        })
+        v.col("w_clean", ui.Box { gap: 4.0 }, |mut v| {
+            v.text("wl", "Delete watched downloads", m_st)
+            ui.kit.select(mut v, "w_sel", "Delete watched", watched_labels, watched_ix, a.choice_open == "dl_watched", .Dark,
+                Msg.OpenMenu { name: "choice", id: "dl_watched" },
+                |ix| Msg.SelectChoice { name: "dl_watched", value: watched_opts[ix].clone() })
+        })
+        v.col("u_clean", ui.Box { gap: 4.0 }, |mut v| {
+            v.text("ul", "Remove unopened downloads", m_st)
+            ui.kit.select(mut v, "u_sel", "Remove unopened", unopened_labels, unopened_ix, a.choice_open == "dl_unopened", .Dark,
+                Msg.OpenMenu { name: "choice", id: "dl_unopened" },
+                |ix| Msg.SelectChoice { name: "dl_unopened", value: unopened_opts[ix].clone() })
+        })
+        v.col("c_box", ui.Box { gap: 4.0 }, |mut v| {
+            v.text("cl", "Streaming cache size", m_st)
+            ui.kit.select(mut v, "c_sel", "Streaming cache", cache_labels, cache_ix, a.choice_open == "dl_cache", .Dark,
+                Msg.OpenMenu { name: "choice", id: "dl_cache" },
+                |ix| Msg.SelectChoice { name: "dl_cache", value: cache_opts[ix].clone() })
+        })
+        let cache_bytes = wire.integer(wire.field(a.downloads_json, "storage"), "cacheBytes")
+        v.row("acts", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+            btn_secondary(mut v, "clear", "Clear cache (${format_bytes(cache_bytes)})", cache_bytes <= 0, Msg.Action { name: "dl-clear-cache", id: "" })
+            v.space()
+            if d.dirty {
+                btn_ghost(mut v, "discard", "Discard", false, Msg.Action { name: "dl-discard", id: "" })
+                btn_primary(mut v, "save", "Save", false, Msg.SubmitForm("downloads"))
             }
-            if !missing.is_empty() { download_operation(mut a,"add",[js.string_list(missing)]) }
-        },
-        "dl-rule" => {
-            let item = item_for(a,a.library)
-            let count = std.num.parse_i64(id) ?? 0
-            let show = js.object()
-            show.put("id",a.library)
-            show.put("title",wire.text(item,"title"))
-            download_operation(mut a,"showRule",[show,if count == 0 { js.null_value() } else { js.int(count) }])
-        },
-        "dl-play" => {
-            cancel(mut a,"session","reconnect")
-            let item = wire.field(download_record(a,id),"item")
-            play_item(mut a,item)
-        },
-        "dl-resume" | "dl-pause" | "dl-remove" => download_operation(mut a,act[3..].clone(),[js.text(id)]),
-        "dl-keep" => {
-            let keep = !wire.flag(download_record(a,id),"keep")
-            download_operation(mut a,"keep",[js.text(id),js.boolean(keep)])
-        },
-        "dl-clear" => download_operation(mut a,"clearCache",[]),
-        "dl-many" => download_operation(mut a,"removeAll",[js.boolean(id == "watched")]),
-        "dl-retry" => retry_connection(mut a),
-        "dl-cancel-retry" => cancel(mut a,"session","reconnect"),
-        "dl-settings" => {
-            reset_download_draft(mut a)
-            a.category = "Downloads"
-            open_dialog(mut a,"settings","")
-            read_downloads(mut a)
-        },
-        _ => { return false }
+        })
+    })
+}
+
+pub fn sync_download_draft(mut a: App, json: str) {
+    a.downloads_json = json.clone()
+    if a.dl_draft.dirty { return }
+    let cfg = wire.field(json, "settings")
+    if cfg.is_empty() { return }
+    a.dl_draft = DownloadDraft {
+        loaded: true
+        dirty: false
+        aggressive: wire.flag(cfg, "aggressiveDownloads")
+        free_percent: { let p = wire.integer(cfg, "minimumFreeSpacePercent"); if p >= 5 && p <= 75 { p } else { 10 } }
+        delete_watched: { let s = wire.text(cfg, "deleteWatchedAfter"); if s.is_empty() { "never" } else { s } }
+        remove_unopened: { let s = wire.text(cfg, "removeUnopenedAfter"); if s.is_empty() { "never" } else { s } }
+        streaming_cache: { let s = wire.text(cfg, "streamingCache"); if s.is_empty() { "medium" } else { s } }
     }
-    close_menu(mut a)
-    true
+}
+
+pub fn handle_download_action(mut a: App, name: str, id: str) -> bool {
+    match name {
+        "open-dl-settings" => {
+            a.category = "Downloads"
+            a.open_dialog("settings", "")
+            true
+        }
+        "play-download" => {
+            for e in wire.elements(wire.field(a.downloads_json, "downloads")) {
+                if wire.text(e, "itemId") == id {
+                    start_playback(mut a, id, wire.field(e, "item"), 0.0, false)
+                    return true
+                }
+            }
+            true
+        }
+        "dl-pause" => { a.emit(cmd_downloads("pause", "{\"id\":${wire.quote(id)}}")); true }
+        "dl-resume" => { a.emit(cmd_downloads("resume", "{\"id\":${wire.quote(id)}}")); true }
+        "dl-remove" => { a.emit(cmd_downloads("remove", "{\"id\":${wire.quote(id)}}")); true }
+        "dl-keep" => { a.emit(cmd_downloads("keep", "{\"id\":${wire.quote(id)},\"keep\":true}")); true }
+        "dl-unkeep" => { a.emit(cmd_downloads("keep", "{\"id\":${wire.quote(id)},\"keep\":false}")); true }
+        "dl-clear-cache" => { a.emit(cmd_downloads("clearCache", "{}")); true }
+        "dl-remove-watched" => { a.close_menus(); a.emit(cmd_downloads("removeAll", "{\"watchedOnly\":true}")); true }
+        "dl-remove-all" => { a.close_menus(); a.emit(cmd_downloads("removeAll", "{\"watchedOnly\":false}")); true }
+        "dl-discard" => { a.dl_draft.dirty = false; sync_download_draft(mut a, a.downloads_json.clone()); true }
+        _ => false
+    }
+}
+
+pub fn submit_download_settings(mut a: App) {
+    let d = a.dl_draft
+    let body = """
+    {"aggressiveDownloads":${d.aggressive},"minimumFreeSpacePercent":${d.free_percent},"deleteWatchedAfter":${wire.quote(d.delete_watched)},"removeUnopenedAfter":${wire.quote(d.remove_unopened)},"streamingCache":${wire.quote(d.streaming_cache)}}
+    """
+    a.dl_draft.dirty = false
+    a.emit(cmd_downloads("updateSettings", body))
 }

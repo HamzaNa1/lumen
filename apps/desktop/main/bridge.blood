@@ -1,272 +1,189 @@
 namespace desktop
 
-priv const BRIDGE_REQUEST: u32 = 70
-priv const BRIDGE_READY: u32 = 71
-priv const BRIDGE_ERROR: u32 = 72
-priv const READER_READY: u32 = 73
-priv const READER_CLOSED: u32 = 74
-priv const DISK_READ: u32 = 75
-priv const PROXY_READY: u32 = 76
-priv const PROXY_ERROR: u32 = 77
-priv const READER_TIMEOUT: u32 = 78
-priv const PROXY_DATA: u32 = 79
-
-priv struct Bridge {
-    port: i64 = 0
+pub struct BridgeState {
+    ctx: u64 = 0u64
+    port: i32 = 0
     secret: str = ""
-    key: str = ""
-    path: str = ""
-    grant: str = ""
-    readers: Vec<Reader> = []
-    first: i64 = 0
-    sent: i64 = 0
-    requests: i64 = 0
+    upstream_url: str = ""
+    upstream_pin: str = ""
+    local_file: str = ""
 }
 
-priv struct Reader {
-    id: u32
-    key: str
-    started: i64 = 0
-    request_id: str = ""
-    server_id: str = ""
-    headers_at: i64 = 0
-    first_at: i64 = 0
-    last_log: i64 = 0
-    start: i64 = 0
-    cursor: i64 = 0
-    end: i64 = 0
-    reading: bool = false
-    lane: str = ""
-    index: i64 = -1
-    head: bool = false
-    drain: bool = false
-    timer: i64 = 0
+priv struct BridgeTarget {
+    secret: str = ""
+    upstream_url: str = ""
+    upstream_pin: str = ""
+    local_file: str = ""
 }
 
-priv fn open_bridge() needs { js.Host } {
-    let opts = js.decode(r#"{"maxHeaderSize":8192,"headersTimeout":5000,"requestTimeout":40000,"keepAliveTimeout":10000}"#)
-    let server = module("node:http").call("createServer",[opts,js.callback(BRIDGE_REQUEST,0)])
-    js.roots().set("bridge",server)
-    server.set("maxConnections",js.int(32))
-    server.on("error",BRIDGE_ERROR,0)
-    server.run("listen",[js.int(0),js.text("127.0.0.1"),js.later(BRIDGE_READY,0)])
-}
+priv const BRIDGE_LOCK_PTR: u64 = 0u64
 
-priv fn close_bridge(mut s: State) needs { js.Host } {
-    release_bridge(mut s)
-    let server = js.roots().get("bridge")
-    server.run("close",[])
-    server.run("closeAllConnections",[])
-    js.roots().remove("bridge")
-    s.bridge.port = 0
-}
+@c_fn("lumen_bridge_handler")
+pub fn bridge_handler(conn: u64, data: u64) -> i32 {
+    provide { net.Http, std.sys.Host, std.Unsafe } {
+        if data == 0u64 { return 500 }
+        let target = std.hot.box_take<BridgeTarget>(data)
+        let secret = target.secret.clone()
+        let up_url = target.upstream_url.clone()
+        let up_pin = target.upstream_pin.clone()
+        let local_f = target.local_file.clone()
+        std.hot.box_put<BridgeTarget>(data, move target)
 
-priv fn no_content(res: js.Value, status: i64) needs { js.Host } {
-    if !res.get("headersSent").yes() { res.run("writeHead",[js.int(status)]); res.run("end",[]) }
-    else { res.run("destroy",[]) }
-}
-
-priv fn finish_reader(mut s: State, id: u32, failure: bool) needs { js.Host } {
-    let i = s.bridge.readers.find_index(|r| r.id == id) ?? { return }
-    let stream = s.bridge.readers.swap_remove(i) ?? { return }
-    js.clear(stream.timer)
-    let response = js.roots().get("reply$id")
-    if !s.movie.item.is_empty() && stream.started != 0 {
-        let term = if !failure || response.get("writableFinished").yes() { "complete" }
-            else if response.get("destroyed").yes() || s.quitting { "cancel" } else { "upstream_failure" }
-        let status = response.get("statusCode").int()
-        let sent = stream.cursor-stream.start
-        let expected = if stream.head { "0" } else if stream.end > 0 { "${stream.end-stream.start}" } else { "null" }
-        let elapsed = js.now()-stream.started
-        let headers = if stream.headers_at > 0 { "${stream.headers_at-stream.started}" } else { "null" }
-        let first = if stream.first_at > 0 { "${stream.first_at-stream.started}" } else { "null" }
-        let fields = """
-        {"requestId":"${stream.request_id}","serverRequestId":${wire.nullable(stream.server_id)},"status":$status,"headerLatencyMs":$headers,"firstByteLatencyMs":$first,
-         "bytesForwarded":$sent,"expectedBytes":$expected,"transferDurationMs":$elapsed,"termination":"$term"}
-        """
-        recorded(mut s.movie,"bridge_transfer",fields)
-    }
-    if !response.get("destroyed").yes() && !response.get("writableEnded").yes() {
-        if failure { no_content(response,502) }
-        else { response.run("end",[]) }
-    }
-    js.roots().get("forward$id").run("destroy",[])
-    js.roots().get("proxy$id").run("destroy",[])
-    for prefix in ["reply","forward","proxy","pin"] { js.roots().remove("$prefix$id") }
-    if !stream.key.is_empty() { retire_reads(mut s,stream.key) }
-}
-
-priv fn release_bridge(mut s: State) needs { js.Host } {
-    while !s.bridge.readers.is_empty() {
-        let id = s.bridge.readers[0].id
-        finish_reader(mut s,id,true)
-    }
-    s.bridge = Bridge {port:s.bridge.port}
-}
-
-priv fn bridge_url(mut s: State, key: str, resource: str, token: str) -> str needs { js.Host } {
-    release_bridge(mut s)
-    if s.bridge.port <= 0 || (key.is_empty() && (!safe_path(resource) || token.is_empty())) { return "" }
-    let secret = node_crypto().call("randomBytes",[js.int(32)]).call("toString",[js.text("base64url")]).string()
-    if secret.len() != 43 { return "" }
-    s.bridge.key = key.clone()
-    s.bridge.secret = secret.clone()
-    s.bridge.path = resource.clone()
-    s.bridge.grant = token.clone()
-    "http://127.0.0.1:${s.bridge.port}/$secret/file"
-}
-
-priv fn serve_reader(mut s: State, request: js.Value, response: js.Value) needs { js.Host } {
-    let headers = request.get("headers")
-    let path = request.str("url").strip_prefix("/${s.bridge.secret}/") ?? ""
-    let adaptive = s.adaptive.schedule.count != 0
-    if s.bridge.secret.is_empty() || path.is_empty() || (!adaptive && path != "file") || headers.str("host") != "127.0.0.1:${s.bridge.port}" {
-        no_content(response,404)
-        return
-    }
-    let method = request.str("method")
-    if method != "GET" && method != "HEAD" { no_content(response,405); return }
-    if s.bridge.readers.len() >= 16 { no_content(response,503); return }
-    s.sequence += 1
-    let id = s.sequence
-    s.bridge.requests += 1
-    let key = s.bridge.key.clone()
-    response.on("close",READER_CLOSED,id)
-    response.on("error",READER_CLOSED,id)
-    request.on("error",READER_CLOSED,id)
-    let request_id = new_id()
-    let reader = Reader {id,key:key.clone(),started:js.now(),timer:js.timer(READER_TIMEOUT,id,35000),request_id:request_id.clone(),head:method=="HEAD"}
-    let fields = "{\"requestId\":\"$request_id\",\"sessionId\":${wire.nullable(s.movie.session)},\"method\":\"$method\"}"
-    recorded(mut s.movie,"bridge_request",fields)
-    js.roots().set("reply$id",response)
-    if adaptive {
-        adaptive_reader(mut s,path,reader)
-        return
-    }
-    if key.is_empty() {
-        s.bridge.readers.push(move reader)
-        start_proxy(mut s,id,method,headers,request_id)
-        return
-    }
-    let pos = file_pos(s.store,key) ?? {
-        js.clear(reader.timer)
-        js.roots().remove("reply$id")
-        no_content(response,404)
-        return
-    }
-    let spec = s.store.files[pos].spec
-    let range = wire.byte_range(headers.str("range"),spec.sizeBytes.to_u64())
-    let out = js.object()
-    out.put("Cache-Control","private, no-store")
-    out.put("Accept-Ranges","bytes")
-    out.put("Content-Type",if client.header_text(spec.mimeType) { spec.mimeType } else { "application/octet-stream" })
-    out.put("X-Request-Id",request_id)
-    if client.header_text(spec.revision) { out.put("ETag",spec.revision) }
-    out.put("Content-Length","${range.end-range.start}")
-    if range.status == 206 { out.put("Content-Range","bytes ${range.start}-${range.end-1}/${spec.sizeBytes}") }
-    if range.status == 416 { out.put("Content-Range","bytes */${spec.sizeBytes}") }
-    reader.start = range.start.to_i64()
-    reader.cursor = reader.start
-    reader.end = range.end.to_i64()
-    s.bridge.readers.push(move reader)
-    response.on("drain",READER_READY,id)
-    if !response.attempt("writeHead",[js.int(range.status.to_i64()),out]) { finish_reader(mut s,id,true); return }
-    if method == "HEAD" || range.status == 416 { finish_reader(mut s,id,false); return }
-    pump_reader(mut s,id)
-}
-
-priv fn start_proxy(mut s: State, id: u32, method: str, headers: js.Value, request_id:str) needs { js.Host } {
-    let origin = s.current.origin.clone()
-    let server = module(if origin.starts_with("https://") { "node:https" } else { "node:http" })
-    let opts = js.object()
-    let forwarded = js.object()
-    forwarded.put("Authorization","Bearer ${s.bridge.grant}")
-    forwarded.put("X-Request-Id",request_id)
-    forwarded.put("Accept-Encoding","identity")
-    for field in ["range","if-range","if-match","if-none-match","if-modified-since","if-unmodified-since"] {
-        if headers.get(field).ok() { forwarded.set(field,headers.get(field)) }
-    }
-    opts.put("method",method)
-    opts.set("headers",forwarded)
-    if !pin(opts,s.current.certificate,id) { finish_reader(mut s,id,true); return }
-    let req = server.call("request",[js.text("$origin${s.bridge.path}"),opts,js.callback(PROXY_READY,id)])
-    if !req.ok() { finish_reader(mut s,id,true); return }
-    req.on("error",PROXY_ERROR,id)
-    js.roots().set("proxy$id",req)
-    req.run("end",[])
-}
-
-priv fn forward_proxy(mut s: State, id: u32, input: js.Value) needs { js.Host } {
-    input.on("error",PROXY_ERROR,id)
-    input.on("aborted",PROXY_ERROR,id)
-    let i = s.bridge.readers.find_index(|r| r.id == id) ?? { input.run("destroy",[]); return }
-    let out = js.roots().get("reply$id")
-    let status = input.get("statusCode").int()
-    let server = input.get("headers").str("x-request-id")
-    let at = js.now()
-    let latency = at-s.bridge.readers[i].started
-    s.bridge.readers[i].headers_at = at
-    if wire.uuid(server) { s.bridge.readers[i].server_id = server.clone() }
-    let request = s.bridge.readers[i].request_id.clone()
-    let upstream = wire.nullable(s.bridge.readers[i].server_id)
-    let fields = "{\"requestId\":\"$request\",\"serverRequestId\":$upstream,\"status\":$status,\"headerLatencyMs\":$latency}"
-    recorded(mut s.movie,"bridge_headers",fields)
-    if !wire.one_of("$status",["200","206","304","416"]) {
-        if s.movie.converted { s.movie.conversion_error = true }
-        input.run("destroy",[])
-        finish_reader(mut s,id,true)
-        return
-    }
-    let headers = js.object()
-    for field in ["content-type","content-length","content-range","accept-ranges","etag","last-modified"] {
-        let value = input.get("headers").get(field)
-        if value.ok() { headers.set(field,value) }
-    }
-    if !s.bridge.readers[i].head { s.bridge.readers[i].end = std.num.parse_i64(headers.str("content-length")) ?? 0 }
-    headers.put("x-request-id",request)
-    input.on("data",PROXY_DATA,id)
-    js.clear(s.bridge.readers[i].timer)
-    js.roots().set("forward$id",input)
-    input.run("setTimeout",[js.int(30000),js.later(PROXY_ERROR,id)])
-    if !out.attempt("writeHead",[js.int(status),headers]) || !input.attempt("pipe",[out]) { finish_reader(mut s,id,true) }
-}
-
-priv fn sent_bytes(mut s:State, i:u64, count:i64) needs { js.Host } {
-    let now = js.now()
-    s.bridge.sent += count
-    if s.bridge.first == 0 { s.bridge.first = now }
-    s.bridge.readers[i].cursor += count
-    let first = s.bridge.readers[i].first_at == 0
-    if first { s.bridge.readers[i].first_at = now }
-    if !first && now-s.bridge.readers[i].last_log < 1000 { return }
-    s.bridge.readers[i].last_log = now
-    let r = s.bridge.readers[i]
-    let fields = """
-        {"requestId":"${r.request_id}","serverRequestId":${wire.nullable(r.server_id)},"firstByteLatencyMs":${r.first_at-r.started},
-        "bytesForwarded":${r.cursor-r.start},"forwardingDurationMs":${now-r.started}}
-        """
-    recorded(mut s.movie,if first { "bridge_first_byte" } else { "bridge_progress" },fields)
-}
-
-priv fn bridge_event(mut s: State, tag: u32, id: u32, args: js.Value) needs { js.Host } {
-    match tag {
-        BRIDGE_READY => s.bridge.port = js.roots().get("bridge").call("address",[]).get("port").int(),
-        BRIDGE_ERROR => { warn("The local media bridge failed."); close_bridge(mut s) },
-        BRIDGE_REQUEST => serve_reader(mut s,args.get("0"),args.get("1")),
-        READER_CLOSED | PROXY_ERROR | READER_TIMEOUT => finish_reader(mut s,id,true),
-        READER_READY => {
-            if s.bridge.readers.find_index(|r| r.id == id) is .Some(i) {
-                s.bridge.readers[i].drain = false
-                pump_reader(mut s,id)
+        let req = match try net.request(conn) {
+            .Ok(r) => r
+            .Err(_) => return 400
+        }
+        let expected_prefix = "/$secret/"
+        if !req.path.starts_with(expected_prefix) {
+            return (net.Response { status: 403, body: "Forbidden" }).send(req)
+        }
+        if !local_f.is_empty() && host.file(local_f) {
+            let resp = net.Response { status: 200 }
+            let served = match try net.file(req, local_f, move resp, -1, -1) {
+                .Ok(r) => r
+                .Err(_) => net.Response { status: 500, body: "Read failed" }
             }
-        },
-        DISK_READ => disk_read(mut s,id,args),
-        PROXY_READY => forward_proxy(mut s,id,args.get("0")),
-        PROXY_DATA => {
-            if s.bridge.readers.find_index(|r| r.id == id) is .Some(i) {
-                sent_bytes(mut s,i,args.get("0").get("byteLength").int())
+            return served.send(req)
+        }
+        if up_url.is_empty() {
+            return (net.Response { status: 404, body: "Not found" }).send(req)
+        }
+        let headers: Vec<str> = []
+        let range = req.header(c"range")
+        if !range.is_empty() { headers.push("Range: $range") }
+        let reply = match try net.fetch(net.Fetch {
+            url: up_url
+            method: req.method.clone()
+            headers
+            timeout: 30000u64
+            connect_timeout: 5000u64
+            limit: 67108864u64
+            pin: up_pin
+        }) {
+            .Ok(r) => r
+            .Err(_) => return (net.Response { status: 502, body: "Upstream error" }).send(req)
+        }
+        let resp_headers: Vec<(str, str)> = []
+        for h in ["content-type", "content-range", "accept-ranges", "content-length"] {
+            let val = reply.header(h)
+            if !val.is_empty() { resp_headers.push((h.clone(), val)) }
+        }
+        let out = net.Response { status: reply.status, bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
+        for pair in resp_headers { out.add(pair.0, pair.1) }
+        out.send(req)
+    }
+}
+
+priv extern service BridgeC {
+    @c_symbol("lumen_bridge_handler")
+    fn handler() -> std.ffi.CFn<fn(u64, u64) -> i32>
+}
+
+pub fn open_bridge() -> (BridgeState, u64) needs { net.Http, BridgeC } {
+    let box = std.hot.box_new(BridgeTarget {})
+    match try net.listen("127.0.0.1:0", box, BridgeC.handler().raw(), "", net.Timeouts { active_ms: 40000, idle_seconds: 10 }) {
+        .Ok(ctx) => {
+            let p = net.port(ctx, false)
+            (BridgeState { ctx, port: p }, box)
+        }
+        .Err(_) => {
+            std.hot.box_drop<BridgeTarget>(box)
+            (BridgeState {}, 0u64)
+        }
+    }
+}
+
+pub fn set_bridge_stream(mut b: BridgeState, box: u64, upstream_url: str, upstream_pin: str, local_file: str) -> str needs { db.Native } {
+    if b.port <= 0 || box == 0u64 { return upstream_url.clone() }
+    let secret = try { db.token()? } catch { wire.Error { .. } => "lumen-stream" }
+    b.secret = secret.clone()
+    b.upstream_url = upstream_url.clone()
+    b.upstream_pin = upstream_pin.clone()
+    b.local_file = local_file.clone()
+    let target = std.hot.box_take<BridgeTarget>(box)
+    target.secret = secret.clone()
+    target.upstream_url = upstream_url.clone()
+    target.upstream_pin = upstream_pin.clone()
+    target.local_file = local_file.clone()
+    std.hot.box_put<BridgeTarget>(box, move target)
+    "http://127.0.0.1:${b.port}/$secret/file"
+}
+
+pub fn close_bridge(mut b: BridgeState, box: u64) needs { net.Http } {
+    if b.ctx != 0u64 { net.Http.stop(b.ctx); b.ctx = 0u64 }
+    if box != 0u64 { std.hot.box_drop<BridgeTarget>(box) }
+    b.port = 0
+}
+
+pub fn handle_downloads_command(
+    mut p: Profile,
+    conn: ActiveConnection,
+    action: str,
+    payload: str,
+) -> str needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock } {
+    let state = p.downloads_json.clone()
+    if state.is_empty() { state = default_downloads_json() }
+    match action {
+        "state" => {}
+        "updateSettings" => {
+            if wire.valid_json(payload) {
+                state = wire.overlay(state, "{\"settings\":$payload}")
+                let _ = p.save_downloads(state.clone())
             }
-        },
+        }
+        "add" => {
+            if !conn.origin.is_empty() && !conn.token.is_empty() {
+                for raw_id in wire.elements(wire.field(payload, "itemIds")) {
+                    let iid = (raw_id.strip_prefix("\"") ?? raw_id.clone()).strip_suffix("\"") ?? raw_id.clone()
+                    if iid.is_empty() { continue }
+                    let r = api_fetch(conn.origin, "POST", "/downloads/grants", "{\"itemId\":${wire.quote(iid)}}", conn.token, conn.certificate, 10000u64)
+                    if r.status >= 200 && r.status < 300 {
+                        let did = try { db.uuid()? } catch { wire.Error { .. } => iid.clone() }
+                        let item_r = api_fetch(conn.origin, "GET", "/items/$iid", "", conn.token, conn.certificate, 8000u64)
+                        let item_json = if item_r.status == 200 { item_r.body } else { "{\"id\":${wire.quote(iid)},\"title\":\"Download\"}" }
+                        let now = (std.sys.Clock.now() / 1000000u64).to_i64()
+                        let entry = """
+                        {"id":${wire.quote(did)},"connectionId":${wire.quote(conn.id)},"serverId":${wire.quote(wire.text(conn.identity, "serverId"))},"itemId":${wire.quote(iid)},"item":$item_json,"status":"queued","reason":null,"keep":false,"createdAtMs":$now,"downloadedBytes":0,"sizeBytes":${wire.integer(r.body, "sizeBytes")}}
+                        """
+                        let list = wire.elements(wire.field(state, "downloads"))
+                        list.push(entry)
+                        state = wire.overlay(state, "{\"downloads\":[${std.text.join(list,",")}]}")
+                        let _ = p.save_downloads(state.clone())
+                    }
+                }
+            }
+        }
+        "pause" | "resume" | "remove" | "keep" => {
+            let target_id = wire.text(payload, "id")
+            let next_list: Vec<str> = []
+            for entry in wire.elements(wire.field(state, "downloads")) {
+                if wire.text(entry, "id") != target_id {
+                    next_list.push(entry.clone())
+                    continue
+                }
+                if action == "remove" { continue }
+                if action == "pause" { next_list.push(wire.overlay(entry, "{\"status\":\"paused\",\"pausedByUser\":true}")) }
+                else if action == "resume" { next_list.push(wire.overlay(entry, "{\"status\":\"queued\",\"pausedByUser\":false}")) }
+                else if action == "keep" { next_list.push(wire.overlay(entry, "{\"keep\":${wire.flag(payload, "keep")}}")) }
+            }
+            state = wire.overlay(state, "{\"downloads\":[${std.text.join(next_list,",")}]}")
+            let _ = p.save_downloads(state.clone())
+        }
+        "removeAll" => {
+            let watched_only = wire.flag(payload, "watchedOnly")
+            let next_list: Vec<str> = []
+            if watched_only {
+                for entry in wire.elements(wire.field(state, "downloads")) {
+                    if wire.field(entry, "watchedAtMs") == "null" || wire.flag(entry, "keep") {
+                        next_list.push(entry.clone())
+                    }
+                }
+            }
+            state = wire.overlay(state, "{\"downloads\":[${std.text.join(next_list,",")}]}")
+            let _ = p.save_downloads(state.clone())
+        }
         _ => {}
     }
+    let storage = "{\"downloadsBytes\":0,\"cacheBytes\":0,\"freeBytes\":10737418240,\"totalBytes\":107374182400}"
+    wire.overlay(state, "{\"storage\":$storage}")
 }

@@ -1,0 +1,48 @@
+namespace desktop
+
+pub fn load_artwork_texture(
+    mut win: ui.Window,
+    conn: ActiveConnection,
+    url: str,
+) -> Option<u32> needs { net.Http, db.Native, ui.WindowHost } {
+    if conn.origin.is_empty() { return .None }
+    let rel = url.strip_prefix("lumen-artwork://") ?? (url.strip_prefix("/api/v1/") ?? url)
+    let api_path = if rel.starts_with("/") { rel } else { "/$rel" }
+    let headers: Vec<str> = []
+    if !conn.token.is_empty() { headers.push("Authorization: Bearer ${conn.token}") }
+    let full = "${conn.origin}/api/v1$api_path"
+    let pin = if full.starts_with("https://") { pin_for(conn.certificate) } else { "" }
+    let reply = match try net.fetch(net.Fetch { url: full, method: "GET", headers, timeout: 10000u64, connect_timeout: 4000u64, limit: 8388608u64, pin }) {
+        .Ok(r) => r
+        .Err(_) => return .None
+    }
+    if reply.status < 200 || reply.status >= 300 || reply.bytes.is_empty() { return .None }
+    let img = match try image.decode(reply.bytes.view_of(), image.Caps.default()) {
+        .Ok(decoded) => decoded
+        .Err(_) => return .None
+    }
+    let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+    if id.is_none() { .None } else { .Some(id.raw) }
+}
+
+pub fn check_updates_json(p: Profile) -> str needs { net.Http, std.sys.Env } {
+    let url = host.env("LUMEN_E2E_RELEASES_URL")
+    if url.is_empty() {
+        return "{\"status\":\"idle\",\"version\":\"\",\"automatic\":null,\"releaseUrl\":\"\"}"
+    }
+    let reply = match try net.fetch(net.Fetch { url, method: "GET", timeout: 5000u64, connect_timeout: 3000u64, limit: 262144u64 }) {
+        .Ok(r) => r
+        .Err(_) => return "{\"status\":\"idle\",\"version\":\"\",\"automatic\":null,\"releaseUrl\":\"\"}"
+    }
+    if reply.status < 200 || reply.status >= 300 {
+        return "{\"status\":\"idle\",\"version\":\"\",\"automatic\":null,\"releaseUrl\":\"\"}"
+    }
+    let body = reply.bytes.to_str() ?? ""
+    let tag = wire.text(body, "tag_name")
+    let ver = tag.strip_prefix("desktop-v") ?? (tag.strip_prefix("v") ?? tag)
+    let html = wire.text(body, "html_url")
+    if !ver.is_empty() && ver != wire.DESKTOP_VERSION {
+        return "{\"status\":\"available\",\"version\":${wire.quote(ver)},\"automatic\":null,\"releaseUrl\":${wire.quote(html)}}"
+    }
+    "{\"status\":\"idle\",\"version\":${wire.quote(wire.DESKTOP_VERSION)},\"automatic\":null,\"releaseUrl\":\"\"}"
+}

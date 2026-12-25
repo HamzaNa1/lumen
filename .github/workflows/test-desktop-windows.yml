@@ -39,7 +39,7 @@ jobs:
         with:
           name: lumen-windows-test-${{ github.sha }}
           path: |
-            apps/desktop/release/*.exe
+            apps/desktop/release/*.zip
             apps/desktop/release/build-info.txt
             apps/desktop/release/SHA256SUMS.txt
           if-no-files-found: error

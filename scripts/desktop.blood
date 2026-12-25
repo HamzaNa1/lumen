@@ -1,50 +1,7 @@
 namespace build
 
-priv const DESKTOP: str = "apps/desktop/out"
-
-priv fn write_desktop(path: str, bytes: [u8]) needs { std.sys.Fs } fails { wire.Error } {
-    std.sys.Fs.write_atomic("$DESKTOP/$path",bytes) ?? { fail wire.internal("Cannot write desktop asset $path") }
-}
-
-priv fn desktop_bundle() needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
-    for sub in ["main","preload","renderer/assets"] {
-        std.sys.Fs.make_dir_all("$DESKTOP/$sub") ?? { fail wire.internal("Cannot create desktop output") }
-    }
-    let modules = desktop_modules()
-    write_desktop("main/main.wasm",read("out/desktop.wasm")?)?
-    write_desktop("main/index.js",module_loader(modules,"./main.wasm"))?
-    write_desktop("preload/index.cjs",sandbox_loader(["electron"],read("out/preload.wasm")?))?
-    let index = std.sys.Fs.read_text("$WEB/index.html") ?? { fail wire.internal("Build the web client first") }
-    let page = index.replace("<html lang=\"en\">","<html lang=\"en\" data-platform=\"desktop\">")
-    page = page.replace(startup(false),startup(true))
-    let assets = std.sys.Fs.list("$WEB/assets") ?? { fail wire.internal("Cannot read client assets") }
-    let used: Vec<str> = []
-    for f in assets {
-        if f.kind != .File || !f.name.contains("-") { continue }
-        if f.name.starts_with("transport-") { page = page.replace("<meta name=\"media-worker\" content=\"/web/assets/${f.name}\">","") }
-        else if page.contains(f.name) {
-            let path = "renderer/assets/${f.name}"
-            write_desktop(path,read("$WEB/assets/${f.name}")?)?
-            used.push(path)
-        }
-    }
-    write_desktop("renderer/index.html",page)?
-    cleanup_assets("$DESKTOP/renderer/assets",used)?
-    std.sys.Stdio.eprintln("Built desktop main process, sandboxed preload and renderer")
-}
-
-priv fn desktop_modules() -> Vec<str> {
-    ["electron","node:fs","node:url","node:path","node:os","node:crypto","node:http",
-        "node:https","node:net","node:tls","node:dgram","node:child_process","node:stream","node:events","ws","electron-updater","koffi"]
-}
-
-priv fn test_desktop() needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
-    wasm("harness","harness")?
-    let modules:Vec<str> = ["electron","node:fs","node:url","node:path","node:dns","node:module","node:net","node:child_process","node:events","node:os","node:crypto"]
-    host.ensure_dir("apps/desktop/main/out")?
-    wasm("transport_test","test-video")?
-    host.write("apps/desktop/main/out/test-video.mjs",module_loader(["node:child_process","node:fs","node:readline","koffi"],"../../../../out/test-video.wasm"))?
-    host.write("apps/desktop/main/out/installer.mjs",load_modules(desktop_modules(),"../../out/main/main.wasm",["nsis"]))?
-    let bootstrap = module_loader(modules,"./harness.wasm")
-    host.write("out/harness.mjs","$bootstrap;\nawait import(v[3].entry)\n")?
+priv fn desktop_binary(dev: bool) needs { Hash, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
+    if !http_ready() { http_library()? }
+    compile("desktop.main", "out/lumen-desktop", dev)?
+    std.sys.Stdio.eprintln("Built native Blood UI desktop client out/lumen-desktop")
 }

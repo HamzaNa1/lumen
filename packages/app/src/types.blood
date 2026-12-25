@@ -1,0 +1,162 @@
+namespace app
+
+pub const VIDEO_SURFACE_SLOT: u32 = 1u32
+
+pub const TIMER_SEARCH: u32 = 1u32
+pub const TIMER_HOME_POLL: u32 = 2u32
+pub const TIMER_ADMIN_POLL: u32 = 3u32
+pub const TIMER_SCAN_POLL: u32 = 4u32
+pub const TIMER_PLAYER_TICK: u32 = 5u32
+pub const TIMER_CONTROLS_HIDE: u32 = 6u32
+pub const TIMER_CLICK_WAIT: u32 = 7u32
+pub const TIMER_WATCH_RETRY: u32 = 8u32
+pub const TIMER_UNDO_HIDE: u32 = 9u32
+
+@derive(std.Json, Eq)
+pub struct HostCmd {
+    kind: str
+    id: u32 = 0u32
+    method: str = ""
+    path: str = ""
+    body: str = ""
+    flag: bool = false
+    delay_ms: u64 = 0u64
+}
+
+@derive(std.Json, Eq)
+pub struct HostEvent {
+    kind: str
+    id: u32 = 0u32
+    status: i32 = 0
+    key: str = ""
+    value: str = ""
+    body: str = ""
+    flag: bool = false
+    code: u32 = 0u32
+}
+
+@derive(Eq)
+pub enum Msg {
+    Noop
+    Host(HostEvent)
+    Nav(str)
+    NavReplace(str)
+    NavBack
+    ToggleMobileNav(bool)
+    ReloadApp
+    OpenMenu { name: str, id: str }
+    CloseMenu
+    OpenDialog { name: str, id: str }
+    CloseDialog
+    SetCategory(str)
+    FieldChanged { name: str, value: str }
+    ToggleField(str)
+    SelectChoice { name: str, value: str }
+    SubmitForm(str)
+    Action { name: str, id: str }
+    PlayerSeek(f32)
+    PlayerVolume(f32)
+    PlayerKey(str)
+    PlayerClickSurface
+    PlayerDoubleClickSurface
+    PlayerPointerMove
+    KeyEscape
+    KeySearch
+}
+
+pub fn cmd_http(id: u32, method: str, path: str, body: str, keepalive: bool) -> HostCmd {
+    HostCmd { kind: "http", id, method: method.clone(), path: path.clone(), body: body.clone(), flag: keepalive }
+}
+
+pub fn cmd_cancel(id: u32) -> HostCmd {
+    HostCmd { kind: "cancel", id }
+}
+
+pub fn cmd_local(id: u32, method: str, path: str, body: str) -> HostCmd {
+    HostCmd { kind: "local", id, method: method.clone(), path: path.clone(), body: body.clone() }
+}
+
+pub fn cmd_navigate(path: str, replace: bool) -> HostCmd {
+    HostCmd { kind: "navigate", path: path.clone(), flag: replace }
+}
+
+pub fn cmd_title(title: str) -> HostCmd {
+    HostCmd { kind: "title", body: title.clone() }
+}
+
+pub fn cmd_storage_set(key: str, value: str) -> HostCmd {
+    HostCmd { kind: "storage.set", path: key.clone(), body: value.clone() }
+}
+
+pub fn cmd_storage_remove(key: str) -> HostCmd {
+    HostCmd { kind: "storage.remove", path: key.clone() }
+}
+
+pub fn cmd_broadcast(event: str) -> HostCmd {
+    HostCmd { kind: "broadcast", body: event.clone() }
+}
+
+pub fn cmd_load_image(id: u32, url: str) -> HostCmd {
+    HostCmd { kind: "image.load", id, path: url.clone() }
+}
+
+pub fn cmd_copy(text: str) -> HostCmd {
+    HostCmd { kind: "clipboard.copy", body: text.clone() }
+}
+
+pub fn cmd_open_external(url: str) -> HostCmd {
+    HostCmd { kind: "open.external", path: url.clone() }
+}
+
+pub fn cmd_reload() -> HostCmd {
+    HostCmd { kind: "reload" }
+}
+
+pub fn cmd_fullscreen(enter: bool) -> HostCmd {
+    HostCmd { kind: "fullscreen", flag: enter }
+}
+
+pub fn cmd_watch(action: str, payload: str) -> HostCmd {
+    HostCmd { kind: "watch", method: action.clone(), body: payload.clone() }
+}
+
+pub fn cmd_desktop_player(action: str, payload: str) -> HostCmd {
+    HostCmd { kind: "player", method: action.clone(), body: payload.clone() }
+}
+
+pub fn cmd_web_media(action: str, payload: str) -> HostCmd {
+    HostCmd { kind: "web.media", method: action.clone(), body: payload.clone() }
+}
+
+pub fn cmd_downloads(action: str, payload: str) -> HostCmd {
+    HostCmd { kind: "downloads", method: action.clone(), body: payload.clone() }
+}
+
+pub fn cmd_updates(action: str, payload: str) -> HostCmd {
+    HostCmd { kind: "updates", method: action.clone(), body: payload.clone() }
+}
+
+pub fn cmd_super_res(enabled: bool) -> HostCmd {
+    HostCmd { kind: "super_res", flag: enabled }
+}
+
+pub fn cmd_timer(id: u32, delay_ms: u64) -> HostCmd {
+    HostCmd { kind: "timer.set", id, delay_ms }
+}
+
+pub fn cmd_clear_timer(id: u32) -> HostCmd {
+    HostCmd { kind: "timer.clear", id }
+}
+
+pub fn encode_commands(cmds: [HostCmd]) -> str {
+    let parts: Vec<str> = []
+    for c in cmds { parts.push(std.json.encode(c)) }
+    "[${std.text.join(parts,",")}]"
+}
+
+pub fn decode_event(json: str) -> Option<HostEvent> {
+    match try std.json.decode<HostEvent>(json) {
+        .Ok(ev) => .Some(ev)
+        .Err(_) => .None
+    }
+}

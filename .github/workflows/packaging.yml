@@ -74,8 +74,6 @@ jobs:
         with:
           name: windows-package
       - uses: ./.github/actions/setup-dependencies
-        with:
-          electron: 'true'
       - uses: ./.github/actions/bundle-mpv
       - if: runner.os != 'Windows'
         run: out/lumen-build desktop
@@ -97,12 +95,7 @@ jobs:
         with:
           name: ${{ inputs.artifact-prefix }}-${{ matrix.runner }}
           path: |
-            apps/desktop/release/*.AppImage
-            apps/desktop/release/*.deb
-            apps/desktop/release/*.dmg
+            apps/desktop/release/*.tar.gz
             apps/desktop/release/*.zip
-            apps/desktop/release/*.exe
-            apps/desktop/release/*.exe.blockmap
-            apps/desktop/release/latest.yml
           if-no-files-found: error
           retention-days: 14

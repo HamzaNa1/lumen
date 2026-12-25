@@ -1,6 +1,6 @@
 # Lumen
 
-Lumen is a self-hosted media server. A native Blood server scans library roots on its filesystem into a SQLite catalog and serves media to an Electron desktop app, which plays it in MPV, and to a web app the server hosts at `/web`.
+Lumen is a self-hosted media server. A native Blood server scans library roots on its filesystem into a SQLite catalog and serves media to a native Blood desktop app, which plays it in MPV, and to a web app the server hosts at `/web`.
 
 You can think of Lumen as a self-hosted alternative to Jellyfin and Plex.
 
@@ -40,7 +40,7 @@ We need to be on the same page with terminology. When communicating, use this la
 - **we, us, and the developer** mean the people building Lumen. These are who you are talking to now.
 - **viewer** means a person signed in to a server to watch or listen. An **administrator** is a viewer who also manages that server.
 - **server** means one running Lumen server with its own database, accounts, and libraries. Accounts belong to one server.
-- **client** means the desktop app or the web app. Both are the same Blood app compiled to WebAssembly with a different **adapter**.
+- **client** means the desktop app or the web app. Both run the same Blood `ui` app (`packages/app`) with a different **adapter** (native `ui.Window` on desktop, `ui.web` WebAssembly in the browser).
 - **adapter** means what a client supplies to the shared app: its session, saved credentials, and player.
 - **product** means something we release: `server` or `desktop`. The **released counterpart** is the latest stable release of the other product.
 - **library** means a named collection built from one or more roots. A **root** is a directory on the server's filesystem.
@@ -56,7 +56,7 @@ We need to be on the same page with terminology. When communicating, use this la
 ## The three ways to do damage
 
 1. **Killing by pattern.** Never `pkill`, `killall`, `pgrep | kill`, or `kill` a PID you found by matching a name or path. `bun`, `electron`, `mpv`, and `ffmpeg` also match the developer's own Lumen app, the coding app you are running in, and other worktrees' servers and tests. Kill only a PID you captured at spawn, or the owner of your port from `lsof -nP -iTCP:<port> -sTCP:LISTEN` after confirming with `lsof -a -p <pid> -d cwd` that it runs from your worktree.
-2. **Touching the real install.** The desktop profile (`~/Library/Application Support/lumen-desktop` on macOS, the matching `userData` directory elsewhere) holds the developer's saved servers, tokens, and downloads, and starting Electron directly opens that same profile. Reading it is fine. Never clean it, never write to it from a script, and do not start Electron directly unless the task needs the real app. The same goes for real media: never point a dev server or a test at the developer's library, and never write under any root. Tests build their own fixtures in temporary directories.
+2. **Touching the real install.** The desktop profile (`~/Library/Application Support/lumen-desktop` on macOS, the matching `userData` directory elsewhere) holds the developer's saved servers, tokens, and downloads, and starting `out/lumen-desktop` directly opens that same profile. Reading it is fine. Never clean it, never write to it from a script, and do not launch `out/lumen-desktop` against the default profile unless the task needs the real app (set `LUMEN_E2E_PROFILE` to isolate). The same goes for real media: never point a dev server or a test at the developer's library, and never write under any root. Tests build their own fixtures in temporary directories.
 3. **Rewriting what has shipped.** A migration in `packages/database/drizzle` that is on `main` is immutable. Editing one breaks the upgrade for every existing database. Add a timestamped migration directory with a new `migration.sql` file and an upgrade case in `tests/e2e/database.blood`. The same applies to the wire: do not change the meaning of a field a released client or server already reads.
 
 ## Hit every surface
@@ -65,7 +65,7 @@ The most common defect in a repo like this is a change that works on the path yo
 
 - **Clients.** Desktop and web are one app (`packages/app`) with two adapters. A feature needs a decision per adapter, even if the decision is "unavailable here", as downloads are on the web. Logic both need lives in `packages/client`, not in two copies.
 - **Players.** MPV on the desktop and the browser's media element on the web, each with direct and converted playback. Seeking, track selection, resume, and pause behave differently in all four.
-- **Contracts.** Anything crossing HTTP, the WebSocket, or Electron IPC is typed in `packages/contracts`. Change the schema there and let the server, clients, and tests follow.
+- **Contracts.** Anything crossing HTTP, the WebSocket, or the desktop host command/event boundary is typed in `packages/contracts` and `packages/app/src/types.blood`. Change the schema there and let the server, clients, and tests follow.
 - **Versions.** Ask what happens with an older server and with an older desktop. New server behavior is advertised through a capability flag so clients do not call what is not there, and responses a client only reads tolerate values from other versions.
 - **Stored data.** A schema change needs a migration and an upgrade case. Desktop state on disk (connections, the media store index, downloads) written by an older version must still open.
 - **Permissions.** Administrator and viewer, library access, and per-user permissions such as `canDownload`. The server is authoritative and re-checks on every request. Hiding a control is not authorization.
@@ -80,16 +80,16 @@ The most common defect in a repo like this is a change that works on the path yo
 - Follow [CONTRIBUTING.md](CONTRIBUTING.md) to install the pinned Blood toolchain, build `out/lumen-build` and prepare runtime dependencies. Rebuild that executable when you change the build tool.
 - `out/lumen-build server --dev` builds the server and web app. Run `out/lumen-server` from the repository root. It listens on `127.0.0.1:3210` by default. Its database lives in the checkout's gitignored `data/`. Set `LUMEN_PORT` when another worktree holds the port. `.env.example` lists the settings.
 - `out/lumen-build web` rebuilds `apps/web/dist`. The server serves it at `/web` with the same routing, cookies and content security policy as production.
-- `out/lumen-build desktop` rebuilds the desktop and shared app. Launching Electron directly opens the real desktop profile. See rule 2.
+- `out/lumen-build desktop` rebuilds the native desktop app (`out/lumen-desktop`). Launching it without `LUMEN_E2E_PROFILE` opens the real desktop profile. See rule 2.
 - The server needs `ffprobe` and FFmpeg on the path; the desktop needs MPV.
 - Stop what you started, by the PID you tracked. See rule 1.
 
 ## Verifying
 
-- Blood scenarios in `tests/e2e` drive server processes with their own SQLite files, real browsers, Electron and MPV through Playwright. Keep examples of pure logic and invariants beside the code with Blood's `test` declarations. Avoid mocks of production services.
+- Blood scenarios in `tests/e2e` drive server processes with their own SQLite files, real browsers through Playwright, and the native desktop binary over its `--automation` JSON-line driver. Keep examples of pure logic and invariants beside the code with Blood's `test` declarations. Avoid mocks of production services.
 - While you iterate, run the suite that owns the behavior with `out/lumen-build test source <project> <case|suite/name>...`. Projects are `api`, `tooling`, `chromium`, `firefox`, `webkit`, and `native`. Use `--list` in place of the cases to see the choices. For pure logic use `blood test 'client.*'` or another relevant package.
   - The runner builds the affected clients and server first. Add `--no-build` only when the binaries, test harness and client assets are current.
-  - Native suites open real Electron windows and need an unlocked graphical session. Run the suite you need.
+  - Native suites run `out/lumen-desktop --automation` against an isolated profile directory. Run the suite you need.
 - Before you push, run `out/lumen-build ci quality` for `blood check` and `blood lint`, plus the suites that own what you changed in each project they belong to. One browser is enough locally.
 - **Do not run the full suite.** No unfiltered test run or `--all` unless I ask. CI owns three browsers, native runs on three operating systems, release compatibility and packaging.
 - Register new scenarios in `tests/selection/registry.blood` with their project and products. Route each case through the appropriate project in `tests/e2e`.
@@ -135,13 +135,13 @@ Decisions and their alternatives: `docs/adr/`. Setup: `README.md`. Development: 
 ## Where code lives
 
 - `apps/server/src` owns HTTP, WebSocket, accounts, catalog, watcher, media, conversions and jobs. `apps/server/linux` owns installation and service control.
-- `apps/desktop/main` handles accounts, the bridge, media store, downloads, MPV and updates. `preload` exposes the adapter. `native` is the video helper.
-- `apps/web` contains the shared renderer entry point and the media worker.
-- `packages/app` is the shared Blood UI. `packages/ui` holds styles, icons and design tokens. `packages/browser` provides host bindings and DOM updates.
+- `apps/desktop/main` is the native Blood `ui` desktop executable handling accounts, the bridge, media store, downloads, libmpv playback, and updates. `native` is the media helper.
+- `apps/web` contains the `ui.web` WebAssembly entry point, browser host (`host.mjs`), and the media worker.
+- `packages/app` is the shared Blood `ui` frontend (`ui.View<Msg>`, `ui.kit`). `packages/browser` provides low-level JS/WASM host helpers.
 - `packages/client` holds shared playback, watch group and media cache policy. `packages/stream` handles browser media segments.
 - `packages/contracts` holds shared wire formats, validation and protocol helpers.
 - `packages/database` contains SQLite bindings, migrations and repositories. `packages/net` binds the HTTP runtime.
-- `tests/e2e` contains the scenarios. `tests/driver` and `tooling/` provide Playwright, browser and Electron test adapters. `scripts/` owns builds, verification and distribution.
+- `tests/e2e` contains the scenarios. `tests/driver` and `tooling/` provide Playwright browser and native desktop test adapters. `scripts/` owns builds, verification and distribution.
 
 ## Taste
 

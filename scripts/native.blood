@@ -46,8 +46,7 @@ priv fn system() -> str { if host.windows() { "win32" } else if host.macos() { "
 
 priv fn verify_native(root:str) needs { Hash,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
     let paths: Vec<str> = if host.windows() {
-        ["mpv.exe","Lumen Video Helper.exe","libmpv-2.dll","vulkan-1.dll","d3dcompiler_43.dll","d3dcompiler_47.dll",
-            "dependencies.json","licenses/electron-LICENSE","licenses/electron-LICENSES.chromium.html"]
+        ["mpv.exe","Lumen Video Helper.exe","libmpv-2.dll","d3dcompiler_43.dll","dependencies.json"]
     } else if host.macos() { ["Lumen Video Helper","libmpv.dylib"] } else { ["mpv"] }
     paths.append_move(["licenses/mpv-Copyright","licenses/mpv-LICENSE.GPL"])
     for file in paths {
