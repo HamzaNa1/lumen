@@ -45,7 +45,13 @@ priv fn compile(entry: str, out: str, development: bool) needs { std.sys.Process
 
 priv fn wasm(entry: str, name: str) needs { std.sys.Process } fails { wire.Error } {
     let path = "out/$name.wasm"
-    host.run(["blood", "build", entry.clone(), "--release", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", path.clone()])?
+    let args: Vec<str> = if entry == "web" {
+        // Avoid ThinLTO on LLVM 18/19 wasm-ld, which strips f16 compiler-rt libcalls before lowering.
+        ["blood", "build", entry.clone(), "--dev", "--opt=2", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", path.clone()]
+    } else {
+        ["blood", "build", entry.clone(), "--release", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", path.clone()]
+    }
+    host.run(args)?
     host.run(["wasm-validate", path])?
 }
 
