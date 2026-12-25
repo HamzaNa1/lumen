@@ -44,7 +44,6 @@ runs:
     - if: inputs.native == 'true' && runner.os != 'Linux'
       uses: ./.github/actions/bundle-mpv
     - name: Install the test driver and browser engines
-      if: inputs.browsers != ''
       shell: bash
       env:
         BROWSERS: ${{ inputs.browsers }}

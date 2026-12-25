@@ -23,6 +23,102 @@ jobs:
         run: out/lumen-build windows-test
       - uses: actions/upload-artifact@v4
         with:
+          name: stage-${{ inputs.artifact }}
+          path: |
+            out/*.exe
+            out/*.dll
+            out/probe.js
+            out/desktop-win/
+            apps/web/dist/
+          if-no-files-found: error
+          retention-days: 1
+  link:
+    needs: cross
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage-${{ inputs.artifact }}
+      - name: Compile Windows UI C host and link lumen-desktop.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio Build Tools not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $envDump = cmd.exe /d /c "`"$vcvars`" >nul && set"
+          foreach ($line in $envDump) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
+            }
+          }
+          $clang = (Get-Command clang -ErrorAction SilentlyContinue)?.Source
+          if (-not $clang) { $clang = "C:\Program Files\LLVM\bin\clang.exe" }
+          $lld = (Get-Command lld-link -ErrorAction SilentlyContinue)?.Source
+          if (-not $lld) { $lld = "C:\Program Files\LLVM\bin\lld-link.exe" }
+          Write-Host "Using clang=$clang lld-link=$lld"
+
+          $stage = "out\desktop-win"
+          $objDir = "$stage\obj"
+          & $clang --target=x86_64-pc-windows-msvc -O2 `
+            -DNO_SSL_DL -DOPENSSL_API_3_0 -DNO_CGI -DUSE_WEBSOCKET -DUSE_IPV6 -DUSE_STACK_SIZE=8388608 `
+            "-I$stage\ucrt64\include" "-I$stage\src\civetweb\include" `
+            -c "$stage\src\civetweb\src\civetweb.c" -o "$objDir\http.obj"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $uiSources = @(
+            "$stage\src\ui\linux\wayland_stubs.c",
+            "$stage\src\ui\win\d3d12_win.c",
+            "$stage\src\ui\win\text_win.c",
+            "$stage\src\ui\win\shell_win.c",
+            "$stage\src\ui\win\uia_win.c",
+            "$stage\src\ui_desktop\win\desktop_win.c"
+          )
+          $idx = 0
+          foreach ($src in $uiSources) {
+            & $clang --target=x86_64-pc-windows-msvc -std=c23 -O2 `
+              -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS `
+              "-I$stage\src\ui" "-I$stage\src\ui\win" "-I$stage\src\ui\mac" "-I$stage\src\ui_desktop" `
+              -c $src -o "$objDir\ui_win_$idx.obj"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $idx++
+          }
+
+          $objs = Get-ChildItem -Path $objDir | Where-Object { $_.Extension -in @('.obj','.o') } | ForEach-Object { $_.FullName }
+          $ucrtLib = "$stage\ucrt64\lib"
+          $ucrtLibs = @()
+          foreach ($name in @("sqlite3","argon2","ssl","crypto","curl","uv","winpthread")) {
+            $dllA = Join-Path $ucrtLib "lib$name.dll.a"
+            $statA = Join-Path $ucrtLib "lib$name.a"
+            if (Test-Path $dllA) { $ucrtLibs += $dllA }
+            elseif (Test-Path $statA) { $ucrtLibs += $statA }
+            else { throw "Missing UCRT import library for $name in $ucrtLib" }
+          }
+
+          $sysLibs = @(
+            "msvcrt.lib","ucrt.lib","vcruntime.lib","oldnames.lib",
+            "d3d12.lib","dxgi.lib","dwrite.lib","dcomp.lib","dwmapi.lib",
+            "imm32.lib","ole32.lib","oleaut32.lib","dxguid.lib","user32.lib",
+            "gdi32.lib","shell32.lib","uuid.lib","ws2_32.lib","bcrypt.lib",
+            "advapi32.lib","crypt32.lib","iphlpapi.lib","shlwapi.lib",
+            "kernel32.lib","synchronization.lib","d3d11.lib"
+          )
+
+          $rsp = "$stage\link.rsp"
+          $linkArgs = @("/NOLOGO","/SUBSYSTEM:CONSOLE","/STACK:8388608","/OPT:REF","/OUT:out\lumen-desktop.exe") + $objs + $ucrtLibs + $sysLibs
+          $linkArgs | ForEach-Object { "`"$_`"" } | Set-Content -Path $rsp -Encoding ASCII
+          & $lld "@$rsp"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $tmpProfile = Join-Path $env:RUNNER_TEMP "lumen-smoke"
+          New-Item -ItemType Directory -Force -Path $tmpProfile | Out-Null
+          $env:LUMEN_E2E_PROFILE = $tmpProfile
+          & ".\out\lumen-desktop.exe" --headless --frames 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
           name: ${{ inputs.artifact }}
           path: |
             out/*.exe
