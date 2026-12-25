@@ -106,7 +106,7 @@ priv fn settings_nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, labe
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }, |mut v| {
         v.on_click(Msg.SetCategory(label.clone()))
         draw_icon(mut v, "ic", icon, 15.0, if active { col_text() } else { col_faint() })
-        v.text("t", label, t_st)
+        v.text_box("t", label, .Fill, .Hug, t_st)
     })
 }
 
@@ -261,6 +261,7 @@ priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>) {
                         radius: 8.0
                         color: .Some(if sel { col_accent() } else { col_text() })
                         font: ui.Font.aligned(13.0, if sel { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
+                        text_trim: ui.TextTrim.Cap
                     })
                     v.button_box("q_$i", qlabels[i], .Fill, .Fixed { pt: 36.0 }, st,
                         Msg.SelectChoice { name: "pref_quality", value: q })

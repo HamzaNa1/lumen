@@ -3,7 +3,7 @@ namespace app
 priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
 priv fn stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
-    ui.canvas.StrokeStyle { width, ink }
+    ui.canvas.StrokeStyle { width, ink, caps: 1u32 }
 }
 
 // Lowercase geometric "lumen" wordmark matching origin/main LumenLogo.tsx (viewBox 0 0 120 44).
@@ -17,23 +17,27 @@ pub fn lumen_logo(mut v: ui.View<Msg>, key: str, height: f32) {
         let sw = 6.0 * s
         let sl = stroke(lime, sw)
         let st = stroke(white, sw)
-        // "l"
+        // "l" (M4 4V40)
         c.line(pt(4.0 * s, 4.0 * s), pt(4.0 * s, 40.0 * s), sl)
-        // "u"
+        // "u" (M14.5 21V33a7 7 0 0 0 14 0, M28.5 21V40)
         c.line(pt(14.5 * s, 21.0 * s), pt(14.5 * s, 33.0 * s), st)
         c.arc(pt(21.5 * s, 33.0 * s), 7.0 * s, 0.0, 3.14159265, st)
         c.line(pt(28.5 * s, 21.0 * s), pt(28.5 * s, 40.0 * s), st)
-        // "m"
+        // "m" (M39 40V21, M39 28a6.5 6.5 0 0 1 13 0V40, M52 28a6.5 6.5 0 0 1 13 0V40)
         c.line(pt(39.0 * s, 40.0 * s), pt(39.0 * s, 21.0 * s), st)
         c.arc(pt(45.5 * s, 28.0 * s), 6.5 * s, 3.14159265, 6.2831853, st)
         c.line(pt(52.0 * s, 28.0 * s), pt(52.0 * s, 40.0 * s), st)
         c.arc(pt(58.5 * s, 28.0 * s), 6.5 * s, 3.14159265, 6.2831853, st)
         c.line(pt(65.0 * s, 28.0 * s), pt(65.0 * s, 40.0 * s), st)
-        // "e" (geometric open ring + crossbar matching viewBox 72..94.8, 17.8..43.3)
+        // "e" (exact oval centerline + flat crossbar matching LumenLogo.tsx filled glyph 72..94.8 x 17.8..43.3)
         let st_e = stroke(white, 5.4 * s)
-        c.arc(pt(83.5 * s, 30.5 * s), 8.6 * s, 0.58, 6.18, st_e)
-        c.line(pt(75.2 * s, 30.5 * s), pt(91.8 * s, 30.5 * s), st_e)
-        // "n"
+        let st_bar = stroke(white, 4.6 * s)
+        c.cubic_bezier(pt(92.1 * s, 30.2 * s), pt(92.1 * s, 24.0 * s), pt(88.4 * s, 20.3 * s), pt(83.4 * s, 20.3 * s), st_e)
+        c.cubic_bezier(pt(83.4 * s, 20.3 * s), pt(78.4 * s, 20.3 * s), pt(74.9 * s, 24.3 * s), pt(74.9 * s, 30.6 * s), st_e)
+        c.cubic_bezier(pt(74.9 * s, 30.6 * s), pt(74.9 * s, 36.9 * s), pt(78.6 * s, 40.75 * s), pt(83.85 * s, 40.75 * s), st_e)
+        c.cubic_bezier(pt(83.85 * s, 40.75 * s), pt(87.0 * s, 40.75 * s), pt(89.3 * s, 39.8 * s), pt(90.9 * s, 38.3 * s), st_e)
+        c.line(pt(75.3 * s, 30.55 * s), pt(92.1 * s, 30.55 * s), st_bar)
+        // "n" (M101.8 40V21, M101.8 28.5a7 7 0 0 1 14 0V40)
         c.line(pt(101.8 * s, 40.0 * s), pt(101.8 * s, 21.0 * s), st)
         c.arc(pt(108.8 * s, 28.5 * s), 7.0 * s, 3.14159265, 6.2831853, st)
         c.line(pt(115.8 * s, 28.5 * s), pt(115.8 * s, 40.0 * s), st)
@@ -117,20 +121,22 @@ pub fn draw_icon(mut v: ui.View<Msg>, key: str, name: str, size: f32, ink: ui.Co
                 c.line(pt(17.5 * s, 12.0 * s), pt(21.5 * s, 12.0 * s), st)
             }
             "play" => {
-                c.tri_solid(pt(7.0 * s, 4.5 * s), pt(19.5 * s, 12.0 * s), pt(7.0 * s, 19.5 * s), ink, 0u32)
+                c.tri_solid(pt(6.5 * s, 4.0 * s), pt(19.5 * s, 12.0 * s), pt(6.5 * s, 20.0 * s), ink, 0u32)
             }
             "pause" => {
-                let b = stroke(ink, 3.2 * s)
+                let b = stroke(ink, 3.6 * s)
                 c.line(pt(8.0 * s, 5.5 * s), pt(8.0 * s, 18.5 * s), b)
                 c.line(pt(16.0 * s, 5.5 * s), pt(16.0 * s, 18.5 * s), b)
             }
             "skip-back" => {
-                c.line(pt(6.0 * s, 5.5 * s), pt(6.0 * s, 18.5 * s), st)
-                c.tri_solid(pt(18.0 * s, 5.5 * s), pt(8.5 * s, 12.0 * s), pt(18.0 * s, 18.5 * s), ink, 0u32)
+                let bar = stroke(ink, 2.0 * s)
+                c.line(pt(5.5 * s, 5.0 * s), pt(5.5 * s, 19.0 * s), bar)
+                c.tri_solid(pt(18.5 * s, 4.5 * s), pt(9.0 * s, 12.0 * s), pt(18.5 * s, 19.5 * s), ink, 0u32)
             }
             "skip-forward" => {
-                c.tri_solid(pt(6.0 * s, 5.5 * s), pt(15.5 * s, 12.0 * s), pt(6.0 * s, 18.5 * s), ink, 0u32)
-                c.line(pt(18.0 * s, 5.5 * s), pt(18.0 * s, 18.5 * s), st)
+                let bar = stroke(ink, 2.0 * s)
+                c.tri_solid(pt(5.5 * s, 4.5 * s), pt(15.0 * s, 12.0 * s), pt(5.5 * s, 19.5 * s), ink, 0u32)
+                c.line(pt(18.5 * s, 5.0 * s), pt(18.5 * s, 19.0 * s), bar)
             }
             "rewind" => {
                 c.tri_solid(pt(11.5 * s, 6.0 * s), pt(3.5 * s, 12.0 * s), pt(11.5 * s, 18.0 * s), ink, 0u32)
@@ -141,42 +147,55 @@ pub fn draw_icon(mut v: ui.View<Msg>, key: str, name: str, size: f32, ink: ui.Co
                 c.tri_solid(pt(12.5 * s, 6.0 * s), pt(20.5 * s, 12.0 * s), pt(12.5 * s, 18.0 * s), ink, 0u32)
             }
             "volume" => {
-                c.tri_solid(pt(5.0 * s, 12.0 * s), pt(11.5 * s, 6.0 * s), pt(11.5 * s, 18.0 * s), ink, 0u32)
-                c.line(pt(4.0 * s, 9.5 * s), pt(4.0 * s, 14.5 * s), stroke(ink, 3.0 * s))
-                c.arc(pt(12.5 * s, 12.0 * s), 4.0 * s, -0.75, 0.75, st)
-                c.arc(pt(12.5 * s, 12.0 * s), 7.5 * s, -0.8, 0.8, st)
+                let sv = stroke(ink, 1.9 * s)
+                c.line(pt(11.0 * s, 5.0 * s), pt(6.0 * s, 9.0 * s), sv)
+                c.line(pt(6.0 * s, 9.0 * s), pt(2.5 * s, 9.0 * s), sv)
+                c.line(pt(2.5 * s, 9.0 * s), pt(2.5 * s, 15.0 * s), sv)
+                c.line(pt(2.5 * s, 15.0 * s), pt(6.0 * s, 15.0 * s), sv)
+                c.line(pt(6.0 * s, 15.0 * s), pt(11.0 * s, 19.0 * s), sv)
+                c.line(pt(11.0 * s, 19.0 * s), pt(11.0 * s, 5.0 * s), sv)
+                c.arc(pt(12.0 * s, 12.0 * s), 4.6 * s, -0.78, 0.78, sv)
+                c.arc(pt(12.0 * s, 12.0 * s), 8.2 * s, -0.82, 0.82, sv)
             }
             "volume-mute" => {
-                c.tri_solid(pt(5.0 * s, 12.0 * s), pt(11.5 * s, 6.0 * s), pt(11.5 * s, 18.0 * s), ink, 0u32)
-                c.line(pt(4.0 * s, 9.5 * s), pt(4.0 * s, 14.5 * s), stroke(ink, 3.0 * s))
-                c.line(pt(15.5 * s, 9.0 * s), pt(21.0 * s, 15.0 * s), st)
-                c.line(pt(21.0 * s, 9.0 * s), pt(15.5 * s, 15.0 * s), st)
+                let sv = stroke(ink, 1.9 * s)
+                c.line(pt(11.0 * s, 5.0 * s), pt(6.0 * s, 9.0 * s), sv)
+                c.line(pt(6.0 * s, 9.0 * s), pt(2.5 * s, 9.0 * s), sv)
+                c.line(pt(2.5 * s, 9.0 * s), pt(2.5 * s, 15.0 * s), sv)
+                c.line(pt(2.5 * s, 15.0 * s), pt(6.0 * s, 15.0 * s), sv)
+                c.line(pt(6.0 * s, 15.0 * s), pt(11.0 * s, 19.0 * s), sv)
+                c.line(pt(11.0 * s, 19.0 * s), pt(11.0 * s, 5.0 * s), sv)
+                c.line(pt(16.0 * s, 9.0 * s), pt(22.0 * s, 15.0 * s), sv)
+                c.line(pt(22.0 * s, 9.0 * s), pt(16.0 * s, 15.0 * s), sv)
             }
             "settings" => {
-                c.line(pt(4.0 * s, 8.0 * s), pt(20.0 * s, 8.0 * s), st)
-                c.line(pt(4.0 * s, 16.0 * s), pt(20.0 * s, 16.0 * s), st)
-                c.arc(pt(15.5 * s, 8.0 * s), 2.5 * s, 0.0, 6.2831853, st)
-                c.arc(pt(8.5 * s, 16.0 * s), 2.5 * s, 0.0, 6.2831853, st)
+                let ss = stroke(ink, 1.9 * s)
+                c.arc(pt(7.0 * s, 7.0 * s), 3.0 * s, 0.0, 6.2831853, ss)
+                c.line(pt(10.2 * s, 7.0 * s), pt(20.0 * s, 7.0 * s), ss)
+                c.line(pt(4.0 * s, 17.0 * s), pt(13.8 * s, 17.0 * s), ss)
+                c.arc(pt(17.0 * s, 17.0 * s), 3.0 * s, 0.0, 6.2831853, ss)
             }
             "maximize" => {
-                c.line(pt(4.0 * s, 9.0 * s), pt(4.0 * s, 4.0 * s), st)
-                c.line(pt(4.0 * s, 4.0 * s), pt(9.0 * s, 4.0 * s), st)
-                c.line(pt(15.0 * s, 4.0 * s), pt(20.0 * s, 4.0 * s), st)
-                c.line(pt(20.0 * s, 4.0 * s), pt(20.0 * s, 9.0 * s), st)
-                c.line(pt(20.0 * s, 15.0 * s), pt(20.0 * s, 20.0 * s), st)
-                c.line(pt(20.0 * s, 20.0 * s), pt(15.0 * s, 20.0 * s), st)
-                c.line(pt(9.0 * s, 20.0 * s), pt(4.0 * s, 20.0 * s), st)
-                c.line(pt(4.0 * s, 20.0 * s), pt(4.0 * s, 15.0 * s), st)
+                let sm = stroke(ink, 1.9 * s)
+                c.line(pt(3.5 * s, 8.5 * s), pt(3.5 * s, 3.5 * s), sm)
+                c.line(pt(3.5 * s, 3.5 * s), pt(8.5 * s, 3.5 * s), sm)
+                c.line(pt(15.5 * s, 3.5 * s), pt(20.5 * s, 3.5 * s), sm)
+                c.line(pt(20.5 * s, 3.5 * s), pt(20.5 * s, 8.5 * s), sm)
+                c.line(pt(20.5 * s, 15.5 * s), pt(20.5 * s, 20.5 * s), sm)
+                c.line(pt(20.5 * s, 20.5 * s), pt(15.5 * s, 20.5 * s), sm)
+                c.line(pt(8.5 * s, 20.5 * s), pt(3.5 * s, 20.5 * s), sm)
+                c.line(pt(3.5 * s, 20.5 * s), pt(3.5 * s, 15.5 * s), sm)
             }
             "minimize" => {
-                c.line(pt(9.0 * s, 4.0 * s), pt(9.0 * s, 9.0 * s), st)
-                c.line(pt(9.0 * s, 9.0 * s), pt(4.0 * s, 9.0 * s), st)
-                c.line(pt(15.0 * s, 4.0 * s), pt(15.0 * s, 9.0 * s), st)
-                c.line(pt(15.0 * s, 9.0 * s), pt(20.0 * s, 9.0 * s), st)
-                c.line(pt(15.0 * s, 20.0 * s), pt(15.0 * s, 15.0 * s), st)
-                c.line(pt(15.0 * s, 15.0 * s), pt(20.0 * s, 15.0 * s), st)
-                c.line(pt(9.0 * s, 20.0 * s), pt(9.0 * s, 15.0 * s), st)
-                c.line(pt(9.0 * s, 15.0 * s), pt(4.0 * s, 15.0 * s), st)
+                let sm = stroke(ink, 1.9 * s)
+                c.line(pt(8.5 * s, 3.5 * s), pt(8.5 * s, 8.5 * s), sm)
+                c.line(pt(8.5 * s, 8.5 * s), pt(3.5 * s, 8.5 * s), sm)
+                c.line(pt(15.5 * s, 3.5 * s), pt(15.5 * s, 8.5 * s), sm)
+                c.line(pt(15.5 * s, 8.5 * s), pt(20.5 * s, 8.5 * s), sm)
+                c.line(pt(15.5 * s, 20.5 * s), pt(15.5 * s, 15.5 * s), sm)
+                c.line(pt(15.5 * s, 15.5 * s), pt(20.5 * s, 15.5 * s), sm)
+                c.line(pt(8.5 * s, 20.5 * s), pt(8.5 * s, 15.5 * s), sm)
+                c.line(pt(8.5 * s, 15.5 * s), pt(3.5 * s, 15.5 * s), sm)
             }
             "episodes" => {
                 c.line(pt(12.0 * s, 6.0 * s), pt(21.0 * s, 6.0 * s), st)

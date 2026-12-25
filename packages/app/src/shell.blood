@@ -146,9 +146,9 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
                 v.on_click(Msg.OpenMenu { name: "groups", id: "" })
                 draw_icon(mut v, "ic", "users", 16.0, if active_wg { col_accent() } else { col_faint() })
                 v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
-                    v.text("lbl", if active_wg && !gname.is_empty() { gname } else { "Watch together" }, wg_t)
+                    v.text_box("lbl", if active_wg && !gname.is_empty() { gname } else { "Watch together" }, .Fill, .Hug, wg_t)
                     if active_wg {
-                        v.text("sub", watch_sidebar_sub(a), m_st)
+                        v.text_box("sub", watch_sidebar_sub(a), .Fill, .Hug, m_st)
                     }
                 })
                 if active_wg {
@@ -167,8 +167,8 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
             v.on_click(Msg.OpenMenu { name: "account", id: "" })
             lumen_avatar(mut v, "av", a.username(), 30.0)
             v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
-                v.text("u", a.username(), b_st)
-                v.text("s", a.server_name(), m_st)
+                v.text_box("u", a.username(), .Fill, .Hug, b_st)
+                v.text_box("s", a.server_name(), .Fill, .Hug, m_st)
             })
             draw_icon(mut v, "ud", "chevrons-ud", 14.0, col_faint())
         })

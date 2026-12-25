@@ -679,7 +679,7 @@ priv fn run_desktop() -> u8 needs {
         for _ in 0..opts.render_frames {
             pump_timers(mut rt, mut scene, mut a)
             pump_commands(mut rt, mut win, mut scene, mut a)
-            let kind = scene.step_with(a, mut win, text, app.draw)
+            let kind = scene.step_host_with(a, mut win, app.draw)
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = win.present_offscreen(mut scene, kind, scene.wants_frame())
             }
@@ -698,13 +698,32 @@ priv fn run_desktop() -> u8 needs {
         let w4 = fork { bg_worker(req_ch, res_ch, win_handle) }
         let open = true
         let has_more_bg = false
+        let last_mx: i32 = -1
+        let last_my: i32 = -1
         while open {
+            for i in 0..16u64 { ev[i].kind = 0u32 }
             let wait_ms = if has_more_bg { 0u64 } else if a.playing() { 8u64 } else { 16u64 }
             open = {
                 let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
                 win.poll_inputs_with(wait_ms, mut into, mut scene, mut a, text, app.draw, on_msg)
             }
             if open {
+                if a.playing() {
+                    let moved = false
+                    for i in 0..16u64 {
+                        if ev[i].kind == ui.engine.EV_MOVE && (ev[i].a != last_mx || ev[i].b != last_my) {
+                            last_mx = ev[i].a
+                            last_my = ev[i].b
+                            moved = true
+                        }
+                    }
+                    if moved {
+                        let was_vis = a.player.controls_visible
+                        let mcmds = ui.Cmds.new<app.Msg>()
+                        app.update(mut a, .PlayerPointerMove, mut mcmds)
+                        if !was_vis { scene.invalidate() }
+                    }
+                }
                 has_more_bg = drain_bg_results(mut rt, mut win, mut scene, mut a, res_ch)
                 pump_timers_async(mut rt, mut scene, mut a, req_ch)
                 pump_commands_async(mut rt, mut win, mut scene, mut a, req_ch)
@@ -719,7 +738,7 @@ priv fn run_desktop() -> u8 needs {
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.video_image", code: tex_id })
                     }
                 }
-                let kind = scene.step_with(a, mut win, text, app.draw)
+                let kind = scene.step_host_with(a, mut win, app.draw)
                 if !(kind is ui.engine.FrameKind.Idle) {
                     let _ = win.present(mut scene, kind, scene.wants_frame())
                 }

@@ -201,7 +201,6 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
     })
     let title_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
     let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
-    let time_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(col_text()) })
     let ends_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_text()) })
     let vp = v.vp()
     let chrome_visible = p.controls_visible || p.paused || p.settings_open || p.drawer_open || !p.error.is_empty() || p.blocked
@@ -373,17 +372,23 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
 
             // Bottom Console
             if chrome_visible {
-                let slider_w: f32 = if vp.w > 220.0 { vp.w - 192.0 } else { 240.0 }
+                // Exact row budget: bot_grad pad (32) + 2*gap (24) + elapsed (56) + time_tog (60) = 172
+                let slider_w: f32 = if vp.w > 300.0 { vp.w - 172.0 } else { 128.0 }
                 let max_t: f32 = if p.duration > 0.0 { p.duration.to_f32() } else { 1.0 }
                 let buf_r: f32 = if p.duration > 0.0 { (p.buffered_end / p.duration).to_f32() } else { 0.0 }
                 let dl_r: f32 = if p.duration > 0.0 { (p.downloaded_end / p.duration).to_f32() } else { 0.0 }
                 let chapters = wire.elements(p.chapters_json)
                 let has_chapters = chapters.len() > 1
+                let el_st = v.style(ui.Style {
+                    font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Right)
+                    text_trim: ui.TextTrim.Cap
+                    color: .Some(col_text())
+                })
 
                 v.col("console", ui.Box { style: bot_grad, gap: 6.0 }, |mut v| {
                     // Timeline row: elapsed | lime scrubber | clickable remaining/total
-                    v.row("tl_row", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0) }, |mut v| {
-                        v.text("elapsed", client.clock(p.position.to_i64()), time_st)
+                    v.row("tl_row", ui.Box { w: .Fill, align: .Center, gap: 12.0 }, |mut v| {
+                        v.text_box("elapsed", client.clock(p.position.to_i64()), .Fixed { pt: 56.0 }, .Hug, el_st)
                         lumen_slider(mut v, "timeline", "Playback position", p.position.to_f32(), max_t, buf_r, dl_r, slider_w,
                             |sec| Msg.PlayerSeek(sec))
                         let right_time = if p.show_remaining && p.duration > p.position {
@@ -395,15 +400,16 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
                             bg: .Some(ui.Color.clear())
                             hover_bg: .Some(col_control_btn_hover())
                             radius: 4.0
-                            pad: ui.Insets.xy(4.0, 2.0)
+                            pad: ui.Insets.xy(4.0, 0.0)
                             color: .Some(col_text())
-                            font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
+                            font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Left)
+                            text_trim: ui.TextTrim.Cap
                         })
-                        v.button_box("time_tog", right_time, .Hug, .Fixed { pt: 24.0 }, rt_st, Msg.Action { name: "player-toggle-time", id: "" })
+                        v.button_box("time_tog", right_time, .Fixed { pt: 60.0 }, .Fixed { pt: 24.0 }, rt_st, Msg.Action { name: "player-toggle-time", id: "" })
                     })
 
                     // Toolbar row: transport | Ends at | volume + settings(badge) + fullscreen
-                    v.row("controls", ui.Box { align: .Center, gap: 4.0 }, |mut v| {
+                    v.row("controls", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, align: .Center, gap: 4.0 }, |mut v| {
                         let prev_id = wire.text(p.prev_episode_json, "id")
                         let next_id = wire.text(p.next_episode_json, "id")
                         player_icon_btn(mut v, "prev_ep", "skip-back", 36.0, false,
@@ -422,17 +428,19 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
 
                         let ends = ends_at_label(a)
                         if !ends.is_empty() {
-                            v.row("ends_wrap", ui.Box { w: .Hug, pad: ui.Insets.xy(10.0, 0.0) }, |mut v| {
+                            v.row("ends_wrap", ui.Box { w: .Hug, pad: ui.Insets.xy(10.0, 0.0), align: .Center }, |mut v| {
                                 v.text("ends", ends, ends_st)
                             })
                         }
 
                         v.space()
 
-                        player_icon_btn(mut v, "mute", if p.muted || p.volume <= 0.0 { "volume-mute" } else { "volume" }, 36.0, false,
-                            Msg.Action { name: "player-mute", id: "" })
-                        lumen_slider(mut v, "volume", "Volume", if p.muted { 0.0 } else { p.volume.to_f32() }, 100.0, 0.0, 0.0, 84.0,
-                            |vol| Msg.PlayerVolume(vol))
+                        v.row("vol_grp", ui.Box { w: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, right: 6.0, top: 0.0, bottom: 0.0, specified: true } }, |mut v| {
+                            player_icon_btn(mut v, "mute", if p.muted || p.volume <= 0.0 { "volume-mute" } else { "volume" }, 36.0, false,
+                                Msg.Action { name: "player-mute", id: "" })
+                            lumen_slider(mut v, "volume", "Volume", if p.muted { 0.0 } else { p.volume.to_f32() }, 100.0, 0.0, 0.0, 84.0,
+                                |vol| Msg.PlayerVolume(vol))
+                        })
 
                         let qbadge = quality_badge_text(p)
                         v.stack("cfg_wrap", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 } }, |mut v| {

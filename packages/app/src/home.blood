@@ -187,11 +187,11 @@ pub fn draw_media_card_titled(
     let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(col_text()) })
     let s_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_faint()) })
     let play_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(16u8, 16u8, 18u8, 0.78))
-        hover_bg: .Some(col_accent())
-        pressed_bg: .Some(col_accent_hover())
+        bg: .Some(ui.Color.srgb(14u8, 14u8, 16u8, 0.80))
+        hover_bg: .Some(ui.Color.srgb(24u8, 24u8, 28u8, 0.94))
+        pressed_bg: .Some(ui.Color.srgb(34u8, 34u8, 40u8, 0.96))
         border_w: 1.0
-        border: .Some(col_border_control_hover())
+        border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.24))
         corners: .Circle
         opacity: 0.0
         hover_opacity: .Some(1.0)
@@ -270,7 +270,7 @@ pub fn draw_media_card_titled(
                 v.col("play_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
                     v.row("play_btn", ui.Box { style: play_st, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center }, |mut v| {
                         v.on_click(Msg.Action { name: "play-card", id: id.clone() })
-                        draw_icon(mut v, "ic", "play", 18.0, col_text())
+                        draw_icon(mut v, "ic", "play", 18.0, ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
                     })
                 })
             }
@@ -383,10 +383,7 @@ pub fn draw_home(a: App, mut v: ui.View<Msg>) {
             return
         }
         if home.is_empty() && a.waiting("load", "home") {
-            v.row("loading", ui.Box { gap: 10.0, align: .Center }, |mut v| {
-                ui.kit.spinner(mut v, "sp", 18.0, col_accent())
-                v.text("msg", "Loading your library…", st_muted(mut v))
-            })
+            poster_row_skeleton(mut v, "home_skel", 8u64, 148.0, false)
             return
         }
         if libs.is_empty() && !a.waiting("load", "libraries") {

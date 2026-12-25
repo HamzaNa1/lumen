@@ -9,6 +9,7 @@ pub fn col_surface() -> ui.Color { ui.Color.srgb(20u8, 20u8, 23u8, 1.0) }
 pub fn col_panel() -> ui.Color { ui.Color.srgb(20u8, 20u8, 23u8, 1.0) }
 pub fn col_raised() -> ui.Color { ui.Color.srgb(27u8, 27u8, 31u8, 1.0) }
 pub fn col_placeholder() -> ui.Color { ui.Color.srgb(25u8, 25u8, 28u8, 1.0) }
+pub fn col_skeleton() -> ui.Color { ui.Color.srgb(24u8, 24u8, 27u8, 1.0) }
 pub fn col_toast() -> ui.Color { ui.Color.srgb(31u8, 31u8, 35u8, 1.0) }
 pub fn col_control() -> ui.Color { ui.Color.srgb(31u8, 31u8, 34u8, 1.0) }
 pub fn col_control_btn() -> ui.Color { ui.Color.srgb(35u8, 35u8, 38u8, 1.0) }
@@ -226,6 +227,7 @@ priv fn draw_lumen_btn(
     }
     let st = v.style(ui.Style {
         font: ui.Font.aligned(font_pt, face, .Center)
+        text_trim: ui.TextTrim.Cap
         bg: .Some(bg)
         hover_bg: if disabled { .None } else { .Some(hbg) }
         pressed_bg: if disabled { .None } else { .Some(hbg) }
@@ -490,10 +492,10 @@ pub fn lumen_progress_bar(mut v: ui.View<Msg>, key: str, ratio: f32, width: f32,
     let pad = cy
     let span = if width > height { width - height } else { 1.0 }
     v.canvas_static(key, ui.Size { w: width, h: height }, |mut c| {
-        c.line(ui.canvas.Pt { x: pad, y: cy }, ui.canvas.Pt { x: pad + span, y: cy }, ui.canvas.StrokeStyle { width: height, ink: track })
+        c.line(ui.canvas.Pt { x: pad, y: cy }, ui.canvas.Pt { x: pad + span, y: cy }, ui.canvas.StrokeStyle { width: height, ink: track, caps: 1u32 })
         if r > 0.0 {
             let fx = pad + span * r
-            c.line(ui.canvas.Pt { x: pad, y: cy }, ui.canvas.Pt { x: fx, y: cy }, ui.canvas.StrokeStyle { width: height, ink: fill })
+            c.line(ui.canvas.Pt { x: pad, y: cy }, ui.canvas.Pt { x: fx, y: cy }, ui.canvas.StrokeStyle { width: height, ink: fill, caps: 1u32 })
         }
     })
 }
@@ -675,10 +677,59 @@ pub fn lumen_segmented(mut v: ui.View<Msg>, key: str, labels: [str], active: u64
                 pad: ui.Insets.xy(11.0, 0.0)
                 color: .Some(if sel { col_text() } else { col_muted() })
                 font: ui.Font.aligned(12.5, if sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
+                text_trim: ui.TextTrim.Cap
             })
             v.button_box("seg_$i", labels[i], .Hug, .Fixed { pt: 26.0 }, st, on_pick(i))
         }
     })
+}
+
+pub fn poster_card_skeleton(mut v: ui.View<Msg>, key: str, width: f32, landscape: bool) {
+    let img_h = if landscape { width * 0.5625 } else { width * 1.5 }
+    let art_st = v.style(ui.Style { bg: .Some(col_skeleton()), radius: 8.0 })
+    let bar_st = v.style(ui.Style { bg: .Some(col_skeleton()), radius: 4.0 })
+    v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 0.0 }, |mut v| {
+        v.rect("art", ui.Box { style: art_st, w: .Fixed { pt: width }, h: .Fixed { pt: img_h } })
+        v.col("lines", ui.Box { w: .Fill, pad: ui.Insets { top: 13.0, left: 0.0, right: 0.0, bottom: 4.0, specified: true }, gap: 7.0 }, |mut v| {
+            v.rect("l1", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: 11.0 } })
+            v.rect("l2", ui.Box { style: bar_st, w: .Fixed { pt: width * 0.45 }, h: .Fixed { pt: 11.0 } })
+        })
+    })
+}
+
+pub fn poster_row_skeleton(mut v: ui.View<Msg>, key: str, count: u64, width: f32, landscape: bool) {
+    v.row(key, ui.Box { gap: 18.0, align: .Start }, |mut v| {
+        for i in 0..count {
+            poster_card_skeleton(mut v, "sk_$i", width, landscape)
+        }
+    })
+}
+
+pub fn poster_grid_skeleton(mut v: ui.View<Msg>, key: str, count: u64, cols: u64, card_w: f32, landscape: bool) {
+    let safe_cols = if cols == 0u64 { 1u64 } else { cols }
+    let rows = (count + safe_cols - 1u64) / safe_cols
+    v.col(key, ui.Box { w: .Fill, gap: 26.0 }, |mut v| {
+        for r in 0..rows {
+            v.row_ix(r, ui.Box { w: .Fill, gap: 18.0, align: .Start }, |mut v| {
+                for c in 0..safe_cols {
+                    let ix = r * safe_cols + c
+                    if ix < count {
+                        poster_card_skeleton(mut v, "sk_$ix", card_w, landscape)
+                    }
+                }
+            })
+        }
+    })
+}
+
+pub fn panel_skeleton(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style {
+        bg: .Some(col_panel())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 12.0
+    })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 168.0 } })
 }
 
 pub fn text_input(mut v: ui.View<Msg>, key: str, label: str, value: str, field_name: str) {

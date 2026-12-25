@@ -92,6 +92,10 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
             btn_primary_icon(mut v, "new_lib", "plus", "New library", false, Msg.Action { name: "new-library", id: "" })
         })
         alert_banner(mut v, "err", a.issue("admin_libraries"))
+        if libs.is_empty() && a.waiting("load", "admin_libraries") {
+            panel_skeleton(mut v, "libs_skel")
+            return
+        }
         if libs.len() > ADMIN_LIB_PAGE_SIZE {
             text_input(mut v, "filter", "Filter libraries", a.library_filter, "library_filter")
         }
@@ -277,6 +281,10 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
             btn_primary_icon(mut v, "add_user", "user-plus", "Add user", false, Msg.Action { name: "new-user", id: "" })
         })
         alert_banner(mut v, "err", a.issue("admin_users"))
+        if users.is_empty() && a.waiting("load", "admin_users") {
+            panel_skeleton(mut v, "users_skel")
+            return
+        }
         v.col("table", ui.Box { style: panel_st, w: .Fill }, |mut v| {
             // Subtle tinted table header row
             v.row("thead", ui.Box { style: thead_st, align: .Center, gap: 12.0 }, |mut v| {
@@ -386,6 +394,10 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
             empty_state(mut v, "herr", "Server health unavailable",
                 if !h_err.is_empty() { h_err } else { "The server returned an unexpected health response." },
                 "Try again", Msg.Action { name: "refresh-health", id: "" })
+            return
+        }
+        if h.is_empty() && a.waiting("load", "admin_health") {
+            panel_skeleton(mut v, "health_skel")
             return
         }
 
@@ -673,6 +685,10 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
             v.text("sum", "$total_jobs ${if total_jobs == 1 { "job" } else { "jobs" }} across $n_all ${if n_all == 1 { "run" } else { "runs" }}", f_st)
         })
         alert_banner(mut v, "err", a.issue("admin_jobs"))
+        if runs.is_empty() && a.waiting("load", "admin_jobs") {
+            panel_skeleton(mut v, "jobs_skel")
+            return
+        }
         v.col("runs", ui.Box { style: panel_st, w: .Fill }, |mut v| {
             // 6-column table header: Run | Library | Status | Jobs | Started | Duration
             v.row("thead", ui.Box { style: thead_st, align: .Center, gap: 12.0 }, |mut v| {

@@ -277,22 +277,6 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
             empty_state(mut v, "prompt", "Search your catalog", "Type a movie, show, or episode title to search across libraries.", "", Msg.Noop)
             return
         }
-        if items.is_empty() {
-            if a.waiting("load", a.listing_key) {
-                v.row("loading", ui.Box { gap: 10.0, align: .Center }, |mut v| {
-                    ui.kit.spinner(mut v, "sp", 18.0, col_accent())
-                    v.text("msg", "Loading…", st_muted(mut v))
-                })
-            } else if is_search {
-                empty_state(mut v, "none", "No results", "Try a different search term.", "Clear search", Msg.Action { name: "clear-search", id: "" })
-            } else if has_active_filters(a) {
-                empty_state(mut v, "none", "No matching titles", "Try adjusting or clearing your filters.", "Clear filters", Msg.Action { name: "clear-filters", id: "" })
-            } else {
-                let cta = if a.admin() { "Manage libraries" } else { "" }
-                empty_state(mut v, "none", "$title is empty", "Scan this library to index media files.", cta, Msg.Nav("/admin"))
-            }
-            return
-        }
 
         let sort_by = a.field("browse_sort")
         let vp_w = v.vp().w
@@ -306,6 +290,21 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
         let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 9.0 { 9u64 } else { cols_f.to_u64() }
         let raw_w = if cols > 0u64 { (avail_w - (cols - 1u64).to_f32() * col_gap) / cols.to_f32() } else { min_w }
         let card_w = if raw_w < min_w { min_w } else if raw_w > 220.0 { 220.0 } else { raw_w }
+
+        if items.is_empty() {
+            if a.waiting("load", a.listing_key) || (!is_search && a.data("libraries").is_empty() && a.waiting("load", "libraries")) {
+                let sk_n = if is_search { 6u64 } else { cols * 2u64 }
+                poster_grid_skeleton(mut v, "browse_skel", sk_n, cols, card_w, false)
+            } else if is_search {
+                empty_state(mut v, "none", "No results", "Try a different search term.", "Clear search", Msg.Action { name: "clear-search", id: "" })
+            } else if has_active_filters(a) {
+                empty_state(mut v, "none", "No matching titles", "Try adjusting or clearing your filters.", "Clear filters", Msg.Action { name: "clear-filters", id: "" })
+            } else {
+                let cta = if a.admin() { "Manage libraries" } else { "" }
+                empty_state(mut v, "none", "$title is empty", "Scan this library to index media files.", cta, Msg.Nav("/admin"))
+            }
+            return
+        }
         let rows = (items.len() + cols - 1u64) / cols
         v.col("grid", ui.Box { w: .Fill, gap: 26.0 }, |mut v| {
             for r in 0..rows {

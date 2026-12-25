@@ -33,19 +33,36 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
     let m_st = st_muted(mut v)
 
     if item.is_empty() {
-        v.col("det_empty", ui.Box { pad: ui.Insets.xy(gutter, 26.0), gap: 16.0 }, |mut v| {
-            btn_ghost(mut v, "back", "← Back", false, Msg.NavBack)
-            if a.waiting("load", "item:$id") {
-                v.row("loading", ui.Box { gap: 10.0, align: .Center }, |mut v| {
-                    ui.kit.spinner(mut v, "sp", 18.0, col_accent())
-                    v.text("msg", "Loading details…", m_st)
+        if a.waiting("load", "item:$id") {
+            let vp_w = v.vp().w
+            let raw_hh = vp_w * 0.24
+            let hero_h: f32 = if raw_hh < 220.0 { 220.0 } else if raw_hh > 340.0 { 340.0 } else { raw_hh }
+            let sk_land = a.section == "episode"
+            let sk_w: f32 = if sk_land { 320.0 } else { 184.0 }
+            let sk_h: f32 = if sk_land { 180.0 } else { 276.0 }
+            let body_top: f32 = hero_h - (if sk_land { 110.0 } else { 140.0 })
+            let hero_st = v.style(ui.Style { bg: .Some(col_placeholder()) })
+            let sk_poster_st = v.style(ui.Style { bg: .Some(col_skeleton()), radius: 8.0 })
+            let sk_bar_st = v.style(ui.Style { bg: .Some(col_skeleton()), radius: 6.0 })
+            v.stack("det_loading", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                v.rect("hero_sk", ui.Box { style: hero_st, w: .Fill, h: .Fixed { pt: hero_h } })
+                v.col("body_sk", ui.Box { pad: ui.Insets { top: body_top, left: gutter, right: gutter, bottom: 0.0, specified: true } }, |mut v| {
+                    v.row("row_sk", ui.Box { gap: 28.0, align: .End }, |mut v| {
+                        v.rect("poster_sk", ui.Box { style: sk_poster_st, w: .Fixed { pt: sk_w }, h: .Fixed { pt: sk_h } })
+                        v.col("info_sk", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 10.0, specified: true } }, |mut v| {
+                            v.rect("t_sk", ui.Box { style: sk_bar_st, w: .Fixed { pt: 360.0 }, h: .Fixed { pt: 30.0 } })
+                            v.rect("m_sk", ui.Box { style: sk_bar_st, w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 14.0 } })
+                        })
+                    })
                 })
-            } else {
+            })
+        } else {
+            v.col("det_empty", ui.Box { pad: ui.Insets.xy(gutter, 26.0), gap: 16.0 }, |mut v| {
                 empty_state(mut v, "missing", "Couldn’t load this title",
-                    if item_err.is_empty() { "This item may have been removed." } else { item_err },
+                    if item_err.is_empty() { "It may have been removed, or the server may be unreachable." } else { item_err },
                     "Go Home", Msg.Nav("/"))
-            }
-        })
+            })
+        }
         return
     }
 
@@ -416,7 +433,24 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                 }
 
                 // Children: Seasons (portrait) or Episodes (16:9) with fluid responsive columns
-                if !children.is_empty() {
+                if children.is_empty() && (kind == "show" || kind == "season") && a.waiting("load", "children:$id") {
+                    let heading = if kind == "show" { "Seasons" } else { "Episodes" }
+                    let is_ep = kind == "season"
+                    let min_cw: f32 = if is_ep { 248.0 } else { 148.0 }
+                    let col_gap: f32 = 18.0
+                    let narrow = !a.desktop && vp_w < 780.0
+                    let side_w: f32 = if narrow { 0.0 } else if vp_w <= 820.0 { 201.0 } else { 229.0 }
+                    let avail_w = vp_w - side_w - gutter * 2.0
+                    let cols_f = if avail_w > min_cw { (avail_w + col_gap) / (min_cw + col_gap) } else { 2.0 }
+                    let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 7.0 { 7u64 } else { cols_f.to_u64() }
+                    let raw_cw = if cols > 0u64 { (avail_w - (cols - 1u64).to_f32() * col_gap) / cols.to_f32() } else { min_cw }
+                    let cap_cw: f32 = if is_ep { 320.0 } else { 210.0 }
+                    let cw = if raw_cw < min_cw { min_cw } else if raw_cw > cap_cw { cap_cw } else { raw_cw }
+                    v.col("children_sec", ui.Box { gap: 14.0 }, |mut v| {
+                        v.text("h", heading, h2_st)
+                        poster_grid_skeleton(mut v, "ch_skel", 6u64, cols, cw, is_ep)
+                    })
+                } else if !children.is_empty() {
                     let heading = if kind == "show" { "Seasons" } else { "Episodes" }
                     let is_ep = kind == "season" || wire.text(children[0], "kind") == "episode"
                     let min_cw: f32 = if is_ep { 248.0 } else { 148.0 }
@@ -493,6 +527,7 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
                     radius: 6.0
                     color: .Some(if sel { col_text() } else { col_muted() })
                     font: ui.Font.aligned(12.5, if sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
+                    text_trim: ui.TextTrim.Cap
                 })
                 v.button_box("seg_$i", labels[i], .Fill, .Fixed { pt: 28.0 }, st,
                     Msg.Action { name: "match-tab", id: if i == 1u64 { "order" } else { "match" } })
