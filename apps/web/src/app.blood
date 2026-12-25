@@ -4,6 +4,7 @@ priv struct WebState {
     surface: ui.web.Surface<app.Msg>
     app: app.App
     pending_cmds: str = ""
+    pending_a11y: str = ""
 }
 
 priv fn on_msg(mut a: app.App, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
@@ -144,6 +145,39 @@ pub fn lumen_take_commands(handle: u64, ptr: u64, cap: u64) -> u32 {
             let src = std.bytes.of_str(st.pending_cmds)
             let _ = write_raw_slice<u8>(src.view_of(), ptr, cap)
             st.pending_cmds = ""
+        }
+        std.hot.box_put<WebState>(handle, move st)
+        n.to_u32()
+    }
+}
+
+@export("lumen_dispatch_msg")
+pub fn lumen_dispatch_msg(handle: u64, ptr: u64, len: u64) -> u32 {
+    if handle == 0u64 || ptr == 0u64 || len == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let raw = std.text.from_utf8(read_raw_bytes(ptr, len)) ?? ""
+        let cmds = ui.Cmds.new<app.Msg>()
+        let ok = app.dispatch_ui_message(mut st.app, raw, mut cmds)
+        if ok { st.surface.win.invalidate() }
+        std.hot.box_put<WebState>(handle, move st)
+        if ok { 1u32 } else { 0u32 }
+    }
+}
+
+@export("lumen_read_a11y")
+pub fn lumen_read_a11y(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        if st.pending_a11y.is_empty() || ptr == 0u64 {
+            st.pending_a11y = app.a11y_snapshot(st.app)
+        }
+        let n = st.pending_a11y.len()
+        if n > 0u64 && ptr != 0u64 && cap >= n {
+            let src = std.bytes.of_str(st.pending_a11y)
+            let _ = write_raw_slice<u8>(src.view_of(), ptr, cap)
+            st.pending_a11y = ""
         }
         std.hot.box_put<WebState>(handle, move st)
         n.to_u32()

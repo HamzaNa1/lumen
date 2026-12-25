@@ -52,6 +52,24 @@ pub fn api_fetch(
     }
 }
 
+priv fn flush_offline_outbox(mut p: Profile, conn: ActiveConnection) needs { net.Http, db.Native, std.sys.Fs } {
+    let outbox = wire.elements(wire.field(p.downloads_json, "outbox"))
+    if outbox.is_empty() || conn.origin.is_empty() || conn.token.is_empty() { return }
+    let kept: Vec<str> = []
+    for entry in outbox {
+        let iid = wire.text(entry, "itemId")
+        let pos = client.real(entry, "positionSeconds")
+        let completed = wire.flag(entry, "completed")
+        if iid.is_empty() { continue }
+        let r = api_fetch(conn.origin, "PUT", "/items/$iid/watch-state",
+            "{\"positionSeconds\":$pos,\"completed\":$completed}",
+            conn.token, conn.certificate, 5000u64)
+        if r.status < 200 || r.status >= 300 { kept.push(entry.clone()) }
+    }
+    let next = wire.overlay(p.downloads_json, "{\"outbox\":[${std.text.join(kept,",")}]}")
+    let _ = p.save_downloads(next)
+}
+
 pub fn handle_local_request(
     mut p: Profile,
     mut conn: ActiveConnection,
@@ -93,26 +111,53 @@ pub fn handle_local_request(
             if token.is_empty() {
                 return LocalReply { status: 401, body: "{\"message\":\"Sign in again to reconnect.\"}" }
             }
-            let cert = match acct.tls { .Some(t) => t.certificate, .None => "" }
-            let srv = api_fetch(acct.origin.clone(), "GET", "/server", "", "", cert.clone(), 8000u64)
-            if srv.status < 200 || srv.status >= 300 { return srv }
-            let me = api_fetch(acct.origin.clone(), "GET", "/auth/me", "", token.clone(), cert.clone(), 8000u64)
-            if me.status < 200 || me.status >= 300 { return me }
+            let cert = match acct.tls { .Some(t) => t.certificate.clone(), .None => "" }
+
+            // Try primary origin first, then fall back across all saved routes
+            let candidates: Vec<str> = [acct.origin.clone()]
+            for rt in acct.routes {
+                if !candidates.contains(rt.origin) { candidates.push(rt.origin.clone()) }
+            }
+            let chosen_origin = ""
+            let srv_body = ""
+            let me_body = ""
+            let last_err = LocalReply { status: 0, body: "{\"message\":\"Cannot reach the server.\"}" }
+            for orig in candidates {
+                let srv = api_fetch(orig, "GET", "/server", "", "", cert, 6000u64)
+                if srv.status < 200 || srv.status >= 300 { last_err = srv; continue }
+                let me = api_fetch(orig, "GET", "/auth/me", "", token, cert, 6000u64)
+                if me.status < 200 || me.status >= 300 {
+                    if me.status == 401 || me.status == 403 { return me }
+                    last_err = me
+                    continue
+                }
+                chosen_origin = orig.clone()
+                srv_body = srv.body
+                me_body = me.body
+                break
+            }
+            if chosen_origin.is_empty() { return last_err }
+
             conn = ActiveConnection {
                 id: cid.clone()
-                origin: acct.origin.clone()
+                origin: chosen_origin.clone()
                 token
                 certificate: cert
-                identity: srv.body.clone()
-                user: me.body.clone()
+                identity: srv_body.clone()
+                user: me_body.clone()
                 offline: false
             }
             let next_reg = p.registry.clone()
+            let updated_acct = acct.clone()
+            updated_acct.origin = chosen_origin.clone()
+            updated_acct.serverName = { let n = wire.text(srv_body, "displayName"); if n.is_empty() { updated_acct.serverName } else { n } }
+            next_reg.put(updated_acct)
             next_reg.activeConnectionId = .Some(cid.clone())
             let _ = p.save_accounts(next_reg)
+            flush_offline_outbox(mut p, conn)
             LocalReply {
                 status: 200
-                body: "{\"connectionId\":${wire.quote(cid)},\"origin\":${wire.quote(acct.origin)},\"identity\":${srv.body},\"user\":${me.body},\"offline\":false}"
+                body: "{\"connectionId\":${wire.quote(cid)},\"origin\":${wire.quote(chosen_origin)},\"identity\":$srv_body,\"user\":$me_body,\"offline\":false}"
             }
         }
         "POST /local/open-downloads" => {

@@ -1,0 +1,336 @@
+namespace app
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+priv fn stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink }
+}
+
+// Lowercase geometric "lumen" wordmark matching origin/main LumenLogo.tsx (viewBox 0 0 120 44).
+// Leading "l" bar in lime (#c9f560), "umen" in off-white (#f5f7f2).
+pub fn lumen_logo(mut v: ui.View<Msg>, key: str, height: f32) {
+    let s = height / 44.0
+    let width = 120.0 * s
+    let lime = col_accent()
+    let white = ui.Color.srgb(245u8, 247u8, 242u8, 1.0)
+    v.canvas_static(key, ui.Size { w: width, h: height }, |mut c| {
+        let sw = 6.0 * s
+        let sl = stroke(lime, sw)
+        let st = stroke(white, sw)
+        // "l"
+        c.line(pt(4.0 * s, 4.0 * s), pt(4.0 * s, 40.0 * s), sl)
+        // "u"
+        c.line(pt(14.5 * s, 21.0 * s), pt(14.5 * s, 33.0 * s), st)
+        c.arc(pt(21.5 * s, 33.0 * s), 7.0 * s, 0.0, 3.14159265, st)
+        c.line(pt(28.5 * s, 21.0 * s), pt(28.5 * s, 40.0 * s), st)
+        // "m"
+        c.line(pt(39.0 * s, 40.0 * s), pt(39.0 * s, 21.0 * s), st)
+        c.arc(pt(45.5 * s, 28.0 * s), 6.5 * s, 3.14159265, 6.2831853, st)
+        c.line(pt(52.0 * s, 28.0 * s), pt(52.0 * s, 40.0 * s), st)
+        c.arc(pt(58.5 * s, 28.0 * s), 6.5 * s, 3.14159265, 6.2831853, st)
+        c.line(pt(65.0 * s, 28.0 * s), pt(65.0 * s, 40.0 * s), st)
+        // "e" (geometric open ring + crossbar matching viewBox 72..94.8, 17.8..43.3)
+        let st_e = stroke(white, 5.4 * s)
+        c.arc(pt(83.5 * s, 30.5 * s), 8.6 * s, 0.58, 6.18, st_e)
+        c.line(pt(75.2 * s, 30.5 * s), pt(91.8 * s, 30.5 * s), st_e)
+        // "n"
+        c.line(pt(101.8 * s, 40.0 * s), pt(101.8 * s, 21.0 * s), st)
+        c.arc(pt(108.8 * s, 28.5 * s), 7.0 * s, 3.14159265, 6.2831853, st)
+        c.line(pt(115.8 * s, 28.5 * s), pt(115.8 * s, 40.0 * s), st)
+    })
+}
+
+// Draw a 24x24 Lucide-style vector icon scaled to `size` points.
+pub fn draw_icon(mut v: ui.View<Msg>, key: str, name: str, size: f32, ink: ui.Color) {
+    let s = size / 24.0
+    let sw = if size <= 14.0 { 1.8 } else { 1.75 } * s
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| {
+        let st = stroke(ink, sw)
+        match name {
+            "home" => {
+                c.line(pt(3.0 * s, 10.5 * s), pt(12.0 * s, 3.0 * s), st)
+                c.line(pt(12.0 * s, 3.0 * s), pt(21.0 * s, 10.5 * s), st)
+                c.line(pt(5.0 * s, 9.5 * s), pt(5.0 * s, 20.5 * s), st)
+                c.line(pt(19.0 * s, 9.5 * s), pt(19.0 * s, 20.5 * s), st)
+                c.line(pt(5.0 * s, 20.5 * s), pt(19.0 * s, 20.5 * s), st)
+                c.line(pt(9.5 * s, 20.5 * s), pt(9.5 * s, 13.5 * s), st)
+                c.line(pt(9.5 * s, 13.5 * s), pt(14.5 * s, 13.5 * s), st)
+                c.line(pt(14.5 * s, 13.5 * s), pt(14.5 * s, 20.5 * s), st)
+            }
+            "search" => {
+                c.arc(pt(11.0 * s, 11.0 * s), 7.0 * s, 0.0, 6.2831853, st)
+                c.line(pt(16.2 * s, 16.2 * s), pt(21.0 * s, 21.0 * s), st)
+            }
+            "downloads" => {
+                c.line(pt(12.0 * s, 3.5 * s), pt(12.0 * s, 15.0 * s), st)
+                c.line(pt(7.5 * s, 10.5 * s), pt(12.0 * s, 15.0 * s), st)
+                c.line(pt(16.5 * s, 10.5 * s), pt(12.0 * s, 15.0 * s), st)
+                c.line(pt(4.5 * s, 19.5 * s), pt(19.5 * s, 19.5 * s), st)
+            }
+            "film" => {
+                c.line(pt(3.5 * s, 4.5 * s), pt(20.5 * s, 4.5 * s), st)
+                c.line(pt(20.5 * s, 4.5 * s), pt(20.5 * s, 19.5 * s), st)
+                c.line(pt(20.5 * s, 19.5 * s), pt(3.5 * s, 19.5 * s), st)
+                c.line(pt(3.5 * s, 19.5 * s), pt(3.5 * s, 4.5 * s), st)
+                c.line(pt(7.5 * s, 4.5 * s), pt(7.5 * s, 19.5 * s), st)
+                c.line(pt(16.5 * s, 4.5 * s), pt(16.5 * s, 19.5 * s), st)
+                c.line(pt(3.5 * s, 12.0 * s), pt(20.5 * s, 12.0 * s), st)
+            }
+            "tv" => {
+                c.line(pt(3.0 * s, 7.5 * s), pt(21.0 * s, 7.5 * s), st)
+                c.line(pt(21.0 * s, 7.5 * s), pt(21.0 * s, 19.5 * s), st)
+                c.line(pt(21.0 * s, 19.5 * s), pt(3.0 * s, 19.5 * s), st)
+                c.line(pt(3.0 * s, 19.5 * s), pt(3.0 * s, 7.5 * s), st)
+                c.line(pt(16.0 * s, 3.0 * s), pt(12.0 * s, 7.0 * s), st)
+                c.line(pt(8.0 * s, 3.0 * s), pt(12.0 * s, 7.0 * s), st)
+            }
+            "music" => {
+                c.line(pt(9.0 * s, 17.5 * s), pt(9.0 * s, 5.5 * s), st)
+                c.line(pt(9.0 * s, 5.5 * s), pt(20.0 * s, 3.5 * s), st)
+                c.line(pt(20.0 * s, 3.5 * s), pt(20.0 * s, 15.5 * s), st)
+                c.arc(pt(6.5 * s, 17.5 * s), 2.5 * s, 0.0, 6.2831853, st)
+                c.arc(pt(17.5 * s, 15.5 * s), 2.5 * s, 0.0, 6.2831853, st)
+            }
+            "gauge" => {
+                c.arc(pt(12.0 * s, 14.0 * s), 8.0 * s, 2.75, 6.67, st)
+                c.line(pt(12.0 * s, 14.0 * s), pt(16.0 * s, 9.5 * s), st)
+            }
+            "folder" => {
+                c.line(pt(3.0 * s, 6.0 * s), pt(9.5 * s, 6.0 * s), st)
+                c.line(pt(9.5 * s, 6.0 * s), pt(11.5 * s, 8.5 * s), st)
+                c.line(pt(11.5 * s, 8.5 * s), pt(21.0 * s, 8.5 * s), st)
+                c.line(pt(21.0 * s, 8.5 * s), pt(21.0 * s, 19.0 * s), st)
+                c.line(pt(21.0 * s, 19.0 * s), pt(3.0 * s, 19.0 * s), st)
+                c.line(pt(3.0 * s, 19.0 * s), pt(3.0 * s, 6.0 * s), st)
+            }
+            "users" => {
+                c.arc(pt(9.0 * s, 8.5 * s), 3.5 * s, 0.0, 6.2831853, st)
+                c.arc(pt(9.0 * s, 20.5 * s), 6.0 * s, 3.3, 6.1, st)
+                c.arc(pt(16.5 * s, 9.0 * s), 2.6 * s, 0.0, 6.2831853, st)
+                c.arc(pt(16.5 * s, 20.5 * s), 4.8 * s, 4.1, 6.1, st)
+            }
+            "activity" => {
+                c.line(pt(2.5 * s, 12.0 * s), pt(6.5 * s, 12.0 * s), st)
+                c.line(pt(6.5 * s, 12.0 * s), pt(9.5 * s, 4.5 * s), st)
+                c.line(pt(9.5 * s, 4.5 * s), pt(14.5 * s, 19.5 * s), st)
+                c.line(pt(14.5 * s, 19.5 * s), pt(17.5 * s, 12.0 * s), st)
+                c.line(pt(17.5 * s, 12.0 * s), pt(21.5 * s, 12.0 * s), st)
+            }
+            "play" => {
+                c.tri_solid(pt(7.0 * s, 4.5 * s), pt(19.5 * s, 12.0 * s), pt(7.0 * s, 19.5 * s), ink, 0u32)
+            }
+            "pause" => {
+                let b = stroke(ink, 3.2 * s)
+                c.line(pt(8.0 * s, 5.5 * s), pt(8.0 * s, 18.5 * s), b)
+                c.line(pt(16.0 * s, 5.5 * s), pt(16.0 * s, 18.5 * s), b)
+            }
+            "skip-back" => {
+                c.line(pt(6.0 * s, 5.5 * s), pt(6.0 * s, 18.5 * s), st)
+                c.tri_solid(pt(18.0 * s, 5.5 * s), pt(8.5 * s, 12.0 * s), pt(18.0 * s, 18.5 * s), ink, 0u32)
+            }
+            "skip-forward" => {
+                c.tri_solid(pt(6.0 * s, 5.5 * s), pt(15.5 * s, 12.0 * s), pt(6.0 * s, 18.5 * s), ink, 0u32)
+                c.line(pt(18.0 * s, 5.5 * s), pt(18.0 * s, 18.5 * s), st)
+            }
+            "rewind" => {
+                c.tri_solid(pt(11.5 * s, 6.0 * s), pt(3.5 * s, 12.0 * s), pt(11.5 * s, 18.0 * s), ink, 0u32)
+                c.tri_solid(pt(20.5 * s, 6.0 * s), pt(12.5 * s, 12.0 * s), pt(20.5 * s, 18.0 * s), ink, 0u32)
+            }
+            "fast-forward" => {
+                c.tri_solid(pt(3.5 * s, 6.0 * s), pt(11.5 * s, 12.0 * s), pt(3.5 * s, 18.0 * s), ink, 0u32)
+                c.tri_solid(pt(12.5 * s, 6.0 * s), pt(20.5 * s, 12.0 * s), pt(12.5 * s, 18.0 * s), ink, 0u32)
+            }
+            "volume" => {
+                c.tri_solid(pt(5.0 * s, 12.0 * s), pt(11.5 * s, 6.0 * s), pt(11.5 * s, 18.0 * s), ink, 0u32)
+                c.line(pt(4.0 * s, 9.5 * s), pt(4.0 * s, 14.5 * s), stroke(ink, 3.0 * s))
+                c.arc(pt(12.5 * s, 12.0 * s), 4.0 * s, -0.75, 0.75, st)
+                c.arc(pt(12.5 * s, 12.0 * s), 7.5 * s, -0.8, 0.8, st)
+            }
+            "volume-mute" => {
+                c.tri_solid(pt(5.0 * s, 12.0 * s), pt(11.5 * s, 6.0 * s), pt(11.5 * s, 18.0 * s), ink, 0u32)
+                c.line(pt(4.0 * s, 9.5 * s), pt(4.0 * s, 14.5 * s), stroke(ink, 3.0 * s))
+                c.line(pt(15.5 * s, 9.0 * s), pt(21.0 * s, 15.0 * s), st)
+                c.line(pt(21.0 * s, 9.0 * s), pt(15.5 * s, 15.0 * s), st)
+            }
+            "settings" => {
+                c.line(pt(4.0 * s, 8.0 * s), pt(20.0 * s, 8.0 * s), st)
+                c.line(pt(4.0 * s, 16.0 * s), pt(20.0 * s, 16.0 * s), st)
+                c.arc(pt(15.5 * s, 8.0 * s), 2.5 * s, 0.0, 6.2831853, st)
+                c.arc(pt(8.5 * s, 16.0 * s), 2.5 * s, 0.0, 6.2831853, st)
+            }
+            "maximize" => {
+                c.line(pt(4.0 * s, 9.0 * s), pt(4.0 * s, 4.0 * s), st)
+                c.line(pt(4.0 * s, 4.0 * s), pt(9.0 * s, 4.0 * s), st)
+                c.line(pt(15.0 * s, 4.0 * s), pt(20.0 * s, 4.0 * s), st)
+                c.line(pt(20.0 * s, 4.0 * s), pt(20.0 * s, 9.0 * s), st)
+                c.line(pt(20.0 * s, 15.0 * s), pt(20.0 * s, 20.0 * s), st)
+                c.line(pt(20.0 * s, 20.0 * s), pt(15.0 * s, 20.0 * s), st)
+                c.line(pt(9.0 * s, 20.0 * s), pt(4.0 * s, 20.0 * s), st)
+                c.line(pt(4.0 * s, 20.0 * s), pt(4.0 * s, 15.0 * s), st)
+            }
+            "minimize" => {
+                c.line(pt(9.0 * s, 4.0 * s), pt(9.0 * s, 9.0 * s), st)
+                c.line(pt(9.0 * s, 9.0 * s), pt(4.0 * s, 9.0 * s), st)
+                c.line(pt(15.0 * s, 4.0 * s), pt(15.0 * s, 9.0 * s), st)
+                c.line(pt(15.0 * s, 9.0 * s), pt(20.0 * s, 9.0 * s), st)
+                c.line(pt(15.0 * s, 20.0 * s), pt(15.0 * s, 15.0 * s), st)
+                c.line(pt(15.0 * s, 15.0 * s), pt(20.0 * s, 15.0 * s), st)
+                c.line(pt(9.0 * s, 20.0 * s), pt(9.0 * s, 15.0 * s), st)
+                c.line(pt(9.0 * s, 15.0 * s), pt(4.0 * s, 15.0 * s), st)
+            }
+            "episodes" => {
+                c.line(pt(12.0 * s, 6.0 * s), pt(21.0 * s, 6.0 * s), st)
+                c.line(pt(12.0 * s, 12.0 * s), pt(21.0 * s, 12.0 * s), st)
+                c.line(pt(3.0 * s, 18.0 * s), pt(21.0 * s, 18.0 * s), st)
+                c.tri_solid(pt(3.5 * s, 5.5 * s), pt(9.5 * s, 9.0 * s), pt(3.5 * s, 12.5 * s), ink, 0u32)
+            }
+            "check" => {
+                let b = stroke(ink, 2.3 * s)
+                c.line(pt(4.5 * s, 12.5 * s), pt(9.5 * s, 17.5 * s), b)
+                c.line(pt(9.5 * s, 17.5 * s), pt(19.5 * s, 6.5 * s), b)
+            }
+            "x" => {
+                c.line(pt(6.0 * s, 6.0 * s), pt(18.0 * s, 18.0 * s), st)
+                c.line(pt(18.0 * s, 6.0 * s), pt(6.0 * s, 18.0 * s), st)
+            }
+            "chevron-left" => {
+                c.line(pt(15.0 * s, 6.0 * s), pt(9.0 * s, 12.0 * s), st)
+                c.line(pt(9.0 * s, 12.0 * s), pt(15.0 * s, 18.0 * s), st)
+            }
+            "chevron-right" => {
+                c.line(pt(9.0 * s, 6.0 * s), pt(15.0 * s, 12.0 * s), st)
+                c.line(pt(15.0 * s, 12.0 * s), pt(9.0 * s, 18.0 * s), st)
+            }
+            "chevron-down" => {
+                c.line(pt(6.0 * s, 9.0 * s), pt(12.0 * s, 15.0 * s), st)
+                c.line(pt(12.0 * s, 15.0 * s), pt(18.0 * s, 9.0 * s), st)
+            }
+            "chevrons-ud" => {
+                c.line(pt(8.0 * s, 9.0 * s), pt(12.0 * s, 5.0 * s), st)
+                c.line(pt(12.0 * s, 5.0 * s), pt(16.0 * s, 9.0 * s), st)
+                c.line(pt(8.0 * s, 15.0 * s), pt(12.0 * s, 19.0 * s), st)
+                c.line(pt(12.0 * s, 19.0 * s), pt(16.0 * s, 15.0 * s), st)
+            }
+            "arrow-left" => {
+                c.line(pt(19.0 * s, 12.0 * s), pt(5.0 * s, 12.0 * s), st)
+                c.line(pt(11.0 * s, 6.0 * s), pt(5.0 * s, 12.0 * s), st)
+                c.line(pt(11.0 * s, 18.0 * s), pt(5.0 * s, 12.0 * s), st)
+            }
+            "arrow-up" => {
+                c.line(pt(12.0 * s, 19.0 * s), pt(12.0 * s, 5.0 * s), st)
+                c.line(pt(6.0 * s, 11.0 * s), pt(12.0 * s, 5.0 * s), st)
+                c.line(pt(18.0 * s, 11.0 * s), pt(12.0 * s, 5.0 * s), st)
+            }
+            "arrow-down" => {
+                c.line(pt(12.0 * s, 5.0 * s), pt(12.0 * s, 19.0 * s), st)
+                c.line(pt(6.0 * s, 13.0 * s), pt(12.0 * s, 19.0 * s), st)
+                c.line(pt(18.0 * s, 13.0 * s), pt(12.0 * s, 19.0 * s), st)
+            }
+            "plus" => {
+                c.line(pt(12.0 * s, 5.0 * s), pt(12.0 * s, 19.0 * s), st)
+                c.line(pt(5.0 * s, 12.0 * s), pt(19.0 * s, 12.0 * s), st)
+            }
+            "server" => {
+                c.line(pt(3.5 * s, 5.0 * s), pt(20.5 * s, 5.0 * s), st)
+                c.line(pt(20.5 * s, 5.0 * s), pt(20.5 * s, 10.5 * s), st)
+                c.line(pt(20.5 * s, 10.5 * s), pt(3.5 * s, 10.5 * s), st)
+                c.line(pt(3.5 * s, 10.5 * s), pt(3.5 * s, 5.0 * s), st)
+                c.line(pt(3.5 * s, 13.5 * s), pt(20.5 * s, 13.5 * s), st)
+                c.line(pt(20.5 * s, 13.5 * s), pt(20.5 * s, 19.0 * s), st)
+                c.line(pt(20.5 * s, 19.0 * s), pt(3.5 * s, 19.0 * s), st)
+                c.line(pt(3.5 * s, 19.0 * s), pt(3.5 * s, 13.5 * s), st)
+            }
+            "route" => {
+                c.arc(pt(6.0 * s, 18.0 * s), 2.5 * s, 0.0, 6.2831853, st)
+                c.arc(pt(18.0 * s, 6.0 * s), 2.5 * s, 0.0, 6.2831853, st)
+                c.line(pt(8.5 * s, 18.0 * s), pt(15.0 * s, 18.0 * s), st)
+                c.line(pt(15.0 * s, 18.0 * s), pt(9.0 * s, 6.0 * s), st)
+                c.line(pt(9.0 * s, 6.0 * s), pt(15.5 * s, 6.0 * s), st)
+            }
+            "trash" => {
+                c.line(pt(4.0 * s, 6.5 * s), pt(20.0 * s, 6.5 * s), st)
+                c.line(pt(9.0 * s, 6.5 * s), pt(9.0 * s, 4.0 * s), st)
+                c.line(pt(9.0 * s, 4.0 * s), pt(15.0 * s, 4.0 * s), st)
+                c.line(pt(15.0 * s, 4.0 * s), pt(15.0 * s, 6.5 * s), st)
+                c.line(pt(6.0 * s, 6.5 * s), pt(7.0 * s, 20.0 * s), st)
+                c.line(pt(7.0 * s, 20.0 * s), pt(17.0 * s, 20.0 * s), st)
+                c.line(pt(17.0 * s, 20.0 * s), pt(18.0 * s, 6.5 * s), st)
+            }
+            "refresh" => {
+                c.arc(pt(12.0 * s, 12.0 * s), 7.5 * s, 0.5, 5.4, st)
+                c.line(pt(16.0 * s, 4.0 * s), pt(19.5 * s, 7.5 * s), st)
+                c.line(pt(19.5 * s, 7.5 * s), pt(15.0 * s, 8.5 * s), st)
+            }
+            "logout" => {
+                c.line(pt(9.0 * s, 20.0 * s), pt(5.0 * s, 20.0 * s), st)
+                c.line(pt(5.0 * s, 20.0 * s), pt(5.0 * s, 4.0 * s), st)
+                c.line(pt(5.0 * s, 4.0 * s), pt(9.0 * s, 4.0 * s), st)
+                c.line(pt(10.0 * s, 12.0 * s), pt(20.0 * s, 12.0 * s), st)
+                c.line(pt(16.0 * s, 8.0 * s), pt(20.0 * s, 12.0 * s), st)
+                c.line(pt(16.0 * s, 16.0 * s), pt(20.0 * s, 12.0 * s), st)
+            }
+            "lock" => {
+                c.line(pt(5.0 * s, 11.0 * s), pt(19.0 * s, 11.0 * s), st)
+                c.line(pt(19.0 * s, 11.0 * s), pt(19.0 * s, 20.0 * s), st)
+                c.line(pt(19.0 * s, 20.0 * s), pt(5.0 * s, 20.0 * s), st)
+                c.line(pt(5.0 * s, 20.0 * s), pt(5.0 * s, 11.0 * s), st)
+                c.arc(pt(12.0 * s, 10.5 * s), 4.0 * s, 3.14159265, 6.2831853, st)
+            }
+            "star" => {
+                c.tri_solid(pt(12.0 * s, 3.0 * s), pt(15.5 * s, 19.5 * s), pt(8.5 * s, 19.5 * s), ink, 0u32)
+                c.tri_solid(pt(3.5 * s, 9.5 * s), pt(20.5 * s, 9.5 * s), pt(12.0 * s, 16.0 * s), ink, 0u32)
+            }
+            "more" => {
+                let d = stroke(ink, 2.6 * s)
+                c.line(pt(5.5 * s, 12.0 * s), pt(6.5 * s, 12.0 * s), d)
+                c.line(pt(11.5 * s, 12.0 * s), pt(12.5 * s, 12.0 * s), d)
+                c.line(pt(17.5 * s, 12.0 * s), pt(18.5 * s, 12.0 * s), d)
+            }
+            "alert" => {
+                c.arc(pt(12.0 * s, 12.0 * s), 8.5 * s, 0.0, 6.2831853, st)
+                c.line(pt(12.0 * s, 8.0 * s), pt(12.0 * s, 13.0 * s), st)
+                c.line(pt(12.0 * s, 16.0 * s), pt(12.0 * s, 16.5 * s), stroke(ink, 2.2 * s))
+            }
+            "info" => {
+                c.arc(pt(12.0 * s, 12.0 * s), 8.5 * s, 0.0, 6.2831853, st)
+                c.line(pt(12.0 * s, 11.0 * s), pt(12.0 * s, 16.0 * s), st)
+                c.line(pt(12.0 * s, 7.5 * s), pt(12.0 * s, 8.0 * s), stroke(ink, 2.2 * s))
+            }
+            "hard-drive" => {
+                c.line(pt(3.5 * s, 13.0 * s), pt(20.5 * s, 13.0 * s), st)
+                c.line(pt(20.5 * s, 13.0 * s), pt(20.5 * s, 19.0 * s), st)
+                c.line(pt(20.5 * s, 19.0 * s), pt(3.5 * s, 19.0 * s), st)
+                c.line(pt(3.5 * s, 19.0 * s), pt(3.5 * s, 13.0 * s), st)
+                c.line(pt(3.5 * s, 13.0 * s), pt(6.5 * s, 6.0 * s), st)
+                c.line(pt(6.5 * s, 6.0 * s), pt(17.5 * s, 6.0 * s), st)
+                c.line(pt(17.5 * s, 6.0 * s), pt(20.5 * s, 13.0 * s), st)
+            }
+            "cpu" => {
+                c.line(pt(6.0 * s, 6.0 * s), pt(18.0 * s, 6.0 * s), st)
+                c.line(pt(18.0 * s, 6.0 * s), pt(18.0 * s, 18.0 * s), st)
+                c.line(pt(18.0 * s, 18.0 * s), pt(6.0 * s, 18.0 * s), st)
+                c.line(pt(6.0 * s, 18.0 * s), pt(6.0 * s, 6.0 * s), st)
+                c.line(pt(9.5 * s, 9.5 * s), pt(14.5 * s, 9.5 * s), st)
+                c.line(pt(14.5 * s, 9.5 * s), pt(14.5 * s, 14.5 * s), st)
+                c.line(pt(14.5 * s, 14.5 * s), pt(9.5 * s, 14.5 * s), st)
+                c.line(pt(9.5 * s, 14.5 * s), pt(9.5 * s, 9.5 * s), st)
+            }
+            "menu" => {
+                c.line(pt(4.0 * s, 7.0 * s), pt(20.0 * s, 7.0 * s), st)
+                c.line(pt(4.0 * s, 12.0 * s), pt(20.0 * s, 12.0 * s), st)
+                c.line(pt(4.0 * s, 17.0 * s), pt(20.0 * s, 17.0 * s), st)
+            }
+            _ => {
+                c.arc(pt(12.0 * s, 12.0 * s), 6.0 * s, 0.0, 6.2831853, st)
+            }
+        }
+    })
+}
+
+pub fn library_icon_name(kind: str) -> str {
+    match kind {
+        "shows" => "tv",
+        "music" => "music",
+        _ => "film"
+    }
+}

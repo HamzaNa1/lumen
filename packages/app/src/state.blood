@@ -39,19 +39,34 @@ pub struct UserEdit {
     library_ids: Vec<str> = []
     can_download: bool = true
     is_active: bool = true
+    orig_display_name: str = ""
+    orig_role: str = "user"
+    orig_scope: str = "all"
+    orig_library_ids: Vec<str> = []
+    orig_can_download: bool = true
+    orig_is_active: bool = true
 }
 
 pub struct PrefDraft {
     loaded: bool = false
     dirty: bool = false
+    saving: bool = false
+    saved_note: str = ""
+    save_error: str = ""
     audio: str = ""
     subtitle: str = ""
     quality: str = "original"
+    orig_audio: str = ""
+    orig_subtitle: str = ""
+    orig_quality: str = "original"
 }
 
 pub struct EncodingDraft {
     loaded: bool = false
     dirty: bool = false
+    saving: bool = false
+    saved_note: str = ""
+    save_error: str = ""
     enabled: bool = false
     encoder: str = "cpu"
     ffmpeg: str = ""
@@ -60,11 +75,22 @@ pub struct EncodingDraft {
     threads: str = ""
     max_jobs: str = ""
     gpu_jobs: str = ""
+    orig_enabled: bool = false
+    orig_encoder: str = "cpu"
+    orig_ffmpeg: str = ""
+    orig_gpus: str = ""
+    orig_software_video: bool = true
+    orig_threads: str = ""
+    orig_max_jobs: str = ""
+    orig_gpu_jobs: str = ""
 }
 
 pub struct DownloadDraft {
     loaded: bool = false
     dirty: bool = false
+    saving: bool = false
+    saved_note: str = ""
+    save_error: str = ""
     aggressive: bool = false
     free_percent: i64 = 10
     delete_watched: str = "never"
@@ -79,8 +105,11 @@ pub struct MatchState {
     query: str = ""
     results_json: str = ""
     selected_id: str = ""
+    current_tmdb_id: str = ""
     orders_json: str = ""
     selected_order: str = ""
+    current_order: str = ""
+    tmdb_series_id: str = ""
     scan_run_id: str = ""
     scan_status: str = ""
     loading: bool = false
@@ -109,11 +138,18 @@ pub struct WatchState {
     password_group_id: str = ""
     error: str = ""
     retry_attempts: u32 = 0u32
+    catchup_seeks: u32 = 0u32
+    drift_ms: i64 = 0
+    clock_offset_ms: i64 = 0
+    waiting_summary: str = ""
     clock: client.WatchClock = client.WatchClock {}
 }
 
 pub struct PlayerState {
     id: str = ""
+    title_id: str = ""
+    track_id: str = ""
+    progress_seq: i64 = 0
     title: str = ""
     subtitle: str = ""
     item_json: str = ""
@@ -122,9 +158,11 @@ pub struct PlayerState {
     stream_path: str = ""
     streams_json: str = "[]"
     chapters_json: str = "[]"
+    renditions_json: str = "[]"
     position: f64 = 0.0
     duration: f64 = 0.0
     buffered_end: f64 = 0.0
+    downloaded_end: f64 = 0.0
     volume: f64 = 100.0
     muted: bool = false
     paused: bool = false
@@ -132,16 +170,27 @@ pub struct PlayerState {
     seeking: bool = false
     ended: bool = false
     blocked: bool = false
+    ready: bool = false
+    subtitle_busy: bool = false
     error: str = ""
     quality: str = "original"
+    active_quality: str = ""
     audio_id: str = ""
     subtitle_id: str = ""
+    prev_subtitle_id: str = ""
+    default_subtitle_id: str = ""
     audio_output: str = "auto-safe"
     converted: bool = false
-    show_remaining: bool = false
+    adaptive_available: bool = false
+    direct_playable: bool = true
+    show_remaining: bool = true
     controls_visible: bool = true
     drawer_open: bool = false
     drawer_season_id: str = ""
+    show_id: str = ""
+    header_pending: bool = false
+    pending_detail: bool = false
+    pending_adjacent: bool = false
     seasons_json: str = "[]"
     episodes_json: str = "[]"
     episodes_cursor: str = ""
@@ -155,9 +204,11 @@ pub struct PlayerState {
     next_dismissed: bool = false
     track_warning: str = ""
     track_memory_error: str = ""
+    pending_track_body: str = ""
     video_image_id: u32 = 0u32
     poster_url: str = ""
     pending_click: bool = false
+    click_at_ms: i64 = 0
 }
 
 pub struct App {
@@ -200,11 +251,18 @@ pub struct App {
     cmds: Vec<HostCmd> = []
     images: ImageBook = ImageBook {}
     fields: Map<str, str> = Map.new()
+    browse_filters: Map<str, str> = Map.new()
+    browse_loaded_key: str = ""
+    shelf_offsets: Map<str, u64> = Map.new()
+    hidden_cw: Vec<str> = []
     browse: client.Browse = client.Browse {}
     listing_key: str = ""
     listing_cursor: str = ""
+    more_error: str = ""
     library_filter: str = ""
     library_offset: u64 = 0u64
+    library_roots: Map<str, str> = Map.new()
+    library_roots_err: Map<str, str> = Map.new()
     library_edit: LibraryEdit = LibraryEdit {}
     user_edit: UserEdit = UserEdit {}
     scans: Vec<ScanRun> = []
@@ -221,15 +279,21 @@ pub struct App {
     gpu_enabled: bool = false
     watch: WatchState = WatchState {}
     player: PlayerState = PlayerState {}
+    last_played_id: str = ""
+    title_volumes: Map<str, f64> = Map.new()
+    saved_time_display: str = "remaining"
     speed: client.Throughput = client.Throughput {}
     now_ms: i64 = 0
+    wall_ms: i64 = 0
 }
 
 pub fn App.new(desktop: bool) -> App {
-    App {
+    let a = App {
         desktop
         app_version: if desktop { wire.DESKTOP_VERSION } else { wire.SERVER_VERSION }
     }
+    a.set_field("server_address", "http://127.0.0.1:3210")
+    a
 }
 
 pub fn App.admin(a: App) -> bool { wire.text(a.user, "role") == "admin" }
@@ -249,6 +313,14 @@ pub fn App.field(a: App, name: str) -> str {
 
 pub fn App.set_field(mut a: App, name: str, value: str) {
     a.fields.insert(name.clone(), value.clone())
+}
+
+pub fn App.shelf_offset(a: App, key: str) -> u64 {
+    a.shelf_offsets.lookup(key) ?? 0u64
+}
+
+pub fn App.set_shelf_offset(mut a: App, key: str, offset: u64) {
+    a.shelf_offsets.insert(key.clone(), offset)
 }
 
 pub fn App.emit(mut a: App, move cmd: HostCmd) {
@@ -374,6 +446,7 @@ pub fn App.set_route(mut a: App, raw_path: str, query: str) {
     a.close_dialog()
     a.error = ""
     a.note = ""
+    a.more_error = ""
     if a.phase == "ready" {
         fetch_route_data(mut a)
     }

@@ -11,6 +11,7 @@ pub const TIMER_CONTROLS_HIDE: u32 = 6u32
 pub const TIMER_CLICK_WAIT: u32 = 7u32
 pub const TIMER_WATCH_RETRY: u32 = 8u32
 pub const TIMER_UNDO_HIDE: u32 = 9u32
+pub const TIMER_HEADER_BATCH: u32 = 10u32
 
 @derive(std.Json, Eq)
 pub struct HostCmd {

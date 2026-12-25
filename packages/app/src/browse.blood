@@ -20,7 +20,50 @@ priv fn browse_query_path(a: App) -> str {
     path
 }
 
+priv fn browse_filter_key(a: App) -> str {
+    let uid = wire.text(a.user, "id")
+    if uid.is_empty() || a.library.is_empty() { return "" }
+    "$uid:${a.library}"
+}
+
+pub fn save_browse_filters(mut a: App) {
+    let k = browse_filter_key(a)
+    if k.is_empty() { return }
+    let s = a.field("browse_sort")
+    let d = a.field("browse_dir")
+    let g = a.field("browse_genre")
+    let av = a.field("browse_avail")
+    let uw = a.field("browse_unwatched")
+    let val = "${if s.is_empty() { "title" } else { s }}|${if d.is_empty() { "asc" } else { d }}|${if g.is_empty() { "all" } else { g }}|${if av.is_empty() { "all" } else { av }}|${if uw == "true" { "true" } else { "false" }}"
+    a.browse_filters.insert(k.clone(), val.clone())
+    a.browse_loaded_key = k.clone()
+    a.emit(cmd_storage_set("lumen.browse.$k", val))
+}
+
+pub fn restore_browse_filters(mut a: App) {
+    let k = browse_filter_key(a)
+    if k.is_empty() || a.browse_loaded_key == k { return }
+    a.browse_loaded_key = k.clone()
+    let saved = a.browse_filters.lookup(k) ?? ""
+    if saved.is_empty() {
+        a.set_field("browse_sort", "title")
+        a.set_field("browse_dir", "asc")
+        a.set_field("browse_genre", "all")
+        a.set_field("browse_avail", "all")
+        a.set_field("browse_unwatched", "false")
+        return
+    }
+    let parts: Vec<str> = []
+    for p in saved.split("|") { parts.push(p.clone()) }
+    a.set_field("browse_sort", if parts.len() > 0 && !parts[0].is_empty() { parts[0].clone() } else { "title" })
+    a.set_field("browse_dir", if parts.len() > 1 && !parts[1].is_empty() { parts[1].clone() } else { "asc" })
+    a.set_field("browse_genre", if parts.len() > 2 && !parts[2].is_empty() { parts[2].clone() } else { "all" })
+    a.set_field("browse_avail", if parts.len() > 3 && !parts[3].is_empty() { parts[3].clone() } else { "all" })
+    a.set_field("browse_unwatched", if parts.len() > 4 && parts[4] == "true" { "true" } else { "false" })
+}
+
 pub fn prepare_browse(mut a: App) {
+    a.more_error = ""
     if a.path == "/search" {
         let q = a.search.trim()
         if q.is_empty() {
@@ -33,14 +76,26 @@ pub fn prepare_browse(mut a: App) {
         return
     }
     if a.section == "library" {
-        if a.library.is_empty() {
-            let libs = wire.elements(a.data("libraries"))
-            if !libs.is_empty() {
-                let first = wire.text(libs[0], "id")
-                a.set_route("/library/$first", "")
-            }
+        let libs_raw = a.data("libraries")
+        let libs = wire.elements(libs_raw)
+        if !a.issue("libraries").is_empty() && libs.is_empty() {
+            a.listing_key = ""
             return
         }
+        if !libs.is_empty() {
+            let found = !a.library.is_empty() && !find_by_id(libs_raw, a.library).is_empty()
+            if !found {
+                let first = wire.text(libs[0], "id")
+                if !first.is_empty() {
+                    a.set_route("/library/$first", "")
+                    a.emit(cmd_navigate("/library/$first", true))
+                    return
+                }
+            }
+        } else if a.library.is_empty() {
+            return
+        }
+        restore_browse_filters(mut a)
         let path = browse_query_path(a)
         let key = "list:$path"
         a.listing_key = key.clone()
@@ -48,71 +103,178 @@ pub fn prepare_browse(mut a: App) {
     }
 }
 
+priv fn library_count_label(kind: str, count: u64, has_more: bool) -> str {
+    let suffix = if has_more { "+" } else { "" }
+    let unit = match kind {
+        "movies" => if count == 1 && !has_more { "movie" } else { "movies" },
+        "shows" => if count == 1 && !has_more { "show" } else { "shows" },
+        "music" => if count == 1 && !has_more { "album" } else { "albums" },
+        _ => if count == 1 && !has_more { "item" } else { "items" }
+    }
+    "${count}$suffix $unit"
+}
+
+priv fn browse_item_subtitle(item: str, is_search: bool, sort_by: str) -> str {
+    let year = wire.integer(item, "year")
+    let kind = wire.text(item, "kind")
+    if is_search {
+        let kl = match kind { "movie" => "Movie", "show" => "Show", "episode" => "Episode", "season" => "Season", "album" => "Album", "track" => "Track", _ => kind }
+        if year > 0 { return "$year · $kl" }
+        return kl
+    }
+    if sort_by == "rating" {
+        let score = client.real(item, "communityRating")
+        if score <= 0.0 { score = client.real(item, "rating") }
+        let r_txt = if score > 0.0 { "★ ${std.text.fmt_f64_fixed(score, 1)}" } else { "Unrated" }
+        if year > 0 { return "$year · $r_txt" }
+        return r_txt
+    }
+    item_subtitle(item)
+}
+
+priv fn has_active_filters(a: App) -> bool {
+    let s = a.field("browse_sort")
+    let d = a.field("browse_dir")
+    let g = a.field("browse_genre")
+    let av = a.field("browse_avail")
+    (!s.is_empty() && s != "title") || d == "desc" || (!g.is_empty() && g != "all") || (!av.is_empty() && av != "all") || a.field("browse_unwatched") == "true"
+}
+
 pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
     let is_search = a.path == "/search"
     let lib = if is_search { "" } else { find_by_id(a.data("libraries"), a.library) }
+    let lib_kind = wire.text(lib, "kind")
+    let is_music = lib_kind == "music"
     let title = if is_search { "Search" } else {
         let n = wire.text(lib, "name")
         if n.is_empty() { "Library" } else { n }
     }
     let payload = if a.listing_key.is_empty() { "" } else { a.data(a.listing_key) }
     let items = wire.elements(wire.field(payload, "items"))
-    let total = wire.integer(payload, "total")
     let next_cursor = wire.text(payload, "nextCursor")
-    let sub = if total > 0 { "$total items" } else if !items.is_empty() { "${items.len()} items" } else { "" }
+    let has_more = !next_cursor.is_empty()
+    let sub = if is_search {
+        ""
+    } else if !items.is_empty() {
+        library_count_label(lib_kind, items.len(), has_more)
+    } else {
+        ""
+    }
 
-    v.col("browse", ui.Box { gap: 18.0 }, |mut v| {
+    v.col("browse", ui.Box { gap: 20.0 }, |mut v| {
         page_header(mut v, "hdr", title, sub)
+
         if is_search {
-            v.row("search_bar", ui.Box { gap: 8.0, align: .End }, |mut v| {
-                v.col("in", ui.Box { w: .Fill }, |mut v| {
-                    text_input(mut v, "search_f", "Search titles", a.field("search"), "search")
+            let bar_st = v.style(ui.Style {
+                bg: .Some(col_control())
+                hover_border: .Some(col_border_control_hover())
+                border_w: 1.0
+                border: .Some(col_border_control())
+                radius: 10.0
+                pad: ui.Insets.xy(14.0, 0.0)
+            })
+            let input_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                color: .Some(col_text())
+                font: ui.Font.sized(15.0, ui.FACE_REGULAR)
+            })
+            v.row("search_bar", ui.Box { style: bar_st, w: .Fixed { pt: 680.0 }, h: .Fixed { pt: 44.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                draw_icon(mut v, "ic", "search", 16.0, col_faint())
+                v.field("search_in", "Search your libraries", a.field("search"), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: input_st }, |move next| {
+                    Msg.FieldChanged { name: "search", value: next }
                 })
-                btn_primary(mut v, "go", "Search", false, Msg.SubmitForm("search"))
+                if a.waiting("load", a.listing_key) {
+                    ui.kit.spinner(mut v, "sp", 15.0, col_accent())
+                }
                 if !a.field("search").is_empty() {
-                    btn_ghost(mut v, "clr", "Clear", false, Msg.Action { name: "clear-search", id: "" })
+                    btn_icon(mut v, "clr", "x", 28.0, false, Msg.Action { name: "clear-search", id: "" })
                 }
             })
+            if !a.search.trim().is_empty() && !items.is_empty() {
+                let rs = "${items.len()}${if has_more { "+" } else { "" }} ${if items.len() == 1 && !has_more { "result" } else { "results" }}"
+                v.text("res_sum", rs, st_muted(mut v))
+            }
         } else if a.has("libraryBrowsing") {
             let sort = a.field("browse_sort")
-            let sort_opts: [str; 4] = ["title", "added", "year", "rating"]
-            let sort_labels: [str; 4] = ["Title", "Date added", "Release year", "Rating"]
+            let sort_opts: Vec<str> = if is_music { ["title", "added"] } else { ["title", "added", "year", "rating"] }
+            let sort_labels: Vec<str> = if is_music { ["Title", "Date added"] } else { ["Title", "Date added", "Release year", "Rating"] }
             let sort_ix: Option<u64> = match sort {
                 "added" => .Some(1u64), "year" => .Some(2u64), "rating" => .Some(3u64), _ => .Some(0u64)
             }
             let dir = if a.field("browse_dir") == "desc" { "desc" } else { "asc" }
             let avail = a.field("browse_avail")
             let avail_opts: [str; 3] = ["all", "available", "unavailable"]
-            let avail_labels: [str; 3] = ["All availability", "Available", "Unavailable"]
+            let avail_labels: [str; 3] = ["Any availability", "Available", "Unavailable"]
             let avail_ix: Option<u64> = match avail {
                 "available" => .Some(1u64), "unavailable" => .Some(2u64), _ => .Some(0u64)
             }
+            let raw_genres = wire.elements(wire.field(payload, "genres"))
+            let genre_opts: Vec<str> = ["all"]
+            let genre_labels: Vec<str> = ["All genres"]
+            for g in raw_genres {
+                let clean = (g.strip_prefix("\"") ?? g.clone()).strip_suffix("\"") ?? g.clone()
+                if !clean.is_empty() { genre_opts.push(clean.clone()); genre_labels.push(clean) }
+            }
+            let cur_genre = a.field("browse_genre")
+            let genre_ix: Option<u64> = .Some(genre_opts.find_index(|x| x == cur_genre) ?? 0u64)
             let unwatched = a.field("browse_unwatched") == "true"
+
             v.row("filters", ui.Box { gap: 10.0, align: .Center }, |mut v| {
-                v.col("sort_c", ui.Box { w: .Fixed { pt: 160.0 } }, |mut v| {
-                    ui.kit.select(mut v, "sort", "Sort", sort_labels, sort_ix, a.choice_open == "browse_sort", .Dark,
-                        Msg.OpenMenu { name: "choice", id: "browse_sort" },
-                        |ix| Msg.SelectChoice { name: "browse_sort", value: sort_opts[ix].clone() })
+                // Joined sort select + direction button
+                v.row("sort_grp", ui.Box { gap: 4.0, align: .Center }, |mut v| {
+                    v.col("sort_c", ui.Box { w: .Fixed { pt: 136.0 } }, |mut v| {
+                        lumen_select(mut v, "sort", "Sort by", sort_labels.view_of(), sort_ix, a.choice_open == "browse_sort",
+                            Msg.OpenMenu { name: "choice", id: "browse_sort" },
+                            |ix| Msg.SelectChoice { name: "browse_sort", value: sort_opts[ix].clone() })
+                    })
+                    let dir_st = v.style(ui.Style {
+                        bg: .Some(col_control())
+                        hover_bg: .Some(col_hover())
+                        border_w: 1.0
+                        border: .Some(col_border_control())
+                        radius: 8.0
+                    })
+                    v.row("dir", ui.Box { style: dir_st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
+                        v.on_click(Msg.SelectChoice { name: "browse_dir", value: if dir == "desc" { "asc" } else { "desc" } })
+                        draw_icon(mut v, "ic", if dir == "desc" { "arrow-down" } else { "arrow-up" }, 15.0, col_text())
+                    })
                 })
-                btn_secondary(mut v, "dir", if dir == "desc" { "Desc ↓" } else { "Asc ↑" }, false,
-                    Msg.SelectChoice { name: "browse_dir", value: if dir == "desc" { "asc" } else { "desc" } })
-                v.col("avail_c", ui.Box { w: .Fixed { pt: 160.0 } }, |mut v| {
-                    ui.kit.select(mut v, "avail", "Availability", avail_labels, avail_ix, a.choice_open == "browse_avail", .Dark,
+
+                if !is_music && genre_opts.len() > 1 {
+                    v.col("genre_c", ui.Box { w: .Fixed { pt: 148.0 } }, |mut v| {
+                        lumen_select(mut v, "genre", "Genre", genre_labels.view_of(), genre_ix, a.choice_open == "browse_genre",
+                            Msg.OpenMenu { name: "choice", id: "browse_genre" },
+                            |ix| Msg.SelectChoice { name: "browse_genre", value: genre_opts[ix].clone() })
+                    })
+                }
+
+                v.col("avail_c", ui.Box { w: .Fixed { pt: 152.0 } }, |mut v| {
+                    lumen_select(mut v, "avail", "Availability", avail_labels, avail_ix, a.choice_open == "browse_avail",
                         Msg.OpenMenu { name: "choice", id: "browse_avail" },
                         |ix| Msg.SelectChoice { name: "browse_avail", value: avail_opts[ix].clone() })
                 })
-                if wire.text(lib, "kind") != "music" {
-                    ui.kit.checkbox(mut v, "unwatched", "Unwatched", if unwatched { .Checked } else { .Unchecked },
-                        Msg.ToggleField("browse_unwatched"), .Dark)
+
+                if !is_music {
+                    lumen_checkbox(mut v, "unwatched", "Unwatched", unwatched, Msg.ToggleField("browse_unwatched"))
                 }
-                btn_ghost(mut v, "reset", "Reset", false, Msg.Action { name: "reset-browse", id: "" })
+
+                btn_ghost(mut v, "reset", "Reset", !has_active_filters(a), Msg.Action { name: "reset-browse", id: "" })
             })
         }
 
-        alert_banner(mut v, "err", if a.listing_key.is_empty() { "" } else { a.issue(a.listing_key) })
+        let libs_err = if is_search { "" } else { a.issue("libraries") }
+        if !libs_err.is_empty() && a.data("libraries").is_empty() {
+            empty_state(mut v, "libs_err", "Couldn’t load your libraries", libs_err, "Try again", Msg.Action { name: "retry-browse", id: "" })
+            return
+        }
+        let err = if a.listing_key.is_empty() { "" } else { a.issue(a.listing_key) }
+        if !err.is_empty() && items.is_empty() {
+            empty_state(mut v, "load_err", if is_search { "Couldn’t search your catalog" } else { "Couldn’t load this library" }, err, "Try again", Msg.Action { name: "retry-browse", id: "" })
+            return
+        }
 
         if is_search && a.search.trim().is_empty() {
-            empty_state(mut v, "prompt", "Search your catalog", "Type a title, show, or track to search across libraries.", "", Msg.Noop)
+            empty_state(mut v, "prompt", "Search your catalog", "Type a movie, show, or episode title to search across libraries.", "", Msg.Noop)
             return
         }
         if items.is_empty() {
@@ -121,29 +283,41 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
                     ui.kit.spinner(mut v, "sp", 18.0, col_accent())
                     v.text("msg", "Loading…", st_muted(mut v))
                 })
+            } else if is_search {
+                empty_state(mut v, "none", "No results", "Try a different search term.", "Clear search", Msg.Action { name: "clear-search", id: "" })
+            } else if has_active_filters(a) {
+                empty_state(mut v, "none", "No matching titles", "Try adjusting or clearing your filters.", "Clear filters", Msg.Action { name: "clear-filters", id: "" })
             } else {
-                empty_state(mut v, "none", if is_search { "No matches found" } else { "No items in this library" },
-                    if is_search { "Try a different search term." } else { "Scan this library or adjust your filters." }, "", Msg.Noop)
+                let cta = if a.admin() { "Manage libraries" } else { "" }
+                empty_state(mut v, "none", "$title is empty", "Scan this library to index media files.", cta, Msg.Nav("/admin"))
             }
             return
         }
 
-        let card_w = 172.0
-        let avail_w = v.vp().w - 280.0
-        let cols_f = if avail_w > card_w { avail_w / (card_w + 14.0) } else { 2.0 }
-        let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 7.0 { 7u64 } else { cols_f.to_u64() }
+        let sort_by = a.field("browse_sort")
+        let card_w: f32 = 148.0
+        let avail_w = v.vp().w - 300.0
+        let cols_f = if avail_w > card_w { (avail_w + 18.0) / (card_w + 18.0) } else { 2.0 }
+        let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 8.0 { 8u64 } else { cols_f.to_u64() }
         let tracks: Vec<ui.GridTrack> = []
         for _ in 0..cols { tracks.push(.Fixed { pt: card_w }) }
-        v.grid("grid", ui.Box { gap: 14.0 }, tracks.view_of(), |mut v| {
+        v.grid("grid", ui.Box { gap: 18.0 }, tracks.view_of(), |mut v| {
             for i in 0..items.len() {
-                draw_media_card(a, mut v, "item_$i", items[i], card_w, false, false)
+                let it = items[i]
+                let bsub = browse_item_subtitle(it, is_search, sort_by)
+                draw_media_card(a, mut v, "item_$i", it, card_w, false, false, bsub, "")
             }
         })
 
-        if !next_cursor.is_empty() {
+        if has_more {
             let busy = a.waiting("more", a.listing_key)
-            v.row("more_row", ui.Box { justify: .Center }, |mut v| {
-                btn_secondary(mut v, "more", if busy { "Loading…" } else { "Load more" }, busy, Msg.Action { name: "load-more", id: next_cursor })
+            v.row("more_row", ui.Box { justify: .Center, gap: 10.0, align: .Center }, |mut v| {
+                if !a.more_error.is_empty() {
+                    v.text("merr", a.more_error, st_muted(mut v))
+                    btn_secondary(mut v, "more_retry", "Try again", busy, Msg.Action { name: "load-more", id: next_cursor })
+                } else {
+                    btn_secondary(mut v, "more", if busy { "Loading…" } else { "Load more" }, busy, Msg.Action { name: "load-more", id: next_cursor })
+                }
             })
         }
     })
@@ -151,10 +325,25 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
 
 pub fn handle_browse_action(mut a: App, name: str, id: str) -> bool {
     match name {
+        "retry-browse" => {
+            if a.section == "library" && (!a.issue("libraries").is_empty() || a.data("libraries").is_empty()) {
+                a.force_get("libraries", "/libraries")
+            }
+            if !a.listing_key.is_empty() { a.force_get(a.listing_key.clone(), browse_query_path(a)) }
+            true
+        }
         "clear-search" => {
             a.search = ""
             a.set_field("search", "")
             a.listing_key = ""
+            true
+        }
+        "clear-filters" => {
+            a.set_field("browse_genre", "all")
+            a.set_field("browse_avail", "all")
+            a.set_field("browse_unwatched", "false")
+            save_browse_filters(mut a)
+            prepare_browse(mut a)
             true
         }
         "reset-browse" => {
@@ -163,11 +352,14 @@ pub fn handle_browse_action(mut a: App, name: str, id: str) -> bool {
             a.set_field("browse_genre", "all")
             a.set_field("browse_avail", "all")
             a.set_field("browse_unwatched", "false")
+            save_browse_filters(mut a)
             prepare_browse(mut a)
             true
         }
         "load-more" => {
             if a.listing_key.is_empty() { return true }
+            if a.waiting("more", a.listing_key) { return true }
+            a.more_error = ""
             let path = "${browse_query_path(a)}&cursor=${wire.component(id)}"
             let _ = a.send("more", a.listing_key.clone(), "GET", path, "", false)
             true

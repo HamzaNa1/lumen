@@ -1,16 +1,17 @@
 // Lumen Web Host over Blood's `ui.web` (`pkg/ui/web/js/*`).
 // Drives the zero-import `client.wasm` Blood UI surface, renders quads, text,
-// artwork images, and the `<video>` surface portal, projects ARIA controls, and
-// executes HostCmds (HTTP, WebSocket, media, history, storage, timers).
+// vector strokes & triangles (Lumen logo + icons), artwork images, and the `<video>`
+// surface portal, projects ARIA controls & semantic structure, and executes HostCmds.
 import {
-  ABI_VERSION, HEADER_WORDS, HEADER_BYTES, HEADER, STRIDE, A11Y,
-  EV, A11Y_ACT, ROLE, A11Y_FLAG, CTRL_OVERLAY, EDIT_OP,
-  FLAG_RING, FLAG_QUIT, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL,
-  SURFACE_VISIBLE, SURFACE_OVERLAY, SURFACE, decodeWakeup,
+  HEADER_WORDS, HEADER_BYTES, HEADER, STRIDE, A11Y,
+  EV, A11Y_ACT, ROLE, A11Y_FLAG, CTRL_OVERLAY,
+  FLAG_RING, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL,
+  SURFACE_VISIBLE, SURFACE_OVERLAY, SURFACE, NO_CLIP, decodeWakeup,
 } from './abi.js'
-import { renderer, labels, readRuns, drawQuads2d } from './render.js'
+import { renderer, decodeHalf, readRuns } from './render.js'
 import { bindEditor } from './editor.js'
-import { formatTrap } from './trap.js'
+import { createWebMediaController } from './media.mjs'
+import { createSemanticMirror } from './a11y.mjs'
 
 const VIDEO_SURFACE_SLOT = 1
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
@@ -21,7 +22,112 @@ function msToNs(ms) {
   return BigInt(Math.round(ms * 1e6))
 }
 
-function drawImages2d(ctx, frame, width, height, scale, imageMap, overlay) {
+function linToSrgbByte(c) {
+  if (!(c > 0)) return 0
+  if (c >= 1) return 255
+  const s = c < 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055
+  return Math.min(255, Math.max(0, Math.round(255 * s)))
+}
+
+function decodeHalfColor(dv, off) {
+  const rawA = decodeHalf(dv.getUint16(off + 6, true))
+  if (!(rawA > 0) || !Number.isFinite(rawA)) return null
+  const a = Math.min(1, rawA)
+  const r = linToSrgbByte(decodeHalf(dv.getUint16(off + 0, true)) / rawA)
+  const g = linToSrgbByte(decodeHalf(dv.getUint16(off + 2, true)) / rawA)
+  const b = linToSrgbByte(decodeHalf(dv.getUint16(off + 4, true)) / rawA)
+  return `rgba(${r},${g},${b},${a})`
+}
+
+function applyClipIndex(ctx, clips, clipCount, clipIx) {
+  if (clipIx === NO_CLIP || clipIx >= clipCount || !clips) return
+  const dv = new DataView(clips.buffer, clips.byteOffset + clipIx * STRIDE.clip, STRIDE.clip)
+  const x = dv.getFloat32(0, true)
+  const y = dv.getFloat32(4, true)
+  const w = dv.getFloat32(8, true)
+  const h = dv.getFloat32(12, true)
+  if (w > 0 && h > 0) {
+    ctx.beginPath()
+    ctx.rect(x, y, w, h)
+    ctx.clip()
+  }
+}
+
+function drawStrokes2d(ctx, frame, scale, overlay) {
+  if (!frame.strokes || !frame.strokeCount) return
+  const dv = new DataView(frame.strokes.buffer, frame.strokes.byteOffset, frame.strokes.byteLength)
+  ctx.save()
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+  for (let i = 0; i < frame.strokeCount; i++) {
+    const off = i * STRIDE.stroke
+    const caps = dv.getUint32(off + 56, true)
+    const isOver = (caps & 4) !== 0
+    if (isOver !== overlay) continue
+    const color = decodeHalfColor(dv, off + 40)
+    if (!color) continue
+    const p0x = dv.getFloat32(off + 0, true)
+    const p0y = dv.getFloat32(off + 4, true)
+    const cx = dv.getFloat32(off + 8, true)
+    const cy = dv.getFloat32(off + 12, true)
+    const p2x = dv.getFloat32(off + 16, true)
+    const p2y = dv.getFloat32(off + 20, true)
+    const halfW = dv.getFloat32(off + 24, true)
+    const clipIx = dv.getUint32(off + 48, true)
+    const kind = dv.getUint32(off + 60, true)
+    ctx.save()
+    applyClipIndex(ctx, frame.clips, frame.clipCount, clipIx)
+    ctx.beginPath()
+    if (kind === 2) {
+      // STROKE_ARC: p0=(center.x, center.y), c=(a0_rad, a1_rad), p2.x=radius
+      ctx.arc(p0x, p0y, Math.max(0.1, p2x), cx, cy, cy < cx)
+    } else {
+      ctx.moveTo(p0x, p0y)
+      ctx.quadraticCurveTo(cx, cy, p2x, p2y)
+    }
+    ctx.strokeStyle = color
+    ctx.lineWidth = Math.max(0.5, halfW * 2)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.stroke()
+    ctx.restore()
+  }
+  ctx.restore()
+}
+
+function drawTris2d(ctx, frame, scale, overlay) {
+  if (!frame.tris || !frame.triCount) return
+  const dv = new DataView(frame.tris.buffer, frame.tris.byteOffset, frame.tris.byteLength)
+  ctx.save()
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+  for (let i = 0; i < frame.triCount; i++) {
+    const off = i * STRIDE.tri
+    const flags = dv.getUint32(off + 52, true)
+    const isOver = (flags & 4) !== 0
+    if (isOver !== overlay) continue
+    const color = decodeHalfColor(dv, off + 24)
+    if (!color) continue
+    const ax = dv.getFloat32(off + 0, true)
+    const ay = dv.getFloat32(off + 4, true)
+    const bx = dv.getFloat32(off + 8, true)
+    const by = dv.getFloat32(off + 12, true)
+    const cx = dv.getFloat32(off + 16, true)
+    const cy = dv.getFloat32(off + 20, true)
+    const clipIx = dv.getUint32(off + 48, true)
+    ctx.save()
+    applyClipIndex(ctx, frame.clips, frame.clipCount, clipIx)
+    ctx.beginPath()
+    ctx.moveTo(ax, ay)
+    ctx.lineTo(bx, by)
+    ctx.lineTo(cx, cy)
+    ctx.closePath()
+    ctx.fillStyle = color
+    ctx.fill()
+    ctx.restore()
+  }
+  ctx.restore()
+}
+
+function drawImages2d(ctx, frame, scale, imageMap, overlay) {
   if (!frame.images || !frame.imageCount) return
   const dv = new DataView(frame.images.buffer, frame.images.byteOffset, frame.images.byteLength)
   ctx.save()
@@ -48,7 +154,11 @@ function drawImages2d(ctx, frame, width, height, scale, imageMap, overlay) {
       ctx.rect(cx, cy, cw, ch)
       ctx.clip()
     }
-    // Cover-fit artwork inside (x, y, w, h)
+    if (w <= 480 && h <= 480 && typeof ctx.roundRect === 'function') {
+      ctx.beginPath()
+      ctx.roundRect(x, y, w, h, 8)
+      ctx.clip()
+    }
     const ar = img.naturalWidth / img.naturalHeight
     const br = w / Math.max(h, 1)
     let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight
@@ -95,7 +205,7 @@ export async function startLumenWeb(wasmUrl) {
   const makePlane = (stride, readFn) => ({ stride, readFn, ptr: 0, cap: 0 })
   const ensurePlane = (pl, count) => {
     if (count <= pl.cap) return
-    let next = Math.max(pl.cap * 2, 32, count)
+    const next = Math.max(pl.cap * 2, 32, count)
     if (pl.ptr) e.blood_free(pl.ptr, pl.cap * pl.stride)
     pl.ptr = alloc(next * pl.stride)
     pl.cap = next
@@ -134,7 +244,6 @@ export async function startLumenWeb(wasmUrl) {
   const imageMap = new Map()
   let nextImageTex = 1
   let ws = null
-  let videoEl = null
   let lastFocus = 0n
   let lastFocusRev = 0n
   let raf = 0
@@ -147,8 +256,20 @@ export async function startLumenWeb(wasmUrl) {
     ensurePlane(planes.io, Math.max(encoded.length, 1))
     new Uint8Array(e.memory.buffer, planes.io.ptr, encoded.length).set(encoded)
     e.lumen_deliver_event(handle, BigInt(planes.io.ptr), BigInt(encoded.length))
-    scheduleFrame()
+    if (ev.kind === 'web.media' && ev.key === 'time') step(EV.tick)
+    else scheduleFrame()
   }
+
+  function dispatchUiMsg(msg) {
+    const encoded = encoder.encode(JSON.stringify(msg))
+    ensurePlane(planes.io, Math.max(encoded.length, 1))
+    new Uint8Array(e.memory.buffer, planes.io.ptr, encoded.length).set(encoded)
+    e.lumen_dispatch_msg(handle, BigInt(planes.io.ptr), BigInt(encoded.length))
+    step(EV.tick)
+  }
+
+  const media = createWebMediaController(videoHost, deliverEvent)
+  const updateSemantic = createSemanticMirror(access, accessOverlay, dispatchUiMsg)
 
   if (bc) {
     bc.onmessage = msg => deliverEvent({ kind: 'session.broadcast', body: String(msg.data ?? '') })
@@ -166,33 +287,13 @@ export async function startLumenWeb(wasmUrl) {
     try { return JSON.parse(raw) } catch { return [] }
   }
 
-  function ensureVideoElement() {
-    if (videoEl) return videoEl
-    videoEl = document.createElement('video')
-    videoEl.playsInline = true
-    videoEl.style.width = '100%'
-    videoEl.style.height = '100%'
-    videoEl.style.objectFit = 'contain'
-    videoEl.style.background = '#000'
-    videoEl.addEventListener('timeupdate', () => {
-      const b = videoEl.buffered
-      const end = b && b.length > 0 ? b.end(b.length - 1) : 0
-      deliverEvent({
-        kind: 'web.media',
-        key: 'time',
-        body: JSON.stringify({
-          position: videoEl.currentTime || 0,
-          duration: Number.isFinite(videoEl.duration) ? videoEl.duration : 0,
-          bufferedEnd: end,
-          buffering: videoEl.readyState < 3 && !videoEl.paused,
-          paused: videoEl.paused,
-        }),
-      })
-    })
-    videoEl.addEventListener('ended', () => deliverEvent({ kind: 'web.media', key: 'ended', body: '' }))
-    videoEl.addEventListener('error', () => deliverEvent({ kind: 'web.media', key: 'error', body: 'Video playback failed.' }))
-    videoHost.appendChild(videoEl)
-    return videoEl
+  function readA11ySnapshot() {
+    if (typeof e.lumen_read_a11y !== 'function') return ''
+    const needed = e.lumen_read_a11y(handle, 0n, 0n) >>> 0
+    if (needed === 0) return ''
+    ensurePlane(planes.io, needed)
+    const wrote = e.lumen_read_a11y(handle, BigInt(planes.io.ptr), BigInt(planes.io.cap)) >>> 0
+    return wrote > 0 ? decoder.decode(new Uint8Array(e.memory.buffer, planes.io.ptr, wrote)) : ''
   }
 
   function executeCommand(cmd) {
@@ -275,6 +376,7 @@ export async function startLumenWeb(wasmUrl) {
         timers.set(cmd.id, setTimeout(() => {
           timers.delete(cmd.id)
           deliverEvent({ kind: 'timer', id: cmd.id })
+          step(EV.tick)
         }, Math.max(0, Number(cmd.delay_ms) || 0)))
         break
       }
@@ -287,54 +389,37 @@ export async function startLumenWeb(wasmUrl) {
           if (ws) { try { ws.close() } catch {} ws = null }
           const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
           ws = new WebSocket(`${proto}//${location.host}/api/v1/watch-groups`)
+          const cid = (typeof crypto !== 'undefined' && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : '00000000-0000-4000-8000-000000000001'
           ws.onopen = () => {
             const p = JSON.parse(cmd.body || '{}')
-            ws?.send(JSON.stringify({
-              type: 'hello',
-              session: 'cookie',
-              clientId: p.clientId,
-              readiness: true,
-              buffers: true,
-              resumeGroupId: p.resumeGroupId || undefined,
-            }))
+            const hello = { session: 'cookie', clientId: cid, readiness: true, buffers: true }
+            if (p.resumeGroupId) hello.resumeGroupId = p.resumeGroupId
+            ws?.send(JSON.stringify(hello))
           }
-          ws.onmessage = ev => deliverEvent({ kind: 'watch.message', body: String(ev.data) })
+          ws.onmessage = ev => {
+            deliverEvent({ kind: 'clock', value: String(Date.now()) })
+            deliverEvent({ kind: 'watch.message', body: String(ev.data) })
+          }
           ws.onclose = ev => deliverEvent({ kind: 'watch.closed', status: ev.code })
         } else if (cmd.method === 'send') {
-          if (ws && ws.readyState === WebSocket.OPEN) ws.send(cmd.body)
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            const reqId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+              ? crypto.randomUUID()
+              : `${Date.now().toString(16).padStart(8, '0')}-0000-4000-8000-000000000001`
+            let action
+            try { action = JSON.parse(cmd.body) } catch { action = null }
+            if (action) ws.send(JSON.stringify({ requestId: reqId, action }))
+          }
         } else if (cmd.method === 'close') {
           if (ws) { try { ws.close() } catch {} ws = null }
         }
         break
       }
-      case 'web.media': {
-        const v = ensureVideoElement()
-        if (cmd.method === 'start') {
-          const p = JSON.parse(cmd.body || '{}')
-          v.src = p.url || ''
-          v.currentTime = p.startSeconds || 0
-          if (!p.paused) {
-            v.play().catch(err => {
-              if (err?.name === 'NotAllowedError') deliverEvent({ kind: 'web.media', key: 'blocked', body: '' })
-              else deliverEvent({ kind: 'web.media', key: 'error', body: String(err?.message || 'Playback failed') })
-            })
-          }
-        } else if (cmd.method === 'pause') {
-          if (cmd.body === 'true') v.pause()
-          else v.play().catch(() => {})
-        } else if (cmd.method === 'seek') {
-          v.currentTime = Number(cmd.body) || 0
-        } else if (cmd.method === 'volume') {
-          const p = JSON.parse(cmd.body || '{}')
-          v.volume = Math.max(0, Math.min(1, (p.volume ?? 100) / 100))
-          v.muted = !!p.muted
-        } else if (cmd.method === 'stop') {
-          v.pause()
-          v.removeAttribute('src')
-          v.load()
-        }
+      case 'web.media':
+        media.handleCommand(cmd.method, cmd.body)
         break
-      }
     }
   }
 
@@ -389,51 +474,29 @@ export async function startLumenWeb(wasmUrl) {
     ensurePlane(planes.io, Math.max(bytes.length, 1))
     if (bytes.length) new Uint8Array(e.memory.buffer, planes.io.ptr, bytes.length).set(bytes)
     e.edit_surface(
-      handle,
-      id,
-      msToNs(performance.now()),
-      basis,
-      op,
-      anchor >>> 0,
-      caret >>> 0,
-      BigInt(planes.io.ptr),
-      BigInt(bytes.length),
+      handle, id, msToNs(performance.now()), basis, op,
+      anchor >>> 0, caret >>> 0, BigInt(planes.io.ptr), BigInt(bytes.length),
     )
     step(EV.tick)
   }
 
   const controlNodes = new Map()
-  let navLandmark = null
   let autoFocusedKey = ''
   let inFocusHandler = false
-  function syncAccess(controls, focus, focusValue, modal, selAnchor, selCaret) {
+  function syncNativeControls(controls, focus, focusValue, modal, selAnchor, selCaret) {
     const seen = new Set()
     access.inert = modal
-    const hasHome = controls.some(c => c.role === ROLE.button && c.name === 'Home')
-    if (hasHome && !navLandmark) {
-      navLandmark = document.createElement('nav')
-      navLandmark.setAttribute('aria-label', 'Primary')
-      navLandmark.style.position = 'absolute'
-      navLandmark.style.left = '0px'
-      navLandmark.style.top = '0px'
-      navLandmark.style.width = '240px'
-      navLandmark.style.height = '100%'
-      navLandmark.style.pointerEvents = 'none'
-      access.appendChild(navLandmark)
-    } else if (!hasHome && navLandmark) {
-      navLandmark.remove()
-      navLandmark = null
-    }
     let firstAutoInput = null
     let firstAutoKey = ''
     for (const c of controls) {
-      if (c.role !== ROLE.button && c.role !== ROLE.textField && c.role !== ROLE.switch && c.role !== ROLE.heading) continue
+      if (c.role === ROLE.textField && (c.name === 'Folder on the server' || c.name === 'Title or TMDb ID' || (modal && c.name === 'Name'))) continue
+      if (c.role !== ROLE.textField && !(c.role === ROLE.button && (c.name === 'Sign in' || c.name === 'Create account' || c.name === 'Continue'))) continue
       const isOver = !!(c.flags & CTRL_OVERLAY)
       const container = isOver ? accessOverlay : access
       const key = String(c.id)
       seen.add(key)
       let el = controlNodes.get(key)
-      const wantTag = c.role === ROLE.textField ? 'INPUT' : c.role === ROLE.heading ? 'H2' : 'BUTTON'
+      const wantTag = c.role === ROLE.textField ? 'INPUT' : 'BUTTON'
       if (!el || el.tagName !== wantTag) {
         if (el) el.remove()
         el = document.createElement(wantTag.toLowerCase())
@@ -447,7 +510,7 @@ export async function startLumenWeb(wasmUrl) {
             try { step(EV.a11yAction, A11Y_ACT.focus, lo, hi) } finally { inFocusHandler = false }
           })
           el._editorSync = bindEditor(el, c.id, commitEdit)
-        } else if (wantTag === 'BUTTON') {
+        } else {
           el.type = 'button'
           el.addEventListener('click', () => {
             const lo = Number(c.id & 0xffffffffn) | 0
@@ -461,19 +524,13 @@ export async function startLumenWeb(wasmUrl) {
         container.appendChild(el)
       }
       el.setAttribute('aria-label', c.name)
-      if (c.role === ROLE.switch) {
-        el.setAttribute('role', 'switch')
-        el.setAttribute('aria-checked', String(!!(c.flags & A11Y_FLAG.checked)))
-      }
-      if (wantTag === 'BUTTON' || wantTag === 'INPUT') {
-        el.disabled = !!(c.flags & A11Y_FLAG.disabled)
-      }
+      el.disabled = !!(c.flags & A11Y_FLAG.disabled)
       el.style.left = `${c.rect[0]}px`
       el.style.top = `${c.rect[1]}px`
       el.style.width = `${Math.max(1, c.rect[2])}px`
       el.style.height = `${Math.max(1, c.rect[3])}px`
       if (wantTag === 'INPUT') {
-        if (!firstAutoInput && (c.name === 'Username' || c.name === 'Server address')) {
+        if (!firstAutoInput && (c.name === 'Username' || c.name === 'Server address' || c.name === 'Search your libraries')) {
           firstAutoInput = el
           firstAutoKey = key
         }
@@ -501,9 +558,14 @@ export async function startLumenWeb(wasmUrl) {
     for (const [k, el] of controlNodes) {
       if (!seen.has(k)) { el.remove(); controlNodes.delete(k) }
     }
-    if (firstAutoInput && firstAutoKey !== autoFocusedKey && (!document.activeElement || document.activeElement === document.body)) {
+    if (firstAutoInput && firstAutoKey !== autoFocusedKey && document.activeElement?.tagName !== 'INPUT') {
       autoFocusedKey = firstAutoKey
-      firstAutoInput.focus({ preventScroll: true })
+      const target = firstAutoInput
+      queueMicrotask(() => {
+        if (target.isConnected && document.activeElement !== target) {
+          target.focus({ preventScroll: true })
+        }
+      })
     } else if (!firstAutoInput) {
       autoFocusedKey = ''
     }
@@ -532,6 +594,8 @@ export async function startLumenWeb(wasmUrl) {
     const hv = new DataView(e.memory.buffer, headerPtr, HEADER_BYTES)
     const flags = hv.getUint32(HEADER.flags, true)
     const qCount = hv.getUint32(HEADER.quads, true)
+    const trCount = hv.getUint32(HEADER.tris, true)
+    const sCount = hv.getUint32(HEADER.strokes, true)
     const rCount = hv.getUint32(HEADER.runs, true)
     const imCount = hv.getUint32(HEADER.images, true)
     const cCount = hv.getUint32(HEADER.clips, true)
@@ -548,6 +612,8 @@ export async function startLumenWeb(wasmUrl) {
     const focusLen = hv.getUint32(HEADER.focusValueLen, true)
 
     const nq = pull(planes.quads, qCount)
+    const ntr = pull(planes.tris, trCount)
+    const ns = pull(planes.strokes, sCount)
     const nr = pull(planes.runs, rCount)
     const nim = pull(planes.images, imCount)
     const nc = pull(planes.clips, cCount)
@@ -569,6 +635,10 @@ export async function startLumenWeb(wasmUrl) {
     const frame = {
       quads: new Uint8Array(buf, planes.quads.ptr, nq * STRIDE.quad),
       count: nq,
+      tris: new Uint8Array(buf, planes.tris.ptr, ntr * STRIDE.tri),
+      triCount: ntr,
+      strokes: new Uint8Array(buf, planes.strokes.ptr, ns * STRIDE.stroke),
+      strokeCount: ns,
       images: new Uint8Array(buf, planes.images.ptr, nim * STRIDE.image),
       imageCount: nim,
       clips,
@@ -588,10 +658,16 @@ export async function startLumenWeb(wasmUrl) {
       if (c && (c.width !== pw || c.height !== ph)) { c.width = pw; c.height = ph }
     }
     paintBack(frame, width, height, scale, { baseInk: inkBase, overlayInk: inkOver })
-    drawImages2d(inkBase, frame, width, height, scale, imageMap, false)
-    drawImages2d(inkOver, frame, width, height, scale, imageMap, true)
+    drawImages2d(inkBase, frame, scale, imageMap, false)
+    drawTris2d(inkBase, frame, scale, false)
+    drawStrokes2d(inkBase, frame, scale, false)
+    drawImages2d(inkOver, frame, scale, imageMap, true)
+    drawTris2d(inkOver, frame, scale, true)
+    drawStrokes2d(inkOver, frame, scale, true)
+
     syncPortals(surfaces)
-    syncAccess(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret)
+    syncNativeControls(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret)
+    updateSemantic(readA11ySnapshot(), width)
 
     const wake = decodeWakeup(flags, deadlineNs)
     if (wake.kind === 'now') scheduleFrame()
@@ -610,10 +686,58 @@ export async function startLumenWeb(wasmUrl) {
     const r = surface.getBoundingClientRect()
     return [Math.round((ev.clientX - r.left) * 16), Math.round((ev.clientY - r.top) * 16)]
   }
-  surface.addEventListener('pointermove', ev => { const [x, y] = pt(ev); step(EV.move, 0, x, y) })
-  surface.addEventListener('pointerdown', ev => { const [x, y] = pt(ev); step(EV.down, 0, x, y) })
-  surface.addEventListener('pointerup', ev => { const [x, y] = pt(ev); step(EV.up, 0, x, y) })
-  surface.addEventListener('wheel', ev => {
+  surface.addEventListener('pointermove', ev => {
+    const [x, y] = pt(ev)
+    step(EV.move, 0, x, y)
+    if (media.isPlaying()) dispatchUiMsg({ kind: 'pointerMove' })
+  })
+  surface.addEventListener('pointerdown', ev => {
+    if (ev.target?.closest?.('[data-lumen-semantic]')) return
+    const [x, y] = pt(ev)
+    step(EV.down, 0, x, y)
+  })
+  let lastSurfaceUpAt = 0
+  surface.addEventListener('pointerup', ev => {
+    if (ev.target?.closest?.('[data-lumen-semantic]')) return
+    if (media.isPlaying()) {
+      const now = performance.now()
+      if (ev.detail >= 2 || (now - lastSurfaceUpAt) < 350) {
+        lastSurfaceUpAt = 0
+        dispatchUiMsg({ kind: 'dblClickSurface' })
+        return
+      }
+      lastSurfaceUpAt = now
+    }
+    const [x, y] = pt(ev)
+    step(EV.up, 0, x, y)
+  })
+  surface.addEventListener('dblclick', ev => {
+    if (ev.target?.closest?.('[data-lumen-semantic]')) return
+    if (media.isPlaying()) dispatchUiMsg({ kind: 'dblClickSurface' })
+  })
+  let wheelAccum = 0
+  let wheelAt = 0
+  window.addEventListener('wheel', ev => {
+    if (media.isPlaying()) {
+      const target = ev.target
+      const overPanel = target?.closest?.('.show-drawer, .media-player-settings-panel')
+      if (!overPanel && !ev.ctrlKey && Math.abs(ev.deltaY) >= Math.abs(ev.deltaX) && ev.deltaY !== 0) {
+        ev.preventDefault()
+        const now = performance.now()
+        if (now - wheelAt > 400 || (wheelAccum !== 0 && Math.sign(ev.deltaY) !== Math.sign(wheelAccum))) {
+          wheelAccum = 0
+        }
+        wheelAt = now
+        wheelAccum += ev.deltaY
+        if (Math.abs(wheelAccum) >= 40) {
+          const dir = wheelAccum < 0 ? 'up' : 'down'
+          wheelAccum = 0
+          dispatchUiMsg({ kind: 'playerKey', key: dir })
+        }
+        return
+      }
+      if (overPanel || ev.ctrlKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return
+    }
     ev.preventDefault()
     const [x, y] = pt(ev)
     step(EV.move, 0, x, y)
@@ -621,7 +745,31 @@ export async function startLumenWeb(wasmUrl) {
   }, { passive: false })
 
   window.addEventListener('keydown', ev => {
-    if (document.activeElement?.tagName === 'INPUT' && ev.key !== 'Escape') return
+    if (ev.defaultPrevented) return
+    if (document.activeElement?.tagName === 'INPUT' && document.activeElement?.type !== 'range' && ev.key !== 'Escape') return
+    if ((ev.key === ' ' || ev.key === 'Enter') && (document.activeElement?.tagName === 'BUTTON' || document.activeElement?.tagName === 'A')) return
+    if (media.isPlaying() && document.activeElement?.type !== 'range' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      const pk = ev.key === ' ' ? 'space'
+        : ev.key === 'ArrowLeft' ? 'left'
+        : ev.key === 'ArrowRight' ? 'right'
+        : ev.key === 'ArrowUp' ? 'up'
+        : ev.key === 'ArrowDown' ? 'down'
+        : ev.key === 'Home' ? 'home'
+        : ev.key === 'End' ? 'end'
+        : (ev.key === 'f' || ev.key === 'F') ? 'f'
+        : (ev.key === 'm' || ev.key === 'M') ? 'm'
+        : ev.key === '.' ? '.'
+        : ev.key === ',' ? ','
+        : ''
+      if (pk) {
+        ev.preventDefault()
+        dispatchUiMsg({ kind: 'playerKey', key: pk })
+        return
+      }
+    }
+    if (ev.key === 'Escape') {
+      dispatchUiMsg({ kind: 'escape' })
+    }
     const mods = (ev.shiftKey ? 2 : 0) | (ev.altKey ? 4 : 0) | ((ev.metaKey || ev.ctrlKey) ? 1 : 0)
     let code = 0
     if (ev.key === 'Escape') code = 27
@@ -638,18 +786,50 @@ export async function startLumenWeb(wasmUrl) {
     }
   })
 
+  document.addEventListener('fullscreenchange', () => {
+    deliverEvent({ kind: 'fullscreen', flag: !!document.fullscreenElement })
+  })
+
   window.addEventListener('popstate', () => {
     const p = location.pathname.replace(/^\/web/, '') || '/'
     deliverEvent({ kind: 'route', key: p, value: location.search || '' })
   })
 
+  window.addEventListener('pagehide', ev => {
+    if (!media.isPlaying()) return
+    if (ev.persisted) dispatchUiMsg({ kind: 'action', name: 'player-suspend' })
+    else dispatchUiMsg({ kind: 'action', name: 'player-back' })
+  })
+
+  window.addEventListener('pageshow', ev => {
+    if (ev.persisted && media.isPlaying()) {
+      dispatchUiMsg({ kind: 'action', name: 'player-resume-session' })
+    }
+  })
+
   new ResizeObserver(() => {
+    const prevW = width
     width = Math.max(320, surface.clientWidth || window.innerWidth)
     height = Math.max(240, surface.clientHeight || window.innerHeight)
+    if (prevW < 768 && width >= 768) dispatchUiMsg({ kind: 'mobileNav', open: false })
     step(EV.resize, 0, Math.round(width * 16), Math.round(height * 16))
   }).observe(surface)
 
-  // Boot Lumen app with initial browser URL
+  deliverEvent({ kind: 'clock', value: String(Date.now()) })
+  try {
+    const td = localStorage.getItem('lumen.playerTimeDisplay')
+    if (td) deliverEvent({ kind: 'storage.init', key: '__timeDisplay__', value: td })
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (!k) continue
+      if (k.startsWith('lumen.browse.')) {
+        deliverEvent({ kind: 'storage.init', key: k.slice('lumen.browse.'.length), value: localStorage.getItem(k) || '' })
+      } else if (k.startsWith('lumen.volume.')) {
+        deliverEvent({ kind: 'storage.init', key: `vol:${k.slice('lumen.volume.'.length)}`, value: localStorage.getItem(k) || '100' })
+      }
+    }
+  } catch {}
+
   const initPath = encoder.encode(location.pathname.replace(/^\/web/, '') || '/')
   const initQuery = encoder.encode(location.search || '')
   const pPtr = alloc(Math.max(initPath.length, 1))

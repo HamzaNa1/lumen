@@ -59,12 +59,22 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
         std.sys.Fs.write_atomic(out_path, content.view_of()) ?? { fail wire.internal("Cannot write $out_path") }
         used.push("/web/assets/$name")
     }
-    let host_js = read("apps/web/src/host.mjs")?
-    std.sys.Fs.write_atomic("$WEB/assets/host.mjs", host_js.view_of()) ?? { fail wire.internal("Cannot write host.mjs") }
-    used.push("/web/assets/host.mjs")
+    for mod_name in ["host.mjs", "media.mjs", "a11y.mjs"] {
+        let mod_js = read("apps/web/src/$mod_name")?
+        std.sys.Fs.write_atomic("$WEB/assets/$mod_name", mod_js.view_of()) ?? { fail wire.internal("Cannot write $mod_name") }
+        used.push("/web/assets/$mod_name")
+    }
 
-    let boot = "import { startLumenWeb } from './host.mjs'; startLumenWeb(${wire.quote(code)}).catch(console.error);\n"
-    let entry = asset("boot", "mjs", boot)?
+    let boot = """
+        import { startLumenWeb } from './host.mjs';
+        const bootErr = document.getElementById('boot-error');
+        if (bootErr) bootErr.hidden = true;
+        startLumenWeb(${wire.quote(code)}).catch(err => {
+          console.error(err);
+          if (bootErr) bootErr.hidden = false;
+        });
+        """
+    let entry = asset("bindings", "mjs", boot)?
     used.push(entry.clone())
 
     let page = """
@@ -79,13 +89,30 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
           <link rel="preload" href="$code" as="fetch" crossorigin>
           <meta name="media-worker" content="$worker">
           <style>
-            html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b0c0e; color: #f1f3f5; font-family: system-ui, -apple-system, sans-serif; }
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c0c0e; color: #ededf0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; font-size: 13px; }
             #surface { position: relative; width: 100%; height: 100%; overflow: hidden; }
             #surface > canvas, #access, #access-overlay, #video-portal { position: absolute; inset: 0; width: 100%; height: 100%; }
             #surface > canvas, #access, #access-overlay { pointer-events: none; }
             #video-portal { pointer-events: none; background: #000; }
-            :is(#access, #access-overlay) button { position: absolute; margin: 0; background: none; border: 0; padding: 0; color: transparent; pointer-events: auto; cursor: pointer; }
-            :is(#access, #access-overlay) input { position: absolute; margin: 0; background: transparent; border: 0; padding: 0 10px; color: #f1f3f5; caret-color: #5b8def; font: 13.5px system-ui, sans-serif; pointer-events: auto; box-sizing: border-box; outline: none; }
+            #video-portal > video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+            :is(#access, #access-overlay) > button[data-blood-id] { position: absolute; margin: 0; background: none; border: 0; padding: 0; color: transparent; pointer-events: auto; cursor: pointer; }
+            :is(#access, #access-overlay) > input[data-blood-id] { position: absolute; margin: 0; background: transparent; border: 0; padding: 0 11px; color: #ededf0; caret-color: #c9f560; font: 13px system-ui, sans-serif; pointer-events: auto; box-sizing: border-box; outline: none; }
+            [data-lumen-semantic] { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; overflow-y: auto; overflow-x: hidden; font-size: 2px; line-height: 2px; }
+            [data-lumen-semantic] :is(nav, main, section, aside, div, table, tbody, tr, td, dl, h1, h2, h3, p, span) { min-width: 2px; min-height: 2px; pointer-events: none; }
+            [data-lumen-semantic] :is(a, button, input, select, article.media-card, .media-card-title, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="combobox"], [role="switch"]) { display: inline-block; min-width: 4px; min-height: 4px; margin: 0; padding: 1px; border: 0; background: transparent; pointer-events: auto; cursor: pointer; }
+            [data-lumen-semantic] .media-grid { display: flex; flex-wrap: wrap; gap: 18px; padding-bottom: 40px; }
+            [data-lumen-semantic] article.media-card { display: inline-flex; flex-direction: column; width: 148px; min-height: 240px; }
+            [data-lumen-semantic] .media-player { position: absolute; inset: 0; width: 100%; height: 100%; }
+            [data-lumen-semantic] .media-player-timeline .media-slider-control { position: absolute; left: 88px; right: 88px; bottom: 56px; height: 18px; pointer-events: auto; }
+            [data-lumen-semantic] .media-player-timeline .media-slider-indicator { position: absolute; left: 0; top: 7px; height: 4px; background: #c9f560; pointer-events: none; }
+            [data-lumen-semantic] .media-player-timeline .media-slider-thumb { position: absolute; top: 3px; width: 12px; height: 12px; pointer-events: none; }
+            [data-lumen-semantic] .media-player-timeline input[type="range"] { position: relative; width: 100%; height: 100%; }
+            [data-lumen-semantic] .media-player-settings-panel { position: absolute; right: 16px; bottom: 92px; width: 296px; min-height: 180px; pointer-events: auto; }
+            [data-lumen-semantic] .show-drawer { position: absolute; right: 0; top: 0; bottom: 0; width: 420px; overflow-y: auto; pointer-events: auto; }
+            #boot-error { position: fixed; inset: 0; display: grid; place-items: center; background: #0c0c0e; color: #ededf0; z-index: 9999; }
+            #boot-error[hidden] { display: none; }
+            #boot-error .card { background: #141417; border: 1px solid rgba(255,255,255,0.075); border-radius: 14px; padding: 26px; max-width: 400px; text-align: center; }
+            #boot-error a { display: inline-flex; align-items: center; justify-content: center; margin-top: 14px; height: 34px; padding: 0 14px; border-radius: 8px; background: #c9f560; color: #151b06; font-weight: 600; text-decoration: none; }
           </style>
           <script type="module" src="$entry"></script>
           <title>Lumen</title>
@@ -99,6 +126,13 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
             <canvas id="overlay"></canvas>
             <canvas id="overlay-labels"></canvas>
             <div id="access-overlay"></div>
+          </div>
+          <div id="boot-error">
+            <div class="card">
+              <h2>Couldn’t load Lumen</h2>
+              <p>A required app file failed to load. Reload to try again.</p>
+              <a href="">Reload</a>
+            </div>
           </div>
         </body>
         </html>

@@ -15,6 +15,7 @@ Package {
         "read_surface_runs", "read_surface_glyphs", "read_surface_strokes",
         "read_surface_images", "read_surface_clips", "read_surface_text",
         "read_surface_controls", "read_surface_names", "read_surface_surfaces",
-        "lumen_boot", "lumen_take_commands", "lumen_deliver_event"
+        "lumen_boot", "lumen_take_commands", "lumen_deliver_event",
+        "lumen_dispatch_msg", "lumen_read_a11y"
     ] }
 }

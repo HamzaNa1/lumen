@@ -16,6 +16,7 @@ priv extern service MpvCall {
     @indirect fn destroy(fp: u64, mpv: u64)
     @indirect fn get_double(fp: u64, mpv: u64, name: std.ffi.CStr, fmt: i32, mut out: f64) -> i32
     @indirect fn set_double(fp: u64, mpv: u64, name: std.ffi.CStr, fmt: i32, val: f64) -> i32
+    @indirect fn get_flag(fp: u64, mpv: u64, name: std.ffi.CStr, fmt: i32, mut out: i32) -> i32
     @indirect fn renderer(fp: u64, mut ctx: u64, mpv: u64, @ptr params: [u64]) -> i32
     @indirect fn update(fp: u64, ctx: u64) -> u64
     @indirect fn render(fp: u64, ctx: u64, @ptr params: [u64]) -> i32
@@ -43,18 +44,28 @@ pub struct NativePlayer {
     render_ctx: u64 = 0u64
     session_id: str = ""
     item_id: str = ""
+    track_id: str = ""
+    progress_seq: i64 = 0
+    stream_path: str = ""
+    grant_token: str = ""
     stream_url: str = ""
+    local_file: str = ""
     streams_json: str = "[]"
     position: f64 = 0.0
     duration: f64 = 0.0
+    buffered_end: f64 = 0.0
     paused: bool = false
     buffering: bool = false
+    ended: bool = false
+    converted: bool = false
     volume: f64 = 100.0
     muted: bool = false
     quality: str = "original"
     audio_id: str = ""
     subtitle_id: str = ""
     audio_output: str = "auto-safe"
+    last_poll_ns: u64 = 0u64
+    last_hb_ns: u64 = 0u64
     frame_raw: u64 = 0u64
     frame_scratch: u64 = 0u64
     frame_w: u64 = 0u64
@@ -96,13 +107,12 @@ pub fn NativePlayer.available(pl: NativePlayer) -> bool {
 
 pub fn init_player(p: Profile) -> NativePlayer needs { LibLoad } {
     let vol = client.real(p.audio_json, "volume")
-    let pl = NativePlayer {
+    NativePlayer {
         api: load_mpv_api()
         volume: if vol >= 0.0 && vol <= 100.0 { vol } else { 100.0 }
         muted: wire.flag(p.audio_json, "muted")
         audio_output: { let ao = wire.text(p.audio_json, "audioOutput"); if ao.is_empty() { "auto-safe" } else { ao } }
     }
-    pl
 }
 
 priv fn mpv_cmd(pl: NativePlayer, parts: [str]) needs { MpvCall } {
@@ -127,10 +137,21 @@ priv fn mpv_opt(pl: NativePlayer, key: str, val: str) needs { MpvCall } {
     }
 }
 
-pub fn NativePlayer.stop(mut pl: NativePlayer, conn: ActiveConnection) needs { MpvCall, net.Http, db.Native } {
-    if !pl.session_id.is_empty() && !conn.origin.is_empty() && !conn.token.is_empty() {
-        let body = "{\"itemId\":${wire.quote(pl.item_id)},\"positionSeconds\":${pl.position},\"durationSeconds\":${pl.duration}}"
-        let _ = api_fetch(conn.origin.clone(), "POST", "/playback/sessions/${pl.session_id}/finish", body, conn.token.clone(), conn.certificate.clone(), 4000u64)
+pub fn NativePlayer.stop(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) needs { MpvCall, net.Http, db.Native, std.sys.Fs } {
+    if !pl.item_id.is_empty() {
+        if conn.offline {
+            // Queue watch progress in offline outbox for sync upon reconnect
+            let outbox = wire.elements(wire.field(p.downloads_json, "outbox"))
+            let completed = pl.duration > 0.0 && (pl.position / pl.duration) >= 0.9
+            outbox.push("{\"itemId\":${wire.quote(pl.item_id)},\"positionSeconds\":${pl.position},\"completed\":$completed}")
+            let next = wire.overlay(p.downloads_json, "{\"outbox\":[${std.text.join(outbox,",")}]}")
+            let _ = p.save_downloads(next)
+        } else if !pl.session_id.is_empty() && !conn.origin.is_empty() && !conn.token.is_empty() {
+            pl.progress_seq += 1
+            let tid = if pl.track_id.is_empty() { pl.item_id.clone() } else { pl.track_id.clone() }
+            let body = app.progress_report_body(tid, pl.position, pl.duration, pl.progress_seq)
+            let _ = api_fetch(conn.origin.clone(), "POST", "/playback/sessions/${pl.session_id}/finish", body, conn.token.clone(), conn.certificate.clone(), 4000u64)
+        }
     }
     if pl.render_ctx != 0u64 && pl.api.free_ctx != 0u64 {
         MpvCall.free_ctx(pl.api.free_ctx, pl.render_ctx)
@@ -143,43 +164,64 @@ pub fn NativePlayer.stop(mut pl: NativePlayer, conn: ActiveConnection) needs { M
     pl.session_id = ""
     pl.item_id = ""
     pl.stream_url = ""
+    pl.local_file = ""
     pl.buffering = false
+    pl.ended = false
 }
 
 pub fn NativePlayer.start(
     mut pl: NativePlayer,
+    mut p: Profile,
     conn: ActiveConnection,
     mut bridge: BridgeState,
     bridge_box: u64,
     payload: str,
     silent: bool,
-) -> Option<str> needs { MpvCall, net.Http, db.Native } {
-    pl.stop(conn)
+) -> Option<str> needs { MpvCall, net.Http, db.Native, std.sys.Fs } {
+    pl.stop(mut p, conn)
     let item_id = wire.text(payload, "itemId")
     let start_sec = client.real(payload, "startSeconds")
     let paused = wire.flag(payload, "paused")
-    if item_id.is_empty() || conn.origin.is_empty() { return .Some("No active server connection.") }
+    if item_id.is_empty() { return .Some("No item specified for playback.") }
 
-    let r = api_fetch(conn.origin.clone(), "POST", "/playback/sessions",
-        "{\"itemId\":${wire.quote(item_id)},\"mediaAvailability\":\"available\"}",
-        conn.token.clone(), conn.certificate.clone(), 10000u64)
-    if r.status < 200 || r.status >= 300 {
-        return .Some(app.error_message(r.status, r.body))
+    let local_file = find_downloaded_file(p, item_id)
+    if conn.offline {
+        if local_file.is_empty() { return .Some("This item is not downloaded for offline playback.") }
+        pl.item_id = item_id
+        pl.position = start_sec
+        pl.paused = paused
+        pl.local_file = local_file.clone()
+        pl.stream_url = set_bridge_stream(mut bridge, bridge_box, "", "", local_file)
+    } else {
+        if conn.origin.is_empty() { return .Some("No active server connection.") }
+        let r = api_fetch(conn.origin.clone(), "POST", "/playback/sessions",
+            "{\"trackId\":${wire.quote(item_id)}}",
+            conn.token.clone(), conn.certificate.clone(), 10000u64)
+        if r.status < 200 || r.status >= 300 {
+            return .Some(app.error_message(r.status, r.body))
+        }
+        pl.session_id = wire.text(r.body, "sessionId")
+        pl.item_id = item_id.clone()
+        pl.progress_seq = 0
+        pl.position = start_sec
+        pl.duration = client.real(r.body, "durationSeconds")
+        pl.paused = paused
+        pl.buffering = true
+        pl.converted = false
+        let st = wire.field(r.body, "streams")
+        if !st.is_empty() && st != "null" { pl.streams_json = st }
+
+        let sp = wire.text(r.body, "streamUrl")
+        if sp.is_empty() { sp = wire.text(r.body, "streamPath") }
+        pl.stream_path = sp.clone()
+        let tid = sp.strip_prefix("/api/v1/media/") ?? ""
+        pl.track_id = if tid.is_empty() { item_id } else { tid }
+        pl.grant_token = wire.text(r.body, "grantToken")
+        let upstream = "${conn.origin}${pl.stream_path}?grant=${wire.component(pl.grant_token)}"
+        let pin = if upstream.starts_with("https://") { pin_for(conn.certificate) } else { "" }
+        pl.local_file = local_file.clone()
+        pl.stream_url = set_bridge_stream(mut bridge, bridge_box, upstream, pin, local_file)
     }
-    pl.session_id = wire.text(r.body, "sessionId")
-    pl.item_id = item_id
-    pl.position = start_sec
-    pl.duration = client.real(r.body, "durationSeconds")
-    pl.paused = paused
-    pl.buffering = true
-    let st = wire.field(r.body, "streams")
-    if !st.is_empty() && st != "null" { pl.streams_json = st }
-
-    let stream_path = wire.text(r.body, "streamPath")
-    let grant = wire.text(r.body, "grantToken")
-    let upstream = "${conn.origin}$stream_path?grant=${wire.component(grant)}"
-    let pin = if upstream.starts_with("https://") { pin_for(conn.certificate) } else { "" }
-    pl.stream_url = set_bridge_stream(mut bridge, bridge_box, upstream, pin, "")
 
     if !pl.available() {
         pl.buffering = false
@@ -193,13 +235,14 @@ pub fn NativePlayer.start(
     mpv_opt(pl, "terminal", "no")
     mpv_opt(pl, "config", "no")
     mpv_opt(pl, "idle", "yes")
+    mpv_opt(pl, "audio-channels", pl.audio_output)
     mpv_opt(pl, "pause", if paused { "yes" } else { "no" })
     mpv_opt(pl, "volume", "${pl.volume}")
     mpv_opt(pl, "mute", if pl.muted { "yes" } else { "no" })
     if silent { mpv_opt(pl, "ao", "null") }
     if start_sec > 0.0 { mpv_opt(pl, "start", "$start_sec") }
     if MpvCall.init(pl.api.init, mpv) < 0 {
-        pl.stop(conn)
+        pl.stop(mut p, conn)
         return .Some("Could not initialize libmpv.")
     }
     if pl.api.renderer != 0u64 {
@@ -263,13 +306,71 @@ pub fn NativePlayer.poll_state(mut pl: NativePlayer) -> str needs { MpvCall } {
         if MpvCall.get_double(pl.api.get_prop, pl.mpv, c"time-pos", 5, mut pos) >= 0 { pl.position = pos }
         let dur = pl.duration
         if MpvCall.get_double(pl.api.get_prop, pl.mpv, c"duration", 5, mut dur) >= 0 && dur > 0.0 { pl.duration = dur }
+        let cache = 0.0
+        if MpvCall.get_double(pl.api.get_prop, pl.mpv, c"demuxer-cache-duration", 5, mut cache) >= 0 && cache >= 0.0 {
+            pl.buffered_end = pl.position + cache
+        }
+        let paused_f = 0
+        if MpvCall.get_flag(pl.api.get_prop, pl.mpv, c"pause", 3, mut paused_f) >= 0 { pl.paused = paused_f != 0 }
+        let buf_f = 0
+        if MpvCall.get_flag(pl.api.get_prop, pl.mpv, c"paused-for-cache", 3, mut buf_f) >= 0 { pl.buffering = buf_f != 0 }
+        let eof_f = 0
+        if MpvCall.get_flag(pl.api.get_prop, pl.mpv, c"eof-reached", 3, mut eof_f) >= 0 { pl.ended = eof_f != 0 }
     }
     """
-    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":false,"ended":false,"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":false}
+    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":false,"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
     """
 }
 
-pub fn NativePlayer.control(mut pl: NativePlayer, mut p: Profile, action: str, payload: str) needs { MpvCall, std.sys.Fs } {
+pub fn NativePlayer.diagnostics_json(pl: NativePlayer) -> str needs { MpvCall } {
+    let vw = 0.0
+    let vh = 0.0
+    let dropped = 0.0
+    if pl.mpv != 0u64 && pl.api.get_prop != 0u64 {
+        let _ = MpvCall.get_double(pl.api.get_prop, pl.mpv, c"video-params/w", 5, mut vw)
+        let _ = MpvCall.get_double(pl.api.get_prop, pl.mpv, c"video-params/h", 5, mut vh)
+        let _ = MpvCall.get_double(pl.api.get_prop, pl.mpv, c"frame-drop-count", 5, mut dropped)
+    }
+    let res = if vw > 0.0 && vh > 0.0 { "${vw.round().to_i64()}×${vh.round().to_i64()}" } else { "" }
+    let proto = if !pl.local_file.is_empty() { "Local disk" } else { "HTTP Bridge" }
+    """
+    {"protocol":${wire.quote(proto)},"streamType":${wire.quote(if pl.converted { "MP4 (Converted)" } else { "Direct" })},"videoResolution":${wire.quote(res)},"playerDimensions":"${pl.frame_w}×${pl.frame_h}","decoder":"libmpv (auto-safe)","droppedFrames":"${dropped.round().to_i64()}","activeQuality":${wire.quote(pl.quality)},"converted":${pl.converted}}
+    """
+}
+
+pub fn NativePlayer.send_heartbeat(mut pl: NativePlayer, conn: ActiveConnection, now_ns: u64) needs { net.Http, db.Native } {
+    if pl.session_id.is_empty() || conn.offline || conn.origin.is_empty() || conn.token.is_empty() { return }
+    if now_ns < pl.last_hb_ns + 10000000000u64 { return }
+    pl.last_hb_ns = now_ns
+    let st = if pl.paused { "paused" } else { "playing" }
+    let tid = if pl.track_id.is_empty() { pl.item_id.clone() } else { pl.track_id.clone() }
+    let _ = api_fetch(conn.origin.clone(), "POST", "/playback/sessions/${pl.session_id}/heartbeat",
+        "{\"state\":\"$st\",\"activeTrackId\":${wire.quote(tid)},\"errorCode\":null}", conn.token.clone(), conn.certificate.clone(), 4000u64)
+    pl.progress_seq += 1
+    let prog = app.progress_report_body(tid, pl.position, pl.duration, pl.progress_seq)
+    let _ = api_fetch(conn.origin.clone(), "POST", "/playback/sessions/${pl.session_id}/progress",
+        prog, conn.token.clone(), conn.certificate.clone(), 4000u64)
+}
+
+priv fn find_stream_track_index(streams_json: str, target_id: str, kind: str) -> i64 {
+    let idx = 1
+    for s in wire.elements(streams_json) {
+        if wire.text(s, "kind") != kind { continue }
+        if wire.text(s, "id") == target_id { return idx }
+        idx += 1
+    }
+    0
+}
+
+pub fn NativePlayer.control(
+    mut pl: NativePlayer,
+    mut p: Profile,
+    conn: ActiveConnection,
+    mut bridge: BridgeState,
+    bridge_box: u64,
+    action: str,
+    payload: str,
+) needs { net.Http, MpvCall, db.Native, std.sys.Fs } {
     match action {
         "pause" => {
             pl.paused = wire.flag(payload, "paused")
@@ -291,11 +392,41 @@ pub fn NativePlayer.control(mut pl: NativePlayer, mut p: Profile, action: str, p
             let d = wire.integer(payload, "delta")
             mpv_cmd(pl, [if d < 0 { "frame-back-step" } else { "frame-step" }])
         }
-        "selectQuality" => pl.quality = wire.text(payload, "quality"),
-        "selectAudio" => pl.audio_id = wire.text(payload, "streamId"),
-        "selectSubtitle" => pl.subtitle_id = wire.text(payload, "streamId"),
+        "selectAudio" => {
+            let sid = wire.text(payload, "streamId")
+            pl.audio_id = sid.clone()
+            let ix = find_stream_track_index(pl.streams_json, sid, "audio")
+            if ix > 0 { mpv_opt(pl, "aid", "$ix") }
+        }
+        "selectSubtitle" => {
+            let sid = wire.text(payload, "streamId")
+            pl.subtitle_id = sid.clone()
+            if sid.is_empty() {
+                mpv_opt(pl, "sid", "no")
+            } else {
+                let ix = find_stream_track_index(pl.streams_json, sid, "subtitle")
+                if ix > 0 { mpv_opt(pl, "sid", "$ix") }
+            }
+        }
+        "selectQuality" => {
+            let q = wire.text(payload, "quality")
+            pl.quality = q.clone()
+            if !pl.stream_path.is_empty() && !conn.origin.is_empty() {
+                let is_conv = q != "original"
+                pl.converted = is_conv
+                let extra = if is_conv { "&transcode=1&format=mp4&video=h264&audio=aac&start=${pl.position}" } else { "" }
+                let upstream = "${conn.origin}${pl.stream_path}?grant=${wire.component(pl.grant_token)}$extra"
+                let pin = if upstream.starts_with("https://") { pin_for(conn.certificate) } else { "" }
+                pl.stream_url = set_bridge_stream(mut bridge, bridge_box, upstream, pin, if is_conv { "" } else { pl.local_file.clone() })
+                if pl.mpv != 0u64 {
+                    mpv_cmd(pl, ["loadfile", pl.stream_url.clone()])
+                    if !is_conv && pl.position > 0.0 { mpv_cmd(pl, ["seek", "${pl.position}", "absolute"]) }
+                }
+            }
+        }
         "audioOutput" => {
             pl.audio_output = wire.text(payload, "mode")
+            mpv_opt(pl, "audio-channels", pl.audio_output)
             p.save_audio_settings("{\"volume\":${pl.volume.round().to_i64()},\"muted\":${pl.muted},\"titleVolumes\":[],\"audioOutput\":${wire.quote(pl.audio_output)}}")
         }
         _ => {}

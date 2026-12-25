@@ -1,0 +1,312 @@
+namespace app
+
+pub fn dispatch_ui_message(mut a: App, json: str, mut cmds: ui.Cmds<Msg>) -> bool {
+    let kind = wire.text(json, "kind")
+    match kind {
+        "nav" => { update(mut a, .Nav(wire.text(json, "path")), mut cmds); true }
+        "navBack" => { update(mut a, .NavBack, mut cmds); true }
+        "action" => { update(mut a, .Action { name: wire.text(json, "name"), id: wire.text(json, "id") }, mut cmds); true }
+        "field" => { update(mut a, .FieldChanged { name: wire.text(json, "name"), value: wire.text(json, "value") }, mut cmds); true }
+        "toggle" => { update(mut a, .ToggleField(wire.text(json, "name")), mut cmds); true }
+        "choice" => { update(mut a, .SelectChoice { name: wire.text(json, "name"), value: wire.text(json, "value") }, mut cmds); true }
+        "submit" => { update(mut a, .SubmitForm(wire.text(json, "form")), mut cmds); true }
+        "menu" => { update(mut a, .OpenMenu { name: wire.text(json, "name"), id: wire.text(json, "id") }, mut cmds); true }
+        "closeMenu" => { update(mut a, .CloseMenu, mut cmds); true }
+        "dialog" => { update(mut a, .OpenDialog { name: wire.text(json, "name"), id: wire.text(json, "id") }, mut cmds); true }
+        "closeDialog" => { update(mut a, .CloseDialog, mut cmds); true }
+        "category" => { update(mut a, .SetCategory(wire.text(json, "name")), mut cmds); true }
+        "mobileNav" => { update(mut a, .ToggleMobileNav(wire.flag(json, "open")), mut cmds); true }
+        "reload" => { update(mut a, .ReloadApp, mut cmds); true }
+        "seek" => { update(mut a, .PlayerSeek(client.real(json, "seconds").to_f32()), mut cmds); true }
+        "volume" => { update(mut a, .PlayerVolume(client.real(json, "volume").to_f32()), mut cmds); true }
+        "playerKey" => { update(mut a, .PlayerKey(wire.text(json, "key")), mut cmds); true }
+        "clickSurface" => { update(mut a, .PlayerClickSurface, mut cmds); true }
+        "dblClickSurface" => { update(mut a, .PlayerDoubleClickSurface, mut cmds); true }
+        "pointerMove" => { update(mut a, .PlayerPointerMove, mut cmds); true }
+        "escape" => { update(mut a, .KeyEscape, mut cmds); true }
+        _ => false
+    }
+}
+
+priv fn j_str(v: str) -> str { wire.quote(v) }
+
+priv fn j_obj(fields: Vec<str>) -> str {
+    "{${std.text.join(fields, ",")}}"
+}
+
+priv fn j_arr(items: Vec<str>) -> str {
+    "[${std.text.join(items, ",")}]"
+}
+
+pub fn a11y_snapshot(a: App) -> str {
+    let libs_raw = a.data("libraries")
+    let libs_json = if libs_raw.trim().starts_with("[") { libs_raw } else { "[]" }
+    let home_raw = a.data("home")
+    let home_json = if home_raw.trim().starts_with("{") { home_raw } else { "{}" }
+    let listing_raw = if a.listing_key.is_empty() { "" } else { a.data(a.listing_key) }
+    let listing_json = if listing_raw.trim().starts_with("{") { listing_raw } else { "{}" }
+    let item_raw = if detail_route(a) { a.data("item:${a.library}") } else { "" }
+    let item_json = if item_raw.trim().starts_with("{") { item_raw } else { "{}" }
+    let children_raw = if detail_route(a) { a.data("children:${a.library}") } else { "" }
+    let children_json = if children_raw.trim().starts_with("{") { children_raw } else { "{}" }
+    let nextup_raw = if a.section == "show" { a.data("nextup:${a.library}") } else { "" }
+    let nextup_json = if nextup_raw.trim().starts_with("{") { nextup_raw } else { "{}" }
+    let admin_libs_raw = a.data("admin_libraries")
+    let admin_libs_json = if admin_libs_raw.trim().starts_with("[") { admin_libs_raw } else { "[]" }
+    let admin_users_raw = a.data("admin_users")
+    let admin_users_json = if admin_users_raw.trim().starts_with("[") { admin_users_raw } else { "[]" }
+    let admin_health_raw = a.data("admin_health")
+    let admin_health_json = if admin_health_raw.trim().starts_with("{") { admin_health_raw } else { "{}" }
+    let admin_jobs_raw = a.data("admin_jobs")
+    let admin_jobs_json = if admin_jobs_raw.trim().starts_with("[") || admin_jobs_raw.trim().starts_with("{") { admin_jobs_raw } else { "[]" }
+    let admin_meta_raw = a.data("admin_metadata")
+    let admin_meta_json = if admin_meta_raw.trim().starts_with("{") { admin_meta_raw } else { "{}" }
+
+    let hidden_arr: Vec<str> = []
+    for hid in a.hidden_cw { hidden_arr.push(j_str(hid)) }
+    let exp_arr: Vec<str> = []
+    for eid in a.expanded_runs { exp_arr.push(j_str(eid)) }
+
+    let p = a.player
+    let player_json = j_obj([
+        "\"id\":${j_str(p.id)}",
+        "\"title\":${j_str(p.title)}",
+        "\"subtitle\":${j_str(p.subtitle)}",
+        "\"sessionId\":${j_str(p.session_id)}",
+        "\"position\":${p.position}",
+        "\"duration\":${p.duration}",
+        "\"bufferedEnd\":${p.buffered_end}",
+        "\"volume\":${p.volume}",
+        "\"muted\":${p.muted}",
+        "\"paused\":${p.paused}",
+        "\"buffering\":${p.buffering}",
+        "\"ready\":${p.ready}",
+        "\"blocked\":${p.blocked}",
+        "\"subtitleBusy\":${p.subtitle_busy}",
+        "\"error\":${j_str(p.error)}",
+        "\"quality\":${j_str(p.quality)}",
+        "\"activeQuality\":${j_str(p.active_quality)}",
+        "\"audioId\":${j_str(p.audio_id)}",
+        "\"subtitleId\":${j_str(p.subtitle_id)}",
+        "\"converted\":${p.converted}",
+        "\"adaptiveAvailable\":${p.adaptive_available}",
+        "\"directPlayable\":${p.direct_playable}",
+        "\"showRemaining\":${p.show_remaining}",
+        "\"controlsVisible\":${p.controls_visible}",
+        "\"headerPending\":${p.header_pending}",
+        "\"hasEpisodes\":${!p.show_id.is_empty() || !p.drawer_season_id.is_empty() || !wire.elements(p.seasons_json).is_empty()}",
+        "\"drawerOpen\":${p.drawer_open}",
+        "\"drawerSeasonId\":${j_str(p.drawer_season_id)}",
+        "\"settingsOpen\":${p.settings_open}",
+        "\"qualityMenuOpen\":${p.quality_menu_open}",
+        "\"infoOpen\":${p.info_open}",
+        "\"fullscreen\":${p.fullscreen}",
+        "\"posterUrl\":${j_str(p.poster_url)}",
+        "\"trackWarning\":${j_str(p.track_warning)}",
+        "\"trackMemoryError\":${j_str(p.track_memory_error)}",
+        "\"streams\":${if p.streams_json.trim().starts_with("[") { p.streams_json } else { "[]" }}",
+        "\"chapters\":${if p.chapters_json.trim().starts_with("[") { p.chapters_json } else { "[]" }}",
+        "\"seasons\":${if p.seasons_json.trim().starts_with("[") { p.seasons_json } else { "[]" }}",
+        "\"episodes\":${if p.episodes_json.trim().starts_with("[") { p.episodes_json } else { "[]" }}",
+        "\"nextEpisode\":${if p.next_episode_json.trim().starts_with("{") { p.next_episode_json } else { "null" }}",
+        "\"prevEpisode\":${if p.prev_episode_json.trim().starts_with("{") { p.prev_episode_json } else { "null" }}",
+        "\"info\":${if p.info_json.trim().starts_with("{") { p.info_json } else { "{}" }}"
+    ])
+
+    let watch_json = j_obj([
+        "\"connected\":${a.watch.connected}",
+        "\"reconnecting\":${a.watch.reconnecting}",
+        "\"mode\":${j_str(a.watch.mode)}",
+        "\"error\":${j_str(a.watch.error)}",
+        "\"waitingSummary\":${j_str(a.watch.waiting_summary)}",
+        "\"driftMs\":${a.watch.drift_ms}",
+        "\"catchupSeeks\":${a.watch.catchup_seeks}",
+        "\"roundTrip\":${a.watch.clock.round_trip}",
+        "\"clockOffset\":${a.watch.clock_offset_ms}",
+        "\"groups\":${if a.watch.groups_json.trim().starts_with("[") { a.watch.groups_json } else { "[]" }}",
+        "\"active\":${if a.watch.active_json.trim().starts_with("{") { a.watch.active_json } else { "null" }}",
+        "\"buffers\":${if a.watch.buffers_json.trim().starts_with("{") { a.watch.buffers_json } else { "{}" }}"
+    ])
+
+    let prefs_json = j_obj([
+        "\"loaded\":${a.preferences.loaded}",
+        "\"dirty\":${a.preferences.dirty}",
+        "\"saving\":${a.preferences.saving}",
+        "\"savedNote\":${j_str(a.preferences.saved_note)}",
+        "\"saveError\":${j_str(a.preferences.save_error)}",
+        "\"audio\":${j_str(a.preferences.audio)}",
+        "\"subtitle\":${j_str(a.preferences.subtitle)}",
+        "\"quality\":${j_str(a.preferences.quality)}"
+    ])
+
+    let tc_json = j_obj([
+        "\"loaded\":${a.encoding.loaded}",
+        "\"dirty\":${a.encoding.dirty}",
+        "\"saving\":${a.encoding.saving}",
+        "\"savedNote\":${j_str(a.encoding.saved_note)}",
+        "\"saveError\":${j_str(a.encoding.save_error)}",
+        "\"enabled\":${a.encoding.enabled}",
+        "\"encoder\":${j_str(a.encoding.encoder)}",
+        "\"ffmpeg\":${j_str(a.encoding.ffmpeg)}",
+        "\"gpus\":${j_str(a.encoding.gpus)}",
+        "\"softwareVideo\":${a.encoding.software_video}",
+        "\"threads\":${j_str(a.encoding.threads)}",
+        "\"maxJobs\":${j_str(a.encoding.max_jobs)}",
+        "\"gpuJobs\":${j_str(a.encoding.gpu_jobs)}"
+    ])
+
+    let match_json = j_obj([
+        "\"itemId\":${j_str(a.match_state.item_id)}",
+        "\"kind\":${j_str(a.match_state.kind)}",
+        "\"tab\":${j_str(a.match_state.tab)}",
+        "\"query\":${j_str(a.match_state.query)}",
+        "\"selectedId\":${j_str(a.match_state.selected_id)}",
+        "\"currentTmdbId\":${j_str(a.match_state.current_tmdb_id)}",
+        "\"selectedOrder\":${j_str(a.match_state.selected_order)}",
+        "\"currentOrder\":${j_str(a.match_state.current_order)}",
+        "\"scanStatus\":${j_str(a.match_state.scan_status)}",
+        "\"loading\":${a.match_state.loading}",
+        "\"error\":${j_str(a.match_state.error)}",
+        "\"results\":${if a.match_state.results_json.trim().starts_with("{") { a.match_state.results_json } else { "{}" }}",
+        "\"orders\":${if a.match_state.orders_json.trim().starts_with("{") { a.match_state.orders_json } else { "{}" }}"
+    ])
+
+    let browse_json = j_obj([
+        "\"sort\":${j_str(a.field("browse_sort"))}",
+        "\"dir\":${j_str(a.field("browse_dir"))}",
+        "\"genre\":${j_str(a.field("browse_genre"))}",
+        "\"avail\":${j_str(a.field("browse_avail"))}",
+        "\"unwatched\":${a.field("browse_unwatched") == "true"}",
+        "\"moreError\":${j_str(a.more_error)}"
+    ])
+
+    let le = a.library_edit
+    let lib_edit_json = j_obj([
+        "\"id\":${j_str(le.id)}",
+        "\"mode\":${j_str(le.mode)}",
+        "\"name\":${j_str(le.name)}",
+        "\"slug\":${j_str(le.slug)}",
+        "\"kind\":${j_str(le.kind)}",
+        "\"enabled\":${le.enabled}",
+        "\"folderPath\":${j_str(le.folder_path)}",
+        "\"dirError\":${j_str(le.dir_error)}",
+        "\"dir\":${if le.dir_json.trim().starts_with("{") { le.dir_json } else { "{}" }}"
+    ])
+
+    let ue = a.user_edit
+    let ulib_arr: Vec<str> = []
+    for lid in ue.library_ids { ulib_arr.push(j_str(lid)) }
+    let user_edit_json = j_obj([
+        "\"id\":${j_str(ue.id)}",
+        "\"username\":${j_str(ue.username)}",
+        "\"displayName\":${j_str(ue.display_name)}",
+        "\"password\":${j_str(ue.password)}",
+        "\"role\":${j_str(ue.role)}",
+        "\"scope\":${j_str(ue.scope)}",
+        "\"libraryIds\":${j_arr(ulib_arr)}",
+        "\"canDownload\":${ue.can_download}",
+        "\"isActive\":${ue.is_active}"
+    ])
+
+    let caps_raw = wire.field(a.identity, "capabilities")
+    let caps_json = if caps_raw.trim().starts_with("{") { caps_raw } else { "{}" }
+
+    let shelf_pairs: Vec<str> = []
+    for grp in wire.elements(wire.field(home_json, "latest")) {
+        let sk = "latest_${wire.text(grp, "libraryId")}"
+        let off = a.shelf_offset(sk)
+        if off > 0 { shelf_pairs.push("${j_str(sk)}:$off") }
+    }
+    let root_pairs: Vec<str> = []
+    let root_err_pairs: Vec<str> = []
+    for lib in wire.elements(admin_libs_json) {
+        let lid = wire.text(lib, "id")
+        let rj = a.library_roots.lookup(lid) ?? ""
+        if !rj.is_empty() {
+            let v = if rj.trim().starts_with("[") || rj.trim().starts_with("{") { rj } else { "[]" }
+            root_pairs.push("${j_str(lid)}:$v")
+        }
+        let err = a.library_roots_err.lookup(lid) ?? ""
+        if !err.is_empty() { root_err_pairs.push("${j_str(lid)}:${j_str(err)}") }
+    }
+    let scan_arr: Vec<str> = []
+    for sc in a.scans {
+        scan_arr.push(j_obj([
+            "\"libraryId\":${j_str(sc.library_id)}",
+            "\"runId\":${j_str(sc.run_id)}",
+            "\"status\":${j_str(sc.status)}",
+            "\"summary\":${j_str(sc.summary)}"
+        ]))
+    }
+
+    j_obj([
+        "\"shelfOffsets\":${j_obj(shelf_pairs)}",
+        "\"libraryRoots\":${j_obj(root_pairs)}",
+        "\"libraryRootsErr\":${j_obj(root_err_pairs)}",
+        "\"scans\":${j_arr(scan_arr)}",
+        "\"desktop\":${a.desktop}",
+        "\"phase\":${j_str(a.phase)}",
+        "\"offline\":${a.offline}",
+        "\"stale\":${a.stale}",
+        "\"admin\":${a.admin()}",
+        "\"username\":${j_str(a.username())}",
+        "\"userId\":${j_str(wire.text(a.user, "id"))}",
+        "\"serverName\":${j_str(a.server_name())}",
+        "\"serverVersion\":${j_str(wire.text(a.identity, "serverVersion"))}",
+        "\"setupRequired\":${wire.flag(a.identity, "setupRequired")}",
+        "\"appVersion\":${j_str(a.app_version)}",
+        "\"path\":${j_str(a.path)}",
+        "\"section\":${j_str(a.section)}",
+        "\"library\":${j_str(a.library)}",
+        "\"search\":${j_str(a.search)}",
+        "\"navOpen\":${a.navigation_open}",
+        "\"menu\":${j_str(a.menu)}",
+        "\"menuId\":${j_str(a.menu_id)}",
+        "\"choiceOpen\":${j_str(a.choice_open)}",
+        "\"dialog\":${j_str(a.dialog)}",
+        "\"dialogId\":${j_str(a.dialog_id)}",
+        "\"category\":${j_str(a.category)}",
+        "\"error\":${j_str(a.error)}",
+        "\"formError\":${j_str(a.form_error)}",
+        "\"undoItemId\":${j_str(a.undo_item_id)}",
+        "\"failedVisibilityId\":${j_str(a.failed_visibility_id)}",
+        "\"copiedInfo\":${a.copied_info}",
+        "\"jobFilter\":${j_str(a.job_filter)}",
+        "\"libraryFilter\":${j_str(a.library_filter)}",
+        "\"libraryOffset\":${a.library_offset}",
+        "\"homeError\":${j_str(a.issue("home"))}",
+        "\"homeBusy\":${a.waiting("load", "home")}",
+        "\"librariesError\":${j_str(a.issue("libraries"))}",
+        "\"adminLibrariesError\":${j_str(a.issue("admin_libraries"))}",
+        "\"adminLibrariesLoading\":${a.waiting("load", "admin_libraries")}",
+        "\"listingError\":${j_str(if a.listing_key.is_empty() { "" } else { a.issue(a.listing_key) })}",
+        "\"listingBusy\":${if a.listing_key.is_empty() { false } else { a.waiting("load", a.listing_key) }}",
+        "\"moreBusy\":${if a.listing_key.is_empty() { false } else { a.waiting("more", a.listing_key) }}",
+        "\"itemError\":${j_str(if detail_route(a) { a.issue("item:${a.library}") } else { "" })}",
+        "\"healthError\":${j_str(a.issue("admin_health"))}",
+        "\"jobsError\":${j_str(a.issue("admin_jobs"))}",
+        "\"usersError\":${j_str(a.issue("admin_users"))}",
+        "\"capabilities\":$caps_json",
+        "\"libraries\":$libs_json",
+        "\"home\":$home_json",
+        "\"listing\":$listing_json",
+        "\"item\":$item_json",
+        "\"children\":$children_json",
+        "\"nextUp\":$nextup_json",
+        "\"hiddenCw\":${j_arr(hidden_arr)}",
+        "\"expandedRuns\":${j_arr(exp_arr)}",
+        "\"adminLibraries\":$admin_libs_json",
+        "\"adminUsers\":$admin_users_json",
+        "\"adminHealth\":$admin_health_json",
+        "\"adminJobs\":$admin_jobs_json",
+        "\"adminMetadata\":$admin_meta_json",
+        "\"libraryEdit\":$lib_edit_json",
+        "\"userEdit\":$user_edit_json",
+        "\"preferences\":$prefs_json",
+        "\"transcoding\":$tc_json",
+        "\"match\":$match_json",
+        "\"browse\":$browse_json",
+        "\"watch\":$watch_json",
+        "\"player\":$player_json"
+    ])
+}

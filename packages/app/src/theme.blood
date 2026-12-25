@@ -1,24 +1,53 @@
 namespace app
 
-pub fn col_bg() -> ui.Color { ui.Color.srgb(11u8, 12u8, 14u8, 1.0) }
-pub fn col_sidebar() -> ui.Color { ui.Color.srgb(15u8, 17u8, 21u8, 1.0) }
-pub fn col_surface() -> ui.Color { ui.Color.srgb(20u8, 22u8, 26u8, 1.0) }
-pub fn col_raised() -> ui.Color { ui.Color.srgb(27u8, 30u8, 36u8, 1.0) }
-pub fn col_hover() -> ui.Color { ui.Color.srgb(35u8, 39u8, 48u8, 1.0) }
-pub fn col_active() -> ui.Color { ui.Color.srgb(44u8, 50u8, 62u8, 1.0) }
-pub fn col_border() -> ui.Color { ui.Color.srgb(42u8, 46u8, 56u8, 1.0) }
-pub fn col_border_subtle() -> ui.Color { ui.Color.srgb(30u8, 33u8, 41u8, 1.0) }
-pub fn col_text() -> ui.Color { ui.Color.srgb(241u8, 243u8, 245u8, 1.0) }
-pub fn col_muted() -> ui.Color { ui.Color.srgb(155u8, 163u8, 176u8, 1.0) }
-pub fn col_faint() -> ui.Color { ui.Color.srgb(108u8, 116u8, 130u8, 1.0) }
-pub fn col_accent() -> ui.Color { ui.Color.srgb(91u8, 141u8, 239u8, 1.0) }
-pub fn col_accent_soft() -> ui.Color { ui.Color.srgb(91u8, 141u8, 239u8, 0.16) }
-pub fn col_ok() -> ui.Color { ui.Color.srgb(52u8, 199u8, 89u8, 1.0) }
-pub fn col_warn() -> ui.Color { ui.Color.srgb(245u8, 166u8, 35u8, 1.0) }
-pub fn col_danger() -> ui.Color { ui.Color.srgb(239u8, 68u8, 68u8, 1.0) }
-pub fn col_danger_soft() -> ui.Color { ui.Color.srgb(239u8, 68u8, 68u8, 0.16) }
-pub fn col_scrim() -> ui.Color { ui.Color.srgb(0u8, 0u8, 0u8, 0.68) }
-pub fn col_hud() -> ui.Color { ui.Color.srgb(10u8, 11u8, 14u8, 0.86) }
+// Exact color tokens from origin/main packages/ui/src/styles/tokens.css
+pub fn col_bg() -> ui.Color { ui.Color.srgb(12u8, 12u8, 14u8, 1.0) }
+pub fn col_sidebar() -> ui.Color { ui.Color.srgb(18u8, 18u8, 20u8, 1.0) }
+pub fn col_surface() -> ui.Color { ui.Color.srgb(20u8, 20u8, 23u8, 1.0) }
+pub fn col_panel() -> ui.Color { ui.Color.srgb(20u8, 20u8, 23u8, 1.0) }
+pub fn col_raised() -> ui.Color { ui.Color.srgb(27u8, 27u8, 31u8, 1.0) }
+pub fn col_placeholder() -> ui.Color { ui.Color.srgb(25u8, 25u8, 28u8, 1.0) }
+pub fn col_toast() -> ui.Color { ui.Color.srgb(31u8, 31u8, 35u8, 1.0) }
+pub fn col_control() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.045) }
+pub fn col_control_btn() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.06) }
+pub fn col_control_btn_hover() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) }
+pub fn col_hover() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.055) }
+pub fn col_active() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.09) }
+pub fn col_border() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.075) }
+pub fn col_border_subtle() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.075) }
+pub fn col_border_control() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) }
+pub fn col_border_control_hover() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.16) }
+pub fn col_border_strong() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.12) }
+
+pub fn col_text() -> ui.Color { ui.Color.srgb(237u8, 237u8, 240u8, 1.0) }
+pub fn col_muted() -> ui.Color { ui.Color.srgb(161u8, 161u8, 170u8, 1.0) }
+pub fn col_faint() -> ui.Color { ui.Color.srgb(113u8, 113u8, 122u8, 1.0) }
+pub fn col_label() -> ui.Color { ui.Color.srgb(212u8, 212u8, 216u8, 1.0) }
+pub fn col_overview() -> ui.Color { ui.Color.srgb(207u8, 207u8, 213u8, 1.0) }
+
+pub fn col_accent() -> ui.Color { ui.Color.srgb(201u8, 245u8, 96u8, 1.0) }
+pub fn col_accent_hover() -> ui.Color { ui.Color.srgb(215u8, 251u8, 128u8, 1.0) }
+pub fn col_accent_ink() -> ui.Color { ui.Color.srgb(21u8, 27u8, 6u8, 1.0) }
+pub fn col_accent_soft() -> ui.Color { ui.Color.srgb(201u8, 245u8, 96u8, 0.12) }
+pub fn col_accent_ring() -> ui.Color { ui.Color.srgb(201u8, 245u8, 96u8, 0.55) }
+
+pub fn col_ok() -> ui.Color { ui.Color.srgb(91u8, 212u8, 138u8, 1.0) }
+pub fn col_ok_soft() -> ui.Color { ui.Color.srgb(91u8, 212u8, 138u8, 0.13) }
+pub fn col_warn() -> ui.Color { ui.Color.srgb(240u8, 181u8, 65u8, 1.0) }
+pub fn col_warn_text() -> ui.Color { ui.Color.srgb(247u8, 213u8, 140u8, 1.0) }
+pub fn col_warn_soft() -> ui.Color { ui.Color.srgb(240u8, 181u8, 65u8, 0.10) }
+pub fn col_danger() -> ui.Color { ui.Color.srgb(248u8, 113u8, 113u8, 1.0) }
+pub fn col_danger_text() -> ui.Color { ui.Color.srgb(252u8, 165u8, 165u8, 1.0) }
+pub fn col_danger_soft() -> ui.Color { ui.Color.srgb(248u8, 113u8, 113u8, 0.11) }
+pub fn col_danger_hover() -> ui.Color { ui.Color.srgb(248u8, 113u8, 113u8, 0.18) }
+pub fn col_danger_border() -> ui.Color { ui.Color.srgb(248u8, 113u8, 113u8, 0.22) }
+
+pub fn col_star() -> ui.Color { ui.Color.srgb(245u8, 196u8, 81u8, 1.0) }
+pub fn col_cache() -> ui.Color { ui.Color.srgb(122u8, 162u8, 247u8, 1.0) }
+pub fn col_scrim() -> ui.Color { ui.Color.srgb(0u8, 0u8, 0u8, 0.62) }
+pub fn col_hud() -> ui.Color { ui.Color.srgb(16u8, 16u8, 19u8, 0.94) }
+pub fn col_hud_info() -> ui.Color { ui.Color.srgb(16u8, 16u8, 19u8, 0.84) }
+pub fn col_drawer_bg() -> ui.Color { ui.Color.srgb(24u8, 24u8, 27u8, 0.96) }
 
 pub struct ImageEntry {
     id: u32
@@ -67,15 +96,57 @@ pub fn ImageBook.clear(mut b: ImageBook) {
     b.entries.clear()
 }
 
+// Hash title into [0, 360) hue matching origin/main MediaCard.tsx posterHue()
+@overflow(wrap)
+pub fn poster_hue(title: str) -> f32 {
+    let h: u32 = 0u32
+    for i in 0..title.len() {
+        h = h * 31u32 + title.byte(i).to_u32()
+    }
+    (h % 360u32).to_f32()
+}
+
+priv fn hue_channel(p: f32, q: f32, t_in: f32) -> f32 {
+    let t = if t_in < 0.0 { t_in + 1.0 } else if t_in > 1.0 { t_in - 1.0 } else { t_in }
+    if t < 0.1666667 { return p + (q - p) * 6.0 * t }
+    if t < 0.5 { return q }
+    if t < 0.6666667 { return p + (q - p) * (0.6666667 - t) * 6.0 }
+    p
+}
+
+pub fn col_hsl(hue_deg: f32, sat: f32, light: f32, alpha: f32) -> ui.Color {
+    let h = hue_deg / 360.0
+    let q = if light < 0.5 { light * (1.0 + sat) } else { light + sat - light * sat }
+    let p = 2.0 * light - q
+    let r = (hue_channel(p, q, h + 0.3333333) * 255.0).round().to_u8()
+    let g = (hue_channel(p, q, h) * 255.0).round().to_u8()
+    let b = (hue_channel(p, q, h - 0.3333333) * 255.0).round().to_u8()
+    ui.Color.srgb(r, g, b, alpha)
+}
+
+pub fn poster_gradient(title: str) -> ui.Gradient {
+    let h = poster_hue(title)
+    ui.Gradient {
+        from: col_hsl(h, 0.14, 0.20, 1.0)
+        to: col_hsl(h, 0.18, 0.10, 1.0)
+        vertical: true
+    }
+}
+
 pub fn st_heading(mut v: ui.View<Msg>, size: f32) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
+    let face = if size >= 22.0 { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(col_text()) })
 }
 
 pub fn st_body(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(col_text()) })
+    v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_text()) })
 }
 
 pub fn st_bold(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(col_text()) })
+}
+
+pub fn st_semibold(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
 }
 
@@ -87,16 +158,20 @@ pub fn st_faint(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col_faint()) })
 }
 
+pub fn st_label(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_label()) })
+}
+
 pub fn st_mono(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(col_muted()) })
 }
 
 pub fn st_card(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(col_surface())
+        bg: .Some(col_panel())
         border_w: 1.0
         border: .Some(col_border())
-        radius: 10.0
+        radius: 12.0
         pad: ui.Insets.all(16.0)
         clip_children: true
     })
@@ -104,75 +179,375 @@ pub fn st_card(mut v: ui.View<Msg>) -> ui.StyleId {
 
 pub fn st_field(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(col_bg())
+        bg: .Some(col_control())
+        hover_border: .Some(col_border_control_hover())
         border_w: 1.0
-        border: .Some(col_border())
-        radius: 6.0
-        pad: ui.Insets.xy(10.0, 6.0)
+        border: .Some(col_border_control())
+        radius: 8.0
+        pad: ui.Insets.xy(11.0, 6.0)
         color: .Some(col_text())
-        font: ui.Font.sized(13.5, ui.FACE_REGULAR)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
     })
 }
 
-priv fn draw_disabled_btn(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, sm: bool) {
-    let bg = match kind {
-        .Primary => ui.Color.srgb(220u8, 45u8, 38u8, 1.0)
-        .Danger => col_danger()
-        .Secondary => col_raised()
-        _ => ui.Color.clear()
+pub fn lumen_divider(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(col_border()) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+}
+
+pub fn lumen_divider_strong(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(col_border_strong()) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+}
+
+// Custom Lumen buttons matching origin/main packages/ui/src/Button.tsx
+priv fn draw_lumen_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kind: str,
+    size: str,
+    wide: bool,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let (bg, hbg, color, border_c, border_w): (ui.Color, ui.Color, ui.Color, ui.Color, f32) = match kind {
+        "primary" => (col_accent(), col_accent_hover(), col_accent_ink(), ui.Color.clear(), 0.0),
+        "danger" => (col_danger_soft(), col_danger_hover(), col_danger_text(), col_danger_border(), 1.0),
+        "ghost" => (ui.Color.clear(), col_hover(), col_muted(), ui.Color.clear(), 0.0),
+        _ => (col_control_btn(), col_control_btn_hover(), col_text(), col_border_control(), 1.0)
     }
-    let border: Option<ui.Color> = match kind {
-        .Secondary => .Some(col_border())
-        _ => .None
+    let (h, px, font_pt, face): (f32, f32, f32, u8) = match size {
+        "sm" => (28.0, 10.0, 12.5, if kind == "primary" { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+        "lg" => (38.0, 16.0, 14.0, ui.FACE_SEMIBOLD),
+        _ => (32.0, 12.0, 13.0, if kind == "primary" { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
     }
-    let h: f32 = if sm { 28.0 } else { 36.0 }
-    let pad = if sm { ui.Insets.xy(10.0, 4.0) } else { ui.Insets.xy(14.0, 8.0) }
-    let font_pt: f32 = if sm { 12.5 } else { 13.5 }
     let st = v.style(ui.Style {
-        font: ui.Font.aligned(font_pt, ui.FACE_MEDIUM, .Center)
+        font: ui.Font.aligned(font_pt, face, .Center)
         bg: .Some(bg)
-        color: .Some(col_text())
-        border_w: if border.is_some() { 1.0 } else { 0.0 }
-        border
-        radius: 6.0
-        pad
-        opacity: 0.45
+        hover_bg: if disabled { .None } else { .Some(hbg) }
+        pressed_bg: if disabled { .None } else { .Some(hbg) }
+        color: .Some(color)
+        hover_color: if kind == "ghost" && !disabled { .Some(col_text()) } else { .None }
+        border_w
+        border: if border_w > 0.0 { .Some(border_c) } else { .None }
+        radius: 8.0
+        pad: ui.Insets.xy(px, 0.0)
+        opacity: if disabled { 0.45 } else { 1.0 }
     })
-    v.button_box(key, label, .Hug, .Fixed { pt: h }, st, Msg.Noop)
-    v.describe(ui.DISABLED, "")
+    let w_sz: ui.Sizing = if wide { .Fill } else { .Hug }
+    if disabled {
+        let _ = move msg
+        v.button_box(key, label, w_sz, .Fixed { pt: h }, st, Msg.Noop)
+        v.describe(ui.DISABLED, "")
+    } else {
+        v.button_box(key, label, w_sz, .Fixed { pt: h }, st, move msg)
+    }
 }
 
 pub fn btn_primary(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
-    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, .Primary, false); return }
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Primary, size: .Md, disabled: false }, .Dark, move msg)
+    draw_lumen_btn(mut v, key, label, "primary", "md", false, disabled, move msg)
+}
+
+pub fn btn_primary_lg(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    draw_lumen_btn(mut v, key, label, "primary", "lg", false, disabled, move msg)
+}
+
+pub fn btn_primary_wide(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    draw_lumen_btn(mut v, key, label, "primary", "lg", true, disabled, move msg)
 }
 
 pub fn btn_secondary(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
-    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, .Secondary, false); return }
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Secondary, size: .Md, disabled: false }, .Dark, move msg)
+    draw_lumen_btn(mut v, key, label, "secondary", "md", false, disabled, move msg)
+}
+
+pub fn btn_secondary_lg(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    draw_lumen_btn(mut v, key, label, "secondary", "lg", false, disabled, move msg)
+}
+
+pub fn btn_secondary_wide(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    draw_lumen_btn(mut v, key, label, "secondary", "lg", true, disabled, move msg)
 }
 
 pub fn btn_ghost(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
-    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, .Ghost, false); return }
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Ghost, size: .Md, disabled: false }, .Dark, move msg)
+    draw_lumen_btn(mut v, key, label, "ghost", "md", false, disabled, move msg)
 }
 
 pub fn btn_danger(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
-    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, .Danger, false); return }
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Danger, size: .Md, disabled: false }, .Dark, move msg)
+    draw_lumen_btn(mut v, key, label, "danger", "md", false, disabled, move msg)
 }
 
 pub fn btn_sm(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, disabled: bool, move msg: Msg) {
-    if disabled { let _ = move msg; draw_disabled_btn(mut v, key, label, kind, true); return }
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, size: .Sm, disabled: false }, .Dark, move msg)
+    let k = match kind {
+        .Primary => "primary",
+        .Danger => "danger",
+        .Ghost => "ghost",
+        _ => "secondary"
+    }
+    draw_lumen_btn(mut v, key, label, k, "sm", false, disabled, move msg)
+}
+
+pub fn btn_icon(mut v: ui.View<Msg>, key: str, icon: str, size: f32, active: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { col_active() } else { ui.Color.clear() })
+        hover_bg: .Some(col_hover())
+        pressed_bg: .Some(col_active())
+        radius: 8.0
+    })
+    let ink = if active { col_accent() } else { col_muted() }
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }, |mut v| {
+        v.on_click(move msg)
+        draw_icon(mut v, "ic", icon, if size >= 36.0 { 18.0 } else { 15.0 }, ink)
+    })
+}
+
+pub fn lumen_avatar(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
+    let trimmed = name.trim()
+    let initial = if trimmed.is_empty() { "?" } else { std.text.ascii_upper_str(trimmed[0..1].clone()) }
+    let bg_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(59u8, 59u8, 67u8, 1.0)
+            to: ui.Color.srgb(42u8, 42u8, 48u8, 1.0)
+            vertical: true
+        })
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06))
+        corners: .Circle
+    })
+    let t_st = v.style(ui.Style {
+        font: ui.Font.aligned(size * 0.44, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(ui.Color.srgb(228u8, 228u8, 231u8, 1.0))
+    })
+    v.row(key, ui.Box { style: bg_st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }, |mut v| {
+        v.text("ch", initial, t_st)
+    })
+}
+
+pub fn lumen_switch(mut v: ui.View<Msg>, key: str, label: str, desc: str, checked: bool, move msg: Msg) {
+    let track_st = v.style(ui.Style {
+        bg: .Some(if checked { col_accent() } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.16) })
+        corners: .Capsule
+        pad: ui.Insets.all(2.0)
+    })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+        corners: .Circle
+    })
+    let l_st = st_body(mut v)
+    let d_st = st_faint(mut v)
+    v.row(key, ui.Box { w: .Fill, align: .Center, gap: 12.0 }, |mut v| {
+        v.on_click(move msg)
+        v.col("txt", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+            v.text("l", label, l_st)
+            if !desc.is_empty() { v.text("d", desc, d_st) }
+        })
+        v.row("track", ui.Box {
+            style: track_st
+            w: .Fixed { pt: 32.0 }
+            h: .Fixed { pt: 18.0 }
+            align: .Center
+            justify: if checked { .End } else { .Start }
+        }, |mut v| {
+            v.rect("thumb", ui.Box { style: thumb_st, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } })
+        })
+    })
+}
+
+pub fn lumen_checkbox(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(if checked { col_accent() } else { col_control() })
+        border_w: 1.0
+        border: .Some(if checked { col_accent() } else { col_border_strong() })
+        radius: 4.0
+    })
+    let l_st = st_body(mut v)
+    v.row(key, ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+        v.on_click(move msg)
+        v.row("box", ui.Box { style: box_st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }, |mut v| {
+            if checked { draw_icon(mut v, "chk", "check", 12.0, col_accent_ink()) }
+        })
+        v.text("lbl", label, l_st)
+    })
+}
+
+pub fn lumen_progress_bar(mut v: ui.View<Msg>, key: str, ratio: f32, width: f32, height: f32, fill: ui.Color) {
+    let r = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+    let track = ui.Color.srgb(255u8, 255u8, 255u8, 0.24)
+    let cy = height * 0.5
+    let pad = cy
+    let span = if width > height { width - height } else { 1.0 }
+    v.canvas_static(key, ui.Size { w: width, h: height }, |mut c| {
+        c.line(ui.canvas.Pt { x: pad, y: cy }, ui.canvas.Pt { x: pad + span, y: cy }, ui.canvas.StrokeStyle { width: height, ink: track })
+        if r > 0.0 {
+            let fx = pad + span * r
+            c.line(ui.canvas.Pt { x: pad, y: cy }, ui.canvas.Pt { x: fx, y: cy }, ui.canvas.StrokeStyle { width: height, ink: fill })
+        }
+    })
+}
+
+pub fn lumen_slider(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value: f32,
+    max_val: f32,
+    buf_ratio: f32,
+    dl_ratio: f32,
+    width: f32,
+    on_change: |f32| -> Msg,
+) {
+    let safe_max = if max_val > 0.0 { max_val } else { 1.0 }
+    let r = value / safe_max
+    let ratio = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
+    let br = if buf_ratio < 0.0 { 0.0 } else if buf_ratio > 1.0 { 1.0 } else { buf_ratio }
+    let dr = if dl_ratio < 0.0 { 0.0 } else if dl_ratio > 1.0 { 1.0 } else { dl_ratio }
+    let thumb: f32 = 12.0
+    let track_h: f32 = 4.0
+    let travel = if width > thumb { width - thumb } else { 1.0 }
+    let thumb_x = travel * ratio
+    let fill_w = if ratio > 0.0 { thumb_x + thumb * 0.5 } else { 0.0 }
+    let pct = std.f32.round(ratio * 100.0).to_u64()
+    let step = if safe_max > 10.0 { safe_max / 100.0 } else { 1.0 }
+
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }, |mut v| {
+        let act_st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        let inc_val = if value + step > safe_max { safe_max } else { value + step }
+        let dec_val = if value - step < 0.0 { 0.0 } else { value - step }
+        v.button_box("action", label, .Fill, .Fill, act_st, on_change(inc_val))
+        v.describe_u64(0u8, pct)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w - thumb
+            let nr = if span > 0.0 { (ev.x - ev.rect.x - thumb * 0.5) / span } else { 0.0 }
+            let clamped = if nr < 0.0 { 0.0 } else if nr > 1.0 { 1.0 } else { nr }
+            let next = clamped * safe_max
+            if next == value { .None } else { .Some(on_change(next)) }
+        })
+        v.on_key(.Left, ui.Mods {}, on_change(dec_val))
+        v.on_key(.Right, ui.Mods {}, on_change(inc_val))
+
+        v.stack("visual", ui.Box.fill(), |mut v| {
+            v.decorative()
+            v.row("track_row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                let trk = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.22)), corners: .Capsule, clip_children: true })
+                let dl_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(201u8, 245u8, 96u8, 0.42)), corners: .Capsule })
+                let bf_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.46)), corners: .Capsule })
+                let pl_st = v.style(ui.Style { bg: .Some(col_accent()), corners: .Capsule })
+                v.stack("track", ui.Box { style: trk, w: .Fill, h: .Fixed { pt: track_h } }, |mut v| {
+                    if dr > 0.0 { v.rect("dl", ui.Box { style: dl_st, w: .Fixed { pt: width * dr }, h: .Fill }) }
+                    if br > 0.0 { v.rect("bf", ui.Box { style: bf_st, w: .Fixed { pt: width * br }, h: .Fill }) }
+                    if fill_w > 0.0 { v.rect("pl", ui.Box { style: pl_st, w: .Fixed { pt: fill_w }, h: .Fill }) }
+                })
+            })
+            let thumb_row_st = v.style(ui.Style { pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0, specified: true } })
+            v.row("thumb_row", ui.Box { w: .Fill, h: .Fill, align: .Center, style: thumb_row_st }, |mut v| {
+                let thumb_st = v.style(ui.Style {
+                    corners: .Circle
+                    bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+                    shadow_blur: 4.0
+                    shadow_dy: 1.0
+                    shadow_alpha: 0.45
+                })
+                v.rect("thumb", ui.Box { style: thumb_st, w: .Fixed { pt: thumb }, h: .Fixed { pt: thumb } })
+            })
+        })
+    })
+}
+
+pub fn lumen_select(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    options: [str],
+    selected: Option<u64>,
+    open: bool,
+    move on_toggle: Msg,
+    on_pick: |u64| -> Msg,
+) {
+    let cur = match selected {
+        .Some(ix) if ix < options.len() => options[ix],
+        _ => label
+    }
+    let trig_st = v.style(ui.Style {
+        bg: .Some(col_control())
+        hover_border: .Some(col_border_control_hover())
+        border_w: 1.0
+        border: .Some(if open { col_accent_ring() } else { col_border_control() })
+        radius: 8.0
+        pad: ui.Insets.xy(11.0, 0.0)
+    })
+    let t_st = st_body(mut v)
+    v.col(key, ui.Box { gap: 4.0 }, |mut v| {
+        v.row("trig", ui.Box { style: trig_st, w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0 }, |mut v| {
+            v.on_click(move on_toggle)
+            v.text("val", cur, t_st)
+            v.space()
+            draw_icon(mut v, "chev", "chevron-down", 14.0, col_muted())
+        })
+        if open {
+            let pop_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(col_raised())
+                border_w: 1.0
+                border: .Some(col_border_strong())
+                radius: 10.0
+                pad: ui.Insets.all(4.0)
+                shadow_blur: 28.0
+                shadow_dy: 12.0
+                shadow_alpha: 0.48
+            })
+            v.col("popup", ui.Box { style: pop_st, w: .Fill, gap: 2.0 }, |mut v| {
+                for i in 0..options.len() {
+                    let is_sel = selected == .Some(i)
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(if is_sel { col_active() } else { ui.Color.clear() })
+                        hover_bg: .Some(col_active())
+                        radius: 6.0
+                        pad: ui.Insets.xy(8.0, 6.0)
+                    })
+                    v.row_ix(i, ui.Box { style: row_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                        v.on_click(on_pick(i))
+                        v.text("opt", options[i], t_st)
+                        v.space()
+                        if is_sel { draw_icon(mut v, "chk", "check", 14.0, col_accent()) }
+                    })
+                }
+            })
+        }
+    })
+}
+
+pub fn lumen_segmented(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, on_pick: |u64| -> Msg) {
+    let wrap_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.035))
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 9.0
+        pad: ui.Insets.all(3.0)
+    })
+    v.row(key, ui.Box { style: wrap_st, gap: 2.0, align: .Center }, |mut v| {
+        for i in 0..labels.len() {
+            let sel = i == active
+            let st = v.style(ui.Style {
+                bg: .Some(if sel { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) } else { ui.Color.clear() })
+                hover_bg: .Some(col_hover())
+                radius: 6.0
+                pad: ui.Insets.xy(11.0, 0.0)
+                color: .Some(if sel { col_text() } else { col_muted() })
+                font: ui.Font.aligned(12.5, if sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
+            })
+            v.button_box("seg_$i", labels[i], .Hug, .Fixed { pt: 26.0 }, st, on_pick(i))
+        }
+    })
 }
 
 pub fn text_input(mut v: ui.View<Msg>, key: str, label: str, value: str, field_name: str) {
     let f_st = st_field(mut v)
-    let l_st = st_muted(mut v)
-    v.col(key, ui.Box { gap: 5.0 }, |mut v| {
-        v.text("label", label, l_st)
-        v.field("input", label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: f_st }, |move next| {
+    let l_st = st_label(mut v)
+    v.col(key, ui.Box { gap: 6.0 }, |mut v| {
+        if !label.is_empty() { v.text("label", label, l_st) }
+        v.field("input", label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: f_st }, |move next| {
             Msg.FieldChanged { name: field_name.clone(), value: next }
         })
     })
@@ -183,12 +558,13 @@ pub fn alert_banner(mut v: ui.View<Msg>, key: str, message: str) {
     let box_st = v.style(ui.Style {
         bg: .Some(col_danger_soft())
         border_w: 1.0
-        border: .Some(col_danger())
+        border: .Some(col_danger_border())
         radius: 8.0
         pad: ui.Insets.xy(12.0, 10.0)
     })
-    let txt_st = v.style(ui.Style { color: .Some(col_text()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let txt_st = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
     v.row(key, ui.Box { style: box_st, align: .Center, gap: 8.0 }, |mut v| {
+        draw_icon(mut v, "ic", "alert", 15.0, col_danger())
         v.text("msg", message, txt_st)
     })
 }
@@ -198,11 +574,11 @@ pub fn info_banner(mut v: ui.View<Msg>, key: str, message: str) {
     let box_st = v.style(ui.Style {
         bg: .Some(col_accent_soft())
         border_w: 1.0
-        border: .Some(col_accent())
+        border: .Some(col_accent_ring())
         radius: 8.0
         pad: ui.Insets.xy(12.0, 10.0)
     })
-    let txt_st = st_body(mut v)
+    let txt_st = v.style(ui.Style { color: .Some(col_text()), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
     v.row(key, ui.Box { style: box_st, align: .Center, gap: 8.0 }, |mut v| {
         v.text("msg", message, txt_st)
     })
@@ -210,13 +586,13 @@ pub fn info_banner(mut v: ui.View<Msg>, key: str, message: str) {
 
 pub fn empty_state(mut v: ui.View<Msg>, key: str, title: str, detail: str, cta_label: str, move cta_msg: Msg) {
     let box_st = v.style(ui.Style {
-        bg: .Some(col_surface())
+        bg: .Some(col_panel())
         border_w: 1.0
-        border: .Some(col_border_subtle())
+        border: .Some(col_border())
         radius: 12.0
-        pad: ui.Insets.all(32.0)
+        pad: ui.Insets.all(36.0)
     })
-    let h_st = st_heading(mut v, 17.0)
+    let h_st = st_heading(mut v, 15.0)
     let m_st = st_muted(mut v)
     v.col(key, ui.Box { style: box_st, align: .Center, gap: 10.0 }, |mut v| {
         v.text("title", title, h_st)
@@ -226,7 +602,7 @@ pub fn empty_state(mut v: ui.View<Msg>, key: str, title: str, detail: str, cta_l
 }
 
 pub fn page_header(mut v: ui.View<Msg>, key: str, title: str, subtitle: str) {
-    let h_st = st_heading(mut v, 24.0)
+    let h_st = st_heading(mut v, 22.0)
     let m_st = st_muted(mut v)
     v.col(key, ui.Box { gap: 4.0 }, |mut v| {
         v.text("title", title, h_st)
@@ -235,7 +611,23 @@ pub fn page_header(mut v: ui.View<Msg>, key: str, title: str, subtitle: str) {
 }
 
 pub fn status_pill(mut v: ui.View<Msg>, key: str, label: str, tone: ui.kit.BadgeTone) {
-    ui.kit.badge(mut v, key, label, tone, .Dark)
+    let (bg, fg) = match tone {
+        .Ok => (col_ok_soft(), col_ok()),
+        .Warn => (col_warn_soft(), col_warn_text()),
+        .Danger => (col_danger_soft(), col_danger_text()),
+        .Accent => (col_accent_soft(), col_accent()),
+        _ => (ui.Color.srgb(255u8, 255u8, 255u8, 0.07), col_muted())
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        color: .Some(fg)
+        corners: .Capsule
+        pad: ui.Insets.xy(8.0, 2.0)
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
+        v.text("t", label, st)
+    })
 }
 
 pub linear struct ModalGuard {
@@ -255,21 +647,26 @@ pub fn open_modal(mut v: ui.View<Msg>, key: str, title: str, width: f32) -> Moda
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        bg: .Some(col_surface())
+        bg: .Some(col_raised())
         border_w: 1.0
-        border: .Some(col_border())
-        radius: 12.0
-        pad: ui.Insets.all(20.0)
+        border: .Some(col_border_strong())
+        radius: 14.0
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 48.0
+        shadow_dy: 20.0
+        shadow_alpha: 0.60
     })
-    let h_st = st_heading(mut v, 17.0)
-    let panel = v.open_col("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, max_h: 640.0, h: .Hug, gap: 14.0 })
+    let h_st = st_heading(mut v, 16.0)
+    let panel = v.open_col("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, max_h: 680.0, h: .Hug, gap: 16.0 })
     v.describe_dialog()
     v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
-    v.row("head", ui.Box { w: .Fill, align: .Center }, |mut v| {
-        v.text("title", title, h_st)
-        v.space()
-        btn_sm(mut v, "close", "Close", .Ghost, false, Msg.CloseDialog)
-    })
+    if !title.is_empty() {
+        v.row("head", ui.Box { w: .Fill, align: .Center }, |mut v| {
+            v.text("title", title, h_st)
+            v.space()
+            btn_icon(mut v, "close", "x", 28.0, false, Msg.CloseDialog)
+        })
+    }
     ModalGuard { root: move root, center: move center, panel: move panel }
 }
 
@@ -281,20 +678,38 @@ pub fn close_modal(mut v: ui.View<Msg>, move g: ModalGuard) {
 }
 
 pub fn artwork_box(mut v: ui.View<Msg>, key: str, w: f32, h: f32, img: ui.ImageId, fallback: str) {
-    let box_st = v.style(ui.Style {
-        bg: .Some(col_raised())
-        border_w: 1.0
-        border: .Some(col_border_subtle())
-        radius: 8.0
-        clip_children: true
+    artwork_box_kind(mut v, key, w, h, img, fallback, "film")
+}
+
+pub fn artwork_box_kind(mut v: ui.View<Msg>, key: str, w: f32, h: f32, img: ui.ImageId, fallback: str, icon_name: str) {
+    let box_st = if img.is_none() {
+        v.style(ui.Style {
+            gradient: .Some(poster_gradient(fallback))
+            border_w: 1.0
+            border: .Some(col_border())
+            radius: 8.0
+            clip_children: true
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(col_placeholder())
+            border_w: 1.0
+            border: .Some(col_border())
+            radius: 8.0
+            clip_children: true
+        })
+    }
+    let f_st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+        color: .Some(col_muted())
     })
-    let f_st = st_muted(mut v)
     v.stack(key, ui.Box { style: box_st, w: .Fixed { pt: w }, h: .Fixed { pt: h } }, |mut v| {
         if !img.is_none() {
             v.image("img", ui.Size { w, h }, img)
         } else {
-            v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(8.0) }, |mut v| {
-                v.text("label", fallback, f_st)
+            v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(12.0), gap: 8.0 }, |mut v| {
+                draw_icon(mut v, "ic", icon_name, 26.0, col_faint())
+                if !fallback.is_empty() { v.text("label", fallback, f_st) }
             })
         }
     })

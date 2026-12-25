@@ -15,25 +15,64 @@ priv fn scope_label(scope: str) -> str {
     match scope { "lan" => "LAN", "local" => "Local", "vpn" => "VPN", _ => "Remote" }
 }
 
-priv fn server_host(origin: str) -> str {
+pub fn server_host(origin: str) -> str {
     let s = origin.strip_prefix("https://") ?? (origin.strip_prefix("http://") ?? origin.clone())
     while s.ends_with("/") { s = s[0..s.len() - 1].clone() }
     s
 }
 
+priv fn draw_server_chip(mut v: ui.View<Msg>, key: str, name: str, sub: str, connecting: bool, show_change: bool) {
+    let chip_st = v.style(ui.Style {
+        bg: .Some(col_control())
+        border_w: 1.0
+        border: .Some(if connecting { col_accent_ring() } else { col_border() })
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(if connecting { col_accent_soft() } else { col_active() })
+        radius: 8.0
+    })
+    let b_st = st_bold(mut v)
+    let m_st = st_faint(mut v)
+    v.row(key, ui.Box { style: chip_st, align: .Center, gap: 10.0 }, |mut v| {
+        v.row("ic_bg", ui.Box { style: badge_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
+            draw_icon(mut v, "srv_ic", "server", 16.0, if connecting { col_accent() } else { col_muted() })
+        })
+        v.col("txt", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+            v.text("name", name, b_st)
+            if !sub.is_empty() { v.text("sub", sub, m_st) }
+        })
+        if connecting {
+            ui.kit.spinner(mut v, "sp", 16.0, col_accent())
+        } else if show_change {
+            btn_sm(mut v, "change", "Change", .Ghost, false, Msg.Action { name: "login-back", id: "" })
+        }
+    })
+}
+
 pub fn draw_connect(a: App, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { bg: .Some(col_bg()) })
     v.stack("connect_root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
-        v.col("center_col", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-            v.col("col", ui.Box { w: .Fixed { pt: 440.0 }, h: .Hug, gap: 20.0 }, |mut v| {
-                let brand_st = st_heading(mut v, 26.0)
-                let sub_st = st_muted(mut v)
-                v.col("brand", ui.Box { w: .Fill, align: .Center, gap: 4.0 }, |mut v| {
-                    v.text("logo", "LUMEN", brand_st)
-                    v.text("tagline", if a.desktop { "Desktop Media Player" } else { "Self-Hosted Media Server" }, sub_st)
+        if !a.returning.is_empty() {
+            v.row("top_back", ui.Box { pad: ui.Insets.all(20.0), align: .Start }, |mut v| {
+                btn_ghost(mut v, "back_ws", "← Back", false, Msg.Action { name: "return-workspace", id: "" })
+            })
+        }
+        v.col("center_col", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 48.0) }, |mut v| {
+            v.col("col", ui.Box { w: .Fixed { pt: 400.0 }, h: .Hug, gap: 24.0, align: .Center }, |mut v| {
+                lumen_logo(mut v, "logo", 32.0)
+                let card_st = v.style(ui.Style {
+                    bg: .Some(col_panel())
+                    border_w: 1.0
+                    border: .Some(col_border())
+                    radius: 14.0
+                    pad: ui.Insets { left: 26.0, right: 26.0, top: 26.0, bottom: 24.0, specified: true }
+                    shadow_blur: 40.0
+                    shadow_dy: 18.0
+                    shadow_alpha: 0.35
                 })
-                let card_st = st_card(mut v)
-                v.col("card", ui.Box { style: card_st, w: .Fill, gap: 14.0 }, |mut v| {
+                v.col("card", ui.Box { style: card_st, w: .Fill, gap: 16.0 }, |mut v| {
                     match a.phase {
                         "starting" => draw_starting(a, mut v),
                         "unreachable" => draw_unreachable(a, mut v),
@@ -67,163 +106,201 @@ pub fn draw_connect(a: App, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_starting(a: App, mut v: ui.View<Msg>) {
-    let h_st = st_heading(mut v, 17.0)
+    let h_st = st_heading(mut v, 19.0)
     let m_st = st_muted(mut v)
-    v.col("starting", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(0.0, 12.0) }, |mut v| {
+    v.col("starting", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, 12.0) }, |mut v| {
         ui.kit.spinner(mut v, "spin", 22.0, col_accent())
-        v.text("h", "Connecting to Lumen…", h_st)
-        if !a.server.is_empty() { v.text("srv", a.server, m_st) }
+        v.text("h", "Connecting…", h_st)
+        if !a.server.is_empty() { v.text("srv", server_host(a.server), m_st) }
     })
 }
 
 priv fn draw_unreachable(a: App, mut v: ui.View<Msg>) {
-    let h_st = st_heading(mut v, 18.0)
+    let h_st = st_heading(mut v, 19.0)
     let m_st = st_muted(mut v)
-    v.text("h", "Server unreachable", h_st)
-    v.text("d", if a.error.is_empty() { "Check your connection to the server and try again." } else { a.error }, m_st)
-    v.row("acts", ui.Box { gap: 8.0 }, |mut v| {
-        btn_primary(mut v, "retry", "Retry", false, Msg.Action { name: "retry-connect", id: "" })
+    v.col("head", ui.Box { gap: 4.0 }, |mut v| {
+        v.text("h", "Cannot connect to the server", h_st)
+        v.text("d", if a.error.is_empty() { "Check your connection to the server and try again." } else { a.error }, m_st)
+    })
+    v.col("acts", ui.Box { gap: 8.0 }, |mut v| {
+        btn_primary_wide(mut v, "retry", "Try again", false, Msg.Action { name: "retry-connect", id: "" })
         if a.desktop {
-            btn_secondary(mut v, "other", "Choose server", false, Msg.Action { name: "show-address", id: "" })
+            btn_ghost(mut v, "other", "Choose a server", false, Msg.Action { name: "show-address", id: "" })
         }
     })
 }
 
 priv fn draw_reconnecting(a: App, mut v: ui.View<Msg>) {
-    let h_st = st_heading(mut v, 17.0)
+    let h_st = st_heading(mut v, 19.0)
     let m_st = st_muted(mut v)
-    v.row("top", ui.Box { gap: 10.0, align: .Center }, |mut v| {
-        ui.kit.spinner(mut v, "spin", 18.0, col_accent())
-        v.text("h", "Connecting…", h_st)
+    let item = saved_account(a, a.session)
+    let sname = wire.text(item, "serverName")
+    let uname = wire.text(item, "username")
+    let origin = wire.text(item, "origin")
+    let sub = if !uname.is_empty() && !origin.is_empty() { "$uname · ${server_host(origin)}" } else { server_host(a.server) }
+    v.col("head", ui.Box { gap: 4.0 }, |mut v| {
+        v.text("h", "Reconnecting…", h_st)
+        v.text("d", "Waiting for your last server to respond.", m_st)
     })
-    if !a.server.is_empty() { v.text("srv", a.server, m_st) }
+    draw_server_chip(mut v, "chip", if sname.is_empty() { a.server_name() } else { sname }, sub, true, false)
     alert_banner(mut v, "err", a.form_error)
-    v.row("acts", ui.Box { gap: 8.0 }, |mut v| {
-        btn_secondary(mut v, "cancel", "Cancel", false, Msg.Action { name: "cancel-login", id: "" })
-        let off_id = wire.text(a.saved, "offlineConnectionId")
-        if a.desktop && !off_id.is_empty() && off_id == a.session {
-            btn_ghost(mut v, "offline", "Open downloads", false, Msg.Action { name: "open-offline", id: off_id })
+    let off_id = wire.text(a.saved, "offlineConnectionId")
+    let has_offline = a.desktop && !off_id.is_empty() && off_id == a.session
+    v.col("acts", ui.Box { gap: 8.0 }, |mut v| {
+        if has_offline {
+            btn_secondary_wide(mut v, "offline", "Open downloads", false, Msg.Action { name: "open-offline", id: off_id })
+            btn_ghost(mut v, "cancel", "Cancel", false, Msg.Action { name: "cancel-login", id: "" })
+        } else {
+            btn_secondary_wide(mut v, "cancel", "Cancel", false, Msg.Action { name: "cancel-login", id: "" })
         }
     })
 }
 
 priv fn draw_saved_list(a: App, mut v: ui.View<Msg>) {
-    let h_st = st_heading(mut v, 18.0)
+    let h_st = st_heading(mut v, 19.0)
     let b_st = st_bold(mut v)
     let m_st = st_muted(mut v)
+    let f_st = st_faint(mut v)
     let row_st = v.style(ui.Style {
-        bg: .Some(col_raised())
+        bg: .Some(col_control())
+        hover_bg: .Some(col_hover())
         border_w: 1.0
         border: .Some(col_border())
-        radius: 8.0
-        pad: ui.Insets.all(12.0)
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 10.0)
     })
-    v.row("head", ui.Box { align: .Center }, |mut v| {
-        v.text("h", if a.desktop { "Saved servers" } else { "Sign in" }, h_st)
-        v.space()
-        if !a.returning.is_empty() {
-            btn_sm(mut v, "back", "Back", .Ghost, false, Msg.Action { name: "return-workspace", id: "" })
-        }
+    v.col("head", ui.Box { gap: 4.0 }, |mut v| {
+        v.text("h", "Choose a server", h_st)
+        v.text("d", "Select a server to continue.", m_st)
     })
     alert_banner(mut v, "err", a.form_error)
     if a.desktop {
         let list = saved_accounts(a)
-        for i in 0..list.len() {
-            let item = list[i]
-            let cid = wire.text(item, "connectionId")
-            let name = wire.text(item, "serverName")
-            let user = wire.text(item, "username")
-            let origin = wire.text(item, "origin")
-            let routes_n = wire.elements(wire.field(item, "routes")).len()
-            v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
-                v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                    v.text("name", name, b_st)
-                    v.text("sub", "$user · ${server_host(origin)} ($routes_n routes)", m_st)
+        v.col("rows", ui.Box { gap: 8.0 }, |mut v| {
+            for i in 0..list.len() {
+                let item = list[i]
+                let cid = wire.text(item, "connectionId")
+                let name = wire.text(item, "serverName")
+                let user = wire.text(item, "username")
+                let origin = wire.text(item, "origin")
+                let routes_n = wire.elements(wire.field(item, "routes")).len()
+                let is_cur = cid == a.returning && !a.returning.is_empty()
+                let meta = if routes_n > 1 { "$user · ${server_host(origin)} · $routes_n routes" } else { "$user · ${server_host(origin)}" }
+                v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
+                    v.row("open", ui.Box { w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
+                        v.on_click(Msg.Action { name: "activate-account", id: cid.clone() })
+                        draw_icon(mut v, "ic", "server", 16.0, col_muted())
+                        v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                            v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                                v.text("name", name, b_st)
+                                if is_cur { status_pill(mut v, "cur", "Current", .Accent) }
+                            })
+                            v.text("sub", meta, f_st)
+                        })
+                    })
+                    btn_icon(mut v, "routes", "route", 28.0, false, Msg.OpenDialog { name: "routes", id: cid.clone() })
+                    btn_icon(mut v, "forget", "trash", 28.0, false, Msg.OpenDialog { name: "forget", id: cid })
                 })
-                btn_sm(mut v, "open", "Open", .Primary, false, Msg.Action { name: "activate-account", id: cid.clone() })
-                btn_sm(mut v, "routes", "Routes", .Ghost, false, Msg.OpenDialog { name: "routes", id: cid.clone() })
-                btn_sm(mut v, "forget", "Remove", .Danger, false, Msg.OpenDialog { name: "forget", id: cid })
-            })
-        }
-        btn_secondary(mut v, "add", "Add a server", false, Msg.Action { name: "show-address", id: "" })
+            }
+        })
+        btn_secondary_wide(mut v, "add", "+ Add server", false, Msg.Action { name: "show-address", id: "" })
     } else {
         v.row("web_srv", ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
+            v.on_click(Msg.Action { name: "web-login-open", id: "" })
+            draw_icon(mut v, "ic", "server", 16.0, col_muted())
             v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                 v.text("name", a.server_name(), b_st)
-                v.text("sub", "Reconnect to this server", m_st)
+                v.text("sub", "Reconnect to this server", f_st)
             })
-            btn_primary(mut v, "reconnect", "Sign in", false, Msg.Action { name: "web-login-open", id: "" })
+            draw_icon(mut v, "go", "chevron-right", 16.0, col_muted())
         })
     }
 }
 
 priv fn draw_address_form(a: App, mut v: ui.View<Msg>) {
-    let h_st = st_heading(mut v, 18.0)
+    let h_st = st_heading(mut v, 19.0)
     let b_st = st_bold(mut v)
     let m_st = st_muted(mut v)
-    v.row("head", ui.Box { align: .Center }, |mut v| {
+    let f_st = st_faint(mut v)
+    v.col("head", ui.Box { gap: 4.0 }, |mut v| {
         v.text("h", "Connect to a server", h_st)
-        v.space()
-        if !saved_accounts(a).is_empty() {
-            btn_sm(mut v, "back", "Back", .Ghost, false, Msg.Action { name: "show-saved", id: "" })
-        }
+        v.text("d", "Enter the address of a Lumen server on your network.", m_st)
     })
     alert_banner(mut v, "err", a.form_error)
     text_input(mut v, "srv_addr", "Server address", a.field("server_address"), "server_address")
     let busy = a.waiting("account", "discover")
     let addr = a.field("server_address").trim()
-    btn_primary(mut v, "connect", if busy { "Connecting…" } else { "Continue" }, busy || addr.is_empty(), Msg.SubmitForm("server"))
+    btn_primary_wide(mut v, "connect", if busy { "Connecting…" } else { "Continue" }, busy || addr.is_empty(), Msg.SubmitForm("server"))
     let lan = wire.elements(a.data("lan"))
     if !lan.is_empty() {
-        ui.kit.divider_h(mut v, "div", .Dark)
-        v.text("lan_h", "On your network", m_st)
+        lumen_divider(mut v, "div")
+        v.text("lan_h", "ON YOUR NETWORK", f_st)
         let row_st = v.style(ui.Style {
-            bg: .Some(col_raised())
+            bg: .Some(col_control())
+            hover_bg: .Some(col_hover())
             border_w: 1.0
             border: .Some(col_border())
-            radius: 8.0
+            radius: 10.0
             pad: ui.Insets.xy(12.0, 10.0)
         })
-        for i in 0..lan.len() {
-            let item = lan[i]
-            let origin = wire.text(item, "origin")
-            let name = wire.text(item, "displayName")
-            let scope = scope_label(wire.text(item, "scope"))
-            v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
-                v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                    v.text("name", name, b_st)
-                    v.text("host", server_host(origin), m_st)
+        v.col("lan_rows", ui.Box { gap: 6.0 }, |mut v| {
+            for i in 0..lan.len() {
+                let item = lan[i]
+                let origin = wire.text(item, "origin")
+                let name = wire.text(item, "displayName")
+                let scope = scope_label(wire.text(item, "scope"))
+                v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
+                    v.on_click(Msg.Action { name: "nearby", id: origin.clone() })
+                    v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                        v.text("name", name, b_st)
+                        v.text("host", server_host(origin), f_st)
+                    })
+                    status_pill(mut v, "scope", scope, .Neutral)
+                    draw_icon(mut v, "ch", "chevron-right", 15.0, col_muted())
                 })
-                status_pill(mut v, "scope", scope, .Accent)
-                btn_sm(mut v, "pick", "Connect", .Secondary, false, Msg.Action { name: "nearby", id: origin })
-            })
-        }
+            }
+        })
+    }
+    if !saved_accounts(a).is_empty() {
+        btn_ghost(mut v, "back_saved", "Back to saved servers", false, Msg.Action { name: "show-saved", id: "" })
     }
 }
 
 priv fn draw_login_form(a: App, mut v: ui.View<Msg>) {
     let setup = wire.flag(a.identity, "setupRequired")
-    let h_st = st_heading(mut v, 18.0)
+    let h_st = st_heading(mut v, 19.0)
     let m_st = st_muted(mut v)
-    v.row("head", ui.Box { align: .Center }, |mut v| {
-        v.text("h", if setup { "Create the admin account" } else { "Sign in to ${a.server_name()}" }, h_st)
-        v.space()
-        if a.desktop {
-            btn_sm(mut v, "back", "Back", .Ghost, false, Msg.Action { name: "login-back", id: "" })
-        }
+    let f_st = st_faint(mut v)
+    v.col("head", ui.Box { gap: 4.0 }, |mut v| {
+        v.text("h", if setup { "Create the admin account" } else { "Sign in" }, h_st)
+        v.text("d", if setup {
+            "This server is new. The first account manages its users and libraries."
+        } else {
+            "Sign in to ${a.server_name()}."
+        }, m_st)
     })
-    if !a.server.is_empty() { v.text("srv", server_host(a.server), m_st) }
+    if a.desktop || !a.server.is_empty() {
+        draw_server_chip(mut v, "chip", a.server_name(), server_host(a.server), false, a.desktop)
+    }
     alert_banner(mut v, "err", a.form_error)
     text_input(mut v, "user", "Username", a.field("username"), "username")
     if setup {
-        text_input(mut v, "display", "Display name", a.field("display_name"), "display_name")
+        v.col("disp_wrap", ui.Box { gap: 4.0 }, |mut v| {
+            text_input(mut v, "display", "Display name", a.field("display_name"), "display_name")
+            v.text("disp_hint", "Shown to other people on this server.", f_st)
+        })
     }
-    text_input(mut v, "pass", "Password", a.field("password"), "password")
+    v.col("pass_wrap", ui.Box { gap: 4.0 }, |mut v| {
+        text_input(mut v, "pass", "Password", a.field("password"), "password")
+        if setup {
+            v.text("pass_hint", "Use at least 6 characters.", f_st)
+        }
+    })
     let busy = a.waiting("account", "login")
     let u = a.field("username").trim()
     let p = a.field("password")
     let can_submit = !busy && !u.is_empty() && (!setup || wire.text_length(p) >= 6) && !p.is_empty()
-    btn_primary(mut v, "submit", if busy { "Signing in…" } else if setup { "Create account" } else { "Sign in" }, !can_submit, Msg.SubmitForm("login"))
+    btn_primary_wide(mut v, "submit", if busy { "Signing in…" } else if setup { "Create account" } else { "Sign in" }, !can_submit, Msg.SubmitForm("login"))
 }
 
 pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
@@ -232,10 +309,10 @@ pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
     let m_st = st_muted(mut v)
     let b_st = st_bold(mut v)
     let row_st = v.style(ui.Style {
-        bg: .Some(col_raised())
+        bg: .Some(col_panel())
         border_w: 1.0
         border: .Some(col_border())
-        radius: 8.0
+        radius: 10.0
         pad: ui.Insets.xy(12.0, 10.0)
     })
     v.text("desc", "Lumen uses the closest reachable address for ${wire.text(item, "serverName")}.", m_st)
@@ -247,16 +324,17 @@ pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
         let r = routes[i]
         let origin = wire.text(r, "origin")
         let scope = scope_label(wire.text(r, "scope"))
-        let src = if wire.text(r, "source") == "manual" { "Added manually" } else { "Detected" }
+        let src = if wire.text(r, "source") == "manual" { "Added manually" } else { "Auto-detected" }
         let active = origin == wire.text(item, "origin")
         v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 8.0 }, |mut v| {
             v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                 v.text("orig", origin, b_st)
-                v.text("src", "$src · $scope", m_st)
+                v.text("src", src, m_st)
             })
             if active { status_pill(mut v, "act", if a.phase == "ready" { "Active" } else { "Last used" }, .Ok) }
+            status_pill(mut v, "sc", scope, .Neutral)
             if multi {
-                btn_sm(mut v, "rm", "Remove", .Danger, a.waiting("routes", "remove"), Msg.Action { name: "remove-route", id: origin })
+                btn_icon(mut v, "rm", "trash", 28.0, false, Msg.Action { name: "remove-route", id: origin })
             }
         })
     }
@@ -266,9 +344,10 @@ pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
         v.row_at("need", i, ui.Box { style: row_st, align: .Center, gap: 8.0 }, |mut v| {
             v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                 v.text("orig", origin, b_st)
-                v.text("src", "Sign-in required", m_st)
+                v.text("src", "Sign in at this address to use it.", m_st)
             })
-            btn_sm(mut v, "rm", "Remove", .Danger, a.waiting("routes", "remove"), Msg.Action { name: "remove-route", id: origin })
+            status_pill(mut v, "need_p", "Sign-in required", .Warn)
+            btn_icon(mut v, "rm", "trash", 28.0, false, Msg.Action { name: "remove-route", id: origin })
         })
     }
     v.row("add_row", ui.Box { gap: 8.0, align: .End }, |mut v| {
@@ -276,16 +355,21 @@ pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
             text_input(mut v, "route_in", "Route address", a.field("route"), "route")
         })
         let busy = a.waiting("routes", "add")
-        btn_secondary(mut v, "add", if busy { "Adding…" } else { "Add route" }, busy || a.field("route").trim().is_empty(), Msg.SubmitForm("route"))
+        btn_primary(mut v, "add", if busy { "Adding…" } else { "Add route" }, busy || a.field("route").trim().is_empty(), Msg.SubmitForm("route"))
     })
 }
 
 pub fn handle_account_action(mut a: App, name: str, id: str) -> bool {
     match name {
         "retry-connect" => {
-            a.phase = "starting"
             a.error = ""
-            a.boot()
+            if !a.desktop && !a.identity.is_empty() {
+                a.phase = "starting"
+                let _ = a.send("account", "retry-list", "GET", "/auth/browser/session", "", false)
+            } else {
+                a.phase = "starting"
+                a.boot()
+            }
             true
         }
         "show-address" => {
@@ -325,8 +409,9 @@ pub fn handle_account_action(mut a: App, name: str, id: str) -> bool {
             true
         }
         "web-login-open" => {
-            a.phase = "login"
+            a.phase = "reconnecting"
             a.form_error = ""
+            let _ = a.send("account", "session", "GET", "/auth/browser/session", "", false)
             true
         }
         "nearby" => {
@@ -349,7 +434,7 @@ pub fn handle_account_action(mut a: App, name: str, id: str) -> bool {
         }
         "cancel-login" => {
             a.cancel_group("account")
-            a.phase = if a.desktop && !saved_accounts(a).is_empty() { "saved" } else if a.desktop { "address" } else { "login" }
+            a.phase = if a.desktop && !saved_accounts(a).is_empty() { "saved" } else if a.desktop { "address" } else { "saved" }
             true
         }
         "forget-confirm" => {
@@ -409,7 +494,7 @@ priv fn hex_u64(v: u64) -> str {
     out
 }
 
-priv fn browser_device_id(server_id: str, username: str) -> str {
+pub fn browser_device_id(server_id: str, username: str) -> str {
     let key = "${server_id}:${std.text.ascii_lower_str(username.trim())}"
     let a = mix64(14695981039346656037u64, key)
     let b = mix64(11400714819323198485u64, "lumen-web:$key")
@@ -466,7 +551,14 @@ pub fn enter_workspace(mut a: App) {
     a.error = ""
     a.set_field("password", "")
     a.cache.clear("")
+    a.cancel_group("load")
+    a.cancel_group("more")
+    a.browse_loaded_key = ""
+    a.listing_key = ""
+    a.search = ""
+    a.set_field("search", "")
     a.images.clear()
+    a.hidden_cw.clear()
     if a.offline && a.path != "/player" { a.path = "/downloads" }
     fetch_route_data(mut a)
     if a.has("watchGroups") && !a.offline && !a.watch.connected {
@@ -493,13 +585,42 @@ pub fn handle_account_response(mut a: App, key: str, status: i32, body: str) {
             }
             let _ = a.send("account", "session", "GET", "/auth/browser/session", "", false)
         }
+        "retry-list" => {
+            if ok {
+                let usr = wire.field(body, "user")
+                let candidate = if !usr.is_empty() && usr != "null" { usr } else { body.clone() }
+                let active_f = wire.field(candidate, "isActive")
+                if active_f == "false" || wire.text(candidate, "username").is_empty() {
+                    a.phase = "unreachable"
+                    a.error = "Invalid session response from server."
+                    return
+                }
+                a.phase = "reconnecting"
+                let _ = a.send("account", "session", "GET", "/auth/browser/session", "", false)
+            } else if status == 401 || status == 403 {
+                a.phase = "login"
+            } else {
+                a.phase = "unreachable"
+                a.error = error_message(status, body)
+            }
+        }
         "session" => {
             if ok {
                 let usr = wire.field(body, "user")
-                a.user = if !usr.is_empty() && usr != "null" { usr } else { body.clone() }
+                let candidate = if !usr.is_empty() && usr != "null" { usr } else { body.clone() }
+                let active_f = wire.field(candidate, "isActive")
+                if active_f == "false" || wire.text(candidate, "username").is_empty() {
+                    a.phase = "unreachable"
+                    a.error = "Invalid session response from server."
+                    return
+                }
+                a.user = candidate
                 enter_workspace(mut a)
-            } else {
+            } else if status == 401 || status == 403 {
                 a.phase = "login"
+            } else {
+                a.phase = "unreachable"
+                a.error = error_message(status, body)
             }
         }
         "accounts" => {
@@ -573,6 +694,12 @@ pub fn handle_account_response(mut a: App, key: str, status: i32, body: str) {
             a.session = ""
             a.offline = false
             a.cache.clear("")
+            a.cancel_group("load")
+            a.cancel_group("more")
+            a.browse_loaded_key = ""
+            a.listing_key = ""
+            a.search = ""
+            a.set_field("search", "")
             if a.desktop {
                 if ok && !body.is_empty() { a.saved = body.clone() }
                 a.phase = if saved_accounts(a).is_empty() { "address" } else { "saved" }

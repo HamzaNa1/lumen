@@ -71,6 +71,9 @@ priv fn pump_commands(
             "title" => {
                 if win.is_open() { let _ = win.set_title(cmd.body) }
             }
+            "fullscreen" => {
+                deliver(mut scene, mut a, app.HostEvent { kind: "fullscreen", flag: cmd.flag })
+            }
             "image.load" => {
                 if win.is_open() {
                     if load_artwork_texture(mut win, rt.conn, cmd.path) is .Some(tex_id) {
@@ -83,10 +86,22 @@ priv fn pump_commands(
                 deliver(mut scene, mut a, app.HostEvent { kind: "downloads", body: json })
             }
             "updates" => {
-                if cmd.method == "status" {
-                    let json = check_updates_json(rt.profile)
-                    deliver(mut scene, mut a, app.HostEvent { kind: "updates", body: json })
+                match cmd.method {
+                    "status" => {
+                        let json = check_updates_json(rt.profile)
+                        deliver(mut scene, mut a, app.HostEvent { kind: "updates", body: json })
+                    }
+                    "setAutomatic" => {
+                        save_update_automatic(mut rt.profile, cmd.body == "true")
+                        let json = check_updates_json(rt.profile)
+                        deliver(mut scene, mut a, app.HostEvent { kind: "updates", body: json })
+                    }
+                    _ => {}
                 }
+            }
+            "super_res" => {
+                save_super_resolution(mut rt.profile, cmd.flag)
+                deliver(mut scene, mut a, app.HostEvent { kind: "super_res", flag: true, value: if cmd.flag { "true" } else { "false" } })
             }
             "open.external" => {
                 let _ = try ui.desktop.open_url(cmd.path)
@@ -94,7 +109,7 @@ priv fn pump_commands(
             "player" => {
                 match cmd.method {
                     "start" => {
-                        match rt.player.start(rt.conn, mut rt.bridge, rt.bridge_box, cmd.body, rt.silent_audio) {
+                        match rt.player.start(mut rt.profile, rt.conn, mut rt.bridge, rt.bridge_box, cmd.body, rt.silent_audio) {
                             .Some(err) => deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
                             .None => {
                                 let st = rt.player.poll_state()
@@ -104,11 +119,15 @@ priv fn pump_commands(
                     }
                     "stop" => {
                         let iid = rt.player.item_id.clone()
-                        rt.player.stop(rt.conn)
+                        rt.player.stop(mut rt.profile, rt.conn)
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.settled", key: iid })
                     }
+                    "info" => {
+                        let info = rt.player.diagnostics_json()
+                        deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
+                    }
                     _ => {
-                        rt.player.control(mut rt.profile, cmd.method, cmd.body)
+                        rt.player.control(mut rt.profile, rt.conn, mut rt.bridge, rt.bridge_box, cmd.method, cmd.body)
                         let st = rt.player.poll_state()
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
                     }
@@ -126,9 +145,19 @@ priv fn pump_commands(
     }
 }
 
-priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App) needs { std.sys.Clock } {
+priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App) needs { std.sys.Clock, MpvCall, net.Http, db.Native } {
     let now = std.sys.Clock.now()
     a.now_ms = (now / 1000000u64).to_i64()
+    if a.playing() && now >= rt.player.last_poll_ns + 250000000u64 {
+        rt.player.last_poll_ns = now
+        let st = rt.player.poll_state()
+        deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
+        if a.player.info_open {
+            let info = rt.player.diagnostics_json()
+            deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
+        }
+        rt.player.send_heartbeat(rt.conn, now)
+    }
     let fired: Vec<u32> = []
     let kept: Vec<TimerEntry> = []
     for t in rt.timers {
@@ -251,7 +280,7 @@ priv fn run_desktop() -> u8 needs {
         silent_audio: host.env("LUMEN_E2E_SILENT_AUDIO") == "1"
     }
     defer {
-        rt.player.stop(rt.conn)
+        rt.player.stop(mut rt.profile, rt.conn)
         close_bridge(mut rt.bridge, rt.bridge_box)
     }
 
@@ -262,6 +291,7 @@ priv fn run_desktop() -> u8 needs {
     let a = app.App.new(true)
     a.boot()
     let scene = ui.Scene.open<app.Msg>(512u64, init_w, init_h)
+    deliver(mut scene, mut a, app.HostEvent { kind: "versions", key: wire.DESKTOP_VERSION, value: if rt.player.available() { "libmpv" } else { "" } })
 
     if opts.automation {
         let win = ui.Window.headless(.Dark)
@@ -279,7 +309,15 @@ priv fn run_desktop() -> u8 needs {
         let _ = opened.set_min_size(1024.0, 680.0)
         opened
     }
-    defer win.close()
+    defer {
+        if win.is_open() {
+            let sz = win.pixel_size()
+            if sz.w >= 1024u32 && sz.h >= 680u32 {
+                rt.profile.save_window_state(0, 0, sz.w.to_i64(), sz.h.to_i64(), false)
+            }
+        }
+        win.close()
+    }
 
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText {}

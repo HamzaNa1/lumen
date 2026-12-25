@@ -1,136 +1,225 @@
 namespace app
 
-priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, label: str, path: str, shortcut: str) {
+priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str, path: str, shortcut: str) {
     let active = a.path == path
-    let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
         bg: .Some(if active { col_active() } else { ui.Color.clear() })
-        hover_bg: .Some(col_hover())
+        hover_bg: .Some(if active { col_active() } else { col_hover() })
         pressed_bg: .Some(col_active())
         radius: 7.0
-        pad: ui.Insets.xy(10.0, 7.0)
-        color: .Some(if active { col_text() } else { col_muted() })
-        font: ui.Font.aligned(13.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Left)
-        focus_for: id
+        pad: ui.Insets.xy(10.0, 0.0)
     })
-    let text = if shortcut.is_empty() { label } else { "$label   $shortcut" }
-    v.button_box(key, text, .Fill, .Fixed { pt: 34.0 }, st, Msg.Nav(path.clone()))
+    let t_st = v.style(ui.Style {
+        color: .Some(if active { col_text() } else { col_muted() })
+        font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+    })
+    let kbd_st = v.style(ui.Style {
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 1.0)
+        color: .Some(col_faint())
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+    })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0 }, |mut v| {
+        v.on_click(Msg.Nav(path.clone()))
+        draw_icon(mut v, "ic", icon, 15.0, if active { col_text() } else { col_muted() })
+        v.text("lbl", label, t_st)
+        if !shortcut.is_empty() {
+            v.space()
+            v.row("kbd", ui.Box { style: kbd_st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
+                v.text("s", shortcut, kbd_st)
+            })
+        }
+    })
 }
 
 priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool) {
     let f_st = st_faint(mut v)
     let b_st = st_bold(mut v)
-    let m_st = st_muted(mut v)
-    v.row("brand", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
-        v.text("logo", "LUMEN", st_heading(mut v, 18.0))
+    let m_st = st_faint(mut v)
+
+    v.row("brand", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 2.0) }, |mut v| {
+        lumen_logo(mut v, "logo", 20.0)
         v.space()
         if a.desktop && (a.updates.status == "available" || a.updates.status == "downloaded") {
-            btn_sm(mut v, "upd", if a.updates.status == "downloaded" { "Restart" } else { "Update" }, .Primary, false,
-                Msg.Action { name: if a.updates.status == "downloaded" { "update-install" } else { "update-download" }, id: "" })
+            let up_st = v.style(ui.Style {
+                bg: .Some(if a.updates.status == "downloaded" { col_accent_soft() } else { col_control_btn() })
+                hover_bg: .Some(col_active())
+                border_w: 1.0
+                border: .Some(if a.updates.status == "downloaded" { col_accent_ring() } else { col_border_control() })
+                corners: .Circle
+            })
+            v.row("upd", ui.Box { style: up_st, w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }, |mut v| {
+                v.on_click(Msg.Action { name: if a.updates.status == "downloaded" { "update-install" } else { "update-download" }, id: "" })
+                draw_icon(mut v, "ic", if a.updates.status == "downloaded" { "refresh" } else { "downloads" }, 12.0, col_accent())
+            })
         }
         if show_close {
-            btn_sm(mut v, "close_nav", "✕", .Ghost, false, Msg.ToggleMobileNav(false))
+            btn_icon(mut v, "close_nav", "x", 28.0, false, Msg.ToggleMobileNav(false))
         }
     })
 
-    v.scroll("nav_scroll", ui.Box { h: .Fill, gap: 16.0 }, |mut v| {
-        v.col("primary", ui.Box { gap: 3.0 }, |mut v| {
+    v.scroll("nav_scroll", ui.Box { h: .Fill, gap: 18.0 }, |mut v| {
+        v.col("primary", ui.Box { gap: 2.0 }, |mut v| {
             if !a.offline {
-                nav_item(a, mut v, "home", "Home", "/", "")
-                nav_item(a, mut v, "search", "Search", "/search", "⌘K")
+                nav_item(a, mut v, "home", "home", "Home", "/", "")
+                nav_item(a, mut v, "search", "search", "Search", "/search", "⌘K")
             }
             if a.desktop {
-                nav_item(a, mut v, "downloads", "Downloads", "/downloads", "")
+                nav_item(a, mut v, "downloads", "downloads", "Downloads", "/downloads", "")
             }
         })
 
         if !a.offline {
             let libs = wire.elements(a.data("libraries"))
-            v.col("libraries", ui.Box { gap: 3.0 }, |mut v| {
-                v.text("h", "LIBRARIES", f_st)
+            v.col("libraries", ui.Box { gap: 2.0 }, |mut v| {
+                v.row("h_row", ui.Box { pad: ui.Insets.xy(10.0, 3.0) }, |mut v| {
+                    v.text("h", "Libraries", f_st)
+                })
                 if libs.is_empty() {
-                    v.text("empty", "No libraries yet", m_st)
+                    v.row("empty_row", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }, |mut v| {
+                        v.text("empty", "No libraries yet", m_st)
+                    })
                 }
                 for i in 0..libs.len() {
                     let lib = libs[i]
                     let lid = wire.text(lib, "id")
                     let lname = wire.text(lib, "name")
+                    let lkind = wire.text(lib, "kind")
                     if !lid.is_empty() {
-                        nav_item(a, mut v, "lib_$i", lname, "/library/$lid", "")
+                        nav_item(a, mut v, "lib_$i", library_icon_name(lkind), lname, "/library/$lid", "")
                     }
                 }
             })
         }
 
         if a.admin() && !a.offline {
-            v.col("admin", ui.Box { gap: 3.0 }, |mut v| {
-                v.text("h", "ADMINISTRATION", f_st)
+            v.col("admin", ui.Box { gap: 2.0 }, |mut v| {
+                v.row("h_row", ui.Box { pad: ui.Insets.xy(10.0, 3.0) }, |mut v| {
+                    v.text("h", "Administration", f_st)
+                })
                 if a.has("serverHealth") {
-                    nav_item(a, mut v, "health", "Server health", "/admin/health", "")
+                    nav_item(a, mut v, "health", "gauge", "Server health", "/admin/health", "")
                 }
-                nav_item(a, mut v, "admin_libs", "Libraries", "/admin", "")
-                nav_item(a, mut v, "admin_users", "Users", "/admin/users", "")
-                nav_item(a, mut v, "admin_jobs", "Job log", "/admin/jobs", "")
+                nav_item(a, mut v, "admin_libs", "folder", "Libraries", "/admin", "")
+                nav_item(a, mut v, "admin_users", "users", "Users", "/admin/users", "")
+                nav_item(a, mut v, "admin_jobs", "activity", "Job log", "/admin/jobs", "")
             })
         }
     })
 
-    ui.kit.divider_h(mut v, "foot_div", .Dark)
+    lumen_divider(mut v, "foot_div")
 
-    v.col("footer", ui.Box { gap: 8.0 }, |mut v| {
+    v.col("footer", ui.Box { gap: 6.0 }, |mut v| {
         if a.has("watchGroups") && !a.offline {
-            btn_secondary(mut v, "wg_btn", if in_watch_group(a) { "Watch group · Active" } else { "Watch group" }, false,
-                Msg.OpenMenu { name: "groups", id: "" })
-        }
-        let acct_st = v.style(ui.Style {
-            bg: .Some(col_raised())
-            hover_bg: .Some(col_hover())
-            border_w: 1.0
-            border: .Some(col_border_subtle())
-            radius: 8.0
-            pad: ui.Insets.xy(10.0, 8.0)
-        })
-        v.row("account_btn", ui.Box { style: acct_st, align: .Center, gap: 10.0 }, |mut v| {
-            v.on_click(Msg.OpenMenu { name: "account", id: "" })
-            ui.kit.avatar_initials(mut v, "av", a.username(), 28.0, col_accent_soft(), col_text(), .Circle)
-            v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
-                v.text("u", a.username(), b_st)
-                v.text("s", a.server_name(), m_st)
+            let active_wg = in_watch_group(a)
+            let wg_st = v.style(ui.Style {
+                bg: .Some(if active_wg { col_accent_soft() } else { ui.Color.clear() })
+                hover_bg: .Some(if active_wg { col_accent_soft() } else { col_hover() })
+                border_w: if active_wg { 1.0 } else { 0.0 }
+                border: if active_wg { .Some(col_accent_ring()) } else { .None }
+                radius: 8.0
+                pad: ui.Insets.xy(10.0, 7.0)
             })
-        })
+            let wg_t = v.style(ui.Style {
+                color: .Some(if active_wg { col_text() } else { col_muted() })
+                font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+            })
+            let gname = wire.text(a.watch.active_json, "name")
+            let mem_n = wire.elements(wire.field(a.watch.active_json, "members")).len()
+            v.row("wg_btn", ui.Box { style: wg_st, w: .Fill, align: .Center, gap: 9.0 }, |mut v| {
+                v.on_click(Msg.OpenMenu { name: "groups", id: "" })
+                draw_icon(mut v, "ic", "users", 15.0, if active_wg { col_accent() } else { col_muted() })
+                v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                    v.text("lbl", if active_wg && !gname.is_empty() { gname } else { "Watch together" }, wg_t)
+                    if active_wg && a.watch.reconnecting {
+                        v.text("sub", "Reconnecting…", m_st)
+                    }
+                })
+                if active_wg {
+                    status_pill(mut v, "cnt", "$mem_n", .Accent)
+                }
+            })
+        }
+
         if a.menu == "account" {
             let menu_st = v.style(ui.Style {
                 overlay: true
                 blocks_input: true
-                bg: .Some(col_surface())
+                bg: .Some(col_raised())
                 border_w: 1.0
-                border: .Some(col_border())
-                radius: 8.0
-                pad: ui.Insets.all(6.0)
+                border: .Some(col_border_strong())
+                radius: 10.0
+                pad: ui.Insets.all(4.0)
+                shadow_blur: 28.0
+                shadow_dy: 12.0
+                shadow_alpha: 0.50
             })
-            v.col("acct_menu", ui.Box { style: menu_st, gap: 4.0 }, |mut v| {
+            let item_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(col_active())
+                radius: 6.0
+                pad: ui.Insets.xy(8.0, 6.0)
+            })
+            let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+            v.col("acct_menu", ui.Box { style: menu_st, w: .Fill, gap: 2.0 }, |mut v| {
                 if a.desktop {
-                    btn_sm(mut v, "switch", "Switch server…", .Ghost, false, Msg.Action { name: "switch-server", id: "" })
-                    btn_sm(mut v, "add", "Add server…", .Ghost, false, Msg.Action { name: "add-server", id: "" })
-                    ui.kit.divider_h(mut v, "d1", .Dark)
+                    v.row("sw", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                        v.on_click(Msg.Action { name: "switch-server", id: "" })
+                        draw_icon(mut v, "ic", "server", 14.0, col_muted())
+                        v.text("t", "Switch server…", st_body(mut v))
+                    })
+                    v.row("add", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                        v.on_click(Msg.Action { name: "add-server", id: "" })
+                        draw_icon(mut v, "ic", "plus", 14.0, col_muted())
+                        v.text("t", "Add server…", st_body(mut v))
+                    })
+                    lumen_divider(mut v, "d1")
                 }
-                btn_sm(mut v, "cfg", "Settings", .Ghost, false, Msg.Action { name: "open-settings", id: "" })
-                ui.kit.divider_h(mut v, "d2", .Dark)
-                btn_sm(mut v, "out", if a.desktop { "Sign out of ${a.server_name()}…" } else { "Sign out" }, .Danger, false,
-                    Msg.Action { name: "sign-out", id: "" })
+                v.row("cfg", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                    v.on_click(Msg.Action { name: "open-settings", id: "" })
+                    draw_icon(mut v, "ic", "settings", 14.0, col_muted())
+                    v.text("t", "Settings", st_body(mut v))
+                })
+                lumen_divider(mut v, "d2")
+                v.row("out", ui.Box { style: item_st, w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                    v.on_click(Msg.Action { name: "sign-out", id: "" })
+                    draw_icon(mut v, "ic", "logout", 14.0, col_danger_text())
+                    v.text("t", "Sign out of ${a.server_name()}…", danger_t)
+                })
             })
         }
+
+        let acct_st = v.style(ui.Style {
+            bg: .Some(if a.menu == "account" { col_hover() } else { ui.Color.clear() })
+            hover_bg: .Some(col_hover())
+            radius: 9.0
+            pad: ui.Insets.xy(8.0, 7.0)
+        })
+        v.row("account_btn", ui.Box { style: acct_st, w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
+            v.on_click(Msg.OpenMenu { name: "account", id: "" })
+            lumen_avatar(mut v, "av", a.username(), 30.0)
+            v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                v.text("u", a.username(), b_st)
+                v.text("s", a.server_name(), m_st)
+            })
+            draw_icon(mut v, "ud", "chevrons-ud", 14.0, col_faint())
+        })
     })
 }
 
 pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
-    let narrow = !a.desktop && v.vp().w < 780.0
+    let vp_w = v.vp().w
+    let narrow = !a.desktop && vp_w < 780.0
+    let side_w: f32 = if vp_w <= 820.0 { 200.0 } else { 228.0 }
+    let gutter: f32 = if vp_w <= 1180.0 { 28.0 } else { 36.0 }
     let bg_st = v.style(ui.Style { bg: .Some(col_bg()) })
     let side_st = v.style(ui.Style {
         bg: .Some(col_sidebar())
         border_w: 1.0
-        border: .Some(col_border_subtle())
-        pad: ui.Insets.all(14.0)
+        border: .Some(col_border())
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 14.0, bottom: 10.0, specified: true }
     })
 
     v.stack("workspace", ui.Box { style: bg_st, w: .Fill, h: .Fill }, |mut v| {
@@ -139,27 +228,40 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
 
         v.col("shell_col", ui.Box.fill(), |mut v| {
             if narrow {
-                let top_st = v.style(ui.Style { bg: .Some(col_sidebar()), border_w: 1.0, border: .Some(col_border_subtle()), pad: ui.Insets.xy(14.0, 10.0) })
+                let top_st = v.style(ui.Style { bg: .Some(col_sidebar()), border_w: 1.0, border: .Some(col_border()), pad: ui.Insets.xy(14.0, 10.0) })
                 v.row("nav_bar", ui.Box { style: top_st, align: .Center, gap: 10.0 }, |mut v| {
-                    btn_sm(mut v, "open_nav", "☰ Menu", .Ghost, false, Msg.ToggleMobileNav(true))
-                    v.text("brand", "LUMEN", st_heading(mut v, 16.0))
+                    btn_icon(mut v, "open_nav", "menu", 30.0, false, Msg.ToggleMobileNav(true))
+                    lumen_logo(mut v, "logo", 18.0)
                 })
             }
 
             v.row("body_row", ui.Box.fill(), |mut v| {
                 if !narrow {
-                    v.col("sidebar", ui.Box { style: side_st, w: .Fixed { pt: 240.0 }, h: .Fill, gap: 12.0 }, |mut v| {
+                    v.col("sidebar", ui.Box { style: side_st, w: .Fixed { pt: side_w }, h: .Fill, gap: 14.0 }, |mut v| {
                         draw_sidebar_body(a, mut v, false)
                     })
                 }
 
-                v.scroll("main_content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0), gap: 16.0 }, |mut v| {
+                let is_details = detail_route(a)
+                let pad = if is_details {
+                    ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 64.0, specified: true }
+                } else {
+                    ui.Insets { left: gutter, right: gutter, top: 26.0, bottom: 64.0, specified: true }
+                }
+                v.scroll("main_content", ui.Box { w: .Fill, h: .Fill, pad, gap: 18.0 }, |mut v| {
                     if a.offline {
-                        let off_st = v.style(ui.Style { bg: .Some(col_raised()), border_w: 1.0, border: .Some(col_warn()), radius: 8.0, pad: ui.Insets.xy(14.0, 10.0) })
+                        let off_st = v.style(ui.Style {
+                            bg: .Some(col_warn_soft())
+                            border_w: 1.0
+                            border: .Some(col_warn())
+                            radius: 10.0
+                            pad: ui.Insets.xy(14.0, 10.0)
+                        })
+                        let wt = v.style(ui.Style { color: .Some(col_warn_text()), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
                         v.row("offline_bar", ui.Box { style: off_st, align: .Center, gap: 10.0 }, |mut v| {
-                            v.text("msg", "Offline mode — showing saved downloads.", st_body(mut v))
+                            v.text("msg", "Can’t reach ${a.server_name()}. Your downloads still play; progress is saved when the server is back.", wt)
                             v.space()
-                            btn_sm(mut v, "retry", "Try again", .Primary, false, Msg.Action { name: "activate-account", id: a.session.clone() })
+                            btn_sm(mut v, "retry", "Try again", .Secondary, false, Msg.Action { name: "activate-account", id: a.session.clone() })
                         })
                     }
                     alert_banner(mut v, "global_err", a.error)
@@ -171,15 +273,19 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
 
         // Mobile slide-over navigation drawer
         if narrow && a.navigation_open {
-            ui.kit.drawer(mut v, "mobile_nav", true, "Navigation", .Dark, ui.kit.DrawerSpec { edge: .Left, size: 260.0 },
-                Msg.ToggleMobileNav(false), |mut v| {
+            let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim()) })
+            v.stack("mobile_nav", ui.Box { style: scrim, w: .Fill, h: .Fill }, |mut v| {
+                v.rect("back", ui.Box { w: .Fill, h: .Fill })
+                v.on_click(Msg.ToggleMobileNav(false))
+                v.col("drawer", ui.Box { style: side_st, w: .Fixed { pt: 260.0 }, h: .Fill, gap: 14.0 }, |mut v| {
                     draw_sidebar_body(a, mut v, true)
                 })
+            })
         }
 
         // Watch group popover overlay
         if a.menu == "groups" {
-            v.col("wg_overlay", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad: ui.Insets { left: 252.0, bottom: 20.0, top: 0.0, right: 0.0 } }, |mut v| {
+            v.col("wg_overlay", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad: ui.Insets { left: side_w + 10.0, bottom: 16.0, top: 0.0, right: 0.0, specified: true } }, |mut v| {
                 draw_watch_panel(a, mut v)
             })
         }
@@ -189,31 +295,36 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
             let toast_st = v.style(ui.Style {
                 overlay: true
                 blocks_input: true
-                bg: .Some(col_raised())
+                bg: .Some(col_toast())
                 border_w: 1.0
-                border: .Some(col_border())
+                border: .Some(col_border_strong())
                 radius: 10.0
                 pad: ui.Insets.xy(14.0, 10.0)
+                shadow_blur: 28.0
+                shadow_dy: 12.0
+                shadow_alpha: 0.50
             })
-            v.col("toasts", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(18.0), gap: 8.0 }, |mut v| {
+            v.col("toasts", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(20.0), gap: 8.0 }, |mut v| {
                 if a.stale {
                     v.row("stale_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
+                        draw_icon(mut v, "ic", "refresh", 15.0, col_accent())
                         v.text("m", "Lumen was updated. Reload to keep using it.", st_body(mut v))
                         btn_sm(mut v, "reload", "Reload", .Primary, false, Msg.ReloadApp)
                     })
                 }
                 if !a.undo_item_id.is_empty() {
                     v.row("undo_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
-                        v.text("m", "Hidden from Continue watching.", st_body(mut v))
+                        v.text("m", "Hidden from Continue watching. Progress saved. Resume to bring it back.", st_body(mut v))
                         btn_sm(mut v, "undo", "Undo", .Primary, false, Msg.Action { name: "undo-cw", id: a.undo_item_id.clone() })
-                        btn_sm(mut v, "x", "✕", .Ghost, false, Msg.Action { name: "dismiss-undo", id: "" })
+                        btn_icon(mut v, "x", "x", 24.0, false, Msg.Action { name: "dismiss-undo", id: "" })
                     })
                 }
                 if !a.failed_visibility_id.is_empty() {
                     v.row("vis_err_toast", ui.Box { style: toast_st, align: .Center, gap: 10.0 }, |mut v| {
-                        v.text("m", "Couldn't update Continue watching.", st_body(mut v))
+                        draw_icon(mut v, "ic", "alert", 15.0, col_danger())
+                        v.text("m", "Couldn’t update Continue watching.", st_body(mut v))
                         btn_sm(mut v, "retry", "Try again", .Secondary, false, Msg.Action { name: "hide-cw", id: a.failed_visibility_id.clone() })
-                        btn_sm(mut v, "x", "✕", .Ghost, false, Msg.Action { name: "dismiss-undo", id: "" })
+                        btn_icon(mut v, "x", "x", 24.0, false, Msg.Action { name: "dismiss-undo", id: "" })
                     })
                 }
             })

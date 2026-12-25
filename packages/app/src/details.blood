@@ -16,150 +16,396 @@ pub fn prepare_details(mut a: App) {
     }
 }
 
+priv fn first_playable_episode(children: Vec<str>) -> str {
+    for ep in children {
+        let ws = wire.field(ep, "watchState")
+        if !wire.flag(ws, "completed") { return ep.clone() }
+    }
+    if !children.is_empty() { return children[0].clone() }
+    ""
+}
+
 pub fn draw_details(a: App, mut v: ui.View<Msg>) {
     let id = a.library.clone()
     let item = a.data("item:$id")
-    let h_st = st_heading(mut v, 24.0)
-    let sub_st = st_heading(mut v, 16.0)
-    let b_st = st_body(mut v)
+    let item_err = a.issue("item:$id")
+    let gutter: f32 = if v.vp().w <= 1180.0 { 28.0 } else { 36.0 }
     let m_st = st_muted(mut v)
-    v.col("details", ui.Box { gap: 20.0 }, |mut v| {
-        v.row("nav_top", ui.Box { gap: 8.0, align: .Center }, |mut v| {
-            btn_sm(mut v, "back", "← Back", .Ghost, false, Msg.NavBack)
-        })
-        alert_banner(mut v, "err", a.issue("item:$id"))
-        if item.is_empty() {
+
+    if item.is_empty() {
+        v.col("det_empty", ui.Box { pad: ui.Insets.xy(gutter, 26.0), gap: 16.0 }, |mut v| {
+            btn_ghost(mut v, "back", "← Back", false, Msg.NavBack)
             if a.waiting("load", "item:$id") {
                 v.row("loading", ui.Box { gap: 10.0, align: .Center }, |mut v| {
                     ui.kit.spinner(mut v, "sp", 18.0, col_accent())
                     v.text("msg", "Loading details…", m_st)
                 })
             } else {
-                empty_state(mut v, "missing", "Item not found", "This item may have been removed.", "Go Home", Msg.Nav("/"))
+                empty_state(mut v, "missing", "Couldn’t load this title",
+                    if item_err.is_empty() { "This item may have been removed." } else { item_err },
+                    "Go Home", Msg.Nav("/"))
             }
-            return
+        })
+        return
+    }
+
+    let title = wire.text(item, "title")
+    let kind = wire.text(item, "kind")
+    let overview = wire.text(item, "overview")
+    let year = wire.integer(item, "year")
+    let runtime = wire.integer(item, "runtimeMinutes")
+    let content_rating = wire.text(item, "contentRating")
+    let score = client.real(item, "communityRating")
+    if score <= 0.0 { score = client.real(item, "rating") }
+    let srcs = wire.elements(wire.field(item, "sources"))
+    let has_avail_src = srcs.is_empty()
+    for src in srcs {
+        if wire.flag(src, "available") { has_avail_src = true; break }
+    }
+    let unavailable = wire.text(item, "availability") == "unavailable" || !has_avail_src
+    let ws = wire.field(item, "watchState")
+    let pos = client.real(ws, "positionSeconds")
+    let watched = wire.flag(ws, "completed") || wire.flag(item, "completed")
+    let hidden_cw = wire.flag(ws, "hiddenFromContinueWatching") || wire.flag(item, "hiddenFromContinueWatching")
+    let playable = kind == "movie" || kind == "episode" || kind == "track"
+    let landscape = kind == "episode"
+    let art_w: f32 = if landscape { 320.0 } else { 184.0 }
+    let art_h: f32 = if landscape { 180.0 } else { 276.0 }
+    let poster_url = if landscape { item_landscape_url(a, item, 640) } else { item_artwork_url(a, item, 640) }
+    let poster_img = a.images.lookup(poster_url)
+    let backdrop_img = a.images.lookup(item_backdrop_url(a, item, 1280))
+    let next_up = a.data("nextup:$id")
+    let children_payload = a.data("children:$id")
+    let children = wire.elements(wire.field(children_payload, "items"))
+    let children_next = wire.text(children_payload, "nextCursor")
+
+    let h1_st = st_heading(mut v, 30.0)
+    let h2_st = st_heading(mut v, 16.0)
+    let ov_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(col_overview()) })
+    let f_st = st_faint(mut v)
+    let b_st = st_bold(mut v)
+
+    v.col("details", ui.Box { gap: 28.0 }, |mut v| {
+        // Full-width hero backdrop with gradient fade into col_bg()
+        let hero_h: f32 = 250.0
+        let hero_bg = if backdrop_img.is_none() {
+            v.style(ui.Style { gradient: .Some(poster_gradient(title)), clip_children: true })
+        } else {
+            v.style(ui.Style { bg: .Some(col_bg()), clip_children: true })
         }
-
-        let title = wire.text(item, "title")
-        let kind = wire.text(item, "kind")
-        let overview = wire.text(item, "overview")
-        let year = wire.integer(item, "year")
-        let runtime = wire.integer(item, "runtimeMinutes")
-        let rating = wire.text(item, "contentRating")
-        let score = client.real(item, "rating")
-        let unavailable = wire.text(item, "availability") == "unavailable"
-        let ws = wire.field(item, "watchState")
-        let pos = client.real(ws, "positionSeconds")
-        let watched = wire.flag(ws, "completed")
-        let playable = kind == "movie" || kind == "episode" || kind == "track"
-        let landscape = kind == "episode"
-        let art_w = if landscape { 300.0 } else { 200.0 }
-        let art_h = if landscape { 169.0 } else { 296.0 }
-        let img = a.images.lookup(item_artwork_url(a, item, 640))
-
-        let hero_st = st_card(mut v)
-        v.row("hero", ui.Box { style: hero_st, gap: 20.0, align: .Start }, |mut v| {
-            artwork_box(mut v, "poster", art_w, art_h, img, title)
-            v.col("info", ui.Box { w: .Fill, gap: 10.0 }, |mut v| {
-                let show_id = wire.text(item, "showId")
-                let show_title = wire.text(item, "showTitle")
-                if !show_id.is_empty() && !show_title.is_empty() {
-                    btn_sm(mut v, "crumb", show_title, .Ghost, false, Msg.Nav("/show/$show_id"))
+        let back_st = v.style(ui.Style {
+            bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.45))
+            hover_bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.70))
+            border_w: 1.0
+            border: .Some(col_border_strong())
+            corners: .Circle
+        })
+        v.stack("hero_band", ui.Box { style: hero_bg, w: .Fill, h: .Fixed { pt: hero_h } }, |mut v| {
+            let bw = if v.vp().w > 240.0 { v.vp().w - 228.0 } else { 960.0 }
+            if !backdrop_img.is_none() {
+                v.image("bg_img", ui.Size { w: bw, h: hero_h }, backdrop_img)
+            }
+            v.canvas_static("fade_c", ui.Size { w: bw, h: hero_h }, |mut c| {
+                let bands = 64u64
+                let band_h = hero_h / 64.0
+                for bi in 0..bands {
+                    let t = (bi.to_f32() + 0.5) / 64.0
+                    let a_val = 0.14 + t * t * 0.86
+                    let col = ui.Color.srgb(12u8, 12u8, 14u8, a_val)
+                    let y0 = ((bi.to_f32() * band_h).floor())
+                    let y1 = (((bi + 1u64).to_f32() * band_h).floor())
+                    if y1 > y0 {
+                        c.tri_solid(ui.canvas.Pt { x: 0.0, y: y0 }, ui.canvas.Pt { x: bw, y: y0 }, ui.canvas.Pt { x: bw, y: y1 }, col, 0u32)
+                        c.tri_solid(ui.canvas.Pt { x: 0.0, y: y0 }, ui.canvas.Pt { x: bw, y: y1 }, ui.canvas.Pt { x: 0.0, y: y1 }, col, 0u32)
+                    }
                 }
-                v.text("title", title, h_st)
-                let meta: Vec<str> = []
-                if year > 0 { meta.push("$year") }
-                if runtime > 0 { meta.push("${runtime} min") }
-                if !rating.is_empty() { meta.push(rating) }
-                if score > 0.0 { meta.push("★ ${std.text.fmt_f64_fixed(score, 1)}") }
-                if !meta.is_empty() {
-                    v.text("meta", std.text.join(meta, " · "), m_st)
-                }
-                let genres = wire.elements(wire.field(item, "genres"))
-                if !genres.is_empty() {
-                    v.row("genres", ui.Box { gap: 6.0 }, |mut v| {
-                        for i in 0..genres.len() {
-                            let raw_g = genres[i]
-                            let g = (raw_g.strip_prefix("\"") ?? raw_g.clone()).strip_suffix("\"") ?? raw_g.clone()
-                            status_pill(mut v, "g_$i", g, .Neutral)
-                        }
+            })
+            v.row("back_wrap", ui.Box { pad: ui.Insets { left: gutter - 6.0, top: 16.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
+                v.stack("back", ui.Box { style: back_st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }, |mut v| {
+                    v.on_click(Msg.NavBack)
+                    v.canvas_static("dot", ui.Size { w: 34.0, h: 34.0 }, |mut c| {
+                        c.line(ui.canvas.Pt { x: 17.0, y: 17.0 }, ui.canvas.Pt { x: 17.01, y: 17.0 }, ui.canvas.StrokeStyle { width: 34.0, ink: ui.Color.srgb(12u8, 12u8, 14u8, 0.58) })
                     })
-                }
-
-                v.row("actions", ui.Box { gap: 8.0, align: .Center }, |mut v| {
-                    if playable {
-                        if unavailable {
-                            status_pill(mut v, "unavail", "Unavailable", .Warn)
-                            btn_secondary(mut v, "recheck", "Check again", false, Msg.Action { name: "refresh-item", id: id.clone() })
-                        } else {
-                            let play_label = if pos > 10.0 && !watched { "Resume ${client.clock(pos.to_i64())}" } else { "Play" }
-                            btn_primary(mut v, "play", play_label, false, Msg.Action { name: "play-item", id: id.clone() })
-                            if pos > 10.0 && !watched {
-                                btn_secondary(mut v, "restart", "Play from start", false, Msg.Action { name: "play-start", id: id.clone() })
-                            }
-                        }
-                    }
-                    if kind == "movie" || kind == "episode" || kind == "season" {
-                        btn_secondary(mut v, "watched", if watched { "Mark unwatched" } else { "Mark watched" }, false,
-                            Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
-                    }
-                    if a.desktop && !a.offline && (playable || kind == "season") {
-                        btn_secondary(mut v, "dl", if kind == "season" { "Download season" } else { "Download" }, false,
-                            Msg.Action { name: "download-item", id: id.clone() })
-                    }
-                    if a.desktop && !a.offline && kind == "show" {
-                        btn_secondary(mut v, "auto_dl", "Auto-download", false, Msg.OpenMenu { name: "dl-auto", id: id.clone() })
-                    }
-                    if a.admin() && !a.offline && (kind == "movie" || kind == "show") {
-                        btn_ghost(mut v, "item_cfg", if kind == "show" { "Show settings" } else { "Movie settings" }, false,
-                            Msg.Action { name: "open-match", id: id.clone() })
-                    }
+                    v.row("ic_w", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                        draw_icon(mut v, "ic", "arrow-left", 16.0, col_text())
+                    })
                 })
-
-                if a.menu == "dl-auto" && a.menu_id == id {
-                    let labels: [str; 4] = ["Off", "Next episode", "Next 3 episodes", "Next 5 episodes"]
-                    let counts: [str; 4] = ["0", "1", "3", "5"]
-                    ui.kit.menu(mut v, "auto_menu", labels, .Dark, |ix| {
-                        Msg.Action { name: "set-show-rule", id: "$id:${counts[ix]}" }
-                    })
-                }
-
-                if !overview.is_empty() {
-                    v.text("overview", overview, b_st)
-                } else if a.admin() && !wire.flag(item, "metadataProviderConfigured") {
-                    v.text("tmdb_hint", "Connect a TMDb API key in Libraries settings to fetch descriptions and posters.", m_st)
-                }
             })
         })
 
-        let next_up = a.data("nextup:$id")
-        if kind == "show" && !next_up.is_empty() && !wire.text(next_up, "id").is_empty() {
-            v.col("next_sec", ui.Box { gap: 10.0 }, |mut v| {
-                v.text("h", "Next up", sub_st)
-                draw_media_card(a, mut v, "next_card", next_up, 280.0, true, false)
-            })
-        }
+        // Main body container with page gutter
+        v.col("body", ui.Box { pad: ui.Insets.xy(gutter, 0.0), gap: 28.0 }, |mut v| {
+            v.row("hero_row", ui.Box { gap: 26.0, align: .Start }, |mut v| {
+                artwork_box_kind(mut v, "poster", art_w, art_h, poster_img, title, item_kind_icon(kind))
+                v.col("info", ui.Box { w: .Fill, gap: 12.0 }, |mut v| {
+                    // Eyebrow breadcrumb
+                    let show_id = wire.text(item, "showId")
+                    let show_title = wire.text(item, "showTitle")
+                    let season_id = wire.text(item, "seasonId")
+                    let season_num = wire.integer(item, "seasonNumber")
+                    if !show_id.is_empty() && !show_title.is_empty() {
+                        v.row("crumb", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                            btn_sm(mut v, "show_l", show_title, .Ghost, false, Msg.Nav("/show/$show_id"))
+                            if !season_id.is_empty() && season_num > 0 {
+                                draw_icon(mut v, "sep", "chevron-right", 13.0, col_faint())
+                                btn_sm(mut v, "seas_l", "Season $season_num", .Ghost, false, Msg.Nav("/season/$season_id"))
+                            }
+                        })
+                    }
 
-        let children_payload = a.data("children:$id")
-        let children = wire.elements(wire.field(children_payload, "items"))
-        if !children.is_empty() {
-            let heading = if kind == "show" { "Seasons" } else { "Episodes" }
-            let is_ep = kind == "season"
-            let cw = if is_ep { 250.0 } else { 172.0 }
-            v.col("children_sec", ui.Box { gap: 10.0 }, |mut v| {
-                v.text("h", heading, sub_st)
-                let avail_w = v.vp().w - 280.0
-                let cols_f = if avail_w > cw { avail_w / (cw + 14.0) } else { 2.0 }
-                let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 6.0 { 6u64 } else { cols_f.to_u64() }
-                let tracks: Vec<ui.GridTrack> = []
-                for _ in 0..cols { tracks.push(.Fixed { pt: cw }) }
-                v.grid("child_grid", ui.Box { gap: 14.0 }, tracks.view_of(), |mut v| {
-                    for i in 0..children.len() {
-                        draw_media_card(a, mut v, "ch_$i", children[i], cw, is_ep, false)
+                    v.text("title", title, h1_st)
+
+                    // Meta line + boxed rating + gold star score
+                    v.row("meta_row", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+                        let meta: Vec<str> = []
+                        if kind == "episode" {
+                            let sn = wire.integer(item, "seasonNumber")
+                            let en = wire.integer(item, "episodeNumber")
+                            if sn > 0 && en > 0 { meta.push("S${sn} E${en}") }
+                        }
+                        if year > 0 { meta.push("$year") }
+                        if kind == "show" {
+                            meta.push("Show")
+                            if !children.is_empty() { meta.push("${children.len()} ${if children.len() == 1 { "season" } else { "seasons" }}") }
+                        } else if kind == "season" && !children.is_empty() {
+                            meta.push("${children.len()} ${if children.len() == 1 { "episode" } else { "episodes" }}")
+                        }
+                        if runtime > 0 { meta.push("${runtime} min") }
+                        if !meta.is_empty() {
+                            v.text("meta", std.text.join(meta, " · "), m_st)
+                        }
+                        if !content_rating.is_empty() {
+                            let r_st = v.style(ui.Style {
+                                border_w: 1.0
+                                border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.22))
+                                radius: 4.0
+                                pad: ui.Insets.xy(6.0, 1.0)
+                                font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+                                color: .Some(col_text())
+                            })
+                            v.row("cr", ui.Box { style: r_st, align: .Center }, |mut v| { v.text("t", content_rating, r_st) })
+                        }
+                        if score > 0.0 {
+                            v.row("star_row", ui.Box { gap: 4.0, align: .Center }, |mut v| {
+                                draw_icon(mut v, "star", "star", 13.0, col_star())
+                                v.text("sc", std.text.fmt_f64_fixed(score, 1), b_st)
+                            })
+                        }
+                    })
+
+                    // Genres pills
+                    let genres = wire.elements(wire.field(item, "genres"))
+                    if !genres.is_empty() {
+                        v.row("genres", ui.Box { gap: 6.0 }, |mut v| {
+                            for i in 0..genres.len() {
+                                let raw_g = genres[i]
+                                let g = (raw_g.strip_prefix("\"") ?? raw_g.clone()).strip_suffix("\"") ?? raw_g.clone()
+                                status_pill(mut v, "g_$i", g, .Neutral)
+                            }
+                        })
+                    }
+
+                    // Primary & secondary actions row
+                    v.row("actions", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+                        if playable {
+                            if unavailable {
+                                status_pill(mut v, "unavail", "Unavailable", .Warn)
+                                btn_secondary_lg(mut v, "recheck", "Check again", false, Msg.Action { name: "refresh-item", id: id.clone() })
+                            } else {
+                                let play_label = if pos > 5.0 && !watched { "Resume from ${client.clock(pos.to_i64())}" } else { "Play" }
+                                btn_primary_lg(mut v, "play", play_label, false, Msg.Action { name: "play-item", id: id.clone() })
+                                if pos > 5.0 && !watched {
+                                    btn_secondary_lg(mut v, "restart", "Play from start", false, Msg.Action { name: "play-start", id: id.clone() })
+                                }
+                            }
+                        } else if kind == "show" {
+                            let nu_raw = wire.field(next_up, "item")
+                            let nu = if !nu_raw.is_empty() && nu_raw != "null" { nu_raw } else { next_up.clone() }
+                            let nid = wire.text(nu, "id")
+                            if !nid.is_empty() {
+                                let sn = wire.integer(nu, "seasonNumber")
+                                let en = wire.integer(nu, "indexNumber")
+                                if en <= 0 { en = wire.integer(nu, "episodeNumber") }
+                                let npos = client.real(nu, "resumePositionSeconds")
+                                if npos <= 0.0 { npos = client.real(wire.field(nu, "watchState"), "positionSeconds") }
+                                let lbl = if sn > 0 && en > 0 && npos > 5.0 { "Resume S${sn} E${en}" }
+                                    else if sn > 0 && en > 0 { "Play S${sn} E${en}" }
+                                    else { "Play" }
+                                btn_primary_lg(mut v, "play_show", lbl, false, Msg.Action { name: "play-card", id: nid })
+                            }
+                        } else if kind == "season" {
+                            let target = first_playable_episode(children)
+                            let tid = wire.text(target, "id")
+                            if !tid.is_empty() {
+                                let sn = wire.integer(target, "seasonNumber")
+                                let en = wire.integer(target, "indexNumber")
+                                if en <= 0 { en = wire.integer(target, "episodeNumber") }
+                                let tpos = client.real(target, "resumePositionSeconds")
+                                if tpos <= 0.0 { tpos = client.real(wire.field(target, "watchState"), "positionSeconds") }
+                                let lbl = if sn > 0 && en > 0 && tpos > 5.0 { "Resume S${sn} E${en}" } else { "Play" }
+                                btn_primary_lg(mut v, "play_season", lbl, false, Msg.Action { name: "play-card", id: tid })
+                            }
+                        }
+
+                        if kind == "movie" || kind == "episode" || kind == "season" {
+                            btn_secondary_lg(mut v, "watched", if watched { "Watched" } else { "Mark as watched" }, false,
+                                Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
+                        }
+                        if a.desktop && !a.offline && (playable || kind == "season") {
+                            btn_secondary_lg(mut v, "dl", if kind == "season" { "Download season" } else { "Download" }, false,
+                                Msg.Action { name: "download-item", id: id.clone() })
+                        }
+                        if a.desktop && !a.offline && kind == "show" {
+                            btn_secondary_lg(mut v, "auto_dl", "Auto-download", false, Msg.OpenMenu { name: "dl-auto", id: id.clone() })
+                        }
+                        let has_item_menu = (a.admin() && !a.offline && (kind == "movie" || kind == "show")) || (hidden_cw && a.has("continueWatchingVisibility"))
+                        if has_item_menu {
+                            let more_st = v.style(ui.Style {
+                                bg: .Some(col_control_btn())
+                                hover_bg: .Some(col_control_btn_hover())
+                                border_w: 1.0
+                                border: .Some(col_border_control())
+                                radius: 8.0
+                            })
+                            v.row("item_more", ui.Box { style: more_st, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }, |mut v| {
+                                v.on_click(Msg.OpenMenu { name: "item-more", id: id.clone() })
+                                draw_icon(mut v, "ic", "more", 16.0, col_text())
+                            })
+                        }
+                    })
+
+                    // Context menu for ItemMenu (`...`)
+                    if a.menu == "item-more" && a.menu_id == id {
+                        let pop_st = v.style(ui.Style {
+                            overlay: true
+                            blocks_input: true
+                            bg: .Some(col_raised())
+                            border_w: 1.0
+                            border: .Some(col_border_strong())
+                            radius: 10.0
+                            pad: ui.Insets.all(4.0)
+                            shadow_blur: 28.0
+                            shadow_dy: 12.0
+                            shadow_alpha: 0.50
+                        })
+                        let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
+                        v.col("more_menu", ui.Box { style: pop_st, w: .Fixed { pt: 220.0 }, gap: 2.0 }, |mut v| {
+                            if hidden_cw && a.has("continueWatchingVisibility") {
+                                v.row("restore", ui.Box { style: row_st, w: .Fill }, |mut v| {
+                                    v.on_click(Msg.Action { name: "undo-cw", id: id.clone() })
+                                    v.text("t", "Restore to Continue watching", st_body(mut v))
+                                })
+                            }
+                            if a.admin() && !a.offline && (kind == "movie" || kind == "show") {
+                                v.row("cfg", ui.Box { style: row_st, w: .Fill }, |mut v| {
+                                    v.on_click(Msg.Action { name: "open-match", id: id.clone() })
+                                    v.text("t", if kind == "show" { "Show settings" } else { "Movie settings" }, st_body(mut v))
+                                })
+                            }
+                        })
+                    }
+
+                    if a.menu == "dl-auto" && a.menu_id == id {
+                        let labels: [str; 4] = ["Off", "Next episode", "Next 3 episodes", "Next 5 episodes"]
+                        let counts: [str; 4] = ["0", "1", "3", "5"]
+                        let pop_st = v.style(ui.Style {
+                            overlay: true
+                            blocks_input: true
+                            bg: .Some(col_raised())
+                            border_w: 1.0
+                            border: .Some(col_border_strong())
+                            radius: 10.0
+                            pad: ui.Insets.all(4.0)
+                        })
+                        let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(10.0, 7.0) })
+                        v.col("auto_menu", ui.Box { style: pop_st, w: .Fixed { pt: 190.0 }, gap: 2.0 }, |mut v| {
+                            for i in 0..labels.len() {
+                                v.row_ix(i, ui.Box { style: row_st, w: .Fill }, |mut v| {
+                                    v.on_click(Msg.Action { name: "set-show-rule", id: "$id:${counts[i]}" })
+                                    v.text("t", labels[i], st_body(mut v))
+                                })
+                            }
+                        })
                     }
                 })
             })
-        }
+
+            // Overview + Facts
+            let released = wire.text(item, "releaseDate")
+            let studios = wire.elements(wire.field(item, "studios"))
+            let has_facts = !released.is_empty() || !studios.is_empty()
+            v.row("info_sec", ui.Box { gap: 32.0, align: .Start }, |mut v| {
+                v.col("ov_col", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
+                    if !overview.is_empty() {
+                        v.text("overview", overview, ov_st)
+                    } else if a.admin() && !wire.flag(item, "metadataProviderConfigured") {
+                        v.text("tmdb_hint", "Connect a TMDb API key in Libraries settings to fetch descriptions and posters.", m_st)
+                    }
+                })
+                if has_facts {
+                    v.col("facts", ui.Box { w: .Fixed { pt: 220.0 }, gap: 10.0 }, |mut v| {
+                        if !released.is_empty() {
+                            v.col("rel", ui.Box { gap: 2.0 }, |mut v| {
+                                v.text("k", "Released", f_st)
+                                v.text("v", released, st_body(mut v))
+                            })
+                        }
+                        if !studios.is_empty() {
+                            let clean_s: Vec<str> = []
+                            for s in studios {
+                                clean_s.push((s.strip_prefix("\"") ?? s.clone()).strip_suffix("\"") ?? s.clone())
+                            }
+                            v.col("st", ui.Box { gap: 2.0 }, |mut v| {
+                                v.text("k", if clean_s.len() == 1 { "Studio" } else { "Studios" }, f_st)
+                                v.text("v", std.text.join(clean_s, ", "), st_body(mut v))
+                            })
+                        }
+                    })
+                }
+            })
+
+            // Next up (Show)
+            if kind == "show" && !next_up.is_empty() && !wire.text(next_up, "id").is_empty() {
+                v.col("next_sec", ui.Box { gap: 14.0 }, |mut v| {
+                    v.text("h", "Next up", h2_st)
+                    draw_media_card(a, mut v, "next_card", next_up, 288.0, true, false, "", remaining_label(next_up))
+                })
+            }
+
+            // Children: Seasons (148px portrait) or Episodes (240px 16:9)
+            if !children.is_empty() {
+                let heading = if kind == "show" { "Seasons" } else { "Episodes" }
+                let is_ep = kind == "season" || wire.text(children[0], "kind") == "episode"
+                let cw: f32 = if is_ep { 248.0 } else { 148.0 }
+                v.col("children_sec", ui.Box { gap: 14.0 }, |mut v| {
+                    v.text("h", heading, h2_st)
+                    let avail_w = v.vp().w - 300.0
+                    let cols_f = if avail_w > cw { (avail_w + 18.0) / (cw + 18.0) } else { 2.0 }
+                    let cols = if cols_f < 1.0 { 1u64 } else if cols_f > 7.0 { 7u64 } else { cols_f.to_u64() }
+                    let tracks: Vec<ui.GridTrack> = []
+                    for _ in 0..cols { tracks.push(.Fixed { pt: cw }) }
+                    v.grid("child_grid", ui.Box { gap: 18.0 }, tracks.view_of(), |mut v| {
+                        for i in 0..children.len() {
+                            let ch = children[i]
+                            let csub = if is_ep {
+                                let sn = wire.integer(ch, "seasonNumber")
+                                let en = wire.integer(ch, "episodeNumber")
+                                let rm = wire.integer(ch, "runtimeMinutes")
+                                if sn > 0 && en > 0 && rm > 0 { "S${sn} E${en} · ${rm} min" }
+                                else if sn > 0 && en > 0 { "S${sn} E${en}" }
+                                else { "" }
+                            } else { "" }
+                            draw_media_card(a, mut v, "ch_$i", ch, cw, is_ep, false, csub, "")
+                        }
+                    })
+                    if !children_next.is_empty() {
+                        v.row("ch_more", ui.Box { justify: .Center }, |mut v| {
+                            btn_secondary(mut v, "load_more_ch", "Load more", a.waiting("more-children", id), Msg.Action { name: "load-more-children", id: "$id:$children_next" })
+                        })
+                    }
+                })
+            }
+        })
     })
 }
 
@@ -170,44 +416,74 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
     defer close_modal(mut v, move mg)
     let item = a.data("item:${m.item_id}")
     if !wire.flag(item, "metadataProviderConfigured") {
-        empty_state(mut v, "no_tmdb", "TMDb not configured", "Add a TMDb API key in Admin → Libraries to match metadata.",
+        empty_state(mut v, "no_tmdb", "TMDb is not set up", "Add a TMDb API key in Libraries to match metadata.",
             "Open Libraries", Msg.Nav("/admin"))
         return
     }
     if m.kind == "show" {
         let labels: [str; 2] = ["TMDb match", "Episode order"]
         let active = if m.tab == "order" { 1u64 } else { 0u64 }
-        ui.kit.tabs(mut v, "match_tabs", labels, active, .Underline, .Dark, |ix| {
+        lumen_segmented(mut v, "match_tabs", labels, active, |ix| {
             Msg.Action { name: "match-tab", id: if ix == 1u64 { "order" } else { "match" } }
         })
     }
     alert_banner(mut v, "err", m.error)
     info_banner(mut v, "scan", m.scan_status)
+    let b_st = st_bold(mut v)
+    let m_st = st_muted(mut v)
+    let f_st = st_faint(mut v)
     if m.tab == "order" {
         let groups = wire.elements(wire.field(m.orders_json, "groups"))
-        let b_st = st_bold(mut v)
-        let m_st = st_muted(mut v)
-        let row_st = v.style(ui.Style { bg: .Some(col_raised()), border_w: 1.0, border: .Some(col_border()), radius: 8.0, pad: ui.Insets.all(10.0) })
-        v.row("def_row", ui.Box { style: row_st, align: .Center }, |mut v| {
-            v.on_click(Msg.Action { name: "pick-order", id: "" })
-            v.text("n", "Default order", b_st)
-            v.space()
-            if m.selected_order.is_empty() { status_pill(mut v, "sel", "Selected", .Accent) }
-        })
-        for i in 0..groups.len() {
-            let g = groups[i]
-            let gid = wire.text(g, "id")
-            let name = wire.text(g, "name")
-            let desc = wire.text(g, "description")
-            v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 8.0 }, |mut v| {
-                v.on_click(Msg.Action { name: "pick-order", id: gid.clone() })
-                v.col("t", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                    v.text("n", name, b_st)
-                    if !desc.is_empty() { v.text("d", desc, m_st) }
-                })
-                if m.selected_order == gid { status_pill(mut v, "sel", "Selected", .Accent) }
+        v.scroll("ord_scroll", ui.Box { max_h: 340.0, gap: 8.0 }, |mut v| {
+            let def_sel = m.selected_order.is_empty()
+            let def_st = v.style(ui.Style {
+                bg: .Some(if def_sel { col_accent_soft() } else { col_control() })
+                hover_bg: .Some(col_hover())
+                border_w: 1.0
+                border: .Some(if def_sel { col_accent_ring() } else { col_border() })
+                radius: 10.0
+                pad: ui.Insets.all(12.0)
             })
-        }
+            v.row("def_row", ui.Box { style: def_st, align: .Center, gap: 10.0 }, |mut v| {
+                v.on_click(Msg.Action { name: "pick-order", id: "" })
+                v.col("t", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                    v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                        v.text("n", "Default order", b_st)
+                        if m.current_order.is_empty() { status_pill(mut v, "cur", "Current", .Accent) }
+                    })
+                    v.text("d", "Standard aired season and episode numbering.", f_st)
+                })
+                if def_sel { draw_icon(mut v, "chk", "check", 15.0, col_accent()) }
+            })
+            for i in 0..groups.len() {
+                let g = groups[i]
+                let gid = wire.text(g, "id")
+                let name = wire.text(g, "name")
+                let desc = wire.text(g, "description")
+                let sel = m.selected_order == gid
+                let cur = m.current_order == gid
+                let row_st = v.style(ui.Style {
+                    bg: .Some(if sel { col_accent_soft() } else { col_control() })
+                    hover_bg: .Some(col_hover())
+                    border_w: 1.0
+                    border: .Some(if sel { col_accent_ring() } else { col_border() })
+                    radius: 10.0
+                    pad: ui.Insets.all(12.0)
+                })
+                v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 10.0 }, |mut v| {
+                    v.on_click(Msg.Action { name: "pick-order", id: gid.clone() })
+                    v.col("t", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                        v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                            v.text("n", name, b_st)
+                            if cur { status_pill(mut v, "cur", "Current", .Accent) }
+                        })
+                        if !desc.is_empty() { v.text("d", desc, f_st) }
+                    })
+                    if sel { draw_icon(mut v, "chk", "check", 15.0, col_accent()) }
+                })
+            }
+        })
+        lumen_divider(mut v, "fdiv")
         v.row("acts", ui.Box { gap: 8.0, justify: .End }, |mut v| {
             btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
             btn_primary(mut v, "save", "Save order", m.loading, Msg.Action { name: "save-order", id: "" })
@@ -219,27 +495,46 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
             })
             btn_secondary(mut v, "go", "Search", m.loading, Msg.SubmitForm("match"))
         })
-        let results = wire.elements(wire.field(m.results_json, "results"))
-        let b_st = st_bold(mut v)
-        let m_st = st_muted(mut v)
-        let row_st = v.style(ui.Style { bg: .Some(col_raised()), border_w: 1.0, border: .Some(col_border()), radius: 8.0, pad: ui.Insets.all(10.0) })
-        v.scroll("res_scroll", ui.Box { max_h: 260.0, gap: 6.0 }, |mut v| {
+        let cands = wire.elements(wire.field(m.results_json, "candidates"))
+        let results = if !cands.is_empty() { cands } else { wire.elements(wire.field(m.results_json, "results")) }
+        v.scroll("res_scroll", ui.Box { max_h: 320.0, gap: 8.0 }, |mut v| {
             for i in 0..results.len() {
                 let r = results[i]
                 let tid = wire.text(r, "tmdbId")
+                if tid.is_empty() {
+                    let ti = wire.integer(r, "tmdbId")
+                    if ti > 0 { tid = "$ti" }
+                }
                 if tid.is_empty() { tid = "${wire.integer(r, "id")}" }
                 let name = wire.text(r, "title")
                 let yr = wire.integer(r, "year")
-                v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 8.0 }, |mut v| {
+                let ov = wire.text(r, "overview")
+                let sel = m.selected_id == tid
+                let cur = m.current_tmdb_id == tid && !tid.is_empty()
+                let row_st = v.style(ui.Style {
+                    bg: .Some(if sel { col_accent_soft() } else { col_control() })
+                    hover_bg: .Some(col_hover())
+                    border_w: 1.0
+                    border: .Some(if sel { col_accent_ring() } else { col_border() })
+                    radius: 10.0
+                    pad: ui.Insets.all(10.0)
+                })
+                v.row_ix(i, ui.Box { style: row_st, align: .Center, gap: 12.0 }, |mut v| {
                     v.on_click(Msg.Action { name: "pick-match", id: tid.clone() })
-                    v.col("t", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                        v.text("n", if yr > 0 { "$name ($yr)" } else { name }, b_st)
-                        v.text("id", "TMDb #$tid", m_st)
+                    v.col("t", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+                        v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                            v.text("n", name, b_st)
+                            if yr > 0 { v.text("y", "$yr", m_st) }
+                            if cur { status_pill(mut v, "cur", "Current", .Accent) }
+                        })
+                        v.text("id", "TMDb $tid", f_st)
+                        if !ov.is_empty() { v.text("ov", ov, m_st) }
                     })
-                    if m.selected_id == tid { status_pill(mut v, "sel", "Selected", .Accent) }
+                    if sel { draw_icon(mut v, "chk", "check", 15.0, col_accent()) }
                 })
             }
         })
+        lumen_divider(mut v, "fdiv")
         v.row("acts", ui.Box { gap: 8.0, justify: .End }, |mut v| {
             btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
             btn_primary(mut v, "use", "Use this match", m.loading || m.selected_id.is_empty(), Msg.Action { name: "apply-match", id: "" })
@@ -251,6 +546,12 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
     match name {
         "refresh-item" => {
             a.force_get("item:$id", "/items/$id")
+            true
+        }
+        "load-more-children" => {
+            if (try id.split_once(":")) is .Ok(pair) {
+                let _ = a.send("more-children", pair.before.clone(), "GET", "/items/${pair.before}/children?limit=100&cursor=${wire.component(pair.after)}", "", false)
+            }
             true
         }
         "play-item" => {
@@ -266,11 +567,11 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
             true
         }
         "mark-watched" => {
-            let _ = a.send("watch-state", id.clone(), "PUT", "/items/$id/watch-state", "{\"positionSeconds\":0,\"completed\":true}", false)
+            let _ = a.send("watch-state", "$id:1", "PUT", "/items/$id/watch-state", "{\"positionSeconds\":0,\"completed\":true}", false)
             true
         }
         "mark-unwatched" => {
-            let _ = a.send("watch-state", id.clone(), "PUT", "/items/$id/watch-state", "{\"positionSeconds\":0,\"completed\":false}", false)
+            let _ = a.send("watch-state", "$id:0", "PUT", "/items/$id/watch-state", "{\"positionSeconds\":0,\"completed\":false}", false)
             true
         }
         "download-item" => {
@@ -288,6 +589,7 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
             true
         }
         "open-match" => {
+            a.close_menus()
             let item = a.data("item:$id")
             let title = wire.text(item, "title")
             a.match_state = MatchState { item_id: id.clone(), kind: wire.text(item, "kind"), query: title.clone() }
@@ -313,18 +615,33 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
             a.match_state.selected_order = id.clone()
             true
         }
+        "match-retry-orders" => {
+            let iid = a.match_state.item_id.clone()
+            a.match_state.loading = true
+            a.match_state.error = ""
+            let _ = a.send("match", "orders", "GET", "/items/$iid/episode-order", "", false)
+            true
+        }
         "apply-match" => {
             let iid = a.match_state.item_id.clone()
             let tid = a.match_state.selected_id.clone()
             a.match_state.loading = true
-            let _ = a.send("match", "apply", "PUT", "/items/$iid/match", "{\"tmdbId\":$tid}", false)
+            a.match_state.error = ""
+            let _ = a.send("match", "apply", "PUT", "/items/$iid/match", "{\"tmdbId\":${wire.quote(tid)}}", false)
             true
         }
         "save-order" => {
             let iid = a.match_state.item_id.clone()
             let ord = if a.match_state.selected_order.is_empty() { "null" } else { wire.quote(a.match_state.selected_order) }
+            let tsid = a.match_state.tmdb_series_id.clone()
+            let body = if !tsid.is_empty() {
+                "{\"tmdbSeriesId\":${wire.quote(tsid)},\"groupId\":$ord}"
+            } else {
+                "{\"groupId\":$ord}"
+            }
             a.match_state.loading = true
-            let _ = a.send("match", "save-order", "PUT", "/items/$iid/episode-order", "{\"episodeGroupId\":$ord}", false)
+            a.match_state.error = ""
+            let _ = a.send("match", "save-order", "PUT", "/items/$iid/episode-order", body, false)
             true
         }
         _ => false

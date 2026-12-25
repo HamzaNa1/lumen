@@ -16,18 +16,19 @@ priv struct BridgeTarget {
     local_file: str = ""
 }
 
-priv const BRIDGE_LOCK_PTR: u64 = 0u64
-
 @c_fn("lumen_bridge_handler")
 pub fn bridge_handler(conn: u64, data: u64) -> i32 {
     provide { net.Http, std.sys.Host, std.Unsafe } {
         if data == 0u64 { return 500 }
+        let ctx = net.Http.context(conn)
+        net.Http.lock(ctx)
         let target = std.hot.box_take<BridgeTarget>(data)
         let secret = target.secret.clone()
         let up_url = target.upstream_url.clone()
         let up_pin = target.upstream_pin.clone()
         let local_f = target.local_file.clone()
         std.hot.box_put<BridgeTarget>(data, move target)
+        net.Http.unlock(ctx)
 
         let req = match try net.request(conn) {
             .Ok(r) => r
@@ -80,7 +81,7 @@ priv extern service BridgeC {
 }
 
 pub fn open_bridge() -> (BridgeState, u64) needs { net.Http, BridgeC } {
-    let box = std.hot.box_new(BridgeTarget {})
+    let box = std.hot.box_new_shared(BridgeTarget {})
     match try net.listen("127.0.0.1:0", box, BridgeC.handler().raw(), "", net.Timeouts { active_ms: 40000, idle_seconds: 10 }) {
         .Ok(ctx) => {
             let p = net.port(ctx, false)
@@ -93,19 +94,21 @@ pub fn open_bridge() -> (BridgeState, u64) needs { net.Http, BridgeC } {
     }
 }
 
-pub fn set_bridge_stream(mut b: BridgeState, box: u64, upstream_url: str, upstream_pin: str, local_file: str) -> str needs { db.Native } {
-    if b.port <= 0 || box == 0u64 { return upstream_url.clone() }
+pub fn set_bridge_stream(mut b: BridgeState, box: u64, upstream_url: str, upstream_pin: str, local_file: str) -> str needs { net.Http, db.Native } {
+    if b.port <= 0 || box == 0u64 || b.ctx == 0u64 { return upstream_url.clone() }
     let secret = try { db.token()? } catch { wire.Error { .. } => "lumen-stream" }
     b.secret = secret.clone()
     b.upstream_url = upstream_url.clone()
     b.upstream_pin = upstream_pin.clone()
     b.local_file = local_file.clone()
+    net.Http.lock(b.ctx)
     let target = std.hot.box_take<BridgeTarget>(box)
     target.secret = secret.clone()
     target.upstream_url = upstream_url.clone()
     target.upstream_pin = upstream_pin.clone()
     target.local_file = local_file.clone()
     std.hot.box_put<BridgeTarget>(box, move target)
+    net.Http.unlock(b.ctx)
     "http://127.0.0.1:${b.port}/$secret/file"
 }
 
@@ -113,6 +116,78 @@ pub fn close_bridge(mut b: BridgeState, box: u64) needs { net.Http } {
     if b.ctx != 0u64 { net.Http.stop(b.ctx); b.ctx = 0u64 }
     if box != 0u64 { std.hot.box_drop<BridgeTarget>(box) }
     b.port = 0
+}
+
+pub fn download_file_path(p: Profile, did: str) -> str {
+    std.path.join(p.path("downloads/files"), "$did.bin")
+}
+
+pub fn find_downloaded_file(p: Profile, item_id: str) -> str needs { std.sys.Fs } {
+    for entry in wire.elements(wire.field(p.downloads_json, "downloads")) {
+        if wire.text(entry, "itemId") == item_id && wire.text(entry, "status") == "completed" {
+            let did = wire.text(entry, "id")
+            let path = download_file_path(p, did)
+            if host.file(path) { return path }
+        }
+    }
+    ""
+}
+
+priv fn sum_dir_bytes(dir: str) -> i64 needs { std.sys.Fs } {
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(es) => es
+        .Err(_) => return 0
+    }
+    let total = 0
+    for e in entries {
+        let p = std.path.join(dir, e.name)
+        if (try std.sys.Fs.read(p)) is .Ok(b) {
+            total += b.len().to_i64()
+        }
+    }
+    total
+}
+
+priv fn fetch_download_to_disk(
+    p: Profile,
+    conn: ActiveConnection,
+    did: str,
+    stream_path: str,
+    grant_token: str,
+) -> (bool, i64, str) needs { net.Http, db.Native, std.sys.Fs } {
+    if stream_path.is_empty() || grant_token.is_empty() || conn.origin.is_empty() {
+        return (false, 0, "Missing download stream information.")
+    }
+    let url = "${conn.origin}$stream_path?grant=${wire.component(grant_token)}"
+    let pin = if url.starts_with("https://") { pin_for(conn.certificate) } else { "" }
+    let reply = match try net.fetch(net.Fetch {
+        url
+        method: "GET"
+        timeout: 60000u64
+        connect_timeout: 5000u64
+        limit: 536870912u64
+        pin
+    }) {
+        .Ok(r) => r
+        .Err(_) => return (false, 0, "Network error while downloading.")
+    }
+    if reply.status < 200 || reply.status >= 300 {
+        return (false, 0, "Server returned HTTP ${reply.status}.")
+    }
+    let bytes = std.bytes.Bytes.into_vec(move reply.bytes)
+    let len = bytes.len().to_i64()
+    let dest = download_file_path(p, did)
+    let _ = try std.sys.Fs.make_dir_all(p.path("downloads/files"))
+    match try std.sys.Fs.write_atomic(dest, bytes.view_of()) {
+        .Ok(_) => (true, len, "")
+        .Err(_) => (false, 0, "Could not write download file to disk.")
+    }
+}
+
+priv fn revoke_download_grant(conn: ActiveConnection, entry: str) needs { net.Http, db.Native } {
+    let gid = wire.text(entry, "grantId")
+    if gid.is_empty() || conn.origin.is_empty() || conn.token.is_empty() { return }
+    let _ = api_fetch(conn.origin, "DELETE", "/downloads/grants/$gid", "", conn.token, conn.certificate, 4000u64)
 }
 
 pub fn handle_downloads_command(
@@ -131,6 +206,27 @@ pub fn handle_downloads_command(
                 let _ = p.save_downloads(state.clone())
             }
         }
+        "showRule" => {
+            let sid = wire.text(payload, "showId")
+            let shows = wire.elements(wire.field(state, "shows"))
+            let next_shows: Vec<str> = []
+            for sh in shows {
+                if wire.text(sh, "showId") != sid { next_shows.push(sh.clone()) }
+            }
+            if wire.field(payload, "episodes") != "null" {
+                next_shows.push(payload.clone())
+            }
+            state = wire.overlay(state, "{\"shows\":[${std.text.join(next_shows,",")}]}")
+            let _ = p.save_downloads(state.clone())
+        }
+        "clearCache" => {
+            let cache_dir = p.path("cache")
+            if (try std.sys.Fs.list(cache_dir)) is .Ok(entries) {
+                for e in entries {
+                    let _ = try host.remove_file(std.path.join(cache_dir, e.name))
+                }
+            }
+        }
         "add" => {
             if !conn.origin.is_empty() && !conn.token.is_empty() {
                 for raw_id in wire.elements(wire.field(payload, "itemIds")) {
@@ -142,8 +238,16 @@ pub fn handle_downloads_command(
                         let item_r = api_fetch(conn.origin, "GET", "/items/$iid", "", conn.token, conn.certificate, 8000u64)
                         let item_json = if item_r.status == 200 { item_r.body } else { "{\"id\":${wire.quote(iid)},\"title\":\"Download\"}" }
                         let now = (std.sys.Clock.now() / 1000000u64).to_i64()
+                        let grant_id = wire.text(r.body, "grantId")
+                        let grant_token = wire.text(r.body, "grantToken")
+                        let stream_path = wire.text(r.body, "streamPath")
+                        let expected_size = wire.integer(r.body, "sizeBytes")
+                        let (ok_dl, got_bytes, err_reason) = fetch_download_to_disk(p, conn, did.clone(), stream_path.clone(), grant_token.clone())
+                        let final_status = if ok_dl { "completed" } else { "failed" }
+                        let final_size = if expected_size > 0 { expected_size } else { got_bytes }
+                        let reason_json = if err_reason.is_empty() { "null" } else { wire.quote(err_reason) }
                         let entry = """
-                        {"id":${wire.quote(did)},"connectionId":${wire.quote(conn.id)},"serverId":${wire.quote(wire.text(conn.identity, "serverId"))},"itemId":${wire.quote(iid)},"item":$item_json,"status":"queued","reason":null,"keep":false,"createdAtMs":$now,"downloadedBytes":0,"sizeBytes":${wire.integer(r.body, "sizeBytes")}}
+                        {"id":${wire.quote(did)},"grantId":${wire.quote(grant_id)},"grantToken":${wire.quote(grant_token)},"streamPath":${wire.quote(stream_path)},"connectionId":${wire.quote(conn.id)},"serverId":${wire.quote(wire.text(conn.identity, "serverId"))},"itemId":${wire.quote(iid)},"item":$item_json,"status":${wire.quote(final_status)},"reason":$reason_json,"keep":false,"createdAtMs":$now,"downloadedBytes":$got_bytes,"sizeBytes":$final_size}
                         """
                         let list = wire.elements(wire.field(state, "downloads"))
                         list.push(entry)
@@ -161,10 +265,22 @@ pub fn handle_downloads_command(
                     next_list.push(entry.clone())
                     continue
                 }
-                if action == "remove" { continue }
-                if action == "pause" { next_list.push(wire.overlay(entry, "{\"status\":\"paused\",\"pausedByUser\":true}")) }
-                else if action == "resume" { next_list.push(wire.overlay(entry, "{\"status\":\"queued\",\"pausedByUser\":false}")) }
-                else if action == "keep" { next_list.push(wire.overlay(entry, "{\"keep\":${wire.flag(payload, "keep")}}")) }
+                if action == "remove" {
+                    revoke_download_grant(conn, entry)
+                    let f = download_file_path(p, target_id)
+                    if host.exists(f) { let _ = try host.remove_file(f) }
+                    continue
+                }
+                if action == "pause" {
+                    next_list.push(wire.overlay(entry, "{\"status\":\"paused\",\"pausedByUser\":true}"))
+                } else if action == "resume" {
+                    let (ok_dl, got_bytes, err_reason) = fetch_download_to_disk(p, conn, target_id, wire.text(entry, "streamPath"), wire.text(entry, "grantToken"))
+                    let st = if ok_dl { "completed" } else { "failed" }
+                    let rj = if err_reason.is_empty() { "null" } else { wire.quote(err_reason) }
+                    next_list.push(wire.overlay(entry, "{\"status\":${wire.quote(st)},\"reason\":$rj,\"downloadedBytes\":$got_bytes,\"pausedByUser\":false}"))
+                } else if action == "keep" {
+                    next_list.push(wire.overlay(entry, "{\"keep\":${wire.flag(payload, "keep")}}"))
+                }
             }
             state = wire.overlay(state, "{\"downloads\":[${std.text.join(next_list,",")}]}")
             let _ = p.save_downloads(state.clone())
@@ -172,11 +288,14 @@ pub fn handle_downloads_command(
         "removeAll" => {
             let watched_only = wire.flag(payload, "watchedOnly")
             let next_list: Vec<str> = []
-            if watched_only {
-                for entry in wire.elements(wire.field(state, "downloads")) {
-                    if wire.field(entry, "watchedAtMs") == "null" || wire.flag(entry, "keep") {
-                        next_list.push(entry.clone())
-                    }
+            for entry in wire.elements(wire.field(state, "downloads")) {
+                let keep_it = watched_only && (wire.field(entry, "watchedAtMs") == "null" || wire.flag(entry, "keep"))
+                if keep_it {
+                    next_list.push(entry.clone())
+                } else {
+                    revoke_download_grant(conn, entry)
+                    let f = download_file_path(p, wire.text(entry, "id"))
+                    if host.exists(f) { let _ = try host.remove_file(f) }
                 }
             }
             state = wire.overlay(state, "{\"downloads\":[${std.text.join(next_list,",")}]}")
@@ -184,6 +303,8 @@ pub fn handle_downloads_command(
         }
         _ => {}
     }
-    let storage = "{\"downloadsBytes\":0,\"cacheBytes\":0,\"freeBytes\":10737418240,\"totalBytes\":107374182400}"
+    let dl_bytes = sum_dir_bytes(p.path("downloads/files"))
+    let cache_bytes = sum_dir_bytes(p.path("cache"))
+    let storage = "{\"downloadsBytes\":$dl_bytes,\"cacheBytes\":$cache_bytes,\"freeBytes\":10737418240,\"totalBytes\":107374182400}"
     wire.overlay(state, "{\"storage\":$storage}")
 }
