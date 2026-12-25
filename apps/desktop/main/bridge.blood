@@ -91,13 +91,18 @@ pub fn bridge_handler(conn: u64, data: u64) -> i32 {
             .Ok(r) => r
             .Err(_) => return (net.Response { status: 502, body: "Upstream error" }).send(req)
         }
-        let resp_headers: Vec<(str, str)> = []
-        for h in ["content-type", "content-range", "accept-ranges", "content-length"] {
-            let val = reply.header(h)
-            if !val.is_empty() { resp_headers.push((h.clone(), val)) }
+        let mime = reply.header("content-type")
+        if mime.is_empty() { mime = "application/octet-stream" }
+        let content_range = reply.header("content-range")
+        let accept_ranges = reply.header("accept-ranges")
+        let head_len = std.num.parse_u64(reply.header("content-length")) ?? 0u64
+        let out = net.Response { status: reply.status, mime, bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
+        if !content_range.is_empty() { out.add("content-range", content_range) }
+        if !accept_ranges.is_empty() { out.add("accept-ranges", accept_ranges) }
+        if req.method == "HEAD" {
+            let _ = out.head(req, head_len)
+            return out.status
         }
-        let out = net.Response { status: reply.status, bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
-        for pair in resp_headers { out.add(pair.0, pair.1) }
         out.send(req)
     }
 }
@@ -334,4 +339,12 @@ pub fn handle_downloads_command(
     let cache_bytes = sum_dir_bytes(p.path("cache"))
     let storage = "{\"downloadsBytes\":$dl_bytes,\"cacheBytes\":$cache_bytes,\"freeBytes\":10737418240,\"totalBytes\":107374182400}"
     wire.overlay(state, "{\"storage\":$storage}")
+}
+
+test "desktop.cap_bridge_range" {
+    assert cap_bridge_range("bytes=0-") == "bytes=0-2097151"
+    assert cap_bridge_range("bytes=1048576-") == "bytes=1048576-3145727"
+    assert cap_bridge_range("bytes=0-65535") == "bytes=0-65535"
+    assert cap_bridge_range("bytes=0-104857599") == "bytes=0-2097151"
+    assert cap_bridge_range("bytes=-4096") == "bytes=-4096"
 }

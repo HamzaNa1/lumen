@@ -27,6 +27,8 @@ priv extern service MpvCall {
     @indirect fn update(fp: u64, ctx: u64) -> u64
     @indirect fn render(fp: u64, ctx: u64, @ptr params: [u64]) -> i32
     @indirect fn free_ctx(fp: u64, ctx: u64)
+    @indirect fn wait_event(fp: u64, mpv: u64, timeout: f64) -> u64
+    @indirect fn error_string(fp: u64, code: i32) -> Option<std.ffi.CStr>
 }
 
 pub struct MpvApi {
@@ -42,6 +44,8 @@ pub struct MpvApi {
     update: u64 = 0u64
     render: u64 = 0u64
     free_ctx: u64 = 0u64
+    wait_event: u64 = 0u64
+    error_string: u64 = 0u64
 }
 
 pub struct NativePlayer {
@@ -79,30 +83,59 @@ pub struct NativePlayer {
     frame_buf: Vec<u8> = []
     video_slot: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
     video_image: ui.ImageId = ui.ImageId.none()
+    last_error: str = ""
 }
 
-priv fn load_mpv_windows() -> MpvApi needs { WinLib } {
+priv fn try_win_load_u16(w: Vec<u16>, abs: bool) -> u64 needs { WinLib } {
+    if w.is_empty() { return 0u64 }
+    if abs {
+        let lib = WinLib.load(w, 0u64, 0x1100u32)
+        if lib != 0u64 { return lib }
+        let lib2 = WinLib.load(w, 0u64, 0x00000008u32)
+        if lib2 != 0u64 { return lib2 }
+    }
+    WinLib.load(w, 0u64, 0u32)
+}
+
+priv fn try_win_load(path: str, abs: bool) -> u64 needs { WinLib } {
+    if path.is_empty() { return 0u64 }
+    try_win_load_u16(std.sys.utf8_to_utf16_nul(path), abs)
+}
+
+priv fn load_mpv_windows() -> MpvApi needs { WinLib, std.sys.Env, std.sys.Fs } {
     let lib = 0u64
-    let buf: Vec<u16> = []
-    for _ in 0..4096 { buf.push(0u16) }
-    let n = WinLib.module_path(0u64, mut buf, 4096u32).to_u64()
-    if n > 0u64 && n < 4096u64 {
-        let cut = n
-        while cut > 0u64 && buf[cut - 1u64] != 92u16 && buf[cut - 1u64] != 47u16 { cut -= 1u64 }
-        if cut > 0u64 {
-            while buf.len() > cut { let _ = buf.pop() ?? 0u16 }
-            for ch in std.sys.utf8_to_utf16_nul("libmpv-2.dll") { buf.push(ch) }
-            lib = WinLib.load(buf, 0u64, 0x1100u32)
+    let env_dll = host.env("LUMEN_MPV_DLL")
+    if !env_dll.is_empty() { lib = try_win_load(env_dll, true) }
+    if lib == 0u64 {
+        let buf: Vec<u16> = []
+        for _ in 0..4096 { buf.push(0u16) }
+        let n = WinLib.module_path(0u64, mut buf, 4096u32).to_u64()
+        if n > 0u64 && n < 4096u64 {
+            let cut = n
+            while cut > 0u64 && buf[cut - 1u64] != 92u16 && buf[cut - 1u64] != 47u16 { cut -= 1u64 }
+            if cut > 0u64 {
+                for rel in [
+                    "libmpv-2.dll",
+                    "resources\\native\\libmpv-2.dll",
+                    "..\\apps\\desktop\\resources\\native\\libmpv-2.dll",
+                    "mpv-2.dll",
+                ] {
+                    let cand: Vec<u16> = []
+                    for i in 0..cut { cand.push(buf[i]) }
+                    for ch in std.sys.utf8_to_utf16_nul(rel) { cand.push(ch) }
+                    lib = try_win_load_u16(cand, true)
+                    if lib != 0u64 { break }
+                }
+            }
         }
     }
     if lib == 0u64 {
-        let p1 = std.sys.utf8_to_utf16_nul("libmpv-2.dll")
-        lib = WinLib.load(p1, 0u64, 0u32)
+        if (try std.path.resolve("apps/desktop/resources/native/libmpv-2.dll")) is .Ok(p) {
+            lib = try_win_load(p, true)
+        }
     }
-    if lib == 0u64 {
-        let p2 = std.sys.utf8_to_utf16_nul("mpv-2.dll")
-        lib = WinLib.load(p2, 0u64, 0u32)
-    }
+    if lib == 0u64 { lib = try_win_load("libmpv-2.dll", false) }
+    if lib == 0u64 { lib = try_win_load("mpv-2.dll", false) }
     if lib == 0u64 { return MpvApi {} }
     MpvApi {
         lib
@@ -117,6 +150,8 @@ priv fn load_mpv_windows() -> MpvApi needs { WinLib } {
         update: WinLib.sym(lib, c"mpv_render_context_update")
         render: WinLib.sym(lib, c"mpv_render_context_render")
         free_ctx: WinLib.sym(lib, c"mpv_render_context_free")
+        wait_event: WinLib.sym(lib, c"mpv_wait_event")
+        error_string: WinLib.sym(lib, c"mpv_error_string")
     }
 }
 
@@ -125,6 +160,7 @@ priv fn load_mpv_posix() -> MpvApi needs { LibLoad } {
     if std.os.target() == std.os.Os.MacOs {
         lib = LibLoad.dlopen(c"libmpv.2.dylib", 2)
         if lib == 0u64 { lib = LibLoad.dlopen(c"libmpv.dylib", 2) }
+        if lib == 0u64 { lib = LibLoad.dlopen(c"apps/desktop/resources/native/libmpv.dylib", 2) }
         if lib == 0u64 { lib = LibLoad.dlopen(c"/opt/homebrew/lib/libmpv.2.dylib", 2) }
         if lib == 0u64 { lib = LibLoad.dlopen(c"/opt/homebrew/opt/mpv/lib/libmpv.dylib", 2) }
     } else if std.os.target() == std.os.Os.Linux {
@@ -145,10 +181,12 @@ priv fn load_mpv_posix() -> MpvApi needs { LibLoad } {
         update: LibLoad.dlsym(lib, c"mpv_render_context_update")
         render: LibLoad.dlsym(lib, c"mpv_render_context_render")
         free_ctx: LibLoad.dlsym(lib, c"mpv_render_context_free")
+        wait_event: LibLoad.dlsym(lib, c"mpv_wait_event")
+        error_string: LibLoad.dlsym(lib, c"mpv_error_string")
     }
 }
 
-priv fn load_mpv_api() -> MpvApi needs { LibLoad, WinLib } {
+priv fn load_mpv_api() -> MpvApi needs { LibLoad, WinLib, std.sys.Env, std.sys.Fs } {
     if std.os.target() == std.os.Os.Windows { load_mpv_windows() } else { load_mpv_posix() }
 }
 
@@ -156,7 +194,7 @@ pub fn NativePlayer.available(pl: NativePlayer) -> bool {
     pl.api.lib != 0u64 && pl.api.create != 0u64 && pl.api.init != 0u64
 }
 
-pub fn init_player(p: Profile) -> NativePlayer needs { LibLoad, WinLib } {
+pub fn init_player(p: Profile) -> NativePlayer needs { LibLoad, WinLib, std.sys.Env, std.sys.Fs } {
     let vol = client.real(p.audio_json, "volume")
     NativePlayer {
         api: load_mpv_api()
@@ -238,32 +276,37 @@ pub fn NativePlayer.shutdown(mut pl: NativePlayer, mut p: Profile, conn: ActiveC
 }
 
 priv fn ensure_mpv(mut pl: NativePlayer, silent: bool) -> bool needs { MpvCall } {
-    if pl.mpv != 0u64 { return true }
-    let mpv = MpvCall.create(pl.api.create)
-    if mpv == 0u64 { return false }
-    pl.mpv = mpv
-    mpv_opt(pl, "vo", "libmpv")
-    mpv_opt(pl, "hwdec", "auto-safe")
-    mpv_opt(pl, "terminal", "no")
-    mpv_opt(pl, "config", "no")
-    mpv_opt(pl, "idle", "yes")
-    mpv_opt(pl, "audio-channels", pl.audio_output)
-    mpv_opt(pl, "volume", "${pl.volume}")
-    mpv_opt(pl, "mute", if pl.muted { "yes" } else { "no" })
-    if silent { mpv_opt(pl, "ao", "null") }
-    if MpvCall.init(pl.api.init, mpv) < 0 {
-        if pl.api.destroy != 0u64 { MpvCall.destroy(pl.api.destroy, mpv) }
-        pl.mpv = 0u64
-        return false
+    if pl.mpv != 0u64 && pl.render_ctx != 0u64 { return true }
+    if pl.mpv == 0u64 {
+        let mpv = MpvCall.create(pl.api.create)
+        if mpv == 0u64 { return false }
+        pl.mpv = mpv
+        mpv_opt(pl, "vo", "libmpv")
+        // Software render context needs CPU-readable frames; auto-copy uses hwdec when available and copies back.
+        mpv_opt(pl, "hwdec", "auto-copy")
+        mpv_opt(pl, "terminal", "no")
+        mpv_opt(pl, "config", "no")
+        mpv_opt(pl, "load-scripts", "no")
+        mpv_opt(pl, "idle", "yes")
+        mpv_opt(pl, "keep-open", "no")
+        mpv_opt(pl, "audio-channels", pl.audio_output)
+        mpv_opt(pl, "volume", "${pl.volume}")
+        mpv_opt(pl, "mute", if pl.muted { "yes" } else { "no" })
+        if silent { mpv_opt(pl, "ao", "null") }
+        if MpvCall.init(pl.api.init, mpv) < 0 {
+            if pl.api.destroy != 0u64 { MpvCall.destroy(pl.api.destroy, mpv) }
+            pl.mpv = 0u64
+            return false
+        }
     }
-    if pl.api.renderer != 0u64 {
+    if pl.render_ctx == 0u64 && pl.api.renderer != 0u64 {
         let params: Vec<u64> = [1u64, c"sw".as_ptr(), 0u64, 0u64]
         let ctx = 0u64
-        if MpvCall.renderer(pl.api.renderer, mut ctx, mpv, params) >= 0 {
+        if MpvCall.renderer(pl.api.renderer, mut ctx, pl.mpv, params) >= 0 && ctx != 0u64 {
             pl.render_ctx = ctx
         }
     }
-    true
+    pl.render_ctx != 0u64
 }
 
 pub fn NativePlayer.open_from_session(
@@ -279,7 +322,9 @@ pub fn NativePlayer.open_from_session(
     status: i32,
     body: str,
     silent: bool,
+    require_mpv: bool,
 ) -> Option<str> needs { MpvCall, net.Http, db.Native } {
+    pl.last_error = ""
     if offline {
         if local_file.is_empty() { return .Some("This item is not downloaded for offline playback.") }
         pl.item_id = item_id.clone()
@@ -300,6 +345,7 @@ pub fn NativePlayer.open_from_session(
         pl.buffering = true
         pl.converted = false
         let st = wire.field(body, "streams")
+        if st.is_empty() || st == "null" { st = wire.field(wire.field(body, "media"), "streams") }
         if !st.is_empty() && st != "null" { pl.streams_json = st }
 
         let sp = wire.text(body, "streamUrl")
@@ -316,17 +362,21 @@ pub fn NativePlayer.open_from_session(
 
     if !pl.available() {
         pl.buffering = false
+        if require_mpv {
+            return .Some("libmpv could not be loaded. Run `out/lumen-build native` or place libmpv-2.dll beside Lumen.")
+        }
         return .None
     }
     if !ensure_mpv(mut pl, silent) {
-        return .Some("Could not initialize libmpv.")
+        pl.buffering = false
+        return .Some("Could not initialize the libmpv video renderer.")
     }
     mpv_opt(pl, "audio-channels", pl.audio_output)
     mpv_opt(pl, "pause", if paused { "yes" } else { "no" })
     mpv_opt(pl, "volume", "${pl.volume}")
     mpv_opt(pl, "mute", if pl.muted { "yes" } else { "no" })
     mpv_opt(pl, "start", if start_sec > 0.0 { "$start_sec" } else { "none" })
-    mpv_cmd(pl, ["loadfile", pl.stream_url.clone()])
+    mpv_cmd(pl, ["loadfile", pl.stream_url.clone(), "replace"])
     pl.buffering = false
     .None
 }
@@ -348,33 +398,40 @@ pub fn NativePlayer.start(
 
     let local_file = find_downloaded_file(p, item_id)
     if conn.offline {
-        return pl.open_from_session(conn, mut bridge, bridge_box, item_id, start_sec, paused, local_file, true, 200, "", silent)
+        return pl.open_from_session(conn, mut bridge, bridge_box, item_id, start_sec, paused, local_file, true, 200, "", silent, false)
     }
     if conn.origin.is_empty() { return .Some("No active server connection.") }
     let r = api_fetch(conn.origin.clone(), "POST", "/playback/sessions",
         "{\"trackId\":${wire.quote(item_id)}}",
         conn.token.clone(), conn.certificate.clone(), 10000u64)
-    pl.open_from_session(conn, mut bridge, bridge_box, item_id, start_sec, paused, local_file, false, r.status, r.body, silent)
+    pl.open_from_session(conn, mut bridge, bridge_box, item_id, start_sec, paused, local_file, false, r.status, r.body, silent, false)
 }
 
-pub fn NativePlayer.render_frame(mut pl: NativePlayer, mut win: ui.Window, width: u64, height: u64) -> Option<u32> needs { LibLoad, MpvCall, net.Http, ui.WindowHost, std.Unsafe } {
-    if pl.render_ctx == 0u64 || pl.api.update == 0u64 || pl.api.render == 0u64 || width == 0u64 || height == 0u64 { return .None }
-    if (MpvCall.update(pl.api.update, pl.render_ctx) & 1u64) == 0u64 { return .None }
+pub fn NativePlayer.render_sw_pixels(mut pl: NativePlayer, raw_w: u64, raw_h: u64, bgra: bool) -> bool needs { LibLoad, MpvCall, net.Http, std.Unsafe } {
+    if pl.render_ctx == 0u64 || pl.api.update == 0u64 || pl.api.render == 0u64 || raw_w == 0u64 || raw_h == 0u64 { return false }
+    if (MpvCall.update(pl.api.update, pl.render_ctx) & 1u64) == 0u64 { return false }
+    // Cap software render buffer to 1920px wide so 4K HiDPI windows stay smooth.
+    let width = raw_w
+    let height = raw_h
+    if width > 1920u64 {
+        height = (height * 1920u64) / width
+        if height == 0u64 { height = 1u64 }
+        width = 1920u64
+    }
     let stride = width * 4u64
     let needed = stride * height
     if pl.frame_raw == 0u64 || pl.frame_w != width || pl.frame_h != height {
         if pl.frame_raw != 0u64 { LibLoad.free_raw(pl.frame_raw); pl.frame_raw = 0u64 }
         pl.frame_raw = LibLoad.alloc_raw(needed, 1u64)
-        if pl.frame_raw == 0u64 { return .None }
+        if pl.frame_raw == 0u64 { return false }
         if pl.frame_scratch == 0u64 { pl.frame_scratch = LibLoad.alloc_raw(4u64, 8u64) }
-        if pl.frame_scratch == 0u64 { return .None }
+        if pl.frame_scratch == 0u64 { return false }
         pl.frame_buf = Vec.with_capacity<u8>(needed)
         for _ in 0..needed { pl.frame_buf.push(0u8) }
         pl.frame_w = width
         pl.frame_h = height
     }
-    let use_ext = win.has_cap(ui.CAP_EXTERNAL_TEX)
-    let pix_fmt = if use_ext { c"bgra".as_ptr() } else { c"rgba".as_ptr() }
+    let pix_fmt = if bgra { c"bgra".as_ptr() } else { c"rgba".as_ptr() }
     let sc = std.ffi.MutPtr.from_raw<u64>(pl.frame_scratch)
     sc.write_at(0u64, width.to_u32().to_u64() | (height.to_u32().to_u64() << 32u64))
     sc.write_at(1u64, stride)
@@ -385,8 +442,16 @@ pub fn NativePlayer.render_frame(mut pl: NativePlayer, mut win: ui.Window, width
         20u64, pl.frame_raw,
         0u64, 0u64,
     ]
-    if MpvCall.render(pl.api.render, pl.render_ctx, params) < 0 { return .None }
+    if MpvCall.render(pl.api.render, pl.render_ctx, params) < 0 { return false }
     let _ = net.Http.copy(mut std.buf.slice_mut<u8>(mut pl.frame_buf.items, 0u64, needed), pl.frame_raw, needed)
+    true
+}
+
+pub fn NativePlayer.render_frame(mut pl: NativePlayer, mut win: ui.Window, raw_w: u64, raw_h: u64) -> Option<u32> needs { LibLoad, MpvCall, net.Http, ui.WindowHost, std.Unsafe } {
+    let use_ext = win.has_cap(ui.CAP_EXTERNAL_TEX)
+    if !pl.render_sw_pixels(raw_w, raw_h, use_ext) { return .None }
+    let width = pl.frame_w
+    let height = pl.frame_h
     if use_ext {
         if win.upload_external(pl.video_slot, pl.frame_buf.view_of(), width, height, ui.PixelOrder.Bgra8) {
             return .Some(ui.ImageId.external(pl.video_slot).raw)
@@ -397,6 +462,37 @@ pub fn NativePlayer.render_frame(mut pl: NativePlayer, mut win: ui.Window, width
     } else {
         pl.video_image = win.replace_image(pl.video_image, pl.frame_buf.view_of(), width, height)
         if !pl.video_image.is_none() { return .Some(pl.video_image.raw) }
+    }
+    .None
+}
+
+pub fn NativePlayer.drain_events(mut pl: NativePlayer) -> Option<str> needs { MpvCall, std.Unsafe } {
+    if pl.mpv == 0u64 || pl.api.wait_event == 0u64 { return .None }
+    for _ in 0..64 {
+        let ev = MpvCall.wait_event(pl.api.wait_event, pl.mpv, 0.0)
+        if ev == 0u64 { break }
+        let id = std.ffi.Ptr.from_raw<i32>(ev).read()
+        if id == 0 { break }
+        // MPV_EVENT_END_FILE == 7; mpv_event.data is at offset 16 (after event_id:i32, error:i32, reply_userdata:u64).
+        if id == 7 {
+            let data_ptr = std.ffi.Ptr.from_raw<u64>(ev + 16u64).read()
+            if data_ptr != 0u64 {
+                let reason = std.ffi.Ptr.from_raw<i32>(data_ptr).read()
+                let err_code = std.ffi.Ptr.from_raw<i32>(data_ptr + 4u64).read()
+                // MPV_END_FILE_REASON_ERROR == 4
+                if reason == 4 && err_code < 0 {
+                    let msg = "libmpv playback error ($err_code)"
+                    if pl.api.error_string != 0u64 {
+                        if MpvCall.error_string(pl.api.error_string, err_code) is .Some(cs) {
+                            let s = cs.to_str() ?? ""
+                            if !s.is_empty() { msg = "Playback failed: $s" }
+                        }
+                    }
+                    pl.last_error = msg.clone()
+                    return .Some(msg)
+                }
+            }
+        }
     }
     .None
 }

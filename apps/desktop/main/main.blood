@@ -233,7 +233,7 @@ priv fn pump_commands_async(
                             } else {
                                 let local_file = find_downloaded_file(rt.profile, item_id)
                                 if rt.conn.offline {
-                                    match rt.player.open_from_session(rt.conn, mut rt.bridge, rt.bridge_box, item_id, start_sec, paused, local_file, true, 200, "", rt.silent_audio) {
+                                    match rt.player.open_from_session(rt.conn, mut rt.bridge, rt.bridge_box, item_id, start_sec, paused, local_file, true, 200, "", rt.silent_audio, true) {
                                         .Some(err) => deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
                                         .None => deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: rt.player.poll_state() })
                                     }
@@ -325,7 +325,7 @@ priv fn drain_bg_results(
             }
             .PlayerSession { gen, item_id, start_sec, paused, local_file, status, body } => {
                 if gen == rt.player_gen && a.playing() {
-                    match rt.player.open_from_session(rt.conn, mut rt.bridge, rt.bridge_box, item_id, start_sec, paused, local_file, false, status, body, rt.silent_audio) {
+                    match rt.player.open_from_session(rt.conn, mut rt.bridge, rt.bridge_box, item_id, start_sec, paused, local_file, false, status, body, rt.silent_audio, true) {
                         .Some(err) => deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
                         .None => deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: rt.player.poll_state() })
                     }
@@ -513,7 +513,7 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
 }
 
 priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App) -> u8 needs {
-    net.Http, db.Native, MpvCall, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio
+    net.Http, db.Native, LibLoad, MpvCall, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
 } {
     let text = ui.OutlineText {}
     let _ = scene.step_with(a, mut win, text, app.draw)
@@ -588,6 +588,16 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                     let y = wire.integer(line, "y")
                     rt.profile.save_window_state(x, y, w, h, wire.flag(line, "maximized"))
                     "{\"ok\":true,\"bounds\":${rt.profile.window_json}}"
+                }
+                "video_probe" => {
+                    let ev_err = rt.player.drain_events() ?? ""
+                    let rendered = rt.player.render_sw_pixels(320u64, 180u64, false)
+                    let r0 = if rt.player.frame_buf.len() >= 4u64 { rt.player.frame_buf[0].to_i64() } else { 0 }
+                    let g0 = if rt.player.frame_buf.len() >= 4u64 { rt.player.frame_buf[1].to_i64() } else { 0 }
+                    let b0 = if rt.player.frame_buf.len() >= 4u64 { rt.player.frame_buf[2].to_i64() } else { 0 }
+                    let a0 = if rt.player.frame_buf.len() >= 4u64 { rt.player.frame_buf[3].to_i64() } else { 0 }
+                    let st = rt.player.poll_state()
+                    "{\"ok\":true,\"available\":${rt.player.available()},\"renderCtx\":${rt.player.render_ctx != 0u64},\"rendered\":$rendered,\"rgba\":[$r0,$g0,$b0,$a0],\"error\":${wire.quote(if !ev_err.is_empty() { ev_err } else { rt.player.last_error })},\"state\":$st}"
                 }
                 "bounds" => "{\"ok\":true,\"state\":${rt.profile.window_json}}",
                 _ => "{\"ok\":false,\"error\":\"Unknown command\"}"
@@ -699,6 +709,9 @@ priv fn run_desktop() -> u8 needs {
                 pump_timers_async(mut rt, mut scene, mut a, req_ch)
                 pump_commands_async(mut rt, mut win, mut scene, mut a, req_ch)
                 if a.playing() {
+                    if rt.player.drain_events() is .Some(err) {
+                        deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
+                    }
                     let px = win.pixel_size()
                     let rw = if px.w > 0u32 { px.w.to_u64() } else { 1280u64 }
                     let rh = if px.h > 0u32 { px.h.to_u64() } else { 720u64 }
