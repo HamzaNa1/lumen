@@ -10,7 +10,8 @@ priv fn subtitle_fixture(mut d:pw.Driver, lab:Lab, token:str, converted:bool) ->
     let movies = library(mut d,lab,token,"movies",[])?
     let en = std.path.join(lab.config.root,"english.srt")
     let fr = std.path.join(lab.config.root,"french.srt")
-    host.write(en,"1\n00:00:00,000 --> 00:00:08,000\nWhere are we?\n\n2\n00:00:09,000 --> 00:00:19,000\nWe made it home.\n")?
+    // WebKit with GStreamer 1.24 can hang seeking back from the final embedded cue.
+    host.write(en,"1\n00:00:00,000 --> 00:00:08,000\nWhere are we?\n\n2\n00:00:09,000 --> 00:00:16,000\nWe made it home.\n\n3\n00:00:17,000 --> 00:00:19,000\nGood night.\n")?
     host.write(fr,"1\n00:00:00,000 --> 00:00:19,000\nNous sommes chez nous.\n")?
     // WebKit with GStreamer can play VP8 but rejects WebM with embedded WebVTT tracks.
     let format = if converted { "mkv" } else if lab.config.project == "firefox" { "webm" } else { "mp4" }
@@ -123,6 +124,10 @@ priv fn play_captions(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str, movies:Lib
     play_with_format(mut d,lab,p,movies,format)?
     pause_video(mut d,p)?
     actual_cues(mut d,p,"We made it home.")?
+    if !converted {
+        d.perform(p,pw.dom("video track").get("track").assign("mode","\"disabled\""))?
+        actual_cues(mut d,p,"We made it home.")?
+    }
     seek_start(mut d,p)?
     actual_cues(mut d,p,"Where are we?")?
 }

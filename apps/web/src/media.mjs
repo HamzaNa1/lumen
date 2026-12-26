@@ -814,6 +814,10 @@ export function createWebMediaController(videoHost, deliverEvent) {
     v.setAttribute('referrerpolicy', 'no-referrer')
     // The browser's floating video toggle can intercept clicks on our settings panel.
     v.disablePictureInPicture = true
+    // WebKit can disable our selected track after loadeddata as embedded tracks arrive.
+    v.textTracks.addEventListener('change', () => {
+      if (videoEl === v && !awaitingConvertedSeek && loadedSub?.element.track.mode === 'disabled') syncSubtitles(v)
+    })
     v.addEventListener('loadedmetadata', () => {
       if (!resume || v !== videoEl || adaptiveMode) return
       v.currentTime = resume.position
