@@ -5,6 +5,12 @@ priv const MAC_APP: str = "release/mac-arm64/Lumen.app"
 // Keychain access and local network permissions are tied to the signing identity.
 priv const CERTIFICATE: str = "E224F9615F086023C01181DED35B6B8A73430D9C"
 
+// Only the generated staging directory is replaced. Old player libraries must not leak into archives.
+priv fn clean_stage(path: str) needs { std.sys.Fs } fails { wire.Error } {
+    if host.exists(path) { host.remove_temp(path) ?? { fail wire.internal("Cannot replace the previous desktop staging directory.") } }
+    host.ensure_dir(path)?
+}
+
 priv fn package_desktop(staging: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Hash } fails { wire.Error } {
     let bin = host.exe("out/lumen-desktop")
     if !host.file(bin) { fail wire.bad("Build the desktop application before packaging (`lumen-build desktop`).") }
@@ -13,6 +19,7 @@ priv fn package_desktop(staging: bool) needs { std.sys.Fs, std.sys.Env, std.sys.
 
     if host.macos() {
         let app_dir = "apps/desktop/$MAC_APP"
+        clean_stage(app_dir)?
         host.ensure_dir("$app_dir/Contents/MacOS")?
         host.ensure_dir("$app_dir/Contents/Resources")?
         host.copy_file(bin, "$app_dir/Contents/MacOS/Lumen")?
@@ -46,12 +53,10 @@ priv fn package_desktop(staging: bool) needs { std.sys.Fs, std.sys.Env, std.sys.
         }
     } else if host.windows() {
         let dir = "$BUNDLES/lumen-$ver-win-x64"
-        host.ensure_dir(dir)?
+        clean_stage(dir)?
         host.copy_file(bin, "$dir/Lumen.exe")?
-        for item in std.sys.Fs.list("out") ?? [] {
-            if item.kind == .File && item.name.ends_with(".dll") {
-                host.copy_file("out/${item.name}", "$dir/${item.name}")?
-            }
+        for package in ucrt_packages()? {
+            for dll in package.dlls { host.copy_file("out/$dll","$dir/$dll")? }
         }
         if !staging {
             let archive = "$BUNDLES/Lumen-$ver-win-x64.zip"
@@ -59,7 +64,7 @@ priv fn package_desktop(staging: bool) needs { std.sys.Fs, std.sys.Env, std.sys.
         }
     } else {
         let dir = "$BUNDLES/lumen-$ver-linux"
-        host.ensure_dir(dir)?
+        clean_stage(dir)?
         host.copy_file(bin, "$dir/lumen-desktop")?
         if !staging {
             let archive = "$BUNDLES/Lumen-$ver-linux.tar.gz"

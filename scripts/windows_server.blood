@@ -7,9 +7,21 @@ priv struct UcrtPackage {
     dlls:Vec<str>
 }
 
+priv fn ucrt_packages() -> Vec<UcrtPackage> needs { std.sys.Fs } fails { wire.Error } {
+    let packages = std.json.decode<Vec<UcrtPackage>>(host.read("scripts/windows-fixture.json")?) ?? { fail wire.bad("Invalid Windows fixture manifest.") }
+    for package in packages {
+        for dll in package.dlls {
+            if !dll.ends_with(".dll") || dll.contains("/") || dll.contains("\\") || dll.contains(":") {
+                fail wire.bad("Invalid UCRT library name.")
+            }
+        }
+    }
+    packages
+}
+
 priv fn ucrt_unpack(dir:str) -> str needs { Hash,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
     host.ensure_dir(NATIVE)?
-    let dependencies = std.json.decode<Vec<UcrtPackage>>(host.read("scripts/windows-fixture.json")?) ?? { fail wire.bad("Invalid Windows fixture manifest.") }
+    let dependencies = ucrt_packages()?
     let root = "$dir/ucrt64"
     for package in dependencies {
         let name = package.archive
@@ -20,15 +32,13 @@ priv fn ucrt_unpack(dir:str) -> str needs { Hash,std.sys.Random,std.sys.Process,
         checked_archive("https://repo.msys2.org/mingw/ucrt64/$name",file,package.sha256)?
         host.run(["tar","-xf",file,"-C",dir.clone(),"ucrt64"])?
         for dll in package.dlls {
-            if !dll.ends_with(".dll") || dll.contains("/") { fail wire.bad("Invalid UCRT library name.") }
             host.copy_file("$root/bin/$dll","out/$dll")?
         }
     }
     root
 }
 
-// Windows runs the same server-backed desktop tests as Linux. The import
-// libraries and DLLs below belong to that fixture, never the desktop package.
+// The server fixture needs the HTTP libraries in addition to the test runner’s dependencies.
 priv fn fixture_libraries(mut link:Vec<str>, dir:str, runtime:str, server:bool) needs { Hash,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
     let root = ucrt_unpack(dir)?
     if !server { link.append_move(["-L$root/lib","-lsqlite3","-lcrypto","-largon2"]); return }
