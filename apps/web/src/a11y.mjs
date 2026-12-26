@@ -690,7 +690,7 @@ function homeLibraryCount(s) {
   if (!s.homeBusy && !s.homeError && !s.librariesError) return s.libraries?.length
 }
 
-function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
+function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter, library) {
   const isMobile = vpWidth < 768
   const showNav = !isMobile || !!s.navOpen
   const shell = el('div', { className: 'app-shell', 'data-navigation': String(isMobile && !!s.navOpen) })
@@ -784,9 +784,8 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     }
   } else if (s.path === '/search' || s.section === 'library') {
     const items = s.listing?.items || []
-    const lib = (s.libraries || []).find(l => l.id === s.library)
     const isSearch = s.path === '/search'
-    page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: isSearch ? 'Search' : (lib?.name || 'Library') })]))
+    page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: isSearch ? 'Search' : (library?.name || 'Library') })]))
     if (isSearch && s.search) {
       page.appendChild(btn('Clear search', () => dispatch({ kind: 'action', name: 'clear-search' }), { 'aria-label': 'Clear search' }))
       if (items.length) {
@@ -794,7 +793,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       }
     }
     const br = s.browse || {}
-    const isMusic = lib?.kind === 'music'
+    const isMusic = library?.kind === 'music'
     const activeFilters = (br.sort && br.sort !== 'title') || br.dir === 'desc' || (br.genre && br.genre !== 'all') || (br.avail && br.avail !== 'all') || !!br.unwatched
     if (s.section === 'library' && s.capabilities?.libraryBrowsing) {
       const sortOpts = isMusic ? [['title', 'Title'], ['added', 'Date added']] : [['title', 'Title'], ['added', 'Date added'], ['year', 'Release year'], ['rating', 'Rating']]
@@ -1553,11 +1552,6 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       existingGrid.appendChild(card)
     }
     lastGridIds = items.map(it => it?.id || '')
-    const h1 = semanticBase.querySelector('.page-header h1')
-    if (h1 && !isSearch) {
-      const lib = (state.libraries || []).find(l => l.id === state.library)
-      if (lib?.name && h1.textContent !== lib.name) h1.textContent = lib.name
-    }
     const sum = semanticBase.querySelector('.results-summary')
     if (sum && isSearch && state.search) {
       sum.textContent = `${items.length}${state.listing?.nextCursor ? '+' : ''} ${items.length === 1 && !state.listing?.nextCursor ? 'result' : 'results'}`
@@ -1593,12 +1587,13 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     const active = state.watch?.active
     let keyPayload = { ...state, watch: [active?.name, active?.members?.length, watchPanelKey(state)] }
     // A late sidebar or episode response must not detach a pressed control on an otherwise unchanged page.
-    const separateSidebar = state.phase === 'ready' && state.section !== 'library' && !state.player?.id && !state.dialog
+    const library = state.section === 'library' ? state.libraries?.find(l => l.id === state.library) : null
+    const separateSidebar = state.phase === 'ready' && !state.player?.id && !state.dialog
     if (separateSidebar) {
       keyPayload = {
         ...keyPayload,
-        libraries: state.path === '/' ? homeLibraryCount(state) : null,
-        librariesError: '',
+        libraries: state.path === '/' ? homeLibraryCount(state) : library?.kind === 'music',
+        librariesError: state.section === 'library' && !state.libraries?.length ? state.librariesError : '',
         children: state.item?.id ? state.children : null,
         nextUp: state.item?.id ? state.nextUp : null,
       }
@@ -1694,16 +1689,20 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       playerMirror.update(state)
     } else {
       // Reusing the grid is safe only while the surrounding controls stay the same.
-      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, state.capabilities, state.admin])
+      const gridKey = JSON.stringify([vpWidth, state.path, library?.kind === 'music', state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, state.capabilities, state.admin])
       if (sidebarOnly || (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth))) {
         if (libraries !== lastLibraries) {
           semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(state.libraries, dispatch))
+          if (state.section === 'library') {
+            const heading = semanticBase.querySelector('.page-header h1')
+            if (heading) heading.textContent = library?.name || 'Library'
+          }
         }
       } else {
         mode = 'workspace'
         playerMirror = null
         autoLoadedCursor = ''
-        semanticBase.replaceChildren(renderWorkspaceMirror(state, dispatch, vpWidth, focusAfter))
+        semanticBase.replaceChildren(renderWorkspaceMirror(state, dispatch, vpWidth, focusAfter, library))
         lastGridKey = gridKey
         const grid = semanticBase.querySelector('.media-grid')
         const items = state.listing?.items || []

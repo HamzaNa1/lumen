@@ -81,12 +81,12 @@ priv fn browser_library(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Cloc
     d.activate(p,"Try again")?
     d.url_contains(p,"/library/${movies.id}")?
     d.exact_count(p,GRID_TITLES,50)?
-    d.routes(p,[pw.Rule {prefix:"/api/v1/items?",action:"reply",text:r#"{"items":[{}],"nextCursor":null}"#}])?
+    d.routes(p,[pw.Rule {prefix:"/api/v1/items?",action:"reply",text:r#"{"items":[{}],"nextCursor":null}"#,count:1},delayed_sidebar()])?
     d.reload(p)?
     d.visible(p,pw.text("Couldn’t load this library"))?
     d.exact_count(p,GRID_TITLES,0)?
-    d.routes(p,[])?
-    d.activate(p,"Try again")?
+    retry_during_sidebar_load(mut d,p,"movies")?
+    d.visible(p,pw.role("heading","movies"))?
     d.exact_count(p,GRID_TITLES,50)?
     d.routes(p,[next_page_rule("items",false)])?
     web_route(mut d,lab,p,"/library")?
