@@ -5,11 +5,13 @@ priv const BLOCK_ORDER: [u8;16] = [0,1,4,5,2,3,6,7,8,9,12,13,10,11,14,15]
 priv struct Mb {
     valid: bool = false
     pcm: bool = false
+    field: bool = false
     intra: bool = false
     large: bool = false
     skipped: bool = false
     direct: bool = false
     transform8: bool = false
+    lower8: bool = false
     modes: [u8;16] = [2;16]
     chroma: u8 = 0
     cbp: u8 = 0
@@ -53,7 +55,8 @@ priv fn coeff_block(mut c: Entropy, mb: Mb, a: Mb, b: Mb, cat: u64, plane: u64, 
     let top = if dc && c.cabac { b.dc[plane] } else if i < edge { b.nz[base+i+edge*(rows-1)] } else { mb.nz[base+i-edge] }
     if c.cabac {
         let big = cat == 5
-        let l = left != 0 && (!big || i%edge != 0 || a.transform8 || a.pcm)
+        let prior8 = if mb.field && !a.field && i >= 8 { a.lower8 } else { a.transform8 || a.pcm }
+        let l = left != 0 && (!big || i%edge != 0 || prior8)
         let t = top != 0 && (!big || i >= edge || b.transform8 || b.pcm)
         let inc = yes(if has_l { l } else { mb.intra }) + 2*yes(if has_t { t } else { mb.intra })
         let ctx = if c.color.sampling == 3 && plane > 0 { 2+4*plane+(if big { 3u64 } else { cat }) } else { cat }
@@ -77,6 +80,10 @@ priv fn luma8(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, group: u64, plane: u64, 
             for j in 0u64..16 { coeff[4*j+k] = piece[j] }
         }
     }
+    if c.field {
+        let scanned = coeff
+        for i in 0u64..64 { coeff[AVC_FIELD8[i]] = scanned[i] }
+    }
     inverse8(coeff,qp,list,lossless,mut out,group%2*8+group/2*128)
 }
 
@@ -86,6 +93,7 @@ priv fn residual_plane(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, plane: 
     if mb.large {
         let n = coeff_block(mut c,mb,a,b,0,plane,0,mut dc)?
         mb.dc[plane] = n
+        if c.field { avc_scan4(mut dc) }
         dc_luma(mut dc,qp,p.scaling.lists[list][0],lossless)
     }
     for g in 0u64..4 {
@@ -105,6 +113,7 @@ priv fn residual_plane(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, plane: 
                 mb.nz[plane*16+i] = n
             }
             if mb.nz[plane*16+i] > 0 || dc[i] != 0 {
+                if c.field { avc_scan4(mut block) }
                 inverse4(block,qp,p.scaling.lists[list],mb.large,lossless,mut out,(i%4)*4+(i/4)*64,16)
             }
         }
@@ -145,6 +154,7 @@ priv fn residual(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, lossless: boo
                 mb.nz[idx] = n
             }
             if mb.nz[idx] > 0 || block[0] != 0 {
+                if c.field { avc_scan4(mut block) }
                 inverse4(block,q,scales,true,lossless,mut out,256+16*blocks*plane+(i%2)*4+(i/2)*32,8)
             }
         }

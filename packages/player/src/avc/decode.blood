@@ -2,6 +2,8 @@ namespace player
 
 priv struct Picture {
     yuv: Vec<i16>
+    fields: Vec<bool> = []
+    bottom_poc: i64 = 0
     mv: Vec<[Motion;2]> = []
     reference: bool = false
     frame: i64 = 0
@@ -18,17 +20,13 @@ pub fn Avc.new(data: [u8]) -> Avc fails { Error } {
     Avc { config: avc_config(data)? }
 }
 
-priv fn pcm(mut c: Entropy, mut pic: Picture, base: u64, stride: u64, size: u64, p: Pps) fails { Error } {
+priv fn pcm(mut c: Entropy, mut pic: Picture, pos: MbPos, size: u64, p: Pps) fails { Error } {
     if c.cabac { c.b.pos = (c.b.pos+7)&~7u64 }
     else { while c.b.pos&7 != 0 { if flag(mut c.b)? { fail .Video } } }
     for plane in 0u64..p.color.planes {
-        let sx = if plane == 0 { 0u64 } else { p.color.sx }
-        let sy = if plane == 0 { 0u64 } else { p.color.sy }
-        let pitch = stride>>sx
-        let offset = if plane == 0 { 0u64 } else { size+(size>>(sx+sy))*(plane-1) }
-        let start = offset+((base/stride)>>sy)*pitch+((base%stride)>>sx)
-        for y in 0u64..(16>>sy) {
-            for x in 0u64..(16>>sx) { pic.yuv[start+y*pitch+x] = bits(mut c.b,p.depth)?.to_i16() }
+        let a = avc_area(pos,p.color,plane,size)
+        for y in 0u64..a.h {
+            for x in 0u64..a.w { pic.yuv[a.base+y*a.stride+x] = bits(mut c.b,p.depth)?.to_i16() }
         }
     }
     if c.cabac {
@@ -49,7 +47,6 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
     let lists = reference_lists(avc,sh,pic.poc)?
     let width = s.mbw.to_u64()
     let count = width*s.mbh.to_u64()
-    let stride = width*16
     let size = count*256
     let first = sh.first.to_u64()
     let qp = sh.qp
@@ -58,26 +55,31 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
     let previous_delta = false
     let skip = 0u64
     let run = true
+    let bottom_skip = false
     if first+1 != meta.len() { fail .Video }
     let r = [0i64;768]
     for addr in first..count {
         let x = addr%width
-        let y = addr/width
-        let base = y*16*stride+x*16
-        let pos = MbPos { addr, width, first }
-        let a = meta[if x > 0 && addr > first { addr } else { 0u64 }]
-        let above = meta[if addr >= width+first { addr-width+1 } else { 0u64 }]
+        let pos = MbPos { addr, width, first, adaptive: s.adaptive, field: s.adaptive && pic.fields[addr/2] }
         let mb = Mb { valid: true, qp: qp.to_i8(), slice: first.to_u32(), filter: sh.filter.to_u8(), alpha: sh.alpha.to_i8(), beta: sh.beta.to_i8() }
-        if sh.kind != 2 {
-            if c.cabac {
-                let ctx = if sh.kind == 0 { 11u64 } else { 24u64 }
-                mb.skipped = bin(mut c,ctx+yes(a.valid && !a.skipped)+yes(above.valid && !above.skipped))? != 0
-            } else {
-                if run { skip = ue(mut c.b)?.to_u64(); if skip > count-addr { fail .Video } }
-                mb.skipped = skip > 0
-                if mb.skipped { skip -= 1 }
-                run = !mb.skipped
-            }
+        if sh.kind != 2 && !c.cabac {
+            if run { skip = ue(mut c.b)?.to_u64(); if skip > count-addr { fail .Video } }
+            mb.skipped = skip > 0
+            if mb.skipped { skip -= 1 }
+            run = !mb.skipped
+        }
+        if pos.adaptive {
+            pos.field = pair_mode(mut c,meta,mut pic,pos,sh.kind,mut mb,mut bottom_skip,skip)?
+            mb.field = pos.field
+            c.field = pos.field
+        }
+        let a = if pos.adaptive { mixed_left(meta,pic.fields,pos,p.color) }
+            else { meta[if x > 0 && addr > first { addr } else { 0u64 }] }
+        let above = meta[if pos.adaptive { adjacent_mb(pos,pic.fields,0,-1,16).index }
+            else if addr >= width+first { addr-width+1 } else { 0u64 }]
+        if sh.kind != 2 && c.cabac && !pos.adaptive {
+            let ctx = if sh.kind == 0 { 11u64 } else { 24u64 }
+            mb.skipped = bin(mut c,ctx+yes(a.valid && !a.skipped)+yes(above.valid && !above.skipped))? != 0
         }
         let inc = if sh.kind == 2 { yes(a.large)+yes(above.large) }
             else { yes(a.valid && !a.direct)+yes(above.valid && !above.direct) }
@@ -89,7 +91,7 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
         mb.direct = sh.kind == 1 && code == 0
         let mode = (std.num.max(0i64,code-bias-1)).to_u8()
         if code == bias+25 {
-            pcm(mut c,mut pic,base,stride,size,p)?
+            pcm(mut c,mut pic,pos,size,p)?
             mb.pcm = true
             mb.cbp = 47
             mb.nz = [16;48]
@@ -117,10 +119,13 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
                 residual(mut c,mut mb,a,above,p,s.bypass && qp == -bias_qp,mut r)?
             } else { previous_delta = false }
             if mb.intra {
-                let neighbors = [usable(a,p),usable(above,p),
+                let neighbors = if pos.adaptive {
+                    [usable(a,p),usable(above,p),usable(meta[adjacent_mb(pos,pic.fields,-1,-1,16).index],p),
+                        usable(meta[adjacent_mb(pos,pic.fields,1,-1,16).index],p)]
+                } else { [usable(a,p),usable(above,p),
                     x > 0 && addr > width+first && usable(meta[addr-width],p),
-                    x+1 < width && addr+1 >= width+first && addr >= width && usable(meta[addr-width+2],p)]
-                intra_picture(mut pic.yuv,base,stride,size,mb,mode%4,neighbors,r,s.bypass && qp == -bias_qp,p)?
+                    x+1 < width && addr+1 >= width+first && addr >= width && usable(meta[addr-width+2],p)] }
+                intra_picture(mut pic.yuv,pos,size,mb,mode%4,neighbors,r,s.bypass && qp == -bias_qp,p)?
             } else {
                 let whole = if sh.kind == 0 { code == 0 } else { code > 0 && code < 4 }
                 inter_picture(mut pic,pos,avc,sh,lists,r,mb.cbp == 0,whole)
@@ -130,7 +135,7 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
             for i in 0u64..16 { pic.mv[addr*16+i] = [Motion { ready: true };2] }
         }
         meta.push(move mb)
-        if c.cabac { if terminate(mut c)? { return } }
+        if c.cabac { if (!s.adaptive || addr&1 != 0) && terminate(mut c)? { return } }
         else if skip == 0 && !more_rbsp(c.b) { return }
     }
     fail .Video
@@ -185,6 +190,8 @@ priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
                 let neutral = if s.chroma == 0 { (1i64<<(s.depth-1)).to_i16() } else { 0i16 }
                 pic.yuv = Vec.filled(area+2*(area>>(color.sx+color.sy)),neutral)
                 pic.mv = Vec.filled((s.mbw*s.mbh).to_u64()*16,[Motion {};2])
+                if s.adaptive { pic.fields = Vec.filled((s.mbw*s.mbh/2).to_u64(),false) }
+                pic.bottom_poc = sh.bottom_poc
                 pic.frame = sh.frame
                 pic.poc = picture_order(avc,sh)
                 pic.reference = sh.reference
@@ -199,7 +206,7 @@ priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
             let bytes = rbsp(data[at..at+n])?
             if kind == 7 {
                 let next = parse_sps(bytes)?
-                if next.mbw != avc.config.sps.mbw || next.mbh != avc.config.sps.mbh || next.depth != avc.config.sps.depth || next.chroma != avc.config.sps.chroma { avc.refs.clear() }
+                if next.mbw != avc.config.sps.mbw || next.mbh != avc.config.sps.mbh || next.depth != avc.config.sps.depth || next.chroma != avc.config.sps.chroma || next.adaptive != avc.config.sps.adaptive { avc.refs.clear() }
                 avc.config.sps = move next
             }
             else { avc.config.pps = parse_pps(bytes,avc.config.sps)? }

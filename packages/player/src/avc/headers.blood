@@ -7,6 +7,8 @@ priv struct Sps {
     id: i64 = 0
     mbw: i64 = 0
     mbh: i64 = 0
+    frame_only: bool = true
+    adaptive: bool = false
     left: i64 = 0
     top: i64 = 0
     width: i64 = 0
@@ -104,14 +106,18 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
     let _ = flag(mut b)?
     s.mbw = ue(mut b)? + 1
     s.mbh = ue(mut b)? + 1
+    s.frame_only = flag(mut b)?
+    if !s.frame_only {
+        s.mbh *= 2
+        s.adaptive = flag(mut b)?
+    }
     if s.mbw > 512 || s.mbh > 512 || s.mbw*s.mbh > 36864 || s.mbw*s.mbh*(s.refs+1) > 400000 { fail .Limit }
-    if !flag(mut b)? { fail .Unsupported }
     s.direct8 = flag(mut b)?
     s.width = s.mbw*16
     s.height = s.mbh*16
     if flag(mut b)? {
         let w = if s.chroma == 1 || s.chroma == 2 { 2i64 } else { 1i64 }
-        let h = if s.chroma == 1 { 2i64 } else { 1i64 }
+        let h = (if s.chroma == 1 { 2i64 } else { 1i64 })*(if s.frame_only { 1i64 } else { 2i64 })
         s.left = ue(mut b)?*w
         s.width -= s.left + ue(mut b)?*w
         s.top = ue(mut b)?*h
@@ -201,6 +207,7 @@ priv struct Weight {
 }
 
 priv struct Slice {
+    bottom_poc: i64 = 0
     first: i64
     kind: i64
     idr: bool
@@ -251,10 +258,15 @@ priv fn parse_slice(mut b: Bits, nal: u8, s: Sps, p: Pps) -> Slice fails { Error
     if kind > 2 { fail .Unsupported }
     let sh = Slice { first, kind, idr: nal&31 == 5, reference: nal&96 != 0 }
     sh.frame = bits(mut b,s.frame_bits)?
+    if !s.frame_only && flag(mut b)? { fail .Unsupported }
+    if s.adaptive {
+        sh.first *= 2
+        if sh.first >= s.mbw*s.mbh { fail .Video }
+    }
     if sh.idr { let _ = ue(mut b)? }
     if s.poc_bits > 0 {
         sh.poc = bits(mut b,s.poc_bits)?
-        if p.bottom_delta { let _ = se(mut b)? }
+        if p.bottom_delta { sh.bottom_poc = se(mut b)?; if sh.bottom_poc.abs() > 32768 { fail .Video } }
     }
     if kind == 1 { sh.spatial = flag(mut b)? }
     if kind != 2 {

@@ -187,19 +187,17 @@ priv fn intra_plane(mut pixels: [i16], base: u64, stride: u64, mb: Mb, mode16: u
     }
 }
 
-priv fn intra_picture(mut pixels: [i16], base: u64, stride: u64, size: u64, mb: Mb, mode16: u8, neighbors: [bool;4],
+priv fn intra_picture(mut pixels: [i16], pos: MbPos, size: u64, mb: Mb, mode16: u8, neighbors: [bool;4],
     residuals: [i64], lossless: bool, p: Pps) fails { Error } {
-    intra_plane(mut pixels,base,stride,mb,mode16,neighbors,residuals,lossless,p.depth)?
-    if p.color.sampling == 0 { return }
     let uv_modes: [u8;4] = [2,1,0,3]
-    for i in 0u64..2 {
-        if p.color.sampling == 3 {
-            intra_plane(mut pixels,base+size*(i+1),stride,mb,mode16,neighbors,residuals[256*(i+1)..],lossless,p.depth)?
-            continue
+    for plane in 0u64..p.color.planes {
+        let a = avc_area(pos,p.color,plane,size)
+        if a.w == 16 {
+            intra_plane(mut pixels,a.base,a.stride,mb,mode16,neighbors,residuals[256*plane..],lossless,p.depth)?
+        } else {
+            let e = edges(pixels,a.base,a.stride,8,a.h,neighbors[0],neighbors[1],neighbors[2],false,false,p.depth)
+            let from = 256+8*a.h*(plane-1)
+            predict_intra(mut pixels,a.base,a.stride,e,8,a.h,uv_modes[mb.chroma],true,true,residuals,from,8,lossless)?
         }
-        let h = 16u64>>p.color.sy
-        let start = size+(size>>(1+p.color.sy))*i+((base/stride)>>p.color.sy)*(stride/2)+(base%stride)/2
-        let e = edges(pixels,start,stride/2,8,h,neighbors[0],neighbors[1],neighbors[2],false,false,p.depth)
-        predict_intra(mut pixels,start,stride/2,e,8,h,uv_modes[mb.chroma],true,true,residuals,256+8*h*i,8,lossless)?
     }
 }

@@ -152,3 +152,25 @@ priv fn inverse8(coeff: [i64;64], qp: i64, list: [u8], lossless: bool, mut out: 
     }
     for i in 0u64..64 { out[start+i/8*16+i%8] = (m[i]+32)>>6 }
 }
+
+// H.264 tables 8-13, 8-14 and 9-43. Convert field order to the scan order of the scaling matrices.
+priv const AVC_FIELD4: [u8;16] = [
+    0,2,1,3,9,4,8,10,5,7,11,14,6,12,13,15,
+]
+priv const AVC_FIELD8: [u8;64] = [
+    0,2,3,1,4,9,10,8,5,11,20,21,35,19,7,6,
+    12,22,34,36,18,13,14,17,23,33,37,48,24,16,15,25,
+    32,38,47,49,31,26,27,30,39,46,50,57,40,29,41,45,
+    51,56,58,44,28,42,52,55,59,62,43,53,54,60,61,63,
+]
+priv const SIG8_FIELD: [u8;63] = [
+    0,1,1,2,2,3,3,4,5,6,7,7,7,8,4,5,
+    6,9,10,10,8,11,12,11,9,9,10,10,8,11,12,11,
+    9,9,10,10,8,11,12,11,9,9,10,10,8,13,13,9,
+    9,10,10,8,13,13,9,9,10,10,14,14,14,14,14,
+]
+
+priv fn avc_scan4(mut coeff: [i64;16]) {
+    let scanned = coeff
+    for i in 0u64..16 { coeff[AVC_FIELD4[i]] = scanned[i] }
+}

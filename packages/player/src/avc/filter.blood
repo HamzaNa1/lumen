@@ -9,9 +9,9 @@ priv const TC0: [[i64;36];3] = [
     [0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,9,10,11,13,14,16,18,20,23,25]
 ]
 
-priv fn similar_mv(x: Motion, y: Motion) -> bool {
+priv fn similar_mv(x: Motion, y: Motion, max_y: i64) -> bool {
     if x.index < 0 || y.index < 0 { return x.index == y.index }
-    x.poc == y.poc && (x.x.to_i64()-y.x.to_i64()).abs() < 4 && (x.y.to_i64()-y.y.to_i64()).abs() < 4
+    x.poc == y.poc && x.bottom == y.bottom && (x.x.to_i64()-y.x.to_i64()).abs() < 4 && (x.y.to_i64()-y.y.to_i64()).abs() < max_y
 }
 
 @inline
@@ -21,12 +21,14 @@ priv fn nonzero_block(mb: Mb, at: u64) -> bool {
     mb.nz[i]|mb.nz[i+1]|mb.nz[i+4]|mb.nz[i+5] != 0
 }
 
-priv fn strength(a: Mb, b: Mb, mv: [[Motion;2]], prev: u64, curr: u64) -> u64 {
-    if a.intra || b.intra { return if prev/16 == curr/16 { 3 } else { 4 } }
+priv fn strength(a: Mb, b: Mb, mv: [[Motion;2]], prev: u64, curr: u64, vertical: bool) -> u64 {
+    if a.intra || b.intra { return if prev/16 == curr/16 || (!vertical && (a.field || b.field)) { 3 } else { 4 } }
     if nonzero_block(a,prev%16) || nonzero_block(b,curr%16) { return 2 }
+    if a.field != b.field { return 1 }
+    let max_y = if b.field { 2i64 } else { 4i64 }
     let p = mv[prev]
     let q = mv[curr]
-    if (similar_mv(p[0],q[0]) && similar_mv(p[1],q[1])) || (similar_mv(p[0],q[1]) && similar_mv(p[1],q[0])) { 0 } else { 1 }
+    if (similar_mv(p[0],q[0],max_y) && similar_mv(p[1],q[1],max_y)) || (similar_mv(p[0],q[1],max_y) && similar_mv(p[1],q[0],max_y)) { 0 } else { 1 }
 }
 
 priv fn filter_line(mut pixels: [i16], at: u64, d: u64, alpha_i: u64, beta: i64, bs: u64, chroma: bool, depth: i64) {
@@ -67,30 +69,101 @@ priv fn filter_line(mut pixels: [i16], at: u64, d: u64, alpha_i: u64, beta: i64,
     } else { pixels[at] = ((2*q1+q0+p1+2)>>2).to_i16() }
 }
 
+@derive(Copy)
+priv struct AvcLimit {
+    alpha: u64 = 0
+    beta: i64 = 0
+}
+
+@inline
+priv fn avc_limit(a: Mb, b: Mb, pps: Pps, plane: u64) -> AvcLimit {
+    let prev = a.qp.to_i64()
+    let curr = b.qp.to_i64()
+    if plane != 0 {
+        prev = chroma_qp(prev+pps.chroma[plane-1])
+        curr = chroma_qp(curr+pps.chroma[plane-1])
+    }
+    let q = avg(prev,curr)
+    let ia = std.num.min(51i64,q+b.alpha.to_i64())
+    let ib = std.num.min(51i64,q+b.beta.to_i64())
+    if ia < 16 || ib < 16 { return AvcLimit {} }
+    AvcLimit { alpha: (ia-16).to_u64(), beta: BETA[(ib-16).to_u64()]<<(pps.depth-8) }
+}
+
+// Block strengths across a mixed pair can alternate on every scanline.
+priv fn mixed_boundary(mut pic: Picture, meta: [Mb], pos: MbPos, pps: Pps, vertical: bool) {
+    let mb = meta[pos.addr+1]
+    let size = (meta.len()-1)*256
+    for plane in 0u64..pps.color.planes {
+        let area = avc_area(pos,pps.color,plane,size)
+        let chroma = plane != 0 && pps.color.sx != 0
+        if vertical {
+            for y in 0u64..area.h {
+                let near = adjacent_mb(pos,pic.fields,-1,y.to_i64(),area.h.to_i64())
+                if near.index == 0 { continue }
+                let other = meta[near.index]
+                if mb.filter == 2 && mb.slice != other.slice { continue }
+                let prev = (near.index-1)*16+near.y*4/area.h*4+3
+                let curr = pos.addr*16+y*4/area.h*4
+                let bs = strength(other,mb,pic.mv,prev,curr,true)
+                let limit = avc_limit(other,mb,pps,plane)
+                if limit.beta == 0 { continue }
+                filter_line(mut pic.yuv,area.base+y*area.stride,1,limit.alpha,limit.beta,bs,chroma,pps.depth)
+            }
+        } else {
+            let count = if pos.field { 1u64 } else { 2u64 }
+            for row in 0u64..count {
+                let near = adjacent_mb(pos,pic.fields,0,row.to_i64()-count.to_i64(),16)
+                if near.index == 0 { continue }
+                let other = meta[near.index]
+                if mb.filter == 2 && mb.slice != other.slice { continue }
+                let limit = avc_limit(other,mb,pps,plane)
+                if limit.beta == 0 { continue }
+                for x in 0u64..area.w {
+                    let k = x*4/area.w
+                    let bs = strength(other,mb,pic.mv,(near.index-1)*16+12+k,pos.addr*16+k,false)
+                    filter_line(mut pic.yuv,area.base+row*area.stride+x,area.stride*count,limit.alpha,limit.beta,bs,chroma,pps.depth)
+                }
+            }
+        }
+    }
+}
+
 priv fn deblock(mut pic: Picture, meta: Vec<Mb>, width: u64, pps: Pps) {
     let size = (meta.len()-1)*256
     let chroma_bias = std.num.max(0i64,std.num.max(pps.chroma[0],pps.chroma[1]))
     for addr in 0u64..meta.len()-1 {
         let mb = meta[addr+1]
         if mb.filter == 1 { continue }
+        let pos = MbPos { addr,width,first: 0,adaptive: !pic.fields.is_empty(),field: mb.field }
         let x = addr%width
         let y = addr/width
         let min_q = 16-std.num.min(mb.alpha.to_i64(),mb.beta.to_i64())-chroma_bias
         let internal = mb.qp.to_i64() >= min_q
-        if !internal && (x == 0 || avg(mb.qp.to_i64(),meta[addr].qp.to_i64()) < min_q) &&
+        if !pos.adaptive && !internal && (x == 0 || avg(mb.qp.to_i64(),meta[addr].qp.to_i64()) < min_q) &&
             (y == 0 || avg(mb.qp.to_i64(),meta[addr-width+1].qp.to_i64()) < min_q) { continue }
         for direction in 0u64..2 {
             let vertical = direction == 0
-            let near = if vertical { 1u64 } else { width }
+            let previous = if pos.adaptive {
+                if vertical { adjacent_mb(pos,pic.fields,-1,0,16).index }
+                else { adjacent_mb(pos,pic.fields,0,-1,16).index }
+            } else if vertical { if x == 0 { 0u64 } else { addr } }
+            else if y == 0 { 0u64 } else { addr-width+1 }
             let step = if vertical { 1u64 } else { 4u64 }
             let edges = if internal { 4u64 } else { 1u64 }
             for edge in 0u64..edges {
-                if edge == 0 && (if vertical { x == 0 } else { y == 0 }) { continue }
+                if edge == 0 {
+                    if previous == 0 { continue }
+                    if mb.field != meta[previous].field {
+                        mixed_boundary(mut pic,meta,pos,pps,vertical)
+                        continue
+                    }
+                }
                 let half = if vertical { pps.color.sx } else { pps.color.sy }
                 let planes = if edge%2 == 0 || half == 0 { pps.color.planes } else { 1u64 }
                 let first = if edge%2 == 1 && mb.transform8 { 1u64 } else { 0u64 }
                 if first == planes || (first != 0 && pps.color.sampling == 3) { continue }
-                let prev = if edge == 0 { addr-near } else { addr }
+                let prev = if edge == 0 { previous-1 } else { addr }
                 let other = meta[prev+1]
                 if mb.filter == 2 && other.slice != mb.slice { continue }
                 let bs = [0u64;4]
@@ -98,35 +171,24 @@ priv fn deblock(mut pic: Picture, meta: Vec<Mb>, width: u64, pps: Pps) {
                 for j in 0u64..4 {
                     let k = edge*step+j*(4/step)
                     let before = if edge == 0 { k+3*step } else { k-step }
-                    bs[j] = strength(other,mb,pic.mv,prev*16+before,addr*16+k)
+                    bs[j] = strength(other,mb,pic.mv,prev*16+before,addr*16+k,vertical)
                     if bs[j] != 0 { any = true }
                 }
                 if !any { continue }
                 for plane in first..planes {
                     let chroma = plane != 0
-                    let a = other.qp.to_i64()
-                    let b = mb.qp.to_i64()
-                    if chroma {
-                        a = chroma_qp(a+pps.chroma[plane-1])
-                        b = chroma_qp(b+pps.chroma[plane-1])
-                    }
-                    let q = avg(a,b)
-                    let ia = std.num.min(51i64,q+mb.alpha.to_i64())
-                    let ib = std.num.min(51i64,q+mb.beta.to_i64())
-                    if ia < 16 || ib < 16 { continue }
-                    let sx = if chroma { pps.color.sx } else { 0u64 }
-                    let sy = if chroma { pps.color.sy } else { 0u64 }
-                    let n = 4u64>>(if vertical { sy } else { sx })
-                    let offset = if chroma { size+(plane-1)*(size>>(sx+sy)) } else { 0u64 }
-                    let stride = (width*16)>>sx
-                    let d = if vertical { 1u64 } else { stride }
-                    let along = if vertical { stride } else { 1u64 }
-                    let distance = 4u64>>(if vertical { sx } else { sy })
-                    let base = offset + ((y*16)>>sy)*stride + ((x*16)>>sx) + d*edge*distance
+                    let limit = avc_limit(other,mb,pps,plane)
+                    if limit.beta == 0 { continue }
+                    let area = avc_area(pos,pps.color,plane,size)
+                    let n = (if vertical { area.h } else { area.w })/4
+                    let d = if vertical { 1u64 } else { area.stride }
+                    let along = if vertical { area.stride } else { 1u64 }
+                    let distance = (if vertical { area.w } else { area.h })/4
+                    let base = area.base+d*edge*distance
                     for j in 0u64..4 {
                         if bs[j] == 0 { continue }
                         for i in 0u64..n {
-                            filter_line(mut pic.yuv,base+(j*n+i)*along,d,(ia-16).to_u64(),BETA[(ib-16).to_u64()]<<(pps.depth-8),bs[j],sx != 0,pps.depth)
+                            filter_line(mut pic.yuv,base+(j*n+i)*along,d,limit.alpha,limit.beta,bs[j],chroma && pps.color.sx != 0,pps.depth)
                         }
                     }
                 }

@@ -3,6 +3,7 @@ namespace player
 priv struct Entropy {
     b: Bits
     cabac: bool
+    field: bool = false
     state: [u8;1024] = [0;1024]
     color: AvcColor = AvcColor {}
     range: i64 = 510
@@ -184,8 +185,10 @@ priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
 priv fn coeff_cabac(mut c: Entropy, cat: u64, inc: u64, mut coeff: [i64]) -> u8 fails { Error } {
     let flag_base: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
     if (cat != 5 || c.color.sampling == 3) && bin(mut c,flag_base[cat]+inc)? == 0 { return 0 }
-    let sig: [u64;14] = [105,120,134,149,152,402,484,499,513,660,528,543,557,718]
-    let last: [u64;14] = [166,181,195,210,213,417,572,587,601,690,616,631,645,748]
+    let sig: [u64;14] = if c.field { [277,292,306,321,324,436,776,791,805,675,820,835,849,733] }
+        else { [105,120,134,149,152,402,484,499,513,660,528,543,557,718] }
+    let last: [u64;14] = if c.field { [338,353,367,382,385,451,864,879,893,699,908,923,937,757] }
+        else { [166,181,195,210,213,417,572,587,601,690,616,631,645,748] }
     let level: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
     let big = coeff.len() == 64
     let ids = [0u8;64]
@@ -193,7 +196,7 @@ priv fn coeff_cabac(mut c: Entropy, cat: u64, inc: u64, mut coeff: [i64]) -> u8 
     for i in 0u64..coeff.len() {
         let final = i+1 == coeff.len()
         let index = if coeff.len() == 8 { std.num.min(i/2,2u64) } else { i }
-        if final || bin(mut c,sig[cat]+if big { SIG8[i].to_u64() } else { index })? == 1 {
+        if final || bin(mut c,sig[cat]+if !big { index } else if c.field { SIG8_FIELD[i].to_u64() } else { SIG8[i].to_u64() })? == 1 {
             ids[n] = i.to_u8()
             n += 1
             if final || bin(mut c,last[cat]+if big { LAST8[i].to_u64() } else { index })? == 1 { break }

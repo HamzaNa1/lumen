@@ -9,6 +9,7 @@ priv struct Motion {
     dy: u8 = 0
     ready: bool = false
     direct: bool = false
+    bottom: bool = false
     poc: i32 = 0
 }
 
@@ -69,24 +70,44 @@ priv struct MbPos {
     addr: u64
     width: u64
     first: u64
+    adaptive: bool = false
+    field: bool = false
 }
 
-priv fn neighbor(mv: [[Motion;2]], at: MbPos, x: i64, y: i64, list: u64) -> Motion {
+priv fn neighbor(pic: Picture, at: MbPos, x: i64, y: i64, list: u64, corner: bool) -> Motion {
+    if at.adaptive {
+        let near = adjacent_mb(at,pic.fields,x>>2,if y < 0 { -1 } else { y*4+yes(corner).to_i64()*3 },16)
+        if near.index == 0 { return Motion {} }
+        let addr = near.index-1
+        let v = pic.mv[addr*16+near.y/4*4+(x&3).to_u64()][list]
+        if pic.fields[addr/2] != at.field {
+            if at.field {
+                v.y /= 2
+                v.dy /= 2
+                if v.index >= 0 { v.index *= 2 }
+            } else {
+                v.y = to_mv(v.y.to_i64()*2)
+                v.dy *= 2
+                if v.index >= 0 { v.index /= 2 }
+            }
+        }
+        return v
+    }
     let col = (at.addr%at.width).to_i64()*4 + x
     let row = (at.addr/at.width).to_i64()*4 + y
     if col < 0 || row < 0 || col >= at.width.to_i64()*4 { return Motion {} }
     let id = (row.to_u64()/4)*at.width+col.to_u64()/4
     if id < at.first || id > at.addr { return Motion {} }
-    mv[id*16+(row.to_u64()%4)*4+col.to_u64()%4][list]
+    pic.mv[id*16+(row.to_u64()%4)*4+col.to_u64()%4][list]
 }
 
-priv fn candidates(mv: [[Motion;2]], pos: MbPos, zone: Part, list: u64) -> [Motion;3] {
+priv fn candidates(pic: Picture, pos: MbPos, zone: Part, list: u64) -> [Motion;3] {
     let x = zone.x.to_i64()
     let y = zone.y.to_i64()
-    let a = neighbor(mv,pos,x-1,y,list)
-    let b = neighbor(mv,pos,x,y-1,list)
-    let c = neighbor(mv,pos,x+zone.w.to_i64(),y-1,list)
-    if !c.ready { c = neighbor(mv,pos,x-1,y-1,list) }
+    let a = neighbor(pic,pos,x-1,y,list,false)
+    let b = neighbor(pic,pos,x,y-1,list,false)
+    let c = neighbor(pic,pos,x+zone.w.to_i64(),y-1,list,false)
+    if !c.ready { c = neighbor(pic,pos,x-1,y-1,list,true) }
     [a,b,c]
 }
 
@@ -124,12 +145,32 @@ priv fn set_zone(mut mv: [[Motion;2]], pos: MbPos, zone: Part, list: u64, value:
 
 priv fn to_mv(x: i64) -> i16 { (((x+32768)&65535)-32768).to_i16() }
 
+@inline
+priv fn reference_field(pos: MbPos, idx: i8) -> bool {
+    pos.field && (pos.addr&1) != (idx&1).to_u64()
+}
+
+@inline
+priv fn avc_poc(pic: Picture, field: bool, bottom: bool) -> i64 {
+    pic.poc + (if !field { std.num.min(pic.bottom_poc,0) } else if bottom { pic.bottom_poc } else { 0i64 })
+}
+
+// The co-located partition can be in either member of a differently coded pair (Table 8-8).
+priv fn colocated(pic: Picture, future: Picture, pos: MbPos, block: u64) -> u64 {
+    if !pos.adaptive || pos.field == future.fields[pos.addr/2] { return pos.addr*16+block }
+    let base = pos.addr/2*32
+    if pos.field { return base+(block/8)*16+(block&4)*2+(block&3) }
+    let poc = avc_poc(pic,false,false)
+    let bottom = (future.poc-poc).abs() >= (future.poc+future.bottom_poc-poc).abs()
+    base+yes(bottom)*16+(pos.addr&1)*8+block/8*4+(block&3)
+}
+
 priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists: RefLists, sh: Slice) fails { Error } {
     let future = avc.refs[lists.frames[1][0]]
     let pair = [Motion { direct: true, ready: true };2]
     if sh.spatial {
         for list in 0u64..2 {
-            let n = candidates(pic.mv,pos,Part {},list)
+            let n = candidates(pic,pos,Part {},list)
             let idx = -1i8
             for v in n { if v.index >= 0 && (idx < 0 || v.index < idx) { idx = v.index } }
             if idx >= 0 {
@@ -144,8 +185,9 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
             for list in 0u64..2 {
                 let idx = pair[list].index
                 if idx < 0 { continue }
-                if idx.to_i64() >= sh.refs[list] { fail .Video }
-                pair[list].poc = avc.refs[lists.frames[list][idx.to_u64()]].poc.to_i32()
+                if idx.to_i64()>>yes(pos.field).to_i64() >= sh.refs[list] { fail .Video }
+                pair[list].bottom = reference_field(pos,idx)
+                pair[list].poc = avc.refs[lists.frames[list][idx.to_u64()>>yes(pos.field)]].poc.to_i32()
             }
             for y in zone.y..zone.y+zone.h {
                 for x in zone.x..zone.x+zone.w { pic.mv[pos.addr*16+y*4+x] = pair }
@@ -156,7 +198,7 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
     for y in zone.y..zone.y+zone.h {
         for x in zone.x..zone.x+zone.w {
             let block = if avc.config.sps.direct8 { (y/2)*12+(x/2)*3 } else { y*4+x }
-            let co = future.mv[pos.addr*16+block]
+            let co = future.mv[colocated(pic,future,pos,block)]
             let col = if co[0].index >= 0 { co[0] } else { co[1] }
             let result = pair
             if !sh.spatial {
@@ -166,8 +208,15 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
                     if id >= sh.refs[0].to_u64() { fail .Video }
                 }
                 let past = avc.refs[lists.frames[0][id]]
-                let factor = distance(pic.poc,past.poc,future.poc)
-                result[0].index = id.to_i8()
+                let other = pos.adaptive && future.fields[pos.addr/2]
+                if pos.field != other {
+                    col.y = if pos.field { col.y/2 } else { to_mv(col.y.to_i64()*2) }
+                }
+                let bottom = pos.addr&1 == 1
+                let opposite = pos.field && other && col.index >= 0 && col.bottom != bottom
+                let factor = distance(avc_poc(pic,pos.field,bottom),avc_poc(past,pos.field,bottom!=opposite),
+                    avc_poc(future,pos.field,bottom))
+                result[0].index = ((id<<yes(pos.field))+yes(opposite)).to_i8()
                 result[1].index = 0
                 result[0].x = to_mv((factor*col.x.to_i64()+128)>>8)
                 result[0].y = to_mv((factor*col.y.to_i64()+128)>>8)
@@ -177,12 +226,13 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
             for list in 0u64..2 {
                 let idx = result[list].index
                 if idx < 0 { continue }
-                if idx.to_i64() >= sh.refs[list] { fail .Video }
+                if idx.to_i64()>>yes(pos.field).to_i64() >= sh.refs[list] { fail .Video }
                 if sh.spatial && idx == 0 && col.index == 0 && col.x.to_i64().abs() <= 1 && col.y.to_i64().abs() <= 1 {
                     result[list].x = 0
                     result[list].y = 0
                 }
-                result[list].poc = avc.refs[lists.frames[list][idx.to_u64()]].poc.to_i32()
+                result[list].bottom = reference_field(pos,idx)
+                result[list].poc = avc.refs[lists.frames[list][idx.to_u64()>>yes(pos.field)]].poc.to_i32()
             }
             pic.mv[pos.addr*16+y*4+x] = result
         }
@@ -202,10 +252,10 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
             if (part.lists>>list.to_u8())&1 == 0 || (part.sub && (part.x%2 != 0 || part.y%2 != 0)) { continue }
             let group = if part.sub { part.y/2*2+part.x/2 } else { i }
             if skipped || (sh.kind == 0 && code == 4) { continue }
-            let a = neighbor(pic.mv,pos,part.x.to_i64()-1,part.y.to_i64(),list)
-            let b = neighbor(pic.mv,pos,part.x.to_i64(),part.y.to_i64()-1,list)
+            let a = neighbor(pic,pos,part.x.to_i64()-1,part.y.to_i64(),list,false)
+            let b = neighbor(pic,pos,part.x.to_i64(),part.y.to_i64()-1,list,false)
             let inc = yes(!a.direct && a.index > 0) + 2*yes(!b.direct && b.index > 0)
-            let idx = ref_index(mut c,sh.refs[list],inc)?.to_i8()
+            let idx = ref_index(mut c,sh.refs[list]<<yes(pos.field).to_i64(),inc)?.to_i8()
             selections[group][list] = idx
             let area = if part.sub { Part { x: part.x, y: part.y, w: 2, h: 2 } } else { part }
             set_zone(mut pic.mv,pos,area,list,Motion { index: idx })
@@ -221,14 +271,15 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
             }
             let group = if part.sub { part.y/2*2+part.x/2 } else { i }
             let index = selections[group][list]
-            let n = candidates(pic.mv,pos,part,list)
+            let n = candidates(pic,pos,part,list)
             let pred = predictor(n,part,index,skipped)
             let dx = if skipped { 0i64 } else { mv_diff(mut c,40,n[0].dx.to_i64()+n[1].dx.to_i64())? }
             let dy = if skipped { 0i64 } else { mv_diff(mut c,47,n[0].dy.to_i64()+n[1].dy.to_i64())? }
             let mv = Motion {
                 x: to_mv(pred.x.to_i64()+dx), y: to_mv(pred.y.to_i64()+dy),
-                dx: std.num.min(33i64,dx.abs()).to_u8(), dy: std.num.min(33i64,dy.abs()).to_u8(),
-                index, ready: true, poc: avc.refs[lists.frames[list][index.to_u64()]].poc.to_i32()
+                dx: std.num.min(33i64,dx.abs()).to_u8(), dy: std.num.min(66i64,dy.abs()).to_u8(),
+                index, ready: true, bottom: reference_field(pos,index),
+                poc: avc.refs[lists.frames[list][index.to_u64()>>yes(pos.field)]].poc.to_i32()
             }
             set_zone(mut pic.mv,pos,part,list,mv)
         }

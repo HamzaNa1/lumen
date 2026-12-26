@@ -86,10 +86,10 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
 test "AVC chroma planes and deblocking match the visible samples in presentation order" {
     provide { std.sys.Host } {
         // MPV's raw planar output uses neutral 4:2:0 chroma for monochrome input.
-        let names = ["avc-gray","avc-422","avc-444","avc-vlc","motion-hi10","pcm-hi10"]
-        let checksums: [u32;6] = [0xcce9acf5,0x8ccfc373,0xdf28b8eb,0x43556339,0xf975223c,0x60fea9ea]
-        let formats: [i64;6] = [400,422,444,420,420,420]
-        for k in 0u64..6 {
+        let names = ["avc-gray","avc-422","avc-444","avc-vlc","motion-hi10","pcm-hi10","avc-fields","avc-fields-444"]
+        let checksums: [u32;8] = [0xcce9acf5,0x8ccfc373,0xdf28b8eb,0x43556339,0xf975223c,0x60fea9ea,0x8d757ee9,0x4f17f1af]
+        let formats: [i64;8] = [400,422,444,420,420,420,420,444]
+        for k in 0u64..names.len() {
             let data = std.sys.Fs.read("tests/fixtures/${names[k]}.mp4")?
             let m = index(data)?
             let t = m.tracks[0]
@@ -99,7 +99,8 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
             let sy = if formats[k] == 422 || formats[k] == 444 { 0u64 } else { 1u64 }
             let bytes = if sps.depth == 10 { 2u64 } else { 1u64 }
             if k == 3 { assert !d.config.pps.cabac && d.config.pps.transform8 }
-            if k >= 4 {
+            if k >= 6 { assert sps.adaptive && !sps.frame_only }
+            if k == 4 || k == 5 {
                 assert sps.depth == 10 && d.config.pps.cabac
                 if k == 4 { assert d.config.pps.scaling.present }
                 else { assert sps.bypass && d.config.pps.initial_qp == -12 }
