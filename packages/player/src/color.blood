@@ -115,10 +115,14 @@ priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal) {
 }
 
 @inline(always)
-priv fn gamut_pixel(out: ColorOutput, r: u64, g: u64, b: u64) -> u64 {
-    let light = std.simd.i32x4.from_array(out.channel[r*3])+std.simd.i32x4.from_array(out.channel[g*3+1])+
+priv fn gamut_light(out: ColorOutput, r: u64, g: u64, b: u64) -> simd<i32,4> {
+    std.simd.i32x4.from_array(out.channel[r*3])+std.simd.i32x4.from_array(out.channel[g*3+1])+
         std.simd.i32x4.from_array(out.channel[b*3+2])
-    let bounded = std.simd.i32x4.clamp(light,0,4194304)
+}
+
+@inline(always)
+priv fn gamut_pixel(out: ColorOutput, r: u64, g: u64, b: u64) -> u64 {
+    let bounded = std.simd.i32x4.clamp(gamut_light(out,r,g,b),0,4194304)
     let split = std.simd.i32x4.splat(4096)
     let coarse = split+((bounded+std.simd.i32x4.splat(256))>>std.simd.i32x4.splat(9))
     let i = std.simd.i32x4.to_array(std.simd.i32x4.select(bounded < split,bounded,coarse))
@@ -132,6 +136,10 @@ priv fn ten_bit(value: i64, depth: i64) -> u64 {
 }
 
 @inline(always)
-priv fn managed_yuv(colors: ColorOutput, y: i64, r: i64, g: i64, b: i64, depth: i64) -> u64 {
-    gamut_pixel(colors,ten_bit(y+r,depth),ten_bit(y+g,depth),ten_bit(y+b,depth))
+priv fn managed_yuv(colors: ColorOutput, y: i64, r: i64, g: i64, b: i64, depth: i64, mut hdr: Vec<u8>, dst: u64) -> u64 {
+    let rr = ten_bit(y+r,depth)
+    let gg = ten_bit(y+g,depth)
+    let bb = ten_bit(y+b,depth)
+    if !hdr.is_empty() { std.bytes.store_u32_le(mut hdr.items,dst,(rr|(gg<<10)|(bb<<20)).to_u32()) }
+    gamut_pixel(colors,rr,gg,bb)
 }

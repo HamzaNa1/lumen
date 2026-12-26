@@ -186,8 +186,7 @@ priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, star
                         let _ = started.send(true)
                         running = true
                     }
-                    let data = DecodeEvent.Decoded { chunk: move chunk, network: part.network }
-                    if (output.send(Decoded { generation, event: move data })) is .Err(_) { return }
+                    if !send_chunk(r,move chunk,part.network,output) { return }
                 }
                 .Index { .. } => fail wire.bad("Incomplete adaptive index.")
                 .End => {

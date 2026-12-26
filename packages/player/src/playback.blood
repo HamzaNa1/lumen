@@ -409,7 +409,7 @@ priv fn prepare_chunk(mut p: Playback) -> bool fails { Error } {
             for i in 0u64..p.queued.len() {
                 if p.queued[i].index == wanted {
                     let chosen = p.queued.swap_remove(i) ?? { fail .Video }
-                    p.queued_bytes -= chosen.frame.pixels.len()
+                    p.queued_bytes -= chosen.frame.pixels.len()+chosen.frame.hdr_codes.len()
                     p.output.frame = move chosen.frame
                     display_frame(mut p.output.frame,t.layout)?
                     found = true
@@ -492,7 +492,7 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
         let display = sample.pts >= video_time(p)
         let frame = decode_video(mut p.v,packet,display)?
         if display {
-            p.queued_bytes += frame.pixels.len()
+            p.queued_bytes += frame.pixels.len()+frame.hdr_codes.len()
             if p.queued.len() >= 18 || p.queued_bytes > 201326592 { fail .Limit }
             p.queued.push(QueuedFrame { index: p.next_v, frame: move frame })
         }

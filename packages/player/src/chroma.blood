@@ -53,7 +53,7 @@ priv fn channel_weights(a: i64, b: i64) -> simd<i16,8> {
 
 @inline(always)
 priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: simd<i16,8>,
-    colors: ColorOutput, mut out: Vec<u8>, dst: u64, narrow: bool) {
+    colors: ColorOutput, mut out: Vec<u8>, mut hdr: Vec<u8>, dst: u64, narrow: bool) {
     let a = component(bytes,wide,at).to_i32()
     let b = component(bytes,wide,at+1).to_i32()
     let c = if narrow { a } else { component(bytes,wide,at+2).to_i32() }
@@ -85,6 +85,9 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
                 color = gamut_pixel(colors,rr[i].to_u64(),gg[i].to_u64(),bb[i].to_u64()).to_u32()
                 previous = i
             }
+            if !hdr.is_empty() {
+                std.bytes.store_u32_le(mut hdr.items,dst+i*4,rr[i].to_u32()|(gg[i].to_u32()<<10)|(bb[i].to_u32()<<20))
+            }
             std.bytes.store_u32_le(mut out.items,dst+i*4,color)
         }
     }
@@ -115,6 +118,7 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
     let start = size+(top/2)*(stride/2)+left/2
     let groups = (w+3)/4
     let pixels = Vec.filled(w*h*4,0u8)
+    let hdr = hdr_storage(signal,w,h)
     let prev = Vec.filled(groups*8,0i16)
     let row = Vec.filled(groups*8,0i16)
     let next = Vec.filled(groups*8,0i16)
@@ -134,8 +138,8 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
             let uv = std.simd.i16x8.load_slice(row,k*8)
             let first = uv*four+(std.simd.i16x8.load_slice(prev,k*8)-uv)*up
             let last = uv*four+(std.simd.i16x8.load_slice(next,k*8)-uv)*down
-            pixel_group(bytes,wide,from,coeff,first,colors,mut pixels,dst,w < 4)
-            pixel_group(bytes,wide,from+stride,coeff,last,colors,mut pixels,dst+w*4,w < 4)
+            pixel_group(bytes,wide,from,coeff,first,colors,mut pixels,mut hdr,dst,w < 4)
+            pixel_group(bytes,wide,from+stride,coeff,last,colors,mut pixels,mut hdr,dst+w*4,w < 4)
         }
         let tmp = move prev
         prev = move row
@@ -143,5 +147,5 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
         next = move tmp
     }
     Frame { width: w, height: h, depth, matrix: m.code, full_range: m.bias == 0,
-        primaries: signal.primaries, transfer: signal.transfer, pixels: move pixels }
+        primaries: signal.primaries, transfer: signal.transfer, pixels: move pixels, hdr_codes: move hdr }
 }

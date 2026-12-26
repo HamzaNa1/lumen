@@ -11,7 +11,12 @@ pub struct Frame {
     primaries: i64 = 2
     full_range: bool = false
     pixels: Vec<u8> = []
+    priv expanded: Vec<u8> = []
+    priv hdr_codes: Vec<u8> = []
+    priv scale: u64 = 1
 }
+
+pub fn Frame.empty() -> Frame { Frame {} }
 
 @inline
 priv fn clip_pixel(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }

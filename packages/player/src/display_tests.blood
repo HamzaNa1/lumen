@@ -115,3 +115,45 @@ test "Chroma reconstruction follows the sample location across short rows and od
         }
     }
 }
+
+test "Enlarging a picture keeps the reference filter response and source dimensions" {
+    let source = Frame { width: 13, height: 1, pixels: Vec.filled(52,128u8) }
+    for i in 0u64..13 { source.pixels[i*4+3] = 255 }
+    source.pixels[6*4] = 207
+    source.prepare_texture(78,6)
+    let (w,h,pixels) = source.texture()
+    assert w == 78 && h == 6 && source.width == 13 && source.height == 1
+    let response = [116i64,118,123,134,150,167,185,199,207,206,199,185,168,149,134,124,117,116]
+    for i in 0u64..response.len() {
+        let at = (30+i)*4
+        assert (pixels[at].to_i64()-response[i]).abs() <= 2
+        assert pixels[at+1] == 128 && pixels[at+2] == 128 && pixels[at+3] == 255
+    }
+    source.prepare_texture(13,1)
+    let (normal,_,rgba) = source.texture()
+    assert normal == 13 && rgba[6*4] == 207
+}
+
+test "PQ highlights contribute to neighboring pixels before clipping to the display" {
+    // A patch of a 10-bit test pattern and the matching MPV software surface at 6x.
+    let y = [
+        598i16,534,497,64,509,626,570,554, 196,823,393,124,590,919,879,863,
+        522,730,823,542,473,68,224,433, 666,140,863,855,750,546,489,943,
+        393,485,252,361,907,204,690,321, 124,325,273,799,204,196,514,686
+    ]
+    let data = [514i16;72]
+    for i in 0u64..y.len() { data[i] = y[i] }
+    let colors = ColorOutput {}
+    let pq = video_signal(colors.container,9,16,9,false)
+    let frame = output420(mut colors,pq,[],data,10,8,6,0,0,8,6)
+    frame.prepare_texture(48,36)
+    let (width,height,pixels) = frame.texture()
+    assert width == 48 && height == 36
+    let red = [250i64,220,217,226,230,219,188,142,91,45,11]
+    let green = [242i64,212,209,218,222,211,181,137,88,44,11]
+    for i in 0u64..red.len() {
+        let at = (15*width+22+i)*4
+        assert (pixels[at].to_i64()-red[i]).abs() <= 2
+        assert (pixels[at+1].to_i64()-green[i]).abs() <= 2
+    }
+}

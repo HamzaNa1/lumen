@@ -120,30 +120,37 @@ priv fn display_frame(mut frame: Frame, layout: DisplayLayout) fails { Error } {
     if frame.pixels.len() != frame.width*frame.height*4 { fail .Video }
     let dw = if layout.transpose { h } else { w }
     let dh = if layout.transpose { w } else { h }
+    frame.pixels = mapped_pixels(frame.pixels,frame.width,w,h,layout)
+    if !frame.hdr_codes.is_empty() { frame.hdr_codes = mapped_pixels(frame.hdr_codes,frame.width,w,h,layout) }
+    if layout.transpose { frame.pixel_aspect = 1.0/frame.pixel_aspect }
+    frame.width = dw
+    frame.height = dh
+}
+
+priv fn mapped_pixels(source: [u8], stride: u64, w: u64, h: u64, layout: DisplayLayout) -> Vec<u8> {
+    let dw = if layout.transpose { h } else { w }
+    let dh = if layout.transpose { w } else { h }
     let pixels = Vec.filled(w*h*4,0u8)
     if !layout.transpose && !layout.flip_x {
         for row in 0u64..h {
-            let from = (row+layout.top)*frame.width+layout.left
+            let from = (row+layout.top)*stride+layout.left
             let y = if layout.flip_y { h-1-row } else { row }
-            pixels.copy_from_slice(y*w*4,frame.pixels,from*4,w*4)
+            pixels.copy_from_slice(y*w*4,source,from*4,w*4)
         }
     } else {
         for block in 0u64..(w+31)/32 {
             let end = std.num.min(w,(block+1)*32)
             for row in 0u64..h {
-                let from = (row+layout.top)*frame.width+layout.left
+                let from = (row+layout.top)*stride+layout.left
                 for col in block*32..end {
                     let x = if layout.transpose { row } else { col }
                     let y = if layout.transpose { col } else { row }
                     if layout.flip_x { x = dw-1-x }
                     if layout.flip_y { y = dh-1-y }
-                    std.bytes.store_u32_le(mut pixels.items,(y*dw+x)*4,std.bytes.load_u32_le(frame.pixels,(from+col)*4))
+                    std.bytes.store_u32_le(mut pixels.items,(y*dw+x)*4,std.bytes.load_u32_le(source,(from+col)*4))
                 }
             }
         }
     }
-    if layout.transpose { frame.pixel_aspect = 1.0/frame.pixel_aspect }
-    frame.width = dw
-    frame.height = dh
-    frame.pixels = move pixels
+    pixels
 }

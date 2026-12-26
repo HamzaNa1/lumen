@@ -2,7 +2,7 @@ namespace desktop
 
 priv const QUEUE_LIMIT: u64 = 4
 
-priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRequest>) {
+priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRequest>, viewport: ui.Size, scale: f32) {
     if pl.sent == pl.generation { return }
     cancel_transfer(mut pl)
     if commands.len() > 0 { return }
@@ -10,6 +10,7 @@ priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRe
     let req = DecodeRequest {
         generation: pl.generation, url: pl.stream_url.clone(), pin: pl.pin.clone(),
         path: if pl.converted { "" } else { pl.local_file.clone() }, select: pl.select,
+        width: std.num.max(0.0,viewport.w*scale).to_u64(), height: std.num.max(0.0,viewport.h*scale).to_u64(),
         transfer: pl.transfer, quality: pl.quality.clone()
     }
     if commands.try_send(move req) is .Ok(_) { pl.sent = pl.generation }
@@ -70,7 +71,7 @@ priv fn advance_clock(mut pl: NativePlayer, now: u64) {
         let current = pl.queued[0]
         if current.end > pl.position || pl.queued.len() == 1 {
             if current.frame.width > 0 {
-                pl.frame = std.mem.replace(mut pl.queued[0].frame,player.Frame {})
+                pl.frame = std.mem.replace(mut pl.queued[0].frame,player.Frame.empty())
                 pl.dirty = true
                 record_picture(mut pl.stats)
             }
@@ -92,9 +93,7 @@ priv fn advance_clock(mut pl: NativePlayer, now: u64) {
 }
 
 priv fn upload_frame(mut pl: NativePlayer, mut win: ui.Window) -> u32 needs { ui.WindowHost } {
-    let width = pl.frame.width
-    let height = pl.frame.height
-    let pixels = pl.frame.pixels.view_of()
+    let (width,height,pixels) = pl.frame.texture()
     if win.has_cap(ui.CAP_EXTERNAL_TEX) && win.upload_external(pl.video_slot,pixels,width,height,.Rgba8) {
         return ui.ImageId.external(pl.video_slot).raw
     }
@@ -110,7 +109,7 @@ priv fn pump_playback(
     mut pl: NativePlayer, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App,
     commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>
 ) needs { std.sys.Clock, ui.WindowHost } {
-    send_selection(mut pl,commands)
+    send_selection(mut pl,commands,scene.vp(),win.ui_scale())
     let buffering = pl.buffering
     let ended = pl.ended
     let failed = !pl.last_error.is_empty()

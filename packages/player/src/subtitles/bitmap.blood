@@ -78,6 +78,8 @@ priv fn paint_region(mut frame: Frame, g: Graphics, area: SubtitleRegion, image:
 
 priv fn paint_subtitles(mut frame: Frame, g: Graphics, time: f64) {
     if !g.visible || frame.pixels.is_empty() || time < g.start || time >= g.end || g.width == 0 || g.height == 0 { return }
+    // Bitmap colors are already in display space, so scale their composited pixels together.
+    frame.hdr_codes = []
     for palette in g.colors {
         if palette.id != g.palette { continue }
         for r in g.regions {
