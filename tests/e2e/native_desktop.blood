@@ -89,6 +89,16 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     app.action("play-item", item_id)?
     let st = app.state()?
     check(wire.flag(st, "playing"), "Native desktop did not enter player: $st")?
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        let probe = app.call(r#"{"cmd":"video_probe"}"#)?
+        check(wire.text(probe, "error").is_empty(), "Native playback failed: $probe")?
+        if wire.flag(probe, "rendered") {
+            let pixel = std.json.decode<Vec<u8>>(wire.field(probe, "rgba")) ?? { fail wire.bad("Invalid video sample: $probe") }
+            if pixel.len() == 4 && pixel[0] > 240 && pixel[1] < 12 && pixel[2] < 12 && pixel[3] == 255 { break }
+        }
+        pending(until, "the first red frame from the media bridge ($probe)")?
+    }
     app.action("player-play-pause", "")?
     let st2 = app.state()?
     check(wire.flag(st2, "paused"), "Native desktop did not pause playback: $st2")?
