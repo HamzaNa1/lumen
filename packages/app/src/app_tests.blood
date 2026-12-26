@@ -161,11 +161,20 @@ test "desktop bootstrap handles saved servers, LAN discovery, downloads, and nat
     dispatch_msg(mut w, mut a, .Action { name: "player-quality", id: "original" })
     assert !a.player.settings_open && !a.player.quality_menu_open
     assert !a.take_commands().any(|c| c.kind == "player" && c.method == "selectQuality")
-}
 
-priv fn field_msg(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    update(mut a, move msg, mut cmds)
-    move cmds
+    a.player.ready = true
+    let idle = HostEvent { kind: "timer", id: TIMER_CONTROLS_HIDE }
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "timer", id: TIMER_CONTROLS_HIDE, flag: true }))
+    assert a.player.controls_visible && !a.player.cursor_hidden
+    assert a.take_commands().any(|c| c.kind == "timer.set" && c.id == TIMER_CONTROLS_HIDE)
+    dispatch_msg(mut w, mut a, .Action { name: "player-toggle-info", id: "" })
+    dispatch_msg(mut w, mut a, .Action { name: "player-settings", id: "" })
+    dispatch_msg(mut w, mut a, .Action { name: "player-quality-open", id: "" })
+    dispatch_msg(mut w, mut a, .Host(idle))
+    assert !a.player.controls_visible && a.player.cursor_hidden && a.player.info_open
+    assert !a.player.settings_open && !a.player.quality_menu_open
+    dispatch_msg(mut w, mut a, .PlayerPointerMove)
+    assert a.player.controls_visible && !a.player.cursor_hidden && a.player.info_open
 }
 
 test "an unavailable server leaves local downloads usable throughout reconnection" {
@@ -215,6 +224,74 @@ test "an unavailable server leaves local downloads usable throughout reconnectio
     assert !a.waiting("account", "offline") && a.phase == "saved"
 }
 
+test "select arrow keys preview a choice and Escape keeps the original value" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.identity = r#"{"capabilities":{"libraryBrowsing":true}}"#
+    a.cache.put("libraries", r#"[{"id":"films","name":"Films","kind":"movies"}]"#, 1)
+    a.user = r#"{"id":"viewer"}"#
+    a.set_route("/library/films", "")
+    prepare_browse(mut a)
+    let w = ui.Scene.open<Msg>(512u64, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    let trigger = a.content_id().child("browse").child("filters_wrap").child("filters")
+        .child("sort_grp").child("sort_c").child("sort").child("trig")
+    let rect = w.rect_of(trigger) ?? { assert false; return }
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    for event in [ui.Input.Down { x, y }, .Up { x, y }] {
+        w.input_with(mut a, event, draw, on_msg)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    }
+    assert a.choice_open == "browse_sort"
+    for key in [ui.KeyIn.Down, .Escape] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        let _ = restore_select_focus(mut a, mut w)
+    }
+    assert a.choice_open.is_empty() && a.field("browse_sort") == "title"
+    assert w.focused() == trigger
+    for key in [ui.KeyIn.Down, .Down, .Enter] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        let _ = restore_select_focus(mut a, mut w)
+    }
+    assert a.choice_open.is_empty() && a.field("browse_sort") == "added"
+    assert w.focused() == trigger
+}
+
+priv fn keyboard_cards(a: App, mut v: ui.View<Msg>) {
+    provide { WindowMetrics } {
+        v.row("shelf", ui.Box.fill(), |mut v| {
+            draw_media_card(a, mut v, "one", r#"{"id":"one","kind":"movie","title":"One"}"#, 160.0, false, false, "", "")
+            draw_media_card(a, mut v, "two", r#"{"id":"two","kind":"show","title":"Two"}"#, 160.0, false, false, "", "")
+        })
+    }
+}
+
+test "media card actions are keyboard accessible in both directions without hovering" {
+    let a = App.new(true)
+    let w = ui.Scene.open<Msg>(128u64, 800.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, keyboard_cards)
+    let first = ui.key("shelf").child("one")
+    let next = ui.key("shelf").child("two")
+    let art = first.child("art_wrap")
+    let watch = art.child("top_ov").child("watch_b")
+    let play = art.child("play_wrap").child("play_btn")
+    w.input_with(mut a, .Focus { id: first }, keyboard_cards, on_msg)
+    assert w.focused() == first
+    for target in [watch, play, next] {
+        w.input_with(mut a, .Key { key: .Tab }, keyboard_cards, on_msg)
+        assert w.focused() == target
+    }
+    w.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, keyboard_cards, on_msg)
+    assert w.focused() == play
+    w.input_with(mut a, .Key { key: .Enter }, keyboard_cards, on_msg)
+    assert a.player.id == "one"
+}
+
 test "desktop secret fields mask graphemes and edit the selected range" {
     let a = App.new(true)
     a.phase = "login"
@@ -223,14 +300,14 @@ test "desktop secret fields mask graphemes and edit the selected range" {
     step_app(mut w, a)
     let pass = w.slab.v.fields[1]
     assert pass.value_len == "•••".len().to_u32()
-    w.input_with(mut a, .Focus { id: pass.id }, draw, field_msg)
+    w.input_with(mut a, .Focus { id: pass.id }, draw, on_msg)
     let selection = ui.FieldSelection { anchor: 3, caret: 6 }
-    assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Paste, selection, text: "é" }, draw, field_msg)
+    assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Paste, selection, text: "é" }, draw, on_msg)
     assert a.field("password") == "aéb"
     step_app(mut w, a)
     let caret = w.slab.v.fields[1].selection
     assert caret.caret == 6 && caret.empty()
-    assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Backspace, selection: caret }, draw, field_msg)
+    assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Backspace, selection: caret }, draw, on_msg)
     assert a.field("password") == "ab"
 }
 
@@ -268,6 +345,21 @@ test "admin routes, user dialog, and watch group panel render without errors" {
     for route in ["/admin", "/admin/users", "/admin/health", "/admin/jobs", "/search"] {
         dispatch_msg(mut w, mut a, .Nav(route.clone()))
         assert a.path == route
+        if route == "/admin/jobs" {
+            a.cache.put("admin_jobs", r#"[{"runId":"scan","status":"succeeded","startedAtMs":1000,"finishedAtMs":1999}]"#, 1)
+            w.invalidate()
+            dispatch_msg(mut w, mut a, .Action { name: "toggle-run", id: "scan" })
+            let tabs = a.content_id().child("admin_jobs").child("toolbar").child("jfilter").child("items")
+            w.input_with(mut a, .Focus { id: tabs.child("seg_0") }, draw, on_msg)
+            assert w.focused() == tabs.child("seg_0")
+            w.input_with(mut a, .Key { key: .Left }, draw, on_msg)
+            assert w.focused() == tabs.child("seg_3") && a.job_filter == "all"
+            w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+            assert a.job_filter == "succeeded"
+            assert a.expanded_runs.contains("scan")
+            dispatch_msg(mut w, mut a, .Action { name: "job-filter", id: "active" })
+            assert a.expanded_runs.is_empty()
+        }
         if route == "/admin/health" {
             let at = a.pending.find_index(|r| r.key == "admin_health") ?? { assert false; return }
             let early = a.pending[at].id
@@ -285,6 +377,7 @@ test "admin routes, user dialog, and watch group panel render without errors" {
             assert a.waiting("load", "admin_health") && a.data("admin_health") == online
         }
     }
+    assert a.job_filter == "all"
     dispatch_msg(mut w, mut a, .Action { name: "new-user", id: "" })
     assert a.dialog == "user"
     dispatch_msg(mut w, mut a, .FieldChanged { name: "user_username", value: "viewer" })
@@ -340,6 +433,21 @@ test "desktop track and quality choices reflect the source even after MPV report
     }), mut cmds)
     assert a.player.audio_id == "first"
     assert quality_choices(a.player).len() == choices.len()
+}
+
+test "playback reports continuous read-ahead without counting a gap after a seek" {
+    let a = App.new(true)
+    start_playback(mut a, "movie", r#"{"title":"Test","kind":"movie","durationMs":20000}"#, 8.0, false)
+    let cmds = ui.Cmds.new<Msg>()
+    let ranges = r#"[{"start":9,"end":12},{"start":14,"end":20},{"start":8.4,"end":10}]"#
+    let samples: Vec<(i64, i64)> = [(8, 12), (13, 13), (15, 20)]
+    for (pos, expected) in samples {
+        update(mut a, .Host(HostEvent {
+            kind: "player.state"
+            body: "{\"sessionId\":\"movie\",\"positionSeconds\":$pos,\"bufferedRanges\":$ranges}"
+        }), mut cmds)
+        assert a.player.buffered_end() == expected.to_f64()
+    }
 }
 
 test "wheel volume steps follow direction, distance and idle gaps" {
@@ -600,7 +708,7 @@ test "web media time updates do not mark player ready before ready or playing" {
     update(mut a, .Host(HostEvent {
         kind: "web.media"
         key: "time"
-        body: r#"{"position":0,"duration":20,"bufferedEnd":0,"buffering":false,"paused":true}"#
+        body: r#"{"position":0,"duration":20,"bufferedRanges":[],"buffering":false,"paused":true}"#
     }), mut cmds)
     assert !a.player.ready
     update(mut a, .Host(HostEvent { kind: "web.media", key: "blocked", body: "" }), mut cmds)

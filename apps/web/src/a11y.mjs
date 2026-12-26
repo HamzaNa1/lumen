@@ -84,6 +84,38 @@ function btn(label, onClick, extra = {}) {
   })
 }
 
+function segmented(key, label, options, selected, pick, focusAfter) {
+  const list = el('div', { role: 'tablist', 'aria-label': label })
+  const n = options.length
+  options.forEach(([id, name], i) => {
+    const target = key + ':' + i
+    const tab = btn(name, () => {
+      focusAfter(target)
+      pick(id)
+    }, {
+      role: 'tab',
+      tabindex: id === selected ? 0 : -1,
+      'aria-selected': String(id === selected),
+      'data-a11y-key': target,
+      onKeyDown: ev => {
+        let next
+        if (ev.key === 'ArrowRight') next = (i + 1) % n
+        else if (ev.key === 'ArrowLeft') next = (i + n - 1) % n
+        else if (ev.key === 'Home') next = 0
+        else if (ev.key === 'End') next = n - 1
+        else return
+        ev.preventDefault()
+        list.children[next].focus()
+      },
+    })
+    tab.addEventListener('focus', () => {
+      for (const t of list.children) t.tabIndex = t === tab ? 0 : -1
+    })
+    list.appendChild(tab)
+  })
+  return list
+}
+
 function pageAction(label, dispatch, name, id = '', disabled = false) {
   const target = 'page:' + name + (id ? ':' + id : '')
   return btn(label, () => dispatch({ kind: 'action', name, id }), { 'data-page-control': target, disabled })
@@ -117,9 +149,12 @@ function popupButton(label, toggle, attrs) {
 
 function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disabled = false, focusAfter = null) {
   const cur = options.find(([v]) => v === currentVal) || options[0]
-  const curText = cur ? cur[1] : ''
+  const curText = choiceId === 'browse_genre' && currentVal === 'all' ? 'Select an option' : cur?.[1] || ''
   const wrap = el('div', { className: 'a11y-select' })
-  const toggle = () => dispatch({ kind: 'menu', name: 'choice', id: choiceId })
+  const toggle = () => {
+    if (focusAfter) focusAfter(isOpen ? `sel:${choiceId}` : `opt:${choiceId}:${cur?.[0] ?? ''}`)
+    dispatch({ kind: 'menu', name: 'choice', id: choiceId })
+  }
   const trigger = popupButton(curText, toggle, {
     role: 'combobox',
     'aria-label': label,
@@ -127,12 +162,10 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
     disabled,
     'data-a11y-key': `sel:${choiceId}`,
     onKeyDown: ev => {
-      if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'ArrowDown') {
+      if (['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(ev.key)) {
         ev.preventDefault()
-        if (!isOpen) {
-          if (focusAfter) focusAfter(`opt:${choiceId}:${cur ? cur[0] : options[0]?.[0] || ''}`)
-          dispatch({ kind: 'menu', name: 'choice', id: choiceId })
-        }
+        ev.stopPropagation()
+        if (!isOpen) toggle()
       }
     },
   })
@@ -150,15 +183,15 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
         onKeyDown: ev => {
           const all = Array.from(lb.querySelectorAll('[role="option"]'))
           let nextIdx = -1
-          if (ev.key === 'ArrowDown') nextIdx = Math.min(all.length - 1, idx + 1)
-          else if (ev.key === 'ArrowUp') nextIdx = Math.max(0, idx - 1)
+          if (ev.key === 'ArrowDown') nextIdx = (idx + 1) % all.length
+          else if (ev.key === 'ArrowUp') nextIdx = (idx + all.length - 1) % all.length
           else if (ev.key === 'Home') nextIdx = 0
           else if (ev.key === 'End') nextIdx = all.length - 1
           else if (ev.key === 'Escape') {
             ev.preventDefault()
             ev.stopPropagation()
             if (focusAfter) focusAfter(`sel:${choiceId}`)
-            dispatch({ kind: 'closeMenu' })
+            dispatch({ kind: 'escape' })
             return
           } else if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault()
@@ -170,7 +203,8 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
           if (nextIdx >= 0 && all[nextIdx]) {
             ev.preventDefault()
             ev.stopPropagation()
-            all[nextIdx].focus()
+            all[nextIdx].focus({ preventScroll: true })
+            dispatch({ kind: 'highlightChoice', index: nextIdx })
           }
         },
       })
@@ -302,7 +336,7 @@ function renderWatchPanel(s, dispatch) {
   return panel
 }
 
-function createPlayerMirror(dispatch) {
+function createPlayerMirror(dispatch, focusAfter) {
   let latest = null
   let lastDrawerOpen = false
   const region = el('section', {
@@ -386,7 +420,13 @@ function createPlayerMirror(dispatch) {
     endsAtEl,
   ])
   const transportHost = el('div', { className: 'media-player-transport' })
-  const rightHost = el('div', { className: 'media-player-right' })
+  const settings = btn('Playback settings', () => dispatch({ kind: 'action', name: 'player-settings' }), {
+    'data-a11y-key': 'pl-cfg', 'aria-label': 'Playback settings',
+  })
+  const fullscreen = btn('Enter fullscreen', () => dispatch({ kind: 'action', name: 'player-fullscreen' }), {
+    'data-a11y-key': 'pl-fs', 'aria-label': 'Enter fullscreen',
+  })
+  const rightHost = el('div', { className: 'media-player-right' }, [settings, fullscreen])
   const consoleEl = el('div', { className: 'media-player-console' }, [
     timeline,
     transportHost,
@@ -399,7 +439,6 @@ function createPlayerMirror(dispatch) {
   let lastHeaderKey = ''
   let lastStatusKey = ''
   let lastTransportKey = ''
-  let lastRightKey = ''
   let lastPanelsKey = ''
 
   function update(s) {
@@ -407,7 +446,7 @@ function createPlayerMirror(dispatch) {
     const p = s.player || {}
     const status = p.error ? 'error' : p.blocked ? 'blocked' : !p.ready ? 'loading' : p.buffering ? 'buffering' : 'ready'
     const inactive = status === 'loading' || status === 'error'
-    const visible = !!(inactive || p.controlsVisible || p.paused || p.settingsOpen || p.drawerOpen || p.error || p.blocked)
+    const visible = p.controlsVisible
     region.className = `media-player${visible ? ' controls-visible' : ''}`
     region.setAttribute('data-status', status)
     header.inert = !visible
@@ -504,18 +543,12 @@ function createPlayerMirror(dispatch) {
       ].filter(Boolean))
     }
 
-    const rightKey = `${!!p.settingsOpen}|${!!p.fullscreen}`
-    if (rightKey !== lastRightKey) {
-      lastRightKey = rightKey
-      rightHost.replaceChildren(
-        btn('Playback settings', () => dispatch({ kind: 'action', name: 'player-settings' }), {
-          'data-a11y-key': 'pl-cfg', 'aria-label': 'Playback settings',
-          'aria-expanded': String(!!p.settingsOpen),
-        }),
-        btn(p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen', () => dispatch({ kind: 'action', name: 'player-fullscreen' }), {
-          'data-a11y-key': 'pl-fs', 'aria-label': p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen',
-        }),
-      )
+    settings.setAttribute('aria-expanded', String(!!p.settingsOpen))
+    const action = p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'
+    if (fullscreen.textContent !== action) {
+      fullscreen.textContent = action
+      fullscreen.dataset.controlLabel = action
+      fullscreen.setAttribute('aria-label', action)
     }
 
     const panelsKey = JSON.stringify({
@@ -566,26 +599,16 @@ function createPlayerMirror(dispatch) {
           const audioStreams = p.audioSwitchable ? streams.filter(x => x.kind === 'audio') : []
           const subStreams = streams.filter(x => x.kind === 'subtitle')
           if (audioStreams.length) {
-            const curAud = audioStreams.find(x => x.id === p.audioId) || audioStreams[0]
-            panel.appendChild(btn(fmtStreamLabel(curAud), () => dispatch({ kind: 'menu', name: 'choice', id: 'pl_audio' }), { role: 'combobox', 'data-a11y-key': 'sel:pl_audio', 'aria-label': 'Audio track', 'aria-expanded': String(s.choiceOpen === 'pl_audio') }))
-            if (s.choiceOpen === 'pl_audio') {
-              const lb = el('div', { role: 'listbox' }, audioStreams.map(as => btn(fmtStreamLabel(as), () => dispatch({ kind: 'choice', name: 'pl_audio', value: as.id }), { 'data-a11y-key': `opt:pl_audio:${as.id}`, role: 'option' })))
-              panel.appendChild(lb)
-            }
+            const options = audioStreams.map(stream => [stream.id, fmtStreamLabel(stream)])
+            panel.appendChild(makeSelect('Audio track', options, p.audioId || options[0][0],
+              s.choiceOpen === 'pl_audio', 'pl_audio', dispatch, false, focusAfter))
           }
           if (subStreams.length && s.capabilities?.textSubtitles) {
-            const curSub = subStreams.find(x => x.id === p.subtitleId)
-            const curSubLbl = curSub ? fmtStreamLabel(curSub) : 'Off'
-            panel.appendChild(btn(curSubLbl, () => dispatch({ kind: 'menu', name: 'choice', id: 'pl_sub' }), {
-              role: 'combobox', 'data-a11y-key': 'sel:pl_sub',
-              'aria-label': 'Subtitles',
-              'aria-busy': p.subtitleBusy ? 'true' : undefined,
-              'aria-expanded': String(s.choiceOpen === 'pl_sub'),
-            }))
-            if (s.choiceOpen === 'pl_sub') {
-              const opts = [{ id: '', label: 'Off' }, ...subStreams.map(ss => ({ id: ss.id, label: fmtStreamLabel(ss) }))]
-              panel.appendChild(el('div', { role: 'listbox' }, opts.map(o => btn(o.label, () => dispatch({ kind: 'choice', name: 'pl_sub', value: o.id }), { 'data-a11y-key': `opt:pl_sub:${o.id}`, role: 'option' }))))
-            }
+            const options = [['', 'Off'], ...subStreams.map(stream => [stream.id, fmtStreamLabel(stream)])]
+            const subtitles = makeSelect('Subtitles', options, p.subtitleId || '',
+              s.choiceOpen === 'pl_sub', 'pl_sub', dispatch, false, focusAfter)
+            if (p.subtitleBusy) subtitles.firstElementChild.setAttribute('aria-busy', 'true')
+            panel.appendChild(subtitles)
           }
           if (!audioStreams.length && !subStreams.length && !p.trackWarning) {
             panel.appendChild(el('p', { text: 'This file has no alternate audio or subtitle tracks.' }))
@@ -619,7 +642,7 @@ function createPlayerMirror(dispatch) {
         const seasonOpts = seasons.map(se => [se.id, se.title || `Season ${se.indexNumber || ''}`])
         const drawer = el('aside', { className: 'show-drawer', 'aria-label': 'Episodes' }, [
           btn('Close', () => dispatch({ kind: 'action', name: 'player-drawer' }), { 'data-a11y-key': 'player-drawer' }),
-          seasonOpts.length ? makeSelect('Season', seasonOpts, p.drawerSeasonId || seasonOpts[0][0], s.choiceOpen === 'pl_season', 'pl_season', dispatch) : null,
+          seasonOpts.length ? makeSelect('Season', seasonOpts, p.drawerSeasonId || seasonOpts[0][0], s.choiceOpen === 'pl_season', 'pl_season', dispatch, false, focusAfter) : null,
           p.drawerError ? el('div', { role: 'alert' }, [
             el('span', { text: p.drawerError }),
             btn('Try again', () => dispatch({ kind: 'action', name: 'player-retry-episodes' })),
@@ -661,33 +684,6 @@ function createPlayerMirror(dispatch) {
   }
 
   return { region, update }
-}
-
-function groupJobEntries(raw) {
-  if (!Array.isArray(raw)) {
-    const runs = Array.isArray(raw?.runs) ? raw.runs : []
-    return runs.map(r => ({
-      runId: r.runId || r.id || '',
-      libraryName: r.libraryName || '',
-      mode: r.mode || 'scan',
-      status: r.status || 'succeeded',
-      jobs: Array.isArray(r.jobs) ? r.jobs : [],
-    }))
-  }
-  const byRun = new Map()
-  for (const j of raw) {
-    const rid = j.runId || j.id || ''
-    if (!rid) continue
-    let g = byRun.get(rid)
-    if (!g) {
-      g = { runId: rid, libraryName: j.libraryName || '', mode: j.mode || 'scan', status: 'succeeded', jobs: [] }
-      byRun.set(rid, g)
-    }
-    g.jobs.push(j)
-    if (j.status === 'failed') g.status = 'failed'
-    else if ((j.status === 'running' || j.status === 'queued') && g.status !== 'failed') g.status = 'running'
-  }
-  return Array.from(byRun.values())
 }
 
 function libraryLinks(libraries, dispatch) {
@@ -1018,52 +1014,16 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       if (s.jobsError) {
         page.appendChild(el('p', { text: 'Couldn’t load the job log' }))
       } else {
-        const runs = groupJobEntries(s.adminJobs)
-        const nAll = runs.length
-        const nAct = runs.filter(r => r.status === 'running' || r.status === 'queued').length
-        const nFail = runs.filter(r => r.status === 'failed').length
-        const tabs = [
-          ['all', `All ${nAll}`],
-          ['active', `Active ${nAct}`],
-          ['failed', `Failed ${nFail}`],
-        ]
-        const tablist = el('div', { role: 'tablist', 'aria-label': 'Filter jobs' })
-        tabs.forEach(([id, lbl], idx) => {
-          tablist.appendChild(btn(lbl, () => {
-            focusAfter(`jtab:${id}`)
-            dispatch({ kind: 'action', name: 'job-filter', id })
-          }, {
-            role: 'tab',
-            'aria-selected': String((s.jobFilter || 'all') === id),
-            'data-a11y-key': `jtab:${id}`,
-            onKeyDown: ev => {
-              let ni = -1
-              if (ev.key === 'ArrowRight') ni = (idx + 1) % tabs.length
-              else if (ev.key === 'ArrowLeft') ni = (idx + tabs.length - 1) % tabs.length
-              else if (ev.key === 'Home') ni = 0
-              else if (ev.key === 'End') ni = tabs.length - 1
-              if (ni >= 0) {
-                ev.preventDefault()
-                const nid = tabs[ni][0]
-                focusAfter(`jtab:${nid}`)
-                dispatch({ kind: 'action', name: 'job-filter', id: nid })
-              }
-            },
-          }))
-        })
-        page.appendChild(tablist)
-        const filtered = runs.filter(r => {
-          if (s.jobFilter === 'active') return r.status === 'running' || r.status === 'queued'
-          if (s.jobFilter === 'failed') return r.status === 'failed'
-          return true
-        })
+        page.appendChild(segmented('jfilter', 'Filter jobs', s.jobTabs, s.jobFilter,
+          id => dispatch({ kind: 'action', name: 'job-filter', id }), focusAfter))
         const expanded = new Set(s.expandedRuns || [])
-        const table = el('div', { className: 'job-table' }, filtered.map(r => {
+        const table = el('div', { className: 'job-table' }, s.adminJobs.map(r => {
           const isExp = expanded.has(r.runId)
           const row = el('div', {}, [
             el('button', {
               type: 'button',
               className: 'job-run-toggle',
+              'aria-expanded': String(isExp),
               onClick: () => dispatch({ kind: 'action', name: 'toggle-run', id: r.runId }),
             }, [
               el('span', { text: `${r.mode} ${r.libraryName}` }),
@@ -1347,10 +1307,8 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
   } else if (s.dialog === 'item') {
     const m = s.match || {}
     if (m.kind === 'show') {
-      dlg.appendChild(el('div', { role: 'tablist' }, [
-        btn('TMDb match', () => dispatch({ kind: 'action', name: 'match-tab', id: 'match' }), { role: 'tab', 'aria-selected': String(m.tab !== 'order') }),
-        btn('Episode order', () => dispatch({ kind: 'action', name: 'match-tab', id: 'order' }), { role: 'tab', 'aria-selected': String(m.tab === 'order') }),
-      ]))
+      dlg.appendChild(segmented('match_tabs', 'Item settings', [['match', 'TMDb match'], ['order', 'Episode order']],
+        m.tab || 'match', id => dispatch({ kind: 'action', name: 'match-tab', id }), focusAfter))
     }
     if (m.error) {
       dlg.appendChild(el('div', { role: 'alert', text: m.error }))
@@ -1499,14 +1457,16 @@ function keyboardFocus(overlayRoot, dispatch) {
       lastPlay = play
       dispatch({ kind: 'cardFocus', card: id, play })
     }
-    ring.hidden = !visible || !(card || node.hasAttribute('data-aligned') || node.hasAttribute('data-page-control'))
+    ring.hidden = !visible || node.matches('[role=option]') || !(card || node.hasAttribute('data-aligned') || node.hasAttribute('data-page-control'))
     if (ring.hidden) return
     const { left, top, width, height } = node.getBoundingClientRect()
     const poster = card && node.classList.contains('media-card-open')
     const checkbox = node.type === 'checkbox'
     const w = checkbox ? 16 : width
     const h = poster ? width * (card.dataset.landscape === 'true' ? 0.5625 : 1.5) : checkbox ? 16 : height
-    const radius = card && !poster ? '50%' : checkbox ? '4px' : '8px'
+    const select = node.getAttribute('role') === 'combobox'
+    ring.classList.toggle('select-focus', select)
+    const radius = node.getAttribute('role') === 'tab' ? '6px' : node.dataset.a11yKey === 'sel:browse_sort' ? '8px 0 0 8px' : card && !poster ? '50%' : checkbox ? '4px' : '8px'
     Object.assign(ring.style, {
       left: left + 'px', top: (checkbox ? top + (height - h) / 2 : top) + 'px',
       width: w + 'px', height: h + 'px', borderRadius: radius,
@@ -1736,7 +1696,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     } else if (state.player?.id) {
       if (mode !== 'player' || !playerMirror) {
         mode = 'player'
-        playerMirror = createPlayerMirror(dispatch)
+        playerMirror = createPlayerMirror(dispatch, focusAfter)
         semanticBase.replaceChildren(playerMirror.region)
       }
       lastGridIds = []
@@ -1779,7 +1739,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     positionControls(semanticBase, places)
     positionControls(semanticOver, places)
 
-    if (activeKey && mode !== 'player') {
+    if (activeKey && (mode !== 'player' || activeKey.startsWith('sel:') || activeKey.startsWith('opt:'))) {
       const selector = `[data-a11y-key="${CSS.escape(activeKey)}"]`
       const target = semanticOver.querySelector(selector) || semanticBase.querySelector(selector)
       if (target && document.activeElement !== target) {

@@ -199,7 +199,7 @@ pub fn draw_media_card(
     allow_hide: bool,
     sub_override: str,
     detail_override: str,
-) {
+) needs { LabelMetrics } {
     draw_media_card_full(a, mut v, key, item, width, landscape, allow_hide, false, "", sub_override, detail_override)
 }
 
@@ -214,8 +214,68 @@ pub fn draw_media_card_titled(
     title_override: str,
     sub_override: str,
     detail_override: str,
-) {
+) needs { LabelMetrics } {
     draw_media_card_full(a, mut v, key, item, width, landscape, allow_hide, false, title_override, sub_override, detail_override)
+}
+
+priv fn card_action(
+    mut v: ui.View<Msg>, desktop: bool, key: str, icon: str, amount: f32, active: bool, move msg: Msg, placeholder: bool = false,
+) {
+    let is_play = icon == "play"
+    let radius = if is_play { 22.0f32 } else { 16.0f32 }
+    let scale = if is_play { 0.9f32 + 0.1 * amount } else { 1.0f32 }
+    let diameter = 2.0 * radius * scale
+    // Keep an unpainted stop in the native tab order. The browser has its own buttons.
+    if amount <= 0.0 && desktop {
+        v.row(key, ui.Box { w: .Fixed { pt: diameter }, h: .Fixed { pt: diameter } }, |mut v| {
+            v.on_click(move msg)
+        })
+        return
+    }
+    let hovered = v.hover_within(ui.Id.child(v.scope_id(), key))
+    let lit = ease(mut v, "light_$key", hovered || active)
+    // The native surface composites in linear light. An sRGB overlay needs more coverage there.
+    let shade: f32 = if is_play { if desktop { 0.91 } else { 0.72 } } else if desktop { 0.95 } else { 0.82 }
+    let edge: f32 = if is_play { if desktop { 0.055 } else { 0.16 } } else if desktop { 0.085 } else { 0.24 }
+    let backdrop = if desktop && placeholder { ui.Color.srgb(29u8, 29u8, 31u8, 1.0) } else { ui.Color.srgb(16u8, 16u8, 18u8, shade) }
+    let bg = backdrop.mix_srgb(col_accent(), lit)
+    let ink = col_white().mix_srgb(col_accent_ink(), lit)
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        overlay: !desktop
+        frost: if desktop || active { 0.0 } else { 1.0 - lit }
+        border_w: if lit < 1.0 { 1.0 } else { 0.0 }
+        border: .Some(col_white().with_alpha(edge * (1.0 - lit)))
+        corners: .Circle
+        opacity: amount
+        pad: ui.Insets { left: if is_play { 2.0 } else { 0.0 }, specified: true }
+    })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: diameter }, h: .Fixed { pt: diameter }, align: .Center, justify: .Center }, |mut v| {
+        v.on_click(move msg)
+        draw_icon(mut v, "ic", icon, if is_play { 18.0 * scale } else { 16.0 }, ink)
+    })
+}
+
+priv fn card_scrim(mut v: ui.View<Msg>, desktop: bool, h: f32, amount: f32) {
+    let shade = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.clear()
+            to: ui.Color.srgb(0u8, 0u8, 0u8, amount * (if desktop { 0.79 } else { 0.45 }))
+            vertical: true
+        })
+        radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, bl: 8.0, br: 8.0 })
+    })
+    let rim = v.style(ui.Style {
+        border_w: 1.0
+        border: .Some(col_white().with_alpha(amount * (if desktop { 0.035 } else { 0.07 })))
+        radius: 8.0
+    })
+    v.col("scrim", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
+        v.rect("shade", ui.Box { style: shade, w: .Fill, h: .Fixed { pt: h * 0.55 } })
+    })
+    v.decorative()
+    v.rect("rim", ui.Box { style: rim, w: .Fill, h: .Fill })
+    v.decorative()
 }
 
 pub fn draw_media_card_full(
@@ -230,7 +290,7 @@ pub fn draw_media_card_full(
     title_override: str,
     sub_override: str,
     detail_override: str,
-) {
+) needs { LabelMetrics } {
     let id = wire.text(item, "id")
     let raw_title = wire.text(item, "title")
     let title = if title_override.is_empty() { raw_title.clone() } else { title_override }
@@ -240,7 +300,7 @@ pub fn draw_media_card_full(
     let watched = wire.flag(item, "completed") || wire.flag(wire.field(item, "watchState"), "completed")
     let is_new = show_new_badge && wire.flag(item, "isNew")
     let dl_status = item_download_status(a, id)
-    let img_h = if landscape { width * 0.5625 } else { width * 1.5 }
+    let img_h = card_height(width, landscape)
     let img_url = if landscape { item_landscape_url(a, item, 480) } else { item_artwork_url(a, item, 320) }
     let img = a.images.lookup(img_url)
     let playable = kind == "movie" || kind == "episode" || kind == "track" || kind == "show" || kind == "season"
@@ -249,6 +309,14 @@ pub fn draw_media_card_full(
     let card_id = ui.Id.child(v.scope_id(), key)
     let card_hov = v.hover_within(card_id)
     let focused = a.focused_card == card_id.bits
+    let play_focused = focused && a.focused_play
+    if !a.keyboard_focus.is_none() {
+        let art = card_id.child("art_wrap")
+        let actions = art.child("top_ov")
+        play_focused = a.keyboard_focus == art.child("play_wrap").child("play_btn")
+        focused = play_focused || a.keyboard_focus == card_id ||
+            a.keyboard_focus == actions.child("watch_b") || a.keyboard_focus == actions.child("hide_b")
+    }
 
     let t_font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
     let s_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
@@ -264,52 +332,15 @@ pub fn draw_media_card_full(
         font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
     })
 
-    let fit_title = fit_ellipsis(mut v, title, width, t_font)
-    let fit_sub = fit_ellipsis(mut v, sub, width, s_font)
-    let fit_det = fit_ellipsis(mut v, detail_override, width, s_font)
-
     v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 9.0 }, |mut v| {
         v.on_click(Msg.Nav(item_route(item)))
         if !a.desktop { v.describe(0u8, item_route(item)) }
         // Artwork stack: art -> hover scrim/ring -> center play circle -> top badges & actions -> bottom lime progress bar
         v.stack("art_wrap", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: img_h } }, |mut v| {
-            artwork_box_kind(mut v, "art", width, img_h, img, title, item_kind_icon(kind))
-
-            // Hover bottom scrim + subtle inset ring matching origin/main .media-card-art::after
-            if card_hov {
-                let scrim_st = v.style(ui.Style {
-                    gradient: .Some(ui.Gradient {
-                        from: ui.Color.srgb(0u8, 0u8, 0u8, 0.0)
-                        to: ui.Color.srgb(0u8, 0u8, 0u8, 0.45)
-                        vertical: true
-                    })
-                    border_w: 1.0
-                    border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.07))
-                    radius: 8.0
-                })
-                v.rect("hov_scrim", ui.Box { style: scrim_st, w: .Fill, h: .Fill })
-                v.decorative()
-            }
-
-            // Center hover quick-play button (translucent dark at rest, SOLID LIME on direct hover)
-            if playable && (card_hov || (focused && a.focused_play)) {
-                v.col("play_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-                    let pid = ui.Id.child(v.scope_id(), "play_btn")
-                    let p_hov = v.hover_within(pid)
-                    let play_st = v.style(ui.Style {
-                        bg: .Some(if p_hov { col_accent() } else { ui.Color.srgb(16u8, 16u8, 18u8, 0.72) })
-                        border_w: if p_hov { 0.0 } else { 1.0 }
-                        border: if p_hov { .None } else { .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.16)) }
-                        corners: .Circle
-                    })
-                    let p_ink = if p_hov { col_accent_ink() } else { col_white() }
-                    v.row("play_btn", ui.Box { style: play_st, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center }, |mut v| {
-                        v.on_click(Msg.Action { name: "play-card", id: id.clone() })
-                        draw_icon(mut v, "ic", "play", 18.0, p_ink)
-                    })
-                })
-            }
-
+            let reveal = ease(mut v, "reveal", card_hov, 0.16)
+            let zoom = if img.is_none() { 1.0f32 } else { 1.0f32 + 0.03 * ease(mut v, "zoom", card_hov, 0.30) }
+            draw_artwork(a, mut v, "art", width, img_h, img, title, item_kind_icon(kind), .Poster, zoom)
+            if reveal > 0.0 { card_scrim(mut v, a.desktop, img_h, reveal) }
             // Top badges (left) & action buttons (right, above play button in z-order)
             v.row("top_ov", ui.Box { w: .Fill, pad: ui.Insets.all(8.0), align: .Center, gap: 6.0 }, |mut v| {
                 if !dl_status.is_empty() {
@@ -332,52 +363,41 @@ pub fn draw_media_card_full(
                     })
                 }
                 v.space()
-                if can_watch && (watched || card_hov || focused) {
-                    let wid = ui.Id.child(v.scope_id(), "watch_b")
-                    let w_hov = v.hover_within(wid)
-                    let solid_lime = watched || w_hov
-                    let wb_st = v.style(ui.Style {
-                        bg: .Some(if solid_lime { col_accent() } else { ui.Color.srgb(16u8, 16u8, 18u8, 0.82) })
-                        border_w: if solid_lime { 0.0 } else { 1.0 }
-                        border: if solid_lime { .None } else { .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.24)) }
-                        corners: .Circle
-                    })
-                    let w_ink = if solid_lime { col_accent_ink() } else { col_white() }
-                    v.row("watch_b", ui.Box { style: wb_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
-                        v.on_click(Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
-                        draw_icon(mut v, "ic", if watched { "circle-check" } else { "check" }, 16.0, w_ink)
-                    })
+                let show_actions = a.desktop || card_hov || focused || reveal > 0.0
+                let visible = if focused { 1.0f32 } else { reveal }
+                if can_watch && (watched || show_actions) {
+                    let icon = if watched { "circle-check" } else { "check" }
+                    let action = if watched { "mark-unwatched" } else { "mark-watched" }
+                    card_action(mut v, a.desktop, "watch_b", icon, if watched { 1.0 } else { visible }, watched,
+                        Msg.Action { name: action, id: id.clone() })
                 }
-                if allow_hide && (card_hov || focused) && a.has("continueWatchingVisibility") {
-                    let hid = ui.Id.child(v.scope_id(), "hide_b")
-                    let h_hov = v.hover_within(hid)
-                    let hb_st = v.style(ui.Style {
-                        bg: .Some(if h_hov { col_accent() } else { ui.Color.srgb(16u8, 16u8, 18u8, 0.82) })
-                        border_w: if h_hov { 0.0 } else { 1.0 }
-                        border: if h_hov { .None } else { .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.24)) }
-                        corners: .Circle
-                    })
-                    let h_ink = if h_hov { col_accent_ink() } else { col_white() }
-                    v.row("hide_b", ui.Box { style: hb_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
-                        v.on_click(Msg.Action { name: "hide-cw", id: id.clone() })
-                        draw_icon(mut v, "ic", "x", 16.0, h_ink)
-                    })
+                if allow_hide && show_actions && a.has("continueWatchingVisibility") {
+                    card_action(mut v, a.desktop, "hide_b", "x", visible, false, Msg.Action { name: "hide-cw", id: id.clone() })
                 }
             })
+
+            let play = if play_focused { 1.0f32 } else { reveal }
+            if playable && (a.desktop || card_hov || play > 0.0) {
+                v.col("play_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                    card_action(mut v, a.desktop, "play_btn", "play", play, false, Msg.Action { name: "play-card", id: id.clone() }, img.is_none())
+                })
+            }
 
             // Bottom progress bar (3px lime over translucent white track)
             if ratio > 0.0 {
                 v.col("prog_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.all(8.0) }, |mut v| {
-                    lumen_progress_bar(mut v, "prog", ratio, width - 16.0, 3.0, col_accent())
+                    let track = if !a.desktop { col_track_translucent() }
+                    else { col_white().with_alpha(if img.is_none() { 0.10 - 0.018 * reveal } else { 0.17 }) }
+                    lumen_progress_bar_track(mut v, "prog", ratio, width - 16.0, 3.0, col_accent(), track)
                 })
             }
         })
 
         // Card text below artwork (single-line truncated)
         v.col("caption", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
-            v.text_box("title", fit_title, .Fill, .Fixed { pt: 18.85 }, t_st)
-            if !fit_sub.is_empty() { v.text_box("sub", fit_sub, .Fill, .Fixed { pt: 17.4 }, s_st) }
-            if !fit_det.is_empty() { v.text_box("det", fit_det, .Fill, .Fixed { pt: 17.4 }, s_st) }
+            v.text_box("title", title, .Fill, .Fixed { pt: line_height(13.0) }, t_st)
+            if !sub.is_empty() { v.text_box("sub", sub, .Fill, .Fixed { pt: line_height(12.0) }, s_st) }
+            if !detail_override.is_empty() { v.text_box("det", detail_override, .Fill, .Fixed { pt: line_height(12.0) }, s_st) }
         })
     })
 }
@@ -453,7 +473,7 @@ priv fn draw_shelf(
     landscape: bool,
     allow_hide: bool,
     show_remaining: bool,
-) {
+) needs { LabelMetrics } {
     if items.is_empty() { return }
     let h_st = st_heading(mut v, 16.0)
     let cw_has_land = false
@@ -467,11 +487,20 @@ priv fn draw_shelf(
     let page = shelf_page(a, mut v, key, items.view_of(), card_w, cw_has_land)
 
     v.col(key, ui.Box { gap: 12.0, pad: ui.Insets { bottom: 16.0, specified: true } }, |mut v| {
-        v.row("head", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }, |mut v| {
+        v.row("head", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0 }, |mut v| {
             v.text("title", title, h_st)
             v.space()
             if !see_all_path.is_empty() {
-                btn_sm(mut v, "all", "See all", .Ghost, false, Msg.Nav(see_all_path.clone()))
+                let link = v.style(ui.Style {
+                    hover_bg: .Some(col_hover())
+                    radius: 6.0
+                    pad: ui.Insets.xy(8.0, 4.0)
+                    font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                    color: .Some(col_muted())
+                    hover_color: .Some(col_text())
+                })
+                v.button_box("all", "See all", .Hug, .Fixed { pt: line_height(12.5) + 8.0 }, link, Msg.Nav(see_all_path.clone()))
+                v.spacer("link_margin", .Fixed { pt: 4.0 }, .Fill)
             }
             shelf_arrows(mut v, key, page)
         })
@@ -518,7 +547,7 @@ priv fn library_tile_art(a: App, home: str, lib: str) -> str {
     ""
 }
 
-pub fn draw_home(a: App, mut v: ui.View<Msg>) {
+pub fn draw_home(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let home = a.data("home")
     let home_err = a.issue("home")
     let home_libs = wire.elements(wire.field(home, "libraries"))
@@ -544,7 +573,7 @@ pub fn draw_home(a: App, mut v: ui.View<Msg>) {
             let avail_w = workspace_avail_w(a, v.vp().w)
             let sk_f = (avail_w + 18.0) / (148.0 + 18.0)
             let sk_n = if sk_f < 2.0 { 2u64 } else if sk_f > 8.0 { 8u64 } else { sk_f.to_u64() }
-            poster_row_skeleton(mut v, "home_skel", sk_n, 148.0, false)
+            poster_row_skeleton(a, mut v, "home_skel", sk_n, 148.0, false)
             return
         }
         if libs.is_empty() && !a.waiting("load", "libraries") {
@@ -581,7 +610,7 @@ pub fn draw_home(a: App, mut v: ui.View<Msg>) {
             let b_st = v.style(ui.Style { font: t_font, color: .Some(col_text()) })
             let page = shelf_page(a, mut v, "my_media", libs.view_of(), 148.0, false)
             v.col("my_media", ui.Box { gap: 12.0, pad: ui.Insets { bottom: 16.0, specified: true } }, |mut v| {
-                v.row("head", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }, |mut v| {
+                v.row("head", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0 }, |mut v| {
                     v.text("h", "My Media", h_st)
                     v.space()
                     shelf_arrows(mut v, "my_media", page)
@@ -597,8 +626,8 @@ pub fn draw_home(a: App, mut v: ui.View<Msg>) {
                         let fit_n = fit_ellipsis(mut v, name, 148.0, t_font)
                         v.col_ix(i, ui.Box { w: .Fixed { pt: 148.0 }, gap: 9.0 }, |mut v| {
                             v.on_click(Msg.Nav("/library/$lid"))
-                            artwork_box_kind(mut v, "art", 148.0, 222.0, img, name, library_icon_name(kind))
-                            v.text_box("name", fit_n, .Fill, .Fixed { pt: 18.85 }, b_st)
+                            draw_artwork(a, mut v, "art", 148.0, 222.0, img, name, library_icon_name(kind))
+                            v.text_box("name", fit_n, .Fill, .Fixed { pt: line_height(13.0) }, b_st)
                         })
                     }
                 })

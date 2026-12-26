@@ -322,25 +322,22 @@ export function createWebMediaController(videoHost, deliverEvent) {
     deliverEvent({ kind: 'clock', key: String(-new Date().getTimezoneOffset() * 60), value: String(Date.now()) })
     const b = videoEl.buffered
     const rawPos = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0
-    let rawEnd = 0
-    if (b && b.length > 0) {
-      for (let i = 0; i < b.length; i++) {
-        if (rawPos >= b.start(i) - 0.25 && rawPos <= b.end(i) + 0.25) { rawEnd = b.end(i); break }
-      }
-      if (rawEnd === 0 && b.length > 0) rawEnd = b.end(b.length - 1)
+    const offset = converted && !adaptiveMode ? convertedOffset : 0
+    const bufferedRanges = []
+    for (let i = 0; i < b.length; i++) {
+      bufferedRanges.push({ start: offset + b.start(i), end: offset + b.end(i) })
     }
     const rawDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0
     const sessionDur = Number(current?.session?.durationSeconds || 0)
     const duration = (converted && !adaptiveMode && sessionDur > 0) ? sessionDur : (rawDur || sessionDur)
-    const position = (converted && !adaptiveMode) ? convertedOffset + rawPos : rawPos
-    const bufferedEnd = (converted && !adaptiveMode) ? convertedOffset + rawEnd : rawEnd
+    const position = offset + rawPos
     deliverEvent({
       kind: 'web.media',
       key: 'time',
       body: JSON.stringify({
         position,
         duration,
-        bufferedEnd,
+        bufferedRanges,
         buffering: !videoEl.paused && (isBuffering || videoEl.readyState < 2),
         paused: videoEl.paused,
       }),
@@ -1018,7 +1015,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
             body: JSON.stringify({
               position: target,
               duration: Number(current?.session?.durationSeconds || videoEl.duration || 0),
-              bufferedEnd: target,
+              bufferedRanges: [],
               buffering: true,
               paused: wasPaused,
             }),

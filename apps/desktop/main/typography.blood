@@ -1,0 +1,197 @@
+namespace desktop
+
+priv const TEXT_OVERLAY: u8 = 128u8
+
+priv extern service FontConfig {
+    @indirect fn parse(fp: u64, name: std.ffi.CStr) -> u64
+    @indirect fn configure(fp: u64, config: u64, pattern: u64, kind: i32) -> i32
+    @indirect fn get(fp: u64, pattern: u64, name: std.ffi.CStr, index: i32, mut value: i32) -> i32
+    @indirect fn defaults(fp: u64, pattern: u64)
+    @indirect fn find(fp: u64, config: u64, pattern: u64, mut result: i32) -> u64
+    @indirect fn family(fp: u64, pattern: u64, name: std.ffi.CStr, index: i32, mut value: std.ffi.CStr) -> i32
+    @indirect fn destroy(fp: u64, pattern: u64)
+}
+
+@derive(Copy)
+priv struct FontApi {
+    parse: u64
+    configure: u64
+    defaults: u64
+    find: u64
+    family: u64
+    destroy: u64
+}
+
+priv fn FontApi.register(api: FontApi, mut win: ui.Window, mut a: app.App, name: std.ffi.CStr, first: u32, last: u32) needs { FontConfig, ui.WindowHost } {
+    let pattern = FontConfig.parse(api.parse, name)
+    if pattern == 0 { return }
+    defer FontConfig.destroy(api.destroy, pattern)
+    if FontConfig.configure(api.configure, 0u64, pattern, 0) == 0 { return }
+    FontConfig.defaults(api.defaults, pattern)
+    let result: i32 = 0
+    let found = FontConfig.find(api.find, 0u64, pattern, mut result)
+    if found == 0 { return }
+    defer FontConfig.destroy(api.destroy, found)
+    let label = c""
+    if FontConfig.family(api.family, found, c"family", 0, mut label) != 0 { return }
+    let family = label.to_str() ?? { return }
+    let base = ui.FACE_USER + 4u8 * a.fallbacks.len().to_u8()
+    for i in 0u64..4u64 {
+        let weight = if i == 2 && first < 0x3000u32 { ui.FACE_MEDIUM } else { i.to_u8() }
+        if !win.font(base + i.to_u8(), family, weight) { return }
+    }
+    a.fallbacks.push(app.FontRange { first, last, base })
+}
+
+priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { LibLoad, FontConfig, ui.WindowHost } {
+    if !host.linux() { return 0.0 }
+    let parse = LibLoad.dlsym(0u64, c"FcNameParse")
+    let configure = LibLoad.dlsym(0u64, c"FcConfigSubstitute")
+    let destroy = LibLoad.dlsym(0u64, c"FcPatternDestroy")
+    if parse == 0 || configure == 0 || destroy == 0 { return 0.0 }
+    let api = FontApi {
+        parse, configure, destroy
+        defaults: LibLoad.dlsym(0u64, c"FcDefaultSubstitute")
+        find: LibLoad.dlsym(0u64, c"FcFontMatch")
+        family: LibLoad.dlsym(0u64, c"FcPatternGetString")
+    }
+    if api.defaults != 0 && api.find != 0 && api.family != 0 {
+        api.register(mut win, mut a, c"sans-serif:lang=he", 0x0590u32, 0x05FFu32)
+        api.register(mut win, mut a, c"sans-serif:lang=ar", 0x0600u32, 0x06FFu32)
+        api.register(mut win, mut a, c"sans-serif:lang=hi", 0x0900u32, 0x097Fu32)
+        api.register(mut win, mut a, c"sans-serif:lang=bn", 0x0980u32, 0x09FFu32)
+        api.register(mut win, mut a, c"sans-serif:lang=ta", 0x0B80u32, 0x0BFFu32)
+        api.register(mut win, mut a, c"sans-serif:lang=th", 0x0E00u32, 0x0E7Fu32)
+        api.register(mut win, mut a, c"sans-serif:lang=ja", 0x3040u32, 0x30FFu32)
+        api.register(mut win, mut a, c"sans-serif:lang=zh-cn", 0x3400u32, 0x9FFFu32)
+        api.register(mut win, mut a, c"sans-serif:lang=ko", 0xAC00u32, 0xD7AFu32)
+    }
+    let get_int = LibLoad.dlsym(0u64, c"FcPatternGetInteger")
+    let get_bool = LibLoad.dlsym(0u64, c"FcPatternGetBool")
+    if get_int == 0 || get_bool == 0 { return 0.0 }
+    let pattern = FontConfig.parse(parse, c"sans-serif")
+    if pattern == 0 { return 0.0 }
+    defer FontConfig.destroy(destroy, pattern)
+    if FontConfig.configure(configure, 0u64, pattern, 0) == 0 { return 0.0 }
+    let aa: i32 = 1
+    let order: i32 = 0
+    if FontConfig.get(get_bool, pattern, c"antialias", 0, mut aa) == 0 && aa == 0 { return 0.0 }
+    if FontConfig.get(get_int, pattern, c"rgba", 0, mut order) != 0 { return 0.0 }
+    if order == 1 { 1.0 } else if order == 2 { -1.0 } else { 0.0 }
+}
+
+// Limit extra spacing to short Latin headings. Other scripts must stay in the shaper.
+priv fn heading_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracking: f32) needs { ui.WindowHost } {
+    let run = win.core.fb.runs[i]
+    if (run.align & 3u8) > 1u8 || run.byte_len < 2u32 || run.byte_len > 80u32 { return }
+    let b = run.byte_off.to_u64()
+    let end = b + run.byte_len.to_u64()
+    if end > text.len() { return }
+    let word = text[b..end]
+    for ch in word { if ch < 32u8 || ch > 126u8 { return } }
+    let r = std.simd.f32x4.to_array(run.rect)
+    let width = win.measure_bytes(word, size, run.face, []) + tracking * word.len().to_f32()
+    if width > r[2] + 1.0 { return }
+    let start = if (run.align & 3u8) == 1u8 { (r[2] - width) * 0.5 } else { 0.0 }
+    let part = run
+    part.align = run.align & ~3u8
+    part.byte_len = 1u32
+    part.rect = std.simd.f32x4.from_array([r[0] + start, r[1], r[2] - start, r[3]])
+    win.core.fb.runs[i] = part
+    for j in 1u64..word.len() {
+        if word[j] == 32u8 { continue }
+        let edge = win.measure_bytes(word[0u64..j + 1u64], size, run.face, [])
+        let glyph = win.measure_bytes(word[j..j + 1u64], size, run.face, [])
+        let x = start + edge - glyph + j.to_f32() * tracking
+        part.byte_off = run.byte_off + j.to_u32()
+        part.rect = std.simd.f32x4.from_array([r[0] + x, r[1], r[2] - x, r[3]])
+        win.core.fb.runs.push(part)
+    }
+}
+
+priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32) needs { ui.WindowHost } {
+    if !host.linux() { return }
+    let scale = win.ui_scale()
+    if scale <= 0.0 { return }
+    let lcd = !video && subpixels != 0.0 && scale == 1.0
+    let count = win.core.fb.runs.len()
+    for i in 0..count {
+        let run = win.core.fb.runs[i]
+        let rect = std.simd.f32x4.to_array(run.rect)
+        let size = run.size_milli.to_f32() / 16.0
+        if ui.engine.text_run_is_wrapped(run.align, size, rect[3]) { continue }
+        let metrics = win.font_metrics(size, run.face) ?? { continue }
+        // FreeType rounds ascenders and descenders outwards. Chromium rounds each to the
+        // nearest pixel, then puts the odd pixel of line leading below the baseline.
+        let nominal = if run.face >= ui.FACE_USER { run.face % 4u8 } else { run.face }
+        let em = win.font_metrics(1000.0, nominal) ?? { continue }
+        let ascent = (em.ascent * size / 1000.0).round()
+        let descent = (em.descent * size / 1000.0).round()
+        let line = if size >= 30.0 { size * 1.15 } else if rect[3] >= size * 1.14 && rect[3] <= size * 1.6 { rect[3] } else { app.line_height(size) }
+        let baseline = ascent + ((line - ascent - descent) * 0.5).floor()
+        let dy = baseline - (line + metrics.ascent - metrics.descent) * 0.5
+        let button = (run.align & ui.engine.RUN_TRIM_CAP) != 0
+        let height = if button { line } else { rect[3] }
+        if button { win.core.fb.runs[i].align = run.align & ~ui.engine.RUN_TRIM_CAP }
+        win.core.fb.runs[i].rect = std.simd.f32x4.from_array([
+            rect[0] + 0.125 / scale, rect[1] + (rect[3] - height) * 0.5 + dy, rect[2], height
+        ])
+        let poster = (run.align & 3u8) == 1u8 && run.face == ui.FACE_SEMIBOLD && (rect[3] - size * 1.25).abs() < 0.1
+        let overlay = (run.align & TEXT_OVERLAY) != 0
+        let heading = (run.align & 3u8) == 0u8 && (size >= 15.0 || (overlay && size == 14.0)) && (run.face == ui.FACE_BOLD || run.face == ui.FACE_SEMIBOLD)
+        if poster || heading {
+            let tracking = if poster { -0.005 } else if size >= 30.0 { -0.02 } else if size >= 22.0 { -0.015 } else { -0.01 }
+            heading_spacing(mut win, i, bytes, size, tracking * size)
+        }
+        // Lift thin strokes on dark surfaces when the host only has grayscale coverage.
+        let white = run.rgba[0] == 255u8 && run.rgba[1] == 255u8 && run.rgba[2] == 255u8
+        let text = run.rgba[0] == 237u8 && run.rgba[1] == 237u8 && run.rgba[2] == 240u8 && run.rgba[3] == 255u8
+        if (!lcd || overlay) && size <= 14.0 && ((video && white) || (!video && scale == 1.0 && text)) {
+            let ink = win.core.fb.runs[i]
+            ink.align = (ink.align & ~ui.engine.RUN_ON_DARK) | ui.engine.RUN_ON_LIGHT
+            let amount: f32 = if ink.rgba[3] < 255u8 { 0.15 } else { 0.10 }
+            ink.rgba[3] = (ink.rgba[3].to_f32() * amount).round().to_u8()
+            win.core.fb.runs.push(ink)
+        }
+    }
+    if lcd { subpixel_text(mut win.core.fb, subpixels) }
+}
+
+// The Linux glyph atlas holds a single coverage channel. Sample the outline at the
+// outer subpixels, then composite the shared coverage last to keep stems neutral.
+priv fn subpixel_text(mut fb: ui.engine.FrameBuffers, direction: f32) {
+    let count = fb.runs.len()
+    // Keep all three samples inside the host’s 32K glyph buffer, even for long lists.
+    let bytes = 0u64
+    for i in 0..count {
+        bytes += fb.runs[i].byte_len.to_u64()
+        if bytes > 8192u64 { return }
+    }
+    for i in 0..count {
+        let run = fb.runs[i]
+        if (run.align & TEXT_OVERLAY) != 0 { continue }
+        let color = run.rgba
+        let c = color[0]
+        if color[3] != 255u8 || c < 90u8 || c != color[1] || color[2] < c || color[2] - c > 12u8 { continue }
+        let r = std.simd.f32x4.to_array(run.rect)
+        let bright = c >= 200u8
+        let outer = if bright { 0.5 } else { 0.375 }
+        let edge = if bright { (c.to_f32() * 1.075).round().min(255.0).to_u8() } else { c }
+        let blue = if bright { (color[2].to_f32() * 1.075).round().min(255.0).to_u8() } else { color[2] }
+        let dx = direction * outer
+        let layer = run
+        layer.rect = std.simd.f32x4.from_array([r[0] + dx, r[1], r[2], r[3]])
+        layer.rgba = [edge, edge / 2u8, 0u8, if bright { 147u8 } else { 175u8 }]
+        fb.runs[i] = layer
+        layer.rect = std.simd.f32x4.from_array([r[0] - dx, r[1], r[2], r[3]])
+        layer.rgba = [0u8, c / 2u8, blue, if bright { 145u8 } else { 165u8 }]
+        fb.runs.push(layer)
+        layer.rect = run.rect
+        layer.rgba = [
+            (edge.to_f32() * 0.89).round().to_u8(), edge,
+            (blue.to_f32() * (if bright { 0.87 } else { 0.89 })).round().to_u8(),
+            if bright { 195u8 } else { 232u8 }
+        ]
+        fb.runs.push(layer)
+    }
+}

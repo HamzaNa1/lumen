@@ -1,15 +1,15 @@
 // Lumen Web Host over Blood's `ui.web` (`pkg/ui/web/js/*`).
-// Drives the zero-import `client.wasm` Blood UI surface, renders quads, text,
+// Drives the `client.wasm` Blood UI surface, renders quads, text,
 // vector strokes & triangles (Lumen logo + icons), artwork images, and the `<video>`
 // surface portal, projects ARIA controls & semantic structure, and executes HostCmds.
 import {
   HEADER_WORDS, HEADER_BYTES, HEADER, STRIDE, A11Y, CLIP, FACE, QUAD, QUAD_KIND, QUAD_OVERLAY, QUAD_CLIP_INDEX,
-  QUAD_OVERLAY_BAND_MASK, QUAD_OVERLAY_BAND_SHIFT,
+  QUAD_OVERLAY_BAND_MASK, QUAD_OVERLAY_BAND_SHIFT, QUAD_FROST,
   EV, A11Y_ACT, ROLE, A11Y_FLAG, CTRL_OVERLAY,
   FLAG_RING, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL,
   SURFACE_VISIBLE, SURFACE_OVERLAY, SURFACE, NO_CLIP, decodeWakeup,
 } from './abi.js'
-import { renderer, drawQuads2d, labels, decodeHalf, readRuns } from './render.js'
+import { drawQuads2d, decodeHalf, readRuns } from './render.js'
 import { bindEditor } from './editor.js'
 import { createWebMediaController } from './media.mjs'
 import { createSemanticMirror } from './a11y.mjs'
@@ -158,16 +158,52 @@ function drawImage(ctx, frame, dv, off, imageMap) {
   ctx.restore()
 }
 
-// The headless layout estimates glyph advances. Use the actual browser font
-// for line breaks and avoid squeezing labels into a narrower estimated width.
+const fontWeights = [400, 500, 600, 700, 400, 300]
+
+function textFont(face, size) {
+  const family = face === FACE.mono || face === FACE.tabularMono ? 'ui-monospace,monospace' : 'system-ui,sans-serif'
+  return `${fontWeights[face] ?? 400} ${size}px ${family}`
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+function ellipsize(ctx, text, width) {
+  const end = '…'
+  const budget = width - ctx.measureText(end).width
+  if (budget <= 0) return ''
+  const stops = Array.from(graphemes.segment(text), segment => segment.index)
+  let lo = 0, hi = stops.length
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1
+    if (ctx.measureText(text.slice(0, stops[mid])).width <= budget) lo = mid
+    else hi = mid
+  }
+  return text.slice(0, stops[lo]) + end
+}
+
 function layoutText(ctx, runs) {
   const result = []
   for (const run of runs) {
-    const { text, w, h, size, weight, face, align, bounds } = run
+    const { text, w, h, size, weight, face, align } = run
     if (!text || w <= 0 || h <= 0 || !size) continue
-    const family = face === FACE.mono || face === FACE.tabularMono ? 'ui-monospace,monospace' : 'system-ui,sans-serif'
-    ctx.font = `${weight} ${size}px ${family}`
-    const advance = ctx.measureText(text).width
+    const font = textFont(face, size)
+    const poster = align === 1 && weight === 600 && Math.abs(h - size * 1.25) < 0.1
+    let spacing = '0px'
+    if (poster) spacing = `${-0.005 * size}px`
+    else if (size === 11 && h === 17 && weight === 600) spacing = '0.22px'
+    else if (align === 0 && weight >= 600 && (size >= 15 || (run.overlay && size === 14))) spacing = `${size * (size >= 30 ? -0.02 : size >= 22 ? -0.015 : -0.01)}px`
+    ctx.font = font
+    ctx.letterSpacing = spacing
+    const metrics = ctx.measureText(text)
+    const advance = metrics.width
+    const ascent = metrics.fontBoundingBoxAscent ?? size
+    const descent = metrics.fontBoundingBoxDescent ?? size * 0.3
+    const lineHeight = h >= size * 1.14 && h <= size * 1.6 ? h : Math.floor(size * (size >= 20 ? 1.2 : 1.45) * 64) / 64
+    // CSS gives the odd pixel of line leading to the bottom of the line box.
+    const baseline = height => ascent + Math.floor((height - ascent - descent) / 2) - height / 2
+    run.baseline = baseline(lineHeight)
+    run.font = font
+    run.spacing = spacing
     if (advance <= w) {
       result.push(run)
     } else if (h >= size * (align === 0 ? 2.2 : 2.9) && text.includes(' ')) {
@@ -182,14 +218,30 @@ function layoutText(ctx, runs) {
       }
       lines.push(line)
       const lineHeight = Math.min(size * 1.6, h / lines.length)
-      lines.forEach((text, i) => result.push({ ...run, text, y: run.y + lineHeight * i, h: lineHeight }))
+      lines.forEach((text, i) => result.push({ ...run, text, y: run.y + lineHeight * i, h: lineHeight, baseline: baseline(lineHeight) }))
     } else {
-      const spare = bounds?.[2] ? Math.max(0, bounds[0] + bounds[2] - run.x - w) : Infinity
-      const extra = Math.min(advance - w, spare, size * 0.9)
-      result.push({ ...run, x: run.x - (align * extra) / 2, w: w + extra })
+      result.push(advance <= w + 1 ? run : { ...run, text: ellipsize(ctx, text, w) })
     }
   }
   return result
+}
+
+function paintText(ctx, run, scale) {
+  const { text, font, align, bounds, radii, x, y, w, h } = run
+  ctx.save()
+  if (bounds?.some(n => n !== 0)) {
+    ctx.beginPath()
+    if (radii) ctx.roundRect(...bounds, radii)
+    else ctx.rect(...bounds)
+    ctx.clip()
+  }
+  ctx.font = font
+  ctx.letterSpacing = run.spacing
+  ctx.fillStyle = run.ink
+  ctx.textAlign = ['left', 'center', 'right'][align] || 'left'
+  ctx.textBaseline = 'alphabetic'
+  ctx.fillText(text, x + align * w / 2, Math.round((y + h / 2 + run.baseline) * scale) / scale)
+  ctx.restore()
 }
 
 // A CSS box shadow stops at the panel edge. A canvas shadow also darkens
@@ -223,14 +275,35 @@ function paintPanels(ctx, frame, width, height, scale, view, start, end) {
   if (begin < end) draw(frame.quads.subarray(begin, end))
 }
 
+// The video lives between the canvases. Filter it in the compositor so the
+// backdrop follows each video frame even while the UI is asleep.
+function paintBackdrop(parent, index, dv, at) {
+  let pane = parent.children[index]
+  if (!pane) {
+    pane = document.createElement('div')
+    pane.style.position = 'absolute'
+    parent.appendChild(pane)
+  }
+  const half = off => decodeHalf(dv.getUint16(at + off, true))
+  const box = off => dv.getFloat32(at + QUAD.rect + off, true) + 'px'
+  pane.style.left = box(0)
+  pane.style.top = box(4)
+  pane.style.width = box(8)
+  pane.style.height = box(12)
+  pane.style.backdropFilter = pane.style.width === pane.style.height ? 'blur(10px)' : 'blur(24px) saturate(140%)'
+  pane.style.borderRadius = [0, 2, 4, 6].map(i => half(QUAD.radii + i) + 'px').join(' ')
+  pane.style.opacity = half(QUAD.border + 6)
+}
+
 // Blood splits a frame into planes. Each band paints quads, triangles, images,
 // strokes and finally text before the next band's backgrounds can cover them.
-function paintScene(paintBack, frame, width, height, scale, baseInk, overlayInk, imageMap) {
-  if (!frame.triCount && !frame.imageCount && !frame.strokeCount) {
-    paintBack(frame, width, height, scale, { baseInk, overlayInk })
-    return
+function paintScene(frame, width, height, scale, baseInk, overlayInk, imageMap, backdrops) {
+  for (const ctx of [baseInk, overlayInk]) {
+    ctx.setTransform(scale, 0, 0, scale, 0, 0)
+    ctx.clearRect(0, 0, width, height)
   }
   const bands = new Map()
+  let panes = 0
   function getBand(id) {
     if (!bands.has(id)) bands.set(id, { spans: [], runs: [] })
     return bands.get(id)
@@ -241,6 +314,7 @@ function paintScene(paintBack, frame, width, height, scale, baseInk, overlayInk,
     let span
     for (let off = 0; off < bytes.length; off += stride) {
       const flags = dv.getUint32(off + flagOffset, true)
+      if (paint === null && (flags & QUAD_FROST)) paintBackdrop(backdrops, panes++, dv, off)
       const band = (flags & QUAD_OVERLAY_BAND_MASK) >>> QUAD_OVERLAY_BAND_SHIFT
       const id = (flags & QUAD_OVERLAY ? 256 : 0) + band
       if (id !== last) {
@@ -252,61 +326,71 @@ function paintScene(paintBack, frame, width, height, scale, baseInk, overlayInk,
     }
   }
   collect(frame.quads, STRIDE.quad, QUAD.flags, null)
+  while (backdrops.childElementCount > panes) backdrops.lastElementChild.remove()
   collect(frame.tris, STRIDE.tri, 52, drawTriangle)
   collect(frame.images, STRIDE.image, 60, drawImage)
   collect(frame.strokes, STRIDE.stroke, 56, drawStroke)
   for (const run of frame.runs) getBand((run.overlay ? 256 : 0) + run.band).runs.push(run)
 
-  // Keep the bottom layer on the accelerated renderer. Additional bands need
-  // the same 2D context as the artwork and glyphs immediately below them.
-  const first = bands.get(0)?.spans[0]
-  const end = first?.paint === null && first.start === 0 ? first.end : 0
-  paintBack({ ...frame, quads: frame.quads.subarray(0, end), count: end / STRIDE.quad, runs: [] },
-    width, height, scale, { baseInk, overlayInk })
   for (const id of [...bands.keys()].sort((a, b) => a - b)) {
     const ctx = id < 256 ? baseInk : overlayInk
     const { spans, runs } = bands.get(id)
-    ctx.setTransform(scale, 0, 0, scale, 0, 0)
     for (const span of spans) {
       const { paint, dv, stride, start, end: limit } = span
       if (paint === null) {
-        if (span === first && end) continue
         paintPanels(ctx, frame, width, height, scale, dv, start, limit)
       } else {
         for (let off = start; off < limit; off += stride) paint(ctx, frame, dv, off, imageMap)
       }
     }
-    if (runs.length) labels(ctx, runs, width, height, scale, 'all', false)
+    for (const run of runs) paintText(ctx, run, scale)
   }
 }
 
 export async function startLumenWeb(wasmUrl) {
   const surface = document.getElementById('surface')
   const back = document.getElementById('back')
-  const labelsEl = document.getElementById('labels')
   const videoHost = document.getElementById('video-portal')
   const access = document.getElementById('access')
   const overlayBack = document.getElementById('overlay')
-  const overlayLabels = document.getElementById('overlay-labels')
+  const backdrops = document.createElement('div')
+  backdrops.style.cssText = 'position:absolute;inset:0;pointer-events:none'
+  overlayBack.before(backdrops)
   const accessOverlay = document.getElementById('access-overlay')
 
   const resp = await fetch(wasmUrl)
   if (!resp.ok) throw new Error(`Failed to fetch ${wasmUrl}: HTTP ${resp.status}`)
   const bytes = await resp.arrayBuffer()
-  const { instance: { exports: e } } = await WebAssembly.instantiate(bytes, {})
+  const metrics = document.createElement('canvas').getContext('2d')
+  const env = {
+    lumen_measure_text(ptr, len, size, face) {
+      const text = decoder.decode(new Uint8Array(e.memory.buffer, ptr >>> 0, len >>> 0))
+      metrics.font = textFont(face, size)
+      return metrics.measureText(text).width
+    }
+  }
+  // With host imports enabled Blood also links ui's native live-resize callback.
+  // Its desktop entry points are unreachable from the web surface.
+  const module = await WebAssembly.compile(bytes)
+  for (const { name } of WebAssembly.Module.imports(module)) {
+    if (name.startsWith('blood_ui_')) {
+      env[name] = () => { throw new Error(`Unexpected native window call from ui.web: ${name}`) }
+    }
+  }
+  const { exports: e } = await WebAssembly.instantiate(module, { env })
   if (typeof e.__wasm_call_ctors === 'function') e.__wasm_call_ctors()
 
   let width = Math.max(320, surface.clientWidth || window.innerWidth)
   let height = Math.max(240, surface.clientHeight || window.innerHeight)
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const handle = e.open_surface(width, height, reduced ? 1 : 0)
-  if (!handle) throw new Error('Failed to open Blood UI web surface')
-
   const alloc = n => {
     const p = e.blood_alloc(n, 16) >>> 0
     if (!p) throw new Error(`Wasm alloc failed (${n})`)
     return p
   }
+  const handle = e.open_surface(width, height, reduced ? 1 : 0)
+  if (!handle) throw new Error('Failed to open Blood UI web surface')
+
   const makePlane = (stride, readFn) => ({ stride, readFn, ptr: 0, cap: 0 })
   const ensurePlane = (pl, count) => {
     if (count <= pl.cap) return
@@ -338,11 +422,11 @@ export async function startLumenWeb(wasmUrl) {
     io: makePlane(1, null),
   }
 
-  const [, paintBack] = await renderer(back, console.warn, overlayBack)
-  // Canvas 2D fallback replaces the GPU canvases during renderer setup.
-  const canvases = [document.getElementById('back'), document.getElementById('overlay'), labelsEl, overlayLabels]
-  const inkBase = labelsEl.getContext('2d')
-  const inkOver = overlayLabels.getContext('2d')
+  // The opaque page lets the browser use the same subpixel text rendering as ordinary HTML.
+  // Only the layer above the video needs transparency.
+  const canvases = [back, overlayBack]
+  const inkBase = back.getContext('2d', { alpha: false })
+  const inkOver = overlayBack.getContext('2d')
 
   const inflight = new Map()
   const timers = new Map()
@@ -497,7 +581,10 @@ export async function startLumenWeb(wasmUrl) {
         if (timers.has(cmd.id)) clearTimeout(timers.get(cmd.id))
         timers.set(cmd.id, setTimeout(() => {
           timers.delete(cmd.id)
-          deliverEvent({ kind: 'timer', id: cmd.id, value: String(Date.now()) })
+          const focus = document.activeElement
+          const inUse = media.isPlaying() && focus?.matches(':focus-visible') &&
+            !!focus.closest('.media-player-header, .media-player-console, .media-player-settings-panel')
+          deliverEvent({ kind: 'timer', id: cmd.id, value: String(Date.now()), flag: inUse })
           step(EV.tick)
         }, Math.max(0, Number(cmd.delay_ms) || 0)))
         break
@@ -610,10 +697,6 @@ export async function startLumenWeb(wasmUrl) {
   let autoFocusedKey = ''
   let inFocusHandler = false
   function updateCursorForPoint(px, py) {
-    if (surface.classList.contains('cursor-hidden')) {
-      surface.style.cursor = 'none'
-      return
-    }
     let next = 'default'
     for (let i = lastControls.length - 1; i >= 0; i--) {
       const c = lastControls[i]
@@ -621,7 +704,7 @@ export async function startLumenWeb(wasmUrl) {
       const [rx, ry, rw, rh] = c.rect
       if (rw <= 0 || rh <= 0) continue
       if (px >= rx && px <= rx + rw && py >= ry && py <= ry + rh) {
-        if (c.flags & A11Y_FLAG.disabled) { next = 'default'; break }
+        if ((c.flags & A11Y_FLAG.disabled) || c.value === 'pl-surface' || c.value === 'pl-info-panel') break
         if (c.role === ROLE.textField) { next = 'text'; break }
         if (c.role === ROLE.button || c.role === ROLE.link || c.role === ROLE.checkbox
             || c.role === ROLE.switch || c.role === ROLE.tab || c.role === ROLE.menuItem
@@ -633,7 +716,7 @@ export async function startLumenWeb(wasmUrl) {
     }
     if (surface.style.cursor !== next) surface.style.cursor = next
   }
-  function syncNativeControls(controls, focus, focusValue, modal, selAnchor, selCaret) {
+  function syncNativeControls(controls, focus, focusValue, modal, selAnchor, selCaret, fields) {
     lastControls = controls
     lastModal = modal
     const seen = new Set()
@@ -650,10 +733,13 @@ export async function startLumenWeb(wasmUrl) {
       let el = controlNodes.get(key)
       const wantTag = c.role === ROLE.textField ? 'INPUT' : 'BUTTON'
       if (!el || el.tagName !== wantTag) {
-        if (el) el.remove()
+        if (el) (el._box || el).remove()
         el = document.createElement(wantTag.toLowerCase())
         el.dataset.bloodId = key
         if (wantTag === 'INPUT') {
+          el._box = document.createElement('span')
+          el._box.className = 'text-field'
+          el._box.appendChild(el)
           const lname = c.name.toLowerCase()
           const isSecret = lname.includes('password') || lname.includes('api key')
           el.type = isSecret ? 'password' : 'text'
@@ -662,8 +748,12 @@ export async function startLumenWeb(wasmUrl) {
           else if (lname === 'new password') el.autocomplete = 'new-password'
           if (lname === 'server address') el.placeholder = 'http://192.168.1.10:3210'
           else if (lname === 'route address') el.placeholder = 'https://media.example'
-          else if (lname === 'search your libraries') el.placeholder = 'Search movies, shows, and episodes'
-          else if (lname === 'title or tmdb id') el.placeholder = 'Search by title or TMDb ID'
+          else if (lname === 'search your libraries') {
+            el._box.className = 'search-field'
+            el.placeholder = 'Search movies, shows, and episodes'
+            el.autocomplete = 'off'
+            el.spellcheck = false
+          } else if (lname === 'title or tmdb id') el.placeholder = 'Search by title or TMDb ID'
           else if (lname === 'name' && !modal) el.placeholder = 'Movie night'
           else if (lname === 'group password') el.placeholder = 'Password'
           else if (lname === 'new password') el.placeholder = 'Leave blank to keep the current password'
@@ -687,24 +777,31 @@ export async function startLumenWeb(wasmUrl) {
           try { step(EV.a11yAction, A11Y_ACT.focus, lo, hi) } finally { inFocusHandler = false }
         })
         controlNodes.set(key, el)
-        container.insertBefore(el, isOver ? container.querySelector('[data-lumen-semantic]') : null)
+        container.insertBefore(el._box || el, isOver ? container.querySelector('[data-lumen-semantic]') : null)
         if (closeDialog) queueMicrotask(() => {
           if (el.isConnected) el.focus({ preventScroll: true })
         })
-      } else if (el.parentNode !== container) {
-        container.appendChild(el)
+      } else if ((el._box || el).parentNode !== container) {
+        container.appendChild(el._box || el)
       }
       el.setAttribute('aria-label', closeDialog ? 'Close dialog' : c.name)
       el.disabled = !!(c.flags & A11Y_FLAG.disabled)
-      el.style.left = `${c.rect[0]}px`
-      el.style.top = `${c.rect[1]}px`
-      el.style.width = `${Math.max(1, c.rect[2])}px`
-      el.style.height = `${Math.max(1, c.rect[3])}px`
+      const box = el._box || el
+      box.style.left = `${c.rect[0]}px`
+      box.style.top = `${c.rect[1]}px`
+      box.style.width = `${Math.max(1, c.rect[2])}px`
+      box.style.height = `${Math.max(1, c.rect[3])}px`
       if (wantTag === 'INPUT') {
+        const [bg, left, right] = fields[key] || ['#1e1e21', 12, 12]
+        el.style.setProperty('--field-bg', bg)
+        if (box.className === 'search-field') {
+          box.style.paddingLeft = `${left - 2}px`
+          box.style.paddingRight = `${right - 2}px`
+        }
         el.toggleAttribute('data-offscreen', !!c.offscreen)
         const groupField = !modal && (c.name === 'Name' || c.name === 'Group password')
-        const autoField = !isOver && (c.name === 'Username' || c.name === 'Server address' || c.name === 'Search your libraries')
-        if (!c.offscreen && (groupField || (!firstAutoInput && autoField))) {
+        const autoField = !isOver && (c.name === 'Username' || c.name === 'Server address' || (c.name === 'Search your libraries' && !c.value))
+        if (!el.disabled && !c.offscreen && (groupField || (!firstAutoInput && autoField))) {
           firstAutoInput = el
           firstAutoKey = key
         }
@@ -731,7 +828,7 @@ export async function startLumenWeb(wasmUrl) {
       }
     }
     for (const [k, el] of controlNodes) {
-      if (!seen.has(k)) { el.remove(); controlNodes.delete(k) }
+      if (!seen.has(k)) { (el._box || el).remove(); controlNodes.delete(k) }
     }
     if (firstAutoInput && firstAutoKey !== autoFocusedKey && document.activeElement?.tagName !== 'INPUT') {
       autoFocusedKey = firstAutoKey
@@ -761,7 +858,8 @@ export async function startLumenWeb(wasmUrl) {
 
   function step(kind = 0, mods = 0, a = 0, b = 0) {
     const now = performance.now()
-    const ok = e.step_surface(handle, msToNs(now), kind, mods, a, b, BigInt(headerPtr), BigInt(HEADER_WORDS))
+    const scale = window.devicePixelRatio || 1
+    const ok = e.step_surface(handle, msToNs(now), kind, mods, a, b, BigInt(headerPtr), BigInt(HEADER_WORDS), scale)
     if (!ok) return
     const cmds = takeCommands()
     for (const c of cmds) executeCommand(c)
@@ -826,13 +924,12 @@ export async function startLumenWeb(wasmUrl) {
       modal: !!(flags & FLAG_MODAL),
     }
 
-    const scale = window.devicePixelRatio || 1
     const pw = Math.round(width * scale)
     const ph = Math.round(height * scale)
     for (const c of canvases) {
       if (c && (c.width !== pw || c.height !== ph)) { c.width = pw; c.height = ph }
     }
-    paintScene(paintBack, frame, width, height, scale, inkBase, inkOver, imageMap)
+    paintScene(frame, width, height, scale, inkBase, inkOver, imageMap, backdrops)
 
     syncPortals(surfaces)
     const [layout, state] = readA11ySnapshot()
@@ -841,7 +938,7 @@ export async function startLumenWeb(wasmUrl) {
       const [id, x, y, w, h, value, name] = filterInput
       controls.push({ id: BigInt(id), name, role: ROLE.textField, flags: 0, rect: [x, y, w, h], value, offscreen: true })
     }
-    syncNativeControls(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret)
+    syncNativeControls(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret, layout[4])
     updateSemantic(state, width, layout, controls.filter(c => c.role !== ROLE.textField))
 
     const wake = decodeWakeup(flags, deadlineNs)

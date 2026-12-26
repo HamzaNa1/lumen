@@ -1,6 +1,27 @@
 namespace app
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
+    provide { WindowMetrics } { draw_measured(a, mut v) }
+}
+
+pub fn draw_measured(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+    build_ui(a, mut v)
+    // Use the same line boxes for intrinsic labels as for fixed-width text.
+    if v.is_probe { return }
+    for i in 0..v.decl.id.len() {
+        if v.decl.text_len[i] == 0u32 { continue }
+        if !a.fallbacks.is_empty() {
+            let from = v.decl.text_at[i].to_u64()
+            let end = from + v.decl.text_len[i].to_u64()
+            v.decl.font[i] = a.font_for(v.decl.bytes.view_of()[from..end], v.decl.font[i])
+        }
+        if !(v.decl.w[i] is .Hug) || !(v.decl.h[i] is .Hug) { continue }
+        let pad = v.decl.pad_of(i)
+        v.decl.h[i] = .Fixed { pt: line_height(v.decl.font[i].effective_pt()) + pad.top + pad.bottom }
+    }
+}
+
+priv fn build_ui(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     if a.phase != "ready" {
         draw_connect(a, mut v)
         return
@@ -32,6 +53,23 @@ pub fn fetch_route_data(mut a: App) {
     prepare_settings(mut a)
 }
 
+pub fn on_msg(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, move msg, mut cmds)
+    move cmds
+}
+
+// The trigger cannot take focus while a modal menu still covers it.
+pub fn restore_select_focus(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
+    let id = a.restore_trigger
+    if id.is_none() { return false }
+    a.restore_trigger = ui.Id.none()
+    scene.input_with(mut a, .Focus { id }, draw, on_msg)
+    if scene.focused() != id { return false }
+    a.keyboard_focus = id
+    scene.invalidate()
+    true
+}
+
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Noop => {}
@@ -58,6 +96,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReloadApp => a.emit(cmd_reload()),
         .OpenMenu { name, id } => {
             if name == "choice" {
+                a.choice_highlight = .None
                 a.choice_open = if a.choice_open == id { "" } else { id }
             } else if a.menu == name && a.menu_id == id {
                 a.close_menus()
@@ -86,6 +125,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.secret_cursor = SecretCursor { anchor, caret, rev }
         }
         .ToggleField(name) => handle_toggle(mut a, name),
+        .FocusTab(id) => cmds.focus(id),
+        .HighlightChoice(index) => a.choice_highlight = .Some(index),
+        .FinishChoice { trigger, value } => {
+            let name = std.mem.take(mut a.choice_open)
+            if value is .Some(selection) { handle_choice(mut a, name, selection) }
+            if a.desktop { a.restore_trigger = trigger }
+        }
         .SelectChoice { name, value } => handle_choice(mut a, name, value),
         .SubmitForm(form) => handle_submit(mut a, form),
         .Action { name, id } => handle_action(mut a, name, id),
@@ -93,7 +139,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayerSeekPreview(sec, hover) => {
             a.player.seek_preview = sec
             a.player.timeline_hover_sec = hover
-            a.show_player_controls()
+            a.reveal_controls()
         }
         .ScrollPage(target) => a.scrollbar.target = .Some(target),
         .DragPage(ev) => a.scrollbar.drag(ev),
@@ -103,7 +149,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayerVolume(vol) => {
             a.player.volume = vol.round().to_f64()
             a.player.muted = a.player.volume <= 0.0
-            a.show_player_controls()
+            a.reveal_controls()
             apply_volume(mut a)
         }
         .PlayerKey(key) => handle_player_key(mut a, key),
@@ -121,7 +167,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .PlayerClickSurface => {
-            a.show_player_controls()
+            a.reveal_controls()
             if a.player.settings_open {
                 a.player.settings_open = false
                 a.player.quality_menu_open = false
@@ -138,7 +184,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 a.emit(cmd_timer(TIMER_CLICK_WAIT, 250u64))
             }
         }
-        .PlayerPointerMove => a.show_player_controls(),
+        .PlayerPointerMove => a.reveal_controls(),
         .KeyEscape => handle_escape(mut a),
         .KeySearch => {
             if a.phase == "ready" && !a.offline {
@@ -364,6 +410,15 @@ priv fn handle_action(mut a: App, name: str, id: str) {
     }
 }
 
+pub fn deliver_event(mut scene: ui.Scene<Msg>, mut a: App, move ev: HostEvent) {
+    if ev.kind == "timer" && ev.id == TIMER_CONTROLS_HIDE {
+        ev.flag = ev.flag || controls_in_use(scene)
+    }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, .Host(ev), mut cmds)
+    scene.invalidate()
+}
+
 priv fn handle_host_event(mut a: App, move ev: HostEvent, mut cmds: ui.Cmds<Msg>) {
     match ev.kind {
         "http" | "local" => handle_http_result(mut a, ev.id, ev.status, ev.body, ev.flag),
@@ -431,7 +486,7 @@ priv fn handle_host_event(mut a: App, move ev: HostEvent, mut cmds: ui.Cmds<Msg>
         "image.ready" | "image.failed" => a.images.complete(ev, mut a.cmds),
         "timer" => {
             if !ev.value.is_empty() { a.wall_ms = std.num.parse_i64(ev.value) ?? a.wall_ms }
-            handle_timer(mut a, ev.id)
+            handle_timer(mut a, ev.id, ev.flag)
         }
         "session.broadcast" => {
             if ev.body == "signed-out" && !a.desktop {
@@ -484,8 +539,7 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     a.player.position = client.real(body, "positionSeconds")
     let dur = client.real(body, "durationSeconds")
     if dur > 0.0 { a.player.duration = dur }
-    let be = client.real(body, "bufferedEnd")
-    if be > 0.0 { a.player.buffered_end = be }
+    a.player.buffered = client.buffered_ranges(body)
     let chs = wire.field(body, "chapters")
     if !chs.is_empty() && chs != "null" { a.player.chapters_json = chs }
     let vh = wire.integer(body, "videoHeight")
@@ -525,13 +579,14 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.position = client.real(body, "position")
             let d = client.real(body, "duration")
             if d > 0.0 { a.player.duration = d }
-            a.player.buffered_end = client.real(body, "bufferedEnd")
+            a.player.buffered = client.buffered_ranges(body)
             a.player.buffering = wire.flag(body, "buffering")
             a.player.paused = wire.flag(body, "paused")
             if in_watch_group(a) {
-                if a.player.buffered_end > a.player.position && !a.player.id.is_empty() {
-                    let ahead = a.player.buffered_end - a.player.position
-                    let to_end = a.player.duration > 0.0 && a.player.buffered_end >= a.player.duration - 0.5
+                let end = a.player.buffered_end()
+                if end > a.player.position && !a.player.id.is_empty() {
+                    let ahead = end - a.player.position
+                    let to_end = a.player.duration > 0.0 && end >= a.player.duration - 0.5
                     watch_send(mut a, "{\"type\":\"buffer\",\"itemId\":${wire.quote(a.player.id)},\"aheadSeconds\":$ahead,\"toEnd\":$to_end}")
                 }
                 let pb = wire.field(a.watch.active_json, "playback")
@@ -621,7 +676,7 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
     }
 }
 
-priv fn handle_timer(mut a: App, id: u32) {
+priv fn handle_timer(mut a: App, id: u32, interacting: bool = false) {
     match id {
         TIMER_SEARCH => {
             if a.path == "/search" {
@@ -666,11 +721,18 @@ priv fn handle_timer(mut a: App, id: u32) {
             }
         }
         TIMER_CONTROLS_HIDE => {
-            if a.playing() && a.player.ready && a.player.error.is_empty() && !a.player.blocked && !a.player.settings_open && !a.player.drawer_open && a.menu != "groups" && a.player.track_memory_error.is_empty() {
-                a.player.controls_visible = false
-                a.player.cursor_hidden = true
-                a.emit(cmd_cursor_hidden(true))
+            if !a.playing() || !a.player.controls_visible { return }
+            if interacting || a.player.seek_preview.is_some() || !a.choice_open.is_empty() || a.menu == "groups" ||
+                a.player.drawer_open || !a.player.ready || !a.player.error.is_empty() || a.player.blocked || !a.player.track_memory_error.is_empty() {
+                a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 1000u64))
+                return
             }
+            a.player.controls_visible = false
+            a.player.cursor_hidden = true
+            a.player.settings_open = false
+            a.player.quality_menu_open = false
+            a.player.timeline_hover_sec = .None
+            a.emit(cmd_cursor_hidden(true))
         }
         TIMER_COPY_RESET => a.copied_info = false,
         TIMER_ENDS_AT_TICK => {
@@ -691,6 +753,14 @@ priv fn handle_timer(mut a: App, id: u32) {
             }
         }
         TIMER_WATCH_HEARTBEAT => watch_heartbeat(mut a),
+        TIMER_SKELETON => {
+            if a.phase == "ready" && !a.playing() && a.pending.any(|p| p.group == "load" && a.cache.status(p.key) != 200) {
+                let elapsed = (a.now_ms - a.loading_since).to_u64()
+                a.emit(cmd_timer(TIMER_SKELETON, 100u64 - elapsed % 100u64))
+            } else {
+                a.loading_since = -1
+            }
+        }
         TIMER_WATCH_REJOIN => rejoin_watch(mut a),
         TIMER_WATCH_RETRY => {
             if a.phase == "ready" && !a.offline && a.watch.reconnecting && !a.watch.connected {
@@ -878,6 +948,7 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     }
                 }
                 a.cache.put(req.key.clone(), stored.clone(), a.now_ms)
+                if req.key == "admin_jobs" { a.reconcile_job_filter() }
                 if req.key == "libraries" {
                     let keep_listing_err = !reduced && a.section == "library" && !a.library.is_empty() && !find_by_id(stored, a.library).is_empty() && !a.listing_key.is_empty() && !a.issue(a.listing_key).is_empty()
                     if (a.section == "library" && !keep_listing_err) || (reduced && a.path == "/search") { prepare_browse(mut a) }

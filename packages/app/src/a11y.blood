@@ -15,6 +15,11 @@ pub fn dispatch_ui_message(mut a: App, json: str, mut cmds: ui.Cmds<Msg>) -> boo
         "dialog" => { update(mut a, .OpenDialog { name: wire.text(json, "name"), id: wire.text(json, "id") }, mut cmds); true }
         "closeDialog" => { update(mut a, .CloseDialog, mut cmds); true }
         "category" => { update(mut a, .SetCategory(wire.text(json, "name")), mut cmds); true }
+        "highlightChoice" => {
+            let index = std.num.parse_u64(wire.field(json, "index")) ?? { return false }
+            update(mut a, .HighlightChoice(index), mut cmds)
+            true
+        }
         "cardFocus" => {
             a.focused_card = std.num.parse_u64(wire.text(json, "card")) ?? 0u64
             a.focused_play = wire.flag(json, "play")
@@ -76,8 +81,24 @@ pub fn a11y_snapshot(a: App) -> str {
     let admin_users_json = if admin_users_raw.trim().starts_with("[") { admin_users_raw } else { "[]" }
     let admin_health_raw = a.data("admin_health")
     let admin_health_json = if admin_health_raw.trim().starts_with("{") { admin_health_raw } else { "{}" }
-    let admin_jobs_raw = a.data("admin_jobs")
-    let admin_jobs_json = if admin_jobs_raw.trim().starts_with("[") || admin_jobs_raw.trim().starts_with("{") { admin_jobs_raw } else { "[]" }
+    let job_tabs_json: Vec<str> = []
+    let admin_jobs: Vec<str> = []
+    if a.path == "/admin/jobs" {
+        let runs = group_job_runs(a.data("admin_jobs"))
+        for t in job_tabs(runs.view_of(), a.job_filter) {
+            let name = "${t.label} ${t.count}"
+            job_tabs_json.push("[${j_str(t.id)},${j_str(name)}]")
+        }
+        for r in runs {
+            if !r.visible(a.job_filter) { continue }
+            admin_jobs.push(j_obj([
+                "\"runId\":${j_str(r.run_id)}",
+                "\"libraryName\":${j_str(r.library_name)}",
+                "\"mode\":${j_str(r.mode)}",
+                "\"jobs\":${j_arr(r.jobs)}"
+            ]))
+        }
+    }
     let admin_meta_raw = a.data("admin_metadata")
     let admin_meta_json = if admin_meta_raw.trim().starts_with("{") { admin_meta_raw } else { "{}" }
 
@@ -100,7 +121,7 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"sessionId\":${j_str(p.session_id)}",
         "\"position\":${p.timeline_position()}",
         "\"duration\":${p.timeline_duration()}",
-        "\"bufferedEnd\":${p.buffered_end}",
+        "\"bufferedEnd\":${p.buffered_end()}",
         "\"volume\":${p.volume}",
         "\"muted\":${p.muted}",
         "\"paused\":${p.paused}",
@@ -120,7 +141,7 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"adaptiveAvailable\":${p.adaptive_available}",
         "\"directPlayable\":${p.direct_playable}",
         "\"showRemaining\":${p.show_remaining}",
-        "\"controlsVisible\":${p.controls_visible}",
+        "\"controlsVisible\":${a.player_controls_visible()}",
         "\"headerPending\":${p.header_pending}",
         "\"hasEpisodes\":${!p.show_id.is_empty() || !p.drawer_season_id.is_empty() || !p.seasons.is_empty()}",
         "\"drawerOpen\":${p.drawer_open}",
@@ -326,7 +347,8 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"adminLibraries\":$admin_libs_json",
         "\"adminUsers\":$admin_users_json",
         "\"adminHealth\":$admin_health_json",
-        "\"adminJobs\":$admin_jobs_json",
+        "\"jobTabs\":${j_arr(job_tabs_json)}",
+        "\"adminJobs\":${j_arr(admin_jobs)}",
         "\"adminMetadata\":$admin_meta_json",
         "\"libraryEdit\":$lib_edit_json",
         "\"userEdit\":$user_edit_json",
