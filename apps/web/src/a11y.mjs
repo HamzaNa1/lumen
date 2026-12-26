@@ -280,29 +280,6 @@ function renderConnectMirror(s, dispatch) {
   return root
 }
 
-const STREAM_LANG_NAMES = {
-  en: 'English', eng: 'English',
-  fr: 'French', fra: 'French', fre: 'French',
-  es: 'Spanish', spa: 'Spanish',
-  de: 'German', deu: 'German', ger: 'German',
-  ja: 'Japanese', jpn: 'Japanese',
-  ko: 'Korean', kor: 'Korean',
-  ar: 'Arabic', ara: 'Arabic',
-  it: 'Italian', ita: 'Italian',
-  pt: 'Portuguese', por: 'Portuguese',
-  zh: 'Chinese', zho: 'Chinese', chi: 'Chinese',
-  und: 'Unknown',
-}
-
-function fmtStreamLabel(s) {
-  const code = String(s?.language || '').toLowerCase()
-  const lang = STREAM_LANG_NAMES[code] || s?.language || ''
-  const parts = [lang, s?.title || ''].filter(Boolean)
-  if (s?.isDefault) parts.push('Default')
-  if (s?.isForced) parts.push('Forced')
-  return parts.length ? parts.join(' · ') : (s?.codec || s?.id || 'Track')
-}
-
 function fmtEpNum(ep) {
   const n = Number(ep?.indexNumber || ep?.episodeNumber || 0)
   const end = Number(ep?.indexNumberEnd || 0)
@@ -579,10 +556,10 @@ function createPlayerMirror(dispatch, focusAfter) {
     }
 
     const panelsKey = JSON.stringify({
-      so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
+      inactive, so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
       co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning,
-      aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
-      label: p.qualityLabel, audio: p.audioSwitchable,
+      aid: p.audioId, subid: p.subtitleId, menu: s.menu,
+      label: p.qualityLabel, audio: p.audioOptions, subtitles: p.subtitleOptions,
       choices: p.qualityMenuOpen ? p.qualityChoices : p.qualityChoices.length > 0,
       w: s.menu === 'groups' ? s.watch : null,
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
@@ -622,25 +599,21 @@ function createPlayerMirror(dispatch, focusAfter) {
           if (p.trackWarning) {
             panel.appendChild(el('div', { role: 'alert', text: p.trackWarning }))
           }
-          const streams = p.streams || []
-          const audioStreams = p.audioSwitchable ? streams.filter(x => x.kind === 'audio') : []
-          const subStreams = streams.filter(x => x.kind === 'subtitle')
-          if (audioStreams.length) {
-            const options = audioStreams.map(stream => [stream.id, fmtStreamLabel(stream)])
-            panel.appendChild(makeSelect('Audio track', options, p.audioId || options[0][0],
-              s.choiceOpen === 'pl_audio', 'pl_audio', dispatch, false, focusAfter))
+          const audio = p.audioOptions, subtitles = p.subtitleOptions
+          if (audio.length) {
+            panel.appendChild(makeSelect('Audio track', audio, p.audioId || audio[0][0],
+              s.choiceOpen === 'pl_audio', 'pl_audio', dispatch, inactive, focusAfter))
           }
-          if (subStreams.length && s.capabilities?.textSubtitles) {
-            const options = [['', 'Off'], ...subStreams.map(stream => [stream.id, fmtStreamLabel(stream)])]
-            const subtitles = makeSelect('Subtitles', options, p.subtitleId || '',
-              s.choiceOpen === 'pl_sub', 'pl_sub', dispatch, false, focusAfter)
-            if (p.subtitleBusy) subtitles.firstElementChild.setAttribute('aria-busy', 'true')
-            panel.appendChild(subtitles)
+          if (subtitles.length) {
+            const select = makeSelect('Subtitles', subtitles, p.subtitleId || '',
+              s.choiceOpen === 'pl_sub', 'pl_sub', dispatch, inactive, focusAfter)
+            if (p.subtitleBusy) select.firstElementChild.setAttribute('aria-busy', 'true')
+            panel.appendChild(select)
           }
-          if (!audioStreams.length && !subStreams.length && !p.trackWarning) {
+          if (!audio.length && !subtitles.length && !p.trackWarning) {
             panel.appendChild(el('p', { text: 'This file has no alternate audio or subtitle tracks.' }))
           }
-          if (!audioStreams.length && s.capabilities?.trackMemory && !s.offline) {
+          if (!audio.length && s.capabilities?.trackMemory && !s.offline) {
             panel.appendChild(btn('Audio: Use my settings', () => dispatch({ kind: 'action', name: 'player-reset-audio' }), { 'data-a11y-key': 'player-reset-audio' }))
           }
           if (p.trackMemoryError) {

@@ -78,8 +78,10 @@ pub struct NativePlayer {
     streams_json: str = "[]"
     chapters_json: str = "[]"
     video_height: i64 = 0
+    measured_kbps: i64 = 0
     position: f64 = 0.0
     duration: f64 = 0.0
+    source_duration: f64 = 0.0
     buffered: Vec<wire.BufferedRange> = []
     paused: bool = false
     buffering: bool = false
@@ -91,6 +93,7 @@ pub struct NativePlayer {
     muted: bool = false
     quality: str = "original"
     default_quality: str = "original"
+    default_tracks: wire.TrackIds = wire.TrackIds {}
     audio_id: str = ""
     subtitle_id: str = ""
     audio_output: str = "auto-safe"
@@ -445,6 +448,7 @@ pub fn NativePlayer.open_from_session(
     pl.subtitle_id = ""
     pl.source_media = "null"
     pl.video_height = 0
+    pl.measured_kbps = 0
     pl.streams_json = "[]"
     pl.chapters_json = "[]"
     pl.adaptive = false
@@ -462,7 +466,8 @@ pub fn NativePlayer.open_from_session(
     pl.item_id = item_id.clone()
     pl.progress_seq = 0
     pl.position = start_sec
-    pl.duration = client.real(body, "durationSeconds")
+    pl.source_duration = client.real(body, "durationSeconds")
+    pl.duration = pl.source_duration
     pl.paused = paused
     pl.buffering = true
     let media = wire.field(body, "media")
@@ -488,12 +493,10 @@ pub fn NativePlayer.open_from_session(
     pl.default_quality = client.chosen_quality(prefs)
     let tracks = std.json.decode<Vec<wire.PlayableStream>>(pl.streams_json) ?? []
     let source_id = wire.text(body, "sourceId")
-    let selected_audio = wire.selected_stream(tracks, source_id, memory, "audio")
-    let selected_subtitle = wire.selected_stream(tracks, source_id, memory, "subtitle")
-    for track in tracks {
-        if track.kind == "audio" && track.ordinal == selected_audio { pl.audio_id = track.id.clone() }
-        if track.kind == "subtitle" && track.ordinal == selected_subtitle { pl.subtitle_id = track.id.clone() }
-    }
+    pl.default_tracks = wire.default_tracks(tracks, memory)
+    let selected = wire.selected_tracks(tracks, source_id, memory)
+    pl.audio_id = selected.audio
+    pl.subtitle_id = selected.subtitle
     if pl.adaptive && pl.video_height > 0 {
         choice = client.choose_quality(client.chosen_quality(memory), wire.qualities(pl.video_height, 0, !pl.audio_id.is_empty()), true)
     }
@@ -704,7 +707,15 @@ pub fn NativePlayer.poll_state(mut pl: NativePlayer, just_sought: bool = false) 
         }
     }
     """
-    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedRanges":${std.json.encode(pl.buffered)},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":$seeking,"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"media":${pl.source_media},"adaptive":${pl.adaptive},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"videoHeight":${pl.video_height},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"defaultQuality":${wire.quote(pl.default_quality)},"converted":${pl.converted}}
+    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},
+     "sourceDurationSeconds":${pl.source_duration},"bufferedRanges":${std.json.encode(pl.buffered)},
+     "paused":${pl.paused},"buffering":${pl.buffering},"seeking":$seeking,"ended":${pl.ended},
+     "volume":${pl.volume},"muted":${pl.muted},"media":${pl.source_media},"adaptive":${pl.adaptive},
+     "streams":${pl.streams_json},"chapters":${pl.chapters_json},"videoHeight":${pl.video_height},
+     "measuredKbps":${pl.measured_kbps},"selectedAudioStreamId":${wire.quote(pl.audio_id)},
+     "selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},
+     "quality":${wire.quote(pl.quality)},"defaultQuality":${wire.quote(pl.default_quality)},
+     "defaultTracks":${std.json.encode(pl.default_tracks)},"converted":${pl.converted}}
     """
 }
 
@@ -753,7 +764,7 @@ pub fn NativePlayer.diagnostics_json(pl: NativePlayer) -> str needs { MpvCall } 
     let colour = if gamma.is_empty() { primaries } else if primaries.is_empty() { gamma.clone() } else { "$primaries · $gamma" }
     let range = match gamma { "pq" => "HDR10 (PQ)", "hlg" => "HLG", "" => "", _ => "SDR" }
     """
-    {"player":${wire.quote(version)},"playMethod":${wire.quote(if pl.converted { "Converted" } else { "Direct play" })},
+    {"player":${wire.quote(version)},"playMethod":${wire.quote(if pl.converted { "Converted" } else if !pl.local_file.is_empty() { "Direct play from this device" } else { "Direct play" })},
      "protocol":${wire.quote(proto)},"streamType":${wire.quote(if vh > 0.0 { "Video" } else { "Audio" })},
      "videoResolution":${wire.quote(size)},"videoHeight":${vh.round().to_i64()},"playerDimensions":"${pl.frame_w}×${pl.frame_h}",
      "decoder":${wire.quote(decoder)},"pixelFormat":${wire.quote(pixel)},"colour":${wire.quote(colour)},"dynamicRange":${wire.quote(range)},

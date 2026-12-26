@@ -82,10 +82,11 @@ function canCopyVideoInBrowser(v, session) {
   return v.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"') !== ''
 }
 
-function fmtBps(bps) {
-  if (!Number.isFinite(bps) || bps <= 0) return ''
-  if (bps >= 1000000) return `${(bps / 1000000).toFixed(1)} Mbps`
-  return `${Math.round(bps / 1000)} kbps`
+function conversionLabel(video, audio) {
+  const codec = { h264: 'H.264', vp8: 'VP8', aac: 'AAC', opus: 'Opus', copy: 'original audio' }
+  if (video === 'copy' && audio === 'copy') return 'Repackaging'
+  if (video === 'copy' || video === 'none') return `Converting audio to ${codec[audio]}`
+  return `Converting to ${codec[video]} and ${codec[audio]}`
 }
 
 function parseMasterPlaylist(text) {
@@ -275,9 +276,6 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const audioCount = streams.filter(s => s.kind === 'audio').length
     const audioSwitchable = audioCount > 0 && (converted || adaptiveMode || videoEl.audioTracks?.length === audioCount)
     const vid = current.session?.media?.video
-    const bytes = Number(current.session?.media?.sizeBytes || 0)
-    const length = Number(current.session?.durationSeconds || 0)
-    const originalKbps = length > 0 ? Math.round(bytes * 8 / length / 1000) : 0
     const protoRaw = location.protocol.replace(':', '')
     const st = adaptiveState
     const rends = st ? [...st.renditions].reverse().map(r => ({
@@ -286,7 +284,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     })) : []
     const playMethod = adaptiveMode
       ? `Converting (${activeQuality || st?.currentRendition?.id || 'Auto'})`
-      : converted ? `Converting (${convertedFormat.toUpperCase()})` : 'Direct play'
+      : converted ? conversionLabel(convertedVideo, convertedAudio) : 'Direct play'
     const videoH = Number(videoEl.videoHeight || st?.currentRendition?.height || vid?.size?.height || 0)
     deliverEvent({
       kind: 'web.media',
@@ -301,12 +299,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
         videoResolution: vRes || (st?.currentRendition ? `${st.currentRendition.width}×${st.currentRendition.height}` : ''),
         videoHeight: videoH,
         audioSwitchable,
-        originalKbps,
         droppedFrames: dropped,
         corruptedFrames: q?.corruptedVideoFrames != null ? String(q.corruptedVideoFrames) : '',
         measuredKbps: st && st.throughputBps > 0 ? Math.round(st.throughputBps / 1000) : 0,
-        networkSpeed: st && st.throughputBps > 0 ? fmtBps(st.throughputBps) : '',
-        qualityBitrate: st?.currentRendition ? fmtBps(st.currentRendition.bandwidth) : '',
         activeQuality: activeQuality || '',
         qualityMode,
         directPlayable,
