@@ -49,8 +49,6 @@ priv fn prepare_tests(project:str, product_name:str) needs { Hash,std.sys.Proces
     if project == "native" && product_name != "server" {
         desktop(true)?
         compile("installer.main","out/lumen-installer",false)?
-        if host.linux() { compile("video.main","out/Lumen Video Helper",false)? }
-        if host.macos() && !host.file("$RESOURCES/$CHECKSUMS") { bundle_native()? }
     }
     if product_name != "desktop" { web()? }
     if project != "api" && project != "native" { test_browser()? }
@@ -82,7 +80,6 @@ priv fn release_tree(side:str, dir:str) needs { std.sys.Process,std.sys.Fs,std.s
         if side == "desktop" {
             in_dir(dir,["blood","run","build.main","--","setup","desktop"])?
             in_dir(dir,["blood","run","build.main","--","desktop"])?
-            if host.macos() { in_dir(dir,["blood","run","build.main","--","native"])? }
         } else {
             in_dir(dir,["blood","run","build.main","--","web"])?
             in_dir(dir,["blood","run","build.main","--","fixture"])?

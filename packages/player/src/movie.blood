@@ -47,6 +47,8 @@ pub struct Movie {
     priv boxes: u64 = 0
 }
 
+pub fn Movie.new(size: u64) -> Movie { Movie { size } }
+
 // Supply a range beginning at offset. Skip media payloads, including mdat before moov.
 pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
     if movie.offset > movie.size || data.len() > movie.size - movie.offset || data.len() < movie.needed { fail .Truncated }

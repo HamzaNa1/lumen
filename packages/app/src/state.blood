@@ -206,6 +206,8 @@ pub struct PlayerState {
     track_memory_error: str = ""
     pending_track_body: str = ""
     video_image_id: u32 = 0u32
+    video_aspect: f32 = 0.0
+    caption: str = ""
     poster_url: str = ""
     pending_click: bool = false
     click_at_ms: i64 = 0
@@ -225,7 +227,7 @@ pub struct App {
     returning: str = ""
     login_account: str = ""
     app_version: str = ""
-    mpv_version: str = ""
+    player_name: str = ""
     path: str = "/"
     previous: str = "/"
     section: str = ""

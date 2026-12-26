@@ -1,57 +1,6 @@
 namespace desktop
 
-priv extern service LibLoad {
-    fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
-    fn dlsym(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
-    fn dlclose(handle: u64) -> i32 = "dlclose"
-    fn alloc_raw(count: u64, size: u64) -> u64 = "calloc"
-    fn free_raw(ptr: u64) = "free"
-}
-
-priv extern service WinLib {
-    fn load(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
-    fn sym(lib: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
-    fn module_path(module: u64, @ptr mut path: [u16], length: u32) -> u32 = "GetModuleFileNameW"
-}
-
-priv extern service MpvCall {
-    @indirect fn create(fp: u64) -> u64
-    @indirect fn option(fp: u64, mpv: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32
-    @indirect fn init(fp: u64, mpv: u64) -> i32
-    @indirect fn command(fp: u64, mpv: u64, @ptr args: [u64]) -> i32
-    @indirect fn destroy(fp: u64, mpv: u64)
-    @indirect fn get_double(fp: u64, mpv: u64, name: std.ffi.CStr, fmt: i32, mut out: f64) -> i32
-    @indirect fn set_double(fp: u64, mpv: u64, name: std.ffi.CStr, fmt: i32, val: f64) -> i32
-    @indirect fn get_flag(fp: u64, mpv: u64, name: std.ffi.CStr, fmt: i32, mut out: i32) -> i32
-    @indirect fn renderer(fp: u64, mut ctx: u64, mpv: u64, @ptr params: [u64]) -> i32
-    @indirect fn update(fp: u64, ctx: u64) -> u64
-    @indirect fn render(fp: u64, ctx: u64, @ptr params: [u64]) -> i32
-    @indirect fn free_ctx(fp: u64, ctx: u64)
-    @indirect fn wait_event(fp: u64, mpv: u64, timeout: f64) -> u64
-    @indirect fn error_string(fp: u64, code: i32) -> Option<std.ffi.CStr>
-}
-
-pub struct MpvApi {
-    lib: u64 = 0u64
-    create: u64 = 0u64
-    option: u64 = 0u64
-    init: u64 = 0u64
-    command: u64 = 0u64
-    destroy: u64 = 0u64
-    get_prop: u64 = 0u64
-    set_prop: u64 = 0u64
-    renderer: u64 = 0u64
-    update: u64 = 0u64
-    render: u64 = 0u64
-    free_ctx: u64 = 0u64
-    wait_event: u64 = 0u64
-    error_string: u64 = 0u64
-}
-
 pub struct NativePlayer {
-    api: MpvApi = MpvApi {}
-    mpv: u64 = 0u64
-    render_ctx: u64 = 0u64
     session_id: str = ""
     item_id: str = ""
     track_id: str = ""
@@ -61,6 +10,8 @@ pub struct NativePlayer {
     stream_url: str = ""
     local_file: str = ""
     streams_json: str = "[]"
+    chapters_json: str = "[]"
+    adaptive: bool = false
     position: f64 = 0.0
     duration: f64 = 0.0
     buffered_end: f64 = 0.0
@@ -76,157 +27,38 @@ pub struct NativePlayer {
     audio_output: str = "auto-safe"
     last_poll_ns: u64 = 0u64
     last_hb_ns: u64 = 0u64
-    frame_raw: u64 = 0u64
-    frame_scratch: u64 = 0u64
-    frame_w: u64 = 0u64
-    frame_h: u64 = 0u64
-    frame_buf: Vec<u8> = []
+    pin: str = ""
+    generation: u64 = 0
+    sent: u64 = 0
+    select: player.Selection = player.Selection {}
+    queued: Vec<player.Chunk> = []
+    last_ns: u64 = 0
+    seeking: bool = false
+    complete: bool = false
+    dropped: u64 = 0
+    frame: player.Frame = player.Frame {}
+    dirty: bool = false
     video_slot: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
     video_image: ui.ImageId = ui.ImageId.none()
+    audio_codec: str = ""
+    video_codec: str = ""
+    caption: str = ""
+    warning: str = ""
     last_error: str = ""
+    silent: bool = false
+    decoded_audio: u64 = 0
 }
 
-priv fn try_win_load_u16(w: Vec<u16>, abs: bool) -> u64 needs { WinLib } {
-    if w.is_empty() { return 0u64 }
-    if abs {
-        let lib = WinLib.load(w, 0u64, 0x1100u32)
-        if lib != 0u64 { return lib }
-        let lib2 = WinLib.load(w, 0u64, 0x00000008u32)
-        if lib2 != 0u64 { return lib2 }
-    }
-    WinLib.load(w, 0u64, 0u32)
-}
-
-priv fn try_win_load(path: str, abs: bool) -> u64 needs { WinLib } {
-    if path.is_empty() { return 0u64 }
-    try_win_load_u16(std.sys.utf8_to_utf16_nul(path), abs)
-}
-
-priv fn load_mpv_windows() -> MpvApi needs { WinLib, std.sys.Env, std.sys.Fs } {
-    let lib = 0u64
-    let env_dll = host.env("LUMEN_MPV_DLL")
-    if !env_dll.is_empty() { lib = try_win_load(env_dll, true) }
-    if lib == 0u64 {
-        let buf: Vec<u16> = []
-        for _ in 0..4096 { buf.push(0u16) }
-        let n = WinLib.module_path(0u64, mut buf, 4096u32).to_u64()
-        if n > 0u64 && n < 4096u64 {
-            let cut = n
-            while cut > 0u64 && buf[cut - 1u64] != 92u16 && buf[cut - 1u64] != 47u16 { cut -= 1u64 }
-            if cut > 0u64 {
-                for rel in [
-                    "libmpv-2.dll",
-                    "resources\\native\\libmpv-2.dll",
-                    "..\\apps\\desktop\\resources\\native\\libmpv-2.dll",
-                    "mpv-2.dll",
-                ] {
-                    let cand: Vec<u16> = []
-                    for i in 0..cut { cand.push(buf[i]) }
-                    for ch in std.sys.utf8_to_utf16_nul(rel) { cand.push(ch) }
-                    lib = try_win_load_u16(cand, true)
-                    if lib != 0u64 { break }
-                }
-            }
-        }
-    }
-    if lib == 0u64 {
-        if (try std.path.resolve("apps/desktop/resources/native/libmpv-2.dll")) is .Ok(p) {
-            lib = try_win_load(p, true)
-        }
-    }
-    if lib == 0u64 { lib = try_win_load("libmpv-2.dll", false) }
-    if lib == 0u64 { lib = try_win_load("mpv-2.dll", false) }
-    if lib == 0u64 { return MpvApi {} }
-    MpvApi {
-        lib
-        create: WinLib.sym(lib, c"mpv_create")
-        option: WinLib.sym(lib, c"mpv_set_option_string")
-        init: WinLib.sym(lib, c"mpv_initialize")
-        command: WinLib.sym(lib, c"mpv_command")
-        destroy: WinLib.sym(lib, c"mpv_terminate_destroy")
-        get_prop: WinLib.sym(lib, c"mpv_get_property")
-        set_prop: WinLib.sym(lib, c"mpv_set_property")
-        renderer: WinLib.sym(lib, c"mpv_render_context_create")
-        update: WinLib.sym(lib, c"mpv_render_context_update")
-        render: WinLib.sym(lib, c"mpv_render_context_render")
-        free_ctx: WinLib.sym(lib, c"mpv_render_context_free")
-        wait_event: WinLib.sym(lib, c"mpv_wait_event")
-        error_string: WinLib.sym(lib, c"mpv_error_string")
-    }
-}
-
-priv fn load_mpv_posix() -> MpvApi needs { LibLoad } {
-    let lib = 0u64
-    if std.os.target() == std.os.Os.MacOs {
-        lib = LibLoad.dlopen(c"libmpv.2.dylib", 2)
-        if lib == 0u64 { lib = LibLoad.dlopen(c"libmpv.dylib", 2) }
-        if lib == 0u64 { lib = LibLoad.dlopen(c"apps/desktop/resources/native/libmpv.dylib", 2) }
-        if lib == 0u64 { lib = LibLoad.dlopen(c"/opt/homebrew/lib/libmpv.2.dylib", 2) }
-        if lib == 0u64 { lib = LibLoad.dlopen(c"/opt/homebrew/opt/mpv/lib/libmpv.dylib", 2) }
-    } else if std.os.target() == std.os.Os.Linux {
-        lib = LibLoad.dlopen(c"libmpv.so.2", 2)
-        if lib == 0u64 { lib = LibLoad.dlopen(c"libmpv.so", 2) }
-    }
-    if lib == 0u64 { return MpvApi {} }
-    MpvApi {
-        lib
-        create: LibLoad.dlsym(lib, c"mpv_create")
-        option: LibLoad.dlsym(lib, c"mpv_set_option_string")
-        init: LibLoad.dlsym(lib, c"mpv_initialize")
-        command: LibLoad.dlsym(lib, c"mpv_command")
-        destroy: LibLoad.dlsym(lib, c"mpv_terminate_destroy")
-        get_prop: LibLoad.dlsym(lib, c"mpv_get_property")
-        set_prop: LibLoad.dlsym(lib, c"mpv_set_property")
-        renderer: LibLoad.dlsym(lib, c"mpv_render_context_create")
-        update: LibLoad.dlsym(lib, c"mpv_render_context_update")
-        render: LibLoad.dlsym(lib, c"mpv_render_context_render")
-        free_ctx: LibLoad.dlsym(lib, c"mpv_render_context_free")
-        wait_event: LibLoad.dlsym(lib, c"mpv_wait_event")
-        error_string: LibLoad.dlsym(lib, c"mpv_error_string")
-    }
-}
-
-priv fn load_mpv_api() -> MpvApi needs { LibLoad, WinLib, std.sys.Env, std.sys.Fs } {
-    if std.os.target() == std.os.Os.Windows { load_mpv_windows() } else { load_mpv_posix() }
-}
-
-pub fn NativePlayer.available(pl: NativePlayer) -> bool {
-    pl.api.lib != 0u64 && pl.api.create != 0u64 && pl.api.init != 0u64
-}
-
-pub fn init_player(p: Profile) -> NativePlayer needs { LibLoad, WinLib, std.sys.Env, std.sys.Fs } {
-    let vol = client.real(p.audio_json, "volume")
+pub fn init_player(p: Profile) -> NativePlayer {
+    let vol = client.real(p.audio_json,"volume")
     NativePlayer {
-        api: load_mpv_api()
         volume: if vol >= 0.0 && vol <= 100.0 { vol } else { 100.0 }
-        muted: wire.flag(p.audio_json, "muted")
-        audio_output: { let ao = wire.text(p.audio_json, "audioOutput"); if ao.is_empty() { "auto-safe" } else { ao } }
+        muted: wire.flag(p.audio_json,"muted")
+        audio_output: { let mode = wire.text(p.audio_json,"audioOutput"); if mode.is_empty() { "auto-safe" } else { mode } }
     }
 }
 
-priv fn mpv_cmd(pl: NativePlayer, parts: [str]) needs { MpvCall } {
-    if pl.mpv == 0u64 || pl.api.command == 0u64 { return }
-    provide { std.mem.Arena } {
-        let ptrs: Vec<u64> = []
-        for s in parts {
-            let c = std.ffi.CStr.from_str(s) ?? { return }
-            ptrs.push(c.as_ptr())
-        }
-        ptrs.push(0u64)
-        let _ = MpvCall.command(pl.api.command, pl.mpv, ptrs)
-    }
-}
-
-priv fn mpv_opt(pl: NativePlayer, key: str, val: str) needs { MpvCall } {
-    if pl.mpv == 0u64 || pl.api.option == 0u64 { return }
-    provide { std.mem.Arena } {
-        let k = std.ffi.CStr.from_str(key) ?? { return }
-        let v = std.ffi.CStr.from_str(val) ?? { return }
-        let _ = MpvCall.option(pl.api.option, pl.mpv, k, v)
-    }
-}
-
-pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) -> Option<(str, str)> needs { MpvCall, std.sys.Fs } {
+pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) -> Option<(str, str)> needs { std.sys.Fs } {
     let finish_req: Option<(str, str)> = .None
     if !pl.item_id.is_empty() {
         if conn.offline {
@@ -243,77 +75,38 @@ pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: Activ
             finish_req = .Some(("/playback/sessions/${pl.session_id}/finish", body))
         }
     }
-    if pl.mpv != 0u64 {
-        mpv_cmd(pl, ["stop"])
+    pl = NativePlayer {
+        volume: pl.volume, muted: pl.muted, audio_output: pl.audio_output.clone(),
+        generation: pl.generation+1, sent: pl.sent, video_image: pl.video_image
     }
-    pl.session_id = ""
-    pl.item_id = ""
-    pl.stream_url = ""
-    pl.local_file = ""
-    pl.buffering = false
-    pl.ended = false
     finish_req
 }
 
-pub fn NativePlayer.stop(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) needs { MpvCall, net.Http, db.Native, std.sys.Fs } {
+pub fn NativePlayer.stop(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) needs { net.Http, db.Native, std.sys.Fs } {
     if pl.stop_local(mut p, conn) is .Some(req) {
-        let _ = api_fetch(conn.origin.clone(), "POST", req.0, req.1, conn.token.clone(), conn.certificate.clone(), 4000u64)
+        let _ = api_fetch(conn.origin, "POST", req.0, req.1, conn.token, conn.certificate, 4000u64)
     }
 }
 
-pub fn NativePlayer.shutdown(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) needs { LibLoad, MpvCall, net.Http, db.Native, std.sys.Fs } {
-    pl.stop(mut p, conn)
-    if pl.render_ctx != 0u64 && pl.api.free_ctx != 0u64 {
-        MpvCall.free_ctx(pl.api.free_ctx, pl.render_ctx)
-        pl.render_ctx = 0u64
-    }
-    if pl.mpv != 0u64 && pl.api.destroy != 0u64 {
-        MpvCall.destroy(pl.api.destroy, pl.mpv)
-        pl.mpv = 0u64
-    }
-    if pl.frame_raw != 0u64 { LibLoad.free_raw(pl.frame_raw); pl.frame_raw = 0u64 }
-    if pl.frame_scratch != 0u64 { LibLoad.free_raw(pl.frame_scratch); pl.frame_scratch = 0u64 }
-}
-
-priv fn ensure_mpv(mut pl: NativePlayer, silent: bool) -> bool needs { MpvCall } {
-    if pl.mpv != 0u64 && pl.render_ctx != 0u64 { return true }
-    if pl.mpv == 0u64 {
-        let mpv = MpvCall.create(pl.api.create)
-        if mpv == 0u64 { return false }
-        pl.mpv = mpv
-        mpv_opt(pl, "vo", "libmpv")
-        // Software render context needs CPU-readable frames; auto-copy uses hwdec when available and copies back.
-        mpv_opt(pl, "hwdec", "auto-copy")
-        mpv_opt(pl, "terminal", "no")
-        mpv_opt(pl, "config", "no")
-        mpv_opt(pl, "load-scripts", "no")
-        mpv_opt(pl, "idle", "yes")
-        mpv_opt(pl, "keep-open", "no")
-        mpv_opt(pl, "audio-channels", pl.audio_output)
-        mpv_opt(pl, "volume", "${pl.volume}")
-        mpv_opt(pl, "mute", if pl.muted { "yes" } else { "no" })
-        if silent { mpv_opt(pl, "ao", "null") }
-        if MpvCall.init(pl.api.init, mpv) < 0 {
-            if pl.api.destroy != 0u64 { MpvCall.destroy(pl.api.destroy, mpv) }
-            pl.mpv = 0u64
-            return false
-        }
-    }
-    if pl.render_ctx == 0u64 && pl.api.renderer != 0u64 {
-        let params: Vec<u64> = [1u64, c"sw".as_ptr(), 0u64, 0u64]
-        let ctx = 0u64
-        if MpvCall.renderer(pl.api.renderer, mut ctx, pl.mpv, params) >= 0 && ctx != 0u64 {
-            pl.render_ctx = ctx
-        }
-    }
-    pl.render_ctx != 0u64
+priv fn reposition(mut pl: NativePlayer, position: f64, step: i64) {
+    pl.generation += 1
+    pl.select.seconds = std.num.max(0.0,position)
+    pl.select.step = step
+    pl.position = pl.select.seconds
+    pl.buffered_end = pl.position
+    pl.buffering = true
+    pl.seeking = true
+    pl.complete = false
+    pl.ended = false
+    pl.last_error = ""
+    pl.caption = ""
+    pl.last_ns = 0
+    pl.queued.clear()
 }
 
 pub fn NativePlayer.open_from_session(
     mut pl: NativePlayer,
     conn: ActiveConnection,
-    mut bridge: BridgeState,
-    bridge_box: u64,
     item_id: str,
     start_sec: f64,
     paused: bool,
@@ -322,8 +115,7 @@ pub fn NativePlayer.open_from_session(
     status: i32,
     body: str,
     silent: bool,
-    require_mpv: bool,
-) -> Option<str> needs { MpvCall, net.Http, db.Native } {
+) -> Option<str> needs { db.Native } {
     pl.last_error = ""
     if offline {
         if local_file.is_empty() { return .Some("This item is not downloaded for offline playback.") }
@@ -331,7 +123,6 @@ pub fn NativePlayer.open_from_session(
         pl.position = start_sec
         pl.paused = paused
         pl.local_file = local_file.clone()
-        pl.stream_url = set_bridge_stream(mut bridge, bridge_box, "", "", local_file)
     } else {
         if status < 200 || status >= 300 {
             return .Some(app.error_message(status, body))
@@ -348,6 +139,9 @@ pub fn NativePlayer.open_from_session(
         if st.is_empty() || st == "null" { st = wire.field(wire.field(body, "media"), "streams") }
         if !st.is_empty() && st != "null" { pl.streams_json = st }
 
+        pl.adaptive = wire.flag(body,"adaptive")
+        let chapters = wire.field(body,"chapters")
+        if chapters.starts_with("[") { pl.chapters_json = chapters }
         let sp = wire.text(body, "streamUrl")
         if sp.is_empty() { sp = wire.text(body, "streamPath") }
         pl.stream_path = sp.clone()
@@ -357,27 +151,25 @@ pub fn NativePlayer.open_from_session(
         let upstream = "${conn.origin}${pl.stream_path}?grant=${wire.component(pl.grant_token)}"
         let pin = if upstream.starts_with("https://") { pin_for(conn.certificate) } else { "" }
         pl.local_file = local_file.clone()
-        pl.stream_url = set_bridge_stream(mut bridge, bridge_box, upstream, pin, local_file)
+        pl.stream_url = upstream
+        pl.pin = pin
     }
 
-    if !pl.available() {
-        pl.buffering = false
-        if require_mpv {
-            return .Some("libmpv could not be loaded. Run `out/lumen-build native` or place libmpv-2.dll beside Lumen.")
-        }
-        return .None
+    pl.silent = silent
+    pl.audio_id = wire.text(body,"selectedAudioStreamId")
+    pl.subtitle_id = wire.text(body,"selectedSubtitleStreamId")
+    let streams = std.json.decode<Vec<wire.PlayableStream>>(pl.streams_json) ?? []
+    let memory = wire.field(body,"trackMemory")
+    let source = wire.text(body,"sourceId")
+    let audio = wire.selected_stream(streams,source,memory,"audio")
+    let subtitle = wire.selected_stream(streams,source,memory,"subtitle")
+    for s in streams {
+        if pl.audio_id.is_empty() && s.kind == "audio" && s.ordinal == audio { pl.audio_id = s.id.clone() }
+        if pl.subtitle_id.is_empty() && s.kind == "subtitle" && s.ordinal == subtitle { pl.subtitle_id = s.id.clone() }
     }
-    if !ensure_mpv(mut pl, silent) {
-        pl.buffering = false
-        return .Some("Could not initialize the libmpv video renderer.")
-    }
-    mpv_opt(pl, "audio-channels", pl.audio_output)
-    mpv_opt(pl, "pause", if paused { "yes" } else { "no" })
-    mpv_opt(pl, "volume", "${pl.volume}")
-    mpv_opt(pl, "mute", if pl.muted { "yes" } else { "no" })
-    mpv_opt(pl, "start", if start_sec > 0.0 { "$start_sec" } else { "none" })
-    mpv_cmd(pl, ["loadfile", pl.stream_url.clone(), "replace"])
-    pl.buffering = false
+    pl.select.audio = std.num.max(1u64,stream_number(pl.streams_json,pl.audio_id,"audio"))
+    pl.select.subtitle = stream_number(pl.streams_json,pl.subtitle_id,"subtitle")
+    reposition(mut pl,start_sec,0)
     .None
 }
 
@@ -385,11 +177,9 @@ pub fn NativePlayer.start(
     mut pl: NativePlayer,
     mut p: Profile,
     conn: ActiveConnection,
-    mut bridge: BridgeState,
-    bridge_box: u64,
     payload: str,
     silent: bool,
-) -> Option<str> needs { MpvCall, net.Http, db.Native, std.sys.Fs } {
+) -> Option<str> needs { net.Http, db.Native, std.sys.Fs } {
     pl.stop(mut p, conn)
     let item_id = wire.text(payload, "itemId")
     let start_sec = client.real(payload, "startSeconds")
@@ -398,140 +188,27 @@ pub fn NativePlayer.start(
 
     let local_file = find_downloaded_file(p, item_id)
     if conn.offline {
-        return pl.open_from_session(conn, mut bridge, bridge_box, item_id, start_sec, paused, local_file, true, 200, "", silent, false)
+        return pl.open_from_session(conn, item_id, start_sec, paused, local_file, true, 200, "", silent)
     }
     if conn.origin.is_empty() { return .Some("No active server connection.") }
-    let r = api_fetch(conn.origin.clone(), "POST", "/playback/sessions",
+    let r = api_fetch(conn.origin, "POST", "/playback/sessions",
         "{\"trackId\":${wire.quote(item_id)}}",
-        conn.token.clone(), conn.certificate.clone(), 10000u64)
-    pl.open_from_session(conn, mut bridge, bridge_box, item_id, start_sec, paused, local_file, false, r.status, r.body, silent, false)
+        conn.token, conn.certificate, 10000u64)
+    pl.open_from_session(conn, item_id, start_sec, paused, local_file, false, r.status, r.body, silent)
 }
 
-pub fn NativePlayer.render_sw_pixels(mut pl: NativePlayer, raw_w: u64, raw_h: u64, bgra: bool) -> bool needs { LibLoad, MpvCall, net.Http, std.Unsafe } {
-    if pl.render_ctx == 0u64 || pl.api.update == 0u64 || pl.api.render == 0u64 || raw_w == 0u64 || raw_h == 0u64 { return false }
-    if (MpvCall.update(pl.api.update, pl.render_ctx) & 1u64) == 0u64 { return false }
-    // Cap software render buffer to 1920px wide so 4K HiDPI windows stay smooth.
-    let width = raw_w
-    let height = raw_h
-    if width > 1920u64 {
-        height = (height * 1920u64) / width
-        if height == 0u64 { height = 1u64 }
-        width = 1920u64
-    }
-    let stride = width * 4u64
-    let needed = stride * height
-    if pl.frame_raw == 0u64 || pl.frame_w != width || pl.frame_h != height {
-        if pl.frame_raw != 0u64 { LibLoad.free_raw(pl.frame_raw); pl.frame_raw = 0u64 }
-        pl.frame_raw = LibLoad.alloc_raw(needed, 1u64)
-        if pl.frame_raw == 0u64 { return false }
-        if pl.frame_scratch == 0u64 { pl.frame_scratch = LibLoad.alloc_raw(4u64, 8u64) }
-        if pl.frame_scratch == 0u64 { return false }
-        pl.frame_buf = Vec.with_capacity<u8>(needed)
-        for _ in 0..needed { pl.frame_buf.push(0u8) }
-        pl.frame_w = width
-        pl.frame_h = height
-    }
-    let pix_fmt = if bgra { c"bgra".as_ptr() } else { c"rgba".as_ptr() }
-    let sc = std.ffi.MutPtr.from_raw<u64>(pl.frame_scratch)
-    sc.write_at(0u64, width.to_u32().to_u64() | (height.to_u32().to_u64() << 32u64))
-    sc.write_at(1u64, stride)
-    let params: Vec<u64> = [
-        17u64, pl.frame_scratch,
-        18u64, pix_fmt,
-        19u64, pl.frame_scratch + 8u64,
-        20u64, pl.frame_raw,
-        0u64, 0u64,
-    ]
-    if MpvCall.render(pl.api.render, pl.render_ctx, params) < 0 { return false }
-    let _ = net.Http.copy(mut std.buf.slice_mut<u8>(mut pl.frame_buf.items, 0u64, needed), pl.frame_raw, needed)
-    true
-}
-
-pub fn NativePlayer.render_frame(mut pl: NativePlayer, mut win: ui.Window, raw_w: u64, raw_h: u64) -> Option<u32> needs { LibLoad, MpvCall, net.Http, ui.WindowHost, std.Unsafe } {
-    let use_ext = win.has_cap(ui.CAP_EXTERNAL_TEX)
-    if !pl.render_sw_pixels(raw_w, raw_h, use_ext) { return .None }
-    let width = pl.frame_w
-    let height = pl.frame_h
-    if use_ext {
-        if win.upload_external(pl.video_slot, pl.frame_buf.view_of(), width, height, ui.PixelOrder.Bgra8) {
-            return .Some(ui.ImageId.external(pl.video_slot).raw)
-        }
-    } else if pl.video_image.is_none() {
-        pl.video_image = win.upload_image(pl.frame_buf.view_of(), width, height)
-        if !pl.video_image.is_none() { return .Some(pl.video_image.raw) }
-    } else {
-        pl.video_image = win.replace_image(pl.video_image, pl.frame_buf.view_of(), width, height)
-        if !pl.video_image.is_none() { return .Some(pl.video_image.raw) }
-    }
-    .None
-}
-
-pub fn NativePlayer.drain_events(mut pl: NativePlayer) -> Option<str> needs { MpvCall, std.Unsafe } {
-    if pl.mpv == 0u64 || pl.api.wait_event == 0u64 { return .None }
-    for _ in 0..64 {
-        let ev = MpvCall.wait_event(pl.api.wait_event, pl.mpv, 0.0)
-        if ev == 0u64 { break }
-        let id = std.ffi.Ptr.from_raw<i32>(ev).read()
-        if id == 0 { break }
-        // MPV_EVENT_END_FILE == 7; mpv_event.data is at offset 16 (after event_id:i32, error:i32, reply_userdata:u64).
-        if id == 7 {
-            let data_ptr = std.ffi.Ptr.from_raw<u64>(ev + 16u64).read()
-            if data_ptr != 0u64 {
-                let reason = std.ffi.Ptr.from_raw<i32>(data_ptr).read()
-                let err_code = std.ffi.Ptr.from_raw<i32>(data_ptr + 4u64).read()
-                // MPV_END_FILE_REASON_ERROR == 4
-                if reason == 4 && err_code < 0 {
-                    let msg = "libmpv playback error ($err_code)"
-                    if pl.api.error_string != 0u64 {
-                        if MpvCall.error_string(pl.api.error_string, err_code) is .Some(cs) {
-                            let s = cs.to_str() ?? ""
-                            if !s.is_empty() { msg = "Playback failed: $s" }
-                        }
-                    }
-                    pl.last_error = msg.clone()
-                    return .Some(msg)
-                }
-            }
-        }
-    }
-    .None
-}
-
-pub fn NativePlayer.poll_state(mut pl: NativePlayer) -> str needs { MpvCall } {
-    if pl.mpv != 0u64 && pl.api.get_prop != 0u64 {
-        let pos = pl.position
-        if MpvCall.get_double(pl.api.get_prop, pl.mpv, c"time-pos", 5, mut pos) >= 0 { pl.position = pos }
-        let dur = pl.duration
-        if MpvCall.get_double(pl.api.get_prop, pl.mpv, c"duration", 5, mut dur) >= 0 && dur > 0.0 { pl.duration = dur }
-        let cache = 0.0
-        if MpvCall.get_double(pl.api.get_prop, pl.mpv, c"demuxer-cache-duration", 5, mut cache) >= 0 && cache >= 0.0 {
-            pl.buffered_end = pl.position + cache
-        }
-        let paused_f = 0
-        if MpvCall.get_flag(pl.api.get_prop, pl.mpv, c"pause", 3, mut paused_f) >= 0 { pl.paused = paused_f != 0 }
-        let buf_f = 0
-        if MpvCall.get_flag(pl.api.get_prop, pl.mpv, c"paused-for-cache", 3, mut buf_f) >= 0 { pl.buffering = buf_f != 0 }
-        let eof_f = 0
-        if MpvCall.get_flag(pl.api.get_prop, pl.mpv, c"eof-reached", 3, mut eof_f) >= 0 { pl.ended = eof_f != 0 }
-    }
+pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
     """
-    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":false,"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
+    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
     """
 }
 
-pub fn NativePlayer.diagnostics_json(pl: NativePlayer) -> str needs { MpvCall } {
-    let vw = 0.0
-    let vh = 0.0
-    let dropped = 0.0
-    if pl.mpv != 0u64 && pl.api.get_prop != 0u64 {
-        let _ = MpvCall.get_double(pl.api.get_prop, pl.mpv, c"video-params/w", 5, mut vw)
-        let _ = MpvCall.get_double(pl.api.get_prop, pl.mpv, c"video-params/h", 5, mut vh)
-        let _ = MpvCall.get_double(pl.api.get_prop, pl.mpv, c"frame-drop-count", 5, mut dropped)
-    }
-    let res = if vw > 0.0 && vh > 0.0 { "${vw.round().to_i64()}×${vh.round().to_i64()}" } else { "" }
-    let proto = if !pl.local_file.is_empty() { "Local disk" } else { "HTTP Bridge" }
+pub fn NativePlayer.diagnostics_json(pl: NativePlayer) -> str {
+    let res = if pl.frame.width > 0 { "${pl.frame.width}×${pl.frame.height}" } else { "" }
+    let proto = if !pl.local_file.is_empty() && !pl.converted { "Local disk" } else { "HTTP" }
+    let codecs = "${pl.video_codec} ${pl.audio_codec}".trim()
     """
-    {"protocol":${wire.quote(proto)},"streamType":${wire.quote(if pl.converted { "MP4 (Converted)" } else { "Direct" })},"videoResolution":${wire.quote(res)},"playerDimensions":"${pl.frame_w}×${pl.frame_h}","decoder":"libmpv (auto-safe)","droppedFrames":"${dropped.round().to_i64()}","activeQuality":${wire.quote(pl.quality)},"converted":${pl.converted}}
+    {"protocol":${wire.quote(proto)},"streamType":${wire.quote(if pl.converted { "MP4 (Converted)" } else { "Direct" })},"videoResolution":${wire.quote(res)},"playerDimensions":${wire.quote(res)},"decoder":${wire.quote("Blood $codecs")},"droppedFrames":"${pl.dropped}","activeQuality":${wire.quote(pl.quality)},"converted":${pl.converted}}
     """
 }
 
@@ -549,7 +226,7 @@ pub fn NativePlayer.prepare_heartbeat(mut pl: NativePlayer, conn: ActiveConnecti
     let st = if pl.paused { "paused" } else { "playing" }
     let tid = if pl.track_id.is_empty() { pl.item_id.clone() } else { pl.track_id.clone() }
     pl.progress_seq += 1
-    let prog = app.progress_report_body(tid.clone(), pl.position, pl.duration, pl.progress_seq)
+    let prog = app.progress_report_body(tid, pl.position, pl.duration, pl.progress_seq)
     .Some(HeartbeatBatch {
         hb_path: "/playback/sessions/${pl.session_id}/heartbeat"
         hb_body: "{\"state\":\"$st\",\"activeTrackId\":${wire.quote(tid)},\"errorCode\":null}"
@@ -560,87 +237,70 @@ pub fn NativePlayer.prepare_heartbeat(mut pl: NativePlayer, conn: ActiveConnecti
 
 pub fn NativePlayer.send_heartbeat(mut pl: NativePlayer, conn: ActiveConnection, now_ns: u64) needs { net.Http, db.Native } {
     if pl.prepare_heartbeat(conn, now_ns) is .Some(b) {
-        let _ = api_fetch(conn.origin.clone(), "POST", b.hb_path, b.hb_body, conn.token.clone(), conn.certificate.clone(), 4000u64)
-        let _ = api_fetch(conn.origin.clone(), "POST", b.prog_path, b.prog_body, conn.token.clone(), conn.certificate.clone(), 4000u64)
+        let _ = api_fetch(conn.origin, "POST", b.hb_path, b.hb_body, conn.token, conn.certificate, 4000u64)
+        let _ = api_fetch(conn.origin, "POST", b.prog_path, b.prog_body, conn.token, conn.certificate, 4000u64)
     }
 }
 
-priv fn find_stream_track_index(streams_json: str, target_id: str, kind: str) -> i64 {
-    let idx = 1
-    for s in wire.elements(streams_json) {
-        if wire.text(s, "kind") != kind { continue }
-        if wire.text(s, "id") == target_id { return idx }
-        idx += 1
+priv fn stream_number(streams: str, id: str, kind: str) -> u64 {
+    if id.is_empty() { return 0 }
+    let n = 0u64
+    for s in wire.elements(streams) {
+        if wire.text(s,"kind") == kind {
+            n += 1
+            if wire.text(s,"id") == id { return n }
+        }
     }
     0
 }
 
 pub fn NativePlayer.control(
-    mut pl: NativePlayer,
-    mut p: Profile,
-    conn: ActiveConnection,
-    mut bridge: BridgeState,
-    bridge_box: u64,
-    action: str,
-    payload: str,
-) needs { net.Http, MpvCall, db.Native, std.sys.Fs } {
+    mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection, action: str, payload: str
+) needs { std.sys.Fs } {
     match action {
         "pause" => {
-            pl.paused = wire.flag(payload, "paused")
-            mpv_opt(pl, "pause", if pl.paused { "yes" } else { "no" })
+            pl.paused = wire.flag(payload,"paused")
+            pl.last_ns = 0
+            if pl.ended && !pl.paused { reposition(mut pl,0.0,0) }
         }
-        "seek" => {
-            let sec = client.real(payload, "seconds")
-            pl.position = sec
-            mpv_cmd(pl, ["seek", "$sec", "absolute"])
+        "seek" => reposition(mut pl,client.real(payload,"seconds"),0)
+        "frameStep" => {
+            pl.paused = true
+            let delta = if wire.integer(payload,"delta") < 0 { -1i64 } else { 1i64 }
+            let step = if pl.seeking { pl.select.step+delta } else { delta }
+            reposition(mut pl,pl.position,step)
         }
-        "volume" => {
-            pl.volume = client.real(payload, "volume")
-            pl.muted = wire.flag(payload, "muted")
-            mpv_opt(pl, "volume", "${pl.volume}")
-            mpv_opt(pl, "mute", if pl.muted { "yes" } else { "no" })
+        "volume" | "audioOutput" => {
+            if action == "volume" {
+                pl.volume = std.num.clamp(client.real(payload,"volume"),0.0,100.0)
+                pl.muted = wire.flag(payload,"muted")
+            } else {
+                pl.audio_output = wire.text(payload,"mode")
+            }
             p.save_audio_settings("{\"volume\":${pl.volume.round().to_i64()},\"muted\":${pl.muted},\"titleVolumes\":[],\"audioOutput\":${wire.quote(pl.audio_output)}}")
         }
-        "frameStep" => {
-            let d = wire.integer(payload, "delta")
-            mpv_cmd(pl, [if d < 0 { "frame-back-step" } else { "frame-step" }])
-        }
-        "selectAudio" => {
-            let sid = wire.text(payload, "streamId")
-            pl.audio_id = sid.clone()
-            let ix = find_stream_track_index(pl.streams_json, sid, "audio")
-            if ix > 0 { mpv_opt(pl, "aid", "$ix") }
-        }
-        "selectSubtitle" => {
-            let sid = wire.text(payload, "streamId")
-            pl.subtitle_id = sid.clone()
-            if sid.is_empty() {
-                mpv_opt(pl, "sid", "no")
+        "selectAudio" | "selectSubtitle" => {
+            let sid = wire.text(payload,"streamId")
+            if action == "selectAudio" {
+                let n = stream_number(pl.streams_json,sid,"audio")
+                if n == 0 { return }
+                pl.audio_id = sid
+                pl.select.audio = n
             } else {
-                let ix = find_stream_track_index(pl.streams_json, sid, "subtitle")
-                if ix > 0 { mpv_opt(pl, "sid", "$ix") }
+                let n = stream_number(pl.streams_json,sid,"subtitle")
+                if n == 0 && !sid.is_empty() { return }
+                pl.subtitle_id = sid
+                pl.select.subtitle = n
             }
+            reposition(mut pl,pl.position,0)
         }
         "selectQuality" => {
-            let q = wire.text(payload, "quality")
-            pl.quality = q.clone()
-            if !pl.stream_path.is_empty() && !conn.origin.is_empty() {
-                let is_conv = q != "original"
-                pl.converted = is_conv
-                let extra = if is_conv { "&transcode=1&format=mp4&video=h264&audio=aac&start=${pl.position}" } else { "" }
-                let upstream = "${conn.origin}${pl.stream_path}?grant=${wire.component(pl.grant_token)}$extra"
-                let pin = if upstream.starts_with("https://") { pin_for(conn.certificate) } else { "" }
-                pl.stream_url = set_bridge_stream(mut bridge, bridge_box, upstream, pin, if is_conv { "" } else { pl.local_file.clone() })
-                if pl.mpv != 0u64 {
-                    mpv_cmd(pl, ["loadfile", pl.stream_url.clone()])
-                    if !is_conv && pl.position > 0.0 { mpv_cmd(pl, ["seek", "${pl.position}", "absolute"]) }
-                }
-            }
-        }
-        "audioOutput" => {
-            pl.audio_output = wire.text(payload, "mode")
-            mpv_opt(pl, "audio-channels", pl.audio_output)
-            p.save_audio_settings("{\"volume\":${pl.volume.round().to_i64()},\"muted\":${pl.muted},\"titleVolumes\":[],\"audioOutput\":${wire.quote(pl.audio_output)}}")
+            if pl.stream_path.is_empty() || conn.origin.is_empty() { return }
+            pl.quality = wire.text(payload,"quality")
+            pl.converted = pl.quality != "original"
+            pl.stream_url = "${conn.origin}${pl.stream_path}?grant=${wire.component(pl.grant_token)}"
+            if pl.converted { pl.stream_url.push("&transcode=1&format=mp4&video=h264&audio=aac&start=${pl.position}") }
+            reposition(mut pl,pl.position,0)
         }
         _ => {}
     }

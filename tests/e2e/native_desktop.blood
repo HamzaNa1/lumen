@@ -76,6 +76,17 @@ priv fn native_downloads(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std
     check(wire.text(st, "path") == "/downloads", "Could not navigate to /downloads: $st")?
 }
 
+priv fn video_state(mut app: pw.NativeApp) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        let probe = app.call(r#"{"cmd":"video_probe"}"#)?
+        check(wire.text(probe,"error").is_empty(),"Native playback failed ($probe)")?
+        let state = wire.field(probe,"state")
+        if !wire.flag(state,"seeking") && !wire.flag(state,"buffering") { return state }
+        pending(until,"desktop player to finish seeking ($probe)")?
+    }
+}
+
 priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let token = register(mut d, lab)?
     let movies = library(mut d, lab, token, "movies", ["Film.mp4"])?
@@ -93,15 +104,30 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     loop {
         let probe = app.call(r#"{"cmd":"video_probe"}"#)?
         check(wire.text(probe, "error").is_empty(), "Native playback failed: $probe")?
-        if wire.flag(probe, "rendered") {
+        if wire.flag(probe, "rendered") && wire.integer(probe,"audioFrames") > 0 {
             let pixel = std.json.decode<Vec<u8>>(wire.field(probe, "rgba")) ?? { fail wire.bad("Invalid video sample: $probe") }
             if pixel.len() == 4 && pixel[0] > 240 && pixel[1] < 12 && pixel[2] < 12 && pixel[3] == 255 { break }
         }
-        pending(until, "the first red frame from the media bridge ($probe)")?
+        pending(until, "a decoded red frame and PCM ($probe)")?
     }
     app.action("player-play-pause", "")?
     let st2 = app.state()?
     check(wire.flag(st2, "paused"), "Native desktop did not pause playback: $st2")?
+    let _ = app.call(r#"{"cmd":"key","key":"home"}"#)?
+    let home = video_state(mut app)?
+    check(wire.flag(home,"paused") && client.real(home,"positionSeconds") == 0.0,"Paused seek did not settle on the first frame.")?
+    let _ = app.call(r#"{"cmd":"key","key":"."}"#)?
+    let step = video_state(mut app)?
+    let pos = client.real(step,"positionSeconds")
+    check(wire.flag(step,"paused") && pos > 0.0 && pos < 0.1,"Frame step did not advance to the next picture.")?
+    let _ = app.call(r#"{"cmd":"key","key":","}"#)?
+    check(client.real(video_state(mut app)?,"positionSeconds") == 0.0,"Back step did not return to the first picture.")?
+    app.action("player-mute","")?
+    check(wire.flag(video_state(mut app)?,"muted"),"Mute did not apply.")?
+    app.action("player-mute","")?
+    app.action("player-play-pause","")?
+    let resumed = video_state(mut app)?
+    check(!wire.flag(resumed,"paused") && !wire.flag(resumed,"muted"),"Playback did not resume with audio.")?
     app.action("player-back", "")?
     let st3 = app.state()?
     check(!wire.flag(st3, "playing"), "Native desktop did not exit player: $st3")?

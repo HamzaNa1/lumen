@@ -11,6 +11,27 @@ priv fn debian_license(file:str) -> str needs { std.sys.Fs,std.sys.Process } {
     std.path.resolve(path) ?? ""
 }
 
+priv fn linux_libraries(root:str, path:str) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    host.ensure_dir("$root/lib")?
+    host.ensure_dir("$root/licenses/debian")?
+    let dependencies = host.capture(["ldd",path.clone()])?
+    for line in dependencies.split("\n") {
+        if line.contains("not found") { fail wire.internal(line) }
+        let link = line.split_once(" => ") ?? { continue }
+        let file = link.after.split_once(" (") ?? { continue }
+        if !file.before.starts_with("/") { continue }
+        let name = link.before.trim()
+        if name.contains("/") || name == "." || name == ".." { fail wire.internal("Unexpected library name.") }
+        if name.starts_with("libc.so.") || name.starts_with("libm.so.") || name.starts_with("libdl.so.") ||
+            name.starts_with("libpthread.so.") || name.starts_with("librt.so.") { continue }
+        let dep = std.path.resolve(file.before) ?? { fail wire.internal("Cannot find ${file.before}") }
+        host.copy_file(dep,"$root/lib/$name")?
+        let copyright = debian_license(dep)
+        if !copyright.is_empty() { host.copy_file(copyright,"$root/licenses/debian/$name")? }
+        else { fail wire.internal("Cannot find copyright for $dep.") }
+    }
+}
+
 priv fn service() needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Random,std.sys.Stdio } fails { wire.Error } {
     if !host.linux() { fail wire.bad("The systemd package is built on Linux.") }
     let version = wire.text(host.read("apps/server/package.json")?,"version")
@@ -23,7 +44,7 @@ priv fn service() needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Random,
     compile("ctl.main","$stage/bin/lumenctl",false)?
     let binary = "$stage/bin/lumen-server"
     host.copy_file("out/lumen-server",binary)?
-    linux_libraries(stage,binary,false)?
+    linux_libraries(stage,binary)?
     host.run(["patchelf","--force-rpath","--set-rpath",r"$ORIGIN/../lib",binary.clone()])?
     let links = host.capture(["ldd","-r",binary.clone()])?
     if links.contains("not found") || links.contains("undefined symbol") { fail wire.internal(links) }

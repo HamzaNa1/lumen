@@ -1,0 +1,98 @@
+namespace desktop
+
+priv const BLOCK: u64 = 1048576
+
+priv struct Page {
+    offset: u64
+    bytes: Vec<u8>
+}
+
+priv struct MediaInput {
+    url: str
+    pin: str
+    path: str
+    size: u64 = 0
+    revision: str = ""
+    pages: Vec<Page> = []
+}
+
+priv fn check_size(mut input: MediaInput, total: u64, revision: str) fails { wire.Error } {
+    if total < 8 || total > wire.MAX_INT.to_u64() { fail wire.bad("Invalid media length.") }
+    if input.size != 0 && (input.size != total || input.revision != revision) {
+        fail wire.bad("This file changed during playback. Reopen the item to continue.")
+    }
+    input.size = total
+    input.revision = revision.clone()
+}
+
+priv fn read_disk(mut input: MediaInput, start: u64) -> Page needs { std.sys.Fs } fails { wire.Error } {
+    let fd = std.sys.Fs.open(input.path,.ReadNonBlockNoFollow) ?? { fail wire.bad("The download is unavailable.") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? { fail wire.bad("Cannot read the download.") }
+    if info.kind != .File || start >= info.len { fail wire.bad("The download is incomplete.") }
+    check_size(mut input,info.len,"${info.modified.ns}")?
+    let n = std.num.min(info.len-start,BLOCK)
+    let bytes = std.sys.Fs.read_exact_at(fd,start,n) ?? { fail wire.bad("Cannot read the downloaded media.") }
+    let after = std.sys.Fs.stat_fd(fd) ?? { fail wire.bad("The download was removed.") }
+    check_size(mut input,after.len,"${after.modified.ns}")?
+    Page { offset: start, bytes: move bytes }
+}
+
+priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { net.Http } fails { wire.Error } {
+    let headers: Vec<str> = ["Range: bytes=$start-${start+BLOCK-1}"]
+    if !input.revision.is_empty() { headers.push("If-Match: ${input.revision}") }
+    let reply = net.fetch(net.Fetch {
+        url: input.url.clone(), pin: input.pin.clone(), headers, limit: BLOCK, timeout: 10000, connect_timeout: 3500
+    })?
+    if reply.status == 412 { fail wire.bad("This file changed during playback. Reopen the item to continue.") }
+    if reply.status == 401 || reply.status == 403 { fail wire.bad("Playback access expired. Reopen the item to continue.") }
+    if reply.status == 200 && start == 0 {
+        check_size(mut input,reply.bytes.len(),reply.header("etag"))?
+    } else {
+        if reply.status != 206 { fail wire.bad("Could not read the media (HTTP ${reply.status}).") }
+        let count = reply.bytes.len()
+        let range = reply.header("content-range").split_once("/") ?? { fail wire.bad("Missing media byte range.") }
+        let total = std.num.parse_u64(range.after) ?? { fail wire.bad("Invalid media length.") }
+        if count == 0 || range.before != "bytes $start-${start+count-1}" || start+count > total || count != std.num.min(BLOCK,total-start) {
+            fail wire.bad("The server returned an incomplete byte range.")
+        }
+        check_size(mut input,total,reply.header("etag"))?
+    }
+    Page { offset: start, bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
+}
+
+priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { net.Http, std.sys.Fs } fails { wire.Error } {
+    for i in 0u64..input.pages.len() {
+        if input.pages[i].offset == start { return i }
+    }
+    let page = if input.path.is_empty() { read_network(mut input,start)? } else { read_disk(mut input,start)? }
+    if input.pages.len() == 4 { let _ = input.pages.remove(0) ?? { fail wire.internal("Invalid read cache.") } }
+    input.pages.push(move page)
+    input.pages.len()-1
+}
+
+priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> needs { net.Http, std.sys.Fs } fails { wire.Error } {
+    if offset > input.size || length > input.size-offset || length > 33554432 { fail wire.bad("Invalid media range.") }
+    let data = Vec.filled(length,0u8)
+    let at = 0u64
+    while at < length {
+        let cur = offset+at
+        let start = cur-cur%BLOCK
+        let i = load_page(mut input,start)?
+        let bytes = input.pages[i].bytes
+        let n = std.num.min(length-at,bytes.len()-(cur-start))
+        data.copy_from_slice(at,bytes,cur-start,n)
+        at += n
+    }
+    data
+}
+
+priv fn open_movie(mut input: MediaInput) -> player.Movie needs { net.Http, std.sys.Fs } fails { wire.Error } {
+    let _ = load_page(mut input,0)?
+    let m = player.Movie.new(input.size)
+    loop {
+        let data = read_range(mut input,m.offset,m.needed)?
+        let done = m.feed(data) catch { e => fail playback_error(e) }
+        if done { return m }
+    }
+}

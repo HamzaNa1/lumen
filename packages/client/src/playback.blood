@@ -118,7 +118,7 @@ pub fn media_clock(seconds: f64) -> i64 {
 @derive(Copy)
 pub enum Step { Forward, Backward }
 
-// A sample of the previous frame can arrive before MPV starts the step.
+// A sample of the previous frame can arrive before the player starts the step.
 pub fn step_landed(before:f64, position:f64, direction:Step, seeking:bool) -> bool {
     if seeking || !(position >= 0.0) { return false }
     if direction is .Backward { position < before } else { position > before }
@@ -132,9 +132,4 @@ test "a pending back-step survives an old frame and the decoder's intermediate s
     assert step_landed(second,second-1.0/24.0,.Backward,false)
     assert !step_landed(5.0,5.0,.Forward,false)
     assert step_landed(5.0,5.0+1.0/24.0,.Forward,false)
-}
-
-pub fn mpv_cache_arguments() -> Vec<str> {
-    ["--cache=yes","--cache-secs=60","--demuxer-max-bytes=256MiB","--demuxer-max-back-bytes=32MiB",
-        "--cache-pause=yes","--cache-pause-wait=2","--cache-pause-initial=no"]
 }

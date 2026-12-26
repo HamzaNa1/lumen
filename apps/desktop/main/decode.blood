@@ -1,0 +1,102 @@
+namespace desktop
+
+priv struct DecodeRequest {
+    generation: u64
+    url: str
+    pin: str
+    path: str
+    select: player.Selection
+}
+
+priv enum DecodeEvent {
+    Loaded { duration: f64, video: str, audio: str, warning: str }
+    Decoded { chunk: player.Chunk }
+    End
+    Failed { message: str }
+}
+
+priv struct Decoded {
+    generation: u64
+    event: DecodeEvent
+}
+
+priv fn playback_error(error: player.Error) -> wire.Error {
+    wire.bad(match error {
+        .Unsupported => "This media format is not supported for direct playback."
+        .Limit => "The media exceeds the player’s decoding limits."
+        .Malformed => "The media contains invalid playback data."
+        .Truncated => "The media is incomplete."
+        .Video => "Could not decode a video frame."
+        .Audio => "Could not decode an audio packet."
+    })
+}
+
+priv fn play_source(
+    mut request: DecodeRequest, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>
+) -> Option<DecodeRequest> needs { net.Http, std.sys.Fs } fails { wire.Error } {
+    let source = MediaInput { url: request.url.clone(), pin: request.pin.clone(), path: request.path.clone() }
+    let movie = open_movie(mut source)?
+    let playback = player.Playback.open(move movie,request.select) catch { e => fail playback_error(e) }
+    let generation = request.generation
+    let announce = true
+    let done = false
+    loop {
+        let pending: Option<DecodeRequest> = .None
+        if done {
+            pending = .Some(commands.recv() ?? { return .None })
+        } else {
+            let received = commands.try_recv()
+            match move received {
+                .Ok(value) => pending = .Some(value.clone())
+                .Err(.Empty) => {}
+                .Err(.Closed) => return .None
+            }
+        }
+        if pending is .Some(next) {
+            if next.url != source.url || next.path != source.path || next.pin != source.pin { return pending }
+            request.generation = next.generation
+            playback.seek(next.select) catch { e => fail playback_error(e) }
+            generation = next.generation
+            announce = true
+            done = false
+        }
+        if announce {
+            let ready = DecodeEvent.Loaded {
+                duration: playback.duration, warning: playback.warning.clone(),
+                video: playback.video_codec.clone(), audio: playback.audio_codec.clone()
+            }
+            if (output.send(Decoded { generation, event: move ready })) is .Err(_) { return .None }
+            announce = false
+        }
+        let step = playback.advance() catch { e => fail playback_error(e) }
+        match move step {
+            .Read { sample } => {
+                let data = read_range(mut source,sample.offset,sample.size.to_u64())?
+                playback.supply(data) catch { e => fail playback_error(e) }
+            }
+            .Present { chunk } => {
+                let event = DecodeEvent.Decoded { chunk: move chunk }
+                if (output.send(Decoded { generation, event: move event })) is .Err(_) { return .None }
+            }
+            .End => {
+                if (output.send(Decoded { generation, event: .End })) is .Err(_) { return .None }
+                done = true
+            }
+        }
+    }
+}
+
+priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>) needs { net.Http, std.sys.Fs } {
+    let pending: Option<DecodeRequest> = .None
+    loop {
+        let request = std.mem.take(mut pending) ?? { commands.recv() ?? { break } }
+        if request.url.is_empty() && request.path.is_empty() { continue }
+        match try play_source(mut request,commands,output) {
+            .Ok(next) => pending = move next
+            .Err(e) => {
+                let event = DecodeEvent.Failed { message: e.message.clone() }
+                if (output.send(Decoded { generation: request.generation, event: move event })) is .Err(_) { break }
+            }
+        }
+    }
+}

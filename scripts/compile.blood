@@ -9,10 +9,7 @@ priv const HELP: str = """
       service                package the current server and systemd control tool
       media audio|colors [dir]  generate and validate playback fixtures
       fixture                isolated test server with an adjustable clock
-      video                  native video helper
-      native                 bundle and verify MPV and its runtime dependencies
-      verify-native          verify the bundled player against its manifest
-      package [--dir]        package the current native desktop build and media runtime
+      package [--dir]        package the current native desktop build
       windows                cross-compile the desktop and build tool on Linux
       windows-test           cross-compile the Windows test runner and fixture server
       durations <run-id>...  refresh weights for balanced test shards
@@ -101,7 +98,6 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
                 test_browser()?
                 desktop(true)?
                 compile("installer.main", "out/lumen-installer", false)?
-                if host.linux() { compile("video.main", "out/Lumen Video Helper", false)? }
                 server(true, false)?
                 server(true, true)?
                 compile("qa.main", "out/lumen-test", true)?
@@ -110,9 +106,6 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
             "fixture" => { server(true, true)?; return },
             "desktop" => { desktop(dev)?; return },
             "web" => { web()?; return },
-            "native" => { bundle_native()?; return },
-            "verify-native" => { verify_native(RESOURCES)?; return },
-            "video" => { compile("video.main", "out/Lumen Video Helper", false)?; return },
             "http" => { http_library()?; return },
             _ => {}
         }

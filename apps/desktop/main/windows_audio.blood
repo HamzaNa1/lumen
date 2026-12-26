@@ -1,0 +1,81 @@
+namespace desktop
+
+priv shareable extern service WaveOut {
+    fn event(attributes: u64, manual: i32, initial: i32, name: u64) -> u64 = "CreateEventW"
+    fn close_event(event: u64) -> i32 = "CloseHandle"
+    fn wait(event: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn open(mut handle: u64, device: u32, @ptr format: [u8], callback: u64, instance: u64, flags: u32) -> u32 = "waveOutOpen"
+    fn prepare(handle: u64, header: u64, size: u32) -> u32 = "waveOutPrepareHeader"
+    fn submit(handle: u64, header: u64, size: u32) -> u32 = "waveOutWrite"
+    fn release(handle: u64, header: u64, size: u32) -> u32 = "waveOutUnprepareHeader"
+    fn reset(handle: u64) -> u32 = "waveOutReset"
+    fn close(handle: u64) -> u32 = "waveOutClose"
+    fn alloc(count: u64, bytes: u64) -> u64 = "calloc"
+    fn free(addr: u64) = "free"
+}
+
+priv fn wave_format(rate: u64, channels: u64) -> Vec<u8> {
+    let v = Vec.filled(40,0u8)
+    let extended = channels > 2
+    std.bytes.store_u16_le(mut v.items,0,if extended { 65534 } else { 1 })
+    std.bytes.store_u16_le(mut v.items,2,channels.to_u16())
+    std.bytes.store_u32_le(mut v.items,4,rate.to_u32())
+    std.bytes.store_u32_le(mut v.items,8,(rate*channels*2).to_u32())
+    std.bytes.store_u16_le(mut v.items,12,(channels*2).to_u16())
+    std.bytes.store_u16_le(mut v.items,14,16)
+    if extended {
+        let masks: [u32;9] = [0,4,3,7,0x107,0x607,0x60f,0x70f,0x63f]
+        std.bytes.store_u16_le(mut v.items,16,22)
+        std.bytes.store_u16_le(mut v.items,18,16)
+        std.bytes.store_u32_le(mut v.items,20,masks[channels])
+        // KSDATAFORMAT_SUBTYPE_PCM in WAVEFORMATEXTENSIBLE.
+        std.bytes.store_u64_le(mut v.items,24,0x0010000000000001)
+        std.bytes.store_u64_le(mut v.items,32,0x719b3800aa000080)
+    }
+    v
+}
+
+priv fn wave_buffer(handle: u64, event: u64, slot: u64, bytes: [u8]) -> bool needs { WaveOut, AudioMemory } {
+    let available = false
+    for _ in 0u64..8 {
+        let status = WaveOut.release(handle,slot,48)
+        if status == 0 { available = true; break }
+        if status != 33 || WaveOut.wait(event,250) != 0 { return false }
+    }
+    if !available || bytes.len() > SOUND_CAP { return false }
+    let header = Vec.filled(48,0u8)
+    std.bytes.store_u64_le(mut header.items,0,slot+48)
+    std.bytes.store_u32_le(mut header.items,8,bytes.len().to_u32())
+    let _ = AudioMemory.put(slot,header,48)
+    let _ = AudioMemory.put(slot+48,bytes,bytes.len())
+    WaveOut.prepare(handle,slot,48) == 0 && WaveOut.submit(handle,slot,48) == 0
+}
+
+priv fn windows_output(
+    first: Sound, commands: std.sync.Channel<Sound>, mut pending: Option<Sound>
+) -> bool needs { WaveOut, AudioMemory } {
+    let event = WaveOut.event(0,0,0,0)
+    if event == 0 { return false }
+    defer { let _ = WaveOut.close_event(event) }
+    let format = wave_format(first.rate,first.channels)
+    let handle = 0u64
+    if WaveOut.open(mut handle,0xffffffff,format,event,0,0x50000) != 0 { return false }
+    defer { let _ = WaveOut.close(handle) }
+    let stride = SOUND_CAP+48
+    let base = WaveOut.alloc(6,stride)
+    if base == 0 { return false }
+    defer {
+        let _ = WaveOut.reset(handle)
+        let released = true
+        for i in 0u64..6 { if WaveOut.release(handle,base+stride*i,48) != 0 { released = false } }
+        if released { WaveOut.free(base) }
+    }
+    if !wave_buffer(handle,event,base,first.data) { return false }
+    let i = 1u64
+    loop {
+        let next = commands.recv() ?? { return true }
+        if !same_format(first,next) { pending = .Some(move next); return true }
+        if !wave_buffer(handle,event,base+stride*i,next.data) { return false }
+        i = (i+1)%6
+    }
+}

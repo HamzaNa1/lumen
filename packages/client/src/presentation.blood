@@ -89,7 +89,7 @@ pub fn variants(data: str) -> Variants fails { wire.Error } {
 }
 
 // Released servers can emit an empty terminal video part when the last
-// fraction of a frame is audio only. MPV accepts it as end of video.
+// fraction of a frame is audio only. The player accepts it as end of video.
 pub fn Schedule.audio_tail(s:Schedule, index:i64) -> bool {
     index > 0 && index+1 == s.count && wire.piece_duration(s.duration,index) <= 100
 }

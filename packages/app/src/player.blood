@@ -219,10 +219,24 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 46u32 }, ui.Mods {}, Msg.PlayerKey("."))
         v.key(.Char { ch: 44u32 }, ui.Mods {}, Msg.PlayerKey(","))
 
-        // Base video layer: native MPV texture on desktop, DOM <video> surface portal on web
         if a.desktop {
             if p.video_image_id != 0u32 {
-                v.image("video_tex", ui.Size { w: vp.w, h: vp.h }, ui.ImageId { raw: p.video_image_id })
+                let aspect = if p.video_aspect > 0.0 { p.video_aspect } else { 1.0f32 }
+                let w = std.num.min(vp.w,vp.h*aspect)
+                v.col("video", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                    v.image("video_tex",ui.Size { w, h: w/aspect },ui.ImageId { raw: p.video_image_id })
+                })
+                if !p.caption.is_empty() {
+                    let style = v.style(ui.Style {
+                        bg: .Some(ui.Color.srgb(0u8,0u8,0u8,0.78)), color: .Some(col_text()),
+                        pad: ui.Insets.xy(8.0,3.0), font: ui.Font.sized(std.num.clamp(vp.h*0.036,18.0,42.0),ui.FACE_SEMIBOLD)
+                    })
+                    v.col("caption",ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                        v.space()
+                        v.text("text",p.caption,style)
+                        v.rect("bottom",ui.Box { h: .Fixed { pt: if chrome_visible { 130.0 } else { vp.h*0.06 } } })
+                    })
+                }
             } else {
                 let poster = a.images.lookup(p.poster_url)
                 if !poster.is_none() {
@@ -656,7 +670,7 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) {
         shadow_alpha: 0.48
     })
     let sec_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
-    let player_name = if a.desktop { "MPV" } else { "HTML video player" }
+    let player_name = if a.desktop { "Lumen" } else { "HTML video player" }
     let method = if p.converted { "Converted" } else { "Direct play" }
     let buf_ahead = if p.buffered_end > p.position { "${(p.buffered_end - p.position).round().to_i64()}s" } else { "0s" }
 
@@ -947,7 +961,7 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
         }
         "player-copy-info" => {
             let inf = a.player.info_json
-            let player_name = if a.desktop { "MPV" } else { "HTML video player" }
+            let player_name = if a.desktop { "Lumen" } else { "HTML video player" }
             let method = if a.player.converted { "Converted" } else { "Direct play" }
             let proto = wire.text(inf, "protocol")
             let stype = wire.text(inf, "streamType")

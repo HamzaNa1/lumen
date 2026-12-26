@@ -1,0 +1,37 @@
+namespace player
+
+priv fn text_codec(codec: str) -> bool {
+    codec == "tx3g" || codec == "wvtt" || codec == "S_TEXT/UTF8" || codec == "S_TEXT/ASS" || codec == "S_TEXT/WEBVTT"
+}
+
+priv fn subtitle_text(codec: str, data: [u8]) -> str fails { Error } {
+    if data.len() > 262144 { fail .Limit }
+    let bytes = data
+    if codec == "tx3g" {
+        if data.len() < 2 { fail .Truncated }
+        let length = std.bytes.load_u16_be(data,0).to_u64()
+        if length > data.len()-2 { fail .Truncated }
+        bytes = data[2..2+length]
+    } else if codec == "wvtt" {
+        bytes = child(child(data,"vttc")?,"payl")?
+    }
+    let text = std.text.from_utf8_slice(bytes) ?? { fail .Unsupported }
+    if codec == "S_TEXT/ASS" {
+        for _ in 0u64..8 {
+            let pair = text.split_once(",") ?? { return "" }
+            text = pair.after
+        }
+        text = text.replace("\\N","\n").replace("\\n","\n")
+    }
+    let start = if codec == "S_TEXT/ASS" { "{" } else { "<" }
+    let end = if codec == "S_TEXT/ASS" { "}" } else { ">" }
+    let out = ""
+    for _ in 0u64..256 {
+        let open = text.split_once(start) ?? { break }
+        let close = open.after.split_once(end) ?? { break }
+        out.push(open.before)
+        text = close.after
+    }
+    out.push(text)
+    out.trim()
+}

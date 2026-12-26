@@ -103,7 +103,7 @@ jobs:
             "imm32.lib","ole32.lib","oleaut32.lib","dxguid.lib","user32.lib",
             "gdi32.lib","shell32.lib","uuid.lib","ws2_32.lib","bcrypt.lib",
             "advapi32.lib","crypt32.lib","iphlpapi.lib","shlwapi.lib",
-            "kernel32.lib","synchronization.lib","d3d11.lib"
+            "kernel32.lib","synchronization.lib","winmm.lib","d3d11.lib"
           )
 
           $rsp = "$stage\link.rsp"

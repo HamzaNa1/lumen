@@ -353,12 +353,17 @@ priv fn handle_host_event(mut a: App, move ev: HostEvent, mut cmds: ui.Cmds<Msg>
         }
         "versions" => {
             if !ev.key.is_empty() { a.app_version = ev.key }
-            if !ev.value.is_empty() { a.mpv_version = ev.value }
+            if !ev.value.is_empty() { a.player_name = ev.value }
         }
         "player.state" => apply_desktop_player_state(mut a, ev.body),
         "player.info" => a.player.info_json = ev.body,
         "player.failure" => { a.player.error = ev.body; a.player.buffering = false }
-        "player.video_image" => { a.player.video_image_id = ev.code; a.player.ready = true }
+        "player.video_image" => {
+            a.player.video_image_id = ev.code
+            a.player.video_aspect = (std.num.parse_f64(ev.value) ?? 0.0).to_f32()
+            a.player.ready = true
+        }
+        "player.caption" => a.player.caption = ev.body.clone()
         "player.settled" => {
             a.cache.clear("home")
             if !ev.key.is_empty() { a.cache.clear("item:${ev.key}") }
@@ -393,6 +398,7 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     let sid = wire.text(body, "sessionId")
     if !sid.is_empty() { a.player.session_id = sid }
     a.player.position = client.real(body, "positionSeconds")
+    a.player.buffered_end = client.real(body, "bufferedEnd")
     let dur = client.real(body, "durationSeconds")
     if dur > 0.0 { a.player.duration = dur }
     a.player.paused = wire.flag(body, "paused")
@@ -405,6 +411,9 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     a.player.muted = wire.flag(body, "muted")
     let st = wire.field(body, "streams")
     if !st.is_empty() && st != "null" { a.player.streams_json = st }
+    let chapters = wire.field(body,"chapters")
+    if chapters.starts_with("[") { a.player.chapters_json = chapters }
+    a.player.adaptive_available = wire.flag(body,"adaptive")
     let aud = wire.text(body, "selectedAudioStreamId")
     if !aud.is_empty() { a.player.audio_id = aud }
     a.player.subtitle_id = wire.text(body, "selectedSubtitleStreamId")

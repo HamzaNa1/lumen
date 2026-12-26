@@ -316,9 +316,9 @@ priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
             v.row("r1", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "App", b_st); v.space(); v.text("v", a.app_version, m_st) })
             lumen_divider(mut v, "d1")
             v.row("r2", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "Server", b_st); v.space(); v.text("v", if srv_ver.is_empty() { "Unknown" } else { srv_ver }, m_st) })
-            if a.desktop && !a.mpv_version.is_empty() {
+            if a.desktop && !a.player_name.is_empty() {
                 lumen_divider(mut v, "d2")
-                v.row("r3", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "MPV", b_st); v.space(); v.text("v", a.mpv_version, m_st) })
+                v.row("r3", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "Player", b_st); v.space(); v.text("v", a.player_name, m_st) })
             }
         })
     })

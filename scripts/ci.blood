@@ -108,7 +108,6 @@ priv fn compress_package(arch:str) needs { std.sys.Env,std.sys.Fs,std.sys.Proces
 priv fn ci(args:Vec<str>) needs { Hash,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
     if args.len() < 2 { fail wire.bad("Missing CI task.") }
     match args[1] {
-        "macos-libraries" => check_macos_libraries()?,
         "upgrade-package" => upgrade_package()?,
         "linux-service" => {
             compile("service_test.main","out/service-test",true)?
