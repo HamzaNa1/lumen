@@ -569,10 +569,10 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
                 }
             }
         }
-        "ready" => {
+        "ready" | "playing" => {
             a.player.ready = true
             a.player.buffering = false
-            a.player.blocked = false
+            if kind == "playing" { a.player.blocked = false }
             a.player.error = ""
             if in_watch_group(a) {
                 let rev = wire.integer(a.watch.active_json, "revision")

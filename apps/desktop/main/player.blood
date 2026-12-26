@@ -379,13 +379,15 @@ priv fn NativePlayer.load_stream(mut pl: NativePlayer) needs { MpvCall } {
     mpv_opt(pl, "sid", if pl.converted || subtitle <= 0 { "no" } else { "$subtitle" })
     pl.seek_on_ready = pl.first_segment() && pl.position > 0.0
     mpv_opt(pl, "pause", if pl.paused || pl.seek_on_ready { "yes" } else { "no" })
-    let offset = if pl.converted { wire.PIECE_MS.to_f64() / 1000.0 } else { 0.0 }
+    // Avoid a negative demuxer target when seeking within the first HLS segment.
+    let offset = if pl.converted && !pl.seek_on_ready { wire.PIECE_MS.to_f64() / 1000.0 } else { 0.0 }
     mpv_opt(pl, "hr-seek-demuxer-offset", "$offset")
     mpv_opt(pl, "start", if pl.position > 0.0 && !pl.seek_on_ready { "${pl.position}" } else { "none" })
     pl.opening = true
     pl.buffering = true
     pl.redraw = false
     pl.last_error = ""
+    pl.active_entry = -1
     let _ = mpv_cmd(pl, ["loadfile", pl.stream_url.clone(), "replace"])
     // A replaced file can still emit restart and error events after loadfile returns.
     let entry = 0i64
@@ -603,8 +605,8 @@ pub fn NativePlayer.drain_events(mut pl: NativePlayer) -> Option<str> needs { Mp
                 pl.seek_on_ready = false
                 let first = 0.0
                 let decoded = pl.api.get_prop != 0u64 && MpvCall.get_double(pl.api.get_prop, pl.mpv, c"time-pos", 5, mut first) >= 0
-                let ahead = !decoded || client.media_clock(pl.position) > client.media_clock(first)
-                let seeking = ahead && mpv_cmd(pl, ["seek", "${pl.position}", "absolute+exact"])
+                let off = !decoded || (client.media_clock(pl.position) - client.media_clock(first)).abs() > 50
+                let seeking = off && mpv_cmd(pl, ["seek", "${pl.position}", "absolute+exact"])
                 mpv_opt(pl, "pause", if pl.paused { "yes" } else { "no" })
                 if seeking { continue }
             }
@@ -776,7 +778,11 @@ pub fn NativePlayer.control(
             let sec = client.real(payload, "seconds")
             pl.position = sec
             if pl.first_segment() { pl.load_stream() }
-            else { let _ = mpv_cmd(pl, ["seek", "$sec", "absolute+exact"]) }
+            else {
+                let offset = if pl.converted { wire.PIECE_MS.to_f64() / 1000.0 } else { 0.0 }
+                mpv_opt(pl, "hr-seek-demuxer-offset", "$offset")
+                let _ = mpv_cmd(pl, ["seek", "$sec", "absolute+exact"])
+            }
         }
         "volume" => {
             let volume = client.real(payload, "volume")

@@ -463,7 +463,8 @@ export function createWebMediaController(videoHost, deliverEvent) {
         }
       })
     }
-    syncSubtitles(v)
+    if (!awaitingConvertedSeek) syncSubtitles(v)
+    else if (loadedSub) loadedSub.element.track.mode = 'hidden'
     if (activeSubtitleId && (!loadedSub || loadedSub.id !== activeSubtitleId)) applySubtitle(activeSubtitleId)
   }
 
@@ -514,6 +515,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
       nextAudioSeg: Math.floor(Math.max(0, startSec) / 4),
       totalSegs: Math.max(1, Math.ceil((Number(current.session?.durationSeconds || 40)) / 4)),
       throughputBps: 0,
+      lastSampleMs: 0,
       pumping: false,
       pumpTimer: 0,
       abort: new AbortController(),
@@ -599,13 +601,15 @@ export function createWebMediaController(videoHost, deliverEvent) {
       }
 
       const fetchAndAppendVideo = async (segIdx, rend) => {
-        const t0 = performance.now()
         const resp = await fetch(`${baseAdaptive}/${rend.id}/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal: st.abort.signal })
         if (!resp.ok || st.stopped) throw new Error(`Segment HTTP ${resp.status}`)
+        const t0 = performance.now()
         const buf = await resp.arrayBuffer()
-        const elapsed = Math.max(0.01, (performance.now() - t0) / 1000)
+        const now = performance.now()
+        const elapsed = Math.max(0.001, (now - t0) / 1000)
         const sampleBps = (buf.byteLength * 8) / elapsed
         st.throughputBps = st.throughputBps <= 0 ? sampleBps : (st.throughputBps * 0.35 + sampleBps * 0.65)
+        st.lastSampleMs = now
         if (st.stopped) return
         const needInit = st.lastVideoRenditionId !== rend.id
         const frag = await transmux(buf, {
@@ -668,7 +672,15 @@ export function createWebMediaController(videoHost, deliverEvent) {
         try {
           const curTime = v.currentTime || 0
           const curSeg = Math.floor(curTime / 4)
-          const targetRend = chooseRendition()
+          let targetRend = chooseRendition()
+          // Probe one rendition higher if throughput has not been sampled recently while buffered ahead.
+          if (st.mode === 'auto' && st.lastSampleMs > 0 && performance.now() - st.lastSampleMs >= 8000) {
+            const curIdx = st.renditions.findIndex(r => r.id === st.currentRendition?.id)
+            if (curIdx >= 0 && curIdx + 1 < st.renditions.length) {
+              const probeRend = st.renditions[curIdx + 1]
+              if (probeRend.height > targetRend.height) targetRend = probeRend
+            }
+          }
           // If auto stepped up, replace buffered future segments past curSeg+1
           if (st.mode === 'auto' && targetRend.height > (st.currentRendition?.height || 0)) {
             const upgradeSeg = Math.min(st.totalSegs - 1, curSeg + 1)
@@ -754,6 +766,8 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const v = document.createElement('video')
     v.playsInline = true
     v.preload = 'auto'
+    // Prevent Firefox's floating PiP toggle from intercepting clicks over translucent canvas controls.
+    v.disablePictureInPicture = true
     v.addEventListener('pause', () => {
       emitTime()
     })
@@ -761,7 +775,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
       firstFrameReady = true
       awaitingConvertedSeek = false
       if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
-      deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
+      deliverEvent({ kind: 'web.media', key: 'playing', body: '' })
       emitTime()
       emitInfo()
     })

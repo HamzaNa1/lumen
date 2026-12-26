@@ -366,11 +366,15 @@ export async function startLumenWeb(wasmUrl) {
     else scheduleFrame()
   }
 
-  function dispatchUiMsg(msg) {
+  function queueUiMsg(msg) {
     const encoded = encoder.encode(JSON.stringify(msg))
     ensurePlane(planes.io, Math.max(encoded.length, 1))
     new Uint8Array(e.memory.buffer, planes.io.ptr, encoded.length).set(encoded)
     e.lumen_dispatch_msg(handle, BigInt(planes.io.ptr), BigInt(encoded.length))
+  }
+
+  function dispatchUiMsg(msg) {
+    queueUiMsg(msg)
     step(EV.tick)
   }
 
@@ -721,7 +725,7 @@ export async function startLumenWeb(wasmUrl) {
         } else if (document.activeElement !== el && el.value !== val) {
           el.value = val
         }
-      } else {
+      } else if (el.textContent !== c.name) {
         el.textContent = c.name
       }
     }
@@ -862,9 +866,9 @@ export async function startLumenWeb(wasmUrl) {
     const ly = ev.clientY - r.top
     const x = Math.round(lx * 16)
     const y = Math.round(ly * 16)
+    if (media.isPlaying()) queueUiMsg({ kind: 'pointerMove' })
     step(EV.move, 0, x, y)
     updateCursorForPoint(lx, ly)
-    if (media.isPlaying()) dispatchUiMsg({ kind: 'pointerMove' })
   })
   surface.addEventListener('pointerdown', ev => {
     if (ev.target?.closest?.('button[data-blood-id], [data-lumen-semantic] :is(button, a, input, select, [role=option], [role=menuitem])')) return

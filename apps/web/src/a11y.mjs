@@ -460,7 +460,8 @@ function createPlayerMirror(dispatch) {
     posInput.disabled = inactive || dur <= 0
     volInput.disabled = inactive
     timeToggleBtn.disabled = dur <= 0
-    timeEl.textContent = fmtClock(pos)
+    const timeLabel = fmtClock(pos)
+    if (timeEl.textContent !== timeLabel) timeEl.textContent = timeLabel
     const maxStr = String(Math.max(dur, 1))
     if (posInput.max !== maxStr) posInput.max = maxStr
     posInput.value = String(pos)
@@ -470,9 +471,11 @@ function createPlayerMirror(dispatch) {
     sliderIndicator.style.width = `${pct}%`
     sliderThumb.style.left = `${pct}%`
     const timeBtnLabel = p.showRemaining ? 'Show total duration' : 'Show remaining time'
-    timeToggleBtn.setAttribute('aria-label', timeBtnLabel)
-    timeToggleBtn.textContent = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
-    endsAtEl.textContent = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
+    if (timeToggleBtn.getAttribute('aria-label') !== timeBtnLabel) timeToggleBtn.setAttribute('aria-label', timeBtnLabel)
+    const timeBtnText = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
+    if (timeToggleBtn.textContent !== timeBtnText) timeToggleBtn.textContent = timeBtnText
+    const endsAtText = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
+    if (endsAtEl.textContent !== endsAtText) endsAtEl.textContent = endsAtText
 
     const volVal = String(p.muted ? 0 : Math.round(p.volume ?? 100))
     if (volInput.value !== volVal) volInput.value = volVal
@@ -512,15 +515,15 @@ function createPlayerMirror(dispatch) {
     }
 
     const panelsKey = JSON.stringify({
-      so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
+      so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality, ql: p.qualityLabel,
       co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning,
-      aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
-      io: p.infoOpen, inf: p.info, cv: p.converted, sid: p.sessionId, cp: s.copiedInfo,
-      sections: p.infoSections, choices: p.qualityChoices,
+      as: p.audioSwitchable, aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
+      io: p.infoOpen, cv: p.converted, sid: p.sessionId, cp: p.infoOpen ? s.copiedInfo : false,
+      sections: p.infoOpen ? p.infoSections : null, choices: p.qualityMenuOpen ? p.qualityChoices : (p.qualityChoices.length > 0),
       w: (p.infoOpen || s.menu === 'groups') ? s.watch : null,
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
       drawerError: p.drawerError, drawerLoading: p.drawerLoading,
-      eps: p.drawerOpen ? p.episodes : null, pid: p.id, paused: p.paused,
+      eps: p.drawerOpen ? p.episodes : null, pid: p.id,
     })
     if (panelsKey !== lastPanelsKey) {
       lastPanelsKey = panelsKey
