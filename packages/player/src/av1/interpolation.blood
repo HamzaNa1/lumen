@@ -33,6 +33,42 @@ priv fn a1_clamped(pos: i64, size: u64) -> u64 {
     std.num.clamp(pos,0,size.to_i64()-1).to_u64()
 }
 
+priv fn a1_filter_block(mut pred: [i32], samples: [i16], info: VideoPlane, b: A1Region, left: i64, top: i64,
+    xfilter: u64, yfilter: u64, first: i32, second: i32) {
+    let fx = ((left>>6)&15).to_u64()
+    let fy = ((top>>6)&15).to_u64()
+    let kx = kernel8(A1_SUBPEL,xfilter+fx*8)
+    let ky = kernel8(A1_SUBPEL,yfilter+fy*8)
+    let round_x = 1i32<<(first-1)
+    let round_y = 1i32<<(second-1)
+    let begin = (top>>10)-(if fy == 0 { 0i64 } else { 3i64 })
+    let rows = b.h+(if fy == 0 { 0u64 } else { 7u64 })
+    let line = [std.simd.i16x8.splat(0);135]
+    let i = 0u64
+    while i < b.w {
+        let start = (left>>10)+i.to_i64()
+        for j in 0u64..rows {
+            let at = info.offset+a1_clamped(begin+j.to_i64(),info.height)*info.stride
+            let v = fir_input(samples,at,start,info.width,kx,false,fx == 0)
+            line[j] = if fx == 0 { fir_narrow(v)<<std.simd.i16x8.splat((7-first).to_i16()) }
+                else { fir_narrow(fir_shift(v,round_x,first)) }
+        }
+        for j in 0u64..b.h {
+            let v = if fy == 0 { fir_shift(fir_widen(line[j]),round_y>>7,second-7) }
+                else { fir_shift(fir_column(line,j,ky,false),round_y,second) }
+            let at = j*b.w+i
+            if i+4 <= b.w {
+                std.simd.i32x4.store_slice(v.lo,mut pred,at)
+                if i+8 <= b.w { std.simd.i32x4.store_slice(v.hi,mut pred,at+4) }
+            } else {
+                let lanes = std.simd.i32x4.to_array(v.lo)
+                for k in 0u64..b.w-i { pred[at+k] = lanes[k] }
+            }
+        }
+        i += 8
+    }
+}
+
 priv fn a1_interpolate(mut pred: [i32], mut temp: [i32], src: A1Picture, h: A1Header, b: A1Region, c: A1Cell, k: u64, pair: bool) fails { Error } {
     let info = src.planes[b.p]
     let m = c.mv[k]
@@ -60,6 +96,10 @@ priv fn a1_interpolate(mut pred: [i32], mut temp: [i32], src: A1Picture, h: A1He
     }
     let horizontal = a1_method(c.filters[1],b.w)
     let vertical = a1_method(c.filters[0],b.h)
+    if dx == 1024 && dy == 1024 {
+        a1_filter_block(mut pred,src.pixels,info,b,left,top,horizontal,vertical,first.to_i32(),second.to_i32())
+        return
+    }
     let lines = (((b.h-1)*dy.to_u64()+1023)>>10)+8
     if lines*b.w > temp.len() { fail .Limit }
     for j in 0u64..lines {

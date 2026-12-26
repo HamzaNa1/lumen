@@ -41,6 +41,42 @@ priv fn n9_blend(mut out: [i16], index: u64, value: i64, compound: bool) {
     out[index] = if compound { ((out[index].to_i64()+value+1)>>1).to_i16() } else { value.to_i16() }
 }
 
+priv fn n9_filter_block(mut out: [i16], dst: VideoPlane, at: u64, w: u64, h: u64, src: [i16], plane: VideoPlane,
+    x: i64, y: i64, base: u64, compound: bool, peak: i32) {
+    let vertical = y&15 != 0
+    let horizontal = x&15 != 0
+    let kx = kernel8(N9_TAPS,base+8*(x&15).to_u64())
+    let ky = kernel8(N9_TAPS,base+8*(y&15).to_u64())
+    let top = (y>>4)-(if vertical { 3i64 } else { 0i64 })
+    let last_y = plane.height.to_i64()-1
+    let rows = h+(if vertical { 7u64 } else { 0u64 })
+    let line = [std.simd.i16x8.splat(0);71]
+    let i = 0u64
+    while i < w {
+        let start = (x>>4)+i.to_i64()
+        for j in 0u64..rows {
+            let from = plane.offset+std.num.clamp(top+j.to_i64(),0,last_y).to_u64()*plane.stride
+            let v = fir_input(src,from,start,plane.width,kx,false,!horizontal)
+            line[j] = if horizontal { fir_clip(fir_shift(v,64,7),peak) } else { fir_narrow(v) }
+        }
+        for j in 0u64..h {
+            let pos = at+j*dst.stride+i
+            let v = if vertical { fir_clip(fir_shift(fir_column(line,j,ky,false),64,7),peak) } else { line[j] }
+            if i+8 <= w {
+                if compound {
+                    let one = std.simd.i16x8.splat(1)
+                    v = (v+std.simd.i16x8.load_slice(out,pos)+one)>>one
+                }
+                std.simd.i16x8.store_slice(v,mut out,pos)
+            } else {
+                let lanes = std.simd.i16x8.to_array(v)
+                for k in 0u64..w-i { n9_blend(mut out,pos+k,lanes[k].to_i64(),compound) }
+            }
+        }
+        i += 8
+    }
+}
+
 priv fn n9_interpolate(mut out: [i16], dst: VideoPlane, at: u64, w: u64, h: u64, src: [i16], plane: VideoPlane,
     x: N9Axis, y: N9Axis, filter: u64, compound: bool, max: i64) {
     let last_x = plane.width.to_i64()-1
@@ -65,6 +101,10 @@ priv fn n9_interpolate(mut out: [i16], dst: VideoPlane, at: u64, w: u64, h: u64,
                 }
             }
         }
+        return
+    }
+    if x.step == 16 && y.step == 16 {
+        n9_filter_block(mut out,dst,at,w,h,src,plane,x.pos,y.pos,base,compound,max.to_i32())
         return
     }
     let vertical = y.step != 16 || y.pos&15 != 0

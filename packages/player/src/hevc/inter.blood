@@ -7,65 +7,65 @@ priv const H_KERNELS: [[i64;8];12] = [
     [-4,36,36,-4,0,0,0,0],[-4,28,46,-6,0,0,0,0],[-2,16,54,-4,0,0,0,0],[-2,10,58,-2,0,0,0,0]
 ]
 
-priv fn h_interpolate(mut sums: [i64;4096], s: HSequence, data: [i16], part: HPart, plane: u64, mv: HVector, gain: i64) {
+priv struct HBlend {
+    weight: i32
+    offset: i32
+    shift: i32
+    first: bool
+    combine: bool
+}
+
+priv fn h_interpolate(mut f: HFrame, s: HSequence, data: [i16], part: HPart, plane: u64, mv: HVector, blend: HBlend) {
     let chroma = plane != 0
     let scale = if chroma { 2i64 } else { 1i64 }
     let bits = if chroma { 3i64 } else { 2i64 }
-    let pitch = s.width/scale
+    let pitch = (s.width/scale).to_u64()
     let height = s.height/scale
-    let w = part.w/scale
-    let h = part.h/scale
+    let w = (part.w/scale).to_u64()
+    let h = (part.h/scale).to_u64()
     let start = h_base(s,plane)
+    let dest = start+(part.y/scale).to_u64()*pitch+(part.x/scale).to_u64()
     let left = part.x/scale+(mv.x>>bits)
     let top = part.y/scale+(mv.y>>bits)
     let fx = mv.x&((1i64<<bits)-1)
     let fy = mv.y&((1i64<<bits)-1)
-    let shift = s.depth-8
-    if fx == 0 && fy == 0 {
-        let factor = gain<<(14-s.depth)
-        for j in 0i64..h {
-            let at = start+(std.num.clamp(top+j,0,height-1)*pitch).to_u64()
-            for i in 0i64..w {
-                let x = std.num.clamp(left+i,0,pitch-1)
-                sums[(j*w+i).to_u64()] += data[at+x.to_u64()].to_i64()*factor
-            }
-        }
-        return
-    }
-    let count = if chroma { 4i64 } else { 8i64 }
-    let half = count/2-1
+    let shift = (s.depth-8).to_i32()
     let table = if chroma { 4i64 } else { 0i64 }
-    let kx = H_KERNELS[(fx+table).to_u64()]
-    let ky = H_KERNELS[(fy+table).to_u64()]
-    let rows = if fy != 0 { h+count-1 } else { h }
-    let temp = [0i64;4544]
-    for j in 0i64..rows {
-        let y = top+j-(if fy != 0 { half } else { 0i64 })
-        let at = start+(std.num.clamp(y,0,height-1)*pitch).to_u64()
-        for i in 0i64..w {
-            let x = left+i
-            let a = 0i64
-            if fx == 0 { a = data[at+std.num.clamp(x,0,pitch-1).to_u64()].to_i64()<<6 }
+    let kx = kernel8(H_KERNELS[(fx+table).to_u64()],0)
+    let ky = kernel8(H_KERNELS[(fy+table).to_u64()],0)
+    let extra = if fy == 0 { 0u64 } else if chroma { 3u64 } else { 7u64 }
+    let first = top-(extra/2).to_i64()
+    let multiply = std.simd.i32x4.splat(blend.weight)
+    let peak = ((1i64<<s.depth)-1).to_i32()
+    let line = [std.simd.i16x8.splat(0);71]
+    let x = 0u64
+    while x < w {
+        let pos = left+x.to_i64()
+        for j in 0u64..h+extra {
+            let at = start+std.num.clamp(first+j.to_i64(),0,height-1).to_u64()*pitch
+            if fx == 0 && pos >= 0 && pos.to_u64()+8 <= pitch {
+                line[j] = std.simd.i16x8.load_slice(data,at+pos.to_u64())<<std.simd.i16x8.splat((14-s.depth).to_i16())
+            } else {
+                let v = fir_input(data,at,pos,pitch,kx,chroma,fx == 0)
+                if fx == 0 { v = Sum8 { lo: v.lo<<std.simd.i32x4.splat(6), hi: v.hi<<std.simd.i32x4.splat(6) } }
+                line[j] = fir_narrow(fir_shift(v,0,shift))
+            }
+        }
+        for y in 0u64..h {
+            let sums = if fy == 0 { fir_widen(line[y]) } else { fir_shift(fir_column(line,y,ky,chroma),0,6) }
+            if blend.weight != 1 {
+                sums.lo *= multiply
+                sums.hi *= multiply
+            }
+            let at = y*8+x/8
+            if blend.first { f.prediction[at] = sums }
             else {
-                for k in 0i64..count {
-                    let col = std.num.clamp(x-half+k,0,pitch-1)
-                    a += data[at+col.to_u64()].to_i64()*kx[k.to_u64()]
-                }
+                if blend.combine { sums = fir_sum(sums,f.prediction[at]) }
+                let prediction = fir_shift(sums,blend.offset,blend.shift)
+                fir_store(mut f.pic.yuv,dest+y*pitch+x,prediction,peak,w-x)
             }
-            temp[(j*w+i).to_u64()] = a>>shift
         }
-    }
-    for j in 0i64..h {
-        for i in 0i64..w {
-            let at = (j*w+i).to_u64()
-            let v = temp[at]
-            if fy != 0 {
-                v = 0
-                for k in 0i64..count { v += temp[at+(k*w).to_u64()]*ky[k.to_u64()] }
-                v >>= 6
-            }
-            sums[at] += v*gain
-        }
+        x += 8
     }
 }
 
@@ -173,12 +173,6 @@ priv fn h_compensate(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pair
     if h_copy_motion(mut f,decoder,sh,part,pair) { return }
     let both = pair[0].index >= 0 && pair[1].index >= 0
     for plane in 0u64..3 {
-        let scale = if plane == 0 { 1i64 } else { 2i64 }
-        let pitch = (s.width/scale).to_u64()
-        let w = (part.w/scale).to_u64()
-        let h = (part.h/scale).to_u64()
-        let at = h_base(s,plane)+(part.y/scale).to_u64()*pitch+(part.x/scale).to_u64()
-        let sums = [0i64;4096]
         let shift = 14-s.depth+sh.denom[plane]
         let add = 0i64
         for list in 0u64..2 {
@@ -193,12 +187,12 @@ priv fn h_compensate(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pair
                 gain = weight.gain[plane]
                 add += weight.add[plane]<<(s.depth-8)
             }
-            h_interpolate(mut sums,s,pic.yuv,part,plane,mv,gain)
-        }
-        if both { add = (add+1)<<shift; shift += 1 }
-        else { add = (add<<shift)+(1i64<<(shift-1)) }
-        for y in 0u64..h {
-            for x in 0u64..w { f.pic.yuv[at+y*pitch+x] = clip_pixel((sums[y*w+x]+add)>>shift,s.depth) }
+            let offset = if both { (add+1)<<shift } else { (add<<shift)+(1i64<<(shift-1)) }
+            let blend = HBlend {
+                first: both && list == 0, combine: both && list == 1, weight: gain.to_i32(),
+                offset: offset.to_i32(), shift: shift.to_i32()+yes(both).to_i32()
+            }
+            h_interpolate(mut f,s,pic.yuv,part,plane,mv,blend)
         }
     }
 }

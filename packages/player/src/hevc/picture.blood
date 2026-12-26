@@ -53,6 +53,7 @@ priv struct HPicture {
 priv struct HFrame {
     pic: HPicture
     cells: Vec<HCell>
+    prediction: Vec<Sum8> = Vec.filled(512,Sum8 { lo: std.simd.i32x4.splat(0), hi: std.simd.i32x4.splat(0) })
     vectors: Vec<[HVector;2]> = [[HVector {};2]]
     blocks: Vec<HCtb>
     tile: i64 = 0

@@ -29,10 +29,6 @@ priv fn reflected_pixel(coordinate: i64, size: u64) -> u64 {
     if v < size { v } else { 2*size-1-v }
 }
 
-priv fn filter_pair(a: i16, b: i16) -> simd<i16,8> {
-    std.simd.i16x8.from_array([a,b,a,b,a,b,a,b])
-}
-
 priv const ENLARGE_W: u64 = 1440
 priv const ENLARGE_H: u64 = 900
 

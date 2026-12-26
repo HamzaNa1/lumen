@@ -154,6 +154,35 @@ priv fn h_sao_neighbor(f: HFrame, s: HSequence, p: HParams, block: HCtb, x: i64,
 
 priv fn h_sign(a: i16, b: i16) -> i64 { if a > b { 1 } else if a < b { -1 } else { 0 } }
 
+@inline(always)
+priv fn h_sao_group(mut output: [i16], input: [i16], i: u64, step: i64, param: HSao, depth: i64) {
+    let v = std.simd.i16x8.load_slice(input,i)
+    let zero = std.simd.i16x8.splat(0)
+    let adjustment = zero
+    if param.kind == 1 {
+        let band = v>>std.simd.i16x8.splat((depth-5).to_i16())
+        for j in 0u64..4 {
+            let code = std.simd.i16x8.splat(((param.band+j.to_i64())&31).to_i16())
+            adjustment = std.simd.i16x8.select(band == code,std.simd.i16x8.splat(param.offset[j+1].to_i16()),adjustment)
+        }
+    } else {
+        let a = std.simd.i16x8.load_slice(input,(i.to_i64()-step).to_u64())
+        let b = std.simd.i16x8.load_slice(input,(i.to_i64()+step).to_u64())
+        let one = std.simd.i16x8.splat(1)
+        let neg = std.simd.i16x8.splat(-1)
+        let edge = std.simd.i16x8.max(neg,std.simd.i16x8.min(one,v-a))+
+            std.simd.i16x8.max(neg,std.simd.i16x8.min(one,v-b))
+        let signs = [-2i16,-1,1,2]
+        for j in 0u64..4 {
+            let code = std.simd.i16x8.splat(signs[j])
+            adjustment = std.simd.i16x8.select(edge == code,std.simd.i16x8.splat(param.offset[j+1].to_i16()),adjustment)
+        }
+    }
+    let peak = std.simd.i16x8.splat(((1i64<<depth)-1).to_i16())
+    let sample = std.simd.i16x8.min(peak,std.simd.i16x8.max(zero,v+adjustment))
+    std.simd.i16x8.store_slice(sample,mut output,i)
+}
+
 priv fn h_sao(mut f: HFrame, s: HSequence, p: HParams) {
     if !s.sao { return }
     let input = f.pic.yuv.clone()
@@ -172,10 +201,23 @@ priv fn h_sao(mut f: HFrame, s: HSequence, p: HParams) {
                 let dx = x_step[params.edge.to_u64()]
                 let dy = y_step[params.edge.to_u64()]
                 let offset = dy*pitch+dx
-                for y in by*side..std.num.min((by+1)*side,s.height/scale) {
-                    for x in bx*side..std.num.min((bx+1)*side,pitch) {
-                        if f.cells[h_cell(s,x*scale,y*scale)].no_filter { continue }
+                let end = std.num.min((bx+1)*side,pitch)
+                let bottom = std.num.min((by+1)*side,s.height/scale)
+                let margin = if params.kind == 1 { 0i64 } else { dx }
+                let check = p.bypass || s.pcm_free
+                for y in by*side..bottom {
+                    let interior = !check && (params.kind == 1 || dy == 0 || (y > by*side && y+1 < bottom))
+                    let cursor = bx*side
+                    while cursor < end {
+                        let x = cursor
                         let i = base+(y*pitch+x).to_u64()
+                        if interior && x >= bx*side+margin && x+8+margin <= end {
+                            h_sao_group(mut f.pic.yuv,input,i,offset,params,s.depth)
+                            cursor += 8
+                            continue
+                        }
+                        cursor += 1
+                        if check && f.cells[h_cell(s,x*scale,y*scale)].no_filter { continue }
                         let v = input[i]
                         let cat = 0i64
                         if params.kind == 1 {
