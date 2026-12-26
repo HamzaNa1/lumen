@@ -342,6 +342,7 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"moreBusy\":${if a.listing_key.is_empty() { false } else { a.waiting("more", a.listing_key) }}",
         "\"itemError\":${j_str(if detail_route(a) { a.issue("item:${a.library}") } else { "" })}",
         "\"itemBusy\":${detail_route(a) && a.waiting("load", "item:${a.library}")}",
+        "\"healthBusy\":${a.path == "/admin/health" && a.waiting("load", "admin_health")}",
         "\"healthError\":${j_str(a.issue("admin_health"))}",
         "\"jobsError\":${j_str(a.issue("admin_jobs"))}",
         "\"usersError\":${j_str(a.issue("admin_users"))}",

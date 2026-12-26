@@ -968,7 +968,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter, library) {
     } else if (s.path === '/admin/health') {
       page.appendChild(el('div', { className: 'page-header' }, [
         el('h1', { text: 'Server health' }),
-        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' })),
+        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' }), { disabled: !!s.healthBusy }),
       ]))
       page.appendChild(link('View job log', '/admin/jobs', dispatch))
       const h = s.adminHealth || {}
