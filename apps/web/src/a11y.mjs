@@ -288,6 +288,13 @@ function fmtEpNum(ep) {
   return ''
 }
 
+function watchPanelKey(s) {
+  if (s.menu !== 'groups') return null
+  const w = s.watch
+  // Playback and buffer updates must not replace a pressed Leave button.
+  return w?.active ? [w.active.id, w.active.name, w.connected, w.error] : w
+}
+
 function renderWatchPanel(s, dispatch) {
   if (s.menu !== 'groups') return null
   const w = s.watch || {}
@@ -561,7 +568,7 @@ function createPlayerMirror(dispatch, focusAfter) {
       aid: p.audioId, subid: p.subtitleId, menu: s.menu,
       label: p.qualityLabel, audio: p.audioOptions, subtitles: p.subtitleOptions,
       choices: p.qualityMenuOpen ? p.qualityChoices : p.qualityChoices.length > 0,
-      w: s.menu === 'groups' ? s.watch : null,
+      w: watchPanelKey(s),
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
       drawerError: p.drawerError, drawerLoading: p.drawerLoading,
       eps: p.drawerOpen ? p.episodes : null, pid: p.id,
@@ -1583,12 +1590,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   let failedScroll = 0
   return function update(state, vpWidth, layout, controls) {
     if (!state) return
-    // Avoid rebuilding the workspace DOM on background watch-socket telemetry when the groups panel is closed
-    let keyPayload = state
-    if (!state.player?.id && state.menu !== 'groups' && !state.watch?.active && state.watch) {
-      const stripped = { ...state, watch: null }
-      keyPayload = stripped
-    }
+    const active = state.watch?.active
+    let keyPayload = { ...state, watch: [active?.name, active?.members?.length, watchPanelKey(state)] }
     // A late sidebar or episode response must not detach a pressed control on an otherwise unchanged page.
     const separateSidebar = state.phase === 'ready' && state.section !== 'library' && !state.player?.id && !state.dialog
     if (separateSidebar) {

@@ -64,13 +64,13 @@ priv fn browser_group(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Clock,
     d.text_like(p,info_value("Group"),"^Holding for ")?
     d.text_is(p,info_value("Connection"),"Connected")?
     d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
-    command(mut owner,"{\"type\":\"pause\",\"itemId\":\"$film\",\"paused\":true,\"positionSeconds\":3}")?
+    command(mut owner,group_pause(film,true))?
     d.release(stalled)?
     d.unblock(second)?
     for member in [p.clone(),second.clone()] {
         d.visible(member,"[aria-label='Media player']:is([data-status=ready],[data-status=blocked])")?
     }
-    command(mut owner,"{\"type\":\"pause\",\"itemId\":\"$film\",\"paused\":false,\"positionSeconds\":3}")?
+    command(mut owner,group_pause(film,false))?
     playing(mut d,p)?
     playing(mut d,second)?
     let ahead = playback_seconds(mut d,second)?+3.0
@@ -92,8 +92,16 @@ priv fn browser_group(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Clock,
         d.contains(member,MEDIA_PLAYER,"Other")?
         playing(mut d,member)?
     }
+    d.pointer(second,300,300)?
     d.activate(second,"Together, 3 people")?
-    d.activate(second,"Leave")?
+    d.hover(second,pw.button("Leave"))?
+    d.mouse_down(second)?
+    command(mut owner,group_pause(other,true))?
+    wait_video(mut d,second,"paused","true")?
+    command(mut owner,group_pause(other,false))?
+    playing(mut d,second)?
+    d.mouse_up(second)?
+    d.visible(second,pw.button("Watch together"))?
     wait_people(mut owner,2)?
     d.key(second,"Escape")?
     d.text_is(second,HEADER_TITLE,"Other")?
