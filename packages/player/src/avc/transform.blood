@@ -1,0 +1,135 @@
+namespace player
+
+priv const SCAN4: [u8;16] = [0,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15]
+priv const SCAN8: [u8;64] = [
+    0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,
+    12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,
+    35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,
+    58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63
+]
+priv const Q4: [[i64;3];6] = [[10,13,16],[11,14,18],[13,16,20],[14,18,23],[16,20,25],[18,23,29]]
+priv const Q8: [[i64;6];6] = [[20,18,32,19,25,24],[22,19,35,21,28,26],[26,23,42,24,33,31],
+    [28,25,45,26,35,33],[32,28,51,30,40,38],[36,32,58,34,46,43]]
+
+priv fn chroma_qp(q: i64) -> i64 {
+    let high: [i64;22] = [29,30,31,32,32,33,34,34,35,35,36,36,37,37,37,38,38,38,39,39,39,39]
+    if q < 30 { std.num.max(0i64,q) } else { high[std.num.min(q-30,21).to_u64()] }
+}
+
+priv fn dc_luma(mut coeff: [i64;16], qp: i64, lossless: bool) {
+    let m = [0i64;16]
+    for i in 0u64..16 { m[SCAN4[i]] = coeff[i] }
+    if lossless { coeff = m; return }
+    for pass in 0u64..2 {
+        let step = if pass == 0 { 1u64 } else { 4u64 }
+        for i in 0u64..4 {
+            let at = if pass == 0 { i*4 } else { i }
+            let a = m[at] + m[at+2*step]
+            let b = m[at] - m[at+2*step]
+            let c = m[at+step] - m[at+3*step]
+            let d = m[at+step] + m[at+3*step]
+            m[at] = a+d
+            m[at+step] = b+c
+            m[at+2*step] = b-c
+            m[at+3*step] = a-d
+        }
+    }
+    let factor = Q4[(qp%6).to_u64()][0] << (qp/6)
+    for i in 0u64..16 { coeff[i] = (m[i]*factor+2)>>2 }
+}
+
+priv fn dc_chroma(mut coeff: [i64;4], qp: i64, lossless: bool) {
+    if lossless { return }
+    let a = coeff[0]+coeff[1]
+    let b = coeff[0]-coeff[1]
+    let c = coeff[2]+coeff[3]
+    let d = coeff[2]-coeff[3]
+    let factor = Q4[(qp%6).to_u64()][0] << (qp/6)
+    coeff[0] = ((a+c)*factor)>>1
+    coeff[1] = ((b+d)*factor)>>1
+    coeff[2] = ((a-c)*factor)>>1
+    coeff[3] = ((b-d)*factor)>>1
+}
+
+priv fn inverse4(coeff: [i64;16], qp: i64, dc: bool, lossless: bool, mut out: [i64], start: u64, stride: u64) {
+    let m = [0i64;16]
+    let k = (qp%6).to_u64()
+    for i in 0u64..16 {
+        let p = SCAN4[i].to_u64()
+        if lossless { out[start+p/4*stride+p%4] = coeff[i] }
+        else if dc && i == 0 { m[0] = coeff[0] }
+        else { m[p] = (coeff[i]*Q4[k][(p&1)+((p>>2)&1)]) << (qp/6) }
+    }
+    if lossless { return }
+    for i in 0u64..4 {
+        let o = i*4
+        let a = m[o]+m[o+2]
+        let b = m[o]-m[o+2]
+        let c = (m[o+1]>>1)-m[o+3]
+        let d = m[o+1]+(m[o+3]>>1)
+        m[o] = a+d
+        m[o+1] = b+c
+        m[o+2] = b-c
+        m[o+3] = a-d
+    }
+    for i in 0u64..4 {
+        let a = m[i]+m[i+8]+32
+        let b = m[i]-m[i+8]+32
+        let c = (m[i+4]>>1)-m[i+12]
+        let d = m[i+4]+(m[i+12]>>1)
+        out[start+i] = (a+d)>>6
+        out[start+i+stride] = (b+c)>>6
+        out[start+i+2*stride] = (b-c)>>6
+        out[start+i+3*stride] = (a-d)>>6
+    }
+}
+
+priv fn inverse8(coeff: [i64;64], qp: i64, lossless: bool, mut out: [i64], start: u64) {
+    let m = [0i64;64]
+    let scale: [u8;16] = [0,3,4,3,3,1,5,1,4,5,2,5,3,1,5,1]
+    let k = (qp%6).to_u64()
+    for i in 0u64..64 {
+        let p = SCAN8[i].to_u64()
+        if lossless { out[start+p/8*16+p%8] = coeff[i] }
+        else {
+            let v = Q8[k][scale[(p%4)+((p/8)%4)*4]]
+            m[p] = (((coeff[i]*v)<<(qp/6))+2)>>2
+        }
+    }
+    if lossless { return }
+    for pass in 0u64..2 {
+        let d = if pass == 0 { 1u64 } else { 8u64 }
+        for i in 0u64..8 {
+            let p = if pass == 0 { i*8 } else { i }
+            let x1 = m[p+d]
+            let x3 = m[p+3*d]
+            let x5 = m[p+5*d]
+            let x7 = m[p+7*d]
+            let e0 = m[p]+m[p+4*d]
+            let e1 = -x3+x5-x7-(x7>>1)
+            let e2 = m[p]-m[p+4*d]
+            let e3 = x1+x7-x3-(x3>>1)
+            let e4 = (m[p+2*d]>>1)-m[p+6*d]
+            let e5 = -x1+x7+x5+(x5>>1)
+            let e6 = m[p+2*d]+(m[p+6*d]>>1)
+            let e7 = x3+x5+x1+(x1>>1)
+            let f0 = e0+e6
+            let f1 = e1+(e7>>2)
+            let f2 = e2+e4
+            let f3 = e3+(e5>>2)
+            let f4 = e2-e4
+            let f5 = (e3>>2)-e5
+            let f6 = e0-e6
+            let f7 = e7-(e1>>2)
+            m[p] = f0+f7
+            m[p+d] = f2+f5
+            m[p+2*d] = f4+f3
+            m[p+3*d] = f6+f1
+            m[p+4*d] = f6-f1
+            m[p+5*d] = f4-f3
+            m[p+6*d] = f2-f5
+            m[p+7*d] = f0-f7
+        }
+    }
+    for i in 0u64..64 { out[start+i/8*16+i%8] = (m[i]+32)>>6 }
+}

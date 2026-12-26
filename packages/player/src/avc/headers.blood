@@ -1,0 +1,286 @@
+namespace player
+
+priv struct Sps {
+    id: i64 = 0
+    mbw: i64 = 0
+    mbh: i64 = 0
+    left: i64 = 0
+    top: i64 = 0
+    width: i64 = 0
+    height: i64 = 0
+    frame_bits: i64 = 0
+    poc_bits: i64 = 0
+    refs: i64 = 0
+    direct8: bool = false
+    bypass: bool = false
+    full_range: bool = false
+    matrix: i64 = 2
+    aspect: f64 = 1.0
+}
+
+priv struct Pps {
+    id: i64 = 0
+    cabac: bool = false
+    bottom_delta: bool = false
+    refs: [i64;2] = [1,1]
+    weighted: bool = false
+    bipred: i64 = 0
+    initial_qp: i64 = 26
+    chroma: [i64;2] = [0,0]
+    deblock: bool = false
+    constrained: bool = false
+    transform8: bool = false
+}
+
+priv fn rbsp(data: [u8]) -> Vec<u8> fails { Error } {
+    if data.is_empty() || data.len() > MAX_PACKET || data[0]&128 != 0 { fail .Video }
+    let out = Vec.with_capacity<u8>(data.len())
+    let zeros = 0u64
+    for i in 1u64..data.len() {
+        let c = data[i]
+        if zeros == 2 && c == 3 {
+            if i+1 == data.len() || data[i+1] > 3 { fail .Video }
+            zeros = 0
+        } else {
+            zeros = if c == 0 { zeros+1 } else { 0 }
+            out.push(c)
+        }
+    }
+    out
+}
+
+priv fn aspect_ratio(mut b: Bits) -> f64 fails { Error } {
+    let code = bits(mut b,8)?
+    let sizes: [[i64;2];17] = [[1,1],[1,1],[12,11],[10,11],[16,11],[40,33],[24,11],[20,11],[32,11],[80,33],[18,11],[15,11],[64,33],[160,99],[4,3],[3,2],[2,1]]
+    if code == 255 {
+        let w = bits(mut b,16)?
+        let h = bits(mut b,16)?
+        if w == 0 || h == 0 { return 1.0 }
+        return w.to_f64()/h.to_f64()
+    }
+    if code > 16 { return 1.0 }
+    sizes[code.to_u64()][0].to_f64()/sizes[code.to_u64()][1].to_f64()
+}
+
+priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
+    let b = Bits { data }
+    let profile = bits(mut b,8)?
+    let _ = bits(mut b,16)?
+    let s = Sps { id: ue(mut b)? }
+    if s.id > 31 { fail .Video }
+    if profile != 66 && profile != 77 && profile != 88 {
+        if ue(mut b)? != 1 || ue(mut b)? != 0 || ue(mut b)? != 0 { fail .Unsupported }
+        s.bypass = flag(mut b)?
+        if flag(mut b)? { fail .Unsupported }
+    }
+    s.frame_bits = ue(mut b)? + 4
+    let poc = ue(mut b)?
+    if poc == 0 { s.poc_bits = ue(mut b)? + 4 }
+    else if poc != 2 { fail .Unsupported }
+    s.refs = ue(mut b)?
+    if s.frame_bits > 16 || s.poc_bits > 16 || s.refs > 16 { fail .Video }
+    let _ = flag(mut b)?
+    s.mbw = ue(mut b)? + 1
+    s.mbh = ue(mut b)? + 1
+    if s.mbw > 512 || s.mbh > 512 || s.mbw*s.mbh > 36864 || s.mbw*s.mbh*(s.refs+1) > 400000 { fail .Limit }
+    if !flag(mut b)? { fail .Unsupported }
+    s.direct8 = flag(mut b)?
+    s.width = s.mbw*16
+    s.height = s.mbh*16
+    if flag(mut b)? {
+        s.left = ue(mut b)?*2
+        s.width -= s.left + ue(mut b)?*2
+        s.top = ue(mut b)?*2
+        s.height -= s.top + ue(mut b)?*2
+        if s.width <= 0 || s.height <= 0 { fail .Video }
+    }
+    if flag(mut b)? {
+        if flag(mut b)? { s.aspect = aspect_ratio(mut b)? }
+        if flag(mut b)? { let _ = flag(mut b)? }
+        if flag(mut b)? {
+            let _ = bits(mut b,3)?
+            s.full_range = flag(mut b)?
+            if flag(mut b)? {
+                let _ = bits(mut b,16)?
+                s.matrix = bits(mut b,8)?
+            }
+        }
+    }
+    s
+}
+
+priv fn parse_pps(data: [u8], sps: Sps) -> Pps fails { Error } {
+    let b = Bits { data }
+    let p = Pps { id: ue(mut b)? }
+    if p.id > 255 || ue(mut b)? != sps.id { fail .Video }
+    p.cabac = flag(mut b)?
+    p.bottom_delta = flag(mut b)?
+    if ue(mut b)? != 0 { fail .Unsupported }
+    p.refs[0] = ue(mut b)?+1
+    p.refs[1] = ue(mut b)?+1
+    p.weighted = flag(mut b)?
+    p.bipred = bits(mut b,2)?
+    p.initial_qp += se(mut b)?
+    let _ = se(mut b)?
+    p.chroma[0] = se(mut b)?
+    p.chroma[1] = p.chroma[0]
+    p.deblock = flag(mut b)?
+    p.constrained = flag(mut b)?
+    if flag(mut b)? { fail .Unsupported }
+    if more_rbsp(b) {
+        p.transform8 = flag(mut b)?
+        if flag(mut b)? { fail .Unsupported }
+        p.chroma[1] = se(mut b)?
+    }
+    if p.refs[0] > 32 || p.refs[1] > 32 || p.bipred > 2 || p.initial_qp < 0 || p.initial_qp > 51 ||
+        p.chroma[0].abs() > 12 || p.chroma[1].abs() > 12 { fail .Video }
+    p
+}
+
+priv struct AvcConfig {
+    length_size: u64
+    sps: Sps = Sps {}
+    pps: Pps = Pps {}
+}
+
+priv fn avc_config(data: [u8]) -> AvcConfig fails { Error } {
+    if data.len() < 7 || data[0] != 1 { fail .Video }
+    let config = AvcConfig { length_size: (data[4]&3).to_u64()+1 }
+    let at = 5u64
+    for kind in [7u8,8] {
+        if at >= data.len() { fail .Truncated }
+        let count = data[at] & (if kind == 7 { 31u8 } else { 255u8 })
+        if count != 1 { fail .Unsupported }
+        at += 1
+        if at+2 > data.len() { fail .Truncated }
+        let size = std.bytes.load_u16_be(data,at).to_u64()
+        at += 2
+        if size == 0 || at+size > data.len() || data[at]&31 != kind { fail .Video }
+        let bytes = rbsp(data[at..at+size])?
+        if kind == 7 { config.sps = parse_sps(bytes)? }
+        else { config.pps = parse_pps(bytes,config.sps)? }
+        at += size
+    }
+    config
+}
+
+@derive(Copy)
+priv struct Weight {
+    gain: [i64;3] = [1,1,1]
+    add: [i64;3] = [0,0,0]
+}
+
+priv struct Slice {
+    first: i64
+    kind: i64
+    idr: bool
+    reference: bool
+    frame: i64 = 0
+    poc: i64 = 0
+    spatial: bool = true
+    refs: [i64;2] = [0,0]
+    reorder: [Vec<i64>;2] = [[],[]]
+    forget: Vec<i64> = []
+    clear: bool = false
+    denom: [i64;3] = [0,0,0]
+    weights: [[Weight;32];2] = [[Weight {};32];2]
+    init: i64 = 0
+    qp: i64 = 0
+    filter: i64 = 0
+    alpha: i64 = 0
+    beta: i64 = 0
+}
+
+priv fn read_weights(mut b: Bits, mut sh: Slice) fails { Error } {
+    sh.denom[0] = ue(mut b)?
+    sh.denom[1] = ue(mut b)?
+    sh.denom[2] = sh.denom[1]
+    if sh.denom[0] > 7 || sh.denom[1] > 7 { fail .Video }
+    for list in 0u64..2 {
+        for i in 0u64..sh.refs[list].to_u64() {
+            let coded = flag(mut b)?
+            for plane in 0u64..3 {
+                if plane == 1 { coded = flag(mut b)? }
+                if coded {
+                    let gain = se(mut b)?
+                    let add = se(mut b)?
+                    if gain < -128 || gain > 127 || add < -128 || add > 127 { fail .Video }
+                    sh.weights[list][i].gain[plane] = gain
+                    sh.weights[list][i].add[plane] = add
+                } else { sh.weights[list][i].gain[plane] = 1i64<<sh.denom[plane] }
+            }
+        }
+    }
+}
+
+priv fn parse_slice(mut b: Bits, nal: u8, s: Sps, p: Pps) -> Slice fails { Error } {
+    let first = ue(mut b)?
+    let raw = ue(mut b)?
+    let kind = raw%5
+    if raw > 9 || first >= s.mbw*s.mbh || ue(mut b)? != p.id { fail .Video }
+    if kind > 2 { fail .Unsupported }
+    let sh = Slice { first, kind, idr: nal&31 == 5, reference: nal&96 != 0 }
+    sh.frame = bits(mut b,s.frame_bits)?
+    if sh.idr { let _ = ue(mut b)? }
+    if s.poc_bits > 0 {
+        sh.poc = bits(mut b,s.poc_bits)?
+        if p.bottom_delta { let _ = se(mut b)? }
+    }
+    if kind == 1 { sh.spatial = flag(mut b)? }
+    if kind != 2 {
+        let override = flag(mut b)?
+        for list in 0u64..kind.to_u64()+1 {
+            sh.refs[list] = if override { ue(mut b)?+1 } else { p.refs[list] }
+            if sh.refs[list] > 32 { fail .Video }
+        }
+        let wrap = 1i64<<s.frame_bits
+        for list in 0u64..kind.to_u64()+1 {
+            if flag(mut b)? {
+                let predicted = sh.frame
+                loop {
+                    let op = ue(mut b)?
+                    if op == 3 { break }
+                    if op > 1 { fail .Unsupported }
+                    let delta = ue(mut b)? + 1
+                    if delta > wrap || sh.reorder[list].len() >= sh.refs[list].to_u64() { fail .Video }
+                    predicted = (predicted + wrap + (if op == 0 { -delta } else { delta })) % wrap
+                    sh.reorder[list].push(predicted)
+                }
+            }
+        }
+        if (kind == 0 && p.weighted) || (kind == 1 && p.bipred == 1) { read_weights(mut b,mut sh)? }
+    }
+    if sh.reference {
+        if sh.idr {
+            let _ = bits(mut b,2)?
+        } else if flag(mut b)? {
+            loop {
+                let op = ue(mut b)?
+                if op == 0 { break }
+                if op == 5 { sh.clear = true }
+                else if op == 1 {
+                    let delta = ue(mut b)?+1
+                    let wrap = 1i64<<s.frame_bits
+                    if delta > wrap || sh.forget.len() >= 32 { fail .Video }
+                    sh.forget.push((sh.frame+wrap-delta)%wrap)
+                } else { fail .Unsupported }
+            }
+        }
+    }
+    if p.cabac && kind != 2 {
+        sh.init = ue(mut b)? + 1
+        if sh.init > 3 { fail .Video }
+    }
+    sh.qp = p.initial_qp + se(mut b)?
+    if sh.qp < 0 || sh.qp > 51 { fail .Video }
+    if p.deblock {
+        sh.filter = ue(mut b)?
+        if sh.filter > 2 { fail .Video }
+        if sh.filter != 1 {
+            sh.alpha = 2*se(mut b)?
+            sh.beta = 2*se(mut b)?
+            if sh.alpha.abs() > 12 || sh.beta.abs() > 12 { fail .Video }
+        }
+    }
+    sh
+}

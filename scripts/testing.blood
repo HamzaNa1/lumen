@@ -104,7 +104,7 @@ priv fn scratch() -> str needs { std.sys.Random,std.sys.Fs,std.sys.Env } fails {
 }
 
 priv fn run_tooling(args:Vec<str>, product_name:str) needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Stdio,Hash,std.sys.Random } fails { wire.Error } {
-    let groups:Vec<str> = ["build","selection","signal","pw","wire","client","app","metrics"]
+    let groups:Vec<str> = ["build","selection","signal","pw","wire","client","player","app","metrics"]
     if product_name != "desktop" { groups.append_move(["net","db","server","ctl","stream","bench"]) }
     if args.len() == 4 && args[3] == "--list" { host.output(std.text.join(groups,"\n")); return }
     let tests:Vec<str> = ["blood","test"]

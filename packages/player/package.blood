@@ -1,0 +1,6 @@
+Package {
+    name: "player"
+    src: "src"
+    caps: []
+    test_caps: [.Fs]
+}

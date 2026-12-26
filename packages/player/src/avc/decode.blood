@@ -1,0 +1,180 @@
+namespace player
+
+priv struct Picture {
+    yuv: Vec<u8>
+    mv: Vec<[Motion;2]> = []
+    reference: bool = false
+    frame: i64 = 0
+    poc: i64 = 0
+}
+
+pub struct Avc {
+    priv config: AvcConfig
+    priv refs: Vec<Picture> = []
+    priv last_poc: i64 = 0
+}
+
+pub fn Avc.new(data: [u8]) -> Avc fails { Error } {
+    Avc { config: avc_config(data)? }
+}
+
+priv fn pcm(mut c: Entropy, mut pic: Picture, base: u64, stride: u64, size: u64) fails { Error } {
+    while c.b.pos&7 != 0 { if flag(mut c.b)? { fail .Video } }
+    for plane in 0u64..3 {
+        let n = if plane == 0 { 16u64 } else { 8u64 }
+        let pitch = if plane == 0 { stride } else { stride/2 }
+        let start = if plane == 0 { base } else { size+size/4*(plane-1)+(base/stride/2)*pitch+(base%stride)/2 }
+        for y in 0u64..n {
+            for x in 0u64..n { pic.yuv[start+y*pitch+x] = bits(mut c.b,8)?.to_u8() }
+        }
+    }
+    if c.cabac {
+        c.range = 510
+        c.offset = bits(mut c.b,9)?
+        if c.offset >= 510 { fail .Video }
+    }
+}
+
+priv fn transform_flag(mut c: Entropy, a: Mb, b: Mb) -> bool fails { Error } {
+    if c.cabac { bin(mut c,399+yes(a.transform8)+yes(b.transform8))? != 0 } else { flag(mut c.b)? }
+}
+
+priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b: Bits) fails { Error } {
+    let s = avc.config.sps
+    let p = avc.config.pps
+    let c = entropy(b,sh,p.cabac)?
+    let lists = reference_lists(avc,sh,pic.poc)?
+    let width = s.mbw.to_u64()
+    let count = width*s.mbh.to_u64()
+    let stride = width*16
+    let size = count*256
+    let first = sh.first.to_u64()
+    let qp = sh.qp
+    let previous_delta = false
+    let skip = 0u64
+    let run = true
+    if first+1 != meta.len() { fail .Video }
+    for addr in first..count {
+        let x = addr%width
+        let y = addr/width
+        let base = y*16*stride+x*16
+        let pos = MbPos { addr, width, first }
+        let a = meta[if x > 0 && addr > first { addr } else { 0u64 }]
+        let above = meta[if addr >= width+first { addr-width+1 } else { 0u64 }]
+        let mb = Mb { valid: true, qp: qp.to_u8(), slice: first.to_u32(), filter: sh.filter.to_u8(), alpha: sh.alpha.to_i8(), beta: sh.beta.to_i8() }
+        if sh.kind != 2 {
+            if c.cabac {
+                let ctx = if sh.kind == 0 { 11u64 } else { 24u64 }
+                mb.skipped = bin(mut c,ctx+yes(a.valid && !a.skipped)+yes(above.valid && !above.skipped))? != 0
+            } else {
+                if run { skip = ue(mut c.b)?.to_u64(); if skip > count-addr { fail .Video } }
+                mb.skipped = skip > 0
+                if mb.skipped { skip -= 1 }
+                run = !mb.skipped
+            }
+        }
+        let inc = if sh.kind == 2 { yes(a.large)+yes(above.large) }
+            else { yes(a.valid && !a.direct)+yes(above.valid && !above.direct) }
+        let code = if mb.skipped { 0i64 } else { mb_type(mut c,sh.kind,inc)? }
+        let bias = if sh.kind == 2 { 0i64 } else if sh.kind == 0 { 5i64 } else { 23i64 }
+        if code > bias+25 { fail .Video }
+        mb.intra = code >= bias
+        mb.large = code > bias
+        mb.direct = sh.kind == 1 && code == 0
+        let mode = (std.num.max(0i64,code-bias-1)).to_u8()
+        if code == bias+25 {
+            pcm(mut c,mut pic,base,stride,size)?
+            mb.cbp = 47
+            mb.nz = [16;24]
+            mb.dc = [16;3]
+            mb.qp = 0
+            previous_delta = false
+        } else {
+            let allow8 = false
+            if mb.intra {
+                if !mb.large && p.transform8 { mb.transform8 = transform_flag(mut c,a,above)? }
+                intra_modes(mut c,mut mb,a,above,p)?
+            } else {
+                allow8 = motion_vectors(mut c,mut pic,pos,avc,sh,lists,code,mb.skipped)?
+            }
+            if mb.large { mb.cbp = (if mode >= 12 { 15u8 } else { 0u8 }) + (mode/4%3)*16 }
+            else if !mb.skipped { mb.cbp = block_pattern(mut c,mb.intra,a,above)? }
+            if !mb.intra && p.transform8 && allow8 && mb.cbp&15 != 0 { mb.transform8 = transform_flag(mut c,a,above)? }
+            let r = [0i64;384]
+            if mb.large || mb.cbp != 0 {
+                let delta = qp_delta(mut c,previous_delta)?
+                if delta < -26 || delta > 25 { fail .Video }
+                previous_delta = delta != 0
+                qp = (qp+delta+52)%52
+                mb.qp = qp.to_u8()
+                residual(mut c,mut mb,a,above,p,s.bypass && qp == 0,mut r)?
+            } else { previous_delta = false }
+            if mb.intra {
+                let neighbors = [usable(a,p),usable(above,p),
+                    x > 0 && addr > width+first && usable(meta[addr-width],p),
+                    x+1 < width && addr+1 >= width+first && addr >= width && usable(meta[addr-width+2],p)]
+                intra_picture(mut pic.yuv,base,stride,size,mb,mode%4,neighbors,r,s.bypass && qp == 0)?
+            } else { inter_picture(mut pic,pos,avc,sh,lists,r,mb.cbp == 0) }
+        }
+        if mb.intra {
+            for i in 0u64..16 { pic.mv[addr*16+i] = [Motion { ready: true };2] }
+        }
+        meta.push(move mb)
+        if c.cabac { if terminate(mut c)? { return } }
+        else if skip == 0 && !more_rbsp(c.b) { return }
+    }
+    fail .Video
+}
+
+priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
+    let at = 0u64
+    let pic = Picture { yuv: [] }
+    let meta: Vec<Mb> = [Mb {}]
+    let slices = 0u64
+    let forget: Vec<i64> = []
+    let clear = false
+    let length = avc.config.length_size
+    while at < data.len() {
+        if at+length > data.len() { fail .Truncated }
+        let n = 0u64
+        for i in at..at+length { n = (n<<8) | data[i].to_u64() }
+        at += length
+        if n == 0 || n > data.len()-at { fail .Truncated }
+        let nal = data[at]
+        let kind = nal&31
+        if kind == 1 || kind == 5 {
+            let bytes = rbsp(data[at..at+n])?
+            let b = Bits { data: bytes }
+            let sh = parse_slice(mut b,nal,avc.config.sps,avc.config.pps)?
+            if slices == 0 {
+                if sh.idr { avc.refs.clear(); avc.last_poc = 0 }
+                let s = avc.config.sps
+                pic.yuv = Vec.filled((s.mbw*s.mbh).to_u64()*384,0u8)
+                pic.mv = Vec.filled((s.mbw*s.mbh).to_u64()*16,[Motion {};2])
+                pic.frame = sh.frame
+                pic.poc = picture_order(avc,sh)
+                pic.reference = sh.reference
+                forget = sh.forget.clone()
+                clear = sh.clear
+            }
+            slices += 1
+            if slices > 4096 || sh.frame != pic.frame { fail .Video }
+            decode_slice(mut pic,mut meta,avc,sh,b)?
+        } else if kind == 7 || kind == 8 {
+            if slices != 0 { fail .Video }
+            let bytes = rbsp(data[at..at+n])?
+            if kind == 7 {
+                let next = parse_sps(bytes)?
+                if next.mbw != avc.config.sps.mbw || next.mbh != avc.config.sps.mbh { avc.refs.clear() }
+                avc.config.sps = move next
+            }
+            else { avc.config.pps = parse_pps(bytes,avc.config.sps)? }
+        }
+        at += n
+    }
+    if slices == 0 || meta.len()-1 != (avc.config.sps.mbw*avc.config.sps.mbh).to_u64() { fail .Truncated }
+    deblock(mut pic,meta,avc.config.sps.mbw.to_u64(),avc.config.pps)
+    if clear { avc.refs.clear() }
+    else if !forget.is_empty() { avc.refs.retain(|r| !forget.contains(r.frame)) }
+    pic
+}

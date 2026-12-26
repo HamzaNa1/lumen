@@ -16,6 +16,7 @@ Workspace {
         "packages/database",
         "packages/host",
         "packages/net",
+        "packages/player",
         "packages/stream",
         "scripts",
         "tests/cli",

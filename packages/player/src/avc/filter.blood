@@ -1,0 +1,118 @@
+namespace player
+
+// H.264 tables 8-16 and 8-17. Edges with either threshold index below 16 are never filtered.
+priv const ALPHA: [i64;36] = [4,4,5,6,7,8,9,10,12,13,15,17,20,22,25,28,32,36,40,45,50,56,63,71,80,90,101,113,127,144,162,182,203,226,255,255]
+priv const BETA: [i64;36] = [2,2,2,3,3,3,3,4,4,4,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13,14,14,15,15,16,16,17,17,18,18]
+priv const TC0: [[i64;36];3] = [
+    [0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,9,10,11,13],
+    [0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,5,5,6,7,8,8,10,11,12,13,15,17],
+    [0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,9,10,11,13,14,16,18,20,23,25]
+]
+
+priv fn similar_mv(x: Motion, y: Motion) -> bool {
+    if x.index < 0 || y.index < 0 { return x.index == y.index }
+    x.poc == y.poc && (x.x.to_i64()-y.x.to_i64()).abs() < 4 && (x.y.to_i64()-y.y.to_i64()).abs() < 4
+}
+
+priv fn strength(a: Mb, b: Mb, mv: [[Motion;2]], prev: u64, curr: u64) -> u64 {
+    if a.intra || b.intra { return if prev/16 == curr/16 { 3 } else { 4 } }
+    if a.nz[prev%16] != 0 || b.nz[curr%16] != 0 { return 2 }
+    let p = mv[prev]
+    let q = mv[curr]
+    if (similar_mv(p[0],q[0]) && similar_mv(p[1],q[1])) || (similar_mv(p[0],q[1]) && similar_mv(p[1],q[0])) { 0 } else { 1 }
+}
+
+priv fn filter_line(mut pixels: [u8], at: u64, d: u64, alpha_i: u64, beta: i64, bs: u64, chroma: bool) {
+    let alpha = ALPHA[alpha_i]
+    let p0 = pixels[at-d].to_i64()
+    let q0 = pixels[at].to_i64()
+    if (p0-q0).abs() >= alpha { return }
+    let p1 = pixels[at-2*d].to_i64()
+    let q1 = pixels[at+d].to_i64()
+    if (p1-p0).abs() >= beta || (q1-q0).abs() >= beta { return }
+    let p2 = pixels[at-3*d].to_i64()
+    let q2 = pixels[at+2*d].to_i64()
+    let lp = !chroma && (p2-p0).abs() < beta
+    let lq = !chroma && (q2-q0).abs() < beta
+    if bs < 4 {
+        let tc0 = TC0[bs-1][alpha_i]
+        let tc = tc0 + (yes(chroma)+yes(lp)+yes(lq)).to_i64()
+        let delta = std.num.clamp(((q0-p0)*4+(p1-q1)+4)>>3,-tc,tc)
+        pixels[at-d] = clip8(p0+delta)
+        pixels[at] = clip8(q0-delta)
+        let middle = avg(p0,q0)
+        if lp { pixels[at-2*d] = clip8(p1+std.num.clamp((p2+middle-2*p1)>>1,-tc0,tc0)) }
+        if lq { pixels[at+d] = clip8(q1+std.num.clamp((q2+middle-2*q1)>>1,-tc0,tc0)) }
+        return
+    }
+    let strong = (p0-q0).abs() < (alpha>>2)+2
+    if strong && lp {
+        let p3 = pixels[at-4*d].to_i64()
+        pixels[at-d] = ((p2+2*p1+2*p0+2*q0+q1+4)>>3).to_u8()
+        pixels[at-2*d] = ((p2+p1+p0+q0+2)>>2).to_u8()
+        pixels[at-3*d] = ((2*p3+3*p2+p1+p0+q0+4)>>3).to_u8()
+    } else { pixels[at-d] = ((2*p1+p0+q1+2)>>2).to_u8() }
+    if strong && lq {
+        let q3 = pixels[at+3*d].to_i64()
+        pixels[at] = ((p1+2*p0+2*q0+2*q1+q2+4)>>3).to_u8()
+        pixels[at+d] = ((p0+q0+q1+q2+2)>>2).to_u8()
+        pixels[at+2*d] = ((2*q3+3*q2+q1+q0+p0+4)>>3).to_u8()
+    } else { pixels[at] = ((2*q1+q0+p1+2)>>2).to_u8() }
+}
+
+priv fn deblock(mut pic: Picture, meta: Vec<Mb>, width: u64, pps: Pps) {
+    let size = (meta.len()-1)*256
+    for addr in 0u64..meta.len()-1 {
+        let mb = meta[addr+1]
+        if mb.filter == 1 { continue }
+        let x = addr%width
+        let y = addr/width
+        for direction in 0u64..2 {
+            let vertical = direction == 0
+            let near = if vertical { 1u64 } else { width }
+            let step = if vertical { 1u64 } else { 4u64 }
+            for edge in 0u64..4 {
+                if edge == 0 && (if vertical { x == 0 } else { y == 0 }) { continue }
+                if edge%2 == 1 && mb.transform8 { continue }
+                let prev = if edge == 0 { addr-near } else { addr }
+                let other = meta[prev+1]
+                if mb.filter == 2 && other.slice != mb.slice { continue }
+                let bs = [0u64;4]
+                let any = false
+                for j in 0u64..4 {
+                    let k = edge*step+j*(4/step)
+                    let before = if edge == 0 { k+3*step } else { k-step }
+                    bs[j] = strength(other,mb,pic.mv,prev*16+before,addr*16+k)
+                    if bs[j] != 0 { any = true }
+                }
+                if !any { continue }
+                let planes = if edge%2 == 0 { 3u64 } else { 1u64 }
+                for plane in 0u64..planes {
+                    let chroma = plane != 0
+                    let a = other.qp.to_i64()
+                    let b = mb.qp.to_i64()
+                    if chroma {
+                        a = chroma_qp(a+pps.chroma[plane-1])
+                        b = chroma_qp(b+pps.chroma[plane-1])
+                    }
+                    let q = avg(a,b)
+                    let ia = std.num.min(51i64,q+mb.alpha.to_i64())
+                    let ib = std.num.min(51i64,q+mb.beta.to_i64())
+                    if ia < 16 || ib < 16 { continue }
+                    let n = if chroma { 2u64 } else { 4u64 }
+                    let offset = if chroma { size+(plane-1)*(size/4) } else { 0u64 }
+                    let stride = width*4*n
+                    let d = if vertical { 1u64 } else { stride }
+                    let along = if vertical { stride } else { 1u64 }
+                    let base = offset + (y*stride+x)*4*n + d*edge*n
+                    for j in 0u64..4 {
+                        if bs[j] == 0 { continue }
+                        for i in 0u64..n {
+                            filter_line(mut pic.yuv,base+(j*n+i)*along,d,(ia-16).to_u64(),BETA[(ib-16).to_u64()],bs[j],chroma)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

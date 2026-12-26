@@ -1,0 +1,111 @@
+namespace player
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Truncated, Malformed, Limit, Unsupported, Video, Audio
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Video, Audio, Subtitle }
+
+@derive(Copy, Show)
+pub struct Sample {
+    offset: u64
+    size: u32
+    pts: f64
+    duration: f64
+    key: bool
+}
+
+pub struct Track {
+    kind: Kind
+    codec: str
+    id: u64
+    config: Vec<u8> = []
+    width: u64 = 0
+    height: u64 = 0
+    rate: u64 = 0
+    channels: u64 = 0
+    samples: Vec<Sample> = []
+    priv scale: u64 = 0
+    priv start: f64 = 0.0
+    priv order: Vec<u32> = []
+}
+
+pub const MAX_PACKET: u64 = 16777216
+priv const MAX_INDEX_BYTES: u64 = 33554432
+priv const MAX_SAMPLES: u64 = 3000000
+priv const MAX_TRACKS: u64 = 64
+
+pub struct Movie {
+    size: u64
+    tracks: Vec<Track> = []
+    duration: f64 = 0.0
+    offset: u64 = 0
+    needed: u64 = 8
+    priv sample_count: u64 = 0
+    priv boxes: u64 = 0
+}
+
+// Supply a range beginning at offset. Skip media payloads, including mdat before moov.
+pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
+    if movie.offset > movie.size || data.len() > movie.size - movie.offset || data.len() < movie.needed { fail .Truncated }
+    movie.boxes += 1
+    if movie.boxes > 65536 { fail .Limit }
+    let complete = mp4_box(mut movie,data)?
+    if complete {
+        if movie.tracks.is_empty() { fail .Unsupported }
+        for t in mut movie.tracks {
+            t.build_order()
+            if !t.samples.is_empty() {
+                let last = t.samples[t.decode_index(t.samples.len()-1)]
+                movie.duration = std.num.max(movie.duration, last.pts + last.duration)
+            }
+        }
+        if movie.duration <= 0.0 || movie.duration > 31536000.0 { fail .Malformed }
+    }
+    complete
+}
+
+pub fn index(data: [u8]) -> Movie fails { Error } {
+    let movie = Movie { size: data.len() }
+    while !movie.feed(data[movie.offset..])? {}
+    movie
+}
+
+priv fn Track.build_order(mut t: Track) {
+    if t.kind != .Video { return }
+    for i in 1u64..t.samples.len() {
+        if t.samples[i].pts < t.samples[i-1].pts {
+            let order: Vec<u32> = []
+            for j in 0u64..t.samples.len() { order.push(j.to_u32()) }
+            order.sort_by(|x,y| {
+                let a = t.samples[x].pts
+                let b = t.samples[y].pts
+                if a < b { .Less } else if a > b { .Greater } else { x.cmp(y) }
+            })
+            t.order = move order
+            return
+        }
+    }
+}
+
+pub fn Track.decode_index(t: Track, frame: u64) -> u64 {
+    if t.order.is_empty() { frame } else { t.order[frame].to_u64() }
+}
+
+pub fn Track.frame_at(t: Track, seconds: f64) -> u64 {
+    let lo = 0u64
+    let hi = t.samples.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t.samples[t.decode_index(mid)].pts <= seconds { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0 { lo - 1 } else { 0 }
+}
+
+pub fn Track.keyframe(t: Track, frame: u64) -> u64 {
+    let i = t.decode_index(frame)
+    while i > 0 && !t.samples[i].key { i -= 1 }
+    i
+}

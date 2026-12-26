@@ -100,7 +100,7 @@ priv fn owns(name:str, path:str) -> bool {
     if path.starts_with("apps/server/") || path.starts_with("packages/database/") || path.starts_with("packages/net/") ||
         path.starts_with("packages/stream/") || path.starts_with("apps/web/worker/") || path.starts_with("tests/api/") || path.starts_with("tests/service/") ||
         path == version_path("server") { return name == "server" }
-    if path.starts_with("apps/desktop/") || path == version_path("desktop") || path.starts_with("tests/native/") { return name == "desktop" }
+    if path.starts_with("apps/desktop/") || path.starts_with("packages/player/") || path == version_path("desktop") || path.starts_with("tests/native/") { return name == "desktop" }
     true
 }
 

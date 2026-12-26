@@ -1,0 +1,73 @@
+namespace player
+
+pub struct Frame {
+    width: u64 = 0
+    height: u64 = 0
+    pixel_aspect: f64 = 1.0
+    pixels: Vec<u8> = []
+}
+
+@derive(Copy)
+priv struct Matrix {
+    y: i64
+    bias: i64
+    rv: i64
+    gu: i64
+    gv: i64
+    bu: i64
+}
+
+priv fn color_matrix(code: i64, full: bool, hd: bool) -> Matrix {
+    if code == 1 || (code == 2 && hd) {
+        if full { return Matrix { y: 256, bias: 0, rv: 403, gu: 48, gv: 120, bu: 475 } }
+        return Matrix { y: 298, bias: 16, rv: 459, gu: 55, gv: 136, bu: 541 }
+    }
+    if code == 9 {
+        if full { return Matrix { y: 256, bias: 0, rv: 377, gu: 42, gv: 146, bu: 482 } }
+        return Matrix { y: 298, bias: 16, rv: 430, gu: 48, gv: 167, bu: 548 }
+    }
+    if full { return Matrix { y: 256, bias: 0, rv: 359, gu: 88, gv: 183, bu: 454 } }
+    Matrix { y: 298, bias: 16, rv: 409, gu: 100, gv: 208, bu: 516 }
+}
+
+@inline
+priv fn rgb(luma: u8, m: Matrix, red: i64, green: i64, blue: i64) -> u32 {
+    let y = (luma.to_i64()-m.bias)*m.y+128
+    clip8((y+red)>>8).to_u32() | (clip8((y+green)>>8).to_u32()<<8) | (clip8((y+blue)>>8).to_u32()<<16) | 0xff000000
+}
+
+priv fn yuv420(data: [u8], stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
+    let size = stride*rows
+    let out = Vec.filled(w*h*4,0u8)
+    for j in 0u64..h/2 {
+        let row = (j*2+top)*stride+left
+        let uv = size+(j+top/2)*(stride/2)+left/2
+        for col in 0u64..w/2 {
+            let u = data[uv+col].to_i64()-128
+            let v = data[uv+col+size/4].to_i64()-128
+            let r = m.rv*v
+            let g = -m.gu*u-m.gv*v
+            let b = m.bu*u
+            let at = row+col*2
+            let dst = (j*w+col)*8
+            std.bytes.store_u32_le(mut out.items,dst,rgb(data[at],m,r,g,b))
+            std.bytes.store_u32_le(mut out.items,dst+4,rgb(data[at+1],m,r,g,b))
+            std.bytes.store_u32_le(mut out.items,dst+w*4,rgb(data[at+stride],m,r,g,b))
+            std.bytes.store_u32_le(mut out.items,dst+w*4+4,rgb(data[at+stride+1],m,r,g,b))
+        }
+    }
+    Frame { width: w, height: h, pixels: move out }
+}
+
+pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame fails { Error } {
+    let pic = access_unit(mut decoder,data)?
+    let frame = Frame {}
+    if display {
+        let s = decoder.config.sps
+        let matrix = color_matrix(s.matrix,s.full_range,s.height > 576 || s.width > 1024)
+        frame = yuv420(pic.yuv,s.mbw.to_u64()*16,s.mbh.to_u64()*16,s.left.to_u64(),s.top.to_u64(),s.width.to_u64(),s.height.to_u64(),matrix)
+        frame.pixel_aspect = s.aspect
+    }
+    store_reference(mut decoder,move pic)
+    frame
+}

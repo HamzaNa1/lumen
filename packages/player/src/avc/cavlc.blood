@@ -1,0 +1,64 @@
+namespace player
+
+priv fn cavlc(mut b: Bits, root: u64) -> u64 fails { Error } {
+    let pos = root
+    loop {
+        let next = CAVLC_TREE[pos+bit(mut b)?.to_u64()].to_i64()
+        if next == -32768 { fail .Video }
+        if next < 0 { return (-next-1).to_u64() }
+        pos = next.to_u64()
+    }
+}
+
+priv fn coeff_cavlc(mut b: Bits, nc: u64, mut coeff: [i64]) -> u8 fails { Error } {
+    let dc = coeff.len() == 4
+    let token = if !dc && nc >= 8 {
+        let raw = bits(mut b,6)?.to_u64()
+        if raw == 3 { 0u64 } else { raw+4 }
+    } else {
+        cavlc(mut b,TOKEN[if dc { 3u64 } else if nc < 2 { 0u64 } else if nc < 4 { 1u64 } else { 2u64 }])?
+    }
+    let count = token>>2
+    let trail = token&3
+    if count > coeff.len() || trail > count { fail .Video }
+    if count == 0 { return 0 }
+    let levels = [0i64;16]
+    for i in 0u64..trail { levels[i] = 1-2*bit(mut b)? }
+    let suffix = if count > 10 && trail < 3 { 1i64 } else { 0i64 }
+    for i in trail..count {
+        let prefix = 0i64
+        while !flag(mut b)? {
+            prefix += 1
+            if prefix > 23 { fail .Video }
+        }
+        let length = if prefix == 14 && suffix == 0 { 4 } else if prefix >= 15 { prefix-3 } else { suffix }
+        let code = (std.num.min(prefix,15)<<suffix) + bits(mut b,length)?
+        if prefix >= 15 && suffix == 0 { code += 15 }
+        if prefix >= 16 { code += (1i64<<(prefix-3))-4096 }
+        if i == trail && trail < 3 { code += 2 }
+        levels[i] = if code&1 == 0 { (code+2)>>1 } else { (-code-1)>>1 }
+        if suffix == 0 { suffix = 1 }
+        if suffix < 6 && levels[i].abs() > (3i64<<(suffix-1)) { suffix += 1 }
+    }
+    let left = if count == coeff.len() { 0u64 } else {
+        cavlc(mut b,if dc { DC_ZEROS[count-1] } else { ZEROS[count-1] })?
+    }
+    if count+left > coeff.len() { fail .Video }
+    for i in 0u64..count {
+        coeff[count-1-i+left] = levels[i]
+        if i+1 < count && left > 0 {
+            let run = cavlc(mut b,RUN[std.num.min(left,7)-1])?
+            if run > left { fail .Video }
+            left -= run
+        }
+    }
+    count.to_u8()
+}
+
+priv fn cbp_vlc(mut b: Bits, intra: bool) -> u8 fails { Error } {
+    let intra_map: [u8;48] = [47,31,15,0,23,27,29,30,7,11,13,14,39,43,45,46,16,3,5,10,12,19,21,26,28,35,37,42,44,1,2,4,8,17,18,20,24,6,9,22,25,32,33,34,36,40,38,41]
+    let inter_map: [u8;48] = [0,16,1,2,4,8,32,3,5,10,12,15,47,7,11,13,14,6,9,31,35,37,42,44,33,34,36,40,39,43,45,46,17,18,20,24,19,21,26,28,23,27,29,30,22,25,38,41]
+    let i = ue(mut b)?.to_u64()
+    if i >= 48 { fail .Video }
+    if intra { intra_map[i] } else { inter_map[i] }
+}

@@ -1,0 +1,49 @@
+namespace player
+
+test "MP4 indexes edit lists, interleaved chunks and B frames without fetching mdat" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let movie = Movie { size: data.len() }
+        let bytes = 0u64
+        loop {
+            let from = movie.offset
+            let count = movie.needed
+            bytes += count
+            if movie.feed(data[from..from+count])? { break }
+        }
+        assert bytes < 17000
+        assert movie.tracks.len() == 2
+        let video = movie.tracks[0]
+        let audio = movie.tracks[1]
+        assert video.codec == "avc1"
+        assert video.width == 640 && video.height == 360
+        assert video.samples.len() == 480
+        assert video.samples[0].key && video.samples[0].offset == 48
+        assert video.decode_index(1) != 1
+        for frame in 0u64..480 {
+            let seconds = frame.to_f64()/24.0
+            let sample = video.samples[video.decode_index(frame)]
+            assert (sample.pts - seconds).abs() < 0.00001
+            assert video.frame_at(seconds + 0.001) == frame
+            assert video.samples[video.keyframe(frame)].key
+        }
+        assert audio.codec == "mp4a"
+        assert audio.rate == 48000
+        assert audio.samples[0].pts < 0.0
+        assert audio.samples[1].pts == 0.0
+        assert (movie.duration - 20.011).abs() < 0.00001
+    }
+}
+
+test "invalid box lengths, missing movie headers and out of range samples are rejected" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        for n in [0u64,4,8,15,32,48,data.len()-1] { assert (try index(data[..n])) is .Err(_) }
+        let pos = std.bytes.find(data,0,data.len(),b"stco")
+        data.put_u32_be(pos+12,0xffffffff)
+        assert (try index(data)) is .Err(.Truncated)
+        data.put_u32_be(0,1)
+        data.put_u64_be(8,std.u64.MAX)
+        assert (try index(data)) is .Err(.Malformed)
+    }
+}
