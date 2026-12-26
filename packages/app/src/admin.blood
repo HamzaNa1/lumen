@@ -83,7 +83,7 @@ priv fn cap_first(s: str) -> str {
     if s.len() > 1 { "$first${s[1..s.len()]}" } else { first }
 }
 
-pub fn draw_admin_page(a: App, mut v: ui.View<Msg>) {
+pub fn draw_admin_page(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     if !a.admin() {
         empty_state_icon(a, mut v, "no_admin", "alert", "Administrator access required",
             "Only server administrators can open this page.", "", false, Msg.Noop)
@@ -117,18 +117,18 @@ priv fn admin_row(mut v: ui.View<Msg>, key: str, compact: bool, box: ui.Box) -> 
     else { v.open_row(key, box) }
 }
 
-priv fn admin_heading(mut v: ui.View<Msg>, title: str, desc: str, width: f32, compact: bool) {
+priv fn admin_heading(a: App, mut v: ui.View<Msg>, title: str, desc: str, width: f32, compact: bool) needs { LabelMetrics } {
     if !compact { page_header(mut v, "hdr", title, desc); return }
     let h = st_heading(mut v, 22.0)
     let st = st_muted(mut v)
     v.col("hdr", ui.Box { w: .Fill, gap: 4.0 }, |mut v| {
         v.text_box("title", title, .Fill, .Fixed { pt: 26.4 }, h)
-        let lines = wrapped_lines(mut v, desc, ui.Font.sized(13.0, ui.FACE_REGULAR), width, 6u64)
+        let lines = wrapped_lines(a, mut v, desc, ui.Font.sized(13.0, ui.FACE_REGULAR), width, 6u64)
         v.text_box("sub", desc, .Fill, .Fixed { pt: 19.0 * lines.len().to_f32() }, st)
     })
 }
 
-priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
+priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let content_w = workspace_avail_w(a, v.vp().w)
     let compact = content_w < 610.0
     let libs_raw = a.data("admin_libraries")
@@ -137,9 +137,11 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
     let tmdb_ok = wire.flag(meta, "tmdbConfigured")
     let lib_err = a.issue("admin_libraries")
     let meta_err = a.issue("admin_metadata")
-    let b_st = st_bold(mut v)
+    let b_st = st_heading(mut v, 14.5)
     let m_st = st_muted(mut v)
-    let f_st = st_faint(mut v)
+    let f_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_faint()) })
+    let desc = st_muted(mut v, 13.0)
+    let header_h = line_height(14.5) + 2.0 + line_height(12.5)
     let warn_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_warn_text()) })
     let ok_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_ok()) })
     let card_st = admin_panel(mut v, 17.0)
@@ -154,7 +156,7 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
 
     v.col("admin_libs", ui.Box { w: .Fill, max_w: admin_width(v.vp().w), gap: 14.0 }, |mut v| {
         let heading = admin_row(mut v, "top", compact, ui.Box { align: .End, pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 8.0 } })
-        admin_heading(mut v, "Libraries", "Choose which folders on the server Lumen scans for media.", content_w, compact)
+        admin_heading(a, mut v, "Libraries", "Choose which folders on the server Lumen scans for media.", content_w, compact)
         if !compact { v.space() }
         btn_primary_icon(mut v, "new_lib", "plus", "New library", false, Msg.Action { name: "new-library", id: "" })
         v.end(move heading)
@@ -164,7 +166,7 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
             return
         }
         if libs_raw.is_empty() && a.waiting("load", "admin_libraries") {
-            panel_skeleton(mut v, "libs_skel")
+            panel_skeleton(a, mut v, "libs_skel")
             return
         }
         if libs.len() > ADMIN_LIB_PAGE_SIZE {
@@ -219,8 +221,8 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
                 pad: ui.Insets { top: 17.0, left: 19.0, right: 19.0, bottom: 19.0 }
             })
             v.col_ix(i, ui.Box { style: lib_card_st, gap: 14.0 }, |mut v| {
-                v.stack("head_anchor", ui.Box { w: .Fill, h: .Fixed { pt: 41.1 } }, |mut v| {
-                    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 41.1 }, align: .Center, gap: 12.0 }, |mut v| {
+                v.stack("head_anchor", ui.Box { w: .Fill, h: .Fixed { pt: header_h } }, |mut v| {
+                    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: header_h }, align: .Center, gap: 12.0 }, |mut v| {
                         v.row("ic_w", ui.Box { style: icon_bg, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
                             draw_icon(mut v, "ic", library_icon_name(kind), 17.0, col_muted())
                         })
@@ -238,30 +240,22 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
                             }
                             v.text("sub", sub_txt, f_st)
                         })
-                        btn_sm_icon(mut v, "scan", "refresh", if scanning { "Scanning…" } else { "Scan" }, .Secondary,
-                            scanning || !enabled || roots.is_empty(),
-                            Msg.Action { name: "scan-library", id: lid.clone() })
-                        v.describe(if scanning || !enabled || roots.is_empty() { ui.DISABLED } else { 0u8 }, "page:scan-library:$lid")
-                        btn_icon(mut v, "more", "more", 28.0, a.menu == "lib-more" && a.menu_id == lid, Msg.OpenMenu { name: "lib-more", id: lid.clone() })
-                        v.describe(0u8, "page:lib-more:$lid")
+                        v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+                            btn_sm_icon(mut v, "scan", "refresh", if scanning { "Scanning…" } else { "Scan" }, .Secondary,
+                                scanning || !enabled || roots.is_empty(),
+                                Msg.Action { name: "scan-library", id: lid.clone() })
+                            v.describe(if scanning || !enabled || roots.is_empty() { ui.DISABLED } else { 0u8 }, "page:scan-library:$lid")
+                            btn_icon(mut v, "more", "more", 28.0, a.menu == "lib-more" && a.menu_id == lid, Msg.OpenMenu { name: "lib-more", id: lid.clone() })
+                            v.describe(0u8, "page:lib-more:$lid")
+                        })
                     })
                     if a.menu == "lib-more" && a.menu_id == lid {
-                        let pop_st = v.style(ui.Style {
-                            overlay: true
-                            blocks_input: true
-                            bg: .Some(col_raised())
-                            border_w: 1.0
-                            border: .Some(col_border_strong())
-                            radius: 10.0
-                            pad: ui.Insets.all(5.0)
-                            shadow_blur: 40.0
-                            shadow_dy: 16.0
-                            shadow_alpha: 0.50
-                        })
+                        let pop_st = menu_style(mut v)
                         let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
                         let dis_row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), opacity: 0.45 })
                         let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-                        v.row("lm_pos", ui.Box {
+                        let motion = v.style(panel_motion())
+                        v.row("lm_pos", ui.Box { style: motion,
                             w: .Fill
                             h: .Fixed { pt: 40.0 + 118.0 }
                             justify: .End
@@ -324,10 +318,8 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
                         let reason = wire.text(r, "unavailableReason")
                         v.row_at("root", r_ix, ui.Box { style: folder_row_st, min_h: 36.0, align: .Center, gap: 10.0 }, |mut v| {
                             draw_icon(mut v, "fic", if avail { "folder" } else { "alert" }, 15.0, if avail { col_faint() } else { col_warn() })
-                            v.col("p_wrap", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                                let max_path = if content_w < 920.0 { content_w - 254.0 } else { 606.0 }
-                                let path_label = fit_ellipsis(mut v, rpath, max_path, ui.Font.sized(12.5, ui.FACE_MONO))
-                                v.text_box("path", path_label, .Fill, .Fixed { pt: 18.0 }, st_mono(mut v))
+                            v.col("p_wrap", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+                                v.text_box("path", rpath, .Fill, .Fixed { pt: line_height(12.5) }, st_mono(mut v))
                                 if !avail {
                                     v.text("uw", "Unavailable · ${folder_warning_text(reason)}", warn_st)
                                 }
@@ -348,7 +340,7 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
                             dashed_outline(mut v, folder_w, 34.0, 7.0, col_border_strong())
                             v.row("label", ui.Box { h: .Fill, pad: ui.Insets.xy(11.0, 0.0), align: .Center, gap: 8.0 }, |mut v| {
                                 draw_icon(mut v, "pic", "plus", 14.0, if hover { col_text() } else { col_muted() })
-                                let style = if hover { st_body(mut v) } else { v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_muted()) }) }
+                                let style = if hover { st_body(mut v) } else { st_muted(mut v, 13.0) }
                                 v.text("lbl", if roots.is_empty() { "Choose folder…" } else { "Add another folder" }, style)
                             })
                         })
@@ -373,18 +365,20 @@ priv fn draw_admin_libraries(a: App, mut v: ui.View<Msg>) {
             "Add a TMDb API key to fetch descriptions, artwork, and ratings for movies and shows. Local .nfo files and artwork are always used."
         }
         v.col("meta_panel", ui.Box { style: card_st, gap: 10.0 }, |mut v| {
-            let metadata = admin_row(mut v, "mh", compact, ui.Box { align: .Center, gap: 14.0 })
-            v.col("mt", ui.Box { w: .Fill, max_w: 461.0, gap: 3.0 }, |mut v| {
-                v.row("t", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+            let key_label = if tmdb_ok { "Change key…" } else { "Add API key…" }
+            let key_width = a.measure(mut v, key_label, ui.Font.sized(13.0, ui.FACE_MEDIUM)) + 26.0
+            let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+            let space = content_w.min(admin_width(v.vp().w)) - 38.0 - (if compact { 0.0 } else { 24.0 + key_width })
+            let width = space.max(1.0).min(62.0 * a.measure(mut v, "0", font))
+            let metadata = admin_row(mut v, "mh", compact, ui.Box { align: .Center, gap: 24.0, justify: .SpaceBetween })
+            v.col("mt", ui.Box { w: .Fixed { pt: width }, gap: 3.0 }, |mut v| {
+                v.row("t", ui.Box { gap: 10.0, align: .Center }, |mut v| {
                     v.text("h", "Metadata", st_heading(mut v, 14.0))
                     status_pill(mut v, "st", if tmdb_ok { "TMDb connected" } else { "Not configured" }, if tmdb_ok { .Ok } else { .Neutral })
                 })
-                let width = if compact && content_w - 38.0 < 461.0 { content_w - 38.0 } else { 461.0 }
-                let lines = wrapped_lines(mut v, meta_desc, ui.Font.sized(13.0, ui.FACE_REGULAR), width, 8u64)
-                v.text_box("d", meta_desc, .Fill, .Fixed { pt: 19.5 * lines.len().to_f32() }, m_st)
+                wrapped_text(a, mut v, "d", meta_desc, font, width, line_height(13.0, 1.5), desc)
             })
-            if !compact { v.space() }
-            btn_secondary(mut v, "key", if tmdb_ok { "Change key…" } else { "Add API key…" }, false,
+            btn_secondary(mut v, "key", key_label, false,
                 Msg.OpenDialog { name: "metadata", id: "" })
             v.end(move metadata)
         })
@@ -401,33 +395,87 @@ pub fn App.can_save_user(a: App) -> bool {
     else { !ue.display_name.trim().is_empty() }
 }
 
-priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
+priv fn table_row(mut v: ui.View<Msg>, expanded: bool = false) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if expanded { col_row_hover() } else { ui.Color.clear() })
+        hover_bg: .Some(col_row_hover())
+        pad: ui.Insets.xy(16.0, 11.0)
+    })
+}
+
+priv fn table_minimums(a: App, mut v: ui.View<Msg>, labels: [str]) -> Vec<f32> needs { LabelMetrics } {
+    let widths: Vec<f32> = []
+    for label in labels { widths.push(a.measure(mut v, label, ui.Font.sized(12.0, ui.FACE_MEDIUM))) }
+    widths
+}
+
+// Auto columns share space in proportion to their widest cell including the 16px insets.
+priv fn table_widths(natural: [f32], available: f32, compact: bool) -> Vec<ui.Sizing> {
+    let total: f32 = 0.0
+    for w in natural { total += w + 32.0 }
+    let widths: Vec<ui.Sizing> = []
+    for w in natural {
+        let span = ((w + 32.0) * available / total * 64.0).floor() / 64.0
+        widths.push(if compact { .Hug } else { .Fixed { pt: (span - 32.0).max(1.0) } })
+    }
+    widths
+}
+
+priv fn table_header(mut v: ui.View<Msg>, headings: [str], widths: [ui.Sizing]) {
+    let head = v.style(ui.Style { bg: .Some(col_panel().mix_srgb(col_white(), 0.015)) })
+    let label = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_faint()) })
+    v.row("thead", ui.Box { style: head, pad: ui.Insets.xy(16.0, 9.0), align: .Center, gap: 32.0 }, |mut v| {
+        for i in 0..headings.len() {
+            v.text_box("col_$i", headings[i], widths[i], .Fixed { pt: line_height(12.0) }, label)
+        }
+    })
+}
+
+priv struct UserRow {
+    id: str
+    name: str
+    handle: str
+    role: str
+    access: str
+    status: str
+    active: bool
+}
+
+priv fn user_access_label(u: str, role: str) -> str {
+    let access = wire.field(u, "libraryAccess")
+    let scope = wire.text(access, "scope")
+    let lib_n = wire.elements(wire.field(access, "libraryIds")).len()
+    if role == "admin" {
+        "All libraries"
+    } else {
+        match scope {
+            "all" => "All libraries",
+            "selected" => if lib_n == 0 { "None" } else if lib_n == 1 { "1 library" } else { "$lib_n libraries" },
+            "" => "All libraries",
+            _ => "Unknown access"
+        }
+    }
+}
+
+priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let content_w = workspace_avail_w(a, v.vp().w)
     let compact = content_w < 674.0
     let raw_users = a.data("admin_users")
     let users = wire.elements(raw_users)
     let u_err = a.issue("admin_users")
     let me = wire.text(a.user, "id")
-    let b_st = st_bold(mut v)
     let body_st = st_body(mut v)
-    let m_st = st_muted(mut v)
-    let f_st = st_faint(mut v)
-    let panel_st = v.style(ui.Style {
-        bg: .Some(col_panel())
-        border_w: 1.0
-        border: .Some(col_border())
-        radius: 12.0
-        clip_children: true
+    let name_st = st_bold(mut v)
+    let handle_st = st_faint_reg(mut v)
+    let muted = st_muted(mut v, 13.0)
+    let badge = v.style(ui.Style {
+        bg: .Some(col_panel().mix_srgb(col_white(), 0.08))
+        corners: .Capsule
+        pad: ui.Insets.xy(7.0, 0.0)
     })
-    let thead_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(24u8, 24u8, 28u8, 1.0))
-        pad: ui.Insets.xy(16.0, 10.0)
-    })
-    let row_hov_st = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(col_row_hover())
-        pad: ui.Insets.xy(16.0, 12.0)
-    })
+    let you = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(col_muted()) })
+    let panel_st = inset_panel(mut v)
+    let row_st = table_row(mut v)
     let sub_txt = if raw_users.is_empty() { "" } else { "${users.len()} ${if users.len() == 1 { "account" } else { "accounts" }}" }
 
     v.col("admin_users", ui.Box { w: .Fill, max_w: admin_width(v.vp().w), gap: 22.0 }, |mut v| {
@@ -442,67 +490,74 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) {
             return
         }
         if raw_users.is_empty() && a.waiting("load", "admin_users") {
-            panel_skeleton(mut v, "users_skel")
+            panel_skeleton(a, mut v, "users_skel")
             return
         }
-        v.col("table", ui.Box { style: panel_st, w: .Fill }, |mut v| {
-            if !compact {
-                v.row("thead", ui.Box { style: thead_st, align: .Center, gap: 12.0 }, |mut v| {
-                    v.col("c1", ui.Box { w: .Fill }, |mut v| { v.text("h", "Name", f_st) })
-                    v.col("c2", ui.Box { w: .Fixed { pt: 124.0 } }, |mut v| { v.text("h", "Role", f_st) })
-                    v.col("c3", ui.Box { w: .Fixed { pt: 132.0 } }, |mut v| { v.text("h", "Libraries", f_st) })
-                    v.col("c4", ui.Box { w: .Fixed { pt: 104.0 } }, |mut v| { v.text("h", "Status", f_st) })
-                    v.col("c5", ui.Box { w: .Fixed { pt: 64.0 } }, |mut v| { v.text("h", "", f_st) })
-                })
+        let headings: [str; 4] = ["Name", "Role", "Libraries", "Status"]
+        let natural = table_minimums(a, mut v, headings)
+        let rows: Vec<UserRow> = []
+        let body = ui.Font.sized(13.0, ui.FACE_REGULAR)
+        let badge_w = 8.0 + 14.0 + a.measure(mut v, "You", ui.Font.sized(11.0, ui.FACE_MEDIUM))
+        for u in users {
+            let uid = wire.text(u, "id")
+            let uname = wire.text(u, "username")
+            let dname = wire.text(u, "displayName")
+            let role = wire.text(u, "role")
+            let active = wire.flag(u, "isActive")
+            let row = UserRow {
+                id: uid.clone()
+                name: if dname.is_empty() { uname.clone() } else { dname }
+                handle: "@$uname"
+                role: if role == "admin" { "Administrator" } else { "User" }
+                access: user_access_label(u, role)
+                status: if active { "Active" } else { "Disabled" }
+                active
             }
-            for i in 0..users.len() {
-                lumen_divider(mut v, "d_$i")
-                let u = users[i]
-                let uid = wire.text(u, "id")
-                let uname = wire.text(u, "username")
-                let dname = wire.text(u, "displayName")
-                let role = wire.text(u, "role")
-                let active = wire.flag(u, "isActive")
-                let access = wire.field(u, "libraryAccess")
-                let scope = wire.text(access, "scope")
-                let lib_n = wire.elements(wire.field(access, "libraryIds")).len()
-                let access_label = if role == "admin" {
-                    "All libraries"
-                } else {
-                    match scope {
-                        "all" => "All libraries",
-                        "selected" => if lib_n == 0 { "None" } else if lib_n == 1 { "1 library" } else { "$lib_n libraries" },
-                        "" => "All libraries",
-                        _ => "Unknown access"
-                    }
-                }
-                let unknown = access_label == "Unknown access"
-                let dot_st = v.style(ui.Style { bg: .Some(if active { col_ok() } else { col_faint() }), corners: .Circle })
-                let user_row = if compact { v.open_col_ix(i, ui.Box { style: row_hov_st, align: .Start, gap: 6.0 }) }
-                    else { v.open_row_ix(i, ui.Box { style: row_hov_st, align: .Center, gap: 12.0 }) }
-                v.row("c1", ui.Box { w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
-                    lumen_avatar(mut v, "av", if dname.is_empty() { uname } else { dname }, 30.0)
-                    v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                        v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
-                            v.text("dn", if dname.is_empty() { uname } else { dname }, b_st)
-                            if uid == me { status_pill(mut v, "you", "You", .Neutral) }
+            if !compact {
+                let name = a.measure(mut v, row.name, ui.Font.sized(13.0, ui.FACE_MEDIUM)) + (if uid == me { badge_w } else { 0.0 })
+                let handle = a.measure(mut v, row.handle, ui.Font.sized(12.0, ui.FACE_REGULAR))
+                natural[0] = natural[0].max(42.0 + name.max(handle).min(240.0))
+                natural[1] = natural[1].max(a.measure(mut v, row.role, body))
+                natural[2] = natural[2].max(a.measure(mut v, row.access, body))
+                natural[3] = natural[3].max(15.0 + a.measure(mut v, row.status, body))
+            }
+            rows.push(move row)
+        }
+        let edit_w = a.measure(mut v, "Edit", ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 22.0
+        let width = content_w.min(admin_width(v.vp().w)) - 2.0
+        let widths = table_widths(natural.view_of(), width - edit_w - 32.0, compact)
+        v.col("table", ui.Box { style: panel_st, w: .Fill }, |mut v| {
+            if !compact { table_header(mut v, headings, widths.view_of()) }
+            for i in 0..rows.len() {
+                if !compact || i > 0 { lumen_divider(mut v, "d_$i") }
+                let row = rows[i]
+                let unknown = row.access == "Unknown access"
+                let dot_st = v.style(ui.Style { bg: .Some(if row.active { col_ok() } else { col_faint() }), corners: .Circle })
+                let user_row = if compact { v.open_col_ix(i, ui.Box { style: row_st, align: .Start, gap: 6.0 }) }
+                    else { v.open_row_ix(i, ui.Box { style: row_st, align: .Center, gap: 32.0 }) }
+                v.row("c1", ui.Box { w: .Fill, align: .Center, gap: 12.0 }, |mut v| {
+                    lumen_avatar(mut v, "av", row.name, 30.0, true)
+                    v.col("info", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                        v.row("nm", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                            v.text("dn", row.name, name_st)
+                            if row.id == me {
+                                v.row("you", ui.Box { style: badge, w: .Hug, h: .Fixed { pt: 17.0 }, align: .Center }, |mut v| {
+                                    v.text_box("label", "You", .Hug, .Fixed { pt: 17.0 }, you)
+                                })
+                            }
                         })
-                        v.text("un", "@$uname", f_st)
+                        v.text("un", row.handle, handle_st)
                     })
                 })
-                v.col("c2", ui.Box { w: .Fixed { pt: 124.0 } }, |mut v| {
-                    v.text("r", if role == "admin" { "Administrator" } else { "User" }, body_st)
-                })
-                v.col("c3", ui.Box { w: .Fixed { pt: 132.0 } }, |mut v| {
-                    v.text("l", access_label, body_st)
-                })
-                v.row("c4", ui.Box { w: .Fixed { pt: 104.0 }, align: .Center, gap: 6.0 }, |mut v| {
+                v.text_box("c2", row.role, widths[1], .Fixed { pt: line_height(13.0) }, body_st)
+                v.text_box("c3", row.access, widths[2], .Fixed { pt: line_height(13.0) }, body_st)
+                v.row("c4", ui.Box { w: widths[3], align: .Center, gap: 8.0 }, |mut v| {
                     v.rect("dot", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
-                    v.text("s", if active { "Active" } else { "Disabled" }, m_st)
+                    v.text("s", row.status, muted)
                 })
-                v.row("c5", ui.Box { w: .Fixed { pt: 64.0 }, justify: .End }, |mut v| {
-                    btn_sm(mut v, "edit", "Edit", .Ghost, unknown, Msg.Action { name: "edit-user", id: uid.clone() })
-                    v.describe(if unknown { ui.DISABLED } else { 0u8 }, "page:edit-user:$uid")
+                v.row("c5", ui.Box { w: .Fixed { pt: edit_w }, justify: .End }, |mut v| {
+                    btn_sm(mut v, "edit", "Edit", .Ghost, unknown, Msg.Action { name: "edit-user", id: row.id.clone() })
+                    v.describe(if unknown { ui.DISABLED } else { 0u8 }, "page:edit-user:${row.id}")
                 })
                 v.end(move user_row)
             }
@@ -585,19 +640,25 @@ priv fn health_scan_results(sc: str) -> str {
     std.text.join(parts, " · ")
 }
 
-priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
+priv fn health_empty(mut v: ui.View<Msg>, message: str) {
+    v.col("empty", ui.Box { pad: ui.Insets { bottom: 16.0, specified: true } }, |mut v| {
+        v.text_box("none", message, .Fill, .Fixed { pt: line_height(13.0) }, st_muted(mut v, 13.0))
+    })
+}
+
+priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let content_w = workspace_avail_w(a, v.vp().w)
     let compact = content_w < 524.0
     let h = a.data("admin_health")
     let h_err = a.issue("admin_health")
     let b_st = st_semibold(mut v)
     let m_st = st_muted(mut v)
-    let f_st = v.style(ui.Style { color: .Some(col_muted()), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
     let warn_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_warn_text()) })
+    let last_check = st_body(mut v, 12.5)
     let link_st = v.style(ui.Style {
         color: .Some(col_muted())
         hover_color: .Some(col_text())
-        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
     })
     let card_st = admin_panel(mut v, 1.0)
     let valid_h = !h.is_empty() && !wire.field(h, "folders").is_empty()
@@ -613,7 +674,7 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
 
     v.col("admin_health", ui.Box { w: .Fill, max_w: admin_width(v.vp().w), gap: 14.0 }, |mut v| {
         let heading = admin_row(mut v, "top", compact, ui.Box { align: .End, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 8.0 } })
-        admin_heading(mut v, "Server health", hdr_sub, content_w, compact)
+        admin_heading(a, mut v, "Server health", hdr_sub, content_w, compact)
         if !compact { v.space() }
         if show_refresh {
             btn_secondary_icon(mut v, "ref", "refresh", "Refresh", a.waiting("load", "admin_health"), Msg.Action { name: "refresh-health", id: "" })
@@ -637,7 +698,7 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
             return
         }
         if h.is_empty() && a.waiting("load", "admin_health") {
-            panel_skeleton(mut v, "health_skel")
+            panel_skeleton(a, mut v, "health_skel")
             return
         }
 
@@ -657,7 +718,7 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
             if watcher == "failed" || watcher == "cancelled" {
                 v.text("ww", "The last scheduled check didn’t finish. Folder status may be out of date.", warn_st)
             }
-            if folders.is_empty() { v.col("empty", ui.Box { pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 16.0 } }, |mut v| { v.text_box("none", "No folders configured.", .Fill, .Fixed { pt: 18.85 }, m_st) }) }
+            if folders.is_empty() { health_empty(mut v, "No folders configured.") }
             for i in 0..folders.len() {
                 lumen_divider(mut v, "fd_$i")
                 let f = folders[i]
@@ -677,23 +738,21 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
                 let last_chk = wire.integer(f, "lastCheckAtMs")
                 let last_seen = wire.integer(f, "lastSeenAtMs")
                 let incomplete_chk = enabled_f && avail_f == "true" && last_chk != last_ok && last_seen < last_chk
-                let folder = if compact { v.open_col_ix(i, ui.Box { pad: ui.Insets.xy(0.0, 12.0), align: .Start, gap: 8.0 }) }
-                    else { v.open_row_ix(i, ui.Box { min_h: 67.15, pad: ui.Insets.xy(0.0, 12.0), align: .Center, gap: 16.0 }) }
+                let folder = if compact { v.open_col_ix(i, ui.Box { pad: ui.Insets.xy(0.0, 13.0), align: .Start, gap: 8.0 }) }
+                    else { v.open_row_ix(i, ui.Box { pad: ui.Insets.xy(0.0, 13.0), align: .Center, gap: 16.0 }) }
                 v.col("p", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
-                    v.row("ln", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                    v.row("ln", ui.Box { gap: 9.0, align: .Center }, |mut v| {
                         v.text("l", lname, b_st)
                         status_pill(mut v, "st", slabel, tone)
                     })
-                    let max_path = if compact { content_w - 40.0 } else { content_w - 266.0 }
-                    let display = fit_ellipsis(mut v, path, max_path, ui.Font.sized(12.5, ui.FACE_MONO))
-                    v.text_box("path", display, .Fill, .Fixed { pt: 18.0 }, st_mono(mut v))
+                    v.text_box("path", path, .Fill, .Fixed { pt: line_height(12.5) }, st_mono(mut v))
                     if enabled_f && avail_f == "false" {
                         v.text("uw", folder_warning_text(reason), warn_st)
                     }
                 })
-                v.col("ht", ui.Box { w: .Hug, align: if compact { .Start } else { .End }, gap: 2.0 }, |mut v| {
-                    v.text("hl", "Last successful scheduled check", f_st)
-                    v.text("hv", if last_ok <= 0 { "None recorded" } else { relative_time_label(last_ok, as_of_ms) }, st_body(mut v))
+                v.col("ht", ui.Box { w: .Hug, align: if compact { .Start } else { .End }, gap: 3.0 }, |mut v| {
+                    v.text("hl", "Last successful scheduled check", m_st)
+                    v.text("hv", if last_ok <= 0 { "None recorded" } else { relative_time_label(last_ok, as_of_ms) }, last_check)
                     if incomplete_chk { v.text("inc", "Last check incomplete", warn_st) }
                 })
                 v.end(move folder)
@@ -727,7 +786,7 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
                     v.text("t", "View job log", link_st)
                 })
             })
-            if recent_scans.is_empty() { v.col("empty", ui.Box { pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 16.0 } }, |mut v| { v.text_box("none", "No recent scan results.", .Fill, .Fixed { pt: 18.85 }, m_st) }) }
+            if recent_scans.is_empty() { health_empty(mut v, "No recent scan results.") }
             for i in 0..recent_scans.len() {
                 lumen_divider(mut v, "sd_$i")
                 let sc = recent_scans[i]
@@ -749,20 +808,20 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
                 let mode = wire.text(sc, "mode")
                 let ts = wire.integer(sc, "finishedAtMs")
                 if ts <= 0 { ts = wire.integer(sc, "createdAtMs") }
-                v.row_ix(i, ui.Box { min_h: 67.15, pad: ui.Insets.xy(0.0, 12.0), align: .Center, gap: 16.0 }, |mut v| {
+                v.row_ix(i, ui.Box { pad: ui.Insets.xy(0.0, 13.0), align: .Center, gap: 16.0 }, |mut v| {
                     v.col("p", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
-                        v.row("lh", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                        v.row("lh", ui.Box { gap: 9.0, align: .Center }, |mut v| {
                             v.text("l", slib, b_st)
-                            v.text("o", "$orig_lbl · $mode", f_st)
+                            v.text("o", "$orig_lbl · $mode", st_muted(mut v, 12.0))
                         })
                         v.text("res", health_scan_results(sc), m_st)
                         if inc > 0 {
                             v.text("iw", "$inc ${if inc == 1 { "folder" } else { "folders" }} couldn’t be read in full. Existing items were kept.", warn_st)
                         }
                     })
-                    v.col("rt", ui.Box { w: .Hug, align: .End, gap: 4.0 }, |mut v| {
+                    v.col("rt", ui.Box { w: .Hug, align: .End, gap: 3.0 }, |mut v| {
                         status_pill(mut v, "st", pill_txt, tone)
-                        if ts > 0 { v.text("ts", relative_time_label(ts, as_of_ms), f_st) }
+                        if ts > 0 { v.text("ts", relative_time_label(ts, as_of_ms), m_st) }
                     })
                 })
             }
@@ -773,7 +832,6 @@ priv fn draw_admin_health(a: App, mut v: ui.View<Msg>) {
 priv fn draw_health_playback_card(mut v: ui.View<Msg>, card_st: ui.StyleId, sessions: [str], more_playback: bool) {
     let b_st = st_semibold(mut v)
     let m_st = st_muted(mut v)
-    let f_st = v.style(ui.Style { color: .Some(col_muted()), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
     let cnt_lbl = if more_playback { "${sessions.len()}+" } else { "${sessions.len()}" }
     v.col("play_card", ui.Box { style: card_st, w: .Fill, h: .Fill }, |mut v| {
         v.row("ph", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, gap: 9.0 }, |mut v| {
@@ -781,7 +839,7 @@ priv fn draw_health_playback_card(mut v: ui.View<Msg>, card_st: ui.StyleId, sess
             v.text("t", "Active playback", st_heading(mut v, 14.0))
             status_pill(mut v, "c", cnt_lbl, .Neutral)
         })
-        if sessions.is_empty() { v.col("empty", ui.Box { pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 16.0 } }, |mut v| { v.text_box("none", "No active playback sessions.", .Fill, .Fixed { pt: 18.85 }, m_st) }) }
+        if sessions.is_empty() { health_empty(mut v, "No active playback sessions.") }
         for i in 0..sessions.len() {
             lumen_divider(mut v, "pd_$i")
             let s = sessions[i]
@@ -792,12 +850,12 @@ priv fn draw_health_playback_card(mut v: ui.View<Msg>, card_st: ui.StyleId, sess
             if dev.is_empty() { dev = wire.text(s, "deviceName") }
             let pstate = wire.text(s, "state")
             let ptone: ui.kit.BadgeTone = if pstate == "playing" { .Ok } else { .Neutral }
-            v.row_ix(i, ui.Box { min_h: 67.15, pad: ui.Insets.xy(0.0, 12.0), align: .Center, gap: 16.0 }, |mut v| {
-                v.col("p", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+            v.row_ix(i, ui.Box { pad: ui.Insets.xy(0.0, 13.0), align: .Center, gap: 16.0 }, |mut v| {
+                v.col("p", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
                     v.text("t", wire.text(s, "title"), b_st)
-                    v.text("u", if dev.is_empty() { who } else { "$who · $dev" }, f_st)
+                    v.text("u", if dev.is_empty() { who } else { "$who · $dev" }, m_st)
                 })
-                status_pill(mut v, "st", cap_first(pstate), ptone)
+                status_pill(mut v, "st", pstate, ptone)
             })
         }
     })
@@ -806,14 +864,13 @@ priv fn draw_health_playback_card(mut v: ui.View<Msg>, card_st: ui.StyleId, sess
 priv fn draw_health_devices_card(mut v: ui.View<Msg>, card_st: ui.StyleId, devices: [str]) {
     let b_st = st_semibold(mut v)
     let m_st = st_muted(mut v)
-    let f_st = v.style(ui.Style { color: .Some(col_muted()), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
     v.col("dev_card", ui.Box { style: card_st, w: .Fill, h: .Fill }, |mut v| {
         v.row("dh", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, gap: 9.0 }, |mut v| {
             draw_icon(mut v, "ic", "monitor-smartphone", 16.0, col_muted())
             v.text("t", "Connected devices", st_heading(mut v, 14.0))
             status_pill(mut v, "c", "${devices.len()}", .Neutral)
         })
-        if devices.is_empty() { v.col("empty", ui.Box { pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 16.0 } }, |mut v| { v.text_box("none", "No devices connected.", .Fill, .Fixed { pt: 18.85 }, m_st) }) }
+        if devices.is_empty() { health_empty(mut v, "No devices connected.") }
         for i in 0..devices.len() {
             lumen_divider(mut v, "dd_$i")
             let d = devices[i]
@@ -823,10 +880,10 @@ priv fn draw_health_devices_card(mut v: ui.View<Msg>, card_st: ui.StyleId, devic
             let dev = wire.text(d, "device")
             if dev.is_empty() { dev = wire.text(d, "deviceName") }
             let plat = wire.text(d, "platform")
-            v.row_ix(i, ui.Box { min_h: 67.15, pad: ui.Insets.xy(0.0, 12.0), align: .Center, gap: 16.0 }, |mut v| {
-                v.col("p", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+            v.row_ix(i, ui.Box { pad: ui.Insets.xy(0.0, 13.0), align: .Center, gap: 16.0 }, |mut v| {
+                v.col("p", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
                     v.text("t", dev, b_st)
-                    v.text("u", if plat.is_empty() { who } else { "$who · $plat" }, f_st)
+                    v.text("u", if plat.is_empty() { who } else { "$who · $plat" }, m_st)
                 })
                 status_pill(mut v, "st", "Connected", .Ok)
             })
@@ -834,7 +891,7 @@ priv fn draw_health_devices_card(mut v: ui.View<Msg>, card_st: ui.StyleId, devic
     })
 }
 
-priv struct JobRunGroup {
+pub struct JobRunGroup {
     run_id: str
     library_name: str
     mode: str
@@ -867,13 +924,17 @@ priv fn job_error_text(job: str) -> str {
 }
 
 priv fn format_duration_ms(ms: i64) -> str {
-    if ms <= 0 { return "<1s" }
-    if ms < 1000 { return "${ms}ms" }
+    if ms < 1000 { return "<1s" }
     let secs = ms / 1000
     if secs < 60 { return "${secs}s" }
     let mins = secs / 60
-    let rem_s = secs % 60
-    "${mins}m ${rem_s}s"
+    if mins < 60 { return "${mins}m ${secs % 60}s" }
+    "${mins / 60}h ${mins % 60}m"
+}
+
+priv fn job_elapsed(started: i64, finished: i64, now: i64) -> str {
+    if started <= 0 { return "—" }
+    format_duration_ms((if finished > 0 { finished } else { now }) - started)
 }
 
 priv fn relative_time_label(ts_ms: i64, now_ms: i64) -> str {
@@ -925,7 +986,7 @@ priv fn sort_jobs_asc(mut jobs: Vec<str>) {
     }
 }
 
-priv fn group_job_runs(payload: str) -> Vec<JobRunGroup> {
+pub fn group_job_runs(payload: str) -> Vec<JobRunGroup> {
     let entries = if payload.trim().starts_with("[") {
         wire.elements(payload)
     } else {
@@ -1010,6 +1071,39 @@ priv fn group_job_runs(payload: str) -> Vec<JobRunGroup> {
     groups
 }
 
+pub fn JobRunGroup.visible(r: JobRunGroup, filter: str) -> bool {
+    match filter {
+        "all" => true
+        "active" => r.status == "running" || r.status == "queued"
+        _ => r.status == filter
+    }
+}
+
+pub struct JobTab {
+    id: str
+    label: str
+    count: u64 = 0u64
+}
+
+pub fn job_tabs(runs: [JobRunGroup], filter: str) -> Vec<JobTab> {
+    let tabs: Vec<JobTab> = []
+    for id in ["all", "active", "failed", "succeeded", "cancelled"] {
+        let count = 0u64
+        for r in runs { if r.visible(id) { count += 1u64 } }
+        if id != "cancelled" || count > 0u64 || filter == id {
+            tabs.push(JobTab { id: id.clone(), label: cap_first(id), count: count })
+        }
+    }
+    tabs
+}
+
+pub fn App.reconcile_job_filter(mut a: App) {
+    if a.expanded_runs.is_empty() { return }
+    let runs = group_job_runs(a.data("admin_jobs"))
+    let filter = a.job_filter.clone()
+    a.expanded_runs.retain(|id| runs.find_index(|r| r.run_id == id && r.visible(filter)) is .Some(_))
+}
+
 priv fn job_status_color(st: str) -> ui.Color {
     match st {
         "succeeded" => col_ok()
@@ -1019,75 +1113,46 @@ priv fn job_status_color(st: str) -> ui.Color {
     }
 }
 
-priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
+priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let content_w = workspace_avail_w(a, v.vp().w)
     let compact = content_w < 680.0
-    let table_w = if content_w < 680.0 { 680.0 } else { content_w }
-    let library_w = table_w * 0.126 - 12.0
-    let status_w = table_w * 0.158 - 12.0
-    let jobs_w = table_w * 0.109 - 12.0
-    let start_w = table_w * 0.149 - 12.0
-    let duration_w = table_w * 0.118 - 12.0
     let payload = a.data("admin_jobs")
     let j_err = a.issue("admin_jobs")
     let runs = group_job_runs(payload)
     let b_st = st_bold(mut v)
     let body_st = st_body(mut v)
     let m_st = st_muted(mut v)
-    let f_st = st_faint(mut v)
+    let muted = st_muted(mut v, 13.0)
+    let faint = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_faint()) })
+    let run_id = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(col_faint()) })
+    let detail = st_body(mut v, 12.5)
     let err_t = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_danger_text()) })
-    let fail_cnt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_danger_text()) })
-    let panel_st = v.style(ui.Style {
-        bg: .Some(col_panel())
-        border_w: 1.0
-        border: .Some(col_border())
-        radius: 12.0
-        clip_children: true
-    })
-    let thead_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(24u8, 24u8, 28u8, 1.0))
-        pad: ui.Insets.xy(16.0, 10.0)
-    })
-    let row_hov_st = v.style(ui.Style {
-        bg: .Some(ui.Color.clear())
-        hover_bg: .Some(col_row_hover())
-        pad: ui.Insets.xy(16.0, 12.0)
-    })
+    let fail_cnt_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_danger_text()) })
+    let panel_st = inset_panel(mut v)
+    let row_st = table_row(mut v)
+    let open_st = table_row(mut v, true)
 
     let n_all = runs.len()
-    let n_act = 0u64
-    let n_fail = 0u64
-    let n_ok = 0u64
-    let n_can = 0u64
+    let tabs = job_tabs(runs.view_of(), a.job_filter)
+    let labels: Vec<str> = []
+    let counts: Vec<str> = []
+    let active_ix = 0u64
+    for i in 0..tabs.len() {
+        labels.push(tabs[i].label.clone())
+        counts.push("${tabs[i].count}")
+        if tabs[i].id == a.job_filter { active_ix = i }
+    }
     let total_jobs = 0u64
-    for r in runs {
-        if r.status == "running" || r.status == "queued" { n_act += 1u64 }
-        else if r.status == "failed" { n_fail += 1u64 }
-        else if r.status == "succeeded" { n_ok += 1u64 }
-        else if r.status == "cancelled" { n_can += 1u64 }
-        total_jobs += r.jobs.len()
-    }
-    let show_can = n_can > 0u64 || a.job_filter == "cancelled"
-    let filters: Vec<str> = ["all", "active", "failed", "succeeded"]
-    let flabels: Vec<str> = ["All", "Active", "Failed", "Succeeded"]
-    let fcounts: Vec<str> = ["$n_all", "$n_act", "$n_fail", "$n_ok"]
-    if show_can {
-        filters.push("cancelled")
-        flabels.push("Cancelled")
-        fcounts.push("$n_can")
-    }
-    let active_ix = match a.job_filter {
-        "active" => 1u64, "failed" => 2u64, "succeeded" => 3u64, "cancelled" => 4u64, _ => 0u64
-    }
+    for r in runs { total_jobs += r.jobs.len() }
 
-    v.col("admin_jobs", ui.Box { gap: 18.0 }, |mut v| {
-        let heading = admin_row(mut v, "top", compact, ui.Box { align: .Center })
-        admin_heading(mut v, "Job log", "Library scans and background work on this server. Updates every few seconds.", content_w, compact)
+    v.col("admin_jobs", ui.Box { gap: 12.0 }, |mut v| {
+        let heading = admin_row(mut v, "top", compact, ui.Box { align: .End, pad: ui.Insets { bottom: 10.0, specified: true } })
+        admin_heading(a, mut v, "Job log", "Library scans and background work on this server. Updates every few seconds.", content_w, compact)
         if !compact { v.space() }
         btn_secondary_icon(mut v, "ref", "refresh", "Refresh", a.waiting("load", "admin_jobs"), Msg.Action { name: "refresh-jobs", id: "" })
         v.end(move heading)
         if payload.is_empty() && a.waiting("load", "admin_jobs") {
-            panel_skeleton(mut v, "jobs_skel")
+            panel_skeleton(a, mut v, "jobs_skel")
             return
         }
         if !j_err.is_empty() && payload.is_empty() {
@@ -1101,54 +1166,62 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
             return
         }
         let toolbar = admin_row(mut v, "toolbar", content_w < 610.0, ui.Box { align: .Center })
-        lumen_segmented_counts(mut v, "jfilter", flabels.view_of(), fcounts.view_of(), active_ix, false, |ix| {
-            Msg.Action { name: "job-filter", id: filters[ix].clone() }
+        lumen_segmented(a, mut v, "jfilter", labels.view_of(), counts.view_of(), active_ix, false, |ix| {
+            Msg.Action { name: "job-filter", id: tabs[ix].id.clone() }
         })
         if content_w >= 610.0 { v.space() }
-        v.text("sum", "$total_jobs ${if total_jobs == 1 { "job" } else { "jobs" }} across $n_all ${if n_all == 1 { "run" } else { "runs" }}", f_st)
+        v.text("sum", "$total_jobs ${if total_jobs == 1 { "job" } else { "jobs" }} across $n_all ${if n_all == 1 { "run" } else { "runs" }}", faint)
         v.end(move toolbar)
-        let vis_count = 0u64
-        for r in runs {
+        let headings: [str; 6] = ["Run", "Library", "Status", "Jobs", "Started", "Duration"]
+        let natural = table_minimums(a, mut v, headings[1u64..])
+        let visible: Vec<u64> = []
+        let body = ui.Font.sized(13.0, ui.FACE_REGULAR)
+        let small = ui.Font.sized(12.5, ui.FACE_REGULAR)
+        for i in 0..runs.len() {
+            let r = runs[i]
             let st = r.status
-            if a.job_filter == "active" && st != "running" && st != "queued" { continue }
-            if a.job_filter == "failed" && st != "failed" { continue }
-            if a.job_filter == "succeeded" && st != "succeeded" { continue }
-            if a.job_filter == "cancelled" && st != "cancelled" { continue }
-            vis_count += 1u64
+            if !r.visible(a.job_filter) { continue }
+            visible.push(i)
+            if compact { continue }
+            let lib = if r.library_name.is_empty() { "Unknown library" } else { r.library_name }
+            let count = client.count(r.jobs.len().to_i64(), "job", false)
+            let summary = if r.failed_count > 0 { "$count · ${r.failed_count} failed" } else { count }
+            let start = relative_time_label(r.started_ms, a.wall_ms)
+            let duration = job_elapsed(r.started_ms, r.finished_ms, a.wall_ms)
+            natural[0] = natural[0].max(a.measure(mut v, lib, body).min(180.0))
+            natural[1] = natural[1].max(14.0 + a.measure(mut v, status_label(st), ui.Font.sized(12.5, ui.FACE_MEDIUM)))
+            natural[2] = natural[2].max(a.measure(mut v, summary, body))
+            natural[3] = natural[3].max(a.measure(mut v, start, body))
+            natural[4] = natural[4].max(a.measure(mut v, duration, body))
+            if a.expanded_runs.contains(r.run_id) {
+                for job in r.jobs {
+                    let attempts = wire.integer(job, "attempts")
+                    let limit = wire.integer(job, "maxAttempts")
+                    natural[0] = natural[0].max(a.measure(mut v, "Attempt $attempts of $limit", small))
+                }
+            }
         }
+        let width = content_w - 2.0
+        let first = (width * 0.34 * 64.0).floor() / 64.0
+        let widths = table_widths(natural.view_of(), width - first, compact)
         v.col("runs", ui.Box { style: panel_st, w: .Fill }, |mut v| {
-            if vis_count == 0u64 {
+            if visible.is_empty() {
                 v.row("none_r", ui.Box { pad: ui.Insets.all(20.0) }, |mut v| {
                     v.text("none", "No runs match this filter.", m_st)
                 })
             } else {
                 if !compact {
-                    v.row("thead", ui.Box { style: thead_st, align: .Center, gap: 12.0 }, |mut v| {
-                        v.col("c1", ui.Box { w: .Fill }, |mut v| { v.text("h", "Run", f_st) })
-                        v.col("c2", ui.Box { w: .Fixed { pt: library_w } }, |mut v| { v.text("h", "Library", f_st) })
-                        v.col("c3", ui.Box { w: .Fixed { pt: status_w } }, |mut v| { v.text("h", "Status", f_st) })
-                        v.col("c4", ui.Box { w: .Fixed { pt: jobs_w } }, |mut v| { v.text("h", "Jobs", f_st) })
-                        v.col("c5", ui.Box { w: .Fixed { pt: start_w } }, |mut v| { v.text("h", "Started", f_st) })
-                        v.col("c6", ui.Box { w: .Fixed { pt: duration_w } }, |mut v| { v.text("h", "Duration", f_st) })
-                    })
+                    table_header(mut v, headings, [.Fixed { pt: first - 32.0 }, widths[0], widths[1], widths[2], widths[3], widths[4]])
                 }
-                for i in 0..runs.len() {
+                for i in visible {
                     let run = runs[i]
                     let rid = run.run_id
                     let st = run.status
-                    if a.job_filter == "active" && st != "running" && st != "queued" { continue }
-                    if a.job_filter == "failed" && st != "failed" { continue }
-                    if a.job_filter == "succeeded" && st != "succeeded" { continue }
-                    if a.job_filter == "cancelled" && st != "cancelled" { continue }
                     let expanded = a.expanded_runs.contains(rid)
                     let st_col = job_status_color(st)
                     let dot_st = v.style(ui.Style { bg: .Some(st_col), corners: .Circle })
                     let st_txt_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(st_col) })
-                    let dur_txt = if st == "running" || st == "queued" {
-                        "Running"
-                    } else if run.finished_ms > 0 && run.started_ms > 0 {
-                        format_duration_ms(run.finished_ms - run.started_ms)
-                    } else { "—" }
+                    let dur_txt = job_elapsed(run.started_ms, run.finished_ms, a.wall_ms)
                     let lib_n = if run.library_name.is_empty() { "Unknown library" } else { run.library_name }
                     let first_err = ""
                     for jb in run.jobs {
@@ -1157,40 +1230,36 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
                     }
                     lumen_divider(mut v, "rd_$i")
                     v.col_ix(i, ui.Box { w: .Fill }, |mut v| {
-                        let run_row = admin_row(mut v, "row", compact, ui.Box { style: row_hov_st, align: .Center, gap: 12.0 })
+                        let run_row = admin_row(mut v, "row", compact, ui.Box { style: if expanded { open_st } else { row_st }, align: .Center, gap: 32.0 })
                         v.on_click(Msg.Action { name: "toggle-run", id: rid.clone() })
                         v.col("c1", ui.Box { w: .Fill, gap: 4.0 }, |mut v| {
-                            v.row("nm", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
-                                draw_icon(mut v, "chev", if expanded { "chevron-down" } else { "chevron-right" }, 14.0, col_faint())
+                            v.row("nm", ui.Box { align: .End, gap: 8.0 }, |mut v| {
+                                draw_icon(mut v, "chev", if expanded { "chevron-down" } else { "chevron-right" }, 15.0, col_faint())
                                 v.text("t", scan_mode_label(run.mode), b_st)
-                                v.text("s", if rid.len() > 8 { rid[0..8].clone() } else { rid.clone() }, st_mono(mut v))
+                                v.text("s", if rid.len() > 8 { rid[0..8].clone() } else { rid.clone() }, run_id)
                             })
                             if !expanded && !first_err.is_empty() {
-                                v.row("ep", ui.Box { pad: ui.Insets { left: 22.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
+                                v.row("ep", ui.Box { pad: ui.Insets { left: 23.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
                                     v.text("e", first_err, err_t)
                                 })
                             }
                         })
-                        v.col("c2", ui.Box { w: .Fixed { pt: library_w } }, |mut v| { v.text("l", lib_n, body_st) })
-                        v.row("c3", ui.Box { w: .Fixed { pt: status_w }, gap: 6.0, align: .Center }, |mut v| {
+                        v.text_box("c2", lib_n, widths[0], .Fixed { pt: line_height(13.0) }, body_st)
+                        v.row("c3", ui.Box { w: widths[1], h: .Fixed { pt: line_height(13.5) }, gap: 7.0, align: .Center, pad: ui.Insets { top: line_height(13.5) - line_height(12.5), specified: true } }, |mut v| {
                             v.rect("d", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
                             v.text("s", status_label(st), st_txt_st)
                         })
-                        v.row("c4", ui.Box { w: .Fixed { pt: jobs_w }, align: .Center, gap: 0.0 }, |mut v| {
-                            v.text("cnt", "${run.jobs.len()} ${if run.jobs.len() == 1 { "job" } else { "jobs" }}", m_st)
+                        v.row("c4", ui.Box { w: widths[2], align: .Center }, |mut v| {
+                            v.text("cnt", client.count(run.jobs.len().to_i64(), "job", false), body_st)
                             if run.failed_count > 0u64 {
                                 v.text("fc", " · ${run.failed_count} failed", fail_cnt_st)
                             }
                         })
-                        v.col("c5", ui.Box { w: .Fixed { pt: start_w } }, |mut v| {
-                            v.text("st_t", relative_time_label(run.started_ms, a.wall_ms), m_st)
-                        })
-                        v.col("c6", ui.Box { w: .Fixed { pt: duration_w } }, |mut v| {
-                            v.text("dur", dur_txt, m_st)
-                        })
+                        v.text_box("c5", relative_time_label(run.started_ms, a.wall_ms), widths[3], .Fixed { pt: line_height(13.0) }, muted)
+                        v.text_box("c6", dur_txt, widths[4], .Fixed { pt: line_height(13.0) }, muted)
                         v.end(move run_row)
                         if expanded {
-                            let sub_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(15u8, 15u8, 18u8, 1.0)), pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0, bottom: 8.0, specified: true } })
+                            let sub_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(17u8, 17u8, 19u8, 1.0)), pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0, bottom: 8.0, specified: true } })
                             for j in 0..run.jobs.len() {
                                 let job = run.jobs[j]
                                 let jst = wire.text(job, "status")
@@ -1201,35 +1270,36 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) {
                                 let max_att = wire.integer(job, "maxAttempts")
                                 let jst_ms = wire.integer(job, "startedAtMs")
                                 let jfin_ms = wire.integer(job, "finishedAtMs")
-                                let jdur_txt = if jfin_ms > 0 && jst_ms > 0 { format_duration_ms(jfin_ms - jst_ms) } else { "—" }
+                                let jdur_txt = job_elapsed(jst_ms, jfin_ms, a.wall_ms)
                                 let jst_col = job_status_color(jst)
                                 let jdot_st = v.style(ui.Style { bg: .Some(jst_col), corners: .Circle })
-                                let jst_t = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(jst_col) })
+                                let jst_t = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(jst_col) })
                                 let start_lbl = if jst_ms > 0 {
                                     relative_time_label(jst_ms, a.wall_ms)
                                 } else if jst == "queued" {
                                     "Waiting"
                                 } else { "—" }
+                                lumen_divider(mut v, "jd_$j")
                                 let job_row = if compact { v.open_col_at("job", j, ui.Box { style: sub_st, gap: 6.0, align: .Start }) }
-                                    else { v.open_row_at("job", j, ui.Box { style: sub_st, gap: 12.0, align: .Center }) }
-                                v.col("jc1", ui.Box { w: .Fill, pad: ui.Insets { left: 22.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }, gap: 2.0 }, |mut v| {
-                                    v.text("op", job_op_label(op), b_st)
+                                    else { v.open_row_at("job", j, ui.Box { style: sub_st, gap: 32.0, align: .Center }) }
+                                v.col("jc1", ui.Box { w: .Fill, pad: ui.Insets { left: 23.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }, gap: 2.0 }, |mut v| {
+                                    v.text("op", job_op_label(op), detail)
                                     if !err.is_empty() { v.text("er", err, err_t) }
                                 })
-                                v.col("jc2", ui.Box { w: .Fixed { pt: library_w } }, |mut v| {
+                                v.col("jc2", ui.Box { w: widths[0] }, |mut v| {
                                     let att_txt = if max_att > 0 { "Attempt $attempts of $max_att" } else { "—" }
                                     v.text("att", att_txt, m_st)
                                 })
-                                v.row("jc3", ui.Box { w: .Fixed { pt: status_w }, gap: 6.0, align: .Center }, |mut v| {
-                                    v.rect("jd", ui.Box { style: jdot_st, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                                v.row("jc3", ui.Box { w: widths[1], gap: 7.0, align: .Center, pad: ui.Insets { top: 20.0 - line_height(13.5), specified: true } }, |mut v| {
+                                    v.rect("jd", ui.Box { style: jdot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
                                     v.text("st", status_label(jst), jst_t)
                                 })
-                                if !compact { v.col("jc4", ui.Box { w: .Fixed { pt: jobs_w } }, |mut _v| {}) }
-                                v.col("jc5", ui.Box { w: .Fixed { pt: start_w } }, |mut v| {
+                                if !compact { v.col("jc4", ui.Box { w: widths[2] }, |mut _v| {}) }
+                                v.col("jc5", ui.Box { w: widths[3] }, |mut v| {
                                     v.text("js", start_lbl, m_st)
                                 })
-                                v.col("jc6", ui.Box { w: .Fixed { pt: duration_w } }, |mut v| {
-                                    v.text("jdur", jdur_txt, f_st)
+                                v.col("jc6", ui.Box { w: widths[4] }, |mut v| {
+                                    v.text("jdur", jdur_txt, m_st)
                                 })
                                 v.end(move job_row)
                             }
@@ -1265,7 +1335,7 @@ priv fn dir_summary(dir_json: str) -> str {
     if parts.is_empty() { "Empty" } else { std.text.join(parts, " · ") }
 }
 
-pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) {
+pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let m_st = st_muted(mut v)
     let f_st = st_faint(mut v)
     let warn_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_warn_text()) })
@@ -1435,9 +1505,9 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) {
             let kix: Option<u64> = match le.kind { "shows" => .Some(1u64), "music" => .Some(2u64), _ => .Some(0u64) }
             v.col("lk_c", ui.Box { gap: 6.0 }, |mut v| {
                 v.text("l", "Media type", st_label(mut v))
-                lumen_select_opts(mut v, "lkind", "Media type", klabels, kix, a.choice_open == "lib_kind",
+                lumen_select_opts(a, mut v, "lkind", "Media type", klabels, kix,
                     SelectOpts { bg: .Some(col_dialog_field()) }, "lib_kind",
-                    |ix| Msg.SelectChoice { name: "lib_kind", value: kinds[ix].clone() })
+                    |ix| kinds[ix].clone())
             })
             if !is_new {
                 lumen_switch(mut v, "len", "Enabled", "Disabled libraries are hidden from everyone and skipped by scans.", le.enabled, Msg.ToggleField("lib_enabled"))
@@ -1510,9 +1580,9 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) {
             let rix: Option<u64> = if ue.role == "admin" { .Some(1u64) } else { .Some(0u64) }
             v.col("ur_c", ui.Box { gap: 6.0 }, |mut v| {
                 v.text_box("l", "Role", .Fill, .Fixed { pt: 18.125 }, st_label(mut v))
-                lumen_select_opts(mut v, "u_role", "Role", rlabels, rix, a.choice_open == "user_role",
+                lumen_select_opts(a, mut v, "u_role", "Role", rlabels, rix,
                     SelectOpts { bg: .Some(col_dialog_field()) }, "user_role",
-                    |ix| Msg.SelectChoice { name: "user_role", value: roles[ix].clone() })
+                    |ix| roles[ix].clone())
             })
             if ue.role == "admin" {
                 v.col("adm_la", ui.Box { gap: 6.0 }, |mut v| {
@@ -1525,9 +1595,9 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) {
                 let six: Option<u64> = if ue.scope == "selected" { .Some(1u64) } else { .Some(0u64) }
                 v.col("us_c", ui.Box { gap: 6.0 }, |mut v| {
                     v.text_box("l", "Library access", .Fill, .Fixed { pt: 18.125 }, st_label(mut v))
-                    lumen_select_opts(mut v, "u_scope", "Library access", slabels, six, a.choice_open == "user_scope",
+                    lumen_select_opts(a, mut v, "u_scope", "Library access", slabels, six,
                         SelectOpts { bg: .Some(col_dialog_field()) }, "user_scope",
-                        |ix| Msg.SelectChoice { name: "user_scope", value: scopes[ix].clone() })
+                        |ix| scopes[ix].clone())
                 })
                 if ue.scope == "all" {
                     v.text_box("all_d", "Includes libraries added later.", .Fill, .Fixed { pt: 17.4 }, st_faint_reg(mut v))
@@ -1783,6 +1853,7 @@ pub fn handle_admin_action(mut a: App, name: str, id: str) -> bool {
         }
         "job-filter" => {
             a.job_filter = id.clone()
+            a.reconcile_job_filter()
             true
         }
         "toggle-run" => {

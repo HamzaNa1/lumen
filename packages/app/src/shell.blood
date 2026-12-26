@@ -3,35 +3,33 @@ namespace app
 priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str, path: str, shortcut: str) {
     let active = a.path == path
     let nid = ui.Id.child(v.scope_id(), key)
-    let hov = v.hover_within(nid)
+    let hover = ease(mut v, "hover_$key", v.hover_within(nid))
     let st = v.style(ui.Style {
-        bg: .Some(if active { col_active() } else { ui.Color.clear() })
-        hover_bg: .Some(if active { col_active() } else { col_hover() })
-        pressed_bg: .Some(if active { col_active() } else { col_hover() })
+        bg: .Some(if active { col_active() } else { col_hover().with_alpha(hover) })
         radius: 7.0
         pad: ui.Insets.xy(10.0, 0.0)
     })
     let t_st = v.style(ui.Style {
-        color: .Some(if active || hov { col_text() } else { col_muted() })
+        color: .Some(if active { col_text() } else { col_muted().mix_srgb(col_text(), hover) })
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
     })
     let kbd_wrap = v.style(ui.Style {
         border_w: 1.0
         border: .Some(col_border())
         radius: 4.0
-        pad: ui.Insets.xy(5.0, 1.0)
+        pad: ui.Insets { left: 5.0, right: 5.0, top: 2.0, specified: true }
     })
     let kbd_txt = v.style(ui.Style {
         color: .Some(col_faint())
-        font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center)
+        font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
     })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }, |mut v| {
         v.on_click(Msg.Nav(path.clone()))
         v.describe(0u8, "nav:$path")
-        draw_icon_w(mut v, "ic", icon, 16.0, 1.85, if active || hov { col_text() } else { col_faint() })
-        v.text_box("lbl", label, .Fill, .Hug, t_st)
+        draw_icon_w(mut v, "ic", icon, 16.0, 1.85, if active { col_text() } else { col_faint().mix_srgb(col_text(), hover) })
+        v.text_box("lbl", label, .Fill, .Fixed { pt: line_height(13.0) }, t_st)
         if !shortcut.is_empty() {
-            v.row("kbd", ui.Box { style: kbd_wrap, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }, |mut v| {
+            v.row("kbd", ui.Box { style: kbd_wrap, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 19.0 }, align: .Center, justify: .Center }, |mut v| {
                 v.text_box("s", shortcut, .Fill, .Hug, kbd_txt)
             })
         }
@@ -161,15 +159,14 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool, side_w:
         if a.has("watchGroups") || a.offline {
             let active_wg = in_watch_group(a)
             let wg_id = ui.Id.child(v.scope_id(), "wg_btn")
-            let wg_hov = a.menu == "groups" || v.hover_within(wg_id)
+            let wg_hov = ease(mut v, "group_hover", a.menu == "groups" || v.hover_within(wg_id))
             let wg_st = v.style(ui.Style {
-                bg: .Some(if a.menu == "groups" { col_hover() } else { ui.Color.clear() })
-                hover_bg: .Some(col_hover())
+                bg: .Some(col_hover().with_alpha(wg_hov))
                 radius: 7.0
                 pad: if active_wg { ui.Insets.xy(10.0, 6.0) } else { ui.Insets.xy(10.0, 0.0) }
             })
             let wg_t = v.style(ui.Style {
-                color: .Some(if active_wg || wg_hov { col_text() } else { col_muted() })
+                color: .Some(if active_wg { col_text() } else { col_muted().mix_srgb(col_text(), wg_hov) })
                 font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
             })
             let cnt_t = v.style(ui.Style {
@@ -182,7 +179,7 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool, side_w:
             v.row("wg_btn", ui.Box { style: wg_st, w: .Fill, h: wg_h, align: .Center, gap: 10.0 }, |mut v| {
                 v.on_click(Msg.OpenMenu { name: "groups", id: "" })
                 v.describe(0u8, "groups")
-                draw_icon_w(mut v, "ic", "users", 16.0, 1.85, if active_wg { col_accent() } else if wg_hov { col_text() } else { col_faint() })
+                draw_icon_w(mut v, "ic", "users", 16.0, 1.85, if active_wg { col_accent() } else { col_faint().mix_srgb(col_text(), wg_hov) })
                 v.col("txt", ui.Box { w: .Fill }, |mut v| {
                     let label = if active_wg && !gname.is_empty() {
                         fit_ellipsis(mut v, gname, side_w - 94.0, ui.Font.sized(13.0, ui.FACE_MEDIUM))
@@ -199,9 +196,10 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool, side_w:
             })
         }
 
+        let account_hot = a.menu == "account" || v.hover_within(v.scope_id().child("account_btn"))
+        let account_hover = ease(mut v, "account_hover", account_hot)
         let acct_st = v.style(ui.Style {
-            bg: .Some(if a.menu == "account" { col_hover() } else { ui.Color.clear() })
-            hover_bg: .Some(col_hover())
+            bg: .Some(col_hover().with_alpha(account_hover))
             radius: 9.0
             pad: ui.Insets.xy(8.0, 7.0)
         })
@@ -221,6 +219,7 @@ priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool, side_w:
 pub fn draw_global_toasts(a: App, mut v: ui.View<Msg>) {
     let offline_error = a.offline && !a.error.is_empty()
     if !offline_error && !a.stale && a.undo_item_id.is_empty() && a.failed_visibility_id.is_empty() { return }
+    let toast_motion = v.style(panel_motion(0.18, false, 6.0))
     let toast_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -233,7 +232,7 @@ pub fn draw_global_toasts(a: App, mut v: ui.View<Msg>) {
         shadow_dy: 16.0
         shadow_alpha: 0.50
     })
-    v.col("toasts", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(20.0), gap: 8.0 }, |mut v| {
+    v.col("toasts", ui.Box { style: toast_motion, w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(20.0), gap: 8.0 }, |mut v| {
         if offline_error {
             v.row("offline_error", ui.Box { style: toast_st, w: .Hug, max_w: 420.0, align: .Center, gap: 10.0 }, |mut v| {
                 draw_icon(mut v, "ic", "alert", 17.0, col_warn_text())
@@ -286,6 +285,7 @@ pub fn max_scroll(win: ui.Scene<Msg>, id: ui.Id) -> f32 {
     0.0
 }
 
+@derive(Copy)
 pub struct Scrollbar {
     key: u64 = 0u64
     most: f32 = 0.0
@@ -296,7 +296,7 @@ pub struct Scrollbar {
 
 priv fn Scrollbar.thumb(bar: Scrollbar, height: f32) -> f32 {
     let h = height * height / (height + bar.most)
-    if h < 22.0 { 22.0 } else { h }
+    h.max(32.0).min(height)
 }
 
 pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
@@ -316,8 +316,8 @@ pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
 }
 
 pub fn sync_scrollbar(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
-    if a.phase != "ready" || a.playing() { return false }
-    let id = a.content_id()
+    if a.phase != "ready" || (a.playing() && !a.player.info_open) { return false }
+    let id = if a.playing() { playback_info_id() } else { a.content_id() }
     let most = max_scroll(scene, id)
     if a.scrollbar.target is .Some(target) && a.scrollbar.key == id.bits {
         let _ = scene.eph.scroll_by(id, target - scene.scroll_of(id), most, scene.now_ns)
@@ -335,17 +335,16 @@ priv fn scrollbar_width(a: App) -> f32 {
     if a.desktop && a.scrollbar.most > 0.0 { 8.0 } else { 0.0 }
 }
 
-priv fn draw_scrollbar(a: App, mut v: ui.View<Msg>) {
-    let width = scrollbar_width(a)
-    if width == 0.0 { return }
+pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, over: bool) {
     let bar = a.scrollbar
-    let height = v.height()
+    if bar.most <= 0.0 || height <= 0.0 { return }
+    let width = 8.0f32
     let h = bar.thumb(height)
     let y = (height - h) * ui.clamp01(bar.offset / bar.most)
     let hover = v.hover_within(v.scope_id().child("page_scrollbar"))
-    let shade: u8 = if hover { 90u8 } else { 61u8 }
-    let ink = v.style(ui.Style { bg: .Some(ui.Color.srgb(shade, shade, shade, 1.0)), corners: .Capsule })
-    let hit = v.style(ui.Style { color: .Some(ui.Color.clear()) })
+    let coverage: f32 = if hover { 0.32 } else if over { 0.20 } else { 0.10 }
+    let ink = v.style(ui.Style { overlay: a.playing(), bg: .Some(overlay_white(a.desktop, coverage)), corners: .Capsule })
+    let hit = v.style(ui.Style { overlay: a.playing(), bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()) })
     v.stack("page_scrollbar", ui.Box { w: .Fixed { pt: width }, h: .Fill }, |mut v| {
         v.button_box("track", "Scroll page", .Fill, .Fill, hit, Msg.Noop)
         v.on_drag(|ev| .Some(Msg.DragPage(ev)))
@@ -366,11 +365,10 @@ pub fn workspace_avail_w(a: App, vp_w: f32) -> f32 {
 }
 
 pub fn App.content_key(a: App) -> str {
-    if a.section == "library" { return "listing:${a.listing_key}" }
     "page:${a.path}"
 }
 
-pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
+pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let vp_w = v.width()
     let sidebar = sidebar_width(a.desktop, vp_w)
     let narrow = sidebar == 0.0
@@ -446,13 +444,17 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                     info_banner(mut v, "global_note", a.note)
                     draw_active_page(a, mut v)
                 })
-                draw_scrollbar(a, mut v)
+                if scrollbar_width(a) > 0.0 {
+                    let over = v.hover_within(a.content_id())
+                    let height = v.height()
+                    draw_scrollbar(a, mut v, height, over)
+                }
             })
         })
 
         // Mobile slide-over navigation drawer
         if narrow && a.navigation_open {
-            let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim(a.desktop)) })
+            let scrim = dialog_backdrop(mut v, a.desktop)
             v.stack("mobile_nav", ui.Box { style: scrim, w: .Fill, h: .Fill }, |mut v| {
                 v.rect("back", ui.Box { w: .Fill, h: .Fill })
                 v.on_click(Msg.ToggleMobileNav(false))
@@ -468,18 +470,7 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
         // Account popover overlay (anchored above sidebar footer with click-outside dismiss)
         if a.menu == "account" {
             let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
-            let menu_st = v.style(ui.Style {
-                overlay: true
-                blocks_input: true
-                bg: .Some(col_raised())
-                border_w: 1.0
-                border: .Some(col_border_strong())
-                radius: 10.0
-                pad: ui.Insets.xy(0.0, 5.0)
-                shadow_blur: 40.0
-                shadow_dy: 16.0
-                shadow_alpha: 0.50
-            })
+            let menu_st = menu_style(mut v, ui.Insets.xy(1.0, 6.0))
             let item_st = v.style(ui.Style {
                 bg: .Some(ui.Color.clear())
                 hover_bg: .Some(col_active_raised())
@@ -497,7 +488,8 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
             let faint_t = st_faint(mut v)
             let small_t = v.style(ui.Style { color: .Some(col_faint()), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
             let menu_w: f32 = 232.0
-            v.stack("acct_overlay", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            let motion = v.style(panel_motion())
+            v.stack("acct_overlay", ui.Box { style: motion, w: .Fill, h: .Fill }, |mut v| {
                 v.rect("acct_back", ui.Box { style: back_st, w: .Fill, h: .Fill })
                 v.on_click(Msg.CloseMenu)
                 v.decorative()
@@ -508,12 +500,12 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                     justify: .End
                     pad: ui.Insets { left: 10.0, bottom: 66.0, top: 0.0, right: 0.0, specified: true }
                 }, |mut v| {
-                    v.col("acct_menu", ui.Box { style: menu_st, w: .Fixed { pt: menu_w }, gap: 1.0 }, |mut v| {
+                    v.col("acct_menu", ui.Box { style: menu_st, w: .Fixed { pt: menu_w } }, |mut v| {
                         if a.desktop {
                             let accounts = wire.elements(wire.field(a.saved, "accounts"))
-                            v.col("srv_grp", ui.Box { pad: ui.Insets.xy(5.0, 0.0), gap: 1.0 }, |mut v| {
+                            v.col("srv_grp", ui.Box { pad: ui.Insets.xy(5.0, 0.0) }, |mut v| {
                                 v.row("srv_lbl", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 6.0, bottom: 4.0, specified: true } }, |mut v| {
-                                    v.text("h", "Servers", faint_t)
+                                    v.text_box("h", "Servers", .Fill, .Fixed { pt: line_height(11.5) }, faint_t)
                                 })
                                 for i in 0..accounts.len() {
                                     let acct = accounts[i]
@@ -529,9 +521,9 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                                             v.on_click(Msg.Action { name: "activate-account", id: cid })
                                         }
                                         draw_icon(mut v, "ic", "server", 15.0, col_faint())
-                                        v.col("info", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
-                                            v.text("n", sname, body_t)
-                                            v.text("s", "$uname · ${server_host(orig)}", small_t)
+                                        v.col("info", ui.Box { w: .Fill }, |mut v| {
+                                            v.text_box("n", sname, .Fill, .Fixed { pt: line_height(13.0) }, body_t)
+                                            v.text_box("s", "$uname · ${server_host(orig)}", .Fill, .Fixed { pt: line_height(11.5) }, small_t)
                                         })
                                         if is_cur {
                                             draw_icon(mut v, "chk", "check", 15.0, col_muted())
@@ -541,25 +533,25 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
                                 v.row("add", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
                                     v.on_click(Msg.Action { name: "add-server", id: "" })
                                     draw_icon(mut v, "ic", "plus", 15.0, col_faint())
-                                    v.text_box("t", "Add server…", .Fill, .Hug, body_t)
+                                    v.text_box("t", "Add server…", .Fill, .Fixed { pt: line_height(13.0) }, body_t)
                                 })
                             })
                             v.col("d1_w", ui.Box { pad: ui.Insets.xy(0.0, 5.0) }, |mut v| {
                                 lumen_divider(mut v, "d1")
                             })
                         }
-                        v.col("act_grp", ui.Box { pad: ui.Insets.xy(5.0, 0.0), gap: 1.0 }, |mut v| {
+                        v.col("act_grp", ui.Box { pad: ui.Insets.xy(5.0, 0.0) }, |mut v| {
                             v.row("cfg", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
                                 v.on_click(Msg.Action { name: "open-settings", id: "" })
                                 v.describe(0u8, "open-settings")
                                 draw_icon(mut v, "ic", "settings", 15.0, col_faint())
-                                v.text_box("t", "Settings", .Fill, .Hug, body_t)
+                                v.text_box("t", "Settings", .Fill, .Fixed { pt: line_height(13.0) }, body_t)
                             })
                             v.row("out", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
                                 v.on_click(Msg.Action { name: "sign-out", id: "" })
                                 v.describe(0u8, "sign-out")
                                 draw_icon(mut v, "ic", "logout", 15.0, col_danger_text())
-                                v.text_box("t", "Sign out of ${a.server_name()}…", .Fill, .Hug, danger_t)
+                                v.text_box("t", "Sign out of ${a.server_name()}…", .Fill, .Fixed { pt: line_height(13.0) }, danger_t)
                             })
                         })
                     })
@@ -570,7 +562,8 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
         // Watch group popover overlay (anchored ABOVE sidebar watch button)
         if a.menu == "groups" {
             let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
-            v.stack("wg_overlay", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            let motion = v.style(panel_motion())
+            v.stack("wg_overlay", ui.Box { style: motion, w: .Fill, h: .Fill }, |mut v| {
                 v.rect("wg_back", ui.Box { style: back_st, w: .Fill, h: .Fill })
                 v.on_click(Msg.CloseMenu)
                 v.decorative()
@@ -591,7 +584,7 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
     })
 }
 
-priv fn draw_active_page(a: App, mut v: ui.View<Msg>) {
+priv fn draw_active_page(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     if a.path == "/downloads" { draw_downloads_page(a, mut v); return }
     if admin_route(a) { draw_admin_page(a, mut v); return }
     if detail_route(a) { draw_details(a, mut v); return }

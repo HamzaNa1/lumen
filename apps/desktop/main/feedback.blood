@@ -1,0 +1,204 @@
+namespace desktop
+
+priv struct Caret {
+    blink: ui.FieldBlink = ui.FieldBlink { period_ns: 500_000_000u64 }
+    active: bool = true
+    field: ui.Id = ui.Id.none()
+}
+
+priv fn Caret.tick(mut c: Caret, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent]) needs { std.sys.Clock } {
+    let id = scene.focused()
+    let was_active = c.active
+    let wake = id != c.field
+    c.field = id
+    for event in events {
+        let k = event.kind
+        if k == ui.engine.EV_BLUR { c.active = false }
+        if k == ui.engine.EV_FOCUS { c.active = true }
+        if k == ui.engine.EV_DOWN || k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT ||
+            k == ui.engine.EV_COMMIT || k == ui.engine.EV_FOCUS { wake = true }
+    }
+    let ime = scene.slab.shown.ime_cursor
+    let was_visible = c.blink.visible
+    if wake || !c.active || id.is_none() || ime.active == 0u32 || ime.sel_start != ime.sel_end {
+        c.blink.wake()
+    } else {
+        let _ = c.blink.tick(std.sys.Clock.now())
+    }
+    if was_active != c.active || was_visible != c.blink.visible { scene.pending = scene.pending.join(.Paint) }
+}
+
+priv fn Caret.paint(c: Caret, scene: ui.Scene<app.Msg>, mut fb: ui.engine.FrameBuffers) {
+    let ime = scene.slab.shown.ime_cursor
+    // Composition adds clause and underline marks which belong to the platform editor.
+    if ime.active == 0u32 || scene.eph.preedit is .Some(_) { return }
+    let selected = ime.sel_start != ime.sel_end
+    let node = scene.slab.v.decl.find(c.field) ?? { return }
+    let bg = scene.slab.shown.style[node.to_u64()].bg ?? app.col_control()
+    for i in 0..fb.quads.len() {
+        let q = fb.quads[i]
+        if (q.flags & ui.engine.QUAD_FIELD_MARK) == 0u32 { continue }
+        let rect = std.simd.f32x4.to_array(q.rect)
+        if rect[0] == ime.x && rect[2] == ime.w {
+            let w = if c.active && c.blink.visible && !selected { 1.0 } else { 0.0 }
+            fb.quads[i].rect = std.simd.f32x4.from_array([rect[0], rect[1], w, rect[3]])
+        } else if selected {
+            let ink = bg.mix_srgb(app.col_accent(), 0.3)
+            fb.quads[i].fill = std.simd.f16x4.from_array([ink.r.to_f16(), ink.g.to_f16(), ink.b.to_f16(), ink.a.to_f16()])
+        }
+    }
+}
+
+priv fn child_named(d: ui.engine.Decl, id: ui.Id, key: str, parent: bool = false) -> bool {
+    let i = (d.find(id) ?? { return false }).to_u64()
+    if parent { i = d.parent[i].to_u64() }
+    if i >= d.len() { return false }
+    let p = d.parent[i].to_u64()
+    p < i && d.id[p].child(key) == d.id[i]
+}
+
+priv fn pointer_cursor(scene: ui.Scene<app.Msg>) -> ui.PointerCursor {
+    if scene.hovered() == app.video_surface_id() { return .Default }
+    let pick = scene.control(scene.hovered()) ?? { return .Default }
+    if pick.target.action == ui.engine.Action.Field.to_u32() { return .Text }
+    if pick.target.action == ui.engine.Action.Press.to_u32() && !child_named(scene.slab.v.decl, scene.hovered(), "popup", true) { return .Pointer }
+    .Default
+}
+
+@derive(Copy)
+priv struct FieldRing {
+    id: ui.Id = ui.Id.none()
+    amount: ui.motion.Track = ui.motion.Track.rest(0.0)
+}
+
+priv fn field_surface(scene: ui.Scene<app.Msg>, node: u64) -> ui.Color {
+    let i = node
+    loop {
+        let parent = scene.slab.v.decl.parent[i].to_u64()
+        if parent >= i { return app.col_bg() }
+        if scene.slab.shown.style[parent].bg is .Some(bg) {
+            if bg.a >= 1.0 { return bg }
+        }
+        i = parent
+    }
+}
+
+priv fn FieldRing.paint(r: FieldRing, scene: ui.Scene<app.Msg>, mut fb: ui.engine.FrameBuffers, now: u64) {
+    if r.id.is_none() { return }
+    let amount = ui.clamp01(r.amount.sample(now).x)
+    if amount <= 0.0 { return }
+    let rect = scene.rect_of(r.id) ?? { return }
+    let i = (scene.slab.v.decl.find(r.id) ?? { return }).to_u64()
+    let style = scene.slab.shown.style[i]
+    let bg = style.bg ?? app.col_panel()
+    let surface = field_surface(scene, i)
+    let clip = scene.slab.shown.clip[i]
+    let alpha = scene.slab.shown.alpha[i]
+    let border = style.border ?? app.col_border_control()
+    let ink = if border == app.col_danger() { border } else { bg.mix_srgb(app.col_accent(), 0.55) }
+    let halo = ui.engine.quad(rect.inset(-3.0), clip, ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY,
+        style.radius + 3.0, 3.0, ui.Color.clear(), surface.mix_srgb(app.col_accent(), 0.12), 0.0, 0.0, 0.0, amount * alpha)
+    let line = ui.engine.quad(rect, clip, ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY,
+        style.radius, 1.0, ui.Color.clear(), border.mix_srgb(ink, amount), 0.0, 0.0, 0.0, alpha)
+    if style.radii is .Some(c) {
+        halo = halo.with_radii(c.tl + 3.0, c.tr + 3.0, c.br + 3.0, c.bl + 3.0)
+        line = line.with_radii(c.tl, c.tr, c.br, c.bl)
+    }
+    fb.quads.push(halo)
+    fb.quads.push(line)
+}
+
+// The GPU blends coverage in linear light. Split the stroke into a solid core
+// and a faint outer edge so diagonals keep the same weight as straight lines.
+priv fn smooth_strokes(mut strokes: Vec<ui.engine.StrokeInst>, scale: f32) {
+    if scale <= 0.0 { return }
+    let count = strokes.len()
+    for i in 0..count {
+        let edge = strokes[i]
+        let c = std.simd.f16x4.to_array(edge.ink)
+        let alpha = c[3].to_f32()
+        if alpha <= 0.0 || c[1].to_f32() < 0.1 * alpha { continue }
+        let w = std.simd.f32x4.to_array(edge.end_w)
+        let radius = w[2]
+        let strength: f32 = if c[1].to_f32() < 0.6 * alpha { 0.25 } else { 0.16 }
+        let core = (1.0 - strength) / (1.0 - strength * alpha)
+        strokes[i].end_w = std.simd.f32x4.from_array([w[0], w[1], (radius - 0.25 / scale).max(radius * 0.5), w[3]])
+        if alpha < 1.0 { strokes[i].ink = scale_ink(c, core) }
+        edge.end_w = std.simd.f32x4.from_array([w[0], w[1], radius + 0.075 / scale, w[3]])
+        edge.ink = scale_ink(c, strength)
+        strokes.push(edge)
+    }
+}
+
+priv fn scale_ink(c: [f16; 4], opacity: f32) -> simd<f16, 4> {
+    std.simd.f16x4.from_array([
+        (c[0].to_f32() * opacity).to_f16(), (c[1].to_f32() * opacity).to_f16(),
+        (c[2].to_f32() * opacity).to_f16(), (c[3].to_f32() * opacity).to_f16()
+    ])
+}
+
+struct InputFeedback {
+    subpixels: f32
+    caret: Caret = Caret {}
+    cursor: ui.PointerCursor = .Default
+    current: FieldRing = FieldRing {}
+    previous: FieldRing = FieldRing {}
+}
+
+fn InputFeedback.tick(mut f: InputFeedback, mut a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent])
+    needs { std.sys.Clock } {
+    f.caret.tick(mut scene, events)
+    let focus = if scene.focus_visible() { scene.focused() } else { ui.Id.none() }
+    if focus != a.keyboard_focus {
+        a.keyboard_focus = focus
+        scene.invalidate()
+    }
+}
+
+fn InputFeedback.prepare(mut f: InputFeedback, a: app.App, mut scene: ui.Scene<app.Msg>, mut win: ui.Window)
+    needs { ui.WindowHost, std.sys.Clock } {
+    a.images.crop(mut win.core.fb.images)
+    align_text(mut win, scene.slab.v.decl.bytes.view_of(), a.playing(), f.subpixels)
+    app.align_icons(mut win.core.fb.strokes, win.core.fb.clips, win.ui_scale())
+    smooth_strokes(mut win.core.fb.strokes, win.ui_scale())
+    f.paint(mut scene, mut win)
+    app.align_edges(mut win.core.fb.quads, mut win.core.fb.clips, mut win.core.fb.runs, win.ui_scale())
+}
+
+priv fn InputFeedback.paint(mut f: InputFeedback, mut scene: ui.Scene<app.Msg>, mut win: ui.Window)
+    needs { ui.WindowHost, std.sys.Clock } {
+    let cursor = pointer_cursor(scene)
+    if cursor != f.cursor {
+        let _ = win.set_cursor(cursor)
+        f.cursor = cursor
+    }
+    f.caret.paint(scene, mut win.core.fb)
+    let id = scene.focused()
+    let field = !id.is_none() && scene.slab.v.fields.view_of().any(|entry| entry.id == id && !entry.read_only)
+    let select = scene.focus_visible() && child_named(scene.slab.v.decl, id, "trig")
+    let next = if field || select { id } else { ui.Id.none() }
+    let now = std.sys.Clock.now()
+    if next != f.current.id {
+        let curve = ui.motion.Curve.resolve(.Spring(ui.motion.Spring { duration: 0.102, bounce: 0.0 }), scene.motion.pref, .Fade, .None)
+        let enter = if f.previous.id == next { f.previous } else { FieldRing { id: next } }
+        f.previous = f.current
+        f.current = enter
+        if !f.previous.id.is_none() { f.previous.amount.retarget(0.0, curve, now) }
+        if !next.is_none() { f.current.amount.retarget(1.0, curve, now) }
+    }
+    f.previous.paint(scene, mut win.core.fb, now)
+    f.current.paint(scene, mut win.core.fb, now)
+    if f.current.amount.is_active(now) || f.previous.amount.is_active(now) {
+        scene.pending = scene.pending.join(.Paint)
+    }
+    if field || select || id.is_none() || !scene.focus_visible() { return }
+    let art = scene.rect_of(id.child("art_wrap"))
+    let rect = art ?? (scene.rect_of(id) ?? { return })
+    let i = (scene.slab.v.decl.find(id) ?? { return }).to_u64()
+    let style = scene.slab.shown.style[i]
+    let round = style.corners is .Circle
+    let radius = if round { rect.h * 0.5 } else if art.is_some() { 8.0 } else { style.radius }
+    let ring = if round { app.col_accent().with_alpha(0.42) } else { app.col_accent_ring() }
+    win.core.fb.quads.push(ui.engine.quad(rect.inset(-4.0), scene.slab.shown.clip[i], ui.engine.QUAD_RECT,
+        ui.engine.QUAD_OVERLAY, radius + 4.0, 2.0, ui.Color.clear(), ring, 0.0, 0.0, 0.0, 1.0))
+}

@@ -38,13 +38,13 @@ priv fn settings_divider(mut v: ui.View<Msg>, key: str) {
 
 pub fn settings_section_header(mut v: ui.View<Msg>, key: str, icon: str, title: str, desc: str) {
     let h_st = st_heading(mut v, 15.0)
-    let m_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
+    let m_st = st_muted(mut v, 13.0)
     v.col(key, ui.Box { gap: 6.0 }, |mut v| {
-        v.row("h", ui.Box { h: .Fixed { pt: 21.75 }, gap: 9.0, align: .Center }, |mut v| {
-            draw_icon(mut v, "ic", icon, 16.0, col_accent())
+        v.row("h", ui.Box { h: .Fixed { pt: line_height(15.0) }, gap: 9.0, align: .Center }, |mut v| {
+            draw_icon(mut v, "ic", icon, 17.0, col_accent())
             v.text("t", title, h_st)
         })
-        if !desc.is_empty() { v.text_box("d", desc, .Fill, .Fixed { pt: 18.85 }, m_st) }
+        if !desc.is_empty() { v.text_box("d", desc, .Fill, .Fixed { pt: line_height(13.0) }, m_st) }
     })
 }
 
@@ -87,7 +87,7 @@ pub fn draw_settings_footer(
     })
 }
 
-pub fn draw_settings_dialogs(a: App, mut v: ui.View<Msg>) {
+pub fn draw_settings_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     match a.dialog {
         "settings" => draw_settings_modal(a, mut v),
         "rename" => {
@@ -125,27 +125,26 @@ pub fn draw_settings_dialogs(a: App, mut v: ui.View<Msg>) {
 priv fn settings_nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str) {
     let active = a.category == label
     let nid = ui.Id.child(v.scope_id(), key)
-    let hov = !active && v.hover_within(nid)
+    let lit = ease(mut v, "hover_$key", !active && v.hover_within(nid))
     let st = v.style(ui.Style {
-        bg: .Some(if active { col_active() } else { ui.Color.clear() })
-        hover_bg: .Some(if active { col_active() } else { col_hover() })
+        bg: .Some(if active { col_active() } else { col_hover().with_alpha(lit) })
         radius: 7.0
         pad: ui.Insets.xy(10.0, 0.0)
     })
     let t_st = v.style(ui.Style {
-        color: .Some(if active || hov { col_text() } else { col_muted() })
-        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(if active { col_text() } else { col_muted().mix_srgb(col_text(), lit) })
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
     })
-    let ic_col = if active || hov { col_text() } else { col_faint() }
+    let ic_col = if active { col_text() } else { col_faint().mix_srgb(col_text(), lit) }
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }, |mut v| {
         v.on_click(Msg.SetCategory(label.clone()))
         draw_icon_w(mut v, "ic", icon, 16.0, 1.85, ic_col)
-        v.text_box("t", label, .Fill, .Hug, t_st)
+        v.text_box("t", label, .Fill, .Fixed { pt: line_height(13.0) }, t_st)
     })
 }
 
 priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
-    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim(a.desktop)) })
+    let scrim_st = dialog_backdrop(mut v, a.desktop)
     let vp_w = v.width()
     let vp_h = v.height()
     let modal_w: f32 = if vp_w > 1008.0 { 960.0 } else if vp_w > 48.0 { vp_w - 48.0 } else { vp_w }
@@ -172,8 +171,8 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
         pad: ui.Insets { left: 28.0, right: 14.0, specified: true }
     })
     let f_st = st_faint(mut v)
-    let m_st = st_muted(mut v)
-    let b_st = st_semibold(mut v)
+    let crumb = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_faint()) })
+    let title = st_heading(mut v, 13.0)
 
     v.stack("settings_dialog", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
@@ -209,9 +208,9 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
 
                 v.col("right", ui.Box { w: .Fill, h: .Fill }, |mut v| {
                     v.row("crumb", ui.Box { style: crumb_st, w: .Fill, h: .Fixed { pt: 51.0 }, align: .Center, gap: 8.0 }, |mut v| {
-                        v.text("s", "Settings", m_st)
-                        v.text("sep", "/", f_st)
-                        v.text("c", a.category, b_st)
+                        v.text("s", "Settings", crumb)
+                        v.text("sep", "/", crumb)
+                        v.text("c", a.category, title)
                         v.space()
                         btn_icon(mut v, "close", "x", 28.0, false, Msg.CloseDialog)
                     })
@@ -322,16 +321,16 @@ priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>, pane_w: f32) {
             settings_section_header(mut v, "sec_lang", "languages", "Languages", "Saved language choices for a movie or show take priority.")
             v.row("lang_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
                 v.col("aud", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                    v.text_box("l", "Preferred audio", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
-                    lumen_select_opts(mut v, "aud_sel", "Preferred audio", alabels.view_of(), asel, a.choice_open == "pref_audio", sel_opts,
+                    v.text_box("l", "Preferred audio", .Fill, .Fixed { pt: line_height(13.0) }, st_label_settings(mut v))
+                    lumen_select_opts(a, mut v, "aud_sel", "Preferred audio", alabels.view_of(), asel, sel_opts,
                         "pref_audio",
-                        |ix| Msg.SelectChoice { name: "pref_audio", value: acodes[ix].clone() })
+                        |ix| acodes[ix].clone())
                 })
                 v.col("sub", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                    v.text_box("l", "Preferred subtitles", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
-                    lumen_select_opts(mut v, "sub_sel", "Preferred subtitles", slabels.view_of(), ssel, a.choice_open == "pref_subtitle", sel_opts,
+                    v.text_box("l", "Preferred subtitles", .Fill, .Fixed { pt: line_height(13.0) }, st_label_settings(mut v))
+                    lumen_select_opts(a, mut v, "sub_sel", "Preferred subtitles", slabels.view_of(), ssel, sel_opts,
                         "pref_subtitle",
-                        |ix| Msg.SelectChoice { name: "pref_subtitle", value: scodes[ix].clone() })
+                        |ix| scodes[ix].clone())
                 })
             })
 
@@ -387,21 +386,15 @@ priv fn draw_update_settings(a: App, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
-    let k_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) })
-    let v_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(col_muted()) })
+    let k_st = st_body(mut v, 13.5)
+    let v_st = st_muted(mut v, 13.5)
     let d_st = st_muted(mut v)
     let srv_ver = wire.text(a.identity, "serverVersion")
-    let flush_card = v.style(ui.Style {
-        bg: .Some(col_panel())
-        border_w: 1.0
-        border: .Some(col_border())
-        radius: 12.0
-        clip_children: true
-    })
+    let flush_card = inset_panel(mut v)
     v.col("about", ui.Box { gap: 16.0 }, |mut v| {
         settings_section_header(mut v, "sec_ab", "info", "Versions", "")
         v.col("ver_card", ui.Box { style: flush_card, w: .Fill }, |mut v| {
-            v.row("r1", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
+            v.row("r1", ui.Box { min_h: 52.0, pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
                 v.text("k", "App", k_st)
                 v.space()
                 v.text("v", a.app_version, v_st)
@@ -417,7 +410,7 @@ priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
             })
             if a.desktop {
                 lumen_divider(mut v, "d2")
-                v.row("r3", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
+                v.row("r3", ui.Box { min_h: 52.0, pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
                     v.text("k", "MPV", k_st)
                     v.space()
                     v.text("v", if a.mpv_version.is_empty() { "Unknown" } else { a.mpv_version }, v_st)
@@ -428,15 +421,9 @@ priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_general_settings(a: App, mut v: ui.View<Msg>) {
-    let k_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) })
+    let k_st = st_body(mut v, 13.5)
     let m_st = st_muted(mut v)
-    let flush_card = v.style(ui.Style {
-        bg: .Some(col_panel())
-        border_w: 1.0
-        border: .Some(col_border())
-        radius: 12.0
-        clip_children: true
-    })
+    let flush_card = inset_panel(mut v)
     v.col("gen", ui.Box { gap: 16.0 }, |mut v| {
         settings_section_header(mut v, "sec_gen", "server", "Current server", "")
         v.col("srv_card", ui.Box { style: flush_card, w: .Fill }, |mut v| {
@@ -492,10 +479,10 @@ priv fn draw_transcoding_settings(a: App, mut v: ui.View<Msg>) {
         settings_section_header(mut v, "sec_enc", "cpu", "Encoding", "")
         v.row("enc_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
             v.col("enc", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                v.text_box("l", "Video encoder", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
-                lumen_select_opts(mut v, "esel", "Video encoder", ENCODER_LABELS, eix, a.choice_open == "tc_encoder", sel_opts,
+                v.text_box("l", "Video encoder", .Fill, .Fixed { pt: line_height(13.0) }, st_label_settings(mut v))
+                lumen_select_opts(a, mut v, "esel", "Video encoder", ENCODER_LABELS, eix, sel_opts,
                     "tc_encoder",
-                    |ix| Msg.SelectChoice { name: "tc_encoder", value: ENCODERS[ix].clone() })
+                    |ix| ENCODERS[ix].clone())
             })
             v.col("ff_c", ui.Box { w: .Fill }, |mut v| {
                 text_input_opts(mut v, "ff", "FFmpeg executable", e.ffmpeg, "tc_ffmpeg", TextInputOpts {

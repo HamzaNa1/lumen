@@ -223,8 +223,13 @@ priv fn browser_search(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.text_list(p,GRID_TITLES,titles)?
     d.fill(p,SEARCH_BOX,"Film 65")?
     d.text_list(p,GRID_TITLES,["Film 65"])?
-    d.activate(p,"Clear search")?
+    d.press(p,pw.button("Clear search"),"Enter")?
+    d.focused(p,SEARCH_BOX)?
     d.exact_count(p,GRID_TITLES,0)?
+    d.fill(p,SEARCH_BOX,"Film 1")?
+    d.click(p,pw.button("Clear search"))?
+    d.focused(p,SEARCH_BOX)?
+    d.has_value(p,SEARCH_BOX,"")?
     d.close(p.context)?
 }
 
@@ -269,10 +274,20 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.focused(p,pw.role("tab","Active 0"))?
     d.key(p,"ArrowRight")?
     d.focused(p,failed)?
+    d.attribute_is(p,all,"aria-selected","true")?
+    d.visible(p,run)?
+    d.key(p,"Enter")?
     d.attribute_is(p,failed,"aria-selected","true")?
     d.hidden(p,run)?
+    d.key(p,"End")?
+    d.focused(p,pw.role("tab","Succeeded 1"))?
+    d.hidden(p,run)?
+    d.key(p,"Space")?
+    d.visible(p,run)?
     d.key(p,"Home")?
     d.focused(p,all)?
+    d.key(p,"Enter")?
+    d.attribute_is(p,all,"aria-selected","true")?
     d.click(p,run)?
     d.visible(p,pw.first(".job-detail"))?
     d.click(p,run)?

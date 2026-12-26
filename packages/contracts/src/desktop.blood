@@ -2,6 +2,12 @@ namespace wire
 
 pub const CHANNEL: str = "lumen:ipc"
 
+@derive(std.Json, Copy)
+pub struct BufferedRange {
+    start: f64
+    end: f64
+}
+
 // The same manifest drives the isolated preload and validation of incoming messages.
 pub fn bridge_methods() -> Vec<str> {
     [

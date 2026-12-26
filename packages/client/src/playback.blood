@@ -115,6 +115,25 @@ pub fn media_clock(seconds: f64) -> i64 {
     if seconds >= 0.0 && seconds <= 9007199254740.0 { (seconds*1000.0).round().to_i64() } else { 0 }
 }
 
+pub fn buffered_ranges(body: str) -> Vec<wire.BufferedRange> {
+    let ranges = std.json.decode<Vec<wire.BufferedRange>>(wire.field(body, "bufferedRanges")) ?? []
+    ranges.sort_by(|x: wire.BufferedRange, y: wire.BufferedRange| -> std.Ordering {
+        if x.start < y.start { .Less } else if x.start > y.start { .Greater } else { .Equal }
+    })
+    let merged: Vec<wire.BufferedRange> = []
+    for r in ranges {
+        let start = r.start.max(0.0)
+        if r.end <= start { continue }
+        let n = merged.len()
+        if n > 0 && start <= merged[n - 1].end {
+            if r.end > merged[n - 1].end { merged[n - 1].end = r.end }
+        } else {
+            merged.push(wire.BufferedRange { start, end: r.end })
+        }
+    }
+    merged
+}
+
 @derive(Copy)
 pub enum Step { Forward, Backward }
 

@@ -80,7 +80,7 @@ pub struct NativePlayer {
     video_height: i64 = 0
     position: f64 = 0.0
     duration: f64 = 0.0
-    buffered_end: f64 = 0.0
+    buffered: Vec<wire.BufferedRange> = []
     paused: bool = false
     buffering: bool = false
     ended: bool = false
@@ -363,7 +363,7 @@ priv fn NativePlayer.prepare_stream(mut pl: NativePlayer, conn: ActiveConnection
     pl.converted = quality != "original"
     if pl.converted { pl.subtitle_id = "" }
     pl.quality = quality.clone()
-    pl.buffered_end = pl.position
+    pl.buffered.clear()
     pl.ended = false
     true
 }
@@ -432,7 +432,7 @@ pub fn NativePlayer.open_from_session(
     pl.stream_path = ""
     pl.track_id = ""
     let choice = "original"
-    pl.buffered_end = 0.0
+    pl.buffered.clear()
     pl.duration = 0.0
     pl.session_id = wire.text(body, "sessionId")
     pl.item_id = item_id.clone()
@@ -659,9 +659,14 @@ pub fn NativePlayer.poll_state(mut pl: NativePlayer, just_sought: bool = false) 
         if !seeking && MpvCall.get_double(pl.api.get_prop, pl.mpv, c"time-pos", 5, mut pos) >= 0 { pl.position = pos }
         let dur = pl.duration
         if MpvCall.get_double(pl.api.get_prop, pl.mpv, c"duration", 5, mut dur) >= 0 && dur > 0.0 { pl.duration = dur }
-        let cache = 0.0
-        if MpvCall.get_double(pl.api.get_prop, pl.mpv, c"demuxer-cache-duration", 5, mut cache) >= 0 && cache >= 0.0 {
-            pl.buffered_end = pl.position + cache
+        let cache = pl.text_property(c"demuxer-cache-state")
+        if !cache.is_empty() {
+            pl.buffered = std.json.decode<Vec<wire.BufferedRange>>(wire.field(cache, "seekable-ranges")) ?? []
+            // Read-ahead can extend beyond the last seekable keyframe.
+            if (try std.num.parse_f64(wire.field(cache, "reader-pts"))) is .Ok(start) {
+                let end = client.real(cache, "cache-end")
+                if end > start { pl.buffered.push(wire.BufferedRange { start, end }) }
+            }
         }
         let paused_f = 0
         if MpvCall.get_flag(pl.api.get_prop, pl.mpv, c"pause", 3, mut paused_f) >= 0 { pl.paused = paused_f != 0 }
@@ -675,7 +680,7 @@ pub fn NativePlayer.poll_state(mut pl: NativePlayer, just_sought: bool = false) 
         }
     }
     """
-    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":$seeking,"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"media":${pl.source_media},"adaptive":${pl.adaptive},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"videoHeight":${pl.video_height},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"defaultQuality":${wire.quote(pl.default_quality)},"converted":${pl.converted}}
+    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedRanges":${std.json.encode(pl.buffered)},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":$seeking,"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"media":${pl.source_media},"adaptive":${pl.adaptive},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"videoHeight":${pl.video_height},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"defaultQuality":${wire.quote(pl.default_quality)},"converted":${pl.converted}}
     """
 }
 

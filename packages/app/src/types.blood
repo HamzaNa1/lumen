@@ -17,6 +17,7 @@ pub const TIMER_MATCH_POLL: u32 = 12u32
 pub const TIMER_ENDS_AT_TICK: u32 = 13u32
 pub const TIMER_WATCH_HEARTBEAT: u32 = 14u32
 pub const TIMER_WATCH_REJOIN: u32 = 15u32
+pub const TIMER_SKELETON: u32 = 16u32
 
 @derive(std.Json, Eq)
 pub struct HostCmd {
@@ -62,6 +63,9 @@ pub enum Msg {
     FieldChanged { name: str, value: str }
     SecretChanged { name: str, value: str, anchor: u64, caret: u64, rev: u64 }
     ToggleField(str)
+    FocusTab(ui.Id)
+    HighlightChoice(u64)
+    FinishChoice { trigger: ui.Id, value: Option<str> }
     SelectChoice { name: str, value: str }
     SubmitForm(str)
     Action { name: str, id: str }

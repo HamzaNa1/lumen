@@ -181,9 +181,8 @@ pub struct PlayerState {
     default_quality: str = "original"
     position: f64 = 0.0
     duration: f64 = 0.0
-    buffered_end: f64 = 0.0
+    buffered: Vec<wire.BufferedRange> = []
     downloaded_end: f64 = 0.0
-    buffered_ranges_json: str = "[]"
     downloaded_ranges_json: str = "[]"
     seek_preview: Option<f32> = .None
     timeline_hover_sec: Option<f32> = .None
@@ -239,8 +238,16 @@ pub struct PlayerState {
     wheel_direction: i32 = 0
 }
 
+@derive(Copy)
+pub struct FontRange {
+    first: u32
+    last: u32
+    base: u8
+}
+
 pub struct App {
     desktop: bool = false
+    fallbacks: Vec<FontRange> = []
     scrollbar: Scrollbar = Scrollbar {}
     phase: str = "starting"
     offline: bool = false
@@ -261,11 +268,14 @@ pub struct App {
     library: str = ""
     search: str = ""
     navigation_open: bool = false
+    keyboard_focus: ui.Id = ui.Id.none()
+    restore_trigger: ui.Id = ui.Id.none()
     focused_card: u64 = 0u64
     focused_play: bool = false
     menu: str = ""
     menu_id: str = ""
     choice_open: str = ""
+    choice_highlight: Option<u64> = .None
     dialog: str = ""
     dialog_id: str = ""
     dialog_version: u32 = 0u32
@@ -317,6 +327,7 @@ pub struct App {
     title_volumes: Map<str, f64> = Map.new()
     saved_time_display: str = "remaining"
     speed: client.Throughput = client.Throughput {}
+    loading_since: i64 = -1
     now_ms: i64 = 0
     wall_ms: i64 = 0
     tz_offset_s: i64 = 0
@@ -329,6 +340,38 @@ pub fn App.new(desktop: bool) -> App {
     }
     a.set_field("server_address", "http://127.0.0.1:3210")
     a
+}
+
+pub service LabelMetrics {
+    fn width(mut v: ui.View<Msg>, label: str, font: ui.Font) -> f32
+}
+
+priv layer WindowMetrics: LabelMetrics {
+    fn width(mut v: ui.View<Msg>, label: str, font: ui.Font) -> f32 {
+        v.measure_text(label, font)
+    }
+}
+
+// Select a face for the whole label before shaping. Glyph-by-glyph fallback
+// breaks joining forms and the placement of combining marks.
+pub fn App.font_for(a: App, text: [u8], font: ui.Font) -> ui.Font {
+    if a.fallbacks.is_empty() || font.face > ui.FACE_BOLD { return font }
+    let i = 0u64
+    while i < text.len() {
+        if text[i] < 128u8 { i += 1u64; continue }
+        let (cp, n) = ui.utf8_scalar(text, i, text.len())
+        for range in a.fallbacks {
+            if cp >= range.first && cp <= range.last {
+                return ui.Font { face: range.base + font.face, ..font }
+            }
+        }
+        i += n
+    }
+    font
+}
+
+pub fn App.measure(a: App, mut v: ui.View<Msg>, label: str, font: ui.Font) -> f32 needs { LabelMetrics } {
+    LabelMetrics.width(mut v, label, a.font_for(label, font))
 }
 
 pub fn App.admin(a: App) -> bool { wire.text(a.user, "role") == "admin" }
@@ -397,15 +440,17 @@ pub fn App.send_local(mut a: App, group: str, key: str, method: str, path: str, 
 }
 
 pub fn App.load_get(mut a: App, key: str, path: str) {
-    if a.waiting("load", key) { return }
-    let t = a.cache.time(key)
-    if !a.data(key).is_empty() && (a.now_ms - t) < 30000 { return }
-    let _ = a.send("load", key, "GET", path, "", false)
+    if !a.data(key).is_empty() && a.now_ms - a.cache.time(key) < 30000 { return }
+    a.force_get(key, path)
 }
 
 pub fn App.force_get(mut a: App, key: str, path: str) {
     if a.waiting("load", key) { return }
     let _ = a.send("load", key, "GET", path, "", false)
+    if a.loading_since < 0 && a.cache.status(key) != 200 {
+        a.loading_since = a.now_ms
+        a.emit(cmd_timer(TIMER_SKELETON, 100u64))
+    }
 }
 
 pub fn App.artwork_url(a: App, id: str, width: i64, revision: str) -> str {
@@ -483,6 +528,10 @@ pub fn App.set_route(mut a: App, raw_path: str, query: str) {
     }
     if a.path != next { a.previous = a.route_url() }
     if a.offline && next != "/player" { next = "/downloads" }
+    if a.path == "/admin/jobs" && next != a.path {
+        a.job_filter = "all"
+        a.expanded_runs.clear()
+    }
     a.navigation_open = false
     a.path = next.clone()
     let parts = a.path.split("/")
