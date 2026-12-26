@@ -1,0 +1,70 @@
+namespace player
+
+@inline
+priv fn n9_mix3(a: i64, b: i64, c: i64) -> i64 { (a+2*b+c+2)>>2 }
+
+@inline
+priv fn n9_diagonal(edges: [i64], distance: i64, sign: i64) -> i64 {
+    let center = 32+sign*(if distance < 0 { distance+1 } else { (distance+1)>>1 })
+    let index = center.to_u64()
+    if distance >= 0 && distance&1 == 0 {
+        return (edges[index]+edges[(center+sign).to_u64()]+1)>>1
+    }
+    n9_mix3(edges[index-1],edges[index],edges[index+1])
+}
+
+priv fn n9_intra(mut pixels: [i16], plane: N9Plane, x: u64, y: u64, n: u64, left: bool, right: bool, mode: u8, depth: i64) {
+    let above = y != 0
+    let mid = 1i64<<(depth-1)
+    let top = plane.offset+y*plane.stride+x
+    let line = [0i64;97]
+    line[32] = if above && left { pixels[top-plane.stride-1].to_i64() } else if above { mid+1 } else { mid-1 }
+    let sum = 0i64
+    for k in 0u64..n {
+        let a = if above { pixels[top-plane.stride+std.num.min(k,plane.stride-1-x)].to_i64() } else { mid-1 }
+        let b = if left { pixels[top-1+std.num.min(k,plane.rows-y-1)*plane.stride].to_i64() } else { mid+1 }
+        line[33+k] = a
+        line[31-k] = b
+        if above { sum += a }
+        if left { sum += b }
+    }
+    if mode == 3 || mode == 8 {
+        for k in n..2*n {
+            line[33+k] = if right && above && n == 4 { pixels[top-plane.stride+std.num.min(k,plane.stride-1-x)].to_i64() }
+                else { line[32+n] }
+        }
+    }
+    let count = (n*(n9_num(above)+n9_num(left))).to_i64()
+    let dc = if count == 0 { mid } else { (sum+count/2)/count }
+    for i in 0u64..std.num.min(n,plane.rows-y) {
+        for j in 0u64..std.num.min(n,plane.stride-x) {
+            let value = match mode {
+                0 => dc
+                1 => line[33+j]
+                2 => line[31-i]
+                3 => {
+                    let k = 33+i+j
+                    if i+j+2 >= n*2 { line[32+n*2] } else { n9_mix3(line[k],line[k+1],line[k+2]) }
+                }
+                4 => {
+                    let k = 32+j-i
+                    n9_mix3(line[k-1],line[k],line[k+1])
+                }
+                5 => n9_diagonal(line,2*j.to_i64()-i.to_i64(),1)
+                6 => n9_diagonal(line,2*i.to_i64()-j.to_i64(),-1)
+                7 => {
+                    let k = i+j/2
+                    let a = line[31-std.num.min(k,n-1)]
+                    let b = line[31-std.num.min(k+1,n-1)]
+                    if j&1 == 0 { (a+b+1)>>1 } else { n9_mix3(a,b,line[31-std.num.min(k+2,n-1)]) }
+                }
+                8 => {
+                    let k = 33+i/2+j
+                    if i&1 == 0 { (line[k]+line[k+1]+1)>>1 } else { n9_mix3(line[k],line[k+1],line[k+2]) }
+                }
+                _ => std.num.clamp(line[33+j]+line[31-i]-line[32],0,2*mid-1)
+            }
+            pixels[top+i*plane.stride+j] = value.to_i16()
+        }
+    }
+}

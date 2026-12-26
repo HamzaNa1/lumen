@@ -86,16 +86,16 @@ priv fn h_half_row(v: [i16], at: u64, step: u64) -> simd<i16,8> {
 }
 
 priv fn h_copy_row(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], both: bool) {
+    if !both { copy_samples(mut out,start,a,0,w); return }
     let k = 0u64
     let one = std.simd.i16x8.splat(1)
     while k+8 <= w {
-        let v = std.simd.i16x8.load_slice(a,k)
-        if both { v = (v+std.simd.i16x8.load_slice(b,k)+one)>>one }
+        let v = (std.simd.i16x8.load_slice(a,k)+std.simd.i16x8.load_slice(b,k)+one)>>one
         std.simd.i16x8.store_slice(v,mut out,start+k)
         k += 8
     }
     while k < w {
-        out[start+k] = if both { (a[k]+b[k]+1)>>1 } else { a[k] }
+        out[start+k] = (a[k]+b[k]+1)>>1
         k += 1
     }
 }

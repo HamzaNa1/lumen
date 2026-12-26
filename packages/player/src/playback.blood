@@ -34,6 +34,7 @@ priv enum VideoDecoder {
     H265 { decoder: Hevc }
     Visual { decoder: Mpeg4 }
     Vp8Video { decoder: Vp8 }
+    Vp9Video { decoder: Vp9 }
 }
 
 priv enum AudioDecoder {
@@ -53,6 +54,7 @@ priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
         "avc1" | "avc3" => .H264 { decoder: Avc.new(t.config)? }
         "hvc1" | "hev1" => .H265 { decoder: Hevc.new(t.config)? }
         "vp08" => .Vp8Video { decoder: Vp8 {} }
+        "vp09" => .Vp9Video { decoder: Vp9 {} }
         "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
         _ => fail .Unsupported
     }
@@ -99,6 +101,11 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fa
         .Vp8Video { decoder } => {
             let frame = decoder.decode(data,display)?
             v = .Vp8Video { decoder: move decoder }
+            frame
+        }
+        .Vp9Video { decoder } => {
+            let frame = n9_decode(mut decoder,data,display)?
+            v = .Vp9Video { decoder: move decoder }
             frame
         }
         .Off => fail .Video

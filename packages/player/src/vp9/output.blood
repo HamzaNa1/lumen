@@ -1,0 +1,40 @@
+namespace player
+
+priv fn n9_render(pic: N9Picture) -> Frame {
+    let f = pic.format
+    let code = match f.color { 0 => 2i64, 2 => 1i64, 5 => 9i64, _ => 6i64 }
+    let m = color_matrix(code,f.full,f.height > 576 || f.width > 1024)
+    let y = pic.planes[0]
+    if f.sx == 1 && f.sy == 1 && (f.width|f.height)&1 == 0 {
+        let frame = wide_yuv420(pic.pixels,f.depth,y.stride,y.rows,0,0,f.width,f.height,m)
+        frame.pixel_aspect = pic.aspect
+        return move frame
+    }
+    let u = pic.planes[1]
+    let v = pic.planes[2]
+    let pixels = Vec.filled(f.width*f.height*4,0u8)
+    let mid = 1i64<<(f.depth-1)
+    let bias = mid-(m.bias<<(f.depth-8))*m.y
+    for j in 0u64..f.height {
+        for i in 0u64..f.width {
+            let at = (j>>f.sy)*u.stride+(i>>f.sx)
+            let a = pic.pixels[j*y.stride+i].to_i64()
+            let b = pic.pixels[u.offset+at].to_i64()
+            let c = pic.pixels[v.offset+at].to_i64()
+            let pixel = if f.color == 7 {
+                // In the RGB color space the stored planes are G, B, R.
+                rgb(0,c,a,b,f.depth-8)
+            } else {
+                rgb(a*m.y+bias,m.rv*(c-mid),-m.gu*(b-mid)-m.gv*(c-mid),m.bu*(b-mid),f.depth)
+            }
+            std.bytes.store_u32_le(mut pixels.items,(j*f.width+i)*4,pixel.to_u32())
+        }
+    }
+    Frame { width: f.width, height: f.height, pixel_aspect: pic.aspect, pixels: move pixels }
+}
+
+priv fn n9_decode(mut decoder: Vp9, data: [u8], display: bool) -> Frame fails { Error } {
+    let index = n9_packet(mut decoder,data)?
+    if display && index < decoder.pictures.len() { n9_render(decoder.pictures[index]) }
+    else { Frame {} }
+}

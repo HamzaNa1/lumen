@@ -1,0 +1,82 @@
+namespace player
+
+// Sorting by reference count lets above and left use the same context rules.
+@derive(Copy)
+priv struct N9Neighbor {
+    rank: u64
+    a: u64
+    b: u64
+}
+
+priv fn n9_neighbor(c: N9Cell, valid: bool) -> N9Neighbor {
+    let a = c.refs[0].to_u64()
+    let b = c.refs[1].to_u64()
+    N9Neighbor { rank: n9_num(valid)+n9_num(a != 0)+n9_num(b != 0), a, b }
+}
+
+priv fn n9_comp_mode(a: N9Neighbor, b: N9Neighbor, fixed: u64) -> u64 {
+    if b.rank == 0 { return 1 }
+    if b.rank < 3 { return n9_num((a.a == fixed) != (b.a == fixed)) }
+    if a.rank == 3 { return 4 }
+    2+n9_num(a.a == 0 || a.a == fixed)
+}
+
+priv fn n9_comp_ref(h: N9Header, a: N9Neighbor, b: N9Neighbor) -> u64 {
+    let second = h.sign[h.fixed] == 0
+    let x = if second && a.rank == 3 { a.b } else { a.a }
+    let y = if second && b.rank == 3 { b.b } else { b.a }
+    let alt = h.variable[1]
+    if b.rank < 2 { return 2 }
+    if a.rank == 0 { return (b.rank+1)*n9_num(y != alt) }
+    if a.rank == 1 { return 1+2*n9_num(y != alt) }
+    if x == alt && y == alt { return 0 }
+    if b.rank == 2 {
+        if (x == h.fixed && y == h.variable[0]) || (y == h.fixed && x == h.variable[0]) { return 4 }
+        return if x == y { 3u64 } else { 1u64 }
+    }
+    if a.rank == 3 { return if x == y { 4u64 } else { 2u64 } }
+    if y == alt { 1u64 } else if x == alt { 2u64 } else { 4u64 }
+}
+
+priv fn n9_last_ref(a: N9Neighbor, b: N9Neighbor) -> u64 {
+    if b.rank < 2 { return 2 }
+    let x = n9_num(a.a == 1 || a.b == 1)
+    let y = n9_num(b.a == 1 || b.b == 1)
+    if a.rank < 2 { return if b.rank == 2 { 4*y } else { 1+y } }
+    if b.rank == 2 { return 2*(x+y) }
+    if a.rank == 3 { return 1+(x|y) }
+    3*x+y
+}
+
+priv fn n9_golden_ref(a: N9Neighbor, b: N9Neighbor) -> u64 {
+    if b.rank < 2 { return 2 }
+    let x = n9_num(a.a == 2 || a.b == 2)
+    let y = n9_num(b.a == 2 || b.b == 2)
+    if a.rank < 2 {
+        if b.rank == 3 { return if a.rank == 0 { 3*y } else { 1+2*y } }
+        if b.a == 1 { return if a.rank == 0 { 2u64 } else { 3u64 } }
+        return 4*y
+    }
+    if b.rank == 2 {
+        if a.a == 1 && b.a == 1 { return 3 }
+        if a.a == 1 || b.a == 1 { return 4*(x+y) }
+        return 2*(x+y)
+    }
+    if a.rank == 3 { return if a.a == b.a && a.b == b.b { 3*y } else { 2u64 } }
+    if a.a == 1 { 1+2*y } else { 3*x+y }
+}
+
+priv fn n9_references(mut r: BoolReader, mut p: N9Probs, h: N9Header, loc: N9Pos, top: N9Cell, side: N9Cell) -> [u8;2] fails { Error } {
+    let a = n9_neighbor(top,loc.above)
+    let b = n9_neighbor(side,loc.left)
+    if a.rank > b.rank { let temp = a; a = b; b = temp }
+    let compound = h.reference_mode == 1 || (h.reference_mode == 2 && n9_bit(mut r,mut p,N9_COMP+n9_comp_mode(a,b,h.fixed))?)
+    if compound {
+        let v = n9_num(n9_bit(mut r,mut p,N9_REF+n9_comp_ref(h,a,b))?)
+        let fixed = h.fixed.to_u8()
+        let other = h.variable[v].to_u8()
+        return if h.sign[h.fixed] != 0 { [other,fixed] } else { [fixed,other] }
+    }
+    if !n9_bit(mut r,mut p,N9_SINGLE+2*n9_last_ref(a,b))? { return [1u8,0] }
+    if n9_bit(mut r,mut p,N9_SINGLE+1+2*n9_golden_ref(a,b))? { [3u8,0] } else { [2u8,0] }
+}

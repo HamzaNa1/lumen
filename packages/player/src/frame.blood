@@ -7,6 +7,15 @@ pub struct Frame {
     pixels: Vec<u8> = []
 }
 
+priv fn copy_samples(mut out: [i16], dest: u64, src: [i16], from: u64, width: u64) {
+    let k = 0u64
+    while k+8 <= width {
+        std.simd.i16x8.store_slice(std.simd.i16x8.load_slice(src,from+k),mut out,dest+k)
+        k += 8
+    }
+    while k < width { out[dest+k] = src[from+k]; k += 1 }
+}
+
 @derive(Copy)
 priv struct Matrix {
     y: i64

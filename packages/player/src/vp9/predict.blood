@@ -1,0 +1,149 @@
+namespace player
+
+priv fn n9_average(value: i64, size: i64) -> i16 {
+    ((value+(if value >= 0 { size/2 } else { -size/2 }))/size).to_i16()
+}
+
+priv fn n9_chroma_mv(c: N9Cell, index: u64, which: u64, sx: u64, sy: u64) -> N9Vector {
+    let x = 0i64
+    let y = 0i64
+    for j in 0u64..sy+1 {
+        for i in 0u64..sx+1 {
+            let v = c.mv[index+2*j+i][which]
+            x += v.x.to_i64()
+            y += v.y.to_i64()
+        }
+    }
+    let count = (1i64<<(sx+sy).to_i64())
+    N9Vector { x: n9_average(x,count), y: n9_average(y,count) }
+}
+
+@derive(Copy)
+priv struct N9Axis {
+    pos: i64
+    step: i64
+}
+
+priv fn n9_axis(at: u64, origin: u64, span: u64, bound: u64, sub: u64, vector: i16, current: u64, reference: u64) -> N9Axis {
+    let lo = -16*(origin+span+4).to_i64()
+    let hi = 16*(bound+3-origin).to_i64()
+    let mv = std.num.clamp((2*vector.to_i64())>>sub.to_i64(),lo,hi)
+    let coord = at.to_i64()
+    if current == reference { return N9Axis { pos: coord*16+mv, step: 16 } }
+    let scale = (reference.to_i64()<<14)/current.to_i64()
+    let base = ((coord*scale)>>14)*16
+    let fraction = (((coord<<sub.to_i64())*scale)>>10)&15
+    N9Axis { pos: base+fraction+((mv*scale)>>14), step: scale>>10 }
+}
+
+@inline
+priv fn n9_blend(mut out: [i16], index: u64, value: i64, compound: bool) {
+    out[index] = if compound { ((out[index].to_i64()+value+1)>>1).to_i16() } else { value.to_i16() }
+}
+
+priv fn n9_interpolate(mut out: [i16], dst: N9Plane, at: u64, w: u64, h: u64, src: [i16], plane: N9Plane,
+    x: N9Axis, y: N9Axis, filter: u64, compound: bool, max: i64) {
+    let last_x = plane.width.to_i64()-1
+    let last_y = plane.height.to_i64()-1
+    let base = 128*filter
+    if x.step == 16 && y.step == 16 && x.pos&15 == 0 && y.pos&15 == 0 {
+        let start = x.pos>>4
+        let inside = start >= 0 && start+w.to_i64() <= plane.width.to_i64()
+        for j in 0u64..h {
+            let offset = plane.offset+std.num.clamp((y.pos>>4)+j.to_i64(),0,last_y).to_u64()*plane.stride
+            if inside {
+                let from = offset+start.to_u64()
+                let to = at+j*dst.stride
+                if !compound { copy_samples(mut out,to,src,from,w) }
+                else {
+                    for i in 0u64..w { n9_blend(mut out,to+i,src[from+i].to_i64(),true) }
+                }
+            } else {
+                for i in 0u64..w {
+                    let k = std.num.clamp(start+i.to_i64(),0,last_x).to_u64()
+                    n9_blend(mut out,at+j*dst.stride+i,src[offset+k].to_i64(),compound)
+                }
+            }
+        }
+        return
+    }
+    let vertical = y.step != 16 || y.pos&15 != 0
+    let rows = if vertical { (((y.pos&15)+y.step*(h.to_i64()-1))>>4).to_u64()+8 } else { h }
+    let work = Vec.filled(w*rows,0i16)
+    for j in 0u64..rows {
+        let row = std.num.clamp((y.pos>>4)+j.to_i64()-(if vertical { 3i64 } else { 0i64 }),0,last_y).to_u64()
+        let offset = plane.offset+row*plane.stride
+        let start = x.pos>>4
+        if x.step == 16 && start >= 3 && start+w.to_i64()+4 <= plane.width.to_i64() {
+            let from = offset+start.to_u64()
+            if x.pos&15 == 0 { copy_samples(mut work,j*w,src,from,w) }
+            else {
+                let taps = base+8*(x.pos&15).to_u64()
+                for i in 0u64..w {
+                    let sum = 64i64
+                    for k in 0u64..8 { sum += N9_TAPS[taps+k]*src[from+i+k-3].to_i64() }
+                    work[j*w+i] = std.num.clamp(sum>>7,0,max).to_i16()
+                }
+            }
+            continue
+        }
+        for i in 0u64..w {
+            let u = x.pos+x.step*i.to_i64()
+            let col = u>>4
+            if u&15 == 0 {
+                work[j*w+i] = src[offset+std.num.clamp(col,0,last_x).to_u64()]
+                continue
+            }
+            let taps = base+8*(u&15).to_u64()
+            let sum = 64i64
+            for k in 0u64..8 {
+                let px = std.num.clamp(col+k.to_i64()-3,0,last_x).to_u64()
+                sum += N9_TAPS[taps+k]*src[offset+px].to_i64()
+            }
+            work[j*w+i] = std.num.clamp(sum>>7,0,max).to_i16()
+        }
+    }
+    for j in 0u64..h {
+        if !vertical {
+            if !compound { copy_samples(mut out,at+j*dst.stride,work,j*w,w) }
+            else { for i in 0u64..w { n9_blend(mut out,at+j*dst.stride+i,work[j*w+i].to_i64(),true) } }
+            continue
+        }
+        let v = (y.pos&15)+y.step*j.to_i64()
+        let row = (v>>4).to_u64()
+        let taps = base+8*(v&15).to_u64()
+        for i in 0u64..w {
+            let sum = 64i64
+            if v&15 == 0 { sum = work[(row+3)*w+i].to_i64()<<7 }
+            else { for k in 0u64..8 { sum += N9_TAPS[taps+k]*work[(row+k)*w+i].to_i64() } }
+            n9_blend(mut out,at+j*dst.stride+i,std.num.clamp(sum>>7,0,max),compound)
+        }
+    }
+}
+
+priv fn n9_predict(d: Vp9, mut pic: N9Picture, h: N9Header, plane: u64, c: N9Cell, x: u64, y: u64, width: u64, height: u64) fails { Error } {
+    let dst = pic.planes[plane]
+    let small = c.wl == 0 || c.hl == 0
+    let bw = if small { 4u64 } else { width }
+    let bh = if small { 4u64 } else { height }
+    for which in 0u64..2 {
+        if c.refs[which] == 0 { break }
+        let src = d.pictures[h.references[c.refs[which].to_u64()]]
+        let fmt = src.format
+        for j in 0u64..height/bh {
+            let top = y+bh*j
+            if top >= dst.rows { break }
+            let high = std.num.min(bh,dst.rows-top)
+            for i in 0u64..width/bw {
+                let col = x+bw*i
+                if col >= dst.stride { break }
+                let wide = std.num.min(bw,dst.stride-col)
+                let mv = if small { n9_chroma_mv(c,j*(width/bw)+i,which,dst.sx,dst.sy) } else { c.mv[3][which] }
+                let ax = n9_axis(col,x,width,dst.stride,dst.sx,mv.x,h.format.width,fmt.width)
+                let ay = n9_axis(top,y,height,dst.rows,dst.sy,mv.y,h.format.height,fmt.height)
+                n9_interpolate(mut pic.pixels,dst,dst.offset+top*dst.stride+col,wide,high,src.pixels,src.planes[plane],
+                    ax,ay,c.filter.to_u64(),which > 0,(1i64<<fmt.depth)-1)
+            }
+        }
+    }
+}
