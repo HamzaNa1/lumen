@@ -56,3 +56,25 @@ pub fn selected_stream(streams: Vec<PlayableStream>, source: str, memory: str, k
     }
     if kind == "audio" { tracks[0].ordinal } else { -1 }
 }
+
+@derive(std.Json)
+pub struct TrackIds {
+    audio: str = ""
+    subtitle: str = ""
+}
+
+pub fn selected_tracks(streams: Vec<PlayableStream>, source: str, memory: str) -> TrackIds {
+    let audio = selected_stream(streams, source, memory, "audio")
+    let subtitle = selected_stream(streams, source, memory, "subtitle")
+    let ids = TrackIds {}
+    for track in streams {
+        if track.kind == "audio" && track.ordinal == audio { ids.audio = track.id.clone() }
+        if track.kind == "subtitle" && track.ordinal == subtitle { ids.subtitle = track.id.clone() }
+    }
+    ids
+}
+
+pub fn default_tracks(streams: Vec<PlayableStream>, memory: str) -> TrackIds {
+    let prefs = field(memory, "preferences")
+    selected_tracks(streams, "", if prefs.starts_with("{") { "{\"preferences\":$prefs}" } else { "{}" })
+}

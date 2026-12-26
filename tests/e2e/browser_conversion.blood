@@ -36,7 +36,10 @@ priv fn converted_seek(mut d:pw.Driver, p:pw.Page, format:str) needs { std.sys.C
     check(source.contains("transcode=1") && source.contains("format=$format"),"Expected $format conversion.")?
     pause_video(mut d,p)?
     open_info(mut d,p)?
-    d.text_like(p,info_value("Play method"),"^Converting ")?
+    let method = if source.contains("video=copy") { "Converting audio to AAC" }
+        else if format == "webm" { "Converting to VP8 and Opus" }
+        else { "Converting to H.264 and AAC" }
+    d.text_is(p,info_value("Play method"),method)?
     d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
     d.key(p,"ArrowRight")?
     let _ = wait_decoded(mut d,p,0.0)?

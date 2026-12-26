@@ -59,7 +59,7 @@ pub fn NativePlayer.diagnostics_json(pl: NativePlayer, viewport: ui.Size) -> str
     let speed = if local { "" } else { client.bitrate_label(pl.stats.network) }
     """
     {"player":"Lumen","protocol":${wire.quote(protocol)},"streamType":${wire.quote(media)},
-     "playMethod":${wire.quote(if pl.converted { "Converted" } else { "Direct play" })},
+     "playMethod":${wire.quote(if pl.converted { "Converted" } else if local { "Direct play from this device" } else { "Direct play" })},
      "qualityBitrate":${wire.quote(client.bitrate_label(pl.stats.bitrate))},"networkSpeed":${wire.quote(speed)},
      "videoResolution":${wire.quote(res)},"videoHeight":${f.height},"playerDimensions":${wire.quote(dimensions)},
      "decoder":${wire.quote("Blood $codecs")},"pixelFormat":${wire.quote(pixel_format(f))},

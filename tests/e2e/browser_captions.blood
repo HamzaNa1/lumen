@@ -99,7 +99,8 @@ priv fn play_captions(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str, movies:Lib
     check(wire.text(wire.field(saved,"subtitle"),"language") == "fr","Retry did not save the selected French subtitles. $saved")?
     d.hidden(p,pw.button("Retry saving choice"))?
     open_info(mut d,p)?
-    d.contains(p,info_value("Subtitles"),"French")?
+    let codec = if converted { "ASS" } else if lab.config.project == "chromium" { "MP4 text" } else { "WebVTT" }
+    d.text_is(p,info_value("Subtitles"),"French · $codec")?
     d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
     show_options(mut d,p)?
     check(save_caption(mut d,p,"English .*Default")? == "null","Choosing the default persisted a subtitle override.")?

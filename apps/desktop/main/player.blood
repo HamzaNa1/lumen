@@ -6,6 +6,8 @@ pub struct NativePlayer {
     title_id: str = ""
     source_media: str = "null"
     default_quality: str = "original"
+    default_tracks: wire.TrackIds = wire.TrackIds {}
+    source_duration: f64 = 0.0
     volumes: client.VolumeMemory = client.VolumeMemory {}
     track_id: str = ""
     progress_seq: i64 = 0
@@ -139,7 +141,8 @@ pub fn NativePlayer.open_from_session(
     let setting = pl.volumes.for_title(pl.title_id)
     pl.volume = setting.volume.to_f64()
     pl.muted = setting.muted
-    pl.duration = client.real(body,"durationSeconds")
+    pl.source_duration = client.real(body,"durationSeconds")
+    pl.duration = pl.source_duration
     pl.paused = paused
     let media = wire.field(body,"media")
     if !media.is_empty() { pl.source_media = media }
@@ -167,12 +170,10 @@ pub fn NativePlayer.open_from_session(
     pl.subtitle_id = wire.text(body,"selectedSubtitleStreamId")
     let tracks = std.json.decode<Vec<wire.PlayableStream>>(pl.streams_json) ?? []
     let source = wire.text(body,"sourceId")
-    let audio = wire.selected_stream(tracks,source,memory,"audio")
-    let subtitle = wire.selected_stream(tracks,source,memory,"subtitle")
-    for track in tracks {
-        if pl.audio_id.is_empty() && track.kind == "audio" && track.ordinal == audio { pl.audio_id = track.id.clone() }
-        if pl.subtitle_id.is_empty() && track.kind == "subtitle" && track.ordinal == subtitle { pl.subtitle_id = track.id.clone() }
-    }
+    pl.default_tracks = wire.default_tracks(tracks,memory)
+    let selected = wire.selected_tracks(tracks,source,memory)
+    if pl.audio_id.is_empty() { pl.audio_id = selected.audio }
+    if pl.subtitle_id.is_empty() { pl.subtitle_id = selected.subtitle }
     if pl.adaptive { set_quality(mut pl,client.chosen_quality(memory)) }
     pl.select.audio = std.num.max(1u64,stream_number(pl.streams_json,pl.audio_id,"audio"))
     pl.select.subtitle = stream_number(pl.streams_json,pl.subtitle_id,"subtitle")
@@ -207,7 +208,15 @@ pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
     let buffered: Vec<wire.BufferedRange> = []
     if pl.buffered_end > pl.position { buffered.push(wire.BufferedRange { start: pl.position, end: pl.buffered_end }) }
     """
-    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedRanges":${std.json.encode(buffered)},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"media":${pl.source_media},"videoHeight":${pl.frame.height},"defaultQuality":${wire.quote(pl.default_quality)},"activeQuality":${wire.quote(pl.active_quality)},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
+    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},
+     "sourceDurationSeconds":${pl.source_duration},"bufferedRanges":${std.json.encode(buffered)},
+     "paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"ended":${pl.ended},
+     "trackWarning":${wire.quote(pl.warning)},"volume":${pl.volume},"muted":${pl.muted},
+     "media":${pl.source_media},"adaptive":${pl.adaptive},"streams":${pl.streams_json},"chapters":${pl.chapters_json},
+     "videoHeight":${pl.frame.height},"measuredKbps":${pl.stats.network/1000},"activeQuality":${wire.quote(pl.active_quality)},
+     "selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},
+     "audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"defaultQuality":${wire.quote(pl.default_quality)},
+     "defaultTracks":${std.json.encode(pl.default_tracks)},"converted":${pl.converted}}
     """
 }
 

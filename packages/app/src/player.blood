@@ -112,6 +112,14 @@ pub fn App.save_choice(mut a: App, body: str) {
     a.send_next_choice()
 }
 
+pub fn App.save_track_choice(mut a: App, kind: str, id: str) {
+    if !a.has("trackMemory") || a.offline || a.player.session_id.is_empty() { return }
+    let defaults = a.player.default_tracks
+    let pref = if kind == "audio" { defaults.audio } else { defaults.subtitle }
+    let choice = if id == pref { "null" } else if id.is_empty() { "\"off\"" } else { wire.quote(id) }
+    a.save_choice("{\"kind\":${wire.quote(kind)},\"choice\":$choice}")
+}
+
 pub fn progress_report_body(track_id: str, pos: f64, dur: f64, seq: i64) -> str {
     let dur_ms = if dur > 0.0 { (dur * 1000.0).round().to_i64() } else { -1 }
     let raw_pos = if pos > 0.0 { (pos * 1000.0).round().to_i64() } else { 0 }
@@ -281,7 +289,7 @@ pub fn lang_display_name(code: str) -> str {
         "bn" | "ben" => "Bengali"
         "ur" | "urd" => "Urdu"
         "und" | "" => ""
-        _ => code.clone()
+        _ => std.text.ascii_upper_str(code)
     }
 }
 
@@ -300,7 +308,10 @@ priv fn friendly_codec_name(codec: str) -> str {
         "mp3" => "MP3"
         "vorbis" => "Vorbis"
         "subrip" | "srt" => "SRT"
-        "ass" | "ssa" => "ASS"
+        "ass" => "ASS"
+        "ssa" => "SSA"
+        "mov_text" => "MP4 text"
+        "dvb_subtitle" => "DVB"
         "webvtt" | "vtt" => "WebVTT"
         "hdmv_pgs_subtitle" | "pgssub" => "PGS"
         "dvd_subtitle" | "dvdsub" => "VobSub"
@@ -312,9 +323,7 @@ priv fn channel_layout_label(channels: i64) -> str {
     match channels {
         1 => "Mono"
         2 => "Stereo"
-        6 => "5.1"
-        8 => "7.1"
-        _ => if channels > 0 { "$channels ch" } else { "" }
+        _ => if channels > 0 { "$channels channels" } else { "" }
     }
 }
 
@@ -329,21 +338,67 @@ priv fn format_stream_label(s: str, index: u64) -> str {
     let hi = wire.flag(s, "isHearingImpaired") || wire.flag(s, "hearingImpaired")
     let commentary = wire.flag(s, "isCommentary") || wire.flag(s, "commentary")
     let parts: Vec<str> = []
-    if !lang.is_empty() { parts.push(lang.clone()) }
-    if !title.is_empty() && std.text.ascii_lower_str(title) != std.text.ascii_lower_str(lang) {
-        parts.push(title)
+    for value in [
+        lang, title,
+        if commentary { "Commentary" } else { "" },
+        if forced { "Forced" } else { "" },
+        if hi { "Hearing impaired" } else { "" },
+        if kind == "audio" { codec } else { "" },
+        ch_lbl
+    ] {
+        if value.is_empty() { continue }
+        let lower = std.text.lower(value)
+        if !parts.any(|part| std.text.lower(part) == lower) { parts.push(value.clone()) }
     }
-    if commentary { parts.push("Commentary") }
-    if forced { parts.push("Forced") }
-    if hi { parts.push("Hearing impaired") }
-    if kind == "audio" && !codec.is_empty() { parts.push(codec) }
-    if !ch_lbl.is_empty() { parts.push(ch_lbl) }
-    if parts.is_empty() {
-        let prefix = if kind == "subtitle" { "Subtitle" } else { "Audio" }
-        "$prefix ${index + 1}"
-    } else {
-        std.text.join(parts, " · ")
+    if parts.is_empty() { "Track ${index + 1}" } else { std.text.join(parts, " · ") }
+}
+
+priv fn subtitles_available(a: App) -> bool {
+    a.desktop || a.has("textSubtitles")
+}
+
+pub fn track_options(a: App, kind: str) -> (Vec<str>, Vec<str>) {
+    let ids: Vec<str> = []
+    let labels: Vec<str> = []
+    let audio = kind == "audio"
+    if (audio && !a.desktop && !a.player.audio_switchable) || (!audio && !subtitles_available(a)) {
+        return (ids, labels)
     }
+    let defaults = a.player.default_tracks
+    let pref = if audio { defaults.audio } else { defaults.subtitle }
+    let first = if audio { 0u64 } else { 1u64 }
+    let occurrences: Map<str, u64> = Map.new()
+    for s in wire.elements(a.player.streams_json) {
+        if wire.text(s, "kind") != kind { continue }
+        if !audio && ids.is_empty() {
+            ids.push("")
+            labels.push(if pref.is_empty() { "Off · Default" } else { "Off" })
+        }
+        let label = format_stream_label(s, ids.len() - first)
+        let seen = occurrences.get(label) ?? 0u64
+        occurrences.insert(label.clone(), seen + 1u64)
+        ids.push(wire.text(s, "id"))
+        labels.push(label)
+    }
+    for i in first..labels.len() {
+        let label = labels[i].clone()
+        if (occurrences.get(label) ?? 0u64) > 1u64 && !label.starts_with("Track ") { label = "$label · Track ${i + 1 - first}" }
+        labels[i] = if ids[i] == pref { "$label · Default" } else { label }
+    }
+    (ids, labels)
+}
+
+priv fn subtitle_label(a: App) -> str {
+    let p = a.player
+    if !subtitles_available(a) && wire.elements(p.streams_json).any(|s| wire.text(s, "kind") == "subtitle") {
+        return if p.converted { "Unavailable while converting" } else { "Unavailable in this player" }
+    }
+    if p.subtitle_id.is_empty() { return "Off" }
+    let selected = find_by_id(p.streams_json, p.subtitle_id)
+    if selected.is_empty() { return "Off" }
+    let label = format_stream_label(selected, 0u64)
+    let codec = friendly_codec_name(wire.text(selected, "codec"))
+    if codec.is_empty() { label } else { "$label · $codec" }
 }
 
 priv fn draw_timeline_preview(a: App, mut v: ui.View<Msg>, seconds: f32, center: f32) needs { LabelMetrics } {
@@ -780,10 +835,9 @@ pub fn quality_label(p: PlayerState) -> str {
     p.quality.clone()
 }
 
-pub fn quality_choices(p: PlayerState) -> Vec<QualityChoice> {
-    let height = video_height(p.source_media)
-    let original_height = if height > 0 { height } else { p.video_height }
-    let choices: Vec<QualityChoice> = []
+priv fn original_kbps(p: PlayerState) -> i64 { (p.source_bps + 500) / 1000 }
+
+priv fn available_levels(p: PlayerState, original_height: i64) -> Vec<wire.Quality> {
     let levels: Vec<wire.Quality> = []
     let renditions = wire.elements(p.renditions_json)
     for r in renditions {
@@ -792,15 +846,27 @@ pub fn quality_choices(p: PlayerState) -> Vec<QualityChoice> {
         if h > 0 { levels.push(wire.Quality { height: h, kbps: wire.integer(r, "kbps") }) }
     }
     if levels.is_empty() && p.adaptive_available && original_height > 0 {
-        levels = wire.qualities(original_height, 0, true)
+        let sound = !p.audio_id.is_empty()
+        levels = wire.qualities(original_height, 0, sound)
+        if sound {
+            for i in 0..levels.len() { levels[i].kbps += wire.AUDIO_KBPS }
+        }
     }
+    levels
+}
+
+pub fn quality_choices(p: PlayerState) -> Vec<QualityChoice> {
+    let height = video_height(p.source_media)
+    let original_height = if height > 0 { height } else { p.video_height }
+    let choices: Vec<QualityChoice> = []
+    let levels = available_levels(p, original_height)
     if levels.is_empty() && original_height == 0 { return choices }
-    let measured = wire.integer(p.info_json, "measuredKbps")
+    let measured = p.measured_kbps
     let standard = client.choose_quality(p.default_quality, levels, p.direct_playable)
     if p.direct_playable {
         let detail = if original_height > 0 { "${original_height}p" } else { "" }
         if standard == "original" { detail = if detail.is_empty() { "Default" } else { "$detail · Default" } }
-        let kbps = wire.integer(p.info_json, "originalKbps")
+        let kbps = original_kbps(p)
         choices.push(QualityChoice { id: "original", label: "Original", detail, mayBuffer: measured > 0 && kbps > measured })
     }
     if !levels.is_empty() {
@@ -914,24 +980,8 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                     })
                 }
 
-                let streams = wire.elements(p.streams_json)
-                let aud_ids: Vec<str> = []
-                let aud_labels: Vec<str> = []
-                let sub_ids: Vec<str> = [""]
-                let sub_labels: Vec<str> = ["Off"]
-                for s in streams {
-                    let k = wire.text(s, "kind")
-                    let sid = wire.text(s, "id")
-                    if k == "audio" && (a.desktop || p.audio_switchable) {
-                        let lbl = format_stream_label(s, aud_ids.len())
-                        aud_ids.push(sid)
-                        aud_labels.push(if wire.flag(s, "isDefault") { "$lbl · Default" } else { lbl })
-                    } else if k == "subtitle" {
-                        let lbl = format_stream_label(s, sub_ids.len() - 1u64)
-                        sub_ids.push(sid)
-                        sub_labels.push(lbl)
-                    }
-                }
+                let (aud_ids, aud_labels) = track_options(a, "audio")
+                let (sub_ids, sub_labels) = track_options(a, "subtitle")
 
                 let sel_opts = SelectOpts {
                     height: 38.0
@@ -961,7 +1011,7 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                             |ix| aud_ids[ix].clone())
                     })
                 }
-                if sub_labels.len() > 1 {
+                if !sub_labels.is_empty() {
                     let six: Option<u64> = sub_ids.find_index(|x| x == p.subtitle_id)
                     let sub_opts = SelectOpts {
                         height: 38.0
@@ -979,7 +1029,7 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                             |ix| sub_ids[ix].clone())
                     })
                 }
-                if aud_labels.is_empty() && sub_labels.len() <= 1 && p.track_warning.is_empty() {
+                if aud_labels.is_empty() && sub_labels.is_empty() && p.track_warning.is_empty() {
                     let note = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(muted) })
                     v.text_box("no_tr", "This file has no alternate audio or subtitle tracks.", .Fill, .Fixed { pt: line_height(12.5) }, note)
                 }
@@ -1047,27 +1097,32 @@ priv fn build_playback_info_sections(a: App) -> Vec<InfoSection> {
     let player_name = wire.text(info, "player")
     if player_name.is_empty() { player_name = if a.desktop { "Lumen" } else { "HTML video player" } }
     let method = wire.text(info, "playMethod")
-    if method.is_empty() { method = if p.converted { "Converted" } else { "Direct play" } }
+    if a.desktop && p.converted && !p.active_quality.is_empty() {
+        method = "Converting (${p.active_quality})"
+    } else if method.is_empty() { method = if p.converted { "Converted" } else { "Direct play" } }
     let proto = wire.text(info, "protocol")
     if proto.is_empty() { proto = "HTTP" }
     let stype = wire.text(info, "streamType")
     if stype.is_empty() { stype = "Video" }
-    let qual = quality_label(p)
     push_info_row(mut s1, "Player", player_name)
     push_info_row(mut s1, "Play method", method)
     push_info_row(mut s1, "Protocol", proto)
     push_info_row(mut s1, "Stream type", stype)
-    push_info_row(mut s1, "Quality", qual)
     let bytes = wire.integer(p.source_media, "sizeBytes")
-    let bps = if bytes > 0 && p.duration > 0.0 { (bytes.to_f64() * 8.0 / p.duration).round().to_i64() } else { 0 }
-    let rate_label = if p.quality == "original" { client.bitrate_label((bps + 500) / 1000 * 1000) } else { wire.text(info, "qualityBitrate") }
-    push_info_row(mut s1, "Quality bitrate", rate_label)
-    let speed = wire.text(info, "networkSpeed")
-    push_info_row(mut s1, "Network speed", if speed.is_empty() && p.adaptive_available { "Measuring…" } else { speed })
+    let height = video_height(p.source_media)
+    let levels = available_levels(p, height)
+    if stype != "Audio" && (height > 0 || p.video_height > 0) && (p.direct_playable || !levels.is_empty()) {
+        push_info_row(mut s1, "Quality", quality_label(p))
+        let kbps = if !p.converted { original_kbps(p) } else { 0 }
+        for level in levels {
+            if level.id() == p.active_quality { kbps = level.kbps; break }
+        }
+        push_info_row(mut s1, "Quality bitrate", client.bitrate_label(kbps * 1000))
+        let speed = if p.measured_kbps > 0 { client.bitrate_label(p.measured_kbps * 1000) } else { "Measuring…" }
+        push_info_row(mut s1, "Network speed", speed)
+    }
     push_info_row(mut s1, "Buffered ahead", buffered_ahead_text(p))
-    let selected = find_by_id(p.streams_json, p.subtitle_id)
-    let subtitles = if p.subtitle_id.is_empty() || selected.is_empty() { "Off" } else { format_stream_label(selected, 0u64) }
-    push_info_row(mut s1, "Subtitles", subtitles)
+    push_info_row(mut s1, "Subtitles", subtitle_label(a))
     out.push(InfoSection { title: "Playback info", rows: move s1 })
 
     let s2: Vec<(str, str)> = []
@@ -1089,7 +1144,7 @@ priv fn build_playback_info_sections(a: App) -> Vec<InfoSection> {
     let s3: Vec<(str, str)> = []
     push_info_row(mut s3, "Container", wire.text(p.source_media, "container"))
     if bytes > 0 { push_info_row(mut s3, "Size", client.bytes_label(bytes)) }
-    push_info_row(mut s3, "Bitrate", client.bitrate_label(bps))
+    push_info_row(mut s3, "Bitrate", client.bitrate_label(p.source_bps))
     let video = wire.field(p.source_media, "video")
     let size = wire.field(video, "size")
     let width = wire.integer(size, "width")
