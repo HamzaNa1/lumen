@@ -1221,7 +1221,7 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) needs { LabelMet
     let width = (vp.w - 32.0).min(440.0)
     let height = (vp.h - 200.0).max(64.0)
     let scroll = a.scrollbar.key == playback_info_id().bits && a.scrollbar.most > 0.0
-    let gutter: f32 = if scroll { 8.0 } else { 0.0 }
+    let gutter: f32 = if scroll { SCROLLBAR_WIDTH } else { 0.0 }
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -1274,9 +1274,8 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) needs { LabelMet
         }
     })
     if scroll {
-        let over = v.hover_within(v.scope_id())
         v.row("gutter", ui.Box { w: .Fill, h: .Fixed { pt: height }, justify: .End, pad: ui.Insets.all(1.0) }, |mut v| {
-            draw_scrollbar(a, mut v, height - 2.0, over)
+            draw_scrollbar(a, mut v, height - 2.0)
         })
     }
     v.end(move panel)

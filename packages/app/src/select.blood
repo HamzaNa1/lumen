@@ -222,7 +222,7 @@ pub fn draw_select_popup(a: App, mut v: ui.View<Msg>, popup: SelectPopup) needs 
     let vp = v.vp()
     let full_h = count.to_f32() * item_h + 10.0
     let height = full_h.min(320.0).min(vp.h - 16.0).max(2.0)
-    let gutter: f32 = if full_h > height && a.desktop { 8.0 } else { 0.0 }
+    let gutter: f32 = if full_h > height && a.desktop { SCROLLBAR_WIDTH } else { 0.0 }
     let width = anchor.w
     for i in 0..count {
         let pad: f32 = if popup.selected == .Some(i) { 50.0 } else { 26.0 }
@@ -305,7 +305,7 @@ pub fn draw_select_popup(a: App, mut v: ui.View<Msg>, popup: SelectPopup) needs 
         v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
             if ev.kind is .Leave { .Send(Msg.HoverChoice(.None)) } else { .Pass }
         })
-        if gutter > 0.0 { draw_scrollbar(a, mut v, height - 2.0, false, true) }
+        if gutter > 0.0 { draw_scrollbar(a, mut v, height - 2.0, true) }
         v.end(move panel)
     })
 }

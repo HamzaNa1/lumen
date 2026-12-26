@@ -291,13 +291,20 @@ pub fn max_scroll(win: ui.Scene<Msg>, id: ui.Id) -> f32 {
     (ui.engine.content_h_laid(win.slab.v.decl, i, win.slab.laid.target) - height).max(0.0)
 }
 
-@derive(Copy)
+priv const SCROLLBAR_WIDTH: f32 = 8.0
+
+@derive(Copy, Eq)
+pub enum ScrollHover { Away, Content, Thumb }
+
+@derive(Copy, Eq)
 pub struct Scrollbar {
     key: u64 = 0u64
     most: f32 = 0.0
     offset: f32 = 0.0
     origin: f32 = 0.0
     target: Option<f32> = .None
+    hover: ScrollHover = .Away
+    pressed: bool = false
 }
 
 priv fn Scrollbar.thumb(bar: Scrollbar, height: f32) -> f32 {
@@ -306,6 +313,7 @@ priv fn Scrollbar.thumb(bar: Scrollbar, height: f32) -> f32 {
 }
 
 pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
+    if ev.kind is .End || ev.kind is .Cancel { bar.pressed = false }
     if ev.kind is .Cancel { return }
     let h = bar.thumb(ev.rect.h)
     let travel = ev.rect.h - h
@@ -314,6 +322,7 @@ pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
     if ev.kind is .Start {
         let start = ev.start_y - ev.rect.y
         let top = bar.offset / factor
+        bar.pressed = start >= top && start <= top + h
         bar.origin = if start < top { bar.offset - ev.rect.h }
             else if start > top + h { bar.offset + ev.rect.h }
             else { bar.offset }
@@ -325,38 +334,57 @@ pub fn sync_scrollbar(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
     if a.phase != "ready" || (a.playing() && !a.player.info_open) { return false }
     let id = if a.playing() { playback_info_id() } else { a.content_id() }
     if a.scrollbar.key != id.bits { a.scrollbar.target = .None }
-    a.scrollbar.sync(mut scene, id)
+    a.scrollbar.sync(mut scene, id, a.playing())
 }
 
-pub fn Scrollbar.sync(mut bar: Scrollbar, mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+priv fn Scrollbar.hit(bar: Scrollbar, scene: ui.Scene<Msg>, id: ui.Id, inset: bool) -> ScrollHover {
+    if bar.most <= 0.0 || scene.eph.pointer is .Away { return .Away }
+    let rect = scene.rect_of(id) ?? { return .Away }
+    let x = scene.eph.pointer_x
+    let y = scene.eph.pointer_y - rect.y
+    let edge = rect.x + rect.w + (if inset { -1.0 } else { SCROLLBAR_WIDTH })
+    if x < rect.x || x >= edge || y < 0.0 || y >= rect.h { return .Away }
+    if x < edge - SCROLLBAR_WIDTH { return .Content }
+    let h = bar.thumb(rect.h)
+    let top = (rect.h - h) * ui.clamp01(bar.offset / bar.most)
+    if y >= top && y < top + h { .Thumb } else { .Content }
+}
+
+pub fn Scrollbar.sync(mut bar: Scrollbar, mut scene: ui.Scene<Msg>, id: ui.Id, inset: bool = false) -> bool {
     let most = max_scroll(scene, id)
     if bar.target is .Some(target) {
         let _ = scene.eph.scroll_by(id, target - scene.scroll_of(id), most, scene.now_ns)
         bar.target = .None
     }
     let offset = scene.scroll_of(id)
-    if bar.key == id.bits && bar.most == most && bar.offset == offset { return false }
-    bar = Scrollbar { key: id.bits, most, offset, origin: bar.origin }
+    let next = Scrollbar { key: id.bits, most, offset, origin: bar.origin, pressed: bar.pressed && bar.key == id.bits && scene.is_dragging() }
+    next.hover = next.hit(scene, id, inset)
+    if bar == next { return false }
+    bar = next
     scene.invalidate()
     true
 }
 
 priv fn scrollbar_width(a: App) -> f32 {
     // A scrollable page keeps its gutter while the next layout measures overflow.
-    if a.desktop && a.scrollbar.most > 0.0 { 8.0 } else { 0.0 }
+    if a.desktop && a.scrollbar.most > 0.0 { SCROLLBAR_WIDTH } else { 0.0 }
 }
 
-pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, over: bool, choice: bool = false) {
+pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, choice: bool = false) {
     let bar = if choice { a.choice.bar } else { a.scrollbar }
     if bar.most <= 0.0 || height <= 0.0 { return }
-    let width = 8.0f32
     let h = bar.thumb(height)
     let y = (height - h) * ui.clamp01(bar.offset / bar.most)
-    let hover = v.hover_within(v.scope_id().child("page_scrollbar"))
-    let coverage: f32 = if hover { 0.32 } else if over { 0.20 } else { 0.10 }
-    let ink = v.style(ui.Style { overlay: a.playing(), bg: .Some(overlay_white(a.desktop, coverage)), corners: .Capsule })
+    let coverage: f32 = if bar.pressed { 0.45 } else { match bar.hover {
+        .Thumb => 0.32
+        .Content => 0.20
+        .Away => 0.10
+    } }
+    let surface = if choice { col_raised() } else { col_bg() }
+    let color = if a.playing() && !choice { overlay_white(a.desktop, coverage) } else { surface.mix_srgb(col_white(), coverage) }
+    let ink = v.style(ui.Style { overlay: a.playing(), bg: .Some(color), corners: .Capsule })
     let hit = v.style(ui.Style { overlay: a.playing(), bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()) })
-    v.stack("page_scrollbar", ui.Box { w: .Fixed { pt: width }, h: .Fill }, |mut v| {
+    v.stack("page_scrollbar", ui.Box { w: .Fixed { pt: SCROLLBAR_WIDTH }, h: .Fill }, |mut v| {
         v.button_box("track", if choice { "Scroll options" } else { "Scroll page" }, .Fill, .Fill, hit, Msg.Noop)
         v.on_drag(|ev| .Some(Msg.DragPage(ev)))
         v.on_key(.Up, ui.Mods {}, Msg.ScrollPage(bar.offset - 40.0))
@@ -457,9 +485,8 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                     draw_active_page(mut popup, a, mut v)
                 })
                 if scrollbar_width(a) > 0.0 {
-                    let over = v.hover_within(a.content_id())
                     let height = v.height()
-                    draw_scrollbar(a, mut v, height, over)
+                    draw_scrollbar(a, mut v, height)
                 }
             })
         })

@@ -831,7 +831,7 @@ priv fn run_desktop() -> u8 needs {
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.video_image", code: tex_id })
                     }
                 }
-                if a.scrollbar.target is .Some(_) { let _ = app.sync_scrollbar(mut a, mut scene) }
+                if a.scrollbar.target is .Some(_) || a.scrollbar.most > 0.0 { let _ = app.sync_scrollbar(mut a, mut scene) }
                 feedback.tick(mut a, mut scene, std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64))
                 let kind = scene.step_host_with(a, mut win, app.draw)
                 if !(kind is ui.engine.FrameKind.Idle) {
