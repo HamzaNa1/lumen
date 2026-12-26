@@ -592,3 +592,19 @@ test "late library responses preserve failures, invalidate removed titles and ig
         assert !a.issue(a.listing_key).is_empty() && !a.waiting("load", a.listing_key)
     }
 }
+
+test "web media time updates do not mark player ready before ready or playing" {
+    let a = App.new(false)
+    start_playback(mut a, "movie", r#"{"title":"Test","kind":"movie","durationMs":20000}"#, 0.0, false)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, .Host(HostEvent {
+        kind: "web.media"
+        key: "time"
+        body: r#"{"position":0,"duration":20,"bufferedEnd":0,"buffering":false,"paused":true}"#
+    }), mut cmds)
+    assert !a.player.ready
+    update(mut a, .Host(HostEvent { kind: "web.media", key: "blocked", body: "" }), mut cmds)
+    assert a.player.blocked && !a.player.ready
+    update(mut a, .Host(HostEvent { kind: "web.media", key: "playing", body: "" }), mut cmds)
+    assert a.player.ready && !a.player.blocked && !a.player.buffering
+}

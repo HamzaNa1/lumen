@@ -155,6 +155,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   let seekSeq = 0
   let playGen = 0
   let firstFrameReady = false
+  let playPending = false
   let awaitingConvertedSeek = false
   let isBuffering = false
   let lastTimePos = -1
@@ -167,6 +168,28 @@ export function createWebMediaController(videoHost, deliverEvent) {
   function clearTimers() {
     if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
     if (infoTimer) { clearInterval(infoTimer); infoTimer = 0 }
+  }
+
+  function teardownVideo() {
+    clearTimers()
+    cleanupAdaptive()
+    clearSubtitleTracks(videoEl)
+    playGen++
+    playPending = false
+    firstFrameReady = false
+    awaitingConvertedSeek = false
+    isBuffering = false
+    lastTimePos = -1
+    pendingVol = null
+    current = null
+    if (videoEl) {
+      const old = videoEl
+      videoEl = null
+      old.pause()
+      old.removeAttribute('src')
+      old.load()
+      old.remove()
+    }
   }
 
   function cleanupAdaptive() {
@@ -371,6 +394,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     loadTimer = setTimeout(() => {
       loadTimer = 0
       if (!firstFrameReady && videoEl) {
+        teardownVideo()
         deliverEvent({ kind: 'web.media', key: 'error', body: 'Timed out waiting for media to start.' })
       }
     }, 20000)
@@ -448,6 +472,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   function startPlaybackSource(v, startSec, paused) {
     const gen = ++playGen
     firstFrameReady = false
+    playPending = !paused
     armLoadTimeout()
     const url = converted ? buildTranscodeUrl(startSec) : current.url
     v.src = url
@@ -455,8 +480,16 @@ export function createWebMediaController(videoHost, deliverEvent) {
       try { v.currentTime = startSec } catch {}
     }
     if (!paused) {
-      v.play().catch(err => {
-        if (gen !== playGen) return
+      v.play().then(() => {
+        if (gen !== playGen || videoEl !== v) return
+        playPending = false
+        if (firstFrameReady) {
+          deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
+          emitTime()
+        }
+      }, err => {
+        if (gen !== playGen || videoEl !== v) return
+        playPending = false
         if (err?.name === 'NotAllowedError') {
           if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
           deliverEvent({ kind: 'web.media', key: 'blocked', body: '' })
@@ -537,6 +570,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     converted = true
     convertedOffset = 0
     firstFrameReady = false
+    playPending = !paused
     const gen = ++playGen
     armLoadTimeout()
 
@@ -662,9 +696,20 @@ export function createWebMediaController(videoHost, deliverEvent) {
       }
       if (st.stopped) return
       if (!paused) {
-        v.play().catch(err => {
-          if (gen !== playGen) return
-          if (err?.name === 'NotAllowedError') deliverEvent({ kind: 'web.media', key: 'blocked', body: '' })
+        v.play().then(() => {
+          if (gen !== playGen || videoEl !== v) return
+          playPending = false
+          if (firstFrameReady) {
+            deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
+            emitTime()
+          }
+        }, err => {
+          if (gen !== playGen || videoEl !== v) return
+          playPending = false
+          if (err?.name === 'NotAllowedError') {
+            if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
+            deliverEvent({ kind: 'web.media', key: 'blocked', body: '' })
+          }
         })
       }
 
@@ -773,11 +818,14 @@ export function createWebMediaController(videoHost, deliverEvent) {
     // Prevent Firefox's floating PiP toggle from intercepting clicks over translucent canvas controls.
     v.disablePictureInPicture = true
     v.addEventListener('pause', () => {
+      if (videoEl !== v) return
       isBuffering = false
       emitTime()
     })
     v.addEventListener('playing', () => {
+      if (videoEl !== v) return
       firstFrameReady = true
+      playPending = false
       awaitingConvertedSeek = false
       isBuffering = false
       if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
@@ -786,25 +834,27 @@ export function createWebMediaController(videoHost, deliverEvent) {
       emitInfo()
     })
     v.addEventListener('loadeddata', () => {
+      if (videoEl !== v) return
       firstFrameReady = true
       awaitingConvertedSeek = false
       if (v.readyState >= 2 && !v.seeking) isBuffering = false
       if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
       syncSubtitles(v)
-      deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
+      if (!playPending) deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
       emitTime()
       emitInfo()
     })
     v.addEventListener('canplay', () => {
+      if (videoEl !== v) return
       firstFrameReady = true
       awaitingConvertedSeek = false
       if (v.readyState >= 2 && !v.seeking) isBuffering = false
       if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
-      deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
+      if (!playPending) deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
       emitTime()
     })
     v.addEventListener('waiting', () => {
-      if (!current) return
+      if (videoEl !== v || !current) return
       if (!v.paused) isBuffering = true
       const b = v.buffered
       const rawEnd = b && b.length > 0 ? b.end(b.length - 1) : 0
@@ -823,20 +873,23 @@ export function createWebMediaController(videoHost, deliverEvent) {
         }),
       })
     })
-    v.addEventListener('seeking', () => emitTime())
+    v.addEventListener('seeking', () => { if (videoEl === v) emitTime() })
     v.addEventListener('seeked', () => {
+      if (videoEl !== v) return
       if (v.readyState >= 2 && !v.seeking) isBuffering = false
       lastTimePos = Number.isFinite(v.currentTime) ? v.currentTime : -1
       emitTime()
     })
-    v.addEventListener('progress', () => emitTime())
+    v.addEventListener('progress', () => { if (videoEl === v) emitTime() })
     v.addEventListener('timeupdate', () => {
+      if (videoEl !== v) return
       const pos = Number.isFinite(v.currentTime) ? v.currentTime : 0
       if (isBuffering && !v.paused && lastTimePos >= 0 && pos > lastTimePos) isBuffering = false
       lastTimePos = pos
       emitTime()
     })
     v.addEventListener('volumechange', () => {
+      if (videoEl !== v) return
       if (pendingVol && performance.now() < pendingVolUntil) {
         const curPct = Math.round(v.volume * 100)
         if (curPct !== pendingVol.pct || v.muted !== pendingVol.muted) {
@@ -853,10 +906,11 @@ export function createWebMediaController(videoHost, deliverEvent) {
       })
     })
     v.addEventListener('ended', () => {
+      if (videoEl !== v) return
       deliverEvent({ kind: 'web.media', key: 'ended', body: '' })
     })
     v.addEventListener('error', () => {
-      if (adaptiveMode) return
+      if (videoEl !== v || adaptiveMode) return
       if (current && (!converted || convertedVideo === 'copy')) {
         const resumePos = converted ? convertedOffset + (v.currentTime || 0) : (v.currentTime || current.startSeconds || 0)
         const wasPaused = firstFrameReady ? v.paused : !!current.paused
@@ -942,32 +996,40 @@ export function createWebMediaController(videoHost, deliverEvent) {
       }
 
       if (method === 'stop') {
-        clearTimers()
-        cleanupAdaptive()
-        clearSubtitleTracks(videoEl)
-        current = null
+        teardownVideo()
         converted = false
         adaptiveMode = false
         convertedOffset = 0
         activeSubtitleId = ''
-        if (videoEl) {
-          const old = videoEl
-          videoEl = null
-          old.pause()
-          old.removeAttribute('src')
-          old.load()
-          old.remove()
-        }
         return
       }
 
       if (!videoEl) return
 
       if (method === 'pause') {
-        if (body === 'true') videoEl.pause()
-        else videoEl.play().catch(err => {
-          if (err?.name === 'NotAllowedError') deliverEvent({ kind: 'web.media', key: 'blocked', body: '' })
-        })
+        if (body === 'true') {
+          playPending = false
+          videoEl.pause()
+        } else {
+          const v = videoEl
+          const gen = ++playGen
+          playPending = true
+          v.play().then(() => {
+            if (gen !== playGen || videoEl !== v) return
+            playPending = false
+            if (firstFrameReady) {
+              deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
+              emitTime()
+            }
+          }, err => {
+            if (gen !== playGen || videoEl !== v) return
+            playPending = false
+            if (err?.name === 'NotAllowedError') {
+              if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
+              deliverEvent({ kind: 'web.media', key: 'blocked', body: '' })
+            }
+          })
+        }
       } else if (method === 'seek') {
         const target = Math.max(0, Number(body) || 0)
         if (adaptiveMode && adaptiveState) {

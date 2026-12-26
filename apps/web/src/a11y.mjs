@@ -100,11 +100,14 @@ function itemRoute(item) {
 }
 
 function popupButton(label, toggle, attrs) {
+  let handledDown = false
   const trigger = btn(label, ev => {
+    if (handledDown) { handledDown = false; return }
     if (ev.detail === 0 || ev.pointerType !== 'mouse') toggle()
   }, attrs)
   trigger.addEventListener('pointerdown', ev => {
     if (trigger.disabled || ev.pointerType !== 'mouse' || ev.button !== 0 || ev.ctrlKey) return
+    handledDown = true
     ev.preventDefault()
     ev.stopPropagation()
     toggle()
@@ -725,14 +728,14 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
 
   if (s.capabilities?.watchGroups) {
     const wgLabel = s.watch?.active ? `${s.watch.active.name}, ${(s.watch.active.members || []).length} people` : 'Watch together'
-    shell.appendChild(btn(wgLabel, () => dispatch({ kind: 'menu', name: 'groups' }), {
+    shell.appendChild(popupButton(wgLabel, () => dispatch({ kind: 'menu', name: 'groups' }), {
       'data-a11y-key': 'groups', className: `watch-group-trigger${s.watch?.active ? ' is-active' : ''}`,
     }))
     const wgPanel = renderWatchPanel(s, dispatch)
     if (wgPanel) shell.appendChild(wgPanel)
   }
 
-  shell.appendChild(btn(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { 'data-a11y-key': 'account', className: 'account-trigger' }))
+  shell.appendChild(popupButton(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { 'data-a11y-key': 'account', className: 'account-trigger' }))
   if (s.menu === 'account') {
     shell.appendChild(el('div', { role: 'menu' }, [
       btn('Settings', () => dispatch({ kind: 'action', name: 'open-settings' }), { 'data-a11y-key': 'open-settings', role: 'menuitem' }),

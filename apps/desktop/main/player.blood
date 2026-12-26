@@ -379,8 +379,7 @@ priv fn NativePlayer.load_stream(mut pl: NativePlayer) needs { MpvCall } {
     mpv_opt(pl, "sid", if pl.converted || subtitle <= 0 { "no" } else { "$subtitle" })
     pl.seek_on_ready = pl.first_segment() && pl.position > 0.0
     mpv_opt(pl, "pause", if pl.paused || pl.seek_on_ready { "yes" } else { "no" })
-    // Avoid a negative demuxer target when seeking within the first HLS segment.
-    let offset = if pl.converted && !pl.seek_on_ready { wire.PIECE_MS.to_f64() / 1000.0 } else { 0.0 }
+    let offset = if pl.converted { wire.PIECE_MS.to_f64() / 1000.0 } else { 0.0 }
     mpv_opt(pl, "hr-seek-demuxer-offset", "$offset")
     mpv_opt(pl, "start", if pl.position > 0.0 && !pl.seek_on_ready { "${pl.position}" } else { "none" })
     pl.opening = true
@@ -778,11 +777,7 @@ pub fn NativePlayer.control(
             let sec = client.real(payload, "seconds")
             pl.position = sec
             if pl.first_segment() { pl.load_stream() }
-            else {
-                let offset = if pl.converted { wire.PIECE_MS.to_f64() / 1000.0 } else { 0.0 }
-                mpv_opt(pl, "hr-seek-demuxer-offset", "$offset")
-                let _ = mpv_cmd(pl, ["seek", "$sec", "absolute+exact"])
-            }
+            else { let _ = mpv_cmd(pl, ["seek", "$sec", "absolute+exact"]) }
         }
         "volume" => {
             let volume = client.real(payload, "volume")

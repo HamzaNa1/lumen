@@ -544,7 +544,6 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.buffered_end = client.real(body, "bufferedEnd")
             a.player.buffering = wire.flag(body, "buffering")
             a.player.paused = wire.flag(body, "paused")
-            if !a.player.buffering { a.player.ready = true }
             if in_watch_group(a) {
                 if a.player.buffered_end > a.player.position && !a.player.id.is_empty() {
                     let ahead = a.player.buffered_end - a.player.position
