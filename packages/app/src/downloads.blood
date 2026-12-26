@@ -450,6 +450,21 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     })
 }
 
+pub fn free_space_thumb(scene: ui.Scene<Msg>) -> ThumbState {
+    let drag = scene.drag_id()
+    let action = if drag.is_none() { scene.hovered() } else { drag }
+    if action.is_none() { return .Idle }
+    let decl = scene.slab.v.decl
+    let i = (decl.find(action) ?? { return .Idle }).to_u64()
+    let parent = decl.parent[i].to_u64()
+    if parent >= i { return .Idle }
+    let slider = decl.id[parent]
+    let knob = slider.child("visual").child("handle").child("thumb")
+    let rect = scene.rect_of(knob) ?? { return .Idle }
+    if !drag.is_none() { return .Dragging }
+    if rect.contains(scene.eph.pointer_x, scene.eph.pointer_y) { .Hovered } else { .Idle }
+}
+
 priv fn free_space_slider(a: App, mut v: ui.View<Msg>) {
     let width: f32 = 257.0
     let thumb: f32 = 16.0
@@ -459,7 +474,7 @@ priv fn free_space_slider(a: App, mut v: ui.View<Msg>) {
     v.stack("free_slider", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: thumb } }, |mut v| {
         let id = v.scope_id().child("action")
         let over = !disabled && v.is_hovered(id)
-        let down = !disabled && a.drag_id == id
+        let down = !disabled && a.dl_draft.thumb is .Dragging
         slider_control(mut v, .FreeSpace, value, 70.0, thumb, disabled,
             |n| Msg.FieldChanged { name: "dl_free", value: "${n.round().to_i64() + 5}" })
         let gray = if down { 110u8 } else if over { 172u8 } else { 133u8 }
@@ -472,7 +487,8 @@ priv fn free_space_slider(a: App, mut v: ui.View<Msg>) {
             border: .Some(ui.Color.srgb(gray, gray, gray, 1.0))
         })
         let fill = v.style(ui.Style { bg: .Some(color), corners: .Capsule })
-        let knob = v.style(ui.Style { bg: .Some(if down { hover } else { col_accent() }), corners: .Circle })
+        let lit = !disabled && !(a.dl_draft.thumb is .Idle)
+        let knob = v.style(ui.Style { bg: .Some(if lit { hover } else { col_accent() }), corners: .Circle })
         let style = v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 } })
         v.stack("visual", ui.Box { w: .Fill, h: .Fill, style }, |mut v| {
             v.decorative()
@@ -482,8 +498,8 @@ priv fn free_space_slider(a: App, mut v: ui.View<Msg>) {
             v.row("level", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(2.0, 0.0), align: .Center }, |mut v| {
                 v.rect("fill", ui.Box { style: fill, w: .Fixed { pt: x + 6.0 }, h: .Fixed { pt: 6.0 } })
             })
-            v.row("handle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, specified: true }, align: .Center }, |mut v| {
-                v.rect("thumb", ui.Box { style: knob, w: .Fixed { pt: 15.0 }, h: .Fixed { pt: 15.0 } })
+            v.row("handle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x + 1.0, specified: true }, align: .Center }, |mut v| {
+                v.rect("thumb", ui.Box { style: knob, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } })
             })
         })
     })
@@ -554,6 +570,7 @@ pub fn draw_download_settings(mut popup: SelectPopup, a: App, mut v: ui.View<Msg
                             disabled: d.saving
                             invalid: d.free_invalid
                             percent: true
+                            submit_form: "downloads"
                             limits: .Some((5, 75))
                         })
                         v.row("unit", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }, |mut v| {
@@ -586,6 +603,12 @@ pub fn draw_download_settings(mut popup: SelectPopup, a: App, mut v: ui.View<Msg
     })
 }
 
+fn DownloadDraft.dirty(d: DownloadDraft) -> bool {
+    d.aggressive != d.orig_aggressive || d.free_text != "${d.orig_free_percent}" ||
+        d.delete_watched != d.orig_delete_watched || d.remove_unopened != d.orig_remove_unopened ||
+        d.streaming_cache != d.orig_streaming_cache
+}
+
 pub fn sync_download_draft(mut a: App, json: str) {
     a.downloads_json = json.clone()
     if a.path == "/downloads" {
@@ -603,7 +626,7 @@ pub fn sync_download_draft(mut a: App, json: str) {
         a.dl_draft.saving = false
         a.dl_draft.save_error = wire.text(json, "error")
         if !a.dl_draft.save_error.is_empty() { return }
-    } else if a.dl_draft.dirty { return }
+    } else if a.dl_draft.dirty() { return }
     let cfg = wire.DownloadSettings {}.patch(wire.field(json, "settings")) ?? wire.DownloadSettings {}
     let aggr = cfg.aggressiveDownloads
     let fp = cfg.minimumFreeSpacePercent
@@ -655,10 +678,7 @@ pub fn handle_download_action(mut a: App, name: str, id: str) -> bool {
         "dl-remove-watched" => { a.close_menus(); a.emit(cmd_downloads("removeAll", "{\"watchedOnly\":true}")); true }
         "dl-remove-all" => { a.close_menus(); a.emit(cmd_downloads("removeAll", "{\"watchedOnly\":false}")); true }
         "dl-discard" => {
-            a.dl_draft.dirty = false
-            a.dl_draft.save_error = ""
-            a.dl_draft.saved_note = ""
-            a.dl_draft.free_invalid = false
+            a.dl_draft = DownloadDraft {}
             sync_download_draft(mut a, a.downloads_json.clone())
             true
         }

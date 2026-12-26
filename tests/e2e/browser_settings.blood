@@ -40,6 +40,8 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.checked_is(p,lowest,true)?
     d.press(p,lowest,"ArrowRight")?
     d.checked_is(p,original,true)?
+    d.enabled(p,save,false)?
+    d.enabled(p,setting_element("button","Discard changes"),false)?
     d.press(p,original,"ArrowRight")?
     d.checked_is(p,auto,true)?
     d.click(p,setting_element("button","Discard changes"))?
@@ -112,15 +114,23 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
     let saved = "Transcoding settings saved."
     d.checked_is(p,enable,true)?
     let threads = pw.label("CPU threads per job")
+    d.click(p,enable)?
+    d.enabled(p,save,true)?
+    d.click(p,enable)?
+    d.enabled(p,save,false)?
     d.enter(p,"CPU threads per job","")?
     d.has_value(p,threads,"0")?
     d.press(p,threads,"ArrowUp")?
     d.has_value(p,threads,"1")?
+    d.enter(p,"CPU threads per job","257")?
+    d.click(p,save)?
+    d.focused(p,threads)?
+    d.has_value(p,threads,"257")?
     d.enter(p,"CPU threads per job","2")?
     d.press(p,threads,"ArrowUp")?
     d.has_value(p,threads,"3")?
     d.routes(p,[pw.Rule {exact:"/api/v1/admin/transcoding-settings",count:1}])?
-    d.click(p,save)?
+    d.press(p,threads,"Enter")?
     let request = d.hold_request(p,"")?
     let res = d.forward(request)?
     res.require(200)?

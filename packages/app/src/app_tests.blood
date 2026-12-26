@@ -130,11 +130,11 @@ test "desktop bootstrap handles saved servers, LAN discovery, downloads, and nat
     submit_download_settings(mut a)
     assert a.dl_draft.saving && a.dl_draft.saved_note.is_empty()
     sync_download_draft(mut a, wire.overlay(prior, r#"{"error":"Disk full"}"#))
-    assert a.dl_draft.dirty && !a.dl_draft.saving && a.dl_draft.save_error == "Disk full"
+    assert a.dl_draft.dirty() && !a.dl_draft.saving && a.dl_draft.save_error == "Disk full"
     assert a.dl_draft.streaming_cache == "high" && a.dl_draft.saved_note.is_empty()
     submit_download_settings(mut a)
     sync_download_draft(mut a, r#"{"settings":{"streamingCache":"high"}}"#)
-    assert !a.dl_draft.dirty && !a.dl_draft.saving && !a.dl_draft.saved_note.is_empty()
+    assert !a.dl_draft.dirty() && !a.dl_draft.saving && !a.dl_draft.saved_note.is_empty()
     assert a.dl_draft.orig_streaming_cache == "high" && a.dl_draft.save_error.is_empty()
     dispatch_msg(mut w, mut a, .KeyEscape)
     assert a.dialog == ""
@@ -320,38 +320,49 @@ test "a subtitle option receives clicks where it covers Playback info" {
     assert a.choice_open.is_empty() && a.player.settings_open && !a.player.info_open
 }
 
-priv fn job_controls(a: App, mut v: ui.View<Msg>) {
-    let popup = SelectPopup {}
-    draw_transcoding_settings(mut popup, a, mut v)
-}
-
 test "job limit steppers keep focus in the field and obey its bounds" {
     let a = App.new(true)
+    a.phase = "ready"
+    a.dialog = "settings"
+    a.category = "Transcoding"
     a.encoding = EncodingDraft { enabled: true, loaded: true, threads: "255", max_jobs: "2" }
-    let w = ui.Scene.open<Msg>(256u64, 682.0, 620.0)
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 800.0)
     let sh = ui.FakeShell {}
-    let _ = w.step_with(a, mut sh, ui.OutlineText {}, job_controls)
-    let field = ui.key("tc").child("limits").child("tc_threads").child("number").child("input")
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    while w.wants_frame_now() {
+        w.input_with(mut a, .Tick { now_ns: w.now_ns + 16_666_667u64 }, draw, on_msg)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    }
+    let field = job_limit_id("tc_threads")
     let r = w.rect_of(field) ?? { assert false; return }
     let x = r.x + r.w - 19.0
     let clicks: [(f32, str); 3] = [(-5.0, "256"), (-5.0, "256"), (5.0, "255")]
     for (offset, expected) in clicks {
         let y = r.y + r.h * 0.5 + offset
         for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
-            w.input_with(mut a, event, job_controls, on_msg)
-            let _ = w.step_with(a, mut sh, ui.OutlineText {}, job_controls)
+            w.input_with(mut a, event, draw, on_msg)
+            let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
         }
         assert a.encoding.threads == expected
         assert w.focused() == field
     }
     let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 3 } }
-    assert w.edit_field_with(mut a, field, select, job_controls, on_msg)
-    w.input_with(mut a, .Commit { text: "998" }, job_controls, on_msg)
+    assert w.edit_field_with(mut a, field, select, draw, on_msg)
+    w.input_with(mut a, .Commit { text: "998" }, draw, on_msg)
     assert a.encoding.threads == "998"
-    w.input_with(mut a, .Key { key: .Up }, job_controls, on_msg)
+    w.input_with(mut a, .Key { key: .Up }, draw, on_msg)
     assert a.encoding.threads == "998"
-    w.input_with(mut a, .Key { key: .Down }, job_controls, on_msg)
+    w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+    assert !a.encoding.saving && a.warning.is_some()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert sync_field_warning(mut a, mut w)
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert w.focused() == field
+    w.input_with(mut a, .Key { key: .Down }, draw, on_msg)
     assert a.encoding.threads == "256"
+    assert a.warning.is_none()
+    w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+    assert a.encoding.saving
 }
 
 priv fn download_controls(a: App, mut v: ui.View<Msg>) {
@@ -398,6 +409,21 @@ test "free space controls share arrow steps and recover from invalid numbers" {
     }
     w.input_with(mut a, .Key { key: .Up, mods: ui.Mods { shift: true } }, download_controls, on_msg)
     assert a.dl_draft.free_percent == 67
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    w.input_with(mut a, .Focus { id: field }, download_controls, on_msg)
+    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 2 } }
+    assert w.edit_field_with(mut a, field, select, download_controls, on_msg)
+    let r = w.rect_of(field) ?? { assert false; return }
+    let x = r.x + r.w - 16.0
+    let y = r.y + r.h * 0.5
+    for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+        w.input_with(mut a, event, download_controls, on_msg)
+    }
+    w.input_with(mut a, .Commit { text: "6" }, download_controls, on_msg)
+    assert a.dl_draft.free_text == "6"
+    assert a.dl_draft.dirty()
+    update(mut a, .FieldChanged { name: "dl_free_text", value: "10" }, mut cmds)
+    assert !a.dl_draft.dirty()
 }
 
 priv fn keyboard_cards(a: App, mut v: ui.View<Msg>) {

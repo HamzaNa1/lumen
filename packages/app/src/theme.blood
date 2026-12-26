@@ -1148,6 +1148,90 @@ pub fn secret_input(a: App, mut v: ui.View<Msg>, key: str, label: str, value: st
     text_input_opts(mut v, key, label, value, name, TextInputOpts { mask: if a.desktop { .Some(cursor) } else { .None }, ..opts })
 }
 
+pub struct FieldWarning {
+    field: ui.Id
+    text: str
+    content_only: bool = false
+    anchor: ui.Rect = ui.Rect.zero()
+}
+
+fn App.warn(mut a: App, mut cmds: ui.Cmds<Msg>, field: ui.Id, text: str, content_only: bool = false) {
+    a.warning = .Some(FieldWarning { field, text: text.clone(), content_only })
+    cmds.focus(field)
+}
+
+pub fn sync_field_warning(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
+    let .Some(warning) = a.warning else { return false }
+    if scene.focused() != warning.field {
+        a.warning = .None
+    } else {
+        let rect = scene.rect_of(warning.field) ?? ui.Rect.zero()
+        if warning.content_only && scene.slab.v.decl.find(warning.field) is .Some(i) {
+            let pad = scene.slab.shown.style[i.to_u64()].pad
+            rect.x += pad.left
+            rect.y += pad.top
+            rect.w -= pad.left + pad.right
+            rect.h -= pad.top + pad.bottom
+        }
+        if rect == warning.anchor { return false }
+        a.warning = .Some(FieldWarning {
+            field: warning.field, text: warning.text.clone(), content_only: warning.content_only, anchor: rect
+        })
+    }
+    scene.invalidate()
+    true
+}
+
+fn draw_field_warning(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+    let .Some(warning) = a.warning else { return }
+    let field = warning.anchor
+    if field.w <= 0.0 { return }
+    let font = ui.Font.sized(14.0, ui.FACE_REGULAR)
+    let w = (a.measure(mut v, warning.text, font) + 49.0).round()
+    let vp = v.vp()
+    let x = (field.x + (field.w - w) * 0.5).floor().min(vp.w - w - 4.0).max(4.0)
+    let y = (if warning.content_only { field.bottom().ceil() } else { field.bottom().round() }).min(vp.h - 56.0)
+    let bg = ui.Color.srgb(59u8, 59u8, 59u8, 1.0)
+    let line = ui.Color.srgb(133u8, 133u8, 133u8, 1.0)
+    let style = v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: 1.0
+        border: .Some(line)
+        radius: 4.0
+        shadow_blur: 10.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.35
+        pad: ui.Insets { left: 9.0, right: 8.0, specified: true }
+    })
+    let ink = v.style(ui.Style { color: .Some(col_white()), font })
+    let alert = v.style(ui.Style { radius: 2.0, bg: .Some(ui.Color.srgb(237u8, 93u8, 0u8, 1.0)) })
+    let motion = v.style(panel_motion(0.15, false))
+    v.stack("field_warning", ui.Box { style: motion, w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, specified: true } }, |mut v| {
+        v.decorative()
+        let offset = (field.x + 8.0 - x).clamp(18.0, w - 18.0)
+        v.col("body", ui.Box { pad: ui.Insets { top: 8.0, specified: true } }, |mut v| {
+            v.row("bubble", ui.Box { style, w: .Fixed { pt: w }, h: .Fixed { pt: 44.0 }, gap: 8.0, align: .Center }, |mut v| {
+                v.col("icon", ui.Box { w: .Hug, pad: ui.Insets { bottom: 4.0, specified: true } }, |mut v| {
+                    v.row("badge", ui.Box { style: alert, w: .Hug }, |mut v| {
+                        v.canvas_static("mark", ui.Size { w: 23.0, h: 23.0 }, |mut c| {
+                            c.line(pt(11.5, 5.5), pt(11.5, 12.5), ui.canvas.StrokeStyle { width: 3.8, ink: col_white(), caps: 0u32 })
+                            c.line(pt(11.5, 16.5), pt(11.5, 16.6), stroke(col_white(), 3.4))
+                        })
+                    })
+                })
+                v.text_box("message", warning.text, .Fill, .Hug, ink)
+            })
+        })
+        v.row("arrow", ui.Box { pad: ui.Insets { left: offset - 9.0, specified: true } }, |mut v| {
+            v.canvas_static("tip", ui.Size { w: 18.0, h: 9.0 }, |mut c| {
+                let edge = bg.mix_srgb(line, 0.45)
+                c.tri_solid(pt(-0.25, 9.0), pt(9.0, -0.25), pt(18.25, 9.0), edge, 0u32)
+                c.tri_solid(pt(1.5, 9.0), pt(9.0, 1.5), pt(16.5, 9.0), bg, 0u32)
+            })
+        })
+    })
+}
+
 pub struct TextInputOpts {
     raised: bool = false
     mask: Option<SecretCursor> = .None
@@ -1189,13 +1273,14 @@ pub fn text_input_opts(mut v: ui.View<Msg>, key: str, label: str, value: str, fi
         let hover = !opts.disabled && v.is_hovered(v.scope_id().child("input"))
         let border = base_bg.mix_srgb(col_white(), 0.10 + 0.06 * ease(mut v, "hover", hover))
         let inset = (h - 18.0) * 0.5
+        let unit = if opts.percent { 13.0 + v.measure_text("%", ui.Font.sized(13.0, ui.FACE_REGULAR)) } else { 0.0 }
         let f_st = v.style(ui.Style {
             bg: .Some(base_bg)
             border_w: 1.0
             border: .Some(if opts.invalid { col_danger() } else { border })
             radius: 8.0
             pad: if opts.limits.is_some() && !opts.percent { ui.Insets { top: inset, left: 12.0, right: 27.0, bottom: inset, specified: true } }
-                else if opts.percent { ui.Insets { top: inset, left: 11.0, right: 24.0, bottom: inset, specified: true } }
+                else if opts.percent { ui.Insets { top: inset, left: 11.0, right: unit, bottom: inset, specified: true } }
                 else { ui.Insets.xy(12.0, inset) }
             // Blood paints the accessibility label inside empty fields as a placeholder.
             color: .Some(if !value.is_empty() { col_text() } else if !opts.placeholder.is_empty() { col_placeholder_text() }
@@ -1235,8 +1320,12 @@ pub fn text_input_opts(mut v: ui.View<Msg>, key: str, label: str, value: str, fi
                         .Key { key: .Up, .. } => true
                         .Key { key: .Down, .. } => false
                         .Down { button: .Left, .. } => {
+                            if opts.percent {
+                                if ev.x < 11.0 || ev.x >= ev.rect.w - unit { return .Take }
+                                return .Pass
+                            }
                             let stepper = number_stepper(ev.rect)
-                            if opts.percent || !stepper.contains(ev.rect.x + ev.x, ev.rect.y + ev.y) { return .Pass }
+                            if !stepper.contains(ev.rect.x + ev.x, ev.rect.y + ev.y) { return .Pass }
                             ev.y < ev.rect.h * 0.5
                         }
                         _ => { return .Pass }

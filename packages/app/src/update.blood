@@ -155,7 +155,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.desktop { a.restore_trigger = trigger }
         }
         .SelectChoice { name, value } => handle_choice(mut a, name, value),
-        .SubmitForm(form) => handle_submit(mut a, form),
+        .SubmitForm(form) => handle_submit(mut a, form, mut cmds),
         .Action { name, id } => handle_action(mut a, name, id),
         .PlayerSeek(sec) => apply_seek(mut a, sec.to_f64()),
         .PlayerSeekPreview(sec, hover) => {
@@ -241,7 +241,23 @@ priv fn handle_escape(mut a: App) {
     if a.navigation_open { a.navigation_open = false }
 }
 
+priv fn EncodingDraft.edited(mut e: EncodingDraft) {
+    e.save_error = ""
+    e.saved_note = ""
+}
+
+priv fn PrefDraft.edited(mut p: PrefDraft) {
+    p.save_error = ""
+    p.saved_note = ""
+}
+
+priv fn DownloadDraft.edited(mut d: DownloadDraft) {
+    d.save_error = ""
+    d.saved_note = ""
+}
+
 priv fn handle_field_change(mut a: App, name: str, value: str) {
+    a.warning = .None
     a.set_field(name.clone(), value.clone())
     match name {
         "route" => a.form_error = "",
@@ -272,8 +288,7 @@ priv fn handle_field_change(mut a: App, name: str, value: str) {
             a.dl_draft.free_percent = clamped
             a.dl_draft.free_text = "$clamped"
             a.dl_draft.free_invalid = false
-            a.dl_draft.dirty = true
-            a.dl_draft.saved_note = ""
+            a.dl_draft.edited()
         }
         "dl_free_text" => {
             a.dl_draft.free_text = value.clone()
@@ -281,14 +296,13 @@ priv fn handle_field_change(mut a: App, name: str, value: str) {
             let p = if parsed.is_finite() { parsed } else { 0.0 }
             a.dl_draft.free_invalid = !(p >= 5.0 && p <= 75.0 && p == p.round())
             a.dl_draft.free_percent = p.clamp(5.0, 75.0).round().to_i64()
-            a.dl_draft.dirty = true
-            a.dl_draft.saved_note = ""
+            a.dl_draft.edited()
         }
-        "tc_ffmpeg" => { a.encoding.ffmpeg = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_gpus" => { a.encoding.gpus = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_threads" => { a.encoding.threads = job_limit_text(value); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_max_jobs" => { a.encoding.max_jobs = job_limit_text(value); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_gpu_jobs" => { a.encoding.gpu_jobs = job_limit_text(value); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_ffmpeg" => { a.encoding.ffmpeg = value.clone(); a.encoding.edited() }
+        "tc_gpus" => { a.encoding.gpus = value.clone(); a.encoding.edited() }
+        "tc_threads" => { a.encoding.threads = job_limit_text(value); a.encoding.edited() }
+        "tc_max_jobs" => { a.encoding.max_jobs = job_limit_text(value); a.encoding.edited() }
+        "tc_gpu_jobs" => { a.encoding.gpu_jobs = job_limit_text(value); a.encoding.edited() }
         _ => {}
     }
 }
@@ -307,21 +321,21 @@ priv fn handle_toggle(mut a: App, name: str) {
         "lib_enabled" => a.library_edit.enabled = !a.library_edit.enabled,
         "user_can_dl" => a.user_edit.can_download = !a.user_edit.can_download,
         "user_active" => a.user_edit.is_active = !a.user_edit.is_active,
-        "dl_aggressive" => { a.dl_draft.aggressive = !a.dl_draft.aggressive; a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
+        "dl_aggressive" => { a.dl_draft.aggressive = !a.dl_draft.aggressive; a.dl_draft.edited() }
         "rtx_vsr" => {
             a.gpu_enabled = !a.gpu_enabled
-            a.preferences.dirty = true
-            a.preferences.saved_note = ""
+            a.preferences.edited()
         }
-        "upd_auto" => { a.updates.automatic_draft = !a.updates.automatic_draft; a.updates.automatic_dirty = true }
-        "tc_enabled" => { a.encoding.enabled = !a.encoding.enabled; a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_sw" => { a.encoding.software_video = !a.encoding.software_video; a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "upd_auto" => { a.updates.automatic_draft = !a.updates.automatic_draft; a.updates.automatic_dirty = a.updates.automatic != .Some(a.updates.automatic_draft) }
+        "tc_enabled" => { a.encoding.enabled = !a.encoding.enabled; a.encoding.edited() }
+        "tc_sw" => { a.encoding.software_video = !a.encoding.software_video; a.encoding.edited() }
         _ => {}
     }
 }
 
 priv fn handle_choice(mut a: App, name: str, value: str) {
     a.close_choice()
+    a.warning = .None
     a.set_field(name.clone(), value.clone())
     match name {
         "browse_sort" => {
@@ -343,17 +357,16 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
                 a.force_get("admin_libraries", "/admin/libraries")
             }
         }
-        "pref_audio" => { a.preferences.audio = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
-        "pref_subtitle" => { a.preferences.subtitle = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
-        "pref_quality" => { a.preferences.quality = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
-        "dl_watched" => { a.dl_draft.delete_watched = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
-        "dl_unopened" => { a.dl_draft.remove_unopened = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
-        "dl_cache" => { a.dl_draft.streaming_cache = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
+        "pref_audio" => { a.preferences.audio = value.clone(); a.preferences.edited() }
+        "pref_subtitle" => { a.preferences.subtitle = value.clone(); a.preferences.edited() }
+        "pref_quality" => { a.preferences.quality = value.clone(); a.preferences.edited() }
+        "dl_watched" => { a.dl_draft.delete_watched = value.clone(); a.dl_draft.edited() }
+        "dl_unopened" => { a.dl_draft.remove_unopened = value.clone(); a.dl_draft.edited() }
+        "dl_cache" => { a.dl_draft.streaming_cache = value.clone(); a.dl_draft.edited() }
         "tc_encoder" => {
             a.encoding.encoder = value.clone()
             a.encoding.gpus = if value == "vaapi" { "/dev/dri/renderD128" } else { "0" }
-            a.encoding.dirty = true
-            a.encoding.saved_note = ""
+            a.encoding.edited()
         }
         "pl_audio" => {
             a.player.audio_id = value.clone()
@@ -389,8 +402,8 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
     }
 }
 
-priv fn handle_submit(mut a: App, form: str) {
-    if submit_admin_form(mut a, form) || submit_settings_form(mut a, form) || submit_watch_form(mut a, form) { return }
+priv fn handle_submit(mut a: App, form: str, mut cmds: ui.Cmds<Msg>) {
+    if submit_admin_form(mut a, form) || submit_settings_form(mut a, form, mut cmds) || submit_watch_form(mut a, form) { return }
     match form {
         "server" => submit_discover(mut a, a.field("server_address")),
         "login" => submit_login(mut a),
@@ -1208,7 +1221,6 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                 "save-prefs" => {
                     a.preferences.saving = false
                     if ok {
-                        a.preferences.dirty = false
                         a.preferences.saved_note = "Playback settings saved."
                         a.preferences.orig_audio = a.preferences.audio.clone()
                         a.preferences.orig_subtitle = a.preferences.subtitle.clone()
@@ -1255,7 +1267,6 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                 "save-tc" => {
                     a.encoding.saving = false
                     if ok {
-                        a.encoding.dirty = false
                         a.encoding.saved_note = "Transcoding settings saved."
                         a.encoding.orig_enabled = a.encoding.enabled
                         a.encoding.orig_encoder = a.encoding.encoder.clone()

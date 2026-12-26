@@ -721,7 +721,7 @@ export async function startLumenWeb(wasmUrl) {
     }
     if (surface.style.cursor !== next) surface.style.cursor = next
   }
-  function syncNativeControls(controls, focus, focusValue, modal, selAnchor, selCaret, fields) {
+  function syncNativeControls(controls, focus, focusValue, modal, selAnchor, selCaret, fields, transcoding) {
     lastControls = controls
     lastModal = modal
     const seen = new Set()
@@ -807,6 +807,9 @@ export async function startLumenWeb(wasmUrl) {
       box.style.width = `${Math.max(1, c.rect[2])}px`
       box.style.height = `${Math.max(1, c.rect[3])}px`
       if (wantTag === 'INPUT') {
+        if (transcoding && (c.flags & CTRL_OVERLAY)) {
+          if (!el.hasAttribute('form')) el.setAttribute('form', 'transcoding-settings')
+        } else el.removeAttribute('form')
         const [bg, left, right] = fields[key] || ['#1e1e21', 12, 12]
         el.style.setProperty('--field-bg', bg)
         if (box.className === 'search-field') {
@@ -953,7 +956,8 @@ export async function startLumenWeb(wasmUrl) {
       const [id, x, y, w, h, value, name] = filterInput
       controls.push({ id: BigInt(id), name, role: ROLE.textField, flags: 0, rect: [x, y, w, h], value, offscreen: true })
     }
-    syncNativeControls(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret, layout[4])
+    syncNativeControls(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret, layout[4],
+      state?.dialog === 'settings' && state.category === 'Transcoding')
     updateSemantic(state, width, layout, controls.filter(c => c.role !== ROLE.textField))
 
     const wake = decodeWakeup(flags, deadlineNs)
@@ -1020,6 +1024,7 @@ export async function startLumenWeb(wasmUrl) {
     }
     if (document.activeElement?.tagName === 'INPUT' && document.activeElement?.type !== 'range') {
       if (ev.key === 'Enter') {
+        if (document.activeElement.form) return
         step(EV.key, 0, 13, 0)
         return
       }

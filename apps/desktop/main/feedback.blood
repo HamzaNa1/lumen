@@ -6,18 +6,26 @@ priv struct Caret {
     field: ui.Id = ui.Id.none()
 }
 
-priv fn Caret.tick(mut c: Caret, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent]) needs { std.sys.Clock } {
-    let id = scene.focused()
+priv fn Caret.tick(mut c: Caret, mut a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent]) needs { std.sys.Clock } {
     let was_active = c.active
-    let wake = id != c.field
-    c.field = id
+    let wake = false
+    let tab: Option<bool> = .None
     for event in events {
         let k = event.kind
         if k == ui.engine.EV_BLUR { c.active = false }
         if k == ui.engine.EV_FOCUS { c.active = true }
         if k == ui.engine.EV_DOWN || k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT ||
-            k == ui.engine.EV_COMMIT || k == ui.engine.EV_FOCUS { wake = true }
+            k == ui.engine.EV_COMMIT || k == ui.engine.EV_FOCUS {
+            wake = true
+            tab = if k == ui.engine.EV_KEY && event.a == 9 { .Some((event.mods & 2u32) != 0u32) } else { .None }
+        }
     }
+    if tab is .Some(shift) && (scene.focused() != c.field || (a.playing() && !a.player.controls_visible)) {
+        tab_feedback(mut a, mut scene, shift)
+    }
+    let id = scene.focused()
+    wake = wake || id != c.field
+    c.field = id
     let ime = scene.slab.shown.ime_cursor
     let was_visible = c.blink.visible
     if wake || !c.active || id.is_none() || ime.active == 0u32 || ime.sel_start != ime.sel_end {
@@ -157,7 +165,7 @@ priv fn FieldRing.paint(r: FieldRing, scene: ui.Scene<app.Msg>, mut fb: ui.engin
     let clip = scene.slab.shown.clip[i]
     let alpha = scene.slab.shown.alpha[i]
     let border = style.border ?? app.col_border_control()
-    let ink = if border == app.col_danger() { border } else { bg.mix_srgb(app.col_accent(), 0.55) }
+    let ink = bg.mix_srgb(app.col_accent(), 0.55)
     let flags = focus_flags(fb)
     let halo = ui.engine.quad(rect.inset(-3.0), clip, ui.engine.QUAD_RECT, flags,
         style.radius + 3.0, 3.0, ui.Color.clear(), surface.mix_srgb(app.col_accent(), 0.12), 0.0, 0.0, 0.0, amount * alpha)
@@ -168,7 +176,7 @@ priv fn FieldRing.paint(r: FieldRing, scene: ui.Scene<app.Msg>, mut fb: ui.engin
         line = line.with_radii(c.tl, c.tr, c.br, c.bl)
     }
     fb.quads.push(halo)
-    fb.quads.push(line)
+    if border != app.col_danger() { fb.quads.push(line) }
 }
 
 // The GPU blends coverage in linear light. Split the stroke into a solid core
@@ -234,26 +242,17 @@ priv fn tab_feedback(mut a: app.App, mut scene: ui.Scene<app.Msg>, shift: bool) 
 
 fn InputFeedback.tick(mut f: InputFeedback, mut a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent])
     needs { std.sys.Clock } {
-    let tab: Option<bool> = .None
-    for ev in events {
-        if ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT {
-            tab = if ev.kind == ui.engine.EV_KEY && ev.a == 9 { .Some((ev.mods & 2u32) != 0u32) } else { .None }
-        }
-    }
-    if tab is .Some(shift) && (scene.focused() != f.caret.field || (a.playing() && !a.player.controls_visible)) {
-        tab_feedback(mut a, mut scene, shift)
-    }
+    f.caret.tick(mut a, mut scene, events)
     let focus = if scene.focus_visible() { scene.focused() } else { ui.Id.none() }
-    f.caret.tick(mut scene, events)
     let step = stepper_at_pointer(scene)
     if f.stepper != step {
         f.stepper = step
         scene.pending = scene.pending.join(.Paint)
     }
-    let drag = scene.drag_id()
-    if focus != a.keyboard_focus || drag != a.drag_id {
+    let thumb = if a.dialog == "settings" && a.category == "Downloads" { app.free_space_thumb(scene) } else { app.ThumbState.Idle }
+    if focus != a.keyboard_focus || thumb != a.dl_draft.thumb {
         a.keyboard_focus = focus
-        a.drag_id = drag
+        a.dl_draft.thumb = thumb
         scene.invalidate()
     }
 }

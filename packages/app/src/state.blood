@@ -49,7 +49,6 @@ pub struct UserEdit {
 
 pub struct PrefDraft {
     loaded: bool = false
-    dirty: bool = false
     saving: bool = false
     load_error: str = ""
     saved_note: str = ""
@@ -64,7 +63,6 @@ pub struct PrefDraft {
 
 pub struct EncodingDraft {
     loaded: bool = false
-    dirty: bool = false
     saving: bool = false
     load_error: str = ""
     saved_note: str = ""
@@ -87,9 +85,12 @@ pub struct EncodingDraft {
     orig_gpu_jobs: str = ""
 }
 
+@derive(Copy, Eq)
+pub enum ThumbState { Idle, Hovered, Dragging }
+
 pub struct DownloadDraft {
+    thumb: ThumbState = .Idle
     loaded: bool = false
-    dirty: bool = false
     saving: bool = false
     load_error: str = ""
     saved_note: str = ""
@@ -280,7 +281,6 @@ pub struct App {
     search: str = ""
     navigation_open: bool = false
     keyboard_focus: ui.Id = ui.Id.none()
-    drag_id: ui.Id = ui.Id.none()
     restore_trigger: ui.Id = ui.Id.none()
     focused_card: u64 = 0u64
     focused_play: bool = false
@@ -288,6 +288,7 @@ pub struct App {
     menu_id: str = ""
     choice_open: str = ""
     choice: SelectState = SelectState {}
+    warning: Option<FieldWarning> = .None
     dialog: str = ""
     dialog_id: str = ""
     dialog_version: u32 = 0u32
@@ -494,6 +495,7 @@ pub fn App.open_dialog(mut a: App, name: str, id: str) {
         a.set_field("user_password", "")
     }
     a.close_menus()
+    a.warning = .None
     a.dialog_version += 1u32
     a.dialog = name.clone()
     a.dialog_id = id.clone()

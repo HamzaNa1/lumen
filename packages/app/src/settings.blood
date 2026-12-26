@@ -45,6 +45,7 @@ pub const ENCODERS: [str; 3] = ["cpu", "nvenc", "vaapi"]
 pub const ENCODER_LABELS: [str; 3] = ["CPU (software)", "NVIDIA NVENC", "VAAPI (Intel / AMD on Linux)"]
 
 pub fn prepare_settings(mut a: App) {
+    a.warning = .None
     if a.dialog != "settings" { return }
     if !a.offline && !a.preferences.loaded && !a.waiting("settings", "prefs") && (a.has("trackMemory") || a.has("qualityMemory")) {
         a.preferences.load_error = ""
@@ -70,6 +71,18 @@ pub fn settings_section_header(mut v: ui.View<Msg>, key: str, icon: str, title: 
         })
         if !desc.is_empty() { v.text_box("d", desc, .Fill, .Fixed { pt: line_height(13.0) }, m_st) }
     })
+}
+
+fn App.playback_dirty(a: App) -> bool {
+    let p = a.preferences
+    p.audio != p.orig_audio || p.subtitle != p.orig_subtitle || p.quality != p.orig_quality ||
+        (a.desktop && a.gpu_available && a.gpu_enabled != a.gpu_enabled_orig)
+}
+
+fn EncodingDraft.dirty(e: EncodingDraft) -> bool {
+    e.enabled != e.orig_enabled || e.software_video != e.orig_software_video ||
+        e.encoder != e.orig_encoder || e.ffmpeg != e.orig_ffmpeg || e.gpus != e.orig_gpus ||
+        e.threads != e.orig_threads || e.max_jobs != e.orig_max_jobs || e.gpu_jobs != e.orig_gpu_jobs
 }
 
 pub fn draw_settings_footer(
@@ -167,7 +180,7 @@ priv fn settings_nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, labe
     })
 }
 
-priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) {
+priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let scrim_st = dialog_backdrop(mut v, a.desktop)
     let vp_w = v.width()
     let vp_h = v.height()
@@ -257,12 +270,12 @@ priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>)
                             let p = a.preferences
                             let supported = a.has("trackMemory") || a.has("qualityMemory") || (a.desktop && a.gpu_available)
                             if supported && p.load_error.is_empty() && (p.loaded || a.offline || !(a.has("trackMemory") || a.has("qualityMemory"))) {
-                                draw_settings_footer(mut v, p.dirty, p.saving, p.saved_note, p.save_error, "Save", "prefs-discard", "preferences")
+                                draw_settings_footer(mut v, a.playback_dirty(), p.saving, p.saved_note, p.save_error, "Save", "prefs-discard", "preferences")
                             }
                         }
                         "Downloads" => {
                             let d = a.dl_draft
-                            draw_settings_footer(mut v, d.dirty && !d.free_invalid, d.saving, d.saved_note, d.save_error, "Save", "dl-discard", "downloads")
+                            draw_settings_footer(mut v, d.dirty(), d.saving, d.saved_note, d.save_error, "Save", "dl-discard", "downloads")
                         }
                         "Updates" => {
                             let u = a.updates
@@ -273,7 +286,7 @@ priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>)
                         "Transcoding" => {
                             let e = a.encoding
                             if e.loaded && e.load_error.is_empty() {
-                                draw_settings_footer(mut v, e.dirty, e.saving, e.saved_note, e.save_error, "Save", "tc-discard", "transcoding")
+                                draw_settings_footer(mut v, e.dirty(), e.saving, e.saved_note, e.save_error, "Save", "tc-discard", "transcoding")
                             }
                         }
                         _ => {}
@@ -281,6 +294,7 @@ priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>)
                 })
             })
         })
+        draw_field_warning(a, mut v)
     })
 }
 
@@ -493,9 +507,27 @@ pub fn EncodingDraft.job_limits(e: EncodingDraft) -> [JobLimit; 3] {
     ]
 }
 
+fn settings_pane_id() -> ui.Id {
+    ui.key("workspace").child("settings_dialog").child("center").child("panel").child("right").child("pane")
+}
+
+fn job_limit_id(name: str) -> ui.Id {
+    settings_pane_id().child("tc").child("limits").child(name).child("number").child("input")
+}
+
+priv fn number_error(value: str, min: i64, max: i64) -> str {
+    if value.is_empty() { return "Please fill out this field." }
+    let n = std.num.parse_f64(value) ?? { return "Please enter a number." }
+    if n < min.to_f64() { return "Value must be greater than or equal to $min." }
+    if n > max.to_f64() { return "Value must be less than or equal to $max." }
+    if !n.is_finite() || n != n.round() { return "Enter a whole number." }
+    ""
+}
+
 priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) {
     let e = a.encoding
     let m_st = st_muted(mut v)
+    let form = if a.desktop { "transcoding" } else { "" }
     if !e.loaded && e.load_error.is_empty() && a.waiting("settings", "transcode") {
         v.text("load", "Loading transcoding settings…", m_st)
         return
@@ -532,6 +564,7 @@ priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View
             })
             v.col("ff_c", ui.Box { w: .Fill }, |mut v| {
                 text_input_opts(mut v, "ff", "FFmpeg executable", e.ffmpeg, "tc_ffmpeg", TextInputOpts {
+                    submit_form: form.clone()
                     description: "Use a name on the server’s PATH or a full path."
                     settings_style: true
                     disabled: e.saving
@@ -545,6 +578,7 @@ priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View
                 "Separate GPU numbers with commas (e.g. 0,1). Lumen uses the least busy device."
             }
             text_input_opts(mut v, "gp", "GPU devices", e.gpus, "tc_gpus", TextInputOpts {
+                submit_form: form.clone()
                 description: gpu_desc
                 settings_style: true
                 disabled: e.saving
@@ -563,6 +597,7 @@ priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View
                     text_input_opts(mut v, "number", limit.label, limit.value, limit.name, TextInputOpts {
                         settings_style: true
                         disabled: e.saving
+                        submit_form: form.clone()
                         limits: if a.desktop { .Some((1, limit.maximum)) } else { .None }
                     })
                 })
@@ -599,7 +634,6 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
             a.preferences.subtitle = a.preferences.orig_subtitle.clone()
             a.preferences.quality = a.preferences.orig_quality.clone()
             a.gpu_enabled = a.gpu_enabled_orig
-            a.preferences.dirty = false
             a.preferences.save_error = ""
             a.preferences.saved_note = ""
             true
@@ -613,7 +647,7 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
             a.encoding.threads = a.encoding.orig_threads.clone()
             a.encoding.max_jobs = a.encoding.orig_max_jobs.clone()
             a.encoding.gpu_jobs = a.encoding.orig_gpu_jobs.clone()
-            a.encoding.dirty = false
+            a.warning = .None
             a.encoding.save_error = ""
             a.encoding.saved_note = ""
             true
@@ -639,7 +673,7 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
     }
 }
 
-pub fn submit_settings_form(mut a: App, form: str) -> bool {
+pub fn submit_settings_form(mut a: App, form: str, mut cmds: ui.Cmds<Msg>) -> bool {
     match form {
         "preferences" => {
             let has_tracks = a.has("trackMemory") || a.has("qualityMemory")
@@ -657,7 +691,6 @@ pub fn submit_settings_form(mut a: App, form: str) -> bool {
                 a.preferences.saved_note = ""
                 let _ = a.send("settings", "save-prefs", "PATCH", "/me/track-preferences", body, false)
             } else {
-                a.preferences.dirty = false
                 a.preferences.saved_note = "Playback settings saved."
             }
             true
@@ -669,7 +702,17 @@ pub fn submit_settings_form(mut a: App, form: str) -> bool {
             true
         }
         "transcoding" => {
+            a.warning = .None
             let e = a.encoding
+            if !e.dirty() || e.saving { return true }
+            for limit in e.job_limits() {
+                if limit.name == "tc_gpu_jobs" && e.encoder == "cpu" { continue }
+                let error = number_error(limit.value, 1, limit.maximum)
+                if !error.is_empty() {
+                    a.warn(mut cmds, job_limit_id(limit.name), error)
+                    return true
+                }
+            }
             let th = std.num.parse_i64(e.threads.trim()) ?? 0
             let mj = std.num.parse_i64(e.max_jobs.trim()) ?? 1
             let gj = std.num.parse_i64(e.gpu_jobs.trim()) ?? 1
@@ -695,6 +738,12 @@ pub fn submit_settings_form(mut a: App, form: str) -> bool {
             true
         }
         "downloads" => {
+            if a.dl_draft.free_invalid {
+                let row = settings_pane_id().child("dl_settings").child("storage_grid").child("free_box").child("f_row")
+                a.warn(mut cmds, row.child("num_w").child("fnum").child("input"), number_error(a.dl_draft.free_text, 5, 75), true)
+                return true
+            }
+            if !a.dl_draft.dirty() { return true }
             submit_download_settings(mut a)
             true
         }

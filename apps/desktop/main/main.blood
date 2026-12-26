@@ -837,7 +837,8 @@ priv fn run_desktop() -> u8 needs {
                 if !(kind is ui.engine.FrameKind.Idle) {
                     let focused = app.restore_select_focus(mut a, mut scene)
                     let moved = app.sync_select(mut a, mut scene)
-                    if app.sync_scrollbar(mut a, mut scene) || focused || moved { kind = scene.step_host_with(a, mut win, app.draw) }
+                    let warned = app.sync_field_warning(mut a, mut scene)
+                    if app.sync_scrollbar(mut a, mut scene) || focused || moved || warned { kind = scene.step_host_with(a, mut win, app.draw) }
                     feedback.prepare(a, mut scene, mut win)
                     let _ = win.present(mut scene, kind, scene.wants_frame())
                 }

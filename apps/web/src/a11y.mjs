@@ -1209,10 +1209,17 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
       else if (tc.saving) dlg.appendChild(el('div', { role: 'status', text: 'Saving changes…' }))
       else if (tc.savedNote) dlg.appendChild(el('div', { role: 'status', text: tc.savedNote }))
       dlg.appendChild(btn('Discard changes', () => dispatch({ kind: 'action', name: 'tc-discard' }), { disabled: !tc.dirty || !!tc.saving }))
-      dlg.appendChild(btn(tc.saveError ? 'Retry' : 'Save transcoding settings', () => dispatch({ kind: 'submit', form: 'transcoding' }), {
+      dlg.appendChild(el('form', {
+        id: 'transcoding-settings',
+        onSubmit: ev => {
+          ev.preventDefault()
+          dispatch({ kind: 'submit', form: 'transcoding' })
+        },
+      }, [btn(tc.saveError ? 'Retry' : 'Save transcoding settings', null, {
+        type: 'submit',
         'data-a11y-key': 'save:transcoding',
         disabled: (!tc.dirty && !tc.saveError) || !!tc.saving,
-      }))
+      })]))
     }
   } else if (s.dialog === 'user') {
     const ue = s.userEdit || {}
