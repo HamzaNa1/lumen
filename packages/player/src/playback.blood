@@ -36,6 +36,7 @@ priv enum VideoDecoder {
 priv enum AudioDecoder {
     Off
     AacLc { decoder: Aac }
+    Dolby { decoder: Ac3 }
 }
 
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
@@ -48,6 +49,7 @@ priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
 priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
     match t.codec {
         "mp4a" => .AacLc { decoder: Aac.new(t.config)? }
+        "ac-3" | "ec-3" => .Dolby { decoder: Ac3.new() }
         _ => fail .Unsupported
     }
 }
@@ -68,6 +70,11 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
         .AacLc { decoder } => {
             let pcm = decoder.decode(data)?
             a = .AacLc { decoder: move decoder }
+            pcm
+        }
+        .Dolby { decoder } => {
+            let pcm = decoder.decode(data)?
+            a = .Dolby { decoder: move decoder }
             pcm
         }
         .Off => fail .Audio

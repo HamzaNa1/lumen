@@ -1,0 +1,35 @@
+namespace player
+
+test "AC-3 and E-AC-3 preserve overlap, LFE placement and the Matroska codec delay" {
+    provide { std.sys.Host } {
+        for name in ["surround-ac3","surround-eac3"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name.mkv")?
+            let m = index(data)?
+            let t = m.tracks[1]
+            let d = Ac3.new()
+            let audio = Audio { rate: 48000, channels: 6 }
+            for i in 0u64..7 {
+                let s = t.samples[i]
+                let packet = data[s.offset..s.offset+s.size.to_u64()]
+                let chunk = d.decode(packet)?
+                assert chunk.rate == 48000 && chunk.channels == 6 && chunk.frames() == 1536
+                audio.samples.append_move(move chunk.samples)
+                if i == 0 { assert (try d.decode(packet[..packet.len()-1])) is .Err(.Truncated) }
+            }
+            // Signed PCM landmarks from the reference player, before codec delay trimming.
+            let expected = [3868i64,2139,-4851,3618,-616,-3788]
+            let frames = [513u64,1535,10240]
+            for i in 0u64..frames.len() {
+                for j in 0u64..6 {
+                    let actual = (audio.samples[frames[i]*6+j].to_f64()*32768.0).round().to_i64()
+                    assert (actual-expected[2*i+if j == 3 { 1u64 } else { 0u64 }]).abs() <= 2
+                }
+            }
+            let _ = m.tracks.remove(0) ?? { fail Error.Malformed }
+            let p = Playback.open(move m,Selection { audio: 1 })?
+            let chunk = present(mut p,data)?
+            assert chunk.audio.channels == 6
+            assert chunk.audio.samples[3] == audio.samples[256*6+3]
+        }
+    }
+}

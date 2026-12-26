@@ -1,0 +1,149 @@
+namespace player
+
+priv struct Mantissas {
+    remaining: [i64;5] = [0;5]
+    code: [i64;5] = [0;5]
+    divisor: [i64;5] = [0;5]
+}
+
+@overflow(wrap)
+priv fn ac3_dither(mut state: u32) -> f64 {
+    state = state*1664525 + 1013904223
+    signed32(state).to_f64()/3037000499.97605
+}
+
+priv fn mantissa(mut b: Bits, mut groups: Mantissas, bap: u8) -> f64 fails { Error } {
+    if bap > 5 {
+        let n = if bap < 14 { bap.to_i64()-1 } else if bap == 14 { 14i64 } else { 16i64 }
+        let sign = 1i64<<(n-1)
+        let value = (bits(mut b,n)?^sign)-sign
+        return value.to_f64()/sign.to_f64()
+    }
+    let levels: [i64;6] = [0,3,5,7,11,15]
+    let base = levels[bap]
+    let v = 0i64
+    if bap == 3 || bap == 5 {
+        v = bits(mut b,if bap == 3 { 3i64 } else { 4i64 })?
+    } else {
+        if groups.remaining[bap] == 0 {
+            groups.remaining[bap] = if bap == 4 { 2 } else { 3 }
+            groups.divisor[bap] = if bap == 4 { base } else { base*base }
+            groups.code[bap] = bits(mut b,if bap == 1 { 5i64 } else { 7i64 })?
+        }
+        let div = groups.divisor[bap]
+        v = groups.code[bap]/div
+        groups.code[bap] %= div
+        groups.divisor[bap] /= base
+        groups.remaining[bap] -= 1
+    }
+    if v >= base { fail .Malformed }
+    (2*v+1-base).to_f64()/base.to_f64()
+}
+
+priv fn ac3_bins(mut b: Bits, mut ch: Ac3Channel, mut groups: Mantissas, mut state: u32) fails { Error } {
+    ch.bins = [0.0;256]
+    for i in ch.start..ch.end {
+        let width = ch.bap[i]
+        let value = if width > 0 { mantissa(mut b,mut groups,width)? }
+            else if ch.dither { ac3_dither(mut state) } else { 0.0 }
+        ch.bins[i] = value/(1u64<<ch.exp[i].to_u64()).to_f64()
+    }
+}
+
+priv fn ac3_mantissas(mut b: Bits, mut f: Ac3Frame, mut state: u32) fails { Error } {
+    let groups = Mantissas {}
+    let shared = false
+    for i in 1u64..f.ch.len() {
+        ac3_bins(mut b,mut f.ch[i],mut groups,mut state)?
+        if !f.ch[i].coupled { continue }
+        if !shared {
+            ac3_bins(mut b,mut f.ch[0],mut groups,mut state)?
+            shared = true
+        }
+        for band in f.start_band..f.stop_band {
+            let gain = f.ch[i].coord[band]
+            if f.phase && i == 2 && f.invert[band] { gain = -gain }
+            let start = 37+12*band
+            for k in start..start+12 {
+                let v = f.ch[0].bins[k]
+                if f.ch[0].bap[k] == 0 && f.ch[i].dither {
+                    v = ac3_dither(mut state)/(1u64<<f.ch[0].exp[k].to_u64()).to_f64()
+                }
+                f.ch[i].bins[k] = v*gain
+            }
+        }
+    }
+    if f.mode == 2 {
+        let stop = std.num.min(f.ch[1].end,f.ch[2].end)
+        for band in 0u64..4 {
+            if !f.rematrix[band] { continue }
+            for k in REMATRIX_BANDS[band]..std.num.min(stop,REMATRIX_BANDS[band+1]) {
+                let mid = f.ch[1].bins[k]
+                let side = f.ch[2].bins[k]
+                f.ch[1].bins[k] = mid+side
+                f.ch[2].bins[k] = mid-side
+            }
+        }
+    }
+}
+
+pub struct Ac3 {
+    priv long: Imdct
+    priv short: Imdct
+    priv window: Vec<f64>
+    priv delay: Vec<f64>
+    priv rng: u32 = 1
+}
+
+pub fn Ac3.new() -> Ac3 {
+    Ac3 { long: imdct_plan(256), short: imdct_plan(128), window: kbd_window(256,5.0), delay: Vec.filled(6*256,0.0) }
+}
+
+priv fn ac3_output_index(f: Ac3Frame, i: u64) -> u64 {
+    let front = if f.mode == 1 { 1u64 } else if f.mode&1 == 1 { 3u64 } else { 2u64 }
+    if i > f.full { return front }
+    if i > front && f.lfe { return i }
+    if front == 3 && i > 1 && i <= 3 { return 4-i }
+    i-1
+}
+
+priv fn ac3_transform(mut d: Ac3, ch: Ac3Channel, i: u64, base: u64, mut out: Audio) {
+    let time = [0.0f64;512]
+    if ch.short {
+        let half = [0.0f64;128]
+        let work = [0.0f64;256]
+        for j in 0u64..2 {
+            for k in 0u64..128 { half[k] = ch.bins[2*k+j] }
+            imdct(mut d.short,half,mut work,-2.0)
+            for k in 0u64..128 {
+                time[256*j+k] = work[64+k]
+                time[256*j+255-k] = if j == 0 { -work[64+k] } else { work[64+k] }
+            }
+        }
+    } else { imdct(mut d.long,ch.bins,mut time,-2.0) }
+    for k in 0u64..256 {
+        let at = i*256+k
+        let sample = time[k]*d.window[k]+d.delay[at]
+        out.samples[(base+k)*out.channels+i] = sample.to_f32()
+        d.delay[at] = time[256+k]*d.window[255-k]
+    }
+}
+
+pub fn Ac3.decode(mut d: Ac3, packet: [u8]) -> Audio fails { Error } {
+    let b = Bits { data: packet }
+    let f = ac3_header(mut b)?
+    b.data = packet[..f.size]
+    let rate = AC3_RATES[f.alloc.rate_code] >> f.alloc.shift
+    let channels = f.ch.len()-1
+    let out = Audio { rate, channels, samples: Vec.filled(f.blocks*256*channels,0.0) }
+    for blk in 0u64..f.blocks {
+        ac3_spectrum(mut b,mut f,blk)?
+        allocation_params(mut b,mut f,blk)?
+        ac3_mantissas(mut b,mut f,mut d.rng)?
+        for i in 1u64..f.ch.len() {
+            ac3_transform(mut d,f.ch[i],ac3_output_index(f,i),blk*256,mut out)
+        }
+    }
+    if b.pos+16 > f.size*8 { fail .Truncated }
+    out
+}
