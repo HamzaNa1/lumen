@@ -335,10 +335,7 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
             a.player.audio_id = value.clone()
             if a.desktop { a.emit(cmd_desktop_player("selectAudio", "{\"session\":${wire.quote(a.player.session_id)},\"streamId\":${wire.quote(value)}}")) }
             else { a.emit(cmd_web_media("audio", value.clone())) }
-            if a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
-                let body = "{\"kind\":\"audio\",\"choice\":${wire.quote(value)}}"
-                a.save_choice(body)
-            }
+            a.save_track_choice("audio", value)
         }
         "pl_sub" => {
             if a.desktop && a.player.converted { return }
@@ -349,17 +346,10 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
             if a.desktop {
                 let s = if value.is_empty() { "null" } else { wire.quote(value) }
                 a.emit(cmd_desktop_player("selectSubtitle", "{\"session\":${wire.quote(a.player.session_id)},\"streamId\":$s}"))
-                if a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
-                    let ch = if value.is_empty() { "\"off\"" } else { wire.quote(value) }
-                    let body = "{\"kind\":\"subtitle\",\"choice\":$ch}"
-                    a.save_choice(body)
-                }
+                a.save_track_choice("subtitle", value)
             } else {
                 a.emit(cmd_web_media("subtitle", value.clone()))
-                if value.is_empty() && a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
-                    let body = "{\"kind\":\"subtitle\",\"choice\":\"off\"}"
-                    a.save_choice(body)
-                }
+                if value.is_empty() { a.save_track_choice("subtitle", value) }
             }
         }
         "pl_out" => {
@@ -520,6 +510,10 @@ priv fn read_player_source(mut p: PlayerState, body: str) {
         let height = video_height(p.source_media)
         if height > 0 { p.video_height = height }
     }
+    // A conversion or a container edit list can change the duration the player reports.
+    let length = client.real(body, if wire.has(body, "sourceDurationSeconds") { "sourceDurationSeconds" } else { "durationSeconds" })
+    let bytes = wire.integer(p.source_media, "sizeBytes")
+    p.source_bps = if bytes > 0 && length > 0.0 { (bytes.to_f64() * 8.0 / length).round().to_i64() } else { 0 }
     p.adaptive_available = wire.flag(body, "adaptive")
     let st = wire.field(body, "streams")
     if st.is_empty() || st == "null" { st = wire.field(p.source_media, "streams") }
@@ -541,6 +535,7 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     if sid != a.player.session_id {
         a.player.session_id = sid
         read_player_source(mut a.player, body)
+        a.player.default_tracks = std.json.decode<wire.TrackIds>(wire.field(body, "defaultTracks")) ?? wire.TrackIds {}
     }
     a.player.position = client.real(body, "positionSeconds")
     let dur = client.real(body, "durationSeconds")
@@ -569,6 +564,7 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     let standard = wire.text(body, "defaultQuality")
     if !standard.is_empty() { a.player.default_quality = standard }
     a.player.converted = wire.flag(body, "converted")
+    a.player.measured_kbps = wire.integer(body, "measuredKbps")
     a.player.active_quality = if a.player.converted && vh > 0 { "${vh}p" } else { "" }
     let ao = wire.text(body, "audioOutput")
     if !ao.is_empty() { a.player.audio_output = ao }
@@ -629,6 +625,7 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.info_json = body.clone()
             let aq = wire.text(body, "activeQuality")
             a.player.active_quality = aq
+            a.player.measured_kbps = wire.integer(body, "measuredKbps")
             a.player.audio_switchable = wire.flag(body, "audioSwitchable")
             let dq = wire.field(body, "directPlayable")
             if dq == "false" { a.player.direct_playable = false }
@@ -646,11 +643,9 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             let was_busy = a.player.subtitle_busy
             a.player.subtitle_busy = false
             a.player.track_warning = ""
-            if was_busy && !a.player.subtitle_id.is_empty() && a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
-                let is_default = !a.player.default_subtitle_id.is_empty() && a.player.subtitle_id == a.player.default_subtitle_id
-                let ch = if is_default { "null" } else { wire.quote(a.player.subtitle_id) }
-                let body = "{\"kind\":\"subtitle\",\"choice\":$ch}"
-                a.save_choice(body)
+            if was_busy && !a.player.subtitle_id.is_empty() {
+                let id = a.player.subtitle_id.clone()
+                a.save_track_choice("subtitle", id)
             }
         }
         "subtitles-error" => {
@@ -784,56 +779,6 @@ priv fn handle_timer(mut a: App, id: u32, interacting: bool = false) {
         }
         _ => {}
     }
-}
-
-priv fn lang_matches(stream_lang: str, pref: str) -> bool {
-    let sl = std.text.ascii_lower_str(stream_lang.trim())
-    let pl = std.text.ascii_lower_str(pref.trim())
-    if sl.is_empty() || pl.is_empty() { return false }
-    if sl == pl || sl.starts_with(pl) { return true }
-    if pl == "en" && (sl == "eng" || sl == "english") { return true }
-    if pl == "fr" && (sl == "fra" || sl == "fre" || sl == "french") { return true }
-    if pl == "es" && (sl == "spa" || sl == "spanish") { return true }
-    if pl == "de" && (sl == "deu" || sl == "ger" || sl == "german") { return true }
-    if pl == "ja" && (sl == "jpn" || sl == "japanese") { return true }
-    if pl == "ko" && (sl == "kor" || sl == "korean") { return true }
-    if pl == "ar" && (sl == "ara" || sl == "arabic") { return true }
-    false
-}
-
-priv fn pick_pref_subtitle(streams_json: str, track_memory: str) -> str {
-    let pref = wire.text(wire.field(track_memory, "preferences"), "subtitleLanguage")
-    if pref.is_empty() { return "" }
-    for s in wire.elements(streams_json) {
-        if wire.text(s, "kind") == "subtitle" && lang_matches(wire.text(s, "language"), pref) {
-            return wire.text(s, "id")
-        }
-    }
-    ""
-}
-
-priv fn pick_initial_subtitle(streams_json: str, track_memory: str) -> str {
-    let saved = wire.field(track_memory, "subtitle").trim()
-    if saved == "\"off\"" { return "" }
-    let saved_lang = ""
-    if saved.starts_with("{") {
-        let sid = wire.text(saved, "streamId")
-        if !sid.is_empty() {
-            for s in wire.elements(streams_json) {
-                if wire.text(s, "kind") == "subtitle" && wire.text(s, "id") == sid { return sid }
-            }
-        }
-        saved_lang = wire.text(saved, "language")
-    }
-    let pref = wire.text(wire.field(track_memory, "preferences"), "subtitleLanguage")
-    let target_lang = if !saved_lang.is_empty() { saved_lang } else { pref }
-    if target_lang.is_empty() { return "" }
-    for s in wire.elements(streams_json) {
-        if wire.text(s, "kind") == "subtitle" && lang_matches(wire.text(s, "language"), target_lang) {
-            return wire.text(s, "id")
-        }
-    }
-    ""
 }
 
 priv fn valid_item_list(raw: str) -> bool {
@@ -1470,9 +1415,11 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     let saved_q = wire.text(tm, "quality")
                     if saved_q.is_empty() { saved_q = def_q }
                     if !saved_q.is_empty() { a.player.quality = saved_q }
-                    let def_sub = if a.has("textSubtitles") { pick_pref_subtitle(a.player.streams_json, tm) } else { "" }
-                    let pref_sub = if a.has("textSubtitles") { pick_initial_subtitle(a.player.streams_json, tm) } else { "" }
-                    a.player.default_subtitle_id = def_sub
+                    let tracks = std.json.decode<Vec<wire.PlayableStream>>(a.player.streams_json) ?? []
+                    a.player.default_tracks = wire.default_tracks(tracks, tm)
+                    let pref_sub = if a.has("textSubtitles") {
+                        wire.selected_tracks(tracks, wire.text(body, "sourceId"), tm).subtitle
+                    } else { "" }
                     a.player.subtitle_id = pref_sub.clone()
                     a.player.prev_subtitle_id = pref_sub.clone()
                     let url = "${a.player.stream_path}?grant=${wire.component(a.player.grant)}"

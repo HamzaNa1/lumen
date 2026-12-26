@@ -57,6 +57,12 @@ priv fn option_pairs(codes: [str], labels: [str]) -> str {
     j_arr(pairs)
 }
 
+priv fn track_pairs(a: App, kind: str) -> str {
+    if !a.player.settings_open { return "[]" }
+    let (ids, labels) = track_options(a, kind)
+    option_pairs(ids.view_of(), labels.view_of())
+}
+
 priv fn language_pairs(value: str, subtitles: bool) -> str {
     let (codes, labels, _) = language_options(value, subtitles)
     option_pairs(codes.view_of(), labels.view_of())
@@ -139,7 +145,8 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"activeQuality\":${j_str(p.active_quality)}",
         "\"qualityLabel\":${j_str(quality_label(p))}",
         "\"qualityChoices\":${if p.settings_open { std.json.encode(quality_choices(p)) } else { "[]" }}",
-        "\"audioSwitchable\":${p.audio_switchable}",
+        "\"audioOptions\":${track_pairs(a, "audio")}",
+        "\"subtitleOptions\":${track_pairs(a, "subtitle")}",
         "\"audioId\":${j_str(p.audio_id)}",
         "\"subtitleId\":${j_str(p.subtitle_id)}",
         "\"converted\":${p.converted}",
@@ -162,7 +169,6 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"posterUrl\":${j_str(p.poster_url)}",
         "\"trackWarning\":${j_str(p.track_warning)}",
         "\"trackMemoryError\":${j_str(p.track_memory_error)}",
-        "\"streams\":${if p.streams_json.trim().starts_with("[") { p.streams_json } else { "[]" }}",
         "\"chapters\":${if p.chapters_json.trim().starts_with("[") { p.chapters_json } else { "[]" }}",
         "\"seasons\":${if p.drawer_open && pick_season(p) { j_arr(p.seasons) } else { "[]" }}",
         "\"episodes\":${j_arr(drawer_episodes)}",

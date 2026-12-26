@@ -433,6 +433,35 @@ test "desktop track and quality choices reflect the source even after MPV report
     }), mut cmds)
     assert a.player.audio_id == "first"
     assert quality_choices(a.player).len() == choices.len()
+
+    update(mut a, .Host(HostEvent {
+        kind: "player.state"
+        body: """
+        {"sessionId":"second","media":{"video":{"size":{"height":1080}}},"videoHeight":360,
+         "converted":true,"adaptive":true,"quality":"auto","selectedAudioStreamId":"a","measuredKbps":2500,
+         "defaultTracks":{"audio":"b","subtitle":""},
+         "streams":[{"id":"a","ordinal":0,"kind":"audio","language":"en","channels":6},
+                    {"id":"b","ordinal":1,"kind":"audio","language":"en","channels":6},
+                    {"id":"s","ordinal":2,"kind":"subtitle","language":"en","codec":"ass"}]}
+        """
+    }), mut cmds)
+    let report = playback_info_json(a)
+    assert report.contains("Converting (360p)") && report.contains("Auto (360p)")
+    assert report.contains("Unavailable while converting") && report.contains("6 channels")
+    assert report.contains("992 kbps") && report.contains("2.50 Mbps")
+    let (audio, labels) = track_options(a, "audio")
+    assert audio[1] == "b" && labels[0] != labels[1] && labels[1].ends_with("Default")
+    assert quality_choices(a.player).any(|q| q.id == "720p" && q.mayBuffer)
+    assert !quality_choices(a.player).any(|q| q.id == "360p" && q.mayBuffer)
+
+    update(mut a, .Host(HostEvent {
+        kind: "player.state"
+        body: """
+        {"sessionId":"third","media":{"video":{"size":{"height":360}},"sizeBytes":1468858},
+         "sourceDurationSeconds":20,"durationSeconds":20.021,"quality":"original"}
+        """
+    }), mut cmds)
+    assert playback_info_json(a).contains("588 kbps")
 }
 
 test "playback reports continuous read-ahead without counting a gap after a seek" {

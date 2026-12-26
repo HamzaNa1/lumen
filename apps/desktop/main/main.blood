@@ -417,7 +417,7 @@ priv fn pump_timers_async(
     if a.playing() && rt.player.item_id == a.player.id && now >= rt.player.last_poll_ns + 250000000u64 {
         rt.player.last_poll_ns = now
         let st = rt.player.poll_state()
-        if rt.player.quality == "auto" { rt.bridge.position(rt.bridge_box, rt.player.position) }
+        if rt.player.converted { rt.player.measured_kbps = rt.bridge.report_position(rt.bridge_box, rt.player.position) }
         deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
         if a.player.info_open {
             let info = rt.player.diagnostics_json()
@@ -567,7 +567,7 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
     if a.playing() && rt.player.item_id == a.player.id && now >= rt.player.last_poll_ns + 250000000u64 {
         rt.player.last_poll_ns = now
         let st = rt.player.poll_state()
-        if rt.player.quality == "auto" { rt.bridge.position(rt.bridge_box, rt.player.position) }
+        if rt.player.converted { rt.player.measured_kbps = rt.bridge.report_position(rt.bridge_box, rt.player.position) }
         deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
         if a.player.info_open {
             let info = rt.player.diagnostics_json()

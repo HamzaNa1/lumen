@@ -162,7 +162,7 @@ pub struct WatchState {
     clock: client.WatchClock = client.WatchClock {}
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub enum InfoCopy {
     Idle
     Pending(u32)
@@ -185,6 +185,7 @@ pub struct PlayerState {
     chapters_json: str = "[]"
     renditions_json: str = "[]"
     source_media: str = ""
+    source_bps: i64 = 0
     audio_switchable: bool = false
     default_quality: str = "original"
     position: f64 = 0.0
@@ -206,11 +207,12 @@ pub struct PlayerState {
     error: str = ""
     quality: str = "original"
     active_quality: str = ""
+    measured_kbps: i64 = 0
     video_height: i64 = 0
     audio_id: str = ""
     subtitle_id: str = ""
     prev_subtitle_id: str = ""
-    default_subtitle_id: str = ""
+    default_tracks: wire.TrackIds = wire.TrackIds {}
     audio_output: str = "stereo"
     converted: bool = false
     adaptive_available: bool = false

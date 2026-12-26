@@ -149,8 +149,11 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32)
         if (!lcd || overlay) && size <= 14.0 && ((video && white) || (!video && scale == 1.0 && text)) {
             let ink = win.core.fb.runs[i]
             ink.align = (ink.align & ~ui.engine.RUN_ON_DARK) | ui.engine.RUN_ON_LIGHT
-            let amount: f32 = if ink.rgba[3] < 255u8 { 0.15 } else { 0.10 }
-            ink.rgba[3] = (ink.rgba[3].to_f32() * amount).round().to_u8()
+            let alpha = ink.rgba[3].to_f32() / 255.0
+            let lift = if video { alpha * (0.17 + 0.22 * (1.0 - alpha)) } else { 0.10 }
+            // Keep the intended opacity at the centre of each stem when the two passes overlap.
+            win.core.fb.runs[i].rgba[3] = ((alpha - lift) * 255.0 / (1.0 - lift)).round().to_u8()
+            ink.rgba[3] = (lift * 255.0).round().to_u8()
             win.core.fb.runs.push(ink)
         }
     }

@@ -47,13 +47,15 @@ priv fn cap_bridge_range(range: str) -> str {
     trimmed
 }
 
-pub fn BridgeState.position(b: BridgeState, box: u64, seconds: f64) needs { net.Http } {
-    if box == 0u64 || b.ctx == 0u64 { return }
+pub fn BridgeState.report_position(b: BridgeState, box: u64, seconds: f64) -> i64 needs { net.Http } {
+    if box == 0u64 || b.ctx == 0u64 { return 0 }
     net.Http.lock(b.ctx)
     let target = std.hot.box_take<BridgeTarget>(box)
     target.adaptive.playhead = client.media_clock(seconds)
+    let speed = target.adaptive.speed.kbps().round().to_i64()
     std.hot.box_put<BridgeTarget>(box, move target)
     net.Http.unlock(b.ctx)
+    speed
 }
 
 priv fn video_sample(ctx: u64, data: u64, secret: str, index: i64, size: i64, started: i64) needs { net.Http, std.sys.Clock } {
@@ -63,10 +65,12 @@ priv fn video_sample(ctx: u64, data: u64, secret: str, index: i64, size: i64, st
     if target.secret == secret {
         let t = target.adaptive
         t.speed.sample(size, (now - started).to_f64(), wire.PIECE_MS.to_f64() / 1000.0, now)
-        let ahead = (index + 1) * wire.PIECE_MS - t.playhead
-        let levels = wire.qualities(t.source_height, 0, t.sound)
-        let choice = client.adaptive_decision(levels, t.level.height, t.speed, ahead, now)
-        for level in levels { if level.height == choice.height { t.level = level } }
+        if t.automatic {
+            let ahead = (index + 1) * wire.PIECE_MS - t.playhead
+            let levels = wire.qualities(t.source_height, 0, t.sound)
+            let choice = client.adaptive_decision(levels, t.level.height, t.speed, ahead, now)
+            for level in levels { if level.height == choice.height { t.level = level } }
+        }
         target.adaptive = t
     }
     std.hot.box_put<BridgeTarget>(data, move target)
@@ -102,7 +106,7 @@ priv fn adaptive_reply(req: net.Request, data: u64, ctx: u64, secret: str, url: 
     let reply = net.fetch(net.Fetch {
         url: "${parts.before}/$rendition/$index.ts?${parts.after}", pin: pin.clone(), timeout: 35000u64, limit: 16777216u64
     })?
-    if reply.status == 200 && lane == "video" && t.automatic {
+    if reply.status == 200 && lane == "video" {
         video_sample(ctx, data, secret, index, reply.bytes.len().to_i64(), started)
     }
     net.Response { status: reply.status, mime: "video/mp2t", bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
