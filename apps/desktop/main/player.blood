@@ -51,6 +51,7 @@ pub struct NativePlayer {
     stats: PlaybackStats = PlaybackStats {}
     device: DeviceTime = DeviceTime {}
     frame: player.Frame = player.Frame.empty()
+    priv target: VideoTarget = VideoTarget {}
     dirty: bool = false
     video_slot: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
     video_image: ui.ImageId = ui.ImageId.none()

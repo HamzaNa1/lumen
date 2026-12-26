@@ -1,32 +1,24 @@
 namespace player
 
-// Lanczos-3, sampled at the centers of the output pixels. Normalize each phase to keep flat colors unchanged.
-priv fn lanczos_weights(scale: u64, unit: i16) -> [[i16;7];8] {
-    let weights = [[0i16;7];8]
-    for phase in 0u64..scale {
-        weights[phase] = lanczos_kernel(2.5+(phase.to_f64()+0.5)/scale.to_f64(),unit)
-    }
-    weights
-}
-
-priv fn lanczos_kernel(origin: f64, unit: i16) -> [i16;7] {
-    let weights = [0i16;7]
-    let taps = [0.0f64;7]
+// Lanczos-3, sampled at the centers of the output pixels. Widen the filter when reducing a picture.
+priv fn lanczos_kernel(origin: f64, stretch: f64, unit: i16) -> [i16;12] {
+    let weights = [0i16;12]
+    let taps = [0.0f64;12]
     let sum = 0.0
-    for i in 0u64..7 {
-        let t = (i.to_f64()-origin).abs()
+    for i in 0u64..12 {
+        let t = (i.to_f64()-origin).abs()/stretch
         if t >= 3.0 { continue }
         let angle = PI*t
         taps[i] = if t < 0.00001 { 1.0 } else { angle.sin()*(angle/3.0).sin()*3.0/(angle*angle) }
         sum += taps[i]
     }
     let total = 0i16
-    for i in 0u64..7 {
+    for i in 0u64..12 {
         let v = (unit.to_f64()*taps[i]/sum).round().to_i16()
         weights[i] = v
         total += v
     }
-    weights[3] += unit-total
+    weights[origin.round().to_u64()] += unit-total
     weights
 }
 
@@ -37,75 +29,8 @@ priv fn reflected_pixel(coordinate: i64, size: u64) -> u64 {
     if v < size { v } else { 2*size-1-v }
 }
 
-@inline(always)
-priv fn color_lanes(source: [u8], at: u64) -> simd<i16,8> {
-    let r = source[at].to_i16()
-    let g = source[at+1].to_i16()
-    let b = source[at+2].to_i16()
-    let a = source[at+3].to_i16()
-    std.simd.i16x8.from_array([r,g,b,a,r,g,b,a])-std.simd.i16x8.splat(128)
-}
-
-@inline(always)
-priv fn round_color(v: simd<i16,8>) -> simd<i16,8> {
-    let rounded = (v+std.simd.i16x8.splat(64))>>std.simd.i16x8.splat(7)
-    std.simd.i16x8.max(std.simd.i16x8.splat(-128),std.simd.i16x8.min(rounded,std.simd.i16x8.splat(127)))
-}
-
-@inline(always)
-priv fn packed_color(v: simd<i16,8>) -> u64 {
-    let c = std.simd.i16x8.to_array(round_color(v)+std.simd.i16x8.splat(128))
-    c[0].to_u64()|(c[1].to_u64()<<8)|(c[2].to_u64()<<16)|(c[3].to_u64()<<24)|
-        (c[4].to_u64()<<32)|(c[5].to_u64()<<40)|(c[6].to_u64()<<48)|(c[7].to_u64()<<56)
-}
-
-priv fn enlarged(source: [u8], w: u64, h: u64, scale: u64) -> Vec<u8> {
-    let taps = lanczos_weights(scale,128)
-    let stride = w*scale*4
-    let rows = Vec.filled(stride*h,0i16)
-    for pair in 0u64..scale/2 {
-        let k = [std.simd.i16x8.splat(0);7]
-        for j in 0u64..7 {
-            let a = taps[pair*2][j]
-            let b = taps[pair*2+1][j]
-            k[j] = std.simd.i16x8.from_array([a,a,a,a,b,b,b,b])
-        }
-        for y in 0u64..h {
-            let start = y*w*4
-            let d = color_lanes(source,start)
-            let e = color_lanes(source,start+reflected_pixel(1,w)*4)
-            let f = color_lanes(source,start+reflected_pixel(2,w)*4)
-            let a = f
-            let b = e
-            let c = d
-            for x in 0u64..w {
-                let g = color_lanes(source,start+reflected_pixel((x+3).to_i64(),w)*4)
-                let v = a*k[0]+b*k[1]+c*k[2]+d*k[3]+e*k[4]+f*k[5]+g*k[6]
-                std.simd.i16x8.store_slice(round_color(v),mut rows,y*stride+x*scale*4+pair*8)
-                a = b; b = c; c = d; d = e; e = f; f = g
-            }
-        }
-    }
-    let pixels = Vec.filled(stride*h*scale,0u8)
-    for y in 0u64..h*scale {
-        let phase = y%scale
-        let first = if phase < scale/2 { 0u64 } else { 1u64 }
-        let lines = [0u64;6]
-        let k = [std.simd.i16x8.splat(0);6]
-        for j in 0u64..6 {
-            let row = reflected_pixel((y/scale+j+first).to_i64()-3,h)
-            lines[j] = row*stride
-            k[j] = std.simd.i16x8.splat(taps[phase][first+j])
-        }
-        for x in 0u64..stride/8 {
-            let offset = x*8
-            let v = std.simd.i16x8.load_slice(rows,lines[0]+offset)*k[0]+std.simd.i16x8.load_slice(rows,lines[1]+offset)*k[1]+
-                std.simd.i16x8.load_slice(rows,lines[2]+offset)*k[2]+std.simd.i16x8.load_slice(rows,lines[3]+offset)*k[3]+
-                std.simd.i16x8.load_slice(rows,lines[4]+offset)*k[4]+std.simd.i16x8.load_slice(rows,lines[5]+offset)*k[5]
-            std.bytes.store_u64_le(mut pixels.items,y*stride+offset,packed_color(v))
-        }
-    }
-    pixels
+priv fn filter_pair(a: i16, b: i16) -> simd<i16,8> {
+    std.simd.i16x8.from_array([a,b,a,b,a,b,a,b])
 }
 
 priv const ENLARGE_W: u64 = 1440
@@ -119,26 +44,37 @@ priv fn hdr_storage(s: VideoSignal, w: u64, h: u64) -> Vec<u8> {
 pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) {
     let w = frame.width
     let h = frame.height
-    if w == 0 || h == 0 || w > 960 || h > 600 || frame.pixels.len() != w*h*4 { return }
-    let x = std.num.min(max_w,ENLARGE_W)/w
-    let y = std.num.min(max_h,ENLARGE_H)/h
-    let scale = std.num.min(8u64,std.num.min(x,y))/2*2
-    let width = w*scale
-    let height = h*scale
-    if frame.has_alpha && max_w > w && max_h > h {
-        // Avoid interpolating straight alpha a second time at the edges of transparent objects.
-        let bound_w = std.num.min(max_w,1920u64)
-        let bound_h = std.num.min(max_h,1200u64)
-        width = std.num.min(bound_w,bound_h*w/h)
-        height = std.num.min(bound_h,bound_w*h/w)
+    if w == 0 || h == 0 || w > 3840 || h > 2400 || frame.pixels.len() != w*h*4 { return }
+    let bound_w = std.num.min(max_w,1920u64)
+    let bound_h = std.num.min(max_h,1200u64)
+    let width = std.num.min(bound_w,bound_h*w/h)
+    let height = std.num.min(bound_h,bound_w*h/w)
+    let scale = 0u64
+    if !frame.hdr_codes.is_empty() && width > w && height > h {
+        scale = std.num.min(8u64,std.num.min(std.num.min(max_w,ENLARGE_W)/w,std.num.min(max_h,ENLARGE_H)/h))/2*2
+        width = scale*w
+        height = scale*h
+    }
+    // A twelve-tap kernel covers reductions up to 2:1. The window handles more extreme sizes.
+    if (w == width && h == height) || w > 2*width || h > 2*height || (frame.has_alpha && width < w) {
+        width = 0
+        height = 0
     }
     if width == frame.texture_width && height == frame.texture_height { return }
     frame.expanded = if width == 0 { [] }
-        else if frame.has_alpha { enlarge_transparent(frame,width,height) }
-        else if frame.hdr_codes.is_empty() { enlarged(frame.pixels,w,h,scale) }
-        else { enlarge_hdr(frame,scale) }
+        else if frame.has_alpha || w < 4 { enlarge_transparent(frame,width,height) }
+        else if scale > 0 { enlarge_hdr(frame,scale) }
+        else { filtered_image(frame,width,height) }
     frame.texture_width = width
     frame.texture_height = height
+}
+
+// A paused or already buffered picture may have been reduced for a smaller window.
+pub fn Frame.texture_for(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64,[u8]) {
+    if frame.texture_width < frame.width && frame.texture_width < max_w && frame.texture_height < max_h {
+        return (frame.width,frame.height,frame.pixels.view_of())
+    }
+    frame.texture()
 }
 
 pub fn Frame.texture(frame: Frame) -> (u64,u64,[u8]) {

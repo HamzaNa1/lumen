@@ -8,14 +8,10 @@ priv struct FilterPhase {
     c: simd<i16,8>
 }
 
-priv fn filter_pair(a: i16, b: i16) -> simd<i16,8> {
-    std.simd.i16x8.from_array([a,b,a,b,a,b,a,b])
-}
-
 priv fn sample_phase(i: u64, source: u64, dest: u64) -> FilterPhase {
     let pos = (i.to_f64()+0.5)*source.to_f64()/dest.to_f64()
     let x = pos.to_u64()
-    let k = lanczos_kernel(2.5+pos-x.to_f64(),4096)
+    let k = lanczos_kernel(2.5+pos-x.to_f64(),1.0,4096)
     let j = if pos-x.to_f64() < 0.5 { 0u64 } else { 1u64 }
     FilterPhase { at: x+j, a: filter_pair(k[j],k[j+1]), b: filter_pair(k[j+2],k[j+3]), c: filter_pair(k[j+4],k[j+5]) }
 }

@@ -6,8 +6,6 @@ priv struct DecodeRequest {
     pin: str
     path: str
     select: player.Selection
-    width: u64
-    height: u64
     transfer: u64
     quality: str
 }
@@ -25,6 +23,13 @@ priv struct Decoded {
     event: DecodeEvent
 }
 
+@derive(Copy)
+priv struct VideoTarget {
+    generation: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+}
+
 priv fn playback_error(error: player.Error) -> wire.Error {
     wire.bad(match error {
         .Unsupported => "This media format is not supported for direct playback."
@@ -37,9 +42,26 @@ priv fn playback_error(error: player.Error) -> wire.Error {
 }
 
 priv fn send_chunk(request: DecodeRequest, move chunk: player.Chunk, network: i64, output: std.sync.Channel<Decoded>) -> bool {
-    chunk.frame.prepare_texture(request.width,request.height)
     let event = DecodeEvent.Decoded { chunk: move chunk, network }
     output.send(Decoded { generation: request.generation, event: move event }) is .Ok(_)
+}
+
+// Keep scaling off the UI thread and let the decoder start the next picture while this one is filtered.
+priv fn texture_worker(input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>) {
+    let target = VideoTarget {}
+    loop {
+        let msg = input.recv() ?? { break }
+        if sizes.try_recv() is .Ok(size) { target = size }
+        if msg.generation < target.generation { continue }
+        let event = match move msg.event {
+            .Decoded { chunk, network } => {
+                chunk.frame.prepare_texture(target.width,target.height)
+                DecodeEvent.Decoded { chunk: move chunk, network }
+            }
+            other => move other
+        }
+        if (output.send(Decoded { generation: msg.generation, event: move event })) is .Err(_) { break }
+    }
 }
 
 priv fn play_source(

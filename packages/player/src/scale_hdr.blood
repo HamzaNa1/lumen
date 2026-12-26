@@ -2,7 +2,10 @@ namespace player
 
 // Do the vertical pass on the signal, then map to display primaries. Keep highlight headroom until the last tap.
 priv fn enlarge_hdr(frame: Frame, scale: u64) -> Vec<u8> {
-    let weights = lanczos_weights(scale,4096)
+    let weights = [[0i16;12];8]
+    for phase in 0u64..scale {
+        weights[phase] = lanczos_kernel(2.5+(phase.to_f64()+0.5)/scale.to_f64(),1.0,4096)
+    }
     let w = frame.width
     let h = frame.height
     let colors = ColorOutput {}

@@ -173,3 +173,34 @@ test "Filtering video with transparency cannot bleed the color of an invisible p
     paint_region(mut source,g,SubtitleRegion { id: 1, x: 0, y: 0 },bitmap,[0x80ff0000u32])
     assert std.bytes.load_u32_le(source.pixels,0) == 0x80ff0000
 }
+
+test "Reducing a picture to the desktop window filters both axes and preserves the MPV impulse response" {
+    let source = Frame { width: 60, height: 60, pixels: Vec.filled(60*60*4,128u8) }
+    for y in 0u64..60 {
+        for x in 0u64..60 {
+            let at = (y*60+x)*4
+            if x == 6 || x == 27 || x == 49 { source.pixels[at] = 207 }
+            if y == 6 || y == 27 || y == 49 { source.pixels[at+2] = 207 }
+            source.pixels[at+3] = 255
+        }
+    }
+    source.prepare_texture(40,44)
+    let (w,h,pixels) = source.texture()
+    assert w == 40 && h == 40
+    let response = [128i64,128,126,137,178,123,129,128,128,128,128,128,128,128,128,128,126,137,178,123,
+        129,128,128,128,128,128,128,128,128,128,129,121,160,160,121,129,128,128,128,128]
+    for i in 0u64..40 {
+        assert (pixels[4*i].to_i64()-response[i]).abs() <= 2
+        assert (pixels[4*w*i+2].to_i64()-response[i]).abs() <= 2
+    }
+    let (fresh,_,full) = source.texture_for(80,60)
+    assert fresh == 60 && full[4*6] == 207
+    let (small,_,_) = source.texture_for(40,44)
+    assert small == 40
+    source.prepare_texture(41,63)
+    let (odd,_,resized) = source.texture()
+    assert odd == 41 && resized.len() == 4*41*41 && resized[resized.len()-1] == 255
+    source.prepare_texture(60,60)
+    let (original,_,bytes) = source.texture()
+    assert original == 60 && bytes[4*6] == 207
+}
