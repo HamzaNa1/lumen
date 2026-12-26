@@ -24,7 +24,8 @@ priv fn active_cues() -> js.Value needs { js.Host } {
 priv fn install_media(name:str) needs { js.Host } {
     let v = js.query("video")
     match name {
-        "clipboard" => {
+        "clipboard" | "clipboard-denied" => {
+            js.roots().put("clipboard",name)
             let clipboard = js.object()
             clipboard.set("writeText",js.callback(CLIPBOARD,0))
             let descriptor = js.object()
@@ -78,6 +79,9 @@ priv fn install_media(name:str) needs { js.Host } {
 priv fn media_event(tag:u32, event:js.Value) -> js.Value needs { js.Host } {
     match tag {
         CLIPBOARD => {
+            if js.roots().str("clipboard") == "clipboard-denied" {
+                return js.global().get("Promise").call("reject",[js.text("Clipboard permission denied")])
+            }
             js.global().set("__lumenCopy",event)
             return js.global().get("Promise").call("resolve",[])
         },
