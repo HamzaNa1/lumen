@@ -495,9 +495,14 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         if a.desktop {
             if p.video_image_id != 0u32 {
                 let aspect = if p.video_aspect > 0.0 { p.video_aspect } else { 1.0f32 }
-                let w = std.num.min(vp.w,vp.h*aspect)
-                v.col("video", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-                    v.image("video_tex",ui.Size { w, h: w/aspect },ui.ImageId { raw: p.video_image_id })
+                let w = std.num.min(vp.w,vp.h*aspect).floor()
+                let h = std.num.min(vp.h,vp.w/aspect).floor()
+                // A fractional origin filters the image a second time along the letterboxed axis.
+                let pad = ui.Insets {
+                    left: ((vp.w-w)*0.5).floor(), top: ((vp.h-h)*0.5).floor(), right: 0.0, bottom: 0.0, specified: true
+                }
+                v.col("video", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, pad }, |mut v| {
+                    v.image("video_tex",ui.Size { w,h },ui.ImageId { raw: p.video_image_id })
                 })
                 if !p.caption.is_empty() {
                     let style = v.style(ui.Style {

@@ -4,25 +4,37 @@ namespace player
 priv fn lanczos_weights(scale: u64, unit: i16) -> [[i16;7];8] {
     let weights = [[0i16;7];8]
     for phase in 0u64..scale {
-        let taps = [0.0f64;7]
-        let origin = 2.5+(phase.to_f64()+0.5)/scale.to_f64()
-        let sum = 0.0
-        for i in 0u64..7 {
-            let t = (i.to_f64()-origin).abs()
-            if t >= 3.0 { continue }
-            let angle = PI*t
-            taps[i] = if t < 0.00001 { 1.0 } else { angle.sin()*(angle/3.0).sin()*3.0/(angle*angle) }
-            sum += taps[i]
-        }
-        let total = 0i16
-        for i in 0u64..7 {
-            let v = (unit.to_f64()*taps[i]/sum).round().to_i16()
-            weights[phase][i] = v
-            total += v
-        }
-        weights[phase][3] += unit-total
+        weights[phase] = lanczos_kernel(2.5+(phase.to_f64()+0.5)/scale.to_f64(),unit)
     }
     weights
+}
+
+priv fn lanczos_kernel(origin: f64, unit: i16) -> [i16;7] {
+    let weights = [0i16;7]
+    let taps = [0.0f64;7]
+    let sum = 0.0
+    for i in 0u64..7 {
+        let t = (i.to_f64()-origin).abs()
+        if t >= 3.0 { continue }
+        let angle = PI*t
+        taps[i] = if t < 0.00001 { 1.0 } else { angle.sin()*(angle/3.0).sin()*3.0/(angle*angle) }
+        sum += taps[i]
+    }
+    let total = 0i16
+    for i in 0u64..7 {
+        let v = (unit.to_f64()*taps[i]/sum).round().to_i16()
+        weights[i] = v
+        total += v
+    }
+    weights[3] += unit-total
+    weights
+}
+
+@inline
+priv fn reflected_pixel(coordinate: i64, size: u64) -> u64 {
+    let v = if coordinate < 0 { (-coordinate-1).to_u64() } else { coordinate.to_u64() }
+    if v >= 2*size { v %= 2*size }
+    if v < size { v } else { 2*size-1-v }
 }
 
 @inline(always)
@@ -60,14 +72,14 @@ priv fn enlarged(source: [u8], w: u64, h: u64, scale: u64) -> Vec<u8> {
         }
         for y in 0u64..h {
             let start = y*w*4
-            let a = color_lanes(source,start)
-            let b = a
-            let c = a
-            let d = a
-            let e = color_lanes(source,start+std.num.min(1u64,w-1)*4)
-            let f = color_lanes(source,start+std.num.min(2u64,w-1)*4)
+            let d = color_lanes(source,start)
+            let e = color_lanes(source,start+reflected_pixel(1,w)*4)
+            let f = color_lanes(source,start+reflected_pixel(2,w)*4)
+            let a = f
+            let b = e
+            let c = d
             for x in 0u64..w {
-                let g = color_lanes(source,start+std.num.min(x+3,w-1)*4)
+                let g = color_lanes(source,start+reflected_pixel((x+3).to_i64(),w)*4)
                 let v = a*k[0]+b*k[1]+c*k[2]+d*k[3]+e*k[4]+f*k[5]+g*k[6]
                 std.simd.i16x8.store_slice(round_color(v),mut rows,y*stride+x*scale*4+pair*8)
                 a = b; b = c; c = d; d = e; e = f; f = g
@@ -81,8 +93,8 @@ priv fn enlarged(source: [u8], w: u64, h: u64, scale: u64) -> Vec<u8> {
         let lines = [0u64;6]
         let k = [std.simd.i16x8.splat(0);6]
         for j in 0u64..6 {
-            let row = std.num.clamp(y.to_i64()/scale.to_i64()+(j+first).to_i64()-3,0,h.to_i64()-1)
-            lines[j] = row.to_u64()*stride
+            let row = reflected_pixel((y/scale+j+first).to_i64()-3,h)
+            lines[j] = row*stride
             k[j] = std.simd.i16x8.splat(taps[phase][first+j])
         }
         for x in 0u64..stride/8 {
@@ -105,23 +117,31 @@ priv fn hdr_storage(s: VideoSignal, w: u64, h: u64) -> Vec<u8> {
 }
 
 pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) {
-    if frame.width == 0 || frame.height == 0 || frame.width > ENLARGE_W/2 || frame.height > ENLARGE_H/2 { return }
-    // Keep an enlarged upload below 5 MiB. Blood UI handles the last, fractional stretch.
-    let x = std.num.min(max_w,ENLARGE_W)/frame.width
-    let y = std.num.min(max_h,ENLARGE_H)/frame.height
+    let w = frame.width
+    let h = frame.height
+    if w == 0 || h == 0 || w > 960 || h > 600 || frame.pixels.len() != w*h*4 { return }
+    let x = std.num.min(max_w,ENLARGE_W)/w
+    let y = std.num.min(max_h,ENLARGE_H)/h
     let scale = std.num.min(8u64,std.num.min(x,y))/2*2
-    if scale == frame.scale || frame.pixels.len() != frame.width*frame.height*4 { return }
-    if scale == 0 {
-        frame.expanded = []
-        frame.scale = 1
-        return
+    let width = w*scale
+    let height = h*scale
+    if frame.has_alpha && max_w > w && max_h > h {
+        // Avoid interpolating straight alpha a second time at the edges of transparent objects.
+        let bound_w = std.num.min(max_w,1920u64)
+        let bound_h = std.num.min(max_h,1200u64)
+        width = std.num.min(bound_w,bound_h*w/h)
+        height = std.num.min(bound_h,bound_w*h/w)
     }
-    frame.expanded = if frame.hdr_codes.is_empty() { enlarged(frame.pixels,frame.width,frame.height,scale) }
+    if width == frame.texture_width && height == frame.texture_height { return }
+    frame.expanded = if width == 0 { [] }
+        else if frame.has_alpha { enlarge_transparent(frame,width,height) }
+        else if frame.hdr_codes.is_empty() { enlarged(frame.pixels,w,h,scale) }
         else { enlarge_hdr(frame,scale) }
-    frame.scale = scale
+    frame.texture_width = width
+    frame.texture_height = height
 }
 
 pub fn Frame.texture(frame: Frame) -> (u64,u64,[u8]) {
-    if frame.scale > 1 { (frame.width*frame.scale,frame.height*frame.scale,frame.expanded.view_of()) }
+    if frame.texture_width > 0 { (frame.texture_width,frame.texture_height,frame.expanded.view_of()) }
     else { (frame.width,frame.height,frame.pixels.view_of()) }
 }

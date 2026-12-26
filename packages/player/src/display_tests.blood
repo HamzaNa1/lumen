@@ -157,3 +157,19 @@ test "PQ highlights contribute to neighboring pixels before clipping to the disp
         assert (pixels[at+1].to_i64()-green[i]).abs() <= 2
     }
 }
+
+test "Filtering video with transparency cannot bleed the color of an invisible pixel into the picture" {
+    let source = Frame { width: 2, height: 1, has_alpha: true, pixels: [0u8,255,0,0,255,0,0,255] }
+    source.prepare_texture(16,8)
+    let (w,h,pixels) = source.texture()
+    assert w == 16 && h == 8
+    for i in 5u64..11 {
+        let at = i*4
+        assert pixels[at+3] > 0 && pixels[at+3] < 255
+        assert pixels[at] == 255 && pixels[at+1] == 0 && pixels[at+2] == 0
+    }
+    let g = Graphics { width: 2, height: 1 }
+    let bitmap = SubtitleImage { id: 1, width: 1, height: 1, data: [0u8] }
+    paint_region(mut source,g,SubtitleRegion { id: 1, x: 0, y: 0 },bitmap,[0x80ff0000u32])
+    assert std.bytes.load_u32_le(source.pixels,0) == 0x80ff0000
+}

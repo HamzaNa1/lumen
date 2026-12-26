@@ -19,7 +19,7 @@ priv fn enlarge_hdr(frame: Frame, scale: u64) -> Vec<u8> {
         let lines = [0u64;7]
         let coeff = [std.simd.i32x4.splat(0);7]
         for j in 0u64..7 {
-            lines[j] = std.num.clamp((y+j).to_i64()-3,0,h.to_i64()-1).to_u64()*w
+            lines[j] = reflected_pixel((y+j).to_i64()-3,h)*w
             coeff[j] = std.simd.i32x4.splat(weights[phase][j].to_i32())
         }
         for x in 0u64..w {
@@ -33,14 +33,14 @@ priv fn enlarge_hdr(frame: Frame, scale: u64) -> Vec<u8> {
                     else { colors.encode[if value < 4096 { value } else { 4096+((value+256)>>9) }].to_i32() }
             }
         }
-        let a = std.simd.i32x4.from_array(line[0])
-        let b = a
-        let c = a
-        let d = a
-        let e = std.simd.i32x4.from_array(line[std.num.min(1u64,w-1)])
-        let f = std.simd.i32x4.from_array(line[std.num.min(2u64,w-1)])
+        let d = std.simd.i32x4.from_array(line[0])
+        let e = std.simd.i32x4.from_array(line[reflected_pixel(1,w)])
+        let f = std.simd.i32x4.from_array(line[reflected_pixel(2,w)])
+        let a = f
+        let b = e
+        let c = d
         for x in 0u64..w {
-            let g = std.simd.i32x4.from_array(line[std.num.min(x+3,w-1)])
+            let g = std.simd.i32x4.from_array(line[reflected_pixel((x+3).to_i64(),w)])
             for j in 0u64..scale {
                 let k = weights[j]
                 let v = a*std.simd.i32x4.splat(k[0].to_i32())+b*std.simd.i32x4.splat(k[1].to_i32())+

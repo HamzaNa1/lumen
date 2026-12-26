@@ -103,6 +103,7 @@ priv fn pro_decode(mut colors: ColorOutput, packet: [u8]) -> Frame fails { Error
     let planes = [pic.planes[0],pic.planes[1],pic.planes[2]]
     let frame = planar_frame(mut colors,pic.signal,pic.pixels,planes,pic.depth,1.0)
     if pic.alpha != 0 {
+        frame.has_alpha = true
         frame.hdr_codes.clear()
         for i in 0u64..frame.width*frame.height {
             frame.pixels[4*i+3] = (pic.pixels[pic.planes[3].offset+i].to_i64()>>(pic.depth-8)).to_u8()
