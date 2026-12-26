@@ -240,6 +240,7 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     check(pixel.len() == 4 && pixel[0] > 240 && pixel[1] < 12 && pixel[2] < 12 && pixel[3] == 255, "Expected the decoded red frame.")?
     check(wire.integer(first,"audioFrames") > 0,"Expected PCM audio alongside the video.")?
     let state = wire.field(first,"state")
+    check(client.real(state,"bufferedEnd") >= 0.085,"The playback clock started without a full audio buffer.")?
     app.action("player-play-pause","")?
     let _ = app.call(r#"{"cmd":"player_key","key":"home"}"#)?
     let home = video_state(mut app)?

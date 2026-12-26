@@ -1,6 +1,7 @@
 namespace desktop
 
 priv const SOUND_CAP: u64 = 262144
+priv const SOUND_AHEAD: f64 = 0.085
 
 priv shareable extern service AudioMemory {
     fn put(address: u64, @ptr data: [u8], length: u64) -> u64 = "memcpy"
@@ -63,7 +64,7 @@ priv fn pump_sound(
     }
     if !active { return }
     for chunk in pl.queued {
-        if chunk.start >= pl.position+0.085 { break }
+        if chunk.start >= pl.position+SOUND_AHEAD { break }
         if chunk.end <= clock.submitted || chunk.audio.rate == 0 { continue }
         let start = std.num.max(clock.submitted,pl.position)
         let from = (std.num.max(0.0,start-chunk.start)*chunk.audio.rate.to_f64()).round().to_u64()

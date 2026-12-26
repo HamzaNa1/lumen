@@ -1,5 +1,7 @@
 namespace desktop
 
+priv const QUEUE_LIMIT: u64 = 4
+
 priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRequest>) {
     if pl.sent == pl.generation { return }
     cancel_transfer(mut pl)
@@ -14,7 +16,7 @@ priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRe
 }
 
 priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) {
-    while pl.queued.len() < 4 {
+    while pl.queued.len() < QUEUE_LIMIT {
         let reply = match frames.try_recv() {
             .Ok(item) => move item
             .Err(_) => return
@@ -69,7 +71,9 @@ priv fn advance_clock(mut pl: NativePlayer, now: u64) {
         } else if current.frame.width > 0 { pl.dropped += 1 }
         let _ = pl.queued.remove(0) ?? { break }
     }
-    pl.buffering = pl.queued.is_empty() && !pl.complete
+    // The second presentation timestamp can require a whole group of hidden reference pictures.
+    let priming = pl.buffering && !pl.paused && pl.queued.len() < QUEUE_LIMIT && pl.buffered_end-pl.position < SOUND_AHEAD
+    pl.buffering = !pl.complete && (pl.queued.is_empty() || priming)
     if pl.complete && pl.queued.is_empty() {
         pl.position = pl.duration
         pl.paused = true

@@ -684,9 +684,10 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                     let rate = if rt.player.queued.is_empty() { 0u64 } else { rt.player.queued[0].audio.rate }
                     let pixels = rt.player.frame.pixels
                     let rendered = pixels.len() >= 4 && !rt.player.seeking
+                    let error = if rt.player.last_error.is_empty() { a.player.error } else { rt.player.last_error }
                     let rgba = if rendered { "[${pixels[0]},${pixels[1]},${pixels[2]},${pixels[3]}]" } else { "[]" }
                     """
-                    {"ok":true,"rendered":$rendered,"rgba":$rgba,"caption":${wire.quote(a.player.caption)},"rate":$rate,"audioFrames":${rt.player.decoded_audio},"error":${wire.quote(rt.player.last_error)},"state":${rt.player.poll_state()},"info":${rt.player.diagnostics_json()}}
+                    {"ok":true,"rendered":$rendered,"rgba":$rgba,"caption":${wire.quote(a.player.caption)},"rate":$rate,"audioFrames":${rt.player.decoded_audio},"error":${wire.quote(error)},"state":${rt.player.poll_state()},"info":${rt.player.diagnostics_json()}}
                     """
                 }
                 "bounds" => "{\"ok\":true,\"state\":${rt.profile.window_json}}",

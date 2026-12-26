@@ -271,6 +271,7 @@ pub fn NativePlayer.control(
         "pause" => {
             pl.paused = wire.flag(payload,"paused")
             pl.last_ns = 0
+            if !pl.paused && !pl.complete { pl.buffering = true }
             if pl.ended && !pl.paused { reposition(mut pl,0.0,0) }
         }
         "seek" => reposition(mut pl,client.real(payload,"seconds"),0)
