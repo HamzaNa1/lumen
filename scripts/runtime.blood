@@ -1,23 +1,5 @@
 namespace build
 
-priv fn screen_tests(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock } fails { wire.Error } {
-    if !host.linux() || host.env("LUMEN_TEST_WINDOW_MANAGER") != "openbox" {
-        run_tests(args)?
-        return
-    }
-    let wm = std.sys.spawn_io(std.sys.command("openbox"),std.sys.SpawnOptions {
-        stdin:.Null, stdout:.Null, stderr:.Inherit, own_group:true, reset_sigpipe:true
-    }) ?? { fail wire.bad("Cannot start Openbox.") }
-    defer wm.abort()
-    let stop = std.sys.Clock.now()+5000000000
-    loop {
-        if (wm.try_wait() ?? .None).is_some() { fail wire.bad("Openbox stopped.") }
-        if host.capture(["xprop","-root","_NET_SUPPORTING_WM_CHECK"])?.contains("window id") { break }
-        if std.sys.Clock.now() >= stop { fail wire.bad("Openbox did not become ready.") }
-    }
-    run_tests(args)?
-}
-
 priv fn append_env(key:str, entry:str) needs { std.sys.Env,std.sys.Fs } fails { wire.Error } {
     let path = host.env(key)
     if entry.contains("\n") || entry.contains("\r") || path.is_empty() { fail wire.bad("Invalid workflow environment.") }

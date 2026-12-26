@@ -121,7 +121,7 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
     if cmd == "bench" { benchmark(args)?; return }
     if cmd == "test" {
         let start = std.sys.Clock.now()
-        screen_tests(args)?
+        run_tests(args)?
         if host.env("LUMEN_BENCH_TIMING") == "1" { host.output("lumen-run-ns ${std.sys.Clock.now()-start}") }
         return
     }
