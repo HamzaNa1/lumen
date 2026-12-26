@@ -831,23 +831,29 @@ export function createWebMediaController(videoHost, deliverEvent) {
       isBuffering = false
       emitTime()
     })
+    const markReady = () => {
+      // WebKit can restore the old stream's gain any time before the new decoder is ready.
+      if (!firstFrameReady && pendingVol) {
+        v.muted = pendingVol.muted
+        v.volume = pendingVol.level
+      }
+      firstFrameReady = true
+      awaitingConvertedSeek = false
+      if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
+    }
     v.addEventListener('playing', () => {
       if (videoEl !== v) return
-      firstFrameReady = true
+      markReady()
       playPending = false
-      awaitingConvertedSeek = false
       isBuffering = false
-      if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
       deliverEvent({ kind: 'web.media', key: 'playing', body: '' })
       emitTime()
       emitInfo()
     })
     const mediaReady = event => {
       if (videoEl !== v) return
-      firstFrameReady = true
-      awaitingConvertedSeek = false
+      markReady()
       if (v.readyState >= 2 && !v.seeking) isBuffering = false
-      if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
       if (event.type === 'loadeddata') syncSubtitles(v)
       if (!playPending) deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
       emitTime()
@@ -878,9 +884,10 @@ export function createWebMediaController(videoHost, deliverEvent) {
     })
     v.addEventListener('volumechange', () => {
       if (videoEl !== v) return
-      if (pendingVol && performance.now() < pendingVolUntil) {
+      if (pendingVol) {
+        if (!firstFrameReady) return
         const curPct = Math.round(v.volume * 100)
-        if (curPct !== pendingVol.pct || v.muted !== pendingVol.muted) {
+        if (performance.now() < pendingVolUntil && (curPct !== pendingVol.pct || v.muted !== pendingVol.muted)) {
           v.muted = pendingVol.muted
           v.volume = pendingVol.level
           return

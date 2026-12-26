@@ -178,7 +178,15 @@ priv fn browser_gestures(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sy
     let p = open_browser(mut d,lab,lab.config.project)?
     d.clock(p)?
     sign_in(mut d,p,ADMIN,false)?
-    open_movie(mut d,lab,p,movies)?
+    d.routes(p,[pw.Rule {prefix:MEDIA_PREFIX,key:"movie",count:1}])?
+    open_titles(mut d,p,lab.origin,movies,["Film"])?
+    let movie = d.hold_request(p,"movie")?
+    // WebKit can restore the previous stream's volume while the first frame is loading.
+    d.advance(p,1000,false)?
+    d.perform(p,pw.dom("video").assign("volume","0.8"))?
+    d.release(movie)?
+    d.routes(p,[])?
+    playing(mut d,p)?
     d.exact_count(p,pw.button("Episodes"),0)?
     let (x,y) = center(mut d,p,".media-player")?
     gesture_clicks(mut d,p,x,y)?
