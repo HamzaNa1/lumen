@@ -553,6 +553,7 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             }
         }
         "ready" | "playing" => {
+            // A paused browser can fire loadeddata and canplay after refusing autoplay.
             a.player.ready = true
             a.player.buffering = false
             if kind == "playing" { a.player.blocked = false }

@@ -726,6 +726,7 @@ export async function startLumenWeb(wasmUrl) {
           el.value = val
         }
       } else if (el.textContent !== c.name) {
+        // WebKit cancels a click if focus replaces the text node under the pointer.
         el.textContent = c.name
       }
     }

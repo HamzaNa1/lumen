@@ -53,6 +53,8 @@ pub struct MpvApi {
     error_string: u64 = 0u64
 }
 
+priv enum InitialSeek { None, FirstFrame, Keyframe }
+
 pub struct NativePlayer {
     api: MpvApi = MpvApi {}
     mpv: u64 = 0u64
@@ -60,7 +62,7 @@ pub struct NativePlayer {
     requested_entry: i64 = 0
     active_entry: i64 = 0
     opening: bool = false
-    saved_cache_secs: str = ""
+    priv initial_seek: InitialSeek = .None
     redraw: bool = false
     session_id: str = ""
     item_id: str = ""
@@ -292,12 +294,12 @@ pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: Activ
     }
     if pl.mpv != 0u64 {
         let _ = mpv_cmd(pl, ["stop"])
-        pl.restore_cache()
     }
     pl.session_id = ""
     pl.item_id = ""
     pl.stream_url = ""
     pl.opening = false
+    pl.initial_seek = .None
     pl.redraw = false
     pl.local_file = ""
     pl.buffering = false
@@ -387,20 +389,9 @@ priv fn NativePlayer.prepare_stream(mut pl: NativePlayer, conn: ActiveConnection
     true
 }
 
+// A demuxer seek into the first HLS segment can skip its only keyframe.
 priv fn NativePlayer.first_segment(pl: NativePlayer) -> bool {
     pl.converted && client.media_clock(pl.position) <= wire.PIECE_MS
-}
-
-priv fn NativePlayer.set_seek_offset(pl: NativePlayer) needs { MpvCall } {
-    let offset = if pl.converted { std.num.clamp(pl.position, 0.0, wire.PIECE_MS.to_f64() / 1000.0) } else { 0.0 }
-    mpv_opt(pl, "hr-seek-demuxer-offset", "$offset")
-}
-
-priv fn NativePlayer.restore_cache(mut pl: NativePlayer) needs { MpvCall } {
-    if pl.saved_cache_secs.is_empty() { return }
-    mpv_opt(pl, "demuxer-cache-wait", "no")
-    mpv_opt(pl, "cache-secs", pl.saved_cache_secs)
-    pl.saved_cache_secs = ""
 }
 
 priv fn NativePlayer.load_stream(mut pl: NativePlayer) needs { MpvCall } {
@@ -409,20 +400,14 @@ priv fn NativePlayer.load_stream(mut pl: NativePlayer) needs { MpvCall } {
     let subtitle = find_stream_track_index(pl.streams_json, pl.subtitle_id, "subtitle")
     mpv_opt(pl, "aid", if pl.converted || audio <= 0 { "auto" } else { "$audio" })
     mpv_opt(pl, "sid", if pl.converted || subtitle <= 0 { "no" } else { "$subtitle" })
-    mpv_opt(pl, "pause", if pl.paused { "yes" } else { "no" })
+    let first = pl.first_segment() && pl.position > 0.0
+    pl.initial_seek = if first { .FirstFrame } else { .None }
+    mpv_opt(pl, "pause", if pl.paused || first { "yes" } else { "no" })
     // FFmpeg otherwise waits for the next segment of each lane to finish encoding before it can seek or play.
     mpv_opt(pl, "demuxer-lavf-o", if pl.converted { "http_multiple=0" } else { "" })
-    pl.restore_cache()
-    if pl.first_segment() && pl.position > 0.0 {
-        // FFmpeg can skip the first HLS keyframe. MPV can seek in cache once it has the next keyframe.
-        pl.saved_cache_secs = pl.text_property(c"cache-secs")
-        if !pl.saved_cache_secs.is_empty() {
-            mpv_opt(pl, "cache-secs", "${wire.PIECE_MS.to_f64() / 1000.0 + 1.0}")
-            mpv_opt(pl, "demuxer-cache-wait", "yes")
-        }
-    }
-    pl.set_seek_offset()
-    mpv_opt(pl, "start", if pl.position > 0.0 { "${pl.position}" } else { "none" })
+    let offset = if pl.converted { wire.PIECE_MS.to_f64() / 1000.0 } else { 0.0 }
+    mpv_opt(pl, "hr-seek-demuxer-offset", "$offset")
+    mpv_opt(pl, "start", if pl.position > 0.0 && !first { "${pl.position}" } else { "none" })
     pl.opening = true
     pl.buffering = true
     pl.redraw = false
@@ -627,6 +612,26 @@ pub fn NativePlayer.render_frame(mut pl: NativePlayer, mut win: ui.Window, raw_w
     .None
 }
 
+priv fn NativePlayer.ready(mut pl: NativePlayer) {
+    pl.opening = false
+    pl.buffering = false
+    pl.redraw = true
+    pl.last_poll_ns = 0u64
+}
+
+priv fn NativePlayer.seek_first_segment(mut pl: NativePlayer) needs { MpvCall } {
+    let ahead = client.media_clock(pl.position) > client.media_clock(pl.number_property(c"time-pos"))
+    if ahead {
+        // MPV can restart before the first GOP is seekable. An early HLS seek then lands in the next segment.
+        let cache = pl.text_property(c"demuxer-cache-state")
+        if wire.field(cache, "seekable-ranges") == "[]" && !wire.flag(cache, "idle") && !wire.flag(cache, "eof") { return }
+    }
+    pl.initial_seek = .None
+    let seeking = ahead && mpv_cmd(pl, ["seek", "${pl.position}", "absolute+exact"])
+    mpv_opt(pl, "pause", if pl.paused { "yes" } else { "no" })
+    if !seeking { pl.ready() }
+}
+
 pub fn NativePlayer.drain_events(mut pl: NativePlayer) -> Option<str> needs { MpvCall, std.Unsafe } {
     if pl.mpv == 0u64 || pl.api.wait_event == 0u64 { return .None }
     for _ in 0..64 {
@@ -641,18 +646,16 @@ pub fn NativePlayer.drain_events(mut pl: NativePlayer) -> Option<str> needs { Mp
         }
         if pl.requested_entry != 0 && pl.active_entry != pl.requested_entry { continue }
         if id == 21 { // MPV_EVENT_PLAYBACK_RESTART
-            pl.restore_cache()
-            pl.opening = false
-            pl.buffering = false
-            pl.redraw = true
-            pl.last_poll_ns = 0u64
+            if pl.initial_seek is .FirstFrame { pl.initial_seek = .Keyframe }
+            if pl.initial_seek is .None { pl.ready() }
         }
         if id == 7 && data_ptr != 0u64 { // MPV_EVENT_END_FILE
             let reason = std.ffi.Ptr.from_raw<i32>(data_ptr).read()
             let err_code = std.ffi.Ptr.from_raw<i32>(data_ptr + 4u64).read()
             // MPV_END_FILE_REASON_ERROR == 4
             if reason == 4 && err_code < 0 {
-                pl.restore_cache()
+                pl.initial_seek = .None
+                pl.opening = false
                 let msg = "libmpv playback error ($err_code)"
                 if pl.api.error_string != 0u64 {
                     if MpvCall.error_string(pl.api.error_string, err_code) is .Some(cs) {
@@ -666,6 +669,7 @@ pub fn NativePlayer.drain_events(mut pl: NativePlayer) -> Option<str> needs { Mp
             }
         }
     }
+    if pl.initial_seek is .Keyframe { pl.seek_first_segment() }
     .None
 }
 
@@ -805,16 +809,13 @@ pub fn NativePlayer.control(
     match action {
         "pause" => {
             pl.paused = wire.flag(payload, "paused")
-            mpv_opt(pl, "pause", if pl.paused { "yes" } else { "no" })
+            if pl.initial_seek is .None { mpv_opt(pl, "pause", if pl.paused { "yes" } else { "no" }) }
         }
         "seek" => {
             let sec = client.real(payload, "seconds")
             pl.position = sec
-            if pl.first_segment() || !pl.saved_cache_secs.is_empty() { pl.load_stream() }
-            else {
-                if pl.converted { pl.set_seek_offset() }
-                let _ = mpv_cmd(pl, ["seek", "$sec", "absolute+exact"])
-            }
+            if pl.first_segment() || !(pl.initial_seek is .None) { pl.load_stream() }
+            else { let _ = mpv_cmd(pl, ["seek", "$sec", "absolute+exact"]) }
         }
         "volume" => {
             let volume = client.real(payload, "volume")
