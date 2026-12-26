@@ -5,6 +5,7 @@ priv shareable extern service WaveOut {
     fn close_event(event: u64) -> i32 = "CloseHandle"
     fn wait(event: u64, ms: u32) -> u32 = "WaitForSingleObject"
     fn open(mut handle: u64, device: u32, @ptr format: [u8], callback: u64, instance: u64, flags: u32) -> u32 = "waveOutOpen"
+    fn position(handle: u64, @ptr mut time: [u32], length: u32) -> u32 = "waveOutGetPosition"
     fn prepare(handle: u64, header: u64, size: u32) -> u32 = "waveOutPrepareHeader"
     fn submit(handle: u64, header: u64, size: u32) -> u32 = "waveOutWrite"
     fn release(handle: u64, header: u64, size: u32) -> u32 = "waveOutUnprepareHeader"
@@ -34,14 +35,17 @@ priv fn wave_format(rate: u64, channels: u64, mask: u32) -> Vec<u8> {
     v
 }
 
-priv fn wave_buffer(handle: u64, event: u64, slot: u64, bytes: [u8]) -> bool needs { WaveOut, AudioMemory } {
-    let available = false
+priv fn wave_available(handle: u64, event: u64, slot: u64) -> bool needs { WaveOut } {
     for _ in 0u64..8 {
         let status = WaveOut.release(handle,slot,48)
-        if status == 0 { available = true; break }
+        if status == 0 { return true }
         if status != 33 || WaveOut.wait(event,250) != 0 { return false }
     }
-    if !available || bytes.len() > SOUND_CAP { return false }
+    false
+}
+
+priv fn wave_buffer(handle: u64, event: u64, slot: u64, bytes: [u8], capacity: u64) -> bool needs { WaveOut, AudioMemory } {
+    if !wave_available(handle,event,slot) || bytes.len() > capacity { return false }
     let header = Vec.filled(48,0u8)
     std.bytes.store_u64_le(mut header.items,0,slot+48)
     std.bytes.store_u32_le(mut header.items,8,bytes.len().to_u32())
@@ -50,9 +54,26 @@ priv fn wave_buffer(handle: u64, event: u64, slot: u64, bytes: [u8]) -> bool nee
     WaveOut.prepare(handle,slot,48) == 0 && WaveOut.submit(handle,slot,48) == 0
 }
 
+priv fn wave_time(handle: u64, first: Sound, through: f64, timing: std.sync.Channel<DeviceTime>)
+    needs { WaveOut, std.sys.Clock } {
+    // MMTIME is a format tag followed by an eight-byte union. A driver may substitute another unit.
+    let time = [2u32,0,0]
+    if WaveOut.position(handle,mut time,12) != 0 { return }
+    let units = match time[0] {
+        1 => 1000.0f64
+        2 => first.rate.to_f64()
+        4 => (first.rate*first.channels*2).to_f64()
+        _ => return
+    }
+    let elapsed = std.num.max(0.0,through-first.start)
+    let wraps = ((elapsed*units-time[1].to_f64())/4294967296.0).round()
+    let seconds = (wraps*4294967296.0+time[1].to_f64())/units
+    device_sample(timing,first,through,seconds)
+}
+
 priv fn windows_output(
-    first: Sound, commands: std.sync.Channel<Sound>, mut pending: Option<Sound>
-) -> bool needs { WaveOut, AudioMemory } {
+    first: Sound, commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, mut pending: Option<Sound>
+) -> bool needs { WaveOut, AudioMemory, std.sys.Clock } {
     let event = WaveOut.event(0,0,0,0)
     if event == 0 { return false }
     defer { let _ = WaveOut.close_event(event) }
@@ -60,7 +81,8 @@ priv fn windows_output(
     let handle = 0u64
     if WaveOut.open(mut handle,0xffffffff,format,event,0,0x50000) != 0 { return false }
     defer { let _ = WaveOut.close(handle) }
-    let stride = SOUND_CAP+48
+    let capacity = sound_capacity(first)
+    let stride = capacity+48
     let base = WaveOut.alloc(6,stride)
     if base == 0 { return false }
     defer {
@@ -69,12 +91,19 @@ priv fn windows_output(
         for i in 0u64..6 { if WaveOut.release(handle,base+stride*i,48) != 0 { released = false } }
         if released { WaveOut.free(base) }
     }
-    if !wave_buffer(handle,event,base,first.data) { return false }
+    if !wave_buffer(handle,event,base,first.data,capacity) { return false }
     let i = 1u64
     loop {
         let next = commands.recv() ?? { return true }
-        if !same_format(first,next) { pending = .Some(move next); return true }
-        if !wave_buffer(handle,event,base+stride*i,next.data) { return false }
+        if !same_format(first,next) {
+            if next.drain {
+                for j in 0u64..6 { if !wave_available(handle,event,base+j*stride) { break } }
+            }
+            pending = .Some(move next)
+            return true
+        }
+        if !wave_buffer(handle,event,base+stride*i,next.data,capacity) { return false }
+        if i == 1 { wave_time(handle,first,next.start,timing) }
         i = (i+1)%6
     }
 }

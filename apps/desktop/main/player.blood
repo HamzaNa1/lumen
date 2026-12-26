@@ -49,6 +49,7 @@ pub struct NativePlayer {
     complete: bool = false
     dropped: u64 = 0
     stats: PlaybackStats = PlaybackStats {}
+    device: DeviceTime = DeviceTime {}
     frame: player.Frame = player.Frame.empty()
     dirty: bool = false
     video_slot: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
@@ -119,6 +120,7 @@ priv fn reposition(mut pl: NativePlayer, position: f64, step: i64) {
     pl.caption = ""
     pl.last_ns = 0
     pl.stats = PlaybackStats { network: pl.stats.network }
+    pl.device = DeviceTime {}
     clear_queue(mut pl)
 }
 
@@ -208,13 +210,14 @@ pub fn NativePlayer.start(
 }
 
 pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
+    let warning = if pl.device.failed { "The audio device is unavailable." } else { pl.warning.clone() }
     let buffered: Vec<wire.BufferedRange> = []
     if pl.buffered_end > pl.position { buffered.push(wire.BufferedRange { start: pl.position, end: pl.buffered_end }) }
     """
     {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},
      "sourceDurationSeconds":${pl.source_duration},"bufferedRanges":${std.json.encode(buffered)},
-     "paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"ended":${pl.ended},
-     "trackWarning":${wire.quote(pl.warning)},"volume":${pl.volume},"muted":${pl.muted},
+     "paused":${pl.paused},"buffering":${pl.buffering || device_stalled(pl)},"seeking":${pl.seeking},"ended":${pl.ended},
+     "trackWarning":${wire.quote(warning)},"volume":${pl.volume},"muted":${pl.muted},
      "media":${pl.source_media},"adaptive":${pl.adaptive},"streams":${pl.streams_json},"chapters":${pl.chapters_json},
      "videoHeight":${pl.frame.height},"measuredKbps":${pl.stats.network/1000},"activeQuality":${wire.quote(pl.active_quality)},
      "selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},

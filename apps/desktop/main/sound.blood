@@ -1,6 +1,5 @@
 namespace desktop
 
-priv const SOUND_CAP: u64 = 262144
 priv const SOUND_AHEAD: f64 = 0.085
 
 priv shareable extern service AudioMemory {
@@ -10,28 +9,37 @@ priv shareable extern service AudioMemory {
 
 priv struct Sound {
     epoch: u64
+    start: f64 = 0.0
+    initial: bool = false
+    drain: bool = false
     rate: u64 = 0
     channels: u64 = 0
     mask: u32 = 0
     data: Vec<u8> = []
 }
 
+priv fn sound_capacity(first: Sound) -> u64 {
+    // At most 50 ms of interleaved PCM per chunk, plus rounding at either timestamp.
+    ((first.rate+19)/20+2)*first.channels*2
+}
+
 priv fn same_format(a: Sound, b: Sound) -> bool {
     a.epoch == b.epoch && a.rate == b.rate && a.channels == b.channels && a.mask == b.mask
 }
 
-priv fn sound_worker(path: str, commands: std.sync.Channel<Sound>, failures: std.sync.Channel<u64>) needs { AudioSocket, AudioMemory, AudioQueue, WaveOut } {
+priv fn sound_worker(path: str, commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>)
+    needs { AudioSocket, AudioMemory, AudioQueue, WaveOut, std.sys.Clock } {
     let pending: Option<Sound> = .None
     let failed = 0u64
     loop {
         let first = std.mem.take(mut pending) ?? { commands.recv() ?? { break } }
         if first.data.is_empty() || first.epoch == failed { continue }
-        let ok = if std.os.target() == std.os.Os.Windows { windows_output(first,commands,mut pending) }
-            else if std.os.target() == std.os.Os.MacOs { mac_output(first,commands,mut pending) }
-            else { linux_output(path,first,commands,mut pending) }
+        let ok = if std.os.target() == std.os.Os.Windows { windows_output(first,commands,timing,mut pending) }
+            else if std.os.target() == std.os.Os.MacOs { mac_output(first,commands,timing,mut pending) }
+            else { linux_output(path,first,commands,timing,mut pending) }
         if !ok {
             failed = first.epoch
-            let _ = failures.try_send(failed)
+            publish_time(timing,DeviceTime { epoch: failed, failed: true })
         }
     }
 }
@@ -41,29 +49,34 @@ priv struct SoundClock {
     epoch: u64 = 1
     submitted: f64 = 0.0
     active: bool = false
-    volume: f64 = 0.0
+    started: bool = false
     stereo: bool = false
 }
 
 priv fn pump_sound(
     mut pl: NativePlayer, mut clock: SoundClock,
-    commands: std.sync.Channel<Sound>, failures: std.sync.Channel<u64>
+    commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>
 ) {
-    if failures.try_recv() is .Ok(epoch) && epoch == clock.epoch {
-        pl.warning = "The audio device is unavailable."
+    while timing.try_recv() is .Ok(sample) {
+        if sample.epoch != clock.epoch || clock.generation != pl.generation { continue }
+        if pl.device.waiting { pl.last_ns = 0 }
+        pl.device = sample
     }
     let active = !pl.silent && !pl.paused && !pl.muted && pl.volume > 0.0 && !pl.buffering && !pl.item_id.is_empty() && !pl.audio_codec.is_empty()
     let stereo = pl.audio_output == "stereo"
-    if pl.generation != clock.generation || active != clock.active || pl.volume != clock.volume || stereo != clock.stereo {
+    if pl.generation != clock.generation || active != clock.active || stereo != clock.stereo {
         if clock.active {
-            while commands.try_recv() is .Ok(_) {}
-            let _ = commands.try_send(Sound { epoch: clock.epoch+1 })
+            let drain = pl.ended && pl.generation == clock.generation
+            if !drain { while commands.try_recv() is .Ok(_) {} }
+            let _ = commands.try_send(Sound { epoch: clock.epoch+1, drain })
         }
+        pl.device = DeviceTime {}
+        pl.stats.skew = .None
         clock = SoundClock {
-            generation: pl.generation, epoch: clock.epoch+1, submitted: pl.position, active, volume: pl.volume, stereo
+            generation: pl.generation, epoch: clock.epoch+1, submitted: pl.position, active, stereo
         }
     }
-    if !active { return }
+    if !active || pl.device.waiting || pl.device.failed { return }
     for i in pl.head..pl.queued.len() {
         let chunk = pl.queued[i]
         if chunk.start >= pl.position+SOUND_AHEAD { break }
@@ -72,10 +85,29 @@ priv fn pump_sound(
         let from = (std.num.max(0.0,start-chunk.start)*chunk.audio.rate.to_f64()).round().to_u64()
         if from >= chunk.audio.frames() { continue }
         let cmd = Sound {
-            epoch: clock.epoch, rate: chunk.audio.rate, channels: chunk.audio.output_channels(stereo), mask: chunk.audio.output_mask(stereo),
+            epoch: clock.epoch, initial: !clock.started, start: chunk.start+from.to_f64()/chunk.audio.rate.to_f64(),
+            rate: chunk.audio.rate, channels: chunk.audio.output_channels(stereo), mask: chunk.audio.output_mask(stereo),
             data: chunk.audio.pcm(from,pl.volume,stereo)
         }
+        let until = chunk.end
+        let first = !clock.started && std.os.target() == std.os.Os.Linux
+        if first {
+            // Include enough contiguous PCM to bridge a round trip to a newly opened sink.
+            for j in i+1..pl.queued.len() {
+                let more = pl.queued[j]
+                if until-cmd.start >= 0.04 || (more.start-until).abs() > 0.000001 ||
+                    more.audio.rate != cmd.rate || more.audio.output_channels(stereo) != cmd.channels ||
+                    more.audio.output_mask(stereo) != cmd.mask { break }
+                cmd.data.append_move(more.audio.pcm(0,pl.volume,stereo))
+                until = more.end
+            }
+        }
         if commands.try_send(move cmd) is .Err(_) { break }
-        clock.submitted = chunk.end
+        clock.submitted = until
+        clock.started = true
+        if first {
+            pl.device = DeviceTime { waiting: true, stamp: pl.last_ns }
+            break
+        }
     }
 }

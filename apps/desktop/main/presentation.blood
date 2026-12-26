@@ -61,9 +61,9 @@ priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) 
 
 priv fn advance_clock(mut pl: NativePlayer, now: u64) {
     if pl.item_id.is_empty() || !pl.last_error.is_empty() || pl.ended { return }
-    if !pl.paused && !pl.buffering && pl.last_ns != 0 && now > pl.last_ns {
+    if !pl.paused && !pl.buffering && !pl.device.waiting && pl.last_ns != 0 && now > pl.last_ns {
         let elapsed = now-pl.last_ns
-        pl.position = std.num.min(pl.buffered_end,pl.position+elapsed.to_f64()/1000000000.0)
+        pl.position = std.num.min(pl.buffered_end,play_time(pl,now,elapsed))
         pl.stats.played += elapsed
     }
     pl.last_ns = now
@@ -74,6 +74,9 @@ priv fn advance_clock(mut pl: NativePlayer, now: u64) {
             if current.frame.width > 0 {
                 show_picture(mut pl)
                 record_picture(mut pl.stats)
+                if sound_position(pl.device,now) is .Some(at) {
+                    pl.stats.skew = .Some(at-pl.queued[pl.head].picture_time)
+                }
             }
             pl.caption = pl.queued[pl.head].caption.clone()
             if pl.queued[pl.head].end > pl.position { break }

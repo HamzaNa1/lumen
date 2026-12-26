@@ -88,17 +88,21 @@ priv fn pulse_read(fd: i32, mut buf: [u8]) -> bool needs { AudioSocket } {
     false
 }
 
-priv fn pulse_reply(fd: i32, serial: u32) -> Option<Vec<u8>> needs { AudioSocket } {
+priv fn pulse_packet(fd: i32) -> Option<Vec<u8>> needs { AudioSocket } {
     let head = [0u8;20]
+    if !pulse_read(fd,mut head) || std.bytes.load_u32_be(head,4) != CONTROL { return .None }
+    let length = std.bytes.load_u32_be(head,0).to_u64()
+    if length < 10 || length > 65536 { return .None }
+    let msg = Vec.filled(length,0u8)
+    if !pulse_read(fd,mut msg) || msg[0] != 76 || msg[5] != 76 { return .None }
+    .Some(move msg)
+}
+
+priv fn pulse_reply(fd: i32, serial: u32) -> Option<Vec<u8>> needs { AudioSocket } {
     for _ in 0u64..16 {
-        if !pulse_read(fd,mut head) || std.bytes.load_u32_be(head,4) != CONTROL { return .None }
-        let length = std.bytes.load_u32_be(head,0).to_u64()
-        if length < 10 || length > 65536 { return .None }
-        let msg = Vec.filled(length,0u8)
-        if !pulse_read(fd,mut msg) || msg[0] != 76 || msg[5] != 76 { return .None }
+        let .Some(msg) = pulse_packet(fd) else { return .None }
         let kind = std.bytes.load_u32_be(msg,1)
         if kind == 0 { return .None }
-        if serial == 0 && kind == 61 { return .Some(move msg) }
         if kind == 2 && std.bytes.load_u32_be(msg,6) == serial { return .Some(move msg) }
     }
     .None
@@ -123,7 +127,7 @@ priv fn pulse_create(rate: u64, channels: u64, mask: u32) -> Vec<u8> {
     number(mut msg,quantum*32)
     msg.push(48)
     number(mut msg,quantum*6)
-    number(mut msg,quantum*2)
+    number(mut msg,quantum)
     number(mut msg,quantum)
     number(mut msg,0)
     msg.push(118)
@@ -138,6 +142,9 @@ priv fn pulse_create(rate: u64, channels: u64, mask: u32) -> Vec<u8> {
 priv struct Sink {
     channel: u32
     requested: u64
+    submitted: u64 = 0
+    lead: u64 = 0
+    started: bool = false
 }
 
 priv fn pulse_start(fd: i32, rate: u64, channels: u64, mask: u32) -> Option<Sink> needs { AudioSocket } {
@@ -157,21 +164,68 @@ priv fn pulse_start(fd: i32, rate: u64, channels: u64, mask: u32) -> Option<Sink
     .Some(Sink { channel: std.bytes.load_u32_be(reply,11), requested: std.bytes.load_u32_be(reply,21).to_u64() })
 }
 
+// REQUEST messages can arrive while a timing query is outstanding.
+priv fn pulse_event(mut sink: Sink, msg: [u8]) -> bool {
+    let kind = std.bytes.load_u32_be(msg,1)
+    if kind == 0 || kind == 62 { return false }
+    if kind == 61 || kind == 86 || kind == 63 {
+        if msg.len() < 15 || msg[10] != 76 || std.bytes.load_u32_be(msg,11) != sink.channel { return false }
+        if kind == 61 {
+            if msg.len() < 20 || msg[15] != 76 { return false }
+            sink.requested += std.bytes.load_u32_be(msg,16).to_u64()
+            if sink.requested > 67108864 { return false }
+        }
+        sink.started = true
+    }
+    true
+}
+
 priv fn pulse_play(fd: i32, mut sink: Sink, bytes: [u8]) -> bool needs { AudioSocket } {
     let at = 0u64
     while at < bytes.len() {
-        if sink.requested == 0 {
-            let .Some(msg) = pulse_reply(fd,0) else { return false }
-            if msg.len() < 20 || msg[10] != 76 || msg[15] != 76 || std.bytes.load_u32_be(msg,11) != sink.channel { return false }
-            sink.requested = std.bytes.load_u32_be(msg,16).to_u64()
-            if sink.requested == 0 { return false }
+        for _ in 0u64..16 {
+            if sink.requested > 0 { break }
+            let .Some(msg) = pulse_packet(fd) else { return false }
+            if !pulse_event(mut sink,msg) { return false }
         }
+        if sink.requested == 0 { return false }
         let n = std.num.min(sink.requested,bytes.len()-at)
         if !pulse_send(fd,sink.channel,bytes[at..at+n]) { return false }
         sink.requested -= n
+        sink.submitted += n
         at += n
     }
     true
+}
+
+priv fn pulse_time(fd: i32, mut sink: Sink, first: Sound, timing: std.sync.Channel<DeviceTime>) -> bool
+    needs { AudioSocket, std.sys.Clock } {
+    let get = command(14,4)
+    number(mut get,sink.channel)
+    get.push(84)
+    be(mut get,0)
+    be(mut get,0)
+    let before = std.sys.Clock.now()
+    if !pulse_send(fd,CONTROL,get) { return false }
+    for _ in 0u64..16 {
+        let .Some(msg) = pulse_packet(fd) else { return false }
+        if !pulse_event(mut sink,msg) { return false }
+        if std.bytes.load_u32_be(msg,1) != 2 || std.bytes.load_u32_be(msg,6) != 4 { continue }
+        // GET_PLAYBACK_LATENCY reports the device delay in microseconds and the stream read index in bytes.
+        if msg.len() < 65 || msg[10] != 85 || msg[56] != 114 { return false }
+        let delay = std.bytes.load_u64_be(msg,11)
+        let read = std.bytes.load_u64_be(msg,57)
+        if delay > 5000000 || read > sink.submitted {
+            publish_time(timing,DeviceTime { epoch: first.epoch })
+            return true
+        }
+        let bytes = first.channels*2*first.rate
+        let stamp = before+(std.sys.Clock.now()-before)/2
+        let time = (read.to_f64()-sink.lead.to_f64())/bytes.to_f64()-delay.to_f64()/1000000.0
+        publish_time(timing,DeviceTime { epoch: first.epoch, stamp, position: first.start+time })
+        return true
+    }
+    false
 }
 
 priv fn pulse_path() -> str needs { std.sys.Env } {
@@ -185,8 +239,8 @@ priv fn pulse_path() -> str needs { std.sys.Env } {
 }
 
 priv fn linux_output(
-    path: str, first: Sound, commands: std.sync.Channel<Sound>, mut pending: Option<Sound>
-) -> bool needs { AudioSocket } {
+    path: str, first: Sound, commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, mut pending: Option<Sound>
+) -> bool needs { AudioSocket, std.sys.Clock } {
     if path.is_empty() || path.len() > 107 { return false }
     let addr = Vec.filled(110,0u8)
     addr[0] = 1
@@ -196,13 +250,38 @@ priv fn linux_output(
     defer { let _ = AudioSocket.close(fd) }
     if AudioSocket.connect(fd,addr,(path.len()+3).to_u32()) != 0 { return false }
     let sink = pulse_start(fd,first.rate,first.channels,first.mask) ?? { return false }
-    if !pulse_play(fd,mut sink,first.data) { return false }
+    // Reserve one device period before the first signal. A newly connected sink can start partway through a period.
+    sink.lead = first.rate/100*first.channels*2
+    let opening = Vec.filled(sink.lead+first.data.len(),0u8)
+    opening.copy_from_slice(sink.lead,first.data,0,first.data.len())
+    let n = std.num.min(sink.requested,opening.len())
+    if !pulse_play(fd,mut sink,opening[..n]) { return false }
+    let begin = std.sys.Clock.now()
+    while !sink.started {
+        if commands.is_closed() || (first.initial && commands.len() > 0) { return true }
+        if std.sys.Clock.now()-begin > 3000000000 { return false }
+        if !ready(fd,1,16) { continue }
+        let .Some(msg) = pulse_packet(fd) else { return false }
+        if !pulse_event(mut sink,msg) { return false }
+    }
+    if !pulse_time(fd,mut sink,first,timing) || !pulse_play(fd,mut sink,opening[n..]) { return false }
+    let last = std.sys.Clock.now()
     loop {
         let next = commands.recv() ?? { return true }
         if !same_format(first,next) {
+            if next.drain {
+                let drain = command(12,5)
+                number(mut drain,sink.channel)
+                if pulse_send(fd,CONTROL,drain) { let _ = pulse_reply(fd,5) }
+            }
             pending = .Some(move next)
             return true
         }
         if !pulse_play(fd,mut sink,next.data) { return false }
+        let now = std.sys.Clock.now()
+        if now-last >= 200000000 {
+            if !pulse_time(fd,mut sink,first,timing) { return false }
+            last = now
+        }
     }
 }

@@ -583,7 +583,7 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
     }
 }
 
-priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, faults: std.sync.Channel<u64>) -> u8 needs {
+priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>) -> u8 needs {
     net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
 } {
     let text = ui.OutlineText {}
@@ -606,7 +606,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
             if line.is_empty() { continue }
             let cmd = wire.text(line, "cmd")
             pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames)
-            pump_sound(mut rt.player,mut rt.audio,sounds,faults)
+            pump_sound(mut rt.player,mut rt.audio,sounds,timing)
             pump_timers(mut rt, mut scene, mut a)
             poll_watch(mut rt, mut scene, mut a)
             pump_commands(mut rt, mut win, mut scene, mut a)
@@ -696,7 +696,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
     0u8
 }
 
-priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, faults: std.sync.Channel<u64>) -> u8 needs {
+priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>) -> u8 needs {
     net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host,
     std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
@@ -732,7 +732,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
 
     if opts.automation {
         let win = ui.Window.headless(.Dark)
-        return run_automation(mut rt, mut win, mut scene, mut a,commands,frames,sounds,faults)
+        return run_automation(mut rt, mut win, mut scene, mut a,commands,frames,sounds,timing)
     }
 
     let win = if opts.headless {
@@ -824,7 +824,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
                 poll_watch(mut rt, mut scene, mut a)
                 pump_commands_async(mut rt, mut win, mut scene, mut a, req_ch)
                 pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames)
-                pump_sound(mut rt.player,mut rt.audio,sounds,faults)
+                pump_sound(mut rt.player,mut rt.audio,sounds,timing)
                 if a.scrollbar.target is .Some(_) { let _ = app.sync_scrollbar(mut a, mut scene) }
                 feedback.tick(mut a, mut scene, std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64))
                 let kind = scene.step_host_with(a, mut win, app.draw)
@@ -875,21 +875,21 @@ pub fn main() -> u8 {
             let frames = std.sync.Channel.new<Decoded>(2)
             let path = pulse_path()
             let sounds = std.sync.Channel.new<Sound>(6)
-            let faults = std.sync.Channel.new<u64>(2)
+            let timing = std.sync.Channel.new<DeviceTime>(4)
             let result = 0u8
             scope {
                 let worker = fork { decode_worker(commands,frames) }
-                let audio = fork { sound_worker(path,sounds,faults) }
-                result = run_desktop(commands,frames,sounds,faults)
+                let audio = fork { sound_worker(path,sounds,timing) }
+                result = run_desktop(commands,frames,sounds,timing)
                 std.sync.Channel.close(sounds)
-                std.sync.Channel.close(faults)
+                std.sync.Channel.close(timing)
                 std.tasks.Task.join_ok(move audio)
                 std.sync.Channel.close(commands)
                 std.sync.Channel.close(frames)
                 std.tasks.Task.join_ok(move worker)
             }
             std.sync.Channel.release(move sounds)
-            std.sync.Channel.release(move faults)
+            std.sync.Channel.release(move timing)
             std.sync.Channel.release(move commands)
             std.sync.Channel.release(move frames)
             result

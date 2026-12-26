@@ -18,6 +18,7 @@ priv shareable extern service AudioQueue {
     @c_symbol("lumen_buffer_finished")
     fn callback() -> std.ffi.CFn<fn(u64,u64,u64)>
     fn open(@ptr format: [StreamDescription], cb: u64, context: u64, run_loop: u64, mode: u64, flags: u32, mut handle: u64) -> i32 = "AudioQueueNewOutput"
+    fn position(handle: u64, timeline: u64, @ptr mut time: [u64], discontinuity: u64) -> i32 = "AudioQueueGetCurrentTime"
     fn property(handle: u64, id: u32, @ptr data: [u32], length: u32) -> i32 = "AudioQueueSetProperty"
     fn allocate(handle: u64, bytes: u32, mut buffer: u64) -> i32 = "AudioQueueAllocateBuffer"
     fn submit(handle: u64, buffer: u64, count: u32, descriptions: u64) -> i32 = "AudioQueueEnqueueBuffer"
@@ -37,8 +38,8 @@ pub fn buffer_finished(sem: u64, queue: u64, buffer: u64) {
     }
 }
 
-priv fn mac_buffer(queue: u64, buffer: u64, bytes: [u8]) -> bool needs { AudioQueue, AudioMemory } {
-    if bytes.len() > SOUND_CAP { return false }
+priv fn mac_buffer(queue: u64, buffer: u64, bytes: [u8], capacity: u64) -> bool needs { AudioQueue, AudioMemory } {
+    if bytes.len() > capacity { return false }
     // AudioQueueBuffer has a const data pointer at byte 8 and a mutable byte count at 16.
     let ptr = [0u8;8]
     let _ = AudioMemory.get(mut ptr,buffer+8,8)
@@ -52,8 +53,8 @@ priv fn mac_buffer(queue: u64, buffer: u64, bytes: [u8]) -> bool needs { AudioQu
 }
 
 priv fn mac_output(
-    first: Sound, commands: std.sync.Channel<Sound>, mut pending: Option<Sound>
-) -> bool needs { AudioQueue, AudioMemory } {
+    first: Sound, commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, mut pending: Option<Sound>
+) -> bool needs { AudioQueue, AudioMemory, std.sys.Clock } {
     let sem = AudioQueue.create(0)
     if sem == 0 { return false }
     defer AudioQueue.release(sem)
@@ -67,17 +68,33 @@ priv fn mac_output(
         let layout = [65536u32,first.mask,0]
         if AudioQueue.property(queue,0x6171636c,layout,12) != 0 { return false }
     }
+    let capacity = sound_capacity(first)
     let buffers = [0u64;6]
     for i in 0u64..6 {
-        if AudioQueue.allocate(queue,SOUND_CAP.to_u32(),mut buffers[i]) != 0 { return false }
+        if AudioQueue.allocate(queue,capacity.to_u32(),mut buffers[i]) != 0 { return false }
     }
-    if !mac_buffer(queue,buffers[0],first.data) || AudioQueue.start(queue,0) != 0 { return false }
+    if !mac_buffer(queue,buffers[0],first.data,capacity) || AudioQueue.start(queue,0) != 0 { return false }
     let i = 1u64
     loop {
         let next = commands.recv() ?? { return true }
-        if !same_format(first,next) { pending = .Some(move next); return true }
+        if !same_format(first,next) {
+            if next.drain {
+                for _ in 0u64..std.num.min(6u64,i) {
+                    if AudioQueue.wait(sem,AudioQueue.deadline(0,250000000)) != 0 { break }
+                }
+            }
+            pending = .Some(move next)
+            return true
+        }
         if i >= 6 && AudioQueue.wait(sem,AudioQueue.deadline(0,250000000)) != 0 { return false }
-        if !mac_buffer(queue,buffers[i%6],next.data) { return false }
+        if !mac_buffer(queue,buffers[i%6],next.data,capacity) { return false }
+        if i%6 == 1 {
+            // AudioTimeStamp begins with the sample position. Bit zero at byte 56 marks it valid.
+            let stamp = [0u64;8]
+            if AudioQueue.position(queue,0,mut stamp,0) == 0 && stamp[7]&1 != 0 {
+                device_sample(timing,first,next.start,std.f64.from_bits(stamp[0])/first.rate.to_f64())
+            }
+        }
         i += 1
     }
 }
