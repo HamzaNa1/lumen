@@ -103,16 +103,40 @@ pub fn count(n: i64, single: str, more: bool) -> str {
     "$n$suffix $word"
 }
 
-pub fn bytes_label(bytes: i64) -> str {
-    if bytes < 1024 { return "$bytes B" }
-    let divisor = 1024i64
-    for unit in ["KB","MB","GB","TB","PB"] {
-        if bytes/divisor < 1024 || unit == "PB" {
-            let whole = bytes/divisor
-            let part = (bytes%divisor)*10/divisor
-            return if whole >= 100 || part == 0 { "$whole $unit" } else { "$whole.$part $unit" }
+priv fn decimal_units(value: i64, base: str, units: [str]) -> str {
+    if value < 1000 { return "$value $base" }
+    let divisor = 1000
+    for i in 0..units.len() {
+        let unit = units[i]
+        if value / divisor < 1000 || i + 1u64 == units.len() {
+            let places = if value / divisor < 10 { 100 } else if value / divisor < 100 { 10 } else { 1 }
+            let step = divisor / places
+            let rounded = value / step + (if value % step >= step / 2 { 1 } else { 0 })
+            let whole = rounded / places
+            if whole >= 100 { return "$whole $unit" }
+            let fraction = if whole < 10 { two(rounded % 100) } else { "${(rounded % places) * 10 / places}" }
+            return "$whole.$fraction $unit"
         }
-        divisor *= 1024
+        divisor *= 1000
     }
     ""
+}
+
+pub fn bytes_label(bytes: i64) -> str {
+    decimal_units(bytes, "B", ["kB", "MB", "GB", "TB"])
+}
+
+pub fn bitrate_label(bps: i64) -> str {
+    if bps <= 0 { return "" }
+    decimal_units(bps, "bps", ["kbps", "Mbps", "Gbps"])
+}
+
+test "size labels use three significant decimal figures" {
+    assert bytes_label(0) == "0 B"
+    assert bytes_label(999) == "999 B"
+    assert bytes_label(1000) == "1.00 kB"
+    assert bytes_label(1500000) == "1.50 MB"
+    assert bytes_label(99856000) == "99.9 MB"
+    assert bytes_label(336692330496) == "337 GB"
+    assert bytes_label(1200000000000) == "1.20 TB"
 }

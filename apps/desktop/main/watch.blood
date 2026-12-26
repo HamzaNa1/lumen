@@ -1,0 +1,65 @@
+namespace desktop
+
+priv struct WatchConnection {
+    socket: net.WebSocket = net.WebSocket.new()
+    generation: u64 = 0u64
+    client_id: str = ""
+    resume: str = ""
+}
+
+priv fn watch_socket(origin: str, pin: str) -> net.WebSocket needs { net.Http } {
+    net.connect_socket(origin, "/api/v1/watch-groups", if origin.starts_with("https://") { pin.clone() } else { "" }) ?? net.WebSocket.new()
+}
+
+priv fn watch_closed(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App) needs { net.Http } {
+    let status = rt.watch.socket.close_code
+    rt.watch.socket.close()
+    deliver(mut scene, mut a, app.HostEvent { kind: "watch.closed", status })
+}
+
+priv fn watch_command(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App, cmd: app.HostCmd) -> bool needs { net.Http, db.Native } {
+    match cmd.method {
+        "open" | "close" => {
+            rt.watch.generation += 1u64
+            rt.watch.socket.close()
+            rt.watch.resume = wire.text(cmd.body, "resumeGroupId")
+            if cmd.method == "close" {
+                rt.watch.client_id = ""
+                return false
+            }
+            if rt.watch.client_id.is_empty() { rt.watch.client_id = db.uuid() ?? "" }
+            !rt.conn.offline && !rt.conn.token.is_empty()
+        }
+        "send" => {
+            if rt.watch.socket.open() {
+                let id = db.uuid() ?? { watch_closed(mut rt, mut scene, mut a); return false }
+                if !rt.watch.socket.enqueue("{\"requestId\":${wire.quote(id)},\"action\":${cmd.body}}") {
+                    watch_closed(mut rt, mut scene, mut a)
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn attach_watch(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App, generation: u64, move socket: net.WebSocket) needs { net.Http } {
+    if generation != rt.watch.generation {
+        socket.close()
+        return
+    }
+    rt.watch.socket = move socket
+    let resume = if rt.watch.resume.is_empty() { "" } else { ",\"resumeGroupId\":${wire.quote(rt.watch.resume)}" }
+    let hello = "{\"token\":${wire.quote(rt.conn.token)},\"clientId\":${wire.quote(rt.watch.client_id)},\"readiness\":true,\"buffers\":true$resume}"
+    if !rt.watch.socket.enqueue(hello) { watch_closed(mut rt, mut scene, mut a) }
+}
+
+priv fn poll_watch(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App) needs { net.Http, std.Unsafe } {
+    if !rt.watch.socket.open() { return }
+    for _ in 0..16 {
+        let message = rt.watch.socket.poll() ?? { watch_closed(mut rt, mut scene, mut a); return }
+        if message is .Some(body) {
+            deliver(mut scene, mut a, app.HostEvent { kind: "watch.message", body })
+        } else { return }
+    }
+}

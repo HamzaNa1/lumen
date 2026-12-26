@@ -27,6 +27,7 @@ priv fn native_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
         check(app.version == wire.DESKTOP_VERSION, "Desktop version mismatch.")?
         native_sign_in(mut app, lab.origin, ADMIN)?
 
+        check(wire.flag(app.state()?, "savedAccount"), "The newly signed-in account is missing from the server menu.")?
         let public = host.read(std.path.join(opts.profile, "connections.json"))?
         for secret in [token.clone(), "accessToken", "refreshToken", SECRET] {
             check(!public.contains(secret), "Exposed credentials in connections.json.")?
@@ -56,6 +57,9 @@ priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.R
     let accts = wire.field(app.local("GET", "/local/accounts", "")?, "body")
     let cid = wire.text(accts, "activeConnectionId")
     check(!cid.is_empty(), "Missing activeConnectionId.")?
+    let account = at(wire.field(accts, "accounts"), "0")
+    let route = at(wire.field(account, "routes"), "0")
+    check(wire.text(route, "scope") == "local", "Loopback server was not identified as a local route.")?
     let added = app.local("POST", "/local/routes", "{\"connectionId\":${wire.quote(cid)},\"origin\":\"http://127.0.0.1:9999\"}")?
     check(wire.flag(added, "ok"), "Adding route failed: $added")?
     let removed = app.local("DELETE", "/local/routes", "{\"connectionId\":${wire.quote(cid)},\"origin\":\"http://127.0.0.1:9999\"}")?
@@ -66,22 +70,184 @@ priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.R
 
 priv fn native_downloads(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let token = register(mut d, lab)?
-    let _ = library(mut d, lab, token, "movies", ["Film.mp4"])?
+    let movies = quality_movie(mut d, lab, token, true)?
+    let item_id = id_of(only(items(mut d, lab, token, movies)?)?)?
     let opts = native_options(lab, "downloads")?
-    let app = pw.launch_native(opts)?
+    let index = std.path.join(opts.profile, "downloads/downloads.json")
+    let other = "a18be579-603c-4c87-89e1-76655d83d659"
+    host.ensure_dir(std.path.join(opts.profile, "downloads"))?
+    host.write(index, """
+        {"downloads":[],"shows":[],"outbox":[
+            {"connectionId":"$other","itemId":"$item_id","positionSeconds":14,"completed":false,"observedAtMs":1700000000000}]}
+    """)?
+    {
+        let app = pw.launch_native(opts.clone())?
+        defer app.quit()
+        native_sign_in(mut app, lab.origin, ADMIN)?
+        let _ = app.nav("/item/$item_id")?
+        app.action("download-item", item_id)?
+        let _ = app.nav("/downloads")?
+        check(wire.text(app.state()?, "path") == "/downloads", "Could not navigate to /downloads.")?
+    }
+    check(host.file(index), "Choosing Download did not save a download.")?
+    let saved = host.read(index)?
+    check(!saved.contains("grantToken"), "The download grant was saved in the public index.")?
+    let entry = only(wire.field(saved, "downloads"))?
+    let id = id_of(entry)?
+    check(wire.text(entry, "status") == "completed", "Download did not complete: ${wire.text(entry,"reason")}")?
+    let file = std.path.join(opts.profile, "downloads/files/$id.bin")
+    {
+        let partial = wire.overlay(entry, r#"{"status":"downloading","downloadedBytes":2097152,"completedAtMs":null}"#)
+        let interrupted = wire.overlay(saved, "{\"downloads\":[$partial]}")
+        host.write(index, interrupted)?
+        let fd = std.sys.Fs.open(file, .ReadWriteNoFollow) ?? { fail wire.internal("Missing download.") }
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.truncate(fd, 2097200u64) ?? { fail wire.internal("Could not simulate an interrupted write.") }
+    }
+    let app = pw.launch_native(opts.clone())?
     defer app.quit()
-    native_sign_in(mut app, lab.origin, ADMIN)?
-    let _ = app.nav("/downloads")?
-    let st = app.state()?
-    check(wire.text(st, "path") == "/downloads", "Could not navigate to /downloads: $st")?
+    check(wire.text(app.state()?, "phase") == "ready", "Failed to restore the saved account.")?
+    let resumed = only(wire.field(host.read(index)?, "downloads"))?
+    check(wire.text(resumed, "status") == "completed", "Reopening Lumen did not resume an interrupted download from Home.")?
+    let bytes = std.sys.Fs.read(file) ?? { fail wire.internal("Missing downloaded file.") }
+    let source = std.sys.Fs.read(std.path.join(movies.path,"Film.mkv")) ?? { fail wire.internal("Missing fixture.") }
+    check(!bytes.is_empty() && bytes == source && wire.integer(resumed,"downloadedBytes") == source.len().to_i64(), "Downloaded bytes did not match the movie.")?
+    app.action("dl-keep", id)?
+    app.action("download-item", item_id)?
+    check(wire.flag(only(wire.field(host.read(index)?, "downloads"))?, "keep"), "A second click lost the kept copy.")?
+    app.action("dl-unkeep", id)?
+    check(!wire.flag(only(wire.field(host.read(index)?, "downloads"))?, "keep"), "Could not unkeep a downloaded movie.")?
+    let cid = wire.text(entry, "connectionId")
+    app.action("open-offline", cid)?
+    app.action("play-download", item_id)?
+    let offline = native_video(mut app, "original")?
+    check(!wire.text(offline, "selectedSubtitleStreamId").is_empty(), "Offline playback lost the saved subtitle language.")?
+    app.action("player-play-pause", "")?
+    let _ = app.call(r#"{"cmd":"player_key","key":"right"}"#)?
+    app.action("player-back", "")?
+    let played = host.read(index)?
+    check(wire.integer(only(wire.field(played, "downloads"))?, "lastOpenedAtMs") > 0,
+        "An offline movie just played still counted as unopened.")?
+    let progress = wire.elements(wire.field(played, "outbox"))
+    check(progress.any(|p| wire.text(p, "connectionId") == cid && client.real(p, "positionSeconds") >= 9.9),
+        "Leaving immediately after a seek saved the previous position.")?
+    app.action("activate-account", cid)?
+    let pending = wire.elements(wire.field(host.read(index)?, "outbox"))
+    check(pending.len() == 1 && wire.text(pending[0], "connectionId") == other, "Reconnecting changed another viewer’s offline progress or did not sync this viewer.")?
+    check(progress.any(|p| wire.text(p,"connectionId") == cid && wire.integer(p,"observedAtMs") > 0), "Offline progress is missing its viewer and observation time.")?
+    check(wire.text(wire.field(entry, "item"), "title") == "Film", "Download is missing the catalog title.")?
+    let ticket = wire.field(resumed,"ticket")
+    let grant = wire.text(ticket,"downloadId")
+    let rev = wire.text(ticket,"revision")
+    let body = "{\"downloads\":[{\"downloadId\":\"$grant\",\"revision\":${wire.quote(rev)}}]}"
+    let status = app.api("POST","/downloads/sync",body)?
+    check(wire.text(only(wire.field(wire.field(status,"body"),"downloads"))?, "status") == "valid", "Missing active download grant.")?
+    let _ = api(mut d, lab, token, "PUT", "/items/$item_id/watch-state", r#"{"positionSeconds":0,"completed":true}"#)?
+    app.action("activate-account", cid)?
+    check(wire.integer(only(wire.field(host.read(index)?, "downloads"))?, "watchedAtMs") > 0,
+        "Reconnecting did not pick up a download watched on another device.")?
+    app.action("mark-unwatched", item_id)?
+    check(wire.integer(only(wire.field(host.read(index)?, "downloads"))?, "watchedAtMs") == 0,
+        "Marking the movie unwatched left it eligible for cleanup.")?
+    app.action("dl-keep", id)?
+    app.action("mark-watched", item_id)?
+    app.action("dl-remove-watched", "")?
+    check(host.file(file), "Cleanup deleted a kept movie.")?
+    app.action("dl-unkeep", id)?
+    app.action("dl-remove-watched", "")?
+    check(!host.exists(file) && wire.elements(wire.field(host.read(index)?, "downloads")).is_empty(), "Removing a download left its file or index entry behind.")?
+    let deleted = app.api("POST","/downloads/sync",body)?
+    check(wire.text(only(wire.field(wire.field(deleted,"body"),"downloads"))?, "status") == "revoked", "Removing a download did not revoke the grant.")?
+
+    episode_downloads(mut d, lab, token, mut app, index, opts.profile, cid, other)?
+}
+
+priv fn episode_downloads(mut d: pw.Driver, lab: Lab, token: str, mut app: pw.NativeApp, index: str, profile: str, cid: str, other: str)
+    needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let shows = new_library(lab, "shows")?
+    for path in season_example() { let _ = media(lab, shows, path)? }
+    let _ = copy_fixture(shows.path, "Serial/Season 1/Serial S01E01 - Pilot-thumb.png", "still.png")?
+    create_library(mut d, lab, token, shows, "shows")?
+    let _ = scan(mut d, lab, token, shows)?
+    let show = id_of(only(items(mut d, lab, token, shows)?)?)?
+    let _ = app.nav("/show/$show")?
+    app.action("set-show-rule", "$show:3")?
+    let episodes = wire.elements(wire.field(host.read(index)?, "downloads"))
+    check(episodes.len() == 3 && episodes.all(|e| wire.text(e,"autoShowId") == show && wire.text(e,"status") == "completed"),
+        "Auto-download did not fetch the next three episodes.")?
+    let first = wire.text(episodes[0], "itemId")
+    let last = wire.text(episodes[2], "itemId")
+    check(wire.text(wire.field(episodes[0],"item"), "title") == "Pilot" && wire.text(wire.field(episodes[2],"item"), "title") == "Return",
+        "Auto-download lost episode order or included an overlapping episode.")?
+    let art = std.path.join(profile, "downloads/artwork/${id_of(episodes[0])?}.bin")
+    check(host.file(art) && wire.flag(episodes[0], "hasArtwork"), "Missing artwork for the offline episode.")?
+    app.action("download-item", last)?
+    app.action("set-show-rule", "$show:1")?
+    let remaining = wire.elements(wire.field(host.read(index)?, "downloads"))
+    check(remaining.len() == 2 && remaining.any(|e| wire.text(e,"itemId") == first), "Reducing the rule did not keep just the requested episodes.")?
+    app.action("mark-watched", first)?
+    let advanced = wire.elements(wire.field(host.read(index)?, "downloads"))
+    check(advanced.any(|e| wire.text(e, "itemId") == wire.text(episodes[1], "itemId") && wire.text(e, "status") == "completed"),
+        "Finishing the pilot did not fetch the next unwatched episode.")?
+    app.action("mark-unwatched", first)?
+    app.action("set-show-rule", "$show:0")?
+    check(!host.exists(art), "Removing an episode left its artwork on disk.")?
+    let manual = only(wire.field(host.read(index)?, "downloads"))?
+    check(wire.text(manual, "itemId") == last && wire.text(manual, "autoShowId").is_empty(), "Turning off automatic downloads removed a manual download.")?
+    let grant = wire.text(wire.field(manual, "ticket"), "downloadId")
+    let _ = app.api("DELETE", "/downloads/$grant", "")?
+    app.action("activate-account", cid)?
+    check(wire.elements(wire.field(host.read(index)?, "downloads")).is_empty(), "A revoked download was still offered after reconnection.")?
+    app.action("download-item", last)?
+    let restored = only(wire.field(host.read(index)?, "downloads"))?
+    app.action("set-show-rule", "$show:1")?
+    let copy = std.path.join(profile, "downloads/files/${id_of(restored)?}.bin")
+    check(host.file(copy), "Downloaded episode is missing.")?
+    app.action("logout", "")?
+    let signed_out = host.read(index)?
+    check(wire.elements(wire.field(signed_out,"downloads")).is_empty() && wire.elements(wire.field(signed_out,"shows")).is_empty() &&
+        !host.exists(copy), "Signing out left the viewer’s downloaded media or rules on this device.")?
+    check(wire.text(only(wire.field(signed_out,"outbox"))?, "connectionId") == other, "Signing out cleared a different viewer’s progress.")?
+}
+
+priv fn native_video(mut app: pw.NativeApp, expected: str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let probe = app.call(r#"{"cmd":"video_probe"}"#)?
+        let error = wire.text(probe, "error")
+        let state = wire.field(probe, "state")
+        let current = wire.integer(state, "videoHeight")
+        let quality = wire.text(state, "quality")
+        check(error.is_empty(), "Native video failed at $quality (${current}p): $error")?
+        if wire.flag(probe, "rendered") && !wire.flag(state, "seeking") {
+            let rgba = wire.field(probe, "rgba")
+            check(!rgba.is_empty() && !rgba.starts_with("[0,0,0,"), "MPV reported an empty frame for the $quality test pattern: $rgba")?
+            check(quality == expected, "Expected $expected, got $quality")?
+            let valid = match expected {
+                "auto" => wire.flag(state, "adaptive") && wire.qualities(720, 0, true).any(|level| level.height == current)
+                "original" => current == 720
+                _ => "${current}p" == expected
+            }
+            check(valid && wire.flag(state, "converted") == (expected != "original"), "Unexpected ${current}p stream for $expected")?
+            return state
+        }
+        pending(end, "MPV video at $expected, last quality $quality and height $current")?
+    }
 }
 
 priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let token = register(mut d, lab)?
-    let movies = library(mut d, lab, token, "movies", ["Film.mp4"])?
+    let movies = quality_movie(mut d, lab, token, true)?
     let items = wire.elements(wire.field(get(mut d, lab, token, "/items?libraryId=${movies.id}")?, "items"))
     let item_id = id_of(items[0])?
+    watch(mut d, lab, token, item_id, 12, false)?
     let opts = native_options(lab, "playback")?
+    host.ensure_dir(opts.profile)?
+    let audio = std.path.join(opts.profile, "audio-settings.json")
+    host.write(audio, """
+        {"volume":91,"muted":true,"audioOutput":"stereo","titleVolumes":[
+            {"titleId":"other","volume":31,"muted":false},{"titleId":"$item_id","volume":45,"muted":false}]}
+    """)?
     let app = pw.launch_native(opts)?
     defer app.quit()
     native_sign_in(mut app, lab.origin, ADMIN)?
@@ -92,9 +258,57 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     app.action("player-play-pause", "")?
     let st2 = app.state()?
     check(wire.flag(st2, "paused"), "Native desktop did not pause playback: $st2")?
+    let original = native_video(mut app, "original")?
+    check(!wire.text(original, "selectedSubtitleStreamId").is_empty(), "Native player ignored the saved subtitle language")?
+    check(client.real(original, "volume") == 45.0 && !wire.flag(original, "muted"), "Native playback ignored this movie’s saved volume")?
+    app.action("player-mute", "")?
+    let memory = client.volume_memory(host.read(audio)?)
+    check(memory.for_title(item_id).muted && memory.for_title("other").volume == 31, "Muting a movie overwrote another title’s volume")?
+    let at = client.real(original, "positionSeconds")
+    check(at >= 11.9, "Did not resume at the saved position: $at")?
+    for quality in ["360p", "720p"] {
+        app.action("player-quality", quality)?
+        let converted = native_video(mut app, quality)?
+        check(wire.text(converted, "selectedSubtitleStreamId").is_empty(), "MPV claims to be showing a subtitle missing from the converted stream")?
+        check(wire.flag(converted, "paused"), "Switching to $quality did not keep the movie paused")?
+        let position = client.real(converted, "positionSeconds")
+        check((position - at).abs() < 0.25, "Switching to $quality moved the playhead from $at to $position")?
+    }
+    for (key, target) in [("left", at - 10.0), ("right", at)] {
+        let _ = app.call("{\"cmd\":\"player_key\",\"key\":\"$key\"}")?
+        let sought = native_video(mut app, "720p")?
+        let landed = client.real(sought, "positionSeconds")
+        check(wire.flag(sought, "paused") && (landed - target).abs() < 0.25, "Seeking to $target while converted landed at $landed")?
+    }
+    app.action("player-quality", "original")?
+    let restored = native_video(mut app, "original")?
+    check(wire.flag(restored, "paused"), "Returning to Original did not keep the movie paused")?
+    check((client.real(restored, "positionSeconds") - at).abs() < 0.25, "Returning to Original lost the playback position")?
+    let _ = app.call(r#"{"cmd":"player_key","key":"left"}"#)?
+    app.action("player-quality", "360p")?
+    let early = native_video(mut app, "360p")?
+    let early_at = client.real(early, "positionSeconds")
+    check((early_at - (at - 10.0)).abs() < 0.25, "Switching quality inside the first segment moved the playhead to $early_at")?
+    app.action("player-quality", "original")?
+    let _ = native_video(mut app, "original")?
     app.action("player-back", "")?
     let st3 = app.state()?
     check(!wire.flag(st3, "playing"), "Native desktop did not exit player: $st3")?
+    app.action("play-item", item_id)?
+    app.action("player-play-pause", "")?
+    let replay = native_video(mut app, "original")?
+    // Replace two in-flight streams before MPV can report their final frames or errors.
+    app.action("player-quality", "360p")?
+    app.action("player-quality", "original")?
+    app.action("player-quality", "auto")?
+    let auto = native_video(mut app, "auto")?
+    let from = client.real(replay, "positionSeconds")
+    let to = client.real(auto, "positionSeconds")
+    check(wire.flag(auto, "paused") && (to - from).abs() < 0.25, "Auto moved the paused playhead from $from to $to")?
+    app.action("player-back", "")?
+    app.action("play-item", item_id)?
+    let _ = native_video(mut app, "auto")?
+    app.action("player-back", "")?
 }
 
 priv fn native_boundaries(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
@@ -118,6 +332,14 @@ priv fn native_parity(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sy
     let app = pw.launch_native(opts)?
     defer app.quit()
     native_sign_in(mut app, lab.origin, ADMIN)?
+    let until = pw.deadline(pw.TIMEOUT)
+    while !wire.flag(app.state()?, "watchConnected") { pending(until, "watch group connection")? }
+    app.action("watch-mode-create", "")?
+    app.field("watch_name", "Film night")?
+    let _ = app.submit("watch-create")?
+    while wire.text(app.state()?, "groupName") != "Film night" { pending(until, "watch group creation")? }
+    app.action("watch-leave", "")?
+    check(wire.text(app.state()?, "groupName").is_empty(), "Watch group is still active after leaving.")?
     for route in ["/", "/search", "/library/${movies.id}", "/downloads", "/admin", "/admin/users", "/admin/jobs"] {
         let res = app.nav(route)?
         check(wire.text(res, "path") == route, "Failed to navigate to $route: $res")?

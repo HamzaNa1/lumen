@@ -243,34 +243,39 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const vRes = videoEl.videoWidth > 0 && videoEl.videoHeight > 0 ? `${videoEl.videoWidth}×${videoEl.videoHeight}` : ''
     const pDim = `${Math.round(videoEl.clientWidth || 0)}×${Math.round(videoEl.clientHeight || 0)}`
     const streams = getSessionStreams(current.session)
-    const aud = streams.find(s => s.kind === 'audio')
-    const audioStr = aud ? [aud.codec, aud.channels ? `${aud.channels}ch` : '', aud.language].filter(Boolean).join(' ') : 'None'
-    const br = Number(current.session?.media?.video?.bitrate || current.session?.media?.bitrateBps || current.session?.media?.bitrate || 0)
-    const bitrateStr = br > 0 ? `${(br / 1000000).toFixed(2)} Mbps` : 'Unknown'
+    const audioCount = streams.filter(s => s.kind === 'audio').length
+    const audioSwitchable = audioCount > 0 && (converted || adaptiveMode || videoEl.audioTracks?.length === audioCount)
+    const vid = current.session?.media?.video
+    const bytes = Number(current.session?.media?.sizeBytes || 0)
+    const length = Number(current.session?.durationSeconds || 0)
+    const originalKbps = length > 0 ? Math.round(bytes * 8 / length / 1000) : 0
     const protoRaw = location.protocol.replace(':', '')
     const st = adaptiveState
-    const rends = st ? st.renditions.map(r => ({
+    const rends = st ? [...st.renditions].reverse().map(r => ({
       id: r.id,
-      label: r.label,
-      mayBuffer: st.throughputBps > 0 && r.bandwidth > st.throughputBps * 0.85,
+      kbps: Math.round((r.bandwidth || 0) / 1000),
     })) : []
     const playMethod = adaptiveMode
       ? `Converting (${activeQuality || st?.currentRendition?.id || 'Auto'})`
       : converted ? `Converting (${convertedFormat.toUpperCase()})` : 'Direct play'
+    const videoH = Number(videoEl.videoHeight || st?.currentRendition?.height || vid?.size?.height || 0)
     deliverEvent({
       kind: 'web.media',
       key: 'info',
       body: JSON.stringify({
-        protocol: adaptiveMode ? `HLS over ${protoRaw.toLowerCase()}` : protoRaw.toUpperCase(),
+        player: 'HTML video player',
+        protocol: adaptiveMode ? `HLS over ${protoRaw.toLowerCase()}` : protoRaw.toLowerCase(),
         playMethod,
         streamType: isAudioOnlyMedia(current.session, videoEl) ? 'Audio' : 'Video',
         format: convertedFormat,
         playerDimensions: pDim,
         videoResolution: vRes || (st?.currentRendition ? `${st.currentRendition.width}×${st.currentRendition.height}` : ''),
-        decoder: 'Browser native',
+        videoHeight: videoH,
+        audioSwitchable,
+        originalKbps,
         droppedFrames: dropped,
-        bitrate: bitrateStr,
-        audio: audioStr,
+        corruptedFrames: q?.corruptedVideoFrames != null ? String(q.corruptedVideoFrames) : '',
+        measuredKbps: st && st.throughputBps > 0 ? Math.round(st.throughputBps / 1000) : 0,
         networkSpeed: st && st.throughputBps > 0 ? fmtBps(st.throughputBps) : '',
         qualityBitrate: st?.currentRendition ? fmtBps(st.currentRendition.bandwidth) : '',
         activeQuality: activeQuality || '',
@@ -285,7 +290,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   function emitTime() {
     if (!videoEl || !current) return
     if (converted && !adaptiveMode && awaitingConvertedSeek) return
-    deliverEvent({ kind: 'clock', value: String(Date.now()) })
+    deliverEvent({ kind: 'clock', key: String(-new Date().getTimezoneOffset() * 60), value: String(Date.now()) })
     const b = videoEl.buffered
     const rawPos = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0
     let rawEnd = 0
@@ -749,7 +754,6 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const v = document.createElement('video')
     v.playsInline = true
     v.preload = 'auto'
-    v.dataset.pauses = '0'
     v.addEventListener('pause', () => {
       emitTime()
     })
@@ -880,9 +884,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
         emitInfo()
         infoTimer = setInterval(() => {
           emitInfo()
-          deliverEvent({ kind: 'clock', value: String(Date.now()) })
+          deliverEvent({ kind: 'clock', key: String(-new Date().getTimezoneOffset() * 60), value: String(Date.now()) })
         }, 1000)
-        deliverEvent({ kind: 'clock', value: String(Date.now()) })
+        deliverEvent({ kind: 'clock', key: String(-new Date().getTimezoneOffset() * 60), value: String(Date.now()) })
         return
       }
 
@@ -956,7 +960,10 @@ export function createWebMediaController(videoHost, deliverEvent) {
         if (current) {
           const pos = (converted && !adaptiveMode) ? convertedOffset + (videoEl.currentTime || 0) : (videoEl.currentTime || 0)
           const wasPaused = videoEl.paused
-          if (adaptiveMode) {
+          if (!converted && !adaptiveMode && videoEl.audioTracks?.length === aStreams.length) {
+            for (let i = 0; i < aStreams.length; i++) videoEl.audioTracks[i].enabled = i === activeAudioIndex
+            emitInfo()
+          } else if (adaptiveMode) {
             startAdaptive(videoEl, qualityMode, pos, wasPaused)
           } else {
             converted = true

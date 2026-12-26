@@ -108,11 +108,25 @@ priv fn browser_report(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.R
     wait_video(mut d,p,"volume","0")?
     d.key(p,"End")?
     wait_video(mut d,p,"volume","1")?
+    d.viewport(p,1280,680)?
     open_info(mut d,p)?
     d.contains(p,INFO_PANEL,"Video resolution")?
     d.text_is(p,info_value("Play method"),"Direct play")?
     d.text_like(p,info_value("Buffered ahead"),"^([0-9]+[.][0-9] s|To the end)$")?
     d.exact_count(p,within(INFO_PANEL,pw.role("heading","Sync")),0)?
+    let close = "button[aria-label='Close playback info']"
+    let top = number(bounds(mut d,p,close)?,"y")
+    let (x,y) = center(mut d,p,".media-player-info")?
+    d.pointer(p,x,y)?
+    d.wheel(p,0,500)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while number(bounds(mut d,p,close)?,"y") >= top {
+        check(video_property(mut d,p,"volume")? == "1","Scrolling playback info changed the volume.")?
+        pending(end,"scrolling playback info")?
+    }
+    d.wheel(p,0,-500)?
+    while number(bounds(mut d,p,close)?,"y") < top { pending(end,"returning to the playback info header")? }
+    volume_is(mut d,p,100,false)?
     probe_browser(mut d,p,"clipboard")?
     d.click(p,within(INFO_PANEL,pw.button("Copy playback info")))?
     d.visible(p,within(INFO_PANEL,pw.button("Copied playback info")))?
@@ -252,6 +266,8 @@ priv fn volume_memory(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Fs
     let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
     d.release(names)?
     d.text_is(p,".page-header h1","shows")?
+    d.visible(p,primary("movies"))?
+    d.visible(p,primary("shows"))?
     d.routes(p,[])?
     let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
     d.activate(p,"Play Season 1")?

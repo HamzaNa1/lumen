@@ -40,7 +40,7 @@ Recompile the build tool after changing `scripts/` or run it directly with `bloo
 
 ## Desktop
 
-On Linux, install MPV and libmpv (`libmpv2`). On macOS, run `out/lumen-build native` to prepare the bundled runtime before launching the desktop. To build for Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml) and [native runtime setup](.github/actions/bundle-mpv/action.yml).
+Desktop watch groups need a build of libcurl with WebSocket support (`ws` and `wss`). On Linux, install MPV and libmpv (`libmpv2`). On macOS, run `out/lumen-build native` to prepare the bundled runtime before launching the desktop. To build for Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml) and [native runtime setup](.github/actions/bundle-mpv/action.yml).
 
 ```sh
 out/lumen-build desktop --dev

@@ -25,6 +25,8 @@ pub fn refresh_key(key:str, change:Refresh) -> bool {
     let all = change is .Catalog || change is .AccessLost
     if key == "libraries" { return change is .AccessLost }
     if key.starts_with("adjacent:") { return all }
+    if key.starts_with("item:") || key.starts_with("nextup:") ||
+       key.starts_with("list:") || key.starts_with("search:") { return all }
     if listing_key(key) { return all || key.contains("&watch=unwatched") }
     !(change is .WatchFilter) && (key == "home" || key.starts_with("detail:") || key.starts_with("children:") || key.starts_with("next:"))
 }
@@ -66,6 +68,7 @@ pub fn Cache.time(cache: Cache, key: str) -> i64 {
 }
 
 pub fn Cache.clear(mut cache: Cache, prefix: str) {
+    if prefix.is_empty() { cache.libraries.clear() }
     cache.entries.retain(|entry| !entry.key.starts_with(prefix))
     count_bytes(mut cache)
 }

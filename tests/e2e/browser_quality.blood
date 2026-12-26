@@ -6,7 +6,7 @@ priv const ORIGINAL_QUALITY:str = "internal:role=menuitemradio[name=/^Original/]
 priv const ADAPTIVE_DURATION:u64 = 40
 
 priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool) -> Library needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
-    let movies = library(mut d,lab,token,"movies",[])?
+    let movies = new_library(lab,"movies")?
     let args:Vec<str> = ["-f","lavfi","-i","testsrc2=size=1280x720:rate=24","-f","lavfi","-i","sine=frequency=440:sample_rate=48000"]
     if original {
         let path = std.path.join(lab.config.root,"captions.srt")
@@ -19,6 +19,7 @@ priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool) -> Lib
     for v in ["-t","$ADAPTIVE_DURATION","-c:a","aac"] { args.push(v.clone()) }
     let extension = if original && lab.config.project == "webkit" { "mp4" } else { "mkv" }
     ffmpeg(args,std.path.join(movies.path,"Film.$extension"))?
+    create_library(mut d,lab,token,movies,"movies")?
     let _ = scan(mut d,lab,token,movies)?
     if original { prefer_english(mut d,lab,token)? }
     movies
@@ -41,6 +42,8 @@ priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Lib
     show_options(mut d,p)?
     d.click(p,QUALITY_CHOICE)?
     d.contains(p,ORIGINAL_QUALITY,"Default")?
+    d.exact_count(p,"internal:role=menuitemradio[name=/^1080p/]",0)?
+    d.visible(p,"internal:role=menuitemradio[name=/^720p/]")?
     d.click(p,"internal:role=menuitemradio[name=/^Auto/]")?
     video_blob(mut d,p,true)?
     playing(mut d,p)?

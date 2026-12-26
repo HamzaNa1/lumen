@@ -1,27 +1,50 @@
 namespace app
 
-priv const LANG_CODES: [str; 8] = ["", "en", "es", "fr", "de", "ja", "ko", "ar"]
-priv const LANG_LABELS: [str; 8] = ["Off / Default", "English", "Spanish", "French", "German", "Japanese", "Korean", "Arabic"]
+priv const LANG_CODES: [str; 44] = [
+    "ar", "bn", "bg", "ca", "zh", "hr", "cs", "da", "nl", "en",
+    "et", "fi", "fr", "de", "el", "he", "hi", "hu", "is", "id",
+    "it", "ja", "ko", "lv", "lt", "ms", "no", "fa", "pl", "pt",
+    "ro", "ru", "sr", "sk", "sl", "es", "sv", "ta", "te", "th",
+    "tr", "uk", "ur", "vi",
+]
+priv const LANG_LABELS: [str; 44] = [
+    "Arabic", "Bengali", "Bulgarian", "Catalan", "Chinese", "Croatian", "Czech", "Danish", "Dutch", "English",
+    "Estonian", "Finnish", "French", "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Icelandic", "Indonesian",
+    "Italian", "Japanese", "Korean", "Latvian", "Lithuanian", "Malay", "Norwegian", "Persian", "Polish", "Portuguese",
+    "Romanian", "Russian", "Serbian", "Slovak", "Slovenian", "Spanish", "Swedish", "Tamil", "Telugu", "Thai",
+    "Turkish", "Ukrainian", "Urdu", "Vietnamese",
+]
+
+pub const PREF_QUALITIES: [str; 6] = ["original", "auto", "1080p", "720p", "480p", "360p"]
+pub const PREF_QUALITY_LABELS: [str; 6] = ["Original", "Auto", "1080p", "720p", "480p", "360p"]
+pub const ENCODERS: [str; 3] = ["cpu", "nvenc", "vaapi"]
+pub const ENCODER_LABELS: [str; 3] = ["CPU (software)", "NVIDIA NVENC", "VAAPI (Intel / AMD on Linux)"]
 
 pub fn prepare_settings(mut a: App) {
     if a.dialog != "settings" { return }
-    if !a.offline && !a.preferences.loaded && (a.has("trackMemory") || a.has("qualityMemory")) {
+    if !a.offline && !a.preferences.loaded && !a.waiting("settings", "prefs") && (a.has("trackMemory") || a.has("qualityMemory")) {
+        a.preferences.load_error = ""
         let _ = a.send("settings", "prefs", "GET", "/me/track-preferences", "", false)
     }
-    if a.admin() && !a.offline && a.has("transcoding") && !a.encoding.loaded {
+    if a.admin() && !a.offline && a.has("transcoding") && !a.encoding.loaded && !a.waiting("settings", "transcode") {
+        a.encoding.load_error = ""
         let _ = a.send("settings", "transcode", "GET", "/admin/transcoding-settings", "", false)
     }
 }
 
+priv fn settings_divider(mut v: ui.View<Msg>, key: str) {
+    v.col(key, ui.Box { pad: ui.Insets.xy(0.0, 8.0) }, |mut v| { lumen_divider_strong(mut v, "line") })
+}
+
 pub fn settings_section_header(mut v: ui.View<Msg>, key: str, icon: str, title: str, desc: str) {
     let h_st = st_heading(mut v, 15.0)
-    let m_st = st_muted(mut v)
-    v.col(key, ui.Box { gap: 4.0 }, |mut v| {
-        v.row("h", ui.Box { gap: 8.0, align: .Center }, |mut v| {
-            draw_icon(mut v, "ic", icon, 17.0, col_accent())
+    let m_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
+    v.col(key, ui.Box { gap: 6.0 }, |mut v| {
+        v.row("h", ui.Box { h: .Fixed { pt: 21.75 }, gap: 9.0, align: .Center }, |mut v| {
+            draw_icon(mut v, "ic", icon, 16.0, col_accent())
             v.text("t", title, h_st)
         })
-        if !desc.is_empty() { v.text("d", desc, m_st) }
+        if !desc.is_empty() { v.text_box("d", desc, .Fill, .Fixed { pt: 18.85 }, m_st) }
     })
 }
 
@@ -38,24 +61,29 @@ pub fn draw_settings_footer(
     let ok_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_ok()) })
     let err_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_danger_text()) })
     let m_st = st_muted(mut v)
+    let dis = (!dirty && save_error.is_empty()) || saving
     lumen_divider(mut v, "foot_sep")
-    v.row("settings_footer", ui.Box { w: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(24.0, 14.0) }, |mut v| {
+    v.row("settings_footer", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(28.0, 14.0) }, |mut v| {
         v.row("st_wrap", ui.Box { w: .Fill, align: .Center, gap: 6.0 }, |mut v| {
             if !save_error.is_empty() {
-                draw_icon(mut v, "eic", "alert", 14.0, col_danger())
+                draw_icon(mut v, "eic", "alert", 16.0, col_danger_text())
                 v.text_box("st", save_error, .Fill, .Hug, err_st)
             } else if saving {
+                draw_icon(mut v, "sic", "save", 16.0, col_muted())
                 v.text("st", "Saving changes…", m_st)
             } else if dirty {
                 v.text("st", "Unsaved changes", m_st)
             } else if !saved_note.is_empty() {
-                draw_icon(mut v, "okic", "check", 14.0, col_ok())
+                draw_icon(mut v, "okic", "circle-check", 16.0, col_ok())
                 v.text("st", saved_note, ok_st)
             }
         })
         btn_ghost(mut v, "disc", "Discard changes", !dirty || saving, Msg.Action { name: discard_action.clone(), id: "" })
         let lbl = if saving { "Saving…" } else if !save_error.is_empty() { "Retry" } else { save_label }
-        btn_primary(mut v, "save", lbl, (!dirty && save_error.is_empty()) || saving, Msg.SubmitForm(submit_form.clone()))
+        v.row("save_w", ui.Box { min_w: 84.0, w: .Hug, h: .Fixed { pt: 32.0 } }, |mut v| {
+            draw_lumen_btn(mut v, "save", lbl, "primary", "md", true, dis, Msg.SubmitForm(submit_form.clone()))
+            v.describe(if dis { ui.DISABLED } else { 0u8 }, "save:$submit_form")
+        })
     })
 }
 
@@ -63,12 +91,16 @@ pub fn draw_settings_dialogs(a: App, mut v: ui.View<Msg>) {
     match a.dialog {
         "settings" => draw_settings_modal(a, mut v),
         "rename" => {
-            let mg = open_modal(mut v, "rename_dialog", "Rename server", 420.0)
+            let mg = open_modal_desc(a, mut v, "rename_dialog", "Rename server", "Everyone who connects to this server sees this name.", 440.0)
+            let cur = a.field("server_name").trim()
+            let busy = a.waiting("settings", "rename")
+            text_input_opts(mut v, "sname", "Server name", a.field("server_name"), "server_name",
+                TextInputOpts { submit_form: "rename" })
             alert_banner(mut v, "err", a.form_error)
-            text_input(mut v, "sname", "Server name", a.field("server_name"), "server_name")
             v.row("acts", ui.Box { gap: 8.0, justify: .End }, |mut v| {
                 btn_ghost(mut v, "cancel", "Cancel", false, Msg.OpenDialog { name: "settings", id: "" })
-                btn_primary(mut v, "save", "Rename", a.field("server_name").trim().is_empty(), Msg.SubmitForm("rename"))
+                btn_primary(mut v, "save", if busy { "Renaming…" } else { "Rename" },
+                    busy || cur.is_empty() || cur == a.server_name(), Msg.SubmitForm("rename"))
             })
             close_modal(mut v, move mg)
         }
@@ -78,8 +110,7 @@ pub fn draw_settings_dialogs(a: App, mut v: ui.View<Msg>) {
             } else {
                 "You will need to sign in again to keep watching in this browser."
             }
-            let mg = open_modal(mut v, "logout_dialog", "Sign out of ${a.server_name()}?", 420.0)
-            v.text("desc", desc, st_muted(mut v))
+            let mg = open_modal_desc(a, mut v, "logout_dialog", "Sign out of ${a.server_name()}?", desc, 440.0)
             alert_banner(mut v, "err", a.form_error)
             v.row("acts", ui.Box { gap: 8.0, justify: .End }, |mut v| {
                 btn_ghost(mut v, "cancel", "Cancel", false, Msg.CloseDialog)
@@ -93,6 +124,8 @@ pub fn draw_settings_dialogs(a: App, mut v: ui.View<Msg>) {
 
 priv fn settings_nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str) {
     let active = a.category == label
+    let nid = ui.Id.child(v.scope_id(), key)
+    let hov = !active && v.hover_within(nid)
     let st = v.style(ui.Style {
         bg: .Some(if active { col_active() } else { ui.Color.clear() })
         hover_bg: .Some(if active { col_active() } else { col_hover() })
@@ -100,22 +133,23 @@ priv fn settings_nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, labe
         pad: ui.Insets.xy(10.0, 0.0)
     })
     let t_st = v.style(ui.Style {
-        color: .Some(if active { col_text() } else { col_muted() })
+        color: .Some(if active || hov { col_text() } else { col_muted() })
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
     })
+    let ic_col = if active || hov { col_text() } else { col_faint() }
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }, |mut v| {
         v.on_click(Msg.SetCategory(label.clone()))
-        draw_icon(mut v, "ic", icon, 15.0, if active { col_text() } else { col_faint() })
+        draw_icon_w(mut v, "ic", icon, 16.0, 1.85, ic_col)
         v.text_box("t", label, .Fill, .Hug, t_st)
     })
 }
 
 priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
-    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim()) })
-    let vp_w = v.vp().w
-    let vp_h = v.vp().h
-    let modal_w: f32 = if vp_w > 1008.0 { 960.0 } else if vp_w > 680.0 { vp_w - 48.0 } else { 620.0 }
-    let modal_h: f32 = if vp_h > 740.0 { 680.0 } else if vp_h > 460.0 { vp_h - 48.0 } else { 420.0 }
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim(a.desktop)) })
+    let vp_w = v.width()
+    let vp_h = v.height()
+    let modal_w: f32 = if vp_w > 1008.0 { 960.0 } else if vp_w > 48.0 { vp_w - 48.0 } else { vp_w }
+    let modal_h: f32 = if vp_h > 740.0 { 680.0 } else if vp_h > 48.0 { vp_h - 48.0 } else { vp_h }
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -124,17 +158,18 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
         border: .Some(col_border_strong())
         radius: 14.0
         clip_children: true
+        pad: ui.Insets.all(1.0)
         shadow_blur: 80.0
         shadow_dy: 24.0
         shadow_alpha: 0.60
     })
     let nav_st = v.style(ui.Style {
         bg: .Some(col_sidebar())
-        pad: ui.Insets { left: 10.0, right: 10.0, top: 16.0, bottom: 14.0, specified: true }
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 14.0, bottom: 14.0, specified: true }
     })
     let sep_st = v.style(ui.Style { bg: .Some(col_border()) })
     let crumb_st = v.style(ui.Style {
-        pad: ui.Insets.xy(24.0, 12.0)
+        pad: ui.Insets { left: 28.0, right: 14.0, specified: true }
     })
     let f_st = st_faint(mut v)
     let m_st = st_muted(mut v)
@@ -147,8 +182,7 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
             v.row("panel", ui.Box { style: panel_st, w: .Fixed { pt: modal_w }, h: .Fixed { pt: modal_h } }, |mut v| {
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
-                // Left sidebar navigation (220px, --bg-sidebar) with right-only 1px hairline
-                v.col("cats", ui.Box { style: nav_st, w: .Fixed { pt: 220.0 }, h: .Fill, gap: 16.0 }, |mut v| {
+                v.col("cats", ui.Box { style: nav_st, w: .Fixed { pt: 219.0 }, h: .Fill, gap: 18.0 }, |mut v| {
                     v.col("client_grp", ui.Box { gap: 1.0 }, |mut v| {
                         v.row("ch", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 5.0, specified: true } }, |mut v| { v.text("t", "Client", f_st) })
                         settings_nav_item(a, mut v, "cat_pb", "play", "Playback")
@@ -156,7 +190,7 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
                             settings_nav_item(a, mut v, "cat_dl", "hard-drive", "Downloads")
                             settings_nav_item(a, mut v, "cat_rt", "route", "Routes")
                             if a.updates.automatic.is_some() {
-                                settings_nav_item(a, mut v, "cat_up", "refresh", "Updates")
+                                settings_nav_item(a, mut v, "cat_up", "circle-arrow-up", "Updates")
                             }
                         }
                         settings_nav_item(a, mut v, "cat_ab", "info", "About")
@@ -173,42 +207,51 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
                 })
                 v.rect("nav_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
 
-                // Right content pane with breadcrumb header + scrolling body + pinned footer
                 v.col("right", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-                    v.row("crumb", ui.Box { style: crumb_st, w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, gap: 8.0 }, |mut v| {
+                    v.row("crumb", ui.Box { style: crumb_st, w: .Fill, h: .Fixed { pt: 51.0 }, align: .Center, gap: 8.0 }, |mut v| {
                         v.text("s", "Settings", m_st)
                         v.text("sep", "/", f_st)
                         v.text("c", a.category, b_st)
                         v.space()
-                        btn_icon_circle(mut v, "close", "x", 32.0, false, Msg.CloseDialog)
+                        btn_icon(mut v, "close", "x", 28.0, false, Msg.CloseDialog)
                     })
                     lumen_divider(mut v, "crumb_sep")
-                    v.scroll("pane", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0), gap: 18.0 }, |mut v| {
-                        alert_banner(mut v, "err", a.form_error)
+                    v.scroll("pane", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(28.0, 24.0), gap: 16.0 }, |mut v| {
+                        if a.category != "Routes" { alert_banner(mut v, "err", a.form_error) }
                         match a.category {
-                            "Playback" => draw_playback_prefs(a, mut v),
+                            "Playback" => draw_playback_prefs(a, mut v, modal_w - 278.0),
                             "Downloads" => draw_download_settings(a, mut v),
                             "Routes" => draw_route_settings(a, mut v),
                             "Updates" => draw_update_settings(a, mut v),
                             "About" => draw_about_settings(a, mut v),
                             "General" => draw_general_settings(a, mut v),
                             "Transcoding" => draw_transcoding_settings(a, mut v),
-                            _ => draw_playback_prefs(a, mut v)
+                            _ => draw_playback_prefs(a, mut v, modal_w - 278.0)
                         }
                     })
-                    // Pinned footer outside scroll area matching origin/main
                     match a.category {
                         "Playback" => {
                             let p = a.preferences
-                            draw_settings_footer(mut v, p.dirty, p.saving, p.saved_note, p.save_error, "Save", "prefs-discard", "preferences")
+                            let supported = a.has("trackMemory") || a.has("qualityMemory") || (a.desktop && a.gpu_available)
+                            if supported && p.load_error.is_empty() && (p.loaded || a.offline || !(a.has("trackMemory") || a.has("qualityMemory"))) {
+                                draw_settings_footer(mut v, p.dirty, p.saving, p.saved_note, p.save_error, "Save", "prefs-discard", "preferences")
+                            }
                         }
                         "Downloads" => {
                             let d = a.dl_draft
-                            draw_settings_footer(mut v, d.dirty, d.saving, d.saved_note, d.save_error, "Save", "dl-discard", "downloads")
+                            draw_settings_footer(mut v, d.dirty && !d.free_invalid, d.saving, d.saved_note, d.save_error, "Save", "dl-discard", "downloads")
+                        }
+                        "Updates" => {
+                            let u = a.updates
+                            if u.automatic.is_some() {
+                                draw_settings_footer(mut v, u.automatic_dirty, false, "", "", "Save", "upd-discard", "updates")
+                            }
                         }
                         "Transcoding" => {
                             let e = a.encoding
-                            draw_settings_footer(mut v, e.dirty, e.saving, e.saved_note, e.save_error, "Save", "tc-discard", "transcoding")
+                            if e.loaded && e.load_error.is_empty() {
+                                draw_settings_footer(mut v, e.dirty, e.saving, e.saved_note, e.save_error, "Save", "tc-discard", "transcoding")
+                            }
                         }
                         _ => {}
                     }
@@ -218,61 +261,117 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
     })
 }
 
-priv fn lang_index(code: str) -> Option<u64> {
-    for i in 0..LANG_CODES.len() {
-        if LANG_CODES[i] == code { return .Some(i) }
+pub fn language_options(cur: str, subtitles: bool) -> (Vec<str>, Vec<str>, Option<u64>) {
+    let codes: Vec<str> = []
+    let labels: Vec<str> = []
+    let sel: Option<u64> = .None
+    if subtitles {
+        codes.push("")
+        labels.push("Off")
+        if cur.is_empty() { sel = .Some(0u64) }
     }
-    .Some(0u64)
+    for i in 0..LANG_CODES.len() {
+        let idx = codes.len()
+        codes.push(LANG_CODES[i].clone())
+        labels.push(LANG_LABELS[i].clone())
+        if LANG_CODES[i] == cur { sel = .Some(idx) }
+    }
+    if !cur.is_empty() && sel.is_none() {
+        sel = .Some(codes.len())
+        codes.push(cur.clone())
+        labels.push(lang_display_name(cur))
+    }
+    (codes, labels, sel)
 }
 
-priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>) {
+priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>, pane_w: f32) {
     let p = a.preferences
-    v.col("pb_prefs", ui.Box { gap: 20.0 }, |mut v| {
-        settings_section_header(mut v, "sec_lang", "languages", "Languages", "Choose your preferred audio and subtitle languages for new titles.")
-        v.row("lang_grid", ui.Box { w: .Fill, gap: 14.0, align: .Start }, |mut v| {
-            v.col("aud", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                v.text("l", "Preferred audio", st_label(mut v))
-                lumen_select(mut v, "aud_sel", "Preferred audio", LANG_LABELS, lang_index(p.audio), a.choice_open == "pref_audio",
-                    Msg.OpenMenu { name: "choice", id: "pref_audio" },
-                    |ix| Msg.SelectChoice { name: "pref_audio", value: LANG_CODES[ix].clone() })
-            })
-            v.col("sub", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                v.text("l", "Preferred subtitles", st_label(mut v))
-                lumen_select(mut v, "sub_sel", "Preferred subtitles", LANG_LABELS, lang_index(p.subtitle), a.choice_open == "pref_subtitle",
-                    Msg.OpenMenu { name: "choice", id: "pref_subtitle" },
-                    |ix| Msg.SelectChoice { name: "pref_subtitle", value: LANG_CODES[ix].clone() })
-            })
-        })
+    let has_tracks = a.has("trackMemory") || a.has("qualityMemory")
+    let has_gpu = a.desktop && a.gpu_available
+    let m_st = st_muted(mut v)
 
-        if a.has("qualityMemory") {
-            lumen_divider(mut v, "div1")
-            settings_section_header(mut v, "sec_q", "monitor", "Default video quality", "Select the starting video quality for playback.")
-            let qopts: [str; 6] = ["original", "auto", "1080p", "720p", "480p", "360p"]
-            let qlabels: [str; 6] = ["Original", "Auto", "1080p", "720p", "480p", "360p"]
-            v.row("qual_grid", ui.Box { w: .Fill, gap: 8.0 }, |mut v| {
-                for i in 0..qopts.len() {
-                    let q = qopts[i].clone()
-                    let sel = p.quality == q
-                    let st = v.style(ui.Style {
-                        bg: .Some(if sel { col_accent_soft() } else { col_panel() })
-                        hover_bg: .Some(col_hover())
-                        border_w: 1.0
-                        border: .Some(if sel { col_accent() } else { col_border_control() })
-                        radius: 8.0
-                        color: .Some(if sel { col_accent() } else { col_text() })
-                        font: ui.Font.aligned(13.0, if sel { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
-                        text_trim: ui.TextTrim.Cap
-                    })
-                    v.button_box("q_$i", qlabels[i], .Fill, .Fixed { pt: 36.0 }, st,
-                        Msg.SelectChoice { name: "pref_quality", value: q })
-                }
+    if has_tracks && !a.offline && !p.loaded && p.load_error.is_empty() && a.waiting("settings", "prefs") {
+        v.text("load", "Loading audio and subtitle settings…", m_st)
+        return
+    }
+    if !p.load_error.is_empty() {
+        v.col("perr", ui.Box { gap: 10.0, align: .Start }, |mut v| {
+            alert_banner(mut v, "e", p.load_error)
+            btn_secondary(mut v, "rt", "Retry", false, Msg.Action { name: "retry-prefs", id: "" })
+        })
+        return
+    }
+    if !has_tracks && !has_gpu {
+        v.text("unsup", "This server does not support saved audio and subtitle settings.", m_st)
+        return
+    }
+
+    let sel_opts = SelectOpts {
+        height: 38.0
+        bg: .Some(col_panel())
+        disabled: p.saving
+        icon_muted: true
+    }
+    let (acodes, alabels, asel) = language_options(p.audio, false)
+    let (scodes, slabels, ssel) = language_options(p.subtitle, true)
+
+    v.col("pb_prefs", ui.Box { gap: 16.0 }, |mut v| {
+        if !has_tracks {
+            v.text("unsup_t", "This server does not support saved audio and subtitle settings.", m_st)
+        } else {
+            settings_section_header(mut v, "sec_lang", "languages", "Languages", "Saved language choices for a movie or show take priority.")
+            v.row("lang_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
+                v.col("aud", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
+                    v.text_box("l", "Preferred audio", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
+                    lumen_select_opts(mut v, "aud_sel", "Preferred audio", alabels.view_of(), asel, a.choice_open == "pref_audio", sel_opts,
+                        "pref_audio",
+                        |ix| Msg.SelectChoice { name: "pref_audio", value: acodes[ix].clone() })
+                })
+                v.col("sub", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
+                    v.text_box("l", "Preferred subtitles", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
+                    lumen_select_opts(mut v, "sub_sel", "Preferred subtitles", slabels.view_of(), ssel, a.choice_open == "pref_subtitle", sel_opts,
+                        "pref_subtitle",
+                        |ix| Msg.SelectChoice { name: "pref_subtitle", value: scodes[ix].clone() })
+                })
             })
-            v.text("q_note", "Original plays the file untouched when your device supports it.", st_faint(mut v))
+
+            if a.has("qualityMemory") {
+                settings_divider(mut v, "div1")
+                settings_section_header(mut v, "sec_q", "monitor", "Default video quality", "Movies and shows start at this quality unless you’ve saved a different one.")
+                let cols = if pane_w < 540.0 { 3u64 } else { 6u64 }
+                v.col("quality", ui.Box { gap: 6.0 }, |mut v| {
+                    for row in 0..(PREF_QUALITIES.len() / cols) {
+                        v.row_ix(row, ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
+                            for col in 0..cols {
+                                let i = row * cols + col
+                                let q = PREF_QUALITIES[i]
+                                let sel = p.quality == q
+                                let st = v.style(ui.Style {
+                                    bg: .Some(if sel { col_accent_soft() } else { col_panel() })
+                                    hover_bg: .Some(if sel { col_accent_soft() } else { col_hover() })
+                                    border_w: 1.0
+                                    border: .Some(if sel { col_accent_ring() } else { col_border_control() })
+                                    radius: 8.0
+                                    color: .Some(if sel { col_accent() } else { col_text() })
+                                    font: ui.Font.aligned(13.0, if sel { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center)
+                                    text_trim: ui.TextTrim.Cap
+                                })
+                                v.button_box("q_$i", PREF_QUALITY_LABELS[i], .Fill, .Fixed { pt: 38.0 }, st,
+                                    if p.saving { Msg.Noop } else { Msg.SelectChoice { name: "pref_quality", value: q.clone() } })
+                                v.describe(if p.saving { ui.DISABLED } else { 0u8 }, "qradio:$q")
+                            }
+                        })
+                    }
+                    v.text("q_note", "Original plays the source file when possible. Auto adjusts quality to your connection.", m_st)
+                })
+            }
         }
 
-        if a.desktop && a.gpu_available {
-            lumen_divider(mut v, "div2")
-            lumen_switch(mut v, "rtx", "RTX Video Super Resolution", "Upscale lower-resolution video with your NVIDIA GPU.", a.gpu_enabled, Msg.ToggleField("rtx_vsr"))
+        if has_gpu {
+            settings_divider(mut v, "div2")
+            lumen_switch_opt(mut v, "rtx", "RTX Video Super Resolution",
+                "Upscales video to your display's resolution on your NVIDIA graphics card, which uses more power.",
+                a.gpu_enabled, p.saving, true, Msg.ToggleField("rtx_vsr"))
         }
     })
 }
@@ -280,28 +379,17 @@ priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>) {
 priv fn draw_update_settings(a: App, mut v: ui.View<Msg>) {
     let u = a.updates
     v.col("upd", ui.Box { gap: 18.0 }, |mut v| {
-        settings_section_header(mut v, "sec_up", "refresh", "Desktop app", "Keep Lumen Desktop up to date automatically.")
-        lumen_switch(mut v, "auto", "Update automatically", "Download new releases in the background.", u.automatic_draft, Msg.ToggleField("upd_auto"))
-        if !u.version.is_empty() {
-            v.text("ver", "Available version: ${u.version} (${u.status})", st_muted(mut v))
-        }
-        v.row("acts", ui.Box { gap: 8.0 }, |mut v| {
-            if u.status == "available" {
-                btn_secondary(mut v, "dl", "Download update", false, Msg.Action { name: "update-download", id: "" })
-            } else if u.status == "downloaded" {
-                btn_primary(mut v, "inst", "Restart to install", false, Msg.Action { name: "update-install", id: "" })
-            }
-            v.space()
-            if u.automatic_dirty {
-                btn_primary(mut v, "save", "Save", false, Msg.Action { name: "update-save-auto", id: "" })
-            }
-        })
+        settings_section_header(mut v, "sec_up", "circle-arrow-up", "Desktop app", "")
+        lumen_switch_opt(mut v, "auto", "Update automatically",
+            "New versions download in the background and install the next time Lumen starts.",
+            u.automatic_draft, false, true, Msg.ToggleField("upd_auto"))
     })
 }
 
 priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
-    let b_st = st_bold(mut v)
-    let m_st = st_muted(mut v)
+    let k_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) })
+    let v_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(col_muted()) })
+    let d_st = st_muted(mut v)
     let srv_ver = wire.text(a.identity, "serverVersion")
     let flush_card = v.style(ui.Style {
         bg: .Some(col_panel())
@@ -311,21 +399,36 @@ priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
         clip_children: true
     })
     v.col("about", ui.Box { gap: 16.0 }, |mut v| {
-        settings_section_header(mut v, "sec_ab", "info", "Versions", "Software versions for this client and connected server.")
+        settings_section_header(mut v, "sec_ab", "info", "Versions", "")
         v.col("ver_card", ui.Box { style: flush_card, w: .Fill }, |mut v| {
-            v.row("r1", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "App", b_st); v.space(); v.text("v", a.app_version, m_st) })
+            v.row("r1", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
+                v.text("k", "App", k_st)
+                v.space()
+                v.text("v", a.app_version, v_st)
+            })
             lumen_divider(mut v, "d1")
-            v.row("r2", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "Server", b_st); v.space(); v.text("v", if srv_ver.is_empty() { "Unknown" } else { srv_ver }, m_st) })
-            if a.desktop && !a.mpv_version.is_empty() {
+            v.row("r2", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
+                v.col("kt", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                    v.text("k", "Server", k_st)
+                    v.text("d", a.server_name(), d_st)
+                })
+                let sv_txt = if a.offline { "Unavailable" } else if srv_ver.is_empty() { "Unknown" } else { srv_ver }
+                v.text("v", sv_txt, v_st)
+            })
+            if a.desktop {
                 lumen_divider(mut v, "d2")
-                v.row("r3", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| { v.text("k", "MPV", b_st); v.space(); v.text("v", a.mpv_version, m_st) })
+                v.row("r3", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
+                    v.text("k", "MPV", k_st)
+                    v.space()
+                    v.text("v", if a.mpv_version.is_empty() { "Unknown" } else { a.mpv_version }, v_st)
+                })
             }
         })
     })
 }
 
 priv fn draw_general_settings(a: App, mut v: ui.View<Msg>) {
-    let b_st = st_bold(mut v)
+    let k_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) })
     let m_st = st_muted(mut v)
     let flush_card = v.style(ui.Style {
         bg: .Some(col_panel())
@@ -335,68 +438,102 @@ priv fn draw_general_settings(a: App, mut v: ui.View<Msg>) {
         clip_children: true
     })
     v.col("gen", ui.Box { gap: 16.0 }, |mut v| {
-        settings_section_header(mut v, "sec_gen", "server", "Current server", "Manage your connected server name and account.")
+        settings_section_header(mut v, "sec_gen", "server", "Current server", "")
         v.col("srv_card", ui.Box { style: flush_card, w: .Fill }, |mut v| {
             v.row("srv", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 8.0 }, |mut v| {
                 v.col("t", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                    v.text("k", a.server_name(), b_st)
+                    v.text("k", a.server_name(), k_st)
                     v.text("v", if a.server.is_empty() { "Connected server" } else { server_host(a.server) }, m_st)
                 })
                 if a.admin() && !a.offline {
-                    btn_secondary(mut v, "ren", "Rename…", false, Msg.Action { name: "open-rename", id: "" })
+                    btn_sm(mut v, "ren", "Rename…", .Secondary, false, Msg.Action { name: "open-rename", id: "" })
                 }
             })
-            lumen_divider(mut v, "d1")
-            v.row("usr", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 8.0 }, |mut v| {
-                v.col("t", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-                    v.text("k", "Signed in as", m_st)
-                    v.text("v", a.username(), b_st)
-                })
-                if a.desktop {
+            if a.desktop {
+                lumen_divider(mut v, "d1")
+                v.row("usr", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 8.0 }, |mut v| {
                     btn_secondary(mut v, "sw", "Switch server…", false, Msg.Action { name: "switch-server", id: "" })
                     btn_ghost(mut v, "add", "Add server…", false, Msg.Action { name: "add-server", id: "" })
-                }
-            })
+                })
+            }
         })
     })
 }
 
 priv fn draw_transcoding_settings(a: App, mut v: ui.View<Msg>) {
     let e = a.encoding
-    let encs: [str; 6] = ["cpu", "nvenc", "qsv", "amf", "videotoolbox", "vaapi"]
-    let elabels: [str; 6] = ["CPU", "NVIDIA NVENC", "Intel Quick Sync", "AMD AMF", "Apple VideoToolbox", "VAAPI"]
-    let eix: Option<u64> = match e.encoder {
-        "nvenc" => .Some(1u64), "qsv" => .Some(2u64), "amf" => .Some(3u64),
-        "videotoolbox" => .Some(4u64), "vaapi" => .Some(5u64), _ => .Some(0u64)
+    let m_st = st_muted(mut v)
+    if !e.loaded && e.load_error.is_empty() && a.waiting("settings", "transcode") {
+        v.text("load", "Loading transcoding settings…", m_st)
+        return
     }
-    v.col("tc", ui.Box { gap: 20.0 }, |mut v| {
-        lumen_switch(mut v, "en", "Enable transcoding", "Convert incompatible media on the server for clients that cannot direct play.", e.enabled, Msg.ToggleField("tc_enabled"))
+    if !e.load_error.is_empty() {
+        v.col("terr", ui.Box { gap: 10.0, align: .Start }, |mut v| {
+            alert_banner(mut v, "e", e.load_error)
+            btn_secondary(mut v, "rt", "Retry", false, Msg.Action { name: "retry-transcode", id: "" })
+        })
+        return
+    }
+    let eix: Option<u64> = match e.encoder {
+        "nvenc" => .Some(1u64), "vaapi" => .Some(2u64), _ => .Some(0u64)
+    }
+    let sel_opts = SelectOpts {
+        height: 38.0
+        bg: .Some(col_panel())
+        disabled: e.saving
+        icon_muted: true
+    }
+    v.col("tc", ui.Box { gap: 16.0 }, |mut v| {
+        lumen_switch_opt(mut v, "en", "Enable transcoding",
+            "Convert media when a device needs a different format or quality.",
+            e.enabled, e.saving, true, Msg.ToggleField("tc_enabled"))
 
-        lumen_divider(mut v, "div1")
-        settings_section_header(mut v, "sec_enc", "cpu", "Encoding", "Select the video encoder and FFmpeg path used for server transcoding.")
-        v.row("enc_grid", ui.Box { w: .Fill, gap: 14.0, align: .Start }, |mut v| {
+        settings_divider(mut v, "div1")
+        settings_section_header(mut v, "sec_enc", "cpu", "Encoding", "")
+        v.row("enc_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
             v.col("enc", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                v.text("l", "Video encoder", st_label(mut v))
-                lumen_select(mut v, "esel", "Video encoder", elabels, eix, a.choice_open == "tc_encoder",
-                    Msg.OpenMenu { name: "choice", id: "tc_encoder" },
-                    |ix| Msg.SelectChoice { name: "tc_encoder", value: encs[ix].clone() })
+                v.text_box("l", "Video encoder", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
+                lumen_select_opts(mut v, "esel", "Video encoder", ENCODER_LABELS, eix, a.choice_open == "tc_encoder", sel_opts,
+                    "tc_encoder",
+                    |ix| Msg.SelectChoice { name: "tc_encoder", value: ENCODERS[ix].clone() })
             })
             v.col("ff_c", ui.Box { w: .Fill }, |mut v| {
-                text_input(mut v, "ff", "FFmpeg executable", e.ffmpeg, "tc_ffmpeg")
+                text_input_opts(mut v, "ff", "FFmpeg executable", e.ffmpeg, "tc_ffmpeg", TextInputOpts {
+                    description: "Use a name on the server’s PATH or a full path."
+                    settings_style: true
+                    disabled: e.saving
+                })
             })
         })
-        lumen_switch(mut v, "swv", "Allow software video encoding", "Fall back to CPU encoding when hardware encoding is unavailable.", e.software_video, Msg.ToggleField("tc_sw"))
         if e.encoder != "cpu" {
-            text_input(mut v, "gp", "GPU devices", e.gpus, "tc_gpus")
+            let gpu_desc = if e.encoder == "vaapi" {
+                "Separate render paths with commas. Lumen uses the least busy device."
+            } else {
+                "Separate GPU numbers with commas (e.g. 0,1). Lumen uses the least busy device."
+            }
+            text_input_opts(mut v, "gp", "GPU devices", e.gpus, "tc_gpus", TextInputOpts {
+                description: gpu_desc
+                settings_style: true
+                disabled: e.saving
+            })
         }
+        lumen_switch_opt(mut v, "swv", "Allow software video encoding",
+            "Required for CPU encoding and WebM output. Lumen won’t switch to CPU if a GPU fails.",
+            e.software_video, e.saving, true, Msg.ToggleField("tc_sw"))
 
-        lumen_divider(mut v, "div2")
-        settings_section_header(mut v, "sec_lim", "gauge", "Job limits", "Cap concurrent transcoding jobs and per-job CPU threads.")
-        v.row("limits", ui.Box { gap: 14.0 }, |mut v| {
-            v.col("c1", ui.Box { w: .Fill }, |mut v| { text_input(mut v, "th", "CPU threads per job", e.threads, "tc_threads") })
-            v.col("c2", ui.Box { w: .Fill }, |mut v| { text_input(mut v, "mj", "Maximum concurrent jobs", e.max_jobs, "tc_max_jobs") })
+        settings_divider(mut v, "div2")
+        settings_section_header(mut v, "sec_lim", "gauge", "Job limits", "")
+        v.row("limits", ui.Box { gap: 16.0 }, |mut v| {
+            v.col("c1", ui.Box { w: .Fill }, |mut v| {
+                text_input_opts(mut v, "th", "CPU threads per job", e.threads, "tc_threads", TextInputOpts { settings_style: true, disabled: e.saving })
+            })
+            v.col("c2", ui.Box { w: .Fill }, |mut v| {
+                text_input_opts(mut v, "mj", "Maximum concurrent jobs", e.max_jobs, "tc_max_jobs", TextInputOpts { settings_style: true, disabled: e.saving })
+            })
             if e.encoder != "cpu" {
-                v.col("c3", ui.Box { w: .Fill }, |mut v| { text_input(mut v, "gj", "Maximum jobs per GPU", e.gpu_jobs, "tc_gpu_jobs") })
+                v.col("c3", ui.Box { w: .Fill }, |mut v| {
+                    text_input_opts(mut v, "gj", "Maximum jobs per GPU", e.gpu_jobs, "tc_gpu_jobs", TextInputOpts { settings_style: true, disabled: e.saving })
+                })
             }
         })
     })
@@ -410,6 +547,16 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
             prepare_settings(mut a)
             true
         }
+        "retry-prefs" => {
+            a.preferences.load_error = ""
+            let _ = a.send("settings", "prefs", "GET", "/me/track-preferences", "", false)
+            true
+        }
+        "retry-transcode" => {
+            a.encoding.load_error = ""
+            let _ = a.send("settings", "transcode", "GET", "/admin/transcoding-settings", "", false)
+            true
+        }
         "open-rename" => {
             a.set_field("server_name", a.server_name())
             a.open_dialog("rename", "")
@@ -419,6 +566,7 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
             a.preferences.audio = a.preferences.orig_audio.clone()
             a.preferences.subtitle = a.preferences.orig_subtitle.clone()
             a.preferences.quality = a.preferences.orig_quality.clone()
+            a.gpu_enabled = a.gpu_enabled_orig
             a.preferences.dirty = false
             a.preferences.save_error = ""
             a.preferences.saved_note = ""
@@ -436,6 +584,11 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
             a.encoding.dirty = false
             a.encoding.save_error = ""
             a.encoding.saved_note = ""
+            true
+        }
+        "upd-discard" => {
+            a.updates.automatic_draft = a.updates.automatic ?? false
+            a.updates.automatic_dirty = false
             true
         }
         "update-download" => {
@@ -457,14 +610,30 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
 pub fn submit_settings_form(mut a: App, form: str) -> bool {
     match form {
         "preferences" => {
-            let p = a.preferences
-            let aud = if p.audio.is_empty() { "null" } else { wire.quote(p.audio) }
-            let sub = if p.subtitle.is_empty() { "null" } else { wire.quote(p.subtitle) }
-            let body = "{\"audioLanguage\":$aud,\"subtitleLanguage\":$sub,\"quality\":${wire.quote(p.quality)}}"
-            a.preferences.saving = true
-            a.preferences.save_error = ""
-            a.preferences.saved_note = ""
-            let _ = a.send("settings", "save-prefs", "PATCH", "/me/track-preferences", body, false)
+            let has_tracks = a.has("trackMemory") || a.has("qualityMemory")
+            if a.desktop && a.gpu_available && a.gpu_enabled != a.gpu_enabled_orig {
+                a.gpu_enabled_orig = a.gpu_enabled
+                a.emit(cmd_super_res(a.gpu_enabled))
+            }
+            if has_tracks && !a.offline {
+                let p = a.preferences
+                let aud = if p.audio.is_empty() { "null" } else { wire.quote(p.audio) }
+                let sub = if p.subtitle.is_empty() { "null" } else { wire.quote(p.subtitle) }
+                let body = "{\"audioLanguage\":$aud,\"subtitleLanguage\":$sub,\"quality\":${wire.quote(p.quality)}}"
+                a.preferences.saving = true
+                a.preferences.save_error = ""
+                a.preferences.saved_note = ""
+                let _ = a.send("settings", "save-prefs", "PATCH", "/me/track-preferences", body, false)
+            } else {
+                a.preferences.dirty = false
+                a.preferences.saved_note = "Playback settings saved."
+            }
+            true
+        }
+        "updates" => {
+            a.updates.automatic_dirty = false
+            a.updates.automatic = .Some(a.updates.automatic_draft)
+            a.emit(cmd_updates("setAutomatic", if a.updates.automatic_draft { "true" } else { "false" }))
             true
         }
         "transcoding" => {

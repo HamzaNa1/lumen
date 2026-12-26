@@ -11,12 +11,27 @@ priv fn browser_settings(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Fs,
 }
 
 priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) needs { std.sys.Clock } fails { wire.Error } {
-    open_settings(mut d,p,"Playback")?
+    d.routes(p,[pw.Rule {exact:"/api/v1/me/track-preferences",count:1}])?
+    d.click(p,".account-trigger")?
+    d.click(p,pw.role("menuitem","Settings"))?
+    let pending = d.hold_request(p,"")?
     let original = setting_element("radio","Original")
+    d.hidden(p,original)?
+    setting_tab(mut d,p,"Playback")?
+    d.hidden(p,original)?
+    let loaded = d.forward(pending)?
+    loaded.require(200)?
+    d.fulfill(pending,loaded,loaded.text()?)?
+    d.routes(p,[])?
     let auto = setting_element("radio","Auto")
     let save = setting_element("button","Save playback settings")
     d.checked_is(p,original,true)?
     d.enabled(p,save,false)?
+    d.press(p,original,"ArrowLeft")?
+    let lowest = setting_element("radio","360p")
+    d.checked_is(p,lowest,true)?
+    d.press(p,lowest,"ArrowRight")?
+    d.checked_is(p,original,true)?
     d.press(p,original,"ArrowRight")?
     d.checked_is(p,auto,true)?
     d.click(p,setting_element("button","Discard changes"))?
@@ -24,6 +39,8 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.click(p,auto)?
     let audio = setting_element("combobox","Preferred audio")
     let subtitles = setting_element("combobox","Preferred subtitles")
+    choose(mut d,p,"Preferred audio","Portuguese")?
+    d.text_is(p,audio,"Portuguese")?
     choose(mut d,p,"Preferred audio","French")?
     d.exact_count(p,pw.role("listbox",""),0)?
     choose(mut d,p,"Preferred subtitles","English")?

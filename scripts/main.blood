@@ -89,24 +89,46 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
           <link rel="preload" href="$code" as="fetch" crossorigin>
           <meta name="media-worker" content="$worker">
           <style>
-            html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c0c0e; color: #ededf0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; font-size: 13px; }
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c0c0e; color: #ededf0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+            ::selection { background: rgba(201, 245, 96, 0.3); }
             #surface { position: relative; width: 100%; height: 100%; overflow: hidden; }
+            #surface.cursor-hidden, #surface.cursor-hidden * { cursor: none !important; }
             #surface > canvas, #access, #access-overlay, #video-portal { position: absolute; inset: 0; width: 100%; height: 100%; }
             #surface > canvas, #access, #access-overlay { pointer-events: none; }
             #video-portal { pointer-events: none; background: #000; }
             #video-portal > video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
             :is(#access, #access-overlay) > button[data-blood-id] { position: absolute; margin: 0; background: none; border: 0; padding: 0; color: transparent; pointer-events: auto; cursor: pointer; }
-            :is(#access, #access-overlay) > input[data-blood-id] { position: absolute; margin: 0; background: transparent; border: 0; padding: 0 11px; color: #ededf0; caret-color: #c9f560; font: 13px system-ui, sans-serif; pointer-events: auto; box-sizing: border-box; outline: none; }
+            .keyboard-focus, :is(#access, #access-overlay) > button[data-blood-id]:focus-visible { outline: 2px solid rgba(201, 245, 96, 0.55); outline-offset: 2px; border-radius: 8px; }
+            .keyboard-focus { position: fixed; z-index: 1; pointer-events: none; }
+            :is(#access, #access-overlay) > input[data-blood-id] { position: absolute; margin: 0; background: transparent; border: 0; border-radius: 8px; padding: 0 11px; color: #ededf0; caret-color: #c9f560; font: 13px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif; pointer-events: auto; box-sizing: border-box; outline: none; }
+            :is(#access, #access-overlay) > input[data-blood-id]::placeholder { color: #5c5c65; }
+            :is(#access, #access-overlay) > input[data-blood-id]:focus { box-shadow: 0 0 0 3px rgba(201, 245, 96, 0.12); }
             [data-lumen-semantic] { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; overflow-y: auto; overflow-x: hidden; font-size: 2px; line-height: 2px; }
             [data-lumen-semantic] :is(nav, main, section, aside, div, table, tbody, tr, td, dl, h1, h2, h3, p, span) { min-width: 2px; min-height: 2px; pointer-events: none; }
-            [data-lumen-semantic] :is(a, button, input, select, article.media-card, .media-card-title, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="combobox"], [role="switch"]) { display: inline-block; min-width: 4px; min-height: 4px; margin: 0; padding: 1px; border: 0; background: transparent; pointer-events: auto; cursor: pointer; }
-            [data-lumen-semantic] .media-grid { display: flex; flex-wrap: wrap; gap: 18px; padding-bottom: 40px; }
-            [data-lumen-semantic] article.media-card { display: inline-flex; flex-direction: column; width: 148px; min-height: 240px; }
+            [data-lumen-semantic] :is(a, button, input, select, .media-card-title, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="combobox"], [role="switch"]) { display: inline-block; min-width: 4px; min-height: 4px; margin: 0; padding: 1px; border: 0; background: transparent; pointer-events: auto; cursor: pointer; }
+            [data-lumen-semantic] [data-aligned] { position: fixed; box-sizing: border-box; margin: 0; padding: 0; overflow: hidden; }
+            [data-lumen-semantic] [data-aligned][role=option] { z-index: 1; }
+            [data-lumen-semantic] [data-page-control] { position: absolute; box-sizing: border-box; padding: 0; overflow: hidden; }
+            [data-lumen-semantic] [data-page-control][hidden] { display: none; }
+            [data-lumen-semantic] [data-page-control]:not([data-positioned]), [data-lumen-semantic][data-covered] [data-page-control] { pointer-events: none; }
+            [data-lumen-semantic] .media-grid { position: absolute; inset: 0 0 auto; }
+            [data-lumen-semantic] .load-more-footer { position: absolute; left: 50%; }
+            [data-lumen-semantic] article.media-card { position: absolute; overflow: hidden; pointer-events: none; }
+            [data-lumen-semantic] article.media-card:not([data-positioned]) :is(button, span) { pointer-events: none; }
+            [data-lumen-semantic] article.media-card:not([data-positioned]) { display: none; }
+            [data-lumen-semantic][data-covered] article.media-card :is(button, span) { pointer-events: none; }
+            [data-lumen-semantic] article.media-card[data-positioned] button { position: absolute; }
+            [data-lumen-semantic] article.media-card[data-positioned] .media-card-open { inset: 0; }
+            [data-lumen-semantic] article.media-card[data-positioned] .media-card-title { position: absolute; left: 0; right: 0; bottom: 0; height: 20px; }
+            [data-lumen-semantic] article.media-card[data-positioned] .media-card-play { left: 50%; top: var(--play-y); width: 44px; height: 44px; translate: -50% -50%; border-radius: 50%; }
+            [data-lumen-semantic] article.media-card[data-positioned] [data-a11y-key] { top: 8px; right: 8px; width: 32px; height: 32px; border-radius: 50%; }
+            [data-lumen-semantic] article.media-card[data-positioned][data-hide=true] [data-a11y-key^="watch:"] { right: 46px; }
             [data-lumen-semantic] .media-player { position: absolute; inset: 0; width: 100%; height: 100%; }
-            [data-lumen-semantic] .media-player-timeline .media-slider-control { position: absolute; left: 88px; right: 88px; bottom: 56px; height: 18px; pointer-events: auto; }
+            [data-lumen-semantic] .media-player-console input[type="range"] { pointer-events: none; }
             [data-lumen-semantic] .media-player-timeline .media-slider-indicator { position: absolute; left: 0; top: 7px; height: 4px; background: #c9f560; pointer-events: none; }
             [data-lumen-semantic] .media-player-timeline .media-slider-thumb { position: absolute; top: 3px; width: 12px; height: 12px; pointer-events: none; }
-            [data-lumen-semantic] .media-player-timeline input[type="range"] { position: relative; width: 100%; height: 100%; }
+            [data-lumen-semantic] .media-player-timeline input[type="range"] { position: relative; width: 100%; height: 100%; padding: 0; }
+            [data-lumen-semantic] .media-player-info[data-aligned] { pointer-events: auto; }
             [data-lumen-semantic] .media-player-settings-panel { position: absolute; right: 16px; bottom: 92px; width: 296px; min-height: 180px; pointer-events: auto; }
             [data-lumen-semantic] .show-drawer { position: absolute; right: 0; top: 0; bottom: 0; width: 420px; overflow-y: auto; pointer-events: auto; }
             #boot-error { position: fixed; inset: 0; display: grid; place-items: center; background: #0c0c0e; color: #ededf0; z-index: 9999; }

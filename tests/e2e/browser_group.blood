@@ -25,6 +25,20 @@ priv fn browser_group(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Clock,
     }
     command(mut owner,r#"{"type":"create","name":"Together","password":""}"#)?
     let p = logged_browser(mut d,lab)?
+    if name == "group" {
+        d.click(p,".watch-group-trigger")?
+        d.activate(p,"New group")?
+        d.focused(p,pw.label("Name"))?
+        d.enter(p,"Name","Private screening")?
+        d.enter(p,"Password","draft-password")?
+        d.key(p,"Escape")?
+        d.click(p,".watch-group-trigger")?
+        d.activate(p,"New group")?
+        d.has_value(p,pw.label("Name"),"")?
+        d.has_value(p,pw.label("Password"),"")?
+        d.activate(p,"Cancel")?
+        d.key(p,"Escape")?
+    }
     join_together(mut d,p)?
     wait_people(mut owner,2)?
     if name == "group-title" {

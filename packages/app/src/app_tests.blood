@@ -72,6 +72,30 @@ test "desktop bootstrap handles saved servers, LAN discovery, downloads, and nat
     }))
     assert a.phase == "address"
 
+    submit_discover(mut a, "http://localhost:3210")
+    submit_discover(mut a, "http://localhost:3210")
+    let discovery = a.take_commands()
+    assert discovery.len() == 1
+    dispatch_msg(mut w, mut a, .Host(HostEvent {
+        kind: "local", id: discovery[0].id, status: 200
+        body: r#"{"origin":"http://localhost:3210","identity":{"serverId":"test"}}"#
+    }))
+    assert a.phase == "login"
+    a.set_field("username", "viewer")
+    a.set_field("password", "password")
+    submit_login(mut a)
+    submit_login(mut a)
+    let login = a.take_commands()
+    assert login.len() == 1
+    dispatch_msg(mut w, mut a, .Action { name: "login-back", id: "" })
+    assert !a.waiting("account", "login")
+    dispatch_msg(mut w, mut a, .Host(HostEvent {
+        kind: "local", id: login[0].id, status: 200
+        body: r#"{"connectionId":"late","user":{"id":"stale","username":"viewer"}}"#
+    }))
+    assert a.phase == "address" && a.session.is_empty()
+    assert a.field("password").is_empty()
+
     // Sign in directly to workspace and start desktop playback
     a.identity = r#"{"displayName":"Studio","capabilities":{"watchGroups":true,"downloads":true,"adjacentEpisodes":true}}"#
     a.user = r#"{"id":"u1","username":"hamza","role":"admin"}"#
@@ -84,8 +108,34 @@ test "desktop bootstrap handles saved servers, LAN discovery, downloads, and nat
     assert a.path == "/downloads"
     dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
     assert a.dialog == "settings"
+    dispatch_msg(mut w, mut a, .SetCategory("Routes"))
+    dispatch_msg(mut w, mut a, .FieldChanged { name: "route", value: "invalid:" })
+    submit_add_route(mut a)
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: a.sequence, status: 400, body: "{}" }))
+    assert !a.form_error.is_empty()
+    let draft = "http://localhost:3211"
+    dispatch_msg(mut w, mut a, .FieldChanged { name: "route", value: draft.clone() })
+    assert a.form_error.is_empty()
+    dispatch_msg(mut w, mut a, .Action { name: "remove-route", id: "http://localhost:3212" })
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: a.sequence, status: 200, body: "{}" }))
+    assert a.field("route") == draft
+    submit_add_route(mut a)
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: a.sequence, status: 200, body: "{}" }))
+    assert a.field("route").is_empty()
     dispatch_msg(mut w, mut a, .SetCategory("Downloads"))
     assert a.category == "Downloads"
+    let prior = r#"{"settings":{"minimumFreeSpacePercent":10}}"#
+    sync_download_draft(mut a, prior)
+    dispatch_msg(mut w, mut a, .SelectChoice { name: "dl_cache", value: "high" })
+    submit_download_settings(mut a)
+    assert a.dl_draft.saving && a.dl_draft.saved_note.is_empty()
+    sync_download_draft(mut a, wire.overlay(prior, r#"{"error":"Disk full"}"#))
+    assert a.dl_draft.dirty && !a.dl_draft.saving && a.dl_draft.save_error == "Disk full"
+    assert a.dl_draft.streaming_cache == "high" && a.dl_draft.saved_note.is_empty()
+    submit_download_settings(mut a)
+    sync_download_draft(mut a, r#"{"settings":{"streamingCache":"high"}}"#)
+    assert !a.dl_draft.dirty && !a.dl_draft.saving && !a.dl_draft.saved_note.is_empty()
+    assert a.dl_draft.orig_streaming_cache == "high" && a.dl_draft.save_error.is_empty()
     dispatch_msg(mut w, mut a, .KeyEscape)
     assert a.dialog == ""
 
@@ -105,6 +155,106 @@ test "desktop bootstrap handles saved servers, LAN discovery, downloads, and nat
     assert !a.player.settings_open
     dispatch_msg(mut w, mut a, .PlayerKey("space"))
     assert a.player.paused
+    let _ = a.take_commands()
+    dispatch_msg(mut w, mut a, .Action { name: "player-settings", id: "" })
+    dispatch_msg(mut w, mut a, .Action { name: "player-quality-open", id: "" })
+    dispatch_msg(mut w, mut a, .Action { name: "player-quality", id: "original" })
+    assert !a.player.settings_open && !a.player.quality_menu_open
+    assert !a.take_commands().any(|c| c.kind == "player" && c.method == "selectQuality")
+}
+
+priv fn field_msg(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut a, move msg, mut cmds)
+    move cmds
+}
+
+test "an unavailable server leaves local downloads usable throughout reconnection" {
+    let a = App.new(true)
+    let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+    let saved = r#"{"activeConnectionId":"abc","offlineConnectionId":"abc","accounts":[{"connectionId":"abc"}]}"#
+    handle_account_response(mut a, "accounts", 200, saved)
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: a.sequence, status: 0, body: "" }))
+    assert a.waiting("account", "offline")
+    let off = r#"{"connectionId":"abc","offline":true,"user":{"username":"viewer"}}"#
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: a.sequence, status: 200, body: off }))
+    assert a.offline && a.phase == "ready" && a.path == "/downloads"
+    let saved_id = "a18be579-603c-4c87-89e1-76655d83d659"
+    let offline_downloads = """
+        {"downloads":[{"id":"$saved_id","itemId":"pilot","connectionId":"abc","status":"completed","hasArtwork":true,
+        "item":{"id":"pilot","title":"Pilot","kind":"episode","resumePositionSeconds":5,"artworkId":"image",
+        "placement":{"show":{"id":"show"},"next":{"id":"unavailable"}}}}]}
+    """
+    sync_download_draft(mut a, offline_downloads)
+    let _ = a.take_commands()
+    dispatch_msg(mut w, mut a, .Action { name: "play-download", id: "pilot" })
+    assert a.player.position == 5.0 && a.player.poster_url == "lumen-download://$saved_id"
+    assert !a.take_commands().any(|cmd| cmd.kind == "http" || cmd.path.starts_with("lumen-artwork:"))
+    assert a.player.next_episode_json.is_empty()
+    dispatch_msg(mut w, mut a, .Action { name: "player-drawer", id: "" })
+    assert a.player.drawer_open && !a.player.episodes_error.is_empty() && drawer_groups(a.player).is_empty()
+    dispatch_msg(mut w, mut a, .Action { name: "player-saved-episodes", id: "" })
+    assert a.player.episodes_error.is_empty() && drawer_groups(a.player).len() == 1
+    assert !a.take_commands().any(|cmd| cmd.kind == "http" || cmd.path.starts_with("lumen-artwork:"))
+    dispatch_msg(mut w, mut a, .KeyEscape)
+    assert a.playing() && !a.player.drawer_open
+    dispatch_msg(mut w, mut a, .Action { name: "player-back", id: "" })
+    dispatch_msg(mut w, mut a, .Action { name: "activate-account", id: "abc" })
+    let attempt = a.sequence
+    assert a.phase == "ready" && a.waiting("account", "activate")
+    dispatch_msg(mut w, mut a, .Action { name: "cancel-reconnect", id: "" })
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: attempt, status: 200, body: "{}" }))
+    assert a.offline && !a.waiting("account", "activate")
+    dispatch_msg(mut w, mut a, .Action { name: "activate-account", id: "abc" })
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: a.sequence, status: 503, body: "" }))
+    assert a.offline && a.phase == "ready" && !a.error.is_empty()
+    dispatch_msg(mut w, mut a, .Action { name: "activate-account", id: "abc" })
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: a.sequence, status: 200, body: "{}" }))
+    assert !a.offline && a.phase == "ready" && a.path == "/downloads" && a.error.is_empty()
+    handle_account_response(mut a, "accounts", 200, saved)
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "local", id: a.sequence, status: 401, body: "" }))
+    assert !a.waiting("account", "offline") && a.phase == "saved"
+}
+
+test "desktop secret fields mask graphemes and edit the selected range" {
+    let a = App.new(true)
+    a.phase = "login"
+    a.set_field("password", "a🥑b")
+    let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+    step_app(mut w, a)
+    let pass = w.slab.v.fields[1]
+    assert pass.value_len == "•••".len().to_u32()
+    w.input_with(mut a, .Focus { id: pass.id }, draw, field_msg)
+    let selection = ui.FieldSelection { anchor: 3, caret: 6 }
+    assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Paste, selection, text: "é" }, draw, field_msg)
+    assert a.field("password") == "aéb"
+    step_app(mut w, a)
+    let caret = w.slab.v.fields[1].selection
+    assert caret.caret == 6 && caret.empty()
+    assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Backspace, selection: caret }, draw, field_msg)
+    assert a.field("password") == "ab"
+}
+
+test "a saved search survives sign-in, navigating back and clearing the query" {
+    let a = App.new(false)
+    a.set_route("/search", "?q=Night+%26+Day")
+    enter_workspace(mut a)
+    assert a.field("search") == "Night & Day"
+    assert a.listing_key == "search:Night & Day"
+    let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+    let lookup = a.pending.find_index(|r| r.key == a.listing_key) ?? { assert false; return }
+    let id = a.pending[lookup].id
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id, status: 200, body: """
+        {"items":[{"entityType":"album","entityId":"80038de8-f9ae-4932-9946-bd0345bd42f4","title":"Night & Day",
+                   "subtitle":null,"rank":-1.6}],"nextCursor":null}
+    """ }))
+    assert a.issue(a.listing_key).is_empty()
+    assert wire.field(a.data(a.listing_key), "items") == "[]"
+    dispatch_msg(mut w, mut a, .Nav("/item/movie"))
+    dispatch_msg(mut w, mut a, .NavBack)
+    assert a.listing_key == "search:Night & Day"
+    assert a.take_commands().any(|c| c.kind == "navigate" && c.path == "/search?q=Night%20%26%20Day")
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "route", key: "/search" }))
+    assert a.field("search") == "" && a.listing_key == ""
 }
 
 test "admin routes, user dialog, and watch group panel render without errors" {
@@ -118,9 +268,31 @@ test "admin routes, user dialog, and watch group panel render without errors" {
     for route in ["/admin", "/admin/users", "/admin/health", "/admin/jobs", "/search"] {
         dispatch_msg(mut w, mut a, .Nav(route.clone()))
         assert a.path == route
+        if route == "/admin/health" {
+            let at = a.pending.find_index(|r| r.key == "admin_health") ?? { assert false; return }
+            let early = a.pending[at].id
+            let _ = a.take_commands()
+            dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "watch.message", body: r#"{"type":"ready"}"# }))
+            let requests = a.take_commands()
+            let next = requests.find_index(|r| r.kind == "http" && r.path == "/admin/health") ?? { assert false; return }
+            let fresh = requests[next].id
+            let online = r#"{"folders":[],"devices":[{"device":"Lumen Web"}]}"#
+            dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: fresh, status: 200, body: online.clone() }))
+            dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: early, status: 200, body: r#"{"folders":[],"devices":[]}"# }))
+            assert a.data("admin_health") == online
+            dispatch_msg(mut w, mut a, .Nav("/admin"))
+            dispatch_msg(mut w, mut a, .Nav("/admin/health"))
+            assert a.waiting("load", "admin_health") && a.data("admin_health") == online
+        }
     }
     dispatch_msg(mut w, mut a, .Action { name: "new-user", id: "" })
     assert a.dialog == "user"
+    dispatch_msg(mut w, mut a, .FieldChanged { name: "user_username", value: "viewer" })
+    dispatch_msg(mut w, mut a, .FieldChanged { name: "user_password", value: "secret-new-password" })
+    assert !a11y_snapshot(a).contains("secret-new-password")
+    dispatch_msg(mut w, mut a, .SelectChoice { name: "user_scope", value: "selected" })
+    dispatch_msg(mut w, mut a, .SubmitForm("user"))
+    assert !a.waiting("admin", "save-user")
     dispatch_msg(mut w, mut a, .KeyEscape)
     assert a.dialog == ""
 
@@ -128,4 +300,280 @@ test "admin routes, user dialog, and watch group panel render without errors" {
     assert a.menu == "groups"
     dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "watch.message", body: r#"{"type":"ready"}"# }))
     assert a.watch.connected
+}
+
+test "a stale load more action cannot repeat a page or load into a different search" {
+    let a = App.new(false)
+    a.phase = "ready"
+    a.path = "/search"
+    a.search = "film"
+    a.listing_key = "search:film"
+    a.cache.put("search:film", r#"{"items":[],"nextCursor":"second"}"#, 0)
+    assert handle_browse_action(mut a, "load-more", "stale")
+    assert a.take_commands().is_empty()
+    assert handle_browse_action(mut a, "load-more", "second")
+    assert handle_browse_action(mut a, "load-more", "second")
+    assert a.take_commands().len() == 1
+}
+
+test "desktop track and quality choices reflect the source even after MPV reports a smaller frame" {
+    let a = App.new(true)
+    start_playback(mut a, "movie", r#"{"title":"Test","kind":"movie","durationMs":20000}"#, 8.0, false)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, .Host(HostEvent {
+        kind: "player.state"
+        body: r#"{"sessionId":"","buffering":false,"positionSeconds":0}"#
+    }), mut cmds)
+    assert a.player.buffering && !a.player.ready && a.player.position == 8.0
+    update(mut a, .Host(HostEvent {
+        kind: "player.state"
+        body: r#"{"sessionId":"first","media":{"video":{"size":{"height":720}}},"videoHeight":360,"adaptive":true,"streams":[{"id":"first","kind":"audio"},{"id":"second","kind":"audio","isDefault":true}]}"#
+    }), mut cmds)
+    assert a.player.audio_id == "second"
+    let choices = quality_choices(a.player)
+    assert choices.len() >= 3
+    assert choices[0].id == "original" && choices[1].id == "auto"
+    assert choices.find_index(|c| c.id == "720p") is .Some(_)
+    update(mut a, .Host(HostEvent {
+        kind: "player.state"
+        body: r#"{"sessionId":"first","videoHeight":360,"selectedAudioStreamId":"first"}"#
+    }), mut cmds)
+    assert a.player.audio_id == "first"
+    assert quality_choices(a.player).len() == choices.len()
+}
+
+test "wheel volume steps follow direction, distance and idle gaps" {
+    let a = App.new(false)
+    a.path = "/player"
+    a.player.id = "movie"
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, .PlayerVolume(0.3), mut cmds)
+    assert a.player.volume == 0.0 && a.player.muted
+    update(mut a, .PlayerVolume(49.6), mut cmds)
+    assert a.player.volume == 50.0 && !a.player.muted
+    let samples: Vec<(i64, i64, i64)> = [(2, 100, 55), (48, 101, 55), (2, 102, 60), (-1, 103, 55), (-1, 254, 50), (-120, 255, 45)]
+    for (dy, t, volume) in samples {
+        assert dispatch_ui_message(mut a, "{\"kind\":\"playerWheel\",\"dy\":$dy,\"time\":$t}", mut cmds)
+        assert a.player.volume == volume.to_f64()
+    }
+}
+
+test "opening a folder selects only the current successful listing and replacement starts at its root" {
+    let a = App.new(false)
+    a.identity = r#"{"capabilities":{"libraryFolders":true}}"#
+    a.phase = "ready"
+    a.user = r#"{"role":"admin"}"#
+    a.cache.put("admin_libraries", r#"[{"id":"movies","name":"Movies"}]"#, 0)
+    a.library_roots.insert("movies", r#"[{"id":"one","path":"/films"}]"#)
+    let cmds = ui.Cmds.new<Msg>()
+    assert handle_admin_action(mut a, "new-library", "")
+    let init = a.sequence
+    update(mut a, .Host(HostEvent { kind: "http", id: init, status: 200, body: r#"{"path":"/home","home":"/home"}"# }), mut cmds)
+    assert a.library_edit.folder_path.is_empty()
+    assert handle_admin_action(mut a, "browse-dir", "/home/a")
+    let stale = a.sequence
+    assert a.library_edit.folder_path.is_empty()
+    assert handle_admin_action(mut a, "browse-dir", "/home/b")
+    let current = a.sequence
+    update(mut a, .Host(HostEvent { kind: "http", id: current, status: 200, body: r#"{"path":"/home/b"}"# }), mut cmds)
+    update(mut a, .Host(HostEvent { kind: "http", id: stale, status: 200, body: r#"{"path":"/home/a"}"# }), mut cmds)
+    assert a.library_edit.folder_path == "/home/b"
+    a.close_dialog()
+    let _ = a.take_commands()
+    assert handle_admin_action(mut a, "replace-root", "movies:one")
+    assert a.take_commands().any(|cmd| cmd.path == "/admin/directories?path=%2Ffilms")
+    update(mut a, .Host(HostEvent { kind: "http", id: a.sequence, status: 200, body: r#"{"path":"/films","overlaps":{"rootId":"one","libraryName":"Movies"}}"# }), mut cmds)
+    assert handle_admin_action(mut a, "confirm-folder", "")
+    assert a.take_commands().is_empty()
+}
+
+test "changing quality while a save is in flight keeps the latest choice and isolates failures by session" {
+    let a = App.new(true)
+    a.identity = r#"{"capabilities":{"qualityMemory":true}}"#
+    a.player.id = "movie"
+    a.player.session_id = "one"
+    let cmds = ui.Cmds.new<Msg>()
+    assert handle_player_action(mut a, "player-quality", "720p")
+    let first = a.sequence
+    assert handle_player_action(mut a, "player-quality", "360p")
+    assert handle_player_action(mut a, "player-quality", "auto")
+    assert a.sequence == first
+    let _ = a.take_commands()
+    update(mut a, .Host(HostEvent { kind: "http", id: first, status: 503 }), mut cmds)
+    assert a.player.track_memory_error.is_empty()
+    assert a.take_commands().any(|c| wire.text(c.body, "choice") == "auto")
+    let latest = a.sequence
+    update(mut a, .Host(HostEvent { kind: "http", id: latest, status: 503 }), mut cmds)
+    assert !a.player.track_memory_error.is_empty()
+    assert handle_player_action(mut a, "player-retry-track-save", "")
+    assert a.take_commands().any(|c| wire.text(c.body, "choice") == "auto")
+    let retry = a.sequence
+    a.player = PlayerState { id: "next", session_id: "two" }
+    update(mut a, .Host(HostEvent { kind: "http", id: retry, status: 503 }), mut cmds)
+    assert a.player.track_memory_error.is_empty()
+}
+
+test "finishing an episode only refreshes its own listing after leaving the player" {
+    let a = App.new(false)
+    let cmds = ui.Cmds.new<Msg>()
+    a.path = "/player"
+    a.listing_key = "list:series"
+    a.cache.put(a.listing_key.clone(), r#"{"items":[{"id":"first"},{"id":"next"}]}"#, 0)
+    a.player = PlayerState { id: "first", session_id: "one" }
+    stop_playback(mut a)
+    let first = a.sequence
+    a.player = PlayerState { id: "next", session_id: "two" }
+    let _ = a.take_commands()
+    update(mut a, .Host(HostEvent { kind: "http", id: first, status: 204 }), mut cmds)
+    assert !a.take_commands().any(|c| c.kind == "http" && c.path.starts_with("/items/"))
+    stop_playback(mut a)
+    let next = a.sequence
+    a.path = "/library/series"
+    let _ = a.take_commands()
+    update(mut a, .Host(HostEvent { kind: "http", id: next, status: 204 }), mut cmds)
+    assert a.take_commands().any(|c| c.kind == "http" && c.path == "/items/next")
+}
+
+test "failed artwork can be requested again and replies from a previous server are ignored" {
+    let a = App.new(false)
+    let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+    let url = "/api/v1/artwork/poster"
+    a.ensure_artwork(url)
+    a.ensure_artwork(url)
+    let first = a.take_commands()
+    assert first.len() == 1
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "image.failed", id: first[0].id }))
+    a.ensure_artwork(url)
+    let second = a.take_commands()
+    assert second.len() == 1
+    a.images.clear(mut a.cmds)
+    a.ensure_artwork(url)
+    let third = a.take_commands()
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "image.ready", id: second[0].id, code: 4, width: 40, height: 60 }))
+    assert a.images.lookup(url).is_none()
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "image.ready", id: third[0].id, code: 5, width: 40, height: 60 }))
+    assert a.images.lookup(url).raw == 5
+    a.images.clear(mut a.cmds)
+    let freed = a.take_commands()
+    assert freed.len() == 2 && freed[0].kind == "image.release" && freed[0].id == 4 && freed[1].id == 5
+}
+
+test "idle watch sessions ping, reconnect after lost replies and stop after replacement" {
+    let a = App.new(false)
+    let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+    a.phase = "ready"
+    a.identity = r#"{"capabilities":{"watchGroups":true}}"#
+    a.now_ms = 900
+    start_watch(mut a)
+    let _ = a.take_commands()
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "watch.message", body: r#"{"type":"ready","memberId":"viewer"}"# }))
+    let sent = a.take_commands()
+    let timer = sent.find_index(|c| c.kind == "timer.set" && c.delay_ms == wire.WATCH_HEARTBEAT_MS.to_u64())
+    assert timer is .Some(_)
+    let id = sent[timer ?? 0u64].id
+    a.now_ms += wire.WATCH_HEARTBEAT_MS
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "timer", id }))
+    let next = a.take_commands()
+    assert next.any(|c| c.kind == "watch" && wire.text(c.body, "type") == "ping")
+    assert next.any(|c| c.kind == "timer.set" && c.id == id)
+    a.now_ms += wire.WATCH_TIMEOUT_MS
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "timer", id }))
+    assert a.take_commands().any(|c| c.kind == "watch" && c.method == "open")
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "watch.closed", status: wire.WATCH_REPLACED }))
+    assert !a.watch.connected && !a.watch.reconnecting
+    assert !a.take_commands().any(|c| c.kind == "timer.set")
+    stop_watch(mut a)
+    let _ = a.take_commands()
+    dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "timer", id }))
+    assert a.take_commands().is_empty()
+}
+
+test "reconnecting rejoins the current watch group and an explicit leave cancels that intent" {
+    let a = App.new(false)
+    a.phase = "ready"
+    a.identity = r#"{"capabilities":{"watchGroups":true}}"#
+    let ready = r#"{"type":"ready","memberId":"viewer"}"#
+    handle_watch_message(mut a, ready)
+    a.menu = "groups"
+    let _ = handle_watch_action(mut a, "watch-mode-create", "")
+    a.set_field("watch_name", "Cinema")
+    a.set_field("watch_pass", "group-password")
+    let _ = submit_watch_form(mut a, "watch-create")
+    a.close_menus()
+    assert a.field("watch_pass").is_empty() && a.field("watch_name").is_empty()
+    handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","name":"Cinema","playback":null}}"#)
+    assert a.field("watch_pass").is_empty()
+    let _ = a.take_commands()
+    start_watch(mut a)
+    handle_watch_message(mut a, ready)
+    assert a.take_commands().any(|c| c.kind == "watch" && wire.text(c.body, "type") == "join" && wire.text(c.body, "groupId") == "g" && wire.text(c.body, "password") == "group-password")
+    let _ = handle_watch_action(mut a, "watch-leave", "")
+    let _ = a.take_commands()
+    start_watch(mut a)
+    handle_watch_message(mut a, ready)
+    assert !a.take_commands().any(|c| c.kind == "watch" && (wire.text(c.body, "type") == "join" || !wire.text(c.body, "resumeGroupId").is_empty()))
+}
+
+test "late library responses preserve failures, invalidate removed titles and ignore older requests" {
+    {
+        let a = App.new(false)
+        let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+        a.phase = "ready"
+        a.set_route("/library/removed", "")
+        let libraries = a.pending.find_index(|r| r.key == "libraries") ?? { assert false; return }
+        let items = a.pending.find_index(|r| r.key.starts_with("list:")) ?? { assert false; return }
+        let listing = a.pending[items].id
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: a.pending[libraries].id, status: 503, body: "" }))
+        let failure = a11y_snapshot(a)
+        assert !a.issue("libraries").is_empty()
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: listing, status: 403, body: "" }))
+        assert a11y_snapshot(a) == failure
+        dispatch_msg(mut w, mut a, .Action { name: "retry-browse", id: "" })
+        assert a.waiting("load", "libraries") && !a.pending.any(|r| r.key.starts_with("list:"))
+    }
+    {
+        let a = App.new(false)
+        let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+        a.phase = "ready"
+        a.cache.put("search:private", r#"{"items":[{"id":"old","title":"Private","kind":"movie"}]}"#, a.now_ms)
+        a.set_route("/item/old", "")
+        let item = a.pending.find_index(|r| r.key == "item:old") ?? { assert false; return }
+        let title = a.pending[item].id
+        a.set_route("/search", "q=private")
+        assert !a.data("search:private").is_empty()
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: title, status: 403, body: "{}" }))
+        assert a.data("search:private").is_empty()
+        assert a.waiting("load", "search:private") && a.waiting("load", "libraries")
+        let current = a.pending.find_index(|r| r.key == "search:private") ?? { assert false; return }
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: a.pending[current].id, status: 0, body: "" }))
+        assert !a.issue(a.listing_key).is_empty()
+    }
+    for denial_first in [true, false] {
+        let a = App.new(false)
+        let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+        a.phase = "ready"
+        let libs = a.send("load", "libraries", "GET", "/libraries", "", false)
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: libs, status: 200,
+            body: r#"[{"id":"movies","name":"Movies"},{"id":"shows","name":"Shows"}]"# }))
+        let pending = a.send("load", "libraries", "GET", "/libraries", "", false)
+        let home = a.send("load", "home", "GET", "/home", "", false)
+        let search = a.send("load", "search:private", "GET", "/search?q=private", "", false)
+        a.cache.put("item:old", r#"{"id":"old","title":"Private","libraryId":"movies"}"#, 1)
+        if denial_first {
+            dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: home, status: 403, body: "{}" }))
+        }
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: pending, status: 200,
+            body: r#"[{"id":"shows","name":"Shows"}]"# }))
+        if !denial_first {
+            let at = a.pending.find_index(|r| r.key == "home") ?? { assert false; return }
+            let current = a.pending[at].id
+            assert current != home
+            dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: current, status: 403, body: "{}" }))
+        }
+        assert !a.issue("home").is_empty()
+        assert a.data("item:old").is_empty()
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: search, status: 200,
+            body: r#"{"items":[{"id":"old","title":"Private","kind":"movie","libraryId":"movies"}]}"# }))
+        assert a.data("search:private").is_empty()
+    }
 }

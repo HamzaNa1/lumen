@@ -1,6 +1,7 @@
 namespace desktop
 
 pub struct ActiveConnection {
+    priv login_server: Option<LoginServer> = .None
     id: str = ""
     origin: str = ""
     token: str = ""
@@ -64,22 +65,201 @@ pub fn api_fetch(
     api_fetch_pinned(origin, method, path, body, token, pin_for(cert), timeout_ms)
 }
 
-priv fn flush_offline_outbox(mut p: Profile, conn: ActiveConnection) needs { net.Http, db.Native, std.sys.Fs } {
-    let outbox = wire.elements(wire.field(p.downloads_json, "outbox"))
-    if outbox.is_empty() || conn.origin.is_empty() || conn.token.is_empty() { return }
-    let kept: Vec<str> = []
+priv struct LoginServer {
+    origin: str
+    identity: str
+}
+
+priv enum ConnectionJob {
+    Discover { value: str }
+    Activate { account: client.Account, token: str, pin: str, outbox: Vec<str> }
+    Login { server: LoginServer, endpoint: str, body: str }
+    Invalid(LocalReply)
+}
+
+priv enum ConnectionResult {
+    Failed(LocalReply)
+    Discovered(LoginServer)
+    Activated { account: client.Account, conn: ActiveConnection, sent: std.BTreeSet<str> }
+    LoggedIn { server: LoginServer, credentials: str, user: str }
+}
+
+priv fn connection_job(p: Profile, conn: ActiveConnection, method: str, path: str, body: str) -> Option<ConnectionJob>
+    needs { db.Native, std.sys.Fs } {
+    if method != "POST" { return .None }
+    match path {
+        "/local/discover" => .Some(.Discover { value: wire.text(body, "origin") })
+        "/local/activate" => {
+            let cid = wire.text(body, "connectionId")
+            let .Some(account) = p.registry.lookup(cid) else {
+                return .Some(.Invalid(LocalReply { status: 404, body: r#"{"message":"No such account."}"# }))
+            }
+            let token = wire.text(p.read_vault(cid), "accessToken")
+            if token.is_empty() {
+                return .Some(.Invalid(LocalReply { status: 401, body: r#"{"message":"Sign in again to reconnect."}"# }))
+            }
+            let pin = match account.tls { .Some(t) => pin_for(t.certificate), .None => "" }
+            let outbox = wire.elements(wire.field(p.downloads_json, "outbox"))
+            outbox.retain(|entry| wire.text(entry, "connectionId") == cid)
+            .Some(.Activate { account, token, pin, outbox })
+        }
+        "/local/login" | "/local/register" => {
+            let .Some(server) = conn.login_server else {
+                return .Some(.Invalid(LocalReply { status: 400, body: r#"{"message":"Select a server first."}"# }))
+            }
+            let server_id = wire.text(server.identity, "serverId")
+            let username = wire.text(body, "username")
+            let dev_id = device_id_for(p.installation_id, server_id, username) ?? p.installation_id.clone()
+            let enriched = wire.extend(body, "\"deviceId\":${wire.quote(dev_id)},\"deviceName\":\"Lumen Desktop\",\"platform\":\"desktop\",\"platformDeviceId\":${wire.quote(p.installation_id)}")
+            let endpoint = if path == "/local/register" { "/auth/register" } else { "/auth/login" }
+            .Some(.Login { server: LoginServer { origin: server.origin.clone(), identity: server.identity.clone() }, endpoint, body: enriched })
+        }
+        _ => .None
+    }
+}
+
+priv fn send_outbox(outbox: [str], origin: str, token: str, pin: str) -> std.BTreeSet<str> needs { net.Http } {
+    let sent = std.BTreeSet.new<str>()
     for entry in outbox {
         let iid = wire.text(entry, "itemId")
-        let pos = client.real(entry, "positionSeconds")
+        if !wire.uuid(iid) { continue }
+        let pos = client.real(entry, "positionSeconds").to_i64()
+        let at = wire.integer(entry, "observedAtMs")
         let completed = wire.flag(entry, "completed")
-        if iid.is_empty() { continue }
-        let r = api_fetch(conn.origin, "PUT", "/items/$iid/watch-state",
-            "{\"positionSeconds\":$pos,\"completed\":$completed}",
-            conn.token, conn.certificate, 5000u64)
-        if r.status < 200 || r.status >= 300 { kept.push(entry.clone()) }
+        let r = api_fetch_pinned(origin, "PUT", "/items/$iid/watch-state",
+            "{\"positionSeconds\":$pos,\"completed\":$completed,\"observedAtMs\":$at}", token, pin, 5000u64)
+        if r.status >= 200 && r.status < 300 { let _ = sent.insert(entry.clone()) }
     }
-    let next = wire.overlay(p.downloads_json, "{\"outbox\":[${std.text.join(kept,",")}]}")
-    let _ = p.save_downloads(next)
+    move sent
+}
+
+priv fn connect_server(move job: ConnectionJob) -> ConnectionResult needs { net.Http } {
+    match move job {
+        .Invalid(reply) => .Failed(reply)
+        .Discover { value } => {
+            let origin = match try client.server_address(value) {
+                .Ok(o) => o
+                .Err(e) => return .Failed(LocalReply { status: 400, body: "{\"message\":${wire.quote(e.message)}}" })
+            }
+            let r = api_fetch_pinned(origin, "GET", "/server", "", "", "", 8000u64)
+            if r.status < 200 || r.status >= 300 { return .Failed(r) }
+            .Discovered(LoginServer { origin, identity: r.body })
+        }
+        .Activate { account, token, pin, outbox } => {
+            let candidates: Vec<str> = [account.origin.clone()]
+            for rt in account.routes {
+                if !candidates.contains(rt.origin) { candidates.push(rt.origin.clone()) }
+            }
+            let last_err = LocalReply { status: 0, body: r#"{"message":"Cannot reach the server."}"# }
+            for origin in candidates {
+                let srv = api_fetch_pinned(origin, "GET", "/server", "", "", pin, 6000u64)
+                if srv.status < 200 || srv.status >= 300 { last_err = srv; continue }
+                if wire.text(srv.body, "serverId") != account.serverId { continue }
+                let me = api_fetch_pinned(origin, "GET", "/auth/me", "", token, pin, 6000u64)
+                if me.status < 200 || me.status >= 300 {
+                    if me.status == 401 || me.status == 403 { return .Failed(me) }
+                    last_err = me
+                    continue
+                }
+                if wire.text(me.body, "id") != account.userId {
+                    return .Failed(LocalReply { status: 401, body: r#"{"message":"Sign in again to reconnect."}"# })
+                }
+                let sent = send_outbox(outbox.view_of(), origin, token, pin)
+                let conn = ActiveConnection {
+                    id: account.connectionId.clone()
+                    origin: origin.clone()
+                    certificate: match account.tls { .Some(t) => t.certificate.clone(), .None => "" }
+                    token, identity: srv.body, user: me.body
+                }
+                return .Activated { account, conn, sent }
+            }
+            .Failed(last_err)
+        }
+        .Login { server, endpoint, body } => {
+            let r = api_fetch_pinned(server.origin, "POST", endpoint, body, "", "", 12000u64)
+            if r.status < 200 || r.status >= 300 { return .Failed(r) }
+            let token = wire.text(r.body, "accessToken")
+            let me = api_fetch_pinned(server.origin, "GET", "/auth/me", "", token, "", 8000u64)
+            if me.status < 200 || me.status >= 300 { return .Failed(me) }
+            .LoggedIn { server, credentials: r.body, user: me.body }
+        }
+    }
+}
+
+// Commit a session only after its request is still current on the UI thread.
+priv fn accept_connection(mut p: Profile, mut active: ActiveConnection, move result: ConnectionResult) -> LocalReply
+    needs { db.Native, std.sys.Clock, std.sys.Fs } {
+    match move result {
+        .Failed(r) => return r,
+        .Discovered(server) => {
+            let body = "{\"origin\":${wire.quote(server.origin)},\"identity\":${server.identity}}"
+            active.login_server = .Some(server)
+            return LocalReply { status: 200, body }
+        }
+        .Activated { account, conn, sent } => {
+            let registry = p.registry.clone()
+            account.origin = conn.origin.clone()
+            let display = wire.text(conn.identity, "displayName")
+            if !display.is_empty() { account.serverName = display }
+            registry.put(account)
+            registry.activeConnectionId = .Some(conn.id.clone())
+            let _ = p.save_accounts(registry)
+            if !sent.is_empty() {
+                let outbox = wire.elements(wire.field(p.downloads_json, "outbox"))
+                outbox.retain(|entry| !sent.contains(entry))
+                let next = wire.overlay(p.downloads_json, "{\"outbox\":[${std.text.join(outbox,",")}]}")
+                let _ = p.save_downloads(next)
+            }
+            active = move conn
+        }
+        .LoggedIn { server, credentials, user } => {
+            let failure = LocalReply { status: 507, body: r#"{"message":"Lumen could not save the connection."}"# }
+            let cid = db.uuid() ?? { return failure }
+            let registry = p.registry.clone()
+            let account = client.Account {
+                connectionId: cid.clone()
+                serverId: wire.text(server.identity, "serverId")
+                serverName: wire.text(server.identity, "displayName")
+                origin: server.origin.clone()
+                credentialOrigin: server.origin.clone()
+                username: wire.text(user, "username")
+                userId: wire.text(user, "id")
+                role: wire.text(user, "role")
+                lastConnectedAtMs: .Some(std.sys.Clock.wall().ns / 1000000)
+            }
+            if !account.offer(server.origin, true) { return failure }
+            registry.put(account)
+            registry.activeConnectionId = .Some(cid.clone())
+            if !p.write_vault(cid, .Some(credentials.clone())) { return failure }
+            if !p.save_accounts(registry) {
+                let _ = p.write_vault(cid, .None)
+                return failure
+            }
+            active = ActiveConnection {
+                id: cid, token: wire.text(credentials, "accessToken"), user,
+                origin: server.origin, identity: server.identity
+            }
+        }
+    }
+    LocalReply {
+        status: 200
+        body: "{\"connectionId\":${wire.quote(active.id)},\"origin\":${wire.quote(active.origin)},\"identity\":${active.identity},\"user\":${active.user},\"offline\":false}"
+    }
+}
+
+priv fn remove_account(mut p: Profile, id: str) -> LocalReply needs { std.sys.Fs } {
+    if p.registry.lookup(id) is .None { return LocalReply { status: 200, body: p.registry.summary(false) } }
+    let next = p.registry.clone()
+    next.accounts.retain(|account| account.connectionId != id)
+    if next.activeConnectionId == .Some(id.clone()) { next.activeConnectionId = .None }
+    let saved = p.save_accounts(next)
+    let cleared = p.write_vault(id, .None)
+    let cleaned = p.forget_downloads(id)
+    let body = p.registry.summary(false)
+    if !saved || !cleared || !cleaned {
+        body = wire.extend(body, r#""cleanupError":"Couldn’t remove all local account data. Check your desktop profile permissions.""#)
+    }
+    LocalReply { status: 200, body }
 }
 
 pub fn handle_local_request(
@@ -89,6 +269,9 @@ pub fn handle_local_request(
     path: str,
     body: str,
 ) -> LocalReply needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net } {
+    if connection_job(p, conn, method, path, body) is .Some(job) {
+        return accept_connection(mut p, mut conn, connect_server(move job))
+    }
     match "$method $path" {
         "GET /local/accounts" => {
             let summary = p.registry.summary(false)
@@ -101,77 +284,6 @@ pub fn handle_local_request(
             LocalReply { status: 200, body: summary }
         }
         "GET /local/discover-lan" => LocalReply { status: 200, body: discover_lan_servers() },
-        "POST /local/discover" => {
-            let raw_origin = wire.text(body, "origin")
-            let normalized = match try client.server_address(raw_origin) {
-                .Ok(o) => o
-                .Err(e) => return LocalReply { status: 400, body: "{\"message\":${wire.quote(e.message)}}" }
-            }
-            let r = api_fetch(normalized.clone(), "GET", "/server", "", "", "", 8000u64)
-            if r.status < 200 || r.status >= 300 { return r }
-            conn.origin = normalized.clone()
-            conn.identity = r.body.clone()
-            LocalReply { status: 200, body: "{\"origin\":${wire.quote(normalized)},\"identity\":${r.body}}" }
-        }
-        "POST /local/activate" => {
-            let cid = wire.text(body, "connectionId")
-            let .Some(acct) = p.registry.lookup(cid) else {
-                return LocalReply { status: 404, body: "{\"message\":\"No such account.\"}" }
-            }
-            let vault = p.read_vault(cid)
-            let token = wire.text(vault, "accessToken")
-            if token.is_empty() {
-                return LocalReply { status: 401, body: "{\"message\":\"Sign in again to reconnect.\"}" }
-            }
-            let cert = match acct.tls { .Some(t) => t.certificate.clone(), .None => "" }
-
-            // Try primary origin first, then fall back across all saved routes
-            let candidates: Vec<str> = [acct.origin.clone()]
-            for rt in acct.routes {
-                if !candidates.contains(rt.origin) { candidates.push(rt.origin.clone()) }
-            }
-            let chosen_origin = ""
-            let srv_body = ""
-            let me_body = ""
-            let last_err = LocalReply { status: 0, body: "{\"message\":\"Cannot reach the server.\"}" }
-            for orig in candidates {
-                let srv = api_fetch(orig, "GET", "/server", "", "", cert, 6000u64)
-                if srv.status < 200 || srv.status >= 300 { last_err = srv; continue }
-                let me = api_fetch(orig, "GET", "/auth/me", "", token, cert, 6000u64)
-                if me.status < 200 || me.status >= 300 {
-                    if me.status == 401 || me.status == 403 { return me }
-                    last_err = me
-                    continue
-                }
-                chosen_origin = orig.clone()
-                srv_body = srv.body
-                me_body = me.body
-                break
-            }
-            if chosen_origin.is_empty() { return last_err }
-
-            conn = ActiveConnection {
-                id: cid.clone()
-                origin: chosen_origin.clone()
-                token
-                certificate: cert
-                identity: srv_body.clone()
-                user: me_body.clone()
-                offline: false
-            }
-            let next_reg = p.registry.clone()
-            let updated_acct = acct.clone()
-            updated_acct.origin = chosen_origin.clone()
-            updated_acct.serverName = { let n = wire.text(srv_body, "displayName"); if n.is_empty() { updated_acct.serverName } else { n } }
-            next_reg.put(updated_acct)
-            next_reg.activeConnectionId = .Some(cid.clone())
-            let _ = p.save_accounts(next_reg)
-            flush_offline_outbox(mut p, conn)
-            LocalReply {
-                status: 200
-                body: "{\"connectionId\":${wire.quote(cid)},\"origin\":${wire.quote(chosen_origin)},\"identity\":$srv_body,\"user\":$me_body,\"offline\":false}"
-            }
-        }
         "POST /local/open-downloads" => {
             let cid = wire.text(body, "connectionId")
             let .Some(acct) = p.registry.lookup(cid) else {
@@ -189,70 +301,18 @@ pub fn handle_local_request(
                 body: "{\"connectionId\":${wire.quote(cid)},\"origin\":${wire.quote(acct.origin)},\"identity\":${conn.identity},\"user\":${conn.user},\"offline\":true}"
             }
         }
-        "POST /local/login" | "POST /local/register" => {
-            if conn.origin.is_empty() { return LocalReply { status: 400, body: "{\"message\":\"Select a server first.\"}" } }
-            let username = wire.text(body, "username")
-            let server_id = wire.text(conn.identity, "serverId")
-            let dev_id = try { device_id_for(p.installation_id, server_id.clone(), username.clone())? } catch { wire.Error { .. } => p.installation_id.clone() }
-            let enriched = wire.extend(body, "\"deviceId\":${wire.quote(dev_id)},\"deviceName\":\"Lumen Desktop\",\"platform\":\"desktop\",\"platformDeviceId\":${wire.quote(p.installation_id)}")
-            let ep = if path == "/local/register" { "/auth/register" } else { "/auth/login" }
-            let r = api_fetch(conn.origin.clone(), "POST", ep, enriched, "", conn.certificate.clone(), 12000u64)
-            if r.status < 200 || r.status >= 300 { return r }
-            let token = wire.text(r.body, "accessToken")
-            let me = api_fetch(conn.origin.clone(), "GET", "/auth/me", "", token.clone(), conn.certificate.clone(), 8000u64)
-            if me.status < 200 || me.status >= 300 { return me }
-            let cid = try { db.uuid()? } catch { wire.Error { .. } => "00000000-0000-4000-8000-000000000001" }
-            let acct = client.Account {
-                connectionId: cid.clone()
-                serverId: server_id
-                serverName: wire.text(conn.identity, "displayName")
-                origin: conn.origin.clone()
-                credentialOrigin: conn.origin.clone()
-                routes: [client.SavedRoute { origin: conn.origin.clone(), scope: "remote", source: "manual" }]
-                username: wire.text(me.body, "username")
-                userId: wire.text(me.body, "id")
-                role: wire.text(me.body, "role")
-                lastConnectedAtMs: .Some((std.sys.Clock.now() / 1000000u64).to_i64())
-            }
-            let next_reg = p.registry.clone()
-            next_reg.put(acct)
-            next_reg.activeConnectionId = .Some(cid.clone())
-            if !p.write_vault(cid.clone(), .Some(r.body.clone())) || !p.save_accounts(next_reg) {
-                return LocalReply { status: 507, body: "{\"message\":\"Lumen could not save the connection.\"}" }
-            }
-            conn.id = cid.clone()
-            conn.token = token
-            conn.user = me.body.clone()
-            conn.offline = false
-            LocalReply {
-                status: 200
-                body: "{\"connectionId\":${wire.quote(cid)},\"origin\":${wire.quote(conn.origin)},\"identity\":${conn.identity},\"user\":${me.body},\"offline\":false}"
-            }
-        }
         "POST /local/logout" => {
-            if !conn.id.is_empty() {
-                if !conn.token.is_empty() && !conn.origin.is_empty() {
-                    let _ = api_fetch(conn.origin.clone(), "POST", "/auth/logout", "{}", conn.token.clone(), conn.certificate.clone(), 4000u64)
-                }
-                let _ = p.write_vault(conn.id.clone(), .None)
-                let next_reg = p.registry.clone()
-                next_reg.accounts.retain(|a| a.connectionId != conn.id)
-                if next_reg.activeConnectionId == .Some(conn.id.clone()) {
-                    next_reg.activeConnectionId = .None
-                }
-                let _ = p.save_accounts(next_reg)
+            if !conn.token.is_empty() && !conn.origin.is_empty() {
+                let _ = api_fetch(conn.origin.clone(), "POST", "/auth/logout", "{}", conn.token.clone(), conn.certificate.clone(), 4000u64)
             }
+            let result = remove_account(mut p, conn.id)
             conn = ActiveConnection {}
-            LocalReply { status: 200, body: p.registry.summary(false) }
+            result
         }
         "DELETE /local/account" => {
             let cid = wire.text(body, "connectionId")
-            let _ = p.write_vault(cid.clone(), .None)
-            let next_reg = p.registry.clone()
-            next_reg.accounts.retain(|a| a.connectionId != cid)
-            if next_reg.activeConnectionId == .Some(cid) { next_reg.activeConnectionId = .None }
-            let _ = p.save_accounts(next_reg)
-            LocalReply { status: 200, body: p.registry.summary(false) }
+            if conn.id == cid { conn = ActiveConnection {} }
+            remove_account(mut p, cid)
         }
         "POST /local/routes" | "DELETE /local/routes" => {
             let cid = wire.text(body, "connectionId")

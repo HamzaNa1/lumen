@@ -3,13 +3,22 @@ namespace desktop
 pub struct BridgeState {
     ctx: u64 = 0u64
     port: i32 = 0
-    secret: str = ""
-    upstream_url: str = ""
-    upstream_pin: str = ""
-    local_file: str = ""
+}
+
+// MPV reads a single video lane. Auto can choose another rendition at each
+// segment boundary without reopening the movie or reloading the audio.
+@derive(Copy)
+pub struct AdaptiveTrack {
+    level: wire.Quality = wire.Quality { height: 0, kbps: 0 }
+    source_height: i64 = 0
+    sound: bool = false
+    automatic: bool = false
+    playhead: i64 = 0
+    speed: client.Throughput = client.Throughput {}
 }
 
 priv struct BridgeTarget {
+    adaptive: AdaptiveTrack = AdaptiveTrack {}
     secret: str = ""
     upstream_url: str = ""
     upstream_pin: str = ""
@@ -38,6 +47,67 @@ priv fn cap_bridge_range(range: str) -> str {
     trimmed
 }
 
+pub fn BridgeState.position(b: BridgeState, box: u64, seconds: f64) needs { net.Http } {
+    if box == 0u64 || b.ctx == 0u64 { return }
+    net.Http.lock(b.ctx)
+    let target = std.hot.box_take<BridgeTarget>(box)
+    target.adaptive.playhead = client.media_clock(seconds)
+    std.hot.box_put<BridgeTarget>(box, move target)
+    net.Http.unlock(b.ctx)
+}
+
+priv fn video_sample(ctx: u64, data: u64, secret: str, index: i64, size: i64, started: i64) needs { net.Http, std.sys.Clock } {
+    let now = (std.sys.Clock.now() / 1000000u64).to_i64()
+    net.Http.lock(ctx)
+    let target = std.hot.box_take<BridgeTarget>(data)
+    if target.secret == secret {
+        let t = target.adaptive
+        t.speed.sample(size, (now - started).to_f64(), wire.PIECE_MS.to_f64() / 1000.0, now)
+        let ahead = (index + 1) * wire.PIECE_MS - t.playhead
+        let levels = wire.qualities(t.source_height, 0, t.sound)
+        let choice = client.adaptive_decision(levels, t.level.height, t.speed, ahead, now)
+        for level in levels { if level.height == choice.height { t.level = level } }
+        target.adaptive = t
+    }
+    std.hot.box_put<BridgeTarget>(data, move target)
+    net.Http.unlock(ctx)
+}
+
+priv fn adaptive_reply(req: net.Request, data: u64, ctx: u64, secret: str, url: str, pin: str, t: AdaptiveTrack) -> net.Response needs {
+    net.Http, std.sys.Clock
+} fails { wire.Error } {
+    let path = req.path.strip_prefix("/$secret/") ?? { fail wire.missing() }
+    let mime = "application/vnd.apple.mpegurl"
+    if path == "master.m3u8" {
+        let rate = t.level.kbps + if t.sound { wire.AUDIO_KBPS } else { 0 }
+        return net.Response { mime, body: client.single_master(rate, t.sound) }
+    }
+    let lane = if path.starts_with("video") { "video" } else if t.sound { "audio" } else { fail wire.missing() }
+    let rendition = if lane == "video" { t.level.id() } else { "audio" }
+    let parts = url.split_once("?") ?? { fail wire.missing() }
+    if path == "$lane.m3u8" {
+        let playlist = net.fetch(net.Fetch {
+            url: "${parts.before}/$rendition.m3u8?${parts.after}", pin: pin.clone(), limit: 16777216u64
+        })?
+        if playlist.status != 200 { return net.Response { status: playlist.status } }
+        // Never forward server-supplied URIs to the local player.
+        let schedule = client.presentation(playlist.bytes.to_str() ?? "")?
+        return net.Response { mime, body: schedule.playlist(lane) }
+    }
+    let part = path.strip_prefix("$lane/") ?? { fail wire.missing() }
+    let digits = part.strip_suffix(".ts") ?? { fail wire.missing() }
+    let index = std.num.parse_i64(digits) ?? { fail wire.missing() }
+    if index < 0 || index >= 151200 || "$index.ts" != part { fail wire.missing() }
+    let started = (std.sys.Clock.now() / 1000000u64).to_i64()
+    let reply = net.fetch(net.Fetch {
+        url: "${parts.before}/$rendition/$index.ts?${parts.after}", pin: pin.clone(), timeout: 35000u64, limit: 16777216u64
+    })?
+    if reply.status == 200 && lane == "video" && t.automatic {
+        video_sample(ctx, data, secret, index, reply.bytes.len().to_i64(), started)
+    }
+    net.Response { status: reply.status, mime: "video/mp2t", bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
+}
+
 @c_fn("lumen_bridge_handler")
 pub fn bridge_handler(conn: u64, data: u64) -> i32 {
     provide { net.Http, std.sys.Host, std.Unsafe } {
@@ -45,6 +115,7 @@ pub fn bridge_handler(conn: u64, data: u64) -> i32 {
         let ctx = net.Http.context(conn)
         net.Http.lock(ctx)
         let target = std.hot.box_take<BridgeTarget>(data)
+        let adaptive = target.adaptive
         let secret = target.secret.clone()
         let up_url = target.upstream_url.clone()
         let up_pin = target.upstream_pin.clone()
@@ -60,6 +131,14 @@ pub fn bridge_handler(conn: u64, data: u64) -> i32 {
         if !req.path.starts_with(expected_prefix) {
             return (net.Response { status: 403, body: "Forbidden" }).send(req)
         }
+        if req.method != "HEAD" && req.method != "GET" {
+            return (net.Response { status: 405 }).send(req)
+        }
+        if adaptive.level.height > 0 {
+            let response = adaptive_reply(req, data, ctx, secret, up_url, up_pin, adaptive) ?? { return (net.Response { status: 502 }).send(req) }
+            return response.send(req)
+        }
+        if req.path != "${expected_prefix}file" { return (net.Response { status: 404 }).send(req) }
         if !local_f.is_empty() && host.file(local_f) {
             let resp = net.Response { status: 200 }
             let served = match try net.file(req, local_f, move resp, -1, -1) {
@@ -73,19 +152,16 @@ pub fn bridge_handler(conn: u64, data: u64) -> i32 {
         }
         let headers: Vec<str> = []
         let range = req.header(c"range")
-        let is_transcode = up_url.contains("transcode=1")
         if !range.is_empty() {
-            let eff_range = if req.method == "GET" && !is_transcode { cap_bridge_range(range) } else { range }
+            let eff_range = if req.method == "GET" { cap_bridge_range(range) } else { range }
             headers.push("Range: $eff_range")
         }
-        let limit = if is_transcode { 67108864u64 } else { 8388608u64 }
         let reply = match try net.fetch(net.Fetch {
             url: up_url
             method: req.method.clone()
             headers
             timeout: 30000u64
             connect_timeout: 5000u64
-            limit
             pin: up_pin
         }) {
             .Ok(r) => r
@@ -126,22 +202,20 @@ pub fn open_bridge() -> (BridgeState, u64) needs { net.Http, BridgeC } {
     }
 }
 
-pub fn set_bridge_stream(mut b: BridgeState, box: u64, upstream_url: str, upstream_pin: str, local_file: str) -> str needs { net.Http, db.Native } {
-    if b.port <= 0 || box == 0u64 || b.ctx == 0u64 { return upstream_url.clone() }
-    let secret = try { db.token()? } catch { wire.Error { .. } => "lumen-stream" }
-    b.secret = secret.clone()
-    b.upstream_url = upstream_url.clone()
-    b.upstream_pin = upstream_pin.clone()
-    b.local_file = local_file.clone()
+pub fn set_bridge_stream(b: BridgeState, box: u64, upstream_url: str, upstream_pin: str, local_file: str, adaptive: AdaptiveTrack) -> str needs { net.Http, db.Native } {
+    if b.port <= 0 || box == 0u64 || b.ctx == 0u64 { return "" }
+    let secret = db.token() ?? { return "" }
     net.Http.lock(b.ctx)
     let target = std.hot.box_take<BridgeTarget>(box)
     target.secret = secret.clone()
     target.upstream_url = upstream_url.clone()
     target.upstream_pin = upstream_pin.clone()
     target.local_file = local_file.clone()
+    target.adaptive = adaptive
     std.hot.box_put<BridgeTarget>(box, move target)
     net.Http.unlock(b.ctx)
-    "http://127.0.0.1:${b.port}/$secret/file"
+    let file = if adaptive.level.height > 0 { "master.m3u8" } else { "file" }
+    "http://127.0.0.1:${b.port}/$secret/$file"
 }
 
 pub fn close_bridge(mut b: BridgeState, box: u64) needs { net.Http } {
@@ -150,201 +224,29 @@ pub fn close_bridge(mut b: BridgeState, box: u64) needs { net.Http } {
     b.port = 0
 }
 
-pub fn download_file_path(p: Profile, did: str) -> str {
-    std.path.join(p.path("downloads/files"), "$did.bin")
-}
-
-pub fn find_downloaded_file(p: Profile, item_id: str) -> str needs { std.sys.Fs } {
-    for entry in wire.elements(wire.field(p.downloads_json, "downloads")) {
-        if wire.text(entry, "itemId") == item_id && wire.text(entry, "status") == "completed" {
-            let did = wire.text(entry, "id")
-            let path = download_file_path(p, did)
-            if host.file(path) { return path }
-        }
-    }
-    ""
-}
-
-priv fn sum_dir_bytes(dir: str) -> i64 needs { std.sys.Fs } {
-    let entries = match try std.sys.Fs.list(dir) {
-        .Ok(es) => es
-        .Err(_) => return 0
-    }
-    let total = 0
-    for e in entries {
-        let p = std.path.join(dir, e.name)
-        if (try std.sys.Fs.read(p)) is .Ok(b) {
-            total += b.len().to_i64()
-        }
-    }
-    total
-}
-
-priv fn fetch_download_to_disk(
-    p: Profile,
-    conn: ActiveConnection,
-    did: str,
-    stream_path: str,
-    grant_token: str,
-) -> (bool, i64, str) needs { net.Http, db.Native, std.sys.Fs } {
-    if stream_path.is_empty() || grant_token.is_empty() || conn.origin.is_empty() {
-        return (false, 0, "Missing download stream information.")
-    }
-    let url = "${conn.origin}$stream_path?grant=${wire.component(grant_token)}"
-    let pin = if url.starts_with("https://") { pin_for(conn.certificate) } else { "" }
-    let reply = match try net.fetch(net.Fetch {
-        url
-        method: "GET"
-        timeout: 60000u64
-        connect_timeout: 5000u64
-        limit: 536870912u64
-        pin
-    }) {
-        .Ok(r) => r
-        .Err(_) => return (false, 0, "Network error while downloading.")
-    }
-    if reply.status < 200 || reply.status >= 300 {
-        return (false, 0, "Server returned HTTP ${reply.status}.")
-    }
-    let bytes = std.bytes.Bytes.into_vec(move reply.bytes)
-    let len = bytes.len().to_i64()
-    let dest = download_file_path(p, did)
-    let _ = try std.sys.Fs.make_dir_all(p.path("downloads/files"))
-    match try std.sys.Fs.write_atomic(dest, bytes.view_of()) {
-        .Ok(_) => (true, len, "")
-        .Err(_) => (false, 0, "Could not write download file to disk.")
-    }
-}
-
-priv fn revoke_download_grant(conn: ActiveConnection, entry: str) needs { net.Http, db.Native } {
-    let gid = wire.text(entry, "grantId")
-    if gid.is_empty() || conn.origin.is_empty() || conn.token.is_empty() { return }
-    let _ = api_fetch(conn.origin, "DELETE", "/downloads/grants/$gid", "", conn.token, conn.certificate, 4000u64)
-}
-
-pub fn handle_downloads_command(
-    mut p: Profile,
-    conn: ActiveConnection,
-    action: str,
-    payload: str,
-) -> str needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock } {
-    let state = p.downloads_json.clone()
-    if state.is_empty() { state = default_downloads_json() }
-    match action {
-        "state" => {}
-        "updateSettings" => {
-            if wire.valid_json(payload) {
-                state = wire.overlay(state, "{\"settings\":$payload}")
-                let _ = p.save_downloads(state.clone())
-            }
-        }
-        "showRule" => {
-            let sid = wire.text(payload, "showId")
-            let shows = wire.elements(wire.field(state, "shows"))
-            let next_shows: Vec<str> = []
-            for sh in shows {
-                if wire.text(sh, "showId") != sid { next_shows.push(sh.clone()) }
-            }
-            if wire.field(payload, "episodes") != "null" {
-                next_shows.push(payload.clone())
-            }
-            state = wire.overlay(state, "{\"shows\":[${std.text.join(next_shows,",")}]}")
-            let _ = p.save_downloads(state.clone())
-        }
-        "clearCache" => {
-            let cache_dir = p.path("cache")
-            if (try std.sys.Fs.list(cache_dir)) is .Ok(entries) {
-                for e in entries {
-                    let _ = try host.remove_file(std.path.join(cache_dir, e.name))
-                }
-            }
-        }
-        "add" => {
-            if !conn.origin.is_empty() && !conn.token.is_empty() {
-                for raw_id in wire.elements(wire.field(payload, "itemIds")) {
-                    let iid = (raw_id.strip_prefix("\"") ?? raw_id.clone()).strip_suffix("\"") ?? raw_id.clone()
-                    if iid.is_empty() { continue }
-                    let r = api_fetch(conn.origin, "POST", "/downloads/grants", "{\"itemId\":${wire.quote(iid)}}", conn.token, conn.certificate, 10000u64)
-                    if r.status >= 200 && r.status < 300 {
-                        let did = try { db.uuid()? } catch { wire.Error { .. } => iid.clone() }
-                        let item_r = api_fetch(conn.origin, "GET", "/items/$iid", "", conn.token, conn.certificate, 8000u64)
-                        let item_json = if item_r.status == 200 { item_r.body } else { "{\"id\":${wire.quote(iid)},\"title\":\"Download\"}" }
-                        let now = (std.sys.Clock.now() / 1000000u64).to_i64()
-                        let grant_id = wire.text(r.body, "grantId")
-                        let grant_token = wire.text(r.body, "grantToken")
-                        let stream_path = wire.text(r.body, "streamPath")
-                        let expected_size = wire.integer(r.body, "sizeBytes")
-                        let (ok_dl, got_bytes, err_reason) = fetch_download_to_disk(p, conn, did.clone(), stream_path.clone(), grant_token.clone())
-                        let final_status = if ok_dl { "completed" } else { "failed" }
-                        let final_size = if expected_size > 0 { expected_size } else { got_bytes }
-                        let reason_json = if err_reason.is_empty() { "null" } else { wire.quote(err_reason) }
-                        let entry = """
-                        {"id":${wire.quote(did)},"grantId":${wire.quote(grant_id)},"grantToken":${wire.quote(grant_token)},"streamPath":${wire.quote(stream_path)},"connectionId":${wire.quote(conn.id)},"serverId":${wire.quote(wire.text(conn.identity, "serverId"))},"itemId":${wire.quote(iid)},"item":$item_json,"status":${wire.quote(final_status)},"reason":$reason_json,"keep":false,"createdAtMs":$now,"downloadedBytes":$got_bytes,"sizeBytes":$final_size}
-                        """
-                        let list = wire.elements(wire.field(state, "downloads"))
-                        list.push(entry)
-                        state = wire.overlay(state, "{\"downloads\":[${std.text.join(list,",")}]}")
-                        let _ = p.save_downloads(state.clone())
-                    }
-                }
-            }
-        }
-        "pause" | "resume" | "remove" | "keep" => {
-            let target_id = wire.text(payload, "id")
-            let next_list: Vec<str> = []
-            for entry in wire.elements(wire.field(state, "downloads")) {
-                if wire.text(entry, "id") != target_id {
-                    next_list.push(entry.clone())
-                    continue
-                }
-                if action == "remove" {
-                    revoke_download_grant(conn, entry)
-                    let f = download_file_path(p, target_id)
-                    if host.exists(f) { let _ = try host.remove_file(f) }
-                    continue
-                }
-                if action == "pause" {
-                    next_list.push(wire.overlay(entry, "{\"status\":\"paused\",\"pausedByUser\":true}"))
-                } else if action == "resume" {
-                    let (ok_dl, got_bytes, err_reason) = fetch_download_to_disk(p, conn, target_id, wire.text(entry, "streamPath"), wire.text(entry, "grantToken"))
-                    let st = if ok_dl { "completed" } else { "failed" }
-                    let rj = if err_reason.is_empty() { "null" } else { wire.quote(err_reason) }
-                    next_list.push(wire.overlay(entry, "{\"status\":${wire.quote(st)},\"reason\":$rj,\"downloadedBytes\":$got_bytes,\"pausedByUser\":false}"))
-                } else if action == "keep" {
-                    next_list.push(wire.overlay(entry, "{\"keep\":${wire.flag(payload, "keep")}}"))
-                }
-            }
-            state = wire.overlay(state, "{\"downloads\":[${std.text.join(next_list,",")}]}")
-            let _ = p.save_downloads(state.clone())
-        }
-        "removeAll" => {
-            let watched_only = wire.flag(payload, "watchedOnly")
-            let next_list: Vec<str> = []
-            for entry in wire.elements(wire.field(state, "downloads")) {
-                let keep_it = watched_only && (wire.field(entry, "watchedAtMs") == "null" || wire.flag(entry, "keep"))
-                if keep_it {
-                    next_list.push(entry.clone())
-                } else {
-                    revoke_download_grant(conn, entry)
-                    let f = download_file_path(p, wire.text(entry, "id"))
-                    if host.exists(f) { let _ = try host.remove_file(f) }
-                }
-            }
-            state = wire.overlay(state, "{\"downloads\":[${std.text.join(next_list,",")}]}")
-            let _ = p.save_downloads(state.clone())
-        }
-        _ => {}
-    }
-    let dl_bytes = sum_dir_bytes(p.path("downloads/files"))
-    let cache_bytes = sum_dir_bytes(p.path("cache"))
-    let storage = "{\"downloadsBytes\":$dl_bytes,\"cacheBytes\":$cache_bytes,\"freeBytes\":10737418240,\"totalBytes\":107374182400}"
-    wire.overlay(state, "{\"storage\":$storage}")
-}
-
 test "desktop.cap_bridge_range" {
     assert cap_bridge_range("bytes=0-") == "bytes=0-2097151"
     assert cap_bridge_range("bytes=1048576-") == "bytes=1048576-3145727"
     assert cap_bridge_range("bytes=0-65535") == "bytes=0-65535"
     assert cap_bridge_range("bytes=0-104857599") == "bytes=0-2097151"
     assert cap_bridge_range("bytes=-4096") == "bytes=-4096"
+}
+
+test "storage is unavailable for a missing volume and uses the saved threshold on disk" {
+    provide { net.Http, db.Native, std.sys.Host, std.Unsafe } {
+        let p = Profile { dir: "missing/profile/path" }
+        let missing = Transfers {}.snapshot(p)
+        assert wire.field(missing, "storage") == "null"
+        let defaults = wire.field(default_downloads_json(), "settings")
+        assert wire.text(defaults, "streamingCache") == "none"
+        assert wire.text(defaults, "deleteWatchedAfter") == "1d"
+        p.dir = "."
+        p.downloads_json = r#"{"settings":{"minimumFreeSpacePercent":25}}"#
+        let data = Transfers {}.snapshot(p)
+        let storage = wire.field(data, "storage")
+        let total = wire.integer(storage, "totalBytes")
+        let free = wire.integer(storage, "freeBytes")
+        assert total > 0 && free >= 0 && free <= total
+        assert wire.integer(storage, "minimumFreeBytes") == (total + 3) / 4
+    }
 }
