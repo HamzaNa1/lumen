@@ -1,0 +1,32 @@
+namespace player
+
+test "DTS Core reconstructs the filter delay and keeps a gapless sample clock across rounded timestamps" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("tests/fixtures/surround-dca.mkv")?
+        let movie = index(bytes)?
+        let t = movie.tracks[1]
+        assert t.codec == "dtsc" && t.samples.len() == 2813
+        for i in 0u64..t.samples.len() {
+            assert time_sample(t.samples[i].pts,48000) == 512*i.to_i64()
+        }
+        let d = Dts.new()
+        let frames = [256u64,513,1535,10240]
+        let main = [0i64,261,3421,4356]
+        let lfe = [8i64,1485,-1488,1501]
+        for i in 0u64..21 {
+            let s = t.samples[i]
+            let packet = bytes[s.offset..s.offset+s.size.to_u64()]
+            let result = d.decode(packet)?
+            assert result.channels == 6 && result.frames() == 512 && result.rate == 48000
+            for n in 0u64..frames.len() {
+                if frames[n]/512 != i { continue }
+                for ch in 0u64..6 {
+                    let actual = (result.samples[6*(frames[n]%512)+ch]*32768.0).round().to_i64()
+                    let expected = if ch == 3 { lfe[n] } else { main[n] }
+                    assert (actual-expected).abs() <= 1
+                }
+            }
+            if i == 0 { assert (try d.decode(packet[..packet.len()-1])) is .Err(.Truncated) }
+        }
+    }
+}

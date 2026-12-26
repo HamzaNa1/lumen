@@ -1,0 +1,186 @@
+namespace player
+
+priv const DTS_FREQ: [u64;16] = [0,8000,16000,32000,0,0,11025,22050,44100,0,0,12000,24000,48000,0,0]
+priv const DTS_LAYOUT: [u64;10] = [1,2,2,2,2,3,3,4,4,5]
+priv const DTS_QBASE: [u64;11] = [0,0,1,4,7,10,13,20,27,34,41]
+priv const DTS_LEVELS: [i64;8] = [0,3,5,7,9,13,17,25]
+priv const DTS_BLOCK: [i64;8] = [0,7,10,12,13,15,17,19]
+
+priv struct DtsChannel {
+    bands: u64 = 0
+    transition: u64 = 0
+    scale: u64 = 0
+    allocation: u64 = 0
+    huff: [bool;11] = [false;11]
+    book: [u64;11] = [0;11]
+    adjust: [f64;11] = [1.0;11]
+    width: [u64;32] = [0;32]
+    split: [u64;32] = [0;32]
+    before: [f64;32] = [0.0;32]
+    after: [f64;32] = [0.0;32]
+    x: [f64;256] = [0.0;256]
+}
+
+priv struct DtsFrame {
+    ch: Vec<DtsChannel> = []
+    rate: u64
+    size: u64
+    samples: u64
+    mode: u64
+    lfe: u64
+    subframes: u64
+    crc: bool
+    dynamic: bool
+    sync: bool
+    perfect: bool
+    lossless: bool
+    front_sum: bool
+    back_sum: bool
+}
+
+priv fn dts_header(mut b: Bits) -> DtsFrame fails { Error } {
+    if bits(mut b,32)? != 0x7ffe8001 { fail .Unsupported }
+    let normal = flag(mut b)?
+    let last = bits(mut b,5)?.to_u64()+1
+    let crc = flag(mut b)?
+    let blocks = bits(mut b,7)?.to_u64()+1
+    let size = bits(mut b,14)?.to_u64()+1
+    let mode = bits(mut b,6)?.to_u64()
+    let rate = DTS_FREQ[bits(mut b,4)?.to_u64()]
+    let lossless = bits(mut b,5)? == 31
+    if mode >= DTS_LAYOUT.len() || rate == 0 { fail .Unsupported }
+    if size < 96 || blocks < 6 || (normal && last != 32) { fail .Malformed }
+    if size > b.data.len() { fail .Truncated }
+    b.pos += 1
+    let dynamic = flag(mut b)?
+    b.pos += 7
+    let sync = flag(mut b)?
+    let lfe = bits(mut b,2)?.to_u64()
+    if lfe == 3 { fail .Malformed }
+    b.pos += 1
+    if crc { b.pos += 16 }
+    let perfect = flag(mut b)?
+    b.pos += 9
+    let front_sum = flag(mut b)?
+    let back_sum = flag(mut b)?
+    b.pos += 4
+    let subframes = bits(mut b,4)?.to_u64()+1
+    let channels = bits(mut b,3)?.to_u64()+1
+    if channels != DTS_LAYOUT[mode] { fail .Unsupported }
+    let f = DtsFrame {
+        rate, size, mode, lfe, subframes, crc, dynamic, sync, perfect, lossless, front_sum, back_sum,
+        samples: (blocks-1)*32+last
+    }
+    for _ in 0u64..channels {
+        let bands = bits(mut b,5)?.to_u64()+2
+        if bands > 32 { fail .Malformed }
+        f.ch.push(DtsChannel { bands })
+    }
+    for c in f.ch {
+        let high = bits(mut b,5)?.to_u64()+1
+        if high != c.bands { fail .Unsupported }
+    }
+    for _ in 0u64..channels { if bits(mut b,3)? != 0 { fail .Unsupported } }
+    for c in mut f.ch { c.transition = bits(mut b,2)?.to_u64() }
+    for c in mut f.ch {
+        c.scale = bits(mut b,3)?.to_u64()
+        if c.scale == 7 { fail .Malformed }
+    }
+    for c in mut f.ch {
+        c.allocation = bits(mut b,3)?.to_u64()
+        if c.allocation == 7 { fail .Malformed }
+    }
+    for width in 1u64..11 {
+        let n = if width == 1 { 1i64 } else if width <= 5 { 2i64 } else { 3i64 }
+        for c in mut f.ch {
+            let code = bits(mut b,n)?
+            if code < (1i64<<n)-1 {
+                c.huff[width] = true
+                c.book[width] = DTS_QUANT[DTS_QBASE[width]+code.to_u64()]
+            }
+        }
+    }
+    let gains: [f64;4] = [1.0,1.125,1.25,1.4375]
+    for width in 1u64..11 {
+        for c in mut f.ch {
+            if c.huff[width] { c.adjust[width] = gains[bits(mut b,2)?.to_u64()] }
+        }
+    }
+    if crc { b.pos += 16 }
+    f
+}
+
+priv fn dts_value(mut b: Bits, root: u64) -> i64 fails { Error } {
+    prefix_code(mut b,DTS_CODES,root)?-64
+}
+
+priv fn dts_scale(mut b: Bits, code: u64, mut value: i64) -> f64 fails { Error } {
+    if code == 6 { return DTS_RMS7[bits(mut b,7)?.to_u64()].to_f64() }
+    if code == 5 { value = bits(mut b,6)? }
+    else { value += dts_value(mut b,DTS_SCALE[code])? }
+    if value < 0 || value > 63 { fail .Malformed }
+    DTS_RMS6[value.to_u64()].to_f64()
+}
+
+priv fn dts_side(mut b: Bits, mut f: DtsFrame) -> u64 fails { Error } {
+    let count = bits(mut b,2)?.to_u64()+1
+    b.pos += 3
+    for ch in f.ch {
+        if bits(mut b,ch.bands.to_i64())? != 0 { fail .Unsupported }
+    }
+    for ch in mut f.ch {
+        let code = ch.allocation
+        for band in 0u64..ch.bands {
+            let width = if code < 5 { dts_value(mut b,DTS_ALLOCATION[code])? }
+                else { bits(mut b,code.to_i64()-1)? }
+            if width < 0 || width > 26 { fail .Malformed }
+            ch.width[band] = width.to_u64()
+        }
+    }
+    for ch in mut f.ch {
+        for band in 0u64..ch.bands {
+            ch.split[band] = if count > 1 && ch.width[band] > 0 {
+                dts_value(mut b,DTS_TRANSITION[ch.transition])?.to_u64()
+            } else { 0u64 }
+        }
+    }
+    for ch in mut f.ch {
+        let scale = 0i64
+        for band in 0u64..ch.bands {
+            let width = ch.width[band]
+            if width == 0 { continue }
+            let step = if f.lossless { DTS_LOSSLESS[width] } else { DTS_LOSSY[width] }
+            let gain = if width <= 10 { ch.adjust[width] } else { 1.0 }
+            let factor = gain*step.to_f64()/4194304.0
+            ch.before[band] = factor*dts_scale(mut b,ch.scale,mut scale)?
+            if ch.split[band] != 0 { ch.after[band] = factor*dts_scale(mut b,ch.scale,mut scale)? }
+        }
+    }
+    if f.dynamic { b.pos += 8 }
+    if f.crc { b.pos += 16 }
+    count
+}
+
+priv fn dts_subbands(mut b: Bits, mut ch: DtsChannel, group: u64) fails { Error } {
+    ch.x = [0.0;256]
+    for band in 0u64..ch.bands {
+        let width = ch.width[band]
+        if width == 0 { continue }
+        let gain = if ch.split[band] != 0 && group >= ch.split[band] { ch.after[band] } else { ch.before[band] }
+        if width <= 10 && ch.huff[width] {
+            for i in 0u64..8 { ch.x[i*32+band] = dts_value(mut b,ch.book[width])?.to_f64()*gain }
+        } else if width <= 7 {
+            let levels = DTS_LEVELS[width]
+            for j in 0u64..2 {
+                let code = bits(mut b,DTS_BLOCK[width])?
+                for i in 0u64..4 {
+                    ch.x[(4*j+i)*32+band] = (code%levels-levels/2).to_f64()*gain
+                    code /= levels
+                }
+                if code != 0 { fail .Malformed }
+            }
+        } else {
+            for i in 0u64..8 { ch.x[i*32+band] = signed_bits(mut b,width.to_i64()-3)?.to_f64()*gain }
+        }
+    }
+}

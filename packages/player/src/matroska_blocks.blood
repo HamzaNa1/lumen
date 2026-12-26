@@ -57,6 +57,20 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     m.sample_count += sizes.len()
     if m.sample_count > MAX_SAMPLES { fail .Limit }
     let length = if duration > 0.0 { duration/sizes.len().to_f64() } else { m.tracks[i].frame_duration }
+    let t = m.tracks[i]
+    if t.kind == .Audio && t.rate != 0 {
+        if t.codec == "dtsc" && bytes.len() >= pos+6 && std.bytes.load_u32_be(bytes,pos) == 0x7ffe8001 {
+            let blocks = ((std.bytes.load_u16_be(bytes,pos+4)>>2)&127)+1
+            length = (32*blocks).to_f64()/t.rate.to_f64()
+        }
+        // Millisecond timestamps round a 512-sample block alternately to 10 or 11 ms.
+        // Preserve the sample clock across rounding, while respecting real discontinuities.
+        if !t.samples.is_empty() {
+            let prev = t.samples[t.samples.len()-1]
+            let expected = prev.pts+prev.duration
+            if prev.duration > 0.0 && (seconds-expected).abs() <= m.mkv.scale+0.0000001 { seconds = expected }
+        }
+    }
     let intra = m.tracks[i].kind != .Video || (if group { key } else { flags&128 != 0 })
     for n in 0u64..sizes.len() {
         let pts = seconds+length*n.to_f64()

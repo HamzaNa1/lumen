@@ -77,9 +77,7 @@ priv fn sections(mut b: Bits, mut ch: AacChannel) fails { Error } {
 
 @inline
 priv fn aac_symbol(mut b: Bits, book: u8) -> i64 fails { Error } {
-    let at = AAC_BOOKS[book].to_i64()
-    while at >= 0 { at = AAC_TREE[at.to_u64()+bit(mut b)?.to_u64()].to_i64() }
-    -1-at
+    prefix_code(mut b,AAC_TREE,AAC_BOOKS[book])?
 }
 
 priv fn scales(mut b: Bits, mut ch: AacChannel, gain: i64) fails { Error } {
