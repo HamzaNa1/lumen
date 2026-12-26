@@ -625,6 +625,59 @@ test "idle watch sessions ping, reconnect after lost replies and stop after repl
     assert a.take_commands().is_empty()
 }
 
+test "a player reports ready once per watch group revision that is waiting for it" {
+    let held = r#"{"type":"state","group":{"id":"g","revision":4,"playback":{"itemId":"movie","paused":true,"waitingFor":["me","other"]}}}"#
+    for desktop in [false, true] {
+        let a = App.new(desktop)
+        a.player.id = "movie"
+        a.player.paused = true
+        a.watch = WatchState { connected: true, member_id: "me" }
+        handle_watch_message(mut a, held)
+        assert a.take_commands().is_empty()
+        if desktop {
+            apply_desktop_player_state(mut a, r#"{"sessionId":"s","paused":true,"buffering":false}"#)
+        } else {
+            handle_web_media_event(mut a, "ready", "")
+            handle_web_media_event(mut a, "playing", "")
+        }
+        handle_watch_message(mut a, held)
+        let sent = a.take_commands()
+        assert sent.len() == 1 && wire.text(sent[0].body, "type") == "ready" && wire.integer(sent[0].body, "revision") == 4
+        handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","revision":5,"playback":{"itemId":"movie","paused":true,"waitingFor":["other"]}}}"#)
+        assert a.take_commands().is_empty()
+        handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","revision":6,"playback":{"itemId":"movie","paused":true,"waitingFor":["me"]}}}"#)
+        assert a.take_commands().any(|c| wire.text(c.body, "type") == "ready" && wire.integer(c.body, "revision") == 6)
+    }
+}
+
+test "media events share the latest buffer at the watch group's reporting interval" {
+    let a = App.new(false)
+    a.player.id = "movie"
+    a.watch = WatchState { connected: true, active_json: r#"{"id":"g","playback":{"itemId":"movie","paused":true}}"# }
+    let sample = r#"{"position":2,"duration":20,"bufferedRanges":[{"start":0,"end":10}],"paused":true}"#
+    a.wall_ms = 10000
+    handle_web_media_event(mut a, "time", sample)
+    assert a.take_commands().any(|c| wire.text(c.body, "type") == "buffer" && client.real(c.body, "aheadSeconds") == 8.0)
+    a.wall_ms += wire.BUFFER_REPORT_MS - 1
+    handle_web_media_event(mut a, "time", sample)
+    assert a.take_commands().is_empty()
+    a.wall_ms += 1
+    handle_web_media_event(mut a, "time", r#"{"position":2,"duration":20,"bufferedRanges":[{"start":0,"end":20}],"paused":true}"#)
+    assert a.take_commands().any(|c| wire.text(c.body, "type") == "buffer" && wire.flag(c.body, "toEnd"))
+}
+
+test "a watch group update does not seek a synchronized player back to the start of the interval" {
+    let a = App.new(false)
+    a.player.id = "movie"
+    a.player.position = 8.0
+    a.player.paused = false
+    a.wall_ms = 9000
+    a.watch.clock_offset_ms = 1000
+    handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","revision":7,"playback":{"itemId":"movie","title":"Film","positionSeconds":3,"updatedAtMs":5000,"paused":false}}}"#)
+    assert a.player.position == 8.0 && a.watch.catchup_seeks == 0
+    assert a.take_commands().is_empty()
+}
+
 test "reconnecting rejoins the current watch group and an explicit leave cancels that intent" {
     let a = App.new(false)
     a.phase = "ready"

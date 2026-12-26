@@ -547,7 +547,10 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     if vh > 0 { a.player.video_height = vh }
     a.player.paused = wire.flag(body, "paused")
     a.player.buffering = wire.flag(body, "buffering")
-    if !a.player.buffering { a.player.ready = true }
+    if !a.player.buffering {
+        a.player.ready = true
+        if !a.watch.waiting_summary.is_empty() { watch_ready(mut a) }
+    }
     a.player.seeking = wire.flag(body, "seeking")
     a.player.ended = wire.flag(body, "ended")
     let vol = client.real(body, "volume")
@@ -585,20 +588,11 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.buffering = wire.flag(body, "buffering")
             a.player.paused = wire.flag(body, "paused")
             if in_watch_group(a) {
-                let end = a.player.buffered_end()
-                if end > a.player.position && !a.player.id.is_empty() {
-                    let ahead = end - a.player.position
-                    let to_end = a.player.duration > 0.0 && end >= a.player.duration - 0.5
-                    watch_send(mut a, "{\"type\":\"buffer\",\"itemId\":${wire.quote(a.player.id)},\"aheadSeconds\":$ahead,\"toEnd\":$to_end}")
-                }
+                share_watch_buffer(mut a)
                 let pb = wire.field(a.watch.active_json, "playback")
                 let pb_paused = wire.flag(pb, "paused") || !a.watch.waiting_summary.is_empty()
                 if !pb.is_empty() && !pb_paused && !a.player.paused {
-                    let base_pos = client.real(pb, "positionSeconds")
-                    let updated_ms = wire.integer(pb, "updatedAtMs")
-                    let srv_now = a.wall_ms + a.watch.clock_offset_ms
-                    let elapsed = if updated_ms > 0 && a.wall_ms > 0 && srv_now > updated_ms { (srv_now - updated_ms).to_f64() / 1000.0 } else { 0.0 }
-                    let target = base_pos + elapsed
+                    let target = watch_target(a, pb)
                     let drift = target - a.player.position
                     a.watch.drift_ms = (drift * 1000.0).round().to_i64()
                     if a.wall_ms > 0 && (drift > 1.2 || drift < -1.2) {
@@ -615,10 +609,7 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.buffering = false
             if kind == "playing" { a.player.blocked = false }
             a.player.error = ""
-            if in_watch_group(a) {
-                let rev = wire.integer(a.watch.active_json, "revision")
-                watch_send(mut a, "{\"type\":\"ready\",\"revision\":$rev}")
-            }
+            if in_watch_group(a) { watch_ready(mut a) }
         }
         "info" => {
             a.player.info_json = body.clone()
