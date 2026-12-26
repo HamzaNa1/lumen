@@ -1,13 +1,5 @@
 namespace player
 
-priv fn avi_seek_index(data: [u8], at: f64) -> Movie fails { Error } {
-    let m = Movie.window(data.len(),at)
-    loop {
-        if m.offset > data.len() || m.needed > data.len()-m.offset { fail .Truncated }
-        if m.feed(data[m.offset..m.offset+m.needed])? { return move m }
-    }
-}
-
 test "AVI seeks across split MP3 frames using OpenDML, relative and missing indexes" {
     provide { std.sys.Host } {
         let data = std.sys.Fs.read("tests/fixtures/motion.avi")?
@@ -24,7 +16,7 @@ test "AVI seeks across split MP3 frames using OpenDML, relative and missing inde
                     pos += 4
                 }
             }
-            let m = avi_seek_index(data,target)?
+            let m = window_index(data,target)?
             assert (m.avi.cursor == 4) == (mode == 0)
             assert m.tracks[0].samples.len() == 36 && m.jumped
             assert !m.covers(Selection { seconds: 0.1 })
@@ -39,7 +31,7 @@ test "AVI seeks across split MP3 frames using OpenDML, relative and missing inde
                 assert ((c.audio.samples[i].to_f64()*32768.0).round().to_i64()-sample).abs() <= 1
             }
         }
-        assert (try avi_seek_index(data[..data.len()/2],0.0)) is .Err(_)
+        assert (try window_index(data[..data.len()/2],0.0)) is .Err(_)
     }
 }
 

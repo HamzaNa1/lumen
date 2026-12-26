@@ -1,0 +1,135 @@
+namespace player
+
+priv fn flash_screen(mut frame: Frame, data: [u8]) fails { Error } {
+    if data.len() < 4 { fail .Truncated }
+    let width = std.bytes.load_u16_be(data,0).to_u64()&4095
+    let height = std.bytes.load_u16_be(data,2).to_u64()&4095
+    let bw = (data[0]&240).to_u64()+16
+    let bh = (data[2]&240).to_u64()+16
+    if width == 0 || height == 0 { fail .Malformed }
+    let first = frame.width != width || frame.height != height
+    if first {
+        frame = Frame { width, height, pixels: Vec.filled(width*height*4,255u8) }
+    }
+    let pos = 4u64
+    let y = 0u64
+    while y < height {
+        let h = std.num.min(bh,height-y)
+        let x = 0u64
+        while x < width {
+            let w = std.num.min(bw,width-x)
+            if pos+2 > data.len() { fail .Truncated }
+            let size = std.bytes.load_u16_be(data,pos).to_u64()
+            pos += 2
+            if pos+size > data.len() { fail .Truncated }
+            if size > 0 {
+                let opts = std.compress.deflate.Options { max_out: w*h*3, size_hint: w*h*3, max_blocks: 65536 }
+                let rgb = std.compress.deflate.inflate_zlib(data[pos..pos+size],opts) ?? { fail .Malformed }
+                if rgb.len() != w*h*3 { fail .Malformed }
+                for row in 0u64..h {
+                    let at = ((height-1-y-row)*width+x)*4
+                    for col in 0u64..w {
+                        let src = (row*w+col)*3
+                        frame.pixels[at+4*col] = rgb[src+2]
+                        frame.pixels[at+4*col+1] = rgb[src+1]
+                        frame.pixels[at+4*col+2] = rgb[src]
+                    }
+                }
+            } else if first { fail .Video }
+            pos += size
+            x += w
+        }
+        y += h
+    }
+    if pos != data.len() { fail .Malformed }
+}
+
+priv fn flash_dimensions(mut t: Track, data: [u8]) fails { Error } {
+    match t.codec {
+        "avc1" => {
+            let config = avc_config(t.config)?
+            t.width = config.sps.width.to_u64()
+            t.height = config.sps.height.to_u64()
+        }
+        "hvc1" => {
+            let config = h_config(t.config)?
+            t.width = config.s.display_w.to_u64()
+            t.height = config.s.display_h.to_u64()
+        }
+        "flv1" => {
+            let decoder = short_decoder(true)
+            let b = Bits { data }
+            let _ = short_header(mut b,mut decoder.layer)?
+            t.width = decoder.layer.width
+            t.height = decoder.layer.height
+        }
+        "fsv1" => {
+            if data.len() < 4 { fail .Truncated }
+            t.width = std.bytes.load_u16_be(data,0).to_u64()&4095
+            t.height = std.bytes.load_u16_be(data,2).to_u64()&4095
+        }
+        _ => {}
+    }
+}
+
+priv fn flash_video(mut m: Movie, data: [u8], at: u64, stamp: f64) fails { Error } {
+    let frame_type = (data[0]>>4)&7
+    if frame_type == 5 { return }
+    let code = data[0]&15
+    let enhanced = data[0]&128 != 0
+    let codec = if enhanced {
+        if data.len() < 5 { fail .Truncated }
+        let name = std.text.from_utf8_slice(data[1..5]) ?? { fail .Malformed }
+        if name != "vp08" && name != "vp09" && name != "av01" && name != "hvc1" && name != "avc1" { fail .Unsupported }
+        name
+    } else {
+        match code {
+            2 => "flv1"
+            3 => "fsv1"
+            7 => "avc1"
+            12 => "hvc1"
+            _ => fail .Unsupported
+        }
+    }
+    let t = flash_track(mut m,.Video,codec)?
+    let start = 1u64
+    let pts = stamp
+    if enhanced || code == 7 || code == 12 {
+        if data.len() < 5 { fail .Truncated }
+        let kind = if enhanced { code } else { data[1] }
+        start = 5
+        if kind == 2 || (enhanced && (kind == 4 || kind == 5)) { return }
+        if kind == 0 {
+            flash_config(mut m.tracks[t],data[start..])?
+            return
+        }
+        if kind != 1 && (!enhanced || kind != 3) { fail .Unsupported }
+        if kind == 1 && (codec == "avc1" || codec == "hvc1") {
+            if enhanced { start = 8 }
+            if data.len() < start { fail .Truncated }
+            let delay = flash_word(data,start-3).to_i64()
+            if delay >= 0x800000 { delay -= 0x1000000 }
+            pts += delay.to_f64()/1000.0
+        }
+    }
+    if start == data.len() { return }
+    let when = flash_elapsed(mut m.flash,pts)
+    if m.flash.syncing {
+        if when > m.target { m.flash.late = true }
+        if frame_type != 1 { return }
+    }
+    m.flash.syncing = false
+    if m.tracks[t].width == 0 {
+        flash_dimensions(mut m.tracks[t],data[start..])?
+    }
+    let duration = m.flash.interval
+    if duration == 0.0 {
+        let delta = stamp-m.flash.dts
+        duration = if delta > 0.0 && delta < 1.0 { delta } else { 1.0/25.0 }
+        let count = m.tracks[t].samples.len()
+        if count > 0 { m.tracks[t].samples[count-1].duration = duration }
+    }
+    m.flash.dts = stamp
+    m.tracks[t].frame_duration = m.flash.interval
+    flash_push(mut m,t,at+start,data.len()-start,when,duration,frame_type == 1)?
+}

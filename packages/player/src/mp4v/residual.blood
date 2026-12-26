@@ -17,11 +17,19 @@ priv fn m4_dc(mut b: Bits, luma: bool) -> i64 fails { Error } {
     if val < (1i64<<(n-1)) { val+1-(1i64<<n) } else { val }
 }
 
-priv fn m4_coefficient(mut b: Bits, intra: bool) -> (bool,u64,i64) fails { Error } {
+priv fn m4_coefficient(mut b: Bits, intra: bool, format: VisualFormat) -> (bool,u64,i64) fails { Error } {
     let table = if intra { M4_INTRA } else { M4_INTER }
     let code = prefix_code(mut b,M4_VLC,table)?.to_u64()
     let adjust = 0u64
     if code == 8192 {
+        if format != .Mpeg4 {
+            let width = if format != .Spark1 { 8i64 } else if flag(mut b)? { 11i64 } else { 7i64 }
+            let last = flag(mut b)?
+            let run = bits(mut b,6)?.to_u64()
+            let level = signed_bits(mut b,width)?
+            if level == 0 || level == -(1i64<<(width-1)) { fail .Malformed }
+            return (last,run,level)
+        }
         if flag(mut b)? {
             if flag(mut b)? {
                 let last = flag(mut b)?
@@ -71,17 +79,24 @@ priv fn m4_inverse(mut block: [i64], layer: M4Layer, intra: bool, q: i64) {
     if layer.matrix && !intra { block[63] ^= mismatch&1 }
 }
 
-priv fn m4_inter_block(mut b: Bits, mut values: [i64], l: M4Layer, q: i64) fails { Error } {
+priv fn m4_unpredicted_block(mut b: Bits, mut values: [i64], l: M4Layer, q: i64, intra: bool, coded: bool) fails { Error } {
     let i = 0u64
+    if intra {
+        let dc = bits(mut b,8)?
+        if dc == 0 || dc == 128 { fail .Malformed }
+        values[0] = if dc == 255 { 1024i64 } else { dc*8 }
+        i = 1
+        if !coded { return }
+    }
     loop {
-        let (last,run,level) = m4_coefficient(mut b,false)?
+        let (last,run,level) = m4_coefficient(mut b,false,l.format)?
         i += run
         if i >= 64 { fail .Malformed }
         values[SCAN8[i]] = level
         if last { break }
         i += 1
     }
-    m4_inverse(mut values,l,false,q)
+    m4_inverse(mut values,l,intra,q)
 }
 
 priv fn m4_predict_ac(value: i16, previous: i64, q: i64) -> i64 {
@@ -100,7 +115,7 @@ priv fn m4_intra_block(mut b: Bits, mut values: [i64], l: M4Layer, q: i64, separ
     if coded {
         let k = if separate { 1u64 } else { 0u64 }
         loop {
-            let (last,run,level) = m4_coefficient(mut b,true)?
+            let (last,run,level) = m4_coefficient(mut b,true,l.format)?
             k += run
             if k >= 64 { fail .Malformed }
             let pos = if !predict { SCAN8[k] } else if vertical { M4_HORIZONTAL[k] } else { ALTERNATE_SCAN[k] }

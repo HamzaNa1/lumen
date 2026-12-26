@@ -1,5 +1,13 @@
 namespace player
 
+priv fn window_index(data: [u8], at: f64) -> Movie fails { Error } {
+    let m = Movie.window(data.len(),at)
+    loop {
+        if m.offset > data.len() || m.needed > data.len()-m.offset { fail .Truncated }
+        if m.feed(data[m.offset..m.offset+m.needed])? { return move m }
+    }
+}
+
 test "MP4 indexes edit lists, interleaved chunks and B frames without fetching mdat" {
     provide { std.sys.Host } {
         let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?

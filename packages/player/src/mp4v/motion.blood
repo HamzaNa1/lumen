@@ -40,7 +40,8 @@ priv fn m4_p_vectors(mut b: Bits, mut pic: M4Picture, layer: M4Layer, header: M4
         let at = start+(i&1)+(i>>1)*step
         if four || i == 0 {
             let prediction = m4_predictor(pic.motion,at,step,i,first_row)
-            vectors[i] = m4_vector(mut b,prediction,header.forward)?
+            vectors[i] = if layer.motion == .Standard { m4_vector(mut b,prediction,header.forward)? }
+                else { short_vector(mut b,prediction,layer.motion)? }
         } else { vectors[i] = vectors[0] }
         pic.motion[at] = vectors[i]
     }

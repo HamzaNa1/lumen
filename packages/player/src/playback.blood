@@ -31,6 +31,7 @@ priv struct QueuedFrame {
 priv enum VideoDecoder {
     Off
     MotionJpeg
+    Screen { previous: Frame }
     Uncompressed { format: Raster }
     H264 { decoder: Avc }
     H265 { decoder: Hevc }
@@ -44,6 +45,7 @@ priv enum VideoDecoder {
 priv enum AudioDecoder {
     Off
     AacAudio { decoder: Aac }
+    Swf { channels: u64, rate: u64 }
     Dolby { decoder: Ac3 }
     DtsCore { decoder: Dts }
     VorbisI { decoder: Vorbis }
@@ -56,6 +58,7 @@ priv enum AudioDecoder {
 
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
     match t.codec {
+        "fsv1" => .Screen { previous: Frame {} }
         "jpeg" | "mjpa" | "MJPG" => .MotionJpeg
         "avc1" | "avc3" => .H264 { decoder: Avc.new(t.config)? }
         "hvc1" | "hev1" => .H265 { decoder: Hevc.new(t.config)? }
@@ -63,6 +66,7 @@ priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
         "vp09" => .Vp9Video { decoder: Vp9 {} }
         "av01" => .Av1Video { decoder: a1_open(t.config)? }
         "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
+        "s263" | "flv1" => .Visual { decoder: short_decoder(t.codec == "flv1") }
         "mp1v" | "mp2v" | "m1v " | "m2v " => .MpegVideo { decoder: v2_open(t.config)? }
         _ => .Uncompressed { format: raster(t)? }
     }
@@ -70,6 +74,7 @@ priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
 
 priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
     match t.codec {
+        "adps" => .Swf { channels: t.channels, rate: t.rate }
         "alaw" | "ulaw" | "sowt" | "twos" | "raw " | "in24" | "in32" | "fl32" | "fl64" | "float" => .Raw { format: pcm_format(t)? }
         ".mp3" | ".mp2" | ".mp1" => .Mpeg { decoder: mp3_new() }
         "alac" => .AppleLossless { decoder: alac_info(t.config)? }
@@ -92,6 +97,13 @@ priv fn can_start(v: VideoDecoder, data: [u8]) -> bool fails { Error } {
 
 priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fails { Error } {
     match std.mem.replace(mut v,.Off) {
+        .Screen { previous } => {
+            flash_screen(mut previous,data)?
+            let result = if display { Frame { width: previous.width, height: previous.height, chroma: 444, matrix: 0,
+                full_range: true, pixels: previous.pixels.clone() } } else { Frame {} }
+            v = .Screen { previous: move previous }
+            result
+        }
         .MotionJpeg => {
             v = .MotionJpeg
             if display { jpeg_frame(jpeg_picture(data)?) } else { Frame {} }
@@ -141,6 +153,10 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fa
 
 priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
     match std.mem.replace(mut a,.Off) {
+        .Swf { channels, rate } => {
+            a = .Swf { channels, rate }
+            swf_audio(data,channels,rate)?
+        }
         .Mpeg { decoder } => {
             let pcm = mpeg_audio_decode(mut decoder,data)?
             a = .Mpeg { decoder: move decoder }

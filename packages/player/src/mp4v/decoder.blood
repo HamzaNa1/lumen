@@ -77,14 +77,14 @@ priv fn m4_residual(mut b: Bits, l: M4Layer, mut dst: [u8], mut edges: [M4Edge],
         let coded = cbp&(32u64>>block) != 0
         if !intra && !coded { continue }
         let values = [0i64;64]
-        if intra {
+        if intra && l.format == .Mpeg4 {
             let (at,step) = m4_edge_pos(l,mb,block)
             for neighbor in [at-1,at-step,at-1-step] {
                 if edges[neighbor].packet_start != packet_start { edges[neighbor] = M4Edge {} }
             }
             m4_intra_block(mut b,mut values,l,q,separate,coded,predict,block<4,mut edges,at,step)?
             edges[at].packet_start = packet_start
-        } else { m4_inter_block(mut b,mut values,l,q)? }
+        } else { m4_unpredicted_block(mut b,mut values,l,q,intra,coded)? }
         idct8(mut values)
         let (offset,stride,x,y) = m4_block_offset(l,mb,block)
         for j in 0u64..8 {
@@ -98,17 +98,20 @@ priv fn m4_residual(mut b: Bits, l: M4Layer, mut dst: [u8], mut edges: [M4Edge],
 }
 
 priv fn m4_picture(mut d: Mpeg4, packet: [u8]) -> M4Picture fails { Error } {
-    if d.layer.width == 0 { d.layer = m4_layer(packet)? }
     let b = Bits { data: packet }
-    let h = m4_header(mut b,d.layer,mut d.seconds,mut d.prior_seconds)?
+    let h = if d.layer.format == .Mpeg4 {
+        if d.layer.width == 0 { d.layer = m4_layer(packet)? }
+        m4_header(mut b,d.layer,mut d.seconds,mut d.prior_seconds)?
+    } else { short_header(mut b,mut d.layer)? }
     let l = d.layer
     let count = l.mbw*l.mbh
-    if h.kind != 0 && d.latest.yuv.is_empty() { fail .Video }
+    if h.kind != 0 && d.latest.yuv.len() != count*384 { fail .Video }
     if h.kind == 2 && d.prior.yuv.is_empty() { fail .Video }
     let pic = M4Picture { time: h.time, yuv: Vec.filled(count*384,0u8),
         motion: Vec.filled((2*l.mbw+2)*(2*l.mbh+1),Motion {}), skipped: Vec.filled(count,false) }
     let edge_count = (2*l.mbw+1)*(2*l.mbh+1)+2*(l.mbw+1)*(l.mbh+1)
-    let edges = Vec.filled(edge_count,M4Edge {})
+    let edges = Vec.filled(if l.format == .Mpeg4 { edge_count } else { 0u64 },M4Edge {})
+    let strength = Vec.filled(if h.filter { count } else { 0u64 },0u8)
     let last = [Motion {};2]
     let packet_start = 0u64
     if !h.coded {
@@ -116,7 +119,8 @@ priv fn m4_picture(mut d: Mpeg4, packet: [u8]) -> M4Picture fails { Error } {
         pic.yuv = d.latest.yuv.clone()
     } else {
         for mb in 0u64..count {
-            if m4_restart(mut b,l,mut h,mb)? { packet_start = mb }
+            let restart = if l.format == .H263 { short_restart(mut b,l,mut h,mb)? } else { m4_restart(mut b,l,mut h,mb)? }
+            if restart { packet_start = mb }
             if h.kind == 2 {
                 if mb%l.mbw == 0 || mb == packet_start { last = [Motion {};2] }
                 let cbp = m4_b_block(mut b,d,mut pic,mut h,mb,mut last)?
@@ -130,27 +134,29 @@ priv fn m4_picture(mut d: Mpeg4, packet: [u8]) -> M4Picture fails { Error } {
                     m4_prediction(mut pic.yuv,d.latest.yuv,l,mb,[Motion {};4],h.round_down,false)?
                     break
                 }
-                mcbpc = prefix_code(mut b,M4_VLC,if h.kind == 0 { M4_I } else { M4_P })?.to_u64()
+                mcbpc = visual_mode(mut b,h.kind == 0,l.plus && h.filter)?
             }
             if pic.skipped[mb] { continue }
             let mode = mcbpc>>2
-            let intra = mode >= 3
-            let predict = intra && flag(mut b)?
+            let intra = mode == 3 || mode == 4
+            let predict = l.format == .Mpeg4 && intra && flag(mut b)?
             let cbpy = prefix_code(mut b,M4_VLC,M4_CBPY)?.to_u64()
             let cbp = ((if intra { cbpy } else { cbpy^15 })<<2)|(mcbpc&3)
             let separate = h.quant < h.threshold
-            if mode == 1 || mode == 4 {
+            if mode == 1 || mode == 4 || mode == 5 {
                 let delta: [i64;4] = [-1,-2,1,2]
                 h.quant = std.num.clamp(h.quant+delta[bits(mut b,2)?.to_u64()],1,31)
             }
+            if h.filter { strength[mb] = h.quant.to_u8() }
             if !intra {
-                let vectors = m4_p_vectors(mut b,mut pic,l,h,mb,mode==2,mb-packet_start<l.mbw)?
+                let vectors = m4_p_vectors(mut b,mut pic,l,h,mb,mode==2 || mode==5,mb-packet_start<l.mbw)?
                 m4_prediction(mut pic.yuv,d.latest.yuv,l,mb,vectors,h.round_down,false)?
             }
             m4_residual(mut b,l,mut pic.yuv,mut edges,mb,cbp,h.quant,intra,separate,predict,packet_start)?
         }
     }
-    if h.kind != 2 {
+    if h.filter { short_filter(mut pic.yuv,l,strength) }
+    if h.kind != 2 && !h.discard {
         d.prior = std.mem.replace(mut d.latest,move pic)
         return M4Picture {}
     }

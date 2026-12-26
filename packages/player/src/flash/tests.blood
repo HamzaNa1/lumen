@@ -1,0 +1,100 @@
+namespace player
+
+test "Flash Video aligns AAC to its sample clock and seeks through reordered AVC pictures" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.flv")?
+        let movie = index(data)?
+        let audio = movie.tracks[1]
+        assert audio.samples.len() == 43 && audio.rate == 44100
+        assert (audio.samples[42].pts*44100.0-42.0*1024.0).abs() < 0.0001
+        let p = Playback.open(move movie,Selection { seconds: 0.506 })?
+        let expected = present(mut p,data)?
+        assert expected.frame.width == 96 && expected.audio.rate == 44100
+        let series = data[..13].to_vec()
+        for second in 0u64..90 {
+            let at = 13u64
+            while at < data.len() {
+                let size = flash_word(data,at+1)+15
+                let pos = series.len()
+                series.append_move(data[at..at+size].to_vec())
+                let time = flash_word(data,at+4)+1000*second
+                series[pos+4] = (time>>16).to_u8()
+                series[pos+5] = ((time>>8)&255).to_u8()
+                series[pos+6] = (time&255).to_u8()
+                at += size
+            }
+        }
+        let m = window_index(series,56.506)?
+        assert m.more && m.jumped && m.offset < series.len()
+        let q = Playback.open(move m,Selection { seconds: 56.506 })?
+        let actual = present(mut q,series)?
+        assert std.hash.crc32(actual.frame.pixels) == std.hash.crc32(expected.frame.pixels)
+        assert actual.audio.frames() == expected.audio.frames()
+        for i in 0u64..actual.audio.samples.len() {
+            assert (actual.audio.samples[i]-expected.audio.samples[i]).abs() < 0.00001
+        }
+        assert (try index(data[..data.len()-1])) is .Err(.Truncated)
+        data[data.len()-1] ^= 1
+        assert (try index(data)) is .Err(.Malformed)
+    }
+}
+
+test "screen recordings preserve unchanged blocks and decode variable-width Flash ADPCM" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/capture.flv")?
+        let m = index(data)?
+        let t = m.tracks[0]
+        let v = open_video(t)?
+        let hashes: [u32;12] = [
+            1781536493,672228151,672228151,2011672123,670066850,670066850,
+            844278920,2690253087,2690253087,241250829,1716752370,1716752370
+        ]
+        for i in 0u64..12 {
+            let s = t.samples[i]
+            let f = decode_video(mut v,data[s.offset..s.offset+s.size.to_u64()],true)?
+            assert f.width == 39 && f.height == 26
+            assert std.hash.crc32(f.pixels) == hashes[i]
+        }
+        let p = Playback.open(move m,Selection { seconds: 0.359 })?
+        assert std.hash.crc32(present(mut p,data)?.frame.pixels) == hashes[8]
+        for (name,expected) in [("capture",2388580960u32),("spark",1652479499u32)] {
+            let raw = std.sys.Fs.read("tests/fixtures/$name.flv")?
+            let movie = index(raw)?
+            let track = movie.tracks[1]
+            let a = open_audio(track)?
+            let bytes: Vec<u8> = []
+            for s in track.samples {
+                let pcm = decode_audio(mut a,raw[s.offset..s.offset+s.size.to_u64()])?
+                for x in pcm.samples {
+                    let sample = quantize(x.to_f64())
+                    bytes.push((sample&255).to_u8())
+                    bytes.push((sample>>8).to_u8())
+                }
+            }
+            assert std.hash.crc32(bytes) == expected
+        }
+    }
+}
+
+test "Sorenson Spark and H.263 Plus reconstruct motion, extended levels and deblocked references" {
+    provide { std.sys.Host } {
+        // Unpadded MPV frame sums, allowing for integer IDCT and edge rounding.
+        let h263: [i64;12] = [1201896,1156421,1163881,1245357,1298112,1336362,1391762,1400286,1388250,1490481,1510256,1566716]
+        let spark: [i64;12] = [934578,947711,963782,1041072,1088828,1123425,1153924,1145335,1164827,1184009,1262637,1203822]
+        for name in ["short.3gp","spark.flv"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let m = index(data)?
+            let t = m.tracks[0]
+            let d = short_decoder(t.codec == "flv1")
+            assert t.samples.len() == 12
+            for i in 0u64..12 {
+                let sample = t.samples[i]
+                let _ = m4_picture(mut d,data[sample.offset..sample.offset+sample.size.to_u64()])?
+                let sum = 0i64
+                for c in d.latest.yuv { sum += c.to_i64() }
+                let expected = if t.codec == "flv1" { spark[i] } else { h263[i] }
+                assert (sum-expected).abs() < 180
+            }
+        }
+    }
+}

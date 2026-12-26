@@ -1,0 +1,202 @@
+namespace player
+
+priv fn short_decoder(spark: bool) -> Mpeg4 {
+    Mpeg4 { layer: M4Layer { format: if spark { .Spark } else { .H263 } } }
+}
+
+priv fn short_size(mut l: M4Layer, size: u64) fails { Error } {
+    if size == 0 || size > 5 { fail .Unsupported }
+    let widths: [u64;6] = [0,128,176,352,704,1408]
+    let heights: [u64;6] = [0,96,144,288,576,1152]
+    l.width = widths[size]
+    l.height = heights[size]
+    l.aspect = 12.0/11.0
+}
+
+priv fn plus_header(mut b: Bits, mut l: M4Layer, mut h: M4Header) fails { Error } {
+    let update = bits(mut b,3)?
+    let size = 0u64
+    if update == 1 {
+        size = bits(mut b,3)?.to_u64()
+        l.custom_clock = flag(mut b)?
+        l.motion = if flag(mut b)? { .Unrestricted } else { .Standard }
+        if bits(mut b,3)? != 0 { fail .Unsupported }
+        l.deblock = flag(mut b)?
+        if bits(mut b,5)? != 0 { fail .Unsupported }
+        if bits(mut b,4)? != 8 { fail .Malformed }
+    } else if update != 0 || !l.plus { fail .Malformed }
+    l.plus = true
+    h.filter = l.deblock
+    h.kind = bits(mut b,3)?
+    if h.kind > 1 || bits(mut b,2)? != 0 { fail .Unsupported }
+    h.round_down = bit(mut b)?
+    if bits(mut b,3)? != 1 { fail .Malformed }
+    if flag(mut b)? { fail .Unsupported }
+    if update == 1 {
+        if size == 6 {
+            let code = bits(mut b,4)?.to_u64()
+            l.width = (bits(mut b,9)?.to_u64()+1)*4
+            marker(mut b)?
+            l.height = bits(mut b,9)?.to_u64()*4
+            if l.height > 1152 { fail .Malformed }
+            if code == 15 {
+                let x = bits(mut b,8)?
+                let y = bits(mut b,8)?
+                if x*y == 0 { fail .Malformed }
+                l.aspect = x.to_f64()/y.to_f64()
+            } else {
+                if code < 1 || code > 5 { fail .Malformed }
+                let ratios: [f64;5] = [1.0,12.0/11.0,10.0/11.0,16.0/11.0,40.0/33.0]
+                l.aspect = ratios[code-1]
+            }
+        } else { short_size(mut l,size)? }
+        if l.custom_clock && bits(mut b,8)?&127 == 0 { fail .Malformed }
+    }
+    if l.custom_clock { h.time += bits(mut b,2)?*256 }
+    if update == 1 && l.motion == .Unrestricted && !flag(mut b)? { marker(mut b)? }
+}
+
+priv fn short_header(mut b: Bits, mut l: M4Layer) -> M4Header fails { Error } {
+    if bits(mut b,17)? != 1 { fail .Malformed }
+    let version = bits(mut b,5)?
+    let h = M4Header { time: bits(mut b,8)?, kind: 0 }
+    let width = l.width
+    let height = l.height
+    if l.format == .H263 {
+        if version != 0 || bits(mut b,2)? != 2 { fail .Malformed }
+        b.pos += 3
+        let size = bits(mut b,3)?.to_u64()
+        if size == 7 { plus_header(mut b,mut l,mut h)? }
+        else {
+            l.plus = false
+            short_size(mut l,size)?
+            h.kind = bit(mut b)?
+            l.motion = if flag(mut b)? { .Extended } else { .Standard }
+            if bits(mut b,3)? != 0 { fail .Unsupported }
+        }
+    } else {
+        if version > 1 { fail .Unsupported }
+        l.format = if version == 0 { .Spark } else { .Spark1 }
+        let size = bits(mut b,3)?.to_u64()
+        if size == 7 { fail .Malformed }
+        if size < 2 {
+            let count = if size == 0 { 8i64 } else { 16i64 }
+            l.width = bits(mut b,count)?.to_u64()
+            l.height = bits(mut b,count)?.to_u64()
+        } else {
+            let widths: [u64;5] = [352,176,128,320,160]
+            let heights: [u64;5] = [288,144,96,240,120]
+            l.width = widths[size-2]
+            l.height = heights[size-2]
+        }
+        let kind = bits(mut b,2)?
+        if kind == 3 { fail .Malformed }
+        h.kind = std.num.min(1,kind)
+        h.discard = kind == 2
+        b.pos += 1 // Spark's deblocking bit is advisory.
+    }
+    h.quant = bits(mut b,5)?
+    if h.quant == 0 { fail .Malformed }
+    if l.format == .H263 && !l.plus && flag(mut b)? { fail .Unsupported }
+    while flag(mut b)? { b.pos += 8 }
+    if h.kind != 0 && (l.width != width || l.height != height) { fail .Video }
+    visual_size(mut l)?
+    h
+}
+
+priv fn short_restart(mut b: Bits, layer: M4Layer, mut h: M4Header, mb: u64) -> bool fails { Error } {
+    let rows = if layer.mbh > 36 { 4u64 } else if layer.mbh > 18 { 2u64 } else { 1u64 }
+    let group = rows*layer.mbw
+    if mb == 0 || mb%group != 0 || b.pos+17 > b.data.len()*8 { return false }
+    let probe = b
+    if bits(mut probe,16)? != 0 { return false }
+    while !flag(mut probe)? {}
+    if bits(mut probe,5)?.to_u64() != mb/group { fail .Malformed }
+    probe.pos += 2
+    h.quant = bits(mut probe,5)?
+    if h.quant == 0 { fail .Malformed }
+    b.pos = probe.pos
+    true
+}
+
+// H.263 Annex J filters horizontal edges first, including across skipped macroblocks.
+priv fn short_filter(mut data: [u8], l: M4Layer, quant: [u8]) {
+    let strengths: [i64;32] = [0,1,1,2,2,3,3,4,4,4,5,5,6,6,7,7,7,8,8,8,9,9,9,10,10,10,11,11,11,12,12,12]
+    for horizontal in [true,false] {
+        for mb in 0u64..l.mbw*l.mbh {
+            for block in 0u64..6 {
+                let (offset,stride,x,y) = m4_block_offset(l,mb,block)
+                let pos = if horizontal { y } else { x }
+                if pos == 0 { continue }
+                let boundary = block >= 4 || pos%16 == 0
+                let other = if horizontal { l.mbw } else { 1u64 }
+                let q = if quant[mb] == 0 && boundary { quant[mb-other] } else { quant[mb] }
+                if q == 0 { continue }
+                let strength = strengths[q.to_u64()]
+                let across = if horizontal { stride } else { 1u64 }
+                let along = if horizontal { 1u64 } else { stride }
+                for i in 0u64..8 {
+                    let k = offset+y*stride+x+along*i
+                    let a = data[k-2*across].to_i64()
+                    let b = data[k-across].to_i64()
+                    let c = data[k].to_i64()
+                    let d = data[k+across].to_i64()
+                    let delta = (a-4*b+4*c-d)/8
+                    let magnitude = std.num.clamp(2*strength-delta.abs(),0,delta.abs())
+                    let center = if delta < 0 { -magnitude } else { magnitude }
+                    let side = std.num.clamp((a-d)/4,-magnitude/2,magnitude/2)
+                    data[k-2*across] = clip8(a-side)
+                    data[k-across] = clip8(b+center)
+                    data[k] = clip8(c-center)
+                    data[k+across] = clip8(d+side)
+                }
+            }
+        }
+    }
+}
+
+priv fn short_delta(mut b: Bits) -> i64 fails { Error } {
+    if flag(mut b)? { return 0 }
+    let n = 1i64
+    loop {
+        let v = bit(mut b)?
+        if !flag(mut b)? { return if v == 0 { n } else { -n } }
+        n = n*2+v
+        if n > 4095 { fail .Malformed }
+    }
+}
+
+priv fn short_extended(mut b: Bits, predictor: i16) -> i16 fails { Error } {
+    let v = predictor.to_i64()+prefix_code(mut b,M4_VLC,M4_MOTION)?-32
+    if predictor < -31 && v < -63 { (v+64).to_i16() }
+    else if predictor > 32 && v > 63 { (v-64).to_i16() }
+    else { v.to_i16() }
+}
+
+priv fn short_vector(mut b: Bits, m: Motion, mode: VisualMotion) -> Motion fails { Error } {
+    if mode == .Extended {
+        return Motion { x: short_extended(mut b,m.x)?, y: short_extended(mut b,m.y)? }
+    }
+    let dx = short_delta(mut b)?
+    let dy = short_delta(mut b)?
+    if dx == 1 && dy == 1 { marker(mut b)? }
+    let x = m.x.to_i64()+dx
+    let y = m.y.to_i64()+dy
+    if x.abs() > 4095 || y.abs() > 4095 { fail .Malformed }
+    Motion { x: x.to_i16(), y: y.to_i16() }
+}
+
+priv fn visual_mode(mut b: Bits, intra: bool, extended: bool) -> u64 fails { Error } {
+    if !intra && extended && b.pos+11 <= b.data.len()*8 {
+        let probe = b
+        let prefix = bits(mut probe,11)?
+        if prefix == 2 || prefix == 3 {
+            b.pos = probe.pos
+            if prefix == 2 { return 20 }
+            let suffix = bits(mut b,2)?.to_u64()
+            if suffix == 1 { fail .Malformed }
+            return 20+std.num.max(1u64,suffix)
+        }
+    }
+    prefix_code(mut b,M4_VLC,if intra { M4_I } else { M4_P })?.to_u64()
+}

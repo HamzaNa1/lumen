@@ -10,6 +10,9 @@ priv fn bitmap_header(data: [u8]) -> Track fails { Error } {
     let key = std.text.from_utf8_slice(data[16..20]) ?? "unknown"
     let codec = match key {
         "H264" | "h264" | "X264" | "x264" | "AVC1" | "avc1" | "DAVC" => "avc1"
+        "H263" | "h263" | "I263" | "U263" | "s263" => "s263"
+        "FLV1" | "flv1" => "flv1"
+        "FSV1" | "fsv1" => "fsv1"
         "HEVC" | "H265" | "hvc1" | "hevc" => "hvc1"
         "XVID" | "xvid" | "DIVX" | "divx" | "DX50" | "FMP4" | "mp4v" | "MP4V" | "M4S2" | "3IV2" => "mp4v"
         "MPG1" | "MPEG" | "PIM1" => "mp1v"
