@@ -1,0 +1,78 @@
+namespace player
+
+test "ProRes 4444 preserves color and transparency through decoding, seeking and enlargement" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mov")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        // Native-depth Y, Cb, Cr and alpha at fixed positions in MPV's unconverted output.
+        let indices = [677u64,1450,4301,4923,5134,9811,12344,14133,14865,18244]
+        let expected = [
+            [3092i16,2927,2386,2414,3109,1819,2476,4095,4095,4095],
+            [3277,2927,2645,2227,2869,1656,2759,2120,3983,2329],
+            [3349,2840,2850,1983,2657,1494,3020,3501,2313,2056],
+            [3390,2701,2964,1674,2490,1363,3190,0,2602,3694],
+            [3304,2498,3001,1418,2414,1287,3283,4095,4095,4095],
+            [3147,2303,2938,1208,2417,1311,3293,2441,192,2650],
+            [2988,2141,2798,1064,2491,1408,3191,3501,2313,2056],
+            [2778,2048,2628,1004,2644,1591,3025,0,2602,3694]
+        ]
+        for i in 0u64..8 {
+            let s = t.samples[i]
+            let bytes = data[s.offset..s.offset+s.size.to_u64()]
+            let pic = pro_picture(bytes,t.signal)?
+            assert pic.depth == 12 && pic.alpha == 1
+            for j in 0u64..indices.len() {
+                let delta = (pic.pixels[indices[j]]-expected[i][j]).abs()
+                assert delta <= 1 && (j < 7 || delta == 0)
+            }
+            assert (try pro_picture(bytes[..bytes.len()-1],t.signal)) is .Err(.Truncated)
+        }
+        let p = Playback.open(move movie,Selection {})?
+        for i in [3u64,5,0,1] {
+            p.seek(Selection { seconds: (i.to_f64()+0.1)/24.0 })?
+            let c = present(mut p,data)?
+            let a = [255u8,5,0,0,255,25,0,0][i]
+            assert c.frame.pixels[3] == a
+            c.frame.prepare_texture(768,384)
+            let (w,h,pixels) = c.frame.texture()
+            let scaled = [255i64,124,39,0,255,144,39,0][i]
+            assert w == 768 && h == 384
+            assert (pixels[3+8*w*4].to_i64()-scaled).abs() <= 2
+        }
+    }
+}
+
+test "QuickTime decodes both ProRes 422 fields and seeks inside a 24-bit PCM block" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/fields.mov")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        let indices = [293u64,411,1093,2393,4730,5562,6411,8123,9111,9400,9923,10766]
+        let expected = [
+            [680i16,456,491,415,441,686,720,327,459,332,274,482],
+            [738,462,458,456,437,679,668,350,415,348,316,512],
+            [779,447,415,510,459,645,628,388,364,381,381,558],
+            [801,416,373,562,488,606,610,448,317,422,432,600],
+            [797,374,342,606,527,560,618,521,267,464,489,665],
+            [777,335,334,632,568,519,639,580,247,502,524,704]
+        ]
+        for i in 0u64..6 {
+            let s = t.samples[i]
+            let bytes = data[s.offset..s.offset+s.size.to_u64()]
+            let pic = pro_picture(bytes[8..],t.signal)?
+            assert pic.depth == 10 && pic.fields == 2 && pic.planes[1].width == 48
+            for j in 0u64..indices.len() { assert (pic.pixels[indices[j]]-expected[i][j]).abs() <= 1 }
+        }
+        assert movie.tracks[1].samples.len() == 3 && movie.tracks[1].depth == 24
+        let p = Playback.open(move movie,Selection {})?
+        let audio = [0i64,23487,-18977,19171,-23373,-1645,17297,19470,8605,-19447,-2014,9076,960,-22167,-124,10597]
+        for j in [15u64,4,0,7,9,13,6,3] {
+            p.seek(Selection { seconds: (193*j).to_f64()/12000.0 })?
+            let chunk = present(mut p,data)?
+            assert chunk.frame.height == 64 && chunk.frame.chroma == 422
+            assert chunk.audio.rate == 12000 && chunk.audio.channels == 1
+            assert ((chunk.audio.samples[0]*32768.0).round().to_i64()-audio[j]).abs() <= 1
+        }
+    }
+}

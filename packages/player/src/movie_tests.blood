@@ -149,3 +149,22 @@ test "fragmented MP4 respects track defaults, signed offsets, 64-bit time and me
     assert samples[0].offset == 616 && samples[1].offset == 624
     assert samples[0].pts == 50000.0 && (samples[1].pts-50000.0-1.0/60.0).abs() < 0.000001
 }
+
+test "QuickTime PCM indexes long interleaved chunks on a sample clock without one allocation per instant" {
+    let stbl: Vec<u8> = []
+    for field in [20u32,tag("stsz"),0,4,4800002,24,tag("stts"),0,1,4800002,1,
+                  28,tag("stsc"),0,1,1,2400001,1,24,tag("stco"),0,2,256,12000000] {
+        stbl.push_u32_be(field)
+    }
+    let track = Track { kind: .Audio, codec: "sowt", id: 2, depth: 16, channels: 2, rate: 48000, scale: 48000, start: 0.125 }
+    mp4_samples(mut track,stbl,21600004,MAX_SAMPLES)?
+    assert track.samples.len() <= 1002 && track.ticks == 4800002
+    let j = track.frame_at(50.1251)
+    assert track.samples[j].offset == 12000000
+    assert (track.samples[j].pts-50.125-1.0/48000.0).abs() < 0.00000001
+    let end = track.samples[track.samples.len()-1]
+    assert end.offset+end.size.to_u64() == 21600004
+    assert (end.pts+end.duration-100.125-2.0/48000.0).abs() < 0.00000001
+    let short = Track { kind: .Audio, codec: "sowt", id: 2, depth: 16, channels: 2, rate: 48000, scale: 48000 }
+    assert (try mp4_samples(mut short,stbl,21600003,MAX_SAMPLES)) is .Err(.Truncated)
+}

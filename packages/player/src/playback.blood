@@ -36,6 +36,7 @@ priv struct QueuedFrame {
 priv enum VideoDecoder {
     Off
     MotionJpeg { colors: ColorOutput }
+    ProRes { colors: ColorOutput }
     Screen { previous: Frame }
     Uncompressed { format: Raster }
     H264 { decoder: Avc }
@@ -65,6 +66,7 @@ priv enum AudioDecoder {
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
     match t.codec {
         "fsv1" => .Screen { previous: Frame {} }
+        "apco" | "apcs" | "apcn" | "apch" | "ap4h" | "ap4x" | "V_PRORES" => .ProRes { colors: ColorOutput { container: t.signal } }
         "jpeg" | "mjpa" | "MJPG" => .MotionJpeg { colors: ColorOutput { container: t.signal } }
         "avc1" | "avc3" => {
             let decoder = Avc.new(t.config)?
@@ -138,6 +140,11 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fa
                 full_range: true, pixels: previous.pixels.clone() } } else { Frame {} }
             v = .Screen { previous: move previous }
             result
+        }
+        .ProRes { colors } => {
+            let frame = if display { pro_decode(mut colors,data)? } else { Frame {} }
+            v = .ProRes { colors: move colors }
+            frame
         }
         .MotionJpeg { colors } => {
             let frame = if display { jpeg_frame(mut colors,jpeg_picture(data)?) } else { Frame {} }

@@ -105,6 +105,49 @@ priv fn decoder_info(esds: [u8]) -> [u8] fails { Error } {
     cfg
 }
 
+priv fn sound_extensions(mut t: Track, desc: [u8]) -> u64 fails { Error } {
+    if desc.len() < 28 { fail .Truncated }
+    let version = std.bytes.load_u16_be(desc,8)
+    if version == 2 {
+        if desc.len() < 64 { fail .Truncated }
+        let length = std.bytes.load_u32_be(desc,28).to_u64()
+        if length < 72 || length-8 > desc.len() { fail .Malformed }
+        let hz = std.f64.from_bits(std.bytes.load_u64_be(desc,32))
+        if !hz.is_finite() || hz <= 0.0 || hz > 384000.0 { fail .Unsupported }
+        t.rate = hz.round().to_u64()
+        t.channels = std.bytes.load_u32_be(desc,40).to_u64()
+        t.depth = std.bytes.load_u32_be(desc,48).to_u64()
+        if t.codec == "lpcm" {
+            let flags = std.bytes.load_u32_be(desc,52)
+            let bytes = std.bytes.load_u32_be(desc,56).to_u64()
+            let frames = std.bytes.load_u32_be(desc,60).to_u64()
+            if flags&32 != 0 || t.channels > 8 || t.depth > 64 || frames == 0 ||
+                bytes*8 != t.channels*t.depth*frames { fail .Unsupported }
+            t.codec = if flags&5 == 0 && t.depth == 8 { "raw " }
+                else { pcm_codec(t.depth,flags&1 != 0,flags&2 != 0)? }
+        }
+        return length-8
+    }
+    t.channels = std.bytes.load_u16_be(desc,16).to_u64()
+    t.rate = std.bytes.load_u16_be(desc,24).to_u64()
+    if t.rate == 0 { t.rate = t.scale }
+    t.depth = std.bytes.load_u16_be(desc,18).to_u64()
+    let start = if version == 1 { 44u64 } else { 28u64 }
+    if desc.len() < start { fail .Truncated }
+    if t.codec == "ipcm" || t.codec == "fpcm" {
+        let config = full(desc[start..],"pcmC",6)?
+        t.depth = config[5].to_u64()
+        t.codec = pcm_codec(t.depth,t.codec == "fpcm",config[4]&1 == 0)?
+    } else if t.codec == "in24" || t.codec == "in32" || t.codec == "fl32" || t.codec == "fl64" {
+        let wave = child(desc[start..],"wave")?
+        let endian = child(if wave.is_empty() { desc[start..] } else { wave },"enda")?
+        t.depth = match t.codec { "in24" => 24u64, "fl64" => 64u64, _ => 32u64 }
+        t.codec = pcm_codec(t.depth,t.codec == "fl32" || t.codec == "fl64",
+            endian.len() < 2 || std.bytes.load_u16_be(endian,0) == 0)?
+    }
+    start
+}
+
 priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
     if std.bytes.load_u32_be(data,4) != 1 { fail .Unsupported }
     let entry = atom(data[8..],data.len()-8)?
@@ -132,16 +175,11 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             }
         }
         .Audio => {
-            if desc.len() < 28 { fail .Truncated }
-            track.channels = std.bytes.load_u16_be(desc,16).to_u64()
-            track.rate = std.bytes.load_u16_be(desc,24).to_u64()
-            if track.rate == 0 && track.codec == "mp4a" { track.rate = track.scale }
-            track.depth = std.bytes.load_u16_be(desc,18).to_u64()
-            let start = if std.bytes.load_u16_be(desc,8) == 1 { 44u64 } else { 28u64 }
-            if desc.len() < start { fail .Truncated }
+            let start = sound_extensions(mut track,desc)?
             match track.codec {
                 "mp4a" => {
-                    let info = decoder_info(full(desc[start..],"esds",4)?)?
+                    let wave = child(desc[start..],"wave")?
+                    let info = decoder_info(full(if wave.is_empty() { desc[start..] } else { wave },"esds",4)?)?
                     if info[0] == 0x6b || info[0] == 0x69 {
                         track.codec = ".mp3"
                         desc[0..0]
@@ -182,12 +220,32 @@ priv fn table(data: [u8], name: str, width: u64) -> [u8] fails { Error } {
     box[8..]
 }
 
-priv fn Track.chunks(mut t: Track, stbl: [u8], total: u64, budget: u64) fails { Error } {
+// QuickTime can describe each PCM instant separately, including in hours-long recordings.
+priv fn mp4_pcm_stride(t: Track, stbl: [u8], sizes: [u8], count: u64) -> u64 fails { Error } {
+    if t.kind != .Audio || t.rate != t.scale { return 0 }
+    match t.codec {
+        "sowt" | "twos" | "raw " | "in24" | "in32" | "float" | "fl32" | "fl64" | "alaw" | "ulaw" => {}
+        _ => return 0
+    }
+    let p = pcm_format(t)?
+    let stride = p.channels*p.width
+    let clock = table(stbl,"stts",8)?
+    if clock.len() != 8 || std.bytes.load_u32_be(clock,0).to_u64() != count ||
+        std.bytes.load_u32_be(clock,4) != 1 || !child(stbl,"ctts")?.is_empty() { return 0 }
+    let fixed = std.bytes.load_u32_be(sizes,4).to_u64()
+    if fixed == 0 {
+        for i in 0u64..count {
+            if std.bytes.load_u32_be(sizes,12+4*i).to_u64() != stride { return 0 }
+        }
+    } else if fixed != stride && fixed != 1 { return 0 }
+    stride
+}
+
+priv fn mp4_samples(mut t: Track, stbl: [u8], total: u64, budget: u64) fails { Error } {
     let sizes = full(stbl,"stsz",12)?
     let fixed = std.bytes.load_u32_be(sizes,4)
     let count = std.bytes.load_u32_be(sizes,8).to_u64()
-    if count > budget { fail .Limit }
-    if count == 0 { return }
+    if count == 0 { t.timeline(stbl)?; return }
     if fixed == 0 && sizes.len() != 12 + count*4 { fail .Malformed }
     let narrow = table(stbl,"stco",4)?
     let wide = table(stbl,"co64",8)?
@@ -197,12 +255,23 @@ priv fn Track.chunks(mut t: Track, stbl: [u8], total: u64, budget: u64) fails { 
     if (!narrow.is_empty() && !wide.is_empty()) || n == 0 || n > count || runs.is_empty() || std.bytes.load_u32_be(runs,0) != 1 { fail .Malformed }
     let r = 0u64
     let s = 0u64
-    t.samples = Vec.with_capacity<Sample>(count)
+    let stride = if sync.is_empty() { mp4_pcm_stride(t,stbl,sizes,count)? } else { 0u64 }
+    if stride == 0 {
+        if count > budget { fail .Limit }
+        t.samples = Vec.with_capacity<Sample>(count)
+    }
+    let processed = 0u64
     for chunk in 0u64..n {
         let pos = if wide.is_empty() { std.bytes.load_u32_be(narrow,chunk*4).to_u64() } else { std.bytes.load_u64_be(wide,chunk*8) }
         if r+12 < runs.len() && std.bytes.load_u32_be(runs,r+12).to_u64() == chunk+1 { r += 12 }
         let per = std.bytes.load_u32_be(runs,r+4).to_u64()
-        if per == 0 || per > count-t.samples.len() || std.bytes.load_u32_be(runs,r+8) != 1 { fail .Malformed }
+        if per == 0 || per > count-processed || std.bytes.load_u32_be(runs,r+8) != 1 { fail .Malformed }
+        processed += per
+        if stride != 0 {
+            if pos > total || per*stride > total-pos { fail .Truncated }
+            pcm_span(mut t,pos,per,stride,budget)?
+            continue
+        }
         for _ in 0u64..per {
             let i = t.samples.len()
             let size = if fixed > 0 { fixed } else { std.bytes.load_u32_be(sizes,12+i*4) }
@@ -214,7 +283,8 @@ priv fn Track.chunks(mut t: Track, stbl: [u8], total: u64, budget: u64) fails { 
             pos += size.to_u64()
         }
     }
-    if t.samples.len() != count || r+12 != runs.len() || s != sync.len() { fail .Malformed }
+    if processed != count || r+12 != runs.len() || s != sync.len() { fail .Malformed }
+    if stride == 0 { t.timeline(stbl)? }
 }
 
 priv fn Track.timeline(mut t: Track, stbl: [u8]) fails { Error } {
@@ -264,8 +334,7 @@ priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     let stbl = child(child(media,"minf")?,"stbl")?
     mp4_description(mut track,full(stbl,"stsd",16)?)?
     if kind == .Video { track_matrix(mut track,tk) }
-    track.chunks(stbl,m.size,MAX_SAMPLES-m.sample_count)?
-    track.timeline(stbl)?
+    mp4_samples(mut track,stbl,m.size,MAX_SAMPLES-m.sample_count)?
     m.sample_count += track.samples.len()
     m.tracks.push(move track)
 }

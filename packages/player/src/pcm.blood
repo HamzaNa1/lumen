@@ -13,6 +13,17 @@ priv struct Pcm {
     mulaw: bool
 }
 
+priv fn pcm_codec(depth: u64, floating: bool, big: bool) -> str fails { Error } {
+    if floating {
+        if depth != 32 && depth != 64 { fail .Unsupported }
+        if !big { return "float" }
+        if depth == 32 { "fl32" } else { "fl64" }
+    } else {
+        if depth == 0 || depth > 32 || depth%8 != 0 { fail .Unsupported }
+        if big { "twos" } else { "sowt" }
+    }
+}
+
 priv fn pcm_format(t: Track) -> Pcm fails { Error } {
     let big = t.codec == "twos" || t.codec == "fl32" || t.codec == "fl64" || t.codec == "in24" || t.codec == "in32"
     let floating = t.codec == "float" || t.codec == "fl32" || t.codec == "fl64"
@@ -110,18 +121,22 @@ priv fn pcm_index(mut t: Track, start: u64, length: u64) fails { Error } {
     let p = pcm_format(t)?
     let stride = p.channels*p.width
     if length == 0 || length%stride != 0 { fail .Malformed }
-    let frames = length/stride
-    let group = p.rate/10
-    if (frames-1)/group >= MAX_SAMPLES { fail .Limit }
+    pcm_span(mut t,start,length/stride,stride,MAX_SAMPLES)?
+}
+
+priv fn pcm_span(mut t: Track, start: u64, frames: u64, stride: u64, budget: u64) fails { Error } {
+    let group = t.rate/10
+    if (frames+group-1)/group > budget-t.samples.len() { fail .Limit }
     let at = 0u64
     while at < frames {
         let n = std.num.min(group,frames-at)
         t.samples.push(Sample {
-            offset: start+at*stride, size: (stride*n).to_u32(), pts: at.to_f64()/p.rate.to_f64(),
-            duration: n.to_f64()/p.rate.to_f64(), key: true
+            offset: start+at*stride, size: (stride*n).to_u32(), pts: t.start+(t.ticks+at).to_f64()/t.rate.to_f64(),
+            duration: n.to_f64()/t.rate.to_f64(), key: true
         })
         at += n
     }
+    t.ticks += frames
 }
 
 priv struct SoundFile {

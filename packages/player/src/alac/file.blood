@@ -21,9 +21,7 @@ priv fn caf_description(data: [u8]) -> Track fails { Error } {
     let codec = "alac"
     if name == tag("lpcm") {
         if flags > 3 || frames != 1 || bytes*8 != channels*depth { fail .Unsupported }
-        codec = if flags&1 == 0 { if flags&2 == 0 { "twos" } else { "sowt" } }
-            else if flags&2 != 0 { "float" }
-            else if depth == 32 { "fl32" } else if depth == 64 { "fl64" } else { fail .Unsupported }
+        codec = pcm_codec(depth,flags&1 != 0,flags&2 == 0)?
     } else if name != tag("alac") || bytes != 0 || frames == 0 { fail .Unsupported }
     Track { id: 1, kind: .Audio, codec, channels, rate: hz.round().to_u64(), depth }
 }
