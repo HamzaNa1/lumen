@@ -11,16 +11,16 @@ priv struct HVector {
 
 @derive(Copy)
 priv struct HCell {
-    depth: i64 = -1
-    mode: i64 = -1
-    qp: i64 = 0
+    depth: i8 = -1
+    mode: i8 = -1
+    qp: i8 = 0
     ready: u8 = 0
     cbf: bool = false
     skip: bool = false
     no_filter: bool = false
     transform: u8 = 0
     prediction: u8 = 0
-    mv: [HVector;2] = [HVector {};2]
+    motion: u32 = 0
 }
 
 @derive(Copy)
@@ -44,7 +44,7 @@ priv struct HCtb {
 }
 
 priv struct HPicture {
-    yuv: Vec<u16>
+    yuv: Vec<i16>
     mv: Vec<[HVector;2]> = []
     poc: i64 = 0
     reference: bool = false
@@ -53,6 +53,7 @@ priv struct HPicture {
 priv struct HFrame {
     pic: HPicture
     cells: Vec<HCell>
+    vectors: Vec<[HVector;2]> = [[HVector {};2]]
     blocks: Vec<HCtb>
     tile: i64 = 0
     slice: i64 = 0
@@ -97,15 +98,15 @@ priv fn h_base(s: HSequence, plane: u64) -> u64 {
 }
 
 @inline
-priv fn h_clip(v: i64, depth: i64) -> u16 { std.num.clamp(v,0,(1i64<<depth)-1).to_u16() }
+priv fn h_clip(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }
 
 priv fn h_mark(mut f: HFrame, s: HSequence, x: i64, y: i64, w: i64, h: i64, transform: bool) {
     for dy in 0i64..h/4 {
-        let row = h_cell(s,x,y+dy*4)
-        for dx in 0i64..w/4 {
-            let at = row+dx.to_u64()
-            let flags = (if dx == 0 { 1u8 } else { 0u8 }) | (if dy == 0 { 2u8 } else { 0u8 })
-            if transform { f.cells[at].transform |= flags } else { f.cells[at].prediction |= flags }
-        }
+        let at = h_cell(s,x,y+dy*4)
+        if transform { f.cells[at].transform |= 1 } else { f.cells[at].prediction |= 1 }
+    }
+    for dx in 0i64..w/4 {
+        let at = h_cell(s,x+dx*4,y)
+        if transform { f.cells[at].transform |= 2 } else { f.cells[at].prediction |= 2 }
     }
 }

@@ -138,10 +138,11 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture fails { Error } {
         let s = decoder.config.s
         if slices == 0 {
             let area = (s.width*s.height).to_u64()
-            f.pic.yuv = Vec.filled(area*3/2,0u16)
+            f.pic.yuv = Vec.filled(area*3/2,0i16)
             f.pic.poc = sh.poc
             f.pic.reference = kind >= 16 || kind&1 != 0
             f.cells = Vec.filled(area/16,HCell {})
+            f.vectors.reserve(area/256+1)
             f.blocks = Vec.filled((s.cols*s.rows).to_u64(),HCtb {})
             if sh.temporal_id == 0 && (kind < 6 || kind > 9) && f.pic.reference { decoder.prev = sh.poc }
         } else if sh.poc != f.pic.poc { fail .Video }
@@ -155,7 +156,7 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture fails { Error } {
     if f.pic.reference {
         f.pic.mv.reserve((((s.width+15)/16)*((s.height+15)/16)).to_u64())
         for j in 0i64..(s.height+15)/16 {
-            for i in 0i64..(s.width+15)/16 { f.pic.mv.push(f.cells[h_cell(s,i*16,j*16)].mv) }
+            for i in 0i64..(s.width+15)/16 { f.pic.mv.push(f.vectors[f.cells[h_cell(s,i*16,j*16)].motion]) }
         }
     }
     move f.pic

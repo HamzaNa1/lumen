@@ -23,7 +23,7 @@ priv fn h_qp_delta(mut c: Entropy, mut f: HFrame, s: HSequence) fails { Error } 
 priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, sh: HSlice, unit: HUnit, plane: u64, x: i64, y: i64, log: u64, coded: bool) fails { Error } {
     let scale = if plane == 0 { 1i64 } else { 2i64 }
     let n = 1u64<<log
-    let mode = if plane == 0 { f.cells[h_cell(s,x,y)].mode } else { unit.chroma }
+    let mode = if plane == 0 { f.cells[h_cell(s,x,y)].mode.to_i64() } else { unit.chroma }
     if unit.intra { h_predict(mut f,s,p,plane,x/scale,y/scale,log,mode) }
     if coded {
         let coeff = [0i64;1024]
@@ -89,7 +89,7 @@ priv fn h_pcm(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size:
         for j in 0i64..size/scale {
             let pos = h_base(s,plane)+((y/scale+j)*pitch+x/scale).to_u64()
             for i in 0u64..(size/scale).to_u64() {
-                f.pic.yuv[pos+i] = (bits(mut c.b,depth)?<<(s.depth-depth)).to_u16()
+                f.pic.yuv[pos+i] = (bits(mut c.b,depth)?<<(s.depth-depth)).to_i16()
             }
         }
     }
@@ -137,8 +137,8 @@ priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
     for j in 0i64..size/4 {
         for i in 0i64..size/4 {
             let at = h_cell(s,x+i*4,y+j*4)
-            f.cells[at].depth = s.ctb-log
-            f.cells[at].qp = f.qp
+            f.cells[at].depth = (s.ctb-log).to_i8()
+            f.cells[at].qp = f.qp.to_i8()
             f.cells[at].skip = skip
             if bypassed { f.cells[at].no_filter = true }
             f.cells[at].ready = 7
@@ -154,14 +154,14 @@ priv fn h_tree(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
     let split = x+size > s.width || y+size > s.height
     if !split && log > s.min_cu {
         let depth = s.ctb-log
-        let ctx = yes(h_neighbor(f,s,x-1,y).depth > depth)+yes(h_neighbor(f,s,x,y-1).depth > depth)
+        let ctx = yes(h_neighbor(f,s,x-1,y).depth.to_i64() > depth)+yes(h_neighbor(f,s,x,y-1).depth.to_i64() > depth)
         split = bin(mut c,HC_SPLIT+ctx)? == 1
     }
     let group = p.delta && (log == p.min_qp || (log > p.min_qp && !split))
     if group {
         let last = (1i64<<s.ctb)-1
-        let a = if x&last != 0 { f.cells[h_cell(s,x-1,y)].qp } else { f.prev_qp }
-        let b = if y&last != 0 { f.cells[h_cell(s,x,y-1)].qp } else { f.prev_qp }
+        let a = if x&last != 0 { f.cells[h_cell(s,x-1,y)].qp.to_i64() } else { f.prev_qp }
+        let b = if y&last != 0 { f.cells[h_cell(s,x,y-1)].qp.to_i64() } else { f.prev_qp }
         f.qp = (a+b+1)>>1
         f.delta = false
     }

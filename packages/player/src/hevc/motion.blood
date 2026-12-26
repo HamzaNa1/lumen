@@ -107,7 +107,7 @@ priv fn h_motion_neighbors(f: HFrame, s: HSequence, p: HParams, part: HPart, mer
                 if i == 1 && (part.shape == 1 || part.shape == 4 || part.shape == 5) { continue }
             }
         }
-        result[i] = h_neighbor(f,s,dx[i],dy[i]).mv
+        result[i] = f.vectors[h_neighbor(f,s,dx[i],dy[i]).motion]
     }
     result
 }

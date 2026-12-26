@@ -22,7 +22,7 @@ test "HEVC Main 10 retains B pictures at native precision and seeks across GOPs"
         for i in 0u64..24 {
             let sample = t.samples[i]
             let pic = h_access(mut d,data[sample.offset..sample.offset+sample.size.to_u64()])?
-            for j in 0u64..pic.yuv.len() { std.bytes.store_u16_le(mut bytes.items,2*j,pic.yuv[j]) }
+            for j in 0u64..pic.yuv.len() { std.bytes.store_u16_le(mut bytes.items,2*j,pic.yuv[j].to_u16()) }
             assert std.hash.crc32(bytes) == expected[order[i]]
             h_store(mut d,move pic)?
         }

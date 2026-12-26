@@ -1,8 +1,8 @@
 namespace player
 
 priv fn h_luma_mode(mut c: Entropy, f: HFrame, s: HSequence, x: i64, y: i64, prev: bool) -> i64 fails { Error } {
-    let a = h_neighbor(f,s,x-1,y).mode
-    let b = h_neighbor(f,s,x,y-1).mode
+    let a = h_neighbor(f,s,x-1,y).mode.to_i64()
+    let b = h_neighbor(f,s,x,y-1).mode.to_i64()
     if a < 0 { a = 1 }
     if b < 0 || y&((1i64<<s.ctb)-1) == 0 { b = 1 }
     let choices = [0i64,1,26]
@@ -33,11 +33,11 @@ priv fn h_intra_modes(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i6
         let top = y+(i/2).to_i64()*n
         let mode = h_luma_mode(mut c,f,s,left,top,prev[i])?
         for dy in 0i64..n/4 {
-            for dx in 0i64..n/4 { f.cells[h_cell(s,left+dx*4,top+dy*4)].mode = mode }
+            for dx in 0i64..n/4 { f.cells[h_cell(s,left+dx*4,top+dy*4)].mode = mode.to_i8() }
         }
         h_mark(mut f,s,left,top,n,n,false)
     }
-    let luma = f.cells[h_cell(s,x,y)].mode
+    let luma = f.cells[h_cell(s,x,y)].mode.to_i64()
     if bin(mut c,HC_CHROMA)? == 0 { return luma }
     let modes = [0i64,26,10,1]
     let mode = modes[h_bypass(mut c,2)?.to_u64()]
@@ -99,7 +99,7 @@ priv fn h_predict(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y
             for i in 0u64..n {
                 let v = (n-1-i).to_i64()*edge[corner-j-1]+(i+1).to_i64()*right
                     + (n-1-j).to_i64()*edge[corner+i+1]+(j+1).to_i64()*bottom+n.to_i64()
-                f.pic.yuv[pos+j*pitch+i] = (v>>(log+1).to_i64()).to_u16()
+                f.pic.yuv[pos+j*pitch+i] = (v>>(log+1).to_i64()).to_i16()
             }
         }
     } else if mode == 1 {
@@ -107,13 +107,13 @@ priv fn h_predict(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y
         for i in 1u64..n+1 { sum += edge[corner-i]+edge[corner+i] }
         let dc = sum>>(log+1).to_i64()
         for j in 0u64..n {
-            for i in 0u64..n { f.pic.yuv[pos+j*pitch+i] = dc.to_u16() }
+            for i in 0u64..n { f.pic.yuv[pos+j*pitch+i] = dc.to_i16() }
         }
         if filter {
-            f.pic.yuv[pos] = ((edge[corner-1]+2*dc+edge[corner+1]+2)>>2).to_u16()
+            f.pic.yuv[pos] = ((edge[corner-1]+2*dc+edge[corner+1]+2)>>2).to_i16()
             for i in 1u64..n {
-                f.pic.yuv[pos+i] = ((edge[corner+1+i]+3*dc+2)>>2).to_u16()
-                f.pic.yuv[pos+i*pitch] = ((edge[corner-1-i]+3*dc+2)>>2).to_u16()
+                f.pic.yuv[pos+i] = ((edge[corner+1+i]+3*dc+2)>>2).to_i16()
+                f.pic.yuv[pos+i*pitch] = ((edge[corner-1-i]+3*dc+2)>>2).to_i16()
             }
         }
     } else {
