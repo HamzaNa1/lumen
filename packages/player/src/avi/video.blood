@@ -1,0 +1,103 @@
+namespace player
+
+priv fn avi_nal(mut l: AviLane, mut t: Track, data: [u8]) -> (f64,bool) fails { Error } {
+    let hevc = t.codec == "hvc1"
+    if l.pos == 0 {
+        l.annex = mpeg_start(data,0) <= 1
+        if t.config.is_empty() {
+            if !l.annex { fail .Video }
+            let unit = annex_unit(data,hevc,true)?
+            if !unit.key { fail .Video }
+            annex_config(mut t,data[..unit.header])?
+        }
+        if hevc { l.hevc = h_config(t.config)? }
+        else { l.avc = Avc.new(t.config)? }
+    }
+    let bytes = if l.annex { annex_packet(data)? } else { [] }
+    let d = if l.annex { bytes.view_of() } else { data }
+    let length = if hevc { l.hevc.length } else { l.avc.config.length_size }
+    let at = 0u64
+    while at < d.len() {
+        let n = nal_length(d,at,length)?
+        at += length
+        let nal = d[at..at+n]
+        at += n
+        let kind = annex_type(nal[0],hevc)
+        if hevc {
+            if kind > 31 { continue }
+            if nal.len() < 3 { fail .Truncated }
+            let sh = h_slice(l.hevc.s,l.hevc.p,nal,rbsp(nal[1..])?,l.avc.last_poc)?
+            if sh.temporal_id == 0 && (kind < 6 || kind > 9) && (kind >= 16 || kind&1 != 0) { l.avc.last_poc = sh.poc }
+            if kind == 19 || kind == 20 || t.samples.is_empty() { l.base = l.time-sh.poc.to_f64()*t.frame_duration }
+            return (l.base+sh.poc.to_f64()*t.frame_duration,kind >= 16 && kind <= 21)
+        }
+        if kind != 1 && kind != 5 { continue }
+        let raw = rbsp(nal)?
+        let b = Bits { data: raw }
+        let sh = parse_slice(mut b,nal[0],l.avc.config.sps,l.avc.config.pps)?
+        let order = picture_order(l.avc,sh)
+        if sh.reference { l.avc.last_poc = order }
+        let offset = order.to_f64()*t.frame_duration*0.5
+        if sh.idr { l.base = l.time-offset }
+        return (l.base+offset,sh.idr)
+    }
+    fail .Video
+}
+
+priv fn avi_visual(mut l: AviLane, mut t: Track, data: [u8], offset: u64, limit: u64) fails { Error } {
+    let start = 0u64
+    let pos = std.bytes.find(data,0,data.len(),b"\x00\x00\x01\xb6")
+    if pos >= data.len() { fail .Video }
+    if l.visual.width == 0 {
+        if t.config.is_empty() {
+            if pos > 1048576 { fail .Limit }
+            t.config = data[..pos].to_vec()
+        }
+        l.visual = m4_layer(t.config)?
+    }
+    let seconds = 0i64
+    let previous = 0i64
+    let duration = t.frame_duration
+    while pos < data.len() {
+        let end = std.num.min(data.len(),std.bytes.find(data,pos+4,data.len(),b"\x00\x00\x01\xb6"))
+        let b = Bits { data: data[pos..end] }
+        let h = m4_header(mut b,l.visual,mut seconds,mut previous)?
+        if h.coded {
+            if t.samples.len() >= limit { fail .Limit }
+            if start > 0 { l.packed += 1 }
+            let pts = l.time
+            if h.kind == 2 {
+                if t.samples.is_empty() { fail .Video }
+                pts = t.samples[l.anchor].pts
+                t.samples[l.anchor].pts += duration
+            } else { l.anchor = t.samples.len() }
+            t.samples.push(Sample { offset: offset+start, size: (end-start).to_u32(), pts, duration, key: h.kind == 0 })
+            l.time += duration
+        } else if l.packed != 0 { l.packed -= 1 }
+        else { l.time += duration }
+        start = end
+        pos = end
+    }
+}
+
+priv fn avi_picture(mut l: AviLane, mut t: Track, mut v: V2Timeline, data: [u8], offset: u64, limit: u64) fails { Error } {
+    if data.is_empty() {
+        if l.packed > 0 { l.packed -= 1 }
+        else { l.time += t.frame_duration }
+        return
+    }
+    if t.samples.len() >= limit { fail .Limit }
+    match t.codec {
+        "mp4v" => avi_visual(mut l,mut t,data,offset,limit)?
+        "mp1v" | "mp2v" => {
+            v.next = l.time
+            v2_index_picture(mut v,mut t,data,offset,data.len())?
+            l.time = v.next
+        }
+        _ => {
+            let (pts,key) = avi_nal(mut l,mut t,data)?
+            t.samples.push(Sample { offset, size: data.len().to_u32(), pts, duration: t.frame_duration, key })
+            l.time += t.frame_duration
+        }
+    }
+}

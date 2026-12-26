@@ -8,17 +8,29 @@ priv struct Pcm {
     big: bool
     floating: bool
     unsigned: bool
+    alaw: bool
+    mulaw: bool
 }
 
 priv fn pcm_format(t: Track) -> Pcm fails { Error } {
     let big = t.codec == "twos" || t.codec == "fl32" || t.codec == "fl64" || t.codec == "in24" || t.codec == "in32"
     let floating = t.codec == "float" || t.codec == "fl32" || t.codec == "fl64"
-    let width = match t.codec { "fl32" | "in32" => 4u64, "fl64" => 8u64, "in24" => 3u64, _ => t.depth/8 }
+    let width = match t.codec { "alaw" | "ulaw" => 1u64, "fl32" | "in32" => 4u64, "fl64" => 8u64, "in24" => 3u64, _ => t.depth/8 }
     if t.rate < 1000 || t.rate > 384000 || t.channels < 1 || t.channels > 8 || t.depth%8 != 0 { fail .Unsupported }
     if floating {
         if width != 4 && width != 8 { fail .Unsupported }
     } else if width == 0 || width > 4 { fail .Unsupported }
-    Pcm { channels: t.channels, rate: t.rate, width, big, floating, unsigned: t.codec == "raw " }
+    Pcm { channels: t.channels, rate: t.rate, width, big, floating, unsigned: t.codec == "raw ", alaw: t.codec == "alaw", mulaw: t.codec == "ulaw" }
+}
+
+priv fn g711(byte: u8, alaw: bool) -> f64 {
+    let v = byte^(if alaw { 0x55u8 } else { 0xffu8 })
+    let step = ((v>>4)&7).to_i64()
+    let w = (v&15).to_i64()
+    let amplitude = if alaw {
+        if step == 0 { 16*w+8 } else { (16*w+264)<<(step-1) }
+    } else { ((8*w+132)<<step)-132 }
+    if (v&128 != 0) == alaw { amplitude.to_f64()/32768.0 } else { -amplitude.to_f64()/32768.0 }
 }
 
 priv fn pcm_decode(p: Pcm, bytes: [u8]) -> Audio fails { Error } {
@@ -29,7 +41,7 @@ priv fn pcm_decode(p: Pcm, bytes: [u8]) -> Audio fails { Error } {
     let sign = if p.floating { 0i64 } else { 1i64<<(p.width.to_i64()*8-1) }
     for i in 0u64..count {
         let at = i*p.width
-        let v = if p.floating && p.width == 4 {
+        let v = if p.alaw || p.mulaw { g711(bytes[i],p.alaw) } else if p.floating && p.width == 4 {
             let word = if p.big { std.bytes.load_u32_be(bytes,at) } else { std.bytes.load_u32_le(bytes,at) }
             std.f32.from_bits(word).to_f64()
         } else if p.floating {
@@ -61,9 +73,10 @@ priv fn wave_format(data: [u8]) -> Track fails { Error } {
         if std.bytes.find(data,26,40,b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71") != 26 { fail .Unsupported }
         code = std.bytes.load_u16_le(data,24)
     }
-    if code != 1 && code != 3 { fail .Unsupported }
+    if code != 1 && code != 3 && code != 6 && code != 7 { fail .Unsupported }
+    if (code == 6 || code == 7) && depth != 8 { fail .Malformed }
     if stride*8 != channels*depth { fail .Malformed }
-    let codec = if code == 3 { "float" } else if depth == 8 { "raw " } else { "sowt" }
+    let codec = if code == 6 { "alaw" } else if code == 7 { "ulaw" } else if code == 3 { "float" } else if depth == 8 { "raw " } else { "sowt" }
     Track { id: 1, kind: .Audio, codec, channels, rate, depth }
 }
 
@@ -119,7 +132,8 @@ priv fn pcm_file(mut m: Movie, data: [u8], aiff: bool) -> bool fails { Error } {
         m.sound.compressed = format == tag("AIFC")
         if aiff {
             if format != tag("AIFF") && !m.sound.compressed { fail .Unsupported }
-        } else if format != tag("WAVE") { fail .Unsupported }
+        } else if format == tag("AVI ") { m.format = .Avi }
+        else if format != tag("WAVE") { fail .Unsupported }
         m.offset = 12
         m.needed = 8
         return false

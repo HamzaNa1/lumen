@@ -36,6 +36,7 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
     let name = std.text.from_utf8_slice(identifier[..end]) ?? { fail .Malformed }
     if name.is_empty() || name.len() > 128 { fail .Malformed }
     let codec = match name {
+        "V_MJPEG" => "jpeg"
         "V_MPEG1" => "mp1v"
         "V_MPEG2" => "mp2v"
         "V_MPEG4/ISO/AVC" => "avc1"

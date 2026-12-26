@@ -115,6 +115,7 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             if desc.len() < 78 { fail .Truncated }
             track.width = std.bytes.load_u16_be(desc,24).to_u64()
             track.height = std.bytes.load_u16_be(desc,26).to_u64()
+            track.depth = std.bytes.load_u16_be(desc,74).to_u64()
             match track.codec {
                 "avc1" | "avc3" => full(desc[78..],"avcC",7)?,
                 "hvc1" | "hev1" => full(desc[78..],"hvcC",23)?,

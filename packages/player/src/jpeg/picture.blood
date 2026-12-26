@@ -1,0 +1,149 @@
+namespace player
+
+@derive(Copy)
+priv struct JpegComponent {
+    id: u8 = 0
+    h: u64 = 1
+    v: u64 = 1
+    q: u64 = 0
+    dc: u64 = 0
+    ac: u64 = 4
+    precision: [u8;64] = [255;64]
+}
+
+priv struct JpegImage {
+    planes: [VideoPlane;3] = [VideoPlane {};3]
+    components: [JpegComponent;3] = [JpegComponent {};3]
+    count: u64 = 0
+    columns: u64 = 0
+    rows: u64 = 0
+    pixels: Vec<i16> = []
+    progressive: bool = false
+    coefficients: Vec<i16> = []
+    restart: u64 = 0
+    quant: [[i64;64];4] = [[0;64];4]
+    codes: [JpegCode;8] = [JpegCode {};8]
+    rgb: bool = false
+}
+
+priv fn jpeg_sampling(maximum: u64, factor: u64) -> u64 fails { Error } {
+    if factor == maximum { return 0 }
+    if factor*2 == maximum { return 1 }
+    if factor*4 == maximum { return 2 }
+    fail .Unsupported
+}
+
+priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool) fails { Error } {
+    if d.len() < 6 || p.count != 0 { fail .Video }
+    let h = std.bytes.load_u16_be(d,1).to_u64()
+    let w = std.bytes.load_u16_be(d,3).to_u64()
+    let n = d[5].to_u64()
+    if d[0] != 8 || (n != 3 && n != 1) { fail .Unsupported }
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || w*h > 16777216 { fail .Limit }
+    if d.len() != 6+3*n { fail .Truncated }
+    let total = 0u64
+    for i in 0u64..n {
+        let c = JpegComponent {
+            id: d[6+3*i], h: (d[7+3*i]>>4).to_u64(), v: (d[7+3*i]&15).to_u64(), q: d[8+3*i].to_u64()
+        }
+        if c.h < 1 || c.h > 4 || c.v < 1 || c.v > 4 || c.q > 3 { fail .Video }
+        for j in 0u64..i { if p.components[j].id == c.id { fail .Video } }
+        if n == 1 { c.h = 1; c.v = 1 }
+        total += c.h*c.v
+        p.components[i] = c
+    }
+    if total > 10 { fail .Limit }
+    let base = p.components[0]
+    let cb = p.components[1]
+    let cr = p.components[2]
+    if n == 3 && (cb.h != cr.h || cb.v != cr.v) { fail .Unsupported }
+    p.rgb = n == 3 && base.id == 82 && cb.id == 71 && cr.id == 66
+    if p.rgb && (base.h != cb.h || base.v != cb.v) { fail .Unsupported }
+    p.columns = (w+8*base.h-1)/(8*base.h)
+    p.rows = (h+8*base.v-1)/(8*base.v)
+    let size = 0u64
+    for i in 0u64..n {
+        let c = p.components[i]
+        let sx = jpeg_sampling(base.h,c.h)?
+        let sy = jpeg_sampling(base.v,c.v)?
+        let stride = p.columns*c.h*8
+        let rows = p.rows*c.v*8
+        p.planes[i] = VideoPlane {
+            width: ((w-1)>>sx)+1, height: ((h-1)>>sy)+1, offset: size, stride, rows, sx, sy
+        }
+        size += stride*rows
+    }
+    if size > 50331648 { fail .Limit }
+    p.pixels = Vec.filled(size,0i16)
+    p.count = n
+    p.progressive = progressive
+    if progressive { p.coefficients = Vec.filled(size,0i16) }
+}
+
+priv fn jpeg_matrices(mut p: JpegImage, d: [u8]) fails { Error } {
+    let pos = 0u64
+    while pos < d.len() {
+        let wide = d[pos]>>4
+        let id = (d[pos]&15).to_u64()
+        pos += 1
+        if id > 3 || wide > 1 || d.len()-pos < (64u64<<wide.to_u64()) { fail .Video }
+        for i in 0u64..64 {
+            let q = if wide == 0 { d[pos].to_i64() } else { std.bytes.load_u16_be(d,pos).to_i64() }
+            if q == 0 { fail .Video }
+            p.quant[id][SCAN8[i]] = q
+            pos += 1+wide.to_u64()
+        }
+    }
+}
+
+priv fn jpeg_put(mut pixels: [i16], plane: VideoPlane, x: u64, y: u64, mut block: [i64], ac: bool) {
+    let start = plane.offset+8*(y*plane.stride+x)
+    if ac {
+        idct8(mut block)
+        for j in 0u64..8 {
+            for i in 0u64..8 { pixels[start+j*plane.stride+i] = clip8(128+block[8*j+i]).to_i16() }
+        }
+    } else {
+        let value = clip8(128+((block[0]+4)>>3)).to_i16()
+        let row = std.simd.i16x8.splat(value)
+        for j in 0u64..8 { std.simd.i16x8.store_slice(row,mut pixels,start+j*plane.stride) }
+    }
+}
+
+priv fn jpeg_reconstruct(mut p: JpegImage) {
+    for k in 0u64..p.count {
+        let plane = p.planes[k]
+        let q = p.components[k].q
+        for y in 0u64..(plane.height+7)/8 {
+            for x in 0u64..(plane.width+7)/8 {
+                let pos = plane.offset+y*plane.stride*8+x*64
+                let block = [0i64;64]
+                let ac = false
+                for i in 0u64..64 {
+                    block[i] = p.coefficients[pos+i].to_i64()*p.quant[q][i]
+                    if i != 0 && block[i] != 0 { ac = true }
+                }
+                jpeg_put(mut p.pixels,plane,x,y,mut block,ac)
+            }
+        }
+    }
+}
+
+priv fn jpeg_frame(p: JpegImage) -> Frame {
+    if p.count == 1 {
+        let plane = p.planes[0]
+        let out = Vec.filled(plane.width*plane.height*4,255u8)
+        for j in 0u64..plane.height {
+            for i in 0u64..plane.width {
+                let dst = (j*plane.width+i)*4
+                let v = p.pixels[j*plane.stride+i].to_u8()
+                out[dst] = v
+                out[dst+1] = v
+                out[dst+2] = v
+            }
+        }
+        return Frame { width: plane.width, height: plane.height, pixels: move out, chroma: 400, full_range: true }
+    }
+    if p.rgb { return planar_frame(p.pixels,[p.planes[1],p.planes[2],p.planes[0]],8,0,true,1.0) }
+    planar_frame(p.pixels,p.planes,8,6,true,1.0)
+}

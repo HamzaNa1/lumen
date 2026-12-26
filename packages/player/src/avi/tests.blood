@@ -1,0 +1,65 @@
+namespace player
+
+priv fn avi_seek_index(data: [u8], at: f64) -> Movie fails { Error } {
+    let m = Movie.window(data.len(),at)
+    loop {
+        if m.offset > data.len() || m.needed > data.len()-m.offset { fail .Truncated }
+        if m.feed(data[m.offset..m.offset+m.needed])? { return move m }
+    }
+}
+
+test "AVI seeks across split MP3 frames using OpenDML, relative and missing indexes" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.avi")?
+        let target = 2.3125
+        let image = 0u32
+        for mode in 0u64..3 {
+            if mode != 0 {
+                let name = if mode == 1 { "indx" } else { "idx1" }
+                let pos = 0u64
+                loop {
+                    pos = std.bytes.find(data,pos,data.len(),name)
+                    if pos >= data.len() { break }
+                    std.bytes.store_u32_be(mut data.items,pos,tag("JUNK"))
+                    pos += 4
+                }
+            }
+            let m = avi_seek_index(data,target)?
+            assert (m.avi.cursor == 4) == (mode == 0)
+            assert m.tracks[0].samples.len() == 36 && m.jumped
+            assert !m.covers(Selection { seconds: 0.1 })
+            let p = Playback.open(move m,Selection { seconds: target })?
+            let c = present(mut p,data)?
+            assert c.frame.width == 96 && c.frame.height == 64 && c.frame.full_range
+            let crc = std.hash.crc32(c.frame.pixels)
+            if mode == 0 { image = crc }
+            assert crc == image && c.audio.rate == 24000
+            // MPV's s16 output at sample 55500, within one quantization unit.
+            for (i,sample) in [(0u64,-15493i64),(2u64,-12422i64),(4u64,-9075i64),(106u64,20316i64)] {
+                assert ((c.audio.samples[i].to_f64()*32768.0).round().to_i64()-sample).abs() <= 1
+            }
+        }
+        assert (try avi_seek_index(data[..data.len()/2],0.0)) is .Err(_)
+    }
+}
+
+test "Motion JPEG switches between sequential, progressive, restart and abbreviated scans" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.avi")?
+        let m = index(data)?
+        let t = m.tracks[0]
+        // Sums of unpadded YUV components from MPV, allowing for IDCT rounding.
+        let sums: [i64;4] = [740005,739851,739829,740054]
+        for i in 0u64..4 {
+            let sample = t.samples[i]
+            let src = data[sample.offset..sample.offset+sample.size.to_u64()]
+            let img = jpeg_picture(src)?
+            assert img.progressive == (i == 1)
+            assert (img.restart > 0) == (i == 1)
+            let sum = 0i64
+            for v in img.pixels { sum += v.to_i64() }
+            assert (sum-sums[i]).abs() <= 40
+            assert (try jpeg_picture(src[..src.len()-2])) is .Err(.Truncated)
+        }
+    }
+}

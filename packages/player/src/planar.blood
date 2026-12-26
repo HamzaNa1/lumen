@@ -33,7 +33,7 @@ priv fn planar_frame(samples: [i16], planes: [VideoPlane;3], depth: i64, code: i
     for j in 0u64..y.height {
         for i in 0u64..y.width {
             let at = (j>>u.sy)*u.stride+(i>>u.sx)
-            let a = samples[j*y.stride+i].to_i64()
+            let a = samples[y.offset+j*y.stride+i].to_i64()
             let b = samples[u.offset+at].to_i64()
             let c = samples[v.offset+at].to_i64()
             let pixel = if code == 0 {

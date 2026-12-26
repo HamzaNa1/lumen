@@ -1,0 +1,108 @@
+namespace player
+
+priv fn bitmap_header(data: [u8]) -> Track fails { Error } {
+    if data.len() < 40 { fail .Truncated }
+    let size = std.bytes.load_u32_le(data,0).to_u64()
+    let width = std.bytes.load_u32_le(data,4).to_u64()
+    let height = signed32(std.bytes.load_u32_le(data,8))
+    let depth = std.bytes.load_u16_le(data,14).to_u64()
+    if size < 40 || width < 1 || height == 0 || width > 8192 || height.abs() > 8192 { fail .Malformed }
+    let key = std.text.from_utf8_slice(data[16..20]) ?? "unknown"
+    let codec = match key {
+        "H264" | "h264" | "X264" | "x264" | "AVC1" | "avc1" | "DAVC" => "avc1"
+        "HEVC" | "H265" | "hvc1" | "hevc" => "hvc1"
+        "XVID" | "xvid" | "DIVX" | "divx" | "DX50" | "FMP4" | "mp4v" | "MP4V" | "M4S2" | "3IV2" => "mp4v"
+        "MPG1" | "MPEG" | "PIM1" => "mp1v"
+        "MPG2" | "PIM2" => "mp2v"
+        "VP80" => "vp08"
+        "VP90" => "vp09"
+        "AV01" => "av01"
+        "MJPG" | "mjpg" | "JPEG" | "jpeg" | "dmb1" => "jpeg"
+        "I420" | "IYUV" => "I420"
+        "YV12" | "NV12" | "YUY2" | "UYVY" => key.clone()
+        "YUYV" | "YUNV" => "YUY2"
+        "HDYC" | "UYNV" => "UYVY"
+        _ => if std.bytes.load_u32_le(data,16) == 0 {
+            if height > 0 { "dib " } else { "bgr " }
+        } else { "unknown" }
+    }
+    let t = Track { kind: .Video, id: 1, codec, width, height: height.abs().to_u64(), depth }
+    if data.len() > 1048616 { fail .Limit }
+    if data.len() > 40 { t.config = data[40..].to_vec() }
+    move t
+}
+
+priv fn avi_audio(data: [u8]) -> Track fails { Error } {
+    if data.len() < 16 { fail .Truncated }
+    let id = std.bytes.load_u16_le(data,0)
+    if id == 1 || id == 3 || id == 0xfffe || id == 6 || id == 7 { return wave_format(data)? }
+    let channels = std.bytes.load_u16_le(data,2).to_u64()
+    let rate = std.bytes.load_u32_le(data,4).to_u64()
+    if channels == 0 || channels > 32 || rate == 0 || rate > 768000 { fail .Malformed }
+    let codec = match id {
+        0x50 => ".mp2"
+        0x55 => ".mp3"
+        0xff | 0x1600 | 0x1610 => "mp4a"
+        0x2000 => "ac-3"
+        0x2001 => "dtsc"
+        _ => "unknown"
+    }
+    let t = Track { kind: .Audio, id: 1, codec, channels, rate }
+    if t.codec == "mp4a" && data.len() >= 18 {
+        let n = std.bytes.load_u16_le(data,16).to_u64()
+        if n > data.len()-18 { fail .Truncated }
+        t.config = data[18..18+n].to_vec()
+    }
+    move t
+}
+
+priv fn avi_split(t: Track) -> bool {
+    match t.codec {
+        "avc1" | "hvc1" | "mp4v" | "mp1v" | "mp2v" | ".mp2" | ".mp3" | "ac-3" | "dtsc" => true
+        "mp4a" => t.config.is_empty()
+        _ => false
+    }
+}
+
+priv fn avi_strl(mut m: Movie, data: [u8]) fails { Error } {
+    let h = riff_child(data,"strh")?
+    if h.len() < 48 || m.tracks.len() >= MAX_TRACKS { fail .Malformed }
+    let f = riff_child(data,"strf")?
+    let kind = std.bytes.load_u32_be(h,0)
+    let t = if kind == tag("vids") { bitmap_header(f)? }
+        else if kind == tag("auds") { avi_audio(f)? }
+        else { Track { kind: .Subtitle, id: 0, codec: "unknown" } }
+    let scale = std.bytes.load_u32_le(h,20).to_u64()
+    let rate = std.bytes.load_u32_le(h,24).to_u64()
+    let start = std.bytes.load_u32_le(h,28).to_u64()
+    let count = std.bytes.load_u32_le(h,32).to_u64()
+    let stride = std.bytes.load_u32_le(h,44).to_u64()
+    if t.codec != "unknown" {
+        if scale == 0 || rate == 0 { fail .Malformed }
+        let dt = scale.to_f64()/rate.to_f64()
+        t.start = start.to_f64()*dt
+        t.frame_duration = dt
+        if t.kind == .Video && dt < 0.0001 { fail .Malformed }
+        if count != 0xffffffff { m.duration = std.num.max(m.duration,(start+count).to_f64()*dt) }
+    }
+    let lane = m.tracks.len()
+    t.id = lane+1
+    m.avi.lanes.push(AviLane { stride })
+    m.mux.lanes.push(MuxLane { id: lane, video: t.kind == .Video, next: t.start })
+    m.tracks.push(move t)
+    let index = riff_child(data,"indx")?
+    if !index.is_empty() { avi_indx(mut m,index,lane)? }
+}
+
+priv fn avi_hdrl(mut m: Movie, data: [u8]) fails { Error } {
+    if !m.tracks.is_empty() { fail .Malformed }
+    let pos = 0u64
+    while pos < data.len() {
+        let item = riff_item(data,pos)?
+        if item.kind == tag("LIST") && item.size >= 4 && std.bytes.load_u32_be(data,pos+8) == tag("strl") {
+            avi_strl(mut m,data[pos+12..pos+8+item.size])?
+        }
+        pos += 8+item.size+(item.size&1)
+    }
+    if m.tracks.is_empty() { fail .Unsupported }
+}

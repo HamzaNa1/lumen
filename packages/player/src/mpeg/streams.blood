@@ -29,6 +29,7 @@ priv struct MuxLane {
     origin: f64 = 0.0
     last: f64 = 0.0
     syncing: bool = false
+    byte_duration: f64 = 0.0
     reordered: bool = false
 }
 

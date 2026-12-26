@@ -89,7 +89,9 @@ priv fn mux_index(mut l: MuxLane, mut t: Track, base: i64, limit: u64, final: bo
     let used = 0u64
     while pos < data.len() {
         if l.syncing {
+            let start_byte = pos
             pos = mux_sync(t,data,pos,final)?
+            l.next += (pos-start_byte).to_f64()*l.byte_duration
             if pos == data.len() { used = l.times.len(); break }
         }
         if t.samples.len()-start >= limit { fail .Limit }
@@ -156,6 +158,10 @@ priv fn mpeg_mux(mut m: Movie, input: [u8]) -> bool fails { Error } {
 }
 
 priv fn mux_payload(m: Movie, lane: u64, sample: Sample, data: [u8]) -> Vec<u8> fails { Error } {
+    if m.format == .Avi {
+        if m.avi.lanes[lane].annex { return annex_packet(data)? }
+        return skip_gaps(m.mux.lanes[lane].gaps,sample.offset,data)?
+    }
     if m.format != .Program && m.format != .Transport { return [] }
     let l = m.mux.lanes[lane]
     let bytes = if m.format == .Transport { transport_bytes(data,sample.offset,m.mux.stride,l.id)? }

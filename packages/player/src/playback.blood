@@ -30,6 +30,8 @@ priv struct QueuedFrame {
 
 priv enum VideoDecoder {
     Off
+    MotionJpeg
+    Uncompressed { format: Raster }
     H264 { decoder: Avc }
     H265 { decoder: Hevc }
     MpegVideo { decoder: Mpeg2 }
@@ -53,6 +55,7 @@ priv enum AudioDecoder {
 
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
     match t.codec {
+        "jpeg" | "mjpa" | "MJPG" => .MotionJpeg
         "avc1" | "avc3" => .H264 { decoder: Avc.new(t.config)? }
         "hvc1" | "hev1" => .H265 { decoder: Hevc.new(t.config)? }
         "vp08" => .Vp8Video { decoder: Vp8 {} }
@@ -60,13 +63,13 @@ priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
         "av01" => .Av1Video { decoder: a1_open(t.config)? }
         "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
         "mp1v" | "mp2v" | "m1v " | "m2v " => .MpegVideo { decoder: v2_open(t.config)? }
-        _ => fail .Unsupported
+        _ => .Uncompressed { format: raster(t)? }
     }
 }
 
 priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
     match t.codec {
-        "sowt" | "twos" | "raw " | "in24" | "in32" | "fl32" | "fl64" | "float" => .Raw { format: pcm_format(t)? }
+        "alaw" | "ulaw" | "sowt" | "twos" | "raw " | "in24" | "in32" | "fl32" | "fl64" | "float" => .Raw { format: pcm_format(t)? }
         ".mp3" | ".mp2" | ".mp1" => .Mpeg { decoder: mp3_new() }
         "fLaC" => .Lossless { decoder: flac_info(t.config)? }
         "mp4a" => .AacLc { decoder: Aac.new(t.config)? }
@@ -87,6 +90,14 @@ priv fn can_start(v: VideoDecoder, data: [u8]) -> bool fails { Error } {
 
 priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fails { Error } {
     match std.mem.replace(mut v,.Off) {
+        .MotionJpeg => {
+            v = .MotionJpeg
+            if display { jpeg_frame(jpeg_picture(data)?) } else { Frame {} }
+        }
+        .Uncompressed { format } => {
+            v = .Uncompressed { format }
+            if display { raster_frame(format,data)? } else { Frame {} }
+        }
         .H264 { decoder } => {
             let frame = decoder.decode(data,display)?
             v = .H264 { decoder: move decoder }
@@ -222,6 +233,7 @@ pub fn Playback.open(move movie: Movie, target: Selection) -> Playback fails { E
 priv fn covers_start(m: Movie, target: Selection) -> bool {
     if m.size == 0 { return false }
     if !m.jumped { return true }
+    if m.format == .Avi { return target.seconds >= m.avi.earliest }
     let track = m.track_index(.Video,1) ?? m.track_index(.Audio,target.audio) ?? { return false }
     let before = if target.subtitle != 0 { 10.0 } else { 0.1 }
     target.seconds >= m.tracks[track].samples[0].pts+before
