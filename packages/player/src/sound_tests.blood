@@ -79,3 +79,41 @@ test "MPEG Layer III skips ID3, honors gapless sample counts and primes the rese
         assert (try index(data)) is .Err(.Malformed)
     }
 }
+
+priv fn test_page(flags: u8, number: u32, granule: u64, packet: [u8], continues: bool) -> Vec<u8> {
+    let out = b"OggS\0".to_vec()
+    out.push(flags)
+    out.push_u64_le(granule)
+    out.push_u32_le(7)
+    out.push_u32_le(number)
+    out.push_u32_le(0)
+    out.push((packet.len()/255).to_u8()+if continues { 0u8 } else { 1u8 })
+    for _ in 0u64..packet.len()/255 { out.push(255) }
+    if !continues { out.push((packet.len()%255).to_u8()) }
+    out.append_move(packet.to_vec())
+    let crc = ogg_checksum(out,ogg_polynomial())
+    out.put_u32_le(22,crc)
+    out
+}
+
+test "Ogg strips a continued packet's page header, trims the last granule and rejects broken checksums" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/stereo.flac")?
+        let header = b"\x7fFLAC\x01\0\0\0".to_vec()
+        header.append_move(data[..42].to_vec())
+        header[13] |= 128
+        let first = index(data)?.tracks[0].samples[0]
+        let payload = data[first.offset..first.offset+first.size.to_u64()]
+        let file = test_page(2,0,0,header,false)
+        file.append_move(test_page(0,1,std.u64.MAX,payload[..255],true))
+        file.append_move(test_page(5,2,1487,payload[255..],false))
+        let p = Playback.open(index(file)?,Selection {})?
+        let q = Playback.open(index(data)?,Selection {})?
+        let expected = present(mut q,data)?.audio
+        let actual = present(mut p,file)?.audio
+        assert actual.frames() == 1487 && actual.samples == expected.samples[..2974].to_vec()
+        assert p.advance()? is .End
+        file[file.len()-1] ^= 0x80
+        assert (try index(file)) is .Err(.Malformed)
+    }
+}

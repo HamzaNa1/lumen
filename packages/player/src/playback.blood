@@ -362,7 +362,8 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
         let sample = t.samples[p.next_a]
         if data.len() != sample.size.to_u64() { fail .Truncated }
         p.pending_pts = audio_time(p,sample.pts)
-        p.pending = decode_audio(mut p.a,data)?
+        let payload = if !p.movie.ogg.gaps.is_empty() { ogg_bytes(p.movie.ogg.gaps,sample.offset,data)? } else { [] }
+        p.pending = decode_audio(mut p.a,if payload.is_empty() { data } else { payload.view_of() })?
         fill_audio(mut p.output,p.pending,p.pending_pts)?
         p.next_a += 1
     } else {

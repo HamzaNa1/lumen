@@ -1,0 +1,94 @@
+namespace player
+
+priv const OGG_LIMIT: u64 = 65307
+
+@derive(Copy)
+priv struct OggPage {
+    header: u64
+    size: u64
+    serial: u32
+    number: u32
+    granule: u64
+    flags: u8
+}
+
+@derive(Copy)
+priv struct PageGap {
+    start: u64
+    size: u64
+}
+
+@derive(Copy, Eq)
+priv enum PageRead { Pages, Last, Search }
+
+priv struct Ogg {
+    serial: u32 = 0
+    number: u32 = 0
+    headers: u64 = 0
+    packet: u64 = 0
+    carry: Vec<u8> = []
+    gaps: Vec<PageGap> = []
+    crc: Vec<u32> = []
+    samples: u64 = 0
+    skip: u64 = 0
+    low: u64 = 0
+    high: u64 = 0
+    anchor: bool = false
+    phase: PageRead = .Pages
+}
+
+priv fn ogg_polynomial() -> Vec<u32> {
+    let table: Vec<u32> = []
+    for i in 0u32..256 {
+        let v = i<<24
+        for _ in 0u64..8 { v = (v<<1)^(if v>>31 == 1 { 0x04c11db7u32 } else { 0u32 }) }
+        table.push(v)
+    }
+    table
+}
+
+priv fn ogg_checksum(data: [u8], table: [u32]) -> u32 {
+    let crc = 0u32
+    for i in 0u64..data.len() {
+        let x = if i >= 22 && i < 26 { 0u32 } else { data[i].to_u32() }
+        crc = (crc<<8)^table[(crc>>24)^x]
+    }
+    crc
+}
+
+priv fn ogg_page(data: [u8], table: [u32]) -> OggPage fails { Error } {
+    if data.len() < 27 { fail .Truncated }
+    if std.bytes.load_u32_be(data,0) != tag("OggS") || data[4] != 0 || data[5]&248 != 0 { fail .Malformed }
+    let header = 27+data[26].to_u64()
+    if data.len() < header { fail .Truncated }
+    let size = header
+    for v in data[27..header] { size += v.to_u64() }
+    if data.len() < size { fail .Truncated }
+    if ogg_checksum(data[..size],table) != std.bytes.load_u32_le(data,22) { fail .Malformed }
+    if std.bytes.load_u32_le(data,18) == std.u32.MAX { fail .Limit }
+    OggPage {
+        header, size, serial: std.bytes.load_u32_le(data,14), number: std.bytes.load_u32_le(data,18),
+        granule: std.bytes.load_u64_le(data,6), flags: data[5]
+    }
+}
+
+// Samples crossing a page boundary retain their source byte range. Strip only the page headers inside it.
+priv fn ogg_bytes(gaps: [PageGap], offset: u64, data: [u8]) -> Vec<u8> fails { Error } {
+    let left = 0u64
+    let right = gaps.len()
+    while left < right {
+        let mid = (left+right)/2
+        if gaps[mid].start < offset { left = mid+1 } else { right = mid }
+    }
+    let out: Vec<u8> = []
+    let pos = 0u64
+    while left < gaps.len() && gaps[left].start-offset < data.len() {
+        let at = gaps[left].start-offset
+        if at < pos || gaps[left].size > data.len()-at { fail .Malformed }
+        out.append_move(data[pos..at].to_vec())
+        pos = at+gaps[left].size
+        left += 1
+    }
+    if pos > 0 { out.append_move(data[pos..].to_vec()) }
+    out
+}

@@ -45,7 +45,7 @@ priv const MAX_SAMPLES: u64 = 3000000
 priv const MAX_TRACKS: u64 = 64
 
 @derive(Copy, Eq)
-priv enum Container { Unknown, Mp4, Matroska, Wave, Aiff, FlacFile, Tagged, Elementary }
+priv enum Container { Unknown, Mp4, Matroska, Wave, Aiff, FlacFile, Tagged, Elementary, Ogg }
 
 priv fn identify(data: [u8]) -> Container {
     let code = std.bytes.load_u32_be(data,0)
@@ -54,6 +54,7 @@ priv fn identify(data: [u8]) -> Container {
     if code == tag("fLaC") { return .FlacFile }
     if code>>8 == 0x494433 { return .Tagged }
     if code>>16 == 0x0b77 || code == 0x7ffe8001 || code>>21 == 0x7ff { return .Elementary }
+    if code == tag("OggS") { return .Ogg }
     if code == tag("FORM") { return .Aiff }
     .Mp4
 }
@@ -67,6 +68,7 @@ pub struct Movie {
     priv sample_count: u64 = 0
     priv boxes: u64 = 0
     priv format: Container = .Unknown
+    priv ogg: Ogg = Ogg {}
     priv elementary: Elementary = Elementary {}
     priv flac: FlacFile = FlacFile {}
     priv sound: SoundFile = SoundFile {}
@@ -90,6 +92,7 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
     if movie.format == .Unknown { movie.format = identify(data) }
     if movie.boxes > (if movie.format == .Matroska { 3*MAX_SAMPLES } else { 65536u64 }) { fail .Limit }
     let complete = match movie.format {
+        .Ogg => ogg_file(mut movie,data)?
         .Tagged => id3v2(mut movie,data)?
         .Elementary => elementary_file(mut movie,data)?
         .FlacFile => flac_file(mut movie,data)?
@@ -100,7 +103,7 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
     }
     if complete {
         if movie.tracks.is_empty() { fail .Unsupported }
-        let declared = (movie.format == .Matroska || movie.format == .Elementary) && movie.duration > 0.0
+        let declared = (movie.format == .Matroska || movie.format == .Elementary || movie.format == .Ogg) && movie.duration > 0.0
         for t in mut movie.tracks {
             t.build_order()
             if !t.samples.is_empty() && !declared {
