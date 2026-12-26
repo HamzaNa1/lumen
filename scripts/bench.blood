@@ -3,9 +3,9 @@ namespace build
 priv const BENCH_HELP:str = """
     Usage: lumen-build bench <benchmark> [arguments] [--no-build]
       scan                         clone LUMEN_BENCH_DATABASE or scan LUMEN_BENCH_FILES fixtures
-      startup | next-episode       measure MPV through a controlled network link
+      startup | next-episode       measure desktop playback through a controlled network link
       video-presentation           measure playback and presentation for generated or supplied clips
-      cache                        compare MPV cache profiles
+      cache                        compare cache profiles
       direct-play                  verify throughput, admission and cancellation
       summarize DATA CACHE DIR     compare paired direct-play and cache measurements
       typecheck | test-runner      --before DIR --after DIR --output FILE [--only NAME...] [--runs N]
