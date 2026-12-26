@@ -495,6 +495,15 @@ export async function startLumenWeb(wasmUrl) {
     return JSON.parse(decoder.decode(new Uint8Array(e.memory.buffer, planes.io.ptr, wrote)))
   }
 
+  async function copyToClipboard({ id, body }) {
+    let copied = false
+    try {
+      await navigator.clipboard.writeText(body)
+      copied = true
+    } catch {}
+    deliverEvent({ kind: 'clipboard.result', id, flag: copied })
+  }
+
   function executeCommand(cmd) {
     switch (cmd.kind) {
       case 'http': {
@@ -548,7 +557,7 @@ export async function startLumenWeb(wasmUrl) {
         try { bc?.postMessage(cmd.body) } catch {}
         break
       case 'clipboard.copy':
-        navigator.clipboard?.writeText(cmd.body).catch(() => {})
+        void copyToClipboard(cmd)
         break
       case 'open.external':
         window.open(cmd.path, '_blank', 'noopener,noreferrer')

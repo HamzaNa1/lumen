@@ -1197,7 +1197,7 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) needs { LabelMet
         v.row("h", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 2.0 }, |mut v| {
             v.text("t", "Playback info", head_st)
             v.space()
-            player_icon_btn(a, mut v, "copy-info", if a.copied_info { "check" } else { "copy" }, 36.0, false, Msg.Action { name: "player-copy-info", id: "" }, true)
+            player_icon_btn(a, mut v, "copy-info", if a.player.info_copy == .Copied { "check" } else { "copy" }, 36.0, false, Msg.Action { name: "player-copy-info", id: "" }, true)
             player_icon_btn(a, mut v, "close-info", "x", 36.0, false, Msg.Action { name: "player-toggle-info", id: "" }, true)
         })
         for si in 0..sections.len() {
@@ -1628,17 +1628,20 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
             a.player.info_open = !a.player.info_open
             a.player.settings_open = false
             a.player.quality_menu_open = false
-            a.copied_info = false
+            a.player.info_copy = .Idle
+            a.emit(cmd_clear_timer(TIMER_COPY_RESET))
             if a.player.info_open && a.desktop {
                 a.emit(cmd_desktop_player("info", "{\"session\":${wire.quote(a.player.session_id)}}"))
             }
             true
         }
         "player-copy-info" => {
+            if !a.player.info_open { return true }
             let text = playback_info_copy_text(build_playback_info_sections(a))
-            a.copied_info = true
-            a.emit(cmd_copy(text))
-            a.emit(cmd_timer(TIMER_COPY_RESET, 1500u64))
+            a.sequence += 1u32
+            a.player.info_copy = .Pending(a.sequence)
+            a.emit(cmd_clear_timer(TIMER_COPY_RESET))
+            a.emit(cmd_copy(a.sequence, text))
             true
         }
         "player-retry-track-save" => {

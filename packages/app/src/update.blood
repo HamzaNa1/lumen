@@ -481,6 +481,12 @@ priv fn handle_host_event(mut a: App, move ev: HostEvent, mut cmds: ui.Cmds<Msg>
             cmds.fullscreen()
         }
         "web.media" => handle_web_media_event(mut a, ev.key, ev.body),
+        "clipboard.result" => {
+            if a.player.info_copy == .Pending(ev.id) {
+                a.player.info_copy = if ev.flag { .Copied } else { .Failed }
+                a.emit(cmd_timer(TIMER_COPY_RESET, 1500u64))
+            }
+        }
         "watch.message" => handle_watch_message(mut a, ev.body),
         "watch.closed" => watch_disconnected(mut a, ev.status),
         "image.ready" | "image.failed" => a.images.complete(ev, mut a.cmds),
@@ -734,7 +740,9 @@ priv fn handle_timer(mut a: App, id: u32, interacting: bool = false) {
             a.player.timeline_hover_sec = .None
             a.emit(cmd_cursor_hidden(true))
         }
-        TIMER_COPY_RESET => a.copied_info = false,
+        TIMER_COPY_RESET => {
+            if a.player.info_copy == .Copied || a.player.info_copy == .Failed { a.player.info_copy = .Idle }
+        }
         TIMER_ENDS_AT_TICK => {
             if a.playing() {
                 a.emit(cmd_timer(TIMER_ENDS_AT_TICK, 1000u64))

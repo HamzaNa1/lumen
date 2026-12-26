@@ -117,8 +117,8 @@ pub fn cmd_load_image(id: u32, url: str, soften: bool) -> HostCmd {
     HostCmd { kind: "image.load", id, path: url.clone(), flag: soften }
 }
 
-pub fn cmd_copy(text: str) -> HostCmd {
-    HostCmd { kind: "clipboard.copy", body: text.clone() }
+pub fn cmd_copy(id: u32, text: str) -> HostCmd {
+    HostCmd { kind: "clipboard.copy", id, body: text.clone() }
 }
 
 pub fn cmd_open_external(url: str) -> HostCmd {

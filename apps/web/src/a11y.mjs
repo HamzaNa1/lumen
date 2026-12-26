@@ -433,6 +433,14 @@ function createPlayerMirror(dispatch, focusAfter) {
     volInput,
     rightHost,
   ])
+  const copyInfo = btn('', () => dispatch({ kind: 'action', name: 'player-copy-info' }), { 'data-a11y-key': 'pl-copy-info' })
+  const infoRows = el('div')
+  const infoPanel = el('aside', { className: 'media-player-info', 'data-a11y-key': 'pl-info-panel', 'aria-label': 'Playback info' }, [
+    copyInfo,
+    btn('Close playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'data-a11y-key': 'pl-close-info', 'aria-label': 'Close playback info' }),
+    infoRows,
+  ])
+  let lastInfoSections = ''
   const panelsHost = el('div', { className: 'media-player-panels' })
   region.append(artHost, header, statusHost, consoleEl, panelsHost)
 
@@ -551,13 +559,32 @@ function createPlayerMirror(dispatch, focusAfter) {
       fullscreen.setAttribute('aria-label', action)
     }
 
+    if (p.infoOpen) {
+      if (!infoPanel.isConnected) region.appendChild(infoPanel)
+      if (copyInfo.textContent !== p.infoCopy) {
+        copyInfo.textContent = p.infoCopy
+        copyInfo.dataset.controlLabel = p.infoCopy
+        copyInfo.setAttribute('aria-label', p.infoCopy)
+      }
+      const sections = JSON.stringify(p.infoSections)
+      if (sections !== lastInfoSections) {
+        lastInfoSections = sections
+        infoRows.replaceChildren(...p.infoSections.flatMap(section => [
+          el('h2', { text: section.title }),
+          el('dl', {}, section.rows.map(([k, v]) => el('div', {}, [el('dt', { text: k }), el('dd', { text: v })]))),
+        ]))
+      }
+    } else {
+      infoPanel.remove()
+    }
+
     const panelsKey = JSON.stringify({
-      so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality, ql: p.qualityLabel,
+      so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
       co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning,
-      as: p.audioSwitchable, aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
-      io: p.infoOpen, cv: p.converted, sid: p.sessionId, cp: p.infoOpen ? s.copiedInfo : false,
-      sections: p.infoOpen ? p.infoSections : null, choices: p.qualityMenuOpen ? p.qualityChoices : (p.qualityChoices.length > 0),
-      w: (p.infoOpen || s.menu === 'groups') ? s.watch : null,
+      aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
+      label: p.qualityLabel, audio: p.audioSwitchable,
+      choices: p.qualityMenuOpen ? p.qualityChoices : p.qualityChoices.length > 0,
+      w: s.menu === 'groups' ? s.watch : null,
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
       drawerError: p.drawerError, drawerLoading: p.drawerLoading,
       eps: p.drawerOpen ? p.episodes : null, pid: p.id,
@@ -623,18 +650,6 @@ function createPlayerMirror(dispatch, focusAfter) {
           panel.appendChild(btn('Playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'data-a11y-key': 'pl-info' }))
         }
         panelsHost.appendChild(panel)
-      }
-
-      if (p.infoOpen) {
-        const sections = (p.infoSections || []).flatMap(section => [
-          el('h3', { text: section.title }),
-          el('dl', {}, section.rows.map(([k, v]) => el('div', {}, [el('dt', { text: k }), el('dd', { text: v })]))),
-        ])
-        panelsHost.appendChild(el('aside', { className: 'media-player-info', 'data-a11y-key': 'pl-info-panel', 'aria-label': 'Playback info' }, [
-          btn(s.copiedInfo ? 'Copied playback info' : 'Copy playback info', () => dispatch({ kind: 'action', name: 'player-copy-info' }), { 'data-a11y-key': 'pl-copy-info', 'aria-label': s.copiedInfo ? 'Copied playback info' : 'Copy playback info' }),
-          btn('Close playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'data-a11y-key': 'pl-close-info', 'aria-label': 'Close playback info' }),
-          ...sections,
-        ]))
       }
 
       if (p.drawerOpen) {

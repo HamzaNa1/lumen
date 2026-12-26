@@ -168,12 +168,15 @@ priv fn local_result(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.A
     deliver(mut scene, mut a, app.HostEvent { kind: "local", id, status: r.status, body: r.body })
 }
 
-priv fn window_command(mut win: ui.Window, cmd: app.HostCmd) needs { ui.WindowHost } {
+priv fn window_command(mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, cmd: app.HostCmd) needs { ui.WindowHost } {
     if !win.is_open() { return }
     match cmd.kind {
         "image.release" => win.release_image(ui.ImageId { raw: cmd.id }),
         "title" => { let _ = win.set_title(cmd.body) }
-        "clipboard.copy" => { let _ = win.clipboard_write(cmd.body) }
+        "clipboard.copy" => {
+            let copied = win.clipboard_write(cmd.body)
+            deliver(mut scene, mut a, app.HostEvent { kind: "clipboard.result", id: cmd.id, flag: copied })
+        }
         "fullscreen" => { let _ = ui.WindowHost.toggle_fullscreen(win.host_handle()) }
         _ => {}
     }
@@ -232,7 +235,7 @@ priv fn pump_commands_async(
                         pin: pin_for(rt.conn.certificate)
                     })
                 }
-                "image.release" | "title" | "fullscreen" | "clipboard.copy" => window_command(mut win, cmd),
+                "image.release" | "title" | "fullscreen" | "clipboard.copy" => window_command(mut win, mut scene, mut a, cmd),
                 "image.load" => {
                     if win.is_open() && !rt.conn.origin.is_empty() {
                         let _ = req_ch.try_send(.Image {
@@ -476,7 +479,7 @@ priv fn pump_commands(
                 let r = api_fetch(rt.conn.origin.clone(), cmd.method, cmd.path, cmd.body, rt.conn.token.clone(), rt.conn.certificate.clone(), 15000u64)
                 deliver(mut scene, mut a, app.HostEvent { kind: "http", id: cmd.id, status: r.status, body: r.body })
             }
-            "image.release" | "title" | "fullscreen" | "clipboard.copy" => window_command(mut win, cmd),
+            "image.release" | "title" | "fullscreen" | "clipboard.copy" => window_command(mut win, mut scene, mut a, cmd),
             "image.load" => {
                 if win.is_open() {
                     let conn = rt.conn

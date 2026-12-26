@@ -162,6 +162,14 @@ pub struct WatchState {
     clock: client.WatchClock = client.WatchClock {}
 }
 
+@derive(Eq)
+pub enum InfoCopy {
+    Idle
+    Pending(u32)
+    Copied
+    Failed
+}
+
 pub struct PlayerState {
     id: str = ""
     title_id: str = ""
@@ -222,6 +230,7 @@ pub struct PlayerState {
     settings_open: bool = false
     quality_menu_open: bool = false
     info_open: bool = false
+    info_copy: InfoCopy = .Idle
     info_json: str = ""
     fullscreen: bool = false
     next_episode_json: str = ""
@@ -286,7 +295,6 @@ pub struct App {
     undo_item_id: str = ""
     failed_visibility_id: str = ""
     failed_visibility_hidden: bool = true
-    copied_info: bool = false
     sequence: u32 = 0u32
     pending: Vec<PendingRequest> = []
     cache: client.Cache = client.Cache {}
