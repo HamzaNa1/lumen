@@ -49,6 +49,7 @@ priv enum AudioDecoder {
     VorbisI { decoder: Vorbis }
     OpusAudio { decoder: Opus }
     Raw { format: Pcm }
+    AppleLossless { decoder: Alac }
     Lossless { decoder: Flac }
     Mpeg { decoder: Mp3 }
 }
@@ -71,6 +72,7 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
     match t.codec {
         "alaw" | "ulaw" | "sowt" | "twos" | "raw " | "in24" | "in32" | "fl32" | "fl64" | "float" => .Raw { format: pcm_format(t)? }
         ".mp3" | ".mp2" | ".mp1" => .Mpeg { decoder: mp3_new() }
+        "alac" => .AppleLossless { decoder: alac_info(t.config)? }
         "fLaC" => .Lossless { decoder: flac_info(t.config)? }
         "mp4a" => .AacLc { decoder: Aac.new(t.config)? }
         "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
@@ -143,6 +145,10 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
             let pcm = mpeg_audio_decode(mut decoder,data)?
             a = .Mpeg { decoder: move decoder }
             pcm
+        }
+        .AppleLossless { decoder } => {
+            a = .AppleLossless { decoder }
+            alac_decode(decoder,data)?
         }
         .Lossless { decoder } => {
             a = .Lossless { decoder }

@@ -1,0 +1,55 @@
+namespace player
+
+test "Apple Lossless preserves all 24 bits through prediction and seeks into a partial final packet" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/short.m4a")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        assert t.depth == 24 && t.channels == 2 && t.rate == 44100
+        assert t.samples.len() == 2
+        let first = t.samples[0]
+        let last = t.samples[1]
+        let cfg = alac_info(t.config)?
+        assert (try alac_decode(cfg,data[first.offset..first.offset+115])) is .Err(.Truncated)
+        let caf = b"caff\0\x01\0\0desc".to_vec()
+        caf.push_u64_be(32)
+        caf.push_u64_be(0x40e5888000000000)
+        caf.push_u32_be(tag("alac"))
+        for n in [3u32,0,4096,2,0] { caf.push_u32_be(n) }
+        caf.push_u32_be(tag("kuki"))
+        caf.push_u64_be(t.config.len())
+        caf.append_move(t.config.clone())
+        caf.push_u32_be(tag("data"))
+        let end = last.offset+last.size.to_u64()
+        caf.push_u64_be(end-first.offset+4)
+        caf.push_u32_be(0)
+        caf.append_move(data[first.offset..end].to_vec())
+        caf.push_u32_be(tag("pakt"))
+        caf.push_u64_be(28)
+        caf.push_u64_be(2)
+        caf.push_u64_be(4951)
+        caf.push_u32_be(0)
+        caf.push_u32_be(8192-4951)
+        for size in [first.size,last.size] {
+            caf.push(128|(size>>7).to_u8())
+            caf.push((size&127).to_u8())
+        }
+        let p = Playback.open(move movie,Selection {})?
+        let pcm: Vec<u8> = []
+        let values: Vec<f32> = []
+        loop {
+            let chunk = present(mut p,data)?
+            for value in chunk.audio.samples {
+                let v = (value.to_f64()*8388608.0).to_i64()
+                for shift in [0i64,8,16] { pcm.push(((v>>shift)&255).to_u8()) }
+            }
+            values.append_move(move chunk.audio.samples)
+            if chunk.end == p.duration { break }
+        }
+        assert pcm.len() == 29706 && std.hash.crc32(pcm) == 0x5409ccf6
+        let q = Playback.open(index(caf)?,Selection { seconds: 0.1 })?
+        assert present(mut q,caf)?.audio.samples == values[8820..].to_vec()
+        caf[caf.len()-1] ^= 1
+        assert (try index(caf)) is .Err(.Malformed)
+    }
+}

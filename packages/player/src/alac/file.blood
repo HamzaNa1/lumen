@@ -1,0 +1,106 @@
+namespace player
+
+priv struct Caf {
+    offset: u64 = 0
+    size: u64 = 0
+    frames: u64 = 0
+    packets: Vec<u8> = []
+}
+
+priv fn caf_description(data: [u8]) -> Track fails { Error } {
+    if data.len() != 32 { fail .Malformed }
+    let hz = std.f64.from_bits(std.bytes.load_u64_be(data,0))
+    if !hz.is_finite() || hz < 1000.0 || hz > 384000.0 { fail .Unsupported }
+    let channels = std.bytes.load_u32_be(data,24).to_u64()
+    let depth = std.bytes.load_u32_be(data,28).to_u64()
+    let bytes = std.bytes.load_u32_be(data,16).to_u64()
+    let frames = std.bytes.load_u32_be(data,20).to_u64()
+    let flags = std.bytes.load_u32_be(data,12)
+    let name = std.bytes.load_u32_be(data,8)
+    if channels == 0 || channels > 8 { fail .Unsupported }
+    let codec = "alac"
+    if name == tag("lpcm") {
+        if flags > 3 || frames != 1 || bytes*8 != channels*depth { fail .Unsupported }
+        codec = if flags&1 == 0 { if flags&2 == 0 { "twos" } else { "sowt" } }
+            else if flags&2 != 0 { "float" }
+            else if depth == 32 { "fl32" } else if depth == 64 { "fl64" } else { fail .Unsupported }
+    } else if name != tag("alac") || bytes != 0 || frames == 0 { fail .Unsupported }
+    Track { id: 1, kind: .Audio, codec, channels, rate: hz.round().to_u64(), depth }
+}
+
+priv fn caf_packets(mut track: Track, file: Caf) fails { Error } {
+    let cfg = alac_info(track.config)?
+    if cfg.block != file.frames || cfg.channels != track.channels || cfg.rate != track.rate { fail .Malformed }
+    track.depth = cfg.depth.to_u64()
+    let table = file.packets
+    if table.len() < 24 { fail .Truncated }
+    let count = std.bytes.load_u64_be(table,0)
+    let valid = std.bytes.load_u64_be(table,8)
+    let lead = std.bytes.load_u32_be(table,16).to_u64()
+    let tail = std.bytes.load_u32_be(table,20).to_u64()
+    if count > MAX_SAMPLES || valid > count*cfg.block { fail .Limit }
+    if valid == 0 || lead+valid+tail != count*cfg.block { fail .Malformed }
+    // Some writers count a final empty packet when the input ends on a block boundary.
+    let used = (lead+valid+cfg.block-1)/cfg.block
+    let pos = 24u64
+    let offset = 0u64
+    for i in 0u64..used {
+        let size = 0u64
+        loop {
+            if pos >= table.len() { fail .Truncated }
+            let byte = table[pos]
+            pos += 1
+            size = (size<<7)|(byte&127).to_u64()
+            if size > MAX_PACKET { fail .Limit }
+            if byte < 128 { break }
+        }
+        if size == 0 || size > file.size-offset { fail .Malformed }
+        let frames = std.num.min(cfg.block,lead+valid-i*cfg.block)
+        track.samples.push(Sample {
+            offset: file.offset+offset, size: size.to_u32(), key: true,
+            pts: ((i*cfg.block).to_f64()-lead.to_f64())/cfg.rate.to_f64(),
+            duration: frames.to_f64()/cfg.rate.to_f64()
+        })
+        offset += size
+    }
+    if offset != file.size { fail .Malformed }
+}
+
+priv fn caf_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if m.offset == 0 {
+        if std.bytes.load_u16_be(data,4) != 1 { fail .Unsupported }
+        m.offset = 8
+        m.needed = 12
+        return false
+    }
+    let name = std.bytes.load_u32_be(data,0)
+    let size = std.bytes.load_u64_be(data,4)
+    let start = m.offset+12
+    if name == tag("data") && size == 0xffffffffffffffff { size = m.size-start }
+    if size > m.size-start { fail .Truncated }
+    if name == tag("data") {
+        if size < 4 || m.caf.offset != 0 { fail .Malformed }
+        m.caf.offset = start+4
+        m.caf.size = size-4
+    } else if name == tag("desc") || name == tag("kuki") || name == tag("pakt") {
+        if size > MAX_INDEX_BYTES || (name == tag("kuki") && size > 1048576) { fail .Limit }
+        if data.len() < 12+size { m.needed = 12+size; return false }
+        let bytes = data[12..12+size]
+        if name == tag("desc") {
+            if m.offset != 8 { fail .Malformed }
+            m.tracks.push(caf_description(bytes)?)
+            m.caf.frames = std.bytes.load_u32_be(bytes,20).to_u64()
+        } else if m.tracks.is_empty() { fail .Malformed }
+        else if name == tag("kuki") { m.tracks[0].config = bytes.to_vec() }
+        else { m.caf.packets = bytes.to_vec() }
+    }
+    if m.tracks.is_empty() { fail .Malformed }
+    m.offset = start+size
+    m.needed = 12
+    if m.offset != m.size { return false }
+    if m.caf.size == 0 { fail .Malformed }
+    if m.tracks[0].codec == "alac" { caf_packets(mut m.tracks[0],m.caf)? }
+    else { pcm_index(mut m.tracks[0],m.caf.offset,m.caf.size)? }
+    m.caf.packets = []
+    true
+}

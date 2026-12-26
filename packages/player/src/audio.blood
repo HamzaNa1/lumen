@@ -13,6 +13,19 @@ pub fn Audio.output_channels(audio: Audio, stereo: bool) -> u64 {
     if stereo || audio.channels < 2 { 2u64 } else { audio.channels }
 }
 
+priv fn skip_audio_element(mut b: Bits, kind: i64, tag: u64) fails { Error } {
+    if kind == 6 {
+        let length = if tag == 15 { 14+bits(mut b,8)?.to_u64() } else { tag }
+        b.pos += length*8
+    } else if kind == 4 {
+        let align = flag(mut b)?
+        let length = bits(mut b,8)?.to_u64()
+        if length == 255 { length += bits(mut b,8)?.to_u64() }
+        if align { b.pos = (b.pos+7)&~7u64 }
+        b.pos += length*8
+    }
+}
+
 priv fn quantize(value: f64) -> u16 {
     let v = std.num.clamp((value*32768.0).round(),-32768.0,32767.0)
     if !v.is_finite() { return 0 }

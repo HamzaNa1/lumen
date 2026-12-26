@@ -146,6 +146,7 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
                         desc[0..0]
                     } else { descriptor(info[13..],5)? }
                 }
+                "alac" => full(desc[start..],"alac",28)?[4..],
                 "fLaC" => full(desc[start..],"dfLa",4)?,
                 "Opus" => full(desc[start..],"dOps",11)?,
                 _ => desc[0..0]
@@ -154,6 +155,12 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
         .Subtitle => desc[0..0]
     }
     if config.len() > 1048576 { fail .Limit }
+    if track.kind == .Audio && track.codec == "alac" {
+        let info = alac_info(config)?
+        track.rate = info.rate
+        track.channels = info.channels
+        track.depth = info.depth.to_u64()
+    }
     if track.kind == .Audio && track.codec == "Opus" {
         track.rate = 48000
         track.channels = config[1].to_u64()

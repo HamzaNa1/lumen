@@ -49,6 +49,7 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         "A_AC3" => "ac-3"
         "A_EAC3" => "ec-3"
         "A_DTS" => "dtsc"
+        "A_ALAC" => "alac"
         "A_FLAC" => "fLaC"
         "A_PCM/INT/LIT" => "sowt"
         "A_PCM/INT/BIG" => "twos"
@@ -82,6 +83,14 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         if t.codec == "Opus" {
             t.rate = 48000
             if (try opus_head(t.config)) is .Ok(opus) { t.channels = opus.channels }
+        }
+        if t.codec == "alac" {
+            if (try alac_info(t.config)) is .Ok(info) {
+                t.rate = info.rate
+                t.channels = info.channels
+                t.depth = info.depth.to_u64()
+                t.frame_duration = info.block.to_f64()/info.rate.to_f64()
+            }
         }
         if t.codec == "A_VORBIS" {
             match try Vorbis.new(t.config) {

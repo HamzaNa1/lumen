@@ -112,16 +112,7 @@ pub fn Aac.decode(mut dec: Aac, packet: [u8]) -> Audio fails { Error } {
             return audio
         }
         let tag = bits(mut b,4)?.to_u64()
-        if kind == 6 {
-            let length = if tag == 15 { 14+bits(mut b,8)?.to_u64() } else { tag }
-            b.pos += length*8
-        } else if kind == 4 {
-            let align = flag(mut b)?
-            let length = bits(mut b,8)?.to_u64()
-            if length == 255 { length += bits(mut b,8)?.to_u64() }
-            if align { b.pos = (b.pos+7)&~7u64 }
-            b.pos += length*8
-        } else if kind == 0 || kind == 3 {
+        if kind == 4 || kind == 6 { skip_audio_element(mut b,kind,tag)? } else if kind == 0 || kind == 3 {
             if channel >= dec.channels { fail .Malformed }
             let ch = read_ics(mut b,dec.frequency,.None,mut dec.rng)?
             synthesis(mut dec,mut ch,channel,mut audio.samples)

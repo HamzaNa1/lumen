@@ -1,0 +1,107 @@
+namespace player
+
+@derive(Copy)
+priv struct Alac {
+    block: u64
+    rate: u64
+    channels: u64
+    depth: i64
+    initial: i64
+    multiplier: i64
+    limit: i64
+}
+
+priv fn alac_info(config: [u8]) -> Alac fails { Error } {
+    let d = config
+    if d.len() >= 12 && std.bytes.load_u32_be(d,4) == tag("frma") { d = d[12..] }
+    if d.len() >= 36 && std.bytes.load_u32_be(d,4) == tag("alac") { d = d[12..] }
+    if d.len() < 24 { fail .Truncated }
+    let cfg = Alac {
+        block: std.bytes.load_u32_be(d,0).to_u64(), rate: std.bytes.load_u32_be(d,20).to_u64(),
+        channels: d[9].to_u64(), depth: d[5].to_i64(), initial: d[7].to_i64(),
+        multiplier: d[6].to_i64(), limit: d[8].to_i64()
+    }
+    if d[4] != 0 || cfg.channels == 0 || cfg.channels > 8 || cfg.rate < 1000 || cfg.rate > 768000 { fail .Unsupported }
+    if cfg.block == 0 || cfg.block > 65536 || cfg.limit < 1 || cfg.limit > 31 { fail .Limit }
+    if cfg.depth != 16 && cfg.depth != 20 && cfg.depth != 24 && cfg.depth != 32 { fail .Unsupported }
+    cfg
+}
+
+priv fn alac_output(channel: u64, count: u64) -> u64 {
+    // ALAC carries the centre channel first and LFE last.
+    let map: [[u64;8];8] = [
+        [0,0,0,0,0,0,0,0], [0,1,0,0,0,0,0,0], [2,0,1,0,0,0,0,0], [2,0,1,3,0,0,0,0],
+        [2,0,1,3,4,0,0,0], [2,0,1,4,5,3,0,0], [2,0,1,4,5,6,3,0], [2,6,7,0,1,4,5,3]
+    ]
+    map[count-1][channel]
+}
+
+priv fn alac_element(mut b: Bits, cfg: Alac, first: u64, count: u64, mut samples: Vec<f32>) fails { Error } {
+    if first+count > cfg.channels || bits(mut b,12)? != 0 { fail .Audio }
+    let partial = flag(mut b)?
+    let low = 8*bits(mut b,2)?
+    let raw = flag(mut b)?
+    let n = if partial { bits(mut b,32)?.to_u64() } else { cfg.block }
+    if n == 0 || n > cfg.block || low > 16 || low >= cfg.depth { fail .Audio }
+    if first == 0 { samples = Vec.filled(n*cfg.channels,0.0f32) }
+    else if samples.len() != n*cfg.channels { fail .Audio }
+    let scale = (1i64<<(cfg.depth-1)).to_f64()
+    let left = alac_output(first,cfg.channels)
+    let right = if count == 2 { alac_output(first+1,cfg.channels) } else { left }
+    if raw {
+        for i in 0u64..n {
+            samples[i*cfg.channels+left] = (signed_bits(mut b,cfg.depth)?.to_f64()/scale).to_f32()
+            if count == 2 { samples[i*cfg.channels+right] = (signed_bits(mut b,cfg.depth)?.to_f64()/scale).to_f32() }
+        }
+        return
+    }
+    let shift = bits(mut b,8)?
+    let weight = bits(mut b,8)?
+    if weight > 0 && (shift > 31 || count == 1) { fail .Audio }
+    let filters = [AlacFilter {};2]
+    for i in 0u64..count { filters[i] = alac_filter(mut b,cfg.multiplier)? }
+    let suffix_start = b.pos
+    b.pos += low.to_u64()*n*count
+    let width = cfg.depth-low+count.to_i64()-1
+    let signal = Vec.filled(n*count,0i64)
+    for i in 0u64..count {
+        alac_residuals(mut b,cfg,width,filters[i].factor,mut signal[i*n..(i+1)*n])?
+        alac_predict(filters[i],width,mut signal[i*n..(i+1)*n])
+    }
+    let suffix = Bits { data: b.data, pos: suffix_start }
+    for i in 0u64..n {
+        let a = signal[i]
+        let z = if count == 2 { signal[i+n] } else { 0i64 }
+        if weight != 0 {
+            let r = a-((weight*z)>>shift)
+            a = z+r
+            z = r
+        }
+        if low != 0 {
+            a = (a<<low)|bits(mut suffix,low)?
+            if count == 2 { z = (z<<low)|bits(mut suffix,low)? }
+        }
+        samples[i*cfg.channels+left] = (alac_signed(a,cfg.depth).to_f64()/scale).to_f32()
+        if count == 2 { samples[i*cfg.channels+right] = (alac_signed(z,cfg.depth).to_f64()/scale).to_f32() }
+    }
+}
+
+priv fn alac_decode(cfg: Alac, data: [u8]) -> Audio fails { Error } {
+    let b = Bits { data }
+    let audio = Audio { rate: cfg.rate, channels: cfg.channels }
+    let channel = 0u64
+    for _ in 0u64..32 {
+        let kind = bits(mut b,3)?
+        if kind == 7 {
+            if channel != cfg.channels { fail .Audio }
+            return audio
+        }
+        let id = bits(mut b,4)?.to_u64()
+        if kind == 4 || kind == 6 { skip_audio_element(mut b,kind,id)?; continue }
+        if kind != 0 && kind != 1 && kind != 3 { fail .Unsupported }
+        let count = if kind == 1 { 2u64 } else { 1u64 }
+        alac_element(mut b,cfg,channel,count,mut audio.samples)?
+        channel += count
+    }
+    fail .Limit
+}
