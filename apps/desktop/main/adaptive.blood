@@ -54,8 +54,9 @@ priv fn read_piece(r: DecodeRequest, schedule: client.Schedule, variants: client
         let track = movie.tracks.pop() ?? { fail wire.bad("Empty audio piece.") }
         if track.kind != .Audio || track.samples.is_empty() { fail wire.bad("Missing audio in converted video.") }
         // Each piece restarts the encoder. Synthesize the priming block but present only samples inside the piece.
-        let primed = track.samples.len().to_i64() > (duration*48+1023)/1024
-        let offset = track.samples[0].pts-start+if primed { 1024.0/48000.0 } else { 0.0 }
+        let rate = track.rate.to_i64()
+        let primed = track.samples.len().to_i64() > stream.sound_block(duration,rate)
+        let offset = track.samples[0].pts-start+if primed { 1024.0/rate.to_f64() } else { 0.0 }
         for sample in mut track.samples {
             sample.offset += piece.bytes.len()
             sample.pts -= offset

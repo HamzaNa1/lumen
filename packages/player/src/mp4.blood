@@ -126,6 +126,7 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             if desc.len() < 28 { fail .Truncated }
             track.channels = std.bytes.load_u16_be(desc,16).to_u64()
             track.rate = std.bytes.load_u16_be(desc,24).to_u64()
+            if track.rate == 0 && track.codec == "mp4a" { track.rate = track.scale }
             track.depth = std.bytes.load_u16_be(desc,18).to_u64()
             let start = if std.bytes.load_u16_be(desc,8) == 1 { 44u64 } else { 28u64 }
             if desc.len() < start { fail .Truncated }

@@ -35,6 +35,23 @@ test "transport parsing bounds-checks every PES and ADTS length and detects dama
     let web_media = std.bytes.find(web.view_of(),0,web.len(),"mdat")
     let native_media = std.bytes.find(native.view_of(),0,native.len(),"mdat")
     assert web.len()-web_media == 5 && native.len()-native_media == 6
+    // Released servers preserve the source sample rate during adaptive conversion.
+    for (header,rate,config) in [(84u8,32000u64,0x1290u16),(80u8,44100u64,0x1210u16),(64u8,96000u64,0x1010u16)] {
+        let legacy = audio_transport()
+        legacy.set(182,header)
+        let mp4 = fragment(legacy.view_of(),Segment { index: 1, duration: 20, audio: true, include_preroll: true })?
+        let audio = std.bytes.find(mp4.view_of(),0,mp4.len(),"mp4a")
+        let descriptor = std.bytes.find(mp4.view_of(),0,mp4.len(),"esds")
+        let tfdt = std.bytes.find(mp4.view_of(),0,mp4.len(),"tfdt")
+        let clock = std.bytes.find(mp4.view_of(),0,mp4.len(),"mdhd")
+        assert std.bytes.load_u32_be(mp4.view_of(),clock+16).to_u64() == rate
+        assert std.bytes.load_u16_be(mp4.view_of(),audio+28).to_u64() == if rate <= 65535 { rate } else { 0u64 }
+        assert std.bytes.load_u16_be(mp4.view_of(),descriptor+30) == config
+        assert std.bytes.load_u64_be(mp4.view_of(),tfdt+8) == (4*rate+1023)/1024*1024
+        legacy.push_bytes(data.view_of())
+        legacy.set(191,0x31)
+        assert (try fragment(legacy.view_of(),spec)).is_err()
+    }
 }
 
 test "a long film keeps a 64-bit time base across the transport timestamp wrap" {
@@ -44,5 +61,5 @@ test "a long film keeps a 64-bit time base across the transport timestamp wrap" 
     let output = fragment(packet.view_of(),spec)?
     let tfdt = std.bytes.find(output.view_of(),0,output.len(),"tfdt")
     assert tfdt < output.len() && output.byte(tfdt+4) == 1
-    assert std.bytes.load_u64_be(output.view_of(),tfdt+8) == sound_block(47000*wire.PIECE_MS).to_u64()*1024
+    assert std.bytes.load_u64_be(output.view_of(),tfdt+8) == sound_block(47000*wire.PIECE_MS,48000).to_u64()*1024
 }

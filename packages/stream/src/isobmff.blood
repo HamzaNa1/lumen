@@ -63,7 +63,7 @@ priv fn avc(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
     end(mut b,sample)
 }
 
-priv fn aac(mut b: std.bytes.Bytes) {
+priv fn aac(mut b: std.bytes.Bytes, track: Track) {
     let sample = atom(mut b,"mp4a")
     zeroes(mut b,6)
     b.push_u16_be(1)
@@ -71,15 +71,14 @@ priv fn aac(mut b: std.bytes.Bytes) {
     b.push_u16_be(2)
     b.push_u16_be(16)
     b.push_u32_be(0)
-    b.push_u32_be(48000u32<<16)
+    b.push_u32_be(if track.rate <= 65535 { track.rate.to_u32()<<16 } else { 0u32 })
     let esds = atom(mut b,"esds")
     b.push_u32_be(0)
-    // MPEG-4 AAC LC, 48 kHz stereo. The server always converts this rendition.
     let descriptor: Vec<u8> = [3,25,0,1,0,4,17,0x40,0x15,0,0,0]
     b.push_bytes(descriptor)
     b.push_u32_be((wire.AUDIO_KBPS*1000).to_u32())
     b.push_u32_be((wire.AUDIO_KBPS*1000).to_u32())
-    let config: Vec<u8> = [5,2,0x11,0x90,6,1,2]
+    let config: Vec<u8> = [5,2,0x10|(track.frequency>>1),0x10|((track.frequency&1)<<7),6,1,2]
     b.push_bytes(config)
     end(mut b,esds)
     end(mut b,sample)
@@ -87,7 +86,7 @@ priv fn aac(mut b: std.bytes.Bytes) {
 
 priv fn movie(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
     let audio = track.audio
-    let scale = if audio { 48000u32 } else { 90000u32 }
+    let scale = if audio { track.rate.to_u32() } else { 90000u32 }
     let kind = atom(mut b,"ftyp")
     b.push_str("iso6")
     b.push_u32_be(1)
@@ -154,7 +153,7 @@ priv fn movie(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
     let description = atom(mut b,"stsd")
     b.push_u32_be(0)
     b.push_u32_be(1)
-    if audio { aac(mut b) } else { avc(mut b,track,spec) }
+    if audio { aac(mut b,track) } else { avc(mut b,track,spec) }
     end(mut b,description)
     for name in ["stts","stsc","stsz","stco"] {
         let empty = atom(mut b,name)
@@ -178,10 +177,11 @@ priv fn movie(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
 
 priv fn relative(t: i64, base: i64) -> i64 { (t+WRAP-base)%WRAP }
 
-priv fn sound_block(ms: i64) -> i64 { (ms*48+1023)/1024 }
+pub fn sound_block(ms: i64, rate: i64) -> i64 { (ms*rate+1023999)/1024000 }
 
 priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64, preroll: bool) -> (u64,u64) fails { wire.Error } {
-    let blocks = if preroll { sound_block(until-start).to_u64() } else { (sound_block(until)-sound_block(start)).to_u64() }
+    let blocks = if preroll { sound_block(until-start,track.rate).to_u64() }
+        else { (sound_block(until,track.rate)-sound_block(start,track.rate)).to_u64() }
     let count = if blocks == 0 { 1u64 } else { blocks }
     let total = track.units.len()
     if count > total+2 { fail invalid() }
@@ -242,7 +242,7 @@ pub fn fragment(data: [u8], spec: Segment) -> std.bytes.Bytes fails { wire.Error
     end(mut bytes,header)
     let timing = atom(mut bytes,"tfdt")
     bytes.push_u32_be(0x01000000)
-    bytes.push_u64_be((if spec.audio { sound_block(start)*1024 } else { start*90 }).to_u64())
+    bytes.push_u64_be((if spec.audio { sound_block(start,track.rate)*1024 } else { start*90 }).to_u64())
     end(mut bytes,timing)
     let run = atom(mut bytes,"trun")
     bytes.push_u32_be(if spec.audio { 0x301 } else { 0x01000f01 })

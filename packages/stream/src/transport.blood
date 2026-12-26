@@ -13,6 +13,8 @@ priv struct Unit {
 
 priv struct Track {
     audio: bool
+    rate: i64 = 0
+    frequency: u8 = 0
     payload: std.bytes.Bytes = std.bytes.Bytes.new()
     units: Vec<Unit> = []
     sps: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -60,18 +62,24 @@ priv fn picture(mut t: Track, data: [u8], dts: i64, pts: i64) fails { wire.Error
 }
 
 priv fn sound(mut t: Track, data: [u8], pts: i64) fails { wire.Error } {
+    let rates = [96000i64,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
     let at = 0u64
-    let now = pts
+    let samples = 0i64
     while at < data.len() {
         if at+7 > data.len() || data[at] != 255 || data[at+1]&0xf6 != 0xf0 || data[at+6]&3 != 0 { fail invalid() }
         let frame = ((data[at+3]&3).to_u64()<<11) | (data[at+4].to_u64()<<3) | (data[at+5]>>5).to_u64()
         let header = if data[at+1]&1 == 1 { 7u64 } else { 9u64 }
         let channels = ((data[at+2]&1)<<2) | (data[at+3]>>6)
-        if data[at+2]&0xfc != 0x4c || channels != 2 || frame <= header || at+frame > data.len() || t.units.len() >= 512 { fail invalid() }
+        let frequency = (data[at+2]>>2)&15
+        if data[at+2]>>6 != 1 || frequency.to_u64() >= rates.len() || channels != 2 || frame <= header || at+frame > data.len() || t.units.len() >= 512 { fail invalid() }
+        if t.rate != 0 && t.frequency != frequency { fail invalid() }
+        t.frequency = frequency
+        t.rate = rates[frequency.to_u64()]
+        let now = (pts+(samples*90000+t.rate/2)/t.rate)%WRAP
         t.payload.push_bytes(data[at+header..at+frame])
         t.units.push(Unit {size:(frame-header).to_u32(),key:true,dts:now,pts:now})
         at += frame
-        now = (now+1920)%WRAP
+        samples += 1024
     }
 }
 
