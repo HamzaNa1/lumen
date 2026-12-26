@@ -4,12 +4,79 @@ priv fn format_bytes(bytes: i64) -> str {
     client.bytes_label(bytes)
 }
 
-priv fn draw_storage_meter(mut v: ui.View<Msg>, dl_bytes: i64, cache_bytes: i64, free_bytes: i64, total_bytes: i64, min_free_pct: i64) {
+priv fn active_downloads(a: App) -> Vec<str> {
+    let raw = wire.elements(wire.field(a.downloads_json, "downloads"))
+    let out: Vec<str> = []
+    for e in raw {
+        let cid = wire.text(e, "connectionId")
+        if cid.is_empty() || cid != a.session { continue }
+        out.push(e.clone())
+    }
+    out
+}
+
+priv fn dl_entry_season(entry: str) -> i64 {
+    let item = wire.field(entry, "item")
+    let sn = wire.integer(wire.field(item, "placement"), "seasonNumber")
+    if sn > 0 { return sn }
+    wire.integer(item, "parentIndexNumber")
+}
+
+priv fn dl_entry_episode(entry: str) -> i64 {
+    wire.integer(wire.field(entry, "item"), "indexNumber")
+}
+
+priv fn sort_download_entries(mut list: Vec<str>) {
+    let n = list.len()
+    if n < 2u64 { return }
+    for i in 1u64..n {
+        let cur = list[i].clone()
+        let cur_s = dl_entry_season(cur)
+        let cur_e = dl_entry_episode(cur)
+        let cur_t = wire.integer(cur, "createdAtMs")
+        let j = i
+        while j > 0u64 {
+            let prev = list[j - 1u64]
+            let ps = dl_entry_season(prev)
+            let pe = dl_entry_episode(prev)
+            let pt = wire.integer(prev, "createdAtMs")
+            let after = (ps > cur_s) || (ps == cur_s && pe > cur_e) || (ps == cur_s && pe == cur_e && pt > cur_t)
+            if after {
+                list[j] = list[j - 1u64].clone()
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        list[j] = cur
+    }
+}
+
+priv fn sort_strings_alpha(mut list: Vec<str>) {
+    let n = list.len()
+    if n < 2u64 { return }
+    for i in 1u64..n {
+        let cur = list[i].clone()
+        let cur_l = std.text.ascii_lower_str(cur)
+        let j = i
+        while j > 0u64 {
+            if std.text.ascii_lower_str(list[j - 1u64]) > cur_l {
+                list[j] = list[j - 1u64].clone()
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        list[j] = cur
+    }
+}
+
+priv fn draw_storage_meter(mut v: ui.View<Msg>, dl_bytes: i64, cache_bytes: i64, free_bytes: i64, total_bytes: i64, min_free_bytes: i64) {
     if total_bytes <= 0 { return }
     let card_st = st_card(mut v)
     let vp_w = v.vp().w
-    let side_w: f32 = if vp_w <= 820.0 { 201.0 } else { 229.0 }
-    let gutter: f32 = if vp_w <= 1180.0 { 28.0 } else { 36.0 }
+    let side_w = sidebar_width(true, vp_w)
+    let gutter = page_gutter(vp_w)
     let raw_w = vp_w - side_w - gutter * 2.0 - 34.0
     let bar_w: f32 = if raw_w > 300.0 { raw_w } else { 300.0 }
     let other_bytes = total_bytes - free_bytes - dl_bytes - cache_bytes
@@ -17,46 +84,149 @@ priv fn draw_storage_meter(mut v: ui.View<Msg>, dl_bytes: i64, cache_bytes: i64,
     let other_r = other_bytes.to_f32() / total_bytes.to_f32()
     let dl_r = dl_bytes.to_f32() / total_bytes.to_f32()
     let cache_r = cache_bytes.to_f32() / total_bytes.to_f32()
+    let min_r = if min_free_bytes > 0 { min_free_bytes.to_f32() / total_bytes.to_f32() } else { 0.0 }
     let track_st = v.style(ui.Style { bg: .Some(col_active()), corners: .Capsule, clip_children: true })
     let other_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(70u8, 70u8, 75u8, 1.0)) })
     let dl_st = v.style(ui.Style { bg: .Some(col_accent()) })
     let cache_st = v.style(ui.Style { bg: .Some(col_cache()) })
-    let lim_st = v.style(ui.Style { bg: .Some(col_warn()) })
-    let sw_dl = v.style(ui.Style { bg: .Some(col_accent()), radius: 2.0 })
-    let sw_ca = v.style(ui.Style { bg: .Some(col_cache()), radius: 2.0 })
-    let sw_fr = v.style(ui.Style { bg: .Some(col_active()), radius: 2.0 })
-    let m_st = st_muted(mut v)
-    let f_st = st_faint(mut v)
-    let min_bytes = (total_bytes * min_free_pct) / 100
+    let lim_st = v.style(ui.Style { bg: .Some(col_warn()), radius: 1.0 })
+    let sw_dl = v.style(ui.Style { bg: .Some(col_accent()), radius: 3.0 })
+    let sw_ca = v.style(ui.Style { bg: .Some(col_cache()), radius: 3.0 })
+    let sw_fr = v.style(ui.Style { bg: .Some(col_active()), border_w: 1.0, border: .Some(col_border_strong()), radius: 3.0 })
+    let dt_st = st_muted(mut v)
+    let dd_st = st_bold(mut v)
+    let f_st = st_faint_reg(mut v)
 
     v.col("storage", ui.Box { style: card_st, w: .Fill, gap: 10.0 }, |mut v| {
-        v.stack("bar_stack", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 } }, |mut v| {
-            v.row("bar", ui.Box { style: track_st, w: .Fill, h: .Fixed { pt: 8.0 } }, |mut v| {
-                if other_r > 0.0 { v.rect("other", ui.Box { style: other_st, w: .Fixed { pt: bar_w * other_r }, h: .Fixed { pt: 8.0 } }) }
-                if dl_r > 0.0 { v.rect("dl", ui.Box { style: dl_st, w: .Fixed { pt: bar_w * dl_r }, h: .Fixed { pt: 8.0 } }) }
-                if cache_r > 0.0 { v.rect("ca", ui.Box { style: cache_st, w: .Fixed { pt: bar_w * cache_r }, h: .Fixed { pt: 8.0 } }) }
+        v.stack("bar_stack", ui.Box { w: .Fill, h: .Fixed { pt: 12.0 } }, |mut v| {
+            v.row("bar_center", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                v.row("bar", ui.Box { style: track_st, w: .Fill, h: .Fixed { pt: 8.0 } }, |mut v| {
+                    if other_r > 0.0 { v.rect("other", ui.Box { style: other_st, w: .Fixed { pt: bar_w * other_r }, h: .Fixed { pt: 8.0 } }) }
+                    if dl_r > 0.0 { v.rect("dl", ui.Box { style: dl_st, w: .Fixed { pt: bar_w * dl_r }, h: .Fixed { pt: 8.0 } }) }
+                    if cache_r > 0.0 { v.rect("ca", ui.Box { style: cache_st, w: .Fixed { pt: bar_w * cache_r }, h: .Fixed { pt: 8.0 } }) }
+                })
             })
-            let limit_left = bar_w * (1.0 - (min_free_pct.to_f32() / 100.0))
-            v.row("lim_pos", ui.Box { pad: ui.Insets { left: limit_left, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
-                v.rect("lim", ui.Box { style: lim_st, w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 8.0 } })
-            })
+            if min_r > 0.0 {
+                let raw_left = bar_w * (1.0 - min_r)
+                let limit_left = if raw_left < 0.0 { 0.0 } else if raw_left > bar_w - 2.0 { bar_w - 2.0 } else { raw_left }
+                v.row("lim_pos", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: limit_left, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
+                    v.rect("lim", ui.Box { style: lim_st, w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 12.0 } })
+                })
+            }
         })
-        v.row("legend", ui.Box { gap: 18.0, align: .Center }, |mut v| {
+        v.row("legend", ui.Box { gap: 20.0, align: .Center }, |mut v| {
             v.row("l1", ui.Box { w: .Hug, gap: 6.0, align: .Center }, |mut v| {
                 v.rect("s", ui.Box { style: sw_dl, w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 } })
-                v.text("t", "Downloads · ${format_bytes(dl_bytes)}", m_st)
+                v.text("dt", "Downloads", dt_st)
+                v.text("dd", format_bytes(dl_bytes), dd_st)
             })
             v.row("l2", ui.Box { w: .Hug, gap: 6.0, align: .Center }, |mut v| {
                 v.rect("s", ui.Box { style: sw_ca, w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 } })
-                v.text("t", "Streaming cache · ${format_bytes(cache_bytes)}", m_st)
+                v.text("dt", "Streaming cache", dt_st)
+                v.text("dd", format_bytes(cache_bytes), dd_st)
             })
             v.row("l3", ui.Box { w: .Hug, gap: 6.0, align: .Center }, |mut v| {
                 v.rect("s", ui.Box { style: sw_fr, w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 } })
-                v.text("t", "Free · ${format_bytes(free_bytes)}", m_st)
+                v.text("dt", "Free", dt_st)
+                v.text("dd", format_bytes(free_bytes), dd_st)
             })
         })
-        v.text("note", "Downloads pause when free space falls below ${format_bytes(min_bytes)} ($min_free_pct%).", f_st)
+        v.text("note", "Downloads pause when free space falls below ${format_bytes(min_free_bytes)}.", f_st)
     })
+}
+
+pub fn draw_download_actions(mut v: ui.View<Msg>, entry: str, details: bool) {
+    let did = wire.text(entry, "id")
+    let keep = wire.flag(entry, "keep")
+    let status = wire.text(entry, "status")
+    let pop_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(col_raised())
+        border_w: 1.0
+        border: .Some(col_border_strong())
+        radius: 10.0
+        pad: ui.Insets.all(5.0)
+        shadow_blur: 40.0
+        shadow_dy: 16.0
+        shadow_alpha: 0.50
+    })
+    let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let pop_h = if status == "completed" { 87.0 } else { 119.0 }
+    let top = if details { 44.0 } else { 52.0 }
+    v.row("dl_menu_pos", ui.Box {
+        w: if details { .Fixed { pt: 200.0 } } else { .Fill }
+        h: .Fixed { pt: top + pop_h }
+        justify: if details { .Start } else { .End }
+        align: .Start
+        pad: ui.Insets { top, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
+    }, |mut v| {
+        v.col("dl_menu", ui.Box { style: pop_st, w: .Fixed { pt: 200.0 } }, |mut v| {
+            if status == "paused" || status == "failed" {
+                v.row("resume", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                    v.on_click(Msg.Action { name: "dl-resume", id: did.clone() })
+                    draw_icon(mut v, "ic", "rotate-cw", 15.0, col_faint())
+                    v.text("t", if status == "failed" { "Retry download" } else { "Resume download" }, st_body(mut v))
+                })
+            } else if status != "completed" {
+                v.row("pause", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                    v.on_click(Msg.Action { name: "dl-pause", id: did.clone() })
+                    draw_icon(mut v, "ic", "pause-outline", 15.0, col_faint())
+                    v.text("t", "Pause download", st_body(mut v))
+                })
+            }
+            v.row("keep", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                v.on_click(Msg.Action { name: if keep { "dl-unkeep" } else { "dl-keep" }, id: did.clone() })
+                draw_icon(mut v, "ic", if keep { "pin-off" } else { "pin" }, 15.0, col_faint())
+                v.text("t", if keep { "Allow automatic cleanup" } else { "Keep, never clean up" }, st_body(mut v))
+            })
+            v.col("d_w", ui.Box { pad: ui.Insets.xy(0.0, 5.0) }, |mut v| { lumen_divider(mut v, "d") })
+            v.row("rm", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                v.on_click(Msg.Action { name: "dl-remove", id: did })
+                draw_icon(mut v, "ic", "trash", 15.0, col_danger_text())
+                v.text("t", "Remove download", danger_t)
+            })
+        })
+    })
+}
+
+priv fn download_art(a: App, entry: str) -> str {
+    let id = wire.text(entry, "id")
+    if wire.flag(entry, "hasArtwork") && wire.uuid(id) { return "lumen-download://$id" }
+    if a.offline { return "" }
+    let item = wire.field(entry, "item")
+    if wire.text(item, "kind") == "episode" { item_landscape_url(a, item, 320) } else { item_artwork_url(a, item, 160) }
+}
+
+priv fn saved_episodes(mut a: App, show_list: bool) {
+    let episodes: Vec<str> = []
+    let rows = active_downloads(a)
+    let show = a.player.show_id.clone()
+    let season = a.player.drawer_season_id.clone()
+    let previous = wire.text(a.player.prev_episode_json, "id")
+    let next = wire.text(a.player.next_episode_json, "id")
+    a.player.prev_episode_json = ""
+    a.player.next_episode_json = ""
+    rows.retain(|entry| {
+        let it = wire.field(entry, "item")
+        wire.text(entry, "status") == "completed" && wire.text(it, "kind") == "episode" &&
+            (if !show.is_empty() { item_show_id(it) == show } else { item_season_id(it) == season })
+    })
+    sort_download_entries(mut rows)
+    for entry in rows {
+        let it = wire.field(entry, "item")
+        let id = wire.text(it, "id")
+        if id == previous { a.player.prev_episode_json = it.clone() }
+        if id == next { a.player.next_episode_json = it.clone() }
+        if show_list { episodes.push(it) }
+    }
+    if show_list {
+        a.player.episodes_error = ""
+        a.player.episodes.insert(if season.is_empty() { show } else { season }, move episodes)
+    } else {
+        a.player.episodes_error = "Full episode list unavailable offline"
+    }
 }
 
 priv fn draw_download_row(a: App, mut v: ui.View<Msg>, idx: u64, entry: str) {
@@ -69,99 +239,73 @@ priv fn draw_download_row(a: App, mut v: ui.View<Msg>, idx: u64, entry: str) {
     let status = wire.text(entry, "status")
     let reason = wire.text(entry, "reason")
     let keep = wire.flag(entry, "keep")
+    let watched = wire.integer(entry, "watchedAtMs") > 0
+    let auto_show = wire.text(entry, "autoShowId")
     let got = wire.integer(entry, "downloadedBytes")
     let size = wire.integer(entry, "sizeBytes")
-    let pct_i = if size > 0 { (got * 100) / size } else if status == "completed" { 100 } else { 0 }
+    let pct_i = if size > 0 { let p = (got * 100) / size; if p > 100 { 100 } else { p } } else if status == "completed" { 100 } else { 0 }
     let pct = if size > 0 { got.to_f32() / size.to_f32() } else if status == "completed" { 1.0 } else { 0.0 }
     let is_ep = kind == "episode"
     let aw: f32 = if is_ep { 96.0 } else { 40.0 }
     let ah: f32 = if is_ep { 54.0 } else { 60.0 }
-    let art_url = if is_ep { item_landscape_url(a, item, 320) } else { item_artwork_url(a, item, 160) }
-    let img = a.images.lookup(art_url)
+    let img = a.images.lookup(download_art(a, entry))
 
-    let b_st = st_bold(mut v)
+    let b_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) })
+    let code_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(col_faint()) })
     let st_color = match status {
-        "failed" => col_danger(),
+        "failed" => col_danger_text(),
         "waiting" => col_warn_text(),
         _ => col_faint()
     }
     let det_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(st_color) })
-    let label = if is_ep && !code.is_empty() { "$code  $title" } else { title }
-    let status_txt = match status {
-        "completed" => "${format_bytes(size)}${if keep { " · Kept" } else { "" }}",
-        "downloading" => "Downloading ${pct_i}% · ${format_bytes(got)} of ${format_bytes(size)}",
-        "paused" => "Paused · ${format_bytes(got)} of ${format_bytes(size)}",
-        "failed" => if reason.is_empty() { "Failed" } else { "Failed · $reason" },
-        "waiting" => if reason.is_empty() { "Waiting" } else { "Waiting · $reason" },
-        _ => "Queued · ${format_bytes(size)}"
+    let lead = match status {
+        "preparing" => "Preparing…",
+        "completed" => "Downloaded",
+        "downloading" => "Downloading ${pct_i}%",
+        "paused" => "Paused at ${pct_i}%",
+        "failed" => if reason.is_empty() { "Download failed" } else { reason.clone() },
+        "waiting" => if reason.is_empty() { "Waiting" } else { reason.clone() },
+        _ => "Queued"
     }
+    let size_part = if status == "completed" || got <= 0 {
+        format_bytes(size)
+    } else {
+        "${format_bytes(got)} of ${format_bytes(size)}"
+    }
+    let parts: Vec<str> = [lead, size_part]
+    if watched { parts.push("Watched") }
+    if keep { parts.push("Kept") }
+    if !auto_show.is_empty() { parts.push("Auto-downloaded") }
+    let status_txt = std.text.join(parts, " · ")
 
-    v.stack("dl_row_$idx", ui.Box { w: .Fill, h: .Fixed { pt: 80.0 }, pad: ui.Insets.xy(14.0, 10.0) }, |mut v| {
-        v.row("main", ui.Box { w: .Fill, h: .Fixed { pt: 60.0 }, align: .Center, gap: 14.0 }, |mut v| {
-            artwork_box_kind(mut v, "art", aw, ah, img, "", item_kind_icon(kind))
-            v.col("info", ui.Box { w: .Fill, gap: 4.0 }, |mut v| {
-                v.text("t", label, b_st)
+    let vp_w = v.vp().w
+    let side_w = sidebar_width(true, vp_w)
+    let gutter = page_gutter(vp_w)
+    let avail_bar = vp_w - side_w - gutter * 2.0 - aw - 140.0
+    let pbar_w: f32 = if avail_bar > 320.0 { 320.0 } else if avail_bar > 120.0 { avail_bar } else { 120.0 }
+
+    v.stack("dl_row_$idx", ui.Box { w: .Fill, h: .Fixed { pt: ah + 20.0 }, pad: ui.Insets.xy(13.0, 10.0) }, |mut v| {
+        v.row("main", ui.Box { w: .Fill, h: .Fixed { pt: ah }, align: .Center, gap: 14.0 }, |mut v| {
+            artwork_box_kind(mut v, "art", aw, ah, img, title, item_kind_icon(kind), true)
+            v.col("info", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+                v.row("t_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+                    if is_ep && !code.is_empty() { v.text("code", code, code_st) }
+                    v.text("t", title, b_st)
+                })
                 v.text("d", status_txt, det_st)
                 if status != "completed" {
                     let bar_col = if status == "paused" || status == "waiting" { col_faint() } else { col_accent() }
-                    lumen_progress_bar(mut v, "pbar", pct, 320.0, 3.0, bar_col)
+                    lumen_progress_bar_track(mut v, "pbar", pct, pbar_w, 3.0, bar_col, col_active())
                 }
             })
-            if status == "completed" {
-                btn_icon_circle(mut v, "play", "play", 32.0, false, Msg.Action { name: "play-download", id: iid })
-            }
-            btn_icon(mut v, "more", "more", 32.0, a.menu == "dl-row" && a.menu_id == did, Msg.OpenMenu { name: "dl-row", id: did.clone() })
+            v.row("actions", ui.Box { w: .Hug, gap: 4.0 }, |mut v| {
+                btn_icon_opt(mut v, "play", "play", 32.0, false, a.offline && status != "completed", false,
+                    Msg.Action { name: "play-download", id: iid })
+                btn_icon(mut v, "more", "more", 32.0, false, Msg.OpenMenu { name: "dl-row", id: did.clone() })
+            })
         })
         if a.menu == "dl-row" && a.menu_id == did {
-            let pop_st = v.style(ui.Style {
-                overlay: true
-                blocks_input: false
-                bg: .Some(col_raised())
-                border_w: 1.0
-                border: .Some(col_border_strong())
-                radius: 10.0
-                pad: ui.Insets.all(5.0)
-                shadow_blur: 40.0
-                shadow_dy: 16.0
-                shadow_alpha: 0.50
-            })
-            let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
-            let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-            let pop_h = if status == "completed" { 86.0 } else { 118.0 }
-            v.row("dl_menu_pos", ui.Box {
-                w: .Fill
-                h: .Fixed { pt: 52.0 + pop_h }
-                justify: .End
-                align: .Start
-                pad: ui.Insets { top: 52.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
-            }, |mut v| {
-                v.col("dl_menu", ui.Box { style: pop_st, w: .Fixed { pt: 232.0 }, gap: 1.0 }, |mut v| {
-                    if status == "downloading" || status == "queued" {
-                        v.row("pause", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
-                            v.on_click(Msg.Action { name: "dl-pause", id: did.clone() })
-                            draw_icon(mut v, "ic", "pause", 15.0, col_faint())
-                            v.text("t", "Pause download", st_body(mut v))
-                        })
-                    } else if status != "completed" {
-                        v.row("resume", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
-                            v.on_click(Msg.Action { name: "dl-resume", id: did.clone() })
-                            draw_icon(mut v, "ic", "refresh", 15.0, col_faint())
-                            v.text("t", if status == "failed" { "Retry download" } else { "Resume download" }, st_body(mut v))
-                        })
-                    }
-                    v.row("keep", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
-                        v.on_click(Msg.Action { name: if keep { "dl-unkeep" } else { "dl-keep" }, id: did.clone() })
-                        draw_icon(mut v, "ic", "pin", 15.0, col_faint())
-                        v.text("t", if keep { "Allow automatic cleanup" } else { "Keep, never clean up" }, st_body(mut v))
-                    })
-                    v.col("d_w", ui.Box { pad: ui.Insets.xy(4.0, 4.0) }, |mut v| { lumen_divider(mut v, "d") })
-                    v.row("rm", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
-                        v.on_click(Msg.Action { name: "dl-remove", id: did })
-                        draw_icon(mut v, "ic", "trash", 15.0, col_danger_text())
-                        v.text("t", "Remove download", danger_t)
-                    })
-                })
-            })
+            draw_download_actions(mut v, entry, false)
         }
     })
 }
@@ -170,23 +314,37 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
     if !a.desktop {
         v.col("dl_web", ui.Box { gap: 18.0 }, |mut v| {
             page_header(mut v, "hdr", "Downloads", "")
-            empty_state(mut v, "need", "Downloads need the desktop app",
-                "Use Lumen Desktop to keep movies and episodes on your device for offline playback.", "", Msg.Noop)
+            empty_state_icon(a, mut v, "need", "downloads", "Downloads need the desktop app",
+                "Use Lumen Desktop to keep movies and episodes for later.", "", false, Msg.Noop)
         })
         return
     }
     let state = a.downloads_json
-    let entries = wire.elements(wire.field(state, "downloads"))
+    let entries = active_downloads(a)
     let storage = wire.field(state, "storage")
-    let dl_bytes = wire.integer(storage, "downloadsBytes")
+    let dl_bytes = wire.integer(storage, "downloadBytes")
     let cache_bytes = wire.integer(storage, "cacheBytes")
     let free_bytes = wire.integer(storage, "freeBytes")
     let total_bytes = wire.integer(storage, "totalBytes")
+    let min_free_bytes = wire.integer(storage, "minimumFreeBytes")
+    let watched_n = 0u64
+    let acct_total_bytes = 0i64
+    for e in entries {
+        acct_total_bytes += wire.integer(e, "sizeBytes")
+        if wire.integer(e, "watchedAtMs") > 0 && !wire.flag(e, "keep") {
+            watched_n += 1u64
+        }
+    }
+    let hdr_sub = if entries.is_empty() {
+        "Keep movies and episodes on this device to watch later."
+    } else {
+        "${entries.len()} ${if entries.len() == 1 { "item" } else { "items" }} · ${format_bytes(acct_total_bytes)}"
+    }
 
     v.col("downloads", ui.Box { w: .Fill, gap: 22.0 }, |mut v| {
         v.stack("top_anchor", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 } }, |mut v| {
-            v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, gap: 10.0 }, |mut v| {
-                page_header(mut v, "hdr", "Downloads", "${entries.len()} ${if entries.len() == 1 { "item" } else { "items" }} · ${format_bytes(dl_bytes)}")
+            v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .End, gap: 10.0 }, |mut v| {
+                page_header(mut v, "hdr", "Downloads", hdr_sub)
                 v.space()
                 if !entries.is_empty() {
                     btn_secondary_icon(mut v, "tidy", "trash", "Clean up", false, Msg.OpenMenu { name: "dl-tidy", id: "" })
@@ -195,7 +353,7 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
             if a.menu == "dl-tidy" {
                 let pop_st = v.style(ui.Style {
                     overlay: true
-                    blocks_input: false
+                    blocks_input: true
                     bg: .Some(col_raised())
                     border_w: 1.0
                     border: .Some(col_border_strong())
@@ -205,24 +363,27 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
                     shadow_dy: 16.0
                     shadow_alpha: 0.50
                 })
-                let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+                let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
+                let dis_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), opacity: 0.45 })
                 let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
                 v.row("tidy_pos", ui.Box {
                     w: .Fill
-                    h: .Fixed { pt: 48.0 + 78.0 }
+                    h: .Fixed { pt: 58.0 + 76.0 }
                     justify: .End
                     align: .Start
-                    pad: ui.Insets { top: 48.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
+                    pad: ui.Insets { top: 58.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
                 }, |mut v| {
-                    v.col("tidy_menu", ui.Box { style: pop_st, w: .Fixed { pt: 216.0 }, gap: 1.0 }, |mut v| {
-                        v.row("rw", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
-                            v.on_click(Msg.Action { name: "dl-remove-watched", id: "" })
-                            draw_icon(mut v, "ic", "circle-check", 15.0, col_faint())
-                            v.text("t", "Delete watched", st_body(mut v))
+                    v.col("tidy_menu", ui.Box { style: pop_st, w: .Fixed { pt: 200.0 } }, |mut v| {
+                        v.row("rw", ui.Box { style: if watched_n == 0 { dis_st } else { row_st }, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }, |mut v| {
+                            if watched_n == 0 {
+                                v.describe(ui.DISABLED, "")
+                            } else {
+                                v.on_click(Msg.Action { name: "dl-remove-watched", id: "" })
+                            }
+                            v.text("t", "Delete watched ($watched_n)", st_body(mut v))
                         })
-                        v.row("ra", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }, |mut v| {
+                        v.row("ra", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }, |mut v| {
                             v.on_click(Msg.Action { name: "dl-remove-all", id: "" })
-                            draw_icon(mut v, "ic", "trash", 15.0, col_danger_text())
                             v.text("t", "Delete all downloads", danger_t)
                         })
                     })
@@ -230,10 +391,16 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
             }
         })
 
-        draw_storage_meter(mut v, dl_bytes, cache_bytes, free_bytes, total_bytes, a.dl_draft.free_percent)
+        let error = wire.text(state, "error")
+        if !error.is_empty() {
+            let failure = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_danger_text()) })
+            v.text_box("download_error", error, .Fill, .Hug, failure)
+        }
+        draw_storage_meter(mut v, dl_bytes, cache_bytes, free_bytes, total_bytes, min_free_bytes)
 
         if entries.is_empty() {
-            empty_state(mut v, "empty", "No downloads yet", "Download movies or episodes from any item page to watch offline.", "Browse Home", Msg.Nav("/"))
+            empty_state_icon(a, mut v, "empty", "downloads", "Nothing downloaded yet",
+                "Download a movie or an episode from its page. Downloads play even without a connection to the server.", "", false, Msg.Noop)
             return
         }
 
@@ -250,6 +417,9 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
                 movies.push(entry.clone())
             }
         }
+        sort_download_entries(mut movies)
+        sort_strings_alpha(mut show_names)
+
         let panel_st = v.style(ui.Style {
             bg: .Some(col_panel())
             border_w: 1.0
@@ -259,7 +429,7 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
         let h2_st = st_heading(mut v, 15.0)
 
         if !movies.is_empty() {
-            v.col("movies_grp", ui.Box { gap: 10.0 }, |mut v| {
+            v.col("movies_grp", ui.Box { gap: 10.0, pad: ui.Insets { top: 5.0, specified: true } }, |mut v| {
                 v.text("h", "Movies", h2_st)
                 v.col("list", ui.Box { style: panel_st, w: .Fill }, |mut v| {
                     for i in 0..movies.len() {
@@ -281,8 +451,9 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
                     if en_show == sname { grp.push(entry.clone()) }
                 }
             }
+            sort_download_entries(mut grp)
             if !grp.is_empty() {
-                v.col("show_grp_$si", ui.Box { gap: 10.0 }, |mut v| {
+                v.col("show_grp_$si", ui.Box { gap: 10.0, pad: ui.Insets { top: 5.0, specified: true } }, |mut v| {
                     v.text("h", sname, h2_st)
                     v.col("list", ui.Box { style: panel_st, w: .Fill }, |mut v| {
                         for i in 0..grp.len() {
@@ -299,66 +470,95 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
 pub fn draw_download_settings(a: App, mut v: ui.View<Msg>) {
     let d = a.dl_draft
     let m_st = st_muted(mut v)
-    let f_st = st_faint(mut v)
     let cache_opts: [str; 4] = ["none", "low", "medium", "high"]
     let cache_labels: [str; 4] = ["None", "Low (0.5 GB)", "Medium (1.5 GB)", "High (5 GB)"]
     let cache_ix: Option<u64> = match d.streaming_cache {
         "none" => .Some(0u64), "low" => .Some(1u64), "high" => .Some(3u64), _ => .Some(2u64)
     }
     let watched_opts: [str; 4] = ["immediately", "1d", "7d", "never"]
-    let watched_labels: [str; 4] = ["Right after", "After 1 day", "After 7 days", "Never"]
+    let watched_labels: [str; 4] = ["Right after watching", "1 day after watching", "7 days after watching", "Never"]
     let watched_ix: Option<u64> = match d.delete_watched {
         "immediately" => .Some(0u64), "1d" => .Some(1u64), "7d" => .Some(2u64), _ => .Some(3u64)
     }
     let unopened_opts: [str; 4] = ["30d", "60d", "90d", "never"]
-    let unopened_labels: [str; 4] = ["After 30 days", "After 60 days", "After 90 days", "Never"]
+    let unopened_labels: [str; 4] = ["30 days", "60 days", "90 days", "Never"]
     let unopened_ix: Option<u64> = match d.remove_unopened {
         "30d" => .Some(0u64), "60d" => .Some(1u64), "90d" => .Some(2u64), _ => .Some(3u64)
     }
     let storage = wire.field(a.downloads_json, "storage")
     let cache_bytes = wire.integer(storage, "cacheBytes")
     let total_bytes = wire.integer(storage, "totalBytes")
-    let free_gb_note = if total_bytes > 0 { " (${format_bytes((total_bytes * d.free_percent) / 100)})" } else { "" }
+    let free_desc = if d.free_invalid {
+        "Enter a whole number from 5 to 75."
+    } else if total_bytes > 0 {
+        let min_b = client.minimum_free_bytes(total_bytes, d.free_percent)
+        "${d.free_percent}% of ${format_bytes(total_bytes)}: downloads pause at ${format_bytes(min_b)} free"
+    } else {
+        "Downloads pause below this limit. Playback continues."
+    }
+    let sel_opts = SelectOpts {
+        height: 38.0
+        bg: .Some(col_panel())
+        disabled: d.saving
+        icon_muted: true
+    }
 
-    v.col("dl_settings", ui.Box { gap: 20.0 }, |mut v| {
-        settings_section_header(mut v, "sec_tr", "downloads", "Transfers", "Use parallel lanes when downloading from fast networks.")
-        lumen_switch(mut v, "aggr", "Aggressive downloads", "Download up to 4 segments in parallel.", d.aggressive, Msg.ToggleField("dl_aggressive"))
+    v.col("dl_settings", ui.Box { gap: 16.0 }, |mut v| {
+        lumen_switch_opt(mut v, "aggr", "Aggressive downloads",
+            "Fetch up to four parts of a file at once. This can speed up downloads but may slow down streaming.",
+            d.aggressive, d.saving, true, Msg.ToggleField("dl_aggressive"))
 
-        lumen_divider(mut v, "div1")
-        settings_section_header(mut v, "sec_st", "hard-drive", "Device storage", "Control how much disk space Lumen keeps free and uses for cache.")
-        v.row("storage_grid", ui.Box { w: .Fill, gap: 14.0, align: .Start }, |mut v| {
+        settings_divider(mut v, "div1")
+        settings_section_header(mut v, "sec_st", "hard-drive", "Device storage",
+            "Cache recent streams for replay. The free space limit pauses downloads without interrupting playback.")
+        v.row("storage_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
             v.col("c_box", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                v.text("cl", "Streaming cache", st_label(mut v))
-                lumen_select(mut v, "c_sel", "Streaming cache", cache_labels, cache_ix, a.choice_open == "dl_cache",
-                    Msg.OpenMenu { name: "choice", id: "dl_cache" },
+                v.text_box("cl", "Streaming cache", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
+                lumen_select_opts(mut v, "c_sel", "Streaming cache", cache_labels, cache_ix, a.choice_open == "dl_cache", sel_opts,
+                    "dl_cache",
                     |ix| Msg.SelectChoice { name: "dl_cache", value: cache_opts[ix].clone() })
-                btn_ghost(mut v, "clear", "Clear ${format_bytes(cache_bytes)}", cache_bytes <= 0, Msg.Action { name: "dl-clear-cache", id: "" })
+                if cache_bytes > 0 {
+                    btn_sm(mut v, "clear", "Clear ${format_bytes(cache_bytes)}", .Ghost, false, Msg.Action { name: "dl-clear-cache", id: "" })
+                }
             })
             v.col("free_box", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                v.text("fl", "Free space limit: ${d.free_percent}%$free_gb_note", st_label(mut v))
-                v.row("f_row", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+                v.text_box("fl", "Free space limit", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
+                v.row("f_row", ui.Box { gap: 12.0, align: .Center }, |mut v| {
                     let slider_val = if d.free_percent > 5 { (d.free_percent - 5).to_f32() } else { 0.0 }
-                    lumen_slider(mut v, "free_slider", "Free space limit", slider_val, 70.0, 0.0, 0.0, 220.0,
+                    lumen_slider_styled(mut v, "free_slider", "Free space limit", slider_val, 70.0, 0.0, 0.0, 257.0, 8.0, 15.0, col_accent(), d.saving,
                         |val| Msg.FieldChanged { name: "dl_free", value: "${val.round().to_i64() + 5}" })
-                    v.text("pct", "${d.free_percent}%", m_st)
+                    v.stack("num_w", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 38.0 } }, |mut v| {
+                        text_input_opts(mut v, "fnum", "Free space limit percent", d.free_text, "dl_free_text", TextInputOpts {
+                            settings_style: true
+                            hide_label: true
+                            disabled: d.saving
+                            invalid: d.free_invalid
+                            number: true
+                        })
+                        v.row("unit", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, |mut v| {
+                            v.decorative()
+                            v.text("pct", "%", m_st)
+                        })
+                    })
                 })
-                v.text("fdesc", "Downloads pause when free space drops below this reserve.", f_st)
+                v.text_box("fdesc", free_desc, .Fill, .Fixed { pt: 18.125 }, m_st)
             })
         })
 
-        lumen_divider(mut v, "div2")
-        settings_section_header(mut v, "sec_cl", "trash", "Automatic cleanup", "Automatically remove old downloads unless marked Keep.")
-        v.row("clean_grid", ui.Box { w: .Fill, gap: 14.0, align: .Start }, |mut v| {
+        settings_divider(mut v, "div2")
+        settings_section_header(mut v, "sec_cl", "clock", "Automatic cleanup",
+            "Downloads marked to keep are never deleted automatically.")
+        v.row("clean_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
             v.col("w_clean", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                v.text("wl", "Delete watched downloads", st_label(mut v))
-                lumen_select(mut v, "w_sel", "Delete watched downloads", watched_labels, watched_ix, a.choice_open == "dl_watched",
-                    Msg.OpenMenu { name: "choice", id: "dl_watched" },
+                v.text_box("wl", "Delete watched downloads", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
+                lumen_select_opts(mut v, "w_sel", "Delete watched downloads", watched_labels, watched_ix, a.choice_open == "dl_watched", sel_opts,
+                    "dl_watched",
                     |ix| Msg.SelectChoice { name: "dl_watched", value: watched_opts[ix].clone() })
             })
             v.col("u_clean", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                v.text("ul", "Remove downloads not opened in", st_label(mut v))
-                lumen_select(mut v, "u_sel", "Remove downloads not opened in", unopened_labels, unopened_ix, a.choice_open == "dl_unopened",
-                    Msg.OpenMenu { name: "choice", id: "dl_unopened" },
+                v.text_box("ul", "Remove downloads not opened in", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
+                lumen_select_opts(mut v, "u_sel", "Remove downloads not opened in", unopened_labels, unopened_ix, a.choice_open == "dl_unopened", sel_opts,
+                    "dl_unopened",
                     |ix| Msg.SelectChoice { name: "dl_unopened", value: unopened_opts[ix].clone() })
             })
         })
@@ -367,17 +567,43 @@ pub fn draw_download_settings(a: App, mut v: ui.View<Msg>) {
 
 pub fn sync_download_draft(mut a: App, json: str) {
     a.downloads_json = json.clone()
-    if a.dl_draft.dirty { return }
-    let cfg = wire.field(json, "settings")
-    if cfg.is_empty() { return }
+    if a.path == "/downloads" {
+        a.dl_artworks.clear()
+        for entry in active_downloads(a) {
+            let url = download_art(a, entry)
+            if !url.is_empty() {
+                a.dl_artworks.insert(wire.text(entry, "itemId"), url.clone())
+                a.ensure_artwork(url)
+            }
+        }
+    }
+    let saved = a.dl_draft.saving
+    if saved {
+        a.dl_draft.saving = false
+        a.dl_draft.save_error = wire.text(json, "error")
+        if !a.dl_draft.save_error.is_empty() { return }
+    } else if a.dl_draft.dirty { return }
+    let cfg = wire.DownloadSettings {}.patch(wire.field(json, "settings")) ?? wire.DownloadSettings {}
+    let aggr = cfg.aggressiveDownloads
+    let fp = cfg.minimumFreeSpacePercent
+    let dw = cfg.deleteWatchedAfter
+    let ru = cfg.removeUnopenedAfter
+    let sc = cfg.streamingCache
     a.dl_draft = DownloadDraft {
         loaded: true
-        dirty: false
-        aggressive: wire.flag(cfg, "aggressiveDownloads")
-        free_percent: { let p = wire.integer(cfg, "minimumFreeSpacePercent"); if p >= 5 && p <= 75 { p } else { 10 } }
-        delete_watched: { let s = wire.text(cfg, "deleteWatchedAfter"); if s.is_empty() { "never" } else { s } }
-        remove_unopened: { let s = wire.text(cfg, "removeUnopenedAfter"); if s.is_empty() { "never" } else { s } }
-        streaming_cache: { let s = wire.text(cfg, "streamingCache"); if s.is_empty() { "medium" } else { s } }
+        saved_note: if saved { "Download settings saved." } else { a.dl_draft.saved_note.clone() }
+        aggressive: aggr
+        free_percent: fp
+        free_text: "$fp"
+        free_invalid: false
+        delete_watched: dw.clone()
+        remove_unopened: ru.clone()
+        streaming_cache: sc.clone()
+        orig_aggressive: aggr
+        orig_free_percent: fp
+        orig_delete_watched: dw
+        orig_remove_unopened: ru
+        orig_streaming_cache: sc
     }
 }
 
@@ -389,9 +615,11 @@ pub fn handle_download_action(mut a: App, name: str, id: str) -> bool {
             true
         }
         "play-download" => {
-            for e in wire.elements(wire.field(a.downloads_json, "downloads")) {
+            for e in active_downloads(a) {
                 if wire.text(e, "itemId") == id {
-                    start_playback(mut a, id, wire.field(e, "item"), 0.0, false)
+                    let item = wire.field(e, "item")
+                    let position = if wire.integer(e, "watchedAtMs") > 0 { 0.0 } else { client.real(item, "resumePositionSeconds") }
+                    start_playback(mut a, id, item, position, false)
                     return true
                 }
             }
@@ -405,17 +633,30 @@ pub fn handle_download_action(mut a: App, name: str, id: str) -> bool {
         "dl-clear-cache" => { a.emit(cmd_downloads("clearCache", "{}")); true }
         "dl-remove-watched" => { a.close_menus(); a.emit(cmd_downloads("removeAll", "{\"watchedOnly\":true}")); true }
         "dl-remove-all" => { a.close_menus(); a.emit(cmd_downloads("removeAll", "{\"watchedOnly\":false}")); true }
-        "dl-discard" => { a.dl_draft.dirty = false; a.dl_draft.save_error = ""; sync_download_draft(mut a, a.downloads_json.clone()); true }
+        "dl-discard" => {
+            a.dl_draft.dirty = false
+            a.dl_draft.save_error = ""
+            a.dl_draft.saved_note = ""
+            a.dl_draft.free_invalid = false
+            sync_download_draft(mut a, a.downloads_json.clone())
+            true
+        }
         _ => false
     }
 }
 
 pub fn submit_download_settings(mut a: App) {
-    let d = a.dl_draft
+    if a.dl_draft.free_invalid || a.dl_draft.saving { return }
+    let aggr = a.dl_draft.aggressive
+    let fp = a.dl_draft.free_percent
+    let dw = a.dl_draft.delete_watched.clone()
+    let ru = a.dl_draft.remove_unopened.clone()
+    let sc = a.dl_draft.streaming_cache.clone()
     let body = """
-    {"aggressiveDownloads":${d.aggressive},"minimumFreeSpacePercent":${d.free_percent},"deleteWatchedAfter":${wire.quote(d.delete_watched)},"removeUnopenedAfter":${wire.quote(d.remove_unopened)},"streamingCache":${wire.quote(d.streaming_cache)}}
+    {"aggressiveDownloads":$aggr,"minimumFreeSpacePercent":$fp,"deleteWatchedAfter":${wire.quote(dw)},"removeUnopenedAfter":${wire.quote(ru)},"streamingCache":${wire.quote(sc)}}
     """
-    a.dl_draft.dirty = false
-    a.dl_draft.saved_note = "Download settings saved."
+    a.dl_draft.saving = true
+    a.dl_draft.save_error = ""
+    a.dl_draft.saved_note = ""
     a.emit(cmd_downloads("updateSettings", body))
 }

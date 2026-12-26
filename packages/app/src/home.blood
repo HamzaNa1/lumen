@@ -23,6 +23,7 @@ pub fn item_artwork_url(a: App, item: str, width: i64) -> str {
 }
 
 pub fn item_landscape_url(a: App, item: str, width: i64) -> str {
+    if a.offline { return a.dl_artworks.lookup(wire.text(item, "id")) ?? "" }
     if wire.text(item, "kind") == "episode" {
         let ep_id = wire.text(item, "artworkId")
         if !ep_id.is_empty() { return a.artwork_url(ep_id, width, wire.text(item, "artworkRevision")) }
@@ -63,27 +64,57 @@ pub fn item_kind_icon(kind: str) -> str {
 
 pub fn remaining_label(item: str) -> str {
     let ws = wire.field(item, "watchState")
-    if ws.is_empty() { return "" }
-    let pos = client.real(ws, "positionSeconds")
-    let dur = client.real(ws, "durationSeconds")
+    let pos = client.real(item, "resumePositionSeconds")
+    if pos <= 0.0 && !ws.is_empty() { pos = client.real(ws, "positionSeconds") }
     if pos <= 0.0 { return "" }
+    let dur = client.real(ws, "durationSeconds")
+    if dur <= 0.0 { dur = client.real(item, "durationSeconds") }
+    if dur <= 0.0 { dur = client.real(item, "durationMs") / 1000.0 }
     if dur > pos {
         let rem = (dur - pos).to_i64()
         if rem < 60 { return "Under 1m left" }
         let mins = (rem + 30) / 60
         let h = mins / 60
         let m = mins % 60
-        if h > 0 { return "${h}h ${m}m left" }
+        if h > 0 && m > 0 { return "${h}h ${m}m left" }
+        if h > 0 { return "${h}h left" }
         return "${m}m left"
     }
     "Resume at ${client.clock(pos.to_i64())}"
+}
+
+pub fn format_runtime_secs(secs: f64) -> str {
+    if secs < 30.0 { return "" }
+    let mins = (secs / 60.0).round().to_i64()
+    if mins <= 0 { return "" }
+    let h = mins / 60
+    let m = mins % 60
+    if h > 0 && m > 0 { "${h}h ${m}m" }
+    else if h > 0 { "${h}h" }
+    else { "${m}m" }
 }
 
 priv fn pad2(n: i64) -> str {
     if n < 10 { "0$n" } else { "$n" }
 }
 
+// Human episode code matching origin/main format.ts: "S1 E3" / "S3 E10–11"
 pub fn episode_code(item: str) -> str {
+    let pl = wire.field(item, "placement")
+    let s = wire.integer(pl, "seasonNumber")
+    if s <= 0 { s = wire.integer(item, "seasonNumber") }
+    let e = wire.integer(item, "indexNumber")
+    if e <= 0 { e = wire.integer(item, "episodeNumber") }
+    let e_end = wire.integer(item, "indexNumberEnd")
+    if s > 0 && e > 0 {
+        if e_end > e { "S$s E$e–$e_end" } else { "S$s E$e" }
+    } else if e > 0 {
+        if e_end > e { "E$e–$e_end" } else { "E$e" }
+    } else { "" }
+}
+
+// Compact padded episode code used in player header subtitle ("S01E01" / "S01E02-E03")
+pub fn episode_code_compact(item: str) -> str {
     let pl = wire.field(item, "placement")
     let s = wire.integer(pl, "seasonNumber")
     if s <= 0 { s = wire.integer(item, "seasonNumber") }
@@ -119,16 +150,31 @@ pub fn item_subtitle(item: str) -> str {
     if year > 0 { return "$year" }
     let sub = wire.text(item, "subtitle")
     if !sub.is_empty() { return sub }
-    match kind {
-        "movie" => "Movie",
-        "show" => "Show",
-        "season" => "Season",
-        "episode" => "Episode",
-        "album" => "Album",
-        "artist" => "Artist",
-        "track" => "Track",
-        _ => kind
+    ""
+}
+
+pub fn player_item_subtitle(item: str) -> str {
+    let kind = wire.text(item, "kind")
+    if kind == "episode" {
+        let show = episode_show_title(item)
+        let code = episode_code_compact(item)
+        if !show.is_empty() && !code.is_empty() { return "$show · $code" }
+        if !show.is_empty() { return show }
+        return code
     }
+    let year = wire.integer(item, "year")
+    if kind == "movie" && year > 0 { return "($year)" }
+    item_subtitle(item)
+}
+
+pub fn item_download_status(a: App, item_id: str) -> str {
+    if !a.desktop || item_id.is_empty() || a.downloads_json.is_empty() { return "" }
+    for e in wire.elements(wire.field(a.downloads_json, "downloads")) {
+        let cid = wire.text(e, "connectionId")
+        if !cid.is_empty() && !a.session.is_empty() && cid != a.session { continue }
+        if wire.text(e, "itemId") == item_id { return wire.text(e, "status") }
+    }
+    ""
 }
 
 pub fn progress_ratio(item: str) -> f32 {
@@ -154,7 +200,7 @@ pub fn draw_media_card(
     sub_override: str,
     detail_override: str,
 ) {
-    draw_media_card_titled(a, mut v, key, item, width, landscape, allow_hide, "", sub_override, detail_override)
+    draw_media_card_full(a, mut v, key, item, width, landscape, allow_hide, false, "", sub_override, detail_override)
 }
 
 pub fn draw_media_card_titled(
@@ -169,6 +215,22 @@ pub fn draw_media_card_titled(
     sub_override: str,
     detail_override: str,
 ) {
+    draw_media_card_full(a, mut v, key, item, width, landscape, allow_hide, false, title_override, sub_override, detail_override)
+}
+
+pub fn draw_media_card_full(
+    a: App,
+    mut v: ui.View<Msg>,
+    key: str,
+    item: str,
+    width: f32,
+    landscape: bool,
+    allow_hide: bool,
+    show_new_badge: bool,
+    title_override: str,
+    sub_override: str,
+    detail_override: str,
+) {
     let id = wire.text(item, "id")
     let raw_title = wire.text(item, "title")
     let title = if title_override.is_empty() { raw_title.clone() } else { title_override }
@@ -176,106 +238,134 @@ pub fn draw_media_card_titled(
     let sub = if sub_override.is_empty() { item_subtitle(item) } else { sub_override }
     let ratio = progress_ratio(item)
     let watched = wire.flag(item, "completed") || wire.flag(wire.field(item, "watchState"), "completed")
-    let is_new = wire.flag(item, "isNew")
-    let unavailable = wire.text(item, "availability") == "unavailable"
+    let is_new = show_new_badge && wire.flag(item, "isNew")
+    let dl_status = item_download_status(a, id)
     let img_h = if landscape { width * 0.5625 } else { width * 1.5 }
     let img_url = if landscape { item_landscape_url(a, item, 480) } else { item_artwork_url(a, item, 320) }
     let img = a.images.lookup(img_url)
-    let playable = (kind == "movie" || kind == "episode" || kind == "track" || kind == "show" || kind == "season") && !unavailable
+    let playable = kind == "movie" || kind == "episode" || kind == "track" || kind == "show" || kind == "season"
     let can_watch = kind == "movie" || kind == "episode" || kind == "season"
 
-    let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(col_text()) })
-    let s_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_faint()) })
-    let play_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(14u8, 14u8, 16u8, 0.80))
-        hover_bg: .Some(ui.Color.srgb(24u8, 24u8, 28u8, 0.94))
-        pressed_bg: .Some(ui.Color.srgb(34u8, 34u8, 40u8, 0.96))
-        border_w: 1.0
-        border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.24))
-        corners: .Circle
-        opacity: 0.0
-        hover_opacity: .Some(1.0)
-        inherit_hover: true
-    })
-    let act_btn_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(12u8, 12u8, 14u8, 0.80))
-        hover_bg: .Some(ui.Color.srgb(27u8, 27u8, 31u8, 0.94))
-        border_w: 1.0
-        border: .Some(col_border_strong())
-        corners: .Circle
-        opacity: 0.0
-        hover_opacity: .Some(1.0)
-        inherit_hover: true
-    })
-    let watched_btn_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(12u8, 12u8, 14u8, 0.80))
-        hover_bg: .Some(ui.Color.srgb(27u8, 27u8, 31u8, 0.94))
-        border_w: 1.0
-        border: .Some(col_border_strong())
-        corners: .Circle
-    })
-    let new_st = v.style(ui.Style {
+    let card_id = ui.Id.child(v.scope_id(), key)
+    let card_hov = v.hover_within(card_id)
+    let focused = a.focused_card == card_id.bits
+
+    let t_font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    let s_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let t_st = v.style(ui.Style { font: t_font, color: .Some(col_text()) })
+    let s_st = v.style(ui.Style { font: s_font, color: .Some(col_faint()) })
+    let new_wrap_st = v.style(ui.Style {
         bg: .Some(col_accent())
-        color: .Some(col_accent_ink())
         radius: 6.0
         pad: ui.Insets.xy(8.0, 3.0)
+    })
+    let new_txt_st = v.style(ui.Style {
+        color: .Some(col_accent_ink())
         font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
     })
 
+    let fit_title = fit_ellipsis(mut v, title, width, t_font)
+    let fit_sub = fit_ellipsis(mut v, sub, width, s_font)
+    let fit_det = fit_ellipsis(mut v, detail_override, width, s_font)
+
     v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 9.0 }, |mut v| {
-        // Artwork stack with hover play circle, top badges/actions, bottom lime progress bar
+        v.on_click(Msg.Nav(item_route(item)))
+        if !a.desktop { v.describe(0u8, item_route(item)) }
+        // Artwork stack: art -> hover scrim/ring -> center play circle -> top badges & actions -> bottom lime progress bar
         v.stack("art_wrap", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: img_h } }, |mut v| {
-            v.on_click(Msg.Nav(item_route(item)))
             artwork_box_kind(mut v, "art", width, img_h, img, title, item_kind_icon(kind))
 
-            // Top badges & actions
-            v.row("top_ov", ui.Box { w: .Fill, pad: ui.Insets.all(8.0), align: .Center, gap: 5.0 }, |mut v| {
-                if is_new {
-                    v.row("new_b", ui.Box { style: new_st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
-                        v.text("t", "New episode", new_st)
+            // Hover bottom scrim + subtle inset ring matching origin/main .media-card-art::after
+            if card_hov {
+                let scrim_st = v.style(ui.Style {
+                    gradient: .Some(ui.Gradient {
+                        from: ui.Color.srgb(0u8, 0u8, 0u8, 0.0)
+                        to: ui.Color.srgb(0u8, 0u8, 0u8, 0.45)
+                        vertical: true
                     })
-                }
-                if unavailable {
-                    status_pill(mut v, "unavail", "Unavailable", .Warn)
-                }
-                v.space()
-                if can_watch {
-                    v.row("watch_b", ui.Box {
-                        style: if watched { watched_btn_st } else { act_btn_st }
-                        w: .Fixed { pt: 32.0 }
-                        h: .Fixed { pt: 32.0 }
-                        align: .Center
-                        justify: .Center
-                    }, |mut v| {
-                        v.on_click(Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
-                        draw_icon(mut v, "ic", if watched { "circle-check" } else { "check" }, 16.0, if watched { col_accent() } else { col_text() })
-                    })
-                }
-                if allow_hide && a.has("continueWatchingVisibility") {
-                    v.row("hide_b", ui.Box {
-                        style: act_btn_st
-                        w: .Fixed { pt: 32.0 }
-                        h: .Fixed { pt: 32.0 }
-                        align: .Center
-                        justify: .Center
-                    }, |mut v| {
-                        v.on_click(Msg.Action { name: "hide-cw", id: id.clone() })
-                        draw_icon(mut v, "ic", "x", 16.0, col_text())
-                    })
-                }
-            })
+                    border_w: 1.0
+                    border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.07))
+                    radius: 8.0
+                })
+                v.rect("hov_scrim", ui.Box { style: scrim_st, w: .Fill, h: .Fill })
+                v.decorative()
+            }
 
-            // Center hover quick-play button
-            if playable {
+            // Center hover quick-play button (translucent dark at rest, SOLID LIME on direct hover)
+            if playable && (card_hov || (focused && a.focused_play)) {
                 v.col("play_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                    let pid = ui.Id.child(v.scope_id(), "play_btn")
+                    let p_hov = v.hover_within(pid)
+                    let play_st = v.style(ui.Style {
+                        bg: .Some(if p_hov { col_accent() } else { ui.Color.srgb(16u8, 16u8, 18u8, 0.72) })
+                        border_w: if p_hov { 0.0 } else { 1.0 }
+                        border: if p_hov { .None } else { .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.16)) }
+                        corners: .Circle
+                    })
+                    let p_ink = if p_hov { col_accent_ink() } else { col_white() }
                     v.row("play_btn", ui.Box { style: play_st, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center }, |mut v| {
                         v.on_click(Msg.Action { name: "play-card", id: id.clone() })
-                        draw_icon(mut v, "ic", "play", 18.0, ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+                        draw_icon(mut v, "ic", "play", 18.0, p_ink)
                     })
                 })
             }
 
-            // Bottom progress bar (3px lime)
+            // Top badges (left) & action buttons (right, above play button in z-order)
+            v.row("top_ov", ui.Box { w: .Fill, pad: ui.Insets.all(8.0), align: .Center, gap: 6.0 }, |mut v| {
+                if !dl_status.is_empty() {
+                    let dl_done = dl_status == "completed"
+                    let dl_fail = dl_status == "failed"
+                    let dl_st = v.style(ui.Style {
+                        bg: .Some(if dl_done { col_accent() } else { ui.Color.srgb(12u8, 12u8, 14u8, 0.78) })
+                        border_w: if dl_done { 0.0 } else { 1.0 }
+                        border: if dl_done { .None } else { .Some(col_border_strong()) }
+                        corners: .Circle
+                    })
+                    let dl_ink = if dl_done { col_accent_ink() } else if dl_fail { col_danger() } else { col_text() }
+                    v.row("dl_b", ui.Box { style: dl_st, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center }, |mut v| {
+                        draw_icon_w(mut v, "ic", "downloads", 12.0, 2.5, dl_ink)
+                    })
+                }
+                if is_new {
+                    v.row("new_b", ui.Box { style: new_wrap_st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
+                        v.text("t", "New episode", new_txt_st)
+                    })
+                }
+                v.space()
+                if can_watch && (watched || card_hov || focused) {
+                    let wid = ui.Id.child(v.scope_id(), "watch_b")
+                    let w_hov = v.hover_within(wid)
+                    let solid_lime = watched || w_hov
+                    let wb_st = v.style(ui.Style {
+                        bg: .Some(if solid_lime { col_accent() } else { ui.Color.srgb(16u8, 16u8, 18u8, 0.82) })
+                        border_w: if solid_lime { 0.0 } else { 1.0 }
+                        border: if solid_lime { .None } else { .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.24)) }
+                        corners: .Circle
+                    })
+                    let w_ink = if solid_lime { col_accent_ink() } else { col_white() }
+                    v.row("watch_b", ui.Box { style: wb_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
+                        v.on_click(Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
+                        draw_icon(mut v, "ic", if watched { "circle-check" } else { "check" }, 16.0, w_ink)
+                    })
+                }
+                if allow_hide && (card_hov || focused) && a.has("continueWatchingVisibility") {
+                    let hid = ui.Id.child(v.scope_id(), "hide_b")
+                    let h_hov = v.hover_within(hid)
+                    let hb_st = v.style(ui.Style {
+                        bg: .Some(if h_hov { col_accent() } else { ui.Color.srgb(16u8, 16u8, 18u8, 0.82) })
+                        border_w: if h_hov { 0.0 } else { 1.0 }
+                        border: if h_hov { .None } else { .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.24)) }
+                        corners: .Circle
+                    })
+                    let h_ink = if h_hov { col_accent_ink() } else { col_white() }
+                    v.row("hide_b", ui.Box { style: hb_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
+                        v.on_click(Msg.Action { name: "hide-cw", id: id.clone() })
+                        draw_icon(mut v, "ic", "x", 16.0, h_ink)
+                    })
+                }
+            })
+
+            // Bottom progress bar (3px lime over translucent white track)
             if ratio > 0.0 {
                 v.col("prog_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.all(8.0) }, |mut v| {
                     lumen_progress_bar(mut v, "prog", ratio, width - 16.0, 3.0, col_accent())
@@ -283,14 +373,74 @@ pub fn draw_media_card_titled(
             }
         })
 
-        // Card text below artwork
+        // Card text below artwork (single-line truncated)
         v.col("caption", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
-            v.on_click(Msg.Nav(item_route(item)))
-            v.text("title", title, t_st)
-            if !sub.is_empty() { v.text("sub", sub, s_st) }
-            if !detail_override.is_empty() { v.text("det", detail_override, s_st) }
+            v.text_box("title", fit_title, .Fill, .Fixed { pt: 18.85 }, t_st)
+            if !fit_sub.is_empty() { v.text_box("sub", fit_sub, .Fill, .Fixed { pt: 17.4 }, s_st) }
+            if !fit_det.is_empty() { v.text_box("det", fit_det, .Fill, .Fixed { pt: 17.4 }, s_st) }
         })
     })
+}
+
+priv struct ShelfPage {
+    first: u64
+    end: u64
+    right: f32
+    position: u64
+    back: u64
+    forward: u64
+}
+
+priv fn shelf_snap(starts: [f32], wanted: f32, limit: f32) -> u64 {
+    if wanted <= 0.0 { return 0u64 }
+    if wanted >= limit { return limit.to_u64() }
+    let nearest = 0.0f32
+    for start in starts {
+        if start > limit { break }
+        if (start - wanted).abs() < (nearest - wanted).abs() { nearest = start }
+    }
+    nearest.to_u64()
+}
+
+// The shelf extends through both page gutters. Its snap points are the card starts.
+priv fn shelf_page(a: App, mut v: ui.View<Msg>, key: str, items: [str], card_w: f32, mixed: bool) -> ShelfPage {
+    let width = workspace_avail_w(a, v.vp().w)
+    let gutter = page_gutter(v.vp().w)
+    let starts: Vec<f32> = []
+    let total = 0.0f32
+    for item in items {
+        starts.push(total)
+        let w = if mixed && wire.text(item, "kind") != "episode" { 108.0f32 } else { card_w }
+        total += w + 18.0
+    }
+    let limit = if total > width + 18.0 { total - 18.0 - width } else { 0.0f32 }
+    let pos = shelf_snap(starts.view_of(), a.shelf_offset(key).to_f32(), limit)
+    let distance = (width + 2.0 * gutter) * 0.85
+    let at = if limit > 0.0 { v.spring("shelf_$key", pos.to_f32(), ui.motion.REFLOW) } else { 0.0f32 }
+    let first = 0u64
+    while first + 1u64 < starts.len() && starts[first + 1u64] - 18.0 <= at - gutter { first += 1u64 }
+    let end = first
+    while end < starts.len() && starts[end] < at + width + gutter { end += 1u64 }
+    let right = if end < starts.len() { starts[end] } else { total }
+    ShelfPage {
+        first, end, right: right - 18.0 - at, position: pos
+        back: shelf_snap(starts.view_of(), pos.to_f32() - distance, limit)
+        forward: shelf_snap(starts.view_of(), pos.to_f32() + distance, limit)
+    }
+}
+
+priv fn shelf_arrows(mut v: ui.View<Msg>, key: str, page: ShelfPage) {
+    if page.forward == page.back { return }
+    v.row("arrows", ui.Box { w: .Hug, gap: 2.0, align: .Center }, |mut v| {
+        btn_icon_opt(mut v, "prev", "chevron-left", 28.0, false, page.position == page.back, false,
+            Msg.Action { name: "shelf-prev", id: "$key:${page.back}" })
+        btn_icon_opt(mut v, "next", "chevron-right", 28.0, false, page.position == page.forward, false,
+            Msg.Action { name: "shelf-next", id: "$key:${page.forward}" })
+    })
+}
+
+priv fn shelf_row(page: ShelfPage) -> ui.Box {
+    ui.Box { w: .Fixed { pt: page.right }, gap: 18.0, align: .Start, justify: .End }
 }
 
 priv fn draw_shelf(
@@ -306,43 +456,48 @@ priv fn draw_shelf(
 ) {
     if items.is_empty() { return }
     let h_st = st_heading(mut v, 16.0)
-    let card_w: f32 = if landscape { 288.0 } else { 148.0 }
-    let avail_w = v.vp().w - 300.0
-    let vis_f = if avail_w > card_w { (avail_w + 18.0) / (card_w + 18.0) } else { 2.0 }
-    let visible = if vis_f < 1.0 { 1u64 } else if vis_f > 8.0 { 8u64 } else { vis_f.to_u64() }
-    let max_off = if items.len() > visible { items.len() - visible } else { 0u64 }
-    let off = a.shelf_offset(key)
-    if off > max_off { off = max_off }
-    let end = if off + visible < items.len() { off + visible } else { items.len() }
+    let cw_has_land = false
+    if key == "cw" {
+        for it in items {
+            if wire.text(it, "kind") == "episode" { cw_has_land = true; break }
+        }
+    }
+    let eff_land = if key == "cw" { cw_has_land } else { landscape }
+    let card_w: f32 = if eff_land { 288.0 } else { 148.0 }
+    let page = shelf_page(a, mut v, key, items.view_of(), card_w, cw_has_land)
 
-    v.col(key, ui.Box { gap: 14.0 }, |mut v| {
-        v.row("head", ui.Box { align: .Center, gap: 8.0 }, |mut v| {
+    v.col(key, ui.Box { gap: 12.0, pad: ui.Insets { bottom: 16.0, specified: true } }, |mut v| {
+        v.row("head", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }, |mut v| {
             v.text("title", title, h_st)
             v.space()
             if !see_all_path.is_empty() {
                 btn_sm(mut v, "all", "See all", .Ghost, false, Msg.Nav(see_all_path.clone()))
             }
-            if max_off > 0u64 {
-                btn_icon_circle(mut v, "prev", "chevron-left", 28.0, off == 0u64, Msg.Action { name: "shelf-prev", id: key.clone() })
-                btn_icon_circle(mut v, "next", "chevron-right", 28.0, off >= max_off, Msg.Action { name: "shelf-next", id: "$key:$max_off" })
-            }
+            shelf_arrows(mut v, key, page)
         })
-        v.row("row", ui.Box { gap: 18.0, align: .Start }, |mut v| {
-            for i in off..end {
+        v.row("row", shelf_row(page), |mut v| {
+            for i in page.first..page.end {
                 let it = items[i]
-                let det = if show_remaining { remaining_label(it) } else { "" }
+                let rem = if show_remaining { remaining_label(it) } else { "" }
                 let it_kind = wire.text(it, "kind")
                 let card_land = if key == "cw" { it_kind == "episode" } else { landscape }
                 let this_w: f32 = if key == "cw" {
-                    if card_land { 288.0 } else { 108.0 }
+                    if card_land { 288.0 } else if cw_has_land { 108.0 } else { 148.0 }
                 } else { card_w }
                 let title_ov = if key == "next" { episode_show_title(it) } else { "" }
                 let sub = if key == "next" {
                     let code = episode_code(it)
                     let ep_t = wire.text(it, "title")
-                    if !code.is_empty() && !ep_t.is_empty() { "$code · $ep_t" } else if !code.is_empty() { code } else { ep_t }
+                    if title_ov.is_empty() { code }
+                    else if !code.is_empty() && !ep_t.is_empty() { "$code · $ep_t" }
+                    else if !code.is_empty() { code }
+                    else { ep_t }
+                } else if show_remaining {
+                    let ctx = if it_kind == "episode" { item_subtitle(it) } else { "" }
+                    if !ctx.is_empty() { ctx } else if !rem.is_empty() { rem.clone() } else { item_subtitle(it) }
                 } else { "" }
-                draw_media_card_titled(a, mut v, "c_$i", it, this_w, card_land, allow_hide, title_ov, sub, det)
+                let det = if show_remaining && it_kind == "episode" { rem } else { "" }
+                draw_media_card_full(a, mut v, "c_$i", it, this_w, card_land, allow_hide, key == "next", title_ov, sub, det)
             }
         })
     })
@@ -366,29 +521,40 @@ priv fn library_tile_art(a: App, home: str, lib: str) -> str {
 pub fn draw_home(a: App, mut v: ui.View<Msg>) {
     let home = a.data("home")
     let home_err = a.issue("home")
-    let libs = wire.elements(a.data("libraries"))
-    v.col("home", ui.Box { gap: 32.0 }, |mut v| {
+    let home_libs = wire.elements(wire.field(home, "libraries"))
+    let libs = if !home_libs.is_empty() { home_libs } else { wire.elements(a.data("libraries")) }
+    let home_busy = a.waiting("load", "home")
+    v.col("home", ui.Box { gap: 22.0 }, |mut v| {
         v.row("hdr_row", ui.Box { align: .Center, gap: 12.0 }, |mut v| {
             page_header(mut v, "hdr", "Home", "")
             v.space()
             if !home.is_empty() && !home_err.is_empty() {
                 v.row("stale_err", ui.Box { w: .Hug, gap: 8.0, align: .Center }, |mut v| {
                     v.text("m", "Couldn’t refresh Home.", st_muted(mut v))
-                    btn_sm(mut v, "retry_ref", "Try again", .Ghost, false, Msg.Action { name: "retry-home", id: "" })
+                    btn_text_link(mut v, "retry_ref", if home_busy { "Retrying…" } else { "Try again" }, home_busy, Msg.Action { name: "retry-home", id: "" })
                 })
             }
         })
         if home.is_empty() && !home_err.is_empty() {
-            empty_state(mut v, "home_err", "Couldn’t load Home", home_err, "Try again", Msg.Action { name: "retry-home", id: "" })
+            status_state(mut v, "home_err", "Couldn’t load Home",
+                "Check that the server is running and reachable.", "Try again", home_busy, Msg.Action { name: "retry-home", id: "" })
             return
         }
-        if home.is_empty() && a.waiting("load", "home") {
-            poster_row_skeleton(mut v, "home_skel", 8u64, 148.0, false)
+        if home.is_empty() && home_busy {
+            let avail_w = workspace_avail_w(a, v.vp().w)
+            let sk_f = (avail_w + 18.0) / (148.0 + 18.0)
+            let sk_n = if sk_f < 2.0 { 2u64 } else if sk_f > 8.0 { 8u64 } else { sk_f.to_u64() }
+            poster_row_skeleton(mut v, "home_skel", sk_n, 148.0, false)
             return
         }
         if libs.is_empty() && !a.waiting("load", "libraries") {
             let cta = if a.admin() { "Set up a library" } else { "" }
-            empty_state(mut v, "empty", "No libraries yet", "Add media folders to start browsing and watching.", cta, Msg.Nav("/admin"))
+            let msg = if a.admin() {
+                "Create a library and point it at a folder of movies or shows on the server."
+            } else {
+                "Ask the server administrator to share a library with you."
+            }
+            empty_state_icon(a, mut v, "empty", "library", "No libraries yet", msg, cta, a.admin(), Msg.Nav("/admin"))
             return
         }
 
@@ -408,24 +574,31 @@ pub fn draw_home(a: App, mut v: ui.View<Msg>) {
         let listen = wire.elements(wire.field(home, "continueListening"))
         draw_shelf(a, mut v, "listen", "Continue listening", listen, "", false, false, true)
 
-        // 4. My Media (portrait library tiles matching origin/main)
+        // 4. My Media (portrait library tiles with shelf pagination matching origin/main)
         if !libs.is_empty() {
             let h_st = st_heading(mut v, 16.0)
-            let b_st = st_bold(mut v)
-            v.col("my_media", ui.Box { gap: 14.0 }, |mut v| {
-                v.text("h", "My Media", h_st)
-                v.row("libs", ui.Box { gap: 18.0, align: .Start }, |mut v| {
-                    for i in 0..libs.len() {
+            let t_font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+            let b_st = v.style(ui.Style { font: t_font, color: .Some(col_text()) })
+            let page = shelf_page(a, mut v, "my_media", libs.view_of(), 148.0, false)
+            v.col("my_media", ui.Box { gap: 12.0, pad: ui.Insets { bottom: 16.0, specified: true } }, |mut v| {
+                v.row("head", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }, |mut v| {
+                    v.text("h", "My Media", h_st)
+                    v.space()
+                    shelf_arrows(mut v, "my_media", page)
+                })
+                v.row("libs", shelf_row(page), |mut v| {
+                    for i in page.first..page.end {
                         let lib = libs[i]
                         let lid = wire.text(lib, "id")
                         let name = wire.text(lib, "name")
                         let kind = wire.text(lib, "kind")
                         let art_url = library_tile_art(a, home, lib)
                         let img = a.images.lookup(art_url)
-                        v.col_ix(i, ui.Box { w: .Fixed { pt: 148.0 }, gap: 8.0 }, |mut v| {
+                        let fit_n = fit_ellipsis(mut v, name, 148.0, t_font)
+                        v.col_ix(i, ui.Box { w: .Fixed { pt: 148.0 }, gap: 9.0 }, |mut v| {
                             v.on_click(Msg.Nav("/library/$lid"))
                             artwork_box_kind(mut v, "art", 148.0, 222.0, img, name, library_icon_name(kind))
-                            v.text("name", name, b_st)
+                            v.text_box("name", fit_n, .Fill, .Fixed { pt: 18.85 }, b_st)
                         })
                     }
                 })
@@ -439,7 +612,7 @@ pub fn draw_home(a: App, mut v: ui.View<Msg>) {
             let lid = wire.text(group, "libraryId")
             let name = wire.text(group, "libraryName")
             let items = wire.elements(wire.field(group, "items"))
-            draw_shelf(a, mut v, "latest_$i", "Latest $name", items, "/library/$lid", false, false, false)
+            draw_shelf(a, mut v, "latest_$lid", "Latest $name", items, "/library/$lid", false, false, false)
         }
     })
 }
@@ -496,17 +669,9 @@ pub fn handle_home_action(mut a: App, name: str, id: str) -> bool {
             a.force_get("libraries", "/libraries")
             true
         }
-        "shelf-prev" => {
-            let cur = a.shelf_offset(id)
-            if cur > 0u64 { a.set_shelf_offset(id, if cur >= 2u64 { cur - 2u64 } else { 0u64 }) }
-            true
-        }
-        "shelf-next" => {
+        "shelf-prev" | "shelf-next" => {
             if (try id.split_once(":")) is .Ok(pair) {
-                let max_off = std.num.parse_u64(pair.after) ?? 0u64
-                let cur = a.shelf_offset(pair.before)
-                let next = if cur + 2u64 <= max_off { cur + 2u64 } else { max_off }
-                a.set_shelf_offset(pair.before, next)
+                a.set_shelf_offset(pair.before, std.num.parse_u64(pair.after) ?? 0u64)
             }
             true
         }
@@ -533,15 +698,17 @@ pub fn handle_home_action(mut a: App, name: str, id: str) -> bool {
             if !a.hidden_cw.contains(id) { a.hidden_cw.push(id.clone()) }
             a.undo_item_id = id.clone()
             a.failed_visibility_id = ""
+            a.failed_visibility_hidden = true
             let _ = a.send("visibility", id.clone(), "PUT", "/home/continue-watching", "{\"itemId\":${wire.quote(id)},\"hidden\":true}", false)
-            a.emit(cmd_timer(TIMER_UNDO_HIDE, 7000u64))
             true
         }
         "undo-cw" => {
             let target = if id.is_empty() { a.undo_item_id.clone() } else { id }
+            a.close_menus()
             a.hidden_cw.retain(|x| x != target)
             a.undo_item_id = ""
             a.failed_visibility_id = ""
+            a.failed_visibility_hidden = false
             let _ = a.send("visibility", target.clone(), "PUT", "/home/continue-watching", "{\"itemId\":${wire.quote(target)},\"hidden\":false}", false)
             true
         }

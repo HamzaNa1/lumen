@@ -40,7 +40,7 @@ Recompile the build tool after changing `scripts/` or run it directly with `bloo
 
 ## Desktop
 
-For a graphical Linux build, follow the [Blood UI Linux prerequisites](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/ui#readme). Audio goes to a local PulseAudio or PipeWire Pulse server. For Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml).
+Desktop watch groups need a build of libcurl with WebSocket support (`ws` and `wss`). For a graphical Linux build, follow the [Blood UI Linux prerequisites](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/ui#readme). Audio goes to a local PulseAudio or PipeWire Pulse server. For Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml).
 
 ```sh
 out/lumen-build desktop --dev

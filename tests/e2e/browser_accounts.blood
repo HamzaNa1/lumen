@@ -33,6 +33,9 @@ priv fn browser_users(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.C
     d.activate(page,"Add user")?
     let add = within(pw.role("dialog","Add user"),pw.button("Add user"))
     d.enabled(page,add,false)?
+    d.focused(page,pw.button("Close dialog"))?
+    d.key(page,"Tab")?
+    d.focused(page,pw.label("Username"))?
     d.enter(page,"Username","viewer")?
     d.enter(page,"Password",SECRET)?
     d.routes(page,[pw.Rule {exact:"/api/v1/admin/libraries",method:"GET",count:1}])?

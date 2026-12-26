@@ -109,7 +109,7 @@ pub fn load_profile(dir: str) -> Profile needs { db.Native, std.sys.Fs } fails {
     }
 
     // 4. audio, video, updates, window bounds
-    p.audio_json = read_bounded(p.path("audio-settings.json"), 262144u64) ?? "{\"volume\":100,\"muted\":false,\"titleVolumes\":[],\"audioOutput\":\"auto-safe\"}"
+    p.audio_json = read_bounded(p.path("audio-settings.json"), 262144u64) ?? "{}"
     p.video_json = read_bounded(p.path("video-settings.json"), 65536u64) ?? "{\"superResolution\":false}"
     p.update_json = read_bounded(p.path("update-settings.json"), 16384u64) ?? "{\"automatic\":true,\"downloaded\":null,\"attempted\":null}"
     p.window_json = read_bounded(p.path("main-window-state.json"), 16384u64) ?? "{\"bounds\":null,\"maximized\":false}"
@@ -117,9 +117,7 @@ pub fn load_profile(dir: str) -> Profile needs { db.Native, std.sys.Fs } fails {
 }
 
 pub fn default_downloads_json() -> str {
-    """
-    {"downloads":[],"settings":{"aggressiveDownloads":false,"streamingCache":"medium","minimumFreeSpacePercent":10,"deleteWatchedAfter":"never","removeUnopenedAfter":"never"},"shows":[],"outbox":[]}
-    """
+    "{\"downloads\":[],\"settings\":${std.json.encode(wire.DownloadSettings {})},\"shows\":[],\"outbox\":[]}"
 }
 
 pub fn Profile.save_accounts(mut p: Profile, reg: client.Accounts) -> bool needs { std.sys.Fs } {
@@ -146,7 +144,7 @@ pub fn Profile.write_vault(p: Profile, connection_id: str, session_json: Option<
     match session_json {
         .Some(data) => write_json_private(file, data)
         .None => {
-            if host.exists(file) { let _ = try host.remove_file(file) }
+            if host.exists(file) { host.remove_file(file) ?? { return false } }
             true
         }
     }
@@ -164,9 +162,9 @@ pub fn Profile.save_audio_settings(mut p: Profile, json: str) needs { std.sys.Fs
 }
 
 pub fn Profile.save_downloads(mut p: Profile, json: str) -> bool needs { std.sys.Fs } {
-    if !p.downloads_loaded { return false }
+    if !p.downloads_loaded || json.len() > 67108864u64 || !write_json_private(p.path("downloads/downloads.json"), json) { return false }
     p.downloads_json = json.clone()
-    write_json_private(p.path("downloads/downloads.json"), json)
+    true
 }
 
 pub fn device_id_for(installation_id: str, server_id: str, username: str) -> str needs { db.Native } fails { wire.Error } {

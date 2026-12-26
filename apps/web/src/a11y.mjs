@@ -19,12 +19,6 @@ function fmtEndsAt(remSec) {
   return `Ends at ${h}:${m < 10 ? '0' + m : m}`
 }
 
-function fmtBufferedAhead(pos, dur, bufEnd) {
-  if (dur > 0 && bufEnd >= dur - 0.5) return 'To the end'
-  const ahead = Math.max(0, bufEnd - pos)
-  return `${ahead.toFixed(1)} s`
-}
-
 function fmtRemaining(item) {
   const dur = Number(item?.durationSeconds || (Number(item?.durationMs || 0) / 1000) || 0)
   const pos = Number(item?.resumePositionSeconds ?? item?.watchState?.positionSeconds ?? 0)
@@ -70,6 +64,7 @@ function el(tag, attrs = {}, children = []) {
 function link(label, path, dispatch, extra = {}) {
   return el('a', {
     href: `/web${path}`,
+    'data-a11y-key': `nav:${path}`,
     text: label,
     ...extra,
     onClick: ev => {
@@ -83,9 +78,15 @@ function btn(label, onClick, extra = {}) {
   return el('button', {
     type: 'button',
     text: label,
+    'data-control-label': label,
     ...extra,
     onClick,
   })
+}
+
+function pageAction(label, dispatch, name, id = '', disabled = false) {
+  const target = 'page:' + name + (id ? ':' + id : '')
+  return btn(label, () => dispatch({ kind: 'action', name, id }), { 'data-page-control': target, disabled })
 }
 
 function itemRoute(item) {
@@ -98,31 +99,25 @@ function itemRoute(item) {
   }
 }
 
-const LANG_OPTIONS = [
-  ['', 'Off'],
-  ['en', 'English'],
-  ['es', 'Spanish'],
-  ['fr', 'French'],
-  ['de', 'German'],
-  ['ja', 'Japanese'],
-  ['ko', 'Korean'],
-  ['ar', 'Arabic'],
-]
-
-const ENCODER_OPTIONS = [
-  ['cpu', 'CPU'],
-  ['nvenc', 'NVIDIA NVENC'],
-  ['qsv', 'Intel Quick Sync'],
-  ['amf', 'AMD AMF'],
-  ['videotoolbox', 'Apple VideoToolbox'],
-  ['vaapi', 'VAAPI'],
-]
+function popupButton(label, toggle, attrs) {
+  const trigger = btn(label, ev => {
+    if (ev.detail === 0 || ev.pointerType !== 'mouse') toggle()
+  }, attrs)
+  trigger.addEventListener('pointerdown', ev => {
+    if (trigger.disabled || ev.pointerType !== 'mouse' || ev.button !== 0 || ev.ctrlKey) return
+    ev.preventDefault()
+    ev.stopPropagation()
+    toggle()
+  })
+  return trigger
+}
 
 function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disabled = false, focusAfter = null) {
   const cur = options.find(([v]) => v === currentVal) || options[0]
   const curText = cur ? cur[1] : ''
   const wrap = el('div', { className: 'a11y-select' })
-  const trigger = btn(curText, () => dispatch({ kind: 'menu', name: 'choice', id: choiceId }), {
+  const toggle = () => dispatch({ kind: 'menu', name: 'choice', id: choiceId })
+  const trigger = popupButton(curText, toggle, {
     role: 'combobox',
     'aria-label': label,
     'aria-expanded': String(!!isOpen),
@@ -199,10 +194,6 @@ function renderMediaCard(item, dispatch, opts = {}) {
   if (opts.subtitle) {
     children.push(el('span', { className: 'media-card-sub', text: opts.subtitle }))
   }
-  children.push(btn(`Play ${title}`, () => dispatch({ kind: 'action', name: 'play-card', id }), {
-    className: 'media-card-play',
-    'aria-label': `Play ${title}`,
-  }))
   if (kind === 'movie' || kind === 'episode' || kind === 'season') {
     const wLabel = watched ? `Mark ${title} as unwatched` : `Mark ${title} as watched`
     children.push(btn(wLabel, () => {
@@ -220,10 +211,14 @@ function renderMediaCard(item, dispatch, opts = {}) {
       dispatch({ kind: 'action', name: 'hide-cw', id })
     }, { 'aria-label': hLabel, 'data-a11y-key': `hide:${id}` }))
   }
+  children.push(btn(`Play ${title}`, () => dispatch({ kind: 'action', name: 'play-card', id }), {
+    className: 'media-card-play',
+    'aria-label': `Play ${title}`,
+  }))
   if (opts.remaining) {
     children.push(el('span', { text: opts.remaining }))
   }
-  return el('article', { className: 'media-card' }, children)
+  return el('article', { className: 'media-card', 'data-media-path': itemRoute(item), 'data-landscape': String(kind === 'episode'), 'data-hide': String(!!opts.allowHide) }, children)
 }
 
 function renderConnectMirror(s, dispatch) {
@@ -286,13 +281,20 @@ function renderWatchPanel(s, dispatch) {
   if (w.error) panel.appendChild(el('div', { role: 'alert', text: w.error }))
   if (w.active) {
     panel.appendChild(el('h3', { text: w.active.name || 'Watch together' }))
-    panel.appendChild(btn('Leave', () => dispatch({ kind: 'action', name: 'watch-leave' })))
+    panel.appendChild(btn('Leave', () => dispatch({ kind: 'action', name: 'watch-leave' }), { disabled: !w.connected }))
+  } else if (w.mode === 'create') {
+    panel.appendChild(btn('Cancel', () => dispatch({ kind: 'action', name: 'watch-mode-list' })))
+    panel.appendChild(btn('Create group', () => dispatch({ kind: 'submit', form: 'watch-create' }), { disabled: !w.canCreate }))
   } else {
-    const groups = w.groups || []
-    for (const g of groups) {
-      panel.appendChild(btn(`${g.name} Join`, () => dispatch({ kind: 'action', name: g.hasPassword ? 'watch-unlock' : 'watch-join', id: g.id })))
+    for (const g of w.groups || []) {
+      panel.appendChild(btn(`${g.name} Join`, () => dispatch({
+        kind: 'action', name: g.hasPassword ? 'watch-unlock' : 'watch-join', id: g.id,
+      }), { disabled: !w.connected, 'data-a11y-key': 'watch-join:' + g.id }))
+      if (w.unlocking === g.id) {
+        panel.appendChild(btn('Join', () => dispatch({ kind: 'submit', form: 'watch-join-pw' }), { disabled: !w.canJoin }))
+      }
     }
-    panel.appendChild(btn('New group', () => dispatch({ kind: 'action', name: 'watch-mode-create' })))
+    panel.appendChild(btn('New group', () => dispatch({ kind: 'action', name: 'watch-mode-create' }), { disabled: !w.connected }))
   }
   return panel
 }
@@ -321,9 +323,7 @@ function createPlayerMirror(dispatch) {
     'aria-label': 'Playback position',
     'aria-valuenow': '0',
   })
-  let ignoreNextRangeInput = false
   posInput.addEventListener('input', ev => {
-    if (ignoreNextRangeInput) { ignoreNextRangeInput = false; return }
     dispatch({ kind: 'seek', seconds: Number(ev.target.value) })
   })
   posInput.addEventListener('keydown', ev => {
@@ -345,15 +345,7 @@ function createPlayerMirror(dispatch) {
 
   const sliderCtrl = el('div', {
     className: 'media-slider-control',
-    onClick: ev => {
-      const r = sliderCtrl.getBoundingClientRect()
-      const dur = Number(latest?.player?.duration || 0)
-      if (r.width > 0 && dur > 0) {
-        const frac = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width))
-        ignoreNextRangeInput = true
-        dispatch({ kind: 'seek', seconds: frac * dur })
-      }
-    },
+    'data-control-label': 'Playback position',
   }, [sliderIndicator, sliderThumb, posInput])
 
   const volInput = el('input', {
@@ -363,6 +355,7 @@ function createPlayerMirror(dispatch) {
     step: '1',
     value: '100',
     'aria-label': 'Volume',
+    'data-control-label': 'Volume',
   })
   const onVolChange = ev => dispatch({ kind: 'volume', volume: Number(ev.target.value) })
   volInput.addEventListener('input', onVolChange)
@@ -381,7 +374,7 @@ function createPlayerMirror(dispatch) {
     }
   })
 
-  const timeToggleBtn = btn('0:00', () => dispatch({ kind: 'action', name: 'player-toggle-time' }), { 'aria-label': 'Show total duration' })
+  const timeToggleBtn = btn('0:00', () => dispatch({ kind: 'action', name: 'player-toggle-time' }), { 'data-a11y-key': 'pl-time', 'aria-label': 'Show total duration' })
   const endsAtEl = el('span', { className: 'media-player-ends-at' })
   const timeline = el('div', { className: 'media-player-timeline' }, [
     timeEl,
@@ -409,8 +402,9 @@ function createPlayerMirror(dispatch) {
   function update(s) {
     latest = s
     const p = s.player || {}
-    const status = p.error ? 'error' : p.blocked ? 'blocked' : p.buffering ? 'buffering' : 'ready'
-    const visible = !!(p.controlsVisible || p.paused || p.settingsOpen || p.drawerOpen || p.error || p.blocked)
+    const status = p.error ? 'error' : p.blocked ? 'blocked' : !p.ready ? 'loading' : p.buffering ? 'buffering' : 'ready'
+    const inactive = status === 'loading' || status === 'error'
+    const visible = !!(inactive || p.controlsVisible || p.paused || p.settingsOpen || p.drawerOpen || p.error || p.blocked)
     region.className = `media-player${visible ? ' controls-visible' : ''}`
     region.setAttribute('data-status', status)
     header.inert = !visible
@@ -429,8 +423,8 @@ function createPlayerMirror(dispatch) {
     const headerKey = `${!!p.headerPending}|${p.title}|${p.subtitle}|${!!s.capabilities?.watchGroups}|${wgActive?.name || ''}|${wgLen}|${!!p.hasEpisodes}`
     if (headerKey !== lastHeaderKey) {
       lastHeaderKey = headerKey
-      header.replaceChildren(
-        btn('Back', () => dispatch({ kind: 'action', name: 'player-back' }), { 'aria-label': 'Back' }),
+      header.replaceChildren(...[
+        btn('Back', () => dispatch({ kind: 'action', name: 'player-back' }), { 'data-a11y-key': 'pl-back', 'aria-label': 'Back' }),
         !p.headerPending ? el('div', { className: 'media-player-title' }, [
           el('h1', { text: p.title || '' }),
           p.subtitle ? el('p', { text: p.subtitle }) : null,
@@ -438,13 +432,13 @@ function createPlayerMirror(dispatch) {
         s.capabilities?.watchGroups ? btn(
           wgActive ? `${wgActive.name}, ${wgLen} people` : 'Watch together',
           () => dispatch({ kind: 'menu', name: 'groups' }),
-          { className: `watch-group-trigger${wgActive ? ' is-active' : ''}` },
+          { 'data-a11y-key': 'pl-wg', className: `watch-group-trigger${wgActive ? ' is-active' : ''}` },
         ) : null,
         !p.headerPending && p.hasEpisodes ? btn('Episodes', () => dispatch({ kind: 'action', name: 'player-drawer' }), { 'aria-label': 'Episodes', 'data-a11y-key': 'pl-episodes' }) : null,
-      )
+      ].filter(Boolean))
     }
 
-    const statusKey = `${p.error || ''}|${!!p.blocked}`
+    const statusKey = status + (p.error || '')
     if (statusKey !== lastStatusKey) {
       lastStatusKey = statusKey
       statusHost.replaceChildren()
@@ -454,14 +448,18 @@ function createPlayerMirror(dispatch) {
           el('p', { text: p.error }),
           btn('Try again', () => dispatch({ kind: 'action', name: 'player-retry' })),
         ]))
+      } else if (status === 'loading') {
+        statusHost.appendChild(el('span', { role: 'status', text: 'Starting playback…' }))
       } else if (p.blocked) {
         statusHost.appendChild(btn('Play', () => dispatch({ kind: 'action', name: 'player-play-pause' })))
       }
     }
 
     const dur = Number(p.duration || 0)
-    const pos = Number(p.position || 0)
-    const bufEnd = Number(p.bufferedEnd || 0)
+    const pos = inactive ? 0 : Number(p.position || 0)
+    posInput.disabled = inactive || dur <= 0
+    volInput.disabled = inactive
+    timeToggleBtn.disabled = dur <= 0
     timeEl.textContent = fmtClock(pos)
     const maxStr = String(Math.max(dur, 1))
     if (posInput.max !== maxStr) posInput.max = maxStr
@@ -473,8 +471,8 @@ function createPlayerMirror(dispatch) {
     sliderThumb.style.left = `${pct}%`
     const timeBtnLabel = p.showRemaining ? 'Show total duration' : 'Show remaining time'
     timeToggleBtn.setAttribute('aria-label', timeBtnLabel)
-    timeToggleBtn.textContent = p.showRemaining && dur > pos ? `-${fmtClock(dur - pos)}` : fmtClock(dur)
-    endsAtEl.textContent = dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
+    timeToggleBtn.textContent = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
+    endsAtEl.textContent = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
 
     const volVal = String(p.muted ? 0 : Math.round(p.volume ?? 100))
     if (volInput.value !== volVal) volInput.value = volVal
@@ -483,19 +481,20 @@ function createPlayerMirror(dispatch) {
     const hasChapters = chs.length > 1
     const hasNextCh = hasChapters && chs.some(c => Number(c.startSeconds || 0) > pos + 1.0)
     const hasPrevCh = hasChapters && (pos > 3.0 || chs.some(c => Number(c.startSeconds || 0) < pos - 3.0))
-    const transportKey = `${!!p.paused}|${!!p.headerPending}|${hasChapters}|${hasNextCh}|${hasPrevCh}|${p.prevEpisode?.id || ''}|${p.nextEpisode?.id || ''}|${!!p.muted}`
+    const paused = inactive || p.paused
+    const transportKey = `${inactive}|${!!paused}|${!!p.headerPending}|${hasChapters}|${hasNextCh}|${hasPrevCh}|${p.prevEpisode?.id || ''}|${p.nextEpisode?.id || ''}|${!!p.muted}`
     if (transportKey !== lastTransportKey) {
       lastTransportKey = transportKey
-      transportHost.replaceChildren(
-        btn('Previous', () => dispatch({ kind: 'action', name: 'player-prev', id: p.prevEpisode?.id || '' }), { 'aria-label': 'Previous' }),
-        hasChapters ? btn('Previous chapter', () => dispatch({ kind: 'action', name: 'player-prev-chapter' }), { 'aria-label': 'Previous chapter', disabled: !hasPrevCh }) : null,
-        btn(p.paused ? 'Resume playback' : 'Pause playback', () => dispatch({ kind: 'action', name: 'player-play-pause' }), {
-          'aria-label': p.paused ? 'Resume playback' : 'Pause playback',
+      transportHost.replaceChildren(...[
+        btn('Previous', () => dispatch({ kind: 'action', name: 'player-prev', id: p.prevEpisode?.id || '' }), { disabled: inactive, 'data-a11y-key': 'pl-prev_ep', 'aria-label': 'Previous' }),
+        hasChapters ? btn('Previous chapter', () => dispatch({ kind: 'action', name: 'player-prev-chapter' }), { 'data-a11y-key': 'pl-prev_ch', 'aria-label': 'Previous chapter', disabled: inactive || !hasPrevCh }) : null,
+        btn(paused ? 'Resume playback' : 'Pause playback', () => dispatch({ kind: 'action', name: 'player-play-pause' }), {
+          disabled: inactive, 'data-a11y-key': 'pl-play_pause', 'aria-label': paused ? 'Resume playback' : 'Pause playback',
         }),
-        hasChapters ? btn('Next chapter', () => dispatch({ kind: 'action', name: 'player-next-chapter' }), { 'aria-label': 'Next chapter', disabled: !hasNextCh }) : null,
-        !p.headerPending && p.nextEpisode?.id ? btn('Next episode', () => dispatch({ kind: 'action', name: 'player-episode', id: p.nextEpisode.id }), { 'aria-label': 'Next episode' }) : null,
-        btn(p.muted ? 'Unmute' : 'Mute', () => dispatch({ kind: 'action', name: 'player-mute' }), { 'aria-label': p.muted ? 'Unmute' : 'Mute' }),
-      )
+        hasChapters ? btn('Next chapter', () => dispatch({ kind: 'action', name: 'player-next-chapter' }), { 'data-a11y-key': 'pl-next_ch', 'aria-label': 'Next chapter', disabled: inactive || !hasNextCh }) : null,
+        !p.headerPending && p.nextEpisode?.id ? btn('Next episode', () => dispatch({ kind: 'action', name: 'player-episode', id: p.nextEpisode.id }), { disabled: inactive, 'data-a11y-key': 'pl-next_ep', 'aria-label': 'Next episode' }) : null,
+        btn(p.muted ? 'Unmute' : 'Mute', () => dispatch({ kind: 'action', name: 'player-mute' }), { disabled: inactive, 'data-a11y-key': 'pl-mute', 'aria-label': p.muted ? 'Unmute' : 'Mute' }),
+      ].filter(Boolean))
     }
 
     const rightKey = `${!!p.settingsOpen}|${!!p.fullscreen}`
@@ -503,11 +502,11 @@ function createPlayerMirror(dispatch) {
       lastRightKey = rightKey
       rightHost.replaceChildren(
         btn('Playback settings', () => dispatch({ kind: 'action', name: 'player-settings' }), {
-          'aria-label': 'Playback settings',
+          'data-a11y-key': 'pl-cfg', 'aria-label': 'Playback settings',
           'aria-expanded': String(!!p.settingsOpen),
         }),
         btn(p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen', () => dispatch({ kind: 'action', name: 'player-fullscreen' }), {
-          'aria-label': p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen',
+          'data-a11y-key': 'pl-fs', 'aria-label': p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen',
         }),
       )
     }
@@ -517,9 +516,10 @@ function createPlayerMirror(dispatch) {
       co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning,
       aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
       io: p.infoOpen, inf: p.info, cv: p.converted, sid: p.sessionId, cp: s.copiedInfo,
-      ba: p.infoOpen ? fmtBufferedAhead(pos, dur, bufEnd) : '',
+      sections: p.infoSections, choices: p.qualityChoices,
       w: (p.infoOpen || s.menu === 'groups') ? s.watch : null,
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
+      drawerError: p.drawerError, drawerLoading: p.drawerLoading,
       eps: p.drawerOpen ? p.episodes : null, pid: p.id, paused: p.paused,
     })
     if (panelsKey !== lastPanelsKey) {
@@ -530,53 +530,39 @@ function createPlayerMirror(dispatch) {
 
       if (p.settingsOpen) {
         const panel = el('div', { className: 'media-player-settings-panel' })
-        const inf = p.info || {}
-        const availRends = Array.isArray(inf.renditions) && inf.renditions.length
-          ? inf.renditions
-          : [['1080p', '1080p', false], ['720p', '720p', false], ['480p', '480p', false], ['360p', '360p', false]].map(([id, label, mayBuffer]) => ({ id, label, mayBuffer }))
         if (p.qualityMenuOpen) {
-          panel.appendChild(btn('Back to settings', () => dispatch({ kind: 'action', name: 'player-quality-close' }), { 'aria-label': 'Back to settings' }))
+          panel.appendChild(btn('Back to settings', () => dispatch({ kind: 'action', name: 'player-quality-close' }), { 'aria-label': 'Back to settings', 'data-a11y-key': 'player-quality-close' }))
           const menu = el('div', { role: 'menu', 'aria-label': 'Quality' })
-          const qOpts = []
-          if (p.directPlayable !== false) {
-            qOpts.push(['original', 'Original · Default'])
-          }
-          if (p.adaptiveAvailable) {
-            qOpts.push(['auto', 'Auto'])
-            for (const r of availRends) {
-              qOpts.push([r.id, r.mayBuffer ? `${r.label || r.id} · May buffer` : (r.label || r.id)])
-            }
-          }
-          for (const [id, lbl] of qOpts) {
+          for (const { id, label, detail, mayBuffer } of p.qualityChoices) {
+            const lbl = [label, detail, mayBuffer && 'May buffer'].filter(Boolean).join(' · ')
             menu.appendChild(btn(lbl, () => dispatch({ kind: 'action', name: 'player-quality', id }), {
               role: 'menuitemradio',
+              'data-a11y-key': `quality:${id}`,
               'aria-checked': String((p.quality || 'original') === id),
             }))
           }
           panel.appendChild(menu)
         } else {
-          const qDisp = p.quality === 'original' ? 'Original'
-            : p.quality === 'auto' ? (p.activeQuality ? `Auto (${p.activeQuality})` : 'Auto')
-            : (p.quality || 'Original')
-          panel.appendChild(el('button', {
+          if (p.qualityChoices.length) panel.appendChild(el('button', {
             type: 'button',
             className: 'media-player-quality-row',
+            'data-a11y-key': 'pl-quality',
             onClick: () => dispatch({ kind: 'action', name: 'player-quality-open' }),
           }, [
             el('span', { text: 'Quality' }),
-            el('span', { className: 'media-player-quality-value', text: qDisp }),
+            el('span', { className: 'media-player-quality-value', text: p.qualityLabel }),
           ]))
           if (p.trackWarning) {
             panel.appendChild(el('div', { role: 'alert', text: p.trackWarning }))
           }
           const streams = p.streams || []
-          const audioStreams = streams.filter(x => x.kind === 'audio')
+          const audioStreams = p.audioSwitchable ? streams.filter(x => x.kind === 'audio') : []
           const subStreams = streams.filter(x => x.kind === 'subtitle')
           if (audioStreams.length) {
             const curAud = audioStreams.find(x => x.id === p.audioId) || audioStreams[0]
-            panel.appendChild(btn(fmtStreamLabel(curAud), () => dispatch({ kind: 'menu', name: 'choice', id: 'pl_audio' }), { role: 'combobox', 'aria-label': 'Audio track', 'aria-expanded': String(s.choiceOpen === 'pl_audio') }))
+            panel.appendChild(btn(fmtStreamLabel(curAud), () => dispatch({ kind: 'menu', name: 'choice', id: 'pl_audio' }), { role: 'combobox', 'data-a11y-key': 'sel:pl_audio', 'aria-label': 'Audio track', 'aria-expanded': String(s.choiceOpen === 'pl_audio') }))
             if (s.choiceOpen === 'pl_audio') {
-              const lb = el('div', { role: 'listbox' }, audioStreams.map(as => btn(fmtStreamLabel(as), () => dispatch({ kind: 'choice', name: 'pl_audio', value: as.id }), { role: 'option' })))
+              const lb = el('div', { role: 'listbox' }, audioStreams.map(as => btn(fmtStreamLabel(as), () => dispatch({ kind: 'choice', name: 'pl_audio', value: as.id }), { 'data-a11y-key': `opt:pl_audio:${as.id}`, role: 'option' })))
               panel.appendChild(lb)
             }
           }
@@ -584,71 +570,40 @@ function createPlayerMirror(dispatch) {
             const curSub = subStreams.find(x => x.id === p.subtitleId)
             const curSubLbl = curSub ? fmtStreamLabel(curSub) : 'Off'
             panel.appendChild(btn(curSubLbl, () => dispatch({ kind: 'menu', name: 'choice', id: 'pl_sub' }), {
-              role: 'combobox',
+              role: 'combobox', 'data-a11y-key': 'sel:pl_sub',
               'aria-label': 'Subtitles',
               'aria-busy': p.subtitleBusy ? 'true' : undefined,
               'aria-expanded': String(s.choiceOpen === 'pl_sub'),
             }))
             if (s.choiceOpen === 'pl_sub') {
               const opts = [{ id: '', label: 'Off' }, ...subStreams.map(ss => ({ id: ss.id, label: fmtStreamLabel(ss) }))]
-              panel.appendChild(el('div', { role: 'listbox' }, opts.map(o => btn(o.label, () => dispatch({ kind: 'choice', name: 'pl_sub', value: o.id }), { role: 'option' }))))
+              panel.appendChild(el('div', { role: 'listbox' }, opts.map(o => btn(o.label, () => dispatch({ kind: 'choice', name: 'pl_sub', value: o.id }), { 'data-a11y-key': `opt:pl_sub:${o.id}`, role: 'option' }))))
             }
+          }
+          if (!audioStreams.length && !subStreams.length && !p.trackWarning) {
+            panel.appendChild(el('p', { text: 'This file has no alternate audio or subtitle tracks.' }))
+          }
+          if (!audioStreams.length && s.capabilities?.trackMemory && !s.offline) {
+            panel.appendChild(btn('Audio: Use my settings', () => dispatch({ kind: 'action', name: 'player-reset-audio' }), { 'data-a11y-key': 'player-reset-audio' }))
           }
           if (p.trackMemoryError) {
             panel.appendChild(el('div', { role: 'alert', text: p.trackMemoryError }))
             panel.appendChild(btn('Retry saving choice', () => dispatch({ kind: 'action', name: 'player-retry-track-save' })))
           }
-          panel.appendChild(btn('Playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' })))
+          panel.appendChild(btn('Playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'data-a11y-key': 'pl-info' }))
         }
         panelsHost.appendChild(panel)
       }
 
       if (p.infoOpen) {
-        const inf = p.info || {}
-        const convFmt = String(inf.format || 'MP4').toUpperCase()
-        const streams = p.streams || []
-        const curSub = streams.find(x => x.kind === 'subtitle' && x.id === p.subtitleId)
-        const curSubLbl = curSub ? fmtStreamLabel(curSub) : 'Off'
-        const qInfo = p.quality === 'original' ? 'Original'
-          : p.quality === 'auto' ? (p.activeQuality ? `Auto (${p.activeQuality})` : 'Auto')
-          : (p.activeQuality || p.quality || 'Original')
-        const rows = [
-          ['Player', 'HTML video player'],
-          ['Play method', inf.playMethod || (p.converted ? `Converting (${convFmt})` : 'Direct play')],
-          ['Protocol', inf.protocol || 'HTTP'],
-          ['Stream type', inf.streamType || 'Video'],
-          ['Quality', qInfo],
-          ['Network speed', inf.networkSpeed || ''],
-          ['Quality bitrate', inf.qualityBitrate || ''],
-          ['Subtitles', curSubLbl],
-          ['Buffered ahead', fmtBufferedAhead(pos, dur, bufEnd)],
-          ['Player dimensions', inf.playerDimensions || ''],
-          ['Video resolution', inf.videoResolution || ''],
-          ['Dropped frames', inf.droppedFrames || '0'],
-          ['Session ID', p.sessionId || ''],
-          ['App version', s.appVersion || ''],
-        ]
-        if (s.watch?.active) {
-          const d = Math.round(Number(s.watch.driftMs || 0))
-          const driftStr = d === 0 ? '0 ms' : `${Math.abs(d)} ms ${d > 0 ? 'ahead' : 'behind'}`
-          const rt = Math.round(Number(s.watch.roundTrip || 0))
-          const off = Math.round(Number(s.watch.clockOffset || 0))
-          const grpStatus = s.watch.waitingSummary || (p.paused ? 'Paused' : 'Playing')
-          rows.push(
-            ['Group', grpStatus],
-            ['Connection', s.watch.connected ? 'Connected' : 'Reconnecting'],
-            ['Drift', driftStr],
-            ['Catch-up seeks', String(s.watch.catchupSeeks || 0)],
-            ['Round trip', `${rt} ms (best ${rt} ms)`],
-            ['Clock offset', `${off >= 0 ? '+' : ''}${off} ms`],
-          )
-        }
-        const dl = el('dl', {}, rows.filter(([, v]) => v !== '').map(([k, v]) => el('div', {}, [el('dt', { text: k }), el('dd', { text: v })])))
-        panelsHost.appendChild(el('aside', { className: 'media-player-info', 'aria-label': 'Playback info' }, [
-          btn(s.copiedInfo ? 'Copied playback info' : 'Copy playback info', () => dispatch({ kind: 'action', name: 'player-copy-info' }), { 'aria-label': s.copiedInfo ? 'Copied playback info' : 'Copy playback info' }),
-          btn('Close playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'aria-label': 'Close playback info' }),
-          s.watch?.active ? el('h3', { text: 'Sync' }) : null,
-          dl,
+        const sections = (p.infoSections || []).flatMap(section => [
+          el('h3', { text: section.title }),
+          el('dl', {}, section.rows.map(([k, v]) => el('div', {}, [el('dt', { text: k }), el('dd', { text: v })]))),
+        ])
+        panelsHost.appendChild(el('aside', { className: 'media-player-info', 'data-a11y-key': 'pl-info-panel', 'aria-label': 'Playback info' }, [
+          btn(s.copiedInfo ? 'Copied playback info' : 'Copy playback info', () => dispatch({ kind: 'action', name: 'player-copy-info' }), { 'data-a11y-key': 'pl-copy-info', 'aria-label': s.copiedInfo ? 'Copied playback info' : 'Copy playback info' }),
+          btn('Close playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'data-a11y-key': 'pl-close-info', 'aria-label': 'Close playback info' }),
+          ...sections,
         ]))
       }
 
@@ -656,8 +611,12 @@ function createPlayerMirror(dispatch) {
         const seasons = p.seasons || []
         const seasonOpts = seasons.map(se => [se.id, se.title || `Season ${se.indexNumber || ''}`])
         const drawer = el('aside', { className: 'show-drawer', 'aria-label': 'Episodes' }, [
-          btn('Close', () => dispatch({ kind: 'action', name: 'player-drawer' })),
-          seasonOpts.length > 5 ? makeSelect('Season', seasonOpts, p.drawerSeasonId || seasonOpts[0][0], s.choiceOpen === 'pl_season', 'pl_season', dispatch) : null,
+          btn('Close', () => dispatch({ kind: 'action', name: 'player-drawer' }), { 'data-a11y-key': 'player-drawer' }),
+          seasonOpts.length ? makeSelect('Season', seasonOpts, p.drawerSeasonId || seasonOpts[0][0], s.choiceOpen === 'pl_season', 'pl_season', dispatch) : null,
+          p.drawerError ? el('div', { role: 'alert' }, [
+            el('span', { text: p.drawerError }),
+            btn('Try again', () => dispatch({ kind: 'action', name: 'player-retry-episodes' })),
+          ]) : p.drawerLoading ? el('div', { role: 'status', text: 'Loading episodes…' }) : null,
           ...(p.episodes || []).map(ep => {
             const isCur = ep.id === p.id
             const epCode = fmtEpNum(ep)
@@ -665,12 +624,13 @@ function createPlayerMirror(dispatch) {
               el('button', {
                 type: 'button',
                 className: 'media-card-open',
+                'data-a11y-key': `episode:${ep.id}`,
                 onClick: () => dispatch({ kind: 'action', name: 'player-episode', id: ep.id }),
               }, [
                 el('span', { text: ep.title || '' }),
                 epCode ? el('span', { text: epCode }) : null,
               ]),
-              btn(`Play ${ep.title || ''}`, () => dispatch({ kind: 'action', name: 'player-episode', id: ep.id }), { 'aria-label': `Play ${ep.title || ''}` }),
+              btn(`Play ${ep.title || ''}`, () => dispatch({ kind: 'action', name: 'player-episode', id: ep.id }), { 'data-a11y-key': `play:${ep.id}`, 'aria-label': `Play ${ep.title || ''}` }),
             ])
           }),
         ])
@@ -723,6 +683,10 @@ function groupJobEntries(raw) {
   return Array.from(byRun.values())
 }
 
+function libraryLinks(libraries, dispatch) {
+  return (libraries || []).map(l => link(l.name, `/library/${l.id}`, dispatch))
+}
+
 function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
   const isMobile = vpWidth < 768
   const showNav = !isMobile || !!s.navOpen
@@ -743,9 +707,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       }, { 'aria-label': 'Close navigation', 'data-a11y-key': 'close-nav' }) : null,
       link('Home', '/', dispatch, { onClick: ev => { ev.preventDefault(); dispatch({ kind: 'mobileNav', open: false }); dispatch({ kind: 'nav', path: '/' }) } }),
       link('Search ⌘K', '/search', dispatch, { onClick: ev => { ev.preventDefault(); dispatch({ kind: 'mobileNav', open: false }); dispatch({ kind: 'nav', path: '/search' }) } }),
-      ...(s.libraries || []).map(l => link(l.name, `/library/${l.id}`, dispatch, {
-        onClick: ev => { ev.preventDefault(); dispatch({ kind: 'mobileNav', open: false }); dispatch({ kind: 'nav', path: `/library/${l.id}` }) },
-      })),
+      el('div', { 'data-library-links': '' }, libraryLinks(s.libraries, dispatch)),
     ]
     if (s.admin) {
       if (s.capabilities?.serverHealth) navChildren.push(link('Server health', '/admin/health', dispatch))
@@ -761,17 +723,17 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
   if (s.capabilities?.watchGroups) {
     const wgLabel = s.watch?.active ? `${s.watch.active.name}, ${(s.watch.active.members || []).length} people` : 'Watch together'
     shell.appendChild(btn(wgLabel, () => dispatch({ kind: 'menu', name: 'groups' }), {
-      className: `watch-group-trigger${s.watch?.active ? ' is-active' : ''}`,
+      'data-a11y-key': 'groups', className: `watch-group-trigger${s.watch?.active ? ' is-active' : ''}`,
     }))
     const wgPanel = renderWatchPanel(s, dispatch)
     if (wgPanel) shell.appendChild(wgPanel)
   }
 
-  shell.appendChild(btn(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { className: 'account-trigger' }))
+  shell.appendChild(btn(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { 'data-a11y-key': 'account', className: 'account-trigger' }))
   if (s.menu === 'account') {
     shell.appendChild(el('div', { role: 'menu' }, [
-      btn('Settings', () => dispatch({ kind: 'action', name: 'open-settings' }), { role: 'menuitem' }),
-      btn(`Sign out of ${s.serverName}…`, () => dispatch({ kind: 'action', name: 'sign-out' }), { role: 'menuitem' }),
+      btn('Settings', () => dispatch({ kind: 'action', name: 'open-settings' }), { 'data-a11y-key': 'open-settings', role: 'menuitem' }),
+      btn(`Sign out of ${s.serverName}…`, () => dispatch({ kind: 'action', name: 'sign-out' }), { 'data-a11y-key': 'sign-out', role: 'menuitem' }),
     ]))
   }
 
@@ -791,30 +753,30 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     if ((s.libraries || []).length === 0 && !s.librariesError) {
       page.appendChild(el('h2', { text: 'No libraries yet' }))
     }
+    const shelf = (key, title) => {
+      page.appendChild(el('h2', { text: title }))
+      for (const [direction, name] of [['back', 'shelf-prev'], ['forward', 'shelf-next']]) {
+        const button = btn(`Scroll ${title} ${direction}`, () => {
+          dispatch({ kind: 'action', name, id: key + ':' + button.dataset.offset })
+        }, { 'data-page-control': `page:${name}:${key}`, hidden: true })
+        page.appendChild(button)
+      }
+    }
     const hidden = new Set(s.hiddenCw || [])
     const cw = (s.home?.continueWatching || []).filter(i => !hidden.has(i.id))
     if (cw.length) {
-      page.appendChild(el('h2', { text: 'Continue watching' }))
+      shelf('cw', 'Continue watching')
       for (const it of cw) page.appendChild(renderMediaCard(it, dispatch, { allowHide: true, remaining: fmtRemaining(it), focusAfter }))
     }
+    if (s.home?.nextUp?.length) shelf('next', 'Watch Next')
     for (const it of (s.home?.nextUp || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
-    const availW = Math.max(300, vpWidth - (isMobile ? 48 : 292))
-    const visibleCards = Math.max(1, Math.floor((availW + 16) / 164))
+    if (s.home?.continueListening?.length) shelf('listen', 'Continue listening')
+    for (const it of (s.home?.continueListening || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
+    if (s.libraries?.length) shelf('my_media', 'My Media')
     for (const grp of (s.home?.latest || [])) {
-      const gItems = grp.items || []
-      const shelfKey = `latest_${grp.libraryId}`
-      const off = Number(s.shelfOffsets?.[shelfKey] || 0)
-      const maxOff = Math.max(0, gItems.length - visibleCards)
-      page.appendChild(el('h2', { text: `Latest ${grp.libraryName}` }))
-      if (gItems.length > visibleCards) {
-        page.appendChild(btn(`Scroll Latest ${grp.libraryName} back`, () => dispatch({ kind: 'action', name: 'shelf-prev', id: shelfKey }), {
-          disabled: off <= 0,
-        }))
-        page.appendChild(btn(`Scroll Latest ${grp.libraryName} forward`, () => dispatch({ kind: 'action', name: 'shelf-next', id: `${shelfKey}:${maxOff}` }), {
-          disabled: off >= maxOff,
-        }))
-      }
-      for (const it of gItems) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
+      if (!grp.items?.length) continue
+      shelf('latest_' + grp.libraryId, 'Latest ' + grp.libraryName)
+      for (const it of grp.items) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
     }
   } else if (s.path === '/search' || s.section === 'library') {
     const items = s.listing?.items || []
@@ -833,6 +795,11 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     if (s.section === 'library' && s.capabilities?.libraryBrowsing) {
       const sortOpts = isMusic ? [['title', 'Title'], ['added', 'Date added']] : [['title', 'Title'], ['added', 'Date added'], ['year', 'Release year'], ['rating', 'Rating']]
       page.appendChild(makeSelect('Sort by', sortOpts, br.sort || 'title', s.choiceOpen === 'browse_sort', 'browse_sort', dispatch, false, focusAfter))
+      const descending = br.dir === 'desc'
+      page.appendChild(btn(descending ? 'Sort ascending' : 'Sort descending', () => {
+        focusAfter('browse_dir')
+        dispatch({ kind: 'choice', name: 'browse_dir', value: descending ? 'asc' : 'desc' })
+      }, { 'data-a11y-key': 'browse_dir' }))
       const rawGenres = s.listing?.genres || []
       if (!isMusic && rawGenres.length) {
         const gOpts = [['all', 'All genres'], ...rawGenres.map(g => [g, g])]
@@ -888,7 +855,9 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     }
   } else if (['item', 'show', 'season', 'episode'].includes(s.section)) {
     const it = s.item || {}
-    if (!it.id) {
+    if (!it.id && s.itemBusy) {
+      page.appendChild(el('div', { role: 'status', 'aria-label': 'Loading', text: 'Loading' }))
+    } else if (!it.id) {
       page.appendChild(el('p', { text: 'Couldn’t load this title' }))
       if (s.itemError) page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'refresh-item', id: s.library })))
     } else {
@@ -928,12 +897,13 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       }
       const actions = el('div', { className: 'details-actions' }, [
         isAvail
-          ? btn(playLabel, playAction)
-          : btn('Check again', () => dispatch({ kind: 'action', name: 'refresh-item', id: it.id })),
+          ? btn(playLabel, playAction, { 'data-a11y-key': 'detail-play' })
+          : btn('Check again', () => dispatch({ kind: 'action', name: 'refresh-item', id: it.id }), { 'data-a11y-key': 'detail-play' }),
         (s.admin && (it.kind === 'movie' || it.kind === 'show')) || it.watchState?.hiddenFromContinueWatching
-          ? btn(`More options for ${it.title}`, () => dispatch({ kind: 'menu', name: 'item-more', id: it.id }), {
+          ? popupButton(`More options for ${it.title}`, () => dispatch({ kind: 'menu', name: 'item-more', id: it.id }), {
               'aria-label': `More options for ${it.title}`,
               'data-a11y-key': `item-more-${it.id}`,
+              'aria-haspopup': 'menu', 'aria-expanded': String(s.menu === 'item-more' && s.menuId === it.id),
             })
           : null,
       ])
@@ -987,7 +957,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
             el('td', { text: `@${u.username}` }),
             el('td', { text: acc }),
             el('td', { text: u.isActive ? 'Active' : 'Disabled' }),
-            el('td', {}, [btn('Edit', () => dispatch({ kind: 'action', name: 'edit-user', id: u.id }), { disabled: unknown })]),
+            el('td', {}, [pageAction('Edit', dispatch, 'edit-user', u.id, unknown)]),
           ])
         })),
       ])
@@ -1018,6 +988,14 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
         page.appendChild(el('section', { role: 'region', 'aria-label': 'Active playback' }, sessions.length
           ? sessions.map(p => el('div', {}, [el('span', { text: `${p.title || ''} ${p.displayName || p.username || ''} ${p.state || ''}` })]))
           : [el('p', { text: 'No active playback sessions.' })]))
+        const devices = h.devices || h.connectedDevices || []
+        page.appendChild(el('section', { role: 'region', 'aria-label': 'Connected devices' }, devices.length
+          ? devices.map(device => el('div', {}, [
+              el('strong', { text: device.device || device.deviceName }),
+              el('span', { text: [device.viewer || device.displayName || device.username, device.platform].filter(Boolean).join(' · ') }),
+              el('span', { text: 'Connected' }),
+            ]))
+          : [el('p', { text: 'No devices connected.' })]))
       }
     } else if (s.path === '/admin/jobs') {
       page.appendChild(el('div', { className: 'page-header' }, [
@@ -1098,8 +1076,8 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       const off = Number(s.libraryOffset || 0)
       const pageLibs = allLibs.slice(off, off + 20)
       if (allLibs.length > 20) {
-        page.appendChild(btn('Previous libraries', () => dispatch({ kind: 'action', name: 'libs-prev' }), { disabled: off <= 0 }))
-        page.appendChild(btn('Next libraries', () => dispatch({ kind: 'action', name: 'libs-next' }), { disabled: off + 20 >= allLibs.length }))
+        page.appendChild(pageAction('Previous libraries', dispatch, 'libs-prev', '', off <= 0))
+        page.appendChild(pageAction('Next libraries', dispatch, 'libs-next', '', off + 20 >= allLibs.length))
       }
       for (const lib of pageLibs) {
         const roots = s.libraryRoots?.[lib.id]
@@ -1107,26 +1085,32 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
         const scan = (s.scans || []).find(sc => sc.libraryId === lib.id)
         const cardChildren = [
           el('h2', { text: lib.name }),
-          btn('Scan', () => dispatch({ kind: 'action', name: 'scan-library', id: lib.id })),
+          pageAction(scan?.status === 'running' ? 'Scanning…' : 'Scan', dispatch, 'scan-library', lib.id,
+            !lib.isEnabled || !roots?.length || scan?.status === 'running'),
+          popupButton('More options for ' + lib.name, () => dispatch({ kind: 'menu', name: 'lib-more', id: lib.id }), {
+            'data-page-control': 'page:lib-more:' + lib.id, 'aria-haspopup': 'menu', 'aria-expanded': String(s.menu === 'lib-more' && s.menuId === lib.id),
+          }),
         ]
         if (scan?.summary) cardChildren.push(el('div', { role: 'status', text: scan.summary }))
         if (rootErr) {
           cardChildren.push(el('div', { role: 'alert', text: rootErr }))
-          cardChildren.push(btn('Retry', () => dispatch({ kind: 'action', name: 'retry-roots', id: lib.id })))
+          cardChildren.push(pageAction('Retry', dispatch, 'retry-roots', lib.id))
         } else if (Array.isArray(roots)) {
           if (roots.length === 0) {
-            cardChildren.push(btn('Choose folder…', () => dispatch({ kind: 'action', name: 'add-root', id: lib.id })))
+            cardChildren.push(pageAction('Choose folder…', dispatch, 'add-root', lib.id, !lib.isEnabled))
           } else {
             for (const rt of roots) {
               const st = rt.isAvailable === false ? fmtRootReason(rt.unavailableReason) : ''
               cardChildren.push(el('div', { className: 'folder-row' }, [
                 el('span', { text: rt.path || '' }),
                 st ? el('span', { text: st }) : null,
-                btn(`Change ${lib.name} folder`, () => dispatch({ kind: 'action', name: 'replace-root', id: `${lib.id}:${rt.id}` })),
+                pageAction('Change ' + lib.name + ' folder', dispatch, 'replace-root', lib.id + ':' + rt.id),
+                pageAction('Remove ' + rt.path, dispatch, 'remove-root', lib.id + ':' + rt.id, roots.length <= 1),
               ]))
             }
           }
         }
+        if (roots?.length) cardChildren.push(pageAction('Add another folder', dispatch, 'add-root', lib.id, !lib.isEnabled))
         page.appendChild(el('article', {}, cardChildren))
       }
     }
@@ -1158,18 +1142,38 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
   return shell
 }
 
-function renderDialogMirror(s, dispatch, focusAfter) {
-  if (!s.dialog) return null
+function pendingSettings(dlg, value, loadingLabel, retryAction, dispatch) {
+  if (value.loadError) {
+    dlg.appendChild(el('div', { role: 'alert', text: value.loadError }))
+    dlg.appendChild(btn('Retry', () => dispatch({ kind: 'action', name: retryAction })))
+  } else {
+    dlg.appendChild(el('div', { role: 'status', text: loadingLabel }))
+  }
+  return dlg
+}
+
+function renderDialogMirror(root, s, dispatch, focusAfter) {
+  if (!s.dialog) {
+    root.removeAttribute('role')
+    root.removeAttribute('aria-label')
+    root.removeAttribute('aria-modal')
+    return null
+  }
   const titles = {
     settings: 'Settings',
     user: s.userEdit?.id ? 'Edit user' : 'Add user',
-    folder: s.libraryEdit?.mode === 'replace-root' && s.libraryEdit?.name ? `Change ${s.libraryEdit.name} folder` : 'New library',
+    folder: s.libraryEdit?.mode === 'replace-root' ? 'Change ' + s.libraryEdit.name + ' folder'
+      : s.libraryEdit?.mode === 'add-root' ? 'Add a folder to ' + s.libraryEdit.name : 'New library',
     'library-edit': s.libraryEdit?.id ? 'Edit library' : 'New library',
     item: s.match?.kind === 'show' ? 'Show settings' : 'Movie settings',
     logout: `Sign out of ${s.serverName}?`,
     rename: 'Rename server',
   }
-  const dlg = el('div', { role: 'dialog', 'aria-label': titles[s.dialog] || 'Dialog' })
+  // The host mounts the editable fields as siblings of the semantic actions.
+  root.setAttribute('role', 'dialog')
+  root.setAttribute('aria-label', titles[s.dialog] || 'Dialog')
+  root.setAttribute('aria-modal', 'true')
+  const dlg = el('div')
   if (s.dialog === 'settings') {
     dlg.appendChild(el('nav', { 'aria-label': 'Settings' }, [
       btn('Playback', () => dispatch({ kind: 'category', name: 'Playback' })),
@@ -1180,7 +1184,12 @@ function renderDialogMirror(s, dispatch, focusAfter) {
     dlg.appendChild(el('h2', { text: s.category || 'Playback' }))
     if (s.category === 'Playback') {
       const p = s.preferences || {}
-      const quals = [['original', 'Original'], ['auto', 'Auto'], ['1080p', '1080p'], ['720p', '720p'], ['480p', '480p']]
+      if (!s.capabilities?.trackMemory && !s.capabilities?.qualityMemory) {
+        dlg.appendChild(el('p', { text: 'This server does not support saved audio and subtitle settings.' }))
+        return dlg
+      }
+      if (!p.loaded) return pendingSettings(dlg, p, 'Loading audio and subtitle settings…', 'retry-prefs', dispatch)
+      const quals = p.qualityOptions
       const rg = el('div', { role: 'radiogroup', 'aria-label': 'Quality' })
       quals.forEach(([id, lbl], idx) => {
         rg.appendChild(btn(lbl, () => dispatch({ kind: 'choice', name: 'pref_quality', value: id }), {
@@ -1201,14 +1210,15 @@ function renderDialogMirror(s, dispatch, focusAfter) {
           },
         }))
       })
-      dlg.appendChild(rg)
-      dlg.appendChild(makeSelect('Preferred audio', LANG_OPTIONS, p.audio || '', s.choiceOpen === 'pref_audio', 'pref_audio', dispatch, !!p.saving, focusAfter))
-      dlg.appendChild(makeSelect('Preferred subtitles', LANG_OPTIONS, p.subtitle || '', s.choiceOpen === 'pref_subtitle', 'pref_subtitle', dispatch, !!p.saving, focusAfter))
+      if (quals.length) dlg.appendChild(rg)
+      dlg.appendChild(makeSelect('Preferred audio', p.audioOptions, p.audio || '', s.choiceOpen === 'pref_audio', 'pref_audio', dispatch, !!p.saving, focusAfter))
+      dlg.appendChild(makeSelect('Preferred subtitles', p.subtitleOptions, p.subtitle || '', s.choiceOpen === 'pref_subtitle', 'pref_subtitle', dispatch, !!p.saving, focusAfter))
       if (p.saveError) dlg.appendChild(el('div', { role: 'alert', text: p.saveError }))
       else if (p.saving) dlg.appendChild(el('div', { role: 'status', text: 'Saving changes…' }))
       else if (p.savedNote) dlg.appendChild(el('div', { role: 'status', text: p.savedNote }))
       dlg.appendChild(btn('Discard changes', () => dispatch({ kind: 'action', name: 'prefs-discard' }), { disabled: !p.dirty || !!p.saving }))
       dlg.appendChild(btn(p.saveError ? 'Retry' : 'Save playback settings', () => dispatch({ kind: 'submit', form: 'preferences' }), {
+        'data-a11y-key': 'save:preferences',
         disabled: (!p.dirty && !p.saveError) || !!p.saving,
       }))
     } else if (s.category === 'About') {
@@ -1222,12 +1232,13 @@ function renderDialogMirror(s, dispatch, focusAfter) {
       if (s.admin) dlg.appendChild(btn('Rename…', () => dispatch({ kind: 'action', name: 'open-rename' })))
     } else if (s.category === 'Transcoding') {
       const tc = s.transcoding || {}
+      if (!tc.loaded) return pendingSettings(dlg, tc, 'Loading transcoding settings…', 'retry-transcode', dispatch)
       dlg.appendChild(btn('Enable transcoding', () => dispatch({ kind: 'toggle', name: 'tc_enabled' }), {
         role: 'switch',
         'aria-checked': String(!!tc.enabled),
         disabled: !!tc.saving,
       }))
-      dlg.appendChild(makeSelect('Video encoder', ENCODER_OPTIONS, tc.encoder || 'cpu', s.choiceOpen === 'tc_encoder', 'tc_encoder', dispatch, !!tc.saving, focusAfter))
+      dlg.appendChild(makeSelect('Video encoder', tc.encoderOptions, tc.encoder || 'cpu', s.choiceOpen === 'tc_encoder', 'tc_encoder', dispatch, !!tc.saving, focusAfter))
       dlg.appendChild(btn('Allow software video encoding', () => dispatch({ kind: 'toggle', name: 'tc_sw' }), {
         role: 'switch',
         'aria-checked': String(!!tc.softwareVideo),
@@ -1238,6 +1249,7 @@ function renderDialogMirror(s, dispatch, focusAfter) {
       else if (tc.savedNote) dlg.appendChild(el('div', { role: 'status', text: tc.savedNote }))
       dlg.appendChild(btn('Discard changes', () => dispatch({ kind: 'action', name: 'tc-discard' }), { disabled: !tc.dirty || !!tc.saving }))
       dlg.appendChild(btn(tc.saveError ? 'Retry' : 'Save transcoding settings', () => dispatch({ kind: 'submit', form: 'transcoding' }), {
+        'data-a11y-key': 'save:transcoding',
         disabled: (!tc.dirty && !tc.saveError) || !!tc.saving,
       }))
     }
@@ -1279,34 +1291,41 @@ function renderDialogMirror(s, dispatch, focusAfter) {
         role: 'switch', 'aria-checked': String(!!ue.isActive),
       }))
     }
-    const libsReady = ue.role === 'admin' || ue.scope === 'all' || (!s.adminLibrariesLoading && !s.adminLibrariesError && (ue.libraryIds || []).length > 0)
-    const valid = isNew
-      ? (ue.username || '').trim().length > 0 && (ue.password || '').length >= 6 && libsReady
-      : (ue.displayName || '').trim().length > 0 && (!(ue.password || '') || ue.password.length >= 6) && libsReady
     dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
-    dlg.appendChild(btn(isNew ? 'Add user' : 'Save changes', () => dispatch({ kind: 'submit', form: 'user' }), { disabled: !valid }))
+    dlg.appendChild(btn(isNew ? 'Add user' : 'Save changes', () => dispatch({ kind: 'submit', form: 'user' }), { disabled: !ue.canSave }))
   } else if (s.dialog === 'folder') {
     const le = s.libraryEdit || {}
     if (s.formError) dlg.appendChild(el('div', { role: 'alert', text: s.formError }))
-    dlg.appendChild(el('input', {
-      type: 'text',
-      'aria-label': 'Folder on the server',
-      value: le.folderPath || '',
-      'data-a11y-key': 'dlg-folder-path',
-      onInput: ev => dispatch({ kind: 'field', name: 'folder_path', value: ev.target.value }),
-    }))
+    if (s.capabilities?.libraryFolders) {
+      const directory = le.dir || {}
+      const browse = id => dispatch({ kind: 'action', name: 'browse-dir', id })
+      const trail = el('nav', { 'aria-label': 'Folder path' })
+      trail.appendChild(btn('Up one folder', () => browse(directory.parent), { disabled: !directory.parent, 'data-a11y-key': 'browse-dir' }))
+      const crumbs = directory.trail || []
+      const home = crumbs.findIndex(c => c.path === directory.home)
+      for (let i = Math.max(0, home); i < crumbs.length; i++) {
+        const c = crumbs[i]
+        trail.appendChild(btn(i === home ? '~' : c.name, () => browse(c.path), {
+          'data-a11y-key': 'crumb:' + i, 'aria-current': le.folderPath === c.path ? 'location' : null,
+        }))
+      }
+      dlg.appendChild(trail)
+      if (le.dirError) {
+        dlg.appendChild(el('div', { role: 'alert', text: le.dirError }))
+        dlg.appendChild(btn('Go to home folder', () => browse('')))
+      }
+      for (const [i, dir] of (le.dirError ? [] : directory.directories || []).entries()) {
+        dlg.appendChild(btn(dir.name, () => browse(dir.path), {
+          'data-a11y-key': 'browse-dir:' + i,
+        }))
+      }
+    }
     dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
-    dlg.appendChild(btn(le.mode === 'create' ? 'Next' : 'Use this folder', () => dispatch({ kind: 'action', name: 'confirm-folder' })))
+    const label = le.mode === 'create' ? 'Next' : le.mode === 'add-root' ? 'Add folder' : 'Use this folder'
+    dlg.appendChild(btn(label, () => dispatch({ kind: 'action', name: 'confirm-folder' }), { disabled: !le.canConfirm }))
   } else if (s.dialog === 'library-edit') {
     const le = s.libraryEdit || {}
     if (s.formError) dlg.appendChild(el('div', { role: 'alert', text: s.formError }))
-    dlg.appendChild(el('input', {
-      type: 'text',
-      'aria-label': 'Name',
-      value: le.name || '',
-      'data-a11y-key': 'dlg-lib-name',
-      onInput: ev => dispatch({ kind: 'field', name: 'lib_name', value: ev.target.value }),
-    }))
     dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
     dlg.appendChild(btn(le.id ? 'Save library' : 'Create library', () => dispatch({ kind: 'submit', form: 'library-edit' })))
   } else if (s.dialog === 'logout') {
@@ -1350,13 +1369,6 @@ function renderDialogMirror(s, dispatch, focusAfter) {
       const canSaveOrder = !m.loading && !m.error && sel !== cur && (sel === '' || groups.some(g => g.id === sel))
       dlg.appendChild(btn('Save order', () => dispatch({ kind: 'action', name: 'save-order' }), { disabled: !canSaveOrder }))
     } else {
-      dlg.appendChild(el('input', {
-        type: 'text',
-        'aria-label': 'Title or TMDb ID',
-        value: m.query || '',
-        'data-a11y-key': 'dlg-match-query',
-        onInput: ev => dispatch({ kind: 'field', name: 'match_query', value: ev.target.value }),
-      }))
       dlg.appendChild(btn('Search', () => dispatch({ kind: 'submit', form: 'match' }), { disabled: !!m.loading }))
       const cands = Array.isArray(m.results?.candidates) ? m.results.candidates : (Array.isArray(m.results?.results) ? m.results.results : [])
       for (const c of cands) {
@@ -1372,7 +1384,134 @@ function renderDialogMirror(s, dispatch, focusAfter) {
   return dlg
 }
 
-export function createSemanticMirror(baseRoot, overlayRoot, dispatch) {
+// Pointer targets and keyboard focus must follow the painted cards, including
+// mixed portrait/landscape shelves and cards clipped by the scroll viewport.
+function positionMedia(root, layout, blocked, rebuilt = false) {
+  const cards = root.querySelectorAll('article[data-media-path], [data-page-control]')
+  const [offset, most, places] = layout
+  const grid = root.querySelector('.media-grid')
+  if (grid) {
+    grid.style.height = root.clientHeight + most + 'px'
+    const more = root.querySelector('.load-more-footer')
+    if (more) more.style.top = root.clientHeight + most - 96 + 'px'
+  }
+  if (root.querySelector('[data-page-control]')) {
+    root.querySelector('main.page').style.height = root.clientHeight + most + 'px'
+  }
+  const byPath = new Map()
+  const arrows = new Map()
+  for (const [path, ...rect] of places) {
+    if (path.startsWith('page:shelf-')) {
+      const [type, name, key, offset, disabled] = path.split(':')
+      arrows.set(`${type}:${name}:${key}`, { rect, offset, disabled: !!disabled })
+      continue
+    }
+    if (!byPath.has(path)) byPath.set(path, [])
+    byPath.get(path).push(rect)
+  }
+  for (const card of cards) {
+    const control = card.dataset.pageControl
+    const arrow = arrows.get(control)
+    if (control?.startsWith('page:shelf-')) {
+      card.hidden = !arrow
+      card.disabled = !arrow || arrow.disabled
+      if (arrow) card.dataset.offset = arrow.offset
+    }
+    const rect = arrow?.rect || byPath.get(control || card.dataset.mediaPath)?.shift()
+    if (!rect) {
+      card.removeAttribute('data-positioned')
+      continue
+    }
+    const [x, y, w, h, id] = rect
+    const style = card.style
+    card.dataset.cardId = id
+    if (!card.hasAttribute('data-positioned')) card.dataset.positioned = ''
+    style.left = x + 'px'
+    style.top = y + 'px'
+    style.width = w + 'px'
+    style.height = h + 'px'
+    if (card.dataset.pageControl) continue
+    const landscape = card.dataset.landscape === 'true'
+    style.setProperty('--play-y', w * (landscape ? 0.28125 : 0.75) + 'px')
+  }
+  root.toggleAttribute('data-covered', blocked)
+  if (rebuilt || root._layoutOffset !== Math.round(offset)) {
+    root.scrollTop = offset
+    root._layoutOffset = root.scrollTop
+  }
+}
+
+// A semantic control must receive the pointer at the same place as its canvas counterpart.
+function positionControls(root, places) {
+  for (const node of root.querySelectorAll('[data-a11y-key], [data-control-label]')) {
+    if (node.closest('article.media-card, .load-more-footer, [data-page-control]')) continue
+    const key = node.dataset.a11yKey || 'label:' + node.dataset.controlLabel
+    const play = key.startsWith('play:')
+    const rect = places.get(play ? 'episode:' + key.slice(5) : key)
+    if (!rect) {
+      if (node.hasAttribute('data-aligned')) {
+        node.removeAttribute('data-aligned')
+        for (const property of ['left', 'top', 'width', 'height']) node.style.removeProperty(property)
+      }
+      continue
+    }
+    const [x, y, w, h] = rect
+    const bounds = play ? [x + w / 2 - 20, y + (w - 8) * 0.28125 - 16, 40, 40] : rect
+    const style = node.style
+    if (!node.hasAttribute('data-aligned')) node.dataset.aligned = ''
+    style.left = bounds[0] + 'px'
+    style.top = bounds[1] + 'px'
+    style.width = bounds[2] + 'px'
+    style.height = bounds[3] + 'px'
+  }
+}
+
+// Focus travels through the browser's semantic tree, which is transparent over the canvas.
+function keyboardFocus(overlayRoot, dispatch) {
+  const ring = el('div', { className: 'keyboard-focus', 'aria-hidden': 'true', hidden: true })
+  overlayRoot.appendChild(ring)
+  let lastCard = ''
+  let lastPlay = false
+  let pending = false
+
+  function paint() {
+    pending = false
+    const node = document.activeElement
+    const visible = node?.matches(':focus-visible') && node.closest('[data-lumen-semantic]')
+    const card = visible && node.closest('article[data-positioned]')
+    const id = card?.dataset?.cardId || ''
+    const play = !!card && node.classList.contains('media-card-play')
+    if (id !== lastCard || play !== lastPlay) {
+      lastCard = id
+      lastPlay = play
+      dispatch({ kind: 'cardFocus', card: id, play })
+    }
+    ring.hidden = !visible || !(card || node.hasAttribute('data-aligned') || node.hasAttribute('data-page-control'))
+    if (ring.hidden) return
+    const { left, top, width, height } = node.getBoundingClientRect()
+    const poster = card && node.classList.contains('media-card-open')
+    const checkbox = node.type === 'checkbox'
+    const w = checkbox ? 16 : width
+    const h = poster ? width * (card.dataset.landscape === 'true' ? 0.5625 : 1.5) : checkbox ? 16 : height
+    const radius = card && !poster ? '50%' : checkbox ? '4px' : '8px'
+    Object.assign(ring.style, {
+      left: left + 'px', top: (checkbox ? top + (height - h) / 2 : top) + 'px',
+      width: w + 'px', height: h + 'px', borderRadius: radius,
+    })
+  }
+  function schedule() {
+    if (!pending) {
+      pending = true
+      queueMicrotask(paint)
+    }
+  }
+  document.addEventListener('focusin', schedule)
+  document.addEventListener('focusout', schedule)
+  return schedule
+}
+
+export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) {
+  const updateFocus = keyboardFocus(overlayRoot, dispatch)
   let lastKey = ''
   let semanticBase = null
   let semanticOver = null
@@ -1381,27 +1520,34 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch) {
   let pendingFocusKey = ''
   let lastNavOpen = false
   let lastPath = ''
+  let lastLibraries = ''
+  let lastGeometry = ''
   let lastGridIds = []
+  let lastGridKey = ''
   let autoLoadedCursor = ''
-  const scrollByPath = new Map()
 
   function focusAfter(key) {
     pendingFocusKey = key
   }
 
   let io = null
-  if (typeof IntersectionObserver !== 'undefined') {
+  function observePages() {
+    if (typeof IntersectionObserver === 'undefined') return
     io = new IntersectionObserver(entries => {
       for (const ent of entries) {
         if (ent.isIntersecting) {
           const cur = ent.target.dataset.cursor
           if (cur && cur !== autoLoadedCursor) {
             autoLoadedCursor = cur
-            requestAnimationFrame(() => dispatch({ kind: 'action', name: 'load-more', id: cur }))
+            requestAnimationFrame(() => {
+              if (ent.target.isConnected && ent.target.dataset.cursor === cur) {
+                dispatch({ kind: 'action', name: 'load-more', id: cur })
+              } else if (autoLoadedCursor === cur) autoLoadedCursor = ''
+            })
           }
         }
       }
-    }, { rootMargin: '80px' })
+    }, { root: semanticBase, rootMargin: '0px 0px 600px' })
   }
 
   function tryPatchListingInPlace(state, vpWidth) {
@@ -1473,38 +1619,72 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch) {
     return true
   }
 
-  return function update(rawJson, vpWidth = window.innerWidth) {
-    if (!rawJson) return
-    let state
-    try { state = JSON.parse(rawJson) } catch { return }
+  let failedScroll = 0
+  return function update(state, vpWidth, layout, controls) {
+    if (!state) return
     // Avoid rebuilding the workspace DOM on background watch-socket telemetry when the groups panel is closed
-    let keyPayload = rawJson
+    let keyPayload = state
     if (!state.player?.id && state.menu !== 'groups' && !state.watch?.active && state.watch) {
       const stripped = { ...state, watch: null }
-      keyPayload = JSON.stringify(stripped)
+      keyPayload = stripped
     }
-    const key = `${vpWidth}|${keyPayload}`
-    if (key === lastKey) return
+    const key = `${vpWidth}|${JSON.stringify(keyPayload)}`
+    const blocked = !!(state.dialog || state.menu || state.choiceOpen || state.navOpen)
+    const places = new Map()
+    for (const control of controls) {
+      if (control.value && !control.value.startsWith('/')) places.set(control.value, control.rect)
+      if (control.name) {
+        const label = 'label:' + control.name
+        places.set(label, places.has(label) ? null : control.rect)
+      }
+    }
+    for (const [key, x, y, w, h] of layout[2]) {
+      if (key.startsWith('pl-')) places.set(key, [x, y - layout[0], w, h])
+    }
+    const geometry = JSON.stringify([layout, [...places]])
+    if (key === lastKey && geometry === lastGeometry) return
+    lastGeometry = geometry
+    updateFocus()
+    if (key === lastKey) {
+      if (mode === 'workspace') positionMedia(semanticBase, layout, blocked)
+      positionControls(semanticBase, places)
+      positionControls(semanticOver, places)
+      return
+    }
     lastKey = key
 
     const pathChanged = state.path !== lastPath
-    if (semanticBase && lastPath && semanticBase.scrollHeight > semanticBase.clientHeight) {
-      scrollByPath.set(lastPath, semanticBase.scrollTop)
-    }
     if (lastNavOpen && !state.navOpen && !pathChanged && vpWidth < 768 && !pendingFocusKey) {
       pendingFocusKey = 'open-nav'
     }
     lastNavOpen = !!state.navOpen
     if (pathChanged) {
+      failedScroll = 0
       lastPath = state.path
       autoLoadedCursor = ''
       lastGridIds = []
     }
 
+    if (!pathChanged && state.listingError && lastGridIds.length) failedScroll = semanticBase.scrollTop
+    if (failedScroll && state.listing?.items?.length && layout[1]) {
+      scrollTo(failedScroll)
+      failedScroll = 0
+    }
+
     if (!semanticBase) {
       semanticBase = document.createElement('div')
       semanticBase.dataset.lumenSemantic = 'base'
+      const syncScroll = () => {
+        if (mode === 'workspace' && semanticBase._layoutOffset !== semanticBase.scrollTop) {
+          semanticBase._layoutOffset = semanticBase.scrollTop
+          scrollTo(semanticBase.scrollTop)
+        }
+      }
+      semanticBase.addEventListener('scroll', syncScroll)
+      // A focused card can be activated before its scroll event is delivered.
+      semanticBase.addEventListener('click', syncScroll, true)
       baseRoot.appendChild(semanticBase)
+      observePages()
     }
     if (!semanticOver) {
       semanticOver = document.createElement('div')
@@ -1512,7 +1692,6 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch) {
       overlayRoot.appendChild(semanticOver)
     }
 
-    const prevScroll = (pathChanged || lastGridIds.length === 0) ? (scrollByPath.get(state.path) || 0) : semanticBase.scrollTop
     const prevActive = document.activeElement
     const activeKey = pendingFocusKey || prevActive?.dataset?.a11yKey || ''
     const prevRole = (!activeKey && prevActive && (semanticBase.contains(prevActive) || semanticOver.contains(prevActive)))
@@ -1536,13 +1715,19 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch) {
       lastGridIds = []
       playerMirror.update(state)
     } else {
-      if (!pathChanged && !state.menu && !state.choiceOpen && !state.dialog && tryPatchListingInPlace(state, vpWidth)) {
-        // Patched in place without detaching cards
+      // Reusing the grid is safe only while the surrounding controls stay the same.
+      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, state.capabilities, state.admin])
+      if (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth)) {
+        // Keep the poster under a held pointer while late navigation data arrives.
+        if (JSON.stringify(state.libraries) !== lastLibraries) {
+          semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(state.libraries, dispatch))
+        }
       } else {
         mode = 'workspace'
         playerMirror = null
         autoLoadedCursor = ''
         semanticBase.replaceChildren(renderWorkspaceMirror(state, dispatch, vpWidth, focusAfter))
+        lastGridKey = gridKey
         const grid = semanticBase.querySelector('.media-grid')
         const items = state.listing?.items || []
         if (grid && items.length) {
@@ -1553,7 +1738,6 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch) {
         } else {
           lastGridIds = []
         }
-        semanticBase.scrollTop = prevScroll
         if (io) {
           const sent = semanticBase.querySelector('.load-more-sentinel')
           if (sent) io.observe(sent)
@@ -1561,12 +1745,17 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch) {
       }
     }
 
+    lastLibraries = JSON.stringify(state.libraries)
+    if (mode === 'workspace') positionMedia(semanticBase, layout, blocked, true)
     semanticOver.replaceChildren()
-    const dlg = renderDialogMirror(state, dispatch, focusAfter)
+    const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)
     if (dlg) semanticOver.appendChild(dlg)
+    positionControls(semanticBase, places)
+    positionControls(semanticOver, places)
 
     if (activeKey && mode !== 'player') {
-      const target = semanticOver.querySelector(`[data-a11y-key="${activeKey}"]`) || semanticBase.querySelector(`[data-a11y-key="${activeKey}"]`)
+      const selector = `[data-a11y-key="${CSS.escape(activeKey)}"]`
+      const target = semanticOver.querySelector(selector) || semanticBase.querySelector(selector)
       if (target && document.activeElement !== target) {
         target.focus({ preventScroll: true })
       }

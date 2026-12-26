@@ -25,7 +25,7 @@ pub struct LibraryEdit {
     enabled: bool = true
     folder_path: str = ""
     dir_json: str = ""
-    dir_loading: bool = false
+    original_path: str = ""
     dir_error: str = ""
 }
 
@@ -51,6 +51,7 @@ pub struct PrefDraft {
     loaded: bool = false
     dirty: bool = false
     saving: bool = false
+    load_error: str = ""
     saved_note: str = ""
     save_error: str = ""
     audio: str = ""
@@ -65,6 +66,7 @@ pub struct EncodingDraft {
     loaded: bool = false
     dirty: bool = false
     saving: bool = false
+    load_error: str = ""
     saved_note: str = ""
     save_error: str = ""
     enabled: bool = false
@@ -89,29 +91,40 @@ pub struct DownloadDraft {
     loaded: bool = false
     dirty: bool = false
     saving: bool = false
+    load_error: str = ""
     saved_note: str = ""
     save_error: str = ""
     aggressive: bool = false
     free_percent: i64 = 10
+    free_text: str = "10"
+    free_invalid: bool = false
     delete_watched: str = "never"
     remove_unopened: str = "never"
     streaming_cache: str = "medium"
+    orig_aggressive: bool = false
+    orig_free_percent: i64 = 10
+    orig_delete_watched: str = "never"
+    orig_remove_unopened: str = "never"
+    orig_streaming_cache: str = "medium"
 }
 
 pub struct MatchState {
     item_id: str = ""
     kind: str = ""
     tab: str = "match"
-    query: str = ""
     results_json: str = ""
+    match_loaded: bool = false
     selected_id: str = ""
     current_tmdb_id: str = ""
     orders_json: str = ""
+    orders_loaded: bool = false
+    orders_error: str = ""
     selected_order: str = ""
     current_order: str = ""
     tmdb_series_id: str = ""
     scan_run_id: str = ""
     scan_status: str = ""
+    scan_failed: bool = false
     loading: bool = false
     error: str = ""
 }
@@ -128,12 +141,16 @@ pub struct UpdateState {
 }
 
 pub struct WatchState {
-    client_id: str = ""
+    member_id: str = ""
+    connecting: bool = false
+    rejoining: bool = false
+    group_password: str = ""
+    last_pong: i64 = 0
     connected: bool = false
     reconnecting: bool = false
     groups_json: str = "[]"
     active_json: str = ""
-    buffers_json: str = "{}"
+    buffers_json: str = "[]"
     mode: str = "list"
     password_group_id: str = ""
     error: str = ""
@@ -158,11 +175,18 @@ pub struct PlayerState {
     stream_path: str = ""
     streams_json: str = "[]"
     chapters_json: str = "[]"
-    source_height: i64 = 0
+    renditions_json: str = "[]"
+    source_media: str = ""
+    audio_switchable: bool = false
+    default_quality: str = "original"
     position: f64 = 0.0
     duration: f64 = 0.0
     buffered_end: f64 = 0.0
     downloaded_end: f64 = 0.0
+    buffered_ranges_json: str = "[]"
+    downloaded_ranges_json: str = "[]"
+    seek_preview: Option<f32> = .None
+    timeline_hover_sec: Option<f32> = .None
     volume: f64 = 100.0
     muted: bool = false
     paused: bool = false
@@ -175,25 +199,27 @@ pub struct PlayerState {
     error: str = ""
     quality: str = "original"
     active_quality: str = ""
+    video_height: i64 = 0
     audio_id: str = ""
     subtitle_id: str = ""
     prev_subtitle_id: str = ""
     default_subtitle_id: str = ""
-    audio_output: str = "auto-safe"
+    audio_output: str = "stereo"
     converted: bool = false
     adaptive_available: bool = false
     direct_playable: bool = true
     show_remaining: bool = true
     controls_visible: bool = true
+    cursor_hidden: bool = false
     drawer_open: bool = false
     drawer_season_id: str = ""
     show_id: str = ""
     header_pending: bool = false
     pending_detail: bool = false
     pending_adjacent: bool = false
-    seasons_json: str = "[]"
-    episodes_json: str = "[]"
-    episodes_cursor: str = ""
+    seasons: Vec<str> = []
+    episodes: Map<str, Vec<str>> = Map.new()
+    episodes_error: str = ""
     settings_open: bool = false
     quality_menu_open: bool = false
     info_open: bool = false
@@ -204,17 +230,20 @@ pub struct PlayerState {
     next_dismissed: bool = false
     track_warning: str = ""
     track_memory_error: str = ""
-    pending_track_body: str = ""
+    choice_saves: client.ChoiceSaves = client.ChoiceSaves {}
     video_image_id: u32 = 0u32
     video_aspect: f32 = 0.0
     caption: str = ""
     poster_url: str = ""
     pending_click: bool = false
-    click_at_ms: i64 = 0
+    wheel_time: f64 = 0.0
+    wheel_distance: f64 = 0.0
+    wheel_direction: i32 = 0
 }
 
 pub struct App {
     desktop: bool = false
+    scrollbar: Scrollbar = Scrollbar {}
     phase: str = "starting"
     offline: bool = false
     stale: bool = false
@@ -234,6 +263,8 @@ pub struct App {
     library: str = ""
     search: str = ""
     navigation_open: bool = false
+    focused_card: u64 = 0u64
+    focused_play: bool = false
     menu: str = ""
     menu_id: str = ""
     choice_open: str = ""
@@ -246,6 +277,7 @@ pub struct App {
     note: str = ""
     undo_item_id: str = ""
     failed_visibility_id: str = ""
+    failed_visibility_hidden: bool = true
     copied_info: bool = false
     sequence: u32 = 0u32
     pending: Vec<PendingRequest> = []
@@ -253,6 +285,8 @@ pub struct App {
     cmds: Vec<HostCmd> = []
     images: ImageBook = ImageBook {}
     fields: Map<str, str> = Map.new()
+    secret_field: str = ""
+    secret_cursor: SecretCursor = SecretCursor {}
     browse_filters: Map<str, str> = Map.new()
     browse_loaded_key: str = ""
     shelf_offsets: Map<str, u64> = Map.new()
@@ -279,14 +313,15 @@ pub struct App {
     updates: UpdateState = UpdateState {}
     gpu_available: bool = false
     gpu_enabled: bool = false
+    gpu_enabled_orig: bool = false
     watch: WatchState = WatchState {}
     player: PlayerState = PlayerState {}
-    last_played_id: str = ""
     title_volumes: Map<str, f64> = Map.new()
     saved_time_display: str = "remaining"
     speed: client.Throughput = client.Throughput {}
     now_ms: i64 = 0
     wall_ms: i64 = 0
+    tz_offset_s: i64 = 0
 }
 
 pub fn App.new(desktop: bool) -> App {
@@ -314,6 +349,7 @@ pub fn App.field(a: App, name: str) -> str {
 }
 
 pub fn App.set_field(mut a: App, name: str, value: str) {
+    if a.secret_field == name && value.is_empty() { a.secret_cursor = SecretCursor {} }
     a.fields.insert(name.clone(), value.clone())
 }
 
@@ -337,10 +373,10 @@ pub fn App.waiting(a: App, group: str, key: str) -> bool {
     a.pending.any(|p| p.group == group && (key.is_empty() || p.key == key))
 }
 
-pub fn App.cancel_group(mut a: App, group: str) {
+pub fn App.cancel_group(mut a: App, group: str, key: str = "") {
     let kept: Vec<PendingRequest> = []
     for p in a.pending {
-        if p.group == group { a.emit(cmd_cancel(p.id)) }
+        if p.group == group && (key.is_empty() || p.key == key) { a.emit(cmd_cancel(p.id)) }
         else { kept.push(PendingRequest { id: p.id, group: p.group.clone(), key: p.key.clone(), local: p.local }) }
     }
     a.pending = move kept
@@ -387,16 +423,22 @@ pub fn App.artwork_url(a: App, id: str, width: i64, revision: str) -> str {
 
 pub fn App.ensure_artwork(mut a: App, url: str) {
     if url.is_empty() { return }
-    let _ = a.images.ensure(url, mut a.cmds)
+    a.images.ensure(url, .Cover, mut a.cmds)
 }
 
 pub fn App.close_menus(mut a: App) {
+    if a.menu == "groups" { clear_group_draft(mut a) }
     a.menu = ""
     a.menu_id = ""
     a.choice_open = ""
 }
 
 pub fn App.open_dialog(mut a: App, name: str, id: str) {
+    if a.dialog == "folder" { a.cancel_group("dir") }
+    if a.dialog == "user" && name != "user" {
+        a.user_edit.password = ""
+        a.set_field("user_password", "")
+    }
     a.close_menus()
     a.dialog_version += 1u32
     a.dialog = name.clone()
@@ -419,8 +461,20 @@ pub fn App.boot(mut a: App) {
     }
 }
 
+pub fn App.route_url(a: App) -> str {
+    if a.path == "/search" && !a.search.trim().is_empty() {
+        return "/search?q=${wire.component(a.search.trim())}"
+    }
+    a.path.clone()
+}
+
 pub fn App.set_route(mut a: App, raw_path: str, query: str) {
-    let next = raw_path
+    let next = raw_path.clone()
+    let params = query.clone()
+    if (try raw_path.split_once("?")) is .Ok(parts) {
+        next = parts.before.clone()
+        params = parts.after.clone()
+    }
     if next.is_empty() { next = "/" }
     if next != "/player" && !a.player.id.is_empty() {
         stop_playback(mut a)
@@ -429,21 +483,24 @@ pub fn App.set_route(mut a: App, raw_path: str, query: str) {
         next = "/"
         a.emit(cmd_navigate("/", true))
     }
-    if a.path != next { a.previous = a.path.clone() }
+    if a.path != next { a.previous = a.route_url() }
     if a.offline && next != "/player" { next = "/downloads" }
     a.navigation_open = false
     a.path = next.clone()
     let parts = a.path.split("/")
     a.section = if parts.len() > 1 { parts[1].clone() } else { "" }
     a.library = if parts.len() > 2 { parts[2].clone() } else { "" }
-    if !query.is_empty() {
-        let q = query.strip_prefix("?") ?? query
+    if a.path == "/search" {
+        let term = ""
+        let q = params.strip_prefix("?") ?? params.clone()
         for pair in q.split("&") {
             if (try pair.split_once("=")) is .Ok(kv) && kv.before == "q" {
-                a.search = kv.after.clone()
-                a.set_field("search", a.search.clone())
+                std.enc.push_percent_decode_form_lossy(mut term, kv.after)
+                break
             }
         }
+        a.search = term.clone()
+        a.set_field("search", term)
     }
     a.close_dialog()
     a.error = ""

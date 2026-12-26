@@ -3,6 +3,10 @@ namespace desktop
 pub struct NativePlayer {
     session_id: str = ""
     item_id: str = ""
+    title_id: str = ""
+    source_media: str = "null"
+    default_quality: str = "original"
+    volumes: client.VolumeMemory = client.VolumeMemory {}
     track_id: str = ""
     progress_seq: i64 = 0
     stream_path: str = ""
@@ -53,26 +57,28 @@ pub struct NativePlayer {
 }
 
 pub fn init_player(p: Profile) -> NativePlayer {
-    let vol = client.real(p.audio_json,"volume")
+    let volumes = client.volume_memory(p.audio_json)
+    let output = wire.text(p.audio_json, "audioOutput")
     NativePlayer {
-        volume: if vol >= 0.0 && vol <= 100.0 { vol } else { 100.0 }
-        muted: wire.flag(p.audio_json,"muted")
-        audio_output: { let mode = wire.text(p.audio_json,"audioOutput"); if mode.is_empty() { "auto-safe" } else { mode } }
+        volume: volumes.volume.to_f64()
+        muted: volumes.muted
+        volumes
+        audio_output: if output == "stereo" || output == "auto-safe" { output }
+            else if std.os.target() == std.os.Os.Windows { "stereo" } else { "auto-safe" }
     }
 }
 
-pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) -> Option<(str, str)> needs { std.sys.Fs } {
+priv fn NativePlayer.save_audio(pl: NativePlayer, mut profile: Profile) needs { std.sys.Fs } {
+    let output = wire.quote(pl.audio_output)
+    profile.save_audio_settings(wire.extend(std.json.encode(pl.volumes), "\"audioOutput\":$output"))
+}
+
+pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) -> Option<(str, str)> needs { std.sys.Fs, std.sys.Clock } {
     cancel_transfer(mut pl)
     let finish_req: Option<(str, str)> = .None
     if !pl.item_id.is_empty() {
-        if conn.offline {
-            // Queue watch progress in offline outbox for sync upon reconnect
-            let outbox = wire.elements(wire.field(p.downloads_json, "outbox"))
-            let completed = pl.duration > 0.0 && (pl.position / pl.duration) >= 0.9
-            outbox.push("{\"itemId\":${wire.quote(pl.item_id)},\"positionSeconds\":${pl.position},\"completed\":$completed}")
-            let next = wire.overlay(p.downloads_json, "{\"outbox\":[${std.text.join(outbox,",")}]}")
-            let _ = p.save_downloads(next)
-        } else if !pl.session_id.is_empty() && !conn.origin.is_empty() && !conn.token.is_empty() {
+        p.record_playback(conn, pl.item_id, pl.position, pl.duration)
+        if !conn.offline && !pl.session_id.is_empty() && !conn.origin.is_empty() && !conn.token.is_empty() {
             pl.progress_seq += 1
             let tid = if pl.track_id.is_empty() { pl.item_id.clone() } else { pl.track_id.clone() }
             let body = app.progress_report_body(tid, pl.position, pl.duration, pl.progress_seq)
@@ -81,12 +87,13 @@ pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: Activ
     }
     pl = NativePlayer {
         volume: pl.volume, muted: pl.muted, audio_output: pl.audio_output.clone(),
+        volumes: std.mem.replace(mut pl.volumes,client.VolumeMemory {}),
         generation: pl.generation+1, sent: pl.sent, video_image: pl.video_image
     }
     finish_req
 }
 
-pub fn NativePlayer.stop(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) needs { net.Http, db.Native, std.sys.Fs } {
+pub fn NativePlayer.stop(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock } {
     if pl.stop_local(mut p, conn) is .Some(req) {
         let _ = api_fetch(conn.origin, "POST", req.0, req.1, conn.token, conn.certificate, 4000u64)
     }
@@ -114,70 +121,57 @@ pub fn NativePlayer.open_from_session(
     item_id: str,
     start_sec: f64,
     paused: bool,
-    local_file: str,
-    offline: bool,
+    p: Profile,
     status: i32,
-    body: str,
+    session: str,
     silent: bool,
-) -> Option<str> needs { db.Native } {
-    pl.last_error = ""
-    if offline {
-        if local_file.is_empty() { return .Some("This item is not downloaded for offline playback.") }
-        pl.item_id = item_id.clone()
-        pl.position = start_sec
-        pl.paused = paused
-        pl.local_file = local_file.clone()
-    } else {
-        if status < 200 || status >= 300 {
-            return .Some(app.error_message(status, body))
-        }
-        pl.session_id = wire.text(body, "sessionId")
-        pl.item_id = item_id.clone()
-        pl.progress_seq = 0
-        pl.position = start_sec
-        pl.duration = client.real(body, "durationSeconds")
-        pl.paused = paused
-        pl.buffering = true
-        pl.converted = false
-        let st = wire.field(body, "streams")
-        if st.is_empty() || st == "null" { st = wire.field(wire.field(body, "media"), "streams") }
-        if !st.is_empty() && st != "null" { pl.streams_json = st }
-
-        let video = wire.field(wire.field(body,"media"),"video")
-        pl.source_height = wire.integer(wire.field(video,"size"),"height")
-        pl.adaptive = wire.flag(body,"adaptive") && pl.source_height > 0
-        let chapters = wire.field(body,"chapters")
-        if chapters.starts_with("[") { pl.chapters_json = chapters }
-        let sp = wire.text(body, "streamUrl")
-        if sp.is_empty() { sp = wire.text(body, "streamPath") }
-        pl.stream_path = sp.clone()
-        let tid = sp.strip_prefix("/api/v1/media/") ?? ""
-        pl.track_id = if tid.is_empty() { item_id } else { tid }
-        pl.grant_token = wire.text(body, "grantToken")
-        let upstream = "${conn.origin}${pl.stream_path}?grant=${wire.component(pl.grant_token)}"
-        let pin = if upstream.starts_with("https://") { pin_for(conn.certificate) } else { "" }
-        pl.local_file = local_file.clone()
-        pl.stream_url = upstream
-        pl.pin = pin
-    }
-
+) -> Option<str> needs { db.Native, std.sys.Fs } {
+    if status < 200 || status >= 300 { return .Some(app.error_message(status,session)) }
+    let (local_file,body) = downloaded_source(p,conn,item_id,session)
+    if conn.offline && local_file.is_empty() { return .Some("This item is not downloaded for offline playback.") }
     pl.silent = silent
+    pl.session_id = wire.text(body,"sessionId")
+    pl.item_id = item_id.clone()
+    pl.title_id = wire.text(body,"titleId")
+    if pl.title_id.is_empty() { pl.title_id = item_id.clone() }
+    let setting = pl.volumes.for_title(pl.title_id)
+    pl.volume = setting.volume.to_f64()
+    pl.muted = setting.muted
+    pl.duration = client.real(body,"durationSeconds")
+    pl.paused = paused
+    let media = wire.field(body,"media")
+    if !media.is_empty() { pl.source_media = media }
+    pl.source_height = app.video_height(pl.source_media)
+    let streams = wire.field(body,"streams")
+    if !streams.starts_with("[") { streams = wire.field(pl.source_media,"streams") }
+    if streams.starts_with("[") { pl.streams_json = streams }
+    let chapters = wire.field(body,"chapters")
+    if !chapters.starts_with("[") { chapters = wire.field(pl.source_media,"chapters") }
+    if chapters.starts_with("[") { pl.chapters_json = chapters }
+    pl.local_file = local_file
+    pl.adaptive = wire.flag(body,"adaptive") && pl.source_height > 0 && pl.local_file.is_empty()
+    pl.stream_path = wire.text(body,"streamUrl")
+    if pl.stream_path.is_empty() { pl.stream_path = wire.text(body,"streamPath") }
+    let tid = pl.stream_path.strip_prefix("/api/v1/media/") ?? ""
+    pl.track_id = if tid.is_empty() { item_id } else { tid }
+    pl.grant_token = wire.text(body,"grantToken")
+    if !conn.offline {
+        pl.stream_url = "${conn.origin}${pl.stream_path}?grant=${wire.component(pl.grant_token)}"
+        if pl.stream_url.starts_with("https://") { pl.pin = pin_for(conn.certificate) }
+    }
+    let memory = wire.field(body,"trackMemory")
+    pl.default_quality = client.chosen_quality(wire.field(memory,"preferences"))
     pl.audio_id = wire.text(body,"selectedAudioStreamId")
     pl.subtitle_id = wire.text(body,"selectedSubtitleStreamId")
-    let streams = std.json.decode<Vec<wire.PlayableStream>>(pl.streams_json) ?? []
-    let memory = wire.field(body,"trackMemory")
+    let tracks = std.json.decode<Vec<wire.PlayableStream>>(pl.streams_json) ?? []
     let source = wire.text(body,"sourceId")
-    if pl.adaptive {
-        let saved = wire.text(memory,"quality")
-        if saved.is_empty() { saved = wire.text(wire.field(memory,"preferences"),"quality") }
-        if wire.quality(saved) { set_quality(mut pl,saved) }
+    let audio = wire.selected_stream(tracks,source,memory,"audio")
+    let subtitle = wire.selected_stream(tracks,source,memory,"subtitle")
+    for track in tracks {
+        if pl.audio_id.is_empty() && track.kind == "audio" && track.ordinal == audio { pl.audio_id = track.id.clone() }
+        if pl.subtitle_id.is_empty() && track.kind == "subtitle" && track.ordinal == subtitle { pl.subtitle_id = track.id.clone() }
     }
-    let audio = wire.selected_stream(streams,source,memory,"audio")
-    let subtitle = wire.selected_stream(streams,source,memory,"subtitle")
-    for s in streams {
-        if pl.audio_id.is_empty() && s.kind == "audio" && s.ordinal == audio { pl.audio_id = s.id.clone() }
-        if pl.subtitle_id.is_empty() && s.kind == "subtitle" && s.ordinal == subtitle { pl.subtitle_id = s.id.clone() }
-    }
+    if pl.adaptive { set_quality(mut pl,client.chosen_quality(memory)) }
     pl.select.audio = std.num.max(1u64,stream_number(pl.streams_json,pl.audio_id,"audio"))
     pl.select.subtitle = stream_number(pl.streams_json,pl.subtitle_id,"subtitle")
     reposition(mut pl,start_sec,0)
@@ -190,27 +184,26 @@ pub fn NativePlayer.start(
     conn: ActiveConnection,
     payload: str,
     silent: bool,
-) -> Option<str> needs { net.Http, db.Native, std.sys.Fs } {
+) -> Option<str> needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock } {
     pl.stop(mut p, conn)
     let item_id = wire.text(payload, "itemId")
     let start_sec = client.real(payload, "startSeconds")
     let paused = wire.flag(payload, "paused")
     if item_id.is_empty() { return .Some("No item specified for playback.") }
 
-    let local_file = find_downloaded_file(p, item_id)
     if conn.offline {
-        return pl.open_from_session(conn, item_id, start_sec, paused, local_file, true, 200, "", silent)
+        return pl.open_from_session(conn, item_id, start_sec, paused, p, 200, "", silent)
     }
     if conn.origin.is_empty() { return .Some("No active server connection.") }
     let r = api_fetch(conn.origin, "POST", "/playback/sessions",
         "{\"trackId\":${wire.quote(item_id)}}",
         conn.token, conn.certificate, 10000u64)
-    pl.open_from_session(conn, item_id, start_sec, paused, local_file, false, r.status, r.body, silent)
+    pl.open_from_session(conn, item_id, start_sec, paused, p, r.status, r.body, silent)
 }
 
 pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
     """
-    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"sourceHeight":${pl.source_height},"activeQuality":${wire.quote(pl.active_quality)},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
+    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"media":${pl.source_media},"videoHeight":${pl.frame.height},"defaultQuality":${wire.quote(pl.default_quality)},"activeQuality":${wire.quote(pl.active_quality)},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
     """
 }
 
@@ -266,7 +259,7 @@ priv fn stream_number(streams: str, id: str, kind: str) -> u64 {
 }
 
 priv fn set_quality(mut pl: NativePlayer, value: str) {
-    pl.quality = client.choose_quality(value,wire.qualities(pl.source_height,0,true),true)
+    pl.quality = client.choose_quality(value,wire.qualities(pl.source_height,0,!pl.audio_id.is_empty()),true)
     pl.converted = pl.quality != "original"
     pl.active_quality = ""
 }
@@ -291,10 +284,12 @@ pub fn NativePlayer.control(
             if action == "volume" {
                 pl.volume = std.num.clamp(client.real(payload,"volume"),0.0,100.0)
                 pl.muted = wire.flag(payload,"muted")
+                let setting = client.Volume { volume: pl.volume.round().to_i64(), muted: pl.muted }
+                pl.volumes = pl.volumes.with_title(pl.title_id,setting)
             } else {
                 pl.audio_output = wire.text(payload,"mode")
             }
-            p.save_audio_settings("{\"volume\":${pl.volume.round().to_i64()},\"muted\":${pl.muted},\"titleVolumes\":[],\"audioOutput\":${wire.quote(pl.audio_output)}}")
+            pl.save_audio(mut p)
         }
         "selectAudio" | "selectSubtitle" => {
             let sid = wire.text(payload,"streamId")

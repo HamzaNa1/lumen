@@ -165,13 +165,56 @@ pub fn lumen_dispatch_msg(handle: u64, ptr: u64, len: u64) -> u32 {
     }
 }
 
+@export("lumen_scroll_content")
+pub fn lumen_scroll_content(handle: u64, y: f32, now_ns: u64) {
+    if handle == 0u64 { return }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let id = st.app.content_id()
+        let most = app.max_scroll(st.surface.win, id)
+        let dy = y - st.surface.win.scroll_of(id)
+        if st.surface.win.eph.scroll_by(id, dy, most, now_ns) { st.surface.win.invalidate() }
+        std.hot.box_put<WebState>(handle, move st)
+    }
+}
+
+// Screen readers and browser focus traversal need the whole page, including cards
+// outside the viewport. The window's ordinary control bounds are clipped.
+priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
+    let id = a.content_id()
+    let top = win.scroll_of(id)
+    let most = app.max_scroll(win, id)
+    let items: Vec<str> = []
+    let filter_input = "null"
+    let bytes = win.slab.v.decl.bytes.view_of()
+    for mark in win.slab.v.decl.marks {
+        let i = mark.node.to_u64()
+        if i >= win.slab.shown.presented.len() { continue }
+        if mark.field_label is .Some((at, len)) {
+            let label = std.text.from_utf8_slice(bytes[at.to_u64()..(at + len).to_u64()]) ?? ""
+            if label == "Search your libraries" || label == "Filter libraries" {
+                let r = win.slab.shown.presented[i]
+                let value = if label == "Filter libraries" { a.library_filter } else { a.search }
+                filter_input = "[\"${win.slab.shown.id[i].bits}\",${r.x},${r.y},${r.w},${r.h},${wire.quote(value)},${wire.quote(label)}]"
+            }
+        }
+        if mark.value_len == 0u32 { continue }
+        let start = mark.value_at.to_u64()
+        let route = std.text.from_utf8_slice(bytes[start..start + mark.value_len.to_u64()]) ?? { continue }
+        if !route.starts_with("/") && !route.starts_with("page:") && !route.starts_with("pl-") { continue }
+        let r = win.slab.shown.presented[i]
+        items.push("[${wire.quote(route)},${r.x},${r.y + top},${r.w},${r.h},\"${win.slab.shown.id[i].bits}\"]")
+    }
+    "[${top},${most},[${std.text.join(items, ",")}],$filter_input]"
+}
+
 @export("lumen_read_a11y")
 pub fn lumen_read_a11y(handle: u64, ptr: u64, cap: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     provide { std.Unsafe } {
         let st = std.hot.box_take<WebState>(handle)
         if st.pending_a11y.is_empty() || ptr == 0u64 {
-            st.pending_a11y = app.a11y_snapshot(st.app)
+            st.pending_a11y = "[${media_layout(st.surface.win, st.app)},${app.a11y_snapshot(st.app)}]"
         }
         let n = st.pending_a11y.len()
         if n > 0u64 && ptr != 0u64 && cap >= n {
@@ -255,6 +298,7 @@ pub fn read_surface_images(handle: u64, ptr: u64, cap: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     provide { std.Unsafe } {
         let st = std.hot.box_take<WebState>(handle)
+        st.app.images.crop(mut st.surface.shell.core.fb.images)
         let n = write_raw_slice<ui.engine.ImageInst>(st.surface.shell.core.fb.images.view_of(), ptr, cap)
         std.hot.box_put<WebState>(handle, move st)
         n

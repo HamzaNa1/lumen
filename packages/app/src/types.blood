@@ -12,6 +12,11 @@ pub const TIMER_CLICK_WAIT: u32 = 7u32
 pub const TIMER_WATCH_RETRY: u32 = 8u32
 pub const TIMER_UNDO_HIDE: u32 = 9u32
 pub const TIMER_HEADER_BATCH: u32 = 10u32
+pub const TIMER_COPY_RESET: u32 = 11u32
+pub const TIMER_MATCH_POLL: u32 = 12u32
+pub const TIMER_ENDS_AT_TICK: u32 = 13u32
+pub const TIMER_WATCH_HEARTBEAT: u32 = 14u32
+pub const TIMER_WATCH_REJOIN: u32 = 15u32
 
 @derive(std.Json, Eq)
 pub struct HostCmd {
@@ -34,6 +39,8 @@ pub struct HostEvent {
     body: str = ""
     flag: bool = false
     code: u32 = 0u32
+    width: u32 = 0u32
+    height: u32 = 0u32
 }
 
 @derive(Eq)
@@ -44,6 +51,8 @@ pub enum Msg {
     NavReplace(str)
     NavBack
     ToggleMobileNav(bool)
+    ScrollPage(f32)
+    DragPage(ui.DragEvent)
     ReloadApp
     OpenMenu { name: str, id: str }
     CloseMenu
@@ -51,15 +60,18 @@ pub enum Msg {
     CloseDialog
     SetCategory(str)
     FieldChanged { name: str, value: str }
+    SecretChanged { name: str, value: str, anchor: u64, caret: u64, rev: u64 }
     ToggleField(str)
     SelectChoice { name: str, value: str }
     SubmitForm(str)
     Action { name: str, id: str }
     PlayerSeek(f32)
+    PlayerSeekPreview(Option<f32>, Option<f32>)
+    PlayerTimelineHover(Option<f32>)
     PlayerVolume(f32)
+    PlayerWheel { dy: f64, time: f64 }
     PlayerKey(str)
     PlayerClickSurface
-    PlayerDoubleClickSurface
     PlayerPointerMove
     KeyEscape
     KeySearch
@@ -97,8 +109,8 @@ pub fn cmd_broadcast(event: str) -> HostCmd {
     HostCmd { kind: "broadcast", body: event.clone() }
 }
 
-pub fn cmd_load_image(id: u32, url: str) -> HostCmd {
-    HostCmd { kind: "image.load", id, path: url.clone() }
+pub fn cmd_load_image(id: u32, url: str, soften: bool) -> HostCmd {
+    HostCmd { kind: "image.load", id, path: url.clone(), flag: soften }
 }
 
 pub fn cmd_copy(text: str) -> HostCmd {
@@ -115,6 +127,10 @@ pub fn cmd_reload() -> HostCmd {
 
 pub fn cmd_fullscreen(enter: bool) -> HostCmd {
     HostCmd { kind: "fullscreen", flag: enter }
+}
+
+pub fn cmd_cursor_hidden(hidden: bool) -> HostCmd {
+    HostCmd { kind: "cursor.hidden", flag: hidden }
 }
 
 pub fn cmd_watch(action: str, payload: str) -> HostCmd {

@@ -35,8 +35,13 @@ priv fn browser_home(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Random,
         d.activate(tab,"Try again")?
         d.text_list(tab,GRID_TITLES,["Private"])?
         edit_user(mut d,lab,token,viewer,selected([]))?
-        d.routes(tab,[mock_code("/api/v1/libraries",503),pw.Rule {prefix:"/api/v1/search?",action:"abort"}])?
+        d.routes(tab,[mock_code("/api/v1/libraries",503),pw.Rule {prefix:"/api/v1/search?",action:"abort"},
+            pw.Rule {prefix:"/api/v1/items/",key:"title",count:1}])?
         d.press(tab,"internal:role=button[name=/^Private/]","Enter")?
+        let title = d.hold_request(tab,"title")?
+        d.visible(tab,pw.role("status","Loading"))?
+        d.exact_count(tab,pw.text("Couldn’t load this title"),0)?
+        d.release(title)?
         d.visible(tab,pw.text("Couldn’t load this title"))?
         d.back(tab)?
         d.has_value(tab,SEARCH_BOX,"Private")?
@@ -161,6 +166,12 @@ priv fn browser_visibility(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } f
     d.hidden(p,heading)?
     d.press(p,"internal:role=button[name=/^Film/]","Enter")?
     let more = pw.button("More options for Film")
+    d.hover(p,more)?
+    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.visible(p,pw.role("menuitem","Movie settings"))?
+    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    d.key(p,"Escape")?
+    d.hidden(p,pw.role("menuitem","Movie settings"))?
     d.press(p,more,"Enter")?
     d.press(p,pw.role("menuitem","Movie settings"),"Enter")?
     let dialog = pw.role("dialog","Movie settings")
