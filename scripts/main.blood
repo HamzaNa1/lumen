@@ -5,51 +5,78 @@ priv const WEB: str = "apps/web/dist"
 priv fn asset(name: str, ext: str, bytes: [u8]) -> str needs { Hash, std.sys.Fs } fails { wire.Error } {
     let hash = digest(bytes)?
     let file = "assets/$name-${hash[0..16]}.$ext"
-    std.sys.Fs.write_atomic("$WEB/$file",bytes) ?? { fail wire.internal("Cannot write $file") }
+    std.sys.Fs.write_atomic("$WEB/$file", bytes) ?? { fail wire.internal("Cannot write $file") }
     "/web/$file"
 }
 
 priv fn read(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { wire.Error } {
-    std.sys.Fs.read_regular_bounded(path,67108864) ?? { fail wire.internal("Cannot read $path") }
+    std.sys.Fs.read_regular_bounded(path, 67108864) ?? { fail wire.internal("Cannot read $path") }
 }
 
-priv fn startup(desktop:bool) -> str {
-    let help = if desktop { "Quit Lumen and open it again. If this keeps happening, reinstall the desktop app." }
-        else { "Check your connection to the server and try again." }
-    let retry = if desktop { "" } else { "<a class='button button-primary' href=''>Reload</a>" }
-    """
-        <main class="connect-page" id="startup">
-          <div class="connect-column">
-            <div class="connect-brand"><svg class="brand-logo" aria-label="Lumen" role="img" viewBox="0 0 120 44"><use href="#lumen"></use></svg></div>
-            <div class="connect-card">
-              <div class="connect-heading" role="status">
-                <h1>Lumen hasn’t finished loading</h1>
-                <p>$help</p>
-              </div>
-              $retry
-            </div>
-          </div>
-        </main>
-        """
-}
-
-priv fn bundle() needs { Hash, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
-    std.sys.Fs.make_dir_all("$WEB/assets") ?? { fail wire.internal("Cannot create web output") }
-    let code = asset("client","wasm",read("out/client.wasm")?)?
-    let host = asset("bindings","mjs",loader(code,true))?
-    let icon = asset("lumen","svg",read("apps/web/src/icon.svg")?)?
-    let worker_code = asset("transport","wasm",read("out/transport.wasm")?)?
-    let worker = asset("transport","mjs",loader(worker_code,false))?
-    let css = ""
-    for path in ["packages/ui/src/styles/tokens.css","packages/ui/src/styles/global.css","packages/app/src/player.css",
-        "packages/app/src/watch-groups.css","packages/app/src/library-controls.css","packages/app/src/server-health.css",
-        "packages/app/src/narrow.css"] {
-        let source = std.sys.Fs.read_text(path) ?? { fail wire.internal("Cannot read $path") }
-        css.push(source.replace("@import \"./tokens.css\";",""))
-        css.push("\n")
+priv fn blood_pkg_dir(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { wire.Error } {
+    let lock = host.read("package.lock")?
+    let cache = host.env("BLOOD_PKG_CACHE")
+    if cache.is_empty() {
+        let home = host.env("HOME")
+        if home.is_empty() { home = host.env("USERPROFILE") }
+        cache = std.path.join(home, ".cache/blood/pkgs")
     }
-    let styles = asset("style","css",css)?
-    let sprite = std.sys.Fs.read_text("packages/ui/src/icons.svg") ?? { fail wire.internal("Cannot read icon library") }
+    let matched = false
+    let target = "name: \"$name\""
+    for line in lock.split("\n") {
+        let t = line.trim()
+        if t == target { matched = true }
+        else if matched && t.starts_with("hash: \"blake3:") {
+            let h = t.strip_prefix("hash: \"blake3:") ?? ""
+            let clean = h.strip_suffix("\"") ?? h.clone()
+            let local_dir = std.path.join(".blood/pkgs", clean)
+            if host.exists(local_dir) { return local_dir }
+            let cached_dir = std.path.join(cache, clean)
+            if host.exists(cached_dir) { return cached_dir }
+        } else if t == "}" { matched = false }
+    }
+    fail wire.internal("Cannot locate fetched Blood package $name; run `blood pkg fetch`.")
+}
+
+priv fn ui_web_js_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { wire.Error } {
+    let dir = std.path.join(blood_pkg_dir("ui.web")?, "js")
+    if !host.exists(dir) { fail wire.internal("Cannot locate Blood ui.web JS assets.") }
+    dir
+}
+
+priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
+    std.sys.Fs.make_dir_all("$WEB/assets") ?? { fail wire.internal("Cannot create web output") }
+    let code = asset("client", "wasm", read("out/client.wasm")?)?
+    let icon = asset("lumen", "svg", read("apps/web/src/icon.svg")?)?
+    let worker_code = asset("transport", "wasm", read("out/transport.wasm")?)?
+    let worker = asset("transport", "mjs", loader(worker_code, false))?
+    let js_dir = ui_web_js_dir()?
+
+    let used: Vec<str> = [code.clone(), icon.clone(), worker.clone(), worker_code.clone()]
+    for name in ["abi.js", "render.js", "editor.js", "trap.js"] {
+        let content = read(std.path.join(js_dir, name))?
+        let out_path = "$WEB/assets/$name"
+        std.sys.Fs.write_atomic(out_path, content.view_of()) ?? { fail wire.internal("Cannot write $out_path") }
+        used.push("/web/assets/$name")
+    }
+    for mod_name in ["host.mjs", "media.mjs", "a11y.mjs"] {
+        let mod_js = read("apps/web/src/$mod_name")?
+        std.sys.Fs.write_atomic("$WEB/assets/$mod_name", mod_js.view_of()) ?? { fail wire.internal("Cannot write $mod_name") }
+        used.push("/web/assets/$mod_name")
+    }
+
+    let boot = """
+        import { startLumenWeb } from './host.mjs';
+        const bootErr = document.getElementById('boot-error');
+        if (bootErr) bootErr.hidden = true;
+        startLumenWeb(${wire.quote(code)}).catch(err => {
+          console.error(err);
+          if (bootErr) bootErr.hidden = false;
+        });
+        """
+    let entry = asset("bindings", "mjs", boot)?
+    used.push(entry.clone())
+
     let page = """
         <!doctype html>
         <html lang="en">
@@ -59,18 +86,82 @@ priv fn bundle() needs { Hash, std.sys.Fs, std.sys.Stdio } fails { wire.Error } 
           <meta name="referrer" content="no-referrer">
           <meta name="color-scheme" content="dark">
           <link rel="icon" type="image/svg+xml" href="$icon">
-          <link rel="stylesheet" href="$styles">
           <link rel="preload" href="$code" as="fetch" crossorigin>
           <meta name="media-worker" content="$worker">
-          <script type="module" src="$host"></script>
+          <style>
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c0c0e; color: #ededf0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+            ::selection { background: rgba(201, 245, 96, 0.3); }
+            #surface { position: relative; width: 100%; height: 100%; overflow: hidden; }
+            #surface.cursor-hidden, #surface.cursor-hidden * { cursor: none !important; }
+            #surface > canvas, #access, #access-overlay, #video-portal { position: absolute; inset: 0; width: 100%; height: 100%; }
+            #surface > canvas, #access, #access-overlay { pointer-events: none; }
+            #video-portal { pointer-events: none; background: #000; }
+            #video-portal > video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+            :is(#access, #access-overlay) > button[data-blood-id] { position: absolute; margin: 0; background: none; border: 0; padding: 0; color: transparent; pointer-events: auto; cursor: pointer; }
+            .keyboard-focus, :is(#access, #access-overlay) > button[data-blood-id]:focus-visible { outline: 2px solid rgba(201, 245, 96, 0.55); outline-offset: 2px; border-radius: 8px; }
+            .keyboard-focus { position: fixed; z-index: 1; pointer-events: none; }
+            :is(#access, #access-overlay) > input[data-blood-id] { position: absolute; margin: 0; background: transparent; border: 0; border-radius: 8px; padding: 0 11px; color: #ededf0; caret-color: #c9f560; font: 13px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif; pointer-events: auto; box-sizing: border-box; outline: none; }
+            :is(#access, #access-overlay) > input[data-blood-id]::placeholder { color: #5c5c65; }
+            :is(#access, #access-overlay) > input[data-blood-id]:focus { box-shadow: 0 0 0 3px rgba(201, 245, 96, 0.12); }
+            [data-lumen-semantic] { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; overflow-y: auto; overflow-x: hidden; font-size: 2px; line-height: 2px; }
+            [data-lumen-semantic] :is(nav, main, section, aside, div, table, tbody, tr, td, dl, h1, h2, h3, p, span) { min-width: 2px; min-height: 2px; pointer-events: none; }
+            [data-lumen-semantic] :is(a, button, input, select, .media-card-title, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="combobox"], [role="switch"]) { display: inline-block; min-width: 4px; min-height: 4px; margin: 0; padding: 1px; border: 0; background: transparent; pointer-events: auto; cursor: pointer; }
+            [data-lumen-semantic] [data-aligned] { position: fixed; box-sizing: border-box; margin: 0; padding: 0; overflow: hidden; }
+            [data-lumen-semantic] [data-aligned][role=option] { z-index: 1; }
+            [data-lumen-semantic] [data-page-control] { position: absolute; box-sizing: border-box; padding: 0; overflow: hidden; }
+            [data-lumen-semantic] [data-page-control][hidden] { display: none; }
+            [data-lumen-semantic] [data-page-control]:not([data-positioned]), [data-lumen-semantic][data-covered] [data-page-control] { pointer-events: none; }
+            [data-lumen-semantic] .media-grid { position: absolute; inset: 0 0 auto; }
+            [data-lumen-semantic] .load-more-footer { position: absolute; left: 50%; }
+            [data-lumen-semantic] article.media-card { position: absolute; overflow: hidden; pointer-events: none; }
+            [data-lumen-semantic] article.media-card:not([data-positioned]) :is(button, span) { pointer-events: none; }
+            [data-lumen-semantic] article.media-card:not([data-positioned]) { display: none; }
+            [data-lumen-semantic][data-covered] article.media-card :is(button, span) { pointer-events: none; }
+            [data-lumen-semantic] article.media-card[data-positioned] button { position: absolute; }
+            [data-lumen-semantic] article.media-card[data-positioned] .media-card-open { inset: 0; }
+            [data-lumen-semantic] article.media-card[data-positioned] .media-card-title { position: absolute; left: 0; right: 0; bottom: 0; height: 20px; }
+            [data-lumen-semantic] article.media-card[data-positioned] .media-card-play { left: 50%; top: var(--play-y); width: 44px; height: 44px; translate: -50% -50%; border-radius: 50%; }
+            [data-lumen-semantic] article.media-card[data-positioned] [data-a11y-key] { top: 8px; right: 8px; width: 32px; height: 32px; border-radius: 50%; }
+            [data-lumen-semantic] article.media-card[data-positioned][data-hide=true] [data-a11y-key^="watch:"] { right: 46px; }
+            [data-lumen-semantic] .media-player { position: absolute; inset: 0; width: 100%; height: 100%; }
+            [data-lumen-semantic] .media-player-console input[type="range"] { pointer-events: none; }
+            [data-lumen-semantic] .media-player-timeline .media-slider-indicator { position: absolute; left: 0; top: 7px; height: 4px; background: #c9f560; pointer-events: none; }
+            [data-lumen-semantic] .media-player-timeline .media-slider-thumb { position: absolute; top: 3px; width: 12px; height: 12px; pointer-events: none; }
+            [data-lumen-semantic] .media-player-timeline input[type="range"] { position: relative; width: 100%; height: 100%; padding: 0; }
+            [data-lumen-semantic] .media-player-info[data-aligned] { pointer-events: auto; }
+            [data-lumen-semantic] .media-player-settings-panel { position: absolute; right: 16px; bottom: 92px; width: 296px; min-height: 180px; pointer-events: auto; }
+            [data-lumen-semantic] .show-drawer { position: absolute; right: 0; top: 0; bottom: 0; width: 420px; overflow-y: auto; pointer-events: auto; }
+            #boot-error { position: fixed; inset: 0; display: grid; place-items: center; background: #0c0c0e; color: #ededf0; z-index: 9999; }
+            #boot-error[hidden] { display: none; }
+            #boot-error .card { background: #141417; border: 1px solid rgba(255,255,255,0.075); border-radius: 14px; padding: 26px; max-width: 400px; text-align: center; }
+            #boot-error a { display: inline-flex; align-items: center; justify-content: center; margin-top: 14px; height: 34px; padding: 0 14px; border-radius: 8px; background: #c9f560; color: #151b06; font-weight: 600; text-decoration: none; }
+          </style>
+          <script type="module" src="$entry"></script>
           <title>Lumen</title>
         </head>
-        <body>$sprite<div id="root">${startup(false)}</div><div id="layer"></div><div id="feedback"></div></body>
+        <body>
+          <div id="surface">
+            <canvas id="back"></canvas>
+            <canvas id="labels"></canvas>
+            <div id="video-portal" hidden></div>
+            <div id="access"></div>
+            <canvas id="overlay"></canvas>
+            <canvas id="overlay-labels"></canvas>
+            <div id="access-overlay"></div>
+          </div>
+          <div id="boot-error">
+            <div class="card">
+              <h2>Couldn’t load Lumen</h2>
+              <p>A required app file failed to load. Reload to try again.</p>
+              <a href="">Reload</a>
+            </div>
+          </div>
+        </body>
         </html>
         """
-    std.sys.Fs.write_atomic("$WEB/index.html",page) ?? { fail wire.internal("Cannot install web entry point") }
-    cleanup_assets("$WEB/assets",[host,code.clone(),icon,worker,worker_code,styles])?
-    std.sys.Stdio.eprintln("Built $code")
+    std.sys.Fs.write_atomic("$WEB/index.html", page) ?? { fail wire.internal("Cannot install web entry point") }
+    cleanup_assets("$WEB/assets", used)?
+    std.sys.Stdio.eprintln("Built Blood UI web client $code")
 }
 
 pub fn main() -> u8 {

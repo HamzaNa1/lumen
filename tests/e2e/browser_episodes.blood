@@ -79,7 +79,13 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.click(p,within(EPISODE_LIST,pw.button("Play Return")))?
     d.hidden(p,EPISODE_LIST)?
     source = playing_episode(mut d,p,"Return",source)?
+    d.activate(p,"Episodes")?
+    d.visible(p,within(EPISODE_LIST,pw.role("alert","")))?
     d.routes(p,[])?
+    d.click(p,within(EPISODE_LIST,pw.button("Try again")))?
+    d.exact_count(p,cards,3)?
+    d.contains(p,current,"Return")?
+    d.key(p,"Escape")?
     d.activate(p,"Previous")?
     source = playing_episode(mut d,p,"Overlap",source)?
     let duration = std.num.parse_f64(video_property(mut d,p,"duration")?) ?? 0.0
@@ -215,6 +221,10 @@ priv fn episode_art(mut d:pw.Driver, lab:Lab, p:pw.Page, shows:Library) needs { 
         if i == 0 { open_titles(mut d,p,lab.origin,shows,["Serial","Season 1","Opening"])? }
         else { d.activate(p,"Next episode")? }
         let held = d.hold_request(p,"")?
+        d.attribute_is(p,MEDIA_PLAYER,"data-status","loading")?
+        d.enabled(p,pw.role("slider","Playback position"),false)?
+        d.enabled(p,pw.role("slider","Volume"),false)?
+        d.enabled(p,pw.button("Resume playback"),false)?
         let source = d.attribute(p,still,"src")?
         check(source.contains("/api/v1/artwork/") && source.contains("width=1920") && source != previous,"Missing or stale episode artwork.")?
         previous = source

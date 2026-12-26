@@ -1,5 +1,36 @@
 namespace qa
 
+priv fn disable_encoding(mut d:pw.Driver, lab:Lab, token:str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = disable_transcoding(mut d,lab,token)?
+}
+
+priv fn browser_playback(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d,lab)?
+    let movies = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
+    let film = item_id(mut d,lab,token,movies,"Film")?
+    let page = open_browser(mut d,lab,lab.config.project)?
+    sign_in(mut d,page,ADMIN,false)?
+    play_title(mut d,page,"movies","Film")?
+    playing(mut d,page)?
+    pause_video(mut d,page)?
+    d.press(page,pw.role("slider","Playback position"),"Home")?
+    wait_position(mut d,page,0.0,0.001)?
+    d.press(page,pw.role("slider","Playback position"),"ArrowRight")?
+    let until = pw.deadline(pw.TIMEOUT)
+    while playback_seconds(mut d,page)? < 1.0 { pending(until,"keyboard seek")? }
+    let position = playback_seconds(mut d,page)?
+    wait_video(mut d,page,"paused","true")?
+    d.screenshot(page,"${lab.config.artifacts}/paused.png")?
+    d.pointer(page,280,280)?
+    d.activate(page,"Back")?
+    d.visible(page,pw.role("navigation","Primary"))?
+    let deadline = pw.deadline(pw.TIMEOUT)
+    while !close_to(number(detail(mut d,lab,token,film)?,"watchState.positionSeconds"),position,1.0) {
+        pending(deadline,"saved movie position")?
+    }
+    d.close(page.context)?
+}
+
 priv const INFO_PANEL:str = "internal:role=complementary[name=\"Playback info\"s]"
 priv const VIDEO_TIMELINE:str = "internal:role=slider[name=\"Playback position\"s]"
 
@@ -77,11 +108,25 @@ priv fn browser_report(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.R
     wait_video(mut d,p,"volume","0")?
     d.key(p,"End")?
     wait_video(mut d,p,"volume","1")?
+    d.viewport(p,1280,680)?
     open_info(mut d,p)?
     d.contains(p,INFO_PANEL,"Video resolution")?
     d.text_is(p,info_value("Play method"),"Direct play")?
     d.text_like(p,info_value("Buffered ahead"),"^([0-9]+[.][0-9] s|To the end)$")?
     d.exact_count(p,within(INFO_PANEL,pw.role("heading","Sync")),0)?
+    let close = "button[aria-label='Close playback info']"
+    let top = number(bounds(mut d,p,close)?,"y")
+    let (x,y) = center(mut d,p,".media-player-info")?
+    d.pointer(p,x,y)?
+    d.wheel(p,0,500)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while number(bounds(mut d,p,close)?,"y") >= top {
+        check(video_property(mut d,p,"volume")? == "1","Scrolling playback info changed the volume.")?
+        pending(end,"scrolling playback info")?
+    }
+    d.wheel(p,0,-500)?
+    while number(bounds(mut d,p,close)?,"y") < top { pending(end,"returning to the playback info header")? }
+    volume_is(mut d,p,100,false)?
     probe_browser(mut d,p,"clipboard")?
     d.click(p,within(INFO_PANEL,pw.button("Copy playback info")))?
     d.visible(p,within(INFO_PANEL,pw.button("Copied playback info")))?
@@ -221,6 +266,8 @@ priv fn volume_memory(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Fs
     let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
     d.release(names)?
     d.text_is(p,".page-header h1","shows")?
+    d.visible(p,primary("movies"))?
+    d.visible(p,primary("shows"))?
     d.routes(p,[])?
     let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
     d.activate(p,"Play Season 1")?

@@ -120,7 +120,7 @@ priv fn deliver(mut d:Driver, packet:str) needs { std.sys.Clock } fails { wire.E
             let name = wire.text(params,"type")
             let data = wire.field(params,"initializer")
             if name == "Playwright" { d.playwright = data.clone() }
-            if wire.one_of(name,["Page","Frame","Browser","BrowserContext","ElectronApplication","WebSocket","BindingCall","Request","Response","APIRequestContext","Route","Download","Dialog","Worker","ConsoleMessage"]) {
+            if wire.one_of(name,["Page","Frame","Browser","BrowserContext","WebSocket","BindingCall","Request","Response","APIRequestContext","Route","Download","Dialog","Worker","ConsoleMessage"]) {
                 if d.objects.len() >= 30000 { fail wire.internal("Playwright object limit reached.") }
                 d.objects.push(Object {id,parent:target,kind:name,data})
             }

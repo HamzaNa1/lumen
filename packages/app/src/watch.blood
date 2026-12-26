@@ -1,0 +1,611 @@
+namespace app
+
+pub fn in_watch_group(a: App) -> bool {
+    !a.watch.active_json.is_empty() && !wire.text(a.watch.active_json, "id").is_empty()
+}
+
+pub fn start_watch(mut a: App) {
+    if !a.has("watchGroups") || a.offline { return }
+    a.watch.connecting = true
+    a.watch.connected = false
+    a.watch.rejoining = false
+    a.emit(cmd_clear_timer(TIMER_WATCH_REJOIN))
+    a.emit(cmd_timer(TIMER_WATCH_HEARTBEAT, 7000))
+    let resume = wire.text(a.watch.active_json, "id")
+    a.emit(cmd_clear_timer(TIMER_WATCH_RETRY))
+    a.emit(cmd_watch("open", "{\"resumeGroupId\":${wire.quote(resume)}}"))
+}
+
+pub fn clear_group_draft(mut a: App) {
+    a.watch.mode = "list"
+    a.watch.password_group_id = ""
+    a.set_field("watch_name", "")
+    a.set_field("watch_pass", "")
+    a.set_field("watch_join_pass", "")
+}
+
+pub fn stop_watch(mut a: App) {
+    clear_group_draft(mut a)
+    a.watch = WatchState {}
+    a.emit(cmd_clear_timer(TIMER_WATCH_HEARTBEAT))
+    a.emit(cmd_clear_timer(TIMER_WATCH_REJOIN))
+    a.emit(cmd_clear_timer(TIMER_WATCH_RETRY))
+    a.emit(cmd_watch("close", ""))
+}
+
+pub fn watch_send(mut a: App, payload: str) {
+    if !a.watch.connected { return }
+    a.emit(cmd_watch("send", payload))
+}
+
+pub fn watch_disconnected(mut a: App, code: i32) {
+    if code == wire.WATCH_REPLACED {
+        stop_watch(mut a)
+        a.watch.error = "Watch client connected elsewhere."
+        return
+    }
+    if !a.watch.connecting && !a.watch.connected { return }
+    a.watch.connected = false
+    a.watch.connecting = false
+    if !in_watch_group(a) { a.watch.group_password = "" }
+    a.watch.reconnecting = true
+    a.watch.groups_json = "[]"
+    a.watch.buffers_json = "[]"
+    a.emit(cmd_clear_timer(TIMER_WATCH_HEARTBEAT))
+    a.emit(cmd_clear_timer(TIMER_WATCH_REJOIN))
+    let delay: u64 = match a.watch.retry_attempts {
+        0 => 500, 1 => 1000, 2 => 2000, 3 => 4000, 4 => 8000, _ => 10000
+    }
+    a.watch.retry_attempts += 1
+    a.emit(cmd_timer(TIMER_WATCH_RETRY, delay))
+}
+
+priv fn watch_now(a: App) -> i64 {
+    if a.wall_ms > 0 { a.wall_ms } else { a.now_ms }
+}
+
+pub fn watch_heartbeat(mut a: App) {
+    if a.phase != "ready" || a.offline || (!a.watch.connected && !a.watch.connecting) { return }
+    let now = watch_now(a)
+    if a.watch.connecting || now - a.watch.last_pong > wire.WATCH_TIMEOUT_MS / 2 || now < a.watch.last_pong {
+        a.watch.reconnecting = true
+        start_watch(mut a)
+        return
+    }
+    watch_send(mut a, "{\"type\":\"ping\",\"sentAtMs\":$now}")
+    a.emit(cmd_timer(TIMER_WATCH_HEARTBEAT, wire.WATCH_HEARTBEAT_MS.to_u64()))
+}
+
+pub fn rejoin_watch(mut a: App) {
+    if !a.watch.connected || !in_watch_group(a) { return }
+    let id = wire.text(a.watch.active_json, "id")
+    a.watch.rejoining = true
+    watch_send(mut a, "{\"type\":\"join\",\"groupId\":${wire.quote(id)},\"password\":${wire.quote(a.watch.group_password)}}")
+}
+
+priv fn find_member_buffer(buffers_json: str, member_id: str) -> str {
+    if member_id.is_empty() || buffers_json.is_empty() { return "" }
+    let t = buffers_json.trim()
+    if t.starts_with("[") {
+        for b in wire.elements(t) {
+            if wire.text(b, "memberId") == member_id { return b.clone() }
+        }
+        return ""
+    }
+    wire.field(t, member_id)
+}
+
+priv fn format_buffer_secs(secs: f64) -> str {
+    let s = secs.round().to_i64()
+    if s < 0 { s = 0 }
+    if s < 60 { return "${s}s buffered" }
+    let m = s / 60
+    let rem = s % 60
+    "${m}m ${rem}s buffered"
+}
+
+priv fn format_group_members_summary(grp: str) -> str {
+    let mems = wire.elements(wire.field(grp, "members"))
+    if mems.is_empty() { return "Empty" }
+    let names: Vec<str> = []
+    let cap = if mems.len() > 3 { 3u64 } else { mems.len() }
+    for i in 0..cap {
+        let nm = wire.text(mems[i], "displayName")
+        if nm.is_empty() { nm = wire.text(mems[i], "username") }
+        if !nm.is_empty() { names.push(nm) }
+    }
+    let base = if names.is_empty() { "Empty" } else { std.text.join(names, ", ") }
+    if mems.len() > 3 { "$base +${mems.len() - 3}" } else { base }
+}
+
+priv fn format_group_playback_summary(pb: str) -> str {
+    if pb.is_empty() || pb == "null" { return "" }
+    let t = wire.text(pb, "title")
+    if t.is_empty() { t = wire.text(pb, "itemTitle") }
+    if t.is_empty() { return "" }
+    let waiting = wire.elements(wire.field(pb, "waitingFor"))
+    if !waiting.is_empty() { return "Buffering $t" }
+    if wire.flag(pb, "paused") { return "Paused on $t" }
+    "Watching $t"
+}
+
+pub fn watch_trigger_height(a: App) -> f32 {
+    if in_watch_group(a) { 48.25 } else { 30.0 }
+}
+
+pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) {
+    if a.menu != "groups" { return }
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(col_raised())
+        border_w: 1.0
+        border: .Some(col_border_strong())
+        radius: 12.0
+        clip_children: true
+        shadow_blur: 40.0
+        shadow_dy: 16.0
+        shadow_alpha: 0.55
+    })
+    let b_st = st_bold(mut v)
+    let body_st = st_body(mut v)
+    let f_st = st_faint_reg(mut v)
+    let c_m_st = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(col_muted()) })
+    let g = a.watch.active_json
+    let header_title = if in_watch_group(a) {
+        let gn = wire.text(g, "name")
+        if gn.is_empty() { "Watch together" } else { gn }
+    } else if a.watch.mode == "create" {
+        "New group"
+    } else {
+        "Watch together"
+    }
+    let pb = if in_watch_group(a) { wire.field(g, "playback") } else { "" }
+    let has_pb = !pb.is_empty() && pb != "null" && !wire.text(pb, "itemId").is_empty()
+
+    v.col("watch_panel", ui.Box { style: panel_st, w: .Fixed { pt: 320.0 }, max_h: 520.0, pad: ui.Insets.all(1.0) }, |mut v| {
+        // Header (no divider below header matching origin/main .watch-group-header)
+        v.row("head", ui.Box {
+            align: .Center
+            gap: 7.0
+            h: .Fixed { pt: 44.3 }
+            pad: ui.Insets { left: 14.0, right: 14.0, top: 13.0, bottom: 11.0, specified: true }
+        }, |mut v| {
+            let header = fit_ellipsis(mut v, header_title, 250.0, ui.Font.sized(14.0, ui.FACE_SEMIBOLD))
+            v.text("h", header, st_heading(mut v, 14.0))
+            if in_watch_group(a) && wire.flag(g, "hasPassword") {
+                draw_icon(mut v, "lk", "lock", 13.0, col_faint())
+            }
+            v.space()
+            if !a.watch.connected {
+                ui.kit.spinner(mut v, "sp", 13.0, col_faint())
+                v.text("conn_t", if a.watch.reconnecting { "Reconnecting…" } else { "Connecting…" }, f_st)
+            }
+        })
+
+        if !a.watch.error.is_empty() {
+            v.col("err_w", ui.Box { pad: ui.Insets { left: 14.0, right: 14.0, top: 0.0, bottom: 10.0, specified: true }, gap: 6.0 }, |mut v| {
+                alert_banner(mut v, "err", a.watch.error)
+                if has_pb && a.watch.connected {
+                    btn_sm(mut v, "retry_pb", "Retry playback", .Ghost, false, Msg.Action { name: "watch-retry-pb", id: "" })
+                }
+            })
+        }
+
+        if in_watch_group(a) {
+            let now_title = wire.text(pb, "title")
+            if now_title.is_empty() { now_title = wire.text(pb, "itemTitle") }
+            let is_paused = wire.flag(pb, "paused")
+            let pos_s = client.real(pb, "positionSeconds")
+            let waiting_ids: Vec<str> = []
+            for w in wire.elements(wire.field(pb, "waitingFor")) {
+                let wid = (w.strip_prefix("\"") ?? w.clone()).strip_suffix("\"") ?? w.clone()
+                if !wid.is_empty() { waiting_ids.push(wid) }
+            }
+            let holding = !waiting_ids.is_empty()
+            let members = wire.elements(wire.field(g, "members"))
+            let now_st = v.style(ui.Style {
+                bg: .Some(col_dialog_field())
+                border_w: 1.0
+                border: .Some(col_border_strong())
+                radius: 8.0
+                pad: ui.Insets.xy(12.0, 11.0)
+            })
+            let ic_st = v.style(ui.Style {
+                bg: .Some(if !now_title.is_empty() && !is_paused && !holding { col_accent() } else { col_active_raised() })
+                corners: .Circle
+            })
+            let status_line = if !a.watch.waiting_summary.is_empty() {
+                a.watch.waiting_summary.clone()
+            } else if now_title.is_empty() {
+                "Play a movie or episode and it starts for everyone."
+            } else if is_paused {
+                "Paused at ${client.clock(pos_s.to_i64())}"
+            } else {
+                "Playing for everyone"
+            }
+
+            v.col("grp_body", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 5.0, specified: true } }, |mut v| {
+                v.row("now_card", ui.Box { style: now_st, align: .Center, gap: 11.0 }, |mut v| {
+                    v.row("ic_w", ui.Box { style: ic_st, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center }, |mut v| {
+                        if holding {
+                            ui.kit.spinner(mut v, "hsp", 14.0, col_muted())
+                        } else if !now_title.is_empty() && is_paused {
+                            draw_icon(mut v, "ic", "pause", 14.0, col_muted())
+                        } else {
+                            draw_icon(mut v, "ic", "play", 15.0, if !now_title.is_empty() { col_accent_ink() } else { col_muted() })
+                        }
+                    })
+                    v.col("nt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                        let title = if now_title.is_empty() { "Nothing playing" } else {
+                            fit_ellipsis(mut v, now_title, 233.0, ui.Font.sized(13.0, ui.FACE_MEDIUM))
+                        }
+                        v.text_box("t", title, .Fill, .Fixed { pt: 18.85 }, b_st)
+                        wrapped_text(mut v, "s", status_line, ui.Font.sized(12.0, ui.FACE_REGULAR), 233.0, 17.4, f_st, a.desktop)
+                    })
+                })
+
+                v.row("mh_row", ui.Box { pad: ui.Insets { left: 4.0, right: 4.0, top: 14.0, bottom: 5.0, specified: true } }, |mut v| {
+                    v.text_box("m_hdr", "${members.len()} ${if members.len() == 1 { "person" } else { "people" }}", .Fill, .Fixed { pt: 16.675 }, st_faint(mut v))
+                })
+                v.scroll("m_list", ui.Box { max_h: 220.0, gap: 2.0 }, |mut v| {
+                    for i in 0..members.len() {
+                        let mem = members[i]
+                        let mid = wire.text(mem, "id")
+                        if mid.is_empty() { mid = wire.text(mem, "userId") }
+                        let mname = wire.text(mem, "displayName")
+                        if mname.is_empty() { mname = wire.text(mem, "username") }
+                        let is_you = (!a.watch.member_id.is_empty() && mid == a.watch.member_id) || (a.watch.member_id.is_empty() && mid == wire.text(a.user, "id"))
+                        let b_obj = find_member_buffer(a.watch.buffers_json, mid)
+                        let has_buf = !b_obj.is_empty() && b_obj != "null"
+                        let to_end = has_buf && wire.flag(b_obj, "toEnd")
+                        let ahead_s = if has_buf {
+                            let a1 = client.real(b_obj, "aheadSeconds")
+                            if a1 > 0.0 { a1 } else { client.real(b_obj, "bufferedSeconds") }
+                        } else { 0.0 }
+                        let buf_ratio: f32 = if to_end || ahead_s >= 30.0 { 1.0 } else if ahead_s > 0.0 { (ahead_s / 30.0).to_f32() } else { 0.0 }
+                        let buf_col = if to_end || ahead_s >= 5.0 { col_ok() } else { col_warn() }
+                        let is_wait = waiting_ids.contains(mid)
+                        v.row_ix(i, ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(5.0, 5.0) }, |mut v| {
+                            lumen_avatar(mut v, "av", mname, 24.0)
+                            v.text("n", mname, body_st)
+                            if is_you { v.text("y", "You", f_st) }
+                            v.space()
+                            if has_pb {
+                                if has_buf {
+                                    v.text("b", format_buffer_secs(ahead_s), f_st)
+                                    lumen_progress_bar_track(mut v, "bbar", buf_ratio, 34.0, 4.0, buf_col, col_active())
+                                } else if is_wait {
+                                    v.text("b", "Loading…", f_st)
+                                } else {
+                                    v.text("b", "Buffer unknown", f_st)
+                                }
+                            }
+                        })
+                    }
+                })
+            })
+
+            lumen_divider(mut v, "d_foot")
+            v.row("foot", ui.Box { align: .Center, pad: ui.Insets { left: 14.0, right: 10.0, top: 10.0, bottom: 10.0, specified: true } }, |mut v| {
+                v.text("hint", "Playback controls are shared.", f_st)
+                v.space()
+                btn_sm_icon(mut v, "leave", "logout", "Leave", .Ghost, !a.watch.connected, Msg.Action { name: "watch-leave", id: "" })
+            })
+        } else if a.watch.mode == "create" {
+            v.col("cr_body", ui.Box { pad: ui.Insets { left: 14.0, right: 14.0, top: 2.0, bottom: 14.0, specified: true }, gap: 14.0 }, |mut v| {
+                text_input_opts(mut v, "gn", "Name", a.field("watch_name"), "watch_name", TextInputOpts { raised: true, placeholder: if a.desktop { "Movie night" } else { "" }, submit_form: "watch-create" })
+                secret_input(a, mut v, "gp", "Password", a.field("watch_pass"), "watch_pass",
+                    TextInputOpts { raised: true, description: "Optional. Leave empty to let anyone join.", submit_form: "watch-create" })
+                v.row("acts", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { top: 4.0, specified: true } }, |mut v| {
+                    btn_ghost(mut v, "back", "Cancel", false, Msg.Action { name: "watch-mode-list", id: "" })
+                    btn_primary(mut v, "create", "Create group", !a.watch.connected || a.field("watch_name").trim().is_empty(), Msg.SubmitForm("watch-create"))
+                })
+            })
+        } else {
+            let groups = wire.elements(a.watch.groups_json)
+            if groups.is_empty() {
+                v.col("empty_w", ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 18.0, bottom: 26.0, specified: true }, align: .Center, gap: 2.0 }, |mut v| {
+                    v.text_box("eh", "No groups yet", .Hug, .Fixed { pt: 18.85 }, st_semibold(mut v))
+                    wrapped_text(mut v, "ed", "Start one and anyone on this server can join.", ui.Font.sized(13.0, ui.FACE_REGULAR), 270.0, 18.85, c_m_st, a.desktop)
+                })
+            } else {
+                v.scroll("g_list", ui.Box { max_h: 320.0, pad: ui.Insets { left: 5.0, right: 5.0, top: 0.0, bottom: 5.0, specified: true } }, |mut v| {
+                    for i in 0..groups.len() {
+                        let grp = groups[i]
+                        let gid = wire.text(grp, "id")
+                        let gname = wire.text(grp, "name")
+                        let locked = wire.flag(grp, "hasPassword")
+                        let unlocking = a.watch.password_group_id == gid
+                        let mem_sum = format_group_members_summary(grp)
+                        let pb_sum = format_group_playback_summary(wire.field(grp, "playback"))
+                        let sub_txt = if !pb_sum.is_empty() { "$mem_sum · $pb_sum" } else { mem_sum }
+                        let row_key = "g_$i"
+                        let rid = ui.Id.child(v.scope_id(), row_key)
+                        let row_hov = a.watch.connected && v.hover_within(rid.child("r"))
+                        let row_st = v.style(ui.Style {
+                            bg: .Some(if unlocking || row_hov { col_active() } else { ui.Color.clear() })
+                            opacity: if a.watch.connected { 1.0 } else { 0.55 }
+                            radius: 8.0
+                            pad: ui.Insets.xy(9.0, 8.0)
+                        })
+                        let join_pill_st = v.style(ui.Style {
+                            bg: .Some(if row_hov { col_accent() } else { ui.Color.clear() })
+                            border_w: if row_hov { 0.0 } else { 1.0 }
+                            border: if row_hov { .None } else { .Some(col_border_strong()) }
+                            radius: 6.0
+                            pad: ui.Insets.xy(10.0, 4.0)
+                        })
+                        let join_txt_st = v.style(ui.Style {
+                            color: .Some(if row_hov { col_accent_ink() } else { col_muted() })
+                            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                        })
+                        v.col(row_key, ui.Box {}, |mut v| {
+                            v.row("r", ui.Box { style: row_st, align: .Center, gap: 12.0 }, |mut v| {
+                                if a.watch.connected {
+                                    v.on_click(Msg.Action { name: if locked { "watch-unlock" } else { "watch-join" }, id: gid.clone() })
+                                    v.describe(0u8, "watch-join:$gid")
+                                }
+                                v.col("inf", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                                    let max_w = if unlocking { 290.0 } else { 231.0 }
+                                    v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                                        let name = fit_ellipsis(mut v, gname, if locked { max_w - 18.0 } else { max_w }, ui.Font.sized(13.0, ui.FACE_MEDIUM))
+                                        v.text_box("n", name, .Hug, .Fixed { pt: 18.85 }, b_st)
+                                        if locked { draw_icon(mut v, "lk", "lock", 12.0, col_faint()) }
+                                    })
+                                    let summary = fit_ellipsis(mut v, sub_txt, max_w, ui.Font.sized(12.0, ui.FACE_REGULAR))
+                                    v.text_box("m", summary, .Fill, .Fixed { pt: 17.4 }, f_st)
+                                })
+                                if !unlocking {
+                                    v.row("join", ui.Box { style: join_pill_st, w: .Hug, h: .Fixed { pt: 26.125 }, align: .Center }, |mut v| {
+                                        v.text("t", "Join", join_txt_st)
+                                    })
+                                }
+                            })
+                            if unlocking {
+                                let pw_val = a.field("watch_join_pass")
+                                v.row("pw", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 9.0, right: 9.0, top: 6.0, bottom: 10.0, specified: true } }, |mut v| {
+                                    v.col("in", ui.Box { w: .Fill }, |mut v| {
+                                        secret_input(a, mut v, "jpw", "Group password", pw_val.clone(), "watch_join_pass",
+                                            TextInputOpts { raised: true, hide_label: true, placeholder: if a.desktop { "Password" } else { "" }, submit_form: "watch-join-pw" })
+                                    })
+                                    btn_primary(mut v, "go", "Join", !a.watch.connected || pw_val.is_empty(), Msg.SubmitForm("watch-join-pw"))
+                                })
+                            }
+                        })
+                    }
+                })
+            }
+            lumen_divider(mut v, "d_foot")
+            v.col("foot_list", ui.Box { pad: ui.Insets.all(10.0) }, |mut v| {
+                btn_secondary_wide_icon(mut v, "new", "plus", "New group", "md", !a.watch.connected, Msg.Action { name: "watch-mode-create", id: "" }, true)
+            })
+        }
+    })
+}
+
+pub fn handle_watch_action(mut a: App, name: str, id: str) -> bool {
+    match name {
+        "watch-mode-create" => { clear_group_draft(mut a); a.watch.mode = "create"; a.watch.error = ""; true }
+        "watch-mode-list" => { clear_group_draft(mut a); a.watch.error = ""; true }
+        "watch-unlock" => {
+            a.watch.password_group_id = if a.watch.password_group_id == id { "" } else { id.clone() }
+            a.set_field("watch_join_pass", "")
+            a.watch.error = ""
+            true
+        }
+        "watch-join" => {
+            a.watch.error = ""
+            a.watch.group_password = ""
+            watch_send(mut a, "{\"type\":\"join\",\"groupId\":${wire.quote(id)},\"password\":\"\"}")
+            true
+        }
+        "watch-leave" => {
+            watch_send(mut a, "{\"type\":\"leave\"}")
+            a.watch.active_json = ""
+            a.watch.rejoining = false
+            a.watch.group_password = ""
+            a.emit(cmd_clear_timer(TIMER_WATCH_REJOIN))
+            a.watch.waiting_summary = ""
+            a.watch.error = ""
+            true
+        }
+        "watch-retry-pb" => {
+            let pb = wire.field(a.watch.active_json, "playback")
+            let iid = wire.text(pb, "itemId")
+            let pos = client.real(pb, "positionSeconds")
+            let paused = wire.flag(pb, "paused")
+            if !iid.is_empty() {
+                a.watch.error = ""
+                if !a.player.id.is_empty() { stop_playback(mut a) }
+                start_playback(mut a, iid, pb, pos, paused)
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn submit_watch_form(mut a: App, form: str) -> bool {
+    match form {
+        "watch-create" => {
+            let n = a.field("watch_name").trim()
+            let pw = a.field("watch_pass")
+            if n.is_empty() || !a.watch.connected { return true }
+            a.watch.error = ""
+            a.watch.group_password = pw.clone()
+            watch_send(mut a, "{\"type\":\"create\",\"name\":${wire.quote(n)},\"password\":${wire.quote(pw)}}")
+            true
+        }
+        "watch-join-pw" => {
+            let gid = a.watch.password_group_id.clone()
+            let pw = a.field("watch_join_pass")
+            if gid.is_empty() || pw.is_empty() || !a.watch.connected { return true }
+            a.watch.error = ""
+            a.watch.group_password = pw.clone()
+            watch_send(mut a, "{\"type\":\"join\",\"groupId\":${wire.quote(gid)},\"password\":${wire.quote(pw)}}")
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn waiting_for(watch: WatchState, waiting: Vec<str>) -> Vec<str> {
+    let members = wire.elements(wire.field(watch.active_json, "members"))
+    let names: Vec<str> = []
+    for entry in waiting {
+        let id: str = std.json.decode(entry) ?? ""
+        if id.is_empty() { continue }
+        if id == watch.member_id { names.push("you"); continue }
+        for m in members {
+            if wire.text(m, "id") == id {
+                let name = wire.text(m, "displayName")
+                if !name.is_empty() { names.push(name) }
+                break
+            }
+        }
+    }
+    names
+}
+
+pub fn group_status(watch: WatchState) -> str {
+    let pb = wire.field(watch.active_json, "playback")
+    if pb.is_empty() || pb == "null" { return "Nothing playing" }
+    let waiting = wire.elements(wire.field(pb, "waitingFor"))
+    if !waiting.is_empty() {
+        let names = waiting_for(watch, waiting)
+        return if names.is_empty() { "Holding" } else { "Holding for ${std.text.join(names, ", ")}" }
+    }
+    if wire.flag(pb, "paused") { "Paused" } else { "Playing" }
+}
+
+pub fn handle_watch_message(mut a: App, payload: str) {
+    let kind = wire.text(payload, "type")
+    match kind {
+        "ready" => {
+            // The server counts devices after the WebSocket handshake.
+            if !a.watch.connected && a.path == "/admin/health" && a.admin() && a.has("serverHealth") && !a.offline {
+                a.cancel_group("load", "admin_health")
+                a.force_get("admin_health", "/admin/health")
+            }
+            a.watch.connected = true
+            a.watch.connecting = false
+            a.watch.last_pong = watch_now(a)
+            a.watch.clock = client.WatchClock {}
+            a.watch.reconnecting = false
+            a.watch.retry_attempts = 0u32
+            a.watch.error = ""
+            let mid = wire.text(payload, "memberId")
+            if !mid.is_empty() { a.watch.member_id = mid }
+            watch_send(mut a, "{\"type\":\"list\"}")
+            watch_heartbeat(mut a)
+            rejoin_watch(mut a)
+        }
+        "pong" => {
+            let sent = wire.integer(payload, "sentAtMs")
+            let srv = wire.integer(payload, "serverTimeMs")
+            let now = watch_now(a)
+            a.watch.last_pong = now
+            if sent > 0 && srv > 0 {
+                a.watch.clock.measure(sent, srv, now)
+                a.watch.clock_offset_ms = a.watch.clock.anchor - a.watch.clock.received
+            }
+        }
+        "groups" => {
+            let gs = wire.field(payload, "groups")
+            a.watch.groups_json = if gs == "null" { "[]" } else { gs }
+        }
+        "buffers" => {
+            let bs = wire.field(payload, "buffers")
+            a.watch.buffers_json = if bs == "null" || bs.is_empty() { "[]" } else { bs }
+        }
+        "state" => {
+            let g = wire.field(payload, "group")
+            a.watch.active_json = if g == "null" { "" } else { g.clone() }
+            if !a.watch.active_json.is_empty() {
+                a.watch.rejoining = false
+                a.watch.error = ""
+                clear_group_draft(mut a)
+            }
+            if a.watch.active_json.is_empty() {
+                a.watch.waiting_summary = ""
+                a.watch.group_password = ""
+                return
+            }
+            let pb = wire.field(a.watch.active_json, "playback")
+            if pb.is_empty() || pb == "null" {
+                a.watch.waiting_summary = ""
+                if !a.player.id.is_empty() {
+                    let dest = if a.previous.is_empty() || a.previous == "/player" { "/" } else { a.previous.clone() }
+                    stop_playback(mut a)
+                    a.set_route(dest, "")
+                    a.emit(cmd_navigate(a.path.clone(), false))
+                }
+                return
+            }
+            let waiting = wire.elements(wire.field(pb, "waitingFor"))
+            if !waiting.is_empty() {
+                let names = waiting_for(a.watch, waiting)
+                a.watch.waiting_summary = if names.is_empty() { "Starting for everyone…" } else { "Waiting for ${std.text.join(names, ", ")}…" }
+            } else {
+                a.watch.waiting_summary = ""
+            }
+            let item_id = wire.text(pb, "itemId")
+            let pos = client.real(pb, "positionSeconds")
+            let paused = wire.flag(pb, "paused") || !waiting.is_empty()
+            if !item_id.is_empty() {
+                if a.player.id != item_id {
+                    if !a.player.id.is_empty() { stop_playback(mut a) }
+                    start_playback(mut a, item_id, pb, pos, paused)
+                } else {
+                    if !waiting.is_empty() && a.player.ready {
+                        let rev = wire.integer(a.watch.active_json, "revision")
+                        watch_send(mut a, "{\"type\":\"ready\",\"revision\":$rev}")
+                    }
+                    // Synchronize pause & drift on already-playing title
+                    if a.player.paused != paused {
+                        a.player.paused = paused
+                        if a.desktop {
+                            a.emit(cmd_desktop_player("pause", "{\"session\":${wire.quote(a.player.session_id)},\"paused\":$paused}"))
+                        } else {
+                            a.emit(cmd_web_media("pause", if paused { "true" } else { "false" }))
+                        }
+                    }
+                    let drift = pos - a.player.position
+                    a.watch.drift_ms = (drift * 1000.0).round().to_i64()
+                    if drift > 1.2 || drift < -1.2 {
+                        a.watch.catchup_seeks += 1u32
+                        a.player.position = pos
+                        if a.desktop {
+                            a.emit(cmd_desktop_player("seek", "{\"session\":${wire.quote(a.player.session_id)},\"seconds\":$pos}"))
+                        } else {
+                            a.emit(cmd_web_media("seek", "$pos"))
+                        }
+                    }
+                }
+            }
+        }
+        "reply" => {
+            let err_msg = wire.text(payload, "error")
+            if err_msg.is_empty() && wire.field(payload, "ok") == "false" {
+                err_msg = wire.text(payload, "message")
+            }
+            if !err_msg.is_empty() {
+                a.watch.error = err_msg
+                if !in_watch_group(a) { a.watch.group_password = "" }
+                if a.watch.rejoining {
+                    let delay = wire.integer(payload, "retryAfterMs")
+                    if delay > 0 && delay < 3600000 {
+                        a.emit(cmd_timer(TIMER_WATCH_REJOIN, delay.to_u64()))
+                        a.watch.error = "Group is busy. Rejoining shortly…"
+                    } else {
+                        a.watch.rejoining = false
+                        a.watch.active_json = ""
+                        a.watch.group_password = ""
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}

@@ -15,6 +15,14 @@ pub fn download_revision(body: str) -> DownloadRevision fails { Error } {
     DownloadRevision {downloadId,revision}
 }
 
+@derive(std.Json)
+pub struct DownloadCheck {
+    downloadId: str
+    status: str
+    completed: Option<bool> = .None
+    expiresAtMs: Option<i64> = .None
+}
+
 @derive(std.Json, Copy)
 pub struct StorageUsage {
     downloadBytes: i64 = 0

@@ -8,7 +8,6 @@ priv fn helper(root:str) needs { std.sys.Env,std.sys.Process,std.sys.Fs } fails 
 
 priv fn windows_files(root:str, deps:str) -> str needs { std.sys.Env,Hash,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
     let mpv = wire.field(deps,"mpv")
-    let electron = wire.field(deps,"electron")
     let tag = wire.text(mpv,"release")
     let version = (wire.text(mpv,"source").rsplit_once("/") ?? { fail wire.bad("Missing player version.") }).after
     let base = "${wire.text(mpv,"repository")}/releases/download/$tag"
@@ -18,10 +17,8 @@ priv fn windows_files(root:str, deps:str) -> str needs { std.sys.Env,Hash,std.sy
     defer { host.remove_temp(folder) ?? () }
     checked_archive("$base/mpv-dev-$suffix","out/dev.7z",wire.text(mpv,"devArchiveSha256"))?
     checked_archive("$base/mpv-$suffix","out/mpv.7z",wire.text(mpv,"exeArchiveSha256"))?
-    checked_archive(wire.text(electron,"archive"),"out/electron.zip",wire.text(electron,"sha256"))?
-    for file in ["dev","mpv","electron"] {
-        let type = if file == "electron" { "zip" } else { "7z" }
-        host.run(["7z","x","-y","-bso0","out/$file.$type","-o$folder/$file"])?
+    for file in ["dev","mpv"] {
+        host.run(["7z","x","-y","-bso0","out/$file.7z","-o$folder/$file"])?
     }
     let headers = wire.field(mpv,"headers")
     for h in ["client.h","render.h"] {
@@ -29,8 +26,6 @@ priv fn windows_files(root:str, deps:str) -> str needs { std.sys.Env,Hash,std.sy
     }
     host.copy_file("$folder/dev/libmpv-2.dll","$root/libmpv-2.dll")?
     for file in ["mpv.exe","d3dcompiler_43.dll"] { host.copy_file("$folder/mpv/$file","$root/$file")? }
-    for file in ["vulkan-1.dll","d3dcompiler_47.dll"] { host.copy_file("$folder/electron/$file","$root/$file")? }
-    for file in ["LICENSE","LICENSES.chromium.html"] { host.copy_file("$folder/electron/$file","$root/licenses/electron-$file")? }
     host.copy_file("$SOURCE/dependencies.json","$root/dependencies.json")?
     helper(root)?
     "$tag-git-$version-client-api-${wire.text(mpv,"clientApi")}"

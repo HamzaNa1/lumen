@@ -1,240 +1,1228 @@
 namespace app
 
-priv fn detail_route(a: App) -> bool { wire.one_of(a.section,["item","episode","show","season"]) && wire.uuid(a.library) }
+pub fn detail_route(a: App) -> bool {
+    wire.one_of(a.section, ["item", "show", "season", "episode"]) && !a.library.is_empty()
+}
 
-priv fn details_for(a: App, id: str) -> str { a.data("detail:$id") }
-
-priv fn item_for(a: App, id: str) -> str { wire.field(details_for(a,id),"item") }
-
-priv fn prepare_details(mut a: App) needs { js.Host } {
+pub fn prepare_details(mut a: App) {
     if !detail_route(a) { return }
     let id = a.library.clone()
-    load(mut a,"detail:$id","/items/$id")
-    if a.cache.status("detail:$id") == 403 { return }
-    if a.section == "show" || a.section == "season" { load(mut a,"children:$id","/items/$id/children?limit=100") }
-    if a.section == "show" { load(mut a,"next:$id","/items/$id/next-up") }
-    let current = item_for(a,id)
-    let parent = wire.text(current,"parentId")
-    if wire.uuid(parent) {
-        load(mut a,"detail:$parent","/items/$parent")
-        let grand = wire.text(item_for(a,parent),"parentId")
-        if wire.uuid(grand) { load(mut a,"detail:$grand","/items/$grand") }
+    a.load_get("item:$id", "/items/$id")
+    if a.section == "show" || a.section == "season" {
+        a.load_get("children:$id", "/items/$id/children?limit=100")
+    }
+    if a.section == "show" {
+        a.load_get("nextup:$id", "/items/$id/next-up")
     }
 }
 
-priv fn child_items(a: App, id: str) -> str { wire.field(a.data("children:$id"),"items") }
-
-priv fn first_to_play(a: App, id: str, kind: str) -> str {
-    if kind == "show" { return wire.field(a.data("next:$id"),"item") }
-    if kind == "season" {
-        let first = ""
-        for child in wire.elements(child_items(a,id)) {
-            if wire.text(child,"kind") != "episode" { continue }
-            if first.is_empty() { first = child.clone() }
-            if !wire.flag(child,"completed") { return child.clone() }
-        }
-        if wire.text(a.data("children:$id"),"nextCursor").is_empty() { return first }
-        return ""
+priv fn parse_metadata_list(item: str, json_str_key: str, array_key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw_str = wire.text(item, json_str_key)
+    let raw = if !raw_str.is_empty() { raw_str } else { wire.field(item, array_key) }
+    for el in wire.elements(raw) {
+        let clean = (el.strip_prefix("\"") ?? el.clone()).strip_suffix("\"") ?? el.clone()
+        if !clean.is_empty() { out.push(clean) }
     }
-    item_for(a,id)
+    out
 }
 
-priv fn unavailable(data: str) -> bool {
-    let list = wire.elements(wire.field(data,"sources"))
-    for source in list {
-        if wire.field(source,"available") != "false" { return false }
+priv fn format_long_date(iso: str) -> str {
+    let trimmed = iso.trim()
+    let date_part = match try trimmed.split_once("T") {
+        .Ok(p) => p.before
+        .Err(_) => trimmed.clone()
     }
-    !list.is_empty()
+    let parts = date_part.split("-")
+    if parts.len() != 3 { return trimmed }
+    let y = std.num.parse_i64(parts[0]) ?? 0
+    let m = std.num.parse_i64(parts[1]) ?? 0
+    let d = std.num.parse_i64(parts[2]) ?? 0
+    if y <= 0 || m < 1 || m > 12 || d < 1 || d > 31 { return trimmed }
+    let months: [str; 12] = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    ]
+    "${months[(m - 1).to_u64()]} $d, $y"
 }
 
-priv fn item_menu(a: App, item: str, data: str) -> str {
-    let id = wire.text(item,"id")
-    let kind = wire.text(item,"kind")
-    let restore = wire.flag(wire.field(data,"watchState"),"hiddenFromContinueWatching") && a.has("continueWatchingVisibility")
-    let edit = a.admin() && (kind == "movie" || kind == "show")
-    if !edit && !restore { return "" }
-    let label = h("More options for ${wire.text(item,"title")}")
-    let open = a.menu == "item"
-    let items = ""
-    if open {
-        if restore { items.push(menu_item(.RotateCcw,"Restore to Continue watching","restore",id)) }
-        if edit { items.push(menu_item(.Settings2,if kind == "show" { "Show settings" } else { "Movie settings" },"item-settings",id)) }
-        items = "<div class='menu-positioner item-position'><div role='menu' class='menu-popup'>$items</div></div>"
+pub fn episode_card_subtitle(ep: str) -> str {
+    let code = episode_code(ep)
+    let res = client.real(ep, "resumePositionSeconds")
+    if res <= 0.0 { res = client.real(wire.field(ep, "watchState"), "positionSeconds") }
+    let tail = if res > 0.0 {
+        "Resume at ${client.clock(res.to_i64())}"
+    } else {
+        let dur_s = client.real(ep, "durationSeconds")
+        if dur_s <= 0.0 { dur_s = client.real(ep, "durationMs") / 1000.0 }
+        format_runtime_secs(dur_s)
     }
-    """
-    <div class="item-menu">
-        <button class="button button-lg details-icon-button" type="button" aria-label="$label" title="$label" aria-haspopup="menu" aria-expanded="$open"
-            ${action("item-menu",id)}>${icon(.Ellipsis,17)}</button>$items
-    </div>
-    """
+    if !code.is_empty() && !tail.is_empty() { "$code · $tail" }
+    else if !code.is_empty() { code }
+    else { tail }
 }
 
-priv fn detail_actions(a: App, item: str, data: str) -> str {
-    let id = wire.text(item,"id")
-    let kind = wire.text(item,"kind")
-    let actions = ""
-    let play = if kind == "show" || kind == "season" { first_to_play(a,id,kind) } else { item.clone() }
-    let asset = wire.text(play,"id")
-    if wire.uuid(asset) && wire.one_of(wire.text(play,"kind"),["movie","track","episode"]) {
-        if unavailable(data) {
-            let error = if a.issue("detail:$id").is_empty() { "This media is unavailable on the server. Try again later or ask an administrator to check the library folder." }
-                else { "Couldn’t check media availability. Try again." }
-            actions.push("<span class='media-unavailable' role='status'>$error</span>${button("Check again","detail-retry",Button {id,style:"primary button-lg"})}")
+priv fn find_download_entry(a: App, item_id: str) -> str {
+    if !a.desktop || item_id.is_empty() || a.downloads_json.is_empty() { return "" }
+    for e in wire.elements(wire.field(a.downloads_json, "downloads")) {
+        let cid = wire.text(e, "connectionId")
+        if cid.is_empty() || cid != a.session { continue }
+        if wire.text(e, "itemId") == item_id { return e.clone() }
+    }
+    ""
+}
+
+priv fn count_season_episodes(children: Vec<str>) -> i64 {
+    let total: i64 = 0
+    for ep in children {
+        let s = wire.integer(ep, "indexNumber")
+        let e = wire.integer(ep, "indexNumberEnd")
+        if s > 0 && e > s { total += (e - s + 1) } else { total += 1 }
+    }
+    total
+}
+
+priv fn first_playable_episode(children: Vec<str>) -> str {
+    for ep in children {
+        let ws = wire.field(ep, "watchState")
+        if !wire.flag(ws, "completed") { return ep.clone() }
+    }
+    if !children.is_empty() { return children[0].clone() }
+    ""
+}
+
+priv struct WrapRow {
+    available: f32
+    gap: f32
+    used: f32 = 0.0
+    index: u64 = 0
+}
+
+priv fn WrapRow.place(mut flow: WrapRow, mut v: ui.View<Msg>, move row: ui.Group, width: f32) -> ui.Group {
+    if flow.used > 0.0 && flow.used + flow.gap + width > flow.available {
+        v.end(move row)
+        flow.index += 1
+        flow.used = width
+        return v.open_row_ix(flow.index, ui.Box { gap: flow.gap, align: .Center })
+    }
+    if flow.used > 0.0 { flow.used += flow.gap }
+    flow.used += width
+    move row
+}
+
+priv fn WrapRow.button(mut flow: WrapRow, mut v: ui.View<Msg>, move row: ui.Group, label: str) -> ui.Group {
+    let width = v.measure_text(label, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)) + 58.0
+    flow.place(mut v, move row, width)
+}
+
+priv fn detail_heading(mut v: ui.View<Msg>, stacked: bool) -> ui.Group {
+    if stacked { v.open_col("hero_row", ui.Box { w: .Fill, gap: 18.0, align: .Start }) }
+    else { v.open_row("hero_row", ui.Box { gap: 28.0, align: .End }) }
+}
+
+priv fn draw_description(a: App, mut v: ui.View<Msg>, item: str, overview: str, width: f32, meta_st: ui.StyleId) {
+    let facts: Vec<(str, str)> = []
+    let released = format_long_date(wire.text(item, "releaseDate"))
+    let studios = parse_metadata_list(item, "studiosJson", "studios")
+    let tags = parse_metadata_list(item, "tagsJson", "tags")
+    if !released.is_empty() { facts.push(("Released", released)) }
+    if !studios.is_empty() { facts.push((if studios.len() == 1 { "Studio" } else { "Studios" }, std.text.join(studios, ", "))) }
+    if !tags.is_empty() { facts.push(("Tags", std.text.join(tags, ", "))) }
+
+    let stacked = v.width() <= 1180.0
+    let group = if stacked { v.open_col("info_sec", ui.Box { gap: 18.0 }) }
+        else { v.open_row("info_sec", ui.Box { gap: 32.0, align: .Start }) }
+    let empty = overview.is_empty()
+    let max_w = if empty { 535.5 } else { 576.6 }
+    let available = if stacked || facts.is_empty() { width } else { width - 252.0 }
+    let w = if available < max_w { available } else { max_w }
+    let text = if !empty { overview.clone() } else if a.admin() && !wire.flag(item, "metadataProviderConfigured") {
+        "No description yet. Add a TMDb API key under Administration → Libraries to fetch descriptions and artwork."
+    } else { "No description available." }
+    let size = if empty { 13.0 } else { 14.0 }
+    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+    let st = v.style(ui.Style { font, color: .Some(if empty { col_faint() } else { col_overview() }) })
+    v.col("ov_col", ui.Box { w: .Fixed { pt: w } }, |mut v| {
+        wrapped_text(mut v, "overview", text, font, w, size * 1.6, st, a.desktop)
+    })
+    if !facts.is_empty() {
+        let count = if stacked && width >= 160.0 { ((width + 12.0) / 172.0).to_u64() } else { 1u64 }
+        let tracks: Vec<ui.GridTrack> = []
+        for _ in 0..count { tracks.push(.Fr { n: 1.0 }) }
+        let key_st = st_faint_reg(mut v)
+        let fact_w = if stacked { (width + 12.0) / count.to_f32() - 12.0 } else { 220.0 }
+        v.grid("facts", ui.Box { w: if stacked { .Fill } else { .Fixed { pt: 220.0 } }, gap: 12.0 }, tracks.view_of(), |mut v| {
+            for i in 0..facts.len() {
+                let (name, value) = facts[i]
+                v.col_at("fact", i, ui.Box { gap: 2.0 }, |mut v| {
+                    v.text_box("label", name, .Fill, .Fixed { pt: 17.4 }, key_st)
+                    wrapped_text(mut v, "value", value, ui.Font.sized(13.0, ui.FACE_REGULAR), fact_w, 18.85, meta_st, a.desktop)
+                })
+            }
+        })
+    }
+    v.end(move group)
+}
+
+pub fn draw_details(a: App, mut v: ui.View<Msg>) {
+    let id = a.library.clone()
+    let item = a.data("item:$id")
+    let vp_w = v.width()
+    let gutter = page_gutter(vp_w)
+    let content_w = workspace_avail_w(a, vp_w)
+    let landscape = a.section == "episode"
+    let stacked = content_w < (if landscape { 720.0 } else { 600.0 })
+    let art_w: f32 = if landscape {
+        if content_w < 320.0 { content_w } else { 320.0 }
+    } else if stacked { 148.0 } else { 184.0 }
+    let art_h = art_w * (if landscape { 0.5625 } else { 1.5 })
+    let raw_hh = vp_w * 0.24
+    let hero_h: f32 = if raw_hh < 220.0 { 220.0 } else if raw_hh > 340.0 { 340.0 } else { raw_hh }
+    let body_top: f32 = if stacked { 72.0 } else { hero_h - (if landscape { 110.0 } else { 140.0 }) }
+    let m_st = st_muted(mut v)
+
+    if item.is_empty() {
+        if a.waiting("load", "item:$id") {
+            let hero_st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: col_panel(), to: col_bg(), vertical: true }) })
+            let sk_poster_st = v.style(ui.Style { bg: .Some(col_skeleton()), radius: 10.0 })
+            let sk_bar_st = v.style(ui.Style { bg: .Some(col_skeleton()), radius: 6.0 })
+            let avail_t = if stacked { content_w } else { content_w - art_w - 28.0 }
+            let t_w = if avail_t * 0.7 < 360.0 { avail_t * 0.7 } else { 360.0 }
+            let m_w = if avail_t * 0.45 < 220.0 { avail_t * 0.45 } else { 220.0 }
+            v.stack("det_loading", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                v.rect("hero_sk", ui.Box { style: hero_st, w: .Fill, h: .Fixed { pt: hero_h } })
+                v.col("body_sk", ui.Box { pad: ui.Insets { top: body_top, left: gutter, right: gutter, bottom: 0.0, specified: true } }, |mut v| {
+                    let heading = detail_heading(mut v, stacked)
+                    v.rect("poster_sk", ui.Box { style: sk_poster_st, w: .Fixed { pt: art_w }, h: .Fixed { pt: art_h } })
+                    v.col("info_sk", ui.Box { w: .Fill, gap: 12.0 }, |mut v| {
+                        v.rect("t_sk", ui.Box { style: sk_bar_st, w: .Fixed { pt: t_w }, h: .Fixed { pt: 30.0 } })
+                        v.rect("m_sk", ui.Box { style: sk_bar_st, w: .Fixed { pt: m_w }, h: .Fixed { pt: 14.0 } })
+                    })
+                    v.end(move heading)
+                })
+            })
         } else {
-            let resume = client.real(play,"resumePositionSeconds").to_i64()
-            let label = if resume <= 0 { "Play" } else if wire.text(play,"kind") == "episode" { "Resume ${client.episode_numbers(play,false)}" } else { "Resume from ${client.clock(resume)}" }
-            actions.push("<button class='button button-primary button-lg' ${action("play",asset)}>${icon(.Play,16)}${h(label)}</button>")
+            v.col("det_empty", ui.Box { pad: ui.Insets.xy(gutter, 26.0), gap: 16.0 }, |mut v| {
+                status_state(mut v, "missing", "Couldn’t load this title",
+                    "It may have been removed, or the server may be unreachable.",
+                    "Try again", a.waiting("load", "item:$id"), Msg.Action { name: "refresh-item", id: id.clone() })
+            })
         }
+        return
     }
-    if wire.one_of(kind,["movie","episode","season"]) { actions.push(watched(a,item,false)) }
-    let download = detail_download(a,item)
-    if !download.is_empty() { actions.push("<span data-device-only>$download</span>") }
-    actions.push(item_menu(a,item,data))
-    actions
-}
 
-priv fn detail_meta(item: str, children: str, more: bool) -> str {
-    let kind = wire.text(item,"kind")
-    let parts: Vec<str> = []
-    if kind == "episode" { parts.push(client.episode_numbers(item,false)) }
-    parts.push(client.year(item))
-    if kind != "movie" && kind != "episode" && kind != "season" { parts.push(client.kind(kind)) }
-    if kind == "show" || kind == "season" {
-        let n = 0i64
-        for child in wire.elements(children) {
-            if kind == "show" && wire.text(child,"kind") == "season" { n += 1 }
-            else if kind == "season" {
-                let v = wire.integer(child,"indexNumber")
-                let end = wire.integer(child,"indexNumberEnd")
-                n += if end > v && end <= 100000 && v >= 0 { end-v+1 } else { 1 }
+    let title = wire.text(item, "title")
+    let kind = wire.text(item, "kind")
+    let overview = wire.text(item, "overview")
+    let year = wire.integer(item, "year")
+    let dur_s = client.real(item, "durationSeconds")
+    if dur_s <= 0.0 { dur_s = client.real(item, "durationMs") / 1000.0 }
+    if dur_s <= 0.0 {
+        let rm = wire.integer(item, "runtimeMinutes")
+        if rm > 0 { dur_s = (rm * 60).to_f64() }
+    }
+    let runtime_txt = format_runtime_secs(dur_s)
+    let content_rating = wire.text(item, "contentRating")
+    let score = client.real(item, "communityRating")
+    if score <= 0.0 { score = client.real(item, "rating") }
+    let srcs = wire.elements(wire.field(item, "sources"))
+    let has_avail_src = srcs.is_empty()
+    for src in srcs {
+        if wire.flag(src, "available") { has_avail_src = true; break }
+    }
+    let dl_entry = find_download_entry(a, id)
+    let dl_status = wire.text(dl_entry, "status")
+    let downloaded_ok = dl_status == "completed"
+    let unavailable = (wire.text(item, "availability") == "unavailable" || !has_avail_src) && !downloaded_ok
+    let ws = wire.field(item, "watchState")
+    let pos = client.real(item, "resumePositionSeconds")
+    if pos <= 0.0 { pos = client.real(ws, "positionSeconds") }
+    let watched = wire.flag(ws, "completed") || wire.flag(item, "completed")
+    let hidden_cw = wire.flag(ws, "hiddenFromContinueWatching") || wire.flag(item, "hiddenFromContinueWatching")
+    let playable = kind == "movie" || kind == "episode" || kind == "track"
+    let poster_url = detail_poster_url(a, item, 640)
+    let poster_img = a.images.lookup(poster_url)
+
+    // Resolve parent show / season for breadcrumbs and backdrop fallback
+    let pl = wire.field(item, "placement")
+    let parent_id = wire.text(item, "parentId")
+    let parent_item = if !parent_id.is_empty() { a.data("item:$parent_id") } else { "" }
+    let show_id = ""
+    let show_title = ""
+    let season_id = ""
+    let season_title = ""
+    if kind == "season" {
+        show_id = parent_id.clone()
+        show_title = wire.text(parent_item, "title")
+    } else if kind == "episode" {
+        show_id = wire.text(wire.field(pl, "show"), "id")
+        show_title = wire.text(wire.field(pl, "show"), "title")
+        season_id = wire.text(wire.field(pl, "season"), "id")
+        season_title = wire.text(wire.field(pl, "season"), "title")
+        if season_id.is_empty() && !parent_id.is_empty() && wire.text(parent_item, "kind") == "season" {
+            season_id = parent_id.clone()
+            season_title = wire.text(parent_item, "title")
+        }
+        if show_id.is_empty() {
+            if !parent_item.is_empty() && wire.text(parent_item, "kind") == "show" {
+                show_id = parent_id.clone()
+                show_title = wire.text(parent_item, "title")
+            } else if !parent_item.is_empty() {
+                let gp_id = wire.text(parent_item, "parentId")
+                if !gp_id.is_empty() {
+                    show_id = gp_id.clone()
+                    show_title = wire.text(a.data("item:$gp_id"), "title")
+                }
             }
         }
-        if n > 0 { parts.push(client.count(n,if kind == "show" { "season" } else { "episode" },more)) }
+        if show_title.is_empty() { show_title = episode_show_title(item) }
+        if season_title.is_empty() && !season_id.is_empty() {
+            let sn = wire.integer(item, "seasonNumber")
+            if sn > 0 { season_title = "Season $sn" }
+        }
     }
-    parts.push(client.runtime(wire.integer(item,"durationSeconds")))
-    let html = ""
-    for part in parts { if !part.is_empty() { html.push("<span class='details-meta-part'>${h(part)}</span>") } }
-    let rating = wire.text(item,"contentRating")
-    if !rating.is_empty() { html.push("<span class='rating-badge'>${h(rating)}</span>") }
-    let score = client.rating(item)
-    if !score.is_empty() { html.push("<span class='details-score'>${icon(.Star,13)}${h(score)}</span>") }
-    let genres = ""
-    for genre in std.json.decode<Vec<str>>(wire.text(item,"genresJson")) ?? [] { genres.push("<li>${h(genre)}</li>") }
-    if !genres.is_empty() { genres = "<ul class='details-genres' data-key='genres' aria-label='Genres'>$genres</ul>" }
-    "<div class='details-meta' data-key='meta'>$html</div>$genres"
+    let show_item = if !show_id.is_empty() { a.data("item:$show_id") } else { "" }
+
+    // Backdrop resolution: own backdrop -> parent show backdrop -> own poster (dimmed)
+    let own_bd_id = wire.text(item, "backdropId")
+    let show_bd_id = if !show_item.is_empty() { wire.text(show_item, "backdropId") } else { "" }
+    let bd_url = if !own_bd_id.is_empty() {
+        a.artwork_url(own_bd_id, 1920, wire.text(item, "backdropRevision"))
+    } else if !show_bd_id.is_empty() {
+        a.artwork_url(show_bd_id, 1920, wire.text(show_item, "backdropRevision"))
+    } else { "" }
+    let using_poster_bd = bd_url.is_empty()
+    let backdrop_img = if using_poster_bd {
+        a.images.fitted(detail_poster_url(a, item, 320), .SoftBackdrop)
+    } else { a.images.fitted(bd_url, .Backdrop) }
+
+    let next_up = a.data("nextup:$id")
+    let children_payload = a.data("children:$id")
+    let children = wire.elements(wire.field(children_payload, "items"))
+    let children_next = wire.text(children_payload, "nextCursor")
+    let children_err = a.issue("children:$id")
+    let children_busy = a.waiting("load", "children:$id")
+
+    let seasons_list: Vec<str> = []
+    let loose_eps: Vec<str> = []
+    if kind == "show" {
+        for ch in children {
+            if wire.text(ch, "kind") == "season" { seasons_list.push(ch.clone()) }
+            else { loose_eps.push(ch.clone()) }
+        }
+    }
+
+    let title_size = if content_w < 400.0 { 26.0 } else { 30.0 }
+    let h1_st = st_heading(mut v, title_size)
+    let h2_st = st_heading(mut v, 16.0)
+    let meta_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
+    let body_st = st_body(mut v)
+
+    v.col("details", ui.Box { gap: 0.0 }, |mut v| {
+        let hero_bg = v.style(ui.Style { bg: .Some(col_panel()), clip_children: true })
+        let back_st = v.style(ui.Style {
+            bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.45))
+            hover_bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.65))
+            corners: .Circle
+        })
+        v.stack("hero_stack", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+            v.stack("hero_band", ui.Box { style: hero_bg, w: .Fill, h: .Fixed { pt: hero_h } }, |mut v| {
+                let bw = content_w + 2.0 * gutter
+                // Native blends in linear light. Convert the CSS overlay stops for that compositor.
+                if !backdrop_img.is_none() {
+                    let opacity: f32 = if !using_poster_bd { 1.0 } else if a.desktop { 0.34 } else { 0.6 }
+                    let bg_st = v.style(ui.Style { opacity })
+                    v.image_styled("bg_img", ui.Size { w: bw, h: hero_h }, backdrop_img, bg_st)
+                } else {
+                    let tint = v.style(ui.Style {
+                        gradient: .Some(ui.Gradient {
+                            from: col_hsl(poster_hue(title), 0.22, 0.22, 1.0)
+                            to: col_panel()
+                            vertical: true
+                        })
+                    })
+                    v.rect("tint", ui.Box { w: .Fill, h: .Fixed { pt: hero_h * 0.63 }, style: tint })
+                    let end = v.style(ui.Style {
+                        gradient: .Some(ui.Gradient { from: col_panel().with_alpha(0.0), to: col_panel(), vertical: false })
+                    })
+                    v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
+                        v.rect("right", ui.Box { w: .Fixed { pt: bw * 0.80 }, h: .Fill, style: end })
+                    })
+                }
+                let left = v.style(ui.Style {
+                    gradient: .Some(ui.Gradient {
+                        from: col_bg().with_alpha(if a.desktop { 0.82 } else { 0.6 })
+                        to: col_bg().with_alpha(0.0)
+                        vertical: false
+                    })
+                })
+                v.rect("vignette", ui.Box { w: .Fixed { pt: bw * 0.65 }, h: .Fill, style: left })
+                let veil = col_bg().with_alpha(if a.desktop { 0.29 } else { 0.15 })
+                let half = col_bg().with_alpha(if a.desktop { 0.82 } else { 0.575 })
+                let top = v.style(ui.Style { bg: .Some(veil) })
+                let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: veil, to: half, vertical: true }) })
+                let base = v.style(ui.Style { gradient: .Some(ui.Gradient { from: half, to: col_bg(), vertical: true }) })
+                v.col("fade", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                    v.rect("top", ui.Box { w: .Fill, h: .Fixed { pt: hero_h * 0.25 }, style: top })
+                    v.rect("middle", ui.Box { w: .Fill, h: .Fill, style: fade })
+                    v.rect("bottom", ui.Box { w: .Fill, h: .Fill, style: base })
+                })
+                v.row("back_wrap", ui.Box { pad: ui.Insets { left: gutter - 6.0, top: 16.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
+                    v.row("back", ui.Box { style: back_st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
+                        v.on_click(Msg.NavBack)
+                        draw_icon(mut v, "ic", "chevron-left", 18.0, col_white())
+                    })
+                })
+            })
+
+            v.col("body", ui.Box { pad: ui.Insets { top: body_top, left: gutter, right: gutter, bottom: 0.0, specified: true }, gap: 26.0 }, |mut v| {
+                let heading = detail_heading(mut v, stacked)
+                artwork_box_hero(mut v, "poster", art_w, art_h, poster_img, title, item_kind_icon(kind))
+                v.col("info", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 2.0, specified: true } }, |mut v| {
+                    // Eyebrow breadcrumb (flush inline text links)
+                    if !show_id.is_empty() && !show_title.is_empty() {
+                        let crumb_st = v.style(ui.Style {
+                            color: .Some(col_muted())
+                            hover_color: .Some(col_text())
+                            font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                        })
+                        v.row("crumb", ui.Box { min_h: 18.85, gap: 6.0, align: .Center }, |mut v| {
+                            v.row("show_l", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                                v.on_click(Msg.Nav("/show/$show_id"))
+                                v.text("t", show_title, crumb_st)
+                            })
+                            if !season_id.is_empty() && !season_title.is_empty() {
+                                draw_icon(mut v, "sep", "chevron-right", 13.0, col_faint())
+                                v.row("seas_l", ui.Box { w: .Hug, h: .Hug }, |mut v| {
+                                    v.on_click(Msg.Nav("/season/$season_id"))
+                                    v.text("t", season_title, crumb_st)
+                                })
+                            }
+                        })
+                    }
+
+                    let title_w = if stacked { content_w } else { content_w - art_w - 28.0 }
+                    wrapped_text(mut v, "title", title, ui.Font.sized(title_size, ui.FACE_BOLD), title_w, title_size * 1.15, h1_st, a.desktop)
+
+                    // Meta line + boxed rating + gold star score
+                    v.row("meta_row", ui.Box { min_h: 18.85, gap: 10.0, align: .Center }, |mut v| {
+                        let meta: Vec<str> = []
+                        if kind == "episode" {
+                            let code = episode_code(item)
+                            if !code.is_empty() { meta.push(code) }
+                            if !runtime_txt.is_empty() { meta.push(runtime_txt.clone()) }
+                            if year > 0 { meta.push("$year") }
+                        } else {
+                            if year > 0 { meta.push("$year") }
+                            if kind == "show" {
+                                meta.push("TV series")
+                                if !seasons_list.is_empty() {
+                                    meta.push("${seasons_list.len()} ${if seasons_list.len() == 1 { "season" } else { "seasons" }}")
+                                }
+                            } else if kind == "season" && !children.is_empty() {
+                                let ep_c = count_season_episodes(children)
+                                let plus = if !children_next.is_empty() { "+" } else { "" }
+                                meta.push("${ep_c}$plus ${if ep_c == 1 && children_next.is_empty() { "episode" } else { "episodes" }}")
+                            } else if wire.one_of(kind, ["album", "artist", "track"]) {
+                                let kl = match kind { "album" => "Album", "artist" => "Artist", _ => "Track" }
+                                meta.push(kl)
+                            }
+                            if !runtime_txt.is_empty() { meta.push(runtime_txt.clone()) }
+                        }
+                        if !meta.is_empty() {
+                            for i in 0..meta.len() {
+                                v.row_at("part", i, ui.Box { w: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                                    if i > 0 { v.text("dot", "·", st_faint_reg(mut v)) }
+                                    v.text("text", meta[i], meta_st)
+                                })
+                            }
+                        }
+                        if !content_rating.is_empty() {
+                            let r_wrap = v.style(ui.Style {
+                                border_w: 1.0
+                                border: .Some(ui.Color.srgb(72u8, 72u8, 76u8, 1.0))
+                                radius: 4.0
+                                pad: ui.Insets.xy(6.0, 1.0)
+                            })
+                            let r_txt = v.style(ui.Style {
+                                font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+                                color: .Some(col_muted())
+                            })
+                            v.row("cr", ui.Box { style: r_wrap, w: .Hug, h: .Fixed { pt: 19.0 }, align: .Center }, |mut v| { v.text("t", content_rating, r_txt) })
+                        }
+                        if score > 0.0 {
+                            v.row("star_row", ui.Box { w: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                                draw_icon(mut v, "star", "star", 13.0, col_star())
+                                v.text("sc", std.text.fmt_f64_fixed(score, 1), body_st)
+                            })
+                        }
+                    })
+
+                    // Genres pills (from genresJson or genres)
+                    let genres = parse_metadata_list(item, "genresJson", "genres")
+                    if !genres.is_empty() {
+                        let gp_wrap = v.style(ui.Style {
+                            bg: .Some(ui.Color.srgb(36u8, 36u8, 39u8, 1.0))
+                            corners: .Capsule
+                            pad: ui.Insets.xy(10.0, 3.0)
+                        })
+                        let gp_txt = v.style(ui.Style {
+                            font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                            color: .Some(col_muted())
+                        })
+                        v.col("genres", ui.Box { gap: 6.0 }, |mut v| {
+                            let flow = WrapRow { available: title_w, gap: 6.0 }
+                            let row = v.open_row_ix(0, ui.Box { gap: flow.gap })
+                            for i in 0..genres.len() {
+                                let w = v.measure_text(genres[i], ui.Font.sized(12.0, ui.FACE_REGULAR)) + 20.0
+                                row = flow.place(mut v, move row, w)
+                                v.row_at("g", i, ui.Box { style: gp_wrap, w: .Hug, h: .Fixed { pt: 23.4 }, align: .Center }, |mut v| {
+                                    v.text("t", genres[i], gp_txt)
+                                })
+                            }
+                            v.end(move row)
+                        })
+                    }
+
+                    // Unavailable notice above actions when applicable
+                    if playable && unavailable {
+                        let un_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_warn_text()) })
+                        v.text("unavail_msg", "This media is currently unavailable. Check that the drive is connected.", un_st)
+                    }
+
+                    v.col("actions", ui.Box { gap: 10.0, pad: ui.Insets { top: 6.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
+                        let flow = WrapRow { available: title_w, gap: if content_w < 400.0 { 6.0 } else { 10.0 } }
+                        let row = v.open_row_ix(0, ui.Box { gap: flow.gap, align: .Center })
+                        if playable {
+                            if unavailable {
+                                row = flow.button(mut v, move row, "Check again")
+                                btn_primary_lg(mut v, "recheck", "Check again", a.waiting("load", "item:$id"), Msg.Action { name: "refresh-item", id: id.clone() })
+                                v.describe(0u8, "detail-play")
+                            } else {
+                                let play_label = if pos > 0.0 && !watched {
+                                    let ep_c = if kind == "episode" { episode_code(item) } else { "" }
+                                    if content_w < 400.0 { "Resume" } else if !ep_c.is_empty() { "Resume $ep_c" } else { "Resume from ${client.clock(pos.to_i64())}" }
+                                } else { "Play" }
+                                row = flow.button(mut v, move row, play_label)
+                                btn_primary_lg_icon(mut v, "play", "play", play_label, false, Msg.Action { name: "play-item", id: id.clone() })
+                                v.describe(0u8, "detail-play")
+                            }
+                        } else if kind == "show" {
+                            let nu_raw = wire.field(next_up, "item")
+                            let nu = if !nu_raw.is_empty() && nu_raw != "null" { nu_raw } else { next_up.clone() }
+                            let nid = wire.text(nu, "id")
+                            if !nid.is_empty() {
+                                let code = episode_code(nu)
+                                let npos = client.real(nu, "resumePositionSeconds")
+                                if npos <= 0.0 { npos = client.real(wire.field(nu, "watchState"), "positionSeconds") }
+                                let lbl = if !code.is_empty() && npos > 0.0 { "Resume $code" } else { "Play" }
+                                row = flow.button(mut v, move row, lbl)
+                                btn_primary_lg_icon(mut v, "play_show", "play", lbl, false, Msg.Action { name: "play-card", id: nid })
+                                v.describe(0u8, "detail-play")
+                            }
+                        } else if kind == "season" {
+                            let target = first_playable_episode(children)
+                            let tid = wire.text(target, "id")
+                            if !tid.is_empty() {
+                                let code = episode_code(target)
+                                let tpos = client.real(target, "resumePositionSeconds")
+                                if tpos <= 0.0 { tpos = client.real(wire.field(target, "watchState"), "positionSeconds") }
+                                let lbl = if !code.is_empty() && tpos > 0.0 { "Resume $code" } else { "Play" }
+                                row = flow.button(mut v, move row, lbl)
+                                btn_primary_lg_icon(mut v, "play_season", "play", lbl, false, Msg.Action { name: "play-card", id: tid })
+                                v.describe(0u8, "detail-play")
+                            }
+                        }
+
+                        if kind == "movie" || kind == "episode" || kind == "season" {
+                            let ws_busy = a.waiting("watch-state", "$id:1") || a.waiting("watch-state", "$id:0")
+                            let label = if ws_busy { "Saving…" } else if watched { "Watched" } else if content_w < 360.0 { "Mark watched" } else { "Mark as watched" }
+                            row = flow.button(mut v, move row, label)
+                            btn_secondary_lg_icon(mut v, "watched", if watched { "circle-check" } else { "check" },
+                                label, watched, ws_busy,
+                                Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
+                        }
+
+                        let can_dl = a.desktop && !a.offline && wire.flag(a.user, "canDownload")
+                        if can_dl && (kind == "movie" || kind == "episode") && (!unavailable || !dl_entry.is_empty()) {
+                            if dl_status == "preparing" {
+                                row = flow.button(mut v, move row, "Preparing…")
+                                btn_secondary_lg_icon(mut v, "dl_pending", "loader-circle", "Preparing…", false, true, Msg.Noop)
+                            } else if dl_entry.is_empty() {
+                                row = flow.button(mut v, move row, "Download")
+                                btn_secondary_lg_icon(mut v, "dl", "downloads", "Download", false, false,
+                                    Msg.Action { name: "download-item", id: id.clone() })
+                            } else {
+                                let did = wire.text(dl_entry, "id")
+                                let dgot = wire.integer(dl_entry, "downloadedBytes")
+                                let dsz = wire.integer(dl_entry, "sizeBytes")
+                                let dpct = if dsz > 0 { (dgot * 100) / dsz } else { 0 }
+                                let dl_lbl = match dl_status {
+                                    "completed" => "Downloaded",
+                                    "downloading" => "Downloading ${dpct}%",
+                                    "paused" => "Paused at ${dpct}%",
+                                    "waiting" => "Waiting",
+                                    "failed" => "Download failed",
+                                    _ => "Queued"
+                                }
+                                let dl_ic = match dl_status {
+                                    "completed" => "circle-check",
+                                    "failed" => "alert",
+                                    "downloading" => "loader-circle",
+                                    _ => "downloads"
+                                }
+                                row = flow.button(mut v, move row, dl_lbl)
+                                v.stack("dl_item_anchor", ui.Box { w: .Hug, h: .Fixed { pt: 38.0 } }, |mut v| {
+                                    btn_secondary_lg_icon(mut v, "dl_st", dl_ic, dl_lbl, dl_status == "completed", false,
+                                        Msg.OpenMenu { name: "dl-item", id: did.clone() })
+                                    if a.menu == "dl-item" && a.menu_id == did {
+                                        draw_download_actions(mut v, dl_entry, true)
+                                    }
+                                })
+                            }
+                        }
+                        if can_dl && kind == "season" && !children.is_empty() {
+                            let missing_n = 0u64
+                            for ch in children {
+                                let cid = wire.text(ch, "id")
+                                if find_download_entry(a, cid).is_empty() { missing_n += 1u64 }
+                            }
+                            if missing_n == 0u64 {
+                                row = flow.button(mut v, move row, "All downloaded")
+                                btn_secondary_lg_icon(mut v, "dl_all_done", "circle-check", "All downloaded", true, true, Msg.Noop)
+                            } else {
+                                row = flow.button(mut v, move row, "Download season")
+                                btn_secondary_lg_icon(mut v, "dl_season", "downloads", "Download season", false, false,
+                                    Msg.Action { name: "download-season", id: id.clone() })
+                            }
+                        }
+                        if can_dl && kind == "show" && !unavailable {
+                            let cur_rule = "0"
+                            let show_rules = wire.elements(wire.field(a.downloads_json, "shows"))
+                            if show_rules.is_empty() { show_rules = wire.elements(wire.field(a.downloads_json, "showRules")) }
+                            for r in show_rules {
+                                let rcid = wire.text(r, "connectionId")
+                                if !rcid.is_empty() && !a.session.is_empty() && rcid != a.session { continue }
+                                if wire.text(r, "showId") == id {
+                                    let ep_n = wire.integer(r, "episodes")
+                                    if ep_n > 0 { cur_rule = "$ep_n" }
+                                }
+                            }
+                            let auto_lbl = match cur_rule {
+                                "1" => "Auto-download: Next episode",
+                                "3" => "Auto-download: Next 3 episodes",
+                                "5" => "Auto-download: Next 5 episodes",
+                                _ => "Auto-download"
+                            }
+                            row = flow.button(mut v, move row, auto_lbl)
+                            v.stack("auto_anchor", ui.Box { w: .Hug, h: .Fixed { pt: 38.0 } }, |mut v| {
+                                btn_secondary_lg_icon(mut v, "auto_dl", "downloads", auto_lbl, false, false, Msg.OpenMenu { name: "dl-auto", id: id.clone() })
+                                if a.menu == "dl-auto" && a.menu_id == id {
+                                    let labels: [str; 4] = ["Off", "Next episode", "Next 3 episodes", "Next 5 episodes"]
+                                    let counts: [str; 4] = ["0", "1", "3", "5"]
+                                    let pop_st = v.style(ui.Style {
+                                        overlay: true
+                                        blocks_input: true
+                                        bg: .Some(col_raised())
+                                        border_w: 1.0
+                                        border: .Some(col_border_strong())
+                                        radius: 10.0
+                                        pad: ui.Insets.all(5.0)
+                                        shadow_blur: 40.0
+                                        shadow_dy: 16.0
+                                        shadow_alpha: 0.50
+                                    })
+                                    let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+                                    v.col("auto_pop_anchor", ui.Box {
+                                        w: .Fixed { pt: 200.0 }
+                                        h: .Fixed { pt: 44.0 + 138.0 }
+                                        pad: ui.Insets { top: 44.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
+                                    }, |mut v| {
+                                        v.col("auto_menu", ui.Box { style: pop_st, w: .Fill, gap: 0.0 }, |mut v| {
+                                            for i in 0..labels.len() {
+                                                v.row_ix(i, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                                                    v.on_click(Msg.Action { name: "set-show-rule", id: "$id:${counts[i]}" })
+                                                    v.text_box("t", labels[i], .Fill, .Hug, body_st)
+                                                    if cur_rule == counts[i] { draw_icon(mut v, "chk", "circle-check", 14.0, col_muted()) }
+                                                })
+                                            }
+                                        })
+                                    })
+                                }
+                            })
+                        }
+                        let has_restore = hidden_cw && a.has("continueWatchingVisibility")
+                        let has_cfg = a.admin() && !a.offline && (kind == "movie" || kind == "show")
+                        let has_item_menu = has_cfg || has_restore
+                        if has_item_menu {
+                            let more_st = v.style(ui.Style {
+                                bg: .Some(col_control_btn())
+                                hover_bg: .Some(col_control_btn_hover())
+                                border_w: 1.0
+                                border: .Some(col_border_control())
+                                radius: 8.0
+                            })
+                            row = flow.place(mut v, move row, 38.0)
+                            v.stack("more_anchor", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 } }, |mut v| {
+                                v.row("item_more", ui.Box { style: more_st, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }, |mut v| {
+                                    button_action(mut v, Msg.OpenMenu { name: "item-more", id: id.clone() })
+                                    v.describe(0u8, "item-more-$id")
+                                    draw_icon(mut v, "ic", "more", 17.0, col_text())
+                                })
+                                if a.menu == "item-more" && a.menu_id == id {
+                                    let items_n = (if has_restore { 1.0 } else { 0.0 }) + (if has_cfg { 1.0 } else { 0.0 })
+                                    let pop_h = items_n * 32.0 + 10.0
+                                    let pop_st = v.style(ui.Style {
+                                        overlay: true
+                                        blocks_input: true
+                                        bg: .Some(col_raised())
+                                        border_w: 1.0
+                                        border: .Some(col_border_strong())
+                                        radius: 10.0
+                                        pad: ui.Insets.all(5.0)
+                                        shadow_blur: 40.0
+                                        shadow_dy: 16.0
+                                        shadow_alpha: 0.50
+                                    })
+                                    let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+                                    let menu_w: f32 = if has_restore { 248.0 } else { 200.0 }
+                                    let align_right = !stacked || flow.used >= menu_w
+                                    v.row("more_pop_anchor", ui.Box {
+                                        w: .Fixed { pt: 38.0 }
+                                        h: .Fixed { pt: 44.0 + pop_h }
+                                        justify: if align_right { .End } else { .Start }
+                                        pad: ui.Insets { top: 44.0 }
+                                    }, |mut v| {
+                                        v.col("more_menu", ui.Box { style: pop_st, w: .Fixed { pt: menu_w }, gap: 1.0 }, |mut v| {
+                                            if has_restore {
+                                                v.row("restore", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                                                    v.on_click(Msg.Action { name: "undo-cw", id: id.clone() })
+                                                    v.describe(0u8, "item-restore-$id")
+                                                    draw_icon(mut v, "ic", "rotate-ccw", 15.0, col_faint())
+                                                    v.text("t", "Restore to Continue watching", body_st)
+                                                })
+                                            }
+                                            if has_cfg {
+                                                v.row("cfg", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                                                    v.on_click(Msg.Action { name: "open-match", id: id.clone() })
+                                                    v.describe(0u8, "item-settings-$id")
+                                                    draw_icon(mut v, "ic", "sliders", 15.0, col_faint())
+                                                    v.text("t", if kind == "show" { "Show settings" } else { "Movie settings" }, body_st)
+                                                })
+                                            }
+                                        })
+                                    })
+                                }
+                            })
+                        }
+                        v.end(move row)
+                    })
+                })
+                v.end(move heading)
+
+                draw_description(a, mut v, item, overview, content_w, meta_st)
+
+                let section_pad = ui.Insets { top: 8.0, bottom: 0.0, left: 0.0, right: 0.0 }
+                // Next up (Show)
+                let avail_w = workspace_avail_w(a, vp_w)
+                let ep_min: f32 = 220.0
+                let ep_cols_f = if avail_w > ep_min { (avail_w + 18.0) / (ep_min + 18.0) } else { 1.0 }
+                let ep_cols = if ep_cols_f < 1.0 { 1u64 } else { ep_cols_f.to_u64() }
+                let ep_cw = (avail_w - (ep_cols - 1u64).to_f32() * 18.0) / ep_cols.to_f32()
+
+                if kind == "show" {
+                    let nu_raw = wire.field(next_up, "item")
+                    let nu_card = if !nu_raw.is_empty() && nu_raw != "null" { nu_raw } else { next_up.clone() }
+                    if a.waiting("load", "nextup:$id") && nu_card.is_empty() {
+                        v.col("next_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
+                            v.text_box("h", "Next up", .Fill, .Fixed { pt: 23.2 }, h2_st)
+                            poster_card_skeleton(mut v, "nu_sk", ep_cw, true)
+                        })
+                    } else if !nu_card.is_empty() && !wire.text(nu_card, "id").is_empty() {
+                        v.col("next_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
+                            v.text_box("h", "Next up", .Fill, .Fixed { pt: 23.2 }, h2_st)
+                            draw_media_card(a, mut v, "next_card", nu_card, ep_cw, true, false, episode_card_subtitle(nu_card), "")
+                        })
+                    }
+                }
+
+                // Children: Seasons (portrait) + loose Episodes (16:9) on Show; Episodes (16:9) on Season
+                if kind == "show" || kind == "season" {
+                    let p_min: f32 = 148.0
+                    let p_cols_f = if avail_w > p_min { (avail_w + 18.0) / (p_min + 18.0) } else { 1.0 }
+                    let p_cols = if p_cols_f < 1.0 { 1u64 } else { p_cols_f.to_u64() }
+                    let p_cw = (avail_w - (p_cols - 1u64).to_f32() * 18.0) / p_cols.to_f32()
+
+                    if !children_err.is_empty() && children.is_empty() {
+                        status_state(mut v, "ch_err", "Couldn’t load episodes",
+                            "Check your connection to the server, then try again.",
+                            "Try again", children_busy, Msg.Action { name: "retry-children", id: id.clone() })
+                    } else if children.is_empty() && children_busy {
+                        let is_ep = kind == "season"
+                        v.col("children_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
+                            v.text("h", if is_ep { "Episodes" } else { "Seasons" }, h2_st)
+                            poster_grid_skeleton(mut v, "ch_skel", 6u64, if is_ep { ep_cols } else { p_cols }, if is_ep { ep_cw } else { p_cw }, is_ep)
+                        })
+                    } else if children.is_empty() {
+                        v.col("children_empty", ui.Box { pad: section_pad, gap: 10.0 }, |mut v| {
+                            v.text("h", if kind == "show" { "Seasons" } else { "Episodes" }, h2_st)
+                            v.text("e", "No episodes have been scanned yet.", m_st)
+                        })
+                    } else {
+                        if kind == "show" && !seasons_list.is_empty() {
+                            let rows = (seasons_list.len() + p_cols - 1u64) / p_cols
+                            v.col("seasons_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
+                                v.text_box("h", "Seasons", .Fill, .Fixed { pt: 23.2 }, h2_st)
+                                v.col("s_grid", ui.Box { w: .Fill, gap: 26.0 }, |mut v| {
+                                    for r in 0..rows {
+                                        v.row_ix(r, ui.Box { w: .Fill, gap: 18.0, align: .Start }, |mut v| {
+                                            for c in 0..p_cols {
+                                                let ix = r * p_cols + c
+                                                if ix < seasons_list.len() {
+                                                    draw_media_card(a, mut v, "s_$ix", seasons_list[ix], p_cw, false, false, "", "")
+                                                }
+                                            }
+                                        })
+                                    }
+                                })
+                            })
+                        }
+                        let ep_list = if kind == "season" { children } else { loose_eps }
+                        if !ep_list.is_empty() {
+                            let rows = (ep_list.len() + ep_cols - 1u64) / ep_cols
+                            v.col("episodes_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
+                                v.text_box("h", "Episodes", .Fill, .Fixed { pt: 23.2 }, h2_st)
+                                v.col("ep_grid", ui.Box { w: .Fill, gap: 26.0 }, |mut v| {
+                                    for r in 0..rows {
+                                        v.row_ix(r, ui.Box { w: .Fill, gap: 18.0, align: .Start }, |mut v| {
+                                            for c in 0..ep_cols {
+                                                let ix = r * ep_cols + c
+                                                if ix < ep_list.len() {
+                                                    let ep = ep_list[ix]
+                                                    draw_media_card(a, mut v, "ep_$ix", ep, ep_cw, true, false, episode_card_subtitle(ep), "")
+                                                }
+                                            }
+                                        })
+                                    }
+                                })
+                            })
+                        }
+                        if !children_next.is_empty() {
+                            let mbusy = a.waiting("more-children", id)
+                            v.row("ch_more", ui.Box { justify: .Center, gap: 10.0, align: .Center }, |mut v| {
+                                if !a.more_error.is_empty() {
+                                    v.text("merr", a.more_error, m_st)
+                                    btn_ghost(mut v, "load_more_ch", "Try again", mbusy, Msg.Action { name: "load-more-children", id: "$id:$children_next" })
+                                } else if mbusy {
+                                    ui.kit.spinner(mut v, "ch_sp", 18.0, col_faint())
+                                } else {
+                                    btn_ghost(mut v, "load_more_ch", "Load more", false, Msg.Action { name: "load-more-children", id: "$id:$children_next" })
+                                }
+                            })
+                        }
+                    }
+                }
+            })
+        })
+    })
 }
 
-priv fn detail_info(a: App, item: str, data: str) -> str {
-    let text = wire.text(item,"overview")
-    let intro = if text.is_empty() {
-        let none = if a.admin() && !wire.flag(data,"metadataProviderConfigured") { "No description yet. Add a TMDb API key under Administration → Libraries to fetch descriptions and artwork." } else { "No description available." }
-        "<p class='details-overview is-empty'>$none</p>"
-    } else { "<p class='details-overview'>${h(text)}</p>" }
-    let facts = ""
-    let date = wire.text(item,"releaseDate")
-    if !date.is_empty() { facts.push("<div><dt>Released</dt><dd>${h(date)}</dd></div>") }
-    for key in ["studiosJson","tagsJson"] {
-        let values = std.json.decode<Vec<str>>(wire.text(item,key)) ?? []
-        let label = if key == "studiosJson" { "Studios" } else { "Tags" }
-        if !values.is_empty() { facts.push("<div><dt>$label</dt><dd>${h(std.text.join(values,", "))}</dd></div>") }
+pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
+    let m = a.match_state
+    let title = if m.kind == "show" { "Show settings" } else { "Movie settings" }
+    let item = a.data("item:${m.item_id}")
+    let configured = wire.flag(item, "metadataProviderConfigured")
+    if !configured {
+        let mg = open_modal_desc(a, mut v, "item_settings_dialog", title, wire.text(item, "title"), 560.0)
+        defer close_modal(mut v, move mg)
+        let msg = if m.kind == "show" {
+            "Matches and episode orders come from TMDb. Add a TMDb API key in Libraries to choose them."
+        } else {
+            "Matches come from TMDb. Add a TMDb API key in Libraries to choose them."
+        }
+        empty_state_icon(a, mut v, "no_tmdb", "key-round", "TMDb is not set up", msg, "Open Libraries", true, Msg.Nav("/admin"), true)
+        return
     }
-    if !facts.is_empty() { facts = "<dl class='details-facts'>$facts</dl>" }
-    "<div class='details-info'>$intro$facts</div>"
+
+    // Fixed-height flush dialog matching origin/main .item-settings-dialog.is-configured
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim(a.desktop)) })
+    let vp_w = v.width()
+    let vp_h = v.height()
+    let dlg_w: f32 = if vp_w > 608.0 { 560.0 } else if vp_w > 48.0 { vp_w - 48.0 } else { 320.0 }
+    let dlg_h: f32 = if vp_h > 708.0 { 660.0 } else if vp_h > 48.0 { vp_h - 48.0 } else { 420.0 }
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(col_raised())
+        border_w: 1.0
+        border: .Some(col_border_strong())
+        radius: 14.0
+        clip_children: true
+        shadow_blur: 80.0
+        shadow_dy: 24.0
+        shadow_alpha: 0.60
+    })
+    let foot_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(23u8, 23u8, 27u8, 1.0))
+        pad: ui.Insets.xy(22.0, 14.0)
+    })
+    let h_st = st_heading(mut v, 16.0)
+    let d_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
+    let b_st = st_semibold(mut v)
+    let m_st = st_muted(mut v)
+    let f_st = st_faint_reg(mut v)
+    let err_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_danger_text()) })
+    let ok_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_ok()) })
+    let refreshing = !m.scan_run_id.is_empty()
+
+    v.stack("item_settings_dialog", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.CloseDialog)
+        v.decorative()
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: dlg_w }, h: .Fixed { pt: dlg_h }, gap: 0.0 }, |mut v| {
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+                v.row("head", ui.Box { w: .Fill, align: .Start, gap: 16.0, pad: ui.Insets { left: 22.0, right: 22.0, top: 20.0, bottom: 16.0, specified: true } }, |mut v| {
+                    v.col("htxt", ui.Box { w: .Fill, gap: 4.0 }, |mut v| {
+                        v.text("title", title, h_st)
+                        v.text("desc", wire.text(item, "title"), d_st)
+                    })
+                    btn_icon(mut v, "close", "x", 28.0, false, Msg.CloseDialog)
+                })
+
+                if m.kind == "show" {
+                    let labels: [str; 2] = ["TMDb match", "Episode order"]
+                    let empty_c: [str; 0] = []
+                    let active = if m.tab == "order" { 1u64 } else { 0u64 }
+                    v.col("tabs_w", ui.Box { pad: ui.Insets { left: 22.0, right: 22.0, top: 0.0, bottom: 16.0, specified: true } }, |mut v| {
+                        lumen_segmented_counts(mut v, "match_tabs", labels, empty_c, active, true, |ix| {
+                            Msg.Action { name: "match-tab", id: if ix == 1u64 { "order" } else { "match" } }
+                        })
+                    })
+                }
+                lumen_divider(mut v, "top_sep")
+
+                if m.tab == "order" {
+                    let groups = wire.elements(wire.field(m.orders_json, "groups"))
+                    let cur_found = m.current_order.is_empty()
+                    for g in groups {
+                        if wire.text(g, "id") == m.current_order { cur_found = true; break }
+                    }
+                    v.scroll("ord_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(22.0, 16.0), gap: 14.0 }, |mut v| {
+                        v.text("intro", "Choose the order that matches your season folders. Your files and episode numbers stay the same.", m_st)
+                        if !m.orders_error.is_empty() {
+                            alert_banner(mut v, "oerr", m.orders_error)
+                            btn_secondary(mut v, "retry_ord", "Retry", m.loading, Msg.Action { name: "match-retry-orders", id: "" })
+                        } else if !m.orders_loaded {
+                            v.row("ld", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                                ui.kit.spinner(mut v, "sp", 15.0, col_faint())
+                                v.text("t", "Loading episode orders…", m_st)
+                            })
+                        } else {
+                            v.col("olist", ui.Box { gap: 8.0 }, |mut v| {
+                                let def_sel = m.selected_order.is_empty()
+                                let def_st = v.style(ui.Style {
+                                    bg: .Some(if def_sel { col_accent_soft() } else { col_control() })
+                                    hover_bg: if refreshing { .None } else { .Some(col_hover()) }
+                                    border_w: 1.0
+                                    border: .Some(if def_sel { col_accent_ring() } else { col_border() })
+                                    radius: 12.0
+                                    pad: ui.Insets.xy(12.0, 10.0)
+                                })
+                                v.row("def_row", ui.Box { style: def_st, align: .Start, gap: 10.0 }, |mut v| {
+                                    if !refreshing { v.on_click(Msg.Action { name: "pick-order", id: "" }) }
+                                    v.col("t", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+                                        v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                                            v.text("n", "Default order", b_st)
+                                            if m.current_order.is_empty() { status_pill(mut v, "cur", "Current", .Accent) }
+                                        })
+                                        v.text("d", "The season and episode numbers listed by TMDb.", m_st)
+                                    })
+                                    if def_sel { draw_icon(mut v, "chk", "check", 16.0, col_accent()) }
+                                })
+                                if !cur_found && !m.current_order.is_empty() {
+                                    let un_st = v.style(ui.Style {
+                                        bg: .Some(col_control())
+                                        border_w: 1.0
+                                        border: .Some(col_border())
+                                        radius: 12.0
+                                        pad: ui.Insets.xy(12.0, 10.0)
+                                        opacity: 0.65
+                                    })
+                                    v.row("saved_unavail", ui.Box { style: un_st, align: .Start, gap: 10.0 }, |mut v| {
+                                        v.col("t", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+                                            v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                                                v.text("n", "Saved order", b_st)
+                                                status_pill(mut v, "cur", "Current", .Accent)
+                                                status_pill(mut v, "un", "Unavailable", .Warn)
+                                            })
+                                            v.text("d", "TMDb no longer offers this order. Choose another before refreshing.", m_st)
+                                        })
+                                    })
+                                }
+                                if groups.is_empty() {
+                                    v.text("no_alt", "No alternate orders are available for this show.", f_st)
+                                }
+                                for i in 0..groups.len() {
+                                    let g = groups[i]
+                                    let gid = wire.text(g, "id")
+                                    let name = wire.text(g, "name")
+                                    let gtype = wire.text(g, "type")
+                                    let desc = wire.text(g, "description")
+                                    let sel = m.selected_order == gid
+                                    let cur = m.current_order == gid
+                                    let row_st = v.style(ui.Style {
+                                        bg: .Some(if sel { col_accent_soft() } else { col_control() })
+                                        hover_bg: if refreshing { .None } else { .Some(col_hover()) }
+                                        border_w: 1.0
+                                        border: .Some(if sel { col_accent_ring() } else { col_border() })
+                                        radius: 12.0
+                                        pad: ui.Insets.xy(12.0, 10.0)
+                                    })
+                                    v.row_ix(i, ui.Box { style: row_st, align: .Start, gap: 10.0 }, |mut v| {
+                                        if !refreshing { v.on_click(Msg.Action { name: "pick-order", id: gid.clone() }) }
+                                        v.col("t", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+                                            v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                                                v.text("n", name, b_st)
+                                                if cur { status_pill(mut v, "cur", "Current", .Accent) }
+                                            })
+                                            if !gtype.is_empty() { v.text("tp", gtype, f_st) }
+                                            if !desc.is_empty() { v.text("d", desc, m_st) }
+                                        })
+                                        if sel { draw_icon(mut v, "chk", "check", 16.0, col_accent()) }
+                                    })
+                                }
+                            })
+                        }
+                    })
+                    lumen_divider(mut v, "fdiv")
+                    v.row("acts", ui.Box { style: foot_st, gap: 10.0, align: .Center }, |mut v| {
+                        v.row("stat", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                            if !m.scan_status.is_empty() {
+                                if refreshing { ui.kit.spinner(mut v, "rsp", 14.0, col_accent()) }
+                                v.text_box("st", m.scan_status, .Fill, .Hug, if m.scan_failed { err_st } else if refreshing { m_st } else { ok_st })
+                            }
+                        })
+                        let unchanged = m.selected_order == m.current_order
+                        btn_primary(mut v, "save", if m.loading { "Saving…" } else { "Save order" },
+                            m.loading || refreshing || unchanged || !m.orders_loaded, Msg.Action { name: "save-order", id: "" })
+                    })
+                } else {
+                    let intro_tail = if m.current_tmdb_id.is_empty() { "Nothing is matched yet." } else { "Currently matched to TMDb ${m.current_tmdb_id}." }
+                    let cands = wire.elements(wire.field(m.results_json, "candidates"))
+                    let results = if !cands.is_empty() { cands } else { wire.elements(wire.field(m.results_json, "results")) }
+                    v.col("m_body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(22.0, 16.0), gap: 14.0 }, |mut v| {
+                        v.text("intro", "Details and artwork come from the TMDb title you pick. $intro_tail", m_st)
+                        v.row("q_row", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                            v.col("in", ui.Box { w: .Fill }, |mut v| {
+                                text_input_opts(mut v, "mq", "Title or TMDb ID", a.field("match_query"), "match_query",
+                                    TextInputOpts { hide_label: true, submit_form: "match", disabled: m.loading, raised: true })
+                            })
+                            btn_secondary(mut v, "go", if m.loading && !m.match_loaded { "Searching…" } else { "Search" }, m.loading, Msg.SubmitForm("match"))
+                        })
+                        alert_banner(mut v, "err", m.error)
+                        v.scroll("res_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+                            if m.loading && !m.match_loaded {
+                                v.row("ld", ui.Box { gap: 8.0, align: .Center }, |mut v| {
+                                    ui.kit.spinner(mut v, "sp", 15.0, col_faint())
+                                    v.text("t", "Searching TMDb…", m_st)
+                                })
+                            } else if m.match_loaded && results.is_empty() && m.error.is_empty() {
+                                v.text("none", "Nothing on TMDb matches “${a.field("match_query").trim()}”. Try another title, or enter the TMDb ID.", m_st)
+                            }
+                            for i in 0..results.len() {
+                                let r = results[i]
+                                let tid = wire.text(r, "tmdbId")
+                                if tid.is_empty() {
+                                    let ti = wire.integer(r, "tmdbId")
+                                    if ti > 0 { tid = "$ti" }
+                                }
+                                if tid.is_empty() { tid = "${wire.integer(r, "id")}" }
+                                let name = wire.text(r, "title")
+                                let yr = wire.integer(r, "year")
+                                let ov = wire.text(r, "overview")
+                                let sel = m.selected_id == tid
+                                let cur = m.current_tmdb_id == tid && !tid.is_empty()
+                                let row_st = v.style(ui.Style {
+                                    bg: .Some(if sel { col_accent_soft() } else { col_control() })
+                                    hover_bg: if refreshing { .None } else { .Some(col_hover()) }
+                                    border_w: 1.0
+                                    border: .Some(if sel { col_accent_ring() } else { col_border() })
+                                    radius: 12.0
+                                    pad: ui.Insets.xy(12.0, 10.0)
+                                })
+                                let thumb_st = v.style(ui.Style { bg: .Some(col_placeholder()), radius: 6.0, clip_children: true })
+                                v.row_ix(i, ui.Box { style: row_st, align: .Start, gap: 12.0 }, |mut v| {
+                                    if !refreshing { v.on_click(Msg.Action { name: "pick-match", id: tid.clone() }) }
+                                    let purl = wire.text(r, "posterUrl")
+                                    let pimg = a.images.lookup(purl)
+                                    v.stack("thumb", ui.Box { style: thumb_st, w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 63.0 } }, |mut v| {
+                                        if !pimg.is_none() {
+                                            v.image("img", ui.Size { w: 42.0, h: 63.0 }, pimg)
+                                        } else {
+                                            v.row("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                                                draw_icon(mut v, "ic", "film", 16.0, col_faint())
+                                            })
+                                        }
+                                    })
+                                    v.col("t", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+                                        v.row("nm", ui.Box { gap: 6.0, align: .Center }, |mut v| {
+                                            v.text("n", name, b_st)
+                                            if yr > 0 { v.text("y", "$yr", m_st) }
+                                            if cur { status_pill(mut v, "cur", "Current", .Accent) }
+                                        })
+                                        v.text("id", "TMDb $tid", f_st)
+                                        if !ov.is_empty() { v.text("ov", ov, m_st) }
+                                    })
+                                    if sel { draw_icon(mut v, "chk", "check", 16.0, col_accent()) }
+                                })
+                            }
+                        })
+                    })
+                    lumen_divider(mut v, "fdiv")
+                    v.row("acts", ui.Box { style: foot_st, gap: 10.0, align: .Center }, |mut v| {
+                        v.row("stat", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                            if !m.scan_status.is_empty() {
+                                if refreshing { ui.kit.spinner(mut v, "rsp", 14.0, col_accent()) }
+                                v.text_box("st", m.scan_status, .Fill, .Hug, if m.scan_failed { err_st } else if refreshing { m_st } else { ok_st })
+                            }
+                        })
+                        let unchanged = m.selected_id.is_empty() || m.selected_id == m.current_tmdb_id
+                        btn_primary(mut v, "use", if m.loading && m.match_loaded { "Saving…" } else { "Use this match" },
+                            m.loading || refreshing || unchanged, Msg.Action { name: "apply-match", id: "" })
+                    })
+                }
+            })
+        })
+    })
 }
 
-priv fn item_section(title: str, html: str) -> str {
-    "<section class='details-section' aria-label='${h(title)}'><h2>${h(title)}</h2>$html</section>"
+pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
+    match name {
+        "refresh-item" => {
+            a.force_get("item:$id", "/items/$id")
+            true
+        }
+        "retry-children" => {
+            a.force_get("children:$id", "/items/$id/children?limit=100")
+            true
+        }
+        "download-season" => {
+            let children_payload = a.data("children:$id")
+            let ids: Vec<str> = []
+            for ch in wire.elements(wire.field(children_payload, "items")) {
+                let cid = wire.text(ch, "id")
+                if !cid.is_empty() && find_download_entry(a, cid).is_empty() {
+                    ids.push(wire.quote(cid))
+                }
+            }
+            if !ids.is_empty() {
+                a.emit(cmd_downloads("add", "{\"itemIds\":[${std.text.join(ids,",")}]}"))
+            }
+            true
+        }
+        "load-more-children" => {
+            if (try id.split_once(":")) is .Ok(pair) {
+                let _ = a.send("more-children", pair.before.clone(), "GET", "/items/${pair.before}/children?limit=100&cursor=${wire.component(pair.after)}", "", false)
+            }
+            true
+        }
+        "play-item" => {
+            let item = a.data("item:$id")
+            let ws = wire.field(item, "watchState")
+            let pos = if wire.flag(ws, "completed") { 0.0 } else { client.real(ws, "positionSeconds") }
+            start_playback(mut a, id, item, pos, false)
+            true
+        }
+        "play-start" => {
+            let item = a.data("item:$id")
+            start_playback(mut a, id, item, 0.0, false)
+            true
+        }
+        "mark-watched" => {
+            let _ = a.send("watch-state", "$id:1", "PUT", "/items/$id/watch-state", "{\"positionSeconds\":0,\"completed\":true}", false)
+            true
+        }
+        "mark-unwatched" => {
+            let _ = a.send("watch-state", "$id:0", "PUT", "/items/$id/watch-state", "{\"positionSeconds\":0,\"completed\":false}", false)
+            true
+        }
+        "download-item" => {
+            a.emit(cmd_downloads("add", "{\"itemIds\":[${wire.quote(id)}]}"))
+            true
+        }
+        "set-show-rule" => {
+            a.close_menus()
+            if (try id.split_once(":")) is .Ok(pair) {
+                let item = a.data("item:${pair.before}")
+                let title = wire.text(item, "title")
+                let count = if pair.after == "0" { "null" } else { pair.after }
+                a.emit(cmd_downloads("showRule", "{\"showId\":${wire.quote(pair.before)},\"title\":${wire.quote(title)},\"episodes\":$count}"))
+            }
+            true
+        }
+        "open-match" => {
+            a.close_menus()
+            let item = a.data("item:$id")
+            let title = wire.text(item, "title")
+            a.match_state = MatchState { item_id: id.clone(), kind: wire.text(item, "kind"), loading: wire.flag(item, "metadataProviderConfigured") }
+            a.set_field("match_query", title)
+            a.open_dialog("item", id.clone())
+            if wire.flag(item, "metadataProviderConfigured") {
+                let _ = a.send("match", "search", "GET", "/items/$id/match", "", false)
+                if a.match_state.kind == "show" {
+                    let _ = a.send("match", "orders", "GET", "/items/$id/episode-order", "", false)
+                }
+            }
+            true
+        }
+        "match-tab" => {
+            a.match_state.tab = id.clone()
+            true
+        }
+        "pick-match" => {
+            a.match_state.selected_id = id.clone()
+            true
+        }
+        "pick-order" => {
+            a.match_state.selected_order = id.clone()
+            true
+        }
+        "match-retry-orders" => {
+            let iid = a.match_state.item_id.clone()
+            a.match_state.loading = true
+            a.match_state.error = ""
+            let _ = a.send("match", "orders", "GET", "/items/$iid/episode-order", "", false)
+            true
+        }
+        "apply-match" => {
+            let iid = a.match_state.item_id.clone()
+            let tid = a.match_state.selected_id.clone()
+            a.match_state.loading = true
+            a.match_state.error = ""
+            let _ = a.send("match", "apply", "PUT", "/items/$iid/match", "{\"tmdbId\":${wire.quote(tid)}}", false)
+            true
+        }
+        "save-order" => {
+            let iid = a.match_state.item_id.clone()
+            let ord = if a.match_state.selected_order.is_empty() { "null" } else { wire.quote(a.match_state.selected_order) }
+            let tsid = a.match_state.tmdb_series_id.clone()
+            let body = if !tsid.is_empty() {
+                "{\"tmdbSeriesId\":${wire.quote(tsid)},\"groupId\":$ord}"
+            } else {
+                "{\"groupId\":$ord}"
+            }
+            a.match_state.loading = true
+            a.match_state.error = ""
+            let _ = a.send("match", "save-order", "PUT", "/items/$iid/episode-order", body, false)
+            true
+        }
+        _ => false
+    }
 }
 
-priv fn detail_children(a: App, kind: str, id: str) -> str {
-    if kind != "show" && kind != "season" { return "" }
-    let view = ""
-    let next = wire.field(a.data("next:$id"),"item")
-    if kind == "show" && !wire.text(next,"id").is_empty() {
-        view.push(item_section("Next up","<div class='episode-grid'>${card(a,next,"episode")}</div>"))
-    }
-    let data = a.data("children:$id")
-    let error = a.issue("children:$id")
-    if !error.is_empty() { view.push(failure("Couldn’t load episodes",error,"children",false)) }
-    if data.is_empty() { return view }
-    let seasons = ""
-    let episodes = ""
-    for child in wire.elements(wire.field(data,"items")) {
-        if wire.text(child,"kind") == "season" { seasons.push(card(a,child,"grid")) }
-        else { episodes.push(card(a,child,"episode")) }
-    }
-    if !seasons.is_empty() { view.push(item_section("Seasons","<div class='media-grid'>$seasons</div>")) }
-    if !episodes.is_empty() { view.push(item_section("Episodes","<div class='episode-grid'>$episodes</div>")) }
-    if episodes.is_empty() && seasons.is_empty() { view.push(item_section("Episodes","<p class='details-empty'>No episodes have been scanned yet.</p>")) }
-    if error.is_empty() && !wire.text(data,"nextCursor").is_empty() {
-        view.push("<div class='details-section'>${button("Load more","child-more",Button {id:id.clone()})}</div>")
-    }
-    view
-}
-
-priv fn detail_page(a: App) -> str {
-    let id = a.library
-    let data = details_for(a,id)
-    let item = wire.field(data,"item")
-    if data.is_empty() {
-        let error = a.issue("detail:$id")
-        if !error.is_empty() { return failure("Couldn’t load this title",error,"detail",false) }
-        if wire.text(a.selection,"id") == id { item = a.selection.clone() }
-        else { return "<div class='details-page is-loading'><div class='details-hero'></div></div>" }
-    }
-    let kind = wire.text(item,"kind")
-    let title = wire.text(item,"title")
-    let art = artwork(a,item,false,440)
-    let hero = artwork(a,item,true,1920)
-    let parent = item_for(a,wire.text(item,"parentId"))
-    let grand = item_for(a,wire.text(parent,"parentId"))
-    let crumbs = ""
-    for ancestor in [grand,parent] {
-        let name = wire.text(ancestor,"title")
-        if name.is_empty() { continue }
-        if hero.is_empty() { hero = artwork(a,ancestor,true,1920) }
-        if !crumbs.is_empty() { crumbs.push(icon(.ChevronRight,13)) }
-        crumbs.push("<a data-nav href='/web${h(client.page_path(ancestor))}'>${h(name)}</a>")
-    }
-    if !crumbs.is_empty() { crumbs = "<nav class='details-eyebrow' data-key='eyebrow' aria-label='Breadcrumb'>$crumbs</nav>" }
-    let picture = if !hero.is_empty() { "<img class='details-hero-image' src='${h(hero)}' alt=''>" }
-        else if !art.is_empty() { "<img class='details-hero-image is-poster' src='${h(art)}' alt=''>" } else { "" }
-    let wide = if kind == "episode" { " is-landscape" } else { "" }
-    let meta = detail_meta(item,child_items(a,id),!wire.text(a.data("children:$id"),"nextCursor").is_empty())
-    let lib = wire.text(item,"libraryId")
-    """
-    <div class="details-page">
-        <header class="details-header$wide">
-            <div class="details-hero is-tinted" style="--poster-hue:${poster_hue(title)}">$picture</div>
-            <button type="button" class="button button-icon details-back" aria-label="Back" ${action("back",lib)}>${icon(.ChevronLeft,18)}</button>
-            <div class="details-body"><div class="details-poster">${poster(title,kind,art)}</div>
-                <div class="details-main">$crumbs<h1 class="details-title" data-key="title">${h(title)}</h1>$meta
-                   <div class="details-actions" data-key="actions">${detail_actions(a,item,data)}</div>
-                </div>
-            </div>
-        </header>
-        ${detail_info(a,item,data)}${detail_children(a,kind,id)}
-    </div>
-    """
-}
-
-priv fn detail_click(mut a: App, act: str, id: str) -> bool needs { js.Host } {
-    let current = a.library.clone()
-    match act {
-        "back" => {
-            if js.global().get("history").get("state").get("inApp").yes() { js.global().get("history").run("back",[]) }
-            else { navigate(mut a,if wire.uuid(id) { "/library/$id" } else { "/" },true) }
-        },
-        "item-menu" => { a.menu = if a.menu == "item" { "" } else { "item" }; a.menu_id = id.clone() },
-        "item-settings" => { a.metadata = Match {}; a.category = "Match"; open_dialog(mut a,"item",id) },
-        "detail-retry" => update(mut a,"detail:$id","/items/$id"),
-        "retry" => {
-            if id == "detail" { update(mut a,"detail:$current","/items/$current") }
-            else if id == "children" { retry_children(mut a,current) }
-            else { return false }
-        },
-        "child-more" => more_children(mut a,id),
-        _ => { return false }
-    }
-    true
+pub fn detail_poster_url(a: App, item: str, width: i64) -> str {
+    if wire.text(item, "kind") == "episode" { item_landscape_url(a, item, width) }
+    else { item_artwork_url(a, item, width) }
 }

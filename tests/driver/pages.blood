@@ -6,12 +6,6 @@ pub struct Page {
     context:str
 }
 
-pub struct Desktop {
-    application:str
-    main:Page
-    overlay:Option<Page>
-}
-
 pub fn Driver.page(mut d:Driver, context:str, id:str) -> Page fails { wire.Error } {
     Page {id:id.clone(),frame:d.frame(id)?,context:context.clone()}
 }

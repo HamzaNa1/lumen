@@ -33,7 +33,7 @@ priv fn notes(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } 
     let _ = r.git(["tag","server-v0.0.8"])?
     let first = r.commit("apps/server/src/one.blood","First half")?
     let second = r.commit("apps/server/src/two.blood","Second half")?
-    let desktop = r.commit("packages/texture/src/fix.blood","Desktop only")?
+    let desktop = r.commit("apps/desktop/main/storage.blood","Desktop only")?
     let shared = r.commit("packages/contracts/src/base.blood","Shared data")?
     let direct = r.commit("apps/server/src/direct.blood","Direct <fix>")?
     let future = r.commit("apps/server/src/next.blood","Unreleased")?

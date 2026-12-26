@@ -22,7 +22,6 @@ COPY --from=build /src/out/lumen-server /bin/lumen-server
 COPY --from=build /src/apps/web/dist /apps/web/dist
 COPY packages/database/drizzle /packages/database/drizzle
 COPY LICENSE /LICENSE
-COPY packages/ui/LICENSE.lucide /licenses/lucide
 COPY packages/net/LICENSE.civetweb /licenses/civetweb
 
 FROM build AS service

@@ -11,15 +11,6 @@
       "render.h": "f2550aa29b2e9b20988bd954b4383e9fa05fd9e40d1669fbc6edf2afac603f15"
     }
   },
-  "electron": {
-    "release": "44.11.3",
-    "archive": "https://github.com/electron/electron/releases/download/v44.11.3/electron-v44.11.3-win32-x64.zip",
-    "sha256": "97fca9b8e9b90cdc88c1efd44160ca4b89b15101721d93c8befcbeb35b93fb59",
-    "libraries": [
-      "vulkan-1.dll",
-      "d3dcompiler_47.dll"
-    ]
-  },
   "macos": {
     "mpv": "0.42.0",
     "sha256": "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd"

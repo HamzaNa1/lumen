@@ -1,0 +1,1006 @@
+// Lumen Web Host over Blood's `ui.web` (`pkg/ui/web/js/*`).
+// Drives the zero-import `client.wasm` Blood UI surface, renders quads, text,
+// vector strokes & triangles (Lumen logo + icons), artwork images, and the `<video>`
+// surface portal, projects ARIA controls & semantic structure, and executes HostCmds.
+import {
+  HEADER_WORDS, HEADER_BYTES, HEADER, STRIDE, A11Y, CLIP, FACE, QUAD, QUAD_KIND, QUAD_OVERLAY, QUAD_CLIP_INDEX,
+  QUAD_OVERLAY_BAND_MASK, QUAD_OVERLAY_BAND_SHIFT,
+  EV, A11Y_ACT, ROLE, A11Y_FLAG, CTRL_OVERLAY,
+  FLAG_RING, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL,
+  SURFACE_VISIBLE, SURFACE_OVERLAY, SURFACE, NO_CLIP, decodeWakeup,
+} from './abi.js'
+import { renderer, drawQuads2d, labels, decodeHalf, readRuns } from './render.js'
+import { bindEditor } from './editor.js'
+import { createWebMediaController } from './media.mjs'
+import { createSemanticMirror } from './a11y.mjs'
+
+const VIDEO_SURFACE_SLOT = 1
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+const encoder = new TextEncoder()
+
+// randomUUID is restricted to secure contexts. LAN viewers also need a
+// distinct identity per tab that survives a socket reconnect.
+function watchId() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
+function msToNs(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return 0n
+  return BigInt(Math.round(ms * 1e6))
+}
+
+function linToSrgbByte(c) {
+  if (!(c > 0)) return 0
+  if (c >= 1) return 255
+  const s = c < 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055
+  return Math.min(255, Math.max(0, Math.round(255 * s)))
+}
+
+function decodeHalfColor(dv, off) {
+  const rawA = decodeHalf(dv.getUint16(off + 6, true))
+  if (!(rawA > 0) || !Number.isFinite(rawA)) return null
+  const a = Math.min(1, rawA)
+  const r = linToSrgbByte(decodeHalf(dv.getUint16(off + 0, true)) / rawA)
+  const g = linToSrgbByte(decodeHalf(dv.getUint16(off + 2, true)) / rawA)
+  const b = linToSrgbByte(decodeHalf(dv.getUint16(off + 4, true)) / rawA)
+  return `rgba(${r},${g},${b},${a})`
+}
+
+function applyClipIndex(ctx, clips, clipCount, clipIx) {
+  if (clipIx === NO_CLIP || clipIx >= clipCount || !clips) return
+  const dv = new DataView(clips.buffer, clips.byteOffset + clipIx * STRIDE.clip, STRIDE.clip)
+  const x = dv.getFloat32(0, true)
+  const y = dv.getFloat32(4, true)
+  const w = dv.getFloat32(8, true)
+  const h = dv.getFloat32(12, true)
+  ctx.beginPath()
+  if (w > 0 && h > 0) {
+    const radii = [0, 4, 8, 12].map(offset => Math.max(0, dv.getFloat32(CLIP.radii + offset, true)))
+    if (radii.some(r => r > 0)) ctx.roundRect(x, y, w, h, radii)
+    else ctx.rect(x, y, w, h)
+  } else ctx.rect(0, 0, 0, 0)
+  ctx.clip()
+}
+
+function drawStroke(ctx, frame, dv, off) {
+  const color = decodeHalfColor(dv, off + 40)
+  if (!color) return
+  const p0x = dv.getFloat32(off + 0, true)
+  const p0y = dv.getFloat32(off + 4, true)
+  const cx = dv.getFloat32(off + 8, true)
+  const cy = dv.getFloat32(off + 12, true)
+  const p2x = dv.getFloat32(off + 16, true)
+  const p2y = dv.getFloat32(off + 20, true)
+  const halfW = dv.getFloat32(off + 24, true)
+  const clipIx = dv.getUint32(off + 48, true)
+  const caps = dv.getUint32(off + 56, true)
+  const kind = dv.getUint32(off + 60, true)
+  ctx.save()
+  applyClipIndex(ctx, frame.clips, frame.clipCount, clipIx)
+  ctx.beginPath()
+  if (kind === 2) {
+    // STROKE_ARC: p0=(center.x, center.y), c=(a0_rad, a1_rad), p2.x=radius
+    ctx.arc(p0x, p0y, Math.max(0.1, p2x), cx, cy, cy < cx)
+  } else {
+    ctx.moveTo(p0x, p0y)
+    ctx.quadraticCurveTo(cx, cy, p2x, p2y)
+  }
+  ctx.strokeStyle = color
+  ctx.lineWidth = Math.max(0.5, halfW * 2)
+  ctx.lineCap = caps & 1 ? 'round' : 'butt'
+  ctx.lineJoin = 'round'
+  if (caps & 16) {
+    const period = decodeHalf(dv.getUint16(off + 38, true))
+    const duty = dv.getUint8(off + 52) / 255
+    ctx.setLineDash([period * duty, period * (1 - duty)])
+  }
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawTriangle(ctx, frame, dv, off) {
+  const color = decodeHalfColor(dv, off + 24)
+  if (!color) return
+  ctx.save()
+  applyClipIndex(ctx, frame.clips, frame.clipCount, dv.getUint32(off + 48, true))
+  ctx.beginPath()
+  ctx.moveTo(dv.getFloat32(off, true), dv.getFloat32(off + 4, true))
+  ctx.lineTo(dv.getFloat32(off + 8, true), dv.getFloat32(off + 12, true))
+  ctx.lineTo(dv.getFloat32(off + 16, true), dv.getFloat32(off + 20, true))
+  ctx.closePath()
+  ctx.fillStyle = color
+  ctx.fill()
+  ctx.restore()
+}
+
+function softenPoster(img) {
+  const tile = document.createElement('canvas')
+  tile.width = Math.min(128, img.naturalWidth)
+  tile.height = Math.min(512, Math.max(1, Math.round(tile.width * img.naturalHeight / img.naturalWidth)))
+  const ctx = tile.getContext('2d')
+  if (!ctx) return img
+  ctx.filter = 'blur(3px) saturate(1.3)'
+  ctx.drawImage(img, 0, 0, tile.width, tile.height)
+  return tile
+}
+
+function drawImage(ctx, frame, dv, off, imageMap) {
+  const img = imageMap.get(dv.getUint32(off + 56, true))
+  if (!img) return
+  const x = dv.getFloat32(off, true)
+  const y = dv.getFloat32(off + 4, true)
+  const w = dv.getFloat32(off + 8, true)
+  const h = dv.getFloat32(off + 12, true)
+  const flags = dv.getUint32(off + 60, true)
+  if (!(w > 0 && h > 0)) return
+  ctx.save()
+  if (flags & QUAD_CLIP_INDEX) {
+    applyClipIndex(ctx, frame.clips, frame.clipCount, flags >>> 16)
+  } else {
+    ctx.beginPath()
+    ctx.rect(dv.getFloat32(off + 16, true), dv.getFloat32(off + 20, true),
+      dv.getFloat32(off + 24, true), dv.getFloat32(off + 28, true))
+    ctx.clip()
+  }
+  ctx.globalAlpha = decodeHalf(dv.getUint16(off + 54, true))
+  const iw = img.naturalWidth || img.width
+  const ih = img.naturalHeight || img.height
+  const u = dv.getFloat32(off + 32, true)
+  const v = dv.getFloat32(off + 36, true)
+  const du = dv.getFloat32(off + 40, true) - u
+  const dvHeight = dv.getFloat32(off + 44, true) - v
+  ctx.drawImage(img, u * iw, v * ih, du * iw, dvHeight * ih, x, y, w, h)
+  ctx.restore()
+}
+
+// The headless layout estimates glyph advances. Use the actual browser font
+// for line breaks and avoid squeezing labels into a narrower estimated width.
+function layoutText(ctx, runs) {
+  const result = []
+  for (const run of runs) {
+    const { text, w, h, size, weight, face, align, bounds } = run
+    if (!text || w <= 0 || h <= 0 || !size) continue
+    const family = face === FACE.mono || face === FACE.tabularMono ? 'ui-monospace,monospace' : 'system-ui,sans-serif'
+    ctx.font = `${weight} ${size}px ${family}`
+    const advance = ctx.measureText(text).width
+    if (advance <= w) {
+      result.push(run)
+    } else if (h >= size * (align === 0 ? 2.2 : 2.9) && text.includes(' ')) {
+      const lines = []
+      let line = ''
+      for (const word of text.split(' ')) {
+        const joined = line ? line + ' ' + word : word
+        if (line && ctx.measureText(joined).width > w) {
+          lines.push(line)
+          line = word
+        } else line = joined
+      }
+      lines.push(line)
+      const lineHeight = Math.min(size * 1.6, h / lines.length)
+      lines.forEach((text, i) => result.push({ ...run, text, y: run.y + lineHeight * i, h: lineHeight }))
+    } else {
+      const spare = bounds?.[2] ? Math.max(0, bounds[0] + bounds[2] - run.x - w) : Infinity
+      const extra = Math.min(advance - w, spare, size * 0.9)
+      result.push({ ...run, x: run.x - (align * extra) / 2, w: w + extra })
+    }
+  }
+  return result
+}
+
+// A CSS box shadow stops at the panel edge. A canvas shadow also darkens
+// the video under a translucent fill unless the inside is clipped out.
+function paintPanels(ctx, frame, width, height, scale, view, start, end) {
+  const size = STRIDE.quad
+  const half = at => decodeHalf(view.getUint16(at, true))
+  const draw = quads => drawQuads2d(ctx, { ...frame, quads, count: quads.length / size }, width, height, scale, 'all', false)
+  let begin = start
+  for (let at = start; at < end; at += size) {
+    if (view.getUint32(at + QUAD.kind, true) !== QUAD_KIND.rect || !half(at + QUAD.shadow + 6)) continue
+    const alpha = half(at + QUAD.fill + 6)
+    if (!alpha || alpha >= 1) continue
+    if (begin < at) draw(frame.quads.subarray(begin, at))
+    const rect = [0, 4, 8, 12].map(i => view.getFloat32(at + QUAD.rect + i, true))
+    const radii = [0, 2, 4, 6].map(i => Math.max(0, half(at + QUAD.radii + i)))
+    const panel = frame.quads.slice(at, at + size)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, 0, width, height)
+    ctx.roundRect(...rect, radii)
+    ctx.clip('evenodd')
+    panel.fill(0, QUAD.fill, QUAD.fill + 8)
+    draw(panel)
+    ctx.restore()
+    panel.set(frame.quads.subarray(at + QUAD.fill, at + QUAD.fill + 8), QUAD.fill)
+    panel.fill(0, QUAD.shadow, QUAD.shadow + 8)
+    draw(panel)
+    begin = at + size
+  }
+  if (begin < end) draw(frame.quads.subarray(begin, end))
+}
+
+// Blood splits a frame into planes. Each band paints quads, triangles, images,
+// strokes and finally text before the next band's backgrounds can cover them.
+function paintScene(paintBack, frame, width, height, scale, baseInk, overlayInk, imageMap) {
+  if (!frame.triCount && !frame.imageCount && !frame.strokeCount) {
+    paintBack(frame, width, height, scale, { baseInk, overlayInk })
+    return
+  }
+  const bands = new Map()
+  function getBand(id) {
+    if (!bands.has(id)) bands.set(id, { spans: [], runs: [] })
+    return bands.get(id)
+  }
+  function collect(bytes, stride, flagOffset, paint) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    let last = -1
+    let span
+    for (let off = 0; off < bytes.length; off += stride) {
+      const flags = dv.getUint32(off + flagOffset, true)
+      const band = (flags & QUAD_OVERLAY_BAND_MASK) >>> QUAD_OVERLAY_BAND_SHIFT
+      const id = (flags & QUAD_OVERLAY ? 256 : 0) + band
+      if (id !== last) {
+        span = { dv, stride, start: off, end: off, paint }
+        getBand(id).spans.push(span)
+        last = id
+      }
+      span.end += stride
+    }
+  }
+  collect(frame.quads, STRIDE.quad, QUAD.flags, null)
+  collect(frame.tris, STRIDE.tri, 52, drawTriangle)
+  collect(frame.images, STRIDE.image, 60, drawImage)
+  collect(frame.strokes, STRIDE.stroke, 56, drawStroke)
+  for (const run of frame.runs) getBand((run.overlay ? 256 : 0) + run.band).runs.push(run)
+
+  // Keep the bottom layer on the accelerated renderer. Additional bands need
+  // the same 2D context as the artwork and glyphs immediately below them.
+  const first = bands.get(0)?.spans[0]
+  const end = first?.paint === null && first.start === 0 ? first.end : 0
+  paintBack({ ...frame, quads: frame.quads.subarray(0, end), count: end / STRIDE.quad, runs: [] },
+    width, height, scale, { baseInk, overlayInk })
+  for (const id of [...bands.keys()].sort((a, b) => a - b)) {
+    const ctx = id < 256 ? baseInk : overlayInk
+    const { spans, runs } = bands.get(id)
+    ctx.setTransform(scale, 0, 0, scale, 0, 0)
+    for (const span of spans) {
+      const { paint, dv, stride, start, end: limit } = span
+      if (paint === null) {
+        if (span === first && end) continue
+        paintPanels(ctx, frame, width, height, scale, dv, start, limit)
+      } else {
+        for (let off = start; off < limit; off += stride) paint(ctx, frame, dv, off, imageMap)
+      }
+    }
+    if (runs.length) labels(ctx, runs, width, height, scale, 'all', false)
+  }
+}
+
+export async function startLumenWeb(wasmUrl) {
+  const surface = document.getElementById('surface')
+  const back = document.getElementById('back')
+  const labelsEl = document.getElementById('labels')
+  const videoHost = document.getElementById('video-portal')
+  const access = document.getElementById('access')
+  const overlayBack = document.getElementById('overlay')
+  const overlayLabels = document.getElementById('overlay-labels')
+  const accessOverlay = document.getElementById('access-overlay')
+
+  const resp = await fetch(wasmUrl)
+  if (!resp.ok) throw new Error(`Failed to fetch ${wasmUrl}: HTTP ${resp.status}`)
+  const bytes = await resp.arrayBuffer()
+  const { instance: { exports: e } } = await WebAssembly.instantiate(bytes, {})
+  if (typeof e.__wasm_call_ctors === 'function') e.__wasm_call_ctors()
+
+  let width = Math.max(320, surface.clientWidth || window.innerWidth)
+  let height = Math.max(240, surface.clientHeight || window.innerHeight)
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const handle = e.open_surface(width, height, reduced ? 1 : 0)
+  if (!handle) throw new Error('Failed to open Blood UI web surface')
+
+  const alloc = n => {
+    const p = e.blood_alloc(n, 16) >>> 0
+    if (!p) throw new Error(`Wasm alloc failed (${n})`)
+    return p
+  }
+  const makePlane = (stride, readFn) => ({ stride, readFn, ptr: 0, cap: 0 })
+  const ensurePlane = (pl, count) => {
+    if (count <= pl.cap) return
+    const next = Math.max(pl.cap * 2, 32, count)
+    if (pl.ptr) e.blood_free(pl.ptr, pl.cap * pl.stride)
+    pl.ptr = alloc(next * pl.stride)
+    pl.cap = next
+  }
+  const pull = (pl, count) => {
+    if (!count) return 0
+    ensurePlane(pl, count)
+    return Math.min(count, pl.readFn(handle, BigInt(pl.ptr), BigInt(pl.cap)) >>> 0)
+  }
+
+  const headerPtr = alloc(HEADER_BYTES)
+  const planes = {
+    quads: makePlane(STRIDE.quad, e.read_surface_quads),
+    tris: makePlane(STRIDE.tri, e.read_surface_tris),
+    icons: makePlane(STRIDE.icon, e.read_surface_icons),
+    runs: makePlane(STRIDE.run, e.read_surface_runs),
+    glyphs: makePlane(STRIDE.glyph, e.read_surface_glyphs),
+    strokes: makePlane(STRIDE.stroke, e.read_surface_strokes),
+    images: makePlane(STRIDE.image, e.read_surface_images),
+    clips: makePlane(STRIDE.clip, e.read_surface_clips),
+    text: makePlane(1, e.read_surface_text),
+    controls: makePlane(STRIDE.control, e.read_surface_controls),
+    names: makePlane(1, e.read_surface_names),
+    surfaces: makePlane(STRIDE.surface, e.read_surface_surfaces),
+    io: makePlane(1, null),
+  }
+
+  const [, paintBack] = await renderer(back, console.warn, overlayBack)
+  // Canvas 2D fallback replaces the GPU canvases during renderer setup.
+  const canvases = [document.getElementById('back'), document.getElementById('overlay'), labelsEl, overlayLabels]
+  const inkBase = labelsEl.getContext('2d')
+  const inkOver = overlayLabels.getContext('2d')
+
+  const inflight = new Map()
+  const timers = new Map()
+  const imageMap = new Map()
+  let nextImageTex = 1
+  let ws = null
+  let watchClient = null
+  let lastFocus = 0n
+  let lastFocusRev = 0n
+  let raf = 0
+  let deadlineTimer = 0
+
+  const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lumen.session') : null
+
+  function deliverEvent(ev) {
+    const encoded = encoder.encode(JSON.stringify(ev))
+    ensurePlane(planes.io, Math.max(encoded.length, 1))
+    new Uint8Array(e.memory.buffer, planes.io.ptr, encoded.length).set(encoded)
+    e.lumen_deliver_event(handle, BigInt(planes.io.ptr), BigInt(encoded.length))
+    if (ev.kind === 'web.media' && ev.key === 'time') step(EV.tick)
+    else scheduleFrame()
+  }
+
+  function dispatchUiMsg(msg) {
+    const encoded = encoder.encode(JSON.stringify(msg))
+    ensurePlane(planes.io, Math.max(encoded.length, 1))
+    new Uint8Array(e.memory.buffer, planes.io.ptr, encoded.length).set(encoded)
+    e.lumen_dispatch_msg(handle, BigInt(planes.io.ptr), BigInt(encoded.length))
+    step(EV.tick)
+  }
+
+  const media = createWebMediaController(videoHost, deliverEvent)
+  function scrollContent(top) {
+    e.lumen_scroll_content(handle, top, BigInt(Math.round(performance.now() * 1e6)))
+    scheduleFrame()
+  }
+  const updateSemantic = createSemanticMirror(access, accessOverlay, dispatchUiMsg, scrollContent)
+
+  if (bc) {
+    bc.onmessage = msg => deliverEvent({ kind: 'session.broadcast', body: String(msg.data ?? '') })
+  }
+
+  function takeCommands() {
+    ensurePlane(planes.io, 4096)
+    let len = e.lumen_take_commands(handle, BigInt(planes.io.ptr), BigInt(planes.io.cap)) >>> 0
+    if (len === 0) return []
+    if (len > planes.io.cap) {
+      ensurePlane(planes.io, len)
+      len = e.lumen_take_commands(handle, BigInt(planes.io.ptr), BigInt(planes.io.cap)) >>> 0
+    }
+    const raw = decoder.decode(new Uint8Array(e.memory.buffer, planes.io.ptr, len))
+    try { return JSON.parse(raw) } catch { return [] }
+  }
+
+  function readA11ySnapshot() {
+    if (typeof e.lumen_read_a11y !== 'function') return ''
+    const needed = e.lumen_read_a11y(handle, 0n, 0n) >>> 0
+    if (needed === 0) return ''
+    ensurePlane(planes.io, needed)
+    const wrote = e.lumen_read_a11y(handle, BigInt(planes.io.ptr), BigInt(planes.io.cap)) >>> 0
+    if (!wrote) return null
+    return JSON.parse(decoder.decode(new Uint8Array(e.memory.buffer, planes.io.ptr, wrote)))
+  }
+
+  function executeCommand(cmd) {
+    switch (cmd.kind) {
+      case 'http': {
+        const ctrl = new AbortController()
+        inflight.set(cmd.id, ctrl)
+        const headers = {}
+        if (cmd.method !== 'GET' && cmd.method !== 'HEAD') {
+          headers['X-Lumen-Csrf'] = '1'
+          if (cmd.body) headers['Content-Type'] = 'application/json'
+        }
+        const url = cmd.path.startsWith('/api/') ? cmd.path : `/api/v1${cmd.path}`
+        fetch(url, {
+          method: cmd.method || 'GET',
+          headers,
+          body: cmd.body || undefined,
+          credentials: 'same-origin',
+          keepalive: !!cmd.flag,
+          signal: ctrl.signal,
+        }).then(async r => {
+          inflight.delete(cmd.id)
+          const body = await r.text()
+          const stale = r.headers.get('x-lumen-web-stale') === '1'
+          deliverEvent({ kind: 'http', id: cmd.id, status: r.status, body, flag: stale })
+        }).catch(() => {
+          inflight.delete(cmd.id)
+          deliverEvent({ kind: 'http', id: cmd.id, status: 0, body: '', flag: false })
+        })
+        break
+      }
+      case 'cancel': {
+        const ctrl = inflight.get(cmd.id)
+        if (ctrl) { ctrl.abort(); inflight.delete(cmd.id) }
+        break
+      }
+      case 'navigate': {
+        const next = `/web${cmd.path.startsWith('/') ? cmd.path : '/' + cmd.path}`
+        if (cmd.flag) history.replaceState(null, '', next)
+        else history.pushState(null, '', next)
+        break
+      }
+      case 'title':
+        document.title = cmd.body || 'Lumen'
+        break
+      case 'storage.set':
+        try { localStorage.setItem(cmd.path, cmd.body) } catch {}
+        break
+      case 'storage.remove':
+        try { localStorage.removeItem(cmd.path) } catch {}
+        break
+      case 'broadcast':
+        try { bc?.postMessage(cmd.body) } catch {}
+        break
+      case 'clipboard.copy':
+        navigator.clipboard?.writeText(cmd.body).catch(() => {})
+        break
+      case 'open.external':
+        window.open(cmd.path, '_blank', 'noopener,noreferrer')
+        break
+      case 'reload':
+        location.reload()
+        break
+      case 'fullscreen':
+        if (cmd.flag && !document.fullscreenElement) surface.requestFullscreen?.().catch(() => {})
+        else if (!cmd.flag && document.fullscreenElement) document.exitFullscreen?.().catch(() => {})
+        break
+      case 'cursor.hidden':
+        surface.classList.toggle('cursor-hidden', !!cmd.flag)
+        break
+      case 'image.release':
+        imageMap.delete(cmd.id)
+        break
+      case 'image.load': {
+        const img = new Image()
+        const texId = nextImageTex++
+        img.onload = () => {
+          imageMap.set(texId, cmd.flag ? softenPoster(img) : img)
+          deliverEvent({ kind: 'image.ready', id: cmd.id, code: texId, width: img.naturalWidth, height: img.naturalHeight })
+        }
+        img.onerror = () => deliverEvent({ kind: 'image.failed', id: cmd.id })
+        img.src = cmd.path
+        break
+      }
+      case 'timer.set': {
+        if (timers.has(cmd.id)) clearTimeout(timers.get(cmd.id))
+        timers.set(cmd.id, setTimeout(() => {
+          timers.delete(cmd.id)
+          deliverEvent({ kind: 'timer', id: cmd.id, value: String(Date.now()) })
+          step(EV.tick)
+        }, Math.max(0, Number(cmd.delay_ms) || 0)))
+        break
+      }
+      case 'timer.clear': {
+        if (timers.has(cmd.id)) { clearTimeout(timers.get(cmd.id)); timers.delete(cmd.id) }
+        break
+      }
+      case 'watch': {
+        if (cmd.method === 'open' || cmd.method === 'close') {
+          const old = ws
+          ws = null
+          old?.close()
+        }
+        if (cmd.method === 'open') {
+          const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+          const socket = new WebSocket(`${proto}//${location.host}/api/v1/watch-groups`)
+          ws = socket
+          watchClient ??= watchId()
+          socket.onopen = () => {
+            if (ws !== socket) return
+            const p = JSON.parse(cmd.body || '{}')
+            const hello = { session: 'cookie', clientId: watchClient, readiness: true, buffers: true }
+            if (p.resumeGroupId) hello.resumeGroupId = p.resumeGroupId
+            socket.send(JSON.stringify(hello))
+          }
+          socket.onmessage = ev => {
+            if (ws !== socket) return
+            deliverEvent({ kind: 'clock', key: String(-new Date().getTimezoneOffset() * 60), value: String(Date.now()) })
+            deliverEvent({ kind: 'watch.message', body: String(ev.data) })
+          }
+          socket.onclose = ev => {
+            if (ws !== socket) return
+            ws = null
+            deliverEvent({ kind: 'watch.closed', status: ev.code })
+          }
+        } else if (cmd.method === 'send' && ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ requestId: watchId(), action: JSON.parse(cmd.body) }))
+        } else if (cmd.method === 'close') {
+          watchClient = null
+        }
+        break
+      }
+      case 'web.media':
+        media.handleCommand(cmd.method, cmd.body)
+        break
+    }
+  }
+
+  function readControls(buf, nctrl, nnames) {
+    const out = []
+    const dv = new DataView(buf, planes.controls.ptr, nctrl * STRIDE.control)
+    const names = new Uint8Array(buf, planes.names.ptr, nnames)
+    for (let i = 0; i < nctrl; i++) {
+      const o = i * STRIDE.control
+      const id = dv.getBigUint64(o + A11Y.id, true)
+      const role = dv.getUint8(o + A11Y.role)
+      const flags = dv.getUint8(o + A11Y.flags)
+      const x = dv.getFloat32(o + A11Y.x, true)
+      const y = dv.getFloat32(o + A11Y.y, true)
+      const w = dv.getFloat32(o + A11Y.w, true)
+      const h = dv.getFloat32(o + A11Y.h, true)
+      const nOff = dv.getUint32(o + A11Y.labelAt, true)
+      const nLen = dv.getUint32(o + A11Y.labelLen, true)
+      const vOff = dv.getUint32(o + A11Y.valueAt, true)
+      const vLen = dv.getUint32(o + A11Y.valueLen, true)
+      const name = nLen > 0 && nOff + nLen <= nnames ? decoder.decode(names.subarray(nOff, nOff + nLen)) : ''
+      const value = vLen > 0 && vOff + vLen <= nnames ? decoder.decode(names.subarray(vOff, vOff + vLen)) : ''
+      out.push({ id, role, flags, rect: [x, y, w, h], name, value })
+    }
+    return out
+  }
+
+  function readSurfaces(buf, nsurf) {
+    const out = []
+    const dv = new DataView(buf, planes.surfaces.ptr, nsurf * STRIDE.surface)
+    for (let i = 0; i < nsurf; i++) {
+      const o = i * STRIDE.surface
+      const slotId = dv.getUint32(o + SURFACE.slotId, true)
+      const flags = dv.getUint32(o + SURFACE.flags, true)
+      out.push({
+        slotId,
+        visible: !!(flags & SURFACE_VISIBLE),
+        overlay: !!(flags & SURFACE_OVERLAY),
+        rect: [
+          dv.getFloat32(o + SURFACE.x, true),
+          dv.getFloat32(o + SURFACE.y, true),
+          dv.getFloat32(o + SURFACE.w, true),
+          dv.getFloat32(o + SURFACE.h, true),
+        ],
+      })
+    }
+    return out
+  }
+
+  function commitEdit(id, op, anchor, caret, text, basis) {
+    const bytes = encoder.encode(text || '')
+    ensurePlane(planes.io, Math.max(bytes.length, 1))
+    if (bytes.length) new Uint8Array(e.memory.buffer, planes.io.ptr, bytes.length).set(bytes)
+    e.edit_surface(
+      handle, id, msToNs(performance.now()), basis, op,
+      anchor >>> 0, caret >>> 0, BigInt(planes.io.ptr), BigInt(bytes.length),
+    )
+    step(EV.tick)
+  }
+
+  const controlNodes = new Map()
+  let lastControls = []
+  let lastModal = false
+  let autoFocusedKey = ''
+  let inFocusHandler = false
+  function updateCursorForPoint(px, py) {
+    if (surface.classList.contains('cursor-hidden')) {
+      surface.style.cursor = 'none'
+      return
+    }
+    let next = 'default'
+    for (let i = lastControls.length - 1; i >= 0; i--) {
+      const c = lastControls[i]
+      if (lastModal && !(c.flags & CTRL_OVERLAY)) continue
+      const [rx, ry, rw, rh] = c.rect
+      if (rw <= 0 || rh <= 0) continue
+      if (px >= rx && px <= rx + rw && py >= ry && py <= ry + rh) {
+        if (c.flags & A11Y_FLAG.disabled) { next = 'default'; break }
+        if (c.role === ROLE.textField) { next = 'text'; break }
+        if (c.role === ROLE.button || c.role === ROLE.link || c.role === ROLE.checkbox
+            || c.role === ROLE.switch || c.role === ROLE.tab || c.role === ROLE.menuItem
+            || c.role === ROLE.slider) {
+          next = 'pointer'
+          break
+        }
+      }
+    }
+    if (surface.style.cursor !== next) surface.style.cursor = next
+  }
+  function syncNativeControls(controls, focus, focusValue, modal, selAnchor, selCaret) {
+    lastControls = controls
+    lastModal = modal
+    const seen = new Set()
+    access.inert = modal
+    let firstAutoInput = null
+    let firstAutoKey = ''
+    for (const c of controls) {
+      const closeDialog = c.value === 'close-dialog' && c.role === ROLE.button
+      if (!closeDialog && c.role !== ROLE.textField && !(c.role === ROLE.button && (c.name === 'Sign in' || c.name === 'Create account' || c.name === 'Continue'))) continue
+      const isOver = !!(c.flags & CTRL_OVERLAY)
+      const container = isOver ? accessOverlay : access
+      const key = String(c.id)
+      seen.add(key)
+      let el = controlNodes.get(key)
+      const wantTag = c.role === ROLE.textField ? 'INPUT' : 'BUTTON'
+      if (!el || el.tagName !== wantTag) {
+        if (el) el.remove()
+        el = document.createElement(wantTag.toLowerCase())
+        el.dataset.bloodId = key
+        if (wantTag === 'INPUT') {
+          const lname = c.name.toLowerCase()
+          const isSecret = lname.includes('password') || lname.includes('api key')
+          el.type = isSecret ? 'password' : 'text'
+          if (lname === 'username') el.autocomplete = 'username'
+          else if (lname === 'password') el.autocomplete = 'current-password'
+          else if (lname === 'new password') el.autocomplete = 'new-password'
+          if (lname === 'server address') el.placeholder = 'http://192.168.1.10:3210'
+          else if (lname === 'route address') el.placeholder = 'https://media.example'
+          else if (lname === 'search your libraries') el.placeholder = 'Search movies, shows, and episodes'
+          else if (lname === 'title or tmdb id') el.placeholder = 'Search by title or TMDb ID'
+          else if (lname === 'name' && !modal) el.placeholder = 'Movie night'
+          else if (lname === 'group password') el.placeholder = 'Password'
+          else if (lname === 'new password') el.placeholder = 'Leave blank to keep the current password'
+          el._editorSync = bindEditor(el, c.id, commitEdit)
+        } else {
+          el.type = 'button'
+          el.addEventListener('click', () => {
+            const lo = Number(c.id & 0xffffffffn) | 0
+            const hi = Number((c.id >> 32n) & 0xffffffffn) | 0
+            step(EV.a11yAction, A11Y_ACT.press, lo, hi)
+          })
+        }
+        el.addEventListener('focus', () => {
+          if (el.hasAttribute('data-offscreen')) {
+            scrollContent(0)
+            step(EV.tick)
+          }
+          const lo = Number(c.id & 0xffffffffn) | 0
+          const hi = Number((c.id >> 32n) & 0xffffffffn) | 0
+          inFocusHandler = true
+          try { step(EV.a11yAction, A11Y_ACT.focus, lo, hi) } finally { inFocusHandler = false }
+        })
+        controlNodes.set(key, el)
+        container.insertBefore(el, isOver ? container.querySelector('[data-lumen-semantic]') : null)
+        if (closeDialog) queueMicrotask(() => {
+          if (el.isConnected) el.focus({ preventScroll: true })
+        })
+      } else if (el.parentNode !== container) {
+        container.appendChild(el)
+      }
+      el.setAttribute('aria-label', closeDialog ? 'Close dialog' : c.name)
+      el.disabled = !!(c.flags & A11Y_FLAG.disabled)
+      el.style.left = `${c.rect[0]}px`
+      el.style.top = `${c.rect[1]}px`
+      el.style.width = `${Math.max(1, c.rect[2])}px`
+      el.style.height = `${Math.max(1, c.rect[3])}px`
+      if (wantTag === 'INPUT') {
+        el.toggleAttribute('data-offscreen', !!c.offscreen)
+        const groupField = !modal && (c.name === 'Name' || c.name === 'Group password')
+        const autoField = !isOver && (c.name === 'Username' || c.name === 'Server address' || c.name === 'Search your libraries')
+        if (!c.offscreen && (groupField || (!firstAutoInput && autoField))) {
+          firstAutoInput = el
+          firstAutoKey = key
+        }
+        const focused = c.id === focus
+        const val = focused && focusValue !== null ? focusValue : c.value
+        const syncKey = `${val}\0${focused}\0${lastFocusRev}\0${selAnchor}\0${selCaret}`
+        if (typeof el._editorSync === 'function') {
+          if (el._lastSyncKey !== syncKey) {
+            el._lastSyncKey = syncKey
+            const prevRO = el.readOnly
+            if (inFocusHandler) el.readOnly = true
+            try {
+              el._editorSync({ value: val }, { focus, focusRev: lastFocusRev, selection: [selAnchor, selCaret] })
+            } finally {
+              if (inFocusHandler) el.readOnly = prevRO
+            }
+          }
+        } else if (document.activeElement !== el && el.value !== val) {
+          el.value = val
+        }
+      } else {
+        el.textContent = c.name
+      }
+    }
+    for (const [k, el] of controlNodes) {
+      if (!seen.has(k)) { el.remove(); controlNodes.delete(k) }
+    }
+    if (firstAutoInput && firstAutoKey !== autoFocusedKey && document.activeElement?.tagName !== 'INPUT') {
+      autoFocusedKey = firstAutoKey
+      const target = firstAutoInput
+      queueMicrotask(() => {
+        if (target.isConnected && document.activeElement !== target) {
+          target.focus({ preventScroll: true })
+        }
+      })
+    } else if (!firstAutoInput) {
+      autoFocusedKey = ''
+    }
+  }
+
+  function syncPortals(surfaces) {
+    const vid = surfaces.find(s => s.slotId === VIDEO_SURFACE_SLOT && s.visible)
+    if (vid) {
+      videoHost.hidden = false
+      videoHost.style.left = `${vid.rect[0]}px`
+      videoHost.style.top = `${vid.rect[1]}px`
+      videoHost.style.width = `${vid.rect[2]}px`
+      videoHost.style.height = `${vid.rect[3]}px`
+    } else {
+      videoHost.hidden = true
+    }
+  }
+
+  function step(kind = 0, mods = 0, a = 0, b = 0) {
+    const now = performance.now()
+    const ok = e.step_surface(handle, msToNs(now), kind, mods, a, b, BigInt(headerPtr), BigInt(HEADER_WORDS))
+    if (!ok) return
+    const cmds = takeCommands()
+    for (const c of cmds) executeCommand(c)
+
+    const hv = new DataView(e.memory.buffer, headerPtr, HEADER_BYTES)
+    const flags = hv.getUint32(HEADER.flags, true)
+    const qCount = hv.getUint32(HEADER.quads, true)
+    const trCount = hv.getUint32(HEADER.tris, true)
+    const sCount = hv.getUint32(HEADER.strokes, true)
+    const rCount = hv.getUint32(HEADER.runs, true)
+    const imCount = hv.getUint32(HEADER.images, true)
+    const cCount = hv.getUint32(HEADER.clips, true)
+    const tCount = hv.getUint32(HEADER.textBytes, true)
+    const ctrlCount = hv.getUint32(HEADER.controls, true)
+    const nameCount = hv.getUint32(HEADER.nameBytes, true)
+    const surfCount = hv.getUint32(HEADER.surfaces, true)
+    lastFocus = hv.getBigUint64(HEADER.focus, true)
+    lastFocusRev = hv.getBigUint64(HEADER.focusRev, true)
+    const selAnchor = hv.getUint32(HEADER.selectionAnchor, true)
+    const selCaret = hv.getUint32(HEADER.selectionCaret, true)
+    const deadlineNs = hv.getBigUint64(HEADER.deadlineNs, true)
+    const focusAt = hv.getUint32(HEADER.focusValueAt, true)
+    const focusLen = hv.getUint32(HEADER.focusValueLen, true)
+
+    const nq = pull(planes.quads, qCount)
+    const ntr = pull(planes.tris, trCount)
+    const ns = pull(planes.strokes, sCount)
+    const nr = pull(planes.runs, rCount)
+    const nim = pull(planes.images, imCount)
+    const nc = pull(planes.clips, cCount)
+    const ntext = pull(planes.text, tCount)
+    const nctrl = pull(planes.controls, ctrlCount)
+    const nnames = pull(planes.names, nameCount)
+    const nsurf = pull(planes.surfaces, surfCount)
+
+    const buf = e.memory.buffer
+    const clips = new Uint8Array(buf, planes.clips.ptr, nc * STRIDE.clip)
+    const runs = layoutText(inkBase, readRuns(buf, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc))
+    const controls = readControls(buf, nctrl, nnames)
+    const surfaces = readSurfaces(buf, nsurf)
+    let focusValue = null
+    if (flags & FLAG_HAS_FOCUS_VALUE) {
+      focusValue = focusLen > 0 ? decoder.decode(new Uint8Array(buf, planes.text.ptr + focusAt, focusLen)) : ''
+    }
+
+    const frame = {
+      quads: new Uint8Array(buf, planes.quads.ptr, nq * STRIDE.quad),
+      count: nq,
+      tris: new Uint8Array(buf, planes.tris.ptr, ntr * STRIDE.tri),
+      triCount: ntr,
+      strokes: new Uint8Array(buf, planes.strokes.ptr, ns * STRIDE.stroke),
+      strokeCount: ns,
+      images: new Uint8Array(buf, planes.images.ptr, nim * STRIDE.image),
+      imageCount: nim,
+      clips,
+      clipCount: nc,
+      runs,
+      controls,
+      surfaces,
+      focus: lastFocus,
+      ring: !!(flags & FLAG_RING),
+      modal: !!(flags & FLAG_MODAL),
+    }
+
+    const scale = window.devicePixelRatio || 1
+    const pw = Math.round(width * scale)
+    const ph = Math.round(height * scale)
+    for (const c of canvases) {
+      if (c && (c.width !== pw || c.height !== ph)) { c.width = pw; c.height = ph }
+    }
+    paintScene(paintBack, frame, width, height, scale, inkBase, inkOver, imageMap)
+
+    syncPortals(surfaces)
+    const [layout, state] = readA11ySnapshot()
+    const filterInput = layout[3]
+    if (filterInput && !controls.some(c => c.id === BigInt(filterInput[0]))) {
+      const [id, x, y, w, h, value, name] = filterInput
+      controls.push({ id: BigInt(id), name, role: ROLE.textField, flags: 0, rect: [x, y, w, h], value, offscreen: true })
+    }
+    syncNativeControls(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret)
+    updateSemantic(state, width, layout, controls.filter(c => c.role !== ROLE.textField))
+
+    const wake = decodeWakeup(flags, deadlineNs)
+    if (wake.kind === 'now') scheduleFrame()
+    else if (wake.kind === 'at') {
+      if (deadlineTimer) clearTimeout(deadlineTimer)
+      deadlineTimer = setTimeout(() => { deadlineTimer = 0; scheduleFrame() }, Math.max(0, wake.deadline - performance.now()))
+    }
+  }
+
+  function scheduleFrame() {
+    if (raf) return
+    raf = requestAnimationFrame(() => { raf = 0; step(EV.tick) })
+  }
+
+  function pt(ev) {
+    const r = surface.getBoundingClientRect()
+    return [Math.round((ev.clientX - r.left) * 16), Math.round((ev.clientY - r.top) * 16)]
+  }
+  surface.addEventListener('pointermove', ev => {
+    const r = surface.getBoundingClientRect()
+    const lx = ev.clientX - r.left
+    const ly = ev.clientY - r.top
+    const x = Math.round(lx * 16)
+    const y = Math.round(ly * 16)
+    step(EV.move, 0, x, y)
+    updateCursorForPoint(lx, ly)
+    if (media.isPlaying()) dispatchUiMsg({ kind: 'pointerMove' })
+  })
+  surface.addEventListener('pointerdown', ev => {
+    if (ev.target?.closest?.('button[data-blood-id], [data-lumen-semantic] :is(button, a, input, select, [role=option], [role=menuitem])')) return
+    const [x, y] = pt(ev)
+    step(EV.down, 0, x, y)
+  })
+  surface.addEventListener('pointerup', ev => {
+    if (ev.target?.closest?.('button[data-blood-id], [data-lumen-semantic] :is(button, a, input, select, [role=option], [role=menuitem])')) return
+    const [x, y] = pt(ev)
+    step(EV.up, 0, x, y)
+  })
+  window.addEventListener('wheel', ev => {
+    if (ev.defaultPrevented || ev.ctrlKey || ev.altKey || ev.metaKey) return
+    if (media.isPlaying()) {
+      if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.deltaY === 0) return
+      const panel = ev.target?.closest?.('.show-drawer, .media-player-settings-panel, .media-player-info, [role="dialog"], [role="menu"], [role="listbox"]')
+      if (!panel) {
+        ev.preventDefault()
+        const scale = ev.deltaMode === 1 ? 40 : ev.deltaMode === 2 ? 120 : 1
+        dispatchUiMsg({ kind: 'playerWheel', dy: -ev.deltaY * scale, time: ev.timeStamp })
+        return
+      }
+    }
+    ev.preventDefault()
+    const [x, y] = pt(ev)
+    step(EV.move, 0, x, y)
+    step(EV.scroll, 0, Math.round(-ev.deltaX * 16), Math.round(-ev.deltaY * 16))
+  }, { passive: false })
+
+  window.addEventListener('keydown', ev => {
+    if (ev.defaultPrevented) return
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
+      ev.preventDefault()
+      step(EV.key, 1, 107, 0)
+      return
+    }
+    if (document.activeElement?.tagName === 'INPUT' && document.activeElement?.type !== 'range') {
+      if (ev.key === 'Enter') {
+        step(EV.key, 0, 13, 0)
+        return
+      }
+      if (ev.key !== 'Escape') return
+    }
+    if ((ev.key === ' ' || ev.key === 'Enter') && (document.activeElement?.tagName === 'BUTTON' || document.activeElement?.tagName === 'A')) return
+    if (media.isPlaying() && document.activeElement?.type !== 'range' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+      const pk = ev.key === ' ' ? (ev.repeat ? '' : 'space')
+        : ev.key === 'ArrowLeft' ? 'left'
+        : ev.key === 'ArrowRight' ? 'right'
+        : ev.key === 'ArrowUp' ? 'up'
+        : ev.key === 'ArrowDown' ? 'down'
+        : ev.key === 'Home' ? 'home'
+        : ev.key === 'End' ? 'end'
+        : (ev.key === 'f' || ev.key === 'F') ? (ev.repeat ? '' : 'f')
+        : (ev.key === 'm' || ev.key === 'M') ? (ev.repeat ? '' : 'm')
+        : ev.key === '.' ? '.'
+        : ev.key === ',' ? ','
+        : ''
+      if (pk) {
+        ev.preventDefault()
+        dispatchUiMsg({ kind: 'playerKey', key: pk })
+        return
+      }
+    }
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      dispatchUiMsg({ kind: 'escape' })
+      return
+    }
+    const mods = (ev.shiftKey ? 2 : 0) | (ev.altKey ? 4 : 0) | ((ev.metaKey || ev.ctrlKey) ? 1 : 0)
+    let code = 0
+    if (ev.key === 'Enter') code = 13
+    else if (ev.key === 'Tab') code = 9
+    else if (ev.key === 'ArrowLeft') code = 57350
+    else if (ev.key === 'ArrowRight') code = 57351
+    else if (ev.key === 'ArrowUp') code = 57352
+    else if (ev.key === 'ArrowDown') code = 57353
+    else if (ev.key.length === 1) code = ev.key.codePointAt(0)
+    if (code) {
+      if (ev.key === 'k' && (ev.metaKey || ev.ctrlKey)) ev.preventDefault()
+      step(EV.key, mods, code, 0)
+    }
+  })
+
+  document.addEventListener('fullscreenchange', () => {
+    deliverEvent({ kind: 'fullscreen', flag: !!document.fullscreenElement })
+  })
+
+  window.addEventListener('popstate', () => {
+    const p = location.pathname.replace(/^\/web/, '') || '/'
+    deliverEvent({ kind: 'route', key: p, value: location.search || '' })
+  })
+
+  window.addEventListener('pagehide', ev => {
+    if (!media.isPlaying()) return
+    if (ev.persisted) dispatchUiMsg({ kind: 'action', name: 'player-suspend' })
+    else dispatchUiMsg({ kind: 'action', name: 'player-back' })
+  })
+
+  window.addEventListener('pageshow', ev => {
+    if (ev.persisted && media.isPlaying()) {
+      dispatchUiMsg({ kind: 'action', name: 'player-resume-session' })
+    }
+  })
+
+  new ResizeObserver(() => {
+    const prevW = width
+    width = Math.max(320, surface.clientWidth || window.innerWidth)
+    height = Math.max(240, surface.clientHeight || window.innerHeight)
+    if (prevW < 768 && width >= 768) dispatchUiMsg({ kind: 'mobileNav', open: false })
+    step(EV.resize, 0, Math.round(width * 16), Math.round(height * 16))
+  }).observe(surface)
+
+  deliverEvent({ kind: 'origin', value: location.origin })
+  deliverEvent({ kind: 'clock', key: String(-new Date().getTimezoneOffset() * 60), value: String(Date.now()) })
+  try {
+    const td = localStorage.getItem('lumen.playerTimeDisplay')
+    if (td) deliverEvent({ kind: 'storage.init', key: '__timeDisplay__', value: td })
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (!k) continue
+      if (k.startsWith('lumen.browse.')) {
+        deliverEvent({ kind: 'storage.init', key: k.slice('lumen.browse.'.length), value: localStorage.getItem(k) || '' })
+      } else if (k.startsWith('lumen.volume.')) {
+        deliverEvent({ kind: 'storage.init', key: `vol:${k.slice('lumen.volume.'.length)}`, value: localStorage.getItem(k) || '100' })
+      }
+    }
+  } catch {}
+
+  const initPath = encoder.encode(location.pathname.replace(/^\/web/, '') || '/')
+  const initQuery = encoder.encode(location.search || '')
+  const pPtr = alloc(Math.max(initPath.length, 1))
+  const qPtr = alloc(Math.max(initQuery.length, 1))
+  if (initPath.length) new Uint8Array(e.memory.buffer, pPtr, initPath.length).set(initPath)
+  if (initQuery.length) new Uint8Array(e.memory.buffer, qPtr, initQuery.length).set(initQuery)
+  e.lumen_boot(handle, BigInt(pPtr), BigInt(initPath.length), BigInt(qPtr), BigInt(initQuery.length))
+  e.blood_free(pPtr, Math.max(initPath.length, 1))
+  e.blood_free(qPtr, Math.max(initQuery.length, 1))
+  step(EV.resize, 0, Math.round(width * 16), Math.round(height * 16))
+}

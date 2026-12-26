@@ -93,6 +93,12 @@ priv fn browser_library(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Cloc
     d.url_contains(p,"/library/${movies.id}")?
     d.exact_count(p,GRID_TITLES,50)?
     d.enabled(p,pw.button("Reset"),false)?
+    d.press(p,"internal:role=combobox[name=/Sort by/]","Tab")?
+    d.focused(p,pw.button("Sort descending"))?
+    d.key(p,"Enter")?
+    d.focused(p,pw.button("Sort ascending"))?
+    d.key(p,"Enter")?
+    d.focused(p,pw.button("Sort descending"))?
     d.press(p,"internal:role=combobox[name=/Genre/]","Enter")?
     d.click(p,pw.role("option","Mystery"))?
     d.text_list(p,GRID_TITLES,["Zulu"])?
@@ -234,6 +240,10 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     let active = pw.role("region","Active playback")
     d.wait_for(p,containing(active,"Film"),"visible",pw.NATIVE_TIMEOUT)?
     let health = "/api/v1/admin/health"
+    let devices = pw.role("region","Connected devices")
+    d.contains(p,devices,"Lumen Web")?
+    d.go(p,"${lab.origin}web/admin/health")?
+    d.contains(p,devices,"Lumen Web")?
     d.routes(p,[mock_code(health,200)])?
     d.activate(p,"Refresh")?
     d.contains(p,pw.role("status",""),"unavailable")?

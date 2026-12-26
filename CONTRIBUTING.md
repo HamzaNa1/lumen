@@ -40,21 +40,20 @@ Recompile the build tool after changing `scripts/` or run it directly with `bloo
 
 ## Desktop
 
-Install Node.js 24 and npm for Electron and Playwright. On Linux, install MPV and libmpv. On macOS, run `out/lumen-build native` to prepare the bundled runtime before launching the desktop. To build for Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml) and [native runtime setup](.github/actions/bundle-mpv/action.yml).
+Desktop watch groups need a build of libcurl with WebSocket support (`ws` and `wss`). On Linux, install MPV and libmpv (`libmpv2`). On macOS, run `out/lumen-build native` to prepare the bundled runtime before launching the desktop. To build for Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml) and [native runtime setup](.github/actions/bundle-mpv/action.yml).
 
 ```sh
-out/lumen-build setup desktop
-out/lumen-build desktop
-apps/desktop/node_modules/.bin/electron apps/desktop
+out/lumen-build desktop --dev
+out/lumen-desktop
 ```
 
-Launching Electron this way uses your real desktop profile. Use the native tests for an isolated profile, server and media library.
+Launching `out/lumen-desktop` without `LUMEN_E2E_PROFILE` uses your real desktop profile. Use the native tests (`out/lumen-build test source native ...`) for an isolated profile, server and media library.
 
 ## How the clients fit together
 
-Blood compiles the server, Linux service tools and video helper to native executables. The shared app, browser media worker, Electron main process and sandboxed preload compile to WebAssembly. [The build tool](scripts/wasm.blood) emits the module loaders and host bindings. Generated output belongs in `out/` or `dist/`.
+Blood compiles the server, Linux service tools, video helper and desktop client (`out/lumen-desktop`) to native executables. The shared UI in `packages/app` is written with Blood's `ui` package: on the desktop it renders directly into a native `ui.Window`, and on the web (`apps/web`) it compiles to zero-import WebAssembly via `ui.web` alongside the browser media worker. Generated output belongs in `out/` or `dist/`.
 
-The shared app in `packages/app` uses `packages/client` for playback, synchronization and cache policy. The desktop uses Electron IPC, saved credentials and MPV. The browser uses its media element and a host-only, HttpOnly, SameSite=Strict cookie scoped to `/api`. Every cookie-authenticated change, including sign-in and sign-out, must carry the app's CSRF header and an Origin matching the address the app was loaded from.
+The shared app in `packages/app` uses `packages/client` for playback, synchronization and cache policy. The desktop runs its accounts, loopback bridge, downloads and `libmpv` video pipeline natively in Blood. The browser uses `apps/web/src/host.mjs`, its media element, and a host-only, HttpOnly, SameSite=Strict cookie scoped to `/api`. Every cookie-authenticated change, including sign-in and sign-out, must carry the app's CSRF header and an Origin matching the address the app was loaded from.
 
 ## Verify a change
 
@@ -68,7 +67,7 @@ out/lumen-build test source tooling wire client
 out/lumen-build ci quality
 ```
 
-Select individual scenarios or `suite/<name>`. The runner builds the affected binaries and clients first. Use `--no-build` to reuse current outputs. Native tests need an unlocked graphical session. Linux CI uses Xvfb with Openbox. Add `--trace` to capture a Playwright trace. Test artifacts go under `test-results/`.
+Select individual scenarios or `suite/<name>`. The runner builds the affected binaries and clients first. Use `--no-build` to reuse current outputs. Browser tests need Node.js 24 and Playwright (`out/lumen-build setup test chromium`). Add `--trace` to capture a Playwright trace. Test artifacts go under `test-results/`.
 
 Replace `source` with `server` or `desktop` to exercise a product against its released counterpart. Fetch the release tags first. Checks against releases that use Bun also need Bun on the path. Their dependencies and builds live in a temporary directory.
 

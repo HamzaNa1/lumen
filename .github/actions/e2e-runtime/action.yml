@@ -5,7 +5,7 @@ inputs:
     description: Browser names separated by spaces.
     default: ''
   native:
-    description: Install Electron and MPV.
+    description: Install native MPV runtime for desktop scenarios.
     default: 'false'
   legacy:
     description: Run against a released counterpart.
@@ -15,7 +15,6 @@ runs:
   steps:
     - uses: ./.github/actions/setup-dependencies
       with:
-        electron: ${{ inputs.native }}
         legacy: ${{ inputs.legacy }}
     - uses: actions/cache@v4
       if: inputs.browsers != ''

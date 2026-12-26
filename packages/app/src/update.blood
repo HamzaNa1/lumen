@@ -1,0 +1,1516 @@
+namespace app
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    if a.phase != "ready" {
+        draw_connect(a, mut v)
+        return
+    }
+    if a.playing() {
+        v.stack("player_shell", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            draw_player(a, mut v)
+            draw_global_toasts(a, mut v)
+        })
+        return
+    }
+    draw_workspace(a, mut v)
+}
+
+pub fn fetch_route_data(mut a: App) {
+    if a.phase != "ready" { return }
+    if a.path == "/downloads" && a.desktop { a.emit(cmd_downloads("state", "")) }
+    if a.offline { return }
+    if a.path == "/" {
+        a.force_get("libraries", "/libraries")
+        a.force_get("home", "/home")
+        a.emit(cmd_timer(TIMER_HOME_POLL, 30000u64))
+    } else {
+        a.load_get("libraries", "/libraries")
+    }
+    prepare_browse(mut a)
+    prepare_details(mut a)
+    prepare_admin(mut a)
+    prepare_settings(mut a)
+}
+
+pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Noop => {}
+        .Host(ev) => handle_host_event(mut a, move ev, mut cmds),
+        .Nav(path) => {
+            a.close_menus()
+            a.set_route(path.clone(), "")
+            a.emit(cmd_navigate(a.route_url(), false))
+        }
+        .NavReplace(path) => {
+            a.close_menus()
+            a.set_route(path.clone(), "")
+            a.emit(cmd_navigate(a.route_url(), true))
+        }
+        .NavBack => {
+            let dest = if a.previous.is_empty() || a.previous == a.path { "/" } else { a.previous.clone() }
+            a.set_route(dest, "")
+            a.emit(cmd_navigate(a.route_url(), false))
+        }
+        .ToggleMobileNav(open) => {
+            a.close_menus()
+            a.navigation_open = open
+        }
+        .ReloadApp => a.emit(cmd_reload()),
+        .OpenMenu { name, id } => {
+            if name == "choice" {
+                a.choice_open = if a.choice_open == id { "" } else { id }
+            } else if a.menu == name && a.menu_id == id {
+                a.close_menus()
+            } else {
+                a.close_menus()
+                a.menu = name
+                a.menu_id = id
+            }
+        }
+        .CloseMenu => a.close_menus(),
+        .OpenDialog { name, id } => {
+            a.open_dialog(name, id)
+            prepare_settings(mut a)
+        }
+        .CloseDialog => a.close_dialog(),
+        .SetCategory(cat) => {
+            if a.category != cat { a.form_error = "" }
+            a.category = cat
+            a.choice_open = ""
+            prepare_settings(mut a)
+        }
+        .FieldChanged { name, value } => handle_field_change(mut a, name, value),
+        .SecretChanged { name, value, anchor, caret, rev } => {
+            handle_field_change(mut a, name, value)
+            a.secret_field = name
+            a.secret_cursor = SecretCursor { anchor, caret, rev }
+        }
+        .ToggleField(name) => handle_toggle(mut a, name),
+        .SelectChoice { name, value } => handle_choice(mut a, name, value),
+        .SubmitForm(form) => handle_submit(mut a, form),
+        .Action { name, id } => handle_action(mut a, name, id),
+        .PlayerSeek(sec) => apply_seek(mut a, sec.to_f64()),
+        .PlayerSeekPreview(sec, hover) => {
+            a.player.seek_preview = sec
+            a.player.timeline_hover_sec = hover
+            a.player.controls_visible = true
+            a.player.cursor_hidden = false
+            a.emit(cmd_cursor_hidden(false))
+            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+        }
+        .ScrollPage(target) => a.scrollbar.target = .Some(target),
+        .DragPage(ev) => a.scrollbar.drag(ev),
+        .PlayerTimelineHover(sec) => {
+            a.player.timeline_hover_sec = sec
+        }
+        .PlayerVolume(vol) => {
+            a.player.volume = vol.round().to_f64()
+            a.player.muted = a.player.volume <= 0.0
+            a.player.controls_visible = true
+            a.player.cursor_hidden = false
+            a.emit(cmd_cursor_hidden(false))
+            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+            apply_volume(mut a)
+        }
+        .PlayerKey(key) => handle_player_key(mut a, key),
+        .PlayerWheel { dy, time } => {
+            if dy == 0.0 || !a.playing() { return }
+            let direction = if dy > 0.0 { 1 } else { -1 }
+            let elapsed = time - a.player.wheel_time
+            let first = direction != a.player.wheel_direction || elapsed < 0.0 || elapsed > 150.0
+            a.player.wheel_time = time
+            a.player.wheel_direction = direction
+            a.player.wheel_distance += dy.abs()
+            if first || a.player.wheel_distance >= 50.0 {
+                a.player.wheel_distance = 0.0
+                handle_player_key(mut a, if dy > 0.0 { "up" } else { "down" })
+            }
+        }
+        .PlayerClickSurface => {
+            a.player.controls_visible = true
+            a.player.cursor_hidden = false
+            a.emit(cmd_cursor_hidden(false))
+            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+            if a.player.settings_open {
+                a.player.settings_open = false
+                a.player.quality_menu_open = false
+                a.player.track_memory_error = ""
+                return
+            }
+            if !a.player.ready || !a.player.error.is_empty() { return }
+            if a.player.pending_click {
+                a.player.pending_click = false
+                a.emit(cmd_clear_timer(TIMER_CLICK_WAIT))
+                let _ = handle_player_action(mut a, "player-fullscreen", "")
+            } else {
+                a.player.pending_click = true
+                a.emit(cmd_timer(TIMER_CLICK_WAIT, 250u64))
+            }
+        }
+        .PlayerPointerMove => {
+            a.player.controls_visible = true
+            if a.player.cursor_hidden {
+                a.player.cursor_hidden = false
+                a.emit(cmd_cursor_hidden(false))
+            }
+            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+        }
+        .KeyEscape => handle_escape(mut a),
+        .KeySearch => {
+            if a.phase == "ready" && !a.offline {
+                a.set_route("/search", "")
+                a.emit(cmd_navigate("/search", false))
+            }
+        }
+    }
+}
+
+priv fn handle_escape(mut a: App) {
+    if a.phase == "reconnecting" {
+        let _ = handle_account_action(mut a, "cancel-login", "")
+        return
+    }
+    if !a.choice_open.is_empty() { a.choice_open = ""; return }
+    if !a.menu.is_empty() { a.close_menus(); return }
+    if a.playing() {
+        if a.player.drawer_open { a.player.drawer_open = false; return }
+        if a.player.quality_menu_open { a.player.quality_menu_open = false; return }
+        if a.player.settings_open { a.player.settings_open = false; a.player.track_memory_error = ""; return }
+        if a.player.fullscreen { let _ = handle_player_action(mut a, "player-fullscreen", ""); return }
+        return
+    }
+    if !a.dialog.is_empty() { a.close_dialog(); return }
+    if a.navigation_open { a.navigation_open = false }
+}
+
+priv fn handle_field_change(mut a: App, name: str, value: str) {
+    a.set_field(name.clone(), value.clone())
+    match name {
+        "route" => a.form_error = "",
+        "search" => {
+            a.search = value.clone()
+            a.emit(cmd_timer(TIMER_SEARCH, 250u64))
+        }
+        "library_filter" => {
+            a.library_filter = value.clone()
+            a.library_offset = 0u64
+            fetch_visible_library_roots(mut a)
+        }
+        "folder_path" => a.library_edit.folder_path = value.clone(),
+        "lib_name" => {
+            a.library_edit.name = value.clone()
+            if !a.library_edit.slug_manual { a.library_edit.slug = slugify(value) }
+        }
+        "lib_slug" => {
+            a.library_edit.slug = value.clone()
+            a.library_edit.slug_manual = true
+        }
+        "user_username" => a.user_edit.username = value.clone(),
+        "user_display" => a.user_edit.display_name = value.clone(),
+        "user_password" => a.user_edit.password = value.clone(),
+        "dl_free" => {
+            let p = std.num.parse_i64(value) ?? a.dl_draft.free_percent
+            let clamped = if p < 5 { 5 } else if p > 75 { 75 } else { p }
+            a.dl_draft.free_percent = clamped
+            a.dl_draft.free_text = "$clamped"
+            a.dl_draft.free_invalid = false
+            a.dl_draft.dirty = true
+            a.dl_draft.saved_note = ""
+        }
+        "dl_free_text" => {
+            a.dl_draft.free_text = value.clone()
+            let t = value.trim()
+            let parsed: Option<i64> = try std.num.parse_i64(t)
+            if parsed is .Some(p) && p >= 5 && p <= 75 && "$p" == t {
+                a.dl_draft.free_percent = p
+                a.dl_draft.free_invalid = false
+            } else {
+                a.dl_draft.free_invalid = true
+            }
+            a.dl_draft.dirty = true
+            a.dl_draft.saved_note = ""
+        }
+        "tc_ffmpeg" => { a.encoding.ffmpeg = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_gpus" => { a.encoding.gpus = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_threads" => { a.encoding.threads = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_max_jobs" => { a.encoding.max_jobs = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_gpu_jobs" => { a.encoding.gpu_jobs = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        _ => {}
+    }
+}
+
+priv fn handle_toggle(mut a: App, name: str) {
+    match name {
+        "browse_unwatched" => {
+            let next = if a.field("browse_unwatched") == "true" { "false" } else { "true" }
+            a.set_field("browse_unwatched", next)
+            save_browse_filters(mut a)
+            let p = browse_query_path(a)
+            let k = "list:$p"
+            a.listing_key = k.clone()
+            a.force_get(k, p)
+        }
+        "lib_enabled" => a.library_edit.enabled = !a.library_edit.enabled,
+        "user_can_dl" => a.user_edit.can_download = !a.user_edit.can_download,
+        "user_active" => a.user_edit.is_active = !a.user_edit.is_active,
+        "dl_aggressive" => { a.dl_draft.aggressive = !a.dl_draft.aggressive; a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
+        "rtx_vsr" => {
+            a.gpu_enabled = !a.gpu_enabled
+            a.preferences.dirty = true
+            a.preferences.saved_note = ""
+        }
+        "upd_auto" => { a.updates.automatic_draft = !a.updates.automatic_draft; a.updates.automatic_dirty = true }
+        "tc_enabled" => { a.encoding.enabled = !a.encoding.enabled; a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_sw" => { a.encoding.software_video = !a.encoding.software_video; a.encoding.dirty = true; a.encoding.saved_note = "" }
+        _ => {}
+    }
+}
+
+priv fn handle_choice(mut a: App, name: str, value: str) {
+    a.choice_open = ""
+    a.set_field(name.clone(), value.clone())
+    match name {
+        "browse_sort" => {
+            let def_dir = if value == "title" { "asc" } else { "desc" }
+            a.set_field("browse_dir", def_dir)
+            save_browse_filters(mut a)
+            prepare_browse(mut a)
+        }
+        "browse_dir" | "browse_avail" | "browse_genre" => {
+            save_browse_filters(mut a)
+            prepare_browse(mut a)
+        }
+        "lib_kind" => a.library_edit.kind = value.clone(),
+        "user_role" => a.user_edit.role = value.clone(),
+        "user_scope" => {
+            a.user_edit.scope = value.clone()
+            if value == "selected" {
+                a.cache.clear("admin_libraries")
+                a.force_get("admin_libraries", "/admin/libraries")
+            }
+        }
+        "pref_audio" => { a.preferences.audio = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
+        "pref_subtitle" => { a.preferences.subtitle = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
+        "pref_quality" => { a.preferences.quality = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
+        "dl_watched" => { a.dl_draft.delete_watched = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
+        "dl_unopened" => { a.dl_draft.remove_unopened = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
+        "dl_cache" => { a.dl_draft.streaming_cache = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
+        "tc_encoder" => {
+            a.encoding.encoder = value.clone()
+            a.encoding.gpus = if value == "vaapi" { "/dev/dri/renderD128" } else { "0" }
+            a.encoding.dirty = true
+            a.encoding.saved_note = ""
+        }
+        "pl_audio" => {
+            a.player.audio_id = value.clone()
+            if a.desktop { a.emit(cmd_desktop_player("selectAudio", "{\"session\":${wire.quote(a.player.session_id)},\"streamId\":${wire.quote(value)}}")) }
+            else { a.emit(cmd_web_media("audio", value.clone())) }
+            if a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
+                let body = "{\"kind\":\"audio\",\"choice\":${wire.quote(value)}}"
+                a.save_choice(body)
+            }
+        }
+        "pl_sub" => {
+            if a.desktop && a.player.converted { return }
+            a.player.prev_subtitle_id = a.player.subtitle_id.clone()
+            a.player.subtitle_id = value.clone()
+            a.player.subtitle_busy = !value.is_empty()
+            a.player.track_warning = ""
+            if a.desktop {
+                let s = if value.is_empty() { "null" } else { wire.quote(value) }
+                a.emit(cmd_desktop_player("selectSubtitle", "{\"session\":${wire.quote(a.player.session_id)},\"streamId\":$s}"))
+                if a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
+                    let ch = if value.is_empty() { "\"off\"" } else { wire.quote(value) }
+                    let body = "{\"kind\":\"subtitle\",\"choice\":$ch}"
+                    a.save_choice(body)
+                }
+            } else {
+                a.emit(cmd_web_media("subtitle", value.clone()))
+                if value.is_empty() && a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
+                    let body = "{\"kind\":\"subtitle\",\"choice\":\"off\"}"
+                    a.save_choice(body)
+                }
+            }
+        }
+        "pl_out" => {
+            a.player.audio_output = value.clone()
+            a.emit(cmd_desktop_player("audioOutput", "{\"session\":${wire.quote(a.player.session_id)},\"mode\":${wire.quote(value)}}"))
+        }
+        "pl_season" => {
+            a.player.drawer_season_id = value.clone()
+            a.player.episodes_error = ""
+            load_drawer(mut a)
+        }
+        _ => {}
+    }
+}
+
+priv fn handle_submit(mut a: App, form: str) {
+    if submit_admin_form(mut a, form) || submit_settings_form(mut a, form) || submit_watch_form(mut a, form) { return }
+    match form {
+        "server" => submit_discover(mut a, a.field("server_address")),
+        "login" => submit_login(mut a),
+        "route" => submit_add_route(mut a),
+        "search" => {
+            a.search = a.field("search")
+            handle_timer(mut a, TIMER_SEARCH)
+        }
+        "match" => {
+            let iid = a.match_state.item_id.clone()
+            let q = wire.component(a.field("match_query").trim())
+            a.match_state.loading = true
+            a.match_state.error = ""
+            let _ = a.send("match", "search", "GET", "/items/$iid/match?query=$q", "", false)
+        }
+        _ => {}
+    }
+}
+
+priv fn handle_action(mut a: App, name: str, id: str) {
+    if handle_account_action(mut a, name, id)
+        || handle_home_action(mut a, name, id)
+        || handle_browse_action(mut a, name, id)
+        || handle_detail_action(mut a, name, id)
+        || handle_download_action(mut a, name, id)
+        || handle_admin_action(mut a, name, id)
+        || handle_settings_action(mut a, name, id)
+        || handle_watch_action(mut a, name, id)
+        || handle_player_action(mut a, name, id) {
+        return
+    }
+}
+
+priv fn handle_host_event(mut a: App, move ev: HostEvent, mut cmds: ui.Cmds<Msg>) {
+    match ev.kind {
+        "http" | "local" => handle_http_result(mut a, ev.id, ev.status, ev.body, ev.flag),
+        "route" => a.set_route(ev.key, ev.value),
+        "origin" => if !a.desktop { a.server = ev.value },
+        "clock" => {
+            let ms = std.num.parse_i64(ev.value) ?? 0
+            if ms > 0 { a.wall_ms = ms }
+            if !ev.key.is_empty() {
+                let parsed_tz: Option<i64> = try std.num.parse_i64(ev.key)
+                if parsed_tz is .Some(tz) { a.tz_offset_s = tz }
+            }
+        }
+        "storage.init" => {
+            if ev.key == "__timeDisplay__" {
+                a.saved_time_display = ev.value
+            } else if (try ev.key.strip_prefix("vol:")) is .Ok(vk) {
+                let v = std.num.parse_f64(ev.value) ?? 100.0
+                a.title_volumes.insert(vk, v)
+            } else if !ev.key.is_empty() {
+                a.browse_filters.insert(ev.key, ev.value)
+            }
+        }
+        "accounts" => {
+            a.saved = ev.body
+        }
+        "downloads" => sync_download_draft(mut a, ev.body),
+        "updates" => {
+            a.updates.status = wire.text(ev.body, "status")
+            a.updates.version = wire.text(ev.body, "version")
+            a.updates.release_url = wire.text(ev.body, "releaseUrl")
+            let pr = client.real(ev.body, "progress")
+            if pr >= 0.0 { a.updates.progress = pr.to_f32() }
+            let auto_field = wire.field(ev.body, "automatic")
+            if auto_field == "true" || auto_field == "false" {
+                let v = auto_field == "true"
+                a.updates.automatic = .Some(v)
+                if !a.updates.automatic_dirty { a.updates.automatic_draft = v }
+            }
+        }
+        "super_res" => {
+            a.gpu_available = ev.flag
+            a.gpu_enabled = ev.value == "true"
+            a.gpu_enabled_orig = a.gpu_enabled
+        }
+        "versions" => {
+            if !ev.key.is_empty() { a.app_version = ev.key }
+            if !ev.value.is_empty() { a.mpv_version = ev.value }
+        }
+        "player.state" => apply_desktop_player_state(mut a, ev.body),
+        "player.info" => a.player.info_json = ev.body,
+        "player.failure" => { a.player.error = ev.body; a.player.buffering = false }
+        "player.video_image" => { a.player.video_image_id = ev.code; a.player.ready = true }
+        "player.settled" => {
+            a.cache.clear("home")
+            if !ev.key.is_empty() { a.cache.clear("item:${ev.key}") }
+        }
+        "fullscreen" => {
+            a.player.fullscreen = ev.flag
+            cmds.fullscreen()
+        }
+        "web.media" => handle_web_media_event(mut a, ev.key, ev.body),
+        "watch.message" => handle_watch_message(mut a, ev.body),
+        "watch.closed" => watch_disconnected(mut a, ev.status),
+        "image.ready" | "image.failed" => a.images.complete(ev, mut a.cmds),
+        "timer" => {
+            if !ev.value.is_empty() { a.wall_ms = std.num.parse_i64(ev.value) ?? a.wall_ms }
+            handle_timer(mut a, ev.id)
+        }
+        "session.broadcast" => {
+            if ev.body == "signed-out" && !a.desktop {
+                a.phase = "login"
+                a.user = ""
+                a.images.clear(mut a.cmds)
+            } else if ev.body == "signed-in" && !a.desktop && a.phase != "ready" {
+                a.boot()
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn video_height(media: str) -> i64 {
+    let video = wire.field(media, "video")
+    let h = wire.integer(wire.field(video, "size"), "height")
+    if h > 0 { h } else { wire.integer(video, "height") }
+}
+
+priv fn read_player_source(mut p: PlayerState, body: str) {
+    let media = wire.field(body, "media")
+    if !media.is_empty() && media != "null" {
+        p.source_media = media
+        let height = video_height(p.source_media)
+        if height > 0 { p.video_height = height }
+    }
+    p.adaptive_available = wire.flag(body, "adaptive")
+    let st = wire.field(body, "streams")
+    if st.is_empty() || st == "null" { st = wire.field(p.source_media, "streams") }
+    if !st.is_empty() && st != "null" { p.streams_json = st }
+    let ch = wire.field(body, "chapters")
+    if ch.is_empty() || ch == "null" { ch = wire.field(p.source_media, "chapters") }
+    if !ch.is_empty() && ch != "null" { p.chapters_json = ch }
+    for track in wire.elements(p.streams_json) {
+        if wire.text(track, "kind") == "audio" && (p.audio_id.is_empty() || wire.flag(track, "isDefault")) {
+            p.audio_id = wire.text(track, "id")
+            if wire.flag(track, "isDefault") { break }
+        }
+    }
+}
+
+priv fn apply_desktop_player_state(mut a: App, body: str) {
+    let sid = wire.text(body, "sessionId")
+    if sid.is_empty() { return }
+    if sid != a.player.session_id {
+        a.player.session_id = sid
+        read_player_source(mut a.player, body)
+    }
+    a.player.position = client.real(body, "positionSeconds")
+    let dur = client.real(body, "durationSeconds")
+    if dur > 0.0 { a.player.duration = dur }
+    let be = client.real(body, "bufferedEnd")
+    if be > 0.0 { a.player.buffered_end = be }
+    let chs = wire.field(body, "chapters")
+    if !chs.is_empty() && chs != "null" { a.player.chapters_json = chs }
+    let vh = wire.integer(body, "videoHeight")
+    if vh > 0 { a.player.video_height = vh }
+    a.player.paused = wire.flag(body, "paused")
+    a.player.buffering = wire.flag(body, "buffering")
+    if !a.player.buffering { a.player.ready = true }
+    a.player.seeking = wire.flag(body, "seeking")
+    a.player.ended = wire.flag(body, "ended")
+    let vol = client.real(body, "volume")
+    if vol >= 0.0 { a.player.volume = vol }
+    a.player.muted = wire.flag(body, "muted")
+    let st = wire.field(body, "streams")
+    if !st.is_empty() && st != "null" { a.player.streams_json = st }
+    let aud = wire.text(body, "selectedAudioStreamId")
+    if !aud.is_empty() { a.player.audio_id = aud }
+    a.player.subtitle_id = wire.text(body, "selectedSubtitleStreamId")
+    a.player.subtitle_busy = false
+    let q = wire.text(body, "quality")
+    if !q.is_empty() { a.player.quality = q }
+    let standard = wire.text(body, "defaultQuality")
+    if !standard.is_empty() { a.player.default_quality = standard }
+    a.player.converted = wire.flag(body, "converted")
+    a.player.active_quality = if a.player.converted && vh > 0 { "${vh}p" } else { "" }
+    let ao = wire.text(body, "audioOutput")
+    if !ao.is_empty() { a.player.audio_output = ao }
+    a.player.track_warning = wire.text(body, "trackWarning")
+    if a.player.ended && !a.player.next_dismissed && !a.player.next_episode_json.is_empty() && !in_watch_group(a) {
+        let nid = wire.text(a.player.next_episode_json, "id")
+        if !nid.is_empty() { let _ = handle_player_action(mut a, "player-episode", nid) }
+    }
+}
+
+priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
+    match kind {
+        "time" => {
+            a.player.position = client.real(body, "position")
+            let d = client.real(body, "duration")
+            if d > 0.0 { a.player.duration = d }
+            a.player.buffered_end = client.real(body, "bufferedEnd")
+            a.player.buffering = wire.flag(body, "buffering")
+            a.player.paused = wire.flag(body, "paused")
+            if !a.player.buffering { a.player.ready = true }
+            if in_watch_group(a) {
+                if a.player.buffered_end > a.player.position && !a.player.id.is_empty() {
+                    let ahead = a.player.buffered_end - a.player.position
+                    let to_end = a.player.duration > 0.0 && a.player.buffered_end >= a.player.duration - 0.5
+                    watch_send(mut a, "{\"type\":\"buffer\",\"itemId\":${wire.quote(a.player.id)},\"aheadSeconds\":$ahead,\"toEnd\":$to_end}")
+                }
+                let pb = wire.field(a.watch.active_json, "playback")
+                let pb_paused = wire.flag(pb, "paused") || !a.watch.waiting_summary.is_empty()
+                if !pb.is_empty() && !pb_paused && !a.player.paused {
+                    let base_pos = client.real(pb, "positionSeconds")
+                    let updated_ms = wire.integer(pb, "updatedAtMs")
+                    let srv_now = a.wall_ms + a.watch.clock_offset_ms
+                    let elapsed = if updated_ms > 0 && a.wall_ms > 0 && srv_now > updated_ms { (srv_now - updated_ms).to_f64() / 1000.0 } else { 0.0 }
+                    let target = base_pos + elapsed
+                    let drift = target - a.player.position
+                    a.watch.drift_ms = (drift * 1000.0).round().to_i64()
+                    if a.wall_ms > 0 && (drift > 1.2 || drift < -1.2) {
+                        a.watch.catchup_seeks += 1u32
+                        a.player.position = target
+                        a.emit(cmd_web_media("seek", "$target"))
+                    }
+                }
+            }
+        }
+        "ready" => {
+            a.player.ready = true
+            a.player.buffering = false
+            a.player.blocked = false
+            a.player.error = ""
+            if in_watch_group(a) {
+                let rev = wire.integer(a.watch.active_json, "revision")
+                watch_send(mut a, "{\"type\":\"ready\",\"revision\":$rev}")
+            }
+        }
+        "info" => {
+            a.player.info_json = body.clone()
+            let aq = wire.text(body, "activeQuality")
+            a.player.active_quality = aq
+            a.player.audio_switchable = wire.flag(body, "audioSwitchable")
+            let dq = wire.field(body, "directPlayable")
+            if dq == "false" { a.player.direct_playable = false }
+            else if dq == "true" { a.player.direct_playable = true }
+            let qm = wire.text(body, "qualityMode")
+            if !qm.is_empty() { a.player.quality = qm }
+            let rd = wire.field(body, "renditions")
+            if rd.trim().starts_with("[") { a.player.renditions_json = rd }
+            let vh = wire.integer(body, "videoHeight")
+            if vh > 0 { a.player.video_height = vh }
+            if wire.flag(body, "converted") { a.player.converted = true }
+            else if wire.field(body, "converted") == "false" { a.player.converted = false }
+        }
+        "subtitles-ready" => {
+            let was_busy = a.player.subtitle_busy
+            a.player.subtitle_busy = false
+            a.player.track_warning = ""
+            if was_busy && !a.player.subtitle_id.is_empty() && a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
+                let is_default = !a.player.default_subtitle_id.is_empty() && a.player.subtitle_id == a.player.default_subtitle_id
+                let ch = if is_default { "null" } else { wire.quote(a.player.subtitle_id) }
+                let body = "{\"kind\":\"subtitle\",\"choice\":$ch}"
+                a.save_choice(body)
+            }
+        }
+        "subtitles-error" => {
+            a.player.subtitle_busy = false
+            a.player.subtitle_id = a.player.prev_subtitle_id.clone()
+            a.player.track_warning = body.clone()
+        }
+        "volume" => {
+            a.player.volume = client.real(body, "volume")
+            a.player.muted = wire.flag(body, "muted")
+        }
+        "blocked" => { a.player.blocked = true; a.player.paused = true; a.player.buffering = false }
+        "error" => {
+            a.player.error = body.clone()
+            a.player.buffering = false
+            if !a.player.session_id.is_empty() {
+                let sid = a.player.session_id.clone()
+                let _ = a.send("player", "close", "DELETE", "/playback/sessions/$sid", "", true)
+            }
+        }
+        "ended" => {
+            a.player.ended = true
+            a.player.paused = true
+            if !a.player.next_dismissed && !a.player.next_episode_json.is_empty() && !in_watch_group(a) {
+                let nid = wire.text(a.player.next_episode_json, "id")
+                if !nid.is_empty() { let _ = handle_player_action(mut a, "player-episode", nid) }
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn handle_timer(mut a: App, id: u32) {
+    match id {
+        TIMER_SEARCH => {
+            if a.path == "/search" {
+                a.emit(cmd_navigate(a.route_url(), true))
+                prepare_browse(mut a)
+            }
+        }
+        TIMER_HOME_POLL => {
+            if a.phase == "ready" && a.path == "/" && !a.offline {
+                a.force_get("home", "/home")
+                a.emit(cmd_timer(TIMER_HOME_POLL, 30000u64))
+            }
+        }
+        TIMER_ADMIN_POLL => {
+            if a.phase == "ready" && a.admin() && !a.offline {
+                if a.path == "/admin/health" {
+                    a.force_get("admin_health", "/admin/health")
+                    a.emit(cmd_timer(TIMER_ADMIN_POLL, 15000u64))
+                } else if a.path == "/admin/jobs" {
+                    a.force_get("admin_jobs", "/admin/jobs?limit=100")
+                    a.emit(cmd_timer(TIMER_ADMIN_POLL, 5000u64))
+                }
+            }
+        }
+        TIMER_SCAN_POLL => {
+            for s in a.scans {
+                if s.status == "running" {
+                    let _ = a.send("scan-poll", s.run_id.clone(), "GET", "/scans/${s.run_id}", "", false)
+                }
+            }
+        }
+        TIMER_PLAYER_TICK => {
+            if a.playing() && !a.desktop && !a.player.session_id.is_empty() {
+                let sid = a.player.session_id.clone()
+                let tid = if a.player.track_id.is_empty() { a.player.id.clone() } else { a.player.track_id.clone() }
+                let st = if a.player.paused { "paused" } else { "playing" }
+                let _ = a.send("player", "hb", "POST", "/playback/sessions/$sid/heartbeat", "{\"state\":\"$st\",\"activeTrackId\":${wire.quote(tid)},\"errorCode\":null}", false)
+                a.player.progress_seq += 1
+                let prog = progress_report_body(tid, a.player.position, a.player.duration, a.player.progress_seq)
+                let _ = a.send("player", "prog", "POST", "/playback/sessions/$sid/progress", prog, false)
+                a.emit(cmd_timer(TIMER_PLAYER_TICK, 10000u64))
+            }
+        }
+        TIMER_CONTROLS_HIDE => {
+            if a.playing() && a.player.ready && a.player.error.is_empty() && !a.player.blocked && !a.player.settings_open && !a.player.drawer_open && a.menu != "groups" && a.player.track_memory_error.is_empty() {
+                a.player.controls_visible = false
+                a.player.cursor_hidden = true
+                a.emit(cmd_cursor_hidden(true))
+            }
+        }
+        TIMER_COPY_RESET => a.copied_info = false,
+        TIMER_ENDS_AT_TICK => {
+            if a.playing() {
+                a.emit(cmd_timer(TIMER_ENDS_AT_TICK, 1000u64))
+            }
+        }
+        TIMER_MATCH_POLL => {
+            if !a.match_state.scan_run_id.is_empty() && !a.offline {
+                let rid = a.match_state.scan_run_id.clone()
+                let _ = a.send("match", "poll", "GET", "/scans/$rid", "", false)
+            }
+        }
+        TIMER_CLICK_WAIT => {
+            if a.playing() && a.player.pending_click {
+                a.player.pending_click = false
+                let _ = handle_player_action(mut a, "player-play-pause", "")
+            }
+        }
+        TIMER_WATCH_HEARTBEAT => watch_heartbeat(mut a),
+        TIMER_WATCH_REJOIN => rejoin_watch(mut a),
+        TIMER_WATCH_RETRY => {
+            if a.phase == "ready" && !a.offline && a.watch.reconnecting && !a.watch.connected {
+                start_watch(mut a)
+            }
+        }
+        TIMER_UNDO_HIDE => a.undo_item_id = "",
+        TIMER_HEADER_BATCH => {
+            if a.playing() && a.player.header_pending {
+                a.player.header_pending = false
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn lang_matches(stream_lang: str, pref: str) -> bool {
+    let sl = std.text.ascii_lower_str(stream_lang.trim())
+    let pl = std.text.ascii_lower_str(pref.trim())
+    if sl.is_empty() || pl.is_empty() { return false }
+    if sl == pl || sl.starts_with(pl) { return true }
+    if pl == "en" && (sl == "eng" || sl == "english") { return true }
+    if pl == "fr" && (sl == "fra" || sl == "fre" || sl == "french") { return true }
+    if pl == "es" && (sl == "spa" || sl == "spanish") { return true }
+    if pl == "de" && (sl == "deu" || sl == "ger" || sl == "german") { return true }
+    if pl == "ja" && (sl == "jpn" || sl == "japanese") { return true }
+    if pl == "ko" && (sl == "kor" || sl == "korean") { return true }
+    if pl == "ar" && (sl == "ara" || sl == "arabic") { return true }
+    false
+}
+
+priv fn pick_pref_subtitle(streams_json: str, track_memory: str) -> str {
+    let pref = wire.text(wire.field(track_memory, "preferences"), "subtitleLanguage")
+    if pref.is_empty() { return "" }
+    for s in wire.elements(streams_json) {
+        if wire.text(s, "kind") == "subtitle" && lang_matches(wire.text(s, "language"), pref) {
+            return wire.text(s, "id")
+        }
+    }
+    ""
+}
+
+priv fn pick_initial_subtitle(streams_json: str, track_memory: str) -> str {
+    let saved = wire.field(track_memory, "subtitle").trim()
+    if saved == "\"off\"" { return "" }
+    let saved_lang = ""
+    if saved.starts_with("{") {
+        let sid = wire.text(saved, "streamId")
+        if !sid.is_empty() {
+            for s in wire.elements(streams_json) {
+                if wire.text(s, "kind") == "subtitle" && wire.text(s, "id") == sid { return sid }
+            }
+        }
+        saved_lang = wire.text(saved, "language")
+    }
+    let pref = wire.text(wire.field(track_memory, "preferences"), "subtitleLanguage")
+    let target_lang = if !saved_lang.is_empty() { saved_lang } else { pref }
+    if target_lang.is_empty() { return "" }
+    for s in wire.elements(streams_json) {
+        if wire.text(s, "kind") == "subtitle" && lang_matches(wire.text(s, "language"), target_lang) {
+            return wire.text(s, "id")
+        }
+    }
+    ""
+}
+
+priv fn valid_item_list(raw: str) -> bool {
+    for it in wire.elements(raw) {
+        if wire.text(it, "id").is_empty() || wire.text(it, "title").is_empty() { return false }
+    }
+    true
+}
+
+priv fn validate_load_response(key: str, body: str) -> bool {
+    let t = body.trim()
+    if key == "libraries" || key == "admin_libraries" {
+        if !t.starts_with("[") { return false }
+        for lib in wire.elements(t) {
+            if wire.text(lib, "id").is_empty() || wire.text(lib, "name").is_empty() { return false }
+        }
+        return true
+    }
+    if key == "home" {
+        if !t.starts_with("{") { return false }
+        if !valid_item_list(wire.field(t, "continueWatching")) { return false }
+        if !valid_item_list(wire.field(t, "nextUp")) { return false }
+        for grp in wire.elements(wire.field(t, "latest")) {
+            if !valid_item_list(wire.field(grp, "items")) { return false }
+        }
+        return true
+    }
+    if key.starts_with("list:") || key.starts_with("search:") || key.starts_with("children:") {
+        if !t.starts_with("{") { return false }
+        let items_f = wire.field(t, "items")
+        if !items_f.trim().starts_with("[") || !valid_item_list(items_f) { return false }
+        let nc = wire.field(t, "nextCursor").trim()
+        if !nc.is_empty() && nc != "null" && !nc.starts_with("\"") { return false }
+        return true
+    }
+    if key == "admin_health" {
+        if !t.starts_with("{") { return false }
+        let folders = wire.field(t, "folders").trim()
+        return folders.starts_with("[")
+    }
+    if key == "admin_jobs" {
+        if t.starts_with("[") {
+            for entry in wire.elements(t) {
+                if wire.text(entry, "runId").is_empty() && wire.text(entry, "id").is_empty() { return false }
+            }
+            return true
+        }
+        if t.starts_with("{") && wire.field(t, "runs").trim().starts_with("[") { return true }
+        return false
+    }
+    true
+}
+
+priv fn invalidate_access(mut a: App) {
+    // Drop replies started under the old grants, even if the host cannot abort a request.
+    a.cancel_group("more")
+    for p in a.pending {
+        if p.group == "load" && client.refresh_key(p.key, .AccessLost) { a.emit(cmd_cancel(p.id)) }
+    }
+    a.pending.retain(|p| p.group != "load" || !client.refresh_key(p.key, .AccessLost))
+    a.cache.invalidate(.AccessLost)
+    a.images.clear(mut a.cmds)
+}
+
+priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stale_client: bool) {
+    if stale_client && !a.desktop { a.stale = true }
+    let idx = a.pending.find_index(|p| p.id == id) ?? { return }
+    let req = a.pending.swap_remove(idx) ?? { return }
+    let ok = status >= 200 && status < 300
+    let body = if ok && req.key.starts_with("search:") {
+        wire.catalog_page(response.clone(), true) ?? ""
+    } else { response.clone() }
+    if status == 401 && req.group != "account" && !a.desktop {
+        a.phase = "login"
+        a.user = ""
+        a.images.clear(mut a.cmds)
+        return
+    }
+    match req.group {
+        "account" => handle_account_response(mut a, req.key, status, body),
+        "lan" => { if ok { a.cache.put("lan", body.clone(), a.now_ms) } }
+        "routes" => {
+            if ok {
+                a.saved = body.clone()
+                a.form_error = ""
+                if req.key == "add" { a.set_field("route", "") }
+            } else {
+                a.form_error = error_message(status, body)
+            }
+        }
+        "load" => {
+            if ok && validate_load_response(req.key, body) {
+                let stored = body.clone()
+                let reduced = false
+                if req.key == "libraries" {
+                    let allowed = std.BTreeSet.new<str>()
+                    for lib in wire.elements(body) { let _ = allowed.insert(wire.text(lib, "id")) }
+                    reduced = a.cache.access_reduced(allowed)
+                    if reduced { invalidate_access(mut a) }
+                } else if req.key.starts_with("item:") {
+                    let inner = wire.field(body, "item")
+                    if inner.trim().starts_with("{") {
+                        let k = wire.text(inner, "kind")
+                        let route_ok = match a.section {
+                            "show" => k == "show",
+                            "season" => k == "season",
+                            "episode" => k == "episode",
+                            _ => true
+                        }
+                        if !route_ok && req.key == "item:${a.library}" {
+                            a.cache.clear(req.key.clone())
+                            a.cache.reject(req.key, 502, "Unexpected item type from server.", a.now_ms)
+                            return
+                        }
+                        let ws = wire.field(body, "watchState")
+                        let srcs = wire.field(body, "sources")
+                        let fav = wire.flag(body, "isFavorite")
+                        let mpc = wire.flag(body, "metadataProviderConfigured")
+                        let patch = "{\"watchState\":${if ws.is_empty() { "null" } else { ws }},\"sources\":${if srcs.is_empty() { "[]" } else { srcs }},\"isFavorite\":$fav,\"metadataProviderConfigured\":$mpc}"
+                        stored = wire.overlay(inner, patch)
+                    }
+                }
+                a.cache.put(req.key.clone(), stored.clone(), a.now_ms)
+                if req.key == "libraries" {
+                    if a.section == "library" || (reduced && a.path == "/search") { prepare_browse(mut a) }
+                    if reduced && detail_route(a) { prepare_details(mut a) }
+                    if reduced && a.path == "/" && !a.cache.libraries.is_empty() && a.issue("home").is_empty() {
+                        a.load_get("home", "/home")
+                    }
+                }
+                else if req.key == "home" { prefetch_home_art(mut a, stored) }
+                else if req.key == "admin_libraries" { fetch_visible_library_roots(mut a) }
+                else if req.key.starts_with("nextup:") {
+                    let item = wire.field(stored, "item")
+                    a.ensure_artwork(item_landscape_url(a, if item.is_empty() { stored } else { item }, 480))
+                }
+                else if req.key.starts_with("item:") {
+                    a.ensure_artwork(item_artwork_url(a, stored, 640))
+                    a.ensure_artwork(item_landscape_url(a, stored, 640))
+                    if !wire.text(stored, "backdropId").is_empty() {
+                        a.images.ensure(item_backdrop_url(a, stored, 1920), .Backdrop, mut a.cmds)
+                    } else {
+                        a.images.ensure(detail_poster_url(a, stored, 320), .SoftBackdrop, mut a.cmds)
+                    }
+                    let k = wire.text(stored, "kind")
+                    if k == "season" || k == "episode" {
+                        let pid = wire.text(stored, "parentId")
+                        if !pid.is_empty() && a.data("item:$pid").is_empty() {
+                            a.load_get("item:$pid", "/items/$pid")
+                        }
+                        let sh_id = item_show_id(stored)
+                        if !sh_id.is_empty() && sh_id != pid && a.data("item:$sh_id").is_empty() {
+                            a.load_get("item:$sh_id", "/items/$sh_id")
+                        }
+                    }
+                }
+                else if req.key.starts_with("list:") || req.key.starts_with("search:") || req.key.starts_with("children:") {
+                    for it in wire.elements(wire.field(stored, "items")) {
+                        a.ensure_artwork(item_artwork_url(a, it, 320))
+                        if wire.text(it, "kind") == "episode" { a.ensure_artwork(item_landscape_url(a, it, 480)) }
+                    }
+                }
+            } else {
+                if status == 403 && req.key.starts_with("item:") {
+                    invalidate_access(mut a)
+                    // A denial can arrive after Back, canceling the page we just returned to.
+                    if a.path == "/" || a.path == "/search" || a.section == "library" { fetch_route_data(mut a) }
+                } else if status == 403 || status == 404 || (!ok && req.key == "admin_health") || (!ok && req.key.starts_with("search:")) || (ok && !validate_load_response(req.key, body)) {
+                    a.cache.clear(req.key.clone())
+                }
+                let msg = if ok { "Unexpected response from server." } else { error_message(status, body) }
+                a.cache.reject(req.key, if ok { 502 } else { status }, msg, a.now_ms)
+                if req.key == "libraries" && a.section == "library" && a.data("libraries").is_empty() {
+                    a.listing_key = ""
+                }
+            }
+        }
+        "lib-roots" => {
+            if ok {
+                a.library_roots.insert(req.key.clone(), body.clone())
+                let _ = a.library_roots_err.remove(req.key)
+                let unavail = 0u64
+                for rt in wire.elements(body) {
+                    if wire.field(rt, "isAvailable") == "false" { unavail += 1u64 }
+                }
+                for i in 0..a.scans.len() {
+                    if a.scans[i].library_id == req.key && a.scans[i].status == "succeeded" {
+                        a.scans[i].summary = if unavail > 0 {
+                            "$unavail ${if unavail == 1 { "folder" } else { "folders" }} unavailable"
+                        } else {
+                            "Scan finished."
+                        }
+                    }
+                }
+            } else {
+                a.library_roots_err.insert(req.key, error_message(status, body))
+            }
+        }
+        "more" => {
+            if ok && validate_load_response(req.key, body) {
+                let prev = a.data(req.key)
+                let merged = wire.elements(wire.field(prev, "items"))
+                for it in wire.elements(wire.field(body, "items")) {
+                    a.ensure_artwork(item_artwork_url(a, it, 320))
+                    merged.push(it.clone())
+                }
+                let nc = wire.text(body, "nextCursor")
+                let genres = wire.field(prev, "genres")
+                let g_part = if !genres.is_empty() && genres != "null" { ",\"genres\":$genres" } else { "" }
+                let combined = "{\"items\":[${std.text.join(merged,",")}],\"total\":${wire.integer(body, "total")},\"nextCursor\":${wire.quote(nc)}$g_part}"
+                a.cache.put(req.key, combined, a.now_ms)
+                a.more_error = ""
+            } else if status == 403 {
+                a.cache.clear(req.key.clone())
+                a.cache.reject(req.key, 403, error_message(status, body), a.now_ms)
+                a.more_error = ""
+            } else {
+                a.more_error = if ok { "Unexpected response from server." } else { error_message(status, body) }
+            }
+        }
+        "more-children" => {
+            if ok && validate_load_response("children:${req.key}", body) {
+                let key = "children:${req.key}"
+                let prev = a.data(key)
+                let merged = wire.elements(wire.field(prev, "items"))
+                for it in wire.elements(wire.field(body, "items")) {
+                    a.ensure_artwork(item_landscape_url(a, it, 480))
+                    merged.push(it.clone())
+                }
+                let nc = wire.text(body, "nextCursor")
+                let combined = "{\"items\":[${std.text.join(merged,",")}],\"nextCursor\":${wire.quote(nc)}}"
+                a.cache.put(key, combined, a.now_ms)
+                a.more_error = ""
+            } else {
+                a.more_error = "Couldn’t load episodes"
+            }
+        }
+        "play-resolve" => {
+            if ok {
+                let eid = wire.text(body, "id")
+                if !eid.is_empty() {
+                    let ws = wire.field(body, "watchState")
+                    let pos = if wire.flag(ws, "completed") { 0.0 } else { client.real(ws, "positionSeconds") }
+                    start_playback(mut a, eid, body, pos, false)
+                }
+            }
+        }
+        "play-resolve-season" => {
+            if ok {
+                let items = wire.elements(wire.field(body, "items"))
+                let ep = first_playable_episode(items)
+                let eid = wire.text(ep, "id")
+                if !eid.is_empty() {
+                    let ws = wire.field(ep, "watchState")
+                    let pos = if wire.flag(ws, "completed") { 0.0 } else { client.real(ws, "positionSeconds") }
+                    start_playback(mut a, eid, ep, pos, false)
+                }
+            }
+        }
+        "visibility" => {
+            if ok {
+                a.force_get("home", "/home")
+                if !a.data("item:${req.key}").is_empty() {
+                    a.force_get("item:${req.key}", "/items/${req.key}")
+                }
+            }
+            else if status == 403 {
+                a.hidden_cw.retain(|x| x != req.key)
+                a.undo_item_id = ""
+                a.failed_visibility_id = ""
+                a.cache.clear("home")
+                a.cache.reject("home", 403, error_message(status, body), a.now_ms)
+            } else {
+                a.hidden_cw.retain(|x| x != req.key)
+                a.failed_visibility_id = req.key
+                a.undo_item_id = ""
+            }
+        }
+        "watch-state" => {
+            if ok {
+                if a.desktop && !a.offline && !active_downloads(a).is_empty() { a.emit(cmd_downloads("sync", "")) }
+                let target_id = req.key.clone()
+                let completed = true
+                if (try req.key.split_once(":")) is .Ok(pair) {
+                    target_id = pair.before
+                    completed = pair.after == "1"
+                }
+                let ws_patch = "{\"completed\":$completed,\"watchState\":{\"positionSeconds\":0,\"completed\":$completed,\"hiddenFromContinueWatching\":false}}"
+                if !a.listing_key.is_empty() {
+                    let prev = a.data(a.listing_key)
+                    if !prev.is_empty() {
+                        let updated: Vec<str> = []
+                        let changed = false
+                        for it in wire.elements(wire.field(prev, "items")) {
+                            if wire.text(it, "id") == target_id {
+                                updated.push(wire.overlay(it, ws_patch))
+                                changed = true
+                            } else {
+                                updated.push(it.clone())
+                            }
+                        }
+                        if changed {
+                            let nc = wire.text(prev, "nextCursor")
+                            let genres = wire.field(prev, "genres")
+                            let g_part = if !genres.is_empty() && genres != "null" { ",\"genres\":$genres" } else { "" }
+                            let combined = "{\"items\":[${std.text.join(updated,",")}],\"total\":${wire.integer(prev, "total")},\"nextCursor\":${wire.quote(nc)}$g_part}"
+                            a.cache.put(a.listing_key.clone(), combined, a.now_ms)
+                        }
+                    }
+                }
+                if a.path == "/" { a.force_get("home", "/home") }
+                else { a.cache.clear("home") }
+                if detail_route(a) { a.force_get("item:$target_id", "/items/$target_id") }
+            } else {
+                a.error = error_message(status, body)
+            }
+        }
+        "dir" => {
+            if ok {
+                a.library_edit.dir_json = body.clone()
+                a.library_edit.folder_path = if req.key == "select" { wire.text(body, "path") } else { "" }
+                a.library_edit.dir_error = ""
+            } else {
+                a.library_edit.dir_error = error_message(status, body)
+            }
+        }
+        "admin" => {
+            if ok {
+                if (try req.key.strip_prefix("create-lib:")) is .Ok(new_lid) && !a.has("libraryFolders") && !a.library_edit.folder_path.trim().is_empty() {
+                    let fp = a.library_edit.folder_path.trim()
+                    let rid_new = browser_device_id("root-${a.sequence}-${a.now_ms}", fp)
+                    let _ = a.send("admin", "add-root", "POST", "/libraries/$new_lid/roots", "{\"id\":${wire.quote(rid_new)},\"libraryId\":${wire.quote(new_lid)},\"path\":${wire.quote(fp)},\"priority\":0}", false)
+                    return
+                }
+                a.close_dialog()
+                a.library_roots.clear()
+                a.force_get("admin_libraries", "/admin/libraries")
+                a.force_get("libraries", "/libraries")
+                if req.key == "save-user" { a.force_get("admin_users", "/users") }
+                if req.key == "metadata" { a.force_get("admin_metadata", "/admin/metadata-settings") }
+            } else {
+                a.form_error = error_message(status, body)
+            }
+        }
+        "scan" => {
+            if ok {
+                let run_id = wire.text(body, "runId")
+                if !run_id.is_empty() {
+                    a.scans.retain(|s| s.library_id != req.key)
+                    a.scans.push(ScanRun { library_id: req.key, run_id, status: "running", summary: "Scanning…" })
+                    a.emit(cmd_timer(TIMER_SCAN_POLL, 500u64))
+                }
+            } else {
+                a.error = error_message(status, body)
+            }
+        }
+        "scan-poll" => {
+            if ok {
+                let st = wire.text(body, "status")
+                let still = false
+                let finished_libs: Vec<str> = []
+                for i in 0..a.scans.len() {
+                    if a.scans[i].run_id == req.key {
+                        a.scans[i].status = st.clone()
+                        if st == "succeeded" {
+                            finished_libs.push(a.scans[i].library_id.clone())
+                        } else if st == "failed" {
+                            a.scans[i].summary = "Scan failed."
+                        } else {
+                            a.scans[i].summary = "Scanning…"
+                        }
+                    }
+                    if a.scans[i].status == "running" { still = true }
+                }
+                for lid in finished_libs {
+                    let _ = a.send("lib-roots", lid.clone(), "GET", "/libraries/$lid/roots", "", false)
+                }
+                if still { a.emit(cmd_timer(TIMER_SCAN_POLL, 500u64)) }
+                else { a.force_get("admin_libraries", "/admin/libraries"); a.force_get("libraries", "/libraries") }
+            }
+        }
+        "settings" => {
+            match req.key {
+                "prefs" => {
+                    if !ok { a.preferences.load_error = error_message(status, body); return }
+                    let aud = wire.text(body, "audioLanguage")
+                    let sub = wire.text(body, "subtitleLanguage")
+                    let qual = { let q = wire.text(body, "quality"); if q.is_empty() { "original" } else { q } }
+                    a.preferences = PrefDraft {
+                        loaded: true
+                        audio: aud.clone()
+                        subtitle: sub.clone()
+                        quality: qual.clone()
+                        orig_audio: aud
+                        orig_subtitle: sub
+                        orig_quality: qual
+                    }
+                }
+                "save-prefs" => {
+                    a.preferences.saving = false
+                    if ok {
+                        a.preferences.dirty = false
+                        a.preferences.saved_note = "Playback settings saved."
+                        a.preferences.orig_audio = a.preferences.audio.clone()
+                        a.preferences.orig_subtitle = a.preferences.subtitle.clone()
+                        a.preferences.orig_quality = a.preferences.quality.clone()
+                    } else {
+                        a.preferences.save_error = error_message(status, body)
+                    }
+                }
+                "transcode" => {
+                    if !ok { a.encoding.load_error = error_message(status, body); return }
+                    let en = wire.flag(body, "enabled")
+                    let enc = { let e = wire.text(body, "encoder"); if e.is_empty() { "cpu" } else { e } }
+                    let ff = wire.text(body, "ffmpeg")
+                    let gpu_parts: Vec<str> = []
+                    for g in wire.elements(wire.field(body, "gpus")) {
+                        let c = (g.strip_prefix("\"") ?? g.clone()).strip_suffix("\"") ?? g.clone()
+                        if !c.is_empty() { gpu_parts.push(c) }
+                    }
+                    let gpus_str = if gpu_parts.is_empty() { wire.text(body, "gpus") } else { std.text.join(gpu_parts, ",") }
+                    let sw = wire.flag(body, "softwareVideo")
+                    let th = "${wire.integer(body, "threads")}"
+                    let mj = "${wire.integer(body, "maxJobs")}"
+                    let gj = "${wire.integer(body, "gpuJobs")}"
+                    a.encoding = EncodingDraft {
+                        loaded: true
+                        enabled: en
+                        encoder: enc.clone()
+                        ffmpeg: ff.clone()
+                        gpus: gpus_str.clone()
+                        software_video: sw
+                        threads: th.clone()
+                        max_jobs: mj.clone()
+                        gpu_jobs: gj.clone()
+                        orig_enabled: en
+                        orig_encoder: enc
+                        orig_ffmpeg: ff
+                        orig_gpus: gpus_str
+                        orig_software_video: sw
+                        orig_threads: th
+                        orig_max_jobs: mj
+                        orig_gpu_jobs: gj
+                    }
+                }
+                "save-tc" => {
+                    a.encoding.saving = false
+                    if ok {
+                        a.encoding.dirty = false
+                        a.encoding.saved_note = "Transcoding settings saved."
+                        a.encoding.orig_enabled = a.encoding.enabled
+                        a.encoding.orig_encoder = a.encoding.encoder.clone()
+                        a.encoding.orig_ffmpeg = a.encoding.ffmpeg.clone()
+                        a.encoding.orig_gpus = a.encoding.gpus.clone()
+                        a.encoding.orig_software_video = a.encoding.software_video
+                        a.encoding.orig_threads = a.encoding.threads.clone()
+                        a.encoding.orig_max_jobs = a.encoding.max_jobs.clone()
+                        a.encoding.orig_gpu_jobs = a.encoding.gpu_jobs.clone()
+                    } else {
+                        a.encoding.save_error = error_message(status, body)
+                    }
+                }
+                "rename" => {
+                    if !ok { a.form_error = error_message(status, body); return }
+                    a.identity = wire.overlay(a.identity, "{\"displayName\":${wire.quote(wire.text(body, "displayName"))}}")
+                    a.open_dialog("settings", "")
+                }
+                _ => {}
+            }
+        }
+        "match" => {
+            if req.key != "poll" { a.match_state.loading = false }
+            if !ok {
+                if req.key == "orders" {
+                    a.match_state.orders_error = error_message(status, body)
+                    a.match_state.orders_loaded = true
+                } else if req.key == "poll" {
+                    a.match_state.scan_run_id = ""
+                    a.match_state.scan_status = "Couldn’t finish refreshing details from TMDb."
+                    a.match_state.scan_failed = true
+                } else {
+                    a.match_state.error = error_message(status, body)
+                    a.match_state.match_loaded = true
+                }
+                return
+            }
+            match req.key {
+                "search" => {
+                    a.match_state.results_json = body.clone()
+                    a.match_state.match_loaded = true
+                    let cur = wire.text(body, "tmdbId")
+                    if cur.is_empty() {
+                        let ci = wire.integer(body, "tmdbId")
+                        if ci > 0 { cur = "$ci" }
+                    }
+                    if cur.is_empty() {
+                        cur = wire.text(body, "currentTmdbId")
+                        if cur.is_empty() {
+                            let ci2 = wire.integer(body, "currentTmdbId")
+                            if ci2 > 0 { cur = "$ci2" }
+                        }
+                    }
+                    a.match_state.current_tmdb_id = cur.clone()
+                    if a.match_state.selected_id.is_empty() && !cur.is_empty() { a.match_state.selected_id = cur }
+                    let cands = wire.elements(wire.field(body, "candidates"))
+                    if cands.is_empty() { cands = wire.elements(wire.field(body, "results")) }
+                    for c in cands {
+                        let pu = wire.text(c, "posterUrl")
+                        if !pu.is_empty() { a.ensure_artwork(pu) }
+                    }
+                }
+                "orders" => {
+                    a.match_state.orders_json = body.clone()
+                    a.match_state.orders_loaded = true
+                    a.match_state.orders_error = ""
+                    let cur = wire.text(body, "groupId")
+                    if cur.is_empty() { cur = wire.text(body, "selectedGroupId") }
+                    let tsid = wire.text(body, "tmdbSeriesId")
+                    if tsid.is_empty() {
+                        let ti = wire.integer(body, "tmdbSeriesId")
+                        if ti > 0 { tsid = "$ti" }
+                    }
+                    a.match_state.current_order = cur.clone()
+                    a.match_state.selected_order = cur
+                    a.match_state.tmdb_series_id = tsid
+                }
+                "apply" => {
+                    a.match_state.current_tmdb_id = a.match_state.selected_id.clone()
+                    a.match_state.current_order = ""
+                    a.match_state.selected_order = ""
+                    a.match_state.scan_failed = false
+                    let run_id = wire.text(body, "runId")
+                    if !run_id.is_empty() {
+                        a.match_state.scan_run_id = run_id
+                        a.match_state.scan_status = "Saved. Refreshing details from TMDb…"
+                        a.emit(cmd_timer(TIMER_MATCH_POLL, 500u64))
+                    } else {
+                        a.match_state.scan_status = "Details refreshed."
+                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
+                    }
+                    if a.match_state.kind == "show" {
+                        let _ = a.send("match", "orders", "GET", "/items/${a.match_state.item_id}/episode-orders", "", false)
+                    }
+                }
+                "save-order" => {
+                    a.match_state.current_order = a.match_state.selected_order.clone()
+                    a.match_state.scan_failed = false
+                    let run_id = wire.text(body, "runId")
+                    if !run_id.is_empty() {
+                        a.match_state.scan_run_id = run_id
+                        a.match_state.scan_status = "Saved. Refreshing details from TMDb…"
+                        a.emit(cmd_timer(TIMER_MATCH_POLL, 500u64))
+                    } else {
+                        a.match_state.scan_status = "Details refreshed."
+                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
+                        a.force_get("children:${a.match_state.item_id}", "/items/${a.match_state.item_id}/children?limit=200")
+                    }
+                }
+                "poll" => {
+                    let st = wire.text(body, "status")
+                    if st == "succeeded" {
+                        a.match_state.scan_run_id = ""
+                        a.match_state.scan_status = "Details refreshed."
+                        a.match_state.scan_failed = false
+                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
+                        if a.match_state.kind == "show" {
+                            a.force_get("children:${a.match_state.item_id}", "/items/${a.match_state.item_id}/children?limit=200")
+                            let _ = a.send("match", "orders", "GET", "/items/${a.match_state.item_id}/episode-orders", "", false)
+                        }
+                    } else if st == "failed" || st == "cancelled" {
+                        a.match_state.scan_run_id = ""
+                        a.match_state.scan_status = "Couldn’t finish refreshing details from TMDb."
+                        a.match_state.scan_failed = true
+                    } else {
+                        a.emit(cmd_timer(TIMER_MATCH_POLL, 500u64))
+                    }
+                }
+                _ => {}
+            }
+        }
+        "drawer" => {
+            if ok && validate_load_response("children:${req.key}", body) {
+                drawer_page(mut a, req.key, body)
+            } else {
+                a.player.episodes_error = "Couldn’t load episodes"
+            }
+        }
+        "track-choice" => {
+            if req.key == a.player.session_id {
+                a.player.choice_saves.complete(ok)
+                a.send_next_choice()
+            }
+        }
+        "player" => {
+            if !ok {
+                if req.key == "open" { a.player.error = error_message(status, body); a.player.buffering = false }
+                else if req.key == "item-detail" {
+                    a.player.pending_detail = false
+                    if !a.player.pending_adjacent { a.player.header_pending = false }
+                } else if req.key == "adjacent" {
+                    a.player.pending_adjacent = false
+                    if !a.player.pending_detail { a.player.header_pending = false }
+                }
+                return
+            }
+            match req.key {
+                "open" => {
+                    a.player.session_id = wire.text(body, "sessionId")
+                    a.player.grant = wire.text(body, "grantToken")
+                    let tid_scope = wire.text(body, "titleId")
+                    if !tid_scope.is_empty() {
+                        a.player.title_id = tid_scope.clone()
+                        if a.title_volumes.lookup(tid_scope) is .Some(sv) {
+                            a.player.volume = sv
+                            a.player.muted = sv <= 0.0
+                        }
+                    }
+                    let srv_title = wire.text(body, "title")
+                    if !srv_title.is_empty() && (a.player.title.is_empty() || a.player.title == "Playing") {
+                        a.player.title = srv_title
+                    }
+                    let sp = wire.text(body, "streamUrl")
+                    if sp.is_empty() { sp = wire.text(body, "streamPath") }
+                    a.player.stream_path = sp.clone()
+                    let tid = sp.strip_prefix("/api/v1/media/") ?? ""
+                    a.player.track_id = if tid.is_empty() { a.player.id.clone() } else { tid }
+                    read_player_source(mut a.player, body)
+                    let dur = client.real(body, "durationSeconds")
+                    if dur > 0.0 { a.player.duration = dur }
+                    let tm = wire.field(body, "trackMemory")
+                    let def_q = wire.text(wire.field(tm, "preferences"), "quality")
+                    if !def_q.is_empty() { a.player.default_quality = def_q.clone() }
+                    let saved_q = wire.text(tm, "quality")
+                    if saved_q.is_empty() { saved_q = def_q }
+                    if !saved_q.is_empty() { a.player.quality = saved_q }
+                    let def_sub = if a.has("textSubtitles") { pick_pref_subtitle(a.player.streams_json, tm) } else { "" }
+                    let pref_sub = if a.has("textSubtitles") { pick_initial_subtitle(a.player.streams_json, tm) } else { "" }
+                    a.player.default_subtitle_id = def_sub
+                    a.player.subtitle_id = pref_sub.clone()
+                    a.player.prev_subtitle_id = pref_sub.clone()
+                    let url = "${a.player.stream_path}?grant=${wire.component(a.player.grant)}"
+                    let payload = "{\"url\":${wire.quote(url)},\"startSeconds\":${a.player.position},\"paused\":${a.player.paused},\"volume\":${a.player.volume},\"muted\":${a.player.muted},\"quality\":${wire.quote(a.player.quality)},\"initialSubtitleId\":${wire.quote(pref_sub)},\"sessionId\":${wire.quote(a.player.session_id)},\"streamPath\":${wire.quote(a.player.stream_path)},\"grant\":${wire.quote(a.player.grant)},\"session\":$body}"
+                    a.emit(cmd_web_media("start", payload))
+                    a.emit(cmd_timer(TIMER_PLAYER_TICK, 10000u64))
+                }
+                "item-detail" => {
+                    let raw_it = wire.field(body, "item")
+                    let det = if !raw_it.is_empty() && raw_it != "null" { raw_it } else { body.clone() }
+                    if wire.text(det, "id") == a.player.id || !wire.text(det, "title").is_empty() {
+                        a.player.item_json = det.clone()
+                        let dt = wire.text(det, "title")
+                        if !dt.is_empty() { a.player.title = dt }
+                        let ds = player_item_subtitle(det)
+                        if !ds.is_empty() { a.player.subtitle = ds }
+                        let sh = item_show_id(det)
+                        if !sh.is_empty() && a.player.show_id.is_empty() {
+                            a.player.show_id = sh.clone()
+                            load_drawer(mut a)
+                        }
+                        let sn = item_season_id(det)
+                        if !sn.is_empty() && a.player.drawer_season_id.is_empty() {
+                            a.player.drawer_season_id = sn.clone()
+                            load_drawer(mut a)
+                        }
+                        if a.player.show_id.is_empty() && !a.player.drawer_season_id.is_empty() {
+                            let _ = a.send("player", "parent-season", "GET", "/items/${a.player.drawer_season_id}", "", false)
+                        }
+                        if a.player.poster_url.is_empty() {
+                            let p_url = item_backdrop_url(a, det, 1920)
+                            if !p_url.is_empty() {
+                                a.player.poster_url = p_url.clone()
+                                a.ensure_artwork(p_url)
+                            }
+                        }
+                    }
+                    a.player.pending_detail = false
+                    if !a.player.pending_adjacent { a.player.header_pending = false }
+                }
+                "parent-season" => {
+                    let raw_it = wire.field(body, "item")
+                    let det = if !raw_it.is_empty() && raw_it != "null" { raw_it } else { body.clone() }
+                    let sh = if wire.text(det, "kind") == "show" { wire.text(det, "id") } else { wire.text(det, "parentId") }
+                    if !sh.is_empty() && a.player.show_id.is_empty() {
+                        a.player.show_id = sh.clone()
+                        load_drawer(mut a)
+                    }
+                }
+                "adjacent" => {
+                    let prev = wire.field(body, "previous")
+                    let next = wire.field(body, "next")
+                    a.player.prev_episode_json = if prev == "null" { "" } else { prev }
+                    a.player.next_episode_json = if next == "null" { "" } else { next }
+                    if !a.player.next_episode_json.is_empty() {
+                        a.ensure_artwork(item_landscape_url(a, a.player.next_episode_json, 320))
+                    }
+                    a.player.pending_adjacent = false
+                    if !a.player.pending_detail { a.player.header_pending = false }
+                }
+                _ => {}
+            }
+        }
+        "player-finished" => {
+            if ok && a.player.id.is_empty() && !a.listing_key.is_empty() {
+                let items = wire.field(a.data(a.listing_key), "items")
+                if wire.elements(items).any(|it| wire.text(it, "id") == req.key) {
+                    let _ = a.send("player-refresh", req.key.clone(), "GET", "/items/${req.key}", "", false)
+                }
+            }
+        }
+        "player-refresh" => {
+            if ok {
+                let ws = wire.field(body, "watchState")
+                let inner = wire.field(body, "item")
+                let comp = wire.flag(ws, "completed") || wire.flag(inner, "completed")
+                if !a.listing_key.is_empty() {
+                    let prev = a.data(a.listing_key)
+                    if !prev.is_empty() {
+                        let updated: Vec<str> = []
+                        let changed = false
+                        let ws_val = if ws.is_empty() { "null" } else { ws }
+                        let patch = "{\"completed\":$comp,\"watchState\":$ws_val}"
+                        for it in wire.elements(wire.field(prev, "items")) {
+                            if wire.text(it, "id") == req.key {
+                                updated.push(wire.overlay(it, patch))
+                                changed = true
+                            } else {
+                                updated.push(it.clone())
+                            }
+                        }
+                        if changed {
+                            let nc = wire.text(prev, "nextCursor")
+                            let genres = wire.field(prev, "genres")
+                            let g_part = if !genres.is_empty() && genres != "null" { ",\"genres\":$genres" } else { "" }
+                            let combined = "{\"items\":[${std.text.join(updated,",")}],\"total\":${wire.integer(prev, "total")},\"nextCursor\":${wire.quote(nc)}$g_part}"
+                            a.cache.put(a.listing_key.clone(), combined, a.now_ms)
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}

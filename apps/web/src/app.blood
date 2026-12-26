@@ -1,12 +1,363 @@
 namespace web
 
-@export("mount")
-pub fn mount() -> u64 {
-    provide { js.Host } { app.mount() }
+priv struct WebState {
+    surface: ui.web.Surface<app.Msg>
+    app: app.App
+    pending_cmds: str = ""
+    pending_a11y: str = ""
 }
 
-@export("dispatch")
-pub fn dispatch(state: u64, tag: u32, context: u32, args: u32) {
-    if state == 0 { return }
-    provide { js.Host } { app.dispatch(state,tag,context,js.Value { id: args }) }
+priv fn on_msg(mut a: app.App, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.update(mut a, move msg, mut cmds)
+    move cmds
+}
+
+priv fn read_raw_bytes(ptr: u64, len: u64) -> Vec<u8> needs { std.Unsafe } {
+    let out = Vec.with_capacity<u8>(len)
+    if ptr == 0u64 || len == 0u64 { return out }
+    let src = std.ffi.Ptr.from_raw<u8>(ptr)
+    for i in 0..len { out.push(src.read_at(i)) }
+    out
+}
+
+priv fn write_raw_slice<T: std.Copy>(src: [T], ptr: u64, cap: u64) -> u32 needs { std.Unsafe } {
+    let n = src.len()
+    if ptr != 0u64 && cap >= n && n > 0u64 {
+        let dst = std.ffi.MutPtr.from_raw<T>(ptr)
+        for i in 0..n { let v: T = src[i]; dst.write_at(i, move v) }
+    }
+    n.to_u32()
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: u32) -> u64 {
+    let w = if width > 0.0 { width } else { 1280.0 }
+    let h = if height > 0.0 { height } else { 800.0 }
+    let surf = ui.web.Surface.open_with_capacity<app.Msg>(512u64, w, h, reduced != 0u32)
+    let a = app.App.new(false)
+    std.hot.box_new(WebState { surface: move surf, app: move a })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) {
+    if handle == 0u64 { return }
+    std.hot.box_drop<WebState>(handle)
+}
+
+@export("lumen_boot")
+pub fn lumen_boot(handle: u64, path_ptr: u64, path_len: u64, query_ptr: u64, query_len: u64) {
+    if handle == 0u64 { return }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let path = if path_ptr != 0u64 && path_len > 0u64 {
+            std.text.from_utf8(read_raw_bytes(path_ptr, path_len)) ?? "/"
+        } else { "/" }
+        let query = if query_ptr != 0u64 && query_len > 0u64 {
+            std.text.from_utf8(read_raw_bytes(query_ptr, query_len)) ?? ""
+        } else { "" }
+        st.app.set_route(path, query)
+        st.app.boot()
+        st.surface.win.invalidate()
+        std.hot.box_put<WebState>(handle, move st)
+    }
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64,
+    now_ns: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    header_ptr: u64,
+    header_words: u64,
+) -> u32 {
+    if handle == 0u64 || header_ptr == 0u64 || header_words < ui.web.HEADER_WORDS { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        st.app.now_ms = (now_ns / 1000000u64).to_i64()
+        let hdr = st.surface.step_with(mut st.app, now_ns, kind, mods, a, b, app.draw, on_msg)
+        let words: [u32; 32] = [0u32; 32]
+        let wrote = ui.web.write_header(hdr, mut words)
+        if wrote > 0u32 {
+            let dst = std.ffi.MutPtr.from_raw<u32>(header_ptr)
+            for i in 0..32u64 { dst.write_at(i, words[i]) }
+        }
+        std.hot.box_put<WebState>(handle, move st)
+        if wrote > 0u32 { 1u32 } else { 0u32 }
+    }
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64,
+    id: u64,
+    now_ns: u64,
+    basis: u64,
+    command: u32,
+    anchor: u32,
+    caret: u32,
+    data_ptr: u64,
+    data_len: u64,
+) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        st.app.now_ms = (now_ns / 1000000u64).to_i64()
+        let bytes = read_raw_bytes(data_ptr, data_len)
+        let ok = st.surface.edit_with(mut st.app, id, now_ns, basis, command, anchor, caret, bytes.view_of(), app.draw, on_msg)
+        std.hot.box_put<WebState>(handle, move st)
+        if ok { 1u32 } else { 0u32 }
+    }
+}
+
+@export("lumen_deliver_event")
+pub fn lumen_deliver_event(handle: u64, ptr: u64, len: u64) -> u32 {
+    if handle == 0u64 || ptr == 0u64 || len == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let raw = std.text.from_utf8(read_raw_bytes(ptr, len)) ?? ""
+        let ok = if app.decode_event(raw) is .Some(ev) {
+            let cmds = ui.Cmds.new<app.Msg>()
+            app.update(mut st.app, .Host(ev), mut cmds)
+            st.surface.win.invalidate()
+            true
+        } else { false }
+        std.hot.box_put<WebState>(handle, move st)
+        if ok { 1u32 } else { 0u32 }
+    }
+}
+
+@export("lumen_take_commands")
+pub fn lumen_take_commands(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        if st.pending_cmds.is_empty() {
+            let batch = st.app.take_commands()
+            if !batch.is_empty() {
+                st.pending_cmds = app.encode_commands(batch.view_of())
+            }
+        }
+        let n = st.pending_cmds.len()
+        if n > 0u64 && ptr != 0u64 && cap >= n {
+            let src = std.bytes.of_str(st.pending_cmds)
+            let _ = write_raw_slice<u8>(src.view_of(), ptr, cap)
+            st.pending_cmds = ""
+        }
+        std.hot.box_put<WebState>(handle, move st)
+        n.to_u32()
+    }
+}
+
+@export("lumen_dispatch_msg")
+pub fn lumen_dispatch_msg(handle: u64, ptr: u64, len: u64) -> u32 {
+    if handle == 0u64 || ptr == 0u64 || len == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let raw = std.text.from_utf8(read_raw_bytes(ptr, len)) ?? ""
+        let cmds = ui.Cmds.new<app.Msg>()
+        let ok = app.dispatch_ui_message(mut st.app, raw, mut cmds)
+        if ok { st.surface.win.invalidate() }
+        std.hot.box_put<WebState>(handle, move st)
+        if ok { 1u32 } else { 0u32 }
+    }
+}
+
+@export("lumen_scroll_content")
+pub fn lumen_scroll_content(handle: u64, y: f32, now_ns: u64) {
+    if handle == 0u64 { return }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let id = st.app.content_id()
+        let most = app.max_scroll(st.surface.win, id)
+        let dy = y - st.surface.win.scroll_of(id)
+        if st.surface.win.eph.scroll_by(id, dy, most, now_ns) { st.surface.win.invalidate() }
+        std.hot.box_put<WebState>(handle, move st)
+    }
+}
+
+// Screen readers and browser focus traversal need the whole page, including cards
+// outside the viewport. The window's ordinary control bounds are clipped.
+priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
+    let id = a.content_id()
+    let top = win.scroll_of(id)
+    let most = app.max_scroll(win, id)
+    let items: Vec<str> = []
+    let filter_input = "null"
+    let bytes = win.slab.v.decl.bytes.view_of()
+    for mark in win.slab.v.decl.marks {
+        let i = mark.node.to_u64()
+        if i >= win.slab.shown.presented.len() { continue }
+        if mark.field_label is .Some((at, len)) {
+            let label = std.text.from_utf8_slice(bytes[at.to_u64()..(at + len).to_u64()]) ?? ""
+            if label == "Search your libraries" || label == "Filter libraries" {
+                let r = win.slab.shown.presented[i]
+                let value = if label == "Filter libraries" { a.library_filter } else { a.search }
+                filter_input = "[\"${win.slab.shown.id[i].bits}\",${r.x},${r.y},${r.w},${r.h},${wire.quote(value)},${wire.quote(label)}]"
+            }
+        }
+        if mark.value_len == 0u32 { continue }
+        let start = mark.value_at.to_u64()
+        let route = std.text.from_utf8_slice(bytes[start..start + mark.value_len.to_u64()]) ?? { continue }
+        if !route.starts_with("/") && !route.starts_with("page:") && !route.starts_with("pl-") { continue }
+        let r = win.slab.shown.presented[i]
+        items.push("[${wire.quote(route)},${r.x},${r.y + top},${r.w},${r.h},\"${win.slab.shown.id[i].bits}\"]")
+    }
+    "[${top},${most},[${std.text.join(items, ",")}],$filter_input]"
+}
+
+@export("lumen_read_a11y")
+pub fn lumen_read_a11y(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        if st.pending_a11y.is_empty() || ptr == 0u64 {
+            st.pending_a11y = "[${media_layout(st.surface.win, st.app)},${app.a11y_snapshot(st.app)}]"
+        }
+        let n = st.pending_a11y.len()
+        if n > 0u64 && ptr != 0u64 && cap >= n {
+            let src = std.bytes.of_str(st.pending_a11y)
+            let _ = write_raw_slice<u8>(src.view_of(), ptr, cap)
+            st.pending_a11y = ""
+        }
+        std.hot.box_put<WebState>(handle, move st)
+        n.to_u32()
+    }
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.engine.QuadInst>(st.surface.shell.core.fb.quads.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.engine.TriInst>(st.surface.shell.core.fb.tris.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.engine.IconRun>(st.surface.shell.core.fb.icons.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.engine.TextRun>(st.surface.runs.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.engine.GlyphInst>(st.surface.shell.core.fb.glyphs.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.engine.StrokeInst>(st.surface.shell.core.fb.strokes.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        st.app.images.crop(mut st.surface.shell.core.fb.images)
+        let n = write_raw_slice<ui.engine.ImageInst>(st.surface.shell.core.fb.images.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.engine.ClipRect>(st.surface.shell.core.fb.clips.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let fb_text = st.surface.shell.core.fb.text.view_of()
+        let src = if fb_text.len() > 0u64 { fb_text } else { st.surface.win.slab.v.decl.bytes.view_of() }
+        let n = write_raw_slice<u8>(src, ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.engine.A11yNode>(st.surface.controls.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<u8>(st.surface.win.a11y.curr.name_bytes(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, ptr: u64, cap: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let st = std.hot.box_take<WebState>(handle)
+        let n = write_raw_slice<ui.web.SurfaceWire>(st.surface.surfaces.view_of(), ptr, cap)
+        std.hot.box_put<WebState>(handle, move st)
+        n
+    }
 }

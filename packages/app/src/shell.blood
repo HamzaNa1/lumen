@@ -1,195 +1,601 @@
 namespace app
 
-priv fn link(a: App, title: str, symbol: Icon, path: str) -> str {
-    let extra = if path == "/search" { "<kbd class='nav-shortcut'>⌘K</kbd>" } else { "" }
-    let device = if path == "/downloads" { " data-device-only" } else { "" }
-    "<a class='nav-item' data-key='${h(path)}'$device data-nav href='/web${h(path)}'${active(a.path == path)}>${icon(symbol,16)}<span class='nav-item-label'>${h(title)}</span>$extra</a>"
-}
-
-priv fn library_icon(kind: str) -> Icon {
-    match kind { "music" => .Music, "shows" => .Tv, _ => .Film }
-}
-
-priv fn sidebar(a: App) -> str {
-    let nav = "<div class='nav-group' data-key='primary'>"
-    if !a.offline {
-        nav.push(link(a,"Home",.House,"/"))
-        nav.push(link(a,"Search",.Search,"/search"))
-    }
-    if a.desktop { nav.push(link(a,"Downloads",.ArrowDownToLine,"/downloads")) }
-    nav.push("</div>")
-    if !a.offline {
-        nav.push("<div class='nav-group' data-key='libraries'><span class='nav-heading'>Libraries</span>")
-        let libs = a.data("libraries")
-        for lib in wire.elements(libs) {
-            let id = wire.text(lib,"id")
-            if wire.uuid(id) { nav.push(link(a,wire.text(lib,"name"),library_icon(wire.text(lib,"kind")),"/library/$id")) }
+priv fn nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, label: str, path: str, shortcut: str) {
+    let active = a.path == path
+    let nid = ui.Id.child(v.scope_id(), key)
+    let hov = v.hover_within(nid)
+    let st = v.style(ui.Style {
+        bg: .Some(if active { col_active() } else { ui.Color.clear() })
+        hover_bg: .Some(if active { col_active() } else { col_hover() })
+        pressed_bg: .Some(if active { col_active() } else { col_hover() })
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let t_st = v.style(ui.Style {
+        color: .Some(if active || hov { col_text() } else { col_muted() })
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    let kbd_wrap = v.style(ui.Style {
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 1.0)
+    })
+    let kbd_txt = v.style(ui.Style {
+        color: .Some(col_faint())
+        font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center)
+    })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }, |mut v| {
+        v.on_click(Msg.Nav(path.clone()))
+        v.describe(0u8, "nav:$path")
+        draw_icon_w(mut v, "ic", icon, 16.0, 1.85, if active || hov { col_text() } else { col_faint() })
+        v.text_box("lbl", label, .Fill, .Hug, t_st)
+        if !shortcut.is_empty() {
+            v.row("kbd", ui.Box { style: kbd_wrap, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }, |mut v| {
+                v.text_box("s", shortcut, .Fill, .Hug, kbd_txt)
+            })
         }
-        if libs == "[]" { nav.push("<span class='nav-empty'>No libraries yet</span>") }
-        nav.push("</div>")
-    }
-    if a.admin() && !a.offline {
-        nav.push("<div class='nav-group' data-key='admin'><span class='nav-heading'>Administration</span>")
-        if a.has("serverHealth") { nav.push(link(a,"Server health",.Gauge,"/admin/health")) }
-        nav.push(link(a,"Libraries",.FolderCog,"/admin"))
-        nav.push(link(a,"Users",.Users,"/admin/users"))
-        nav.push(link(a,"Job log",.Activity,"/admin/jobs"))
-        nav.push("</div>")
-    }
-    let close = if a.desktop { "" } else {
-        "<button id='nav-close' type='button' class='button button-icon' data-act='close-navigation' aria-label='Close navigation'>${icon(.X,20)}</button>"
-    }
-    let username = a.username()
-    let menu = if a.menu == "account" {
-        let logout = if a.desktop { "Sign out of ${a.name()}…" } else { "Sign out" }
-        """
-        <div class="menu-positioner account-position"><div role="menu" class="menu-popup account-menu">
-            ${saved_menu(a)}${menu_item(.Settings,"Settings","settings","")}
-            <div class="menu-separator"></div>${menu_item(.LogOut,logout,"sign-out","")}
-        </div></div>
-        """
-    } else { "" }
-    """
-    <div class="sidebar-brand">${logo()}${update_button(a)}$close</div><nav class="nav" aria-label="Primary">$nav</nav>
-    <div class="sidebar-footer">
-        ${group_button(a,false)}
-        <button class="account-trigger" data-act="account" aria-haspopup="menu" aria-expanded="${a.menu == "account"}">
-            ${avatar(username,"md")}
-            <span class="account-trigger-text"><strong>${h(username)}</strong><span>${h(a.name())}</span></span>${icon(.ChevronsUpDown,15)}
-        </button>$menu
-    </div>
-    """
+    })
 }
 
-priv fn web_navigation(a:App) -> str {
-    if a.desktop { return "" }
-    let blocked = if a.navigation_open { " inert" } else { "" }
-    """
-    <div class="nav-bar"$blocked>
-        <button id="nav-open" type="button" class="button button-icon" data-act="open-navigation"
-            aria-label="Open navigation" aria-expanded="${a.navigation_open}" aria-controls="sidebar">${icon(.Menu,21)}</button>
-        ${logo()}
-    </div>
-    <div class="nav-shade" data-act="close-navigation" aria-hidden="true"></div>
-    """
+priv fn watch_sidebar_sub(a: App) -> str {
+    if a.watch.reconnecting { return "Reconnecting…" }
+    let pb = wire.field(a.watch.active_json, "playback")
+    let title = wire.text(pb, "title")
+    if title.is_empty() { title = wire.text(pb, "itemTitle") }
+    if title.is_empty() { title = wire.text(wire.field(pb, "item"), "title") }
+    if !title.is_empty() {
+        let waiting = wire.elements(wire.field(pb, "waitingFor"))
+        if !waiting.is_empty() { return "Buffering $title" }
+        return if wire.flag(pb, "paused") { "Paused on $title" } else { "Watching $title" }
+    }
+    "Nothing playing"
 }
 
-priv fn page_title(a: App) -> str {
-    match a.path {
-        "/" => "Home", "/search" => "Search", "/admin" | "/library" => "Libraries",
-        "/admin/users" => "Users", "/admin/health" => "Server health", "/admin/jobs" => "Job log",
-        "/downloads" => "Downloads", "/player" => "Media player",
-        _ => wire.text(find(a.data("libraries"),a.library),"name")
-    }
+priv fn draw_update_button(a: App, mut v: ui.View<Msg>) {
+    let st_s = a.updates.status
+    if !a.desktop || (st_s != "available" && st_s != "downloading" && st_s != "downloaded") { return }
+    let ready = st_s == "downloaded"
+    let active = st_s == "downloading"
+    let prog = if a.updates.progress < 0.0 { 0.0 } else if a.updates.progress > 1.0 { 1.0 } else { a.updates.progress }
+    let bid = ui.Id.child(v.scope_id(), "upd")
+    let hov = v.hover_within(bid)
+    let up_st = v.style(ui.Style {
+        bg: .Some(if ready { ui.Color.srgb(201u8, 245u8, 96u8, 0.18) } else { ui.Color.clear() })
+        hover_bg: .Some(if ready { ui.Color.srgb(201u8, 245u8, 96u8, 0.18) } else { col_hover() })
+        corners: .Circle
+    })
+    let ink = if ready || active { col_accent() } else if hov { col_muted() } else { col_faint() }
+    v.stack("upd", ui.Box { style: up_st, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 } }, |mut v| {
+        if !active {
+            v.on_click(Msg.Action { name: if ready { "update-install" } else { "update-download" }, id: "" })
+        }
+        if !ready {
+            v.canvas_static("ring", ui.Size { w: 22.0, h: 22.0 }, |mut c| {
+                let trk_col = if active { ui.Color.srgb(201u8, 245u8, 96u8, 0.18) } else { col_border_strong() }
+                let trk_st = ui.canvas.StrokeStyle { width: 1.8, ink: trk_col, caps: 1u32 }
+                c.arc(ui.canvas.Pt { x: 11.0, y: 11.0 }, 9.6, 0.0, 6.2831853, trk_st)
+                if active && prog > 0.0 {
+                    let a0: f32 = -1.5707963
+                    let a1: f32 = a0 + 6.2831853 * prog
+                    let p_st = ui.canvas.StrokeStyle { width: 1.8, ink: col_accent(), caps: 1u32 }
+                    c.arc(ui.canvas.Pt { x: 11.0, y: 11.0 }, 9.6, a0, a1, p_st)
+                }
+            })
+        }
+        v.row("ic_w", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            draw_icon_w(mut v, "ic", if ready { "rotate-cw" } else { "arrow-down" }, 12.0, 2.4, ink)
+        })
+    })
 }
 
-priv fn dialog(a: App) -> str {
-    if a.dialog == "logout" {
-        let description = if a.desktop { "This removes the saved sign-in and this account’s downloads from the device. Nothing on the server is deleted." }
-            else { "You will need to sign in again to keep watching in this browser." }
-        let actions = "<div class='dialog-actions'>${button("Cancel","close",Button {style:"ghost"})}${button("Sign out","logout",Button {style:"danger"})}</div>"
-        return modal(Dialog {title:"Sign out of ${a.name()}?",description},"${alert(a.form_error)}$actions")
-    }
-    if a.dialog == "item" { return item_settings(a) }
-    if a.dialog == "rename" { return rename_server(a) }
-    if a.dialog == "settings" { return settings(a) }
-    admin_dialog(a)
+priv fn draw_sidebar_body(a: App, mut v: ui.View<Msg>, show_close: bool, side_w: f32) {
+    let f_st = st_faint(mut v)
+    let b_st = st_bold(mut v)
+    let m_st = st_faint_reg(mut v)
+    let nav_empty_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(col_faint()) })
+    let sec_pad = ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 5.0, specified: true }
+
+    v.row("brand", ui.Box { align: .Center, gap: 9.0, pad: ui.Insets.xy(10.0, 4.0) }, |mut v| {
+        lumen_logo(mut v, "logo", 20.0)
+        v.space()
+        draw_update_button(a, mut v)
+        if show_close {
+            btn_icon(mut v, "close_nav", "x", 28.0, false, Msg.ToggleMobileNav(false))
+        }
+    })
+
+    v.scroll("nav_scroll", ui.Box { h: .Fill, gap: 18.0 }, |mut v| {
+        v.col("primary", ui.Box { gap: 1.0 }, |mut v| {
+            if !a.offline {
+                nav_item(a, mut v, "home", "home", "Home", "/", "")
+                nav_item(a, mut v, "search", "search", "Search", "/search", "⌘K")
+            }
+            if a.desktop {
+                nav_item(a, mut v, "downloads", "downloads", "Downloads", "/downloads", "")
+            }
+        })
+
+        if !a.offline {
+            let libs = wire.elements(a.data("libraries"))
+            v.col("libraries", ui.Box { gap: 1.0 }, |mut v| {
+                v.row("h_row", ui.Box { pad: sec_pad }, |mut v| {
+                    v.text_box("h", "Libraries", .Fill, .Fixed { pt: 16.675 }, f_st)
+                })
+                if libs.is_empty() {
+                    v.row("empty_row", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }, |mut v| {
+                        v.text("empty", "No libraries yet", nav_empty_st)
+                    })
+                }
+                for i in 0..libs.len() {
+                    let lib = libs[i]
+                    let lid = wire.text(lib, "id")
+                    let lname = wire.text(lib, "name")
+                    let lkind = wire.text(lib, "kind")
+                    if !lid.is_empty() {
+                        nav_item(a, mut v, "lib_$i", library_icon_name(lkind), lname, "/library/$lid", "")
+                    }
+                }
+            })
+        }
+
+        if a.admin() && !a.offline {
+            v.col("admin", ui.Box { gap: 1.0 }, |mut v| {
+                v.row("h_row", ui.Box { pad: sec_pad }, |mut v| {
+                    v.text_box("h", "Administration", .Fill, .Fixed { pt: 16.675 }, f_st)
+                })
+                if a.has("serverHealth") {
+                    nav_item(a, mut v, "health", "gauge", "Server health", "/admin/health", "")
+                }
+                nav_item(a, mut v, "admin_libs", "folder-cog", "Libraries", "/admin", "")
+                nav_item(a, mut v, "admin_users", "users", "Users", "/admin/users", "")
+                nav_item(a, mut v, "admin_jobs", "activity", "Job log", "/admin/jobs", "")
+            })
+        }
+    })
+
+    v.col("footer", ui.Box { gap: 4.0 }, |mut v| {
+        v.col("foot_div_wrap", ui.Box { pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 4.0, specified: true } }, |mut v| {
+            lumen_divider(mut v, "foot_div")
+        })
+        if a.has("watchGroups") || a.offline {
+            let active_wg = in_watch_group(a)
+            let wg_id = ui.Id.child(v.scope_id(), "wg_btn")
+            let wg_hov = a.menu == "groups" || v.hover_within(wg_id)
+            let wg_st = v.style(ui.Style {
+                bg: .Some(if a.menu == "groups" { col_hover() } else { ui.Color.clear() })
+                hover_bg: .Some(col_hover())
+                radius: 7.0
+                pad: if active_wg { ui.Insets.xy(10.0, 6.0) } else { ui.Insets.xy(10.0, 0.0) }
+            })
+            let wg_t = v.style(ui.Style {
+                color: .Some(if active_wg || wg_hov { col_text() } else { col_muted() })
+                font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+            })
+            let cnt_t = v.style(ui.Style {
+                color: .Some(col_faint())
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+            })
+            let gname = wire.text(a.watch.active_json, "name")
+            let mem_n = wire.elements(wire.field(a.watch.active_json, "members")).len()
+            let wg_h: ui.Sizing = .Fixed { pt: watch_trigger_height(a) }
+            v.row("wg_btn", ui.Box { style: wg_st, w: .Fill, h: wg_h, align: .Center, gap: 10.0 }, |mut v| {
+                v.on_click(Msg.OpenMenu { name: "groups", id: "" })
+                v.describe(0u8, "groups")
+                draw_icon_w(mut v, "ic", "users", 16.0, 1.85, if active_wg { col_accent() } else if wg_hov { col_text() } else { col_faint() })
+                v.col("txt", ui.Box { w: .Fill }, |mut v| {
+                    let label = if active_wg && !gname.is_empty() {
+                        fit_ellipsis(mut v, gname, side_w - 94.0, ui.Font.sized(13.0, ui.FACE_MEDIUM))
+                    } else { "Watch together" }
+                    v.text_box("lbl", label, .Fill, .Fixed { pt: 18.85 }, wg_t)
+                    if active_wg {
+                        let sub = fit_ellipsis(mut v, watch_sidebar_sub(a), side_w - 94.0, ui.Font.sized(12.0, ui.FACE_REGULAR))
+                        v.text_box("sub", sub, .Fill, .Fixed { pt: 17.4 }, m_st)
+                    }
+                })
+                if active_wg {
+                    v.text("cnt", "$mem_n", cnt_t)
+                }
+            })
+        }
+
+        let acct_st = v.style(ui.Style {
+            bg: .Some(if a.menu == "account" { col_hover() } else { ui.Color.clear() })
+            hover_bg: .Some(col_hover())
+            radius: 9.0
+            pad: ui.Insets.xy(8.0, 7.0)
+        })
+        v.row("account_btn", ui.Box { style: acct_st, w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
+            v.on_click(Msg.OpenMenu { name: "account", id: "" })
+            v.describe(0u8, "account")
+            lumen_avatar(mut v, "av", a.username(), 30.0)
+            v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                v.text_box("u", a.username(), .Fill, .Fixed { pt: 18.85 }, b_st)
+                v.text_box("s", a.server_name(), .Fill, .Fixed { pt: 16.4 }, m_st)
+            })
+            draw_icon(mut v, "ud", "chevrons-ud", 15.0, col_faint())
+        })
+    })
 }
 
-priv fn draw(mut a: App) needs { js.Host } {
-    a.render = false
-    if a.overlay {
-        if playing(a) { draw_player(mut a) }
-        else { js.patch("root","") }
-        return
-    }
-    if a.phase != "ready" {
-        clear_grid(mut a)
-        let prompt = saved_dialog(a)
-        js.element("root").set("inert",js.boolean(!prompt.is_empty()))
-        js.patch("layer",prompt)
-        js.patch("feedback","")
-        let before = js.query(".connect-form input")
-        js.patch("root",connect(a))
-        connect_controls(a)
-        let first = js.query(".connect-form input")
-        if !a.focus.is_empty() { js.element(a.focus).run("focus",[]) }
-        else if first.ok() && !first.same(before) { first.run("focus",[]) }
-        a.focus = ""
-        return
-    }
-    if watch_enabled(a) && a.watch.connection.is_empty() { start_watch(mut a) }
-    if playing(a) { draw_player(mut a); return }
-    if !a.offline {
-        load(mut a,"libraries","/libraries")
-        if a.path == "/" { load(mut a,"home","/home") }
-    }
-    prepare_downloads(mut a)
-    prepare_listing(mut a)
-    prepare_details(mut a)
-    prepare_match(mut a)
-    prepare_settings(mut a)
-    prepare_admin(mut a)
-    a.refresh = false
-    let body = page(a)
-    let mode = if detail_route(a) { "item-view" } else if a.path == HEALTH { "page page-narrow server-health" } else if a.path == "/admin" { "page page-narrow" } else { "page" }
-    let modal = if a.navigation_open { " role='dialog' aria-modal='true' aria-label='Navigation'" } else { "" }
-    let blocked = if a.navigation_open { " inert" } else { "" }
-    let content = "<div class='$mode' data-key='${h(a.path)}'>${alert(a.error)}$body</div>"
-    let retained = detail_route(a) && a.grid.count > 50 && a.cache.count(a.grid.key) > 0 && js.element("catalog-grid").ok()
-    if a.section == "library" || a.path == "/search" {
-        content = "<div id='catalog-pane'><div data-key='catalog'>$content</div></div>"
-    } else if retained {
-        content = "<div id='catalog-pane' inert aria-hidden='true'><div data-key='catalog' data-preserve></div></div>$content"
-    }
-    let doc = """
-        <div class="app-shell" data-key="workspace" data-navigation="${a.navigation_open}">
-            ${web_navigation(a)}
-            <aside id="sidebar" class="sidebar"$modal>${sidebar(a)}</aside>
-            <main class="main-content"$blocked>${offline_message(a)}$content</main>
-        </div>
-    """
-    let focus = if a.path == "/downloads" { js.document().get("activeElement") } else { js.absent() }
-    js.patch("root",doc)
-    follow_download_focus(focus)
-    if retained { a.grid.retained = true } else { refresh_grid(mut a) }
-    if a.path == "/" { measure_shelves() }
-    let overlay = dialog(a)
-    js.patch("layer",overlay)
-    let root = js.element("root")
-    root.set("inert",js.boolean(!overlay.is_empty()))
-    let prompt = if a.stale {
-        "<aside class='update-toast' role='status'>Lumen was updated. Reload to keep using it. ${button("Reload","reload",Button {style:"primary"})}</aside>"
-    } else { "" }
-    js.patch("feedback","$prompt${visibility_notice(a)}")
-    if a.restore_y > 0 {
-        js.query(".main-content").set("scrollTop",js.int(a.restore_y))
-        a.restore_y = 0
-    }
-    observe_more(a)
-    if !a.menu.is_empty() { fit_menu() }
-    focus_choice(a)
-    if !a.focus.is_empty() {
-        js.element(a.focus).run("focus",[])
-        a.focus = ""
-    }
+pub fn draw_global_toasts(a: App, mut v: ui.View<Msg>) {
+    let offline_error = a.offline && !a.error.is_empty()
+    if !offline_error && !a.stale && a.undo_item_id.is_empty() && a.failed_visibility_id.is_empty() { return }
+    let toast_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(col_toast())
+        border_w: 1.0
+        border: .Some(col_border_strong())
+        radius: 10.0
+        pad: ui.Insets { left: 14.0, right: 8.0, top: 8.0, bottom: 8.0, specified: true }
+        shadow_blur: 40.0
+        shadow_dy: 16.0
+        shadow_alpha: 0.50
+    })
+    v.col("toasts", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(20.0), gap: 8.0 }, |mut v| {
+        if offline_error {
+            v.row("offline_error", ui.Box { style: toast_st, w: .Hug, max_w: 420.0, align: .Center, gap: 10.0 }, |mut v| {
+                draw_icon(mut v, "ic", "alert", 17.0, col_warn_text())
+                v.text_box("m", a.error, .Fill, .Hug, st_body(mut v))
+                btn_icon(mut v, "x", "x", 28.0, false, Msg.Action { name: "dismiss-reconnect", id: "" })
+            })
+        }
+        if a.stale {
+            v.row("stale_toast", ui.Box { style: toast_st, w: .Hug, max_w: 420.0, align: .Center, gap: 10.0 }, |mut v| {
+                draw_icon(mut v, "ic", "refresh", 17.0, col_accent())
+                v.text_box("m", "Lumen was updated. Reload to keep using it.", .Fill, .Hug, st_body(mut v))
+                btn_sm(mut v, "reload", "Reload", .Primary, false, Msg.ReloadApp)
+            })
+        }
+        if !a.undo_item_id.is_empty() {
+            v.row("undo_toast", ui.Box { style: toast_st, w: .Hug, max_w: 420.0, align: .Center, gap: 10.0 }, |mut v| {
+                v.text_box("m", "Hidden from Continue watching. Progress saved. Resume to bring it back.", .Fill, .Hug, st_body(mut v))
+                btn_sm(mut v, "undo", "Undo", .Secondary, false, Msg.Action { name: "undo-cw", id: a.undo_item_id.clone() })
+                btn_icon(mut v, "x", "x", 28.0, false, Msg.Action { name: "dismiss-undo", id: "" })
+            })
+        }
+        if !a.failed_visibility_id.is_empty() {
+            let retry_act = if a.failed_visibility_hidden { "hide-cw" } else { "undo-cw" }
+            v.row("vis_err_toast", ui.Box { style: toast_st, w: .Hug, max_w: 420.0, align: .Center, gap: 10.0 }, |mut v| {
+                v.text_box("m", "Couldn’t update Continue watching.", .Fill, .Hug, st_body(mut v))
+                btn_sm(mut v, "retry", "Try again", .Secondary, false, Msg.Action { name: retry_act, id: a.failed_visibility_id.clone() })
+                btn_icon(mut v, "x", "x", 28.0, false, Msg.Action { name: "dismiss-undo", id: "" })
+            })
+        }
+    })
 }
 
-priv fn page(a: App) -> str needs { js.Host } {
-    if a.path == "/downloads" {
-        if a.desktop { return downloads_page(a) }
-        return "${header("Downloads","","")}${empty(.Download,"Downloads need the desktop app","Use Lumen Desktop to keep movies and episodes for later.","")}"
+pub fn page_gutter(width: f32) -> f32 {
+    if width < 480.0 { 16.0 } else if width <= 1180.0 { 28.0 } else { 36.0 }
+}
+
+pub fn sidebar_width(desktop: bool, width: f32) -> f32 {
+    if !desktop && width < 768.0 { return 0.0 }
+    if width <= 820.0 { 200.0 } else { 228.0 }
+}
+
+pub fn App.content_id(a: App) -> ui.Id {
+    ui.key("workspace").child("shell_col").child("body_row").child(a.content_key())
+}
+
+pub fn max_scroll(win: ui.Scene<Msg>, id: ui.Id) -> f32 {
+    for s in win.routing.displayed.scrolls {
+        if s.key == id.bits { return s.most }
     }
-    if a.section == "admin" && !a.admin() {
-        return empty(.ShieldAlert,"Administrator access required","Only server administrators can open this page.","")
+    0.0
+}
+
+pub struct Scrollbar {
+    key: u64 = 0u64
+    most: f32 = 0.0
+    offset: f32 = 0.0
+    origin: f32 = 0.0
+    target: Option<f32> = .None
+}
+
+priv fn Scrollbar.thumb(bar: Scrollbar, height: f32) -> f32 {
+    let h = height * height / (height + bar.most)
+    if h < 22.0 { 22.0 } else { h }
+}
+
+pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
+    if ev.kind is .Cancel { return }
+    let h = bar.thumb(ev.rect.h)
+    let travel = ev.rect.h - h
+    if travel <= 0.0 || bar.most <= 0.0 { return }
+    let factor = bar.most / travel
+    if ev.kind is .Start {
+        let start = ev.start_y - ev.rect.y
+        let top = bar.offset / factor
+        bar.origin = if start < top { bar.offset - ev.rect.h }
+            else if start > top + h { bar.offset + ev.rect.h }
+            else { bar.offset }
     }
-    if a.admin() && a.path == "/admin" { return libraries_page(a) }
-    if a.admin() && a.path == "/admin/users" { return users_page(a) }
-    if a.admin() && a.path == HEALTH { return health_page(a) }
-    if a.admin() && a.path == "/admin/jobs" { return jobs_page(a) }
-    if detail_route(a) { return detail_page(a) }
-    if a.path == "/" { return home(a) }
-    if a.section == "search" || a.section == "library" { return listing(a) }
-    let title = page_title(a)
-    "<header class='page-header'><h1>${h(title)}</h1></header>"
+    bar.target = .Some(bar.origin + (ev.y - ev.start_y) * factor)
+}
+
+pub fn sync_scrollbar(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
+    if a.phase != "ready" || a.playing() { return false }
+    let id = a.content_id()
+    let most = max_scroll(scene, id)
+    if a.scrollbar.target is .Some(target) && a.scrollbar.key == id.bits {
+        let _ = scene.eph.scroll_by(id, target - scene.scroll_of(id), most, scene.now_ns)
+        a.scrollbar.target = .None
+    }
+    let offset = scene.scroll_of(id)
+    if a.scrollbar.key == id.bits && a.scrollbar.most == most && a.scrollbar.offset == offset { return false }
+    a.scrollbar = Scrollbar { key: id.bits, most, offset, origin: a.scrollbar.origin }
+    scene.invalidate()
+    true
+}
+
+priv fn scrollbar_width(a: App) -> f32 {
+    // A scrollable page keeps its gutter while the next layout measures overflow.
+    if a.desktop && a.scrollbar.most > 0.0 { 8.0 } else { 0.0 }
+}
+
+priv fn draw_scrollbar(a: App, mut v: ui.View<Msg>) {
+    let width = scrollbar_width(a)
+    if width == 0.0 { return }
+    let bar = a.scrollbar
+    let height = v.height()
+    let h = bar.thumb(height)
+    let y = (height - h) * ui.clamp01(bar.offset / bar.most)
+    let hover = v.hover_within(v.scope_id().child("page_scrollbar"))
+    let shade: u8 = if hover { 90u8 } else { 61u8 }
+    let ink = v.style(ui.Style { bg: .Some(ui.Color.srgb(shade, shade, shade, 1.0)), corners: .Capsule })
+    let hit = v.style(ui.Style { color: .Some(ui.Color.clear()) })
+    v.stack("page_scrollbar", ui.Box { w: .Fixed { pt: width }, h: .Fill }, |mut v| {
+        v.button_box("track", "Scroll page", .Fill, .Fill, hit, Msg.Noop)
+        v.on_drag(|ev| .Some(Msg.DragPage(ev)))
+        v.on_key(.Up, ui.Mods {}, Msg.ScrollPage(bar.offset - 40.0))
+        v.on_key(.Down, ui.Mods {}, Msg.ScrollPage(bar.offset + 40.0))
+        v.on_key(.Home, ui.Mods {}, Msg.ScrollPage(0.0))
+        v.on_key(.End, ui.Mods {}, Msg.ScrollPage(bar.most))
+        v.col("thumb", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 2.0, right: 2.0, top: y + 2.0, bottom: 0.0, specified: true } }, |mut v| {
+            v.decorative()
+            v.rect("ink", ui.Box { w: .Fill, h: .Fixed { pt: h - 4.0 }, style: ink })
+        })
+    })
+}
+
+pub fn workspace_avail_w(a: App, vp_w: f32) -> f32 {
+    let w = vp_w - sidebar_width(a.desktop, vp_w) - 2.0 * page_gutter(vp_w) - scrollbar_width(a)
+    if w > 240.0 { w } else { 240.0 }
+}
+
+pub fn App.content_key(a: App) -> str {
+    if a.section == "library" { return "listing:${a.listing_key}" }
+    "page:${a.path}"
+}
+
+pub fn draw_workspace(a: App, mut v: ui.View<Msg>) {
+    let vp_w = v.width()
+    let sidebar = sidebar_width(a.desktop, vp_w)
+    let narrow = sidebar == 0.0
+    let side_w = sidebar - 1.0
+    let gutter = page_gutter(vp_w)
+    let bg_st = v.style(ui.Style { bg: .Some(col_bg()) })
+    let side_st = v.style(ui.Style {
+        bg: .Some(col_sidebar())
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 14.0, bottom: 10.0, specified: true }
+    })
+    let sep_st = v.style(ui.Style { bg: .Some(col_border()) })
+
+    v.stack("workspace", ui.Box { style: bg_st, w: .Fill, h: .Fill }, |mut v| {
+        v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
+        v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.KeySearch)
+        v.key(.Char { ch: 107u32 }, ui.Mods { ctrl: true }, Msg.KeySearch)
+        v.key(.Char { ch: 75u32 }, ui.Mods { cmd: true }, Msg.KeySearch)
+        v.key(.Char { ch: 75u32 }, ui.Mods { ctrl: true }, Msg.KeySearch)
+
+        // The overlay must sit below the popovers declared inside the scrolling body.
+        if !a.choice_open.is_empty() || wire.one_of(a.menu, ["item-more", "dl-auto", "dl-tidy", "dl-row", "lib-more", "dl-item"]) {
+            let dim_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+            v.rect("menu_click_out", ui.Box { style: dim_st, w: .Fill, h: .Fill })
+            v.on_click(Msg.CloseMenu)
+            v.decorative()
+        }
+
+        v.col("shell_col", ui.Box.fill(), |mut v| {
+            if narrow {
+                let top_st = v.style(ui.Style { bg: .Some(col_sidebar()), pad: ui.Insets.xy(14.0, 10.0) })
+                v.row("nav_bar", ui.Box { style: top_st, align: .Center, gap: 10.0 }, |mut v| {
+                    btn_icon(mut v, "open_nav", "menu", 30.0, false, Msg.ToggleMobileNav(true))
+                    lumen_logo(mut v, "logo", 18.0)
+                })
+                lumen_divider(mut v, "nav_sep")
+            }
+
+            v.row("body_row", ui.Box.fill(), |mut v| {
+                if !narrow {
+                    v.col("sidebar", ui.Box { style: side_st, w: .Fixed { pt: side_w }, h: .Fill, gap: 18.0 }, |mut v| {
+                        draw_sidebar_body(a, mut v, false, side_w)
+                    })
+                    v.rect("side_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
+                }
+
+                let is_details = detail_route(a)
+                let pad = if is_details {
+                    ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 64.0, specified: true }
+                } else {
+                    ui.Insets { left: gutter, right: gutter, top: if a.offline { 16.0 } else { 26.0 }, bottom: 64.0, specified: true }
+                }
+                v.scroll(a.content_key(), ui.Box { w: .Fill, h: .Fill, pad, gap: if a.offline { 26.0 } else { 18.0 } }, |mut v| {
+                    if a.offline {
+                        let off_st = v.style(ui.Style {
+                            bg: .Some(col_warn_soft())
+                            border_w: 1.0
+                            border: .Some(col_warn_soft())
+                            radius: 10.0
+                            pad: ui.Insets { left: 14.0, right: 10.0, top: 10.0, bottom: 10.0, specified: true }
+                        })
+                        let wt = v.style(ui.Style { color: .Some(col_warn_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+                        v.row("offline_bar", ui.Box { style: off_st, align: .Center, gap: 10.0 }, |mut v| {
+                            draw_icon(mut v, "ic", "wifi-off", 16.0, col_warn_text())
+                            v.text_box("msg", "Can’t reach ${a.server_name()}. Your downloads still play; progress is saved when the server is back.", .Fill, .Hug, wt)
+                            if a.waiting("account", "activate") {
+                                btn_sm(mut v, "cancel", "Cancel", .Secondary, false, Msg.Action { name: "cancel-reconnect", id: "" })
+                            } else {
+                                btn_sm(mut v, "retry", "Try again", .Secondary, false, Msg.Action { name: "activate-account", id: a.session.clone() })
+                            }
+                        })
+                    }
+                    if !a.offline { alert_banner(mut v, "global_err", a.error) }
+                    info_banner(mut v, "global_note", a.note)
+                    draw_active_page(a, mut v)
+                })
+                draw_scrollbar(a, mut v)
+            })
+        })
+
+        // Mobile slide-over navigation drawer
+        if narrow && a.navigation_open {
+            let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim(a.desktop)) })
+            v.stack("mobile_nav", ui.Box { style: scrim, w: .Fill, h: .Fill }, |mut v| {
+                v.rect("back", ui.Box { w: .Fill, h: .Fill })
+                v.on_click(Msg.ToggleMobileNav(false))
+                v.row("drawer_wrap", ui.Box { w: .Hug, h: .Fill }, |mut v| {
+                    v.col("drawer", ui.Box { style: side_st, w: .Fixed { pt: 260.0 }, h: .Fill, gap: 18.0 }, |mut v| {
+                        draw_sidebar_body(a, mut v, true, 260.0)
+                    })
+                    v.rect("drawer_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
+                })
+            })
+        }
+
+        // Account popover overlay (anchored above sidebar footer with click-outside dismiss)
+        if a.menu == "account" {
+            let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+            let menu_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(col_raised())
+                border_w: 1.0
+                border: .Some(col_border_strong())
+                radius: 10.0
+                pad: ui.Insets.xy(0.0, 5.0)
+                shadow_blur: 40.0
+                shadow_dy: 16.0
+                shadow_alpha: 0.50
+            })
+            let item_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(col_active_raised())
+                radius: 6.0
+                pad: ui.Insets.xy(8.0, 0.0)
+            })
+            let srv_item_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(col_active_raised())
+                radius: 6.0
+                pad: ui.Insets.xy(8.0, 6.0)
+            })
+            let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+            let body_t = st_body(mut v)
+            let faint_t = st_faint(mut v)
+            let small_t = v.style(ui.Style { color: .Some(col_faint()), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+            let menu_w: f32 = 232.0
+            v.stack("acct_overlay", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.rect("acct_back", ui.Box { style: back_st, w: .Fill, h: .Fill })
+                v.on_click(Msg.CloseMenu)
+                v.decorative()
+                v.col("acct_pos", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Start
+                    justify: .End
+                    pad: ui.Insets { left: 10.0, bottom: 66.0, top: 0.0, right: 0.0, specified: true }
+                }, |mut v| {
+                    v.col("acct_menu", ui.Box { style: menu_st, w: .Fixed { pt: menu_w }, gap: 1.0 }, |mut v| {
+                        if a.desktop {
+                            let accounts = wire.elements(wire.field(a.saved, "accounts"))
+                            v.col("srv_grp", ui.Box { pad: ui.Insets.xy(5.0, 0.0), gap: 1.0 }, |mut v| {
+                                v.row("srv_lbl", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 6.0, bottom: 4.0, specified: true } }, |mut v| {
+                                    v.text("h", "Servers", faint_t)
+                                })
+                                for i in 0..accounts.len() {
+                                    let acct = accounts[i]
+                                    let cid = wire.text(acct, "connectionId")
+                                    let sname = wire.text(acct, "serverName")
+                                    let uname = wire.text(acct, "username")
+                                    let orig = wire.text(acct, "origin")
+                                    let is_cur = cid == a.session
+                                    v.row_ix(i, ui.Box { style: srv_item_st, w: .Fill, align: .Center, gap: 10.0 }, |mut v| {
+                                        if is_cur {
+                                            v.on_click(Msg.CloseMenu)
+                                        } else {
+                                            v.on_click(Msg.Action { name: "activate-account", id: cid })
+                                        }
+                                        draw_icon(mut v, "ic", "server", 15.0, col_faint())
+                                        v.col("info", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+                                            v.text("n", sname, body_t)
+                                            v.text("s", "$uname · ${server_host(orig)}", small_t)
+                                        })
+                                        if is_cur {
+                                            draw_icon(mut v, "chk", "check", 15.0, col_muted())
+                                        }
+                                    })
+                                }
+                                v.row("add", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                                    v.on_click(Msg.Action { name: "add-server", id: "" })
+                                    draw_icon(mut v, "ic", "plus", 15.0, col_faint())
+                                    v.text_box("t", "Add server…", .Fill, .Hug, body_t)
+                                })
+                            })
+                            v.col("d1_w", ui.Box { pad: ui.Insets.xy(0.0, 5.0) }, |mut v| {
+                                lumen_divider(mut v, "d1")
+                            })
+                        }
+                        v.col("act_grp", ui.Box { pad: ui.Insets.xy(5.0, 0.0), gap: 1.0 }, |mut v| {
+                            v.row("cfg", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                                v.on_click(Msg.Action { name: "open-settings", id: "" })
+                                v.describe(0u8, "open-settings")
+                                draw_icon(mut v, "ic", "settings", 15.0, col_faint())
+                                v.text_box("t", "Settings", .Fill, .Hug, body_t)
+                            })
+                            v.row("out", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+                                v.on_click(Msg.Action { name: "sign-out", id: "" })
+                                v.describe(0u8, "sign-out")
+                                draw_icon(mut v, "ic", "logout", 15.0, col_danger_text())
+                                v.text_box("t", "Sign out of ${a.server_name()}…", .Fill, .Hug, danger_t)
+                            })
+                        })
+                    })
+                })
+            })
+        }
+
+        // Watch group popover overlay (anchored ABOVE sidebar watch button)
+        if a.menu == "groups" {
+            let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+            v.stack("wg_overlay", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.rect("wg_back", ui.Box { style: back_st, w: .Fill, h: .Fill })
+                v.on_click(Msg.CloseMenu)
+                v.decorative()
+                v.col("wg_pos", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad: ui.Insets { left: 10.0, bottom: 72.25 + watch_trigger_height(a), top: 0.0, right: 0.0, specified: true } }, |mut v| {
+                    draw_watch_panel(a, mut v)
+                })
+            })
+        }
+
+        draw_global_toasts(a, mut v)
+
+        // Modal dialog layer
+        if !a.dialog.is_empty() {
+            if a.dialog == "item" { draw_match_dialog(a, mut v) }
+            else if wire.one_of(a.dialog, ["settings", "rename", "logout"]) { draw_settings_dialogs(a, mut v) }
+            else { draw_admin_dialogs(a, mut v) }
+        }
+    })
+}
+
+priv fn draw_active_page(a: App, mut v: ui.View<Msg>) {
+    if a.path == "/downloads" { draw_downloads_page(a, mut v); return }
+    if admin_route(a) { draw_admin_page(a, mut v); return }
+    if detail_route(a) { draw_details(a, mut v); return }
+    if a.path == "/" { draw_home(a, mut v); return }
+    if a.path == "/search" || a.section == "library" { draw_browse(a, mut v); return }
+    page_header(mut v, "fallback_hdr", page_title(a), "")
 }

@@ -69,10 +69,7 @@ priv fn repository(r:Repo) needs { std.sys.Fs,std.sys.Process } fails { wire.Err
     r.write("packages/contracts/src/server_version.blood","namespace wire\n\npub const SERVER_VERSION: str = \"0.0.7\"\n")?
     r.write("packages/contracts/src/desktop_version.blood","namespace wire\n\npub const DESKTOP_VERSION: str = \"0.0.7\"\n")?
     r.write(".github/rulesets/main.json",host.read(".github/rulesets/main.json")?)?
-    for name in ["server","desktop"] {
-        r.write("apps/$name/package.json","{\n  \"name\": \"lumen-$name\",\n  \"version\": \"0.0.7\",\n  \"private\": true\n}\n")?
-    }
-    r.write("apps/desktop/package-lock.json",r#"{"name":"lumen-desktop","version":"0.0.7","lockfileVersion":3,"requires":true,"packages":{"":{"name":"lumen-desktop","version":"0.0.7"}}}"#)?
+    r.write("apps/server/package.json","{\n  \"name\": \"lumen-server\",\n  \"version\": \"0.0.7\",\n  \"private\": true\n}\n")?
     let path = std.sys.Process.self_path() ?? { fail wire.internal("Cannot locate test binary.") }
     host.run(["ln","-s",path,"${r.dir}/bin/gh"])?
     let _ = r.git(["init","--initial-branch=main"])?

@@ -1,0 +1,1772 @@
+// Semantic Accessibility Mirror for Lumen Web.
+// Projects the exact ARIA landmarks, headings, links, buttons, dialogs, cards,
+// tables, sliders, comboboxes, tabs, and live regions into the visually-transparent
+// #access / #access-overlay DOM layers while Blood `ui` renders 100% of the visuals.
+
+function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const r = s % 60
+  const pad = n => (n < 10 ? `0${n}` : `${n}`)
+  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`
+}
+
+function fmtEndsAt(remSec) {
+  const d = new Date(Date.now() + Math.max(0, remSec) * 1000)
+  const h = d.getHours()
+  const m = d.getMinutes()
+  return `Ends at ${h}:${m < 10 ? '0' + m : m}`
+}
+
+function fmtRemaining(item) {
+  const dur = Number(item?.durationSeconds || (Number(item?.durationMs || 0) / 1000) || 0)
+  const pos = Number(item?.resumePositionSeconds ?? item?.watchState?.positionSeconds ?? 0)
+  if (dur <= 0 || pos <= 0) return ''
+  const rem = Math.max(0, dur - pos)
+  if (rem < 60) return 'Under 1m left'
+  const mins = Math.round(rem / 60)
+  if (mins >= 60) return `${Math.floor(mins / 60)}h ${mins % 60}m left`
+  return `${mins}m left`
+}
+
+function fmtRootReason(reason) {
+  if (reason === 'EMPTY') return 'Folder appears empty'
+  if (!reason || reason === 'UNAVAILABLE') return 'Unavailable'
+  return reason
+}
+
+function isItemWatched(item) {
+  if (item?.watchState && typeof item.watchState.completed === 'boolean') return item.watchState.completed
+  return !!item?.completed
+}
+
+function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag)
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue
+    if (k === 'text') node.textContent = String(v)
+    else if (k === 'className') node.className = v
+    else if (k === 'onClick') node.addEventListener('click', v)
+    else if (k === 'onInput') node.addEventListener('input', v)
+    else if (k === 'onChange') node.addEventListener('change', v)
+    else if (k === 'onKeyDown') node.addEventListener('keydown', v)
+    else if (k === 'onSubmit') node.addEventListener('submit', v)
+    else if (v === true) node.setAttribute(k, '')
+    else node.setAttribute(k, String(v))
+  }
+  for (const ch of children) {
+    if (ch) node.appendChild(typeof ch === 'string' ? document.createTextNode(ch) : ch)
+  }
+  return node
+}
+
+function link(label, path, dispatch, extra = {}) {
+  return el('a', {
+    href: `/web${path}`,
+    'data-a11y-key': `nav:${path}`,
+    text: label,
+    ...extra,
+    onClick: ev => {
+      ev.preventDefault()
+      dispatch({ kind: 'nav', path })
+    },
+  })
+}
+
+function btn(label, onClick, extra = {}) {
+  return el('button', {
+    type: 'button',
+    text: label,
+    'data-control-label': label,
+    ...extra,
+    onClick,
+  })
+}
+
+function pageAction(label, dispatch, name, id = '', disabled = false) {
+  const target = 'page:' + name + (id ? ':' + id : '')
+  return btn(label, () => dispatch({ kind: 'action', name, id }), { 'data-page-control': target, disabled })
+}
+
+function itemRoute(item) {
+  const id = item?.id || ''
+  switch (item?.kind) {
+    case 'show': return `/show/${id}`
+    case 'season': return `/season/${id}`
+    case 'episode': return `/episode/${id}`
+    default: return `/item/${id}`
+  }
+}
+
+function popupButton(label, toggle, attrs) {
+  const trigger = btn(label, ev => {
+    if (ev.detail === 0 || ev.pointerType !== 'mouse') toggle()
+  }, attrs)
+  trigger.addEventListener('pointerdown', ev => {
+    if (trigger.disabled || ev.pointerType !== 'mouse' || ev.button !== 0 || ev.ctrlKey) return
+    ev.preventDefault()
+    ev.stopPropagation()
+    toggle()
+  })
+  return trigger
+}
+
+function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disabled = false, focusAfter = null) {
+  const cur = options.find(([v]) => v === currentVal) || options[0]
+  const curText = cur ? cur[1] : ''
+  const wrap = el('div', { className: 'a11y-select' })
+  const toggle = () => dispatch({ kind: 'menu', name: 'choice', id: choiceId })
+  const trigger = popupButton(curText, toggle, {
+    role: 'combobox',
+    'aria-label': label,
+    'aria-expanded': String(!!isOpen),
+    disabled,
+    'data-a11y-key': `sel:${choiceId}`,
+    onKeyDown: ev => {
+      if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'ArrowDown') {
+        ev.preventDefault()
+        if (!isOpen) {
+          if (focusAfter) focusAfter(`opt:${choiceId}:${cur ? cur[0] : options[0]?.[0] || ''}`)
+          dispatch({ kind: 'menu', name: 'choice', id: choiceId })
+        }
+      }
+    },
+  })
+  wrap.appendChild(trigger)
+  if (isOpen) {
+    const lb = el('div', { role: 'listbox', 'aria-label': label })
+    options.forEach(([val, lbl], idx) => {
+      const opt = btn(lbl, () => {
+        if (focusAfter) focusAfter(`sel:${choiceId}`)
+        dispatch({ kind: 'choice', name: choiceId, value: val })
+      }, {
+        role: 'option',
+        'aria-selected': String(val === currentVal),
+        'data-a11y-key': `opt:${choiceId}:${val}`,
+        onKeyDown: ev => {
+          const all = Array.from(lb.querySelectorAll('[role="option"]'))
+          let nextIdx = -1
+          if (ev.key === 'ArrowDown') nextIdx = Math.min(all.length - 1, idx + 1)
+          else if (ev.key === 'ArrowUp') nextIdx = Math.max(0, idx - 1)
+          else if (ev.key === 'Home') nextIdx = 0
+          else if (ev.key === 'End') nextIdx = all.length - 1
+          else if (ev.key === 'Escape') {
+            ev.preventDefault()
+            ev.stopPropagation()
+            if (focusAfter) focusAfter(`sel:${choiceId}`)
+            dispatch({ kind: 'closeMenu' })
+            return
+          } else if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault()
+            ev.stopPropagation()
+            if (focusAfter) focusAfter(`sel:${choiceId}`)
+            dispatch({ kind: 'choice', name: choiceId, value: val })
+            return
+          }
+          if (nextIdx >= 0 && all[nextIdx]) {
+            ev.preventDefault()
+            ev.stopPropagation()
+            all[nextIdx].focus()
+          }
+        },
+      })
+      lb.appendChild(opt)
+    })
+    wrap.appendChild(lb)
+  }
+  return wrap
+}
+
+function renderMediaCard(item, dispatch, opts = {}) {
+  const id = item?.id || ''
+  const title = item?.title || ''
+  const kind = item?.kind || ''
+  const watched = isItemWatched(item)
+  const children = [
+    el('button', {
+      type: 'button',
+      className: 'media-card-open',
+      'aria-label': title,
+      onClick: () => dispatch({ kind: 'nav', path: itemRoute(item) }),
+    }, [el('span', { className: 'media-card-title', text: title })]),
+  ]
+  if (opts.subtitle) {
+    children.push(el('span', { className: 'media-card-sub', text: opts.subtitle }))
+  }
+  if (kind === 'movie' || kind === 'episode' || kind === 'season') {
+    const wLabel = watched ? `Mark ${title} as unwatched` : `Mark ${title} as watched`
+    children.push(btn(wLabel, () => {
+      if (opts.focusAfter) opts.focusAfter(`watch:${id}`)
+      dispatch({ kind: 'action', name: watched ? 'mark-unwatched' : 'mark-watched', id })
+    }, {
+      'aria-label': wLabel,
+      'data-a11y-key': `watch:${id}`,
+    }))
+  }
+  if (opts.allowHide) {
+    const hLabel = `Hide ${title} from Continue watching`
+    children.push(btn(hLabel, () => {
+      if (opts.focusAfter) opts.focusAfter('undo-cw')
+      dispatch({ kind: 'action', name: 'hide-cw', id })
+    }, { 'aria-label': hLabel, 'data-a11y-key': `hide:${id}` }))
+  }
+  children.push(btn(`Play ${title}`, () => dispatch({ kind: 'action', name: 'play-card', id }), {
+    className: 'media-card-play',
+    'aria-label': `Play ${title}`,
+  }))
+  if (opts.remaining) {
+    children.push(el('span', { text: opts.remaining }))
+  }
+  return el('article', { className: 'media-card', 'data-media-path': itemRoute(item), 'data-landscape': String(kind === 'episode'), 'data-hide': String(!!opts.allowHide) }, children)
+}
+
+function renderConnectMirror(s, dispatch) {
+  const root = el('div', { className: 'connect-page' })
+  if (s.phase === 'unreachable') {
+    root.appendChild(el('h1', { text: 'Cannot connect to the server' }))
+    if (s.error) root.appendChild(el('p', { role: 'alert', text: s.error }))
+    root.appendChild(btn('Retry', () => dispatch({ kind: 'action', name: 'retry-connect' })))
+    root.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-connect' })))
+  } else if (s.phase === 'reconnecting') {
+    root.appendChild(el('h1', { text: 'Reconnecting…' }))
+    root.appendChild(btn('Cancel', () => dispatch({ kind: 'action', name: 'cancel-login' })))
+  } else if (s.phase === 'saved') {
+    root.appendChild(el('h1', { text: 'Choose a server' }))
+    root.appendChild(btn(s.serverName || 'Sign in', () => dispatch({ kind: 'action', name: 'web-login-open' }), { className: 'server-row-open' }))
+  } else if (s.phase === 'login') {
+    root.appendChild(el('h1', { text: s.setupRequired ? 'Create the admin account' : 'Sign in' }))
+    if (s.formError) root.appendChild(el('div', { role: 'alert', text: s.formError }))
+  } else {
+    root.appendChild(el('h1', { text: 'Connecting…' }))
+  }
+  return root
+}
+
+const STREAM_LANG_NAMES = {
+  en: 'English', eng: 'English',
+  fr: 'French', fra: 'French', fre: 'French',
+  es: 'Spanish', spa: 'Spanish',
+  de: 'German', deu: 'German', ger: 'German',
+  ja: 'Japanese', jpn: 'Japanese',
+  ko: 'Korean', kor: 'Korean',
+  ar: 'Arabic', ara: 'Arabic',
+  it: 'Italian', ita: 'Italian',
+  pt: 'Portuguese', por: 'Portuguese',
+  zh: 'Chinese', zho: 'Chinese', chi: 'Chinese',
+  und: 'Unknown',
+}
+
+function fmtStreamLabel(s) {
+  const code = String(s?.language || '').toLowerCase()
+  const lang = STREAM_LANG_NAMES[code] || s?.language || ''
+  const parts = [lang, s?.title || ''].filter(Boolean)
+  if (s?.isDefault) parts.push('Default')
+  if (s?.isForced) parts.push('Forced')
+  return parts.length ? parts.join(' · ') : (s?.codec || s?.id || 'Track')
+}
+
+function fmtEpNum(ep) {
+  const n = Number(ep?.indexNumber || ep?.episodeNumber || 0)
+  const end = Number(ep?.indexNumberEnd || 0)
+  if (n > 0 && end > n) return `E${n}–${end}`
+  if (n > 0) return `E${n}`
+  return ''
+}
+
+function renderWatchPanel(s, dispatch) {
+  if (s.menu !== 'groups') return null
+  const w = s.watch || {}
+  const panel = el('div', { className: 'watch-group-popover', role: 'dialog', 'aria-label': 'Watch together' })
+  if (w.error) panel.appendChild(el('div', { role: 'alert', text: w.error }))
+  if (w.active) {
+    panel.appendChild(el('h3', { text: w.active.name || 'Watch together' }))
+    panel.appendChild(btn('Leave', () => dispatch({ kind: 'action', name: 'watch-leave' }), { disabled: !w.connected }))
+  } else if (w.mode === 'create') {
+    panel.appendChild(btn('Cancel', () => dispatch({ kind: 'action', name: 'watch-mode-list' })))
+    panel.appendChild(btn('Create group', () => dispatch({ kind: 'submit', form: 'watch-create' }), { disabled: !w.canCreate }))
+  } else {
+    for (const g of w.groups || []) {
+      panel.appendChild(btn(`${g.name} Join`, () => dispatch({
+        kind: 'action', name: g.hasPassword ? 'watch-unlock' : 'watch-join', id: g.id,
+      }), { disabled: !w.connected, 'data-a11y-key': 'watch-join:' + g.id }))
+      if (w.unlocking === g.id) {
+        panel.appendChild(btn('Join', () => dispatch({ kind: 'submit', form: 'watch-join-pw' }), { disabled: !w.canJoin }))
+      }
+    }
+    panel.appendChild(btn('New group', () => dispatch({ kind: 'action', name: 'watch-mode-create' }), { disabled: !w.connected }))
+  }
+  return panel
+}
+
+function createPlayerMirror(dispatch) {
+  let latest = null
+  let lastDrawerOpen = false
+  const region = el('section', {
+    className: 'media-player',
+    role: 'region',
+    'aria-label': 'Media player',
+    'data-status': 'buffering',
+  })
+  const artHost = el('div', { className: 'media-player-art-host' })
+  const header = el('div', { className: 'media-player-header' })
+  const statusHost = el('div', { className: 'media-player-status-host' })
+  const timeEl = el('span', { className: 'media-player-time', text: '0:00' })
+  const sliderIndicator = el('div', { className: 'media-slider-indicator' })
+  const sliderThumb = el('div', { className: 'media-slider-thumb' })
+  const posInput = el('input', {
+    type: 'range',
+    min: '0',
+    max: '1',
+    step: '0.1',
+    value: '0',
+    'aria-label': 'Playback position',
+    'aria-valuenow': '0',
+  })
+  posInput.addEventListener('input', ev => {
+    dispatch({ kind: 'seek', seconds: Number(ev.target.value) })
+  })
+  posInput.addEventListener('keydown', ev => {
+    const p = latest?.player || {}
+    const pos = Number(p.position || 0)
+    const dur = Number(p.duration || 0)
+    let next = null
+    if (ev.key === 'Home') next = 0
+    else if (ev.key === 'End') next = dur
+    else if (ev.key === 'ArrowLeft') next = Math.max(0, pos - 10)
+    else if (ev.key === 'ArrowRight') next = Math.min(dur > 0 ? dur : pos + 10, pos + 10)
+    else if (ev.key === 'PageDown') next = Math.max(0, pos - 30)
+    else if (ev.key === 'PageUp') next = Math.min(dur > 0 ? dur : pos + 30, pos + 30)
+    if (next !== null) {
+      ev.preventDefault()
+      dispatch({ kind: 'seek', seconds: next })
+    }
+  })
+
+  const sliderCtrl = el('div', {
+    className: 'media-slider-control',
+    'data-control-label': 'Playback position',
+  }, [sliderIndicator, sliderThumb, posInput])
+
+  const volInput = el('input', {
+    type: 'range',
+    min: '0',
+    max: '100',
+    step: '1',
+    value: '100',
+    'aria-label': 'Volume',
+    'data-control-label': 'Volume',
+  })
+  const onVolChange = ev => dispatch({ kind: 'volume', volume: Number(ev.target.value) })
+  volInput.addEventListener('input', onVolChange)
+  volInput.addEventListener('change', onVolChange)
+  volInput.addEventListener('keydown', ev => {
+    const p = latest?.player || {}
+    const vol = p.muted ? 0 : Math.round(p.volume ?? 100)
+    let next = null
+    if (ev.key === 'Home') next = 0
+    else if (ev.key === 'End') next = 100
+    else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') next = Math.max(0, vol - 5)
+    else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') next = Math.min(100, vol + 5)
+    if (next !== null) {
+      ev.preventDefault()
+      dispatch({ kind: 'volume', volume: next })
+    }
+  })
+
+  const timeToggleBtn = btn('0:00', () => dispatch({ kind: 'action', name: 'player-toggle-time' }), { 'data-a11y-key': 'pl-time', 'aria-label': 'Show total duration' })
+  const endsAtEl = el('span', { className: 'media-player-ends-at' })
+  const timeline = el('div', { className: 'media-player-timeline' }, [
+    timeEl,
+    sliderCtrl,
+    timeToggleBtn,
+    endsAtEl,
+  ])
+  const transportHost = el('div', { className: 'media-player-transport' })
+  const rightHost = el('div', { className: 'media-player-right' })
+  const consoleEl = el('div', { className: 'media-player-console' }, [
+    timeline,
+    transportHost,
+    volInput,
+    rightHost,
+  ])
+  const panelsHost = el('div', { className: 'media-player-panels' })
+  region.append(artHost, header, statusHost, consoleEl, panelsHost)
+
+  let lastHeaderKey = ''
+  let lastStatusKey = ''
+  let lastTransportKey = ''
+  let lastRightKey = ''
+  let lastPanelsKey = ''
+
+  function update(s) {
+    latest = s
+    const p = s.player || {}
+    const status = p.error ? 'error' : p.blocked ? 'blocked' : !p.ready ? 'loading' : p.buffering ? 'buffering' : 'ready'
+    const inactive = status === 'loading' || status === 'error'
+    const visible = !!(inactive || p.controlsVisible || p.paused || p.settingsOpen || p.drawerOpen || p.error || p.blocked)
+    region.className = `media-player${visible ? ' controls-visible' : ''}`
+    region.setAttribute('data-status', status)
+    header.inert = !visible
+    consoleEl.inert = !visible
+
+    if (!p.ready && !p.blocked && p.posterUrl) {
+      if (!artHost.firstChild || artHost.firstChild.getAttribute('src') !== p.posterUrl) {
+        artHost.replaceChildren(el('img', { className: 'media-player-artwork', src: p.posterUrl, alt: '' }))
+      }
+    } else if (artHost.firstChild) {
+      artHost.replaceChildren()
+    }
+
+    const wgActive = s.watch?.active
+    const wgLen = (wgActive?.members || []).length
+    const headerKey = `${!!p.headerPending}|${p.title}|${p.subtitle}|${!!s.capabilities?.watchGroups}|${wgActive?.name || ''}|${wgLen}|${!!p.hasEpisodes}`
+    if (headerKey !== lastHeaderKey) {
+      lastHeaderKey = headerKey
+      header.replaceChildren(...[
+        btn('Back', () => dispatch({ kind: 'action', name: 'player-back' }), { 'data-a11y-key': 'pl-back', 'aria-label': 'Back' }),
+        !p.headerPending ? el('div', { className: 'media-player-title' }, [
+          el('h1', { text: p.title || '' }),
+          p.subtitle ? el('p', { text: p.subtitle }) : null,
+        ]) : null,
+        s.capabilities?.watchGroups ? btn(
+          wgActive ? `${wgActive.name}, ${wgLen} people` : 'Watch together',
+          () => dispatch({ kind: 'menu', name: 'groups' }),
+          { 'data-a11y-key': 'pl-wg', className: `watch-group-trigger${wgActive ? ' is-active' : ''}` },
+        ) : null,
+        !p.headerPending && p.hasEpisodes ? btn('Episodes', () => dispatch({ kind: 'action', name: 'player-drawer' }), { 'aria-label': 'Episodes', 'data-a11y-key': 'pl-episodes' }) : null,
+      ].filter(Boolean))
+    }
+
+    const statusKey = status + (p.error || '')
+    if (statusKey !== lastStatusKey) {
+      lastStatusKey = statusKey
+      statusHost.replaceChildren()
+      if (p.error) {
+        statusHost.appendChild(el('div', { role: 'alert' }, [
+          el('h2', { text: 'Playback failed' }),
+          el('p', { text: p.error }),
+          btn('Try again', () => dispatch({ kind: 'action', name: 'player-retry' })),
+        ]))
+      } else if (status === 'loading') {
+        statusHost.appendChild(el('span', { role: 'status', text: 'Starting playback…' }))
+      } else if (p.blocked) {
+        statusHost.appendChild(btn('Play', () => dispatch({ kind: 'action', name: 'player-play-pause' })))
+      }
+    }
+
+    const dur = Number(p.duration || 0)
+    const pos = inactive ? 0 : Number(p.position || 0)
+    posInput.disabled = inactive || dur <= 0
+    volInput.disabled = inactive
+    timeToggleBtn.disabled = dur <= 0
+    timeEl.textContent = fmtClock(pos)
+    const maxStr = String(Math.max(dur, 1))
+    if (posInput.max !== maxStr) posInput.max = maxStr
+    posInput.value = String(pos)
+    const nowStr = String(Math.round(pos))
+    if (posInput.getAttribute('aria-valuenow') !== nowStr) posInput.setAttribute('aria-valuenow', nowStr)
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0
+    sliderIndicator.style.width = `${pct}%`
+    sliderThumb.style.left = `${pct}%`
+    const timeBtnLabel = p.showRemaining ? 'Show total duration' : 'Show remaining time'
+    timeToggleBtn.setAttribute('aria-label', timeBtnLabel)
+    timeToggleBtn.textContent = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
+    endsAtEl.textContent = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
+
+    const volVal = String(p.muted ? 0 : Math.round(p.volume ?? 100))
+    if (volInput.value !== volVal) volInput.value = volVal
+
+    const chs = p.chapters || []
+    const hasChapters = chs.length > 1
+    const hasNextCh = hasChapters && chs.some(c => Number(c.startSeconds || 0) > pos + 1.0)
+    const hasPrevCh = hasChapters && (pos > 3.0 || chs.some(c => Number(c.startSeconds || 0) < pos - 3.0))
+    const paused = inactive || p.paused
+    const transportKey = `${inactive}|${!!paused}|${!!p.headerPending}|${hasChapters}|${hasNextCh}|${hasPrevCh}|${p.prevEpisode?.id || ''}|${p.nextEpisode?.id || ''}|${!!p.muted}`
+    if (transportKey !== lastTransportKey) {
+      lastTransportKey = transportKey
+      transportHost.replaceChildren(...[
+        btn('Previous', () => dispatch({ kind: 'action', name: 'player-prev', id: p.prevEpisode?.id || '' }), { disabled: inactive, 'data-a11y-key': 'pl-prev_ep', 'aria-label': 'Previous' }),
+        hasChapters ? btn('Previous chapter', () => dispatch({ kind: 'action', name: 'player-prev-chapter' }), { 'data-a11y-key': 'pl-prev_ch', 'aria-label': 'Previous chapter', disabled: inactive || !hasPrevCh }) : null,
+        btn(paused ? 'Resume playback' : 'Pause playback', () => dispatch({ kind: 'action', name: 'player-play-pause' }), {
+          disabled: inactive, 'data-a11y-key': 'pl-play_pause', 'aria-label': paused ? 'Resume playback' : 'Pause playback',
+        }),
+        hasChapters ? btn('Next chapter', () => dispatch({ kind: 'action', name: 'player-next-chapter' }), { 'data-a11y-key': 'pl-next_ch', 'aria-label': 'Next chapter', disabled: inactive || !hasNextCh }) : null,
+        !p.headerPending && p.nextEpisode?.id ? btn('Next episode', () => dispatch({ kind: 'action', name: 'player-episode', id: p.nextEpisode.id }), { disabled: inactive, 'data-a11y-key': 'pl-next_ep', 'aria-label': 'Next episode' }) : null,
+        btn(p.muted ? 'Unmute' : 'Mute', () => dispatch({ kind: 'action', name: 'player-mute' }), { disabled: inactive, 'data-a11y-key': 'pl-mute', 'aria-label': p.muted ? 'Unmute' : 'Mute' }),
+      ].filter(Boolean))
+    }
+
+    const rightKey = `${!!p.settingsOpen}|${!!p.fullscreen}`
+    if (rightKey !== lastRightKey) {
+      lastRightKey = rightKey
+      rightHost.replaceChildren(
+        btn('Playback settings', () => dispatch({ kind: 'action', name: 'player-settings' }), {
+          'data-a11y-key': 'pl-cfg', 'aria-label': 'Playback settings',
+          'aria-expanded': String(!!p.settingsOpen),
+        }),
+        btn(p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen', () => dispatch({ kind: 'action', name: 'player-fullscreen' }), {
+          'data-a11y-key': 'pl-fs', 'aria-label': p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen',
+        }),
+      )
+    }
+
+    const panelsKey = JSON.stringify({
+      so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
+      co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning,
+      aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
+      io: p.infoOpen, inf: p.info, cv: p.converted, sid: p.sessionId, cp: s.copiedInfo,
+      sections: p.infoSections, choices: p.qualityChoices,
+      w: (p.infoOpen || s.menu === 'groups') ? s.watch : null,
+      dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
+      drawerError: p.drawerError, drawerLoading: p.drawerLoading,
+      eps: p.drawerOpen ? p.episodes : null, pid: p.id, paused: p.paused,
+    })
+    if (panelsKey !== lastPanelsKey) {
+      lastPanelsKey = panelsKey
+      panelsHost.replaceChildren()
+      const wgPanel = renderWatchPanel(s, dispatch)
+      if (wgPanel) panelsHost.appendChild(wgPanel)
+
+      if (p.settingsOpen) {
+        const panel = el('div', { className: 'media-player-settings-panel' })
+        if (p.qualityMenuOpen) {
+          panel.appendChild(btn('Back to settings', () => dispatch({ kind: 'action', name: 'player-quality-close' }), { 'aria-label': 'Back to settings', 'data-a11y-key': 'player-quality-close' }))
+          const menu = el('div', { role: 'menu', 'aria-label': 'Quality' })
+          for (const { id, label, detail, mayBuffer } of p.qualityChoices) {
+            const lbl = [label, detail, mayBuffer && 'May buffer'].filter(Boolean).join(' · ')
+            menu.appendChild(btn(lbl, () => dispatch({ kind: 'action', name: 'player-quality', id }), {
+              role: 'menuitemradio',
+              'data-a11y-key': `quality:${id}`,
+              'aria-checked': String((p.quality || 'original') === id),
+            }))
+          }
+          panel.appendChild(menu)
+        } else {
+          if (p.qualityChoices.length) panel.appendChild(el('button', {
+            type: 'button',
+            className: 'media-player-quality-row',
+            'data-a11y-key': 'pl-quality',
+            onClick: () => dispatch({ kind: 'action', name: 'player-quality-open' }),
+          }, [
+            el('span', { text: 'Quality' }),
+            el('span', { className: 'media-player-quality-value', text: p.qualityLabel }),
+          ]))
+          if (p.trackWarning) {
+            panel.appendChild(el('div', { role: 'alert', text: p.trackWarning }))
+          }
+          const streams = p.streams || []
+          const audioStreams = p.audioSwitchable ? streams.filter(x => x.kind === 'audio') : []
+          const subStreams = streams.filter(x => x.kind === 'subtitle')
+          if (audioStreams.length) {
+            const curAud = audioStreams.find(x => x.id === p.audioId) || audioStreams[0]
+            panel.appendChild(btn(fmtStreamLabel(curAud), () => dispatch({ kind: 'menu', name: 'choice', id: 'pl_audio' }), { role: 'combobox', 'data-a11y-key': 'sel:pl_audio', 'aria-label': 'Audio track', 'aria-expanded': String(s.choiceOpen === 'pl_audio') }))
+            if (s.choiceOpen === 'pl_audio') {
+              const lb = el('div', { role: 'listbox' }, audioStreams.map(as => btn(fmtStreamLabel(as), () => dispatch({ kind: 'choice', name: 'pl_audio', value: as.id }), { 'data-a11y-key': `opt:pl_audio:${as.id}`, role: 'option' })))
+              panel.appendChild(lb)
+            }
+          }
+          if (subStreams.length && s.capabilities?.textSubtitles) {
+            const curSub = subStreams.find(x => x.id === p.subtitleId)
+            const curSubLbl = curSub ? fmtStreamLabel(curSub) : 'Off'
+            panel.appendChild(btn(curSubLbl, () => dispatch({ kind: 'menu', name: 'choice', id: 'pl_sub' }), {
+              role: 'combobox', 'data-a11y-key': 'sel:pl_sub',
+              'aria-label': 'Subtitles',
+              'aria-busy': p.subtitleBusy ? 'true' : undefined,
+              'aria-expanded': String(s.choiceOpen === 'pl_sub'),
+            }))
+            if (s.choiceOpen === 'pl_sub') {
+              const opts = [{ id: '', label: 'Off' }, ...subStreams.map(ss => ({ id: ss.id, label: fmtStreamLabel(ss) }))]
+              panel.appendChild(el('div', { role: 'listbox' }, opts.map(o => btn(o.label, () => dispatch({ kind: 'choice', name: 'pl_sub', value: o.id }), { 'data-a11y-key': `opt:pl_sub:${o.id}`, role: 'option' }))))
+            }
+          }
+          if (!audioStreams.length && !subStreams.length && !p.trackWarning) {
+            panel.appendChild(el('p', { text: 'This file has no alternate audio or subtitle tracks.' }))
+          }
+          if (!audioStreams.length && s.capabilities?.trackMemory && !s.offline) {
+            panel.appendChild(btn('Audio: Use my settings', () => dispatch({ kind: 'action', name: 'player-reset-audio' }), { 'data-a11y-key': 'player-reset-audio' }))
+          }
+          if (p.trackMemoryError) {
+            panel.appendChild(el('div', { role: 'alert', text: p.trackMemoryError }))
+            panel.appendChild(btn('Retry saving choice', () => dispatch({ kind: 'action', name: 'player-retry-track-save' })))
+          }
+          panel.appendChild(btn('Playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'data-a11y-key': 'pl-info' }))
+        }
+        panelsHost.appendChild(panel)
+      }
+
+      if (p.infoOpen) {
+        const sections = (p.infoSections || []).flatMap(section => [
+          el('h3', { text: section.title }),
+          el('dl', {}, section.rows.map(([k, v]) => el('div', {}, [el('dt', { text: k }), el('dd', { text: v })]))),
+        ])
+        panelsHost.appendChild(el('aside', { className: 'media-player-info', 'data-a11y-key': 'pl-info-panel', 'aria-label': 'Playback info' }, [
+          btn(s.copiedInfo ? 'Copied playback info' : 'Copy playback info', () => dispatch({ kind: 'action', name: 'player-copy-info' }), { 'data-a11y-key': 'pl-copy-info', 'aria-label': s.copiedInfo ? 'Copied playback info' : 'Copy playback info' }),
+          btn('Close playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'data-a11y-key': 'pl-close-info', 'aria-label': 'Close playback info' }),
+          ...sections,
+        ]))
+      }
+
+      if (p.drawerOpen) {
+        const seasons = p.seasons || []
+        const seasonOpts = seasons.map(se => [se.id, se.title || `Season ${se.indexNumber || ''}`])
+        const drawer = el('aside', { className: 'show-drawer', 'aria-label': 'Episodes' }, [
+          btn('Close', () => dispatch({ kind: 'action', name: 'player-drawer' }), { 'data-a11y-key': 'player-drawer' }),
+          seasonOpts.length ? makeSelect('Season', seasonOpts, p.drawerSeasonId || seasonOpts[0][0], s.choiceOpen === 'pl_season', 'pl_season', dispatch) : null,
+          p.drawerError ? el('div', { role: 'alert' }, [
+            el('span', { text: p.drawerError }),
+            btn('Try again', () => dispatch({ kind: 'action', name: 'player-retry-episodes' })),
+          ]) : p.drawerLoading ? el('div', { role: 'status', text: 'Loading episodes…' }) : null,
+          ...(p.episodes || []).map(ep => {
+            const isCur = ep.id === p.id
+            const epCode = fmtEpNum(ep)
+            return el('article', { 'aria-current': isCur ? 'true' : undefined }, [
+              el('button', {
+                type: 'button',
+                className: 'media-card-open',
+                'data-a11y-key': `episode:${ep.id}`,
+                onClick: () => dispatch({ kind: 'action', name: 'player-episode', id: ep.id }),
+              }, [
+                el('span', { text: ep.title || '' }),
+                epCode ? el('span', { text: epCode }) : null,
+              ]),
+              btn(`Play ${ep.title || ''}`, () => dispatch({ kind: 'action', name: 'player-episode', id: ep.id }), { 'data-a11y-key': `play:${ep.id}`, 'aria-label': `Play ${ep.title || ''}` }),
+            ])
+          }),
+        ])
+        panelsHost.appendChild(drawer)
+      }
+    }
+
+    if (p.drawerOpen && (!lastDrawerOpen || !panelsHost.contains(document.activeElement))) {
+      const curBtn = panelsHost.querySelector('[aria-current="true"] .media-card-open')
+      if (curBtn) {
+        curBtn.scrollIntoView({ block: 'nearest' })
+        if (!lastDrawerOpen || document.activeElement?.tagName === 'BODY' || document.activeElement?.getAttribute?.('aria-label') === 'Episodes') {
+          curBtn.focus({ preventScroll: true })
+        }
+      }
+    } else if (!p.drawerOpen && lastDrawerOpen) {
+      const epBtn = header.querySelector('[data-a11y-key="pl-episodes"]')
+      if (epBtn) epBtn.focus({ preventScroll: true })
+    }
+    lastDrawerOpen = !!p.drawerOpen
+  }
+
+  return { region, update }
+}
+
+function groupJobEntries(raw) {
+  if (!Array.isArray(raw)) {
+    const runs = Array.isArray(raw?.runs) ? raw.runs : []
+    return runs.map(r => ({
+      runId: r.runId || r.id || '',
+      libraryName: r.libraryName || '',
+      mode: r.mode || 'scan',
+      status: r.status || 'succeeded',
+      jobs: Array.isArray(r.jobs) ? r.jobs : [],
+    }))
+  }
+  const byRun = new Map()
+  for (const j of raw) {
+    const rid = j.runId || j.id || ''
+    if (!rid) continue
+    let g = byRun.get(rid)
+    if (!g) {
+      g = { runId: rid, libraryName: j.libraryName || '', mode: j.mode || 'scan', status: 'succeeded', jobs: [] }
+      byRun.set(rid, g)
+    }
+    g.jobs.push(j)
+    if (j.status === 'failed') g.status = 'failed'
+    else if ((j.status === 'running' || j.status === 'queued') && g.status !== 'failed') g.status = 'running'
+  }
+  return Array.from(byRun.values())
+}
+
+function libraryLinks(libraries, dispatch) {
+  return (libraries || []).map(l => link(l.name, `/library/${l.id}`, dispatch))
+}
+
+function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
+  const isMobile = vpWidth < 768
+  const showNav = !isMobile || !!s.navOpen
+  const shell = el('div', { className: 'app-shell', 'data-navigation': String(isMobile && !!s.navOpen) })
+
+  if (isMobile) {
+    shell.appendChild(btn('Open navigation', () => {
+      focusAfter('close-nav')
+      dispatch({ kind: 'mobileNav', open: true })
+    }, { 'aria-label': 'Open navigation', 'data-a11y-key': 'open-nav' }))
+  }
+
+  if (showNav) {
+    const navChildren = [
+      isMobile ? btn('Close navigation', () => {
+        focusAfter('open-nav')
+        dispatch({ kind: 'mobileNav', open: false })
+      }, { 'aria-label': 'Close navigation', 'data-a11y-key': 'close-nav' }) : null,
+      link('Home', '/', dispatch, { onClick: ev => { ev.preventDefault(); dispatch({ kind: 'mobileNav', open: false }); dispatch({ kind: 'nav', path: '/' }) } }),
+      link('Search ⌘K', '/search', dispatch, { onClick: ev => { ev.preventDefault(); dispatch({ kind: 'mobileNav', open: false }); dispatch({ kind: 'nav', path: '/search' }) } }),
+      el('div', { 'data-library-links': '' }, libraryLinks(s.libraries, dispatch)),
+    ]
+    if (s.admin) {
+      if (s.capabilities?.serverHealth) navChildren.push(link('Server health', '/admin/health', dispatch))
+      navChildren.push(
+        link('Libraries', '/admin', dispatch),
+        link('Users', '/admin/users', dispatch),
+        link('Job log', '/admin/jobs', dispatch),
+      )
+    }
+    shell.appendChild(el('nav', { 'aria-label': 'Primary' }, navChildren))
+  }
+
+  if (s.capabilities?.watchGroups) {
+    const wgLabel = s.watch?.active ? `${s.watch.active.name}, ${(s.watch.active.members || []).length} people` : 'Watch together'
+    shell.appendChild(btn(wgLabel, () => dispatch({ kind: 'menu', name: 'groups' }), {
+      'data-a11y-key': 'groups', className: `watch-group-trigger${s.watch?.active ? ' is-active' : ''}`,
+    }))
+    const wgPanel = renderWatchPanel(s, dispatch)
+    if (wgPanel) shell.appendChild(wgPanel)
+  }
+
+  shell.appendChild(btn(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { 'data-a11y-key': 'account', className: 'account-trigger' }))
+  if (s.menu === 'account') {
+    shell.appendChild(el('div', { role: 'menu' }, [
+      btn('Settings', () => dispatch({ kind: 'action', name: 'open-settings' }), { 'data-a11y-key': 'open-settings', role: 'menuitem' }),
+      btn(`Sign out of ${s.serverName}…`, () => dispatch({ kind: 'action', name: 'sign-out' }), { 'data-a11y-key': 'sign-out', role: 'menuitem' }),
+    ]))
+  }
+
+  const page = el('main', { className: 'page' })
+  if (s.path === '/') {
+    page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Home' })]))
+    const hasHomeData = !!(s.home && ((s.home.continueWatching || []).length || (s.home.nextUp || []).length || (s.home.latest || []).length))
+    if (s.homeError && !hasHomeData) {
+      page.appendChild(el('div', { role: 'alert', text: 'Couldn’t load Home' }))
+      page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }), { disabled: !!s.homeBusy }))
+    } else if (s.homeError) {
+      page.appendChild(el('div', { role: 'status' }, [
+        el('span', { text: 'Couldn’t refresh Home' }),
+        btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }), { disabled: !!s.homeBusy }),
+      ]))
+    }
+    if ((s.libraries || []).length === 0 && !s.librariesError) {
+      page.appendChild(el('h2', { text: 'No libraries yet' }))
+    }
+    const shelf = (key, title) => {
+      page.appendChild(el('h2', { text: title }))
+      for (const [direction, name] of [['back', 'shelf-prev'], ['forward', 'shelf-next']]) {
+        const button = btn(`Scroll ${title} ${direction}`, () => {
+          dispatch({ kind: 'action', name, id: key + ':' + button.dataset.offset })
+        }, { 'data-page-control': `page:${name}:${key}`, hidden: true })
+        page.appendChild(button)
+      }
+    }
+    const hidden = new Set(s.hiddenCw || [])
+    const cw = (s.home?.continueWatching || []).filter(i => !hidden.has(i.id))
+    if (cw.length) {
+      shelf('cw', 'Continue watching')
+      for (const it of cw) page.appendChild(renderMediaCard(it, dispatch, { allowHide: true, remaining: fmtRemaining(it), focusAfter }))
+    }
+    if (s.home?.nextUp?.length) shelf('next', 'Watch Next')
+    for (const it of (s.home?.nextUp || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
+    if (s.home?.continueListening?.length) shelf('listen', 'Continue listening')
+    for (const it of (s.home?.continueListening || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
+    if (s.libraries?.length) shelf('my_media', 'My Media')
+    for (const grp of (s.home?.latest || [])) {
+      if (!grp.items?.length) continue
+      shelf('latest_' + grp.libraryId, 'Latest ' + grp.libraryName)
+      for (const it of grp.items) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
+    }
+  } else if (s.path === '/search' || s.section === 'library') {
+    const items = s.listing?.items || []
+    const lib = (s.libraries || []).find(l => l.id === s.library)
+    const isSearch = s.path === '/search'
+    page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: isSearch ? 'Search' : (lib?.name || 'Library') })]))
+    if (isSearch && s.search) {
+      page.appendChild(btn('Clear search', () => dispatch({ kind: 'action', name: 'clear-search' }), { 'aria-label': 'Clear search' }))
+      if (items.length) {
+        page.appendChild(el('p', { className: 'results-summary', text: `${items.length}${s.listing?.nextCursor ? '+' : ''} ${items.length === 1 && !s.listing?.nextCursor ? 'result' : 'results'}` }))
+      }
+    }
+    const br = s.browse || {}
+    const isMusic = lib?.kind === 'music'
+    const activeFilters = (br.sort && br.sort !== 'title') || br.dir === 'desc' || (br.genre && br.genre !== 'all') || (br.avail && br.avail !== 'all') || !!br.unwatched
+    if (s.section === 'library' && s.capabilities?.libraryBrowsing) {
+      const sortOpts = isMusic ? [['title', 'Title'], ['added', 'Date added']] : [['title', 'Title'], ['added', 'Date added'], ['year', 'Release year'], ['rating', 'Rating']]
+      page.appendChild(makeSelect('Sort by', sortOpts, br.sort || 'title', s.choiceOpen === 'browse_sort', 'browse_sort', dispatch, false, focusAfter))
+      const descending = br.dir === 'desc'
+      page.appendChild(btn(descending ? 'Sort ascending' : 'Sort descending', () => {
+        focusAfter('browse_dir')
+        dispatch({ kind: 'choice', name: 'browse_dir', value: descending ? 'asc' : 'desc' })
+      }, { 'data-a11y-key': 'browse_dir' }))
+      const rawGenres = s.listing?.genres || []
+      if (!isMusic && rawGenres.length) {
+        const gOpts = [['all', 'All genres'], ...rawGenres.map(g => [g, g])]
+        page.appendChild(makeSelect('Genre', gOpts, br.genre || 'all', s.choiceOpen === 'browse_genre', 'browse_genre', dispatch, false, focusAfter))
+      }
+      page.appendChild(makeSelect('Availability', [['all', 'Any availability'], ['available', 'Available'], ['unavailable', 'Unavailable']], br.avail || 'all', s.choiceOpen === 'browse_avail', 'browse_avail', dispatch, false, focusAfter))
+      if (!isMusic) {
+        page.appendChild(el('input', {
+          type: 'checkbox',
+          checked: br.unwatched ? true : false,
+          'aria-label': 'Unwatched',
+          'data-a11y-key': 'browse_unwatched',
+          onChange: () => {
+            focusAfter('browse_unwatched')
+            dispatch({ kind: 'toggle', name: 'browse_unwatched' })
+          },
+        }))
+      }
+      page.appendChild(btn('Reset', () => dispatch({ kind: 'action', name: 'reset-browse' }), { disabled: !activeFilters }))
+    }
+
+    if (!isSearch && s.librariesError && (s.libraries || []).length === 0) {
+      page.appendChild(el('p', { text: 'Couldn’t load your libraries' }))
+      page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-browse' })))
+    } else if (s.listingError && items.length === 0) {
+      page.appendChild(el('p', { text: isSearch ? 'Couldn’t search your catalog' : 'Couldn’t load this library' }))
+      page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-browse' })))
+    } else if (items.length === 0 && !s.listingBusy && !isSearch && activeFilters) {
+      page.appendChild(el('p', { text: 'No matching titles' }))
+      page.appendChild(btn('Clear filters', () => dispatch({ kind: 'action', name: 'clear-filters' })))
+    } else {
+      const grid = el('div', { className: 'media-grid' }, items.map(it => {
+        let sub = ''
+        if (!isSearch && br.sort === 'rating') {
+          const score = Number(it.communityRating ?? it.rating ?? 0)
+          const rTxt = score > 0 ? `★ ${score.toFixed(1)}` : 'Unrated'
+          sub = it.year ? `${it.year} · ${rTxt}` : rTxt
+        }
+        return renderMediaCard(it, dispatch, { subtitle: sub, focusAfter })
+      }))
+      page.appendChild(grid)
+      if (s.listing?.nextCursor) {
+        const footer = el('div', { className: 'load-more-footer' })
+        if (br.moreError) {
+          footer.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'load-more', id: s.listing.nextCursor }), { disabled: !!s.moreBusy }))
+        } else {
+          footer.appendChild(el('div', { className: 'load-more-sentinel', 'data-cursor': s.listing.nextCursor }, [
+            btn('Load more', () => dispatch({ kind: 'action', name: 'load-more', id: s.listing.nextCursor }), { disabled: !!s.moreBusy }),
+          ]))
+        }
+        page.appendChild(footer)
+      }
+    }
+  } else if (['item', 'show', 'season', 'episode'].includes(s.section)) {
+    const it = s.item || {}
+    if (!it.id && s.itemBusy) {
+      page.appendChild(el('div', { role: 'status', 'aria-label': 'Loading', text: 'Loading' }))
+    } else if (!it.id) {
+      page.appendChild(el('p', { text: 'Couldn’t load this title' }))
+      if (s.itemError) page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'refresh-item', id: s.library })))
+    } else {
+      const hdrChildren = [el('h1', { text: it.title || '' })]
+      if (it.kind === 'season' && it.parentId && it.seriesTitle) {
+        hdrChildren.unshift(link(it.seriesTitle, `/show/${it.parentId}`, dispatch))
+      }
+      page.appendChild(el('div', { className: 'page-header' }, hdrChildren))
+      const srcs = Array.isArray(it.sources) ? it.sources : []
+      const isAvail = it.availability !== 'unavailable' && (srcs.length === 0 || srcs.some(x => x.available))
+      const ch = s.children?.items || []
+      let playLabel = 'Play'
+      let playAction = () => dispatch({ kind: 'action', name: 'play-item', id: it.id })
+      if (it.kind === 'episode') {
+        const pos = Number(it.resumePositionSeconds ?? it.watchState?.positionSeconds ?? 0)
+        const sn = Number(it.seasonNumber || 0)
+        const en = Number(it.indexNumber || it.episodeNumber || 0)
+        if (pos > 0 && !isItemWatched(it) && sn > 0 && en > 0) playLabel = `Resume S${sn} E${en}`
+      } else if (it.kind === 'show') {
+        const nu = s.nextUp?.item || (s.nextUp?.id ? s.nextUp : null)
+        if (nu?.id) {
+          const pos = Number(nu.resumePositionSeconds ?? nu.watchState?.positionSeconds ?? 0)
+          const sn = Number(nu.seasonNumber || 0)
+          const en = Number(nu.indexNumber || nu.episodeNumber || 0)
+          if (pos > 0 && !isItemWatched(nu) && sn > 0 && en > 0) playLabel = `Resume S${sn} E${en}`
+          playAction = () => dispatch({ kind: 'action', name: 'play-card', id: nu.id })
+        }
+      } else if (it.kind === 'season' && ch.length > 0) {
+        const resumable = ch.find(e => Number(e.resumePositionSeconds ?? e.watchState?.positionSeconds ?? 0) > 0 && !isItemWatched(e))
+        const target = resumable || ch.find(e => !isItemWatched(e)) || ch[0]
+        if (resumable) {
+          const sn = Number(resumable.seasonNumber || it.indexNumber || 0)
+          const en = Number(resumable.indexNumber || resumable.episodeNumber || 0)
+          if (sn > 0 && en > 0) playLabel = `Resume S${sn} E${en}`
+        }
+        if (target?.id) playAction = () => dispatch({ kind: 'action', name: 'play-card', id: target.id })
+      }
+      const actions = el('div', { className: 'details-actions' }, [
+        isAvail
+          ? btn(playLabel, playAction, { 'data-a11y-key': 'detail-play' })
+          : btn('Check again', () => dispatch({ kind: 'action', name: 'refresh-item', id: it.id }), { 'data-a11y-key': 'detail-play' }),
+        (s.admin && (it.kind === 'movie' || it.kind === 'show')) || it.watchState?.hiddenFromContinueWatching
+          ? popupButton(`More options for ${it.title}`, () => dispatch({ kind: 'menu', name: 'item-more', id: it.id }), {
+              'aria-label': `More options for ${it.title}`,
+              'data-a11y-key': `item-more-${it.id}`,
+              'aria-haspopup': 'menu', 'aria-expanded': String(s.menu === 'item-more' && s.menuId === it.id),
+            })
+          : null,
+      ])
+      page.appendChild(actions)
+      if (s.menu === 'item-more' && s.menuId === it.id) {
+        page.appendChild(el('div', { role: 'menu' }, [
+          s.admin && (it.kind === 'movie' || it.kind === 'show')
+            ? btn(it.kind === 'show' ? 'Show settings' : 'Movie settings', () => dispatch({ kind: 'action', name: 'open-match', id: it.id }), {
+                role: 'menuitem',
+                'data-a11y-key': `item-settings-${it.id}`,
+              })
+            : null,
+          it.watchState?.hiddenFromContinueWatching
+            ? btn('Restore to Continue watching', () => dispatch({ kind: 'action', name: 'undo-cw', id: it.id }), {
+                role: 'menuitem',
+                'data-a11y-key': `item-restore-${it.id}`,
+              })
+            : null,
+        ]))
+      }
+      if (ch.length) {
+        page.appendChild(el('div', { className: 'episode-grid' }, ch.map(c => renderMediaCard(c, dispatch, { focusAfter }))))
+      }
+      if (s.children?.nextCursor) {
+        if (s.browse?.moreError) {
+          page.appendChild(el('p', { text: s.browse.moreError }))
+          page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'load-more-children', id: `${it.id}:${s.children.nextCursor}` })))
+        } else {
+          page.appendChild(btn('Load more', () => dispatch({ kind: 'action', name: 'load-more-children', id: `${it.id}:${s.children.nextCursor}` })))
+        }
+      }
+    }
+  } else if (s.path === '/downloads') {
+    page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Downloads' })]))
+    page.appendChild(el('h2', { text: 'Downloads need the desktop app' }))
+  } else if (s.path === '/admin' || s.path.startsWith('/admin/')) {
+    if (!s.admin) {
+      page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Administration' })]))
+      page.appendChild(el('p', { text: 'Administrator access required' }))
+    } else if (s.path === '/admin/users') {
+      page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Users' })]))
+      page.appendChild(btn('Add user', () => dispatch({ kind: 'action', name: 'new-user' })))
+      const table = el('table', {}, [
+        el('tbody', {}, (s.adminUsers || []).map(u => {
+          const sc = u.libraryAccess?.scope || 'all'
+          const ids = u.libraryAccess?.libraryIds || []
+          const acc = sc === 'all' ? 'All libraries' : sc === 'selected' ? (ids.length === 0 ? 'None' : ids.length === 1 ? '1 library' : `${ids.length} libraries`) : 'Unknown access'
+          const unknown = acc === 'Unknown access'
+          return el('tr', {}, [
+            el('td', { text: `${u.displayName || u.username}` }),
+            el('td', { text: `@${u.username}` }),
+            el('td', { text: acc }),
+            el('td', { text: u.isActive ? 'Active' : 'Disabled' }),
+            el('td', {}, [pageAction('Edit', dispatch, 'edit-user', u.id, unknown)]),
+          ])
+        })),
+      ])
+      page.appendChild(table)
+    } else if (s.path === '/admin/health') {
+      page.appendChild(el('div', { className: 'page-header' }, [
+        el('h1', { text: 'Server health' }),
+        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' })),
+      ]))
+      page.appendChild(link('View job log', '/admin/jobs', dispatch))
+      const h = s.adminHealth || {}
+      const validHealth = Array.isArray(h.folders) && !s.healthError
+      if (!validHealth) {
+        if (s.healthError || Object.keys(h).length > 0) {
+          page.appendChild(el('div', { role: 'status', text: 'Server health unavailable' }))
+        }
+      } else {
+        const folders = h.folders || []
+        page.appendChild(el('section', { role: 'region', 'aria-label': 'Library folders' }, folders.map(f => {
+          const status = !f.enabled ? 'Disabled' : f.isAvailable ? 'Available' : fmtRootReason(f.unavailableReason)
+          return el('div', { className: 'folder-row' }, [
+            el('span', { text: f.library || f.libraryName || '' }),
+            el('span', { text: f.path || '' }),
+            el('span', { text: status }),
+          ])
+        })))
+        const sessions = h.playback || h.activePlayback || []
+        page.appendChild(el('section', { role: 'region', 'aria-label': 'Active playback' }, sessions.length
+          ? sessions.map(p => el('div', {}, [el('span', { text: `${p.title || ''} ${p.displayName || p.username || ''} ${p.state || ''}` })]))
+          : [el('p', { text: 'No active playback sessions.' })]))
+        const devices = h.devices || h.connectedDevices || []
+        page.appendChild(el('section', { role: 'region', 'aria-label': 'Connected devices' }, devices.length
+          ? devices.map(device => el('div', {}, [
+              el('strong', { text: device.device || device.deviceName }),
+              el('span', { text: [device.viewer || device.displayName || device.username, device.platform].filter(Boolean).join(' · ') }),
+              el('span', { text: 'Connected' }),
+            ]))
+          : [el('p', { text: 'No devices connected.' })]))
+      }
+    } else if (s.path === '/admin/jobs') {
+      page.appendChild(el('div', { className: 'page-header' }, [
+        el('h1', { text: 'Job log' }),
+        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-jobs' })),
+      ]))
+      if (s.jobsError) {
+        page.appendChild(el('p', { text: 'Couldn’t load the job log' }))
+      } else {
+        const runs = groupJobEntries(s.adminJobs)
+        const nAll = runs.length
+        const nAct = runs.filter(r => r.status === 'running' || r.status === 'queued').length
+        const nFail = runs.filter(r => r.status === 'failed').length
+        const tabs = [
+          ['all', `All ${nAll}`],
+          ['active', `Active ${nAct}`],
+          ['failed', `Failed ${nFail}`],
+        ]
+        const tablist = el('div', { role: 'tablist', 'aria-label': 'Filter jobs' })
+        tabs.forEach(([id, lbl], idx) => {
+          tablist.appendChild(btn(lbl, () => {
+            focusAfter(`jtab:${id}`)
+            dispatch({ kind: 'action', name: 'job-filter', id })
+          }, {
+            role: 'tab',
+            'aria-selected': String((s.jobFilter || 'all') === id),
+            'data-a11y-key': `jtab:${id}`,
+            onKeyDown: ev => {
+              let ni = -1
+              if (ev.key === 'ArrowRight') ni = (idx + 1) % tabs.length
+              else if (ev.key === 'ArrowLeft') ni = (idx + tabs.length - 1) % tabs.length
+              else if (ev.key === 'Home') ni = 0
+              else if (ev.key === 'End') ni = tabs.length - 1
+              if (ni >= 0) {
+                ev.preventDefault()
+                const nid = tabs[ni][0]
+                focusAfter(`jtab:${nid}`)
+                dispatch({ kind: 'action', name: 'job-filter', id: nid })
+              }
+            },
+          }))
+        })
+        page.appendChild(tablist)
+        const filtered = runs.filter(r => {
+          if (s.jobFilter === 'active') return r.status === 'running' || r.status === 'queued'
+          if (s.jobFilter === 'failed') return r.status === 'failed'
+          return true
+        })
+        const expanded = new Set(s.expandedRuns || [])
+        const table = el('div', { className: 'job-table' }, filtered.map(r => {
+          const isExp = expanded.has(r.runId)
+          const row = el('div', {}, [
+            el('button', {
+              type: 'button',
+              className: 'job-run-toggle',
+              onClick: () => dispatch({ kind: 'action', name: 'toggle-run', id: r.runId }),
+            }, [
+              el('span', { text: `${r.mode} ${r.libraryName}` }),
+              el('span', { text: `${r.jobs.length} ${r.jobs.length === 1 ? 'job' : 'jobs'}` }),
+            ]),
+          ])
+          if (isExp) {
+            row.appendChild(el('div', { className: 'job-detail' }, r.jobs.map(j => el('div', {}, [
+              el('span', { text: j.operation || j.kind || '' }),
+              el('span', { text: j.status || '' }),
+              j.errorMessage ? el('span', { text: j.errorMessage }) : null,
+            ]))))
+          }
+          return row
+        }))
+        page.appendChild(table)
+      }
+    } else {
+      page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Libraries' })]))
+      page.appendChild(btn('New library', () => dispatch({ kind: 'action', name: 'new-library' })))
+      const q = (s.libraryFilter || '').trim().toLowerCase()
+      const allLibs = (s.adminLibraries || []).filter(l => !q || (l.name || '').toLowerCase().includes(q))
+      const off = Number(s.libraryOffset || 0)
+      const pageLibs = allLibs.slice(off, off + 20)
+      if (allLibs.length > 20) {
+        page.appendChild(pageAction('Previous libraries', dispatch, 'libs-prev', '', off <= 0))
+        page.appendChild(pageAction('Next libraries', dispatch, 'libs-next', '', off + 20 >= allLibs.length))
+      }
+      for (const lib of pageLibs) {
+        const roots = s.libraryRoots?.[lib.id]
+        const rootErr = s.libraryRootsErr?.[lib.id]
+        const scan = (s.scans || []).find(sc => sc.libraryId === lib.id)
+        const cardChildren = [
+          el('h2', { text: lib.name }),
+          pageAction(scan?.status === 'running' ? 'Scanning…' : 'Scan', dispatch, 'scan-library', lib.id,
+            !lib.isEnabled || !roots?.length || scan?.status === 'running'),
+          popupButton('More options for ' + lib.name, () => dispatch({ kind: 'menu', name: 'lib-more', id: lib.id }), {
+            'data-page-control': 'page:lib-more:' + lib.id, 'aria-haspopup': 'menu', 'aria-expanded': String(s.menu === 'lib-more' && s.menuId === lib.id),
+          }),
+        ]
+        if (scan?.summary) cardChildren.push(el('div', { role: 'status', text: scan.summary }))
+        if (rootErr) {
+          cardChildren.push(el('div', { role: 'alert', text: rootErr }))
+          cardChildren.push(pageAction('Retry', dispatch, 'retry-roots', lib.id))
+        } else if (Array.isArray(roots)) {
+          if (roots.length === 0) {
+            cardChildren.push(pageAction('Choose folder…', dispatch, 'add-root', lib.id, !lib.isEnabled))
+          } else {
+            for (const rt of roots) {
+              const st = rt.isAvailable === false ? fmtRootReason(rt.unavailableReason) : ''
+              cardChildren.push(el('div', { className: 'folder-row' }, [
+                el('span', { text: rt.path || '' }),
+                st ? el('span', { text: st }) : null,
+                pageAction('Change ' + lib.name + ' folder', dispatch, 'replace-root', lib.id + ':' + rt.id),
+                pageAction('Remove ' + rt.path, dispatch, 'remove-root', lib.id + ':' + rt.id, roots.length <= 1),
+              ]))
+            }
+          }
+        }
+        if (roots?.length) cardChildren.push(pageAction('Add another folder', dispatch, 'add-root', lib.id, !lib.isEnabled))
+        page.appendChild(el('article', {}, cardChildren))
+      }
+    }
+  }
+
+  if (s.failedVisibilityId) {
+    page.appendChild(el('div', { role: 'alert' }, [
+      el('span', { text: 'Couldn’t hide from Continue watching.' }),
+      btn('Try again', () => {
+        focusAfter('undo-cw')
+        dispatch({ kind: 'action', name: 'hide-cw', id: s.failedVisibilityId })
+      }),
+    ]))
+  }
+  if (s.undoItemId) {
+    page.appendChild(el('div', { role: 'status' }, [
+      el('span', { text: 'Hidden from Continue watching.' }),
+      btn('Undo', () => dispatch({ kind: 'action', name: 'undo-cw', id: s.undoItemId }), { 'data-a11y-key': 'undo-cw' }),
+    ]))
+  }
+  if (s.stale) {
+    page.appendChild(el('div', { role: 'status' }, [
+      el('span', { text: 'Lumen was updated. Reload to keep using it.' }),
+      btn('Reload', () => dispatch({ kind: 'reload' })),
+    ]))
+  }
+
+  shell.appendChild(page)
+  return shell
+}
+
+function pendingSettings(dlg, value, loadingLabel, retryAction, dispatch) {
+  if (value.loadError) {
+    dlg.appendChild(el('div', { role: 'alert', text: value.loadError }))
+    dlg.appendChild(btn('Retry', () => dispatch({ kind: 'action', name: retryAction })))
+  } else {
+    dlg.appendChild(el('div', { role: 'status', text: loadingLabel }))
+  }
+  return dlg
+}
+
+function renderDialogMirror(root, s, dispatch, focusAfter) {
+  if (!s.dialog) {
+    root.removeAttribute('role')
+    root.removeAttribute('aria-label')
+    root.removeAttribute('aria-modal')
+    return null
+  }
+  const titles = {
+    settings: 'Settings',
+    user: s.userEdit?.id ? 'Edit user' : 'Add user',
+    folder: s.libraryEdit?.mode === 'replace-root' ? 'Change ' + s.libraryEdit.name + ' folder'
+      : s.libraryEdit?.mode === 'add-root' ? 'Add a folder to ' + s.libraryEdit.name : 'New library',
+    'library-edit': s.libraryEdit?.id ? 'Edit library' : 'New library',
+    item: s.match?.kind === 'show' ? 'Show settings' : 'Movie settings',
+    logout: `Sign out of ${s.serverName}?`,
+    rename: 'Rename server',
+  }
+  // The host mounts the editable fields as siblings of the semantic actions.
+  root.setAttribute('role', 'dialog')
+  root.setAttribute('aria-label', titles[s.dialog] || 'Dialog')
+  root.setAttribute('aria-modal', 'true')
+  const dlg = el('div')
+  if (s.dialog === 'settings') {
+    dlg.appendChild(el('nav', { 'aria-label': 'Settings' }, [
+      btn('Playback', () => dispatch({ kind: 'category', name: 'Playback' })),
+      btn('About', () => dispatch({ kind: 'category', name: 'About' })),
+      s.admin ? btn('General', () => dispatch({ kind: 'category', name: 'General' })) : null,
+      s.admin && s.capabilities?.transcoding ? btn('Transcoding', () => dispatch({ kind: 'category', name: 'Transcoding' })) : null,
+    ]))
+    dlg.appendChild(el('h2', { text: s.category || 'Playback' }))
+    if (s.category === 'Playback') {
+      const p = s.preferences || {}
+      if (!s.capabilities?.trackMemory && !s.capabilities?.qualityMemory) {
+        dlg.appendChild(el('p', { text: 'This server does not support saved audio and subtitle settings.' }))
+        return dlg
+      }
+      if (!p.loaded) return pendingSettings(dlg, p, 'Loading audio and subtitle settings…', 'retry-prefs', dispatch)
+      const quals = p.qualityOptions
+      const rg = el('div', { role: 'radiogroup', 'aria-label': 'Quality' })
+      quals.forEach(([id, lbl], idx) => {
+        rg.appendChild(btn(lbl, () => dispatch({ kind: 'choice', name: 'pref_quality', value: id }), {
+          role: 'radio',
+          'aria-checked': String((p.quality || 'original') === id),
+          'data-a11y-key': `qradio:${id}`,
+          disabled: !!p.saving,
+          onKeyDown: ev => {
+            let ni = -1
+            if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') ni = (idx + 1) % quals.length
+            else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') ni = (idx + quals.length - 1) % quals.length
+            if (ni >= 0) {
+              ev.preventDefault()
+              const nid = quals[ni][0]
+              focusAfter(`qradio:${nid}`)
+              dispatch({ kind: 'choice', name: 'pref_quality', value: nid })
+            }
+          },
+        }))
+      })
+      if (quals.length) dlg.appendChild(rg)
+      dlg.appendChild(makeSelect('Preferred audio', p.audioOptions, p.audio || '', s.choiceOpen === 'pref_audio', 'pref_audio', dispatch, !!p.saving, focusAfter))
+      dlg.appendChild(makeSelect('Preferred subtitles', p.subtitleOptions, p.subtitle || '', s.choiceOpen === 'pref_subtitle', 'pref_subtitle', dispatch, !!p.saving, focusAfter))
+      if (p.saveError) dlg.appendChild(el('div', { role: 'alert', text: p.saveError }))
+      else if (p.saving) dlg.appendChild(el('div', { role: 'status', text: 'Saving changes…' }))
+      else if (p.savedNote) dlg.appendChild(el('div', { role: 'status', text: p.savedNote }))
+      dlg.appendChild(btn('Discard changes', () => dispatch({ kind: 'action', name: 'prefs-discard' }), { disabled: !p.dirty || !!p.saving }))
+      dlg.appendChild(btn(p.saveError ? 'Retry' : 'Save playback settings', () => dispatch({ kind: 'submit', form: 'preferences' }), {
+        'data-a11y-key': 'save:preferences',
+        disabled: (!p.dirty && !p.saveError) || !!p.saving,
+      }))
+    } else if (s.category === 'About') {
+      const addRow = (k, v) => el('div', { className: 'settings-row' }, [
+        el('span', { text: k }),
+        el('span', { className: 'settings-row-value', text: v }),
+      ])
+      dlg.appendChild(addRow('App', s.appVersion || ''))
+      dlg.appendChild(addRow('Server', s.serverVersion || 'Unknown'))
+    } else if (s.category === 'General') {
+      if (s.admin) dlg.appendChild(btn('Rename…', () => dispatch({ kind: 'action', name: 'open-rename' })))
+    } else if (s.category === 'Transcoding') {
+      const tc = s.transcoding || {}
+      if (!tc.loaded) return pendingSettings(dlg, tc, 'Loading transcoding settings…', 'retry-transcode', dispatch)
+      dlg.appendChild(btn('Enable transcoding', () => dispatch({ kind: 'toggle', name: 'tc_enabled' }), {
+        role: 'switch',
+        'aria-checked': String(!!tc.enabled),
+        disabled: !!tc.saving,
+      }))
+      dlg.appendChild(makeSelect('Video encoder', tc.encoderOptions, tc.encoder || 'cpu', s.choiceOpen === 'tc_encoder', 'tc_encoder', dispatch, !!tc.saving, focusAfter))
+      dlg.appendChild(btn('Allow software video encoding', () => dispatch({ kind: 'toggle', name: 'tc_sw' }), {
+        role: 'switch',
+        'aria-checked': String(!!tc.softwareVideo),
+        disabled: !!tc.saving,
+      }))
+      if (tc.saveError) dlg.appendChild(el('div', { role: 'alert', text: tc.saveError }))
+      else if (tc.saving) dlg.appendChild(el('div', { role: 'status', text: 'Saving changes…' }))
+      else if (tc.savedNote) dlg.appendChild(el('div', { role: 'status', text: tc.savedNote }))
+      dlg.appendChild(btn('Discard changes', () => dispatch({ kind: 'action', name: 'tc-discard' }), { disabled: !tc.dirty || !!tc.saving }))
+      dlg.appendChild(btn(tc.saveError ? 'Retry' : 'Save transcoding settings', () => dispatch({ kind: 'submit', form: 'transcoding' }), {
+        'data-a11y-key': 'save:transcoding',
+        disabled: (!tc.dirty && !tc.saveError) || !!tc.saving,
+      }))
+    }
+  } else if (s.dialog === 'user') {
+    const ue = s.userEdit || {}
+    const isNew = !ue.id
+    if (s.formError) dlg.appendChild(el('div', { role: 'alert', text: s.formError }))
+    dlg.appendChild(makeSelect('Role', [['user', 'User'], ['admin', 'Administrator']], ue.role || 'user', s.choiceOpen === 'user_role', 'user_role', dispatch, false, focusAfter))
+    if (ue.role !== 'admin') {
+      dlg.appendChild(makeSelect('Library access', [['all', 'All libraries'], ['selected', 'Selected libraries']], ue.scope || 'all', s.choiceOpen === 'user_scope', 'user_scope', dispatch, false, focusAfter))
+      if (ue.scope === 'selected') {
+        const libs = s.adminLibraries || []
+        if (s.adminLibrariesError) {
+          dlg.appendChild(el('div', { role: 'alert', text: s.adminLibrariesError }))
+          dlg.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-admin-libs' })))
+        } else if (s.adminLibrariesLoading && libs.length === 0) {
+          dlg.appendChild(el('p', { text: 'Loading libraries…' }))
+        } else if (!libs.length) {
+          dlg.appendChild(el('p', { text: 'This server has no libraries yet.' }))
+        } else {
+          for (const l of libs) {
+            dlg.appendChild(el('input', {
+              type: 'checkbox',
+              'aria-label': l.name,
+              checked: (ue.libraryIds || []).includes(l.id) ? true : false,
+              onChange: () => dispatch({ kind: 'action', name: 'toggle-user-lib', id: l.id }),
+            }))
+          }
+        }
+      }
+      if (s.capabilities?.downloads) {
+        dlg.appendChild(btn('Can download', () => dispatch({ kind: 'toggle', name: 'user_can_dl' }), {
+          role: 'switch', 'aria-checked': String(!!ue.canDownload),
+        }))
+      }
+    }
+    if (!isNew) {
+      dlg.appendChild(btn('Can sign in', () => dispatch({ kind: 'toggle', name: 'user_active' }), {
+        role: 'switch', 'aria-checked': String(!!ue.isActive),
+      }))
+    }
+    dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
+    dlg.appendChild(btn(isNew ? 'Add user' : 'Save changes', () => dispatch({ kind: 'submit', form: 'user' }), { disabled: !ue.canSave }))
+  } else if (s.dialog === 'folder') {
+    const le = s.libraryEdit || {}
+    if (s.formError) dlg.appendChild(el('div', { role: 'alert', text: s.formError }))
+    if (s.capabilities?.libraryFolders) {
+      const directory = le.dir || {}
+      const browse = id => dispatch({ kind: 'action', name: 'browse-dir', id })
+      const trail = el('nav', { 'aria-label': 'Folder path' })
+      trail.appendChild(btn('Up one folder', () => browse(directory.parent), { disabled: !directory.parent, 'data-a11y-key': 'browse-dir' }))
+      const crumbs = directory.trail || []
+      const home = crumbs.findIndex(c => c.path === directory.home)
+      for (let i = Math.max(0, home); i < crumbs.length; i++) {
+        const c = crumbs[i]
+        trail.appendChild(btn(i === home ? '~' : c.name, () => browse(c.path), {
+          'data-a11y-key': 'crumb:' + i, 'aria-current': le.folderPath === c.path ? 'location' : null,
+        }))
+      }
+      dlg.appendChild(trail)
+      if (le.dirError) {
+        dlg.appendChild(el('div', { role: 'alert', text: le.dirError }))
+        dlg.appendChild(btn('Go to home folder', () => browse('')))
+      }
+      for (const [i, dir] of (le.dirError ? [] : directory.directories || []).entries()) {
+        dlg.appendChild(btn(dir.name, () => browse(dir.path), {
+          'data-a11y-key': 'browse-dir:' + i,
+        }))
+      }
+    }
+    dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
+    const label = le.mode === 'create' ? 'Next' : le.mode === 'add-root' ? 'Add folder' : 'Use this folder'
+    dlg.appendChild(btn(label, () => dispatch({ kind: 'action', name: 'confirm-folder' }), { disabled: !le.canConfirm }))
+  } else if (s.dialog === 'library-edit') {
+    const le = s.libraryEdit || {}
+    if (s.formError) dlg.appendChild(el('div', { role: 'alert', text: s.formError }))
+    dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
+    dlg.appendChild(btn(le.id ? 'Save library' : 'Create library', () => dispatch({ kind: 'submit', form: 'library-edit' })))
+  } else if (s.dialog === 'logout') {
+    dlg.appendChild(btn('Sign out', () => dispatch({ kind: 'action', name: 'logout' })))
+    dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
+  } else if (s.dialog === 'item') {
+    const m = s.match || {}
+    if (m.kind === 'show') {
+      dlg.appendChild(el('div', { role: 'tablist' }, [
+        btn('TMDb match', () => dispatch({ kind: 'action', name: 'match-tab', id: 'match' }), { role: 'tab', 'aria-selected': String(m.tab !== 'order') }),
+        btn('Episode order', () => dispatch({ kind: 'action', name: 'match-tab', id: 'order' }), { role: 'tab', 'aria-selected': String(m.tab === 'order') }),
+      ]))
+    }
+    if (m.error) {
+      dlg.appendChild(el('div', { role: 'alert', text: m.error }))
+      if (m.tab === 'order') dlg.appendChild(btn('Retry', () => dispatch({ kind: 'action', name: 'match-retry-orders' })))
+    }
+    if (m.scanStatus) dlg.appendChild(el('div', { role: 'status', text: m.scanStatus }))
+    if (m.tab === 'order') {
+      const groups = Array.isArray(m.orders?.groups) ? m.orders.groups : []
+      const sel = m.selectedOrder || ''
+      const cur = m.currentOrder || ''
+      const hasCurInGroups = !cur || groups.some(g => g.id === cur)
+      if (!m.error) {
+        dlg.appendChild(btn('Default order', () => dispatch({ kind: 'action', name: 'pick-order', id: '' }), {
+          'aria-pressed': String(sel === ''),
+        }))
+        if (!hasCurInGroups && cur) {
+          dlg.appendChild(btn('Unavailable (current order)', () => {}, {
+            'aria-pressed': String(sel === cur),
+            disabled: true,
+          }))
+        }
+        for (const g of groups) {
+          const gLbl = [g.name, g.description].filter(Boolean).join(' · ')
+          dlg.appendChild(btn(gLbl || g.id, () => dispatch({ kind: 'action', name: 'pick-order', id: g.id }), {
+            'aria-pressed': String(sel === g.id),
+          }))
+        }
+      }
+      const canSaveOrder = !m.loading && !m.error && sel !== cur && (sel === '' || groups.some(g => g.id === sel))
+      dlg.appendChild(btn('Save order', () => dispatch({ kind: 'action', name: 'save-order' }), { disabled: !canSaveOrder }))
+    } else {
+      dlg.appendChild(btn('Search', () => dispatch({ kind: 'submit', form: 'match' }), { disabled: !!m.loading }))
+      const cands = Array.isArray(m.results?.candidates) ? m.results.candidates : (Array.isArray(m.results?.results) ? m.results.results : [])
+      for (const c of cands) {
+        const tid = String(c.tmdbId ?? c.id ?? '')
+        const lbl = `${c.title || c.name || ''} TMDb ${tid}`
+        dlg.appendChild(btn(lbl, () => dispatch({ kind: 'action', name: 'pick-match', id: tid }), {
+          'aria-pressed': String(m.selectedId === tid),
+        }))
+      }
+      dlg.appendChild(btn('Use this match', () => dispatch({ kind: 'action', name: 'apply-match' }), { disabled: !!m.loading || !m.selectedId }))
+    }
+  }
+  return dlg
+}
+
+// Pointer targets and keyboard focus must follow the painted cards, including
+// mixed portrait/landscape shelves and cards clipped by the scroll viewport.
+function positionMedia(root, layout, blocked, rebuilt = false) {
+  const cards = root.querySelectorAll('article[data-media-path], [data-page-control]')
+  const [offset, most, places] = layout
+  const grid = root.querySelector('.media-grid')
+  if (grid) {
+    grid.style.height = root.clientHeight + most + 'px'
+    const more = root.querySelector('.load-more-footer')
+    if (more) more.style.top = root.clientHeight + most - 96 + 'px'
+  }
+  if (root.querySelector('[data-page-control]')) {
+    root.querySelector('main.page').style.height = root.clientHeight + most + 'px'
+  }
+  const byPath = new Map()
+  const arrows = new Map()
+  for (const [path, ...rect] of places) {
+    if (path.startsWith('page:shelf-')) {
+      const [type, name, key, offset, disabled] = path.split(':')
+      arrows.set(`${type}:${name}:${key}`, { rect, offset, disabled: !!disabled })
+      continue
+    }
+    if (!byPath.has(path)) byPath.set(path, [])
+    byPath.get(path).push(rect)
+  }
+  for (const card of cards) {
+    const control = card.dataset.pageControl
+    const arrow = arrows.get(control)
+    if (control?.startsWith('page:shelf-')) {
+      card.hidden = !arrow
+      card.disabled = !arrow || arrow.disabled
+      if (arrow) card.dataset.offset = arrow.offset
+    }
+    const rect = arrow?.rect || byPath.get(control || card.dataset.mediaPath)?.shift()
+    if (!rect) {
+      card.removeAttribute('data-positioned')
+      continue
+    }
+    const [x, y, w, h, id] = rect
+    const style = card.style
+    card.dataset.cardId = id
+    if (!card.hasAttribute('data-positioned')) card.dataset.positioned = ''
+    style.left = x + 'px'
+    style.top = y + 'px'
+    style.width = w + 'px'
+    style.height = h + 'px'
+    if (card.dataset.pageControl) continue
+    const landscape = card.dataset.landscape === 'true'
+    style.setProperty('--play-y', w * (landscape ? 0.28125 : 0.75) + 'px')
+  }
+  root.toggleAttribute('data-covered', blocked)
+  if (rebuilt || root._layoutOffset !== Math.round(offset)) {
+    root.scrollTop = offset
+    root._layoutOffset = root.scrollTop
+  }
+}
+
+// A semantic control must receive the pointer at the same place as its canvas counterpart.
+function positionControls(root, places) {
+  for (const node of root.querySelectorAll('[data-a11y-key], [data-control-label]')) {
+    if (node.closest('article.media-card, .load-more-footer, [data-page-control]')) continue
+    const key = node.dataset.a11yKey || 'label:' + node.dataset.controlLabel
+    const play = key.startsWith('play:')
+    const rect = places.get(play ? 'episode:' + key.slice(5) : key)
+    if (!rect) {
+      if (node.hasAttribute('data-aligned')) {
+        node.removeAttribute('data-aligned')
+        for (const property of ['left', 'top', 'width', 'height']) node.style.removeProperty(property)
+      }
+      continue
+    }
+    const [x, y, w, h] = rect
+    const bounds = play ? [x + w / 2 - 20, y + (w - 8) * 0.28125 - 16, 40, 40] : rect
+    const style = node.style
+    if (!node.hasAttribute('data-aligned')) node.dataset.aligned = ''
+    style.left = bounds[0] + 'px'
+    style.top = bounds[1] + 'px'
+    style.width = bounds[2] + 'px'
+    style.height = bounds[3] + 'px'
+  }
+}
+
+// Focus travels through the browser's semantic tree, which is transparent over the canvas.
+function keyboardFocus(overlayRoot, dispatch) {
+  const ring = el('div', { className: 'keyboard-focus', 'aria-hidden': 'true', hidden: true })
+  overlayRoot.appendChild(ring)
+  let lastCard = ''
+  let lastPlay = false
+  let pending = false
+
+  function paint() {
+    pending = false
+    const node = document.activeElement
+    const visible = node?.matches(':focus-visible') && node.closest('[data-lumen-semantic]')
+    const card = visible && node.closest('article[data-positioned]')
+    const id = card?.dataset?.cardId || ''
+    const play = !!card && node.classList.contains('media-card-play')
+    if (id !== lastCard || play !== lastPlay) {
+      lastCard = id
+      lastPlay = play
+      dispatch({ kind: 'cardFocus', card: id, play })
+    }
+    ring.hidden = !visible || !(card || node.hasAttribute('data-aligned') || node.hasAttribute('data-page-control'))
+    if (ring.hidden) return
+    const { left, top, width, height } = node.getBoundingClientRect()
+    const poster = card && node.classList.contains('media-card-open')
+    const checkbox = node.type === 'checkbox'
+    const w = checkbox ? 16 : width
+    const h = poster ? width * (card.dataset.landscape === 'true' ? 0.5625 : 1.5) : checkbox ? 16 : height
+    const radius = card && !poster ? '50%' : checkbox ? '4px' : '8px'
+    Object.assign(ring.style, {
+      left: left + 'px', top: (checkbox ? top + (height - h) / 2 : top) + 'px',
+      width: w + 'px', height: h + 'px', borderRadius: radius,
+    })
+  }
+  function schedule() {
+    if (!pending) {
+      pending = true
+      queueMicrotask(paint)
+    }
+  }
+  document.addEventListener('focusin', schedule)
+  document.addEventListener('focusout', schedule)
+  return schedule
+}
+
+export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) {
+  const updateFocus = keyboardFocus(overlayRoot, dispatch)
+  let lastKey = ''
+  let semanticBase = null
+  let semanticOver = null
+  let playerMirror = null
+  let mode = ''
+  let pendingFocusKey = ''
+  let lastNavOpen = false
+  let lastPath = ''
+  let lastLibraries = ''
+  let lastGeometry = ''
+  let lastGridIds = []
+  let lastGridKey = ''
+  let autoLoadedCursor = ''
+
+  function focusAfter(key) {
+    pendingFocusKey = key
+  }
+
+  let io = null
+  function observePages() {
+    if (typeof IntersectionObserver === 'undefined') return
+    io = new IntersectionObserver(entries => {
+      for (const ent of entries) {
+        if (ent.isIntersecting) {
+          const cur = ent.target.dataset.cursor
+          if (cur && cur !== autoLoadedCursor) {
+            autoLoadedCursor = cur
+            requestAnimationFrame(() => {
+              if (ent.target.isConnected && ent.target.dataset.cursor === cur) {
+                dispatch({ kind: 'action', name: 'load-more', id: cur })
+              } else if (autoLoadedCursor === cur) autoLoadedCursor = ''
+            })
+          }
+        }
+      }
+    }, { root: semanticBase, rootMargin: '0px 0px 600px' })
+  }
+
+  function tryPatchListingInPlace(state, vpWidth) {
+    if (mode !== 'workspace' || (state.path !== '/search' && state.section !== 'library')) return false
+    const existingGrid = semanticBase?.querySelector('.media-grid')
+    const items = state.listing?.items || []
+    if (!existingGrid || items.length === 0 || lastGridIds.length === 0) return false
+    if (items.length < lastGridIds.length) return false
+    for (let i = 0; i < lastGridIds.length; i++) {
+      if (items[i]?.id !== lastGridIds[i]) return false
+    }
+    // Check if watchState or subtitle changed on existing items — if so, do full update
+    const br = state.browse || {}
+    const isSearch = state.path === '/search'
+    const cards = existingGrid.children
+    for (let i = 0; i < lastGridIds.length; i++) {
+      const it = items[i]
+      const card = cards[i]
+      if (!card) return false
+      const wantWatched = isItemWatched(it)
+      const hadWatched = card.dataset.watched === '1'
+      if (wantWatched !== hadWatched) return false
+    }
+    // Append any newly loaded items without detaching existing cards
+    for (let i = lastGridIds.length; i < items.length; i++) {
+      const it = items[i]
+      let sub = ''
+      if (!isSearch && br.sort === 'rating') {
+        const score = Number(it.communityRating ?? it.rating ?? 0)
+        const rTxt = score > 0 ? `★ ${score.toFixed(1)}` : 'Unrated'
+        sub = it.year ? `${it.year} · ${rTxt}` : rTxt
+      }
+      const card = renderMediaCard(it, dispatch, { subtitle: sub, focusAfter })
+      card.dataset.watched = isItemWatched(it) ? '1' : '0'
+      existingGrid.appendChild(card)
+    }
+    lastGridIds = items.map(it => it?.id || '')
+    const h1 = semanticBase.querySelector('.page-header h1')
+    if (h1 && !isSearch) {
+      const lib = (state.libraries || []).find(l => l.id === state.library)
+      if (lib?.name && h1.textContent !== lib.name) h1.textContent = lib.name
+    }
+    const sum = semanticBase.querySelector('.results-summary')
+    if (sum && isSearch && state.search) {
+      sum.textContent = `${items.length}${state.listing?.nextCursor ? '+' : ''} ${items.length === 1 && !state.listing?.nextCursor ? 'result' : 'results'}`
+    }
+    const page = semanticBase.querySelector('main.page')
+    let footer = page?.querySelector('.load-more-footer')
+    if (state.listing?.nextCursor) {
+      if (!footer && page) {
+        footer = el('div', { className: 'load-more-footer' })
+        page.appendChild(footer)
+      }
+      if (footer) {
+        footer.replaceChildren()
+        if (br.moreError) {
+          footer.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'load-more', id: state.listing.nextCursor }), { disabled: !!state.moreBusy }))
+        } else {
+          const sent = el('div', { className: 'load-more-sentinel', 'data-cursor': state.listing.nextCursor }, [
+            btn('Load more', () => dispatch({ kind: 'action', name: 'load-more', id: state.listing.nextCursor }), { disabled: !!state.moreBusy }),
+          ])
+          footer.appendChild(sent)
+          if (io) io.observe(sent)
+        }
+      }
+    } else if (footer) {
+      footer.remove()
+    }
+    return true
+  }
+
+  let failedScroll = 0
+  return function update(state, vpWidth, layout, controls) {
+    if (!state) return
+    // Avoid rebuilding the workspace DOM on background watch-socket telemetry when the groups panel is closed
+    let keyPayload = state
+    if (!state.player?.id && state.menu !== 'groups' && !state.watch?.active && state.watch) {
+      const stripped = { ...state, watch: null }
+      keyPayload = stripped
+    }
+    const key = `${vpWidth}|${JSON.stringify(keyPayload)}`
+    const blocked = !!(state.dialog || state.menu || state.choiceOpen || state.navOpen)
+    const places = new Map()
+    for (const control of controls) {
+      if (control.value && !control.value.startsWith('/')) places.set(control.value, control.rect)
+      if (control.name) {
+        const label = 'label:' + control.name
+        places.set(label, places.has(label) ? null : control.rect)
+      }
+    }
+    for (const [key, x, y, w, h] of layout[2]) {
+      if (key.startsWith('pl-')) places.set(key, [x, y - layout[0], w, h])
+    }
+    const geometry = JSON.stringify([layout, [...places]])
+    if (key === lastKey && geometry === lastGeometry) return
+    lastGeometry = geometry
+    updateFocus()
+    if (key === lastKey) {
+      if (mode === 'workspace') positionMedia(semanticBase, layout, blocked)
+      positionControls(semanticBase, places)
+      positionControls(semanticOver, places)
+      return
+    }
+    lastKey = key
+
+    const pathChanged = state.path !== lastPath
+    if (lastNavOpen && !state.navOpen && !pathChanged && vpWidth < 768 && !pendingFocusKey) {
+      pendingFocusKey = 'open-nav'
+    }
+    lastNavOpen = !!state.navOpen
+    if (pathChanged) {
+      failedScroll = 0
+      lastPath = state.path
+      autoLoadedCursor = ''
+      lastGridIds = []
+    }
+
+    if (!pathChanged && state.listingError && lastGridIds.length) failedScroll = semanticBase.scrollTop
+    if (failedScroll && state.listing?.items?.length && layout[1]) {
+      scrollTo(failedScroll)
+      failedScroll = 0
+    }
+
+    if (!semanticBase) {
+      semanticBase = document.createElement('div')
+      semanticBase.dataset.lumenSemantic = 'base'
+      const syncScroll = () => {
+        if (mode === 'workspace' && semanticBase._layoutOffset !== semanticBase.scrollTop) {
+          semanticBase._layoutOffset = semanticBase.scrollTop
+          scrollTo(semanticBase.scrollTop)
+        }
+      }
+      semanticBase.addEventListener('scroll', syncScroll)
+      // A focused card can be activated before its scroll event is delivered.
+      semanticBase.addEventListener('click', syncScroll, true)
+      baseRoot.appendChild(semanticBase)
+      observePages()
+    }
+    if (!semanticOver) {
+      semanticOver = document.createElement('div')
+      semanticOver.dataset.lumenSemantic = 'overlay'
+      overlayRoot.appendChild(semanticOver)
+    }
+
+    const prevActive = document.activeElement
+    const activeKey = pendingFocusKey || prevActive?.dataset?.a11yKey || ''
+    const prevRole = (!activeKey && prevActive && (semanticBase.contains(prevActive) || semanticOver.contains(prevActive)))
+      ? { tag: prevActive.tagName, role: prevActive.getAttribute('role') || '', label: prevActive.getAttribute('aria-label') || '', text: prevActive.textContent || '' }
+      : null
+    pendingFocusKey = ''
+
+    if (io) io.disconnect()
+
+    if (state.phase !== 'ready') {
+      mode = 'connect'
+      playerMirror = null
+      lastGridIds = []
+      semanticBase.replaceChildren(renderConnectMirror(state, dispatch))
+    } else if (state.player?.id) {
+      if (mode !== 'player' || !playerMirror) {
+        mode = 'player'
+        playerMirror = createPlayerMirror(dispatch)
+        semanticBase.replaceChildren(playerMirror.region)
+      }
+      lastGridIds = []
+      playerMirror.update(state)
+    } else {
+      // Reusing the grid is safe only while the surrounding controls stay the same.
+      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, state.capabilities, state.admin])
+      if (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth)) {
+        // Keep the poster under a held pointer while late navigation data arrives.
+        if (JSON.stringify(state.libraries) !== lastLibraries) {
+          semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(state.libraries, dispatch))
+        }
+      } else {
+        mode = 'workspace'
+        playerMirror = null
+        autoLoadedCursor = ''
+        semanticBase.replaceChildren(renderWorkspaceMirror(state, dispatch, vpWidth, focusAfter))
+        lastGridKey = gridKey
+        const grid = semanticBase.querySelector('.media-grid')
+        const items = state.listing?.items || []
+        if (grid && items.length) {
+          lastGridIds = items.map(it => it?.id || '')
+          for (let i = 0; i < grid.children.length && i < items.length; i++) {
+            grid.children[i].dataset.watched = isItemWatched(items[i]) ? '1' : '0'
+          }
+        } else {
+          lastGridIds = []
+        }
+        if (io) {
+          const sent = semanticBase.querySelector('.load-more-sentinel')
+          if (sent) io.observe(sent)
+        }
+      }
+    }
+
+    lastLibraries = JSON.stringify(state.libraries)
+    if (mode === 'workspace') positionMedia(semanticBase, layout, blocked, true)
+    semanticOver.replaceChildren()
+    const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)
+    if (dlg) semanticOver.appendChild(dlg)
+    positionControls(semanticBase, places)
+    positionControls(semanticOver, places)
+
+    if (activeKey && mode !== 'player') {
+      const selector = `[data-a11y-key="${CSS.escape(activeKey)}"]`
+      const target = semanticOver.querySelector(selector) || semanticBase.querySelector(selector)
+      if (target && document.activeElement !== target) {
+        target.focus({ preventScroll: true })
+      }
+    } else if (prevRole && mode !== 'player') {
+      const pool = Array.from(semanticOver.querySelectorAll(prevRole.tag)).concat(Array.from(semanticBase.querySelectorAll(prevRole.tag)))
+      const match = pool.find(n =>
+        (n.getAttribute('role') || '') === prevRole.role &&
+        (n.getAttribute('aria-label') || '') === prevRole.label &&
+        (n.textContent || '') === prevRole.text,
+      )
+      if (match && document.activeElement !== match) match.focus({ preventScroll: true })
+    }
+  }
+}

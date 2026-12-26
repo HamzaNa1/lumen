@@ -54,39 +54,3 @@ priv fn wait_position(mut d:pw.Driver, p:pw.Page, target:f64, delta:f64) needs {
         pending(end,"video at $target seconds (current $seconds)")?
     }
 }
-
-priv fn player(mut d:pw.Driver, p:pw.Page) -> str needs { std.sys.Clock } fails { wire.Error } {
-    d.ipc(p,"player","state",[])?
-}
-
-priv fn wait_player(mut d:pw.Driver, p:pw.Page, expected:str) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let end = pw.deadline(pw.NATIVE_TIMEOUT)
-    loop {
-        let data = player(mut d,p)?
-        if includes(data,expected) { return data }
-        pending(end,"native player state $expected")?
-    }
-}
-
-priv fn wait_mpv(mut d:pw.Driver, p:pw.Page, target:f64, delta:f64, paused:bool) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let end = pw.deadline(pw.NATIVE_TIMEOUT)
-    loop {
-        let data = player(mut d,p)?
-        let pos = number(data,"positionSeconds")
-        if close_to(pos,target,delta) && wire.field(data,"paused") == "$paused" { return data }
-        pending(end,"native playback at $target s (current $pos)")?
-    }
-}
-
-priv fn command_player(mut d:pw.Driver, p:pw.Page, session:str, method:str, argument:str) needs { std.sys.Clock } fails { wire.Error } {
-    let _ = d.ipc(p,"player",method,[wire.quote(session),argument.clone()])?
-}
-
-priv fn watch_action(mut d:pw.Driver, p:pw.Page, action:str) -> str needs { std.sys.Clock } fails { wire.Error } {
-    d.ipc(p,"watch","action",[action.clone()])?
-}
-
-priv fn connected(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails { wire.Error } {
-    let until = pw.deadline(pw.TIMEOUT)
-    while wire.text(d.ipc(p,"watch","state",[])?,"connection") != "connected" { pending(until,"watch connection")? }
-}

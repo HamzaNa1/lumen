@@ -1,6 +1,21 @@
 Package {
     name: "web"
     src: "src"
-    deps: [Dep { name: "wire" }, Dep { name: "app", allow_ffi: true }, Dep { name: "js", allow_ffi: true }]
-    ffi: Ffi { symbols: ["mount","dispatch"] }
+    deps: [
+        Dep { name: "wire" },
+        Dep { name: "client" },
+        Dep { name: "app", allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.web", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    ffi: Ffi { symbols: [
+        "open_surface", "close_surface", "step_surface", "edit_surface",
+        "read_surface_quads", "read_surface_tris", "read_surface_icons",
+        "read_surface_runs", "read_surface_glyphs", "read_surface_strokes",
+        "read_surface_images", "read_surface_clips", "read_surface_text",
+        "read_surface_controls", "read_surface_names", "read_surface_surfaces",
+        "lumen_boot", "lumen_take_commands", "lumen_deliver_event",
+        "lumen_dispatch_msg", "lumen_read_a11y", "lumen_scroll_content"
+    ] }
 }

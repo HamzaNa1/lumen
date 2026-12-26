@@ -14,19 +14,20 @@ priv fn center(mut d:pw.Driver, p:pw.Page, css:str) -> (i64,i64) needs { std.sys
 }
 
 priv fn gesture_clicks(mut d:pw.Driver, p:pw.Page, x:i64, y:i64) needs { std.sys.Clock } fails { wire.Error } {
+    probe_browser(mut d,p,"pauses")?
     d.mouse(p,x,y,1)?
     wait_video(mut d,p,"paused","true")?
+    d.attribute_is(p,"video","data-pauses","1")?
     d.key(p,"Space")?
     wait_video(mut d,p,"paused","false")?
     check(d.evaluate(p,pw.document().get("activeElement").get("tagName"))? == "\"BODY\"","Clicking the video stole keyboard focus.")?
-    probe_browser(mut d,p,"pauses")?
     for yes in [true,false] {
         let start = playback_seconds(mut d,p)?
         d.mouse(p,x,y,2)?
         fullscreen(mut d,p,yes)?
         let end = pw.deadline(pw.TIMEOUT)
         while playback_seconds(mut d,p)? <= start+0.5 { pending(end,"uninterrupted fullscreen transition")? }
-        d.attribute_is(p,"video","data-pauses","0")?
+        d.attribute_is(p,"video","data-pauses","1")?
     }
     probe_browser(mut d,p,"frames")?
     d.attribute_is(p,"video","data-measured","true")?
@@ -107,6 +108,20 @@ priv fn paused_timeline(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fail
     d.text_like(p,SHOW_TOTAL,"^-[0-9]+:[0-9]{2}$")?
     wait_video(mut d,p,"paused","true")?
     d.blur(p,SHOW_TOTAL)?
+    let track = bounds(mut d,p,".media-player-timeline .media-slider-control")?
+    let y = (number(track,"y") + number(track,"height") / 2.0).round().to_i64()
+    let x = number(track,"x")
+    let width = number(track,"width")
+    let before = playback_seconds(mut d,p)?
+    d.pointer(p,(x+width*0.25).round().to_i64(),y)?
+    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.pointer(p,(x+width*0.42).round().to_i64(),y)?
+    d.attribute_is(p,VIDEO_TIMELINE,"aria-valuenow","8")?
+    check(close_to(playback_seconds(mut d,p)?,before,0.01),"Dragging the playhead committed a seek before release.")?
+    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    wait_position(mut d,p,duration*0.40,0.1)?
+    wait_video(mut d,p,"paused","true")?
+    d.blur(p,VIDEO_TIMELINE)?
 }
 
 priv fn hidden_seconds(mut d:pw.Driver, p:pw.Page) -> f64 needs { std.sys.Clock } fails { wire.Error } {
