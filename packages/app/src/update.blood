@@ -174,12 +174,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayerTimelineHover(sec) => {
             a.player.timeline_hover_sec = sec
         }
-        .PlayerVolume(vol) => {
-            a.player.volume = vol.round().to_f64()
-            a.player.muted = a.player.volume <= 0.0
-            a.reveal_controls()
-            apply_volume(mut a)
-        }
+        .PlayerVolume(vol) => apply_volume(mut a, vol.to_f64()),
         .PlayerKey(key) => handle_player_key(mut a, key),
         .PlayerWheel { dy, time } => {
             if dy == 0.0 || !a.playing() { return }

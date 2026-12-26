@@ -391,7 +391,7 @@ function createPlayerMirror(dispatch, focusAfter) {
   volInput.addEventListener('change', onVolChange)
   volInput.addEventListener('keydown', ev => {
     const p = latest?.player || {}
-    sliderKey(ev, p.muted ? 0 : Math.round(p.volume ?? 100), 100, 1,
+    sliderKey(ev, Math.round(p.volume ?? 100), 100, 1,
       volume => dispatch({ kind: 'volume', volume }))
   })
 
@@ -403,7 +403,29 @@ function createPlayerMirror(dispatch, focusAfter) {
     timeToggleBtn,
     endsAtEl,
   ])
-  const transportHost = el('div', { className: 'media-player-transport' })
+  function transportButton(key, name, label, episode) {
+    return btn(label, () => dispatch({
+      kind: 'action', name, id: episode ? latest.player[episode]?.id || '' : '',
+    }), { 'data-a11y-key': key, 'aria-label': label })
+  }
+  function showAfter(button, previous, visible) {
+    if (visible && !button.parentNode) previous.after(button)
+    else if (!visible && button.parentNode) button.remove()
+  }
+  function labelButton(button, label) {
+    if (button.textContent === label) return
+    button.textContent = label
+    button.dataset.controlLabel = label
+    button.setAttribute('aria-label', label)
+  }
+
+  const previous = transportButton('pl-prev_ep', 'player-prev', 'Previous', 'prevEpisode')
+  const prevChapter = transportButton('pl-prev_ch', 'player-prev-chapter', 'Previous chapter')
+  const playPause = transportButton('pl-play_pause', 'player-play-pause', 'Resume playback')
+  const nextChapter = transportButton('pl-next_ch', 'player-next-chapter', 'Next chapter')
+  const nextEpisode = transportButton('pl-next_ep', 'player-episode', 'Next episode', 'nextEpisode')
+  const mute = transportButton('pl-mute', 'player-mute', 'Mute')
+  const transportHost = el('div', { className: 'media-player-transport' }, [previous, playPause, mute])
   const settings = btn('Playback settings', () => dispatch({ kind: 'action', name: 'player-settings' }), {
     'data-a11y-key': 'pl-cfg', 'aria-label': 'Playback settings',
   })
@@ -430,7 +452,6 @@ function createPlayerMirror(dispatch, focusAfter) {
 
   let lastHeaderKey = ''
   let lastStatusKey = ''
-  let lastTransportKey = ''
   let lastPanelsKey = ''
 
   function update(s) {
@@ -508,7 +529,7 @@ function createPlayerMirror(dispatch, focusAfter) {
     timeToggleBtn.textContent = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
     endsAtEl.textContent = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
 
-    const volVal = String(p.muted ? 0 : Math.round(p.volume ?? 100))
+    const volVal = String(Math.round(p.volume ?? 100))
     if (volInput.value !== volVal) volInput.value = volVal
     if (volInput.getAttribute('aria-valuenow') !== volVal) volInput.setAttribute('aria-valuenow', volVal)
 
@@ -516,37 +537,21 @@ function createPlayerMirror(dispatch, focusAfter) {
     const hasChapters = chs.length > 1
     const hasNextCh = hasChapters && chs.some(c => Number(c.startSeconds || 0) > pos + 1.0)
     const hasPrevCh = hasChapters && (pos > 3.0 || chs.some(c => Number(c.startSeconds || 0) < pos - 3.0))
-    const paused = inactive || p.paused
-    const transportKey = `${inactive}|${!!paused}|${!!p.headerPending}|${hasChapters}|${hasNextCh}|${hasPrevCh}|${p.prevEpisode?.id || ''}|${p.nextEpisode?.id || ''}|${!!p.muted}`
-    if (transportKey !== lastTransportKey) {
-      lastTransportKey = transportKey
-      transportHost.replaceChildren(...[
-        btn('Previous', () => dispatch({ kind: 'action', name: 'player-prev', id: p.prevEpisode?.id || '' }), { disabled: inactive, 'data-a11y-key': 'pl-prev_ep', 'aria-label': 'Previous' }),
-        hasChapters ? btn('Previous chapter', () => dispatch({ kind: 'action', name: 'player-prev-chapter' }), { 'data-a11y-key': 'pl-prev_ch', 'aria-label': 'Previous chapter', disabled: inactive || !hasPrevCh }) : null,
-        btn(paused ? 'Resume playback' : 'Pause playback', () => dispatch({ kind: 'action', name: 'player-play-pause' }), {
-          disabled: inactive, 'data-a11y-key': 'pl-play_pause', 'aria-label': paused ? 'Resume playback' : 'Pause playback',
-        }),
-        hasChapters ? btn('Next chapter', () => dispatch({ kind: 'action', name: 'player-next-chapter' }), { 'data-a11y-key': 'pl-next_ch', 'aria-label': 'Next chapter', disabled: inactive || !hasNextCh }) : null,
-        !p.headerPending && p.nextEpisode?.id ? btn('Next episode', () => dispatch({ kind: 'action', name: 'player-episode', id: p.nextEpisode.id }), { disabled: inactive, 'data-a11y-key': 'pl-next_ep', 'aria-label': 'Next episode' }) : null,
-        btn(p.muted ? 'Unmute' : 'Mute', () => dispatch({ kind: 'action', name: 'player-mute' }), { disabled: inactive, 'data-a11y-key': 'pl-mute', 'aria-label': p.muted ? 'Unmute' : 'Mute' }),
-      ].filter(Boolean))
-    }
+    showAfter(prevChapter, previous, hasChapters)
+    showAfter(nextChapter, playPause, hasChapters)
+    showAfter(nextEpisode, hasChapters ? nextChapter : playPause, !p.headerPending && p.nextEpisode?.id)
+    prevChapter.disabled = inactive || !hasPrevCh
+    nextChapter.disabled = inactive || !hasNextCh
+    previous.disabled = playPause.disabled = nextEpisode.disabled = mute.disabled = inactive
+    labelButton(playPause, inactive || p.paused ? 'Resume playback' : 'Pause playback')
+    labelButton(mute, p.muted || p.volume <= 0 ? 'Unmute' : 'Mute')
 
     settings.setAttribute('aria-expanded', String(!!p.settingsOpen))
-    const action = p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'
-    if (fullscreen.textContent !== action) {
-      fullscreen.textContent = action
-      fullscreen.dataset.controlLabel = action
-      fullscreen.setAttribute('aria-label', action)
-    }
+    labelButton(fullscreen, p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen')
 
     if (p.infoOpen) {
       if (!infoPanel.isConnected) region.appendChild(infoPanel)
-      if (copyInfo.textContent !== p.infoCopy) {
-        copyInfo.textContent = p.infoCopy
-        copyInfo.dataset.controlLabel = p.infoCopy
-        copyInfo.setAttribute('aria-label', p.infoCopy)
-      }
+      labelButton(copyInfo, p.infoCopy)
       const sections = JSON.stringify(p.infoSections)
       if (sections !== lastInfoSections) {
         lastInfoSections = sections

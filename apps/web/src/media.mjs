@@ -157,6 +157,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   let seekSeq = 0
   let playGen = 0
   let firstFrameReady = false
+  let waitingAt = null
   let awaitingConvertedSeek = false
   let resume = null
 
@@ -284,8 +285,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
     })
   }
 
-  function emitTime(waiting = false) {
+  function emitTime(event) {
     if (!videoEl || !current || resume) return
+    if (event && event.target !== videoEl) return
     if (converted && !adaptiveMode && awaitingConvertedSeek) return
     deliverEvent({ kind: 'clock', key: String(-new Date().getTimezoneOffset() * 60), value: String(Date.now()) })
     const b = videoEl.buffered
@@ -299,6 +301,16 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const sessionDur = Number(current?.session?.durationSeconds || 0)
     const duration = (converted && !adaptiveMode && sessionDur > 0) ? sessionDur : (rawDur || sessionDur)
     const position = offset + rawPos
+    if (event?.type === 'waiting') waitingAt = rawPos
+    if (waitingAt !== null) {
+      // WebKit can advance after a seek without ever leaving HAVE_CURRENT_DATA.
+      if (event?.type === 'seeking') waitingAt = rawPos
+      if (event?.type === 'timeupdate' && !videoEl.seeking && rawPos > waitingAt) waitingAt = null
+      if (event?.type === 'seeked' && !videoEl.seeking && videoEl.readyState >= videoEl.HAVE_CURRENT_DATA) {
+        const complete = rawDur > 0 && bufferedRanges.some(r => r.start <= position && r.end >= offset + rawDur - 0.5)
+        if (complete || videoEl.readyState >= videoEl.HAVE_FUTURE_DATA) waitingAt = null
+      }
+    }
     deliverEvent({
       kind: 'web.media',
       key: 'time',
@@ -306,7 +318,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
         position,
         duration,
         bufferedRanges,
-        buffering: waiting || (videoEl.readyState < 3 && !videoEl.paused),
+        buffering: waitingAt !== null || (!firstFrameReady && videoEl.readyState < videoEl.HAVE_FUTURE_DATA && !videoEl.paused),
         paused: videoEl.paused,
       }),
     })
@@ -361,7 +373,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
     }
   }
 
-  function armLoadTimeout() {
+  function beginLoad() {
+    waitingAt = null
+    firstFrameReady = false
     if (loadTimer) clearTimeout(loadTimer)
     loadTimer = setTimeout(() => {
       loadTimer = 0
@@ -463,8 +477,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
 
   function startPlaybackSource(v, startSec, paused) {
     playGen++
-    firstFrameReady = false
-    armLoadTimeout()
+    beginLoad()
     // WebKit can lose a seek before metadata or stall if play races the initial seek.
     resume = !converted && startSec > 0 ? { position: startSec, paused } : null
     v.src = converted ? buildTranscodeUrl(startSec) : current.url
@@ -539,12 +552,11 @@ export function createWebMediaController(videoHost, deliverEvent) {
     adaptiveMode = true
     converted = true
     convertedOffset = 0
-    firstFrameReady = false
     playGen++
     const opening = { position: startSec, paused }
     resume = opening
     v.pause()
-    armLoadTimeout()
+    beginLoad()
 
     try {
       const mr = await fetch(`${baseAdaptive}/master.m3u8${qStr}`, { credentials: 'same-origin', signal: st.abort.signal })
@@ -780,41 +792,23 @@ export function createWebMediaController(videoHost, deliverEvent) {
       v.currentTime = resume.position
       finishResume(v)
     })
-    v.addEventListener('pause', () => {
-      emitTime()
-    })
-    v.addEventListener('playing', () => {
+    function ready(event) {
+      if (v !== videoEl) return
       firstFrameReady = true
       awaitingConvertedSeek = false
+      waitingAt = null
       if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
+      if (event.type === 'loadeddata') syncSubtitles(v)
       deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
       emitTime()
-      emitInfo()
-    })
-    v.addEventListener('loadeddata', () => {
-      firstFrameReady = true
-      awaitingConvertedSeek = false
-      if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
-      syncSubtitles(v)
-      deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
-      emitTime()
-      emitInfo()
-    })
-    v.addEventListener('canplay', () => {
-      firstFrameReady = true
-      awaitingConvertedSeek = false
-      if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
-      deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
-      emitTime()
-    })
-    v.addEventListener('waiting', () => emitTime(true))
-    v.addEventListener('seeking', () => emitTime())
-    v.addEventListener('seeked', () => {
+      if (event.type !== 'canplay') emitInfo()
+    }
+    for (const name of ['playing', 'loadeddata', 'canplay']) v.addEventListener(name, ready)
+    for (const name of ['pause', 'waiting', 'seeking', 'progress', 'timeupdate']) v.addEventListener(name, emitTime)
+    v.addEventListener('seeked', event => {
       finishResume(v)
-      emitTime()
+      emitTime(event)
     })
-    v.addEventListener('progress', () => emitTime())
-    v.addEventListener('timeupdate', () => emitTime())
     v.addEventListener('volumechange', () => {
       deliverEvent({
         kind: 'web.media',

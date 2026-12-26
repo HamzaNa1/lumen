@@ -740,7 +740,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                         v.row("vol_grp", ui.Box { w: .Hug, align: .Center, gap: 2.0, pad: ui.Insets { left: 0.0, right: 8.0, top: 0.0, bottom: 0.0, specified: true } }, |mut v| {
                             player_icon_btn(a, mut v, "mute", if p.muted || p.volume <= 0.0 { "volume-mute" } else { "volume" }, 36.0, inactive,
                                 Msg.Action { name: "player-mute", id: "" })
-                            volume_slider(mut v, if p.muted { 0.0 } else { p.volume.to_f32() }, a.desktop, inactive)
+                            volume_slider(mut v, p.volume.to_f32(), a.desktop, inactive)
                         })
 
                         let qbadge = quality_badge_text(p)
@@ -1590,14 +1590,9 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
             true
         }
         "player-mute" => {
-            if a.player.muted || a.player.volume <= 0.0 {
-                a.player.muted = false
-                if a.player.volume <= 0.0 { a.player.volume = 5.0 }
-            } else {
-                a.player.muted = true
-            }
-            a.reveal_controls()
-            apply_volume(mut a)
+            let volume = a.player.volume
+            let mute = !a.player.muted && volume > 0.0
+            apply_volume(mut a, if volume > 0.0 { volume } else { 5.0 }, mute)
             true
         }
         "player-toggle-time" => {
@@ -1776,10 +1771,11 @@ pub fn apply_seek(mut a: App, sec: f64) {
     }
 }
 
-pub fn apply_volume(mut a: App) {
-    let v = if a.player.volume < 0.0 { 0.0 } else if a.player.volume > 100.0 { 100.0 } else { a.player.volume }
+pub fn apply_volume(mut a: App, volume: f64, muted: bool = false) {
+    let v = volume.round().clamp(0.0, 100.0)
     a.player.volume = v
-    if v <= 0.0 { a.player.muted = true }
+    a.player.muted = muted || v <= 0.0
+    a.reveal_controls()
     let vk = a.player.title_id.clone()
     if vk.is_empty() { vk = item_show_id(a.player.item_json) }
     if vk.is_empty() { vk = a.player.id.clone() }
@@ -1800,18 +1796,8 @@ pub fn handle_player_key(mut a: App, key: str) {
         "space" => { let _ = handle_player_action(mut a, "player-play-pause", "") }
         "left" => if a.player.ready || a.player.duration > 0.0 { apply_seek(mut a, a.player.position - 10.0) },
         "right" => if a.player.ready || a.player.duration > 0.0 { apply_seek(mut a, a.player.position + 10.0) },
-        "up" => {
-            a.player.volume += 5.0
-            a.player.muted = false
-            a.reveal_controls()
-            apply_volume(mut a)
-        }
-        "down" => {
-            a.player.volume -= 5.0
-            if a.player.volume <= 0.0 { a.player.volume = 0.0; a.player.muted = true }
-            a.reveal_controls()
-            apply_volume(mut a)
-        }
+        "up" => apply_volume(mut a, a.player.volume + 5.0),
+        "down" => apply_volume(mut a, a.player.volume - 5.0),
         "home" => apply_seek(mut a, 0.0),
         "end" => apply_seek(mut a, a.player.duration),
         "m" => { let _ = handle_player_action(mut a, "player-mute", "") }

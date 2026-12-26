@@ -685,6 +685,10 @@ test "wheel volume steps follow direction, distance and idle gaps" {
         assert dispatch_ui_message(mut a, "{\"kind\":\"playerWheel\",\"dy\":$dy,\"time\":$t}", mut cmds)
         assert a.player.volume == volume.to_f64()
     }
+    update(mut a, .PlayerKey("m"), mut cmds)
+    assert a.player.muted && a.player.volume == 45.0
+    update(mut a, .PlayerWheel { dy: -120.0, time: 256.0 }, mut cmds)
+    assert !a.player.muted && a.player.volume == 40.0
 }
 
 test "opening a folder selects only the current successful listing and replacement starts at its root" {
