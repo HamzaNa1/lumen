@@ -895,7 +895,8 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                 }
                 a.cache.put(req.key.clone(), stored.clone(), a.now_ms)
                 if req.key == "libraries" {
-                    if a.section == "library" || (reduced && a.path == "/search") { prepare_browse(mut a) }
+                    let keep_listing_err = !reduced && a.section == "library" && !a.library.is_empty() && !find_by_id(stored, a.library).is_empty() && !a.listing_key.is_empty() && !a.issue(a.listing_key).is_empty()
+                    if (a.section == "library" && !keep_listing_err) || (reduced && a.path == "/search") { prepare_browse(mut a) }
                     if reduced && detail_route(a) { prepare_details(mut a) }
                     if reduced && a.path == "/" && !a.cache.libraries.is_empty() && a.issue("home").is_empty() {
                         a.load_get("home", "/home")
