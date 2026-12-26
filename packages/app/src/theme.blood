@@ -1587,17 +1587,54 @@ pub fn draw_artwork(
     })
 }
 
+// Keep a fallback symbol from changing the face and advance of the surrounding prose.
+priv fn symbol_spans(a: App, text: [u8]) -> Vec<(u64, u64)> {
+    let spans: Vec<(u64, u64)> = []
+    if a.fallbacks.is_empty() { return spans }
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text[i] < 128u8 { i += 1u64; continue }
+        let (cp, n) = ui.utf8_scalar(text, i, text.len())
+        for range in a.fallbacks {
+            if !range.symbol || cp < range.first || cp > range.last || n == text.len() { continue }
+            if start < i { spans.push((start, i)) }
+            spans.push((i, i + n))
+            start = i + n
+            break
+        }
+        i += n
+    }
+    if start > 0u64 && start < text.len() { spans.push((start, text.len())) }
+    spans
+}
+
+priv fn prose_line(a: App, mut v: ui.View<Msg>, key: str, text: str, leading: f32, st: ui.StyleId) {
+    let spans = symbol_spans(a, text)
+    if spans.is_empty() {
+        v.text_box(key, text, .Fill, .Fixed { pt: leading }, st)
+        return
+    }
+    v.row(key, ui.Box { h: .Fixed { pt: leading } }, |mut v| {
+        for (start, end) in spans {
+            v.text_box("span_$start", text[start..end], .Hug, .Fill, st)
+        }
+    })
+}
+
 pub fn wrapped_text(
     a: App, mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, width: f32, leading: f32, st: ui.StyleId,
 ) needs { LabelMetrics } {
     let lines = wrapped_lines(a, mut v, text, font, width, text.len())
-    if !a.desktop || lines.len() < 2 {
+    if !a.desktop {
         let n = if lines.is_empty() { 1.0 } else { lines.len().to_f32() }
         v.text_box(key, text, .Fill, .Fixed { pt: n * leading }, st)
+    } else if lines.len() < 2 {
+        prose_line(a, mut v, key, text, leading, st)
     } else {
         v.col(key, ui.Box {}, |mut v| {
             for i in 0..lines.len() {
-                v.text_box("line_$i", lines[i], .Fill, .Fixed { pt: leading }, st)
+                prose_line(a, mut v, "line_$i", lines[i], leading, st)
             }
         })
     }
@@ -1626,7 +1663,9 @@ pub fn wrapped_lines(
 }
 
 priv fn line_width(a: App, mut v: ui.View<Msg>, text: str, font: ui.Font, tracking: f32) -> f32 needs { LabelMetrics } {
-    let w = a.measure(mut v, text, font)
+    let spans = symbol_spans(a, text)
+    let w = if spans.is_empty() { a.measure(mut v, text, font) } else { 0.0 }
+    for (start, end) in spans { w += a.measure(mut v, text[start..end].clone(), font) }
     if tracking == 0.0 { return w }
     let count = 0u64
     for ch in text.chars() { let _ = ch; count += 1u64 }

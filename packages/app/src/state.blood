@@ -255,6 +255,7 @@ pub struct FontRange {
     first: u32
     last: u32
     base: u8
+    symbol: bool = false
 }
 
 pub struct App {
@@ -373,7 +374,7 @@ pub fn App.font_for(a: App, text: [u8], font: ui.Font) -> ui.Font {
         if text[i] < 128u8 { i += 1u64; continue }
         let (cp, n) = ui.utf8_scalar(text, i, text.len())
         for range in a.fallbacks {
-            if cp >= range.first && cp <= range.last {
+            if cp >= range.first && cp <= range.last && (!range.symbol || n == text.len()) {
                 return ui.Font { face: range.base + font.face, ..font }
             }
         }

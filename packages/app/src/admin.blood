@@ -1242,8 +1242,11 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         let widths = table_widths(natural.view_of(), minimum.view_of(), width - first, compact)
         v.col("runs", ui.Box { style: panel_st, w: .Fill }, |mut v| {
             if visible.is_empty() {
-                v.row("none_r", ui.Box { pad: ui.Insets.all(20.0) }, |mut v| {
-                    v.text("none", "No runs match this filter.", m_st)
+                let empty = v.style(ui.Style {
+                    font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(col_faint())
+                })
+                v.row("none_r", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 48.0) }, |mut v| {
+                    v.text_box("none", "No runs match this filter.", .Fill, .Fixed { pt: line_height(13.0) }, empty)
                 })
             } else {
                 if !compact {
