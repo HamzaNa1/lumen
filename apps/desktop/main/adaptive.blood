@@ -7,6 +7,8 @@ priv struct AdaptivePiece {
     start: f64 = 0.0
     duration: f64 = 0.0
     warning: str = ""
+    bitrate: i64 = 0
+    network: i64 = 0
 }
 
 priv enum PieceEvent {
@@ -65,6 +67,7 @@ priv fn read_piece(r: DecodeRequest, schedule: client.Schedule, variants: client
         piece.bytes.append_move(std.bytes.Bytes.into_vec(move data))
     }
     piece.movie.size = piece.bytes.len()
+    piece.bitrate = (piece.bytes.len()*8000).to_i64()/duration
     piece.movie.duration = schedule.end(i).to_f64()/1000.0
     piece
 }
@@ -109,6 +112,11 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
         if pieces.is_closed() { return }
         let before = std.sys.Clock.now()
         let (part,cached) = adaptive_piece(mut cache,r,lane,i,height)?
+        let now = std.sys.Clock.now()
+        let ms = (now/1000000).to_i64()
+        let seconds = wire.piece_duration(schedule.duration,i).to_f64()/1000.0
+        if !cached { throughput.sample(part.bytes.len().to_i64(),(now-before).to_f64()/1000000.0,seconds,ms) }
+        part.network = (throughput.kbps()*1000.0).round().to_i64()
         if first {
             if r.select.step != 0 {
                 let (toward,time) = piece_step(part,r.select.seconds,mut steps,direction,i,schedule.count)
@@ -126,10 +134,6 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
                 }
             }
         }
-        let now = std.sys.Clock.now()
-        let ms = (now/1000000).to_i64()
-        let seconds = wire.piece_duration(schedule.duration,i).to_f64()/1000.0
-        if !cached { throughput.sample(part.bytes.len().to_i64(),(now-before).to_f64()/1000000.0,seconds,ms) }
         if (pieces.send(.Ready { piece: move part })) is .Err(_) { return }
         // Wait for consumption of the first piece before converting more during a paused seek.
         if !running {
@@ -158,12 +162,12 @@ priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, star
         }
         let target = player.Selection { seconds: part.start, subtitle: if r.select.subtitle > 0 { 1u64 } else { 0u64 } }
         let p = player.Playback.open(move part.movie,target) catch { e => fail playback_error(e) }
-        let quality = DecodeEvent.Rendition { name: part.level }
+        let quality = DecodeEvent.Rendition { name: part.level, bitrate: part.bitrate }
         if (output.send(Decoded { generation, event: move quality })) is .Err(_) { return }
         if first || !part.warning.is_empty() {
             let warning = if part.warning.is_empty() { p.warning.clone() } else { part.warning.clone() }
             let loaded = DecodeEvent.Loaded {
-                duration: part.duration, video: p.video_codec.clone(), audio: p.audio_codec.clone(), warning
+                duration: part.duration, video: p.video_codec.clone(), audio: p.audio_codec.clone(), warning, fps: p.frame_rate
             }
             if (output.send(Decoded { generation, event: move loaded })) is .Err(_) { return }
             first = false
@@ -182,7 +186,7 @@ priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, star
                         let _ = started.send(true)
                         running = true
                     }
-                    let data = DecodeEvent.Decoded { chunk: move chunk }
+                    let data = DecodeEvent.Decoded { chunk: move chunk, network: part.network }
                     if (output.send(Decoded { generation, event: move data })) is .Err(_) { return }
                 }
                 .Index { .. } => fail wire.bad("Incomplete adaptive index.")

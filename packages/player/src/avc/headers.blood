@@ -15,6 +15,7 @@ priv struct Sps {
     bypass: bool = false
     full_range: bool = false
     matrix: i64 = 2
+    transfer: i64 = 2
     aspect: f64 = 1.0
 }
 
@@ -101,7 +102,8 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
             let _ = bits(mut b,3)?
             s.full_range = flag(mut b)?
             if flag(mut b)? {
-                let _ = bits(mut b,16)?
+                b.pos += 8
+                s.transfer = bits(mut b,8)?
                 s.matrix = bits(mut b,8)?
             }
         }

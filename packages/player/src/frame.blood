@@ -4,6 +4,11 @@ pub struct Frame {
     width: u64 = 0
     height: u64 = 0
     pixel_aspect: f64 = 1.0
+    depth: i64 = 8
+    chroma: i64 = 420
+    matrix: i64 = 6
+    transfer: i64 = 2
+    full_range: bool = false
     pixels: Vec<u8> = []
 }
 
@@ -33,6 +38,7 @@ priv fn blend_samples(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], bo
 
 @derive(Copy)
 priv struct Matrix {
+    code: i64
     y: i64
     bias: i64
     rv: i64
@@ -43,15 +49,15 @@ priv struct Matrix {
 
 priv fn color_matrix(code: i64, full: bool, hd: bool) -> Matrix {
     if code == 1 || (code == 2 && hd) {
-        if full { return Matrix { y: 256, bias: 0, rv: 403, gu: 48, gv: 120, bu: 475 } }
-        return Matrix { y: 298, bias: 16, rv: 459, gu: 55, gv: 136, bu: 541 }
+        if full { return Matrix { code: 1, y: 256, bias: 0, rv: 403, gu: 48, gv: 120, bu: 475 } }
+        return Matrix { code: 1, y: 298, bias: 16, rv: 459, gu: 55, gv: 136, bu: 541 }
     }
     if code == 9 {
-        if full { return Matrix { y: 256, bias: 0, rv: 377, gu: 42, gv: 146, bu: 482 } }
-        return Matrix { y: 298, bias: 16, rv: 430, gu: 48, gv: 167, bu: 548 }
+        if full { return Matrix { code: 9, y: 256, bias: 0, rv: 377, gu: 42, gv: 146, bu: 482 } }
+        return Matrix { code: 9, y: 298, bias: 16, rv: 430, gu: 48, gv: 167, bu: 548 }
     }
-    if full { return Matrix { y: 256, bias: 0, rv: 359, gu: 88, gv: 183, bu: 454 } }
-    Matrix { y: 298, bias: 16, rv: 409, gu: 100, gv: 208, bu: 516 }
+    if full { return Matrix { code: 6, y: 256, bias: 0, rv: 359, gu: 88, gv: 183, bu: 454 } }
+    Matrix { code: 6, y: 298, bias: 16, rv: 409, gu: 100, gv: 208, bu: 516 }
 }
 
 @inline
@@ -98,7 +104,7 @@ priv fn render420(bytes: [u8], wide: [i16], depth: i64, stride: u64, rows: u64, 
             }
         }
     }
-    Frame { width: w, height: h, pixels: move out }
+    Frame { width: w, height: h, depth, matrix: m.code, full_range: m.bias == 0, pixels: move out }
 }
 
 priv fn yuv420(data: [u8], stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
@@ -118,6 +124,7 @@ pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame fails { 
         let matrix = color_matrix(s.matrix,s.full_range,s.height > 576 || s.width > 1024)
         frame = yuv420(pic.yuv,s.mbw.to_u64()*16,s.mbh.to_u64()*16,s.left.to_u64(),s.top.to_u64(),s.width.to_u64(),s.height.to_u64(),matrix)
         frame.pixel_aspect = s.aspect
+        frame.transfer = s.transfer
     }
     store_reference(mut decoder,move pic)
     frame

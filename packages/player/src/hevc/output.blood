@@ -40,6 +40,7 @@ pub fn Hevc.decode(mut decoder: Hevc, data: [u8], display: bool) -> Frame fails 
         let m = color_matrix(s.matrix,s.full,s.display_h > 576 || s.display_w > 1024)
         frame = wide_yuv420(pic.yuv,s.depth,s.width.to_u64(),s.height.to_u64(),s.left.to_u64(),s.top.to_u64(),s.display_w.to_u64(),s.display_h.to_u64(),m)
         frame.pixel_aspect = s.aspect
+        frame.transfer = s.transfer
     }
     h_store(mut decoder,move pic)?
     frame

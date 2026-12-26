@@ -36,7 +36,7 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
         let frames: Vec<u32> = []
         for i in 0u64..36 {
             let c = present(mut p,data)?
-            assert c.frame.width == 208 && c.frame.height == 136
+            assert c.frame.width == 208 && c.frame.height == 136 && c.frame.depth == 10 && c.frame.chroma == 420
             assert c.audio.rate == 48000 && c.audio.frames() > 0
             frames.push(std.hash.crc32(c.frame.pixels))
         }

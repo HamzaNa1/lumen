@@ -43,6 +43,7 @@ pub struct NativePlayer {
     seeking: bool = false
     complete: bool = false
     dropped: u64 = 0
+    stats: PlaybackStats = PlaybackStats {}
     frame: player.Frame = player.Frame {}
     dirty: bool = false
     video_slot: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
@@ -112,6 +113,7 @@ priv fn reposition(mut pl: NativePlayer, position: f64, step: i64) {
     pl.last_error = ""
     pl.caption = ""
     pl.last_ns = 0
+    pl.stats = PlaybackStats { network: pl.stats.network }
     pl.queued.clear()
 }
 
@@ -204,15 +206,6 @@ pub fn NativePlayer.start(
 pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
     """
     {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"media":${pl.source_media},"videoHeight":${pl.frame.height},"defaultQuality":${wire.quote(pl.default_quality)},"activeQuality":${wire.quote(pl.active_quality)},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
-    """
-}
-
-pub fn NativePlayer.diagnostics_json(pl: NativePlayer) -> str {
-    let res = if pl.frame.width > 0 { "${pl.frame.width}×${pl.frame.height}" } else { "" }
-    let proto = if !pl.local_file.is_empty() && !pl.converted { "Local disk" } else { "HTTP" }
-    let codecs = "${pl.video_codec} ${pl.audio_codec}".trim()
-    """
-    {"protocol":${wire.quote(proto)},"streamType":${wire.quote(if pl.converted { "HLS (Converted)" } else { "Direct" })},"videoResolution":${wire.quote(res)},"playerDimensions":${wire.quote(res)},"decoder":${wire.quote("Blood $codecs")},"droppedFrames":"${pl.dropped}","activeQuality":${wire.quote(if pl.converted { pl.active_quality } else { pl.quality })},"converted":${pl.converted}}
     """
 }
 

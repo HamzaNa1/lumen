@@ -33,6 +33,7 @@ priv struct A1Sequence {
     mono: bool = false
     full: bool = false
     matrix: i64 = 2
+    transfer: i64 = 2
     sx: u64 = 1
     sy: u64 = 1
     separate: bool = false
@@ -114,9 +115,9 @@ priv fn a1_sequence(data: [u8]) -> A1Sequence fails { Error } {
     let rgb = false
     if flag(mut b)? {
         let primaries = bits(mut b,8)?
-        let transfer = bits(mut b,8)?
+        s.transfer = bits(mut b,8)?
         s.matrix = bits(mut b,8)?
-        rgb = primaries == 1 && transfer == 13 && s.matrix == 0
+        rgb = primaries == 1 && s.transfer == 13 && s.matrix == 0
     }
     s.full = (rgb && !s.mono) || flag(mut b)?
     if !s.mono {

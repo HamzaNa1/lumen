@@ -14,8 +14,11 @@ priv fn a1_decode(mut decoder: Av1, data: [u8], display: bool) -> Frame fails { 
     let pic = decoder.pictures[index]
     let h = pic.h
     let aspect = (h.render_w*h.height).to_f64()/(h.render_h*h.output_width).to_f64()
-    if pic.grain.apply {
+    let frame = if pic.grain.apply {
         let surface = a1_grain_image(pic)
         planar_frame(surface,pic.planes,h.s.depth,h.s.matrix,h.s.full,aspect)
     } else { planar_frame(pic.pixels,pic.planes,h.s.depth,h.s.matrix,h.s.full,aspect) }
+    if h.s.mono { frame.chroma = 400 }
+    frame.transfer = h.s.transfer
+    move frame
 }

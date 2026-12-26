@@ -121,6 +121,8 @@ priv fn native_downloads(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std
     app.action("open-offline", cid)?
     app.action("play-download", item_id)?
     let offline = native_video(mut app, "original")?
+    let info = wire.field(settled_video(mut app)?,"info")
+    check(wire.text(info,"protocol") == "Local file" && wire.text(info,"networkSpeed").is_empty(), "Offline playback reported a network stream.")?
     check(!wire.text(offline, "selectedSubtitleStreamId").is_empty(), "Offline playback lost the saved subtitle language.")?
     app.action("player-play-pause", "")?
     let _ = app.call(r#"{"cmd":"player_key","key":"right"}"#)?
@@ -241,6 +243,10 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     check(wire.integer(first,"audioFrames") > 0,"Expected PCM audio alongside the video.")?
     let state = wire.field(first,"state")
     check(client.real(state,"bufferedEnd") >= 0.085,"The playback clock started without a full audio buffer.")?
+    let info = wire.field(first,"info")
+    check(wire.text(info,"videoResolution") == "640×360" && wire.text(info,"frameRate") == "24.00 fps" &&
+        wire.text(info,"pixelFormat") == "YUV 420 · 8-bit" && !wire.text(info,"networkSpeed").is_empty(),
+        "Playback info did not describe the original stream ($info).")?
     app.action("player-play-pause","")?
     let _ = app.call(r#"{"cmd":"player_key","key":"home"}"#)?
     let home = video_state(mut app)?
@@ -270,6 +276,7 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     let _ = settled_video(mut app)?
     let _ = app.call(r#"{"cmd":"seek","seconds":10.4}"#)?
     let middle = settled_video(mut app)?
+    check(!wire.text(wire.field(middle,"info"),"qualityBitrate").is_empty(), "Missing adaptive bitrate.")?
     check(wire.text(middle,"caption") == "Second line","Converted playback lost the selected subtitle ($middle).")?
     let hidden = select_player_track(mut app,"pl_sub","")?
     check(wire.text(hidden,"caption").is_empty(),"Turning off subtitles during conversion left the cue visible.")?

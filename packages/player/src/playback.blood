@@ -189,6 +189,7 @@ pub struct Playback {
     priv extending: bool = false
     warning: str = ""
     duration: f64 = 0.0
+    frame_rate: f64 = 0.0
     video_codec: str = ""
     audio_codec: str = ""
 }
@@ -232,6 +233,13 @@ pub fn Playback.into_index(move p: Playback) -> Movie {
     move p.movie
 }
 
+priv fn video_rate(t: Track) -> f64 {
+    if t.frame_duration > 0.0 { return 1.0/t.frame_duration }
+    let last = std.num.min(256u64,t.samples.len()-1)
+    let span = t.samples[t.decode_index(last)].pts-t.samples[t.decode_index(0)].pts
+    if span > 0.0 { last.to_f64()/span } else { 0.0 }
+}
+
 pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
     let movie = std.mem.replace(mut p.movie,Movie { size: 0 })
     p = Playback { movie: move movie }
@@ -243,6 +251,7 @@ pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
         let track = p.movie.tracks[p.video]
         p.v = open_video(track)?
         p.video_codec = track.codec.clone()
+        p.frame_rate = video_rate(track)
         p.display = track.frame_at(time)
         if target.step != 0 {
             let at = p.display.to_i64() + std.num.clamp(target.step,-1000,1000)

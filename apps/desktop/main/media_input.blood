@@ -13,6 +13,7 @@ priv struct MediaInput {
     pin: str
     path: str
     size: u64 = 0
+    network: i64 = 0
     revision: str = ""
     pages: Vec<Page> = []
 }
@@ -39,12 +40,15 @@ priv fn read_disk(mut input: MediaInput, start: u64) -> Page needs { std.sys.Fs 
     Page { offset: start, bytes: move bytes }
 }
 
-priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { PlayerTransfer, net.Http } fails { wire.Error } {
+priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { PlayerTransfer, net.Http, std.sys.Clock } fails { wire.Error } {
     let headers: Vec<str> = ["Range: bytes=$start-${start+BLOCK-1}"]
     if !input.revision.is_empty() { headers.push("If-Match: ${input.revision}") }
+    let before = std.sys.Clock.now()
     let reply = net.fetch(net.Fetch {
         progress: transfer_progress(input.transfer), url: input.url.clone(), pin: input.pin.clone(), headers, limit: BLOCK, timeout: 10000, connect_timeout: 3500
     })?
+    let us = std.num.max(1u64,(std.sys.Clock.now()-before)/1000)
+    input.network = (reply.bytes.len()*8000000/us).to_i64()
     if reply.status == 412 { fail wire.bad("This file changed during playback. Reopen the item to continue.") }
     if reply.status == 401 || reply.status == 403 { fail wire.bad("Playback access expired. Reopen the item to continue.") }
     if reply.status == 200 && start == 0 {
@@ -62,7 +66,7 @@ priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { PlayerTr
     Page { offset: start, bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
 }
 
-priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { PlayerTransfer, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     for i in 0u64..input.pages.len() {
         if input.pages[i].offset == start { return i }
     }
@@ -72,7 +76,7 @@ priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { PlayerTransf
     input.pages.len()-1
 }
 
-priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> needs { PlayerTransfer, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     if offset > input.size || length > input.size-offset || length > 33554432 { fail wire.bad("Invalid media range.") }
     let data = Vec.filled(length,0u8)
     let at = 0u64
@@ -88,7 +92,7 @@ priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> n
     data
 }
 
-priv fn open_movie(mut input: MediaInput, select: player.Selection) -> player.Movie needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn open_movie(mut input: MediaInput, select: player.Selection) -> player.Movie needs { PlayerTransfer, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let _ = load_page(mut input,0)?
     let m = player.Movie.window(input.size,select.seconds)
     if select.subtitle != 0 { m.with_captions() }
@@ -96,7 +100,7 @@ priv fn open_movie(mut input: MediaInput, select: player.Selection) -> player.Mo
     m
 }
 
-priv fn read_index(mut input: MediaInput, mut m: player.Movie) needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn read_index(mut input: MediaInput, mut m: player.Movie) needs { PlayerTransfer, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     loop {
         let data = read_range(mut input,m.offset,m.needed)?
         let done = m.feed(data) catch { e => fail playback_error(e) }

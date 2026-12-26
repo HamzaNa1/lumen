@@ -319,7 +319,7 @@ priv fn pump_commands_async(
                             deliver(mut scene, mut a, app.HostEvent { kind: "player.settled", key: iid })
                         }
                         "info" => {
-                            let info = rt.player.diagnostics_json()
+                            let info = rt.player.diagnostics_json(scene.vp())
                             deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
                         }
                         _ => {
@@ -420,7 +420,7 @@ priv fn pump_timers_async(
         let st = rt.player.poll_state()
         deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
         if a.player.info_open {
-            let info = rt.player.diagnostics_json()
+            let info = rt.player.diagnostics_json(scene.vp())
             deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
         }
         if rt.player.prepare_heartbeat(rt.conn, now) is .Some(b) {
@@ -538,7 +538,7 @@ priv fn pump_commands(
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.settled", key: iid })
                     }
                     "info" => {
-                        let info = rt.player.diagnostics_json()
+                        let info = rt.player.diagnostics_json(scene.vp())
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
                     }
                     _ => {
@@ -571,7 +571,7 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
         let st = rt.player.poll_state()
         deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
         if a.player.info_open {
-            let info = rt.player.diagnostics_json()
+            let info = rt.player.diagnostics_json(scene.vp())
             deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
         }
         rt.player.send_heartbeat(rt.conn, now)
@@ -687,7 +687,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                     let error = if rt.player.last_error.is_empty() { a.player.error } else { rt.player.last_error }
                     let rgba = if rendered { "[${pixels[0]},${pixels[1]},${pixels[2]},${pixels[3]}]" } else { "[]" }
                     """
-                    {"ok":true,"rendered":$rendered,"rgba":$rgba,"caption":${wire.quote(a.player.caption)},"rate":$rate,"audioFrames":${rt.player.decoded_audio},"error":${wire.quote(error)},"state":${rt.player.poll_state()},"info":${rt.player.diagnostics_json()}}
+                    {"ok":true,"rendered":$rendered,"rgba":$rgba,"caption":${wire.quote(a.player.caption)},"rate":$rate,"audioFrames":${rt.player.decoded_audio},"error":${wire.quote(error)},"state":${rt.player.poll_state()},"info":${rt.player.diagnostics_json(scene.vp())}}
                     """
                 }
                 "bounds" => "{\"ok\":true,\"state\":${rt.profile.window_json}}",

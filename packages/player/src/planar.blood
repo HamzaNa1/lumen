@@ -45,5 +45,7 @@ priv fn planar_frame(samples: [i16], planes: [VideoPlane;3], depth: i64, code: i
             std.bytes.store_u32_le(mut pixels.items,(j*y.width+i)*4,pixel.to_u32())
         }
     }
-    Frame { width: y.width, height: y.height, pixel_aspect: aspect, pixels: move pixels }
+    let chroma = if u.sx == 0 { 444i64 } else if u.sy == 0 { 422i64 } else { 420i64 }
+    let matrix = if code == 0 { 0i64 } else { m.code }
+    Frame { width: y.width, height: y.height, pixel_aspect: aspect, pixels: move pixels, depth, chroma, matrix, full_range: full }
 }
