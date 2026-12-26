@@ -1,0 +1,186 @@
+namespace player
+
+// HEVC quarter-luma and eighth-chroma interpolation kernels, section 8.5.3.3.3.
+priv const H_KERNELS: [[i64;8];12] = [
+    [0,0,0,64,0,0,0,0],[-1,4,-10,58,17,-5,1,0],[-1,4,-11,40,40,-11,4,-1],[0,1,-5,17,58,-10,4,-1],
+    [0,64,0,0,0,0,0,0],[-2,58,10,-2,0,0,0,0],[-4,54,16,-2,0,0,0,0],[-6,46,28,-4,0,0,0,0],
+    [-4,36,36,-4,0,0,0,0],[-4,28,46,-6,0,0,0,0],[-2,16,54,-4,0,0,0,0],[-2,10,58,-2,0,0,0,0]
+]
+
+priv fn h_interpolate(mut sums: [i64;4096], s: HSequence, data: [u16], part: HPart, plane: u64, mv: HVector, gain: i64) {
+    let chroma = plane != 0
+    let scale = if chroma { 2i64 } else { 1i64 }
+    let bits = if chroma { 3i64 } else { 2i64 }
+    let pitch = s.width/scale
+    let height = s.height/scale
+    let w = part.w/scale
+    let h = part.h/scale
+    let start = h_base(s,plane)
+    let left = part.x/scale+(mv.x>>bits)
+    let top = part.y/scale+(mv.y>>bits)
+    let fx = mv.x&((1i64<<bits)-1)
+    let fy = mv.y&((1i64<<bits)-1)
+    let shift = s.depth-8
+    if fx == 0 && fy == 0 {
+        let factor = gain<<(14-s.depth)
+        for j in 0i64..h {
+            let at = start+(std.num.clamp(top+j,0,height-1)*pitch).to_u64()
+            for i in 0i64..w {
+                let x = std.num.clamp(left+i,0,pitch-1)
+                sums[(j*w+i).to_u64()] += data[at+x.to_u64()].to_i64()*factor
+            }
+        }
+        return
+    }
+    let count = if chroma { 4i64 } else { 8i64 }
+    let half = count/2-1
+    let table = if chroma { 4i64 } else { 0i64 }
+    let kx = H_KERNELS[(fx+table).to_u64()]
+    let ky = H_KERNELS[(fy+table).to_u64()]
+    let rows = if fy != 0 { h+count-1 } else { h }
+    let temp = [0i64;4544]
+    for j in 0i64..rows {
+        let y = top+j-(if fy != 0 { half } else { 0i64 })
+        let at = start+(std.num.clamp(y,0,height-1)*pitch).to_u64()
+        for i in 0i64..w {
+            let x = left+i
+            let a = 0i64
+            if fx == 0 { a = data[at+std.num.clamp(x,0,pitch-1).to_u64()].to_i64()<<6 }
+            else {
+                for k in 0i64..count {
+                    let col = std.num.clamp(x-half+k,0,pitch-1)
+                    a += data[at+col.to_u64()].to_i64()*kx[k.to_u64()]
+                }
+            }
+            temp[(j*w+i).to_u64()] = a>>shift
+        }
+    }
+    for j in 0i64..h {
+        for i in 0i64..w {
+            let at = (j*w+i).to_u64()
+            let v = temp[at]
+            if fy != 0 {
+                v = 0
+                for k in 0i64..count { v += temp[at+(k*w).to_u64()]*ky[k.to_u64()] }
+                v >>= 6
+            }
+            sums[at] += v*gain
+        }
+    }
+}
+
+priv fn h_copy_motion(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pair: [HVector;2]) -> bool {
+    let s = decoder.config.s
+    let pos = [0u64;2]
+    let sx = [0u64;2]
+    let sy = [0u64;2]
+    for list in 0u64..2 {
+        let mv = pair[list]
+        if mv.index < 0 { continue }
+        if (mv.x|mv.y)&7 != 0 { return false }
+        let x = part.x+(mv.x>>2)
+        let y = part.y+(mv.y>>2)
+        if x < 0 || y < 0 || x+part.w > s.width || y+part.h > s.height { return false }
+        let index = mv.index.to_u64()
+        if index >= sh.list[list].len() { return false }
+        if sh.weighted {
+            let weight = sh.weights[list][index]
+            for c in 0u64..3 {
+                if weight.gain[c] != 1i64<<sh.denom[c] || weight.add[c] != 0 { return false }
+            }
+        }
+        pos[list] = sh.dpb[list][index]
+        sx[list] = x.to_u64()
+        sy[list] = y.to_u64()
+    }
+    let first = yes(pair[0].index < 0)
+    let both = pair[0].index >= 0 && pair[1].index >= 0
+    let a = decoder.dpb[pos[first]].yuv
+    let b = decoder.dpb[pos[1]].yuv
+    for plane in 0u64..3 {
+        let scale = if plane == 0 { 1u64 } else { 2u64 }
+        let pitch = s.width.to_u64()/scale
+        let w = part.w.to_u64()/scale
+        let h = part.h.to_u64()/scale
+        let base = h_base(s,plane)
+        let out = base+part.y.to_u64()/scale*pitch+part.x.to_u64()/scale
+        let left = base+sy[first]/scale*pitch+sx[first]/scale
+        let right = base+sy[1]/scale*pitch+sx[1]/scale
+        for row in 0u64..h {
+            let start = out+row*pitch
+            let i = left+row*pitch
+            let j = right+row*pitch
+            if both {
+                for k in 0u64..w { f.pic.yuv[start+k] = (a[i+k]+b[j+k]+1)>>1 }
+            } else {
+                for k in 0u64..w { f.pic.yuv[start+k] = a[i+k] }
+            }
+        }
+    }
+    true
+}
+
+priv fn h_compensate(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pair: [HVector;2]) fails { Error } {
+    let s = decoder.config.s
+    if !h_has_mv(pair) { fail .Video }
+    if h_copy_motion(mut f,decoder,sh,part,pair) { return }
+    let both = pair[0].index >= 0 && pair[1].index >= 0
+    for plane in 0u64..3 {
+        let scale = if plane == 0 { 1i64 } else { 2i64 }
+        let pitch = (s.width/scale).to_u64()
+        let w = (part.w/scale).to_u64()
+        let h = (part.h/scale).to_u64()
+        let at = h_base(s,plane)+(part.y/scale).to_u64()*pitch+(part.x/scale).to_u64()
+        let sums = [0i64;4096]
+        let shift = 14-s.depth+sh.denom[plane]
+        let add = 0i64
+        for list in 0u64..2 {
+            let mv = pair[list]
+            if mv.index < 0 { continue }
+            let idx = mv.index.to_u64()
+            if idx >= sh.list[list].len() { fail .Video }
+            let pic = decoder.dpb[sh.dpb[list][idx]]
+            let gain = 1i64
+            if sh.weighted {
+                let weight = sh.weights[list][idx]
+                gain = weight.gain[plane]
+                add += weight.add[plane]<<(s.depth-8)
+            }
+            h_interpolate(mut sums,s,pic.yuv,part,plane,mv,gain)
+        }
+        if both { add = (add+1)<<shift; shift += 1 }
+        else { add = (add<<shift)+(1i64<<(shift-1)) }
+        for y in 0u64..h {
+            for x in 0u64..w { f.pic.yuv[at+y*pitch+x] = h_clip((sums[y*w+x]+add)>>shift,s.depth) }
+        }
+    }
+}
+
+priv fn h_inter(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64, skip: bool, split: bool) -> bool fails { Error } {
+    let s = decoder.config.s
+    let size = 1i64<<log
+    let shape = if split { h_shape(mut c,s,log)? } else { 0i64 }
+    let count = if shape == 0 { 1i64 } else if shape == 3 { 4i64 } else { 2i64 }
+    let merged = false
+    for i in 0i64..count {
+        let part = h_part(x,y,size,shape,i)
+        merged = skip || bin(mut c,HC_MERGE)? != 0
+        let pair = [HVector {};2]
+        if merged {
+            let index = 0i64
+            if sh.merge > 1 && bin(mut c,HC_MERGE_IDX)? != 0 { index = 1+h_unary(mut c,sh.merge-2)? }
+            let full = decoder.config.p.merge_level > 2 && size == 8
+            let source = if full { h_part(x,y,size,0,0) } else { part }
+            pair = h_merge(f,decoder,sh,source,index.to_u64())
+            if part.w+part.h == 12 && pair[0].index >= 0 { pair[1] = HVector {} }
+        } else { pair = h_vectors(mut c,f,decoder,sh,part,(s.ctb-log).to_u64())? }
+        h_compensate(mut f,decoder,sh,part,pair)?
+        h_mark(mut f,s,part.x,part.y,part.w,part.h,false)
+        for row in 0i64..part.h/4 {
+            for col in 0i64..part.w/4 {
+                f.cells[h_cell(s,part.x+col*4,part.y+row*4)].mv = pair
+            }
+        }
+    }
+    !skip && ((!split && merged) || bin(mut c,HC_ROOT)? != 0)
+}

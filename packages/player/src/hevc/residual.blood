@@ -1,0 +1,161 @@
+namespace player
+
+priv fn h_entropy(data: [u8], sh: HSlice) -> Entropy fails { Error } {
+    let c = Entropy { b: Bits { data, pos: sh.entries[0] }, cabac: true }
+    c.offset = bits(mut c.b,9)?
+    if c.offset >= 510 { fail .Video }
+    let qp = std.num.max(0i64,sh.qp)
+    for i in 0u64..157 {
+        let v = H_INIT[sh.init][i].to_i64()
+        let m = (v>>4)*5-45
+        let n = (v&15)*8-16
+        let pre = std.num.clamp(((m*qp)>>4)+n,1,126)
+        c.state[i] = (if pre < 64 { (63-pre)*2 } else { (pre-64)*2+1 }).to_u8()
+    }
+    c
+}
+
+priv fn h_bypass(mut c: Entropy, n: i64) -> i64 fails { Error } {
+    let v = 0i64
+    for _ in 0i64..n { v = (v<<1) | bypass(mut c)? }
+    v
+}
+
+priv fn h_unary(mut c: Entropy, max: i64) -> i64 fails { Error } {
+    let i = 0i64
+    while i < max && bypass(mut c)? == 1 { i += 1 }
+    i
+}
+
+priv fn h_prefix(mut c: Entropy, base: u64, log: u64, luma: bool) -> u64 fails { Error } {
+    let from = if luma { 3*(log-2)+((log-1)>>2) } else { 15u64 }
+    let shift = if luma { (log+1)>>2 } else { log-2 }
+    let i = 0u64
+    while i < 2*log-1 && bin(mut c,base+from+(i>>shift))? == 1 { i += 1 }
+    i
+}
+
+priv fn h_suffix(mut c: Entropy, prefix: u64) -> u64 fails { Error } {
+    if prefix < 4 { return prefix }
+    let n = (prefix>>1)-1
+    ((2+(prefix&1))<<n) + h_bypass(mut c,n.to_i64())?.to_u64()
+}
+
+priv fn h_sig_context(pc: u64, x: u64, y: u64, log: u64, scan: u64, luma: bool) -> u64 {
+    let base = if luma { HC_SIG } else { HC_SIG+27 }
+    if log == 2 {
+        let map = [0u64,1,4,5,2,3,4,5,6,6,8,8,7,7,8,8]
+        return base+map[y*4+x]
+    }
+    if x+y == 0 { return base }
+    let px = x&3
+    let py = y&3
+    let v = match pc {
+        0 => if px+py == 0 { 2u64 } else if px+py < 3 { 1u64 } else { 0u64 },
+        1 => 2-std.num.min(py,2),
+        2 => 2-std.num.min(px,2),
+        _ => 2u64,
+    }
+    if !luma { return base+v+if log == 3 { 9u64 } else { 12u64 } }
+    if x >= 4 || y >= 4 { v += 3 }
+    base+v+if log != 3 { 21u64 } else if scan == 0 { 9u64 } else { 15u64 }
+}
+
+priv fn h_levels(mut c: Entropy, n: u64, set: u64, hide: bool, mut levels: [i64;16]) -> bool fails { Error } {
+    let greater = 1u64
+    let first = n
+    for k in 0u64..n {
+        levels[k] = 1
+        if k >= 8 { continue }
+        if bin(mut c,HC_G1+4*set+greater)? == 1 {
+            levels[k] = 2
+            greater = 0
+            if first == n { first = k }
+        } else if greater == 1 || greater == 2 { greater += 1 }
+    }
+    if first < n { levels[first] += bin(mut c,HC_G2+set)? }
+    let signs = [false;16]
+    for k in 0u64..n {
+        if !hide || k+1 < n { signs[k] = bypass(mut c)? == 1 }
+    }
+    let sum = 0i64
+    let rice = 0i64
+    for k in 0u64..n {
+        let value = levels[k]
+        let limit = if k >= 8 { 1i64 } else if k == first { 3i64 } else { 2i64 }
+        if value == limit {
+            let count = h_unary(mut c,4)?
+            value += count<<rice
+            if count == 4 { value += extension(mut c,rice+1)? }
+            else { value += h_bypass(mut c,rice)? }
+            if value > 32768 { fail .Video }
+            if value > (3i64<<rice) && rice < 4 { rice += 1 }
+        }
+        sum += value
+        if signs[k] || (hide && k+1 == n && sum&1 != 0) { value = -value }
+        levels[k] = value
+    }
+    greater == 0
+}
+
+// Significance is coded backwards, first over groups, then within each 4x4 group.
+priv fn h_coeffs(mut c: Entropy, log: u64, luma: bool, mode: i64, hide: bool, mut coeff: [i64;1024]) fails { Error } {
+    let scan = if log > 3 || (!luma && log == 3) { 0u64 } else if mode >= 6 && mode <= 14 { 2u64 }
+        else if mode >= 22 && mode <= 30 { 1u64 } else { 0u64 }
+    let px = h_prefix(mut c,HC_LAST_X,log,luma)?
+    let py = h_prefix(mut c,HC_LAST_Y,log,luma)?
+    let x = h_suffix(mut c,px)?
+    let y = h_suffix(mut c,py)?
+    if scan == 2 { let t = x; x = y; y = t }
+    let side = 1u64<<(log-2)
+    let groups = h_scan(side,scan)
+    let sub = h_scan(4,scan)
+    let last = 0u64
+    while groups[last].to_u64() != (y>>2)*side+(x>>2) { last += 1 }
+    let pos = 0u64
+    while sub[pos].to_u64() != (y&3)*4+(x&3) { pos += 1 }
+    let coded = [0u64;64]
+    let large = false
+    for j in 0u64..last+1 {
+        let i = last-j
+        let at = groups[i].to_u64()
+        let gx = at%side
+        let gy = at/side
+        let pc = 0u64
+        if gx+1 < side { pc += coded[at+1] }
+        if gy+1 < side { pc += 2*coded[at+side] }
+        let infer = i < last && i > 0
+        if infer {
+            let context = HC_CSBF + (if luma { 0u64 } else { 2u64 })+std.num.min(1u64,pc)
+            if bin(mut c,context)? == 0 { continue }
+        }
+        coded[at] = 1
+        let places = [0u64;16]
+        let n = 0u64
+        let max = if i == last { pos } else { 15u64 }
+        for r in 0u64..max+1 {
+            let k = max-r
+            if (i == last && k == pos) || (k == 0 && n == 0 && infer) {
+                places[n] = k
+                n += 1
+                continue
+            }
+            let point = sub[k].to_u64()
+            let cx = gx*4+point%4
+            let cy = gy*4+point/4
+            if bin(mut c,h_sig_context(pc,cx,cy,log,scan,luma))? == 1 {
+                places[n] = k
+                n += 1
+            }
+        }
+        if n == 0 { continue }
+        let set = if !luma { 4u64 } else if i > 0 { 2u64 } else { 0u64 }
+        if large { set += 1 }
+        let levels = [0i64;16]
+        large = h_levels(mut c,n,set,hide && places[0]-places[n-1] > 3,mut levels)?
+        for k in 0u64..n {
+            let point = sub[places[k]].to_u64()
+            coeff[((gy*4+point/4)<<log)+gx*4+point%4] = levels[k]
+        }
+    }
+}

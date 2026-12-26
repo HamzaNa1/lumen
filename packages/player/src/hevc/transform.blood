@@ -1,0 +1,79 @@
+namespace player
+
+priv fn h_chroma_qp(q: i64) -> i64 {
+    let curve = [29i64,30,31,32,33,33,34,34,35,35,36,36,37,37]
+    if q < 30 { q } else if q > 43 { q-6 } else { curve[(q-30).to_u64()] }
+}
+
+priv fn h_requant(mut d: [i64;1024], log: u64, qp: i64, depth: i64, scale: HScaling) -> bool {
+    let shifts = depth+log.to_i64()-5
+    let round = 1i64<<(shifts-1)
+    let mul = [40i64,45,51,57,64,72]
+    let factor = mul[(qp%6).to_u64()]<<(qp/6)
+    let n = 1u64<<log
+    let ac = false
+    for i in 0u64..n*n {
+        if d[i] == 0 { continue }
+        if i > 0 { ac = true }
+        let m = if log <= 3 { scale.values[i].to_i64() } else if i == 0 { scale.dc }
+            else { scale.values[((i/n)>>(log-3))*8+((i%n)>>(log-3))].to_i64() }
+        d[i] = std.num.clamp((d[i]*factor*m+round)>>shifts,-32768,32767)
+    }
+    ac
+}
+
+priv fn h_inverse(mut data: [i64;1024], log: u64, depth: i64, dst: bool, skip: bool, ac: bool) {
+    let n = 1u64<<log
+    let shift = 20-depth
+    let bias = 1i64<<(shift-1)
+    if skip {
+        for i in 0u64..n*n { data[i] = ((data[i]<<(5+log.to_i64()))+bias)>>shift }
+        return
+    }
+    if !dst && !ac {
+        let v = (((data[0]+1)>>1)*64+bias)>>shift
+        for i in 0u64..n*n { data[i] = v }
+        return
+    }
+    // Both passes take columns and store rows so the second restores plane order.
+    let temp = [0i64;1024]
+    for pass in 0u64..2 {
+        let count = if pass == 0 { 7i64 } else { shift }
+        let add = 1i64<<(count-1)
+        for i in 0u64..n {
+            let values = [0i64;32]
+            for k in 0u64..n {
+                let v = if pass == 0 { data[k*n+i] } else { temp[k*n+i] }
+                if v == 0 { continue }
+                if dst {
+                    for j in 0u64..4 { values[j] += v*H_DST[k][j].to_i64() }
+                } else {
+                    let freq = k<<(5-log)
+                    for j in 0u64..n/2 {
+                        let t = v*H_DCT[freq][j].to_i64()
+                        values[j] += t
+                        if k&1 == 0 { values[n-1-j] += t } else { values[n-1-j] -= t }
+                    }
+                }
+            }
+            for j in 0u64..n {
+                let result = (values[j]+add)>>count
+                if pass == 0 { temp[i*n+j] = std.num.clamp(result,-32768,32767) }
+                else { data[i*n+j] = result }
+            }
+        }
+    }
+}
+
+priv fn h_transform(mut c: Entropy, s: HSequence, p: HParams, sh: HSlice, plane: u64, log: u64, mode: i64, bypassed: bool, q: i64, mut coeff: [i64;1024]) fails { Error } {
+    let luma = plane == 0
+    let skip = p.skip && !bypassed && log == 2 && bin(mut c,HC_TR_SKIP+(if luma { 0u64 } else { 1u64 }))? != 0
+    h_coeffs(mut c,log,luma,mode,p.hide && !bypassed,mut coeff)?
+    if bypassed { return }
+    let offset = 6*(s.depth-8)
+    let qp = if luma { q } else { h_chroma_qp(std.num.clamp(q+sh.chroma[plane-1],-offset,57)) }
+    let matrix = (log-2)*6+plane+(if mode < 0 { 3u64 } else { 0u64 })
+    let scale = if !p.scaling.is_empty() { p.scaling[matrix] } else if !s.scaling.is_empty() { s.scaling[matrix] } else { HScaling {} }
+    let ac = h_requant(mut coeff,log,qp+offset,s.depth,scale)
+    h_inverse(mut coeff,log,s.depth,mode >= 0 && luma && log == 2,skip,ac)
+}

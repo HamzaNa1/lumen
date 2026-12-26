@@ -1,0 +1,219 @@
+namespace player
+
+priv struct HSlice {
+    first: i64 = 0
+    kind: i64 = 2
+    nal: i64 = 0
+    temporal_id: u8 = 0
+    poc: i64 = 0
+    refs: Vec<HRef> = []
+    list: [Vec<i64>;2] = [[],[]]
+    dpb: [[u64;15];2] = [[0;15];2]
+    low_delay: bool = true
+    temporal: bool = false
+    init: u64 = 0
+    collocated: u64 = 0
+    col_ref: u64 = 0
+    zero_l1: bool = false
+    weights: [[Weight;15];2] = [[Weight {};15];2]
+    denom: [i64;3] = [0;3]
+    weighted: bool = false
+    merge: i64 = 5
+    qp: i64 = 0
+    chroma: [i64;2] = [0;2]
+    sao: [bool;2] = [false;2]
+    deblock: bool = true
+    beta: i64 = 0
+    tc: i64 = 0
+    across: bool = false
+    entries: Vec<u64> = []
+}
+
+priv fn h_long_refs(mut b: Bits, s: HSequence, mut sh: HSlice) fails { Error } {
+    let count = if s.long.is_empty() { 0u64 } else { ue(mut b)?.to_u64() }
+    let n = count+ue(mut b)?.to_u64()
+    if n > 16 || count > s.long.len() || n+sh.refs.len() > 16 { fail .Video }
+    let period = 1i64<<s.poc_bits
+    let cycle = 0i64
+    for i in 0u64..n {
+        let r = HRef { delta: 0, used: false, long: true }
+        if i < count {
+            let at = bits(mut b,ilog(s.long.len()-1).to_i64())?.to_u64()
+            if at >= s.long.len() { fail .Video }
+            r = s.long[at]
+        } else {
+            r.delta = bits(mut b,s.poc_bits)?
+            r.used = flag(mut b)?
+        }
+        r.delta -= sh.poc&(period-1)
+        if i == count { cycle = 0 }
+        if flag(mut b)? {
+            cycle += ue(mut b)?
+            if cycle > 65535 { fail .Limit }
+            r.delta -= cycle*period
+        } else if r.delta >= 0 { r.delta -= period }
+        sh.refs.push(r)
+    }
+}
+
+priv fn h_weights(mut b: Bits, mut sh: HSlice) fails { Error } {
+    sh.weighted = true
+    sh.denom[0] = ue(mut b)?
+    sh.denom[1] = sh.denom[0]+se(mut b)?
+    sh.denom[2] = sh.denom[1]
+    if sh.denom[0] > 7 || sh.denom[1] < 0 || sh.denom[1] > 7 { fail .Video }
+    for l in 0u64..2 {
+        let n = sh.list[l].len()
+        let luma = [false;15]
+        let chroma = [false;15]
+        for i in 0u64..n { luma[i] = flag(mut b)? }
+        for i in 0u64..n { chroma[i] = flag(mut b)? }
+        for i in 0u64..n {
+            for c in 0u64..3 {
+                let base = 1i64<<sh.denom[c]
+                let present = if c == 0 { luma[i] } else { chroma[i] }
+                let delta = if present { se(mut b)? } else { 0i64 }
+                let add = if present { se(mut b)? } else { 0i64 }
+                if delta < -128 || delta > 127 || add < -512 || add > 511 { fail .Video }
+                let w = base+delta
+                sh.weights[l][i].gain[c] = w
+                if c != 0 { add += 128-((128*w)>>sh.denom[c]) }
+                sh.weights[l][i].add[c] = std.num.clamp(add,-128,127)
+            }
+        }
+    }
+}
+
+priv fn h_reference_lists(mut b: Bits, p: HParams, mut sh: HSlice) fails { Error } {
+    let n = if sh.kind == 0 { 2u64 } else { 1u64 }
+    let counts = p.refs
+    if flag(mut b)? {
+        for l in 0u64..n { counts[l] = ue(mut b)?+1 }
+    }
+    for l in 0u64..n {
+        if counts[l] > 15 { fail .Video }
+        let refs: Vec<i64> = []
+        for pass in 0u64..3 {
+            for ref in sh.refs {
+                if !ref.used { continue }
+                if ref.long {
+                    if pass != 2 { continue }
+                } else if (if ref.delta > 0 { 1u64 } else { 0u64 }) != (pass^l) { continue }
+                refs.push(sh.poc+ref.delta)
+            }
+        }
+        if refs.is_empty() { fail .Video }
+        let modify = p.modify && refs.len() > 1 && flag(mut b)?
+        for i in 0u64..counts[l].to_u64() {
+            let at = if modify { bits(mut b,ilog(refs.len()-1).to_i64())?.to_u64() } else { i%refs.len() }
+            if at >= refs.len() { fail .Video }
+            if refs[at] > sh.poc { sh.low_delay = false }
+            sh.list[l].push(refs[at])
+        }
+    }
+    if sh.kind == 0 { sh.zero_l1 = flag(mut b)? }
+    if p.init && flag(mut b)? { sh.init = 3-sh.init }
+    if sh.temporal {
+        if sh.kind == 0 && !flag(mut b)? { sh.collocated = 1 }
+        let count = sh.list[sh.collocated].len()
+        if count > 1 { sh.col_ref = ue(mut b)?.to_u64() }
+        if sh.col_ref >= count { fail .Video }
+    }
+    if p.weighted[(n-1)] { h_weights(mut b,mut sh)? }
+    sh.merge = 5-ue(mut b)?
+    if sh.merge < 1 { fail .Video }
+}
+
+// Entry-point lengths count escaped bytes. CABAC reads the unescaped payload.
+priv fn h_entries(nal: [u8], start: u64, mut entries: Vec<u64>) fails { Error } {
+    let pos = 2u64
+    let size = 0u64
+    let zeros = 0u64
+    entries[0] = start
+    for i in 0u64..entries.len() {
+        let stop = if i == 0 { 0u64 } else { pos+entries[i] }
+        while (i == 0 && size < start) || pos < stop {
+            if pos >= nal.len() { fail .Truncated }
+            let byte = nal[pos]
+            if zeros == 2 && byte == 3 { zeros = 0 }
+            else {
+                zeros = if byte == 0 { zeros+1 } else { 0u64 }
+                size += 1
+            }
+            pos += 1
+        }
+        entries[i] = size*8
+    }
+}
+
+priv fn h_slice(s: HSequence, p: HParams, nal: [u8], data: [u8], prev: i64) -> HSlice fails { Error } {
+    if nal.len() < 3 || nal[1]&7 == 0 || p.id < 0 || s.id < 0 { fail .Video }
+    let b = Bits { data }
+    let kind = ((nal[0]>>1)&63).to_i64()
+    let sh = HSlice {
+        nal: kind, temporal_id: (nal[1]&7)-1, beta: p.beta, tc: p.tc,
+        deblock: p.deblock, chroma: p.chroma
+    }
+    let first = flag(mut b)?
+    if kind >= 16 && kind <= 23 { b.pos += 1 }
+    if ue(mut b)? != p.id { fail .Unsupported }
+    if !first {
+        if p.dependent && flag(mut b)? { fail .Unsupported }
+        sh.first = bits(mut b,ilog((s.cols*s.rows-1).to_u64()).to_i64())?
+        if sh.first <= 0 || sh.first >= s.cols*s.rows { fail .Video }
+    }
+    b.pos += p.extra
+    sh.kind = ue(mut b)?
+    if sh.kind > 2 { fail .Video }
+    sh.init = (2-sh.kind).to_u64()
+    if p.output { b.pos += 1 }
+    if kind != 19 && kind != 20 {
+        let lsb = bits(mut b,s.poc_bits)?
+        let period = 1i64<<s.poc_bits
+        let last = prev&(period-1)
+        let msb = prev-last
+        if lsb < last && last-lsb >= period/2 { msb += period }
+        else if lsb > last && lsb-last > period/2 { msb -= period }
+        if kind >= 16 && kind <= 18 { msb = 0 }
+        sh.poc = msb+lsb
+        if !flag(mut b)? { sh.refs = h_short_refs(mut b,s.lists,true)? }
+        else {
+            if s.lists.is_empty() { fail .Video }
+            let at = bits(mut b,ilog(s.lists.len()-1).to_i64())?.to_u64()
+            if at >= s.lists.len() { fail .Video }
+            sh.refs = s.lists[at].clone()
+        }
+        if s.long_term { h_long_refs(mut b,s,mut sh)? }
+        if s.temporal { sh.temporal = flag(mut b)? }
+    }
+    if s.sao { sh.sao = [flag(mut b)?,flag(mut b)?] }
+    if sh.kind != 2 { h_reference_lists(mut b,p,mut sh)? }
+    sh.qp = p.qp+se(mut b)?
+    if sh.qp < -6*(s.depth-8) || sh.qp > 51 { fail .Video }
+    if p.offsets {
+        for c in 0u64..2 {
+            sh.chroma[c] += se(mut b)?
+            if sh.chroma[c].abs() > 12 { fail .Video }
+        }
+    }
+    if p.override && flag(mut b)? {
+        sh.deblock = !flag(mut b)?
+        if sh.deblock { sh.beta = se(mut b)?*2; sh.tc = se(mut b)?*2 }
+        if sh.beta.abs() > 12 || sh.tc.abs() > 12 { fail .Video }
+    }
+    if p.filter_slices && (sh.deblock || sh.sao[0] || sh.sao[1]) { sh.across = flag(mut b)? }
+    sh.entries.push(0)
+    if p.tiles || p.wpp {
+        let count = ue(mut b)?
+        if count > s.cols*s.rows { fail .Video }
+        if count > 0 {
+            let width = ue(mut b)?+1
+            for _ in 0i64..count { sh.entries.push(bits(mut b,width)?.to_u64()+1) }
+        }
+    }
+    if p.extension { b.pos += ue(mut b)?.to_u64()*8 }
+    if !flag(mut b)? { fail .Video }
+    while b.pos&7 != 0 { if flag(mut b)? { fail .Video } }
+    h_entries(nal,b.pos/8,mut sh.entries)?
+    sh
+}

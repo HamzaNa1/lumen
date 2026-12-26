@@ -31,32 +31,58 @@ priv fn color_matrix(code: i64, full: bool, hd: bool) -> Matrix {
 }
 
 @inline
-priv fn rgb(luma: u8, m: Matrix, red: i64, green: i64, blue: i64) -> u32 {
-    let y = (luma.to_i64()-m.bias)*m.y+128
-    clip8((y+red)>>8).to_u32() | (clip8((y+green)>>8).to_u32()<<8) | (clip8((y+blue)>>8).to_u32()<<16) | 0xff000000
+priv fn rgb(y: i64, r: i64, g: i64, b: i64, depth: i64) -> u64 {
+    clip8((y+r)>>depth).to_u64() | (clip8((y+g)>>depth).to_u64()<<8) | (clip8((y+b)>>depth).to_u64()<<16) | 0xff000000
 }
 
-priv fn yuv420(data: [u8], stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
+@inline
+priv fn component(bytes: [u8], wide: [u16], at: u64) -> i64 {
+    if wide.is_empty() { bytes[at].to_i64() } else { wide[at].to_i64() }
+}
+
+@inline
+priv fn render420(bytes: [u8], wide: [u16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
     let size = stride*rows
     let out = Vec.filled(w*h*4,0u8)
+    let mid = 1i64<<(depth-1)
+    let bias = mid-(m.bias<<(depth-8))*m.y
     for j in 0u64..h/2 {
         let row = (j*2+top)*stride+left
         let uv = size+(j+top/2)*(stride/2)+left/2
         for col in 0u64..w/2 {
-            let u = data[uv+col].to_i64()-128
-            let v = data[uv+col+size/4].to_i64()-128
-            let r = m.rv*v
-            let g = -m.gu*u-m.gv*v
-            let b = m.bu*u
+            let u = component(bytes,wide,uv+col)-mid
+            let v = component(bytes,wide,uv+col+size/4)-mid
+            let r = m.rv*v+bias
+            let g = bias-m.gu*u-m.gv*v
+            let b = m.bu*u+bias
             let at = row+col*2
             let dst = (j*w+col)*8
-            std.bytes.store_u32_le(mut out.items,dst,rgb(data[at],m,r,g,b))
-            std.bytes.store_u32_le(mut out.items,dst+4,rgb(data[at+1],m,r,g,b))
-            std.bytes.store_u32_le(mut out.items,dst+w*4,rgb(data[at+stride],m,r,g,b))
-            std.bytes.store_u32_le(mut out.items,dst+w*4+4,rgb(data[at+stride+1],m,r,g,b))
+            let y0 = component(bytes,wide,at)
+            let y1 = component(bytes,wide,at+1)
+            let y2 = component(bytes,wide,at+stride)
+            let y3 = component(bytes,wide,at+stride+1)
+            let color = rgb(y0*m.y,r,g,b,depth)
+            if y0 == y1 && y0 == y2 && y0 == y3 {
+                let pair = color|(color<<32)
+                std.bytes.store_u64_le(mut out.items,dst,pair)
+                std.bytes.store_u64_le(mut out.items,dst+w*4,pair)
+            } else {
+                let a = color|(rgb(y1*m.y,r,g,b,depth)<<32)
+                let bottom = rgb(y2*m.y,r,g,b,depth)|(rgb(y3*m.y,r,g,b,depth)<<32)
+                std.bytes.store_u64_le(mut out.items,dst,a)
+                std.bytes.store_u64_le(mut out.items,dst+w*4,bottom)
+            }
         }
     }
     Frame { width: w, height: h, pixels: move out }
+}
+
+priv fn yuv420(data: [u8], stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
+    render420(data,[],8,stride,rows,left,top,w,h,m)
+}
+
+priv fn wide_yuv420(data: [u16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
+    render420([],data,depth,stride,rows,left,top,w,h,m)
 }
 
 pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame fails { Error } {

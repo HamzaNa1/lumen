@@ -175,7 +175,13 @@ pub fn Track.frame_at(t: Track, seconds: f64) -> u64 {
 }
 
 pub fn Track.keyframe(t: Track, frame: u64) -> u64 {
-    let i = t.decode_index(frame)
-    while i > 0 && !t.samples[i].key { i -= 1 }
+    let index = t.decode_index(frame)
+    sync_sample(t,index,t.samples[index].pts)
+}
+
+priv fn sync_sample(t: Track, start: u64, target: f64) -> u64 {
+    let i = start
+    // Leading pictures in an open GOP can depend on the previous group.
+    while i > 0 && (!t.samples[i].key || t.samples[i].pts > target) { i -= 1 }
     i
 }

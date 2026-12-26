@@ -117,6 +117,7 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             track.height = std.bytes.load_u16_be(desc,26).to_u64()
             match track.codec {
                 "avc1" | "avc3" => full(desc[78..],"avcC",7)?,
+                "hvc1" | "hev1" => full(desc[78..],"hvcC",23)?,
                 "mp4v" => descriptor(decoder_info(full(desc[78..],"esds",4)?)?[13..],5)?,
                 _ => desc[0..0]
             }

@@ -31,6 +31,7 @@ priv struct QueuedFrame {
 priv enum VideoDecoder {
     Off
     H264 { decoder: Avc }
+    H265 { decoder: Hevc }
     Visual { decoder: Mpeg4 }
     Vp8Video { decoder: Vp8 }
 }
@@ -49,6 +50,7 @@ priv enum AudioDecoder {
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
     match t.codec {
         "avc1" | "avc3" => .H264 { decoder: Avc.new(t.config)? }
+        "hvc1" | "hev1" => .H265 { decoder: Hevc.new(t.config)? }
         "vp08" => .Vp8Video { decoder: Vp8 {} }
         "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
         _ => fail .Unsupported
@@ -68,11 +70,23 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
     }
 }
 
+priv fn can_start(v: VideoDecoder, data: [u8]) -> bool fails { Error } {
+    match v {
+        .H265 { decoder } => h_random_access(data,decoder.config.length)?
+        _ => true
+    }
+}
+
 priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fails { Error } {
     match std.mem.replace(mut v,.Off) {
         .H264 { decoder } => {
             let frame = decoder.decode(data,display)?
             v = .H264 { decoder: move decoder }
+            frame
+        }
+        .H265 { decoder } => {
+            let frame = decoder.decode(data,display)?
+            v = .H265 { decoder: move decoder }
             frame
         }
         .Visual { decoder } => {
@@ -139,6 +153,7 @@ pub struct Playback {
     priv v: VideoDecoder = .Off
     priv a: AudioDecoder = .Off
     priv next_v: u64 = 0
+    priv starting: bool = true
     priv next_a: u64 = 0
     priv next_s: u64 = 0
     priv display: u64 = 0
@@ -350,6 +365,11 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
     if track == p.video {
         let sample = t.samples[p.next_v]
         if data.len() != sample.size.to_u64() { fail .Truncated }
+        if p.starting && p.next_v > 0 && !can_start(p.v,data)? {
+            p.next_v = sync_sample(t,p.next_v-1,video_time(p))
+            return
+        }
+        p.starting = false
         let display = sample.pts >= video_time(p)
         let frame = decode_video(mut p.v,data,display)?
         if display {

@@ -1,0 +1,69 @@
+namespace player
+
+@derive(Copy)
+priv struct HScaling {
+    dc: i64 = 16
+    values: [u8;64] = [16;64]
+}
+
+priv fn h_scan(n: u64, mode: u64) -> [u8;64] {
+    let order = [0u8;64]
+    if mode == 0 {
+        let i = 0u64
+        for line in 0u64..2*n-1 {
+            let from = if line >= n { line+1-n } else { 0u64 }
+            for x in from..std.num.min(n,line+1) {
+                order[i] = ((line-x)*n+x).to_u8()
+                i += 1
+            }
+        }
+    } else {
+        for i in 0u64..n*n { order[i] = (if mode == 1 { i } else { (i%n)*n+i/n }).to_u8() }
+    }
+    order
+}
+
+// HEVC table 7-6 lists the defaults in diagonal scan order.
+priv const H_INTRA_SCALE: [u8;64] = [
+    16,16,16,16,16,16,16,16,16,16,17,16,17,16,17,18,17,18,18,17,18,21,19,20,21,20,19,21,24,22,22,24,
+    24,22,22,24,25,25,27,30,27,25,25,29,31,35,35,31,29,36,41,44,41,36,47,54,54,47,65,70,65,88,88,115
+]
+priv const H_INTER_SCALE: [u8;64] = [
+    16,16,16,16,16,16,16,16,16,16,17,17,17,17,17,18,18,18,18,18,18,20,20,20,20,20,20,20,24,24,24,24,
+    24,24,24,24,25,25,25,25,25,25,25,28,28,28,28,28,28,33,33,33,33,33,41,41,41,41,54,54,54,71,71,91
+]
+
+priv fn h_scaling(mut b: Bits, present: bool) -> Vec<HScaling> fails { Error } {
+    let out = Vec.filled(24u64,HScaling {})
+    for size in 0u64..4 {
+        let step = if size == 3 { 3u64 } else { 1u64 }
+        let n = if size == 0 { 4u64 } else { 8u64 }
+        let scan = h_scan(n,0)
+        for id in 0u64..6 {
+            if id%step != 0 { continue }
+            let at = size*6+id
+            if !present || !flag(mut b)? {
+                let delta = if present { ue(mut b)?.to_u64()*step } else { 0u64 }
+                if delta > id { fail .Video }
+                if delta > 0 { out[at] = out[at-delta] }
+                else if n == 8 {
+                    for i in 0u64..64 { out[at].values[scan[i]] = if id < 3 { H_INTRA_SCALE[i] } else { H_INTER_SCALE[i] } }
+                }
+            } else {
+                let value = 8i64
+                if size > 1 {
+                    value += se(mut b)?
+                    if value < 1 || value > 255 { fail .Video }
+                    out[at].dc = value
+                }
+                for i in 0u64..n*n {
+                    let delta = se(mut b)?
+                    if delta < -128 || delta > 127 { fail .Video }
+                    value = (value+delta+256)&255
+                    out[at].values[scan[i]] = value.to_u8()
+                }
+            }
+        }
+    }
+    out
+}
