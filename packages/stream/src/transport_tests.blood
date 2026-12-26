@@ -30,7 +30,11 @@ test "transport parsing bounds-checks every PES and ADTS length and detects dama
     lost.push_bytes(data.view_of())
     assert (try fragment(lost.view_of(),spec)).is_err()
     lost.set(191,0x31)
-    assert (try fragment(lost.view_of(),spec)).is_ok()
+    let web = fragment(lost.view_of(),spec)?
+    let native = fragment(lost.view_of(),Segment { index: 0, duration: 20, audio: true, include_preroll: true })?
+    let web_media = std.bytes.find(web.view_of(),0,web.len(),"mdat")
+    let native_media = std.bytes.find(native.view_of(),0,native.len(),"mdat")
+    assert web.len()-web_media == 5 && native.len()-native_media == 6
 }
 
 test "a long film keeps a 64-bit time base across the transport timestamp wrap" {

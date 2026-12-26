@@ -122,6 +122,18 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     check(wire.flag(step,"paused") && pos > 0.0 && pos < 0.1,"Frame step did not advance to the next picture.")?
     let _ = app.call(r#"{"cmd":"key","key":","}"#)?
     check(client.real(video_state(mut app)?,"positionSeconds") == 0.0,"Back step did not return to the first picture.")?
+    app.action("player-quality","auto")?
+    let converted = video_state(mut app)?
+    check(wire.flag(converted,"converted") && wire.text(converted,"activeQuality") == "360p" &&
+        wire.flag(converted,"paused"),"Adaptive quality did not select the 360p rendition while paused ($converted).")?
+    let _ = app.call(r#"{"cmd":"key","key":"right"}"#)?
+    let sought = video_state(mut app)?
+    check((client.real(sought,"positionSeconds")-10.0).abs() < 0.1 && wire.flag(sought,"paused"),
+        "Converted playback failed to seek across pieces ($sought).")?
+    app.action("player-quality","original")?
+    let original = video_state(mut app)?
+    check(!wire.flag(original,"converted") && (client.real(original,"positionSeconds")-10.0).abs() < 0.1,
+        "Restoring direct playback lost the position ($original).")?
     app.action("player-mute","")?
     check(wire.flag(video_state(mut app)?,"muted"),"Mute did not apply.")?
     app.action("player-mute","")?

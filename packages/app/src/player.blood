@@ -528,8 +528,12 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                     v.text("t", "Quality", st_heading(mut v, 14.0))
                 })
                 lumen_divider(mut v, "qd")
-                let quals: [str; 5] = ["original", "auto", "1080p", "720p", "480p"]
-                let qlabels: [str; 5] = ["Original", "Auto", "1080p", "720p", "480p"]
+                let quals: Vec<str> = ["original"]
+                if !a.desktop { quals.append_move(["auto","1080p","720p","480p"]) }
+                else if p.adaptive_available {
+                    quals.push("auto")
+                    for level in wire.qualities(p.source_height,0,true) { quals.push(level.id()) }
+                }
                 let opt_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active()), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) })
                 for i in 0..quals.len() {
                     if i == 1 { lumen_divider(mut v, "qsep") }
@@ -540,7 +544,8 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                         v.row("chk_w", ui.Box { w: .Fixed { pt: 16.0 }, align: .Center }, |mut v| {
                             if sel { draw_icon(mut v, "chk", "check", 14.0, col_accent()) }
                         })
-                        v.text("l", qlabels[i], b_st)
+                        let label = match q { "original" => "Original", "auto" => "Auto", _ => q.clone() }
+                        v.text("l", label, b_st)
                         if q == "auto" && !p.active_quality.is_empty() {
                             v.space()
                             v.text("aq", p.active_quality, m_st)

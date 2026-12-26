@@ -8,6 +8,7 @@ pub struct Segment {
     width: i64 = 0
     height: i64 = 0
     initialize: bool = true
+    include_preroll: bool = false
 }
 
 priv fn atom(mut bytes: std.bytes.Bytes, name: str) -> u64 {
@@ -179,13 +180,14 @@ priv fn relative(t: i64, base: i64) -> i64 { (t+WRAP-base)%WRAP }
 
 priv fn sound_block(ms: i64) -> i64 { (ms*48+1023)/1024 }
 
-priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64) -> (u64,u64) fails { wire.Error } {
-    let blocks = (sound_block(until)-sound_block(start)).to_u64()
+priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64, preroll: bool) -> (u64,u64) fails { wire.Error } {
+    let blocks = if preroll { sound_block(until-start).to_u64() } else { (sound_block(until)-sound_block(start)).to_u64() }
     let count = if blocks == 0 { 1u64 } else { blocks }
     let total = track.units.len()
     if count > total+2 { fail invalid() }
     // A fresh AAC encoder can add a priming access unit at the beginning of each piece.
-    let first = if total > count { 1u64 } else { 0u64 }
+    if preroll && total > count { count += 1 }
+    let first = if !preroll && total > count { 1u64 } else { 0u64 }
     let last = if count+first > total { total } else { count+first }
     let from = if first == 1 { track.units[0].size.to_u64() } else { 0u64 }
     let length = 0u64
@@ -247,7 +249,7 @@ pub fn fragment(data: [u8], spec: Segment) -> std.bytes.Bytes fails { wire.Error
     bytes.push_u32_be(0)
     bytes.push_u32_be(0)
     let (from,to) = if spec.audio {
-        emit_audio(mut bytes,track,start,start+spec.duration)?
+        emit_audio(mut bytes,track,start,start+spec.duration,spec.include_preroll)?
     } else {
         emit_video(mut bytes,track,spec.duration*90)?
         (0u64,track.payload.len())

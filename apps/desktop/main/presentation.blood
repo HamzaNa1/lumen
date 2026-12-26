@@ -2,9 +2,13 @@ namespace desktop
 
 priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRequest>) {
     if pl.sent == pl.generation { return }
+    cancel_transfer(mut pl)
+    if commands.len() > 0 { return }
+    if !pl.item_id.is_empty() { pl.transfer = std.hot.box_new_shared(true) }
     let req = DecodeRequest {
         generation: pl.generation, url: pl.stream_url.clone(), pin: pl.pin.clone(),
-        path: if pl.converted { "" } else { pl.local_file.clone() }, select: pl.select
+        path: if pl.converted { "" } else { pl.local_file.clone() }, select: pl.select,
+        transfer: pl.transfer, quality: pl.quality.clone()
     }
     if commands.try_send(move req) is .Ok(_) { pl.sent = pl.generation }
 }
@@ -23,6 +27,7 @@ priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) 
                 pl.audio_codec = audio
                 pl.warning = warning
             }
+            .Rendition { name } => pl.active_quality = name
             .Decoded { chunk } => {
                 pl.buffered_end = chunk.end
                 pl.decoded_audio += chunk.audio.frames()

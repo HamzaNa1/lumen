@@ -37,7 +37,11 @@ priv fn native_command(args: Vec<str>) -> std.sys.Command needs { std.sys.Env } 
 
 priv fn compile(entry: str, out: str, development: bool) needs { std.sys.Process, std.sys.Env } fails { wire.Error } {
     let path = host.exe(out)
-    host.inherit(native_command(["blood", "build", entry.clone(), if development { "--dev" } else { "--release" }, "-o", path]))?
+    let args: Vec<str> = ["blood", "build", entry.clone(), if development { "--dev" } else { "--release" }]
+    // Software decoding needs optimized pixel loops even with debug checks enabled.
+    if development && entry == "desktop.main" { args.push("--opt=2") }
+    args.append_move(["-o",path])
+    host.inherit(native_command(args))?
 }
 
 priv fn wasm(entry: str, name: str) needs { std.sys.Process } fails { wire.Error } {

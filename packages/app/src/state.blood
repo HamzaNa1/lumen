@@ -158,7 +158,7 @@ pub struct PlayerState {
     stream_path: str = ""
     streams_json: str = "[]"
     chapters_json: str = "[]"
-    renditions_json: str = "[]"
+    source_height: i64 = 0
     position: f64 = 0.0
     duration: f64 = 0.0
     buffered_end: f64 = 0.0

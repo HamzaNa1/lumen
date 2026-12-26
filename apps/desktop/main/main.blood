@@ -750,7 +750,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { AudioSocket, AudioMemory, AudioQueue, WaveOut, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
+        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
             let commands = std.sync.Channel.new<DecodeRequest>(1)
             let frames = std.sync.Channel.new<Decoded>(2)
             let path = pulse_path()

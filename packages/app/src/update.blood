@@ -414,6 +414,8 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     let chapters = wire.field(body,"chapters")
     if chapters.starts_with("[") { a.player.chapters_json = chapters }
     a.player.adaptive_available = wire.flag(body,"adaptive")
+    a.player.source_height = wire.integer(body,"sourceHeight")
+    a.player.active_quality = wire.text(body,"activeQuality")
     let aud = wire.text(body, "selectedAudioStreamId")
     if !aud.is_empty() { a.player.audio_id = aud }
     a.player.subtitle_id = wire.text(body, "selectedSubtitleStreamId")

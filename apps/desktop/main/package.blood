@@ -5,6 +5,7 @@ Package {
         Dep { name: "wire" },
         Dep { name: "client" },
         Dep { name: "player" },
+        Dep { name: "stream" },
         Dep { name: "app", allow_ffi: true },
         Dep { name: "net", allow_ffi: true },
         Dep { name: "db", allow_ffi: true },
@@ -19,7 +20,7 @@ Package {
         symbols: [
             "blood_ui_post_event","socket","connect","close","poll","send","recv",
             "memcpy","calloc","free","waveOut*","CreateEventW","CloseHandle","WaitForSingleObject",
-            "lumen_buffer_finished","AudioQueue*","dispatch_semaphore_*","dispatch_time","dispatch_release"
+            "lumen_player_transfer","lumen_buffer_finished","AudioQueue*","dispatch_semaphore_*","dispatch_time","dispatch_release"
         ]
         windows: Link { libs: ["kernel32","winmm","ws2_32"] }
         macos: Link { frameworks: ["AudioToolbox"] }

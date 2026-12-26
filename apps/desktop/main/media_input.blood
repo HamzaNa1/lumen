@@ -8,6 +8,7 @@ priv struct Page {
 }
 
 priv struct MediaInput {
+    transfer: u64
     url: str
     pin: str
     path: str
@@ -38,11 +39,11 @@ priv fn read_disk(mut input: MediaInput, start: u64) -> Page needs { std.sys.Fs 
     Page { offset: start, bytes: move bytes }
 }
 
-priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { net.Http } fails { wire.Error } {
+priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { PlayerTransfer, net.Http } fails { wire.Error } {
     let headers: Vec<str> = ["Range: bytes=$start-${start+BLOCK-1}"]
     if !input.revision.is_empty() { headers.push("If-Match: ${input.revision}") }
     let reply = net.fetch(net.Fetch {
-        url: input.url.clone(), pin: input.pin.clone(), headers, limit: BLOCK, timeout: 10000, connect_timeout: 3500
+        progress: transfer_progress(input.transfer), url: input.url.clone(), pin: input.pin.clone(), headers, limit: BLOCK, timeout: 10000, connect_timeout: 3500
     })?
     if reply.status == 412 { fail wire.bad("This file changed during playback. Reopen the item to continue.") }
     if reply.status == 401 || reply.status == 403 { fail wire.bad("Playback access expired. Reopen the item to continue.") }
@@ -61,7 +62,7 @@ priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { net.Http
     Page { offset: start, bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
 }
 
-priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
     for i in 0u64..input.pages.len() {
         if input.pages[i].offset == start { return i }
     }
@@ -71,7 +72,7 @@ priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { net.Http, st
     input.pages.len()-1
 }
 
-priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> needs { net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
     if offset > input.size || length > input.size-offset || length > 33554432 { fail wire.bad("Invalid media range.") }
     let data = Vec.filled(length,0u8)
     let at = 0u64
@@ -87,7 +88,7 @@ priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> n
     data
 }
 
-priv fn open_movie(mut input: MediaInput, seconds: f64) -> player.Movie needs { net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn open_movie(mut input: MediaInput, seconds: f64) -> player.Movie needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
     let _ = load_page(mut input,0)?
     let m = player.Movie.window(input.size,seconds)
     loop {
@@ -95,4 +96,25 @@ priv fn open_movie(mut input: MediaInput, seconds: f64) -> player.Movie needs { 
         let done = m.feed(data) catch { e => fail playback_error(e) }
         if done { return m }
     }
+}
+
+priv shareable extern service PlayerTransfer {
+    @c_symbol("lumen_player_transfer")
+    fn check() -> std.ffi.CFn<fn(u64,i64,i64,i64,i64) -> i32>
+}
+
+priv fn transfer_progress(handle: u64) -> Option<net.TransferProgress> needs { PlayerTransfer } {
+    .Some(net.TransferProgress { context: handle, callback: PlayerTransfer.check() })
+}
+
+// The UI owns one generation-tagged handle. Replacing it aborts stale transfers even during a blocked read.
+priv fn cancel_transfer(mut pl: NativePlayer) {
+    if pl.transfer == 0 { return }
+    while !std.hot.try_box_drop<bool>(pl.transfer) {}
+    pl.transfer = 0
+}
+
+@c_fn("lumen_player_transfer")
+pub fn player_transfer(handle: u64, _total: i64, _read: i64, _sent: i64, _wrote: i64) -> i32 {
+    std.hot.try_with_box<bool,i32>(handle,|_| 0i32) ?? 1i32
 }

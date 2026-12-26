@@ -12,6 +12,9 @@ pub struct NativePlayer {
     streams_json: str = "[]"
     chapters_json: str = "[]"
     adaptive: bool = false
+    source_height: i64 = 0
+    active_quality: str = ""
+    transfer: u64 = 0
     position: f64 = 0.0
     duration: f64 = 0.0
     buffered_end: f64 = 0.0
@@ -59,6 +62,7 @@ pub fn init_player(p: Profile) -> NativePlayer {
 }
 
 pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) -> Option<(str, str)> needs { std.sys.Fs } {
+    cancel_transfer(mut pl)
     let finish_req: Option<(str, str)> = .None
     if !pl.item_id.is_empty() {
         if conn.offline {
@@ -139,7 +143,9 @@ pub fn NativePlayer.open_from_session(
         if st.is_empty() || st == "null" { st = wire.field(wire.field(body, "media"), "streams") }
         if !st.is_empty() && st != "null" { pl.streams_json = st }
 
-        pl.adaptive = wire.flag(body,"adaptive")
+        let video = wire.field(wire.field(body,"media"),"video")
+        pl.source_height = wire.integer(wire.field(video,"size"),"height")
+        pl.adaptive = wire.flag(body,"adaptive") && pl.source_height > 0
         let chapters = wire.field(body,"chapters")
         if chapters.starts_with("[") { pl.chapters_json = chapters }
         let sp = wire.text(body, "streamUrl")
@@ -161,6 +167,11 @@ pub fn NativePlayer.open_from_session(
     let streams = std.json.decode<Vec<wire.PlayableStream>>(pl.streams_json) ?? []
     let memory = wire.field(body,"trackMemory")
     let source = wire.text(body,"sourceId")
+    if pl.adaptive {
+        let saved = wire.text(memory,"quality")
+        if saved.is_empty() { saved = wire.text(wire.field(memory,"preferences"),"quality") }
+        if wire.quality(saved) { set_quality(mut pl,saved) }
+    }
     let audio = wire.selected_stream(streams,source,memory,"audio")
     let subtitle = wire.selected_stream(streams,source,memory,"subtitle")
     for s in streams {
@@ -199,7 +210,7 @@ pub fn NativePlayer.start(
 
 pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
     """
-    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
+    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"sourceHeight":${pl.source_height},"activeQuality":${wire.quote(pl.active_quality)},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
     """
 }
 
@@ -208,7 +219,7 @@ pub fn NativePlayer.diagnostics_json(pl: NativePlayer) -> str {
     let proto = if !pl.local_file.is_empty() && !pl.converted { "Local disk" } else { "HTTP" }
     let codecs = "${pl.video_codec} ${pl.audio_codec}".trim()
     """
-    {"protocol":${wire.quote(proto)},"streamType":${wire.quote(if pl.converted { "MP4 (Converted)" } else { "Direct" })},"videoResolution":${wire.quote(res)},"playerDimensions":${wire.quote(res)},"decoder":${wire.quote("Blood $codecs")},"droppedFrames":"${pl.dropped}","activeQuality":${wire.quote(pl.quality)},"converted":${pl.converted}}
+    {"protocol":${wire.quote(proto)},"streamType":${wire.quote(if pl.converted { "HLS (Converted)" } else { "Direct" })},"videoResolution":${wire.quote(res)},"playerDimensions":${wire.quote(res)},"decoder":${wire.quote("Blood $codecs")},"droppedFrames":"${pl.dropped}","activeQuality":${wire.quote(if pl.converted { pl.active_quality } else { pl.quality })},"converted":${pl.converted}}
     """
 }
 
@@ -254,6 +265,12 @@ priv fn stream_number(streams: str, id: str, kind: str) -> u64 {
     0
 }
 
+priv fn set_quality(mut pl: NativePlayer, value: str) {
+    pl.quality = client.choose_quality(value,wire.qualities(pl.source_height,0,true),true)
+    pl.converted = pl.quality != "original"
+    pl.active_quality = ""
+}
+
 pub fn NativePlayer.control(
     mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection, action: str, payload: str
 ) needs { std.sys.Fs } {
@@ -296,10 +313,9 @@ pub fn NativePlayer.control(
         }
         "selectQuality" => {
             if pl.stream_path.is_empty() || conn.origin.is_empty() { return }
-            pl.quality = wire.text(payload,"quality")
-            pl.converted = pl.quality != "original"
-            pl.stream_url = "${conn.origin}${pl.stream_path}?grant=${wire.component(pl.grant_token)}"
-            if pl.converted { pl.stream_url.push("&transcode=1&format=mp4&video=h264&audio=aac&start=${pl.position}") }
+            let quality = wire.text(payload,"quality")
+            if !wire.quality(quality) || (quality != "original" && !pl.adaptive) { return }
+            set_quality(mut pl,quality)
             reposition(mut pl,pl.position,0)
         }
         _ => {}
