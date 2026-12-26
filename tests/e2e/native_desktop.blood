@@ -270,6 +270,10 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     let _ = app.call(r#"{"cmd":"seek","seconds":10.4}"#)?
     let middle = settled_video(mut app)?
     check(wire.text(middle,"caption") == "Second line","Converted playback lost the selected subtitle ($middle).")?
+    let hidden = select_player_track(mut app,"pl_sub","")?
+    check(wire.text(hidden,"caption").is_empty(),"Turning off subtitles during conversion left the cue visible.")?
+    let shown = select_player_track(mut app,"pl_sub",subtitle)?
+    check(wire.text(shown,"caption") == "Second line","Enabling subtitles during conversion missed the current cue.")?
     let _ = app.call(r#"{"cmd":"seek","seconds":4}"#)?
     let start = settled_video(mut app)?
     check(wire.text(start,"caption") == "Opening words","Seeking backward lost a cue spanning two pieces ($start).")?

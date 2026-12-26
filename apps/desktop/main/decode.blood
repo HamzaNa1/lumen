@@ -35,47 +35,22 @@ priv fn playback_error(error: player.Error) -> wire.Error {
 }
 
 priv fn play_source(
-    mut request: DecodeRequest, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>
-) -> Option<DecodeRequest> needs { net.Http, std.sys.Fs, PlayerTransfer } fails { wire.Error } {
-    let source = MediaInput { url: request.url.clone(), pin: request.pin.clone(), path: request.path.clone(), transfer: request.transfer }
-    let movie = open_movie(mut source,request.select)?
+    request: DecodeRequest, mut source: MediaInput, mut index: player.Movie,
+    commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>
+) needs { net.Http, std.sys.Fs, PlayerTransfer } fails { wire.Error } {
+    let movie = if index.covers(request.select) { std.mem.replace(mut index,player.Movie.new(0)) }
+        else { open_movie(mut source,request.select)? }
     let playback = player.Playback.open(move movie,request.select) catch { e => fail playback_error(e) }
     let generation = request.generation
-    let announce = true
-    let done = false
+    let ready = DecodeEvent.Loaded {
+        duration: playback.duration, warning: playback.warning.clone(),
+        video: playback.video_codec.clone(), audio: playback.audio_codec.clone()
+    }
+    if (output.send(Decoded { generation, event: move ready })) is .Err(_) { return }
     loop {
-        let pending: Option<DecodeRequest> = .None
-        if done {
-            pending = .Some(commands.recv() ?? { return .None })
-        } else {
-            let received = commands.try_recv()
-            match move received {
-                .Ok(value) => pending = .Some(value.clone())
-                .Err(.Empty) => {}
-                .Err(.Closed) => return .None
-            }
-        }
-        if pending is .Some(next) {
-            if next.quality != "original" || next.url != source.url || next.path != source.path || next.pin != source.pin { return pending }
-            request.generation = next.generation
-            source.transfer = next.transfer
-            if playback.indexed(next.select.seconds) {
-                playback.seek(next.select) catch { e => fail playback_error(e) }
-            } else {
-                let fresh = open_movie(mut source,next.select)?
-                playback = player.Playback.open(move fresh,next.select) catch { e => fail playback_error(e) }
-            }
-            generation = next.generation
-            announce = true
-            done = false
-        }
-        if announce {
-            let ready = DecodeEvent.Loaded {
-                duration: playback.duration, warning: playback.warning.clone(),
-                video: playback.video_codec.clone(), audio: playback.audio_codec.clone()
-            }
-            if (output.send(Decoded { generation, event: move ready })) is .Err(_) { return .None }
-            announce = false
+        if commands.is_closed() || commands.len() > 0 {
+            index = player.Playback.into_index(move playback)
+            return
         }
         let step = playback.advance() catch { e => fail playback_error(e) }
         match move step {
@@ -89,36 +64,37 @@ priv fn play_source(
             }
             .Present { chunk } => {
                 let event = DecodeEvent.Decoded { chunk: move chunk }
-                if (output.send(Decoded { generation, event: move event })) is .Err(_) { return .None }
+                if (output.send(Decoded { generation, event: move event })) is .Err(_) { return }
             }
             .End => {
-                if (output.send(Decoded { generation, event: .End })) is .Err(_) { return .None }
-                done = true
+                if (output.send(Decoded { generation, event: .End })) is .Err(_) { return }
+                index = player.Playback.into_index(move playback)
+                return
             }
         }
     }
 }
 
-priv fn decode_source(mut request: DecodeRequest, mut cache: AdaptiveCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>)
-    -> Option<DecodeRequest> needs { net.Http, std.sys.Fs, std.sys.Clock, PlayerTransfer, std.tasks.Tasks } fails { wire.Error } {
-    if request.quality == "original" { return play_source(mut request,commands,output)? }
+priv fn decode_source(request: DecodeRequest, mut cache: PlaybackCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>)
+    needs { net.Http, std.sys.Fs, std.sys.Clock, PlayerTransfer, std.tasks.Tasks } fails { wire.Error } {
+    cache.input.transfer = request.transfer
+    if request.quality == "original" { return play_source(request,mut cache.input,mut cache.index,commands,output)? }
     adaptive_source(request,mut cache,commands,output)?
-    .None
 }
 
 priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } {
-    let pending: Option<DecodeRequest> = .None
-    let cache = AdaptiveCache {}
+    let cache = PlaybackCache {}
     loop {
-        let request = std.mem.take(mut pending) ?? { commands.recv() ?? { break } }
-        if request.url != cache.input.url || request.pin != cache.input.pin {
-            cache = AdaptiveCache {}
+        let request = commands.recv() ?? { break }
+        if request.url != cache.input.url || request.pin != cache.input.pin || request.path != cache.input.path {
+            cache = PlaybackCache {}
             cache.input.url = request.url.clone()
             cache.input.pin = request.pin.clone()
+            cache.input.path = request.path.clone()
         }
         if request.url.is_empty() && request.path.is_empty() { continue }
-        match try decode_source(mut request,mut cache,commands,output) {
-            .Ok(next) => pending = move next
+        match try decode_source(request,mut cache,commands,output) {
+            .Ok(_) => {}
             .Err(e) => {
                 let event = DecodeEvent.Failed { message: e.message.clone() }
                 if (output.send(Decoded { generation: request.generation, event: move event })) is .Err(_) { break }

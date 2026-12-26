@@ -13,14 +13,15 @@ priv struct StoredPiece {
     piece: AdaptivePiece
 }
 
-priv struct AdaptiveCache {
+priv struct PlaybackCache {
     input: MediaInput = MediaInput { url: "", pin: "", path: "", transfer: 0 }
+    index: player.Movie = player.Movie.new(0)
     lanes: Vec<AdaptiveLane> = []
     pieces: Vec<StoredPiece> = []
     bytes: u64 = 0
 }
 
-priv fn adaptive_lane(mut cache: AdaptiveCache, r: DecodeRequest) -> u64 needs { net.Http, PlayerTransfer } fails { wire.Error } {
+priv fn adaptive_lane(mut cache: PlaybackCache, r: DecodeRequest) -> u64 needs { net.Http, PlayerTransfer } fails { wire.Error } {
     for i in 0u64..cache.lanes.len() { if cache.lanes[i].audio == r.select.audio { return i } }
     let variants = client.variants(manifest(r,"master",262144)?)?
     if cache.lanes.len() == 8 { let _ = cache.lanes.remove(0) ?? { fail wire.internal("Invalid playback manifest.") } }
@@ -28,7 +29,7 @@ priv fn adaptive_lane(mut cache: AdaptiveCache, r: DecodeRequest) -> u64 needs {
     cache.lanes.len()-1
 }
 
-priv fn adaptive_piece(mut cache: AdaptiveCache, r: DecodeRequest, lane: u64, index: i64, height: i64)
+priv fn adaptive_piece(mut cache: PlaybackCache, r: DecodeRequest, lane: u64, index: i64, height: i64)
     -> (AdaptivePiece,bool) needs { net.Http, PlayerTransfer } fails { wire.Error } {
     for entry in cache.pieces {
         if entry.height == height && entry.index == index && entry.audio == r.select.audio { return (entry.piece.clone(),true) }

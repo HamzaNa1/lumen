@@ -311,7 +311,6 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
             }
         }
         "pl_sub" => {
-            if a.desktop && a.player.converted { return }
             a.player.prev_subtitle_id = a.player.subtitle_id.clone()
             a.player.subtitle_id = value.clone()
             a.player.subtitle_busy = !value.is_empty()

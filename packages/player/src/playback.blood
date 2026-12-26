@@ -190,11 +190,25 @@ pub fn Playback.open(move movie: Movie, target: Selection) -> Playback fails { E
     p
 }
 
-pub fn Playback.indexed(p: Playback, seconds: f64) -> bool {
-    if p.extending || (p.movie.more && seconds >= p.movie.buffered-0.5) { return false }
-    if !p.movie.jumped { return true }
-    let track = if p.video != NO_TRACK { p.video } else { p.audio }
-    track != NO_TRACK && seconds > p.movie.tracks[track].samples[0].pts+0.1
+priv fn covers_start(m: Movie, target: Selection) -> bool {
+    if m.size == 0 { return false }
+    if !m.jumped { return true }
+    let track = m.track_index(.Video,1) ?? m.track_index(.Audio,target.audio) ?? { return false }
+    let before = if target.subtitle != 0 { 10.0 } else { 0.1 }
+    target.seconds >= m.tracks[track].samples[0].pts+before
+}
+
+pub fn Movie.covers(m: Movie, target: Selection) -> bool {
+    covers_start(m,target) && (!m.more || target.seconds < m.buffered-0.5)
+}
+
+pub fn Movie.can_extend(m: Movie, target: Selection) -> bool {
+    covers_start(m,target) && (!m.more || target.seconds <= m.buffered+0.5)
+}
+
+pub fn Playback.into_index(move p: Playback) -> Movie {
+    if p.extending { return Movie.new(0) }
+    move p.movie
 }
 
 pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {

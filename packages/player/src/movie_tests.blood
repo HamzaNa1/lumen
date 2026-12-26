@@ -90,13 +90,15 @@ test "Matroska range reader starts at a cue and extends through successive clust
         assert m.more && m.jumped
         assert n < 16000
         assert m.tracks[0].samples[0].key && m.tracks[0].samples[0].pts > 10.0
+        assert !m.covers(Selection { seconds: 1.0 }) && !m.covers(Selection { seconds: 19.0 })
         let p = Playback.open(move m,Selection { seconds: 15.0, audio: 0 })?
-        assert !p.indexed(1.0) && !p.indexed(19.0)
         let chunk = present(mut p,bytes)?
         assert chunk.start == 15.0 && chunk.frame.width == 640
-        assert p.indexed(19.0)
-        p.seek(Selection { seconds: 19.9, audio: 0 })?
-        assert present(mut p,bytes)?.frame.height == 360
+        let cached = Playback.into_index(move p)
+        assert cached.covers(Selection { seconds: 19.0 })
+        assert !cached.covers(Selection { seconds: 19.0, subtitle: 1 })
+        let resumed = Playback.open(move cached,Selection { seconds: 19.9, audio: 0 })?
+        assert present(mut resumed,bytes)?.frame.height == 360
     }
 }
 
