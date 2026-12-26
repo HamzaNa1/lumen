@@ -15,19 +15,32 @@ priv struct OggPage {
 @derive(Copy, Eq)
 priv enum PageRead { Pages, Last, Search }
 
-priv struct Ogg {
+priv struct OggStream {
     serial: u32 = 0
     number: u32 = 0
     headers: u64 = 0
     packet: u64 = 0
     carry: Vec<u8> = []
     gaps: Vec<PayloadGap> = []
-    crc: Vec<u32> = []
+    tail: u64 = 0
+    shift: u64 = 0
+    legacy: bool = false
+    anchor: bool = false
+    ended: bool = false
+    dropping: bool = false
+    needs_key: bool = false
+    buffered: f64 = 0.0
     samples: u64 = 0
     skip: u64 = 0
+}
+
+priv struct Ogg {
+    crc: Vec<u32> = []
+    ignored: Vec<u32> = []
     low: u64 = 0
     high: u64 = 0
-    anchor: bool = false
+    started: bool = false
+    pending: u64 = 0
     phase: PageRead = .Pages
 }
 

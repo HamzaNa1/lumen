@@ -158,6 +158,7 @@ priv fn mpeg_mux(mut m: Movie, input: [u8]) -> bool fails { Error } {
 }
 
 priv fn mux_payload(m: Movie, lane: u64, sample: Sample, data: [u8]) -> Vec<u8> fails { Error } {
+    if m.format == .Ogg { return skip_gaps(m.tracks[lane].ogg.gaps,sample.offset,data)? }
     if m.format == .Avi {
         if m.avi.lanes[lane].annex { return annex_packet(data)? }
         return skip_gaps(m.mux.lanes[lane].gaps,sample.offset,data)?

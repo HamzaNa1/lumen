@@ -113,7 +113,7 @@ priv fn vorbis_headers(id: [u8], setup: [u8]) -> Vorbis fails { Error } {
     d
 }
 
-pub fn Vorbis.new(config: [u8]) -> Vorbis fails { Error } {
+priv fn xiph_headers(config: [u8]) -> ([u8],[u8]) fails { Error } {
     if config.len() < 3 || config[0] != 2 { fail .Malformed }
     let sizes = [0u64;2]
     let pos = 1u64
@@ -128,17 +128,23 @@ pub fn Vorbis.new(config: [u8]) -> Vorbis fails { Error } {
     }
     let setup = pos+sizes[0]+sizes[1]
     if setup >= config.len() { fail .Truncated }
-    vorbis_headers(config[pos..pos+sizes[0]],config[setup..])?
+    (config[pos..pos+sizes[0]],config[setup..])
+}
+
+pub fn Vorbis.new(config: [u8]) -> Vorbis fails { Error } {
+    let (id,setup) = xiph_headers(config)?
+    vorbis_headers(id,setup)?
 }
 
 // A packet spans half of each adjoining window. Container timestamps may only have millisecond precision.
 priv struct VorbisClock {
     sizes: Vec<u64> = []
+    tick: u64 = 0
     previous: u64 = 0
 }
 
 priv fn vorbis_clock(d: Vorbis) -> VorbisClock {
-    let c = VorbisClock {}
+    let c = VorbisClock { tick: if d.short.n == d.long.n { d.short.n } else { d.short.n/2 } }
     for mode in d.modes { c.sizes.push(if mode.large { d.long.n } else { d.short.n }) }
     c
 }

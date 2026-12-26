@@ -1,0 +1,121 @@
+namespace player
+
+priv fn th_eob(mut b: Bits, token: i64, remaining: u64) -> u64 fails { Error } {
+    if token < 3 { return token.to_u64()+1 }
+    if token < 6 { return ((1i64<<(token-1))+bits(mut b,token-1)?).to_u64() }
+    let count = bits(mut b,12)?.to_u64()
+    if count > 0 { count } else { remaining }
+}
+
+priv fn th_token(mut b: Bits, mut f: ThFrame, i: u64, pos: u64, token: i64) fails { Error } {
+    if token < 9 {
+        let next = pos+1+bits(mut b,if token == 7 { 3 } else { 6 })?.to_u64()
+        if next > 64 { fail .Video }
+        f.blocks[i].next = next.to_u8()
+        return
+    }
+    let negative = if token < 13 { token%2 == 0 } else { flag(mut b)? }
+    let at = pos
+    let value = 1i64
+    if token <= 12 {
+        value = (token-7)/2
+    } else if token <= 16 {
+        value = token-10
+    } else if token <= 22 {
+        value = 5+(1i64<<(token-16))+bits(mut b,if token == 22 { 9 } else { token-16 })?
+    } else if token <= 27 {
+        at += (token-22).to_u64()
+    } else if token <= 29 {
+        at += if token == 28 { 6+bits(mut b,2)?.to_u64() } else { 10+bits(mut b,3)?.to_u64() }
+    } else {
+        value = 2+bit(mut b)?
+        at += if token == 30 { 1u64 } else { 2+bit(mut b)?.to_u64() }
+    }
+    if at >= 64 { fail .Video }
+    f.coeff[i][SCAN8[at]] = (if negative { -value } else { value }).to_i16()
+    f.blocks[i].next = (at+1).to_u8()
+}
+
+priv fn th_coefficients(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
+    let luma = d.planes[1].offset/64
+    let active = f.coded.len()
+    let eob = 0u64
+    let y = 0u64
+    let uv = 0u64
+    for pos in 0u64..64 {
+        if pos < 2 {
+            y = bits(mut b,4)?.to_u64()
+            uv = bits(mut b,4)?.to_u64()
+        } else if active == 0 { break }
+        let base = if pos == 0 { 0u64 } else if pos < 6 { 16u64 } else if pos < 15 { 32u64 } else if pos < 28 { 48u64 } else { 64u64 }
+        let n = 0u64
+        for j in 0u64..active {
+            let i = f.coded[j].to_u64()
+            if f.blocks[i].next.to_u64() == pos {
+                if eob == 0 {
+                    let root = d.roots[base+(if i < luma { y } else { uv })].to_i64()
+                    let token = if root < 0 { -1-root } else { prefix_code(mut b,d.trees,root.to_u64())? }
+                    if token < 7 { eob = th_eob(mut b,token,active-j+n)? }
+                    else { th_token(mut b,mut f,i,pos,token)? }
+                }
+                if eob != 0 { eob -= 1; continue }
+                if f.blocks[i].next == 64 { continue }
+            }
+            f.coded[n] = i.to_u32()
+            n += 1
+        }
+        active = n
+    }
+    if eob != 0 || active != 0 { fail .Video }
+}
+
+@inline
+priv fn th_reference(mode: u8) -> u64 {
+    if mode == 1 { 0 } else if mode == 5 || mode == 6 { 2 } else { 1 }
+}
+
+priv fn th_dc(p: [i64;4], available: u64, last: i64) -> i64 {
+    match available {
+        0 => last
+        1 | 3 => p[0]
+        2 => p[1]
+        4 | 6 | 12 => p[2]
+        5 => (p[0]+p[2])/2
+        7 | 15 => {
+            let pred = (29*(p[0]+p[2])-26*p[1])/32
+            if (pred-p[2]).abs() > 128 { p[2] }
+            else if (pred-p[0]).abs() > 128 { p[0] }
+            else if (pred-p[1]).abs() > 128 { p[1] }
+            else { pred }
+        }
+        8 => p[3]
+        9 | 11 | 13 => (75*p[0]+53*p[3])/128
+        10 => (p[1]+p[3])/2
+        _ => (3*(p[1]+p[3])+10*p[2])/16
+    }
+}
+
+priv fn th_predict_dc(mut f: ThFrame, plane: VideoPlane) {
+    let recent = [0i64;3]
+    let w = plane.stride/8
+    for y in 0u64..plane.rows/8 {
+        for x in 0u64..w {
+            let i = plane.offset/64+y*w+x
+            if !f.blocks[i].coded { continue }
+            let source = th_reference(f.blocks[i].mode)
+            let p = [0i64;4]
+            let mask = 0u64
+            for k in 0u64..4 {
+                if (x == 0 && k < 2) || (y == 0 && k != 0) || (x+1 == w && k == 3) { continue }
+                let near = if k == 0 { i-1 } else { i-w+k-2 }
+                if f.blocks[near].coded && th_reference(f.blocks[near].mode) == source {
+                    mask |= 1u64<<k
+                    p[k] = f.coeff[near][0].to_i64()
+                }
+            }
+            let dc = th_wrap(f.coeff[i][0].to_i64()+th_dc(p,mask,recent[source]))
+            f.coeff[i][0] = dc.to_i16()
+            recent[source] = dc
+        }
+    }
+}

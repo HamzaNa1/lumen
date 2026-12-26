@@ -71,9 +71,13 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
         }
         // Millisecond timestamps round a 512-sample block alternately to 10 or 11 ms.
         // Preserve the sample clock across rounding, while respecting real discontinuities.
-        if t.samples.is_empty() && m.jumped && length > 0.0 {
-            let nearest = ((seconds+t.delay)/length).round()*length-t.delay
-            if (nearest-seconds).abs() <= m.mkv.scale { seconds = nearest }
+        if m.jumped && (t.samples.is_empty() || (t.vorbis.tick != 0 && t.samples.len() == 1)) {
+            // The first Vorbis packet only primes the overlap. Its successor also needs an absolute sample time.
+            let step = if t.vorbis.tick != 0 { t.vorbis.tick.to_f64()/t.rate.to_f64() } else { length }
+            if step > 0.0 {
+                let nearest = ((seconds+t.delay)/step).round()*step-t.delay
+                if (nearest-seconds).abs() <= m.mkv.scale { seconds = nearest }
+            }
         }
         if !t.samples.is_empty() {
             let prev = t.samples[t.samples.len()-1]

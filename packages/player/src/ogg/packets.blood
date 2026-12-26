@@ -1,0 +1,104 @@
+namespace player
+
+priv fn ogg_bos(mut m: Movie, page: OggPage, data: [u8]) fails { Error } {
+    if m.ogg.started || page.number != 0 || page.flags&1 != 0 || page.header == 27 { fail .Malformed }
+    if m.tracks.len()+m.ogg.ignored.len() >= MAX_TRACKS { fail .Limit }
+    for t in m.tracks { if t.ogg.serial == page.serial { fail .Malformed } }
+    for serial in m.ogg.ignored { if serial == page.serial { fail .Malformed } }
+    for i in 27u64..page.header-1 { if data[i] != 255 { fail .Malformed } }
+    if data[page.header-1] == 255 { fail .Unsupported }
+    if ogg_identify(m.tracks.len()+1,data[page.header..])? is .Some(t) {
+        t.ogg.serial = page.serial
+        t.ogg.number = 1
+        m.tracks.push(move t)
+    } else { m.ogg.ignored.push(page.serial) }
+}
+
+priv fn ogg_unit(t: Track) -> f64 {
+    if t.kind == .Video { t.frame_duration } else { 1.0/t.rate.to_f64() }
+}
+
+priv fn ogg_granule(t: Track, value: u64) -> u64 {
+    if t.kind == .Audio { return value }
+    let shift = t.ogg.shift
+    (value>>shift)+(value&((1u64<<shift)-1))+(if t.ogg.legacy { 1u64 } else { 0u64 })
+}
+
+priv fn ogg_packet(mut t: Track, data: [u8], offset: u64, size: u64, mut count: u64) fails { Error } {
+    if t.ogg.headers != 0 { return ogg_headers(mut t,data)? }
+    if count >= MAX_SAMPLES || size > MAX_PACKET { fail .Limit }
+    let frames = 1u64
+    let key = true
+    if t.kind == .Video {
+        if !data.is_empty() && data[0]&128 != 0 { fail .Malformed }
+        key = !data.is_empty() && data[0]&64 == 0
+        if t.ogg.needs_key && !key { return }
+        if t.samples.is_empty() && !key { fail .Video }
+        t.ogg.needs_key = false
+    } else { frames = ogg_audio_frames(mut t,data)? }
+    let unit = ogg_unit(t)
+    let pts = (t.ogg.samples.to_f64()-t.ogg.skip.to_f64())*unit
+    t.samples.push(Sample { offset, size: size.to_u32(), pts, duration: frames.to_f64()*unit, key })
+    t.ogg.samples += frames
+    count += 1
+}
+
+priv fn ogg_time(mut t: Track, page: OggPage, from: u64) fails { Error } {
+    if page.granule > 0x7fffffffffffffffu64 { fail .Malformed }
+    let unit = ogg_unit(t)
+    let end = ogg_granule(t,page.granule)
+    if end.to_f64()*unit > 31536000.0 { fail .Malformed }
+    if t.ogg.anchor || (from == 0 && !t.ogg.ended) {
+        let shift = end.to_f64()-t.ogg.samples.to_f64()
+        for i in from..t.samples.len() {
+            t.samples[i].pts = ((t.samples[i].pts/unit).round()+shift)*unit
+        }
+        t.ogg.samples = end
+        t.ogg.anchor = false
+    }
+    if !t.ogg.ended && end != t.ogg.samples { fail .Malformed }
+    if end > t.ogg.samples { fail .Truncated }
+    t.ogg.buffered = (end.to_f64()-t.ogg.skip.to_f64())*unit
+}
+
+priv fn ogg_packets(mut t: Track, page: OggPage, data: [u8], at: u64, mut count: u64) fails { Error } {
+    if t.ogg.ended { fail .Malformed }
+    let continued = page.flags&1 != 0
+    if t.ogg.number == 0 && t.ogg.anchor {
+        t.ogg.dropping = continued
+    } else if page.number != t.ogg.number || continued != (t.ogg.dropping || !t.ogg.carry.is_empty()) {
+        fail .Malformed
+    }
+    t.ogg.number = page.number+1
+    t.ogg.ended = page.flags&4 != 0
+    let first = t.samples.len()
+    if !t.ogg.carry.is_empty() {
+        // Other streams can have whole pages between the fragments of this packet.
+        if t.ogg.gaps.len() >= MAX_SAMPLES || at+page.header-t.ogg.packet > MAX_PACKET { fail .Limit }
+        t.ogg.gaps.push(PayloadGap { start: t.ogg.tail, size: at+page.header-t.ogg.tail })
+    }
+    let pos = page.header
+    let start = pos
+    for n in data[27..page.header] {
+        pos += n.to_u64()
+        if n == 255 { continue }
+        if t.ogg.dropping { t.ogg.dropping = false }
+        else if t.ogg.carry.is_empty() {
+            ogg_packet(mut t,data[start..pos],at+start,pos-start,mut count)?
+        } else {
+            let offset = t.ogg.packet
+            let packet = std.mem.replace(mut t.ogg.carry,[])
+            packet.append_move(data[start..pos].to_vec())
+            ogg_packet(mut t,packet,offset,at+pos-offset,mut count)?
+        }
+        start = pos
+    }
+    if start < pos && !t.ogg.dropping {
+        if t.ogg.carry.is_empty() { t.ogg.packet = at+start }
+        t.ogg.carry.append_move(data[start..pos].to_vec())
+        if t.ogg.carry.len() > MAX_PACKET { fail .Limit }
+    }
+    t.ogg.tail = at+pos
+    if t.ogg.ended && (!t.ogg.carry.is_empty() || t.ogg.dropping || t.ogg.headers != 0) { fail .Truncated }
+    if t.samples.len() > first || t.ogg.ended { ogg_time(mut t,page,first)? }
+}

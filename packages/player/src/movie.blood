@@ -31,6 +31,7 @@ pub struct Track {
     priv signal: VideoSignal = VideoSignal {}
     priv layout: DisplayLayout = DisplayLayout {}
     priv frame_duration: f64 = 0.0
+    priv ogg: OggStream = OggStream {}
     priv vorbis: VorbisClock = VorbisClock {}
     priv delay: f64 = 0.0
     priv ordered: u64 = 0
