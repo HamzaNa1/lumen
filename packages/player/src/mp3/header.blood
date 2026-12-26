@@ -1,0 +1,84 @@
+namespace player
+
+@derive(Copy)
+priv struct MpegAudio {
+    layer: u8
+    bitrate: u64
+    bound: u64
+    version: u8
+    rate: u64
+    index: u64
+    channels: u64
+    start: u64
+    main: u64
+    samples: u64
+    size: u64
+    mode: u8
+}
+
+priv fn mpeg_audio_header(data: [u8]) -> MpegAudio fails { Error } {
+    if data.len() < 4 { fail .Truncated }
+    let version = (data[1]>>3)&3
+    let layer = 4u8-((data[1]>>1)&3)
+    if data[0] != 255 || data[1]&0xe0 != 0xe0 || version == 1 || layer == 4 { fail .Malformed }
+    let rates: [u64;3] = [44100,48000,32000]
+    let full: [u64;15] = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320]
+    let low: [u64;15] = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160]
+    let one: [u64;15] = [0,32,64,96,128,160,192,224,256,288,320,352,384,416,448]
+    let one_low: [u64;15] = [0,32,48,56,64,80,96,112,128,144,160,176,192,224,256]
+    let two: [u64;15] = [0,32,48,56,64,80,96,112,128,160,192,224,256,320,384]
+    let code = (data[2]>>4).to_u64()
+    let freq = ((data[2]>>2)&3).to_u64()
+    if code == 0 { fail .Unsupported }
+    if freq == 3 || code == 15 { fail .Malformed }
+    let shift = if version == 3 { 0u64 } else if version == 2 { 1u64 } else { 2u64 }
+    let rate = rates[freq]>>shift
+    let bitrate = if layer == 1 {
+        if version == 3 { one[code] } else { one_low[code] }
+    } else if version != 3 { low[code] } else if layer == 2 { two[code] } else { full[code] }
+    let samples = if layer == 1 { 384u64 } else if version == 3 || layer == 2 { 1152u64 } else { 576u64 }
+    let pad = ((data[2]>>1)&1).to_u64()
+    let size = if layer == 1 { 4*(12000*bitrate/rate+pad) } else { (samples*125*bitrate)/rate+pad }
+    let mono = data[3]>>6 == 3
+    let side = if layer != 3 { 0u64 } else if version == 3 {
+        if mono { 17u64 } else { 32u64 }
+    } else if mono { 9u64 } else { 17u64 }
+    let start = if data[1]&1 != 0 { 4u64 } else { 6u64 }
+    if size < start+side { fail .Malformed }
+    MpegAudio {
+        layer, bitrate, bound: if data[3]>>6 == 1 { 4*(((data[3]>>4)&3).to_u64()+1) } else { 32u64 },
+        version, rate, samples, size, index: shift*3+freq, start, main: start+side,
+        channels: if mono { 1u64 } else { 2u64 }, mode: if data[3]>>6 == 1 { (data[3]>>4)&3 } else { 0u8 }
+    }
+}
+
+// Xing counts only audio frames. LAME combines its encoder delay and the filter bank's 529-sample latency.
+priv fn layer3_tag(mut f: Elementary, data: [u8], h: MpegAudio) -> bool fails { Error } {
+    let pos = h.main-h.start+4
+    if data.len() < pos+8 { return false }
+    let name = std.bytes.load_u32_be(data,pos)
+    if name != tag("Xing") && name != tag("Info") { return false }
+    let flags = data[pos+7]
+    pos += 8
+    if flags&1 == 0 { return true }
+    if pos+4 > data.len() { fail .Truncated }
+    let count = std.bytes.load_u32_be(data,pos).to_u64()
+    if count > MAX_SAMPLES { fail .Limit }
+    pos += 4
+    if flags&2 != 0 { pos += 4 }
+    if flags&4 != 0 { pos += 100 }
+    if flags&8 != 0 { pos += 4 }
+    f.total = count*h.samples
+    if pos+24 <= data.len() {
+        let encoder = std.bytes.load_u32_be(data,pos)
+        if encoder == tag("LAME") || encoder == tag("Lavf") || encoder == tag("Lavc") {
+            let delay = (std.bytes.load_u16_be(data,pos+21)>>4).to_u64()
+            let padding = (std.bytes.load_u16_be(data,pos+22)&4095).to_u64()
+            if delay+padding < f.total && delay < 3000 && padding >= 529 {
+                f.skip = delay+529
+                f.total -= delay+padding
+            }
+        }
+    }
+    true
+}

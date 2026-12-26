@@ -45,13 +45,15 @@ priv const MAX_SAMPLES: u64 = 3000000
 priv const MAX_TRACKS: u64 = 64
 
 @derive(Copy, Eq)
-priv enum Container { Unknown, Mp4, Matroska, Wave, Aiff, FlacFile }
+priv enum Container { Unknown, Mp4, Matroska, Wave, Aiff, FlacFile, Tagged, Elementary }
 
 priv fn identify(data: [u8]) -> Container {
     let code = std.bytes.load_u32_be(data,0)
     if code.to_u64() == EBML { return .Matroska }
     if code == tag("RIFF") || code == tag("RF64") || code == tag("BW64") { return .Wave }
     if code == tag("fLaC") { return .FlacFile }
+    if code>>8 == 0x494433 { return .Tagged }
+    if code>>16 == 0x0b77 || code == 0x7ffe8001 || code>>21 == 0x7ff { return .Elementary }
     if code == tag("FORM") { return .Aiff }
     .Mp4
 }
@@ -65,6 +67,7 @@ pub struct Movie {
     priv sample_count: u64 = 0
     priv boxes: u64 = 0
     priv format: Container = .Unknown
+    priv elementary: Elementary = Elementary {}
     priv flac: FlacFile = FlacFile {}
     priv sound: SoundFile = SoundFile {}
     priv mkv: Matroska = Matroska {}
@@ -87,6 +90,8 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
     if movie.format == .Unknown { movie.format = identify(data) }
     if movie.boxes > (if movie.format == .Matroska { 3*MAX_SAMPLES } else { 65536u64 }) { fail .Limit }
     let complete = match movie.format {
+        .Tagged => id3v2(mut movie,data)?
+        .Elementary => elementary_file(mut movie,data)?
         .FlacFile => flac_file(mut movie,data)?
         .Mp4 => mp4_box(mut movie,data)?
         .Matroska => matroska_feed(mut movie,data)?
@@ -95,7 +100,7 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
     }
     if complete {
         if movie.tracks.is_empty() { fail .Unsupported }
-        let declared = movie.format == .Matroska && movie.duration > 0.0
+        let declared = (movie.format == .Matroska || movie.format == .Elementary) && movie.duration > 0.0
         for t in mut movie.tracks {
             t.build_order()
             if !t.samples.is_empty() && !declared {

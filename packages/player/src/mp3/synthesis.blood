@@ -1,0 +1,130 @@
+namespace player
+
+priv struct Polyphase {
+    ring: [f64;1024] = [0.0;1024]
+    head: u64 = 0
+}
+
+priv struct Mp3History {
+    overlap: [f64;576] = [0.0;576]
+    synth: Polyphase = Polyphase {}
+}
+
+priv struct Mp3 {
+    reservoir: Vec<u8> = []
+    history: Vec<Mp3History> = []
+    alias: [Complex;8] = [Complex {};8]
+    long: Vec<f64> = []
+    short: Vec<f64> = []
+    matrix: Vec<f64> = []
+}
+
+priv fn mpeg_matrix() -> Vec<f64> {
+    let matrix: Vec<f64> = []
+    for i in 0u64..64 {
+        for k in 0u64..32 { matrix.push((PI*((16+i)*(2*k+1)).to_f64()/64.0).cos()) }
+    }
+    matrix
+}
+
+priv fn mpeg_synthesis(mut s: Polyphase, matrix: [f64], row: [f64], mut pcm: [f32], stride: u64) {
+    s.head = (s.head+960)&1023
+    for i in 0u64..64 {
+        let v = 0.0
+        for k in 0u64..32 { v += row[k]*matrix[i*32+k] }
+        s.ring[s.head+i] = v
+    }
+    for i in 0u64..32 {
+        let v = 0.0
+        for block in 0u64..16 {
+            let at = (s.head+block*64+(block&1)*32+i)&1023
+            v += s.ring[at]*MPEG_TAPS[32*block+i].to_f64()
+        }
+        pcm[i*stride] = (v/65536.0).to_f32()
+    }
+}
+
+priv fn mp3_window(block: u64, i: u64) -> f64 {
+    let a = (i.to_f64()+0.5)*PI
+    if block == 2 { return (a/12.0).sin() }
+    if block == 1 && i >= 18 {
+        if i < 24 { return 1.0 }
+        if i >= 30 { return 0.0 }
+        return ((a-18.0*PI)/12.0).sin()
+    }
+    if block == 3 && i < 18 {
+        if i < 6 { return 0.0 }
+        if i >= 12 { return 1.0 }
+        return ((a-6.0*PI)/12.0).sin()
+    }
+    (a/36.0).sin()
+}
+
+priv fn mp3_new() -> Mp3 {
+    let d = Mp3 { matrix: mpeg_matrix(), history: [Mp3History {},Mp3History {}] }
+    let alias: [f64;8] = [-0.6,-0.535,-0.33,-0.185,-0.095,-0.041,-0.0142,-0.0037]
+    for i in 0u64..8 {
+        let cs = 1.0/(1.0+alias[i]*alias[i]).sqrt()
+        d.alias[i] = Complex { re: cs, im: cs*alias[i] }
+    }
+    for block in 0u64..4 {
+        let n = if block == 2 { 6u64 } else { 18u64 }
+        for i in 0u64..2*n {
+            let scale = mp3_window(block,i)
+            for k in 0u64..n {
+                let v = scale*(PI*((2*i+1+n)*(2*k+1)).to_f64()/(4*n).to_f64()).cos()
+                if block == 2 { d.short.push(v) } else { d.long.push(v) }
+            }
+        }
+    }
+    d
+}
+
+priv fn mp3_hybrid(d: Mp3, g: Granule, mut spectrum: [f64], mut overlap: [f64], mut output: [f64]) {
+    let long = if g.block != 2 { 32u64 } else if g.mixed { 2u64 } else { 0u64 }
+    for sb in 1u64..long {
+        for k in 0u64..8 {
+            let left = sb*18-1-k
+            let right = sb*18+k
+            let v = product(Complex { re: spectrum[left], im: spectrum[right] },d.alias[k])
+            spectrum[left] = v.re
+            spectrum[right] = v.im
+        }
+    }
+    for sb in 0u64..32 {
+        let start = sb*18
+        let x = [0.0f64;36]
+        if sb >= long {
+            for w in 0u64..3 {
+                for i in 0u64..12 {
+                    let v = 0.0
+                    for j in 0u64..6 { v += d.short[i*6+j]*spectrum[start+w+j*3] }
+                    x[6+w*6+i] += v
+                }
+            }
+        } else {
+            let kernel = if g.block == 2 { 0u64 } else if g.block == 3 { 2u64 } else { g.block }
+            for i in 0u64..36 {
+                let v = 0.0
+                let base = (kernel*36+i)*18
+                for j in 0u64..18 { v += d.long[base+j]*spectrum[start+j] }
+                x[i] = v
+            }
+        }
+        for i in 0u64..18 {
+            let v = overlap[start+i]+x[i]
+            overlap[start+i] = x[18+i]
+            output[i*32+sb] = if sb&i&1 != 0 { -v } else { v }
+        }
+    }
+}
+
+priv fn mp3_output(mut d: Mp3, g: Granule, c: u64, mut spectrum: [f64], mut pcm: [f32], channels: u64) {
+    let overlap = d.history[c].overlap
+    let row = [0.0f64;576]
+    mp3_hybrid(d,g,mut spectrum,mut overlap,mut row)
+    d.history[c].overlap = overlap
+    for i in 0u64..18 {
+        mpeg_synthesis(mut d.history[c].synth,d.matrix,row[i*32..],mut pcm[i*32*channels..],channels)
+    }
+}

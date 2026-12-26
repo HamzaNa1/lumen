@@ -90,7 +90,7 @@ priv fn descriptor(data: [u8], kind: u8) -> [u8] fails { Error } {
     fail .Malformed
 }
 
-priv fn decoder_config(esds: [u8]) -> [u8] fails { Error } {
+priv fn decoder_info(esds: [u8]) -> [u8] fails { Error } {
     let es = descriptor(esds[4..],3)?
     if es.len() < 3 { fail .Truncated }
     let pos = if es[2]&128 != 0 { 5u64 } else { 3u64 }
@@ -102,7 +102,7 @@ priv fn decoder_config(esds: [u8]) -> [u8] fails { Error } {
     if pos > es.len() { fail .Truncated }
     let cfg = descriptor(es[pos..],4)?
     if cfg.len() < 13 { fail .Truncated }
-    descriptor(cfg[13..],5)?
+    cfg
 }
 
 priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
@@ -117,7 +117,7 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             track.height = std.bytes.load_u16_be(desc,26).to_u64()
             match track.codec {
                 "avc1" | "avc3" => full(desc[78..],"avcC",7)?,
-                "mp4v" => decoder_config(full(desc[78..],"esds",4)?)?,
+                "mp4v" => descriptor(decoder_info(full(desc[78..],"esds",4)?)?[13..],5)?,
                 _ => desc[0..0]
             }
         }
@@ -129,7 +129,13 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             let start = if std.bytes.load_u16_be(desc,8) == 1 { 44u64 } else { 28u64 }
             if desc.len() < start { fail .Truncated }
             match track.codec {
-                "mp4a" => decoder_config(full(desc[start..],"esds",4)?)?,
+                "mp4a" => {
+                    let info = decoder_info(full(desc[start..],"esds",4)?)?
+                    if info[0] == 0x6b || info[0] == 0x69 {
+                        track.codec = ".mp3"
+                        desc[0..0]
+                    } else { descriptor(info[13..],5)? }
+                }
                 "fLaC" => full(desc[start..],"dfLa",4)?,
                 _ => desc[0..0]
             }

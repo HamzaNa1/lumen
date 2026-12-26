@@ -1,0 +1,122 @@
+namespace player
+
+priv struct Elementary {
+    samples: u64 = 0
+    skip: u64 = 0
+    total: u64 = 0
+    tagged: bool = false
+}
+
+priv fn id3v2(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if data.len() < 10 { m.needed = 10; return false }
+    if data[3] < 2 || data[3] > 4 { fail .Unsupported }
+    let count = 0u64
+    for b in data[6..10] {
+        if b&0x80 != 0 { fail .Malformed }
+        count = (count<<7)+b.to_u64()
+    }
+    count += if data[3] == 4 && data[5]&16 != 0 { 20u64 } else { 10u64 }
+    if count > m.size-m.offset { fail .Truncated }
+    m.offset += count
+    m.needed = 8
+    m.format = .Unknown
+    false
+}
+
+priv struct SoundFrame {
+    size: u64
+    samples: u64
+    rate: u64
+    channels: u64
+    header: u64 = 0
+    codec: str
+    config: Vec<u8> = []
+}
+
+priv fn adts_header(data: [u8]) -> SoundFrame fails { Error } {
+    if data.len() < 7 { fail .Truncated }
+    if data[0] != 255 || data[1]&246 != 240 { fail .Malformed }
+    let header = if data[1]&1 != 0 { 7u64 } else { 9u64 }
+    let index = (data[2]>>2)&15
+    let layout = ((data[2]&1)<<2)|(data[3]>>6)
+    let size = ((std.bytes.load_u32_be(data,2)>>5)&8191).to_u64()
+    if size <= header || index >= 13 { fail .Malformed }
+    if data[2]>>6 != 1 || data[6]&3 != 0 || layout == 0 { fail .Unsupported }
+    SoundFrame {
+        size, header, samples: 1024, codec: "mp4a", rate: AAC_RATES[index],
+        channels: if layout == 7 { 8u64 } else { layout.to_u64() },
+        config: [16|(index>>1),((index&1)<<7)|(layout<<3)]
+    }
+}
+
+priv fn sound_header(mut f: Elementary, data: [u8]) -> SoundFrame fails { Error } {
+    let b = Bits { data }
+    if data[0] == 0x0b {
+        let frame = ac3_header(mut b)?
+        return SoundFrame {
+            codec: if frame.enhanced { "ec-3" } else { "ac-3" },
+            samples: 256*frame.blocks, size: frame.size, rate: AC3_RATES[frame.alloc.rate_code]>>frame.alloc.shift,
+            channels: frame.full+if frame.lfe { 1u64 } else { 0u64 }
+        }
+    }
+    if data[0] == 0x7f {
+        let frame = dts_header(mut b)?
+        return SoundFrame {
+            codec: "dtsc", samples: frame.samples, size: frame.size, rate: frame.rate,
+            channels: frame.ch.len()+if frame.lfe > 0 { 1u64 } else { 0u64 }
+        }
+    }
+    if data[1]&6 == 0 { return adts_header(data)? }
+    let h = mpeg_audio_header(data)?
+    if h.size > data.len() { fail .Truncated }
+    let skip = h.layer == 3 && f.samples == 0 && !f.tagged && layer3_tag(mut f,data[..h.size],h)?
+    if skip { f.tagged = true }
+    SoundFrame {
+        codec: if h.layer == 1 { ".mp1" } else if h.layer == 2 { ".mp2" } else { ".mp3" }, size: h.size, samples: if skip { 0u64 } else { h.samples },
+        rate: h.rate, channels: h.channels
+    }
+}
+
+priv fn elementary_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let final = data.len() == m.size-m.offset
+    if !final && data.len() < AUDIO_WINDOW {
+        m.needed = std.num.min(m.size-m.offset,AUDIO_WINDOW)
+        return false
+    }
+    let pos = 0u64
+    while pos < data.len() {
+        let packet = data[pos..]
+        if packet.len() < 16384 && !final { break }
+        if packet.len() >= 3 && packet.len() <= 128 && std.bytes.find(packet,0,3,b"TAG") == 0 {
+            if packet.len() != 128 { fail .Truncated }
+            pos += 128
+            break
+        }
+        if packet.len() < 7 { fail .Truncated }
+        let h = sound_header(mut m.elementary,packet)?
+        if h.size > packet.len() { fail .Truncated }
+        if h.samples > 0 {
+            if m.tracks.is_empty() {
+                m.tracks.push(Track { kind: .Audio, id: 1, codec: h.codec.clone(), rate: h.rate, channels: h.channels, config: h.config.clone() })
+            }
+            if h.codec != m.tracks[0].codec || h.rate != m.tracks[0].rate || h.channels != m.tracks[0].channels { fail .Unsupported }
+            if m.sample_count >= MAX_SAMPLES { fail .Limit }
+            let start = (m.elementary.samples.to_f64()-m.elementary.skip.to_f64())/h.rate.to_f64()
+            let length = h.samples.to_f64()/h.rate.to_f64()
+            m.tracks[0].samples.push(Sample {
+                offset: m.offset+pos+h.header, size: (h.size-h.header).to_u32(), pts: start, duration: length, key: true
+            })
+            m.sample_count += 1
+            m.elementary.samples += h.samples
+            m.buffered = start+length
+            if m.elementary.total > 0 { m.duration = m.elementary.total.to_f64()/h.rate.to_f64() }
+        }
+        pos += h.size
+    }
+    m.offset += pos
+    m.more = m.offset < m.size
+    m.needed = std.num.min(m.size-m.offset,AUDIO_WINDOW)
+    if m.more { return m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+4.0 }
+    if m.elementary.samples < m.elementary.total+m.elementary.skip { fail .Truncated }
+    true
+}

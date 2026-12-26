@@ -39,7 +39,7 @@ priv fn flac_probe(mut m: Movie) {
 }
 
 priv fn flac_metadata(mut m: Movie, data: [u8]) -> bool fails { Error } {
-    let at = if m.offset == 0 { 4u64 } else { 0u64 }
+    let at = if m.tracks.is_empty() { 4u64 } else { 0u64 }
     let kind = data[at]&127
     let size = (std.bytes.load_u32_be(data,at)&0xffffff).to_u64()
     let end = at+4+size

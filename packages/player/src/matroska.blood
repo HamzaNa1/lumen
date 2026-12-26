@@ -51,6 +51,8 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         "A_PCM/INT/BIG" => "twos"
         "A_PCM/FLOAT/IEEE" => "float"
         "A_MPEG/L3" => ".mp3"
+        "A_MPEG/L2" => ".mp2"
+        "A_MPEG/L1" => ".mp1"
         "A_OPUS" => "Opus"
         _ => name.clone()
     }

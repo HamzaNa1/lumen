@@ -47,3 +47,35 @@ test "FLAC mid-side prediction yields the reference PCM, honors seek points and 
         assert (try present(mut bad,data)) is .Err(.Malformed)
     }
 }
+
+test "MPEG Layer III skips ID3, honors gapless sample counts and primes the reservoir on every seek" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/sweep.mp3")?
+        let m = index(data)?
+        assert m.tracks[0].samples.len() == 22
+        assert m.tracks[0].samples[0].pts < 0.0
+        let p = Playback.open(move m,Selection {})?
+        let values: Vec<f32> = []
+        loop {
+            let chunk = present(mut p,data)?
+            values.append_move(move chunk.audio.samples)
+            if chunk.end == p.duration { break }
+        }
+        let indices: [u64;10] = [0,1,100,254,8045,12348,27001,31415,40221,46229]
+        let reference: [i64;10] = [2855,7353,7703,11693,-9820,8852,-6560,13140,3505,2779]
+        assert values.len() == 46230
+        for i in 0u64..indices.len() {
+            assert ((values[indices[i]].to_f64()*32768.0).round().to_i64()-reference[i]).abs() <= 1
+        }
+        for seconds in [0.431f64,0.113,0.492] {
+            p.seek(Selection { seconds })?
+            let chunk = present(mut p,data)?
+            let start = (44100.0*seconds).round().to_u64()*2
+            assert chunk.audio.samples == values[start..start+chunk.audio.samples.len()].to_vec()
+        }
+        assert (try index(data[..data.len()-10])) is .Err(.Truncated)
+        assert (try index(data[..data.len()-140])) is .Err(.Truncated)
+        data[8] = 128
+        assert (try index(data)) is .Err(.Malformed)
+    }
+}
