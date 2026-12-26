@@ -103,7 +103,7 @@ priv fn m4_intra_block(mut b: Bits, mut values: [i64], l: M4Layer, q: i64, separ
             let (last,run,level) = m4_coefficient(mut b,true)?
             k += run
             if k >= 64 { fail .Malformed }
-            let pos = if !predict { SCAN8[k] } else if vertical { M4_HORIZONTAL[k] } else { M4_VERTICAL[k] }
+            let pos = if !predict { SCAN8[k] } else if vertical { M4_HORIZONTAL[k] } else { ALTERNATE_SCAN[k] }
             values[pos] = level
             if last { break }
             k += 1

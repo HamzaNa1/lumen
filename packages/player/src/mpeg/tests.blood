@@ -1,0 +1,72 @@
+namespace player
+
+priv fn reframe_transport(input: [u8], stride: u64) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    for i in 0u64..input.len()/192 {
+        let start = i*192
+        if stride == 192 { data.push_bytes(input[start..start+4]) }
+        data.push_bytes(input[start+4..start+192])
+        if stride == 204 { data.push_bytes([0u8;16]) }
+    }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+test "transport packet boundaries preserve AVC pictures, ADTS and the clock on a seek" {
+    provide { std.sys.Host } {
+        let original = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let source = std.sys.Fs.read("tests/fixtures/motion.m2ts")?
+        let reference = Playback.open(index(original)?,Selection {})?
+        let hashes: Vec<u32> = []
+        let pcm: Vec<f32> = []
+        for _ in 0u64..24 {
+            let frame = present(mut reference,original)?
+            hashes.push(std.hash.crc32(frame.frame.pixels))
+            pcm.append_move(move frame.audio.samples)
+        }
+        for stride in [188u64,192,204] {
+            let data = reframe_transport(source,stride)
+            let movie = index(data)?
+            assert movie.tracks.len() == 2 && movie.mux.stride == stride
+            let p = Playback.open(move movie,Selection {})?
+            let at = 0u64
+            for i in 0u64..24 {
+                let frame = present(mut p,data)?
+                assert std.hash.crc32(frame.frame.pixels) == hashes[i]
+                for sample in frame.audio.samples {
+                    assert sample == pcm[at]
+                    at += 1
+                }
+            }
+            assert at == pcm.len()
+            p.seek(Selection { seconds: 0.71 })?
+            let frame = present(mut p,data)?
+            assert std.hash.crc32(frame.frame.pixels) == hashes[17]
+            assert frame.audio.samples[0] == pcm[68160]
+            assert (try index(data[..data.len()-1])) is .Err(.Truncated)
+        }
+        let corrupt = source.clone()
+        corrupt[4+2*192] = 0
+        assert (try index(corrupt)) is .Err(.Malformed)
+        assert mpeg_time(90000,MPEG_WRAP-45000) == 1.5
+        assert align_time(1919.0/90000.0,0.0,48000.0/1024.0) == 1024.0/48000.0
+    }
+}
+
+test "program streams preserve picture order across PES headers and stop audio at its own end" {
+    provide { std.sys.Host } {
+        let original = std.sys.Fs.read("tests/fixtures/motion.m2v")?
+        let bytes = std.sys.Fs.read("tests/fixtures/motion.mpg")?
+        let raw = Playback.open(index(original)?,Selection {})?
+        let p = Playback.open(index(bytes)?,Selection {})?
+        assert p.video_codec == "mp2v" && p.audio_codec == ".mp2"
+        for i in 0u64..24 {
+            let frame = present(mut p,bytes)?
+            let reference = present(mut raw,original)?
+            assert frame.frame.pixels == reference.frame.pixels
+            if i < 10 { assert frame.audio.rate == 48000 && frame.audio.frames() == 2000 }
+            if i > 12 { assert frame.audio.samples.is_empty() || frame.audio.samples.view_of().all(|v| v == 0.0) }
+        }
+        assert (try index(bytes[..100])) is .Err(.Truncated)
+        assert (try pes_header([0u8,0,1,0xe0,0,0,128,128,5,0,0,0,0,0],false)) is .Err(.Malformed)
+    }
+}

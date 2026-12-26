@@ -146,6 +146,11 @@ priv struct AvcConfig {
 }
 
 priv fn avc_config(data: [u8]) -> AvcConfig fails { Error } {
+    if data.len() >= 7 && data[0] == 0 {
+        let (a,b) = annex_sets(data,false)?
+        let sps = parse_sps(rbsp(a)?)?
+        return AvcConfig { length_size: 4, sps, pps: parse_pps(rbsp(b)?,sps)? }
+    }
     if data.len() < 7 || data[0] != 1 { fail .Video }
     let config = AvcConfig { length_size: (data[4]&3).to_u64()+1 }
     let at = 5u64

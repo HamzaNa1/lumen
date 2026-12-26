@@ -1,0 +1,199 @@
+namespace player
+
+priv const V2_DEFAULT: [u8;64] = [
+    8,16,19,22,26,27,29,34, 16,16,22,24,27,29,34,37,
+    19,22,26,27,29,34,34,38, 22,22,26,27,29,34,37,40,
+    22,26,27,29,32,35,40,48, 26,27,29,32,35,40,48,58,
+    26,27,29,34,38,46,56,69, 27,29,35,38,46,56,69,83
+]
+
+priv struct V2Sequence {
+    width: u64 = 0
+    height: u64 = 0
+    display_w: u64 = 0
+    display_h: u64 = 0
+    aspect: u64 = 1
+    fps: f64 = 0.0
+    second: bool = false
+    progressive: bool = true
+    chroma: u64 = 1
+    matrix: i64 = 2
+    transfer: i64 = 2
+    intra: [u8;64] = V2_DEFAULT
+    inter: [u8;64] = [16;64]
+    chroma_intra: [u8;64] = V2_DEFAULT
+    chroma_inter: [u8;64] = [16;64]
+}
+
+priv struct V2Header {
+    order: u64 = 0
+    kind: u64 = 0
+    full: [bool;2] = [false;2]
+    fcode: [i64;4] = [1;4]
+    precision: i64 = 0
+    structure: u64 = 3
+    top_first: bool = false
+    frame_only: bool = true
+    conceal: bool = false
+    nonlinear: bool = false
+    table: bool = false
+    alternate: bool = false
+    repeat: bool = false
+    progressive: bool = true
+}
+
+@derive(Copy)
+priv struct V2Grid {
+    mbw: u64
+    mbh: u64
+    sx: u64
+    sy: u64
+    size: u64
+    uv: u64
+    blocks: u64
+}
+
+priv struct Mpeg2 {
+    seq: V2Sequence = V2Sequence {}
+    past: Vec<u8> = []
+    future: Vec<u8> = []
+}
+
+priv fn v2_grid(s: V2Sequence) -> V2Grid fails { Error } {
+    if s.width == 0 || s.height == 0 || s.chroma == 0 { fail .Video }
+    if s.width > 4096 || s.height > 4096 || s.width*s.height > 8912896 { fail .Limit }
+    let mbw = (s.width+15)/16
+    let mbh = if s.progressive { (s.height+15)/16 } else { (s.height+31)/32*2 }
+    let sx = if s.chroma == 3 { 0u64 } else { 1u64 }
+    let sy = if s.chroma == 1 { 1u64 } else { 0u64 }
+    let size = mbw*mbh*256
+    V2Grid { mbw, mbh, sx, sy, size, uv: size>>(sx+sy), blocks: 4+(8u64>>(sx+sy)) }
+}
+
+priv fn v2_aspect(s: V2Sequence) -> f64 {
+    if !s.second {
+        let scale = [1.0f64,1.0,0.6735,0.7031,0.7615,0.8055,0.8437,0.8935,0.9157,0.9815,1.0255,1.0695,1.0950,1.1575,1.2015,1.0]
+        return 1.0/scale[s.aspect]
+    }
+    let dar = match s.aspect { 2 => 4.0/3.0, 3 => 16.0/9.0, 4 => 2.21, _ => return 1.0 }
+    let w = if s.display_w > 0 { s.display_w } else { s.width }
+    let h = if s.display_h > 0 { s.display_h } else { s.height }
+    dar*h.to_f64()/w.to_f64()
+}
+
+priv fn v2_matrix(mut b: Bits, mut table: [u8]) -> bool fails { Error } {
+    if !flag(mut b)? { return false }
+    for i in 0u64..64 {
+        let n = bits(mut b,8)?.to_u8()
+        if n == 0 { fail .Video }
+        table[SCAN8[i]] = n
+    }
+    true
+}
+
+priv fn v2_matrices(mut s: V2Sequence, mut b: Bits, separate: bool) fails { Error } {
+    if v2_matrix(mut b,mut s.intra)? { s.chroma_intra = s.intra }
+    if v2_matrix(mut b,mut s.inter)? { s.chroma_inter = s.inter }
+    if separate {
+        let _ = v2_matrix(mut b,mut s.chroma_intra)?
+        let _ = v2_matrix(mut b,mut s.chroma_inter)?
+    }
+}
+
+priv fn v2_sequence(mut b: Bits) -> V2Sequence fails { Error } {
+    let s = V2Sequence {}
+    s.width = bits(mut b,12)?.to_u64()
+    s.height = bits(mut b,12)?.to_u64()
+    s.aspect = bits(mut b,4)?.to_u64()
+    s.fps = match bits(mut b,4)? {
+        1 => 24000.0/1001.0, 2 => 24.0, 3 => 25.0, 4 => 30000.0/1001.0,
+        5 => 30.0, 6 => 50.0, 7 => 60000.0/1001.0, 8 => 60.0, _ => fail .Video
+    }
+    b.pos += 18
+    marker(mut b)?
+    b.pos += 11
+    v2_matrices(mut s,mut b,false)?
+    s
+}
+
+priv fn v2_extension(mut s: V2Sequence, mut h: V2Header, mut b: Bits) fails { Error } {
+    match bits(mut b,4)? {
+        1 => {
+            if s.second { fail .Malformed }
+            s.second = true
+            b.pos += 8
+            s.progressive = flag(mut b)?
+            s.chroma = bits(mut b,2)?.to_u64()
+            s.width |= bits(mut b,2)?.to_u64()<<12
+            s.height |= bits(mut b,2)?.to_u64()<<12
+            b.pos += 12
+            marker(mut b)?
+            b.pos += 9
+            let n = bits(mut b,2)?+1
+            let d = bits(mut b,5)?+1
+            s.fps *= n.to_f64()/d.to_f64()
+        }
+        2 => {
+            b.pos += 3
+            if flag(mut b)? {
+                b.pos += 8
+                s.transfer = bits(mut b,8)?
+                s.matrix = bits(mut b,8)?
+            }
+            s.display_w = bits(mut b,14)?.to_u64()
+            marker(mut b)?
+            s.display_h = bits(mut b,14)?.to_u64()
+        }
+        3 => v2_matrices(mut s,mut b,true)?
+        5 | 9 | 10 => fail .Unsupported
+        8 => {
+            for i in 0u64..4 { h.fcode[i] = bits(mut b,4)? }
+            h.precision = bits(mut b,2)?
+            h.structure = bits(mut b,2)?.to_u64()
+            h.top_first = flag(mut b)?
+            h.frame_only = flag(mut b)?
+            h.conceal = flag(mut b)?
+            h.nonlinear = flag(mut b)?
+            h.table = flag(mut b)?
+            h.alternate = flag(mut b)?
+            h.repeat = flag(mut b)?
+            b.pos += 1
+            h.progressive = flag(mut b)?
+            if flag(mut b)? { let _ = bits(mut b,20)? }
+            if h.structure == 0 || (h.structure != 3 && s.progressive) { fail .Video }
+        }
+        _ => {}
+    }
+}
+
+priv fn v2_header(mut b: Bits) -> V2Header fails { Error } {
+    let h = V2Header { order: bits(mut b,10)?.to_u64(), kind: bits(mut b,3)?.to_u64() }
+    if h.kind < 1 || h.kind > 3 { fail .Unsupported }
+    b.pos += 16
+    for i in 0u64..h.kind-1 {
+        h.full[i] = flag(mut b)?
+        let v = bits(mut b,3)?
+        h.fcode[i*2] = v
+        h.fcode[i*2+1] = v
+    }
+    while flag(mut b)? { b.pos += 8 }
+    h
+}
+
+priv fn v2_open(data: [u8]) -> Mpeg2 fails { Error } {
+    let d = Mpeg2 {}
+    let h = V2Header {}
+    let pos = mpeg_start(data,0)
+    while pos+4 <= data.len() {
+        let end = mpeg_start(data,pos+4)
+        let b = Bits { data: data[pos+4..end] }
+        match data[pos+3] {
+            0xb3 => d.seq = v2_sequence(mut b)?
+            0xb5 => v2_extension(mut d.seq,mut h,mut b)?
+            0 => break
+            _ => {}
+        }
+        pos = end
+    }
+    d
+}

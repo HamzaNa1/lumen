@@ -45,17 +45,20 @@ priv const MAX_SAMPLES: u64 = 3000000
 priv const MAX_TRACKS: u64 = 64
 
 @derive(Copy, Eq)
-priv enum Container { Unknown, Mp4, Matroska, Wave, Aiff, FlacFile, Tagged, Elementary, Ogg }
+priv enum Container { Unknown, Mp4, Matroska, Wave, Aiff, FlacFile, Tagged, Elementary, Ogg, MpegVideo, Program, Transport }
 
 priv fn identify(data: [u8]) -> Container {
     let code = std.bytes.load_u32_be(data,0)
     if code.to_u64() == EBML { return .Matroska }
     if code == tag("RIFF") || code == tag("RF64") || code == tag("BW64") { return .Wave }
     if code == tag("fLaC") { return .FlacFile }
+    if code == 0x000001b3 { return .MpegVideo }
+    if code == 0x000001ba { return .Program }
     if code>>8 == 0x494433 { return .Tagged }
     if code>>16 == 0x0b77 || code == 0x7ffe8001 || code>>21 == 0x7ff { return .Elementary }
     if code == tag("OggS") { return .Ogg }
     if code == tag("FORM") { return .Aiff }
+    if data[0] == 71 || data[4] == 71 { return .Transport }
     .Mp4
 }
 
@@ -70,6 +73,8 @@ pub struct Movie {
     priv format: Container = .Unknown
     priv ogg: Ogg = Ogg {}
     priv elementary: Elementary = Elementary {}
+    priv mpeg_video: V2Timeline = V2Timeline {}
+    priv mux: Multiplex = Multiplex {}
     priv flac: FlacFile = FlacFile {}
     priv sound: SoundFile = SoundFile {}
     priv mkv: Matroska = Matroska {}
@@ -104,6 +109,8 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
         .Ogg => ogg_file(mut movie,data)?
         .Tagged => id3v2(mut movie,data)?
         .Elementary => elementary_file(mut movie,data)?
+        .MpegVideo => v2_file(mut movie,data)?
+        .Program | .Transport => mpeg_mux(mut movie,data)?
         .FlacFile => flac_file(mut movie,data)?
         .Mp4 => mp4_box(mut movie,data)?
         .Matroska => matroska_feed(mut movie,data)?

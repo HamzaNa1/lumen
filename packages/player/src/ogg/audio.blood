@@ -83,7 +83,7 @@ priv fn ogg_packets(mut m: Movie, page: OggPage, data: [u8]) fails { Error } {
     let first = m.sample_count
     if !m.ogg.carry.is_empty() {
         if m.ogg.gaps.len() >= MAX_SAMPLES { fail .Limit }
-        m.ogg.gaps.push(PageGap { start: m.offset, size: page.header })
+        m.ogg.gaps.push(PayloadGap { start: m.offset, size: page.header })
     }
     let pos = page.header
     let start = pos

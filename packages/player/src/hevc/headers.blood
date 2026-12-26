@@ -290,6 +290,11 @@ priv fn h_params(data: [u8], s: HSequence) -> HParams fails { Error } {
 }
 
 priv fn h_config(data: [u8]) -> HConfig fails { Error } {
+    if data.len() >= 7 && data[0] == 0 {
+        let (a,b) = annex_sets(data,true)?
+        let s = h_sequence(rbsp(a)?)?
+        return HConfig { s, p: h_params(rbsp(b)?,s)? }
+    }
     if data.len() < 23 || data[0] != 1 { fail .Video }
     let config = HConfig { length: (data[21]&3).to_u64()+1 }
     let pos = 23u64

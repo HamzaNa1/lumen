@@ -1,0 +1,141 @@
+namespace player
+
+@derive(Copy)
+priv struct V2Vector {
+    x: i64 = 0
+    y: i64 = 0
+    field: u64 = 0
+}
+
+@derive(Copy)
+priv struct V2Prediction {
+    directions: i64 = 0
+    mode: u64 = 2
+    vectors: [V2Vector;4] = [V2Vector {};4]
+    dx: i64 = 0
+    dy: i64 = 0
+}
+
+priv fn v2_axis(mut b: Bits, prior: i64, size: i64) -> i64 fails { Error } {
+    if size < 1 || size > 9 { fail .Video }
+    let code = prefix_code(mut b,V2_VLC,V2_MOTION)?-16
+    if code == 0 { return prior }
+    let n = size-1
+    let level = ((code.abs()-1)<<n)+bits(mut b,n)?+1
+    let v = prior+if code < 0 { -level } else { level }
+    let half = 16i64<<n
+    ((v+half)&(half*2-1))-half
+}
+
+priv fn v2_delta(mut b: Bits) -> i64 fails { Error } {
+    if !flag(mut b)? { 0 } else if flag(mut b)? { -1 } else { 1 }
+}
+
+priv fn v2_vectors(mut b: Bits, mut prev: [V2Vector], h: V2Header, directions: i64, mode: u64) -> V2Prediction fails { Error } {
+    let v = V2Prediction { directions, mode }
+    let frame = h.structure == 3
+    let field = !frame || mode != 2
+    let count = if (frame && mode == 1) || (!frame && mode == 2) { 2u64 } else { 1u64 }
+    for dir in 0u64..2 {
+        if directions&(8i64>>dir.to_i64()) == 0 { continue }
+        let base = dir*2
+        for i in base..base+count {
+            let which = if field && mode != 3 { bit(mut b)?.to_u64() } else { 0u64 }
+            let x = v2_axis(mut b,prev[i].x,h.fcode[base])?
+            if mode == 3 { v.dx = v2_delta(mut b)? }
+            let prior = if frame && field { prev[i].y>>1 } else { prev[i].y }
+            let y = v2_axis(mut b,prior,h.fcode[base+1])?
+            if mode == 3 { v.dy = v2_delta(mut b)? }
+            prev[i] = V2Vector { x, y: if frame && field { 2*y } else { y } }
+            let mul = if h.full[dir] { 2i64 } else { 1i64 }
+            v.vectors[i] = V2Vector { x: x*mul, y: y*mul, field: which }
+        }
+        if count == 1 {
+            prev[base+1] = prev[base]
+            v.vectors[base+1] = v.vectors[base]
+        }
+    }
+    v
+}
+
+priv fn v2_zero(h: V2Header) -> V2Prediction {
+    if h.structure == 3 { return V2Prediction { directions: 8 } }
+    V2Prediction { directions: 8, mode: 1, vectors: [V2Vector { field: h.structure-1 };4] }
+}
+
+priv fn v2_motion(mut dst: [u8], src: [u8], g: V2Grid, mb: u64, vector: V2Vector, field: bool, parity: u64,
+    field_picture: bool, half: u64, split: bool, average: bool) fails { Error } {
+    if src.len() != dst.len() { fail .Video }
+    for plane in 0u64..3 {
+        let (offset,stride,rows,w,h) = v2_plane(g,plane)
+        let step = if field { 2*stride } else { stride }
+        let count = if split || (field && !field_picture) { h/2 } else { h }
+        let x = mb%g.mbw*w
+        let y = mb/g.mbw*(if field_picture { h } else { count })+half*count
+        let dx = if plane != 0 && g.sx == 1 { vector.x/2 } else { vector.x }
+        let dy = if plane != 0 && g.sy == 1 { vector.y/2 } else { vector.y }
+        let sx = x.to_i64()+(dx>>1)
+        let sy = y.to_i64()+(dy>>1)
+        let hx = (dx&1).to_u64()
+        let hy = (dy&1).to_u64()
+        let max_x = stride.to_i64()-1
+        let max_y = (if field { rows/2 } else { rows }).to_i64()-1
+        let origin = if field { offset+vector.field*stride } else { offset }
+        let inside = sx >= 0 && sx+w.to_i64()+hx.to_i64() <= stride.to_i64()
+        for row in 0u64..count {
+            let at = offset+parity*stride+(y+row)*step+x
+            let a = origin+std.num.clamp(sy+row.to_i64(),0,max_y).to_u64()*step
+            let c = origin+std.num.clamp(sy+row.to_i64()+hy.to_i64(),0,max_y).to_u64()*step
+            if inside && hx+hy == 0 && !average {
+                let from = a+sx.to_u64()
+                for col in 0u64..w { dst[at+col] = src[from+col] }
+                continue
+            }
+            for col in 0u64..w {
+                let ix = sx+col.to_i64()
+                let p = std.num.clamp(ix,0,max_x).to_u64()
+                let q = std.num.clamp(ix+hx.to_i64(),0,max_x).to_u64()
+                let value = (src[a+p].to_u64()+src[a+q].to_u64()+src[c+p].to_u64()+src[c+q].to_u64()+2)>>2
+                if average { value = (value+dst[at+col].to_u64()+1)>>1 }
+                dst[at+col] = value.to_u8()
+            }
+        }
+    }
+}
+
+priv fn v2_dual(v: i64, m: i64) -> i64 {
+    (v*m+if v > 0 { 1i64 } else { 0i64 })>>1
+}
+
+priv fn v2_predict(mut dst: [u8], d: Mpeg2, h: V2Header, g: V2Grid, mb: u64, v: V2Prediction, other: [u8]) fails { Error } {
+    let average = false
+    let frame = h.structure == 3
+    for dir in 0u64..2 {
+        if v.directions&(8i64>>dir.to_i64()) == 0 { continue }
+        let ref = if h.kind == 3 && dir == 0 { d.past.view_of() } else { d.future.view_of() }
+        if frame && v.mode == 2 {
+            v2_motion(mut dst,ref,g,mb,v.vectors[2*dir],false,0,false,0,false,average)?
+        } else if v.mode == 3 {
+            let base = v.vectors[0]
+            for i in 0u64..(if frame { 2u64 } else { 1u64 }) {
+                let p = if frame { i } else { h.structure-1 }
+                let m = if !frame || h.top_first == (p == 0) { 1i64 } else { 3i64 }
+                base.field = p
+                let cross = V2Vector { x: v2_dual(base.x,m)+v.dx, field: 1-p,
+                    y: v2_dual(base.y,m)+v.dy+if p == 0 { -1i64 } else { 1i64 } }
+                v2_motion(mut dst,ref,g,mb,base,true,p,!frame,0,false,false)?
+                v2_motion(mut dst,if !other.is_empty() { other } else { ref },g,mb,cross,true,p,!frame,0,false,true)?
+            }
+        } else {
+            let split = !frame && v.mode == 2
+            for i in 0u64..(if frame || split { 2u64 } else { 1u64 }) {
+                let p = if frame { i } else { h.structure-1 }
+                let mv = v.vectors[2*dir+i]
+                let src = if h.kind == 2 && mv.field != p && !other.is_empty() { other } else { ref }
+                v2_motion(mut dst,src,g,mb,mv,true,p,!frame,if split { i } else { 0u64 },split,average)?
+            }
+        }
+        average = true
+    }
+    if !average { fail .Video }
+}

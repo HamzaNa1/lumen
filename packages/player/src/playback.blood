@@ -32,6 +32,7 @@ priv enum VideoDecoder {
     Off
     H264 { decoder: Avc }
     H265 { decoder: Hevc }
+    MpegVideo { decoder: Mpeg2 }
     Visual { decoder: Mpeg4 }
     Vp8Video { decoder: Vp8 }
     Vp9Video { decoder: Vp9 }
@@ -58,6 +59,7 @@ priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
         "vp09" => .Vp9Video { decoder: Vp9 {} }
         "av01" => .Av1Video { decoder: a1_open(t.config)? }
         "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
+        "mp1v" | "mp2v" | "m1v " | "m2v " => .MpegVideo { decoder: v2_open(t.config)? }
         _ => fail .Unsupported
     }
 }
@@ -93,6 +95,11 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fa
         .H265 { decoder } => {
             let frame = decoder.decode(data,display)?
             v = .H265 { decoder: move decoder }
+            frame
+        }
+        .MpegVideo { decoder } => {
+            let frame = v2_decode(mut decoder,data,display)?
+            v = .MpegVideo { decoder: move decoder }
             frame
         }
         .Visual { decoder } => {
@@ -406,19 +413,22 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
     if track == NO_TRACK { fail .Malformed }
     if track == MORE_INDEX {
         p.extending = !p.movie.feed(data)?
+        if !p.extending { p.duration = p.movie.duration }
         return
     }
     let t = p.movie.tracks[track]
     if track == p.video {
         let sample = t.samples[p.next_v]
         if data.len() != sample.size.to_u64() { fail .Truncated }
-        if p.starting && p.next_v > 0 && !can_start(p.v,data)? {
+        let payload = mux_payload(p.movie,track,sample,data)?
+        let packet = if payload.is_empty() { data } else { payload.view_of() }
+        if p.starting && p.next_v > 0 && !can_start(p.v,packet)? {
             p.next_v = sync_sample(t,p.next_v-1,video_time(p))
             return
         }
         p.starting = false
         let display = sample.pts >= video_time(p)
-        let frame = decode_video(mut p.v,data,display)?
+        let frame = decode_video(mut p.v,packet,display)?
         if display {
             p.queued_bytes += frame.pixels.len()
             if p.queued.len() >= 18 || p.queued_bytes > 201326592 { fail .Limit }
@@ -429,7 +439,8 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
         let sample = t.samples[p.next_a]
         if data.len() != sample.size.to_u64() { fail .Truncated }
         p.pending_pts = audio_time(p,sample.pts)
-        let payload = if !p.movie.ogg.gaps.is_empty() { ogg_bytes(p.movie.ogg.gaps,sample.offset,data)? } else { [] }
+        let payload = if !p.movie.ogg.gaps.is_empty() { skip_gaps(p.movie.ogg.gaps,sample.offset,data)? }
+            else { mux_payload(p.movie,track,sample,data)? }
         p.pending = decode_audio(mut p.a,if payload.is_empty() { data } else { payload.view_of() })?
         // Some muxers shorten the first Opus sample instead of using a negative edit.
         if t.codec == "Opus" && p.movie.format == .Mp4 && p.next_a == 0 && sample.pts == 0.0 && t.samples.len() > 1 {

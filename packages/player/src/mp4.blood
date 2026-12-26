@@ -119,7 +119,13 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
                 "avc1" | "avc3" => full(desc[78..],"avcC",7)?,
                 "hvc1" | "hev1" => full(desc[78..],"hvcC",23)?,
                 "av01" => full(desc[78..],"av1C",4)?,
-                "mp4v" => descriptor(decoder_info(full(desc[78..],"esds",4)?)?[13..],5)?,
+                "mp4v" => {
+                    let info = decoder_info(full(desc[78..],"esds",4)?)?
+                    if info[0] == 0x6a { track.codec = "mp1v" }
+                    if info[0] >= 0x60 && info[0] <= 0x65 { track.codec = "mp2v" }
+                    if track.codec != "mp4v" && (info.len() == 13 || info[13] != 5) { desc[0..0] }
+                    else { descriptor(info[13..],5)? }
+                }
                 _ => desc[0..0]
             }
         }

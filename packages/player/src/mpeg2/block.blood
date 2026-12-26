@@ -1,0 +1,104 @@
+namespace player
+
+priv const V2_SCALES: [i64;32] = [
+    0,1,2,3,4,5,6,7,8,10,12,14,16,18,20,22,
+    24,28,32,36,40,44,48,52,56,64,72,80,88,96,104,112
+]
+
+priv fn v2_scale(mut b: Bits, h: V2Header) -> i64 fails { Error } {
+    let v = bits(mut b,5)?
+    if v == 0 { fail .Video }
+    if h.nonlinear { V2_SCALES[v.to_u64()] } else { v*2 }
+}
+
+priv fn v2_coefficients(mut b: Bits, mut values: [i64], mut dc: [i64], plane: u64,
+    s: V2Sequence, h: V2Header, scale: i64, intra: bool) fails { Error } {
+    let k = 0u64
+    let mismatch = 1i64
+    if intra {
+        let n = prefix_code(mut b,V2_VLC,if plane == 0 { V2_LUMA } else { V2_CHROMA })?
+        if n > 0 {
+            let code = bits(mut b,n)?
+            dc[plane] += if code < 1i64<<(n-1) { code+1-(1i64<<n) } else { code }
+        }
+        let v = dc[plane]<<(3-h.precision)
+        values[0] = std.num.clamp(v,-2048,2047)
+        mismatch ^= values[0]
+        k = 1
+    }
+    let chroma = plane != 0 && s.chroma != 1
+    let table = if intra && h.table { V2_INTRA } else { V2_COEFF }
+    loop {
+        let first = k == 0 && flag(mut b)?
+        if k == 0 && !first { b.pos -= 1 }
+        let coded = if first { 2i64 } else { prefix_code(mut b,V2_VLC,table)? }
+        if coded == 0 { break }
+        let level = 0i64
+        if coded == 1 {
+            k += bits(mut b,6)?.to_u64()
+            if s.second {
+                level = signed_bits(mut b,12)?
+                if level == 0 || level == -2048 { fail .Video }
+            } else {
+                level = signed_bits(mut b,8)?
+                if level == 0 { level = bits(mut b,8)? }
+                else if level == -128 { level = bits(mut b,8)?-256 }
+            }
+        } else {
+            k += ((coded-1)>>6).to_u64()
+            level = (coded-1)&63
+            if flag(mut b)? { level = -level }
+        }
+        if k >= 64 { fail .Video }
+        let pos = if h.alternate { ALTERNATE_SCAN[k] } else { SCAN8[k] }
+        let weight = if intra {
+            if chroma { s.chroma_intra[pos] } else { s.intra[pos] }
+        } else if chroma { s.chroma_inter[pos] } else { s.inter[pos] }
+        let v = (2*level.abs()+if intra { 0i64 } else { 1i64 })*weight.to_i64()*scale/32
+        if !s.second { v = (std.num.max(1i64,v)-1)|1 }
+        values[pos] = std.num.clamp(if level < 0 { -v } else { v },-2048,2047)
+        mismatch ^= values[pos]
+        k += 1
+    }
+    if s.second { values[63] ^= mismatch&1 }
+    idct8(mut values)
+}
+
+priv fn v2_plane(g: V2Grid, plane: u64) -> (u64,u64,u64,u64,u64) {
+    if plane == 0 { return (0,g.mbw*16,g.mbh*16,16,16) }
+    (g.size+(plane-1)*g.uv,g.mbw*16>>g.sx,g.mbh*16>>g.sy,16u64>>g.sx,16u64>>g.sy)
+}
+
+priv fn v2_blocks(mut b: Bits, mut pixels: [u8], mut dc: [i64], s: V2Sequence, h: V2Header, g: V2Grid,
+    mb: u64, scale: i64, pat: bool, intra: bool, field: bool) fails { Error } {
+    let mask = if intra { (1u64<<g.blocks)-1 } else { 0u64 }
+    if pat {
+        mask = prefix_code(mut b,V2_VLC,V2_CBP)?.to_u64()
+        if g.blocks > 6 { mask = (mask<<(g.blocks-6)) | bits(mut b,g.blocks.to_i64()-6)?.to_u64() }
+    }
+    if mask == 0 { return }
+    for i in 0u64..g.blocks {
+        if mask&(1u64<<(g.blocks-1-i)) == 0 { continue }
+        let plane = if i < 4 { 0u64 } else { 1+(i&1) }
+        let values = [0i64;64]
+        v2_coefficients(mut b,mut values,mut dc,plane,s,h,scale,intra)?
+        let (offset,stride,_,w,rows) = v2_plane(g,plane)
+        let split = field && rows > 8
+        let separate = h.structure != 3
+        let step = if split || separate { 2*stride } else { stride }
+        let bx = if i < 4 { i&1 } else { (i-4)>>2 }
+        let by = (i>>1)&1
+        let x = mb%g.mbw*w+bx*8
+        let y = if separate { (mb/g.mbw*rows+by*8)*2+h.structure-1 }
+            else { mb/g.mbw*rows+if split { by } else { by*8 } }
+        let at = offset+y*stride+x
+        for row in 0u64..8 {
+            let base = at+row*step
+            for col in 0u64..8 {
+                let v = values[row*8+col]
+                if !intra { v += pixels[base+col].to_i64() }
+                pixels[base+col] = clip8(v)
+            }
+        }
+    }
+}

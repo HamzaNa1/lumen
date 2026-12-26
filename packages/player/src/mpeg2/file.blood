@@ -1,0 +1,89 @@
+namespace player
+
+priv struct V2Timeline {
+    sequence: V2Sequence = V2Sequence {}
+    next: f64 = 0.0
+    anchor: u64 = 0
+}
+
+priv fn v2_boundary(data: [u8], final: bool) -> u64 {
+    let pos = mpeg_start(data,0)
+    let pictures = 0u64
+    let fields = false
+    while pos+4 <= data.len() {
+        let c = data[pos+3]
+        if pictures != 0 && (c == 0xb3 || c == 0xb8) { return pos }
+        if c == 0 {
+            if pictures > 0 && (!fields || pictures == 2) { return pos }
+            pictures += 1
+        }
+        if pictures == 1 && c == 0xb5 && pos+7 <= data.len() && data[pos+4]>>4 == 8 {
+            fields = data[pos+6]&3 != 3
+        }
+        pos = mpeg_start(data,pos+4)
+    }
+    if final { data.len() } else { 0 }
+}
+
+priv fn v2_index_picture(mut clock: V2Timeline, mut t: Track, data: [u8], offset: u64, size: u64) fails { Error } {
+    let pos = mpeg_start(data,0)
+    let h = V2Header {}
+    let header = 0u64
+    while pos+4 <= data.len() {
+        let code = data[pos+3]
+        if code > 0 && code <= 0xaf { break }
+        let end = mpeg_start(data,pos+4)
+        let b = Bits { data: data[pos+4..end] }
+        match code {
+            0xb3 => clock.sequence = v2_sequence(mut b)?
+            0xb5 => v2_extension(mut clock.sequence,mut h,mut b)?
+            0 => { header = pos; h = v2_header(mut b)? }
+            _ => {}
+        }
+        pos = end
+    }
+    if h.kind == 0 || pos+4 > data.len() { fail .Truncated }
+    let s = clock.sequence
+    let _ = v2_grid(s)?
+    if t.samples.is_empty() {
+        if h.kind != 1 || (header == 0 && t.config.is_empty()) { fail .Video }
+        if header > 1048576 { fail .Limit }
+        t.codec = if s.second { "mp2v" } else { "mp1v" }
+        if t.config.is_empty() { t.config = data[..header].to_vec() }
+        t.width = s.width
+        t.height = s.height
+        t.frame_duration = 1.0/s.fps
+    }
+    let dt = 1.0/s.fps
+    if h.repeat && h.progressive {
+        dt *= if !s.progressive { 1.5 } else if h.top_first { 3.0 } else { 2.0 }
+    }
+    let pts = clock.next
+    // A reference picture arrives before the B pictures that precede it in presentation order.
+    if h.kind == 3 {
+        pts = t.samples[clock.anchor].pts
+        t.samples[clock.anchor].pts = align_time(pts+dt,0.0,s.fps*2.0)
+    } else { clock.anchor = t.samples.len() }
+    t.samples.push(Sample { offset, size: size.to_u32(), pts, duration: dt, key: h.kind == 1 })
+    clock.next = align_time(clock.next+dt,0.0,s.fps*2.0)
+}
+
+priv fn v2_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let final = data.len() == m.size-m.offset
+    if m.tracks.is_empty() { m.tracks.push(Track { kind: .Video, codec: "mp2v", id: 1 }) }
+    let pos = 0u64
+    while pos < data.len() {
+        let n = v2_boundary(data[pos..],final)
+        if n == 0 { break }
+        if n > MAX_PACKET || m.sample_count >= MAX_SAMPLES { fail .Limit }
+        v2_index_picture(mut m.mpeg_video,mut m.tracks[0],data[pos..pos+n],m.offset+pos,n)?
+        m.sample_count += 1
+        pos += n
+    }
+    m.offset += pos
+    if final { return true }
+    let left = data.len()-pos
+    if left >= MAX_PACKET { fail .Limit }
+    m.needed = std.num.min(m.size-m.offset,std.num.max(524288u64,2*left))
+    false
+}

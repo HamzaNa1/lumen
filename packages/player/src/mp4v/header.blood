@@ -38,10 +38,6 @@ priv struct M4Header {
     coded: bool = true
 }
 
-priv fn marker(mut b: Bits) fails { Error } {
-    if !flag(mut b)? { fail .Malformed }
-}
-
 priv fn bits_for(n: u64) -> i64 {
     let count = 1i64
     while count < 63 && (1u64<<count.to_u64()) < n { count += 1 }

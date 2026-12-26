@@ -12,12 +12,6 @@ priv struct OggPage {
     flags: u8
 }
 
-@derive(Copy)
-priv struct PageGap {
-    start: u64
-    size: u64
-}
-
 @derive(Copy, Eq)
 priv enum PageRead { Pages, Last, Search }
 
@@ -27,7 +21,7 @@ priv struct Ogg {
     headers: u64 = 0
     packet: u64 = 0
     carry: Vec<u8> = []
-    gaps: Vec<PageGap> = []
+    gaps: Vec<PayloadGap> = []
     crc: Vec<u32> = []
     samples: u64 = 0
     skip: u64 = 0
@@ -70,25 +64,4 @@ priv fn ogg_page(data: [u8], table: [u32]) -> OggPage fails { Error } {
         header, size, serial: std.bytes.load_u32_le(data,14), number: std.bytes.load_u32_le(data,18),
         granule: std.bytes.load_u64_le(data,6), flags: data[5]
     }
-}
-
-// Samples crossing a page boundary retain their source byte range. Strip only the page headers inside it.
-priv fn ogg_bytes(gaps: [PageGap], offset: u64, data: [u8]) -> Vec<u8> fails { Error } {
-    let left = 0u64
-    let right = gaps.len()
-    while left < right {
-        let mid = (left+right)/2
-        if gaps[mid].start < offset { left = mid+1 } else { right = mid }
-    }
-    let out: Vec<u8> = []
-    let pos = 0u64
-    while left < gaps.len() && gaps[left].start-offset < data.len() {
-        let at = gaps[left].start-offset
-        if at < pos || gaps[left].size > data.len()-at { fail .Malformed }
-        out.append_move(data[pos..at].to_vec())
-        pos = at+gaps[left].size
-        left += 1
-    }
-    if pos > 0 { out.append_move(data[pos..].to_vec()) }
-    out
 }

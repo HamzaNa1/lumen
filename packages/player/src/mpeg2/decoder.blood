@@ -1,0 +1,158 @@
+namespace player
+
+priv fn v2_increment(mut b: Bits, mpeg2: bool) -> u64 fails { Error } {
+    let extra = 0u64
+    loop {
+        let v = prefix_code(mut b,V2_VLC,V2_ADDR)?
+        if v < 34 { return extra+v.to_u64() }
+        if v == 34 { extra += 33 }
+        else if mpeg2 { fail .Video }
+    }
+}
+
+priv fn v2_slice(mut b: Bits, vertical: u64, d: Mpeg2, h: V2Header, g: V2Grid,
+    mut pixels: [u8], other: [u8], cursor: u64) -> u64 fails { Error } {
+    let frame = h.structure == 3
+    let row = vertical-1
+    if d.seq.height > 2800 { row += bits(mut b,3)?.to_u64()<<7 }
+    let limit = g.mbw*(if frame { g.mbh } else { g.mbh/2 })
+    let scale = v2_scale(mut b,h)?
+    while flag(mut b)? { b.pos += 8 }
+    let mb = row*g.mbw+v2_increment(mut b,d.seq.second)?-1
+    if mb != cursor { fail .Video }
+    let reset = 128i64<<h.precision
+    let dc = [reset;3]
+    let prev = [V2Vector {};4]
+    let directions = 0i64
+    let table = if h.kind == 1 { V2_I } else if h.kind == 2 { V2_P } else { V2_B }
+    loop {
+        if mb >= limit { fail .Video }
+        let flags = prefix_code(mut b,V2_VLC,table)?
+        let intra = flags&1 != 0
+        let pat = flags&2 != 0
+        directions = flags&12
+        let mode = if directions != 0 && (!frame || !h.frame_only) { bits(mut b,2)?.to_u64() }
+            else if frame { 2u64 } else { 1u64 }
+        if mode == 0 || (mode == 3 && directions != 8) { fail .Video }
+        let field = frame && !h.frame_only && (intra || pat) && flag(mut b)?
+        if flags&16 != 0 { scale = v2_scale(mut b,h)? }
+        if intra {
+            if h.conceal {
+                let _ = v2_vectors(mut b,mut prev,h,8,mode)?
+                marker(mut b)?
+            } else { prev = [V2Vector {};4] }
+        } else {
+            dc = [reset;3]
+            let v = if directions == 0 {
+                prev = [V2Vector {};4]
+                v2_zero(h)
+            } else { v2_vectors(mut b,mut prev,h,directions,mode)? }
+            v2_predict(mut pixels,d,h,g,mb,v,other)?
+        }
+        v2_blocks(mut b,mut pixels,mut dc,d.seq,h,g,mb,scale,pat,intra,field)?
+        mb += 1
+        let probe = b
+        if bits(mut probe,std.num.min(11u64,b.data.len()*8-b.pos).to_i64())? == 0 { break }
+        let skip = v2_increment(mut b,d.seq.second)?-1
+        if mb+skip >= limit { fail .Video }
+        if skip != 0 {
+            dc = [reset;3]
+            let v = v2_zero(h)
+            if h.kind == 2 {
+                prev = [V2Vector {};4]
+            } else if h.kind == 3 && directions != 0 {
+                v.directions = directions
+                for i in [0u64,2] {
+                    let mul = if h.full[i/2] { 2i64 } else { 1i64 }
+                    v.vectors[i].x = prev[i].x*mul
+                    v.vectors[i].y = prev[i].y*mul
+                }
+            } else { fail .Video }
+            for _ in 0u64..skip {
+                v2_predict(mut pixels,d,h,g,mb,v,other)?
+                mb += 1
+            }
+        }
+    }
+    mb
+}
+
+priv struct V2Picture {
+    h: V2Header
+    pixels: Vec<u8>
+}
+
+priv fn v2_access(mut d: Mpeg2, data: [u8]) -> V2Picture fails { Error } {
+    let pos = mpeg_start(data,0)
+    let h = V2Header {}
+    let pixels: Vec<u8> = []
+    let other: Vec<u8> = []
+    let first = 0u64
+    let cursor = 0u64
+    while pos+4 <= data.len() {
+        let end = mpeg_start(data,pos+4)
+        let b = Bits { data: data[pos+4..end] }
+        let code = data[pos+3]
+        if code == 0xb3 {
+            if h.kind != 0 { break }
+            d.seq = v2_sequence(mut b)?
+        } else if code == 0xb5 {
+            if cursor != 0 { fail .Malformed }
+            v2_extension(mut d.seq,mut h,mut b)?
+        } else if code == 0 {
+            if h.kind != 0 {
+                if h.structure == 3 || first != 0 { fail .Video }
+                let g = v2_grid(d.seq)?
+                if cursor*2 != g.mbw*g.mbh { fail .Video }
+                other = pixels.clone()
+                first = h.structure
+                cursor = 0
+            }
+            h = v2_header(mut b)?
+        } else if code > 0 && code <= 0xaf {
+            if h.kind == 0 || (first != 0 && h.structure+first != 3) { fail .Video }
+            let g = v2_grid(d.seq)?
+            if pixels.is_empty() { pixels = Vec.filled(g.size+2*g.uv,0u8) }
+            if pixels.len() != g.size+2*g.uv { fail .Video }
+            cursor = v2_slice(mut b,code.to_u64(),d,h,g,mut pixels,other,cursor)?
+        }
+        pos = end
+    }
+    let g = v2_grid(d.seq)?
+    if h.structure+first != 3 || cursor*(if first == 0 { 1u64 } else { 2u64 }) != g.mbw*g.mbh { fail .Video }
+    V2Picture { h, pixels: move pixels }
+}
+
+priv fn v2_store(mut d: Mpeg2, move pic: V2Picture) {
+    if pic.h.kind != 3 { d.past = std.mem.replace(mut d.future,move pic.pixels) }
+}
+
+priv fn v2_decode(mut d: Mpeg2, data: [u8], display: bool) -> Frame fails { Error } {
+    if !display {
+        let at = std.bytes.find(data,0,data.len(),b"\x00\x00\x01\x00")
+        if at < data.len() && data.len()-at >= 6 && (data[at+5]>>3)&7 == 3 { return Frame {} }
+    }
+    let pic = v2_access(mut d,data)?
+    let frame = Frame {}
+    if display {
+        let s = d.seq
+        let g = v2_grid(s)?
+        if s.chroma == 1 && (s.width|s.height)&1 == 0 {
+            let m = color_matrix(s.matrix,false,s.height > 576 || s.width > 1024)
+            frame = yuv420(pic.pixels,g.mbw*16,g.mbh*16,0,0,s.width,s.height,m)
+            frame.pixel_aspect = v2_aspect(s)
+        } else {
+            let planes = [VideoPlane {};3]
+            for i in 0u64..3 {
+                let (offset,stride,rows,_,_) = v2_plane(g,i)
+                planes[i] = VideoPlane { offset, stride, rows, width: s.width, height: s.height, sx: g.sx, sy: g.sy }
+            }
+            let samples = Vec.filled(pic.pixels.len(),0i16)
+            for i in 0u64..samples.len() { samples[i] = pic.pixels[i].to_i16() }
+            frame = planar_frame(samples,planes,8,s.matrix,false,v2_aspect(s))
+        }
+        frame.transfer = s.transfer
+    }
+    v2_store(mut d,move pic)
+    frame
+}

@@ -1,0 +1,172 @@
+namespace player
+
+priv const MUX_WINDOW: u64 = 1048576
+
+@derive(Copy)
+priv struct PayloadSpan {
+    at: u64
+    file: u64
+}
+
+@derive(Copy)
+priv struct PresentationTime {
+    at: u64
+    pts: i64
+}
+
+priv struct MuxLane {
+    id: u64
+    video: bool
+    last_cc: u8 = 255
+    last_byte: u64 = 0
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    spans: Vec<PayloadSpan> = []
+    times: Vec<PresentationTime> = []
+    gaps: Vec<PayloadGap> = []
+    sequence: V2Timeline = V2Timeline {}
+    sound: Elementary = Elementary {}
+    next: f64 = 0.0
+    origin: f64 = 0.0
+    last: f64 = 0.0
+    syncing: bool = false
+    reordered: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum MuxRead { Media, Tail, Search }
+
+priv struct Multiplex {
+    stride: u64 = 0
+    lanes: Vec<MuxLane> = []
+    base: i64 = NO_PTS
+    retained: u64 = 0
+    gaps: u64 = 0
+    phase: MuxRead = .Media
+    resume: u64 = 0
+    low: u64 = 0
+    high: u64 = 0
+    probes: u64 = 0
+}
+
+priv fn mux_lane(mut mux: Multiplex, id: u64, video: bool) -> u64 fails { Error } {
+    for i in 0u64..mux.lanes.len() { if mux.lanes[i].id == id { return i } }
+    if mux.lanes.len() >= MAX_TRACKS { fail .Limit }
+    mux.lanes.push(MuxLane { id, video })
+    mux.lanes.len()-1
+}
+
+priv fn mux_push(mut mux: Multiplex, i: u64, bytes: [u8], offset: u64, pts: i64) fails { Error } {
+    if bytes.is_empty() { return }
+    let at = mux.lanes[i].data.len()
+    if mux.stride == 0 && mux.lanes[i].last_byte != 0 {
+        let start = mux.lanes[i].last_byte
+        if start > offset { fail .Malformed }
+        if mux.gaps >= MAX_SAMPLES { fail .Limit }
+        mux.lanes[i].gaps.push(PayloadGap { start, size: offset-start })
+        mux.gaps += 1
+    }
+    mux.lanes[i].last_byte = offset+bytes.len()
+    if pts != NO_PTS {
+        if mux.base == NO_PTS { mux.base = pts }
+        let times = mux.lanes[i].times
+        if !times.is_empty() && mpeg_time(pts,times[times.len()-1].pts) < 0.0 { mux.lanes[i].reordered = true }
+        mux.lanes[i].times.push(PresentationTime { at, pts })
+    }
+    mux.lanes[i].spans.push(PayloadSpan { at, file: offset })
+    mux.lanes[i].data.push_bytes(bytes)
+    mux.retained += bytes.len()
+    if mux.retained > MAX_INDEX_BYTES { fail .Limit }
+}
+
+priv fn program_packets(mut mux: Multiplex, data: [u8], offset: u64, final: bool) -> u64 fails { Error } {
+    let pos = 0u64
+    while pos < data.len() {
+        let start = mpeg_start(data,pos)
+        if start+4 > data.len() { return if final { data.len() } else { std.num.max(pos,data.len()-std.num.min(data.len(),3u64)) } }
+        let packet = data[start..]
+        let n = program_size(packet)?
+        if n == 0 || n > packet.len() {
+            if final { fail .Truncated }
+            return start
+        }
+        let code = packet[3]
+        if code == 0xbd || code&0xf0 == 0xe0 || code&0xe0 == 0xc0 {
+            let p = pes_header(packet[..n],true)?
+            if p.id != 0 {
+                let i = mux_lane(mut mux,p.id,p.video)?
+                mux_push(mut mux,i,packet[p.start..n],offset+start+p.start,p.pts)?
+            }
+        }
+        pos = start+n
+    }
+    pos
+}
+
+priv fn transport_packets(mut mux: Multiplex, data: [u8], offset: u64) -> u64 fails { Error } {
+    if mux.stride == 0 { mux.stride = transport_size(data)? }
+    let sync = if mux.stride == 192 { 4u64 } else { 0u64 }
+    let count = data.len()/mux.stride
+    for n in 0u64..count {
+        let at = n*mux.stride+sync
+        let packet = data[at..at+188]
+        let h = transport_header(packet)?
+        if h.offset == 188 || h.pid < 16 || h.pid == 8191 { continue }
+        let from = h.offset
+        let pts = NO_PTS
+        let i = if h.first {
+            let body = packet[from..]
+            if body.len() < 7 || std.bytes.load_u32_be(body,0)>>8 != 1 { continue }
+            let p = pes_header(body,false)?
+            if p.id == 0 { continue }
+            from += p.start
+            pts = p.pts
+            mux_lane(mut mux,h.pid,p.video)?
+        } else { mux.lanes.find_index(|l| l.id == h.pid) ?? { continue } }
+        let prev = mux.lanes[i].last_cc
+        if prev == 255 && !h.first { continue }
+        if !h.reset && prev != 255 && h.cc != ((prev+1)&15) { fail .Truncated }
+        mux.lanes[i].last_cc = h.cc
+        mux_push(mut mux,i,packet[from..],offset+at+from,pts)?
+    }
+    count*mux.stride
+}
+
+priv fn mux_position(spans: [PayloadSpan], pos: u64) -> u64 {
+    let a = 0u64
+    let b = spans.len()
+    while a+1 < b {
+        let mid = (a+b)/2
+        if spans[mid].at <= pos { a = mid } else { b = mid }
+    }
+    spans[a].file+(pos-spans[a].at)
+}
+
+priv fn mux_range(spans: [PayloadSpan], start: u64, end: u64) -> (u64,u64) fails { Error } {
+    if spans.is_empty() || start >= end { fail .Malformed }
+    let off = mux_position(spans,start)
+    let last = mux_position(spans,end-1)
+    if last < off || last-off >= MAX_PACKET { fail .Limit }
+    (off,last-off+1)
+}
+
+priv fn mux_pending(mut l: MuxLane, consumed: u64, time: u64) {
+    if consumed == 0 { return }
+    let held = l.data.view_of()
+    let bytes = std.bytes.Bytes.new()
+    let spans: Vec<PayloadSpan> = []
+    if consumed < held.len() {
+        bytes.push_bytes(held[consumed..])
+        spans.push(PayloadSpan { at: 0, file: mux_position(l.spans,consumed) })
+        for span in l.spans {
+            if span.at > consumed { spans.push(PayloadSpan { at: span.at-consumed, file: span.file }) }
+        }
+    }
+    l.data = move bytes
+    l.spans = move spans
+    let times: Vec<PresentationTime> = []
+    for i in time..l.times.len() {
+        let stamp = l.times[i]
+        times.push(PresentationTime { at: std.num.max(stamp.at,consumed)-consumed, pts: stamp.pts })
+    }
+    l.times = move times
+}
