@@ -4,6 +4,7 @@ priv struct Elementary {
     samples: u64 = 0
     skip: u64 = 0
     total: u64 = 0
+    end: u64 = 0
     tagged: bool = false
 }
 
@@ -59,12 +60,10 @@ priv fn sound_header(mut f: Elementary, data: [u8]) -> SoundFrame fails { Error 
             channels: frame.full+if frame.lfe { 1u64 } else { 0u64 }
         }
     }
-    if data[0] == 0x7f {
-        let frame = dts_header(mut b)?
-        return SoundFrame {
-            codec: "dtsc", samples: frame.samples, size: frame.size, rate: frame.rate,
-            channels: frame.ch.len()+if frame.lfe > 0 { 1u64 } else { 0u64 }
-        }
+    let sync = std.bytes.load_u32_be(data,0)
+    if dts_sync(sync) { return dts_info(data)? }
+    if sync == 0x64582025 && f.samples != 0 {
+        return SoundFrame { codec: "dtsc", size: dts_extension(data)?, samples: 0, rate: 0, channels: 0 }
     }
     if data[1]&6 == 0 { return adts_header(data)? }
     let h = mpeg_audio_header(data)?
@@ -77,16 +76,18 @@ priv fn sound_header(mut f: Elementary, data: [u8]) -> SoundFrame fails { Error 
     }
 }
 
-priv fn elementary_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
-    let final = data.len() == m.size-m.offset
+priv fn elementary_file(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
+    let end = if m.elementary.end > 0 { m.elementary.end } else { m.size }
+    let data = bytes[..std.num.min(bytes.len(),end-m.offset)]
+    let final = data.len() == end-m.offset
     if !final && data.len() < AUDIO_WINDOW {
-        m.needed = std.num.min(m.size-m.offset,AUDIO_WINDOW)
+        m.needed = std.num.min(end-m.offset,AUDIO_WINDOW)
         return false
     }
     let pos = 0u64
     while pos < data.len() {
         let packet = data[pos..]
-        if packet.len() < 16384 && !final { break }
+        if packet.len() < DTS_MAX_BYTES && !final { break }
         if packet.len() >= 3 && packet.len() <= 128 && std.bytes.find(packet,0,3,b"TAG") == 0 {
             if packet.len() != 128 { fail .Truncated }
             pos += 128
@@ -94,7 +95,7 @@ priv fn elementary_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
         }
         if packet.len() < 7 { fail .Truncated }
         let h = sound_header(mut m.elementary,packet)?
-        if h.size > packet.len() { fail .Truncated }
+        if h.size > end-m.offset-pos || (h.samples > 0 && h.size > packet.len()) { fail .Truncated }
         if h.samples > 0 {
             if m.tracks.is_empty() {
                 m.tracks.push(Track { kind: .Audio, id: 1, codec: h.codec.clone(), rate: h.rate, channels: h.channels, config: h.config.clone() })
@@ -114,8 +115,8 @@ priv fn elementary_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
         pos += h.size
     }
     m.offset += pos
-    m.more = m.offset < m.size
-    m.needed = std.num.min(m.size-m.offset,AUDIO_WINDOW)
+    m.more = m.offset < end
+    m.needed = std.num.min(end-m.offset,AUDIO_WINDOW)
     if m.more { return m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+4.0 }
     if m.elementary.samples < m.elementary.total+m.elementary.skip { fail .Truncated }
     true

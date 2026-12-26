@@ -360,6 +360,9 @@ pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
                 if track.codec == "Opus" {
                     // Warm the overlap and energy predictors, including packets wholly inside the container pre-skip.
                     p.next_a = track.frame_at(time-2.0)
+                } else if track.codec == "dtsc" || track.codec == "dtsh" || track.codec == "dtsl" {
+                    // ADPCM prediction can continue across packet boundaries as well as subframes.
+                    p.next_a = track.frame_at(time-0.5)
                 } else if track.codec == ".mp3" {
                     let bytes = 0u64
                     let count = 0u64

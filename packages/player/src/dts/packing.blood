@@ -1,0 +1,52 @@
+namespace player
+
+priv const DTS_MAX_BYTES: u64 = ((16384*4+6)/7)*2
+
+priv fn dts_sync(word: u32) -> bool {
+    word == 0x7ffe8001 || word == 0xfe7f0180 || word == 0x1fffe800 || word == 0xff1f00e8
+}
+
+priv fn dts_packed(sync: u32) -> bool { sync == 0x1fffe800 || sync == 0xff1f00e8 }
+
+// On a DTS CD, each 16-bit word can hold only 14 payload bits. The frame length excludes the upper two.
+priv fn dts_words(bytes: [u8], sync: u32) -> Vec<u8> fails { Error } {
+    if !dts_sync(sync) { fail .Malformed }
+    let le = sync == 0xfe7f0180 || sync == 0xff1f00e8
+    let size = if dts_packed(sync) { 14u32 } else { 16u32 }
+    let buf = Vec.with_capacity<u8>(bytes.len())
+    let bits = 0u32
+    let rem = 0u32
+    for i in 0u64..bytes.len()/2 {
+        let v = if le { std.bytes.load_u16_le(bytes,2*i) } else { std.bytes.load_u16_be(bytes,2*i) }
+        bits = (bits<<size)|(v.to_u32()&((1u32<<size)-1))
+        rem += size
+        while rem >= 8 {
+            rem -= 8
+            buf.push(((bits>>rem)&255).to_u8())
+        }
+    }
+    move buf
+}
+
+priv fn dts_info(data: [u8]) -> SoundFrame fails { Error } {
+    if data.len() < 4 { fail .Truncated }
+    let sync = std.bytes.load_u32_be(data,0)
+    let header = if sync == 0x7ffe8001 { [] } else { dts_words(data[..std.num.min(18u64,data.len())],sync)? }
+    let bits = Bits { data: if sync == 0x7ffe8001 { data } else { header.view_of() } }
+    let f = dts_prefix(mut bits)?
+    let size = if dts_packed(sync) { 2*((f.size*4+6)/7) } else if sync == 0xfe7f0180 { ((f.size+1)/2)*2 } else { f.size }
+    SoundFrame {
+        codec: "dtsc", samples: f.samples, size, rate: f.rate,
+        channels: DTS_LAYOUT[f.mode]+if f.lfe == 0 { 0u64 } else { 1u64 }
+    }
+}
+
+// DTS-HD appends one or more byte-counted extension substreams to the compatible core.
+priv fn dts_extension(data: [u8]) -> u64 fails { Error } {
+    let b = Bits { data, pos: 42 }
+    let large = flag(mut b)?
+    let header = bits(mut b,if large { 12i64 } else { 8i64 })?.to_u64()+1
+    let size = bits(mut b,if large { 20i64 } else { 16i64 })?.to_u64()+1
+    if header < (b.pos+7)/8+2 || header > size { fail .Malformed }
+    size
+}

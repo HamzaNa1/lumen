@@ -181,6 +181,22 @@ priv fn pcm_file(mut m: Movie, data: [u8], aiff: bool) -> bool fails { Error } {
             offset = 8+std.bytes.load_u32_be(data,8).to_u64()
             if offset > size { fail .Malformed }
         }
+        // Surround CDs are often tagged as ordinary stereo PCM. Verify the next sync before switching.
+        if !aiff && size >= 96 && m.tracks[0].channels == 2 && m.tracks[0].depth == 16 {
+            if data.len() < 26 { m.needed = 26; return false }
+            if dts_sync(std.bytes.load_u32_be(data,8)) && (try dts_info(data[8..])) is .Ok(core) {
+                let next = 8+core.size
+                if size >= core.size+4 && data.len() < next+4 { m.needed = next+4; return false }
+                if size == core.size || (size >= core.size+4 && dts_sync(std.bytes.load_u32_be(data,next))) {
+                    m.tracks.clear()
+                    m.format = .Elementary
+                    m.elementary.end = start+size
+                    m.offset = start
+                    m.needed = std.num.min(size,AUDIO_WINDOW)
+                    return false
+                }
+            }
+        }
         pcm_index(mut m.tracks[0],start+offset,size-offset)?
         return true
     }

@@ -58,7 +58,7 @@ priv fn mux_picture(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64,
 
 priv fn mux_sound(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64, final: bool) -> u64 fails { Error } {
     if data.len() < 7 { if final { fail .Truncated }; return 0 }
-    if !final && data.len() < 16384 { return 0 }
+    if !final && data.len() < DTS_MAX_BYTES { return 0 }
     let h = sound_header(mut l.sound,data)?
     if h.size > data.len() { if final { fail .Truncated }; return 0 }
     if h.size == 0 { fail .Malformed }

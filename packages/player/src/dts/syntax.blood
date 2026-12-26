@@ -8,6 +8,12 @@ priv const DTS_BLOCK: [i64;8] = [0,7,10,12,13,15,17,19]
 
 priv struct DtsChannel {
     bands: u64 = 0
+    high: u64 = 0
+    predictor: [u16;32] = [0;32]
+    vector: [u16;32] = [0;32]
+    joint: u64 = 0
+    joint_scale: u64 = 0
+    joint_gain: [f64;32] = [0.0;32]
     transition: u64 = 0
     scale: u64 = 0
     allocation: u64 = 0
@@ -32,13 +38,14 @@ priv struct DtsFrame {
     crc: bool
     dynamic: bool
     sync: bool
+    continuous: bool
     perfect: bool
     lossless: bool
     front_sum: bool
     back_sum: bool
 }
 
-priv fn dts_header(mut b: Bits) -> DtsFrame fails { Error } {
+priv fn dts_prefix(mut b: Bits) -> DtsFrame fails { Error } {
     if bits(mut b,32)? != 0x7ffe8001 { fail .Unsupported }
     let normal = flag(mut b)?
     let last = bits(mut b,5)?.to_u64()+1
@@ -50,14 +57,13 @@ priv fn dts_header(mut b: Bits) -> DtsFrame fails { Error } {
     let lossless = bits(mut b,5)? == 31
     if mode >= DTS_LAYOUT.len() || rate == 0 { fail .Unsupported }
     if size < 96 || blocks < 6 || (normal && last != 32) { fail .Malformed }
-    if size > b.data.len() { fail .Truncated }
     b.pos += 1
     let dynamic = flag(mut b)?
     b.pos += 7
     let sync = flag(mut b)?
     let lfe = bits(mut b,2)?.to_u64()
     if lfe == 3 { fail .Malformed }
-    b.pos += 1
+    let continuous = flag(mut b)?
     if crc { b.pos += 16 }
     let perfect = flag(mut b)?
     b.pos += 9
@@ -65,22 +71,31 @@ priv fn dts_header(mut b: Bits) -> DtsFrame fails { Error } {
     let back_sum = flag(mut b)?
     b.pos += 4
     let subframes = bits(mut b,4)?.to_u64()+1
-    let channels = bits(mut b,3)?.to_u64()+1
-    if channels != DTS_LAYOUT[mode] { fail .Unsupported }
-    let f = DtsFrame {
-        rate, size, mode, lfe, subframes, crc, dynamic, sync, perfect, lossless, front_sum, back_sum,
+    DtsFrame {
+        rate, size, mode, lfe, subframes, crc, dynamic, sync, continuous, perfect, lossless, front_sum, back_sum,
         samples: (blocks-1)*32+last
     }
+}
+
+priv fn dts_header(mut b: Bits) -> DtsFrame fails { Error } {
+    let f = dts_prefix(mut b)?
+    if f.size > b.data.len() { fail .Truncated }
+    let channels = bits(mut b,3)?.to_u64()+1
+    if channels != DTS_LAYOUT[f.mode] { fail .Unsupported }
     for _ in 0u64..channels {
         let bands = bits(mut b,5)?.to_u64()+2
         if bands > 32 { fail .Malformed }
         f.ch.push(DtsChannel { bands })
     }
-    for c in f.ch {
-        let high = bits(mut b,5)?.to_u64()+1
-        if high != c.bands { fail .Unsupported }
+    for c in mut f.ch {
+        c.high = bits(mut b,5)?.to_u64()+1
+        if c.high > c.bands { fail .Malformed }
     }
-    for _ in 0u64..channels { if bits(mut b,3)? != 0 { fail .Unsupported } }
+    for i in 0u64..channels {
+        let joint = bits(mut b,3)?.to_u64()
+        if joint > channels || (joint > 0 && f.ch[joint-1].bands <= f.ch[i].bands) { fail .Malformed }
+        f.ch[i].joint = joint
+    }
     for c in mut f.ch { c.transition = bits(mut b,2)?.to_u64() }
     for c in mut f.ch {
         c.scale = bits(mut b,3)?.to_u64()
@@ -106,7 +121,7 @@ priv fn dts_header(mut b: Bits) -> DtsFrame fails { Error } {
             if c.huff[width] { c.adjust[width] = gains[bits(mut b,2)?.to_u64()] }
         }
     }
-    if crc { b.pos += 16 }
+    if f.crc { b.pos += 16 }
     f
 }
 
@@ -125,12 +140,17 @@ priv fn dts_scale(mut b: Bits, code: u64, mut value: i64) -> f64 fails { Error }
 priv fn dts_side(mut b: Bits, mut f: DtsFrame) -> u64 fails { Error } {
     let count = bits(mut b,2)?.to_u64()+1
     b.pos += 3
-    for ch in f.ch {
-        if bits(mut b,ch.bands.to_i64())? != 0 { fail .Unsupported }
+    for ch in mut f.ch {
+        for band in 0u64..ch.bands { ch.predictor[band] = bits(mut b,1)?.to_u16() }
+    }
+    for ch in mut f.ch {
+        for band in 0u64..ch.bands {
+            if ch.predictor[band] != 0 { ch.predictor[band] = 1+bits(mut b,12)?.to_u16() }
+        }
     }
     for ch in mut f.ch {
         let code = ch.allocation
-        for band in 0u64..ch.bands {
+        for band in 0u64..ch.high {
             let width = if code < 5 { dts_value(mut b,DTS_ALLOCATION[code])? }
                 else { bits(mut b,code.to_i64()-1)? }
             if width < 0 || width > 26 { fail .Malformed }
@@ -138,7 +158,7 @@ priv fn dts_side(mut b: Bits, mut f: DtsFrame) -> u64 fails { Error } {
         }
     }
     for ch in mut f.ch {
-        for band in 0u64..ch.bands {
+        for band in 0u64..ch.high {
             ch.split[band] = if count > 1 && ch.width[band] > 0 {
                 dts_value(mut b,DTS_TRANSITION[ch.transition])?.to_u64()
             } else { 0u64 }
@@ -146,7 +166,7 @@ priv fn dts_side(mut b: Bits, mut f: DtsFrame) -> u64 fails { Error } {
     }
     for ch in mut f.ch {
         let scale = 0i64
-        for band in 0u64..ch.bands {
+        for band in 0u64..ch.high {
             let width = ch.width[band]
             if width == 0 { continue }
             let step = if f.lossless { DTS_LOSSLESS[width] } else { DTS_LOSSY[width] }
@@ -155,15 +175,39 @@ priv fn dts_side(mut b: Bits, mut f: DtsFrame) -> u64 fails { Error } {
             ch.before[band] = factor*dts_scale(mut b,ch.scale,mut scale)?
             if ch.split[band] != 0 { ch.after[band] = factor*dts_scale(mut b,ch.scale,mut scale)? }
         }
+        for band in ch.high..ch.bands { ch.before[band] = dts_scale(mut b,ch.scale,mut scale)?/16.0 }
+    }
+    for ch in mut f.ch {
+        if ch.joint == 0 { continue }
+        ch.joint_scale = bits(mut b,3)?.to_u64()
+        if ch.joint_scale == 7 { fail .Malformed }
+    }
+    for i in 0u64..f.ch.len() {
+        let joint = f.ch[i].joint
+        if joint == 0 { continue }
+        let code = f.ch[i].joint_scale
+        let limit = f.ch[joint-1].bands
+        for band in f.ch[i].bands..limit {
+            let value = if code < 5 { dts_value(mut b,DTS_SCALE[code])? } else { bits(mut b,code.to_i64()+1)? }
+            if value < -64 || value > 64 { fail .Malformed }
+            f.ch[i].joint_gain[band] = DTS_JOINT[(value+64).to_u64()]
+        }
     }
     if f.dynamic { b.pos += 8 }
     if f.crc { b.pos += 16 }
+    for ch in mut f.ch {
+        for band in ch.high..ch.bands { ch.vector[band] = bits(mut b,10)?.to_u16() }
+    }
     count
 }
 
 priv fn dts_subbands(mut b: Bits, mut ch: DtsChannel, group: u64) fails { Error } {
     ch.x = [0.0;256]
-    for band in 0u64..ch.bands {
+    for band in ch.high..ch.bands {
+        let code = ch.vector[band]
+        for j in 0u64..8 { ch.x[j*32+band] = ch.before[band]*DTS_HIGH[code][group*8+j].to_f64() }
+    }
+    for band in 0u64..ch.high {
         let width = ch.width[band]
         if width == 0 { continue }
         let gain = if ch.split[band] != 0 && group >= ch.split[band] { ch.after[band] } else { ch.before[band] }
