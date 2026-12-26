@@ -1,0 +1,137 @@
+namespace player
+
+@inline
+priv fn little(mut b: Bits, width: u64) -> u64 fails { Error } {
+    if width > 32 || b.pos+width > b.data.len()*8 { fail .Truncated }
+    let at = b.pos>>3
+    let shift = b.pos&7
+    b.pos += width
+    let word = 0u64
+    for i in at..(b.pos+7)>>3 { word |= b.data[i].to_u64()<<((i-at)*8) }
+    (word>>shift)&((1u64<<width)-1)
+}
+
+@inline
+priv fn low_bit(mut b: Bits) -> bool fails { Error } {
+    if b.pos >= b.data.len()*8 { fail .Truncated }
+    let value = b.data[b.pos>>3]&(1u8<<(b.pos&7).to_u8()) != 0
+    b.pos += 1
+    value
+}
+
+priv fn ilog(v: u64) -> u64 {
+    let n = 0u64
+    while n < 64 && (v>>n) != 0 { n += 1 }
+    n
+}
+
+priv struct VorbisBook {
+    dimensions: u64
+    tree: Vec<i32> = [0,0]
+    lookup: u64 = 0
+    min: f64 = 0.0
+    step: f64 = 0.0
+    sequence: bool = false
+    values: Vec<u16> = []
+}
+
+priv fn vorbis_float(mut b: Bits) -> f64 fails { Error } {
+    let word = little(mut b,32)?
+    let mantissa = (word&0x1fffff).to_f64()
+    let power = ((word>>21)&1023).to_f64()-788.0
+    let value = mantissa*2.0f64.pow(power)
+    if value > 1.0e20 { fail .Limit }
+    if word>>31 == 0 { value } else { -value }
+}
+
+priv fn quant_values(n: u64, dim: u64) -> u64 {
+    let lo = 1u64
+    let hi = n+1
+    while lo+1 < hi {
+        let mid = (lo+hi)>>1
+        let v = 1u64
+        for _ in 0u64..dim { v *= mid; if v > n { break } }
+        if v > n { hi = mid } else { lo = mid }
+    }
+    lo
+}
+
+// Vorbis assigns each length the leftmost free branch of that depth, in entry order.
+priv fn vorbis_words(mut book: VorbisBook, sizes: [u8]) fails { Error } {
+    let free = [0u64;33]
+    free[0] = 1
+    let used = 0u64
+    for i in 0u64..sizes.len() {
+        let depth = sizes[i].to_u64()
+        if depth == 0 { continue }
+        let n = depth
+        while n > 0 && free[n] == 0 { n -= 1 }
+        let at = free[n]
+        if at == 0 { fail .Malformed }
+        free[n] = 0
+        while n < depth {
+            n += 1
+            let pos = book.tree.len()
+            book.tree[at] = pos.to_i32()
+            book.tree.push(0)
+            book.tree.push(0)
+            free[n] = pos+1
+            at = pos
+        }
+        book.tree[at] = -1-i.to_i32()
+        used += 1
+    }
+    if used == 1 && free[1] != 0 { book.tree[free[1]] = book.tree[2] }
+}
+
+priv fn vorbis_book(mut b: Bits, mut budget: u64) -> VorbisBook fails { Error } {
+    if little(mut b,24)? != 0x564342 { fail .Malformed }
+    let dimensions = little(mut b,16)?
+    let n = little(mut b,24)?
+    if n == 0 || dimensions == 0 { fail .Malformed }
+    if n > 1048576 || dimensions > 256 || budget < n { fail .Limit }
+    budget -= n
+    let book = VorbisBook { dimensions }
+    let lengths = Vec.filled(n,0u8)
+    if low_bit(mut b)? {
+        let len = little(mut b,5)?+1
+        let i = 0u64
+        while i < n {
+            if len > 32 { fail .Malformed }
+            let count = little(mut b,ilog(n-i))?
+            if count > n-i { fail .Malformed }
+            for j in i..i+count { lengths[j] = len.to_u8() }
+            i += count
+            len += 1
+        }
+    } else {
+        let sparse = low_bit(mut b)?
+        for i in 0u64..n {
+            if !sparse || low_bit(mut b)? { lengths[i] = little(mut b,5)?.to_u8()+1 }
+        }
+    }
+    vorbis_words(mut book,lengths)?
+    book.lookup = little(mut b,4)?
+    if book.lookup > 2 { fail .Malformed }
+    if book.lookup > 0 {
+        book.min = vorbis_float(mut b)?
+        book.step = vorbis_float(mut b)?
+        let bits = little(mut b,4)?+1
+        book.sequence = low_bit(mut b)?
+        let count = if book.lookup == 1 { quant_values(n,dimensions) } else { n*dimensions }
+        if count > budget { fail .Limit }
+        budget -= count
+        for _ in 0u64..count { book.values.push(little(mut b,bits)?.to_u16()) }
+    }
+    book
+}
+
+priv fn vorbis_scalar(mut b: Bits, book: VorbisBook) -> u64 fails { Error } {
+    let index = 1u64
+    loop {
+        let next = book.tree[index]
+        if next < 0 { return (-1-next).to_u64() }
+        if next == 0 { fail .Malformed }
+        index = next.to_u64()+if low_bit(mut b)? { 1u64 } else { 0u64 }
+    }
+}

@@ -28,6 +28,7 @@ pub struct Track {
     channels: u64 = 0
     depth: u64 = 0
     priv frame_duration: f64 = 0.0
+    priv vorbis: VorbisClock = VorbisClock {}
     priv delay: f64 = 0.0
     priv ordered: u64 = 0
     samples: Vec<Sample> = []

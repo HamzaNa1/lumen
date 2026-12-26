@@ -1,0 +1,153 @@
+namespace player
+
+priv struct VorbisMap {
+    pairs: Vec<[u64;2]> = []
+    mux: [u64;8] = [0;8]
+    floors: Vec<u64> = []
+    residues: Vec<u64> = []
+}
+
+priv struct VorbisMode {
+    large: bool
+    map: u64
+}
+
+pub struct Vorbis {
+    rate: u64
+    channels: u64
+    priv short: Imdct
+    priv long: Imdct
+    priv sw: Vec<f64>
+    priv lw: Vec<f64>
+    priv books: Vec<VorbisBook> = []
+    priv floors: Vec<Floor> = []
+    priv residues: Vec<Residue> = []
+    priv maps: Vec<VorbisMap> = []
+    priv modes: Vec<VorbisMode> = []
+    priv inverse_db: Vec<f64> = []
+    priv history: Vec<f64> = []
+    priv previous: u64 = 0
+}
+
+priv fn vorbis_map(mut b: Bits, d: Vorbis) -> VorbisMap fails { Error } {
+    if little(mut b,16)? != 0 { fail .Malformed }
+    let count = if low_bit(mut b)? { little(mut b,4)?+1 } else { 1u64 }
+    let mapping = VorbisMap {}
+    if low_bit(mut b)? {
+        let steps = little(mut b,8)?+1
+        let width = ilog(d.channels-1)
+        for _ in 0u64..steps {
+            let m = little(mut b,width)?
+            let a = little(mut b,width)?
+            if m == a || m >= d.channels || a >= d.channels { fail .Malformed }
+            mapping.pairs.push([m,a])
+        }
+    }
+    if little(mut b,2)? != 0 { fail .Malformed }
+    if count > 1 {
+        for i in 0u64..d.channels {
+            mapping.mux[i] = little(mut b,4)?
+            if mapping.mux[i] >= count { fail .Malformed }
+        }
+    }
+    for _ in 0u64..count {
+        b.pos += 8
+        let floor = little(mut b,8)?
+        let residue = little(mut b,8)?
+        if floor >= d.floors.len() || residue >= d.residues.len() { fail .Malformed }
+        mapping.floors.push(floor)
+        mapping.residues.push(residue)
+    }
+    mapping
+}
+
+priv fn vorbis_setup(mut d: Vorbis, setup: [u8]) fails { Error } {
+    let b = Bits { data: setup, pos: 56 }
+    let books = little(mut b,8)?+1
+    let budget = 2097152u64
+    for _ in 0u64..books { d.books.push(vorbis_book(mut b,mut budget)?) }
+    let times = little(mut b,6)?+1
+    for _ in 0u64..times { if little(mut b,16)? != 0 { fail .Malformed } }
+    let floors = little(mut b,6)?+1
+    for _ in 0u64..floors { d.floors.push(floor_setup(mut b,books)?) }
+    let residues = little(mut b,6)?+1
+    for _ in 0u64..residues { d.residues.push(residue_setup(mut b,d.books)?) }
+    let maps = little(mut b,6)?+1
+    for _ in 0u64..maps { d.maps.push(vorbis_map(mut b,d)?) }
+    let modes = little(mut b,6)?+1
+    for _ in 0u64..modes {
+        let large = low_bit(mut b)?
+        if little(mut b,32)? != 0 { fail .Malformed }
+        let map = little(mut b,8)?
+        if map >= maps { fail .Malformed }
+        d.modes.push(VorbisMode { large, map })
+    }
+    if !low_bit(mut b)? { fail .Malformed }
+}
+
+priv fn vorbis_window(size: u64) -> Vec<f64> {
+    let window = sine_window(size)
+    for x in mut window { x = (0.5*PI*x*x).sin() }
+    window
+}
+
+priv fn vorbis_packet(data: [u8], id: u8) -> bool {
+    data.len() >= 7 && data[0] == id && std.bytes.find(data,1,7,b"vorbis") == 1
+}
+
+priv fn vorbis_headers(id: [u8], setup: [u8]) -> Vorbis fails { Error } {
+    if id.len() < 30 || !vorbis_packet(id,1) || !vorbis_packet(setup,5) { fail .Malformed }
+    if std.bytes.load_u32_le(id,7) != 0 || id[29]&1 == 0 { fail .Unsupported }
+    let channels = id[11].to_u64()
+    let rate = std.bytes.load_u32_le(id,12).to_u64()
+    let small = 1u64<<(id[28]&15).to_u64()
+    let large = 1u64<<(id[28]>>4).to_u64()
+    if channels == 0 || channels > 8 || rate < 1000 || rate > 384000 { fail .Unsupported }
+    if small < 64 || large > 8192 || small > large { fail .Malformed }
+    let d = Vorbis {
+        channels, rate, short: imdct_plan(small/2), long: imdct_plan(large/2),
+        sw: vorbis_window(small/2), lw: vorbis_window(large/2)
+    }
+    for i in 0u64..256 { d.inverse_db.push(10.0f64.pow((i.to_f64()-255.0)*7.0/256.0)) }
+    vorbis_setup(mut d,setup)?
+    d
+}
+
+pub fn Vorbis.new(config: [u8]) -> Vorbis fails { Error } {
+    if config.len() < 3 || config[0] != 2 { fail .Malformed }
+    let sizes = [0u64;2]
+    let pos = 1u64
+    for i in 0u64..2 {
+        loop {
+            if pos >= config.len() { fail .Truncated }
+            let n = config[pos].to_u64()
+            sizes[i] += n
+            pos += 1
+            if n < 255 { break }
+        }
+    }
+    let setup = pos+sizes[0]+sizes[1]
+    if setup >= config.len() { fail .Truncated }
+    vorbis_headers(config[pos..pos+sizes[0]],config[setup..])?
+}
+
+// A packet spans half of each adjoining window. Container timestamps may only have millisecond precision.
+priv struct VorbisClock {
+    sizes: Vec<u64> = []
+    previous: u64 = 0
+}
+
+priv fn vorbis_clock(d: Vorbis) -> VorbisClock {
+    let c = VorbisClock {}
+    for mode in d.modes { c.sizes.push(if mode.large { d.long.n } else { d.short.n }) }
+    c
+}
+
+priv fn vorbis_frames(mut clock: VorbisClock, header: u8) -> u64 fails { Error } {
+    let mode = (header.to_u64()>>1)&((1u64<<ilog(clock.sizes.len()-1))-1)
+    if mode >= clock.sizes.len() || header&1 != 0 { fail .Malformed }
+    let size = clock.sizes[mode]
+    let frames = if clock.previous == 0 { 0u64 } else { (size+clock.previous)/2 }
+    clock.previous = size
+    frames
+}

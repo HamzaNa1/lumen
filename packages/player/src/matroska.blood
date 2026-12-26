@@ -32,7 +32,10 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
     let id = uint_field(data,0xd7)?
     if id == 0 { fail .Malformed }
     for t in m.tracks { if t.id == id { fail .Malformed } }
-    let name = std.text.from_utf8_slice(field_bytes(data,0x86)?) ?? { fail .Malformed }
+    let identifier = field_bytes(data,0x86)?
+    let end = identifier.len()
+    while end > 0 && identifier[end-1] == 0 { end -= 1 }
+    let name = std.text.from_utf8_slice(identifier[..end]) ?? { fail .Malformed }
     if name.is_empty() || name.len() > 128 { fail .Malformed }
     let codec = match name {
         "V_MPEG4/ISO/AVC" => "avc1"
@@ -70,6 +73,15 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         t.channels = std.num.max(1u64,uint_field(a,0x9f)?)
         t.depth = uint_field(a,0x6264)?
         if t.rate == 0 || t.channels > 256 { fail .Malformed }
+        if t.codec == "A_VORBIS" {
+            match try Vorbis.new(t.config) {
+                .Ok(d) => {
+                    t.rate = d.rate
+                    t.vorbis = vorbis_clock(d)
+                }
+                .Err(_) => {}
+            }
+        }
         if t.frame_duration == 0.0 {
             let samples = match t.codec { "ac-3" | "ec-3" => 1536.0, "mp4a" => 1024.0, ".mp3" => 1152.0, _ => 0.0 }
             t.frame_duration = samples/t.rate.to_f64()

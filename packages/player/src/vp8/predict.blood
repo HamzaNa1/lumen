@@ -1,0 +1,150 @@
+namespace player
+
+priv fn vp_plane(pos: VpPos, plane: u64) -> (u64,u64,u64,u64) {
+    let n = if plane == 0 { 16u64 } else { 8u64 }
+    let stride = pos.w*n
+    let size = stride*pos.h*n
+    let offset = if plane == 0 { 0u64 } else { size*(3+plane) }
+    (offset,stride,n,offset+(pos.y*stride+pos.x)*n)
+}
+
+priv fn vp_edges(pixels: [u8], at: u64, stride: u64, w: u64, col: u64, row: u64, right: [i64;4]) -> Edges {
+    let e = Edges { has_top: row > 0, has_left: col > 0, corner: row > 0 && col > 0 }
+    let corner = if row == 0 { 127i64 } else if col == 0 { 129i64 } else { pixels[at-stride-1].to_i64() }
+    e.top[0] = corner
+    e.left[0] = corner
+    for k in 0u64..w {
+        e.left[k+1] = if col == 0 { 129i64 } else { pixels[at+k*stride-1].to_i64() }
+        e.top[k+1] = if row == 0 { 127i64 } else { pixels[at-stride+k].to_i64() }
+    }
+    if w == 4 {
+        for k in 0u64..4 {
+            e.left[5+k] = e.left[4]
+            e.top[5+k] = if col%16 == 12 { right[k] } else if row == 0 { 127i64 }
+                else { pixels[at-stride+4+k].to_i64() }
+        }
+        e.top[9] = e.top[8]
+    }
+    e
+}
+
+priv fn vp_intra_sample(e: Edges, mode: u64, x: u64, y: u64, dc: i64, small: bool) -> i64 {
+    match mode {
+        0 => dc
+        1 => std.num.clamp(e.left[y+1]+e.top[x+1]-e.top[0],0,255)
+        2 => if small { tap(e.top[x],e.top[x+1],e.top[x+2]) } else { e.top[x+1] }
+        3 => if small { tap(e.left[y],e.left[y+1],e.left[y+2]) } else { e.left[y+1] }
+        4 => tap(e.top[x+y+1],e.top[x+y+2],e.top[x+y+3])
+        5 => diagonal(e,x,y)
+        6 => angled(e.top,e.left,x,y,false)
+        7 => if x == 3 && y >= 2 { tap(e.top[y+3],e.top[y+4],e.top[y+5]) } else { angled(e.top,e.left,x,y,true) }
+        8 => angled(e.left,e.top,y,x,false)
+        _ => angled(e.left,e.top,y,x,true)
+    }
+}
+
+priv fn vp_intra(mut pixels: [u8], pos: VpPos, m: VpMode, residual: [i64]) {
+    let modes: [u64;4] = [0,2,3,1]
+    for plane in 0u64..3 {
+        let (_,stride,n,start) = vp_plane(pos,plane)
+        let small = plane == 0 && m.mode == 4
+        let w = if small { 4u64 } else { n }
+        let base = if plane == 0 { 0u64 } else { 12+4*plane }
+        let right = [127i64;4]
+        if small && pos.y != 0 {
+            for i in 0u64..4 {
+                right[i] = pixels[start-stride+if pos.x+1 < pos.w { 16+i } else { 15u64 }].to_i64()
+            }
+        }
+        for block in 0u64..if small { 16u64 } else { 1u64 } {
+            let bx = 4*(block%4)
+            let by = 4*(block/4)
+            let at = start+by*stride+bx
+            let e = vp_edges(pixels,at,stride,w,pos.x*n+bx,pos.y*n+by,right)
+            let mode = if small { m.blocks[block] } else if plane == 0 { modes[m.mode] } else { modes[m.chroma] }
+            let dc = 128i64
+            if mode == 0 {
+                let count = 0i64
+                let sum = 0i64
+                for k in 1u64..w+1 {
+                    if small || e.has_left { sum += e.left[k]; count += 1 }
+                    if small || e.has_top { sum += e.top[k]; count += 1 }
+                }
+                if count > 0 { dc = (sum+count/2)/count }
+            }
+            for y in 0u64..w {
+                for x in 0u64..w {
+                    let k = base+((by+y)/4)*(n/4)+(bx+x)/4
+                    let value = vp_intra_sample(e,mode,x,y,dc,small)
+                    pixels[at+y*stride+x] = clip8(value+residual[16*k+4*(y%4)+x%4])
+                }
+            }
+        }
+    }
+}
+
+priv const VP8_TAPS: [[i64;6];8] = [
+    [0,0,128,0,0,0],[0,-6,123,12,-1,0],[2,-11,108,36,-8,1],[0,-9,93,50,-6,0],
+    [3,-16,77,77,-16,3],[0,-6,50,93,-9,0],[1,-8,36,108,-11,2],[0,-1,12,123,-6,0]
+]
+
+priv fn vp_axis(p: Plane, x: i64, y: i64, phase: u64, linear: bool) -> i64 {
+    if phase == 0 { return pel(p,x,y) }
+    if linear {
+        let f = phase.to_i64()
+        return (pel(p,x,y)*(8-f)+pel(p,x+1,y)*f+4)>>3
+    }
+    let sum = 64i64
+    for k in 0u64..6 { sum += pel(p,x+k.to_i64()-2,y)*VP8_TAPS[phase][k] }
+    std.num.clamp(sum>>7,0,255)
+}
+
+priv fn vp_sample(p: Plane, qx: i64, qy: i64, linear: bool) -> i64 {
+    let x = qx>>3
+    let y = qy>>3
+    let fx = (qx&7).to_u64()
+    let fy = (qy&7).to_u64()
+    if fy == 0 { return vp_axis(p,x,y,fx,linear) }
+    if linear {
+        let f = fy.to_i64()
+        return (vp_axis(p,x,y,fx,true)*(8-f)+vp_axis(p,x,y+1,fx,true)*f+4)>>3
+    }
+    let sum = 64i64
+    for k in 0u64..6 { sum += vp_axis(p,x,y+k.to_i64()-2,fx,false)*VP8_TAPS[fy][k] }
+    std.num.clamp(sum>>7,0,255)
+}
+
+priv fn vp_chroma(m: VpMode, index: u64, full: bool) -> VpMotion {
+    let start = (index/2)*8+(index%2)*2
+    let v = VpMotion {}
+    for j in [0u64,1,4,5] {
+        v.x += m.mv[start+j].x
+        v.y += m.mv[start+j].y
+    }
+    v.x = (v.x+if v.x < 0 { -4i64 } else { 4i64 })/8
+    v.y = (v.y+if v.y < 0 { -4i64 } else { 4i64 })/8
+    if full { v.x &= -8; v.y &= -8 }
+    v
+}
+
+priv fn vp_inter(mut pixels: [u8], src: [u8], pos: VpPos, m: VpMode, residual: [i64], version: u8) fails { Error } {
+    if src.len() != pixels.len() { fail .Video }
+    for plane in 0u64..3 {
+        let (offset,stride,n,start) = vp_plane(pos,plane)
+        let p = Plane { data: src[offset..], w: stride.to_i64(), h: (pos.h*n).to_i64() }
+        let base = if plane == 0 { 0u64 } else { 12+4*plane }
+        for block in 0u64..(n*n)/16 {
+            let mv = if plane == 0 { m.mv[block] } else { vp_chroma(m,block,version==3) }
+            let col = 4*(block%(n/4))
+            let row = 4*(block/(n/4))
+            for y in 0u64..4 {
+                let dst = start+(row+y)*stride+col
+                for x in 0u64..4 {
+                    let pred = if mv.x == 0 && mv.y == 0 { src[dst+x].to_i64() }
+                        else { vp_sample(p,8*(pos.x*n+col+x).to_i64()+mv.x,8*(pos.y*n+row+y).to_i64()+mv.y,version!=0) }
+                    pixels[dst+x] = clip8(pred+residual[16*(base+block)+4*y+x])
+                }
+            }
+        }
+    }
+}

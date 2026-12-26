@@ -1,0 +1,101 @@
+namespace player
+
+priv struct Residue {
+    kind: u64
+    start: u64
+    end: u64
+    group: u64
+    classes: u64
+    master: u64
+    books: Vec<i64> = []
+}
+
+priv fn residue_setup(mut b: Bits, books: Vec<VorbisBook>) -> Residue fails { Error } {
+    let kind = little(mut b,16)?
+    let start = little(mut b,24)?
+    let end = little(mut b,24)?
+    let group = little(mut b,24)?+1
+    let classes = little(mut b,6)?+1
+    let master = little(mut b,8)?
+    if kind > 2 || start > end || master >= books.len() { fail .Malformed }
+    let r = Residue { kind, start, end, group, classes, master }
+    let masks = [0u64;64]
+    for i in 0u64..classes {
+        masks[i] = little(mut b,3)?
+        if low_bit(mut b)? { masks[i] |= little(mut b,5)?<<3 }
+    }
+    for i in 0u64..classes {
+        for j in 0u64..8 {
+            let code = -1i64
+            if (masks[i]>>j)&1 != 0 {
+                let v = little(mut b,8)?
+                if v >= books.len() || books[v].lookup == 0 { fail .Malformed }
+                code = v.to_i64()
+            }
+            r.books.push(code)
+        }
+    }
+    r
+}
+
+priv fn residue_vector(mut b: Bits, book: VorbisBook, r: Residue, offset: u64, n: u64,
+    channels: [u64], row: u64, mut spectra: [f64]) fails { Error } {
+    let step = if r.kind == 0 { r.group/book.dimensions } else { 1u64 }
+    let count = if r.kind == 0 { step } else { (r.group+book.dimensions-1)/book.dimensions }
+    for i in 0u64..count {
+        let v = vorbis_scalar(mut b,book)?
+        let previous = 0.0
+        for j in 0u64..book.dimensions {
+            let index = if book.lookup == 1 { v%book.values.len() } else { v*book.dimensions+j }
+            if book.lookup == 1 { v /= book.values.len() }
+            let value = previous+book.min+book.step*book.values[index].to_f64()
+            if book.sequence { previous = value }
+            let at = if r.kind == 0 { i+j*step } else { i*book.dimensions+j }
+            if at >= r.group { break }
+            let p = offset+at
+            if r.kind == 2 { spectra[channels[p%channels.len()]*n+p/channels.len()] += value }
+            else { spectra[channels[row]*n+p] += value }
+        }
+    }
+}
+
+priv fn decode_residue(mut b: Bits, r: Residue, n: u64, channels: [u64], active: [bool],
+    books: Vec<VorbisBook>, mut spectra: [f64]) fails { Error } {
+    let any = false
+    for ch in channels { if active[ch] { any = true } }
+    if !any { return }
+    let rows = if r.kind == 2 { 1u64 } else { channels.len() }
+    let size = if r.kind == 2 { n*channels.len() } else { n }
+    let end = std.num.min(r.end,size)
+    if r.start >= end { return }
+    let groups = (end-r.start)/r.group
+    let dim = books[r.master].dimensions
+    let classes = Vec.filled(groups*rows,0u64)
+    for pass in 0u64..8 {
+        let group = 0u64
+        while group < groups {
+            if pass == 0 {
+                for row in 0u64..rows {
+                    if r.kind != 2 && !active[channels[row]] { continue }
+                    let word = vorbis_scalar(mut b,books[r.master])?
+                    for rev in 0u64..dim {
+                        let j = group+dim-1-rev
+                        if j < groups { classes[row*groups+j] = word%r.classes }
+                        word /= r.classes
+                    }
+                }
+            }
+            for _ in 0u64..dim {
+                if group == groups { break }
+                for row in 0u64..rows {
+                    if r.kind != 2 && !active[channels[row]] { continue }
+                    let book = r.books[classes[row*groups+group]*8+pass]
+                    if book < 0 { continue }
+                    let at = r.start+group*r.group
+                    residue_vector(mut b,books[book.to_u64()],r,at,n,channels,row,mut spectra)?
+                }
+                group += 1
+            }
+        }
+    }
+}

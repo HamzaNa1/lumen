@@ -56,7 +56,9 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     let sizes: Vec<u64> = if mode == 0 { [size-pos] } else { lace_sizes(bytes,mode,mut pos)? }
     m.sample_count += sizes.len()
     if m.sample_count > MAX_SAMPLES { fail .Limit }
-    let length = if duration > 0.0 { duration/sizes.len().to_f64() } else { m.tracks[i].frame_duration }
+    let length = if duration > 0.0 && (m.tracks[i].kind != .Audio || m.tracks[i].frame_duration == 0.0) {
+        duration/sizes.len().to_f64()
+    } else { m.tracks[i].frame_duration }
     let t = m.tracks[i]
     if t.kind == .Audio && t.rate != 0 {
         if t.codec == "dtsc" && bytes.len() >= pos+6 && std.bytes.load_u32_be(bytes,pos) == 0x7ffe8001 {
@@ -73,7 +75,12 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     }
     let intra = m.tracks[i].kind != .Video || (if group { key } else { flags&128 != 0 })
     for n in 0u64..sizes.len() {
-        let pts = seconds+length*n.to_f64()
+        if !m.tracks[i].vorbis.sizes.is_empty() && pos < bytes.len() {
+            let count = vorbis_frames(mut m.tracks[i].vorbis,bytes[pos])?
+            length = count.to_f64()/m.tracks[i].rate.to_f64()
+        }
+        let pts = seconds
+        seconds += length
         if m.tracks[i].kind != .Subtitle { m.mkv.buffered = std.num.max(m.mkv.buffered,pts+length) }
         m.tracks[i].samples.push(Sample { offset: offset+pos, size: sizes[n].to_u32(), pts, duration: length, key: intra })
         pos += sizes[n]

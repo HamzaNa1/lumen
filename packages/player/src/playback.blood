@@ -32,6 +32,7 @@ priv enum VideoDecoder {
     Off
     H264 { decoder: Avc }
     Visual { decoder: Mpeg4 }
+    Vp8Video { decoder: Vp8 }
 }
 
 priv enum AudioDecoder {
@@ -39,11 +40,13 @@ priv enum AudioDecoder {
     AacLc { decoder: Aac }
     Dolby { decoder: Ac3 }
     DtsCore { decoder: Dts }
+    VorbisI { decoder: Vorbis }
 }
 
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
     match t.codec {
         "avc1" | "avc3" => .H264 { decoder: Avc.new(t.config)? }
+        "vp08" => .Vp8Video { decoder: Vp8 {} }
         "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
         _ => fail .Unsupported
     }
@@ -52,6 +55,7 @@ priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
 priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
     match t.codec {
         "mp4a" => .AacLc { decoder: Aac.new(t.config)? }
+        "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
         "ac-3" | "ec-3" => .Dolby { decoder: Ac3.new() }
         "dtsc" | "dtsh" | "dtsl" => .DtsCore { decoder: Dts.new() }
         _ => fail .Unsupported
@@ -68,6 +72,11 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fa
         .Visual { decoder } => {
             let frame = decoder.decode(data,display)?
             v = .Visual { decoder: move decoder }
+            frame
+        }
+        .Vp8Video { decoder } => {
+            let frame = decoder.decode(data,display)?
+            v = .Vp8Video { decoder: move decoder }
             frame
         }
         .Off => fail .Video
@@ -89,6 +98,11 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
         .DtsCore { decoder } => {
             let pcm = decoder.decode(data)?
             a = .DtsCore { decoder: move decoder }
+            pcm
+        }
+        .VorbisI { decoder } => {
+            let pcm = decoder.decode(data)?
+            a = .VorbisI { decoder: move decoder }
             pcm
         }
         .Off => fail .Audio
@@ -254,6 +268,14 @@ priv fn prepare_chunk(mut p: Playback) -> bool fails { Error } {
     true
 }
 
+priv fn audio_time(p: Playback, pts: f64) -> f64 {
+    if p.movie.mkv.end != 0 && !p.pending.samples.is_empty() {
+        let expected = p.pending_pts+p.pending.frames().to_f64()/p.pending.rate.to_f64()
+        if (expected-pts).abs() <= p.movie.mkv.scale+0.0000001 { return expected }
+    }
+    pts
+}
+
 pub fn Playback.advance(mut p: Playback) -> Step fails { Error } {
     if p.waiting != NO_TRACK { fail .Malformed }
     if p.output.start >= p.duration { return .End }
@@ -269,7 +291,7 @@ pub fn Playback.advance(mut p: Playback) -> Step fails { Error } {
     }
     if p.audio != NO_TRACK {
         let t = p.movie.tracks[p.audio]
-        if p.next_a < t.samples.len() && t.samples[p.next_a].pts < p.output.end {
+        if p.next_a < t.samples.len() && audio_time(p,t.samples[p.next_a].pts) < p.output.end {
             p.waiting = p.audio
             return .Read { sample: t.samples[p.next_a] }
         }
@@ -310,8 +332,8 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
     } else if track == p.audio {
         let sample = t.samples[p.next_a]
         if data.len() != sample.size.to_u64() { fail .Truncated }
+        p.pending_pts = audio_time(p,sample.pts)
         p.pending = decode_audio(mut p.a,data)?
-        p.pending_pts = sample.pts
         fill_audio(mut p.output,p.pending,p.pending_pts)?
         p.next_a += 1
     } else {
