@@ -726,27 +726,25 @@ export function createWebMediaController(videoHost, deliverEvent) {
         st.pumping = true
         const epoch = seekEpoch
         try {
+          // Finish the buffered video's audio before spending a request on a quality upgrade.
+          if (st.hasAudio && st.nextAudioSeg < st.nextVideoSeg) {
+            const idx = st.nextAudioSeg
+            await fetchAndAppendAudio(idx)
+            if (epoch === seekEpoch) st.nextAudioSeg = idx + 1
+            return
+          }
           const curTime = v.currentTime || 0
           const curSeg = Math.floor(curTime / 4)
           const targetRend = chooseRendition()
-          // If auto stepped up, replace buffered future segments past curSeg+1
+          // Keep at least two full segments ahead of the playhead intact during an Auto upgrade.
           if (st.mode === 'auto' && targetRend.height > (st.currentRendition?.height || 0)) {
-            const upgradeSeg = Math.min(st.totalSegs - 1, curSeg + 1)
+            const upgradeSeg = Math.ceil(curTime / 4) + 2
             if (upgradeSeg < st.nextVideoSeg && (st.videoSegQuality.get(upgradeSeg) || 0) < targetRend.height) {
               st.nextVideoSeg = upgradeSeg
             }
           }
-          // Keep up to 4 segments (16s) buffered ahead, interleaving audio right behind video so seeks resume immediately
           const wantAhead = Math.min(st.totalSegs, curSeg + 4)
-          if (st.nextVideoSeg <= curSeg && st.nextVideoSeg < st.totalSegs) {
-            const idx = st.nextVideoSeg
-            await fetchAndAppendVideo(idx, targetRend)
-            if (epoch === seekEpoch) st.nextVideoSeg = idx + 1
-          } else if (st.hasAudio && st.nextAudioSeg < Math.min(st.totalSegs, st.nextVideoSeg)) {
-            const idx = st.nextAudioSeg
-            await fetchAndAppendAudio(idx)
-            if (epoch === seekEpoch) st.nextAudioSeg = idx + 1
-          } else if (st.nextVideoSeg < wantAhead) {
+          if (st.nextVideoSeg < wantAhead) {
             const idx = st.nextVideoSeg
             await fetchAndAppendVideo(idx, targetRend)
             if (epoch === seekEpoch) st.nextVideoSeg = idx + 1

@@ -124,6 +124,7 @@ priv fn auto_quality(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library) needs 
     }
     show_options(mut d,p)?
     d.text_is(p,QUALITY_DISPLAY,"Auto (720p)")?
+    check(d.times(p,"request","GET","p/1.ts") == 1,"Auto replaced the second video segment during recovery.")?
     check(d.evaluate(p,pw.global().get("__lumenStalls"))? == "0","Playback stalled during adaptive recovery.")?
     d.click(p,QUALITY_CHOICE)?
     d.exact_count(p,ORIGINAL_QUALITY,0)?
