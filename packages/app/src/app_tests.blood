@@ -342,6 +342,30 @@ test "desktop track and quality choices reflect the source even after switching 
     assert quality_choices(a.player).len() == choices.len()
 }
 
+test "hidden diagnostics do not invalidate the open playback settings" {
+    let a = App.new(false)
+    a.path = "/player"
+    a.player.id = "movie"
+    a.player.settings_open = true
+    let before = a11y_snapshot(a)
+    a.player.info_json = r#"{"droppedFrames":"2","playerDimensions":"720×480"}"#
+    assert a11y_snapshot(a) == before
+}
+
+test "playback distinguishes advancing media from a stalled web player" {
+    let a = App.new(false)
+    a.path = "/player"
+    a.player.id = "movie"
+    a.player.ready = true
+    let cmds = ui.Cmds.new<Msg>()
+    let observations: [(f64, bool);4] = [(8.0, true), (8.25, false), (8.5, false), (8.5, true)]
+    for (pos, held) in observations {
+        let body = "{\"position\":$pos,\"bufferedEnd\":0,\"buffering\":true,\"paused\":false}"
+        update(mut a, .Host(HostEvent { kind: "web.media", key: "time", body }), mut cmds)
+        assert a.player.buffering == held
+    }
+}
+
 test "wheel volume steps follow direction, distance and idle gaps" {
     let a = App.new(false)
     a.path = "/player"
@@ -356,6 +380,16 @@ test "wheel volume steps follow direction, distance and idle gaps" {
         assert dispatch_ui_message(mut a, "{\"kind\":\"playerWheel\",\"dy\":$dy,\"time\":$t}", mut cmds)
         assert a.player.volume == volume.to_f64()
     }
+    let _ = a.take_commands()
+    let stale = HostEvent { kind: "web.media", key: "volume", body: r#"{"volume":50,"muted":false}"# }
+    update(mut a, .Host(stale.clone()), mut cmds)
+    update(mut a, .Host(move stale), mut cmds)
+    assert a.player.volume == 45.0
+    let sync = a.take_commands()
+    assert sync.len() == 1 && sync[0].method == "volume" && client.real(sync[0].body,"volume") == 45.0
+    update(mut a, .Host(HostEvent { kind: "web.media", key: "volume", body: r#"{"volume":45,"muted":false}"# }), mut cmds)
+    update(mut a, .Host(HostEvent { kind: "web.media", key: "volume", body: r#"{"volume":65,"muted":true}"# }), mut cmds)
+    assert a.player.volume == 65.0 && a.player.muted && a.take_commands().is_empty()
 }
 
 test "opening a folder selects only the current successful listing and replacement starts at its root" {

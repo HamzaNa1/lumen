@@ -541,13 +541,19 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
 priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
     match kind {
         "time" => {
+            let prev = a.player.position
             a.player.position = client.real(body, "position")
             let d = client.real(body, "duration")
             if d > 0.0 { a.player.duration = d }
             a.player.buffered_end = client.real(body, "bufferedEnd")
-            a.player.buffering = wire.flag(body, "buffering")
             a.player.paused = wire.flag(body, "paused")
+            // WebKit can keep reporting HAVE_CURRENT_DATA as the clock advances after a seek.
+            let advancing = a.player.ready && !a.player.paused && a.player.position > prev
+            let waiting = wire.flag(body, "buffering")
+            a.player.buffering = waiting && !(a.player.reported_buffering && advancing)
+            a.player.reported_buffering = waiting
             if !a.player.paused { a.player.blocked = false }
+            if advancing { a.player.volume_sync = .Settled }
             if !a.player.buffering { a.player.ready = true }
             if in_watch_group(a) {
                 if a.player.buffered_end > a.player.position && !a.player.id.is_empty() {
@@ -574,6 +580,7 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             }
         }
         "ready" => {
+            a.player.reported_buffering = false
             a.player.ready = true
             a.player.buffering = false
             a.player.error = ""
@@ -616,8 +623,18 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.track_warning = body.clone()
         }
         "volume" => {
-            a.player.volume = client.real(body, "volume")
-            a.player.muted = wire.flag(body, "muted")
+            let volume = client.real(body, "volume")
+            let muted = wire.flag(body, "muted")
+            // WebKit can echo the old device volume twice while the new value is being applied.
+            if volume == a.player.volume && muted == a.player.muted {
+                a.player.volume_sync = .Settled
+            } else if a.player.volume_sync is .Pending {
+                a.player.volume_sync = .Confirming
+                send_web_volume(mut a)
+            } else if a.player.volume_sync is .Settled {
+                a.player.volume = volume
+                a.player.muted = muted
+            }
         }
         "blocked" => { a.player.blocked = true; a.player.paused = true; a.player.buffering = false }
         "error" => {
@@ -1416,6 +1433,7 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     a.player.prev_subtitle_id = pref_sub.clone()
                     let url = "${a.player.stream_path}?grant=${wire.component(a.player.grant)}"
                     let payload = "{\"url\":${wire.quote(url)},\"startSeconds\":${a.player.position},\"paused\":${a.player.paused},\"volume\":${a.player.volume},\"muted\":${a.player.muted},\"quality\":${wire.quote(a.player.quality)},\"initialSubtitleId\":${wire.quote(pref_sub)},\"sessionId\":${wire.quote(a.player.session_id)},\"streamPath\":${wire.quote(a.player.stream_path)},\"grant\":${wire.quote(a.player.grant)},\"session\":$body}"
+                    a.player.volume_sync = .Pending
                     a.emit(cmd_web_media("start", payload))
                     a.emit(cmd_timer(TIMER_PLAYER_TICK, 10000u64))
                 }

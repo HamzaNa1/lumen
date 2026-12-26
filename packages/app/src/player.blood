@@ -1660,6 +1660,10 @@ pub fn apply_seek(mut a: App, sec: f64) {
     }
 }
 
+priv fn send_web_volume(mut a: App) {
+    a.emit(cmd_web_media("volume", "{\"volume\":${a.player.volume},\"muted\":${a.player.muted}}"))
+}
+
 pub fn apply_volume(mut a: App) {
     let v = if a.player.volume < 0.0 { 0.0 } else if a.player.volume > 100.0 { 100.0 } else { a.player.volume }
     a.player.volume = v
@@ -1674,7 +1678,8 @@ pub fn apply_volume(mut a: App) {
     if a.desktop {
         a.emit(cmd_desktop_player("volume", "{\"session\":${wire.quote(a.player.session_id)},\"volume\":$v,\"muted\":${a.player.muted}}"))
     } else {
-        a.emit(cmd_web_media("volume", "{\"volume\":$v,\"muted\":${a.player.muted}}"))
+        a.player.volume_sync = .Pending
+        send_web_volume(mut a)
     }
 }
 

@@ -162,6 +162,8 @@ pub struct WatchState {
     clock: client.WatchClock = client.WatchClock {}
 }
 
+pub enum VolumeSync { Settled, Pending, Confirming }
+
 pub struct PlayerState {
     id: str = ""
     title_id: str = ""
@@ -188,6 +190,8 @@ pub struct PlayerState {
     seek_preview: Option<f32> = .None
     timeline_hover_sec: Option<f32> = .None
     volume: f64 = 100.0
+    volume_sync: VolumeSync = .Settled
+    reported_buffering: bool = false
     muted: bool = false
     paused: bool = false
     buffering: bool = false
