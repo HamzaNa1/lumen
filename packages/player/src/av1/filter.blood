@@ -1,0 +1,119 @@
+namespace player
+
+priv fn a1_filter_level(h: A1Header, c: A1Cell, i: u64) -> i64 {
+    let v = std.num.clamp(h.level[i]+c.lf[i].to_i64(),0,63)
+    v = std.num.clamp(v+h.seg.value[c.segment.to_u64()][i+1],0,63)
+    if !h.use_delta { return v }
+    let ref = c.refs[0].to_u64()
+    let delta = h.delta[ref]
+    if ref != 0 { delta += h.delta[8+a1_num(c.y != 16 && c.y != 24)] }
+    std.num.clamp(v+(delta<<(v>>5)),0,63)
+}
+
+priv fn a1_flat(mut pixels: [i16], at: u64, step: u64, n: u64) {
+    if n == 3 { flat_edge(mut pixels,at,step,4); return }
+    let values = [0i64;14]
+    let begin = at-(n+1)*step
+    for i in 0u64..2*n+2 { values[i] = pixels[begin+i*step].to_i64() }
+    let sum = values[0]*n.to_i64()
+    for i in 1u64..n+2 { sum += values[i] }
+    for i in 1u64..2*n+1 {
+        let v = sum+values[i-1]+values[i]+values[i+1]
+        pixels[begin+i*step] = a1_round(v,if n == 2 { 3i64 } else { 4i64 }).to_i16()
+        sum += values[std.num.min(i+n+1,2*n+1)]-values[std.num.max(i,n)-n]
+    }
+}
+
+priv fn a1_edge(mut pixels: [i16], at: u64, step: u64, filter: EdgeFilter) {
+    let p0 = pixels[at-step].to_i64()
+    let q0 = pixels[at].to_i64()
+    let p1 = pixels[at-2*step].to_i64()
+    let q1 = pixels[at+step].to_i64()
+    if 2*(p0-q0).abs()+(p1-q1).abs()/2 > filter.boundary { return }
+    if (p1-p0).abs() > filter.limit || (q1-q0).abs() > filter.limit { return }
+    let n = filter.width
+    let flat = n != 0 && (p1-p0).abs() <= filter.scale && (q1-q0).abs() <= filter.scale
+    let same = p0 == p1 && q0 == q1 && p0 == q0
+    for k in 2u64..std.num.min(n,3u64)+1 {
+        let p = pixels[at-(k+1)*step].to_i64()
+        let q = pixels[at+step*k].to_i64()
+        if (p-pixels[at-k*step].to_i64()).abs() > filter.limit || (q-pixels[at+step*(k-1)].to_i64()).abs() > filter.limit { return }
+        flat = flat && (p-p0).abs() <= filter.scale && (q-q0).abs() <= filter.scale
+        same = same && p == p0 && q == q0
+    }
+    if !flat { narrow_edge(mut pixels,at,step,filter,p0,q0,p1,q1); return }
+    if n == 6 {
+        let all = same
+        for k in 4u64..7 {
+            let p = pixels[at-(k+1)*step].to_i64()
+            let q = pixels[at+k*step].to_i64()
+            if (p-p0).abs() > filter.scale || (q-q0).abs() > filter.scale { n = 3; break }
+            all = all && p == p0 && q == q0
+        }
+        if n == 6 { same = all }
+    }
+    if !same { a1_flat(mut pixels,at,step,n) }
+}
+
+priv fn a1_deblock(mut f: A1Frame, p: u64, horizontal: bool) {
+    let h = f.pic.h
+    let info = f.pic.planes[p]
+    let i = if p == 0 { a1_num(horizontal) } else { p+1 }
+    if p != 0 && h.level[i] == 0 { return }
+    let stride = if horizontal { info.stride } else { 1u64 }
+    let next = if horizontal { 1u64 } else { info.stride }
+    let step = if horizontal { h.cols } else { 1u64 }
+    let sub = if horizontal { info.sy } else { info.sx }
+    let scale = 1i64<<(h.s.depth-8)
+    let sharp = h.sharpness
+    let shift = if sharp > 4 { 2i64 } else if sharp > 0 { 1i64 } else { 0i64 }
+    for row in 0u64..(info.height+3)/4 {
+        for col in 0u64..(info.width+3)/4 {
+            let pos = 4*(if horizontal { row } else { col })
+            if pos == 0 { continue }
+            let at = row*h.cols+col
+            let tx = (if p == 0 { f.tx[at] } else { f.uv_tx[at] }).to_u64()
+            let size = if horizontal { A1_TH[tx] } else { A1_TW[tx] }
+            if pos%size != 0 { continue }
+            let k = ((row<<info.sy)|info.sy)*h.cols+((col<<info.sx)|info.sx)
+            let cell = f.cells[k]
+            if cell.skip && cell.refs[0] != 0 {
+                let b = cell.size.to_u64()
+                let n = if horizontal { A1_BH[b] } else { A1_BW[b] }
+                if pos%std.num.max(4u64,(4*n)>>sub) != 0 { continue }
+            }
+            let level = a1_filter_level(h,cell,i)
+            if level == 0 { level = a1_filter_level(h,f.cells[k-(step<<sub)],i) }
+            if level == 0 { continue }
+            let previous = (if p == 0 { f.tx[at-step] } else { f.uv_tx[at-step] }).to_u64()
+            let base = std.num.min(size,if horizontal { A1_TH[previous] } else { A1_TW[previous] })
+            let width = if base == 4 { 0u64 } else if p != 0 { 2u64 } else if base == 8 { 3u64 } else { 6u64 }
+            let bound = if horizontal { info.rows } else { info.stride }
+            if width == 6 && (pos < 7 || pos+7 > bound) { width = 3 }
+            let limit = if sharp > 0 { std.num.clamp(level>>shift,1,9-sharp) } else { level }
+            let filter = EdgeFilter { scale, width, limit: limit*scale, boundary: (2*(level+2)+limit)*scale, threshold: (level>>4)*scale }
+            let start = info.offset+4*(row*info.stride+col)
+            for j in 0u64..4 { a1_edge(mut f.pic.pixels,start+j*next,stride,filter) }
+        }
+    }
+}
+
+priv fn a1_finish(mut f: A1Frame) fails { Error } {
+    a1_save_motion(mut f)
+    if !f.updated.is_empty() { f.pic.cdf = f.updated.clone() }
+    let h = f.pic.h
+    if h.segments {
+        f.pic.segments = Vec.filled(h.rows*h.cols,0u8)
+        for i in 0u64..f.cells.len() { f.pic.segments[i] = f.cells[i].segment }
+    }
+    if h.level[0] != 0 || h.level[1] != 0 {
+        for p in 0u64..3 {
+            a1_deblock(mut f,p,false)
+            a1_deblock(mut f,p,true)
+            if h.s.mono { break }
+        }
+    }
+    let raw = a1_cdef(mut f)
+    if h.scale != 8 { a1_upscale(mut f.pic,mut raw)? }
+    a1_restore(mut f,raw)
+}

@@ -1,7 +1,5 @@
 namespace player
 
-priv const N9_REVERSE: [u64;32] = [0,16,8,24,4,20,12,28,2,18,10,26,6,22,14,30,1,17,9,25,5,21,13,29,3,19,11,27,7,23,15,31]
-
 @inline
 priv fn n9_cos(angle: u64) -> i64 {
     let a = angle&63
@@ -35,7 +33,7 @@ priv fn n9_add(mut v: [i64], i: u64, j: u64, flip: bool, rounded: bool) {
 // The low half of each stage already holds the inverse transform of the even frequencies.
 priv fn n9_dct(mut v: [i64], n: u64) {
     for k in 0u64..n {
-        let j = N9_REVERSE[k]*n/32
+        let j = REVERSE_5[k]*n/32
         if k < j { let a = v[j]; v[j] = v[k]; v[k] = a }
     }
     n9_rotate(mut v,0,1,16,true,true)
@@ -43,7 +41,7 @@ priv fn n9_dct(mut v: [i64], n: u64) {
     while m <= n {
         let start = m/2
         let quarter = m/4
-        for i in 0u64..quarter { n9_rotate(mut v,start+i,m-1-i,32-N9_REVERSE[start+i],false,true) }
+        for i in 0u64..quarter { n9_rotate(mut v,start+i,m-1-i,32-REVERSE_5[start+i],false,true) }
         for i in 0u64..m/8 {
             let at = start+4*i
             n9_add(mut v,at,at+1,false,false)
@@ -112,22 +110,12 @@ priv fn n9_adst(mut v: [i64], n: u64) {
         }
     }
     for i in 0u64..n {
-        let value = a[N9_REVERSE[i^(i>>1)]*n/32]
+        let value = a[REVERSE_5[i^(i>>1)]*n/32]
         v[i] = if i&1 == 1 && (n == 8 || i < 4 || i >= 12) { -value } else { value }
     }
 }
 
-priv fn n9_walsh(mut v: [i64], shift: i64) {
-    let u = (v[0]>>shift)+(v[1]>>shift)
-    let w = (v[2]>>shift)-(v[3]>>shift)
-    let center = (u-w)>>1
-    v[1] = center-(v[3]>>shift)
-    v[2] = center-(u-(v[0]>>shift))
-    v[0] = u-v[1]
-    v[3] = w+v[2]
-}
-
-priv fn n9_reconstruct(mut pixels: [i16], info: N9Plane, x: u64, y: u64, mut coeff: [i64], n: u64, kind: u64, count: u64, lossless: bool, depth: i64) {
+priv fn n9_reconstruct(mut pixels: [i16], info: VideoPlane, x: u64, y: u64, mut coeff: [i64], n: u64, kind: u64, count: u64, lossless: bool, depth: i64) {
     let shift = if n == 4 { 4i64 } else if n == 8 { 5i64 } else { 6i64 }
     let max = (1i64<<depth)-1
     let at = info.offset+y*info.stride+x
@@ -145,14 +133,14 @@ priv fn n9_reconstruct(mut pixels: [i16], info: N9Plane, x: u64, y: u64, mut coe
     }
     for i in 0u64..n {
         let pos = i*n
-        if lossless { n9_walsh(mut coeff[pos..pos+n],2) }
+        if lossless { inverse_walsh4(mut coeff[pos..pos+n],2) }
         else if kind&2 != 0 { n9_adst(mut coeff[pos..pos+n],n) }
         else { n9_dct(mut coeff[pos..pos+n],n) }
     }
     let column = [0i64;32]
     for j in 0u64..cols {
         for i in 0u64..n { column[i] = coeff[i*n+j] }
-        if lossless { n9_walsh(mut column,0) }
+        if lossless { inverse_walsh4(mut column,0) }
         else if kind&1 != 0 { n9_adst(mut column,n) }
         else { n9_dct(mut column,n) }
         for i in 0u64..rows {

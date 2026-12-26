@@ -1,0 +1,186 @@
+namespace player
+
+priv struct Av1 {
+    s: A1Sequence = A1Sequence {}
+    slots: [u64;8] = [9;8]
+    pictures: Vec<A1Picture> = []
+}
+
+priv struct A1Picture {
+    h: A1Header
+    grain: A1Grain
+    planes: [VideoPlane;3] = [VideoPlane {};3]
+    pixels: Vec<i16> = []
+    cdf: Vec<u16> = []
+    segments: Vec<u8> = []
+    field: Vec<A1Field> = []
+}
+
+priv struct A1Frame {
+    pic: A1Picture
+    next: u64 = 0
+    updated: Vec<u16> = []
+    cells: Vec<A1Cell> = []
+    projected: Vec<A1Field> = []
+    tx: Vec<u8> = []
+    kind: Vec<u8> = []
+    uv_tx: Vec<u8> = []
+    decoded: Vec<u8> = []
+    strength: Vec<u8> = []
+    units: [Vec<A1Unit>;3] = [[],[],[]]
+}
+
+priv struct A1Tile {
+    work: A1Buffers = A1Buffers {}
+    r: A1Reader
+    left: u64
+    top: u64
+    right: u64
+    bottom: u64
+    q: i64
+    lf: [i64;4] = [0;4]
+    deltas: bool = false
+    last: [A1Unit;3] = [A1Unit {};3]
+    pal: Vec<[i16;8]> = []
+    pal_left: [[i16;8];64] = [[0;8];64]
+    above: Vec<A1Context> = []
+    side: [A1Context;96] = [A1Context {};96]
+}
+
+priv fn a1_picture(h: A1Header, grain: A1Grain) -> A1Picture fails { Error } {
+    let pic = A1Picture { h, grain }
+    let count = 0u64
+    for i in 0u64..3 {
+        let sx = if i == 0 { 0u64 } else { h.s.sx }
+        let sy = if i == 0 { 0u64 } else { h.s.sy }
+        let stride = (4*h.cols)>>sx
+        let rows = (4*h.rows)>>sy
+        pic.planes[i] = VideoPlane { offset: count, stride, rows, width: (h.width+sx)>>sx,
+            height: (h.height+sy)>>sy, sx, sy }
+        count += stride*rows
+    }
+    if count > 25165824 { fail .Limit }
+    pic.pixels = Vec.filled(count,if h.s.mono { (1i64<<(h.s.depth-1)).to_i16() } else { 0i16 })
+    move pic
+}
+
+priv fn a1_commit(mut d: Av1, move frame: A1Frame) -> u64 fails { Error } {
+    let h = frame.pic.h
+    if frame.next < h.nx*h.ny { fail .Truncated }
+    let used = [false;10]
+    for i in 0u64..8 {
+        if (h.refresh>>i)&1 == 0 { used[d.slots[i]] = true }
+    }
+    let slot = 0u64
+    while used[slot] { slot += 1 }
+    for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { d.slots[i] = slot } }
+    let pic = move frame.pic
+    if slot == d.pictures.len() { d.pictures.push(move pic) }
+    else { d.pictures[slot] = move pic }
+    if h.show { slot } else { 9u64 }
+}
+
+priv fn a1_tile_group(d: Av1, mut f: A1Frame, data: [u8]) fails { Error } {
+    let h = f.pic.h
+    let tiles = h.nx*h.ny
+    let b = Bits { data }
+    let start = 0u64
+    let last = tiles-1
+    if tiles > 1 && flag(mut b)? {
+        start = bits(mut b,h.tile_bits)?.to_u64()
+        last = bits(mut b,h.tile_bits)?.to_u64()
+    }
+    if start != f.next || last < start || last >= tiles { fail .Malformed }
+    let pos = (b.pos+7)/8
+    for i in start..last+1 {
+        let bytes = data.len()-pos
+        if i != last {
+            if pos+h.tile_bytes > data.len() { fail .Truncated }
+            bytes = 1
+            for j in 0u64..h.tile_bytes { bytes += data[pos+j].to_u64()<<(8*j) }
+            pos += h.tile_bytes
+        }
+        if bytes == 0 || pos+bytes > data.len() { fail .Truncated }
+        let x = i%h.nx
+        let y = i/h.nx
+        let reader = a1_reader(data[pos..pos+bytes],f.pic.cdf.clone(),h.adapt)?
+        let t = A1Tile { r: move reader, left: h.x[x], top: h.y[y], right: h.x[x+1], bottom: h.y[y+1], q: h.base }
+        a1_tile(d,mut f,mut t)?
+        if i == h.context && h.save { f.updated = move t.r.cdf }
+        f.next += 1
+        pos += bytes
+    }
+}
+
+priv fn a1_packet(mut d: Av1, packet: [u8]) -> u64 fails { Error } {
+    if packet.is_empty() || packet.len() > MAX_PACKET { fail .Malformed }
+    let pos = 0u64
+    let visible = 9u64
+    let pending: Option<A1Frame> = .None
+    while pos < packet.len() {
+        let tag = packet[pos].to_u64()
+        if tag&129 != 0 { fail .Malformed }
+        let kind = (tag>>3)&15
+        pos += 1
+        let layer = 0i64
+        if tag&4 != 0 {
+            if pos == packet.len() { fail .Truncated }
+            layer = packet[pos].to_i64()
+            pos += 1
+        }
+        let size = packet.len()-pos
+        if tag&2 != 0 {
+            size = 0
+            let shift = 0u64
+            loop {
+                if pos == packet.len() || shift >= 56 { fail .Truncated }
+                let v = packet[pos].to_u64()
+                pos += 1
+                size |= (v&127)<<shift
+                if v < 128 { break }
+                shift += 7
+            }
+        }
+        if size > packet.len()-pos { fail .Truncated }
+        let data = packet[pos..pos+size]
+        pos += size
+        if kind == 1 { d.s = a1_sequence(data)? }
+        else if kind == 3 || kind == 6 {
+            if pending is .Some(_) { fail .Truncated }
+            let b = Bits { data }
+            let h = a1_header(mut b,mut d,layer>>5,(layer>>3)&3)?
+            if h.existing < 9 {
+                visible = h.existing
+                if d.pictures[visible].h.kind == 0 { d.slots = [visible;8] }
+                continue
+            }
+            let grain = a1_grain_params(mut b,d,h)?
+            let pic = a1_picture(h,grain)?
+            pic.cdf = if h.primary == 9 { a1_model(h.base,[]) } else { a1_model(h.base,d.pictures[h.primary].cdf) }
+            let f = A1Frame { pic: move pic }
+            if kind == 6 { a1_tile_group(d,mut f,data[(b.pos+7)/8..])? }
+            pending = .Some(move f)
+        } else if kind == 4 {
+            match move pending {
+                .None => fail .Video
+                .Some(f) => {
+                    a1_tile_group(d,mut f,data)?
+                    pending = .Some(move f)
+                }
+            }
+        }
+        match move pending {
+            .None => pending = .None
+            .Some(f) => {
+                if f.next == f.pic.h.nx*f.pic.h.ny {
+                    a1_finish(mut f)?
+                    let shown = a1_commit(mut d,move f)?
+                    if shown < 9 { visible = shown }
+                    pending = .None
+                } else { pending = .Some(move f) }
+            }
+        }
+    }
+    if pending is .Some(_) { fail .Truncated }
+    visible
+}

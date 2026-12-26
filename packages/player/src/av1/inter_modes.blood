@@ -1,0 +1,81 @@
+namespace player
+
+priv fn a1_compound(h: A1Header, mut r: A1Reader, mut a: A1Block) fails { Error } {
+    let refs = a.cell.refs
+    a.cell.index = 1
+    if a.cell.skip_mode || refs[1] == 0 { return }
+    let ctx = 0u64
+    let da = h.distance[refs[0].to_u64()].abs()
+    let db = h.distance[refs[1].to_u64()].abs()
+    let weight = 3*a1_num(da == db)
+    for c in [a.above,a.west] {
+        if c.refs[1] != 0 {
+            ctx += c.group.to_u64()
+            weight += c.index.to_u64()
+        } else if c.refs[0] == 7 {
+            ctx += 3
+            weight += 1
+        }
+    }
+    if !h.s.masked || !a1_prob(mut r,ACDF_COMP_GROUP_IDX,std.num.min(ctx,5u64))? {
+        if h.s.joint && !a1_prob(mut r,ACDF_COMPOUND_IDX,weight)? { a.cell.index = 0; a.blend = 4 }
+        return
+    }
+    a.cell.group = 1
+    let wedge = (a.size >= 3 && a.size <= 9) || a.size == 18 || a.size == 19
+    if wedge && !a1_prob(mut r,ACDF_COMPOUND_TYPE,a.size)? {
+        a.blend = 0
+        a.wedge = a1_sym(mut r,ACDF_WEDGE_INDEX,a.size,16)?
+    } else { a.blend = 1 }
+    a.flip = a1_binary(mut r,16384)?
+}
+
+priv fn a1_interp(h: A1Header, mut r: A1Reader, mut a: A1Block) fails { Error } {
+    let c = a.cell
+    if h.interpolation != 4 { a.cell.filters = [h.interpolation.to_u8();2]; return }
+    if c.skip_mode || c.motion == 2 { return }
+    if a.w >= 2 && a.h >= 2 && (c.y == 16 || c.y == 24) && h.gm[c.refs[0].to_u64()].kind != 1 {
+        if c.y == 16 || h.gm[c.refs[1].to_u64()].kind != 1 { return }
+    }
+    for i in 0u64..1+a1_num(h.s.dual) {
+        let ref = c.refs[0]
+        let u = a.above
+        let l = a.west
+        let top = if u.refs[0] == ref || u.refs[1] == ref { u.filters[i].to_u64() } else { 3u64 }
+        let left = if l.refs[0] == ref || l.refs[1] == ref { l.filters[i].to_u64() } else { 3u64 }
+        let ctx = if top == left || left == 3 { top } else if top == 3 { left } else { 3u64 }
+        let filter = a1_sym(mut r,ACDF_INTERP_FILTER,ctx+8*i+4*a1_num(c.refs[1] != 0),3)?
+        a.cell.filters[i] = filter.to_u8()
+    }
+    if !h.s.dual { a.cell.filters[1] = a.cell.filters[0] }
+}
+
+priv fn a1_inter_modes(d: Av1, mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
+    let h = f.pic.h
+    if h.intra {
+        let s = a1_mv_stack(f,t,a)
+        let v = a1_displacement(h,t,a,s)
+        a.cell.mv[0] = a1_vector(h,mut t.r,v)?
+        a.cell.filters = [3;2]
+        return
+    }
+    a.cell.refs = a1_references(h,mut t.r,a)?
+    if a.cell.refs[0] == 0 { fail .Malformed }
+    let stack = a1_mv_stack(f,t,a)
+    a1_assign(h,mut t.r,mut a,stack)?
+    if h.s.inter_intra && !a.cell.skip_mode && a.cell.refs[1] == 0 && a.size >= 3 && a.size <= 9 {
+        let ctx = A1_GROUP[a.size]-1
+        if a1_prob(mut t.r,ACDF_INTER_INTRA,ctx)? {
+            a.cell.inter_intra = true
+            a.intra = a1_sym(mut t.r,ACDF_INTER_INTRA_MODE,ctx,4)?
+            a.blend = 3
+            if a1_prob(mut t.r,ACDF_WEDGE_INTER_INTRA,a.size)? {
+                a.blend = 0
+                a.wedge = a1_sym(mut t.r,ACDF_WEDGE_INDEX,a.size,16)?
+            }
+        }
+    }
+    a1_motion_mode(d,f,mut t,mut a)?
+    a1_compound(h,mut t.r,mut a)?
+    a1_interp(h,mut t.r,mut a)?
+}

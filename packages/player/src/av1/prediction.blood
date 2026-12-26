@@ -1,0 +1,117 @@
+namespace player
+
+priv fn a1_predict_part(d: Av1, mut f: A1Frame, mut work: A1Buffers, a: A1Block, c: A1Cell, b: A1Region) fails { Error } {
+    let h = f.pic.h
+    if a1_fast_prediction(d,mut f,a,c,b) { return }
+    if c.refs[0] == 0 {
+        if !h.intra || !h.intrabc { fail .Malformed }
+        let v = c.mv[0]
+        if (v.x|v.y)&7 != 0 { fail .Malformed }
+        let plane = f.pic.planes[b.p]
+        let x = (b.x<<plane.sx).to_i64()+v.x.to_i64()/8
+        let y = (b.y<<plane.sy).to_i64()+v.y.to_i64()/8
+        if x < 0 || y < 0 || x+(b.w<<plane.sx).to_i64() > (h.cols*4).to_i64() ||
+            y+(b.h<<plane.sy).to_i64() > (h.rows*4).to_i64() { fail .Malformed }
+        a1_interpolate(mut work.first,mut work.scratch,f.pic,h,b,c,0,false)?
+    } else {
+        let pair = c.refs[1] > 0
+        let src = d.pictures[h.refs[c.refs[0].to_u64()]]
+        a1_predict_reference(mut work.first,mut work.scratch,src,h,b,a,c,0,pair)?
+        if pair {
+            let other = d.pictures[h.refs[c.refs[1].to_u64()]]
+            a1_predict_reference(mut work.second,mut work.scratch,other,h,b,a,c,1,true)?
+        }
+    }
+    a1_blend(mut f,mut work,a,c,b)
+}
+
+priv fn a1_obmc(d: Av1, mut f: A1Frame, mut work: A1Buffers, a: A1Block, b: A1Region) fails { Error } {
+    let h = f.pic.h
+    let plane = f.pic.planes[b.p]
+    let max = (1i64<<h.s.depth)-1
+    for pass in 0u64..2 {
+        let top = pass == 0
+        if (top && (!a.top || b.w < 8 || b.h < 8)) || (!top && !a.left) { continue }
+        let span = if top { a.w } else { a.h }
+        let limit = std.num.min(4u64,ilog(span)-1)
+        let count = 0u64
+        let k = 0u64
+        while count < limit && k < span {
+            let x = a.x+(if top { k } else { 0u64 })
+            let y = a.y+(if top { 0u64 } else { k })
+            if x >= h.cols || y >= h.rows { break }
+            let at = if top { (y-1)*h.cols+(x|1) } else { (y|1)*h.cols+x-1 }
+            let c = f.cells[at]
+            let size = c.size.to_u64()
+            let step = std.num.clamp(if top { A1_BW[size] } else { A1_BH[size] },2u64,16u64)
+            if c.refs[0] > 0 {
+                let w = if top { std.num.min(b.w,(4*step)>>plane.sx) } else { std.num.min(b.w/2,32u64>>plane.sx) }
+                let height = if top { std.num.min(b.h/2,32u64>>plane.sy) } else { std.num.min(b.h,(4*step)>>plane.sy) }
+                let area = A1Region { p: b.p, x: (x*4)>>plane.sx, y: (y*4)>>plane.sy, w, h: height }
+                let src = d.pictures[h.refs[c.refs[0].to_u64()]]
+                a1_interpolate(mut work.first,mut work.scratch,src,h,area,c,0,false)?
+                for j in 0u64..std.num.min(height,plane.rows-area.y) {
+                    let start = plane.offset+(area.y+j)*plane.stride+area.x
+                    for i in 0u64..std.num.min(w,plane.stride-area.x) {
+                        let m = if top { A1_OBMC[height-2+j] } else { A1_OBMC[w-2+i] }
+                        let v = std.num.clamp(work.first[j*w+i].to_i64(),0,max)
+                        f.pic.pixels[start+i] = a1_round(m*f.pic.pixels[start+i].to_i64()+(64-m)*v,6).to_i16()
+                    }
+                }
+                count += 1
+            }
+            k += step
+        }
+    }
+}
+
+priv fn a1_inter_prediction(d: Av1, mut f: A1Frame, mut t: A1Tile, a: A1Block) fails { Error } {
+    let h = f.pic.h
+    if t.work.first.is_empty() {
+        let n = 4*h.s.sb
+        t.work.scratch = Vec.filled((2*n+8)*n,0i32)
+        t.work.first = Vec.filled(n*n,0i32)
+        t.work.second = Vec.filled(n*n,0i32)
+        t.work.mask = Vec.filled(n*n,0u8)
+    }
+    for p in 0u64..1+2*a1_num(a.has_uv) {
+        let plane = f.pic.planes[p]
+        let x = (a.x>>plane.sx)*4
+        let y = (a.y>>plane.sy)*4
+        let w = (4*a.w)>>plane.sx
+        let height = (4*a.h)>>plane.sy
+        let b = A1Region { x, y, w: std.num.max(4u64,w), h: std.num.max(4u64,height), p }
+        if a.cell.inter_intra {
+            let tx = 19u64
+            for i in 0u64..19 { if A1_TW[i] == b.w && A1_TH[i] == b.h { tx = i; break } }
+            if tx == 19 { fail .Malformed }
+            a1_intra(mut f,t,a,p,x,y,tx)?
+        }
+        let divided = false
+        if !h.intra && (w < 4 || height < 4) {
+            let row = (a.y>>plane.sy)<<plane.sy
+            let col = (a.x>>plane.sx)<<plane.sx
+            let rows = b.h/height
+            let cols = b.w/w
+            let split = true
+            for j in 0u64..rows {
+                for i in 0u64..cols {
+                    if row+j == a.y && col+i == a.x { continue }
+                    if f.cells[(row+j)*h.cols+col+i].refs[0] == 0 { split = false }
+                }
+            }
+            if split {
+                for j in 0u64..rows {
+                    for i in 0u64..cols {
+                        let area = A1Region { x: x+i*w, y: y+j*height, w, h: height, p }
+                        let c = if row+j == a.y && col+i == a.x { a.cell } else { f.cells[(row+j)*h.cols+col+i] }
+                        a1_predict_part(d,mut f,mut t.work,a,c,area)?
+                    }
+                }
+                divided = true
+            }
+        }
+        if !divided { a1_predict_part(d,mut f,mut t.work,a,a.cell,b)? }
+        if a.cell.motion == 1 { a1_obmc(d,mut f,mut t.work,a,b)? }
+    }
+}

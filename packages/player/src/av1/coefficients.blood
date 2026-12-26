@@ -1,0 +1,152 @@
+namespace player
+
+priv fn a1_tx_set(h: A1Header, tx: u64, inter: bool) -> u64 {
+    let up = A1_UP[tx]
+    if up == 4 { return 0u64 }
+    if inter {
+        if h.reduced_tx || up == 3 { return 3u64 }
+    } else {
+        if up == 3 { return 0u64 }
+        if h.reduced_tx { return 2u64 }
+    }
+    if A1_SQUARE[tx] == 2 { 2u64 } else { 1u64 }
+}
+
+priv fn a1_type(f: A1Frame, mut r: A1Reader, a: A1Block, p: u64, x: u64, y: u64, tx: u64) -> u64 fails { Error } {
+    let h = f.pic.h
+    let set = a1_tx_set(h,tx,a.cell.inter)
+    if a.lossless || set == 0 { return 0u64 }
+    if p != 0 {
+        if !a.cell.inter { return A1_MODE_TX[a.cell.uv.to_u64()] }
+        let col = std.num.max(a.x,(x/4)<<h.s.sx)
+        let row = std.num.max(a.y,(y/4)<<h.s.sy)
+        let kind = f.kind[row*h.cols+col].to_u64()
+        if set == 3 && kind != 0 && kind != 9 { return 0u64 }
+        if set == 2 && kind >= 12 { return 0u64 }
+        return kind
+    }
+    if h.base+h.seg.value[a.seg][0] <= 0 { return 0u64 }
+    let sq = A1_SQUARE[tx]
+    if a.cell.inter {
+        if set == 3 { return A1_INTER3[a1_sym(mut r,ACDF_INTER_TX_TYPE_SET3,sq,2)?] }
+        if set == 2 { return A1_INTER2[a1_sym(mut r,ACDF_INTER_TX_TYPE_SET2,0,12)?] }
+        return A1_INTER1[a1_sym(mut r,ACDF_INTER_TX_TYPE_SET1,sq,16)?]
+    }
+    let dir = if a.filter < 5 { A1_FILTER_MODE[a.filter] } else { a.cell.y.to_u64() }
+    let ctx = sq*13+dir
+    if set == 1 { A1_INTRA1[a1_sym(mut r,ACDF_INTRA_TX_TYPE_SET1,ctx,7)?] }
+    else { A1_INTRA2[a1_sym(mut r,ACDF_INTRA_TX_TYPE_SET2,ctx,5)?] }
+}
+
+priv fn a1_eob(mut r: A1Reader, tx: u64, ctx: u64, plane: u64, cls: u64) -> u64 fails { Error } {
+    let log = A1_TL[tx]+A1_TB[tx]-4
+    let off = [ACDF_EOB_PT_16,ACDF_EOB_PT_32,ACDF_EOB_PT_64,ACDF_EOB_PT_128,
+        ACDF_EOB_PT_256,ACDF_EOB_PT_512,ACDF_EOB_PT_1024][log]
+    let c = if log < 5 { 2*plane+a1_num(cls != 0) } else { plane }
+    let pt = 1+a1_sym(mut r,off,c,log+5)?
+    if pt <= 2 { return pt }
+    let shift = pt-3
+    let high = a1_num(a1_prob(mut r,ACDF_EOB_EXTRA,ctx*9+shift)?)
+    1+((2+high)<<shift)+a1_literal(mut r,shift)?
+}
+
+@inline
+priv fn a1_pos(tx: u64, cls: u64, i: u64) -> u64 {
+    if cls == 0 { return A1_SCAN[A1_SCAN_BASE[tx]+i].to_u64() }
+    if cls == 2 { return i }
+    (i%A1_TH[tx])*A1_TW[tx]+i/A1_TH[tx]
+}
+
+@inline
+priv fn a1_neighbor(q: [i64], w: u64, h: u64, x: u64, y: u64, limit: u64) -> u64 {
+    if x >= w || y >= h { 0u64 } else { std.num.min(limit,q[y*w+x].to_u64()) }
+}
+
+priv fn a1_context(q: [i64], tx: u64, w: u64, h: u64, cls: u64, at: u64, more: bool) -> u64 {
+    let x = at%w
+    let y = at/w
+    let limit = if more { 15u64 } else { 3u64 }
+    let sum = a1_neighbor(q,w,h,x+1,y,limit)+a1_neighbor(q,w,h,x,y+1,limit)
+    if cls == 0 { sum += a1_neighbor(q,w,h,x+1,y+1,limit) }
+    else if cls == 1 { sum += a1_neighbor(q,w,h,x+2,y,limit) }
+    else { sum += a1_neighbor(q,w,h,x,y+2,limit) }
+    if more {
+        let near = if cls == 0 { x < 2 && y < 2 } else if cls == 1 { x == 0 } else { y == 0 }
+        return std.num.min(6u64,(sum+1)>>1)+(if at == 0 { 0u64 } else if near { 7u64 } else { 14u64 })
+    }
+    let off = 0u64
+    if cls == 0 {
+        if at == 0 { return 0u64 }
+        sum += a1_neighbor(q,w,h,x+2,y,3)+a1_neighbor(q,w,h,x,y+2,3)
+        off = A1_BASE_CTX[25*tx+5*std.num.min(y,4u64)+std.num.min(x,4u64)].to_u64()
+    } else {
+        if cls == 1 { sum += a1_neighbor(q,w,h,x+3,y,3)+a1_neighbor(q,w,h,x+4,y,3) }
+        else { sum += a1_neighbor(q,w,h,x,y+3,3)+a1_neighbor(q,w,h,x,y+4,3) }
+        off = 26+5*std.num.min(if cls == 1 { x } else { y },2u64)
+    }
+    off+std.num.min(4u64,(sum+1)>>1)
+}
+
+priv fn a1_levels_decode(mut r: A1Reader, mut q: [i64], tx: u64, ctx: u64, plane: u64, cls: u64) -> u64 fails { Error } {
+    let adj = A1_ADJUST[tx]
+    let w = A1_TW[adj]
+    let h = A1_TH[adj]
+    let eob = a1_eob(mut r,adj,ctx,plane,cls)?
+    let i = eob
+    while i != 0 {
+        i -= 1
+        let at = a1_pos(tx,cls,i)
+        let level = 0u64
+        if i+1 == eob {
+            let category = a1_num(i != 0)+a1_num(i > w*h/8)+a1_num(i > w*h/4)
+            level = 1+a1_sym(mut r,ACDF_COEFF_BASE_EOB,4*ctx+category,3)?
+        } else {
+            let c = a1_context(q,tx,w,h,cls,at,false)
+            level = a1_sym(mut r,ACDF_COEFF_BASE,42*ctx+c,4)?
+        }
+        if level == 3 {
+            let c = a1_context(q,tx,w,h,cls,at,true)
+            let base = 21*(if ctx < 8 { ctx } else { 6+plane })+c
+            for _ in 0u64..4 {
+                let extra = a1_sym(mut r,ACDF_COEFF_BR,base,4)?
+                level += extra
+                if extra != 3 { break }
+            }
+        }
+        q[at] = level.to_i64()
+    }
+    eob
+}
+
+priv fn a1_dequant(mut r: A1Reader, mut q: [i64], h: A1Header, a: A1Block, p: u64, tx: u64, kind: u64,
+    cls: u64, eob: u64, sign_ctx: u64) -> A1Context fails { Error } {
+    let off = (h.s.depth-8).to_u64()*128
+    let dc = A1_DC[off+std.num.clamp(a.q+h.dc[p],0,255).to_u64()]
+    let ac = A1_AC[off+std.num.clamp(a.q+h.ac[p],0,255).to_u64()]
+    let bound = 1i64<<(7+h.s.depth)
+    let shift = if A1_TW[tx]*A1_TH[tx] > 1024 { 2i64 } else if A1_TW[tx]*A1_TH[tx] > 256 { 1i64 } else { 0i64 }
+    let value = A1Context {}
+    let sum = 0i64
+    for i in 0u64..eob {
+        let at = a1_pos(tx,cls,i)
+        let v = q[at]
+        if v == 0 { continue }
+        let negative = if i == 0 { a1_prob(mut r,ACDF_DC_SIGN,3*a1_num(p != 0)+sign_ctx)? } else { a1_binary(mut r,16384)? }
+        if v == 15 {
+            let n = 0u64
+            while !a1_binary(mut r,16384)? {
+                n += 1
+                if n > 20 { fail .Video }
+            }
+            v = 14+(1i64<<n.to_i64())+a1_literal(mut r,n)?.to_i64()
+        }
+        sum += v
+        if i == 0 { value.dc = if negative { -1i8 } else { 1i8 } }
+        let scale = if i == 0 { dc } else { ac }
+        if h.qm[p] < 15 && kind < 9 && !a.lossless { scale = a1_quant_matrix(h.qm[p],p,tx,at,scale) }
+        let dq = ((v*scale)&16777215)>>shift
+        q[at] = std.num.clamp(if negative { -dq } else { dq },-bound,bound-1)
+    }
+    value.level = std.num.min(63i64,sum).to_u8()
+    value
+}

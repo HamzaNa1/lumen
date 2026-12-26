@@ -1,0 +1,51 @@
+namespace player
+
+priv fn a1_resample(src: [i16], mut out: [i16], input: VideoPlane, target: VideoPlane, max: i64) {
+    let w = input.width.to_i64()
+    let width = target.width.to_i64()
+    let step = ((w<<14)+width/2)/width
+    let error = width*step-(w<<14)
+    let start = (((-((width-w)<<13)+width/2)/width+128-error/2)&16383)-16384
+    for j in 0u64..target.height {
+        let row = input.offset+j*input.stride
+        let dest = target.offset+j*target.stride
+        for i in 0u64..target.width {
+            let at = start+i.to_i64()*step
+            let pos = (at>>14)-3
+            let phase = ((at>>8)&63).to_u64()*8
+            let sum = 64i64
+            for k in 0u64..8 {
+                let col = std.num.clamp(pos+k.to_i64(),0,input.stride.to_i64()-1)
+                sum += A1_UPSCALE[phase+k]*src[row+col.to_u64()].to_i64()
+            }
+            out[dest+i] = std.num.clamp(sum>>7,0,max).to_i16()
+        }
+        for i in target.width..target.stride { out[dest+i] = out[dest+target.width-1] }
+    }
+}
+
+priv fn a1_upscale(mut pic: A1Picture, mut raw: Vec<i16>) fails { Error } {
+    let h = pic.h
+    let planes = pic.planes
+    let count = 0u64
+    for i in 0u64..3 {
+        let p = planes[i]
+        p.width = (h.output_width+p.sx)>>p.sx
+        p.stride = (((h.output_width+7)/8)*8)>>p.sx
+        p.offset = count
+        count += p.stride*p.rows
+        planes[i] = p
+    }
+    if count > 25165824 { fail .Limit }
+    let resized = Vec.filled(count,0i16)
+    let lines: Vec<i16> = []
+    if !raw.is_empty() && (h.restore[0]|h.restore[1]|h.restore[2]) != 0 { lines = Vec.filled(count,0i16) }
+    for i in 0u64..3 {
+        let max = (1i64<<h.s.depth)-1
+        a1_resample(pic.pixels,mut resized,pic.planes[i],planes[i],max)
+        if !lines.is_empty() { a1_resample(raw,mut lines,pic.planes[i],planes[i],max) }
+    }
+    raw = move lines
+    pic.pixels = move resized
+    pic.planes = planes
+}

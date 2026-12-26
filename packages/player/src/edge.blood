@@ -1,0 +1,37 @@
+namespace player
+
+@derive(Copy)
+priv struct EdgeFilter {
+    scale: i64
+    limit: i64
+    boundary: i64
+    threshold: i64
+    width: u64
+}
+
+priv fn flat_edge(mut pixels: [i16], at: u64, step: u64, radius: u64) {
+    let v = [0i64;16]
+    for k in 0u64..2*radius { v[k] = pixels[at+k*step-radius*step].to_i64() }
+    let sum = (radius-1).to_i64()*v[0]
+    for i in 1u64..radius+1 { sum += v[i] }
+    for k in 1u64..2*radius-1 {
+        pixels[at+k*step-radius*step] = ((sum+v[k]+radius.to_i64())/(radius*2).to_i64()).to_i16()
+        sum += v[std.num.min(2*radius-1,k+radius)]-v[std.num.max(radius-1,k)+1-radius]
+    }
+}
+
+priv fn narrow_edge(mut pixels: [i16], at: u64, step: u64, f: EdgeFilter, p0: i64, q0: i64, p1: i64, q1: i64) {
+    let high = (p1-p0).abs() > f.threshold || (q1-q0).abs() > f.threshold
+    let mid = 128*f.scale
+    let max = 2*mid-1
+    let outer = if high { std.num.clamp(p1-q1,-mid,mid-1) } else { 0i64 }
+    let a = std.num.clamp(outer+3*(q0-p0),-mid,mid-1)
+    let b = std.num.min(mid-1,a+4)>>3
+    let c = std.num.min(mid-1,a+3)>>3
+    pixels[at-step] = std.num.clamp(p0+c,0,max).to_i16()
+    pixels[at] = std.num.clamp(q0-b,0,max).to_i16()
+    if !high {
+        pixels[at-2*step] = std.num.clamp(p1+((b+1)>>1),0,max).to_i16()
+        pixels[at+step] = std.num.clamp(q1-((b+1)>>1),0,max).to_i16()
+    }
+}

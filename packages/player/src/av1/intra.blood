@@ -1,0 +1,131 @@
+namespace player
+
+priv fn a1_recursive(mut dst: [i16], info: VideoPlane, x: u64, y: u64, w: u64, h: u64, filter: u64,
+    top: A1Edge, left: A1Edge, max: i64) {
+    for j in 0u64..std.num.min(h,info.rows-y)/2 {
+        let row = info.offset+(y+j*2)*info.stride+x
+        for i in 0u64..std.num.min(w,info.stride-x)/4 {
+            let at = row+i*4
+            let values = [0i64;7]
+            for k in 0u64..5 {
+                values[k] = if j == 0 { top.v[1+i*4+k] }
+                    else if i+k == 0 { left.v[1+j*2] }
+                    else { dst[at-info.stride+k-1].to_i64() }
+            }
+            for k in 0u64..2 {
+                values[5+k] = if i == 0 { left.v[2+j*2+k] } else { dst[at-1+k*info.stride].to_i64() }
+            }
+            for k in 0u64..8 {
+                let sum = 0i64
+                for l in 0u64..7 { sum += values[l]*A1_TAPS[56*filter+7*k+l] }
+                dst[at+(k/4)*info.stride+k%4] = std.num.clamp((sum+8)>>4,0,max).to_i16()
+            }
+        }
+    }
+}
+
+priv fn a1_paeth(l: i64, t: i64, corner: i64) -> i64 {
+    let x = (t-corner).abs()
+    let y = (l-corner).abs()
+    let z = (t+l-2*corner).abs()
+    if x <= y && x <= z { l } else if y <= z { t } else { corner }
+}
+
+priv fn a1_cfl(mut f: A1Frame, p: u64, x: u64, y: u64, w: u64, h: u64, alpha: i64, dc: i64) {
+    let luma = f.pic.planes[0]
+    let uv = f.pic.planes[p]
+    let sx = 1u64<<uv.sx
+    let sy = 1u64<<uv.sy
+    let max = (1i64<<f.pic.h.s.depth)-1
+    let prediction = [0i64;1024]
+    let sum = 0i64
+    for j in 0u64..h {
+        let row = std.num.min(luma.rows-sy,(y+j)*sy)
+        for i in 0u64..w {
+            let col = std.num.min(luma.stride-sx,(x+i)*sx)
+            let v = 0i64
+            for yy in row..row+sy {
+                for xx in col..col+sx { v += f.pic.pixels[yy*luma.stride+xx].to_i64() }
+            }
+            v *= (8/(sx*sy)).to_i64()
+            prediction[j*w+i] = v
+            sum += v
+        }
+    }
+    let mean = (sum+(w*h/2).to_i64())/(w*h).to_i64()
+    for j in 0u64..std.num.min(uv.rows-y,h) {
+        let at = uv.offset+(y+j)*uv.stride+x
+        for i in 0u64..std.num.min(uv.stride-x,w) {
+            let v = alpha*(prediction[j*w+i]-mean)
+            let d = (v+32-a1_num(v < 0).to_i64())>>6
+            f.pic.pixels[at+i] = std.num.clamp(dc+d,0,max).to_i16()
+        }
+    }
+}
+
+priv fn a1_intra(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, tx: u64) fails { Error } {
+    let info = f.pic.planes[p]
+    let w = A1_TW[tx]
+    let h = A1_TH[tx]
+    let cw = std.num.min(w,info.stride-x)
+    let ch = std.num.min(h,info.rows-y)
+    let mode = if a.cell.inter_intra { [0u64,1,2,9][a.intra] } else if p == 0 { a.cell.y.to_u64() } else { a.cell.uv.to_u64() }
+    let at = info.offset+y*info.stride+x
+    if a.cell.palette[a1_num(p != 0)] != 0 {
+        a1_paint_palette(mut f,a,p,x,y,cw,ch)?
+        return
+    }
+    let stride = f.pic.h.cols
+    let mid = 1i64<<(f.pic.h.s.depth-1)
+    let side = x > ((4*t.left)>>info.sx)
+    let above = y > ((4*t.top)>>info.sy)
+    let longer = mode != 0 && mode != 13
+    let right = above && longer && x+w < (4*t.right)>>info.sx &&
+        f.decoded[(y/4-1)*stride+(x+w)/4]&(1u8<<p.to_u8()) != 0
+    let below = side && longer && y+h < (4*t.bottom)>>info.sy &&
+        f.decoded[((y+h)/4)*stride+x/4-1]&(1u8<<p.to_u8()) != 0
+    let limit_x = std.num.min(info.stride-x,if right { 2*w } else { w })-1
+    let limit_y = std.num.min(info.rows-y,if below { 2*h } else { h })-1
+    let top = A1Edge {}
+    let left = A1Edge {}
+    let first_x = if above { f.pic.pixels[at-info.stride].to_i64() } else { mid+1 }
+    let first_y = if side { f.pic.pixels[at-1].to_i64() } else { mid-1 }
+    top.v[1] = if above && side { f.pic.pixels[at-info.stride-1].to_i64() }
+        else if above { first_x } else if side { first_y } else { mid }
+    left.v[1] = top.v[1]
+    for k in 0u64..w+h {
+        top.v[2+k] = if above { f.pic.pixels[at-info.stride+std.num.min(k,limit_x)].to_i64() } else { first_y }
+        left.v[2+k] = if side { f.pic.pixels[at-1+info.stride*std.num.min(k,limit_y)].to_i64() } else { first_x }
+    }
+    if p == 0 && a.filter != 5 {
+        a1_recursive(mut f.pic.pixels,info,x,y,w,h,a.filter,top,left,2*mid-1)
+        return
+    }
+    if mode > 0 && mode <= 8 {
+        let angle = A1_DIRECTION[mode]+3*(if p == 0 { a.y_angle } else { a.uv_angle })
+        a1_directional(mut f,t,a,p,x,y,w,h,mut top,mut left,angle,above,side)
+        return
+    }
+    let dc = mid
+    if (mode == 0 || mode == 13) && (above || side) {
+        let sum = 0i64
+        let n = 0i64
+        if above { for i in 0u64..w { sum += top.v[2+i] }; n += w.to_i64() }
+        if side { for i in 0u64..h { sum += left.v[2+i] }; n += h.to_i64() }
+        dc = (sum+n/2)/n
+    }
+    if mode == 13 && a.alpha[p] != 0 { a1_cfl(mut f,p,x,y,w,h,a.alpha[p],dc); return }
+    for j in 0u64..ch {
+        for i in 0u64..cw {
+            let v = dc
+            if mode >= 9 && mode <= 11 {
+                let wx = A1_SMOOTH[w-4+i]
+                let wy = A1_SMOOTH[h-4+j]
+                let u = wx*left.v[2+j]+(256-wx)*top.v[1+w]
+                let z = wy*top.v[2+i]+(256-wy)*left.v[1+h]
+                v = if mode == 9 { (u+z+256)>>9 } else if mode == 10 { (z+128)>>8 } else { (u+128)>>8 }
+            } else if mode == 12 { v = a1_paeth(left.v[2+j],top.v[2+i],top.v[1]) }
+            f.pic.pixels[at+j*info.stride+i] = v.to_i16()
+        }
+    }
+}

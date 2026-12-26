@@ -85,21 +85,6 @@ priv fn h_half_row(v: [i16], at: u64, step: u64) -> simd<i16,8> {
     (a+b)*std.simd.i16x8.splat(9)-sides
 }
 
-priv fn h_copy_row(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], both: bool) {
-    if !both { copy_samples(mut out,start,a,0,w); return }
-    let k = 0u64
-    let one = std.simd.i16x8.splat(1)
-    while k+8 <= w {
-        let v = (std.simd.i16x8.load_slice(a,k)+std.simd.i16x8.load_slice(b,k)+one)>>one
-        std.simd.i16x8.store_slice(v,mut out,start+k)
-        k += 8
-    }
-    while k < w {
-        out[start+k] = (a[k]+b[k]+1)>>1
-        k += 1
-    }
-}
-
 priv fn h_chroma_row(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], i: u64, j: u64, both: bool, left: u64, right: u64, depth: i64) {
     let k = 0u64
     let max = std.simd.i16x8.splat(((1i64<<depth)-1).to_i16())
@@ -175,7 +160,7 @@ priv fn h_copy_motion(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pai
             if plane != 0 && half[0]+half[1] > 0 {
                 h_chroma_row(mut f.pic.yuv,start,w,a,b,i,j,both,half[first],half[1],s.depth)
             } else {
-                h_copy_row(mut f.pic.yuv,start,w,a[i..i+w],b[j..j+w],both)
+                blend_samples(mut f.pic.yuv,start,w,a[i..i+w],b[j..j+w],both)
             }
         }
     }

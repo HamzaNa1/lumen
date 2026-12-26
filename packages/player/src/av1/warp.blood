@@ -1,0 +1,129 @@
+namespace player
+
+@derive(Copy)
+priv struct A1Reciprocal {
+    scale: i64
+    shift: i64
+}
+
+priv fn a1_reciprocal(v: i64, precision: i64) -> A1Reciprocal {
+    let n = ilog(v.abs().to_u64()).to_i64()-1
+    let d = v.abs()-(1i64<<n)
+    let ix = if n > 8 { a1_round(d,n-8) } else { d<<(8-n) }
+    let factor = A1_DIV[ix.to_u64()]
+    if v < 0 { factor = -factor }
+    let shift = n+14-precision
+    if shift < 0 { factor <<= -shift; shift = 0 }
+    A1Reciprocal { scale: factor, shift }
+}
+
+@inline
+priv fn a1_product(x: i64, y: i64) -> i64 { ((x*y)>>2)+x+y }
+
+priv fn a1_local_matrix(a: A1Block) -> A1Matrix {
+    let x = (a.x*4+2*a.w-1).to_i64()
+    let y = (a.y*4+2*a.h-1).to_i64()
+    let vx = a.cell.mv[0].x.to_i64()
+    let vy = a.cell.mv[0].y.to_i64()
+    let xx = 0i64
+    let xy = 0i64
+    let yy = 0i64
+    let u = [0i64;2]
+    let v = [0i64;2]
+    for i in 0u64..a.points.count {
+        let p = a.points.point[i]
+        let sx = p[0]-8*x
+        let sy = p[1]-8*y
+        let dx = p[2]-8*x-vx
+        let dy = p[3]-8*y-vy
+        if (dx-sx).abs() >= 256 || (dy-sy).abs() >= 256 { continue }
+        xx += a1_product(sx,sx)+8
+        xy += a1_product(sx,sy)+4
+        yy += a1_product(sy,sy)+8
+        u[0] += a1_product(sx,dx)+8
+        u[1] += a1_product(sy,dx)+4
+        v[0] += a1_product(sx,dy)+4
+        v[1] += a1_product(sy,dy)+8
+    }
+    let det = xx*yy-xy*xy
+    if det == 0 { return A1Matrix {} }
+    let inv = a1_reciprocal(det,16)
+    let m = [0i64;6]
+    for i in 0u64..2 {
+        let z = if i == 0 { u } else { v }
+        let dx = a1_signed_round((yy*z[0]-xy*z[1])*inv.scale,inv.shift)
+        let dy = a1_signed_round((xx*z[1]-xy*z[0])*inv.scale,inv.shift)
+        let ax = if i == 0 { 65536i64 } else { 0i64 }
+        let ay = 65536-ax
+        m[2+i*2] = std.num.clamp(dx,ax-8191,ax+8191)
+        m[3+i*2] = std.num.clamp(dy,ay-8191,ay+8191)
+        let translation = if i == 0 { vx } else { vy }
+        let delta = x*(m[2+i*2]-ax)+y*(m[3+i*2]-ay)
+        m[i] = std.num.clamp(translation*8192-delta,-8388608,8388607)
+    }
+    A1Matrix { kind: 3, v: m }
+}
+
+@inline
+priv fn a1_reduce(v: i64) -> i64 { a1_signed_round(std.num.clamp(v,-32768,32767),6)<<6 }
+
+priv fn a1_warp(mut pred: [i32], src: A1Picture, b: A1Region, matrix: A1Matrix, pair: bool) -> bool {
+    let m = matrix.v
+    if m[2] <= 0 { return false }
+    let inv = a1_reciprocal(m[2],0)
+    let alpha = a1_reduce(m[2]-65536)
+    let beta = a1_reduce(m[3])
+    let gamma = a1_reduce(a1_signed_round(m[4]*65536*inv.scale,inv.shift))
+    let delta = a1_reduce(m[5]-a1_signed_round(m[3]*m[4]*inv.scale,inv.shift)-65536)
+    if 4*alpha.abs()+7*beta.abs() >= 65536 || 4*gamma.abs()+4*delta.abs() >= 65536 { return false }
+    let first = if src.h.s.depth == 12 { 5i64 } else { 3i64 }
+    let second = if pair { 7i64 } else { 14-first }
+    let info = src.planes[b.p]
+    for j in 0u64..b.h/8 {
+        for i in 0u64..b.w/8 {
+            let x = ((b.x+i*8+4)<<info.sx).to_i64()
+            let y = ((b.y+j*8+4)<<info.sy).to_i64()
+            let u = (m[2]*x+m[3]*y+m[0])>>info.sx.to_i64()
+            let v = (m[4]*x+m[5]*y+m[1])>>info.sy.to_i64()
+            let temp = [0i64;120]
+            for row in 0u64..15 {
+                let r = row.to_i64()-7
+                let base = info.offset+a1_clamped((v>>16)+r,info.height)*info.stride
+                for col in 0u64..8 {
+                    let c = col.to_i64()-4
+                    let pos = (u&65535)+alpha*c+beta*r
+                    let filter = (64+a1_round(pos,10)).to_u64()*8
+                    let sum = 0i64
+                    for k in 0u64..8 {
+                        let px = a1_clamped((u>>16)+c-3+k.to_i64(),info.width)
+                        sum += A1_WARPED[filter+k]*src.pixels[base+px].to_i64()
+                    }
+                    temp[row*8+col] = a1_round(sum,first)
+                }
+            }
+            for row in 0u64..8 {
+                for col in 0u64..8 {
+                    let pos = (v&65535)+gamma*(col.to_i64()-4)+delta*(row.to_i64()-4)
+                    let filter = (64+a1_round(pos,10)).to_u64()*8
+                    let sum = 0i64
+                    for k in 0u64..8 { sum += A1_WARPED[filter+k]*temp[(row+k)*8+col] }
+                    pred[(j*8+row)*b.w+i*8+col] = a1_round(sum,second).to_i32()
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn a1_predict_reference(mut pred: [i32], mut temp: [i32], src: A1Picture, h: A1Header, b: A1Region,
+    a: A1Block, c: A1Cell, k: u64, pair: bool) fails { Error } {
+    if b.w >= 8 && b.h >= 8 && !h.integer {
+        let m = A1Matrix {}
+        if c.motion == 2 { m = a1_local_matrix(a) }
+        else if (c.y == 16 || c.y == 24) && h.width == src.h.output_width && h.height == src.h.height {
+            m = h.gm[c.refs[k].to_u64()]
+        }
+        if m.kind >= 2 && a1_warp(mut pred,src,b,m,pair) { return }
+    }
+    a1_interpolate(mut pred,mut temp,src,h,b,c,k,pair)?
+}

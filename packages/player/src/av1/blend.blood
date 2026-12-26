@@ -1,0 +1,105 @@
+namespace player
+
+@inline
+priv fn a1_master(dir: u64, x: u64, y: u64) -> i64 {
+    if dir == 0 { return A1_MASTER[y] }
+    if dir == 1 { return A1_MASTER[x] }
+    let flip = dir >= 4
+    let horizontal = dir == 2 || dir == 5
+    let j = if horizontal { x } else { y }
+    let i = if horizontal { y } else { x }
+    if flip { i = 63-i }
+    let idx = std.num.clamp(i.to_i64()-16+((j+1)/2).to_i64(),0,63)
+    let value = A1_MASTER[64+64*(j&1)+idx.to_u64()]
+    if flip { 64-value } else { value }
+}
+
+priv fn a1_wedge_mask(mut mask: [u8], b: A1Region, a: A1Block) {
+    let shape = if b.h > b.w { 0u64 } else if b.h < b.w { 1u64 } else { 2u64 }
+    let offset = shape*48+a.wedge*3
+    let dir = A1_WEDGE[offset]
+    let x = 32-A1_WEDGE[offset+1]*b.w/8
+    let y = 32-A1_WEDGE[offset+2]*b.h/8
+    let sum = 0i64
+    for i in 0u64..b.w { sum += a1_master(dir,x+i,y) }
+    for j in 1u64..b.h { sum += a1_master(dir,x,y+j) }
+    let n = (b.w+b.h-1).to_i64()
+    let invert = ((sum+n/2)/n < 32) != a.flip
+    for j in 0u64..b.h {
+        for i in 0u64..b.w {
+            let v = a1_master(dir,x+i,y+j)
+            mask[j*b.w+i] = (if invert { 64-v } else { v }).to_u8()
+        }
+    }
+}
+
+priv fn a1_distance_weight(h: A1Header, c: A1Cell) -> i64 {
+    let d0 = std.num.min(31i64,h.distance[c.refs[1].to_u64()].abs())
+    let d1 = std.num.min(31i64,h.distance[c.refs[0].to_u64()].abs())
+    let small = std.num.min(d0,d1)
+    let large = std.num.max(d0,d1)
+    let weight = 13i64
+    if small > 0 {
+        for i in 0u64..3 {
+            if small*(3+2*i.to_i64()) > large*2 { weight = [9i64,11,12][i]; break }
+        }
+    }
+    if d0 <= d1 { 16-weight } else { weight }
+}
+
+@inline
+priv fn a1_mask(mask: [u8], b: A1Region, info: VideoPlane, a: A1Block, x: u64, y: u64) -> i64 {
+    if a.blend == 3 {
+        if a.intra == 0 { return 32i64 }
+        let offset = if a.intra == 1 { y } else if a.intra == 2 { x } else { std.num.min(x,y) }
+        return A1_II[offset*(128/std.num.max(b.w,b.h))]
+    }
+    let stride = b.w<<info.sx
+    let index = (y<<info.sy)*stride+(x<<info.sx)
+    let sum = mask[index].to_i64()
+    if info.sx != 0 { sum += mask[index+1].to_i64() }
+    if info.sy != 0 {
+        sum += mask[index+stride].to_i64()
+        if info.sx != 0 { sum += mask[index+stride+1].to_i64() }
+    }
+    a1_round(sum,(info.sx+info.sy).to_i64())
+}
+
+priv fn a1_blend(mut f: A1Frame, mut work: A1Buffers, a: A1Block, c: A1Cell, b: A1Region) {
+    let h = f.pic.h
+    let info = f.pic.planes[b.p]
+    let pair = c.refs[1] > 0
+    let max = (1i64<<h.s.depth)-1
+    let post = if h.s.depth == 12 { 2i64 } else { 4i64 }
+    let w = std.num.min(info.stride-b.x,b.w)
+    let height = std.num.min(info.rows-b.y,b.h)
+    let weight = if a.blend == 4 { a1_distance_weight(h,c) } else { 8i64 }
+    if b.p == 0 {
+        if a.blend == 0 { a1_wedge_mask(mut work.mask,b,a) }
+        if a.blend == 1 {
+            for i in 0u64..b.w*b.h {
+                let diff = (work.first[i].to_i64()-work.second[i].to_i64()).abs()
+                let m = std.num.min(64i64,38+a1_round(diff,h.s.depth-8+post)/16)
+                work.mask[i] = (if a.flip { 64-m } else { m }).to_u8()
+            }
+        }
+    }
+    for y in 0u64..height {
+        let at = info.offset+(b.y+y)*info.stride+b.x
+        for x in 0u64..w {
+            let i = y*b.w+x
+            let v = work.first[i].to_i64()
+            if c.inter_intra {
+                let m = a1_mask(work.mask,b,info,a,x,y)
+                v = a1_round(m*f.pic.pixels[at+x].to_i64()+(64-m)*std.num.clamp(v,0,max),6)
+            } else if pair {
+                let u = work.second[i].to_i64()
+                if a.blend == 0 || a.blend == 1 {
+                    let m = a1_mask(work.mask,b,info,a,x,y)
+                    v = a1_round(m*v+(64-m)*u,6+post)
+                } else { v = a1_round(weight*v+(16-weight)*u,4+post) }
+            }
+            f.pic.pixels[at+x] = std.num.clamp(v,0,max).to_i16()
+        }
+    }
+}

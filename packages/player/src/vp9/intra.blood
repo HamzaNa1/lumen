@@ -13,7 +13,7 @@ priv fn n9_diagonal(edges: [i64], distance: i64, sign: i64) -> i64 {
     n9_mix3(edges[index-1],edges[index],edges[index+1])
 }
 
-priv fn n9_intra(mut pixels: [i16], plane: N9Plane, x: u64, y: u64, n: u64, left: bool, right: bool, mode: u8, depth: i64) {
+priv fn n9_intra(mut pixels: [i16], plane: VideoPlane, x: u64, y: u64, n: u64, left: bool, right: bool, mode: u8, depth: i64) {
     let above = y != 0
     let mid = 1i64<<(depth-1)
     let top = plane.offset+y*plane.stride+x

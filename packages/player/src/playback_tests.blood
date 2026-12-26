@@ -43,3 +43,17 @@ test "presentation follows PTS, trims PCM precisely, and seeks through B frames 
         assert present(mut p,data)?.start == 0.0
     }
 }
+
+priv fn planar_crc(mut bytes: Vec<u8>, planes: [VideoPlane;3], samples: [i16]) -> u32 {
+    let pos = 0u64
+    for plane in planes {
+        for j in 0u64..plane.height {
+            for k in 0u64..plane.width {
+                let v = samples[plane.offset+j*plane.stride+k]
+                std.bytes.store_u16_le(mut bytes.items,pos,v.to_u16())
+                pos += 2
+            }
+        }
+    }
+    std.hash.crc32(bytes[0..pos])
+}

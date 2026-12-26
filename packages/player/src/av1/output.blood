@@ -1,0 +1,21 @@
+namespace player
+
+priv fn a1_open(config: [u8]) -> Av1 fails { Error } {
+    let d = Av1 {}
+    if config.is_empty() { return move d }
+    if config.len() < 4 || config[0] != 0x81 { fail .Malformed }
+    if config.len() > 4 { let _ = a1_packet(mut d,config[4..])? }
+    move d
+}
+
+priv fn a1_decode(mut decoder: Av1, data: [u8], display: bool) -> Frame fails { Error } {
+    let index = a1_packet(mut decoder,data)?
+    if !display || index >= decoder.pictures.len() { return Frame {} }
+    let pic = decoder.pictures[index]
+    let h = pic.h
+    let aspect = (h.render_w*h.height).to_f64()/(h.render_h*h.output_width).to_f64()
+    if pic.grain.apply {
+        let surface = a1_grain_image(pic)
+        planar_frame(surface,pic.planes,h.s.depth,h.s.matrix,h.s.full,aspect)
+    } else { planar_frame(pic.pixels,pic.planes,h.s.depth,h.s.matrix,h.s.full,aspect) }
+}

@@ -1,0 +1,74 @@
+namespace player
+
+priv fn a1_set_tx(mut f: A1Frame, x: u64, y: u64, w: u64, h: u64, tx: u64) {
+    let stride = f.pic.h.cols
+    for j in y..std.num.min(y+h,f.pic.h.rows) {
+        for i in x..std.num.min(x+w,stride) { f.tx[j*stride+i] = tx.to_u8() }
+    }
+}
+
+priv fn a1_read_tx(mut f: A1Frame, mut t: A1Tile, a: A1Block, x: u64, y: u64, tx: u64, depth: u64) fails { Error } {
+    let cols = f.pic.h.cols
+    if y >= f.pic.h.rows || x >= cols { return }
+    let split = false
+    if tx != 0 && depth < 2 {
+        let w = 64u64
+        let h = 64u64
+        if y > t.top {
+            let at = (y-1)*cols+x
+            let cell = f.cells[at]
+            w = if y == a.y && cell.skip && cell.inter { 4*A1_BW[cell.size.to_u64()] } else { A1_TW[f.tx[at].to_u64()] }
+        }
+        if x > t.left {
+            let at = y*cols+x-1
+            let cell = f.cells[at]
+            h = if x == a.x && cell.skip && cell.inter { 4*A1_BH[cell.size.to_u64()] } else { A1_TH[f.tx[at].to_u64()] }
+        }
+        let max = A1_UP[A1_TX[a.size]]
+        let ctx = 6*(4-max)+3*a1_num(A1_UP[tx] != max)+a1_num(w < A1_TW[tx])+a1_num(h < A1_TH[tx])
+        split = a1_prob(mut t.r,ACDF_TXFM_SPLIT,ctx)?
+    }
+    let width = A1_TW[tx]/4
+    let height = A1_TH[tx]/4
+    if !split { a1_set_tx(mut f,x,y,width,height,tx); return }
+    let sub = A1_SPLIT[tx]
+    let sy = A1_TH[sub]/4
+    let sx = A1_TW[sub]/4
+    for j in 0u64..height/sy {
+        for i in 0u64..width/sx { a1_read_tx(mut f,mut t,a,x+i*sx,y+j*sy,sub,depth+1)? }
+    }
+}
+
+priv fn a1_tx_size(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
+    let tx = if a.lossless { 0u64 } else { A1_TX[a.size] }
+    if tx != 0 && f.pic.h.select_tx {
+        if a.cell.inter && !a.cell.skip {
+            let x = A1_TW[tx]/4
+            let y = A1_TH[tx]/4
+            for j in 0u64..a.h/y {
+                for i in 0u64..a.w/x { a1_read_tx(mut f,mut t,a,a.x+i*x,a.y+j*y,tx,0)? }
+            }
+            a.tx = tx
+            return
+        }
+        if !a.cell.inter {
+            let cols = f.pic.h.cols
+            let at = a.y*cols+a.x
+            let ctx = 0u64
+            if a.top {
+                let w = if a.above.inter { 4*A1_BW[a.above.size.to_u64()] } else { A1_TW[f.tx[at-cols].to_u64()] }
+                ctx += a1_num(w >= A1_TW[tx])
+            }
+            if a.left {
+                let h = if a.west.inter { 4*A1_BH[a.west.size.to_u64()] } else { A1_TH[f.tx[at-1].to_u64()] }
+                ctx += a1_num(h >= A1_TH[tx])
+            }
+            let up = A1_UP[tx]
+            let base = [ACDF_TX_8X8,ACDF_TX_16X16,ACDF_TX_32X32,ACDF_TX_64X64][up-1]
+            let levels = a1_sym(mut t.r,base,ctx,if up == 1 { 2u64 } else { 3u64 })?
+            for _ in 0u64..levels { tx = A1_SPLIT[tx] }
+        }
+    }
+    a.tx = tx
+    a1_set_tx(mut f,a.x,a.y,a.w,a.h,tx)
+}

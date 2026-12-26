@@ -1,0 +1,194 @@
+namespace player
+
+priv fn a1_dist(x: i64, y: i64, bits: i64) -> i64 {
+    if bits == 0 { return 0i64 }
+    let half = 1i64<<(bits-1)
+    ((x-y+half)&(2*half-1))-half
+}
+
+priv fn a1_short_refs(d: Av1, h: A1Header, last: u64, golden: u64) -> [u64;8] fails { Error } {
+    let offsets = [0i64;8]
+    let used = [false;8]
+    let slots = [9u64;8]
+    let oldest = 0u64
+    for i in 0u64..8 {
+        if d.slots[i] >= d.pictures.len() { fail .Video }
+        offsets[i] = a1_dist(d.pictures[d.slots[i]].h.hint,h.hint,h.s.order)
+        if offsets[i] < offsets[oldest] { oldest = i }
+    }
+    slots[1] = last
+    slots[4] = golden
+    used[last] = true
+    used[golden] = true
+    // ALTREF uses the furthest future picture. The other backward slots prefer the nearest.
+    let order = [7u64,5,6,2,3,5,6,7]
+    for j in 0u64..order.len() {
+        let ref = order[j]
+        let back = j < 3
+        if slots[ref] != 9 { continue }
+        let best = 9u64
+        for i in 0u64..8 {
+            if used[i] || (offsets[i] >= 0) != back { continue }
+            if best == 9 || (if back && ref != 7 { offsets[i] < offsets[best] } else { offsets[i] >= offsets[best] }) {
+                best = i
+            }
+        }
+        if best != 9 {
+            slots[ref] = best
+            used[best] = true
+        } else if !back { slots[ref] = oldest }
+    }
+    slots
+}
+
+priv fn a1_refs(mut b: Bits, d: Av1, mut h: A1Header) fails { Error } {
+    let short = h.s.order != 0 && flag(mut b)?
+    let slots = [0u64;8]
+    if short {
+        let last = bits(mut b,3)?.to_u64()
+        let golden = bits(mut b,3)?.to_u64()
+        slots = a1_short_refs(d,h,last,golden)?
+    }
+    for i in 1u64..8 {
+        let slot = if short { slots[i] } else { bits(mut b,3)?.to_u64() }
+        if slot >= 8 { fail .Malformed }
+        let index = d.slots[slot]
+        if index >= d.pictures.len() { fail .Video }
+        let prev = d.pictures[index].h
+        if prev.s.depth != h.s.depth || prev.s.sx != h.s.sx || prev.s.sy != h.s.sy || prev.s.mono != h.s.mono { fail .Malformed }
+        if h.s.id != 0 {
+            let diff = bits(mut b,h.s.delta_id)?+1
+            if ((h.id-diff)&((1i64<<h.s.id)-1)) != prev.id { fail .Video }
+        }
+        h.refs[i] = index
+        h.hints[i] = prev.hint
+        h.distance[i] = a1_dist(prev.hint,h.hint,h.s.order)
+    }
+}
+
+priv fn a1_dimensions(mut b: Bits, d: Av1, mut h: A1Header, change: bool) fails { Error } {
+    let same = false
+    if !h.intra && change && !h.resilient {
+        for i in 1u64..8 {
+            if !flag(mut b)? { continue }
+            let ref = d.pictures[h.refs[i]].h
+            h.output_width = ref.output_width
+            h.height = ref.height
+            h.render_w = ref.render_w
+            h.render_h = ref.render_h
+            same = true
+            break
+        }
+    }
+    if !same {
+        h.output_width = if change { 1+bits(mut b,h.s.wb)?.to_u64() } else { h.s.width }
+        h.height = if change { 1+bits(mut b,h.s.hb)?.to_u64() } else { h.s.height }
+    }
+    if h.s.superres && flag(mut b)? { h.scale = 9+bits(mut b,3)?.to_u64() }
+    h.width = (8*h.output_width+h.scale/2)/h.scale
+    if h.width == 0 || h.output_width > h.s.width || h.height > h.s.height { fail .Malformed }
+    if h.output_width > 8192 || h.height > 8192 || h.output_width*h.height > 16777216 { fail .Limit }
+    h.cols = 2*((h.width+7)/8)
+    h.rows = 2*((h.height+7)/8)
+    if !same {
+        h.render_w = h.output_width
+        h.render_h = h.height
+        if flag(mut b)? {
+            h.render_w = 1+bits(mut b,16)?.to_u64()
+            h.render_h = 1+bits(mut b,16)?.to_u64()
+        }
+    }
+    if h.intra { h.intrabc = h.screen && h.scale == 8 && flag(mut b)? }
+    else {
+        h.precise = !h.integer && flag(mut b)?
+        if !flag(mut b)? { h.interpolation = bits(mut b,2)?.to_u64() }
+        h.switch_motion = flag(mut b)?
+        h.temporal = !h.resilient && h.s.temporal && flag(mut b)?
+    }
+}
+
+priv fn a1_skip_mode(mut b: Bits, mut h: A1Header) fails { Error } {
+    let first = 0u64
+    let second = 0u64
+    for i in 1u64..8 {
+        let v = h.distance[i]
+        if v < 0 && (first == 0 || v > h.distance[first]) { first = i }
+        if v > 0 && (second == 0 || v < h.distance[second]) { second = i }
+    }
+    if first == 0 { return }
+    if second == 0 {
+        for i in 1u64..8 {
+            if h.distance[i] < h.distance[first] && (second == 0 || h.distance[i] > h.distance[second]) { second = i }
+        }
+    }
+    if second != 0 && flag(mut b)? {
+        h.skip = [std.num.min(first,second),std.num.max(first,second)]
+    }
+}
+
+priv fn a1_header(mut b: Bits, mut d: Av1, tid: i64, sid: i64) -> A1Header fails { Error } {
+    let s = d.s
+    if s.width == 0 { fail .Video }
+    let h = A1Header { s }
+    if !s.reduced {
+        if flag(mut b)? {
+            h.existing = d.slots[bits(mut b,3)?.to_u64()]
+            if h.existing >= d.pictures.len() { fail .Video }
+            let old = d.pictures[h.existing].h
+            if !s.equal { let _ = bits(mut b,s.presentation)? }
+            if s.id != 0 && bits(mut b,s.id)? != old.id { fail .Video }
+            return h
+        }
+        h.kind = bits(mut b,2)?.to_u64()
+        h.intra = h.kind == 0 || h.kind == 2
+        h.show = flag(mut b)?
+        if h.show && !s.equal { let _ = bits(mut b,s.presentation)? }
+        h.showable = if h.show { h.kind != 0 } else { flag(mut b)? }
+        h.resilient = h.kind == 3 || (h.kind == 0 && h.show) || flag(mut b)?
+    }
+    h.adapt = !flag(mut b)?
+    h.screen = s.screen == 1 || (s.screen == 2 && flag(mut b)?)
+    h.integer = h.screen && (s.integer == 1 || (s.integer == 2 && flag(mut b)?))
+    if h.intra { h.integer = true }
+    h.id = bits(mut b,s.id)?
+    let change = h.kind == 3 || (!s.reduced && flag(mut b)?)
+    h.hint = bits(mut b,s.order)?
+    let primary = if h.intra || h.resilient { 7u64 } else { bits(mut b,3)?.to_u64() }
+    if s.removal != 0 && flag(mut b)? {
+        for i in 0u64..s.ops {
+            let mask = s.masks[i]
+            if mask == 0 || (mask > 0 && (mask>>tid)&1 == 1 && (mask>>(8+sid))&1 == 1) {
+                let _ = bits(mut b,s.removal)?
+            }
+        }
+    }
+    if h.kind != 3 && (h.kind != 0 || !h.show) { h.refresh = bits(mut b,8)?.to_u64() }
+    if (!h.intra || h.refresh != 255) && h.resilient && s.order > 0 {
+        for i in 0u64..8 {
+            let hint = bits(mut b,s.order)?
+            if d.slots[i] < d.pictures.len() && hint != d.pictures[d.slots[i]].h.hint { d.slots[i] = 9 }
+        }
+    }
+    if !h.intra { a1_refs(mut b,d,mut h)? }
+    a1_dimensions(mut b,d,mut h,change)?
+    h.save = h.adapt && !s.reduced && !flag(mut b)?
+    if primary != 7 {
+        h.primary = h.refs[primary+1]
+        h.seg = d.pictures[h.primary].h.seg
+        h.delta = d.pictures[h.primary].h.delta
+    }
+    a1_tile_info(mut b,mut h)?
+    a1_quantization(mut b,mut h)?
+    a1_filters(mut b,mut h)?
+    h.compound = !h.intra && flag(mut b)?
+    if h.compound && s.order != 0 { a1_skip_mode(mut b,mut h)? }
+    h.warp = !h.intra && !h.resilient && s.warped && flag(mut b)?
+    h.reduced_tx = flag(mut b)?
+    if !h.intra {
+        for i in 1u64..8 {
+            let old = if primary == 7 { A1Matrix {} } else { d.pictures[h.primary].h.gm[i] }
+            a1_global(mut b,mut h,i,old)?
+        }
+    }
+    h
+}

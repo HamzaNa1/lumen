@@ -1,0 +1,23 @@
+namespace player
+
+priv fn a1_quant_matrix(index: u64, p: u64, tx: u64, at: u64, scale: i64) -> i64 {
+    let w = A1_TW[A1_ADJUST[tx]]
+    let h = A1_TH[A1_ADJUST[tx]]
+    let x = at%w
+    let y = at/w
+    let step = 32/std.num.max(w,h)
+    let offset = 0u64
+    if w == h {
+        let row = std.num.max(x,y)*step+(step-1)/2
+        let col = std.num.min(x,y)*step+(step-1)/2
+        offset = row*(row+1)/2+col
+    } else {
+        let other = 16/std.num.min(w,h)
+        let col = (if w > h { x } else { y })*step+(step-1)/2
+        let row = (if w > h { y } else { x })*other+(other-1)/2
+        offset = 528+32*row+col
+    }
+    let pos = 1040*(2*index+a1_num(p != 0))+offset
+    let q = (A1_MATRIX[pos/8]>>(8*(pos%8)))&255
+    (scale*q.to_i64()+16)>>5
+}

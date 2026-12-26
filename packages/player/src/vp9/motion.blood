@@ -2,20 +2,20 @@ namespace player
 
 @derive(Copy)
 priv struct N9Candidates {
-    vector: [N9Vector;2] = [N9Vector {};2]
+    vector: [MotionVector;2] = [MotionVector {};2]
     count: u64 = 0
     context: u64 = 0
 }
 
 @inline
-priv fn n9_append(mut list: N9Candidates, v: N9Vector) {
+priv fn n9_append(mut list: N9Candidates, v: MotionVector) {
     if list.count == 2 || (list.count == 1 && list.vector[0] == v) { return }
     list.vector[list.count] = v
     list.count += 1
 }
 
 @inline
-priv fn n9_high(v: N9Vector) -> bool { v.x.to_i64().abs() < 64 && v.y.to_i64().abs() < 64 }
+priv fn n9_high(v: MotionVector) -> bool { v.x.to_i64().abs() < 64 && v.y.to_i64().abs() < 64 }
 
 priv fn n9_clip_mv(value: i16, pos: u64, limit: u64, log: u8, low: bool) -> i16 {
     let n = std.num.max(1u64,(1u64<<log.to_u64())>>1)
@@ -73,7 +73,7 @@ priv fn n9_candidates(d: Vp9, t: N9Tile, loc: N9Pos, c: N9Cell, ref: u8, sub: u6
     list
 }
 
-priv fn n9_sub_mv(d: Vp9, t: N9Tile, loc: N9Pos, c: N9Cell, ref: u64, sub: u64, which: u64) -> N9Vector {
+priv fn n9_sub_mv(d: Vp9, t: N9Tile, loc: N9Pos, c: N9Cell, ref: u64, sub: u64, which: u64) -> MotionVector {
     let candidates = n9_candidates(d,t,loc,c,c.refs[ref],sub)
     if sub == 0 { return candidates.vector[which] }
     let list = N9Candidates {}
@@ -119,7 +119,7 @@ priv fn n9_mv_component(mut r: BoolReader, mut p: N9Probs, axis: u64, hp: bool) 
     if negative { -v } else { v }
 }
 
-priv fn n9_new_mv(mut r: BoolReader, mut p: N9Probs, v: N9Vector, precise: bool) -> N9Vector fails { Error } {
+priv fn n9_new_mv(mut r: BoolReader, mut p: N9Probs, v: MotionVector, precise: bool) -> MotionVector fails { Error } {
     let joint = n9_chain(mut r,mut p,N9_JOINT,3)?
     let hp = precise && n9_high(v)
     let y = v.y.to_i64()
@@ -127,7 +127,7 @@ priv fn n9_new_mv(mut r: BoolReader, mut p: N9Probs, v: N9Vector, precise: bool)
     if joint&2 != 0 { y += n9_mv_component(mut r,mut p,0,hp)? }
     if joint&1 != 0 { x += n9_mv_component(mut r,mut p,1,hp)? }
     if x.abs() >= 16384 || y.abs() >= 16384 { fail .Video }
-    N9Vector { x: x.to_i16(), y: y.to_i16() }
+    MotionVector { x: x.to_i16(), y: y.to_i16() }
 }
 
 priv fn n9_inter_mode(mut r: BoolReader, mut p: N9Probs, ctx: u64) -> u8 fails { Error } {
@@ -157,9 +157,9 @@ priv fn n9_inter_modes(d: Vp9, mut t: N9Tile, mut r: BoolReader, loc: N9Pos, abo
         for x in 0u64..2/width {
             let at = 2*y+x
             if small { mode = n9_inter_mode(mut r,mut t.p,ctx)? }
-            let vector = [N9Vector {};2]
+            let vector = [MotionVector {};2]
             for i in 0u64..count {
-                vector[i] = if mode == 12 { N9Vector {} }
+                vector[i] = if mode == 12 { MotionVector {} }
                     else if mode == 13 { n9_new_mv(mut r,mut t.p,predictors[i].vector[0],t.h.precise)? }
                     else if small { n9_sub_mv(d,t,loc,c,i,at,mode.to_u64()-10) }
                     else { predictors[i].vector[mode.to_u64()-10] }

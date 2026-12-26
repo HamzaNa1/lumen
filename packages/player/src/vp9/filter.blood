@@ -1,26 +1,6 @@
 namespace player
 
-@derive(Copy)
-priv struct N9Filter {
-    scale: i64
-    limit: i64
-    boundary: i64
-    threshold: i64
-    width: u64
-}
-
-priv fn n9_wide(mut pixels: [i16], at: u64, step: u64, radius: u64) {
-    let v = [0i64;16]
-    for k in 0u64..2*radius { v[k] = pixels[at+k*step-radius*step].to_i64() }
-    let sum = (radius-1).to_i64()*v[0]
-    for i in 1u64..radius+1 { sum += v[i] }
-    for k in 1u64..2*radius-1 {
-        pixels[at+k*step-radius*step] = ((sum+v[k]+radius.to_i64())/(radius*2).to_i64()).to_i16()
-        sum += v[std.num.min(2*radius-1,k+radius)]-v[std.num.max(radius-1,k)+1-radius]
-    }
-}
-
-priv fn n9_edge(mut pixels: [i16], at: u64, step: u64, f: N9Filter) {
+priv fn n9_edge(mut pixels: [i16], at: u64, step: u64, f: EdgeFilter) {
     let p0 = pixels[at-step].to_i64()
     let q0 = pixels[at].to_i64()
     let p1 = pixels[at-2*step].to_i64()
@@ -53,22 +33,10 @@ priv fn n9_edge(mut pixels: [i16], at: u64, step: u64, f: N9Filter) {
             if radius == 8 { same = wide_same }
         }
         if same { return }
-        n9_wide(mut pixels,at,step,radius)
+        flat_edge(mut pixels,at,step,radius)
         return
     }
-    let high = (p1-p0).abs() > f.threshold || (q1-q0).abs() > f.threshold
-    let mid = 128*f.scale
-    let max = 2*mid-1
-    let outer = if high { std.num.clamp(p1-q1,-mid,mid-1) } else { 0i64 }
-    let a = std.num.clamp(outer+3*(q0-p0),-mid,mid-1)
-    let b = std.num.min(mid-1,a+4)>>3
-    let c = std.num.min(mid-1,a+3)>>3
-    pixels[at-step] = std.num.clamp(p0+c,0,max).to_i16()
-    pixels[at] = std.num.clamp(q0-b,0,max).to_i16()
-    if !high {
-        pixels[at-2*step] = std.num.clamp(p1+((b+1)>>1),0,max).to_i16()
-        pixels[at+step] = std.num.clamp(q1-((b+1)>>1),0,max).to_i16()
-    }
+    narrow_edge(mut pixels,at,step,f,p0,q0,p1,q1)
 }
 
 priv fn n9_level(h: N9Header, c: N9Cell) -> i64 {
@@ -80,7 +48,7 @@ priv fn n9_level(h: N9Header, c: N9Cell) -> i64 {
     std.num.clamp(level+(adjust<<(h.level>>5)),0,63)
 }
 
-priv fn n9_filter_sb(mut t: N9Tile, plane: N9Plane, bx: u64, by: u64, horizontal: bool) {
+priv fn n9_filter_sb(mut t: N9Tile, plane: VideoPlane, bx: u64, by: u64, horizontal: bool) {
     let h = t.h
     let sub = if horizontal { plane.sy } else { plane.sx }
     let other = if horizontal { plane.sx } else { plane.sy }
@@ -114,7 +82,7 @@ priv fn n9_filter_sb(mut t: N9Tile, plane: N9Plane, bx: u64, by: u64, horizontal
             let width = if tx == 0 && edge%8 == 0 { 1u64 } else { std.num.min(tx,2u64) }
             if width == 2 && (pos < 8 || pos+8 > bound) { width = 1 }
             let lim = if sharp > 0 { std.num.clamp(lvl>>shift,1,9-sharp) } else { lvl }
-            let f = N9Filter { scale, width, limit: lim*scale, boundary: (2*(lvl+2)+lim)*scale, threshold: (lvl>>4)*scale }
+            let f = EdgeFilter { scale, width, limit: lim*scale, boundary: (2*(lvl+2)+lim)*scale, threshold: (lvl>>4)*scale }
             let at = plane.offset+y*plane.stride+x
             for j in 0u64..std.num.min(8u64,length-start) { n9_edge(mut t.image.pixels,at+j*next,stride,f) }
         }

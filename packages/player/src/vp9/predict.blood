@@ -4,7 +4,7 @@ priv fn n9_average(value: i64, size: i64) -> i16 {
     ((value+(if value >= 0 { size/2 } else { -size/2 }))/size).to_i16()
 }
 
-priv fn n9_chroma_mv(c: N9Cell, index: u64, which: u64, sx: u64, sy: u64) -> N9Vector {
+priv fn n9_chroma_mv(c: N9Cell, index: u64, which: u64, sx: u64, sy: u64) -> MotionVector {
     let x = 0i64
     let y = 0i64
     for j in 0u64..sy+1 {
@@ -15,7 +15,7 @@ priv fn n9_chroma_mv(c: N9Cell, index: u64, which: u64, sx: u64, sy: u64) -> N9V
         }
     }
     let count = (1i64<<(sx+sy).to_i64())
-    N9Vector { x: n9_average(x,count), y: n9_average(y,count) }
+    MotionVector { x: n9_average(x,count), y: n9_average(y,count) }
 }
 
 @derive(Copy)
@@ -41,7 +41,7 @@ priv fn n9_blend(mut out: [i16], index: u64, value: i64, compound: bool) {
     out[index] = if compound { ((out[index].to_i64()+value+1)>>1).to_i16() } else { value.to_i16() }
 }
 
-priv fn n9_interpolate(mut out: [i16], dst: N9Plane, at: u64, w: u64, h: u64, src: [i16], plane: N9Plane,
+priv fn n9_interpolate(mut out: [i16], dst: VideoPlane, at: u64, w: u64, h: u64, src: [i16], plane: VideoPlane,
     x: N9Axis, y: N9Axis, filter: u64, compound: bool, max: i64) {
     let last_x = plane.width.to_i64()-1
     let last_y = plane.height.to_i64()-1

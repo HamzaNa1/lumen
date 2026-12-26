@@ -1,0 +1,136 @@
+namespace player
+
+@derive(Copy)
+priv struct A1Sequence {
+    reduced: bool = false
+    equal: bool = false
+    removal: i64 = 0
+    presentation: i64 = 0
+    ops: u64 = 0
+    masks: [i64;32] = [-1;32]
+    wb: i64 = 0
+    hb: i64 = 0
+    width: u64 = 0
+    height: u64 = 0
+    id: i64 = 0
+    delta_id: i64 = 0
+    sb: u64 = 16
+    filter: bool = false
+    smooth: bool = false
+    inter_intra: bool = false
+    masked: bool = false
+    warped: bool = false
+    dual: bool = false
+    joint: bool = false
+    temporal: bool = false
+    order: i64 = 0
+    screen: i64 = 2
+    integer: i64 = 2
+    superres: bool = false
+    cdef: bool = false
+    restoration: bool = false
+    depth: i64 = 8
+    mono: bool = false
+    full: bool = false
+    matrix: i64 = 2
+    sx: u64 = 1
+    sy: u64 = 1
+    separate: bool = false
+    grain: bool = false
+}
+
+@inline
+priv fn a1_num(v: bool) -> u64 { if v { 1u64 } else { 0u64 } }
+
+priv fn a1_timing(mut b: Bits, mut s: A1Sequence) fails { Error } {
+    let delay = 0i64
+    if flag(mut b)? {
+        let _ = bits(mut b,32)?
+        let _ = bits(mut b,32)?
+        s.equal = flag(mut b)?
+        if s.equal { let _ = ue(mut b)? }
+        if flag(mut b)? {
+            delay = 1+bits(mut b,5)?
+            let _ = bits(mut b,32)?
+            s.removal = 1+bits(mut b,5)?
+            s.presentation = 1+bits(mut b,5)?
+        }
+    }
+    let display = flag(mut b)?
+    s.ops = 1+bits(mut b,5)?.to_u64()
+    for i in 0u64..s.ops {
+        let mask = bits(mut b,12)?
+        if bits(mut b,5)? > 7 { let _ = flag(mut b)? }
+        if delay != 0 && flag(mut b)? {
+            s.masks[i] = mask
+            let _ = bits(mut b,delay)?
+            let _ = bits(mut b,delay)?
+            let _ = bit(mut b)?
+        }
+        if display && flag(mut b)? { let _ = bits(mut b,4)? }
+    }
+}
+
+priv fn a1_sequence(data: [u8]) -> A1Sequence fails { Error } {
+    let b = Bits { data }
+    let s = A1Sequence {}
+    let profile = bits(mut b,3)?
+    let still = flag(mut b)?
+    s.reduced = flag(mut b)?
+    if profile > 2 || (s.reduced && !still) { fail .Malformed }
+    if s.reduced { let _ = bits(mut b,5)? }
+    else { a1_timing(mut b,mut s)? }
+    s.wb = 1+bits(mut b,4)?
+    s.hb = 1+bits(mut b,4)?
+    s.width = 1+bits(mut b,s.wb)?.to_u64()
+    s.height = 1+bits(mut b,s.hb)?.to_u64()
+    if !s.reduced && flag(mut b)? {
+        s.delta_id = 2+bits(mut b,4)?
+        s.id = s.delta_id+1+bits(mut b,3)?
+        if s.id > 16 { fail .Malformed }
+    }
+    if flag(mut b)? { s.sb = 32 }
+    s.filter = flag(mut b)?
+    s.smooth = flag(mut b)?
+    if !s.reduced {
+        s.inter_intra = flag(mut b)?
+        s.masked = flag(mut b)?
+        s.warped = flag(mut b)?
+        s.dual = flag(mut b)?
+        let hints = flag(mut b)?
+        if hints {
+            s.joint = flag(mut b)?
+            s.temporal = flag(mut b)?
+        }
+        if !flag(mut b)? { s.screen = bit(mut b)? }
+        if s.screen != 0 && !flag(mut b)? { s.integer = bit(mut b)? }
+        if hints { s.order = 1+bits(mut b,3)? }
+    }
+    s.superres = flag(mut b)?
+    s.cdef = flag(mut b)?
+    s.restoration = flag(mut b)?
+    if flag(mut b)? { s.depth = if profile == 2 && flag(mut b)? { 12i64 } else { 10i64 } }
+    s.mono = profile != 1 && flag(mut b)?
+    let rgb = false
+    if flag(mut b)? {
+        let primaries = bits(mut b,8)?
+        let transfer = bits(mut b,8)?
+        s.matrix = bits(mut b,8)?
+        rgb = primaries == 1 && transfer == 13 && s.matrix == 0
+    }
+    s.full = (rgb && !s.mono) || flag(mut b)?
+    if !s.mono {
+        if rgb || profile == 1 {
+            s.sx = 0
+            s.sy = 0
+        } else if profile == 2 {
+            s.sx = if s.depth == 12 { bit(mut b)?.to_u64() } else { 1u64 }
+            s.sy = a1_num(s.depth == 12 && s.sx == 1 && flag(mut b)?)
+        }
+        if s.sx == 1 && s.sy == 1 { let _ = bits(mut b,2)? }
+        s.separate = flag(mut b)?
+    }
+    s.grain = flag(mut b)?
+    if !flag(mut b)? { fail .Malformed }
+    s
+}

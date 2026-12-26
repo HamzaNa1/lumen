@@ -118,6 +118,7 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             match track.codec {
                 "avc1" | "avc3" => full(desc[78..],"avcC",7)?,
                 "hvc1" | "hev1" => full(desc[78..],"hvcC",23)?,
+                "av01" => full(desc[78..],"av1C",4)?,
                 "mp4v" => descriptor(decoder_info(full(desc[78..],"esds",4)?)?[13..],5)?,
                 _ => desc[0..0]
             }

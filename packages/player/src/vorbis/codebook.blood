@@ -19,12 +19,6 @@ priv fn low_bit(mut b: Bits) -> bool fails { Error } {
     value
 }
 
-priv fn ilog(v: u64) -> u64 {
-    let n = 0u64
-    while n < 64 && (v>>n) != 0 { n += 1 }
-    n
-}
-
 priv struct VorbisBook {
     dimensions: u64
     tree: Vec<i32> = [0,0]

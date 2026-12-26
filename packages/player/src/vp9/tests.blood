@@ -24,17 +24,7 @@ test "VP9 preserves 10-bit picture precision, Opus timing and seeks between keyf
             let index = n9_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
             let picture = d.pictures[index]
             assert picture.format.depth == 10
-            let pos = 0u64
-            for plane in picture.planes {
-                for j in 0u64..plane.height {
-                    for k in 0u64..plane.width {
-                        let value = picture.pixels[plane.offset+j*plane.stride+k]
-                        std.bytes.store_u16_le(mut bytes.items,pos,value.to_u16())
-                        pos += 2
-                    }
-                }
-            }
-            assert std.hash.crc32(bytes) == expected[i]
+            assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
         }
         let first = t.samples[0]
         assert (try n9_packet(mut d,data[first.offset..first.offset+4])) is .Err(_)

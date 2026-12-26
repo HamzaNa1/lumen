@@ -1,11 +1,5 @@
 namespace player
 
-@derive(Copy, Eq)
-priv struct N9Vector {
-    x: i16 = 0
-    y: i16 = 0
-}
-
 @derive(Copy)
 priv struct N9Cell {
     wl: u8 = 0
@@ -18,23 +12,12 @@ priv struct N9Cell {
     modes: [u8;4] = [0;4]
     uv: u8 = 0
     filter: u8 = 4
-    mv: [[N9Vector;2];4] = [[N9Vector {};2];4]
-}
-
-@derive(Copy)
-priv struct N9Plane {
-    offset: u64 = 0
-    stride: u64 = 0
-    rows: u64 = 0
-    width: u64 = 0
-    height: u64 = 0
-    sx: u64 = 0
-    sy: u64 = 0
+    mv: [[MotionVector;2];4] = [[MotionVector {};2];4]
 }
 
 priv struct N9Picture {
     format: N9Format
-    planes: [N9Plane;3] = [N9Plane {};3]
+    planes: [VideoPlane;3] = [VideoPlane {};3]
     aspect: f64 = 1.0
     pixels: Vec<i16> = []
 }
@@ -72,7 +55,7 @@ priv fn n9_picture(h: N9Header) -> N9Picture fails { Error } {
         let sy = if i == 0 { 0u64 } else { fmt.sy }
         let stride = (8*h.cols)>>sx
         let rows = (8*h.rows)>>sy
-        image.planes[i] = N9Plane { offset: count, stride, rows, width: (fmt.width+sx)>>sx,
+        image.planes[i] = VideoPlane { offset: count, stride, rows, width: (fmt.width+sx)>>sx,
             height: (fmt.height+sy)>>sy, sx, sy }
         count += stride*rows
     }
