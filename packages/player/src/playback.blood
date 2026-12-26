@@ -41,6 +41,8 @@ priv enum AudioDecoder {
     Dolby { decoder: Ac3 }
     DtsCore { decoder: Dts }
     VorbisI { decoder: Vorbis }
+    Raw { format: Pcm }
+    Lossless { decoder: Flac }
 }
 
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
@@ -54,6 +56,8 @@ priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
 
 priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
     match t.codec {
+        "sowt" | "twos" | "raw " | "in24" | "in32" | "fl32" | "fl64" | "float" => .Raw { format: pcm_format(t)? }
+        "fLaC" => .Lossless { decoder: flac_info(t.config)? }
         "mp4a" => .AacLc { decoder: Aac.new(t.config)? }
         "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
         "ac-3" | "ec-3" => .Dolby { decoder: Ac3.new() }
@@ -85,6 +89,14 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fa
 
 priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
     match std.mem.replace(mut a,.Off) {
+        .Lossless { decoder } => {
+            a = .Lossless { decoder }
+            flac_decode(decoder,data)?
+        }
+        .Raw { format } => {
+            a = .Raw { format }
+            pcm_decode(format,data)?
+        }
         .AacLc { decoder } => {
             let pcm = decoder.decode(data)?
             a = .AacLc { decoder: move decoder }
@@ -157,8 +169,8 @@ pub fn Playback.open(move movie: Movie, target: Selection) -> Playback fails { E
 }
 
 pub fn Playback.indexed(p: Playback, seconds: f64) -> bool {
-    if p.extending || (p.movie.more && seconds >= p.movie.mkv.buffered-0.5) { return false }
-    if !p.movie.mkv.jumped { return true }
+    if p.extending || (p.movie.more && seconds >= p.movie.buffered-0.5) { return false }
+    if !p.movie.jumped { return true }
     let track = if p.video != NO_TRACK { p.video } else { p.audio }
     track != NO_TRACK && seconds > p.movie.tracks[track].samples[0].pts+0.1
 }
@@ -279,7 +291,7 @@ priv fn audio_time(p: Playback, pts: f64) -> f64 {
 pub fn Playback.advance(mut p: Playback) -> Step fails { Error } {
     if p.waiting != NO_TRACK { fail .Malformed }
     if p.output.start >= p.duration { return .End }
-    if p.extending || (p.movie.more && p.output.start+0.75 >= p.movie.mkv.buffered) {
+    if p.extending || (p.movie.more && p.output.start+0.75 >= p.movie.buffered) {
         p.extending = true
         p.movie.target = p.output.start
         p.waiting = MORE_INDEX

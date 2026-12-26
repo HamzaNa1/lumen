@@ -1,0 +1,49 @@
+namespace player
+
+test "WAVE skips odd-sized padded chunks and seeks inside a packet, AIFF retains signed big-endian samples" {
+    let wave = b"RIFF\x36\0\0\0WAVEJUNK\x01\0\0\0\x55\0fmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x08\0\0\0\0\x80\0\0\0\x40\0\xc0"
+    let p = Playback.open(index(wave)?,Selection { seconds: 0.00025 })?
+    let chunk = present(mut p,wave)?
+    assert chunk.audio.rate == 8000 && chunk.audio.channels == 1
+    assert chunk.audio.samples == [0.5f32,-0.5]
+    assert (try index(wave[..wave.len()-1])) is .Err(.Truncated)
+    let aiff = b"FORM\0\0\0\x36AIFFCOMM\0\0\0\x12\0\x01\0\0\0\x04\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0SSND\0\0\0\x10\0\0\0\0\0\0\0\0\x80\0\0\0\x40\0\xc0\0"
+    let q = Playback.open(index(aiff)?,Selection {})?
+    let pcm = present(mut q,aiff)?.audio
+    assert pcm.rate == 44100
+    assert pcm.samples == [-1.0f32,0.0,0.5,-0.5]
+}
+
+test "FLAC mid-side prediction yields the reference PCM, honors seek points and checks frame integrity" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/stereo.flac")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        assert t.samples.len() == 8
+        let first = t.samples[0]
+        let jump = t.samples[4]
+        let p = Playback.open(move movie,Selection {})?
+        let pcm: Vec<u8> = []
+        loop {
+            let chunk = present(mut p,data)?
+            assert chunk.audio.channels == 2 && chunk.audio.rate == 48000
+            pcm.append_move(chunk.audio.pcm(0,100.0,false))
+            if chunk.end == p.duration { break }
+        }
+        assert pcm.len() == 49152 && std.hash.crc32(pcm) == 0x891a8509
+        let indexed = data[..42].to_vec()
+        indexed.push_u32_be(0x83000012)
+        indexed.push_u64_be(6144)
+        indexed.push_u64_be(jump.offset-first.offset)
+        indexed.push_u16_be(1536)
+        indexed.append_move(data[first.offset..].to_vec())
+        let m = Movie.window(indexed.len(),0.15)
+        while !m.feed(indexed[m.offset..m.offset+m.needed])? {}
+        assert m.jumped && m.tracks[0].samples[0].pts == 0.128
+        let q = Playback.open(move m,Selection { seconds: 0.15 })?
+        assert present(mut q,indexed)?.audio.pcm(0,100.0,false) == pcm[28800..38400].to_vec()
+        data[first.offset+20] ^= 1
+        let bad = Playback.open(index(data)?,Selection {})?
+        assert (try present(mut bad,data)) is .Err(.Malformed)
+    }
+}

@@ -44,6 +44,18 @@ priv const MAX_INDEX_BYTES: u64 = 33554432
 priv const MAX_SAMPLES: u64 = 3000000
 priv const MAX_TRACKS: u64 = 64
 
+@derive(Copy, Eq)
+priv enum Container { Unknown, Mp4, Matroska, Wave, Aiff, FlacFile }
+
+priv fn identify(data: [u8]) -> Container {
+    let code = std.bytes.load_u32_be(data,0)
+    if code.to_u64() == EBML { return .Matroska }
+    if code == tag("RIFF") || code == tag("RF64") || code == tag("BW64") { return .Wave }
+    if code == tag("fLaC") { return .FlacFile }
+    if code == tag("FORM") { return .Aiff }
+    .Mp4
+}
+
 pub struct Movie {
     size: u64
     tracks: Vec<Track> = []
@@ -52,7 +64,12 @@ pub struct Movie {
     needed: u64 = 8
     priv sample_count: u64 = 0
     priv boxes: u64 = 0
+    priv format: Container = .Unknown
+    priv flac: FlacFile = FlacFile {}
+    priv sound: SoundFile = SoundFile {}
     priv mkv: Matroska = Matroska {}
+    priv buffered: f64 = 0.0
+    priv jumped: bool = false
     priv target: f64 = -1.0
     priv more: bool = false
 }
@@ -67,12 +84,18 @@ pub fn Movie.window(size: u64, seconds: f64) -> Movie {
 pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
     if movie.offset > movie.size || data.len() > movie.size - movie.offset || data.len() < movie.needed { fail .Truncated }
     movie.boxes += 1
-    let mkv = movie.mkv.end != 0 || (movie.offset == 0 && std.bytes.load_u32_be(data,0).to_u64() == EBML)
-    if movie.boxes > (if mkv { 3*MAX_SAMPLES } else { 65536u64 }) { fail .Limit }
-    let complete = if mkv { matroska_feed(mut movie,data)? } else { mp4_box(mut movie,data)? }
+    if movie.format == .Unknown { movie.format = identify(data) }
+    if movie.boxes > (if movie.format == .Matroska { 3*MAX_SAMPLES } else { 65536u64 }) { fail .Limit }
+    let complete = match movie.format {
+        .FlacFile => flac_file(mut movie,data)?
+        .Mp4 => mp4_box(mut movie,data)?
+        .Matroska => matroska_feed(mut movie,data)?
+        .Wave | .Aiff => pcm_file(mut movie,data,movie.format == .Aiff)?
+        .Unknown => fail .Unsupported
+    }
     if complete {
         if movie.tracks.is_empty() { fail .Unsupported }
-        let declared = mkv && movie.duration > 0.0
+        let declared = movie.format == .Matroska && movie.duration > 0.0
         for t in mut movie.tracks {
             t.build_order()
             if !t.samples.is_empty() && !declared {

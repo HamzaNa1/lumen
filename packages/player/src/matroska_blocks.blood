@@ -73,15 +73,27 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
             if prev.duration > 0.0 && (seconds-expected).abs() <= m.mkv.scale+0.0000001 { seconds = expected }
         }
     }
+    let lossless: Option<Flac> = if t.codec == "fLaC" { match try flac_info(t.config) { .Ok(d) => .Some(d), .Err(_) => .None } } else { .None }
+    let pcm_bits = if (t.codec == "sowt" || t.codec == "twos" || t.codec == "float") && t.kind == .Audio && t.depth <= 64 {
+        t.depth*t.channels*t.rate
+    } else { 0u64 }
     let intra = m.tracks[i].kind != .Video || (if group { key } else { flags&128 != 0 })
     for n in 0u64..sizes.len() {
         if !m.tracks[i].vorbis.sizes.is_empty() && pos < bytes.len() {
             let count = vorbis_frames(mut m.tracks[i].vorbis,bytes[pos])?
             length = count.to_f64()/m.tracks[i].rate.to_f64()
         }
+        if lossless is .Some(info) && pos < bytes.len() {
+            if (try flac_header(info,bytes[pos..])) is .Ok(h) {
+                length = h.count.to_f64()/info.rate.to_f64()
+            }
+        }
+        if pcm_bits != 0 {
+            length = (sizes[n]*8).to_f64()/pcm_bits.to_f64()
+        }
         let pts = seconds
         seconds += length
-        if m.tracks[i].kind != .Subtitle { m.mkv.buffered = std.num.max(m.mkv.buffered,pts+length) }
+        if m.tracks[i].kind != .Subtitle { m.buffered = std.num.max(m.buffered,pts+length) }
         m.tracks[i].samples.push(Sample { offset: offset+pos, size: sizes[n].to_u32(), pts, duration: length, key: intra })
         pos += sizes[n]
     }

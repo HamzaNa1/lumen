@@ -15,11 +15,9 @@ priv struct Matroska {
     unknown_end: bool = false
     timestamp: f64 = 0.0
     scale: f64 = 0.001
-    buffered: f64 = 0.0
     cues: u64 = 0
     first: u64 = 0
     seeking: bool = false
-    jumped: bool = false
 }
 
 priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
@@ -49,6 +47,9 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         "A_EAC3" => "ec-3"
         "A_DTS" => "dtsc"
         "A_FLAC" => "fLaC"
+        "A_PCM/INT/LIT" => "sowt"
+        "A_PCM/INT/BIG" => "twos"
+        "A_PCM/FLOAT/IEEE" => "float"
         "A_MPEG/L3" => ".mp3"
         "A_OPUS" => "Opus"
         _ => name.clone()
@@ -205,7 +206,7 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
         if m.mkv.seeking {
             m.mkv.seeking = false
             next = seek_cluster(m,bytes)?
-            m.mkv.jumped = next != m.mkv.first
+            m.jumped = next != m.mkv.first
         } else {
             matroska_metadata(mut m,id,bytes)?
         }
@@ -215,7 +216,7 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
     if next == m.mkv.cluster_end {
         m.mkv.cluster_end = 0
         m.mkv.unknown_end = false
-        if m.target >= 0.0 && m.duration > 0.0 && m.mkv.buffered > m.target+1.0 {
+        if m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+1.0 {
             m.more = true
             return true
         }

@@ -87,7 +87,7 @@ test "Matroska range reader starts at a cue and extends through successive clust
             n += m.needed
             if m.feed(bytes[at..at+m.needed])? { break }
         }
-        assert m.more && m.mkv.jumped
+        assert m.more && m.jumped
         assert n < 16000
         assert m.tracks[0].samples[0].key && m.tracks[0].samples[0].pts > 10.0
         let p = Playback.open(move m,Selection { seconds: 15.0, audio: 0 })?
