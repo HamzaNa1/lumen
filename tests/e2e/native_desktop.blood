@@ -297,6 +297,7 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     app.action("player-back", "")?
     let st3 = app.state()?
     check(!wire.flag(st3, "playing"), "Native desktop did not exit player: $st3")?
+    heartbeat(mut d, lab, token, returned, "", 409)?
     app.action("play-item", item_id)?
     app.action("player-play-pause", "")?
     let replay = native_video(mut app, "original")?

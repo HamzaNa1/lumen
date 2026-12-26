@@ -54,7 +54,7 @@ priv enum BgJob {
     LanDiscover { id: u32, custom_origins: str }
     Image { id: u32, origin: str, token: str, pin: str, url: str, soften: bool, download_art: str }
     PlayerSession { gen: u64, origin: str, token: str, pin: str, item_id: str, start_sec: f64, paused: bool }
-    Finish { connection: str, origin: str, path: str, body: str, token: str, pin: str }
+    Finish(PlaybackFinish)
     FireAndForget { origin: str, method: str, path: str, body: str, token: str, pin: str }
     Updates { releases_url: str, automatic: bool }
 }
@@ -138,9 +138,8 @@ priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgRe
                     token, pin, 10000u64)
                 .Some(.PlayerSession { gen, item_id, start_sec, paused, status: r.status, body: r.body })
             }
-            .Finish { connection, origin, path, body, token, pin } => {
-                let r = api_fetch_pinned(origin, "POST", path, body, token, pin, 4000u64)
-                if r.status >= 200 && r.status < 300 { .Some(.Finished { connection }) } else { .None }
+            .Finish(req) => {
+                if req.send() { .Some(.Finished { connection: req.connection }) } else { .None }
             }
             .FireAndForget { origin, method, path, body, token, pin } => {
                 let _ = api_fetch_pinned(origin, method, path, body, token, pin, 4000u64)
@@ -188,10 +187,7 @@ priv fn window_command(mut win: ui.Window, cmd: app.HostCmd) needs { ui.WindowHo
 priv fn Runtime.finish_player(mut rt: Runtime, req_ch: std.sync.Channel<BgJob>)
     needs { db.Native, MpvCall, std.sys.Fs, std.sys.Clock } {
     if rt.player.stop_local(mut rt.profile, rt.conn) is .Some(fin) {
-        let _ = req_ch.try_send(.Finish {
-            connection: rt.conn.id.clone(), origin: rt.conn.origin.clone(), path: fin.0, body: fin.1,
-            token: rt.conn.token.clone(), pin: pin_for(rt.conn.certificate)
-        })
+        let _ = req_ch.try_send(.Finish(move fin))
     }
 }
 
