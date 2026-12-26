@@ -263,13 +263,13 @@ priv fn volume_memory(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Fs
     let names = d.hold_request(p,"")?
     let (x,y) = center(mut d,p,".media-card-play[aria-label='Play Serial']")?
     d.pointer(p,x,y)?
-    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_down(p)?
     d.release(names)?
     d.text_is(p,".page-header h1","shows")?
     d.visible(p,primary("movies"))?
     d.visible(p,primary("shows"))?
     d.routes(p,[])?
-    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_up(p)?
     d.activate(p,"Play Season 1")?
     d.activate(p,"Play Pilot")?
     playing(mut d,p)?

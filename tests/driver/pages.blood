@@ -243,6 +243,14 @@ pub fn Driver.mouse(mut d:Driver, p:Page, x:i64, y:i64, count:i64) needs { std.s
     let _ = d.call(p.id,"mouseClick","{\"x\":$x,\"y\":$y,\"clickCount\":$count}")?
 }
 
+pub fn Driver.mouse_down(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+}
+
+pub fn Driver.mouse_up(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+}
+
 pub fn Driver.wheel(mut d:Driver, p:Page, x:i64, y:i64) needs { std.sys.Clock } fails { wire.Error } {
     let _ = d.call(p.id,"mouseWheel","{\"deltaX\":$x,\"deltaY\":$y}")?
 }

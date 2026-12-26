@@ -114,11 +114,11 @@ priv fn paused_timeline(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fail
     let width = number(track,"width")
     let before = playback_seconds(mut d,p)?
     d.pointer(p,(x+width*0.25).round().to_i64(),y)?
-    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_down(p)?
     d.pointer(p,(x+width*0.42).round().to_i64(),y)?
     d.attribute_is(p,VIDEO_TIMELINE,"aria-valuenow","8")?
     check(close_to(playback_seconds(mut d,p)?,before,0.01),"Dragging the playhead committed a seek before release.")?
-    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_up(p)?
     wait_position(mut d,p,duration*0.40,0.1)?
     wait_video(mut d,p,"paused","true")?
     d.blur(p,VIDEO_TIMELINE)?

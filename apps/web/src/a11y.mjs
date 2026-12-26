@@ -476,7 +476,8 @@ function createPlayerMirror(dispatch) {
     const timeBtnLabel = p.showRemaining ? 'Show total duration' : 'Show remaining time'
     if (timeToggleBtn.getAttribute('aria-label') !== timeBtnLabel) timeToggleBtn.setAttribute('aria-label', timeBtnLabel)
     const timeBtnText = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
-    if (timeToggleBtn.textContent !== timeBtnText) timeToggleBtn.textContent = timeBtnText
+    // WebKit can lose a click when the countdown replaces the text node under the pointer.
+    if (timeToggleBtn.firstChild.data !== timeBtnText) timeToggleBtn.firstChild.data = timeBtnText
     const endsAtText = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
     if (endsAtEl.textContent !== endsAtText) endsAtEl.textContent = endsAtText
 
@@ -1640,11 +1641,19 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       const stripped = { ...state, watch: null }
       keyPayload = stripped
     }
-    // Home has its own library list. Late sidebar replies must not detach a pressed control.
-    const home = state.phase === 'ready' && state.path === '/' && !state.player?.id && !state.dialog
-    if (home) keyPayload = { ...keyPayload, libraries: homeLibraryCount(state), librariesError: '' }
+    // A late sidebar or episode response must not detach a pressed control on an otherwise unchanged page.
+    const separateSidebar = state.phase === 'ready' && state.section !== 'library' && !state.player?.id && !state.dialog
+    if (separateSidebar) {
+      keyPayload = {
+        ...keyPayload,
+        libraries: state.path === '/' ? homeLibraryCount(state) : null,
+        librariesError: '',
+        children: state.item?.id ? state.children : null,
+        nextUp: state.item?.id ? state.nextUp : null,
+      }
+    }
     const key = `${vpWidth}|${JSON.stringify(keyPayload)}`
-    const libraries = home || key !== lastKey ? JSON.stringify(state.libraries) : lastLibraries
+    const libraries = separateSidebar || key !== lastKey ? JSON.stringify(state.libraries) : lastLibraries
     const blocked = !!(state.dialog || state.menu || state.choiceOpen || state.navOpen)
     const places = new Map()
     for (const control of controls) {
@@ -1717,7 +1726,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       : null
     pendingFocusKey = ''
 
-    if (io) io.disconnect()
+    if (io && !sidebarOnly) io.disconnect()
 
     if (state.phase !== 'ready') {
       mode = 'connect'
