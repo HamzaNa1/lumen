@@ -547,6 +547,7 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.buffered_end = client.real(body, "bufferedEnd")
             a.player.buffering = wire.flag(body, "buffering")
             a.player.paused = wire.flag(body, "paused")
+            if !a.player.paused { a.player.blocked = false }
             if !a.player.buffering { a.player.ready = true }
             if in_watch_group(a) {
                 if a.player.buffered_end > a.player.position && !a.player.id.is_empty() {
@@ -575,7 +576,6 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
         "ready" => {
             a.player.ready = true
             a.player.buffering = false
-            a.player.blocked = false
             a.player.error = ""
             if in_watch_group(a) {
                 let rev = wire.integer(a.watch.active_json, "revision")
