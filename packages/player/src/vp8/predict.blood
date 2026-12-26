@@ -131,7 +131,7 @@ priv fn vp_inter(mut pixels: [u8], src: [u8], pos: VpPos, m: VpMode, residual: [
     if src.len() != pixels.len() { fail .Video }
     for plane in 0u64..3 {
         let (offset,stride,n,start) = vp_plane(pos,plane)
-        let p = Plane { data: src[offset..], w: stride.to_i64(), h: (pos.h*n).to_i64() }
+        let p = Plane { wide: [], data: src[offset..], w: stride.to_i64(), h: (pos.h*n).to_i64() }
         let base = if plane == 0 { 0u64 } else { 12+4*plane }
         for block in 0u64..(n*n)/16 {
             let mv = if plane == 0 { m.mv[block] } else { vp_chroma(m,block,version==3) }

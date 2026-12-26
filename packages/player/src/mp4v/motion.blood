@@ -76,7 +76,7 @@ priv fn m4_prediction(mut dst: [u8], src: [u8], l: M4Layer, mb: u64, mv: [Motion
         let (offset,stride,x,y) = m4_block_offset(l,mb,block)
         let v = if block < 4 { mv[block] } else { chroma }
         let rows = if block < 4 { l.mbh*16 } else { l.mbh*8 }
-        let p = Plane { data: src[offset..], w: stride.to_i64(), h: rows.to_i64() }
+        let p = Plane { wide: [], data: src[offset..], w: stride.to_i64(), h: rows.to_i64() }
         let sx = x.to_i64()+(v.x.to_i64()>>1)
         let sy = y.to_i64()+(v.y.to_i64()>>1)
         let hx = v.x&1 != 0

@@ -33,7 +33,7 @@ priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, s
         for row in 0u64..n {
             for col in 0u64..n {
                 let i = at+row*pitch+col
-                f.pic.yuv[i] = h_clip(f.pic.yuv[i].to_i64()+coeff[row*n+col],s.depth)
+                f.pic.yuv[i] = clip_pixel(f.pic.yuv[i].to_i64()+coeff[row*n+col],s.depth)
             }
         }
     }

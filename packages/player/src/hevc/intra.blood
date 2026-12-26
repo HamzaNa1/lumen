@@ -143,7 +143,7 @@ priv fn h_predict(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y
                     v += (side-edge[corner])>>1
                 }
                 let dst = if vertical { pos+j*pitch+i } else { pos+i*pitch+j }
-                f.pic.yuv[dst] = h_clip(v,s.depth)
+                f.pic.yuv[dst] = clip_pixel(v,s.depth)
             }
         }
     }

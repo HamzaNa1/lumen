@@ -12,7 +12,7 @@ priv struct Mb {
     modes: [u8;16] = [2;16]
     chroma: u8 = 0
     cbp: u8 = 0
-    qp: u8 = 0
+    qp: i8 = 0
     dc: [u8;3] = [0;3]
     nz: [u8;24] = [0;24]
     filter: u8 = 0
@@ -56,7 +56,7 @@ priv fn coeff_block(mut c: Entropy, mb: Mb, a: Mb, b: Mb, cat: u64, plane: u64, 
     coeff_cavlc(mut c.b,nc.to_u64(),mut coeff)?
 }
 
-priv fn luma8(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, group: u64, lossless: bool, mut out: [i64]) fails { Error } {
+priv fn luma8(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, group: u64, qp: i64, list: [u8], lossless: bool, mut out: [i64]) fails { Error } {
     let coeff = [0i64;64]
     if c.cabac {
         let count = coeff_cabac(mut c,5,0,mut coeff)?
@@ -70,22 +70,24 @@ priv fn luma8(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, group: u64, lossless: bo
             for j in 0u64..16 { coeff[4*j+k] = piece[j] }
         }
     }
-    inverse8(coeff,mb.qp.to_i64(),lossless,mut out,group%2*8+group/2*128)
+    inverse8(coeff,qp,list,lossless,mut out,group%2*8+group/2*128)
 }
 
 priv fn residual(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, lossless: bool, mut out: [i64]) fails { Error } {
-    let qp = mb.qp.to_i64()
+    let bias = 6*(p.depth-8)
+    let qp = mb.qp.to_i64()+bias
+    let list = 3*yes(!mb.intra)
     let dc = [0i64;16]
     if mb.large {
         let n = coeff_block(mut c,mb,a,b,0,0,0,mut dc)?
         mb.dc[0] = n
-        dc_luma(mut dc,qp,lossless)
+        dc_luma(mut dc,qp,p.scaling.lists[list][0],lossless)
     }
     for g in 0u64..4 {
         let coded = (mb.cbp>>g.to_u8())&1 != 0
         if !coded && !mb.large { continue }
         if mb.transform8 {
-            luma8(mut c,mut mb,a,b,g,lossless,mut out)?
+            luma8(mut c,mut mb,a,b,g,qp,p.scaling.lists[6+yes(!mb.intra)],lossless,mut out)?
             continue
         }
         for j in 0u64..4 {
@@ -98,7 +100,7 @@ priv fn residual(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, lossless: boo
                 mb.nz[i] = n
             }
             if mb.nz[i] > 0 || dc[i] != 0 {
-                inverse4(block,qp,mb.large,lossless,mut out,(i%4)*4+(i/4)*64,16)
+                inverse4(block,qp,p.scaling.lists[list],mb.large,lossless,mut out,(i%4)*4+(i/4)*64,16)
             }
         }
     }
@@ -109,8 +111,9 @@ priv fn residual(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, lossless: boo
         mb.dc[plane+1] = n
     }
     for plane in 0u64..2 {
-        let q = chroma_qp(qp+p.chroma[plane])
-        dc_chroma(mut uv[plane],q,lossless)
+        let q = std.num.max(0i64,chroma_qp(qp-bias+p.chroma[plane])+bias)
+        let scales = p.scaling.lists[list+plane+1]
+        dc_chroma(mut uv[plane],q,scales[0],lossless)
         for i in 0u64..4 {
             let block = [0i64;16]
             block[0] = uv[plane][i]
@@ -120,7 +123,7 @@ priv fn residual(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, lossless: boo
                 mb.nz[idx] = n
             }
             if mb.nz[idx] > 0 || block[0] != 0 {
-                inverse4(block,q,true,lossless,mut out,256+64*plane+(i%2)*4+(i/2)*32,8)
+                inverse4(block,q,scales,true,lossless,mut out,256+64*plane+(i%2)*4+(i/2)*32,8)
             }
         }
     }

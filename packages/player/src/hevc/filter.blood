@@ -72,17 +72,17 @@ priv fn h_filter_luma(mut v: [i16], at: u64, step: u64, along: u64, depth: i64, 
             delta = std.num.clamp(delta,-tc,tc)
             let t = tc>>1
             if a {
-                v[q-step] = h_clip(p0+delta,depth)
+                v[q-step] = clip_pixel(p0+delta,depth)
                 if dp < lim {
                     let change = (((p2+p0+1)>>1)-p1+delta)>>1
-                    v[q-2*step] = h_clip(p1+std.num.clamp(change,-t,t),depth)
+                    v[q-2*step] = clip_pixel(p1+std.num.clamp(change,-t,t),depth)
                 }
             }
             if b {
-                v[q] = h_clip(q0-delta,depth)
+                v[q] = clip_pixel(q0-delta,depth)
                 if dq < lim {
                     let change = (((q2+q0+1)>>1)-q1-delta)>>1
-                    v[q+step] = h_clip(q1+std.num.clamp(change,-t,t),depth)
+                    v[q+step] = clip_pixel(q1+std.num.clamp(change,-t,t),depth)
                 }
             }
         }
@@ -97,8 +97,8 @@ priv fn h_filter_chroma(mut v: [i16], at: u64, step: u64, along: u64, depth: i64
         let q0 = v[q].to_i64()
         let change = (4*(q0-p0)+v[q-2*step].to_i64()-v[q+step].to_i64()+4)>>3
         let delta = std.num.clamp(change,-tc,tc)
-        if a { v[q-step] = h_clip(p0+delta,depth) }
-        if b { v[q] = h_clip(q0-delta,depth) }
+        if a { v[q-step] = clip_pixel(p0+delta,depth) }
+        if b { v[q] = clip_pixel(q0-delta,depth) }
     }
 }
 
@@ -191,7 +191,7 @@ priv fn h_sao(mut f: HFrame, s: HSequence, p: HParams) {
                             if cat == 2 { continue }
                             if cat < 2 { cat += 1 }
                         }
-                        f.pic.yuv[i] = h_clip(v.to_i64()+params.offset[cat.to_u64()],s.depth)
+                        f.pic.yuv[i] = clip_pixel(v.to_i64()+params.offset[cat.to_u64()],s.depth)
                     }
                 }
             }

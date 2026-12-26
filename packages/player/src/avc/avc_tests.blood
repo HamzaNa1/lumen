@@ -71,12 +71,41 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
         let sums: Vec<u32> = []
         for s in track.samples {
             let pic = access_unit(mut dec,data[s.offset..s.offset+s.size.to_u64()])?
-            sums.push(std.hash.crc32(pic.yuv))
+            let plane: Vec<u8> = []
+            for v in pic.yuv { plane.push(v.to_u8()) }
+            sums.push(std.hash.crc32(plane))
             store_reference(mut dec,move pic)
         }
         assert sums.len() == 24
         assert track.decode_index(1) != 1
         assert track.keyframe(15) == 12
         for i in 0u64..24 { assert sums[track.decode_index(i)] == reference[i] }
+    }
+}
+
+test "High 10 uses the signaled scaling matrices and resumes CABAC after PCM macroblocks" {
+    provide { std.sys.Host } {
+        for name in ["motion-hi10","pcm-hi10"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name.mp4")?
+            let m = index(data)?
+            let t = m.tracks[0]
+            let d = Avc.new(t.config)?
+            assert d.config.sps.depth == 10 && d.config.pps.cabac
+            let raw = name == "pcm-hi10"
+            if raw { assert d.config.sps.bypass && d.config.pps.initial_qp == -12 }
+            else { assert d.config.pps.scaling.present }
+            let bytes = Vec.filled(t.samples.len()*t.width*t.height*3,0u8)
+            let order = Vec.filled(t.samples.len(),0u64)
+            for i in 0u64..order.len() { order[t.decode_index(i)] = i }
+            for i in 0u64..t.samples.len() {
+                let s = t.samples[i]
+                let pic = access_unit(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+                let pos = order[i]*pic.yuv.len()*2
+                for j in 0u64..pic.yuv.len() { std.bytes.store_u16_le(mut bytes.items,pos+2*j,pic.yuv[j].to_u16()) }
+                store_reference(mut d,move pic)
+            }
+            // MPV yuv420p10le output before conversion to display RGB.
+            assert std.hash.crc32(bytes) == (if raw { 0x60fea9eau32 } else { 0xf975223cu32 })
+        }
     }
 }

@@ -17,7 +17,7 @@ priv fn entropy(b: Bits, sh: Slice, cabac: bool) -> Entropy fails { Error } {
         let init = sh.init.to_u64()
         for i in 0u64..460 {
             let pair = CABAC_INIT[init][i]
-            let pre = std.num.clamp(((pair[0].to_i64()*sh.qp)>>4) + pair[1].to_i64(),1,126)
+            let pre = std.num.clamp(((pair[0].to_i64()*std.num.max(0i64,sh.qp))>>4) + pair[1].to_i64(),1,126)
             c.state[i] = (if pre < 64 { (63-pre)*2 } else { (pre-64)*2+1 }).to_u8()
         }
     }
@@ -133,7 +133,7 @@ priv fn qp_delta(mut c: Entropy, previous: bool) -> i64 fails { Error } {
     let value = 1i64
     while bin(mut c,if value == 1 { 62 } else { 63 })? == 1 {
         value += 1
-        if value > 52 { fail .Video }
+        if value > 88 { fail .Video }
     }
     if value&1 == 1 { (value+1)>>1 } else { -(value>>1) }
 }

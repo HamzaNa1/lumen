@@ -12,6 +12,9 @@ pub struct Frame {
     pixels: Vec<u8> = []
 }
 
+@inline
+priv fn clip_pixel(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }
+
 priv fn copy_samples(mut out: [i16], dest: u64, src: [i16], from: u64, width: u64) {
     let k = 0u64
     while k+8 <= width {
@@ -122,7 +125,7 @@ pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame fails { 
     if display {
         let s = decoder.config.sps
         let matrix = color_matrix(s.matrix,s.full_range,s.height > 576 || s.width > 1024)
-        frame = yuv420(pic.yuv,s.mbw.to_u64()*16,s.mbh.to_u64()*16,s.left.to_u64(),s.top.to_u64(),s.width.to_u64(),s.height.to_u64(),matrix)
+        frame = wide_yuv420(pic.yuv,s.depth,s.mbw.to_u64()*16,s.mbh.to_u64()*16,s.left.to_u64(),s.top.to_u64(),s.width.to_u64(),s.height.to_u64(),matrix)
         frame.pixel_aspect = s.aspect
         frame.transfer = s.transfer
     }

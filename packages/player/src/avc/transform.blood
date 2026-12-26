@@ -7,10 +7,10 @@ priv const Q8: [[i64;6];6] = [[20,18,32,19,25,24],[22,19,35,21,28,26],[26,23,42,
 
 priv fn chroma_qp(q: i64) -> i64 {
     let high: [i64;22] = [29,30,31,32,32,33,34,34,35,35,36,36,37,37,37,38,38,38,39,39,39,39]
-    if q < 30 { std.num.max(0i64,q) } else { high[std.num.min(q-30,21).to_u64()] }
+    if q < 30 { q } else { high[std.num.min(q-30,21).to_u64()] }
 }
 
-priv fn dc_luma(mut coeff: [i64;16], qp: i64, lossless: bool) {
+priv fn dc_luma(mut coeff: [i64;16], qp: i64, scale: u8, lossless: bool) {
     let m = [0i64;16]
     for i in 0u64..16 { m[SCAN4[i]] = coeff[i] }
     if lossless { coeff = m; return }
@@ -29,30 +29,30 @@ priv fn dc_luma(mut coeff: [i64;16], qp: i64, lossless: bool) {
         }
     }
     let factor = Q4[(qp%6).to_u64()][0] << (qp/6)
-    for i in 0u64..16 { coeff[i] = (m[i]*factor+2)>>2 }
+    for i in 0u64..16 { coeff[i] = (m[i]*factor*scale.to_i64()+32)>>6 }
 }
 
-priv fn dc_chroma(mut coeff: [i64;4], qp: i64, lossless: bool) {
+priv fn dc_chroma(mut coeff: [i64;4], qp: i64, scale: u8, lossless: bool) {
     if lossless { return }
     let a = coeff[0]+coeff[1]
     let b = coeff[0]-coeff[1]
     let c = coeff[2]+coeff[3]
     let d = coeff[2]-coeff[3]
-    let factor = Q4[(qp%6).to_u64()][0] << (qp/6)
-    coeff[0] = ((a+c)*factor)>>1
-    coeff[1] = ((b+d)*factor)>>1
-    coeff[2] = ((a-c)*factor)>>1
-    coeff[3] = ((b-d)*factor)>>1
+    let factor = (Q4[(qp%6).to_u64()][0]*scale.to_i64()) << (qp/6)
+    coeff[0] = ((a+c)*factor)>>5
+    coeff[1] = ((b+d)*factor)>>5
+    coeff[2] = ((a-c)*factor)>>5
+    coeff[3] = ((b-d)*factor)>>5
 }
 
-priv fn inverse4(coeff: [i64;16], qp: i64, dc: bool, lossless: bool, mut out: [i64], start: u64, stride: u64) {
+priv fn inverse4(coeff: [i64;16], qp: i64, list: [u8], dc: bool, lossless: bool, mut out: [i64], start: u64, stride: u64) {
     let m = [0i64;16]
     let k = (qp%6).to_u64()
     for i in 0u64..16 {
         let p = SCAN4[i].to_u64()
         if lossless { out[start+p/4*stride+p%4] = coeff[i] }
         else if dc && i == 0 { m[0] = coeff[0] }
-        else { m[p] = (coeff[i]*Q4[k][(p&1)+((p>>2)&1)]) << (qp/6) }
+        else { m[p] = (((coeff[i]*Q4[k][(p&1)+((p>>2)&1)]*list[i].to_i64())<<(qp/6))+8)>>4 }
     }
     if lossless { return }
     for i in 0u64..4 {
@@ -78,7 +78,7 @@ priv fn inverse4(coeff: [i64;16], qp: i64, dc: bool, lossless: bool, mut out: [i
     }
 }
 
-priv fn inverse8(coeff: [i64;64], qp: i64, lossless: bool, mut out: [i64], start: u64) {
+priv fn inverse8(coeff: [i64;64], qp: i64, list: [u8], lossless: bool, mut out: [i64], start: u64) {
     let m = [0i64;64]
     let scale: [u8;16] = [0,3,4,3,3,1,5,1,4,5,2,5,3,1,5,1]
     let k = (qp%6).to_u64()
@@ -87,7 +87,7 @@ priv fn inverse8(coeff: [i64;64], qp: i64, lossless: bool, mut out: [i64], start
         if lossless { out[start+p/8*16+p%8] = coeff[i] }
         else {
             let v = Q8[k][scale[(p%4)+((p/8)%4)*4]]
-            m[p] = (((coeff[i]*v)<<(qp/6))+2)>>2
+            m[p] = (((coeff[i]*v*list[i].to_i64())<<(qp/6))+32)>>6
         }
     }
     if lossless { return }

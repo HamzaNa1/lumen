@@ -103,7 +103,7 @@ priv fn h_chroma_row(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], i: 
     while k < w {
         let v = h_half(a,i+k,left)
         if both { v = (v+h_half(b,j+k,right))>>1 }
-        out[start+k] = h_clip((v+8)>>4,depth)
+        out[start+k] = clip_pixel((v+8)>>4,depth)
         k += 1
     }
 }
@@ -198,7 +198,7 @@ priv fn h_compensate(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pair
         if both { add = (add+1)<<shift; shift += 1 }
         else { add = (add<<shift)+(1i64<<(shift-1)) }
         for y in 0u64..h {
-            for x in 0u64..w { f.pic.yuv[at+y*pitch+x] = h_clip((sums[y*w+x]+add)>>shift,s.depth) }
+            for x in 0u64..w { f.pic.yuv[at+y*pitch+x] = clip_pixel((sums[y*w+x]+add)>>shift,s.depth) }
         }
     }
 }

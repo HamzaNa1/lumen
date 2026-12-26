@@ -97,9 +97,6 @@ priv fn h_base(s: HSequence, plane: u64) -> u64 {
     if plane == 0 { 0u64 } else { count+(plane-1)*(count/4) }
 }
 
-@inline
-priv fn h_clip(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }
-
 priv fn h_mark(mut f: HFrame, s: HSequence, x: i64, y: i64, w: i64, h: i64, transform: bool) {
     for dy in 0i64..h/4 {
         let at = h_cell(s,x,y+dy*4)

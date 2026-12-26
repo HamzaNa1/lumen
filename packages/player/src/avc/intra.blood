@@ -47,6 +47,7 @@ priv fn tap(a: i64, b: i64, c: i64) -> i64 { (a+2*b+c+2)>>2 }
 priv struct Edges {
     left: [i64;34] = [128;34]
     top: [i64;34] = [128;34]
+    depth: i64 = 8
     has_left: bool
     has_top: bool
     corner: bool
@@ -61,8 +62,9 @@ priv fn smooth(mut samples: [i64;34], n: u64, corner: bool) {
     }
 }
 
-priv fn edges(pix: [u8], at: u64, stride: u64, n: u64, has_left: bool, has_top: bool, corner: bool, right: bool, filter: bool) -> Edges {
-    let e = Edges { has_left, has_top, corner }
+priv fn edges(pix: [i16], at: u64, stride: u64, n: u64, has_left: bool, has_top: bool, corner: bool, right: bool, filter: bool, depth: i64) -> Edges {
+    let midpoint = 1i64<<(depth-1)
+    let e = Edges { has_left, has_top, corner, depth, left: [midpoint;34], top: [midpoint;34] }
     if has_left { for j in 0u64..n { e.left[j+1] = pix[at+j*stride-1].to_i64() } }
     if has_top {
         for j in 0u64..n { e.top[j+1] = pix[at-stride+j].to_i64() }
@@ -84,7 +86,7 @@ priv fn dc_value(e: Edges, x: u64, y: u64, n: u64) -> i64 {
     let left = e.has_left && (e.has_top == false || x == 0 || y != 0)
     let top = e.has_top && (e.has_left == false || y == 0 || x != 0)
     let count = (yes(left)+yes(top))*n
-    if count == 0 { return 128 }
+    if count == 0 { return 1i64<<(e.depth-1) }
     let sum = 0i64
     for i in 1u64..=n {
         if left { sum += e.left[y+i] }
@@ -122,7 +124,7 @@ priv fn diagonal(e: Edges, x: u64, y: u64) -> i64 {
     tap(e.left[i-1],e.left[i],e.left[i+1])
 }
 
-priv fn predict_intra(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u64, mode: u8, chroma: bool, large: bool,
+priv fn predict_intra(mut pixels: [i16], at: u64, stride: u64, e: Edges, n: u64, mode: u8, chroma: bool, large: bool,
     residuals: [i64], from: u64, pitch: u64, lossless: bool) fails { Error } {
     if (!e.has_top && (mode == 0 || mode == 3 || mode == 7)) || (!e.has_left && (mode == 1 || mode == 8)) ||
         ((mode == 4 || mode == 5 || mode == 6 || (mode == 3 && large)) && (!e.has_top || !e.has_left || !e.corner)) { fail .Video }
@@ -146,7 +148,7 @@ priv fn predict_intra(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u64, 
                 1 => e.left[y+1],
                 2 => dc[if chroma { x/4+(y/4)*2 } else { 0u64 }],
                 3 => if plane {
-                    std.num.clamp((a+b*(x.to_i64()-mid)+c*(y.to_i64()-mid)+16)>>5,0,255)
+                    std.num.clamp((a+b*(x.to_i64()-mid)+c*(y.to_i64()-mid)+16)>>5,0,(1i64<<e.depth)-1)
                 } else { tap(e.top[x+y+1],e.top[x+y+2],e.top[x+y+3]) },
                 4 => diagonal(e,x,y),
                 5 => angled(e.top,e.left,x,y,false),
@@ -158,13 +160,13 @@ priv fn predict_intra(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u64, 
             let r = residuals[from+y*pitch+x]
             if lossless && mode == 0 { columns[x] += r; r = columns[x] }
             if lossless && mode == 1 { row += r; r = row }
-            pixels[at+y*stride+x] = clip8(pred+r)
+            pixels[at+y*stride+x] = clip_pixel(pred+r,e.depth)
         }
     }
 }
 
-priv fn intra_picture(mut pixels: [u8], base: u64, stride: u64, size: u64, mb: Mb, mode16: u8, neighbors: [bool;4],
-    residuals: [i64], lossless: bool) fails { Error } {
+priv fn intra_picture(mut pixels: [i16], base: u64, stride: u64, size: u64, mb: Mb, mode16: u8, neighbors: [bool;4],
+    residuals: [i64], lossless: bool, depth: i64) fails { Error } {
     let left = neighbors[0]
     let top = neighbors[1]
     let corner = neighbors[2]
@@ -178,14 +180,14 @@ priv fn intra_picture(mut pixels: [u8], base: u64, stride: u64, size: u64, mb: M
         let right = if y == 0 { if x+n == 16 { neighbors[3] } else { top } }
             else { x+n < 16 && BLOCK_ORDER[i-4+n/4].to_u64() < j*step }
         let at = base+y*stride+x
-        let e = edges(pixels,at,stride,n,left || x != 0,top || y != 0,has_corner,right,mb.transform8)
+        let e = edges(pixels,at,stride,n,left || x != 0,top || y != 0,has_corner,right,mb.transform8,depth)
         let mode = if mb.large { mode16 } else { mb.modes[i] }
         predict_intra(mut pixels,at,stride,e,n,mode,false,mb.large,residuals,x+y*16,16,lossless)?
     }
     let uv_modes: [u8;4] = [2,1,0,3]
     for i in 0u64..2 {
         let start = size + size/4*i + (base/stride/2)*(stride/2) + (base%stride)/2
-        let e = edges(pixels,start,stride/2,8,left,top,corner,false,false)
+        let e = edges(pixels,start,stride/2,8,left,top,corner,false,false,depth)
         predict_intra(mut pixels,start,stride/2,e,8,uv_modes[mb.chroma],true,true,residuals,256+64*i,8,lossless)?
     }
 }
