@@ -90,7 +90,9 @@ priv fn heading_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, track
     let word = text[b..end]
     for ch in word { if ch < 32u8 || ch > 126u8 { return } }
     let r = std.simd.f32x4.to_array(run.rect)
-    let width = win.measure_bytes(word, size, run.face, []) + tracking * word.len().to_f32()
+    // Measure advances in ems so the host's quarter-pixel font cache doesn't round each letter.
+    let em = size / 1000.0
+    let width = win.measure_bytes(word, 1000.0, run.face, []) * em + tracking * word.len().to_f32()
     if width > r[2] + 1.0 { return }
     let start = if (run.align & 3u8) == 1u8 { (r[2] - width) * 0.5 } else { 0.0 }
     let part = run
@@ -100,9 +102,9 @@ priv fn heading_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, track
     win.core.fb.runs[i] = part
     for j in 1u64..word.len() {
         if word[j] == 32u8 { continue }
-        let edge = win.measure_bytes(word[0u64..j + 1u64], size, run.face, [])
-        let glyph = win.measure_bytes(word[j..j + 1u64], size, run.face, [])
-        let x = start + edge - glyph + j.to_f32() * tracking
+        let edge = win.measure_bytes(word[0u64..j + 1u64], 1000.0, run.face, [])
+        let glyph = win.measure_bytes(word[j..j + 1u64], 1000.0, run.face, [])
+        let x = start + (edge - glyph) * em + j.to_f32() * tracking
         part.byte_off = run.byte_off + j.to_u32()
         part.rect = std.simd.f32x4.from_array([r[0] + x, r[1], r[2] - x, r[3]])
         win.core.fb.runs.push(part)
@@ -141,7 +143,8 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32)
         let heading = (run.align & 3u8) == 0u8 && (size >= 15.0 || (overlay && size == 14.0)) && (run.face == ui.FACE_BOLD || run.face == ui.FACE_SEMIBOLD)
         if poster || heading {
             let tracking = if poster { -0.005 } else if size >= 30.0 { -0.02 } else if size >= 22.0 { -0.015 } else { -0.01 }
-            heading_spacing(mut win, i, bytes, size, tracking * size)
+            let pt = if poster { (rect[3] * 64.0 / 1.25).floor() / 64.0 } else { size }
+            heading_spacing(mut win, i, bytes, pt, tracking * pt)
         }
         // Lift thin strokes on dark surfaces when the host only has grayscale coverage.
         let white = run.rgba[0] == 255u8 && run.rgba[1] == 255u8 && run.rgba[2] == 255u8

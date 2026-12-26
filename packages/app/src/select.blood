@@ -109,20 +109,25 @@ pub fn lumen_select_opts(
         _ => label
     }
     let bg_col = opts.bg ?? col_control()
-    let active = open || focused
+    let active = open || (focused && !opts.disabled)
+    let dim = opts.disabled && !opts.borderless
+    let panel = opts.bg.is_some()
     let hover = hover_amount(mut v, key, opts.disabled)
     let color = bg_col.mix_srgb(opts.hover_bg ?? bg_col, hover)
     let outline = col_border_control().mix_srgb(col_border_control_hover(), hover)
     let trig_st = v.style(ui.Style {
-        bg: .Some(color)
+        bg: .Some(control_color(color, dim, 0.5, panel))
         border_w: 1.0
-        border: if active { .Some(col_accent_ring()) } else if opts.borderless { .None } else { .Some(outline) }
+        border: if active { .Some(col_accent_ring()) } else if opts.borderless { .None } else { .Some(control_color(outline, dim, 0.5, panel)) }
         radius: 8.0
         radii: opts.radii
         pad: ui.Insets { left: if opts.borderless { 13.0 } else { 12.0 }, right: if opts.borderless { 11.0 } else { 10.0 }, specified: true }
-        opacity: if opts.disabled { 0.5 } else { 1.0 }
+        opacity: if opts.disabled && opts.borderless { 0.5 } else { 1.0 }
     })
-    let t_st = if opts.borderless { st_bold(mut v) } else { st_body(mut v) }
+    let t_st = if opts.borderless { st_bold(mut v) } else { v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        color: .Some(control_color(col_text(), dim, 0.5, panel))
+    }) }
     let h = opts.height
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }, |mut v| {
         v.row("trig", ui.Box { style: trig_st, w: .Fill, h: .Fixed { pt: h }, align: .Center, gap: 8.0 }, |mut v| {
@@ -140,7 +145,8 @@ pub fn lumen_select_opts(
             if opts.loading {
                 ui.kit.spinner(mut v, "sp", 14.0, col_accent())
             } else {
-                draw_icon(mut v, "chev", "chevron-down", 15.0, if opts.icon_muted { col_muted() } else { col_faint() })
+                let ink = if opts.icon_muted { col_muted() } else { col_faint() }
+                draw_icon(mut v, "chev", "chevron-down", 15.0, control_color(ink, dim, 0.5, panel))
             }
         })
         if a.desktop && !opts.disabled {

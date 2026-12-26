@@ -407,6 +407,14 @@ priv fn hover_amount(mut v: ui.View<Msg>, key: str, disabled: bool) -> f32 {
     ease(mut v, "hover_$key", hovered)
 }
 
+// Group opacity blends in linear light on the desktop, making disabled labels look active.
+priv fn control_color(ink: ui.Color, disabled: bool, opacity: f32 = 0.45, panel: bool = false) -> ui.Color {
+    if !disabled { return ink }
+    if ink.a < 1.0 { return ink.scale_alpha(opacity) }
+    let surface = if panel { col_panel() } else { col_bg() }
+    surface.mix_srgb(ink, opacity)
+}
+
 priv fn draw_lumen_btn(
     mut v: ui.View<Msg>,
     key: str,
@@ -456,20 +464,19 @@ priv fn draw_lumen_btn_icon(
         _ => (32.0, 12.0, 13.0, if kind == "ghost" { 14.0 } else { 15.0 }, 7.0, if kind == "primary" { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
     }
     let hover = hover_amount(mut v, key, disabled)
-    let eff_color = if kind == "ghost" && !accent_ink { color.mix_srgb(col_text(), hover) } else { color }
-    let fill = if disabled && kind == "primary" { ui.Color.srgb(101u8, 121u8, 56u8, 1.0) }
-        else if bg.a == 0.0 { hbg.with_alpha(hover) }
-        else { bg.mix_srgb(hbg, hover) }
+    let ink = if kind == "ghost" && !accent_ink { color.mix_srgb(col_text(), hover) } else { color }
+    let panel = kind == "raised" || kind == "primary"
+    let eff_color = control_color(ink, disabled, 0.45, panel)
+    let fill = if bg.a == 0.0 { hbg.with_alpha(hover) } else { bg.mix_srgb(hbg, hover) }
     let st = v.style(ui.Style {
         font: ui.Font.aligned(font_pt, face, .Center)
         text_trim: ui.TextTrim.Cap
         color: .Some(eff_color)
-        bg: .Some(fill)
+        bg: .Some(control_color(fill, disabled, 0.45, panel))
         border_w
-        border: if border_w > 0.0 { .Some(border_c) } else { .None }
+        border: if border_w > 0.0 { .Some(control_color(border_c, disabled, 0.45, panel)) } else { .None }
         radius: 8.0
         pad: ui.Insets.xy(px + 1.0, 0.0)
-        opacity: if disabled && kind != "primary" { 0.45 } else { 1.0 }
     })
     let w_sz: ui.Sizing = if wide { .Fill } else { .Hug }
     if icon.is_empty() {
@@ -582,9 +589,8 @@ pub fn btn_icon(mut v: ui.View<Msg>, key: str, icon: str, size: f32, active: boo
 pub fn btn_icon_opt(mut v: ui.View<Msg>, key: str, icon: str, size: f32, active: bool, disabled: bool, faint: bool, move msg: Msg) {
     let hover = hover_amount(mut v, key, disabled)
     let st = v.style(ui.Style {
-        bg: .Some(if active { col_active() } else { col_hover().with_alpha(hover) })
+        bg: .Some(if active { control_color(col_active(), disabled) } else { col_hover().with_alpha(hover) })
         radius: 8.0
-        opacity: if disabled { 0.45 } else { 1.0 }
     })
     let ink = if active { col_accent() } else { (if faint { col_faint() } else { col_muted() }).mix_srgb(col_text(), hover) }
     v.row(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }, |mut v| {
@@ -601,7 +607,7 @@ pub fn btn_icon_opt(mut v: ui.View<Msg>, key: str, icon: str, size: f32, active:
             button_action(mut v, move msg)
             if !target.is_empty() { v.describe(0u8, target) }
         }
-        draw_icon(mut v, "ic", icon, if size >= 36.0 { 18.0 } else if size >= 32.0 { 16.0 } else { 15.0 }, ink)
+        draw_icon(mut v, "ic", icon, if size >= 36.0 { 18.0 } else if size >= 32.0 { 16.0 } else { 15.0 }, control_color(ink, disabled))
     })
 }
 
@@ -610,7 +616,6 @@ pub fn btn_icon_circle(mut v: ui.View<Msg>, key: str, icon: str, size: f32, disa
     let st = v.style(ui.Style {
         bg: .Some(col_hover().with_alpha(hover))
         corners: .Circle
-        opacity: if disabled { 0.45 } else { 1.0 }
     })
     let ink = col_muted().mix_srgb(col_text(), hover)
     v.row(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }, |mut v| {
@@ -620,7 +625,7 @@ pub fn btn_icon_circle(mut v: ui.View<Msg>, key: str, icon: str, size: f32, disa
         } else {
             v.on_click(move msg)
         }
-        draw_icon(mut v, "ic", icon, if size >= 32.0 { 16.0 } else { 15.0 }, ink)
+        draw_icon(mut v, "ic", icon, if size >= 32.0 { 16.0 } else { 15.0 }, control_color(ink, disabled))
     })
 }
 
@@ -629,9 +634,8 @@ pub fn btn_text_link(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, 
         bg: .Some(ui.Color.clear())
         color: .Some(col_text())
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
-        opacity: if disabled { 0.45 } else { 1.0 }
     })
-    let ul = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.30)), hover_bg: .Some(col_text()), inherit_hover: true })
+    let ul = v.style(ui.Style { bg: .Some(col_bg().mix_srgb(col_white(), 0.30)), hover_bg: .Some(col_text()), inherit_hover: true })
     v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 1.0 }, |mut v| {
         if disabled {
             let _ = move msg
