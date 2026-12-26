@@ -28,6 +28,19 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: sudo apt-get install -y --no-install-recommends ffmpeg mpv libmpv2 xvfb xauth openbox x11-utils pulseaudio pulseaudio-utils
+    - name: Supply desktop watch groups with a WebSocket-enabled libcurl
+      if: runner.os == 'Linux' && inputs.native == 'true'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        if /usr/bin/curl --version | grep -qw wss; then exit 0; fi
+        curl --fail --location --proto '=https' --output curl.tar.xz https://curl.se/download/curl-8.24.0.tar.xz
+        echo "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174  curl.tar.xz" | sha256sum --check
+        tar -xf curl.tar.xz
+        cd curl-8.24.0
+        ./configure --quiet --with-openssl --enable-websockets --enable-versioned-symbols --disable-static --without-libpsl --disable-docs
+        make -s -C lib -j4
+        echo "LD_LIBRARY_PATH=$PWD/lib/.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
     - name: Start a virtual sound device
       if: runner.os == 'Linux' && inputs.browsers != ''
       shell: bash
