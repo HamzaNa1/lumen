@@ -84,6 +84,7 @@ priv fn aac_order(channel: u64, count: u64) -> u64 {
     if count < 3 { return channel }
     if channel == 0 { return 2 }
     if channel <= 2 { return channel-1 }
+    if count == 8 && channel < 7 { return if channel < 5 { channel+3 } else { channel-1 } }
     if count >= 6 { return if channel+1 == count { 3u64 } else { channel+1 } }
     channel
 }

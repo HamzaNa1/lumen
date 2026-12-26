@@ -107,7 +107,7 @@ priv fn flac_decode(d: Flac, bytes: [u8]) -> Audio fails { Error } {
     if (b.pos+7)/8 != data.len() { fail .Malformed }
     while b.pos%8 != 0 { if flag(mut b)? { fail .Malformed } }
     let limit = 1i64<<(d.depth-1)
-    let out = Audio { rate: d.rate, channels: d.channels, samples: Vec.filled(d.channels*n,0.0) }
+    let out = Audio { rate: d.rate, channels: d.channels, speaker_mask: rear_speakers(d.channels), samples: Vec.filled(d.channels*n,0.0) }
     for j in 0u64..n {
         if h.assignment == 8 { values[n+j] = values[j]-values[n+j] }
         else if h.assignment == 9 { values[j] += values[n+j] }

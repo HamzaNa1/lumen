@@ -331,6 +331,12 @@ priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
                     }
                 }
             }
+            // The movie header rounds to a coarser clock than the last audio sample.
+            if m.tracks.len() == 1 && m.tracks[0].kind == .Audio {
+                let t = m.tracks[0]
+                let end = t.start+t.ticks.to_f64()/t.scale.to_f64()
+                if (m.duration-end).abs() <= 1.0/scale.to_f64() { m.duration = end }
+            }
             return true
         }
         mp4_defaults(mut m,extensions)?

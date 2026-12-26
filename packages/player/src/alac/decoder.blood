@@ -88,7 +88,8 @@ priv fn alac_element(mut b: Bits, cfg: Alac, first: u64, count: u64, mut samples
 
 priv fn alac_decode(cfg: Alac, data: [u8]) -> Audio fails { Error } {
     let b = Bits { data }
-    let audio = Audio { rate: cfg.rate, channels: cfg.channels }
+    let mask: [u32;9] = [0,4,3,7,0x107,0x37,0x3f,0x13f,0xff]
+    let audio = Audio { rate: cfg.rate, channels: cfg.channels, speaker_mask: mask[cfg.channels] }
     let channel = 0u64
     for _ in 0u64..32 {
         let kind = bits(mut b,3)?

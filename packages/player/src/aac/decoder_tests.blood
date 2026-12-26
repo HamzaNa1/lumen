@@ -102,3 +102,34 @@ test "parametric stereo reconstructs a moving source, phase relationships and ch
         ])?
     }
 }
+
+test "7.1 AAC routes every speaker and ends on the sample clock" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/speakers.m4a")?
+        let p = Playback.open(index(data)?,Selection {})?
+        let samples: Vec<u8> = []
+        let stereo: Vec<u8> = []
+        let end = 0.0
+        while end < p.duration {
+            let c = present(mut p,data)?
+            assert c.audio.channels == 8 && c.audio.output_mask(false) == 0x63f
+            samples.append_move(c.audio.pcm(0,100.0,false))
+            stereo.append_move(c.audio.pcm(0,100.0,true))
+            end = c.end
+        }
+        let levels: [i64;8] = [9956,9956,10035,9864,9967,9956,9956,9956]
+        let mix: [[i64;2];8] = [[9956,0],[0,9956],[7096,7096],[0,0],[7048,0],[0,7040],[7040,0],[0,7040]]
+        for i in 0u64..8 {
+            let at = 3699+4000*i
+            for j in 0u64..8 {
+                let v = std.bytes.load_u16_le(samples,(at*8+j)*2).to_i64()
+                assert (v-(if i == j { levels[j] } else { 0i64 })).abs() <= 1
+            }
+            for j in 0u64..2 {
+                let v = std.bytes.load_u16_le(stereo,(at*2+j)*2).to_i64()
+                assert (v-mix[i][j]).abs() <= 1
+            }
+        }
+        assert stereo.len()/4 == 34816
+    }
+}

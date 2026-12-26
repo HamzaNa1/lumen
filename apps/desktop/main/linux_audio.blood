@@ -104,7 +104,7 @@ priv fn pulse_reply(fd: i32, serial: u32) -> Option<Vec<u8>> needs { AudioSocket
     .None
 }
 
-priv fn pulse_create(rate: u64, channels: u64) -> Vec<u8> {
+priv fn pulse_create(rate: u64, channels: u64, mask: u32) -> Vec<u8> {
     let msg = command(3,3)
     msg.push(97)
     msg.push(3)
@@ -112,11 +112,10 @@ priv fn pulse_create(rate: u64, channels: u64) -> Vec<u8> {
     be(mut msg,rate.to_u32())
     msg.push(109)
     msg.push(channels.to_u8())
-    let speakers: [u8;8] = [1,2,3,7,10,11,5,6]
-    for i in 0u64..channels {
-        if channels == 4 && i == 3 { msg.push(4) }
-        else if channels == 5 && i >= 3 { msg.push(speakers[i+1]) }
-        else { msg.push(speakers[i]) }
+    // Pulse channel positions in WAVE speaker-bit order.
+    let speakers: [u8;18] = [1,2,3,7,5,6,8,9,4,10,11,44,45,47,46,48,50,49]
+    for i in 0u64..speakers.len() {
+        if mask&(1u32<<i.to_u32()) != 0 { msg.push(speakers[i]) }
     }
     number(mut msg,CONTROL)
     msg.push(78)
@@ -141,7 +140,7 @@ priv struct Sink {
     requested: u64
 }
 
-priv fn pulse_start(fd: i32, rate: u64, channels: u64) -> Option<Sink> needs { AudioSocket } {
+priv fn pulse_start(fd: i32, rate: u64, channels: u64, mask: u32) -> Option<Sink> needs { AudioSocket } {
     let auth = command(8,1)
     number(mut auth,13)
     auth.push(120)
@@ -151,7 +150,7 @@ priv fn pulse_start(fd: i32, rate: u64, channels: u64) -> Option<Sink> needs { A
     let name = command(9,2)
     property(mut name,"application.name","Lumen")
     if !pulse_send(fd,CONTROL,name) || pulse_reply(fd,2) is .None { return .None }
-    let create = pulse_create(rate,channels)
+    let create = pulse_create(rate,channels,mask)
     if !pulse_send(fd,CONTROL,create) { return .None }
     let .Some(reply) = pulse_reply(fd,3) else { return .None }
     if reply.len() < 25 || reply[10] != 76 || reply[20] != 76 { return .None }
@@ -196,7 +195,7 @@ priv fn linux_output(
     if fd < 0 { return false }
     defer { let _ = AudioSocket.close(fd) }
     if AudioSocket.connect(fd,addr,(path.len()+3).to_u32()) != 0 { return false }
-    let sink = pulse_start(fd,first.rate,first.channels) ?? { return false }
+    let sink = pulse_start(fd,first.rate,first.channels,first.mask) ?? { return false }
     if !pulse_play(fd,mut sink,first.data) { return false }
     loop {
         let next = commands.recv() ?? { return true }

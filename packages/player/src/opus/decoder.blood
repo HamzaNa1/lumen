@@ -22,7 +22,7 @@ priv fn opus_new(config: [u8]) -> Opus fails { Error } {
 priv fn opus_decode(mut d: Opus, data: [u8]) -> Audio fails { Error } {
     let total = opus_samples(data)?
     let channels = d.head.channels
-    let out = Audio { rate: 48000, channels, samples: Vec.filled(total*channels,0.0f32) }
+    let out = Audio { rate: 48000, channels, speaker_mask: rear_speakers(channels), samples: Vec.filled(total*channels,0.0f32) }
     let pos = 0u64
     let base = 0u64
     for i in 0u64..d.head.streams {

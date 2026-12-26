@@ -12,11 +12,12 @@ priv struct Sound {
     epoch: u64
     rate: u64 = 0
     channels: u64 = 0
+    mask: u32 = 0
     data: Vec<u8> = []
 }
 
 priv fn same_format(a: Sound, b: Sound) -> bool {
-    a.epoch == b.epoch && a.rate == b.rate && a.channels == b.channels
+    a.epoch == b.epoch && a.rate == b.rate && a.channels == b.channels && a.mask == b.mask
 }
 
 priv fn sound_worker(path: str, commands: std.sync.Channel<Sound>, failures: std.sync.Channel<u64>) needs { AudioSocket, AudioMemory, AudioQueue, WaveOut } {
@@ -71,7 +72,7 @@ priv fn pump_sound(
         let from = (std.num.max(0.0,start-chunk.start)*chunk.audio.rate.to_f64()).round().to_u64()
         if from >= chunk.audio.frames() { continue }
         let cmd = Sound {
-            epoch: clock.epoch, rate: chunk.audio.rate, channels: chunk.audio.output_channels(stereo),
+            epoch: clock.epoch, rate: chunk.audio.rate, channels: chunk.audio.output_channels(stereo), mask: chunk.audio.output_mask(stereo),
             data: chunk.audio.pcm(from,pl.volume,stereo)
         }
         if commands.try_send(move cmd) is .Err(_) { break }

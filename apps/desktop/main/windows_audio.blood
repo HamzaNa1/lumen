@@ -14,9 +14,9 @@ priv shareable extern service WaveOut {
     fn free(addr: u64) = "free"
 }
 
-priv fn wave_format(rate: u64, channels: u64) -> Vec<u8> {
+priv fn wave_format(rate: u64, channels: u64, mask: u32) -> Vec<u8> {
     let v = Vec.filled(40,0u8)
-    let extended = channels > 2
+    let extended = channels > 2 || mask != 3
     std.bytes.store_u16_le(mut v.items,0,if extended { 65534 } else { 1 })
     std.bytes.store_u16_le(mut v.items,2,channels.to_u16())
     std.bytes.store_u32_le(mut v.items,4,rate.to_u32())
@@ -24,10 +24,9 @@ priv fn wave_format(rate: u64, channels: u64) -> Vec<u8> {
     std.bytes.store_u16_le(mut v.items,12,(channels*2).to_u16())
     std.bytes.store_u16_le(mut v.items,14,16)
     if extended {
-        let masks: [u32;9] = [0,4,3,7,0x107,0x607,0x60f,0x70f,0x63f]
         std.bytes.store_u16_le(mut v.items,16,22)
         std.bytes.store_u16_le(mut v.items,18,16)
-        std.bytes.store_u32_le(mut v.items,20,masks[channels])
+        std.bytes.store_u32_le(mut v.items,20,mask)
         // KSDATAFORMAT_SUBTYPE_PCM in WAVEFORMATEXTENSIBLE.
         std.bytes.store_u64_le(mut v.items,24,0x0010000000000001)
         std.bytes.store_u64_le(mut v.items,32,0x719b3800aa000080)
@@ -57,7 +56,7 @@ priv fn windows_output(
     let event = WaveOut.event(0,0,0,0)
     if event == 0 { return false }
     defer { let _ = WaveOut.close_event(event) }
-    let format = wave_format(first.rate,first.channels)
+    let format = wave_format(first.rate,first.channels,first.mask)
     let handle = 0u64
     if WaveOut.open(mut handle,0xffffffff,format,event,0,0x50000) != 0 { return false }
     defer { let _ = WaveOut.close(handle) }

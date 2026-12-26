@@ -87,7 +87,8 @@ priv fn sbr_synthesize(mut sbr: Sbr, audio: Audio) -> Audio {
         for _ in 0u64..audio.channels { sbr.channels.push(SbrChannel { low: Vec.filled(40*32,Complex {}), bands: Vec.filled(38*64,Complex {}) }) }
     }
     let channels = std.num.max(2u64,audio.channels)
-    let out = Audio { rate: sbr.rate, channels, samples: Vec.filled(channels*n*32,0.0) }
+    let out = Audio { rate: sbr.rate, channels, speaker_mask: if audio.channels == channels { audio.speaker_mask } else { 3u32 },
+        samples: Vec.filled(channels*n*32,0.0) }
     for ch in 0u64..audio.channels {
         let index = aac_order(ch,audio.channels)
         let limit = if sbr.config[ch].available { sbr.config[ch].bands.start } else { 32u64 }

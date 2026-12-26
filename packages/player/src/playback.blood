@@ -384,7 +384,7 @@ priv fn fill_audio(mut out: Chunk, audio: Audio, pts: f64) fails { Error } {
     let start = time_sample(out.start,rate)
     let size = (time_sample(out.end,rate)-start).to_u64()*channels
     if out.audio.rate == 0 {
-        out.audio = Audio { rate, channels, samples: Vec.filled(size,0.0) }
+        out.audio = Audio { rate, channels, speaker_mask: audio.speaker_mask, samples: Vec.filled(size,0.0) }
     } else if out.audio.rate != rate || out.audio.channels != channels { fail .Audio }
     let delta = time_sample(pts,rate)-start
     let offset = std.num.max(0i64,-delta).to_u64()*channels

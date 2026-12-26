@@ -48,7 +48,13 @@ priv fn aac_signal(config: [u8]) -> AacSignal fails { Error } {
         rate = AAC_RATES[enhanced]
         kind = bits(mut b,5)?
     }
-    if kind != 2 || frequency >= 13 || speakers == 0 || speakers > 7 || bits(mut b,3)? != 0 { fail .Unsupported }
+    if kind != 2 || frequency >= 13 || bits(mut b,3)? != 0 { fail .Unsupported }
+    let channels = match speakers {
+        1 | 2 | 3 | 4 | 5 | 6 => speakers
+        7 | 12 => 8u64
+        11 => 7u64
+        _ => fail .Unsupported
+    }
     if rate == 0 && b.pos+16 <= config.len()*8 && bits(mut b,11)? == 0x2b7 && bits(mut b,5)? == 5 {
         if flag(mut b)? {
             let enhanced = bits(mut b,4)?.to_u64()
@@ -60,7 +66,7 @@ priv fn aac_signal(config: [u8]) -> AacSignal fails { Error } {
     let base = AAC_RATES[frequency]
     if rate != 0 && rate != base && rate != 2*base { fail .Unsupported }
     AacSignal {
-        frequency, channels: if speakers == 7 { 8u64 } else { speakers },
+        frequency, channels,
         rate: if rate != 0 { rate } else { base }, enhanced: rate != 0, stereo
     }
 }
@@ -140,7 +146,9 @@ priv fn aac_pair(mut b: Bits, mut dec: Aac, channel: u64, mut samples: [f32]) fa
 
 pub fn Aac.decode(mut dec: Aac, packet: [u8]) -> Audio fails { Error } {
     let b = Bits { data: packet }
-    let audio = Audio { rate: dec.rate, channels: dec.channels, samples: Vec.filled(1024*dec.channels,0.0) }
+    let mask: [u32;9] = [0,4,3,7,0x107,0x37,0x3f,0x13f,0x63f]
+    let audio = Audio { rate: dec.rate, channels: dec.channels, speaker_mask: mask[dec.channels],
+        samples: Vec.filled(1024*dec.channels,0.0) }
     let channel = 0u64
     let width = 0u64
     for cfg in mut dec.sbr.config { cfg.available = false }

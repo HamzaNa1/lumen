@@ -6,6 +6,8 @@ test "WAVE skips odd-sized padded chunks and seeks inside a packet, AIFF retains
     let chunk = present(mut p,wave)?
     assert chunk.audio.rate == 8000 && chunk.audio.channels == 1
     assert chunk.audio.samples == [0.5f32,-0.5]
+    assert std.bytes.load_u16_le(chunk.audio.pcm(0,100.0,true),0) == 11585
+    assert std.bytes.load_u16_le(chunk.audio.pcm(0,100.0,false),0) == 16384
     assert (try index(wave[..wave.len()-1])) is .Err(.Truncated)
     let aiff = b"FORM\0\0\0\x36AIFFCOMM\0\0\0\x12\0\x01\0\0\0\x04\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0SSND\0\0\0\x10\0\0\0\0\0\0\0\0\x80\0\0\0\x40\0\xc0\0"
     let q = Playback.open(index(aiff)?,Selection {})?
@@ -157,4 +159,19 @@ test "Opus packet lengths are bounded for padded, variable and self-delimited st
     assert (try opus_packet([3u8,13],false)).is_err()
     let packet = opus_packet([3u8,0xc2,2,1,2,19,32,14,0,0,42],true)?
     assert packet.size == 10 && packet.start == 5 && packet.lengths[0] == 1 && packet.lengths[1] == 2
+}
+
+test "WAVE speaker positions distinguish a subwoofer from dialogue and left from right surrounds" {
+    let source = b"RIFF\x42\0\0\0WAVEfmt \x28\0\0\0\xfe\xff\x03\0\x80\xbb\0\0\0\x65\x04\0\x06\0\x10\0\x16\0\x10\0\x0b\0\0\0\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71data\x06\0\0\0\0\0\0\0\0\x40"
+    let wave = source.to_vec()
+    for (mask,level) in [(0x0bu8,0u16),(7,11585)] {
+        wave[40] = mask
+        let p = Playback.open(index(wave)?,Selection {})?
+        let chunk = present(mut p,wave)?
+        let pcm = chunk.audio.pcm(0,100.0,true)
+        assert pcm.len() == 4 && std.bytes.load_u16_le(pcm,0) == level && std.bytes.load_u16_le(pcm,2) == level
+    }
+    let sound = Audio { rate: 48000, channels: 8, samples: [0.0f32,0.0,0.0,1.0,0.0,0.5,0.5,0.0] }
+    let stereo = sound.pcm(0,100.0,true)
+    assert std.bytes.load_u16_le(stereo,0) == 11585 && std.bytes.load_u16_le(stereo,2) == 11585
 }

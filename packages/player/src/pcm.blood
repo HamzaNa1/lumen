@@ -3,6 +3,7 @@ namespace player
 @derive(Copy)
 priv struct Pcm {
     channels: u64
+    speaker_mask: u32
     rate: u64
     width: u64
     big: bool
@@ -20,7 +21,7 @@ priv fn pcm_format(t: Track) -> Pcm fails { Error } {
     if floating {
         if width != 4 && width != 8 { fail .Unsupported }
     } else if width == 0 || width > 4 { fail .Unsupported }
-    Pcm { channels: t.channels, rate: t.rate, width, big, floating, unsigned: t.codec == "raw ", alaw: t.codec == "alaw", mulaw: t.codec == "ulaw" }
+    Pcm { channels: t.channels, speaker_mask: t.speaker_mask, rate: t.rate, width, big, floating, unsigned: t.codec == "raw ", alaw: t.codec == "alaw", mulaw: t.codec == "ulaw" }
 }
 
 priv fn g711(byte: u8, alaw: bool) -> f64 {
@@ -37,7 +38,7 @@ priv fn pcm_decode(p: Pcm, bytes: [u8]) -> Audio fails { Error } {
     if bytes.len()%(p.channels*p.width) != 0 { fail .Truncated }
     let count = bytes.len()/p.width
     if count > 4194304 { fail .Limit }
-    let out = Audio { channels: p.channels, rate: p.rate, samples: Vec.filled(count,0.0) }
+    let out = Audio { channels: p.channels, speaker_mask: p.speaker_mask, rate: p.rate, samples: Vec.filled(count,0.0) }
     let sign = if p.floating { 0i64 } else { 1i64<<(p.width.to_i64()*8-1) }
     for i in 0u64..count {
         let at = i*p.width
@@ -68,16 +69,19 @@ priv fn wave_format(data: [u8]) -> Track fails { Error } {
     let rate = std.bytes.load_u32_le(data,4).to_u64()
     let stride = std.bytes.load_u16_le(data,12).to_u64()
     let depth = std.bytes.load_u16_le(data,14).to_u64()
+    let speaker_mask = if channels == 3 { 0xbu32 } else { 0u32 }
     if code == 0xfffe {
         if data.len() < 40 || std.bytes.load_u16_le(data,16) < 22 || std.bytes.load_u16_le(data,18).to_u64() > depth { fail .Malformed }
         if std.bytes.find(data,26,40,b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71") != 26 { fail .Unsupported }
+        let mask = std.bytes.load_u32_le(data,20)
+        if valid_mask(mask,channels) { speaker_mask = mask }
         code = std.bytes.load_u16_le(data,24)
     }
     if code != 1 && code != 3 && code != 6 && code != 7 { fail .Unsupported }
     if (code == 6 || code == 7) && depth != 8 { fail .Malformed }
     if stride*8 != channels*depth { fail .Malformed }
     let codec = if code == 6 { "alaw" } else if code == 7 { "ulaw" } else if code == 3 { "float" } else if depth == 8 { "raw " } else { "sowt" }
-    Track { id: 1, kind: .Audio, codec, channels, rate, depth }
+    Track { id: 1, kind: .Audio, codec, channels, rate, depth, speaker_mask }
 }
 
 priv fn aiff_format(data: [u8], compressed: bool) -> Track fails { Error } {

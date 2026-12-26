@@ -135,7 +135,9 @@ pub fn Ac3.decode(mut d: Ac3, packet: [u8]) -> Audio fails { Error } {
     b.data = packet[..f.size]
     let rate = AC3_RATES[f.alloc.rate_code] >> f.alloc.shift
     let channels = f.ch.len()-1
-    let out = Audio { rate, channels, samples: Vec.filled(f.blocks*256*channels,0.0) }
+    let masks: [u32;8] = [3,4,3,7,0x103,0x107,0x603,0x607]
+    let speaker_mask = masks[f.mode] | (if f.lfe { 8u32 } else { 0u32 })
+    let out = Audio { rate, channels, speaker_mask, samples: Vec.filled(f.blocks*256*channels,0.0) }
     for blk in 0u64..f.blocks {
         ac3_spectrum(mut b,mut f,blk)?
         allocation_params(mut b,mut f,blk)?

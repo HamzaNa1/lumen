@@ -6,6 +6,8 @@ priv fn vorbis_output(channels: u64, i: u64) -> u64 {
     if i == 2 { return 1 }
     if channels <= 5 || i == 0 { return i }
     if i+1 == channels { return 3 }
+    // Vorbis and Opus put the side pair before the rear channels.
+    if channels >= 7 { return if i <= 4 { i+channels-5 } else { i-1 } }
     i+1
 }
 
@@ -48,7 +50,7 @@ priv fn vorbis_spectrum(mut b: Bits, d: Vorbis, map: VorbisMap, n: u64) -> Vec<f
 priv fn vorbis_overlap(mut d: Vorbis, spectrum: [f64], large: bool, prev_long: bool, next_long: bool) -> Audio fails { Error } {
     let n = if large { d.long.n } else { d.short.n }
     let size = if d.previous == 0 { 0u64 } else { (d.previous+n)/2 }
-    let out = Audio { rate: d.rate, channels: d.channels, samples: Vec.filled(size*d.channels,0.0) }
+    let out = Audio { rate: d.rate, channels: d.channels, speaker_mask: rear_speakers(d.channels), samples: Vec.filled(size*d.channels,0.0) }
     let tail = Vec.filled(n*d.channels,0.0f64)
     let block = Vec.filled(2*n,0.0f64)
     for i in 0u64..d.channels {

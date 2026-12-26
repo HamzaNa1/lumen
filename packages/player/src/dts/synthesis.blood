@@ -95,7 +95,9 @@ pub fn Dts.decode(mut d: Dts, packet: [u8]) -> Audio fails { Error } {
     b.data = packet[..f.size]
     let channels = f.ch.len()+if f.lfe == 0 { 0u64 } else { 1u64 }
     let padded = ((f.samples+255)/256)*256
-    let out = Audio { rate: f.rate, channels, samples: Vec.filled(padded*channels,0.0) }
+    let masks: [u32;10] = [4,3,3,3,3,7,0x103,0x107,0x603,0x607]
+    let speaker_mask = masks[f.mode] | (if f.lfe != 0 { 8u32 } else { 0u32 })
+    let out = Audio { rate: f.rate, channels, speaker_mask, samples: Vec.filled(padded*channels,0.0) }
     let at = 0u64
     for _ in 0u64..f.subframes {
         let count = dts_side(mut b,mut f)?
