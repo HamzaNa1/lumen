@@ -59,6 +59,8 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     let open:Vec<str> = ["Serial","Season 1","Together"]
     open_titles(mut d,p,lab.origin,shows,open)?
     let source = playing_episode(mut d,p,"Together","")?
+    // Keep the short episode from advancing during the drawer and keyboard checks.
+    pause_video(mut d,p)?
     d.activate(p,"Episodes")?
     let cards = within(EPISODE_LIST,pw.role("article",""))
     d.exact_count(p,cards,3)?
@@ -82,6 +84,7 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.hidden(p,EPISODE_LIST)?
     d.focused(p,pw.button("Episodes"))?
     check(video_property(mut d,p,"currentSrc")? == source,"Selecting the current episode restarted playback.")?
+    wait_video(mut d,p,"paused","true")?
     d.routes(p,[pw.Rule {prefix:"/api/v1/items/",suffix:"/children",action:"abort"}])?
     d.activate(p,"Episodes")?
     d.exact_count(p,cards,3)?
