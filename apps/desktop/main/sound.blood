@@ -63,7 +63,8 @@ priv fn pump_sound(
         }
     }
     if !active { return }
-    for chunk in pl.queued {
+    for i in pl.head..pl.queued.len() {
+        let chunk = pl.queued[i]
         if chunk.start >= pl.position+SOUND_AHEAD { break }
         if chunk.end <= clock.submitted || chunk.audio.rate == 0 { continue }
         let start = std.num.max(clock.submitted,pl.position)

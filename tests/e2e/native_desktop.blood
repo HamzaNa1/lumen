@@ -252,12 +252,21 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     let _ = app.call(r#"{"cmd":"player_key","key":"home"}"#)?
     let home = video_state(mut app)?
     check(wire.flag(home,"paused") && client.real(home,"positionSeconds") == 0.0,"Paused seek did not settle on the first frame.")?
-    let _ = app.call(r#"{"cmd":"player_key","key":"."}"#)?
-    let step = video_state(mut app)?
-    let pos = client.real(step,"positionSeconds")
-    check(wire.flag(step,"paused") && pos > 0.0 && pos < 0.1,"Frame step did not advance to the next picture.")?
-    let _ = app.call(r#"{"cmd":"player_key","key":","}"#)?
-    check(client.real(video_state(mut app)?,"positionSeconds") == 0.0,"Back step did not return to the first picture.")?
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        let ranges = client.buffered_ranges(video_state(mut app)?)
+        if !ranges.is_empty() && ranges[0].end >= 0.16 { break }
+        pending(until,"desktop player to buffer four pictures while paused")?
+    }
+    for (key,pts) in [(".",0.042f64),(".",0.083),(".",0.125),(",",0.083),(",",0.042),(",",0.0)] {
+        let _ = app.call("{\"cmd\":\"player_key\",\"key\":\"$key\"}")?
+        let probe = app.call(r#"{"cmd":"video_probe"}"#)?
+        let step = wire.field(probe,"state")
+        let ranges = client.buffered_ranges(step)
+        check(wire.flag(probe,"rendered") && wire.flag(step,"paused") && !wire.flag(step,"seeking") &&
+            !ranges.is_empty() && ranges[0].end >= 0.16,"Stepping within buffered video discarded a ready picture.")?
+        check((client.real(step,"positionSeconds")-pts).abs() < 0.000001,"Expected the paused picture at $pts seconds.")?
+    }
     let audio: Vec<str> = []
     let subtitle = ""
     for stream in wire.elements(wire.field(state,"streams")) {

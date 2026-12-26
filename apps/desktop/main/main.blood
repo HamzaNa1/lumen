@@ -677,7 +677,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                     "{\"ok\":true}"
                 }
                 "video_probe" => {
-                    let rate = if rt.player.queued.is_empty() { 0u64 } else { rt.player.queued[0].audio.rate }
+                    let rate = if rt.player.head == rt.player.queued.len() { 0u64 } else { rt.player.queued[rt.player.head].audio.rate }
                     let pixels = rt.player.frame.pixels
                     let rendered = pixels.len() >= 4 && !rt.player.seeking
                     let error = if rt.player.last_error.is_empty() { a.player.error } else { rt.player.last_error }

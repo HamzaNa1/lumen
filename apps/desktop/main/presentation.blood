@@ -17,7 +17,7 @@ priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRe
 }
 
 priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) {
-    while pl.queued.len() < QUEUE_LIMIT {
+    while pl.queued.len()-pl.head < QUEUE_LIMIT {
         let reply = match frames.try_recv() {
             .Ok(item) => move item
             .Err(_) => return
@@ -39,7 +39,7 @@ priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) 
                 pl.buffered_end = chunk.end
                 if network > 0 { pl.stats.network = network }
                 pl.decoded_audio += chunk.audio.frames()
-                if pl.seeking {
+                if pl.seeking && pl.forward == 0 {
                     pl.position = chunk.start
                     pl.seeking = false
                     pl.select.step = 0
@@ -52,7 +52,7 @@ priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) 
                 pl.buffering = false
                 pl.seeking = false
                 pl.paused = true
-                pl.queued.clear()
+                clear_queue(mut pl)
                 return
             }
         }
@@ -67,23 +67,25 @@ priv fn advance_clock(mut pl: NativePlayer, now: u64) {
         pl.stats.played += elapsed
     }
     pl.last_ns = now
-    while !pl.queued.is_empty() {
-        let current = pl.queued[0]
-        if current.end > pl.position || pl.queued.len() == 1 {
+    if pl.forward > 0 { advance_steps(mut pl) }
+    while pl.head < pl.queued.len() {
+        let current = pl.queued[pl.head]
+        if current.end > pl.position || pl.head+1 == pl.queued.len() {
             if current.frame.width > 0 {
-                pl.frame = std.mem.replace(mut pl.queued[0].frame,player.Frame.empty())
-                pl.dirty = true
+                show_picture(mut pl)
                 record_picture(mut pl.stats)
             }
-            pl.caption = pl.queued[0].caption.clone()
-            if pl.queued[0].end > pl.position { break }
+            pl.caption = pl.queued[pl.head].caption.clone()
+            if pl.queued[pl.head].end > pl.position { break }
         } else if current.frame.width > 0 { pl.dropped += 1 }
-        let _ = pl.queued.remove(0) ?? { break }
+        pl.head += 1
     }
+    trim_history(mut pl)
+    let ready = pl.queued.len()-pl.head
     // The second presentation timestamp can require a whole group of hidden reference pictures.
-    let priming = pl.buffering && !pl.paused && pl.queued.len() < QUEUE_LIMIT && pl.buffered_end-pl.position < SOUND_AHEAD
-    pl.buffering = !pl.complete && (pl.queued.is_empty() || priming)
-    if pl.complete && pl.queued.is_empty() {
+    let priming = pl.buffering && !pl.paused && ready < QUEUE_LIMIT && pl.buffered_end-pl.position < SOUND_AHEAD
+    pl.buffering = !pl.complete && (ready == 0 || priming)
+    if pl.complete && ready == 0 {
         pl.position = pl.duration
         pl.paused = true
         pl.ended = true
@@ -110,6 +112,7 @@ priv fn pump_playback(
     commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>
 ) needs { std.sys.Clock, ui.WindowHost } {
     send_selection(mut pl,commands,scene.vp(),win.ui_scale())
+    let seeking = pl.seeking
     let buffering = pl.buffering
     let ended = pl.ended
     let failed = !pl.last_error.is_empty()
@@ -129,7 +132,7 @@ priv fn pump_playback(
         pl.dirty = false
     }
     if pl.caption != a.player.caption { deliver(mut scene,mut a,app.HostEvent { kind: "player.caption", body: pl.caption.clone() }) }
-    if pl.buffering != buffering || pl.ended != ended {
+    if pl.seeking != seeking || pl.buffering != buffering || pl.ended != ended {
         deliver(mut scene,mut a,app.HostEvent { kind: "player.state", body: pl.poll_state() })
     }
 }

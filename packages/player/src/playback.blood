@@ -12,8 +12,13 @@ pub struct Chunk {
     start: f64
     end: f64
     frame: Frame = Frame {}
+    picture_time: f64 = -1.0
     audio: Audio = Audio { rate: 0, channels: 1 }
     caption: str = ""
+}
+
+pub fn Chunk.storage(c: Chunk) -> u64 {
+    c.frame.pixels.len()+c.frame.expanded.len()+c.frame.hdr_codes.len()+c.audio.samples.len()*4+c.caption.len()
 }
 
 pub enum Step {
@@ -411,6 +416,7 @@ priv fn prepare_chunk(mut p: Playback) -> bool fails { Error } {
                     let chosen = p.queued.swap_remove(i) ?? { fail .Video }
                     p.queued_bytes -= chosen.frame.pixels.len()+chosen.frame.hdr_codes.len()
                     p.output.frame = move chosen.frame
+                    p.output.picture_time = std.num.max(0.0,t.samples[wanted].pts)
                     display_frame(mut p.output.frame,t.layout)?
                     found = true
                     break

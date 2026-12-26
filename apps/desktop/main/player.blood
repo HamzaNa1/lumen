@@ -41,6 +41,9 @@ pub struct NativePlayer {
     sent: u64 = 0
     select: player.Selection = player.Selection {}
     queued: Vec<player.Chunk> = []
+    head: u64 = 0
+    shown: Option<u64> = .None
+    forward: u64 = 0
     last_ns: u64 = 0
     seeking: bool = false
     complete: bool = false
@@ -116,7 +119,7 @@ priv fn reposition(mut pl: NativePlayer, position: f64, step: i64) {
     pl.caption = ""
     pl.last_ns = 0
     pl.stats = PlaybackStats { network: pl.stats.network }
-    pl.queued.clear()
+    clear_queue(mut pl)
 }
 
 pub fn NativePlayer.open_from_session(
@@ -275,6 +278,7 @@ pub fn NativePlayer.control(
         "pause" => {
             pl.paused = wire.flag(payload,"paused")
             pl.last_ns = 0
+            if !pl.paused && pl.forward > 0 { pl.forward = 0; pl.seeking = false }
             if !pl.paused && !pl.complete { pl.buffering = true }
             if pl.ended && !pl.paused { reposition(mut pl,0.0,0) }
         }
@@ -282,8 +286,7 @@ pub fn NativePlayer.control(
         "frameStep" => {
             pl.paused = true
             let delta = if wire.integer(payload,"delta") < 0 { -1i64 } else { 1i64 }
-            let step = if pl.seeking { pl.select.step+delta } else { delta }
-            reposition(mut pl,pl.position,step)
+            step_picture(mut pl,delta)
         }
         "volume" | "audioOutput" => {
             if action == "volume" {

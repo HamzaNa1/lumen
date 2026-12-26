@@ -1,0 +1,81 @@
+namespace desktop
+
+priv fn clear_queue(mut pl: NativePlayer) {
+    pl.queued.clear()
+    pl.head = 0
+    pl.shown = .None
+    pl.forward = 0
+}
+
+priv fn show_picture(mut pl: NativePlayer) {
+    let next = std.mem.replace(mut pl.queued[pl.head].frame,player.Frame.empty())
+    if pl.shown is .Some(i) {
+        pl.queued[i].frame = std.mem.replace(mut pl.frame,move next)
+    } else { pl.frame = move next }
+    pl.shown = .Some(pl.head)
+    pl.dirty = true
+}
+
+// Retain complete presentation chunks so audio can resume from a stepped picture.
+priv fn trim_history(mut pl: NativePlayer) {
+    let start = pl.head
+    let bytes = 0u64
+    while start > 0 && pl.head-start < 8 {
+        bytes += pl.queued[start-1].storage()
+        if bytes > 32*1024*1024 { break }
+        start -= 1
+    }
+    if start == 0 { return }
+    for i in start..pl.queued.len() { pl.queued.swap(i-start,i) }
+    pl.queued.truncate(pl.queued.len()-start)
+    pl.head -= start
+    if pl.shown is .Some(i) { pl.shown = if i < start { .None } else { .Some(i-start) } }
+}
+
+priv fn advance_steps(mut pl: NativePlayer) {
+    while pl.forward > 0 {
+        let i = pl.head+1
+        while i < pl.queued.len() && pl.queued[i].picture_time < 0.0 { i += 1 }
+        if i >= pl.queued.len() {
+            if pl.complete { pl.forward = 0; break }
+            // A long still picture can fill every slot with audio alone.
+            if pl.queued.len()-pl.head >= QUEUE_LIMIT { reposition(mut pl,pl.position,pl.forward.to_i64()) }
+            return
+        }
+        pl.head = i
+        pl.position = pl.queued[i].start
+        pl.forward -= 1
+    }
+    pl.seeking = false
+}
+
+priv fn step_picture(mut pl: NativePlayer, delta: i64) {
+    if pl.forward > 0 && delta < 0 {
+        pl.forward -= 1
+        pl.seeking = pl.forward > 0
+        return
+    }
+    if (pl.seeking && pl.forward == 0) || pl.head == pl.queued.len() || pl.video_codec.is_empty() {
+        reposition(mut pl,pl.position,pl.select.step+delta)
+        return
+    }
+    if delta > 0 {
+        pl.forward = std.num.min(1000u64,pl.forward+1)
+        pl.seeking = true
+        advance_steps(mut pl)
+        return
+    }
+    let i = pl.head
+    while i > 0 && pl.queued[i].picture_time < 0.0 { i -= 1 }
+    while i > 0 {
+        i -= 1
+        let chunk = pl.queued[i]
+        if chunk.picture_time < 0.0 { continue }
+        // A seek can start partway through a picture, leaving its first audio samples uncached.
+        if chunk.start > chunk.picture_time+0.000001 { break }
+        pl.head = i
+        pl.position = std.num.max(chunk.start,chunk.picture_time)
+        return
+    }
+    reposition(mut pl,pl.position,-1)
+}
