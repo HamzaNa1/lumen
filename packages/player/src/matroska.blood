@@ -76,6 +76,10 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         t.channels = std.num.max(1u64,uint_field(a,0x9f)?)
         t.depth = uint_field(a,0x6264)?
         if t.rate == 0 || t.channels > 256 { fail .Malformed }
+        if t.codec == "Opus" {
+            t.rate = 48000
+            if (try opus_head(t.config)) is .Ok(opus) { t.channels = opus.channels }
+        }
         if t.codec == "A_VORBIS" {
             match try Vorbis.new(t.config) {
                 .Ok(d) => {

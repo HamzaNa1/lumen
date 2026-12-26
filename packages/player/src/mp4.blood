@@ -139,13 +139,18 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
                     } else { descriptor(info[13..],5)? }
                 }
                 "fLaC" => full(desc[start..],"dfLa",4)?,
+                "Opus" => full(desc[start..],"dOps",11)?,
                 _ => desc[0..0]
             }
         }
         .Subtitle => desc[0..0]
     }
     if config.len() > 1048576 { fail .Limit }
-    track.config = config.to_vec()
+    if track.kind == .Audio && track.codec == "Opus" {
+        track.rate = 48000
+        track.channels = config[1].to_u64()
+        track.config = opus_specific(config)?
+    } else { track.config = config.to_vec() }
 }
 
 priv fn table(data: [u8], name: str, width: u64) -> [u8] fails { Error } {

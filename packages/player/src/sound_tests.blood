@@ -117,3 +117,44 @@ test "Ogg strips a continued packet's page header, trims the last granule and re
         assert (try index(file)) is .Err(.Malformed)
     }
 }
+
+test "Opus keeps the sample clock through SILK, hybrid and CELT switches, channel changes and pre-skip" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/modes.opus")?
+        let movie = index(data)?
+        assert movie.tracks[0].samples.len() == 50
+        assert movie.tracks[0].samples[0].pts == -0.0065
+        let p = Playback.open(move movie,Selection {})?
+        let values: Vec<f32> = []
+        loop {
+            let chunk = present(mut p,data)?
+            assert chunk.audio.rate == 48000 && chunk.audio.channels == 2
+            values.append_move(move chunk.audio.samples)
+            if chunk.end == p.duration { break }
+        }
+        assert values.len() == 47040
+        let positions = [3u64,211,681,2516,4410,7445,11821,12743,15145,17018,19427,23240,24155,27478,31119,34440,37892,41300,45671,46542]
+        let pcm = [1178i64,480,967,-1687,-130,-4389,-1344,1805,-3616,-5191,4453,-2362,2725,-3718,1362,2532,5204,-1035,2033,2333]
+        for i in 0u64..positions.len() {
+            assert ((values[positions[i]].to_f64()*32768.0).round().to_i64()-pcm[i]).abs() <= 1
+        }
+        for seconds in [0.423f64,0.081,0.273,0.0] {
+            p.seek(Selection { seconds })?
+            let audio = present(mut p,data)?.audio
+            let start = (48000.0*seconds).round().to_u64()*2
+            assert audio.samples == values[start..start+audio.samples.len()].to_vec()
+        }
+    }
+}
+
+test "Opus packet lengths are bounded for padded, variable and self-delimited streams" {
+    assert (try opus_packet([3u8],false)).is_err()
+    assert (try opus_packet([3u8,0],false)).is_err()
+    assert (try opus_packet([3u8,0x41,255],false)).is_err()
+    assert (try opus_packet([3u8,0x82,252],false)).is_err()
+    assert (try opus_packet([2u8,12,16,27],false)).is_err()
+    assert (try opus_packet([1u8,2,9,3],true)).is_err()
+    assert (try opus_packet([3u8,13],false)).is_err()
+    let packet = opus_packet([3u8,0xc2,2,1,2,19,32,14,0,0,42],true)?
+    assert packet.size == 10 && packet.start == 5 && packet.lengths[0] == 1 && packet.lengths[1] == 2
+}

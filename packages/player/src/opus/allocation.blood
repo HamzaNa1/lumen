@@ -1,0 +1,182 @@
+namespace player
+
+priv const O_LOG_COUNT: [i64;24] = [0,8,13,16,19,21,23,24,26,27,28,29,30,31,32,32,33,34,34,35,36,36,37,37]
+
+priv struct CeltBudget {
+    cap: [i64;21] = [0;21]
+    boost: [i64;21] = [0;21]
+    min: [i64;21] = [0;21]
+    tilt: [i64;21] = [0;21]
+    lo: [i64;21] = [0;21]
+    delta: [i64;21] = [0;21]
+    mandatory: u64 = 0
+}
+
+@inline
+priv fn celt_width(i: u64) -> i64 { O_BANDS[i+1]-O_BANDS[i] }
+
+priv fn celt_adjustments(mut r: OpusRange, f: CeltFrame) -> CeltBudget {
+    let a = CeltBudget { mandatory: f.start }
+    let log = 6i64
+    let available = f.budget*8
+    let c = f.channels.to_i64()
+    let offset = 21*(2*f.lm.to_u64()+f.channels-1)
+    for i in f.start..f.end {
+        let n = celt_width(i)<<f.lm
+        a.cap[i] = ((O_CAPS[offset+i]+64)*c*n)>>2
+        a.min[i] = std.num.max(8*c,(24*n)>>4)
+        let step = std.num.min(8*c*n,std.num.max(48i64,c*n))
+        let cost = log
+        while o_fraction(r)+cost*8 < available && a.boost[i] < a.cap[i] {
+            if !o_bit(mut r,cost) { break }
+            a.boost[i] += step
+            available -= step
+            cost = 1
+        }
+        if a.boost[i] > 0 {
+            log = std.num.max(2i64,log-1)
+            a.mandatory = i
+        }
+    }
+    let trim = if o_fraction(r)+48 <= available {
+        o_icdf(mut r,[126u8,124,119,109,87,41,19,9,4,2,0],7)
+    } else { 5i64 }
+    for i in f.start..f.end {
+        let n = celt_width(i)<<f.lm
+        a.tilt[i] = (c*n*(trim-5-f.lm)*(f.end-i-1).to_i64())>>3
+        if n == 1 { a.tilt[i] -= c*8 }
+    }
+    a
+}
+
+@inline
+priv fn celt_row(f: CeltFrame, a: CeltBudget, q: u64, i: u64) -> i64 {
+    if q == 0 { return 0 }
+    if q >= 11 { return a.cap[i]+a.boost[i] }
+    let v = (O_ALLOCATION[21*q+i]*f.channels.to_i64()*(celt_width(i)<<f.lm))>>2
+    a.boost[i]+if v > 0 { std.num.max(0i64,v+a.tilt[i]) } else { 0i64 }
+}
+
+// Walk downwards. Below the highest allocated band, even narrow bands keep their share.
+priv fn celt_cost(mut f: CeltFrame, a: CeltBudget, q: u64, blend: i64) -> i64 {
+    let active = false
+    let sum = 0i64
+    let floor = 8*f.channels.to_i64()
+    let i = f.end
+    while i > f.start {
+        i -= 1
+        let v = if blend < 0 { celt_row(f,a,q,i) } else { a.lo[i]+((a.delta[i]*blend)>>6) }
+        active = active || v >= a.min[i]
+        f.shape[i] = if active { std.num.min(v,a.cap[i]) }
+            else if v >= floor { floor } else { 0i64 }
+        sum += f.shape[i]
+    }
+    sum
+}
+
+priv fn celt_interpolate(mut f: CeltFrame, mut a: CeltBudget, total: i64) -> i64 {
+    let lo = 0u64
+    let hi = 11u64
+    while hi-lo > 1 {
+        let q = (lo+hi)>>1
+        if celt_cost(mut f,a,q,-1) > total { hi = q } else { lo = q }
+    }
+    for i in f.start..f.end {
+        a.lo[i] = celt_row(f,a,lo,i)
+        a.delta[i] = std.num.max(0i64,celt_row(f,a,hi,i)-a.lo[i])
+    }
+    let blend = 0i64
+    for bit in [32i64,16,8,4,2,1] {
+        if celt_cost(mut f,a,0,blend+bit) <= total { blend += bit }
+    }
+    celt_cost(mut f,a,0,blend)
+}
+
+priv fn celt_separate(mut f: CeltFrame, a: CeltBudget) {
+    let c = f.channels.to_i64()
+    for i in f.start..f.coded {
+        let n = celt_width(i)<<f.lm
+        let assigned = f.shape[i]+f.balance
+        let extra = 0i64
+        if n == 1 {
+            extra = std.num.max(0i64,assigned-8*c)
+            f.shape[i] = assigned-extra
+            f.priority[i] = true
+        } else {
+            extra = std.num.max(0i64,assigned-a.cap[i])
+            let bits = assigned-extra
+            let den = c*n+if c == 2 && n > 2 && !f.dual && i < f.intensity { 1i64 } else { 0i64 }
+            let scale = den*(O_LOG_WIDTH[i]+8*f.lm)
+            let offset = (scale>>1)-den*21
+            if n == 2 { offset += 2*den }
+            if bits+offset < den*16 { offset += scale>>2 }
+            else if bits+offset < den*24 { offset += scale>>3 }
+            let fine = std.num.max(0i64,(bits+offset+4*den)/(8*den))
+            f.fine[i] = std.num.min(fine,std.num.min(8i64,bits/(8*c)))
+            f.priority[i] = f.fine[i]*8*den >= bits+offset
+            f.shape[i] = bits-c*f.fine[i]*8
+        }
+        if extra > 0 {
+            let more = std.num.min(extra/(8*c),8-f.fine[i])
+            f.fine[i] += more
+            f.priority[i] = more*8*c >= extra-f.balance
+            extra -= more*8*c
+        }
+        f.balance = extra
+    }
+    for i in f.coded..f.end {
+        f.fine[i] = f.shape[i]/(8*c)
+        f.priority[i] = f.fine[i] < 1
+        f.shape[i] = 0
+    }
+}
+
+priv fn celt_allocate(mut r: OpusRange, mut f: CeltFrame) {
+    let a = celt_adjustments(mut r,f)
+    let total = std.num.max(0i64,8*f.budget-o_fraction(r)-1)
+    f.anti = f.short && f.lm >= 2 && total >= (f.lm+2)*8
+    if f.anti { total -= 8 }
+    let skip = if total >= 8 { 8i64 } else { 0i64 }
+    total -= skip
+    let intensity = 0i64
+    let dual = 0i64
+    if f.channels == 2 && O_LOG_COUNT[f.end-f.start] <= total {
+        intensity = O_LOG_COUNT[f.end-f.start]
+        total -= intensity
+        if total >= 8 { dual = 8; total -= 8 }
+    }
+    let used = celt_interpolate(mut f,mut a,total)
+    let floor = f.channels.to_i64()*8
+    f.coded = f.end
+    loop {
+        let i = f.coded-1
+        if i <= a.mandatory { total += skip; break }
+        let count = O_BANDS[f.coded]-O_BANDS[f.start]
+        let remainder = total-used
+        let tail = std.num.max(0i64,remainder%count+O_BANDS[f.start]-O_BANDS[i])
+        let share = f.shape[i]+(remainder/count)*celt_width(i)+tail
+        if share >= std.num.max(a.min[i],floor+8) {
+            if o_bit(mut r,1) { break }
+            used += 8
+            share -= 8
+        }
+        used -= f.shape[i]+intensity
+        if intensity > 0 { intensity = O_LOG_COUNT[i-f.start] }
+        f.shape[i] = if share >= floor { floor } else { 0 }
+        used += f.shape[i]+intensity
+        f.coded = i
+    }
+    if intensity > 0 { f.intensity = f.start+o_uint(mut r,(f.coded-f.start+1).to_i64()).to_u64() }
+    if f.intensity <= f.start { total += dual }
+    else if dual > 0 { f.dual = o_bit(mut r,1) }
+    let count = O_BANDS[f.coded]-O_BANDS[f.start]
+    let share = (total-used)/count
+    let rest = (total-used)%count
+    for i in f.start..f.coded {
+        let n = celt_width(i)
+        let add = std.num.min(n,rest)
+        rest -= add
+        f.shape[i] += n*share+add
+    }
+    celt_separate(mut f,a)
+}

@@ -1,0 +1,105 @@
+namespace player
+
+@inline
+priv fn celt_next(mut d: Celt) -> i64 {
+    d.seed = (1664525*d.seed+1013904223)&0xffffffff
+    d.seed
+}
+
+priv fn celt_unit(mut x: [f64], gain: f64) {
+    let square = 1.0e-30f64
+    for v in x { square += v*v }
+    let factor = gain/square.sqrt()
+    for i in 0u64..x.len() { x[i] *= factor }
+}
+
+priv fn pulse_cost(base: u64, q: u64) -> i64 {
+    if q == 0 { 0i64 } else { O_PULSE_COST[base+q]+1 }
+}
+
+priv fn pulse_count(base: u64, bits: i64, left: i64) -> (u64,i64) {
+    let lo = 0u64
+    let hi = O_PULSE_COST[base].to_u64()
+    while hi-lo > 1 {
+        let q = (lo+hi)>>1
+        if pulse_cost(base,q) >= bits { hi = q } else { lo = q }
+    }
+    let q = if pulse_cost(base,hi)-bits < bits-pulse_cost(base,lo) { hi } else { lo }
+    while q > 0 && pulse_cost(base,q) > left { q -= 1 }
+    let count = if q < 8 { q } else { (8+(q&7))<<((q>>3)-1) }
+    (count,pulse_cost(base,q))
+}
+
+// V(n,k) counts signed vectors with L1 norm k. Invert the recurrence in place during unranking.
+priv fn pulse_vector(mut r: OpusRange, mut x: [f64], count: u64, blocks: u64) -> i64 fails { Error } {
+    if count > 128 || count == 0 || blocks == 0 || blocks > x.len() { fail .Audio }
+    let row = [0i64;129]
+    row[0] = 1
+    for _ in 0u64..x.len() {
+        let old = 1i64
+        for k in 1u64..count+1 {
+            let prev = row[k]
+            row[k] += row[k-1]+old
+            old = prev
+        }
+        if row[count] > 4294967295 { fail .Audio }
+    }
+    let idx = o_uint(mut r,row[count])
+    let k = count
+    let mask = 0i64
+    for j in 0u64..x.len() {
+        let total = row[k]
+        let prev = 1i64
+        for i in 1u64..k+1 {
+            let v = row[i]
+            row[i] -= row[i-1]+prev
+            prev = v
+        }
+        let pivot = (total+row[k])>>1
+        let sign = if idx < pivot { 1.0 } else { -1.0 }
+        if idx >= pivot { idx -= pivot }
+        let pos = pivot-row[k]
+        let before = k
+        while pos > idx {
+            if k == 0 { fail .Audio }
+            k -= 1
+            pos -= row[k]
+        }
+        idx -= pos
+        x[j] = sign*(before-k).to_f64()
+        if before != k { mask |= 1i64<<(j*blocks/x.len()).to_i64() }
+    }
+    if k != 0 { fail .Audio }
+    mask
+}
+
+@inline
+priv fn rotate_pair(mut x: [f64], i: u64, step: u64, c: f64, s: f64) {
+    let a = x[i]
+    let b = x[i+step]
+    x[i] = c*a-s*b
+    x[i+step] = c*b+s*a
+}
+
+priv fn rotate_band(mut x: [f64], step: u64, c: f64, s: f64) {
+    for i in 0u64..x.len()-step { rotate_pair(mut x,i,step,c,s) }
+    if 2*step >= x.len() { return }
+    let i = x.len()-2*step
+    while i > 0 { i -= 1; rotate_pair(mut x,i,step,c,s) }
+}
+
+priv fn celt_spread(mut x: [f64], count: u64, blocks: u64, spread: i64) {
+    if 2*count >= x.len() || spread == 0 { return }
+    let factor = [0u64,15,10,5][spread.to_u64()]
+    let g = x.len().to_f64()/(x.len()+factor*count).to_f64()
+    let angle = PI*0.25*g*g
+    let c = angle.cos()
+    let s = angle.sin()
+    let n = x.len()/blocks
+    let step = n.to_f64().sqrt().round().to_u64()
+    for block in 0u64..blocks {
+        let i = n*block
+        if n >= 8 { rotate_band(mut x[i..i+n],step,s,c) }
+        rotate_band(mut x[i..i+n],1,c,s)
+    }
+}

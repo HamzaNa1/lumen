@@ -28,15 +28,17 @@ priv struct Imdct {
 priv fn imdct_plan(n: u64) -> Imdct {
     let half = n/2
     let plan = Imdct { n, work: Vec.filled(half,Complex {}) }
+    let odd = if half%15 == 0 { 15u64 } else { 1u64 }
     for i in 0u64..half {
         let j = 0u64
-        let k = half/2
+        let k = half/(2*odd)
         let t = i
         while k != 0 { j |= (t&1)*k; t >>= 1; k >>= 1 }
-        plan.flip.push(j)
+        plan.flip.push(j*odd+t)
         plan.phase.push(turn(-PI*(i.to_f64()+0.125)/n.to_f64()))
     }
-    for i in 0u64..half/2 {
+    let roots = if odd == 1 { half/2 } else { half }
+    for i in 0u64..roots {
         plan.roots.push(turn(-2.0*PI*i.to_f64()/half.to_f64()))
     }
     plan
@@ -49,6 +51,23 @@ priv fn imdct(mut plan: Imdct, spec: [f64], mut dst: [f64], scale: f64) {
         plan.work[plan.flip[i]] = product(Complex { re: spec[i*2], im: spec[n-1-i*2] },plan.phase[i])
     }
     let step = 1u64
+    // CELT uses 120 times a power of two. Its half-size transform starts with groups of 15.
+    if half%15 == 0 {
+        let count = half/15
+        for g in 0u64..count {
+            let at = g*15
+            let row = [Complex {};15]
+            for i in 0u64..15 {
+                for j in 0u64..15 {
+                    let part = product(plan.work[at+j],plan.roots[(i*j%15)*count])
+                    row[i].re += part.re
+                    row[i].im += part.im
+                }
+            }
+            for i in 0u64..15 { plan.work[at+i] = row[i] }
+        }
+        step = 15
+    }
     while step < half {
         let stride = half/(2*step)
         for group in 0u64..stride {
@@ -100,16 +119,18 @@ priv fn kbd_window(n: u64, alpha: f64) -> Vec<f64> {
 }
 
 test "folded inverse transform agrees with the cosine definition" {
-    let plan = imdct_plan(128)
-    let coeffs: Vec<f64> = Vec.filled(128,0.0)
-    for i in 0u64..128 { coeffs[i] = ((i*11)%23).to_f64()-9.0 }
-    let out: Vec<f64> = Vec.filled(256,0.0)
-    imdct(mut plan,coeffs,mut out,1.0/128.0)
-    for i in 0u64..256 {
-        let sum = 0.0
-        for k in 0u64..128 {
-            sum += coeffs[k]*(PI/128.0*(i.to_f64()+64.5)*(k.to_f64()+0.5)).cos()
+    for n in [120u64,128,240] {
+        let plan = imdct_plan(n)
+        let coeffs: Vec<f64> = Vec.filled(n,0.0)
+        for i in 0u64..n { coeffs[i] = ((i*11)%23).to_f64()-9.0 }
+        let out: Vec<f64> = Vec.filled(2*n,0.0)
+        imdct(mut plan,coeffs,mut out,1.0/n.to_f64())
+        for i in 0u64..2*n {
+            let sum = 0.0
+            for k in 0u64..n {
+                sum += coeffs[k]*(PI/n.to_f64()*(i.to_f64()+n.to_f64()/2.0+0.5)*(k.to_f64()+0.5)).cos()
+            }
+            assert (sum/n.to_f64()-out[i]).abs() < 1.0e-10
         }
-        assert (sum/128.0-out[i]).abs() < 1.0e-10
     }
 }

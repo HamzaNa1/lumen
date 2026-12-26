@@ -61,6 +61,7 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     } else { m.tracks[i].frame_duration }
     let t = m.tracks[i]
     if t.kind == .Audio && t.rate != 0 {
+        if t.codec == "Opus" { length = opus_samples(bytes[pos..])?.to_f64()/48000.0 }
         if (t.codec == ".mp3" || t.codec == ".mp2" || t.codec == ".mp1") && bytes.len() >= pos+4 {
             if (try mpeg_audio_header(bytes[pos..])) is .Ok(h) { length = h.samples.to_f64()/h.rate.to_f64() }
         }
@@ -86,6 +87,7 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     } else { 0u64 }
     let intra = m.tracks[i].kind != .Video || (if group { key } else { flags&128 != 0 })
     for n in 0u64..sizes.len() {
+        if n > 0 && m.tracks[i].codec == "Opus" { length = opus_samples(bytes[pos..])?.to_f64()/48000.0 }
         if !m.tracks[i].vorbis.sizes.is_empty() && pos < bytes.len() {
             let count = vorbis_frames(mut m.tracks[i].vorbis,bytes[pos])?
             length = count.to_f64()/m.tracks[i].rate.to_f64()

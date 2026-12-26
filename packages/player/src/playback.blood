@@ -42,6 +42,7 @@ priv enum AudioDecoder {
     Dolby { decoder: Ac3 }
     DtsCore { decoder: Dts }
     VorbisI { decoder: Vorbis }
+    OpusAudio { decoder: Opus }
     Raw { format: Pcm }
     Lossless { decoder: Flac }
     Mpeg { decoder: Mp3 }
@@ -64,6 +65,7 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
         "fLaC" => .Lossless { decoder: flac_info(t.config)? }
         "mp4a" => .AacLc { decoder: Aac.new(t.config)? }
         "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
+        "Opus" => .OpusAudio { decoder: opus_new(t.config)? }
         "ac-3" | "ec-3" => .Dolby { decoder: Ac3.new() }
         "dtsc" | "dtsh" | "dtsl" => .DtsCore { decoder: Dts.new() }
         _ => fail .Unsupported
@@ -136,6 +138,11 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
         .VorbisI { decoder } => {
             let pcm = decoder.decode(data)?
             a = .VorbisI { decoder: move decoder }
+            pcm
+        }
+        .OpusAudio { decoder } => {
+            let pcm = opus_decode(mut decoder,data)?
+            a = .OpusAudio { decoder: move decoder }
             pcm
         }
         .Off => fail .Audio
@@ -238,7 +245,10 @@ pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
                 p.a = move decoder
                 p.audio_codec = track.codec.clone()
                 p.next_a = track.frame_at(time)
-                if track.codec == ".mp3" {
+                if track.codec == "Opus" {
+                    // Warm the overlap and energy predictors, including packets wholly inside the container pre-skip.
+                    p.next_a = track.frame_at(time-2.0)
+                } else if track.codec == ".mp3" {
                     let bytes = 0u64
                     let count = 0u64
                     while p.next_a > 0 && (bytes < 511 || count < 3) {
@@ -398,6 +408,13 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
         p.pending_pts = audio_time(p,sample.pts)
         let payload = if !p.movie.ogg.gaps.is_empty() { ogg_bytes(p.movie.ogg.gaps,sample.offset,data)? } else { [] }
         p.pending = decode_audio(mut p.a,if payload.is_empty() { data } else { payload.view_of() })?
+        // Some muxers shorten the first Opus sample instead of using a negative edit.
+        if t.codec == "Opus" && p.movie.format == .Mp4 && p.next_a == 0 && sample.pts == 0.0 && t.samples.len() > 1 {
+            let skip = std.bytes.load_u16_le(t.config,10).to_u64()
+            if time_sample(sample.duration,48000).to_u64()+skip == p.pending.frames() {
+                p.pending_pts -= skip.to_f64()/48000.0
+            }
+        }
         fill_audio(mut p.output,p.pending,p.pending_pts)?
         p.next_a += 1
     } else {

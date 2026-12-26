@@ -1,0 +1,84 @@
+namespace player
+
+priv fn silk_poly(roots: [i64], parity: u64) -> [i64;9] {
+    let v = [0i64;9]
+    v[0] = 65536
+    for i in 0u64..roots.len()/2 {
+        let c = roots[2*i+parity]
+        let j = i+1
+        if i > 0 { v[j] = v[i-1] }
+        while j > 0 {
+            if j > 1 { v[j] += v[j-2] }
+            v[j] -= (c*v[j-1]+32768)>>16
+            j -= 1
+        }
+    }
+    v
+}
+
+priv fn silk_expand(mut a: [i64], step: i64) {
+    let scale = step
+    for i in 0u64..a.len() {
+        a[i] = (scale*a[i])>>16
+        scale = (step*scale+32768)>>16
+    }
+}
+
+priv fn silk_stable(coeff: [i64]) -> bool {
+    let a = [0.0f64;16]
+    for i in 0u64..coeff.len() { a[i] = coeff[i].to_f64()/4096.0 }
+    let energy = 1.0f64
+    let n = coeff.len()
+    while n > 0 {
+        n -= 1
+        let rc = -a[n]
+        if rc.abs() > 0.99975 { return false }
+        let den = 1.0-rc*rc
+        energy *= den
+        if energy < 0.0001 { return false }
+        for i in 0u64..(n+1)/2 {
+            let k = n-1-i
+            let x = a[i]
+            let y = a[k]
+            a[i] = (x-y*rc)/den
+            a[k] = (y-x*rc)/den
+        }
+    }
+    true
+}
+
+priv fn silk_lpc(lsf: [i64]) -> [i64;16] {
+    let n = lsf.len()
+    let nb = [0u64,9,6,3,4,5,8,1,2,7]
+    let wb = [0u64,15,8,7,4,11,12,3,2,13,10,5,6,9,14,1]
+    let roots = [0i64;16]
+    for i in 0u64..n {
+        let j = lsf[i].to_u64()>>8
+        let k = if n == 16 { wb[i] } else { nb[i] }
+        roots[k] = (256*S_COS[j]+(S_COS[j+1]-S_COS[j])*(lsf[i]&255)+8)>>4
+    }
+    let p = silk_poly(roots[..n],0)
+    let q = silk_poly(roots[..n],1)
+    let a = [0i64;16]
+    for i in 0u64..n/2 {
+        let even = p[i+1]+p[i]
+        let odd = q[i+1]-q[i]
+        a[i] = -even-odd
+        a[n-1-i] = odd-even
+    }
+    for _ in 0u64..10 {
+        let k = 0u64
+        for i in 1u64..n { if a[i].abs() > a[k].abs() { k = i } }
+        let peak = std.num.min(163838i64,(a[k].abs()+16)>>5)
+        if peak <= 32767 { break }
+        let step = 65470-((peak-32767)<<14)/((peak*(k.to_i64()+1))>>2)
+        silk_expand(mut a[..n],step)
+    }
+    let out = [0i64;16]
+    for i in 0i64..17 {
+        for j in 0u64..n { out[j] = std.num.clamp((a[j]+16)>>5,-32768,32767) }
+        if silk_stable(out[..n]) { return out }
+        if i < 16 { silk_expand(mut a[..n],65536-(2i64<<i)) }
+    }
+    [0;16]
+}
