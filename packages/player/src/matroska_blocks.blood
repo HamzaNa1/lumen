@@ -1,0 +1,84 @@
+namespace player
+
+// RFC 9559 §10.3. All but the last lace have an explicit or inferred size.
+priv fn lace_sizes(data: [u8], mode: u8, mut pos: u64) -> Vec<u64> fails { Error } {
+    if pos >= data.len() { fail .Truncated }
+    let count = data[pos].to_u64()+1
+    pos += 1
+    if count < 2 { fail .Malformed }
+    let sizes: Vec<u64> = []
+    let total = 0u64
+    for i in 0u64..count-1 {
+        let n = 0u64
+        if mode == 1 {
+            loop {
+                if pos >= data.len() { fail .Truncated }
+                let b = data[pos]
+                n += b.to_u64()
+                pos += 1
+                if b < 255 { break }
+            }
+        } else if mode == 2 {
+            if (data.len()-pos)%count != 0 { fail .Malformed }
+            n = (data.len()-pos)/count
+        } else {
+            let code = vint(data[pos..],false)?
+            pos += code.width
+            n = code.value
+            if i > 0 {
+                let bias = (1i64 << (7*code.width.to_i64()-1))-1
+                let result = sizes[i-1].to_i64()+n.to_i64()-bias
+                if result <= 0 { fail .Malformed }
+                n = result.to_u64()
+            }
+        }
+        total += n
+        if n == 0 || total >= data.len()-pos { fail .Malformed }
+        sizes.push(n)
+    }
+    sizes.push(data.len()-pos-total)
+    sizes
+}
+
+priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, duration: f64, group: bool, key: bool) fails { Error } {
+    let track = vint(bytes,false)?
+    let i = 0u64
+    while i < m.tracks.len() && m.tracks[i].id != track.value { i += 1 }
+    if i == m.tracks.len() { return }
+    let pos = track.width+3
+    if pos >= size || pos > bytes.len() { fail .Truncated }
+    let flags = bytes[pos-1]
+    let mode = (flags>>1)&3
+    let rel = std.bytes.load_u16_be(bytes,track.width).to_i64()
+    if rel >= 32768 { rel -= 65536 }
+    let seconds = (m.mkv.timestamp+rel.to_f64())*m.mkv.scale-m.tracks[i].delay
+    if seconds < -60.0 || seconds > 31536000.0 { fail .Malformed }
+    let sizes: Vec<u64> = if mode == 0 { [size-pos] } else { lace_sizes(bytes,mode,mut pos)? }
+    m.sample_count += sizes.len()
+    if m.sample_count > MAX_SAMPLES { fail .Limit }
+    let length = if duration > 0.0 { duration/sizes.len().to_f64() } else { m.tracks[i].frame_duration }
+    let intra = m.tracks[i].kind != .Video || (if group { key } else { flags&128 != 0 })
+    for n in 0u64..sizes.len() {
+        let pts = seconds+length*n.to_f64()
+        if m.tracks[i].kind != .Subtitle { m.mkv.buffered = std.num.max(m.mkv.buffered,pts+length) }
+        m.tracks[i].samples.push(Sample { offset: offset+pos, size: sizes[n].to_u32(), pts, duration: length, key: intra })
+        pos += sizes[n]
+    }
+}
+
+priv fn matroska_group(mut m: Movie, data: [u8], offset: u64) fails { Error } {
+    let duration = uint_field(data,0x9b)?.to_f64()*m.mkv.scale
+    if duration > 31536000.0 { fail .Malformed }
+    let key = field_bytes(data,0xfb)?.is_empty()
+    let pos = 0u64
+    while pos < data.len() {
+        let el = element(data[pos..],data.len()-pos)?
+        if el.id == 0xa1 {
+            let block = data[pos+el.header..pos+el.end]
+            matroska_packet(mut m,block,offset+pos+el.header,block.len(),duration,true,key)?
+            return
+        }
+        pos += el.end
+    }
+    fail .Malformed
+}

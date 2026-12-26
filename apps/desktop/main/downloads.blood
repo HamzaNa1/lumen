@@ -190,4 +190,3 @@ pub fn handle_downloads_command(
     let storage = "{\"downloadsBytes\":$dl_bytes,\"cacheBytes\":$cache_bytes,\"freeBytes\":10737418240,\"totalBytes\":107374182400}"
     wire.overlay(state, "{\"storage\":$storage}")
 }
-

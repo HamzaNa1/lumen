@@ -87,9 +87,9 @@ priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> n
     data
 }
 
-priv fn open_movie(mut input: MediaInput) -> player.Movie needs { net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn open_movie(mut input: MediaInput, seconds: f64) -> player.Movie needs { net.Http, std.sys.Fs } fails { wire.Error } {
     let _ = load_page(mut input,0)?
-    let m = player.Movie.new(input.size)
+    let m = player.Movie.window(input.size,seconds)
     loop {
         let data = read_range(mut input,m.offset,m.needed)?
         let done = m.feed(data) catch { e => fail playback_error(e) }

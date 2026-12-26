@@ -3,6 +3,7 @@ namespace player
 priv fn present(mut p: Playback, data: [u8]) -> Chunk fails { Error } {
     loop {
         match p.advance()? {
+            .Index { offset, size } => p.supply(data[offset..offset+size])?
             .Read { sample } => p.supply(data[sample.offset..sample.offset+sample.size.to_u64()])?
             .Present { chunk } => return move chunk
             .End => fail .Truncated

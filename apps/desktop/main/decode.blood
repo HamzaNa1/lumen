@@ -35,7 +35,7 @@ priv fn play_source(
     mut request: DecodeRequest, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>
 ) -> Option<DecodeRequest> needs { net.Http, std.sys.Fs } fails { wire.Error } {
     let source = MediaInput { url: request.url.clone(), pin: request.pin.clone(), path: request.path.clone() }
-    let movie = open_movie(mut source)?
+    let movie = open_movie(mut source,request.select.seconds)?
     let playback = player.Playback.open(move movie,request.select) catch { e => fail playback_error(e) }
     let generation = request.generation
     let announce = true
@@ -55,7 +55,12 @@ priv fn play_source(
         if pending is .Some(next) {
             if next.url != source.url || next.path != source.path || next.pin != source.pin { return pending }
             request.generation = next.generation
-            playback.seek(next.select) catch { e => fail playback_error(e) }
+            if playback.indexed(next.select.seconds) {
+                playback.seek(next.select) catch { e => fail playback_error(e) }
+            } else {
+                let fresh = open_movie(mut source,next.select.seconds)?
+                playback = player.Playback.open(move fresh,next.select) catch { e => fail playback_error(e) }
+            }
             generation = next.generation
             announce = true
             done = false
@@ -70,6 +75,10 @@ priv fn play_source(
         }
         let step = playback.advance() catch { e => fail playback_error(e) }
         match move step {
+            .Index { offset, size } => {
+                let data = read_range(mut source,offset,size)?
+                playback.supply(data) catch { e => fail playback_error(e) }
+            }
             .Read { sample } => {
                 let data = read_range(mut source,sample.offset,sample.size.to_u64())?
                 playback.supply(data) catch { e => fail playback_error(e) }

@@ -47,3 +47,70 @@ test "invalid box lengths, missing movie headers and out of range samples are re
         assert (try index(data)) is .Err(.Malformed)
     }
 }
+
+test "Matroska and WebM packets fit their source, preserve ordering and expose codec private data" {
+    provide { std.sys.Host } {
+        for name in ["playback-ac3.mkv","playback-eac3.mkv","playback-dts.mkv","playback.webm",
+                     "surround-ac3.mkv","surround-eac3.mkv","surround-dca.mkv"] {
+            let bytes = std.sys.Fs.read("tests/fixtures/$name")?
+            let m = index(bytes)?
+            assert m.tracks.len() >= 2 && m.duration >= 10.0
+            let v = m.tracks[0]
+            assert v.kind == .Video && v.samples[0].key
+            if name == "playback.webm" {
+                assert v.codec == "vp08" && m.tracks[1].codec == "A_VORBIS"
+            } else if name.starts_with("playback-") {
+                assert v.codec == "avc1" && !v.config.is_empty()
+                assert v.samples.len() == (if name == "playback-dts.mkv" { 480u64 } else { 479u64 })
+            } else { assert v.codec == "mp4v" }
+            for t in m.tracks {
+                assert !t.samples.is_empty()
+                let previous = -1.0
+                for i in 0u64..t.samples.len() {
+                    let s = t.samples[t.decode_index(i)]
+                    assert s.offset+s.size.to_u64() <= bytes.len()
+                    assert s.pts >= previous
+                    previous = s.pts
+                }
+            }
+        }
+    }
+}
+
+test "Matroska range reader starts at a cue and extends through successive clusters" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("tests/fixtures/playback-ac3.mkv")?
+        let m = Movie.window(bytes.len(),12.0)
+        let n = 0u64
+        loop {
+            let at = m.offset
+            n += m.needed
+            if m.feed(bytes[at..at+m.needed])? { break }
+        }
+        assert m.more && m.mkv.jumped
+        assert n < 16000
+        assert m.tracks[0].samples[0].key && m.tracks[0].samples[0].pts > 10.0
+        let p = Playback.open(move m,Selection { seconds: 15.0, audio: 0 })?
+        assert !p.indexed(1.0) && !p.indexed(19.0)
+        let chunk = present(mut p,bytes)?
+        assert chunk.start == 15.0 && chunk.frame.width == 640
+        assert p.indexed(19.0)
+        p.seek(Selection { seconds: 19.9, audio: 0 })?
+        assert present(mut p,bytes)?.frame.height == 360
+    }
+}
+
+test "fixed, Xiph and signed EBML lacing reject invalid boundaries" {
+    let pos = 0u64
+    assert lace_sizes([2u8,1,2,3,4,5,6],2,mut pos)? == [2u64,2,2]
+    pos = 0
+    assert lace_sizes([2u8,1,2,1,2,3,4,5],1,mut pos)? == [1u64,2,2]
+    pos = 0
+    assert lace_sizes([2u8,0x82,0xbe,1,2,3,4,5],3,mut pos)? == [2u64,1,2]
+    pos = 0
+    assert (try lace_sizes([2u8,1,2,3,4],2,mut pos)) is .Err(.Malformed)
+    pos = 0
+    assert (try lace_sizes([2u8,0x82,0xbd,1,2,3,4],3,mut pos)) is .Err(.Malformed)
+    assert (try element([0xe7u8,0xff],30)) is .Err(.Malformed)
+    assert (try element([0x40u8],1)) is .Err(.Truncated)
+}

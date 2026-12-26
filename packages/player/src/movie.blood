@@ -26,6 +26,10 @@ pub struct Track {
     height: u64 = 0
     rate: u64 = 0
     channels: u64 = 0
+    depth: u64 = 0
+    priv frame_duration: f64 = 0.0
+    priv delay: f64 = 0.0
+    priv ordered: u64 = 0
     samples: Vec<Sample> = []
     priv scale: u64 = 0
     priv start: f64 = 0.0
@@ -45,21 +49,30 @@ pub struct Movie {
     needed: u64 = 8
     priv sample_count: u64 = 0
     priv boxes: u64 = 0
+    priv mkv: Matroska = Matroska {}
+    priv target: f64 = -1.0
+    priv more: bool = false
 }
 
 pub fn Movie.new(size: u64) -> Movie { Movie { size } }
+
+pub fn Movie.window(size: u64, seconds: f64) -> Movie {
+    Movie { size, target: std.num.max(0.0,seconds) }
+}
 
 // Supply a range beginning at offset. Skip media payloads, including mdat before moov.
 pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
     if movie.offset > movie.size || data.len() > movie.size - movie.offset || data.len() < movie.needed { fail .Truncated }
     movie.boxes += 1
-    if movie.boxes > 65536 { fail .Limit }
-    let complete = mp4_box(mut movie,data)?
+    let mkv = movie.mkv.end != 0 || (movie.offset == 0 && std.bytes.load_u32_be(data,0).to_u64() == EBML)
+    if movie.boxes > (if mkv { 3*MAX_SAMPLES } else { 65536u64 }) { fail .Limit }
+    let complete = if mkv { matroska_feed(mut movie,data)? } else { mp4_box(mut movie,data)? }
     if complete {
         if movie.tracks.is_empty() { fail .Unsupported }
+        let declared = mkv && movie.duration > 0.0
         for t in mut movie.tracks {
             t.build_order()
-            if !t.samples.is_empty() {
+            if !t.samples.is_empty() && !declared {
                 let last = t.samples[t.decode_index(t.samples.len()-1)]
                 movie.duration = std.num.max(movie.duration, last.pts + last.duration)
             }
@@ -77,19 +90,31 @@ pub fn index(data: [u8]) -> Movie fails { Error } {
 
 priv fn Track.build_order(mut t: Track) {
     if t.kind != .Video { return }
-    for i in 1u64..t.samples.len() {
-        if t.samples[i].pts < t.samples[i-1].pts {
-            let order: Vec<u32> = []
-            for j in 0u64..t.samples.len() { order.push(j.to_u32()) }
-            order.sort_by(|x,y| {
-                let a = t.samples[x].pts
-                let b = t.samples[y].pts
-                if a < b { .Less } else if a > b { .Greater } else { x.cmp(y) }
-            })
-            t.order = move order
-            return
-        }
+    let n = t.samples.len()
+    let from = t.ordered
+    t.ordered = n
+    if n <= from { return }
+    let start = from
+    let min_pts = t.samples[from].pts
+    let sorted = true
+    for i in from..n {
+        min_pts = std.num.min(min_pts,t.samples[i].pts)
+        if i > from && t.samples[i].pts < t.samples[i-1].pts { sorted = false }
     }
+    while start > 0 && t.samples[t.decode_index(start-1)].pts > min_pts { start -= 1 }
+    if start == from && sorted && t.order.is_empty() { return }
+    let order: Vec<u32> = []
+    for i in start..from { order.push(t.decode_index(i).to_u32()) }
+    for i in from..n { order.push(i.to_u32()) }
+    order.sort_by(|x,y| {
+        let a = t.samples[x].pts
+        let b = t.samples[y].pts
+        if a < b { .Less } else if a > b { .Greater } else { x.cmp(y) }
+    })
+    if t.order.is_empty() {
+        for i in 0u64..start { t.order.push(i.to_u32()) }
+    } else { t.order.truncate(start) }
+    t.order.append_move(move order)
 }
 
 pub fn Track.decode_index(t: Track, frame: u64) -> u64 {

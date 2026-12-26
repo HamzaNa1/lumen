@@ -17,6 +17,7 @@ pub struct Chunk {
 }
 
 pub enum Step {
+    Index { offset: u64, size: u64 }
     Read { sample: Sample }
     Present { chunk: Chunk }
     End
@@ -74,6 +75,7 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
 }
 
 priv const NO_TRACK: u64 = MAX_TRACKS
+priv const MORE_INDEX: u64 = MAX_TRACKS+1
 
 pub struct Playback {
     priv movie: Movie
@@ -94,6 +96,7 @@ pub struct Playback {
     priv caption_end: f64 = 0.0
     priv output: Chunk = Chunk { start: 0.0, end: 0.0 }
     priv waiting: u64 = NO_TRACK
+    priv extending: bool = false
     warning: str = ""
     duration: f64 = 0.0
     video_codec: str = ""
@@ -116,6 +119,13 @@ pub fn Playback.open(move movie: Movie, target: Selection) -> Playback fails { E
     let p = Playback { movie: move movie }
     p.seek(target)?
     p
+}
+
+pub fn Playback.indexed(p: Playback, seconds: f64) -> bool {
+    if p.extending || (p.movie.more && seconds >= p.movie.mkv.buffered-0.5) { return false }
+    if !p.movie.mkv.jumped { return true }
+    let track = if p.video != NO_TRACK { p.video } else { p.audio }
+    track != NO_TRACK && seconds > p.movie.tracks[track].samples[0].pts+0.1
 }
 
 pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
@@ -226,6 +236,12 @@ priv fn prepare_chunk(mut p: Playback) -> bool fails { Error } {
 pub fn Playback.advance(mut p: Playback) -> Step fails { Error } {
     if p.waiting != NO_TRACK { fail .Malformed }
     if p.output.start >= p.duration { return .End }
+    if p.extending || (p.movie.more && p.output.start+0.75 >= p.movie.mkv.buffered) {
+        p.extending = true
+        p.movie.target = p.output.start
+        p.waiting = MORE_INDEX
+        return .Index { offset: p.movie.offset, size: p.movie.needed }
+    }
     if p.output.end <= p.output.start && !prepare_chunk(mut p)? {
         p.waiting = p.video
         return .Read { sample: p.movie.tracks[p.video].samples[p.next_v] }
@@ -254,6 +270,10 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
     let track = p.waiting
     p.waiting = NO_TRACK
     if track == NO_TRACK { fail .Malformed }
+    if track == MORE_INDEX {
+        p.extending = !p.movie.feed(data)?
+        return
+    }
     let t = p.movie.tracks[track]
     if track == p.video {
         let sample = t.samples[p.next_v]
