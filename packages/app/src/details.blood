@@ -110,8 +110,8 @@ priv fn WrapRow.place(mut flow: WrapRow, mut v: ui.View<Msg>, move row: ui.Group
     move row
 }
 
-priv fn WrapRow.button(mut flow: WrapRow, mut v: ui.View<Msg>, move row: ui.Group, label: str) -> ui.Group {
-    let width = v.measure_text(label, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)) + 58.0
+priv fn WrapRow.button(mut flow: WrapRow, a: App, mut v: ui.View<Msg>, move row: ui.Group, label: str) -> ui.Group needs { LabelMetrics } {
+    let width = a.measure(mut v, label, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)) + 58.0
     flow.place(mut v, move row, width)
 }
 
@@ -120,7 +120,7 @@ priv fn detail_heading(mut v: ui.View<Msg>, stacked: bool) -> ui.Group {
     else { v.open_row("hero_row", ui.Box { gap: 28.0, align: .End }) }
 }
 
-priv fn draw_description(a: App, mut v: ui.View<Msg>, item: str, overview: str, width: f32, meta_st: ui.StyleId) {
+priv fn draw_description(a: App, mut v: ui.View<Msg>, item: str, overview: str, width: f32, meta_st: ui.StyleId) needs { LabelMetrics } {
     let facts: Vec<(str, str)> = []
     let released = format_long_date(wire.text(item, "releaseDate"))
     let studios = parse_metadata_list(item, "studiosJson", "studios")
@@ -133,17 +133,19 @@ priv fn draw_description(a: App, mut v: ui.View<Msg>, item: str, overview: str, 
     let group = if stacked { v.open_col("info_sec", ui.Box { gap: 18.0 }) }
         else { v.open_row("info_sec", ui.Box { gap: 32.0, align: .Start }) }
     let empty = overview.is_empty()
-    let max_w = if empty { 535.5 } else { 576.6 }
+    let size = if empty { 13.0 } else { 14.0 }
+    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+    // Measure the em fraction before scaling to avoid accumulating rounded advances over 72ch.
+    let digit = a.measure(mut v, "0", ui.Font.sized(1000.0, ui.FACE_REGULAR)) / 1000.0
+    let max_w = (digit * size * 72.0 * 64.0).floor() / 64.0
     let available = if stacked || facts.is_empty() { width } else { width - 252.0 }
     let w = if available < max_w { available } else { max_w }
     let text = if !empty { overview.clone() } else if a.admin() && !wire.flag(item, "metadataProviderConfigured") {
         "No description yet. Add a TMDb API key under Administration → Libraries to fetch descriptions and artwork."
     } else { "No description available." }
-    let size = if empty { 13.0 } else { 14.0 }
-    let font = ui.Font.sized(size, ui.FACE_REGULAR)
     let st = v.style(ui.Style { font, color: .Some(if empty { col_faint() } else { col_overview() }) })
     v.col("ov_col", ui.Box { w: .Fixed { pt: w } }, |mut v| {
-        wrapped_text(mut v, "overview", text, font, w, size * 1.6, st, a.desktop)
+        wrapped_text(a, mut v, "overview", text, font, w, size * 1.6, st)
     })
     if !facts.is_empty() {
         let count = if stacked && width >= 160.0 { ((width + 12.0) / 172.0).to_u64() } else { 1u64 }
@@ -155,8 +157,8 @@ priv fn draw_description(a: App, mut v: ui.View<Msg>, item: str, overview: str, 
             for i in 0..facts.len() {
                 let (name, value) = facts[i]
                 v.col_at("fact", i, ui.Box { gap: 2.0 }, |mut v| {
-                    v.text_box("label", name, .Fill, .Fixed { pt: 17.4 }, key_st)
-                    wrapped_text(mut v, "value", value, ui.Font.sized(13.0, ui.FACE_REGULAR), fact_w, 18.85, meta_st, a.desktop)
+                    v.text_box("label", name, .Fill, .Fixed { pt: line_height(12.0) }, key_st)
+                    wrapped_text(a, mut v, "value", value, ui.Font.sized(13.0, ui.FACE_REGULAR), fact_w, line_height(13.0), meta_st)
                 })
             }
         })
@@ -164,7 +166,7 @@ priv fn draw_description(a: App, mut v: ui.View<Msg>, item: str, overview: str, 
     v.end(move group)
 }
 
-pub fn draw_details(a: App, mut v: ui.View<Msg>) {
+pub fn draw_details(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let id = a.library.clone()
     let item = a.data("item:$id")
     let vp_w = v.width()
@@ -184,8 +186,8 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
     if item.is_empty() {
         if a.waiting("load", "item:$id") {
             let hero_st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: col_panel(), to: col_bg(), vertical: true }) })
-            let sk_poster_st = v.style(ui.Style { bg: .Some(col_skeleton()), radius: 10.0 })
-            let sk_bar_st = v.style(ui.Style { bg: .Some(col_skeleton()), radius: 6.0 })
+            let sk_poster_st = v.style(ui.Style { bg: .Some(a.skeleton(col_placeholder())), radius: 10.0 })
+            let sk_bar_st = v.style(ui.Style { bg: .Some(a.skeleton(ui.Color.srgb(26u8, 26u8, 28u8, 1.0))), radius: 6.0 })
             let avail_t = if stacked { content_w } else { content_w - art_w - 28.0 }
             let t_w = if avail_t * 0.7 < 360.0 { avail_t * 0.7 } else { 360.0 }
             let m_w = if avail_t * 0.45 < 220.0 { avail_t * 0.45 } else { 220.0 }
@@ -317,6 +319,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
     let h2_st = st_heading(mut v, 16.0)
     let meta_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_muted()) })
     let body_st = st_body(mut v)
+    let dot_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_faint()) })
 
     v.col("details", ui.Box { gap: 0.0 }, |mut v| {
         let hero_bg = v.style(ui.Style { bg: .Some(col_panel()), clip_children: true })
@@ -377,7 +380,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
 
             v.col("body", ui.Box { pad: ui.Insets { top: body_top, left: gutter, right: gutter, bottom: 0.0, specified: true }, gap: 26.0 }, |mut v| {
                 let heading = detail_heading(mut v, stacked)
-                artwork_box_hero(mut v, "poster", art_w, art_h, poster_img, title, item_kind_icon(kind))
+                draw_artwork(a, mut v, "poster", art_w, art_h, poster_img, title, item_kind_icon(kind), .Hero)
                 v.col("info", ui.Box { w: .Fill, gap: 10.0, pad: ui.Insets { top: 0.0, left: 0.0, right: 0.0, bottom: 2.0, specified: true } }, |mut v| {
                     // Eyebrow breadcrumb (flush inline text links)
                     if !show_id.is_empty() && !show_title.is_empty() {
@@ -402,7 +405,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                     }
 
                     let title_w = if stacked { content_w } else { content_w - art_w - 28.0 }
-                    wrapped_text(mut v, "title", title, ui.Font.sized(title_size, ui.FACE_BOLD), title_w, title_size * 1.15, h1_st, a.desktop)
+                    wrapped_text(a, mut v, "title", title, ui.Font.sized(title_size, ui.FACE_BOLD), title_w, title_size * 1.15, h1_st)
 
                     // Meta line + boxed rating + gold star score
                     v.row("meta_row", ui.Box { min_h: 18.85, gap: 10.0, align: .Center }, |mut v| {
@@ -432,7 +435,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                         if !meta.is_empty() {
                             for i in 0..meta.len() {
                                 v.row_at("part", i, ui.Box { w: .Hug, gap: 10.0, align: .Center }, |mut v| {
-                                    if i > 0 { v.text("dot", "·", st_faint_reg(mut v)) }
+                                    if i > 0 { v.text("dot", "·", dot_st) }
                                     v.text("text", meta[i], meta_st)
                                 })
                             }
@@ -442,13 +445,17 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                 border_w: 1.0
                                 border: .Some(ui.Color.srgb(72u8, 72u8, 76u8, 1.0))
                                 radius: 4.0
-                                pad: ui.Insets.xy(6.0, 1.0)
+                                pad: ui.Insets.xy(7.0, 1.0)
                             })
+                            let rating_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
                             let r_txt = v.style(ui.Style {
-                                font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+                                font: rating_font
                                 color: .Some(col_muted())
                             })
-                            v.row("cr", ui.Box { style: r_wrap, w: .Hug, h: .Fixed { pt: 19.0 }, align: .Center }, |mut v| { v.text("t", content_rating, r_txt) })
+                            v.row("cr", ui.Box { style: r_wrap, w: .Hug, h: .Fixed { pt: 19.0 }, align: .Center }, |mut v| {
+                                let w = a.measure(mut v, content_rating, rating_font) + 0.22 * std.text.grapheme_count(content_rating).to_f32()
+                                v.text_box("t", content_rating, .Fixed { pt: w }, .Fixed { pt: 17.0 }, r_txt)
+                            })
                         }
                         if score > 0.0 {
                             v.row("star_row", ui.Box { w: .Hug, gap: 4.0, align: .Center }, |mut v| {
@@ -462,7 +469,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                     let genres = parse_metadata_list(item, "genresJson", "genres")
                     if !genres.is_empty() {
                         let gp_wrap = v.style(ui.Style {
-                            bg: .Some(ui.Color.srgb(36u8, 36u8, 39u8, 1.0))
+                            bg: .Some(overlay_white(a.desktop, 0.07))
                             corners: .Capsule
                             pad: ui.Insets.xy(10.0, 3.0)
                         })
@@ -474,9 +481,9 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                             let flow = WrapRow { available: title_w, gap: 6.0 }
                             let row = v.open_row_ix(0, ui.Box { gap: flow.gap })
                             for i in 0..genres.len() {
-                                let w = v.measure_text(genres[i], ui.Font.sized(12.0, ui.FACE_REGULAR)) + 20.0
+                                let w = a.measure(mut v, genres[i], ui.Font.sized(12.0, ui.FACE_REGULAR)) + 20.0
                                 row = flow.place(mut v, move row, w)
-                                v.row_at("g", i, ui.Box { style: gp_wrap, w: .Hug, h: .Fixed { pt: 23.4 }, align: .Center }, |mut v| {
+                                v.row_at("g", i, ui.Box { style: gp_wrap, w: .Hug, h: .Fixed { pt: line_height(12.0) + 6.0 }, align: .Center }, |mut v| {
                                     v.text("t", genres[i], gp_txt)
                                 })
                             }
@@ -495,7 +502,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                         let row = v.open_row_ix(0, ui.Box { gap: flow.gap, align: .Center })
                         if playable {
                             if unavailable {
-                                row = flow.button(mut v, move row, "Check again")
+                                row = flow.button(a, mut v, move row, "Check again")
                                 btn_primary_lg(mut v, "recheck", "Check again", a.waiting("load", "item:$id"), Msg.Action { name: "refresh-item", id: id.clone() })
                                 v.describe(0u8, "detail-play")
                             } else {
@@ -503,7 +510,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                     let ep_c = if kind == "episode" { episode_code(item) } else { "" }
                                     if content_w < 400.0 { "Resume" } else if !ep_c.is_empty() { "Resume $ep_c" } else { "Resume from ${client.clock(pos.to_i64())}" }
                                 } else { "Play" }
-                                row = flow.button(mut v, move row, play_label)
+                                row = flow.button(a, mut v, move row, play_label)
                                 btn_primary_lg_icon(mut v, "play", "play", play_label, false, Msg.Action { name: "play-item", id: id.clone() })
                                 v.describe(0u8, "detail-play")
                             }
@@ -516,7 +523,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                 let npos = client.real(nu, "resumePositionSeconds")
                                 if npos <= 0.0 { npos = client.real(wire.field(nu, "watchState"), "positionSeconds") }
                                 let lbl = if !code.is_empty() && npos > 0.0 { "Resume $code" } else { "Play" }
-                                row = flow.button(mut v, move row, lbl)
+                                row = flow.button(a, mut v, move row, lbl)
                                 btn_primary_lg_icon(mut v, "play_show", "play", lbl, false, Msg.Action { name: "play-card", id: nid })
                                 v.describe(0u8, "detail-play")
                             }
@@ -528,7 +535,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                 let tpos = client.real(target, "resumePositionSeconds")
                                 if tpos <= 0.0 { tpos = client.real(wire.field(target, "watchState"), "positionSeconds") }
                                 let lbl = if !code.is_empty() && tpos > 0.0 { "Resume $code" } else { "Play" }
-                                row = flow.button(mut v, move row, lbl)
+                                row = flow.button(a, mut v, move row, lbl)
                                 btn_primary_lg_icon(mut v, "play_season", "play", lbl, false, Msg.Action { name: "play-card", id: tid })
                                 v.describe(0u8, "detail-play")
                             }
@@ -537,7 +544,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                         if kind == "movie" || kind == "episode" || kind == "season" {
                             let ws_busy = a.waiting("watch-state", "$id:1") || a.waiting("watch-state", "$id:0")
                             let label = if ws_busy { "Saving…" } else if watched { "Watched" } else if content_w < 360.0 { "Mark watched" } else { "Mark as watched" }
-                            row = flow.button(mut v, move row, label)
+                            row = flow.button(a, mut v, move row, label)
                             btn_secondary_lg_icon(mut v, "watched", if watched { "circle-check" } else { "check" },
                                 label, watched, ws_busy,
                                 Msg.Action { name: if watched { "mark-unwatched" } else { "mark-watched" }, id: id.clone() })
@@ -546,10 +553,10 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                         let can_dl = a.desktop && !a.offline && wire.flag(a.user, "canDownload")
                         if can_dl && (kind == "movie" || kind == "episode") && (!unavailable || !dl_entry.is_empty()) {
                             if dl_status == "preparing" {
-                                row = flow.button(mut v, move row, "Preparing…")
+                                row = flow.button(a, mut v, move row, "Preparing…")
                                 btn_secondary_lg_icon(mut v, "dl_pending", "loader-circle", "Preparing…", false, true, Msg.Noop)
                             } else if dl_entry.is_empty() {
-                                row = flow.button(mut v, move row, "Download")
+                                row = flow.button(a, mut v, move row, "Download")
                                 btn_secondary_lg_icon(mut v, "dl", "downloads", "Download", false, false,
                                     Msg.Action { name: "download-item", id: id.clone() })
                             } else {
@@ -571,7 +578,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                     "downloading" => "loader-circle",
                                     _ => "downloads"
                                 }
-                                row = flow.button(mut v, move row, dl_lbl)
+                                row = flow.button(a, mut v, move row, dl_lbl)
                                 v.stack("dl_item_anchor", ui.Box { w: .Hug, h: .Fixed { pt: 38.0 } }, |mut v| {
                                     btn_secondary_lg_icon(mut v, "dl_st", dl_ic, dl_lbl, dl_status == "completed", false,
                                         Msg.OpenMenu { name: "dl-item", id: did.clone() })
@@ -588,10 +595,10 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                 if find_download_entry(a, cid).is_empty() { missing_n += 1u64 }
                             }
                             if missing_n == 0u64 {
-                                row = flow.button(mut v, move row, "All downloaded")
+                                row = flow.button(a, mut v, move row, "All downloaded")
                                 btn_secondary_lg_icon(mut v, "dl_all_done", "circle-check", "All downloaded", true, true, Msg.Noop)
                             } else {
-                                row = flow.button(mut v, move row, "Download season")
+                                row = flow.button(a, mut v, move row, "Download season")
                                 btn_secondary_lg_icon(mut v, "dl_season", "downloads", "Download season", false, false,
                                     Msg.Action { name: "download-season", id: id.clone() })
                             }
@@ -614,26 +621,16 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                 "5" => "Auto-download: Next 5 episodes",
                                 _ => "Auto-download"
                             }
-                            row = flow.button(mut v, move row, auto_lbl)
+                            row = flow.button(a, mut v, move row, auto_lbl)
                             v.stack("auto_anchor", ui.Box { w: .Hug, h: .Fixed { pt: 38.0 } }, |mut v| {
                                 btn_secondary_lg_icon(mut v, "auto_dl", "downloads", auto_lbl, false, false, Msg.OpenMenu { name: "dl-auto", id: id.clone() })
                                 if a.menu == "dl-auto" && a.menu_id == id {
                                     let labels: [str; 4] = ["Off", "Next episode", "Next 3 episodes", "Next 5 episodes"]
                                     let counts: [str; 4] = ["0", "1", "3", "5"]
-                                    let pop_st = v.style(ui.Style {
-                                        overlay: true
-                                        blocks_input: true
-                                        bg: .Some(col_raised())
-                                        border_w: 1.0
-                                        border: .Some(col_border_strong())
-                                        radius: 10.0
-                                        pad: ui.Insets.all(5.0)
-                                        shadow_blur: 40.0
-                                        shadow_dy: 16.0
-                                        shadow_alpha: 0.50
-                                    })
+                                    let pop_st = menu_style(mut v)
                                     let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
-                                    v.col("auto_pop_anchor", ui.Box {
+                                    let motion = v.style(panel_motion())
+                                    v.col("auto_pop_anchor", ui.Box { style: motion,
                                         w: .Fixed { pt: 200.0 }
                                         h: .Fixed { pt: 44.0 + 138.0 }
                                         pad: ui.Insets { top: 44.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
@@ -672,22 +669,12 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                 if a.menu == "item-more" && a.menu_id == id {
                                     let items_n = (if has_restore { 1.0 } else { 0.0 }) + (if has_cfg { 1.0 } else { 0.0 })
                                     let pop_h = items_n * 32.0 + 10.0
-                                    let pop_st = v.style(ui.Style {
-                                        overlay: true
-                                        blocks_input: true
-                                        bg: .Some(col_raised())
-                                        border_w: 1.0
-                                        border: .Some(col_border_strong())
-                                        radius: 10.0
-                                        pad: ui.Insets.all(5.0)
-                                        shadow_blur: 40.0
-                                        shadow_dy: 16.0
-                                        shadow_alpha: 0.50
-                                    })
+                                    let pop_st = menu_style(mut v)
                                     let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
                                     let menu_w: f32 = if has_restore { 248.0 } else { 200.0 }
                                     let align_right = !stacked || flow.used >= menu_w
-                                    v.row("more_pop_anchor", ui.Box {
+                                    let motion = v.style(panel_motion())
+                                    v.row("more_pop_anchor", ui.Box { style: motion,
                                         w: .Fixed { pt: 38.0 }
                                         h: .Fixed { pt: 44.0 + pop_h }
                                         justify: if align_right { .End } else { .Start }
@@ -736,7 +723,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                     if a.waiting("load", "nextup:$id") && nu_card.is_empty() {
                         v.col("next_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
                             v.text_box("h", "Next up", .Fill, .Fixed { pt: 23.2 }, h2_st)
-                            poster_card_skeleton(mut v, "nu_sk", ep_cw, true)
+                            poster_card_skeleton(a, mut v, "nu_sk", ep_cw, true)
                         })
                     } else if !nu_card.is_empty() && !wire.text(nu_card, "id").is_empty() {
                         v.col("next_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
@@ -761,7 +748,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                         let is_ep = kind == "season"
                         v.col("children_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
                             v.text("h", if is_ep { "Episodes" } else { "Seasons" }, h2_st)
-                            poster_grid_skeleton(mut v, "ch_skel", 6u64, if is_ep { ep_cols } else { p_cols }, if is_ep { ep_cw } else { p_cw }, is_ep)
+                            poster_grid_skeleton(a, mut v, "ch_skel", 6u64, if is_ep { ep_cols } else { p_cols }, if is_ep { ep_cw } else { p_cw }, is_ep)
                         })
                     } else if children.is_empty() {
                         v.col("children_empty", ui.Box { pad: section_pad, gap: 10.0 }, |mut v| {
@@ -779,7 +766,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                             for c in 0..p_cols {
                                                 let ix = r * p_cols + c
                                                 if ix < seasons_list.len() {
-                                                    draw_media_card(a, mut v, "s_$ix", seasons_list[ix], p_cw, false, false, "", "")
+                                                    draw_media_card(a, mut v, "s_$ix", seasons_list[ix], grid_width(p_cw, c), false, false, "", "")
                                                 }
                                             }
                                         })
@@ -799,7 +786,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
                                                 let ix = r * ep_cols + c
                                                 if ix < ep_list.len() {
                                                     let ep = ep_list[ix]
-                                                    draw_media_card(a, mut v, "ep_$ix", ep, ep_cw, true, false, episode_card_subtitle(ep), "")
+                                                    draw_media_card(a, mut v, "ep_$ix", ep, grid_width(ep_cw, c), true, false, episode_card_subtitle(ep), "")
                                                 }
                                             }
                                         })
@@ -827,7 +814,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) {
     })
 }
 
-pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
+pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let m = a.match_state
     let title = if m.kind == "show" { "Show settings" } else { "Movie settings" }
     let item = a.data("item:${m.item_id}")
@@ -845,7 +832,7 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
     }
 
     // Fixed-height flush dialog matching origin/main .item-settings-dialog.is-configured
-    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(col_scrim(a.desktop)) })
+    let scrim_st = dialog_backdrop(mut v, a.desktop)
     let vp_w = v.width()
     let vp_h = v.height()
     let dlg_w: f32 = if vp_w > 608.0 { 560.0 } else if vp_w > 48.0 { vp_w - 48.0 } else { 320.0 }
@@ -896,7 +883,7 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) {
                     let empty_c: [str; 0] = []
                     let active = if m.tab == "order" { 1u64 } else { 0u64 }
                     v.col("tabs_w", ui.Box { pad: ui.Insets { left: 22.0, right: 22.0, top: 0.0, bottom: 16.0, specified: true } }, |mut v| {
-                        lumen_segmented_counts(mut v, "match_tabs", labels, empty_c, active, true, |ix| {
+                        lumen_segmented(a, mut v, "match_tabs", labels, empty_c, active, true, |ix| {
                             Msg.Action { name: "match-tab", id: if ix == 1u64 { "order" } else { "match" } }
                         })
                     })

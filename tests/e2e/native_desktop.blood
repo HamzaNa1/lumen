@@ -242,7 +242,8 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     check(pixel.len() == 4 && pixel[0] > 240 && pixel[1] < 12 && pixel[2] < 12 && pixel[3] == 255, "Expected the decoded red frame.")?
     check(wire.integer(first,"audioFrames") > 0,"Expected PCM audio alongside the video.")?
     let state = wire.field(first,"state")
-    check(client.real(state,"bufferedEnd") >= 0.085,"The playback clock started without a full audio buffer.")?
+    let buffered = client.buffered_ranges(state)
+    check(!buffered.is_empty() && buffered[0].end >= 0.085,"The playback clock started without a full audio buffer.")?
     let info = wire.field(first,"info")
     check(wire.text(info,"videoResolution") == "640×360" && wire.text(info,"frameRate") == "24.00 fps" &&
         wire.text(info,"pixelFormat") == "YUV 420 · 8-bit" && !wire.text(info,"networkSpeed").is_empty(),

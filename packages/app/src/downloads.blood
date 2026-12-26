@@ -71,14 +71,26 @@ priv fn sort_strings_alpha(mut list: Vec<str>) {
     }
 }
 
-priv fn draw_storage_meter(mut v: ui.View<Msg>, dl_bytes: i64, cache_bytes: i64, free_bytes: i64, total_bytes: i64, min_free_bytes: i64) {
+priv fn storage_entry(mut v: ui.View<Msg>, key: str, swatch: ui.StyleId, label: str, bytes: i64) {
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }, |mut v| {
+        v.row("term", ui.Box { w: .Hug, gap: 7.0, align: .Center }, |mut v| {
+            v.rect("swatch", ui.Box { style: swatch, w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 } })
+            v.text_box("dt", label, .Hug, .Fixed { pt: line_height(12.5) }, st_muted(mut v))
+        })
+        v.text_box("dd", format_bytes(bytes), .Hug, .Fixed { pt: line_height(13.0) }, st_body(mut v))
+    })
+}
+
+priv fn draw_storage_meter(a: App, mut v: ui.View<Msg>, dl_bytes: i64, cache_bytes: i64, free_bytes: i64, total_bytes: i64, min_free_bytes: i64) {
     if total_bytes <= 0 { return }
-    let card_st = st_card(mut v)
-    let vp_w = v.vp().w
-    let side_w = sidebar_width(true, vp_w)
-    let gutter = page_gutter(vp_w)
-    let raw_w = vp_w - side_w - gutter * 2.0 - 34.0
-    let bar_w: f32 = if raw_w > 300.0 { raw_w } else { 300.0 }
+    let card_st = v.style(ui.Style {
+        bg: .Some(col_panel())
+        border_w: 1.0
+        border: .Some(col_border())
+        radius: 12.0
+        pad: ui.Insets { left: 17.0, right: 17.0, top: 15.0, bottom: 17.0, specified: true }
+    })
+    let bar_w = (workspace_avail_w(a, v.vp().w) - 34.0).max(1.0)
     let other_bytes = total_bytes - free_bytes - dl_bytes - cache_bytes
     if other_bytes < 0 { other_bytes = 0 }
     let other_r = other_bytes.to_f32() / total_bytes.to_f32()
@@ -86,15 +98,13 @@ priv fn draw_storage_meter(mut v: ui.View<Msg>, dl_bytes: i64, cache_bytes: i64,
     let cache_r = cache_bytes.to_f32() / total_bytes.to_f32()
     let min_r = if min_free_bytes > 0 { min_free_bytes.to_f32() / total_bytes.to_f32() } else { 0.0 }
     let track_st = v.style(ui.Style { bg: .Some(col_active()), corners: .Capsule, clip_children: true })
-    let other_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(70u8, 70u8, 75u8, 1.0)) })
+    let other_st = v.style(ui.Style { bg: .Some(col_active().mix_srgb(col_white(), 0.22)) })
     let dl_st = v.style(ui.Style { bg: .Some(col_accent()) })
     let cache_st = v.style(ui.Style { bg: .Some(col_cache()) })
     let lim_st = v.style(ui.Style { bg: .Some(col_warn()), radius: 1.0 })
     let sw_dl = v.style(ui.Style { bg: .Some(col_accent()), radius: 3.0 })
     let sw_ca = v.style(ui.Style { bg: .Some(col_cache()), radius: 3.0 })
     let sw_fr = v.style(ui.Style { bg: .Some(col_active()), border_w: 1.0, border: .Some(col_border_strong()), radius: 3.0 })
-    let dt_st = st_muted(mut v)
-    let dd_st = st_bold(mut v)
     let f_st = st_faint_reg(mut v)
 
     v.col("storage", ui.Box { style: card_st, w: .Fill, gap: 10.0 }, |mut v| {
@@ -114,24 +124,13 @@ priv fn draw_storage_meter(mut v: ui.View<Msg>, dl_bytes: i64, cache_bytes: i64,
                 })
             }
         })
-        v.row("legend", ui.Box { gap: 20.0, align: .Center }, |mut v| {
-            v.row("l1", ui.Box { w: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                v.rect("s", ui.Box { style: sw_dl, w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 } })
-                v.text("dt", "Downloads", dt_st)
-                v.text("dd", format_bytes(dl_bytes), dd_st)
-            })
-            v.row("l2", ui.Box { w: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                v.rect("s", ui.Box { style: sw_ca, w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 } })
-                v.text("dt", "Streaming cache", dt_st)
-                v.text("dd", format_bytes(cache_bytes), dd_st)
-            })
-            v.row("l3", ui.Box { w: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                v.rect("s", ui.Box { style: sw_fr, w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 } })
-                v.text("dt", "Free", dt_st)
-                v.text("dd", format_bytes(free_bytes), dd_st)
-            })
+        v.row("legend", ui.Box { gap: 28.0, align: .Center }, |mut v| {
+            storage_entry(mut v, "dl", sw_dl, "Downloads", dl_bytes)
+            storage_entry(mut v, "cache", sw_ca, "Streaming cache", cache_bytes)
+            storage_entry(mut v, "free", sw_fr, "Free", free_bytes)
         })
-        v.text("note", "Downloads pause when free space falls below ${format_bytes(min_free_bytes)}.", f_st)
+        let note = "Downloads pause when free space falls below ${format_bytes(min_free_bytes)}."
+        v.text_box("note", note, .Fill, .Fixed { pt: line_height(12.0) }, f_st)
     })
 }
 
@@ -139,23 +138,13 @@ pub fn draw_download_actions(mut v: ui.View<Msg>, entry: str, details: bool) {
     let did = wire.text(entry, "id")
     let keep = wire.flag(entry, "keep")
     let status = wire.text(entry, "status")
-    let pop_st = v.style(ui.Style {
-        overlay: true
-        blocks_input: true
-        bg: .Some(col_raised())
-        border_w: 1.0
-        border: .Some(col_border_strong())
-        radius: 10.0
-        pad: ui.Insets.all(5.0)
-        shadow_blur: 40.0
-        shadow_dy: 16.0
-        shadow_alpha: 0.50
-    })
+    let pop_st = menu_style(mut v)
     let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
     let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     let pop_h = if status == "completed" { 87.0 } else { 119.0 }
     let top = if details { 44.0 } else { 52.0 }
-    v.row("dl_menu_pos", ui.Box {
+    let motion = v.style(panel_motion())
+    v.row("dl_menu_pos", ui.Box { style: motion,
         w: if details { .Fixed { pt: 200.0 } } else { .Fill }
         h: .Fixed { pt: top + pop_h }
         justify: if details { .Start } else { .End }
@@ -229,7 +218,7 @@ priv fn saved_episodes(mut a: App, show_list: bool) {
     }
 }
 
-priv fn draw_download_row(a: App, mut v: ui.View<Msg>, idx: u64, entry: str) {
+priv fn draw_download_row(a: App, mut v: ui.View<Msg>, idx: u64, entry: str) needs { LabelMetrics } {
     let did = wire.text(entry, "id")
     let item = wire.field(entry, "item")
     let iid = wire.text(entry, "itemId")
@@ -286,7 +275,7 @@ priv fn draw_download_row(a: App, mut v: ui.View<Msg>, idx: u64, entry: str) {
 
     v.stack("dl_row_$idx", ui.Box { w: .Fill, h: .Fixed { pt: ah + 20.0 }, pad: ui.Insets.xy(13.0, 10.0) }, |mut v| {
         v.row("main", ui.Box { w: .Fill, h: .Fixed { pt: ah }, align: .Center, gap: 14.0 }, |mut v| {
-            artwork_box_kind(mut v, "art", aw, ah, img, title, item_kind_icon(kind), true)
+            draw_artwork(a, mut v, "art", aw, ah, img, title, item_kind_icon(kind), .Thumbnail)
             v.col("info", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
                 v.row("t_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
                     if is_ep && !code.is_empty() { v.text("code", code, code_st) }
@@ -310,7 +299,7 @@ priv fn draw_download_row(a: App, mut v: ui.View<Msg>, idx: u64, entry: str) {
     })
 }
 
-pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
+pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     if !a.desktop {
         v.col("dl_web", ui.Box { gap: 18.0 }, |mut v| {
             page_header(mut v, "hdr", "Downloads", "")
@@ -342,8 +331,9 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
     }
 
     v.col("downloads", ui.Box { w: .Fill, gap: 22.0 }, |mut v| {
-        v.stack("top_anchor", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 } }, |mut v| {
-            v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, align: .End, gap: 10.0 }, |mut v| {
+        let header = line_height(22.0) + 4.0 + line_height(13.0)
+        v.stack("top_anchor", ui.Box { w: .Fill, h: .Fixed { pt: header } }, |mut v| {
+            v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: header }, align: .End, gap: 10.0 }, |mut v| {
                 page_header(mut v, "hdr", "Downloads", hdr_sub)
                 v.space()
                 if !entries.is_empty() {
@@ -351,27 +341,17 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
                 }
             })
             if a.menu == "dl-tidy" {
-                let pop_st = v.style(ui.Style {
-                    overlay: true
-                    blocks_input: true
-                    bg: .Some(col_raised())
-                    border_w: 1.0
-                    border: .Some(col_border_strong())
-                    radius: 10.0
-                    pad: ui.Insets.all(5.0)
-                    shadow_blur: 40.0
-                    shadow_dy: 16.0
-                    shadow_alpha: 0.50
-                })
+                let pop_st = menu_style(mut v)
                 let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(col_active_raised()), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
                 let dis_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), opacity: 0.45 })
                 let danger_t = v.style(ui.Style { color: .Some(col_danger_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-                v.row("tidy_pos", ui.Box {
+                let motion = v.style(panel_motion())
+                v.row("tidy_pos", ui.Box { style: motion,
                     w: .Fill
-                    h: .Fixed { pt: 58.0 + 76.0 }
+                    h: .Fixed { pt: header + 6.0 + 76.0 }
                     justify: .End
                     align: .Start
-                    pad: ui.Insets { top: 58.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
+                    pad: ui.Insets { top: header + 6.0, left: 0.0, right: 0.0, bottom: 0.0, specified: true }
                 }, |mut v| {
                     v.col("tidy_menu", ui.Box { style: pop_st, w: .Fixed { pt: 200.0 } }, |mut v| {
                         v.row("rw", ui.Box { style: if watched_n == 0 { dis_st } else { row_st }, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center }, |mut v| {
@@ -396,11 +376,14 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
             let failure = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_danger_text()) })
             v.text_box("download_error", error, .Fill, .Hug, failure)
         }
-        draw_storage_meter(mut v, dl_bytes, cache_bytes, free_bytes, total_bytes, min_free_bytes)
+        draw_storage_meter(a, mut v, dl_bytes, cache_bytes, free_bytes, total_bytes, min_free_bytes)
 
         if entries.is_empty() {
-            empty_state_icon(a, mut v, "empty", "downloads", "Nothing downloaded yet",
-                "Download a movie or an episode from its page. Downloads play even without a connection to the server.", "", false, Msg.Noop)
+            let gap = if total_bytes > 0 { 6.0 } else { 0.0 }
+            v.col("empty_wrap", ui.Box { w: .Fill, pad: ui.Insets { top: gap, specified: true } }, |mut v| {
+                empty_state_icon(a, mut v, "empty", "downloads", "Nothing downloaded yet",
+                    "Download a movie or an episode from its page. Downloads play even without a connection to the server.", "", false, Msg.Noop)
+            })
             return
         }
 
@@ -429,7 +412,7 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
         let h2_st = st_heading(mut v, 15.0)
 
         if !movies.is_empty() {
-            v.col("movies_grp", ui.Box { gap: 10.0, pad: ui.Insets { top: 5.0, specified: true } }, |mut v| {
+            v.col("movies_grp", ui.Box { gap: 10.0, pad: ui.Insets { top: 6.0, specified: true } }, |mut v| {
                 v.text("h", "Movies", h2_st)
                 v.col("list", ui.Box { style: panel_st, w: .Fill }, |mut v| {
                     for i in 0..movies.len() {
@@ -453,7 +436,7 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) {
             }
             sort_download_entries(mut grp)
             if !grp.is_empty() {
-                v.col("show_grp_$si", ui.Box { gap: 10.0, pad: ui.Insets { top: 5.0, specified: true } }, |mut v| {
+                v.col("show_grp_$si", ui.Box { gap: 10.0, pad: ui.Insets { top: 6.0, specified: true } }, |mut v| {
                     v.text("h", sname, h2_st)
                     v.col("list", ui.Box { style: panel_st, w: .Fill }, |mut v| {
                         for i in 0..grp.len() {
@@ -514,9 +497,9 @@ pub fn draw_download_settings(a: App, mut v: ui.View<Msg>) {
         v.row("storage_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
             v.col("c_box", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
                 v.text_box("cl", "Streaming cache", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
-                lumen_select_opts(mut v, "c_sel", "Streaming cache", cache_labels, cache_ix, a.choice_open == "dl_cache", sel_opts,
+                lumen_select_opts(a, mut v, "c_sel", "Streaming cache", cache_labels, cache_ix, sel_opts,
                     "dl_cache",
-                    |ix| Msg.SelectChoice { name: "dl_cache", value: cache_opts[ix].clone() })
+                    |ix| cache_opts[ix].clone())
                 if cache_bytes > 0 {
                     btn_sm(mut v, "clear", "Clear ${format_bytes(cache_bytes)}", .Ghost, false, Msg.Action { name: "dl-clear-cache", id: "" })
                 }
@@ -525,7 +508,7 @@ pub fn draw_download_settings(a: App, mut v: ui.View<Msg>) {
                 v.text_box("fl", "Free space limit", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
                 v.row("f_row", ui.Box { gap: 12.0, align: .Center }, |mut v| {
                     let slider_val = if d.free_percent > 5 { (d.free_percent - 5).to_f32() } else { 0.0 }
-                    lumen_slider_styled(mut v, "free_slider", "Free space limit", slider_val, 70.0, 0.0, 0.0, 257.0, 8.0, 15.0, col_accent(), d.saving,
+                    lumen_slider_styled(mut v, "free_slider", "Free space limit", slider_val, 70.0, a.desktop, 257.0, 8.0, 15.0, col_accent(), d.saving,
                         |val| Msg.FieldChanged { name: "dl_free", value: "${val.round().to_i64() + 5}" })
                     v.stack("num_w", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 38.0 } }, |mut v| {
                         text_input_opts(mut v, "fnum", "Free space limit percent", d.free_text, "dl_free_text", TextInputOpts {
@@ -551,15 +534,15 @@ pub fn draw_download_settings(a: App, mut v: ui.View<Msg>) {
         v.row("clean_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
             v.col("w_clean", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
                 v.text_box("wl", "Delete watched downloads", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
-                lumen_select_opts(mut v, "w_sel", "Delete watched downloads", watched_labels, watched_ix, a.choice_open == "dl_watched", sel_opts,
+                lumen_select_opts(a, mut v, "w_sel", "Delete watched downloads", watched_labels, watched_ix, sel_opts,
                     "dl_watched",
-                    |ix| Msg.SelectChoice { name: "dl_watched", value: watched_opts[ix].clone() })
+                    |ix| watched_opts[ix].clone())
             })
             v.col("u_clean", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
                 v.text_box("ul", "Remove downloads not opened in", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
-                lumen_select_opts(mut v, "u_sel", "Remove downloads not opened in", unopened_labels, unopened_ix, a.choice_open == "dl_unopened", sel_opts,
+                lumen_select_opts(a, mut v, "u_sel", "Remove downloads not opened in", unopened_labels, unopened_ix, sel_opts,
                     "dl_unopened",
-                    |ix| Msg.SelectChoice { name: "dl_unopened", value: unopened_opts[ix].clone() })
+                    |ix| unopened_opts[ix].clone())
             })
         })
     })

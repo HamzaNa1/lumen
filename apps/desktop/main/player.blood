@@ -204,8 +204,10 @@ pub fn NativePlayer.start(
 }
 
 pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
+    let buffered: Vec<wire.BufferedRange> = []
+    if pl.buffered_end > pl.position { buffered.push(wire.BufferedRange { start: pl.position, end: pl.buffered_end }) }
     """
-    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedEnd":${pl.buffered_end},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"media":${pl.source_media},"videoHeight":${pl.frame.height},"defaultQuality":${wire.quote(pl.default_quality)},"activeQuality":${wire.quote(pl.active_quality)},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
+    {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},"bufferedRanges":${std.json.encode(buffered)},"paused":${pl.paused},"buffering":${pl.buffering},"seeking":${pl.seeking},"trackWarning":${wire.quote(pl.warning)},"ended":${pl.ended},"volume":${pl.volume},"muted":${pl.muted},"streams":${pl.streams_json},"chapters":${pl.chapters_json},"adaptive":${pl.adaptive},"media":${pl.source_media},"videoHeight":${pl.frame.height},"defaultQuality":${wire.quote(pl.default_quality)},"activeQuality":${wire.quote(pl.active_quality)},"selectedAudioStreamId":${wire.quote(pl.audio_id)},"selectedSubtitleStreamId":${wire.quote(pl.subtitle_id)},"audioOutput":${wire.quote(pl.audio_output)},"quality":${wire.quote(pl.quality)},"converted":${pl.converted}}
     """
 }
 

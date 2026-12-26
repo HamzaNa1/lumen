@@ -28,11 +28,6 @@ priv fn parse_options(args: Vec<str>) -> Options {
     o
 }
 
-priv fn on_msg(mut a: app.App, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
-    app.update(mut a, move msg, mut cmds)
-    move cmds
-}
-
 priv struct Runtime {
     profile: Profile
     conn: ActiveConnection = ActiveConnection {}
@@ -173,12 +168,15 @@ priv fn local_result(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.A
     deliver(mut scene, mut a, app.HostEvent { kind: "local", id, status: r.status, body: r.body })
 }
 
-priv fn window_command(mut win: ui.Window, cmd: app.HostCmd) needs { ui.WindowHost } {
+priv fn window_command(mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, cmd: app.HostCmd) needs { ui.WindowHost } {
     if !win.is_open() { return }
     match cmd.kind {
         "image.release" => win.release_image(ui.ImageId { raw: cmd.id }),
         "title" => { let _ = win.set_title(cmd.body) }
-        "clipboard.copy" => { let _ = win.clipboard_write(cmd.body) }
+        "clipboard.copy" => {
+            let copied = win.clipboard_write(cmd.body)
+            deliver(mut scene, mut a, app.HostEvent { kind: "clipboard.result", id: cmd.id, flag: copied })
+        }
         "fullscreen" => { let _ = ui.WindowHost.toggle_fullscreen(win.host_handle()) }
         _ => {}
     }
@@ -240,7 +238,7 @@ priv fn pump_commands_async(
                         pin: pin_for(rt.conn.certificate)
                     })
                 }
-                "image.release" | "title" | "fullscreen" | "clipboard.copy" => window_command(mut win, cmd),
+                "image.release" | "title" | "fullscreen" | "clipboard.copy" => window_command(mut win, mut scene, mut a, cmd),
                 "image.load" => {
                     if win.is_open() && !rt.conn.origin.is_empty() {
                         let _ = req_ch.try_send(.Image {
@@ -455,9 +453,7 @@ priv fn pump_timers_async(
 }
 
 priv fn deliver(mut scene: ui.Scene<app.Msg>, mut a: app.App, move ev: app.HostEvent) {
-    let cmds = ui.Cmds.new<app.Msg>()
-    app.update(mut a, .Host(ev), mut cmds)
-    scene.invalidate()
+    app.deliver_event(mut scene, mut a, move ev)
 }
 
 priv fn pump_commands(
@@ -485,7 +481,7 @@ priv fn pump_commands(
                 let r = api_fetch(rt.conn.origin.clone(), cmd.method, cmd.path, cmd.body, rt.conn.token.clone(), rt.conn.certificate.clone(), 15000u64)
                 deliver(mut scene, mut a, app.HostEvent { kind: "http", id: cmd.id, status: r.status, body: r.body })
             }
-            "image.release" | "title" | "fullscreen" | "clipboard.copy" => window_command(mut win, cmd),
+            "image.release" | "title" | "fullscreen" | "clipboard.copy" => window_command(mut win, mut scene, mut a, cmd),
             "image.load" => {
                 if win.is_open() {
                     let conn = rt.conn
@@ -700,23 +696,8 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
     0u8
 }
 
-priv fn draw_focus_ring(scene: ui.Scene<app.Msg>, mut fb: ui.engine.FrameBuffers) {
-    let id = scene.focused()
-    if id.is_none() { return }
-    let field = scene.slab.v.fields.view_of().any(|f| f.id.bits == id.bits)
-    if !field && !scene.focus_visible() { return }
-    if scene.rect_of(id) is .Some(rect) {
-        let bounds = scene.vp()
-        let clip = ui.Rect { x: 0.0, y: 0.0, w: bounds.w, h: bounds.h }
-        let halo = if field { 3.0 } else { 4.0 }
-        let color = if field { app.col_accent_soft() } else { app.col_accent_ring() }
-        fb.quads.push(ui.engine.quad(rect.inset(-halo), clip, ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY,
-            8.0 + halo, if field { 3.0 } else { 2.0 }, ui.Color.clear(), color, 0.0, 0.0, 0.0, 1.0))
-    }
-}
-
 priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, faults: std.sync.Channel<u64>) -> u8 needs {
-    net.Http, db.Native, WinWake, ui.WindowHost, ui.desktop.Host,
+    net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host,
     std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
     let opts = parse_options(std.os.args())
@@ -776,13 +757,14 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText {}
 
+    let feedback = InputFeedback { subpixels: load_fonts(mut win, mut a) }
     if opts.headless {
         for _ in 0..opts.render_frames {
             pump_timers(mut rt, mut scene, mut a)
             pump_commands(mut rt, mut win, mut scene, mut a)
             let kind = scene.step_host_with(a, mut win, app.draw)
             if !(kind is ui.engine.FrameKind.Idle) {
-                a.images.crop(mut win.core.fb.images)
+                feedback.prepare(a, mut scene, mut win)
                 let _ = win.present_offscreen(mut scene, kind, scene.wants_frame())
             }
         }
@@ -805,10 +787,10 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
         let last_my: i32 = -1
         while open {
             for i in 0..16u64 { ev[i].kind = 0u32 }
-            let wait_ms = if has_more_bg { 0u64 } else if a.playing() { 8u64 } else { 16u64 }
+            let wait_ms = if has_more_bg || scene.wants_frame_now() { 0u64 } else if a.playing() { 8u64 } else { 16u64 }
             open = {
                 let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
-                win.poll_inputs_with(wait_ms, mut into, mut scene, mut a, text, app.draw, on_msg)
+                win.poll_inputs_with(wait_ms, mut into, mut scene, mut a, text, app.draw, app.on_msg)
             }
             if open {
                 let viewport = scene.vp()
@@ -844,11 +826,12 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
                 pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames)
                 pump_sound(mut rt.player,mut rt.audio,sounds,faults)
                 if a.scrollbar.target is .Some(_) { let _ = app.sync_scrollbar(mut a, mut scene) }
+                feedback.tick(mut a, mut scene, std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64))
                 let kind = scene.step_host_with(a, mut win, app.draw)
                 if !(kind is ui.engine.FrameKind.Idle) {
-                    if app.sync_scrollbar(mut a, mut scene) { kind = scene.step_host_with(a, mut win, app.draw) }
-                    a.images.crop(mut win.core.fb.images)
-                    draw_focus_ring(scene, mut win.core.fb)
+                    let focused = app.restore_select_focus(mut a, mut scene)
+                    if app.sync_scrollbar(mut a, mut scene) || focused { kind = scene.step_host_with(a, mut win, app.draw) }
+                    feedback.prepare(a, mut scene, mut win)
                     let _ = win.present(mut scene, kind, scene.wants_frame())
                 }
                 let focus_form = a.dialog.is_empty() && (a.phase == "address" || a.phase == "login" ||
@@ -865,7 +848,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
                     let id = fields[ix].id
                     if auto_focus != id.bits {
                         auto_focus = id.bits
-                        scene.input_with(mut a, .Focus { id }, app.draw, on_msg)
+                        scene.input_with(mut a, .Focus { id }, app.draw, app.on_msg)
                     }
                 } else { auto_focus = 0u64 }
             }
@@ -887,7 +870,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
+        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
             let commands = std.sync.Channel.new<DecodeRequest>(1)
             let frames = std.sync.Channel.new<Decoded>(2)
             let path = pulse_path()

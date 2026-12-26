@@ -37,13 +37,13 @@ priv fn draw_server_chip(mut v: ui.View<Msg>, key: str, name: str, sub: str, con
     })
     let b_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(col_text()) })
     let m_st = st_faint_reg(mut v)
-    v.row(key, ui.Box { style: chip_st, min_h: if connecting { 58.0 } else { 56.0 }, align: .Center, gap: 12.0 }, |mut v| {
+    v.row(key, ui.Box { style: chip_st, min_h: if connecting { 58.0 } else { 0.0 }, align: .Center, gap: 12.0 }, |mut v| {
         v.row("ic_bg", ui.Box { style: badge_st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
             draw_icon(mut v, "srv_ic", "server", 15.0, if connecting { col_accent() } else { col_muted() })
         })
-        v.col("txt", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
-            v.text_box("name", name, .Fill, .Fixed { pt: 19.575 }, b_st)
-            if !sub.is_empty() { v.text_box("sub", sub, .Fill, .Fixed { pt: 17.4 }, m_st) }
+        v.col("txt", ui.Box { w: .Fill, gap: 1.0 }, |mut v| {
+            v.text_box("name", name, .Fill, .Fixed { pt: line_height(13.5) }, b_st)
+            if !sub.is_empty() { v.text_box("sub", sub, .Fill, .Fixed { pt: line_height(12.0) }, m_st) }
         })
         if connecting {
             ui.kit.spinner(mut v, "sp", 16.0, col_accent())
@@ -53,7 +53,7 @@ priv fn draw_server_chip(mut v: ui.View<Msg>, key: str, name: str, sub: str, con
     })
 }
 
-pub fn draw_connect(a: App, mut v: ui.View<Msg>) {
+pub fn draw_connect(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let root_st = v.style(ui.Style { bg: .Some(col_bg()) })
     let vp_w = v.width()
     let col_w: f32 = if vp_w > 448.0 { 400.0 } else if vp_w > 48.0 { vp_w - 48.0 } else { 300.0 }
@@ -247,7 +247,7 @@ priv fn draw_address_form(a: App, mut v: ui.View<Msg>) {
     let f_st = st_faint_reg(mut v)
     let lan_h_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(col_faint()) })
     v.col("head", ui.Box { gap: 5.0, pad: ui.Insets { bottom: 2.0, specified: true } }, |mut v| {
-        v.text_box("h", "Connect to a server", .Fill, .Fixed { pt: 27.55 }, h_st)
+        v.text_box("h", "Connect to a server", .Fill, .Fixed { pt: line_height(19.0) }, h_st)
         v.text_box("d", "Enter the address of a Lumen server on your network.", .Fill, .Fixed { pt: 20.25 }, m_st)
     })
     let busy = a.waiting("account", "discover")
@@ -310,7 +310,7 @@ priv fn draw_login_form(a: App, mut v: ui.View<Msg>) {
     let h_st = st_heading(mut v, 19.0)
     let m_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_REGULAR), color: .Some(col_muted()) })
     v.col("head", ui.Box { gap: 5.0, pad: ui.Insets { bottom: 2.0, specified: true } }, |mut v| {
-        v.text_box("h", if setup { "Create the admin account" } else { "Sign in" }, .Fill, .Fixed { pt: 27.55 }, h_st)
+        v.text_box("h", if setup { "Create the admin account" } else { "Sign in" }, .Fill, .Fixed { pt: line_height(19.0) }, h_st)
         v.text_box("d", if setup {
             "This server is new. The first account manages its users and libraries."
         } else {
@@ -342,14 +342,8 @@ pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
     let cid = if a.dialog == "routes" { a.dialog_id.clone() } else { a.session.clone() }
     let item = saved_account(a, cid)
     let m_st = st_muted(mut v)
-    let b_st = st_bold(mut v)
-    let card_st = v.style(ui.Style {
-        bg: .Some(col_panel())
-        border_w: 1.0
-        border: .Some(col_border())
-        radius: 12.0
-        clip_children: true
-    })
+    let b_st = st_body(mut v, 13.5)
+    let card_st = inset_panel(mut v)
     let routes = wire.elements(wire.field(item, "routes"))
     let needs = wire.elements(wire.field(item, "routesNeedingSignIn"))
     let active_orig = wire.text(item, "origin")
@@ -376,7 +370,7 @@ pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
                 let scope = scope_label(wire.text(r, "scope"))
                 let src = if wire.text(r, "source") == "manual" { "Added manually" } else { "Auto-detected" }
                 let active = origin == active_orig
-                v.row_ix(i, ui.Box { min_h: 52.0, pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 8.0 }, |mut v| {
+                v.row_ix(i, ui.Box { min_h: 52.0, pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 10.0 }, |mut v| {
                     v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                         v.text("orig", origin, b_st)
                         v.text("src", src, m_st)
@@ -393,7 +387,7 @@ pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
                 let r = needs[i]
                 let origin = wire.text(r, "origin")
                 let scope = scope_label(wire.text(r, "scope"))
-                v.row_at("need", i, ui.Box { min_h: 52.0, pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 8.0 }, |mut v| {
+                v.row_at("need", i, ui.Box { min_h: 52.0, pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 10.0 }, |mut v| {
                     v.col("info", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
                         v.text("orig", origin, b_st)
                         v.text("src", "Sign in at this address to use it.", m_st)
@@ -408,7 +402,7 @@ pub fn draw_route_settings(a: App, mut v: ui.View<Msg>) {
                 v.row("add_row", ui.Box { gap: 10.0, align: .End }, |mut v| {
                     v.col("in", ui.Box { w: .Fill }, |mut v| {
                         text_input_opts(mut v, "route_in", "Route address", a.field("route"), "route",
-                            TextInputOpts { placeholder: "https://media.example", submit_form: "route", height: if in_settings { 38.0 } else { 34.0 }, disabled: busy })
+                            TextInputOpts { placeholder: "https://media.example", submit_form: "route", settings_style: in_settings, height: 34.0, disabled: busy })
                     })
                     let label = if a.waiting("routes", "add") { "Adding…" } else { "Add route" }
                     draw_lumen_btn(mut v, "add", label, "primary", if in_settings { "field" } else { "md" },

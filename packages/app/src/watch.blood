@@ -133,7 +133,7 @@ pub fn watch_trigger_height(a: App) -> f32 {
     if in_watch_group(a) { 48.25 } else { 30.0 }
 }
 
-pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) {
+pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     if a.menu != "groups" { return }
     let panel_st = v.style(ui.Style {
         overlay: true
@@ -145,7 +145,7 @@ pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) {
         clip_children: true
         shadow_blur: 40.0
         shadow_dy: 16.0
-        shadow_alpha: 0.55
+        shadow_alpha: 0.50
     })
     let b_st = st_bold(mut v)
     let body_st = st_body(mut v)
@@ -241,7 +241,7 @@ pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) {
                             fit_ellipsis(mut v, now_title, 233.0, ui.Font.sized(13.0, ui.FACE_MEDIUM))
                         }
                         v.text_box("t", title, .Fill, .Fixed { pt: 18.85 }, b_st)
-                        wrapped_text(mut v, "s", status_line, ui.Font.sized(12.0, ui.FACE_REGULAR), 233.0, 17.4, f_st, a.desktop)
+                        wrapped_text(a, mut v, "s", status_line, ui.Font.sized(12.0, ui.FACE_REGULAR), 233.0, 17.4, f_st)
                     })
                 })
 
@@ -307,7 +307,7 @@ pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) {
             if groups.is_empty() {
                 v.col("empty_w", ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 18.0, bottom: 26.0, specified: true }, align: .Center, gap: 2.0 }, |mut v| {
                     v.text_box("eh", "No groups yet", .Hug, .Fixed { pt: 18.85 }, st_semibold(mut v))
-                    wrapped_text(mut v, "ed", "Start one and anyone on this server can join.", ui.Font.sized(13.0, ui.FACE_REGULAR), 270.0, 18.85, c_m_st, a.desktop)
+                    wrapped_text(a, mut v, "ed", "Start one and anyone on this server can join.", ui.Font.sized(13.0, ui.FACE_REGULAR), 270.0, 18.85, c_m_st)
                 })
             } else {
                 v.scroll("g_list", ui.Box { max_h: 320.0, pad: ui.Insets { left: 5.0, right: 5.0, top: 0.0, bottom: 5.0, specified: true } }, |mut v| {

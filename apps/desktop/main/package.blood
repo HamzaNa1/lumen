@@ -18,7 +18,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "blood_ui_post_event","socket","connect","close","poll","send","recv",
+            "dlsym","@indirect","blood_ui_post_event","socket","connect","close","poll","send","recv",
             "memcpy","calloc","free","waveOut*","CreateEventW","CloseHandle","WaitForSingleObject",
             "lumen_player_transfer","lumen_buffer_finished","AudioQueue*","dispatch_semaphore_*","dispatch_time","dispatch_release"
         ]

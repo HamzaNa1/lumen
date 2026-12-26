@@ -98,6 +98,7 @@ pub fn prepare_browse(mut a: App) {
         restore_browse_filters(mut a)
         let path = browse_query_path(a)
         let key = "list:$path"
+        if a.listing_key != key { a.scrollbar.target = .Some(0.0) }
         a.listing_key = key.clone()
         a.load_get(key, path)
     }
@@ -146,16 +147,16 @@ priv fn has_non_default_browse(a: App) -> bool {
 
 priv fn availability_filter(mut v: ui.View<Msg>, a: App, labels: [str], options: [str], index: Option<u64>) {
     v.col("avail_c", ui.Box { w: .Fixed { pt: 146.0 } }, |mut v| {
-        lumen_select(mut v, "avail", "Availability", labels, index, a.choice_open == "browse_avail",
+        lumen_select(a, mut v, "avail", "Availability", labels, index,
             "browse_avail",
-            |ix| Msg.SelectChoice { name: "browse_avail", value: options[ix].clone() })
+            |ix| options[ix].clone())
     })
 }
 
 priv fn watch_filters(mut v: ui.View<Msg>, a: App, music: bool, unwatched: bool, compact: bool) {
     if !music {
         v.row("uw_pad", ui.Box { w: .Hug, pad: ui.Insets.xy(if compact { 0.0 } else { 8.0 }, 0.0) }, |mut v| {
-            lumen_checkbox(mut v, "unwatched", "Unwatched", unwatched, Msg.ToggleField("browse_unwatched"))
+            lumen_checkbox_opt(mut v, "unwatched", "Unwatched", unwatched, false, Msg.ToggleField("browse_unwatched"), true)
         })
     }
     let reset = Msg.Action { name: "reset-browse", id: "" }
@@ -163,7 +164,7 @@ priv fn watch_filters(mut v: ui.View<Msg>, a: App, music: bool, unwatched: bool,
     else { btn_ghost_icon(mut v, "reset", "rotate-ccw", "Reset", !has_non_default_browse(a), reset) }
 }
 
-pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
+pub fn draw_browse(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let is_search = a.path == "/search"
     let libs_list = wire.elements(a.data("libraries"))
     let lib = if is_search { "" } else { find_by_id(a.data("libraries"), a.library) }
@@ -205,32 +206,33 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
                 gap: 18.0
                 pad: if summary { ui.Insets { top: 6.0 } } else { ui.Insets { bottom: 4.0 } }
             })
-            let bar_st = v.style(ui.Style {
-                bg: .Some(col_control())
-                hover_border: .Some(col_border_control_hover())
-                pressed_border: .Some(col_accent_ring())
-                border_w: 1.0
-                border: .Some(col_border_control())
-                radius: 10.0
-                pad: ui.Insets { left: 14.0, right: 8.0, top: 0.0, bottom: 0.0, specified: true }
-            })
+            let query = a.field("search")
+            let pad = 11.0 + (if query.is_empty() { 0.0 } else { 38.0 }) + (if list_busy { 26.0 } else { 0.0 })
             let input_st = v.style(ui.Style {
-                bg: .Some(ui.Color.clear())
-                color: .Some(col_text())
+                bg: .Some(ui.Color.srgb(22u8, 22u8, 24u8, 1.0))
+                border_w: 1.0
+                border: .Some(ui.Color.srgb(45u8, 45u8, 47u8, 1.0))
+                radius: 10.0
+                pad: ui.Insets { left: 45.0, right: pad, top: 12.0, bottom: 12.0, specified: true }
+                color: .Some(if query.is_empty() { col_placeholder_text() } else { col_text() })
+                caret_ink: .Some(col_text())
                 font: ui.Font.sized(15.0, ui.FACE_REGULAR)
             })
-            v.row("search_bar", ui.Box { style: bar_st, w: .Fill, max_w: 680.0, h: .Fixed { pt: 44.0 }, align: .Center, gap: 10.0 }, |mut v| {
-                draw_icon(mut v, "ic", "search", 18.0, col_faint())
-                v.field("search_in", "Search your libraries", a.field("search"), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: input_st }, |move next| {
+            v.stack("search_bar", ui.Box { w: .Fill, max_w: 680.0, h: .Fixed { pt: 44.0 } }, |mut v| {
+                let prompt = if a.desktop { "Search movies, shows, and episodes" } else { "Search your libraries" }
+                v.field("search_in", prompt, query, ui.FieldSpec { h: .Fill, style: input_st }, |move next| {
                     Msg.FieldChanged { name: "search", value: next }
                 })
                 v.on_key(.Enter, ui.Mods {}, Msg.SubmitForm("search"))
-                if list_busy {
-                    ui.kit.spinner(mut v, "sp", 16.0, col_faint())
-                }
-                if !a.field("search").is_empty() {
-                    btn_icon(mut v, "clr", "x", 28.0, false, Msg.Action { name: "clear-search", id: "" })
-                }
+                let inset = ui.Insets { left: 15.0, right: 9.0, specified: true }
+                v.row("icons", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: inset, gap: 10.0 }, |mut v| {
+                    draw_icon(mut v, "ic", "search", 18.0, col_faint())
+                    v.space()
+                    if list_busy { ui.kit.spinner(mut v, "sp", 16.0, col_faint()) }
+                    if !query.is_empty() {
+                        btn_icon(mut v, "clr", "x", 28.0, false, Msg.Action { name: "clear-search", id: "" })
+                    }
+                })
             })
             if summary {
                 let rs = "${items.len()}${if has_more { "+" } else { "" }} ${if items.len() == 1 && !has_more { "result" } else { "results" }}"
@@ -254,7 +256,7 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
             }
             let raw_genres = wire.elements(wire.field(payload, "genres"))
             let genre_opts: Vec<str> = ["all"]
-            let genre_labels: Vec<str> = [if raw_genres.is_empty() && a.field("browse_genre") == "all" { "Select an option" } else { "All genres" }]
+            let genre_labels: Vec<str> = ["All genres"]
             for g in raw_genres {
                 let clean = (g.strip_prefix("\"") ?? g.clone()).strip_suffix("\"") ?? g.clone()
                 if !clean.is_empty() { genre_opts.push(clean.clone()); genre_labels.push(clean) }
@@ -286,12 +288,12 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
                 v.row("filters", ui.Box { gap: 8.0, align: .Center }, |mut v| {
                     v.row("sort_grp", ui.Box { w: .Hug, gap: 0.0, align: .Center }, |mut v| {
                         v.col("sort_c", ui.Box { w: .Fixed { pt: sort_w } }, |mut v| {
-                            lumen_select_opts(mut v, "sort", "Sort by", sort_labels.view_of(), sort_ix, a.choice_open == "browse_sort",
+                            lumen_select_opts(a, mut v, "sort", "Sort by", sort_labels.view_of(), sort_ix,
                                 SelectOpts { radii: .Some(sort_radii) },
                                 "browse_sort",
-                                |ix| Msg.SelectChoice { name: "browse_sort", value: sort_opts[ix].clone() })
+                                |ix| sort_opts[ix].clone())
                         })
-                        v.row("dir", ui.Box { style: dir_st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
+                        v.row("dir", ui.Box { style: dir_st, w: .Fixed { pt: 35.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
                             v.on_click(Msg.SelectChoice { name: "browse_dir", value: if dir == "desc" { "asc" } else { "desc" } })
                             v.describe(0u8, "browse_dir")
                             draw_icon(mut v, "ic", if dir == "desc" { "arrow-down" } else { "arrow-up" }, 16.0, col_text())
@@ -300,10 +302,10 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
 
                     if !is_music {
                         v.col("genre_c", ui.Box { w: .Fixed { pt: 146.0 } }, |mut v| {
-                            lumen_select_opts(mut v, "genre", "Genre", genre_labels.view_of(), genre_ix, a.choice_open == "browse_genre",
-                                SelectOpts { disabled: genre_opts.len() <= 1 },
+                            lumen_select_opts(a, mut v, "genre", "Genre", genre_labels.view_of(), genre_ix,
+                                SelectOpts { disabled: genre_opts.len() <= 1, placeholder: "Select an option" },
                                 "browse_genre",
-                                |ix| Msg.SelectChoice { name: "browse_genre", value: genre_opts[ix].clone() })
+                                |ix| genre_opts[ix].clone())
                         })
                     }
 
@@ -364,7 +366,7 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
         if items.is_empty() {
             if list_busy || (!is_search && a.data("libraries").is_empty() && a.waiting("load", "libraries")) {
                 let sk_n = if is_search { 6u64 } else { 12u64 }
-                poster_grid_skeleton(mut v, "browse_skel", sk_n, cols, card_w, false)
+                poster_grid_skeleton(a, mut v, "browse_skel", sk_n, cols, card_w, false)
             } else if is_search {
                 let q_trim = a.search.trim()
                 empty_state_icon(a, mut v, "none", "search", "No results for “$q_trim”", "Check the spelling or try a shorter search.", "", false, Msg.Noop)
@@ -391,7 +393,7 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) {
                         if ix < items.len() {
                             let it = items[ix]
                             let bsub = browse_item_subtitle(it, is_search, sort_by)
-                            draw_media_card(a, mut v, "item_$ix", it, card_w, false, false, bsub, "")
+                            draw_media_card(a, mut v, "item_$ix", it, grid_width(card_w, c), false, false, bsub, "")
                         }
                     }
                 })
