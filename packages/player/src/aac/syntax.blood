@@ -1,0 +1,184 @@
+namespace player
+
+priv const AAC_RATES: [u64;13] = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+priv const LONG_TNS: [u64;13] = [31,31,34,40,42,51,46,46,42,42,42,39,39]
+priv const SHORT_TNS: [u64;13] = [9,9,10,14,14,14,14,14,14,14,14,14,14]
+
+@derive(Copy)
+priv struct Ics {
+    sequence: i64
+    shape: u64
+    max: u64
+    bands: u64
+    limit: u64
+    offset: u64
+    groups: u64 = 1
+    lengths: [u64;8] = [1u64;8]
+}
+
+@inline
+priv fn band(s: Ics, k: u64) -> u64 {
+    if s.sequence == 2 { SHORT_BANDS[s.offset+k].to_u64() } else { LONG_BANDS[s.offset+k].to_u64() }
+}
+
+priv fn ics_info(mut b: Bits, rate: u64) -> Ics fails { Error } {
+    if flag(mut b)? { fail .Malformed }
+    let sequence = bits(mut b,2)?
+    let shape = bit(mut b)?.to_u64()
+    let short = sequence == 2
+    let max = bits(mut b,if short { 4 } else { 6 })?.to_u64()
+    let bands = if short { SHORT_BANDS_COUNT[rate] } else { LONG_BANDS_COUNT[rate] }
+    if max > bands { fail .Malformed }
+    let s = Ics {
+        sequence, shape, max, bands,
+        limit: std.num.min(max,if short { SHORT_TNS[rate] } else { LONG_TNS[rate] }),
+        offset: if short { SHORT_BANDS_START[rate] } else { LONG_BANDS_START[rate] }
+    }
+    if short {
+        for _ in 0u64..7 {
+            if flag(mut b)? { s.lengths[s.groups-1] += 1 } else { s.groups += 1 }
+        }
+    } else if flag(mut b)? { fail .Unsupported }
+    s
+}
+
+priv struct AacChannel {
+    info: Ics
+    books: [u8;128] = [0u8;128]
+    gains: [f64;128] = [0.0;128]
+    pulses: [u64;4] = [0u64;4]
+    amplitudes: [i64;4] = [0i64;4]
+    filters: Vec<Tns> = []
+    coeff: Vec<f64> = Vec.filled(1024,0.0)
+}
+
+priv fn sections(mut b: Bits, mut ch: AacChannel) fails { Error } {
+    let s = ch.info
+    let width = if s.sequence == 2 { 3i64 } else { 5i64 }
+    let escape = (1i64<<width)-1
+    for g in 0u64..s.groups {
+        let start = 0u64
+        while start < s.max {
+            let code = bits(mut b,4)?
+            if code == 12 { fail .Malformed }
+            let end = start
+            loop {
+                let part = bits(mut b,width)?
+                end += part.to_u64()
+                if end > s.max { fail .Malformed }
+                if part != escape { break }
+            }
+            if end == start { fail .Malformed }
+            for k in start..end { ch.books[g*16+k] = code.to_u8() }
+            start = end
+        }
+    }
+}
+
+@inline
+priv fn aac_symbol(mut b: Bits, book: u8) -> i64 fails { Error } {
+    let at = AAC_BOOKS[book].to_i64()
+    while at >= 0 { at = AAC_TREE[at.to_u64()+bit(mut b)?.to_u64()].to_i64() }
+    -1-at
+}
+
+priv fn scales(mut b: Bits, mut ch: AacChannel, gain: i64) fails { Error } {
+    let intensity = 0i64
+    let noise = gain-90
+    let level = gain
+    let first = true
+    let s = ch.info
+    for g in 0u64..s.groups {
+        for k in 0u64..s.max {
+            let i = g*16+k
+            let book = ch.books[i]
+            if book == 0 { continue }
+            let delta = if book == 13 && first { bits(mut b,9)?-256 } else { aac_symbol(mut b,0)?-60 }
+            let exp = 0i64
+            if book >= 14 {
+                intensity += delta
+                exp = -std.num.clamp(intensity,-155i64,100i64)
+            } else if book == 13 {
+                noise += delta
+                first = false
+                exp = std.num.clamp(noise,-100i64,155i64)
+            } else {
+                level += delta
+                if level < 0 || level > 255 { fail .Malformed }
+                exp = level-100
+            }
+            ch.gains[i] = 2.0f64.pow(exp.to_f64()*0.25)
+        }
+    }
+}
+
+priv fn pulses(mut b: Bits, mut ch: AacChannel) fails { Error } {
+    if ch.info.sequence == 2 { fail .Malformed }
+    let n = bits(mut b,2)?.to_u64()+1
+    let start = bits(mut b,6)?.to_u64()
+    if start >= ch.info.bands { fail .Malformed }
+    let bin = band(ch.info,start)
+    for i in 0u64..n {
+        bin += bits(mut b,5)?.to_u64()
+        if bin >= 1024 { fail .Malformed }
+        ch.pulses[i] = bin
+        ch.amplitudes[i] = bits(mut b,4)?
+    }
+}
+
+priv struct Tns {
+    start: u64
+    end: u64
+    backward: bool
+    order: u64
+    lpc: [f64;13] = [0.0;13]
+}
+
+priv fn tns_data(mut b: Bits, mut ch: AacChannel) fails { Error } {
+    let s = ch.info
+    let short = s.sequence == 2
+    let windows = if short { 8u64 } else { 1u64 }
+    for w in 0u64..windows {
+        let count = bits(mut b,if short { 1 } else { 2 })?.to_u64()
+        if count == 0 { continue }
+        let resolution = 3+bit(mut b)?
+        let bottom = s.bands
+        for _ in 0u64..count {
+            let top = bottom
+            let len = bits(mut b,if short { 4 } else { 6 })?.to_u64()
+            bottom -= std.num.min(len,bottom)
+            let order = bits(mut b,if short { 3 } else { 5 })?.to_u64()
+            if order == 0 { continue }
+            if order > 12 || (short && order > 7) { fail .Malformed }
+            let f = Tns {
+                start: w*128+band(s,std.num.min(bottom,s.limit)),
+                end: w*128+band(s,std.num.min(top,s.limit)),
+                backward: flag(mut b)?, order
+            }
+            let width = resolution-bit(mut b)?
+            for m in 1u64..order+1 {
+                let raw = bits(mut b,width)?
+                let q = if raw >= 1i64<<(width-1) { raw-(1i64<<width) } else { raw }
+                let denom = (1i64<<resolution) + if q < 0 { 1 } else { -1 }
+                let c = (PI*q.to_f64()/denom.to_f64()).sin()
+                let prior = f.lpc
+                for j in 1u64..m { f.lpc[j] += c*prior[m-j] }
+                f.lpc[m] = c
+            }
+            ch.filters.push(move f)
+        }
+    }
+}
+
+priv fn apply_tns(mut ch: AacChannel) {
+    for f in ch.filters {
+        for j in 0u64..f.end-f.start {
+            let index = if f.backward { f.end-1-j } else { f.start+j }
+            let y = ch.coeff[index]
+            for k in 1u64..std.num.min(j,f.order)+1 {
+                y -= f.lpc[k]*ch.coeff[if f.backward { index+k } else { index-k }]
+            }
+            ch.coeff[index] = y
+        }
+    }
+}

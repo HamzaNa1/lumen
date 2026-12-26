@@ -1,0 +1,10 @@
+namespace player
+
+// Normalized interleaved samples. Surround order is L R C [LFE] SL SR [BL BR].
+pub struct Audio {
+    rate: u64
+    channels: u64
+    samples: Vec<f32> = []
+}
+
+pub fn Audio.frames(audio: Audio) -> u64 { audio.samples.len()/audio.channels }
