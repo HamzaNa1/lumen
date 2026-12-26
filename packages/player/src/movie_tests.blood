@@ -114,3 +114,28 @@ test "fixed, Xiph and signed EBML lacing reject invalid boundaries" {
     assert (try element([0xe7u8,0xff],30)) is .Err(.Malformed)
     assert (try element([0x40u8],1)) is .Err(.Truncated)
 }
+
+test "fragmented MP4 respects track defaults, signed offsets, 64-bit time and media bounds" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(88)
+    b.push_str("traf")
+    b.push_u32_be(28)
+    b.push_str("tfhd")
+    for value in [0x20038u32,1,3000,8,0x10000] { b.push_u32_be(value) }
+    b.push_u32_be(20)
+    b.push_str("tfdt")
+    b.push_u32_be(0x01000000)
+    b.push_u64_be(4500000000)
+    b.push_u32_be(32)
+    b.push_str("trun")
+    for value in [0x01000805u32,2,104,0,0,0xfffffa24] { b.push_u32_be(value) }
+    let movie = Movie { size: 632, offset: 512, tracks: [Track { kind: .Video, id: 1, scale: 90000, codec: "avc1" }] }
+    let short = movie.clone()
+    short.size -= 1
+    assert (try mp4_fragment(mut short,b.view_of())) is .Err(.Truncated)
+    mp4_fragment(mut movie,b.view_of())?
+    let samples = movie.tracks[0].samples
+    assert samples.len() == 2 && samples[0].key && !samples[1].key
+    assert samples[0].offset == 616 && samples[1].offset == 624
+    assert samples[0].pts == 50000.0 && (samples[1].pts-50000.0-1.0/60.0).abs() < 0.000001
+}

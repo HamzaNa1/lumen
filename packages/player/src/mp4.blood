@@ -206,6 +206,7 @@ priv fn Track.timeline(mut t: Track, stbl: [u8]) fails { Error } {
             at += n
         }
         if at != t.samples.len() { fail .Malformed }
+        t.ticks = ticks
     }
 }
 
@@ -222,6 +223,8 @@ priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     let (rate,_) = scaled(full(media,"mdhd",20)?)?
     let start = edit_start(child(trak,"edts")?,scale,rate)?
     let track = Track { kind, id: std.bytes.load_u32_be(tk,at).to_u64(), scale: rate, start, codec: "" }
+    if track.id == 0 || !start.is_finite() || start.abs() > 31536000.0 { fail .Malformed }
+    for old in m.tracks { if old.id == track.id { fail .Malformed } }
     let stbl = child(child(media,"minf")?,"stbl")?
     mp4_description(mut track,full(stbl,"stsd",16)?)?
     track.chunks(stbl,m.size,MAX_SAMPLES-m.sample_count)?
@@ -248,10 +251,17 @@ priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
             if entry.kind == tag("trak") { m.mp4_track(moov[at+entry.head..at+entry.size],scale)? }
             at += entry.size
         }
-        if m.sample_count != 0 { return true }
+        let extensions = child(moov,"mvex")?
+        if extensions.is_empty() && m.sample_count != 0 { return true }
+        mp4_defaults(mut m,extensions)?
+    } else if box.kind == tag("moof") {
+        if box.size > MAX_INDEX_BYTES { fail .Limit }
+        if data.len() < box.size { m.needed = box.size; return false }
+        mp4_fragment(mut m,data[box.head..box.size])?
     }
     m.offset += box.size
     m.needed = 8
+    if m.size == m.offset && m.sample_count > 0 { return true }
     if m.size-m.offset < 8 { fail .Malformed }
     false
 }

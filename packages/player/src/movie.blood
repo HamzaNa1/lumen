@@ -33,6 +33,8 @@ pub struct Track {
     priv ordered: u64 = 0
     samples: Vec<Sample> = []
     priv scale: u64 = 0
+    priv ticks: u64 = 0
+    priv defaults: SampleDefaults = SampleDefaults {}
     priv start: f64 = 0.0
     priv order: Vec<u32> = []
 }
