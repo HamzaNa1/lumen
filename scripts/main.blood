@@ -131,6 +131,15 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
             [data-lumen-semantic] .media-player-timeline input[type="range"] { position: relative; width: 100%; height: 100%; padding: 0; }
             [data-lumen-semantic] .media-player-info[data-aligned] { pointer-events: auto; }
             [data-lumen-semantic] .media-player-settings-panel { position: absolute; right: 16px; bottom: 92px; width: 296px; min-height: 180px; pointer-events: auto; }
+            /* Firefox can send a click through the canvas to Picture-in-Picture. Occlude the video behind the aligned menu controls. */
+            @supports (top: anchor(--player-first top)) {
+              .media-player-settings-panel [data-aligned] { anchor-name: --player-last; }
+              .media-player-settings-panel > :nth-child(1 of [data-aligned]) { anchor-name: --player-first, --player-last; }
+              #access:has(.media-player-settings-panel > [data-aligned])::after {
+                content: ""; position: fixed; background: #101013; border-radius: 8px;
+                inset: anchor(--player-first top) anchor(--player-last right) anchor(--player-last bottom) anchor(--player-last left);
+              }
+            }
             [data-lumen-semantic] .show-drawer { position: absolute; right: 0; top: 0; bottom: 0; width: 420px; overflow-y: auto; pointer-events: auto; }
             #boot-error { position: fixed; inset: 0; display: grid; place-items: center; background: #0c0c0e; color: #ededf0; z-index: 9999; }
             #boot-error[hidden] { display: none; }
