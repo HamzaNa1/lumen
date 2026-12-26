@@ -29,8 +29,11 @@ priv fn gesture_clicks(mut d:pw.Driver, p:pw.Page, x:i64, y:i64) needs { std.sys
         while playback_seconds(mut d,p)? <= start+0.5 { pending(end,"uninterrupted fullscreen transition")? }
         d.attribute_is(p,"video","data-pauses","1")?
     }
+    // Sample the 24 fps media timestamps without requiring the compositor to deliver callbacks at 24 Hz.
+    d.perform(p,pw.dom("video").assign("playbackRate","0.25"))?
     probe_browser(mut d,p,"frames")?
     d.attribute_is(p,"video","data-measured","true")?
+    d.perform(p,pw.dom("video").assign("playbackRate","1"))?
     pause_video(mut d,p)?
 }
 
