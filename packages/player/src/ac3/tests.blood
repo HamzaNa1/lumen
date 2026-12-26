@@ -25,9 +25,9 @@ test "AC-3 and E-AC-3 preserve overlap, LFE placement and the Matroska codec del
                     assert (actual-expected[2*i+if j == 3 { 1u64 } else { 0u64 }]).abs() <= 2
                 }
             }
-            let _ = m.tracks.remove(0) ?? { fail Error.Malformed }
             let p = Playback.open(move m,Selection { audio: 1 })?
             let chunk = present(mut p,data)?
+            assert chunk.frame.width == 64 && chunk.frame.height == 64
             assert chunk.audio.channels == 6
             assert chunk.audio.samples[3] == audio.samples[256*6+3]
         }

@@ -1,0 +1,32 @@
+namespace player
+
+// Eight-point inverse cosine transform. The basis factors are sqrt(2)*cos(k*pi/16) in Q14.
+priv fn dct_line(mut v: [i64], start: u64, step: u64, shift: i64) {
+    let a = (v[start]<<14)+(1i64<<(shift-1))
+    let b = v[start+4*step]<<14
+    let x = v[start+2*step]
+    let y = v[start+6*step]
+    let c = x*21407+y*8867
+    let d = x*8867-y*21407
+    let p = v[start+step]
+    let q = v[start+3*step]
+    let r = v[start+5*step]
+    let s = v[start+7*step]
+    let e = p*22725+q*19266+r*12873+s*4520
+    let f = p*19266-q*4520-r*22725-s*12873
+    let g = p*12873-q*22725+r*4520+s*19266
+    let h = p*4520-q*12873+r*19266-s*22725
+    v[start] = (a+b+c+e)>>shift
+    v[start+step] = (a-b+d+f)>>shift
+    v[start+2*step] = (a-b-d+g)>>shift
+    v[start+3*step] = (a+b-c+h)>>shift
+    v[start+4*step] = (a+b-c-h)>>shift
+    v[start+5*step] = (a-b-d-g)>>shift
+    v[start+6*step] = (a-b+d-f)>>shift
+    v[start+7*step] = (a+b+c-e)>>shift
+}
+
+priv fn idct8(mut block: [i64]) {
+    for row in 0u64..8 { dct_line(mut block,row*8,1,11) }
+    for col in 0u64..8 { dct_line(mut block,col,8,20) }
+}

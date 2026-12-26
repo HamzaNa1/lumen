@@ -1,0 +1,123 @@
+namespace player
+
+priv struct M4Picture {
+    time: i64 = 0
+    yuv: Vec<u8> = []
+    motion: Vec<Motion> = []
+    skipped: Vec<bool> = []
+}
+
+priv fn m4_motion_axis(mut b: Bits, predictor: i16, fcode: i64) -> i16 fails { Error } {
+    let code = prefix_code(mut b,M4_VLC,M4_MOTION)?-32
+    let shift = fcode-1
+    let motion = predictor.to_i64()
+    if code != 0 {
+        let abs = ((code.abs()-1)<<shift)+bits(mut b,shift)?+1
+        motion += if code < 0 { -abs } else { abs }
+    }
+    let half = 32i64<<shift
+    (((motion+half)&(2*half-1))-half).to_i16()
+}
+
+priv fn m4_vector(mut b: Bits, m: Motion, fcode: i64) -> Motion fails { Error } {
+    Motion { x: m4_motion_axis(mut b,m.x,fcode)?, y: m4_motion_axis(mut b,m.y,fcode)? }
+}
+
+priv fn m4_predictor(mv: [Motion], at: u64, step: u64, block: u64, first_row: bool) -> Motion {
+    let left = mv[at-1]
+    if first_row && block < 2 { return left }
+    let top = mv[at-step]
+    let right = if block == 3 { mv[at-step-1] } else { mv[at-step+if block == 0 { 2u64 } else { 1u64 }] }
+    Motion { x: median(left.x,top.x,right.x), y: median(left.y,top.y,right.y) }
+}
+
+priv fn m4_p_vectors(mut b: Bits, mut pic: M4Picture, layer: M4Layer, header: M4Header,
+    mb: u64, four: bool, first_row: bool) -> [Motion;4] fails { Error } {
+    let step = layer.mbw*2+2
+    let start = ((mb/layer.mbw)*2+1)*step+2*(mb%layer.mbw)+1
+    let vectors = [Motion {};4]
+    for i in 0u64..4 {
+        let at = start+(i&1)+(i>>1)*step
+        if four || i == 0 {
+            let prediction = m4_predictor(pic.motion,at,step,i,first_row)
+            vectors[i] = m4_vector(mut b,prediction,header.forward)?
+        } else { vectors[i] = vectors[0] }
+        pic.motion[at] = vectors[i]
+    }
+    vectors
+}
+
+priv fn m4_chroma_axis(sum: i64) -> i16 {
+    let frac = sum&15
+    let carry = if frac < 3 { 0i64 } else if frac < 14 { 1i64 } else { 2i64 }
+    ((sum>>4)*2+carry).to_i16()
+}
+
+priv fn m4_chroma(vectors: [Motion;4]) -> Motion {
+    let x = 0i64
+    let y = 0i64
+    for v in vectors { x += v.x.to_i64(); y += v.y.to_i64() }
+    Motion { x: m4_chroma_axis(x), y: m4_chroma_axis(y) }
+}
+
+priv fn m4_block_offset(l: M4Layer, mb: u64, block: u64) -> (u64,u64,u64,u64) {
+    let w = l.mbw*16
+    let h = l.mbh*16
+    if block < 4 {
+        return (0,w,16*(mb%l.mbw)+8*(block&1),16*(mb/l.mbw)+8*(block>>1))
+    }
+    (w*h+(block-4)*w*h/4,w/2,8*(mb%l.mbw),8*(mb/l.mbw))
+}
+
+priv fn m4_prediction(mut dst: [u8], src: [u8], l: M4Layer, mb: u64, mv: [Motion;4], down: i64, average: bool) fails { Error } {
+    if src.is_empty() { fail .Video }
+    let chroma = m4_chroma(mv)
+    for block in 0u64..6 {
+        let (offset,stride,x,y) = m4_block_offset(l,mb,block)
+        let v = if block < 4 { mv[block] } else { chroma }
+        let rows = if block < 4 { l.mbh*16 } else { l.mbh*8 }
+        let p = Plane { data: src[offset..], w: stride.to_i64(), h: rows.to_i64() }
+        let sx = x.to_i64()+(v.x.to_i64()>>1)
+        let sy = y.to_i64()+(v.y.to_i64()>>1)
+        let hx = v.x&1 != 0
+        let hy = v.y&1 != 0
+        for row in 0u64..8 {
+            let at = offset+(y+row)*stride+x
+            let py = sy+row.to_i64()
+            for col in 0u64..8 {
+                let px = sx+col.to_i64()
+                let sample = pel(p,px,py)
+                if hx && hy {
+                    sample = (sample+pel(p,px+1,py)+pel(p,px,py+1)+pel(p,px+1,py+1)+2-down)>>2
+                } else if hx { sample = (sample+pel(p,px+1,py)+1-down)>>1 }
+                else if hy { sample = (sample+pel(p,px,py+1)+1-down)>>1 }
+                if average { sample = (sample+dst[at+col].to_i64()+1)>>1 }
+                dst[at+col] = sample.to_u8()
+            }
+        }
+    }
+}
+
+priv fn direct_axis(v: i16, delta: i16, elapsed: i64, interval: i64, backward: bool) -> i16 {
+    let n = v.to_i64()
+    let x = elapsed*n/interval+delta.to_i64()
+    if backward { x = if delta == 0 { (elapsed-interval)*n/interval } else { x-n } }
+    std.num.clamp(x,-32768,32767).to_i16()
+}
+
+priv fn m4_direct(d: Mpeg4, header: M4Header, mb: u64, delta: Motion, backward: bool) -> [Motion;4] fails { Error } {
+    let step = d.layer.mbw*2+2
+    let at = ((mb/d.layer.mbw)*2+1)*step+2*(mb%d.layer.mbw)+1
+    let interval = d.latest.time-d.prior.time
+    let elapsed = header.time-d.prior.time
+    if interval <= 0 || elapsed < 0 || elapsed > interval { fail .Malformed }
+    let mv = [Motion {};4]
+    for i in 0u64..4 {
+        let v = d.latest.motion[at+(i&1)+(i>>1)*step]
+        mv[i] = Motion {
+            x: direct_axis(v.x,delta.x,elapsed,interval,backward),
+            y: direct_axis(v.y,delta.y,elapsed,interval,backward)
+        }
+    }
+    mv
+}

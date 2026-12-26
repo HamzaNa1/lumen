@@ -31,6 +31,7 @@ priv struct QueuedFrame {
 priv enum VideoDecoder {
     Off
     H264 { decoder: Avc }
+    Visual { decoder: Mpeg4 }
 }
 
 priv enum AudioDecoder {
@@ -43,6 +44,7 @@ priv enum AudioDecoder {
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
     match t.codec {
         "avc1" | "avc3" => .H264 { decoder: Avc.new(t.config)? }
+        "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
         _ => fail .Unsupported
     }
 }
@@ -61,6 +63,11 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fa
         .H264 { decoder } => {
             let frame = decoder.decode(data,display)?
             v = .H264 { decoder: move decoder }
+            frame
+        }
+        .Visual { decoder } => {
+            let frame = decoder.decode(data,display)?
+            v = .Visual { decoder: move decoder }
             frame
         }
         .Off => fail .Video

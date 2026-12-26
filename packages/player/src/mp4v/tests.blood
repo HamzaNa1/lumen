@@ -1,0 +1,46 @@
+namespace player
+
+test "MPEG-4 Visual reconstructs a moving ball in I, P and bidirectionally predicted pictures" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.m4v")?
+        let d = Mpeg4.new(data)?
+        let code = b"\x00\x00\x01\xb6"
+        let at = std.bytes.find(data,0,data.len(),code)
+        let seen = [false;48]
+        let bidirectional = 0u64
+        while at < data.len() {
+            let end = std.num.min(data.len(),std.bytes.find(data,at+4,data.len(),code))
+            let pic = m4_picture(mut d,data[at..end])?
+            let predicted = !pic.yuv.is_empty()
+            if predicted { bidirectional += 1 }
+            let yuv = if predicted { pic.yuv.view_of() } else { d.latest.yuv.view_of() }
+            let t = if predicted { pic.time } else { d.latest.time }
+            assert t >= 0 && t < 48 && !seen[t.to_u64()]
+            seen[t.to_u64()] = true
+            // Luma and spatial moments from the reference frames, allowing IDCT rounding.
+            let (total,x,y) = match t {
+                0 => (654334i64,57378442i64,46908964i64)
+                1 => (654436i64,57421221i64,47493308i64)
+                23 => (653689i64,57060235i64,57871356i64)
+                33 => (654053i64,55499701i64,59740836i64)
+                47 => (653741i64,50791978i64,58083353i64)
+                _ => (0i64,0i64,0i64)
+            }
+            if total != 0 {
+                let sum = 0i64
+                let horizontal = 0i64
+                let vertical = 0i64
+                for i in 0u64..176*144 {
+                    sum += yuv[i].to_i64()
+                    horizontal += yuv[i].to_i64()*(i%176).to_i64()
+                    vertical += yuv[i].to_i64()*(i/176).to_i64()
+                }
+                assert (sum-total).abs() < 200
+                assert (horizontal-x).abs() < 20000 && (vertical-y).abs() < 20000
+            }
+            at = end
+        }
+        assert bidirectional > 20
+        for found in seen { assert found }
+    }
+}

@@ -1,0 +1,168 @@
+namespace player
+
+pub struct Mpeg4 {
+    priv layer: M4Layer
+    priv prior: M4Picture = M4Picture {}
+    priv latest: M4Picture = M4Picture {}
+    priv seconds: i64 = 0
+    priv prior_seconds: i64 = 0
+}
+
+pub fn Mpeg4.new(config: [u8]) -> Mpeg4 fails { Error } {
+    let layer = if config.is_empty() { M4Layer {} } else { m4_layer(config)? }
+    Mpeg4 { layer: move layer }
+}
+
+priv fn m4_restart(mut b: Bits, layer: M4Layer, mut h: M4Header, mb: u64) -> bool fails { Error } {
+    if !layer.packets || mb == 0 { return false }
+    let byte = (b.pos>>3)+1
+    if byte+2 >= b.data.len() || b.data[byte] != 0 || b.data[byte+1] != 0 { return false }
+    let marker_bits = if h.kind == 0 { 17i64 } else if h.kind == 1 { 16+h.forward }
+        else { 16+std.num.max(2,std.num.max(h.forward,h.backward)) }
+    let probe = b
+    let padding = (byte*8-b.pos).to_i64()
+    if bits(mut probe,padding)? != (1i64<<(padding-1))-1 { return false }
+    if bits(mut probe,marker_bits)? != 1 { return false }
+    if bits(mut probe,bits_for(layer.mbw*layer.mbh))?.to_u64() != mb { fail .Malformed }
+    let q = bits(mut probe,5)?
+    if q > 0 { h.quant = q }
+    if flag(mut probe)? { fail .Unsupported }
+    b.pos = probe.pos
+    true
+}
+
+priv fn m4_b_block(mut b: Bits, d: Mpeg4, mut pic: M4Picture, mut h: M4Header, mb: u64, mut last: [Motion]) -> u64 fails { Error } {
+    if d.latest.skipped[mb] {
+        m4_prediction(mut pic.yuv,d.prior.yuv,d.layer,mb,[Motion {};4],0,false)?
+        return 0
+    }
+    let implicit = flag(mut b)?
+    let cbp = 0u64
+    let mode = 0i64
+    if !implicit {
+        let coded = !flag(mut b)?
+        while !flag(mut b)? { mode += 1; if mode > 3 { fail .Malformed } }
+        if coded { cbp = bits(mut b,6)?.to_u64() }
+        if mode != 0 && cbp != 0 && flag(mut b)? {
+            h.quant = std.num.clamp(h.quant+if flag(mut b)? { 2i64 } else { -2i64 },1,31)
+        }
+    }
+    let delta = if mode == 0 && !implicit { m4_vector(mut b,Motion {},1)? } else { Motion {} }
+    for i in 0u64..2 {
+        if (mode == 3 && i == 1) || (mode == 2 && i == 0) { continue }
+        let mv = [Motion {};4]
+        if mode == 0 { mv = m4_direct(d,h,mb,delta,i==1)? }
+        else {
+            last[i] = m4_vector(mut b,last[i],if i == 0 { h.forward } else { h.backward })?
+            mv = [last[i];4]
+        }
+        let src = if i == 0 { d.prior.yuv.view_of() } else { d.latest.yuv.view_of() }
+        m4_prediction(mut pic.yuv,src,d.layer,mb,mv,0,i == 1 && mode != 2)?
+    }
+    cbp
+}
+
+priv fn m4_edge_pos(l: M4Layer, mb: u64, block: u64) -> (u64,u64) {
+    let x = mb%l.mbw
+    let y = mb/l.mbw
+    let pitch = 2*l.mbw+1
+    if block < 4 { return ((2*y+1+(block>>1))*pitch+2*x+1+(block&1),pitch) }
+    let offset = pitch*(l.mbh*2+1)+(block-4)*(l.mbw+1)*(l.mbh+1)
+    (offset+(y+1)*(l.mbw+1)+x+1,l.mbw+1)
+}
+
+priv fn m4_residual(mut b: Bits, l: M4Layer, mut dst: [u8], mut edges: [M4Edge], mb: u64, cbp: u64,
+    q: i64, intra: bool, separate: bool, predict: bool, packet_start: u64) fails { Error } {
+    for block in 0u64..6 {
+        let coded = cbp&(32u64>>block) != 0
+        if !intra && !coded { continue }
+        let values = [0i64;64]
+        if intra {
+            let (at,step) = m4_edge_pos(l,mb,block)
+            for neighbor in [at-1,at-step,at-1-step] {
+                if edges[neighbor].packet_start != packet_start { edges[neighbor] = M4Edge {} }
+            }
+            m4_intra_block(mut b,mut values,l,q,separate,coded,predict,block<4,mut edges,at,step)?
+            edges[at].packet_start = packet_start
+        } else { m4_inter_block(mut b,mut values,l,q)? }
+        idct8(mut values)
+        let (offset,stride,x,y) = m4_block_offset(l,mb,block)
+        for j in 0u64..8 {
+            let row = offset+(y+j)*stride+x
+            for i in 0u64..8 {
+                let base = if intra { 0i64 } else { dst[row+i].to_i64() }
+                dst[row+i] = clip8(base+values[8*j+i])
+            }
+        }
+    }
+}
+
+priv fn m4_picture(mut d: Mpeg4, packet: [u8]) -> M4Picture fails { Error } {
+    if d.layer.width == 0 { d.layer = m4_layer(packet)? }
+    let b = Bits { data: packet }
+    let h = m4_header(mut b,d.layer,mut d.seconds,mut d.prior_seconds)?
+    let l = d.layer
+    let count = l.mbw*l.mbh
+    if h.kind != 0 && d.latest.yuv.is_empty() { fail .Video }
+    if h.kind == 2 && d.prior.yuv.is_empty() { fail .Video }
+    let pic = M4Picture { time: h.time, yuv: Vec.filled(count*384,0u8),
+        motion: Vec.filled((2*l.mbw+2)*(2*l.mbh+1),Motion {}), skipped: Vec.filled(count,false) }
+    let edge_count = (2*l.mbw+1)*(2*l.mbh+1)+2*(l.mbw+1)*(l.mbh+1)
+    let edges = Vec.filled(edge_count,M4Edge {})
+    let last = [Motion {};2]
+    let packet_start = 0u64
+    if !h.coded {
+        if d.latest.yuv.is_empty() { fail .Video }
+        pic.yuv = d.latest.yuv.clone()
+    } else {
+        for mb in 0u64..count {
+            if m4_restart(mut b,l,mut h,mb)? { packet_start = mb }
+            if h.kind == 2 {
+                if mb%l.mbw == 0 || mb == packet_start { last = [Motion {};2] }
+                let cbp = m4_b_block(mut b,d,mut pic,mut h,mb,mut last)?
+                m4_residual(mut b,l,mut pic.yuv,mut edges,mb,cbp,h.quant,false,false,false,packet_start)?
+                continue
+            }
+            let mcbpc = 31u64
+            while mcbpc == 31 {
+                if h.kind == 1 && flag(mut b)? {
+                    pic.skipped[mb] = true
+                    m4_prediction(mut pic.yuv,d.latest.yuv,l,mb,[Motion {};4],h.round_down,false)?
+                    break
+                }
+                mcbpc = prefix_code(mut b,M4_VLC,if h.kind == 0 { M4_I } else { M4_P })?.to_u64()
+            }
+            if pic.skipped[mb] { continue }
+            let mode = mcbpc>>2
+            let intra = mode >= 3
+            let predict = intra && flag(mut b)?
+            let cbpy = prefix_code(mut b,M4_VLC,M4_CBPY)?.to_u64()
+            let cbp = ((if intra { cbpy } else { cbpy^15 })<<2)|(mcbpc&3)
+            let separate = h.quant < h.threshold
+            if mode == 1 || mode == 4 {
+                let delta: [i64;4] = [-1,-2,1,2]
+                h.quant = std.num.clamp(h.quant+delta[bits(mut b,2)?.to_u64()],1,31)
+            }
+            if !intra {
+                let vectors = m4_p_vectors(mut b,mut pic,l,h,mb,mode==2,mb-packet_start<l.mbw)?
+                m4_prediction(mut pic.yuv,d.latest.yuv,l,mb,vectors,h.round_down,false)?
+            }
+            m4_residual(mut b,l,mut pic.yuv,mut edges,mb,cbp,h.quant,intra,separate,predict,packet_start)?
+        }
+    }
+    if h.kind != 2 {
+        d.prior = std.mem.replace(mut d.latest,move pic)
+        return M4Picture {}
+    }
+    pic
+}
+
+pub fn Mpeg4.decode(mut d: Mpeg4, packet: [u8], display: bool) -> Frame fails { Error } {
+    let current = m4_picture(mut d,packet)?
+    if !display { return Frame {} }
+    let data = if current.yuv.is_empty() { d.latest.yuv.view_of() } else { current.yuv.view_of() }
+    let l = d.layer
+    let img = yuv420(data,l.mbw*16,l.mbh*16,0,0,l.width,l.height,color_matrix(6,false,false))
+    img.pixel_aspect = l.aspect
+    img
+}
