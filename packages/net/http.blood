@@ -54,7 +54,6 @@ pub shareable extern service Http {
     fn easy_recv(handle: u64, mut bytes: [u8], mut received: u64) -> i32 = "curl_easy_recv"
     fn easy_send(handle: u64, bytes: [u8], mut sent: u64) -> i32 = "curl_easy_send"
     fn random_bytes(loop_ptr: u64, req_ptr: u64, mut bytes: [u8], flags: u32, cb: u64) -> i32 = "uv_random"
-    fn sleep_ms(msec: u32) = "uv_sleep"
     fn slist_append(list: u64, header: std.ffi.CStr) -> u64 = "curl_slist_append"
     fn slist_free(list: u64) = "curl_slist_free_all"
     fn websocket(ctx: u64, path: std.ffi.CStr, connect: u64, ready: u64, message: u64, close: u64, data: u64) = "mg_set_websocket_handler"

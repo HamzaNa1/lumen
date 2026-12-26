@@ -111,7 +111,7 @@ priv shareable extern service WinWake {
     fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
 }
 
-priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, WinWake, std.sys.Fs, std.Unsafe } {
+priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, std.sys.Clock, WinWake, std.sys.Fs, std.Unsafe } {
     loop {
         let job = match try req_ch.recv() {
             .Ok(j) => j
