@@ -364,8 +364,8 @@ pub fn st_bold(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(col_text()) })
 }
 
-pub fn st_semibold(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
+pub fn st_semibold(mut v: ui.View<Msg>, size: f32 = 13.5) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_SEMIBOLD), color: .Some(col_text()) })
 }
 
 pub fn st_muted(mut v: ui.View<Msg>, size: f32 = 12.5) -> ui.StyleId {
@@ -803,55 +803,70 @@ priv fn slider_thumb(mut v: ui.View<Msg>, x: f32, size: f32, travel: f32, color:
     })
 }
 
-pub fn lumen_slider_styled(
-    mut v: ui.View<Msg>,
-    key: str,
-    label: str,
-    value: f32,
-    max_val: f32,
-    desktop: bool,
-    width: f32,
-    track_h: f32,
-    thumb: f32,
-    thumb_color: ui.Color,
-    disabled: bool,
-    on_change: |f32| -> Msg,
+pub enum SliderKind { FreeSpace, Volume, Timeline }
+
+// Read the value during input dispatch so rapid repeats see earlier edits in the same frame.
+priv fn slider_key(ev: ui.InputEvent, kind: SliderKind, value: f32, maximum: f32) -> Option<f32> {
+    let .Key { key, .. } = ev.kind else { return .None }
+    let player = !(kind is .FreeSpace)
+    if player && (ev.mods.cmd || ev.mods.ctrl || ev.mods.opt) { return .None }
+    let page = if player { 10.0 } else { maximum * 0.1 }
+    let step: f32 = if player && ev.mods.shift { page } else { 1.0 }
+    let horizontal = if kind is .Timeline { 10.0 } else { step }
+    let next = match key {
+        .Left => value - horizontal
+        .Right => value + horizontal
+        .Down => (value - step).round()
+        .Up => (value + step).round()
+        .Home => 0.0
+        .End => maximum
+        .PageDown => (value - page).round()
+        .PageUp => (value + page).round()
+        _ => { return .None }
+    }
+    .Some(next.clamp(0.0, maximum))
+}
+
+pub fn slider_control(
+    mut v: ui.View<Msg>, kind: SliderKind, value: f32, maximum: f32, thumb: f32,
+    disabled: bool, on_change: |f32| -> Msg,
 ) {
-    let safe_max = if max_val > 0.0 { max_val } else { 1.0 }
-    let r = value / safe_max
-    let ratio = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r }
-    let travel = if width > thumb { width - thumb } else { 1.0 }
-    let thumb_x = travel * ratio
-    let fill_w = if ratio > 0.0 { thumb_x + thumb * 0.5 } else { 0.0 }
-    let pct = std.f32.round(ratio * 100.0).to_u64()
-    let step = if safe_max > 10.0 { safe_max / 100.0 } else { 1.0 }
+    let label = if kind is .FreeSpace { "Free space limit" } else { "Volume" }
+    let pct = (ui.clamp01(value / maximum) * 100.0).round().to_u64()
+    let act_st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    if disabled {
+        v.button_box("action", label, .Fill, .Fill, act_st, Msg.Noop)
+        v.describe(ui.DISABLED, "")
+    } else {
+        v.button_box("action", label, .Fill, .Fill, act_st, Msg.Noop)
+        v.describe_u64(0u8, pct)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w - thumb
+            let nr = if span > 0.0 { (ev.x - ev.rect.x - thumb * 0.5) / span } else { 0.0 }
+            let clamped = if nr < 0.0 { 0.0 } else if nr > 1.0 { 1.0 } else { nr }
+            let next = clamped * maximum
+            if next == value && !(ev.kind is .End) { .None } else { .Some(on_change(next)) }
+        })
+        v.on_input(|move ev| {
+            let next = slider_key(ev, kind, value, maximum) ?? { return .Pass }
+            .Send(on_change(next))
+        })
+    }
+}
 
-    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }, |mut v| {
-        let act_st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
-        let inc_val = if value + step > safe_max { safe_max } else { value + step }
-        let dec_val = if value - step < 0.0 { 0.0 } else { value - step }
-        if disabled {
-            v.button_box("action", label, .Fill, .Fill, act_st, Msg.Noop)
-            v.describe(ui.DISABLED, "")
-        } else {
-            v.button_box("action", label, .Fill, .Fill, act_st, Msg.Noop)
-            v.describe_u64(0u8, pct)
-            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
-                if ev.kind is .Cancel { return .None }
-                let span = ev.rect.w - thumb
-                let nr = if span > 0.0 { (ev.x - ev.rect.x - thumb * 0.5) / span } else { 0.0 }
-                let clamped = if nr < 0.0 { 0.0 } else if nr > 1.0 { 1.0 } else { nr }
-                let next = clamped * safe_max
-                if next == value && !(ev.kind is .End) { .None } else { .Some(on_change(next)) }
-            })
-            v.on_key(.Left, ui.Mods {}, on_change(dec_val))
-            v.on_key(.Right, ui.Mods {}, on_change(inc_val))
-        }
-
+pub fn volume_slider(mut v: ui.View<Msg>, volume: f32, desktop: bool, disabled: bool) {
+    let width: f32 = 84.0
+    let thumb: f32 = 11.0
+    let travel = width - thumb
+    let thumb_x = travel * ui.clamp01(volume / 100.0)
+    let fill_w = if volume > 0.0 { thumb_x + thumb * 0.5 } else { 0.0 }
+    v.stack("volume", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }, |mut v| {
+        slider_control(mut v, .Volume, volume, 100.0, thumb, disabled, |vol| Msg.PlayerVolume(vol))
         v.stack("visual", ui.Box.fill(), |mut v| {
             v.decorative()
-            slider_track(mut v, width, track_h, fill_w, disabled, desktop, [], 0.0, 0.0)
-            slider_thumb(mut v, thumb_x, thumb, travel, thumb_color, disabled, desktop)
+            slider_track(mut v, width, 3.0, fill_w, disabled, desktop, [], 0.0, 0.0)
+            slider_thumb(mut v, thumb_x, thumb, travel, col_white(), disabled, desktop)
         })
     })
 }
@@ -913,14 +928,13 @@ pub fn lumen_timeline_slider(
                         } else { ui.Reply.Pass }
                     }
                     .Leave => ui.Reply.Send(Msg.PlayerTimelineHover(.None))
+                    .Key { .. } => {
+                        let next = slider_key(ev, .Timeline, value, safe_max) ?? { return .Pass }
+                        .Send(Msg.PlayerSeek(next))
+                    }
                     _ => ui.Reply.Pass
                 }
             })
-            let step: f32 = 10.0
-            let dec_v = if value > step { value - step } else { 0.0 }
-            let inc_v = if value + step < safe_max { value + step } else { safe_max }
-            v.on_key(.Left, ui.Mods {}, Msg.PlayerSeek(dec_v))
-            v.on_key(.Right, ui.Mods {}, Msg.PlayerSeek(inc_v))
         }
 
         v.stack("visual", ui.Box.fill(), |mut v| {
@@ -1137,7 +1151,8 @@ pub fn secret_input(a: App, mut v: ui.View<Msg>, key: str, label: str, value: st
 pub struct TextInputOpts {
     raised: bool = false
     mask: Option<SecretCursor> = .None
-    number: bool = false
+    percent: bool = false
+    limits: Option<(i64, i64)> = .None
     description: str = ""
     submit_form: str = ""
     height: f32 = 34.0
@@ -1150,6 +1165,18 @@ pub struct TextInputOpts {
 
 pub fn text_input(mut v: ui.View<Msg>, key: str, label: str, value: str, field_name: str) {
     text_input_opts(mut v, key, label, value, field_name, TextInputOpts {})
+}
+
+pub fn number_stepper(field: ui.Rect) -> ui.Rect {
+    ui.Rect { x: field.x + field.w - 27.0, y: field.y + (field.h - 18.0) * 0.5, w: 15.0, h: 18.0 }
+}
+
+priv fn number_step(name: str, value: str, minimum: i64, maximum: i64, up: bool) -> Msg {
+    let n = std.num.parse_f64(value) ?? 0.0
+    if !n.is_finite() || (up && n >= maximum.to_f64()) || (!up && n <= minimum.to_f64()) { return Msg.Noop }
+    let stepped = if up { n.floor() + 1.0 } else { n.ceil() - 1.0 }
+    let next = stepped.clamp(minimum.to_f64(), maximum.to_f64()).to_i64()
+    Msg.FieldChanged { name: name.clone(), value: "$next" }
 }
 
 pub fn text_input_opts(mut v: ui.View<Msg>, key: str, label: str, value: str, field_name: str, opts: TextInputOpts) {
@@ -1167,13 +1194,14 @@ pub fn text_input_opts(mut v: ui.View<Msg>, key: str, label: str, value: str, fi
             border_w: 1.0
             border: .Some(if opts.invalid { col_danger() } else { border })
             radius: 8.0
-            pad: if opts.number { ui.Insets { top: inset, left: 9.0, right: 25.0, bottom: inset, specified: true } }
+            pad: if opts.limits.is_some() && !opts.percent { ui.Insets { top: inset, left: 12.0, right: 27.0, bottom: inset, specified: true } }
+                else if opts.percent { ui.Insets { top: inset, left: 11.0, right: 24.0, bottom: inset, specified: true } }
                 else { ui.Insets.xy(12.0, inset) }
             // Blood paints the accessibility label inside empty fields as a placeholder.
             color: .Some(if !value.is_empty() { col_text() } else if !opts.placeholder.is_empty() { col_placeholder_text() }
-                else if opts.hide_label { col_text() } else { ui.Color.clear() })
+                else { ui.Color.clear() })
             caret_ink: .Some(col_text())
-            font: ui.Font.aligned(13.0, ui.FACE_REGULAR, if opts.number { .Right } else { .Left })
+            font: ui.Font.aligned(13.0, ui.FACE_REGULAR, if opts.percent { .Right } else { .Left })
             opacity: if opts.disabled { 0.5 } else { 1.0 }
         })
         let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: h }, style: f_st }
@@ -1194,8 +1222,28 @@ pub fn text_input_opts(mut v: ui.View<Msg>, key: str, label: str, value: str, fi
             v.text_field("input", prompt, ui.TextField { value: value.clone(), read_only: true }, spec, |move _| { Msg.Noop })
         } else {
             v.field("input", prompt, value, spec, |move next| {
+                if opts.limits.is_some() {
+                    for ch in next.chars() {
+                        if (ch < '0' || ch > '9') && ch != '-' && ch != '+' && ch != '.' && ch != 'e' && ch != 'E' { return Msg.Noop }
+                    }
+                }
                 Msg.FieldChanged { name: field_name.clone(), value: next }
             })
+            if opts.limits is .Some((minimum, maximum)) {
+                v.on_input(|move ev| {
+                    let up = match ev.kind {
+                        .Key { key: .Up, .. } => true
+                        .Key { key: .Down, .. } => false
+                        .Down { button: .Left, .. } => {
+                            let stepper = number_stepper(ev.rect)
+                            if opts.percent || !stepper.contains(ev.rect.x + ev.x, ev.rect.y + ev.y) { return .Pass }
+                            ev.y < ev.rect.h * 0.5
+                        }
+                        _ => { return .Pass }
+                    }
+                    .Send(number_step(field_name, value, minimum, maximum, up))
+                })
+            }
         }
         if opts.disabled { v.describe(ui.DISABLED, "") }
         if !opts.submit_form.is_empty() && !opts.disabled {

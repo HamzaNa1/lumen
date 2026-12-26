@@ -320,6 +320,86 @@ test "a subtitle option receives clicks where it covers Playback info" {
     assert a.choice_open.is_empty() && a.player.settings_open && !a.player.info_open
 }
 
+priv fn job_controls(a: App, mut v: ui.View<Msg>) {
+    let popup = SelectPopup {}
+    draw_transcoding_settings(mut popup, a, mut v)
+}
+
+test "job limit steppers keep focus in the field and obey its bounds" {
+    let a = App.new(true)
+    a.encoding = EncodingDraft { enabled: true, loaded: true, threads: "255", max_jobs: "2" }
+    let w = ui.Scene.open<Msg>(256u64, 682.0, 620.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, job_controls)
+    let field = ui.key("tc").child("limits").child("tc_threads").child("number").child("input")
+    let r = w.rect_of(field) ?? { assert false; return }
+    let x = r.x + r.w - 19.0
+    let clicks: [(f32, str); 3] = [(-5.0, "256"), (-5.0, "256"), (5.0, "255")]
+    for (offset, expected) in clicks {
+        let y = r.y + r.h * 0.5 + offset
+        for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+            w.input_with(mut a, event, job_controls, on_msg)
+            let _ = w.step_with(a, mut sh, ui.OutlineText {}, job_controls)
+        }
+        assert a.encoding.threads == expected
+        assert w.focused() == field
+    }
+    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 3 } }
+    assert w.edit_field_with(mut a, field, select, job_controls, on_msg)
+    w.input_with(mut a, .Commit { text: "998" }, job_controls, on_msg)
+    assert a.encoding.threads == "998"
+    w.input_with(mut a, .Key { key: .Up }, job_controls, on_msg)
+    assert a.encoding.threads == "998"
+    w.input_with(mut a, .Key { key: .Down }, job_controls, on_msg)
+    assert a.encoding.threads == "256"
+}
+
+priv fn download_controls(a: App, mut v: ui.View<Msg>) {
+    let popup = SelectPopup {}
+    draw_download_settings(mut popup, a, mut v)
+}
+
+test "free space controls share arrow steps and recover from invalid numbers" {
+    let a = App.new(true)
+    sync_download_draft(mut a, r#"{"settings":{"minimumFreeSpacePercent":10}}"#)
+    let w = ui.Scene.open<Msg>(256u64, 682.0, 620.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    let row = ui.key("dl_settings").child("storage_grid").child("free_box").child("f_row")
+    let field = row.child("num_w").child("fnum").child("input")
+    let slider = row.child("free_slider").child("action")
+    w.input_with(mut a, .Focus { id: field }, download_controls, on_msg)
+    assert w.focused() == field
+    w.input_with(mut a, .Key { key: .Up }, download_controls, on_msg)
+    assert a.dl_draft.free_text == "11" && a.dl_draft.free_percent == 11
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    w.input_with(mut a, .Commit { text: "b" }, download_controls, on_msg)
+    assert a.dl_draft.free_text == "11"
+    let cmds = ui.Cmds.new<Msg>()
+    for text in ["", "3", "98"] {
+        update(mut a, .FieldChanged { name: "dl_free_text", value: text.clone() }, mut cmds)
+        assert a.dl_draft.free_invalid
+        submit_download_settings(mut a)
+        assert !a.dl_draft.saving
+    }
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    w.input_with(mut a, .Key { key: .Down }, download_controls, on_msg)
+    assert !a.dl_draft.free_invalid && a.dl_draft.free_text == "75"
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    w.input_with(mut a, .Focus { id: slider }, download_controls, on_msg)
+    assert w.focused() == slider
+    let steps: [(ui.KeyIn, i64); 8] = [
+        (.Home, 5), (.PageUp, 12), (.Up, 13), (.Right, 14), (.End, 75), (.PageDown, 68), (.Down, 67), (.Left, 66)
+    ]
+    for (key, value) in steps {
+        w.input_with(mut a, .Key { key }, download_controls, on_msg)
+        assert a.dl_draft.free_percent == value && a.dl_draft.free_text == "$value"
+    }
+    w.input_with(mut a, .Key { key: .Up, mods: ui.Mods { shift: true } }, download_controls, on_msg)
+    assert a.dl_draft.free_percent == 67
+}
+
 priv fn keyboard_cards(a: App, mut v: ui.View<Msg>) {
     provide { WindowMetrics } {
         v.row("shelf", ui.Box.fill(), |mut v| {

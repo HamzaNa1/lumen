@@ -111,7 +111,14 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
     let status = setting_element("status","")
     let saved = "Transcoding settings saved."
     d.checked_is(p,enable,true)?
-    d.enter(p,"CPU threads per job","3")?
+    let threads = pw.label("CPU threads per job")
+    d.enter(p,"CPU threads per job","")?
+    d.has_value(p,threads,"0")?
+    d.press(p,threads,"ArrowUp")?
+    d.has_value(p,threads,"1")?
+    d.enter(p,"CPU threads per job","2")?
+    d.press(p,threads,"ArrowUp")?
+    d.has_value(p,threads,"3")?
     d.routes(p,[pw.Rule {exact:"/api/v1/admin/transcoding-settings",count:1}])?
     d.click(p,save)?
     let request = d.hold_request(p,"")?

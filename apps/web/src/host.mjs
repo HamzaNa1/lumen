@@ -747,7 +747,8 @@ export async function startLumenWeb(wasmUrl) {
           el._box.appendChild(el)
           const lname = c.name.toLowerCase()
           const isSecret = lname.includes('password') || lname.includes('api key')
-          el.type = isSecret ? 'password' : 'text'
+          const numeric = fields[key]?.[3]
+          el.type = numeric ? 'number' : isSecret ? 'password' : 'text'
           if (lname === 'username') el.autocomplete = 'username'
           else if (lname === 'password') el.autocomplete = 'current-password'
           else if (lname === 'new password') el.autocomplete = 'new-password'
@@ -762,7 +763,16 @@ export async function startLumenWeb(wasmUrl) {
           else if (lname === 'name' && !modal) el.placeholder = 'Movie night'
           else if (lname === 'group password') el.placeholder = 'Password'
           else if (lname === 'new password') el.placeholder = 'Leave blank to keep the current password'
-          el._editorSync = bindEditor(el, c.id, commitEdit)
+          if (numeric) {
+            // Number inputs have their own stepper and do not support the text selection API.
+            const [name, maximum] = numeric
+            el.min = '1'
+            el.max = String(maximum)
+            el.required = true
+            el.oninput = () => dispatchUiMsg({ kind: 'field', name, value: el.value })
+          } else {
+            el._editorSync = bindEditor(el, c.id, commitEdit)
+          }
         } else {
           el.type = 'button'
           el.addEventListener('click', () => {
@@ -824,7 +834,7 @@ export async function startLumenWeb(wasmUrl) {
               if (inFocusHandler) el.readOnly = prevRO
             }
           }
-        } else if (document.activeElement !== el && el.value !== val) {
+        } else if ((el.type === 'number' || document.activeElement !== el) && el.value !== val) {
           el.value = val
         }
       } else if (el.textContent !== c.name) {

@@ -280,6 +280,7 @@ pub struct App {
     search: str = ""
     navigation_open: bool = false
     keyboard_focus: ui.Id = ui.Id.none()
+    drag_id: ui.Id = ui.Id.none()
     restore_trigger: ui.Id = ui.Id.none()
     focused_card: u64 = 0u64
     focused_play: bool = false

@@ -450,6 +450,45 @@ pub fn draw_downloads_page(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     })
 }
 
+priv fn free_space_slider(a: App, mut v: ui.View<Msg>) {
+    let width: f32 = 257.0
+    let thumb: f32 = 16.0
+    let value = (a.dl_draft.free_percent - 5).to_f32().clamp(0.0, 70.0)
+    let x = ((width - thumb) * value / 70.0).round()
+    let disabled = a.dl_draft.saving
+    v.stack("free_slider", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: thumb } }, |mut v| {
+        let id = v.scope_id().child("action")
+        let over = !disabled && v.is_hovered(id)
+        let down = !disabled && a.drag_id == id
+        slider_control(mut v, .FreeSpace, value, 70.0, thumb, disabled,
+            |n| Msg.FieldChanged { name: "dl_free", value: "${n.round().to_i64() + 5}" })
+        let gray = if down { 110u8 } else if over { 172u8 } else { 133u8 }
+        let hover = ui.Color.srgb(219u8, 248u8, 149u8, 1.0)
+        let color = if down { ui.Color.srgb(183u8, 242u8, 43u8, 1.0) } else if over { hover } else { col_accent() }
+        let track = v.style(ui.Style {
+            corners: .Capsule
+            bg: .Some(ui.Color.srgb(59u8, 59u8, 59u8, 1.0))
+            border_w: 1.0
+            border: .Some(ui.Color.srgb(gray, gray, gray, 1.0))
+        })
+        let fill = v.style(ui.Style { bg: .Some(color), corners: .Capsule })
+        let knob = v.style(ui.Style { bg: .Some(if down { hover } else { col_accent() }), corners: .Circle })
+        let style = v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 } })
+        v.stack("visual", ui.Box { w: .Fill, h: .Fill, style }, |mut v| {
+            v.decorative()
+            v.row("rail", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(1.0, 0.0), align: .Center }, |mut v| {
+                v.rect("track", ui.Box { style: track, w: .Fill, h: .Fixed { pt: 8.0 } })
+            })
+            v.row("level", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(2.0, 0.0), align: .Center }, |mut v| {
+                v.rect("fill", ui.Box { style: fill, w: .Fixed { pt: x + 6.0 }, h: .Fixed { pt: 6.0 } })
+            })
+            v.row("handle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, specified: true }, align: .Center }, |mut v| {
+                v.rect("thumb", ui.Box { style: knob, w: .Fixed { pt: 15.0 }, h: .Fixed { pt: 15.0 } })
+            })
+        })
+    })
+}
+
 pub fn draw_download_settings(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) {
     let d = a.dl_draft
     let m_st = st_muted(mut v)
@@ -507,20 +546,19 @@ pub fn draw_download_settings(mut popup: SelectPopup, a: App, mut v: ui.View<Msg
             v.col("free_box", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
                 v.text_box("fl", "Free space limit", .Fill, .Fixed { pt: 18.85 }, st_label_settings(mut v))
                 v.row("f_row", ui.Box { gap: 12.0, align: .Center }, |mut v| {
-                    let slider_val = if d.free_percent > 5 { (d.free_percent - 5).to_f32() } else { 0.0 }
-                    lumen_slider_styled(mut v, "free_slider", "Free space limit", slider_val, 70.0, a.desktop, 257.0, 8.0, 15.0, col_accent(), d.saving,
-                        |val| Msg.FieldChanged { name: "dl_free", value: "${val.round().to_i64() + 5}" })
+                    free_space_slider(a, mut v)
                     v.stack("num_w", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 38.0 } }, |mut v| {
                         text_input_opts(mut v, "fnum", "Free space limit percent", d.free_text, "dl_free_text", TextInputOpts {
                             settings_style: true
                             hide_label: true
                             disabled: d.saving
                             invalid: d.free_invalid
-                            number: true
+                            percent: true
+                            limits: .Some((5, 75))
                         })
-                        v.row("unit", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, |mut v| {
+                        v.row("unit", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }, |mut v| {
                             v.decorative()
-                            v.text("pct", "%", m_st)
+                            v.text("pct", "%", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(col_faint()) }))
                         })
                     })
                 })

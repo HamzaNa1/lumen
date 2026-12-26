@@ -277,22 +277,18 @@ priv fn handle_field_change(mut a: App, name: str, value: str) {
         }
         "dl_free_text" => {
             a.dl_draft.free_text = value.clone()
-            let t = value.trim()
-            let parsed: Option<i64> = try std.num.parse_i64(t)
-            if parsed is .Some(p) && p >= 5 && p <= 75 && "$p" == t {
-                a.dl_draft.free_percent = p
-                a.dl_draft.free_invalid = false
-            } else {
-                a.dl_draft.free_invalid = true
-            }
+            let parsed = std.num.parse_f64(value) ?? 0.0
+            let p = if parsed.is_finite() { parsed } else { 0.0 }
+            a.dl_draft.free_invalid = !(p >= 5.0 && p <= 75.0 && p == p.round())
+            a.dl_draft.free_percent = p.clamp(5.0, 75.0).round().to_i64()
             a.dl_draft.dirty = true
             a.dl_draft.saved_note = ""
         }
         "tc_ffmpeg" => { a.encoding.ffmpeg = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
         "tc_gpus" => { a.encoding.gpus = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_threads" => { a.encoding.threads = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_max_jobs" => { a.encoding.max_jobs = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_gpu_jobs" => { a.encoding.gpu_jobs = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_threads" => { a.encoding.threads = job_limit_text(value); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_max_jobs" => { a.encoding.max_jobs = job_limit_text(value); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_gpu_jobs" => { a.encoding.gpu_jobs = job_limit_text(value); a.encoding.dirty = true; a.encoding.saved_note = "" }
         _ => {}
     }
 }

@@ -106,8 +106,19 @@ priv fn browser_report(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.R
     d.focus(p,pw.role("slider","Volume"))?
     d.key(p,"Home")?
     wait_video(mut d,p,"volume","0")?
+    d.key(p,"ArrowUp")?
+    volume_is(mut d,p,1,false)?
+    d.key(p,"Shift+ArrowRight")?
+    volume_is(mut d,p,11,false)?
+    d.key(p,"PageDown")?
+    volume_is(mut d,p,1,false)?
     d.key(p,"End")?
     wait_video(mut d,p,"volume","1")?
+    seek_start(mut d,p)?
+    d.key(p,"ArrowUp")?
+    wait_position(mut d,p,1.0,0.01)?
+    d.key(p,"ArrowDown")?
+    wait_position(mut d,p,0.0,0.01)?
     d.viewport(p,1280,680)?
     open_info(mut d,p)?
     d.contains(p,INFO_PANEL,"Video resolution")?

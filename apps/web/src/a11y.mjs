@@ -320,6 +320,25 @@ function renderWatchPanel(s, dispatch) {
   return panel
 }
 
+function sliderKey(ev, value, max, horizontal, change) {
+  if (ev.altKey || ev.metaKey || ev.ctrlKey) return
+  const arrow = ev.shiftKey ? 10 : 1
+  let next
+  switch (ev.key) {
+    case 'Home': next = 0; break
+    case 'End': next = max; break
+    case 'ArrowLeft': next = value - (ev.shiftKey ? 10 : horizontal); break
+    case 'ArrowRight': next = value + (ev.shiftKey ? 10 : horizontal); break
+    case 'ArrowDown': next = Math.round(value - arrow); break
+    case 'ArrowUp': next = Math.round(value + arrow); break
+    case 'PageDown': next = Math.round(value - 10); break
+    case 'PageUp': next = Math.round(value + 10); break
+    default: return
+  }
+  ev.preventDefault()
+  change(Math.max(0, Math.min(max, next)))
+}
+
 function createPlayerMirror(dispatch, focusAfter) {
   let latest = null
   let lastDrawerOpen = false
@@ -339,7 +358,7 @@ function createPlayerMirror(dispatch, focusAfter) {
     type: 'range',
     min: '0',
     max: '1',
-    step: '0.1',
+    step: '1',
     value: '0',
     'aria-label': 'Playback position',
     'aria-valuenow': '0',
@@ -349,19 +368,8 @@ function createPlayerMirror(dispatch, focusAfter) {
   })
   posInput.addEventListener('keydown', ev => {
     const p = latest?.player || {}
-    const pos = Number(p.position || 0)
-    const dur = Number(p.duration || 0)
-    let next = null
-    if (ev.key === 'Home') next = 0
-    else if (ev.key === 'End') next = dur
-    else if (ev.key === 'ArrowLeft') next = Math.max(0, pos - 10)
-    else if (ev.key === 'ArrowRight') next = Math.min(dur > 0 ? dur : pos + 10, pos + 10)
-    else if (ev.key === 'PageDown') next = Math.max(0, pos - 30)
-    else if (ev.key === 'PageUp') next = Math.min(dur > 0 ? dur : pos + 30, pos + 30)
-    if (next !== null) {
-      ev.preventDefault()
-      dispatch({ kind: 'seek', seconds: next })
-    }
+    sliderKey(ev, Number(p.position || 0), Number(p.duration || 0), 10,
+      seconds => dispatch({ kind: 'seek', seconds }))
   })
 
   const sliderCtrl = el('div', {
@@ -383,16 +391,8 @@ function createPlayerMirror(dispatch, focusAfter) {
   volInput.addEventListener('change', onVolChange)
   volInput.addEventListener('keydown', ev => {
     const p = latest?.player || {}
-    const vol = p.muted ? 0 : Math.round(p.volume ?? 100)
-    let next = null
-    if (ev.key === 'Home') next = 0
-    else if (ev.key === 'End') next = 100
-    else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') next = Math.max(0, vol - 5)
-    else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') next = Math.min(100, vol + 5)
-    if (next !== null) {
-      ev.preventDefault()
-      dispatch({ kind: 'volume', volume: next })
-    }
+    sliderKey(ev, p.muted ? 0 : Math.round(p.volume ?? 100), 100, 1,
+      volume => dispatch({ kind: 'volume', volume }))
   })
 
   const timeToggleBtn = btn('0:00', () => dispatch({ kind: 'action', name: 'player-toggle-time' }), { 'data-a11y-key': 'pl-time', 'aria-label': 'Show total duration' })
@@ -498,7 +498,7 @@ function createPlayerMirror(dispatch, focusAfter) {
     const maxStr = String(Math.max(dur, 1))
     if (posInput.max !== maxStr) posInput.max = maxStr
     posInput.value = String(pos)
-    const nowStr = String(Math.round(pos))
+    const nowStr = String(pos)
     if (posInput.getAttribute('aria-valuenow') !== nowStr) posInput.setAttribute('aria-valuenow', nowStr)
     const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0
     sliderIndicator.style.width = `${pct}%`
@@ -510,6 +510,7 @@ function createPlayerMirror(dispatch, focusAfter) {
 
     const volVal = String(p.muted ? 0 : Math.round(p.volume ?? 100))
     if (volInput.value !== volVal) volInput.value = volVal
+    if (volInput.getAttribute('aria-valuenow') !== volVal) volInput.setAttribute('aria-valuenow', volVal)
 
     const chs = p.chapters || []
     const hasChapters = chs.length > 1
@@ -1465,7 +1466,7 @@ function keyboardFocus(overlayRoot, dispatch) {
       lastPlay = play
       dispatch({ kind: 'cardFocus', card: id, play })
     }
-    ring.hidden = !visible || node.matches('[role=option]') || !(card || node.hasAttribute('data-aligned') || node.hasAttribute('data-page-control'))
+    ring.hidden = !visible || node.matches('[role=option], input[type=range]') || !(card || node.hasAttribute('data-aligned') || node.hasAttribute('data-page-control'))
     if (ring.hidden) return
     const { left, top, width, height } = node.getBoundingClientRect()
     const poster = card && node.classList.contains('media-card-open')
@@ -1474,10 +1475,15 @@ function keyboardFocus(overlayRoot, dispatch) {
     const h = poster ? width * (card.dataset.landscape === 'true' ? 0.5625 : 1.5) : checkbox ? 16 : height
     const select = node.getAttribute('role') === 'combobox'
     ring.classList.toggle('select-focus', select)
-    const radius = node.getAttribute('role') === 'tab' ? '6px' : node.dataset.a11yKey === 'sel:browse_sort' ? '8px 0 0 8px' : card && !poster ? '50%' : checkbox ? '4px' : '8px'
+    const playerIcon = node.tagName === 'BUTTON' && width === height && node.closest('.media-player')
+    const radius = node.getAttribute('role') === 'tab' ? '6px'
+      : node.dataset.a11yKey === 'sel:browse_sort' ? '8px 0 0 8px'
+      : node.dataset.a11yKey === 'pl-time' ? '0'
+      : playerIcon || (card && !poster) ? '50%' : checkbox ? '4px' : '8px'
     Object.assign(ring.style, {
       left: left + 'px', top: (checkbox ? top + (height - h) / 2 : top) + 'px',
       width: w + 'px', height: h + 'px', borderRadius: radius,
+      backgroundColor: playerIcon && !node.matches(':hover') ? 'rgba(255,255,255,.16)' : '',
     })
   }
   function schedule() {

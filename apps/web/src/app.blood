@@ -224,12 +224,18 @@ priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
         let i = mark.node.to_u64()
         if i >= win.slab.shown.presented.len() { continue }
         if mark.field_label is .Some((at, len)) {
+            let label = std.text.from_utf8_slice(bytes[at.to_u64()..(at + len).to_u64()]) ?? ""
             let style = win.slab.shown.style[i]
             if style.bg is .Some(bg) {
                 let color = "rgb(${ui.linear_to_srgb_u8(bg.r)} ${ui.linear_to_srgb_u8(bg.g)} ${ui.linear_to_srgb_u8(bg.b)})"
-                fields.push("\"${win.slab.shown.id[i].bits}\":[\"${color}\",${style.pad.left},${style.pad.right}]")
+                let numeric = ""
+                if a.category == "Transcoding" {
+                    for limit in a.encoding.job_limits() {
+                        if limit.label == label { numeric = ",[${wire.quote(limit.name)},${limit.maximum}]" }
+                    }
+                }
+                fields.push("\"${win.slab.shown.id[i].bits}\":[\"${color}\",${style.pad.left},${style.pad.right}$numeric]")
             }
-            let label = std.text.from_utf8_slice(bytes[at.to_u64()..(at + len).to_u64()]) ?? ""
             if label == "Search your libraries" || label == "Filter libraries" {
                 let r = win.slab.shown.presented[i]
                 let value = if label == "Filter libraries" { a.library_filter } else { a.search }

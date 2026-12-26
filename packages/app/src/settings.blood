@@ -471,6 +471,28 @@ priv fn draw_general_settings(a: App, mut v: ui.View<Msg>) {
     })
 }
 
+fn job_limit_text(text: str) -> str {
+    let n = std.num.parse_f64(text) ?? 0.0
+    if !n.is_finite() { return "0" }
+    if n == n.round() && n.abs() < 9_007_199_254_740_992.0 { return "${n.to_i64()}" }
+    text.clone()
+}
+
+pub struct JobLimit {
+    value: str
+    name: str
+    label: str
+    maximum: i64
+}
+
+pub fn EncodingDraft.job_limits(e: EncodingDraft) -> [JobLimit; 3] {
+    [
+        JobLimit { value: e.threads.clone(), name: "tc_threads", label: "CPU threads per job", maximum: 256 },
+        JobLimit { value: e.max_jobs.clone(), name: "tc_max_jobs", label: "Maximum concurrent jobs", maximum: 128 },
+        JobLimit { value: e.gpu_jobs.clone(), name: "tc_gpu_jobs", label: "Maximum jobs per GPU", maximum: 32 }
+    ]
+}
+
 priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) {
     let e = a.encoding
     let m_st = st_muted(mut v)
@@ -535,15 +557,14 @@ priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View
         settings_divider(mut v, "div2")
         settings_section_header(mut v, "sec_lim", "gauge", "Job limits", "")
         v.row("limits", ui.Box { gap: 16.0 }, |mut v| {
-            v.col("c1", ui.Box { w: .Fill }, |mut v| {
-                text_input_opts(mut v, "th", "CPU threads per job", e.threads, "tc_threads", TextInputOpts { settings_style: true, disabled: e.saving })
-            })
-            v.col("c2", ui.Box { w: .Fill }, |mut v| {
-                text_input_opts(mut v, "mj", "Maximum concurrent jobs", e.max_jobs, "tc_max_jobs", TextInputOpts { settings_style: true, disabled: e.saving })
-            })
-            if e.encoder != "cpu" {
-                v.col("c3", ui.Box { w: .Fill }, |mut v| {
-                    text_input_opts(mut v, "gj", "Maximum jobs per GPU", e.gpu_jobs, "tc_gpu_jobs", TextInputOpts { settings_style: true, disabled: e.saving })
+            for limit in e.job_limits() {
+                if limit.name == "tc_gpu_jobs" && e.encoder == "cpu" { continue }
+                v.col(limit.name, ui.Box { w: .Fill }, |mut v| {
+                    text_input_opts(mut v, "number", limit.label, limit.value, limit.name, TextInputOpts {
+                        settings_style: true
+                        disabled: e.saving
+                        limits: if a.desktop { .Some((1, limit.maximum)) } else { .None }
+                    })
                 })
             }
         })

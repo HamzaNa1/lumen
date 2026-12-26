@@ -697,16 +697,15 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                             pad: ui.Insets.zero()
                             bg: .Some(ui.Color.clear())
                             color: .Some(overlay_white(a.desktop, 0.85))
-                            hover_color: .Some(col_white())
                             font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right)
                             text_trim: ui.TextTrim.Cap
                             opacity: if duration <= 0.0 { 0.45 } else { 1.0 }
                         })
                         if duration <= 0.0 {
-                            v.button_box("time_tog", right_time, .Fixed { pt: right_w }, .Fixed { pt: 18.0 }, rt_st, Msg.Noop)
+                            v.button_box("time_tog", right_time, .Fixed { pt: right_w }, .Fixed { pt: 12.0 }, rt_st, Msg.Noop)
                             v.describe(ui.DISABLED, "")
                         } else {
-                            v.button_box("time_tog", right_time, .Fixed { pt: right_w }, .Fixed { pt: 18.0 }, rt_st, Msg.Action { name: "player-toggle-time", id: "" })
+                            v.button_box("time_tog", right_time, .Fixed { pt: right_w }, .Fixed { pt: 12.0 }, rt_st, Msg.Action { name: "player-toggle-time", id: "" })
                             v.describe(0u8, "pl-time")
                         }
                     })
@@ -741,8 +740,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                         v.row("vol_grp", ui.Box { w: .Hug, align: .Center, gap: 2.0, pad: ui.Insets { left: 0.0, right: 8.0, top: 0.0, bottom: 0.0, specified: true } }, |mut v| {
                             player_icon_btn(a, mut v, "mute", if p.muted || p.volume <= 0.0 { "volume-mute" } else { "volume" }, 36.0, inactive,
                                 Msg.Action { name: "player-mute", id: "" })
-                            lumen_slider_styled(mut v, "volume", "Volume", p.volume.to_f32(), 100.0, a.desktop, 84.0, 3.0, 11.0, col_white(), inactive,
-                                |vol| Msg.PlayerVolume(vol))
+                            volume_slider(mut v, if p.muted { 0.0 } else { p.volume.to_f32() }, a.desktop, inactive)
                         })
 
                         let qbadge = quality_badge_text(p)

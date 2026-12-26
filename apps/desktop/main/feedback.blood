@@ -57,11 +57,60 @@ priv fn child_named(d: ui.engine.Decl, id: ui.Id, key: str, parent: bool = false
     p < i && d.id[p].child(key) == d.id[i]
 }
 
+@derive(Copy, Eq)
+priv struct Stepper {
+    direction: i32 = 0
+    pressed: bool = false
+}
+
+priv fn stepper_at_pointer(scene: ui.Scene<app.Msg>) -> Stepper {
+    let id = scene.hovered()
+    if id.is_none() || !child_named(scene.slab.v.decl, id, "number", true) { return Stepper {} }
+    let field = scene.rect_of(id) ?? { return Stepper {} }
+    if !app.number_stepper(field).contains(scene.eph.pointer_x, scene.eph.pointer_y) { return Stepper {} }
+    Stepper {
+        direction: if scene.eph.pointer_y < field.y + field.h * 0.5 { 1 } else { -1 }
+        pressed: scene.eph.input_grip.is_some()
+    }
+}
+
+priv fn Stepper.paint(step: Stepper, scene: ui.Scene<app.Msg>, mut fb: ui.engine.FrameBuffers) {
+    for entry in scene.slab.v.fields.view_of() {
+        let id = entry.id
+        if entry.read_only || (id != scene.hovered() && id != scene.focused()) || !child_named(scene.slab.v.decl, id, "number", true) { continue }
+        let i = (scene.slab.v.decl.find(id) ?? { continue }).to_u64()
+        let box = app.number_stepper(scene.slab.shown.presented[i])
+        let clip = scene.slab.shown.clip[i]
+        let flags = focus_flags(fb)
+        let bg = ui.Color.srgb(44u8, 44u8, 44u8, 1.0)
+        fb.quads.push(ui.engine.quad(box, clip, ui.engine.QUAD_RECT, flags, 0.0, 0.0, bg, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+        let clip_ix = fb.clips.len().to_u32()
+        fb.clips.push(ui.engine.clip_rect(clip))
+        let x = box.x.round() + 7.5
+        let y = box.y.round() + 9.0
+        for direction in [1i32, -1i32] {
+            let hovered = id == scene.hovered() && direction == step.direction
+            let channel: u8 = if hovered { 209u8 } else { 159u8 }
+            let ink = ui.Color.srgb(channel, channel, channel, 1.0)
+            let dy = direction.to_f32()
+            let size: f32 = if hovered && step.pressed { 4.0 } else { 5.0 }
+            let base = y - dy * (7.0 - size)
+            fb.tris.push(ui.engine.tri_inst(x, y - dy * 7.0, x - size, base, x + size, base, ink, ink, ink, 1.0, clip_ix, flags))
+        }
+    }
+}
+
 priv fn pointer_cursor(scene: ui.Scene<app.Msg>) -> ui.PointerCursor {
     if scene.hovered() == app.video_surface_id() { return .Default }
     let pick = scene.control(scene.hovered()) ?? { return .Default }
     if pick.target.action == ui.engine.Action.Field.to_u32() { return .Text }
-    if pick.target.action == ui.engine.Action.Press.to_u32() && !child_named(scene.slab.v.decl, scene.hovered(), "popup", true) { return .Pointer }
+    if pick.target.action == ui.engine.Action.Press.to_u32() {
+        let id = scene.hovered()
+        for key in ["popup", "page_scrollbar", "free_slider"] {
+            if child_named(scene.slab.v.decl, id, key, true) { return .Default }
+        }
+        return .Pointer
+    }
     .Default
 }
 
@@ -83,6 +132,19 @@ priv fn field_surface(scene: ui.Scene<app.Msg>, node: u64) -> ui.Color {
     }
 }
 
+// A dialog can span several draw bands. Band zero would put its focus border behind the field.
+priv fn focus_flags(fb: ui.engine.FrameBuffers) -> u32 {
+    let i = fb.quads.len()
+    while i > 0 {
+        i -= 1u64
+        let flags = fb.quads[i].flags
+        if (flags & ui.engine.QUAD_OVERLAY) != 0u32 {
+            return ui.engine.QUAD_OVERLAY | (flags & ui.engine.QUAD_DRAW_BAND_MASK)
+        }
+    }
+    ui.engine.QUAD_OVERLAY
+}
+
 priv fn FieldRing.paint(r: FieldRing, scene: ui.Scene<app.Msg>, mut fb: ui.engine.FrameBuffers, now: u64) {
     if r.id.is_none() { return }
     let amount = ui.clamp01(r.amount.sample(now).x)
@@ -96,9 +158,10 @@ priv fn FieldRing.paint(r: FieldRing, scene: ui.Scene<app.Msg>, mut fb: ui.engin
     let alpha = scene.slab.shown.alpha[i]
     let border = style.border ?? app.col_border_control()
     let ink = if border == app.col_danger() { border } else { bg.mix_srgb(app.col_accent(), 0.55) }
-    let halo = ui.engine.quad(rect.inset(-3.0), clip, ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY,
+    let flags = focus_flags(fb)
+    let halo = ui.engine.quad(rect.inset(-3.0), clip, ui.engine.QUAD_RECT, flags,
         style.radius + 3.0, 3.0, ui.Color.clear(), surface.mix_srgb(app.col_accent(), 0.12), 0.0, 0.0, 0.0, amount * alpha)
-    let line = ui.engine.quad(rect, clip, ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY,
+    let line = ui.engine.quad(rect, clip, ui.engine.QUAD_RECT, flags,
         style.radius, 1.0, ui.Color.clear(), border.mix_srgb(ink, amount), 0.0, 0.0, 0.0, alpha)
     if style.radii is .Some(c) {
         halo = halo.with_radii(c.tl + 3.0, c.tr + 3.0, c.br + 3.0, c.bl + 3.0)
@@ -140,17 +203,57 @@ priv fn scale_ink(c: [f16; 4], opacity: f32) -> simd<f16, 4> {
 struct InputFeedback {
     subpixels: f32
     caret: Caret = Caret {}
+    stepper: Stepper = Stepper {}
     cursor: ui.PointerCursor = .Default
     current: FieldRing = FieldRing {}
     previous: FieldRing = FieldRing {}
 }
 
+priv fn tab_feedback(mut a: app.App, mut scene: ui.Scene<app.Msg>, shift: bool) {
+    let id = scene.focused()
+    // The renderer includes pointer-only controls in the Tab order.
+    if id == app.video_surface_id() || child_named(scene.slab.v.decl, id, "page_scrollbar", true) {
+        scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift } }, app.draw, app.on_msg)
+    }
+    if a.playing() && !a.player.controls_visible {
+        a.reveal_controls()
+        scene.invalidate()
+    }
+    let focus = scene.focused()
+    for field in scene.slab.v.fields.view_of() {
+        if field.id != focus || field.read_only || field.value_len == 0 { continue }
+        let select = ui.FieldChange {
+            operation: .Select
+            selection: ui.FieldSelection { anchor: 0u64, caret: field.value_len.to_u64() }
+            basis: .Some(field.text_rev)
+        }
+        let _ = scene.edit_field_with(mut a, focus, select, app.draw, app.on_msg)
+        break
+    }
+}
+
 fn InputFeedback.tick(mut f: InputFeedback, mut a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent])
     needs { std.sys.Clock } {
-    f.caret.tick(mut scene, events)
+    let tab: Option<bool> = .None
+    for ev in events {
+        if ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT {
+            tab = if ev.kind == ui.engine.EV_KEY && ev.a == 9 { .Some((ev.mods & 2u32) != 0u32) } else { .None }
+        }
+    }
+    if tab is .Some(shift) && (scene.focused() != f.caret.field || (a.playing() && !a.player.controls_visible)) {
+        tab_feedback(mut a, mut scene, shift)
+    }
     let focus = if scene.focus_visible() { scene.focused() } else { ui.Id.none() }
-    if focus != a.keyboard_focus {
+    f.caret.tick(mut scene, events)
+    let step = stepper_at_pointer(scene)
+    if f.stepper != step {
+        f.stepper = step
+        scene.pending = scene.pending.join(.Paint)
+    }
+    let drag = scene.drag_id()
+    if focus != a.keyboard_focus || drag != a.drag_id {
         a.keyboard_focus = focus
+        a.drag_id = drag
         scene.invalidate()
     }
 }
@@ -161,18 +264,19 @@ fn InputFeedback.prepare(mut f: InputFeedback, a: app.App, mut scene: ui.Scene<a
     align_text(mut win, scene.slab.v.decl.bytes.view_of(), a.playing(), f.subpixels)
     app.align_icons(mut win.core.fb.strokes, win.core.fb.clips, win.ui_scale())
     smooth_strokes(mut win.core.fb.strokes, win.ui_scale())
-    f.paint(mut scene, mut win)
+    f.paint(mut scene, mut win, a.playing())
     app.align_edges(mut win.core.fb.quads, mut win.core.fb.clips, mut win.core.fb.runs, win.ui_scale())
 }
 
-priv fn InputFeedback.paint(mut f: InputFeedback, mut scene: ui.Scene<app.Msg>, mut win: ui.Window)
+priv fn InputFeedback.paint(mut f: InputFeedback, mut scene: ui.Scene<app.Msg>, mut win: ui.Window, video: bool)
     needs { ui.WindowHost, std.sys.Clock } {
-    let cursor = pointer_cursor(scene)
+    let cursor = if f.stepper.direction == 0 { pointer_cursor(scene) } else { ui.PointerCursor.Default }
     if cursor != f.cursor {
         let _ = win.set_cursor(cursor)
         f.cursor = cursor
     }
     f.caret.paint(scene, mut win.core.fb)
+    f.stepper.paint(scene, mut win.core.fb)
     let id = scene.focused()
     let field = !id.is_none() && scene.slab.v.fields.view_of().any(|entry| entry.id == id && !entry.read_only)
     let select = scene.focus_visible() && child_named(scene.slab.v.decl, id, "trig")
@@ -192,13 +296,17 @@ priv fn InputFeedback.paint(mut f: InputFeedback, mut scene: ui.Scene<app.Msg>, 
         scene.pending = scene.pending.join(.Paint)
     }
     if field || select || id.is_none() || !scene.focus_visible() { return }
+    if child_named(scene.slab.v.decl, id, "timeline", true) || child_named(scene.slab.v.decl, id, "volume", true) { return }
     let art = scene.rect_of(id.child("art_wrap"))
     let rect = art ?? (scene.rect_of(id) ?? { return })
     let i = (scene.slab.v.decl.find(id) ?? { return }).to_u64()
     let style = scene.slab.shown.style[i]
     let round = style.corners is .Circle
+    let square = child_named(scene.slab.v.decl, id, "free_slider", true) || child_named(scene.slab.v.decl, id, "time_tog")
     let radius = if round { rect.h * 0.5 } else if art.is_some() { 8.0 } else { style.radius }
-    let ring = if round { app.col_accent().with_alpha(0.42) } else { app.col_accent_ring() }
+    let ring = if video { app.col_accent().with_alpha(0.27) }
+        else if round { app.col_accent().with_alpha(0.42) } else { app.col_accent_ring() }
+    let flags = focus_flags(win.core.fb)
     win.core.fb.quads.push(ui.engine.quad(rect.inset(-4.0), scene.slab.shown.clip[i], ui.engine.QUAD_RECT,
-        ui.engine.QUAD_OVERLAY, radius + 4.0, 2.0, ui.Color.clear(), ring, 0.0, 0.0, 0.0, 1.0))
+        flags, if square { 0.0 } else { radius + 4.0 }, 2.0, ui.Color.clear(), ring, 0.0, 0.0, 0.0, 1.0))
 }
