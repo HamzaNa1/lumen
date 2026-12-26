@@ -1,7 +1,7 @@
 namespace player
 
 test "QuickTime rotation, mirror and pixel shape follow the track matrix without changing decode order" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
         let p = Playback.open(index(data)?,Selection {})?
         let original = present(mut p,data)?
@@ -65,7 +65,7 @@ test "Matroska applies pixel cropping before display dimensions and counterclock
 }
 
 test "The SDR surface respects HDR transfer metadata and display primaries" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/hdr.mp4")?
         let transfer = std.bytes.find(data,0,data.len(),"nclx")+6
         assert std.bytes.load_u16_be(data,transfer) == 16

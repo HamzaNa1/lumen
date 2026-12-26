@@ -1,6 +1,6 @@
 namespace player
 
-priv fn present(mut p: Playback, data: [u8]) -> Chunk fails { Error } {
+priv fn present(mut p: Playback, data: [u8]) -> Chunk needs { std.tasks.Tasks } fails { Error } {
     loop {
         match p.advance()? {
             .Index { offset, size } => p.supply(data[offset..offset+size])?
@@ -12,7 +12,7 @@ priv fn present(mut p: Playback, data: [u8]) -> Chunk fails { Error } {
 }
 
 test "presentation follows PTS, trims PCM precisely, and seeks through B frames in both directions" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
         let p = Playback.open(index(data)?,Selection {})?
         let frames: Vec<u32> = []
@@ -25,6 +25,15 @@ test "presentation follows PTS, trims PCM precisely, and seeks through B frames 
             assert (chunk.start-frames.len().to_f64()/24.0).abs() < 0.00001
             frames.push(std.hash.crc32(chunk.frame.pixels))
             pcm.append_move(move chunk.audio.samples)
+        }
+        let pending = Playback.open_deferred(index(data)?,Selection {})?
+        let renderer = VideoRenderer.new()
+        for checksum in frames {
+            let item = present(mut pending,data)?
+            assert item.frame.pixels.is_empty()
+            assert item.storage() >= 160*96*3
+            renderer.render(mut item.frame,160,96)
+            assert std.hash.crc32(item.frame.pixels) == checksum
         }
         assert frames[8] != frames[9]
         assert pcm.len() == 96256

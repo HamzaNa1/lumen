@@ -1,7 +1,7 @@
 namespace player
 
 test "AV1 preserves 10-bit tiles and film grain across reordered pictures and keyframe seeks" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion-av1.mp4")?
         let movie = index(data)?
         let t = movie.tracks[movie.track_index(.Video,1) ?? 0u64]
@@ -49,7 +49,7 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
 }
 
 test "AV1 chroma prediction uses the complete luma transform at the bottom and right edges" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/edges.webm")?
         let movie = index(data)?
         let t = movie.tracks[0]
@@ -59,5 +59,24 @@ test "AV1 chroma prediction uses the complete luma transform at the bottom and r
         let picture = d.pictures[slot]
         let bytes = Vec.filled(120u64*120*3,0u8)
         assert planar_crc(mut bytes,picture.planes,picture.pixels) == 0x07e1988a
+    }
+}
+
+test "parallel AV1 tiles join before filtering the shared edges and updating references" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/tiles.webm")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        let d = a1_open(t.config)?
+        let expected = [0x09821ac3u32,0x59d3da0b,0x7767d857,0xbd69a473,0x98e02784,0xf248bac7,0xb8fbe59d,0x5697c151]
+        let bytes = Vec.filled(768u64*704*3,0u8)
+        assert t.samples.len() == expected.len()
+        for i in 0u64..expected.len() {
+            let s = t.samples[i]
+            let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+            let picture = d.pictures[slot]
+            assert picture.h.nx*picture.h.ny == 4
+            assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
+        }
     }
 }

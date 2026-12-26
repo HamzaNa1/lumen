@@ -91,6 +91,7 @@ priv fn a1_levels_decode(mut r: A1Reader, mut q: [i64], tx: u64, ctx: u64, plane
     let adj = A1_ADJUST[tx]
     let w = A1_TW[adj]
     let h = A1_TH[adj]
+    for i in 0u64..w*h { q[i] = 0 }
     let eob = a1_eob(mut r,adj,ctx,plane,cls)?
     let i = eob
     while i != 0 {

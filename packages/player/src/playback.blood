@@ -18,7 +18,7 @@ pub struct Chunk {
 }
 
 pub fn Chunk.storage(c: Chunk) -> u64 {
-    c.frame.pixels.len()+c.frame.expanded.len()+c.frame.hdr_codes.len()+c.audio.samples.len()*4+c.caption.len()
+    frame_storage(c.frame)+c.audio.samples.len()*4+c.caption.len()
 }
 
 pub enum Step {
@@ -63,46 +63,47 @@ priv enum AudioDecoder {
     Mpeg { decoder: Mp3 }
 }
 
-priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
+priv fn open_video(t: Track, deferred: bool) -> VideoDecoder needs { std.tasks.Tasks } fails { Error } {
+    let colors = ColorOutput { container: t.signal, deferred }
     match t.codec {
         "fsv1" => .Screen { previous: Frame {} }
-        "apco" | "apcs" | "apcn" | "apch" | "ap4h" | "ap4x" | "V_PRORES" => .ProRes { colors: ColorOutput { container: t.signal } }
-        "jpeg" | "mjpa" | "MJPG" => .MotionJpeg { colors: ColorOutput { container: t.signal } }
+        "apco" | "apcs" | "apcn" | "apch" | "ap4h" | "ap4x" | "V_PRORES" => .ProRes { colors: move colors }
+        "jpeg" | "mjpa" | "MJPG" => .MotionJpeg { colors: move colors }
         "avc1" | "avc3" => {
             let decoder = Avc.new(t.config)?
-            decoder.colors.container = t.signal
+            decoder.colors = move colors
             .H264 { decoder: move decoder }
         }
         "hvc1" | "hev1" => {
             let decoder = Hevc.new(t.config)?
-            decoder.colors.container = t.signal
+            decoder.colors = move colors
             .H265 { decoder: move decoder }
         }
         "V_THEORA" => {
             let decoder = th_open(t.config)?
-            decoder.colors.container = t.signal
+            decoder.colors = move colors
             .TheoraVideo { decoder: move decoder }
         }
-        "vp08" => .Vp8Video { decoder: Vp8 { colors: ColorOutput { container: t.signal } } }
-        "vp09" => .Vp9Video { decoder: Vp9 { colors: ColorOutput { container: t.signal } } }
+        "vp08" => .Vp8Video { decoder: Vp8 { colors: move colors } }
+        "vp09" => .Vp9Video { decoder: Vp9 { colors: move colors } }
         "av01" => {
             let decoder = a1_open(t.config)?
-            decoder.colors.container = t.signal
+            decoder.colors = move colors
             .Av1Video { decoder: move decoder }
         }
         "mp4v" => {
             let decoder = Mpeg4.new(t.config)?
-            decoder.colors.container = t.signal
+            decoder.colors = move colors
             .Visual { decoder: move decoder }
         }
         "s263" | "flv1" => {
             let decoder = short_decoder(t.codec == "flv1")
-            decoder.colors.container = t.signal
+            decoder.colors = move colors
             .Visual { decoder: move decoder }
         }
         "mp1v" | "mp2v" | "m1v " | "m2v " => {
             let decoder = v2_open(t.config)?
-            decoder.colors.container = t.signal
+            decoder.colors = move colors
             .MpegVideo { decoder: move decoder }
         }
         _ => .Uncompressed { format: raster(t)? }
@@ -132,7 +133,7 @@ priv fn can_start(v: VideoDecoder, data: [u8]) -> bool fails { Error } {
     }
 }
 
-priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fails { Error } {
+priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
     match std.mem.replace(mut v,.Off) {
         .Screen { previous } => {
             flash_screen(mut previous,data)?
@@ -257,6 +258,7 @@ priv const MORE_INDEX: u64 = MAX_TRACKS+1
 
 pub struct Playback {
     priv movie: Movie
+    priv deferred: bool = false
     priv video: u64 = NO_TRACK
     priv audio: u64 = NO_TRACK
     priv subtitle: u64 = NO_TRACK
@@ -294,8 +296,15 @@ pub fn Movie.track_index(m: Movie, kind: Kind, number: u64) -> Option<u64> {
     .None
 }
 
-pub fn Playback.open(move movie: Movie, target: Selection) -> Playback fails { Error } {
+pub fn Playback.open(move movie: Movie, target: Selection) -> Playback needs { std.tasks.Tasks } fails { Error } {
     let p = Playback { movie: move movie }
+    p.seek(target)?
+    p
+}
+
+// The recipient must pass each picture through VideoRenderer before presenting it.
+pub fn Playback.open_deferred(move movie: Movie, target: Selection) -> Playback needs { std.tasks.Tasks } fails { Error } {
+    let p = Playback { movie: move movie, deferred: true }
     p.seek(target)?
     p
 }
@@ -329,16 +338,18 @@ priv fn video_rate(t: Track) -> f64 {
     if span > 0.0 { last.to_f64()/span } else { 0.0 }
 }
 
-pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
+pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks } fails { Error } {
     let movie = std.mem.replace(mut p.movie,Movie { size: 0 })
-    p = Playback { movie: move movie }
+    p = Playback { movie: move movie, deferred: p.deferred }
     p.duration = p.movie.duration
     if !target.seconds.is_finite() { fail .Malformed }
     let time = std.num.clamp(target.seconds,0.0,p.duration)
     p.video = p.movie.track_index(.Video,1) ?? NO_TRACK
+    p.subtitle = p.movie.track_index(.Subtitle,target.subtitle) ?? NO_TRACK
     if p.video != NO_TRACK {
         let track = p.movie.tracks[p.video]
-        p.v = open_video(track)?
+        let overlay = p.subtitle != NO_TRACK && bitmap_codec(p.movie.tracks[p.subtitle].codec)
+        p.v = open_video(track,p.deferred && !overlay && !remap_pixels(track.layout))?
         p.video_codec = track.codec.clone()
         p.frame_rate = video_rate(track)
         p.display = track.frame_at(time)
@@ -383,7 +394,6 @@ pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
         }
     }
     if p.audio == NO_TRACK && p.video == NO_TRACK { fail .Unsupported }
-    p.subtitle = p.movie.track_index(.Subtitle,target.subtitle) ?? NO_TRACK
     if p.subtitle != NO_TRACK {
         let track = p.movie.tracks[p.subtitle]
         if !text_codec(track.codec) && !bitmap_codec(track.codec) {
@@ -435,7 +445,7 @@ priv fn prepare_chunk(mut p: Playback) -> bool fails { Error } {
             for i in 0u64..p.queued.len() {
                 if p.queued[i].index == wanted {
                     let chosen = p.queued.swap_remove(i) ?? { fail .Video }
-                    p.queued_bytes -= chosen.frame.pixels.len()+chosen.frame.hdr_codes.len()
+                    p.queued_bytes -= frame_storage(chosen.frame)
                     p.output.frame = move chosen.frame
                     p.output.picture_time = std.num.max(0.0,t.samples[wanted].pts)
                     display_frame(mut p.output.frame,t.layout)?
@@ -496,7 +506,7 @@ pub fn Playback.advance(mut p: Playback) -> Step fails { Error } {
     .Present { chunk: move chunk }
 }
 
-pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
+pub fn Playback.supply(mut p: Playback, data: [u8]) needs { std.tasks.Tasks } fails { Error } {
     let track = p.waiting
     p.waiting = NO_TRACK
     if track == NO_TRACK { fail .Malformed }
@@ -519,7 +529,7 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
         let display = sample.pts >= video_time(p)
         let frame = decode_video(mut p.v,packet,display)?
         if display {
-            p.queued_bytes += frame.pixels.len()+frame.hdr_codes.len()
+            p.queued_bytes += frame_storage(frame)
             if p.queued.len() >= 18 || p.queued_bytes > 201326592 { fail .Limit }
             p.queued.push(QueuedFrame { index: p.next_v, frame: move frame })
         }

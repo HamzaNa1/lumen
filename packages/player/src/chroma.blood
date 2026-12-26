@@ -95,6 +95,10 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
 
 priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wide: [i16], depth: i64, stride: u64, rows: u64,
     left: u64, top: u64, w: u64, h: u64) -> Frame {
+    if colors.deferred && !wide.is_empty() {
+        let source = PlanarSource { samples: wide.to_vec(), signal, stride, rows, left, top }
+        return Frame { width: w, height: h, depth, source: move source }
+    }
     if (w|h)&1 != 0 || depth > 12 {
         let at = stride*rows+(top/2)*(stride/2)+left/2
         let planes = [

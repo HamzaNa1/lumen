@@ -1,7 +1,7 @@
 namespace player
 
 test "HEVC Main 10 retains B pictures at native precision and seeks across GOPs" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion-hevc.mp4")?
         let movie = index(data)?
         let t = movie.tracks[0]

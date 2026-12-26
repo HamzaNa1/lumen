@@ -1,7 +1,7 @@
 namespace player
 
 test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorbis overlap" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.webm")?
         let movie = index(data)?
         let t = movie.tracks[0]
@@ -50,7 +50,7 @@ test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorb
 }
 
 test "a paused WebM opens on its first picture when the first cluster starts just after zero" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/playback.webm")?
         let p = Playback.open(index(data)?,Selection {})?
         let first = present(mut p,data)?

@@ -46,16 +46,17 @@ priv fn send_chunk(request: DecodeRequest, move chunk: player.Chunk, network: i6
     output.send(Decoded { generation: request.generation, event: move event }) is .Ok(_)
 }
 
-// Keep scaling off the UI thread and let the decoder start the next picture while this one is filtered.
+// Decode the next picture while this one is converted to display RGB and scaled.
 priv fn texture_worker(input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>) {
     let target = VideoTarget {}
+    let renderer = player.VideoRenderer.new()
     loop {
         let msg = input.recv() ?? { break }
         if sizes.try_recv() is .Ok(size) { target = size }
         if msg.generation < target.generation { continue }
         let event = match move msg.event {
             .Decoded { chunk, network } => {
-                chunk.frame.prepare_texture(target.width,target.height)
+                renderer.render(mut chunk.frame,target.width,target.height)
                 DecodeEvent.Decoded { chunk: move chunk, network }
             }
             other => move other
@@ -67,10 +68,10 @@ priv fn texture_worker(input: std.sync.Channel<Decoded>, output: std.sync.Channe
 priv fn play_source(
     request: DecodeRequest, mut source: MediaInput, mut index: player.Movie,
     commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>
-) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock } fails { wire.Error } {
+) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
     let movie = if index.covers(request.select) { std.mem.replace(mut index,player.Movie.new(0)) }
         else { open_movie(mut source,request.select)? }
-    let playback = player.Playback.open(move movie,request.select) catch { e => fail playback_error(e) }
+    let playback = player.Playback.open_deferred(move movie,request.select) catch { e => fail playback_error(e) }
     let generation = request.generation
     let ready = DecodeEvent.Loaded {
         duration: playback.duration, warning: playback.warning.clone(), fps: playback.frame_rate,

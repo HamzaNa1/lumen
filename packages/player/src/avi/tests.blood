@@ -1,7 +1,7 @@
 namespace player
 
 test "AVI seeks across split MP3 frames using OpenDML, relative and missing indexes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.avi")?
         let target = 2.3125
         let image = 0u32

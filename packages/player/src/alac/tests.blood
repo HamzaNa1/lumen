@@ -1,7 +1,7 @@
 namespace player
 
 test "Apple Lossless preserves all 24 bits through prediction and seeks into a partial final packet" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/short.m4a")?
         let movie = index(data)?
         let t = movie.tracks[0]

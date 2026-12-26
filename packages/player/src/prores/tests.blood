@@ -1,7 +1,7 @@
 namespace player
 
 test "ProRes 4444 preserves color and transparency through decoding, seeking and enlargement" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mov")?
         let movie = index(data)?
         let t = movie.tracks[0]
@@ -44,7 +44,7 @@ test "ProRes 4444 preserves color and transparency through decoding, seeking and
 }
 
 test "QuickTime decodes both ProRes 422 fields and seeks inside a 24-bit PCM block" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/fields.mov")?
         let movie = index(data)?
         let t = movie.tracks[0]

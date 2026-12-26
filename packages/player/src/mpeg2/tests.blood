@@ -1,7 +1,7 @@
 namespace player
 
 test "MPEG-2 interlaced pictures seek across an open group without losing the previous reference" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let bytes = std.sys.Fs.read("tests/fixtures/motion.m2v")?
         let movie = index(bytes)?
         let t = movie.tracks[0]

@@ -41,7 +41,7 @@ priv fn transform_flag(mut c: Entropy, a: Mb, b: Mb) -> bool fails { Error } {
     if c.cabac { bin(mut c,399+yes(a.transform8)+yes(b.transform8))? != 0 } else { flag(mut c.b)? }
 }
 
-priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b: Bits) fails { Error } {
+priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b: Bits) needs { std.tasks.Tasks } fails { Error } {
     let s = avc.config.sps
     let p = avc.config.pps
     let c = entropy(b,sh,p.cabac,p.color)?
@@ -58,6 +58,9 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
     let run = true
     let bottom_skip = false
     if first+1 != meta.len() { fail .Video }
+    let parallel = sh.kind != 2 && !s.adaptive && !s.bypass && s.chroma == 1 && count-first >= 1024 && count <= 16384 && std.tasks.Tasks.width() > 1
+    let batch: Vec<AvcJob> = []
+    if parallel { batch.reserve(count-first) }
     let r = [0i64;768]
     for addr in first..count {
         let x = addr%width
@@ -91,6 +94,7 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
         mb.large = code > bias
         mb.direct = sh.kind == 1 && code == 0
         let mode = (std.num.max(0i64,code-bias-1)).to_u8()
+        let neighbors = [false;4]
         if code == bias+25 {
             pcm(mut c,mut pic,pos,size,p)?
             mb.pcm = true
@@ -120,24 +124,38 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
                 residual(mut c,mut mb,a,above,p,s.bypass && qp == -bias_qp,mut r)?
             } else { previous_delta = false }
             if mb.intra {
-                let neighbors = if pos.adaptive {
+                neighbors = if pos.adaptive {
                     [usable(a,p),usable(above,p),usable(meta[adjacent_mb(pos,pic.fields,-1,-1,16).index],p),
                         usable(meta[adjacent_mb(pos,pic.fields,1,-1,16).index],p)]
                 } else { [usable(a,p),usable(above,p),
                     x > 0 && addr > width+first && usable(meta[addr-width],p),
                     x+1 < width && addr+1 >= width+first && addr >= width && usable(meta[addr-width+2],p)] }
-                intra_picture(mut pic.yuv,pos,size,mb,mode%4,neighbors,r,s.bypass && qp == -bias_qp,p)?
+                if !parallel { intra_picture(mut pic.yuv,pos,size,mb,mode%4,neighbors,r,s.bypass && qp == -bias_qp,p)? }
             } else {
                 let whole = if sh.kind == 0 { code == 0 } else { code > 0 && code < 4 }
-                inter_picture(mut pic,pos,avc,sh,lists,r,mb.cbp == 0,whole)
+                mb.uniform = whole
+                if !parallel {
+                    let current = avc_poc(pic,pos.field,pos.addr&1!=0)
+                    inter_picture(mut pic.yuv,pic.mv,current,false,pos,avc,sh,lists,r,mb.cbp == 0,whole)
+                }
             }
         }
         if mb.intra {
             for i in 0u64..16 { pic.mv[addr*16+i] = [Motion { ready: true };2] }
         }
+        if parallel {
+            let job = AvcJob { mode: mode%4,neighbors }
+            if !mb.pcm && (mb.intra || mb.cbp != 0) {
+                for i in 0u64..384 { job.samples[i] = std.num.clamp(r[i],-16383,16383).to_i16() }
+            }
+            batch.push(job)
+        }
         meta.push(move mb)
-        if c.cabac { if (!s.adaptive || addr&1 != 0) && terminate(mut c)? { return } }
-        else if skip == 0 && !more_rbsp(c.b) { return }
+        let done = if c.cabac { (!s.adaptive || addr&1 != 0) && terminate(mut c)? } else { skip == 0 && !more_rbsp(c.b) }
+        if done {
+            if parallel { avc_reconstruct(mut pic,meta,avc,sh,lists,mut batch)? }
+            return
+        }
     }
     fail .Video
 }
@@ -164,7 +182,7 @@ priv fn disposable(data: [u8], length: u64) -> bool fails { Error } {
     picture
 }
 
-priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
+priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture needs { std.tasks.Tasks } fails { Error } {
     let at = 0u64
     let pic = Picture { yuv: [] }
     let meta: Vec<Mb> = [Mb {}]

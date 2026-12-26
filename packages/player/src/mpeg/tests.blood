@@ -12,7 +12,7 @@ priv fn reframe_transport(input: [u8], stride: u64) -> Vec<u8> {
 }
 
 test "transport packet boundaries preserve AVC pictures, ADTS and the clock on a seek" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let original = std.sys.Fs.read("tests/fixtures/motion.mp4")?
         let source = std.sys.Fs.read("tests/fixtures/motion.m2ts")?
         let reference = Playback.open(index(original)?,Selection {})?
@@ -53,7 +53,7 @@ test "transport packet boundaries preserve AVC pictures, ADTS and the clock on a
 }
 
 test "program streams preserve picture order across PES headers and stop audio at its own end" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let original = std.sys.Fs.read("tests/fixtures/motion.m2v")?
         let bytes = std.sys.Fs.read("tests/fixtures/motion.mpg")?
         let raw = Playback.open(index(original)?,Selection {})?

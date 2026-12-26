@@ -139,7 +139,7 @@ priv fn a1_inverse(mut v: [i64], n: u64, family: u64, bound: i64) {
 }
 
 priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, x: u64, y: u64, tx: u64, kind: u64,
-    q: [i64], eob: u64, lossless: bool, depth: i64) {
+    mut buf: [i64], eob: u64, lossless: bool, depth: i64) {
     let w = A1_TW[tx]
     let h = A1_TH[tx]
     let cw = std.num.min(info.stride-x,w)
@@ -152,7 +152,7 @@ priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, x: u64, y: u64, tx: u64
     let shift = A1_ROW_SHIFT[tx].to_i64()
     let scale = w == 2*h || h == 2*w
     if eob == 1 && kind == 0 && !lossless {
-        let v = if scale { a1_round(q[0]*2896,12) } else { q[0] }
+        let v = if scale { a1_round(buf[0]*2896,12) } else { buf[0] }
         let row = std.num.clamp(a1_round(a1_round(v*2896,12),shift),-col_bound,col_bound-1)
         let dc = a1_round(a1_round(row*2896,12),4)
         for j in 0u64..ch {
@@ -165,15 +165,19 @@ priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, x: u64, y: u64, tx: u64
     }
     let hor = [0u64,0,1,1,0,2,2,2,1,3,3,0,3,1,3,2][kind]
     let ver = [0u64,1,0,1,2,0,2,1,2,3,0,3,1,3,2,3][kind]
-    let buf = [0i64;4096]
-    for j in 0u64..std.num.min(32u64,h) {
+    // A 64-wide transform stores 32 coefficients per row. Expand it backwards in the tile buffer.
+    let j = std.num.min(32u64,h)
+    for k in j*w..h*w { buf[k] = 0 }
+    while j > 0 {
+        j -= 1
         let off = j*w
         let nz = false
         for i in 0u64..width {
-            let v = q[j*width+i]
+            let v = buf[j*width+i]
             buf[off+i] = if scale { a1_round(v*2896,12) } else { v }
             nz = nz || v != 0
         }
+        for i in width..w { buf[off+i] = 0 }
         if !nz { continue }
         if lossless { inverse_walsh4(mut buf[off..off+w],2) }
         else { a1_inverse(mut buf[off..off+w],w,hor,row_bound) }

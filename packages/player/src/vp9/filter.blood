@@ -48,8 +48,7 @@ priv fn n9_level(h: N9Header, c: N9Cell) -> i64 {
     std.num.clamp(level+(adjust<<(h.level>>5)),0,63)
 }
 
-priv fn n9_filter_sb(mut t: N9Tile, plane: VideoPlane, bx: u64, by: u64, horizontal: bool) {
-    let h = t.h
+priv fn n9_filter_sb(mut pixels: [i16], h: N9Header, grid: [N9Cell], plane: VideoPlane, bx: u64, by: u64, horizontal: bool) {
     let sub = if horizontal { plane.sy } else { plane.sx }
     let other = if horizontal { plane.sx } else { plane.sy }
     let stride = if horizontal { plane.stride } else { 1u64 }
@@ -69,7 +68,7 @@ priv fn n9_filter_sb(mut t: N9Tile, plane: VideoPlane, bx: u64, by: u64, horizon
             let y = if horizontal { pos } else { start }
             let col = (x>>3)<<plane.sx
             let row = (y>>3)<<plane.sy
-            let c = t.grid[row*h.cols+col]
+            let c = grid[row*h.cols+col]
             let wl = std.num.max(1u64,c.wl.to_u64())
             let hl = std.num.max(1u64,c.hl.to_u64())
             let tx = std.num.min(c.tx.to_u64(),std.num.min(wl-plane.sx,hl-plane.sy))
@@ -84,19 +83,27 @@ priv fn n9_filter_sb(mut t: N9Tile, plane: VideoPlane, bx: u64, by: u64, horizon
             let lim = if sharp > 0 { std.num.clamp(lvl>>shift,1,9-sharp) } else { lvl }
             let f = EdgeFilter { scale, width, limit: lim*scale, boundary: (2*(lvl+2)+lim)*scale, threshold: (lvl>>4)*scale }
             let at = plane.offset+y*plane.stride+x
-            for j in 0u64..std.num.min(8u64,length-start) { n9_edge(mut t.image.pixels,at+j*next,stride,f) }
+            for j in 0u64..std.num.min(8u64,length-start) { n9_edge(mut pixels,at+j*next,stride,f) }
         }
     }
 }
 
-priv fn n9_filter(mut t: N9Tile) {
+priv fn n9_filter(mut t: N9Tile) needs { std.tasks.Tasks } {
+    let h = t.h
     let planes = t.image.planes
-    for j in 0u64..(t.h.rows+7)/8 {
-        for i in 0u64..(t.h.cols+7)/8 {
-            for plane in planes {
-                n9_filter_sb(mut t,plane,i*8,j*8,false)
-                n9_filter_sb(mut t,plane,i*8,j*8,true)
+    let grid = t.grid.view_of()
+    let span = filter_span(planes,t.image.pixels.len())
+    std.tasks.par_for_chunks_mut<i16>(mut t.image.pixels,span,|part, mut pixels| {
+        for p in 0u64..3 {
+            let plane = planes[p]
+            if plane.offset/span != part { continue }
+            plane.offset -= span*part
+            for j in 0u64..(h.rows+7)/8 {
+                for i in 0u64..(h.cols+7)/8 {
+                    n9_filter_sb(mut pixels,h,grid,plane,i*8,j*8,false)
+                    n9_filter_sb(mut pixels,h,grid,plane,i*8,j*8,true)
+                }
             }
         }
-    }
+    })
 }

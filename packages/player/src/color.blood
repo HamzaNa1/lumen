@@ -11,6 +11,7 @@ priv struct VideoSignal {
 }
 
 priv struct ColorOutput {
+    deferred: bool = false
     container: VideoSignal = VideoSignal {}
     signal: VideoSignal = VideoSignal {}
     channel: Vec<[i32;4]> = []

@@ -1,7 +1,7 @@
 namespace player
 
 test "VP9 preserves 10-bit picture precision, Opus timing and seeks between keyframes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion-vp9.webm")?
         let movie = index(data)?
         let t = movie.tracks[0]
@@ -48,6 +48,24 @@ test "VP9 preserves 10-bit picture precision, Opus timing and seeks between keyf
             p.seek(Selection { seconds: time })?
             let chunk = present(mut p,data)?
             assert std.hash.crc32(chunk.frame.pixels) == frames[(time*24.0).to_u64()]
+        }
+    }
+}
+
+test "VP9 tile columns preserve row context and combine counts for the next picture" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/columns.webm")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        let d = Vp9 {}
+        let expected = [0xe8e2280au32,0x6321d785,0x5306700c,0x59c38545,0x51bdb4f9,0xf13d5588,0x37ba86a2,0xdc026ccb]
+        let bytes = Vec.filled(768u64*704*3,0u8)
+        assert t.samples.len() == expected.len()
+        for i in 0u64..expected.len() {
+            let s = t.samples[i]
+            let slot = n9_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+            let picture = d.pictures[slot]
+            assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
         }
     }
 }

@@ -109,6 +109,11 @@ priv fn matroska_display(mut t: Track, video: [u8]) fails { Error } {
     t.layout = layout
 }
 
+priv fn remap_pixels(layout: DisplayLayout) -> bool {
+    layout.left != 0 || layout.right != 0 || layout.top != 0 || layout.bottom != 0 ||
+        layout.flip_x || layout.flip_y || layout.transpose
+}
+
 priv fn display_frame(mut frame: Frame, layout: DisplayLayout) fails { Error } {
     if frame.width == 0 || frame.height == 0 { return }
     if layout.aspect > 0.0 { frame.pixel_aspect = layout.aspect }
@@ -116,7 +121,7 @@ priv fn display_frame(mut frame: Frame, layout: DisplayLayout) fails { Error } {
         layout.top >= frame.height || layout.bottom >= frame.height-layout.top { fail .Video }
     let w = frame.width-layout.left-layout.right
     let h = frame.height-layout.top-layout.bottom
-    if w == frame.width && h == frame.height && !layout.transpose && !layout.flip_x && !layout.flip_y { return }
+    if !remap_pixels(layout) { return }
     if frame.pixels.len() != frame.width*frame.height*4 { fail .Video }
     let dw = if layout.transpose { h } else { w }
     let dh = if layout.transpose { w } else { h }

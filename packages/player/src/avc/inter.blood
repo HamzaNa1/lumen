@@ -75,6 +75,29 @@ priv fn prediction_weights(motion: [Motion;2], sh: Slice, plane: u64, poc: i64, 
     Blend { w0: a.gain[plane], w1: b.gain[plane], shift, offset, round: (1i64<<shift)>>1 }
 }
 
+priv fn avc_extend(src: [i16], x: i64, y: i64, width: u64, b: AvcBlock, depth: i64, chroma: bool, mut out: [i16]) {
+    let extra = if chroma { 1u64 } else { 5u64 }
+    let pad = (extra/2).to_i64()
+    let pitch = std.num.max(8u64,b.w)+extra
+    let extended = [0i16;441]
+    let edge = b
+    edge.stride = pitch
+    for j in 0u64..b.h+extra {
+        let v = std.num.clamp(y+j.to_i64()-pad,0,b.height.to_i64()-1)
+        let at = b.origin+v.to_u64()*b.stride
+        if x >= pad && (x-pad).to_u64()+pitch <= width {
+            copy_samples(mut extended,j*pitch,src,at+(x-pad).to_u64(),pitch)
+        } else {
+            for i in 0u64..pitch {
+                let col = std.num.clamp(x+i.to_i64()-pad,0,width.to_i64()-1)
+                extended[j*pitch+i] = src[at+col.to_u64()]
+            }
+        }
+    }
+    if chroma { avc_chroma(extended,0,edge,mut out) }
+    else { avc_luma(extended,2*pitch+2,edge,depth,mut out) }
+}
+
 priv fn avc_sample_block(src: [i16], mv: Motion, block: AvcBlock, depth: i64, chroma: bool, mut out: [i16]) -> u64 {
     if mv.index < 0 { return 0 }
     let b = block
@@ -95,18 +118,23 @@ priv fn avc_sample_block(src: [i16], mv: Motion, block: AvcBlock, depth: i64, ch
     if x >= 0 && y >= 0 && max_x <= width.to_i64() && max_y <= b.height.to_i64() {
         let start = b.origin+y.to_u64()*b.stride+x.to_u64()
         if b.fx+b.fy == 0 { return start+1 }
-        if depth <= 10 && b.w >= 8 {
+        let end = x+std.num.max(8u64,b.w).to_i64()
+        if depth <= 10 && end <= width.to_i64() {
             if chroma {
-                if (b.fx == 0 || max_x < width.to_i64()) && (b.fy == 0 || max_y < b.height.to_i64()) {
+                if (b.fx == 0 || end < width.to_i64()) && (b.fy == 0 || max_y < b.height.to_i64()) {
                     avc_chroma(src,start,b,mut out)
                     return 0
                 }
-            } else if (b.fx == 0 || (x >= 2 && max_x+3 <= width.to_i64())) &&
+            } else if (b.fx == 0 || (x >= 2 && end+3 <= width.to_i64())) &&
                 (b.fy == 0 || (y >= 2 && max_y+3 <= b.height.to_i64())) {
                 avc_luma(src,start,b,depth,mut out)
                 return 0
             }
         }
+    }
+    if depth <= 10 && b.fx+b.fy != 0 {
+        avc_extend(src,x,y,width,b,depth,chroma,mut out)
+        return 0
     }
     let p = Plane { data: [], wide: src[b.origin..], peak: (1i64<<depth)-1, field: b.field, w: width.to_i64(), h: b.height.to_i64() }
     let qx = x*unit+b.fx.to_i64()
@@ -153,11 +181,10 @@ priv fn avc_blend(mut out: [i16], at: u64, a: [i16], b: [i16], w: u64, weight: B
     }
 }
 
-priv fn avc_partition(mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists,
+priv fn avc_partition(mut pixels: [i16], current: i64, packed: bool, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists,
     part: Part, motion: [Motion;2], r: [i64], empty: bool) {
     let depth = avc.config.sps.depth
     let size = pos.width*avc.config.sps.mbh.to_u64()*256
-    let current = avc_poc(pic,pos.field,pos.addr&1!=0)
     let mapped = motion
     if pos.field {
         for list in 0u64..2 {
@@ -191,14 +218,15 @@ priv fn avc_partition(mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: 
         let blend = prediction_weights(mapped,sh,plane,current,avc.config.pps.bipred)
         let start = if plane == 0 { 0u64 } else { 256+(plane-1)*16*n*m }
         for y in 0u64..block.h {
-            let dest = area.base+(part.y*m+y)*block.stride+part.x*n
+            let dest = if packed { start+(part.y*m+y)*4*n+part.x*n }
+                else { area.base+(part.y*m+y)*block.stride+part.x*n }
             let u = if l == 0 { left[y*block.w..] } else { a[l-1+y*block.stride..] }
             let v = if z == 0 { right[y*block.w..] } else { b[z-1+y*block.stride..] }
-            avc_blend(mut pic.yuv,dest,u,v,block.w,blend,depth)
+            avc_blend(mut pixels,dest,u,v,block.w,blend,depth)
             if !empty {
                 let from = start+(part.y*m+y)*4*n+part.x*n
                 for i in 0u64..block.w {
-                    pic.yuv[dest+i] = clip_pixel(pic.yuv[dest+i].to_i64()+r[from+i],depth)
+                    pixels[dest+i] = clip_pixel(pixels[dest+i].to_i64()+r[from+i],depth)
                 }
             }
         }
@@ -211,32 +239,48 @@ priv fn same_prediction(a: [Motion;2], b: [Motion;2]) -> bool {
         a[1].index == b[1].index && a[1].x == b[1].x && a[1].y == b[1].y
 }
 
-priv fn inter_picture(mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i64], empty: bool, whole: bool) {
+priv fn inter_picture(mut pixels: [i16], vectors: [[Motion;2]], current: i64, packed: bool, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i64], empty: bool, whole: bool) {
     let base = pos.addr*16
-    let first = pic.mv[base]
+    let first = vectors[base]
     let same = whole
     if !same {
         same = true
         for i in 1u64..16 {
-            if !same_prediction(first,pic.mv[base+i]) { same = false; break }
+            if !same_prediction(first,vectors[base+i]) { same = false; break }
         }
     }
     if same {
-        avc_partition(mut pic,pos,avc,sh,lists,Part {},first,r,empty)
+        avc_partition(mut pixels,current,packed,pos,avc,sh,lists,Part {},first,r,empty)
         return
     }
-    for group in 0u64..4 {
-        let top = base+(group/2)*8+(group%2)*2
-        let mv = pic.mv[top]
-        let x = group%2*2
-        let y = group/2*2
-        if same_prediction(mv,pic.mv[top+1]) && same_prediction(mv,pic.mv[top+4]) && same_prediction(mv,pic.mv[top+5]) {
-            avc_partition(mut pic,pos,avc,sh,lists,Part { x,y,w: 2,h: 2 },mv,r,empty)
+    let solid = [false;4]
+    let used = [false;4]
+    let index = [base,base+2,base+8,base+10]
+    for g in 0u64..4 {
+        let k = index[g]
+        let mv = vectors[k]
+        solid[g] = same_prediction(mv,vectors[k+1]) && same_prediction(mv,vectors[k+4]) && same_prediction(mv,vectors[k+5])
+    }
+    for g in 0u64..4 {
+        if used[g] { continue }
+        let x = g%2*2
+        let y = g/2*2
+        let mv = vectors[index[g]]
+        if solid[g] {
+            let part = Part { x,y,w: 2,h: 2 }
+            if g%2 == 0 && !used[g+1] && solid[g+1] && same_prediction(mv,vectors[index[g+1]]) {
+                part.w = 4
+                used[g+1] = true
+            } else if g < 2 && solid[g+2] && same_prediction(mv,vectors[index[g+2]]) {
+                part.h = 4
+                used[g+2] = true
+            }
+            avc_partition(mut pixels,current,packed,pos,avc,sh,lists,part,mv,r,empty)
         } else {
             for j in 0u64..4 {
-                let pair = pic.mv[top+j/2*4+j%2]
+                let pair = vectors[index[g]+j/2*4+j%2]
                 let part = Part { x: x+j%2, y: y+j/2, w: 1, h: 1 }
-                avc_partition(mut pic,pos,avc,sh,lists,part,pair,r,empty)
+                avc_partition(mut pixels,current,packed,pos,avc,sh,lists,part,pair,r,empty)
             }
         }
     }

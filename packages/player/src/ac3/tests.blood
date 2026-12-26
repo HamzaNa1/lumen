@@ -1,7 +1,7 @@
 namespace player
 
 test "AC-3 and E-AC-3 preserve overlap, LFE placement and the Matroska codec delay" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         for name in ["surround-ac3","surround-eac3"] {
             let data = std.sys.Fs.read("tests/fixtures/$name.mkv")?
             let m = index(data)?

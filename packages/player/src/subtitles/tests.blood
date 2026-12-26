@@ -5,7 +5,7 @@ priv fn subtitle_pixel(frame: Frame, x: u64, y: u64) -> u32 {
 }
 
 test "seeks reconstruct split PGS objects, palette updates, crops, DVD fields and overlapping text" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/overlays.mkv")?
         let movie = index(data)?
         let pgs = movie.tracks[1].subtitle_window(1.2,2.0)?

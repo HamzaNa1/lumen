@@ -9,6 +9,7 @@ priv struct Mb {
     intra: bool = false
     large: bool = false
     skipped: bool = false
+    uniform: bool = false
     direct: bool = false
     transform8: bool = false
     lower8: bool = false

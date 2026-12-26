@@ -32,7 +32,7 @@ test "DTS Core reconstructs the filter delay and keeps a gapless sample clock ac
 }
 
 test "DTS unpacks both CD word orders and preserves predicted, joint and high bands through a filter change" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/stereo.dts")?
         let p = Playback.open(index(data)?,Selection {})?
         let pcm: Vec<f32> = []

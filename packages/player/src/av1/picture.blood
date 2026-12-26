@@ -35,6 +35,7 @@ priv struct A1Frame {
 
 priv struct A1Tile {
     work: A1Buffers = A1Buffers {}
+    coefficients: Vec<i64> = []
     r: A1Reader
     left: u64
     top: u64
@@ -90,7 +91,96 @@ priv fn a1_commit(mut d: Av1, move frame: A1Frame) -> u64 fails { Error } {
     if h.show { slot } else { 9u64 }
 }
 
-priv fn a1_tile_group(d: Av1, mut f: A1Frame, data: [u8]) fails { Error } {
+priv fn a1_tile_range(d: Av1, mut f: A1Frame, data: [u8], seed: Vec<u16>, tiles: [A1TileData]) fails { Error } {
+    let h = f.pic.h
+    for part in tiles {
+        let i = part.index
+        let x = i%h.nx
+        let y = i/h.nx
+        let reader = a1_reader(data[part.start..part.end],seed.clone(),h.adapt)?
+        let t = A1Tile { r: move reader, left: h.x[x], top: h.y[y], right: h.x[x+1], bottom: h.y[y+1], q: h.base }
+        a1_tile(d,mut f,mut t)?
+        if i == h.context && h.save { f.updated = move t.r.cdf }
+        f.next += 1
+    }
+}
+
+@derive(Copy)
+priv struct A1TileData {
+    index: u64
+    start: u64
+    end: u64
+}
+
+priv fn a1_merge_tile(mut f: A1Frame, part: A1Frame, i: u64) {
+    let h = f.pic.h
+    let x = i%h.nx
+    let y = i/h.nx
+    let left = h.x[x]
+    let right = h.x[x+1]
+    let top = h.y[y]
+    let bottom = h.y[y+1]
+    for j in top..bottom {
+        let at = j*h.cols+left
+        for k in at..at+right-left { f.cells[k] = part.cells[k] }
+        f.tx.copy_from_slice(at,part.tx,at,right-left)
+    }
+    let stride = (h.cols+15)/16
+    for j in top/16..(bottom+15)/16 {
+        for k in j*stride+left/16..j*stride+(right+15)/16 { f.strength[k] = part.strength[k] }
+    }
+    for p in 0u64..3 {
+        if p > 0 && h.s.mono { break }
+        let info = f.pic.planes[p]
+        let x0 = left>>info.sx
+        let y0 = top>>info.sy
+        let x1 = right>>info.sx
+        let y1 = bottom>>info.sy
+        if p == 1 {
+            for j in y0..y1 {
+                for k in j*h.cols+x0..j*h.cols+x1 { f.uv_tx[k] = part.uv_tx[k] }
+            }
+        }
+        for j in 4*y0..4*y1 {
+            let at = info.offset+j*info.stride+4*x0
+            copy_samples(mut f.pic.pixels,at,part.pic.pixels,at,4*(x1-x0))
+        }
+    }
+    f.next += 1
+}
+
+priv fn a1_sibling(d: Av1, h: A1Header, data: [u8], seed: Vec<u16>, tiles: [A1TileData]) -> A1Frame fails { Error } {
+    let pic = a1_picture(h,A1Grain {})?
+    let part = A1Frame { pic: move pic }
+    a1_tile_range(d,mut part,data,seed,tiles)?
+    move part
+}
+
+priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, data: [u8], seed: Vec<u16>, tiles: [A1TileData]) needs { std.tasks.Tasks } fails { Error } {
+    let h = f.pic.h
+    let mid = tiles.len()/2
+    // Keep at most one extra picture in flight, regardless of how many tiles the sender specified.
+    scope {
+        let task = fork { try a1_sibling(d,h,data,seed,tiles[mid..]) }
+        let status = try a1_tile_range(d,mut f,data,seed,tiles[..mid])
+        let other = std.tasks.Task.join_ok(move task)
+        if status is .Err(err) { fail err }
+        match move other {
+            .Ok(part) => {
+                for tile in tiles[mid..] { a1_merge_tile(mut f,part,tile.index) }
+                for p in 0u64..3 {
+                    for k in 0u64..part.units[p].len() {
+                        if part.units[p][k].kind != 0 { f.units[p][k] = part.units[p][k] }
+                    }
+                }
+                if !part.updated.is_empty() { f.updated = move part.updated }
+            }
+            .Err(err) => fail err
+        }
+    }
+}
+
+priv fn a1_tile_group(d: Av1, mut f: A1Frame, data: [u8]) needs { std.tasks.Tasks } fails { Error } {
     let h = f.pic.h
     let tiles = h.nx*h.ny
     let b = Bits { data }
@@ -102,6 +192,7 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, data: [u8]) fails { Error } {
     }
     if start != f.next || last < start || last >= tiles { fail .Malformed }
     let pos = (b.pos+7)/8
+    let ranges: Vec<A1TileData> = []
     for i in start..last+1 {
         let bytes = data.len()-pos
         if i != last {
@@ -111,18 +202,17 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, data: [u8]) fails { Error } {
             pos += h.tile_bytes
         }
         if bytes == 0 || pos+bytes > data.len() { fail .Truncated }
-        let x = i%h.nx
-        let y = i/h.nx
-        let reader = a1_reader(data[pos..pos+bytes],f.pic.cdf.clone(),h.adapt)?
-        let t = A1Tile { r: move reader, left: h.x[x], top: h.y[y], right: h.x[x+1], bottom: h.y[y+1], q: h.base }
-        a1_tile(d,mut f,mut t)?
-        if i == h.context && h.save { f.updated = move t.r.cdf }
-        f.next += 1
+        ranges.push(A1TileData { index: i, start: pos, end: pos+bytes })
         pos += bytes
     }
+    let seed = std.mem.replace(mut f.pic.cdf,[])
+    if last > start && h.rows*h.cols >= 32768 && h.rows*h.cols <= 524288 && std.tasks.Tasks.width() > 1 {
+        a1_parallel_tiles(d,mut f,data,seed,ranges)?
+    } else { a1_tile_range(d,mut f,data,seed,ranges)? }
+    f.pic.cdf = move seed
 }
 
-priv fn a1_packet(mut d: Av1, packet: [u8]) -> u64 fails { Error } {
+priv fn a1_packet(mut d: Av1, packet: [u8]) -> u64 needs { std.tasks.Tasks } fails { Error } {
     if packet.is_empty() || packet.len() > MAX_PACKET { fail .Malformed }
     let pos = 0u64
     let visible = 9u64

@@ -59,10 +59,12 @@ priv fn a1_transform(mut f: A1Frame, mut t: A1Tile, a: A1Block, p: u64, x: u64, 
             let cls = if kind < 10 { 0u64 } else if kind&1 != 0 { 1u64 } else { 2u64 }
             let plane = a1_num(p != 0)
             let sign = if dc == 0 { 0u64 } else if dc < 0 { 1u64 } else { 2u64 }
-            let q = [0i64;1024]
-            let eob = a1_levels_decode(mut t.r,mut q,tx,2*scale+plane,plane,cls)?
-            value = a1_dequant(mut t.r,mut q,h,a,p,tx,kind,cls,eob,sign)?
-            a1_reconstruct(mut f.pic.pixels,info,x,y,tx,kind,q,eob,a.lossless,h.s.depth)
+            let buffer = std.mem.replace(mut t.coefficients,[])
+            if buffer.is_empty() { buffer = Vec.filled(4096,0i64) }
+            let eob = a1_levels_decode(mut t.r,mut buffer,tx,2*scale+plane,plane,cls)?
+            value = a1_dequant(mut t.r,mut buffer,h,a,p,tx,kind,cls,eob,sign)?
+            a1_reconstruct(mut f.pic.pixels,info,x,y,tx,kind,mut buffer,eob,a.lossless,h.s.depth)
+            t.coefficients = move buffer
         }
     }
     for k in 0u64..cols { t.above[at+k] = value }

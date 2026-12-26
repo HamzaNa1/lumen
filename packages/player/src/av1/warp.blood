@@ -67,6 +67,13 @@ priv fn a1_local_matrix(a: A1Block) -> A1Matrix {
 @inline
 priv fn a1_reduce(v: i64) -> i64 { a1_signed_round(std.num.clamp(v,-32768,32767),6)<<6 }
 
+@inline(always)
+priv fn a1_warp_dot(src: [i16], at: u64, filter: u64) -> i64 {
+    let v = std.simd.i16x8.load_slice(src,at)
+    let taps = std.simd.i16x8.load_slice(A1_WARPED,filter)
+    std.simd.i32x4.reduce_add(std.simd.i16x8.madd(v,taps)).to_i64()
+}
+
 priv fn a1_warp(mut pred: [i32], src: A1Picture, b: A1Region, matrix: A1Matrix, pair: bool) -> bool {
     let m = matrix.v
     if m[2] <= 0 { return false }
@@ -85,28 +92,26 @@ priv fn a1_warp(mut pred: [i32], src: A1Picture, b: A1Region, matrix: A1Matrix, 
             let y = ((b.y+j*8+4)<<info.sy).to_i64()
             let u = (m[2]*x+m[3]*y+m[0])>>info.sx.to_i64()
             let v = (m[4]*x+m[5]*y+m[1])>>info.sy.to_i64()
-            let temp = [0i64;120]
+            let temp = [0i16;120]
+            let start = (u>>16)-7
+            let inside = start >= 0 && start+15 <= info.width.to_i64()
             for row in 0u64..15 {
                 let r = row.to_i64()-7
                 let base = info.offset+a1_clamped((v>>16)+r,info.height)*info.stride
+                let edge = if inside { [0i16;15] } else { fir_edge(src.pixels,base,start,info.width) }
                 for col in 0u64..8 {
                     let c = col.to_i64()-4
                     let pos = (u&65535)+alpha*c+beta*r
                     let filter = (64+a1_round(pos,10)).to_u64()*8
-                    let sum = 0i64
-                    for k in 0u64..8 {
-                        let px = a1_clamped((u>>16)+c-3+k.to_i64(),info.width)
-                        sum += A1_WARPED[filter+k]*src.pixels[base+px].to_i64()
-                    }
-                    temp[row*8+col] = a1_round(sum,first)
+                    let sum = if inside { a1_warp_dot(src.pixels,base+start.to_u64()+col,filter) } else { a1_warp_dot(edge,col,filter) }
+                    temp[col*15+row] = a1_round(sum,first).to_i16()
                 }
             }
             for row in 0u64..8 {
                 for col in 0u64..8 {
                     let pos = (v&65535)+gamma*(col.to_i64()-4)+delta*(row.to_i64()-4)
                     let filter = (64+a1_round(pos,10)).to_u64()*8
-                    let sum = 0i64
-                    for k in 0u64..8 { sum += A1_WARPED[filter+k]*temp[(row+k)*8+col] }
+                    let sum = a1_warp_dot(temp,col*15+row,filter)
                     pred[(j*8+row)*b.w+i*8+col] = a1_round(sum,second).to_i32()
                 }
             }

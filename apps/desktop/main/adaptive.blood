@@ -149,7 +149,7 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
 }
 
 priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, started: std.sync.Channel<bool>, commands: std.sync.Channel<DecodeRequest>,
-    output: std.sync.Channel<Decoded>) fails { wire.Error } {
+    output: std.sync.Channel<Decoded>) needs { std.tasks.Tasks } fails { wire.Error } {
     let generation = r.generation
     let first = true
     let running = false
@@ -161,7 +161,7 @@ priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, star
             .Ready { piece } => move piece
         }
         let target = player.Selection { seconds: part.start, subtitle: if r.select.subtitle > 0 { 1u64 } else { 0u64 } }
-        let p = player.Playback.open(move part.movie,target) catch { e => fail playback_error(e) }
+        let p = player.Playback.open_deferred(move part.movie,target) catch { e => fail playback_error(e) }
         let quality = DecodeEvent.Rendition { name: part.level, bitrate: part.bitrate }
         if (output.send(Decoded { generation, event: move quality })) is .Err(_) { return }
         if first || !part.warning.is_empty() {

@@ -17,6 +17,13 @@ priv struct VideoPlane {
     sy: u64 = 0
 }
 
+// Chroma planes are equal halves or quarters of luma, or each the same size as luma.
+// A chunk that size keeps both directions of every deblocking pass in one worker.
+priv fn filter_span(planes: [VideoPlane;3], count: u64) -> u64 {
+    let y = planes[0].rows*planes[0].stride
+    if y < 524288 { count } else { y }
+}
+
 @derive(Copy)
 priv struct Phase {
     at: u64

@@ -43,7 +43,7 @@ test "AAC-LC decodes silence and the moving clip's stereo tone" {
     }
 }
 
-priv fn check_enhanced_aac(data: [u8], rate: u64, frames: u64, expected: [i64]) fails { Error } {
+priv fn check_enhanced_aac(data: [u8], rate: u64, frames: u64, expected: [i64]) needs { std.tasks.Tasks } fails { Error } {
     let p = Playback.open(index(data)?,Selection {})?
     let pcm: Vec<f32> = []
     loop {
@@ -65,7 +65,7 @@ priv fn check_enhanced_aac(data: [u8], rate: u64, frames: u64, expected: [i64]) 
 }
 
 test "HE-AAC reconstructs high frequencies from ADTS, honors M4A priming and supports single-rate SBR" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         // MPV's signed right-channel PCM at 32 evenly spaced points, six frames into each interval.
         check_enhanced_aac(std.sys.Fs.read("tests/fixtures/high.aac")?,48000,71680,[
             0,0,27,-221,119,-111,-1407,-1967,-93,-1344,1029,-2260,-4740,-1799,-1896,-147,
@@ -87,7 +87,7 @@ test "HE-AAC reconstructs high frequencies from ADTS, honors M4A priming and sup
 }
 
 test "parametric stereo reconstructs a moving source, phase relationships and changes of frequency resolution" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         check_enhanced_aac(std.sys.Fs.read("tests/fixtures/balance.m4a")?,44100,136192,[
             0,-5,-453,980,596,2024,-3780,-935,238,5141,-311,-4535,-3172,3143,8324,-3512,
             -4831,-7891,12818,2015,3243,-18761,5181,3278,15906,-14037,-7033,-5109,18832,5119,-10313,-14044
@@ -104,7 +104,7 @@ test "parametric stereo reconstructs a moving source, phase relationships and ch
 }
 
 test "7.1 AAC routes every speaker and ends on the sample clock" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/speakers.m4a")?
         let p = Playback.open(index(data)?,Selection {})?
         let samples: Vec<u8> = []

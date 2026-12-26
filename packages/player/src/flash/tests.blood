@@ -1,7 +1,7 @@
 namespace player
 
 test "Flash Video aligns AAC to its sample clock and seeks through reordered AVC pictures" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.flv")?
         let movie = index(data)?
         let audio = movie.tracks[1]
@@ -40,11 +40,11 @@ test "Flash Video aligns AAC to its sample clock and seeks through reordered AVC
 }
 
 test "screen recordings preserve unchanged blocks and decode variable-width Flash ADPCM" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/capture.flv")?
         let m = index(data)?
         let t = m.tracks[0]
-        let v = open_video(t)?
+        let v = open_video(t,false)?
         let hashes: [u32;12] = [
             1781536493,672228151,672228151,2011672123,670066850,670066850,
             844278920,2690253087,2690253087,241250829,1716752370,1716752370

@@ -109,7 +109,8 @@ priv fn avc_chroma(data: [i16], base: u64, b: AvcBlock, mut out: [i16]) {
         if dy == 0 && y > 0 { first = avc_chroma_line(data,row,dx,left,right) }
         let second = if dy != 0 { avc_chroma_line(data,row+dy,dx,left,right) } else { first }
         let value = (first*top+second*bottom+std.simd.i16x8.splat(32))>>std.simd.i16x8.splat(6)
-        std.simd.i16x8.store_slice(value+std.simd.i16x8.splat(512),mut out,y*8)
+        // Short partitions overwrite unused lanes on the next row of the 16x16 scratch buffer.
+        std.simd.i16x8.store_slice(value+std.simd.i16x8.splat(512),mut out,y*b.w)
         first = second
     }
 }

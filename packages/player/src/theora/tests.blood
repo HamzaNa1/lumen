@@ -1,7 +1,7 @@
 namespace player
 
 test "multiplexed Ogg follows each stream through Skeleton pages, an interleaved Theora packet and an empty repeat" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.ogv")?
         let movie = index(data)?
         assert movie.tracks.len() == 2 && movie.duration == 1.5
@@ -53,7 +53,7 @@ test "multiplexed Ogg follows each stream through Skeleton pages, an interleaved
 }
 
 test "seeking into a Matroska cluster restores the Vorbis sample grid after the first overlap" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/cue.mkv")?
         let p = Playback.open(index(data)?,Selection {})?
         let values: Vec<f32> = []

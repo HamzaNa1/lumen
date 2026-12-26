@@ -86,7 +86,7 @@ test "Matroska and WebM packets fit their source, preserve ordering and expose c
 }
 
 test "Matroska range reader starts at a cue and extends through successive clusters" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let bytes = std.sys.Fs.read("tests/fixtures/playback-ac3.mkv")?
         let m = Movie.window(bytes.len(),12.0)
         let n = 0u64
