@@ -155,6 +155,12 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
         .Subtitle => desc[0..0]
     }
     if config.len() > 1048576 { fail .Limit }
+    if track.kind == .Audio && track.codec == "mp4a" {
+        if (try aac_signal(config)) is .Ok(info) {
+            track.rate = info.rate
+            track.channels = if info.enhanced { std.num.max(2u64,info.channels) } else { info.channels }
+        }
+    }
     if track.kind == .Audio && track.codec == "alac" {
         let info = alac_info(config)?
         track.rate = info.rate
@@ -262,6 +268,36 @@ priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     m.tracks.push(move track)
 }
 
+// Single-track AAC files without an edit list can store the encoder delay in iTunSMPB.
+priv fn apple_delay(moov: [u8]) -> u64 fails { Error } {
+    let data = child(moov,"udta")?
+    let meta = child(data,"meta")?
+    if meta.len() < 4 { return 0 }
+    let items = child(meta[4..],"ilst")?
+    let pos = 0u64
+    while pos < items.len() {
+        let header = atom(items[pos..],items.len()-pos)?
+        let entry = items[pos+header.head..pos+header.size]
+        pos += header.size
+        if header.kind != tag("----") { continue }
+        let name = child(entry,"name")?
+        let domain = child(entry,"mean")?
+        if name.len() != 12 || std.bytes.find(name,4,12,b"iTunSMPB") != 4 ||
+            domain.len() != 20 || std.bytes.find(domain,4,20,b"com.apple.iTunes") != 4 { continue }
+        let value = child(entry,"data")?
+        if value.len() < 35 || value[8] != 32 || value[17] != 32 || value[26] != 32 { return 0 }
+        let n = 0u64
+        for c in value[18..26] {
+            n *= 16
+            if c >= 48 && c <= 57 { n += (c-48).to_u64() }
+            else if (c|32) >= 97 && (c|32) <= 102 { n += ((c|32)-87).to_u64() }
+            else { return 0 }
+        }
+        if n < 16384 { return n }
+    }
+    0
+}
+
 priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
     if data.len() < 16 && std.bytes.load_u32_be(data,0) == 1 {
         m.needed = 16
@@ -281,7 +317,20 @@ priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
             at += entry.size
         }
         let extensions = child(moov,"mvex")?
-        if extensions.is_empty() && m.sample_count != 0 { return true }
+        if extensions.is_empty() && m.sample_count != 0 {
+            if m.tracks.len() == 1 && m.tracks[0].codec == "mp4a" && m.tracks[0].rate != 0 &&
+                child(child(moov,"trak")?,"edts")?.is_empty() {
+                if (try apple_delay(moov)) is .Ok(delay) {
+                    let seconds = delay.to_f64()/m.tracks[0].rate.to_f64()
+                    if seconds > 0.0 && seconds < m.duration {
+                        m.duration -= seconds
+                        m.tracks[0].start = -seconds
+                        for sample in mut m.tracks[0].samples { sample.pts -= seconds }
+                    }
+                }
+            }
+            return true
+        }
         mp4_defaults(mut m,extensions)?
     } else if box.kind == tag("moof") {
         if box.size > MAX_INDEX_BYTES { fail .Limit }

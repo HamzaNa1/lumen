@@ -1,0 +1,239 @@
+namespace player
+
+@inline
+priv fn sbr_power(v: Complex) -> f64 { v.re*v.re+v.im*v.im }
+
+@inline
+priv fn sbr_inner(mut sum: Complex, a: Complex, b: Complex) {
+    sum.re += a.re*b.re+a.im*b.im
+    sum.im += a.im*b.re-a.re*b.im
+}
+
+// Two-tap complex prediction, with two older samples preceding the 38-slot analysis window.
+priv fn sbr_predict(low: [Complex], k: u64) -> [Complex;2] {
+    let a = Complex {}
+    let b = Complex {}
+    let c = Complex {}
+    let f = 0.0f64
+    let g = 0.0f64
+    for t in 2u64..40 {
+        let v = low[t*32+k]
+        let u = low[(t-1)*32+k]
+        let w = low[(t-2)*32+k]
+        sbr_inner(mut a,v,u)
+        sbr_inner(mut b,v,w)
+        sbr_inner(mut c,u,w)
+        f += sbr_power(u)
+        g += sbr_power(w)
+    }
+    let det = g*f-sbr_power(c)/1.000001
+    let x = Complex {}
+    let y = Complex {}
+    if det > 0.0 {
+        let d = product(a,c)
+        y = Complex { re: (d.re-b.re*f)/det, im: (d.im-b.im*f)/det }
+    }
+    if f > 0.0 {
+        let d = product(y,Complex { re: c.re, im: -c.im })
+        x = Complex { re: -(a.re+d.re)/f, im: -(a.im+d.im)/f }
+    }
+    if sbr_power(x) >= 16.0 || sbr_power(y) >= 16.0 { return [Complex {};2] }
+    [x,y]
+}
+
+priv fn sbr_chirp(mut ch: SbrChannel, data: SbrData, n: u64) {
+    let values = [0.0f64,0.75,0.9,0.98]
+    for i in 0u64..n {
+        let m = data.invf[i]
+        let v = if m+ch.invf[i] == 1 { 0.6 } else { values[m] }
+        let prev = ch.chirp[i]
+        let next = if v < prev { 0.75*v+0.25*prev } else { 0.90625*v+0.09375*prev }
+        ch.chirp[i] = if next < 0.015625 { 0.0 } else { next }
+        ch.invf[i] = m
+    }
+}
+
+priv fn sbr_replicate(mut ch: SbrChannel, bands: SbrBands, data: SbrData) {
+    sbr_chirp(mut ch,data,bands.groups)
+    let coeff = [[Complex {};2];32]
+    let ready = [false;32]
+    let first = data.grid.bounds[0]
+    let last = data.grid.bounds[data.grid.count]
+    for g in 0u64..bands.groups {
+        let bw = ch.chirp[g]
+        for k in bands.noise[g]..bands.noise[g+1] {
+            let from = bands.source[k]
+            if from >= 32 { continue }
+            if bw != 0.0 && !ready[from] {
+                coeff[from] = sbr_predict(ch.low,from)
+                ready[from] = true
+            }
+            let a = coeff[from][0]
+            let b = coeff[from][1]
+            for t in first..last {
+                let v = ch.low[(t+2)*32+from]
+                if bw != 0.0 {
+                    let u = product(a,ch.low[(t+1)*32+from])
+                    let w = product(b,ch.low[t*32+from])
+                    v.re += bw*(u.re+bw*w.re)
+                    v.im += bw*(u.im+bw*w.im)
+                }
+                ch.bands[t*64+k] = v
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct SbrGain {
+    value: f64 = 0.0
+    noise: f64 = 0.0
+    tone: f64 = 0.0
+}
+
+priv struct SbrEnvelope {
+    power: [f64;64] = [0.0;64]
+    gains: [SbrGain;64] = [SbrGain {};64]
+}
+
+priv fn sbr_measure(ch: SbrChannel, cfg: SbrConfig, data: SbrData, e: u64, attack: bool) -> SbrEnvelope {
+    let b = cfg.bands
+    let grid = data.grid
+    let first = grid.bounds[e]
+    let last = grid.bounds[e+1]
+    let res = grid.resolution[e]
+    let add = [false;64]
+    for i in 0u64..b.count[1] {
+        let mid = (b.borders[1][i]+b.borders[1][i+1])/2
+        add[mid] = data.harmonics[i] && (e.to_i64() >= grid.attack || ch.harmonics[mid])
+    }
+    let out = SbrEnvelope {}
+    let q = 0u64
+    for i in 0u64..b.count[res] {
+        let lo = b.borders[res][i]
+        let hi = b.borders[res][i+1]
+        let tone = false
+        let total = 0.0f64
+        for k in lo..hi {
+            let current = 0.0f64
+            for t in first..last { current += sbr_power(ch.bands[t*64+k]) }
+            out.power[k] = current/(last-first).to_f64()
+            total += out.power[k]
+            if add[k] { tone = true }
+        }
+        for k in lo..hi {
+            if !cfg.header.interpolate { out.power[k] = total/(hi-lo).to_f64() }
+            if k >= b.noise[q+1] { q += 1 }
+            let noise = data.noise[yes(e>=grid.middle)][q]
+            let energy = data.env[e][k]
+            let dry = energy/(1.0+noise)
+            let wet = dry*noise
+            let target = if tone { wet } else if attack { energy } else { dry }
+            out.gains[k] = SbrGain {
+                value: (target/(1.0+out.power[k])).sqrt(), noise: wet.sqrt(),
+                tone: if add[k] { dry.sqrt() } else { 0.0 }
+            }
+        }
+    }
+    out
+}
+
+priv fn sbr_limiter(mut env: SbrEnvelope, cfg: SbrConfig, targets: [f64], attack: bool) {
+    let b = cfg.bands
+    let limits = [0.70795f64,1.0,1.41254,1.0e10]
+    for i in 0u64..b.ranges {
+        let lo = b.limits[i]
+        let hi = b.limits[i+1]
+        let target = 1.0e-12f64
+        let current = 1.0e-12f64
+        for k in lo..hi {
+            target += targets[k]
+            current += env.power[k]
+        }
+        let limit = std.num.min(100000.0,limits[cfg.header.gain]*(target/current).sqrt())
+        let after = 1.0e-12f64
+        for k in lo..hi {
+            let g = env.gains[k]
+            if g.value > limit {
+                g.noise *= limit/g.value
+                g.value = limit
+                env.gains[k] = g
+            }
+            after += env.power[k]*g.value*g.value+g.tone*g.tone
+            if !attack && g.tone == 0.0 { after += g.noise*g.noise }
+        }
+        let boost = std.num.min(1.584893192,(target/after).sqrt())
+        for k in lo..hi {
+            env.gains[k].value *= boost
+            env.gains[k].noise *= boost
+            env.gains[k].tone *= boost
+        }
+    }
+}
+
+priv fn sbr_apply(mut ch: SbrChannel, cfg: SbrConfig, data: SbrData, e: u64, attack: bool, gains: [SbrGain;64]) {
+    let h = [0.33333333333333f64,0.30150283239582,0.21816949906249,0.11516383427084,0.03183050093751]
+    let b = cfg.bands
+    if cfg.reset && e == 0 {
+        ch.random = (cfg.slot*(b.end-b.start))&511
+        ch.phase = cfg.slot&3
+        for j in 0u64..5 { ch.smooth[j] = gains }
+    }
+    for t in data.grid.bounds[e]..data.grid.bounds[e+1] {
+        ch.smooth[ch.slot] = gains
+        for k in b.start..b.end {
+            let g = gains[k]
+            if cfg.header.smoothing && !attack {
+                g.value = 0.0
+                g.noise = 0.0
+                for j in 0u64..5 {
+                    let v = ch.smooth[(ch.slot+5-j)%5][k]
+                    g.value += v.value*h[j]
+                    g.noise += v.noise*h[j]
+                }
+            }
+            let sample = ch.bands[t*64+k]
+            sample.re *= g.value
+            sample.im *= g.value
+            ch.random = (ch.random+1)&511
+            if g.tone != 0.0 {
+                let sign = if ch.phase >= 2 { -g.tone } else { g.tone }
+                if ch.phase&1 == 0 { sample.re += sign }
+                else { sample.im += if k&1 != 0 { -sign } else { sign } }
+            } else if !attack {
+                sample.re += g.noise*SBR_NOISE[ch.random][0]
+                sample.im += g.noise*SBR_NOISE[ch.random][1]
+            }
+            ch.bands[t*64+k] = sample
+        }
+        ch.slot = (ch.slot+1)%5
+        ch.phase = (ch.phase+1)&3
+    }
+}
+
+priv fn sbr_adjust(mut ch: SbrChannel, cfg: SbrConfig, data: SbrData) {
+    let b = cfg.bands
+    let grid = data.grid
+    let start = if cfg.available { grid.bounds[0] } else { 0u64 }
+    let low = if cfg.available { b.start } else { 32u64 }
+    for i in 0u64..start*64 { ch.bands[i] = ch.bands[32*64+i] }
+    for t in start..38 {
+        for k in 0u64..low { ch.bands[t*64+k] = ch.low[(t+2)*32+k] }
+        for k in low..64 { ch.bands[t*64+k] = Complex {} }
+    }
+    if !cfg.available { return }
+    sbr_replicate(mut ch,b,data)
+    for e in 0u64..grid.count {
+        let attack = e.to_i64() == grid.attack || (e == 0 && ch.transient)
+        let env = sbr_measure(ch,cfg,data,e,attack)
+        sbr_limiter(mut env,cfg,data.env[e],attack)
+        sbr_apply(mut ch,cfg,data,e,attack,env.gains)
+    }
+    ch.transient = grid.attack == grid.count.to_i64()
+    let old = ch.harmonics
+    ch.harmonics = [false;64]
+    for i in 0u64..b.count[1] {
+        let mid = (b.borders[1][i]+b.borders[1][i+1])/2
+        ch.harmonics[mid] = data.harmonics[i] && (!ch.transient || old[mid])
+    }
+}

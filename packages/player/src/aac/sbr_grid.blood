@@ -1,0 +1,180 @@
+namespace player
+
+@derive(Copy)
+priv struct SbrGrid {
+    count: u64 = 0
+    bounds: [u64;6] = [0;6]
+    resolution: [u64;5] = [0;5]
+    attack: i64 = -1
+    middle: u64 = 1
+    coarse: bool = false
+}
+
+priv struct SbrScales {
+    env: [i64;64] = [0;64]
+    noise: [i64;5] = [0;5]
+}
+
+priv struct SbrData {
+    grid: SbrGrid = SbrGrid {}
+    delta: [bool;5] = [false;5]
+    noise_delta: [bool;2] = [false;2]
+    invf: [u64;5] = [0;5]
+    harmonics: [bool;64] = [false;64]
+    env: [[f64;64];5] = [[0.0;64];5]
+    noise: [[f64;5];2] = [[0.0;5];2]
+}
+
+priv fn sbr_grid(mut b: Bits, coarse: bool) -> SbrGrid fails { Error } {
+    let kind = bits(mut b,2)?
+    let grid = SbrGrid { coarse }
+    if kind == 0 {
+        let n = 1u64<<bits(mut b,2)?.to_u64()
+        if n > 4 { fail .Audio }
+        grid.count = n
+        grid.coarse = n != 1 && coarse
+        let frequency = bit(mut b)?.to_u64()
+        for i in 0u64..n {
+            grid.bounds[i+1] = (i+1)*32/n
+            grid.resolution[i] = frequency
+        }
+        grid.middle = std.num.max(1u64,n/2)
+        return grid
+    }
+    let a = if kind >= 2 { bits(mut b,2)?.to_u64()*2 } else { 0u64 }
+    let z = if kind&1 != 0 { 32+bits(mut b,2)?.to_u64()*2 } else { 32u64 }
+    let left = if kind >= 2 { bits(mut b,2)?.to_u64() } else { 0u64 }
+    let right = if kind&1 != 0 { bits(mut b,2)?.to_u64() } else { 0u64 }
+    let n = 1+left+right
+    if n > 5 { fail .Audio }
+    grid.count = n
+    grid.bounds[0] = a
+    grid.bounds[n] = z
+    for i in 0u64..left { grid.bounds[i+1] = grid.bounds[i]+4+bits(mut b,2)?.to_u64()*4 }
+    for i in 0u64..right {
+        let distance = 4+bits(mut b,2)?.to_u64()*4
+        if distance >= grid.bounds[n-i] { fail .Audio }
+        grid.bounds[n-i-1] = grid.bounds[n-i]-distance
+    }
+    if grid.bounds[left] >= grid.bounds[left+1] { fail .Audio }
+    let pointer = bits(mut b,ilog(n).to_i64())?.to_u64()
+    if pointer > n+1 { fail .Audio }
+    for i in 0u64..n {
+        grid.resolution[if kind == 1 { n-1-i } else { i }] = bit(mut b)?.to_u64()
+    }
+    if kind == 2 {
+        if pointer > 1 { grid.attack = pointer.to_i64()-1 }
+        grid.middle = if pointer == 0 { 1u64 } else if pointer == 1 { n-1 } else { pointer-1 }
+    } else {
+        if pointer != 0 { grid.attack = (n+1-pointer).to_i64() }
+        grid.middle = if pointer > 1 { n+1-pointer } else { n-1 }
+    }
+    if n == 1 { grid.middle = 1 }
+    if grid.middle == 0 || (n > 1 && grid.middle >= n) { fail .Audio }
+    grid
+}
+
+priv fn sbr_delta(mut b: Bits, mut data: SbrData) fails { Error } {
+    for i in 0u64..data.grid.count { data.delta[i] = flag(mut b)? }
+    for i in 0u64..1+yes(data.grid.count>1) { data.noise_delta[i] = flag(mut b)? }
+}
+
+priv fn sbr_symbol(mut b: Bits, book: u64) -> i64 fails { Error } {
+    let center: [i64;10] = [60,60,24,24,31,31,12,12,31,12]
+    prefix_code(mut b,SBR_CODES,SBR_CODEBOOK[book])?-center[book]
+}
+
+priv fn sbr_envelope(mut b: Bits, bands: SbrBands, mut prior: SbrScales, mut data: SbrData, balance: bool) fails { Error } {
+    let coarse = data.grid.coarse
+    let book = 4*yes(coarse)+2*yes(balance)
+    let step = if balance { 2i64 } else { 1i64 }
+    for e in 0u64..data.grid.count {
+        let res = data.grid.resolution[e]
+        let current = [0i64;64]
+        let v = 0i64
+        for i in 0u64..bands.count[res] {
+            let start = bands.borders[res][i]
+            if data.delta[e] {
+                v = prior.env[start]+step*sbr_symbol(mut b,book)?
+            } else if i == 0 {
+                v = step*bits(mut b,7-yes(coarse).to_i64()-yes(balance).to_i64())?
+            } else { v += step*sbr_symbol(mut b,book+1)? }
+            if v < -256 || v > 256 { fail .Audio }
+            for k in start..bands.borders[res][i+1] {
+                current[k] = v
+                data.env[e][k] = v.to_f64()*(if coarse { 1.0 } else { 0.5 })
+            }
+        }
+        prior.env = current
+    }
+}
+
+priv fn sbr_noise_floor(mut b: Bits, bands: SbrBands, mut prior: SbrScales, mut data: SbrData, balance: bool) fails { Error } {
+    let step = if balance { 2i64 } else { 1i64 }
+    for e in 0u64..1+yes(data.grid.count>1) {
+        let v = 0i64
+        for i in 0u64..bands.groups {
+            if data.noise_delta[e] { v = prior.noise[i]+step*sbr_symbol(mut b,8+yes(balance))? }
+            else if i == 0 { v = step*bits(mut b,5)? }
+            else { v += step*sbr_symbol(mut b,5+2*yes(balance))? }
+            if v < -128 || v > 128 { fail .Audio }
+            data.noise[e][i] = v.to_f64()
+            prior.noise[i] = v
+        }
+    }
+}
+
+priv fn sbr_energies(mut data: [SbrData], bands: SbrBands, coupled: bool) {
+    for ch in 0u64..data.len() {
+        let grid = data[ch].grid
+        for e in 0u64..grid.count {
+            for k in bands.start..bands.end {
+                let v = data[ch].env[e][k]
+                if coupled {
+                    let sum = 2.0f64.pow(v+7.0)
+                    let ratio = 2.0f64.pow(12.0-data[1].env[e][k])
+                    data[0].env[e][k] = sum/(1.0+ratio)
+                    data[1].env[e][k] = sum*ratio/(1.0+ratio)
+                } else { data[ch].env[e][k] = 2.0f64.pow(v+6.0) }
+            }
+        }
+        for e in 0u64..1+yes(grid.count>1) {
+            for k in 0u64..bands.groups {
+                let q = data[ch].noise[e][k]
+                if coupled {
+                    let sum = 2.0f64.pow(7.0-q)
+                    let ratio = 2.0f64.pow(data[1].noise[e][k]-12.0)
+                    data[0].noise[e][k] = sum/(1.0+ratio)
+                    data[1].noise[e][k] = sum*ratio/(1.0+ratio)
+                } else { data[ch].noise[e][k] = 2.0f64.pow(6.0-q) }
+            }
+        }
+        if coupled { break }
+    }
+}
+
+priv fn sbr_data(mut b: Bits, h: SbrHeader, bands: SbrBands, mut state: [SbrScales], mut data: [SbrData]) fails { Error } {
+    let count = data.len()
+    if flag(mut b)? { let _ = bits(mut b,count.to_i64()*4)? }
+    let coupled = count == 2 && flag(mut b)?
+    data[0].grid = sbr_grid(mut b,h.coarse)?
+    if count == 2 { data[1].grid = if coupled { data[0].grid } else { sbr_grid(mut b,h.coarse)? } }
+    for ch in 0u64..count { sbr_delta(mut b,mut data[ch])? }
+    for ch in 0u64..count {
+        if coupled && ch == 1 { data[1].invf = data[0].invf; continue }
+        for k in 0u64..bands.groups { data[ch].invf[k] = bits(mut b,2)?.to_u64() }
+    }
+    for ch in 0u64..count {
+        sbr_envelope(mut b,bands,mut state[ch],mut data[ch],coupled && ch == 1)?
+        if coupled { sbr_noise_floor(mut b,bands,mut state[ch],mut data[ch],ch == 1)? }
+    }
+    if !coupled {
+        for ch in 0u64..count { sbr_noise_floor(mut b,bands,mut state[ch],mut data[ch],false)? }
+    }
+    for ch in 0u64..count {
+        if flag(mut b)? {
+            for i in 0u64..bands.count[1] { data[ch].harmonics[i] = flag(mut b)? }
+        }
+    }
+    sbr_energies(mut data,bands,coupled)
+}

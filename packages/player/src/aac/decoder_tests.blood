@@ -42,3 +42,46 @@ test "AAC-LC decodes silence and the moving clip's stereo tone" {
         }
     }
 }
+
+priv fn check_enhanced_aac(data: [u8], rate: u64, frames: u64, expected: [i64]) fails { Error } {
+    let p = Playback.open(index(data)?,Selection {})?
+    let pcm: Vec<f32> = []
+    loop {
+        let c = present(mut p,data)?
+        assert c.audio.channels == 2 && c.audio.rate == rate
+        pcm.append_move(move c.audio.samples)
+        if c.end == p.duration { break }
+    }
+    assert pcm.len() == frames*2
+    for i in 0u64..expected.len() {
+        let at = (i*frames/expected.len())*2+13
+        let actual = std.num.clamp((pcm[at].to_f64()*32768.0).round().to_i64(),-32768,32767)
+        assert (expected[i]-actual).abs() <= 1
+    }
+    p.seek(Selection { seconds: 0.6 })?
+    let cue = present(mut p,data)?.audio
+    let at = rate*6/5
+    assert cue.samples == pcm[at..at+rate/10].to_vec()
+}
+
+test "HE-AAC reconstructs high frequencies from ADTS, honors M4A priming and supports single-rate SBR" {
+    provide { std.sys.Host } {
+        // MPV's signed right-channel PCM at 32 evenly spaced points, six frames into each interval.
+        check_enhanced_aac(std.sys.Fs.read("tests/fixtures/high.aac")?,48000,71680,[
+            0,0,27,-221,119,-111,-1407,-1967,-93,-1344,1029,-2260,-4740,-1799,-1896,-147,
+            -2097,-2157,-1870,1063,447,-3064,44,-2620,-3439,727,1367,-1258,2762,-2199,-3654,1571
+        ])?
+        let data = std.sys.Fs.read("tests/fixtures/bands.m4a")?
+        check_enhanced_aac(data,48000,94208,[
+            0,353,1025,9729,-16013,6003,-4343,-10554,5603,4901,-8695,13083,5307,11915,-17116,10272,
+            -6742,14498,-19559,2343,-10304,-8157,-1849,-13088,8435,32767,-3409,-10384,3241,2135,-20811,-4765
+        ])?
+        let tag_at = std.bytes.find(data,0,data.len(),b"iTunSMPB")
+        data[tag_at+37] = 88
+        assert index(data)?.tracks[0].samples[0].pts == 0.0
+        check_enhanced_aac(std.sys.Fs.read("tests/fixtures/single-rate.m4a")?,32000,50176,[
+            0,5352,-2312,-125,-473,-7347,-5346,1591,1321,6639,4652,9515,6246,6357,1241,-8290,
+            -719,3721,110,-1937,-1825,-8734,5796,-421,-436,1706,-4558,-3294,5183,6757,-4073,10190
+        ])?
+    }
+}

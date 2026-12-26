@@ -43,7 +43,7 @@ priv enum VideoDecoder {
 
 priv enum AudioDecoder {
     Off
-    AacLc { decoder: Aac }
+    AacAudio { decoder: Aac }
     Dolby { decoder: Ac3 }
     DtsCore { decoder: Dts }
     VorbisI { decoder: Vorbis }
@@ -74,7 +74,7 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
         ".mp3" | ".mp2" | ".mp1" => .Mpeg { decoder: mp3_new() }
         "alac" => .AppleLossless { decoder: alac_info(t.config)? }
         "fLaC" => .Lossless { decoder: flac_info(t.config)? }
-        "mp4a" => .AacLc { decoder: Aac.new(t.config)? }
+        "mp4a" => .AacAudio { decoder: Aac.new(t.config)? }
         "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
         "Opus" => .OpusAudio { decoder: opus_new(t.config)? }
         "ac-3" | "ec-3" => .Dolby { decoder: Ac3.new() }
@@ -158,9 +158,9 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
             a = .Raw { format }
             pcm_decode(format,data)?
         }
-        .AacLc { decoder } => {
+        .AacAudio { decoder } => {
             let pcm = decoder.decode(data)?
-            a = .AacLc { decoder: move decoder }
+            a = .AacAudio { decoder: move decoder }
             pcm
         }
         .Dolby { decoder } => {
@@ -458,7 +458,21 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
         p.pending_pts = audio_time(p,sample.pts)
         let payload = if !p.movie.ogg.gaps.is_empty() { skip_gaps(p.movie.ogg.gaps,sample.offset,data)? }
             else { mux_payload(p.movie,track,sample,data)? }
+        let first = p.pending.rate == 0
         p.pending = decode_audio(mut p.a,if payload.is_empty() { data } else { payload.view_of() })?
+        // The first AAC packet can reveal SBR even without a track-level extension. Warm its filter banks and envelope deltas.
+        if first && t.codec == "mp4a" && p.next_a > 0 {
+            let from = t.frame_at(p.output.start-2.0)
+            if from < p.next_a && (p.pending.frames() == 2048 || aac_signal(t.config)?.enhanced) {
+                let aac = Aac.new(t.config)?
+                let start = std.num.max(0.0,t.samples[from].pts-t.start)
+                aac.sbr.offset = (start*aac.rate.to_f64()/1024.0).round().to_u64()
+                p.a = .AacAudio { decoder: move aac }
+                p.next_a = from
+                p.pending = Audio { rate: 0, channels: 1 }
+                return
+            }
+        }
         // Some muxers shorten the first Opus sample instead of using a negative edit.
         if t.codec == "Opus" && p.movie.format == .Mp4 && p.next_a == 0 && sample.pts == 0.0 && t.samples.len() > 1 {
             let skip = std.bytes.load_u16_le(t.config,10).to_u64()
