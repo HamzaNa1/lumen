@@ -1417,13 +1417,13 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     if !saved_q.is_empty() { a.player.quality = saved_q }
                     let tracks = std.json.decode<Vec<wire.PlayableStream>>(a.player.streams_json) ?? []
                     a.player.default_tracks = wire.default_tracks(tracks, tm)
-                    let pref_sub = if a.has("textSubtitles") {
-                        wire.selected_tracks(tracks, wire.text(body, "sourceId"), tm).subtitle
-                    } else { "" }
+                    let selection = wire.selected_tracks(tracks, wire.text(body, "sourceId"), tm)
+                    a.player.audio_id = selection.audio.clone()
+                    let pref_sub = if a.has("textSubtitles") { selection.subtitle.clone() } else { "" }
                     a.player.subtitle_id = pref_sub.clone()
                     a.player.prev_subtitle_id = pref_sub.clone()
                     let url = "${a.player.stream_path}?grant=${wire.component(a.player.grant)}"
-                    let payload = "{\"url\":${wire.quote(url)},\"startSeconds\":${a.player.position},\"paused\":${a.player.paused},\"volume\":${a.player.volume},\"muted\":${a.player.muted},\"quality\":${wire.quote(a.player.quality)},\"initialSubtitleId\":${wire.quote(pref_sub)},\"sessionId\":${wire.quote(a.player.session_id)},\"streamPath\":${wire.quote(a.player.stream_path)},\"grant\":${wire.quote(a.player.grant)},\"session\":$body}"
+                    let payload = "{\"url\":${wire.quote(url)},\"startSeconds\":${a.player.position},\"paused\":${a.player.paused},\"volume\":${a.player.volume},\"muted\":${a.player.muted},\"quality\":${wire.quote(a.player.quality)},\"initialAudioId\":${wire.quote(selection.audio)},\"initialSubtitleId\":${wire.quote(pref_sub)},\"sessionId\":${wire.quote(a.player.session_id)},\"streamPath\":${wire.quote(a.player.stream_path)},\"grant\":${wire.quote(a.player.grant)},\"session\":$body}"
                     a.emit(cmd_web_media("start", payload))
                     a.emit(cmd_timer(TIMER_PLAYER_TICK, 10000u64))
                 }

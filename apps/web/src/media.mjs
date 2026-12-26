@@ -5,8 +5,8 @@
 // audio track switching, frame stepping, 20s load timeout, and live telemetry.
 
 function getSessionStreams(session) {
-  if (Array.isArray(session?.media?.streams)) return session.media.streams
   if (Array.isArray(session?.streams)) return session.streams
+  if (Array.isArray(session?.media?.streams)) return session.media.streams
   return []
 }
 
@@ -52,7 +52,7 @@ function audioCodecProbe(codec, mime = 'audio/mp4') {
   return mapped ? `${mime}; codecs="${mapped}"` : null
 }
 
-function canDirectPlay(v, session) {
+function canDirectPlay(v, { session, audioStreams }, index) {
   const media = session?.media
   if (!media) return true
   const mime = media.mimeType
@@ -60,8 +60,9 @@ function canDirectPlay(v, session) {
   if (v.canPlayType(mime) === '') return false
   const streams = getSessionStreams(session)
   const video = media.video || streams.find(s => s.kind === 'video' && !s.attachedPic && !s.isAttachedPicture)
-  const audioStreams = streams.filter(s => s.kind === 'audio').sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0))
-  const audio = audioStreams.find(s => s.isDefault) || audioStreams[0]
+  const audio = audioStreams[index]
+  // Without AudioTrackList a browser can only play the file's default audio directly.
+  if (!v.audioTracks && audio !== (audioStreams.find(s => s.isDefault) || audioStreams[0])) return false
   if (video) {
     const vc = String(video.codec || '').toLowerCase()
     const mapped = VIDEO_CODECS[vc]
@@ -143,7 +144,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   let convertedFormat = 'mp4'
   let convertedVideo = 'copy'
   let convertedAudio = 'aac'
-  let activeAudioIndex = null
+  let activeAudioIndex = -1
   let activeSubtitleId = ''
   let prevSubtitleId = ''
   let subtitleAbort = null
@@ -244,8 +245,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const dropped = q ? String(q.droppedVideoFrames ?? 0) : '0'
     const vRes = videoEl.videoWidth > 0 && videoEl.videoHeight > 0 ? `${videoEl.videoWidth}×${videoEl.videoHeight}` : ''
     const pDim = `${Math.round(videoEl.clientWidth || 0)}×${Math.round(videoEl.clientHeight || 0)}`
-    const streams = getSessionStreams(current.session)
-    const audioCount = streams.filter(s => s.kind === 'audio').length
+    const audioCount = current.audioStreams.length
     const audioSwitchable = audioCount > 0 && (converted || adaptiveMode || videoEl.audioTracks?.length === audioCount)
     const vid = current.session?.media?.video
     const protoRaw = location.protocol.replace(':', '')
@@ -321,16 +321,19 @@ export function createWebMediaController(videoHost, deliverEvent) {
       params.set('video', convertedVideo)
     }
     params.set('audio', convertedAudio)
-    if (activeAudioIndex !== null && activeAudioIndex !== '') {
-      params.set('audioIndex', String(activeAudioIndex))
-    }
+    if (activeAudioIndex >= 0) params.set('audioIndex', String(activeAudioIndex))
     if (startSec > 0.5) {
       params.set('start', startSec.toFixed(3))
     }
     return `${base}?${params.toString()}`
   }
 
-  function pickConversionProfile(v, session) {
+  function enableAudioTrack(v) {
+    if (activeAudioIndex < 0 || v.audioTracks?.length !== current.audioStreams.length) return
+    for (let i = 0; i < v.audioTracks.length; i++) v.audioTracks[i].enabled = i === activeAudioIndex
+  }
+
+  function pickConversionProfile(v, session, switchingAudio = false) {
     const audioOnly = isAudioOnlyMedia(session)
     const canMp4 = v.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"') !== ''
     const canWebm = v.canPlayType('video/webm; codecs="vp8, opus"') !== ''
@@ -347,7 +350,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
       const vs = session?.media?.video || streams.find(s => s.kind === 'video' && !s.attachedPic && !s.isAttachedPicture)
       const vc = String(vs?.codec || '').toLowerCase()
       convertedVideo = (vc === 'h264' || vc === 'avc' || vc === 'avc1') ? 'copy' : 'h264'
-      convertedAudio = 'aac'
+      const audio = current.audioStreams[activeAudioIndex]
+      const copy = !switchingAudio && audio?.codec === 'aac' && v.canPlayType(audioCodecProbe('aac')) !== ''
+      convertedAudio = copy ? 'copy' : 'aac'
     } else {
       convertedFormat = 'webm'
       convertedVideo = 'vp8'
@@ -475,7 +480,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     if (mode === 'original') {
       adaptiveMode = false
       activeQuality = ''
-      const canDirect = canDirectPlay(v, current.session)
+      const canDirect = canDirectPlay(v, current, activeAudioIndex)
       if (canDirect) {
         converted = false
         convertedOffset = 0
@@ -501,7 +506,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
       return
     }
 
-    const audioIdx = activeAudioIndex !== null && activeAudioIndex !== '' ? Number(activeAudioIndex) : 0
+    const audioIdx = Math.max(0, activeAudioIndex)
     const baseAdaptive = `${current.streamPath}/adaptive/${audioIdx}`
     const qStr = `?grant=${encodeURIComponent(current.grant)}`
     const st = {
@@ -767,7 +772,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
     // The browser's floating video toggle can intercept clicks on our settings panel.
     v.disablePictureInPicture = true
     v.addEventListener('loadedmetadata', () => {
-      if (!resume || v !== videoEl || adaptiveMode) return
+      if (!current || v !== videoEl || adaptiveMode) return
+      if (!converted) enableAudioTrack(v)
+      if (!resume) return
       v.currentTime = resume.position
       finishResume(v)
     })
@@ -818,17 +825,14 @@ export function createWebMediaController(videoHost, deliverEvent) {
     })
     v.addEventListener('error', () => {
       if (adaptiveMode) return
-      if (current && (!converted || convertedVideo === 'copy')) {
+      if (current && (!converted || convertedVideo === 'copy' || convertedAudio === 'copy')) {
         const resumePos = converted ? convertedOffset + (v.currentTime || 0) : (resume?.position ?? (v.currentTime || current.startSeconds || 0))
         const wasPaused = resume?.paused ?? (firstFrameReady ? v.paused : !!current.paused)
         converted = true
         convertedOffset = resumePos
-        if (convertedVideo === 'copy') {
-          convertedVideo = convertedFormat === 'webm' ? 'vp8' : 'h264'
-        } else {
-          pickConversionProfile(v, current.session)
-          if (convertedVideo === 'copy') convertedVideo = convertedFormat === 'webm' ? 'vp8' : 'h264'
-        }
+        pickConversionProfile(v, current.session)
+        if (convertedVideo === 'copy') convertedVideo = 'h264'
+        if (convertedAudio === 'copy') convertedAudio = 'aac'
         startPlaybackSource(v, resumePos, wasPaused)
         return
       }
@@ -852,14 +856,18 @@ export function createWebMediaController(videoHost, deliverEvent) {
         cleanupAdaptive()
         const p = JSON.parse(body || '{}')
         current = p
-        activeAudioIndex = null
+        p.audioStreams = getSessionStreams(p.session).filter(s => s.kind === 'audio').sort((a, b) => a.ordinal - b.ordinal)
+        activeAudioIndex = p.audioStreams.findIndex(s => s.id === p.initialAudioId)
+        if (activeAudioIndex < 0 && p.audioStreams.length) {
+          activeAudioIndex = Math.max(0, p.audioStreams.findIndex(s => s.isDefault))
+        }
         activeSubtitleId = p.initialSubtitleId || ''
         prevSubtitleId = activeSubtitleId
         const v = videoEl || createVideoElement()
         if (typeof p.volume === 'number') v.volume = Math.max(0, Math.min(1, p.volume / 100))
         if (typeof p.muted === 'boolean') v.muted = p.muted
 
-        const canDirect = canDirectPlay(v, p.session)
+        const canDirect = canDirectPlay(v, p, activeAudioIndex)
         const canCopy = !isAudioOnlyMedia(p.session) && canCopyVideoInBrowser(v, p.session)
         directPlayable = canDirect || canCopy || isAudioOnlyMedia(p.session)
         const wantQ = p.quality || 'original'
@@ -959,23 +967,22 @@ export function createWebMediaController(videoHost, deliverEvent) {
       } else if (method === 'subtitle') {
         applySubtitle(body)
       } else if (method === 'audio') {
-        const aStreams = getSessionStreams(current?.session).filter(x => x.kind === 'audio')
-        const aIdx = aStreams.findIndex(x => x.id === body)
-        activeAudioIndex = aIdx >= 0 ? aIdx : 0
-        if (current) {
-          const pos = resume?.position ?? (convertedOffset + (videoEl.currentTime || 0))
-          const wasPaused = resume?.paused ?? videoEl.paused
-          if (!converted && !adaptiveMode && videoEl.audioTracks?.length === aStreams.length) {
-            for (let i = 0; i < aStreams.length; i++) videoEl.audioTracks[i].enabled = i === activeAudioIndex
-            emitInfo()
-          } else if (adaptiveMode) {
-            startAdaptive(videoEl, qualityMode, pos, wasPaused)
-          } else {
-            converted = true
-            convertedOffset = pos
-            pickConversionProfile(videoEl, current.session)
-            startPlaybackSource(videoEl, pos, wasPaused)
-          }
+        if (!current) return
+        const index = current.audioStreams.findIndex(s => s.id === body)
+        if (index < 0 || index === activeAudioIndex) return
+        activeAudioIndex = index
+        const pos = resume?.position ?? (convertedOffset + (videoEl.currentTime || 0))
+        const wasPaused = resume?.paused ?? videoEl.paused
+        if (adaptiveMode) {
+          startAdaptive(videoEl, qualityMode, pos, wasPaused)
+        } else if (!converted && canDirectPlay(videoEl, current, index)) {
+          enableAudioTrack(videoEl)
+          emitInfo()
+        } else {
+          converted = true
+          convertedOffset = pos
+          pickConversionProfile(videoEl, current.session, true)
+          startPlaybackSource(videoEl, pos, wasPaused)
         }
       } else if (method === 'quality') {
         if (!current) return
