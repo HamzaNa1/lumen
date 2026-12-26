@@ -389,6 +389,8 @@ priv fn NativePlayer.load_stream(mut pl: NativePlayer) needs { MpvCall } {
     mpv_opt(pl, "aid", if pl.converted || audio <= 0 { "auto" } else { "$audio" })
     mpv_opt(pl, "sid", if pl.converted || subtitle <= 0 { "no" } else { "$subtitle" })
     mpv_opt(pl, "pause", if pl.paused { "yes" } else { "no" })
+    // FFmpeg otherwise waits for the next segment of each lane to finish encoding before it can seek or play.
+    mpv_opt(pl, "demuxer-lavf-o", if pl.converted { "http_multiple=0" } else { "" })
     pl.restore_cache()
     if pl.first_segment() && pl.position > 0.0 {
         // FFmpeg can skip the first HLS keyframe. MPV can seek in cache once it has the next keyframe.
