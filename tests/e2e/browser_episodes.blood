@@ -10,6 +10,7 @@ priv fn playing_episode(mut d:pw.Driver, p:pw.Page, title:str, before:str) -> st
     let end = pw.deadline(pw.TIMEOUT)
     while video_property(mut d,p,"currentSrc")? == before { pending(end,"new media for $title")? }
     playing(mut d,p)?
+    d.pointer(p,300,300)?
     video_property(mut d,p,"currentSrc")?
 }
 
@@ -32,6 +33,12 @@ priv fn choose_season(mut d:pw.Driver, p:pw.Page, title:str) needs { std.sys.Clo
     d.click(p,pw.role("option",title))?
 }
 
+priv fn open_episodes_with_keyboard(mut d:pw.Driver, p:pw.Page, current:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.focused(p,pw.button("Episodes"))?
+    d.key(p,"Enter")?
+    d.focused(p,within(current,".media-card-open"))?
+}
+
 priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
     let token = register(mut d,lab)?
     let shows = library(mut d,lab,token,"shows",["Serial/Season 1/Serial S01E01-E02 - Together.mp4",
@@ -40,13 +47,15 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     let show = id_of(only(items(mut d,lab,token,shows)?)?)?
     let season = id_of(at(children(mut d,lab,token,show)?,"0"))?
     let wrong = get(mut d,lab,token,"/items/$season")?
-    d.routes(p,[pw.Rule {exact:"/api/v1/items/$show",action:"reply",text:wrong}])?
+    d.visible(p,primary("shows"))?
+    d.routes(p,[pw.Rule {exact:"/api/v1/items/$show",action:"reply",text:wrong,count:1},delayed_sidebar()])?
     web_route(mut d,lab,p,"/show/$show")?
     d.visible(p,pw.text("Couldn’t load this title"))?
     d.exact_count(p,".details-actions",0)?
-    d.routes(p,[])?
-    d.activate(p,"Try again")?
+    retry_during_sidebar_load(mut d,p,"shows")?
     d.visible(p,pw.role("heading","Serial"))?
+    d.routes(p,[])?
+    d.clock(p)?
     let open:Vec<str> = ["Serial","Season 1","Together"]
     open_titles(mut d,p,lab.origin,shows,open)?
     let source = playing_episode(mut d,p,"Together","")?
@@ -61,14 +70,14 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.pointer(p,x,y)?
     d.wheel(p,0,100)?
     wait_video(mut d,p,"volume",volume)?
+    // Closing the drawer must give the viewer a fresh idle interval to use the focused button.
+    d.advance(p,2000,false)?
     d.key(p,"Escape")?
-    d.press(p,pw.button("Episodes"),"Enter")?
-    d.focused(p,within(current,".media-card-open"))?
+    d.advance(p,1500,false)?
+    open_episodes_with_keyboard(mut d,p,current)?
     d.in_view(p,current)?
     d.key(p,"Escape")?
-    d.focused(p,pw.button("Episodes"))?
-    d.press(p,pw.button("Episodes"),"Enter")?
-    d.focused(p,within(current,".media-card-open"))?
+    open_episodes_with_keyboard(mut d,p,current)?
     d.key(p,"Enter")?
     d.hidden(p,EPISODE_LIST)?
     d.focused(p,pw.button("Episodes"))?
@@ -79,6 +88,7 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.click(p,within(EPISODE_LIST,pw.button("Play Return")))?
     d.hidden(p,EPISODE_LIST)?
     source = playing_episode(mut d,p,"Return",source)?
+    pause_video(mut d,p)?
     d.activate(p,"Episodes")?
     d.visible(p,within(EPISODE_LIST,pw.role("alert","")))?
     d.routes(p,[])?
@@ -92,11 +102,17 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     check(duration > 1.0,"Missing episode duration.")?
     d.perform(p,pw.dom("video").assign("currentTime","${duration-0.2}"))?
     source = playing_episode(mut d,p,"Return",source)?
-    d.click(p,SHOW_TOTAL)?
+    d.hover(p,SHOW_TOTAL)?
+    d.mouse_down(p)?
+    let remaining = d.inner(p,SHOW_TOTAL)?
+    d.hidden(p,containing(SHOW_TOTAL,remaining))?
+    d.mouse_up(p)?
     d.text_like(p,SHOW_REMAINING,"^[0-9]+:[0-9]{2}$")?
     d.activate(p,"Previous")?
     source = playing_episode(mut d,p,"Overlap",source)?
     d.text_like(p,SHOW_REMAINING,"^[0-9]+:[0-9]{2}$")?
+    let together = id_of(found(children(mut d,lab,token,season)?,"title","Together")?)?
+    watch(mut d,lab,token,together,0,false)?
     d.reload(p)?
     open_titles(mut d,p,lab.origin,shows,open)?
     source = playing_episode(mut d,p,"Together",source)?
@@ -107,6 +123,7 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.reload(p)?
     open_titles(mut d,p,lab.origin,shows,open)?
     let _ = playing_episode(mut d,p,"Together",source)?
+    pause_video(mut d,p)?
     d.text_like(p,SHOW_TOTAL,"^-[0-9]+:[0-9]{2}$")?
     d.activate(p,"Episodes")?
     d.contains(p,current,"Together")?
@@ -114,8 +131,7 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.contains(p,EPISODE_LIST,"Visit 266")?
     d.exact_count(p,cards,1)?
     d.key(p,"Escape")?
-    d.press(p,pw.button("Episodes"),"Enter")?
-    d.focused(p,within(current,".media-card-open"))?
+    open_episodes_with_keyboard(mut d,p,current)?
     choose_season(mut d,p,"Season 2")?
     d.click(p,within(EPISODE_LIST,pw.button("Play Return")))?
     d.hidden(p,EPISODE_LIST)?

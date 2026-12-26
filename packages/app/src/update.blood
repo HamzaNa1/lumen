@@ -93,10 +93,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayerSeekPreview(sec, hover) => {
             a.player.seek_preview = sec
             a.player.timeline_hover_sec = hover
-            a.player.controls_visible = true
-            a.player.cursor_hidden = false
-            a.emit(cmd_cursor_hidden(false))
-            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+            a.show_player_controls()
         }
         .ScrollPage(target) => a.scrollbar.target = .Some(target),
         .DragPage(ev) => a.scrollbar.drag(ev),
@@ -106,10 +103,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayerVolume(vol) => {
             a.player.volume = vol.round().to_f64()
             a.player.muted = a.player.volume <= 0.0
-            a.player.controls_visible = true
-            a.player.cursor_hidden = false
-            a.emit(cmd_cursor_hidden(false))
-            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+            a.show_player_controls()
             apply_volume(mut a)
         }
         .PlayerKey(key) => handle_player_key(mut a, key),
@@ -127,10 +121,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .PlayerClickSurface => {
-            a.player.controls_visible = true
-            a.player.cursor_hidden = false
-            a.emit(cmd_cursor_hidden(false))
-            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+            a.show_player_controls()
             if a.player.settings_open {
                 a.player.settings_open = false
                 a.player.quality_menu_open = false
@@ -147,14 +138,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 a.emit(cmd_timer(TIMER_CLICK_WAIT, 250u64))
             }
         }
-        .PlayerPointerMove => {
-            a.player.controls_visible = true
-            if a.player.cursor_hidden {
-                a.player.cursor_hidden = false
-                a.emit(cmd_cursor_hidden(false))
-            }
-            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
-        }
+        .PlayerPointerMove => a.show_player_controls(),
         .KeyEscape => handle_escape(mut a),
         .KeySearch => {
             if a.phase == "ready" && !a.offline {
@@ -173,7 +157,7 @@ priv fn handle_escape(mut a: App) {
     if !a.choice_open.is_empty() { a.choice_open = ""; return }
     if !a.menu.is_empty() { a.close_menus(); return }
     if a.playing() {
-        if a.player.drawer_open { a.player.drawer_open = false; return }
+        if a.player.drawer_open { a.close_episode_drawer(); return }
         if a.player.quality_menu_open { a.player.quality_menu_open = false; return }
         if a.player.settings_open { a.player.settings_open = false; a.player.track_memory_error = ""; return }
         if a.player.fullscreen { let _ = handle_player_action(mut a, "player-fullscreen", ""); return }
@@ -544,7 +528,6 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.buffered_end = client.real(body, "bufferedEnd")
             a.player.buffering = wire.flag(body, "buffering")
             a.player.paused = wire.flag(body, "paused")
-            if !a.player.buffering { a.player.ready = true }
             if in_watch_group(a) {
                 if a.player.buffered_end > a.player.position && !a.player.id.is_empty() {
                     let ahead = a.player.buffered_end - a.player.position
@@ -569,10 +552,10 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
                 }
             }
         }
-        "ready" => {
+        "ready" | "playing" => {
             a.player.ready = true
             a.player.buffering = false
-            a.player.blocked = false
+            if kind == "playing" { a.player.blocked = false }
             a.player.error = ""
             if in_watch_group(a) {
                 let rev = wire.integer(a.watch.active_json, "revision")
@@ -895,7 +878,8 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                 }
                 a.cache.put(req.key.clone(), stored.clone(), a.now_ms)
                 if req.key == "libraries" {
-                    if a.section == "library" || (reduced && a.path == "/search") { prepare_browse(mut a) }
+                    let keep_listing_err = !reduced && a.section == "library" && !a.library.is_empty() && !find_by_id(stored, a.library).is_empty() && !a.listing_key.is_empty() && !a.issue(a.listing_key).is_empty()
+                    if (a.section == "library" && !keep_listing_err) || (reduced && a.path == "/search") { prepare_browse(mut a) }
                     if reduced && detail_route(a) { prepare_details(mut a) }
                     if reduced && a.path == "/" && !a.cache.libraries.is_empty() && a.issue("home").is_empty() {
                         a.load_get("home", "/home")

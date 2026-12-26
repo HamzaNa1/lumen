@@ -1235,6 +1235,20 @@ priv fn load_children(mut a: App, parent: str, cursor: str) {
     let _ = a.send("drawer", parent.clone(), "GET", "/items/$parent/children?limit=100$more", "", false)
 }
 
+pub fn App.show_player_controls(mut a: App) {
+    a.player.controls_visible = true
+    if a.player.cursor_hidden {
+        a.player.cursor_hidden = false
+        a.emit(cmd_cursor_hidden(false))
+    }
+    a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+}
+
+pub fn App.close_episode_drawer(mut a: App) {
+    a.player.drawer_open = false
+    a.show_player_controls()
+}
+
 pub fn load_drawer(mut a: App) {
     if a.offline {
         if a.player.episodes.is_empty() && a.player.episodes_error.is_empty() { saved_episodes(mut a, false) }
@@ -1466,10 +1480,7 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
             } else {
                 a.player.muted = true
             }
-            a.player.controls_visible = true
-            a.player.cursor_hidden = false
-            a.emit(cmd_cursor_hidden(false))
-            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+            a.show_player_controls()
             apply_volume(mut a)
             true
         }
@@ -1581,8 +1592,10 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
         }
         "player-drawer" => {
             a.close_menus()
-            a.player.drawer_open = !a.player.drawer_open
             if a.player.drawer_open {
+                a.close_episode_drawer()
+            } else {
+                a.player.drawer_open = true
                 a.player.drawer_season_id = item_season_id(a.player.item_json)
                 load_drawer(mut a)
             }
@@ -1590,7 +1603,7 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
         }
         "player-episode" => {
             if id == a.player.id {
-                a.player.drawer_open = false
+                a.close_episode_drawer()
                 return true
             }
             let from_ep = ""
@@ -1673,19 +1686,13 @@ pub fn handle_player_key(mut a: App, key: str) {
         "up" => {
             a.player.volume += 5.0
             a.player.muted = false
-            a.player.controls_visible = true
-            a.player.cursor_hidden = false
-            a.emit(cmd_cursor_hidden(false))
-            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+            a.show_player_controls()
             apply_volume(mut a)
         }
         "down" => {
             a.player.volume -= 5.0
             if a.player.volume <= 0.0 { a.player.volume = 0.0; a.player.muted = true }
-            a.player.controls_visible = true
-            a.player.cursor_hidden = false
-            a.emit(cmd_cursor_hidden(false))
-            a.emit(cmd_timer(TIMER_CONTROLS_HIDE, 3000u64))
+            a.show_player_controls()
             apply_volume(mut a)
         }
         "home" => apply_seek(mut a, 0.0),

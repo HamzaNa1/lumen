@@ -191,11 +191,15 @@ priv fn browser_search(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
         files.push("$title.mp4")
     }
     let _ = library(mut d,lab,token,"movies",files)?
-    let p = logged_browser(mut d,lab)?
+    let p = open_browser(mut d,lab,lab.config.project)?
+    d.routes(p,[delayed_sidebar(),next_page_rule("search",false)])?
+    sign_in(mut d,p,ADMIN,false)?
     d.click(p,OPEN_SEARCH)?
-    d.routes(p,[next_page_rule("search",false)])?
     d.fill(p,SEARCH_BOX,"Film")?
     d.exact_count(p,GRID_TITLES,50)?
+    let libraries = d.hold_request(p,"libraries")?
+    d.release(libraries)?
+    d.visible(p,primary("movies"))?
     d.scroll_end(p,GRID_TITLES)?
     d.visible(p,pw.button("Try again"))?
     d.text_list(p,GRID_TITLES,first_page)?

@@ -100,11 +100,14 @@ function itemRoute(item) {
 }
 
 function popupButton(label, toggle, attrs) {
+  let handledDown = false
   const trigger = btn(label, ev => {
+    if (handledDown) { handledDown = false; return }
     if (ev.detail === 0 || ev.pointerType !== 'mouse') toggle()
   }, attrs)
   trigger.addEventListener('pointerdown', ev => {
     if (trigger.disabled || ev.pointerType !== 'mouse' || ev.button !== 0 || ev.ctrlKey) return
+    handledDown = true
     ev.preventDefault()
     ev.stopPropagation()
     toggle()
@@ -460,7 +463,8 @@ function createPlayerMirror(dispatch) {
     posInput.disabled = inactive || dur <= 0
     volInput.disabled = inactive
     timeToggleBtn.disabled = dur <= 0
-    timeEl.textContent = fmtClock(pos)
+    const timeLabel = fmtClock(pos)
+    if (timeEl.textContent !== timeLabel) timeEl.textContent = timeLabel
     const maxStr = String(Math.max(dur, 1))
     if (posInput.max !== maxStr) posInput.max = maxStr
     posInput.value = String(pos)
@@ -470,9 +474,12 @@ function createPlayerMirror(dispatch) {
     sliderIndicator.style.width = `${pct}%`
     sliderThumb.style.left = `${pct}%`
     const timeBtnLabel = p.showRemaining ? 'Show total duration' : 'Show remaining time'
-    timeToggleBtn.setAttribute('aria-label', timeBtnLabel)
-    timeToggleBtn.textContent = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
-    endsAtEl.textContent = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
+    if (timeToggleBtn.getAttribute('aria-label') !== timeBtnLabel) timeToggleBtn.setAttribute('aria-label', timeBtnLabel)
+    const timeBtnText = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
+    // WebKit can lose a click when the countdown replaces the text node under the pointer.
+    if (timeToggleBtn.firstChild.data !== timeBtnText) timeToggleBtn.firstChild.data = timeBtnText
+    const endsAtText = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
+    if (endsAtEl.textContent !== endsAtText) endsAtEl.textContent = endsAtText
 
     const volVal = String(p.muted ? 0 : Math.round(p.volume ?? 100))
     if (volInput.value !== volVal) volInput.value = volVal
@@ -512,15 +519,15 @@ function createPlayerMirror(dispatch) {
     }
 
     const panelsKey = JSON.stringify({
-      so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
+      so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality, ql: p.qualityLabel,
       co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning,
-      aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
-      io: p.infoOpen, inf: p.info, cv: p.converted, sid: p.sessionId, cp: s.copiedInfo,
-      sections: p.infoSections, choices: p.qualityChoices,
+      as: p.audioSwitchable, aid: p.audioId, subid: p.subtitleId, st: p.streams, menu: s.menu,
+      io: p.infoOpen, cv: p.converted, sid: p.sessionId, cp: p.infoOpen ? s.copiedInfo : false,
+      sections: p.infoOpen ? p.infoSections : null, choices: p.qualityMenuOpen ? p.qualityChoices : (p.qualityChoices.length > 0),
       w: (p.infoOpen || s.menu === 'groups') ? s.watch : null,
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
       drawerError: p.drawerError, drawerLoading: p.drawerLoading,
-      eps: p.drawerOpen ? p.episodes : null, pid: p.id, paused: p.paused,
+      eps: p.drawerOpen ? p.episodes : null, pid: p.id,
     })
     if (panelsKey !== lastPanelsKey) {
       lastPanelsKey = panelsKey
@@ -687,6 +694,11 @@ function libraryLinks(libraries, dispatch) {
   return (libraries || []).map(l => link(l.name, `/library/${l.id}`, dispatch))
 }
 
+function homeLibraryCount(s) {
+  if (s.home?.libraries) return s.home.libraries.length
+  if (!s.homeBusy && !s.homeError && !s.librariesError) return s.libraries?.length
+}
+
 function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
   const isMobile = vpWidth < 768
   const showNav = !isMobile || !!s.navOpen
@@ -722,14 +734,14 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
 
   if (s.capabilities?.watchGroups) {
     const wgLabel = s.watch?.active ? `${s.watch.active.name}, ${(s.watch.active.members || []).length} people` : 'Watch together'
-    shell.appendChild(btn(wgLabel, () => dispatch({ kind: 'menu', name: 'groups' }), {
+    shell.appendChild(popupButton(wgLabel, () => dispatch({ kind: 'menu', name: 'groups' }), {
       'data-a11y-key': 'groups', className: `watch-group-trigger${s.watch?.active ? ' is-active' : ''}`,
     }))
     const wgPanel = renderWatchPanel(s, dispatch)
     if (wgPanel) shell.appendChild(wgPanel)
   }
 
-  shell.appendChild(btn(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { 'data-a11y-key': 'account', className: 'account-trigger' }))
+  shell.appendChild(popupButton(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { 'data-a11y-key': 'account', className: 'account-trigger' }))
   if (s.menu === 'account') {
     shell.appendChild(el('div', { role: 'menu' }, [
       btn('Settings', () => dispatch({ kind: 'action', name: 'open-settings' }), { 'data-a11y-key': 'open-settings', role: 'menuitem' }),
@@ -740,7 +752,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
   const page = el('main', { className: 'page' })
   if (s.path === '/') {
     page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Home' })]))
-    const hasHomeData = !!(s.home && ((s.home.continueWatching || []).length || (s.home.nextUp || []).length || (s.home.latest || []).length))
+    const hasHomeData = Array.isArray(s.home?.libraries)
     if (s.homeError && !hasHomeData) {
       page.appendChild(el('div', { role: 'alert', text: 'Couldn’t load Home' }))
       page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }), { disabled: !!s.homeBusy }))
@@ -750,7 +762,8 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
         btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }), { disabled: !!s.homeBusy }),
       ]))
     }
-    if ((s.libraries || []).length === 0 && !s.librariesError) {
+    const libraryCount = homeLibraryCount(s)
+    if (libraryCount === 0) {
       page.appendChild(el('h2', { text: 'No libraries yet' }))
     }
     const shelf = (key, title) => {
@@ -772,7 +785,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     for (const it of (s.home?.nextUp || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
     if (s.home?.continueListening?.length) shelf('listen', 'Continue listening')
     for (const it of (s.home?.continueListening || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
-    if (s.libraries?.length) shelf('my_media', 'My Media')
+    if (libraryCount) shelf('my_media', 'My Media')
     for (const grp of (s.home?.latest || [])) {
       if (!grp.items?.length) continue
       shelf('latest_' + grp.libraryId, 'Latest ' + grp.libraryName)
@@ -1628,7 +1641,19 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       const stripped = { ...state, watch: null }
       keyPayload = stripped
     }
+    // A late sidebar or episode response must not detach a pressed control on an otherwise unchanged page.
+    const separateSidebar = state.phase === 'ready' && state.section !== 'library' && !state.player?.id && !state.dialog
+    if (separateSidebar) {
+      keyPayload = {
+        ...keyPayload,
+        libraries: state.path === '/' ? homeLibraryCount(state) : null,
+        librariesError: '',
+        children: state.item?.id ? state.children : null,
+        nextUp: state.item?.id ? state.nextUp : null,
+      }
+    }
     const key = `${vpWidth}|${JSON.stringify(keyPayload)}`
+    const libraries = separateSidebar || key !== lastKey ? JSON.stringify(state.libraries) : lastLibraries
     const blocked = !!(state.dialog || state.menu || state.choiceOpen || state.navOpen)
     const places = new Map()
     for (const control of controls) {
@@ -1642,15 +1667,17 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       if (key.startsWith('pl-')) places.set(key, [x, y - layout[0], w, h])
     }
     const geometry = JSON.stringify([layout, [...places]])
-    if (key === lastKey && geometry === lastGeometry) return
+    const unchanged = key === lastKey && libraries === lastLibraries
+    if (unchanged && geometry === lastGeometry) return
     lastGeometry = geometry
     updateFocus()
-    if (key === lastKey) {
+    if (unchanged) {
       if (mode === 'workspace') positionMedia(semanticBase, layout, blocked)
       positionControls(semanticBase, places)
       positionControls(semanticOver, places)
       return
     }
+    const sidebarOnly = key === lastKey
     lastKey = key
 
     const pathChanged = state.path !== lastPath
@@ -1699,7 +1726,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       : null
     pendingFocusKey = ''
 
-    if (io) io.disconnect()
+    if (io && !sidebarOnly) io.disconnect()
 
     if (state.phase !== 'ready') {
       mode = 'connect'
@@ -1717,9 +1744,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     } else {
       // Reusing the grid is safe only while the surrounding controls stay the same.
       const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, state.capabilities, state.admin])
-      if (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth)) {
-        // Keep the poster under a held pointer while late navigation data arrives.
-        if (JSON.stringify(state.libraries) !== lastLibraries) {
+      if (sidebarOnly || (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth))) {
+        if (libraries !== lastLibraries) {
           semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(state.libraries, dispatch))
         }
       } else {
@@ -1745,7 +1771,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       }
     }
 
-    lastLibraries = JSON.stringify(state.libraries)
+    lastLibraries = libraries
     if (mode === 'workspace') positionMedia(semanticBase, layout, blocked, true)
     semanticOver.replaceChildren()
     const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)

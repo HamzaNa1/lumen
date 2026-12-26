@@ -576,4 +576,35 @@ test "late library responses preserve failures, invalidate removed titles and ig
             body: r#"{"items":[{"id":"old","title":"Private","kind":"movie","libraryId":"movies"}]}"# }))
         assert a.data("search:private").is_empty()
     }
+    {
+        let a = App.new(false)
+        let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+        a.phase = "ready"
+        a.set_route("/library/movies", "")
+        let libs_idx = a.pending.find_index(|r| r.key == "libraries") ?? { assert false; return }
+        let libs_id = a.pending[libs_idx].id
+        let items_idx = a.pending.find_index(|r| r.key.starts_with("list:")) ?? { assert false; return }
+        let items_id = a.pending[items_idx].id
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: items_id, status: 200, body: r#"{"items":[{}],"nextCursor":null}"# }))
+        assert !a.issue(a.listing_key).is_empty()
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: libs_id, status: 200,
+            body: r#"[{"id":"movies","name":"Movies","kind":"movies"}]"# }))
+        assert !a.issue(a.listing_key).is_empty() && !a.waiting("load", a.listing_key)
+    }
+}
+
+test "web media time updates do not mark player ready before ready or playing" {
+    let a = App.new(false)
+    start_playback(mut a, "movie", r#"{"title":"Test","kind":"movie","durationMs":20000}"#, 0.0, false)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, .Host(HostEvent {
+        kind: "web.media"
+        key: "time"
+        body: r#"{"position":0,"duration":20,"bufferedEnd":0,"buffering":false,"paused":true}"#
+    }), mut cmds)
+    assert !a.player.ready
+    update(mut a, .Host(HostEvent { kind: "web.media", key: "blocked", body: "" }), mut cmds)
+    assert a.player.blocked && !a.player.ready
+    update(mut a, .Host(HostEvent { kind: "web.media", key: "playing", body: "" }), mut cmds)
+    assert a.player.ready && !a.player.blocked && !a.player.buffering
 }

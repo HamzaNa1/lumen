@@ -153,7 +153,7 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
             <div class="card">
               <h2>Couldn’t load Lumen</h2>
               <p>A required app file failed to load. Reload to try again.</p>
-              <a href="">Reload</a>
+              <a href=''>Reload</a>
             </div>
           </div>
         </body>

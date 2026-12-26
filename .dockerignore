@@ -49,7 +49,7 @@ apps/desktop/native/vendor
 **/*.h
 **/*.ps1
 **/*.mjs
-!apps/web/src/host.mjs
+!apps/web/src/*.mjs
 **/*.sh
 **/package-lock.json
 packages/database/drizzle/**/snapshot.json
