@@ -1,0 +1,90 @@
+namespace player
+
+priv const MAX_SUBTITLE_PIXELS: u64 = 16777216
+
+priv struct SubtitleImage {
+    id: u64
+    width: u64 = 0
+    height: u64 = 0
+    remaining: u64 = 0
+    data: Vec<u8> = []
+}
+
+@derive(Copy)
+priv struct SubtitleRegion {
+    id: u64
+    x: u64
+    y: u64
+    left: u64 = 0
+    top: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+}
+
+priv struct SubtitlePalette {
+    id: u8
+    colors: [u32;256] = [0;256]
+}
+
+priv struct Graphics {
+    width: u64 = 0
+    height: u64 = 0
+    regions: Vec<SubtitleRegion> = []
+    objects: Vec<SubtitleImage> = []
+    colors: Vec<SubtitlePalette> = []
+    palette: u8 = 0
+    visible: bool = false
+    start: f64 = 0.0
+    end: f64 = 0.0
+}
+
+priv fn bitmap_codec(codec: str) -> bool {
+    codec == "S_HDMV/PGS" || codec == "S_VOBSUB"
+}
+
+priv fn paint_region(mut frame: Frame, g: Graphics, area: SubtitleRegion, image: SubtitleImage, palette: [u32]) {
+    if image.remaining != 0 || image.data.len() != image.width*image.height { return }
+    if area.left >= image.width || area.top >= image.height { return }
+    let w = image.width-area.left
+    let h = image.height-area.top
+    if area.width != 0 { w = std.num.min(w,area.width) }
+    if area.height != 0 { h = std.num.min(h,area.height) }
+    let left = area.x*frame.width/g.width
+    let top = area.y*frame.height/g.height
+    let right = std.num.min(frame.width,(area.x+w)*frame.width/g.width)
+    let bottom = std.num.min(frame.height,(area.y+h)*frame.height/g.height)
+    if left >= right || top >= bottom { return }
+    for y in top..bottom {
+        let v = area.top+std.num.min(h-1,std.num.max(area.y,(2*y+1)*g.height/(2*frame.height))-area.y)
+        let row = v*image.width
+        for x in left..right {
+            let u = area.left+std.num.min(w-1,std.num.max(area.x,(2*x+1)*g.width/(2*frame.width))-area.x)
+            let color = palette[image.data[row+u]]
+            let alpha = color>>24
+            if alpha == 0 { continue }
+            let at = (y*frame.width+x)*4
+            if alpha == 255 {
+                std.bytes.store_u32_le(mut frame.pixels.items,at,color)
+            } else {
+                for c in 0u64..3 {
+                    let component = (color>>(c*8).to_u32())&255
+                    let value = component*alpha+frame.pixels[at+c].to_u32()*(255-alpha)
+                    frame.pixels[at+c] = ((value+127)/255).to_u8()
+                }
+            }
+        }
+    }
+}
+
+priv fn paint_subtitles(mut frame: Frame, g: Graphics, time: f64) {
+    if !g.visible || frame.pixels.is_empty() || time < g.start || time >= g.end || g.width == 0 || g.height == 0 { return }
+    for palette in g.colors {
+        if palette.id != g.palette { continue }
+        for r in g.regions {
+            for image in g.objects {
+                if r.id == image.id { paint_region(mut frame,g,r,image,palette.colors); break }
+            }
+        }
+        break
+    }
+}

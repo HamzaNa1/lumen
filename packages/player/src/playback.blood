@@ -206,8 +206,7 @@ pub struct Playback {
     priv queued_bytes: u64 = 0
     priv pending: Audio = Audio { rate: 0, channels: 1 }
     priv pending_pts: f64 = 0.0
-    priv caption: str = ""
-    priv caption_end: f64 = 0.0
+    priv captions: Subtitles = Subtitles {}
     priv output: Chunk = Chunk { start: 0.0, end: 0.0 }
     priv waiting: u64 = NO_TRACK
     priv extending: bool = false
@@ -319,10 +318,10 @@ pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
     p.subtitle = p.movie.track_index(.Subtitle,target.subtitle) ?? NO_TRACK
     if p.subtitle != NO_TRACK {
         let track = p.movie.tracks[p.subtitle]
-        if !text_codec(track.codec) {
+        if !text_codec(track.codec) && !bitmap_codec(track.codec) {
             p.warning = "The selected subtitle format (${track.codec}) is unavailable."
             p.subtitle = NO_TRACK
-        } else { p.next_s = track.frame_at(time) }
+        } else { p.next_s = subtitle_start(track,time) }
     }
     p.output.start = time
 }
@@ -418,7 +417,7 @@ pub fn Playback.advance(mut p: Playback) -> Step fails { Error } {
             p.waiting = p.subtitle
             return .Read { sample: t.samples[p.next_s] }
         }
-        if p.output.start < p.caption_end { p.output.caption = p.caption.clone() }
+        show_subtitles(mut p.captions,mut p.output)
     }
     let next = p.output.end
     let chunk = std.mem.replace(mut p.output,Chunk { start: next, end: next })
@@ -472,8 +471,13 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
     } else {
         let sample = t.samples[p.next_s]
         if data.len() != sample.size.to_u64() { fail .Truncated }
-        p.caption = subtitle_text(t.codec,data)?
-        p.caption_end = sample.pts+sample.duration
+        match try subtitle_packet(mut p.captions,t,sample,data,p.output.start) {
+            .Ok(_) => {}
+            .Err(_) => {
+                p.captions = Subtitles {}
+                p.warning = "A damaged subtitle could not be displayed."
+            }
+        }
         p.next_s += 1
     }
 }

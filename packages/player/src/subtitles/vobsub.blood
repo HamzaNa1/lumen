@@ -1,0 +1,156 @@
+namespace player
+
+priv struct DvdSubtitle {
+    width: u64 = 720
+    height: u64 = 480
+    palette: [u32;16] = [0;16]
+    colors: u64 = 0
+    alpha: u64 = 0
+    top: u64 = 0
+    bottom: u64 = 0
+    area: SubtitleRegion = SubtitleRegion { id: 0, x: 0, y: 0 }
+}
+
+priv fn dvd_color(text: str) -> u32 fails { Error } {
+    if text.len() != 6 { fail .Malformed }
+    let color = 0u32
+    for i in 0u64..6 {
+        let c = std.text.ascii_lower(text.byte(i))
+        let digit = if c >= '0' && c <= '9' { c-'0' }
+            else if c >= 'a' && c <= 'f' { c-'a'+10 }
+            else { fail .Malformed }
+        let shift = (i/2)*8+4*(1-(i&1))
+        color |= digit.to_u32()<<shift.to_u32()
+    }
+    color
+}
+
+priv fn dvd_settings(config: [u8]) -> DvdSubtitle fails { Error } {
+    if config.len() > 65536 { fail .Limit }
+    let dvd = DvdSubtitle {}
+    for i in 0u64..16 { dvd.palette[i] = i.to_u32()*0x111111 }
+    let text = std.text.from_utf8_slice(config) ?? { fail .Malformed }
+    for line in text.split("\n") {
+        if (try line.strip_prefix("size:")) is .Ok(dimensions) {
+            let pair = dimensions.split_once("x") ?? { fail .Malformed }
+            dvd.width = std.num.parse_u64(pair.before.trim()) ?? { fail .Malformed }
+            dvd.height = std.num.parse_u64(pair.after.trim()) ?? { fail .Malformed }
+            if dvd.width == 0 || dvd.width > 4096 || dvd.height == 0 || dvd.height > 4096 { fail .Limit }
+        }
+        if (try line.strip_prefix("palette:")) is .Ok(colors) {
+            let entries = colors.split(",")
+            if entries.len() < 16 { fail .Malformed }
+            for i in 0u64..16 { dvd.palette[i] = dvd_color(entries[i].trim())? }
+        }
+    }
+    dvd
+}
+
+priv fn dvd_field(mut img: SubtitleImage, bytes: [u8], start: u64, field: u64) fails { Error } {
+    if field >= img.height { return }
+    if start < 4 || start >= bytes.len() { fail .Malformed }
+    let b = Bits { data: bytes, pos: start*8 }
+    let y = field
+    while y < img.height {
+        let x = 0u64
+        while x < img.width {
+            let code = bits(mut b,4)?
+            if code < 4 {
+                code = (code<<4)|bits(mut b,4)?
+                if code < 16 {
+                    code = (code<<4)|bits(mut b,4)?
+                    if code < 64 { code = (code<<4)|bits(mut b,4)? }
+                }
+            }
+            let n = (code>>2).to_u64()
+            if n == 0 { n = img.width-x }
+            if n > img.width-x { fail .Malformed }
+            let index = (code&3).to_u8()
+            let pos = y*img.width+x
+            for i in pos..pos+n { img.data[i] = index }
+            x += n
+        }
+        b.pos = (b.pos+7)&~7u64
+        y += 2
+    }
+}
+
+priv fn dvd_area(data: [u8]) -> SubtitleRegion fails { Error } {
+    let x = subtitle_word(data,0)>>4
+    let y = subtitle_word(data,3)>>4
+    let right = subtitle_word(data,1)&4095
+    let bottom = subtitle_word(data,4)&4095
+    if right < x || bottom < y { fail .Malformed }
+    SubtitleRegion { id: 0, x, y, width: right+1-x, height: bottom+1-y }
+}
+
+priv fn dvd_packet(config: [u8], sample: Sample, data: [u8]) -> Graphics fails { Error } {
+    if data.len() < 8 { fail .Truncated }
+    let size = subtitle_word(data,0)
+    let control = subtitle_word(data,2)
+    if size > data.len() || control < 4 || control+4 > size { fail .Malformed }
+    let dvd = dvd_settings(config)?
+    let g = Graphics { start: sample.pts, end: sample.pts+if sample.duration > 0.0 { sample.duration } else { 10.0 } }
+    let pos = control
+    let sequences = 0u64
+    loop {
+        if pos+4 > size { fail .Truncated }
+        let time = sample.pts+subtitle_word(data,pos).to_f64()*1024.0/90000.0
+        let next = subtitle_word(data,pos+2)
+        let last = next == pos
+        let end = if last { size } else { next }
+        if end > size || end < pos+5 { fail .Malformed }
+        pos += 4
+        sequences += 1
+        if sequences > 256 { fail .Limit }
+        loop {
+            if pos >= end { fail .Truncated }
+            let code = data[pos]
+            pos += 1
+            if code == 255 { break }
+            let length = match code {
+                0 | 1 | 2 => 0u64
+                3 | 4 => 2u64
+                5 => 6u64
+                6 => 4u64
+                7 => {
+                    if pos+2 > end { fail .Truncated }
+                    let n = subtitle_word(data,pos)
+                    if n < 2 { fail .Malformed }
+                    n
+                }
+                _ => fail .Unsupported
+            }
+            if length > end-pos { fail .Truncated }
+            match code {
+                0 | 1 => { g.start = time; g.visible = true }
+                2 => { g.end = if sample.duration > 0.0 { std.num.min(time,g.end) } else { time } }
+                3 => { if sequences == 1 { dvd.colors = subtitle_word(data,pos) } }
+                4 => { if sequences == 1 { dvd.alpha = subtitle_word(data,pos) } }
+                5 => { dvd.area = dvd_area(data[pos..pos+6])? }
+                6 => { dvd.top = subtitle_word(data,pos); dvd.bottom = subtitle_word(data,pos+2) }
+                _ => {}
+            }
+            pos += length
+        }
+        if last { break }
+        pos = next
+    }
+    let r = dvd.area
+    if r.width == 0 || r.height == 0 || r.width*r.height > MAX_SUBTITLE_PIXELS { fail .Malformed }
+    g.width = std.num.max(dvd.width,r.x+r.width)
+    g.height = std.num.max(dvd.height,r.y+r.height)
+    let palette = SubtitlePalette { id: 0 }
+    for i in 0u64..4 {
+        let index = (dvd.colors>>(i*4))&15
+        let alpha = ((dvd.alpha>>(i*4))&15).to_u32()*17
+        palette.colors[i] = dvd.palette[index]|(alpha<<24)
+    }
+    let image = SubtitleImage { id: 0, width: r.width, height: r.height, data: Vec.filled(r.width*r.height,0u8) }
+    dvd_field(mut image,data[..control],dvd.top,0)?
+    dvd_field(mut image,data[..control],dvd.bottom,1)?
+    g.objects.push(move image)
+    g.regions.push(r)
+    g.colors.push(move palette)
+    g
+}

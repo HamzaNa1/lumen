@@ -1,52 +1,55 @@
 namespace player
 
-priv fn text_codec(codec: str) -> bool {
-    codec == "tx3g" || codec == "wvtt" || codec == "S_TEXT/UTF8" || codec == "S_TEXT/ASS" || codec == "S_TEXT/WEBVTT"
+priv struct TextCue {
+    text: str
+    end: f64
 }
 
-priv fn subtitle_text(codec: str, data: [u8]) -> str fails { Error } {
-    if data.len() > 262144 { fail .Limit }
-    let bytes = data
-    if codec == "tx3g" {
-        if data.len() < 2 { fail .Truncated }
-        let length = std.bytes.load_u16_be(data,0).to_u64()
-        if length > data.len()-2 { fail .Truncated }
-        bytes = data[2..2+length]
-    } else if codec == "wvtt" {
-        bytes = child(child(data,"vttc")?,"payl")?
+priv struct Subtitles {
+    graphics: Graphics = Graphics {}
+    cues: Vec<TextCue> = []
+}
+
+priv fn subtitle_start(t: Track, seconds: f64) -> u64 {
+    // A PGS display can be split across several blocks with the same timestamp.
+    let index = t.frame_at(seconds-10.0)
+    while index > 0 && t.samples[index-1].pts == t.samples[index].pts { index -= 1 }
+    index
+}
+
+priv fn subtitle_packet(mut s: Subtitles, track: Track, sample: Sample, data: [u8], time: f64) fails { Error } {
+    if track.codec == "S_HDMV/PGS" { pgs_packet(mut s.graphics,sample,data)?; return }
+    if track.codec == "S_VOBSUB" { s.graphics = dvd_packet(track.config,sample,data)?; return }
+    let end = sample.pts+sample.duration
+    if end <= time { return }
+    let text = subtitle_text(track.codec,data)?
+    if text.is_empty() { return }
+    if s.cues.len() >= 32 || text.len() > 16384 { fail .Limit }
+    s.cues.push(TextCue { text: move text, end })
+}
+
+priv fn show_subtitles(mut s: Subtitles, mut out: Chunk) {
+    paint_subtitles(mut out.frame,s.graphics,out.start)
+    let now = out.start
+    s.cues.retain(|cue| cue.end > now)
+    for cue in s.cues {
+        if !out.caption.is_empty() { out.caption.push("\n") }
+        out.caption.push(cue.text)
     }
-    let text = std.text.from_utf8_slice(bytes) ?? { fail .Unsupported }
-    if codec == "S_TEXT/ASS" {
-        for _ in 0u64..8 {
-            let pair = text.split_once(",") ?? { return "" }
-            text = pair.after
-        }
-        text = text.replace("\\N","\n").replace("\\n","\n")
-    }
-    let start = if codec == "S_TEXT/ASS" { "{" } else { "<" }
-    let end = if codec == "S_TEXT/ASS" { "}" } else { ">" }
-    let out = ""
-    for _ in 0u64..256 {
-        let open = text.split_once(start) ?? { break }
-        let close = open.after.split_once(end) ?? { break }
-        out.push(open.before)
-        text = close.after
-    }
-    out.push(text)
-    out.trim()
 }
 
 pub fn Track.subtitle_window(t: Track, start: f64, end: f64) -> Track fails { Error } {
-    let text = Track { kind: .Subtitle, id: t.id, codec: t.codec.clone() }
-    if t.kind != .Subtitle || !text_codec(t.codec) { fail .Unsupported }
+    let bitmap = bitmap_codec(t.codec)
+    if t.kind != .Subtitle || (!text_codec(t.codec) && !bitmap) { fail .Unsupported }
+    let selection = Track { kind: .Subtitle, id: t.id, codec: t.codec.clone(), config: t.config.clone() }
     let size = 0u64
-    for i in t.frame_at(start)..t.samples.len() {
+    for i in subtitle_start(t,start)..t.samples.len() {
         let cue = t.samples[i]
         if cue.pts >= end { break }
-        if cue.pts+cue.duration <= start { continue }
+        if !bitmap && cue.pts+cue.duration <= start { continue }
         size += cue.size.to_u64()
-        if cue.size > 262144 || size > 1048576 || text.samples.len() >= 4096 { fail .Limit }
-        text.samples.push(cue)
+        if size > (if bitmap { MAX_PACKET } else { 1048576u64 }) || selection.samples.len() >= 4096 { fail .Limit }
+        selection.samples.push(cue)
     }
-    text
+    selection
 }
