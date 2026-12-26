@@ -48,3 +48,15 @@ test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorb
         }
     }
 }
+
+test "a paused WebM opens on its first picture when the first cluster starts just after zero" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/playback.webm")?
+        let p = Playback.open(index(data)?,Selection {})?
+        let first = present(mut p,data)?
+        assert first.start == 0.0 && first.frame.width == 640 && first.frame.height == 360
+        p.seek(Selection { seconds: 0.0, step: 1 })?
+        let next = present(mut p,data)?
+        assert next.start > first.start && next.frame.width == first.frame.width
+    }
+}

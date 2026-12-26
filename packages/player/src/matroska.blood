@@ -72,6 +72,7 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         t.width = uint_field(v,0xb0)?
         t.height = uint_field(v,0xba)?
         if t.width == 0 || t.height == 0 || t.width > 65536 || t.height > 65536 { fail .Malformed }
+        matroska_display(mut t,v)?
     } else if kind == .Audio {
         let a = field_bytes(data,0xe1)?
         let rate = float_field(a,0xb5)?

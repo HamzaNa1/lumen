@@ -116,6 +116,7 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             track.width = std.bytes.load_u16_be(desc,24).to_u64()
             track.height = std.bytes.load_u16_be(desc,26).to_u64()
             track.depth = std.bytes.load_u16_be(desc,74).to_u64()
+            visual_extensions(mut track,desc[78..])
             match track.codec {
                 "avc1" | "avc3" => full(desc[78..],"avcC",7)?,
                 "hvc1" | "hev1" => full(desc[78..],"hvcC",23)?,
@@ -262,6 +263,7 @@ priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     for old in m.tracks { if old.id == track.id { fail .Malformed } }
     let stbl = child(child(media,"minf")?,"stbl")?
     mp4_description(mut track,full(stbl,"stsd",16)?)?
+    if kind == .Video { track_matrix(mut track,tk) }
     track.chunks(stbl,m.size,MAX_SAMPLES-m.sample_count)?
     track.timeline(stbl)?
     m.sample_count += track.samples.len()

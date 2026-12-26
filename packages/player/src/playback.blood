@@ -372,7 +372,9 @@ priv fn video_time(p: Playback) -> f64 {
 }
 
 priv fn prepare_chunk(mut p: Playback) -> bool fails { Error } {
-    if video_time(p) <= p.output.start+0.000001 && p.video != NO_TRACK {
+    // A small audio lead must not leave the first paused picture blank.
+    let lead = if p.display == 0 { 0.05 } else { 0.000001 }
+    if video_time(p) <= p.output.start+lead && p.video != NO_TRACK {
         let t = p.movie.tracks[p.video]
         if p.display < t.samples.len() {
             let wanted = t.decode_index(p.display)
@@ -383,6 +385,7 @@ priv fn prepare_chunk(mut p: Playback) -> bool fails { Error } {
                     let chosen = p.queued.swap_remove(i) ?? { fail .Video }
                     p.queued_bytes -= chosen.frame.pixels.len()
                     p.output.frame = move chosen.frame
+                    display_frame(mut p.output.frame,t.layout)?
                     found = true
                     break
                 }

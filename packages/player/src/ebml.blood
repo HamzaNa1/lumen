@@ -60,13 +60,18 @@ priv fn uint_field(data: [u8], id: u64) -> u64 fails { Error } {
 }
 
 priv fn float_field(data: [u8], id: u64) -> f64 fails { Error } {
-    let bytes = field_bytes(data,id)?
+    let value = ebml_float(field_bytes(data,id)?)?
+    if value < 0.0 { fail .Malformed }
+    value
+}
+
+priv fn ebml_float(bytes: [u8]) -> f64 fails { Error } {
     let value = match bytes.len() {
         0 => 0.0
         4 => std.f32.from_bits(std.bytes.load_u32_be(bytes,0)).to_f64()
         8 => std.f64.from_bits(std.bytes.load_u64_be(bytes,0))
         _ => fail .Malformed
     }
-    if !value.is_finite() || value < 0.0 { fail .Malformed }
+    if !value.is_finite() { fail .Malformed }
     value
 }

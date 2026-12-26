@@ -1,0 +1,65 @@
+namespace player
+
+test "QuickTime rotation, mirror and pixel shape follow the track matrix without changing decode order" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let p = Playback.open(index(data)?,Selection {})?
+        let original = present(mut p,data)?
+        let w = original.frame.width
+        let h = original.frame.height
+        let tk = std.bytes.find(data,0,data.len(),"tkhd")+44
+        let pasp = std.bytes.find(data,0,data.len(),"pasp")+4
+        std.bytes.store_u32_be(mut data.items,pasp,4)
+        std.bytes.store_u32_be(mut data.items,pasp+4,3)
+        let n = 0xffff0000u32
+        let u = 65536u32
+        let entries: [[u32;4];8] = [[u,0,0,u],[0,u,n,0],[n,0,0,n],[0,n,u,0],[n,0,0,u],[u,0,0,n],[0,u,u,0],[0,n,n,0]]
+        for k in 0u64..8 {
+            for j in 0u64..4 { std.bytes.store_u32_be(mut data.items,tk+(j+j/2)*4,entries[k][j]) }
+            let player = Playback.open(index(data)?,Selection {})?
+            let c = present(mut player,data)?
+            let portrait = k == 1 || k == 3 || k >= 6
+            assert c.frame.width == (if portrait { h } else { w })
+            assert c.frame.height == (if portrait { w } else { h })
+            assert c.frame.pixel_aspect == (if portrait { 0.75 } else { 4.0/3.0 })
+            assert c.start == original.start && c.end == original.end
+            for y in 0u64..h {
+                for x in 0u64..w {
+                    let pos = match k {
+                        0 => y*w+x
+                        1 => x*h+h-1-y
+                        2 => (h-1-y)*w+w-1-x
+                        3 => (w-1-x)*h+y
+                        4 => y*w+w-1-x
+                        5 => (h-1-y)*w+x
+                        6 => x*h+y
+                        _ => (w-1-x)*h+h-1-y
+                    }
+                    assert std.bytes.load_u32_le(c.frame.pixels,pos*4) == std.bytes.load_u32_le(original.frame.pixels,(y*w+x)*4)
+                }
+            }
+        }
+        std.bytes.store_u32_be(mut data.items,pasp+4,0)
+        let m = index(data)?
+        assert m.tracks[0].layout.aspect == 0.0
+    }
+}
+
+test "Matroska applies pixel cropping before display dimensions and counterclockwise projection" {
+    let v: [u8;30] = [
+        0x54,0xcc,0x81,1, 0x54,0xbb,0x81,2, 0x54,0xdd,0x81,1,
+        0x54,0xb0,0x81,16, 0x54,0xba,0x81,9,
+        0x76,0x70,0x87, 0x76,0x75,0x84,0x42,0xb4,0,0
+    ]
+    let t = Track { kind: .Video, id: 1, codec: "vp08", width: 5, height: 4 }
+    matroska_display(mut t,v)?
+    let f = Frame { width: 5, height: 4, pixels: Vec.filled(80,0u8) }
+    for i in 0u64..20 { f.pixels[i*4] = i.to_u8() }
+    display_frame(mut f,t.layout)?
+    assert f.width == 2 && f.height == 3 && f.pixel_aspect == 27.0/32.0
+    let expected = [13u8,18,12,17,11,16]
+    for i in 0u64..6 { assert f.pixels[i*4] == expected[i] }
+    v[3] = 4
+    assert (try matroska_display(mut t,v)) is .Err(.Malformed)
+    assert (try display_frame(mut f,t.layout)) is .Err(.Video)
+}
