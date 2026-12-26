@@ -67,40 +67,61 @@ function applyClipIndex(ctx, clips, clipCount, clipIx) {
   ctx.clip()
 }
 
-function drawStroke(ctx, frame, dv, off) {
-  const color = decodeHalfColor(dv, off + 40)
-  if (!color) return
-  const p0x = dv.getFloat32(off + 0, true)
-  const p0y = dv.getFloat32(off + 4, true)
-  const cx = dv.getFloat32(off + 8, true)
-  const cy = dv.getFloat32(off + 12, true)
-  const p2x = dv.getFloat32(off + 16, true)
-  const p2y = dv.getFloat32(off + 20, true)
-  const halfW = dv.getFloat32(off + 24, true)
-  const clipIx = dv.getUint32(off + 48, true)
-  const caps = dv.getUint32(off + 56, true)
-  const kind = dv.getUint32(off + 60, true)
-  ctx.save()
-  applyClipIndex(ctx, frame.clips, frame.clipCount, clipIx)
-  ctx.beginPath()
-  if (kind === 2) {
-    // STROKE_ARC: p0=(center.x, center.y), c=(a0_rad, a1_rad), p2.x=radius
-    ctx.arc(p0x, p0y, Math.max(0.1, p2x), cx, cy, cy < cx)
-  } else {
-    ctx.moveTo(p0x, p0y)
-    ctx.quadraticCurveTo(cx, cy, p2x, p2y)
+// Join adjacent segments with the same paint so a rounded corner is stroked only once.
+function continuesPath(dv, a, b) {
+  if (dv.getUint32(b + 60, true) === 2 ||
+      dv.getFloat32(a + 16, true) !== dv.getFloat32(b, true) ||
+      dv.getFloat32(a + 20, true) !== dv.getFloat32(b + 4, true)) return false
+  // Width, premultiplied RGBA, clip and caps must match.
+  for (const word of [24, 40, 44, 48, 56]) {
+    if (dv.getUint32(a + word, true) !== dv.getUint32(b + word, true)) return false
   }
-  ctx.strokeStyle = color
-  ctx.lineWidth = Math.max(0.5, halfW * 2)
-  ctx.lineCap = caps & 1 ? 'round' : 'butt'
-  ctx.lineJoin = 'round'
-  if (caps & 16) {
-    const period = decodeHalf(dv.getUint16(off + 38, true))
-    const duty = dv.getUint8(off + 52) / 255
-    ctx.setLineDash([period * duty, period * (1 - duty)])
+  return true
+}
+
+function drawStrokes(ctx, frame, dv, start, end) {
+  const size = STRIDE.stroke
+  for (let off = start; off < end; off += size) {
+    const color = decodeHalfColor(dv, off + 40)
+    if (!color) continue
+    const sx = dv.getFloat32(off, true)
+    const sy = dv.getFloat32(off + 4, true)
+    const halfW = dv.getFloat32(off + 24, true)
+    const caps = dv.getUint32(off + 56, true)
+    ctx.save()
+    applyClipIndex(ctx, frame.clips, frame.clipCount, dv.getUint32(off + 48, true))
+    ctx.beginPath()
+    ctx.strokeStyle = color
+    ctx.lineWidth = Math.max(0.5, halfW * 2)
+    ctx.lineCap = caps & 1 ? 'round' : 'butt'
+    ctx.lineJoin = 'round'
+    if (caps & 16) {
+      const period = decodeHalf(dv.getUint16(off + 38, true))
+      const duty = dv.getUint8(off + 52) / 255
+      ctx.setLineDash([period * duty, period * (1 - duty)])
+    }
+    if (dv.getUint32(off + 60, true) === 2) {
+      const from = dv.getFloat32(off + 8, true)
+      const to = dv.getFloat32(off + 12, true)
+      ctx.arc(sx, sy, Math.max(0.1, dv.getFloat32(off + 16, true)), from, to, to < from)
+    } else {
+      ctx.moveTo(sx, sy)
+      for (;;) {
+        const x = dv.getFloat32(off + 16, true)
+        const y = dv.getFloat32(off + 20, true)
+        if (dv.getUint32(off + 60, true) === 0) ctx.lineTo(x, y)
+        else ctx.quadraticCurveTo(dv.getFloat32(off + 8, true), dv.getFloat32(off + 12, true), x, y)
+        if (x === sx && y === sy) {
+          ctx.closePath()
+          break
+        }
+        if (off + size >= end || (caps & 16) || !continuesPath(dv, off, off + size)) break
+        off += size
+      }
+    }
+    ctx.stroke()
+    ctx.restore()
   }
-  ctx.stroke()
-  ctx.restore()
 }
 
 function drawTriangle(ctx, frame, dv, off) {
@@ -188,14 +209,17 @@ function layoutText(ctx, runs) {
     if (!text || w <= 0 || h <= 0 || !size) continue
     const font = textFont(face, size)
     const poster = align === 1 && weight === 600 && Math.abs(h - size * 1.25) < 0.1
+    const popover = run.overlay && size === 14 && !run.ink.startsWith('rgba(255,255,255,')
     let spacing = '0px'
     if (poster) spacing = `${-0.005 * size}px`
     else if (size === 11 && h === 17 && weight === 600) spacing = '0.22px'
-    else if (align === 0 && weight >= 600 && (size >= 15 || (run.overlay && size === 14))) spacing = `${size * (size >= 30 ? -0.02 : size >= 22 ? -0.015 : -0.01)}px`
+    else if (align === 0 && weight >= 600 && (size >= 15 || popover)) spacing = `${size * (size >= 30 ? -0.02 : size >= 22 ? -0.015 : -0.01)}px`
     ctx.font = font
     ctx.letterSpacing = spacing
     const metrics = ctx.measureText(text)
     const advance = metrics.width
+    // Right-aligned text starts at the left edge of the CSS layout box.
+    if (align === 2) run.x += advance - Math.ceil(advance * 64) / 64
     const ascent = metrics.fontBoundingBoxAscent ?? size
     const descent = metrics.fontBoundingBoxDescent ?? size * 0.3
     const lineHeight = h >= size * 1.14 && h <= size * 1.6 ? h : Math.floor(size * (size >= 20 ? 1.2 : 1.45) * 64) / 64
@@ -329,7 +353,7 @@ function paintScene(frame, width, height, scale, baseInk, overlayInk, imageMap, 
   while (backdrops.childElementCount > panes) backdrops.lastElementChild.remove()
   collect(frame.tris, STRIDE.tri, 52, drawTriangle)
   collect(frame.images, STRIDE.image, 60, drawImage)
-  collect(frame.strokes, STRIDE.stroke, 56, drawStroke)
+  collect(frame.strokes, STRIDE.stroke, 56, drawStrokes)
   for (const run of frame.runs) getBand((run.overlay ? 256 : 0) + run.band).runs.push(run)
 
   for (const id of [...bands.keys()].sort((a, b) => a - b)) {
@@ -339,6 +363,8 @@ function paintScene(frame, width, height, scale, baseInk, overlayInk, imageMap, 
       const { paint, dv, stride, start, end: limit } = span
       if (paint === null) {
         paintPanels(ctx, frame, width, height, scale, dv, start, limit)
+      } else if (paint === drawStrokes) {
+        drawStrokes(ctx, frame, dv, start, limit)
       } else {
         for (let off = start; off < limit; off += stride) paint(ctx, frame, dv, off, imageMap)
       }

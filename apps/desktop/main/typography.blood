@@ -86,7 +86,7 @@ priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { LibLoad, F
 // Leave joining scripts, combining marks and truncated runs to the host shaper.
 priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracking: f32) needs { ui.WindowHost } {
     let run = win.core.fb.runs[i]
-    if (run.align & 3u8) > 1u8 || run.byte_len < 2u32 || run.byte_len > 80u32 { return }
+    if (run.align & 3u8) > 2u8 || run.byte_len < 2u32 || run.byte_len > 80u32 { return }
     let b = run.byte_off.to_u64()
     let end = b + run.byte_len.to_u64()
     if end > text.len() { return }
@@ -97,7 +97,11 @@ priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracki
     let em = size / 1000.0
     let width = win.measure_bytes(word, 1000.0, run.face, []) * em + tracking * word.len().to_f32()
     if width > r[2] + 1.0 { return }
-    let start = if (run.align & 3u8) == 1u8 { (r[2] - width) * 0.5 } else { 0.0 }
+    let start = match run.align & 3u8 {
+        1u8 => (r[2] - width) * 0.5,
+        2u8 => r[2] - (width * 64.0).ceil() / 64.0,
+        _ => 0.0,
+    }
     let mono = run.face == ui.FACE_MONO
     let cell = width / word.len().to_f32()
     let ideal = start
@@ -158,7 +162,8 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32)
         ])
         let poster = (run.align & 3u8) == 1u8 && run.face == ui.FACE_SEMIBOLD && (rect[3] - size * 1.25).abs() < 0.1
         let overlay = (run.align & TEXT_OVERLAY) != 0
-        let heading = (run.align & 3u8) == 0u8 && (size >= 15.0 || (overlay && size == 14.0)) && (run.face == ui.FACE_BOLD || run.face == ui.FACE_SEMIBOLD)
+        let popover = overlay && size == 14.0 && run.rgba[0] != 255u8
+        let heading = (run.align & 3u8) == 0u8 && (size >= 15.0 || popover) && (run.face == ui.FACE_BOLD || run.face == ui.FACE_SEMIBOLD)
         if poster || heading {
             let tracking = if poster { -0.005 } else if size >= 30.0 { -0.02 } else if size >= 22.0 { -0.015 } else { -0.01 }
             let pt = if poster { (rect[3] * 64.0 / 1.25).floor() / 64.0 } else { size }
@@ -179,7 +184,7 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32)
             let ink = win.core.fb.runs[i]
             ink.align = (ink.align & ~ui.engine.RUN_ON_DARK) | ui.engine.RUN_ON_LIGHT
             let alpha = ink.rgba[3].to_f32() / 255.0
-            let lift = if video { alpha * (0.17 + 0.22 * (1.0 - alpha)) } else if white { alpha * 0.30 } else { 0.10 }
+            let lift = if video { alpha * (0.075 + 0.315 * (1.0 - alpha)) } else if white { alpha * 0.30 } else { 0.10 }
             // Keep the intended opacity at the centre of each stem when the two passes overlap.
             win.core.fb.runs[i].rgba[3] = ((alpha - lift) * 255.0 / (1.0 - lift)).round().to_u8()
             ink.rgba[3] = (lift * 255.0).round().to_u8()

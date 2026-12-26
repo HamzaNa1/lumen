@@ -84,7 +84,7 @@ pub fn a11y_snapshot(a: App) -> str {
     let libs_raw = a.data("libraries")
     let libs_json = if libs_raw.trim().starts_with("[") { libs_raw } else { "[]" }
     let home_raw = a.data("home")
-    let home_json = if home_raw.trim().starts_with("{") { home_raw } else { "{}" }
+    let home_json = if home_raw.trim().starts_with("{") { home_raw } else { "null" }
     let listing_raw = if a.listing_key.is_empty() { "" } else { a.data(a.listing_key) }
     let listing_json = if listing_raw.trim().starts_with("{") { listing_raw } else { "{}" }
     let item_raw = if detail_route(a) { a.data("item:${a.library}") } else { "" }

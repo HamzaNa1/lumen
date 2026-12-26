@@ -191,11 +191,33 @@ priv fn smooth_strokes(mut strokes: Vec<ui.engine.StrokeInst>, scale: f32) {
         if alpha <= 0.0 || c[1].to_f32() < 0.1 * alpha { continue }
         let w = std.simd.f32x4.to_array(edge.end_w)
         let radius = w[2]
-        let strength: f32 = if c[1].to_f32() < 0.6 * alpha { 0.25 } else { 0.16 }
+        let brightness = c[1].to_f32() / alpha
+        let strength: f32 = if brightness < 0.6 { 0.25 } else { 0.16 }
+        let inset = 0.25f32
+        let outset = 0.075f32
+        if scale == 1.0 && brightness > 0.95 {
+            let kind = std.simd.u32x4.to_array(edge.meta)[3]
+            let start = std.simd.f32x4.to_array(edge.ctrl)
+            // The browser rasterizes horizontal edges on a quarter-pixel grid.
+            if kind == ui.engine.STROKE_LINE && start[1] == w[1] && radius <= 1.1 {
+                let top = ((start[1] - radius) * 4.0).round() * 0.25
+                let bottom = ((start[1] + radius) * 4.0).round() * 0.25
+                w[1] = (top + bottom) * 0.5
+                radius = (bottom - top) * 0.5
+                edge = ui.canvas.shifted(edge, 0.0, w[1] - start[1])
+                strokes[i] = edge
+                strength = 0.15
+                inset = 0.32
+            } else {
+                strength = if kind == ui.engine.STROKE_ARC { 0.20 } else { 0.075 }
+                if kind == ui.engine.STROKE_ARC { outset = 0.15 }
+                inset = 0.225
+            }
+        }
         let core = (1.0 - strength) / (1.0 - strength * alpha)
-        strokes[i].end_w = std.simd.f32x4.from_array([w[0], w[1], (radius - 0.25 / scale).max(radius * 0.5), w[3]])
+        strokes[i].end_w = std.simd.f32x4.from_array([w[0], w[1], (radius - inset / scale).max(radius * 0.5), w[3]])
         if alpha < 1.0 { strokes[i].ink = scale_ink(c, core) }
-        edge.end_w = std.simd.f32x4.from_array([w[0], w[1], radius + 0.075 / scale, w[3]])
+        edge.end_w = std.simd.f32x4.from_array([w[0], w[1], radius + outset / scale, w[3]])
         edge.ink = scale_ink(c, strength)
         strokes.push(edge)
     }

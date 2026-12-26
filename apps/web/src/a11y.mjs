@@ -741,17 +741,19 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
   const page = el('main', { className: 'page' })
   if (s.path === '/') {
     page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Home' })]))
-    const hasHomeData = !!(s.home && ((s.home.continueWatching || []).length || (s.home.nextUp || []).length || (s.home.latest || []).length))
-    if (s.homeError && !hasHomeData) {
+    const libraries = s.home?.libraries?.length ? s.home.libraries : s.libraries
+    const showShelves = s.home || !(s.homeBusy || s.homeError)
+    if (s.homeError && !s.home) {
       page.appendChild(el('div', { role: 'alert', text: 'Couldn’t load Home' }))
-      page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }), { disabled: !!s.homeBusy }))
+      page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }),
+        { 'data-retry-page': '', disabled: !!s.homeBusy }))
     } else if (s.homeError) {
       page.appendChild(el('div', { role: 'status' }, [
         el('span', { text: 'Couldn’t refresh Home' }),
         btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }), { disabled: !!s.homeBusy }),
       ]))
     }
-    if ((s.libraries || []).length === 0 && !s.librariesError) {
+    if (showShelves && !libraries?.length && !s.librariesError) {
       page.appendChild(el('h2', { text: 'No libraries yet' }))
     }
     const shelf = (key, title) => {
@@ -773,7 +775,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     for (const it of (s.home?.nextUp || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
     if (s.home?.continueListening?.length) shelf('listen', 'Continue listening')
     for (const it of (s.home?.continueListening || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
-    if (s.libraries?.length) shelf('my_media', 'My Media')
+    if (showShelves && libraries?.length) shelf('my_media', 'My Media')
     for (const grp of (s.home?.latest || [])) {
       if (!grp.items?.length) continue
       shelf('latest_' + grp.libraryId, 'Latest ' + grp.libraryName)
@@ -828,7 +830,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     } else if (s.listingError && items.length === 0) {
       page.appendChild(el('p', { text: isSearch ? 'Couldn’t search your catalog' : 'Couldn’t load this library' }))
       page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-browse' }),
-        { 'data-retry-listing': '', disabled: !!s.listingBusy }))
+        { 'data-retry-page': '', disabled: !!s.listingBusy }))
     } else if (items.length === 0 && !s.listingBusy && !isSearch && activeFilters) {
       page.appendChild(el('p', { text: 'No matching titles' }))
       page.appendChild(btn('Clear filters', () => dispatch({ kind: 'action', name: 'clear-filters' })))
@@ -1549,16 +1551,19 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     }, { root: semanticBase, rootMargin: '0px 0px 600px' })
   }
 
-  function tryPatchListingInPlace(state, vpWidth) {
-    if (mode !== 'workspace' || (state.path !== '/search' && state.section !== 'library')) return false
-    const existingGrid = semanticBase?.querySelector('.media-grid')
+  function tryPatchPageInPlace(state, vpWidth) {
+    if (mode !== 'workspace') return false
+    const home = state.path === '/'
+    if (!home && state.path !== '/search' && state.section !== 'library') return false
     const items = state.listing?.items || []
-    if (items.length === 0 && state.listingError && !state.librariesError) {
-      const retry = semanticBase.querySelector('[data-retry-listing]')
+    if (home ? !state.home && state.homeError : items.length === 0 && state.listingError && !state.librariesError) {
+      const retry = semanticBase.querySelector('[data-retry-page]')
       if (!retry) return false
-      retry.disabled = !!state.listingBusy
+      retry.disabled = !!(home ? state.homeBusy : state.listingBusy)
       return true
     }
+    if (home) return false
+    const existingGrid = semanticBase.querySelector('.media-grid')
     if (!existingGrid || items.length === 0 || lastGridIds.length === 0) return false
     if (items.length < lastGridIds.length) return false
     for (let i = 0; i < lastGridIds.length; i++) {
@@ -1718,7 +1723,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       // Reusing the grid is safe only while the surrounding controls stay the same.
       const lib = state.section === 'library' && state.libraries?.find(l => l.id === state.library)
       const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, lib?.kind === 'music', state.capabilities, state.admin])
-      if (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth)) {
+      if (gridKey === lastGridKey && tryPatchPageInPlace(state, vpWidth)) {
         // Keep the control under a held pointer while late navigation data arrives.
         if (JSON.stringify(state.libraries) !== lastLibraries) {
           const heading = semanticBase.querySelector('.page-header h1')

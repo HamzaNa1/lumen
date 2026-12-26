@@ -221,7 +221,9 @@ priv fn player_icon_btn(
             v.on_click(move msg)
             v.describe(0u8, "pl-$key")
         }
-        draw_icon(mut v, "ic", icon, ic_sz, if disabled { col_player_disabled() } else { col_white() })
+        // Keep the apparent line weight as the native surface blends in the light hover background.
+        let weight = if a.desktop { 2.0 + 0.1 * lit } else { 2.0 }
+        draw_icon_w(mut v, "ic", icon, ic_sz, weight, if disabled { col_player_disabled() } else { col_white() })
     })
 }
 
@@ -390,7 +392,7 @@ priv fn draw_timeline_preview(a: App, mut v: ui.View<Msg>, seconds: f32, center:
     let w = a.measure(mut v, time, font) + 14.0
     let tip = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if a.desktop { 0.972 } else { 0.82 }))
-        radius: 6.0
+        radius: if a.desktop { 5.75 } else { 6.0 }
     })
     let label = v.style(ui.Style { font, color: .Some(col_white()) })
     v.spacer("to_pointer", .Fixed { pt: (center - w * 0.5).max(0.0) }, .Fill)
