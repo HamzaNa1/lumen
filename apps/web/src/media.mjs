@@ -219,23 +219,24 @@ export function createWebMediaController(videoHost, deliverEvent) {
     }
   }
 
-  function syncSubtitles(v) {
-    if (!v) return
-    const offset = (converted && !adaptiveMode) ? convertedOffset : 0
-    for (const track of Array.from(v.textTracks || [])) {
-      if (
-        track !== loadedSub?.element.track &&
-        track.mode === 'showing' &&
-        (track.kind === 'subtitles' || track.kind === 'captions')
-      ) {
+  function syncTrackModes(v) {
+    if (v !== videoEl) return
+    const selected = loadedSub?.element.track
+    for (const track of Array.from(v.textTracks)) {
+      if (track === selected) {
+        if (track.mode !== 'showing') track.mode = 'showing'
+      } else if (track.mode === 'showing' && (track.kind === 'subtitles' || track.kind === 'captions')) {
         track.mode = 'disabled'
       }
     }
-    if (loadedSub) {
-      if (loadedSubOffset !== offset) retimeLoadedSub(loadedSub, offset)
-      loadedSub.element.track.mode = 'showing'
-      refreshPausedCue(v)
-    }
+  }
+
+  function syncSubtitles(v) {
+    if (!v || v !== videoEl) return
+    const offset = (converted && !adaptiveMode) ? convertedOffset : 0
+    if (loadedSub && loadedSubOffset !== offset) retimeLoadedSub(loadedSub, offset)
+    syncTrackModes(v)
+    if (loadedSub) refreshPausedCue(v)
     loadedSubOffset = offset
   }
 
@@ -423,7 +424,6 @@ export function createWebMediaController(videoHost, deliverEvent) {
       const nextSub = { id: streamId, element, cues }
       const offset = (converted && !adaptiveMode) ? convertedOffset : 0
       if (offset > 0) retimeLoadedSub(nextSub, offset)
-      element.track.mode = 'showing'
       if (loadedSub) removeTrackEl(loadedSub.element)
       loadedSub = nextSub
       loadedSubOffset = offset
@@ -771,6 +771,8 @@ export function createWebMediaController(videoHost, deliverEvent) {
     v.setAttribute('referrerpolicy', 'no-referrer')
     // The browser's floating video toggle can intercept clicks on our settings panel.
     v.disablePictureInPicture = true
+    // In-band captions can arrive after loadeddata and reset the viewer's selection.
+    v.textTracks.addEventListener('change', () => syncTrackModes(v))
     v.addEventListener('loadedmetadata', () => {
       if (!current || v !== videoEl || adaptiveMode) return
       if (!converted) enableAudioTrack(v)

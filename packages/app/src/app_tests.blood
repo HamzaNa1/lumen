@@ -224,6 +224,11 @@ test "an unavailable server leaves local downloads usable throughout reconnectio
     assert !a.waiting("account", "offline") && a.phase == "saved"
 }
 
+priv fn step_select(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell) {
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    if sync_select(mut a, mut w) { let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw) }
+}
+
 test "select arrow keys preview a choice and Escape keeps the original value" {
     let a = App.new(true)
     a.phase = "ready"
@@ -234,7 +239,7 @@ test "select arrow keys preview a choice and Escape keeps the original value" {
     prepare_browse(mut a)
     let w = ui.Scene.open<Msg>(512u64, 1280.0, 800.0)
     let sh = ui.FakeShell {}
-    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    step_select(mut w, mut a, mut sh)
     let trigger = a.content_id().child("browse").child("filters_wrap").child("filters")
         .child("sort_grp").child("sort_c").child("sort").child("trig")
     let rect = w.rect_of(trigger) ?? { assert false; return }
@@ -242,23 +247,77 @@ test "select arrow keys preview a choice and Escape keeps the original value" {
     let y = rect.y + rect.h * 0.5
     for event in [ui.Input.Down { x, y }, .Up { x, y }] {
         w.input_with(mut a, event, draw, on_msg)
-        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        step_select(mut w, mut a, mut sh)
     }
     assert a.choice_open == "browse_sort"
     for key in [ui.KeyIn.Down, .Escape] {
         w.input_with(mut a, .Key { key }, draw, on_msg)
-        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        step_select(mut w, mut a, mut sh)
         let _ = restore_select_focus(mut a, mut w)
     }
     assert a.choice_open.is_empty() && a.field("browse_sort") == "title"
     assert w.focused() == trigger
-    for key in [ui.KeyIn.Down, .Down, .Enter] {
+    for key in [ui.KeyIn.Down, .Up, .Down, .Enter] {
         w.input_with(mut a, .Key { key }, draw, on_msg)
-        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        step_select(mut w, mut a, mut sh)
         let _ = restore_select_focus(mut a, mut w)
     }
     assert a.choice_open.is_empty() && a.field("browse_sort") == "added"
     assert w.focused() == trigger
+    for event in [ui.Input.Key { key: .Down }, .Commit { text: "r" }, .Commit { text: "a" }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_select(mut w, mut a, mut sh)
+    }
+    assert a.choice.index == .Some(3u64) && a.field("browse_sort") == "added"
+    for event in [ui.Input.Key { key: .Tab }, .Key { key: .Tab, mods: ui.Mods { shift: true } }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_select(mut w, mut a, mut sh)
+        let _ = restore_select_focus(mut a, mut w)
+        assert a.choice_open.is_empty() && a.field("browse_sort") == "added"
+    }
+    assert w.focused() == trigger
+    w.input_with(mut a, .Commit { text: "T" }, draw, on_msg)
+    step_select(mut w, mut a, mut sh)
+    assert a.choice_open.is_empty() && a.field("browse_sort") == "title"
+}
+
+test "a subtitle option receives clicks where it covers Playback info" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.path = "/player"
+    a.player = PlayerState {
+        id: "film"
+        session_id: "one"
+        ready: true
+        settings_open: true
+        subtitle_id: "en"
+        streams_json: """
+        [{"id":"en","kind":"subtitle","language":"en"},
+         {"id":"fr","kind":"subtitle","language":"fr"},
+         {"id":"ja","kind":"subtitle","language":"ja"}]
+        """
+    }
+    let w = ui.Scene.open<Msg>(512u64, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    step_select(mut w, mut a, mut sh)
+    let panel = ui.key("player_shell").child("player_root").child("pset_pos").child("pset")
+    let trigger = panel.child("sc").child("sub").child("trig")
+    for id in [trigger, panel.child("info_btn")] {
+        while w.wants_frame_now() {
+            w.input_with(mut a, .Tick { now_ns: w.now_ns + 16_666_667u64 }, draw, on_msg)
+            step_select(mut w, mut a, mut sh)
+        }
+        let r = w.rect_of(id) ?? { assert false; return }
+        let x = r.x + r.w * 0.5
+        let y = r.y + r.h * 0.5
+        for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+            w.input_with(mut a, event, draw, on_msg)
+            step_select(mut w, mut a, mut sh)
+        }
+        if id == trigger { assert a.choice_open == "pl_sub" }
+    }
+    assert a.player.subtitle_id == "ja"
+    assert a.choice_open.is_empty() && a.player.settings_open && !a.player.info_open
 }
 
 priv fn keyboard_cards(a: App, mut v: ui.View<Msg>) {
@@ -464,6 +523,33 @@ test "desktop track and quality choices reflect the source even after MPV report
     assert playback_info_json(a).contains("588 kbps")
 }
 
+test "mixed subtitle formats offer the browser only tracks it can display" {
+    let a = App.new(false)
+    a.identity = r#"{"capabilities":{"textSubtitles":true,"trackMemory":true}}"#
+    a.player = PlayerState {
+        id: "film"
+        session_id: "mixed"
+        settings_open: true
+        source_media: r#"{"video":{"size":{"height":720}},"revision":"1"}"#
+        streams_json: """
+        [{"id":"image","kind":"subtitle","ordinal":0,"language":"en","codec":"hdmv_pgs_subtitle"},
+         {"id":"text","kind":"subtitle","ordinal":1,"language":"en","codec":"webvtt"}]
+        """
+    }
+    let (subs, _) = track_options(a, "subtitle")
+    assert subs.len() == 2 && subs[1] == "text"
+    assert !track_availability(a).notice.is_empty()
+    assert !track_availability(a).subtitles_unavailable
+
+    a.player.source_media = r#"{"video":{"size":{"height":720}}}"#
+    let (missing, _) = track_options(a, "subtitle")
+    assert missing.is_empty() && track_availability(a).subtitles_unavailable
+    assert handle_player_action(mut a, "player-reset-track", "subtitle")
+    let pending = a.take_commands()
+    assert pending.len() == 1
+    assert wire.text(pending[0].body, "kind") == "subtitle" && wire.field(pending[0].body, "choice") == "null"
+}
+
 test "playback reports continuous read-ahead without counting a gap after a seek" {
     let a = App.new(true)
     start_playback(mut a, "movie", r#"{"title":"Test","kind":"movie","durationMs":20000}"#, 8.0, false)
@@ -652,6 +738,23 @@ test "reconnecting rejoins the current watch group and an explicit leave cancels
 }
 
 test "late library responses preserve failures, invalidate removed titles and ignore older requests" {
+    {
+        let a = App.new(false)
+        let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+        a.phase = "ready"
+        a.set_route("/library/films", "")
+        let names = a.pending.find_index(|r| r.key == "libraries") ?? { assert false; return }
+        let library_id = a.pending[names].id
+        let items = a.pending.find_index(|r| r.key == a.listing_key) ?? { assert false; return }
+        let listing = a.pending[items].id
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: listing, status: 503, body: "" }))
+        dispatch_msg(mut w, mut a, .Host(HostEvent {
+            kind: "http", id: library_id, status: 200, body: r#"[{"id":"films","name":"Films","kind":"movies"}]"#
+        }))
+        assert !a.issue(a.listing_key).is_empty() && !a.waiting("load", a.listing_key)
+        dispatch_msg(mut w, mut a, .Action { name: "retry-browse", id: "" })
+        assert a.waiting("load", a.listing_key)
+    }
     {
         let a = App.new(false)
         let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)

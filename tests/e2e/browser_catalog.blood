@@ -81,12 +81,20 @@ priv fn browser_library(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Cloc
     d.activate(p,"Try again")?
     d.url_contains(p,"/library/${movies.id}")?
     d.exact_count(p,GRID_TITLES,50)?
-    d.routes(p,[pw.Rule {prefix:"/api/v1/items?",action:"reply",text:r#"{"items":[{}],"nextCursor":null}"#}])?
+    d.routes(p,[
+        pw.Rule {prefix:"/api/v1/items?",action:"reply",text:r#"{"items":[{}],"nextCursor":null}"#},
+        pw.Rule {exact:"/api/v1/libraries",count:1}
+    ])?
     d.reload(p)?
+    let names = d.hold_request(p,"")?
     d.visible(p,pw.text("Couldn’t load this library"))?
     d.exact_count(p,GRID_TITLES,0)?
+    d.hover(p,pw.button("Try again"))?
+    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.release(names)?
+    d.text_is(p,".page-header h1","movies")?
     d.routes(p,[])?
-    d.activate(p,"Try again")?
+    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
     d.exact_count(p,GRID_TITLES,50)?
     d.routes(p,[next_page_rule("items",false)])?
     web_route(mut d,lab,p,"/library")?

@@ -1,19 +1,43 @@
 namespace app
 
-priv const LANG_CODES: [str; 44] = [
-    "ar", "bn", "bg", "ca", "zh", "hr", "cs", "da", "nl", "en",
-    "et", "fi", "fr", "de", "el", "he", "hi", "hu", "is", "id",
-    "it", "ja", "ko", "lv", "lt", "ms", "no", "fa", "pl", "pt",
-    "ro", "ru", "sr", "sk", "sl", "es", "sv", "ta", "te", "th",
-    "tr", "uk", "ur", "vi",
+// English display names of the language settings shared with the player.
+priv const LANGUAGES: [(str, str); 130] = [
+    ("af", "Afrikaans"), ("ak", "Akan"), ("sq", "Albanian"), ("am", "Amharic"), ("ar", "Arabic"),
+    ("an", "Aragonese"), ("hy", "Armenian"), ("as", "Assamese"), ("ay", "Aymara"), ("az", "Azerbaijani"),
+    ("bm", "Bambara"), ("bn", "Bangla"), ("eu", "Basque"), ("be", "Belarusian"), ("bs", "Bosnian"),
+    ("br", "Breton"), ("bg", "Bulgarian"), ("my", "Burmese"), ("ca", "Catalan"), ("zh", "Chinese"),
+    ("co", "Corsican"), ("hr", "Croatian"), ("cs", "Czech"), ("da", "Danish"), ("dv", "Divehi"), ("nl", "Dutch"),
+    ("en", "English"), ("eo", "Esperanto"), ("et", "Estonian"), ("ee", "Ewe"), ("fo", "Faroese"),
+    ("fi", "Finnish"), ("fr", "French"), ("gl", "Galician"), ("lg", "Ganda"), ("ka", "Georgian"),
+    ("de", "German"), ("el", "Greek"), ("gn", "Guarani"), ("gu", "Gujarati"), ("ht", "Haitian Creole"),
+    ("ha", "Hausa"), ("he", "Hebrew"), ("hi", "Hindi"), ("hu", "Hungarian"), ("is", "Icelandic"), ("ig", "Igbo"),
+    ("id", "Indonesian"), ("ia", "Interlingua"), ("ga", "Irish"), ("it", "Italian"), ("ja", "Japanese"),
+    ("jv", "Javanese"), ("kn", "Kannada"), ("kk", "Kazakh"), ("km", "Khmer"), ("rw", "Kinyarwanda"),
+    ("ko", "Korean"), ("ku", "Kurdish"), ("ky", "Kyrgyz"), ("lo", "Lao"), ("la", "Latin"), ("lv", "Latvian"),
+    ("ln", "Lingala"), ("lt", "Lithuanian"), ("lb", "Luxembourgish"), ("mk", "Macedonian"), ("mg", "Malagasy"),
+    ("ms", "Malay"), ("ml", "Malayalam"), ("mt", "Maltese"), ("mi", "Māori"), ("mr", "Marathi"),
+    ("mn", "Mongolian"), ("ne", "Nepali"), ("no", "Norwegian"), ("nb", "Norwegian Bokmål"),
+    ("nn", "Norwegian Nynorsk"), ("ny", "Nyanja"), ("oc", "Occitan"), ("or", "Odia"), ("om", "Oromo"),
+    ("ps", "Pashto"), ("fa", "Persian"), ("pl", "Polish"), ("pt", "Portuguese"), ("pa", "Punjabi"),
+    ("qu", "Quechua"), ("ro", "Romanian"), ("rm", "Romansh"), ("ru", "Russian"), ("sm", "Samoan"),
+    ("sa", "Sanskrit"), ("gd", "Scottish Gaelic"), ("sr", "Serbian"), ("sn", "Shona"), ("sd", "Sindhi"),
+    ("si", "Sinhala"), ("sk", "Slovak"), ("sl", "Slovenian"), ("so", "Somali"), ("st", "Southern Sotho"),
+    ("es", "Spanish"), ("su", "Sundanese"), ("sw", "Swahili"), ("sv", "Swedish"), ("tg", "Tajik"),
+    ("ta", "Tamil"), ("tt", "Tatar"), ("te", "Telugu"), ("th", "Thai"), ("ti", "Tigrinya"), ("to", "Tongan"),
+    ("ts", "Tsonga"), ("tn", "Tswana"), ("tr", "Turkish"), ("tk", "Turkmen"), ("uk", "Ukrainian"), ("ur", "Urdu"),
+    ("ug", "Uyghur"), ("uz", "Uzbek"), ("vi", "Vietnamese"), ("wa", "Walloon"), ("cy", "Welsh"),
+    ("fy", "Western Frisian"), ("wo", "Wolof"), ("xh", "Xhosa"), ("yi", "Yiddish"), ("yo", "Yoruba"),
+    ("zu", "Zulu"),
 ]
-priv const LANG_LABELS: [str; 44] = [
-    "Arabic", "Bengali", "Bulgarian", "Catalan", "Chinese", "Croatian", "Czech", "Danish", "Dutch", "English",
-    "Estonian", "Finnish", "French", "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Icelandic", "Indonesian",
-    "Italian", "Japanese", "Korean", "Latvian", "Lithuanian", "Malay", "Norwegian", "Persian", "Polish", "Portuguese",
-    "Romanian", "Russian", "Serbian", "Slovak", "Slovenian", "Spanish", "Swedish", "Tamil", "Telugu", "Thai",
-    "Turkish", "Ukrainian", "Urdu", "Vietnamese",
-]
+
+pub fn lang_display_name(code: str) -> str {
+    let lang = wire.language(code)
+    if lang.is_empty() { return "" }
+    for (id, label) in LANGUAGES {
+        if id == lang { return label.clone() }
+    }
+    std.text.ascii_upper_str(code)
+}
 
 pub const PREF_QUALITIES: [str; 6] = ["original", "auto", "1080p", "720p", "480p", "360p"]
 pub const PREF_QUALITY_LABELS: [str; 6] = ["Original", "Auto", "1080p", "720p", "480p", "360p"]
@@ -87,9 +111,9 @@ pub fn draw_settings_footer(
     })
 }
 
-pub fn draw_settings_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+pub fn draw_settings_dialogs(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     match a.dialog {
-        "settings" => draw_settings_modal(a, mut v),
+        "settings" => draw_settings_modal(mut popup, a, mut v),
         "rename" => {
             let mg = open_modal_desc(a, mut v, "rename_dialog", "Rename server", "Everyone who connects to this server sees this name.", 440.0)
             let cur = a.field("server_name").trim()
@@ -143,7 +167,7 @@ priv fn settings_nav_item(a: App, mut v: ui.View<Msg>, key: str, icon: str, labe
     })
 }
 
-priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
+priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) {
     let scrim_st = dialog_backdrop(mut v, a.desktop)
     let vp_w = v.width()
     let vp_h = v.height()
@@ -218,14 +242,14 @@ priv fn draw_settings_modal(a: App, mut v: ui.View<Msg>) {
                     v.scroll("pane", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(28.0, 24.0), gap: 16.0 }, |mut v| {
                         if a.category != "Routes" { alert_banner(mut v, "err", a.form_error) }
                         match a.category {
-                            "Playback" => draw_playback_prefs(a, mut v, modal_w - 278.0),
-                            "Downloads" => draw_download_settings(a, mut v),
+                            "Playback" => draw_playback_prefs(mut popup, a, mut v, modal_w - 278.0),
+                            "Downloads" => draw_download_settings(mut popup, a, mut v),
                             "Routes" => draw_route_settings(a, mut v),
                             "Updates" => draw_update_settings(a, mut v),
                             "About" => draw_about_settings(a, mut v),
                             "General" => draw_general_settings(a, mut v),
-                            "Transcoding" => draw_transcoding_settings(a, mut v),
-                            _ => draw_playback_prefs(a, mut v, modal_w - 278.0)
+                            "Transcoding" => draw_transcoding_settings(mut popup, a, mut v),
+                            _ => draw_playback_prefs(mut popup, a, mut v, modal_w - 278.0)
                         }
                     })
                     match a.category {
@@ -269,11 +293,10 @@ pub fn language_options(cur: str, subtitles: bool) -> (Vec<str>, Vec<str>, Optio
         labels.push("Off")
         if cur.is_empty() { sel = .Some(0u64) }
     }
-    for i in 0..LANG_CODES.len() {
-        let idx = codes.len()
-        codes.push(LANG_CODES[i].clone())
-        labels.push(LANG_LABELS[i].clone())
-        if LANG_CODES[i] == cur { sel = .Some(idx) }
+    for (id, label) in LANGUAGES {
+        if id == cur { sel = .Some(codes.len()) }
+        codes.push(id.clone())
+        labels.push(label.clone())
     }
     if !cur.is_empty() && sel.is_none() {
         sel = .Some(codes.len())
@@ -283,7 +306,7 @@ pub fn language_options(cur: str, subtitles: bool) -> (Vec<str>, Vec<str>, Optio
     (codes, labels, sel)
 }
 
-priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>, pane_w: f32) {
+priv fn draw_playback_prefs(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>, pane_w: f32) {
     let p = a.preferences
     let has_tracks = a.has("trackMemory") || a.has("qualityMemory")
     let has_gpu = a.desktop && a.gpu_available
@@ -309,6 +332,7 @@ priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>, pane_w: f32) {
         height: 38.0
         bg: .Some(col_panel())
         disabled: p.saving
+        align_item: false
         icon_muted: true
     }
     let (acodes, alabels, asel) = language_options(p.audio, false)
@@ -322,13 +346,13 @@ priv fn draw_playback_prefs(a: App, mut v: ui.View<Msg>, pane_w: f32) {
             v.row("lang_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
                 v.col("aud", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
                     v.text_box("l", "Preferred audio", .Fill, .Fixed { pt: line_height(13.0) }, st_label_settings(mut v))
-                    lumen_select_opts(a, mut v, "aud_sel", "Preferred audio", alabels.view_of(), asel, sel_opts,
+                    lumen_select_opts(mut popup, a, mut v, "aud_sel", "Preferred audio", alabels.view_of(), asel, sel_opts,
                         "pref_audio",
                         |ix| acodes[ix].clone())
                 })
                 v.col("sub", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
                     v.text_box("l", "Preferred subtitles", .Fill, .Fixed { pt: line_height(13.0) }, st_label_settings(mut v))
-                    lumen_select_opts(a, mut v, "sub_sel", "Preferred subtitles", slabels.view_of(), ssel, sel_opts,
+                    lumen_select_opts(mut popup, a, mut v, "sub_sel", "Preferred subtitles", slabels.view_of(), ssel, sel_opts,
                         "pref_subtitle",
                         |ix| scodes[ix].clone())
                 })
@@ -447,7 +471,7 @@ priv fn draw_general_settings(a: App, mut v: ui.View<Msg>) {
     })
 }
 
-priv fn draw_transcoding_settings(a: App, mut v: ui.View<Msg>) {
+priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) {
     let e = a.encoding
     let m_st = st_muted(mut v)
     if !e.loaded && e.load_error.is_empty() && a.waiting("settings", "transcode") {
@@ -480,7 +504,7 @@ priv fn draw_transcoding_settings(a: App, mut v: ui.View<Msg>) {
         v.row("enc_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
             v.col("enc", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
                 v.text_box("l", "Video encoder", .Fill, .Fixed { pt: line_height(13.0) }, st_label_settings(mut v))
-                lumen_select_opts(a, mut v, "esel", "Video encoder", ENCODER_LABELS, eix, sel_opts,
+                lumen_select_opts(mut popup, a, mut v, "esel", "Video encoder", ENCODER_LABELS, eix, sel_opts,
                     "tc_encoder",
                     |ix| ENCODERS[ix].clone())
             })

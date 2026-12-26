@@ -286,7 +286,7 @@ pub struct App {
     menu: str = ""
     menu_id: str = ""
     choice_open: str = ""
-    choice_highlight: Option<u64> = .None
+    choice: SelectState = SelectState {}
     dialog: str = ""
     dialog_id: str = ""
     dialog_version: u32 = 0u32
@@ -483,7 +483,7 @@ pub fn App.close_menus(mut a: App) {
     if a.menu == "groups" { clear_group_draft(mut a) }
     a.menu = ""
     a.menu_id = ""
-    a.choice_open = ""
+    a.close_choice()
 }
 
 pub fn App.open_dialog(mut a: App, name: str, id: str) {

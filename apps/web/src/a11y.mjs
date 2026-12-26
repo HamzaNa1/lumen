@@ -152,6 +152,15 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
     if (focusAfter) focusAfter(isOpen ? `sel:${choiceId}` : `opt:${choiceId}:${cur?.[0] ?? ''}`)
     dispatch({ kind: 'menu', name: 'choice', id: choiceId })
   }
+  function typeChoice(ev) {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.key.length !== 1 || ev.key === ' ') return
+    ev.preventDefault()
+    ev.stopPropagation()
+    dispatch({
+      kind: 'typeChoice', name: choiceId, text: ev.key, current: cur?.[0], time: Math.floor(ev.timeStamp),
+      labels: options.map(o => o[1]), values: options.map(o => o[0]),
+    })
+  }
   const trigger = popupButton(curText, toggle, {
     role: 'combobox',
     'aria-label': label,
@@ -163,7 +172,7 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
         ev.preventDefault()
         ev.stopPropagation()
         if (!isOpen) toggle()
-      }
+      } else typeChoice(ev)
     },
   })
   wrap.appendChild(trigger)
@@ -175,17 +184,18 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
         dispatch({ kind: 'choice', name: choiceId, value: val })
       }, {
         role: 'option',
+        tabIndex: -1,
         'aria-selected': String(val === currentVal),
         'data-a11y-key': `opt:${choiceId}:${val}`,
         onKeyDown: ev => {
           const all = Array.from(lb.querySelectorAll('[role="option"]'))
           let nextIdx = -1
-          if (ev.key === 'ArrowDown') nextIdx = (idx + 1) % all.length
-          else if (ev.key === 'ArrowUp') nextIdx = (idx + all.length - 1) % all.length
+          if (ev.key === 'ArrowDown') nextIdx = Math.min(idx + 1, all.length - 1)
+          else if (ev.key === 'ArrowUp') nextIdx = Math.max(idx - 1, 0)
           else if (ev.key === 'Home') nextIdx = 0
           else if (ev.key === 'End') nextIdx = all.length - 1
-          else if (ev.key === 'Escape') {
-            ev.preventDefault()
+          else if (ev.key === 'Escape' || ev.key === 'Tab') {
+            if (ev.key === 'Escape') ev.preventDefault()
             ev.stopPropagation()
             if (focusAfter) focusAfter(`sel:${choiceId}`)
             dispatch({ kind: 'escape' })
@@ -202,7 +212,7 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
             ev.stopPropagation()
             all[nextIdx].focus({ preventScroll: true })
             dispatch({ kind: 'highlightChoice', index: nextIdx })
-          }
+          } else typeChoice(ev)
         },
       })
       lb.appendChild(opt)
@@ -550,7 +560,7 @@ function createPlayerMirror(dispatch, focusAfter) {
 
     const panelsKey = JSON.stringify({
       inactive, so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
-      co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning,
+      co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning, tn: p.trackNotice, su: p.subtitlesUnavailable,
       aid: p.audioId, subid: p.subtitleId, menu: s.menu,
       label: p.qualityLabel, choices: p.qualityChoices, audio: p.audioOptions, subtitles: p.subtitleOptions,
       w: s.menu === 'groups' ? s.watch : null,
@@ -588,9 +598,8 @@ function createPlayerMirror(dispatch, focusAfter) {
             el('span', { text: 'Quality' }),
             el('span', { className: 'media-player-quality-value', text: p.qualityLabel }),
           ]))
-          if (p.trackWarning) {
-            panel.appendChild(el('div', { role: 'alert', text: p.trackWarning }))
-          }
+          const warning = p.trackWarning || p.trackNotice
+          if (warning) panel.appendChild(el('div', { role: p.trackWarning ? 'alert' : 'note', text: warning }))
           const audio = p.audioOptions, subtitles = p.subtitleOptions
           if (audio.length) {
             panel.appendChild(makeSelect('Audio track', audio, p.audioId || audio[0][0],
@@ -602,11 +611,14 @@ function createPlayerMirror(dispatch, focusAfter) {
             if (p.subtitleBusy) select.firstElementChild.setAttribute('aria-busy', 'true')
             panel.appendChild(select)
           }
-          if (!audio.length && !subtitles.length && !p.trackWarning) {
+          if (!audio.length && !subtitles.length && !warning) {
             panel.appendChild(el('p', { text: 'This file has no alternate audio or subtitle tracks.' }))
           }
-          if (!audio.length && s.capabilities?.trackMemory && !s.offline) {
-            panel.appendChild(btn('Audio: Use my settings', () => dispatch({ kind: 'action', name: 'player-reset-audio' }), { 'data-a11y-key': 'player-reset-audio' }))
+          if (s.capabilities?.trackMemory && !s.offline) {
+            const reset = (id, name) => btn(name, () => dispatch({ kind: 'action', name: 'player-reset-track', id }),
+              { 'data-a11y-key': `player-reset-${id}`, disabled: inactive })
+            if (!audio.length) panel.appendChild(reset('audio', 'Audio: Use my settings'))
+            if (p.subtitlesUnavailable) panel.appendChild(reset('subtitle', 'Subtitles: Use my settings'))
           }
           if (p.trackMemoryError) {
             panel.appendChild(el('div', { role: 'alert', text: p.trackMemoryError }))
@@ -809,7 +821,8 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-browse' })))
     } else if (s.listingError && items.length === 0) {
       page.appendChild(el('p', { text: isSearch ? 'Couldn’t search your catalog' : 'Couldn’t load this library' }))
-      page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-browse' })))
+      page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-browse' }),
+        { 'data-retry-listing': '', disabled: !!s.listingBusy }))
     } else if (items.length === 0 && !s.listingBusy && !isSearch && activeFilters) {
       page.appendChild(el('p', { text: 'No matching titles' }))
       page.appendChild(btn('Clear filters', () => dispatch({ kind: 'action', name: 'clear-filters' })))
@@ -1387,9 +1400,30 @@ function positionMedia(root, layout, blocked, rebuilt = false) {
 }
 
 // A semantic control must receive the pointer at the same place as its canvas counterpart.
-function positionControls(root, places) {
+function positionControls(root, places, list, scrollTo) {
+  const box = root.querySelector('.a11y-select [role=listbox]')
+  if (box && list) {
+    const [x, y, w, h, top, index] = list
+    if (index != null && box._activeIndex !== index && box.contains(document.activeElement)) {
+      box.children[index]?.focus({ preventScroll: true })
+    }
+    box._activeIndex = index
+    Object.assign(box.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' })
+    if (!box.onscroll) {
+      box.onscroll = () => {
+        if (box.isConnected && box.scrollTop !== box._layoutOffset) {
+          box._layoutOffset = box.scrollTop
+          scrollTo(box.scrollTop, true)
+        }
+      }
+    }
+    if (box._layoutOffset !== top) {
+      box.scrollTop = top
+      box._layoutOffset = box.scrollTop
+    }
+  }
   for (const node of root.querySelectorAll('[data-a11y-key], [data-control-label]')) {
-    if (node.closest('article.media-card, .load-more-footer, [data-page-control]')) continue
+    if (node.closest('article.media-card, .load-more-footer, [data-page-control], .a11y-select [role=listbox]')) continue
     const key = node.dataset.a11yKey || 'label:' + node.dataset.controlLabel
     const play = key.startsWith('play:')
     const rect = places.get(play ? 'episode:' + key.slice(5) : key)
@@ -1501,6 +1535,12 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     if (mode !== 'workspace' || (state.path !== '/search' && state.section !== 'library')) return false
     const existingGrid = semanticBase?.querySelector('.media-grid')
     const items = state.listing?.items || []
+    if (items.length === 0 && state.listingError && !state.librariesError) {
+      const retry = semanticBase.querySelector('[data-retry-listing]')
+      if (!retry) return false
+      retry.disabled = !!state.listingBusy
+      return true
+    }
     if (!existingGrid || items.length === 0 || lastGridIds.length === 0) return false
     if (items.length < lastGridIds.length) return false
     for (let i = 0; i < lastGridIds.length; i++) {
@@ -1532,11 +1572,6 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       existingGrid.appendChild(card)
     }
     lastGridIds = items.map(it => it?.id || '')
-    const h1 = semanticBase.querySelector('.page-header h1')
-    if (h1 && !isSearch) {
-      const lib = (state.libraries || []).find(l => l.id === state.library)
-      if (lib?.name && h1.textContent !== lib.name) h1.textContent = lib.name
-    }
     const sum = semanticBase.querySelector('.results-summary')
     if (sum && isSearch && state.search) {
       sum.textContent = `${items.length}${state.listing?.nextCursor ? '+' : ''} ${items.length === 1 && !state.listing?.nextCursor ? 'result' : 'results'}`
@@ -1586,7 +1621,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       }
     }
     for (const [key, x, y, w, h] of layout[2]) {
-      if (key.startsWith('pl-')) places.set(key, [x, y - layout[0], w, h])
+      if (key.startsWith('pl-') || key.startsWith('sel:')) places.set(key, [x, y - layout[0], w, h])
     }
     const geometry = JSON.stringify([layout, [...places]])
     if (key === lastKey && geometry === lastGeometry) return
@@ -1594,8 +1629,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     updateFocus()
     if (key === lastKey) {
       if (mode === 'workspace') positionMedia(semanticBase, layout, blocked)
-      positionControls(semanticBase, places)
-      positionControls(semanticOver, places)
+      positionControls(semanticBase, places, layout[5], scrollTo)
+      positionControls(semanticOver, places, layout[5], scrollTo)
       return
     }
     lastKey = key
@@ -1663,10 +1698,13 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       playerMirror.update(state)
     } else {
       // Reusing the grid is safe only while the surrounding controls stay the same.
-      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, state.capabilities, state.admin])
+      const lib = state.section === 'library' && state.libraries?.find(l => l.id === state.library)
+      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, lib?.kind === 'music', state.capabilities, state.admin])
       if (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth)) {
-        // Keep the poster under a held pointer while late navigation data arrives.
+        // Keep the control under a held pointer while late navigation data arrives.
         if (JSON.stringify(state.libraries) !== lastLibraries) {
+          const heading = semanticBase.querySelector('.page-header h1')
+          if (heading && lib?.name && heading.textContent !== lib.name) heading.textContent = lib.name
           semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(state.libraries, dispatch))
         }
       } else {
@@ -1697,8 +1735,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     semanticOver.replaceChildren()
     const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)
     if (dlg) semanticOver.appendChild(dlg)
-    positionControls(semanticBase, places)
-    positionControls(semanticOver, places)
+    positionControls(semanticBase, places, layout[5], scrollTo)
+    positionControls(semanticOver, places, layout[5], scrollTo)
 
     if (activeKey && (mode !== 'player' || activeKey.startsWith('sel:') || activeKey.startsWith('opt:'))) {
       const selector = `[data-a11y-key="${CSS.escape(activeKey)}"]`

@@ -65,7 +65,11 @@ pub fn restore_select_focus(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
     a.restore_trigger = ui.Id.none()
     scene.input_with(mut a, .Focus { id }, draw, on_msg)
     if scene.focused() != id { return false }
-    a.keyboard_focus = id
+    if a.choice.tab is .Some(reverse) {
+        a.choice.tab = .None
+        scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, draw, on_msg)
+    }
+    a.keyboard_focus = scene.focused()
     scene.invalidate()
     true
 }
@@ -96,7 +100,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReloadApp => a.emit(cmd_reload()),
         .OpenMenu { name, id } => {
             if name == "choice" {
-                a.choice_highlight = .None
+                a.choice = SelectState { bar: a.choice.bar }
                 a.choice_open = if a.choice_open == id { "" } else { id }
             } else if a.menu == name && a.menu_id == id {
                 a.close_menus()
@@ -115,7 +119,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetCategory(cat) => {
             if a.category != cat { a.form_error = "" }
             a.category = cat
-            a.choice_open = ""
+            a.close_choice()
             prepare_settings(mut a)
         }
         .FieldChanged { name, value } => handle_field_change(mut a, name, value),
@@ -126,10 +130,28 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ToggleField(name) => handle_toggle(mut a, name),
         .FocusTab(id) => cmds.focus(id),
-        .HighlightChoice(index) => a.choice_highlight = .Some(index),
+        .TypeChoice { search, index, value } => {
+            if a.choice_open == search.name {
+                a.choice.point_at(index)
+            } else if a.choice_open.is_empty() { handle_choice(mut a, search.name, value) }
+            a.choice.search = search
+        }
+        .ClearChoiceSearch => a.choice.search = SelectSearch {},
+        .TabChoice { trigger, reverse } => {
+            a.close_choice()
+            a.restore_trigger = trigger
+            a.choice.tab = .Some(reverse)
+        }
+        .HighlightChoice(index) => a.choice.point_at(index),
+        .HoverChoice(index) => {
+            a.choice.index = index
+            a.choice.highlight = index.is_some()
+        }
         .FinishChoice { trigger, value } => {
-            let name = std.mem.take(mut a.choice_open)
-            if value is .Some(selection) { handle_choice(mut a, name, selection) }
+            if value is .Some(selection) {
+                let name = a.choice_open.clone()
+                handle_choice(mut a, name, selection)
+            } else { a.close_choice() }
             if a.desktop { a.restore_trigger = trigger }
         }
         .SelectChoice { name, value } => handle_choice(mut a, name, value),
@@ -141,8 +163,14 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.player.timeline_hover_sec = hover
             a.reveal_controls()
         }
-        .ScrollPage(target) => a.scrollbar.target = .Some(target),
-        .DragPage(ev) => a.scrollbar.drag(ev),
+        .ScrollPage(target) => {
+            if a.choice_open.is_empty() { a.scrollbar.target = .Some(target) }
+            else { a.choice.bar.target = .Some(target) }
+        }
+        .DragPage(ev) => {
+            if a.choice_open.is_empty() { a.scrollbar.drag(ev) }
+            else { a.choice.bar.drag(ev) }
+        }
         .PlayerTimelineHover(sec) => {
             a.player.timeline_hover_sec = sec
         }
@@ -200,7 +228,7 @@ priv fn handle_escape(mut a: App) {
         let _ = handle_account_action(mut a, "cancel-login", "")
         return
     }
-    if !a.choice_open.is_empty() { a.choice_open = ""; return }
+    if !a.choice_open.is_empty() { a.close_choice(); return }
     if !a.menu.is_empty() { a.close_menus(); return }
     if a.playing() {
         if a.player.drawer_open { a.player.drawer_open = false; return }
@@ -297,7 +325,7 @@ priv fn handle_toggle(mut a: App, name: str) {
 }
 
 priv fn handle_choice(mut a: App, name: str, value: str) {
-    a.choice_open = ""
+    a.close_choice()
     a.set_field(name.clone(), value.clone())
     match name {
         "browse_sort" => {
@@ -873,11 +901,14 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
             if ok && validate_load_response(req.key, body) {
                 let stored = body.clone()
                 let reduced = false
+                let resolve_library = false
                 if req.key == "libraries" {
                     let allowed = std.BTreeSet.new<str>()
                     for lib in wire.elements(body) { let _ = allowed.insert(wire.text(lib, "id")) }
                     reduced = a.cache.access_reduced(allowed)
                     if reduced { invalidate_access(mut a) }
+                    // A late sidebar response must not retry a listing the viewer is already looking at.
+                    resolve_library = a.section == "library" && (reduced || a.listing_key.is_empty() || !allowed.contains(a.library))
                 } else if req.key.starts_with("item:") {
                     let inner = wire.field(body, "item")
                     if inner.trim().starts_with("{") {
@@ -904,7 +935,7 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                 a.cache.put(req.key.clone(), stored.clone(), a.now_ms)
                 if req.key == "admin_jobs" { a.reconcile_job_filter() }
                 if req.key == "libraries" {
-                    if a.section == "library" || (reduced && a.path == "/search") { prepare_browse(mut a) }
+                    if resolve_library || (reduced && a.path == "/search") { prepare_browse(mut a) }
                     if reduced && detail_route(a) { prepare_details(mut a) }
                     if reduced && a.path == "/" && !a.cache.libraries.is_empty() && a.issue("home").is_empty() {
                         a.load_get("home", "/home")
@@ -1416,10 +1447,12 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     if saved_q.is_empty() { saved_q = def_q }
                     if !saved_q.is_empty() { a.player.quality = saved_q }
                     let tracks = std.json.decode<Vec<wire.PlayableStream>>(a.player.streams_json) ?? []
+                    let text = subtitles_available(a)
+                    tracks.retain(|t| t.kind != "subtitle" || (text && wire.text_subtitle(t.codec ?? "")))
                     a.player.default_tracks = wire.default_tracks(tracks, tm)
                     let selection = wire.selected_tracks(tracks, wire.text(body, "sourceId"), tm)
                     a.player.audio_id = selection.audio.clone()
-                    let pref_sub = if a.has("textSubtitles") { selection.subtitle.clone() } else { "" }
+                    let pref_sub = selection.subtitle.clone()
                     a.player.subtitle_id = pref_sub.clone()
                     a.player.prev_subtitle_id = pref_sub.clone()
                     let url = "${a.player.stream_path}?grant=${wire.component(a.player.grant)}"

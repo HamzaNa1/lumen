@@ -15,6 +15,18 @@ pub fn dispatch_ui_message(mut a: App, json: str, mut cmds: ui.Cmds<Msg>) -> boo
         "dialog" => { update(mut a, .OpenDialog { name: wire.text(json, "name"), id: wire.text(json, "id") }, mut cmds); true }
         "closeDialog" => { update(mut a, .CloseDialog, mut cmds); true }
         "category" => { update(mut a, .SetCategory(wire.text(json, "name")), mut cmds); true }
+        "typeChoice" => {
+            let labels = std.json.decode<Vec<str>>(wire.field(json, "labels")) ?? { return false }
+            let values = std.json.decode<Vec<str>>(wire.field(json, "values")) ?? { return false }
+            if labels.len() != values.len() { return false }
+            let current = wire.text(json, "current")
+            let selected = values.find_index(|x| x == current)
+            let hit = type_choice(a, wire.text(json, "name"), labels.view_of(), selected, wire.text(json, "text"), wire.integer(json, "time"))
+            if hit is .Some((search, index)) {
+                update(mut a, .TypeChoice { search, index, value: values[index].clone() }, mut cmds)
+            } else { update(mut a, .ClearChoiceSearch, mut cmds) }
+            true
+        }
         "highlightChoice" => {
             let index = std.num.parse_u64(wire.field(json, "index")) ?? { return false }
             update(mut a, .HighlightChoice(index), mut cmds)
@@ -114,6 +126,7 @@ pub fn a11y_snapshot(a: App) -> str {
     for eid in a.expanded_runs { exp_arr.push(j_str(eid)) }
 
     let p = a.player
+    let tracks = if p.settings_open { track_availability(a) } else { TrackAvailability {} }
     let copy_label = match p.info_copy {
         .Copied => "Copied playback info",
         .Failed => "Could not copy playback info",
@@ -168,6 +181,8 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"fullscreen\":${p.fullscreen}",
         "\"posterUrl\":${j_str(p.poster_url)}",
         "\"trackWarning\":${j_str(p.track_warning)}",
+        "\"trackNotice\":${j_str(tracks.notice)}",
+        "\"subtitlesUnavailable\":${tracks.subtitles_unavailable}",
         "\"trackMemoryError\":${j_str(p.track_memory_error)}",
         "\"chapters\":${if p.chapters_json.trim().starts_with("[") { p.chapters_json } else { "[]" }}",
         "\"seasons\":${if p.drawer_open && pick_season(p) { j_arr(p.seasons) } else { "[]" }}",

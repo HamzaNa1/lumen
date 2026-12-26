@@ -99,7 +99,8 @@ pub fn step_surface(
         let st = std.hot.box_take<WebState>(handle)
         st.app.now_ms = (now_ns / 1000000u64).to_i64()
         let hdr = st.surface.step_with(mut st.app, now_ns, kind, mods, a, b, draw, app.on_msg)
-        if st.app.playing() && st.app.player.info_open && app.sync_scrollbar(mut st.app, mut st.surface.win) {
+        let moved = app.sync_select(mut st.app, mut st.surface.win)
+        if moved || (st.app.playing() && st.app.player.info_open && app.sync_scrollbar(mut st.app, mut st.surface.win)) {
             hdr = st.surface.step_with(mut st.app, now_ns, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, app.on_msg)
         }
         app.align_icons(mut st.surface.shell.core.fb.strokes, st.surface.shell.core.fb.clips, scale)
@@ -190,11 +191,11 @@ pub fn lumen_dispatch_msg(handle: u64, ptr: u64, len: u64) -> u32 {
 }
 
 @export("lumen_scroll_content")
-pub fn lumen_scroll_content(handle: u64, y: f32, now_ns: u64) {
+pub fn lumen_scroll_content(handle: u64, y: f32, now_ns: u64, choice: u32) {
     if handle == 0u64 { return }
     provide { std.Unsafe } {
         let st = std.hot.box_take<WebState>(handle)
-        let id = st.app.content_id()
+        let id = if choice != 0u32 { st.app.select_id() } else { st.app.content_id() }
         let most = app.max_scroll(st.surface.win, id)
         let dy = y - st.surface.win.scroll_of(id)
         if st.surface.win.eph.scroll_by(id, dy, most, now_ns) { st.surface.win.invalidate() }
@@ -211,6 +212,13 @@ priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
     let items: Vec<str> = []
     let fields: Vec<str> = []
     let filter_input = "null"
+    let list = "null"
+    if !a.choice_open.is_empty() {
+        let options = a.select_id()
+        if win.rect_of(options) is .Some(r) {
+            list = "[${r.x},${r.y},${r.w},${r.h},${win.scroll_of(options)},${std.json.encode(a.choice.index)}]"
+        }
+    }
     let bytes = win.slab.v.decl.bytes.view_of()
     for mark in win.slab.v.decl.marks {
         let i = mark.node.to_u64()
@@ -231,11 +239,11 @@ priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
         if mark.value_len == 0u32 { continue }
         let start = mark.value_at.to_u64()
         let route = std.text.from_utf8_slice(bytes[start..start + mark.value_len.to_u64()]) ?? { continue }
-        if !route.starts_with("/") && !route.starts_with("page:") && !route.starts_with("pl-") { continue }
+        if !route.starts_with("/") && !route.starts_with("page:") && !route.starts_with("pl-") && !route.starts_with("sel:") { continue }
         let r = win.slab.shown.presented[i]
         items.push("[${wire.quote(route)},${r.x},${r.y + top},${r.w},${r.h},\"${win.slab.shown.id[i].bits}\"]")
     }
-    "[${top},${most},[${std.text.join(items, ",")}],$filter_input,{${std.text.join(fields, ",")}}]"
+    "[${top},${most},[${std.text.join(items, ",")}],$filter_input,{${std.text.join(fields, ",")}},$list]"
 }
 
 @export("lumen_read_a11y")

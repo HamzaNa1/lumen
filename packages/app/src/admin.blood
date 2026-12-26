@@ -1335,7 +1335,7 @@ priv fn dir_summary(dir_json: str) -> str {
     if parts.is_empty() { "Empty" } else { std.text.join(parts, " · ") }
 }
 
-pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+pub fn draw_admin_dialogs(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let m_st = st_muted(mut v)
     let f_st = st_faint(mut v)
     let warn_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_warn_text()) })
@@ -1505,7 +1505,7 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             let kix: Option<u64> = match le.kind { "shows" => .Some(1u64), "music" => .Some(2u64), _ => .Some(0u64) }
             v.col("lk_c", ui.Box { gap: 6.0 }, |mut v| {
                 v.text("l", "Media type", st_label(mut v))
-                lumen_select_opts(a, mut v, "lkind", "Media type", klabels, kix,
+                lumen_select_opts(mut popup, a, mut v, "lkind", "Media type", klabels, kix,
                     SelectOpts { bg: .Some(col_dialog_field()) }, "lib_kind",
                     |ix| kinds[ix].clone())
             })
@@ -1580,7 +1580,7 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             let rix: Option<u64> = if ue.role == "admin" { .Some(1u64) } else { .Some(0u64) }
             v.col("ur_c", ui.Box { gap: 6.0 }, |mut v| {
                 v.text_box("l", "Role", .Fill, .Fixed { pt: 18.125 }, st_label(mut v))
-                lumen_select_opts(a, mut v, "u_role", "Role", rlabels, rix,
+                lumen_select_opts(mut popup, a, mut v, "u_role", "Role", rlabels, rix,
                     SelectOpts { bg: .Some(col_dialog_field()) }, "user_role",
                     |ix| roles[ix].clone())
             })
@@ -1595,7 +1595,7 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                 let six: Option<u64> = if ue.scope == "selected" { .Some(1u64) } else { .Some(0u64) }
                 v.col("us_c", ui.Box { gap: 6.0 }, |mut v| {
                     v.text_box("l", "Library access", .Fill, .Fixed { pt: 18.125 }, st_label(mut v))
-                    lumen_select_opts(a, mut v, "u_scope", "Library access", slabels, six,
+                    lumen_select_opts(mut popup, a, mut v, "u_scope", "Library access", slabels, six,
                         SelectOpts { bg: .Some(col_dialog_field()) }, "user_scope",
                         |ix| scopes[ix].clone())
                 })

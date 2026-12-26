@@ -135,7 +135,12 @@ priv fn play_captions(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str, movies:Lib
         check(d.attribute(p,"video","src")?.contains("audioIndex=1"),"The player lost the preferred audio track on reopen.")?
         show_options(mut d,p)?
         d.contains(p,pw.role("combobox","Audio track"),"Japanese")?
-        d.activate(p,"Playback settings")?
+        if !converted {
+            open_info(mut d,p)?
+            d.text_is(p,info_value("Quality"),"Original")?
+            d.text_like(p,info_value("Quality bitrate"),"bps$")?
+            d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
+        } else { d.activate(p,"Playback settings")? }
     }
     seek_start(mut d,p)?
     actual_cues(mut d,p,"Where are we?")?
@@ -155,6 +160,7 @@ priv fn older_browser_server(mut d:pw.Driver, lab:Lab, movies:Library) needs { s
     show_options(mut d,p)?
     d.visible(p,pw.button("Playback info"))?
     d.exact_count(p,TEXT_CHOICES,0)?
+    d.visible(p,pw.role("note",""))?
     let typed = std.path.join(lab.config.root,"typed")
     let moved = std.path.join(lab.config.root,"moved")
     host.ensure_dir(typed)?

@@ -282,7 +282,13 @@ pub fn max_scroll(win: ui.Scene<Msg>, id: ui.Id) -> f32 {
     for s in win.routing.displayed.scrolls {
         if s.key == id.bits { return s.most }
     }
-    0.0
+    // A fading-in list already has layout before it can receive pointer events.
+    let index = win.slab.v.decl.find(id) ?? { return 0.0 }
+    let i = index.to_u64()
+    if i >= win.slab.laid.target.len() { return 0.0 }
+    let height = ui.engine.scroll_viewport_h(win.slab.v.decl, i, win.slab.laid.target[i])
+    if height <= 0.0 { return 0.0 }
+    (ui.engine.content_h_laid(win.slab.v.decl, i, win.slab.laid.target) - height).max(0.0)
 }
 
 @derive(Copy)
@@ -318,14 +324,19 @@ pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
 pub fn sync_scrollbar(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
     if a.phase != "ready" || (a.playing() && !a.player.info_open) { return false }
     let id = if a.playing() { playback_info_id() } else { a.content_id() }
+    if a.scrollbar.key != id.bits { a.scrollbar.target = .None }
+    a.scrollbar.sync(mut scene, id)
+}
+
+pub fn Scrollbar.sync(mut bar: Scrollbar, mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
     let most = max_scroll(scene, id)
-    if a.scrollbar.target is .Some(target) && a.scrollbar.key == id.bits {
+    if bar.target is .Some(target) {
         let _ = scene.eph.scroll_by(id, target - scene.scroll_of(id), most, scene.now_ns)
-        a.scrollbar.target = .None
+        bar.target = .None
     }
     let offset = scene.scroll_of(id)
-    if a.scrollbar.key == id.bits && a.scrollbar.most == most && a.scrollbar.offset == offset { return false }
-    a.scrollbar = Scrollbar { key: id.bits, most, offset, origin: a.scrollbar.origin }
+    if bar.key == id.bits && bar.most == most && bar.offset == offset { return false }
+    bar = Scrollbar { key: id.bits, most, offset, origin: bar.origin }
     scene.invalidate()
     true
 }
@@ -335,8 +346,8 @@ priv fn scrollbar_width(a: App) -> f32 {
     if a.desktop && a.scrollbar.most > 0.0 { 8.0 } else { 0.0 }
 }
 
-pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, over: bool) {
-    let bar = a.scrollbar
+pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, over: bool, choice: bool = false) {
+    let bar = if choice { a.choice.bar } else { a.scrollbar }
     if bar.most <= 0.0 || height <= 0.0 { return }
     let width = 8.0f32
     let h = bar.thumb(height)
@@ -346,7 +357,7 @@ pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, over: bool) {
     let ink = v.style(ui.Style { overlay: a.playing(), bg: .Some(overlay_white(a.desktop, coverage)), corners: .Capsule })
     let hit = v.style(ui.Style { overlay: a.playing(), bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()) })
     v.stack("page_scrollbar", ui.Box { w: .Fixed { pt: width }, h: .Fill }, |mut v| {
-        v.button_box("track", "Scroll page", .Fill, .Fill, hit, Msg.Noop)
+        v.button_box("track", if choice { "Scroll options" } else { "Scroll page" }, .Fill, .Fill, hit, Msg.Noop)
         v.on_drag(|ev| .Some(Msg.DragPage(ev)))
         v.on_key(.Up, ui.Mods {}, Msg.ScrollPage(bar.offset - 40.0))
         v.on_key(.Down, ui.Mods {}, Msg.ScrollPage(bar.offset + 40.0))
@@ -381,6 +392,7 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     })
     let sep_st = v.style(ui.Style { bg: .Some(col_border()) })
 
+    let popup = SelectPopup {}
     v.stack("workspace", ui.Box { style: bg_st, w: .Fill, h: .Fill }, |mut v| {
         v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
         v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.KeySearch)
@@ -389,7 +401,7 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         v.key(.Char { ch: 75u32 }, ui.Mods { ctrl: true }, Msg.KeySearch)
 
         // The overlay must sit below the popovers declared inside the scrolling body.
-        if !a.choice_open.is_empty() || wire.one_of(a.menu, ["item-more", "dl-auto", "dl-tidy", "dl-row", "lib-more", "dl-item"]) {
+        if wire.one_of(a.menu, ["item-more", "dl-auto", "dl-tidy", "dl-row", "lib-more", "dl-item"]) {
             let dim_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
             v.rect("menu_click_out", ui.Box { style: dim_st, w: .Fill, h: .Fill })
             v.on_click(Msg.CloseMenu)
@@ -442,7 +454,7 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                     }
                     if !a.offline { alert_banner(mut v, "global_err", a.error) }
                     info_banner(mut v, "global_note", a.note)
-                    draw_active_page(a, mut v)
+                    draw_active_page(mut popup, a, mut v)
                 })
                 if scrollbar_width(a) > 0.0 {
                     let over = v.hover_within(a.content_id())
@@ -578,17 +590,18 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         // Modal dialog layer
         if !a.dialog.is_empty() {
             if a.dialog == "item" { draw_match_dialog(a, mut v) }
-            else if wire.one_of(a.dialog, ["settings", "rename", "logout"]) { draw_settings_dialogs(a, mut v) }
-            else { draw_admin_dialogs(a, mut v) }
+            else if wire.one_of(a.dialog, ["settings", "rename", "logout"]) { draw_settings_dialogs(mut popup, a, mut v) }
+            else { draw_admin_dialogs(mut popup, a, mut v) }
         }
+        draw_select_popup(a, mut v, popup)
     })
 }
 
-priv fn draw_active_page(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+priv fn draw_active_page(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     if a.path == "/downloads" { draw_downloads_page(a, mut v); return }
     if admin_route(a) { draw_admin_page(a, mut v); return }
     if detail_route(a) { draw_details(a, mut v); return }
     if a.path == "/" { draw_home(a, mut v); return }
-    if a.path == "/search" || a.section == "library" { draw_browse(a, mut v); return }
+    if a.path == "/search" || a.section == "library" { draw_browse(mut popup, a, mut v); return }
     page_header(mut v, "fallback_hdr", page_title(a), "")
 }

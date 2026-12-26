@@ -10,6 +10,14 @@ priv fn browser_settings(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Fs,
     d.close(p.context)?
 }
 
+priv fn focused_language(mut d:pw.Driver, p:pw.Page, language:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.focused(p,pw.role("option",language))?
+    let list = bounds(mut d,p,"[role=listbox]")?
+    let row = bounds(mut d,p,"[role=option]:focus")?
+    check(number(row,"top") >= number(list,"top") && number(row,"bottom") <= number(list,"bottom"),
+        "The focused language $language scrolled outside the list.")?
+}
+
 priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) needs { std.sys.Clock } fails { wire.Error } {
     d.routes(p,[pw.Rule {exact:"/api/v1/me/track-preferences",count:1}])?
     d.click(p,".account-trigger")?
@@ -39,6 +47,36 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.click(p,auto)?
     let audio = setting_element("combobox","Preferred audio")
     let subtitles = setting_element("combobox","Preferred subtitles")
+    d.click(p,audio)?
+    focused_language(mut d,p,"English")?
+    d.key(p,"End")?
+    d.key(p,"ArrowDown")?
+    focused_language(mut d,p,"Zulu")?
+    d.key(p,"ArrowUp")?
+    d.key(p,"Enter")?
+    d.text_is(p,audio,"Yoruba")?
+    d.click(p,audio)?
+    focused_language(mut d,p,"Yoruba")?
+    d.key(p,"Home")?
+    d.key(p,"ArrowUp")?
+    focused_language(mut d,p,"Afrikaans")?
+    d.key(p,"Escape")?
+    d.focused(p,audio)?
+    d.text_is(p,audio,"Yoruba")?
+    d.key(p,"ArrowDown")?
+    d.key(p,"j")?
+    d.key(p,"a")?
+    focused_language(mut d,p,"Japanese")?
+    d.text_is(p,audio,"Yoruba")?
+    d.key(p,"Tab")?
+    d.exact_count(p,pw.role("listbox",""),0)?
+    d.focused(p,subtitles)?
+    d.key(p,"Shift+Tab")?
+    d.focused(p,audio)?
+    d.key(p,"f")?
+    d.key(p,"r")?
+    d.text_is(p,audio,"French")?
+    d.exact_count(p,pw.role("listbox",""),0)?
     choose(mut d,p,"Preferred audio","Portuguese")?
     d.text_is(p,audio,"Portuguese")?
     choose(mut d,p,"Preferred audio","French")?

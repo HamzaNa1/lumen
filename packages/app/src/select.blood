@@ -1,0 +1,305 @@
+namespace app
+
+pub struct SelectOpts {
+    align_item: bool = true
+    placeholder: str = ""
+    height: f32 = 34.0
+    bg: Option<ui.Color> = .None
+    borderless: bool = false
+    radii: Option<ui.CornerRadii> = .None
+    disabled: bool = false
+    loading: bool = false
+    icon_muted: bool = false
+    hover_bg: Option<ui.Color> = .None
+}
+
+@derive(Eq)
+pub struct SelectSearch {
+    name: str = ""
+    prefix: str = ""
+    start: u64 = 0u64
+    time: i64 = 0
+}
+
+pub struct SelectState {
+    anchor: ui.Rect = ui.Rect.zero()
+    bar: Scrollbar = Scrollbar {}
+    index: Option<u64> = .None
+    highlight: bool = true
+    reveal: bool = true
+    search: SelectSearch = SelectSearch {}
+    tab: Option<bool> = .None
+}
+
+pub struct SelectPopup {
+    align_item: bool = true
+    radii: Option<ui.CornerRadii> = .None
+    trigger: ui.Id = ui.NO_KEY
+    items: Vec<(str, str)> = []
+    selected: Option<u64> = .None
+    busy: bool = false
+}
+
+pub fn App.close_choice(mut a: App) {
+    a.choice_open = ""
+    a.choice = SelectState { bar: a.choice.bar }
+}
+
+pub fn SelectState.point_at(mut s: SelectState, index: u64) {
+    s.index = .Some(index)
+    s.highlight = true
+    s.reveal = true
+}
+
+priv fn type_choice(
+    a: App, name: str, labels: [str], selected: Option<u64>, text: str, time: i64,
+) -> Option<(SelectSearch, u64)> {
+    if text.is_empty() || labels.is_empty() { return .None }
+    let previous = a.choice.search
+    let query = std.text.lower(text)
+    let fresh = previous.name != name || time - previous.time >= 750
+    let prefix = if fresh { query.clone() } else { "${previous.prefix}$query" }
+    let start = if fresh { (selected ?? (labels.len() - 1u64)) + 1u64 } else { previous.start }
+    if !fresh && previous.prefix == query && !labels.any(|label| std.text.lower(label).starts_with(prefix)) {
+        let current: Option<u64> = if a.choice_open == name { a.choice.index } else { .None }
+        start = (current ?? selected ?? 0u64) + 1u64
+        prefix = query
+    }
+    for i in 0..labels.len() {
+        let ix = (start + i) % labels.len()
+        if std.text.lower(labels[ix]).starts_with(prefix) {
+            return .Some((SelectSearch { name: name.clone(), prefix, start, time }, ix))
+        }
+    }
+    .None
+}
+
+pub fn lumen_select(
+    mut popup: SelectPopup,
+    a: App,
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    options: [str],
+    selected: Option<u64>,
+    choice: str,
+    value_at: |u64| -> str,
+) {
+    lumen_select_opts(mut popup, a, mut v, key, label, options, selected, SelectOpts {}, choice, value_at)
+}
+
+pub fn lumen_select_opts(
+    mut popup: SelectPopup,
+    a: App,
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    options: [str],
+    selected: Option<u64>,
+    opts: SelectOpts,
+    choice: str,
+    value_at: |u64| -> str,
+) {
+    let open = a.choice_open == choice && !opts.disabled && !options.is_empty()
+    let trigger = v.scope_id().child(key).child("trig")
+    let focused = a.keyboard_focus == trigger
+    let cur = match selected {
+        .Some(0u64) if !opts.placeholder.is_empty() => opts.placeholder,
+        .Some(ix) if ix < options.len() => options[ix],
+        _ => label
+    }
+    let bg_col = opts.bg ?? col_control()
+    let active = open || focused
+    let hover = hover_amount(mut v, key, opts.disabled)
+    let color = bg_col.mix_srgb(opts.hover_bg ?? bg_col, hover)
+    let outline = col_border_control().mix_srgb(col_border_control_hover(), hover)
+    let trig_st = v.style(ui.Style {
+        bg: .Some(color)
+        border_w: 1.0
+        border: if active { .Some(col_accent_ring()) } else if opts.borderless { .None } else { .Some(outline) }
+        radius: 8.0
+        radii: opts.radii
+        pad: ui.Insets { left: if opts.borderless { 13.0 } else { 12.0 }, right: if opts.borderless { 11.0 } else { 10.0 }, specified: true }
+        opacity: if opts.disabled { 0.5 } else { 1.0 }
+    })
+    let t_st = if opts.borderless { st_bold(mut v) } else { st_body(mut v) }
+    let h = opts.height
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }, |mut v| {
+        v.row("trig", ui.Box { style: trig_st, w: .Fill, h: .Fixed { pt: h }, align: .Center, gap: 8.0 }, |mut v| {
+            if opts.disabled {
+                v.describe(ui.DISABLED, "")
+            } else {
+                button_action(mut v, Msg.OpenMenu { name: "choice", id: choice.clone() })
+                if !open {
+                    v.on_key(.Down, ui.Mods {}, Msg.OpenMenu { name: "choice", id: choice.clone() })
+                    v.on_key(.Up, ui.Mods {}, Msg.OpenMenu { name: "choice", id: choice.clone() })
+                }
+                v.describe(if open { ui.EXPANDED } else { 0u8 }, "sel:$choice")
+            }
+            v.text_box("val", cur, .Fill, .Fixed { pt: line_height(13.0) }, t_st)
+            if opts.loading {
+                ui.kit.spinner(mut v, "sp", 14.0, col_accent())
+            } else {
+                draw_icon(mut v, "chev", "chevron-down", 15.0, if opts.icon_muted { col_muted() } else { col_faint() })
+            }
+        })
+        if a.desktop && !opts.disabled {
+            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                if ev.kind is .Text { text } {
+                    let time = (ev.time_ns / 1000000u64).to_i64()
+                    let (search, index) = type_choice(a, choice, options, selected, text, time)
+                        ?? { return .Send(Msg.ClearChoiceSearch) }
+                    return .Send(Msg.TypeChoice { search, index, value: value_at(index) })
+                }
+                if ev.kind is .Blur && a.choice.search.name == choice { return .Send(Msg.ClearChoiceSearch) }
+                .Pass
+            })
+        }
+    })
+    if open {
+        popup.trigger = trigger
+        popup.selected = selected
+        popup.busy = opts.loading
+        popup.align_item = opts.align_item
+        popup.radii = opts.radii
+        for i in 0..options.len() { popup.items.push((options[i].clone(), value_at(i))) }
+    }
+}
+
+pub fn App.select_id(a: App) -> ui.Id {
+    let root = if a.playing() { ui.key("player_shell").child("player_root") } else { ui.key("workspace") }
+    root.child("select_position").child("menu").child(a.choice_open)
+}
+
+pub fn sync_select(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
+    if a.choice_open.is_empty() { return false }
+    let id = a.select_id()
+    let list = scene.rect_of(id) ?? { return false }
+    let anchor = ui.Rect.zero()
+    let selected = ui.Rect.zero()
+    for mark in scene.slab.v.decl.marks {
+        let i = mark.node.to_u64()
+        if i >= scene.slab.shown.presented.len() { continue }
+        if mark.flags & ui.EXPANDED != 0u8 { anchor = scene.slab.shown.presented[i] }
+        if mark.flags & ui.SELECTED != 0u8 { selected = scene.slab.shown.presented[i] }
+    }
+    let first = a.choice.anchor.w == 0.0
+    let moved = a.choice.anchor != anchor
+    if moved {
+        a.choice.anchor = anchor
+        scene.invalidate()
+    }
+    if a.choice.reveal {
+        a.choice.reveal = false
+        let row = if a.choice.index is .Some(i) { scene.rect_of(id.index(i)) ?? selected } else { selected }
+        let offset = scene.scroll_of(id)
+        let bottom = offset + row.bottom() - list.bottom()
+        let top = offset + row.y - list.y
+        let start = if !first { offset }
+            else if a.choice.bar.key == id.bits { a.choice.bar.offset }
+            else { 0.0 }
+        a.choice.bar.target = .Some(start.max(bottom).min(top))
+    }
+    a.choice.bar.sync(mut scene, id) || moved
+}
+
+// A listbox must paint and take input after every control in its containing dialog.
+pub fn draw_select_popup(a: App, mut v: ui.View<Msg>, popup: SelectPopup) needs { LabelMetrics } {
+    let count = popup.items.len()
+    let anchor = a.choice.anchor
+    if count == 0u64 { return }
+    let trigger = popup.trigger
+    let ix = popup.selected ?? 0u64
+    let last = count - 1u64
+    let highlighted = std.num.min<u64>(a.choice.index ?? ix, last)
+    let item_h: f32 = 30.0
+    let vp = v.vp()
+    let full_h = count.to_f32() * item_h + 10.0
+    let height = full_h.min(320.0).min(vp.h - 16.0).max(2.0)
+    let gutter: f32 = if full_h > height && a.desktop { 8.0 } else { 0.0 }
+    let width = anchor.w
+    for i in 0..count {
+        let pad: f32 = if popup.selected == .Some(i) { 50.0 } else { 26.0 }
+        width = width.max(pad + gutter + a.measure(mut v, popup.items[i].0, ui.Font.sized(13.0, ui.FACE_REGULAR)))
+    }
+    width = width.min(vp.w - 16.0).max(0.0)
+    let x = anchor.x.min(vp.w - width - 8.0).max(8.0)
+    let top = if popup.align_item && full_h <= height {
+        anchor.y + (anchor.h - item_h) / 2.0 - 6.0 - ix.to_f32() * item_h
+    } else if anchor.bottom() + height + 14.0 > vp.h && anchor.y > vp.h - anchor.bottom() {
+        anchor.y - height - 6.0
+    } else { anchor.bottom() + 6.0 }
+    let y = top.min(vp.h - height - 8.0).max(8.0)
+    let back = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
+    v.rect("select_outside", ui.Box { style: back, w: .Fill, h: .Fill })
+    v.on_click(Msg.FinishChoice { trigger, value: .None })
+    if a.choice.highlight {
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+            if ev.kind is .Move { .Send(Msg.HoverChoice(.None)) } else { .Pass }
+        })
+    }
+    v.decorative()
+    let motion = v.style(panel_motion(0.12, false))
+    let surface = if a.dialog.is_empty() { col_bg() } else { col_raised() }
+    let ink = if a.desktop { surface.mix_srgb(col_accent(), 0.12) } else { col_accent().with_alpha(0.12) }
+    let corners: Option<ui.CornerRadii> = match popup.radii {
+        .Some(r) => .Some(ui.CornerRadii { tl: r.tl + 3.0, tr: r.tr + 3.0, bl: r.bl + 3.0, br: r.br + 3.0 }),
+        .None => .None
+    }
+    let halo = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        border_w: 3.0
+        border: .Some(ink)
+        radius: 11.0
+        radii: corners
+    })
+    let inset = ui.Insets { left: anchor.x - 3.0, top: anchor.y - 3.0, specified: true }
+    v.col("select_halo", ui.Box { style: motion, w: .Fill, h: .Fill, pad: inset }, |mut v| {
+        v.rect("ring", ui.Box { style: halo, w: .Fixed { pt: anchor.w + 6.0 }, h: .Fixed { pt: anchor.h + 6.0 } })
+        v.decorative()
+    })
+    let pad = ui.Insets { left: x, top: y, specified: true }
+    v.col("select_position", ui.Box { style: motion, w: .Fill, h: .Fill, pad }, |mut v| {
+        let item = ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) }
+        let row_st = v.style(item)
+        let active_st = v.style(ui.Style { bg: .Some(col_active_raised()), ..item })
+        let label_st = st_body(mut v)
+        let pop_st = menu_style(mut v, ui.Insets.all(1.0))
+        let panel = v.open_row("menu", ui.Box { style: pop_st, w: .Fixed { pt: width }, h: .Fixed { pt: height } })
+        v.scroll(a.choice_open, ui.Box { pad: ui.Insets.all(4.0), w: .Fill, h: .Fill }, |mut v| {
+            v.key(.Tab, ui.Mods {}, Msg.TabChoice { trigger, reverse: false })
+            v.key(.Tab, ui.Mods { shift: true }, Msg.TabChoice { trigger, reverse: true })
+            v.key(.Escape, ui.Mods {}, Msg.FinishChoice { trigger, value: .None })
+            v.key(.Up, ui.Mods {}, Msg.HighlightChoice(if highlighted == 0u64 { 0u64 } else { highlighted - 1u64 }))
+            v.key(.Down, ui.Mods {}, Msg.HighlightChoice(if highlighted == last { last } else { highlighted + 1u64 }))
+            v.key(.Home, ui.Mods {}, Msg.HighlightChoice(0u64))
+            v.key(.End, ui.Mods {}, Msg.HighlightChoice(last))
+            v.key(.Space, ui.Mods {}, Msg.FinishChoice { trigger, value: .Some(popup.items[highlighted].1.clone()) })
+            v.key(.Enter, ui.Mods {}, Msg.FinishChoice { trigger, value: .Some(popup.items[highlighted].1.clone()) })
+            for i in 0..count {
+                let active = i == highlighted && a.choice.highlight
+                v.row_ix(i, ui.Box { style: if active { active_st } else { row_st }, w: .Fill, h: .Fixed { pt: item_h }, align: .Center, gap: 10.0 }, |mut v| {
+                    let (label, value) = popup.items[i]
+                    v.on_click(Msg.SelectChoice { name: a.choice_open.clone(), value: value.clone() })
+                    v.describe(if popup.selected == .Some(i) { ui.SELECTED } else { 0u8 }, "opt:${a.choice_open}:$value")
+                    v.text_box("opt", label, .Fill, .Fixed { pt: line_height(13.0) }, label_st)
+                    if popup.selected == .Some(i) {
+                        if popup.busy { ui.kit.spinner(mut v, "sp", 14.0, col_accent()) }
+                        else { draw_icon(mut v, "chk", "check", 14.0, col_accent()) }
+                    }
+                })
+                if !active {
+                    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                        if ev.kind is .Move { .Send(Msg.HoverChoice(.Some(i))) } else { .Pass }
+                    })
+                }
+            }
+        })
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+            if ev.kind is .Leave { .Send(Msg.HoverChoice(.None)) } else { .Pass }
+        })
+        if gutter > 0.0 { draw_scrollbar(a, mut v, height - 2.0, false, true) }
+        v.end(move panel)
+    })
+}

@@ -64,7 +64,11 @@ pub enum Msg {
     SecretChanged { name: str, value: str, anchor: u64, caret: u64, rev: u64 }
     ToggleField(str)
     FocusTab(ui.Id)
+    TypeChoice { search: SelectSearch, index: u64, value: str }
+    ClearChoiceSearch
+    TabChoice { trigger: ui.Id, reverse: bool }
     HighlightChoice(u64)
+    HoverChoice(Option<u64>)
     FinishChoice { trigger: ui.Id, value: Option<str> }
     SelectChoice { name: str, value: str }
     SubmitForm(str)

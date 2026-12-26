@@ -245,54 +245,6 @@ priv fn next_chapter_start(chapters: [str], pos: f64) -> Option<f64> {
     .None
 }
 
-pub fn lang_display_name(code: str) -> str {
-    let c = std.text.ascii_lower_str(code.trim())
-    match c {
-        "en" | "eng" => "English"
-        "es" | "spa" => "Spanish"
-        "fr" | "fre" | "fra" => "French"
-        "de" | "ger" | "deu" => "German"
-        "it" | "ita" => "Italian"
-        "pt" | "por" => "Portuguese"
-        "ja" | "jpn" => "Japanese"
-        "ko" | "kor" => "Korean"
-        "zh" | "zho" | "chi" => "Chinese"
-        "ar" | "ara" => "Arabic"
-        "ru" | "rus" => "Russian"
-        "hi" | "hin" => "Hindi"
-        "tr" | "tur" => "Turkish"
-        "nl" | "nld" | "dut" => "Dutch"
-        "pl" | "pol" => "Polish"
-        "sv" | "swe" => "Swedish"
-        "no" | "nor" | "nb" | "nob" => "Norwegian"
-        "da" | "dan" => "Danish"
-        "fi" | "fin" => "Finnish"
-        "cs" | "ces" | "cze" => "Czech"
-        "el" | "ell" | "gre" => "Greek"
-        "he" | "heb" => "Hebrew"
-        "hu" | "hun" => "Hungarian"
-        "id" | "ind" => "Indonesian"
-        "ro" | "ron" | "rum" => "Romanian"
-        "th" | "tha" => "Thai"
-        "uk" | "ukr" => "Ukrainian"
-        "vi" | "vie" => "Vietnamese"
-        "bg" | "bul" => "Bulgarian"
-        "hr" | "hrv" => "Croatian"
-        "sk" | "slk" | "slo" => "Slovak"
-        "sl" | "slv" => "Slovenian"
-        "sr" | "srp" => "Serbian"
-        "ca" | "cat" => "Catalan"
-        "ms" | "msa" | "may" => "Malay"
-        "fa" | "fas" | "per" => "Persian"
-        "ta" | "tam" => "Tamil"
-        "te" | "tel" => "Telugu"
-        "bn" | "ben" => "Bengali"
-        "ur" | "urd" => "Urdu"
-        "und" | "" => ""
-        _ => std.text.ascii_upper_str(code)
-    }
-}
-
 priv fn friendly_codec_name(codec: str) -> str {
     let c = std.text.ascii_lower_str(codec.trim())
     if c.is_empty() { return "" }
@@ -353,8 +305,38 @@ priv fn format_stream_label(s: str, index: u64) -> str {
     if parts.is_empty() { "Track ${index + 1}" } else { std.text.join(parts, " · ") }
 }
 
-priv fn subtitles_available(a: App) -> bool {
-    if a.desktop { !a.player.converted } else { a.has("textSubtitles") }
+pub fn subtitles_available(a: App) -> bool {
+    if a.desktop { return !a.player.converted }
+    let media = a.player.source_media
+    a.has("textSubtitles") && wire.field(media, "video").starts_with("{") && !wire.text(media, "revision").is_empty()
+}
+
+pub struct TrackAvailability {
+    subtitles_unavailable: bool = false
+    notice: str = ""
+}
+
+pub fn track_availability(a: App) -> TrackAvailability {
+    let can_show = subtitles_available(a)
+    let audio = 0u64
+    let subtitles = 0u64
+    let supported = 0u64
+    for s in wire.elements(a.player.streams_json) {
+        let kind = wire.text(s, "kind")
+        if kind == "audio" { audio += 1 }
+        if kind == "subtitle" {
+            subtitles += 1
+            if can_show && (a.desktop || wire.text_subtitle(wire.text(s, "codec"))) { supported += 1 }
+        }
+    }
+    let notice = if a.desktop { "" }
+        else if subtitles > supported {
+            if can_show { "Only embedded text subtitles can be shown in this browser." }
+            else { "Subtitles are unavailable for this file." }
+        } else if audio > 1 && !a.player.audio_switchable {
+            "This browser can’t switch audio tracks for this file."
+        } else { "" }
+    TrackAvailability { subtitles_unavailable: subtitles > 0 && supported == 0, notice }
 }
 
 pub fn track_options(a: App, kind: str) -> (Vec<str>, Vec<str>) {
@@ -370,6 +352,7 @@ pub fn track_options(a: App, kind: str) -> (Vec<str>, Vec<str>) {
     let occurrences: Map<str, u64> = Map.new()
     for s in wire.elements(a.player.streams_json) {
         if wire.text(s, "kind") != kind { continue }
+        if !audio && !a.desktop && !wire.text_subtitle(wire.text(s, "codec")) { continue }
         if !audio && ids.is_empty() {
             ids.push("")
             labels.push(if pref.is_empty() { "Off · Default" } else { "Off" })
@@ -390,7 +373,7 @@ pub fn track_options(a: App, kind: str) -> (Vec<str>, Vec<str>) {
 
 priv fn subtitle_label(a: App) -> str {
     let p = a.player
-    if !subtitles_available(a) && wire.elements(p.streams_json).any(|s| wire.text(s, "kind") == "subtitle") {
+    if track_availability(a).subtitles_unavailable {
         return if p.converted { "Unavailable while converting" } else { "Unavailable in this player" }
     }
     if p.subtitle_id.is_empty() { return "Off" }
@@ -789,9 +772,11 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             })
         }
 
-        if p.settings_open { draw_player_settings_popover(a, mut v) }
+        let popup = SelectPopup {}
+        if p.settings_open { draw_player_settings_popover(mut popup, a, mut v) }
         if p.info_open { draw_playback_info_overlay(a, mut v) }
-        if p.drawer_open { draw_episodes_drawer(a, mut v) }
+        if p.drawer_open { draw_episodes_drawer(mut popup, a, mut v) }
+        draw_select_popup(a, mut v, popup)
         if a.menu == "groups" {
             let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
             let motion = v.style(panel_motion())
@@ -872,13 +857,14 @@ pub fn quality_choices(p: PlayerState) -> Vec<QualityChoice> {
     choices
 }
 
-priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
+priv fn draw_player_settings_popover(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let p = a.player
     let inactive = !p.ready || !p.error.is_empty()
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
         frost: 1.0
+        clip_children: true
         bg: .Some(col_hud(a.desktop))
         border_w: 1.0
         border: .Some(overlay_white(a.desktop, if a.desktop { 0.115 } else { 0.08 }))
@@ -905,8 +891,8 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
     let panel_right: f32 = if v.vp().w < 392.0 { 14.0 } else { 56.0 }
     let panel_w: f32 = if v.vp().w < 348.0 { v.vp().w - 28.0 } else { 320.0 }
 
-    let popup = v.style(panel_motion(0.12, false))
-    v.col("pset_pos", ui.Box { style: popup, w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { top: 0.0, left: 0.0, right: panel_right, bottom: 63.0, specified: true } }, |mut v| {
+    let motion = v.style(panel_motion(0.12, false))
+    v.col("pset_pos", ui.Box { style: motion, w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { top: 0.0, left: 0.0, right: panel_right, bottom: 63.0, specified: true } }, |mut v| {
         v.col("pset", ui.Box { style: panel_st, w: .Fixed { pt: panel_w }, gap: if p.quality_menu_open { 0.0 } else { 14.0 } }, |mut v| {
             if p.quality_menu_open && has_quality {
                 v.row("qh", ui.Box { pad: ui.Insets { left: 4.0, specified: true }, align: .Center, gap: 6.0, h: .Fixed { pt: 36.0 } }, |mut v| {
@@ -957,12 +943,23 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                     })
                 }
 
-                if !p.track_warning.is_empty() {
-                    let w_st = v.style(ui.Style { bg: .Some(col_warn_soft()), border_w: 1.0, border: .Some(ui.Color.srgb(66u8, 53u8, 34u8, 1.0)), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) })
-                    let wt_st = v.style(ui.Style { color: .Some(col_warn_text()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-                    v.row("tw", ui.Box { style: w_st, align: .Start, gap: 8.0 }, |mut v| {
-                        draw_icon(mut v, "wic", "triangle-alert", 16.0, col_warn())
-                        v.text_box("m", p.track_warning, .Fill, .Hug, wt_st)
+                let tracks = track_availability(a)
+                let warning = if p.track_warning.is_empty() { tracks.notice } else { p.track_warning }
+                if !warning.is_empty() {
+                    let w_st = v.style(ui.Style {
+                        bg: .Some(if a.desktop { col_warn_soft() } else { col_warn().with_alpha(0.10) })
+                        border: .Some(if a.desktop { ui.Color.srgb(66u8, 53u8, 34u8, 1.0) } else { col_warn().with_alpha(0.24) })
+                        border_w: 1.0
+                        radius: 8.0
+                        pad: ui.Insets.xy(13.0, 11.0)
+                    })
+                    let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+                    let wt_st = v.style(ui.Style { color: .Some(col_warn_text()), font })
+                    v.row("tw", ui.Box { style: w_st, align: .Start, gap: 10.0 }, |mut v| {
+                        v.col("wi", ui.Box { w: .Fixed { pt: 16.0 }, pad: ui.Insets { top: 1.0, specified: true } }, |mut v| {
+                            draw_icon(mut v, "wic", "triangle-alert", 16.0, col_warn())
+                        })
+                        wrapped_text(a, mut v, "m", warning, font, panel_w - 86.0, line_height(12.5), wt_st)
                     })
                 }
 
@@ -973,7 +970,6 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                     height: 38.0
                     bg: .Some(col_player_panel_btn(a.desktop))
                     borderless: true
-                    open_up: true
                     disabled: inactive
                     hover_bg: .Some(col_player_panel_btn_hover(a.desktop))
                 }
@@ -983,7 +979,7 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                     let oix: Option<u64> = if p.audio_output == "stereo" { .Some(0u64) } else { .Some(1u64) }
                     v.col("oc", ui.Box { gap: 6.0 }, |mut v| {
                         v.text_box("ol", "Audio output", .Fill, .Fixed { pt: line_height(12.0) }, label_st)
-                        lumen_select_opts(a, mut v, "out", "Audio output", olabels, oix, sel_opts,
+                        lumen_select_opts(mut popup, a, mut v, "out", "Audio output", olabels, oix, sel_opts,
                             "pl_out",
                             |ix| outs[ix].clone())
                     })
@@ -992,7 +988,7 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                     let aix: Option<u64> = aud_ids.find_index(|x| x == p.audio_id)
                     v.col("ac", ui.Box { gap: 6.0 }, |mut v| {
                         v.text_box("al", "Audio track", .Fill, .Fixed { pt: line_height(12.0) }, label_st)
-                        lumen_select_opts(a, mut v, "aud", "Audio track", aud_labels.view_of(), aix, sel_opts,
+                        lumen_select_opts(mut popup, a, mut v, "aud", "Audio track", aud_labels.view_of(), aix, sel_opts,
                             "pl_audio",
                             |ix| aud_ids[ix].clone())
                     })
@@ -1003,31 +999,37 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                         height: 38.0
                         bg: .Some(col_player_panel_btn(a.desktop))
                         borderless: true
-                        open_up: true
                         disabled: inactive
                         loading: p.subtitle_busy
                         hover_bg: .Some(col_player_panel_btn_hover(a.desktop))
                     }
                     v.col("sc", ui.Box { gap: 6.0 }, |mut v| {
                         v.text_box("sl", "Subtitles", .Fill, .Fixed { pt: line_height(12.0) }, label_st)
-                        lumen_select_opts(a, mut v, "sub", "Subtitles", sub_labels.view_of(), six, sub_opts,
+                        lumen_select_opts(mut popup, a, mut v, "sub", "Subtitles", sub_labels.view_of(), six, sub_opts,
                             "pl_sub",
                             |ix| sub_ids[ix].clone())
                     })
                 }
-                if aud_labels.is_empty() && sub_labels.is_empty() && p.track_warning.is_empty() {
-                    let note = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(muted) })
-                    v.text_box("no_tr", "This file has no alternate audio or subtitle tracks.", .Fill, .Fixed { pt: line_height(12.5) }, note)
+                if aud_labels.is_empty() && sub_labels.is_empty() && warning.is_empty() {
+                    let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+                    let note = v.style(ui.Style { font, color: .Some(muted) })
+                    wrapped_text(a, mut v, "no_tr", "This file has no alternate audio or subtitle tracks.", font, panel_w - 34.0, line_height(12.5), note)
                 }
-                if aud_labels.is_empty() && a.has("trackMemory") && !a.offline {
-                    v.row("reset_audio", ui.Box { style: row_btn_st, pad: ui.Insets.xy(12.0, 0.0), h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }, |mut v| {
-                        if !inactive {
-                            v.on_click(Msg.Action { name: "player-reset-audio", id: "" })
-                            v.describe(0u8, "player-reset-audio")
-                        }
-                        let reset_st = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(col_text()) })
-                    v.text_box("l", "Audio: Use my settings", .Fill, .Fixed { pt: line_height(13.0) }, reset_st)
-                    })
+                if a.has("trackMemory") && !a.offline {
+                    for kind in ["audio", "subtitle"] {
+                        let audio = kind == "audio"
+                        if (audio && !aud_labels.is_empty()) || (!audio && !tracks.subtitles_unavailable) { continue }
+                        let key = "player-reset-$kind"
+                        let label = if audio { "Audio: Use my settings" } else { "Subtitles: Use my settings" }
+                        v.row(key, ui.Box { style: row_btn_st, pad: ui.Insets.xy(12.0, 0.0), h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }, |mut v| {
+                            if !inactive {
+                                v.on_click(Msg.Action { name: "player-reset-track", id: kind.clone() })
+                                v.describe(0u8, key)
+                            }
+                            let reset_st = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(col_text()) })
+                            v.text_box("l", label, .Fill, .Fixed { pt: line_height(13.0) }, reset_st)
+                        })
+                    }
                 }
 
                 if !p.track_memory_error.is_empty() {
@@ -1099,7 +1101,7 @@ priv fn build_playback_info_sections(a: App) -> Vec<InfoSection> {
     let levels = available_levels(p, height)
     if stype != "Audio" && (height > 0 || p.video_height > 0) && (p.direct_playable || !levels.is_empty()) {
         push_info_row(mut s1, "Quality", quality_label(p))
-        let kbps = if !p.converted { original_kbps(p) } else { 0 }
+        let kbps = if p.direct_playable && p.active_quality.is_empty() { original_kbps(p) } else { 0 }
         for level in levels {
             if level.id() == p.active_quality { kbps = level.kbps; break }
         }
@@ -1433,7 +1435,7 @@ pub fn drawer_groups(p: PlayerState) -> Vec<EpisodeGroup> {
     groups
 }
 
-priv fn draw_episodes_drawer(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+priv fn draw_episodes_drawer(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let p = a.player
     let groups = drawer_groups(p)
     let m_st = st_muted(mut v)
@@ -1482,7 +1484,7 @@ priv fn draw_episodes_drawer(a: App, mut v: ui.View<Msg>) needs { LabelMetrics }
                         labels.push(wire.text(p.seasons[i], "title"))
                         if wire.text(p.seasons[i], "id") == p.drawer_season_id { selected = .Some(i) }
                     }
-                    lumen_select(a, mut v, "season", "Season", labels.view_of(), selected,
+                    lumen_select(mut popup, a, mut v, "season", "Season", labels.view_of(), selected,
                         "pl_season",
                         |ix| wire.text(p.seasons[ix], "id"))
                 }
@@ -1621,10 +1623,10 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
         }
         "player-quality-open" => { a.player.quality_menu_open = true; true }
         "player-quality-close" => { a.player.quality_menu_open = false; true }
-        "player-reset-audio" => {
-            if a.has("trackMemory") && !a.offline && !a.player.session_id.is_empty() {
-                let body = r#"{"kind":"audio","choice":null}"#
-                a.save_choice(body)
+        "player-reset-track" => {
+            if id == "audio" || id == "subtitle" {
+                let defaults = a.player.default_tracks
+                a.save_track_choice(id, if id == "audio" { defaults.audio } else { defaults.subtitle })
             }
             true
         }

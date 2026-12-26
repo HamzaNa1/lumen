@@ -459,8 +459,8 @@ export async function startLumenWeb(wasmUrl) {
   }
 
   const media = createWebMediaController(videoHost, deliverEvent)
-  function scrollContent(top) {
-    e.lumen_scroll_content(handle, top, BigInt(Math.round(performance.now() * 1e6)))
+  function scrollContent(top, choice = false) {
+    e.lumen_scroll_content(handle, top, BigInt(Math.round(performance.now() * 1e6)), Number(choice))
     scheduleFrame()
   }
   const updateSemantic = createSemanticMirror(access, accessOverlay, dispatchUiMsg, scrollContent)
