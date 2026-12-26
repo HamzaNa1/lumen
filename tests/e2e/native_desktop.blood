@@ -237,7 +237,8 @@ priv fn native_video(mut app: pw.NativeApp, expected: str) -> str needs { std.sy
 
 priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let token = register(mut d, lab)?
-    let movies = quality_movie(mut d, lab, token, true)?
+    // Keep repeated 720p conversions within a small runner's budget while checking the playhead to 250 ms.
+    let movies = quality_movie(mut d, lab, token, true, 10)?
     let items = wire.elements(wire.field(get(mut d, lab, token, "/items?libraryId=${movies.id}")?, "items"))
     let item_id = id_of(items[0])?
     watch(mut d, lab, token, item_id, 12, false)?
