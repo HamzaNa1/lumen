@@ -1,0 +1,45 @@
+namespace player
+
+priv fn mpeg_audio_decode(mut d: Mp3, bytes: [u8]) -> Audio fails { Error } {
+    let h = mpeg_audio_header(bytes)?
+    if h.size > bytes.len() { fail .Truncated }
+    if h.layer != 3 { return decode_subbands(mut d,h,bytes[h.start..h.size])? }
+    let side = Bits { data: bytes[h.start..h.main] }
+    let back = bits(mut side,if h.version == 3 { 9i64 } else { 8i64 })?.to_u64()
+    let reuse = [0u64;2]
+    if h.version == 3 {
+        side.pos += if h.channels == 1 { 5u64 } else { 3u64 }
+        for i in 0u64..h.channels { reuse[i] = bits(mut side,4)?.to_u64() }
+    } else { side.pos += h.channels }
+    // main_data_begin can reach as far back as 511 bytes across multiple preceding frames.
+    let available = d.reservoir.len()
+    let data = std.mem.replace(mut d.reservoir,[])
+    data.append_move(bytes[h.main..h.size].to_vec())
+    d.reservoir = data[std.num.max(511u64,data.len())-511..].to_vec()
+    let audio = Audio { rate: h.rate, channels: h.channels, samples: Vec.filled(h.samples*h.channels,0.0) }
+    if back > available { return audio }
+    let b = Bits { data: data[available-back..] }
+    let last = [[0i64;40];2]
+    for granule in 0u64..h.samples/576 {
+        let spectrum = [[0.0f64;576];2]
+        let info = [Granule {};2]
+        for c in 0u64..h.channels {
+            let g = mp3_side(mut side,h)?
+            let end = b.pos+g.length
+            if h.version == 3 {
+                mp3_scales(mut b,mut g,last[c],if granule == 0 { 0u64 } else { reuse[c] })?
+                last[c] = g.scale
+            } else { lsf_scales(mut b,mut g,c == 1 && h.mode&1 != 0)? }
+            let values = [0i64;576]
+            mp3_huffman(mut b,end,g,mut values)?
+            let bands = mp3_bands(g,h)
+            mp3_dequantize(g,bands,values,mut spectrum[c])
+            if c == 1 && h.mode != 0 { mp3_stereo(h,g,bands,mut spectrum) }
+            info[c] = g
+        }
+        for c in 0u64..h.channels {
+            mp3_output(mut d,info[c],c,mut spectrum[c],mut audio.samples[granule*576*h.channels+c..],h.channels)
+        }
+    }
+    audio
+}

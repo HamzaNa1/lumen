@@ -1,0 +1,162 @@
+namespace player
+
+priv const BLOCK_ORDER: [u8;16] = [0,1,4,5,2,3,6,7,8,9,12,13,10,11,14,15]
+
+priv struct Mb {
+    valid: bool = false
+    pcm: bool = false
+    field: bool = false
+    intra: bool = false
+    large: bool = false
+    skipped: bool = false
+    direct: bool = false
+    transform8: bool = false
+    lower8: bool = false
+    modes: [u8;16] = [2;16]
+    chroma: u8 = 0
+    cbp: u8 = 0
+    qp: i8 = 0
+    dc: [u8;3] = [0;3]
+    nz: [u8;48] = [0;48]
+    filter: u8 = 0
+    alpha: i8 = 0
+    beta: i8 = 0
+    slice: u32 = 0
+}
+
+@inline
+priv fn yes(v: bool) -> u64 { if v { 1 } else { 0 } }
+
+priv fn block_pattern(mut c: Entropy, intra: bool, a: Mb, b: Mb) -> u8 fails { Error } {
+    let chroma = c.color.sampling == 1 || c.color.sampling == 2
+    if !c.cabac { return cbp_vlc(mut c.b,intra,chroma)? }
+    let left = if a.valid { a.cbp } else { 15u8 }
+    let top = if b.valid { b.cbp } else { 15u8 }
+    let cbp = 0u8
+    for i in 0u8..4 {
+        let l = if i&1 == 0 { (left>>(i+1))&1 } else { (cbp>>(i-1))&1 }
+        let t = if i < 2 { (top>>(i+2))&1 } else { (cbp>>(i-2))&1 }
+        cbp |= bin(mut c,76-l.to_u64()-2*t.to_u64())?.to_u8()<<i
+    }
+    if chroma && bin(mut c,77+yes(left>=16)+2*yes(top>=16))? != 0 {
+        cbp += if bin(mut c,81+yes(left>=32)+2*yes(top>=32))? == 0 { 16 } else { 32 }
+    }
+    cbp
+}
+
+priv fn coeff_block(mut c: Entropy, mb: Mb, a: Mb, b: Mb, cat: u64, plane: u64, i: u64, mut coeff: [i64]) -> u8 fails { Error } {
+    let edge = if plane == 0 { 4u64 } else { 4>>c.color.sx }
+    let rows = if plane == 0 { 4u64 } else { 4>>c.color.sy }
+    let base = plane*16
+    let dc = cat == 0 || cat == 3
+    let has_l = (i%edge != 0) || a.valid
+    let has_t = i >= edge || b.valid
+    let left = if dc && c.cabac { a.dc[plane] } else if i%edge == 0 { a.nz[base+i+edge-1] } else { mb.nz[base+i-1] }
+    let top = if dc && c.cabac { b.dc[plane] } else if i < edge { b.nz[base+i+edge*(rows-1)] } else { mb.nz[base+i-edge] }
+    if c.cabac {
+        let big = cat == 5
+        let prior8 = if mb.field && !a.field && i >= 8 { a.lower8 } else { a.transform8 || a.pcm }
+        let l = left != 0 && (!big || i%edge != 0 || prior8)
+        let t = top != 0 && (!big || i >= edge || b.transform8 || b.pcm)
+        let inc = yes(if has_l { l } else { mb.intra }) + 2*yes(if has_t { t } else { mb.intra })
+        let ctx = if c.color.sampling == 3 && plane > 0 { 2+4*plane+(if big { 3u64 } else { cat }) } else { cat }
+        return coeff_cabac(mut c,ctx,inc,mut coeff)?
+    }
+    let nc = if has_l && has_t { (left+top+1)>>1 } else if has_l { left } else if has_t { top } else { 0u8 }
+    coeff_cavlc(mut c.b,nc.to_u64(),mut coeff)?
+}
+
+priv fn luma8(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, group: u64, plane: u64, qp: i64, list: [u8], lossless: bool, mut out: [i64]) fails { Error } {
+    let coeff = [0i64;64]
+    if c.cabac {
+        let count = coeff_block(mut c,mb,a,b,5,plane,BLOCK_ORDER[group*4].to_u64(),mut coeff)?
+        for k in 0u64..4 { mb.nz[plane*16+BLOCK_ORDER[group*4+k].to_u64()] = count }
+    } else {
+        for k in 0u64..4 {
+            let piece = [0i64;16]
+            let i = BLOCK_ORDER[group*4+k].to_u64()
+            let n = coeff_block(mut c,mb,a,b,2,plane,i,mut piece)?
+            mb.nz[plane*16+i] = n
+            for j in 0u64..16 { coeff[4*j+k] = piece[j] }
+        }
+    }
+    if c.field {
+        let scanned = coeff
+        for i in 0u64..64 { coeff[AVC_FIELD8[i]] = scanned[i] }
+    }
+    inverse8(coeff,qp,list,lossless,mut out,group%2*8+group/2*128)
+}
+
+priv fn residual_plane(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, plane: u64, qp: i64, lossless: bool, mut out: [i64]) fails { Error } {
+    let list = plane+3*yes(!mb.intra)
+    let dc = [0i64;16]
+    if mb.large {
+        let n = coeff_block(mut c,mb,a,b,0,plane,0,mut dc)?
+        mb.dc[plane] = n
+        if c.field { avc_scan4(mut dc) }
+        dc_luma(mut dc,qp,p.scaling.lists[list][0],lossless)
+    }
+    for g in 0u64..4 {
+        let coded = (mb.cbp>>g.to_u8())&1 != 0
+        if !coded && !mb.large { continue }
+        if mb.transform8 {
+            luma8(mut c,mut mb,a,b,g,plane,qp,p.scaling.lists[6+plane*2+yes(!mb.intra)],lossless,mut out)?
+            continue
+        }
+        for j in 0u64..4 {
+            let i = BLOCK_ORDER[g*4+j].to_u64()
+            let block = [0i64;16]
+            block[0] = dc[i]
+            if coded {
+                let cat = if mb.large { 1u64 } else { 2u64 }
+                let n = coeff_block(mut c,mb,a,b,cat,plane,i,mut block[yes(mb.large)..])?
+                mb.nz[plane*16+i] = n
+            }
+            if mb.nz[plane*16+i] > 0 || dc[i] != 0 {
+                if c.field { avc_scan4(mut block) }
+                inverse4(block,qp,p.scaling.lists[list],mb.large,lossless,mut out,(i%4)*4+(i/4)*64,16)
+            }
+        }
+    }
+}
+
+priv fn residual(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps, lossless: bool, mut out: [i64]) fails { Error } {
+    let bias = 6*(p.depth-8)
+    let qp = mb.qp.to_i64()+bias
+    residual_plane(mut c,mut mb,a,b,p,0,qp,lossless,mut out)?
+    if p.color.sampling == 0 { return }
+    if p.color.sampling == 3 {
+        for plane in 1u64..3 {
+            let q = std.num.max(0i64,chroma_qp(qp-bias+p.chroma[plane-1])+bias)
+            residual_plane(mut c,mut mb,a,b,p,plane,q,lossless,mut out[plane*256..])?
+        }
+        return
+    }
+    if mb.cbp < 16 { return }
+    let blocks = 8u64>>p.color.sy
+    let list = 3*yes(!mb.intra)
+    let uv = [[0i64;8];2]
+    for plane in 0u64..2 {
+        let n = coeff_block(mut c,mb,a,b,3,plane+1,0,mut uv[plane][..blocks])?
+        mb.dc[plane+1] = n
+    }
+    for plane in 0u64..2 {
+        let q = std.num.max(0i64,chroma_qp(qp-bias+p.chroma[plane])+bias)
+        let scales = p.scaling.lists[list+plane+1]
+        if blocks == 8 { dc_chroma_422(mut uv[plane],q,scales[0],lossless) }
+        else { dc_chroma(mut uv[plane],q,scales[0],lossless) }
+        for i in 0u64..blocks {
+            let block = [0i64;16]
+            block[0] = uv[plane][i]
+            let idx = 16+plane*16+i
+            if mb.cbp >= 32 {
+                let n = coeff_block(mut c,mb,a,b,4,plane+1,i,mut block[1..])?
+                mb.nz[idx] = n
+            }
+            if mb.nz[idx] > 0 || block[0] != 0 {
+                if c.field { avc_scan4(mut block) }
+                inverse4(block,q,scales,true,lossless,mut out,256+16*blocks*plane+(i%2)*4+(i/2)*32,8)
+            }
+        }
+    }
+}

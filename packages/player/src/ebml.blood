@@ -1,0 +1,72 @@
+namespace player
+
+// RFC 8794 IDs keep the width marker. An all-ones size is reserved for unknown lengths.
+@derive(Copy)
+priv struct Vint {
+    value: u64
+    width: u64
+}
+
+priv fn vint(data: [u8], id: bool) -> Vint fails { Error } {
+    if data.is_empty() { fail .Truncated }
+    let marker = 128u8
+    let width = 1u64
+    while marker != 0 && data[0]&marker == 0 { marker >>= 1; width += 1 }
+    if marker == 0 || (id && width > 4) { fail .Malformed }
+    if width > data.len() { fail .Truncated }
+    let value = (if id { data[0] } else { data[0]-marker }).to_u64()
+    for i in 1u64..width { value = (value<<8) | data[i].to_u64() }
+    Vint { value, width }
+}
+
+@derive(Copy)
+priv struct Element {
+    id: u64
+    header: u64
+    end: u64
+    unknown: bool
+}
+
+priv fn element(data: [u8], remaining: u64) -> Element fails { Error } {
+    let name = vint(data,true)?
+    let size = vint(data[name.width..],false)?
+    let header = name.width + size.width
+    let unknown = size.value == (1u64 << (7*size.width))-1
+    if unknown && name.value != 0x18538067 && name.value != 0x1f43b675 { fail .Malformed }
+    let end = if unknown { remaining } else { header+size.value }
+    if end > remaining || end < header { fail .Truncated }
+    Element { id: name.value, header, end, unknown }
+}
+
+priv fn field_bytes(data: [u8], id: u64) -> [u8] fails { Error } {
+    let pos = 0u64
+    while pos < data.len() {
+        let el = element(data[pos..],data.len()-pos)?
+        if el.id == id { return data[pos+el.header..pos+el.end] }
+        pos += el.end
+    }
+    data[0..0]
+}
+
+priv fn ebml_uint(data: [u8]) -> u64 fails { Error } {
+    if data.len() > 8 { fail .Malformed }
+    let value = 0u64
+    for b in data { value = (value<<8)|b.to_u64() }
+    value
+}
+
+priv fn uint_field(data: [u8], id: u64) -> u64 fails { Error } {
+    ebml_uint(field_bytes(data,id)?)?
+}
+
+priv fn float_field(data: [u8], id: u64) -> f64 fails { Error } {
+    let bytes = field_bytes(data,id)?
+    let value = match bytes.len() {
+        0 => 0.0
+        4 => std.f32.from_bits(std.bytes.load_u32_be(bytes,0)).to_f64()
+        8 => std.f64.from_bits(std.bytes.load_u64_be(bytes,0))
+        _ => fail .Malformed
+    }
+    if !value.is_finite() || value < 0.0 { fail .Malformed }
+    value
+}

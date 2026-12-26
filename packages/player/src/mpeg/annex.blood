@@ -1,0 +1,92 @@
+namespace player
+
+priv fn annex_type(first: u8, hevc: bool) -> u8 {
+    if hevc { (first>>1)&63 } else { first&31 }
+}
+
+priv fn annex_sets(data: [u8], hevc: bool) -> ([u8],[u8]) fails { Error } {
+    let a = data[0..0]
+    let b = data[0..0]
+    let pos = mpeg_start(data,0)
+    while pos+4 <= data.len() {
+        let start = pos+3
+        let kind = annex_type(data[start],hevc)
+        pos = mpeg_start(data,start+1)
+        let end = pos
+        while end > start && data[end-1] == 0 { end -= 1 }
+        let offset = if hevc { start+1 } else { start }
+        if end <= offset { continue }
+        if kind == (if hevc { 33u8 } else { 7u8 }) { a = data[offset..end] }
+        if kind == (if hevc { 34u8 } else { 8u8 }) { b = data[offset..end] }
+    }
+    if a.is_empty() || b.is_empty() { fail .Video }
+    (a,b)
+}
+
+priv fn annex_packet(data: [u8]) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.new()
+    let pos = mpeg_start(data,0)
+    let count = 0u64
+    while pos+4 <= data.len() {
+        let start = pos+3
+        pos = mpeg_start(data,start+1)
+        let end = pos
+        while end > start && data[end-1] == 0 { end -= 1 }
+        if end <= start { fail .Malformed }
+        if count >= 4096 { fail .Limit }
+        out.push_u32_be((end-start).to_u32())
+        out.push_bytes(data[start..end])
+        count += 1
+    }
+    if count == 0 { fail .Video }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+@derive(Copy)
+priv struct AnnexUnit {
+    size: u64 = 0
+    key: bool = false
+    header: u64 = 0
+}
+
+priv fn annex_unit(data: [u8], hevc: bool, final: bool) -> AnnexUnit fails { Error } {
+    let unit = AnnexUnit {}
+    let pos = mpeg_start(data,0)
+    let picture = false
+    let n = if hevc { 2u64 } else { 1u64 }
+    while pos+3+n < data.len() {
+        let at = pos+3
+        let kind = annex_type(data[at],hevc)
+        let slice = if hevc { kind < 32 } else { kind == 1 || kind == 5 }
+        let prefix = if hevc { (kind >= 32 && kind <= 35) || kind == 39 }
+            else { (kind >= 6 && kind <= 9) || (kind >= 14 && kind <= 18) }
+        let first = slice && data[at+n]&128 != 0
+        if picture && (prefix || first) {
+            unit.size = if pos > 0 && data[pos-1] == 0 { pos-1 } else { pos }
+            return unit
+        }
+        if slice && !picture {
+            if !first { fail .Video }
+            picture = true
+            unit.key = if hevc { kind >= 16 && kind <= 21 } else { kind == 5 }
+            unit.header = pos
+        }
+        pos = mpeg_start(data,at+n)
+    }
+    if final && picture { unit.size = data.len() }
+    unit
+}
+
+priv fn annex_config(mut t: Track, header: [u8]) fails { Error } {
+    if header.len() > 1048576 { fail .Limit }
+    t.config = header.to_vec()
+    if t.codec == "hvc1" {
+        let c = h_config(header)?
+        t.width = c.s.display_w.to_u64()
+        t.height = c.s.display_h.to_u64()
+    } else {
+        let c = avc_config(header)?
+        t.width = c.sps.width.to_u64()
+        t.height = c.sps.height.to_u64()
+    }
+}

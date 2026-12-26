@@ -1,0 +1,119 @@
+namespace player
+
+pub struct Dts {
+    priv matrix: Vec<f64>
+    priv history: Vec<f64>
+    priv lfe: [f64;8] = [0.0;8]
+    priv cursor: u64 = 0
+}
+
+pub fn Dts.new() -> Dts {
+    let matrix: Vec<f64> = []
+    for i in 0u64..32 {
+        for k in 0u64..32 {
+            let angle = ((2*i+1)*(2*k+1)).to_f64()*PI/128.0
+            matrix.push(angle.cos()*(0.25/2.0f64.sqrt()))
+        }
+    }
+    Dts { matrix: move matrix, history: Vec.filled(512*5,0.0) }
+}
+
+priv fn dts_mix(mut f: DtsFrame, left: u64) {
+    for k in 0u64..256 {
+        let a = f.ch[left].x[k]
+        let b = f.ch[left+1].x[k]
+        f.ch[left].x[k] = a+b
+        f.ch[left+1].x[k] = a-b
+    }
+}
+
+priv fn dts_speakers(f: DtsFrame) -> u64 {
+    if f.mode == 0 { 1u64 } else if f.mode == 5 || f.mode == 7 || f.mode == 9 { 3u64 } else { 2u64 }
+}
+
+priv fn dts_output(f: DtsFrame, ch: u64) -> u64 {
+    let front = dts_speakers(f)
+    if ch >= front && f.lfe != 0 { return ch+1 }
+    if front == 3 && ch < 3 { return (ch+2)%3 }
+    ch
+}
+
+priv fn dts_lfe(mut d: Dts, mut b: Bits, f: DtsFrame, count: u64, base: u64, mut pcm: Audio) fails { Error } {
+    let samples = 2*f.lfe*count
+    let factor = if f.lfe == 1 { 128u64 } else { 64u64 }
+    let input = [0i64;16]
+    for i in 0u64..samples { input[i] = signed_bits(mut b,8)? }
+    let code = bits(mut b,8)?.to_u64()
+    if code > 124 { fail .Malformed }
+    let gain = 0.035*DTS_RMS7[code].to_f64()/8388608.0
+    let ch = dts_speakers(f)
+    for i in 0u64..samples {
+        for j in 1u64..8 { d.lfe[8-j] = d.lfe[7-j] }
+        d.lfe[0] = input[i].to_f64()*gain
+        for k in 0u64..factor {
+            let sum = 0.0
+            for j in 0u64..512/factor {
+                let t = k+j*factor
+                let l = std.num.min(t,511-t)
+                sum += d.lfe[j]*(if factor == 64 { DTS_LFE64[l] } else { DTS_LFE128[l] })
+            }
+            pcm.samples[(base+i*factor+k)*pcm.channels+ch] = sum.to_f32()
+        }
+    }
+}
+
+// One DCT-IV gives both halves of the modulated subband signal. The previous
+// half-block is already in the ring at the next phase of the synthesis filter.
+priv fn dts_qmf(mut d: Dts, f: DtsFrame, i: u64, k: u64, base: u64, mut pcm: Audio) {
+    let channel = dts_output(f,i)
+    let stop = f.ch[i].bands
+    let start = 512*i
+    for j in 0u64..32 {
+        let sum = 0.0
+        for n in 0u64..stop { sum += d.matrix[32*j+n]*f.ch[i].x[32*k+n] }
+        d.history[start+d.cursor+j] = sum
+    }
+    for j in 0u64..32 {
+        let v = 0.0
+        for step in 0u64..16 {
+            let pos = start+((d.cursor+32*step)&511)
+            let a = d.history[pos+j]
+            let b = d.history[pos+31-j]
+            let x = if step&1 == 0 { a-b } else { -a-b }
+            let at = step*32+j
+            let idx = std.num.min(at,511-at)
+            let coeff = if f.perfect { DTS_FIR_PERFECT[idx] } else { DTS_FIR_LOSSY[idx] }
+            v += if at < 256 { x*coeff } else { -x*coeff }
+        }
+        pcm.samples[(base+j)*pcm.channels+channel] = (v/32768.0).to_f32()
+    }
+}
+
+pub fn Dts.decode(mut d: Dts, packet: [u8]) -> Audio fails { Error } {
+    let b = Bits { data: packet }
+    let f = dts_header(mut b)?
+    b.data = packet[..f.size]
+    let channels = f.ch.len()+if f.lfe == 0 { 0u64 } else { 1u64 }
+    let padded = ((f.samples+255)/256)*256
+    let out = Audio { rate: f.rate, channels, samples: Vec.filled(padded*channels,0.0) }
+    let at = 0u64
+    for _ in 0u64..f.subframes {
+        let count = dts_side(mut b,mut f)?
+        if at+count*256 > padded { fail .Malformed }
+        if f.lfe > 0 { dts_lfe(mut d,mut b,f,count,at,mut out)? }
+        for group in 0u64..count {
+            for c in mut f.ch { dts_subbands(mut b,mut c,group)? }
+            if (group+1 == count || f.sync) && bits(mut b,16)? != 65535 { fail .Malformed }
+            if f.mode == 3 || (f.front_sum && f.mode == 2) { dts_mix(mut f,0) }
+            if f.back_sum && f.mode >= 8 { dts_mix(mut f,f.ch.len()-2) }
+            for k in 0u64..8 {
+                d.cursor = (d.cursor+480)&511
+                for i in 0u64..f.ch.len() { dts_qmf(mut d,f,i,k,at,mut out) }
+                at += 32
+            }
+        }
+    }
+    if at != padded { fail .Malformed }
+    out.samples.truncate(f.samples*channels)
+    out
+}

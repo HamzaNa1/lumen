@@ -1,0 +1,209 @@
+namespace desktop
+
+@repr(C)
+@derive(Copy)
+priv struct AudioPoll {
+    fd: i32
+    events: i16
+    ready: i16 = 0
+}
+
+priv shareable extern service AudioSocket {
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn connect(fd: i32, @ptr address: [u8], len: u32) -> i32 = "connect"
+    fn close(fd: i32) -> i32 = "close"
+    fn poll(@ptr mut list: [AudioPoll], count: u64, ms: i32) -> i32 = "poll"
+    fn send(fd: i32, @ptr bytes: [u8], len: u64, flags: i32) -> i64 = "send"
+    fn recv(fd: i32, @ptr mut bytes: [u8], len: u64, flags: i32) -> i64 = "recv"
+}
+
+priv fn ready(fd: i32, events: i16, ms: i32) -> bool needs { AudioSocket } {
+    let list = [AudioPoll { fd, events }]
+    AudioSocket.poll(mut list,1,ms) == 1 && list[0].ready&events != 0
+}
+
+// Pulse native protocol v13, using inline PCM over a local Unix socket.
+priv const CONTROL: u32 = 0xffffffff
+
+priv fn be(mut v: Vec<u8>, value: u32) {
+    let i = v.len()
+    v.resize_u8(i+4,0)
+    std.bytes.store_u32_be(mut v.items,i,value)
+}
+
+priv fn number(mut v: Vec<u8>, value: u32) {
+    v.push(76)
+    be(mut v,value)
+}
+
+priv fn command(id: u32, serial: u32) -> Vec<u8> {
+    let v: Vec<u8> = []
+    number(mut v,id)
+    number(mut v,serial)
+    v
+}
+
+priv fn property(mut v: Vec<u8>, key: [u8], value: [u8]) {
+    v.push(80)
+    v.push(116)
+    for i in 0u64..key.len() { v.push(key[i]) }
+    v.push(0)
+    number(mut v,value.len().to_u32()+1)
+    v.push(120)
+    be(mut v,value.len().to_u32()+1)
+    for i in 0u64..value.len() { v.push(value[i]) }
+    v.push(0)
+    v.push(78)
+}
+
+priv fn pulse_write(fd: i32, bytes: [u8]) -> bool needs { AudioSocket } {
+    let offset = 0u64
+    for _ in 0u64..32 {
+        if !ready(fd,4,150) { return false }
+        let sent = AudioSocket.send(fd,bytes[offset..],bytes.len()-offset,0x4000)
+        if sent <= 0 { return false }
+        offset += sent.to_u64()
+        if offset == bytes.len() { return true }
+    }
+    false
+}
+
+priv fn pulse_send(fd: i32, channel: u32, data: [u8]) -> bool needs { AudioSocket } {
+    let header = Vec.filled(20,0u8)
+    std.bytes.store_u32_be(mut header.items,0,data.len().to_u32())
+    std.bytes.store_u32_be(mut header.items,4,channel)
+    pulse_write(fd,header) && pulse_write(fd,data)
+}
+
+priv fn pulse_read(fd: i32, mut buf: [u8]) -> bool needs { AudioSocket } {
+    let offset = 0u64
+    for _ in 0u64..32 {
+        if !ready(fd,1,150) { return false }
+        let left = buf.len()-offset
+        let n = AudioSocket.recv(fd,mut buf[offset..],left,0)
+        if n <= 0 { return false }
+        offset += n.to_u64()
+        if offset == buf.len() { return true }
+    }
+    false
+}
+
+priv fn pulse_reply(fd: i32, serial: u32) -> Option<Vec<u8>> needs { AudioSocket } {
+    let head = [0u8;20]
+    for _ in 0u64..16 {
+        if !pulse_read(fd,mut head) || std.bytes.load_u32_be(head,4) != CONTROL { return .None }
+        let length = std.bytes.load_u32_be(head,0).to_u64()
+        if length < 10 || length > 65536 { return .None }
+        let msg = Vec.filled(length,0u8)
+        if !pulse_read(fd,mut msg) || msg[0] != 76 || msg[5] != 76 { return .None }
+        let kind = std.bytes.load_u32_be(msg,1)
+        if kind == 0 { return .None }
+        if serial == 0 && kind == 61 { return .Some(move msg) }
+        if kind == 2 && std.bytes.load_u32_be(msg,6) == serial { return .Some(move msg) }
+    }
+    .None
+}
+
+priv fn pulse_create(rate: u64, channels: u64) -> Vec<u8> {
+    let msg = command(3,3)
+    msg.push(97)
+    msg.push(3)
+    msg.push(channels.to_u8())
+    be(mut msg,rate.to_u32())
+    msg.push(109)
+    msg.push(channels.to_u8())
+    let speakers: [u8;8] = [1,2,3,7,10,11,5,6]
+    for i in 0u64..channels {
+        if channels == 4 && i == 3 { msg.push(4) }
+        else if channels == 5 && i >= 3 { msg.push(speakers[i+1]) }
+        else { msg.push(speakers[i]) }
+    }
+    number(mut msg,CONTROL)
+    msg.push(78)
+    let quantum = (rate/100*channels*2).to_u32()
+    number(mut msg,quantum*32)
+    msg.push(48)
+    number(mut msg,quantum*6)
+    number(mut msg,quantum*2)
+    number(mut msg,quantum)
+    number(mut msg,0)
+    msg.push(118)
+    msg.push(channels.to_u8())
+    for _ in 0u64..channels { be(mut msg,65536) }
+    for _ in 0u64..8 { msg.push(48) }
+    msg.push(49)
+    property(mut msg,"media.name","Lumen")
+    msg
+}
+
+priv struct Sink {
+    channel: u32
+    requested: u64
+}
+
+priv fn pulse_start(fd: i32, rate: u64, channels: u64) -> Option<Sink> needs { AudioSocket } {
+    let auth = command(8,1)
+    number(mut auth,13)
+    auth.push(120)
+    be(mut auth,256)
+    auth.resize_u8(auth.len()+256,0)
+    if !pulse_send(fd,CONTROL,auth) || pulse_reply(fd,1) is .None { return .None }
+    let name = command(9,2)
+    property(mut name,"application.name","Lumen")
+    if !pulse_send(fd,CONTROL,name) || pulse_reply(fd,2) is .None { return .None }
+    let create = pulse_create(rate,channels)
+    if !pulse_send(fd,CONTROL,create) { return .None }
+    let .Some(reply) = pulse_reply(fd,3) else { return .None }
+    if reply.len() < 25 || reply[10] != 76 || reply[20] != 76 { return .None }
+    .Some(Sink { channel: std.bytes.load_u32_be(reply,11), requested: std.bytes.load_u32_be(reply,21).to_u64() })
+}
+
+priv fn pulse_play(fd: i32, mut sink: Sink, bytes: [u8]) -> bool needs { AudioSocket } {
+    let at = 0u64
+    while at < bytes.len() {
+        if sink.requested == 0 {
+            let .Some(msg) = pulse_reply(fd,0) else { return false }
+            if msg.len() < 20 || msg[10] != 76 || msg[15] != 76 || std.bytes.load_u32_be(msg,11) != sink.channel { return false }
+            sink.requested = std.bytes.load_u32_be(msg,16).to_u64()
+            if sink.requested == 0 { return false }
+        }
+        let n = std.num.min(sink.requested,bytes.len()-at)
+        if !pulse_send(fd,sink.channel,bytes[at..at+n]) { return false }
+        sink.requested -= n
+        at += n
+    }
+    true
+}
+
+priv fn pulse_path() -> str needs { std.sys.Env } {
+    let server = std.sys.Env.var("PULSE_SERVER") ?? ""
+    if server.starts_with("unix:/") { return server.strip_prefix("unix:") ?? "" }
+    if server.starts_with("/") { return server }
+    let pulse = std.sys.Env.var("PULSE_RUNTIME_PATH") ?? ""
+    if pulse.starts_with("/") { return "$pulse/native" }
+    let home = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if home.starts_with("/") { "$home/pulse/native" } else { "" }
+}
+
+priv fn linux_output(
+    path: str, first: Sound, commands: std.sync.Channel<Sound>, mut pending: Option<Sound>
+) -> bool needs { AudioSocket } {
+    if path.is_empty() || path.len() > 107 { return false }
+    let addr = Vec.filled(110,0u8)
+    addr[0] = 1
+    addr.copy_from_slice(2,path,0,path.len())
+    let fd = AudioSocket.socket(1,1|0x800|0x80000,0)
+    if fd < 0 { return false }
+    defer { let _ = AudioSocket.close(fd) }
+    if AudioSocket.connect(fd,addr,(path.len()+3).to_u32()) != 0 { return false }
+    let sink = pulse_start(fd,first.rate,first.channels) ?? { return false }
+    if !pulse_play(fd,mut sink,first.data) { return false }
+    loop {
+        let next = commands.recv() ?? { return true }
+        if !same_format(first,next) {
+            pending = .Some(move next)
+            return true
+        }
+        if !pulse_play(fd,mut sink,next.data) { return false }
+    }
+}

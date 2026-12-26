@@ -1,0 +1,214 @@
+namespace player
+
+@derive(Copy)
+priv struct AviChunk {
+    offset: u64
+    size: u32
+    key: bool
+}
+
+@derive(Copy)
+priv struct AviIndex {
+    offset: u64
+    size: u64
+    lane: u64
+}
+
+priv struct AviLane {
+    chunks: Vec<AviChunk> = []
+    stride: u64
+    pos: u64 = 0
+    skip: u64 = 0
+    time: f64 = 0.0
+    base: f64 = 0.0
+    annex: bool = false
+    avc: Avc = Avc { config: AvcConfig { length_size: 4 } }
+    hevc: HConfig = HConfig {}
+    visual: M4Layer = M4Layer {}
+    anchor: u64 = 0
+    packed: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum AviPhase { Headers, Indexes, Scan, Frames }
+
+priv struct Avi {
+    phase: AviPhase = .Headers
+    start: u64 = 0
+    end: u64 = 0
+    earliest: f64 = 0.0
+    count: u64 = 0
+    indexes: Vec<AviIndex> = []
+    cursor: u64 = 0
+    lanes: Vec<AviLane> = []
+}
+
+priv fn riff_item(data: [u8], at: u64) -> Atom fails { Error } {
+    if at+8 > data.len() { fail .Truncated }
+    let size = std.bytes.load_u32_le(data,at+4).to_u64()
+    if size > data.len()-at-8 { fail .Truncated }
+    Atom { kind: std.bytes.load_u32_be(data,at), head: 8, size }
+}
+
+priv fn riff_child(data: [u8], name: str) -> [u8] fails { Error } {
+    let pos = 0u64
+    while pos < data.len() {
+        let item = riff_item(data,pos)?
+        if item.kind == tag(name) { return data[pos+8..pos+8+item.size] }
+        pos += 8+item.size+(item.size&1)
+    }
+    data[0..0]
+}
+
+priv fn avi_lane(id: [u8]) -> u64 {
+    if id[0] < 48 || id[0] > 57 || id[1] < 48 || id[1] > 57 { return MAX_TRACKS }
+    if (id[2] == 100 && (id[3] == 98 || id[3] == 99)) || (id[2] == 119 && id[3] == 98) {
+        return (id[0]-48).to_u64()*10+(id[1]-48).to_u64()
+    }
+    MAX_TRACKS
+}
+
+priv fn avi_append(mut m: Movie, lane: u64, offset: u64, size: u32, key: bool) fails { Error } {
+    if lane >= m.tracks.len() || m.tracks[lane].codec == "unknown" { return }
+    if size.to_u64() > MAX_PACKET || m.avi.count >= MAX_SAMPLES { fail .Limit }
+    if offset > m.size || size.to_u64() > m.size-offset { fail .Truncated }
+    let n = m.avi.lanes[lane].chunks.len()
+    if n > 0 && size != 0 {
+        let prev = m.avi.lanes[lane].chunks[n-1]
+        if prev.offset+prev.size.to_u64() > offset { fail .Malformed }
+    }
+    m.avi.lanes[lane].chunks.push(AviChunk { offset, size, key })
+    m.avi.count += 1
+}
+
+priv fn avi_legacy(mut m: Movie, data: [u8]) fails { Error } {
+    if data.len()%16 != 0 { fail .Malformed }
+    let base = 0u64
+    let first = true
+    for i in 0u64..data.len()/16 {
+        let at = i*16
+        let lane = avi_lane(data[at..])
+        if lane == MAX_TRACKS { continue }
+        let offset = std.bytes.load_u32_le(data,at+8).to_u64()
+        if first {
+            // Writers use both the start of the file and the 'movi' FOURCC as origin.
+            if offset < m.avi.start { base = if offset == 0 { m.avi.start } else { m.avi.start-4 } }
+            first = false
+        }
+        let flags = std.bytes.load_u32_le(data,at+4)
+        let size = std.bytes.load_u32_le(data,at+12)
+        let start = base+offset+8
+        if start < m.avi.start || start+size.to_u64() > m.avi.end { fail .Malformed }
+        avi_append(mut m,lane,start,size,flags&16 != 0)?
+    }
+}
+
+priv fn avi_indx(mut m: Movie, data: [u8], lane: u64) fails { Error } {
+    if data.len() < 24 { fail .Truncated }
+    let stride = std.bytes.load_u16_le(data,0).to_u64()*4
+    let count = std.bytes.load_u32_le(data,4).to_u64()
+    if count == 0 { return }
+    if stride < 8 || count > (data.len()-24)/stride || avi_lane(data[8..]) != lane { fail .Malformed }
+    if data[3] == 0 && stride == 16 && m.avi.phase == .Headers {
+        if m.avi.indexes.len()+count > 32768 { fail .Limit }
+        for i in 0u64..count {
+            let at = 24+i*16
+            let offset = std.bytes.load_u64_le(data,at)
+            let size = std.bytes.load_u32_le(data,at+8).to_u64()
+            if offset == 0 || size == 0 { continue }
+            if offset > m.size || size > m.size-offset || size < 32 || size > MAX_INDEX_BYTES { fail .Malformed }
+            m.avi.indexes.push(AviIndex { offset, size, lane })
+        }
+    } else if data[3] == 1 && (stride == 8 || stride == 12) {
+        let base = std.bytes.load_u64_le(data,12)
+        if base > m.size { fail .Malformed }
+        for i in 0u64..count {
+            let at = 24+i*stride
+            let offset = std.bytes.load_u32_le(data,at).to_u64()
+            let size = std.bytes.load_u32_le(data,at+4)
+            if offset > m.size-base { fail .Malformed }
+            avi_append(mut m,lane,base+offset,size&0x7fffffff,size>>31 == 0)?
+        }
+    } else { fail .Unsupported }
+}
+
+priv fn avi_next_index(mut m: Movie) -> bool fails { Error } {
+    if m.avi.cursor == m.avi.indexes.len() { return avi_prepare(mut m)? }
+    let index = m.avi.indexes[m.avi.cursor]
+    m.offset = index.offset
+    m.needed = index.size
+    m.avi.phase = .Indexes
+    false
+}
+
+priv fn avi_scan(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let pos = 0u64
+    while pos+8 <= data.len() && m.offset+pos < m.avi.end {
+        let id = std.bytes.load_u32_be(data,pos)
+        let size = std.bytes.load_u32_le(data,pos+4)
+        if size.to_u64()+8 > m.avi.end-(m.offset+pos) { fail .Truncated }
+        if id == tag("LIST") {
+            if size < 4 { fail .Malformed }
+            pos += 12
+            continue
+        }
+        let lane = avi_lane(data[pos..])
+        avi_append(mut m,lane,m.offset+pos+8,size,false)?
+        pos += 8+size.to_u64()+(size&1).to_u64()
+    }
+    m.offset += pos
+    if m.offset >= m.avi.end { return avi_prepare(mut m)? }
+    if pos == 0 { fail .Truncated }
+    m.needed = std.num.min(MUX_WINDOW,m.avi.end-m.offset)
+    false
+}
+
+priv fn avi_headers(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let name = std.bytes.load_u32_be(data,0)
+    let size = std.bytes.load_u32_le(data,4).to_u64()
+    if size > m.size-m.offset-8 { fail .Truncated }
+    if name == tag("LIST") {
+        if size < 4 { fail .Malformed }
+        if data.len() < 12 { m.needed = 12; return false }
+        let kind = std.bytes.load_u32_be(data,8)
+        if kind == tag("hdrl") {
+            if size > MAX_INDEX_BYTES { fail .Limit }
+            if data.len() < 8+size { m.needed = 8+size; return false }
+            avi_hdrl(mut m,data[12..8+size])?
+        } else if kind == tag("movi") {
+            if m.avi.start != 0 || m.tracks.is_empty() { fail .Malformed }
+            m.avi.start = m.offset+12
+            m.avi.end = m.offset+8+size
+            if !m.avi.indexes.is_empty() || m.avi.count != 0 { return avi_next_index(mut m)? }
+        }
+    } else if name == tag("idx1") && m.avi.start != 0 && size > 0 {
+        if size > MAX_INDEX_BYTES { fail .Limit }
+        if data.len() < size+8 { m.needed = size+8; return false }
+        avi_legacy(mut m,data[8..8+size])?
+        return avi_prepare(mut m)?
+    }
+    m.offset += 8+size+(size&1)
+    m.needed = 8
+    if m.offset+8 > m.size || name == tag("RIFF") {
+        if m.avi.end <= m.avi.start { fail .Truncated }
+        m.avi.phase = .Scan
+        m.offset = m.avi.start
+        m.needed = std.num.min(MUX_WINDOW,m.avi.end-m.offset)
+    }
+    false
+}
+
+priv fn avi_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    match m.avi.phase {
+        .Headers => avi_headers(mut m,data)?
+        .Scan => avi_scan(mut m,data)?
+        .Indexes => {
+            let index = m.avi.indexes[m.avi.cursor]
+            let item = riff_item(data[..index.size],0)?
+            avi_indx(mut m,data[8..8+item.size],index.lane)?
+            m.avi.cursor += 1
+            avi_next_index(mut m)?
+        }
+        .Frames => avi_frames(mut m,data[..m.needed])?
+    }
+}

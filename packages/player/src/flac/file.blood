@@ -1,0 +1,130 @@
+namespace player
+
+priv const AUDIO_WINDOW: u64 = 65536
+
+priv struct FlacFile {
+    frames: bool = false
+    seek: u64 = 0
+    low: u64 = 0
+    high: u64 = 0
+    search: bool = false
+    next: u64 = 0
+}
+
+priv fn flac_find(d: Flac, data: [u8], from: u64, expected: Option<u64>) -> u64 {
+    let pos = from
+    while pos+6 <= data.len() {
+        if data[pos] == 255 && data[pos+1]&0xfe == 0xf8 {
+            match try flac_header(d,data[pos..]) {
+                .Ok(h) => {
+                    let valid = if expected is .Some(next) { h.start == next } else { h.start+h.count <= d.total }
+                    if valid { return pos }
+                }
+                .Err(_) => {}
+            }
+        }
+        pos += 1
+    }
+    data.len()
+}
+
+priv fn flac_probe(mut m: Movie) {
+    if m.flac.high-m.flac.low > AUDIO_WINDOW {
+        m.offset = m.flac.low+(m.flac.high-m.flac.low)/2
+    } else {
+        m.flac.search = false
+        m.offset = m.flac.low
+    }
+    m.needed = std.num.min(AUDIO_WINDOW,m.size-m.offset)
+}
+
+priv fn flac_metadata(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let at = if m.tracks.is_empty() { 4u64 } else { 0u64 }
+    let kind = data[at]&127
+    let size = (std.bytes.load_u32_be(data,at)&0xffffff).to_u64()
+    let end = at+4+size
+    if end > m.size-m.offset { fail .Truncated }
+    if kind == 127 || (m.tracks.is_empty() && kind != 0) { fail .Malformed }
+    if kind == 0 {
+        if size != 34 || !m.tracks.is_empty() { fail .Malformed }
+        if data.len() < end { m.needed = end; return false }
+        let info = data[at+4..end]
+        let d = flac_info(info)?
+        m.duration = d.total.to_f64()/d.rate.to_f64()
+        m.tracks.push(Track { id: 1, codec: "fLaC", kind: .Audio, config: info.to_vec(),
+            channels: d.channels, depth: d.depth.to_u64(), rate: d.rate })
+    } else if kind == 3 && m.target > 0.0 {
+        if size%18 != 0 { fail .Malformed }
+        if data.len() < end { m.needed = end; return false }
+        for i in 0u64..size/18 {
+            let pos = at+4+i*18
+            let sample = std.bytes.load_u64_be(data,pos)
+            if sample.to_f64() > m.target*m.tracks[0].rate.to_f64() { break }
+            m.flac.seek = std.bytes.load_u64_be(data,pos+8)
+        }
+    }
+    m.offset += end
+    m.needed = 4
+    if data[at]&128 != 0 {
+        if m.flac.seek >= m.size-m.offset { fail .Truncated }
+        m.flac.frames = true
+        m.offset += m.flac.seek
+        m.needed = std.num.min(AUDIO_WINDOW,m.size-m.offset)
+        m.jumped = m.flac.seek != 0
+        if !m.jumped && m.duration > 0.0 && m.target > 2.0 && m.size-m.offset > AUDIO_WINDOW*2 {
+            m.flac.search = true
+            m.flac.low = m.offset
+            m.flac.high = m.size
+            m.jumped = true
+            flac_probe(mut m)
+        }
+    }
+    false
+}
+
+priv fn flac_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if !m.flac.frames { return flac_metadata(mut m,data)? }
+    let d = flac_info(m.tracks[0].config)?
+    if m.flac.search {
+        let start = flac_find(d,data,0,.None)
+        if start < data.len() && m.offset+start < m.flac.high &&
+            flac_header(d,data[start..])?.start.to_f64() <= m.target*d.rate.to_f64() {
+            m.flac.low = m.offset+start
+        } else { m.flac.high = m.offset }
+        flac_probe(mut m)
+        return false
+    }
+    let pos = 0u64
+    let final = data.len() == m.size-m.offset
+    while pos < data.len() {
+        let h = flac_header(d,data[pos..])?
+        if (m.flac.next != 0 || !m.jumped) && h.start != m.flac.next { fail .Malformed }
+        let next = h.start+h.count
+        if d.total > 0 && next > d.total { fail .Malformed }
+        let end = flac_find(d,data,pos+h.bytes+2,.Some(next))
+        if end == data.len() && !final {
+            if data.len()-pos >= MAX_PACKET { fail .Limit }
+            m.offset += pos
+            m.needed = std.num.min(m.size-m.offset,std.num.min(MAX_PACKET,std.num.max(AUDIO_WINDOW,2*(data.len()-pos))))
+            return false
+        }
+        if end == data.len() && d.total != 0 && next < d.total { fail .Truncated }
+        if end-pos > MAX_PACKET || m.sample_count >= MAX_SAMPLES { fail .Limit }
+        m.tracks[0].samples.push(Sample {
+            offset: m.offset+pos, size: (end-pos).to_u32(), pts: h.start.to_f64()/d.rate.to_f64(),
+            duration: h.count.to_f64()/d.rate.to_f64(), key: true
+        })
+        m.sample_count += 1
+        m.flac.next = next
+        m.buffered = next.to_f64()/d.rate.to_f64()
+        pos = end
+        if m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+4.0 && m.offset+end < m.size {
+            m.offset += end
+            m.needed = std.num.min(AUDIO_WINDOW,m.size-m.offset)
+            m.more = true
+            return true
+        }
+    }
+    m.more = false
+    true
+}

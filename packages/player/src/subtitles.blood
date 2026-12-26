@@ -1,0 +1,55 @@
+namespace player
+
+priv struct TextCue {
+    text: str
+    end: f64
+}
+
+priv struct Subtitles {
+    graphics: Graphics = Graphics {}
+    cues: Vec<TextCue> = []
+}
+
+priv fn subtitle_start(t: Track, seconds: f64) -> u64 {
+    // A PGS display can be split across several blocks with the same timestamp.
+    let index = t.frame_at(seconds-10.0)
+    while index > 0 && t.samples[index-1].pts == t.samples[index].pts { index -= 1 }
+    index
+}
+
+priv fn subtitle_packet(mut s: Subtitles, track: Track, sample: Sample, data: [u8], time: f64) fails { Error } {
+    if track.codec == "S_HDMV/PGS" { pgs_packet(mut s.graphics,sample,data)?; return }
+    if track.codec == "S_VOBSUB" { s.graphics = dvd_packet(track.config,sample,data)?; return }
+    let end = sample.pts+sample.duration
+    if end <= time { return }
+    let text = subtitle_text(track.codec,data)?
+    if text.is_empty() { return }
+    if s.cues.len() >= 32 || text.len() > 16384 { fail .Limit }
+    s.cues.push(TextCue { text: move text, end })
+}
+
+priv fn show_subtitles(mut s: Subtitles, mut out: Chunk) {
+    paint_subtitles(mut out.frame,s.graphics,out.start)
+    let now = out.start
+    s.cues.retain(|cue| cue.end > now)
+    for cue in s.cues {
+        if !out.caption.is_empty() { out.caption.push("\n") }
+        out.caption.push(cue.text)
+    }
+}
+
+pub fn Track.subtitle_window(t: Track, start: f64, end: f64) -> Track fails { Error } {
+    let bitmap = bitmap_codec(t.codec)
+    if t.kind != .Subtitle || (!text_codec(t.codec) && !bitmap) { fail .Unsupported }
+    let selection = Track { kind: .Subtitle, id: t.id, codec: t.codec.clone(), config: t.config.clone() }
+    let size = 0u64
+    for i in subtitle_start(t,start)..t.samples.len() {
+        let cue = t.samples[i]
+        if cue.pts >= end { break }
+        if !bitmap && cue.pts+cue.duration <= start { continue }
+        size += cue.size.to_u64()
+        if size > (if bitmap { MAX_PACKET } else { 1048576u64 }) || selection.samples.len() >= 4096 { fail .Limit }
+        selection.samples.push(cue)
+    }
+    selection
+}

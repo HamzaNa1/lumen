@@ -1,0 +1,221 @@
+namespace player
+
+priv struct Entropy {
+    b: Bits
+    cabac: bool
+    field: bool = false
+    state: [u8;1024] = [0;1024]
+    color: AvcColor = AvcColor {}
+    range: i64 = 510
+    offset: i64 = 0
+}
+
+priv fn entropy(b: Bits, sh: Slice, cabac: bool, color: AvcColor) -> Entropy fails { Error } {
+    let c = Entropy { b, cabac, color }
+    if cabac {
+        while c.b.pos&7 != 0 { if !flag(mut c.b)? { fail .Video } }
+        c.offset = bits(mut c.b,9)?
+        if c.offset >= 510 { fail .Video }
+        let init = sh.init.to_u64()
+        for i in 0u64..460 {
+            let pair = CABAC_INIT[init][i]
+            let pre = std.num.clamp(((pair[0].to_i64()*std.num.max(0i64,sh.qp))>>4) + pair[1].to_i64(),1,126)
+            c.state[i] = (if pre < 64 { (63-pre)*2 } else { (pre-64)*2+1 }).to_u8()
+        }
+        if color.sampling == 3 {
+            // The additional Cb and Cr contexts start with the luma probabilities (tables 9-25 to 9-33).
+            let runs: [[u64;4];11] = [
+                [460,472,85,12],[484,528,105,44],[572,616,166,44],
+                [660,718,402,15],[675,733,436,15],[690,748,417,9],[699,757,451,9],[708,766,426,10],
+                [776,820,277,44],[864,908,338,44],[952,982,227,30]
+            ]
+            for r in runs {
+                for j in 0u64..r[3] {
+                    let v = c.state[r[2]+j]
+                    c.state[r[0]+j] = v
+                    c.state[r[1]+j] = v
+                }
+            }
+            for i in 0u64..12 { c.state[1012+i] = c.state[93+i%4] }
+        }
+    }
+    c
+}
+
+@inline
+priv fn renorm(mut c: Entropy) fails { Error } {
+    while c.range < 256 {
+        c.range <<= 1
+        c.offset = (c.offset<<1) | bit(mut c.b)?
+    }
+}
+
+@inline
+priv fn bin(mut c: Entropy, ctx: u64) -> i64 fails { Error } {
+    let state = c.state[ctx]
+    let prob = state>>1
+    let mps = state&1
+    let lps = RANGE_LPS[prob.to_u64()*4 + ((c.range>>6)&3).to_u64()].to_i64()
+    c.range -= lps
+    if c.offset < c.range {
+        if prob < 62 { c.state[ctx] += 2 }
+        renorm(mut c)?
+        return mps.to_i64()
+    }
+    c.offset -= c.range
+    c.range = lps
+    c.state[ctx] = (NEXT_LPS[prob]<<1) | (if prob == 0 { 1-mps } else { mps })
+    renorm(mut c)?
+    (1-mps).to_i64()
+}
+
+priv fn terminate(mut c: Entropy) -> bool fails { Error } {
+    c.range -= 2
+    if c.offset >= c.range { return true }
+    renorm(mut c)?
+    false
+}
+
+@inline
+priv fn bypass(mut c: Entropy) -> i64 fails { Error } {
+    c.offset = (c.offset<<1) | bit(mut c.b)?
+    if c.offset < c.range { return 0 }
+    c.offset -= c.range
+    1
+}
+
+priv fn extension(mut c: Entropy, order: i64) -> i64 fails { Error } {
+    let n = order
+    let v = 0i64
+    while bypass(mut c)? == 1 {
+        v += 1i64<<n
+        n += 1
+        if n > 20 { fail .Video }
+    }
+    while n > 0 {
+        n -= 1
+        v += bypass(mut c)? << n
+    }
+    v
+}
+
+priv fn intra_type(mut c: Entropy, ctx: u64, inc: u64) -> i64 fails { Error } {
+    if bin(mut c,ctx+inc)? == 0 { return 0 }
+    if terminate(mut c)? { return 25 }
+    let base = ctx + if ctx == 3 { 3u64 } else { 1u64 }
+    let step = if ctx == 3 { 1u64 } else { 0u64 }
+    let code = 1 + 12*bin(mut c,base)?
+    if bin(mut c,base+1)? == 1 { code += 4 + 4*bin(mut c,base+1+step)? }
+    code + 2*bin(mut c,base+2+step)? + bin(mut c,base+2+step*2)?
+}
+
+priv fn mb_type(mut c: Entropy, kind: i64, inc: u64) -> i64 fails { Error } {
+    if !c.cabac { return ue(mut c.b)? }
+    if kind == 2 { return intra_type(mut c,3,inc)? }
+    if kind == 0 {
+        if bin(mut c,14)? == 1 { return 5 + intra_type(mut c,17,0)? }
+        if bin(mut c,15)? == 0 { return 3*bin(mut c,16)? }
+        return 2-bin(mut c,17)?
+    }
+    if bin(mut c,27+inc)? == 0 { return 0 }
+    if bin(mut c,30)? == 0 { return 1+bin(mut c,32)? }
+    let prefix = bin(mut c,31)?
+    for _ in 0..3 { prefix = prefix*2 + bin(mut c,32)? }
+    if prefix < 8 { return prefix+3 }
+    if prefix == 13 { return 23 + intra_type(mut c,32,0)? }
+    if prefix == 14 { return 11 }
+    if prefix == 15 { return 22 }
+    2*prefix-4 + bin(mut c,32)?
+}
+
+priv fn sub_type(mut c: Entropy, kind: i64) -> i64 fails { Error } {
+    if !c.cabac { return ue(mut c.b)? }
+    if kind == 0 {
+        if bin(mut c,21)? == 1 { return 0 }
+        if bin(mut c,22)? == 0 { return 1 }
+        return 3-bin(mut c,23)?
+    }
+    if bin(mut c,36)? == 0 { return 0 }
+    if bin(mut c,37)? == 0 { return 1+bin(mut c,39)? }
+    let base = 3i64
+    if bin(mut c,38)? == 1 {
+        if bin(mut c,39)? == 1 { return 11+bin(mut c,39)? }
+        base = 7
+    }
+    base + 2*bin(mut c,39)? + bin(mut c,39)?
+}
+
+priv fn qp_delta(mut c: Entropy, previous: bool) -> i64 fails { Error } {
+    if !c.cabac { return se(mut c.b)? }
+    if bin(mut c,if previous { 61 } else { 60 })? == 0 { return 0 }
+    let value = 1i64
+    while bin(mut c,if value == 1 { 62 } else { 63 })? == 1 {
+        value += 1
+        if value > 88 { fail .Video }
+    }
+    if value&1 == 1 { (value+1)>>1 } else { -(value>>1) }
+}
+
+priv fn ref_index(mut c: Entropy, count: i64, inc: u64) -> i64 fails { Error } {
+    if count == 1 { return 0 }
+    let v = 0i64
+    if !c.cabac { v = if count == 2 { 1-bit(mut c.b)? } else { ue(mut c.b)? } }
+    else {
+        let ctx = 54 + inc
+        while bin(mut c,ctx)? == 1 {
+            v += 1
+            if v >= count { fail .Video }
+            ctx = if v == 1 { 58 } else { 59 }
+        }
+    }
+    if v >= count { fail .Video }
+    v
+}
+
+priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
+    if !c.cabac { return se(mut c.b)? }
+    let offset = if sum < 3 { 0u64 } else if sum <= 32 { 1u64 } else { 2u64 }
+    if bin(mut c,base+offset)? == 0 { return 0 }
+    let n = 1i64
+    while n < 9 && bin(mut c,base+std.num.min(n.to_u64()+2,6))? == 1 { n += 1 }
+    if n == 9 { n += extension(mut c,3)? }
+    if bypass(mut c)? == 0 { n } else { -n }
+}
+
+priv fn coeff_cabac(mut c: Entropy, cat: u64, inc: u64, mut coeff: [i64]) -> u8 fails { Error } {
+    let flag_base: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
+    if (cat != 5 || c.color.sampling == 3) && bin(mut c,flag_base[cat]+inc)? == 0 { return 0 }
+    let sig: [u64;14] = if c.field { [277,292,306,321,324,436,776,791,805,675,820,835,849,733] }
+        else { [105,120,134,149,152,402,484,499,513,660,528,543,557,718] }
+    let last: [u64;14] = if c.field { [338,353,367,382,385,451,864,879,893,699,908,923,937,757] }
+        else { [166,181,195,210,213,417,572,587,601,690,616,631,645,748] }
+    let level: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
+    let big = coeff.len() == 64
+    let ids = [0u8;64]
+    let n = 0u64
+    for i in 0u64..coeff.len() {
+        let final = i+1 == coeff.len()
+        let index = if coeff.len() == 8 { std.num.min(i/2,2u64) } else { i }
+        if final || bin(mut c,sig[cat]+if !big { index } else if c.field { SIG8_FIELD[i].to_u64() } else { SIG8[i].to_u64() })? == 1 {
+            ids[n] = i.to_u8()
+            n += 1
+            if final || bin(mut c,last[cat]+if big { LAST8[i].to_u64() } else { index })? == 1 { break }
+        }
+    }
+    let ones = 0u64
+    let greater = 0u64
+    for j in 0u64..n {
+        let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,1+ones) }
+        let magnitude = 1i64
+        if bin(mut c,level[cat]+ctx)? == 0 { ones += 1 }
+        else {
+            let next = level[cat]+5+std.num.min(greater,if cat == 3 { 3u64 } else { 4u64 })
+            magnitude = 2
+            while magnitude < 15 && bin(mut c,next)? == 1 { magnitude += 1 }
+            if magnitude == 15 { magnitude += extension(mut c,0)? }
+            greater += 1
+        }
+        coeff[ids[n-1-j]] = if bypass(mut c)? != 0 { -magnitude } else { magnitude }
+    }
+    n.to_u8()
+}

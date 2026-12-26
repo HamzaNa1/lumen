@@ -1,0 +1,169 @@
+namespace player
+
+priv fn h_sao_params(mut c: Entropy, f: HFrame, s: HSequence, sh: HSlice, x: i64, y: i64) -> [HSao;3] fails { Error } {
+    if h_here(f,s,x-1,y) && bin(mut c,HC_SAO_MERGE)? != 0 { return f.blocks[h_ctb(s,x-1,y)].sao }
+    if h_here(f,s,x,y-1) && bin(mut c,HC_SAO_MERGE)? != 0 { return f.blocks[h_ctb(s,x,y-1)].sao }
+    let params = [HSao {};3]
+    for plane in 0u64..3 {
+        if !sh.sao[yes(plane != 0)] { continue }
+        let sao = HSao {}
+        if plane == 2 { sao.kind = params[1].kind }
+        else if bin(mut c,HC_SAO_TYPE)? != 0 { sao.kind = 1+bypass(mut c)? }
+        if sao.kind == 0 { continue }
+        for i in 1u64..5 { sao.offset[i] = h_unary(mut c,(1i64<<(s.depth-5))-1)? }
+        if sao.kind == 1 {
+            for i in 1u64..5 {
+                if sao.offset[i] != 0 && bypass(mut c)? != 0 { sao.offset[i] = -sao.offset[i] }
+            }
+            sao.band = h_bypass(mut c,5)?
+        } else {
+            sao.offset[3] = -sao.offset[3]
+            sao.offset[4] = -sao.offset[4]
+            sao.edge = if plane == 2 { params[1].edge } else { h_bypass(mut c,2)? }
+        }
+        params[plane] = sao
+    }
+    params
+}
+
+priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fails { Error } {
+    let s = decoder.config.s
+    let p = decoder.config.p
+    let c = h_entropy(bytes,sh)?
+    let init = c.state
+    let sync = init
+    let sync_at = -1i64
+    let active = false
+    let entry = 0u64
+    f.qp = sh.qp
+    f.prev_qp = sh.qp
+    f.slice = sh.first
+    for ty in 0u64..p.rows.len()-1 {
+        for tx in 0u64..p.cols.len()-1 {
+            f.tile = (ty*(p.cols.len()-1)+tx).to_i64()
+            let left = p.cols[tx]
+            let top = p.rows[ty]
+            let right = p.cols[tx+1]
+            let bottom = p.rows[ty+1]
+            sync_at = -1
+            for row in top..bottom {
+                for col in left..right {
+                    let addr = row*s.cols+col
+                    if !active && addr != sh.first { continue }
+                    if active && col == left && (p.wpp || row == top) {
+                        if !terminate(mut c)? { fail .Video }
+                        entry += 1
+                        if entry >= sh.entries.len() { fail .Truncated }
+                        c.b.pos = sh.entries[entry]
+                        c.range = 510
+                        c.offset = bits(mut c.b,9)?
+                        if c.offset >= 510 { fail .Video }
+                        c.state = if p.wpp && sync_at == row-1 { sync } else { init }
+                        f.prev_qp = sh.qp
+                        f.qp = sh.qp
+                    }
+                    active = true
+                    if f.blocks[addr.to_u64()].tile >= 0 { fail .Video }
+                    let x = col<<s.ctb
+                    let y = row<<s.ctb
+                    let block = HCtb {
+                        tile: f.tile, slice: f.slice, deblock: sh.deblock, beta: sh.beta,
+                        tc: sh.tc, across: sh.across, chroma: sh.chroma
+                    }
+                    if sh.sao[0] || sh.sao[1] { block.sao = h_sao_params(mut c,f,s,sh,x,y)? }
+                    f.blocks[addr.to_u64()] = block
+                    h_tree(mut c,mut f,decoder,sh,x,y,s.ctb)?
+                    f.count += 1
+                    if p.wpp && col == left+1 { sync = c.state; sync_at = row }
+                    if terminate(mut c)? {
+                        if entry+1 != sh.entries.len() { fail .Video }
+                        return
+                    }
+                }
+            }
+        }
+    }
+    fail .Truncated
+}
+
+priv fn h_references(mut decoder: Hevc, mut sh: HSlice, first: bool) fails { Error } {
+    if first {
+        let keep: Vec<i64> = []
+        for r in sh.refs { keep.push(sh.poc+r.delta) }
+        decoder.dpb.retain(|pic| keep.contains(pic.poc))
+    }
+    for l in 0u64..2 {
+        for i in 0u64..sh.list[l].len() {
+            let at = 0u64
+            while at < decoder.dpb.len() && decoder.dpb[at].poc != sh.list[l][i] { at += 1 }
+            if at == decoder.dpb.len() { fail .Video }
+            sh.dpb[l][i] = at
+        }
+    }
+}
+
+priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture fails { Error } {
+    let pos = 0u64
+    let f = HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] }
+    let len = decoder.config.length
+    let slices = 0u64
+    let prev = decoder.prev
+    while pos < data.len() {
+        let n = nal_length(data,pos,len)?
+        pos += len
+        if n < 2 { fail .Truncated }
+        let nal = data[pos..pos+n]
+        pos += n
+        if nal[0]&129 != 0 || nal[1]>>3 != 0 { fail .Unsupported }
+        let kind = (nal[0]>>1)&63
+        if kind == 33 || kind == 34 {
+            if slices != 0 { fail .Video }
+            let bytes = rbsp(nal[1..])?
+            if kind == 33 {
+                let s = h_sequence(bytes)?
+                if s.width != decoder.config.s.width || s.height != decoder.config.s.height || s.depth != decoder.config.s.depth {
+                    decoder.dpb.clear()
+                    decoder.config.p = HParams {}
+                }
+                decoder.config.s = move s
+            } else { decoder.config.p = h_params(bytes,decoder.config.s)? }
+            continue
+        }
+        if kind > 31 { continue }
+        let bytes = rbsp(nal[1..])?
+        let sh = h_slice(decoder.config.s,decoder.config.p,nal,bytes,prev)?
+        if (sh.first == 0) != (slices == 0) || slices >= 4096 { fail .Video }
+        if slices == 0 && kind >= 16 { decoder.skip_leading = decoder.dpb.is_empty() }
+        h_references(mut decoder,mut sh,slices == 0)?
+        let s = decoder.config.s
+        if slices == 0 {
+            let area = (s.width*s.height).to_u64()
+            f.pic.yuv = Vec.filled(area*3/2,0i16)
+            f.pic.poc = sh.poc
+            f.pic.reference = kind >= 16 || kind&1 != 0
+            f.cells = Vec.filled(area/16,HCell {})
+            f.vectors.reserve(area/256+1)
+            f.blocks = Vec.filled((s.cols*s.rows).to_u64(),HCtb {})
+            if sh.temporal_id == 0 && (kind < 6 || kind > 9) && f.pic.reference { decoder.prev = sh.poc }
+        } else if sh.poc != f.pic.poc { fail .Video }
+        slices += 1
+        h_decode_slice(mut f,decoder,sh,bytes)?
+    }
+    let s = decoder.config.s
+    if slices == 0 || f.count != s.cols*s.rows { fail .Truncated }
+    h_deblock(mut f,s,decoder.config.p)
+    h_sao(mut f,s,decoder.config.p)
+    if f.pic.reference {
+        f.pic.mv.reserve((((s.width+15)/16)*((s.height+15)/16)).to_u64())
+        for j in 0i64..(s.height+15)/16 {
+            for i in 0i64..(s.width+15)/16 { f.pic.mv.push(f.vectors[f.cells[h_cell(s,i*16,j*16)].motion]) }
+        }
+    }
+    move f.pic
+}
+
+priv fn h_store(mut decoder: Hevc, move pic: HPicture) fails { Error } {
+    if !pic.reference { return }
+    if decoder.dpb.len() >= decoder.config.s.buffers.to_u64() { fail .Limit }
+    decoder.dpb.push(move pic)
+}

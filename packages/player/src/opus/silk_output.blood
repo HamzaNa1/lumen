@@ -1,0 +1,93 @@
+namespace player
+
+@derive(Copy)
+priv struct SilkUpsampler {
+    allpass: [i64;6] = [0;6]
+    delay: [i64;7] = [0;7]
+    history: [i64;8] = [0;8]
+}
+
+priv fn silk_upsample(mut h: SilkUpsampler, samples: [i64], rate: u64, mut pcm: [f32], stride: u64) {
+    let delay = match rate { 8 => 0u64, 12 => 4u64, _ => 7u64 }
+    let source = Vec.filled(8+samples.len()*2,0i64)
+    for i in 0u64..8 { source[i] = h.history[i] }
+    let coeff = [1746i64,14986,39083,6854,25769,55542]
+    for i in 0u64..samples.len() {
+        let v = if i < delay { h.delay[i] } else { samples[i-delay] }
+        for half in 0u64..2 {
+            let value = v<<10
+            for k in half*3..half*3+3 {
+                let x = ((value-h.allpass[k])*coeff[k])>>16
+                let next = h.allpass[k]+x
+                h.allpass[k] = value+x
+                value = next
+            }
+            source[8+2*i+half] = silk_clip((value+512)>>10)
+        }
+    }
+    for i in 0u64..delay { h.delay[i] = samples[samples.len()-delay+i] }
+    for i in 0u64..8 { h.history[i] = source[2*samples.len()+i] }
+    let step = (rate*131072+47)/48
+    for i in 0u64..samples.len()*48/rate {
+        let pos = i*step
+        let j = pos>>16
+        let phase = ((pos&65535)*12)>>16
+        let sum = 16384i64
+        for k in 0u64..4 {
+            sum += source[j+k]*S_FRACTIONAL[phase*4+k]
+            sum += source[j+7-k]*S_FRACTIONAL[(11-phase)*4+k]
+        }
+        pcm[i*stride] = silk_clip(sum>>15).to_f32()/32768.0f32
+    }
+}
+
+priv fn silk_render(mut s: Silk, frame: SilkUnit, channels: u64, mut samples: [f32]) {
+    let mid = silk_synthesis(mut s.voice[0],frame.mid)
+    let side = if frame.side is .Some(data) {
+        silk_synthesis(mut s.voice[1],data)
+    } else {
+        s.voice[1] = SilkVoice {}
+        Vec.filled(mid.len(),0i64)
+    }
+    let left = Vec.filled(mid.len(),0i64)
+    let right = Vec.filled(mid.len(),0i64)
+    let count = 8*s.rate
+    let scale = 65536/count.to_i64()
+    let weights = s.weights
+    let diff = [0i64;2]
+    for i in 0u64..2 { diff[i] = ((frame.weights[i]-weights[i])*scale+32768)>>16 }
+    for i in 0u64..mid.len() {
+        if i < count { weights[0] += diff[0]; weights[1] += diff[1] }
+        else { weights = frame.weights }
+        let v = s.mid[1]
+        let delta = 0i64
+        if s.stereo && channels == 2 {
+            let smooth = s.mid[0]+2*v+mid[i]
+            let predicted = (s.side<<8)+((smooth*weights[0])>>7)+((v*weights[1])>>5)
+            delta = (predicted+128)>>8
+        }
+        left[i] = silk_clip(v+delta)
+        right[i] = silk_clip(v-delta)
+        s.mid[0] = v
+        s.mid[1] = mid[i]
+        s.side = side[i]
+    }
+    s.weights = frame.weights
+    silk_upsample(mut s.up[0],left,s.rate,mut samples,channels)
+    if channels == 2 {
+        if s.stereo || s.stereo_tail { silk_upsample(mut s.up[1],right,s.rate,mut samples[1..],2) }
+        else {
+            s.up[1] = s.up[0]
+            for i in 0u64..samples.len()/2 { samples[2*i+1] = samples[2*i] }
+        }
+    }
+}
+
+priv fn silk_decode(mut s: Silk, mut r: OpusRange, toc: u8, channels: u64) -> Audio fails { Error } {
+    let frames = silk_packet(mut s,mut r,toc)
+    if r.bad { fail .Audio }
+    let n = 240*frames[0].mid.parts*channels
+    let out = Audio { rate: 48000, channels, samples: Vec.filled(n*frames.len(),0.0f32) }
+    for i in 0u64..frames.len() { silk_render(mut s,frames[i],channels,mut out.samples[i*n..(i+1)*n]) }
+    out
+}

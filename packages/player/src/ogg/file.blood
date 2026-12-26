@@ -1,0 +1,94 @@
+namespace player
+
+priv fn ogg_sync(data: [u8], state: Ogg, last: bool) -> (u64,OggPage) fails { Error } {
+    let pos = 0u64
+    let tried = 0u64
+    while pos+27 <= data.len() {
+        pos = std.bytes.find(data,pos,data.len(),b"OggS")
+        if pos > data.len()-27 { break }
+        if std.bytes.load_u32_le(data,pos+14) == state.serial && (!last || data[pos+5]&4 != 0) {
+            tried += 1
+            if tried > 32 { fail .Limit }
+            if (try ogg_page(data[pos..],state.crc)) is .Ok(page) { return (pos,page) }
+        }
+        pos += 4
+    }
+    fail .Truncated
+}
+
+priv fn ogg_probe(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let rate = m.tracks[0].rate.to_f64()
+    if m.ogg.phase == .Last {
+        let (_,page) = ogg_sync(data,m.ogg,true)?
+        if page.granule == std.u64.MAX || page.granule <= m.ogg.skip { fail .Malformed }
+        m.duration = (page.granule-m.ogg.skip).to_f64()/rate
+        m.ogg.high = m.size
+    } else {
+        let high = m.offset
+        if (try ogg_sync(data,m.ogg,false)) is .Ok((pos,page)) {
+            let at = m.offset+pos+page.size
+            if page.granule != std.u64.MAX && at < m.ogg.high &&
+                page.granule.to_f64() < (m.target-2.0)*rate && data[pos+page.header-1] != 255 {
+                m.ogg.low = at
+                m.ogg.number = page.number+1
+                m.ogg.anchor = true
+                m.jumped = true
+                high = m.ogg.high
+            }
+        }
+        m.ogg.high = high
+    }
+    if m.target > 2.0 && m.ogg.high-m.ogg.low > OGG_LIMIT {
+        m.ogg.phase = .Search
+        m.offset = m.ogg.low+(m.ogg.high-m.ogg.low)/2
+        m.needed = std.num.min(2*OGG_LIMIT,m.size-m.offset)
+    } else {
+        m.ogg.phase = .Pages
+        m.offset = m.ogg.low
+        m.needed = std.num.min(AUDIO_WINDOW,m.size-m.offset)
+    }
+    false
+}
+
+priv fn ogg_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if m.ogg.crc.is_empty() { m.ogg.crc = ogg_polynomial() }
+    if m.ogg.phase != .Pages { return ogg_probe(mut m,data)? }
+    let final = data.len() == m.size-m.offset
+    let from = 0u64
+    while from < data.len() {
+        let page = ogg_page(data[from..],m.ogg.crc) catch {
+            Error.Truncated => {
+                if final || data.len()-from >= OGG_LIMIT { fail .Truncated }
+                m.needed = std.num.min(AUDIO_WINDOW,m.size-m.offset)
+                return false
+            }
+            e => fail e
+        }
+        ogg_packets(mut m,page,data[from..from+page.size])?
+        m.offset += page.size
+        from += page.size
+        if page.flags&4 != 0 {
+            if !m.ogg.carry.is_empty() || m.sample_count == 0 { fail .Truncated }
+            if m.offset != m.size { fail .Unsupported }
+            m.more = false
+            return true
+        }
+        if m.target >= 0.0 && !m.tracks.is_empty() && m.ogg.headers == 0 && m.ogg.carry.is_empty() {
+            if m.duration == 0.0 && m.sample_count == 0 && m.size-m.offset > AUDIO_WINDOW {
+                m.ogg.phase = .Last
+                m.ogg.low = m.offset
+                m.offset = m.size-OGG_LIMIT
+                m.needed = OGG_LIMIT
+                return false
+            }
+            if m.duration > 0.0 && m.buffered > m.target+4.0 && m.offset < m.size {
+                m.more = true
+                m.needed = std.num.min(AUDIO_WINDOW,m.size-m.offset)
+                return true
+            }
+        }
+    }
+    if final { fail .Truncated }
+    m.needed = std.num.min(AUDIO_WINDOW,m.size-m.offset)
+    false
+}

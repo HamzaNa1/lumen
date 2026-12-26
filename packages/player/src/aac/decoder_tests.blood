@@ -1,0 +1,44 @@
+namespace player
+
+test "AAC-LC decodes silence and the moving clip's stereo tone" {
+    provide { std.sys.Host } {
+        for name in ["playback","motion"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name.mp4")?
+            let movie = index(data)?
+            let t = movie.tracks[1]
+            let dec = Aac.new(t.config)?
+            // MPV's signed PCM at sample 57 of each AAC block.
+            let expected: [i64;47] = [
+                0,0,-19974,4156,13851,-24954,24042,-11386,-6843,21638,-25981,17714,
+                -825,-16463,25755,-22522,8370,9903,-23307,25385,-15161,-2491,18895,
+                -26123,20729,-5144,-12840,24599,-24426,12364,5749,-20975,26054,
+                -18522,1920,15620,-25525,23052,-9411,-8873,22793,-25617,16069,
+                1358,-18110,26027,-21330
+            ]
+            let power = 0.0
+            let count = 0u64
+            for sample in t.samples {
+                let audio = dec.decode(data[sample.offset..sample.offset+sample.size.to_u64()])?
+                assert audio.frames() == 1024
+                if name == "motion" {
+                    for side in 0u64..2 {
+                        let actual = (audio.samples[114+side].to_f64()*32768.0).round().to_i64()
+                        assert (actual-expected[count/2048]).abs() <= 1
+                    }
+                }
+                for v in audio.samples {
+                    power += v.to_f64()*v.to_f64()
+                    count += 1
+                }
+                if count > 96000 { break }
+            }
+            if name == "playback" { assert power < 0.00001 }
+            else {
+                assert dec.rate == 48000 && dec.channels == 2
+                assert count == 96256
+                assert power/count.to_f64() > 0.2 && power/count.to_f64() < 0.4
+            }
+            assert (try dec.decode([])) is .Err(.Truncated)
+        }
+    }
+}

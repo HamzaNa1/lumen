@@ -1,0 +1,54 @@
+namespace player
+
+priv fn subtitle_pixel(frame: Frame, x: u64, y: u64) -> u32 {
+    std.bytes.load_u32_le(frame.pixels,(y*frame.width+x)*4)&0xffffff
+}
+
+test "seeks reconstruct split PGS objects, palette updates, crops, DVD fields and overlapping text" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/overlays.mkv")?
+        let movie = index(data)?
+        let pgs = movie.tracks[1].subtitle_window(1.2,2.0)?
+        assert pgs.samples[0].pts == 0.25
+        let dvd = movie.tracks[2].subtitle_window(0.75,2.0)?
+        assert dvd.config == movie.tracks[2].config
+        let p = Playback.open(move movie,Selection { seconds: 1.25, subtitle: 1 })?
+        let transparent = present(mut p,data)?.frame
+        assert subtitle_pixel(transparent,120,138) == 0x808080
+        assert subtitle_pixel(transparent,205,138) == 0x01ff00
+        assert subtitle_pixel(transparent,105,133) == 0
+        p.seek(Selection { seconds: 0.75, subtitle: 1 })?
+        assert subtitle_pixel(present(mut p,data)?.frame,120,138) == 0xffffff
+        p.seek(Selection { seconds: 1.6, subtitle: 1 })?
+        let crop = present(mut p,data)?.frame
+        assert subtitle_pixel(crop,120,138) == 0x808080 && subtitle_pixel(crop,205,138) == 0
+        for id in [1u64,2] {
+            p.seek(Selection { seconds: 2.5, subtitle: id })?
+            assert subtitle_pixel(present(mut p,data)?.frame,120,138) == 0
+        }
+        p.seek(Selection { seconds: 0.75, subtitle: 2 })?
+        let fields = present(mut p,data)?.frame
+        assert subtitle_pixel(fields,120,138) == 0xffffff
+        assert subtitle_pixel(fields,205,139) == 0x88
+        p.seek(Selection { seconds: 1.25, subtitle: 3 })?
+        let lines = present(mut p,data)?
+        assert lines.caption == "First\nSecond" && subtitle_pixel(lines.frame,120,138) == 0
+        p.seek(Selection { seconds: 1.75, subtitle: 3 })?
+        assert present(mut p,data)?.caption == "Second"
+        p.seek(Selection { seconds: 1.25 })?
+        assert present(mut p,data)?.caption.is_empty()
+        assert (try pgs_pixels(b"\0\x41\x01\0\0",256,1)) is .Err(.Malformed)
+        let sample = dvd.samples[0]
+        assert (try dvd_packet(dvd.config,sample,data[sample.offset..sample.offset+12])) is .Err(.Malformed)
+    }
+}
+
+test "caption decoding handles UTF-16, simultaneous web cues and ASS drawing commands" {
+    assert subtitle_text("tx3g",b"\0\x08\xfe\xff\0A\xd8\x3d\xde\x00")? == "A😀"
+    assert subtitle_text("tx3g",b"\0\x04\xff\xfe\x2d\x4e")? == "中"
+    assert (try subtitle_text("tx3g",b"\0\x04\xfe\xff\xd8\x00")) is .Err(.Truncated)
+    let pair = b"\0\0\0\x11vttc\0\0\0\x09paylA\0\0\0\x11vttc\0\0\0\x09paylB"
+    assert subtitle_text("wvtt",pair)? == "A\nB"
+    assert subtitle_text("D_WEBVTT/SUBTITLES",b"1\nline:90%\n<i>A &amp; B</i>")? == "A & B"
+    assert subtitle_text("S_TEXT/ASS",b"1,0,Default,,0,0,0,,{\\p1}m 1 1 l 2 2{\\p0}Hi\\Nthere")? == "Hi\nthere"
+}

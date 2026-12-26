@@ -141,7 +141,8 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"episodes\":${j_arr(drawer_episodes)}",
         "\"nextEpisode\":${if p.next_episode_json.trim().starts_with("{") { p.next_episode_json } else { "null" }}",
         "\"prevEpisode\":${if p.prev_episode_json.trim().starts_with("{") { p.prev_episode_json } else { "null" }}",
-        "\"info\":${if p.info_json.trim().starts_with("{") { p.info_json } else { "{}" }}"
+        // The web host keys the open settings panel on info. Only track availability changes its controls.
+        "\"info\":{\"audioSwitchable\":${p.audio_switchable}}"
     ])
 
     let watch_json = j_obj([

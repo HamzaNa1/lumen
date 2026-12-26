@@ -1,0 +1,105 @@
+namespace player
+
+priv struct OpusStream {
+    celt: Celt = Celt {}
+    silk: Silk = Silk {}
+    mode: OpusMode = .None
+}
+
+priv struct Opus {
+    head: OpusHead
+    streams: Vec<OpusStream> = []
+    curve: [f32;8] = [0.0;8]
+}
+
+priv fn opus_new(config: [u8]) -> Opus fails { Error } {
+    let head = opus_head(config)?
+    let streams: Vec<OpusStream> = []
+    for _ in 0u64..head.streams { streams.push(OpusStream {}) }
+    Opus { head, streams }
+}
+
+priv fn opus_decode(mut d: Opus, data: [u8]) -> Audio fails { Error } {
+    let total = opus_samples(data)?
+    let channels = d.head.channels
+    let out = Audio { rate: 48000, channels, samples: Vec.filled(total*channels,0.0f32) }
+    let pos = 0u64
+    let base = 0u64
+    for i in 0u64..d.head.streams {
+        let p = opus_packet(data[pos..],i+1 < d.head.streams)?
+        if p.count*p.samples != total { fail .Malformed }
+        let count = if i < d.head.coupled { 2u64 } else { 1u64 }
+        let at = pos+p.start
+        for j in 0u64..p.count {
+            let frame = data[at..at+p.lengths[j]]
+            at += p.lengths[j]
+            let audio = opus_frame(mut d.streams[i],p.toc,frame,p.samples,count)?
+            if audio.frames() != p.samples { fail .Audio }
+            for ch in 0u64..channels {
+                let id = d.head.map[ch].to_u64()
+                if id < base || id >= base+count { continue }
+                for k in 0u64..p.samples {
+                    let v = audio.samples[k*count+id-base].to_f64()*d.head.gain
+                    out.samples[(j*p.samples+k)*channels+ch] = v.to_f32()
+                }
+            }
+        }
+        base += count
+        pos += p.size
+    }
+    for ch in 0u64..channels { opus_limit(mut out.samples[ch..],channels,mut d.curve[ch]) }
+    out
+}
+
+// Keep overloaded half-waves smooth when converting Opus's floating point output to device PCM.
+priv fn opus_limit(mut samples: [f32], stride: u64, mut curve: f32) {
+    let first = std.num.clamp(samples[0],-2.0f32,2.0f32)
+    let i = 0u64
+    let carry = curve
+    while i < samples.len() {
+        let x = std.num.clamp(samples[i],-2.0f32,2.0f32)
+        if x*carry >= 0.0f32 { carry = 0.0f32 }
+        samples[i] = x+carry*x*x
+        i += stride
+    }
+    i = 0
+    while i < samples.len() {
+        let sign = samples[i]
+        if sign.abs() <= 1.0f32 { i += stride; curve = 0.0f32; continue }
+        let begin = i
+        while begin > 0 && samples[begin-stride]*sign >= 0.0f32 { begin -= stride }
+        let peak = i
+        while i < samples.len() && samples[i]*sign >= 0.0f32 {
+            if samples[i].abs() > samples[peak].abs() { peak = i }
+            i += stride
+        }
+        let magnitude = samples[peak].abs()
+        let amount = (magnitude-1.0f32)/(magnitude*magnitude)
+        curve = if sign < 0.0f32 { amount } else { -amount }
+        let j = begin
+        while j < i {
+            let x = samples[j]
+            samples[j] = x+curve*x*x
+            j += stride
+        }
+        if begin == 0 && peak != 0 && i < samples.len() && samples[0]*sign > 0.0f32 {
+            let delta = first-samples[0]
+            for k in 0u64..peak/stride {
+                let gain = 1.0f32-((k+1)*stride).to_f32()/peak.to_f32()
+                samples[k*stride] = std.num.clamp(samples[k*stride]+gain*delta,-1.0f32,1.0f32)
+            }
+        }
+    }
+}
+
+priv fn opus_specific(data: [u8]) -> Vec<u8> fails { Error } {
+    if data.len() < 11 || data[0] != 0 { fail .Malformed }
+    let header = Vec.filled(data.len()+8,0u8)
+    header.copy_from_slice(0,b"OpusHead",0,8)
+    header.copy_from_slice(8,data,0,data.len())
+    header[8] = 1
+    header.put_u16_le(10,std.bytes.load_u16_be(data,2))
+    header.put_u32_le(12,std.bytes.load_u32_be(data,4))
+    header.put_u16_le(16,std.bytes.load_u16_be(data,8))
+    header
+}

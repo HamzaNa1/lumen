@@ -1,0 +1,140 @@
+namespace player
+
+test "AVC sequence, picture and slice headers, including crop and lossless bypass" {
+    provide { std.sys.Host } {
+        for name in ["playback","sdr-colors","playback-sync"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name.mp4")?
+            let m = index(data)?
+            let t = m.tracks[0]
+            let c = avc_config(t.config)?
+            assert c.sps.mbw == 40 && c.sps.mbh == 23
+            assert c.sps.width == 640 && c.sps.height == 360
+            assert c.pps.cabac && c.pps.transform8
+            if name == "sdr-colors" { assert c.sps.bypass && c.sps.matrix == 1 }
+            for sample in t.samples {
+                let at = sample.offset
+                let end = at + sample.size.to_u64()
+                while at < end {
+                    let len = std.bytes.load_u32_be(data,at).to_u64()
+                    at += 4
+                    let nal = data[at]
+                    if nal&31 == 1 || nal&31 == 5 {
+                        let bytes = rbsp(data[at..at+len])?
+                        let b = Bits { data: bytes }
+                        let sh = parse_slice(mut b,nal,c.sps,c.pps)?
+                        assert sh.idr == sample.key
+                        assert sh.first == 0
+                    }
+                    at += len
+                }
+            }
+        }
+    }
+}
+
+test "intra pictures reconstruct the H.264 image and lossless color bars" {
+    provide { std.sys.Host } {
+        for name in ["playback","sdr-colors","playback-sync"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name.mp4")?
+            let m = index(data)?
+            let t = m.tracks[0]
+            let c = Avc.new(t.config)?
+            let sample = t.samples[0]
+            let pic = access_unit(mut c,data[sample.offset..sample.offset+sample.size.to_u64()])?
+            if name == "sdr-colors" {
+                assert pic.yuv[0] == 235
+                assert pic.yuv[640*120] == 16
+            } else {
+                assert pic.yuv[0] == 81
+                assert pic.yuv[640*360-1] == 81
+                let frame = c.decode(data[sample.offset..sample.offset+sample.size.to_u64()],true)?
+                assert frame.width == 640 && frame.height == 360
+                assert frame.pixels[0] >= 252 && frame.pixels[1] < 2 && frame.pixels[2] < 2 && frame.pixels[3] == 255
+            }
+        }
+    }
+}
+
+test "moving bars reconstruct all reference and reordered pictures across a second IDR" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let movie = index(data)?
+        let track = movie.tracks[0]
+        // CRC-32 of MPV's raw I420 output in presentation order.
+        let reference: [u32;24] = [
+            0xa39d318d,0x5e76cc6c,0x1380b0dd,0x320928f1,0x50151609,0x24ae2cb0,
+            0xeef0d5a5,0x72376711,0xb339d78b,0xc6cf1d54,0x14b61097,0x0e781b43,
+            0x7518feab,0xcd835646,0x84c4370a,0x3f0d1eba,0xcf7f0f97,0x562d37b1,
+            0x344e243f,0x1cfddf45,0xf09e9a12,0xbca87318,0xf8853644,0x34721850
+        ]
+        let dec = Avc.new(track.config)?
+        let sums: Vec<u32> = []
+        for s in track.samples {
+            let pic = access_unit(mut dec,data[s.offset..s.offset+s.size.to_u64()])?
+            let plane: Vec<u8> = []
+            for v in pic.yuv { plane.push(v.to_u8()) }
+            sums.push(std.hash.crc32(plane))
+            store_reference(mut dec,move pic)
+        }
+        assert sums.len() == 24
+        assert track.decode_index(1) != 1
+        assert track.keyframe(15) == 12
+        for i in 0u64..24 { assert sums[track.decode_index(i)] == reference[i] }
+    }
+}
+
+test "AVC chroma planes and deblocking match the visible samples in presentation order" {
+    provide { std.sys.Host } {
+        // MPV's raw planar output uses neutral 4:2:0 chroma for monochrome input.
+        let names = ["avc-gray","avc-422","avc-444","avc-vlc","motion-hi10","pcm-hi10","avc-fields","avc-fields-444"]
+        let checksums: [u32;8] = [0xcce9acf5,0x8ccfc373,0xdf28b8eb,0x43556339,0xf975223c,0x60fea9ea,0x8d757ee9,0x4f17f1af]
+        let formats: [i64;8] = [400,422,444,420,420,420,420,444]
+        for k in 0u64..names.len() {
+            let data = std.sys.Fs.read("tests/fixtures/${names[k]}.mp4")?
+            let m = index(data)?
+            let t = m.tracks[0]
+            let d = Avc.new(t.config)?
+            let sps = d.config.sps
+            let sx = if formats[k] == 444 { 0u64 } else { 1u64 }
+            let sy = if formats[k] == 422 || formats[k] == 444 { 0u64 } else { 1u64 }
+            let bytes = if sps.depth == 10 { 2u64 } else { 1u64 }
+            if k == 3 { assert !d.config.pps.cabac && d.config.pps.transform8 }
+            if k >= 6 { assert sps.adaptive && !sps.frame_only }
+            if k == 4 || k == 5 {
+                assert sps.depth == 10 && d.config.pps.cabac
+                if k == 4 { assert d.config.pps.scaling.present }
+                else { assert sps.bypass && d.config.pps.initial_qp == -12 }
+            }
+            let stride = sps.mbw.to_u64()*16
+            let area = stride*sps.mbh.to_u64()*16
+            let size = (t.width*t.height+2*((t.width*t.height)>>(sx+sy)))*bytes
+            let image = Vec.filled(t.samples.len()*size,0u8)
+            let order = Vec.filled(t.samples.len(),0u64)
+            for i in 0u64..order.len() { order[t.decode_index(i)] = i }
+            for i in 0u64..t.samples.len() {
+                let s = t.samples[i]
+                let pic = access_unit(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+                let pos = order[i]*size
+                for plane in 0u64..3 {
+                    let x = if plane == 0 { 0u64 } else { sx }
+                    let y = if plane == 0 { 0u64 } else { sy }
+                    let start = if plane == 0 { 0u64 } else { area+(plane-1)*(area>>(x+y)) }
+                    for row in 0u64..(t.height>>y) {
+                        for col in 0u64..(t.width>>x) {
+                            let sample = pic.yuv[start+row*(stride>>x)+col]
+                            if bytes == 1 { image[pos] = sample.to_u8() }
+                            else { std.bytes.store_u16_le(mut image.items,pos,sample.to_u16()) }
+                            pos += bytes
+                        }
+                    }
+                }
+                store_reference(mut d,move pic)
+            }
+            assert std.hash.crc32(image) == checksums[k]
+            let decoder = Avc.new(t.config)?
+            let first = t.samples[0]
+            let frame = decoder.decode(data[first.offset..first.offset+first.size.to_u64()],true)?
+            assert frame.width == t.width && frame.height == t.height && frame.chroma == formats[k]
+        }
+    }
+}

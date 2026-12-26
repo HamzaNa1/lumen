@@ -1,0 +1,38 @@
+namespace player
+
+test "MPEG-2 interlaced pictures seek across an open group without losing the previous reference" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("tests/fixtures/motion.m2v")?
+        let movie = index(bytes)?
+        let t = movie.tracks[0]
+        assert t.codec == "mp2v" && t.width == 176 && t.height == 144
+        assert t.samples.len() == 24 && t.decode_index(12) == 13 && t.decode_index(14) == 12
+        assert t.keyframe(12) == 0 && t.keyframe(14) == 12
+        // Luma at the moving edge in MPV's unpadded yuv420p output. IDCT rounding can differ.
+        let edge = [(0u64,82u64,54u64,130i64),(5,95,65,147),(11,107,78,146),
+            (12,109,80,138),(17,120,89,148),(23,129,98,152)]
+        let d = v2_open(t.config)?
+        for i in 0u64..24 {
+            let sample = t.samples[i]
+            let pic = v2_access(mut d,bytes[sample.offset..sample.offset+sample.size.to_u64()])?
+            for (time,x,y,value) in edge {
+                if t.decode_index(time) == i { assert (pic.pixels[176*y+x].to_i64()-value).abs() <= 2 }
+            }
+            v2_store(mut d,move pic)
+        }
+        let p = Playback.open(move movie,Selection {})?
+        let frames: Vec<u32> = []
+        for i in 0u64..24 {
+            let chunk = present(mut p,bytes)?
+            assert (chunk.start-i.to_f64()/24.0).abs() < 0.00001
+            frames.push(std.hash.crc32(chunk.frame.pixels))
+        }
+        for i in [23u64,14,13,12,11,0,9] {
+            p.seek(Selection { seconds: (i.to_f64()+0.01)/24.0 })?
+            let frame = present(mut p,bytes)?
+            assert std.hash.crc32(frame.frame.pixels) == frames[i]
+        }
+        assert (try v2_access(mut d,bytes[..87])) is .Err(_)
+        assert (try index(bytes[..6])) is .Err(.Truncated)
+    }
+}

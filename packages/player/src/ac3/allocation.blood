@@ -1,0 +1,58 @@
+namespace player
+
+// The encoder and decoder must agree on every mantissa width. Keep the masking model
+// in the standard's integer log domain, including the floor quantization step.
+priv fn ac3_allocate(mut ch: Ac3Channel, a: Ac3Allocation) {
+    if ch.snr == -960 { ch.bap = [0;256]; return }
+    let energy = [0i64;51]
+    let first = 0u64
+    while AC3_BANDS[first+1] <= ch.start { first += 1 }
+    let last = first
+    let pos = ch.start
+    while pos < ch.end {
+        let stop = std.num.min(AC3_BANDS[last+1],ch.end)
+        let sum = 3072-128*ch.exp[pos].to_i64()
+        for bin in pos+1..stop {
+            let psd = 3072-128*ch.exp[bin].to_i64()
+            let diff = std.num.min(255i64,(psd-sum).abs()>>1)
+            sum = std.num.max(psd,sum)+AC3_LOG_ADD[diff.to_u64()]
+        }
+        energy[last] = sum
+        pos = stop
+        last += 1
+    }
+    let fast = a.fast_leak
+    let slow = a.slow_leak
+    let fast_decay = a.fast_decay >> a.shift.to_i64()
+    let slow_decay = a.slow_decay >> a.shift.to_i64()
+    let low = 0i64
+    let rising = first == 0
+    for band in first..last {
+        let e = energy[band]
+        if band < 20 && band+1 < last {
+            if e+256 == energy[band+1] { low = if band < 7 { 384 } else { 320 } }
+            else if e > energy[band+1] { low = std.num.max(0i64,low-64) }
+        } else if band >= 20 { low = std.num.max(0i64,low-128) }
+        let excitation = 0i64
+        if rising {
+            fast = e-ch.fast_gain
+            slow = e-a.slow_gain
+            excitation = fast-low
+            if band >= 2 && (band == 6 || e <= energy[band+1]) { rising = false }
+        } else {
+            fast = std.num.max(fast-fast_decay,e-ch.fast_gain)
+            slow = std.num.max(slow-slow_decay,e-a.slow_gain)
+            excitation = std.num.max(fast-low,slow)
+        }
+        if e < a.knee { excitation += (a.knee-e)>>2 }
+        let floor = AC3_THRESHOLD[a.rate_code*50+(band>>a.shift)]
+        let mask = std.num.max(excitation,floor)+ch.delta[band]
+        let threshold = (std.num.max(0i64,mask-ch.snr-a.floor)&0x1fe0)+a.floor
+        let lo = std.num.max(AC3_BANDS[band],ch.start)
+        let hi = std.num.min(AC3_BANDS[band+1],ch.end)
+        for bin in lo..hi {
+            let gap = 3072-128*ch.exp[bin].to_i64()-threshold
+            ch.bap[bin] = AC3_BAP[std.num.clamp(gap>>5,0,63).to_u64()]
+        }
+    }
+}

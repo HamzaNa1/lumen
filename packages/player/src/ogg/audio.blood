@@ -1,0 +1,112 @@
+namespace player
+
+priv fn ogg_headers(mut m: Movie, packet: [u8]) fails { Error } {
+    if packet.len() > MAX_INDEX_BYTES || packet.is_empty() { fail .Limit }
+    if m.tracks.is_empty() {
+        if packet.len() >= 19 && std.bytes.find(packet,0,8,b"OpusHead") == 0 {
+            let h = opus_head(packet)?
+            m.tracks.push(Track { kind: .Audio, id: 1, codec: "Opus", rate: 48000, channels: h.channels, config: packet.to_vec() })
+            m.ogg.skip = h.skip
+            m.ogg.headers = 1
+        } else if vorbis_packet(packet,1) && packet.len() >= 30 {
+            let config: Vec<u8> = [2,30,0]
+            config.append_move(packet[..30].to_vec())
+            m.tracks.push(Track { kind: .Audio, id: 1, codec: "A_VORBIS", config })
+            m.ogg.headers = 2
+        } else if packet.len() >= 51 && std.bytes.find(packet,0,5,b"\x7fFLAC") == 0 && packet[5] == 1 {
+            let config = packet[9..51]
+            let d = flac_info(config)?
+            m.tracks.push(Track { kind: .Audio, id: 1, codec: "fLaC", rate: d.rate, channels: d.channels,
+                depth: d.depth.to_u64(), config: config.to_vec() })
+            m.ogg.headers = if packet[13]&128 == 0 { 1u64 } else { 0u64 }
+        } else { fail .Unsupported }
+    } else if m.tracks[0].codec == "Opus" {
+        if packet.len() < 16 || std.bytes.find(packet,0,8,b"OpusTags") != 0 { fail .Malformed }
+        m.ogg.headers = 0
+    } else if m.tracks[0].codec == "fLaC" {
+        if packet[0]&128 != 0 { m.ogg.headers = 0 }
+    } else {
+        if m.ogg.headers == 2 {
+            if !vorbis_packet(packet,3) { fail .Malformed }
+        } else {
+            if packet.len() > 1048576 { fail .Limit }
+            let d = vorbis_headers(m.tracks[0].config[3..],packet)?
+            m.tracks[0].config.append_move(packet.to_vec())
+            m.tracks[0].rate = d.rate
+            m.tracks[0].channels = d.channels
+            m.tracks[0].vorbis = vorbis_clock(d)
+        }
+        m.ogg.headers -= 1
+    }
+}
+
+priv fn ogg_packet(mut m: Movie, data: [u8], offset: u64, size: u64) fails { Error } {
+    if m.tracks.is_empty() || m.ogg.headers != 0 { return ogg_headers(mut m,data)? }
+    if data.is_empty() { fail .Malformed }
+    if m.sample_count >= MAX_SAMPLES || size > MAX_PACKET { fail .Limit }
+    let frames = if m.tracks[0].codec == "fLaC" {
+        let info = flac_info(m.tracks[0].config)?
+        flac_header(info,data)?.count
+    } else if m.tracks[0].codec == "Opus" { opus_samples(data)? }
+    else { vorbis_frames(mut m.tracks[0].vorbis,data[0])? }
+    let rate = m.tracks[0].rate.to_f64()
+    let pts = (m.ogg.samples.to_f64()-m.ogg.skip.to_f64())/rate
+    m.tracks[0].samples.push(Sample { offset, size: size.to_u32(), pts, duration: frames.to_f64()/rate, key: true })
+    m.ogg.samples += frames
+    m.sample_count += 1
+}
+
+priv fn ogg_time(mut m: Movie, page: OggPage, from: u64) fails { Error } {
+    if page.granule == std.u64.MAX { return }
+    let rate = m.tracks[0].rate.to_f64()
+    if page.granule.to_f64() > 31536000.0*rate { fail .Malformed }
+    if m.ogg.anchor || (from == 0 && page.flags&4 == 0) {
+        let shift = (page.granule.to_f64()-m.ogg.samples.to_f64())/rate
+        for i in from..m.tracks[0].samples.len() { m.tracks[0].samples[i].pts += shift }
+        m.ogg.samples = page.granule
+        m.ogg.anchor = false
+    }
+    if page.flags&4 == 0 && page.granule != m.ogg.samples { fail .Malformed }
+    if page.granule > m.ogg.samples { fail .Truncated }
+    m.buffered = (page.granule.to_f64()-m.ogg.skip.to_f64())/rate
+    if page.flags&4 != 0 { m.duration = m.buffered }
+}
+
+priv fn ogg_packets(mut m: Movie, page: OggPage, data: [u8]) fails { Error } {
+    if m.ogg.number == 0 {
+        if page.flags&2 == 0 { fail .Malformed }
+        m.ogg.serial = page.serial
+    }
+    if m.ogg.serial != page.serial { fail .Unsupported }
+    if page.number != m.ogg.number || (page.flags&1 != 0) != !m.ogg.carry.is_empty() { fail .Malformed }
+    m.ogg.number = page.number+1
+    let first = m.sample_count
+    if !m.ogg.carry.is_empty() {
+        if m.ogg.gaps.len() >= MAX_SAMPLES { fail .Limit }
+        m.ogg.gaps.push(PayloadGap { start: m.offset, size: page.header })
+    }
+    let pos = page.header
+    let start = pos
+    for n in data[27..page.header] {
+        pos += n.to_u64()
+        if n == 255 { continue }
+        if m.ogg.carry.is_empty() {
+            ogg_packet(mut m,data[start..pos],m.offset+start,pos-start)?
+        } else {
+            let offset = m.ogg.packet
+            let packet = std.mem.replace(mut m.ogg.carry,[])
+            packet.append_move(data[start..pos].to_vec())
+            ogg_packet(mut m,packet,offset,m.offset+pos-offset)?
+        }
+        start = pos
+    }
+    if start < pos {
+        if m.ogg.carry.is_empty() { m.ogg.packet = m.offset+start }
+        m.ogg.carry.append_move(data[start..pos].to_vec())
+        if m.ogg.carry.len() > MAX_PACKET { fail .Limit }
+    }
+    if m.sample_count > first || page.flags&4 != 0 {
+        if m.tracks.is_empty() || m.ogg.headers != 0 { fail .Truncated }
+        ogg_time(mut m,page,first)?
+    }
+}

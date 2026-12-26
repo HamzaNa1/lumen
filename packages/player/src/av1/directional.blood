@@ -1,0 +1,104 @@
+namespace player
+
+@derive(Copy)
+priv struct A1Edge {
+    v: [i64;258] = [0;258]
+    up: i64 = 0
+}
+
+priv fn a1_edge_strength(size: u64, angle: i64, smooth: bool) -> u64 {
+    let d = angle.abs()
+    if smooth {
+        if size <= 8 { return a1_num(d >= 40)+a1_num(d >= 64) }
+        if size <= 16 { return a1_num(d >= 20)+a1_num(d >= 48) }
+        if size <= 24 { return 3*a1_num(d >= 4) }
+        return 3u64
+    }
+    if size <= 8 { return a1_num(d >= 56) }
+    if size <= 16 { return a1_num(d >= 40) }
+    if size <= 24 { return a1_num(d >= 8)+a1_num(d >= 16)+a1_num(d >= 32) }
+    if size <= 32 { return 1+a1_num(d >= 4)+a1_num(d >= 32) }
+    3u64
+}
+
+priv fn a1_edge_filter(mut edge: A1Edge, available: bool, n: u64, len: u64, size: u64, smooth: bool, angle: i64, max: i64) {
+    let strength = a1_edge_strength(size,angle,smooth)
+    if available && strength > 0 {
+        let kernel = [[0i64,4,8,4,0],[0,5,6,5,0],[2,4,4,4,2]][strength-1]
+        let prev = edge.v
+        for i in 1u64..n+1 {
+            let sum = 0i64
+            for j in 0u64..5 {
+                let k = std.num.clamp(i+j,2u64,n+2)-2
+                sum += kernel[j]*prev[1+k]
+            }
+            edge.v[1+i] = (sum+8)>>4
+        }
+    }
+    if size > 16 || (smooth && size > 8) || angle == 0 || angle.abs() >= 40 { return }
+    let old = edge.v
+    edge.up = 1
+    edge.v[0] = old[1]
+    for i in 0u64..len {
+        let v = -old[std.num.max(1u64,i)]+9*(old[i+1]+old[i+2])-old[std.num.min(len+1,i+3)]
+        edge.v[1+2*i] = std.num.clamp((v+8)>>4,0,max)
+        edge.v[2+2*i] = old[i+2]
+    }
+}
+
+@inline
+priv fn a1_edge_at(edge: A1Edge, coord: i64, last: i64) -> i64 {
+    let frac = ((coord<<edge.up)>>1)&31
+    let pos = std.num.clamp((coord<<edge.up)>>6,-(1i64<<edge.up),last<<edge.up)
+    let k = (pos+2).to_u64()
+    if pos == last<<edge.up || frac == 0 { return edge.v[k] }
+    (edge.v[k]*(32-frac)+edge.v[k+1]*frac+16)>>5
+}
+
+priv fn a1_smooth_neighbor(f: A1Frame, t: A1Tile, a: A1Block, p: u64) -> bool {
+    let info = f.pic.planes[p]
+    let stride = f.pic.h.cols
+    let x = (a.x>>info.sx)<<info.sx
+    let y = (a.y>>info.sy)<<info.sy
+    if y > t.top {
+        let top = f.cells[(y-1)*stride+x+info.sx]
+        let mode = if p == 0 { top.y } else { top.uv }
+        if !top.inter && mode >= 9 && mode <= 11 { return true }
+    }
+    if x > t.left {
+        let left = f.cells[(y+info.sy)*stride+x-1]
+        let mode = if p == 0 { left.y } else { left.uv }
+        if !left.inter && mode >= 9 && mode <= 11 { return true }
+    }
+    false
+}
+
+priv fn a1_directional(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, w: u64, h: u64,
+    mut top: A1Edge, mut left: A1Edge, angle: i64, above: bool, side: bool) {
+    let info = f.pic.planes[p]
+    let max = (1i64<<f.pic.h.s.depth)-1
+    if f.pic.h.s.smooth && angle != 90 && angle != 180 {
+        if angle > 90 && angle < 180 && w+h >= 24 {
+            let v = (5*(left.v[2]+top.v[2])+6*top.v[1]+8)>>4
+            top.v[1] = v
+            left.v[1] = v
+        }
+        let smooth = a1_smooth_neighbor(f,t,a,p)
+        let right = if angle < 90 { h } else { 0u64 }
+        let bottom = if angle > 180 { w } else { 0u64 }
+        a1_edge_filter(mut top,above,std.num.min(info.stride-x,w)+right,w+right,w+h,smooth,angle-90,max)
+        a1_edge_filter(mut left,side,std.num.min(info.rows-y,h)+bottom,h+bottom,w+h,smooth,angle-180,max)
+    }
+    let dx = if angle < 90 { A1_DERIV[angle.to_u64()] } else if angle > 90 && angle < 180 { -A1_DERIV[(180-angle).to_u64()] } else { 0i64 }
+    let dy = if angle > 180 { A1_DERIV[(270-angle).to_u64()] } else if angle > 90 && angle < 180 { -A1_DERIV[(angle-90).to_u64()] } else { 0i64 }
+    let last = (w+h-1).to_i64()
+    for j in 0u64..std.num.min(info.rows-y,h) {
+        let off = info.offset+(y+j)*info.stride+x
+        for i in 0u64..std.num.min(info.stride-x,w) {
+            let u = (i.to_i64()<<6)+(j.to_i64()+1)*dx
+            let v = (j.to_i64()<<6)+(i.to_i64()+1)*dy
+            let value = if angle < 180 && u >= -64 { a1_edge_at(top,u,last) } else { a1_edge_at(left,v,last) }
+            f.pic.pixels[off+i] = value.to_i16()
+        }
+    }
+}

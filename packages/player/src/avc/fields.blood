@@ -1,0 +1,117 @@
+namespace player
+
+@derive(Copy)
+priv struct AvcNeighbor {
+    index: u64 = 0
+    y: u64 = 0
+}
+
+// In an adaptive frame each pair occupies 32 display lines. Address the physical line first,
+// then map it back to the row and field of the neighboring block (H.264 section 6.4.12.2).
+priv fn adjacent_mb(pos: MbPos, fields: [bool], dx: i64, y: i64, h: i64) -> AvcNeighbor {
+    let pair = pos.addr/2
+    let x = (pair%pos.width).to_i64()+dx
+    if x < 0 || x >= pos.width.to_i64() { return AvcNeighbor {} }
+    let member = (pos.addr&1).to_i64()
+    let row = if pos.field { y*2+member } else { y+member*h }
+    let p = pair.to_i64()+dx
+    if row < 0 { p -= pos.width.to_i64(); row += 2*h }
+    if p < 0 || p.to_u64() >= fields.len() || p.to_u64() > pair { return AvcNeighbor {} }
+    let field = if p.to_u64() == pair { pos.field } else { fields[p.to_u64()] }
+    let index = p.to_u64()*2+(if field { row&1 } else { row/h }).to_u64()
+    if index < pos.first || index > pos.addr { return AvcNeighbor {} }
+    AvcNeighbor { index: index+1, y: (if field { row/2 } else { row%h }).to_u64() }
+}
+
+priv fn mixed_left(meta: [Mb], fields: [bool], pos: MbPos, color: AvcColor) -> Mb {
+    let first = adjacent_mb(pos,fields,-1,0,16).index
+    let a = meta[first]
+    if first == 0 || a.field == pos.field { return a }
+    for plane in 0u64..color.planes {
+        let w = if plane == 0 { 4u64 } else { 4>>color.sx }
+        let h = if plane == 0 { 4u64 } else { 4>>color.sy }
+        for y in 0u64..h {
+            let at = adjacent_mb(pos,fields,-1,(y*4).to_i64(),(4*h).to_i64())
+            let other = meta[at.index]
+            let src = at.y/4*w+w-1
+            let dst = y*w+w-1
+            a.nz[plane*16+dst] = other.nz[plane*16+src]
+            if plane == 0 {
+                if y == 2 { a.lower8 = other.transform8 || other.pcm }
+                a.modes[dst] = other.modes[src]
+                if y%2 == 0 {
+                    let bit = (other.cbp>>(at.y/8*2+1).to_u8())&1
+                    let shift = (y+1).to_u8()
+                    a.cbp = (a.cbp&~(1u8<<shift))|(bit<<shift)
+                }
+            }
+        }
+    }
+    a
+}
+
+priv fn adaptive_skip(mut c: Entropy, meta: [Mb], fields: [bool], pos: MbPos, kind: i64) -> bool fails { Error } {
+    let left = adjacent_mb(pos,fields,-1,0,16).index
+    let top = adjacent_mb(pos,fields,0,-1,16).index
+    let ctx = if kind == 0 { 11u64 } else { 24u64 }
+    let a = yes(left != 0 && !meta[left].skipped)
+    let b = yes(top != 0 && top < meta.len() && !meta[top].skipped)
+    bin(mut c,ctx+a+b)? != 0
+}
+
+priv fn pair_mode(mut c: Entropy, meta: [Mb], mut pic: Picture, pos: MbPos, kind: i64,
+    mut mb: Mb, mut bottom_skip: bool, remaining: u64) -> bool fails { Error } {
+    let pair = pos.addr/2
+    if pos.addr&1 != 0 {
+        if c.cabac && kind != 2 {
+            mb.skipped = if meta[pos.addr].skipped { bottom_skip } else { adaptive_skip(mut c,meta,pic.fields,pos,kind)? }
+        }
+        return pic.fields[pair]
+    }
+    let left = pair%pos.width != 0 && pair > pos.first/2
+    let above = pair >= pos.first/2+pos.width
+    let l = left && pic.fields[pair-1]
+    let t = above && pic.fields[pair-pos.width]
+    let current = pos
+    current.field = if left { l } else { t }
+    if c.cabac && kind != 2 { mb.skipped = adaptive_skip(mut c,meta,pic.fields,current,kind)? }
+    if mb.skipped {
+        current.addr += 1
+        bottom_skip = if c.cabac { adaptive_skip(mut c,meta,pic.fields,current,kind)? } else { remaining > 0 }
+    }
+    let field = if mb.skipped && bottom_skip { current.field }
+        else if c.cabac { bin(mut c,70+yes(l)+yes(t))? == 1 }
+        else { flag(mut c.b)? }
+    pic.fields[pair] = field
+    field
+}
+
+@derive(Copy)
+priv struct AvcArea {
+    x: u64
+    y: u64
+    offset: u64
+    base: u64
+    stride: u64
+    height: u64
+    w: u64
+    h: u64
+}
+
+@inline
+priv fn avc_area(pos: MbPos, color: AvcColor, plane: u64, size: u64) -> AvcArea {
+    let sx = if plane == 0 { 0u64 } else { color.sx }
+    let sy = if plane == 0 { 0u64 } else { color.sy }
+    let units = size>>(sx+sy)
+    let offset = if plane == 0 { 0u64 } else { size+units*(plane-1) }
+    let w = 16u64>>sx
+    let h = 16u64>>sy
+    let stride = pos.width*w
+    let pair = pos.addr>>yes(pos.adaptive)
+    let x = (pair%pos.width)*w
+    let row = if pos.adaptive && !pos.field { pair/pos.width*2+(pos.addr&1) } else { pair/pos.width }
+    let y = row*h
+    let base = offset+stride*((y<<yes(pos.field))+yes(pos.field)*(pos.addr&1))+x
+    stride <<= yes(pos.field)
+    AvcArea { x,y,offset,base,stride,height: units/stride,w,h }
+}

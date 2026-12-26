@@ -1,0 +1,243 @@
+namespace player
+
+@derive(Copy)
+priv struct Plane {
+    data: [u8]
+    wide: [i16]
+    peak: i64 = 255
+    field: bool = false
+    w: i64
+    h: i64
+}
+
+@inline
+priv fn pel(p: Plane, x: i64, y: i64) -> i64 {
+    let cx = std.num.clamp(x,0,p.w-1)
+    let cy = std.num.clamp(y,0,p.h-1)
+    component(p.data,p.wide,((cy*p.w<<yes(p.field).to_i64())+cx).to_u64())
+}
+
+priv fn six(p: Plane, x: i64, y: i64, dx: i64, dy: i64) -> i64 {
+    pel(p,x-2*dx,y-2*dy) + pel(p,x+3*dx,y+3*dy)
+        - 5*(pel(p,x-dx,y-dy)+pel(p,x+2*dx,y+2*dy))
+        + 20*(pel(p,x,y)+pel(p,x+dx,y+dy))
+}
+
+priv fn luma_sample(p: Plane, qx: i64, qy: i64) -> i64 {
+    let x = qx>>2
+    let y = qy>>2
+    let fx = qx&3
+    let fy = qy&3
+    if fx == 0 && fy == 0 { return pel(p,x,y) }
+    let right = x+((fx+1)>>2)
+    let below = y+((fy+1)>>2)
+    let h = if fx != 0 { std.num.clamp((six(p,x,below,1,0)+16)>>5,0,p.peak) } else { 0i64 }
+    let v = if fy != 0 { std.num.clamp((six(p,right,y,0,1)+16)>>5,0,p.peak) } else { 0i64 }
+    if fx == 0 { return if fy == 2 { v } else { avg(v,pel(p,x,below)) } }
+    if fy == 0 { return if fx == 2 { h } else { avg(h,pel(p,right,y)) } }
+    if fx != 2 && fy != 2 { return avg(h,v) }
+    let sum = six(p,x,y-2,1,0) + six(p,x,y+3,1,0)
+        - 5*(six(p,x,y-1,1,0)+six(p,x,y+2,1,0)) + 20*(six(p,x,y,1,0)+six(p,x,y+1,1,0))
+    let center = std.num.clamp((sum+512)>>10,0,p.peak)
+    if fx != 2 { avg(center,v) } else if fy != 2 { avg(center,h) } else { center }
+}
+
+priv fn chroma_sample(p: Plane, qx: i64, qy: i64) -> i64 {
+    let x = qx>>3
+    let y = qy>>3
+    let fx = qx&7
+    let fy = qy&7
+    let a = (8-fx)*pel(p,x,y)+fx*pel(p,x+1,y)
+    let b = (8-fx)*pel(p,x,y+1)+fx*pel(p,x+1,y+1)
+    ((8-fy)*a+fy*b+32)>>6
+}
+
+@derive(Copy)
+priv struct Blend {
+    w0: i64
+    w1: i64
+    shift: i64
+    offset: i64
+    round: i64
+}
+
+priv fn prediction_weights(motion: [Motion;2], sh: Slice, plane: u64, poc: i64, bipred: i64) -> Blend {
+    let both = motion[0].index >= 0 && motion[1].index >= 0
+    if both && bipred == 2 {
+        let w = distance(poc,motion[0].poc.to_i64(),motion[1].poc.to_i64())>>2
+        if w < -64 || w > 128 || motion[0].poc == motion[1].poc { w = 32 }
+        return Blend { w0: 64-w, w1: w, shift: 6, offset: 0, round: 32 }
+    }
+    let a = if motion[0].index < 0 { Weight { gain: [0;3] } } else { sh.weights[0][motion[0].index.to_u64()] }
+    let b = if motion[1].index < 0 { Weight { gain: [0;3] } } else { sh.weights[1][motion[1].index.to_u64()] }
+    let shift = sh.denom[plane]+yes(both).to_i64()
+    let offset = if both { avg(a.add[plane],b.add[plane]) } else { a.add[plane]+b.add[plane] }
+    Blend { w0: a.gain[plane], w1: b.gain[plane], shift, offset, round: (1i64<<shift)>>1 }
+}
+
+priv fn avc_sample_block(src: [i16], mv: Motion, block: AvcBlock, depth: i64, chroma: bool, mut out: [i16]) -> u64 {
+    if mv.index < 0 { return 0 }
+    let b = block
+    let shift = if chroma { 3i64 } else { 2i64 }
+    let unit = 1i64<<shift
+    let x = b.x.to_i64()+(mv.x.to_i64()>>shift)
+    let width = b.stride>>yes(b.field)
+    let my = mv.y.to_i64()<<b.vertical_scale.to_i64()
+    if b.field {
+        if mv.bottom { b.origin += width }
+        if chroma && b.vertical_scale == 0 && b.bottom != mv.bottom { my += if b.bottom { 2 } else { -2 } }
+    }
+    let y = b.y.to_i64()+(my>>shift)
+    b.fx = (mv.x.to_i64()&(unit-1)).to_u64()
+    b.fy = (my&(unit-1)).to_u64()
+    let max_x = x+b.w.to_i64()
+    let max_y = y+b.h.to_i64()
+    if x >= 0 && y >= 0 && max_x <= width.to_i64() && max_y <= b.height.to_i64() {
+        let start = b.origin+y.to_u64()*b.stride+x.to_u64()
+        if b.fx+b.fy == 0 { return start+1 }
+        if depth <= 10 && b.w >= 8 {
+            if chroma {
+                if (b.fx == 0 || max_x < width.to_i64()) && (b.fy == 0 || max_y < b.height.to_i64()) {
+                    avc_chroma(src,start,b,mut out)
+                    return 0
+                }
+            } else if (b.fx == 0 || (x >= 2 && max_x+3 <= width.to_i64())) &&
+                (b.fy == 0 || (y >= 2 && max_y+3 <= b.height.to_i64())) {
+                avc_luma(src,start,b,depth,mut out)
+                return 0
+            }
+        }
+    }
+    let p = Plane { data: [], wide: src[b.origin..], peak: (1i64<<depth)-1, field: b.field, w: width.to_i64(), h: b.height.to_i64() }
+    let qx = x*unit+b.fx.to_i64()
+    let qy = y*unit+b.fy.to_i64()
+    for j in 0u64..b.h {
+        for i in 0u64..b.w {
+            let px = qx+i.to_i64()*unit
+            let py = qy+j.to_i64()*unit
+            let v = if chroma { chroma_sample(p,px,py) } else { luma_sample(p,px,py) }
+            out[j*b.w+i] = v.to_i16()
+        }
+    }
+    0
+}
+
+@inline
+priv fn avc_blend(mut out: [i16], at: u64, a: [i16], b: [i16], w: u64, weight: Blend, depth: i64) {
+    if weight.w0+weight.w1 == 1i64<<weight.shift && weight.offset == 0 {
+        if weight.w1 == 0 { copy_samples(mut out,at,a,0,w); return }
+        if weight.w0 == 0 { copy_samples(mut out,at,b,0,w); return }
+        if weight.w0 == weight.w1 { blend_samples(mut out,at,w,a,b,true); return }
+    }
+    let k = 0u64
+    let peak = (1i64<<depth)-1
+    if w >= 8 && (weight.w0.abs()+weight.w1.abs())*peak+weight.round+weight.offset.abs() <= 32767 {
+        let left = std.simd.i16x8.splat(weight.w0.to_i16())
+        let right = std.simd.i16x8.splat(weight.w1.to_i16())
+        let add = std.simd.i16x8.splat(weight.offset.to_i16())
+        let round = std.simd.i16x8.splat(weight.round.to_i16())
+        let shift = std.simd.i16x8.splat(weight.shift.to_i16())
+        let max = std.simd.i16x8.splat(peak.to_i16())
+        let zero = std.simd.i16x8.splat(0)
+        while k < w {
+            let v = std.simd.i16x8.load_slice(a,k)*left+std.simd.i16x8.load_slice(b,k)*right
+            let result = ((v+round)>>shift)+add
+            std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(max,result)),mut out,at+k)
+            k += 8
+        }
+        return
+    }
+    for i in 0u64..w {
+        let v = weight.w0*a[i].to_i64()+weight.w1*b[i].to_i64()+weight.round
+        out[at+i] = clip_pixel((v>>weight.shift)+weight.offset,depth)
+    }
+}
+
+priv fn avc_partition(mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists,
+    part: Part, motion: [Motion;2], r: [i64], empty: bool) {
+    let depth = avc.config.sps.depth
+    let size = pos.width*avc.config.sps.mbh.to_u64()*256
+    let current = avc_poc(pic,pos.field,pos.addr&1!=0)
+    let mapped = motion
+    if pos.field {
+        for list in 0u64..2 {
+            if mapped[list].index >= 0 { mapped[list].index /= 2 }
+        }
+    }
+    let ref0 = if motion[0].index < 0 { 0u64 } else { lists.frames[0][mapped[0].index.to_u64()] }
+    let ref1 = if motion[1].index < 0 { 0u64 } else { lists.frames[1][mapped[1].index.to_u64()] }
+    if pos.adaptive {
+        mapped[0].poc = avc_poc(avc.refs[ref0],pos.field,motion[0].bottom).to_i32()
+        mapped[1].poc = avc_poc(avc.refs[ref1],pos.field,motion[1].bottom).to_i32()
+    }
+    let a = avc.refs[ref0].yuv
+    let b = avc.refs[ref1].yuv
+    let left = [0i16;256]
+    let right = [0i16;256]
+    let color = avc.config.pps.color
+    for plane in 0u64..color.planes {
+        let area = avc_area(pos,color,plane,size)
+        let n = area.w/4
+        let m = area.h/4
+        let sx = if plane == 0 { 0u64 } else { color.sx }
+        let sy = if plane == 0 { 0u64 } else { color.sy }
+        let block = AvcBlock {
+            w: part.w*n, h: part.h*m, stride: area.stride, height: area.height,
+            origin: area.offset, x: area.x+part.x*n, y: area.y+part.y*m,
+            vertical_scale: sx-sy, field: pos.field, bottom: pos.addr&1!=0
+        }
+        let l = avc_sample_block(a,motion[0],block,depth,sx!=0,mut left)
+        let z = avc_sample_block(b,motion[1],block,depth,sx!=0,mut right)
+        let blend = prediction_weights(mapped,sh,plane,current,avc.config.pps.bipred)
+        let start = if plane == 0 { 0u64 } else { 256+(plane-1)*16*n*m }
+        for y in 0u64..block.h {
+            let dest = area.base+(part.y*m+y)*block.stride+part.x*n
+            let u = if l == 0 { left[y*block.w..] } else { a[l-1+y*block.stride..] }
+            let v = if z == 0 { right[y*block.w..] } else { b[z-1+y*block.stride..] }
+            avc_blend(mut pic.yuv,dest,u,v,block.w,blend,depth)
+            if !empty {
+                let from = start+(part.y*m+y)*4*n+part.x*n
+                for i in 0u64..block.w {
+                    pic.yuv[dest+i] = clip_pixel(pic.yuv[dest+i].to_i64()+r[from+i],depth)
+                }
+            }
+        }
+    }
+}
+
+@inline
+priv fn same_prediction(a: [Motion;2], b: [Motion;2]) -> bool {
+    a[0].index == b[0].index && a[0].x == b[0].x && a[0].y == b[0].y &&
+        a[1].index == b[1].index && a[1].x == b[1].x && a[1].y == b[1].y
+}
+
+priv fn inter_picture(mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i64], empty: bool, whole: bool) {
+    let base = pos.addr*16
+    let first = pic.mv[base]
+    let same = whole
+    if !same {
+        same = true
+        for i in 1u64..16 {
+            if !same_prediction(first,pic.mv[base+i]) { same = false; break }
+        }
+    }
+    if same {
+        avc_partition(mut pic,pos,avc,sh,lists,Part {},first,r,empty)
+        return
+    }
+    for group in 0u64..4 {
+        let top = base+(group/2)*8+(group%2)*2
+        let mv = pic.mv[top]
+        let x = group%2*2
+        let y = group/2*2
+        if same_prediction(mv,pic.mv[top+1]) && same_prediction(mv,pic.mv[top+4]) && same_prediction(mv,pic.mv[top+5]) {
+            avc_partition(mut pic,pos,avc,sh,lists,Part { x,y,w: 2,h: 2 },mv,r,empty)
+        } else {
+            for j in 0u64..4 {
+                let pair = pic.mv[top+j/2*4+j%2]
+                let part = Part { x: x+j%2, y: y+j/2, w: 1, h: 1 }
+                avc_partition(mut pic,pos,avc,sh,lists,part,pair,r,empty)
+            }
+        }
+    }
+}

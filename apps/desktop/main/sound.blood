@@ -1,0 +1,79 @@
+namespace desktop
+
+priv const SOUND_CAP: u64 = 262144
+priv const SOUND_AHEAD: f64 = 0.085
+
+priv shareable extern service AudioMemory {
+    fn put(address: u64, @ptr data: [u8], length: u64) -> u64 = "memcpy"
+    fn get(@ptr mut data: [u8], address: u64, length: u64) -> u64 = "memcpy"
+}
+
+priv struct Sound {
+    epoch: u64
+    rate: u64 = 0
+    channels: u64 = 0
+    data: Vec<u8> = []
+}
+
+priv fn same_format(a: Sound, b: Sound) -> bool {
+    a.epoch == b.epoch && a.rate == b.rate && a.channels == b.channels
+}
+
+priv fn sound_worker(path: str, commands: std.sync.Channel<Sound>, failures: std.sync.Channel<u64>) needs { AudioSocket, AudioMemory, AudioQueue, WaveOut } {
+    let pending: Option<Sound> = .None
+    let failed = 0u64
+    loop {
+        let first = std.mem.take(mut pending) ?? { commands.recv() ?? { break } }
+        if first.data.is_empty() || first.epoch == failed { continue }
+        let ok = if std.os.target() == std.os.Os.Windows { windows_output(first,commands,mut pending) }
+            else if std.os.target() == std.os.Os.MacOs { mac_output(first,commands,mut pending) }
+            else { linux_output(path,first,commands,mut pending) }
+        if !ok {
+            failed = first.epoch
+            let _ = failures.try_send(failed)
+        }
+    }
+}
+
+priv struct SoundClock {
+    generation: u64 = 0
+    epoch: u64 = 1
+    submitted: f64 = 0.0
+    active: bool = false
+    volume: f64 = 0.0
+    stereo: bool = false
+}
+
+priv fn pump_sound(
+    mut pl: NativePlayer, mut clock: SoundClock,
+    commands: std.sync.Channel<Sound>, failures: std.sync.Channel<u64>
+) {
+    if failures.try_recv() is .Ok(epoch) && epoch == clock.epoch {
+        pl.warning = "The audio device is unavailable."
+    }
+    let active = !pl.silent && !pl.paused && !pl.muted && pl.volume > 0.0 && !pl.buffering && !pl.item_id.is_empty() && !pl.audio_codec.is_empty()
+    let stereo = pl.audio_output == "stereo"
+    if pl.generation != clock.generation || active != clock.active || pl.volume != clock.volume || stereo != clock.stereo {
+        if clock.active {
+            while commands.try_recv() is .Ok(_) {}
+            let _ = commands.try_send(Sound { epoch: clock.epoch+1 })
+        }
+        clock = SoundClock {
+            generation: pl.generation, epoch: clock.epoch+1, submitted: pl.position, active, volume: pl.volume, stereo
+        }
+    }
+    if !active { return }
+    for chunk in pl.queued {
+        if chunk.start >= pl.position+SOUND_AHEAD { break }
+        if chunk.end <= clock.submitted || chunk.audio.rate == 0 { continue }
+        let start = std.num.max(clock.submitted,pl.position)
+        let from = (std.num.max(0.0,start-chunk.start)*chunk.audio.rate.to_f64()).round().to_u64()
+        if from >= chunk.audio.frames() { continue }
+        let cmd = Sound {
+            epoch: clock.epoch, rate: chunk.audio.rate, channels: chunk.audio.output_channels(stereo),
+            data: chunk.audio.pcm(from,pl.volume,stereo)
+        }
+        if commands.try_send(move cmd) is .Err(_) { break }
+        clock.submitted = chunk.end
+    }
+}

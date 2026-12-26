@@ -1,6 +1,6 @@
 # Lumen
 
-Lumen is a self-hosted media server. A native Blood server scans library roots on its filesystem into a SQLite catalog and serves media to a native Blood desktop app, which plays it in MPV, and to a web app the server hosts at `/web`.
+Lumen is a self-hosted media server. A native Blood server scans library roots on its filesystem into a SQLite catalog and serves media to a native Blood desktop app, which decodes it in Blood, and to a web app the server hosts at `/web`.
 
 You can think of Lumen as a self-hosted alternative to Jellyfin and Plex.
 
@@ -49,7 +49,6 @@ We need to be on the same page with terminology. When communicating, use this la
 - **revision** has two meanings, so say which. A **library revision** is the counter that fences a reconciliation plan. A **file revision** names a file's exact bytes by size and modification time.
 - **playback session** means the server's record that a viewer is watching an item right now. It is short-lived and kept alive by heartbeats.
 - **grant** means a token scoped to media a viewer may fetch. A **download grant** belongs to one device and file and outlives any playback session.
-- **bridge** means the desktop's loopback endpoint that MPV reads from. It answers from the **media store**, which holds downloads and streaming cache.
 - **conversion** means the server transcoding a file with FFmpeg for a client that cannot decode it.
 - **watch group** means viewers watching the same item in sync over the server's WebSocket.
 
@@ -64,7 +63,7 @@ We need to be on the same page with terminology. When communicating, use this la
 The most common defect in a repo like this is a change that works on the path you tested and is missing everywhere else. Before calling work done, walk this list and say which entries applied:
 
 - **Clients.** Desktop and web are one app (`packages/app`) with two adapters. A feature needs a decision per adapter, even if the decision is "unavailable here", as downloads are on the web. Logic both need lives in `packages/client`, not in two copies.
-- **Players.** MPV on the desktop and the browser's media element on the web, each with direct and converted playback. Seeking, track selection, resume, and pause behave differently in all four.
+- **Players.** The Blood player on the desktop and the browser's media element on the web, each with direct and converted playback. Seeking, track selection, resume, and pause behave differently in all four.
 - **Contracts.** Anything crossing HTTP, the WebSocket, or the desktop host command/event boundary is typed in `packages/contracts` and `packages/app/src/types.blood`. Change the schema there and let the server, clients, and tests follow.
 - **Versions.** Ask what happens with an older server and with an older desktop. New server behavior is advertised through a capability flag so clients do not call what is not there, and responses a client only reads tolerate values from other versions.
 - **Stored data.** A schema change needs a migration and an upgrade case. Desktop state on disk (connections, the media store index, downloads) written by an older version must still open.
@@ -81,7 +80,7 @@ The most common defect in a repo like this is a change that works on the path yo
 - `out/lumen-build server --dev` builds the server and web app. Run `out/lumen-server` from the repository root. It listens on `127.0.0.1:3210` by default. Its database lives in the checkout's gitignored `data/`. Set `LUMEN_PORT` when another worktree holds the port. `.env.example` lists the settings.
 - `out/lumen-build web` rebuilds `apps/web/dist`. The server serves it at `/web` with the same routing, cookies and content security policy as production.
 - `out/lumen-build desktop` rebuilds the native desktop app (`out/lumen-desktop`). Launching it without `LUMEN_E2E_PROFILE` opens the real desktop profile. See rule 2.
-- The server needs `ffprobe` and FFmpeg on the path; the desktop needs MPV.
+- The server needs `ffprobe` and FFmpeg on the path.
 - Stop what you started, by the PID you tracked. See rule 1.
 
 ## Verifying
@@ -128,14 +127,15 @@ Most code changes do not need a documentation change. Code must be self-explanat
 
 ## How it works
 
-The server scans each library's roots into a SQLite catalog and serves an HTTP API, the built web app, and the watch-group WebSocket. A client signs in to one server, with a token on the desktop and an `HttpOnly` session cookie in the browser, then browses the catalog and starts a _playback session_. The session returns a stream URL scoped by a _grant_. The web app gives that URL to the browser's media element. The desktop gives MPV a URL on its loopback _bridge_, which answers byte ranges from the _media store_ and fetches what it does not hold from the server. When a client cannot decode a file, the server starts a _conversion_ and streams the result. In the background, the _watcher_ observes each root, diffs it against the catalog in memory, and commits the changes in one transaction fenced by the _library revision_; probing and metadata then run as _jobs_.
+The server scans each library's roots into a SQLite catalog and serves an HTTP API, the built web app, and the watch-group WebSocket. A client signs in to one server, with a token on the desktop and an `HttpOnly` session cookie in the browser, then browses the catalog and starts a _playback session_. The session returns a stream URL scoped by a _grant_. The web app gives that URL to the browser's media element. The desktop feeds the Blood player bounded ranges from a download or the granted stream. When a client cannot decode a file, the server starts a _conversion_ and streams the result. In the background, the _watcher_ observes each root, diffs it against the catalog in memory, and commits the changes in one transaction fenced by the _library revision_; probing and metadata then run as _jobs_.
 
 Decisions and their alternatives: `docs/adr/`. Setup: `README.md`. Development: `CONTRIBUTING.md`.
 
 ## Where code lives
 
 - `apps/server/src` owns HTTP, WebSocket, accounts, catalog, watcher, media, conversions and jobs. `apps/server/linux` owns installation and service control.
-- `apps/desktop/main` is the native Blood `ui` desktop executable handling accounts, the bridge, media store, downloads, libmpv playback, and updates. `native` is the media helper.
+- `apps/desktop/main` is the native Blood `ui` desktop executable handling accounts, downloads, playback, device output and updates.
+- `packages/player` contains the Blood media readers, software decoders and presentation timeline.
 - `apps/web` contains the `ui.web` WebAssembly entry point, browser host (`host.mjs`), and the media worker.
 - `packages/app` is the shared Blood `ui` frontend (`ui.View<Msg>`, `ui.kit`). `packages/browser` provides low-level JS/WASM host helpers.
 - `packages/client` holds shared playback, watch group and media cache policy. `packages/stream` handles browser media segments.

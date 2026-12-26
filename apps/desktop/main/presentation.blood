@@ -1,0 +1,136 @@
+namespace desktop
+
+priv const QUEUE_LIMIT: u64 = 4
+
+priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRequest>) {
+    if pl.sent == pl.generation { return }
+    cancel_transfer(mut pl)
+    if commands.len() > 0 { return }
+    if !pl.item_id.is_empty() { pl.transfer = std.hot.box_new_shared(true) }
+    let req = DecodeRequest {
+        generation: pl.generation, url: pl.stream_url.clone(), pin: pl.pin.clone(),
+        path: if pl.converted { "" } else { pl.local_file.clone() }, select: pl.select,
+        transfer: pl.transfer, quality: pl.quality.clone()
+    }
+    if commands.try_send(move req) is .Ok(_) { pl.sent = pl.generation }
+}
+
+priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) {
+    while pl.queued.len() < QUEUE_LIMIT {
+        let reply = match frames.try_recv() {
+            .Ok(item) => move item
+            .Err(_) => return
+        }
+        if reply.generation != pl.generation || pl.item_id.is_empty() { continue }
+        match move reply.event {
+            .Loaded { duration, video, audio, warning, fps } => {
+                pl.duration = duration
+                pl.stats.source = fps
+                pl.video_codec = video
+                pl.audio_codec = audio
+                pl.warning = warning
+            }
+            .Rendition { name, bitrate } => {
+                pl.active_quality = name
+                pl.stats.bitrate = bitrate
+            }
+            .Decoded { chunk, network } => {
+                pl.buffered_end = chunk.end
+                if network > 0 { pl.stats.network = network }
+                pl.decoded_audio += chunk.audio.frames()
+                if pl.seeking {
+                    pl.position = chunk.start
+                    pl.seeking = false
+                    pl.select.step = 0
+                }
+                pl.queued.push(move chunk)
+            }
+            .End => pl.complete = true
+            .Failed { message } => {
+                pl.last_error = message
+                pl.buffering = false
+                pl.seeking = false
+                pl.paused = true
+                pl.queued.clear()
+                return
+            }
+        }
+    }
+}
+
+priv fn advance_clock(mut pl: NativePlayer, now: u64) {
+    if pl.item_id.is_empty() || !pl.last_error.is_empty() || pl.ended { return }
+    if !pl.paused && !pl.buffering && pl.last_ns != 0 && now > pl.last_ns {
+        let elapsed = now-pl.last_ns
+        pl.position = std.num.min(pl.buffered_end,pl.position+elapsed.to_f64()/1000000000.0)
+        pl.stats.played += elapsed
+    }
+    pl.last_ns = now
+    while !pl.queued.is_empty() {
+        let current = pl.queued[0]
+        if current.end > pl.position || pl.queued.len() == 1 {
+            if current.frame.width > 0 {
+                pl.frame = std.mem.replace(mut pl.queued[0].frame,player.Frame {})
+                pl.dirty = true
+                record_picture(mut pl.stats)
+            }
+            pl.caption = pl.queued[0].caption.clone()
+            if pl.queued[0].end > pl.position { break }
+        } else if current.frame.width > 0 { pl.dropped += 1 }
+        let _ = pl.queued.remove(0) ?? { break }
+    }
+    // The second presentation timestamp can require a whole group of hidden reference pictures.
+    let priming = pl.buffering && !pl.paused && pl.queued.len() < QUEUE_LIMIT && pl.buffered_end-pl.position < SOUND_AHEAD
+    pl.buffering = !pl.complete && (pl.queued.is_empty() || priming)
+    if pl.complete && pl.queued.is_empty() {
+        pl.position = pl.duration
+        pl.paused = true
+        pl.ended = true
+        pl.seeking = false
+        pl.caption = ""
+    }
+}
+
+priv fn upload_frame(mut pl: NativePlayer, mut win: ui.Window) -> u32 needs { ui.WindowHost } {
+    let width = pl.frame.width
+    let height = pl.frame.height
+    let pixels = pl.frame.pixels.view_of()
+    if win.has_cap(ui.CAP_EXTERNAL_TEX) && win.upload_external(pl.video_slot,pixels,width,height,.Rgba8) {
+        return ui.ImageId.external(pl.video_slot).raw
+    }
+    pl.video_image = if pl.video_image.is_none() {
+        win.upload_image(pixels,width,height)
+    } else {
+        win.replace_image(pl.video_image,pixels,width,height)
+    }
+    pl.video_image.raw
+}
+
+priv fn pump_playback(
+    mut pl: NativePlayer, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App,
+    commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>
+) needs { std.sys.Clock, ui.WindowHost } {
+    send_selection(mut pl,commands)
+    let buffering = pl.buffering
+    let ended = pl.ended
+    let failed = !pl.last_error.is_empty()
+    receive_chunks(mut pl,frames)
+    advance_clock(mut pl,std.sys.Clock.now())
+    if !failed && !pl.last_error.is_empty() {
+        deliver(mut scene,mut a,app.HostEvent { kind: "player.failure", body: pl.last_error.clone() })
+        return
+    }
+    if !a.playing() || pl.item_id.is_empty() { return }
+    if pl.dirty {
+        let id = upload_frame(mut pl,mut win)
+        if id != 0 {
+            let ratio = pl.frame.width.to_f64()*pl.frame.pixel_aspect/pl.frame.height.to_f64()
+            deliver(mut scene,mut a,app.HostEvent { kind: "player.video_image", code: id, value: "$ratio" })
+        }
+        pl.dirty = false
+    }
+    if pl.caption != a.player.caption { deliver(mut scene,mut a,app.HostEvent { kind: "player.caption", body: pl.caption.clone() }) }
+    if pl.buffering != buffering || pl.ended != ended {
+        deliver(mut scene,mut a,app.HostEvent { kind: "player.state", body: pl.poll_state() })
+    }
+}

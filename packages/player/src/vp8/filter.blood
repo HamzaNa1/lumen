@@ -1,0 +1,98 @@
+namespace player
+
+@derive(Copy)
+priv struct VpFilter {
+    level: i64 = 0
+    inner: bool = false
+}
+
+priv fn vp_strength(h: VpHeader, config: VpConfig, segment: u64, m: VpMode) -> i64 {
+    let level = h.level
+    if h.seg {
+        let q = config.strength[segment]
+        level = std.num.clamp(if config.absolute { q } else { level+q },0,63)
+    }
+    if h.adjust {
+        let delta = config.adjustments
+        level += delta[m.reference]
+        if m.reference == 0 {
+            if m.mode == 4 { level += delta[4] }
+        } else if m.mode == 0 { level += delta[5] }
+        else if m.mode == 4 { level += delta[7] }
+        else { level += delta[6] }
+    }
+    std.num.clamp(level,0,63)
+}
+
+@inline
+priv fn vp_signed(v: i64) -> i64 { std.num.clamp(v,-128,127) }
+
+priv fn vp_filter_line(mut pix: [u8], at: u64, step: u64, limit: i64, inner: i64, threshold: i64, mb: bool, simple: bool) {
+    let p0 = pix[at-step].to_i64()
+    let p1 = pix[at-2*step].to_i64()
+    let q0 = pix[at].to_i64()
+    let q1 = pix[at+step].to_i64()
+    if 2*(p0-q0).abs()+(p1-q1).abs()/2 > limit { return }
+    let variance = std.num.max((p1-p0).abs(),(q0-q1).abs())
+    if !simple {
+        if variance > inner { return }
+        for i in 1u64..3 {
+            if (pix[at-(i+2)*step].to_i64()-pix[at-(i+1)*step].to_i64()).abs() > inner ||
+                (pix[at+(i+1)*step].to_i64()-pix[at+i*step].to_i64()).abs() > inner { return }
+        }
+    }
+    let high = simple || variance > threshold
+    let extra = if high || mb { vp_signed(p1-q1) } else { 0i64 }
+    let delta = vp_signed(extra+3*(q0-p0))
+    if mb && !high {
+        for i in 0u64..3 {
+            let change = ((27-9*i.to_i64())*delta+63)>>7
+            let a = at-(i+1)*step
+            let b = at+i*step
+            pix[a] = clip8(pix[a].to_i64()+change)
+            pix[b] = clip8(pix[b].to_i64()-change)
+        }
+    } else {
+        let a = vp_signed(delta+4)>>3
+        pix[at] = clip8(q0-a)
+        pix[at-step] = clip8(p0+(vp_signed(delta+3)>>3))
+        if !high {
+            pix[at+step] = clip8(q1-((a+1)>>1))
+            pix[at-2*step] = clip8(p1+((a+1)>>1))
+        }
+    }
+}
+
+priv fn vp_filter(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64, rows: u64) {
+    if h.level == 0 || h.version >= 2 { return }
+    let planes = if h.simple { 1u64 } else { 3u64 }
+    for y in 0u64..rows {
+        for x in 0u64..w {
+            let f = filters[y*w+x]
+            if f.level == 0 { continue }
+            let pos = VpPos { x, y, w, h: rows }
+            let inner = f.level
+            if h.sharpness > 0 {
+                inner >>= if h.sharpness > 4 { 2i64 } else { 1i64 }
+                inner = std.num.clamp(inner,1,9-h.sharpness)
+            }
+            let threshold = if f.level >= 40 { if h.key { 2i64 } else { 3i64 } }
+                else if !h.key && f.level >= 20 { 2i64 } else if f.level >= 15 { 1i64 } else { 0i64 }
+            for plane in 0u64..planes {
+                let (_,stride,n,start) = vp_plane(pos,plane)
+                for axis in 0u64..2 {
+                    let step = if axis == 0 { 1u64 } else { stride }
+                    let across = if axis == 0 { stride } else { 1u64 }
+                    let count = if f.inner { n/4 } else { 1u64 }
+                    for edge in 0u64..count {
+                        if edge == 0 && ((axis == 0 && x == 0) || (axis == 1 && y == 0)) { continue }
+                        let limit = 2*f.level+inner+if edge == 0 { 4i64 } else { 0i64 }
+                        for i in 0u64..n {
+                            vp_filter_line(mut pix,start+step*4*edge+i*across,step,limit,inner,threshold,edge==0,h.simple)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

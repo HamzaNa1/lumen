@@ -403,10 +403,24 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 46u32 }, ui.Mods {}, Msg.PlayerKey("."))
         v.key(.Char { ch: 44u32 }, ui.Mods {}, Msg.PlayerKey(","))
 
-        // Base video layer: native MPV texture on desktop, DOM <video> surface portal on web
         if a.desktop {
             if p.video_image_id != 0u32 {
-                v.image("video_tex", ui.Size { w: vp.w, h: vp.h }, ui.ImageId { raw: p.video_image_id })
+                let aspect = if p.video_aspect > 0.0 { p.video_aspect } else { 1.0f32 }
+                let w = std.num.min(vp.w,vp.h*aspect)
+                v.col("video", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                    v.image("video_tex",ui.Size { w, h: w/aspect },ui.ImageId { raw: p.video_image_id })
+                })
+                if !p.caption.is_empty() {
+                    let style = v.style(ui.Style {
+                        bg: .Some(ui.Color.srgb(0u8,0u8,0u8,0.78)), color: .Some(col_text()),
+                        pad: ui.Insets.xy(8.0,3.0), font: ui.Font.sized(std.num.clamp(vp.h*0.036,18.0,42.0),ui.FACE_SEMIBOLD)
+                    })
+                    v.col("caption",ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                        v.space()
+                        v.text("text",p.caption,style)
+                        v.rect("bottom",ui.Box { h: .Fixed { pt: if chrome_visible { 130.0 } else { vp.h*0.06 } } })
+                    })
+                }
             } else if p.error.is_empty() {
                 let poster = a.images.lookup(p.poster_url)
                 if !poster.is_none() {
@@ -869,7 +883,7 @@ priv fn draw_player_settings_popover(a: App, mut v: ui.View<Msg>) {
                         let lbl = format_stream_label(s, aud_ids.len())
                         aud_ids.push(sid)
                         aud_labels.push(if wire.flag(s, "isDefault") { "$lbl · Default" } else { lbl })
-                    } else if k == "subtitle" && !(a.desktop && p.converted) {
+                    } else if k == "subtitle" {
                         let lbl = format_stream_label(s, sub_ids.len() - 1u64)
                         sub_ids.push(sid)
                         sub_labels.push(lbl)
@@ -977,7 +991,7 @@ priv fn build_playback_info_sections(a: App) -> Vec<InfoSection> {
 
     let s1: Vec<(str, str)> = []
     let player_name = wire.text(info, "player")
-    if player_name.is_empty() { player_name = if a.desktop { "MPV" } else { "HTML video player" } }
+    if player_name.is_empty() { player_name = if a.desktop { "Lumen" } else { "HTML video player" } }
     let method = wire.text(info, "playMethod")
     if method.is_empty() { method = if p.converted { "Converted" } else { "Direct play" } }
     let proto = wire.text(info, "protocol")
@@ -1646,6 +1660,10 @@ pub fn apply_seek(mut a: App, sec: f64) {
     }
 }
 
+priv fn send_web_volume(mut a: App) {
+    a.emit(cmd_web_media("volume", "{\"volume\":${a.player.volume},\"muted\":${a.player.muted}}"))
+}
+
 pub fn apply_volume(mut a: App) {
     let v = if a.player.volume < 0.0 { 0.0 } else if a.player.volume > 100.0 { 100.0 } else { a.player.volume }
     a.player.volume = v
@@ -1660,7 +1678,8 @@ pub fn apply_volume(mut a: App) {
     if a.desktop {
         a.emit(cmd_desktop_player("volume", "{\"session\":${wire.quote(a.player.session_id)},\"volume\":$v,\"muted\":${a.player.muted}}"))
     } else {
-        a.emit(cmd_web_media("volume", "{\"volume\":$v,\"muted\":${a.player.muted}}"))
+        a.player.volume_sync = .Pending
+        send_web_volume(mut a)
     }
 }
 

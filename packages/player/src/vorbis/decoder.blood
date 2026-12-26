@@ -1,0 +1,94 @@
+namespace player
+
+priv fn vorbis_output(channels: u64, i: u64) -> u64 {
+    if channels < 3 || channels == 4 { return i }
+    if i == 1 { return 2 }
+    if i == 2 { return 1 }
+    if channels <= 5 || i == 0 { return i }
+    if i+1 == channels { return 3 }
+    i+1
+}
+
+priv fn vorbis_spectrum(mut b: Bits, d: Vorbis, map: VorbisMap, n: u64) -> Vec<f64> fails { Error } {
+    let curves: Vec<FloorCurve> = []
+    let active = [false;8]
+    for i in 0u64..d.channels {
+        let curve = floor_decode(mut b,d.floors[map.floors[map.mux[i]]],d.books)?
+        active[i] = curve.present
+        curves.push(move curve)
+    }
+    for pair in map.pairs {
+        if active[pair[0]] || active[pair[1]] { active[pair[0]] = true; active[pair[1]] = true }
+    }
+    let spectra = Vec.filled(d.channels*n,0.0f64)
+    for k in 0u64..map.residues.len() {
+        let bundle: Vec<u64> = []
+        for i in 0u64..d.channels { if map.mux[i] == k { bundle.push(i) } }
+        decode_residue(mut b,d.residues[map.residues[k]],n,bundle,active,d.books,mut spectra)?
+    }
+    for reverse in 0u64..map.pairs.len() {
+        let pair = map.pairs[map.pairs.len()-1-reverse]
+        for j in 0u64..n {
+            let m = spectra[pair[0]*n+j]
+            let a = spectra[pair[1]*n+j]
+            if a > 0.0 {
+                spectra[pair[1]*n+j] = if m > 0.0 { m-a } else { m+a }
+            } else {
+                spectra[pair[0]*n+j] = if m > 0.0 { m+a } else { m-a }
+                spectra[pair[1]*n+j] = m
+            }
+        }
+    }
+    for i in 0u64..d.channels {
+        apply_floor(d.floors[map.floors[map.mux[i]]],curves[i],d.inverse_db,mut spectra[i*n..(i+1)*n])
+    }
+    spectra
+}
+
+priv fn vorbis_overlap(mut d: Vorbis, spectrum: [f64], large: bool, prev_long: bool, next_long: bool) -> Audio fails { Error } {
+    let n = if large { d.long.n } else { d.short.n }
+    let size = if d.previous == 0 { 0u64 } else { (d.previous+n)/2 }
+    let out = Audio { rate: d.rate, channels: d.channels, samples: Vec.filled(size*d.channels,0.0) }
+    let tail = Vec.filled(n*d.channels,0.0f64)
+    let block = Vec.filled(2*n,0.0f64)
+    for i in 0u64..d.channels {
+        let row = spectrum[i*n..(i+1)*n]
+        if large { imdct(mut d.long,row,mut block,1.0) }
+        else { imdct(mut d.short,row,mut block,1.0) }
+        let left = if large && !prev_long { d.sw.view_of() } else if large { d.lw.view_of() } else { d.sw.view_of() }
+        let right = if large && !next_long { d.sw.view_of() } else if large { d.lw.view_of() } else { d.sw.view_of() }
+        let rise = (n-left.len())/2
+        let fall = (n-right.len())/2
+        let channel = vorbis_output(d.channels,i)
+        for k in 0u64..size {
+            let value = if k < d.previous { d.history[i*d.previous+k] } else { 0.0 }
+            if k+n >= size+rise {
+                let t = k+n-size
+                let gain = if t < rise+left.len() { left[t-rise] } else { 1.0 }
+                value += block[t]*gain
+            }
+            if !value.is_finite() { fail .Audio }
+            out.samples[k*d.channels+channel] = value.to_f32()
+        }
+        for k in 0u64..fall+right.len() {
+            let gain = if k < fall { 1.0 } else { right[fall+right.len()-k-1] }
+            tail[i*n+k] = block[n+k]*gain
+        }
+    }
+    d.history = move tail
+    d.previous = n
+    out
+}
+
+pub fn Vorbis.decode(mut d: Vorbis, packet: [u8]) -> Audio fails { Error } {
+    let b = Bits { data: packet }
+    if low_bit(mut b)? { fail .Malformed }
+    let index = little(mut b,ilog(d.modes.len()-1))?
+    if index >= d.modes.len() { fail .Malformed }
+    let mode = d.modes[index]
+    let prev = mode.large && low_bit(mut b)?
+    let next = mode.large && low_bit(mut b)?
+    let n = if mode.large { d.long.n } else { d.short.n }
+    let spectrum = vorbis_spectrum(mut b,d,d.maps[mode.map],n)?
+    vorbis_overlap(mut d,spectrum,mode.large,prev,next)?
+}

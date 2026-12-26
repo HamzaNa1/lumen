@@ -1,0 +1,160 @@
+namespace player
+
+@derive(Copy)
+priv struct N9Cell {
+    wl: u8 = 0
+    hl: u8 = 0
+    tx: u8 = 0
+    segment: u8 = 0
+    predicted: bool = false
+    skip: bool = false
+    refs: [u8;2] = [0;2]
+    modes: [u8;4] = [0;4]
+    uv: u8 = 0
+    filter: u8 = 4
+    mv: [[MotionVector;2];4] = [[MotionVector {};2];4]
+}
+
+priv struct N9Picture {
+    format: N9Format
+    planes: [VideoPlane;3] = [VideoPlane {};3]
+    aspect: f64 = 1.0
+    pixels: Vec<i16> = []
+}
+
+priv struct Vp9 {
+    models: [[u8;2051];4] = [N9_DEFAULT;4]
+    pictures: Vec<N9Picture> = []
+    slots: [u64;8] = [9;8]
+    previous: Vec<N9Cell> = []
+    format: N9Format = N9Format {}
+    visible: bool = false
+    key: bool = false
+    delta: [i64;6] = [1,0,-1,-1,0,0]
+    features: N9Features = N9Features {}
+}
+
+priv struct N9Tile {
+    h: N9Header
+    p: N9Probs
+    image: N9Picture
+    grid: Vec<N9Cell>
+    top: Vec<u8>
+    side: [u8;48] = [0;48]
+    left: u64 = 0
+    right: u64 = 0
+}
+
+priv fn n9_picture(h: N9Header) -> N9Picture fails { Error } {
+    let fmt = h.format
+    let aspect = (h.render_w*fmt.height).to_f64()/(h.render_h*fmt.width).to_f64()
+    let image = N9Picture { format: fmt, aspect }
+    let count = 0u64
+    for i in 0u64..3 {
+        let sx = if i == 0 { 0u64 } else { fmt.sx }
+        let sy = if i == 0 { 0u64 } else { fmt.sy }
+        let stride = (8*h.cols)>>sx
+        let rows = (8*h.rows)>>sy
+        image.planes[i] = VideoPlane { offset: count, stride, rows, width: (fmt.width+sx)>>sx,
+            height: (fmt.height+sy)>>sy, sx, sy }
+        count += stride*rows
+    }
+    if count > 25165824 { fail .Limit }
+    image.pixels = Vec.filled(count,0i16)
+    image
+}
+
+priv fn n9_boundary(k: u64, size: u64, shift: u64) -> u64 {
+    std.num.min(size,((k*((size+7)/8))>>shift)*8)
+}
+
+priv fn n9_tiles(d: Vp9, mut t: N9Tile, data: [u8]) fails { Error } {
+    let rows = 1u64<<t.h.tile_y
+    let cols = 1u64<<t.h.tile_x
+    let at = 0u64
+    for row in 0u64..rows {
+        for col in 0u64..cols {
+            let end = data.len()
+            if col+1 < cols || row+1 < rows {
+                if at+4 > end { fail .Truncated }
+                end = at+4+std.bytes.load_u32_be(data,at).to_u64()
+                if end > data.len() { fail .Truncated }
+                at += 4
+            }
+            t.left = n9_boundary(col,t.h.cols,t.h.tile_x)
+            t.right = n9_boundary(col+1,t.h.cols,t.h.tile_x)
+            let bottom = n9_boundary(row+1,t.h.rows,t.h.tile_y)
+            let y = n9_boundary(row,t.h.rows,t.h.tile_y)
+            let r = n9_reader(data[at..end])?
+            while y < bottom {
+                t.side = [0;48]
+                let x = t.left
+                while x < t.right {
+                    n9_partition(d,mut t,mut r,x,y,3)?
+                    x += 8
+                }
+                y += 8
+            }
+            at = end
+        }
+    }
+}
+
+priv fn n9_unit(mut d: Vp9, data: [u8]) -> u64 fails { Error } {
+    let h = n9_header(mut d,data)?
+    if h.existing < 8 {
+        let pos = d.slots[h.existing]
+        if pos >= d.pictures.len() { fail .Video }
+        return pos
+    }
+    let p = N9Probs { prob: d.models[h.context] }
+    n9_compressed(mut h,mut p,data[h.header..h.header+h.length])?
+    let t = N9Tile { h, p: move p, image: n9_picture(h)?, grid: Vec.filled(h.cols*h.rows,N9Cell {}),
+        top: Vec.filled(h.cols*6+48,0u8) }
+    n9_tiles(d,mut t,data[h.header+h.length..])?
+    if h.level > 0 { n9_filter(mut t) }
+    n9_save(mut d,h,t.p)
+    d.key = h.key
+    d.visible = h.visible
+    d.format = h.format
+    d.delta = h.delta
+    d.features = h.features
+    d.previous = move t.grid
+    // Several logical slots can point to the same picture. Recycle a physical picture only after its last slot changes.
+    let used = [false;10]
+    for i in 0u64..8 {
+        if (h.refresh>>i)&1 == 0 { used[d.slots[i]] = true }
+    }
+    let index = 0u64
+    while used[index] { index += 1 }
+    for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { d.slots[i] = index } }
+    if index == d.pictures.len() { d.pictures.push(move t.image) }
+    else { d.pictures[index] = move t.image }
+    if h.visible { index } else { 9u64 }
+}
+
+priv fn n9_packet(mut d: Vp9, data: [u8]) -> u64 fails { Error } {
+    if data.is_empty() || data.len() > MAX_PACKET { fail .Malformed }
+    let tag = data[data.len()-1].to_u64()
+    let width = ((tag>>3)&3)+1
+    let frames = (tag&7)+1
+    let size = 2+width*frames
+    if tag>>5 != 6 || size > data.len() || data[data.len()-size].to_u64() != tag {
+        return n9_unit(mut d,data)?
+    }
+    let end = data.len()-size
+    let pos = 0u64
+    let at = end+1
+    let last = 9u64
+    for _ in 0u64..frames {
+        let n = 0u64
+        for j in 0u64..width { n |= data[at+j].to_u64()<<(8*j) }
+        at += width
+        if n == 0 || pos+n > end { fail .Truncated }
+        let index = n9_unit(mut d,data[pos..pos+n])?
+        if index != 9 { last = index }
+        pos += n
+    }
+    if pos != end { fail .Malformed }
+    last
+}

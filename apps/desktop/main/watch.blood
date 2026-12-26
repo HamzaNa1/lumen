@@ -7,7 +7,7 @@ priv struct WatchConnection {
     resume: str = ""
 }
 
-priv fn watch_socket(origin: str, pin: str) -> net.WebSocket needs { net.Http } {
+priv fn watch_socket(origin: str, pin: str) -> net.WebSocket needs { net.Http, std.sys.Clock, std.sys.Random } {
     net.connect_socket(origin, "/api/v1/watch-groups", if origin.starts_with("https://") { pin.clone() } else { "" }) ?? net.WebSocket.new()
 }
 
@@ -54,7 +54,7 @@ priv fn attach_watch(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.A
     if !rt.watch.socket.enqueue(hello) { watch_closed(mut rt, mut scene, mut a) }
 }
 
-priv fn poll_watch(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App) needs { net.Http, std.Unsafe } {
+priv fn poll_watch(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App) needs { net.Http, std.sys.Clock, std.sys.Random } {
     if !rt.watch.socket.open() { return }
     for _ in 0..16 {
         let message = rt.watch.socket.poll() ?? { watch_closed(mut rt, mut scene, mut a); return }

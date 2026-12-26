@@ -1,0 +1,75 @@
+namespace player
+
+priv struct RefLists {
+    frames: [[u64;32];2] = [[0;32];2]
+}
+
+priv fn picture_order(avc: Avc, sh: Slice) -> i64 {
+    let n = avc.config.sps.poc_bits
+    if sh.idr { return sh.poc }
+    if n == 0 { return avc.last_poc + (if sh.reference { 2 } else { 1 }) }
+    let wrap = 1i64<<n
+    let low = avc.last_poc&(wrap-1)
+    let delta = sh.poc-low
+    if delta <= -(wrap/2) { delta += wrap }
+    if delta > wrap/2 { delta -= wrap }
+    avc.last_poc+delta
+}
+
+priv fn reference_lists(avc: Avc, sh: Slice, poc: i64) -> RefLists fails { Error } {
+    let lists = RefLists {}
+    if sh.kind == 2 { return lists }
+    let refs = avc.refs
+    if refs.is_empty() { fail .Video }
+    let wrap = 1i64<<avc.config.sps.frame_bits
+    let order: Vec<u64> = []
+    for i in 0u64..refs.len() { order.push(i) }
+    for list in 0u64..=sh.kind.to_u64() {
+        order.sort_by(|x,y| {
+            let a = refs[x]
+            let b = refs[y]
+            if sh.kind == 0 {
+                ((sh.frame+wrap-a.frame-1)%wrap).cmp((sh.frame+wrap-b.frame-1)%wrap)
+            } else if (a.poc < poc) != (b.poc < poc) {
+                if (a.poc < poc) == (list == 0) { .Less } else { .Greater }
+            } else if a.poc < poc { b.poc.cmp(a.poc) }
+            else { a.poc.cmp(b.poc) }
+        })
+        if list == 1 && order.len() > 1 && (refs[order[0]].poc < poc) == (refs[order[order.len()-1]].poc < poc) {
+            let tmp = order[0]
+            order[0] = order[1]
+            order[1] = tmp
+        }
+        let count = 0u64
+        for num in sh.reorder[list] {
+            let .Some(idx) = refs.find_index(|r| r.frame == num) else { fail .Video }
+            lists.frames[list][count] = idx
+            count += 1
+        }
+        for i in order {
+            if count == 32 { break }
+            if !sh.reorder[list].contains(refs[i].frame) {
+                lists.frames[list][count] = i
+                count += 1
+            }
+        }
+        if count < sh.refs[list].to_u64() { fail .Video }
+    }
+    lists
+}
+
+priv fn store_reference(mut avc: Avc, move pic: Picture) {
+    if !pic.reference { return }
+    avc.last_poc = pic.poc
+    if avc.config.sps.refs == 0 { return }
+    while avc.refs.len() >= avc.config.sps.refs.to_u64() { let _ = avc.refs.remove(0) ?? { return } }
+    avc.refs.push(move pic)
+}
+
+priv fn distance(poc: i64, past: i64, future: i64) -> i64 {
+    let td = std.num.clamp(future-past,-128,127)
+    if td == 0 { return 256 }
+    let tb = std.num.clamp(poc-past,-128,127)
+    let tx = (16384+(td/2).abs())/td
+    std.num.clamp((tb*tx+32)>>6,-1024,1023)
+}

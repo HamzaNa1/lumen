@@ -1,0 +1,49 @@
+namespace player
+
+test "AV1 preserves 10-bit tiles and film grain across reordered pictures and keyframe seeks" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion-av1.mp4")?
+        let movie = index(data)?
+        let t = movie.tracks[movie.track_index(.Video,1) ?? 0u64]
+        let d = a1_open(t.config)?
+        // MPV's unpadded yuv420p10le output with film grain enabled.
+        let expected: [u32;36] = [
+            0x989cdc31,0x5a7ecd92,0x9ef2c3d0,0x35a273e9,
+            0x28fd7021,0x3e6323fc,0x8716c5dc,0x0a39d7c8,
+            0xffd9d074,0x07da7d8a,0x498becdf,0xbd6e860c,
+            0x17fc13f3,0x606f6442,0xba25765e,0x7a86b024,
+            0x6898f75b,0xcaa31528,0xfd1fab37,0x88393cbb,
+            0xaf7b2cb2,0x8bf767ff,0x8ebc6286,0x7e72c1a8,
+            0x5967826d,0x08028fc2,0x9eeb502f,0xd52b9769,
+            0xf30ed87f,0x2f411037,0x7f84213a,0xdb568056,
+            0xf48f7256,0x6f24c869,0xbaad037f,0x0f945c0c
+        ]
+        let bytes = Vec.filled(208u64*136*3,0u8)
+        assert t.samples.len() == expected.len()
+        for i in 0u64..expected.len() {
+            let s = t.samples[i]
+            let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+            let picture = d.pictures[slot]
+            let output = a1_grain_image(picture)
+            assert picture.grain.apply && picture.h.s.depth == 10
+            assert planar_crc(mut bytes,picture.planes,output) == expected[i]
+        }
+        let first = t.samples[0]
+        assert (try a1_open([0x81u8,0,0])) is .Err(.Malformed)
+        assert (try a1_packet(mut d,[10u8,128])) is .Err(.Truncated)
+        assert (try a1_packet(mut d,data[first.offset..first.offset+first.size.to_u64()-1])) is .Err(_)
+        let p = Playback.open(move movie,Selection {})?
+        let frames: Vec<u32> = []
+        for i in 0u64..36 {
+            let c = present(mut p,data)?
+            assert c.frame.width == 208 && c.frame.height == 136 && c.frame.depth == 10 && c.frame.chroma == 420
+            assert c.audio.rate == 48000 && c.audio.frames() > 0
+            frames.push(std.hash.crc32(c.frame.pixels))
+        }
+        for i in [35u64,18,17,28,2,0] {
+            p.seek(Selection { seconds: (i.to_f64()+0.1)/24.0 })?
+            let chunk = present(mut p,data)?
+            assert std.hash.crc32(chunk.frame.pixels) == frames[i]
+        }
+    }
+}

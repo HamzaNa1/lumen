@@ -1,0 +1,105 @@
+namespace player
+
+@derive(Copy)
+priv struct SilkVoice {
+    history: [i64;320] = [0;320]
+    lpc: [i64;16] = [0;16]
+    gain: i64 = 65536
+    lsf: [i64;16] = [0;16]
+    fresh: bool = true
+}
+
+@inline
+priv fn silk_clip(x: i64) -> i64 { std.num.clamp(x,-32768,32767) }
+
+// Refine a 15-bit reciprocal once before rounding gain changes to the predictor's Q16 precision.
+priv fn silk_ratio(old: i64, current: i64) -> i64 {
+    let a = 31-ilog(old.to_u64()).to_i64()
+    let b = 31-ilog(current.to_u64()).to_i64()
+    let x = old<<a
+    let y = current<<b
+    let approx = 536870911/(y>>16)
+    let q = (x*approx)>>16
+    let error = x-(((y*q)>>32)<<3)
+    let shift = 13+a-b
+    let value = q+((error*approx)>>16)
+    if shift >= 0 { value>>shift } else { value<<(-shift) }
+}
+
+priv fn silk_inverse(gain: i64) -> i64 {
+    let shift = 31-ilog(gain.to_u64()).to_i64()
+    let v = gain<<shift
+    let approx = 536870911/(v>>16)
+    let error = (536870912-((v*approx)>>16))<<3
+    let value = (approx<<16)+((error*approx)>>16)
+    value>>(14-shift)
+}
+
+priv fn silk_whiten(history: [i64], coeff: [i64], mut residual: [i64], base: u64, lag: u64, gain: i64, scale: i64) {
+    let factor = silk_inverse(gain)
+    if scale != 16384 { factor = ((factor*scale)>>16)<<2 }
+    for i in base-lag-2..base {
+        let v = 2047i64
+        for k in 0u64..coeff.len() { v += coeff[k]*history[i-k-1] }
+        let e = silk_clip(history[i]-(v>>12))
+        residual[i] = (factor*e)>>16
+    }
+}
+
+priv fn silk_synthesis(mut h: SilkVoice, f: SilkFrame) -> Vec<i64> {
+    let order = if f.rate == 16 { 16u64 } else { 10u64 }
+    let step = 5*f.rate
+    let size = f.parts*step
+    let interp = !h.fresh && f.interp < 4
+    let coeff = silk_lpc(f.lsf[..order])
+    let a = coeff
+    if interp {
+        let blended = [0i64;16]
+        for j in 0u64..order { blended[j] = h.lsf[j]+((f.interp*(f.lsf[j]-h.lsf[j]))>>2) }
+        a = silk_lpc(blended[..order])
+    }
+    h.fresh = false
+    h.lsf = f.lsf
+    let output = Vec.filled(320+size,0i64)
+    let residual = Vec.filled(320+size,0i64)
+    let state = Vec.filled(16+size,0i64)
+    for i in 0u64..320 { output[i] = h.history[i] }
+    for i in 0u64..16 { state[i] = h.lpc[i] }
+    for k in 0u64..f.parts {
+        let pos = k*step
+        let base = pos+320
+        let gain = f.gains[k]
+        let ratio = silk_ratio(h.gain,gain)
+        if gain != h.gain {
+            for j in pos..pos+16 { state[j] = (ratio*state[j])>>16 }
+        }
+        let pitch = f.pitch[k].to_u64()
+        if k == 2 { a = coeff }
+        if pitch > 0 {
+            if k == 0 || (k == 2 && interp) {
+                let scale = if k == 0 { f.scale } else { 16384i64 }
+                silk_whiten(output,a[..order],mut residual,base,pitch,gain,scale)
+            } else if gain != h.gain {
+                for j in base-pitch-2..base { residual[j] = (ratio*residual[j])>>16 }
+            }
+        }
+        h.gain = gain
+        for j in pos..pos+step {
+            let v = f.excitation[j]<<6
+            if pitch > 0 {
+                let sum = 2i64
+                for m in 0u64..5 { sum += (residual[j+322-pitch-m]*(f.taps[k][m]<<7))>>16 }
+                v += sum<<1
+                residual[j+320] = std.num.clamp(v*2,-2147483648,2147483647)
+            }
+            let pred = order.to_i64()>>1
+            for m in 0u64..order { pred += (state[j+15-m]*a[m])>>16 }
+            let value = std.num.clamp(v+(pred<<4),-2147483648,2147483647)
+            state[j+16] = value
+            output[j+320] = silk_clip((((value*(gain>>6))>>16)+128)>>8)
+        }
+    }
+    for i in 0u64..320 { h.history[i] = output[i+size] }
+    for i in 0u64..16 { h.lpc[i] = state[i+size] }
+    output[320..].to_vec()
+}

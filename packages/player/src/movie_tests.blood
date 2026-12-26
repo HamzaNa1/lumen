@@ -1,0 +1,143 @@
+namespace player
+
+test "MP4 indexes edit lists, interleaved chunks and B frames without fetching mdat" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let movie = Movie { size: data.len() }
+        let bytes = 0u64
+        loop {
+            let from = movie.offset
+            let count = movie.needed
+            bytes += count
+            if movie.feed(data[from..from+count])? { break }
+        }
+        assert bytes < 17000
+        assert movie.tracks.len() == 2
+        let video = movie.tracks[0]
+        let audio = movie.tracks[1]
+        assert video.codec == "avc1"
+        assert video.width == 640 && video.height == 360
+        assert video.samples.len() == 480
+        assert video.samples[0].key && video.samples[0].offset == 48
+        assert video.decode_index(1) != 1
+        for frame in 0u64..480 {
+            let seconds = frame.to_f64()/24.0
+            let sample = video.samples[video.decode_index(frame)]
+            assert (sample.pts - seconds).abs() < 0.00001
+            assert video.frame_at(seconds + 0.001) == frame
+            assert video.samples[video.keyframe(frame)].key
+        }
+        assert audio.codec == "mp4a"
+        assert audio.rate == 48000
+        assert audio.samples[0].pts < 0.0
+        assert audio.samples[1].pts == 0.0
+        assert (movie.duration - 20.011).abs() < 0.00001
+    }
+}
+
+test "invalid box lengths, missing movie headers and out of range samples are rejected" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        for n in [0u64,4,8,15,32,48,data.len()-1] { assert (try index(data[..n])) is .Err(_) }
+        let pos = std.bytes.find(data,0,data.len(),b"stco")
+        data.put_u32_be(pos+12,0xffffffff)
+        assert (try index(data)) is .Err(.Truncated)
+        data.put_u32_be(0,1)
+        data.put_u64_be(8,std.u64.MAX)
+        assert (try index(data)) is .Err(.Malformed)
+    }
+}
+
+test "Matroska and WebM packets fit their source, preserve ordering and expose codec private data" {
+    provide { std.sys.Host } {
+        for name in ["playback-ac3.mkv","playback-eac3.mkv","playback-dts.mkv","playback.webm",
+                     "surround-ac3.mkv","surround-eac3.mkv","surround-dca.mkv"] {
+            let bytes = std.sys.Fs.read("tests/fixtures/$name")?
+            let m = index(bytes)?
+            assert m.tracks.len() >= 2 && m.duration >= 10.0
+            let v = m.tracks[0]
+            assert v.kind == .Video && v.samples[0].key
+            if name == "playback.webm" {
+                assert v.codec == "vp08" && m.tracks[1].codec == "A_VORBIS"
+            } else if name.starts_with("playback-") {
+                assert v.codec == "avc1" && !v.config.is_empty()
+                assert v.samples.len() == (if name == "playback-dts.mkv" { 480u64 } else { 479u64 })
+            } else { assert v.codec == "mp4v" }
+            for t in m.tracks {
+                assert !t.samples.is_empty()
+                let previous = -1.0
+                for i in 0u64..t.samples.len() {
+                    let s = t.samples[t.decode_index(i)]
+                    assert s.offset+s.size.to_u64() <= bytes.len()
+                    assert s.pts >= previous
+                    previous = s.pts
+                }
+            }
+        }
+    }
+}
+
+test "Matroska range reader starts at a cue and extends through successive clusters" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("tests/fixtures/playback-ac3.mkv")?
+        let m = Movie.window(bytes.len(),12.0)
+        let n = 0u64
+        loop {
+            let at = m.offset
+            n += m.needed
+            if m.feed(bytes[at..at+m.needed])? { break }
+        }
+        assert m.more && m.jumped
+        assert n < 16000
+        assert m.tracks[0].samples[0].key && m.tracks[0].samples[0].pts > 10.0
+        assert !m.covers(Selection { seconds: 1.0 }) && !m.covers(Selection { seconds: 19.0 })
+        let p = Playback.open(move m,Selection { seconds: 15.0, audio: 0 })?
+        let chunk = present(mut p,bytes)?
+        assert chunk.start == 15.0 && chunk.frame.width == 640
+        let cached = Playback.into_index(move p)
+        assert cached.covers(Selection { seconds: 19.0 })
+        assert !cached.covers(Selection { seconds: 19.0, subtitle: 1 })
+        let resumed = Playback.open(move cached,Selection { seconds: 19.9, audio: 0 })?
+        assert present(mut resumed,bytes)?.frame.height == 360
+    }
+}
+
+test "fixed, Xiph and signed EBML lacing reject invalid boundaries" {
+    let pos = 0u64
+    assert lace_sizes([2u8,1,2,3,4,5,6],2,mut pos)? == [2u64,2,2]
+    pos = 0
+    assert lace_sizes([2u8,1,2,1,2,3,4,5],1,mut pos)? == [1u64,2,2]
+    pos = 0
+    assert lace_sizes([2u8,0x82,0xbe,1,2,3,4,5],3,mut pos)? == [2u64,1,2]
+    pos = 0
+    assert (try lace_sizes([2u8,1,2,3,4],2,mut pos)) is .Err(.Malformed)
+    pos = 0
+    assert (try lace_sizes([2u8,0x82,0xbd,1,2,3,4],3,mut pos)) is .Err(.Malformed)
+    assert (try element([0xe7u8,0xff],30)) is .Err(.Malformed)
+    assert (try element([0x40u8],1)) is .Err(.Truncated)
+}
+
+test "fragmented MP4 respects track defaults, signed offsets, 64-bit time and media bounds" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(88)
+    b.push_str("traf")
+    b.push_u32_be(28)
+    b.push_str("tfhd")
+    for value in [0x20038u32,1,3000,8,0x10000] { b.push_u32_be(value) }
+    b.push_u32_be(20)
+    b.push_str("tfdt")
+    b.push_u32_be(0x01000000)
+    b.push_u64_be(4500000000)
+    b.push_u32_be(32)
+    b.push_str("trun")
+    for value in [0x01000805u32,2,104,0,0,0xfffffa24] { b.push_u32_be(value) }
+    let movie = Movie { size: 632, offset: 512, tracks: [Track { kind: .Video, id: 1, scale: 90000, codec: "avc1" }] }
+    let short = movie.clone()
+    short.size -= 1
+    assert (try mp4_fragment(mut short,b.view_of())) is .Err(.Truncated)
+    mp4_fragment(mut movie,b.view_of())?
+    let samples = movie.tracks[0].samples
+    assert samples.len() == 2 && samples[0].key && !samples[1].key
+    assert samples[0].offset == 616 && samples[1].offset == 624
+    assert samples[0].pts == 50000.0 && (samples[1].pts-50000.0-1.0/60.0).abs() < 0.000001
+}

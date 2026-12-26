@@ -1,0 +1,81 @@
+namespace player
+
+priv fn a1_comp_context(a: A1Block) -> u64 {
+    let u = a.above.refs
+    let l = a.west.refs
+    if a.top && a.left {
+        if u[1] == 0 && l[1] == 0 { return a1_num((u[0] >= 5) != (l[0] >= 5)) }
+        if u[1] == 0 { return 2+a1_num(u[0] == 0 || u[0] >= 5) }
+        if l[1] == 0 { return 2+a1_num(l[0] == 0 || l[0] >= 5) }
+        return 4u64
+    }
+    if !a.top && !a.left { return 1u64 }
+    let one = if a.top { u } else { l }
+    if one[1] == 0 { a1_num(one[0] >= 5) } else { 3u64 }
+}
+
+priv fn a1_pair_context(a: A1Block) -> u64 {
+    let u = a.above.refs
+    let l = a.west.refs
+    let up = u[1] != 0
+    let lp = l[1] != 0
+    let same = (u[0] >= 5) == (l[0] >= 5)
+    let uu = up && (u[0] >= 5) == (u[1] >= 5)
+    let lu = lp && (l[0] >= 5) == (l[1] >= 5)
+    if u[0] > 0 && l[0] > 0 {
+        if !up && !lp { return 1+2*a1_num(same) }
+        if !up || !lp { return if uu || lu { 3+a1_num(same) } else { 1u64 } }
+        if !uu && !lu { return 0u64 }
+        if !uu || !lu { return 2u64 }
+        return 3+a1_num(same)
+    }
+    if !up && !lp { return 2u64 }
+    if a.top && a.left { 1+2*a1_num(uu || lu) } else { 4*a1_num(uu || lu) }
+}
+
+@inline
+priv fn a1_balance(x: u64, y: u64) -> u64 { a1_num(x >= y)+a1_num(x > y) }
+
+priv fn a1_references(h: A1Header, mut r: A1Reader, a: A1Block) -> [u8;2] fails { Error } {
+    if a.cell.skip_mode { return [h.skip[0].to_u8(),h.skip[1].to_u8()] }
+    let seg = h.seg.mask[a.seg]
+    if seg&32 != 0 { return [h.seg.value[a.seg][5].to_u8(),0u8] }
+    if seg&192 != 0 { return [1u8,0] }
+    let pair = h.compound && a.w >= 2 && a.h >= 2 && a1_prob(mut r,ACDF_COMP_MODE,a1_comp_context(a))?
+    let n = [0u64;8]
+    for i in 0u64..2 {
+        n[a.above.refs[i].to_u64()] += 1
+        n[a.west.refs[i].to_u64()] += 1
+    }
+    let side = a1_balance(n[1]+n[2]+n[3]+n[4],n[5]+n[6]+n[7])
+    let low = a1_balance(n[1]+n[2],n[3]+n[4])
+    let last = a1_balance(n[1],n[2])
+    let gold = a1_balance(n[3],n[4])
+    let high = a1_balance(n[5]+n[6],n[7])
+    let alt = a1_balance(n[5],n[6])
+    if pair && !a1_prob(mut r,ACDF_COMP_REF_TYPE,a1_pair_context(a))? {
+        if a1_prob(mut r,ACDF_UNI_COMP_REF,3*side)? { return [5u8,7] }
+        let ctx = a1_balance(n[2],n[3]+n[4])
+        if !a1_prob(mut r,ACDF_UNI_COMP_REF,3*ctx+1)? { return [1u8,2] }
+        return [1u8,(3+a1_num(a1_prob(mut r,ACDF_UNI_COMP_REF,3*gold+2)?)).to_u8()]
+    }
+    let back = !pair && a1_prob(mut r,ACDF_SINGLE_REF,6*side)?
+    let refs = [0u8;2]
+    if !back {
+        let base = if pair { ACDF_COMP_REF } else { ACDF_SINGLE_REF }
+        let k = if pair { 3u64 } else { 6u64 }
+        let start = if pair { 0u64 } else { 2u64 }
+        if !a1_prob(mut r,base,k*low+start)? {
+            refs[0] = (1+a1_num(a1_prob(mut r,base,k*last+start+1)?)).to_u8()
+        } else {
+            refs[0] = (3+a1_num(a1_prob(mut r,base,k*gold+start+2)?)).to_u8()
+        }
+    }
+    if back || pair {
+        let base = if pair { ACDF_COMP_BWD_REF } else { ACDF_SINGLE_REF }
+        let far = a1_prob(mut r,base,if pair { high*2 } else { high*6+1 })?
+        let index = if far { 7u64 } else { 5+a1_num(a1_prob(mut r,base,if pair { alt*2+1 } else { alt*6+5 })?) }
+        refs[a1_num(pair)] = index.to_u8()
+    }
+    refs
+}

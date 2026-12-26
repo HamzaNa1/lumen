@@ -1,0 +1,175 @@
+namespace player
+
+@derive(Copy)
+priv struct HUnit {
+    intra: bool
+    split: bool
+    bypassed: bool
+    chroma: i64 = -1
+    max_depth: i64 = 0
+}
+
+priv fn h_qp_delta(mut c: Entropy, mut f: HFrame, s: HSequence) fails { Error } {
+    let v = 0i64
+    while v < 5 && bin(mut c,HC_QP+yes(v != 0))? == 1 { v += 1 }
+    if v == 5 { v += extension(mut c,0)? }
+    if v != 0 && bypass(mut c)? != 0 { v = -v }
+    let off = 6*(s.depth-8)
+    if v < -(26+off/2) || v > 25+off/2 { fail .Video }
+    f.qp = (f.qp+v+52+2*off)%(52+off)-off
+    f.delta = true
+}
+
+priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, sh: HSlice, unit: HUnit, plane: u64, x: i64, y: i64, log: u64, coded: bool) fails { Error } {
+    let scale = if plane == 0 { 1i64 } else { 2i64 }
+    let n = 1u64<<log
+    let mode = if plane == 0 { f.cells[h_cell(s,x,y)].mode.to_i64() } else { unit.chroma }
+    if unit.intra { h_predict(mut f,s,p,plane,x/scale,y/scale,log,mode) }
+    if coded {
+        let coeff = [0i64;1024]
+        h_transform(mut c,s,p,sh,plane,log,mode,unit.bypassed,f.qp,mut coeff)?
+        let pitch = (s.width/scale).to_u64()
+        let at = h_base(s,plane)+(y/scale).to_u64()*pitch+(x/scale).to_u64()
+        for row in 0u64..n {
+            for col in 0u64..n {
+                let i = at+row*pitch+col
+                f.pic.yuv[i] = clip_pixel(f.pic.yuv[i].to_i64()+coeff[row*n+col],s.depth)
+            }
+        }
+    }
+    let count = n.to_i64()*scale/4
+    for j in 0i64..count {
+        for i in 0i64..count {
+            let at = h_cell(s,x+i*4,y+j*4)
+            f.cells[at].ready |= 1u8<<plane.to_u8()
+            if plane == 0 { f.cells[at].cbf = coded }
+        }
+    }
+}
+
+priv fn h_transform_tree(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, sh: HSlice, unit: HUnit, x: i64, y: i64, log: i64, depth: i64, part: i64, parent: [bool;2]) fails { Error } {
+    let forced = unit.split && depth == 0 && (unit.intra || s.hierarchy[0] == 0)
+    let split = log > s.max_tu || forced
+    if !split && log > s.min_tu && depth < unit.max_depth {
+        split = bin(mut c,HC_TU_SPLIT+(5-log).to_u64())? != 0
+    }
+    let chroma = parent
+    if log > 2 {
+        for i in 0u64..2 {
+            if parent[i] { chroma[i] = bin(mut c,HC_CBF_C+depth.to_u64())? != 0 }
+        }
+    }
+    let size = 1i64<<log
+    if split {
+        if log <= s.min_tu { fail .Video }
+        for i in 0i64..4 {
+            h_transform_tree(mut c,mut f,s,p,sh,unit,x+i%2*(size/2),y+i/2*(size/2),log-1,depth+1,i,chroma)?
+        }
+        return
+    }
+    let cbf = chroma[0] || chroma[1]
+    let luma = (!unit.intra && depth == 0 && !cbf) || bin(mut c,HC_CBF_Y+yes(depth == 0))? != 0
+    if (luma || cbf) && p.delta && !f.delta { h_qp_delta(mut c,mut f,s)? }
+    h_mark(mut f,s,x,y,size,size,true)
+    h_reconstruct(mut c,mut f,s,p,sh,unit,0,x,y,log.to_u64(),luma)?
+    if log > 2 || part == 3 {
+        let offset = if log == 2 { 4i64 } else { 0i64 }
+        for i in 0u64..2 {
+            h_reconstruct(mut c,mut f,s,p,sh,unit,i+1,x-offset,y-offset,std.num.max(2i64,log-1).to_u64(),chroma[i])?
+        }
+    }
+}
+
+priv fn h_pcm(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size: i64) fails { Error } {
+    c.b.pos = (c.b.pos+7)&~7u64
+    for plane in 0u64..3 {
+        let scale = if plane == 0 { 1i64 } else { 2i64 }
+        let depth = s.pcm_bits[yes(plane != 0)]
+        let pitch = s.width/scale
+        for j in 0i64..size/scale {
+            let pos = h_base(s,plane)+((y/scale+j)*pitch+x/scale).to_u64()
+            for i in 0u64..(size/scale).to_u64() {
+                f.pic.yuv[pos+i] = (bits(mut c.b,depth)?<<(s.depth-depth)).to_i16()
+            }
+        }
+    }
+    c.range = 510
+    c.offset = bits(mut c.b,9)?
+    if c.offset >= 510 { fail .Video }
+    h_mark(mut f,s,x,y,size,size,true)
+    for j in 0i64..size/4 {
+        for i in 0i64..size/4 {
+            let at = h_cell(s,x+i*4,y+j*4)
+            f.cells[at].mode = 1
+            f.cells[at].no_filter = s.pcm_free
+            f.cells[at].ready = 7
+        }
+    }
+}
+
+priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64) fails { Error } {
+    let s = decoder.config.s
+    let p = decoder.config.p
+    let size = 1i64<<log
+    let bypassed = p.bypass && bin(mut c,HC_BYPASS)? != 0
+    let skip = false
+    if sh.kind != 2 {
+        let ctx = yes(h_neighbor(f,s,x-1,y).skip)+yes(h_neighbor(f,s,x,y-1).skip)
+        skip = bin(mut c,HC_SKIP+ctx)? != 0
+    }
+    let intra = sh.kind == 2 || (!skip && bin(mut c,HC_PRED)? != 0)
+    let split = !skip && (!intra || log == s.min_cu) && bin(mut c,HC_PART)? == 0
+    let unit = HUnit { intra, split, bypassed, max_depth: s.hierarchy[yes(intra)] }
+    let residual = true
+    if intra {
+        if !split && s.pcm && log >= s.pcm_min && log <= s.pcm_max && terminate(mut c)? {
+            h_pcm(mut c,mut f,s,x,y,size)?
+            residual = false
+        } else {
+            if split { unit.max_depth += 1 }
+            unit.chroma = h_intra_modes(mut c,mut f,s,x,y,size,split)?
+        }
+    } else {
+        residual = h_inter(mut c,mut f,decoder,sh,x,y,log,skip,split)?
+    }
+    if residual { h_transform_tree(mut c,mut f,s,p,sh,unit,x,y,log,0,0,[true,true])? }
+    else { h_mark(mut f,s,x,y,size,size,true) }
+    for j in 0i64..size/4 {
+        for i in 0i64..size/4 {
+            let at = h_cell(s,x+i*4,y+j*4)
+            f.cells[at].depth = (s.ctb-log).to_i8()
+            f.cells[at].qp = f.qp.to_i8()
+            f.cells[at].skip = skip
+            if bypassed { f.cells[at].no_filter = true }
+            f.cells[at].ready = 7
+        }
+    }
+}
+
+priv fn h_tree(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64) fails { Error } {
+    let s = decoder.config.s
+    let p = decoder.config.p
+    if x >= s.width || y >= s.height { return }
+    let size = 1i64<<log
+    let split = x+size > s.width || y+size > s.height
+    if !split && log > s.min_cu {
+        let depth = s.ctb-log
+        let ctx = yes(h_neighbor(f,s,x-1,y).depth.to_i64() > depth)+yes(h_neighbor(f,s,x,y-1).depth.to_i64() > depth)
+        split = bin(mut c,HC_SPLIT+ctx)? == 1
+    }
+    let group = p.delta && (log == p.min_qp || (log > p.min_qp && !split))
+    if group {
+        let last = (1i64<<s.ctb)-1
+        let a = if x&last != 0 { f.cells[h_cell(s,x-1,y)].qp.to_i64() } else { f.prev_qp }
+        let b = if y&last != 0 { f.cells[h_cell(s,x,y-1)].qp.to_i64() } else { f.prev_qp }
+        f.qp = (a+b+1)>>1
+        f.delta = false
+    }
+    if split {
+        if log <= s.min_cu { fail .Video }
+        for i in 0i64..4 {
+            h_tree(mut c,mut f,decoder,sh,x+i%2*(size/2),y+i/2*(size/2),log-1)?
+        }
+    } else { h_unit(mut c,mut f,decoder,sh,x,y,log)? }
+    if group { f.prev_qp = f.qp }
+}

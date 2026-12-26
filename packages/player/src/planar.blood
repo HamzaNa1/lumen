@@ -1,0 +1,51 @@
+namespace player
+
+@derive(Copy, Eq)
+priv struct MotionVector {
+    x: i16 = 0
+    y: i16 = 0
+}
+
+@derive(Copy)
+priv struct VideoPlane {
+    offset: u64 = 0
+    stride: u64 = 0
+    rows: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+    sx: u64 = 0
+    sy: u64 = 0
+}
+
+priv fn planar_frame(samples: [i16], planes: [VideoPlane;3], depth: i64, code: i64, full: bool, aspect: f64) -> Frame {
+    let y = planes[0]
+    let u = planes[1]
+    let v = planes[2]
+    let m = color_matrix(code,full,y.height > 576 || y.width > 1024)
+    if u.sx == 1 && u.sy == 1 && (y.width|y.height)&1 == 0 {
+        let frame = wide_yuv420(samples,depth,y.stride,y.rows,0,0,y.width,y.height,m)
+        frame.pixel_aspect = aspect
+        return move frame
+    }
+    let pixels = Vec.filled(y.width*y.height*4,0u8)
+    let mid = 1i64<<(depth-1)
+    let bias = mid-(m.bias<<(depth-8))*m.y
+    for j in 0u64..y.height {
+        for i in 0u64..y.width {
+            let at = (j>>u.sy)*u.stride+(i>>u.sx)
+            let a = samples[y.offset+j*y.stride+i].to_i64()
+            let b = samples[u.offset+at].to_i64()
+            let c = samples[v.offset+at].to_i64()
+            let pixel = if code == 0 {
+                // In the RGB color space the stored planes are G, B, R.
+                rgb(0,c,a,b,depth-8)
+            } else {
+                rgb(a*m.y+bias,m.rv*(c-mid),-m.gu*(b-mid)-m.gv*(c-mid),m.bu*(b-mid),depth)
+            }
+            std.bytes.store_u32_le(mut pixels.items,(j*y.width+i)*4,pixel.to_u32())
+        }
+    }
+    let chroma = if u.sx == 0 { 444i64 } else if u.sy == 0 { 422i64 } else { 420i64 }
+    let matrix = if code == 0 { 0i64 } else { m.code }
+    Frame { width: y.width, height: y.height, pixel_aspect: aspect, pixels: move pixels, depth, chroma, matrix, full_range: full }
+}

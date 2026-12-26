@@ -1,0 +1,70 @@
+namespace desktop
+
+priv struct PlaybackStats {
+    source: f64 = 0.0
+    output: f64 = 0.0
+    shown: u64 = 0
+    played: u64 = 0
+    started: bool = false
+    bitrate: i64 = 0
+    network: i64 = 0
+}
+
+priv fn record_picture(mut stats: PlaybackStats) {
+    if !stats.started {
+        stats.started = true
+        stats.played = 0
+        return
+    }
+    stats.shown += 1
+    if stats.played >= 1000000000 {
+        stats.output = stats.shown.to_f64()*1000000000.0/stats.played.to_f64()
+        stats.played = 0
+        stats.shown = 0
+    }
+}
+
+priv fn pixel_format(f: player.Frame) -> str {
+    if f.width == 0 { return "" }
+    let layout = if f.matrix == 0 { "GBR" } else if f.chroma == 400 { "Gray" } else { "YUV ${f.chroma}" }
+    "$layout · ${f.depth}-bit"
+}
+
+priv fn video_colour(f: player.Frame) -> str {
+    if f.width == 0 { return "" }
+    let matrix = match f.matrix { 0 => "RGB", 1 => "BT.709", 9 => "BT.2020", _ => "BT.601" }
+    let range = if f.full_range { "Full" } else { "Limited" }
+    "$matrix · $range"
+}
+
+priv fn video_range(f: player.Frame) -> str {
+    if f.width == 0 { return "" }
+    match f.transfer { 16 => "HDR (PQ)", 18 => "HLG", _ => "SDR" }
+}
+
+priv fn frame_rate_label(rate: f64) -> str {
+    if rate > 0.0 { "${std.text.fmt_f64_fixed(rate,2)} fps" } else { "" }
+}
+
+pub fn NativePlayer.diagnostics_json(pl: NativePlayer, viewport: ui.Size) -> str {
+    let f = pl.frame
+    let res = if f.width > 0 { "${f.width}×${f.height}" } else { "" }
+    let dimensions = if viewport.w > 0.0 && viewport.h > 0.0 { "${viewport.w.round().to_i64()}×${viewport.h.round().to_i64()}" } else { "" }
+    let local = !pl.local_file.is_empty() && !pl.converted
+    let proto = if local { "Local file" } else if pl.stream_url.starts_with("https://") { "HTTPS" } else { "HTTP" }
+    let protocol = if pl.converted { "HLS over $proto" } else { proto }
+    let media = if pl.video_codec.is_empty() { "Audio" } else { "Video" }
+    let codecs = "${pl.video_codec} ${pl.audio_codec}".trim()
+    let quality = if pl.converted { pl.active_quality } else { pl.quality }
+    let speed = if local { "" } else { client.bitrate_label(pl.stats.network) }
+    """
+    {"player":"Lumen","protocol":${wire.quote(protocol)},"streamType":${wire.quote(media)},
+     "playMethod":${wire.quote(if pl.converted { "Converted" } else { "Direct play" })},
+     "qualityBitrate":${wire.quote(client.bitrate_label(pl.stats.bitrate))},"networkSpeed":${wire.quote(speed)},
+     "videoResolution":${wire.quote(res)},"videoHeight":${f.height},"playerDimensions":${wire.quote(dimensions)},
+     "decoder":${wire.quote("Blood $codecs")},"pixelFormat":${wire.quote(pixel_format(f))},
+     "colour":${wire.quote(video_colour(f))},"dynamicRange":${wire.quote(video_range(f))},
+     "frameRate":${wire.quote(frame_rate_label(pl.stats.source))},"outputFrameRate":${wire.quote(frame_rate_label(pl.stats.output))},
+     "droppedFrames":"${pl.dropped}","activeQuality":${wire.quote(quality)},"converted":${pl.converted}}
+    """
+}

@@ -162,6 +162,8 @@ pub struct WatchState {
     clock: client.WatchClock = client.WatchClock {}
 }
 
+pub enum VolumeSync { Settled, Pending, Confirming }
+
 pub struct PlayerState {
     id: str = ""
     title_id: str = ""
@@ -188,6 +190,8 @@ pub struct PlayerState {
     seek_preview: Option<f32> = .None
     timeline_hover_sec: Option<f32> = .None
     volume: f64 = 100.0
+    volume_sync: VolumeSync = .Settled
+    reported_buffering: bool = false
     muted: bool = false
     paused: bool = false
     buffering: bool = false
@@ -232,6 +236,8 @@ pub struct PlayerState {
     track_memory_error: str = ""
     choice_saves: client.ChoiceSaves = client.ChoiceSaves {}
     video_image_id: u32 = 0u32
+    video_aspect: f32 = 0.0
+    caption: str = ""
     poster_url: str = ""
     pending_click: bool = false
     wheel_time: f64 = 0.0
@@ -254,7 +260,7 @@ pub struct App {
     returning: str = ""
     login_account: str = ""
     app_version: str = ""
-    mpv_version: str = ""
+    player_name: str = ""
     path: str = "/"
     previous: str = "/"
     section: str = ""

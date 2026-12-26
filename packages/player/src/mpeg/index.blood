@@ -1,0 +1,172 @@
+namespace player
+
+// PES times are truncated to 90 kHz. A one-tick error can move a 48 kHz sample across a rounding boundary.
+priv fn align_time(pts: f64, origin: f64, rate: f64) -> f64 {
+    let exact = origin+((pts-origin)*rate).round()/rate
+    if (exact-pts).abs() <= 1.0/90000.0+0.0000001 { exact } else { pts }
+}
+
+priv fn mux_video_name(data: [u8]) -> str fails { Error } {
+    let pos = mpeg_start(data,0)
+    if pos+4 > data.len() { fail .Video }
+    let byte = data[pos+3]
+    if byte == 0xb3 || byte == 0xb8 || byte == 0 { return "mp2v" }
+    if byte == 0x40 || byte == 0x42 || byte == 0x46 { return "hvc1" }
+    if byte&31 == 9 || byte&31 == 7 || byte&31 == 6 { return "avc1" }
+    fail .Unsupported
+}
+
+priv fn mux_picture(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64, final: bool) -> u64 fails { Error } {
+    if t.codec.is_empty() { t.codec = mux_video_name(data)? }
+    if t.codec == "mp2v" || t.codec == "mp1v" {
+        let n = v2_boundary(data,final)
+        if n == 0 { return 0 }
+        let (offset,size) = mux_range(l.spans,at,at+n)?
+        if t.samples.is_empty() {
+            l.sequence.next = if l.syncing && t.frame_duration > 0.0 { align_time(pts,l.origin,1.0/t.frame_duration) } else { pts }
+            if l.syncing && l.reordered && t.frame_duration > 0.0 {
+                let header = std.bytes.find(data,0,n,b"\x00\x00\x01\x00")
+                if header < n && header+6 <= n {
+                    let leading = std.bytes.load_u16_be(data,header+4)>>6
+                    if leading < 18 { l.sequence.next -= leading.to_f64()*t.frame_duration }
+                }
+            }
+        }
+        v2_index_picture(mut l.sequence,mut t,data[..n],offset,size)?
+        l.next = l.sequence.next
+        return n
+    }
+    let unit = annex_unit(data,t.codec == "hvc1",final)?
+    if unit.size == 0 { return 0 }
+    if t.samples.is_empty() {
+        if !unit.key { fail .Video }
+        if t.config.is_empty() { annex_config(mut t,data[..unit.header])? }
+    }
+    let (offset,size) = mux_range(l.spans,at,at+unit.size)?
+    if !t.samples.is_empty() {
+        let span = (pts-l.last).abs()
+        if span > 0.001 && span < 1.0 && (t.frame_duration == 0.0 || span < t.frame_duration) {
+            t.frame_duration = span
+        }
+    }
+    let length = if t.frame_duration > 0.0 { t.frame_duration } else { 1.0/25.0 }
+    t.samples.push(Sample { offset, size: size.to_u32(), pts, duration: length, key: unit.key })
+    l.next = std.num.max(l.next,pts+length)
+    l.last = pts
+    unit.size
+}
+
+priv fn mux_sound(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64, final: bool) -> u64 fails { Error } {
+    if data.len() < 7 { if final { fail .Truncated }; return 0 }
+    if !final && data.len() < 16384 { return 0 }
+    let h = sound_header(mut l.sound,data)?
+    if h.size > data.len() { if final { fail .Truncated }; return 0 }
+    if h.size == 0 { fail .Malformed }
+    if h.samples == 0 { return h.size }
+    if t.samples.is_empty() {
+        t.codec = h.codec.clone()
+        t.rate = h.rate
+        t.channels = h.channels
+        t.config = h.config.clone()
+    }
+    if h.codec != t.codec || h.rate != t.rate || h.channels != t.channels { fail .Unsupported }
+    let (offset,size) = mux_range(l.spans,at+h.header,at+h.size)?
+    let dt = h.samples.to_f64()/t.rate.to_f64()
+    let time = if l.syncing { align_time(pts,l.origin,1.0/dt) }
+        else if !t.samples.is_empty() && (l.next-pts).abs() < 0.00005 { l.next } else { pts }
+    t.samples.push(Sample { offset, size: size.to_u32(), pts: time, duration: dt, key: true })
+    l.next = time+dt
+    l.sound.samples += h.samples
+    h.size
+}
+
+priv fn mux_index(mut l: MuxLane, mut t: Track, base: i64, limit: u64, final: bool) -> u64 fails { Error } {
+    let buf = std.mem.replace(mut l.data,std.bytes.Bytes.new())
+    let data = buf.view_of()
+    let start = t.samples.len()
+    let pos = 0u64
+    let time = 0u64
+    let used = 0u64
+    while pos < data.len() {
+        if l.syncing {
+            let start_byte = pos
+            pos = mux_sync(t,data,pos,final)?
+            l.next += (pos-start_byte).to_f64()*l.byte_duration
+            if pos == data.len() { used = l.times.len(); break }
+        }
+        if t.samples.len()-start >= limit { fail .Limit }
+        let pts = l.next
+        while time < l.times.len() && l.times[time].at <= pos {
+            pts = mpeg_time(l.times[time].pts,base)
+            time += 1
+        }
+        let amount = if l.video { mux_picture(mut t,mut l,data[pos..],pos,pts,final)? }
+            else { mux_sound(mut t,mut l,data[pos..],pos,pts,final)? }
+        if amount == 0 {
+            if data.len()-pos >= MAX_PACKET { fail .Limit }
+            if final { fail .Truncated }
+            break
+        }
+        pos += amount
+        l.syncing = false
+        used = time
+    }
+    l.data = move buf
+    mux_pending(mut l,pos,used)
+    pos
+}
+
+priv fn mpeg_mux(mut m: Movie, input: [u8]) -> bool fails { Error } {
+    if m.mux.phase != .Media { return mux_probe(mut m,input[..m.needed])? }
+    let length = std.num.min(MUX_WINDOW,m.size-m.offset)
+    if input.len() < length { m.needed = length; return false }
+    let data = input[..length]
+    let last = m.offset+length == m.size
+    let n = if m.format == .Program { program_packets(mut m.mux,data,m.offset,last)? }
+        else { transport_packets(mut m.mux,data,m.offset)? }
+    if n == 0 || (last && n != length) { fail .Truncated }
+    m.offset += n
+    if m.tracks.is_empty() {
+        for lane in m.mux.lanes {
+            if !lane.times.is_empty() && mpeg_time(lane.times[0].pts,m.mux.base) < 0.0 { m.mux.base = lane.times[0].pts }
+        }
+    }
+    for i in 0u64..m.mux.lanes.len() {
+        if i >= m.tracks.len() {
+            let lane = m.mux.lanes[i]
+            m.tracks.push(Track { kind: if lane.video { .Video } else { .Audio }, id: lane.id, codec: "" })
+        }
+        let count = m.tracks[i].samples.len()
+        let consumed = mux_index(mut m.mux.lanes[i],mut m.tracks[i],m.mux.base,MAX_SAMPLES-m.sample_count,last)?
+        m.mux.retained -= consumed
+        m.sample_count += m.tracks[i].samples.len()-count
+    }
+    if last {
+        m.more = false
+        m.duration = 0.0
+        return true
+    }
+    m.needed = std.num.min(MUX_WINDOW,m.size-m.offset)
+    if m.target < 0.0 || m.mux.base == NO_PTS { return false }
+    if m.mux.resume == 0 && m.size > 2*MUX_WINDOW {
+        m.mux.resume = m.offset
+        m.mux.phase = .Tail
+        mux_request(mut m,m.size-262144)
+        return false
+    }
+    mux_ready(mut m)
+}
+
+priv fn mux_payload(m: Movie, lane: u64, sample: Sample, data: [u8]) -> Vec<u8> fails { Error } {
+    if m.format == .Avi {
+        if m.avi.lanes[lane].annex { return annex_packet(data)? }
+        return skip_gaps(m.mux.lanes[lane].gaps,sample.offset,data)?
+    }
+    if m.format != .Program && m.format != .Transport { return [] }
+    let l = m.mux.lanes[lane]
+    let bytes = if m.format == .Transport { transport_bytes(data,sample.offset,m.mux.stride,l.id)? }
+        else { skip_gaps(l.gaps,sample.offset,data)? }
+    let codec = m.tracks[lane].codec
+    if codec == "avc1" || codec == "hvc1" { return annex_packet(if bytes.is_empty() { data } else { bytes.view_of() })? }
+    move bytes
+}

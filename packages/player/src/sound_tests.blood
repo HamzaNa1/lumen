@@ -1,0 +1,160 @@
+namespace player
+
+test "WAVE skips odd-sized padded chunks and seeks inside a packet, AIFF retains signed big-endian samples" {
+    let wave = b"RIFF\x36\0\0\0WAVEJUNK\x01\0\0\0\x55\0fmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x08\0\0\0\0\x80\0\0\0\x40\0\xc0"
+    let p = Playback.open(index(wave)?,Selection { seconds: 0.00025 })?
+    let chunk = present(mut p,wave)?
+    assert chunk.audio.rate == 8000 && chunk.audio.channels == 1
+    assert chunk.audio.samples == [0.5f32,-0.5]
+    assert (try index(wave[..wave.len()-1])) is .Err(.Truncated)
+    let aiff = b"FORM\0\0\0\x36AIFFCOMM\0\0\0\x12\0\x01\0\0\0\x04\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0SSND\0\0\0\x10\0\0\0\0\0\0\0\0\x80\0\0\0\x40\0\xc0\0"
+    let q = Playback.open(index(aiff)?,Selection {})?
+    let pcm = present(mut q,aiff)?.audio
+    assert pcm.rate == 44100
+    assert pcm.samples == [-1.0f32,0.0,0.5,-0.5]
+}
+
+test "FLAC mid-side prediction yields the reference PCM, honors seek points and checks frame integrity" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/stereo.flac")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        assert t.samples.len() == 8
+        let first = t.samples[0]
+        let jump = t.samples[4]
+        let p = Playback.open(move movie,Selection {})?
+        let pcm: Vec<u8> = []
+        loop {
+            let chunk = present(mut p,data)?
+            assert chunk.audio.channels == 2 && chunk.audio.rate == 48000
+            pcm.append_move(chunk.audio.pcm(0,100.0,false))
+            if chunk.end == p.duration { break }
+        }
+        assert pcm.len() == 49152 && std.hash.crc32(pcm) == 0x891a8509
+        let indexed = data[..42].to_vec()
+        indexed.push_u32_be(0x83000012)
+        indexed.push_u64_be(6144)
+        indexed.push_u64_be(jump.offset-first.offset)
+        indexed.push_u16_be(1536)
+        indexed.append_move(data[first.offset..].to_vec())
+        let m = Movie.window(indexed.len(),0.15)
+        while !m.feed(indexed[m.offset..m.offset+m.needed])? {}
+        assert m.jumped && m.tracks[0].samples[0].pts == 0.128
+        let q = Playback.open(move m,Selection { seconds: 0.15 })?
+        assert present(mut q,indexed)?.audio.pcm(0,100.0,false) == pcm[28800..38400].to_vec()
+        data[first.offset+20] ^= 1
+        let bad = Playback.open(index(data)?,Selection {})?
+        assert (try present(mut bad,data)) is .Err(.Malformed)
+    }
+}
+
+test "MPEG Layer III skips ID3, honors gapless sample counts and primes the reservoir on every seek" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/sweep.mp3")?
+        let m = index(data)?
+        assert m.tracks[0].samples.len() == 22
+        assert m.tracks[0].samples[0].pts < 0.0
+        let p = Playback.open(move m,Selection {})?
+        let values: Vec<f32> = []
+        loop {
+            let chunk = present(mut p,data)?
+            values.append_move(move chunk.audio.samples)
+            if chunk.end == p.duration { break }
+        }
+        let indices: [u64;10] = [0,1,100,254,8045,12348,27001,31415,40221,46229]
+        let reference: [i64;10] = [2855,7353,7703,11693,-9820,8852,-6560,13140,3505,2779]
+        assert values.len() == 46230
+        for i in 0u64..indices.len() {
+            assert ((values[indices[i]].to_f64()*32768.0).round().to_i64()-reference[i]).abs() <= 1
+        }
+        for seconds in [0.431f64,0.113,0.492] {
+            p.seek(Selection { seconds })?
+            let chunk = present(mut p,data)?
+            let start = (44100.0*seconds).round().to_u64()*2
+            assert chunk.audio.samples == values[start..start+chunk.audio.samples.len()].to_vec()
+        }
+        assert (try index(data[..data.len()-10])) is .Err(.Truncated)
+        assert (try index(data[..data.len()-140])) is .Err(.Truncated)
+        data[8] = 128
+        assert (try index(data)) is .Err(.Malformed)
+    }
+}
+
+priv fn test_page(flags: u8, number: u32, granule: u64, packet: [u8], continues: bool) -> Vec<u8> {
+    let out = b"OggS\0".to_vec()
+    out.push(flags)
+    out.push_u64_le(granule)
+    out.push_u32_le(7)
+    out.push_u32_le(number)
+    out.push_u32_le(0)
+    out.push((packet.len()/255).to_u8()+if continues { 0u8 } else { 1u8 })
+    for _ in 0u64..packet.len()/255 { out.push(255) }
+    if !continues { out.push((packet.len()%255).to_u8()) }
+    out.append_move(packet.to_vec())
+    let crc = ogg_checksum(out,ogg_polynomial())
+    out.put_u32_le(22,crc)
+    out
+}
+
+test "Ogg strips a continued packet's page header, trims the last granule and rejects broken checksums" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/stereo.flac")?
+        let header = b"\x7fFLAC\x01\0\0\0".to_vec()
+        header.append_move(data[..42].to_vec())
+        header[13] |= 128
+        let first = index(data)?.tracks[0].samples[0]
+        let payload = data[first.offset..first.offset+first.size.to_u64()]
+        let file = test_page(2,0,0,header,false)
+        file.append_move(test_page(0,1,std.u64.MAX,payload[..255],true))
+        file.append_move(test_page(5,2,1487,payload[255..],false))
+        let p = Playback.open(index(file)?,Selection {})?
+        let q = Playback.open(index(data)?,Selection {})?
+        let expected = present(mut q,data)?.audio
+        let actual = present(mut p,file)?.audio
+        assert actual.frames() == 1487 && actual.samples == expected.samples[..2974].to_vec()
+        assert p.advance()? is .End
+        file[file.len()-1] ^= 0x80
+        assert (try index(file)) is .Err(.Malformed)
+    }
+}
+
+test "Opus keeps the sample clock through SILK, hybrid and CELT switches, channel changes and pre-skip" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/modes.opus")?
+        let movie = index(data)?
+        assert movie.tracks[0].samples.len() == 50
+        assert movie.tracks[0].samples[0].pts == -0.0065
+        let p = Playback.open(move movie,Selection {})?
+        let values: Vec<f32> = []
+        loop {
+            let chunk = present(mut p,data)?
+            assert chunk.audio.rate == 48000 && chunk.audio.channels == 2
+            values.append_move(move chunk.audio.samples)
+            if chunk.end == p.duration { break }
+        }
+        assert values.len() == 47040
+        let positions = [3u64,211,681,2516,4410,7445,11821,12743,15145,17018,19427,23240,24155,27478,31119,34440,37892,41300,45671,46542]
+        let pcm = [1178i64,480,967,-1687,-130,-4389,-1344,1805,-3616,-5191,4453,-2362,2725,-3718,1362,2532,5204,-1035,2033,2333]
+        for i in 0u64..positions.len() {
+            assert ((values[positions[i]].to_f64()*32768.0).round().to_i64()-pcm[i]).abs() <= 1
+        }
+        for seconds in [0.423f64,0.081,0.273,0.0] {
+            p.seek(Selection { seconds })?
+            let audio = present(mut p,data)?.audio
+            let start = (48000.0*seconds).round().to_u64()*2
+            assert audio.samples == values[start..start+audio.samples.len()].to_vec()
+        }
+    }
+}
+
+test "Opus packet lengths are bounded for padded, variable and self-delimited streams" {
+    assert (try opus_packet([3u8],false)).is_err()
+    assert (try opus_packet([3u8,0],false)).is_err()
+    assert (try opus_packet([3u8,0x41,255],false)).is_err()
+    assert (try opus_packet([3u8,0x82,252],false)).is_err()
+    assert (try opus_packet([2u8,12,16,27],false)).is_err()
+    assert (try opus_packet([1u8,2,9,3],true)).is_err()
+    assert (try opus_packet([3u8,13],false)).is_err()
+    let packet = opus_packet([3u8,0xc2,2,1,2,19,32,14,0,0,42],true)?
+    assert packet.size == 10 && packet.start == 5 && packet.lengths[0] == 1 && packet.lengths[1] == 2
+}

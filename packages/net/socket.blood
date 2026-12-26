@@ -1,38 +1,47 @@
 namespace net
 
-@repr(C)
-@derive(Copy)
-priv struct SocketFrame {
-    age: i32
-    flags: i32
-    offset: i64
-    remaining: i64
-    length: u64
-}
-
 pub struct WebSocket {
-    priv handle: u64 = 0u64
+    priv handle: u64 = 0
     close_code: i32 = 0
+    priv accept: str = ""
+    priv deadline: u64 = 0
+    priv writing: Vec<u8> = []
+    priv sent: u64 = 0
+    priv buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv cursor: u64 = 0
     priv incoming: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv fragmented: bool = false
     priv outgoing: Vec<str> = []
+    priv pong: Option<Vec<u8>> = .None
 }
 
 priv const AGAIN: i32 = 81
 
-pub fn connect_socket(origin: str, path: str, pin: str) -> WebSocket needs { Http } fails { wire.Error } {
-    let secure = origin.starts_with("https://")
-    if !secure && !origin.starts_with("http://") { fail wire.bad("Invalid socket origin") }
+// Distribution builds of curl can export curl_ws_* while omitting both WebSocket protocols.
+pub fn connect_socket(origin: str, path: str, pin: str) -> WebSocket needs { Http, std.sys.Random, std.sys.Clock } fails { wire.Error } {
+    let endpoint = wire.parse_origin(origin)?
+    let base = endpoint.text()
+    let host = base[if endpoint.secure { 8u64 } else { 7u64 }..]
+    if !path.starts_with("/") || path.len() > 4096 { fail wire.bad("Invalid socket path") }
+    for i in 0u64..path.len() {
+        if path.byte(i) <= 32 || path.byte(i) >= 127 { fail wire.bad("Invalid socket path") }
+    }
     let h = Http.easy_init()
     if h == 0 { fail wire.internal("Cannot allocate WebSocket") }
     errdefer Http.easy_cleanup(h)
     option(h,99,1)? // CURLOPT_NOSIGNAL
     option(h,155,5000)? // CURLOPT_TIMEOUT_MS
-    option(h,141,2)? // CURLOPT_CONNECT_ONLY with WebSocket handshake
-    set_string(h,10318,"ws,wss")?
-    set_string(h,10002,"ws${origin[4..origin.len()]}$path")?
-    pin_server(h,secure,pin)?
+    option(h,141,1)? // CURLOPT_CONNECT_ONLY
+    option(h,84,2)? // HTTP/1.1 upgrade
+    option(h,61,1)? // Tunnel the upgrade through HTTP proxies.
+    set_string(h,10318,"http,https")?
+    set_string(h,10002,"$base$path")?
+    pin_server(h,endpoint.secure,pin)?
     if Http.perform(h) != 0 { fail wire.internal("Could not open WebSocket") }
-    WebSocket { handle: h }
+    let random = std.sys.Random.bytes(16) ?? { fail wire.internal("Cannot create WebSocket key") }
+    let key = std.enc.base64_str(random,.Standard)
+    let request = "GET $path HTTP/1.1\r\nHost: $host\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    WebSocket { handle: h, writing: std.bytes.of_str(request), accept: socket_accept(key), deadline: std.sys.Clock.now()+5000000000 }
 }
 
 pub fn WebSocket.new() -> WebSocket { WebSocket {} }
@@ -50,33 +59,48 @@ pub fn WebSocket.enqueue(mut socket: WebSocket, message: str) -> bool {
     true
 }
 
-pub fn WebSocket.poll(mut socket: WebSocket) -> Option<str> needs { Http, std.Unsafe } fails { wire.Error } {
-    while !socket.outgoing.is_empty() {
-        let data = std.bytes.of_str(socket.outgoing[0])
-        let sent = 0u64
-        let code = Http.ws_send(socket.handle,data.view_of(),mut sent,0,1u32)
-        if code == AGAIN && sent == 0 { return .None }
-        if code != 0 || sent != data.len() { fail wire.internal("WebSocket send failed") }
-        let _ = try socket.outgoing.remove(0u64)
+priv fn flush_socket(mut s: WebSocket) needs { Http, std.sys.Random } fails { wire.Error } {
+    loop {
+        if s.sent == s.writing.len() {
+            // The first queued message carries credentials. Never write it before validating the upgrade.
+            if !s.accept.is_empty() || (s.pong is .None && s.outgoing.is_empty()) { return }
+            let mask = std.sys.Random.bytes(4) ?? { fail wire.internal("Cannot mask WebSocket frame") }
+            s.writing = match std.mem.replace(mut s.pong,.None) {
+                .Some(payload) => client_frame(10,payload,mask)
+                .None => {
+                    let text = s.outgoing.remove(0) ?? { return }
+                    client_frame(1,text,mask)
+                }
+            }
+            s.sent = 0
+        }
+        let count = 0u64
+        let code = Http.easy_send(s.handle,s.writing[s.sent..],mut count)
+        if code == AGAIN { return }
+        if code != 0 || count == 0 || count > s.writing.len()-s.sent { fail wire.internal("WebSocket send failed") }
+        s.sent += count
+        if s.sent < s.writing.len() { return }
+        s.writing.clear()
+        s.sent = 0
     }
-    let buffer: [u8; 8192] = [0; 8192]
+}
+
+pub fn WebSocket.poll(mut s: WebSocket) -> Option<str> needs { Http, std.sys.Clock, std.sys.Random } fails { wire.Error } {
+    if !s.open() { fail wire.internal("WebSocket disconnected") }
+    if !s.accept.is_empty() && std.sys.Clock.now() >= s.deadline { fail wire.internal("WebSocket upgrade timed out") }
+    flush_socket(mut s)?
+    if s.cursor != 0 {
+        if socket_messages(mut s)? is .Some(message) { return .Some(message) }
+        let tail = s.buffer.view_of()[s.cursor..].to_vec()
+        s.buffer.clear()
+        s.buffer.push_bytes(tail)
+        s.cursor = 0
+    }
+    let buffer: [u8;8192] = [0;8192]
     let count = 0u64
-    let meta = 0u64
-    let code = Http.ws_recv(socket.handle,mut buffer,mut count,mut meta)
+    let code = Http.easy_recv(s.handle,mut buffer,mut count)
     if code == AGAIN { return .None }
-    if code != 0 || meta == 0 { fail wire.internal("WebSocket disconnected") }
-    let frame = std.ffi.Ptr.from_raw<SocketFrame>(meta).read_at(0u64)
-    if (frame.flags & 8) != 0 {
-        if count >= 2 { socket.close_code = buffer[0].to_i32() * 256 + buffer[1].to_i32() }
-        fail wire.internal("WebSocket closed")
-    }
-    if (frame.flags & 80) != 0 { return .None } // libcurl replies to ping frames.
-    if (frame.flags & 2) != 0 || count > 8192 || socket.incoming.len() + count > 1048576 {
-        fail wire.bad("Invalid WebSocket message")
-    }
-    socket.incoming.push_bytes(buffer[0..count])
-    if frame.remaining > 0 || (frame.flags & 4) != 0 { return .None }
-    let message = socket.incoming.to_str() ?? { fail wire.bad("Invalid WebSocket text") }
-    socket.incoming.clear()
-    .Some(message)
+    if code != 0 || count == 0 || count > buffer.len() { fail wire.internal("WebSocket disconnected") }
+    s.buffer.push_bytes(buffer[..count])
+    socket_messages(mut s)?
 }

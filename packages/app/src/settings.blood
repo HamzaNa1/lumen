@@ -418,9 +418,9 @@ priv fn draw_about_settings(a: App, mut v: ui.View<Msg>) {
             if a.desktop {
                 lumen_divider(mut v, "d2")
                 v.row("r3", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
-                    v.text("k", "MPV", k_st)
+                    v.text("k", "Player", k_st)
                     v.space()
-                    v.text("v", if a.mpv_version.is_empty() { "Unknown" } else { a.mpv_version }, v_st)
+                    v.text("v", if a.player_name.is_empty() { "Unknown" } else { a.player_name }, v_st)
                 })
             }
         })

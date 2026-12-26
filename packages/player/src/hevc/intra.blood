@@ -1,0 +1,150 @@
+namespace player
+
+priv fn h_luma_mode(mut c: Entropy, f: HFrame, s: HSequence, x: i64, y: i64, prev: bool) -> i64 fails { Error } {
+    let a = h_neighbor(f,s,x-1,y).mode.to_i64()
+    let b = h_neighbor(f,s,x,y-1).mode.to_i64()
+    if a < 0 { a = 1 }
+    if b < 0 || y&((1i64<<s.ctb)-1) == 0 { b = 1 }
+    let choices = [0i64,1,26]
+    if a == b {
+        if a >= 2 { choices = [a,2+((a+29)&31),2+((a-1)&31)] }
+    } else {
+        let last = if a != 0 && b != 0 { 0i64 } else if a != 1 && b != 1 { 1i64 } else { 26i64 }
+        choices = [a,b,last]
+    }
+    if prev { return choices[h_unary(mut c,2)?.to_u64()] }
+    let mode = h_bypass(mut c,5)?
+    for i in 0u64..3 {
+        for j in i+1..3 {
+            if choices[j] < choices[i] { let t = choices[i]; choices[i] = choices[j]; choices[j] = t }
+        }
+        if mode >= choices[i] { mode += 1 }
+    }
+    mode
+}
+
+priv fn h_intra_modes(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size: i64, split: bool) -> i64 fails { Error } {
+    let n = if split { size/2 } else { size }
+    let count = if split { 4u64 } else { 1u64 }
+    let prev = [false;4]
+    for i in 0u64..count { prev[i] = bin(mut c,HC_PREV)? != 0 }
+    for i in 0u64..count {
+        let left = x+(i%2).to_i64()*n
+        let top = y+(i/2).to_i64()*n
+        let mode = h_luma_mode(mut c,f,s,left,top,prev[i])?
+        for dy in 0i64..n/4 {
+            for dx in 0i64..n/4 { f.cells[h_cell(s,left+dx*4,top+dy*4)].mode = mode.to_i8() }
+        }
+        h_mark(mut f,s,left,top,n,n,false)
+    }
+    let luma = f.cells[h_cell(s,x,y)].mode.to_i64()
+    if bin(mut c,HC_CHROMA)? == 0 { return luma }
+    let modes = [0i64,26,10,1]
+    let mode = modes[h_bypass(mut c,2)?.to_u64()]
+    if mode == luma { 34i64 } else { mode }
+}
+
+priv fn h_sample(f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64) -> i64 {
+    let scale = if plane == 0 { 1i64 } else { 2i64 }
+    let pos = h_neighbor(f,s,x*scale,y*scale)
+    if pos.ready&(1u8<<plane.to_u8()) == 0 || (p.constrained && pos.mode < 0) { return -1 }
+    f.pic.yuv[h_base(s,plane)+(y*(s.width/scale)+x).to_u64()].to_i64()
+}
+
+priv fn h_smooth(mut edge: [i64;129], s: HSequence, n: u64, mode: i64) {
+    if n == 4 || mode == 1 { return }
+    let diff = std.num.min((mode-26).abs(),(mode-10).abs())
+    if diff <= (if n == 8 { 7i64 } else if n == 16 { 1i64 } else { 0i64 }) { return }
+    let threshold = 1i64<<(s.depth-5)
+    let strong = s.smoothing && n == 32 && (edge[64]+edge[0]-2*edge[32]).abs() < threshold
+        && (edge[64]+edge[128]-2*edge[96]).abs() < threshold
+    if strong {
+        for i in 1u64..64 {
+            let k = i.to_i64()
+            edge[i] = ((64-k)*edge[0]+k*edge[64]+32)>>6
+            edge[64+i] = ((64-k)*edge[64]+k*edge[128]+32)>>6
+        }
+    } else {
+        let prev = edge[0]
+        for i in 1u64..4*n {
+            let value = edge[i]
+            edge[i] = (prev+2*value+edge[i+1]+2)>>2
+            prev = value
+        }
+    }
+}
+
+priv fn h_predict(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64, log: u64, mode: i64) {
+    let n = 1u64<<log
+    let corner = n*2
+    let edge = [0i64;129]
+    let first = corner*2+1
+    let last = -1i64
+    for i in 0u64..corner*2+1 {
+        let d = i.to_i64()-corner.to_i64()
+        let v = h_sample(f,s,p,plane,x-1+std.num.max(0i64,d),y-1+std.num.max(0i64,-d))
+        if v >= 0 { last = v; first = std.num.min(i,first) }
+        edge[i] = last
+    }
+    let start = if first <= corner*2 { edge[first] } else { 1i64<<(s.depth-1) }
+    for i in 0u64..first { edge[i] = start }
+    if plane == 0 { h_smooth(mut edge,s,n,mode) }
+    let pitch = if plane == 0 { s.width.to_u64() } else { (s.width/2).to_u64() }
+    let pos = h_base(s,plane)+y.to_u64()*pitch+x.to_u64()
+    let filter = plane == 0 && n < 32
+    if mode == 0 {
+        let bottom = edge[corner-1-n]
+        let right = edge[corner+1+n]
+        for j in 0u64..n {
+            for i in 0u64..n {
+                let v = (n-1-i).to_i64()*edge[corner-j-1]+(i+1).to_i64()*right
+                    + (n-1-j).to_i64()*edge[corner+i+1]+(j+1).to_i64()*bottom+n.to_i64()
+                f.pic.yuv[pos+j*pitch+i] = (v>>(log+1).to_i64()).to_i16()
+            }
+        }
+    } else if mode == 1 {
+        let sum = n.to_i64()
+        for i in 1u64..n+1 { sum += edge[corner-i]+edge[corner+i] }
+        let dc = sum>>(log+1).to_i64()
+        for j in 0u64..n {
+            for i in 0u64..n { f.pic.yuv[pos+j*pitch+i] = dc.to_i16() }
+        }
+        if filter {
+            f.pic.yuv[pos] = ((edge[corner-1]+2*dc+edge[corner+1]+2)>>2).to_i16()
+            for i in 1u64..n {
+                f.pic.yuv[pos+i] = ((edge[corner+1+i]+3*dc+2)>>2).to_i16()
+                f.pic.yuv[pos+i*pitch] = ((edge[corner-1-i]+3*dc+2)>>2).to_i16()
+            }
+        }
+    } else {
+        let vertical = mode >= 18
+        let angles = [0i64,2,5,9,13,17,21,26,32]
+        let inverse = [0i64,4096,1638,910,630,482,390,315,256]
+        let index = if vertical { mode-26 } else { 10-mode }
+        let angle = angles[index.abs().to_u64()]*(if index < 0 { -1i64 } else { 1i64 })
+        let line = [0i64;97]
+        for i in 0u64..corner+1 { line[32+i] = if vertical { edge[corner+i] } else { edge[corner-i] } }
+        if angle < 0 {
+            let limit = -((n.to_i64()*angle)>>5)
+            for i in 1i64..limit {
+                let k = ((128+i*inverse[(-index).to_u64()])>>8).to_u64()
+                line[32-i.to_u64()] = if vertical { edge[corner-k] } else { edge[corner+k] }
+            }
+        }
+        for j in 0u64..n {
+            let shift = (j+1).to_i64()*angle
+            let row = (33+(shift>>5)).to_u64()
+            let fract = shift&31
+            for i in 0u64..n {
+                let v = line[row+i]
+                if fract != 0 { v = (v*(32-fract)+line[row+i+1]*fract+16)>>5 }
+                if filter && angle == 0 && i == 0 {
+                    let side = if vertical { edge[corner-1-j] } else { edge[corner+1+j] }
+                    v += (side-edge[corner])>>1
+                }
+                let dst = if vertical { pos+j*pitch+i } else { pos+i*pitch+j }
+                f.pic.yuv[dst] = clip_pixel(v,s.depth)
+            }
+        }
+    }
+}

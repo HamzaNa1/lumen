@@ -1,0 +1,197 @@
+namespace player
+
+@inline
+priv fn a1_round(v: i64, bits: i64) -> i64 {
+    if bits == 0 { v } else { (v+(1i64<<(bits-1)))>>bits }
+}
+
+@inline
+priv fn a1_cos(angle: u64) -> i64 {
+    let a = angle&127
+    let x = if a <= 64 { A1_COS[a] } else { -A1_COS[128-a] }
+    if angle&128 == 0 { x } else { -x }
+}
+
+@inline
+priv fn a1_rotate(mut v: [i64], i: u64, j: u64, angle: u64, flip: bool) {
+    let c = a1_cos(angle)
+    let s = a1_cos(angle+192)
+    let a = a1_round(c*v[i]-s*v[j],12)
+    let b = a1_round(s*v[i]+c*v[j],12)
+    v[i] = if flip { b } else { a }
+    v[j] = if flip { a } else { b }
+}
+
+@inline
+priv fn a1_pair(mut v: [i64], i: u64, j: u64, flip: bool, bound: i64) {
+    let a = if flip { j } else { i }
+    let b = if flip { i } else { j }
+    let x = v[a]
+    let y = v[b]
+    v[a] = std.num.clamp(x+y,-bound,bound-1)
+    v[b] = std.num.clamp(x-y,-bound,bound-1)
+}
+
+priv fn a1_join(mut v: [i64], start: u64, group: u64, bound: i64) {
+    for j in 0u64..start/group {
+        let off = start+j*group
+        for i in 0u64..group/2 { a1_pair(mut v,off+i,off+group-1-i,j&1 != 0,bound) }
+    }
+}
+
+priv fn a1_dct(mut v: [i64], n: u64, bound: i64) {
+    for i in 0u64..n {
+        let k = (2*REVERSE_5[i&31]+(i>>5))*n/64
+        if k > i { let tmp = v[k]; v[k] = v[i]; v[i] = tmp }
+    }
+    a1_rotate(mut v,0,1,32,true)
+    let m = 4u64
+    while m <= n {
+        let half = m/2
+        for i in 0u64..m/4 {
+            let angle = 64-(2*REVERSE_5[(half+i)&31]+(half>>5))
+            a1_rotate(mut v,half+i,m-1-i,angle,false)
+        }
+        if m > 4 { a1_join(mut v,half,2,bound) }
+        if m == 64 {
+            for i in 0u64..4 {
+                for j in 0u64..2 { a1_rotate(mut v,62-4*i-j,33+4*i+j,60-2*REVERSE_5[i]+64*j,true) }
+            }
+            a1_join(mut v,32,4,bound)
+        }
+        if m >= 32 {
+            let span = m/32
+            for i in 0u64..2 {
+                for j in 0u64..2*span {
+                    let k = half+span+4*span*i+j
+                    a1_rotate(mut v,half+m-1-k,k,56-32*i+64*(j/span),true)
+                }
+            }
+            a1_join(mut v,half,m/8,bound)
+        }
+        if m >= 16 {
+            for i in 0u64..m/8 {
+                a1_rotate(mut v,m-1-m/16-i,half+m/16+i,if i < m/16 { 48u64 } else { 112u64 },true)
+            }
+            a1_join(mut v,half,m/4,bound)
+        }
+        for i in 0u64..m/8 { a1_rotate(mut v,m-1-m/8-i,half+m/8+i,32,true) }
+        for i in 0u64..half { a1_pair(mut v,i,m-1-i,false,bound) }
+        m *= 2
+    }
+}
+
+priv fn a1_adst(mut v: [i64], n: u64, bound: i64) {
+    if n == 4 {
+        let a = 1321*v[0]+3803*v[2]+2482*v[3]
+        let b = 2482*v[0]-1321*v[2]-3803*v[3]
+        let c = 3344*(v[0]-v[2]+v[3])
+        let d = 3344*v[1]
+        v[0] = a1_round(a+d,12)
+        v[1] = a1_round(b+d,12)
+        v[2] = a1_round(c,12)
+        v[3] = a1_round(a+b-d,12)
+        return
+    }
+    let a = [0i64;16]
+    for i in 0u64..n/2 {
+        a[2*i] = v[n-1-2*i]
+        a[2*i+1] = v[2*i]
+        a1_rotate(mut a,2*i,2*i+1,64-(4*i+1)*(32/n),true)
+    }
+    if n == 16 {
+        for i in 0u64..8 { a1_pair(mut a,i,8+i,false,bound) }
+        for i in 0u64..2 {
+            a1_rotate(mut a,8+2*i,9+2*i,56-32*i,true)
+            a1_rotate(mut a,13+2*i,12+2*i,8+32*i,true)
+        }
+    }
+    for j in 0u64..n/8 {
+        let k = 8*j
+        for i in 0u64..4 { a1_pair(mut a,k+i,k+4+i,false,bound) }
+        a1_rotate(mut a,k+4,k+5,48,true)
+        a1_rotate(mut a,k+7,k+6,16,true)
+        for i in 0u64..2 {
+            a1_pair(mut a,k+i,k+2+i,false,bound)
+            a1_pair(mut a,k+4+i,k+6+i,false,bound)
+        }
+        for i in 0u64..2 { a1_rotate(mut a,k+2+4*i,k+3+4*i,32,true) }
+    }
+    for i in 0u64..n {
+        let value = a[REVERSE_5[i^(i>>1)]*n/32]
+        v[i] = if i&1 != 0 { -value } else { value }
+    }
+}
+
+priv fn a1_inverse(mut v: [i64], n: u64, family: u64, bound: i64) {
+    if family == 0 { a1_dct(mut v,n,bound) }
+    else if family == 1 || family == 2 { a1_adst(mut v,n,bound) }
+    else {
+        for i in 0u64..n {
+            v[i] = match n {
+                4 => a1_round(v[i]*5793,12)
+                8 => v[i]*2
+                16 => a1_round(v[i]*11586,12)
+                _ => v[i]*4
+            }
+        }
+    }
+}
+
+priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, x: u64, y: u64, tx: u64, kind: u64,
+    q: [i64], eob: u64, lossless: bool, depth: i64) {
+    let w = A1_TW[tx]
+    let h = A1_TH[tx]
+    let cw = std.num.min(info.stride-x,w)
+    let ch = std.num.min(info.rows-y,h)
+    let at = info.offset+y*info.stride+x
+    let width = std.num.min(32u64,w)
+    let row_bound = 1i64<<(depth+7)
+    let col_bound = 1i64<<std.num.max(15i64,depth+5)
+    let max = (1i64<<depth)-1
+    let shift = A1_ROW_SHIFT[tx].to_i64()
+    let scale = w == 2*h || h == 2*w
+    if eob == 1 && kind == 0 && !lossless {
+        let v = if scale { a1_round(q[0]*2896,12) } else { q[0] }
+        let row = std.num.clamp(a1_round(a1_round(v*2896,12),shift),-col_bound,col_bound-1)
+        let dc = a1_round(a1_round(row*2896,12),4)
+        for j in 0u64..ch {
+            for i in 0u64..cw {
+                let k = at+j*info.stride+i
+                out[k] = std.num.clamp(out[k].to_i64()+dc,0,max).to_i16()
+            }
+        }
+        return
+    }
+    let hor = [0u64,0,1,1,0,2,2,2,1,3,3,0,3,1,3,2][kind]
+    let ver = [0u64,1,0,1,2,0,2,1,2,3,0,3,1,3,2,3][kind]
+    let buf = [0i64;4096]
+    for j in 0u64..std.num.min(32u64,h) {
+        let off = j*w
+        let nz = false
+        for i in 0u64..width {
+            let v = q[j*width+i]
+            buf[off+i] = if scale { a1_round(v*2896,12) } else { v }
+            nz = nz || v != 0
+        }
+        if !nz { continue }
+        if lossless { inverse_walsh4(mut buf[off..off+w],2) }
+        else { a1_inverse(mut buf[off..off+w],w,hor,row_bound) }
+        for i in 0u64..w {
+            buf[off+i] = std.num.clamp(a1_round(buf[off+i],shift),-col_bound,col_bound-1)
+        }
+    }
+    let col = [0i64;64]
+    for i in 0u64..cw {
+        let src = if hor == 2 { w-1-i } else { i }
+        for j in 0u64..h { col[j] = buf[j*w+src] }
+        if lossless { inverse_walsh4(mut col,0) }
+        else { a1_inverse(mut col,h,ver,col_bound) }
+        for j in 0u64..ch {
+            let k = at+j*info.stride+i
+            let v = if ver == 2 { col[h-1-j] } else { col[j] }
+            let delta = if lossless { v } else { a1_round(v,4) }
+            out[k] = std.num.clamp(out[k].to_i64()+delta,0,max).to_i16()
+        }
+    }
+}

@@ -1,0 +1,109 @@
+namespace player
+
+priv fn text_codec(codec: str) -> bool {
+    codec == "tx3g" || codec == "wvtt" || codec == "S_TEXT/UTF8" || ass_codec(codec) || codec == "S_TEXT/WEBVTT" || codec == "D_WEBVTT/SUBTITLES"
+}
+
+priv fn ass_codec(codec: str) -> bool {
+    codec == "S_TEXT/ASS" || codec == "S_TEXT/SSA" || codec == "S_ASS" || codec == "S_SSA"
+}
+
+priv fn cue_string(data: [u8]) -> str fails { Error } {
+    if data.len() < 2 || (subtitle_word(data,0) != 0xfeff && subtitle_word(data,0) != 0xfffe) {
+        let start = if data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { 3u64 } else { 0u64 }
+        return std.text.from_utf8_slice(data[start..]) ?? { fail .Malformed }
+    }
+    if data.len()&1 != 0 { fail .Truncated }
+    let le = data[0] == 255
+    let pos = 2u64
+    let out = ""
+    let lead = 0u32
+    while pos < data.len() {
+        let word = if le { std.bytes.load_u16_le(data,pos) } else { std.bytes.load_u16_be(data,pos) }
+        pos += 2
+        let v = word.to_u32()
+        if lead != 0 {
+            if v < 0xdc00 || v > 0xdfff { fail .Malformed }
+            v = 65536+((lead-0xd800)<<10)+(v-0xdc00)
+            lead = 0
+        } else if v >= 0xd800 && v <= 0xdbff { lead = v; continue }
+        else if v >= 0xdc00 && v <= 0xdfff { fail .Malformed }
+        out.push_char(std.text.Char(v))
+    }
+    if lead != 0 { fail .Truncated }
+    out
+}
+
+priv fn cue_text(text: str, ass: bool) -> str {
+    let source = text.clone()
+    if ass {
+        for _ in 0u64..8 {
+            let pair = source.split_once(",") ?? { return "" }
+            source = pair.after
+        }
+    }
+    let out = ""
+    let drawing = false
+    let pos = 0u64
+    let start = 0u64
+    while pos < source.len() {
+        let marker = source.byte(pos)
+        pos += 1
+        if marker != (if ass { '{' } else { '<' }) { continue }
+        if !ass && pos < source.len() && source.byte(pos) == ' ' { continue }
+        let close = pos
+        let end = if ass { '}' } else { '>' }
+        while close < source.len() && source.byte(close) != end { close += 1 }
+        if close == source.len() { break }
+        if !drawing { out.push(source[start..pos-1]) }
+        let tag = source[pos..close]
+        if ass {
+            if (try tag.split_once("\\p")) is .Ok(cmd) && !cmd.after.is_empty() {
+                let mode = cmd.after.byte(0)
+                if mode >= '0' && mode <= '9' { drawing = mode != '0' }
+            }
+        } else if tag == "br" || tag == "br/" || tag == "br /" { out.push("\n") }
+        pos = close+1
+        start = pos
+    }
+    if !drawing { out.push(source[start..]) }
+    if ass { out = out.replace("\\N","\n").replace("\\n","\n").replace("\\h"," ") }
+    else if out.contains("&") {
+        out = out.replace("&lt;","<").replace("&gt;",">").replace("&nbsp;"," ").replace("&quot;","\"").replace("&amp;","&")
+    }
+    out.replace("\r\n","\n").trim()
+}
+
+priv fn webvtt_sample(data: [u8]) -> str fails { Error } {
+    let at = 0u64
+    let text = ""
+    while at < data.len() {
+        let box = atom(data[at..],data.len()-at)?
+        if box.kind == tag("vttc") {
+            let bytes = child(data[at+box.head..at+box.size],"payl")?
+            if !text.is_empty() { text.push("\n") }
+            text.push(cue_text(cue_string(bytes)?,false))
+        }
+        at += box.size
+    }
+    text
+}
+
+priv fn subtitle_text(codec: str, data: [u8]) -> str fails { Error } {
+    if data.len() > 262144 { fail .Limit }
+    let bytes = data
+    if codec == "tx3g" {
+        if data.len() < 2 { fail .Truncated }
+        let length = subtitle_word(data,0)
+        if length > data.len()-2 { fail .Truncated }
+        bytes = data[2..2+length]
+    } else if codec == "wvtt" { return webvtt_sample(data)? }
+    let text = cue_string(bytes)?
+    if codec == "D_WEBVTT/SUBTITLES" {
+        for _ in 0u64..2 {
+            let pair = text.split_once("\n") ?? { fail .Malformed }
+            text = pair.after
+        }
+    }
+    cue_text(text,ass_codec(codec))
+}

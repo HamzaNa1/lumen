@@ -1,0 +1,115 @@
+namespace player
+
+@inline
+priv fn avc_six(a: simd<i16,8>, b: simd<i16,8>, c: simd<i16,8>, d: simd<i16,8>, e: simd<i16,8>, f: simd<i16,8>) -> simd<i16,8> {
+    (a+f)-(b+e)*std.simd.i16x8.splat(5)+(c+d)*std.simd.i16x8.splat(20)
+}
+
+@inline
+priv fn avc_taps(data: [i16], at: u64, step: u64, mid: simd<i16,8>) -> simd<i16,8> {
+    avc_six(std.simd.i16x8.load_slice(data,at-2*step)-mid,std.simd.i16x8.load_slice(data,at-step)-mid,
+        std.simd.i16x8.load_slice(data,at)-mid,std.simd.i16x8.load_slice(data,at+step)-mid,
+        std.simd.i16x8.load_slice(data,at+2*step)-mid,std.simd.i16x8.load_slice(data,at+3*step)-mid)
+}
+
+@inline
+priv fn avc_half(v: simd<i16,8>, mid: simd<i16,8>) -> simd<i16,8> {
+    let val = mid+((v+std.simd.i16x8.splat(16))>>std.simd.i16x8.splat(5))
+    std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(val,mid+mid-std.simd.i16x8.splat(1)))
+}
+
+@inline
+priv fn avc_average(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+    (a+b+std.simd.i16x8.splat(1))>>std.simd.i16x8.splat(1)
+}
+
+@derive(Copy)
+priv struct AvcBlock {
+    w: u64
+    h: u64
+    stride: u64
+    height: u64
+    origin: u64
+    x: u64
+    y: u64
+    fx: u64 = 0
+    fy: u64 = 0
+    vertical_scale: u64 = 0
+    field: bool = false
+    bottom: bool = false
+}
+
+priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, col: u64, mut out: [i16]) {
+    // Split each signed first pass into quotient and remainder. Both six-tap sums fit in 16 bits.
+    let high = [0i16;168]
+    let low = [0i16;168]
+    for j in 0u64..b.h+5 {
+        let v = avc_taps(data,at+j*b.stride-2*b.stride,1,mid)
+        std.simd.i16x8.store_slice(v>>std.simd.i16x8.splat(6),mut high,8*j)
+        std.simd.i16x8.store_slice(v&std.simd.i16x8.splat(63),mut low,8*j)
+    }
+    let zero = std.simd.i16x8.splat(0)
+    for j in 0u64..b.h {
+        let p = (j+2)*8
+        let v = avc_taps(high,p,8,zero)+(avc_taps(low,p,8,zero)>>std.simd.i16x8.splat(6))
+        let value = mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4))
+        value = std.simd.i16x8.max(zero,std.simd.i16x8.min(value,mid+mid-std.simd.i16x8.splat(1)))
+        if b.fx != 2 {
+            let from = at+j*b.stride+yes(b.fx==3)
+            value = avc_average(value,avc_half(avc_taps(data,from,b.stride,mid),mid))
+        } else if b.fy != 2 {
+            let pos = p+8*yes(b.fy==3)
+            let raw = (std.simd.i16x8.load_slice(high,pos)<<std.simd.i16x8.splat(6))+std.simd.i16x8.load_slice(low,pos)
+            value = avc_average(value,avc_half(raw,mid))
+        }
+        std.simd.i16x8.store_slice(value,mut out,j*b.w+col)
+    }
+}
+
+priv fn avc_luma(data: [i16], base: u64, b: AvcBlock, depth: i64, mut out: [i16]) {
+    let mid = std.simd.i16x8.splat((1i64<<(depth-1)).to_i16())
+    let dx = yes(b.fx == 3)
+    let dy = yes(b.fy == 3)*b.stride
+    let col = 0u64
+    while col < b.w {
+        if b.fx != 0 && b.fy != 0 && (b.fx == 2 || b.fy == 2) {
+            avc_diagonal(data,base+col,b,mid,col,mut out)
+        } else {
+            for y in 0u64..b.h {
+                let at = base+y*b.stride+col
+                let h = if b.fx != 0 { avc_half(avc_taps(data,at+dy,1,mid),mid) } else { std.simd.i16x8.splat(0) }
+                let v = if b.fy != 0 { avc_half(avc_taps(data,at+dx,b.stride,mid),mid) } else { std.simd.i16x8.splat(0) }
+                let value = if b.fx == 2 { h } else if b.fy == 2 { v }
+                    else if b.fx == 0 || b.fy == 0 { avc_average(h+v,std.simd.i16x8.load_slice(data,at+dx+dy)) }
+                    else { avc_average(h,v) }
+                std.simd.i16x8.store_slice(value,mut out,y*b.w+col)
+            }
+        }
+        col += 8
+    }
+}
+
+@inline
+priv fn avc_chroma_line(data: [i16], pos: u64, dx: u64, left: simd<i16,8>, right: simd<i16,8>) -> simd<i16,8> {
+    let a = std.simd.i16x8.load_slice(data,pos)
+    let b = std.simd.i16x8.load_slice(data,pos+dx)
+    a*left+b*right-std.simd.i16x8.splat(4096)
+}
+
+priv fn avc_chroma(data: [i16], base: u64, b: AvcBlock, mut out: [i16]) {
+    let dx = yes(b.fx != 0)
+    let dy = yes(b.fy != 0)*b.stride
+    let left = std.simd.i16x8.splat((8-b.fx).to_i16())
+    let right = std.simd.i16x8.splat(b.fx.to_i16())
+    let top = std.simd.i16x8.splat((8-b.fy).to_i16())
+    let bottom = std.simd.i16x8.splat(b.fy.to_i16())
+    let first = avc_chroma_line(data,base,dx,left,right)
+    for y in 0u64..b.h {
+        let row = base+y*b.stride
+        if dy == 0 && y > 0 { first = avc_chroma_line(data,row,dx,left,right) }
+        let second = if dy != 0 { avc_chroma_line(data,row+dy,dx,left,right) } else { first }
+        let value = (first*top+second*bottom+std.simd.i16x8.splat(32))>>std.simd.i16x8.splat(6)
+        std.simd.i16x8.store_slice(value+std.simd.i16x8.splat(512),mut out,y*8)
+        first = second
+    }
+}

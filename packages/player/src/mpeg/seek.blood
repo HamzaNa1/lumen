@@ -1,0 +1,125 @@
+namespace player
+
+priv fn mux_sync(t: Track, data: [u8], at: u64, final: bool) -> u64 fails { Error } {
+    if t.kind == .Audio {
+        let start = at
+        while start+7 <= data.len() {
+            if data[start] == 255 || data[start] == 11 || data[start] == 127 {
+                let state = Elementary { tagged: true }
+                if (try sound_header(mut state,data[start..])) is .Ok(h) && h.codec == t.codec && h.rate == t.rate &&
+                    h.channels == t.channels && h.size <= data.len()-start { return start }
+            }
+            start += 1
+        }
+        return data.len()
+    }
+    let pos = at
+    if t.codec == "mp2v" || t.codec == "mp1v" {
+        while pos+6 <= data.len() {
+            pos = std.bytes.find(data,pos,data.len(),b"\x00\x00\x01\x00")
+            if pos >= data.len() || data.len()-pos < 6 { break }
+            if (data[pos+5]>>3)&7 == 1 { return pos }
+            pos += 4
+        }
+        return data.len()
+    }
+    while pos < data.len() {
+        let unit = annex_unit(data[pos..],t.codec == "hvc1",final)?
+        if unit.size == 0 || unit.key { return pos }
+        pos += unit.size
+    }
+    data.len()
+}
+
+priv fn mux_ready(mut m: Movie) -> bool {
+    if m.duration == 0.0 || m.tracks.is_empty() { return false }
+    let end = m.duration
+    for i in 0u64..m.mux.lanes.len() {
+        if m.tracks[i].samples.is_empty() { return false }
+        let lane = m.mux.lanes[i]
+        end = std.num.min(end,lane.next)
+    }
+    m.buffered = end
+    if end <= m.target+2.0 { return false }
+    m.more = true
+    true
+}
+
+priv fn mux_request(mut m: Movie, offset: u64) {
+    let n = m.mux.stride
+    m.offset = if n > 0 { offset-offset%n } else { offset }
+    m.needed = std.num.min(262144u64,m.size-m.offset)
+}
+
+priv fn mux_jump(mut m: Movie, offset: u64) {
+    m.jumped = true
+    m.sample_count = 0
+    m.mux.retained = 0
+    m.mux.gaps = 0
+    for i in 0u64..m.mux.lanes.len() {
+        let old = std.mem.replace(mut m.mux.lanes[i],MuxLane { id: 0, video: false })
+        let origin = if m.tracks[i].samples.is_empty() { 0.0 } else { m.tracks[i].samples[0].pts }
+        m.mux.lanes[i] = MuxLane { id: old.id, video: old.video, syncing: true, origin, reordered: old.reordered,
+            sequence: V2Timeline { sequence: move old.sequence.sequence } }
+        m.tracks[i].samples.clear()
+        m.tracks[i].order.clear()
+        m.tracks[i].ordered = 0
+    }
+    m.offset = offset
+    m.needed = std.num.min(MUX_WINDOW,m.size-offset)
+    m.mux.phase = .Media
+}
+
+priv fn mux_probe(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
+    let scan = Multiplex { stride: m.mux.stride }
+    let start = m.offset
+    if m.format == .Transport { let _ = transport_packets(mut scan,bytes,start)? }
+    else {
+        let pack = std.bytes.find(bytes,0,bytes.len(),b"\x00\x00\x01\xba")
+        if pack < bytes.len() {
+            start += pack
+            let _ = program_packets(mut scan,bytes[pack..],start,false)?
+        }
+    }
+    let tail = m.mux.phase == .Tail
+    let time = -1.0
+    for lane in scan.lanes {
+        if lane.times.is_empty() { continue }
+        if tail {
+            for stamp in lane.times { time = std.num.max(time,mpeg_time(stamp.pts,m.mux.base)) }
+        } else {
+            time = mpeg_time(lane.times[0].pts,m.mux.base)
+            if lane.video { break }
+        }
+    }
+    if tail {
+        if time > 0.0 { m.duration = time+0.1 }
+        m.mux.low = m.mux.resume
+        m.mux.high = m.size
+        let target = std.num.min(m.duration,m.target)
+        if target > 10.0 && !m.tracks.is_empty() {
+            let at = ((target-5.0)/m.duration*m.size.to_f64()).to_u64()
+            if at > m.mux.low {
+                m.mux.phase = .Search
+                mux_request(mut m,at)
+                return false
+            }
+        }
+    } else if time >= 0.0 {
+        let target = std.num.min(m.duration,m.target)
+        if time <= target-3.0 {
+            m.mux.low = start
+            if time >= target-8.0 { mux_jump(mut m,start); return false }
+        } else { m.mux.high = start }
+        m.mux.probes += 1
+        if m.mux.high > m.mux.low+262144 && m.mux.probes < 12 {
+            mux_request(mut m,(m.mux.low+m.mux.high)/2)
+            return false
+        }
+        if m.mux.low > m.mux.resume { mux_jump(mut m,m.mux.low); return false }
+    }
+    m.mux.phase = .Media
+    m.offset = m.mux.resume
+    m.needed = std.num.min(MUX_WINDOW,m.size-m.offset)
+    mux_ready(mut m)
+}

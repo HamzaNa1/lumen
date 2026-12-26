@@ -1,0 +1,243 @@
+namespace player
+
+priv const EBML: u64 = 0x1a45dfa3
+priv const SEGMENT: u64 = 0x18538067
+priv const SEEK_HEAD: u64 = 0x114d9b74
+priv const INFO: u64 = 0x1549a966
+priv const TRACKS: u64 = 0x1654ae6b
+priv const CUES: u64 = 0x1c53bb6b
+priv const CLUSTER: u64 = 0x1f43b675
+
+priv struct Matroska {
+    end: u64 = 0
+    start: u64 = 0
+    cluster_end: u64 = 0
+    unknown_end: bool = false
+    timestamp: f64 = 0.0
+    scale: f64 = 0.001
+    cues: u64 = 0
+    first: u64 = 0
+    seeking: bool = false
+}
+
+priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
+    let kind = match uint_field(data,0x83)? {
+        1 => Kind.Video
+        2 => Kind.Audio
+        17 => Kind.Subtitle
+        _ => return
+    }
+    let id = uint_field(data,0xd7)?
+    if id == 0 { fail .Malformed }
+    for t in m.tracks { if t.id == id { fail .Malformed } }
+    let identifier = field_bytes(data,0x86)?
+    let end = identifier.len()
+    while end > 0 && identifier[end-1] == 0 { end -= 1 }
+    let name = std.text.from_utf8_slice(identifier[..end]) ?? { fail .Malformed }
+    if name.is_empty() || name.len() > 128 { fail .Malformed }
+    let codec = match name {
+        "V_MJPEG" => "jpeg"
+        "V_MPEG1" => "mp1v"
+        "V_MPEG2" => "mp2v"
+        "V_MPEG4/ISO/AVC" => "avc1"
+        "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/SP" => "mp4v"
+        "V_MPEGH/ISO/HEVC" => "hvc1"
+        "V_VP8" => "vp08"
+        "V_VP9" => "vp09"
+        "V_AV1" => "av01"
+        "A_AAC" | "A_AAC/MPEG4/LC" | "A_AAC/MPEG2/LC" => "mp4a"
+        "A_AC3" => "ac-3"
+        "A_EAC3" => "ec-3"
+        "A_DTS" => "dtsc"
+        "A_ALAC" => "alac"
+        "A_FLAC" => "fLaC"
+        "A_PCM/INT/LIT" => "sowt"
+        "A_PCM/INT/BIG" => "twos"
+        "A_PCM/FLOAT/IEEE" => "float"
+        "A_MPEG/L3" => ".mp3"
+        "A_MPEG/L2" => ".mp2"
+        "A_MPEG/L1" => ".mp1"
+        "A_OPUS" => "Opus"
+        _ => name.clone()
+    }
+    let config = field_bytes(data,0x63a2)?
+    if config.len() > 1048576 { fail .Limit }
+    let t = Track { kind, codec, id, config: config.to_vec() }
+    if !field_bytes(data,0x6d80)?.is_empty() { t.codec = "encoded" }
+    t.frame_duration = uint_field(data,0x23e383)?.to_f64()*0.000000001
+    t.delay = uint_field(data,0x56aa)?.to_f64()*0.000000001
+    if t.frame_duration > 60.0 || t.delay > 60.0 { fail .Malformed }
+    if kind == .Video {
+        let v = field_bytes(data,0xe0)?
+        t.width = uint_field(v,0xb0)?
+        t.height = uint_field(v,0xba)?
+        if t.width == 0 || t.height == 0 || t.width > 65536 || t.height > 65536 { fail .Malformed }
+    } else if kind == .Audio {
+        let a = field_bytes(data,0xe1)?
+        let rate = float_field(a,0xb5)?
+        if rate > 768000.0 { fail .Limit }
+        t.rate = if rate == 0.0 { 8000u64 } else { rate.round().to_u64() }
+        t.channels = std.num.max(1u64,uint_field(a,0x9f)?)
+        t.depth = uint_field(a,0x6264)?
+        if t.rate == 0 || t.channels > 256 { fail .Malformed }
+        if t.codec == "Opus" {
+            t.rate = 48000
+            if (try opus_head(t.config)) is .Ok(opus) { t.channels = opus.channels }
+        }
+        if t.codec == "alac" {
+            if (try alac_info(t.config)) is .Ok(info) {
+                t.rate = info.rate
+                t.channels = info.channels
+                t.depth = info.depth.to_u64()
+                t.frame_duration = info.block.to_f64()/info.rate.to_f64()
+            }
+        }
+        if t.codec == "A_VORBIS" {
+            match try Vorbis.new(t.config) {
+                .Ok(d) => {
+                    t.rate = d.rate
+                    t.vorbis = vorbis_clock(d)
+                }
+                .Err(_) => {}
+            }
+        }
+        if t.frame_duration == 0.0 {
+            let samples = match t.codec { "ac-3" | "ec-3" => 1536.0, "mp4a" => 1024.0, ".mp3" => 1152.0, _ => 0.0 }
+            t.frame_duration = samples/t.rate.to_f64()
+        }
+    }
+    if m.tracks.len() >= MAX_TRACKS { fail .Limit }
+    m.tracks.push(move t)
+}
+
+priv fn matroska_metadata(mut m: Movie, id: u64, data: [u8]) fails { Error } {
+    if id == INFO {
+        let scale = uint_field(data,0x2ad7b1)?
+        if scale > 1000000000 { fail .Malformed }
+        if scale > 0 { m.mkv.scale = scale.to_f64()*0.000000001 }
+        m.duration = float_field(data,0x4489)?*m.mkv.scale
+        if m.duration > 31536000.0 { fail .Limit }
+        return
+    }
+    let pos = 0u64
+    while pos < data.len() {
+        let el = element(data[pos..],data.len()-pos)?
+        let item = data[pos+el.header..pos+el.end]
+        if id == TRACKS && el.id == 0xae { matroska_track(mut m,item)? }
+        if id == SEEK_HEAD && el.id == 0x4dbb && uint_field(item,0x53ab)? == CUES {
+            let cue = uint_field(item,0x53ac)?
+            if cue < m.mkv.end-m.mkv.start { m.mkv.cues = m.mkv.start+cue }
+        }
+        pos += el.end
+    }
+}
+
+// Read the single cue preceding the seek, with a preceding GOP for audio priming and backstep.
+priv fn seek_cluster(m: Movie, data: [u8]) -> u64 fails { Error } {
+    let best = m.mkv.first
+    let pos = 0u64
+    let time = -1.0
+    let wanted = std.num.min(m.target,m.duration)-m.preroll
+    let video = 0u64
+    for t in m.tracks { if t.kind == .Video { video = t.id; break } }
+    while pos < data.len() {
+        let point = element(data[pos..],data.len()-pos)?
+        let item = data[pos+point.header..pos+point.end]
+        pos += point.end
+        if point.id != 0xbb { continue }
+        let seconds = uint_field(item,0xb3)?.to_f64()*m.mkv.scale
+        if seconds > wanted || seconds < time { continue }
+        let location = field_bytes(item,0xb7)?
+        if video != 0 && uint_field(location,0xf7)? != video { continue }
+        let rel = uint_field(location,0xf1)?
+        if rel >= m.mkv.end-m.mkv.start || m.mkv.start+rel < m.mkv.first { continue }
+        best = m.mkv.start+rel
+        time = seconds
+    }
+    best
+}
+
+priv fn mkv_range(mut m: Movie, pos: u64) {
+    m.offset = pos
+    m.needed = std.num.min(32u64,m.mkv.end-pos)
+}
+
+priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if m.mkv.end == 0 {
+        m.mkv.end = m.size
+        if data.len() < std.num.min(m.size,32u64) { mkv_range(mut m,0); return false }
+    }
+    if m.offset >= m.mkv.end { fail .Truncated }
+    let el = element(data,m.mkv.end-m.offset)?
+    let id = el.id
+    let end = m.offset+el.end
+    let payload = m.offset+el.header
+    let length = el.end-el.header
+    if m.mkv.seeking && id != CUES { fail .Malformed }
+    if m.mkv.unknown_end && (id == CLUSTER || id == CUES || id == TRACKS || id == INFO || id == SEEK_HEAD) {
+        m.mkv.cluster_end = 0
+        m.mkv.unknown_end = false
+    }
+    let next = end
+    if m.mkv.cluster_end != 0 {
+        if end > m.mkv.cluster_end { fail .Malformed }
+        if id == 0xe7 {
+            if length > 8 || data.len() < el.end { fail .Malformed }
+            m.mkv.timestamp = ebml_uint(data[el.header..el.end])?.to_f64()
+        } else if id == 0xa3 || id == 0xa0 {
+            if length == 0 || length > MAX_PACKET { fail .Limit }
+            let bytes = data[el.header..std.num.min(data.len(),el.end)]
+            if id == 0xa0 {
+                if el.end > data.len() { m.needed = el.end; return false }
+                matroska_group(mut m,bytes,payload)?
+            } else {
+                let t = vint(bytes,false)?
+                if bytes.len() < t.width+3 { fail .Truncated }
+                if bytes[t.width+2]&6 != 0 && data.len() < el.end { m.needed = el.end; return false }
+                matroska_packet(mut m,bytes,payload,length,0.0,false,false)?
+            }
+        }
+    } else if id == SEGMENT {
+        if m.mkv.start != 0 { fail .Malformed }
+        m.mkv.start = payload
+        m.mkv.end = end
+        next = payload
+    } else if id == CLUSTER {
+        if m.mkv.start == 0 || length == 0 { fail .Malformed }
+        if m.mkv.first == 0 {
+            m.mkv.first = m.offset
+            if m.target >= 1.0 && m.mkv.cues > 0 && m.duration > 0.0 {
+                m.mkv.seeking = true
+                mkv_range(mut m,m.mkv.cues)
+                return false
+            }
+        }
+        m.mkv.cluster_end = end
+        m.mkv.unknown_end = el.unknown
+        m.mkv.timestamp = 0.0
+        next = payload
+    } else if id == INFO || id == TRACKS || id == SEEK_HEAD || m.mkv.seeking {
+        if m.mkv.start == 0 { fail .Malformed }
+        if el.end > MAX_INDEX_BYTES { fail .Limit }
+        if data.len() < el.end { m.needed = el.end; return false }
+        let bytes = data[el.header..el.end]
+        if m.mkv.seeking {
+            m.mkv.seeking = false
+            next = seek_cluster(m,bytes)?
+            m.jumped = next != m.mkv.first
+        } else {
+            matroska_metadata(mut m,id,bytes)?
+        }
+    }
+    mkv_range(mut m,next)
+    if next == m.mkv.end { m.more = false; return true }
+    if next == m.mkv.cluster_end {
+        m.mkv.cluster_end = 0
+        m.mkv.unknown_end = false
+        if m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+1.0 {
+            m.more = true
+            return true
+        }
+    }
+    false
+}

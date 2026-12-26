@@ -9,10 +9,7 @@ priv const HELP: str = """
       service                package the current server and systemd control tool
       media audio|colors [dir]  generate and validate playback fixtures
       fixture                isolated test server with an adjustable clock
-      video                  native video helper
-      native                 bundle and verify MPV and its runtime dependencies
-      verify-native          verify the bundled player against its manifest
-      package [--dir]        package the current native desktop build and media runtime
+      package [--dir]        package the current native desktop build
       windows                cross-compile the desktop and build tool on Linux
       windows-test           cross-compile the Windows test runner and fixture server
       durations <run-id>...  refresh weights for balanced test shards
@@ -40,7 +37,11 @@ priv fn native_command(args: Vec<str>) -> std.sys.Command needs { std.sys.Env } 
 
 priv fn compile(entry: str, out: str, development: bool) needs { std.sys.Process, std.sys.Env } fails { wire.Error } {
     let path = host.exe(out)
-    host.inherit(native_command(["blood", "build", entry.clone(), if development { "--dev" } else { "--release" }, "-o", path]))?
+    let args: Vec<str> = ["blood", "build", entry.clone(), if development { "--dev" } else { "--release" }]
+    // Software decoding needs optimized pixel loops even with debug checks enabled.
+    if development && entry == "desktop.main" { args.push("--opt=2") }
+    args.append_move(["-o",path])
+    host.inherit(native_command(args))?
 }
 
 priv fn wasm(entry: str, name: str) needs { std.sys.Process } fails { wire.Error } {
@@ -101,7 +102,6 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
                 test_browser()?
                 desktop(true)?
                 compile("installer.main", "out/lumen-installer", false)?
-                if host.linux() { compile("video.main", "out/Lumen Video Helper", false)? }
                 server(true, false)?
                 server(true, true)?
                 compile("qa.main", "out/lumen-test", true)?
@@ -110,9 +110,6 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
             "fixture" => { server(true, true)?; return },
             "desktop" => { desktop(dev)?; return },
             "web" => { web()?; return },
-            "native" => { bundle_native()?; return },
-            "verify-native" => { verify_native(RESOURCES)?; return },
-            "video" => { compile("video.main", "out/Lumen Video Helper", false)?; return },
             "http" => { http_library()?; return },
             _ => {}
         }

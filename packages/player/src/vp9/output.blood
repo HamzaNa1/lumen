@@ -1,0 +1,13 @@
+namespace player
+
+priv fn n9_render(pic: N9Picture) -> Frame {
+    let f = pic.format
+    let code = match f.color { 0 => 2i64, 2 => 1i64, 5 => 9i64, 7 => 0i64, _ => 6i64 }
+    planar_frame(pic.pixels,pic.planes,f.depth,code,f.full,pic.aspect)
+}
+
+priv fn n9_decode(mut decoder: Vp9, data: [u8], display: bool) -> Frame fails { Error } {
+    let index = n9_packet(mut decoder,data)?
+    if display && index < decoder.pictures.len() { n9_render(decoder.pictures[index]) }
+    else { Frame {} }
+}

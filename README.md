@@ -48,8 +48,7 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 - Lumen remembers your quality, audio, and subtitle choices for each show
 - Conversion with FFmpeg on the CPU, NVIDIA (NVENC), or Intel/AMD (VAAPI), with limits so a busy server turns work away instead of falling over
 - Seeking and track switching keep working during conversion
-- A desktop player built on [MPV](https://mpv.io), with hardware decoding on macOS and Windows
-- On Windows with an NVIDIA RTX graphics card, the desktop app can upscale video to your display with RTX Video Super Resolution
+- A desktop player that decodes video and audio in Blood and plays downloaded media offline
 - Near the end of an episode, the desktop app starts loading the next one, so it starts right away when you move on
 - Playback info shows exactly how a stream is delivered: original or converted, which quality, and how much is buffered
 
@@ -160,11 +159,11 @@ Updates only move forward. A download that fails its checksum leaves the install
 | Platform | Download | Notes |
 | --- | --- | --- |
 | macOS (Apple Silicon) | [`.tar.gz` (`Lumen.app`)](https://github.com/HamzaNa1/lumen/releases/latest) | Not notarized yet: the first launch needs **Open Anyway** in System Settings → Privacy & Security. |
-| Windows | [`.zip` (`Lumen.exe`)](https://github.com/HamzaNa1/lumen/releases/latest) | Native Blood desktop client with bundled MPV runtime. |
-| Linux (x64) | [`.tar.gz` (`lumen-desktop`)](https://github.com/HamzaNa1/lumen/releases/latest) | Requires `libmpv2`. |
+| Windows | [`.zip` (`Lumen.exe`)](https://github.com/HamzaNa1/lumen/releases/latest) | Native Blood desktop client. |
+| Linux (x64) | [`.tar.gz` (`lumen-desktop`)](https://github.com/HamzaNa1/lumen/releases/latest) | Audio uses PulseAudio or PipeWire’s PulseAudio server. |
 | Any browser | `http://<your-server>:3210/web` | No downloads or offline playback. |
 
-The desktop app and server update independently. Any recent desktop works with any recent server. **Settings** shows the app, server, and MPV versions you're running.
+The desktop app and server update independently. Any recent desktop works with any recent server. **Settings** shows the app and server versions you're running.
 
 ### Jellyfin apps
 
@@ -248,7 +247,7 @@ Lumen converts to H.264 video with stereo AAC audio, in 4-second pieces at up to
 
 Open **Playback settings** and choose a subtitle track or **Off**. The web app shows embedded text subtitles such as SRT, WebVTT, ASS, SSA and MP4 timed text, including during converted playback. The server uses FFmpeg to prepare a track the first time you choose it, so transcoding must be enabled and a slot available. Styling may differ from the original.
 
-The web app doesn’t use separate subtitle files or picture-based tracks such as PGS and VobSub. The desktop app shows every subtitle track MPV can read.
+The web app doesn’t use separate subtitle files or picture-based tracks such as PGS and VobSub. The desktop player reads embedded text tracks directly and displays plain text.
 
 </details>
 
@@ -274,4 +273,4 @@ Bug reports and ideas are welcome in [Issues](https://github.com/HamzaNa1/lumen/
 
 ## License
 
-Lumen is released under the [MIT License](LICENSE). The desktop app bundles [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org), which keep their own GPL and LGPL licenses.
+Lumen is released under the [MIT License](LICENSE). The server uses [FFmpeg](https://ffmpeg.org), which retains its own license.

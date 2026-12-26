@@ -3,11 +3,5 @@ namespace build
 priv fn desktop_binary(dev: bool) needs { Hash, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
     if !http_ready() { http_library()? }
     compile("desktop.main", "out/lumen-desktop", dev)?
-    if host.windows() {
-        for dll in ["libmpv-2.dll", "d3dcompiler_43.dll"] {
-            let src = "$RESOURCES/$dll"
-            if host.file(src) { host.copy_file(src, "out/$dll")? }
-        }
-    }
     std.sys.Stdio.eprintln("Built native Blood UI desktop client out/lumen-desktop")
 }

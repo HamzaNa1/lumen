@@ -1,0 +1,127 @@
+namespace player
+
+priv struct FilterBank {
+    plan: Imdct
+    windows: [Vec<f64>;2]
+}
+
+priv fn filter_bank(size: u64, alpha: f64) -> FilterBank {
+    FilterBank { plan: imdct_plan(size), windows: [sine_window(size),kbd_window(size,alpha)] }
+}
+
+priv struct History {
+    shape: u64 = 0
+    overlap: [f64;1024] = [0.0;1024]
+}
+
+pub struct Aac {
+    rate: u64
+    channels: u64
+    priv frequency: u64
+    priv history: Vec<History> = []
+    priv long: FilterBank = filter_bank(1024,4.0)
+    priv short: FilterBank = filter_bank(128,6.0)
+    priv rng: u32 = 0x1f2e3d4c
+}
+
+pub fn Aac.new(config: [u8]) -> Aac fails { Error } {
+    let b = Bits { data: config }
+    let kind = bits(mut b,5)?
+    let frequency = bits(mut b,4)?.to_u64()
+    let speakers = bits(mut b,4)?.to_u64()
+    if kind != 2 || frequency >= 13 || speakers == 0 || speakers > 7 || bits(mut b,3)? != 0 { fail .Unsupported }
+    let channels = if speakers == 7 { 8u64 } else { speakers }
+    let dec = Aac { rate: AAC_RATES[frequency], channels, frequency }
+    for _ in 0u64..channels { dec.history.push(History {}) }
+    dec
+}
+
+priv fn synthesis(mut dec: Aac, mut ch: AacChannel, channel: u64, mut pcm: [f32]) {
+    apply_tns(mut ch)
+    let seq = ch.info.sequence
+    let shape = ch.info.shape
+    let previous = dec.history[channel].shape
+    let frame = [0.0f64;2048]
+    if seq == 2 {
+        let block = [0.0f64;256]
+        for w in 0u64..8 {
+            let at = w*128
+            imdct(mut dec.short.plan,ch.coeff[at..at+128],mut block,1.0/128.0)
+            let left = if w == 0 { previous } else { shape }
+            for i in 0u64..128 {
+                frame[448+at+i] += block[i]*dec.short.windows[left][i]
+                frame[576+at+i] += block[128+i]*dec.short.windows[shape][127-i]
+            }
+        }
+    } else {
+        imdct(mut dec.long.plan,ch.coeff,mut frame,1.0/1024.0)
+        for i in 0u64..1024 {
+            if seq == 3 {
+                if i < 448 { frame[i] = 0.0 }
+                else if i < 576 { frame[i] *= dec.short.windows[previous][i-448] }
+            } else { frame[i] *= dec.long.windows[previous][i] }
+            if seq == 1 {
+                if i < 448 { frame[2047-i] = 0.0 }
+                else if i < 576 { frame[2047-i] *= dec.short.windows[shape][i-448] }
+            } else { frame[2047-i] *= dec.long.windows[shape][i] }
+        }
+    }
+    let index = channel
+    if dec.channels >= 3 {
+        if channel == 0 { index = 2 }
+        else if channel <= 2 { index -= 1 }
+        else if dec.channels >= 6 { index = if channel+1 == dec.channels { 3u64 } else { channel+1 } }
+    }
+    for i in 0u64..1024 {
+        let value = (frame[i]+dec.history[channel].overlap[i])/32768.0
+        pcm[i*dec.channels+index] = std.num.clamp(value,-8.0,8.0).to_f32()
+        dec.history[channel].overlap[i] = frame[1024+i]
+    }
+    dec.history[channel].shape = shape
+}
+
+priv fn aac_pair(mut b: Bits, mut dec: Aac, channel: u64, mut samples: [f32]) fails { Error } {
+    let common: Option<Ics> = .None
+    let mask = [false;128]
+    if flag(mut b)? {
+        let info = ics_info(mut b,dec.frequency)?
+        let used = bits(mut b,2)?
+        if used == 3 { fail .Malformed }
+        if used != 0 {
+            for g in 0u64..info.groups {
+                for k in 0u64..info.max { mask[g*16+k] = used == 2 || flag(mut b)? }
+            }
+        }
+        common = .Some(info)
+    }
+    let left = read_ics(mut b,dec.frequency,common,mut dec.rng)?
+    let right = read_ics(mut b,dec.frequency,common,mut dec.rng)?
+    if common is .Some(_) { stereo(mut left,mut right,mask) }
+    synthesis(mut dec,mut left,channel,mut samples)
+    synthesis(mut dec,mut right,channel+1,mut samples)
+}
+
+pub fn Aac.decode(mut dec: Aac, packet: [u8]) -> Audio fails { Error } {
+    let b = Bits { data: packet }
+    let audio = Audio { rate: dec.rate, channels: dec.channels, samples: Vec.filled(1024*dec.channels,0.0) }
+    let channel = 0u64
+    for _ in 0u64..64 {
+        let kind = bits(mut b,3)?
+        if kind == 7 {
+            if channel != dec.channels { fail .Malformed }
+            return audio
+        }
+        let tag = bits(mut b,4)?.to_u64()
+        if kind == 4 || kind == 6 { skip_audio_element(mut b,kind,tag)? } else if kind == 0 || kind == 3 {
+            if channel >= dec.channels { fail .Malformed }
+            let ch = read_ics(mut b,dec.frequency,.None,mut dec.rng)?
+            synthesis(mut dec,mut ch,channel,mut audio.samples)
+            channel += 1
+        } else if kind == 1 {
+            if channel+2 > dec.channels { fail .Malformed }
+            aac_pair(mut b,mut dec,channel,mut audio.samples)?
+            channel += 2
+        } else { fail .Unsupported }
+    }
+    fail .Limit
+}

@@ -1,0 +1,84 @@
+namespace player
+
+@derive(Copy, Eq)
+priv enum RasterKind { Dib, Bgr, Rgb, Planar, Swap, Nv, Yuyv, Uyvy }
+
+@derive(Copy)
+priv struct Raster {
+    kind: RasterKind
+    w: u64
+    h: u64
+    depth: u64
+}
+
+priv fn raster(t: Track) -> Raster fails { Error } {
+    let kind: RasterKind = match t.codec {
+        "dib " => .Dib
+        "bgr " => .Bgr
+        "raw " => .Rgb
+        "I420" => .Planar
+        "YV12" => .Swap
+        "NV12" => .Nv
+        "YUY2" | "yuv2" => .Yuyv
+        "UYVY" | "2vuy" => .Uyvy
+        _ => fail .Unsupported
+    }
+    let w = t.width
+    let h = t.height
+    if w < 1 || h < 1 || w > 8192 || h > 8192 || w*h > 16777216 { fail .Limit }
+    match kind {
+        .Dib | .Bgr | .Rgb => { if t.depth != 24 && t.depth != 32 { fail .Unsupported } }
+        .Yuyv | .Uyvy => { if w%2 != 0 { fail .Unsupported } }
+        _ => { if (w|h)%2 != 0 { fail .Unsupported } }
+    }
+    Raster { kind, w, h, depth: t.depth }
+}
+
+priv fn raster_frame(r: Raster, data: [u8]) -> Frame fails { Error } {
+    let w = r.w
+    let h = r.h
+    let m = color_matrix(2,false,h > 576 || w > 1024)
+    if r.kind == .Planar || r.kind == .Swap || r.kind == .Nv {
+        let n = w*h
+        if data.len() < n+n/2 { fail .Truncated }
+        if r.kind == .Planar { return yuv420(data,w,h,0,0,w,h,m) }
+        let planar = data[..n+n/2].to_vec()
+        for i in 0u64..n/4 {
+            planar[n+i] = data[if r.kind == .Nv { n+2*i } else { n+n/4+i }]
+            planar[n+n/4+i] = data[if r.kind == .Nv { n+2*i+1 } else { n+i }]
+        }
+        return yuv420(planar,w,h,0,0,w,h,m)
+    }
+    let out = Vec.filled(w*h*4,255u8)
+    if r.kind == .Yuyv || r.kind == .Uyvy {
+        if data.len() < w*h*2 { fail .Truncated }
+        let a = if r.kind == .Uyvy { 1u64 } else { 0u64 }
+        for i in 0u64..w*h/2 {
+            let at = i*4
+            let u = data[at+1-a].to_i64()-128
+            let v = data[at+3-a].to_i64()-128
+            for j in 0u64..2 {
+                let y = (data[at+2*j+a].to_i64()-m.bias)*m.y+128
+                let color = rgb(y,v*m.rv,-u*m.gu-v*m.gv,u*m.bu,8)
+                std.bytes.store_u32_le(mut out.items,i*8+j*4,color.to_u32())
+            }
+        }
+        return Frame { width: w, height: h, matrix: m.code, chroma: 422, pixels: move out }
+    }
+    let width = r.depth/8
+    let stride = if r.kind == .Rgb { w*width } else { ((w*width+3)/4)*4 }
+    if data.len() < stride*h { fail .Truncated }
+    for j in 0u64..h {
+        let row = if r.kind == .Dib { h-1-j } else { j }
+        let start = row*stride+(if r.kind == .Rgb && width == 4 { 1u64 } else { 0u64 })
+        let red = if r.kind == .Rgb { 0u64 } else { 2u64 }
+        for x in 0u64..w {
+            let at = start+x*width
+            let dest = (j*w+x)*4
+            out[dest] = data[at+red]
+            out[dest+1] = data[at+1]
+            out[dest+2] = data[at+2-red]
+        }
+    }
+    Frame { width: w, height: h, matrix: 0, chroma: 444, full_range: true, pixels: move out }
+}

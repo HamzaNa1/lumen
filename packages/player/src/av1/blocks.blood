@@ -1,0 +1,152 @@
+namespace player
+
+priv fn a1_segment(d: Av1, f: A1Frame, mut t: A1Tile, mut a: A1Block) -> u64 fails { Error } {
+    let h = f.pic.h
+    if !h.segments { return 0u64 }
+    if h.predict && !a.cell.skip {
+        a.cell.predicted = a1_prob(mut t.r,ACDF_SEGMENT_ID_PREDICTED,a1_num(a.above.predicted)+a1_num(a.west.predicted))?
+    }
+    if !h.update_map || a.cell.predicted {
+        if h.primary == 9 { return 0u64 }
+        let prev = d.pictures[h.primary]
+        let id = 7u64
+        if prev.segments.is_empty() || prev.h.cols != h.cols || prev.h.rows != h.rows { return 0u64 }
+        for y in a.y..std.num.min(h.rows,a.y+a.h) {
+            for x in a.x..std.num.min(h.cols,a.x+a.w) {
+                id = std.num.min(id,prev.segments[y*h.cols+x].to_u64())
+            }
+        }
+        return id
+    }
+    let top = a.above.segment.to_u64()
+    let left = a.west.segment.to_u64()
+    let pred = if a.left { left } else { top }
+    let ctx = 0u64
+    if a.top && a.left {
+        let diag = f.cells[(a.y-1)*h.cols+a.x-1].segment.to_u64()
+        if diag == top { pred = top }
+        if top == left && top == diag { ctx = 2 }
+        else if top == left || top == diag || left == diag { ctx = 1 }
+    }
+    if a.cell.skip { return pred }
+    let code = a1_sym(mut t.r,ACDF_SEGMENT_ID,ctx,8)?
+    let max = h.seg.last
+    if pred > max || code > max { fail .Malformed }
+    if code > 2*std.num.min(pred,max-pred) { return if 2*pred <= max { code } else { max-code } }
+    if code&1 != 0 { pred+(code+1)/2 } else { pred-code/2 }
+}
+
+priv fn a1_read_delta(mut r: A1Reader, base: u64, ctx: u64) -> i64 fails { Error } {
+    let v = a1_sym(mut r,base,ctx,4)?
+    if v == 3 {
+        let n = 1+a1_literal(mut r,3)?
+        v = (1u64<<n)+1+a1_literal(mut r,n)?
+    }
+    if v > 0 && a1_binary(mut r,16384)? { -v.to_i64() } else { v.to_i64() }
+}
+
+priv fn a1_levels(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
+    let h = f.pic.h
+    if !a.cell.skip && !h.coded_lossless && !h.intrabc && h.s.cdef {
+        let stride = (h.cols+15)/16
+        let pos = (a.y/16)*stride+a.x/16
+        if f.strength[pos] == 255 {
+            let code = a1_literal(mut t.r,h.cdef_bits)?.to_u8()
+            for j in 0u64..(a.h+15)/16 {
+                for i in 0u64..(a.w+15)/16 { f.strength[pos+j*stride+i] = code }
+            }
+        }
+    }
+    if t.deltas && !(a.w == h.s.sb && a.h == h.s.sb && a.cell.skip) {
+        let change = a1_read_delta(mut t.r,ACDF_DELTA_Q,0)?
+        t.q = std.num.clamp(t.q+h.delta_q*change,1,255)
+        if h.delta_lf != 0 {
+            let n = if !h.multi_lf { 1u64 } else if h.s.mono { 2u64 } else { 4u64 }
+            for i in 0u64..n {
+                let v = a1_read_delta(mut t.r,ACDF_DELTA_LF,i+a1_num(h.multi_lf))?
+                t.lf[i] = std.num.clamp(t.lf[i]+v*h.delta_lf,-63,63)
+            }
+        }
+    }
+    t.deltas = false
+    a.q = std.num.clamp(t.q+h.seg.value[a.seg][0],0,255)
+    for i in 0u64..4 { a.cell.lf[i] = t.lf[if h.multi_lf { i } else { 0u64 }].to_i8() }
+}
+
+priv fn a1_angle(mut r: A1Reader, size: u64, mode: u64) -> i64 fails { Error } {
+    if size >= 3 && mode > 0 && mode <= 8 { a1_sym(mut r,ACDF_ANGLE_DELTA,mode-1,7)?.to_i64()-3 }
+    else { 0i64 }
+}
+
+priv fn a1_alpha(mut r: A1Reader, sign: u64, other: u64) -> i64 fails { Error } {
+    if sign == 0 { return 0i64 }
+    let x = 1+a1_sym(mut r,ACDF_CFL_ALPHA,3*(sign-1)+other,16)?.to_i64()
+    if sign == 1 { -x } else { x }
+}
+
+priv fn a1_intra_modes(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
+    let h = f.pic.h
+    let y = 0u64
+    if h.intra {
+        let ctx = 5*A1_INTRA_CONTEXT[a.above.y.to_u64()]+A1_INTRA_CONTEXT[a.west.y.to_u64()]
+        y = a1_sym(mut t.r,ACDF_INTRA_FRAME_Y_MODE,ctx,13)?
+    } else { y = a1_sym(mut t.r,ACDF_Y_MODE,A1_GROUP[a.size],13)? }
+    a.cell.y = y.to_u8()
+    a.y_angle = a1_angle(mut t.r,a.size,y)?
+    if a.has_uv {
+        let allow = if a.lossless { a.w <= 1u64<<h.s.sx && a.h <= 1u64<<h.s.sy } else { a.w <= 8 && a.h <= 8 }
+        let uv = if allow { a1_sym(mut t.r,ACDF_UV_MODE_CFL_ALLOWED,y,14)? } else { a1_sym(mut t.r,ACDF_UV_MODE_CFL_NOT_ALLOWED,y,13)? }
+        a.cell.uv = uv.to_u8()
+        if uv == 13 {
+            let signs = a1_sym(mut t.r,ACDF_CFL_SIGN,0,8)?+1
+            a.alpha[1] = a1_alpha(mut t.r,signs/3,signs%3)?
+            a.alpha[2] = a1_alpha(mut t.r,signs%3,signs/3)?
+        }
+        a.uv_angle = a1_angle(mut t.r,a.size,uv)?
+    }
+    if h.screen && a.size >= 3 && a.w <= 16 && a.h <= 16 { a1_palette(mut f,mut t,mut a)? }
+    if h.s.filter && y == 0 && a.cell.palette[0] == 0 && a.w <= 8 && a.h <= 8 && a1_prob(mut t.r,ACDF_FILTER_INTRA,a.size)? {
+        a.filter = a1_sym(mut t.r,ACDF_FILTER_INTRA_MODE,0,5)?
+    }
+}
+
+priv fn a1_block(d: Av1, mut f: A1Frame, mut t: A1Tile, x: u64, y: u64, size: u64) fails { Error } {
+    let h = f.pic.h
+    let w = A1_BW[size]
+    let height = A1_BH[size]
+    let has_uv = !h.s.mono && (w > h.s.sx || x&1 == 1) && (height > h.s.sy || y&1 == 1)
+    let pos = y*h.cols+x
+    let a = A1Block { x, y, w, h: height, size, has_uv, top: y > t.top, left: x > t.left }
+    if a.top { a.above = f.cells[pos-h.cols] }
+    if a.left { a.west = f.cells[pos-1] }
+    a.cell.size = size.to_u8()
+    if h.seg.early { a.seg = a1_segment(d,f,mut t,mut a)? }
+    let pre = h.seg.mask[a.seg]
+    if h.skip[0] != 0 && pre&224 == 0 && w >= 2 && height >= 2 {
+        a.cell.skip_mode = a1_prob(mut t.r,ACDF_SKIP_MODE,a1_num(a.above.skip_mode)+a1_num(a.west.skip_mode))?
+    }
+    a.cell.skip = a.cell.skip_mode || pre&64 != 0 || a1_prob(mut t.r,ACDF_SKIP,a1_num(a.above.skip)+a1_num(a.west.skip))?
+    if !h.seg.early { a.seg = a1_segment(d,f,mut t,mut a)? }
+    a.cell.segment = a.seg.to_u8()
+    a.lossless = h.lossless[a.seg]
+    a1_levels(mut f,mut t,mut a)?
+    if h.intra {
+        a.cell.inter = h.intrabc && a1_prob(mut t.r,ACDF_INTRABC,0)?
+    } else if a.cell.skip_mode { a.cell.inter = true }
+    else if pre&32 != 0 { a.cell.inter = h.seg.value[a.seg][5] > 0 }
+    else if pre&192 != 0 { a.cell.inter = true }
+    else {
+        let n = a1_num(a.left && a.west.refs[0] == 0)+a1_num(a.top && a.above.refs[0] == 0)
+        let ctx = if a.top && a.left { if n == 2 { 3u64 } else { n } } else { n*2 }
+        a.cell.inter = a1_prob(mut t.r,ACDF_IS_INTER,ctx)?
+    }
+    if a.cell.inter { a1_inter_modes(d,mut f,mut t,mut a)? }
+    else { a1_intra_modes(mut f,mut t,mut a)? }
+    if a.cell.palette[0] != 0 || a.cell.palette[1] != 0 { a1_map(mut f,mut t,mut a)? }
+    a1_tx_size(mut f,mut t,mut a)?
+    if a.cell.inter { a1_inter_prediction(d,mut f,mut t,a)? }
+    a1_residual(mut f,mut t,a)?
+    for j in y..std.num.min(y+height,h.rows) {
+        for i in x..std.num.min(x+w,h.cols) { f.cells[j*h.cols+i] = a.cell }
+    }
+}

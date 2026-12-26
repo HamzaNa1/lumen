@@ -1,0 +1,127 @@
+namespace player
+
+priv fn flac_crc16(data: [u8]) -> u16 {
+    let crc = 0u16
+    for byte in data {
+        crc ^= byte.to_u16()<<8
+        for _ in 0u64..8 { crc = (crc<<1)^if crc&0x8000 != 0 { 0x8005u16 } else { 0u16 } }
+    }
+    crc
+}
+
+priv fn flac_unary(mut b: Bits, limit: i64) -> i64 fails { Error } {
+    let n = 0i64
+    while n <= limit {
+        if b.pos&7 == 0 && b.pos < b.data.len()*8 && b.data[b.pos>>3] == 0 {
+            n += 8
+            b.pos += 8
+        } else if flag(mut b)? { return n }
+        else { n += 1 }
+    }
+    fail .Malformed
+}
+
+priv fn flac_residual(mut b: Bits, order: u64, mut pcm: [i64]) fails { Error } {
+    let width = bits(mut b,2)?+4
+    if width > 5 { fail .Malformed }
+    let parts = 1u64<<bits(mut b,4)?.to_u64()
+    let count = pcm.len()/parts
+    if count*parts != pcm.len() || count <= order { fail .Malformed }
+    for k in 0u64..parts {
+        let start = if k == 0 { order } else { k*count }
+        let end = (k+1)*count
+        let param = bits(mut b,width)?
+        if param == (1i64<<width)-1 {
+            let raw = bits(mut b,5)?
+            for i in start..end { pcm[i] = if raw == 0 { 0i64 } else { signed_bits(mut b,raw)? } }
+        } else {
+            for i in start..end {
+                let q = flac_unary(mut b,0xffffffffi64>>param)?
+                let folded = (q<<param)|bits(mut b,param)?
+                pcm[i] = (folded>>1)^(-(folded&1))
+            }
+        }
+    }
+}
+
+priv fn flac_signed(mut b: Bits, depth: i64) -> i64 fails { Error } {
+    if depth == 33 { (signed_bits(mut b,1)?<<32)|bits(mut b,32)? }
+    else { signed_bits(mut b,depth)? }
+}
+
+priv fn flac_subframe(mut b: Bits, depth: i64, mut values: [i64]) fails { Error } {
+    if flag(mut b)? { fail .Malformed }
+    let code = bits(mut b,6)?
+    let wasted = if flag(mut b)? { 1+flac_unary(mut b,depth-2)? } else { 0i64 }
+    let width = depth-wasted
+    if code == 0 {
+        let v = flac_signed(mut b,width)?<<wasted
+        for item in mut values { item = v }
+        return
+    }
+    if code == 1 {
+        for item in mut values { item = flac_signed(mut b,width)?<<wasted }
+        return
+    }
+    let fixed = code >= 8 && code <= 12
+    if !fixed && code < 32 { fail .Malformed }
+    let order = (if fixed { code-8 } else { code-31 }).to_u64()
+    if order >= values.len() { fail .Malformed }
+    for i in 0u64..order { values[i] = flac_signed(mut b,width)? }
+    let coeff = [0i64;32]
+    let shift = 0i64
+    if fixed {
+        let weights: [[i64;4];5] = [[0,0,0,0],[1,0,0,0],[2,-1,0,0],[3,-3,1,0],[4,-6,4,-1]]
+        for k in 0u64..order { coeff[k] = weights[order][k] }
+    } else {
+        let precision = bits(mut b,4)?+1
+        shift = signed_bits(mut b,5)?
+        if precision > 15 || shift < 0 { fail .Malformed }
+        for k in 0u64..order { coeff[k] = signed_bits(mut b,precision)? }
+    }
+    flac_residual(mut b,order,mut values)?
+    let limit = 1i64<<(width-1)
+    for i in order..values.len() {
+        let prediction = 0i64
+        for k in 0u64..order { prediction += coeff[k]*values[i-k-1] }
+        let v = values[i]+(prediction>>shift)
+        if v < -limit || v >= limit { fail .Malformed }
+        values[i] = v
+    }
+    if wasted != 0 { for v in mut values { v <<= wasted } }
+}
+
+priv fn flac_decode(d: Flac, bytes: [u8]) -> Audio fails { Error } {
+    let h = flac_header(d,bytes)?
+    if bytes.len() < h.bytes+2 { fail .Truncated }
+    let data = bytes[..bytes.len()-2]
+    if flac_crc16(data) != std.bytes.load_u16_be(bytes,data.len()) { fail .Malformed }
+    let b = Bits { data, pos: h.bytes*8 }
+    let n = h.count
+    let values = Vec.filled(d.channels*n,0i64)
+    for c in 0u64..d.channels {
+        let side = (h.assignment == 9 && c == 0) || ((h.assignment == 8 || h.assignment == 10) && c == 1)
+        let depth = d.depth+if side { 1i64 } else { 0i64 }
+        flac_subframe(mut b,depth,mut values[c*n..(c+1)*n])?
+    }
+    if (b.pos+7)/8 != data.len() { fail .Malformed }
+    while b.pos%8 != 0 { if flag(mut b)? { fail .Malformed } }
+    let limit = 1i64<<(d.depth-1)
+    let out = Audio { rate: d.rate, channels: d.channels, samples: Vec.filled(d.channels*n,0.0) }
+    for j in 0u64..n {
+        if h.assignment == 8 { values[n+j] = values[j]-values[n+j] }
+        else if h.assignment == 9 { values[j] += values[n+j] }
+        else if h.assignment == 10 {
+            let side = values[n+j]
+            let mid = 2*values[j]+(side&1)
+            values[j] = (mid+side)>>1
+            values[n+j] = (mid-side)>>1
+        }
+        for c in 0u64..d.channels {
+            let v = values[c*n+j]
+            if v < -limit || v >= limit { fail .Malformed }
+            out.samples[j*d.channels+c] = (v.to_f64()/limit.to_f64()).to_f32()
+        }
+    }
+    out
+}

@@ -1,0 +1,145 @@
+namespace player
+
+priv fn avi_fixed(mut l: AviLane, mut t: Track, limit: u64) fails { Error } {
+    let count = 0u64
+    let scale = t.frame_duration
+    if t.kind == .Audio && t.codec != "mp4a" {
+        let p = pcm_format(t)?
+        l.stride = p.width*p.channels
+        scale = 1.0/p.rate.to_f64()
+    }
+    for c in l.chunks {
+        let n = c.size.to_u64()
+        if l.stride != 0 && n%l.stride != 0 { fail .Malformed }
+        let frames = if l.stride == 0 { 1u64 } else { n/l.stride }
+        let duration = frames.to_f64()*scale
+        let pts = t.start+count.to_f64()*scale
+        if n != 0 {
+            if t.samples.len() >= limit { fail .Limit }
+            let key = match t.codec { "vp08" | "vp09" | "av01" => c.key, _ => true }
+            t.samples.push(Sample { offset: c.offset, size: c.size, pts, duration, key })
+        }
+        count += frames
+    }
+    l.chunks = []
+}
+
+priv fn avi_request(mut m: Movie) -> bool fails { Error } {
+    let offset = m.size
+    let need = 0u64
+    let through = m.duration
+    let ready = m.target >= 0.0
+    for i in 0u64..m.avi.lanes.len() {
+        let lane = m.avi.lanes[i]
+        if lane.pos >= lane.chunks.len() { continue }
+        let c = lane.chunks[lane.pos]
+        if c.offset < offset {
+            offset = c.offset
+            need = c.size.to_u64()
+        }
+        if m.tracks[i].samples.is_empty() || lane.skip != 0 { ready = false }
+        through = std.num.min(through,lane.time)
+    }
+    if offset == m.size {
+        if m.sample_count == 0 { fail .Unsupported }
+        m.duration = 0.0
+        m.more = false
+        return true
+    }
+    m.avi.phase = .Frames
+    m.offset = offset
+    m.needed = std.num.min(m.size-offset,std.num.max(MUX_WINDOW,need))
+    if ready && through >= m.target+2.0 {
+        m.more = true
+        m.buffered = through
+        return true
+    }
+    false
+}
+
+priv fn avi_jump(mut l: AviLane, t: Track, mut sound: MuxLane, time: f64) -> bool {
+    if time <= 0.0 || l.chunks.is_empty() { return false }
+    let at = 0u64
+    let position = 0.0
+    let bytes = 0u64
+    for i in 0u64..l.chunks.len() {
+        let c = l.chunks[i]
+        let n = if l.stride == 0 { i.to_f64() } else { bytes.to_f64()/l.stride.to_f64() }
+        let seconds = t.start+n*t.frame_duration
+        if seconds > time { break }
+        if (t.kind == .Audio || c.key) && c.size != 0 { at = i; position = seconds }
+        bytes += c.size.to_u64()
+    }
+    if at == 0 { return false }
+    if t.kind == .Video {
+        // Read the first frame for parameter sets before jumping to the indexed sync sample.
+        l.skip = at
+    } else {
+        sound.next = position
+        sound.syncing = l.stride != 0
+        if sound.syncing { sound.byte_duration = t.frame_duration/l.stride.to_f64() }
+        sound.origin = t.start
+        l.time = position
+        l.pos = at
+    }
+    true
+}
+
+priv fn avi_prepare(mut m: Movie) -> bool fails { Error } {
+    let target = std.num.min(m.duration,m.target)-2.0
+    for i in 0u64..m.tracks.len() {
+        if m.avi.lanes[i].chunks.is_empty() { continue }
+        if avi_split(m.tracks[i]) {
+            m.avi.lanes[i].time = m.tracks[i].start
+            if avi_jump(mut m.avi.lanes[i],m.tracks[i],mut m.mux.lanes[i],target) {
+                m.jumped = true
+                // Interleaved audio can have a shorter indexed history than the video.
+                m.avi.earliest = target+1.0
+            }
+        } else {
+            avi_fixed(mut m.avi.lanes[i],mut m.tracks[i],MAX_SAMPLES-m.sample_count)?
+            m.sample_count += m.tracks[i].samples.len()
+        }
+    }
+    avi_request(mut m)?
+}
+
+priv fn avi_frames(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    for i in 0u64..m.tracks.len() {
+        if m.avi.lanes[i].pos == m.avi.lanes[i].chunks.len() { continue }
+        let video = m.tracks[i].kind == .Video
+        let count = m.tracks[i].samples.len()
+        let limit = MAX_SAMPLES-m.sample_count
+        let start = m.avi.lanes[i].pos
+        while m.avi.lanes[i].pos < m.avi.lanes[i].chunks.len() {
+            let at = m.avi.lanes[i].pos
+            let c = m.avi.lanes[i].chunks[at]
+            let n = c.size.to_u64()
+            if c.offset < m.offset || c.offset+n > m.offset+data.len() { break }
+            let pos = c.offset-m.offset
+            if video {
+                avi_picture(mut m.avi.lanes[i],mut m.tracks[i],mut m.mux.lanes[i].sequence,data[pos..pos+n],c.offset,count+limit)?
+                let skip = m.avi.lanes[i].skip
+                if skip != 0 {
+                    m.tracks[i].samples.clear()
+                    m.avi.lanes[i].pos = skip
+                    m.avi.lanes[i].time = m.tracks[i].start+skip.to_f64()*m.tracks[i].frame_duration
+                    m.avi.lanes[i].skip = 0
+                    continue
+                }
+            } else {
+                mux_push(mut m.mux,i,data[pos..pos+n],c.offset,NO_PTS)?
+            }
+            m.avi.lanes[i].pos += 1
+        }
+        if start == m.avi.lanes[i].pos { continue }
+        let final = m.avi.lanes[i].pos == m.avi.lanes[i].chunks.len()
+        if !video {
+            let consumed = mux_index(mut m.mux.lanes[i],mut m.tracks[i],0,limit,final)?
+            m.mux.retained -= consumed
+            m.avi.lanes[i].time = m.mux.lanes[i].next
+        }
+        m.sample_count += m.tracks[i].samples.len()-count
+    }
+    avi_request(mut m)?
+}

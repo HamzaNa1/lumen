@@ -1,0 +1,199 @@
+namespace player
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Truncated, Malformed, Limit, Unsupported, Video, Audio
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Video, Audio, Subtitle }
+
+@derive(Copy, Show)
+pub struct Sample {
+    offset: u64
+    size: u32
+    pts: f64
+    duration: f64
+    key: bool
+}
+
+pub struct Track {
+    kind: Kind
+    codec: str
+    id: u64
+    config: Vec<u8> = []
+    width: u64 = 0
+    height: u64 = 0
+    rate: u64 = 0
+    channels: u64 = 0
+    depth: u64 = 0
+    priv frame_duration: f64 = 0.0
+    priv vorbis: VorbisClock = VorbisClock {}
+    priv delay: f64 = 0.0
+    priv ordered: u64 = 0
+    samples: Vec<Sample> = []
+    priv scale: u64 = 0
+    priv ticks: u64 = 0
+    priv defaults: SampleDefaults = SampleDefaults {}
+    priv start: f64 = 0.0
+    priv order: Vec<u32> = []
+}
+
+pub const MAX_PACKET: u64 = 16777216
+priv const MAX_INDEX_BYTES: u64 = 33554432
+priv const MAX_SAMPLES: u64 = 3000000
+priv const MAX_TRACKS: u64 = 64
+
+@derive(Copy, Eq)
+priv enum Container { Unknown, Mp4, Matroska, Avi, Wave, Aiff, Caf, FlacFile, Tagged, Elementary, Ogg, MpegVideo, Program, Transport }
+
+priv fn identify(data: [u8]) -> Container {
+    let code = std.bytes.load_u32_be(data,0)
+    if code.to_u64() == EBML { return .Matroska }
+    if code == tag("RIFF") || code == tag("RF64") || code == tag("BW64") { return .Wave }
+    if code == tag("fLaC") { return .FlacFile }
+    if code == 0x000001b3 { return .MpegVideo }
+    if code == 0x000001ba { return .Program }
+    if code>>8 == 0x494433 { return .Tagged }
+    if code>>16 == 0x0b77 || code == 0x7ffe8001 || code>>21 == 0x7ff { return .Elementary }
+    if code == tag("OggS") { return .Ogg }
+    if code == tag("caff") { return .Caf }
+    if code == tag("FORM") { return .Aiff }
+    if data[0] == 71 || data[4] == 71 { return .Transport }
+    .Mp4
+}
+
+pub struct Movie {
+    size: u64
+    tracks: Vec<Track> = []
+    duration: f64 = 0.0
+    offset: u64 = 0
+    needed: u64 = 8
+    priv sample_count: u64 = 0
+    priv boxes: u64 = 0
+    priv format: Container = .Unknown
+    priv avi: Avi = Avi {}
+    priv ogg: Ogg = Ogg {}
+    priv elementary: Elementary = Elementary {}
+    priv mpeg_video: V2Timeline = V2Timeline {}
+    priv mux: Multiplex = Multiplex {}
+    priv flac: FlacFile = FlacFile {}
+    priv caf: Caf = Caf {}
+    priv sound: SoundFile = SoundFile {}
+    priv mkv: Matroska = Matroska {}
+    priv buffered: f64 = 0.0
+    priv jumped: bool = false
+    priv target: f64 = -1.0
+    priv preroll: f64 = 0.25
+    priv more: bool = false
+}
+
+pub fn Movie.new(size: u64) -> Movie { Movie { size } }
+
+pub fn Movie.window(size: u64, seconds: f64) -> Movie {
+    Movie { size, target: std.num.max(0.0,seconds) }
+}
+
+pub fn Movie.with_captions(mut m: Movie) { m.preroll = 10.0 }
+
+pub fn Movie.extend(mut m: Movie, through: f64) -> bool {
+    if !m.more || m.buffered >= through { return false }
+    m.target = through
+    true
+}
+
+// Supply a range beginning at offset. Skip media payloads, including mdat before moov.
+pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
+    if movie.offset > movie.size || data.len() > movie.size - movie.offset || data.len() < movie.needed { fail .Truncated }
+    movie.boxes += 1
+    if movie.format == .Unknown { movie.format = identify(data) }
+    if movie.boxes > (if movie.format == .Matroska { 3*MAX_SAMPLES } else { 65536u64 }) { fail .Limit }
+    let complete = match movie.format {
+        .Caf => caf_file(mut movie,data)?
+        .Avi => avi_file(mut movie,data)?
+        .Ogg => ogg_file(mut movie,data)?
+        .Tagged => id3v2(mut movie,data)?
+        .Elementary => elementary_file(mut movie,data)?
+        .MpegVideo => v2_file(mut movie,data)?
+        .Program | .Transport => mpeg_mux(mut movie,data)?
+        .FlacFile => flac_file(mut movie,data)?
+        .Mp4 => mp4_box(mut movie,data)?
+        .Matroska => matroska_feed(mut movie,data)?
+        .Wave | .Aiff => pcm_file(mut movie,data,movie.format == .Aiff)?
+        .Unknown => fail .Unsupported
+    }
+    if complete {
+        if movie.tracks.is_empty() { fail .Unsupported }
+        let declared = (movie.format == .Matroska || movie.format == .Elementary || movie.format == .Ogg) && movie.duration > 0.0
+        for t in mut movie.tracks {
+            t.build_order()
+            if !t.samples.is_empty() && !declared {
+                let last = t.samples[t.decode_index(t.samples.len()-1)]
+                movie.duration = std.num.max(movie.duration, last.pts + last.duration)
+            }
+        }
+        if movie.duration <= 0.0 || movie.duration > 31536000.0 { fail .Malformed }
+    }
+    complete
+}
+
+pub fn index(data: [u8]) -> Movie fails { Error } {
+    let movie = Movie { size: data.len() }
+    while !movie.feed(data[movie.offset..])? {}
+    movie
+}
+
+priv fn Track.build_order(mut t: Track) {
+    if t.kind != .Video { return }
+    let n = t.samples.len()
+    let from = t.ordered
+    t.ordered = n
+    if n <= from { return }
+    let start = from
+    let min_pts = t.samples[from].pts
+    let sorted = true
+    for i in from..n {
+        min_pts = std.num.min(min_pts,t.samples[i].pts)
+        if i > from && t.samples[i].pts < t.samples[i-1].pts { sorted = false }
+    }
+    while start > 0 && t.samples[t.decode_index(start-1)].pts > min_pts { start -= 1 }
+    if start == from && sorted && t.order.is_empty() { return }
+    let order: Vec<u32> = []
+    for i in start..from { order.push(t.decode_index(i).to_u32()) }
+    for i in from..n { order.push(i.to_u32()) }
+    order.sort_by(|x,y| {
+        let a = t.samples[x].pts
+        let b = t.samples[y].pts
+        if a < b { .Less } else if a > b { .Greater } else { x.cmp(y) }
+    })
+    if t.order.is_empty() {
+        for i in 0u64..start { t.order.push(i.to_u32()) }
+    } else { t.order.truncate(start) }
+    t.order.append_move(move order)
+}
+
+pub fn Track.decode_index(t: Track, frame: u64) -> u64 {
+    if t.order.is_empty() { frame } else { t.order[frame].to_u64() }
+}
+
+pub fn Track.frame_at(t: Track, seconds: f64) -> u64 {
+    let lo = 0u64
+    let hi = t.samples.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t.samples[t.decode_index(mid)].pts <= seconds { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0 { lo - 1 } else { 0 }
+}
+
+pub fn Track.keyframe(t: Track, frame: u64) -> u64 {
+    let index = t.decode_index(frame)
+    sync_sample(t,index,t.samples[index].pts)
+}
+
+priv fn sync_sample(t: Track, start: u64, target: f64) -> u64 {
+    let i = start
+    // Leading pictures in an open GOP can depend on the previous group.
+    while i > 0 && (!t.samples[i].key || t.samples[i].pts > target) { i -= 1 }
+    i
+}

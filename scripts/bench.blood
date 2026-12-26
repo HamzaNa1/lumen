@@ -3,9 +3,9 @@ namespace build
 priv const BENCH_HELP:str = """
     Usage: lumen-build bench <benchmark> [arguments] [--no-build]
       scan                         clone LUMEN_BENCH_DATABASE or scan LUMEN_BENCH_FILES fixtures
-      startup | next-episode       measure MPV through a controlled network link
+      startup | next-episode       measure desktop playback through a controlled network link
       video-presentation           measure playback and presentation for generated or supplied clips
-      cache                        compare MPV cache profiles
+      cache                        compare cache profiles
       direct-play                  verify throughput, admission and cancellation
       summarize DATA CACHE DIR     compare paired direct-play and cache measurements
       typecheck | test-runner      --before DIR --after DIR --output FILE [--only NAME...] [--runs N]
@@ -33,11 +33,7 @@ priv fn benchmark(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std
     if rebuild {
         if host.windows() { fail wire.bad("Cross-compile the desktop and runner, then use --no-build.") }
         if kind == "cache" { web()? }
-        else {
-            desktop(false)?
-            if host.linux() { compile("video.main","out/Lumen Video Helper",false)? }
-            if host.macos() && !host.file("$RESOURCES/$CHECKSUMS") { bundle_native()? }
-        }
+        else { desktop(false)? }
         if kind == "direct-play" { test_clock()? }
         server(false,true)?
         compile("qa.main","out/lumen-test",false)?

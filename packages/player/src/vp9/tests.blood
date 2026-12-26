@@ -1,0 +1,53 @@
+namespace player
+
+test "VP9 preserves 10-bit picture precision, Opus timing and seeks between keyframes" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion-vp9.webm")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        // Checksums of MPV's unpadded yuv420p10le output.
+        let expected: [u32;32] = [
+            0xe9cd76b6,0xbd95e020,0x20afbf96,0xfda2dd61,
+            0x2647e9a3,0x8f00b95f,0x072fca9c,0xb91ec089,
+            0x4db3129e,0x0a88fb77,0xc9a5a505,0x06c893a2,
+            0x89a688ec,0xee3190ed,0x8bfdc959,0x8ab1182a,
+            0x6ce337ff,0xd73c25fd,0x92a56561,0xaf3d6f66,
+            0x20ef6369,0x912c0a58,0x7fd06b55,0xfbee058a,
+            0x592e3b8b,0x150407b7,0xc65d3a22,0xe619b806,
+            0xec31c76c,0xda919ada,0x8788876d,0x5a7678d3
+        ]
+        let d = Vp9 {}
+        assert t.samples.len() == expected.len()
+        let bytes = Vec.filled(178u64*134*3,0u8)
+        for i in 0u64..expected.len() {
+            let s = t.samples[i]
+            let index = n9_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+            let picture = d.pictures[index]
+            assert picture.format.depth == 10
+            assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
+        }
+        let first = t.samples[0]
+        assert (try n9_packet(mut d,data[first.offset..first.offset+4])) is .Err(_)
+        assert (try n9_packet(mut d,[0x80u8,0xc1,2,1,0xc1])) is .Err(.Truncated)
+        let p = Playback.open(move movie,Selection {})?
+        let frames: Vec<u32> = []
+        let pcm: Vec<f32> = []
+        for _ in 0u64..32 {
+            let chunk = present(mut p,data)?
+            assert chunk.frame.width == 178 && chunk.frame.height == 134
+            frames.push(std.hash.crc32(chunk.frame.pixels))
+            pcm.append_move(move chunk.audio.samples)
+        }
+        let positions = [3u64,20,100,144,266,1000,48020,48700]
+        let levels = [2306i64,4984,-1374,-1690,-99,47,-10197,-83]
+        for i in 0u64..positions.len() {
+            let v = (pcm[positions[i]*2].to_f64()*32768.0).round().to_i64()
+            assert (v-levels[i]).abs() <= 1
+        }
+        for time in [1.32f64,0.64,0.68,0.35,0.0] {
+            p.seek(Selection { seconds: time })?
+            let chunk = present(mut p,data)?
+            assert std.hash.crc32(chunk.frame.pixels) == frames[(time*24.0).to_u64()]
+        }
+    }
+}

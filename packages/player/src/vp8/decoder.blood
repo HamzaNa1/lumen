@@ -1,0 +1,88 @@
+namespace player
+
+pub struct Vp8 {
+    width: u64 = 0
+    height: u64 = 0
+    priv config: VpConfig = VpConfig {}
+    priv entropy: VpProbs = VpProbs {}
+    priv slot: [u64;4] = [0;4]
+    priv pictures: Vec<Vec<u8>> = []
+}
+
+priv fn vp_segment(mut r: BoolReader, p: [u8]) -> u8 fails { Error } {
+    let second = boolean(mut r,p[0])?
+    let v = boolean(mut r,if second { p[2] } else { p[1] })?
+    (if second { 2u8 } else { 0u8 })+if v { 1u8 } else { 0u8 }
+}
+
+priv fn vp_picture(mut d: Vp8, data: [u8]) -> bool fails { Error } {
+    if data.len() < 3 { fail .Truncated }
+    let tag = std.bytes.load_u16_le(data,0).to_u64()+(data[2].to_u64()<<16)
+    let key = tag&1 == 0
+    let start = if key { 10u64 } else { 3u64 }
+    let end = start+(tag>>5)
+    if data.len() < end { fail .Truncated }
+    if key {
+        if data[3] != 0x9d || data[4] != 1 || data[5] != 0x2a { fail .Video }
+        d.width = (std.bytes.load_u16_le(data,6)&16383).to_u64()
+        d.height = (std.bytes.load_u16_le(data,8)&16383).to_u64()
+        if d.width == 0 || d.height == 0 || d.width > 4096 || d.height > 4096 || d.width*d.height > 8912896 { fail .Limit }
+        d.slot = [0;4]
+        d.pictures = [[],[],[],[]]
+        d.config = VpConfig { seg: Vec.filled(((d.width+15)/16)*((d.height+15)/16),0u8) }
+        d.entropy = VpProbs {}
+    } else if d.pictures.len() != 4 { fail .Video }
+    let w = (d.width+15)/16
+    let rows = (d.height+15)/16
+    let r = vp_reader(data[start..end])?
+    let p = d.entropy
+    let h = vp_header(mut r,mut d.config,mut p,tag)?
+    if h.update { d.entropy = p }
+    let parts = vp_partitions(data[end..],h.partitions)?
+    let pixels = Vec.filled(w*rows*384,0u8)
+    let filters = Vec.filled(w*rows,VpFilter {})
+    let above = Vec.filled(w,VpMode {})
+    let contexts = Vec.filled(w,[0u64;9])
+    for y in 0u64..rows {
+        let left = VpMode {}
+        let corner = VpMode {}
+        let side = [0u64;9]
+        for x in 0u64..w {
+            let at = y*w+x
+            let pos = VpPos { x, y, w, h: rows }
+            if h.update_seg { d.config.seg[at] = vp_segment(mut r,h.seg_prob)? }
+            let segment = d.config.seg[at].to_u64()
+            let skip = h.skip && boolean(mut r,h.skip_prob)?
+            let m = vp_modes(mut r,h,p,pos,above[x],left,corner)?
+            corner = above[x]
+            above[x] = m
+            left = m
+            let q = h.quant
+            if h.seg {
+                let v = d.config.quant[segment]
+                q = std.num.clamp(if d.config.absolute { v } else { q+v },0,127)
+            }
+            let residual = [0i64;384]
+            let nz = vp_residual(mut parts[y%h.partitions],h,p,q,m.mode!=4,skip,mut side,mut contexts[x],mut residual)?
+            filters[at] = VpFilter { level: vp_strength(h,d.config,segment,m), inner: m.mode == 4 || nz }
+            if m.reference == 0 { vp_intra(mut pixels,pos,m,residual) }
+            else { vp_inter(mut pixels,d.pictures[d.slot[m.reference]],pos,m,residual,h.version)? }
+        }
+    }
+    vp_filter(mut pixels,h,filters,w,rows)
+    let slot = 0u64
+    while slot == d.slot[1] || slot == d.slot[2] || slot == d.slot[3] { slot += 1 }
+    d.pictures[slot] = move pixels
+    d.slot[0] = slot
+    if h.copy[3] != 0 { d.slot[3] = d.slot[h.copy[3]] }
+    if h.copy[2] != 0 { d.slot[2] = if h.copy[2] == 1 { d.slot[1] } else { d.slot[3] } }
+    for i in 1u64..4 { if h.refresh[i] { d.slot[i] = slot } }
+    h.visible
+}
+
+pub fn Vp8.decode(mut d: Vp8, data: [u8], display: bool) -> Frame fails { Error } {
+    if !vp_picture(mut d,data)? || !display { return Frame {} }
+    let stride = ((d.width+15)/16)*16
+    let rows = ((d.height+15)/16)*16
+    yuv420(d.pictures[d.slot[0]],stride,rows,0,0,d.width,d.height,color_matrix(6,false,false))
+}

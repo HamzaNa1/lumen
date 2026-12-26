@@ -1,0 +1,316 @@
+namespace player
+
+@derive(Copy)
+priv struct HRef {
+    delta: i64
+    used: bool
+    long: bool = false
+}
+
+priv struct HSequence {
+    id: i64 = -1
+    width: i64 = 0
+    height: i64 = 0
+    left: i64 = 0
+    top: i64 = 0
+    display_w: i64 = 0
+    display_h: i64 = 0
+    depth: i64 = 8
+    poc_bits: i64 = 0
+    buffers: i64 = 0
+    min_cu: i64 = 0
+    ctb: i64 = 0
+    cols: i64 = 0
+    rows: i64 = 0
+    min_tu: i64 = 0
+    max_tu: i64 = 0
+    hierarchy: [i64;2] = [0;2]
+    amp: bool = false
+    sao: bool = false
+    pcm: bool = false
+    pcm_bits: [i64;2] = [0;2]
+    pcm_min: i64 = 0
+    pcm_max: i64 = 0
+    pcm_free: bool = false
+    temporal: bool = false
+    smoothing: bool = false
+    aspect: f64 = 1.0
+    full: bool = false
+    matrix: i64 = 2
+    transfer: i64 = 2
+    lists: Vec<Vec<HRef>> = []
+    long_term: bool = false
+    long: Vec<HRef> = []
+    scaling: Vec<HScaling> = []
+}
+
+priv struct HParams {
+    id: i64 = -1
+    dependent: bool = false
+    output: bool = false
+    extra: u64 = 0
+    hide: bool = false
+    init: bool = false
+    refs: [i64;2] = [1;2]
+    qp: i64 = 26
+    constrained: bool = false
+    skip: bool = false
+    delta: bool = false
+    min_qp: i64 = 0
+    chroma: [i64;2] = [0;2]
+    offsets: bool = false
+    weighted: [bool;2] = [false;2]
+    bypass: bool = false
+    wpp: bool = false
+    tiles: bool = false
+    cols: Vec<i64> = []
+    rows: Vec<i64> = []
+    filter_tiles: bool = true
+    filter_slices: bool = false
+    override: bool = false
+    deblock: bool = true
+    beta: i64 = 0
+    tc: i64 = 0
+    modify: bool = false
+    merge_level: i64 = 2
+    extension: bool = false
+    scaling: Vec<HScaling> = []
+}
+
+priv struct HConfig {
+    length: u64 = 4
+    s: HSequence = HSequence {}
+    p: HParams = HParams {}
+}
+
+priv fn h_profile(mut b: Bits, layers: u64) fails { Error } {
+    if layers > 6 { fail .Video }
+    b.pos += 96
+    let size = 0u64
+    for _ in 0u64..layers {
+        if flag(mut b)? { size += 88 }
+        if flag(mut b)? { size += 8 }
+    }
+    if layers > 0 { b.pos += (8-layers)*2 }
+    b.pos += size
+}
+
+priv fn h_short_refs(mut b: Bits, lists: Vec<Vec<HRef>>, slice: bool) -> Vec<HRef> fails { Error } {
+    let refs: Vec<HRef> = []
+    if !lists.is_empty() && flag(mut b)? {
+        let back = if slice { ue(mut b)?.to_u64()+1 } else { 1u64 }
+        if back > lists.len() { fail .Video }
+        let prev = lists[lists.len()-back]
+        let sign = 1-2*bit(mut b)?
+        let shift = sign*(1+ue(mut b)?)
+        if shift.abs() > 32768 { fail .Video }
+        for i in 0u64..prev.len()+1 {
+            let used = flag(mut b)?
+            let delta = shift+if i == prev.len() { 0i64 } else { prev[i].delta }
+            if (used || flag(mut b)?) && delta != 0 { refs.push(HRef { delta, used }) }
+        }
+        if refs.len() > 16 { fail .Limit }
+        refs.sort_by(|x,y| {
+            if x.delta < 0 && y.delta >= 0 { .Less }
+            else if x.delta >= 0 && y.delta < 0 { .Greater }
+            else { x.delta.abs().cmp(y.delta.abs()) }
+        })
+    } else {
+        let negative = ue(mut b)?
+        let positive = ue(mut b)?
+        if negative+positive > 16 { fail .Limit }
+        for i in 0u64..2 {
+            let count = if i == 0 { negative } else { positive }
+            let delta = 0i64
+            for _ in 0i64..count {
+                let step = ue(mut b)?+1
+                if step > 32768 { fail .Video }
+                delta += if i == 0 { -step } else { step }
+                refs.push(HRef { delta, used: flag(mut b)? })
+            }
+        }
+    }
+    refs
+}
+
+priv fn h_sequence(data: [u8]) -> HSequence fails { Error } {
+    let b = Bits { data, pos: 4 }
+    let layers = bits(mut b,3)?.to_u64()
+    b.pos += 1
+    h_profile(mut b,layers)?
+    let s = HSequence { id: ue(mut b)? }
+    if s.id > 15 || ue(mut b)? != 1 { fail .Unsupported }
+    s.width = ue(mut b)?
+    s.height = ue(mut b)?
+    if s.width < 8 || s.height < 8 || s.width > 8192 || s.height > 8192 || s.width*s.height > 9437184 { fail .Limit }
+    s.display_w = s.width
+    s.display_h = s.height
+    if flag(mut b)? {
+        s.left = ue(mut b)?*2
+        s.display_w -= s.left+ue(mut b)?*2
+        s.top = ue(mut b)?*2
+        s.display_h -= s.top+ue(mut b)?*2
+        if s.display_w <= 0 || s.display_h <= 0 { fail .Video }
+    }
+    s.depth = 8+ue(mut b)?
+    if s.depth > 10 || 8+ue(mut b)? != s.depth { fail .Unsupported }
+    s.poc_bits = ue(mut b)?+4
+    if s.poc_bits > 16 { fail .Video }
+    let all = flag(mut b)?
+    let start = if all { 0u64 } else { layers }
+    for _ in start..layers+1 {
+        s.buffers = ue(mut b)?+1
+        if s.buffers > 16 || ue(mut b)? >= s.buffers { fail .Limit }
+        let _ = ue(mut b)?
+    }
+    if s.buffers*s.width*s.height > 100663296 { fail .Limit }
+    s.min_cu = ue(mut b)?+3
+    s.ctb = s.min_cu+ue(mut b)?
+    s.min_tu = ue(mut b)?+2
+    s.max_tu = s.min_tu+ue(mut b)?
+    if s.ctb < 4 || s.ctb > 6 || s.min_tu >= s.min_cu || s.max_tu > 5 || s.max_tu > s.ctb { fail .Video }
+    let size = 1i64<<s.ctb
+    s.cols = (s.width+size-1)>>s.ctb
+    s.rows = (s.height+size-1)>>s.ctb
+    if (s.width|s.height)&((1i64<<s.min_cu)-1) != 0 { fail .Video }
+    for i in 0u64..2 {
+        s.hierarchy[i] = ue(mut b)?
+        if s.hierarchy[i] > s.ctb-s.min_tu { fail .Video }
+    }
+    if flag(mut b)? { let present = flag(mut b)?; s.scaling = h_scaling(mut b,present)? }
+    s.amp = flag(mut b)?
+    s.sao = flag(mut b)?
+    s.pcm = flag(mut b)?
+    if s.pcm {
+        for c in 0u64..2 {
+            s.pcm_bits[c] = 1+bits(mut b,4)?
+            if s.pcm_bits[c] > s.depth { fail .Video }
+        }
+        s.pcm_min = 3+ue(mut b)?
+        s.pcm_max = s.pcm_min+ue(mut b)?
+        s.pcm_free = flag(mut b)?
+    }
+    let count = ue(mut b)?
+    if count > 64 { fail .Limit }
+    for _ in 0i64..count {
+        let refs = h_short_refs(mut b,s.lists,false)?
+        s.lists.push(move refs)
+    }
+    s.long_term = flag(mut b)?
+    if s.long_term {
+        let n = ue(mut b)?
+        if n > 32 { fail .Limit }
+        for _ in 0i64..n { s.long.push(HRef { delta: bits(mut b,s.poc_bits)?, used: flag(mut b)?, long: true }) }
+    }
+    s.temporal = flag(mut b)?
+    s.smoothing = flag(mut b)?
+    if flag(mut b)? {
+        if flag(mut b)? { s.aspect = aspect_ratio(mut b)? }
+        if flag(mut b)? { b.pos += 1 }
+        if flag(mut b)? {
+            b.pos += 3
+            s.full = flag(mut b)?
+            if flag(mut b)? {
+                b.pos += 8
+                s.transfer = bits(mut b,8)?
+                s.matrix = bits(mut b,8)?
+            }
+        }
+    }
+    s
+}
+
+priv fn h_tile_boundaries(mut b: Bits, count: i64, total: i64, uniform: bool) -> Vec<i64> fails { Error } {
+    if count > total { fail .Video }
+    let edges: Vec<i64> = [0]
+    let pos = 0i64
+    for i in 1i64..count {
+        pos = if uniform { i*total/count } else { pos+1+ue(mut b)? }
+        if pos >= total { fail .Video }
+        edges.push(pos)
+    }
+    edges.push(total)
+    edges
+}
+
+priv fn h_params(data: [u8], s: HSequence) -> HParams fails { Error } {
+    let b = Bits { data }
+    let p = HParams { id: ue(mut b)? }
+    if p.id > 63 || ue(mut b)? != s.id { fail .Video }
+    p.dependent = flag(mut b)?
+    p.output = flag(mut b)?
+    p.extra = bits(mut b,3)?.to_u64()
+    p.hide = flag(mut b)?
+    p.init = flag(mut b)?
+    for i in 0u64..2 {
+        p.refs[i] = ue(mut b)?+1
+        if p.refs[i] > 15 { fail .Video }
+    }
+    p.qp = se(mut b)?+26
+    p.constrained = flag(mut b)?
+    p.skip = flag(mut b)?
+    p.delta = flag(mut b)?
+    if p.delta {
+        p.min_qp = s.ctb-ue(mut b)?
+        if p.min_qp < s.min_cu { fail .Video }
+    }
+    for i in 0u64..2 {
+        p.chroma[i] = se(mut b)?
+        if p.chroma[i].abs() > 12 { fail .Video }
+    }
+    p.offsets = flag(mut b)?
+    p.weighted = [flag(mut b)?,flag(mut b)?]
+    p.bypass = flag(mut b)?
+    p.tiles = flag(mut b)?
+    p.wpp = flag(mut b)?
+    if p.tiles {
+        let columns = ue(mut b)?+1
+        let rows = ue(mut b)?+1
+        let uniform = flag(mut b)?
+        p.cols = h_tile_boundaries(mut b,columns,s.cols,uniform)?
+        p.rows = h_tile_boundaries(mut b,rows,s.rows,uniform)?
+        p.filter_tiles = flag(mut b)?
+    } else {
+        p.cols = [0,s.cols]
+        p.rows = [0,s.rows]
+    }
+    p.filter_slices = flag(mut b)?
+    if flag(mut b)? {
+        p.override = flag(mut b)?
+        p.deblock = !flag(mut b)?
+        if p.deblock { p.beta = se(mut b)?*2; p.tc = se(mut b)?*2 }
+    }
+    if flag(mut b)? { p.scaling = h_scaling(mut b,true)? }
+    p.modify = flag(mut b)?
+    p.merge_level = 2+ue(mut b)?
+    if p.merge_level > s.ctb || p.tc.abs() > 12 || p.beta.abs() > 12 { fail .Video }
+    p.extension = flag(mut b)?
+    if flag(mut b)? && bits(mut b,8)? != 0 { fail .Unsupported }
+    p
+}
+
+priv fn h_config(data: [u8]) -> HConfig fails { Error } {
+    if data.len() >= 7 && data[0] == 0 {
+        let (a,b) = annex_sets(data,true)?
+        let s = h_sequence(rbsp(a)?)?
+        return HConfig { s, p: h_params(rbsp(b)?,s)? }
+    }
+    if data.len() < 23 || data[0] != 1 { fail .Video }
+    let config = HConfig { length: (data[21]&3).to_u64()+1 }
+    let pos = 23u64
+    for _ in 0u64..data[22].to_u64() {
+        if pos+3 > data.len() { fail .Truncated }
+        let kind = data[pos]&63
+        let count = std.bytes.load_u16_be(data,pos+1).to_u64()
+        pos += 3
+        for _ in 0u64..count {
+            let n = nal_length(data,pos,2)?
+            pos += 2
+            if n < 3 || (data[pos]>>1)&63 != kind { fail .Video }
+            if kind == 33 { config.s = h_sequence(rbsp(data[pos+1..pos+n])?)? }
+            if kind == 34 { config.p = h_params(rbsp(data[pos+1..pos+n])?,config.s)? }
+            pos += n
+        }
+    }
+    config
+}

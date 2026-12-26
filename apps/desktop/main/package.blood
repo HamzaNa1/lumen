@@ -4,6 +4,8 @@ Package {
     deps: [
         Dep { name: "wire" },
         Dep { name: "client" },
+        Dep { name: "player" },
+        Dep { name: "stream" },
         Dep { name: "app", allow_ffi: true },
         Dep { name: "net", allow_ffi: true },
         Dep { name: "db", allow_ffi: true },
@@ -16,13 +18,11 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "@indirect",
-            "dlopen", "dlsym", "dlclose", "calloc", "free",
-            "LoadLibraryExW", "GetProcAddress", "FreeLibrary", "GetModuleFileNameW",
-            "lumen_bridge_handler", "blood_ui_post_event"
+            "blood_ui_post_event","socket","connect","close","poll","send","recv",
+            "memcpy","calloc","free","waveOut*","CreateEventW","CloseHandle","WaitForSingleObject",
+            "lumen_player_transfer","lumen_buffer_finished","AudioQueue*","dispatch_semaphore_*","dispatch_time","dispatch_release"
         ]
-        linux: Link { libs: ["dl"] }
-        macos: Link { libs: ["dl"] }
-        windows: Link { libs: ["kernel32", "ws2_32"] }
+        windows: Link { libs: ["kernel32","winmm","ws2_32"] }
+        macos: Link { frameworks: ["AudioToolbox"] }
     }
 }

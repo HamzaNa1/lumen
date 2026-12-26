@@ -1,0 +1,92 @@
+namespace player
+
+@derive(Copy)
+priv struct Bits {
+    data: [u8]
+    pos: u64 = 0
+}
+
+@inline
+priv fn bit(mut b: Bits) -> i64 fails { Error } {
+    let at = b.pos >> 3
+    if at >= b.data.len() { fail .Truncated }
+    let value = (b.data[at] >> (7-(b.pos&7)).to_u8()) & 1
+    b.pos += 1
+    value.to_i64()
+}
+
+@inline
+priv fn flag(mut b: Bits) -> bool fails { Error } { bit(mut b)? == 1 }
+
+@inline
+priv fn bits(mut b: Bits, count: i64) -> i64 fails { Error } {
+    if count < 0 || count > 32 { fail .Malformed }
+    let n = count.to_u64()
+    let pos = b.pos
+    if pos+n > b.data.len()*8 { fail .Truncated }
+    b.pos += n
+    if n == 0 { return 0 }
+    let start = pos >> 3
+    let shift = pos&7
+    let word = 0u64
+    for i in start..(pos+n+7)>>3 { word = (word<<8) | b.data[i].to_u64() }
+    ((word >> ((8-((shift+n)&7))&7)) & ((1u64<<n)-1)).to_i64()
+}
+
+priv fn prefix_code(mut b: Bits, tree: [i16], root: u64) -> i64 fails { Error } {
+    let pos = root
+    loop {
+        let next = tree[pos+bit(mut b)?.to_u64()].to_i64()
+        if next == -32768 { fail .Malformed }
+        if next < 0 { return -1-next }
+        pos = next.to_u64()
+    }
+}
+
+priv fn signed_bits(mut b: Bits, count: i64) -> i64 fails { Error } {
+    if count <= 0 || count > 32 { fail .Malformed }
+    let sign = 1i64 << (count-1)
+    (bits(mut b,count)? ^ sign)-sign
+}
+
+priv fn ue(mut b: Bits) -> i64 fails { Error } {
+    let count = 0i64
+    while !flag(mut b)? {
+        count += 1
+        if count > 30 { fail .Malformed }
+    }
+    (1i64<<count) - 1 + bits(mut b,count)?
+}
+
+priv fn se(mut b: Bits) -> i64 fails { Error } {
+    let code = ue(mut b)?
+    if code&1 == 1 { (code+1)>>1 } else { -(code>>1) }
+}
+
+priv fn more_rbsp(b: Bits) -> bool {
+    let byte = b.pos>>3
+    if byte+1 < b.data.len() { return true }
+    byte < b.data.len() && ((b.data[byte].to_u64()<<(b.pos&7))&255) != 128
+}
+
+test "bit reader handles unaligned bytes and refuses truncated Golomb codes" {
+    let data: [u8;3] = [0x88,0xeb,0x80]
+    let b = Bits { data }
+    assert ue(mut b)? == 0
+    assert bits(mut b,12)? == 0x11d
+    assert se(mut b)? == -1
+    assert !more_rbsp(b)
+    b.pos = 17
+    assert (try ue(mut b)) is .Err(.Truncated)
+    assert (try bits(mut b,32)) is .Err(.Truncated)
+}
+
+priv fn ilog(v: u64) -> u64 {
+    let n = 0u64
+    while n < 64 && (v>>n) != 0 { n += 1 }
+    n
+}
+
+priv fn marker(mut b: Bits) fails { Error } {
+    if !flag(mut b)? { fail .Malformed }
+}

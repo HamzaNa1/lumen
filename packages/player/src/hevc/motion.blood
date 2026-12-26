@@ -1,0 +1,241 @@
+namespace player
+
+@derive(Copy)
+priv struct HPart {
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+    shape: i64 = 0
+    index: i64 = 0
+}
+
+priv fn h_shape(mut c: Entropy, s: HSequence, log: i64) -> i64 fails { Error } {
+    let horizontal = bin(mut c,HC_PART+1)? == 1
+    if log == s.min_cu {
+        if horizontal { return 1 }
+        if log > 3 && bin(mut c,HC_PART+2)? == 0 { return 3 }
+        return 2
+    }
+    if !s.amp || bin(mut c,HC_PART+3)? == 1 { return if horizontal { 1i64 } else { 2i64 } }
+    (if horizontal { 4i64 } else { 6i64 })+bypass(mut c)?
+}
+
+priv fn h_part(x: i64, y: i64, size: i64, shape: i64, index: i64) -> HPart {
+    let part = HPart { x,y,w: size,h: size,shape,index }
+    if shape == 0 { return part }
+    if shape == 3 {
+        part.w = size/2
+        part.h = size/2
+        part.x += (index%2)*part.w
+        part.y += (index/2)*part.h
+    } else {
+        let n = if shape < 4 { size/2 } else if shape%2 == 0 { size/4 } else { size*3/4 }
+        if shape == 1 || shape == 4 || shape == 5 {
+            part.y += index*n
+            part.h = if index == 0 { n } else { size-n }
+        } else {
+            part.x += index*n
+            part.w = if index == 0 { n } else { size-n }
+        }
+    }
+    part
+}
+
+priv fn h_vector(sh: HSlice, list: u64, index: u64) -> HVector {
+    let poc = sh.list[list][index]
+    let long = false
+    for r in sh.refs { if r.long && sh.poc+r.delta == poc { long = true } }
+    HVector { index: index.to_i64(), poc, long }
+}
+
+priv fn h_scaled(value: i64, factor: i64) -> i64 {
+    let v = value*factor
+    std.num.clamp((v+127+(if v < 0 { 1i64 } else { 0i64 }))>>8,-32768,32767)
+}
+
+priv fn h_scale_motion(target: HVector, source: HVector, now: i64, then: i64) -> HVector {
+    let result = target
+    let dist = now-target.poc
+    let old = then-source.poc
+    if old == dist || target.long || old == 0 {
+        result.x = source.x
+        result.y = source.y
+    } else {
+        let td = std.num.clamp(old,-128,127)
+        let tb = std.num.clamp(dist,-128,127)
+        let tx = (16384+(td.abs()>>1))/td
+        let factor = std.num.clamp((tb*tx+32)>>6,-4096,4095)
+        result.x = h_scaled(source.x,factor)
+        result.y = h_scaled(source.y,factor)
+    }
+    result
+}
+
+priv fn h_temporal(decoder: Hevc, sh: HSlice, part: HPart, list: u64, target: HVector) -> HVector {
+    if !sh.temporal { return HVector {} }
+    let s = decoder.config.s
+    let picture = decoder.dpb[sh.dpb[sh.collocated][sh.col_ref]]
+    for pass in 0i64..2 {
+        let x = part.x+(part.w>>pass)
+        let y = part.y+(part.h>>pass)
+        if pass == 0 && ((y>>s.ctb) != (part.y>>s.ctb) || x >= s.width || y >= s.height) { continue }
+        let index = ((y>>4)*((s.width+15)>>4)+(x>>4)).to_u64()
+        if index >= picture.mv.len() { continue }
+        let collocated = picture.mv[index]
+        let direction = if sh.low_delay { list } else { 1-sh.collocated }
+        if collocated[direction].index < 0 { direction = 1-direction }
+        let source = collocated[direction]
+        if source.index < 0 || target.long != source.long { continue }
+        return h_scale_motion(target,source,sh.poc,picture.poc)
+    }
+    HVector {}
+}
+
+priv fn h_motion_neighbors(f: HFrame, s: HSequence, p: HParams, part: HPart, merge: bool) -> [[HVector;2];5] {
+    let x = part.x
+    let y = part.y
+    let dx = [x-1,x+part.w-1,x+part.w,x-1,x-1]
+    let dy = [y+part.h-1,y-1,y-1,y+part.h,y-1]
+    let result = [[HVector {};2];5]
+    for i in 0u64..5 {
+        if i == 2 && part.shape == 3 && part.index == 2 { continue }
+        if merge {
+            if x>>p.merge_level == dx[i]>>p.merge_level && y>>p.merge_level == dy[i]>>p.merge_level { continue }
+            if part.index == 1 {
+                if i == 0 && (part.shape == 2 || part.shape >= 6) { continue }
+                if i == 1 && (part.shape == 1 || part.shape == 4 || part.shape == 5) { continue }
+            }
+        }
+        result[i] = f.vectors[h_neighbor(f,s,dx[i],dy[i]).motion]
+    }
+    result
+}
+
+priv fn h_has_mv(pair: [HVector;2]) -> bool { pair[0].index >= 0 || pair[1].index >= 0 }
+
+priv fn h_same_pair(a: [HVector;2], b: [HVector;2]) -> bool {
+    for l in 0u64..2 {
+        if a[l].index != b[l].index || a[l].x != b[l].x || a[l].y != b[l].y { return false }
+    }
+    true
+}
+
+priv fn h_merge(f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, idx: u64) -> [HVector;2] {
+    let near = h_motion_neighbors(f,decoder.config.s,decoder.config.p,part,true)
+    let choices = [[HVector {};2];5]
+    let n = 0u64
+    for i in 0u64..5 {
+        if !h_has_mv(near[i]) { continue }
+        if i == 4 && n == 4 { break }
+        if (i == 1 || i == 3 || i == 4) && h_same_pair(near[i],near[0]) { continue }
+        if (i == 2 || i == 4) && h_same_pair(near[i],near[1]) { continue }
+        if idx == n { return near[i] }
+        choices[n] = near[i]
+        n += 1
+    }
+    let lists = if sh.kind == 0 { 2u64 } else { 1u64 }
+    if sh.temporal {
+        let pair = [HVector {};2]
+        for list in 0u64..lists { pair[list] = h_temporal(decoder,sh,part,list,h_vector(sh,list,0)) }
+        if h_has_mv(pair) {
+            if n == idx { return pair }
+            choices[n] = pair
+            n += 1
+        }
+    }
+    if lists == 2 && n > 1 {
+        let left = [0u64,1,0,2,1,2,0,3,1,3,2,3]
+        let right = [1u64,0,2,0,2,1,3,0,3,1,3,2]
+        let limit = n*(n-1)
+        for k in 0u64..limit {
+            let a = choices[left[k]][0]
+            let b = choices[right[k]][1]
+            if a.index < 0 || b.index < 0 || (a.poc == b.poc && a.x == b.x && a.y == b.y) { continue }
+            if n == idx { return [a,b] }
+            n += 1
+        }
+    }
+    let index = idx-n
+    if index >= sh.list[0].len() || (lists == 2 && index >= sh.list[1].len()) { index = 0 }
+    let zero = [HVector {};2]
+    for list in 0u64..lists { zero[list] = h_vector(sh,list,index) }
+    zero
+}
+
+priv fn h_match(neighbors: [[HVector;2];5], list: u64, target: HVector, above: bool, scale: bool, poc: i64) -> HVector {
+    let order = [3u64,0,2,1,4]
+    let start = if above { 2u64 } else { 0u64 }
+    let end = if above { 5u64 } else { 2u64 }
+    for i in start..end {
+        let pair = neighbors[order[i]]
+        for k in 0u64..2 {
+            let mv = pair[list^k]
+            if mv.index < 0 { continue }
+            if scale && mv.long == target.long { return h_scale_motion(target,mv,poc,poc) }
+            if !scale && mv.poc == target.poc { return mv }
+        }
+    }
+    HVector {}
+}
+
+priv fn h_mvp(f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, list: u64, target: HVector, second: bool) -> HVector {
+    let near = h_motion_neighbors(f,decoder.config.s,decoder.config.p,part,false)
+    let left = h_has_mv(near[0]) || h_has_mv(near[3])
+    let a = h_match(near,list,target,false,false,sh.poc)
+    if a.index < 0 && left { a = h_match(near,list,target,false,true,sh.poc) }
+    let b = h_match(near,list,target,true,false,sh.poc)
+    if !left {
+        a = b
+        b = h_match(near,list,target,true,true,sh.poc)
+    }
+    let n = 0i64
+    let wanted = if second { 1i64 } else { 0i64 }
+    if a.index >= 0 {
+        if n == wanted { return a }
+        n += 1
+    }
+    if b.index >= 0 && (a.index < 0 || a.x != b.x || a.y != b.y) {
+        if n == wanted { return b }
+        n += 1
+    }
+    if n == wanted { return h_temporal(decoder,sh,part,list,target) }
+    HVector {}
+}
+
+priv fn h_mvd(mut c: Entropy) -> [i64;2] fails { Error } {
+    let d = [bin(mut c,HC_MVD)?,bin(mut c,HC_MVD)?]
+    for i in 0u64..2 { if d[i] != 0 { d[i] += bin(mut c,HC_MVD+1)? } }
+    for i in 0u64..2 {
+        if d[i] == 2 { d[i] += extension(mut c,1)? }
+        if d[i] > 32768 { fail .Video }
+        if d[i] > 0 && bypass(mut c)? == 1 { d[i] = -d[i] }
+    }
+    d
+}
+
+priv fn h_vectors(mut c: Entropy, f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, depth: u64) -> [HVector;2] fails { Error } {
+    let mode = 0u64
+    if sh.kind == 0 {
+        if part.w+part.h != 12 && bin(mut c,HC_INTER+depth)? != 0 { mode = 2 }
+        else { mode = bin(mut c,HC_INTER+4)?.to_u64() }
+    }
+    let pair = [HVector {};2]
+    for list in 0u64..2 {
+        if mode != list && mode != 2 { continue }
+        let index = 0u64
+        while index+1 < sh.list[list].len() {
+            let bit = if index < 2 { bin(mut c,HC_REF+index)? } else { bypass(mut c)? }
+            if bit == 0 { break }
+            index += 1
+        }
+        let mv = h_vector(sh,list,index)
+        let diff = if list == 1 && mode == 2 && sh.zero_l1 { [0i64;2] } else { h_mvd(mut c)? }
+        let second = bin(mut c,HC_MVP)? != 0
+        let pred = h_mvp(f,decoder,sh,part,list,mv,second)
+        mv.x = ((pred.x+diff[0]+32768)&65535)-32768
+        mv.y = ((pred.y+diff[1]+32768)&65535)-32768
+        pair[list] = mv
+    }
+    pair
+}

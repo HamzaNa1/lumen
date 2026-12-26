@@ -121,6 +121,8 @@ priv fn native_downloads(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std
     app.action("open-offline", cid)?
     app.action("play-download", item_id)?
     let offline = native_video(mut app, "original")?
+    let info = wire.field(settled_video(mut app)?,"info")
+    check(wire.text(info,"protocol") == "Local file" && wire.text(info,"networkSpeed").is_empty(), "Offline playback reported a network stream.")?
     check(!wire.text(offline, "selectedSubtitleStreamId").is_empty(), "Offline playback lost the saved subtitle language.")?
     app.action("player-play-pause", "")?
     let _ = app.call(r#"{"cmd":"player_key","key":"right"}"#)?
@@ -210,49 +212,133 @@ priv fn episode_downloads(mut d: pw.Driver, lab: Lab, token: str, mut app: pw.Na
     check(wire.text(only(wire.field(signed_out,"outbox"))?, "connectionId") == other, "Signing out cleared a different viewer’s progress.")?
 }
 
-priv fn native_video(mut app: pw.NativeApp, expected: str) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let end = pw.deadline(pw.TIMEOUT)
+priv fn settled_video(mut app: pw.NativeApp) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
     loop {
         let probe = app.call(r#"{"cmd":"video_probe"}"#)?
-        let error = wire.text(probe, "error")
-        let state = wire.field(probe, "state")
-        let current = wire.integer(state, "videoHeight")
-        let quality = wire.text(state, "quality")
-        check(error.is_empty(), "Native video failed at $quality (${current}p): $error")?
-        if wire.flag(probe, "rendered") && !wire.flag(state, "seeking") {
-            let rgba = wire.field(probe, "rgba")
-            check(!rgba.is_empty() && !rgba.starts_with("[0,0,0,"), "MPV reported an empty frame for the $quality test pattern: $rgba")?
-            check(quality == expected, "Expected $expected, got $quality")?
-            let valid = match expected {
-                "auto" => wire.flag(state, "adaptive") && wire.qualities(720, 0, true).any(|level| level.height == current)
-                "original" => current == 720
-                _ => "${current}p" == expected
-            }
-            check(valid && wire.flag(state, "converted") == (expected != "original"), "Unexpected ${current}p stream for $expected")?
-            return state
-        }
-        pending(end, "MPV video at $expected, last quality $quality and height $current")?
+        check(wire.text(probe,"error").is_empty(),"Native playback failed ($probe)")?
+        let state = wire.field(probe,"state")
+        if wire.flag(probe,"rendered") && !wire.flag(state,"seeking") && !wire.flag(state,"buffering") { return probe }
+        pending(until,"desktop player to finish seeking ($probe)")?
     }
+}
+
+priv fn video_state(mut app: pw.NativeApp) -> str needs { std.sys.Clock } fails { wire.Error } {
+    wire.field(settled_video(mut app)?,"state")
+}
+
+priv fn select_player_track(mut app: pw.NativeApp, name: str, value: str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let _ = app.call("""
+    {"cmd":"choice","name":"$name","value":${wire.quote(value)}}
+    """)?
+    settled_video(mut app)?
+}
+
+priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = app.nav("/item/$id")?
+    app.action("play-item",id)?
+    let first = settled_video(mut app)?
+    let pixel = std.json.decode<Vec<u8>>(wire.field(first, "rgba")) ?? { fail wire.bad("Invalid video sample: $first") }
+    check(pixel.len() == 4 && pixel[0] > 240 && pixel[1] < 12 && pixel[2] < 12 && pixel[3] == 255, "Expected the decoded red frame.")?
+    check(wire.integer(first,"audioFrames") > 0,"Expected PCM audio alongside the video.")?
+    let state = wire.field(first,"state")
+    check(client.real(state,"bufferedEnd") >= 0.085,"The playback clock started without a full audio buffer.")?
+    let info = wire.field(first,"info")
+    check(wire.text(info,"videoResolution") == "640×360" && wire.text(info,"frameRate") == "24.00 fps" &&
+        wire.text(info,"pixelFormat") == "YUV 420 · 8-bit" && !wire.text(info,"networkSpeed").is_empty(),
+        "Playback info did not describe the original stream ($info).")?
+    app.action("player-play-pause","")?
+    let _ = app.call(r#"{"cmd":"player_key","key":"home"}"#)?
+    let home = video_state(mut app)?
+    check(wire.flag(home,"paused") && client.real(home,"positionSeconds") == 0.0,"Paused seek did not settle on the first frame.")?
+    let _ = app.call(r#"{"cmd":"player_key","key":"."}"#)?
+    let step = video_state(mut app)?
+    let pos = client.real(step,"positionSeconds")
+    check(wire.flag(step,"paused") && pos > 0.0 && pos < 0.1,"Frame step did not advance to the next picture.")?
+    let _ = app.call(r#"{"cmd":"player_key","key":","}"#)?
+    check(client.real(video_state(mut app)?,"positionSeconds") == 0.0,"Back step did not return to the first picture.")?
+    let audio: Vec<str> = []
+    let subtitle = ""
+    for stream in wire.elements(wire.field(state,"streams")) {
+        let kind = wire.text(stream,"kind")
+        if kind == "audio" { audio.push(id_of(stream)?) }
+        if kind == "subtitle" { subtitle = id_of(stream)? }
+    }
+    check(audio.len() == 2 && !subtitle.is_empty(),"Missing audio or subtitle choices ($state).")?
+    let changed = select_player_track(mut app,"pl_audio",audio[1])?
+    check(wire.integer(changed,"rate") == 32000,"The decoder did not switch to the second audio track ($changed).")?
+    let words = select_player_track(mut app,"pl_sub",subtitle)?
+    check(wire.text(words,"caption") == "Opening words","The selected caption was not displayed ($words).")?
+    let off = select_player_track(mut app,"pl_sub","")?
+    check(wire.text(off,"caption").is_empty(),"Turning off subtitles left a stale caption ($off).")?
+    let _ = select_player_track(mut app,"pl_sub",subtitle)?
+    app.action("player-quality","auto")?
+    let _ = settled_video(mut app)?
+    let _ = app.call(r#"{"cmd":"seek","seconds":10.4}"#)?
+    let middle = settled_video(mut app)?
+    check(!wire.text(wire.field(middle,"info"),"qualityBitrate").is_empty(), "Missing adaptive bitrate.")?
+    check(wire.text(middle,"caption") == "Second line","Converted playback lost the selected subtitle ($middle).")?
+    let hidden = select_player_track(mut app,"pl_sub","")?
+    check(wire.text(hidden,"caption").is_empty(),"Turning off subtitles during conversion left the cue visible.")?
+    let shown = select_player_track(mut app,"pl_sub",subtitle)?
+    check(wire.text(shown,"caption") == "Second line","Enabling subtitles during conversion missed the current cue.")?
+    let _ = app.call(r#"{"cmd":"seek","seconds":4}"#)?
+    let start = settled_video(mut app)?
+    check(wire.text(start,"caption") == "Opening words","Seeking backward lost a cue spanning two pieces ($start).")?
+    let _ = app.call(r#"{"cmd":"player_key","key":","}"#)?
+    let previous = video_state(mut app)?
+    check((client.real(previous,"positionSeconds")-95.0/24.0).abs() < 0.001,"Back step stopped at a piece boundary ($previous).")?
+    let _ = app.call(r#"{"cmd":"player_key","key":"."}"#)?
+    let next = video_state(mut app)?
+    check(client.real(next,"positionSeconds") == 4.0 && wire.flag(next,"paused"),"Step did not cross to the next piece ($next).")?
+    app.action("player-quality","original")?
+    let again = settled_video(mut app)?
+    check(wire.integer(again,"rate") == 32000 && wire.text(again,"caption") == "Opening words","Restoring original lost tracks ($again).")?
+    let muted = wire.flag(video_state(mut app)?,"muted")
+    app.action("player-mute","")?
+    check(wire.flag(video_state(mut app)?,"muted") != muted,"Mute did not apply.")?
+    app.action("player-mute","")?
+    app.action("player-play-pause","")?
+    let resumed = video_state(mut app)?
+    check(!wire.flag(resumed,"paused") && wire.flag(resumed,"muted") == muted,"Playback did not resume with audio.")?
+    app.action("player-back","")?
+}
+
+priv fn native_video(mut app: pw.NativeApp, expected: str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let probe = settled_video(mut app)?
+    let state = wire.field(probe, "state")
+    let current = wire.integer(state, "videoHeight")
+    let quality = wire.text(state, "quality")
+    let rgba = wire.field(probe, "rgba")
+    check(!rgba.is_empty() && !rgba.starts_with("[0,0,0,"), "The $quality test pattern produced an empty frame: $rgba")?
+    check(quality == expected, "Expected $expected, got $quality")?
+    let valid = match expected {
+        "auto" => wire.flag(state, "adaptive") && wire.qualities(720, 0, true).any(|level| level.height == current)
+        "original" => current == 720
+        _ => "${current}p" == expected
+    }
+    check(valid && wire.flag(state, "converted") == (expected != "original"), "Unexpected ${current}p stream for $expected")?
+    state
 }
 
 priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let token = register(mut d, lab)?
     let movies = quality_movie(mut d, lab, token, true)?
     let items = wire.elements(wire.field(get(mut d, lab, token, "/items?libraryId=${movies.id}")?, "items"))
-    let item_id = id_of(items[0])?
-    watch(mut d, lab, token, item_id, 12, false)?
+    let movie_id = id_of(items[0])?
+    watch(mut d, lab, token, movie_id, 12, false)?
     let opts = native_options(lab, "playback")?
     host.ensure_dir(opts.profile)?
     let audio = std.path.join(opts.profile, "audio-settings.json")
     host.write(audio, """
         {"volume":91,"muted":true,"audioOutput":"stereo","titleVolumes":[
-            {"titleId":"other","volume":31,"muted":false},{"titleId":"$item_id","volume":45,"muted":false}]}
+            {"titleId":"other","volume":31,"muted":false},{"titleId":"$movie_id","volume":45,"muted":false}]}
     """)?
     let app = pw.launch_native(opts)?
     defer app.quit()
     native_sign_in(mut app, lab.origin, ADMIN)?
-    let _ = app.nav("/item/$item_id")?
-    app.action("play-item", item_id)?
+    let _ = app.nav("/item/$movie_id")?
+    app.action("play-item", movie_id)?
     let st = app.state()?
     check(wire.flag(st, "playing"), "Native desktop did not enter player: $st")?
     app.action("player-play-pause", "")?
@@ -263,13 +349,14 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     check(client.real(original, "volume") == 45.0 && !wire.flag(original, "muted"), "Native playback ignored this movie’s saved volume")?
     app.action("player-mute", "")?
     let memory = client.volume_memory(host.read(audio)?)
-    check(memory.for_title(item_id).muted && memory.for_title("other").volume == 31, "Muting a movie overwrote another title’s volume")?
+    check(memory.for_title(movie_id).muted && memory.for_title("other").volume == 31, "Muting a movie overwrote another title’s volume")?
     let at = client.real(original, "positionSeconds")
     check(at >= 11.9, "Did not resume at the saved position: $at")?
     for quality in ["360p", "720p"] {
         app.action("player-quality", quality)?
         let converted = native_video(mut app, quality)?
-        check(wire.text(converted, "selectedSubtitleStreamId").is_empty(), "MPV claims to be showing a subtitle missing from the converted stream")?
+        check(wire.text(converted, "selectedSubtitleStreamId") == wire.text(original,"selectedSubtitleStreamId")
+            && wire.text(settled_video(mut app)?,"caption") == "After the seek", "Switching quality lost the saved caption.")?
         check(wire.flag(converted, "paused"), "Switching to $quality did not keep the movie paused")?
         let position = client.real(converted, "positionSeconds")
         check((position - at).abs() < 0.25, "Switching to $quality moved the playhead from $at to $position")?
@@ -294,10 +381,10 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     app.action("player-back", "")?
     let st3 = app.state()?
     check(!wire.flag(st3, "playing"), "Native desktop did not exit player: $st3")?
-    app.action("play-item", item_id)?
+    app.action("play-item", movie_id)?
     app.action("player-play-pause", "")?
     let replay = native_video(mut app, "original")?
-    // Replace two in-flight streams before MPV can report their final frames or errors.
+    // Replace two in-flight streams before the player can report their final frames or errors.
     app.action("player-quality", "360p")?
     app.action("player-quality", "original")?
     app.action("player-quality", "auto")?
@@ -306,9 +393,13 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     let to = client.real(auto, "positionSeconds")
     check(wire.flag(auto, "paused") && (to - from).abs() < 0.25, "Auto moved the paused playhead from $from to $to")?
     app.action("player-back", "")?
-    app.action("play-item", item_id)?
+    app.action("play-item", movie_id)?
     let _ = native_video(mut app, "auto")?
     app.action("player-back", "")?
+    let _ = copy_fixture(movies.path,"Tracks.mkv","tracks.mkv")?
+    let _ = scan(mut d,lab,token,movies)?
+    let tracks = item_id(mut d,lab,token,movies,"Tracks")?
+    verify_player_tracks(mut app,tracks)?
 }
 
 priv fn native_boundaries(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {

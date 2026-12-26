@@ -50,6 +50,8 @@ apps/desktop/native/vendor
 **/*.ps1
 **/*.mjs
 !apps/web/src/host.mjs
+!apps/web/src/media.mjs
+!apps/web/src/a11y.mjs
 **/*.sh
 **/package-lock.json
 packages/database/drizzle/**/snapshot.json

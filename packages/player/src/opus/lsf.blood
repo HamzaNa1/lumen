@@ -1,0 +1,78 @@
+namespace player
+
+priv fn silk_spacing(mut v: [i64], gap: [i64]) {
+    let n = v.len()
+    for _ in 0u64..20 {
+        let minimum = v[0]-gap[0]
+        let i = 0u64
+        for j in 1u64..n+1 {
+            let hi = if j == n { 32768i64 } else { v[j] }
+            let delta = hi-v[j-1]-gap[j]
+            if delta < minimum { minimum = delta; i = j }
+        }
+        if minimum >= 0 { return }
+        if i == 0 { v[0] = gap[0] }
+        else if i == n { v[n-1] = 32768-gap[n] }
+        else {
+            let lo = gap[i]>>1
+            let hi = 32768-((gap[i]+1)>>1)
+            for k in 0u64..i { lo += gap[k] }
+            for k in i+1..n+1 { hi -= gap[k] }
+            let centre = std.num.clamp((v[i]+v[i-1]+1)>>1,lo,hi)
+            v[i-1] = centre-(gap[i]>>1)
+            v[i] = v[i-1]+gap[i]
+        }
+    }
+    for i in 1u64..n {
+        let value = v[i]
+        let j = i
+        while j > 0 && value < v[j-1] { v[j] = v[j-1]; j -= 1 }
+        v[j] = value
+    }
+    let lower = 0i64
+    for i in 0u64..n {
+        v[i] = std.num.clamp(v[i],lower+gap[i],32767)
+        lower = v[i]
+    }
+    let upper = 32768i64
+    let i = n
+    while i > 0 {
+        i -= 1
+        v[i] = std.num.min(v[i],upper-gap[i+1])
+        upper = v[i]
+    }
+}
+
+priv fn silk_lsf(mut r: OpusRange, mut f: SilkFrame, first: [u8], codebook: [i64], select: [i64],
+    second: [u8], pred: [i64], gaps: [i64]) {
+    let n = gaps.len()-1
+    let table = if f.mode >= 4 { 32u64 } else { 0u64 }
+    let base = n*o_icdf(mut r,first[table..],8).to_u64()
+    let err = [0i64;16]
+    let weights = [0i64;16]
+    for i in 0u64..n {
+        let entry = (select[(base+i)>>1]>>(4*(i&1)).to_i64())&15
+        if i+1 < n { weights[i] = pred[i+(entry&1).to_u64()*(n-1)] }
+        err[i] = o_icdf(mut r,second[9*(entry.to_u64()>>1)..],8)-4
+        if err[i] == 4 { err[i] += o_icdf(mut r,S_EXT,8) }
+        else if err[i] == -4 { err[i] -= o_icdf(mut r,S_EXT,8) }
+    }
+    let step = if n == 16 { 9830i64 } else { 11796i64 }
+    let residual = 0i64
+    let k = n
+    while k > 0 {
+        k -= 1
+        let q = (err[k]<<10)-102*std.num.clamp(err[k],-1,1)
+        residual = ((residual*weights[k])>>8)+((q*step)>>16)
+        let v = codebook[base+k]
+        let low = if k > 0 { codebook[base+k-1] } else { 0i64 }
+        let high = if k+1 < n { codebook[base+k+1] } else { 256i64 }
+        let scale = (1024/(v-low)+1024/(high-v))<<16
+        let bits = ilog(scale.to_u64()).to_i64()
+        let x = (scale>>(bits-8))&127
+        let y = (if bits&1 == 1 { 32768i64 } else { 46214i64 })>>((32-bits)>>1)
+        let gain = y+((213*x*y)>>16)
+        f.lsf[k] = std.num.clamp((v<<7)+(residual<<14)/gain,0,32767)
+    }
+    silk_spacing(mut f.lsf[..n],gaps)
+}

@@ -45,7 +45,6 @@ jobs:
       - uses: ./.github/actions/e2e-runtime
         with:
           browsers: ${{ inputs.project == 'native' && 'chromium' || inputs.project }}
-          native: ${{ inputs.project == 'native' }}
           legacy: ${{ inputs.product != 'source' }}
       - name: Run client scenarios
         shell: bash

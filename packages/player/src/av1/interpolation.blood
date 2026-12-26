@@ -1,0 +1,187 @@
+namespace player
+
+priv struct A1Buffers {
+    scratch: Vec<i32> = []
+    first: Vec<i32> = []
+    second: Vec<i32> = []
+    mask: Vec<u8> = []
+}
+
+@derive(Copy)
+priv struct A1Region {
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+    p: u64
+}
+
+@inline
+priv fn a1_method(filter: u8, size: u64) -> u64 {
+    if size > 4 || filter == 3 { filter.to_u64()*128 }
+    else if filter == 1 { 640u64 } else { 512u64 }
+}
+
+@inline
+priv fn a1_position(pos: u64, v: i16, sub: u64, ratio: i64) -> i64 {
+    let center = 16*pos.to_i64()+((2*v.to_i64())>>sub.to_i64())+8
+    a1_signed_round(center*ratio-131072,8)+32
+}
+
+@inline
+priv fn a1_clamped(pos: i64, size: u64) -> u64 {
+    std.num.clamp(pos,0,size.to_i64()-1).to_u64()
+}
+
+priv fn a1_interpolate(mut pred: [i32], mut temp: [i32], src: A1Picture, h: A1Header, b: A1Region, c: A1Cell, k: u64, pair: bool) fails { Error } {
+    let info = src.planes[b.p]
+    let m = c.mv[k]
+    let sx = ((src.h.output_width<<14)+h.width/2)/h.width
+    let sy = ((src.h.height<<14)+h.height/2)/h.height
+    if sx > 32768 || sy > 32768 || sx == 0 || sy == 0 { fail .Malformed }
+    let left = a1_position(b.x,m.x,info.sx,sx.to_i64())
+    let top = a1_position(b.y,m.y,info.sy,sy.to_i64())
+    let dx = ((sx+8)>>4).to_i64()
+    let dy = ((sy+8)>>4).to_i64()
+    let first = if h.s.depth == 12 { 5i64 } else { 3i64 }
+    let second = if pair { 7i64 } else { 14-first }
+    if dx == 1024 && dy == 1024 && (left&960) == 0 && (top&960) == 0 {
+        let scale = 14-first-second
+        let x = left>>10
+        let y = top>>10
+        for j in 0u64..b.h {
+            let at = info.offset+a1_clamped(y+j.to_i64(),info.height)*info.stride
+            for i in 0u64..b.w {
+                let v = src.pixels[at+a1_clamped(x+i.to_i64(),info.width)]
+                pred[j*b.w+i] = (v.to_i64()<<scale).to_i32()
+            }
+        }
+        return
+    }
+    let horizontal = a1_method(c.filters[1],b.w)
+    let vertical = a1_method(c.filters[0],b.h)
+    let lines = (((b.h-1)*dy.to_u64()+1023)>>10)+8
+    if lines*b.w > temp.len() { fail .Limit }
+    for j in 0u64..lines {
+        let at = info.offset+a1_clamped((top>>10)+j.to_i64()-3,info.height)*info.stride
+        for i in 0u64..b.w {
+            let x = left+dx*i.to_i64()
+            let phase = ((x>>6)&15).to_u64()
+            let start = (x>>10)-3
+            if phase == 0 {
+                let sample = src.pixels[at+a1_clamped(start+3,info.width)]
+                temp[j*b.w+i] = (sample.to_i64()<<(7-first)).to_i32()
+            } else {
+                let sum = 0i64
+                for tap in 0u64..8 {
+                    let ix = at+a1_clamped(start+tap.to_i64(),info.width)
+                    sum += src.pixels[ix].to_i64()*A1_SUBPEL[horizontal+phase*8+tap]
+                }
+                temp[j*b.w+i] = a1_round(sum,first).to_i32()
+            }
+        }
+    }
+    for j in 0u64..b.h {
+        let y = (top&1023)+dy*j.to_i64()
+        let phase = ((y>>6)&15).to_u64()
+        let at = (y>>10).to_u64()*b.w
+        for i in 0u64..b.w {
+            let sum = 0i64
+            if phase == 0 { sum = temp[at+3*b.w+i].to_i64()<<7 }
+            else {
+                for tap in 0u64..8 { sum += temp[at+tap*b.w+i].to_i64()*A1_SUBPEL[vertical+phase*8+tap] }
+            }
+            pred[j*b.w+i] = a1_round(sum,second).to_i32()
+        }
+    }
+}
+
+@derive(Copy)
+priv struct A1Axis {
+    line: u64 = 0
+    step: u64 = 0
+    taps: [i16;8] = [0;8]
+    vertical: bool = false
+}
+
+@inline
+priv fn a1_eight(src: [i16], at: u64, filter: A1Axis, pair: bool) -> simd<i16,8> {
+    let v = std.simd.i16x8.load_slice(src,at)
+    if filter.step == 0 { return if pair { v<<std.simd.i16x8.splat(4) } else { v } }
+    let sum = std.simd.i16x8.splat(0)
+    for k in 0u64..8 {
+        if filter.taps[k] != 0 {
+            let px = std.simd.i16x8.load_slice(src,at-3*filter.step+k*filter.step)
+            sum += px*std.simd.i16x8.splat(filter.taps[k])
+        }
+    }
+    if !pair && filter.vertical { return (sum+std.simd.i16x8.splat(32))>>std.simd.i16x8.splat(6) }
+    let value = (sum+std.simd.i16x8.splat(2))>>std.simd.i16x8.splat(2)
+    if pair { value } else { (value+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4) }
+}
+
+priv fn a1_fast_prediction(d: Av1, mut f: A1Frame, a: A1Block, c: A1Cell, b: A1Region) -> bool {
+    if c.refs[0] == 0 || a.blend != 2 || c.inter_intra || c.motion == 2 { return false }
+    let h = f.pic.h
+    let dest = f.pic.planes[b.p]
+    let pair = c.refs[1] > 0
+    let source = [A1Axis {};2]
+    let index = [0u64;2]
+    let stride = [0u64;2]
+    let w = std.num.min(b.w,dest.stride-b.x)
+    let height = std.num.min(b.h,dest.rows-b.y)
+    let filter = false
+    for k in 0u64..1+a1_num(pair) {
+        let ref = c.refs[k].to_u64()
+        if (c.y == 16 || c.y == 24) && h.gm[ref].kind > 1 { return false }
+        let v = c.mv[k]
+        let mx = v.x.to_i64()<<(1-dest.sx.to_i64())
+        let my = v.y.to_i64()<<(1-dest.sy.to_i64())
+        let x = b.x.to_i64()+(mx>>4)
+        let y = b.y.to_i64()+(my>>4)
+        let slot = h.refs[ref]
+        let pic = d.pictures[slot]
+        if pic.h.output_width != h.width || pic.h.height != h.height { return false }
+        let src = pic.planes[b.p]
+        if x < 0 || y < 0 || x.to_u64()+w > src.width || y.to_u64()+height > src.height { return false }
+        index[k] = slot
+        stride[k] = src.stride
+        source[k].line = src.offset+y.to_u64()*src.stride+x.to_u64()
+        if (mx|my)&15 != 0 {
+            if h.s.depth != 8 || w%8 != 0 || (mx&15 != 0 && my&15 != 0) { return false }
+            let vertical = my&15 != 0
+            let pos = if vertical { y } else { x }
+            let end = if vertical { src.height-height } else { src.width-w }
+            if pos < 3 || pos.to_u64()+4 > end { return false }
+            let method = if vertical { a1_method(c.filters[0],b.h) } else { a1_method(c.filters[1],b.w) }
+            let phase = ((mx|my)&15).to_u64()
+            source[k].step = if vertical { src.stride } else { 1u64 }
+            source[k].vertical = vertical
+            // All AV1 interpolation taps are even. Halving them keeps an 8-bit dot product inside i16.
+            for i in 0u64..8 { source[k].taps[i] = (A1_SUBPEL[method+phase*8+i]/2).to_i16() }
+            filter = true
+        }
+    }
+    let one = d.pictures[index[0]].pixels
+    let two = d.pictures[index[1]].pixels
+    for j in 0u64..height {
+        let out = dest.offset+(b.y+j)*dest.stride+b.x
+        let i = source[0].line+j*stride[0]
+        let k = source[1].line+j*stride[1]
+        if filter {
+            let col = 0u64
+            while col < w {
+                let v = a1_eight(one,i+col,source[0],pair)
+                if pair {
+                    let u = a1_eight(two,k+col,source[1],true)
+                    v = (v+u+std.simd.i16x8.splat(16))>>std.simd.i16x8.splat(5)
+                }
+                v = std.simd.i16x8.min(std.simd.i16x8.splat(255),std.simd.i16x8.max(v,std.simd.i16x8.splat(0)))
+                std.simd.i16x8.store_slice(v,mut f.pic.pixels,out+col)
+                col += 8
+            }
+        } else if pair { blend_samples(mut f.pic.pixels,out,w,one[i..i+w],two[k..k+w],true) }
+        else { copy_samples(mut f.pic.pixels,out,one,i,w) }
+    }
+    true
+}

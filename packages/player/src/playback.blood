@@ -1,0 +1,483 @@
+namespace player
+
+@derive(Copy)
+pub struct Selection {
+    seconds: f64 = 0.0
+    step: i64 = 0
+    audio: u64 = 1
+    subtitle: u64 = 0
+}
+
+pub struct Chunk {
+    start: f64
+    end: f64
+    frame: Frame = Frame {}
+    audio: Audio = Audio { rate: 0, channels: 1 }
+    caption: str = ""
+}
+
+pub enum Step {
+    Index { offset: u64, size: u64 }
+    Read { sample: Sample }
+    Present { chunk: Chunk }
+    End
+}
+
+priv struct QueuedFrame {
+    index: u64
+    frame: Frame
+}
+
+priv enum VideoDecoder {
+    Off
+    MotionJpeg
+    Uncompressed { format: Raster }
+    H264 { decoder: Avc }
+    H265 { decoder: Hevc }
+    MpegVideo { decoder: Mpeg2 }
+    Visual { decoder: Mpeg4 }
+    Vp8Video { decoder: Vp8 }
+    Vp9Video { decoder: Vp9 }
+    Av1Video { decoder: Av1 }
+}
+
+priv enum AudioDecoder {
+    Off
+    AacLc { decoder: Aac }
+    Dolby { decoder: Ac3 }
+    DtsCore { decoder: Dts }
+    VorbisI { decoder: Vorbis }
+    OpusAudio { decoder: Opus }
+    Raw { format: Pcm }
+    AppleLossless { decoder: Alac }
+    Lossless { decoder: Flac }
+    Mpeg { decoder: Mp3 }
+}
+
+priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
+    match t.codec {
+        "jpeg" | "mjpa" | "MJPG" => .MotionJpeg
+        "avc1" | "avc3" => .H264 { decoder: Avc.new(t.config)? }
+        "hvc1" | "hev1" => .H265 { decoder: Hevc.new(t.config)? }
+        "vp08" => .Vp8Video { decoder: Vp8 {} }
+        "vp09" => .Vp9Video { decoder: Vp9 {} }
+        "av01" => .Av1Video { decoder: a1_open(t.config)? }
+        "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
+        "mp1v" | "mp2v" | "m1v " | "m2v " => .MpegVideo { decoder: v2_open(t.config)? }
+        _ => .Uncompressed { format: raster(t)? }
+    }
+}
+
+priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
+    match t.codec {
+        "alaw" | "ulaw" | "sowt" | "twos" | "raw " | "in24" | "in32" | "fl32" | "fl64" | "float" => .Raw { format: pcm_format(t)? }
+        ".mp3" | ".mp2" | ".mp1" => .Mpeg { decoder: mp3_new() }
+        "alac" => .AppleLossless { decoder: alac_info(t.config)? }
+        "fLaC" => .Lossless { decoder: flac_info(t.config)? }
+        "mp4a" => .AacLc { decoder: Aac.new(t.config)? }
+        "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
+        "Opus" => .OpusAudio { decoder: opus_new(t.config)? }
+        "ac-3" | "ec-3" => .Dolby { decoder: Ac3.new() }
+        "dtsc" | "dtsh" | "dtsl" => .DtsCore { decoder: Dts.new() }
+        _ => fail .Unsupported
+    }
+}
+
+priv fn can_start(v: VideoDecoder, data: [u8]) -> bool fails { Error } {
+    match v {
+        .H265 { decoder } => h_random_access(data,decoder.config.length)?
+        _ => true
+    }
+}
+
+priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fails { Error } {
+    match std.mem.replace(mut v,.Off) {
+        .MotionJpeg => {
+            v = .MotionJpeg
+            if display { jpeg_frame(jpeg_picture(data)?) } else { Frame {} }
+        }
+        .Uncompressed { format } => {
+            v = .Uncompressed { format }
+            if display { raster_frame(format,data)? } else { Frame {} }
+        }
+        .H264 { decoder } => {
+            let frame = decoder.decode(data,display)?
+            v = .H264 { decoder: move decoder }
+            frame
+        }
+        .H265 { decoder } => {
+            let frame = decoder.decode(data,display)?
+            v = .H265 { decoder: move decoder }
+            frame
+        }
+        .MpegVideo { decoder } => {
+            let frame = v2_decode(mut decoder,data,display)?
+            v = .MpegVideo { decoder: move decoder }
+            frame
+        }
+        .Visual { decoder } => {
+            let frame = decoder.decode(data,display)?
+            v = .Visual { decoder: move decoder }
+            frame
+        }
+        .Vp8Video { decoder } => {
+            let frame = decoder.decode(data,display)?
+            v = .Vp8Video { decoder: move decoder }
+            frame
+        }
+        .Vp9Video { decoder } => {
+            let frame = n9_decode(mut decoder,data,display)?
+            v = .Vp9Video { decoder: move decoder }
+            frame
+        }
+        .Av1Video { decoder } => {
+            let frame = a1_decode(mut decoder,data,display)?
+            v = .Av1Video { decoder: move decoder }
+            frame
+        }
+        .Off => fail .Video
+    }
+}
+
+priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
+    match std.mem.replace(mut a,.Off) {
+        .Mpeg { decoder } => {
+            let pcm = mpeg_audio_decode(mut decoder,data)?
+            a = .Mpeg { decoder: move decoder }
+            pcm
+        }
+        .AppleLossless { decoder } => {
+            a = .AppleLossless { decoder }
+            alac_decode(decoder,data)?
+        }
+        .Lossless { decoder } => {
+            a = .Lossless { decoder }
+            flac_decode(decoder,data)?
+        }
+        .Raw { format } => {
+            a = .Raw { format }
+            pcm_decode(format,data)?
+        }
+        .AacLc { decoder } => {
+            let pcm = decoder.decode(data)?
+            a = .AacLc { decoder: move decoder }
+            pcm
+        }
+        .Dolby { decoder } => {
+            let pcm = decoder.decode(data)?
+            a = .Dolby { decoder: move decoder }
+            pcm
+        }
+        .DtsCore { decoder } => {
+            let pcm = decoder.decode(data)?
+            a = .DtsCore { decoder: move decoder }
+            pcm
+        }
+        .VorbisI { decoder } => {
+            let pcm = decoder.decode(data)?
+            a = .VorbisI { decoder: move decoder }
+            pcm
+        }
+        .OpusAudio { decoder } => {
+            let pcm = opus_decode(mut decoder,data)?
+            a = .OpusAudio { decoder: move decoder }
+            pcm
+        }
+        .Off => fail .Audio
+    }
+}
+
+priv const NO_TRACK: u64 = MAX_TRACKS
+priv const MORE_INDEX: u64 = MAX_TRACKS+1
+
+pub struct Playback {
+    priv movie: Movie
+    priv video: u64 = NO_TRACK
+    priv audio: u64 = NO_TRACK
+    priv subtitle: u64 = NO_TRACK
+    priv v: VideoDecoder = .Off
+    priv a: AudioDecoder = .Off
+    priv next_v: u64 = 0
+    priv starting: bool = true
+    priv next_a: u64 = 0
+    priv next_s: u64 = 0
+    priv display: u64 = 0
+    priv queued: Vec<QueuedFrame> = []
+    priv queued_bytes: u64 = 0
+    priv pending: Audio = Audio { rate: 0, channels: 1 }
+    priv pending_pts: f64 = 0.0
+    priv captions: Subtitles = Subtitles {}
+    priv output: Chunk = Chunk { start: 0.0, end: 0.0 }
+    priv waiting: u64 = NO_TRACK
+    priv extending: bool = false
+    warning: str = ""
+    duration: f64 = 0.0
+    frame_rate: f64 = 0.0
+    video_codec: str = ""
+    audio_codec: str = ""
+}
+
+pub fn Movie.track_index(m: Movie, kind: Kind, number: u64) -> Option<u64> {
+    let n = 0u64
+    for i in 0u64..m.tracks.len() {
+        let t = m.tracks[i]
+        if t.kind == kind {
+            n += 1
+            if n == number && (kind == .Subtitle || !t.samples.is_empty()) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+pub fn Playback.open(move movie: Movie, target: Selection) -> Playback fails { Error } {
+    let p = Playback { movie: move movie }
+    p.seek(target)?
+    p
+}
+
+priv fn covers_start(m: Movie, target: Selection) -> bool {
+    if m.size == 0 { return false }
+    if !m.jumped { return true }
+    if m.format == .Avi { return target.seconds >= m.avi.earliest }
+    let track = m.track_index(.Video,1) ?? m.track_index(.Audio,target.audio) ?? { return false }
+    let before = if target.subtitle != 0 { 10.0 } else { 0.1 }
+    target.seconds >= m.tracks[track].samples[0].pts+before
+}
+
+pub fn Movie.covers(m: Movie, target: Selection) -> bool {
+    covers_start(m,target) && (!m.more || target.seconds < m.buffered-0.5)
+}
+
+pub fn Movie.can_extend(m: Movie, target: Selection) -> bool {
+    covers_start(m,target) && (!m.more || target.seconds <= m.buffered+0.5)
+}
+
+pub fn Playback.into_index(move p: Playback) -> Movie {
+    if p.extending { return Movie.new(0) }
+    move p.movie
+}
+
+priv fn video_rate(t: Track) -> f64 {
+    if t.frame_duration > 0.0 { return 1.0/t.frame_duration }
+    let last = std.num.min(256u64,t.samples.len()-1)
+    let span = t.samples[t.decode_index(last)].pts-t.samples[t.decode_index(0)].pts
+    if span > 0.0 { last.to_f64()/span } else { 0.0 }
+}
+
+pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
+    let movie = std.mem.replace(mut p.movie,Movie { size: 0 })
+    p = Playback { movie: move movie }
+    p.duration = p.movie.duration
+    if !target.seconds.is_finite() { fail .Malformed }
+    let time = std.num.clamp(target.seconds,0.0,p.duration)
+    p.video = p.movie.track_index(.Video,1) ?? NO_TRACK
+    if p.video != NO_TRACK {
+        let track = p.movie.tracks[p.video]
+        p.v = open_video(track)?
+        p.video_codec = track.codec.clone()
+        p.frame_rate = video_rate(track)
+        p.display = track.frame_at(time)
+        if target.step != 0 {
+            let at = p.display.to_i64() + std.num.clamp(target.step,-1000,1000)
+            p.display = std.num.clamp(at,0,track.samples.len().to_i64()-1).to_u64()
+            time = std.num.clamp(track.samples[track.decode_index(p.display)].pts,0.0,p.duration)
+        }
+        p.next_v = track.keyframe(p.display)
+    }
+    p.audio = p.movie.track_index(.Audio,target.audio) ?? NO_TRACK
+    if p.audio != NO_TRACK {
+        let track = p.movie.tracks[p.audio]
+        match try open_audio(track) {
+            .Ok(decoder) => {
+                p.a = move decoder
+                p.audio_codec = track.codec.clone()
+                p.next_a = track.frame_at(time)
+                if track.codec == "Opus" {
+                    // Warm the overlap and energy predictors, including packets wholly inside the container pre-skip.
+                    p.next_a = track.frame_at(time-2.0)
+                } else if track.codec == ".mp3" {
+                    let bytes = 0u64
+                    let count = 0u64
+                    while p.next_a > 0 && (bytes < 511 || count < 3) {
+                        p.next_a -= 1
+                        let size = track.samples[p.next_a].size.to_u64()
+                        if count >= 2 && size > 38 { bytes += size-38 }
+                        count += 1
+                        if count == 40 { break }
+                    }
+                } else if p.next_a > 0 { p.next_a -= 1 }
+            }
+            .Err(e) => {
+                if p.video == NO_TRACK { fail e }
+                p.audio = NO_TRACK
+                p.warning = "The selected audio format (${track.codec}) is unavailable."
+            }
+        }
+    }
+    if p.audio == NO_TRACK && p.video == NO_TRACK { fail .Unsupported }
+    p.subtitle = p.movie.track_index(.Subtitle,target.subtitle) ?? NO_TRACK
+    if p.subtitle != NO_TRACK {
+        let track = p.movie.tracks[p.subtitle]
+        if !text_codec(track.codec) && !bitmap_codec(track.codec) {
+            p.warning = "The selected subtitle format (${track.codec}) is unavailable."
+            p.subtitle = NO_TRACK
+        } else { p.next_s = subtitle_start(track,time) }
+    }
+    p.output.start = time
+}
+
+priv fn time_sample(seconds: f64, rate: u64) -> i64 {
+    (seconds*rate.to_f64()).round().to_i64()
+}
+
+priv fn fill_audio(mut out: Chunk, audio: Audio, pts: f64) fails { Error } {
+    if audio.rate == 0 { return }
+    let rate = audio.rate
+    let channels = audio.channels
+    let start = time_sample(out.start,rate)
+    let size = (time_sample(out.end,rate)-start).to_u64()*channels
+    if out.audio.rate == 0 {
+        out.audio = Audio { rate, channels, samples: Vec.filled(size,0.0) }
+    } else if out.audio.rate != rate || out.audio.channels != channels { fail .Audio }
+    let delta = time_sample(pts,rate)-start
+    let offset = std.num.max(0i64,-delta).to_u64()*channels
+    let dest = std.num.max(0i64,delta).to_u64()*channels
+    if offset >= audio.samples.len() || dest >= size { return }
+    let n = std.num.min(audio.samples.len()-offset,size-dest)
+    for i in 0u64..n { out.audio.samples[dest+i] = audio.samples[offset+i] }
+}
+
+priv fn video_time(p: Playback) -> f64 {
+    if p.video != NO_TRACK {
+        let t = p.movie.tracks[p.video]
+        if p.display < t.samples.len() { return t.samples[t.decode_index(p.display)].pts }
+    }
+    p.duration
+}
+
+priv fn prepare_chunk(mut p: Playback) -> bool fails { Error } {
+    if video_time(p) <= p.output.start+0.000001 && p.video != NO_TRACK {
+        let t = p.movie.tracks[p.video]
+        if p.display < t.samples.len() {
+            let wanted = t.decode_index(p.display)
+            if p.next_v <= wanted { return false }
+            let found = false
+            for i in 0u64..p.queued.len() {
+                if p.queued[i].index == wanted {
+                    let chosen = p.queued.swap_remove(i) ?? { fail .Video }
+                    p.queued_bytes -= chosen.frame.pixels.len()
+                    p.output.frame = move chosen.frame
+                    found = true
+                    break
+                }
+            }
+            if !found { fail .Video }
+            p.display += 1
+        }
+    }
+    let end = std.num.min(p.duration,p.output.start+0.05)
+    let next = video_time(p)
+    if next > p.output.start && next < end+0.000001 { end = next }
+    p.output.end = end
+    fill_audio(mut p.output,p.pending,p.pending_pts)?
+    true
+}
+
+priv fn audio_time(p: Playback, pts: f64) -> f64 {
+    if p.movie.mkv.end != 0 && !p.pending.samples.is_empty() {
+        let expected = p.pending_pts+p.pending.frames().to_f64()/p.pending.rate.to_f64()
+        if (expected-pts).abs() <= p.movie.mkv.scale+0.0000001 { return expected }
+    }
+    pts
+}
+
+pub fn Playback.advance(mut p: Playback) -> Step fails { Error } {
+    if p.waiting != NO_TRACK { fail .Malformed }
+    if p.output.start >= p.duration { return .End }
+    if p.extending || (p.movie.more && p.output.start+0.75 >= p.movie.buffered) {
+        p.extending = true
+        p.movie.target = p.output.start
+        p.waiting = MORE_INDEX
+        return .Index { offset: p.movie.offset, size: p.movie.needed }
+    }
+    if p.output.end <= p.output.start && !prepare_chunk(mut p)? {
+        p.waiting = p.video
+        return .Read { sample: p.movie.tracks[p.video].samples[p.next_v] }
+    }
+    if p.audio != NO_TRACK {
+        let t = p.movie.tracks[p.audio]
+        if p.next_a < t.samples.len() && audio_time(p,t.samples[p.next_a].pts) < p.output.end {
+            p.waiting = p.audio
+            return .Read { sample: t.samples[p.next_a] }
+        }
+    }
+    if p.subtitle != NO_TRACK {
+        let t = p.movie.tracks[p.subtitle]
+        if p.next_s < t.samples.len() && t.samples[p.next_s].pts <= p.output.start {
+            p.waiting = p.subtitle
+            return .Read { sample: t.samples[p.next_s] }
+        }
+        show_subtitles(mut p.captions,mut p.output)
+    }
+    let next = p.output.end
+    let chunk = std.mem.replace(mut p.output,Chunk { start: next, end: next })
+    .Present { chunk: move chunk }
+}
+
+pub fn Playback.supply(mut p: Playback, data: [u8]) fails { Error } {
+    let track = p.waiting
+    p.waiting = NO_TRACK
+    if track == NO_TRACK { fail .Malformed }
+    if track == MORE_INDEX {
+        p.extending = !p.movie.feed(data)?
+        if !p.extending { p.duration = p.movie.duration }
+        return
+    }
+    let t = p.movie.tracks[track]
+    if track == p.video {
+        let sample = t.samples[p.next_v]
+        if data.len() != sample.size.to_u64() { fail .Truncated }
+        let payload = mux_payload(p.movie,track,sample,data)?
+        let packet = if payload.is_empty() { data } else { payload.view_of() }
+        if p.starting && p.next_v > 0 && !can_start(p.v,packet)? {
+            p.next_v = sync_sample(t,p.next_v-1,video_time(p))
+            return
+        }
+        p.starting = false
+        let display = sample.pts >= video_time(p)
+        let frame = decode_video(mut p.v,packet,display)?
+        if display {
+            p.queued_bytes += frame.pixels.len()
+            if p.queued.len() >= 18 || p.queued_bytes > 201326592 { fail .Limit }
+            p.queued.push(QueuedFrame { index: p.next_v, frame: move frame })
+        }
+        p.next_v += 1
+    } else if track == p.audio {
+        let sample = t.samples[p.next_a]
+        if data.len() != sample.size.to_u64() { fail .Truncated }
+        p.pending_pts = audio_time(p,sample.pts)
+        let payload = if !p.movie.ogg.gaps.is_empty() { skip_gaps(p.movie.ogg.gaps,sample.offset,data)? }
+            else { mux_payload(p.movie,track,sample,data)? }
+        p.pending = decode_audio(mut p.a,if payload.is_empty() { data } else { payload.view_of() })?
+        // Some muxers shorten the first Opus sample instead of using a negative edit.
+        if t.codec == "Opus" && p.movie.format == .Mp4 && p.next_a == 0 && sample.pts == 0.0 && t.samples.len() > 1 {
+            let skip = std.bytes.load_u16_le(t.config,10).to_u64()
+            if time_sample(sample.duration,48000).to_u64()+skip == p.pending.frames() {
+                p.pending_pts -= skip.to_f64()/48000.0
+            }
+        }
+        fill_audio(mut p.output,p.pending,p.pending_pts)?
+        p.next_a += 1
+    } else {
+        let sample = t.samples[p.next_s]
+        if data.len() != sample.size.to_u64() { fail .Truncated }
+        match try subtitle_packet(mut p.captions,t,sample,data,p.output.start) {
+            .Ok(_) => {}
+            .Err(_) => {
+                p.captions = Subtitles {}
+                p.warning = "A damaged subtitle could not be displayed."
+            }
+        }
+        p.next_s += 1
+    }
+}

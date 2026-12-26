@@ -36,14 +36,13 @@ priv fn on_msg(mut a: app.App, move msg: app.Msg, move cmds: ui.Cmds<app.Msg>) -
 priv struct Runtime {
     profile: Profile
     conn: ActiveConnection = ActiveConnection {}
-    bridge: BridgeState = BridgeState {}
-    bridge_box: u64 = 0u64
     player: NativePlayer = NativePlayer {}
     player_gen: u64 = 0u64
     watch: WatchConnection = WatchConnection {}
     transfers: Transfers = Transfers {}
     timers: Vec<TimerEntry> = []
     silent_audio: bool = false
+    audio: SoundClock = SoundClock {}
 }
 
 priv enum BgJob {
@@ -111,7 +110,7 @@ priv shareable extern service WinWake {
     fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
 }
 
-priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, WinWake, std.sys.Fs, std.Unsafe } {
+priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, WinWake, std.sys.Random, std.sys.Clock, std.sys.Fs, std.Unsafe } {
     loop {
         let job = match try req_ch.recv() {
             .Ok(j) => j
@@ -186,7 +185,7 @@ priv fn window_command(mut win: ui.Window, cmd: app.HostCmd) needs { ui.WindowHo
 }
 
 priv fn Runtime.finish_player(mut rt: Runtime, req_ch: std.sync.Channel<BgJob>)
-    needs { db.Native, MpvCall, std.sys.Fs, std.sys.Clock } {
+    needs { db.Native, std.sys.Fs, std.sys.Clock } {
     if rt.player.stop_local(mut rt.profile, rt.conn) is .Some(fin) {
         let _ = req_ch.try_send(.Finish {
             connection: rt.conn.id.clone(), origin: rt.conn.origin.clone(), path: fin.0, body: fin.1,
@@ -201,7 +200,7 @@ priv fn pump_commands_async(
     mut scene: ui.Scene<app.Msg>,
     mut a: app.App,
     req_ch: std.sync.Channel<BgJob>,
-) needs { net.Http, db.Native, MpvCall, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.Unsafe } {
+) needs { net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.Unsafe } {
     for _pass in 0..8 {
         let batch = a.take_commands()
         if batch.is_empty() { break }
@@ -294,7 +293,7 @@ priv fn pump_commands_async(
                                 deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: "No item specified for playback." })
                             } else {
                                 if rt.conn.offline {
-                                    match rt.player.open_from_session(rt.conn, mut rt.bridge, rt.bridge_box, item_id, start_sec, paused, rt.profile, 200, "", rt.silent_audio, true) {
+                                    match rt.player.open_from_session(rt.conn, item_id, start_sec, paused, rt.profile, 200, "", rt.silent_audio) {
                                         .Some(err) => deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
                                         .None => deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: rt.player.poll_state() })
                                     }
@@ -320,12 +319,12 @@ priv fn pump_commands_async(
                             deliver(mut scene, mut a, app.HostEvent { kind: "player.settled", key: iid })
                         }
                         "info" => {
-                            let info = rt.player.diagnostics_json()
+                            let info = rt.player.diagnostics_json(scene.vp())
                             deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
                         }
                         _ => {
-                            rt.player.control(mut rt.profile, rt.conn, mut rt.bridge, rt.bridge_box, cmd.method, cmd.body)
-                            let st = rt.player.poll_state(cmd.method == "seek")
+                            rt.player.control(mut rt.profile, rt.conn, cmd.method, cmd.body)
+                            let st = rt.player.poll_state()
                             deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
                         }
                     }
@@ -355,7 +354,7 @@ priv fn drain_bg_results(
     mut scene: ui.Scene<app.Msg>,
     mut a: app.App,
     res_ch: std.sync.Channel<BgResult>,
-) -> bool needs { net.Http, db.Native, MpvCall, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Env } {
+) -> bool needs { net.Http, db.Native, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Env } {
     let uploads = 0u64
     let processed = 0u64
     while processed < 64u64 {
@@ -391,7 +390,7 @@ priv fn drain_bg_results(
             }
             .PlayerSession { gen, item_id, start_sec, paused, status, body } => {
                 if gen == rt.player_gen && a.playing() {
-                    match rt.player.open_from_session(rt.conn, mut rt.bridge, rt.bridge_box, item_id, start_sec, paused, rt.profile, status, body, rt.silent_audio, true) {
+                    match rt.player.open_from_session(rt.conn, item_id, start_sec, paused, rt.profile, status, body, rt.silent_audio) {
                         .Some(err) => deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
                         .None => deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: rt.player.poll_state() })
                     }
@@ -410,7 +409,7 @@ priv fn pump_timers_async(
     mut scene: ui.Scene<app.Msg>,
     mut a: app.App,
     req_ch: std.sync.Channel<BgJob>,
-) needs { std.sys.Clock, MpvCall, db.Native, net.Http } {
+) needs { std.sys.Clock, db.Native, net.Http } {
     let now = std.sys.Clock.now()
     a.now_ms = (now / 1000000u64).to_i64()
     let wall = std.sys.Clock.wall()
@@ -419,10 +418,9 @@ priv fn pump_timers_async(
     if a.playing() && rt.player.item_id == a.player.id && now >= rt.player.last_poll_ns + 250000000u64 {
         rt.player.last_poll_ns = now
         let st = rt.player.poll_state()
-        if rt.player.quality == "auto" { rt.bridge.position(rt.bridge_box, rt.player.position) }
         deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
         if a.player.info_open {
-            let info = rt.player.diagnostics_json()
+            let info = rt.player.diagnostics_json(scene.vp())
             deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
         }
         if rt.player.prepare_heartbeat(rt.conn, now) is .Some(b) {
@@ -467,7 +465,7 @@ priv fn pump_commands(
     mut win: ui.Window,
     mut scene: ui.Scene<app.Msg>,
     mut a: app.App,
-) needs { net.Http, db.Native, MpvCall, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.Unsafe } {
+) needs { net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.Unsafe } {
     for _pass in 0..12 {
         let batch = a.take_commands()
         if batch.is_empty() { break }
@@ -526,7 +524,7 @@ priv fn pump_commands(
             "player" => {
                 match cmd.method {
                     "start" => {
-                        match rt.player.start(mut rt.profile, rt.conn, mut rt.bridge, rt.bridge_box, cmd.body, rt.silent_audio) {
+                        match rt.player.start(mut rt.profile, rt.conn, cmd.body, rt.silent_audio) {
                             .Some(err) => deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
                             .None => {
                                 let st = rt.player.poll_state()
@@ -540,12 +538,12 @@ priv fn pump_commands(
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.settled", key: iid })
                     }
                     "info" => {
-                        let info = rt.player.diagnostics_json()
+                        let info = rt.player.diagnostics_json(scene.vp())
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
                     }
                     _ => {
-                        rt.player.control(mut rt.profile, rt.conn, mut rt.bridge, rt.bridge_box, cmd.method, cmd.body)
-                        let st = rt.player.poll_state(cmd.method == "seek")
+                        rt.player.control(mut rt.profile, rt.conn, cmd.method, cmd.body)
+                        let st = rt.player.poll_state()
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
                     }
                 }
@@ -562,7 +560,7 @@ priv fn pump_commands(
     }
 }
 
-priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App) needs { std.sys.Clock, MpvCall, net.Http, db.Native } {
+priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App) needs { std.sys.Clock, net.Http, db.Native } {
     let now = std.sys.Clock.now()
     a.now_ms = (now / 1000000u64).to_i64()
     let wall = std.sys.Clock.wall()
@@ -571,10 +569,9 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
     if a.playing() && rt.player.item_id == a.player.id && now >= rt.player.last_poll_ns + 250000000u64 {
         rt.player.last_poll_ns = now
         let st = rt.player.poll_state()
-        if rt.player.quality == "auto" { rt.bridge.position(rt.bridge_box, rt.player.position) }
         deliver(mut scene, mut a, app.HostEvent { kind: "player.state", body: st })
         if a.player.info_open {
-            let info = rt.player.diagnostics_json()
+            let info = rt.player.diagnostics_json(scene.vp())
             deliver(mut scene, mut a, app.HostEvent { kind: "player.info", body: info })
         }
         rt.player.send_heartbeat(rt.conn, now)
@@ -590,8 +587,8 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
     }
 }
 
-priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App) -> u8 needs {
-    net.Http, db.Native, LibLoad, MpvCall, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
+priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, faults: std.sync.Channel<u64>) -> u8 needs {
+    net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
 } {
     let text = ui.OutlineText {}
     let _ = scene.step_with(a, mut win, text, app.draw)
@@ -612,6 +609,8 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
             pending = pair.after
             if line.is_empty() { continue }
             let cmd = wire.text(line, "cmd")
+            pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames)
+            pump_sound(mut rt.player,mut rt.audio,sounds,faults)
             pump_timers(mut rt, mut scene, mut a)
             poll_watch(mut rt, mut scene, mut a)
             pump_commands(mut rt, mut win, mut scene, mut a)
@@ -652,9 +651,12 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                     let _ = scene.step_with(a, mut win, text, app.draw)
                     "{\"ok\":true}"
                 }
-                "field" => {
+                "field" | "choice" => {
                     let cmds = ui.Cmds.new<app.Msg>()
-                    app.update(mut a, .FieldChanged { name: wire.text(line, "name"), value: wire.text(line, "value") }, mut cmds)
+                    let name = wire.text(line,"name")
+                    let value = wire.text(line,"value")
+                    if wire.text(line,"cmd") == "choice" { app.update(mut a,.SelectChoice { name, value },mut cmds) }
+                    else { app.update(mut a,.FieldChanged { name, value },mut cmds) }
                     pump_commands(mut rt, mut win, mut scene, mut a)
                     "{\"ok\":true}"
                 }
@@ -673,15 +675,20 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                     rt.profile.save_window_state(x, y, w, h, wire.flag(line, "maximized"))
                     "{\"ok\":true,\"bounds\":${rt.profile.window_json}}"
                 }
+                "seek" => {
+                    app.apply_seek(mut a,client.real(line,"seconds"))
+                    pump_commands(mut rt,mut win,mut scene,mut a)
+                    "{\"ok\":true}"
+                }
                 "video_probe" => {
-                    let ev_err = rt.player.drain_events() ?? ""
-                    let rendered = rt.player.render_sw_pixels(320u64, 180u64, false)
-                    let r0 = if rt.player.frame_buf.len() >= 4u64 { rt.player.frame_buf[0].to_i64() } else { 0 }
-                    let g0 = if rt.player.frame_buf.len() >= 4u64 { rt.player.frame_buf[1].to_i64() } else { 0 }
-                    let b0 = if rt.player.frame_buf.len() >= 4u64 { rt.player.frame_buf[2].to_i64() } else { 0 }
-                    let a0 = if rt.player.frame_buf.len() >= 4u64 { rt.player.frame_buf[3].to_i64() } else { 0 }
-                    let st = rt.player.poll_state()
-                    "{\"ok\":true,\"available\":${rt.player.available()},\"renderCtx\":${rt.player.render_ctx != 0u64},\"rendered\":$rendered,\"rgba\":[$r0,$g0,$b0,$a0],\"error\":${wire.quote(if !ev_err.is_empty() { ev_err } else { rt.player.last_error })},\"state\":$st}"
+                    let rate = if rt.player.queued.is_empty() { 0u64 } else { rt.player.queued[0].audio.rate }
+                    let pixels = rt.player.frame.pixels
+                    let rendered = pixels.len() >= 4 && !rt.player.seeking
+                    let error = if rt.player.last_error.is_empty() { a.player.error } else { rt.player.last_error }
+                    let rgba = if rendered { "[${pixels[0]},${pixels[1]},${pixels[2]},${pixels[3]}]" } else { "[]" }
+                    """
+                    {"ok":true,"rendered":$rendered,"rgba":$rgba,"caption":${wire.quote(a.player.caption)},"rate":$rate,"audioFrames":${rt.player.decoded_audio},"error":${wire.quote(error)},"state":${rt.player.poll_state()},"info":${rt.player.diagnostics_json(scene.vp())}}
+                    """
                 }
                 "bounds" => "{\"ok\":true,\"state\":${rt.profile.window_json}}",
                 _ => "{\"ok\":false,\"error\":\"Unknown command\"}"
@@ -708,9 +715,9 @@ priv fn draw_focus_ring(scene: ui.Scene<app.Msg>, mut fb: ui.engine.FrameBuffers
     }
 }
 
-priv fn run_desktop() -> u8 needs {
-    net.Http, db.Native, BridgeC, LibLoad, WinLib, WinWake, MpvCall, ui.WindowHost, ui.desktop.Host,
-    std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
+priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, faults: std.sync.Channel<u64>) -> u8 needs {
+    net.Http, db.Native, WinWake, ui.WindowHost, ui.desktop.Host,
+    std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
     let opts = parse_options(std.os.args())
     let _ = try net.init_client()
@@ -722,19 +729,15 @@ priv fn run_desktop() -> u8 needs {
         .Ok(p) => p
         .Err(e) => { std.sys.Stdio.eprintln(e.message); return 2u8 }
     }
-    let (bridge, bridge_box) = open_bridge()
     let player = init_player(profile)
     let rt = Runtime {
         profile
-        bridge
-        bridge_box
         player
         silent_audio: host.env("LUMEN_E2E_SILENT_AUDIO") == "1"
     }
     defer {
         rt.watch.socket.close()
-        rt.player.shutdown(mut rt.profile, rt.conn)
-        close_bridge(mut rt.bridge, rt.bridge_box)
+        rt.player.stop(mut rt.profile, rt.conn)
     }
 
     let bounds = wire.field(rt.profile.window_json, "bounds")
@@ -744,11 +747,11 @@ priv fn run_desktop() -> u8 needs {
     let a = app.App.new(true)
     a.boot()
     let scene = ui.Scene.open<app.Msg>(512u64, init_w, init_h)
-    deliver(mut scene, mut a, app.HostEvent { kind: "versions", key: wire.DESKTOP_VERSION, value: if rt.player.available() { "libmpv" } else { "" } })
+    deliver(mut scene, mut a, app.HostEvent { kind: "versions", key: wire.DESKTOP_VERSION, value: "Lumen" })
 
     if opts.automation {
         let win = ui.Window.headless(.Dark)
-        return run_automation(mut rt, mut win, mut scene, mut a)
+        return run_automation(mut rt, mut win, mut scene, mut a,commands,frames,sounds,faults)
     }
 
     let win = if opts.headless {
@@ -838,17 +841,8 @@ priv fn run_desktop() -> u8 needs {
                 pump_timers_async(mut rt, mut scene, mut a, req_ch)
                 poll_watch(mut rt, mut scene, mut a)
                 pump_commands_async(mut rt, mut win, mut scene, mut a, req_ch)
-                if a.playing() && rt.player.item_id == a.player.id {
-                    if rt.player.drain_events() is .Some(err) {
-                        deliver(mut scene, mut a, app.HostEvent { kind: "player.failure", body: err })
-                    }
-                    let scale = win.ui_scale()
-                    let rw = (viewport.w * scale).round().to_u64()
-                    let rh = (viewport.h * scale).round().to_u64()
-                    if rt.player.render_frame(mut win, rw, rh) is .Some(tex_id) {
-                        deliver(mut scene, mut a, app.HostEvent { kind: "player.video_image", code: tex_id })
-                    }
-                }
+                pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames)
+                pump_sound(mut rt.player,mut rt.audio,sounds,faults)
                 if a.scrollbar.target is .Some(_) { let _ = app.sync_scrollbar(mut a, mut scene) }
                 let kind = scene.step_host_with(a, mut win, app.draw)
                 if !(kind is ui.engine.FrameKind.Idle) {
@@ -893,8 +887,29 @@ priv fn run_desktop() -> u8 needs {
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, BridgeC, LibLoad, WinLib, WinWake, MpvCall, ui.WindowHost, ui.desktop.Host.Live } {
-            run_desktop()
+        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
+            let commands = std.sync.Channel.new<DecodeRequest>(1)
+            let frames = std.sync.Channel.new<Decoded>(2)
+            let path = pulse_path()
+            let sounds = std.sync.Channel.new<Sound>(6)
+            let faults = std.sync.Channel.new<u64>(2)
+            let result = 0u8
+            scope {
+                let worker = fork { decode_worker(commands,frames) }
+                let audio = fork { sound_worker(path,sounds,faults) }
+                result = run_desktop(commands,frames,sounds,faults)
+                std.sync.Channel.close(sounds)
+                std.sync.Channel.close(faults)
+                std.tasks.Task.join_ok(move audio)
+                std.sync.Channel.close(commands)
+                std.sync.Channel.close(frames)
+                std.tasks.Task.join_ok(move worker)
+            }
+            std.sync.Channel.release(move sounds)
+            std.sync.Channel.release(move faults)
+            std.sync.Channel.release(move commands)
+            std.sync.Channel.release(move frames)
+            result
         }
     }
 }

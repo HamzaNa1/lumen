@@ -1,0 +1,77 @@
+namespace player
+
+// Normalized interleaved samples. Surround order is L R C [LFE] SL SR [BL BR].
+pub struct Audio {
+    rate: u64
+    channels: u64
+    samples: Vec<f32> = []
+}
+
+pub fn Audio.frames(audio: Audio) -> u64 { audio.samples.len()/audio.channels }
+
+pub fn Audio.output_channels(audio: Audio, stereo: bool) -> u64 {
+    if stereo || audio.channels < 2 { 2u64 } else { audio.channels }
+}
+
+priv fn skip_audio_element(mut b: Bits, kind: i64, tag: u64) fails { Error } {
+    if kind == 6 {
+        let length = if tag == 15 { 14+bits(mut b,8)?.to_u64() } else { tag }
+        b.pos += length*8
+    } else if kind == 4 {
+        let align = flag(mut b)?
+        let length = bits(mut b,8)?.to_u64()
+        if length == 255 { length += bits(mut b,8)?.to_u64() }
+        if align { b.pos = (b.pos+7)&~7u64 }
+        b.pos += length*8
+    }
+}
+
+priv fn quantize(value: f64) -> u16 {
+    let v = std.num.clamp((value*32768.0).round(),-32768.0,32767.0)
+    if !v.is_finite() { return 0 }
+    if v < 0.0 { (v+65536.0).to_u16() } else { v.to_u16() }
+}
+
+priv fn fold(samples: [f32], side: u64) -> f64 {
+    if samples.len() == 1 { return samples[0].to_f64() }
+    let v = samples[side].to_f64()
+    if samples.len() == 2 { return v }
+    let sum = v + 0.70710678*samples[2].to_f64()
+    if samples.len() == 4 { sum += 0.5*samples[3].to_f64() }
+    if samples.len() >= 5 {
+        let start = if samples.len() == 5 { 3u64 } else { 4u64 }
+        sum += 0.70710678*samples[start+side].to_f64()
+        if samples.len() == 8 { sum += 0.5*samples[6+side].to_f64() }
+    }
+    sum
+}
+
+pub fn Audio.pcm(audio: Audio, from: u64, volume: f64, stereo: bool) -> Vec<u8> {
+    let channels = audio.output_channels(stereo)
+    if from >= audio.frames() { return [] }
+    let level = std.num.clamp(volume/100.0,0.0,1.0)
+    let gain = level*level*level
+    let out = Vec.filled((audio.frames()-from)*channels*2,0u8)
+    if gain <= 0.0 { return out }
+    for i in from..audio.frames() {
+        let row = audio.samples[i*audio.channels..(i+1)*audio.channels]
+        for c in 0u64..channels {
+            let v = if channels == audio.channels { row[c].to_f64() } else { fold(row,c) }
+            std.bytes.store_u16_le(mut out.items,((i-from)*channels+c)*2,quantize(v*gain))
+        }
+    }
+    out
+}
+
+test "audio output clips, honors the seek offset and retains dialogue when downmixing" {
+    let audio = Audio { rate: 48000, channels: 6, samples: Vec.filled(6,0.0) }
+    audio.samples.append_move([1.0f32,-2.0,0.5,0.7,0.0,0.0])
+    let output = audio.pcm(1,100.0,true)
+    assert output.len() == 4
+    assert std.bytes.load_u16_le(output,0) == 32767
+    assert std.bytes.load_u16_le(output,2) == 32768
+    assert audio.pcm(0,0.0,false) == Vec.filled(24,0u8)
+    let quiet = audio.pcm(1,50.0,false)
+    assert std.bytes.load_u16_le(quiet,0) == 4096
+    assert std.bytes.load_u16_le(quiet,4) == 2048
+}

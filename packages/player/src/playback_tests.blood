@@ -1,0 +1,59 @@
+namespace player
+
+priv fn present(mut p: Playback, data: [u8]) -> Chunk fails { Error } {
+    loop {
+        match p.advance()? {
+            .Index { offset, size } => p.supply(data[offset..offset+size])?
+            .Read { sample } => p.supply(data[sample.offset..sample.offset+sample.size.to_u64()])?
+            .Present { chunk } => return move chunk
+            .End => fail .Truncated
+        }
+    }
+}
+
+test "presentation follows PTS, trims PCM precisely, and seeks through B frames in both directions" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let p = Playback.open(index(data)?,Selection {})?
+        let frames: Vec<u32> = []
+        let pcm: Vec<f32> = []
+        while frames.len() < 24 {
+            let chunk = present(mut p,data)?
+            assert chunk.frame.width == 160
+            assert chunk.audio.rate == 48000
+            assert chunk.audio.frames() == (if frames.len() == 23 { 2128u64 } else { 2000u64 })
+            assert (chunk.start-frames.len().to_f64()/24.0).abs() < 0.00001
+            frames.push(std.hash.crc32(chunk.frame.pixels))
+            pcm.append_move(move chunk.audio.samples)
+        }
+        assert frames[8] != frames[9]
+        assert pcm.len() == 96256
+        for step in [0i64,-1,1] {
+            p.seek(Selection { seconds: 0.343, step })?
+            let chunk = present(mut p,data)?
+            assert std.hash.crc32(chunk.frame.pixels) == frames[(8+step).to_u64()]
+            let at = (chunk.start*48000.0).round().to_u64()*2
+            for i in 0u64..chunk.audio.samples.len() {
+                assert (chunk.audio.samples[i]-pcm[at+i]).abs() < 0.00001
+            }
+        }
+        p.seek(Selection { seconds: 120.0 })?
+        assert p.advance()? is .End
+        p.seek(Selection { seconds: -0.5 })?
+        assert present(mut p,data)?.start == 0.0
+    }
+}
+
+priv fn planar_crc(mut bytes: Vec<u8>, planes: [VideoPlane;3], samples: [i16]) -> u32 {
+    let pos = 0u64
+    for plane in planes {
+        for j in 0u64..plane.height {
+            for k in 0u64..plane.width {
+                let v = samples[plane.offset+j*plane.stride+k]
+                std.bytes.store_u16_le(mut bytes.items,pos,v.to_u16())
+                pos += 2
+            }
+        }
+    }
+    std.hash.crc32(bytes[0..pos])
+}

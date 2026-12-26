@@ -1,0 +1,185 @@
+namespace player
+
+pub struct Frame {
+    width: u64 = 0
+    height: u64 = 0
+    pixel_aspect: f64 = 1.0
+    depth: i64 = 8
+    chroma: i64 = 420
+    matrix: i64 = 6
+    transfer: i64 = 2
+    full_range: bool = false
+    pixels: Vec<u8> = []
+}
+
+@inline
+priv fn clip_pixel(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }
+
+priv fn copy_samples(mut out: [i16], dest: u64, src: [i16], from: u64, width: u64) {
+    let k = 0u64
+    while k+8 <= width {
+        std.simd.i16x8.store_slice(std.simd.i16x8.load_slice(src,from+k),mut out,dest+k)
+        k += 8
+    }
+    while k < width { out[dest+k] = src[from+k]; k += 1 }
+}
+
+priv fn blend_samples(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], both: bool) {
+    if !both { copy_samples(mut out,start,a,0,w); return }
+    let k = 0u64
+    let one = std.simd.i16x8.splat(1)
+    while k+8 <= w {
+        let v = (std.simd.i16x8.load_slice(a,k)+std.simd.i16x8.load_slice(b,k)+one)>>one
+        std.simd.i16x8.store_slice(v,mut out,start+k)
+        k += 8
+    }
+    while k < w {
+        out[start+k] = (a[k]+b[k]+1)>>1
+        k += 1
+    }
+}
+
+@derive(Copy)
+priv struct Matrix {
+    code: i64
+    y: i64
+    bias: i64
+    rv: i64
+    gu: i64
+    gv: i64
+    bu: i64
+}
+
+priv fn color_matrix(code: i64, full: bool, hd: bool) -> Matrix {
+    if code == 1 || (code == 2 && hd) {
+        if full { return Matrix { code: 1, y: 256, bias: 0, rv: 403, gu: 48, gv: 120, bu: 475 } }
+        return Matrix { code: 1, y: 298, bias: 16, rv: 459, gu: 55, gv: 136, bu: 541 }
+    }
+    if code == 9 {
+        if full { return Matrix { code: 9, y: 256, bias: 0, rv: 377, gu: 42, gv: 146, bu: 482 } }
+        return Matrix { code: 9, y: 298, bias: 16, rv: 430, gu: 48, gv: 167, bu: 548 }
+    }
+    if full { return Matrix { code: 6, y: 256, bias: 0, rv: 359, gu: 88, gv: 183, bu: 454 } }
+    Matrix { code: 6, y: 298, bias: 16, rv: 409, gu: 100, gv: 208, bu: 516 }
+}
+
+@inline
+priv fn rgb(y: i64, r: i64, g: i64, b: i64, depth: i64) -> u64 {
+    clip8((y+r)>>depth).to_u64() | (clip8((y+g)>>depth).to_u64()<<8) | (clip8((y+b)>>depth).to_u64()<<16) | 0xff000000
+}
+
+@inline
+priv fn component(bytes: [u8], wide: [i16], at: u64) -> i64 {
+    if wide.is_empty() { bytes[at].to_i64() } else { wide[at].to_i64() }
+}
+
+@inline
+priv fn rgba_group(bytes: [u8], wide: [i16], at: u64, scale: simd<i32,4>, r: simd<i32,4>, g: simd<i32,4>, b: simd<i32,4>,
+    shift: simd<i32,4>, mut pixels: [u8], dest: u64) {
+    let values = std.simd.i32x4.from_array([component(bytes,wide,at).to_i32(),component(bytes,wide,at+1).to_i32(),
+        component(bytes,wide,at+2).to_i32(),component(bytes,wide,at+3).to_i32()])*scale
+    let rr = std.simd.i32x4.clamp((values+r)>>shift,0,255)
+    let gg = std.simd.i32x4.clamp((values+g)>>shift,0,255)
+    let bb = std.simd.i32x4.clamp((values+b)>>shift,0,255)
+    let rgba = rr|(gg<<std.simd.i32x4.splat(8))|(bb<<std.simd.i32x4.splat(16))|std.simd.i32x4.splat(-16777216)
+    std.simd.i32x4.store(rgba,mut pixels,dest)
+}
+
+@inline
+priv fn color_pair(bytes: [u8], wide: [i16], at: u64, mid: i64) -> simd<i32,4> {
+    let a = (component(bytes,wide,at)-mid).to_i32()
+    let b = (component(bytes,wide,at+1)-mid).to_i32()
+    std.simd.i32x4.from_array([a,a,b,b])
+}
+
+@inline
+priv fn render420(bytes: [u8], wide: [i16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
+    let size = stride*rows
+    let out = Vec.filled(w*h*4,0u8)
+    let mid = 1i64<<(depth-1)
+    let bias = mid-(m.bias<<(depth-8))*m.y
+    let y = std.simd.i32x4.splat(m.y.to_i32())
+    let rv = std.simd.i32x4.splat(m.rv.to_i32())
+    let bu = std.simd.i32x4.splat(m.bu.to_i32())
+    let gu = std.simd.i32x4.splat(m.gu.to_i32())
+    let gv = std.simd.i32x4.splat(m.gv.to_i32())
+    let offset = std.simd.i32x4.splat(bias.to_i32())
+    let shift = std.simd.i32x4.splat(depth.to_i32())
+    for j in 0u64..h/2 {
+        let row = (j*2+top)*stride+left
+        let uv = size+(j+top/2)*(stride/2)+left/2
+        for group in 0u64..w/4 {
+            let at = row+group*4
+            let dst = j*w*8+group*16
+            let u = color_pair(bytes,wide,uv+group*2,mid)
+            let v = color_pair(bytes,wide,uv+group*2+size/4,mid)
+            let r = rv*v+offset
+            let g = offset-gu*u-gv*v
+            let b = bu*u+offset
+            rgba_group(bytes,wide,at,y,r,g,b,shift,mut out,dst)
+            rgba_group(bytes,wide,at+stride,y,r,g,b,shift,mut out,dst+w*4)
+        }
+        if w&2 != 0 {
+            let col = w/2-1
+            let u = component(bytes,wide,uv+col)-mid
+            let v = component(bytes,wide,uv+col+size/4)-mid
+            let r = m.rv*v+bias
+            let g = bias-m.gu*u-m.gv*v
+            let b = m.bu*u+bias
+            let at = row+col*2
+            let dst = (j*w+col)*8
+            let y0 = component(bytes,wide,at)
+            let y1 = component(bytes,wide,at+1)
+            let y2 = component(bytes,wide,at+stride)
+            let y3 = component(bytes,wide,at+stride+1)
+            let first = rgb(y0*m.y,r,g,b,depth)|(rgb(y1*m.y,r,g,b,depth)<<32)
+            let bottom = rgb(y2*m.y,r,g,b,depth)|(rgb(y3*m.y,r,g,b,depth)<<32)
+            std.bytes.store_u64_le(mut out.items,dst,first)
+            std.bytes.store_u64_le(mut out.items,dst+w*4,bottom)
+        }
+    }
+    Frame { width: w, height: h, depth, matrix: m.code, full_range: m.bias == 0, pixels: move out }
+}
+
+priv fn yuv420(data: [u8], stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
+    render420(data,[],8,stride,rows,left,top,w,h,m)
+}
+
+priv fn wide_yuv420(data: [i16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, m: Matrix) -> Frame {
+    render420([],data,depth,stride,rows,left,top,w,h,m)
+}
+
+pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame fails { Error } {
+    if !display && disposable(data,decoder.config.length_size)? { return Frame {} }
+    let pic = access_unit(mut decoder,data)?
+    let frame = Frame {}
+    if display {
+        let s = decoder.config.sps
+        let stride = s.mbw.to_u64()*16
+        let rows = s.mbh.to_u64()*16
+        let width = s.width.to_u64()
+        let height = s.height.to_u64()
+        let left = s.left.to_u64()
+        let top = s.top.to_u64()
+        if s.chroma == 1 || (s.chroma == 0 && (width|height)&1 == 0) {
+            let matrix = color_matrix(s.matrix,s.full_range,s.height > 576 || s.width > 1024)
+            frame = wide_yuv420(pic.yuv,s.depth,stride,rows,left,top,width,height,matrix)
+            frame.pixel_aspect = s.aspect
+        } else {
+            let planes = [VideoPlane {};3]
+            planes[0] = VideoPlane { stride, rows, width, height, offset: top*stride+left }
+            let sx = decoder.config.pps.color.sx
+            let sy = decoder.config.pps.color.sy
+            for i in 0u64..2 {
+                let base = stride*rows+i*((stride*rows)>>(sx+sy))
+                let at = base+(top>>sy)*(stride>>sx)+(left>>sx)
+                planes[1+i] = VideoPlane { stride: stride>>sx, sx, sy, offset: at }
+            }
+            frame = planar_frame(pic.yuv,planes,s.depth,s.matrix,s.full_range,s.aspect)
+        }
+        if s.chroma == 0 { frame.chroma = 400 }
+        frame.transfer = s.transfer
+    }
+    store_reference(mut decoder,move pic)
+    frame
+}
