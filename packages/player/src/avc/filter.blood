@@ -14,9 +14,16 @@ priv fn similar_mv(x: Motion, y: Motion) -> bool {
     x.poc == y.poc && (x.x.to_i64()-y.x.to_i64()).abs() < 4 && (x.y.to_i64()-y.y.to_i64()).abs() < 4
 }
 
+@inline
+priv fn nonzero_block(mb: Mb, at: u64) -> bool {
+    if !mb.transform8 { return mb.nz[at] != 0 }
+    let i = at&10
+    mb.nz[i]|mb.nz[i+1]|mb.nz[i+4]|mb.nz[i+5] != 0
+}
+
 priv fn strength(a: Mb, b: Mb, mv: [[Motion;2]], prev: u64, curr: u64) -> u64 {
     if a.intra || b.intra { return if prev/16 == curr/16 { 3 } else { 4 } }
-    if a.nz[prev%16] != 0 || b.nz[curr%16] != 0 { return 2 }
+    if nonzero_block(a,prev%16) || nonzero_block(b,curr%16) { return 2 }
     let p = mv[prev]
     let q = mv[curr]
     if (similar_mv(p[0],q[0]) && similar_mv(p[1],q[1])) || (similar_mv(p[0],q[1]) && similar_mv(p[1],q[0])) { 0 } else { 1 }
@@ -79,7 +86,10 @@ priv fn deblock(mut pic: Picture, meta: Vec<Mb>, width: u64, pps: Pps) {
             let edges = if internal { 4u64 } else { 1u64 }
             for edge in 0u64..edges {
                 if edge == 0 && (if vertical { x == 0 } else { y == 0 }) { continue }
-                if edge%2 == 1 && mb.transform8 { continue }
+                let half = if vertical { pps.color.sx } else { pps.color.sy }
+                let planes = if edge%2 == 0 || half == 0 { pps.color.planes } else { 1u64 }
+                let first = if edge%2 == 1 && mb.transform8 { 1u64 } else { 0u64 }
+                if first == planes || (first != 0 && pps.color.sampling == 3) { continue }
                 let prev = if edge == 0 { addr-near } else { addr }
                 let other = meta[prev+1]
                 if mb.filter == 2 && other.slice != mb.slice { continue }
@@ -92,8 +102,7 @@ priv fn deblock(mut pic: Picture, meta: Vec<Mb>, width: u64, pps: Pps) {
                     if bs[j] != 0 { any = true }
                 }
                 if !any { continue }
-                let planes = if edge%2 == 0 { 3u64 } else { 1u64 }
-                for plane in 0u64..planes {
+                for plane in first..planes {
                     let chroma = plane != 0
                     let a = other.qp.to_i64()
                     let b = mb.qp.to_i64()
@@ -105,16 +114,19 @@ priv fn deblock(mut pic: Picture, meta: Vec<Mb>, width: u64, pps: Pps) {
                     let ia = std.num.min(51i64,q+mb.alpha.to_i64())
                     let ib = std.num.min(51i64,q+mb.beta.to_i64())
                     if ia < 16 || ib < 16 { continue }
-                    let n = if chroma { 2u64 } else { 4u64 }
-                    let offset = if chroma { size+(plane-1)*(size/4) } else { 0u64 }
-                    let stride = width*4*n
+                    let sx = if chroma { pps.color.sx } else { 0u64 }
+                    let sy = if chroma { pps.color.sy } else { 0u64 }
+                    let n = 4u64>>(if vertical { sy } else { sx })
+                    let offset = if chroma { size+(plane-1)*(size>>(sx+sy)) } else { 0u64 }
+                    let stride = (width*16)>>sx
                     let d = if vertical { 1u64 } else { stride }
                     let along = if vertical { stride } else { 1u64 }
-                    let base = offset + (y*stride+x)*4*n + d*edge*n
+                    let distance = 4u64>>(if vertical { sx } else { sy })
+                    let base = offset + ((y*16)>>sy)*stride + ((x*16)>>sx) + d*edge*distance
                     for j in 0u64..4 {
                         if bs[j] == 0 { continue }
                         for i in 0u64..n {
-                            filter_line(mut pic.yuv,base+(j*n+i)*along,d,(ia-16).to_u64(),BETA[(ib-16).to_u64()]<<(pps.depth-8),bs[j],chroma,pps.depth)
+                            filter_line(mut pic.yuv,base+(j*n+i)*along,d,(ia-16).to_u64(),BETA[(ib-16).to_u64()]<<(pps.depth-8),bs[j],sx != 0,pps.depth)
                         }
                     }
                 }

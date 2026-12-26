@@ -22,7 +22,20 @@ priv struct Sps {
     aspect: f64 = 1.0
 }
 
+@derive(Copy)
+priv struct AvcColor {
+    sampling: i64 = 1
+    planes: u64 = 3
+    sx: u64 = 1
+    sy: u64 = 1
+}
+
+priv fn avc_color(sampling: i64) -> AvcColor {
+    AvcColor { sampling, planes: if sampling == 0 { 1 } else { 3 }, sx: yes(sampling != 3), sy: yes(sampling < 2) }
+}
+
 priv struct Pps {
+    color: AvcColor = AvcColor {}
     depth: i64 = 8
     scaling: AvcScaling = AvcScaling {}
     id: i64 = 0
@@ -76,11 +89,11 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
     if s.id > 31 { fail .Video }
     if profile != 66 && profile != 77 && profile != 88 {
         s.chroma = ue(mut b)?
-        if s.chroma != 1 { fail .Unsupported }
+        if s.chroma > 3 || (s.chroma == 3 && flag(mut b)?) { fail .Unsupported }
         s.depth = 8+ue(mut b)?
         if s.depth > 14 || 8+ue(mut b)? != s.depth { fail .Unsupported }
         s.bypass = flag(mut b)?
-        if flag(mut b)? { avc_scaling(mut b,mut s.scaling,8)? }
+        if flag(mut b)? { avc_scaling(mut b,mut s.scaling,if s.chroma == 3 { 12 } else { 8 })? }
     }
     s.frame_bits = ue(mut b)? + 4
     let poc = ue(mut b)?
@@ -97,10 +110,12 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
     s.width = s.mbw*16
     s.height = s.mbh*16
     if flag(mut b)? {
-        s.left = ue(mut b)?*2
-        s.width -= s.left + ue(mut b)?*2
-        s.top = ue(mut b)?*2
-        s.height -= s.top + ue(mut b)?*2
+        let w = if s.chroma == 1 || s.chroma == 2 { 2i64 } else { 1i64 }
+        let h = if s.chroma == 1 { 2i64 } else { 1i64 }
+        s.left = ue(mut b)?*w
+        s.width -= s.left + ue(mut b)?*w
+        s.top = ue(mut b)?*h
+        s.height -= s.top + ue(mut b)?*h
         if s.width <= 0 || s.height <= 0 { fail .Video }
     }
     if flag(mut b)? {
@@ -121,7 +136,7 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
 
 priv fn parse_pps(data: [u8], sps: Sps) -> Pps fails { Error } {
     let b = Bits { data }
-    let p = Pps { id: ue(mut b)?, depth: sps.depth, scaling: sps.scaling }
+    let p = Pps { id: ue(mut b)?, depth: sps.depth, scaling: sps.scaling, color: avc_color(sps.chroma) }
     if p.id > 255 || ue(mut b)? != sps.id { fail .Video }
     p.cabac = flag(mut b)?
     p.bottom_delta = flag(mut b)?
@@ -139,7 +154,7 @@ priv fn parse_pps(data: [u8], sps: Sps) -> Pps fails { Error } {
     if flag(mut b)? { fail .Unsupported }
     if more_rbsp(b) {
         p.transform8 = flag(mut b)?
-        if flag(mut b)? { avc_scaling(mut b,mut p.scaling,6+2*yes(p.transform8))? }
+        if flag(mut b)? { avc_scaling(mut b,mut p.scaling,6+(if sps.chroma == 3 { 6u64 } else { 2u64 })*yes(p.transform8))? }
         p.chroma[1] = se(mut b)?
     }
     if p.refs[0] > 32 || p.refs[1] > 32 || p.bipred > 2 || p.initial_qp < -6*(sps.depth-8) || p.initial_qp > 51 ||
@@ -206,22 +221,22 @@ priv struct Slice {
     beta: i64 = 0
 }
 
-priv fn read_weights(mut b: Bits, mut sh: Slice, depth: i64) fails { Error } {
+priv fn read_weights(mut b: Bits, mut sh: Slice, s: Sps) fails { Error } {
     sh.denom[0] = ue(mut b)?
-    sh.denom[1] = ue(mut b)?
+    if s.chroma != 0 { sh.denom[1] = ue(mut b)? }
     sh.denom[2] = sh.denom[1]
     if sh.denom[0] > 7 || sh.denom[1] > 7 { fail .Video }
     for list in 0u64..2 {
         for i in 0u64..sh.refs[list].to_u64() {
             let coded = flag(mut b)?
-            for plane in 0u64..3 {
+            for plane in 0u64..avc_color(s.chroma).planes {
                 if plane == 1 { coded = flag(mut b)? }
                 if coded {
                     let gain = se(mut b)?
                     let add = se(mut b)?
                     if gain < -128 || gain > 127 || add < -128 || add > 127 { fail .Video }
                     sh.weights[list][i].gain[plane] = gain
-                    sh.weights[list][i].add[plane] = add<<(depth-8)
+                    sh.weights[list][i].add[plane] = add<<(s.depth-8)
                 } else { sh.weights[list][i].gain[plane] = 1i64<<sh.denom[plane] }
             }
         }
@@ -263,7 +278,7 @@ priv fn parse_slice(mut b: Bits, nal: u8, s: Sps, p: Pps) -> Slice fails { Error
                 }
             }
         }
-        if (kind == 0 && p.weighted) || (kind == 1 && p.bipred == 1) { read_weights(mut b,mut sh,s.depth)? }
+        if (kind == 0 && p.weighted) || (kind == 1 && p.bipred == 1) { read_weights(mut b,mut sh,s)? }
     }
     if sh.reference {
         if sh.idr {

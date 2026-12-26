@@ -34,6 +34,7 @@ priv struct AvcBlock {
     y: u64
     fx: u64 = 0
     fy: u64 = 0
+    vertical_scale: u64 = 0
 }
 
 priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, col: u64, mut out: [i16]) {

@@ -83,29 +83,57 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
     }
 }
 
-test "High 10 uses the signaled scaling matrices and resumes CABAC after PCM macroblocks" {
+test "AVC chroma planes and deblocking match the visible samples in presentation order" {
     provide { std.sys.Host } {
-        for name in ["motion-hi10","pcm-hi10"] {
-            let data = std.sys.Fs.read("tests/fixtures/$name.mp4")?
+        // MPV's raw planar output uses neutral 4:2:0 chroma for monochrome input.
+        let names = ["avc-gray","avc-422","avc-444","avc-vlc","motion-hi10","pcm-hi10"]
+        let checksums: [u32;6] = [0xcce9acf5,0x8ccfc373,0xdf28b8eb,0x43556339,0xf975223c,0x60fea9ea]
+        let formats: [i64;6] = [400,422,444,420,420,420]
+        for k in 0u64..6 {
+            let data = std.sys.Fs.read("tests/fixtures/${names[k]}.mp4")?
             let m = index(data)?
             let t = m.tracks[0]
             let d = Avc.new(t.config)?
-            assert d.config.sps.depth == 10 && d.config.pps.cabac
-            let raw = name == "pcm-hi10"
-            if raw { assert d.config.sps.bypass && d.config.pps.initial_qp == -12 }
-            else { assert d.config.pps.scaling.present }
-            let bytes = Vec.filled(t.samples.len()*t.width*t.height*3,0u8)
+            let sps = d.config.sps
+            let sx = if formats[k] == 444 { 0u64 } else { 1u64 }
+            let sy = if formats[k] == 422 || formats[k] == 444 { 0u64 } else { 1u64 }
+            let bytes = if sps.depth == 10 { 2u64 } else { 1u64 }
+            if k == 3 { assert !d.config.pps.cabac && d.config.pps.transform8 }
+            if k >= 4 {
+                assert sps.depth == 10 && d.config.pps.cabac
+                if k == 4 { assert d.config.pps.scaling.present }
+                else { assert sps.bypass && d.config.pps.initial_qp == -12 }
+            }
+            let stride = sps.mbw.to_u64()*16
+            let area = stride*sps.mbh.to_u64()*16
+            let size = (t.width*t.height+2*((t.width*t.height)>>(sx+sy)))*bytes
+            let image = Vec.filled(t.samples.len()*size,0u8)
             let order = Vec.filled(t.samples.len(),0u64)
             for i in 0u64..order.len() { order[t.decode_index(i)] = i }
             for i in 0u64..t.samples.len() {
                 let s = t.samples[i]
                 let pic = access_unit(mut d,data[s.offset..s.offset+s.size.to_u64()])?
-                let pos = order[i]*pic.yuv.len()*2
-                for j in 0u64..pic.yuv.len() { std.bytes.store_u16_le(mut bytes.items,pos+2*j,pic.yuv[j].to_u16()) }
+                let pos = order[i]*size
+                for plane in 0u64..3 {
+                    let x = if plane == 0 { 0u64 } else { sx }
+                    let y = if plane == 0 { 0u64 } else { sy }
+                    let start = if plane == 0 { 0u64 } else { area+(plane-1)*(area>>(x+y)) }
+                    for row in 0u64..(t.height>>y) {
+                        for col in 0u64..(t.width>>x) {
+                            let sample = pic.yuv[start+row*(stride>>x)+col]
+                            if bytes == 1 { image[pos] = sample.to_u8() }
+                            else { std.bytes.store_u16_le(mut image.items,pos,sample.to_u16()) }
+                            pos += bytes
+                        }
+                    }
+                }
                 store_reference(mut d,move pic)
             }
-            // MPV yuv420p10le output before conversion to display RGB.
-            assert std.hash.crc32(bytes) == (if raw { 0x60fea9eau32 } else { 0xf975223cu32 })
+            assert std.hash.crc32(image) == checksums[k]
+            let decoder = Avc.new(t.config)?
+            let first = t.samples[0]
+            let frame = decoder.decode(data[first.offset..first.offset+first.size.to_u64()],true)?
+            assert frame.width == t.width && frame.height == t.height && frame.chroma == formats[k]
         }
     }
 }

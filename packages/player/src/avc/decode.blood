@@ -18,15 +18,17 @@ pub fn Avc.new(data: [u8]) -> Avc fails { Error } {
     Avc { config: avc_config(data)? }
 }
 
-priv fn pcm(mut c: Entropy, mut pic: Picture, base: u64, stride: u64, size: u64, depth: i64) fails { Error } {
+priv fn pcm(mut c: Entropy, mut pic: Picture, base: u64, stride: u64, size: u64, p: Pps) fails { Error } {
     if c.cabac { c.b.pos = (c.b.pos+7)&~7u64 }
     else { while c.b.pos&7 != 0 { if flag(mut c.b)? { fail .Video } } }
-    for plane in 0u64..3 {
-        let n = if plane == 0 { 16u64 } else { 8u64 }
-        let pitch = if plane == 0 { stride } else { stride/2 }
-        let start = if plane == 0 { base } else { size+size/4*(plane-1)+(base/stride/2)*pitch+(base%stride)/2 }
-        for y in 0u64..n {
-            for x in 0u64..n { pic.yuv[start+y*pitch+x] = bits(mut c.b,depth)?.to_i16() }
+    for plane in 0u64..p.color.planes {
+        let sx = if plane == 0 { 0u64 } else { p.color.sx }
+        let sy = if plane == 0 { 0u64 } else { p.color.sy }
+        let pitch = stride>>sx
+        let offset = if plane == 0 { 0u64 } else { size+(size>>(sx+sy))*(plane-1) }
+        let start = offset+((base/stride)>>sy)*pitch+((base%stride)>>sx)
+        for y in 0u64..(16>>sy) {
+            for x in 0u64..(16>>sx) { pic.yuv[start+y*pitch+x] = bits(mut c.b,p.depth)?.to_i16() }
         }
     }
     if c.cabac {
@@ -43,7 +45,7 @@ priv fn transform_flag(mut c: Entropy, a: Mb, b: Mb) -> bool fails { Error } {
 priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b: Bits) fails { Error } {
     let s = avc.config.sps
     let p = avc.config.pps
-    let c = entropy(b,sh,p.cabac)?
+    let c = entropy(b,sh,p.cabac,p.color)?
     let lists = reference_lists(avc,sh,pic.poc)?
     let width = s.mbw.to_u64()
     let count = width*s.mbh.to_u64()
@@ -57,6 +59,7 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
     let skip = 0u64
     let run = true
     if first+1 != meta.len() { fail .Video }
+    let r = [0i64;768]
     for addr in first..count {
         let x = addr%width
         let y = addr/width
@@ -86,9 +89,10 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
         mb.direct = sh.kind == 1 && code == 0
         let mode = (std.num.max(0i64,code-bias-1)).to_u8()
         if code == bias+25 {
-            pcm(mut c,mut pic,base,stride,size,s.depth)?
+            pcm(mut c,mut pic,base,stride,size,p)?
+            mb.pcm = true
             mb.cbp = 47
-            mb.nz = [16;24]
+            mb.nz = [16;48]
             mb.dc = [16;3]
             mb.qp = 0
             previous_delta = false
@@ -103,7 +107,7 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
             if mb.large { mb.cbp = (if mode >= 12 { 15u8 } else { 0u8 }) + (mode/4%3)*16 }
             else if !mb.skipped { mb.cbp = block_pattern(mut c,mb.intra,a,above)? }
             if !mb.intra && p.transform8 && allow8 && mb.cbp&15 != 0 { mb.transform8 = transform_flag(mut c,a,above)? }
-            let r = [0i64;384]
+            if mb.intra || mb.cbp != 0 { r = [0;768] }
             if mb.large || mb.cbp != 0 {
                 let delta = qp_delta(mut c,previous_delta)?
                 if delta < -(range/2) || delta >= range/2 { fail .Video }
@@ -116,8 +120,11 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
                 let neighbors = [usable(a,p),usable(above,p),
                     x > 0 && addr > width+first && usable(meta[addr-width],p),
                     x+1 < width && addr+1 >= width+first && addr >= width && usable(meta[addr-width+2],p)]
-                intra_picture(mut pic.yuv,base,stride,size,mb,mode%4,neighbors,r,s.bypass && qp == -bias_qp,s.depth)?
-            } else { inter_picture(mut pic,pos,avc,sh,lists,r,mb.cbp == 0,(sh.kind == 0 && code == 0) || (sh.kind == 1 && code > 0 && code < 4)) }
+                intra_picture(mut pic.yuv,base,stride,size,mb,mode%4,neighbors,r,s.bypass && qp == -bias_qp,p)?
+            } else {
+                let whole = if sh.kind == 0 { code == 0 } else { code > 0 && code < 4 }
+                inter_picture(mut pic,pos,avc,sh,lists,r,mb.cbp == 0,whole)
+            }
         }
         if mb.intra {
             for i in 0u64..16 { pic.mv[addr*16+i] = [Motion { ready: true };2] }
@@ -167,13 +174,16 @@ priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
         if kind == 1 || kind == 5 {
             let bytes = rbsp(data[at..at+n])?
             let b = Bits { data: bytes }
-            if avc.config.pps.depth != avc.config.sps.depth { fail .Video }
+            if avc.config.pps.depth != avc.config.sps.depth || avc.config.pps.color.sampling != avc.config.sps.chroma { fail .Video }
             let sh = parse_slice(mut b,nal,avc.config.sps,avc.config.pps)?
             if slices == 0 {
                 if sh.idr { avc.refs.clear(); avc.last_poc = 0 }
                 let s = avc.config.sps
                 meta.reserve((s.mbw*s.mbh).to_u64())
-                pic.yuv = Vec.filled((s.mbw*s.mbh).to_u64()*384,0i16)
+                let area = (s.mbw*s.mbh).to_u64()*256
+                let color = avc.config.pps.color
+                let neutral = if s.chroma == 0 { (1i64<<(s.depth-1)).to_i16() } else { 0i16 }
+                pic.yuv = Vec.filled(area+2*(area>>(color.sx+color.sy)),neutral)
                 pic.mv = Vec.filled((s.mbw*s.mbh).to_u64()*16,[Motion {};2])
                 pic.frame = sh.frame
                 pic.poc = picture_order(avc,sh)
@@ -189,7 +199,7 @@ priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
             let bytes = rbsp(data[at..at+n])?
             if kind == 7 {
                 let next = parse_sps(bytes)?
-                if next.mbw != avc.config.sps.mbw || next.mbh != avc.config.sps.mbh || next.depth != avc.config.sps.depth { avc.refs.clear() }
+                if next.mbw != avc.config.sps.mbw || next.mbh != avc.config.sps.mbh || next.depth != avc.config.sps.depth || next.chroma != avc.config.sps.chroma { avc.refs.clear() }
                 avc.config.sps = move next
             }
             else { avc.config.pps = parse_pps(bytes,avc.config.sps)? }

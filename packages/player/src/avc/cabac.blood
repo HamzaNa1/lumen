@@ -3,13 +3,14 @@ namespace player
 priv struct Entropy {
     b: Bits
     cabac: bool
-    state: [u8;460] = [0;460]
+    state: [u8;1024] = [0;1024]
+    color: AvcColor = AvcColor {}
     range: i64 = 510
     offset: i64 = 0
 }
 
-priv fn entropy(b: Bits, sh: Slice, cabac: bool) -> Entropy fails { Error } {
-    let c = Entropy { b, cabac }
+priv fn entropy(b: Bits, sh: Slice, cabac: bool, color: AvcColor) -> Entropy fails { Error } {
+    let c = Entropy { b, cabac, color }
     if cabac {
         while c.b.pos&7 != 0 { if !flag(mut c.b)? { fail .Video } }
         c.offset = bits(mut c.b,9)?
@@ -19,6 +20,22 @@ priv fn entropy(b: Bits, sh: Slice, cabac: bool) -> Entropy fails { Error } {
             let pair = CABAC_INIT[init][i]
             let pre = std.num.clamp(((pair[0].to_i64()*std.num.max(0i64,sh.qp))>>4) + pair[1].to_i64(),1,126)
             c.state[i] = (if pre < 64 { (63-pre)*2 } else { (pre-64)*2+1 }).to_u8()
+        }
+        if color.sampling == 3 {
+            // The additional Cb and Cr contexts start with the luma probabilities (tables 9-25 to 9-33).
+            let runs: [[u64;4];11] = [
+                [460,472,85,12],[484,528,105,44],[572,616,166,44],
+                [660,718,402,15],[675,733,436,15],[690,748,417,9],[699,757,451,9],[708,766,426,10],
+                [776,820,277,44],[864,908,338,44],[952,982,227,30]
+            ]
+            for r in runs {
+                for j in 0u64..r[3] {
+                    let v = c.state[r[2]+j]
+                    c.state[r[0]+j] = v
+                    c.state[r[1]+j] = v
+                }
+            }
+            for i in 0u64..12 { c.state[1012+i] = c.state[93+i%4] }
         }
     }
     c
@@ -165,18 +182,21 @@ priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
 }
 
 priv fn coeff_cabac(mut c: Entropy, cat: u64, inc: u64, mut coeff: [i64]) -> u8 fails { Error } {
-    if cat != 5 && bin(mut c,85+cat*4+inc)? == 0 { return 0 }
-    let sig: [u64;6] = [105,120,134,149,152,402]
-    let last: [u64;6] = [166,181,195,210,213,417]
-    let level: [u64;6] = [227,237,247,257,266,426]
+    let flag_base: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
+    if (cat != 5 || c.color.sampling == 3) && bin(mut c,flag_base[cat]+inc)? == 0 { return 0 }
+    let sig: [u64;14] = [105,120,134,149,152,402,484,499,513,660,528,543,557,718]
+    let last: [u64;14] = [166,181,195,210,213,417,572,587,601,690,616,631,645,748]
+    let level: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
+    let big = coeff.len() == 64
     let ids = [0u8;64]
     let n = 0u64
     for i in 0u64..coeff.len() {
         let final = i+1 == coeff.len()
-        if final || bin(mut c,sig[cat]+if cat == 5 { SIG8[i].to_u64() } else { i })? == 1 {
+        let index = if coeff.len() == 8 { std.num.min(i/2,2u64) } else { i }
+        if final || bin(mut c,sig[cat]+if big { SIG8[i].to_u64() } else { index })? == 1 {
             ids[n] = i.to_u8()
             n += 1
-            if final || bin(mut c,last[cat]+if cat == 5 { LAST8[i].to_u64() } else { i })? == 1 { break }
+            if final || bin(mut c,last[cat]+if big { LAST8[i].to_u64() } else { index })? == 1 { break }
         }
     }
     let ones = 0u64

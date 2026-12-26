@@ -80,9 +80,10 @@ priv fn avc_sample_block(src: [i16], mv: Motion, block: AvcBlock, depth: i64, ch
     let shift = if chroma { 3i64 } else { 2i64 }
     let unit = 1i64<<shift
     let x = b.x.to_i64()+(mv.x.to_i64()>>shift)
-    let y = b.y.to_i64()+(mv.y.to_i64()>>shift)
+    let my = mv.y.to_i64()<<b.vertical_scale.to_i64()
+    let y = b.y.to_i64()+(my>>shift)
     b.fx = (mv.x.to_i64()&(unit-1)).to_u64()
-    b.fy = (mv.y.to_i64()&(unit-1)).to_u64()
+    b.fy = (my&(unit-1)).to_u64()
     let max_x = x+b.w.to_i64()
     let max_y = y+b.h.to_i64()
     if x >= 0 && y >= 0 && max_x <= b.stride.to_i64() && max_y <= b.height.to_i64() {
@@ -156,24 +157,29 @@ priv fn avc_partition(mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: 
     let b = avc.refs[ref1].yuv
     let left = [0i16;256]
     let right = [0i16;256]
-    for plane in 0u64..3 {
-        let n = if plane == 0 { 4u64 } else { 2u64 }
-        let offset = if plane == 0 { 0u64 } else { size+(plane-1)*(size/4) }
+    let color = avc.config.pps.color
+    for plane in 0u64..color.planes {
+        let sx = if plane == 0 { 0u64 } else { color.sx }
+        let sy = if plane == 0 { 0u64 } else { color.sy }
+        let n = 4u64>>sx
+        let m = 4u64>>sy
+        let offset = if plane == 0 { 0u64 } else { size+(plane-1)*(size>>(sx+sy)) }
         let block = AvcBlock {
-            w: part.w*n, h: part.h*n, stride: pos.width*4*n, height: avc.config.sps.mbh.to_u64()*4*n,
-            origin: offset, x: (pos.addr%pos.width*4+part.x)*n, y: (pos.addr/pos.width*4+part.y)*n
+            w: part.w*n, h: part.h*m, stride: pos.width*4*n, height: avc.config.sps.mbh.to_u64()*4*m,
+            origin: offset, x: (pos.addr%pos.width*4+part.x)*n, y: (pos.addr/pos.width*4+part.y)*m,
+            vertical_scale: sx-sy
         }
-        let l = avc_sample_block(a,motion[0],block,depth,plane!=0,mut left)
-        let z = avc_sample_block(b,motion[1],block,depth,plane!=0,mut right)
+        let l = avc_sample_block(a,motion[0],block,depth,sx!=0,mut left)
+        let z = avc_sample_block(b,motion[1],block,depth,sx!=0,mut right)
         let blend = prediction_weights(motion,sh,plane,pic.poc,avc.config.pps.bipred)
-        let start = if plane == 0 { 0u64 } else { 256+(plane-1)*64 }
+        let start = if plane == 0 { 0u64 } else { 256+(plane-1)*16*n*m }
         for y in 0u64..block.h {
             let dest = offset+(block.y+y)*block.stride+block.x
             let u = if l == 0 { left[y*block.w..] } else { a[l-1+y*block.stride..] }
             let v = if z == 0 { right[y*block.w..] } else { b[z-1+y*block.stride..] }
             avc_blend(mut pic.yuv,dest,u,v,block.w,blend,depth)
             if !empty {
-                let from = start+(part.y*n+y)*4*n+part.x*n
+                let from = start+(part.y*m+y)*4*n+part.x*n
                 for i in 0u64..block.w {
                     pic.yuv[dest+i] = clip_pixel(pic.yuv[dest+i].to_i64()+r[from+i],depth)
                 }

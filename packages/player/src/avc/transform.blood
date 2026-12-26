@@ -32,7 +32,32 @@ priv fn dc_luma(mut coeff: [i64;16], qp: i64, scale: u8, lossless: bool) {
     for i in 0u64..16 { coeff[i] = (m[i]*factor*scale.to_i64()+32)>>6 }
 }
 
-priv fn dc_chroma(mut coeff: [i64;4], qp: i64, scale: u8, lossless: bool) {
+priv fn dc_chroma_422(mut coeff: [i64;8], qp: i64, scale: u8, lossless: bool) {
+    let order: [u8;8] = [0,2,1,4,6,3,5,7]
+    let m = [0i64;8]
+    for i in 0u64..8 { m[order[i]] = coeff[i] }
+    if lossless { coeff = m; return }
+    for i in 0u64..4 {
+        let a = m[i*2]
+        let b = m[i*2+1]
+        m[i*2] = a+b
+        m[i*2+1] = a-b
+    }
+    let q = qp+3
+    let factor = Q4[(q%6).to_u64()][0]*scale.to_i64()<<(q/6)
+    for i in 0u64..2 {
+        let a = m[i]+m[i+4]
+        let b = m[i]-m[i+4]
+        let c = m[i+2]-m[i+6]
+        let d = m[i+2]+m[i+6]
+        coeff[i] = ((a+d)*factor+32)>>6
+        coeff[i+2] = ((b+c)*factor+32)>>6
+        coeff[i+4] = ((b-c)*factor+32)>>6
+        coeff[i+6] = ((a-d)*factor+32)>>6
+    }
+}
+
+priv fn dc_chroma(mut coeff: [i64;8], qp: i64, scale: u8, lossless: bool) {
     if lossless { return }
     let a = coeff[0]+coeff[1]
     let b = coeff[0]-coeff[1]
