@@ -101,7 +101,6 @@ priv fn pump_playback(
     send_selection(mut pl,commands)
     let buffering = pl.buffering
     let ended = pl.ended
-    let caption = pl.caption.clone()
     let failed = !pl.last_error.is_empty()
     receive_chunks(mut pl,frames)
     advance_clock(mut pl,std.sys.Clock.now())
@@ -118,7 +117,7 @@ priv fn pump_playback(
         }
         pl.dirty = false
     }
-    if pl.caption != caption { deliver(mut scene,mut a,app.HostEvent { kind: "player.caption", body: pl.caption.clone() }) }
+    if pl.caption != a.player.caption { deliver(mut scene,mut a,app.HostEvent { kind: "player.caption", body: pl.caption.clone() }) }
     if pl.buffering != buffering || pl.ended != ended {
         deliver(mut scene,mut a,app.HostEvent { kind: "player.state", body: pl.poll_state() })
     }

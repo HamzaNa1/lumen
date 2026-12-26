@@ -35,3 +35,18 @@ priv fn subtitle_text(codec: str, data: [u8]) -> str fails { Error } {
     out.push(text)
     out.trim()
 }
+
+pub fn Track.subtitle_window(t: Track, start: f64, end: f64) -> Track fails { Error } {
+    let text = Track { kind: .Subtitle, id: t.id, codec: t.codec.clone() }
+    if t.kind != .Subtitle || !text_codec(t.codec) { fail .Unsupported }
+    let size = 0u64
+    for i in t.frame_at(start)..t.samples.len() {
+        let cue = t.samples[i]
+        if cue.pts >= end { break }
+        if cue.pts+cue.duration <= start { continue }
+        size += cue.size.to_u64()
+        if cue.size > 262144 || size > 1048576 || text.samples.len() >= 4096 { fail .Limit }
+        text.samples.push(cue)
+    }
+    text
+}

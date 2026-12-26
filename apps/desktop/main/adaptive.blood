@@ -6,6 +6,7 @@ priv struct AdaptivePiece {
     level: str = ""
     start: f64 = 0.0
     duration: f64 = 0.0
+    warning: str = ""
 }
 
 priv enum PieceEvent {
@@ -21,6 +22,7 @@ priv fn adaptive_fetch(r: DecodeRequest, name: str, limit: u64) -> std.bytes.Byt
         url, pin: r.pin.clone(), timeout: 35000, connect_timeout: 3500, limit, progress: transfer_progress(r.transfer)
     })?
     if reply.status == 401 || reply.status == 403 { fail wire.bad("Playback access expired. Reopen the item to continue.") }
+    if reply.status == 429 { fail wire.bad("Too many playback requests. Please try again in a moment.") }
     if reply.status == 503 { fail wire.bad("Conversion is unavailable. Try Original quality.") }
     if reply.status != 200 { fail wire.bad("Could not load $name (HTTP ${reply.status}).") }
     move reply.bytes
@@ -66,9 +68,23 @@ priv fn read_piece(r: DecodeRequest, schedule: client.Schedule, variants: client
     piece
 }
 
-priv fn fetch_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>)
-    needs { net.Http, PlayerTransfer, std.sys.Clock } fails { wire.Error } {
-    let variants = client.variants(manifest(r,"master",262144)?)?
+// Count in presentation order, carrying any remaining steps across a segment boundary.
+priv fn piece_step(part: AdaptivePiece, seconds: f64, mut steps: i64, direction: i64, i: i64, count: i64) -> (i64,f64) {
+    let v = part.movie.track_index(.Video,1) ?? { return (0i64,part.start) }
+    let track = part.movie.tracks[v]
+    let n = track.samples.len().to_i64()
+    let frame = if direction < 0 { n } else if direction > 0 { 0i64 } else { track.frame_at(seconds+0.000001).to_i64() }
+    let desired = frame+steps
+    if desired < 0 && i > 0 { steps = desired; return (-1i64,part.start) }
+    if desired >= n && i+1 < count { steps = desired-n; return (1i64,part.start) }
+    let bounded = std.num.clamp(desired,0,n-1).to_u64()
+    (0i64,track.samples[track.decode_index(bounded)].pts)
+}
+
+priv fn fetch_pieces(r: DecodeRequest, mut cache: AdaptiveCache, pieces: std.sync.Channel<PieceEvent>)
+    needs { net.Http, PlayerTransfer, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    let lane = adaptive_lane(mut cache,r)?
+    let variants = cache.lanes[lane].variants
     let levels: Vec<wire.Quality> = []
     for q in wire.qualities(0,0,variants.audio) {
         for v in variants.levels { if v.height == q.height { levels.push(q); break } }
@@ -77,22 +93,49 @@ priv fn fetch_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>)
     let selected = client.choose_quality(r.quality,levels,false)
     let height = if selected == "auto" { client.starting_quality(levels,0.0) }
         else { std.num.parse_i64(selected.strip_suffix("p") ?? "") ?? { fail wire.bad("Invalid quality.") } }
-    let schedule = client.presentation(manifest(r,"${height}p",16777216)?)?
-    let first = schedule.index(client.media_clock(r.select.seconds))
+    if cache.lanes[lane].schedule.count == 0 {
+        cache.lanes[lane].schedule = client.presentation(manifest(r,"${height}p",16777216)?)?
+    }
+    let schedule = cache.lanes[lane].schedule
+    let i = schedule.index(client.media_clock(r.select.seconds))
+    let steps = std.num.clamp(r.select.step,-1000,1000)
+    let direction = 0i64
+    let first = true
+    let captions = r.select.subtitle
+    cache.input.transfer = r.transfer
+    let index = player.Movie.new(0)
     let throughput = client.Throughput {}
-    for i in first..schedule.count {
+    while i < schedule.count {
         if pieces.is_closed() { return }
         let before = std.sys.Clock.now()
-        let part = read_piece(r,schedule,variants,i,height)?
+        let (part,cached) = adaptive_piece(mut cache,r,lane,i,height)?
+        if first {
+            if r.select.step != 0 {
+                let (toward,time) = piece_step(part,r.select.seconds,mut steps,direction,i,schedule.count)
+                if toward != 0 { direction = toward; i += toward; continue }
+                part.start = time
+            } else { part.start = std.num.max(part.start,r.select.seconds) }
+            first = false
+        }
+        if captions != 0 {
+            match try caption_piece(mut cache.input,mut index,captions,mut part) {
+                .Ok(_) => {}
+                .Err(_) => {
+                    captions = 0
+                    part.warning = "Cannot read subtitles for this conversion."
+                }
+            }
+        }
         let now = std.sys.Clock.now()
         let ms = (now/1000000).to_i64()
         let seconds = wire.piece_duration(schedule.duration,i).to_f64()/1000.0
-        throughput.sample(part.bytes.len().to_i64(),(now-before).to_f64()/1000000.0,seconds,ms)
+        if !cached { throughput.sample(part.bytes.len().to_i64(),(now-before).to_f64()/1000000.0,seconds,ms) }
         if (pieces.send(.Ready { piece: move part })) is .Err(_) { return }
-        if selected == "auto" {
+        if !cached && selected == "auto" {
             let ahead = pieces.len().to_i64()*wire.PIECE_MS
             height = client.adaptive_decision(levels,height,throughput,ahead,ms).height
         }
+        i += 1
     }
 }
 
@@ -107,17 +150,14 @@ priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, comm
             .Failed { error } => fail error
             .Ready { piece } => move piece
         }
-        let target = player.Selection { seconds: part.start }
-        if first {
-            target.seconds = std.num.max(part.start,r.select.seconds)
-            target.step = r.select.step
-        }
+        let target = player.Selection { seconds: part.start, subtitle: if r.select.subtitle > 0 { 1u64 } else { 0u64 } }
         let p = player.Playback.open(move part.movie,target) catch { e => fail playback_error(e) }
         let quality = DecodeEvent.Rendition { name: part.level }
         if (output.send(Decoded { generation, event: move quality })) is .Err(_) { return }
-        if first {
+        if first || !part.warning.is_empty() {
+            let warning = if part.warning.is_empty() { p.warning.clone() } else { part.warning.clone() }
             let loaded = DecodeEvent.Loaded {
-                duration: part.duration, video: p.video_codec.clone(), audio: p.audio_codec.clone(), warning: p.warning.clone()
+                duration: part.duration, video: p.video_codec.clone(), audio: p.audio_codec.clone(), warning
             }
             if (output.send(Decoded { generation, event: move loaded })) is .Err(_) { return }
             first = false
@@ -143,25 +183,30 @@ priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, comm
     let _ = output.send(Decoded { generation, event: .End })
 }
 
-priv fn adaptive_source(r: DecodeRequest, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>)
-    needs { net.Http, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
+priv fn adaptive_source(r: DecodeRequest, mut cache: AdaptiveCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>)
+    needs { net.Http, PlayerTransfer, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
     let pieces = std.sync.Channel.new<PieceEvent>(2)
     let failure: Option<wire.Error> = .None
+    let slot = std.sync.Channel.new<AdaptiveCache>(1)
+    let _ = slot.send(std.mem.replace(mut cache,AdaptiveCache {}))
     scope {
         let fetcher = fork {
-            match try fetch_pieces(r,pieces) {
+            let local = slot.recv() ?? AdaptiveCache {}
+            match try fetch_pieces(r,mut local,pieces) {
                 .Ok(_) => {}
                 .Err(e) => { let _ = pieces.send(.Failed { error: move e }) }
             }
             std.sync.Channel.close(pieces)
+            local
         }
         match try play_pieces(r,pieces,commands,output) {
             .Ok(_) => {}
             .Err(e) => failure = .Some(move e)
         }
         std.sync.Channel.close(pieces)
-        std.tasks.Task.join_ok(move fetcher)
+        cache = std.tasks.Task.join_ok(move fetcher)
     }
+    std.sync.Channel.release(move slot)
     std.sync.Channel.release(move pieces)
     if failure is .Some(e) { fail e }
 }

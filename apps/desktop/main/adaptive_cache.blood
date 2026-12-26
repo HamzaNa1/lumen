@@ -1,0 +1,49 @@
+namespace desktop
+
+priv struct AdaptiveLane {
+    audio: u64
+    variants: client.Variants
+    schedule: client.Schedule = client.Schedule {}
+}
+
+priv struct StoredPiece {
+    audio: u64
+    index: i64
+    height: i64
+    piece: AdaptivePiece
+}
+
+priv struct AdaptiveCache {
+    input: MediaInput = MediaInput { url: "", pin: "", path: "", transfer: 0 }
+    lanes: Vec<AdaptiveLane> = []
+    pieces: Vec<StoredPiece> = []
+    bytes: u64 = 0
+}
+
+priv fn adaptive_lane(mut cache: AdaptiveCache, r: DecodeRequest) -> u64 needs { net.Http, PlayerTransfer } fails { wire.Error } {
+    for i in 0u64..cache.lanes.len() { if cache.lanes[i].audio == r.select.audio { return i } }
+    let variants = client.variants(manifest(r,"master",262144)?)?
+    if cache.lanes.len() == 8 { let _ = cache.lanes.remove(0) ?? { fail wire.internal("Invalid playback manifest.") } }
+    cache.lanes.push(AdaptiveLane { audio: r.select.audio, variants: move variants })
+    cache.lanes.len()-1
+}
+
+priv fn adaptive_piece(mut cache: AdaptiveCache, r: DecodeRequest, lane: u64, index: i64, height: i64)
+    -> (AdaptivePiece,bool) needs { net.Http, PlayerTransfer } fails { wire.Error } {
+    for entry in cache.pieces {
+        if entry.height == height && entry.index == index && entry.audio == r.select.audio { return (entry.piece.clone(),true) }
+    }
+    let part = read_piece(r,cache.lanes[lane].schedule,cache.lanes[lane].variants,index,height)?
+    // Keep untrimmed pieces so that track changes and paused frame steps can reuse the same bytes.
+    let size = part.bytes.len()
+    let limit = 25165824u64
+    if size <= limit {
+        while cache.pieces.len() >= 12 || cache.bytes+size > limit {
+            let removed = cache.pieces.remove(0) ?? { fail wire.internal("Invalid playback cache.") }
+            cache.bytes -= removed.piece.bytes.len()
+        }
+        cache.pieces.push(StoredPiece { audio: r.select.audio, index, height, piece: part.clone() })
+        cache.bytes += size
+    }
+    (move part,false)
+}

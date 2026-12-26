@@ -569,9 +569,12 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                     let _ = scene.step_with(a, mut win, text, app.draw)
                     "{\"ok\":true}"
                 }
-                "field" => {
+                "field" | "choice" => {
                     let cmds = ui.Cmds.new<app.Msg>()
-                    app.update(mut a, .FieldChanged { name: wire.text(line, "name"), value: wire.text(line, "value") }, mut cmds)
+                    let name = wire.text(line,"name")
+                    let value = wire.text(line,"value")
+                    if wire.text(line,"cmd") == "choice" { app.update(mut a,.SelectChoice { name, value },mut cmds) }
+                    else { app.update(mut a,.FieldChanged { name, value },mut cmds) }
                     pump_commands(mut rt, mut win, mut scene, mut a)
                     "{\"ok\":true}"
                 }
@@ -596,12 +599,18 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                     pump_commands(mut rt,mut win,mut scene,mut a)
                     "{\"ok\":true}"
                 }
+                "seek" => {
+                    app.apply_seek(mut a,client.real(line,"seconds"))
+                    pump_commands(mut rt,mut win,mut scene,mut a)
+                    "{\"ok\":true}"
+                }
                 "video_probe" => {
+                    let rate = if rt.player.queued.is_empty() { 0u64 } else { rt.player.queued[0].audio.rate }
                     let pixels = rt.player.frame.pixels
                     let rendered = pixels.len() >= 4 && !rt.player.seeking
                     let rgba = if rendered { "[${pixels[0]},${pixels[1]},${pixels[2]},${pixels[3]}]" } else { "[]" }
                     """
-                    {"ok":true,"rendered":$rendered,"rgba":$rgba,"audioFrames":${rt.player.decoded_audio},"error":${wire.quote(rt.player.last_error)},"state":${rt.player.poll_state()},"info":${rt.player.diagnostics_json()}}
+                    {"ok":true,"rendered":$rendered,"rgba":$rgba,"caption":${wire.quote(a.player.caption)},"rate":$rate,"audioFrames":${rt.player.decoded_audio},"error":${wire.quote(rt.player.last_error)},"state":${rt.player.poll_state()},"info":${rt.player.diagnostics_json()}}
                     """
                 }
                 "bounds" => "{\"ok\":true,\"state\":${rt.profile.window_json}}",

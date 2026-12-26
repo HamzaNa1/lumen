@@ -76,6 +76,7 @@ pub struct Movie {
     priv buffered: f64 = 0.0
     priv jumped: bool = false
     priv target: f64 = -1.0
+    priv preroll: f64 = 0.25
     priv more: bool = false
 }
 
@@ -83,6 +84,14 @@ pub fn Movie.new(size: u64) -> Movie { Movie { size } }
 
 pub fn Movie.window(size: u64, seconds: f64) -> Movie {
     Movie { size, target: std.num.max(0.0,seconds) }
+}
+
+pub fn Movie.with_captions(mut m: Movie) { m.preroll = 10.0 }
+
+pub fn Movie.extend(mut m: Movie, through: f64) -> bool {
+    if !m.more || m.buffered >= through { return false }
+    m.target = through
+    true
 }
 
 // Supply a range beginning at offset. Skip media payloads, including mdat before moov.

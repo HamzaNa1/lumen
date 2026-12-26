@@ -88,13 +88,19 @@ priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> n
     data
 }
 
-priv fn open_movie(mut input: MediaInput, seconds: f64) -> player.Movie needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
+priv fn open_movie(mut input: MediaInput, select: player.Selection) -> player.Movie needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
     let _ = load_page(mut input,0)?
-    let m = player.Movie.window(input.size,seconds)
+    let m = player.Movie.window(input.size,select.seconds)
+    if select.subtitle != 0 { m.with_captions() }
+    read_index(mut input,mut m)?
+    m
+}
+
+priv fn read_index(mut input: MediaInput, mut m: player.Movie) needs { PlayerTransfer, net.Http, std.sys.Fs } fails { wire.Error } {
     loop {
         let data = read_range(mut input,m.offset,m.needed)?
         let done = m.feed(data) catch { e => fail playback_error(e) }
-        if done { return m }
+        if done { return }
     }
 }
 

@@ -121,7 +121,7 @@ priv fn seek_cluster(m: Movie, data: [u8]) -> u64 fails { Error } {
     let best = m.mkv.first
     let pos = 0u64
     let time = -1.0
-    let wanted = std.num.min(m.target,m.duration)-0.25
+    let wanted = std.num.min(m.target,m.duration)-m.preroll
     let video = 0u64
     for t in m.tracks { if t.kind == .Video { video = t.id; break } }
     while pos < data.len() {

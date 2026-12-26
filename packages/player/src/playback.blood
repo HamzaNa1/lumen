@@ -157,16 +157,16 @@ pub struct Playback {
     audio_codec: str = ""
 }
 
-priv fn select_track(m: Movie, kind: Kind, number: u64) -> u64 {
+pub fn Movie.track_index(m: Movie, kind: Kind, number: u64) -> Option<u64> {
     let n = 0u64
     for i in 0u64..m.tracks.len() {
         let t = m.tracks[i]
         if t.kind == kind {
             n += 1
-            if n == number && !t.samples.is_empty() { return i }
+            if n == number && (kind == .Subtitle || !t.samples.is_empty()) { return .Some(i) }
         }
     }
-    NO_TRACK
+    .None
 }
 
 pub fn Playback.open(move movie: Movie, target: Selection) -> Playback fails { Error } {
@@ -188,7 +188,7 @@ pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
     p.duration = p.movie.duration
     if !target.seconds.is_finite() { fail .Malformed }
     let time = std.num.clamp(target.seconds,0.0,p.duration)
-    p.video = select_track(p.movie,.Video,1)
+    p.video = p.movie.track_index(.Video,1) ?? NO_TRACK
     if p.video != NO_TRACK {
         let track = p.movie.tracks[p.video]
         p.v = open_video(track)?
@@ -201,7 +201,7 @@ pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
         }
         p.next_v = track.keyframe(p.display)
     }
-    p.audio = select_track(p.movie,.Audio,target.audio)
+    p.audio = p.movie.track_index(.Audio,target.audio) ?? NO_TRACK
     if p.audio != NO_TRACK {
         let track = p.movie.tracks[p.audio]
         match try open_audio(track) {
@@ -229,7 +229,7 @@ pub fn Playback.seek(mut p: Playback, target: Selection) fails { Error } {
         }
     }
     if p.audio == NO_TRACK && p.video == NO_TRACK { fail .Unsupported }
-    p.subtitle = select_track(p.movie,.Subtitle,target.subtitle)
+    p.subtitle = p.movie.track_index(.Subtitle,target.subtitle) ?? NO_TRACK
     if p.subtitle != NO_TRACK {
         let track = p.movie.tracks[p.subtitle]
         if !text_codec(track.codec) {

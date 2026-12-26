@@ -38,7 +38,7 @@ priv fn play_source(
     mut request: DecodeRequest, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>
 ) -> Option<DecodeRequest> needs { net.Http, std.sys.Fs, PlayerTransfer } fails { wire.Error } {
     let source = MediaInput { url: request.url.clone(), pin: request.pin.clone(), path: request.path.clone(), transfer: request.transfer }
-    let movie = open_movie(mut source,request.select.seconds)?
+    let movie = open_movie(mut source,request.select)?
     let playback = player.Playback.open(move movie,request.select) catch { e => fail playback_error(e) }
     let generation = request.generation
     let announce = true
@@ -62,7 +62,7 @@ priv fn play_source(
             if playback.indexed(next.select.seconds) {
                 playback.seek(next.select) catch { e => fail playback_error(e) }
             } else {
-                let fresh = open_movie(mut source,next.select.seconds)?
+                let fresh = open_movie(mut source,next.select)?
                 playback = player.Playback.open(move fresh,next.select) catch { e => fail playback_error(e) }
             }
             generation = next.generation
@@ -99,19 +99,25 @@ priv fn play_source(
     }
 }
 
-priv fn decode_source(mut request: DecodeRequest, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>)
+priv fn decode_source(mut request: DecodeRequest, mut cache: AdaptiveCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>)
     -> Option<DecodeRequest> needs { net.Http, std.sys.Fs, std.sys.Clock, PlayerTransfer, std.tasks.Tasks } fails { wire.Error } {
     if request.quality == "original" { return play_source(mut request,commands,output)? }
-    adaptive_source(request,commands,output)?
+    adaptive_source(request,mut cache,commands,output)?
     .None
 }
 
 priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } {
     let pending: Option<DecodeRequest> = .None
+    let cache = AdaptiveCache {}
     loop {
         let request = std.mem.take(mut pending) ?? { commands.recv() ?? { break } }
+        if request.url != cache.input.url || request.pin != cache.input.pin {
+            cache = AdaptiveCache {}
+            cache.input.url = request.url.clone()
+            cache.input.pin = request.pin.clone()
+        }
         if request.url.is_empty() && request.path.is_empty() { continue }
-        match try decode_source(mut request,commands,output) {
+        match try decode_source(mut request,mut cache,commands,output) {
             .Ok(next) => pending = move next
             .Err(e) => {
                 let event = DecodeEvent.Failed { message: e.message.clone() }

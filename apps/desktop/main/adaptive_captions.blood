@@ -1,0 +1,20 @@
+namespace desktop
+
+// Adaptive segments contain only audio and video. Read timed text from the same grant and file revision.
+priv fn caption_piece(mut input: MediaInput, mut index: player.Movie, number: u64, mut part: AdaptivePiece)
+    needs { net.Http, PlayerTransfer, std.sys.Fs } fails { wire.Error } {
+    if index.size == 0 {
+        index = open_movie(mut input,player.Selection { seconds: part.start, subtitle: number })?
+    }
+    let end = part.movie.duration
+    while index.extend(end) { read_index(mut input,mut index)? }
+    let at = index.track_index(.Subtitle,number) ?? { fail wire.bad("Subtitle track unavailable.") }
+    let text = index.tracks[at].subtitle_window(part.start,end) catch { e => fail playback_error(e) }
+    for cue in mut text.samples {
+        let bytes = read_range(mut input,cue.offset,cue.size.to_u64())?
+        cue.offset = part.bytes.len()
+        part.bytes.append_move(move bytes)
+    }
+    part.movie.tracks.push(move text)
+    part.movie.size = part.bytes.len()
+}
