@@ -6,3 +6,37 @@ test "request target and query components decode exactly once" {
     assert r.param("after") == "%20"
     assert r.param("limit") == ""
 }
+
+test "the watch socket validates the HTTP upgrade before accepting coalesced or fragmented messages" {
+    let value = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    let header = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: $value"
+    let s = WebSocket { accept: socket_accept("dGhlIHNhbXBsZSBub25jZQ==") }
+    assert !socket_upgrade(header,"wrong")
+    assert !socket_upgrade("${header}\r\nSec-WebSocket-Accept: $value",value)
+    assert !socket_upgrade("HTTP/1.1 101\r\nSec-WebSocket-Accept: $value",value)
+    s.buffer.push_str(header)
+    assert socket_messages(mut s)? is .None
+    assert s.accept == value
+    s.buffer.push_bytes(b"\r\n\r\n\x01\x02hi\x89\x01x\x80\x02!\x21\x81\x04ne")
+    assert (socket_messages(mut s)? ?? "") == "hi!!"
+    assert s.accept.is_empty() && (s.pong is .Some(_))
+    assert socket_messages(mut s)? is .None
+    s.buffer.push_bytes(b"xt\x88\x02\x03\xe9")
+    assert (socket_messages(mut s)? ?? "") == "next"
+    assert (try socket_messages(mut s)) is .Err(_)
+    assert s.close_code == 1001
+}
+
+test "watch socket framing applies the client mask and rejects invalid server lengths and continuations" {
+    let packet = client_frame(1,b"Hello",b"\x37\xfa\x21\x3d")
+    assert packet.len() == 11 && std.bytes.find(packet,0,packet.len(),b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58") == 0
+    assert socket_frame(b"\x81\x7e\x01")? is .None
+    assert socket_frame(b"\x81\x03ok")? is .None
+    for invalid in [b"\x81\x80",b"\x09\x00",b"\x82\x00",b"\x88\x01"] {
+        assert (try socket_frame(invalid)) is .Err(_)
+    }
+    assert (try socket_frame(b"\x81\x7f\x00\x00\x00\x00\x00\x10\x00\x01")) is .Err(_)
+    let s = WebSocket.new()
+    s.buffer.push_bytes(b"\x80\x00")
+    assert (try socket_messages(mut s)) is .Err(_)
+}

@@ -110,7 +110,7 @@ priv shareable extern service WinWake {
     fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
 }
 
-priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, WinWake, std.sys.Fs, std.Unsafe } {
+priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, WinWake, std.sys.Random, std.sys.Clock, std.sys.Fs, std.Unsafe } {
     loop {
         let job = match try req_ch.recv() {
             .Ok(j) => j
@@ -465,7 +465,7 @@ priv fn pump_commands(
     mut win: ui.Window,
     mut scene: ui.Scene<app.Msg>,
     mut a: app.App,
-) needs { net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.Unsafe } {
+) needs { net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.Unsafe } {
     for _pass in 0..12 {
         let batch = a.take_commands()
         if batch.is_empty() { break }
@@ -588,7 +588,7 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
 }
 
 priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, faults: std.sync.Channel<u64>) -> u8 needs {
-    net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
+    net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
 } {
     let text = ui.OutlineText {}
     let _ = scene.step_with(a, mut win, text, app.draw)
@@ -717,7 +717,7 @@ priv fn draw_focus_ring(scene: ui.Scene<app.Msg>, mut fb: ui.engine.FrameBuffers
 
 priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sounds: std.sync.Channel<Sound>, faults: std.sync.Channel<u64>) -> u8 needs {
     net.Http, db.Native, WinWake, ui.WindowHost, ui.desktop.Host,
-    std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
+    std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
     let opts = parse_options(std.os.args())
     let _ = try net.init_client()

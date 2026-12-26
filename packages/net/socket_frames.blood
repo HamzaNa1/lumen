@@ -1,0 +1,128 @@
+namespace net
+
+priv const SOCKET_LIMIT: u64 = 1048576
+priv const UPGRADE_LIMIT: u64 = 16384
+
+priv fn socket_accept(key: str) -> str {
+    let source = "${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    std.enc.base64_str(std.crypto.sha1(source),.Standard)
+}
+
+priv fn socket_token(value: str, expected: str) -> bool {
+    for token in value.split(",") {
+        if std.text.ascii_lower_str(token.trim()) == expected { return true }
+    }
+    false
+}
+
+priv fn socket_upgrade(header: str, expected: str) -> bool {
+    let status = false
+    let upgrade = false
+    let connection = false
+    let accept = false
+    for line in header.split("\r\n") {
+        if !status {
+            if line != "HTTP/1.1 101" && !line.starts_with("HTTP/1.1 101 ") { return false }
+            status = true
+            continue
+        }
+        let pair = line.split_once(":") ?? { return false }
+        let value = pair.after.trim()
+        match std.text.ascii_lower_str(pair.before) {
+            "upgrade" => upgrade = socket_token(value,"websocket")
+            "connection" => connection = socket_token(value,"upgrade")
+            "sec-websocket-accept" => {
+                if accept || value != expected { return false }
+                accept = true
+            }
+            "sec-websocket-extensions" | "sec-websocket-protocol" => return false
+            _ => {}
+        }
+    }
+    status && upgrade && connection && accept
+}
+
+priv fn client_frame(op: u8, data: [u8], mask: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(128|op)
+    if data.len() < 126 { out.push_byte(128|data.len().to_u8()) }
+    else {
+        out.push_byte(254)
+        out.push_u16_be(data.len().to_u16())
+    }
+    out.push_bytes(mask)
+    for i in 0u64..data.len() { out.push_byte(data[i]^mask[i%4]) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv struct SocketFrame {
+    op: u8
+    final: bool
+    head: u64
+    size: u64
+}
+
+priv fn socket_frame(data: [u8]) -> Option<SocketFrame> fails { wire.Error } {
+    if data.len() < 2 { return .None }
+    let final = data[0]&128 != 0
+    let op = data[0]&15
+    if data[0]&112 != 0 || data[1]&128 != 0 || (op > 1 && op != 8 && op != 9 && op != 10) {
+        fail wire.bad("Invalid WebSocket frame")
+    }
+    let size = data[1].to_u64()
+    let head = 2u64
+    if op >= 8 && (!final || size > 125 || (op == 8 && size == 1)) { fail wire.bad("Invalid WebSocket control message") }
+    if size == 126 {
+        if data.len() < 4 { return .None }
+        head = 4
+        size = std.bytes.load_u16_be(data,2).to_u64()
+        if size < 126 { fail wire.bad("Invalid WebSocket length") }
+    } else if size == 127 {
+        if data.len() < 10 { return .None }
+        head = 10
+        size = std.bytes.load_u64_be(data,2)
+        if size < 65536 { fail wire.bad("Invalid WebSocket length") }
+    }
+    if size > SOCKET_LIMIT { fail wire.bad("WebSocket message too large") }
+    if data.len() < head+size { return .None }
+    .Some(SocketFrame { op, final, head, size })
+}
+
+priv fn socket_messages(mut s: WebSocket) -> Option<str> fails { wire.Error } {
+    let data = s.buffer.view_of()
+    if !s.accept.is_empty() {
+        let end = std.bytes.find(data,0,data.len(),b"\r\n\r\n")
+        if std.num.min(end,data.len()) > UPGRADE_LIMIT { fail wire.bad("WebSocket response too large") }
+        if end >= data.len() { return .None }
+        let header = std.text.from_utf8_slice(data[..end]) ?? { fail wire.bad("Invalid WebSocket response") }
+        if !socket_upgrade(header,s.accept) { fail wire.bad("WebSocket upgrade refused") }
+        s.accept = ""
+        s.cursor = end+4
+    }
+    while s.cursor < data.len() {
+        let info = socket_frame(data[s.cursor..])? ?? { break }
+        let at = s.cursor+info.head
+        let payload = data[at..at+info.size]
+        s.cursor = at+info.size
+        match info.op {
+            8 => {
+                if info.size >= 2 { s.close_code = std.bytes.load_u16_be(payload,0).to_i32() }
+                fail wire.internal("WebSocket closed")
+            }
+            9 => s.pong = .Some(payload.to_vec())
+            10 => {}
+            _ => {
+                if (info.op == 0) != s.fragmented { fail wire.bad("Invalid WebSocket continuation") }
+                if s.incoming.len()+info.size > SOCKET_LIMIT { fail wire.bad("WebSocket message too large") }
+                s.incoming.push_bytes(payload)
+                s.fragmented = !info.final
+                if info.final {
+                    let message = s.incoming.to_str() ?? { fail wire.bad("Invalid WebSocket text") }
+                    s.incoming.clear()
+                    return .Some(message)
+                }
+            }
+        }
+    }
+    .None
+}
