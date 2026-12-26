@@ -40,9 +40,9 @@ priv fn a1_cfl(mut f: A1Frame, p: u64, x: u64, y: u64, w: u64, h: u64, alpha: i6
     let prediction = [0i64;1024]
     let sum = 0i64
     for j in 0u64..h {
-        let row = std.num.min(luma.rows-sy,(y+j)*sy)
+        let row = std.num.min(f.luma_bottom-sy,(y+j)*sy)
         for i in 0u64..w {
-            let col = std.num.min(luma.stride-sx,(x+i)*sx)
+            let col = std.num.min(f.luma_right-sx,(x+i)*sx)
             let v = 0i64
             for yy in row..row+sy {
                 for xx in col..col+sx { v += f.pic.pixels[yy*luma.stride+xx].to_i64() }
@@ -84,8 +84,8 @@ priv fn a1_intra(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, 
         f.decoded[(y/4-1)*stride+(x+w)/4]&(1u8<<p.to_u8()) != 0
     let below = side && longer && y+h < (4*t.bottom)>>info.sy &&
         f.decoded[((y+h)/4)*stride+x/4-1]&(1u8<<p.to_u8()) != 0
-    let limit_x = std.num.min(info.stride-x,if right { 2*w } else { w })-1
-    let limit_y = std.num.min(info.rows-y,if below { 2*h } else { h })-1
+    let limit_x = std.num.min(a1_coded_extent(info.width,info.sx)-x,if right { 2*w } else { w })-1
+    let limit_y = std.num.min(a1_coded_extent(info.height,info.sy)-y,if below { 2*h } else { h })-1
     let top = A1Edge {}
     let left = A1Edge {}
     let first_x = if above { f.pic.pixels[at-info.stride].to_i64() } else { mid+1 }

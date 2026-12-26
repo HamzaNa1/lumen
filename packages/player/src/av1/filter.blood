@@ -88,7 +88,7 @@ priv fn a1_deblock(mut f: A1Frame, p: u64, horizontal: bool) {
             let previous = (if p == 0 { f.tx[at-step] } else { f.uv_tx[at-step] }).to_u64()
             let base = std.num.min(size,if horizontal { A1_TH[previous] } else { A1_TW[previous] })
             let width = if base == 4 { 0u64 } else if p != 0 { 2u64 } else if base == 8 { 3u64 } else { 6u64 }
-            let bound = if horizontal { info.rows } else { info.stride }
+            let bound = if horizontal { (4*h.rows)>>info.sy } else { (4*h.cols)>>info.sx }
             if width == 6 && (pos < 7 || pos+7 > bound) { width = 3 }
             let limit = if sharp > 0 { std.num.clamp(level>>shift,1,9-sharp) } else { level }
             let filter = EdgeFilter { scale, width, limit: limit*scale, boundary: (2*(level+2)+limit)*scale, threshold: (level>>4)*scale }

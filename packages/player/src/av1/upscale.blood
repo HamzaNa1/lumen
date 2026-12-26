@@ -3,6 +3,7 @@ namespace player
 priv fn a1_resample(src: [i16], mut out: [i16], input: VideoPlane, target: VideoPlane, max: i64) {
     let w = input.width.to_i64()
     let width = target.width.to_i64()
+    let last = a1_coded_extent(input.width,input.sx).to_i64()-1
     let step = ((w<<14)+width/2)/width
     let error = width*step-(w<<14)
     let start = (((-((width-w)<<13)+width/2)/width+128-error/2)&16383)-16384
@@ -15,7 +16,7 @@ priv fn a1_resample(src: [i16], mut out: [i16], input: VideoPlane, target: Video
             let phase = ((at>>8)&63).to_u64()*8
             let sum = 64i64
             for k in 0u64..8 {
-                let col = std.num.clamp(pos+k.to_i64(),0,input.stride.to_i64()-1)
+                let col = std.num.clamp(pos+k.to_i64(),0,last)
                 sum += A1_UPSCALE[phase+k]*src[row+col.to_u64()].to_i64()
             }
             out[dest+i] = std.num.clamp(sum>>7,0,max).to_i16()

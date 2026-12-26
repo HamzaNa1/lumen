@@ -86,8 +86,8 @@ priv fn a1_directional(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y:
         let smooth = a1_smooth_neighbor(f,t,a,p)
         let right = if angle < 90 { h } else { 0u64 }
         let bottom = if angle > 180 { w } else { 0u64 }
-        a1_edge_filter(mut top,above,std.num.min(info.stride-x,w)+right,w+right,w+h,smooth,angle-90,max)
-        a1_edge_filter(mut left,side,std.num.min(info.rows-y,h)+bottom,h+bottom,w+h,smooth,angle-180,max)
+        a1_edge_filter(mut top,above,std.num.min(a1_coded_extent(info.width,info.sx)-x,w)+right,w+right,w+h,smooth,angle-90,max)
+        a1_edge_filter(mut left,side,std.num.min(a1_coded_extent(info.height,info.sy)-y,h)+bottom,h+bottom,w+h,smooth,angle-180,max)
     }
     let dx = if angle < 90 { A1_DERIV[angle.to_u64()] } else if angle > 90 && angle < 180 { -A1_DERIV[(180-angle).to_u64()] } else { 0i64 }
     let dy = if angle > 180 { A1_DERIV[(270-angle).to_u64()] } else if angle > 90 && angle < 180 { -A1_DERIV[(angle-90).to_u64()] } else { 0i64 }

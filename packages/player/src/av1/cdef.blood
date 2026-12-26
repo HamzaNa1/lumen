@@ -87,7 +87,9 @@ priv fn a1_cdef_block(mut dst: [i16], src: [i16], plane: VideoPlane, x: u64, y: 
     let stride = plane.stride
     let nw = 8u64>>plane.sx
     let nh = 8u64>>plane.sy
-    let inside = x >= 2 && y >= 2 && x+nw+2 <= stride && y+nh+2 <= plane.rows
+    let right = a1_coded_extent(plane.width,plane.sx)
+    let bottom = a1_coded_extent(plane.height,plane.sy)
+    let inside = x >= 2 && y >= 2 && x+nw+2 <= right && y+nh+2 <= bottom
     let delta = [0i64;6]
     for i in 0u64..3 {
         let d = (dir+2*i+6)&7
@@ -117,7 +119,7 @@ priv fn a1_cdef_block(mut dst: [i16], src: [i16], plane: VideoPlane, x: u64, y: 
                     if !inside {
                         let cx = i.to_i64()+sign*A1_DX[d][k&1]
                         let cy = j.to_i64()+sign*A1_DY[d][k&1]
-                        if cx < 0 || cy < 0 || cx >= stride.to_i64() || cy >= plane.rows.to_i64() { continue }
+                        if cx < 0 || cy < 0 || cx >= right.to_i64() || cy >= bottom.to_i64() { continue }
                     }
                     let sample = src[(at.to_i64()+sign*delta[k]).to_u64()].to_i64()
                     lo = std.num.min(lo,sample)

@@ -47,3 +47,17 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
         }
     }
 }
+
+test "AV1 chroma prediction uses the complete luma transform at the bottom and right edges" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/edges.webm")?
+        let movie = index(data)?
+        let t = movie.tracks[0]
+        let d = a1_open(t.config)?
+        let s = t.samples[0]
+        let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+        let picture = d.pictures[slot]
+        let bytes = Vec.filled(120u64*120*3,0u8)
+        assert planar_crc(mut bytes,picture.planes,picture.pixels) == 0x07e1988a
+    }
+}

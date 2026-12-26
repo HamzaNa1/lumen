@@ -19,6 +19,8 @@ priv struct A1Picture {
 
 priv struct A1Frame {
     pic: A1Picture
+    luma_right: u64 = 0
+    luma_bottom: u64 = 0
     next: u64 = 0
     updated: Vec<u16> = []
     cells: Vec<A1Cell> = []
@@ -48,14 +50,21 @@ priv struct A1Tile {
     side: [A1Context;96] = [A1Context {};96]
 }
 
+@inline
+priv fn a1_coded_extent(size: u64, sub: u64) -> u64 {
+    let block = 8u64>>sub
+    ((size+block-1)/block)*block
+}
+
 priv fn a1_picture(h: A1Header, grain: A1Grain) -> A1Picture fails { Error } {
     let pic = A1Picture { h, grain }
     let count = 0u64
     for i in 0u64..3 {
         let sx = if i == 0 { 0u64 } else { h.s.sx }
         let sy = if i == 0 { 0u64 } else { h.s.sy }
-        let stride = (4*h.cols)>>sx
-        let rows = (4*h.rows)>>sy
+        // Chroma prediction uses the entire reconstructed luma transform, even outside the image.
+        let stride = ((4*h.cols+31)&~31u64)>>sx
+        let rows = ((4*h.rows+31)&~31u64)>>sy
         pic.planes[i] = VideoPlane { offset: count, stride, rows, width: (h.width+sx)>>sx,
             height: (h.height+sy)>>sy, sx, sy }
         count += stride*rows

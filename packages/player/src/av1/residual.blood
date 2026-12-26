@@ -21,12 +21,18 @@ priv fn a1_zero_context(uv: bool, top: u64, left: u64, whole: bool) -> u64 {
 priv fn a1_transform(mut f: A1Frame, mut t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, tx: u64) fails { Error } {
     let h = f.pic.h
     let info = f.pic.planes[p]
-    if x >= info.stride || y >= info.rows { return }
+    let right = (4*h.cols)>>info.sx
+    let bottom = (4*h.rows)>>info.sy
+    if x >= right || y >= bottom { return }
     if !a.cell.inter { a1_intra(mut f,t,a,p,x,y,tx)? }
     let width = A1_TW[tx]
     let height = A1_TH[tx]
-    let cols = std.num.min(info.stride-x,width)>>2
-    let rows = std.num.min(info.rows-y,height)>>2
+    if p == 0 {
+        f.luma_right = std.num.min(info.stride,x+width)
+        f.luma_bottom = std.num.min(info.rows,y+height)
+    }
+    let cols = std.num.min(right-x,width)>>2
+    let rows = std.num.min(bottom-y,height)>>2
     let at = p*h.cols+x/4
     let side = p*32+((y/4)&31)
     let value = A1Context {}
