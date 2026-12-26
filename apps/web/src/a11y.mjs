@@ -693,6 +693,11 @@ function libraryLinks(libraries, dispatch) {
   return (libraries || []).map(l => link(l.name, `/library/${l.id}`, dispatch))
 }
 
+function homeLibraryCount(s) {
+  if (s.home?.libraries) return s.home.libraries.length
+  if (!s.homeBusy && !s.homeError && !s.librariesError) return s.libraries?.length
+}
+
 function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
   const isMobile = vpWidth < 768
   const showNav = !isMobile || !!s.navOpen
@@ -746,7 +751,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
   const page = el('main', { className: 'page' })
   if (s.path === '/') {
     page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Home' })]))
-    const hasHomeData = !!(s.home && ((s.home.continueWatching || []).length || (s.home.nextUp || []).length || (s.home.latest || []).length))
+    const hasHomeData = Array.isArray(s.home?.libraries)
     if (s.homeError && !hasHomeData) {
       page.appendChild(el('div', { role: 'alert', text: 'Couldn’t load Home' }))
       page.appendChild(btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }), { disabled: !!s.homeBusy }))
@@ -756,7 +761,8 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
         btn('Try again', () => dispatch({ kind: 'action', name: 'retry-home' }), { disabled: !!s.homeBusy }),
       ]))
     }
-    if ((s.libraries || []).length === 0 && !s.librariesError) {
+    const libraryCount = homeLibraryCount(s)
+    if (libraryCount === 0) {
       page.appendChild(el('h2', { text: 'No libraries yet' }))
     }
     const shelf = (key, title) => {
@@ -778,7 +784,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     for (const it of (s.home?.nextUp || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
     if (s.home?.continueListening?.length) shelf('listen', 'Continue listening')
     for (const it of (s.home?.continueListening || [])) page.appendChild(renderMediaCard(it, dispatch, { focusAfter }))
-    if (s.libraries?.length) shelf('my_media', 'My Media')
+    if (libraryCount) shelf('my_media', 'My Media')
     for (const grp of (s.home?.latest || [])) {
       if (!grp.items?.length) continue
       shelf('latest_' + grp.libraryId, 'Latest ' + grp.libraryName)
@@ -1634,7 +1640,11 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       const stripped = { ...state, watch: null }
       keyPayload = stripped
     }
+    // Home has its own library list. Late sidebar replies must not detach a pressed control.
+    const home = state.phase === 'ready' && state.path === '/' && !state.player?.id && !state.dialog
+    if (home) keyPayload = { ...keyPayload, libraries: homeLibraryCount(state), librariesError: '' }
     const key = `${vpWidth}|${JSON.stringify(keyPayload)}`
+    const libraries = home || key !== lastKey ? JSON.stringify(state.libraries) : lastLibraries
     const blocked = !!(state.dialog || state.menu || state.choiceOpen || state.navOpen)
     const places = new Map()
     for (const control of controls) {
@@ -1648,15 +1658,17 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       if (key.startsWith('pl-')) places.set(key, [x, y - layout[0], w, h])
     }
     const geometry = JSON.stringify([layout, [...places]])
-    if (key === lastKey && geometry === lastGeometry) return
+    const unchanged = key === lastKey && libraries === lastLibraries
+    if (unchanged && geometry === lastGeometry) return
     lastGeometry = geometry
     updateFocus()
-    if (key === lastKey) {
+    if (unchanged) {
       if (mode === 'workspace') positionMedia(semanticBase, layout, blocked)
       positionControls(semanticBase, places)
       positionControls(semanticOver, places)
       return
     }
+    const sidebarOnly = key === lastKey
     lastKey = key
 
     const pathChanged = state.path !== lastPath
@@ -1723,9 +1735,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     } else {
       // Reusing the grid is safe only while the surrounding controls stay the same.
       const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, state.capabilities, state.admin])
-      if (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth)) {
-        // Keep the poster under a held pointer while late navigation data arrives.
-        if (JSON.stringify(state.libraries) !== lastLibraries) {
+      if (sidebarOnly || (gridKey === lastGridKey && tryPatchListingInPlace(state, vpWidth))) {
+        if (libraries !== lastLibraries) {
           semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(state.libraries, dispatch))
         }
       } else {
@@ -1751,7 +1762,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       }
     }
 
-    lastLibraries = JSON.stringify(state.libraries)
+    lastLibraries = libraries
     if (mode === 'workspace') positionMedia(semanticBase, layout, blocked, true)
     semanticOver.replaceChildren()
     const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)

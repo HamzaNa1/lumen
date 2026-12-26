@@ -64,11 +64,16 @@ priv fn refresh_home(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails {
     let other = pw.button("Play Other")
     let unavailable = pw.Rule {exact:HOME_URL,action:"abort"}
     d.clock(p)?
-    d.routes(p,[unavailable.clone()])?
+    d.routes(p,[pw.Rule {exact:HOME_URL,action:"abort",count:1},pw.Rule {exact:"/api/v1/libraries",key:"libraries",count:1}])?
     sign_in(mut d,p,ADMIN,false)?
+    let libraries = d.hold_request(p,"libraries")?
     d.visible(p,pw.text("Couldn’t load Home"))?
-    d.routes(p,[])?
-    d.click(p,retry)?
+    // The sidebar can finish loading while the viewer is pressing Try again.
+    d.hover(p,retry)?
+    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.release(libraries)?
+    d.visible(p,primary("movies"))?
+    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
     d.visible(p,watching)?
     d.visible(p,pw.text("Under 1m left"))?
     d.click(p,OPEN_SEARCH)?
