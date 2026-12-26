@@ -19,6 +19,7 @@ priv struct V2Sequence {
     chroma: u64 = 1
     matrix: i64 = 2
     transfer: i64 = 2
+    primaries: i64 = 2
     intra: [u8;64] = V2_DEFAULT
     inter: [u8;64] = [16;64]
     chroma_intra: [u8;64] = V2_DEFAULT
@@ -54,6 +55,7 @@ priv struct V2Grid {
 }
 
 priv struct Mpeg2 {
+    priv colors: ColorOutput = ColorOutput {}
     seq: V2Sequence = V2Sequence {}
     past: Vec<u8> = []
     future: Vec<u8> = []
@@ -136,7 +138,7 @@ priv fn v2_extension(mut s: V2Sequence, mut h: V2Header, mut b: Bits) fails { Er
         2 => {
             b.pos += 3
             if flag(mut b)? {
-                b.pos += 8
+                s.primaries = bits(mut b,8)?
                 s.transfer = bits(mut b,8)?
                 s.matrix = bits(mut b,8)?
             }

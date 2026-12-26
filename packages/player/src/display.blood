@@ -68,6 +68,7 @@ priv fn visual_extensions(mut t: Track, data: [u8]) {
         if box.kind == tag("pasp") && body.len() >= 8 {
             t.layout.aspect = pixel_ratio(std.bytes.load_u32_be(body,0).to_f64(),std.bytes.load_u32_be(body,4).to_f64())
         } else if box.kind == tag("clap") { clean_aperture(mut t,body) }
+        else if box.kind == tag("colr") { t.signal = color_tags(body) }
         at += box.size
     }
 }
@@ -104,6 +105,7 @@ priv fn matroska_display(mut t: Track, video: [u8]) fails { Error } {
             layout.flip_x = layout.flip_y != mirror
         }
     }
+    t.signal = matroska_colors(video)?
     t.layout = layout
 }
 

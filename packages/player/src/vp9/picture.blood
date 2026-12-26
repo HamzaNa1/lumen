@@ -23,6 +23,7 @@ priv struct N9Picture {
 }
 
 priv struct Vp9 {
+    priv colors: ColorOutput = ColorOutput {}
     models: [[u8;2051];4] = [N9_DEFAULT;4]
     pictures: Vec<N9Picture> = []
     slots: [u64;8] = [9;8]

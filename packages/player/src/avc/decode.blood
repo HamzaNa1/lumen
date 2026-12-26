@@ -11,6 +11,7 @@ priv struct Picture {
 }
 
 pub struct Avc {
+    priv colors: ColorOutput = ColorOutput {}
     priv config: AvcConfig
     priv refs: Vec<Picture> = []
     priv last_poc: i64 = 0

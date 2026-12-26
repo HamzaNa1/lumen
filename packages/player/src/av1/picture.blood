@@ -1,6 +1,7 @@
 namespace player
 
 priv struct Av1 {
+    priv colors: ColorOutput = ColorOutput {}
     s: A1Sequence = A1Sequence {}
     slots: [u64;8] = [9;8]
     pictures: Vec<A1Picture> = []

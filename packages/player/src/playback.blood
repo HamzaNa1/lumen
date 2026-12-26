@@ -30,7 +30,7 @@ priv struct QueuedFrame {
 
 priv enum VideoDecoder {
     Off
-    MotionJpeg
+    MotionJpeg { colors: ColorOutput }
     Screen { previous: Frame }
     Uncompressed { format: Raster }
     H264 { decoder: Avc }
@@ -59,15 +59,39 @@ priv enum AudioDecoder {
 priv fn open_video(t: Track) -> VideoDecoder fails { Error } {
     match t.codec {
         "fsv1" => .Screen { previous: Frame {} }
-        "jpeg" | "mjpa" | "MJPG" => .MotionJpeg
-        "avc1" | "avc3" => .H264 { decoder: Avc.new(t.config)? }
-        "hvc1" | "hev1" => .H265 { decoder: Hevc.new(t.config)? }
-        "vp08" => .Vp8Video { decoder: Vp8 {} }
-        "vp09" => .Vp9Video { decoder: Vp9 {} }
-        "av01" => .Av1Video { decoder: a1_open(t.config)? }
-        "mp4v" => .Visual { decoder: Mpeg4.new(t.config)? }
-        "s263" | "flv1" => .Visual { decoder: short_decoder(t.codec == "flv1") }
-        "mp1v" | "mp2v" | "m1v " | "m2v " => .MpegVideo { decoder: v2_open(t.config)? }
+        "jpeg" | "mjpa" | "MJPG" => .MotionJpeg { colors: ColorOutput { container: t.signal } }
+        "avc1" | "avc3" => {
+            let decoder = Avc.new(t.config)?
+            decoder.colors.container = t.signal
+            .H264 { decoder: move decoder }
+        }
+        "hvc1" | "hev1" => {
+            let decoder = Hevc.new(t.config)?
+            decoder.colors.container = t.signal
+            .H265 { decoder: move decoder }
+        }
+        "vp08" => .Vp8Video { decoder: Vp8 { colors: ColorOutput { container: t.signal } } }
+        "vp09" => .Vp9Video { decoder: Vp9 { colors: ColorOutput { container: t.signal } } }
+        "av01" => {
+            let decoder = a1_open(t.config)?
+            decoder.colors.container = t.signal
+            .Av1Video { decoder: move decoder }
+        }
+        "mp4v" => {
+            let decoder = Mpeg4.new(t.config)?
+            decoder.colors.container = t.signal
+            .Visual { decoder: move decoder }
+        }
+        "s263" | "flv1" => {
+            let decoder = short_decoder(t.codec == "flv1")
+            decoder.colors.container = t.signal
+            .Visual { decoder: move decoder }
+        }
+        "mp1v" | "mp2v" | "m1v " | "m2v " => {
+            let decoder = v2_open(t.config)?
+            decoder.colors.container = t.signal
+            .MpegVideo { decoder: move decoder }
+        }
         _ => .Uncompressed { format: raster(t)? }
     }
 }
@@ -104,13 +128,15 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame fa
             v = .Screen { previous: move previous }
             result
         }
-        .MotionJpeg => {
-            v = .MotionJpeg
-            if display { jpeg_frame(jpeg_picture(data)?) } else { Frame {} }
+        .MotionJpeg { colors } => {
+            let frame = if display { jpeg_frame(mut colors,jpeg_picture(data)?) } else { Frame {} }
+            v = .MotionJpeg { colors: move colors }
+            frame
         }
         .Uncompressed { format } => {
-            v = .Uncompressed { format }
-            if display { raster_frame(format,data)? } else { Frame {} }
+            let frame = if display { raster_frame(mut format,data)? } else { Frame {} }
+            v = .Uncompressed { format: move format }
+            frame
         }
         .H264 { decoder } => {
             let frame = decoder.decode(data,display)?

@@ -1,6 +1,7 @@
 namespace player
 
 pub struct Vp8 {
+    priv colors: ColorOutput = ColorOutput {}
     width: u64 = 0
     height: u64 = 0
     priv config: VpConfig = VpConfig {}
@@ -84,5 +85,6 @@ pub fn Vp8.decode(mut d: Vp8, data: [u8], display: bool) -> Frame fails { Error 
     if !vp_picture(mut d,data)? || !display { return Frame {} }
     let stride = ((d.width+15)/16)*16
     let rows = ((d.height+15)/16)*16
-    yuv420(d.pictures[d.slot[0]],stride,rows,0,0,d.width,d.height,color_matrix(6,false,false))
+    let signal = video_signal(d.colors.container,2,2,6,false)
+    output420(mut d.colors,signal,d.pictures[d.slot[0]],[],8,stride,rows,0,0,d.width,d.height)
 }

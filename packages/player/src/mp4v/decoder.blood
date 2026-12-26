@@ -1,6 +1,7 @@
 namespace player
 
 pub struct Mpeg4 {
+    priv colors: ColorOutput = ColorOutput {}
     priv layer: M4Layer
     priv prior: M4Picture = M4Picture {}
     priv latest: M4Picture = M4Picture {}
@@ -168,7 +169,9 @@ pub fn Mpeg4.decode(mut d: Mpeg4, packet: [u8], display: bool) -> Frame fails { 
     if !display { return Frame {} }
     let data = if current.yuv.is_empty() { d.latest.yuv.view_of() } else { current.yuv.view_of() }
     let l = d.layer
-    let img = yuv420(data,l.mbw*16,l.mbh*16,0,0,l.width,l.height,color_matrix(6,false,false))
+    let signal = video_signal(d.colors.container,2,2,6,false)
+    if !(l.format is .Mpeg4) { chroma_site(mut signal,1) }
+    let img = output420(mut d.colors,signal,data,[],8,l.mbw*16,l.mbh*16,0,0,l.width,l.height)
     img.pixel_aspect = l.aspect
     img
 }

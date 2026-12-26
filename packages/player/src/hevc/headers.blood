@@ -38,6 +38,8 @@ priv struct HSequence {
     full: bool = false
     matrix: i64 = 2
     transfer: i64 = 2
+    primaries: i64 = 2
+    location: i64 = 0
     lists: Vec<Vec<HRef>> = []
     long_term: bool = false
     long: Vec<HRef> = []
@@ -211,10 +213,14 @@ priv fn h_sequence(data: [u8]) -> HSequence fails { Error } {
             b.pos += 3
             s.full = flag(mut b)?
             if flag(mut b)? {
-                b.pos += 8
+                s.primaries = bits(mut b,8)?
                 s.transfer = bits(mut b,8)?
                 s.matrix = bits(mut b,8)?
             }
+        }
+        if flag(mut b)? {
+            s.location = ue(mut b)?
+            let _ = ue(mut b)?
         }
     }
     s

@@ -27,6 +27,7 @@ pub struct Track {
     rate: u64 = 0
     channels: u64 = 0
     depth: u64 = 0
+    priv signal: VideoSignal = VideoSignal {}
     priv layout: DisplayLayout = DisplayLayout {}
     priv frame_duration: f64 = 0.0
     priv vorbis: VorbisClock = VorbisClock {}

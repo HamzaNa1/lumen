@@ -1,0 +1,137 @@
+namespace player
+
+@derive(Copy, Eq)
+priv struct VideoSignal {
+    primaries: i64 = 2
+    transfer: i64 = 2
+    matrix: i64 = 2
+    range: i64 = 0
+    horizontal: i64 = 0
+    vertical: i64 = 0
+}
+
+priv struct ColorOutput {
+    container: VideoSignal = VideoSignal {}
+    signal: VideoSignal = VideoSignal {}
+    channel: Vec<[i32;4]> = []
+    encode: Vec<u8> = []
+}
+
+priv fn video_signal(container: VideoSignal, primaries: i64, transfer: i64, matrix: i64, full: bool) -> VideoSignal {
+    let source = container
+    if source.primaries == 2 { source.primaries = primaries }
+    if source.matrix == 2 { source.matrix = matrix }
+    if source.transfer == 2 { source.transfer = transfer }
+    if source.range == 0 { source.range = if full { 2 } else { 1 } }
+    if source.primaries == 2 { source.primaries = if source.matrix == 9 { 9 } else { 1 } }
+    if source.transfer == 2 && source.range == 2 { source.transfer = 13 }
+    source
+}
+
+priv fn color_tags(data: [u8]) -> VideoSignal {
+    if data.len() < 10 { return VideoSignal {} }
+    let kind = std.bytes.load_u32_be(data,0)
+    if kind != tag("nclc") && kind != tag("nclx") { return VideoSignal {} }
+    VideoSignal {
+        primaries: std.bytes.load_u16_be(data,4).to_i64(),
+        transfer: std.bytes.load_u16_be(data,6).to_i64(),
+        matrix: std.bytes.load_u16_be(data,8).to_i64(),
+        range: if kind != tag("nclx") || data.len() < 11 { 0 } else if data[10]&128 != 0 { 2 } else { 1 }
+    }
+}
+
+priv fn ebml_color(data: [u8], id: u64, fallback: i64) -> i64 fails { Error } {
+    let bytes = field_bytes(data,id)?
+    if bytes.is_empty() || bytes.len() > 2 { return fallback }
+    ebml_uint(bytes)?.to_i64()
+}
+
+priv fn matroska_colors(video: [u8]) -> VideoSignal fails { Error } {
+    let info = field_bytes(video,0x55b0)?
+    VideoSignal {
+        primaries: ebml_color(info,0x55bb,2)?,
+        transfer: ebml_color(info,0x55ba,2)?,
+        matrix: ebml_color(info,0x55b1,2)?,
+        range: ebml_color(info,0x55b9,0)?,
+        horizontal: ebml_color(info,0x55b7,0)?,
+        vertical: ebml_color(info,0x55b8,0)?
+    }
+}
+
+// Linear-light RGB to D65 BT.709, derived from the chromaticities in H.273 Table 2.
+priv fn gamut_matrix(id: i64) -> [f64;9] {
+    match id {
+        5 => [1.04404321,-0.04404321,0.0,0.0,1.0,0.0,0.0,0.01179338,0.98820662]
+        6 | 7 => [0.93954206,0.05018136,0.01027658,0.01777222,0.96579286,0.01643491,-0.00162160,-0.00436975,1.00599135]
+        9 => [1.660491,-0.58764114,-0.07284986,-0.12455047,1.13289990,-0.00834942,-0.01815076,-0.10057890,1.11872966]
+        12 => [1.22494018,-0.22494018,0.0,-0.04205695,1.04205695,0.0,-0.01963755,-0.07863605,1.09827360]
+        22 => [1.02525246,-0.02654753,0.00129508,0.01939351,0.94802801,0.03257848,-0.00176953,-0.00144232,1.00321185]
+        _ => [1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]
+    }
+}
+
+// Map to the SDR surface at 100 cd/m². The software renderer applies HLG's 1.2 display gamma per component.
+priv fn source_light(x: f64, transfer: i64) -> f64 {
+    match transfer {
+        4 => x.pow(2.2)
+        5 => x.pow(2.8)
+        8 => x
+        13 => if x <= 0.04045 { x/12.92 } else { ((x+0.055)/1.055).pow(2.4) }
+        16 => {
+            let p = x.pow(32.0/2523.0)
+            let v = std.num.max(0.0,p-0.8359375)/(18.8515625-18.6875*p)
+            100.0*v.pow(16384.0/2610.0)
+        }
+        18 => {
+            let scene = if x <= 0.5 { x*x/3.0 } else { (((x-0.55991073)/0.17883277).exp()+0.28466892)/12.0 }
+            10.0*scene.pow(1.2)
+        }
+        _ => x.pow(2.4)
+    }
+}
+
+priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal) {
+    if s == out.signal { return }
+    out.signal = s
+    out.channel.clear()
+    if s.primaries == 1 && s.transfer != 4 && s.transfer != 5 && s.transfer != 8 &&
+        s.transfer != 13 && s.transfer != 16 && s.transfer != 18 { return }
+    let matrix = gamut_matrix(s.primaries)
+    for i in 0u64..1021 {
+        let v = source_light(i.to_f64()/1020.0,s.transfer)
+        for j in 0u64..3 {
+            let channel = [0i32;4]
+            for k in 0u64..3 { channel[k] = (matrix[k*3+j]*v*4194304.0).round().to_i32() }
+            out.channel.push(channel)
+        }
+    }
+    // More points near black, where a single code value spans much less linear light.
+    if out.encode.is_empty() {
+        for i in 0u64..12289 {
+            let value = if i < 4096 { i } else { (i-4096)*512 }
+            out.encode.push((255.0*(value.to_f64()/4194304.0).pow(1.0/2.4)).round().to_u8())
+        }
+    }
+}
+
+@inline(always)
+priv fn gamut_pixel(out: ColorOutput, r: u64, g: u64, b: u64) -> u64 {
+    let light = std.simd.i32x4.from_array(out.channel[r*3])+std.simd.i32x4.from_array(out.channel[g*3+1])+
+        std.simd.i32x4.from_array(out.channel[b*3+2])
+    let bounded = std.simd.i32x4.clamp(light,0,4194304)
+    let split = std.simd.i32x4.splat(4096)
+    let coarse = split+((bounded+std.simd.i32x4.splat(256))>>std.simd.i32x4.splat(9))
+    let i = std.simd.i32x4.to_array(std.simd.i32x4.select(bounded < split,bounded,coarse))
+    out.encode[i[0].to_u64()].to_u64()|(out.encode[i[1].to_u64()].to_u64()<<8)|
+        (out.encode[i[2].to_u64()].to_u64()<<16)|0xff000000
+}
+
+@inline(always)
+priv fn ten_bit(value: i64, depth: i64) -> u64 {
+    std.num.clamp((value+(1i64<<(depth-3)))>>(depth-2),0,1020).to_u64()
+}
+
+@inline(always)
+priv fn managed_yuv(colors: ColorOutput, y: i64, r: i64, g: i64, b: i64, depth: i64) -> u64 {
+    gamut_pixel(colors,ten_bit(y+r,depth),ten_bit(y+g,depth),ten_bit(y+b,depth))
+}

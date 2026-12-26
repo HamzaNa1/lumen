@@ -64,6 +64,7 @@ priv struct HFrame {
 }
 
 pub struct Hevc {
+    priv colors: ColorOutput = ColorOutput {}
     priv config: HConfig
     priv dpb: Vec<HPicture> = []
     priv prev: i64 = 0

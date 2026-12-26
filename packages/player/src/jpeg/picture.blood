@@ -129,21 +129,24 @@ priv fn jpeg_reconstruct(mut p: JpegImage) {
     }
 }
 
-priv fn jpeg_frame(p: JpegImage) -> Frame {
+priv fn jpeg_frame(mut colors: ColorOutput, p: JpegImage) -> Frame {
+    let signal = video_signal(colors.container,1,13,if p.rgb { 0 } else { 6 },true)
     if p.count == 1 {
+        prepare_colors(mut colors,signal)
         let plane = p.planes[0]
         let out = Vec.filled(plane.width*plane.height*4,255u8)
         for j in 0u64..plane.height {
             for i in 0u64..plane.width {
                 let dst = (j*plane.width+i)*4
-                let v = p.pixels[j*plane.stride+i].to_u8()
-                out[dst] = v
-                out[dst+1] = v
-                out[dst+2] = v
+                let v = p.pixels[j*plane.stride+i].to_u64()
+                let light = if colors.channel.is_empty() { v*0x010101|0xff000000 } else { gamut_pixel(colors,v*4,v*4,v*4) }
+                std.bytes.store_u32_le(mut out.items,dst,light.to_u32())
             }
         }
-        return Frame { width: plane.width, height: plane.height, pixels: move out, chroma: 400, full_range: true }
+        return Frame { width: plane.width, height: plane.height, pixels: move out, chroma: 400, full_range: true,
+            primaries: signal.primaries, transfer: signal.transfer }
     }
-    if p.rgb { return planar_frame(p.pixels,[p.planes[1],p.planes[2],p.planes[0]],8,0,true,1.0) }
-    planar_frame(p.pixels,p.planes,8,6,true,1.0)
+    chroma_site(mut signal,1)
+    if p.rgb { return planar_frame(mut colors,signal,p.pixels,[p.planes[1],p.planes[2],p.planes[0]],8,1.0) }
+    planar_frame(mut colors,signal,p.pixels,p.planes,8,1.0)
 }

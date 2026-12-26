@@ -46,10 +46,10 @@ priv fn pgs_colors(mut g: Graphics, data: [u8]) fails { Error } {
     let matrix = color_matrix(2,false,g.height >= 720)
     let off = 2u64
     while off < data.len() {
-        let y = (data[off+1].to_i64()-matrix.bias)*matrix.y+128
+        let y = (data[off+1].to_i64()-matrix.bias)*matrix.y+2048
         let v = data[off+2].to_i64()-128
         let u = data[off+3].to_i64()-128
-        let color = rgb(y,v*matrix.rv,-u*matrix.gu-v*matrix.gv,u*matrix.bu,8)
+        let color = rgb(y,v*matrix.rv,-u*matrix.gu-v*matrix.gv,u*matrix.bu,12)
         g.colors[i].colors[data[off]] = (color.to_u32()&0xffffff)|(data[off+4].to_u32()<<24)
         off += 5
     }

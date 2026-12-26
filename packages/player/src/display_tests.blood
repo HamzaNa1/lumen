@@ -63,3 +63,55 @@ test "Matroska applies pixel cropping before display dimensions and counterclock
     assert (try matroska_display(mut t,v)) is .Err(.Malformed)
     assert (try display_frame(mut f,t.layout)) is .Err(.Video)
 }
+
+test "The SDR surface respects HDR transfer metadata and display primaries" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/hdr.mp4")?
+        let transfer = std.bytes.find(data,0,data.len(),"nclx")+6
+        assert std.bytes.load_u16_be(data,transfer) == 16
+        // SDR reference values at the same rows of a 10-bit gray ramp, in both transfer functions.
+        let rows = [0u64,5,15,30,50,60,80,90,120,179]
+        let pq: [[i64;3];10] = [
+            [1,0,2],[8,6,8],[21,18,20],[44,41,44],[88,85,87],[121,115,119],
+            [200,192,199],[252,244,250],[255,255,255],[255,255,255]
+        ]
+        let hlg: [[i64;3];10] = [
+            [1,0,2],[13,10,13],[34,31,34],[66,62,65],[108,105,107],[131,127,130],
+            [173,170,173],[195,191,193],[255,255,255],[255,255,255]
+        ]
+        for tag in [16u16,18u16] {
+            std.bytes.store_u16_be(mut data.items,transfer,tag)
+            let p = Playback.open(index(data)?,Selection {})?
+            let c = present(mut p,data)?
+            assert c.frame.depth == 10 && c.frame.primaries == 9 && c.frame.transfer == tag.to_i64()
+            for i in 0u64..rows.len() {
+                let v = if tag == 16 { pq[i] } else { hlg[i] }
+                for k in 0u64..3 {
+                    assert (c.frame.pixels[4*c.frame.width*rows[i]+k].to_i64()-v[k]).abs() <= 2
+                }
+            }
+        }
+        let colors = ColorOutput {}
+        let red = [325i16,325,325,325,361,963]
+        let f = output420(mut colors,video_signal(VideoSignal {},6,6,6,false),[],red,10,2,2,0,0,2,2)
+        assert (f.pixels[0].to_i64()-250).abs() <= 2
+        assert f.pixels[1] >= 47 && f.pixels[1] <= 49 && f.pixels[2] == 0
+    }
+}
+
+test "Chroma reconstruction follows the sample location across short rows and odd frame edges" {
+    let source = [126u8,126,126,126,126,126,126,126,126,126,126,126,128,184,128,128,128,128]
+    let colors = ColorOutput {}
+    let left = [128i64,188,246,187,128,128]
+    let center = [128i64,158,216,217,157,128]
+    for location in [1i64,2i64] {
+        let signal = video_signal(VideoSignal { horizontal: location },1,1,1,false)
+        for width in [6u64,5,1] {
+            let frame = output420(mut colors,signal,source,[],8,6,2,0,0,width,if width == 6 { 2 } else { 1 })
+            for x in 0u64..width {
+                let v = if location == 1 { left[x] } else { center[x] }
+                assert (frame.pixels[4*x+2].to_i64()-v).abs() <= 1
+            }
+        }
+    }
+}

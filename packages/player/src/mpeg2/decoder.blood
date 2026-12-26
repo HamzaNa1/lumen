@@ -137,9 +137,9 @@ priv fn v2_decode(mut d: Mpeg2, data: [u8], display: bool) -> Frame fails { Erro
     if display {
         let s = d.seq
         let g = v2_grid(s)?
-        if s.chroma == 1 && (s.width|s.height)&1 == 0 {
-            let m = color_matrix(s.matrix,false,s.height > 576 || s.width > 1024)
-            frame = yuv420(pic.pixels,g.mbw*16,g.mbh*16,0,0,s.width,s.height,m)
+        let signal = video_signal(d.colors.container,s.primaries,s.transfer,s.matrix,false)
+        if s.chroma == 1 {
+            frame = output420(mut d.colors,signal,pic.pixels,[],8,g.mbw*16,g.mbh*16,0,0,s.width,s.height)
             frame.pixel_aspect = v2_aspect(s)
         } else {
             let planes = [VideoPlane {};3]
@@ -147,11 +147,8 @@ priv fn v2_decode(mut d: Mpeg2, data: [u8], display: bool) -> Frame fails { Erro
                 let (offset,stride,rows,_,_) = v2_plane(g,i)
                 planes[i] = VideoPlane { offset, stride, rows, width: s.width, height: s.height, sx: g.sx, sy: g.sy }
             }
-            let samples = Vec.filled(pic.pixels.len(),0i16)
-            for i in 0u64..samples.len() { samples[i] = pic.pixels[i].to_i16() }
-            frame = planar_frame(samples,planes,8,s.matrix,false,v2_aspect(s))
+            frame = scalar_frame(mut d.colors,signal,pic.pixels,[],planes,8,v2_aspect(s),false)
         }
-        frame.transfer = s.transfer
     }
     v2_store(mut d,move pic)
     frame

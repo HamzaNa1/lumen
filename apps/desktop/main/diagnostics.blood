@@ -32,7 +32,14 @@ priv fn pixel_format(f: player.Frame) -> str {
 
 priv fn video_colour(f: player.Frame) -> str {
     if f.width == 0 { return "" }
-    let matrix = match f.matrix { 0 => "RGB", 1 => "BT.709", 9 => "BT.2020", _ => "BT.601" }
+    let matrix = match f.matrix {
+        0 => "RGB"
+        1 => "BT.709"
+        4 => "FCC"
+        7 => "SMPTE 240M"
+        9 => "BT.2020"
+        _ => "BT.601"
+    }
     let range = if f.full_range { "Full" } else { "Limited" }
     "$matrix · $range"
 }
