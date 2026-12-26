@@ -26,6 +26,8 @@ pub struct NativePlayer {
     buffered_end: f64 = 0.0
     paused: bool = false
     buffering: bool = false
+    priv lead: f64 = SOUND_AHEAD
+    priv first_ns: u64 = 0
     ended: bool = false
     converted: bool = false
     volume: f64 = 100.0

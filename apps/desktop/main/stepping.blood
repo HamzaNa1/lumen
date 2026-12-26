@@ -5,6 +5,8 @@ priv fn clear_queue(mut pl: NativePlayer) {
     pl.head = 0
     pl.shown = .None
     pl.forward = 0
+    pl.lead = SOUND_AHEAD
+    pl.first_ns = 0
 }
 
 priv fn show_picture(mut pl: NativePlayer) {
@@ -39,7 +41,7 @@ priv fn advance_steps(mut pl: NativePlayer) {
         if i >= pl.queued.len() {
             if pl.complete { pl.forward = 0; break }
             // A long still picture can fill every slot with audio alone.
-            if pl.queued.len()-pl.head >= QUEUE_LIMIT { reposition(mut pl,pl.position,pl.forward.to_i64()) }
+            if full_queue(pl) { reposition(mut pl,pl.position,pl.forward.to_i64()) }
             return
         }
         pl.head = i
