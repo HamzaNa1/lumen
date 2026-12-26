@@ -126,6 +126,28 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
     fail .Video
 }
 
+priv fn nal_length(data: [u8], at: u64, length: u64) -> u64 fails { Error } {
+    if at+length > data.len() { fail .Truncated }
+    let n = 0u64
+    for i in at..at+length { n = (n<<8) | data[i].to_u64() }
+    if n == 0 || n > data.len()-at-length { fail .Truncated }
+    n
+}
+
+// A discarded non-reference picture has no effect on future prediction or the POC clock.
+priv fn disposable(data: [u8], length: u64) -> bool fails { Error } {
+    let pos = 0u64
+    let picture = false
+    while pos < data.len() {
+        let n = nal_length(data,pos,length)?
+        let nal = data[pos+length]
+        if nal == 1 { picture = true }
+        else if nal != 6 && nal != 9 && nal != 12 { return false }
+        pos += length+n
+    }
+    picture
+}
+
 priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
     let at = 0u64
     let pic = Picture { yuv: [] }
@@ -135,11 +157,8 @@ priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
     let clear = false
     let length = avc.config.length_size
     while at < data.len() {
-        if at+length > data.len() { fail .Truncated }
-        let n = 0u64
-        for i in at..at+length { n = (n<<8) | data[i].to_u64() }
+        let n = nal_length(data,at,length)?
         at += length
-        if n == 0 || n > data.len()-at { fail .Truncated }
         let nal = data[at]
         let kind = nal&31
         if kind == 1 || kind == 5 {
@@ -149,6 +168,7 @@ priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture fails { Error } {
             if slices == 0 {
                 if sh.idr { avc.refs.clear(); avc.last_poc = 0 }
                 let s = avc.config.sps
+                meta.reserve((s.mbw*s.mbh).to_u64())
                 pic.yuv = Vec.filled((s.mbw*s.mbh).to_u64()*384,0u8)
                 pic.mv = Vec.filled((s.mbw*s.mbh).to_u64()*16,[Motion {};2])
                 pic.frame = sh.frame

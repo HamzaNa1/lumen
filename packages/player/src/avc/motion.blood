@@ -140,6 +140,18 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
             }
         }
         if pair[0].index < 0 && pair[1].index < 0 { pair[0].index = 0; pair[1].index = 0 }
+        if (pair[0].x|pair[0].y|pair[1].x|pair[1].y) == 0 {
+            for list in 0u64..2 {
+                let idx = pair[list].index
+                if idx < 0 { continue }
+                if idx.to_i64() >= sh.refs[list] { fail .Video }
+                pair[list].poc = avc.refs[lists.frames[list][idx.to_u64()]].poc.to_i32()
+            }
+            for y in zone.y..zone.y+zone.h {
+                for x in zone.x..zone.x+zone.w { pic.mv[pos.addr*16+y*4+x] = pair }
+            }
+            return
+        }
     }
     for y in zone.y..zone.y+zone.h {
         for x in zone.x..zone.x+zone.w {

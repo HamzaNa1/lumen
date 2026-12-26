@@ -62,16 +62,22 @@ priv fn filter_line(mut pixels: [u8], at: u64, d: u64, alpha_i: u64, beta: i64, 
 
 priv fn deblock(mut pic: Picture, meta: Vec<Mb>, width: u64, pps: Pps) {
     let size = (meta.len()-1)*256
+    let chroma_bias = std.num.max(0i64,std.num.max(pps.chroma[0],pps.chroma[1]))
     for addr in 0u64..meta.len()-1 {
         let mb = meta[addr+1]
         if mb.filter == 1 { continue }
         let x = addr%width
         let y = addr/width
+        let min_q = 16-std.num.min(mb.alpha.to_i64(),mb.beta.to_i64())-chroma_bias
+        let internal = mb.qp.to_i64() >= min_q
+        if !internal && (x == 0 || avg(mb.qp.to_i64(),meta[addr].qp.to_i64()) < min_q) &&
+            (y == 0 || avg(mb.qp.to_i64(),meta[addr-width+1].qp.to_i64()) < min_q) { continue }
         for direction in 0u64..2 {
             let vertical = direction == 0
             let near = if vertical { 1u64 } else { width }
             let step = if vertical { 1u64 } else { 4u64 }
-            for edge in 0u64..4 {
+            let edges = if internal { 4u64 } else { 1u64 }
+            for edge in 0u64..edges {
                 if edge == 0 && (if vertical { x == 0 } else { y == 0 }) { continue }
                 if edge%2 == 1 && mb.transform8 { continue }
                 let prev = if edge == 0 { addr-near } else { addr }

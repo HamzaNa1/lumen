@@ -60,6 +60,7 @@ priv fn yuv420(data: [u8], stride: u64, rows: u64, left: u64, top: u64, w: u64, 
 }
 
 pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame fails { Error } {
+    if !display && disposable(data,decoder.config.length_size)? { return Frame {} }
     let pic = access_unit(mut decoder,data)?
     let frame = Frame {}
     if display {

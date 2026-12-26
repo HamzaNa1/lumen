@@ -96,32 +96,58 @@ priv fn predict_block(refs: Vec<Picture>, lists: RefLists, list: u64, mv: Motion
 }
 
 priv fn copy_prediction(mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists) -> bool {
-    let vectors = pic.mv[pos.addr*16]
-    if vectors[0].index < 0 || vectors[1].index >= 0 { return false }
-    let v = vectors[0]
-    if (v.x|v.y)&7 != 0 { return false }
-    let weights = sh.weights[0][v.index.to_u64()]
-    for i in 0u64..3 {
-        if weights.gain[i] != 1i64<<sh.denom[i] || weights.add[i] != 0 { return false }
+    let motion = pic.mv[pos.addr*16]
+    let x = pos.addr%pos.width*16
+    let y = pos.addr/pos.width*16
+    let sx = [0u64;2]
+    let sy = [0u64;2]
+    let index = [0u64;2]
+    for list in 0u64..2 {
+        let v = motion[list]
+        if v.index < 0 { continue }
+        if (v.x|v.y)&7 != 0 { return false }
+        let col = x.to_i64() + v.x.to_i64()/4
+        let row = y.to_i64() + v.y.to_i64()/4
+        if col < 0 || row < 0 || col+16 > pos.width.to_i64()*16 || row+16 > avc.config.sps.mbh*16 { return false }
+        sx[list] = col.to_u64()
+        sy[list] = row.to_u64()
+        index[list] = lists.frames[list][v.index.to_u64()]
     }
     for i in 1u64..16 {
         let pair = pic.mv[pos.addr*16+i]
-        if pair[1].index >= 0 || pair[0].index != v.index || pair[0].x != v.x || pair[0].y != v.y { return false }
+        for list in 0u64..2 {
+            let v = motion[list]
+            if pair[list].index != v.index || pair[list].x != v.x || pair[list].y != v.y { return false }
+        }
     }
-    let x = pos.addr%pos.width*16
-    let y = pos.addr/pos.width*16
-    let sx = x.to_i64() + v.x.to_i64()/4
-    let sy = y.to_i64() + v.y.to_i64()/4
-    if sx < 0 || sy < 0 || sx+16 > pos.width.to_i64()*16 || sy+16 > avc.config.sps.mbh*16 { return false }
-    let data = avc.refs[lists.frames[0][v.index.to_u64()]].yuv
     let size = pic.yuv.len()/384*256
     for plane in 0u64..3 {
         let divisor = if plane == 0 { 1u64 } else { 2u64 }
         let offset = if plane == 0 { 0u64 } else { size+(plane-1)*(size/4) }
-        let pitch = pos.width*16/divisor
-        let from = offset+sy.to_u64()/divisor*pitch+sx.to_u64()/divisor
+        let n = 16/divisor
+        let pitch = pos.width*n
         let to = offset+y/divisor*pitch+x/divisor
-        for j in 0u64..16/divisor { pic.yuv.copy_from_slice(to+j*pitch,data,from+j*pitch,16/divisor) }
+        let blend = prediction_weights(motion,sh,plane,pic.poc,avc.config.pps.bipred)
+        let a = avc.refs[index[0]].yuv
+        let b = avc.refs[index[1]].yuv
+        let neutral = blend.w0+blend.w1 == 1i64<<blend.shift && blend.offset == 0
+        for j in 0u64..n {
+            let dest = to+j*pitch
+            let l = offset+(sy[0]/divisor+j)*pitch+sx[0]/divisor
+            let r = offset+(sy[1]/divisor+j)*pitch+sx[1]/divisor
+            if neutral && blend.w0 == 0 {
+                pic.yuv.copy_from_slice(dest,b,r,n)
+            } else if neutral && (blend.w1 == 0 || a[l..l+n] == b[r..r+n]) {
+                pic.yuv.copy_from_slice(dest,a,l,n)
+            } else if neutral && blend.w0 == blend.w1 {
+                for k in 0u64..n { pic.yuv[dest+k] = ((a[l+k].to_u16()+b[r+k].to_u16()+1)>>1).to_u8() }
+            } else {
+                for k in 0u64..n {
+                    let v = a[l+k].to_i64()*blend.w0+b[r+k].to_i64()*blend.w1+blend.round
+                    pic.yuv[dest+k] = clip8((v>>blend.shift)+blend.offset)
+                }
+            }
+        }
     }
     true
 }
