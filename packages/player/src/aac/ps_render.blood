@@ -1,0 +1,63 @@
+namespace player
+
+priv fn ps_render(mut ps: Ps, mut channels: [SbrChannel]) {
+    let count = std.num.max(20u64,std.num.max(ps_size(ps.mode[0],false),ps_size(ps.mode[1],false)))
+    let wide = count == 34
+    if ps.filters.is_empty() || ps.wide != wide {
+        ps.filters = ps_filters(wide)
+        ps.power = [PsPower {};34]
+        ps.phases = [[PsPhase {};2];34]
+        if ps.wide != wide { ps_convert(mut ps.matrix,wide) }
+        ps.wide = wide
+    }
+    for k in 0u64..5 {
+        for t in 0u64..6 { ps.low[k][t] = ps.low[k][32+t] }
+        for t in 0u64..38 { ps.low[k][6+t] = channels[0].bands[t*64+k] }
+    }
+    for e in 0u64..ps.count {
+        let start = ps.bounds[e]
+        let end = ps.bounds[e+1]
+        let target = [PsMatrix {};34]
+        for k in 0u64..count { target[k] = ps_mix(ps,mut ps.phases[k],e,k,wide) }
+        for t in start..end {
+            let at = t*64
+            let energy = [0.0f64;34]
+            let mono = [Complex {};91]
+            for k in 0u64..ps.filters.len() {
+                let b = ps.filters[k]
+                let v = if b.n == 1 { channels[0].bands[at+b.channel] } else { ps_hybrid(b,ps.low[b.channel],t) }
+                mono[k] = v
+                energy[b.parameter] += sbr_power(v)
+            }
+            let mix = [PsMatrix {};34]
+            let gain = [0.0f64;34]
+            let alpha = (t+1-start).to_f64()/(end-start).to_f64()
+            for k in 0u64..count {
+                gain[k] = ps_attenuation(mut ps.power[k],energy[k])
+                mix[k] = ps_between(ps.matrix[k],target[k],alpha)
+            }
+            for k in 0u64..64 {
+                channels[0].bands[at+k] = Complex {}
+                channels[1].bands[at+k] = Complex {}
+            }
+            for k in 0u64..ps.filters.len() {
+                let decorrelated = ps_decorrelate(mut ps.filters[k],mono[k],ps.slot)
+                let dst = at+ps.filters[k].channel
+                let index = ps.filters[k].parameter
+                let h = mix[index].h
+                // MPV conjugates the incoming matrix on mirrored subbands before interpolating to the next envelope.
+                if ps.filters[k].conjugate {
+                    for j in 0u64..4 { h[j].im -= 2.0*(1.0-alpha)*ps.matrix[index].h[j].im }
+                }
+                for i in 0u64..2 {
+                    let direct = product(mono[k],h[i])
+                    let diffuse = product(decorrelated,h[i+2])
+                    channels[i].bands[dst].re += direct.re+gain[index]*diffuse.re
+                    channels[i].bands[dst].im += direct.im+gain[index]*diffuse.im
+                }
+            }
+            ps.slot += 1
+        }
+        ps.matrix = target
+    }
+}

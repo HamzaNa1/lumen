@@ -80,7 +80,7 @@ priv fn sbr_synthesis(mut ch: SbrChannel, plan: SbrPlan, mut audio: Audio, index
     }
 }
 
-priv fn sbr_synthesize(mut sbr: Sbr, audio: Audio) -> Audio fails { Error } {
+priv fn sbr_synthesize(mut sbr: Sbr, audio: Audio) -> Audio {
     let n = if sbr.doubled { 64u64 } else { 32u64 }
     if sbr.plan.analysis.is_empty() {
         sbr_plan(mut sbr.plan,n)
@@ -93,9 +93,17 @@ priv fn sbr_synthesize(mut sbr: Sbr, audio: Audio) -> Audio fails { Error } {
         let limit = if sbr.config[ch].available { sbr.config[ch].bands.start } else { 32u64 }
         sbr_analysis(mut sbr.channels[ch],sbr.plan,audio,index,limit)
         sbr_adjust(mut sbr.channels[ch],sbr.config[ch],sbr.data[ch])
-        sbr_synthesis(mut sbr.channels[ch],sbr.plan,mut out,index,n)
     }
-    if audio.channels == 1 {
+    if audio.channels == 1 && sbr.stereo && !sbr.ps.is_empty() && sbr.ps[0].enabled {
+        if sbr.channels.len() == 1 {
+            sbr.channels.push(SbrChannel { low: [], bands: Vec.filled(32*64,Complex {}), output: sbr.channels[0].output })
+        }
+        ps_render(mut sbr.ps[0],mut sbr.channels)
+    }
+    for ch in 0u64..sbr.channels.len() {
+        sbr_synthesis(mut sbr.channels[ch],sbr.plan,mut out,aac_order(ch,channels),n)
+    }
+    if sbr.channels.len() == 1 {
         for i in 0u64..n*32 { out.samples[2*i+1] = out.samples[2*i] }
     }
     sbr.offset += 1

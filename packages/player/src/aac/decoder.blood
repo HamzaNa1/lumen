@@ -150,7 +150,7 @@ pub fn Aac.decode(mut dec: Aac, packet: [u8]) -> Audio fails { Error } {
             if channel != dec.channels { fail .Malformed }
             if dec.sbr.rate != 0 {
                 sbr_prepare(mut dec.sbr,dec.rate,dec.channels)
-                return sbr_synthesize(mut dec.sbr,audio)?
+                return sbr_synthesize(mut dec.sbr,audio)
             }
             return audio
         }

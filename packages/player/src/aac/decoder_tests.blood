@@ -85,3 +85,20 @@ test "HE-AAC reconstructs high frequencies from ADTS, honors M4A priming and sup
         ])?
     }
 }
+
+test "parametric stereo reconstructs a moving source, phase relationships and changes of frequency resolution" {
+    provide { std.sys.Host } {
+        check_enhanced_aac(std.sys.Fs.read("tests/fixtures/balance.m4a")?,44100,136192,[
+            0,-5,-453,980,596,2024,-3780,-935,238,5141,-311,-4535,-3172,3143,8324,-3512,
+            -4831,-7891,12818,2015,3243,-18761,5181,3278,15906,-14037,-7033,-5109,18832,5119,-10313,-14044
+        ])?
+        check_enhanced_aac(std.sys.Fs.read("tests/fixtures/phase.aac")?,44100,108544,[
+            0,0,102,10,179,-2072,-2284,979,2260,-213,-1933,-2512,1442,-1235,3808,923,
+            -2556,3179,1394,212,-1579,1623,2440,2292,-1328,-293,1224,216,1675,1398,-2771,-1642
+        ])?
+        check_enhanced_aac(std.sys.Fs.read("tests/fixtures/resolution.aac")?,44100,108544,[
+            0,0,52,2084,-1114,-5618,-5721,-538,-3664,-2387,-1777,-1566,4444,-1658,1772,354,
+            -863,1761,-3746,-2040,-1135,1973,2528,-775,250,-1410,1119,-1254,3409,-107,-384,-2107
+        ])?
+    }
+}

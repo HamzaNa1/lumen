@@ -14,6 +14,7 @@ priv struct Sbr {
     rate: u64 = 0
     doubled: bool = true
     stereo: bool = false
+    ps: Vec<Ps> = []
     offset: u64 = 0
     config: Vec<SbrConfig> = []
     history: Vec<SbrScales> = []
@@ -55,7 +56,12 @@ priv fn sbr_side(mut b: Bits, mut ext: Sbr, start: u64, width: u64, end: u64) fa
         let size = bits(mut b,4)?.to_u64()
         if size == 15 { size += bits(mut b,8)?.to_u64() }
         if b.pos+size*8 > end { fail .Truncated }
-        if count == 1 && size > 0 && bits(mut b,2)? == 2 { ext.stereo = true }
+        let limit = b.pos+size*8
+        if count == 1 && size > 0 && bits(mut b,2)? == 2 {
+            if ext.ps.is_empty() { ext.ps.push(Ps {}) }
+            ps_data(mut b,mut ext.ps[0],limit)?
+            ext.stereo = ext.ps[0].enabled
+        }
     }
     if b.pos > end { fail .Truncated }
 }
