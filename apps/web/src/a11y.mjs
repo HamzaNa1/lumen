@@ -177,8 +177,33 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
   })
   wrap.appendChild(trigger)
   if (isOpen) {
-    const lb = el('div', { role: 'listbox', 'aria-label': label })
-    options.forEach(([val, lbl], idx) => {
+    const lb = el('div', { role: 'listbox', tabIndex: -1, 'aria-label': label })
+    lb.addEventListener('keydown', ev => {
+      const idx = Array.prototype.indexOf.call(lb.children, ev.target)
+      const last = options.length - 1
+      let next
+      if (ev.key === 'ArrowDown') next = Math.min(idx + 1, last)
+      else if (ev.key === 'ArrowUp') next = idx < 0 ? last : Math.max(idx - 1, 0)
+      else if (ev.key === 'Home') next = 0
+      else if (ev.key === 'End') next = last
+      else if (ev.key === 'Escape' || ev.key === 'Tab') {
+        if (ev.key === 'Escape') ev.preventDefault()
+        ev.stopPropagation()
+        if (focusAfter) focusAfter(`sel:${choiceId}`)
+        dispatch({ kind: 'escape' })
+        return
+      } else if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        if (idx >= 0) lb.children[idx].click()
+        return
+      } else return typeChoice(ev)
+      ev.preventDefault()
+      ev.stopPropagation()
+      lb.children[next]?.focus({ preventScroll: true })
+      dispatch({ kind: 'highlightChoice', index: next })
+    })
+    options.forEach(([val, lbl]) => {
       const opt = btn(lbl, () => {
         if (focusAfter) focusAfter(`sel:${choiceId}`)
         dispatch({ kind: 'choice', name: choiceId, value: val })
@@ -187,33 +212,6 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
         tabIndex: -1,
         'aria-selected': String(val === currentVal),
         'data-a11y-key': `opt:${choiceId}:${val}`,
-        onKeyDown: ev => {
-          const all = Array.from(lb.querySelectorAll('[role="option"]'))
-          let nextIdx = -1
-          if (ev.key === 'ArrowDown') nextIdx = Math.min(idx + 1, all.length - 1)
-          else if (ev.key === 'ArrowUp') nextIdx = Math.max(idx - 1, 0)
-          else if (ev.key === 'Home') nextIdx = 0
-          else if (ev.key === 'End') nextIdx = all.length - 1
-          else if (ev.key === 'Escape' || ev.key === 'Tab') {
-            if (ev.key === 'Escape') ev.preventDefault()
-            ev.stopPropagation()
-            if (focusAfter) focusAfter(`sel:${choiceId}`)
-            dispatch({ kind: 'escape' })
-            return
-          } else if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault()
-            ev.stopPropagation()
-            if (focusAfter) focusAfter(`sel:${choiceId}`)
-            dispatch({ kind: 'choice', name: choiceId, value: val })
-            return
-          }
-          if (nextIdx >= 0 && all[nextIdx]) {
-            ev.preventDefault()
-            ev.stopPropagation()
-            all[nextIdx].focus({ preventScroll: true })
-            dispatch({ kind: 'highlightChoice', index: nextIdx })
-          } else typeChoice(ev)
-        },
       })
       lb.appendChild(opt)
     })
@@ -1461,7 +1459,8 @@ function positionControls(root, places, layout, scrollTo) {
   if (box && list) {
     const [x, y, w, h, top, index] = list
     if (index != null && box._activeIndex !== index && box.contains(document.activeElement)) {
-      box.children[index]?.focus({ preventScroll: true })
+      const target = index < 0 ? box : box.children[index]
+      target?.focus({ preventScroll: true })
     }
     box._activeIndex = index
     Object.assign(box.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' })

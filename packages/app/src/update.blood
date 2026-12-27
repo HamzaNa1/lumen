@@ -145,10 +145,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.choice.tab = .Some(reverse)
         }
         .HighlightChoice(index) => a.choice.point_at(index),
-        .HoverChoice(index) => {
-            a.choice.index = index
-            a.choice.highlight = index.is_some()
-        }
+        .HoverChoice(index) => a.choice.hover(index),
         .FinishChoice { trigger, value } => {
             if value is .Some(selection) {
                 let name = a.choice_open.clone()

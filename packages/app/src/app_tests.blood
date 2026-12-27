@@ -250,9 +250,15 @@ test "select arrow keys preview a choice and Escape keeps the original value" {
         step_select(mut w, mut a, mut sh)
     }
     assert a.choice_open == "browse_sort"
+    for event in [ui.Input.Move { x: 4.0, y: 4.0 }, .Key { key: .Enter }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_select(mut w, mut a, mut sh)
+    }
+    assert a.choice_open == "browse_sort" && !a.choice.highlight
     for key in [ui.KeyIn.Down, .Escape] {
         w.input_with(mut a, .Key { key }, draw, on_msg)
         step_select(mut w, mut a, mut sh)
+        if key is .Down { assert a.choice.index == .Some(0u64) }
         let _ = restore_focus(mut a, mut w)
     }
     assert a.choice_open.is_empty() && a.field("browse_sort") == "title"

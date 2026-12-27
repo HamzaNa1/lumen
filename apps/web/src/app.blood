@@ -223,7 +223,8 @@ priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
     if !a.choice_open.is_empty() {
         let options = a.select_id()
         if win.rect_of(options) is .Some(r) {
-            list = "[${r.x},${r.y},${r.w},${r.h},${win.scroll_of(options)},${std.json.encode(a.choice.index)}]"
+            let active = if a.choice.highlight { std.json.encode(a.choice.index) } else { "-1" }
+            list = "[${r.x},${r.y},${r.w},${r.h},${win.scroll_of(options)},$active]"
         }
     }
     let bytes = win.slab.v.decl.bytes.view_of()

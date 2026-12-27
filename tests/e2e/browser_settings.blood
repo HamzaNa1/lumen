@@ -83,6 +83,17 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.text_is(p,audio,"Portuguese")?
     choose(mut d,p,"Preferred audio","French")?
     d.exact_count(p,pw.role("listbox",""),0)?
+    d.click(p,subtitles)?
+    d.hover(p,pw.role("option","Akan"))?
+    focused_language(mut d,p,"Akan")?
+    d.wheel(p,0,500)?
+    d.focused(p,pw.role("listbox","Preferred subtitles"))?
+    d.key(p,"Enter")?
+    d.visible(p,pw.role("listbox","Preferred subtitles"))?
+    d.text_is(p,subtitles,"Off")?
+    d.key(p,"ArrowUp")?
+    focused_language(mut d,p,"Zulu")?
+    d.key(p,"Escape")?
     choose(mut d,p,"Preferred subtitles","English")?
     d.text_is(p,subtitles,"English")?
     setting_tab(mut d,p,"About")?

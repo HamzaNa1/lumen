@@ -51,6 +51,11 @@ pub fn SelectState.point_at(mut s: SelectState, index: u64) {
     s.reveal = true
 }
 
+pub fn SelectState.hover(mut s: SelectState, index: Option<u64>) {
+    s.index = index
+    s.highlight = index.is_some()
+}
+
 priv fn type_choice(
     a: App, name: str, labels: [str], selected: Option<u64>, text: str, time: i64,
 ) -> Option<(SelectSearch, u64)> {
@@ -195,7 +200,8 @@ pub fn sync_select(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
         a.choice.anchor = anchor
         scene.invalidate()
     }
-    if a.choice.reveal {
+    let revealing = a.choice.reveal
+    if revealing {
         a.choice.reveal = false
         let row = if a.choice.index is .Some(i) { scene.rect_of(id.index(i)) ?? selected } else { selected }
         let offset = scene.scroll_of(id)
@@ -206,7 +212,12 @@ pub fn sync_select(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
             else { 0.0 }
         a.choice.bar.target = .Some(start.max(bottom).min(top))
     }
-    a.choice.bar.sync(mut scene, id, .Menu) || moved
+    let previous = a.choice.bar.offset
+    let changed = a.choice.bar.sync(mut scene, id, .Menu)
+    if !revealing && previous != a.choice.bar.offset {
+        a.choice.hover(.None)
+    }
+    changed || moved
 }
 
 // A listbox must paint and take input after every control in its containing dialog.
@@ -277,15 +288,17 @@ pub fn draw_select_popup(a: App, mut v: ui.View<Msg>, popup: SelectPopup) needs 
             v.key(.Tab, ui.Mods {}, Msg.TabChoice { trigger, reverse: false })
             v.key(.Tab, ui.Mods { shift: true }, Msg.TabChoice { trigger, reverse: true })
             v.key(.Escape, ui.Mods {}, Msg.FinishChoice { trigger, value: .None })
-            v.key(.Up, ui.Mods {}, Msg.HighlightChoice(if highlighted == 0u64 { 0u64 } else { highlighted - 1u64 }))
-            v.key(.Down, ui.Mods {}, Msg.HighlightChoice(if highlighted == last { last } else { highlighted + 1u64 }))
+            let active = a.choice.highlight
+            v.key(.Up, ui.Mods {}, Msg.HighlightChoice(if !active { last } else if highlighted == 0u64 { 0u64 } else { highlighted - 1u64 }))
+            v.key(.Down, ui.Mods {}, Msg.HighlightChoice(if !active { 0u64 } else if highlighted == last { last } else { highlighted + 1u64 }))
             v.key(.Home, ui.Mods {}, Msg.HighlightChoice(0u64))
             v.key(.End, ui.Mods {}, Msg.HighlightChoice(last))
-            v.key(.Space, ui.Mods {}, Msg.FinishChoice { trigger, value: .Some(popup.items[highlighted].1.clone()) })
-            v.key(.Enter, ui.Mods {}, Msg.FinishChoice { trigger, value: .Some(popup.items[highlighted].1.clone()) })
+            for key in [ui.KeyIn.Space, .Enter] {
+                v.key(key, ui.Mods {}, if active { Msg.FinishChoice { trigger, value: .Some(popup.items[highlighted].1.clone()) } } else { Msg.Noop })
+            }
             for i in 0..count {
-                let active = i == highlighted && a.choice.highlight
-                v.row_ix(i, ui.Box { style: if active { active_st } else { row_st }, w: .Fill, h: .Fixed { pt: item_h }, align: .Center, gap: 10.0 }, |mut v| {
+                let lit = active && i == highlighted
+                v.row_ix(i, ui.Box { style: if lit { active_st } else { row_st }, w: .Fill, h: .Fixed { pt: item_h }, align: .Center, gap: 10.0 }, |mut v| {
                     let (label, value) = popup.items[i]
                     v.on_click(Msg.SelectChoice { name: a.choice_open.clone(), value: value.clone() })
                     v.describe(if popup.selected == .Some(i) { ui.SELECTED } else { 0u8 }, "opt:${a.choice_open}:$value")
@@ -295,7 +308,7 @@ pub fn draw_select_popup(a: App, mut v: ui.View<Msg>, popup: SelectPopup) needs 
                         else { draw_icon(mut v, "chk", "check", 14.0, col_accent()) }
                     }
                 })
-                if !active {
+                if !lit {
                     v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
                         if ev.kind is .Move { .Send(Msg.HoverChoice(.Some(i))) } else { .Pass }
                     })
