@@ -62,11 +62,12 @@ priv fn pump_sound(
         if pl.device.waiting { pl.last_ns = 0 }
         pl.device = sample
     }
-    let active = !pl.silent && !pl.paused && !pl.muted && pl.volume > 0.0 && !pl.buffering && !pl.item_id.is_empty() && !pl.audio_codec.is_empty()
+    let audible = !pl.silent && !pl.paused && !pl.muted && pl.volume > 0.0 && !pl.item_id.is_empty() && !pl.audio_codec.is_empty()
+    let active = audible && !pl.buffering
     let stereo = pl.audio_output == "stereo"
     if pl.generation != clock.generation || active != clock.active || stereo != clock.stereo {
         if clock.active {
-            let drain = pl.ended && pl.generation == clock.generation
+            let drain = pl.generation == clock.generation && (pl.ended || (audible && pl.buffering && stereo == clock.stereo))
             if !drain { while commands.try_recv() is .Ok(_) {} }
             let _ = commands.try_send(Sound { epoch: clock.epoch+1, drain })
         }
@@ -81,7 +82,8 @@ priv fn pump_sound(
         let chunk = pl.queued[i]
         if chunk.start >= pl.position+SOUND_AHEAD { break }
         if chunk.end <= clock.submitted || chunk.audio.rate == 0 { continue }
-        let start = std.num.max(clock.submitted,pl.position)
+        // Once playback starts, a late video update must not cut samples out of the current audio buffer.
+        let start = if clock.started { clock.submitted } else { pl.position }
         let from = (std.num.max(0.0,start-chunk.start)*chunk.audio.rate.to_f64()).round().to_u64()
         if from >= chunk.audio.frames() { continue }
         let cmd = Sound {
@@ -110,4 +112,35 @@ priv fn pump_sound(
             break
         }
     }
+}
+
+test "a late UI frame keeps adjacent PCM intact and only an explicit pause discards queued sound" {
+    let sink = std.sync.Channel.new<Sound>(6)
+    let timing = std.sync.Channel.new<DeviceTime>(1)
+    defer std.sync.Channel.release(move sink)
+    defer std.sync.Channel.release(move timing)
+    let clock = SoundClock { started: true, active: true, submitted: 0.04 }
+    let pl = NativePlayer { item_id: "clip", audio_codec: "mp4a", position: 0.043, buffered_end: 0.08 }
+    let audio = player.Audio { rate: 48000, channels: 2, samples: Vec.filled(3840,0.5f32) }
+    pl.queued.push(player.Chunk { start: 0.04, end: 0.08, audio: move audio })
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert sink.len() == 1
+    pl.position = pl.buffered_end
+    pl.buffering = true
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert sink.len() == 2
+    let cmd = sink.try_recv()?
+    assert cmd.start == 0.04 && cmd.data.len() == 7680
+    assert sink.try_recv()?.drain
+    pl.buffering = false
+    pl.position = 0.06
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert sink.len() == 1 && clock.submitted == 0.08
+    pl.paused = true
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert sink.len() == 1
+    let stop = sink.try_recv()?
+    assert stop.data.is_empty() && !stop.drain
+    std.sync.Channel.close(sink)
+    std.sync.Channel.close(timing)
 }
