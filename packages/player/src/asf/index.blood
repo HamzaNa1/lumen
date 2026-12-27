@@ -70,3 +70,11 @@ priv fn asf_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
     m.more = true
     true
 }
+
+priv fn asf_packet_start(a: Asf, t: Track, index: u64) -> u64 {
+    let pos = t.samples[index].offset
+    let start = pos-(pos-a.first)%a.stride
+    let at = index
+    while at > 0 && t.samples[at-1].offset >= start { at -= 1 }
+    at
+}

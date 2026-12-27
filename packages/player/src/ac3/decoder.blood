@@ -6,10 +6,26 @@ priv struct Mantissas {
     divisor: [i64;5] = [0;5]
 }
 
-@overflow(wrap)
-priv fn ac3_dither(mut state: u32) -> f64 {
-    state = state*1664525 + 1013904223
-    signed32(state).to_f64()/3037000499.97605
+// Zero-seeded additive lagged Fibonacci sequence for repeatable transform dither.
+priv struct Ac3Dither {
+    next: u64 = 0
+    values: [u32;55] = [
+        0xe6c5ddb1,0x8db66502,0xc1af2a4c,0x4141c2ee,0x3ed6a03d,0x11cae2c2,0x18815ed5,0x049383d9,
+        0x3cb94cb6,0x89b50290,0x13b36753,0x2e5213a2,0x1bc750c1,0x78ee73a6,0x4460b01b,0x0796c57c,
+        0x70738814,0xb6c91770,0x445a54c9,0x57f8dcb3,0x529ccc1d,0x0f812410,0x1098377d,0x9fe0425d,
+        0x8bfdc190,0x59374a36,0xac9c1d28,0xdcfd2ebf,0x6d7f5d4e,0x9dd1b122,0x80db0df2,0xf5ed7a27,
+        0xfecd09bc,0xb4127a15,0xf9d543a7,0xe71dae30,0x026be2b9,0xfec652cb,0xd5de4b09,0xb8ed8a8f,
+        0xcc4cb1f1,0xad72f221,0x0846b3f3,0xaa0dffc0,0x355343f4,0x7f9f5af7,0x649e1a44,0x7dab7d3f,
+        0x21b6287a,0x77e886d0,0xe10263ea,0x68a1b3e5,0x20a5470d,0xc7c22e6b,0x4a61dd2a
+    ]
+}
+
+priv fn ac3_dither(mut state: Ac3Dither) -> f64 {
+    let i = state.next
+    let x = state.values[i]
+    state.values[i] = x.wrapping_add(state.values[(i+31)%55])
+    state.next = (i+1)%55
+    (((x>>8).to_i64()-8388608)*181>>8).to_f64()/8388608.0
 }
 
 priv fn mantissa(mut b: Bits, mut groups: Mantissas, bap: u8) -> f64 fails { Error } {
@@ -40,23 +56,24 @@ priv fn mantissa(mut b: Bits, mut groups: Mantissas, bap: u8) -> f64 fails { Err
     (2*v+1-base).to_f64()/base.to_f64()
 }
 
-priv fn ac3_bins(mut b: Bits, mut ch: Ac3Channel, mut groups: Mantissas, mut state: u32) fails { Error } {
+priv fn ac3_bins(mut b: Bits, mut ch: Ac3Channel, mut groups: Mantissas, mut state: Ac3Dither) fails { Error } {
     ch.bins = [0.0;256]
     for i in ch.start..ch.end {
         let width = ch.bap[i]
         let value = if width > 0 { mantissa(mut b,mut groups,width)? }
             else if ch.dither { ac3_dither(mut state) } else { 0.0 }
-        ch.bins[i] = value/(1u64<<ch.exp[i].to_u64()).to_f64()
+        ch.bins[i] = (value*8388608.0/(1u64<<ch.exp[i].to_u64()).to_f64()).floor()/8388608.0
     }
 }
 
-priv fn ac3_mantissas(mut b: Bits, mut f: Ac3Frame, mut state: u32) fails { Error } {
+priv fn ac3_mantissas(mut b: Bits, mut f: Ac3Frame, mut state: Ac3Dither) fails { Error } {
     let groups = Mantissas {}
     let shared = false
     for i in 1u64..f.ch.len() {
         ac3_bins(mut b,mut f.ch[i],mut groups,mut state)?
         if !f.ch[i].coupled { continue }
         if !shared {
+            f.ch[0].dither = true
             ac3_bins(mut b,mut f.ch[0],mut groups,mut state)?
             shared = true
         }
@@ -66,10 +83,8 @@ priv fn ac3_mantissas(mut b: Bits, mut f: Ac3Frame, mut state: u32) fails { Erro
             let start = 37+12*band
             for k in start..start+12 {
                 let v = f.ch[0].bins[k]
-                if f.ch[0].bap[k] == 0 && f.ch[i].dither {
-                    v = ac3_dither(mut state)/(1u64<<f.ch[0].exp[k].to_u64()).to_f64()
-                }
-                f.ch[i].bins[k] = v*gain
+                if f.ch[0].bap[k] == 0 && !f.ch[i].dither { v = 0.0 }
+                f.ch[i].bins[k] = (v*gain*8388608.0).floor()/8388608.0
             }
         }
     }
@@ -92,7 +107,7 @@ pub struct Ac3 {
     priv short: Imdct
     priv window: Vec<f64>
     priv delay: Vec<f64>
-    priv rng: u32 = 1
+    priv rng: Ac3Dither = Ac3Dither {}
 }
 
 pub fn Ac3.new() -> Ac3 {

@@ -402,6 +402,10 @@ pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks
                     p.next_a = if p.movie.format == .Mp4 { track.frame_at(time-0.25) } else { track.keyframe(p.next_a) }
                 } else if wma_track_codec(track) {
                     p.next_a = track.keyframe(track.frame_at(time-0.25))
+                } else if p.video == NO_TRACK && (track.codec == "ac-3" || track.codec == "ec-3") &&
+                    (p.movie.format == .Elementary || p.movie.format == .Asf) {
+                    // A fresh audio-only seek restarts transform dither at the containing packet.
+                    if p.movie.format == .Asf { p.next_a = asf_packet_start(p.movie.asf,track,p.next_a) }
                 } else if track.codec == "Opus" {
                     // Warm the overlap and energy predictors, including packets wholly inside the container pre-skip.
                     p.next_a = track.frame_at(time-2.0)
