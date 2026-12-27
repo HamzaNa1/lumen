@@ -24,9 +24,12 @@ priv fn avi_nal(mut l: AviLane, mut t: Track, data: [u8]) -> (f64,bool) fails { 
         at += n
         let kind = annex_type(nal[0],hevc)
         if hevc {
+            if kind == 33 || kind == 34 { h_parameter(mut l.hevc,kind,nal)? }
             if kind > 31 { continue }
             if nal.len() < 3 { fail .Truncated }
-            let sh = h_slice(l.hevc.s,l.hevc.p,nal,rbsp(nal[1..])?,l.avc.last_poc)?
+            let bytes = rbsp(nal[1..])?
+            let _ = h_slice_params(mut l.hevc,kind,bytes)?
+            let sh = h_slice(l.hevc.s,l.hevc.p,nal,bytes,l.avc.last_poc,[])?
             if sh.temporal_id == 0 && (kind < 6 || kind > 9) && (kind >= 16 || kind&1 != 0) { l.avc.last_poc = sh.poc }
             if kind == 19 || kind == 20 || t.samples.is_empty() { l.base = l.time-sh.poc.to_f64()*t.frame_duration }
             return (l.base+sh.poc.to_f64()*t.frame_duration,kind >= 16 && kind <= 21)

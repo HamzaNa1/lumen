@@ -1,16 +1,16 @@
 namespace player
 
-priv fn h_sao_params(mut c: Entropy, f: HFrame, s: HSequence, sh: HSlice, x: i64, y: i64) -> [HSao;3] fails { Error } {
+priv fn h_sao_params(mut c: Entropy, f: HFrame, s: HSequence, p: HParams, sh: HSlice, x: i64, y: i64) -> [HSao;3] fails { Error } {
     if h_here(f,s,x-1,y) && bin(mut c,HC_SAO_MERGE)? != 0 { return f.blocks[h_ctb(s,x-1,y)].sao }
     if h_here(f,s,x,y-1) && bin(mut c,HC_SAO_MERGE)? != 0 { return f.blocks[h_ctb(s,x,y-1)].sao }
     let params = [HSao {};3]
-    for plane in 0u64..3 {
+    for plane in 0u64..h_planes(s) {
         if !sh.sao[yes(plane != 0)] { continue }
         let sao = HSao {}
         if plane == 2 { sao.kind = params[1].kind }
         else if bin(mut c,HC_SAO_TYPE)? != 0 { sao.kind = 1+bypass(mut c)? }
         if sao.kind == 0 { continue }
-        for i in 1u64..5 { sao.offset[i] = h_unary(mut c,(1i64<<(s.depth-5))-1)? }
+        for i in 1u64..5 { sao.offset[i] = h_unary(mut c,(1i64<<(std.num.min(10i64,h_depth(s,plane))-5))-1)? }
         if sao.kind == 1 {
             for i in 1u64..5 {
                 if sao.offset[i] != 0 && bypass(mut c)? != 0 { sao.offset[i] = -sao.offset[i] }
@@ -21,6 +21,8 @@ priv fn h_sao_params(mut c: Entropy, f: HFrame, s: HSequence, sh: HSlice, x: i64
             sao.offset[4] = -sao.offset[4]
             sao.edge = if plane == 2 { params[1].edge } else { h_bypass(mut c,2)? }
         }
+        let shift = p.sao_shift[yes(plane != 0)]
+        for i in 1u64..5 { sao.offset[i] = sao.offset[i]<<shift }
         params[plane] = sao
     }
     params
@@ -31,13 +33,14 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
     let p = decoder.config.p
     let c = h_entropy(bytes,sh)?
     let init = c.state
-    let sync = init
-    let sync_at = -1i64
     let active = false
     let entry = 0u64
-    f.qp = sh.qp
-    f.prev_qp = sh.qp
-    f.slice = sh.first
+    if !sh.dependent {
+        f.qp = sh.qp
+        f.prev_qp = sh.qp
+        f.slice = sh.first
+        f.wave_at = -1
+    }
     for ty in 0u64..p.rows.len()-1 {
         for tx in 0u64..p.cols.len()-1 {
             f.tile = (ty*(p.cols.len()-1)+tx).to_i64()
@@ -45,23 +48,26 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
             let top = p.rows[ty]
             let right = p.cols[tx+1]
             let bottom = p.rows[ty+1]
-            sync_at = -1
             for row in top..bottom {
                 for col in left..right {
                     let addr = row*s.cols+col
                     if !active && addr != sh.first { continue }
-                    if active && col == left && (p.wpp || row == top) {
-                        if !terminate(mut c)? { fail .Video }
-                        entry += 1
-                        if entry >= sh.entries.len() { fail .Truncated }
-                        c.b.pos = sh.entries[entry]
-                        c.range = 510
-                        c.offset = bits(mut c.b,9)?
-                        if c.offset >= 510 { fail .Video }
-                        c.state = if p.wpp && sync_at == row-1 { sync } else { init }
+                    if col == left && (p.wpp || row == top) {
+                        if active {
+                            if !terminate(mut c)? { fail .Video }
+                            entry += 1
+                            if entry >= sh.entries.len() { fail .Truncated }
+                            c.b.pos = sh.entries[entry]
+                            c.range = 510
+                            c.offset = bits(mut c.b,9)?
+                            if c.offset >= 510 { fail .Video }
+                        }
+                        // A wavefront inherits the second CTU of the previous row in this tile.
+                        let inherit = p.wpp && row > top && f.wave_at == addr-s.cols+1
+                        c.state = if inherit { f.wave } else { init }
                         f.prev_qp = sh.qp
                         f.qp = sh.qp
-                    }
+                    } else if !active && sh.dependent { c.state = f.carry }
                     active = true
                     if f.blocks[addr.to_u64()].tile >= 0 { fail .Video }
                     let x = col<<s.ctb
@@ -70,13 +76,14 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
                         tile: f.tile, slice: f.slice, deblock: sh.deblock, beta: sh.beta,
                         tc: sh.tc, across: sh.across, chroma: sh.chroma
                     }
-                    if sh.sao[0] || sh.sao[1] { block.sao = h_sao_params(mut c,f,s,sh,x,y)? }
+                    if sh.sao[0] || sh.sao[1] { block.sao = h_sao_params(mut c,f,s,p,sh,x,y)? }
                     f.blocks[addr.to_u64()] = block
                     h_tree(mut c,mut f,decoder,sh,x,y,s.ctb)?
                     f.count += 1
-                    if p.wpp && col == left+1 { sync = c.state; sync_at = row }
+                    if p.wpp && col == left+1 { f.wave = c.state; f.wave_at = addr }
                     if terminate(mut c)? {
                         if entry+1 != sh.entries.len() { fail .Video }
+                        if p.dependent { f.carry = c.state }
                         return
                     }
                 }
@@ -107,6 +114,10 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
     let f = HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] }
     let len = decoder.config.length
     let slices = 0u64
+    let ignored = false
+    let prior = HSlice {}
+    decoder.order.index += 1
+    decoder.order.dropped.clear()
     let prev = decoder.prev
     while pos < data.len() {
         let n = nal_length(data,pos,len)?
@@ -118,42 +129,58 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
         let kind = (nal[0]>>1)&63
         if kind == 33 || kind == 34 {
             if slices != 0 { fail .Video }
-            let bytes = rbsp(nal[1..])?
-            if kind == 33 {
-                let s = h_sequence(bytes)?
-                if s.width != decoder.config.s.width || s.height != decoder.config.s.height || s.depth != decoder.config.s.depth {
-                    decoder.dpb.clear()
-                    decoder.config.p = HParams {}
-                }
-                decoder.config.s = move s
-            } else { decoder.config.p = h_params(bytes,decoder.config.s)? }
+            h_parameter(mut decoder.config,kind,nal)?
             continue
         }
+        if kind == 36 || kind == 37 { decoder.ended = true; continue }
         if kind > 31 { continue }
+        if (kind == 8 || kind == 9) && decoder.skip_leading { ignored = true; continue }
         let bytes = rbsp(nal[1..])?
-        let sh = h_slice(decoder.config.s,decoder.config.p,nal,bytes,prev)?
+        if slices == 0 {
+            if h_slice_params(mut decoder.config,kind,bytes)? { decoder.dpb.clear() }
+            if kind >= 16 && kind <= 23 {
+                decoder.skip_leading = kind != 21 || decoder.ended || decoder.dpb.is_empty()
+                if decoder.skip_leading {
+                    decoder.dpb.clear()
+                    prev = 0
+                }
+            }
+            decoder.ended = false
+        }
+        let sh = h_slice(decoder.config.s,decoder.config.p,nal,bytes,prev,decoder.dpb)?
         if (sh.first == 0) != (slices == 0) || slices >= 4096 { fail .Video }
-        if slices == 0 && kind >= 16 { decoder.skip_leading = decoder.dpb.is_empty() }
+        if sh.dependent {
+            if prior.nal != sh.nal || prior.temporal_id != sh.temporal_id { fail .Video }
+            prior.dependent = true
+            prior.first = sh.first
+            prior.entries = std.mem.replace(mut sh.entries,[])
+            sh = std.mem.replace(mut prior,HSlice {})
+        }
         h_references(mut decoder,mut sh,slices == 0)?
         let s = decoder.config.s
         if slices == 0 {
             let area = (s.width*s.height).to_u64()
-            f.pic.yuv = Vec.filled(area*3/2,0i16)
+            f.pic.yuv = Vec.filled(h_base(s,h_planes(s)),0i16)
             f.pic.poc = sh.poc
-            f.pic.reference = kind >= 16 || kind&1 != 0
+            f.pic.output = sh.output
+            h_schedule(mut decoder.order,decoder.dpb,s,sh,kind >= 16 && decoder.skip_leading)
+            // Higher temporal layers may still predict from sub-layer non-reference pictures.
+            f.pic.reference = kind >= 16 || kind&1 != 0 || sh.temporal_id.to_u64() < s.max_layer
             f.cells = Vec.filled(area/16,HCell {})
             f.vectors.reserve(area/256+1)
             f.blocks = Vec.filled((s.cols*s.rows).to_u64(),HCtb {})
-            if sh.temporal_id == 0 && (kind < 6 || kind > 9) && f.pic.reference { decoder.prev = sh.poc }
-        } else if sh.poc != f.pic.poc { fail .Video }
+            if sh.temporal_id == 0 && (kind < 6 || kind > 9) && (kind >= 16 || kind&1 != 0) { decoder.prev = sh.poc }
+        } else if sh.poc != f.pic.poc || sh.output != f.pic.output { fail .Video }
         slices += 1
-        if slices == 1 && sh.kind != 2 && !s.pcm && s.width*s.height >= 262144 && std.tasks.Tasks.width() > 1 {
+        if slices == 1 && sh.kind != 2 && !s.pcm && s.depth <= 12 && s.chroma_depth <= 12 && s.width*s.height >= 262144 && std.tasks.Tasks.width() > 1 {
             for _ in 0i64..s.rows { f.partitions.push([]) }
         }
         h_decode_slice(mut f,decoder,sh,bytes)?
         if !f.partitions.is_empty() { h_finish_predictions(mut f,decoder,sh) }
+        if decoder.config.p.dependent { prior = move sh }
     }
     let s = decoder.config.s
+    if slices == 0 && ignored { return move f.pic }
     if slices == 0 || f.count != s.cols*s.rows { fail .Truncated }
     h_deblock(mut f,s,decoder.config.p)
     h_sao(mut f,s,decoder.config.p)

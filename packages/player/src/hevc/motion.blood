@@ -99,7 +99,6 @@ priv fn h_motion_neighbors(f: HFrame, s: HSequence, p: HParams, part: HPart, mer
     let dy = [y+part.h-1,y-1,y-1,y+part.h,y-1]
     let result = [[HVector {};2];5]
     for i in 0u64..5 {
-        if i == 2 && part.shape == 3 && part.index == 2 { continue }
         if merge {
             if x>>p.merge_level == dx[i]>>p.merge_level && y>>p.merge_level == dy[i]>>p.merge_level { continue }
             if part.index == 1 {

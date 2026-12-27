@@ -40,7 +40,10 @@ priv fn h_scaling(mut b: Bits, present: bool) -> Vec<HScaling> fails { Error } {
         let n = if size == 0 { 4u64 } else { 8u64 }
         let scan = h_scan(n,0)
         for id in 0u64..6 {
-            if id%step != 0 { continue }
+            if id%step != 0 {
+                out[18+id] = out[12+id]
+                continue
+            }
             let at = size*6+id
             if !present || !flag(mut b)? {
                 let delta = if present { ue(mut b)?.to_u64()*step } else { 0u64 }

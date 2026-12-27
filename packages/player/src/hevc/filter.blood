@@ -72,17 +72,17 @@ priv fn h_filter_luma(mut v: [i16], at: u64, step: u64, along: u64, depth: i64, 
             delta = std.num.clamp(delta,-tc,tc)
             let t = tc>>1
             if a {
-                v[q-step] = clip_pixel(p0+delta,depth)
+                v[q-step] = h_clip(p0+delta,depth)
                 if dp < lim {
                     let change = (((p2+p0+1)>>1)-p1+delta)>>1
-                    v[q-2*step] = clip_pixel(p1+std.num.clamp(change,-t,t),depth)
+                    v[q-2*step] = h_clip(p1+std.num.clamp(change,-t,t),depth)
                 }
             }
             if b {
-                v[q] = clip_pixel(q0-delta,depth)
+                v[q] = h_clip(q0-delta,depth)
                 if dq < lim {
                     let change = (((q2+q0+1)>>1)-q1-delta)>>1
-                    v[q+step] = clip_pixel(q1+std.num.clamp(change,-t,t),depth)
+                    v[q+step] = h_clip(q1+std.num.clamp(change,-t,t),depth)
                 }
             }
         }
@@ -97,8 +97,8 @@ priv fn h_filter_chroma(mut v: [i16], at: u64, step: u64, along: u64, depth: i64
         let q0 = v[q].to_i64()
         let change = (4*(q0-p0)+v[q-2*step].to_i64()-v[q+step].to_i64()+4)>>3
         let delta = std.num.clamp(change,-tc,tc)
-        if a { v[q-step] = clip_pixel(p0+delta,depth) }
-        if b { v[q] = clip_pixel(q0-delta,depth) }
+        if a { v[q-step] = h_clip(p0+delta,depth) }
+        if b { v[q] = h_clip(q0-delta,depth) }
     }
 }
 
@@ -108,20 +108,22 @@ priv fn h_cross(a: HCtb, b: HCtb, p: HParams) -> bool {
 
 priv fn h_filter_band(mut pixels: [i16], f: HFrame, s: HSequence, p: HParams, plane: u64,
     vertical: bool, top: u64) {
-    let factor = 1i64<<(s.depth-8)
-    let scale = if plane == 0 { 1u64 } else { 2u64 }
-    let stride = s.width.to_u64()/scale
+    let depth = h_depth(s,plane)
+    let factor = 1i64<<(depth-8)
+    let sx = h_sx(s,plane).to_u64()
+    let sy = h_sy(s,plane).to_u64()
+    let stride = s.width.to_u64()/sx
     let mask = if vertical { 1u8 } else { 2u8 }
     let step = if vertical { 1u64 } else { stride }
     let along = if vertical { stride } else { 1u64 }
     let rows = pixels.len()/stride
     let y = if vertical { 0u64 } else { 4u64 }
     while y < rows {
-        let cy = ((y+top)*scale).to_i64()
+        let cy = ((y+top)*sy).to_i64()
         let x = if vertical { 8u64 } else { 0u64 }
         while x < stride {
             let at = y*stride+x
-            let cx = (x*scale).to_i64()
+            let cx = (x*sx).to_i64()
             x += if vertical { 8u64 } else { 4u64 }
             let b = f.cells[h_cell(s,cx,cy)]
             if (b.prediction|b.transform)&mask == 0 { continue }
@@ -138,11 +140,11 @@ priv fn h_filter_band(mut pixels: [i16], f: HFrame, s: HSequence, p: HParams, pl
                 let index = std.num.clamp(qp+block.beta,0,51)
                 let beta = if index < 16 { 0i64 } else if index < 29 { index-10 } else { 2*index-38 }
                 let tc = H_TC[std.num.clamp(qp+2*(bs-1)+block.tc,0,53).to_u64()]
-                h_filter_luma(mut pixels,at,step,along,s.depth,beta*factor,tc*factor,!a.no_filter,!b.no_filter)
+                h_filter_luma(mut pixels,at,step,along,depth,beta*factor,tc*factor,!a.no_filter,!b.no_filter)
             } else {
-                let q = h_chroma_qp(qp+p.chroma[plane-1])
+                let q = h_chroma_qp(s,qp+p.chroma[plane-1])
                 let c = H_TC[std.num.clamp(q+2+block.tc,0,53).to_u64()]*factor
-                h_filter_chroma(mut pixels,at,step,along,s.depth,c,!a.no_filter,!b.no_filter)
+                h_filter_chroma(mut pixels,at,step,along,depth,c,!a.no_filter,!b.no_filter)
             }
         }
         y += if vertical { 4u64 } else { 8u64 }
@@ -151,10 +153,9 @@ priv fn h_filter_band(mut pixels: [i16], f: HFrame, s: HSequence, p: HParams, pl
 
 priv fn h_deblock(mut f: HFrame, s: HSequence, p: HParams) needs { std.tasks.Tasks } {
     let out = std.mem.replace(mut f.pic.yuv,[])
-    for plane in 0u64..3 {
-        let scale = if plane == 0 { 1u64 } else { 2u64 }
-        let stride = s.width.to_u64()/scale
-        let height = s.height.to_u64()/scale
+    for plane in 0u64..h_planes(s) {
+        let stride = (s.width/h_sx(s,plane)).to_u64()
+        let height = (s.height/h_sy(s,plane)).to_u64()
         let base = h_base(s,plane)
         let end = base+height*stride
         let rows = if stride*height < 262144 { height } else { ((height+63)/64)*8 }
@@ -208,13 +209,16 @@ priv fn h_sao_group(mut output: [i16], input: [i16], i: u64, at: u64, step: i64,
 
 priv fn h_sao_band(mut output: [i16], input: [i16], f: HFrame, s: HSequence, p: HParams,
     plane: u64, first: i64, last: i64) {
+    let depth = h_depth(s,plane)
     let x_step = [1i64,0,1,1]
     let y_step = [0i64,1,1,-1]
-    let scale = if plane == 0 { 1i64 } else { 2i64 }
-    let pitch = s.width/scale
-    let side = (1i64<<s.ctb)/scale
+    let sx = h_sx(s,plane)
+    let sy = h_sy(s,plane)
+    let pitch = s.width/sx
+    let width = (1i64<<s.ctb)/sx
+    let height = (1i64<<s.ctb)/sy
     let base = h_base(s,plane)
-    let origin = base+(first*side*pitch).to_u64()
+    let origin = base+(first*height*pitch).to_u64()
     for by in first..last {
         for bx in 0i64..s.cols {
             let block = f.blocks[(by*s.cols+bx).to_u64()]
@@ -223,39 +227,39 @@ priv fn h_sao_band(mut output: [i16], input: [i16], f: HFrame, s: HSequence, p: 
             let dx = x_step[params.edge.to_u64()]
             let dy = y_step[params.edge.to_u64()]
             let offset = dy*pitch+dx
-            let end = std.num.min((bx+1)*side,pitch)
-            let bottom = std.num.min((by+1)*side,s.height/scale)
+            let end = std.num.min((bx+1)*width,pitch)
+            let bottom = std.num.min((by+1)*height,s.height/sy)
             let margin = if params.kind == 1 { 0i64 } else { dx }
             let check = p.bypass || s.pcm_free
-            for y in by*side..bottom {
-                let interior = !check && (params.kind == 1 || dy == 0 || (y > by*side && y+1 < bottom))
-                let cursor = bx*side
+            for y in by*height..bottom {
+                let interior = !check && (params.kind == 1 || dy == 0 || (y > by*height && y+1 < bottom))
+                let cursor = bx*width
                 while cursor < end {
                     let x = cursor
                     let i = base+(y*pitch+x).to_u64()
-                    if interior && x >= bx*side+margin && x+8+margin <= end {
-                        h_sao_group(mut output,input,i,i-origin,offset,params,s.depth)
+                    if depth <= 12 && interior && x >= bx*width+margin && x+8+margin <= end {
+                        h_sao_group(mut output,input,i,i-origin,offset,params,depth)
                         cursor += 8
                         continue
                     }
                     cursor += 1
-                    if check && f.cells[h_cell(s,x*scale,y*scale)].no_filter { continue }
+                    if check && f.cells[h_cell(s,x*sx,y*sy)].no_filter { continue }
                     let v = input[i]
                     let cat = 0i64
                     if params.kind == 1 {
-                        cat = ((v.to_i64()>>(s.depth-5))-params.band+32)&31
+                        cat = (((v.to_i64()+h_bias(depth))>>(depth-5))-params.band+32)&31
                         if cat >= 4 { continue }
                         cat += 1
                     } else {
-                        if !h_sao_neighbor(f,s,p,block,(x-dx)*scale,(y-dy)*scale)
-                            || !h_sao_neighbor(f,s,p,block,(x+dx)*scale,(y+dy)*scale) { continue }
+                        if !h_sao_neighbor(f,s,p,block,(x-dx)*sx,(y-dy)*sy)
+                            || !h_sao_neighbor(f,s,p,block,(x+dx)*sx,(y+dy)*sy) { continue }
                         let a = input[(i.to_i64()-offset).to_u64()]
                         let b = input[(i.to_i64()+offset).to_u64()]
                         cat = h_sign(v,a)+h_sign(v,b)+2
                         if cat == 2 { continue }
                         if cat < 2 { cat += 1 }
                     }
-                    output[i-origin] = clip_pixel(v.to_i64()+params.offset[cat.to_u64()],s.depth)
+                    output[i-origin] = h_clip(v.to_i64()+params.offset[cat.to_u64()],depth)
                 }
             }
         }
@@ -267,11 +271,11 @@ priv fn h_sao(mut f: HFrame, s: HSequence, p: HParams) needs { std.tasks.Tasks }
     let output = std.mem.replace(mut f.pic.yuv,[])
     let input = output.clone()
     let height = if s.width*s.height >= 524288 { (s.rows+7)/8 } else { s.rows }
-    for plane in 0u64..3 {
-        let scale = if plane == 0 { 1i64 } else { 2i64 }
+    for plane in 0u64..h_planes(s) {
+        let factor = h_sx(s,plane)*h_sy(s,plane)
         let base = h_base(s,plane)
-        let end = base+(s.width*s.height/(scale*scale)).to_u64()
-        let span = ((height<<s.ctb)*s.width/(scale*scale)).to_u64()
+        let end = base+(s.width*s.height/factor).to_u64()
+        let span = ((height<<s.ctb)*s.width/factor).to_u64()
         std.tasks.par_for_chunks_mut<i16>(mut output[base..end],span,|part, mut pixels| {
             let first = part.to_i64()*height
             h_sao_band(mut pixels,input,f,s,p,plane,first,std.num.min(s.rows,first+height))

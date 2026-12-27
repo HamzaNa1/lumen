@@ -1,0 +1,77 @@
+namespace player
+
+@derive(Copy)
+priv struct HWaiting {
+    index: u64
+    poc: i64
+    age: i64 = 0
+}
+
+priv struct HOrder {
+    index: u64 = 0
+    pending: Vec<HWaiting> = []
+    dropped: Vec<HWaiting> = []
+}
+
+priv fn h_bump(mut q: HOrder, dpb: [HPicture], s: HSequence, before: bool) {
+    while !q.pending.is_empty() {
+        let needed = q.pending.len() > s.reorder
+        let first = 0u64
+        let full = dpb.len()
+        for i in 0u64..q.pending.len() {
+            let item = q.pending[i]
+            if item.poc < q.pending[first].poc { first = i }
+            if s.latency > 0 && item.age >= s.latency { needed = true }
+            if before {
+                let retained = false
+                for pic in dpb { if item.poc == pic.poc { retained = true; break } }
+                if !retained { full += 1 }
+            }
+        }
+        if !needed && (!before || full < s.buffers.to_u64()) { break }
+        let _ = q.pending.swap_remove(first) ?? { return }
+    }
+}
+
+// The player holds the frames. A sequence boundary can cancel only pictures still awaiting output.
+priv fn h_schedule(mut q: HOrder, dpb: [HPicture], s: HSequence, sh: HSlice, restart: bool) {
+    if restart {
+        if sh.discard || sh.nal == 21 { q.dropped = std.mem.replace(mut q.pending,[]) }
+        else { q.pending.clear() }
+    } else { h_bump(mut q,dpb,s,true) }
+    if sh.output {
+        for i in 0u64..q.pending.len() {
+            if q.pending[i].poc > sh.poc { q.pending[i].age += 1 }
+        }
+        q.pending.push(HWaiting { index: q.index, poc: sh.poc })
+        h_bump(mut q,dpb,s,false)
+    }
+}
+
+priv fn h_pending(v: VideoDecoder, distance: u64) -> bool {
+    if v is .H265 { decoder } {
+        for item in decoder.order.pending {
+            if decoder.order.index-item.index == distance { return true }
+        }
+    }
+    false
+}
+
+priv fn h_drop_prior(v: VideoDecoder, next: u64, mut queued: Vec<QueuedFrame>, mut bytes: u64) {
+    match v {
+        .H265 { decoder } => {
+            let q = decoder.order
+            for item in q.dropped {
+                let offset = q.index-item.index
+                for i in 0u64..queued.len() {
+                    if queued[i].index+offset == next {
+                        bytes -= frame_storage(queued[i].frame)
+                        queued[i].frame = Frame {}
+                        break
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}

@@ -13,6 +13,7 @@ priv struct HVector {
 priv struct HCell {
     depth: i8 = -1
     mode: i8 = -1
+    chroma: i8 = -1
     qp: i8 = 0
     ready: u8 = 0
     cbf: bool = false
@@ -48,6 +49,7 @@ priv struct HPicture {
     mv: Vec<[HVector;2]> = []
     poc: i64 = 0
     reference: bool = false
+    output: bool = false
 }
 
 priv fn h_workspace() -> Vec<Sum8> {
@@ -67,6 +69,12 @@ priv struct HFrame {
     prev_qp: i64 = 0
     qp: i64 = 0
     delta: bool = false
+    adjusted: bool = false
+    adjustment: [i64;2] = [0;2]
+    luma: Vec<i64> = []
+    carry: [u8;1024] = [0;1024]
+    wave: [u8;1024] = [0;1024]
+    wave_at: i64 = -1
     count: i64 = 0
 }
 
@@ -76,6 +84,8 @@ pub struct Hevc {
     priv dpb: Vec<HPicture> = []
     priv prev: i64 = 0
     priv skip_leading: bool = false
+    priv ended: bool = true
+    priv order: HOrder = HOrder {}
 }
 
 pub fn Hevc.new(data: [u8]) -> Hevc fails { Error } {
@@ -100,9 +110,40 @@ priv fn h_neighbor(f: HFrame, s: HSequence, x: i64, y: i64) -> HCell {
 }
 
 @inline
+priv fn h_depth(s: HSequence, plane: u64) -> i64 {
+    if plane == 0 { s.depth } else { s.chroma_depth }
+}
+
+// Center full 16-bit samples so predictions and filters keep their signed 16-bit storage.
+@inline
+priv fn h_bias(depth: i64) -> i64 {
+    if depth == 16 { 32768i64 } else { 0i64 }
+}
+
+@inline
+priv fn h_clip(v: i64, depth: i64) -> i16 {
+    if depth == 16 { std.num.clamp(v,-32768,32767).to_i16() } else { clip_pixel(v,depth) }
+}
+
+@inline
+priv fn h_sx(s: HSequence, plane: u64) -> i64 {
+    if plane != 0 && (s.format == 1 || s.format == 2) { 2i64 } else { 1i64 }
+}
+
+@inline
+priv fn h_sy(s: HSequence, plane: u64) -> i64 {
+    if plane != 0 && s.format == 1 { 2i64 } else { 1i64 }
+}
+
+@inline
+priv fn h_planes(s: HSequence) -> u64 {
+    if s.format == 0 { 1u64 } else { 3u64 }
+}
+
+@inline
 priv fn h_base(s: HSequence, plane: u64) -> u64 {
     let count = (s.width*s.height).to_u64()
-    if plane == 0 { 0u64 } else { count+(plane-1)*(count/4) }
+    if plane == 0 { 0u64 } else { count+(plane-1)*(count/(h_sx(s,1)*h_sy(s,1)).to_u64()) }
 }
 
 priv fn h_mark(mut f: HFrame, s: HSequence, x: i64, y: i64, w: i64, h: i64, transform: bool) {

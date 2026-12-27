@@ -28,6 +28,14 @@ priv const HC_CSBF: u64 = 79
 priv const HC_SIG: u64 = 83
 priv const HC_G1: u64 = 127
 priv const HC_G2: u64 = 151
+priv const HC_DPCM: u64 = 157
+priv const HC_DPCM_DIR: u64 = 159
+priv const HC_ADJUST: u64 = 161
+priv const HC_ADJUST_ID: u64 = 162
+priv const HC_SCALE: u64 = 163
+priv const HC_SCALE_SIGN: u64 = 171
+// Rice adaptation travels with the probability states across wavefront rows.
+priv const HC_RICE: u64 = 173
 
 priv const H_INIT: [[u8;157];3] = [
     [

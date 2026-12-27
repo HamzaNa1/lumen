@@ -1,0 +1,102 @@
+namespace player
+
+priv fn h_parameter(mut cfg: HConfig, kind: u8, nal: [u8]) fails { Error } {
+    if nal.len() < 3 || nal.len() > 65535 { fail .Video }
+    let bytes = rbsp(nal[1..])?
+    let b = Bits { data: bytes }
+    if kind == 33 {
+        let (key,_) = h_sequence_id(mut b)?
+        if key == cfg.s.id {
+            cfg.s.id = -1
+            cfg.p.id = -1
+        }
+        let i = key.to_u64()
+        while cfg.sequences.len() <= i { cfg.sequences.push([]) }
+        cfg.sequences[i] = move bytes
+    } else {
+        let key = ue(mut b)?
+        if key > 63 || ue(mut b)? > 15 { fail .Video }
+        if key == cfg.p.id { cfg.p.id = -1 }
+        let i = key.to_u64()
+        while cfg.params.len() <= i { cfg.params.push([]) }
+        cfg.params[i] = move bytes
+    }
+}
+
+// A PPS may precede its SPS. Its tile grid and QP constraints depend on that exact sequence.
+priv fn h_activate(mut cfg: HConfig, key: i64) -> bool fails { Error } {
+    if key == cfg.p.id { return false }
+    let id = key.to_u64()
+    if id >= cfg.params.len() || cfg.params[id].is_empty() { fail .Video }
+    let b = Bits { data: cfg.params[id] }
+    let _ = ue(mut b)?
+    let seq = ue(mut b)?
+    let changed = false
+    if seq != cfg.s.id {
+        let i = seq.to_u64()
+        if i >= cfg.sequences.len() || cfg.sequences[i].is_empty() { fail .Video }
+        let s = h_sequence(cfg.sequences[i])?
+        changed = s.width != cfg.s.width || s.height != cfg.s.height || s.depth != cfg.s.depth ||
+            s.chroma_depth != cfg.s.chroma_depth || s.format != cfg.s.format
+        cfg.s = move s
+    }
+    cfg.p = h_params(cfg.params[id],cfg.s)?
+    changed
+}
+
+priv fn h_slice_params(mut cfg: HConfig, kind: u8, bytes: [u8]) -> bool fails { Error } {
+    let b = Bits { data: bytes, pos: if kind >= 16 && kind <= 23 { 2u64 } else { 1u64 } }
+    h_activate(mut cfg,ue(mut b)?)?
+}
+
+priv fn h_initial(mut cfg: HConfig) fails { Error } {
+    for id in 0u64..cfg.params.len() {
+        if cfg.params[id].is_empty() { continue }
+        let b = Bits { data: cfg.params[id] }
+        let _ = ue(mut b)?
+        let seq = ue(mut b)?.to_u64()
+        if seq < cfg.sequences.len() && !cfg.sequences[seq].is_empty() {
+            let _ = h_activate(mut cfg,id.to_i64())?
+            return
+        }
+    }
+    for bytes in cfg.sequences {
+        if !bytes.is_empty() { cfg.s = h_sequence(bytes)?; return }
+    }
+}
+
+priv fn h_config(data: [u8]) -> HConfig fails { Error } {
+    let config = HConfig {}
+    if data.len() >= 7 && data[0] == 0 {
+        let bytes = annex_packet(data)?
+        let pos = 0u64
+        while pos < bytes.len() {
+            let n = nal_length(bytes,pos,4)?
+            pos += 4
+            let kind = (bytes[pos]>>1)&63
+            if kind == 33 || kind == 34 { h_parameter(mut config,kind,bytes[pos..pos+n])? }
+            pos += n
+        }
+        h_initial(mut config)?
+        if config.s.id < 0 { fail .Video }
+        return config
+    }
+    if data.len() < 23 || data[0] != 1 { fail .Video }
+    config.length = (data[21]&3).to_u64()+1
+    let pos = 23u64
+    for _ in 0u64..data[22].to_u64() {
+        if pos+3 > data.len() { fail .Truncated }
+        let kind = data[pos]&63
+        let count = std.bytes.load_u16_be(data,pos+1).to_u64()
+        pos += 3
+        for _ in 0u64..count {
+            let n = nal_length(data,pos,2)?
+            pos += 2
+            if n < 3 || (data[pos]>>1)&63 != kind { fail .Video }
+            if kind == 33 || kind == 34 { h_parameter(mut config,kind,data[pos..pos+n])? }
+            pos += n
+        }
+    }
+    h_initial(mut config)?
+    config
+}

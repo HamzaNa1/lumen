@@ -50,14 +50,14 @@ priv fn h_add_residual(mut pixels: [i16], delta: [i16], start: u64, depth: i64) 
 priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { std.tasks.Tasks } {
     let s = decoder.config.s
     let size = (s.width*s.height).to_u64()
-    let delta = std.mem.replace(mut f.pic.yuv,Vec.filled(size*3/2,0i16))
+    let delta = std.mem.replace(mut f.pic.yuv,Vec.filled(h_base(s,h_planes(s)),0i16))
     let work = std.mem.replace(mut f.partitions,[])
     let motion = f.vectors.view_of()
-    for plane in 0u64..3 {
-        let scale = if plane == 0 { 1u64 } else { 2u64 }
+    for plane in 0u64..h_planes(s) {
+        let factor = (h_sx(s,plane)*h_sy(s,plane)).to_u64()
         let base = h_base(s,plane)
-        let end = base+size/(scale*scale)
-        let span = (s.width.to_u64()<<s.ctb.to_u64())/(scale*scale)
+        let end = base+size/factor
+        let span = (s.width.to_u64()<<s.ctb.to_u64())/factor
         std.tasks.par_for_chunks_mut<i16>(mut f.pic.yuv[base..end],span,|row, mut pixels| {
             let prediction = h_workspace()
             let origin = base+row*span
@@ -65,7 +65,7 @@ priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { s
                 let part = HPart { x: job.x.to_i64(), y: job.y.to_i64(), w: job.w.to_i64(), h: job.h.to_i64() }
                 h_compensate(mut pixels,mut prediction,decoder,sh,part,motion[job.motion],plane,plane+1,origin)
             }
-            h_add_residual(mut pixels,delta,origin,s.depth)
+            h_add_residual(mut pixels,delta,origin,h_depth(s,plane))
         })
     }
     // Intra predictions can now read completed inter blocks and earlier intra blocks in coding order.
@@ -74,11 +74,11 @@ priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { s
         h_predict(mut f,s,decoder.config.p,job.plane,job.x,job.y,job.log,job.mode,job.available)
         if !job.coded { continue }
         let n = 1u64<<job.log
-        let pitch = s.width.to_u64()>>yes(job.plane != 0)
+        let pitch = (s.width/h_sx(s,job.plane)).to_u64()
         let base = h_base(s,job.plane)+job.y.to_u64()*pitch+job.x.to_u64()
         for row in 0u64..n {
             let at = base+row*pitch
-            h_add_residual(mut f.pic.yuv[at..at+n],delta,at,s.depth)
+            h_add_residual(mut f.pic.yuv[at..at+n],delta,at,h_depth(s,job.plane))
         }
     }
 }

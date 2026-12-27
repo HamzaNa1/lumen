@@ -1,12 +1,19 @@
 namespace player
 
-priv fn h_chroma_qp(q: i64) -> i64 {
+priv fn h_chroma_qp(s: HSequence, q: i64) -> i64 {
+    if s.format != 1 { return std.num.min(q,51) }
     let curve = [29i64,30,31,32,33,33,34,34,35,35,36,36,37,37]
     if q < 30 { q } else if q > 43 { q-6 } else { curve[(q-30).to_u64()] }
 }
 
-priv fn h_requant(mut d: [i64;1024], log: u64, qp: i64, depth: i64, scale: HScaling) -> bool {
-    let shifts = depth+log.to_i64()-5
+@inline
+priv fn h_range(s: HSequence, depth: i64) -> i64 {
+    if s.extended { std.num.max(15i64,depth+6) } else { 15i64 }
+}
+
+priv fn h_requant(mut d: [i64;1024], log: u64, qp: i64, s: HSequence, depth: i64, scale: HScaling) -> bool {
+    let shifts = depth+log.to_i64()+10-h_range(s,depth)
+    let limit = 1i64<<h_range(s,depth)
     let round = 1i64<<(shifts-1)
     let mul = [40i64,45,51,57,64,72]
     let factor = mul[(qp%6).to_u64()]<<(qp/6)
@@ -17,14 +24,15 @@ priv fn h_requant(mut d: [i64;1024], log: u64, qp: i64, depth: i64, scale: HScal
         if i > 0 { ac = true }
         let m = if log <= 3 { scale.values[i].to_i64() } else if i == 0 { scale.dc }
             else { scale.values[((i/n)>>(log-3))*8+((i%n)>>(log-3))].to_i64() }
-        d[i] = std.num.clamp((d[i]*factor*m+round)>>shifts,-32768,32767)
+        d[i] = std.num.clamp((d[i]*factor*m+round)>>shifts,-limit,limit-1)
     }
     ac
 }
 
-priv fn h_inverse(mut data: [i64;1024], log: u64, depth: i64, dst: bool, skip: bool, ac: bool) {
+priv fn h_inverse(mut data: [i64;1024], log: u64, s: HSequence, depth: i64, dst: bool, skip: bool, ac: bool) {
     let n = 1u64<<log
-    let shift = 20-depth
+    let shift = std.num.max(20-depth,if s.extended { 11i64 } else { 0i64 })
+    let limit = 1i64<<h_range(s,depth)
     let bias = 1i64<<(shift-1)
     if skip {
         for i in 0u64..n*n { data[i] = ((data[i]<<(5+log.to_i64()))+bias)>>shift }
@@ -58,7 +66,7 @@ priv fn h_inverse(mut data: [i64;1024], log: u64, depth: i64, dst: bool, skip: b
             }
             for j in 0u64..n {
                 let result = (values[j]+add)>>count
-                if pass == 0 { temp[i*n+j] = std.num.clamp(result,-32768,32767) }
+                if pass == 0 { temp[i*n+j] = std.num.clamp(result,-limit,limit-1) }
                 else { data[i*n+j] = result }
             }
         }
@@ -67,13 +75,36 @@ priv fn h_inverse(mut data: [i64;1024], log: u64, depth: i64, dst: bool, skip: b
 
 priv fn h_transform(mut c: Entropy, s: HSequence, p: HParams, sh: HSlice, plane: u64, log: u64, mode: i64, bypassed: bool, q: i64, mut coeff: [i64;1024]) fails { Error } {
     let luma = plane == 0
-    let skip = p.skip && !bypassed && log == 2 && bin(mut c,HC_TR_SKIP+(if luma { 0u64 } else { 1u64 }))? != 0
-    h_coeffs(mut c,log,luma,mode,p.hide && !bypassed,mut coeff)?
-    if bypassed { return }
-    let offset = 6*(s.depth-8)
-    let qp = if luma { q } else { h_chroma_qp(std.num.clamp(q+sh.chroma[plane-1],-offset,57)) }
-    let matrix = (log-2)*6+plane+(if mode < 0 { 3u64 } else { 0u64 })
-    let scale = if !p.scaling.is_empty() { p.scaling[matrix] } else if !s.scaling.is_empty() { s.scaling[matrix] } else { HScaling {} }
-    let ac = h_requant(mut coeff,log,qp+offset,s.depth,scale)
-    h_inverse(mut coeff,log,s.depth,mode >= 0 && luma && log == 2,skip,ac)
+    let skip = p.skip && !bypassed && log <= p.skip_log && bin(mut c,HC_TR_SKIP+(if luma { 0u64 } else { 1u64 }))? != 0
+    let raw = skip || bypassed
+    let direction = -1i64
+    if raw && mode >= 0 && s.implicit_dpcm && (mode == 10 || mode == 26) { direction = mode/26 }
+    if raw && mode < 0 && s.explicit_dpcm && bin(mut c,HC_DPCM+yes(!luma))? != 0 {
+        direction = bin(mut c,HC_DPCM_DIR+yes(!luma))?
+    }
+    h_coeffs(mut c,s,log,luma,raw,mode,p.hide && !bypassed && direction < 0,mut coeff)?
+    if !bypassed {
+        let depth = h_depth(s,plane)
+        let offset = 6*(depth-8)
+        let qp = if luma { q } else { h_chroma_qp(s,std.num.clamp(q+sh.chroma[plane-1],-offset,57)) }
+        let matrix = (log-2)*6+plane+(if mode < 0 { 3u64 } else { 0u64 })
+        let scale = if skip && log > 2 { HScaling {} } else if !p.scaling.is_empty() { p.scaling[matrix] }
+            else if !s.scaling.is_empty() { s.scaling[matrix] } else { HScaling {} }
+        let ac = h_requant(mut coeff,log,qp+offset,s,depth,scale)
+        h_inverse(mut coeff,log,s,depth,mode >= 0 && luma && log == 2,skip,ac)
+    }
+    if raw && log == 2 && mode >= 0 && s.rotate {
+        for i in 0u64..8 {
+            let swap = coeff[i]
+            coeff[i] = coeff[15-i]
+            coeff[15-i] = swap
+        }
+    }
+    if direction >= 0 {
+        let n = 1u64<<log
+        let step = if direction == 0 { 1u64 } else { n }
+        for i in step..n*n {
+            if direction == 1 || i%n != 0 { coeff[i] += coeff[i-step] }
+        }
+    }
 }

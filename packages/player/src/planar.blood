@@ -75,6 +75,7 @@ priv fn scalar_frame(mut colors: ColorOutput, s: VideoSignal, bytes: [u8], sampl
     let hdr = hdr_storage(s,y.width,y.height)
     let mid = 1i64<<(depth+5)
     let bias = (m.bias<<(depth-8))*m.y
+    let center = if depth == 16 { 32768i64 } else { 0i64 }
     let h = if s.horizontal == 2 { 2i64 } else { 1i64 }
     let y_step = if packed { 2u64 } else { 1u64 }
     let c_step = if packed { 4u64 } else { 1u64 }
@@ -82,9 +83,9 @@ priv fn scalar_frame(mut colors: ColorOutput, s: VideoSignal, bytes: [u8], sampl
         let py = phase(j,y.height,u.sy,s.vertical)
         for i in 0u64..y.width {
             let px = phase(i,y.width,u.sx,h)
-            let a = component(bytes,samples,y.offset+j*y.stride+i*y_step)
-            let b = interpolate_uv(bytes,samples,u,px,py,c_step)
-            let c = interpolate_uv(bytes,samples,v,px,py,c_step)
+            let a = component(bytes,samples,y.offset+j*y.stride+i*y_step)+center
+            let b = interpolate_uv(bytes,samples,u,px,py,c_step)+center*64
+            let c = interpolate_uv(bytes,samples,v,px,py,c_step)+center*64
             let dst = (j*y.width+i)*4
             let pixel = if code == 0 {
                 // In the RGB color space the stored planes are G, B, R.
