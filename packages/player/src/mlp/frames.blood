@@ -1,0 +1,44 @@
+namespace player
+
+priv fn mlp_frame(mut f: Elementary, data: [u8]) -> SoundFrame fails { Error } {
+    if mlp_major(data) { f.mlp = mlp_header(data)? }
+    if f.mlp.rate == 0 { fail .Audio }
+    SoundFrame {
+        codec: "mlpa", size: mlp_size(data)?, samples: f.mlp.frames,
+        rate: f.mlp.rate, channels: f.mlp.channels
+    }
+}
+
+// One TrueHD access unit at 48 kHz carries just 40 samples. Keep random access at every major sync.
+priv fn append_sound(mut t: Track, sample: Sample, start: Option<u64>) {
+    if t.codec == "mlpa" && !sample.key && !t.samples.is_empty() {
+        let i = t.samples.len()-1
+        let prev = t.samples[i]
+        let end = prev.offset+prev.size.to_u64()
+        if (start ?? end) == end && sample.offset >= end && prev.blocks == sample.blocks && prev.duration < 0.025 &&
+            sample.offset+sample.size.to_u64()-prev.offset <= 1048576 && (prev.pts+prev.duration-sample.pts).abs() < 0.000001 {
+            t.samples[i].size = (sample.offset+sample.size.to_u64()-prev.offset).to_u32()
+            t.samples[i].duration += sample.duration
+            return
+        }
+    }
+    t.samples.push(sample)
+}
+
+priv fn mlp_blocks(data: [u8], id: u64) -> Vec<u8> fails { Error } {
+    let n = mlp_size(data)?
+    if n > data.len() { fail .Truncated }
+    if n == data.len() { return [] }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(data[..n])
+    while n < data.len() {
+        let block = element(data[n..],data.len()-n)?
+        if block.id != 0xa3 { fail .Malformed }
+        let payload = data[n+block.header..n+block.end]
+        let track = vint(payload,false)?
+        if track.value != id || payload.len() <= track.width+3 || payload[track.width+2]&6 != 0 { fail .Malformed }
+        bytes.push_bytes(payload[track.width+3..])
+        n += block.end
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}

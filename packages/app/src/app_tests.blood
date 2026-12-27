@@ -670,7 +670,7 @@ test "a stale load more action cannot repeat a page or load into a different sea
     assert a.take_commands().len() == 1
 }
 
-test "desktop track and quality choices reflect the source even after MPV reports a smaller frame" {
+test "desktop track and quality choices reflect the source even after switching to a smaller frame" {
     let a = App.new(true)
     start_playback(mut a, "movie", r#"{"title":"Test","kind":"movie","durationMs":20000}"#, 8.0, false)
     let cmds = ui.Cmds.new<Msg>()
@@ -699,7 +699,7 @@ test "desktop track and quality choices reflect the source even after MPV report
         kind: "player.state"
         body: """
         {"sessionId":"second","media":{"video":{"size":{"height":1080}}},"videoHeight":360,
-         "converted":true,"adaptive":true,"quality":"auto","selectedAudioStreamId":"a","measuredKbps":2500,
+         "converted":true,"adaptive":true,"quality":"auto","selectedAudioStreamId":"a","selectedSubtitleStreamId":"s","measuredKbps":2500,
          "defaultTracks":{"audio":"b","subtitle":""},
          "streams":[{"id":"a","ordinal":0,"kind":"audio","language":"en","channels":6},
                     {"id":"b","ordinal":1,"kind":"audio","language":"en","channels":6},
@@ -708,7 +708,9 @@ test "desktop track and quality choices reflect the source even after MPV report
     }), mut cmds)
     let report = playback_info_json(a)
     assert report.contains("Converting (360p)") && report.contains("Auto (360p)")
-    assert report.contains("Unavailable while converting") && report.contains("6 channels")
+    let (subtitles, _) = track_options(a, "subtitle")
+    assert subtitles.len() == 2 && subtitles[0].is_empty() && subtitles[1] == "s"
+    assert report.contains("ASS") && report.contains("6 channels")
     assert report.contains("992 kbps") && report.contains("2.50 Mbps")
     let (audio, labels) = track_options(a, "audio")
     assert audio[1] == "b" && labels[0] != labels[1] && labels[1].ends_with("Default")
@@ -723,6 +725,16 @@ test "desktop track and quality choices reflect the source even after MPV report
         """
     }), mut cmds)
     assert playback_info_json(a).contains("588 kbps")
+}
+
+test "hidden diagnostics do not invalidate the open playback settings" {
+    let a = App.new(false)
+    a.path = "/player"
+    a.player.id = "movie"
+    a.player.settings_open = true
+    let before = a11y_snapshot(a)
+    a.player.info_json = r#"{"droppedFrames":"2","playerDimensions":"720×480"}"#
+    assert a11y_snapshot(a) == before
 }
 
 test "mixed subtitle formats offer the browser only tracks it can display" {

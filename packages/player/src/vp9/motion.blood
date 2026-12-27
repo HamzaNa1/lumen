@@ -1,0 +1,176 @@
+namespace player
+
+@derive(Copy)
+priv struct N9Candidates {
+    vector: [MotionVector;2] = [MotionVector {};2]
+    count: u64 = 0
+    context: u64 = 0
+}
+
+@inline
+priv fn n9_append(mut list: N9Candidates, v: MotionVector) {
+    if list.count == 2 || (list.count == 1 && list.vector[0] == v) { return }
+    list.vector[list.count] = v
+    list.count += 1
+}
+
+@inline
+priv fn n9_high(v: MotionVector) -> bool { v.x.to_i64().abs() < 64 && v.y.to_i64().abs() < 64 }
+
+priv fn n9_clip_mv(value: i16, pos: u64, limit: u64, log: u8, low: bool) -> i16 {
+    let n = std.num.max(1u64,(1u64<<log.to_u64())>>1)
+    let v = std.num.clamp(value.to_i64(),-64*pos.to_i64()-128,64*(limit.to_i64()-pos.to_i64()-n.to_i64())+128)
+    (if low { v/2*2 } else { v }).to_i16()
+}
+
+priv fn n9_candidates(d: Vp9, t: N9Tile, loc: N9Pos, c: N9Cell, ref: u8, sub: u64) -> N9Candidates {
+    let shape = 3*std.num.min(c.wl,c.hl).to_u64()+if c.wl < c.hl { 1u64 } else if c.wl > c.hl { 2u64 } else { 0u64 }
+    let list = N9Candidates {}
+    let counter = 0u64
+    for pass in 0u64..2 {
+        for i in 0u64..9 {
+            if list.count == 2 && i >= 2 { break }
+            let neighbor = N9Cell {}
+            let block = 3u64
+            if i == 8 {
+                if !t.h.use_prev || d.previous.len() != t.grid.len() { continue }
+                neighbor = d.previous[loc.y*t.h.cols+loc.x]
+            } else {
+                let j = 16*shape+2*i
+                let y = loc.y.to_i64()+N9_SEARCH[j]
+                let x = loc.x.to_i64()+N9_SEARCH[j+1]
+                if x < t.left.to_i64() || x >= t.right.to_i64() || y < 0 || y >= t.h.rows.to_i64() { continue }
+                neighbor = t.grid[y.to_u64()*t.h.cols+x.to_u64()]
+                if i < 2 && pass == 0 {
+                    counter += [9u64,9,9,9,9,9,9,9,9,9,0,0,3,1][neighbor.modes[3].to_u64()]
+                    if sub < 4 { block = if N9_SEARCH[j+1] == 0 { 2+(sub&1) } else { 1+(sub&2) } }
+                }
+            }
+            for j in 0u64..2 {
+                let frame = neighbor.refs[j]
+                if frame == 0 || (frame == ref) != (pass == 0) { continue }
+                let mv = neighbor.mv[block][j]
+                if pass != 0 {
+                    if j == 1 && neighbor.mv[block][0] == mv { continue }
+                    if t.h.sign[frame.to_u64()] != t.h.sign[ref.to_u64()] {
+                        mv.x = (-mv.x.to_i64()).to_i16()
+                        mv.y = (-mv.y.to_i64()).to_i16()
+                    }
+                }
+                n9_append(mut list,mv)
+            }
+        }
+        if list.count == 2 { break }
+    }
+    list.context = [2u64,3,4,1,3,0,0,0,0,5,5,0,5,0,0,0,0,0,6][counter]
+    for i in 0u64..2 {
+        let v = list.vector[i]
+        let low = sub >= 4 && (!t.h.precise || !n9_high(v))
+        v.x = n9_clip_mv(v.x,loc.x,t.h.cols,c.wl,low)
+        v.y = n9_clip_mv(v.y,loc.y,t.h.rows,c.hl,low)
+        list.vector[i] = v
+    }
+    list
+}
+
+priv fn n9_sub_mv(d: Vp9, t: N9Tile, loc: N9Pos, c: N9Cell, ref: u64, sub: u64, which: u64) -> MotionVector {
+    let candidates = n9_candidates(d,t,loc,c,c.refs[ref],sub)
+    if sub == 0 { return candidates.vector[which] }
+    let list = N9Candidates {}
+    if sub == 3 {
+        n9_append(mut list,c.mv[2][ref])
+        n9_append(mut list,c.mv[1][ref])
+    }
+    n9_append(mut list,c.mv[0][ref])
+    for v in candidates.vector { n9_append(mut list,v) }
+    list.vector[which]
+}
+
+priv fn n9_mv_class(mut r: BoolReader, mut p: N9Probs, component: u64) -> u64 fails { Error } {
+    let tree = [0i64,2,-1,4,6,8,-2,-3,10,12,-4,-5,-6,14,16,18,-7,-8,-9,-10]
+    let i = 0u64
+    loop {
+        let one = n9_bit(mut r,mut p,N9_CLASS+10*component+(i>>1))?
+        let next = tree[i+n9_num(one)]
+        if next <= 0 { return (-next).to_u64() }
+        i = next.to_u64()
+    }
+}
+
+priv fn n9_mv_component(mut r: BoolReader, mut p: N9Probs, axis: u64, hp: bool) -> i64 fails { Error } {
+    let negative = n9_bit(mut r,mut p,N9_SIGN+axis)?
+    let class = n9_mv_class(mut r,mut p,axis)?
+    let integer = 0u64
+    let fraction = 0u64
+    let high = 1u64
+    if class == 0 {
+        integer = n9_num(n9_bit(mut r,mut p,N9_BIT0+axis)?)
+        fraction = n9_chain(mut r,mut p,N9_FR0+6*axis+3*integer,3)?
+        if !hp { n9_count(mut p,N9_HP0+axis,true) }
+        if hp { high = n9_num(n9_bit(mut r,mut p,N9_HP0+axis)?) }
+    } else {
+        integer = 1u64<<class
+        for i in 0u64..class { integer |= n9_num(n9_bit(mut r,mut p,N9_BITS+10*axis+i)?)<<i }
+        fraction = n9_chain(mut r,mut p,N9_FR+3*axis,3)?
+        if !hp { n9_count(mut p,N9_HP+axis,true) }
+        if hp { high = n9_num(n9_bit(mut r,mut p,N9_HP+axis)?) }
+    }
+    let v = (8*integer+2*fraction+high+1).to_i64()
+    if negative { -v } else { v }
+}
+
+priv fn n9_new_mv(mut r: BoolReader, mut p: N9Probs, v: MotionVector, precise: bool) -> MotionVector fails { Error } {
+    let joint = n9_chain(mut r,mut p,N9_JOINT,3)?
+    let hp = precise && n9_high(v)
+    let y = v.y.to_i64()
+    let x = v.x.to_i64()
+    if joint&2 != 0 { y += n9_mv_component(mut r,mut p,0,hp)? }
+    if joint&1 != 0 { x += n9_mv_component(mut r,mut p,1,hp)? }
+    if x.abs() >= 16384 || y.abs() >= 16384 { fail .Video }
+    MotionVector { x: x.to_i16(), y: y.to_i16() }
+}
+
+priv fn n9_inter_mode(mut r: BoolReader, mut p: N9Probs, ctx: u64) -> u8 fails { Error } {
+    [12u8,10,11,13][n9_chain(mut r,mut p,N9_MODE+3*ctx,3)?]
+}
+
+priv fn n9_inter_modes(d: Vp9, mut t: N9Tile, mut r: BoolReader, loc: N9Pos, above: N9Cell, left: N9Cell, mask: u8, mut c: N9Cell) fails { Error } {
+    if mask&4 != 0 { c.refs[0] = t.h.features.value[c.segment.to_u64()][2].to_u8() }
+    else { c.refs = n9_references(mut r,mut t.p,t.h,loc,above,left)? }
+    let count = 1+n9_num(c.refs[1] != 0)
+    let predictors = [N9Candidates {};2]
+    for i in 0u64..count { predictors[i] = n9_candidates(d,t,loc,c,c.refs[i],4) }
+    let ctx = predictors[0].context
+    let small = c.wl == 0 || c.hl == 0
+    let mode = 12u8
+    if mask&8 != 0 && small { fail .Malformed }
+    if !small && mask&8 == 0 { mode = n9_inter_mode(mut r,mut t.p,ctx)? }
+    if t.h.interpolation == 4 {
+        let a = if above.refs[0] == 0 { 3u8 } else { above.filter }
+        let b = if left.refs[0] == 0 { 3u8 } else { left.filter }
+        let context = if a == b || b == 3 { a } else if a == 3 { b } else { 3u8 }
+        c.filter = n9_chain(mut r,mut t.p,N9_FILTER+2*context.to_u64(),2)?.to_u8()
+    } else { c.filter = t.h.interpolation.to_u8() }
+    let width = if c.wl == 0 { 1u64 } else { 2u64 }
+    let height = if c.hl == 0 { 1u64 } else { 2u64 }
+    for y in 0u64..2/height {
+        for x in 0u64..2/width {
+            let at = 2*y+x
+            if small { mode = n9_inter_mode(mut r,mut t.p,ctx)? }
+            let vector = [MotionVector {};2]
+            for i in 0u64..count {
+                vector[i] = if mode == 12 { MotionVector {} }
+                    else if mode == 13 { n9_new_mv(mut r,mut t.p,predictors[i].vector[0],t.h.precise)? }
+                    else if small { n9_sub_mv(d,t,loc,c,i,at,mode.to_u64()-10) }
+                    else { predictors[i].vector[mode.to_u64()-10] }
+            }
+            for j in 0u64..height {
+                for i in 0u64..width {
+                    let k = at+2*j+i
+                    c.mv[k] = vector
+                    c.modes[k] = mode
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,75 @@
+namespace player
+
+test "multiplexed Ogg follows each stream through Skeleton pages, an interleaved Theora packet and an empty repeat" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.ogv")?
+        let movie = index(data)?
+        assert movie.tracks.len() == 2 && movie.duration == 1.5
+        let t = movie.tracks[0]
+        assert t.codec == "V_THEORA" && t.width == 160 && t.height == 96
+        assert t.samples.len() == 36 && t.samples[11].size == 0 && t.keyframe(25) == 24
+        let d = th_open(t.config)?
+        // CRC32 over the visible Y, Cb and Cr planes from MPV, repeating frame 10 for the empty packet.
+        let reference: [u32;36] = [
+            279533573,4064674051,3132551841,632739132,1384943390,2649065953,
+            1176756066,3845471584,197942080,3446989727,779520894,779520894,
+            1268595521,2329360192,4173453293,3605905280,3550696614,1041708272,
+            2305954723,435893005,2575402123,1351133893,1425972017,2017105202,
+            1288052519,830185345,489006354,492718422,940288618,173191690,
+            1374087834,3910536235,3445535297,2519908969,2077532706,751230686
+        ]
+        for i in 0u64..36 {
+            let s = t.samples[i]
+            let raw = data[s.offset..s.offset+s.size.to_u64()]
+            let joined = mux_payload(movie,0,s,raw)?
+            if i == 0 { assert !joined.is_empty() && joined.len() < raw.len() }
+            th_access(mut d,if joined.is_empty() { raw } else { joined.view_of() })?
+            assert std.hash.crc32(d.previous) == reference[i]
+        }
+        let p = Playback.open(move movie,Selection {})?
+        let frames: Vec<u32> = []
+        let values: Vec<f32> = []
+        for i in 0u64..36 {
+            let c = present(mut p,data)?
+            assert (c.start-i.to_f64()/24.0).abs() < 0.000001 && c.audio.frames() == 2000
+            values.append_move(move c.audio.samples)
+            frames.push(std.hash.crc32(c.frame.pixels))
+        }
+        assert p.advance()? is .End && frames[11] == frames[10] && frames[12] != frames[11]
+        for (i,want) in [(46013u64,19987i64),(46146,-17373),(46279,12979),(46545,3989),(46811,-4759)] {
+            assert ((values[2*i].to_f64()*32768.0).round().to_i64()-want).abs() <= 1
+        }
+        for i in [35u64,23,11,12,0,22,25] {
+            p.seek(Selection { seconds: (i.to_f64()+0.01)/24.0 })?
+            let c = present(mut p,data)?
+            assert std.hash.crc32(c.frame.pixels) == frames[i]
+            let start = (c.start*48000.0).round().to_u64()*2
+            assert c.audio.samples == values[start..start+c.audio.samples.len()].to_vec()
+        }
+        assert (try th_open(b"\x02\x2a\0")) is .Err(.Truncated)
+        assert (try th_access(mut d,b"\xff")) is .Err(.Video)
+        assert (try index(data[..data.len()-1])) is .Err(.Truncated)
+    }
+}
+
+test "seeking into a Matroska cluster restores the Vorbis sample grid after the first overlap" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/cue.mkv")?
+        let p = Playback.open(index(data)?,Selection {})?
+        let values: Vec<f32> = []
+        loop {
+            let c = present(mut p,data)?
+            values.append_move(move c.audio.samples)
+            if c.end == p.duration { break }
+        }
+        for seconds in [1.947f64,1.38,1.065] {
+            let m = Movie.window(data.len(),seconds)
+            while !m.feed(data[m.offset..m.offset+m.needed])? {}
+            assert m.jumped
+            let q = Playback.open(move m,Selection { seconds })?
+            let c = present(mut q,data)?
+            let start = (seconds*48000.0).round().to_u64()*2
+            assert c.audio.frames() > 0 && c.audio.samples == values[start..start+c.audio.samples.len()].to_vec()
+        }
+    }
+}

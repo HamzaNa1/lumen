@@ -1,0 +1,50 @@
+namespace desktop
+
+// Resolve families to installed assets only. A subtitle can never supply a file path.
+priv fn caption_paths(name: str, bold: bool, italic: bool, script: u32) -> Vec<str> {
+    let slant = if italic { "Italic" } else { "" }
+    let style = if bold { "Bold$slant" } else if italic { "Italic" } else { "Regular" }
+    let family = std.text.ascii_lower_str(name.trim())
+    let mono = family == "courier" || family == "courier new" || family.contains("mono")
+    let serif = family == "times" || family == "times new roman" || family == "serif"
+    let paths = Vec.new<str>()
+    if std.os.target() == std.os.Os.Windows {
+        let suffix = if bold { if italic { "bi" } else { "bd" } } else if italic { "i" } else { "" }
+        let win = if mono { "cour" } else if serif { "times" } else { "arial" }
+        if script == 0x3000 { paths.push("C:/Windows/Fonts/meiryo.ttc"); paths.push("C:/Windows/Fonts/msyh.ttc") }
+        paths.push("C:/Windows/Fonts/$win$suffix.ttf")
+        paths.push("C:/Windows/Fonts/arial.ttf")
+    } else if std.os.target() == std.os.Os.MacOs {
+        let mac = if mono { "Courier New" } else if serif { "Times New Roman" } else { "Arial" }
+        let suffix = if bold { if italic { " Bold Italic" } else { " Bold" } } else if italic { " Italic" } else { "" }
+        paths.push("/System/Library/Fonts/Supplemental/$mac$suffix.ttf")
+        paths.push("/System/Library/Fonts/Supplemental/Arial.ttf")
+        paths.push("/System/Library/Fonts/Helvetica.ttc")
+    } else {
+        let root = "/usr/share/fonts/truetype"
+        let weight = if bold { "Bold" } else { "Regular" }
+        if script == 0x600 { paths.push("$root/noto/NotoSansArabic-$weight.ttf") }
+        if script == 0x590 { paths.push("$root/noto/NotoSansHebrew-$weight.ttf") }
+        if script == 0x3000 { paths.push("$root/droid/DroidSansFallbackFull.ttf") }
+        let dejavu = if mono { "DejaVuSansMono" } else if serif { "DejaVuSerif" } else { "DejaVuSans" }
+        let cut = if italic && !serif { if bold { "-BoldOblique" } else { "-Oblique" } }
+            else if style != "Regular" { "-$style" } else { "" }
+        if family.starts_with("dejavu") || script != 0 { paths.push("$root/dejavu/$dejavu$cut.ttf") }
+        let latin = if mono { "Mono" } else if serif { "Serif" } else { "Sans" }
+        if family == "sans-serif" || family.starts_with("noto") { paths.push("$root/noto/Noto$latin-$style.ttf") }
+        paths.push("$root/liberation/Liberation$latin-$style.ttf")
+        paths.push("$root/liberation2/Liberation$latin-$style.ttf")
+        paths.push("$root/dejavu/$dejavu$cut.ttf")
+        paths.push("$root/dejavu/DejaVuSans.ttf")
+    }
+    paths
+}
+
+priv layer SystemCaptionFonts: player.CaptionFonts needs { std.sys.Fs } {
+    fn load(family: str, bold: bool, italic: bool, script: u32) -> Vec<u8> {
+        for path in caption_paths(family,bold,italic,script) {
+            if (try std.sys.Fs.read_regular_bounded(path,16777216)) is .Ok(bytes) { return std.bytes.Bytes.into_vec(move bytes) }
+        }
+        []
+    }
+}

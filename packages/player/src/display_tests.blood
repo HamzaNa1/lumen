@@ -1,0 +1,229 @@
+namespace player
+
+test "QuickTime rotation, mirror and pixel shape follow the track matrix without changing decode order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let p = Playback.open(index(data)?,Selection {})?
+        let original = present(mut p,data)?
+        let w = original.frame.width
+        let h = original.frame.height
+        let tk = std.bytes.find(data,0,data.len(),"tkhd")+44
+        let pasp = std.bytes.find(data,0,data.len(),"pasp")+4
+        std.bytes.store_u32_be(mut data.items,pasp,4)
+        std.bytes.store_u32_be(mut data.items,pasp+4,3)
+        let n = 0xffff0000u32
+        let u = 65536u32
+        let entries: [[u32;4];8] = [[u,0,0,u],[0,u,n,0],[n,0,0,n],[0,n,u,0],[n,0,0,u],[u,0,0,n],[0,u,u,0],[0,n,n,0]]
+        for k in 0u64..8 {
+            for j in 0u64..4 { std.bytes.store_u32_be(mut data.items,tk+(j+j/2)*4,entries[k][j]) }
+            let player = Playback.open(index(data)?,Selection {})?
+            let c = present(mut player,data)?
+            let portrait = k == 1 || k == 3 || k >= 6
+            assert c.frame.width == (if portrait { h } else { w })
+            assert c.frame.height == (if portrait { w } else { h })
+            assert c.frame.pixel_aspect == (if portrait { 0.75 } else { 4.0/3.0 })
+            assert c.start == original.start && c.end == original.end
+            for y in 0u64..h {
+                for x in 0u64..w {
+                    let pos = match k {
+                        0 => y*w+x
+                        1 => x*h+h-1-y
+                        2 => (h-1-y)*w+w-1-x
+                        3 => (w-1-x)*h+y
+                        4 => y*w+w-1-x
+                        5 => (h-1-y)*w+x
+                        6 => x*h+y
+                        _ => (w-1-x)*h+h-1-y
+                    }
+                    assert std.bytes.load_u32_le(c.frame.pixels,pos*4) == std.bytes.load_u32_le(original.frame.pixels,(y*w+x)*4)
+                }
+            }
+        }
+        std.bytes.store_u32_be(mut data.items,pasp+4,0)
+        let m = index(data)?
+        assert m.tracks[0].layout.aspect == 0.0
+    }
+}
+
+test "Matroska applies pixel cropping before display dimensions and counterclockwise projection" {
+    let v: [u8;30] = [
+        0x54,0xcc,0x81,1, 0x54,0xbb,0x81,2, 0x54,0xdd,0x81,1,
+        0x54,0xb0,0x81,16, 0x54,0xba,0x81,9,
+        0x76,0x70,0x87, 0x76,0x75,0x84,0x42,0xb4,0,0
+    ]
+    let t = Track { kind: .Video, id: 1, codec: "vp08", width: 5, height: 4 }
+    matroska_display(mut t,v)?
+    let f = Frame { width: 5, height: 4, pixels: Vec.filled(80,0u8) }
+    for i in 0u64..20 { f.pixels[i*4] = i.to_u8() }
+    display_frame(mut f,t.layout)?
+    assert f.width == 2 && f.height == 3 && f.pixel_aspect == 27.0/32.0
+    let expected = [13u8,18,12,17,11,16]
+    for i in 0u64..6 { assert f.pixels[i*4] == expected[i] }
+    v[3] = 4
+    assert (try matroska_display(mut t,v)) is .Err(.Malformed)
+    assert (try display_frame(mut f,t.layout)) is .Err(.Video)
+}
+
+test "The SDR surface respects HDR transfer metadata and display primaries" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/hdr.mp4")?
+        let transfer = std.bytes.find(data,0,data.len(),"nclx")+6
+        assert std.bytes.load_u16_be(data,transfer) == 16
+        // SDR reference values at the same rows of a 10-bit gray ramp, in both transfer functions.
+        let rows = [0u64,5,15,30,50,60,80,90,120,179]
+        let pq: [[i64;3];10] = [
+            [1,0,2],[8,6,8],[21,18,20],[44,41,44],[88,85,87],[121,115,119],
+            [200,192,199],[252,244,250],[255,255,255],[255,255,255]
+        ]
+        let hlg: [[i64;3];10] = [
+            [1,0,2],[13,10,13],[34,31,34],[66,62,65],[108,105,107],[131,127,130],
+            [173,170,173],[195,191,193],[255,255,255],[255,255,255]
+        ]
+        for tag in [16u16,18u16] {
+            std.bytes.store_u16_be(mut data.items,transfer,tag)
+            let p = Playback.open(index(data)?,Selection {})?
+            let c = present(mut p,data)?
+            assert c.frame.depth == 10 && c.frame.primaries == 9 && c.frame.transfer == tag.to_i64()
+            for i in 0u64..rows.len() {
+                let v = if tag == 16 { pq[i] } else { hlg[i] }
+                for k in 0u64..3 {
+                    assert (c.frame.pixels[4*c.frame.width*rows[i]+k].to_i64()-v[k]).abs() <= 2
+                }
+            }
+        }
+        let colors = ColorOutput {}
+        let red = [325i16,325,325,325,361,963]
+        let f = output420(mut colors,video_signal(VideoSignal {},6,6,6,false),[],red,10,2,2,0,0,2,2)
+        assert (f.pixels[0].to_i64()-250).abs() <= 2
+        assert f.pixels[1] >= 47 && f.pixels[1] <= 49 && f.pixels[2] == 0
+    }
+}
+
+test "Chroma reconstruction follows the sample location across short rows and odd frame edges" {
+    let source = [126u8,126,126,126,126,126,126,126,126,126,126,126,128,184,128,128,128,128]
+    let colors = ColorOutput {}
+    let left = [128i64,188,246,187,128,128]
+    let center = [128i64,158,216,217,157,128]
+    for location in [1i64,2i64] {
+        let signal = video_signal(VideoSignal { horizontal: location },1,1,1,false)
+        for width in [6u64,5,1] {
+            let frame = output420(mut colors,signal,source,[],8,6,2,0,0,width,if width == 6 { 2 } else { 1 })
+            for x in 0u64..width {
+                let v = if location == 1 { left[x] } else { center[x] }
+                assert (frame.pixels[4*x+2].to_i64()-v).abs() <= 1
+            }
+        }
+    }
+}
+
+test "Enlarging a picture keeps the reference filter response and source dimensions" {
+    let source = Frame { width: 13, height: 1, pixels: Vec.filled(52,128u8) }
+    for i in 0u64..13 { source.pixels[i*4+3] = 255 }
+    source.pixels[6*4] = 207
+    provide { std.tasks.PoolTasks } { source.prepare_texture(78,6) }
+    let (w,h,pixels) = source.texture()
+    assert w == 78 && h == 6 && source.width == 13 && source.height == 1
+    let response = [116i64,118,123,134,150,167,185,199,207,206,199,185,168,149,134,124,117,116]
+    for i in 0u64..response.len() {
+        let at = (30+i)*4
+        assert (pixels[at].to_i64()-response[i]).abs() <= 2
+        assert pixels[at+1] == 128 && pixels[at+2] == 128 && pixels[at+3] == 255
+    }
+    provide { std.tasks.PoolTasks } { source.prepare_texture(13,1) }
+    let (normal,_,rgba) = source.texture()
+    assert normal == 13 && rgba[6*4] == 207
+}
+
+test "PQ highlights contribute to neighboring pixels before clipping to the display" {
+    // A patch of a 10-bit test pattern and the matching MPV software surface at 6x.
+    let y = [
+        598i16,534,497,64,509,626,570,554, 196,823,393,124,590,919,879,863,
+        522,730,823,542,473,68,224,433, 666,140,863,855,750,546,489,943,
+        393,485,252,361,907,204,690,321, 124,325,273,799,204,196,514,686
+    ]
+    let data = [514i16;72]
+    for i in 0u64..y.len() { data[i] = y[i] }
+    let colors = ColorOutput {}
+    let pq = video_signal(colors.container,9,16,9,false)
+    let frame = output420(mut colors,pq,[],data,10,8,6,0,0,8,6)
+    provide { std.tasks.PoolTasks } { frame.prepare_texture(48,36) }
+    let (width,height,pixels) = frame.texture()
+    assert width == 48 && height == 36
+    let red = [250i64,220,217,226,230,219,188,142,91,45,11]
+    let green = [242i64,212,209,218,222,211,181,137,88,44,11]
+    for i in 0u64..red.len() {
+        let at = (15*width+22+i)*4
+        assert (pixels[at].to_i64()-red[i]).abs() <= 2
+        assert (pixels[at+1].to_i64()-green[i]).abs() <= 2
+    }
+}
+
+test "Filtering video with transparency cannot bleed the color of an invisible pixel into the picture" {
+    let source = Frame { width: 2, height: 1, has_alpha: true, pixels: [0u8,255,0,0,255,0,0,255] }
+    provide { std.tasks.PoolTasks } { source.prepare_texture(16,8) }
+    let (w,h,pixels) = source.texture()
+    assert w == 16 && h == 8
+    for i in 5u64..11 {
+        let at = i*4
+        assert pixels[at+3] > 0 && pixels[at+3] < 255
+        assert pixels[at] == 255 && pixels[at+1] == 0 && pixels[at+2] == 0
+    }
+    let g = Graphics { width: 2, height: 1 }
+    let bitmap = SubtitleImage { id: 1, width: 1, height: 1, data: [0u8] }
+    paint_region(mut source,g,SubtitleRegion { id: 1, x: 0, y: 0 },bitmap,[0x80ff0000u32])
+    assert std.bytes.load_u32_le(source.pixels,0) == 0x80ff0000
+}
+
+test "Reducing a picture to the desktop window filters both axes and preserves the MPV impulse response" {
+    let source = Frame { width: 60, height: 60, pixels: Vec.filled(60*60*4,128u8) }
+    for y in 0u64..60 {
+        for x in 0u64..60 {
+            let at = (y*60+x)*4
+            if x == 6 || x == 27 || x == 49 { source.pixels[at] = 207 }
+            if y == 6 || y == 27 || y == 49 { source.pixels[at+2] = 207 }
+            source.pixels[at+3] = 255
+        }
+    }
+    provide { std.tasks.PoolTasks } { source.prepare_texture(40,44) }
+    let (w,h,pixels) = source.texture()
+    assert w == 40 && h == 40
+    let response = [128i64,128,126,137,178,123,129,128,128,128,128,128,128,128,128,128,126,137,178,123,
+        129,128,128,128,128,128,128,128,128,128,129,121,160,160,121,129,128,128,128,128]
+    for i in 0u64..40 {
+        assert (pixels[4*i].to_i64()-response[i]).abs() <= 2
+        assert (pixels[4*w*i+2].to_i64()-response[i]).abs() <= 2
+    }
+    let (fresh,_,full) = source.texture_for(80,60)
+    assert fresh == 60 && full[4*6] == 207
+    let (small,_,_) = source.texture_for(40,44)
+    assert small == 40
+    provide { std.tasks.PoolTasks } { source.prepare_texture(41,63) }
+    let (odd,_,resized) = source.texture()
+    assert odd == 41 && resized.len() == 4*41*41 && resized[resized.len()-1] == 255
+    provide { std.tasks.PoolTasks } { source.prepare_texture(60,60) }
+    let (original,_,bytes) = source.texture()
+    assert original == 60 && bytes[4*6] == 207
+}
+
+test "cropped 10-bit chroma and window filtering agree at boundaries between row workers" {
+    provide { std.tasks.PoolTasks } {
+        let w = 1026u64
+        let h = 546u64
+        let input = Vec.filled(1040u64*560*3/2,0i16)
+        for i in 0u64..input.len() { input[i] = ((i*11+i/509*53)&1023).to_i16() }
+        let signal = VideoSignal { matrix: 1, horizontal: 2 }
+        let colors = ColorOutput {}
+        let whole = output420(mut colors,signal,[],input,10,1040,560,6,8,w,h)
+        colors.deferred = true
+        let frame = output420(mut colors,signal,[],input,10,1040,560,6,8,w,h)
+        let renderer = VideoRenderer.new()
+        renderer.render(mut frame,762,412)
+        assert frame.pixels.view_of() == whole.pixels.view_of()
+        let (width,height,texture) = frame.texture()
+        assert width == 762 && height == 405
+        let pixels = Vec.filled(width*height*4,0u8)
+        let columns = row_filters(w,width)
+        filter_rows(mut pixels,whole,columns,width,height,0)
+        assert texture == pixels.view_of()
+    }
+}

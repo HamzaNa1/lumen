@@ -1,0 +1,154 @@
+namespace player
+
+@derive(Copy)
+priv struct A1Band {
+    info: VideoPlane
+    src: [i16]
+    raw: [i16]
+    depth: i64
+    top: i64
+    bottom: i64
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+}
+
+@inline
+priv fn a1_sample(b: A1Band, x: i64, y: i64) -> i64 {
+    let cx = std.num.clamp(x+b.x.to_i64(),0,b.info.width.to_i64()-1)
+    let cy = std.num.clamp(y+b.y.to_i64(),0,b.info.height.to_i64()-1)
+    let outside = cy < b.top || cy >= b.bottom
+    if outside { cy = std.num.clamp(cy,b.top-2,b.bottom+1) }
+    let at = b.info.offset+cy.to_u64()*b.info.stride+cx.to_u64()
+    if outside && !b.raw.is_empty() { b.raw[at].to_i64() } else { b.src[at].to_i64() }
+}
+
+priv fn a1_wiener(mut out: [i16], b: A1Band, u: A1Unit) {
+    let first = if b.depth == 12 { 5i64 } else { 3i64 }
+    let offset = 1i64<<(b.depth+6-first)
+    let max = (1i64<<b.depth)-1
+    let temp = [0i64;4480]
+    let horizontal = u.coeff[1]
+    let vertical = u.coeff[0]
+    for j in 0u64..b.h+6 {
+        let row = j.to_i64()-3
+        for i in 0u64..b.w {
+            let col = i.to_i64()
+            let v = a1_sample(b,col,row)
+            let sum = 128*v
+            for k in 0u64..3 {
+                let dx = 3-k.to_i64()
+                sum += horizontal[k]*(a1_sample(b,col-dx,row)+a1_sample(b,col+dx,row)-2*v)
+            }
+            temp[j*b.w+i] = std.num.clamp(a1_round(sum,first),-offset,3*offset-1)
+        }
+    }
+    for j in 0u64..b.h {
+        let start = b.info.offset+(j+b.y)*b.info.stride+b.x
+        for i in 0u64..b.w {
+            let v = temp[(j+3)*b.w+i]
+            let sum = 128*v
+            for k in 0u64..3 {
+                sum += vertical[k]*(temp[(j+k)*b.w+i]+temp[(j+6-k)*b.w+i]-2*v)
+            }
+            out[start+i] = std.num.clamp(a1_round(sum,14-first),0,max).to_i16()
+        }
+    }
+}
+
+priv fn a1_guided_pass(mut work: [i64], b: A1Band, radius: u64, eps: i64, gain: i64) {
+    if eps == 0 || gain == 0 { return }
+    let width = 2*radius+1
+    let n = (width*width).to_i64()
+    let scale = (1048576+n*n*eps/2)/(n*n*eps)
+    let inverse = (4096+n/2)/n
+    let shift = b.depth-8
+    let stride = b.w+2
+    let coeff = [0i64;4356]
+    let offset = [0i64;4356]
+    for j in 0u64..b.h+2 {
+        if radius == 2 && j&1 == 1 { continue }
+        for i in 0u64..b.w+2 {
+            let sum = 0i64
+            let energy = 0i64
+            for y in 0u64..width {
+                for x in 0u64..width {
+                    let v = a1_sample(b,(i+x).to_i64()-1-radius.to_i64(),(j+y).to_i64()-1-radius.to_i64())
+                    sum += v
+                    energy += v*v
+                }
+            }
+            let mean = a1_round(sum,shift)
+            let variance = std.num.max(0i64,n*a1_round(energy,2*shift)-mean*mean)
+            let z = a1_round(variance*scale,20)
+            let factor = if z >= 255 { 256i64 } else if z == 0 { 1i64 } else { (z*256+z/2)/(z+1) }
+            coeff[j*stride+i] = factor
+            offset[j*stride+i] = a1_round((256-factor)*sum*inverse,12)
+        }
+    }
+    for j in 0u64..b.h {
+        let bits = if radius == 2 && j&1 != 0 { 8i64 } else { 9i64 }
+        for i in 0u64..b.w {
+            let a = 0i64
+            let d = 0i64
+            for y in 0u64..3 {
+                if radius == 2 && (j+y)&1 != 0 { continue }
+                for x in 0u64..3 {
+                    let weight = if radius == 2 { if x == 1 { 6i64 } else { 5i64 } }
+                        else if x == 1 || y == 1 { 4i64 } else { 3i64 }
+                    let k = (j+y)*stride+i+x
+                    a += weight*coeff[k]
+                    d += weight*offset[k]
+                }
+            }
+            let v = b.src[b.info.offset+(b.y+j)*b.info.stride+b.x+i].to_i64()
+            work[j*b.w+i] += gain*(a1_round(a*v+d,bits)-16*v)
+        }
+    }
+}
+
+priv fn a1_guided(mut out: [i16], b: A1Band, u: A1Unit) {
+    let work = [0i64;4096]
+    a1_guided_pass(mut work,b,2,A1_SGR[0][u.set],u.weight[0])
+    a1_guided_pass(mut work,b,1,A1_SGR[1][u.set],128-u.weight[0]-u.weight[1])
+    for j in 0u64..b.h {
+        let start = b.info.offset+(b.y+j)*b.info.stride+b.x
+        for i in 0u64..b.w {
+            let v = b.src[start+i].to_i64()+a1_round(work[j*b.w+i],11)
+            out[start+i] = std.num.clamp(v,0,(1i64<<b.depth)-1).to_i16()
+        }
+    }
+}
+
+priv fn a1_restore(mut f: A1Frame, raw: [i16]) {
+    let h = f.pic.h
+    if h.restore[0] == 0 && h.restore[1] == 0 && h.restore[2] == 0 { return }
+    let src = f.pic.pixels.clone()
+    for p in 0u64..3 {
+        if h.restore[p] == 0 { continue }
+        let info = f.pic.planes[p]
+        let unit = h.unit[p]
+        let cols = a1_unit_count(info.width,unit)
+        let rows = a1_unit_count(info.height,unit)
+        let size = 64u64>>info.sy
+        let up = 8u64>>info.sy
+        let y = 0u64
+        while y < info.height {
+            let end = ((y+up)/size+1)*size-up
+            let row = std.num.min(rows-1,(y+up)/unit)
+            let x = 0u64
+            while x < info.width {
+                let col = std.num.min(cols-1,x/unit)
+                let w = std.num.min(info.width-x,64u64>>info.sx)
+                let b = A1Band { info, src: src.view_of(), raw, depth: h.s.depth, top: end.to_i64()-size.to_i64(),
+                    bottom: end.to_i64(), x, y, w, h: std.num.min(end,info.height)-y }
+                let u = f.units[p][row*cols+col]
+                if u.kind == 1 { a1_wiener(mut f.pic.pixels,b,u) }
+                if u.kind == 2 { a1_guided(mut f.pic.pixels,b,u) }
+                x += w
+            }
+            y = end
+        }
+    }
+}

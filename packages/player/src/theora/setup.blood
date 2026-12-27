@@ -1,0 +1,143 @@
+namespace player
+
+@derive(Copy)
+priv struct ThHeader {
+    width: u64
+    height: u64
+    x: u64
+    y: u64
+    stride: u64
+    rows: u64
+    sx: u64
+    sy: u64
+    shift: u64
+    revision: u8
+    color: i64
+    aspect: f64
+    duration: f64
+}
+
+priv struct Theora {
+    h: ThHeader
+    limits: [i64;64] = [0;64]
+    matrices: Vec<[i16;64]> = []
+    trees: Vec<i16> = []
+    roots: [i16;80] = [0;80]
+    planes: [VideoPlane;3] = [VideoPlane {};3]
+    order: Vec<u32> = []
+    ends: Vec<u32> = []
+    macro: Vec<u32> = []
+    previous: Vec<u8> = []
+    golden: Vec<u8> = []
+    colors: ColorOutput = ColorOutput {}
+}
+
+priv fn th_signature(d: [u8], kind: u8) -> bool {
+    d.len() >= 7 && d[0] == kind && std.bytes.find(d,1,7,b"theora") == 1
+}
+
+priv fn th_header(id: [u8]) -> ThHeader fails { Error } {
+    if !th_signature(id,128) || id.len() < 42 { fail .Malformed }
+    if id[7] != 3 || id[8] != 2 || id[9] > 1 { fail .Unsupported }
+    let b = Bits { data: id, pos: 80 }
+    let stride = bits(mut b,16)?.to_u64()*16
+    let rows = bits(mut b,16)?.to_u64()*16
+    let width = bits(mut b,24)?.to_u64()
+    let height = bits(mut b,24)?.to_u64()
+    let x = bits(mut b,8)?.to_u64()
+    let bottom = bits(mut b,8)?.to_u64()
+    if stride > 8192 || rows > 8192 || stride*rows > 16777216 { fail .Limit }
+    if width == 0 || height == 0 || x+width > stride || bottom+height > rows { fail .Malformed }
+    let fps = bits(mut b,32)?.to_f64()
+    let scale = bits(mut b,32)?.to_f64()
+    if fps == 0.0 || scale == 0.0 { fail .Malformed }
+    let par = bits(mut b,24)?.to_f64()
+    let unit = bits(mut b,24)?.to_f64()
+    let color = bits(mut b,8)?
+    b.pos += 30
+    let shift = bits(mut b,5)?.to_u64()
+    let format = bits(mut b,2)?
+    if format == 1 || bits(mut b,3)? != 0 { fail .Unsupported }
+    ThHeader {
+        width, height, stride, rows, x, y: rows-bottom-height,
+        sx: if format == 3 { 0 } else { 1 }, sy: if format == 0 { 1 } else { 0 },
+        shift, revision: id[9], color, duration: scale/fps,
+        aspect: if par > 0.0 && unit > 0.0 { par/unit } else { 1.0 }
+    }
+}
+
+priv fn th_quant(mut d: Theora, mut b: Bits) fails { Error } {
+    let n = bits(mut b,3)?
+    for x in mut d.limits { x = bits(mut b,n)? }
+    let ac = [0i64;64]
+    let dc = [0i64;64]
+    n = bits(mut b,4)?+1
+    for x in mut ac { x = bits(mut b,n)? }
+    n = bits(mut b,4)?+1
+    for x in mut dc { x = bits(mut b,n)? }
+    let count = bits(mut b,9)?.to_u64()+1
+    if count > 384 { fail .Malformed }
+    let base = Vec.filled(count,[0u8;64])
+    for matrix in mut base {
+        for x in mut matrix { x = bits(mut b,8)?.to_u8() }
+    }
+    let width = ilog(count-1).to_i64()
+    let weights = [[0u8;64];64]
+    let intra: Vec<[[u8;64];64]> = []
+    for k in 0u64..6 {
+        if k == 0 || flag(mut b)? {
+            let from = bits(mut b,width)?.to_u64()
+            let lo = 0u64
+            while lo < 63 {
+                let hi = lo+1+bits(mut b,ilog(62-lo).to_i64())?.to_u64()
+                let to = bits(mut b,width)?.to_u64()
+                if hi > 63 || from >= count || to >= count { fail .Malformed }
+                for q in lo..hi+1 {
+                    for i in 0u64..64 {
+                        let v = (hi-q)*base[from][i].to_u64()+(q-lo)*base[to][i].to_u64()
+                        weights[q][i] = ((2*v+hi-lo)/(2*(hi-lo))).to_u8()
+                    }
+                }
+                lo = hi
+                from = to
+            }
+        } else if k >= 3 && flag(mut b)? { weights = intra[k-3] }
+        if k < 3 { intra.push(weights) }
+        for q in 0u64..64 {
+            let matrix = [0i16;64]
+            for i in 0u64..64 {
+                let scale = if i == 0 { dc[q] } else { ac[q] }
+                let low = (if i == 0 { 16i64 } else { 8i64 })*(if k < 3 { 1 } else { 2 })
+                matrix[i] = std.num.clamp(scale*weights[q][i].to_i64()/100*4,low,4096i64).to_i16()
+            }
+            d.matrices.push(matrix)
+        }
+    }
+}
+
+priv fn th_tree(mut b: Bits, mut nodes: Vec<i16>, start: u64) -> i16 fails { Error } {
+    if flag(mut b)? { return (-1-bits(mut b,5)?).to_i16() }
+    if nodes.len()-start >= 62 { fail .Malformed }
+    let index = nodes.len()
+    nodes.push(0)
+    nodes.push(0)
+    let left = th_tree(mut b,mut nodes,start)?
+    let right = th_tree(mut b,mut nodes,start)?
+    nodes[index] = left
+    nodes[index+1] = right
+    index.to_i16()
+}
+
+priv fn th_open(config: [u8]) -> Theora fails { Error } {
+    let (id,setup) = xiph_headers(config)?
+    if !th_signature(setup,130) { fail .Malformed }
+    let d = Theora { h: th_header(id)? }
+    let b = Bits { data: setup, pos: 56 }
+    th_quant(mut d,mut b)?
+    for i in 0u64..80 {
+        let start = d.trees.len()
+        d.roots[i] = th_tree(mut b,mut d.trees,start)?
+    }
+    th_layout(mut d)
+    move d
+}

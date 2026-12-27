@@ -1,0 +1,28 @@
+namespace player
+
+@derive(Copy)
+priv struct PayloadGap {
+    start: u64
+    size: u64
+}
+
+// Keep offsets in file coordinates so a sample spanning multiple packets still takes one range read.
+priv fn skip_gaps(gaps: [PayloadGap], offset: u64, data: [u8]) -> Vec<u8> fails { Error } {
+    let left = 0u64
+    let right = gaps.len()
+    while left < right {
+        let mid = (left+right)/2
+        if gaps[mid].start < offset { left = mid+1 } else { right = mid }
+    }
+    let out: Vec<u8> = []
+    let pos = 0u64
+    while left < gaps.len() && gaps[left].start-offset < data.len() {
+        let at = gaps[left].start-offset
+        if at < pos || gaps[left].size > data.len()-at { fail .Malformed }
+        out.append_move(data[pos..at].to_vec())
+        pos = at+gaps[left].size
+        left += 1
+    }
+    if pos > 0 { out.append_move(data[pos..].to_vec()) }
+    out
+}

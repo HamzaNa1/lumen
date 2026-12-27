@@ -1,0 +1,69 @@
+namespace player
+
+// Some muxers mark non-IRAP intra pictures as seek points even when later pictures need older references.
+priv fn h_random_access(data: [u8], length: u64) -> bool fails { Error } {
+    let pos = 0u64
+    while pos < data.len() {
+        let n = nal_length(data,pos,length)?
+        if n < 2 { fail .Truncated }
+        let kind = (data[pos+length]>>1)&63
+        if kind <= 31 { return kind >= 16 && kind <= 21 }
+        pos += length+n
+    }
+    false
+}
+
+priv fn h_discard(decoder: Hevc, data: [u8]) -> bool fails { Error } {
+    let pos = 0u64
+    let length = decoder.config.length
+    let picture = false
+    while pos < data.len() {
+        let n = nal_length(data,pos,length)?
+        if n < 2 { fail .Truncated }
+        let kind = (data[pos+length]>>1)&63
+        if kind == 33 || kind == 34 || kind == 36 || kind == 37 { return false }
+        if kind <= 31 {
+            let layer = (data[pos+length+1]&7).to_u64()
+            if layer == 0 || kind >= 16 || (kind != 8 && kind != 9 || !decoder.skip_leading) &&
+                (kind&1 != 0 || layer <= decoder.config.s.max_layer) { return false }
+            picture = true
+        }
+        pos += length+n
+    }
+    picture
+}
+
+pub fn Hevc.decode(mut decoder: Hevc, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    if !display && h_discard(decoder,data)? {
+        decoder.order.index += 1
+        decoder.order.dropped.clear()
+        return Frame {}
+    }
+    let pic = h_access(mut decoder,data)?
+    let frame = Frame {}
+    if display && pic.output {
+        let s = decoder.config.s
+        let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full)
+        chroma_site(mut signal,s.location)
+        let depth = std.num.max(s.depth,s.chroma_depth)
+        if s.format == 0 {
+            let neutral = ((1i64<<(depth-1))-h_bias(depth)).to_i16()
+            pic.yuv.append_move(Vec.filled((s.width*s.height/2).to_u64(),neutral))
+        }
+        // References keep their coded precision. Only the display copy needs a common bit depth.
+        let scaled: Vec<i16> = []
+        if s.depth != s.chroma_depth {
+            scaled = pic.yuv.clone()
+            let split = h_base(s,1)
+            let first = if s.depth < depth { 0u64 } else { split }
+            let last = if s.depth < depth { split } else { scaled.len() }
+            let shift = (s.depth-s.chroma_depth).abs()
+            for i in first..last { scaled[i] = ((scaled[i].to_i64()<<shift)-h_bias(depth)).to_i16() }
+        }
+        let samples = if scaled.is_empty() { pic.yuv.view_of() } else { scaled.view_of() }
+        frame = cropped_frame(mut decoder.colors,signal,samples,depth,s.format,s.width.to_u64(),s.height.to_u64(),
+            s.left.to_u64(),s.top.to_u64(),s.display_w.to_u64(),s.display_h.to_u64(),s.aspect)
+    }
+    h_store(mut decoder,move pic)?
+    frame
+}

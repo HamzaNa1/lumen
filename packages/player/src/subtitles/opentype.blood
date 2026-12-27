@@ -1,0 +1,184 @@
+namespace player
+
+@derive(Copy)
+priv struct FontRule {
+    feature: u32
+    kind: u64
+    at: u64
+    skip_marks: bool
+}
+
+priv fn font_rules(data: [u8], table: FontTable, positioning: bool) -> Vec<FontRule> {
+    let rules = Vec.new<FontRule>()
+    let end = table.at+table.size
+    if table.size < 10 { return rules }
+    let features = table.at+subtitle_word(data,table.at+6)
+    let lookups = table.at+subtitle_word(data,table.at+8)
+    if features+2 > end || lookups+2 > end { return rules }
+    let count = subtitle_word(data,features)
+    let total = subtitle_word(data,lookups)
+    if features+2+count*6 > end || lookups+2+total*2 > end || count > 512 { return rules }
+    let seen = Vec.new<u32>()
+    for i in 0u64..count {
+        let rec = features+2+i*6
+        let key = std.bytes.load_u32_be(data,rec)
+        if positioning {
+            if key != tag("mark") && key != tag("mkmk") { continue }
+        } else if key != tag("isol") && key != tag("init") && key != tag("medi") && key != tag("fina") &&
+            key != tag("ccmp") && key != tag("rlig") && key != tag("liga") { continue }
+        if seen.contains(key) { continue }
+        seen.push(key)
+        let feature = features+subtitle_word(data,rec+4)
+        if feature+4 > end { continue }
+        let size = subtitle_word(data,feature+2)
+        if size > 64 || feature+4+size*2 > end { continue }
+        for j in 0u64..size {
+            let id = subtitle_word(data,feature+4+j*2)
+            if id >= total { continue }
+            let lookup = lookups+subtitle_word(data,lookups+2+id*2)
+            if lookup+6 > end { continue }
+            let type_id = subtitle_word(data,lookup)
+            let subtables = subtitle_word(data,lookup+4)
+            if subtables > 64 || lookup+6+subtables*2 > end { continue }
+            for k in 0u64..subtables {
+                let at = lookup+subtitle_word(data,lookup+6+k*2)
+                let kind = type_id
+                if kind == (if positioning { 9u64 } else { 7u64 }) {
+                    if at+8 > end || subtitle_word(data,at) != 1 { continue }
+                    kind = subtitle_word(data,at+2)
+                    at += font_dword(data,at+4)
+                }
+                if at+6 > end || rules.len() >= 128 { continue }
+                rules.push(FontRule { feature: key, kind, at, skip_marks: subtitle_word(data,lookup+2)&8 != 0 })
+            }
+        }
+    }
+    rules
+}
+
+priv fn coverage_index(data: [u8], at: u64, glyph: u64) -> Option<u64> {
+    if at+4 > data.len() { return .None }
+    let kind = subtitle_word(data,at)
+    if kind != 1 && kind != 2 { return .None }
+    let stride = if kind == 1 { 2u64 } else { 6u64 }
+    let lo = 0u64
+    let hi = subtitle_word(data,at+2)
+    if at+4+hi*stride > data.len() { return .None }
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let p = at+4+mid*stride
+        let first = subtitle_word(data,p)
+        let last = if kind == 1 { first } else { subtitle_word(data,p+2) }
+        if glyph < first { hi = mid }
+        else if glyph > last { lo = mid+1 }
+        else { return .Some(if kind == 1 { mid } else { glyph-first+subtitle_word(data,p+4) }) }
+    }
+    .None
+}
+
+priv fn glyph_form(font: Typeface, id: u64, key: u32) -> u64 {
+    let b = font.data.view_of()
+    for rule in font.substitutions {
+        if rule.kind != 1 || rule.feature != key { continue }
+        let pos = rule.at
+        let .Some(index) = coverage_index(b,pos+subtitle_word(b,pos+2),id) else { continue }
+        let kind = subtitle_word(b,pos)
+        let value = if kind == 1 { (id+subtitle_word(b,pos+4))&65535 }
+            else if kind == 2 && index < subtitle_word(b,pos+4) && pos+8+index*2 <= b.len() { subtitle_word(b,pos+6+index*2) }
+            else { 0u64 }
+        if value > 0 && value < font.count { return value }
+    }
+    id
+}
+
+priv fn ligature(font: Typeface, letters: [Letter], start: u64, rule: FontRule) -> Option<(u64,u64)> {
+    let b = font.data.view_of()
+    let pos = rule.at
+    if subtitle_word(b,pos) != 1 { return .None }
+    let head = letters[start]
+    let .Some(index) = coverage_index(b,pos+subtitle_word(b,pos+2),head.id) else { return .None }
+    if index >= subtitle_word(b,pos+4) || pos+8+2*index > b.len() { return .None }
+    let set = pos+subtitle_word(b,pos+6+2*index)
+    if set+2 > b.len() { return .None }
+    let count = subtitle_word(b,set)
+    if count > 512 || set+2+count*2 > b.len() { return .None }
+    for i in 0u64..count {
+        let sub = set+subtitle_word(b,set+2+2*i)
+        if sub+4 > b.len() { continue }
+        let id = subtitle_word(b,sub)
+        let n = subtitle_word(b,sub+2)
+        if n < 2 || n > 16 || start+n > letters.len() || sub+2+n*2 > b.len() || id >= font.count { continue }
+        let j = 1u64
+        let next = start+1
+        while j < n && next < letters.len() && next-start < 64 {
+            let c = letters[next]
+            if c.face != head.face || c.span != head.span { break }
+            next += 1
+            if rule.skip_marks && vowel_mark(c.scalar) { continue }
+            if c.id != subtitle_word(b,sub+2+2*j) { break }
+            j += 1
+        }
+        if j == n { return .Some((id,next-start)) }
+    }
+    .None
+}
+
+priv fn mark_anchor(data: [u8], start: u64, index: u64) -> Option<(f64,f64)> {
+    if index+2 > data.len() { return .None }
+    let at = start+subtitle_word(data,index)
+    if at == start || at+6 > data.len() || subtitle_word(data,at) < 1 || subtitle_word(data,at) > 3 { return .None }
+    .Some((font_short(data,at+2).to_f64(),font_short(data,at+4).to_f64()))
+}
+
+priv fn mark_offset(font: Typeface, base: u64, mark: Letter, stacked: bool) -> Option<(f64,f64)> {
+    let b = font.data.view_of()
+    for rule in font.positioning {
+        if (if stacked { rule.kind != 6 } else { rule.kind != 4 && rule.kind != 5 }) { continue }
+        let p = rule.at
+        if p+12 > b.len() || subtitle_word(b,p) != 1 { continue }
+        let .Some(mi) = coverage_index(b,p+subtitle_word(b,p+2),mark.id) else { continue }
+        let .Some(bi) = coverage_index(b,p+subtitle_word(b,p+4),base) else { continue }
+        let classes = subtitle_word(b,p+6)
+        let marks = p+subtitle_word(b,p+8)
+        let bases = p+subtitle_word(b,p+10)
+        if marks+6+mi*4 > b.len() || mi >= subtitle_word(b,marks) || bases+2 > b.len() || bi >= subtitle_word(b,bases) { continue }
+        let class = subtitle_word(b,marks+2+mi*4)
+        if class >= classes { continue }
+        let .Some(from) = mark_anchor(b,marks,marks+4+mi*4) else { continue }
+        let row = bi
+        if rule.kind == 5 {
+            if bases+4+bi*2 > b.len() { continue }
+            bases += subtitle_word(b,bases+2+bi*2)
+            if bases+2 > b.len() || subtitle_word(b,bases) == 0 { continue }
+            row = if mark.component > 0 { mark.component-1 } else { subtitle_word(b,bases)-1 }
+            if row >= subtitle_word(b,bases) { continue }
+        }
+        let .Some(to) = mark_anchor(b,bases,bases+2+(row*classes+class)*2) else { continue }
+        return .Some(((to.0-from.0)*mark.sx,(from.1-to.1)*mark.sy))
+    }
+    .None
+}
+
+priv fn place_marks(mut letters: Vec<Letter>, book: FontBook) {
+    let parent = 0u64
+    for i in 0u64..letters.len() {
+        let mark = letters[i]
+        if !vowel_mark(mark.scalar) { parent = i; continue }
+        let base = letters[parent]
+        if i == parent || base.id == 0 || mark.face != base.face || base.span != mark.span { continue }
+        let font = book.faces[base.face]
+        letters[i].advance = 0.0
+        if i > parent+1 && letters[i-1].face == mark.face {
+            let below = letters[i-1]
+            if mark_offset(font,below.id,mark,true) is .Some(delta) {
+                letters[i].dx = below.dx+delta.0
+                letters[i].dy = below.dy+delta.1
+                continue
+            }
+        }
+        if mark_offset(font,base.id,mark,false) is .Some(delta) {
+            letters[i].dx = if text_direction(base.scalar) == 2 { delta.0 } else { delta.0-base.advance }
+            letters[i].dy = delta.1
+        }
+    }
+}

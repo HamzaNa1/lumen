@@ -1,0 +1,210 @@
+namespace player
+
+@derive(Copy)
+priv struct N9Format {
+    width: u64 = 0
+    height: u64 = 0
+    depth: i64 = 8
+    color: i64 = 1
+    full: bool = false
+    sx: u64 = 1
+    sy: u64 = 1
+}
+
+@derive(Copy)
+priv struct N9Features {
+    absolute: bool = false
+    mask: [u8;8] = [0;8]
+    value: [[i64;4];8] = [[0;4];8]
+}
+
+@derive(Copy)
+priv struct N9Header {
+    format: N9Format = N9Format {}
+    render_w: u64 = 0
+    render_h: u64 = 0
+    key: bool = false
+    intra: bool = false
+    resilient: bool = false
+    visible: bool = false
+    existing: u64 = 8
+    references: [u64;4] = [0;4]
+    sign: [u64;4] = [0;4]
+    refresh: u64 = 0
+    use_prev: bool = false
+    precise: bool = false
+    interpolation: u64 = 4
+    context: u64 = 0
+    save: bool = false
+    parallel: bool = true
+    cols: u64 = 0
+    rows: u64 = 0
+    level: i64 = 0
+    sharpness: i64 = 0
+    use_delta: bool = false
+    delta: [i64;6] = [1,0,-1,-1,0,0]
+    base: i64 = 0
+    y_dc: i64 = 0
+    uv_dc: i64 = 0
+    uv_ac: i64 = 0
+    lossless: bool = false
+    segments: bool = false
+    update_map: bool = false
+    temporal: bool = false
+    tree: [u8;10] = [255;10]
+    features: N9Features = N9Features {}
+    tile_x: u64 = 0
+    tile_y: u64 = 0
+    header: u64 = 0
+    length: u64 = 0
+    tx: u64 = 0
+    reference_mode: u64 = 0
+    fixed: u64 = 0
+    variable: [u64;2] = [0;2]
+}
+
+priv fn n9_color(mut b: Bits, mut fmt: N9Format, profile: i64) fails { Error } {
+    if profile >= 2 { fmt.depth = if flag(mut b)? { 12i64 } else { 10i64 } }
+    fmt.color = bits(mut b,3)?
+    fmt.full = fmt.color == 7 || flag(mut b)?
+    if profile&1 != 0 {
+        fmt.sx = if fmt.color == 7 { 0u64 } else { bit(mut b)?.to_u64() }
+        fmt.sy = if fmt.color == 7 { 0u64 } else { bit(mut b)?.to_u64() }
+        if flag(mut b)? || (fmt.sx == 1 && fmt.sy == 1) { fail .Malformed }
+    } else if fmt.color == 7 { fail .Malformed }
+}
+
+priv fn n9_delta(mut b: Bits, n: i64) -> i64 fails { Error } {
+    if !flag(mut b)? { return 0 }
+    let value = bits(mut b,n)?
+    if flag(mut b)? { -value } else { value }
+}
+
+priv fn n9_features(mut b: Bits, mut h: N9Header) fails { Error } {
+    h.segments = flag(mut b)?
+    if !h.segments { return }
+    h.update_map = flag(mut b)?
+    if h.update_map {
+        for j in 0u64..7 { if flag(mut b)? { h.tree[j] = bits(mut b,8)?.to_u8() } }
+        h.temporal = flag(mut b)?
+        if h.temporal {
+            for j in 7u64..10 { if flag(mut b)? { h.tree[j] = bits(mut b,8)?.to_u8() } }
+        }
+    }
+    if !flag(mut b)? { return }
+    h.features = N9Features { absolute: flag(mut b)? }
+    for i in 0u64..8 {
+        for j in 0u64..4 {
+            if !flag(mut b)? { continue }
+            h.features.mask[i] |= 1u8<<j.to_u8()
+            let v = bits(mut b,[8i64,6,2,0][j])?
+            h.features.value[i][j] = if j < 2 && flag(mut b)? { -v } else { v }
+        }
+    }
+}
+
+priv fn n9_header(mut d: Vp9, data: [u8]) -> N9Header fails { Error } {
+    let b = Bits { data }
+    if bits(mut b,2)? != 2 { fail .Malformed }
+    let profile = bit(mut b)? + bit(mut b)?*2
+    if profile == 3 && flag(mut b)? { fail .Malformed }
+    let h = N9Header {}
+    if flag(mut b)? {
+        h.existing = bits(mut b,3)?.to_u64()
+        h.visible = true
+        return h
+    }
+    h.key = !flag(mut b)?
+    h.visible = flag(mut b)?
+    h.resilient = flag(mut b)?
+    h.intra = h.key || (!h.visible && flag(mut b)?)
+    let reset = if h.key || h.resilient { 3i64 } else { bits(mut b,2)? }
+    if h.intra {
+        if bits(mut b,24)? != 0x498342 { fail .Malformed }
+        if h.key || profile > 0 { n9_color(mut b,mut h.format,profile)? }
+        h.refresh = if h.key { 255u64 } else { bits(mut b,8)?.to_u64() }
+    } else {
+        h.refresh = bits(mut b,8)?.to_u64()
+        for i in 1u64..4 {
+            let slot = bits(mut b,3)?.to_u64()
+            let idx = d.slots[slot]
+            if idx >= d.pictures.len() { fail .Video }
+            h.references[i] = idx
+            h.sign[i] = bit(mut b)?.to_u64()
+        }
+        h.format = d.pictures[h.references[1]].format
+        h.format.width = 0
+        for i in 1u64..4 {
+            if flag(mut b)? {
+                h.format = d.pictures[h.references[i]].format
+                break
+            }
+        }
+    }
+    if h.format.width == 0 {
+        h.format.width = bits(mut b,16)?.to_u64()+1
+        h.format.height = bits(mut b,16)?.to_u64()+1
+    }
+    let w = h.format.width
+    let height = h.format.height
+    if w > 8192 || height > 8192 || w*height > 16777216 { fail .Limit }
+    h.cols = (w+7)/8
+    h.rows = (height+7)/8
+    if flag(mut b)? {
+        h.render_w = bits(mut b,16)?.to_u64()+1
+        h.render_h = bits(mut b,16)?.to_u64()+1
+    } else {
+        h.render_w = w
+        h.render_h = height
+    }
+    if !h.intra {
+        h.precise = flag(mut b)?
+        if !flag(mut b)? { h.interpolation = [1u64,0,2,3][bits(mut b,2)?.to_u64()] }
+        for i in 1u64..4 {
+            let fmt = d.pictures[h.references[i]].format
+            if fmt.depth != h.format.depth || fmt.sx != h.format.sx || fmt.sy != h.format.sy { fail .Malformed }
+            if fmt.width > w*2 || fmt.height > height*2 || w > fmt.width*16 || height > fmt.height*16 { fail .Unsupported }
+        }
+    }
+    if !h.resilient {
+        h.save = flag(mut b)?
+        h.parallel = flag(mut b)?
+    }
+    h.context = bits(mut b,2)?.to_u64()
+    h.use_prev = d.visible && !h.intra && !h.resilient && w == d.format.width && height == d.format.height
+    if h.intra || h.resilient {
+        for i in 0u64..4 {
+            if reset == 3 || (reset == 2 && i == h.context) { d.models[i] = N9_DEFAULT }
+        }
+        h.context = 0
+        d.previous.clear()
+    } else {
+        h.delta = d.delta
+        h.features = d.features
+    }
+    h.level = bits(mut b,6)?
+    h.sharpness = bits(mut b,3)?
+    h.use_delta = flag(mut b)?
+    if h.use_delta && flag(mut b)? {
+        for j in 0u64..6 {
+            if flag(mut b)? {
+                let v = bits(mut b,6)?
+                h.delta[j] = if flag(mut b)? { -v } else { v }
+            }
+        }
+    }
+    h.base = bits(mut b,8)?
+    h.y_dc = n9_delta(mut b,4)?
+    h.uv_dc = n9_delta(mut b,4)?
+    h.uv_ac = n9_delta(mut b,4)?
+    h.lossless = h.base == 0 && h.y_dc == 0 && h.uv_dc == 0 && h.uv_ac == 0
+    n9_features(mut b,mut h)?
+    let columns = (h.cols+7)/8
+    while (64u64<<h.tile_x) < columns { h.tile_x += 1 }
+    while (columns>>(h.tile_x+1)) >= 4 && flag(mut b)? { h.tile_x += 1 }
+    if flag(mut b)? { h.tile_y = 1+bit(mut b)?.to_u64() }
+    h.length = bits(mut b,16)?.to_u64()
+    h.header = (b.pos+7)/8
+    if h.length == 0 || h.header+h.length >= data.len() { fail .Truncated }
+    h
+}

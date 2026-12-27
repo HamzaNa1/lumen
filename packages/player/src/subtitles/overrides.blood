@@ -1,0 +1,211 @@
+namespace player
+
+@derive(Eq)
+priv struct CaptionSpan {
+    text: str
+    pen: Pen
+    drawing: u64 = 0
+    sung: f64 = 1.0
+}
+
+@derive(Copy, Eq)
+priv struct CaptionClip {
+    left: f64
+    top: f64
+    right: f64
+    bottom: f64
+    inverse: bool
+}
+
+@derive(Eq)
+priv struct Dialogue {
+    spans: Vec<CaptionSpan> = []
+    text: str = ""
+    layer: i64 = 0
+    margins: CaptionMargins = CaptionMargins {}
+    anchor: i64 = 2
+    wrap: i64 = 0
+    positioned: bool = false
+    x: f64 = 0.0
+    y: f64 = 0.0
+    pivot: bool = false
+    ox: f64 = 0.0
+    oy: f64 = 0.0
+    opacity: f64 = 1.0
+    clip: Option<CaptionClip> = .None
+    animated: bool = false
+}
+
+priv struct Typesetter {
+    line: Dialogue
+    base: Pen
+    pen: Pen
+    elapsed: f64
+    duration: f64
+    drawing: u64 = 0
+    syllable: f64 = 0.0
+    sung: f64 = 1.0
+    nested: Vec<Pen> = []
+}
+
+priv fn interpolate_tag(a: f64, b: f64, t: f64) -> f64 { a+(b-a)*t }
+
+priv fn interval(t: f64, start: f64, end: f64) -> f64 {
+    if t < start { 0.0 } else if t >= end { 1.0 } else { (t-start)/(end-start) }
+}
+
+priv fn tag_color(from: u32, reset: u32, value: str, alpha: bool, t: f64) -> u32 {
+    let v = if value.is_empty() { reset } else if alpha { ass_color(value,reset>>24)<<24 } else { ass_color(value,reset) }
+    let mask = if alpha { 0xff000000u32 } else { 0xffffffu32 }
+    let color = (from&(mask^0xffffffff))|(v&mask)
+    if t == 1.0 { return color }
+    let result = 0u32
+    for shift in [0u32,8,16,24] {
+        let c = interpolate_tag(((from>>shift)&255).to_f64(),((color>>shift)&255).to_f64(),t)
+        result |= c.round().to_u32()<<shift
+    }
+    result
+}
+
+priv fn position_tag(mut p: Typesetter, key: str, raw: str) {
+    let args = raw.split(",")
+    if args.len() > 7 { return }
+    let v = [0.0f64;7]
+    for i in 0u64..args.len() { v[i] = tag_real(args[i],0.0) }
+    let now = p.elapsed
+    match key {
+        "pos" if args.len() == 2 => { p.line.positioned = true; p.line.x = v[0]; p.line.y = v[1] }
+        "org" if args.len() == 2 => { p.line.pivot = true; p.line.ox = v[0]; p.line.oy = v[1] }
+        "move" if args.len() == 4 || args.len() == 6 => {
+            let t = if v[5] > v[4] { interval(now,v[4],v[5]) } else { interval(now,0.0,p.duration) }
+            p.line.positioned = true
+            p.line.animated = true
+            p.line.x = interpolate_tag(v[0],v[2],t)
+            p.line.y = interpolate_tag(v[1],v[3],t)
+        }
+        "fad" if args.len() == 2 => {
+            p.line.animated = true
+            p.line.opacity = interval(now,0.0,v[0])*(1.0-interval(now,p.duration-v[1],p.duration))
+        }
+        "fade" if args.len() == 7 => {
+            p.line.animated = true
+            let alpha = if now < v[4] { interpolate_tag(v[0],v[1],interval(now,v[3],v[4])) }
+                else { interpolate_tag(v[1],v[2],interval(now,v[5],v[6])) }
+            p.line.opacity = std.num.clamp(1.0-alpha/255.0,0.0,1.0)
+        }
+        "clip" | "iclip" if args.len() == 4 => {
+            p.line.clip = .Some(CaptionClip { left: v[0], top: v[1], right: v[2], bottom: v[3], inverse: key == "iclip" })
+        }
+        _ => {}
+    }
+}
+
+priv fn pen_tag(mut pen: Pen, base: Pen, key: str, v: str, t: f64) {
+    let x = tag_real(v,0.0)
+    match key {
+        "b" => pen.bold = if v.is_empty() { base.bold } else { x == 1.0 || x == -1.0 || x >= 600.0 }
+        "i" => pen.italic = if v.is_empty() { base.italic } else { x != 0.0 }
+        "u" => pen.underline = if v.is_empty() { base.underline } else { x != 0.0 }
+        "s" => pen.strike = if v.is_empty() { base.strike } else { x != 0.0 }
+        "fn" => { if v.len() <= 256 { pen.family = if v.is_empty() { base.family.clone() } else { v.clone() } } }
+        "fs" => {
+            let size = if v.starts_with("+") || v.starts_with("-") { pen.size*(1.0+x/10.0) }
+                else if x > 0.0 { x } else { base.size }
+            pen.size = interpolate_tag(pen.size,std.num.clamp(size,1.0,4096.0),t)
+        }
+        "fscx" => pen.width = interpolate_tag(pen.width,std.num.clamp(x/100.0,0.0,32.0),t)
+        "fscy" => pen.height = interpolate_tag(pen.height,std.num.clamp(x/100.0,0.0,32.0),t)
+        "fsp" => pen.spacing = interpolate_tag(pen.spacing,x,t)
+        "fr" | "frz" => pen.angle = interpolate_tag(pen.angle,x,t)
+        "fax" => pen.slant = interpolate_tag(pen.slant,std.num.clamp(x,-8.0,8.0),t)
+        "bord" => pen.border = interpolate_tag(pen.border,if v.is_empty() { base.border } else { std.num.max(0.0,x) },t)
+        "shad" => {
+            pen.dx = interpolate_tag(pen.dx,if v.is_empty() { base.dx } else { x },t)
+            pen.dy = interpolate_tag(pen.dy,if v.is_empty() { base.dy } else { x },t)
+        }
+        "xshad" => pen.dx = interpolate_tag(pen.dx,x,t)
+        "yshad" => pen.dy = interpolate_tag(pen.dy,x,t)
+        "blur" | "be" => pen.blur = interpolate_tag(pen.blur,x,t)
+        "c" | "1c" => pen.fill = tag_color(pen.fill,base.fill,v,false,t)
+        "2c" => pen.second = tag_color(pen.second,base.second,v,false,t)
+        "3c" => pen.edge = tag_color(pen.edge,base.edge,v,false,t)
+        "4c" => pen.back = tag_color(pen.back,base.back,v,false,t)
+        "alpha" | "1a" | "2a" | "3a" | "4a" => {
+            if key == "alpha" || key == "1a" { pen.fill = tag_color(pen.fill,base.fill,v,true,t) }
+            if key == "alpha" || key == "2a" { pen.second = tag_color(pen.second,base.second,v,true,t) }
+            if key == "alpha" || key == "3a" { pen.edge = tag_color(pen.edge,base.edge,v,true,t) }
+            if key == "alpha" || key == "4a" { pen.back = tag_color(pen.back,base.back,v,true,t) }
+        }
+        _ => {}
+    }
+}
+
+priv fn override_tag(mut p: Typesetter, script: Script, cmd: str, t: f64) {
+    if cmd.is_empty() { return }
+    if cmd.starts_with("r") {
+        p.pen = if cmd.len() == 1 { p.base.clone() } else { caption_style(script,cmd[1..].trim()).pen }
+        p.drawing = 0
+        return
+    }
+    let n = if cmd.byte(0) >= '1' && cmd.byte(0) <= '4' { 1u64 } else { 0u64 }
+    if cmd.starts_with("fn") { n = 2 }
+    else {
+        while n < cmd.len() && std.text.is_ascii_alpha(cmd.byte(n)) { n += 1 }
+    }
+    let key = cmd[0..n].clone()
+    let v = cmd[n..].trim()
+    match key {
+        "an" | "a" => {
+            if tag_int(v) > 0 { p.line.anchor = ass_align(tag_int(v),key == "a") }
+        }
+        "p" => p.drawing = std.num.clamp(tag_int(v),0i64,16i64).to_u64()
+        "q" => p.line.wrap = tag_int(v)
+        "pos" | "move" | "org" | "clip" | "iclip" | "fad" | "fade" => {
+            if v.starts_with("(") && v.ends_with(")") { position_tag(mut p,key,v[1..v.len()-1]) }
+        }
+        "kt" => p.syllable = tag_real(v,0.0)*10.0
+        "k" | "K" | "kf" | "ko" => {
+            p.line.animated = true
+            let duration = tag_real(v,0.0)*10.0
+            let end = if key == "K" || key == "kf" { p.syllable+duration } else { p.syllable }
+            p.sung = interval(p.elapsed,p.syllable,end)
+            p.syllable += duration
+        }
+        _ => pen_tag(mut p.pen,p.base,key,v,t)
+    }
+}
+
+priv fn transform_tag(mut p: Typesetter, script: Script, body: str) {
+    let params = body.split_once("\\") ?? { return }
+    let fields = params.before.trim().split(",")
+    if fields.len() > 4 { return }
+    let a = if fields.len() > 2 { tag_real(fields[0],0.0) } else { 0.0 }
+    let b = if fields.len() > 2 { tag_real(fields[1],p.duration) } else { p.duration }
+    let power = if fields.len() == 2 { tag_real(fields[0],1.0) }
+        else if fields.len() == 4 { tag_real(fields[2],1.0) } else { 1.0 }
+    let t = interval(p.elapsed,a,b).pow(std.num.clamp(power,0.01,100.0))
+    p.line.animated = true
+    if t > 0.0 { for cmd in params.after.split("\\") { override_tag(mut p,script,cmd.trim(),t) } }
+}
+
+priv fn override_block(mut p: Typesetter, script: Script, tags: str) {
+    let start = 0u64
+    while start < tags.len() {
+        if tags.byte(start) != '\\' { start += 1; continue }
+        start += 1
+        let end = start
+        let depth = 0i64
+        while end < tags.len() {
+            let c = tags.byte(end)
+            if depth == 0 && c == '\\' { break }
+            if c == '(' { depth += 1 }
+            if c == ')' && depth > 0 { depth -= 1 }
+            end += 1
+        }
+        let cmd = tags[start..end].trim()
+        if cmd.starts_with("t(") && cmd.ends_with(")") {
+            transform_tag(mut p,script,cmd[2..cmd.len()-1])
+        } else { override_tag(mut p,script,cmd,1.0) }
+        start = end
+    }
+}

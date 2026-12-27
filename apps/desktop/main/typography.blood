@@ -3,6 +3,7 @@ namespace desktop
 priv const TEXT_OVERLAY: u8 = 128u8
 
 priv extern service FontConfig {
+    fn dlsym(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
     @indirect fn parse(fp: u64, name: std.ffi.CStr) -> u64
     @indirect fn configure(fp: u64, config: u64, pattern: u64, kind: i32) -> i32
     @indirect fn get(fp: u64, pattern: u64, name: std.ffi.CStr, index: i32, mut value: i32) -> i32
@@ -45,17 +46,17 @@ priv fn FontApi.register(
     a.fallbacks.push(app.FontRange { first, last, base, symbol })
 }
 
-priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { LibLoad, FontConfig, ui.WindowHost } {
+priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { FontConfig, ui.WindowHost } {
     if !host.linux() { return 0.0 }
-    let parse = LibLoad.dlsym(0u64, c"FcNameParse")
-    let configure = LibLoad.dlsym(0u64, c"FcConfigSubstitute")
-    let destroy = LibLoad.dlsym(0u64, c"FcPatternDestroy")
+    let parse = FontConfig.dlsym(0u64, c"FcNameParse")
+    let configure = FontConfig.dlsym(0u64, c"FcConfigSubstitute")
+    let destroy = FontConfig.dlsym(0u64, c"FcPatternDestroy")
     if parse == 0 || configure == 0 || destroy == 0 { return 0.0 }
     let api = FontApi {
         parse, configure, destroy
-        defaults: LibLoad.dlsym(0u64, c"FcDefaultSubstitute")
-        find: LibLoad.dlsym(0u64, c"FcFontMatch")
-        family: LibLoad.dlsym(0u64, c"FcPatternGetString")
+        defaults: FontConfig.dlsym(0u64, c"FcDefaultSubstitute")
+        find: FontConfig.dlsym(0u64, c"FcFontMatch")
+        family: FontConfig.dlsym(0u64, c"FcPatternGetString")
     }
     if api.defaults != 0 && api.find != 0 && api.family != 0 {
         api.register(mut win, mut a, c"sans-serif:lang=he", 0x0590u32, 0x05FFu32)
@@ -69,8 +70,8 @@ priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { LibLoad, F
         api.register(mut win, mut a, c"sans-serif:lang=ko", 0xAC00u32, 0xD7AFu32)
         api.register(mut win, mut a, c"Arial:charset=2192", 0x2190u32, 0x21FFu32, true)
     }
-    let get_int = LibLoad.dlsym(0u64, c"FcPatternGetInteger")
-    let get_bool = LibLoad.dlsym(0u64, c"FcPatternGetBool")
+    let get_int = FontConfig.dlsym(0u64, c"FcPatternGetInteger")
+    let get_bool = FontConfig.dlsym(0u64, c"FcPatternGetBool")
     if get_int == 0 || get_bool == 0 { return 0.0 }
     let pattern = FontConfig.parse(parse, c"sans-serif")
     if pattern == 0 { return 0.0 }

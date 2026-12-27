@@ -1,0 +1,162 @@
+namespace player
+
+@derive(Copy)
+priv struct Comb {
+    period: u64 = 15
+    gain: f64 = 0.0
+    tap: u64 = 0
+}
+
+@derive(Copy)
+priv struct CeltFrame {
+    lm: i64
+    start: u64
+    end: u64
+    channels: u64
+    budget: i64
+    silent: bool = false
+    short: bool = false
+    filter: Comb = Comb {}
+    tf: [i64;21] = [0;21]
+    spread: i64 = 2
+    coded: u64 = 0
+    intensity: u64 = 0
+    dual: bool = false
+    anti: bool = false
+    balance: i64 = 0
+    shape: [i64;21] = [0;21]
+    fine: [i64;21] = [0;21]
+    priority: [bool;21] = [false;21]
+}
+
+priv struct Celt {
+    energy: [[f64;21];2] = [[0.0;21];2]
+    previous: [[f64;21];2] = [[-28.0;21];2]
+    older: [[f64;21];2] = [[-28.0;21];2]
+    seed: i64 = 0
+    window: Vec<f64> = []
+    plans: Vec<Imdct> = []
+    previous_filter: Comb = Comb {}
+    filter: Comb = Comb {}
+    output: Vec<CeltChannel> = []
+}
+
+priv fn o_laplace(mut r: OpusRange, model: u64) -> i64 {
+    let point = o_value(r,32768)
+    let zero = O_LAPLACE[model]<<7
+    if point < zero {
+        o_update(mut r,0,zero,32768)
+        return 0
+    }
+    let decay = O_LAPLACE[model+1]<<6
+    let pos = zero
+    let freq = 1+(((32736-zero)*(16384-decay))>>15)
+    let magnitude = 1i64
+    while freq > 1 && point >= pos+2*freq {
+        pos += 2*freq
+        freq = 1+(((freq-1)*decay)>>14)
+        magnitude += 1
+    }
+    if freq == 1 {
+        let pairs = (point-pos)>>1
+        pos += 2*pairs
+        magnitude += pairs
+    }
+    if point >= pos+freq { pos += freq }
+    else { magnitude = -magnitude }
+    o_update(mut r,pos,std.num.min(pos+freq,32768i64),32768)
+    magnitude
+}
+
+priv fn celt_energy(mut d: Celt, mut r: OpusRange, f: CeltFrame, intra: bool) {
+    let alpha = if intra { 0.0 } else { [29440i64,26112,21248,16384][f.lm.to_u64()].to_f64()/32768.0 }
+    let beta = if intra { 4915.0/32768.0 } else { [30147i64,22282,12124,6554][f.lm.to_u64()].to_f64()/32768.0 }
+    let base = f.lm.to_u64()*84+if intra { 42u64 } else { 0u64 }
+    let predictor = [0.0f64;2]
+    for b in f.start..f.end {
+        let model = base+2*std.num.min(b,20u64)
+        if f.channels == 1 { d.energy[0][b] = std.num.max(d.energy[0][b],d.energy[1][b]) }
+        for ch in 0u64..f.channels {
+            let left = f.budget-o_tell(r)
+            let q = if left >= 15 { o_laplace(mut r,model) } else if left >= 2 {
+                let v = o_icdf(mut r,[2u8,1,0],2)
+                (v>>1)^(-(v&1))
+            } else if left > 0 && !o_bit(mut r,1) { 0i64 } else { -1i64 }
+            let pred = alpha*std.num.max(-9.0,d.energy[ch][b])+predictor[ch]
+            d.energy[ch][b] = pred+q.to_f64()
+            predictor[ch] += (1.0-beta)*q.to_f64()
+        }
+    }
+}
+
+priv fn celt_tf(mut r: OpusRange, mut f: CeltFrame) {
+    let choice: [[i64;8];4] = [
+        [0,-1,0,-1,0,-1,0,-1], [0,-1,0,-2,1,0,1,-1],
+        [0,-2,0,-3,2,0,1,-1], [0,-2,0,-3,3,0,1,-1]
+    ]
+    let table = choice[f.lm.to_u64()]
+    let log = if f.short { 2i64 } else { 4i64 }
+    let spare = f.lm > 0 && o_tell(r)+log+1 <= f.budget
+    let limit = f.budget-if spare { 1i64 } else { 0i64 }
+    let flag = 0i64
+    let changed = 0u64
+    for b in f.start..f.end {
+        if o_tell(r)+log <= limit && o_bit(mut r,log) { flag ^= 1 }
+        f.tf[b] = flag
+        changed |= flag.to_u64()
+        log = if f.short { 4 } else { 5 }
+    }
+    let base = if f.short { 4u64 } else { 0u64 }
+    if spare && table[base+changed] != table[base+2+changed] && o_bit(mut r,1) { base += 2 }
+    for b in f.start..f.end { f.tf[b] = table[base+f.tf[b].to_u64()] }
+}
+
+priv fn celt_header(mut d: Celt, mut r: OpusRange, toc: u8, budget: i64) -> CeltFrame {
+    let config = (toc>>3).to_u64()
+    let hybrid = config < 16
+    let f = CeltFrame {
+        lm: if hybrid { 2+(config&1).to_i64() } else { (config&3).to_i64() },
+        start: if hybrid { 17u64 } else { 0u64 },
+        end: if hybrid { if config < 14 { 19u64 } else { 21u64 } }
+            else { [13u64,17,19,21][(config>>2)&3] },
+        channels: if toc&4 == 0 { 1u64 } else { 2u64 },
+        budget
+    }
+    f.silent = o_tell(r) >= budget || (o_tell(r) == 1 && o_bit(mut r,15))
+    if f.silent { r.bits += budget-o_tell(r) }
+    if !hybrid && o_tell(r)+16 <= budget && o_bit(mut r,1) {
+        let oct = o_uint(mut r,6)
+        f.filter.period = ((16i64<<oct)-1+o_bits(mut r,4+oct)).to_u64()
+        f.filter.gain = 0.09375*(1+o_bits(mut r,3)).to_f64()
+        if o_tell(r)+2 <= budget { f.filter.tap = o_icdf(mut r,[2u8,1,0],2).to_u64() }
+    }
+    f.short = f.lm > 0 && o_tell(r)+3 <= budget && o_bit(mut r,3)
+    let intra = o_tell(r)+3 <= budget && o_bit(mut r,3)
+    celt_energy(mut d,mut r,f,intra)
+    celt_tf(mut r,mut f)
+    if o_tell(r)+4 <= budget { f.spread = o_icdf(mut r,[25u8,23,2,0],5) }
+    f
+}
+
+priv fn celt_fine(mut d: Celt, mut r: OpusRange, f: CeltFrame) {
+    for b in f.start..f.end {
+        let n = f.fine[b]
+        if n == 0 { continue }
+        for ch in 0u64..f.channels {
+            let v = o_bits(mut r,n)
+            d.energy[ch][b] += (v.to_f64()+0.5)/(1i64<<n).to_f64()-0.5
+        }
+    }
+}
+
+priv fn celt_finish(mut d: Celt, mut r: OpusRange, f: CeltFrame) {
+    for later in [false,true] {
+        for b in f.start..f.end {
+            if f.fine[b] >= 8 || f.priority[b] != later { continue }
+            if o_tell(r)+f.channels.to_i64() > f.budget { return }
+            for ch in 0u64..f.channels {
+                d.energy[ch][b] += (o_bits(mut r,1).to_f64()-0.5)/(2i64<<f.fine[b]).to_f64()
+            }
+        }
+    }
+}

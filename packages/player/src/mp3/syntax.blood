@@ -1,0 +1,146 @@
+namespace player
+
+// Long and short-window scalefactor boundaries, indexed by MPEG version and sampling frequency.
+priv const MP3_LONG: [[u64;23];6] = [
+    [0,4,8,12,16,20,24,30,36,44,52,62,74,90,110,134,162,196,238,288,342,418,576],
+    [0,4,8,12,16,20,24,30,36,42,50,60,72,88,106,128,156,190,230,276,330,384,576],
+    [0,4,8,12,16,20,24,30,36,44,54,66,82,102,126,156,194,240,296,364,448,550,576],
+    [0,6,12,18,24,30,36,44,54,66,80,96,116,140,168,200,238,284,336,396,464,522,576],
+    [0,6,12,18,24,30,36,44,54,66,80,96,114,136,162,194,232,278,332,394,464,540,576],
+    [0,12,24,36,48,60,72,88,108,132,160,192,232,280,336,400,476,566,568,570,572,574,576]
+]
+priv const MP3_SHORT: [[u64;14];7] = [
+    [0,4,8,12,16,22,30,40,52,66,84,106,136,192],
+    [0,4,8,12,16,22,28,38,50,64,80,100,126,192],
+    [0,4,8,12,16,22,30,42,58,78,104,138,180,192],
+    [0,4,8,12,18,24,32,42,56,74,100,132,174,192],
+    [0,4,8,12,18,26,36,48,62,80,104,136,180,192],
+    [0,4,8,12,18,26,36,48,62,80,104,134,174,192],
+    [0,8,16,24,36,52,72,96,124,160,162,164,166,192]
+]
+
+priv fn mp3_long(index: u64) -> u64 {
+    if index < 5 { index } else if index == 8 { 5u64 } else { 3u64 }
+}
+
+priv fn mp3_short(index: u64) -> u64 {
+    if index < 6 { index } else if index == 8 { 6u64 } else { 5u64 }
+}
+
+@derive(Copy)
+priv struct Granule {
+    length: u64 = 0
+    pairs: u64 = 0
+    gain: i64 = 0
+    compress: u64 = 0
+    block: u64 = 0
+    mixed: bool = false
+    books: [u64;3] = [0;3]
+    subgain: [i64;3] = [0;3]
+    first: u64 = 0
+    second: u64 = 576
+    pre: bool = false
+    step: i64 = 2
+    count1: u64 = 32
+    scale: [i64;40] = [0;40]
+    illegal: [i64;40] = [7;40]
+}
+
+priv fn mp3_side(mut b: Bits, h: MpegAudio) -> Granule fails { Error } {
+    let g = Granule {}
+    g.length = bits(mut b,12)?.to_u64()
+    g.pairs = bits(mut b,9)?.to_u64()
+    if g.pairs > 288 { fail .Malformed }
+    g.gain = bits(mut b,8)?-210
+    g.compress = bits(mut b,if h.version == 3 { 4i64 } else { 9i64 })?.to_u64()
+    let switched = flag(mut b)?
+    if switched {
+        g.block = bits(mut b,2)?.to_u64()
+        if g.block == 0 { fail .Malformed }
+        g.mixed = flag(mut b)?
+    }
+    let count = if switched { 2u64 } else { 3u64 }
+    for i in 0u64..count { g.books[i] = bits(mut b,5)?.to_u64() }
+    let long = MP3_LONG[mp3_long(h.index)]
+    if switched {
+        for k in 0u64..3 { g.subgain[k] = 8*bits(mut b,3)? }
+        g.first = if g.block == 2 { 3*MP3_SHORT[mp3_short(h.index)][3] } else { long[8] }
+    } else {
+        let a = bits(mut b,4)?.to_u64()+1
+        let c = a+bits(mut b,3)?.to_u64()+1
+        g.first = long[a]
+        g.second = long[std.num.min(c,22u64)]
+    }
+    if h.version == 3 { g.pre = flag(mut b)? }
+    if flag(mut b)? { g.step = 4 }
+    if flag(mut b)? { g.count1 = 33 }
+    g
+}
+
+priv fn mp3_scales(mut b: Bits, mut g: Granule, previous: [i64], reuse: u64) fails { Error } {
+    let slen1: [i64;16] = [0,0,0,0,3,1,1,1,2,2,2,3,3,3,4,4]
+    let slen2: [i64;16] = [0,1,2,3,0,1,2,3,1,2,3,1,2,3,2,3]
+    let first = slen1[g.compress]
+    let second = slen2[g.compress]
+    if g.block == 2 {
+        let n = if g.mixed { 17u64 } else { 18u64 }
+        for i in 0u64..n { g.scale[i] = bits(mut b,first)? }
+        for i in n..n+18 { g.scale[i] = bits(mut b,second)? }
+    } else {
+        let boundaries: [u64;5] = [0,6,11,16,21]
+        for k in 0u64..4 {
+            let width = if k < 2 { first } else { second }
+            for i in boundaries[k]..boundaries[k+1] {
+                g.scale[i] = if reuse&(8u64>>k) != 0 { previous[i] } else { bits(mut b,width)? }
+            }
+        }
+    }
+}
+
+// ISO/IEC 13818-3 §2.4.3.4 partitions the scalefactors differently for intensity stereo.
+priv fn lsf_scales(mut b: Bits, mut g: Granule, intensity: bool) fails { Error } {
+    let lengths: [[[u64;4];3];6] = [
+        [[6,5,5,5],[9,9,9,9],[6,9,9,9]], [[6,5,7,3],[9,9,12,6],[6,9,12,6]],
+        [[11,10,0,0],[18,18,0,0],[15,18,0,0]], [[7,7,7,0],[12,12,12,0],[6,15,12,0]],
+        [[6,6,6,3],[12,9,9,6],[6,12,9,6]], [[8,8,5,0],[15,12,9,0],[6,18,9,0]]
+    ]
+    let n = g.compress.to_i64()
+    let kind = 0u64
+    let width = [0i64;4]
+    if intensity {
+        n >>= 1
+        if n < 180 {
+            kind = 3
+            width = [n/36,n/6%6,n%6,0]
+        } else if n < 244 {
+            n -= 180
+            kind = 4
+            width = [n/16,n/4%4,n%4,0]
+        } else {
+            n -= 244
+            kind = 5
+            width = [n/3,n%3,0,0]
+        }
+    } else if n < 400 {
+        width = [n/80,n/16%5,n/4%4,n%4]
+    } else if n < 500 {
+        n -= 400
+        kind = 1
+        width = [n/20,n/4%5,n%4,0]
+    } else {
+        n -= 500
+        kind = 2
+        g.pre = true
+        width = [n/3,n%3,0,0]
+    }
+    let layout = if g.block != 2 { 0u64 } else if g.mixed { 2u64 } else { 1u64 }
+    let i = 0u64
+    for part in 0u64..4 {
+        let w = width[part]
+        for _ in 0u64..lengths[kind][layout][part] {
+            g.scale[i] = bits(mut b,w)?
+            g.illegal[i] = if w == 0 { -1i64 } else { (1i64<<w)-1 }
+            i += 1
+        }
+    }
+}

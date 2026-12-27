@@ -1,0 +1,101 @@
+namespace player
+
+priv fn a1_prepare_rows(mut f: A1Frame) {
+    let h = f.pic.h
+    if h.intra || h.s.mono || h.rows*h.cols < 32768 || h.rows*h.cols > 524288 { return }
+    for _ in 0u64..(h.rows+h.s.sb-1)/h.s.sb { f.predictions.push([]) }
+}
+
+@derive(Copy)
+priv struct A1Pending {
+    x: u16
+    y: u16
+    blend: u8
+    done: bool = false
+}
+
+priv fn a1_schedule(d: Av1, mut f: A1Frame, mut a: A1Block) -> bool {
+    if f.predictions.is_empty() || a.w < 2 || a.h < 2 || a.blend < 2 || a.cell.inter_intra || a.cell.motion != 0 { return false }
+    let h = f.pic.h
+    for k in 0u64..1+a1_num(a.cell.refs[1] > 0) {
+        let ref = a.cell.refs[k].to_u64()
+        if ref == 0 || ((a.cell.y == 16 || a.cell.y == 24) && h.gm[ref].kind > 1) { return false }
+        let src = d.pictures[h.refs[ref]]
+        if src.h.output_width != h.width || src.h.height != h.height { return false }
+    }
+    // Each queued region occupies at least four 4x4 cells in a single superblock row.
+    let row = a.y/h.s.sb
+    f.predictions[row].push(A1Pending { x: a.x.to_u16(), y: a.y.to_u16(), blend: a.blend.to_u8() })
+    a.cell.pending = f.predictions[row].len().to_u16()
+    true
+}
+
+priv fn a1_pending_plane(d: Av1, h: A1Header, info: VideoPlane, p: u64, job: A1Pending, c: A1Cell,
+    mut pixels: [i16], origin: u64, mut work: A1Buffers) {
+    let size = c.size.to_u64()
+    let b = A1Region {
+        p, x: (4*job.x.to_u64())>>info.sx, y: (4*job.y.to_u64())>>info.sy,
+        w: (4*A1_BW[size])>>info.sx, h: (4*A1_BH[size])>>info.sy
+    }
+    let blend = job.blend.to_u64()
+    if c.skip && a1_fast_prediction(d,h,info,mut pixels,origin,blend,c,b) { return }
+    let pair = c.refs[1] != 0
+    a1_translate(mut work.first,d.pictures[h.refs[c.refs[0].to_u64()]],h,b,c,0,pair)
+    if pair { a1_translate(mut work.second,d.pictures[h.refs[c.refs[1].to_u64()]],h,b,c,1,true) }
+    a1_combine(mut pixels,origin,h,info,work,blend,c,b,!c.skip)
+}
+
+priv fn a1_needed(d: Av1, mut f: A1Frame, mut t: A1Tile, x: u64, y: u64) {
+    let h = f.pic.h
+    let cell = f.cells[y*h.cols+x]
+    if cell.pending == 0 { return }
+    let row = y/h.s.sb
+    let slot = cell.pending.to_u64()-1
+    let job = f.predictions[row][slot]
+    if job.done { return }
+    f.predictions[row][slot].done = true
+    a1_buffers(mut t.work,h)
+    for p in 0u64..1+2*a1_num(!h.s.mono) {
+        a1_pending_plane(d,h,f.pic.planes[p],p,job,cell,mut f.pic.pixels,0,mut t.work)
+    }
+}
+
+priv fn a1_resolve_edges(d: Av1, mut f: A1Frame, mut t: A1Tile, a: A1Block) {
+    if f.predictions.is_empty() { return }
+    // Chroma shares a prediction for sub-8x8 blocks. Directional modes can extend an edge by another transform.
+    let s = f.pic.h.s
+    let left = (a.x>>s.sx)<<s.sx
+    let top = (a.y>>s.sy)<<s.sy
+    let right = std.num.min(t.right,left+2*std.num.max(a.w,1u64<<s.sx))
+    let bottom = std.num.min(t.bottom,top+2*std.num.max(a.h,1u64<<s.sy))
+    if top > t.top {
+        let x = if left > t.left { left-1 } else { left }
+        for i in x..right { a1_needed(d,mut f,mut t,i,top-1) }
+    }
+    if left > t.left {
+        for j in top..bottom { a1_needed(d,mut f,mut t,left-1,j) }
+    }
+}
+
+priv fn a1_predict_rows(d: Av1, mut f: A1Frame) needs { std.tasks.Tasks } {
+    if f.predictions.is_empty() { return }
+    let h = f.pic.h
+    let jobs = std.mem.replace(mut f.predictions,[])
+    let cells = f.cells.view_of()
+    for p in 0u64..1+2*a1_num(!h.s.mono) {
+        let info = f.pic.planes[p]
+        let end = info.offset+info.stride*info.rows
+        let span = (4*h.s.sb>>info.sy)*info.stride
+        std.tasks.par_for_chunks_mut<i16>(mut f.pic.pixels[info.offset..end],span,|row, mut pixels| {
+            let work = A1Buffers {}
+            let n = 4*h.s.sb
+            work.first = Vec.filled(n*n,0i32)
+            work.second = Vec.filled(n*n,0i32)
+            for job in jobs[row] {
+                if job.done { continue }
+                let c = cells[job.y.to_u64()*h.cols+job.x.to_u64()]
+                a1_pending_plane(d,h,info,p,job,c,mut pixels,info.offset+row*span,mut work)
+            }
+        })
+    }
+}

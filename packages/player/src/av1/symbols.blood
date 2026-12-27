@@ -1,0 +1,130 @@
+namespace player
+
+priv struct A1Reader {
+    data: [u8]
+    pos: u64 = 0
+    pending: u64 = 0
+    left: u64 = 0
+    available: u64
+    range: u64 = 32768
+    value: u64 = 0
+    cdf: Vec<u16>
+    adapt: bool
+}
+
+priv fn a1_model(q: i64, saved: [u16]) -> Vec<u16> {
+    let count = A1_LEVELS.len()/4
+    let level = a1_num(q > 20)+a1_num(q > 60)+a1_num(q > 120)
+    let cdf = Vec.filled(A1_COMMON.len()+count,0u16)
+    if saved.is_empty() {
+        for i in 0u64..A1_COMMON.len() { cdf[i] = A1_COMMON[i] }
+        for i in 0u64..count { cdf[A1_COMMON.len()+i] = A1_LEVELS[level*count+i] }
+    } else {
+        for i in 0u64..ACDF_Y_MODE { cdf[i] = A1_COMMON[i] }
+        // The last cumulative probability is always one. Its successor holds the per-tile count.
+        for i in ACDF_Y_MODE..cdf.len() {
+            if saved[i-1] != 32768 { cdf[i] = saved[i] }
+        }
+    }
+    move cdf
+}
+
+@inline
+priv fn a1_pull(mut r: A1Reader, count: u64) -> u64 fails { Error } {
+    if count > r.available { fail .Truncated }
+    r.available -= count
+    if r.left < count {
+        let v = 0u64
+        if r.pos+4 <= r.data.len() {
+            v = std.bytes.load_u32_be(r.data,r.pos).to_u64()
+            r.pos += 4
+        } else {
+            for _ in 0u64..4 {
+                v <<= 8
+                if r.pos < r.data.len() { v |= r.data[r.pos].to_u64(); r.pos += 1 }
+            }
+        }
+        r.pending = (r.pending<<32)|(v^4294967295)
+        r.left += 32
+    }
+    r.left -= count
+    (r.pending>>r.left)&((1u64<<count)-1)
+}
+
+priv fn a1_reader(data: [u8], move cdf: Vec<u16>, adapt: bool) -> A1Reader fails { Error } {
+    let r = A1Reader { data, cdf: move cdf, adapt, available: 8*data.len()+14 }
+    r.value = a1_pull(mut r,15)?
+    move r
+}
+
+@inline
+priv fn a1_renorm(mut r: A1Reader, lo: u64, hi: u64) fails { Error } {
+    if hi <= lo { fail .Malformed }
+    let n = 0u64
+    let diff = hi-lo
+    if diff < 128 { n = 8; diff <<= 8 }
+    if diff < 2048 { n += 4; diff <<= 4 }
+    if diff < 8192 { n += 2; diff <<= 2 }
+    if diff < 16384 { n += 1; diff <<= 1 }
+    if diff < 32768 { n += 1; diff <<= 1 }
+    r.range = diff
+    let v = r.value-lo
+    r.value = (v<<n)|a1_pull(mut r,n)?
+}
+
+@inline
+priv fn a1_binary(mut r: A1Reader, inverse: u64) -> bool fails { Error } {
+    let split = (((r.range>>8)*(inverse>>6))>>1)+4
+    let one = r.value < split
+    let hi = if one { split } else { r.range }
+    a1_renorm(mut r,if one { 0u64 } else { split },hi)?
+    one
+}
+
+@inline
+priv fn a1_literal(mut r: A1Reader, n: u64) -> u64 fails { Error } {
+    let v = 0u64
+    for _ in 0u64..n { v = (v<<1)|a1_num(a1_binary(mut r,16384)?) }
+    v
+}
+
+@inline
+priv fn a1_prob(mut r: A1Reader, base: u64, context: u64) -> bool fails { Error } {
+    let off = base+context*3
+    let c = r.cdf[off].to_u64()
+    let v = a1_binary(mut r,32768-c)?
+    if r.adapt {
+        let count = r.cdf[off+2].to_u64()
+        let shift = 4+a1_num(count > 15)+a1_num(count > 31)
+        r.cdf[off] = (if v { c-(c>>shift) } else { c+((32768-c)>>shift) }).to_u16()
+        if count < 32 { r.cdf[off+2] += 1 }
+    }
+    v
+}
+
+priv fn a1_sym(mut r: A1Reader, base: u64, context: u64, n: u64) -> u64 fails { Error } {
+    let off = base+(n+1)*context
+    let symbol = 0u64
+    let hi = r.range
+    loop {
+        let f = 32768u64-r.cdf[off+symbol].to_u64()
+        let lo = (((r.range>>8)*(f>>6))>>1)+4*(n-symbol-1)
+        if r.value >= lo {
+            a1_renorm(mut r,lo,hi)?
+            break
+        }
+        hi = lo
+        symbol += 1
+        if symbol == n { fail .Malformed }
+    }
+    if r.adapt {
+        let count = r.cdf[off+n].to_u64()
+        let shift = 4+a1_num(n >= 4)+a1_num(count > 15)+a1_num(count > 31)
+        for i in 0u64..n-1 {
+            let c = r.cdf[off+i].to_u64()
+            r.cdf[off+i] = (if i < symbol { c-(c>>shift) } else { c+((32768-c)>>shift) }).to_u16()
+        }
+        if count < 32 { r.cdf[off+n] += 1 }
+    }
+    symbol
+}

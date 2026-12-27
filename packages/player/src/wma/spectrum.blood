@@ -1,0 +1,53 @@
+namespace player
+
+priv fn wma_exponents(mut b: Bits, legacy: bool, ends: [u64], mut scales: [f64]) fails { Error } {
+    let value = 36i64
+    let high = 0.0
+    let start = 0u64
+    let first = legacy
+    for end in ends {
+        if first { value = bits(mut b,5)?+10; first = false }
+        else { value += aac_symbol(mut b,0)?-60 }
+        if value < -128 || value > 192 { fail .Audio }
+        let gain = 10.0f64.pow(value.to_f64()/16.0)
+        high = std.num.max(high,gain)
+        for i in start..end { scales[i] = gain }
+        start = end
+    }
+    if start != scales.len() || high == 0.0 { fail .Audio }
+    for x in mut scales { x /= high }
+}
+
+priv fn wma_levels(mut b: Bits, book: u64, gain: i64, run_bits: i64, mut coeff: [f64]) fails { Error } {
+    let width = if gain < 15 { 13i64 } else if gain < 32 { 12i64 }
+        else if gain < 40 { 11i64 } else if gain < 45 { 10i64 } else { 9i64 }
+    let at = 0u64
+    while at < coeff.len() {
+        let symbol = prefix_code(mut b,WMA_TREE,WMA_BOOKS[book])?
+        if symbol == 0 { break }
+        let level = 0i64
+        if symbol == 1 {
+            level = bits(mut b,width)?
+            at += bits(mut b,run_bits)?.to_u64()
+        } else if symbol >= 16384 {
+            level = (symbol-16384)>>4
+            at += (symbol&15).to_u64()
+        } else {
+            level = symbol>>9
+            at += (symbol&511).to_u64()
+        }
+        if at >= coeff.len() { fail .Audio }
+        coeff[at] = (if flag(mut b)? { -level } else { level }).to_f64()
+        at += 1
+    }
+}
+
+priv fn wma_gain(mut b: Bits) -> i64 fails { Error } {
+    let gain = 1i64
+    loop {
+        let v = bits(mut b,7)?
+        gain += v
+        if gain > 512 { fail .Malformed }
+        if v < 127 { return gain }
+    }
+}

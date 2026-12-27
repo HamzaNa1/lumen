@@ -1,0 +1,280 @@
+namespace desktop
+
+priv fn full_queue(pl: NativePlayer) -> bool {
+    let count = pl.queued.len()-pl.head
+    if pl.paused || pl.video_codec.is_empty() { return count >= 4 }
+    if count >= 16 { return true }
+    let bytes = 0u64
+    for i in pl.head..pl.queued.len() {
+        bytes += pl.queued[i].storage()
+        if bytes >= 128*1024*1024 { return true }
+    }
+    false
+}
+
+priv fn update_size(mut pl: NativePlayer, sizes: std.sync.Channel<VideoTarget>, viewport: ui.Size, scale: f32) {
+    let width = std.num.max(0.0,viewport.w*scale).round().to_u64()
+    let height = std.num.max(0.0,viewport.h*scale).round().to_u64()
+    if pl.target.generation == pl.generation && pl.target.width == width && pl.target.height == height { return }
+    if !pl.dirty && pl.frame.width > 0 {
+        let (before,_,_) = pl.frame.texture_for(pl.target.width,pl.target.height)
+        let (after,_,_) = pl.frame.texture_for(width,height)
+        pl.dirty = before != after
+    }
+    pl.target = VideoTarget { generation: pl.generation, width, height }
+    let _ = sizes.try_recv()
+    let _ = sizes.try_send(pl.target)
+}
+
+priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRequest>) {
+    if pl.sent == pl.generation { return }
+    cancel_transfer(mut pl)
+    if commands.len() > 0 { return }
+    if !pl.item_id.is_empty() { pl.transfer = std.hot.box_new_shared(true) }
+    let req = DecodeRequest {
+        generation: pl.generation, url: pl.stream_url.clone(), pin: pl.pin.clone(),
+        path: if pl.converted { "" } else { pl.local_file.clone() }, select: pl.select,
+        transfer: pl.transfer, quality: pl.quality.clone()
+    }
+    if commands.try_send(move req) is .Ok(_) { pl.sent = pl.generation }
+}
+
+priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) {
+    while !full_queue(pl) {
+        let reply = match frames.try_recv() {
+            .Ok(item) => move item
+            .Err(_) => return
+        }
+        if reply.generation != pl.generation || pl.item_id.is_empty() { continue }
+        match move reply.event {
+            .Loaded { duration, video, audio, warning, fps } => {
+                pl.duration = duration
+                pl.stats.source = fps
+                pl.video_codec = video
+                pl.audio_codec = audio
+                pl.warning = warning
+            }
+            .Rendition { name, bitrate } => {
+                pl.active_quality = name
+                pl.stats.bitrate = bitrate
+            }
+            .Decoded { chunk, network } => {
+                pl.buffered_end = chunk.end
+                if network > 0 { pl.stats.network = network }
+                pl.decoded_audio += chunk.audio.frames()
+                if pl.seeking && pl.forward == 0 {
+                    pl.position = chunk.start
+                    pl.seeking = false
+                    pl.select.step = 0
+                }
+                pl.queued.push(move chunk)
+            }
+            .End => pl.complete = true
+            .Failed { message } => {
+                pl.last_error = message
+                pl.buffering = false
+                pl.seeking = false
+                pl.paused = true
+                clear_queue(mut pl)
+                return
+            }
+        }
+    }
+}
+
+priv fn advance_clock(mut pl: NativePlayer, now: u64) {
+    if pl.item_id.is_empty() || !pl.last_error.is_empty() || pl.ended { return }
+    let drained = false
+    if !pl.paused && !pl.buffering && !pl.device.waiting && pl.last_ns != 0 && now > pl.last_ns {
+        let elapsed = now-pl.last_ns
+        let next = std.num.min(pl.buffered_end,play_time(pl,now,elapsed))
+        // A newly received picture cannot extend the sound already on the device. Restart at
+        // the last submitted sample if there is less than a device period left to refill it.
+        drained = pl.sound_end > pl.position && pl.sound_end < pl.buffered_end &&
+            !pl.device.failed && next+0.01 >= pl.sound_end
+        pl.position = if drained { pl.sound_end } else { next }
+        pl.stats.played += elapsed
+    }
+    pl.last_ns = now
+    if pl.forward > 0 { advance_steps(mut pl) }
+    while pl.head < pl.queued.len() {
+        let current = pl.queued[pl.head]
+        if current.end > pl.position || pl.head+1 == pl.queued.len() {
+            if current.frame.width > 0 {
+                show_picture(mut pl)
+                record_picture(mut pl.stats)
+                if sound_position(pl.device,now) is .Some(at) {
+                    pl.stats.skew = .Some(at-pl.queued[pl.head].picture_time)
+                }
+            }
+            pl.caption = pl.queued[pl.head].caption.clone()
+            if pl.queued[pl.head].end > pl.position { break }
+        } else if current.frame.width > 0 { pl.dropped += 1 }
+        pl.head += 1
+    }
+    trim_history(mut pl)
+    let ready = pl.queued.len()-pl.head
+    // A packet after a keyframe can contain several hidden pictures. Use its decode time to size the lead.
+    if pl.paused || pl.complete || ready == 0 { pl.first_ns = 0 }
+    else if pl.buffering && !pl.video_codec.is_empty() {
+        if ready == 1 && pl.first_ns == 0 { pl.first_ns = now }
+        if ready > 1 && pl.first_ns != 0 && now >= pl.first_ns {
+            let delay = (now-pl.first_ns).to_f64()/1000000000.0
+            pl.lead = std.num.clamp(1.25*delay,pl.lead,0.5)
+            pl.first_ns = 0
+        }
+    }
+    if !pl.buffering && (ready == 0 || drained) && !pl.video_codec.is_empty() { pl.lead = std.num.min(0.5,2.0*pl.lead) }
+    let priming = pl.buffering && !pl.paused && pl.buffered_end-pl.position < pl.lead && !full_queue(pl)
+    pl.buffering = drained || (!pl.complete && (ready == 0 || priming))
+    if pl.complete && ready == 0 {
+        pl.position = pl.duration
+        pl.paused = true
+        pl.ended = true
+        pl.seeking = false
+        pl.caption = ""
+    }
+}
+
+priv fn upload_frame(mut pl: NativePlayer, mut win: ui.Window) -> u32 needs { ui.WindowHost } {
+    let (width,height,pixels) = pl.frame.texture_for(pl.target.width,pl.target.height)
+    if win.has_cap(ui.CAP_EXTERNAL_TEX) && win.upload_external(pl.video_slot,pixels,width,height,.Rgba8) {
+        return ui.ImageId.external(pl.video_slot).raw
+    }
+    pl.video_image = if pl.video_image.is_none() {
+        win.upload_image(pixels,width,height)
+    } else {
+        win.replace_image(pl.video_image,pixels,width,height)
+    }
+    pl.video_image.raw
+}
+
+priv fn release_captions(mut pl: NativePlayer, mut win: ui.Window, keep: u64) needs { ui.WindowHost } {
+    while pl.caption_images.len() > keep {
+        win.release_image(pl.caption_images.pop() ?? { break })
+    }
+}
+
+priv fn present_captions(mut pl: NativePlayer, mut win: ui.Window, mut p: app.PlayerState) -> bool needs { ui.WindowHost } {
+    if win.host_handle() == 0 { return false }
+    let revision = if pl.head < pl.queued.len() { pl.queued[pl.head].overlay.revision } else { 0u64 }
+    if revision == p.caption_revision && (revision != 0 || pl.caption_images.is_empty()) { return false }
+    p.caption_tiles.clear()
+    p.caption_revision = revision
+    if revision != 0 {
+        let overlay = pl.queued[pl.head].overlay
+        let w = overlay.width.to_f32()
+        let h = overlay.height.to_f32()
+        let on_video = overlay.video_height != 0
+        let unit = if on_video { overlay.video_height.to_f32() } else { h }
+        for i in 0u64..overlay.images.len() {
+            let tile = overlay.images[i]
+            if i == pl.caption_images.len() { pl.caption_images.push(ui.ImageId.none()) }
+            let id = win.replace_image(pl.caption_images[i],tile.pixels,tile.width,tile.height)
+            if id.is_none() { p.caption_tiles.clear(); p.caption_revision = 0; break }
+            pl.caption_images[i] = id
+            p.caption_tiles.push(app.CaptionTile { id: id.raw, on_video,
+                left: (tile.left.to_f32()-w*0.5)/unit, top: (tile.top.to_f32()-h*0.5)/unit,
+                width: tile.width.to_f32()/unit, height: tile.height.to_f32()/unit })
+        }
+    }
+    release_captions(mut pl,mut win,p.caption_tiles.len())
+    true
+}
+
+priv fn pump_playback(
+    mut pl: NativePlayer, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App,
+    commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>
+) needs { std.sys.Clock, ui.WindowHost } {
+    update_size(mut pl,sizes,scene.vp(),win.ui_scale())
+    send_selection(mut pl,commands)
+    let seeking = pl.seeking
+    let buffering = pl.buffering
+    let ended = pl.ended
+    let failed = !pl.last_error.is_empty()
+    receive_chunks(mut pl,frames)
+    advance_clock(mut pl,std.sys.Clock.now())
+    if !failed && !pl.last_error.is_empty() {
+        deliver(mut scene,mut a,app.HostEvent { kind: "player.failure", body: pl.last_error.clone() })
+        return
+    }
+    if !a.playing() || pl.item_id.is_empty() { release_captions(mut pl,mut win,0); return }
+    if present_captions(mut pl,mut win,mut a.player) { scene.invalidate() }
+    if pl.dirty {
+        let id = upload_frame(mut pl,mut win)
+        if id != 0 {
+            let ratio = pl.frame.width.to_f64()*pl.frame.pixel_aspect/pl.frame.height.to_f64()
+            deliver(mut scene,mut a,app.HostEvent { kind: "player.video_image", code: id, value: "$ratio" })
+        }
+        pl.dirty = false
+    }
+    if pl.caption != a.player.caption { deliver(mut scene,mut a,app.HostEvent { kind: "player.caption", body: pl.caption.clone() }) }
+    if pl.seeking != seeking || pl.buffering != buffering || pl.ended != ended {
+        deliver(mut scene,mut a,app.HostEvent { kind: "player.state", body: pl.poll_state() })
+    }
+}
+
+test "resizing uses the latest window, skips stale seeks and restores full detail during pause" {
+    let sizes = std.sync.Channel.new<VideoTarget>(1)
+    let input = std.sync.Channel.new<Decoded>(2)
+    let output = std.sync.Channel.new<Decoded>(2)
+    let pl = NativePlayer { item_id: "clip", generation: 1, paused: true }
+    update_size(mut pl,sizes,ui.Size { w: 60.0, h: 40.0 },1.0)
+    let _ = input.try_send(Decoded { generation: 1, event: .Failed { message: "old" } })
+    reposition(mut pl,1.0,0)
+    update_size(mut pl,sizes,ui.Size { w: 40.0, h: 30.0 },2.0)
+    let chunk = player.Chunk { start: 1.0, end: 1.04 }
+    chunk.frame.width = 120
+    chunk.frame.height = 60
+    chunk.frame.pixels = Vec.filled(120*60*4,255u8)
+    let _ = input.try_send(Decoded { generation: 2, event: .Decoded { chunk: move chunk, network: 0 } })
+    std.sync.Channel.close(input)
+    provide { std.sys.Host, std.tasks.PoolTasks } { texture_worker(input,output,sizes) }
+    assert output.len() == 1
+    receive_chunks(mut pl,output)
+    advance_clock(mut pl,1)
+    let (w,h,_) = pl.frame.texture()
+    assert w == 80 && h == 40 && pl.dirty && pl.paused && pl.position == 1.0
+    pl.dirty = false
+    update_size(mut pl,sizes,ui.Size { w: 120.0, h: 75.0 },1.0)
+    let (full,_,_) = pl.frame.texture_for(pl.target.width,pl.target.height)
+    assert full == 120 && pl.dirty
+    std.sync.Channel.close(output)
+    std.sync.Channel.close(sizes)
+    std.sync.Channel.release(move input)
+    std.sync.Channel.release(move output)
+    std.sync.Channel.release(move sizes)
+}
+
+test "the first picture stays visible while playback builds a lead for slow reference pictures" {
+    let pl = NativePlayer { item_id: "clip", video_codec: "av01", duration: 2.0, buffering: true }
+    let first = player.Chunk { start: 0.0, end: 0.04, picture_time: 0.0 }
+    first.frame.width = 16
+    first.frame.height = 16
+    pl.queued.push(move first)
+    pl.buffered_end = 0.04
+    advance_clock(mut pl,1000000000)
+    assert pl.frame.width == 16 && pl.position == 0.0 && pl.buffering
+    for i in 1u64..3 {
+        let start = i.to_f64()*0.04
+        pl.queued.push(player.Chunk { start, end: start+0.04, picture_time: start })
+    }
+    pl.buffered_end = 0.12
+    advance_clock(mut pl,1240000000)
+    assert pl.position == 0.0 && pl.buffering
+    for i in 3u64..10 {
+        let start = i.to_f64()*0.04
+        pl.queued.push(player.Chunk { start, end: start+0.04, picture_time: start })
+    }
+    pl.buffered_end = 0.4
+    advance_clock(mut pl,1370000000)
+    assert pl.position == 0.0 && !pl.buffering
+    advance_clock(mut pl,1390000000)
+    assert pl.position == 0.02
+    reposition(mut pl,1.0,0)
+    pl.paused = true
+    pl.queued.push(player.Chunk { start: 1.0, end: 1.04, picture_time: 1.0 })
+    pl.buffered_end = 1.04
+    advance_clock(mut pl,2000000000)
+    assert !pl.buffering && pl.position == 1.0
+}

@@ -1,0 +1,134 @@
+namespace player
+
+// Interleaved normalized PCM in ascending WAVE speaker-bit order.
+pub struct Audio {
+    rate: u64
+    channels: u64
+    samples: Vec<f32> = []
+    speaker_mask: u32 = 0
+}
+
+pub fn Audio.frames(audio: Audio) -> u64 { audio.samples.len()/audio.channels }
+
+pub fn Audio.output_channels(audio: Audio, stereo: bool) -> u64 {
+    if stereo || audio.channels < 2 { 2u64 } else { audio.channels }
+}
+
+priv fn audio_fill_size(mut b: Bits, tag: u64) -> u64 fails { Error } {
+    if tag == 15 { 14+bits(mut b,8)?.to_u64() } else { tag }
+}
+
+priv fn skip_audio_element(mut b: Bits, kind: i64, tag: u64) fails { Error } {
+    if kind == 6 {
+        let length = audio_fill_size(mut b,tag)?
+        b.pos += length*8
+    } else if kind == 4 {
+        let align = flag(mut b)?
+        let length = bits(mut b,8)?.to_u64()
+        if length == 255 { length += bits(mut b,8)?.to_u64() }
+        if align { b.pos = (b.pos+7)&~7u64 }
+        b.pos += length*8
+    }
+}
+
+priv fn quantize(value: f64) -> u16 {
+    let v = std.num.clamp((value*32768.0).round(),-32768.0,32767.0)
+    if !v.is_finite() { return 0 }
+    if v < 0.0 { (v+65536.0).to_u16() } else { v.to_u16() }
+}
+
+priv fn valid_mask(mask: u32, channels: u64) -> bool {
+    if mask == 0 || mask >= 0x40000 { return false }
+    let bits = mask
+    let n = 0u64
+    while bits != 0 { n += 1; bits &= bits-1 }
+    n == channels
+}
+
+pub fn Audio.output_mask(audio: Audio, stereo: bool) -> u32 {
+    if stereo || audio.channels < 2 { return 3 }
+    if valid_mask(audio.speaker_mask,audio.channels) { return audio.speaker_mask }
+    audio_mask(audio.channels)
+}
+
+priv fn audio_mask(channels: u64) -> u32 {
+    let standard: [u32;9] = [0,4,3,7,0x107,0x607,0x60f,0x70f,0x63f]
+    if channels <= 8 { standard[channels] } else { 0 }
+}
+
+priv fn rear_speakers(count: u64) -> u32 {
+    match count { 4 => 0x33, 5 => 0x37, 6 => 0x3f, _ => 0 }
+}
+
+priv fn stereo_matrix(audio: Audio, stereo: bool) -> [[f64;8];2] {
+    let weights = [[0.0f64;8];2]
+    let center = 0.7071067811865476f64
+    if audio.channels == 1 {
+        weights[0][0] = if stereo { center } else { 1.0 }
+        weights[1][0] = weights[0][0]
+        return weights
+    }
+    let mask = audio.output_mask(false)
+    let i = 0u64
+    while mask != 0 {
+        let bit = mask^(mask&(mask-1))
+        mask ^= bit
+        match bit {
+            1 | 0x40 => weights[0][i] = 1.0
+            2 | 0x80 => weights[1][i] = 1.0
+            4 => { weights[0][i] = center; weights[1][i] = center }
+            0x100 => { weights[0][i] = 0.5; weights[1][i] = 0.5 }
+            0x10 | 0x200 | 0x1000 | 0x8000 => weights[0][i] = center
+            0x20 | 0x400 | 0x4000 | 0x20000 => weights[1][i] = center
+            _ => {}
+        }
+        i += 1
+    }
+    weights
+}
+
+pub fn Audio.pcm(audio: Audio, from: u64, volume: f64, stereo: bool) -> Vec<u8> {
+    let channels = audio.output_channels(stereo)
+    if audio.channels == 0 || audio.channels > 8 || from >= audio.frames() { return [] }
+    let level = std.num.clamp(volume/100.0,0.0,1.0)
+    let gain = level*level*level
+    let out = Vec.filled((audio.frames()-from)*channels*2,0u8)
+    if gain <= 0.0 { return out }
+    if channels != audio.channels || (stereo && audio.output_mask(false) != 3) {
+        let weights = stereo_matrix(audio,stereo)
+        for i in from..audio.frames() {
+            let frame = i*audio.channels
+            let left = 0.0
+            let right = 0.0
+            for c in 0u64..audio.channels {
+                let v = audio.samples[frame+c].to_f64()
+                left += weights[0][c]*v
+                right += weights[1][c]*v
+            }
+            std.bytes.store_u16_le(mut out.items,(i-from)*4,quantize(left*gain))
+            std.bytes.store_u16_le(mut out.items,(i-from)*4+2,quantize(right*gain))
+        }
+        return out
+    }
+    for i in from..audio.frames() {
+        let row = audio.samples[i*audio.channels..(i+1)*audio.channels]
+        for c in 0u64..channels {
+            let v = row[c].to_f64()
+            std.bytes.store_u16_le(mut out.items,((i-from)*channels+c)*2,quantize(v*gain))
+        }
+    }
+    out
+}
+
+test "audio output clips, honors the seek offset and retains dialogue when downmixing" {
+    let audio = Audio { rate: 48000, channels: 6, samples: Vec.filled(6,0.0) }
+    audio.samples.append_move([1.0f32,-2.0,0.5,0.7,0.0,0.0])
+    let output = audio.pcm(1,100.0,true)
+    assert output.len() == 4
+    assert std.bytes.load_u16_le(output,0) == 32767
+    assert std.bytes.load_u16_le(output,2) == 32768
+    assert audio.pcm(0,0.0,false) == Vec.filled(24,0u8)
+    let quiet = audio.pcm(1,50.0,false)
+    assert std.bytes.load_u16_le(quiet,0) == 4096
+    assert std.bytes.load_u16_le(quiet,4) == 2048
+}

@@ -1,0 +1,75 @@
+namespace player
+
+@derive(Copy, Eq)
+priv enum OpusMode { None, Speech, Hybrid, Transform }
+
+priv fn opus_overlap(mut signal: Audio, extra: Audio, before: bool) {
+    let channels = signal.channels
+    let len = 120*channels
+    let window = vorbis_window(120)
+    let at = if before { len } else { signal.samples.len()-len }
+    if before { for i in 0u64..len { signal.samples[i] = extra.samples[i] } }
+    for i in 0u64..len {
+        let w = window[i/channels]
+        let mix = if before { 1.0-w*w } else { w*w }
+        let x = signal.samples[at+i].to_f64()
+        let y = extra.samples[len+i].to_f64()
+        signal.samples[at+i] = (x+(y-x)*mix).to_f32()
+    }
+}
+
+// RFC 6716 section 4.5. The transition frame has its own entropy stream, but
+// shares overlap and pitch history with the adjacent CELT frame.
+priv fn opus_extra(mut d: Celt, toc: u8, data: [u8], channels: u64) -> Audio fails { Error } {
+    let band = if toc < 32 { 0u8 } else if toc < 96 { 32u8 } else if toc < 112 { 64u8 } else { 96u8 }
+    let r = opus_range(data)
+    celt_decode(mut d,mut r,136|band|(toc&4),data.len().to_i64()*8,channels)?
+}
+
+priv fn opus_frame(mut s: OpusStream, toc: u8, data: [u8], samples: u64, channels: u64) -> Audio fails { Error } {
+    if data.len() < 2 { return Audio { rate: 48000, channels, samples: Vec.filled(channels*samples,0.0f32) } }
+    let mode: OpusMode = if toc >= 128 { .Transform } else if toc >= 96 { .Hybrid } else { .Speech }
+    let r = opus_range(data)
+    let bits = data.len().to_i64()*8
+    if mode == .Transform {
+        if s.mode != .Transform { s.celt = Celt {} }
+        s.mode = .Transform
+        return celt_decode(mut s.celt,mut r,toc,bits,channels)?
+    }
+    if s.mode == .Transform { s.silk = Silk {} }
+    let signal = silk_decode(mut s.silk,mut r,toc,channels)?
+    if signal.frames() != samples { fail .Audio }
+    let end = data.len()
+    let before = false
+    let hybrid = mode == .Hybrid
+    let minimum = if hybrid { 37i64 } else { 17i64 }
+    if o_tell(r)+minimum <= bits && (!hybrid || o_bit(mut r,12)) {
+        before = o_bit(mut r,1)
+        let size = if hybrid { 2+o_uint(mut r,256) } else { data.len().to_i64()-((o_tell(r)+7)>>3) }
+        if size < 2 || o_tell(r)+size*8 > bits { fail .Audio }
+        end -= size.to_u64()
+        r.bytes = data[..end]
+    }
+    let extra = Audio { rate: 48000, channels }
+    if before { extra = opus_extra(mut s.celt,toc,data[end..],channels)? }
+    if hybrid {
+        if s.mode != .Hybrid { s.celt = Celt {} }
+        let high = celt_decode(mut s.celt,mut r,toc,end.to_i64()*8,channels)?
+        for i in 0u64..signal.samples.len() { signal.samples[i] += high.samples[i] }
+    } else if s.mode == .Hybrid && end == data.len() {
+        let silence = [255u8,255]
+        let bits = opus_range(silence)
+        let tail = celt_decode(mut s.celt,mut bits,224|(toc&4),16,channels)?
+        for i in 0u64..tail.samples.len() { signal.samples[i] += tail.samples[i] }
+    }
+    s.mode = mode
+    if end < data.len() {
+        if !before {
+            s.celt = Celt {}
+            extra = opus_extra(mut s.celt,toc,data[end..],channels)?
+            s.mode = .Transform
+        }
+        opus_overlap(mut signal,extra,before)
+    }
+    signal
+}

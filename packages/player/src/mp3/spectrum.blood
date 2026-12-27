@@ -1,0 +1,131 @@
+namespace player
+
+priv fn mp3_value(mut b: Bits, q: i64, extra: i64) -> i64 fails { Error } {
+    if q == 0 { return 0 }
+    let v = if q == 15 { q+bits(mut b,extra)? } else { q }
+    if flag(mut b)? { -v } else { v }
+}
+
+priv fn mp3_quads(mut b: Bits, root: u64) -> [i64;4] fails { Error } {
+    let v = prefix_code(mut b,MP3_CODES,root)?
+    let result = [0i64;4]
+    for i in 0u64..4 { result[i] = mp3_value(mut b,(v>>(3-i.to_i64()))&1,0)? }
+    result
+}
+
+priv fn mp3_huffman(mut b: Bits, end: u64, g: Granule, mut values: [i64]) fails { Error } {
+    if end > b.data.len()*8 { fail .Truncated }
+    for i in 0u64..g.pairs {
+        let n = 2*i
+        let book = g.books[if n < g.first { 0u64 } else if n < g.second { 1u64 } else { 2u64 }]
+        if book == 0 { continue }
+        if book == 4 || book == 14 { fail .Malformed }
+        let v = prefix_code(mut b,MP3_CODES,MP3_BOOK[book])?
+        values[n] = mp3_value(mut b,v>>4,MP3_EXTRA[book])?
+        values[n+1] = mp3_value(mut b,v&15,MP3_EXTRA[book])?
+    }
+    if b.pos > end { fail .Malformed }
+    let pos = 2*g.pairs
+    while b.pos < end && pos+4 <= 576 {
+        match try mp3_quads(mut b,MP3_BOOK[g.count1]) {
+            .Ok(q) => {
+                if b.pos > end { break }
+                for i in 0u64..4 { values[pos+i] = q[i] }
+                pos += 4
+            }
+            .Err(_) => break
+        }
+    }
+    b.pos = end
+}
+
+@derive(Copy)
+priv struct MpegBand {
+    start: u64
+    step: u64
+    count: u64
+    window: u64
+}
+
+priv fn mp3_bands(g: Granule, h: MpegAudio) -> Vec<MpegBand> {
+    let long = MP3_LONG[mp3_long(h.index)]
+    let short = MP3_SHORT[mp3_short(h.index)]
+    let n = if g.block != 2 { 22u64 } else if !g.mixed { 0u64 } else if h.version == 3 { 8u64 } else { 6u64 }
+    let bands: Vec<MpegBand> = []
+    for i in 0u64..n {
+        bands.push(MpegBand { start: long[i], step: 1, count: long[i+1]-long[i], window: 0 })
+    }
+    if g.block == 2 {
+        let begin = if g.mixed { 3u64 } else { 0u64 }
+        for i in begin..13 {
+            for w in 0u64..3 {
+                bands.push(MpegBand { start: 3*short[i]+w, step: 3, count: short[i+1]-short[i], window: w })
+            }
+        }
+    }
+    bands
+}
+
+priv fn mp3_dequantize(g: Granule, bands: [MpegBand], values: [i64], mut output: [f64]) {
+    let pre: [i64;22] = [0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,2,2,3,3,3,2,0]
+    let pos = 0u64
+    for i in 0u64..bands.len() {
+        let band = bands[i]
+        let level = g.gain-g.step*g.scale[i]
+        if band.step == 3 { level -= g.subgain[band.window] }
+        else if g.pre { level -= g.step*pre[i] }
+        let gain = 2.0f64.pow(level.to_f64()*0.25)
+        for j in 0u64..band.count {
+            let v = values[pos+j]
+            if v == 0 { continue }
+            let a = v.abs().to_f64().pow(4.0/3.0)*gain
+            output[band.start+j*band.step] = if v < 0 { -a } else { a }
+        }
+        pos += band.count
+    }
+}
+
+priv fn mp3_stereo(h: MpegAudio, g: Granule, bands: [MpegBand], mut spectrum: [[f64;576];2]) {
+    let intensity = [h.mode&1 != 0;3]
+    let i = bands.len()
+    while i != 0 {
+        i -= 1
+        let band = bands[i]
+        let w = band.window
+        if band.step == 1 && (!intensity[1] || !intensity[2]) { intensity[0] = false }
+        if intensity[w] {
+            for j in 0u64..band.count {
+                if spectrum[1][band.start+j*band.step] != 0.0 { intensity[w] = false; break }
+            }
+        }
+        let k = if i+band.step >= bands.len() { i-band.step } else { i }
+        let pos = g.scale[k]
+        if intensity[w] && pos != g.illegal[k] && (h.version != 3 || pos < 7) {
+            let left = 1.0
+            let right = 1.0
+            if h.version == 3 {
+                let angle = PI*pos.to_f64()/12.0
+                left = angle.sin()/(angle.cos()+angle.sin())
+                right = 1.0-left
+            } else {
+                let base = if g.compress&1 == 0 { -0.25 } else { -0.5 }
+                let scale = 2.0f64.pow(base*((pos+1)/2).to_f64())
+                if pos&1 != 0 { left = scale } else { right = scale }
+            }
+            for j in 0u64..band.count {
+                let at = band.start+j*band.step
+                let v = spectrum[0][at]
+                spectrum[0][at] = v*left
+                spectrum[1][at] = v*right
+            }
+        } else if h.mode&2 != 0 {
+            for j in 0u64..band.count {
+                let at = band.start+j*band.step
+                let mid = spectrum[0][at]
+                let side = spectrum[1][at]
+                spectrum[0][at] = (mid+side)*0.7071067811865476
+                spectrum[1][at] = (mid-side)*0.7071067811865476
+            }
+        }
+    }
+}

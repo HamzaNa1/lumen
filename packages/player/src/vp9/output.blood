@@ -1,0 +1,15 @@
+namespace player
+
+priv fn n9_render(mut colors: ColorOutput, pic: N9Picture) -> Frame {
+    let f = pic.format
+    let code = match f.color { 0 => 2i64, 2 => 1i64, 5 => 9i64, 7 => 0i64, _ => 6i64 }
+    let primary = match f.color { 1 | 3 => 6i64, 4 => 7i64, 5 => 9i64, _ => 2i64 }
+    let signal = video_signal(colors.container,primary,2,code,f.full)
+    planar_frame(mut colors,signal,pic.pixels,pic.planes,f.depth,pic.aspect)
+}
+
+priv fn n9_decode(mut decoder: Vp9, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    let index = n9_packet(mut decoder,data)?
+    if display && index < decoder.pictures.len() { n9_render(mut decoder.colors,decoder.pictures[index]) }
+    else { Frame {} }
+}

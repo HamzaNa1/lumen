@@ -40,7 +40,7 @@ Recompile the build tool after changing `scripts/` or run it directly with `bloo
 
 ## Desktop
 
-On Linux, install MPV and libmpv (`libmpv2`). On macOS, run `out/lumen-build native` to prepare the bundled runtime before launching the desktop. To build for Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml) and [native runtime setup](.github/actions/bundle-mpv/action.yml).
+For a graphical Linux build, follow the [Blood UI Linux prerequisites](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/ui#readme). Audio goes to a local PulseAudio or PipeWire Pulse server. For Windows x64, see the [cross-compile job](.github/workflows/windows-build.yml).
 
 ```sh
 out/lumen-build desktop --dev
@@ -51,9 +51,9 @@ Launching `out/lumen-desktop` without `LUMEN_E2E_PROFILE` uses your real desktop
 
 ## How the clients fit together
 
-Blood compiles the server, Linux service tools, video helper and desktop client (`out/lumen-desktop`) to native executables. The shared UI in `packages/app` is written with Blood's `ui` package: on the desktop it renders directly into a native `ui.Window`, and on the web (`apps/web`) it compiles to zero-import WebAssembly via `ui.web` alongside the browser media worker. Generated output belongs in `out/` or `dist/`.
+Blood compiles the server, Linux service tools and desktop client (`out/lumen-desktop`) to native executables. The shared UI in `packages/app` is written with Blood's `ui` package: on the desktop it renders directly into a native `ui.Window`, and on the web (`apps/web`) it compiles to zero-import WebAssembly via `ui.web` alongside the browser media worker. Generated output belongs in `out/` or `dist/`.
 
-The shared app in `packages/app` uses `packages/client` for playback, synchronization and cache policy. The desktop runs its accounts, loopback bridge, downloads and `libmpv` video pipeline natively in Blood. The browser uses `apps/web/src/host.mjs`, its media element, and a host-only, HttpOnly, SameSite=Strict cookie scoped to `/api`. Every cookie-authenticated change, including sign-in and sign-out, must carry the app's CSRF header and an Origin matching the address the app was loaded from.
+The shared app in `packages/app` uses `packages/client` for playback, synchronization and cache policy. The desktop reads ranges from downloads or the server and feeds `packages/player`, which demultiplexes and decodes the media in Blood. The browser uses `apps/web/src/host.mjs`, its media element, and a host-only, HttpOnly, SameSite=Strict cookie scoped to `/api`. Every cookie-authenticated change, including sign-in and sign-out, must carry the app's CSRF header and an Origin matching the address the app was loaded from.
 
 ## Verify a change
 

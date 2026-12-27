@@ -1,0 +1,253 @@
+namespace player
+
+@derive(Copy)
+priv struct A1Matrix {
+    kind: u64 = 0
+    v: [i64;6] = [0,0,65536,0,0,65536]
+}
+
+@derive(Copy)
+priv struct A1Segments {
+    early: bool = false
+    last: u64 = 0
+    mask: [u8;8] = [0;8]
+    value: [[i64;8];8] = [[0;8];8]
+}
+
+@derive(Copy)
+priv struct A1Header {
+    s: A1Sequence
+    existing: u64 = 9
+    kind: u64 = 0
+    intra: bool = true
+    show: bool = true
+    showable: bool = false
+    resilient: bool = true
+    adapt: bool = true
+    screen: bool = false
+    integer: bool = false
+    id: i64 = 0
+    hint: i64 = 0
+    primary: u64 = 9
+    refresh: u64 = 255
+    refs: [u64;8] = [9;8]
+    hints: [i64;8] = [0;8]
+    distance: [i64;8] = [0;8]
+    width: u64 = 0
+    height: u64 = 0
+    output_width: u64 = 0
+    scale: u64 = 8
+    render_w: u64 = 0
+    render_h: u64 = 0
+    rows: u64 = 0
+    cols: u64 = 0
+    intrabc: bool = false
+    precise: bool = false
+    interpolation: u64 = 4
+    switch_motion: bool = false
+    temporal: bool = false
+    save: bool = false
+    x: [u64;65] = [0;65]
+    y: [u64;65] = [0;65]
+    nx: u64 = 0
+    ny: u64 = 0
+    tile_bits: i64 = 0
+    tile_bytes: u64 = 0
+    context: u64 = 0
+    base: i64 = 0
+    dc: [i64;3] = [0;3]
+    ac: [i64;3] = [0;3]
+    qm: [u64;3] = [15;3]
+    seg: A1Segments = A1Segments {}
+    segments: bool = false
+    update_map: bool = false
+    predict: bool = false
+    delta_q: i64 = 0
+    delta_lf: i64 = 0
+    multi_lf: bool = false
+    lossless: [bool;8] = [false;8]
+    coded_lossless: bool = true
+    level: [i64;4] = [0;4]
+    sharpness: i64 = 0
+    use_delta: bool = false
+    delta: [i64;10] = [1,0,0,0,-1,0,-1,-1,0,0]
+    damping: i64 = 3
+    cdef_bits: u64 = 0
+    cdef: [[i64;4];8] = [[0;4];8]
+    restore: [u64;3] = [0;3]
+    unit: [u64;3] = [0;3]
+    select_tx: bool = false
+    compound: bool = false
+    skip: [u64;2] = [0;2]
+    warp: bool = false
+    reduced_tx: bool = false
+    gm: [A1Matrix;8] = [A1Matrix {};8]
+}
+
+priv fn a1_ns(mut b: Bits, n: u64) -> u64 fails { Error } {
+    if n <= 1 { return 0u64 }
+    let w = ilog(n)
+    let cut = (1u64<<w)-n
+    let x = bits(mut b,w.to_i64()-1)?.to_u64()
+    if x < cut { x } else { (x<<1)-cut+bit(mut b)?.to_u64() }
+}
+
+priv fn a1_log(blk: u64, size: u64) -> u64 {
+    let n = 0u64
+    while blk<<n < size { n += 1 }
+    n
+}
+
+priv fn a1_tile_axis(mut b: Bits, mut starts: [u64], mi: u64, sb: u64, max: u64, uniform: bool,
+    lower: u64) -> u64 fails { Error } {
+    let count = (mi+sb-1)/sb
+    let log = lower
+    let width = 0u64
+    if uniform {
+        let limit = a1_log(1,std.num.min(count,64u64))
+        while log < limit && flag(mut b)? { log += 1 }
+        width = (count+(1u64<<log)-1)>>log
+    }
+    let pos = 0u64
+    let i = 0u64
+    while pos < count {
+        if i >= 64 { fail .Limit }
+        starts[i] = pos*sb
+        i += 1
+        pos += if uniform { width } else { 1+a1_ns(mut b,std.num.min(max,count-pos))? }
+    }
+    starts[i] = mi
+    i
+}
+
+priv fn a1_tile_info(mut b: Bits, mut h: A1Header) fails { Error } {
+    let sb = h.s.sb
+    let area = ((h.cols+sb-1)/sb)*((h.rows+sb-1)/sb)
+    let max_w = 1024/sb
+    let min_cols = a1_log(max_w,(h.cols+sb-1)/sb)
+    let min_total = std.num.max(min_cols,a1_log(max_w*(576/sb),area))
+    let uniform = flag(mut b)?
+    h.nx = a1_tile_axis(mut b,mut h.x,h.cols,sb,max_w,uniform,min_cols)?
+    let log = a1_log(1,h.nx)
+    let widest = 1u64
+    for i in 0u64..h.nx { widest = std.num.max(widest,(h.x[i+1]-h.x[i]+sb-1)/sb) }
+    let max_area = if min_total == 0 { area } else { area>>(min_total+1) }
+    let max_h = std.num.max(1u64,max_area/widest)
+    h.ny = a1_tile_axis(mut b,mut h.y,h.rows,sb,max_h,uniform,std.num.max(log,min_total)-log)?
+    h.tile_bits = (log+a1_log(1,h.ny)).to_i64()
+    if h.nx*h.ny > 512 { fail .Limit }
+    if h.tile_bits != 0 {
+        h.context = bits(mut b,h.tile_bits)?.to_u64()
+        if h.context >= h.nx*h.ny { fail .Malformed }
+        h.tile_bytes = 1+bits(mut b,2)?.to_u64()
+    }
+}
+
+priv fn a1_delta(mut b: Bits) -> i64 fails { Error } {
+    if flag(mut b)? { signed_bits(mut b,7)? } else { 0i64 }
+}
+
+priv fn a1_quantization(mut b: Bits, mut h: A1Header) fails { Error } {
+    h.base = bits(mut b,8)?
+    h.dc[0] = a1_delta(mut b)?
+    if !h.s.mono {
+        let separate = h.s.separate && flag(mut b)?
+        h.dc[1] = a1_delta(mut b)?
+        h.ac[1] = a1_delta(mut b)?
+        h.dc[2] = if separate { a1_delta(mut b)? } else { h.dc[1] }
+        h.ac[2] = if separate { a1_delta(mut b)? } else { h.ac[1] }
+    }
+    if flag(mut b)? {
+        h.qm[0] = bits(mut b,4)?.to_u64()
+        h.qm[1] = bits(mut b,4)?.to_u64()
+        h.qm[2] = if h.s.separate { bits(mut b,4)?.to_u64() } else { h.qm[1] }
+    }
+    h.segments = flag(mut b)?
+    let change = true
+    if h.segments {
+        h.update_map = h.primary == 9 || flag(mut b)?
+        h.predict = h.primary != 9 && h.update_map && flag(mut b)?
+        change = h.primary == 9 || flag(mut b)?
+    }
+    if change {
+        h.seg = A1Segments {}
+        if h.segments {
+            let width = [8i64,6,6,6,6,3,0,0]
+            for i in 0u64..8 {
+                for j in 0u64..8 {
+                    if !flag(mut b)? { continue }
+                    h.seg.last = i
+                    h.seg.mask[i] |= 1u8<<j.to_u8()
+                    if j >= 5 {
+                        h.seg.early = true
+                        h.seg.value[i][j] = bits(mut b,width[j])?
+                    } else {
+                        let max = (1i64<<width[j])-1
+                        h.seg.value[i][j] = std.num.clamp(signed_bits(mut b,width[j]+1)?,-max,max)
+                    }
+                }
+            }
+        }
+    }
+    if h.base > 0 && flag(mut b)? {
+        h.delta_q = 1i64<<bits(mut b,2)?
+        if !h.intrabc && flag(mut b)? {
+            h.delta_lf = 1i64<<bits(mut b,2)?
+            h.multi_lf = flag(mut b)?
+        }
+    }
+    let exact = true
+    for j in 0u64..3 { if h.dc[j] != 0 || h.ac[j] != 0 { exact = false } }
+    for i in 0u64..8 {
+        h.lossless[i] = exact && h.base+h.seg.value[i][0] <= 0
+        if !h.lossless[i] { h.coded_lossless = false }
+    }
+}
+
+priv fn a1_filters(mut b: Bits, mut h: A1Header) fails { Error } {
+    if !h.coded_lossless && !h.intrabc {
+        h.level[0] = bits(mut b,6)?
+        h.level[1] = bits(mut b,6)?
+        if !h.s.mono && (h.level[0] != 0 || h.level[1] != 0) {
+            h.level[2] = bits(mut b,6)?
+            h.level[3] = bits(mut b,6)?
+        }
+        h.sharpness = bits(mut b,3)?
+        h.use_delta = flag(mut b)?
+        if h.use_delta && flag(mut b)? {
+            for i in 0u64..10 {
+                if flag(mut b)? { h.delta[i] = signed_bits(mut b,7)? }
+            }
+        }
+        if h.s.cdef {
+            h.damping = 3+bits(mut b,2)?
+            h.cdef_bits = bits(mut b,2)?.to_u64()
+            for i in 0u64..1u64<<h.cdef_bits {
+                for j in 0u64..2 {
+                    h.cdef[i][j*2] = bits(mut b,4)?
+                    let v = bits(mut b,2)?
+                    h.cdef[i][j*2+1] = if v == 3 { 4i64 } else { v }
+                    if h.s.mono { break }
+                }
+            }
+        }
+    } else {
+        h.delta = [1,0,0,0,-1,0,-1,-1,0,0]
+    }
+    if h.s.restoration && !h.intrabc && (!h.coded_lossless || h.scale != 8) {
+        for i in 0u64..3 {
+            h.restore[i] = bits(mut b,2)?.to_u64()
+            if h.s.mono { break }
+        }
+        let uv = h.restore[1] != 0 || h.restore[2] != 0
+        if h.restore[0] != 0 || uv {
+            let shift = bit(mut b)?.to_u64()
+            if h.s.sb == 32 { shift += 1 }
+            else if shift == 1 { shift += bit(mut b)?.to_u64() }
+            h.unit[0] = 64u64<<shift
+            h.unit[1] = h.unit[0]>>a1_num(h.s.sx == 1 && h.s.sy == 1 && uv && flag(mut b)?)
+            h.unit[2] = h.unit[1]
+        }
+    }
+    h.select_tx = !h.coded_lossless && flag(mut b)?
+}

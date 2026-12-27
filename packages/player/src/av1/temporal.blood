@@ -1,0 +1,115 @@
+namespace player
+
+@derive(Copy)
+priv struct A1Field {
+    mv: MotionVector = MotionVector {}
+    span: i16 = 0
+}
+
+priv fn a1_save_motion(mut f: A1Frame) {
+    let h = f.pic.h
+    if h.intra || !h.s.temporal || h.refresh == 0 { return }
+    let stride = h.cols/2
+    f.pic.field = Vec.filled(stride*(h.rows/2),A1Field {})
+    for y in 0u64..h.rows/2 {
+        for x in 0u64..stride {
+            let c = f.cells[(2*y+1)*h.cols+2*x+1]
+            for i in 0u64..2 {
+                let r = c.refs[i].to_u64()
+                if r == 0 || h.distance[r] >= 0 { continue }
+                let span = a1_dist(h.hint,h.hints[r],h.s.order)
+                let mv = c.mv[i]
+                if mv.x.to_i64().abs() < 4096 && mv.y.to_i64().abs() < 4096 {
+                    f.pic.field[y*stride+x] = A1Field { mv, span: span.to_i16() }
+                }
+            }
+        }
+    }
+}
+
+@inline
+priv fn a1_signed_round(v: i64, bits: i64) -> i64 {
+    if v < 0 { -a1_round(-v,bits) } else { a1_round(v,bits) }
+}
+
+@inline
+priv fn a1_project(source: A1Field, delta: i64) -> MotionVector {
+    let ratio = (16384/source.span.to_i64())*std.num.clamp(delta,-31,31)
+    let dx = a1_signed_round(source.mv.x.to_i64()*ratio,14)
+    let dy = a1_signed_round(source.mv.y.to_i64()*ratio,14)
+    MotionVector { x: std.num.clamp(dx,-16383,16383).to_i16(), y: std.num.clamp(dy,-16383,16383).to_i16() }
+}
+
+priv fn a1_motion_field(d: Av1, mut f: A1Frame) {
+    let h = f.pic.h
+    let stride = h.cols/2
+    f.projected = Vec.filled(stride*(h.rows/2),A1Field {})
+    let count = 0u64
+    for src in [1u64,5,6,7,2] {
+        let pic = d.pictures[h.refs[src]]
+        if src == 1 && pic.h.hints[7] == h.hints[4] { continue }
+        if src >= 5 && h.distance[src] <= 0 { continue }
+        if pic.h.intra || pic.h.rows != h.rows || pic.h.cols != h.cols { continue }
+        if src != 1 {
+            if count == 2 { break }
+            count += 1
+        }
+        let sign = if src >= 5 { 1i64 } else { -1i64 }
+        let delta = sign*h.distance[src]
+        if delta.abs() > 31 { continue }
+        for i in 0u64..pic.field.len() {
+            let sample = pic.field[i]
+            if sample.span <= 0 || sample.span > 31 { continue }
+            let v = a1_project(sample,delta)
+            let x = (i%stride).to_i64()
+            let y = (i/stride).to_i64()
+            let px = x+sign*(v.x.to_i64()/64)
+            let py = y+sign*(v.y.to_i64()/64)
+            if (py>>3) != (y>>3) || px < (x&-8)-8 || px >= (x&-8)+16 { continue }
+            if px < 0 || px >= stride.to_i64() || py < 0 || py >= (h.rows/2).to_i64() { continue }
+            f.projected[py.to_u64()*stride+px.to_u64()] = sample
+        }
+    }
+}
+
+priv fn a1_temporal_sample(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack, x: u64, y: u64) {
+    if x < t.left || y < t.top || x >= t.right || y >= t.bottom { return }
+    let h = f.pic.h
+    let source = f.projected[(y/2)*(h.cols/2)+x/2]
+    let first = a.x == x && a.y == y
+    if first { s.zero = 1 }
+    if source.span == 0 { return }
+    let pair = [MotionVector {};2]
+    let close = true
+    for i in 0u64..1+a1_num(a.cell.refs[1] > 0) {
+        let delta = a1_dist(h.hint,h.hints[a.cell.refs[i].to_u64()],h.s.order)
+        let v = a1_low(h,a1_project(source,delta))
+        if (v.x.to_i64()-s.global[i].x.to_i64()).abs() >= 16 || (v.y.to_i64()-s.global[i].y.to_i64()).abs() >= 16 {
+            close = false
+        }
+        pair[i] = v
+    }
+    if first && close { s.zero = 0 }
+    a1_add_pair(mut s,pair,2)
+}
+
+priv fn a1_temporal(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack) {
+    let y = 0u64
+    while y < std.num.min(16u64,a.h) {
+        let x = 0u64
+        while x < std.num.min(16u64,a.w) {
+            a1_temporal_sample(f,t,a,mut s,a.x+x,a.y+y)
+            x += if a.w >= 16 { 4u64 } else { 2u64 }
+        }
+        y += if a.h >= 16 { 4u64 } else { 2u64 }
+    }
+    if a.w >= 2 && a.h >= 2 && a.w < 16 && a.h < 16 {
+        let x = a.x+a.w
+        let end = a.y+a.h
+        if a.x%16 >= 2 && end/16 == a.y/16 { a1_temporal_sample(f,t,a,mut s,a.x-2,end) }
+        if x/16 == a.x/16 {
+            if end/16 == a.y/16 { a1_temporal_sample(f,t,a,mut s,x,end) }
+            if (end-2)/16 == a.y/16 { a1_temporal_sample(f,t,a,mut s,x,end-2) }
+        }
+    }
+}

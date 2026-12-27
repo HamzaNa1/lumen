@@ -374,7 +374,6 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
             a.save_track_choice("audio", value)
         }
         "pl_sub" => {
-            if a.desktop && a.player.converted { return }
             a.player.prev_subtitle_id = a.player.subtitle_id.clone()
             a.player.subtitle_id = value.clone()
             a.player.subtitle_busy = !value.is_empty()
@@ -491,12 +490,17 @@ priv fn handle_host_event(mut a: App, move ev: HostEvent, mut cmds: ui.Cmds<Msg>
         }
         "versions" => {
             if !ev.key.is_empty() { a.app_version = ev.key }
-            if !ev.value.is_empty() { a.mpv_version = ev.value }
+            if !ev.value.is_empty() { a.player_name = ev.value }
         }
         "player.state" => apply_desktop_player_state(mut a, ev.body),
         "player.info" => a.player.info_json = ev.body,
         "player.failure" => { a.player.error = ev.body; a.player.buffering = false }
-        "player.video_image" => { a.player.video_image_id = ev.code; a.player.ready = true }
+        "player.video_image" => {
+            a.player.video_image_id = ev.code
+            a.player.video_aspect = (std.num.parse_f64(ev.value) ?? 0.0).to_f32()
+            a.player.ready = true
+        }
+        "player.caption" => a.player.caption = ev.body.clone()
         "player.settled" => {
             a.cache.clear("home")
             if !ev.key.is_empty() { a.cache.clear("item:${ev.key}") }
@@ -603,7 +607,8 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     if !standard.is_empty() { a.player.default_quality = standard }
     a.player.converted = wire.flag(body, "converted")
     a.player.measured_kbps = wire.integer(body, "measuredKbps")
-    a.player.active_quality = if a.player.converted && vh > 0 { "${vh}p" } else { "" }
+    a.player.active_quality = wire.text(body, "activeQuality")
+    if a.player.active_quality.is_empty() && a.player.converted && vh > 0 { a.player.active_quality = "${vh}p" }
     let ao = wire.text(body, "audioOutput")
     if !ao.is_empty() { a.player.audio_output = ao }
     a.player.track_warning = wire.text(body, "trackWarning")

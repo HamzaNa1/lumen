@@ -1,0 +1,79 @@
+namespace player
+
+// Lanczos-3, sampled at the centers of the output pixels. Widen the filter when reducing a picture.
+priv fn lanczos_kernel(origin: f64, stretch: f64, unit: i16) -> [i16;12] {
+    let weights = [0i16;12]
+    let taps = [0.0f64;12]
+    let sum = 0.0
+    for i in 0u64..12 {
+        let t = (i.to_f64()-origin).abs()/stretch
+        if t >= 3.0 { continue }
+        let angle = PI*t
+        taps[i] = if t < 0.00001 { 1.0 } else { angle.sin()*(angle/3.0).sin()*3.0/(angle*angle) }
+        sum += taps[i]
+    }
+    let total = 0i16
+    for i in 0u64..12 {
+        let v = (unit.to_f64()*taps[i]/sum).round().to_i16()
+        weights[i] = v
+        total += v
+    }
+    weights[origin.round().to_u64()] += unit-total
+    weights
+}
+
+@inline
+priv fn reflected_pixel(coordinate: i64, size: u64) -> u64 {
+    let v = if coordinate < 0 { (-coordinate-1).to_u64() } else { coordinate.to_u64() }
+    if v >= 2*size { v %= 2*size }
+    if v < size { v } else { 2*size-1-v }
+}
+
+priv const ENLARGE_W: u64 = 1440
+priv const ENLARGE_H: u64 = 900
+
+priv fn hdr_storage(s: VideoSignal, w: u64, h: u64) -> Vec<u8> {
+    if w <= ENLARGE_W/2 && h <= ENLARGE_H/2 && (s.transfer == 16 || s.transfer == 18) { Vec.filled(w*h*4,0u8) }
+    else { [] }
+}
+
+pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) needs { std.tasks.Tasks } {
+    let w = frame.width
+    let h = frame.height
+    if w == 0 || h == 0 || w > 3840 || h > 2400 || frame.pixels.len() != w*h*4 { return }
+    let bound_w = std.num.min(max_w,1920u64)
+    let bound_h = std.num.min(max_h,1200u64)
+    let width = std.num.min(bound_w,bound_h*w/h)
+    let height = std.num.min(bound_h,bound_w*h/w)
+    let scale = 0u64
+    if !frame.hdr_codes.is_empty() && width > w && height > h {
+        scale = std.num.min(8u64,std.num.min(std.num.min(max_w,ENLARGE_W)/w,std.num.min(max_h,ENLARGE_H)/h))/2*2
+        width = scale*w
+        height = scale*h
+    }
+    // A twelve-tap kernel covers reductions up to 2:1. The window handles more extreme sizes.
+    if (w == width && h == height) || w > 2*width || h > 2*height || (frame.has_alpha && width < w) {
+        width = 0
+        height = 0
+    }
+    if width == frame.texture_width && height == frame.texture_height { return }
+    frame.expanded = if width == 0 { [] }
+        else if frame.has_alpha || w < 4 { enlarge_transparent(frame,width,height) }
+        else if scale > 0 { enlarge_hdr(frame,scale) }
+        else { filtered_image(frame,width,height) }
+    frame.texture_width = width
+    frame.texture_height = height
+}
+
+// A paused or already buffered picture may have been reduced for a smaller window.
+pub fn Frame.texture_for(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64,[u8]) {
+    if frame.texture_width < frame.width && frame.texture_width < max_w && frame.texture_height < max_h {
+        return (frame.width,frame.height,frame.pixels.view_of())
+    }
+    frame.texture()
+}
+
+pub fn Frame.texture(frame: Frame) -> (u64,u64,[u8]) {
+    if frame.texture_width > 0 { (frame.texture_width,frame.texture_height,frame.expanded.view_of()) }
+    else { (frame.width,frame.height,frame.pixels.view_of()) }
+}

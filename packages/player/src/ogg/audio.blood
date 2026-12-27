@@ -1,0 +1,65 @@
+namespace player
+
+priv fn ogg_identify(id: u64, packet: [u8]) -> Option<Track> fails { Error } {
+    if packet.len() >= 19 && std.bytes.find(packet,0,8,b"OpusHead") == 0 {
+        let h = opus_head(packet)?
+        return .Some(Track { kind: .Audio, id, codec: "Opus", rate: 48000, channels: h.channels,
+            config: packet.to_vec(), ogg: OggStream { skip: h.skip, headers: 1 } })
+    }
+    if packet.len() >= 51 && std.bytes.find(packet,0,5,b"\x7fFLAC") == 0 && packet[5] == 1 {
+        let config = packet[9..51]
+        let d = flac_info(config)?
+        return .Some(Track { kind: .Audio, id, codec: "fLaC", rate: d.rate, channels: d.channels,
+            depth: d.depth.to_u64(), config: config.to_vec(), ogg: OggStream { headers: if packet[13]&128 == 0 { 1 } else { 0 } } })
+    }
+    // Both Xiph codecs use three headers. Keep the identification and setup packets in Matroska lacing.
+    let config: Vec<u8> = [2,0,0]
+    if vorbis_packet(packet,1) && packet.len() >= 30 {
+        config[1] = 30
+        config.append_move(packet[..30].to_vec())
+        return .Some(Track { kind: .Audio, id, codec: "A_VORBIS", config, ogg: OggStream { headers: 2 } })
+    }
+    if th_signature(packet,128) {
+        let h = th_header(packet)?
+        config[1] = 42
+        config.append_move(packet[..42].to_vec())
+        return .Some(Track { kind: .Video, id, codec: "V_THEORA", width: h.width, height: h.height, config,
+            frame_duration: h.duration, ogg: OggStream { headers: 2, shift: h.shift, legacy: h.revision == 0 } })
+    }
+    .None
+}
+
+priv fn ogg_headers(mut t: Track, packet: [u8]) fails { Error } {
+    if packet.is_empty() { fail .Malformed }
+    if t.codec == "Opus" {
+        if packet.len() < 16 || std.bytes.find(packet,0,8,b"OpusTags") != 0 { fail .Malformed }
+        t.ogg.headers = 0
+    } else if t.codec == "fLaC" {
+        if packet[0]&128 != 0 { t.ogg.headers = 0 }
+    } else {
+        if t.ogg.headers == 2 {
+            if t.kind == .Video {
+                if !th_signature(packet,129) { fail .Malformed }
+            } else if !vorbis_packet(packet,3) { fail .Malformed }
+        } else {
+            if packet.len() > 1048576 { fail .Limit }
+            if t.kind == .Video {
+                if !th_signature(packet,130) { fail .Malformed }
+            } else {
+                let d = vorbis_headers(t.config[3..],packet)?
+                t.rate = d.rate
+                t.channels = d.channels
+                t.vorbis = vorbis_clock(d)
+            }
+            t.config.append_move(packet.to_vec())
+        }
+        t.ogg.headers -= 1
+    }
+}
+
+priv fn ogg_audio_frames(mut t: Track, data: [u8]) -> u64 fails { Error } {
+    if data.is_empty() { fail .Malformed }
+    if t.codec == "fLaC" { return flac_header(flac_info(t.config)?,data)?.count }
+    if t.codec == "Opus" { return opus_samples(data)? }
+    vorbis_frames(mut t.vorbis,data[0])?
+}

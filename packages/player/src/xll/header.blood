@@ -1,0 +1,148 @@
+namespace player
+
+priv const XLL_RATES: [u64;16] = [
+    8000,16000,32000,64000,128000,22050,44100,88200,176400,352800,12000,24000,48000,96000,192000,384000
+]
+
+priv struct XllHeader {
+    size: u64 = 0
+    header: u64 = 0
+    sets: u64 = 0
+    segments: u64 = 0
+    length: u64 = 0
+    distance: i64 = 0
+    crc: u64 = 0
+    scalable: bool = false
+    mask_bits: i64 = 0
+    split: i64 = 0
+}
+
+priv struct XllChannel {
+    speaker: u32 = 0
+    original: bool = false
+    scale: i64 = 65536
+    low: i64 = 0
+    adjust: i64 = 0
+    samples: Vec<i64> = []
+    extra: Vec<i64> = []
+}
+
+priv struct XllSet {
+    rate: u64 = 0
+    depth: i64 = 0
+    alloc: i64 = 0
+    channels: Vec<XllChannel> = []
+    order: [u64;8] = [0;8]
+    coupling: [i64;4] = [0;4]
+    predictors: Vec<XllPredictor> = []
+    highest: u64 = 0
+    matrix: Vec<XllMix> = []
+    first: bool = false
+    low_bytes: u64 = 0
+    codes: [XllCode;8] = [XllCode {};8]
+    common: bool = false
+}
+
+priv fn xll_check(data: [u8]) fails { Error } {
+    if data.len() < 2 || crc16(data,0xffff,0x1021) != 0 { fail .Malformed }
+}
+
+priv fn xll_header(data: [u8]) -> XllHeader fails { Error } {
+    let b = Bits { data }
+    if bits(mut b,32)? != 0x41a29547 || bits(mut b,4)? != 0 { fail .Unsupported }
+    let header = bits(mut b,8)?.to_u64()+1
+    let width = bits(mut b,5)?+1
+    let size = bits(mut b,width)?.to_u64()+1
+    let sets = bits(mut b,4)?.to_u64()+1
+    let segments = 1u64<<bits(mut b,4)?.to_u64()
+    let length = 1u64<<bits(mut b,4)?.to_u64()
+    let distance = bits(mut b,5)?+1
+    let crc = bits(mut b,2)?.to_u64()
+    let scalable = flag(mut b)?
+    let mask_bits = bits(mut b,5)?+1
+    let split = if scalable { bits(mut b,4)? } else { 0i64 }
+    if header < (b.pos+7)/8+2 || header >= size { fail .Malformed }
+    if header > data.len() { fail .Truncated }
+    if sets > 8 || segments > 1024 || length > 512 || length*segments > 8192 { fail .Limit }
+    xll_check(data[4..header])?
+    XllHeader { size, header, sets, segments, length, distance, crc, scalable, mask_bits, split }
+}
+
+priv fn xll_speaker(index: u32) -> u32 fails { Error } {
+    let positions: [u32;16] = [
+        4,1,2,0x200,0x400,8,0x100,0x10,0x20,0x200,0x400,0x40,0x80,0x1000,0x2000,0x4000
+    ]
+    if index >= 16 { fail .Unsupported }
+    positions[index]
+}
+
+priv fn xll_set(h: XllHeader, data: [u8], mut at: u64, previous: u64) -> XllSet fails { Error } {
+    let b = Bits { data: data[at..] }
+    let end = at+bits(mut b,10)?.to_u64()+1
+    if end > data.len() { fail .Truncated }
+    xll_check(data[at..end])?
+    b.data = data[at..end-2]
+    at = end
+    let count = bits(mut b,4)?.to_u64()+1
+    if count+previous > 8 { fail .Unsupported }
+    let original = bits(mut b,count.to_i64())?.to_u64()
+    let depth = bits(mut b,5)?+1
+    let width = bits(mut b,5)?+1
+    let rate = XLL_RATES[bits(mut b,4)?.to_u64()]
+    if width > 24 || depth > width || rate > 96000 || bits(mut b,4)? != 0 { fail .Unsupported }
+    let primary = flag(mut b)?
+    let matrix = flag(mut b)?
+    let embedded = matrix && flag(mut b)?
+    let mode = if matrix && primary { bits(mut b,3)?.to_u64() } else { 0u64 }
+    let hierarchical = flag(mut b)?
+    if primary != (previous == 0) || (!primary && !hierarchical) { fail .Unsupported }
+    let rows: Vec<XllMix> = []
+    if !primary && embedded {
+        rows = xll_mix_rows(mut b,previous,count)?
+    } else if matrix {
+        let target: [u64;7] = [1,2,2,3,3,4,4]
+        if mode >= target.len() { fail .Malformed }
+        b.pos += 9*(if primary { target[mode]*count } else { previous*(count+1) })
+    }
+    if !flag(mut b)? { fail .Unsupported }
+    let mask = bits(mut b,h.mask_bits)?.to_u32()
+    if mask.popcount().to_u64() != count { fail .Malformed }
+    let alloc = if width > 16 { 5i64 } else if width > 8 { 4i64 } else { 3i64 }
+    if h.sets > 1 && alloc < 5 { alloc += 1 }
+    let s = XllSet { rate, depth, alloc, matrix: move rows }
+    let paired = flag(mut b)?
+    let seen = 0u64
+    for i in 0u64..count {
+        let speaker = xll_speaker(mask.trailing_zeros())?
+        mask &= mask-1
+        let j = if paired { bits(mut b,ilog(count-1).to_i64())?.to_u64() } else { i }
+        if j >= count || seen&(1u64<<j) != 0 { fail .Malformed }
+        seen |= 1u64<<j
+        s.order[i] = j
+        s.channels.push(XllChannel { speaker, original: original&(1u64<<i) != 0, samples: Vec.filled(h.length*h.segments,0) })
+    }
+    if paired {
+        for i in 0u64..count/2 {
+            if flag(mut b)? { s.coupling[i] = xll_signed(bits(mut b,7)?) }
+        }
+    }
+    for _ in 0u64..count {
+        let order = bits(mut b,4)?.to_u64()
+        if order > h.length { fail .Malformed }
+        s.highest = std.num.max(s.highest,order)
+        s.predictors.push(XllPredictor { order })
+    }
+    for p in mut s.predictors {
+        if p.order == 0 { p.fixed = bits(mut b,2)?.to_u64() }
+    }
+    for p in mut s.predictors { xll_coefficients(mut p,mut b)? }
+    if h.scalable {
+        s.low_bytes = bits(mut b,h.distance)?.to_u64()
+        for c in mut s.channels {
+            c.low = bits(mut b,4)?
+            if c.low > 0 { c.extra = Vec.filled(h.length*h.segments,0) }
+        }
+        for c in mut s.channels { c.adjust = bits(mut b,4)? }
+    }
+    move s
+}

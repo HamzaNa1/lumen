@@ -1,0 +1,77 @@
+namespace player
+
+@derive(Copy)
+priv struct WmaFormat {
+    legacy: bool
+    channels: u64
+    rate: u64
+    bits: i64
+    frames: u64
+    packet: u64
+    flags: u64
+    book: u64
+    cutoff: f64
+    max_shift: u64
+    index_bits: i64
+    offset_bits: i64
+}
+
+priv fn wma_format(t: Track) -> WmaFormat fails { Error } {
+    let v1 = t.codec == "wmav1"
+    let pos = if v1 { 20u64 } else { 22u64 }
+    if t.config.len() < pos+2 { fail .Truncated }
+    let channels = t.channels
+    let rate = t.rate
+    if rate < 1000 || rate > 50000 || channels == 0 || channels > 2 { fail .Unsupported }
+    let packet = std.bytes.load_u16_le(t.config,12).to_u64()
+    let bitrate = std.bytes.load_u32_le(t.config,8).to_u64()*8
+    let flags = std.bytes.load_u16_le(t.config,pos).to_u64()
+    if bitrate == 0 || packet == 0 { fail .Malformed }
+    let width = if rate <= 16000 { 9i64 } else if rate <= 22050 || (v1 && rate <= 32000) { 10i64 } else { 11i64 }
+    let raw = bitrate.to_f64()/(rate*channels).to_f64()
+    let bps = raw*(if channels == 2 { 1.6 } else { 1.0 })
+    let book = if rate < 32000 || bps >= 1.16 { 4u64 } else if bps < 0.72 { 0u64 } else { 2u64 }
+    let frames = 1u64<<width.to_u64()
+    let max_shift = 0u64
+    if flags&4 != 0 && (v1 || flags != 13) {
+        max_shift = 1+((flags>>3)&3)
+        if bitrate/channels >= 32000 { max_shift += 2 }
+        max_shift = std.num.min(max_shift,width.to_u64()-7)
+    }
+    let index_bits = if max_shift == 0 { 0i64 } else if max_shift == 1 { 1i64 } else if max_shift < 4 { 2i64 } else { 3i64 }
+    let size = (raw*frames.to_f64()/8.0).round().to_u64()
+    let offset_bits = 5i64
+    while size > 1 { offset_bits += 1; size >>= 1 }
+    if offset_bits > 32 { fail .Malformed }
+    WmaFormat { legacy: v1, rate, channels, packet, flags, bits: width, frames, book, max_shift, index_bits, offset_bits,
+        cutoff: wma_cutoff(rate,raw,bps,v1) }
+}
+
+priv fn wma_bands(f: WmaFormat, n: u64) -> Vec<u64> {
+    if !f.legacy && n <= 512 && f.rate >= 22050 { return wma_short_bands(f.rate,n) }
+    let ends: Vec<u64> = []
+    let quantum = if f.legacy { 1u64 } else { 4u64 }
+    let previous = 0u64
+    for hz in [100u64,200,300,400,510,630,770,920,1080,1270,1480,1720,2000,2320,2700,3150,3700,4400,5300,6400,7700,9500,12000,15500,24500] {
+        let line = (2*hz*n+quantum*f.rate/2)/(quantum*f.rate)*quantum
+        if !f.legacy && line <= previous { continue }
+        ends.push(std.num.min(n,line))
+        if line >= n { break }
+        previous = line
+    }
+    move ends
+}
+
+priv fn wma_track_codec(t: Track) -> bool { t.codec == "wmav1" || t.codec == "wmav2" }
+
+priv fn wma_track(data: [u8], code: u16, channels: u64, rate: u64) -> Track fails { Error } {
+    if data.len() < 18 { fail .Truncated }
+    let n = 18+std.bytes.load_u16_le(data,16).to_u64()
+    if n > data.len() { fail .Truncated }
+    let codec = if code == 0x160 { "wmav1" } else { "wmav2" }
+    let t = Track { kind: .Audio, id: 1, codec, channels, rate, config: data[..n].to_vec() }
+    let f = wma_format(t)?
+    t.frame_duration = f.frames.to_f64()/f.rate.to_f64()
+    t.delay = 2.0*t.frame_duration
+    move t
+}

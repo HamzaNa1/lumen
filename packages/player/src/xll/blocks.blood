@@ -1,0 +1,90 @@
+namespace player
+
+@derive(Copy)
+priv struct XllCode {
+    rice: bool = false
+    auxiliary: i64 = 0
+    warmup: i64 = 0
+    width: i64 = 0
+}
+
+priv fn xll_signed(value: i64) -> i64 { (value>>1)^(-(value&1)) }
+
+priv fn xll_width(mut b: Bits, width: i64, rice: bool) -> i64 fails { Error } {
+    let v = bits(mut b,width)?
+    if v == 0 || rice { v } else { v+1 }
+}
+
+priv fn xll_codes(mut b: Bits, mut s: XllSet, first: bool) fails { Error } {
+    if !first && flag(mut b)? { return }
+    s.common = flag(mut b)?
+    s.first = first
+    let count = if s.common { 1u64 } else { s.channels.len() }
+    for i in 0u64..count {
+        let rice = flag(mut b)?
+        let auxiliary = if !s.common && rice && flag(mut b)? { bits(mut b,s.alloc)?+1 } else { 0i64 }
+        s.codes[i] = XllCode { rice, auxiliary }
+    }
+    for i in 0u64..count {
+        let rice = s.codes[i].rice
+        if first { s.codes[i].warmup = xll_width(mut b,s.alloc,rice)? }
+        s.codes[i].width = xll_width(mut b,s.alloc,rice)?
+    }
+}
+
+priv fn xll_residual(mut b: Bits, code: XllCode, warmup: u64, mut out: [i64]) fails { Error } {
+    for i in 0u64..out.len() {
+        if i == warmup && code.auxiliary > 0 {
+            let width = ilog(out.len()-1).to_i64()
+            let isolated = bits(mut b,width)?.to_u64()
+            for _ in 0u64..isolated {
+                let j = i+bits(mut b,width)?.to_u64()
+                if j >= out.len() || out[j] != 0 { fail .Malformed }
+                out[j] = 1
+            }
+        }
+        let width = if i < warmup { code.warmup } else if out[i] == 1 { code.auxiliary } else { code.width }
+        let q = if code.rice && out[i] == 0 { unary_zeros(mut b,0xffffffffi64>>width)? } else { 0i64 }
+        out[i] = xll_signed((q<<width)|bits(mut b,width)?)
+    }
+}
+
+priv fn xll_segment(h: XllHeader, mut s: XllSet, index: u64, data: [u8]) fails { Error } {
+    let offset = index*h.length
+    let finish = offset+h.length
+    let lcrc = if h.crc >= 2 && s.low_bytes != 0 { 2u64 } else { 0u64 }
+    let mcrc = if h.crc > 0 { 2u64 } else { 0u64 }
+    if data.len() < s.low_bytes+lcrc+mcrc { fail .Truncated }
+    let split = data.len()-s.low_bytes-lcrc
+    if mcrc != 0 { xll_check(data[..split])? }
+    if lcrc != 0 { xll_check(data[split..])? }
+    let b = Bits { data: data[..split-mcrc] }
+    xll_codes(mut b,mut s,index == 0)?
+    for i in 0u64..s.channels.len() {
+        let code = s.codes[if s.common { 0u64 } else { i }]
+        let warmup = if !s.first { 0u64 } else if s.common { s.highest } else { s.predictors[i].order }
+        let ch = s.order[i]
+        xll_residual(mut b,code,warmup,mut s.channels[ch].samples[offset..finish])?
+    }
+    let low = Bits { data: data[split..data.len()-lcrc] }
+    for c in mut s.channels {
+        if c.low == 0 { continue }
+        for j in offset..finish { c.extra[j] = bits(mut low,c.low)? }
+    }
+}
+
+priv fn xll_segments(data: [u8], h: XllHeader, mut sets: Vec<XllSet>, start: u64) fails { Error } {
+    let length = (h.segments*h.sets*h.distance.to_u64()+7)/8
+    let at = start+length+2
+    if at > data.len() { fail .Truncated }
+    xll_check(data[start..at])?
+    let sizes = Bits { data: data[start..start+length] }
+    for i in 0u64..h.segments {
+        for s in mut sets {
+            let end = at+bits(mut sizes,h.distance)?.to_u64()+1
+            if end > data.len() { fail .Truncated }
+            xll_segment(h,mut s,i,data[at..end])?
+            at = end
+        }
+    }
+}

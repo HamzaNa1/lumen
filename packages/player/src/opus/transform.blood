@@ -1,0 +1,77 @@
+namespace player
+
+priv struct CeltChannel {
+    overlap: [f64;120] = [0.0;120]
+    history: [f64;1024] = [0.0;1024]
+    at: u64 = 0
+    emphasis: f64 = 0.0
+}
+
+priv fn celt_inverse(mut plan: Imdct, mut channel: CeltChannel, bins: [f64], window: [f64], mut pcm: [f64]) {
+    let n = plan.n
+    let time = Vec.filled(2*n,0.0f64)
+    let coeff = Vec.filled(n,0.0f64)
+    let offset = n/2-60
+    let blocks = bins.len()/n
+    for b in 0u64..blocks {
+        for j in 0u64..n { coeff[j] = bins[b+blocks*j] }
+        imdct(mut plan,coeff,mut time,1.0)
+        for j in 0u64..120 {
+            pcm[b*n+j] = time[offset+j]*window[j]+channel.overlap[j]
+            channel.overlap[j] = time[offset+n+j]*window[119-j]
+        }
+        for j in 120u64..n { pcm[b*n+j] = time[offset+j] }
+    }
+}
+
+@inline
+priv fn comb_sample(h: CeltChannel, f: Comb) -> f64 {
+    if f.gain == 0.0 { return 0.0 }
+    let taps: [[f64;3];3] = [
+        [0.306640625,0.217041015625,0.129638671875],
+        [0.4638671875,0.26806640625,0.0],
+        [0.7998046875,0.10009765625,0.0]
+    ]
+    let g = taps[f.tap]
+    let i = h.at+1024-f.period
+    let v = g[0]*h.history[i&1023]+g[1]*(h.history[(i-1)&1023]+h.history[(i+1)&1023])
+        +g[2]*(h.history[(i-2)&1023]+h.history[(i+2)&1023])
+    f.gain*v
+}
+
+priv fn celt_comb(mut h: CeltChannel, signal: [f64], mut out: Audio, index: u64, window: [f64], prev: Comb, current: Comb, next: Comb) {
+    for i in 0u64..signal.len() {
+        let v = signal[i]
+        if i < 240 {
+            let w = window[i%120]*window[i%120]
+            let a = if i < 120 { prev } else { current }
+            let b = if i < 120 { current } else { next }
+            v += (1.0-w)*comb_sample(h,a)+w*comb_sample(h,b)
+        } else { v += comb_sample(h,next) }
+        h.history[h.at] = v
+        h.at = (h.at+1)&1023
+        v += h.emphasis
+        h.emphasis = v*(27853.0/32768.0)
+        out.samples[i*out.channels+index] = (v/32768.0).to_f32()
+    }
+}
+
+priv fn celt_synthesis(mut d: Celt, f: CeltFrame, mut bands: Vec<Bands>, channels: u64) -> Audio {
+    let n = 120u64<<f.lm.to_u64()
+    let plan = if f.short { 0u64 } else { f.lm.to_u64() }
+    while d.plans.len() <= plan { d.plans.push(imdct_plan(120u64<<d.plans.len())) }
+    while d.output.len() < channels { d.output.push(CeltChannel {}) }
+    if d.window.is_empty() { d.window = vorbis_window(120) }
+    if channels == 1 && f.channels == 2 {
+        for k in 0u64..n { bands[0].data[k] = (bands[0].data[k]+bands[1].data[k])*0.5 }
+    }
+    let out = Audio { rate: 48000, channels, samples: Vec.filled(n*channels,0.0f32) }
+    let pcm = Vec.filled(n,0.0f64)
+    for ch in 0u64..channels {
+        celt_inverse(mut d.plans[plan],mut d.output[ch],bands[ch%f.channels].data,d.window,mut pcm)
+        celt_comb(mut d.output[ch],pcm,mut out,ch,d.window,d.previous_filter,d.filter,f.filter)
+    }
+    d.previous_filter = if f.lm == 0 { d.filter } else { f.filter }
+    d.filter = f.filter
+    out
+}

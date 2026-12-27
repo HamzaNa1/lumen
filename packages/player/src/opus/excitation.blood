@@ -1,0 +1,58 @@
+namespace player
+
+priv fn silk_shell(mut r: OpusRange, mut pulses: [i64], sum: i64) {
+    if sum == 0 { return }
+    let half = pulses.len()/2
+    if half == 0 { pulses[0] = sum; return }
+    let offset = S_SHELL_OFFSETS[sum.to_u64()].to_u64()
+    let left = match half {
+        8 => o_icdf(mut r,S_SHELL_3[offset..],8)
+        4 => o_icdf(mut r,S_SHELL_2[offset..],8)
+        2 => o_icdf(mut r,S_SHELL_1[offset..],8)
+        _ => o_icdf(mut r,S_SHELL_0[offset..],8)
+    }
+    silk_shell(mut r,mut pulses[..half],left)
+    silk_shell(mut r,mut pulses[half..],sum-left)
+}
+
+priv fn silk_excitation(mut r: OpusRange, mode: u64, size: u64) -> Vec<i64> {
+    let seed = o_icdf(mut r,[192u8,128,64,0],8)
+    let blocks = (size+15)/16
+    let level = if mode >= 4 { 9u64 } else { 0u64 }
+    let rate = o_icdf(mut r,S_RATE[level..],8).to_u64()
+    let sum = [0i64;20]
+    let low = [0i64;20]
+    for i in 0u64..blocks {
+        let v = o_icdf(mut r,S_PULSES[18*rate..],8)
+        while v == 17 {
+            low[i] += 1
+            let skip = if low[i] == 10 { 1u64 } else { 0u64 }
+            v = o_icdf(mut r,S_PULSES[162+skip..],8)
+        }
+        sum[i] = v
+    }
+    let out = Vec.filled(blocks*16,0i64)
+    for i in 0u64..blocks { silk_shell(mut r,mut out[16*i..16*(i+1)],sum[i]) }
+    for i in 0u64..blocks {
+        if low[i] > 0 {
+            for j in i*16..(i+1)*16 {
+                for _ in 0i64..low[i] { out[j] = out[j]*2+o_icdf(mut r,[120u8,0],8) }
+            }
+        }
+    }
+    for i in 0u64..blocks {
+        let cdf = S_SIGN[7*mode+std.num.min(6i64,sum[i]).to_u64()]
+        for j in i*16..(i+1)*16 {
+            if out[j] != 0 && o_icdf(mut r,[cdf,0u8],8) == 0 { out[j] = -out[j] }
+        }
+    }
+    let offsets = [25i64,60,25,60,8,25]
+    for i in 0u64..size {
+        let raw = out[i]
+        let q = (raw<<8)-20*std.num.clamp(raw,-1,1)+offsets[mode]
+        seed = (196314165*seed+907633515)&0xffffffff
+        out[i] = if seed&0x80000000 != 0 { -q } else { q }
+        seed = (seed+raw)&0xffffffff
+    }
+    out
+}

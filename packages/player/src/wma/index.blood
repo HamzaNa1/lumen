@@ -1,0 +1,40 @@
+namespace player
+
+// A WAVEFORMATEX packet may carry the end of one frame and several complete frames.
+priv fn wma_span(mut t: Track, start: u64, length: u64, bytes: [u8], budget: u64) fails { Error } {
+    let f = wma_format(t)?
+    if length == 0 || length%f.packet != 0 { fail .Truncated }
+    let count = length/f.packet
+    if t.samples.len() > budget || count > budget-t.samples.len() { fail .Limit }
+    let variable = f.flags&2 != 0
+    if variable && bytes.len() < length { fail .Truncated }
+    let step = f.frames.to_f64()/f.rate.to_f64()
+    for i in 0u64..count {
+        let pos = i*f.packet
+        let pts = t.start+t.ticks.to_f64()*step-t.delay
+        let frames = 1u64
+        let key = f.max_shift == 0
+        if variable {
+            let block = bytes[pos..pos+f.packet]
+            frames = wma_count(f,block)?
+            key = wma_sync(f,block)?
+        }
+        let duration = frames.to_f64()*step
+        t.samples.push(Sample { offset: start+pos, size: f.packet.to_u32(), pts, duration, key })
+        t.ticks += frames
+    }
+}
+
+priv fn wma_wave(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
+    let f = wma_format(m.tracks[0])?
+    let left = m.sound.end-m.offset
+    if left == 0 || left%f.packet != 0 { fail .Truncated }
+    if !bytes.is_empty() || f.flags&2 == 0 {
+        let size = if f.flags&2 == 0 { left } else { m.needed }
+        wma_span(mut m.tracks[0],m.offset,size,bytes,MAX_SAMPLES)?
+        m.offset += size
+        if m.offset == m.sound.end { return true }
+    }
+    m.needed = std.num.min(m.sound.end-m.offset,AUDIO_WINDOW/f.packet*f.packet)
+    false
+}

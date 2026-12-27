@@ -1,0 +1,131 @@
+namespace player
+
+priv fn flash_audio_config(mut t: Track, data: [u8]) fails { Error } {
+    if t.codec == "Opus" && data.is_empty() {
+        flash_config(mut t,b"OpusHead\x01\x02\x00\x00\x80\xbb\x00\x00\x00\x00\x00")?
+    } else { flash_config(mut t,data)? }
+    match t.codec {
+        "mp4a" => {
+            let info = aac_signal(t.config)?
+            t.rate = info.rate
+            t.channels = if info.enhanced { std.num.max(2u64,info.channels) } else { info.channels }
+            t.frame_duration = 1024.0/AAC_RATES[info.frequency].to_f64()
+        }
+        "Opus" => {
+            let info = opus_head(t.config)?
+            t.channels = info.channels
+            t.rate = 48000
+            t.delay = info.skip.to_f64()/48000.0
+        }
+        "fLaC" => {
+            let info = flac_info(t.config)?
+            t.rate = info.rate
+            t.channels = info.channels
+            t.depth = info.depth.to_u64()
+        }
+        _ => {}
+    }
+}
+
+priv fn flash_sound(mut t: Track, data: [u8], flags: u8) -> (u64,f64) fails { Error } {
+    let count = 0u64
+    let size = data.len()
+    match t.codec {
+        "mp4a" => {
+            if t.frame_duration == 0.0 { fail .Malformed }
+            return (size,t.frame_duration)
+        }
+        "Opus" => {
+            if t.config.is_empty() { flash_audio_config(mut t,b"")? }
+            count = opus_samples(data)?
+        }
+        "fLaC" => {
+            let info = flac_info(t.config)?
+            count = flac_header(info,data)?.count
+        }
+        ".mp3" | "ac-3" | "ec-3" => {
+            if size < 4 { fail .Truncated }
+            let state = Elementary { tagged: true }
+            let frame = sound_header(mut state,data)?
+            if frame.codec != t.codec || (t.rate != 0 && frame.rate != t.rate) { fail .Unsupported }
+            if frame.size > size { fail .Truncated }
+            count = frame.samples
+            size = frame.size
+            t.rate = frame.rate
+            t.channels = frame.channels
+        }
+        _ => {
+            let rates: [u64;4] = [5512,11025,22050,44100]
+            let phone = t.codec == "ulaw" || t.codec == "alaw"
+            let rate = if phone { 8000u64 } else { rates[(flags>>2)&3] }
+            let width = if phone || flags&2 == 0 { 1u64 } else { 2u64 }
+            let channels = (flags&1).to_u64()+1
+            if t.rate > 0 && (t.rate != rate || t.channels != channels || t.depth != width*8) { fail .Unsupported }
+            t.rate = rate
+            t.depth = width*8
+            t.channels = channels
+            if t.codec == "adps" { count = swf_count(data,channels)? }
+            else {
+                if size%(width*channels) != 0 { fail .Malformed }
+                count = size/(width*channels)
+            }
+        }
+    }
+    if count == 0 || t.rate == 0 { fail .Malformed }
+    (size,count.to_f64()/t.rate.to_f64())
+}
+
+priv fn flash_audio(mut m: Movie, data: [u8], at: u64, stamp: f64) fails { Error } {
+    let code = data[0]>>4
+    let codec = match code {
+        0 | 3 => if data[0]&2 == 0 { "raw " } else { "sowt" }
+        1 => "adps"
+        2 | 14 => ".mp3"
+        7 => "alaw"
+        8 => "ulaw"
+        9 => {
+            if data.len() < 5 { fail .Truncated }
+            let name = std.text.from_utf8_slice(data[1..5]) ?? { fail .Malformed }
+            match name {
+                "mp4a" | "Opus" | "fLaC" | ".mp3" | "ac-3" | "ec-3" => name.clone()
+                _ => "unknown"
+            }
+        }
+        10 => "mp4a"
+        _ => "unknown"
+    }
+    let i = flash_track(mut m,.Audio,codec)?
+    let start = 1u64
+    if code == 9 || code == 10 {
+        start = if code == 9 { 5u64 } else { 2u64 }
+        if data.len() < start { fail .Truncated }
+        let kind = if code == 9 { data[0]&15 } else { data[1] }
+        if kind == 0 { flash_audio_config(mut m.tracks[i],data[start..])?; return }
+        if kind == 2 || kind == 4 { return }
+        if kind != 1 { fail .Unsupported }
+    }
+    let time = flash_elapsed(mut m.flash,stamp)-m.tracks[i].delay
+    let n = m.tracks[i].samples.len()
+    if n > 0 {
+        let last = m.tracks[i].samples[n-1]
+        let expected = last.pts+last.duration
+        // FLV timestamps have millisecond resolution. Keep the sample clock across rounding errors.
+        if (time-expected).abs() <= 0.00101 { time = expected }
+        if time < last.pts { fail .Malformed }
+    }
+    while start < data.len() {
+        let (bytes,duration) = if codec == "unknown" { (data.len()-start,0.02f64) }
+            else { flash_sound(mut m.tracks[i],data[start..],data[0])? }
+        if bytes == 0 { fail .Malformed }
+        if m.tracks[i].samples.is_empty() {
+            if m.jumped {
+                let origin = m.tracks[i].start
+                let aligned = origin+((time-origin)/duration).round()*duration
+                if (time-aligned).abs() <= 0.00101 { time = aligned }
+            } else { m.tracks[i].start = time }
+        }
+        flash_push(mut m,i,at+start,bytes,time,duration,true)?
+        time += duration
+        start += bytes
+    }
+}

@@ -1,0 +1,160 @@
+namespace player
+
+@inline
+priv fn a1_random(mut seed: u64, bits: u64) -> u64 {
+    let next = (seed^(seed>>1)^(seed>>3)^(seed>>12))&1
+    seed = (seed>>1)|(next<<15)
+    seed>>(16-bits)
+}
+
+priv fn a1_noise(g: A1Grain, p: u64, plane: VideoPlane, depth: i64, luma: [i16]) -> Vec<i16> {
+    let sx = plane.sx
+    let sy = plane.sy
+    let width = if sx == 0 { 82u64 } else { 44u64 }
+    let height = if sy == 0 { 73u64 } else { 38u64 }
+    let seed = g.seed^(if p == 0 { 0u64 } else if p == 1 { 0xb524u64 } else { 0x49d8u64 })
+    let limit = 1i64<<(depth-1)
+    let grain = Vec.filled(width*height,0i16)
+    if g.count[p] == 0 && (p == 0 || !g.from_y) { return move grain }
+    for i in 0u64..grain.len() {
+        let v = A1_GAUSS[a1_random(mut seed,11)]
+        grain[i] = a1_round(v,12-depth+g.reduction).to_i16()
+    }
+    let lag = g.lag.to_u64()
+    for y in 3u64..height {
+        for x in 3u64..width-3 {
+            let at = y*width+x
+            let sum = 0i64
+            let k = 0u64
+            for j in 0u64..lag+1 {
+                let w = if j == lag { lag } else { 2*lag+1 }
+                for i in 0u64..w {
+                    sum += g.coeff[p][k]*grain[at+(j*width+i)-lag*(width+1)].to_i64()
+                    k += 1
+                }
+            }
+            if p != 0 && g.count[0] != 0 {
+                let top = (((y-3)<<sy)+3)*82+((x-3)<<sx)+3
+                let v = 0i64
+                for j in 0u64..sy+1 {
+                    for i in 0u64..sx+1 { v += luma[top+j*82+i].to_i64() }
+                }
+                sum += g.coeff[p][k]*a1_round(v,(sx+sy).to_i64())
+            }
+            let v = grain[at].to_i64()+a1_round(sum,g.shift)
+            grain[at] = std.num.clamp(v,-limit,limit-1).to_i16()
+        }
+    }
+    move grain
+}
+
+priv fn a1_lut(g: A1Grain, p: u64, depth: i64) -> Vec<i16> {
+    let size = g.count[p]
+    let line = [0i64;257]
+    for j in 0u64..size {
+        let x = g.x[p][j]
+        let y = g.y[p][j]
+        if j == 0 {
+            for i in 0u64..x.to_u64() { line[i] = y }
+        } else {
+            let w = x-g.x[p][j-1]
+            let delta = (y-g.y[p][j-1])*((65536+w/2)/w)
+            for i in 0u64..w.to_u64() {
+                line[(x-w).to_u64()+i] = g.y[p][j-1]+a1_round(i.to_i64()*delta,16)
+            }
+        }
+        if j == size-1 { for i in x.to_u64()..257 { line[i] = y } }
+    }
+    let shift = depth-8
+    let entries = Vec.filled(1u64<<depth.to_u64(),0i16)
+    for i in 0u64..entries.len() {
+        let x = i>>shift.to_u64()
+        let rem = i.to_i64()&((1i64<<shift)-1)
+        entries[i] = (line[x]+a1_round((line[x+1]-line[x])*rem,shift)).to_i16()
+    }
+    move entries
+}
+
+@inline
+priv fn a1_blend_noise(old: i16, grain: i64, sub: u64, pos: u64, limit: i64) -> i64 {
+    let mix = if sub != 0 { 23*old.to_i64()+22*grain }
+        else if pos == 0 { 27*old.to_i64()+17*grain } else { 17*old.to_i64()+27*grain }
+    std.num.clamp((mix+16)>>5,-limit,limit-1)
+}
+
+priv fn a1_noise_plane(mut dst: [i16], pic: A1Picture, p: u64, noise: [i16]) {
+    let g = pic.grain
+    let plane = pic.planes[p]
+    let luma = pic.planes[0]
+    let sx = plane.sx
+    let sy = plane.sy
+    let shift = pic.h.s.depth-8
+    let limit = 128i64<<shift
+    let min = if g.limited { 16i64<<shift } else { 0i64 }
+    let max = if !g.limited { 2*limit-1 } else if p == 0 || pic.h.s.matrix == 0 { 235i64<<shift } else { 240i64<<shift }
+    let lut = a1_lut(g,if g.from_y { 0u64 } else { p },pic.h.s.depth)
+    let bw = 32u64>>sx
+    let bh = 32u64>>sy
+    let width = if sx == 0 { 82u64 } else { 44u64 }
+    let stride = ((plane.width+bw-1)/bw)*bw+2
+    let band = Vec.filled(stride*(bh+2),0i16)
+    let tail = Vec.filled(stride*2,0i16)
+    for row in 0u64..(plane.height+bh-1)/bh {
+        let seed = g.seed^(((row*37+178)&255)<<8)^((row*173+105)&255)
+        let y = row*bh
+        for col in 0u64..(plane.width+bw-1)/bw {
+            let random = a1_random(mut seed,8)
+            let left = 3+((3+(random>>4))<<(1-sx))
+            let top = 3+((3+(random&15))<<(1-sy))
+            let x = col*bw
+            for j in 0u64..bh+2-sy {
+                for i in 0u64..bw+2-sx {
+                    let k = j*stride+x+i
+                    let v = noise[(top+j)*width+left+i].to_i64()
+                    if g.overlap && col > 0 && i < 2-sx { v = a1_blend_noise(band[k],v,sx,i,limit) }
+                    band[k] = v.to_i16()
+                }
+            }
+        }
+        for j in 0u64..std.num.min(bh,plane.height-y) {
+            let start = plane.offset+(y+j)*plane.stride
+            for x in 0u64..plane.width {
+                let k = j*stride+x
+                let v = band[k].to_i64()
+                if g.overlap && row > 0 && j < 2-sy { v = a1_blend_noise(tail[k],v,sy,j,limit) }
+                let orig = pic.pixels[start+x].to_i64()
+                let ix = orig
+                if p != 0 {
+                    let at = luma.offset+((y+j)<<sy)*luma.stride
+                    let a = pic.pixels[at+(x<<sx)].to_i64()
+                    let b = pic.pixels[at+std.num.min(luma.width-1,(x<<sx)+sx)].to_i64()
+                    let avg = (a+b+1)>>1
+                    if g.from_y { ix = avg } else {
+                        let combined = (avg*g.luma[p]+orig*g.mult[p])>>6
+                        ix = std.num.clamp(combined+(g.offset[p]<<shift),0,2*limit-1)
+                    }
+                }
+                let delta = a1_round(lut[ix.to_u64()].to_i64()*v,g.scale)
+                dst[start+x] = std.num.clamp(orig+delta,min,max).to_i16()
+            }
+        }
+        if g.overlap { for i in 0u64..stride*(2-sy) { tail[i] = band[bh*stride+i] } }
+    }
+}
+
+// Film grain belongs to a presentation, never to the reference used for motion prediction.
+priv fn a1_grain_image(pic: A1Picture) -> Vec<i16> {
+    let dst = pic.pixels.clone()
+    let g = pic.grain
+    let luma = a1_noise(g,0,pic.planes[0],pic.h.s.depth,[])
+    if g.count[0] != 0 { a1_noise_plane(mut dst,pic,0,luma) }
+    if !pic.h.s.mono {
+        for p in 1u64..3 {
+            if g.from_y || g.count[p] != 0 {
+                let plane = a1_noise(g,p,pic.planes[p],pic.h.s.depth,luma)
+                a1_noise_plane(mut dst,pic,p,plane)
+            }
+        }
+    }
+    move dst
+}

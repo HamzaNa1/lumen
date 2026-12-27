@@ -1,0 +1,141 @@
+namespace player
+
+priv fn n9_token(mut r: BoolReader, mut p: N9Probs, at: u64) -> u64 fails { Error } {
+    if !n9_bit(mut r,mut p,at+1)? { return 0 }
+    if !n9_bit(mut r,mut p,at+2)? { return 1 }
+    let pivot = p.prob[at+2].to_u64()
+    if pivot == 0 { fail .Malformed }
+    let tree = [2i64,6,-2,4,-3,-4,8,10,-5,-6,12,14,-7,-8,-9,-10]
+    let j = 0u64
+    loop {
+        let index = 8*((pivot-1)>>1)+(j>>1)
+        let prob = if pivot&1 == 1 { N9_PARETO[index] }
+            else { ((N9_PARETO[index].to_u64()+N9_PARETO[index+8].to_u64())>>1).to_u8() }
+        let next = tree[j+n9_num(boolean(mut r,prob)?)]
+        if next < 0 { return (-next).to_u64() }
+        j = next.to_u64()
+    }
+}
+
+priv fn n9_magnitude(mut r: BoolReader, token: u64, depth: i64) -> i64 fails { Error } {
+    if token <= 4 { return token.to_i64() }
+    let start = [0u64,1,3,6,10,15]
+    let probs = [159u8,165,145,173,148,140,176,155,140,135,180,157,141,134,130,254,254,254,252,249,243,230,196,177,153,140,133,130,129]
+    let count = if token == 10 { 14u64 } else { token-4 }
+    let v = 0i64
+    if token == 10 {
+        for _ in 8i64..depth { v = 2*v+n9_num(boolean(mut r,255)?).to_i64() }
+    }
+    for k in 0u64..count { v = 2*v+n9_num(boolean(mut r,probs[start[token-5]+k])?).to_i64() }
+    v+[5i64,7,11,19,35,67][token-5]
+}
+
+@inline
+priv fn n9_coefficient_context(cache: [u8], at: u64, n: u64, kind: u64) -> u64 {
+    if at < n { return cache[at-1].to_u64() }
+    if at%n == 0 || kind == 2 { return cache[at-n].to_u64() }
+    if kind == 1 { return cache[at-1].to_u64() }
+    (cache[at-1].to_u64()+cache[at-n].to_u64()+1)>>1
+}
+
+@derive(Copy)
+priv struct N9Quant { dc: i64, ac: i64 }
+
+priv fn n9_tokens(mut r: BoolReader, mut p: N9Probs, mut out: [i64], tx: u64, kind: u64, model: u64, first: u64, q: N9Quant, depth: i64) -> u64 fails { Error } {
+    let n = 4u64<<tx
+    let scan = [0u64,16,80,336][tx]+if kind == 1 { 1696u64 } else if kind == 2 { 1360u64 } else { 0u64 }
+    let bands = [0u64,1,1,2,2,2,3,3,3,3]
+    let energy = [0u8,1,2,3,3,4,4,5,5,5,5]
+    let cache = [0u8;1024]
+    let eob = true
+    let count = 0u64
+    for i in 0u64..n*n {
+        let at = N9_SCAN[scan+i].to_u64()
+        let band = if i < 10 { bands[i] } else if i < (if tx == 0 { 13u64 } else { 21u64 }) { 4u64 } else { 5u64 }
+        let ctx = if i == 0 { first } else { n9_coefficient_context(cache,at,n,kind) }
+        let offset = model+18*band+3*ctx
+        if eob && !n9_bit(mut r,mut p,offset)? { break }
+        let token = n9_token(mut r,mut p,offset)?
+        eob = token != 0
+        if token == 0 { continue }
+        cache[at] = energy[token]
+        let v = n9_magnitude(mut r,token,depth)?*(if i == 0 { q.dc } else { q.ac })
+        if tx == 3 { v >>= 1 }
+        if v > 1i64<<(7+depth) { fail .Video }
+        out[at] = if boolean(mut r,128)? { -v } else { v }
+        count = i+1
+    }
+    count
+}
+
+priv fn n9_adjust(h: N9Header, id: u64, feature: u64, base: i64) -> i64 {
+    if !h.segments || h.features.mask[id]&(1u8<<feature.to_u8()) == 0 { return base }
+    let v = h.features.value[id][feature]
+    if h.features.absolute { v } else { v+base }
+}
+
+priv fn n9_quant(h: N9Header, c: N9Cell, plane: u64) -> N9Quant {
+    let q = std.num.clamp(n9_adjust(h,c.segment.to_u64(),0,h.base),0,255)
+    let offset = 128*(h.format.depth-8).to_u64()
+    let dc = q+if plane == 0 { h.y_dc } else { h.uv_dc }
+    let ac = q+if plane == 0 { 0i64 } else { h.uv_ac }
+    N9Quant { dc: N9_DC[offset+std.num.clamp(dc,0,255).to_u64()], ac: N9_AC[offset+std.num.clamp(ac,0,255).to_u64()] }
+}
+
+priv fn n9_residual(d: Vp9, mut t: N9Tile, mut r: BoolReader, loc: N9Pos, c: N9Cell) -> bool fails { Error } {
+    let inter = c.refs[0] != 0
+    let small = c.wl == 0 || c.hl == 0
+    let depth = t.h.format.depth
+    let any = false
+    for plane in 0u64..3 {
+        let info = t.image.planes[plane]
+        let base_x = (loc.x*8)>>info.sx
+        let base_y = (loc.y*8)>>info.sy
+        let wl = std.num.max(1u64,c.wl.to_u64())-info.sx
+        let hl = std.num.max(1u64,c.hl.to_u64())-info.sy
+        let tx = std.num.min(c.tx.to_u64(),std.num.min(wl,hl))
+        let step = 1u64<<tx
+        let n = 4*step
+        let model = N9_COEF+108*(4*tx+2*n9_num(plane != 0)+n9_num(inter))
+        let q = n9_quant(t.h,c,plane)
+        if inter { n9_predict(d,mut t.image,t.h,plane,c,base_x,base_y,4u64<<wl,4u64<<hl)? }
+        for j in 0u64..1u64<<(hl-tx) {
+            let y = base_y+j*n
+            if y >= info.rows { break }
+            let side = plane*16+((y>>2)&15)
+            for i in 0u64..1u64<<(wl-tx) {
+                let x = base_x+i*n
+                if x >= info.stride { break }
+                let above = plane*t.h.cols*2+(x>>2)
+                let mode = if plane != 0 { c.uv } else if small { c.modes[2*j+i] } else { c.modes[3] }
+                if !inter {
+                    n9_intra(mut t.image.pixels,info,x,y,n,loc.left || i != 0,i+1 < 1u64<<(wl-tx),mode,depth)
+                }
+                let nz = 0u8
+                if !c.skip {
+                    let top = 0u8
+                    let left = 0u8
+                    for k in 0u64..step {
+                        if x+4*k < info.stride { top |= t.top[above+k] }
+                        if y+4*k < info.rows { left |= t.side[side+k] }
+                    }
+                    let kind = if plane != 0 || tx == 3 || inter || t.h.lossless { 0u64 } else {
+                        [0u64,1,2,0,3,1,2,2,1,3][mode.to_u64()]
+                    }
+                    let coeff = [0i64;1024]
+                    let count = n9_tokens(mut r,mut t.p,mut coeff,tx,kind,model,(top+left).to_u64(),q,depth)?
+                    if count > 0 {
+                        any = true
+                        nz = 1
+                        n9_reconstruct(mut t.image.pixels,info,x,y,mut coeff,n,kind,count,t.h.lossless,depth)
+                    }
+                }
+                for k in 0u64..step {
+                    if x+4*k < info.stride { t.top[above+k] = nz }
+                    if y+4*k < info.rows { t.side[side+k] = nz }
+                }
+            }
+        }
+    }
+    any
+}

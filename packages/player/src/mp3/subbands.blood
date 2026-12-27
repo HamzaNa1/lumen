@@ -1,0 +1,102 @@
+namespace player
+
+priv fn layer2_table(h: MpegAudio) -> u64 {
+    if h.version != 3 { return 4 }
+    let kbps = h.bitrate/h.channels
+    if kbps <= 48 { return if h.rate == 32000 { 3u64 } else { 2u64 } }
+    if h.rate == 48000 || kbps <= 80 { 0u64 } else { 1u64 }
+}
+
+// Each allocation selects an odd number of quantization levels (ISO/IEC 11172-3 table B.2).
+priv fn mpeg_levels(mut b: Bits, layer: u8, table: u64, sb: u64) -> i64 fails { Error } {
+    if layer == 1 {
+        let n = bits(mut b,4)?
+        if n == 15 { fail .Malformed }
+        if n == 0 { return 0 }
+        return (1i64<<(n+1))-1
+    }
+    let regular: [i64;16] = [0,3,5,7,9,15,31,63,127,255,511,1023,2047,4095,8191,16383]
+    let low: [i64;16] = [0,3,5,9,15,31,63,127,255,511,1023,2047,4095,8191,16383,32767]
+    if table < 2 {
+        let width = if sb < 11 { 4i64 } else if sb < 23 { 3i64 } else { 2i64 }
+        let code = bits(mut b,width)?
+        if code == (1i64<<width)-1 { return 65535 }
+        if sb < 3 && code > 0 { return (1i64<<(code+1))-1 }
+        return regular[code.to_u64()]
+    }
+    if table == 4 && sb < 4 { return regular[bits(mut b,4)?.to_u64()] }
+    let width = if table != 4 && sb < 2 { 4i64 } else if table == 4 && sb >= 11 { 2i64 } else { 3i64 }
+    low[bits(mut b,width)?.to_u64()]
+}
+
+priv fn mpeg_triplet(mut b: Bits, levels: i64, size: u64) -> [f64;3] fails { Error } {
+    let v = [0.0f64;3]
+    let group = size == 3 && (levels == 3 || levels == 5 || levels == 9)
+    let count = if group { levels*levels*levels } else { levels }
+    let width = 1i64
+    while (1i64<<width) < count { width += 1 }
+    let code = if group { bits(mut b,width)? } else { 0i64 }
+    if group && code >= count { fail .Malformed }
+    for i in 0u64..size {
+        let x = if group { code%levels } else { bits(mut b,width)? }
+        v[i] = (2*x+1-levels).to_f64()/levels.to_f64()
+        if group { code /= levels }
+    }
+    v
+}
+
+priv fn subband_scale(mut b: Bits) -> f64 fails { Error } {
+    let code = bits(mut b,6)?
+    if code == 63 { 0.0 } else { 2.0f64.pow(1.0-code.to_f64()/3.0) }
+}
+
+priv fn decode_subbands(mut d: Mp3, h: MpegAudio, bytes: [u8]) -> Audio fails { Error } {
+    let b = Bits { data: bytes }
+    let table = layer2_table(h)
+    let limits: [u64;5] = [27,30,8,12,30]
+    let count = if h.layer == 1 { 32u64 } else { limits[table] }
+    let levels = [[0i64;2];32]
+    let select = [[0i64;2];32]
+    let factors = [[[0.0f64;3];2];32]
+    for sb in 0u64..count {
+        for c in 0u64..h.channels {
+            levels[sb][c] = if c > 0 && sb >= h.bound { levels[sb][0] }
+                            else { mpeg_levels(mut b,h.layer,table,sb)? }
+        }
+    }
+    if h.layer == 2 {
+        for sb in 0u64..count {
+            for c in 0u64..h.channels { if levels[sb][c] > 0 { select[sb][c] = bits(mut b,2)? } }
+        }
+    }
+    for sb in 0u64..count {
+        for c in 0u64..h.channels {
+            if levels[sb][c] == 0 { continue }
+            let a = subband_scale(mut b)?
+            let v = if h.layer == 1 { 2i64 } else { select[sb][c] }
+            let mid = if v == 0 || v == 3 { subband_scale(mut b)? } else { a }
+            let end = if v == 0 || v == 1 { subband_scale(mut b)? } else { mid }
+            factors[sb][c] = [a,mid,end]
+        }
+    }
+    let audio = Audio { rate: h.rate, channels: h.channels, samples: Vec.filled(h.channels*h.samples,0.0) }
+    let size = if h.layer == 1 { 1u64 } else { 3u64 }
+    let rows = [[[0.0f64;32];3];2]
+    for group in 0u64..12 {
+        for sb in 0u64..count {
+            let triple = [0.0f64;3]
+            for c in 0u64..h.channels {
+                if levels[sb][c] == 0 { continue }
+                if c == 0 || sb < h.bound { triple = mpeg_triplet(mut b,levels[sb][c],size)? }
+                for n in 0u64..size { rows[c][n][sb] = triple[n]*factors[sb][c][group/4] }
+            }
+        }
+        for c in 0u64..h.channels {
+            for n in 0u64..size {
+                let at = (group*size+n)*32*h.channels+c
+                mpeg_synthesis(mut d.history[c].synth,d.matrix,rows[c][n],mut audio.samples[at..],h.channels)
+            }
+        }
+    }
+    audio
+}

@@ -2,7 +2,6 @@ Workspace {
     toolchain: "0.0.22"
     members: [
         "apps/desktop/main",
-        "apps/desktop/native",
         "apps/server",
         "apps/server/linux",
         "apps/web",
@@ -16,6 +15,7 @@ Workspace {
         "packages/database",
         "packages/host",
         "packages/net",
+        "packages/player",
         "packages/stream",
         "scripts",
         "tests/cli",

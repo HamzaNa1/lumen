@@ -1,0 +1,95 @@
+namespace player
+
+@derive(Copy)
+priv struct ProSlice {
+    left: u64
+    top: u64
+    vertical: u64
+    rows: u64
+    length: u64
+    scale: i64
+}
+
+priv fn pro_channel(mut pic: ProPicture, part: ProSlice, channel: u64, data: [u8]) fails { Error } {
+    let p = pic.planes[channel]
+    let cols = 2u64>>p.sx
+    let count = part.length*cols*2
+    let blocks = [[0i64;64];32]
+    let scan = if part.vertical == 1 { PRO_FRAME_SCAN } else { PRO_FIELD_SCAN }
+    let weights = if channel == 0 { pic.luma } else { pic.chroma }
+    pro_values(data,count,scan,weights,part.scale,mut blocks)?
+    let bias = 1i64<<(pic.depth-1)
+    let low = 4i64
+    let high = 2*bias-1-low
+    for i in 0u64..count {
+        // Luma blocks run across a macroblock. Chroma blocks run down each column, even in 4:4:4.
+        let bx = if channel == 0 { i/4*2+i%2 } else { i/2 }
+        let by = if channel == 0 { (i/2)%2 } else { i%2 }
+        let left = (part.left>>p.sx)+bx*8
+        let top = part.top+by*8*part.vertical
+        if left >= p.width || top >= p.height { continue }
+        // Keep the three fractional coefficient bits through both passes of the IDCT.
+        for j in 0u64..8 { dct_line(mut blocks[i],j*8,1,11) }
+        for j in 0u64..8 { dct_line(mut blocks[i],j,8,32-pic.depth) }
+        for y in 0u64..8 {
+            let row = top+y*part.vertical
+            if row >= p.height { break }
+            let start = p.offset+row*p.stride+left
+            for x in 0u64..std.num.min(8u64,p.width-left) {
+                pic.pixels[start+x] = std.num.clamp(blocks[i][y*8+x]+bias,low,high).to_i16()
+            }
+        }
+    }
+}
+
+priv fn pro_alpha(mut pic: ProPicture, part: ProSlice, data: [u8]) fails { Error } {
+    let b = Bits { data }
+    let depth = pic.alpha*8
+    let mask = (1i64<<depth)-1
+    let previous = -1i64
+    let width = part.length*16
+    let total = width*part.rows
+    let plane = pic.planes[3]
+    let at = 0u64
+    while at < total {
+        let delta = 0i64
+        if flag(mut b)? { delta = bits(mut b,depth)? }
+        else {
+            delta = bits(mut b,if depth == 8 { 3 } else { 6 })?+1
+            if flag(mut b)? { delta = -delta }
+        }
+        previous = (previous+delta)&mask
+        let sample = if depth == 8 { (previous<<8)|previous } else { previous }
+        let count = 1u64
+        if !flag(mut b)? {
+            let run = bits(mut b,4)?
+            if run == 0 { run = bits(mut b,11)? }
+            count += run.to_u64()
+        }
+        if count > total-at { fail .Video }
+        for j in at..at+count {
+            let x = part.left+j%width
+            let y = part.top+j/width*part.vertical
+            if x < plane.width { pic.pixels[plane.offset+y*plane.stride+x] = (sample>>(16-pic.depth)).to_i16() }
+        }
+        at += count
+    }
+}
+
+priv fn pro_slice(mut pic: ProPicture, data: [u8], part: ProSlice) fails { Error } {
+    if data.len() < 6 { fail .Truncated }
+    let head = (data[0]>>3).to_u64()
+    let q = data[1].to_i64()
+    if q < 1 || q > 224 || head < 6 || (pic.alpha != 0 && head < 8) { fail .Video }
+    let u = head+std.bytes.load_u16_be(data,2).to_u64()
+    let v = u+std.bytes.load_u16_be(data,4).to_u64()
+    if v > data.len() { fail .Truncated }
+    let end = if pic.alpha != 0 { v+std.bytes.load_u16_be(data,6).to_u64() } else { data.len() }
+    if end > data.len() { fail .Truncated }
+    let desc = part
+    desc.scale = if q > 128 { (q-128)*4+128 } else { q }
+    pro_channel(mut pic,desc,0,data[head..u])?
+    pro_channel(mut pic,desc,1,data[u..v])?
+    pro_channel(mut pic,desc,2,data[v..end])?
+    if pic.alpha != 0 { pro_alpha(mut pic,desc,data[end..])? }
+}

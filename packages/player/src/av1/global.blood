@@ -1,0 +1,110 @@
+namespace player
+
+priv fn a1_recenter(n: i64, v: i64) -> i64 {
+    if v > 2*n { return v }
+    if v&1 == 1 { n-((v+1)>>1) } else { n+(v>>1) }
+}
+
+priv fn a1_relative(n: i64, center: i64, v: i64) -> i64 {
+    if 2*center <= n { a1_recenter(center,v) } else { n-1-a1_recenter(n-1-center,v) }
+}
+
+priv fn a1_subexp(mut b: Bits, n: i64) -> i64 fails { Error } {
+    let level = 0i64
+    let pos = 0i64
+    loop {
+        let w = std.num.max(3i64,level+2)
+        let inc = 1i64<<w
+        if n-pos <= 3*inc { return pos+a1_ns(mut b,(n-pos).to_u64())?.to_i64() }
+        if !flag(mut b)? { return pos+bits(mut b,w)? }
+        pos += inc
+        level += 1
+    }
+}
+
+priv fn a1_global(mut b: Bits, mut h: A1Header, ref: u64, old: A1Matrix) fails { Error } {
+    let m = A1Matrix {}
+    if flag(mut b)? {
+        m.kind = if flag(mut b)? { 2u64 } else if flag(mut b)? { 1u64 } else { 3u64 }
+        for i in [2u64,3,4,5,0,1] {
+            if (i >= 2 && m.kind == 1) || (i >= 4 && m.kind == 2) { continue }
+            let loss = a1_num(!h.precise).to_i64()
+            let mag = if m.kind == 1 { 9i64-loss } else { 12i64 }
+            let prec = if i >= 2 { 15i64 } else if m.kind == 1 { 3i64-loss } else { 6i64 }
+            let max = 1i64<<mag
+            let bias = if i == 2 || i == 5 { 1i64<<prec } else { 0i64 }
+            let center = max+(old.v[i]>>(16-prec))-bias
+            let count = 2*max+1
+            let v = a1_relative(count,center,a1_subexp(mut b,count)?)
+            m.v[i] = (v-max+bias)<<(16-prec)
+        }
+        if m.kind == 2 { m.v[4] = -m.v[3]; m.v[5] = m.v[2] }
+    }
+    h.gm[ref] = m
+}
+
+@derive(Copy)
+priv struct A1Grain {
+    apply: bool = false
+    seed: u64 = 0
+    count: [u64;3] = [0;3]
+    x: [[i64;14];3] = [[0;14];3]
+    y: [[i64;14];3] = [[0;14];3]
+    from_y: bool = false
+    scale: i64 = 8
+    lag: i64 = 0
+    coeff: [[i64;25];3] = [[0;25];3]
+    shift: i64 = 6
+    reduction: i64 = 0
+    mult: [i64;3] = [0;3]
+    luma: [i64;3] = [0;3]
+    offset: [i64;3] = [0;3]
+    overlap: bool = false
+    limited: bool = false
+}
+
+priv fn a1_grain_params(mut b: Bits, d: Av1, h: A1Header) -> A1Grain fails { Error } {
+    if !h.s.grain || (!h.show && !h.showable) || !flag(mut b)? { return A1Grain {} }
+    let seed = bits(mut b,16)?.to_u64()
+    if h.kind == 1 && !flag(mut b)? {
+        let index = d.slots[bits(mut b,3)?.to_u64()]
+        if index >= d.pictures.len() { fail .Video }
+        let g = d.pictures[index].grain
+        g.seed = seed
+        return g
+    }
+    let g = A1Grain { apply: true, seed }
+    for i in 0u64..3 {
+        if i == 1 {
+            g.from_y = !h.s.mono && flag(mut b)?
+            if h.s.mono || g.from_y || (h.s.sx == 1 && h.s.sy == 1 && g.count[0] == 0) { break }
+        }
+        g.count[i] = bits(mut b,4)?.to_u64()
+        if g.count[i] > 14 || (i > 0 && g.count[i] > 10) { fail .Malformed }
+        for j in 0u64..g.count[i] {
+            g.x[i][j] = bits(mut b,8)?
+            if j != 0 && g.x[i][j-1] >= g.x[i][j] { fail .Malformed }
+            g.y[i][j] = bits(mut b,8)?
+        }
+    }
+    g.scale = 8+bits(mut b,2)?
+    g.lag = bits(mut b,2)?
+    let size = (2*g.lag*(g.lag+1)).to_u64()
+    for i in 0u64..3 {
+        if g.count[i] == 0 && (i == 0 || !g.from_y) { continue }
+        for j in 0u64..size+a1_num(i != 0 && g.count[0] != 0) {
+            g.coeff[i][j] = bits(mut b,8)?-128
+        }
+    }
+    g.shift = 6+bits(mut b,2)?
+    g.reduction = bits(mut b,2)?
+    for i in 1u64..3 {
+        if g.count[i] == 0 { continue }
+        g.mult[i] = bits(mut b,8)?-128
+        g.luma[i] = bits(mut b,8)?-128
+        g.offset[i] = bits(mut b,9)?-256
+    }
+    g.overlap = flag(mut b)?
+    g.limited = flag(mut b)?
+    g
+}

@@ -1,0 +1,80 @@
+namespace player
+
+priv fn asf_request(mut m: Movie) {
+    let a = m.asf
+    if a.finding {
+        m.offset = a.first+(a.lo+(a.hi-a.lo)/2)*a.stride
+        m.needed = std.num.min(40u64,a.stride)
+    } else {
+        let packets = std.num.max(1u64,MUX_WINDOW/a.stride)
+        m.needed = std.num.min(a.end-m.offset,packets*a.stride)
+    }
+}
+
+priv fn asf_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if m.asf.first == 0 { return asf_header(mut m,data)? }
+    let stride = m.asf.stride
+    if m.asf.finding {
+        let h = asf_packet(data,stride)?
+        let index = (m.offset-m.asf.first)/stride
+        if h.sent.to_f64()*0.001 <= m.asf.goal { m.asf.lo = index+1 }
+        else { m.asf.hi = index }
+        if m.asf.lo >= m.asf.hi {
+            m.asf.finding = false
+            let packet = std.num.max(1u64,m.asf.lo)-1
+            m.offset = m.asf.first+packet*stride
+            m.jumped = packet > 0
+        }
+        asf_request(mut m)
+        return false
+    }
+    let n = m.needed
+    for i in 0u64..n/stride {
+        let at = i*stride
+        asf_payloads(mut m,data[at..at+stride],m.offset+at)?
+    }
+    m.offset += n
+    let final = m.offset == m.asf.end
+    if m.jumped && !m.more {
+        for t in m.tracks {
+            if t.codec != "unknown" {
+                if (!t.samples.is_empty() && t.samples[0].pts > m.target) || (final && t.samples.is_empty()) {
+                    // The preceding keyframe can be farther away than the initial seek window.
+                    let time = m.target
+                    let size = m.size
+                    m = Movie.window(size,time)
+                    m.preroll = time+1.0
+                    return false
+                }
+            }
+        }
+    }
+    if final {
+        if m.mux.retained != 0 { fail .Truncated }
+        if m.sample_count == 0 { fail .Unsupported }
+        m.more = false
+        m.duration = 0.0
+        return true
+    }
+    asf_request(mut m)
+    if m.target < 0.0 || m.duration == 0.0 { return false }
+    let through = m.duration
+    for t in m.tracks {
+        if t.codec == "unknown" { continue }
+        if t.samples.is_empty() { return false }
+        let last = t.samples[t.samples.len()-1]
+        through = std.num.min(through,last.pts+last.duration)
+    }
+    if through < m.target+2.0 { return false }
+    m.buffered = through
+    m.more = true
+    true
+}
+
+priv fn asf_packet_start(a: Asf, t: Track, index: u64) -> u64 {
+    let pos = t.samples[index].offset
+    let start = pos-(pos-a.first)%a.stride
+    let at = index
+    while at > 0 && t.samples[at-1].offset >= start { at -= 1 }
+    at
+}

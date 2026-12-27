@@ -103,6 +103,5 @@ priv fn windows_desktop_stage() needs { Hash,std.sys.Env,std.sys.Fs,std.sys.Proc
 priv fn windows_artifacts() needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random,Hash,std.sys.Stdio } fails { wire.Error } {
     web()?
     windows_desktop_stage()?
-    windows_executable("video.main","out/Lumen Video Helper.exe")?
     windows_executable("build.main","out/lumen-build.exe")?
 }

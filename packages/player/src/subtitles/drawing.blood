@@ -1,0 +1,91 @@
+namespace player
+
+priv fn cubic_segment(mut line: GlyphPath, p: Knot, a: Knot, b: Knot, q: Knot, spline: bool) fails { Error } {
+    let curvature = std.num.max((p.x+b.x-2.0*a.x).abs()+(p.y+b.y-2.0*a.y).abs(),(a.x+q.x-2.0*b.x).abs()+(a.y+q.y-2.0*b.y).abs())
+    let steps = std.num.clamp((curvature*8.0).sqrt().ceil().to_u64(),2u64,128u64)
+    if line.points.len()+steps+1 > 8192 { fail .Limit }
+    for i in 0u64..=steps {
+        if i == 0 && !spline { continue }
+        let t = i.to_f64()/steps.to_f64()
+        let u = 1.0-t
+        let w = u*u*u
+        let x = 3.0*u*u*t
+        let y = 3.0*u*t*t
+        let z = t*t*t
+        if spline {
+            w /= 6.0
+            x = (4.0-6.0*t*t+3.0*z)/6.0
+            y = (4.0-6.0*u*u+3.0*u*u*u)/6.0
+            z /= 6.0
+        }
+        line.points.push(Knot { x: w*p.x+x*a.x+y*b.x+z*q.x, y: w*p.y+x*a.y+y*b.y+z*q.y })
+    }
+}
+
+priv fn drawing_path(text: str) -> GlyphPath fails { Error } {
+    let path = GlyphPath {}
+    let tokens = text.split_whitespace()
+    let command = ""
+    let points = Vec.new<Knot>()
+    let start = 0u64
+    let i = 0u64
+    while i < tokens.len() {
+        let v = tokens[i]
+        if v.len() == 1 && std.text.is_ascii_alpha(v.byte(0)) {
+            command = v.clone()
+            i += 1
+            if command == "p" { command = "s"; continue }
+            if command == "c" && points.len() >= 4 {
+                for j in 0u64..3 {
+                    points.push(points[j])
+                    let n = points.len()
+                    cubic_segment(mut path,points[n-4],points[n-3],points[n-2],points[n-1],true)?
+                }
+            }
+            points.clear()
+            if command == "m" || command == "n" {
+                if path.points.len() > start { path.ends.push(path.points.len()) }
+                start = path.points.len()
+            } else if (command == "b" || command == "s") && path.points.len() > start {
+                points.push(path.points[path.points.len()-1])
+            }
+            continue
+        }
+        if i+1 >= tokens.len() { break }
+        let point = Knot { x: tag_real(v,0.0), y: tag_real(tokens[i+1],0.0) }
+        i += 2
+        if path.points.len() >= 8192 { fail .Limit }
+        if command == "m" || command == "n" || command == "l" { path.points.push(point) }
+        else if command == "b" || command == "s" {
+            points.push(point)
+            let n = points.len()
+            if n < 4 { continue }
+            if n == 4 && command == "s" && path.points.len() > start { let _ = try path.points.pop() }
+            cubic_segment(mut path,points[n-4],points[n-3],points[n-2],points[n-1],command == "s")?
+            if command == "b" { points.clear(); points.push(point) }
+        }
+    }
+    if path.points.len() > start { path.ends.push(path.points.len()) }
+    path
+}
+
+priv fn caption_drawing(span: CaptionSpan, index: u64, grid: CaptionGrid, mut drawings: Vec<GlyphPath>) -> Letter fails { Error } {
+    let path = drawing_path(span.text)?
+    let min_x = 1000000000.0f64
+    let min_y = 1000000000.0f64
+    let max_x = -1000000000.0f64
+    let max_y = -1000000000.0f64
+    for p in path.points {
+        min_x = std.num.min(min_x,p.x)
+        max_x = std.num.max(max_x,p.x)
+        min_y = std.num.min(min_y,p.y)
+        max_y = std.num.max(max_y,p.y)
+    }
+    for p in mut path.points { p.x -= min_x; p.y = max_y-p.y }
+    let factor = (1u64<<(span.drawing-1)).to_f64()
+    let sx = span.pen.width*grid.sx/factor
+    let sy = span.pen.height*grid.sy/factor
+    let face = drawings.len()
+    drawings.push(move path)
+    Letter { span: index, face, scalar: 0xfffc, sx, sy, advance: std.num.max(0.0,(max_x-min_x)*sx), ascent: std.num.max(0.0,(max_y-min_y)*sy) }
+}

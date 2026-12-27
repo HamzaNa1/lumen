@@ -1,0 +1,112 @@
+namespace player
+
+priv struct XllStream {
+    asset: DtsAsset = DtsAsset {}
+    pending: Vec<u8> = []
+    wait: u64 = 0
+    mask: u32 = 0
+    rate: u64 = 0
+    warm: bool = false
+}
+
+priv fn xll_payload(mut stream: XllStream, meta: DtsAsset, data: [u8], core: Audio) -> Audio fails { Error } {
+    if stream.asset.id != meta.id { stream.pending = []; stream.wait = 0 }
+    let at = 0u64
+    if stream.pending.is_empty() {
+        if !meta.sync { fail .Audio }
+        at = meta.offset
+        stream.wait = meta.delay
+        if stream.wait == 0 {
+            let frame = xll_header(data[at..])?
+            if frame.size+at == data.len() { return xll_decode(data[at..],core,stream.warm)? }
+        }
+    }
+    // A peak-rate buffer may contain the end of one frame and the start of another.
+    if stream.pending.len()+data.len()-at > 1048576 { fail .Limit }
+    stream.pending.append_move(data[at..].to_vec())
+    if stream.wait > 0 {
+        stream.wait -= 1
+        return Audio { rate: 0, channels: 0 }
+    }
+    let h = xll_header(stream.pending)?
+    if h.size > stream.pending.len() { fail .Truncated }
+    let audio = xll_decode(stream.pending[..h.size],core,stream.warm)?
+    stream.pending = stream.pending[h.size..].to_vec()
+    move audio
+}
+
+priv fn xll_fallback(stream: XllStream, core: Audio, frames: u64) -> Audio fails { Error } {
+    let mask = stream.mask
+    let rate = stream.rate
+    if mask == 0 || rate == 0 || frames == 0 || frames > 16384 { fail .Unsupported }
+    let channels = mask.popcount().to_u64()
+    let out = Audio { rate, channels, speaker_mask: mask, samples: Vec.filled(channels*frames,0.0) }
+    if core.channels == 0 { return move out }
+    let matched = core.speaker_mask&mask
+    while matched != 0 {
+        let below = (1u32<<matched.trailing_zeros())-1
+        let src = (core.speaker_mask&below).popcount().to_u64()
+        let dst = (mask&below).popcount().to_u64()
+        for i in 0u64..frames {
+            let at = i*core.frames()/frames
+            out.samples[i*channels+dst] = core.samples[at*core.channels+src]
+        }
+        matched &= matched-1
+    }
+    move out
+}
+
+priv fn xll_output(mut stream: XllStream, meta: DtsAsset, data: [u8], core: Audio) -> Audio fails { Error } {
+    if meta.start+meta.size > data.len() { fail .Truncated }
+    let out = xll_payload(mut stream,meta,data[meta.start..meta.start+meta.size],core)?
+    stream.warm = true
+    if out.channels == 0 {
+        if stream.rate == 0 {
+            stream.rate = meta.rate
+            stream.mask = audio_mask(meta.channels)
+        }
+        if meta.clock == 0 { fail .Malformed }
+        return xll_fallback(stream,core,meta.ticks*stream.rate/meta.clock)?
+    }
+    if core.rate != 0 && core.frames()*out.rate != out.frames()*core.rate { fail .Malformed }
+    if meta.clock != 0 && meta.ticks*out.rate != out.frames()*meta.clock { fail .Malformed }
+    stream.mask = out.speaker_mask
+    stream.rate = out.rate
+    move out
+}
+
+priv fn dts_access(mut d: Dts, packet: [u8]) -> Audio fails { Error } {
+    let start = if std.bytes.load_u32_be(packet,0) == DTS_EXSS { 0u64 }
+        else { dts_extension_at(packet,dts_info(packet)?.size) }
+    let data = packet[start..]
+    let meta = if data.is_empty() { DtsAsset {} } else {
+        match try dts_asset(data,d.stream.asset) {
+            .Ok(m) => m
+            .Err(e) => { if start == 0 { fail e }; DtsAsset {} }
+        }
+    }
+    let target = if meta.rate != 0 && meta.rate <= 96000 { meta.rate } else { d.stream.rate }
+    let core = if start != 0 { dts_decode(mut d,packet[..start],meta.size != 0 || d.stream.rate != 0,target)? }
+        else if meta.core_size != 0 {
+            if meta.core+meta.core_size > data.len() { fail .Truncated }
+            dts_decode(mut d,data[meta.core..meta.core+meta.core_size],true,target)?
+        } else { Audio { rate: 0, channels: 0 } }
+    if meta.size != 0 {
+        if d.stream.rate == 0 && meta.channels != 0 && (meta.rate == core.rate || core.rate == 0) {
+            d.stream.mask = audio_mask(meta.channels)
+            d.stream.rate = meta.rate
+        }
+        let status = try xll_output(mut d.stream,meta,data,core)
+        d.stream.asset = move meta
+        match move status {
+            .Ok(audio) => return move audio
+            .Err(e) => { if core.channels == 0 { fail e } }
+        }
+    }
+    d.stream.pending = []
+    d.stream.wait = 0
+    if d.stream.rate != 0 && (d.stream.rate != core.rate || d.stream.mask != core.speaker_mask) {
+        return xll_fallback(d.stream,core,core.frames()*d.stream.rate/core.rate)?
+    }
+    move core
+}

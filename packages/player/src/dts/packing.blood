@@ -1,0 +1,70 @@
+namespace player
+
+priv const DTS_MAX_BYTES: u64 = ((16384*4+6)/7)*2
+
+priv fn dts_sync(word: u32) -> bool {
+    word == 0x7ffe8001 || word == 0xfe7f0180 || word == 0x1fffe800 || word == 0xff1f00e8
+}
+
+priv fn dts_packed(sync: u32) -> bool { sync == 0x1fffe800 || sync == 0xff1f00e8 }
+
+// On a DTS CD, each 16-bit word can hold only 14 payload bits. The frame length excludes the upper two.
+priv fn dts_words(bytes: [u8], sync: u32) -> Vec<u8> fails { Error } {
+    if !dts_sync(sync) { fail .Malformed }
+    let le = sync == 0xfe7f0180 || sync == 0xff1f00e8
+    let size = if dts_packed(sync) { 14u32 } else { 16u32 }
+    let buf = Vec.with_capacity<u8>(bytes.len())
+    let bits = 0u32
+    let rem = 0u32
+    for i in 0u64..bytes.len()/2 {
+        let v = if le { std.bytes.load_u16_le(bytes,2*i) } else { std.bytes.load_u16_be(bytes,2*i) }
+        bits = (bits<<size)|(v.to_u32()&((1u32<<size)-1))
+        rem += size
+        while rem >= 8 {
+            rem -= 8
+            buf.push(((bits>>rem)&255).to_u8())
+        }
+    }
+    move buf
+}
+
+priv fn dts_info(data: [u8]) -> SoundFrame fails { Error } {
+    if data.len() < 4 { fail .Truncated }
+    let sync = std.bytes.load_u32_be(data,0)
+    let header = if sync == 0x7ffe8001 { [] } else { dts_words(data[..std.num.min(18u64,data.len())],sync)? }
+    let bits = Bits { data: if sync == 0x7ffe8001 { data } else { header.view_of() } }
+    let f = dts_prefix(mut bits)?
+    let size = if dts_packed(sync) { 2*((f.size*4+6)/7) } else if sync == 0xfe7f0180 { ((f.size+1)/2)*2 } else { f.size }
+    SoundFrame {
+        codec: "dtsc", samples: f.samples, size, rate: f.rate,
+        channels: DTS_LAYOUT[f.mode]+if f.lfe == 0 { 0u64 } else { 1u64 }
+    }
+}
+
+// Keep byte-counted DTS-HD substreams in the same access unit as their core.
+priv fn dts_packet(mut known: DtsAsset, data: [u8]) -> SoundFrame fails { Error } {
+    let h = dts_info(data)?
+    let at = dts_extension_at(data,h.size)
+    if at+10 <= data.len() {
+        h.size = at+dts_extension(data[at..])?
+        if known.rate == 0 && (try dts_asset(data[at..],known)) is .Ok(asset) &&
+            (asset.rate == h.rate || asset.rate == h.rate*2) { known = move asset }
+    }
+    if known.rate != 0 {
+        h.codec = "dtsl"
+        h.channels = known.channels
+        h.samples = h.samples*known.rate/h.rate
+        h.rate = known.rate
+    }
+    move h
+}
+
+priv fn dts_standalone(data: [u8], previous: DtsAsset) -> (SoundFrame,DtsAsset) fails { Error } {
+    let meta = dts_asset(data,previous)?
+    if meta.rate == 0 || meta.clock == 0 || meta.rate*meta.ticks%meta.clock != 0 { fail .Malformed }
+    let h = SoundFrame {
+        codec: "dtsl", samples: meta.rate*meta.ticks/meta.clock, size: dts_extension(data)?,
+        rate: meta.rate, channels: meta.channels
+    }
+    (move h,move meta)
+}

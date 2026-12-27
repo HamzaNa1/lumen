@@ -1,0 +1,113 @@
+namespace player
+
+priv fn th_shift(v: i16, shift: u64) -> (i64,i64) {
+    let n = 2i64<<shift.to_i64()
+    let x = v.to_i64()
+    (x/n,(x+(if x < 0 { 1-n } else { n-1 }))/n)
+}
+
+@inline
+priv fn th_sample(pixels: [u8], p: VideoPlane, x: i64, y: i64) -> i64 {
+    let col = std.num.clamp(x,0,p.stride.to_i64()-1).to_u64()
+    let row = std.num.clamp(y,0,p.rows.to_i64()-1).to_u64()
+    pixels[p.offset+row*p.stride+col].to_i64()
+}
+
+priv fn th_reconstruct(d: Theora, f: ThFrame, i: u64, mut out: [u8]) {
+    let p = d.planes[i]
+    for y in 0u64..p.rows/8 {
+        for x in 0u64..p.stride/8 {
+            let at = p.offset/64+y*(p.stride/8)+x
+            let block = f.blocks[at]
+            if !block.coded { continue }
+            let ref_id = th_reference(block.mode)
+            let pixels = if ref_id == 2 { d.golden.view_of() } else { d.previous.view_of() }
+            let residual = th_residual(d,f,i,at)
+            let (dx,dx2) = th_shift(block.mv.x,p.sx)
+            let (dy,dy2) = th_shift(block.mv.y,p.sy)
+            for k in 0u64..8 {
+                let row = p.rows-1-8*y-k
+                let base = p.offset+row*p.stride+8*x
+                for j in 0u64..8 {
+                    let v = 128i64
+                    if ref_id != 0 {
+                        let col = (8*x+j).to_i64()
+                        v = th_sample(pixels,p,col+dx,row.to_i64()-dy)
+                        if dx != dx2 || dy != dy2 {
+                            v = (v+th_sample(pixels,p,col+dx2,row.to_i64()-dy2))>>1
+                        }
+                    }
+                    out[base+j] = clip8(v+residual[k*8+j])
+                }
+            }
+        }
+    }
+}
+
+priv fn th_edge(mut out: [u8], a: u64, b: u64, step: u64, limit: i64) {
+    for k in 0u64..8 {
+        let i = k*step+a
+        let j = k*step+b
+        let d = out[j].to_i64()-out[i].to_i64()
+        let r = (out[2*i-j].to_i64()+3*d-out[2*j-i].to_i64()+4)>>3
+        let v = limit-(r.abs()-limit).abs()
+        if v > 0 {
+            let delta = if r < 0 { -v } else { v }
+            out[i] = clip8(out[i].to_i64()+delta)
+            out[j] = clip8(out[j].to_i64()-delta)
+        }
+    }
+}
+
+priv fn th_filter(mut out: [u8], p: VideoPlane, f: ThFrame, limit: i64) {
+    if limit == 0 { return }
+    let stride = p.stride
+    let w = stride/8
+    for y in 0u64..p.rows/8 {
+        for x in 0u64..w {
+            let i = p.offset/64+y*w+x
+            if !f.blocks[i].coded { continue }
+            let top = p.offset+(p.rows-8-8*y)*stride+x*8
+            if x != 0 { th_edge(mut out,top-1,top,stride,limit) }
+            if y != 0 { th_edge(mut out,top+8*stride,top+7*stride,1,limit) }
+            if x+1 < w && !f.blocks[i+1].coded { th_edge(mut out,top+7,top+8,stride,limit) }
+            if y+1 < p.rows/8 && !f.blocks[i+w].coded { th_edge(mut out,top,top-stride,1,limit) }
+        }
+    }
+}
+
+priv fn th_access(mut d: Theora, packet: [u8]) fails { Error } {
+    if packet.is_empty() {
+        if d.previous.is_empty() { fail .Video }
+        return
+    }
+    let b = Bits { data: packet }
+    if flag(mut b)? { fail .Video }
+    let intra = !flag(mut b)?
+    if !intra && d.previous.is_empty() { fail .Video }
+    let f = th_frame(mut b,d,intra)?
+    let out = if intra { Vec.filled(d.order.len()*64,0u8) } else { d.previous.clone() }
+    for i in 0u64..3 {
+        th_predict_dc(mut f,d.planes[i])
+        th_reconstruct(d,f,i,mut out)
+        th_filter(mut out,d.planes[i],f,d.limits[f.qi[0]])
+    }
+    if intra { d.golden = out.clone() }
+    d.previous = move out
+}
+
+priv fn th_decode(mut d: Theora, packet: [u8], display: bool) -> Frame fails { Error } {
+    th_access(mut d,packet)?
+    if !display { return Frame {} }
+    let h = d.h
+    let primaries = if h.color == 1 { 4i64 } else if h.color == 2 { 5i64 } else { 2i64 }
+    let signal = video_signal(d.colors.container,primaries,2,6,false)
+    if h.sy == 1 {
+        let frame = output420(mut d.colors,signal,d.previous,[],8,h.stride,h.rows,h.x,h.y,h.width,h.height)
+        frame.pixel_aspect = h.aspect
+        return frame
+    }
+    let planes = d.planes
+    for p in mut planes { p.offset += (h.y>>p.sy)*p.stride+(h.x>>p.sx) }
+    scalar_frame(mut d.colors,signal,d.previous,[],planes,8,h.aspect,false)
+}

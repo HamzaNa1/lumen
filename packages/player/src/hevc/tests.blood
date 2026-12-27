@@ -1,0 +1,117 @@
+namespace player
+
+// MPV's raw little-endian planes in presentation order, before display conversion.
+priv fn hevc_reference(name: str) -> (i64,i64,Vec<u32>) {
+    match name {
+        "hevc-rows.mp4" => (420i64,10i64,[
+            0x4ef09b63,0x61b0713f,0x56732820,0x280891d6,0x10dfd17c,0x8da8fe64,
+            0xc4d55f12,0x9c41d711,0x30f130c9,0x84d7c3c6,0x66f84958,0xb0314c87
+        ])
+        "motion-hevc.mp4" => (420i64,10i64,[
+            0x61ea1c34,0x4735624d,0xe130a6ae,0x4eaf12ba,0x94a467e1,0xeaeab8a5,
+            0x424143be,0x78c42edc,0xe21d45e2,0x424fe687,0x82a3eeab,0xe2a57228,
+            0xcaa50030,0x2721926f,0x82af58e4,0xee2c62ce,0x89ba5a5b,0x6ce75cb1,
+            0x19f1b0e3,0x072ddbe8,0xacc78e29,0x8fd562e6,0x114f1475,0x2e71d373
+        ])
+        "hevc-444.mp4" => (444i64,12i64,[
+            0xbfb64a5d,0xee08c653,0xdd481bb6,0x46df3c6e,0xc269ffce,0x7abc3378,
+            0xfd7a1167,0xcd6bccf9,0xe17edf7e,0xb4e1174a,0x25675c6b,0x6e75c2bc,
+            0xf9f08a74,0x1ce4a083,0x5ff4a33a,0xa1d89024,0x8ece019c,0xbad6fefe,
+            0xdeba0def,0xe8cb2437,0x397538e3,0x8c45578c,0x5d8bc5ec,0xe892c3e0,
+            0x94602986
+        ])
+        "hevc-422.mp4" => (422i64,10i64,[
+            0x66298a3f,0x3a15e8d2,0x7119cee4,0x468dfebd,0xbff50b00,0xdd46cbda,
+            0xe7b88502,0xa637c88f,0x5b1cf121,0x4939331a,0x169e555a,0x70faae7d,
+            0x901c3727,0x06442bb4
+        ])
+        _ => (400i64,12i64,[
+            0xc3b00c69,0x3105014a,0x459d8333,0xe5b33380,0x4353df65,0x56dbe0e5,
+            0xbac72200,0x99311a2b,0x507da96e,0x1183fc61,0xd80f419a,0xbd36d50c,
+            0x078122d7,0x56f79476,0x3c0a02c1,0xc830e6bd
+        ])
+    }
+}
+
+test "HEVC preserves plane precision, cropping and presentation order when seeking" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["hevc-rows.mp4","motion-hevc.mp4","hevc-444.mp4","hevc-422.mp4","hevc-gray.mkv"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            let t = movie.tracks[0]
+            let d = Hevc.new(t.config)?
+            let (chroma,depth,expected) = hevc_reference(name)
+            let s = d.config.s
+            assert s.display_w == t.width.to_i64() && s.display_h == t.height.to_i64()
+            assert s.depth == depth && s.chroma_depth == depth
+            let planes = [VideoPlane {};3]
+            for i in 0u64..h_planes(s) {
+                let sx = h_sx(s,i).to_u64()
+                let sy = h_sy(s,i).to_u64()
+                let stride = s.width.to_u64()/sx
+                let base = h_base(s,i)+(s.top.to_u64()/sy)*stride+s.left.to_u64()/sx
+                planes[i] = VideoPlane { offset: base, stride, width: t.width/sx, height: t.height/sy }
+            }
+            let bytes = Vec.filled(t.width*t.height*6,0u8)
+            let order = Vec.filled(expected.len(),0u64)
+            assert t.samples.len() == expected.len()
+            for i in 0u64..expected.len() { order[t.decode_index(i)] = i }
+            for i in 0u64..expected.len() {
+                let sample = t.samples[i]
+                let pic = h_access(mut d,data[sample.offset..sample.offset+sample.size.to_u64()])?
+                assert pic.output && planar_crc(mut bytes,planes,pic.yuv) == expected[order[i]]
+                h_store(mut d,move pic)?
+            }
+            let first = t.samples[0]
+            assert (try h_access(mut d,data[first.offset..first.offset+first.size.to_u64()/2])) is .Err(_)
+            let middle = t.samples[t.decode_index(t.samples.len()/2)].pts
+            let width = t.width
+            let height = t.height
+            let p = Playback.open(move movie,Selection {})?
+            let start = present(mut p,data)?
+            assert start.frame.depth == depth && start.frame.chroma == chroma
+            if name == "hevc-422.mp4" {
+                // In the gamut test, red and blue exceed nominal white before primary conversion.
+                for (i,pixel) in [(133585u64,[255i64,50,0]),(219153u64,[42i64,52,255])] {
+                    for k in 0u64..3 { assert (start.frame.pixels[4*i+k].to_i64()-pixel[k]).abs() <= 1 }
+                }
+            }
+            p.seek(Selection { seconds: middle })?
+            let next = present(mut p,data)?
+            assert next.frame.width == width && next.frame.height == height
+            assert next.frame.depth == depth && next.frame.chroma == chroma
+            p.seek(Selection {})?
+            let reset = present(mut p,data)?
+            assert std.hash.crc32(reset.frame.pixels) == std.hash.crc32(start.frame.pixels)
+        }
+        let data = std.sys.Fs.read("tests/fixtures/motion-hevc.mp4")?
+        let movie = index(data)?
+        // An intra picture can be marked as a sync sample without resetting references.
+        movie.tracks[0].samples[1].key = true
+        let p = Playback.open(move movie,Selection {})?
+        let frames: Vec<u32> = []
+        for _ in 0u64..24 {
+            let chunk = present(mut p,data)?
+            assert chunk.frame.width == 176 && chunk.frame.height == 136
+            frames.push(std.hash.crc32(chunk.frame.pixels))
+        }
+        for time in [0.995f64,0.458,0.512,0.372,0.15,0.0] {
+            p.seek(Selection { seconds: time })?
+            let chunk = present(mut p,data)?
+            assert std.hash.crc32(chunk.frame.pixels) == frames[(time*24.0).to_u64()]
+        }
+
+        // A restart may suppress queued pictures even when the container missed the sync flag.
+        let interrupted = index(data)?
+        let restart = interrupted.tracks[0].samples[12].offset
+        assert data[restart+4]>>1 == 20
+        data[restart+6] |= 64
+        interrupted.tracks[0].samples[12].key = false
+        let stream = Playback.open(move interrupted,Selection {})?
+        for i in 0u64..24 {
+            let chunk = present(mut stream,data)?
+            if i == 10 || i == 11 { assert chunk.frame.width == 0 }
+            else { assert std.hash.crc32(chunk.frame.pixels) == frames[i] }
+        }
+    }
+}

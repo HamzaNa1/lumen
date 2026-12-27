@@ -1,0 +1,60 @@
+namespace player
+
+test "AC-3 and E-AC-3 preserve overlap, LFE placement and the Matroska codec delay" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["surround-ac3","surround-eac3"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name.mkv")?
+            let m = index(data)?
+            let t = m.tracks[1]
+            let d = Ac3.new()
+            let audio = Audio { rate: 48000, channels: 6 }
+            for i in 0u64..7 {
+                let s = t.samples[i]
+                let packet = data[s.offset..s.offset+s.size.to_u64()]
+                let chunk = d.decode(packet)?
+                assert chunk.rate == 48000 && chunk.channels == 6 && chunk.frames() == 1536
+                audio.samples.append_move(move chunk.samples)
+                if i == 0 { assert (try d.decode(packet[..packet.len()-1])) is .Err(.Truncated) }
+            }
+            // Signed PCM landmarks from the reference player, before codec delay trimming.
+            let expected = [3868i64,2139,-4851,3618,-616,-3788]
+            let frames = [513u64,1535,10240]
+            for i in 0u64..frames.len() {
+                for j in 0u64..6 {
+                    let actual = (audio.samples[frames[i]*6+j].to_f64()*32768.0).round().to_i64()
+                    assert (actual-expected[2*i+if j == 3 { 1u64 } else { 0u64 }]).abs() <= 2
+                }
+            }
+            let p = Playback.open(move m,Selection { audio: 1 })?
+            let chunk = present(mut p,data)?
+            assert chunk.frame.width == 64 && chunk.frame.height == 64
+            assert chunk.audio.channels == 6
+            assert chunk.audio.samples[3] == audio.samples[256*6+3]
+        }
+    }
+}
+
+test "AC-3 dither matches coupled and independent spectral bins after a fresh seek" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Stereo noise at 64 kb/s, decoded by the reference player from the beginning and from 160 ms.
+        for (file,opening,seek) in [
+            ("dither.ac3",[26i64,35,371,-336,-9411,-6708,-4226,7588,-2497,-1429],
+                [-40i64,3989,-3877,2253,1107,-12534,15234,8239,-4318,-11078]),
+            ("dither.eac3",[26i64,-185,1054,844,-6395,-5673,-6096,6269,-1921,-3613],
+                [-37i64,3313,-3073,3921,2120,-11982,10672,8301,-5746,-12166])
+        ] {
+            let bytes = std.sys.Fs.read("tests/fixtures/$file")?
+            let p = Playback.open(window_index(bytes,0.0)?,Selection {})?
+            let frames = [20u64,96,189,259,516,958,1391,1654,2144,2362]
+            for (time,expected) in [(0.0f64,opening),(0.16f64,seek),(0.0f64,opening)] {
+                p.seek(Selection { seconds: time })?
+                let audio = present(mut p,bytes)?.audio
+                assert audio.channels == 2 && audio.rate == 48000 && audio.frames() == 2400
+                for i in 0u64..frames.len() {
+                    let actual = (audio.samples[2*frames[i]+i%2].to_f64()*32768.0).round().to_i64()
+                    assert (actual-expected[i]).abs() <= 1
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,75 @@
+namespace player
+
+priv fn celt_collapse(mut d: Celt, mut bands: Vec<Bands>, f: CeltFrame) {
+    let blocks = 1u64<<f.lm.to_u64()
+    let seed = d.seed
+    for i in f.start..f.end {
+        let start = O_BANDS[i].to_u64()*blocks
+        let n = celt_width(i).to_u64()*blocks
+        let depth = (f.shape[i]+1)/n.to_i64()
+        let limit = 0.5*2.0f64.pow(-depth.to_f64()/8.0)
+        for ch in 0u64..f.channels {
+            let prev = d.previous[ch][i]
+            let older = d.older[ch][i]
+            if f.channels == 1 {
+                prev = std.num.max(prev,d.previous[1][i])
+                older = std.num.max(older,d.older[1][i])
+            }
+            let diff = std.num.max(0.0,d.energy[ch][i]-std.num.min(prev,older))
+            let gain = 2.0*2.0f64.pow(-diff)
+            if f.lm == 3 { gain *= 1.4142135623730951 }
+            gain = std.num.min(limit,gain)/n.to_f64().sqrt()
+            let changed = false
+            for b in 0u64..blocks {
+                if (bands[ch].mask[i]>>b.to_i64())&1 == 0 {
+                    changed = true
+                    let k = b
+                    while k < n {
+                        bands[ch].data[start+k] = if celt_next(mut d)&32768 != 0 { gain } else { -gain }
+                        k += blocks
+                    }
+                }
+            }
+            if changed { celt_unit(mut bands[ch].data[start..start+n],1.0) }
+        }
+    }
+    d.seed = seed
+}
+
+priv fn celt_decode(mut d: Celt, mut r: OpusRange, toc: u8, budget: i64, channels: u64) -> Audio fails { Error } {
+    let f = celt_header(mut d,mut r,toc,budget)
+    celt_allocate(mut r,mut f)
+    celt_fine(mut d,mut r,f)
+    let bands = celt_bands(mut d,mut r,f)?
+    let repair = f.anti && o_bits(mut r,1) != 0
+    celt_finish(mut d,mut r,f)
+    if r.bad || o_tell(r) > budget { fail .Audio }
+    if repair { celt_collapse(mut d,mut bands,f) }
+    for ch in 0u64..f.channels {
+        for b in f.start..f.end {
+            if f.silent { d.energy[ch][b] = -28.0 }
+            let log = std.num.min(32.0,d.energy[ch][b]+O_MEANS[b].to_f64()/16.0)
+            let gain = 2.0f64.pow(log)
+            let offset = O_BANDS[b].to_u64()<<f.lm.to_u64()
+            let n = celt_width(b).to_u64()<<f.lm.to_u64()
+            for k in offset..offset+n { bands[ch].data[k] *= gain }
+        }
+    }
+    if f.channels == 1 { d.energy[1] = d.energy[0] }
+    for ch in 0u64..2 {
+        for b in 0u64..21 {
+            if b < f.start || b >= f.end {
+                d.energy[ch][b] = 0.0
+                d.previous[ch][b] = -28.0
+                d.older[ch][b] = -28.0
+            } else if f.short {
+                d.previous[ch][b] = std.num.min(d.previous[ch][b],d.energy[ch][b])
+            } else {
+                d.older[ch][b] = d.previous[ch][b]
+                d.previous[ch][b] = d.energy[ch][b]
+            }
+        }
+    }
+    d.seed = r.span
+    celt_synthesis(mut d,f,mut bands,channels)
+}

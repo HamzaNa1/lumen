@@ -1,0 +1,43 @@
+namespace player
+
+priv fn jpeg_picture(data: [u8]) -> JpegImage fails { Error } {
+    if data.len() < 4 || data[0] != 255 || data[1] != 216 { fail .Video }
+    let p = JpegImage {}
+    jpeg_tables(mut p.codes,JPEG_DHT)?
+    let at = 2u64
+    let scans = 0u64
+    loop {
+        if at >= data.len() || data[at] != 255 { fail .Truncated }
+        while at < data.len() && data[at] == 255 { at += 1 }
+        if at == data.len() { fail .Truncated }
+        let marker = data[at]
+        at += 1
+        if marker == 0xd9 { break }
+        if at+2 > data.len() { fail .Truncated }
+        let n = std.bytes.load_u16_be(data,at).to_u64()
+        if n < 2 || n > data.len()-at { fail .Truncated }
+        let d = data[at+2..at+n]
+        at += n
+        match marker {
+            0xc0 | 0xc1 | 0xc2 => jpeg_dimensions(mut p,d,marker == 0xc2)?
+            0xc4 => jpeg_tables(mut p.codes,d)?
+            0xdb => jpeg_matrices(mut p,d)?
+            0xdd => {
+                if d.len() != 2 { fail .Video }
+                p.restart = std.bytes.load_u16_be(d,0).to_u64()
+            }
+            0xda => {
+                scans += 1
+                if scans > 128 { fail .Limit }
+                at = jpeg_scan(mut p,d,data,at)?
+            }
+            _ => { if marker < 0xe0 { fail .Unsupported } }
+        }
+    }
+    if scans == 0 { fail .Video }
+    for k in 0u64..p.count {
+        if p.components[k].precision[0] == 255 { fail .Truncated }
+    }
+    if p.progressive { jpeg_reconstruct(mut p) }
+    move p
+}

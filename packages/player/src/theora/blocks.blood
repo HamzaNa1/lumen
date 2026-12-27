@@ -1,0 +1,143 @@
+namespace player
+
+@derive(Copy)
+priv struct ThBlock {
+    coded: bool = false
+    mode: u8 = 0
+    qii: u8 = 0
+    next: u8 = 0
+    mv: MotionVector = MotionVector {}
+}
+
+priv struct ThFrame {
+    blocks: Vec<ThBlock>
+    qi: [u64;3] = [0;3]
+    coded: Vec<u32> = []
+    coeff: Vec<[i16;64]> = []
+}
+
+priv fn th_layout(mut d: Theora) {
+    // Blocks are numbered in raster order from the lower left. Each superblock transmits a Hilbert curve.
+    let curve: [u64;16] = [0,1,5,4,8,12,13,9,10,14,15,11,7,6,2,3]
+    let offset = 0u64
+    for i in 0u64..3 {
+        let sx = if i == 0 { 0u64 } else { d.h.sx }
+        let sy = if i == 0 { 0u64 } else { d.h.sy }
+        let stride = d.h.stride>>sx
+        let rows = d.h.rows>>sy
+        d.planes[i] = VideoPlane {
+            offset, stride, rows, width: (d.h.width+sx)>>sx, height: (d.h.height+sy)>>sy, sx, sy
+        }
+        let w = stride/8
+        let h = rows/8
+        for row in 0u64..(h+3)/4 {
+            for col in 0u64..(w+3)/4 {
+                for j in 0u64..16 {
+                    let x = col*4+curve[j]%4
+                    let y = row*4+curve[j]/4
+                    if x >= w || y >= h { continue }
+                    let n = offset/64+y*w+x
+                    d.order.push(n.to_u32())
+                    if i == 0 && (x|y)&1 == 0 { d.macro.push(n.to_u32()) }
+                }
+                d.ends.push(d.order.len().to_u32())
+            }
+        }
+        offset += stride*rows
+    }
+}
+
+priv fn th_unary(mut b: Bits, limit: u64) -> u64 fails { Error } {
+    let n = 0u64
+    while n < limit && flag(mut b)? { n += 1 }
+    n
+}
+
+priv struct ThRuns {
+    bit_value: bool = false
+    reset: bool = true
+    left: u64 = 0
+}
+
+priv fn th_run(mut b: Bits, mut runs: ThRuns, short: bool) -> bool fails { Error } {
+    if runs.left == 0 {
+        runs.bit_value = if runs.reset { flag(mut b)? } else { !runs.bit_value }
+        let code = th_unary(mut b,if short { 5 } else { 6 })?
+        let base: [u64;7] = if short { [1,3,5,7,11,15,0] } else { [1,2,4,6,10,18,34] }
+        let lens: [i64;7] = if short { [1,1,1,2,2,4,0] } else { [0,1,1,2,3,4,12] }
+        runs.left = base[code]+bits(mut b,lens[code])?.to_u64()
+        runs.reset = runs.left == 4129
+    }
+    runs.left -= 1
+    runs.bit_value
+}
+
+priv fn th_flags(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
+    let sb = Vec.filled(d.ends.len(),0u8)
+    let r = ThRuns {}
+    for status in mut sb { if th_run(mut b,mut r,false)? { status = 2 } }
+    if r.left != 0 { fail .Video }
+    r = ThRuns {}
+    for status in mut sb { if status == 0 && th_run(mut b,mut r,false)? { status = 1 } }
+    if r.left != 0 { fail .Video }
+    r = ThRuns {}
+    let start = 0u64
+    for i in 0u64..sb.len() {
+        let end = d.ends[i].to_u64()
+        for j in start..end {
+            if sb[i] == 1 || (sb[i] == 2 && th_run(mut b,mut r,true)?) {
+                f.coded.push(d.order[j])
+                f.blocks[d.order[j]].coded = true
+            }
+        }
+        start = end
+    }
+    if r.left != 0 { fail .Video }
+}
+
+priv fn th_modes(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
+    let scheme = bits(mut b,3)?.to_u64()
+    let modes: [[u8;8];7] = [
+        [0;8], [3,4,2,0,1,5,6,7], [3,4,0,2,1,5,6,7], [3,2,4,0,1,5,6,7],
+        [3,2,0,4,1,5,6,7], [0,3,4,2,1,5,6,7], [0,5,3,4,2,1,6,7]
+    ]
+    if scheme == 0 {
+        for i in 0u8..8 { modes[0][bits(mut b,3)?.to_u64()] = i }
+    }
+    let stride = d.h.stride/8
+    for index in d.macro {
+        let j = index.to_u64()
+        if f.blocks[j].coded || f.blocks[j+1].coded || f.blocks[j+stride].coded || f.blocks[j+stride+1].coded {
+            f.blocks[j].mode = if scheme == 7 { bits(mut b,3)?.to_u8() } else { modes[scheme][th_unary(mut b,7)?] }
+        }
+    }
+}
+
+priv fn th_frame(mut b: Bits, d: Theora, intra: bool) -> ThFrame fails { Error } {
+    let f = ThFrame { blocks: Vec.filled(d.order.len(),ThBlock {}) }
+    let count = 1u64
+    f.qi[0] = bits(mut b,6)?.to_u64()
+    while count < 3 && flag(mut b)? {
+        f.qi[count] = bits(mut b,6)?.to_u64()
+        count += 1
+    }
+    if intra {
+        if bits(mut b,3)? != 0 { fail .Video }
+        f.coded = d.order.clone()
+        for block in mut f.blocks { block.coded = true; block.mode = 1 }
+    } else {
+        th_flags(mut b,d,mut f)?
+        th_modes(mut b,d,mut f)?
+        th_vectors(mut b,d,mut f)?
+    }
+    for i in 0u64..count-1 {
+        let r = ThRuns {}
+        for j in f.coded {
+            if f.blocks[j].qii.to_u64() == i && th_run(mut b,mut r,false)? { f.blocks[j].qii += 1 }
+        }
+        if r.left != 0 { fail .Video }
+    }
+    f.coeff = Vec.filled(f.blocks.len(),[0i16;64])
+    th_coefficients(mut b,d,mut f)?
+    move f
+}

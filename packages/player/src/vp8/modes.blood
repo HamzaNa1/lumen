@@ -1,0 +1,155 @@
+namespace player
+
+@derive(Copy, Eq)
+priv struct VpMotion {
+    x: i64 = 0
+    y: i64 = 0
+}
+
+@derive(Copy)
+priv struct VpMode {
+    reference: u64 = 0
+    mode: u64 = 0
+    chroma: u64 = 0
+    blocks: [u64;16] = [0;16]
+    mv: [VpMotion;16] = [VpMotion {};16]
+}
+
+@derive(Copy)
+priv struct VpPos {
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+}
+
+priv fn vp_block_mode(mut r: BoolReader, p: [u8]) -> u64 fails { Error } {
+    if !boolean(mut r,p[0])? { return 0 }
+    if !boolean(mut r,p[1])? { return 1 }
+    if !boolean(mut r,p[2])? { return 2 }
+    if !boolean(mut r,p[3])? {
+        if !boolean(mut r,p[4])? { return 3 }
+        return if boolean(mut r,p[5])? { 6u64 } else { 5u64 }
+    }
+    if !boolean(mut r,p[6])? { return 4 }
+    if !boolean(mut r,p[7])? { return 7 }
+    if boolean(mut r,p[8])? { 9u64 } else { 8u64 }
+}
+
+priv fn vp_y_mode(mut r: BoolReader, p: [u8], key: bool) -> u64 fails { Error } {
+    if !boolean(mut r,p[0])? { return if key { 4u64 } else { 0u64 } }
+    let base = if key { 0u64 } else { 1u64 }
+    if !boolean(mut r,p[1])? { base+if boolean(mut r,p[2])? { 1u64 } else { 0u64 } }
+    else { base+if boolean(mut r,p[3])? { 3u64 } else { 2u64 } }
+}
+
+priv fn vp_intra_modes(mut r: BoolReader, key: bool, p: VpProbs, top: VpMode, left: VpMode) -> VpMode fails { Error } {
+    let y = if key { vp_y_mode(mut r,[145u8,156,163,128],true)? } else { vp_y_mode(mut r,p.y,false)? }
+    let m = VpMode { mode: y }
+    if y == 4 {
+        for i in 0u64..16 {
+            if key {
+                let a = if i < 4 { top.blocks[12+i] } else { m.blocks[i-4] }
+                let l = if i%4 == 0 { left.blocks[i+3] } else { m.blocks[i-1] }
+                m.blocks[i] = vp_block_mode(mut r,VP8_KEY_MODE[(a*10+l)*9..])?
+            } else { m.blocks[i] = vp_block_mode(mut r,[120u8,90,79,133,87,85,80,111,151])? }
+        }
+    } else {
+        let map: [u64;4] = [0,2,3,1]
+        m.blocks = [map[y];16]
+    }
+    let uv: [u8;3] = if key { [142,114,183] } else { p.uv }
+    while m.chroma < 3 && boolean(mut r,uv[m.chroma])? { m.chroma += 1 }
+    m
+}
+
+priv fn vp_component(mut r: BoolReader, p: [u8]) -> i64 fails { Error } {
+    let v = 0i64
+    if boolean(mut r,p[0])? {
+        for i in 0u64..3 { if boolean(mut r,p[9+i])? { v |= 1i64<<i.to_i64() } }
+        for i in 0u64..6 { if boolean(mut r,p[18-i])? { v |= 1i64<<(9-i.to_i64()) } }
+        if v < 16 || boolean(mut r,p[12])? { v |= 8 }
+    } else {
+        let a = if boolean(mut r,p[2])? { 1u64 } else { 0u64 }
+        let b = if boolean(mut r,p[3+3*a])? { 1u64 } else { 0u64 }
+        let c = if boolean(mut r,p[4+3*a+b])? { 1u64 } else { 0u64 }
+        v = (4*a+2*b+c).to_i64()
+    }
+    if v != 0 && boolean(mut r,p[1])? { -2*v } else { 2*v }
+}
+
+priv fn vp_vector(mut r: BoolReader, p: VpProbs, base: VpMotion) -> VpMotion fails { Error } {
+    let y = vp_component(mut r,p.mvs)?
+    let x = vp_component(mut r,p.mvs[19..])?
+    VpMotion { x: base.x+x, y: base.y+y }
+}
+
+priv fn vp_bound(m: VpMotion, a: VpPos) -> VpMotion {
+    VpMotion {
+        x: std.num.clamp(m.x,-128*(a.x.to_i64()+1),128*(a.w-a.x).to_i64()),
+        y: std.num.clamp(m.y,-128*(a.y.to_i64()+1),128*(a.h-a.y).to_i64())
+    }
+}
+
+priv fn vp_split(mut r: BoolReader, p: VpProbs, base: VpMotion, top: VpMode, left: VpMode, mut cur: VpMode) fails { Error } {
+    let prob: [[u8;3];5] = [[147,136,18],[106,145,1],[179,121,1],[223,1,34],[208,1,1]]
+    let zero = VpMotion {}
+    let partition = if !boolean(mut r,110)? { 3u64 } else if !boolean(mut r,111)? { 2u64 }
+        else if !boolean(mut r,150)? { 0u64 } else { 1u64 }
+    let w = if partition == 0 { 4u64 } else if partition == 3 { 1u64 } else { 2u64 }
+    let h = if partition == 1 { 4u64 } else if partition == 3 { 1u64 } else { 2u64 }
+    for y in 0u64..4/h {
+        for x in 0u64..4/w {
+            let n = 4*y*h+x*w
+            let a = if y == 0 { top.mv[12+n] } else { cur.mv[n-4] }
+            let l = if x == 0 { left.mv[n+3] } else { cur.mv[n-1] }
+            let context = if l == a { if l == zero { 4u64 } else { 3u64 } }
+                else if l == zero { 1u64 } else if a == zero { 2u64 } else { 0u64 }
+            let codes = prob[context]
+            let v = if !boolean(mut r,codes[0])? { l } else if !boolean(mut r,codes[1])? { a }
+                else if !boolean(mut r,codes[2])? { VpMotion {} } else { vp_vector(mut r,p,base)? }
+            for j in 0u64..h { for i in 0u64..w { cur.mv[n+4*j+i] = v } }
+        }
+    }
+}
+
+priv fn vp_modes(mut r: BoolReader, h: VpHeader, p: VpProbs, a: VpPos, top: VpMode, left: VpMode, corner: VpMode) -> VpMode fails { Error } {
+    if h.key || !boolean(mut r,h.intra_prob)? { return vp_intra_modes(mut r,h.key,p,top,left)? }
+    let reference = if !boolean(mut r,h.last_prob)? { 1u64 } else if !boolean(mut r,h.gold_prob)? { 2u64 } else { 3u64 }
+    let m = VpMode { reference }
+    let counts = [0u64;4]
+    let candidates = [VpMotion {};4]
+    let used = 0u64
+    let split = 0u64
+    let empty = VpMotion {}
+    for i in 0u64..3 {
+        let neighbor = if i == 0 { top } else if i == 1 { left } else { corner }
+        if neighbor.reference == 0 { continue }
+        let weight = if i == 2 { 1u64 } else { 2u64 }
+        if neighbor.mode == 4 { split += weight }
+        let v = neighbor.mv[15]
+        if v == empty { counts[0] += weight; continue }
+        if h.bias[reference] != h.bias[neighbor.reference] { v.x = -v.x; v.y = -v.y }
+        if v != candidates[used] { used += 1; candidates[used] = v }
+        counts[used] += weight
+    }
+    if used == 3 && candidates[3] == candidates[1] { counts[1] += 1 }
+    counts[3] = split
+    if counts[2] > counts[1] {
+        let n = counts[1]
+        counts[1] = counts[2]
+        counts[2] = n
+        let v = candidates[1]
+        candidates[1] = candidates[2]
+        candidates[2] = v
+    }
+    let prob: [[u8;4];6] = [[7,1,1,143],[14,18,14,107],[135,64,57,68],[60,56,128,65],[159,134,128,34],[234,188,128,28]]
+    while m.mode < 4 && boolean(mut r,prob[counts[m.mode]][m.mode])? { m.mode += 1 }
+    if m.mode <= 2 { m.mv = [vp_bound(candidates[m.mode],a);16] }
+    else {
+        let best = if counts[1] >= counts[0] { vp_bound(candidates[1],a) } else { empty }
+        if m.mode == 3 { m.mv = [vp_vector(mut r,p,best)?;16] }
+        else { vp_split(mut r,p,best,top,left,mut m)? }
+    }
+    m
+}

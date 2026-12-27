@@ -141,7 +141,7 @@ pub fn segment_name(slot: i64) -> str {
     if suffix.len() < 6 { "seg-${prefix[suffix.len()..]}$suffix.bin" } else { "seg-$suffix.bin" }
 }
 
-// MPV may request headers, a tail index and the cluster at a saved position in quick succession.
+// A decoder may request headers, a tail index and the cluster at a saved position in quick succession.
 pub fn startup_ranges(map: Chunks, duration: f64, position: f64, whole: bool) -> Vec<Span> {
     let tail = if map.size > 131072 { map.size-131072 } else { 0 }
     let wanted: Vec<Span> = [Span {start:0,end:65536},Span {start:tail,end:map.size}]

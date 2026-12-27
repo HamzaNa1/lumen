@@ -1,0 +1,112 @@
+namespace player
+
+@derive(Copy)
+priv struct JpegCode {
+    first: [u32;16] = [0;16]
+    end: [u32;16] = [0;16]
+    index: [u16;16] = [0;16]
+    small: [u16;256] = [0;256]
+    values: [u8;256] = [0;256]
+}
+
+priv fn jpeg_tables(mut codes: [JpegCode], d: [u8]) fails { Error } {
+    let pos = 0u64
+    while pos < d.len() {
+        let id = d[pos]
+        pos += 1
+        if id&0xec != 0 || pos+16 > d.len() { fail .Video }
+        let table = JpegCode {}
+        let previous = 0u32
+        let count = 0u64
+        for i in 0u64..16 {
+            let n = d[pos+i].to_u32()
+            let end = previous+n
+            if end >= (2u32<<i.to_u32()) || count+n.to_u64() > 256 { fail .Video }
+            table.first[i] = previous
+            table.end[i] = end
+            table.index[i] = count.to_u16()
+            count += n.to_u64()
+            previous = end<<1
+        }
+        pos += 16
+        if count == 0 || d.len()-pos < count { fail .Truncated }
+        for i in 0u64..count { table.values[i] = d[pos+i] }
+        for i in 0u64..8 {
+            let shift = 7-i
+            for value in table.first[i]..table.end[i] {
+                let sym = table.values[table.index[i].to_u64()+(value-table.first[i]).to_u64()]
+                let pair = ((i+1).to_u16()<<8)|sym.to_u16()
+                let base = value.to_u64()<<shift
+                for j in base..base+(1u64<<shift) { table.small[j] = pair }
+            }
+        }
+        codes[((id>>2)|(id&3)).to_u64()] = table
+        pos += count
+    }
+}
+
+priv struct JpegBits {
+    data: [u8]
+    at: u64
+    word: u64 = 0
+    left: u64 = 0
+}
+
+@inline
+priv fn jpeg_fill(mut b: JpegBits) {
+    while b.left < 24 && b.at < b.data.len() {
+        let v = b.data[b.at]
+        if v == 255 {
+            if b.at+1 >= b.data.len() || b.data[b.at+1] != 0 { break }
+            b.at += 1
+        }
+        b.word = (b.word<<8)|v.to_u64()
+        b.left += 8
+        b.at += 1
+    }
+}
+
+@inline
+priv fn jpeg_read(mut b: JpegBits, n: u64) -> i64 fails { Error } {
+    if b.left < n { jpeg_fill(mut b) }
+    if b.left < n { fail .Truncated }
+    b.left -= n
+    ((b.word>>b.left)&((1u64<<n)-1)).to_i64()
+}
+
+@inline
+priv fn jpeg_value(mut b: JpegBits, n: u64) -> i64 fails { Error } {
+    if n == 0 { return 0 }
+    let v = jpeg_read(mut b,n)?
+    if v < (1i64<<(n-1).to_i64()) { v+1-(1i64<<n.to_i64()) } else { v }
+}
+
+@inline
+priv fn jpeg_huff(mut b: JpegBits, t: JpegCode) -> u8 fails { Error } {
+    if b.left < 16 { jpeg_fill(mut b) }
+    if b.left >= 8 {
+        let v = t.small[(b.word>>(b.left-8))&255]
+        if v != 0 {
+            b.left -= (v>>8).to_u64()
+            return (v&255).to_u8()
+        }
+    }
+    let m = std.num.min(b.left,16u64)
+    for i in 0u64..m {
+        let symbol = ((b.word>>(b.left-i-1))&((2u64<<i)-1)).to_u32()
+        if symbol < t.end[i] {
+            if symbol < t.first[i] { fail .Video }
+            b.left -= i+1
+            return t.values[t.index[i].to_u64()+(symbol-t.first[i]).to_u64()]
+        }
+    }
+    fail .Video
+}
+
+priv fn jpeg_restart(mut b: JpegBits, next: u8) fails { Error } {
+    if b.left >= 8 || b.at >= b.data.len() || b.data[b.at] != 255 { fail .Video }
+    while b.at < b.data.len() && b.data[b.at] == 255 { b.at += 1 }
+    if b.at >= b.data.len() || b.data[b.at] != 0xd0+next { fail .Video }
+    b.at += 1
+    b.left = 0
+}

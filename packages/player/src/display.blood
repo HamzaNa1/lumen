@@ -1,0 +1,161 @@
+namespace player
+
+@derive(Copy)
+priv struct DisplayLayout {
+    aspect: f64 = 0.0
+    left: u64 = 0
+    right: u64 = 0
+    top: u64 = 0
+    bottom: u64 = 0
+    transpose: bool = false
+    flip_x: bool = false
+    flip_y: bool = false
+}
+
+priv fn pixel_ratio(w: f64, h: f64) -> f64 {
+    if w <= 0.0 || h <= 0.0 { return 0.0 }
+    let ratio = w/h
+    if ratio < 1.0/256.0 || ratio > 256.0 { 0.0 } else { ratio }
+}
+
+priv fn track_matrix(mut t: Track, header: [u8]) {
+    let at = if header[0] == 1 { 52u64 } else { 40u64 }
+    if at+44 > header.len() { return }
+    let a = signed32(std.bytes.load_u32_be(header,at))
+    let b = signed32(std.bytes.load_u32_be(header,at+4))
+    let c = signed32(std.bytes.load_u32_be(header,at+12))
+    let d = signed32(std.bytes.load_u32_be(header,at+16))
+    // QuickTime uses row vectors. Translation drops out when the fitted image is centered.
+    if b == 0 && c == 0 && a != 0 && d != 0 {
+        t.layout.flip_x = a < 0
+        t.layout.flip_y = d < 0
+    } else if a == 0 && d == 0 && b != 0 && c != 0 {
+        t.layout.transpose = true
+        t.layout.flip_x = c < 0
+        t.layout.flip_y = b < 0
+    }
+    let w = std.bytes.load_u32_be(header,at+36).to_f64()
+    let h = std.bytes.load_u32_be(header,at+40).to_f64()
+    if t.layout.aspect == 0.0 && w*t.height.to_f64() != h*t.width.to_f64() {
+        t.layout.aspect = pixel_ratio(w*t.height.to_f64(),h*t.width.to_f64())
+    }
+}
+
+priv fn clean_aperture(mut t: Track, data: [u8]) {
+    if data.len() < 32 { return }
+    let size = [0.0f64;4]
+    for i in 0u64..4 {
+        let denom = std.bytes.load_u32_be(data,i*8+4)
+        if denom == 0 { return }
+        let n = std.bytes.load_u32_be(data,i*8)
+        size[i] = (if i >= 2 { signed32(n) } else { n.to_i64() }).to_f64()/denom.to_f64()
+    }
+    let x = ((t.width.to_f64()-size[0])/2.0+size[2]).round()
+    let y = ((t.height.to_f64()-size[1])/2.0+size[3]).round()
+    if x < 0.0 || y < 0.0 || size[0].round() < 1.0 || size[1].round() < 1.0 ||
+        x+size[0].round() > t.width.to_f64() || y+size[1].round() > t.height.to_f64() { return }
+    t.layout.left = x.to_u64()
+    t.layout.right = t.width-t.layout.left-size[0].round().to_u64()
+    t.layout.top = y.to_u64()
+    t.layout.bottom = t.height-t.layout.top-size[1].round().to_u64()
+}
+
+priv fn visual_extensions(mut t: Track, data: [u8]) {
+    let at = 0u64
+    while at+8 <= data.len() {
+        let box = atom(data[at..],data.len()-at) ?? { break }
+        let body = data[at+box.head..at+box.size]
+        if box.kind == tag("pasp") && body.len() >= 8 {
+            t.layout.aspect = pixel_ratio(std.bytes.load_u32_be(body,0).to_f64(),std.bytes.load_u32_be(body,4).to_f64())
+        } else if box.kind == tag("clap") { clean_aperture(mut t,body) }
+        else if box.kind == tag("colr") { t.signal = color_tags(body) }
+        at += box.size
+    }
+}
+
+priv fn matroska_display(mut t: Track, video: [u8]) fails { Error } {
+    let layout = DisplayLayout {
+        left: uint_field(video,0x54cc)?, right: uint_field(video,0x54dd)?,
+        top: uint_field(video,0x54bb)?, bottom: uint_field(video,0x54aa)?
+    }
+    if layout.left >= t.width || layout.right >= t.width-layout.left ||
+        layout.top >= t.height || layout.bottom >= t.height-layout.top { fail .Malformed }
+    let w = t.width-layout.left-layout.right
+    let h = t.height-layout.top-layout.bottom
+    let dw = uint_field(video,0x54b0)?
+    let dh = uint_field(video,0x54ba)?
+    if dw > 0 || dh > 0 {
+        if uint_field(video,0x54b2)? == 0 {
+            if dw == 0 { dw = w }
+            if dh == 0 { dh = h }
+        }
+        layout.aspect = pixel_ratio(dw.to_f64()*h.to_f64(),dh.to_f64()*w.to_f64())
+    }
+    let projection = field_bytes(video,0x7670)?
+    if !projection.is_empty() && uint_field(projection,0x7671)? == 0 {
+        let yaw = ebml_float(field_bytes(projection,0x7673)?)?
+        let roll = ebml_float(field_bytes(projection,0x7675)?)?
+        let mirror = yaw.abs() == 180.0
+        if roll.abs() == 90.0 {
+            layout.transpose = true
+            layout.flip_x = roll < 0.0
+            layout.flip_y = (roll > 0.0) != mirror
+        } else {
+            layout.flip_y = roll.abs() == 180.0
+            layout.flip_x = layout.flip_y != mirror
+        }
+    }
+    t.signal = matroska_colors(video)?
+    t.layout = layout
+}
+
+priv fn remap_pixels(layout: DisplayLayout) -> bool {
+    layout.left != 0 || layout.right != 0 || layout.top != 0 || layout.bottom != 0 ||
+        layout.flip_x || layout.flip_y || layout.transpose
+}
+
+priv fn display_frame(mut frame: Frame, layout: DisplayLayout) fails { Error } {
+    if frame.width == 0 || frame.height == 0 { return }
+    if layout.aspect > 0.0 { frame.pixel_aspect = layout.aspect }
+    if layout.left >= frame.width || layout.right >= frame.width-layout.left ||
+        layout.top >= frame.height || layout.bottom >= frame.height-layout.top { fail .Video }
+    let w = frame.width-layout.left-layout.right
+    let h = frame.height-layout.top-layout.bottom
+    if !remap_pixels(layout) { return }
+    if frame.pixels.len() != frame.width*frame.height*4 { fail .Video }
+    let dw = if layout.transpose { h } else { w }
+    let dh = if layout.transpose { w } else { h }
+    frame.pixels = mapped_pixels(frame.pixels,frame.width,w,h,layout)
+    if !frame.hdr_codes.is_empty() { frame.hdr_codes = mapped_pixels(frame.hdr_codes,frame.width,w,h,layout) }
+    if layout.transpose { frame.pixel_aspect = 1.0/frame.pixel_aspect }
+    frame.width = dw
+    frame.height = dh
+}
+
+priv fn mapped_pixels(source: [u8], stride: u64, w: u64, h: u64, layout: DisplayLayout) -> Vec<u8> {
+    let dw = if layout.transpose { h } else { w }
+    let dh = if layout.transpose { w } else { h }
+    let pixels = Vec.filled(w*h*4,0u8)
+    if !layout.transpose && !layout.flip_x {
+        for row in 0u64..h {
+            let from = (row+layout.top)*stride+layout.left
+            let y = if layout.flip_y { h-1-row } else { row }
+            pixels.copy_from_slice(y*w*4,source,from*4,w*4)
+        }
+    } else {
+        for block in 0u64..(w+31)/32 {
+            let end = std.num.min(w,(block+1)*32)
+            for row in 0u64..h {
+                let from = (row+layout.top)*stride+layout.left
+                for col in block*32..end {
+                    let x = if layout.transpose { row } else { col }
+                    let y = if layout.transpose { col } else { row }
+                    if layout.flip_x { x = dw-1-x }
+                    if layout.flip_y { y = dh-1-y }
+                    std.bytes.store_u32_le(mut pixels.items,(y*dw+x)*4,std.bytes.load_u32_le(source,(from+col)*4))
+                }
+            }
+        }
+    }
+    pixels
+}

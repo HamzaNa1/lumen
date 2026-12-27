@@ -1,0 +1,84 @@
+namespace player
+
+priv struct HMotionBlock {
+    x: u16
+    y: u16
+    w: u8
+    h: u8
+    motion: u32
+}
+
+priv struct HSpatial {
+    plane: u64
+    x: i64
+    y: i64
+    log: u64
+    mode: i64
+    coded: bool
+    available: [u64;3] = [0;3]
+}
+
+priv fn h_queue_spatial(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64, log: u64,
+    mode: i64, coded: bool) {
+    let area = HSpatial { plane,x,y,log,mode,coded }
+    let corner = 2u64<<log
+    // Save availability before later transform blocks mark their samples ready.
+    for i in 0u64..corner*2+1 {
+        let d = i.to_i64()-corner.to_i64()
+        if h_available(f,s,p,plane,x-1+std.num.max(0i64,d),y-1+std.num.max(0i64,-d)) {
+            area.available[i>>6] |= 1u64<<(i&63)
+        }
+    }
+    f.spatial.push(move area)
+}
+
+priv fn h_add_residual(mut pixels: [i16], delta: [i16], start: u64, depth: i64) {
+    let zero = std.simd.i16x8.splat(0)
+    let peak = std.simd.i16x8.splat(((1i64<<depth)-1).to_i16())
+    let i = 0u64
+    while i+8 <= pixels.len() {
+        let sum = std.simd.i16x8.load_slice(pixels,i)+std.simd.i16x8.load_slice(delta,start+i)
+        std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,sum)),mut pixels,i)
+        i += 8
+    }
+    while i < pixels.len() {
+        pixels[i] = clip_pixel(pixels[i].to_i64()+delta[start+i].to_i64(),depth)
+        i += 1
+    }
+}
+
+priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { std.tasks.Tasks } {
+    let s = decoder.config.s
+    let size = (s.width*s.height).to_u64()
+    let delta = std.mem.replace(mut f.pic.yuv,Vec.filled(h_base(s,h_planes(s)),0i16))
+    let work = std.mem.replace(mut f.partitions,[])
+    let motion = f.vectors.view_of()
+    for plane in 0u64..h_planes(s) {
+        let factor = (h_sx(s,plane)*h_sy(s,plane)).to_u64()
+        let base = h_base(s,plane)
+        let end = base+size/factor
+        let span = (s.width.to_u64()<<s.ctb.to_u64())/factor
+        std.tasks.par_for_chunks_mut<i16>(mut f.pic.yuv[base..end],span,|row, mut pixels| {
+            let prediction = h_workspace()
+            let origin = base+row*span
+            for job in work[row] {
+                let part = HPart { x: job.x.to_i64(), y: job.y.to_i64(), w: job.w.to_i64(), h: job.h.to_i64() }
+                h_compensate(mut pixels,mut prediction,decoder,sh,part,motion[job.motion],plane,plane+1,origin)
+            }
+            h_add_residual(mut pixels,delta,origin,h_depth(s,plane))
+        })
+    }
+    // Intra predictions can now read completed inter blocks and earlier intra blocks in coding order.
+    let spatial = std.mem.replace(mut f.spatial,[])
+    for job in spatial {
+        h_predict(mut f,s,decoder.config.p,job.plane,job.x,job.y,job.log,job.mode,job.available)
+        if !job.coded { continue }
+        let n = 1u64<<job.log
+        let pitch = (s.width/h_sx(s,job.plane)).to_u64()
+        let base = h_base(s,job.plane)+job.y.to_u64()*pitch+job.x.to_u64()
+        for row in 0u64..n {
+            let at = base+row*pitch
+            h_add_residual(mut f.pic.yuv[at..at+n],delta,at,h_depth(s,job.plane))
+        }
+    }
+}

@@ -49,6 +49,7 @@ priv fn image_assets(page:str) -> Vec<str> fails { wire.Error } {
         for i in 1..segments.len() {
             let item = segments[i].split_once("\"") ?? { fail wire.internal("Unterminated asset URL.") }
             let url = item.before
+            if attr == "href" && url.is_empty() && segments[i-1].ends_with("<a") { continue }
             if attr == "href" && url.starts_with("#") {
                 if url.len() == 1 || !page.contains(" id=\"${url[1..]}\"") { fail wire.internal("Missing target for $url") }
                 continue
@@ -63,8 +64,10 @@ priv fn image_assets(page:str) -> Vec<str> fails { wire.Error } {
 
 test "image checks fetch bundled assets and reject external URLs" {
     let head = r#"<link href="/web/assets/client.wasm"><script src="/web/assets/boot.mjs"></script>"#
-    let urls = image_assets(head)?
+    let reload = r#"<a href="">Reload</a>"#
+    let urls = image_assets("$head$reload")?
     assert urls == ["/web/assets/boot.mjs","/web/assets/client.wasm"]
     assert (try image_assets("<link href=\"https://example.test/other.css\">")) is .Err(_)
     assert (try image_assets("<script src=\"#lumen\"></script>")) is .Err(_)
+    assert (try image_assets("$head<link href=\"\">")) is .Err(_)
 }

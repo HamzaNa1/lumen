@@ -1,0 +1,167 @@
+namespace player
+
+@derive(Copy)
+priv struct JpegScan {
+    order: [u64;3] = [0;3]
+    count: u64
+    start: u64
+    last: u64
+    high: u8
+    low: u8
+    prediction: [i64;3] = [0;3]
+    eob: u64 = 0
+}
+
+priv fn jpeg_scan_header(mut p: JpegImage, d: [u8]) -> JpegScan fails { Error } {
+    if d.len() < 6 { fail .Truncated }
+    let n = d[0].to_u64()
+    let tail = 1+n*2
+    if n < 1 || n > p.count || tail+3 != d.len() { fail .Video }
+    let s = JpegScan {
+        count: n, start: d[tail].to_u64(), last: d[tail+1].to_u64(), high: d[tail+2]>>4, low: d[tail+2]&15
+    }
+    if !p.progressive {
+        if s.start != 0 || s.last != 63 || s.low != 0 || s.high != 0 { fail .Video }
+    } else {
+        if s.start > s.last || s.last > 63 || (s.start == 0 && s.last != 0) || (s.start != 0 && n != 1) { fail .Video }
+        if s.low > 13 || (s.high != 0 && s.high != s.low+1) { fail .Video }
+    }
+    for i in 0u64..n {
+        let k = 0u64
+        while k < p.count && p.components[k].id != d[1+i*2] { k += 1 }
+        if k == p.count || d[2+i*2]&0xcc != 0 { fail .Video }
+        if p.quant[p.components[k].q][0] == 0 { fail .Video }
+        for j in s.start..s.last+1 {
+            let prev = p.components[k].precision[j]
+            if (s.high == 0 && prev != 255) || (s.high != 0 && prev != s.high) { fail .Video }
+            p.components[k].precision[j] = s.low
+        }
+        p.components[k].dc = (d[2+i*2]>>4).to_u64()
+        p.components[k].ac = (d[2+i*2]&3).to_u64()+4
+        s.order[i] = k
+    }
+    s
+}
+
+@inline
+priv fn jpeg_dc(mut b: JpegBits, code: JpegCode, prev: i64) -> i64 fails { Error } {
+    let n = jpeg_huff(mut b,code)?.to_u64()
+    if n > 11 { fail .Video }
+    let value = prev+jpeg_value(mut b,n)?
+    if value < -32768 || value > 32767 { fail .Video }
+    value
+}
+
+priv fn jpeg_sequential(mut p: JpegImage, mut b: JpegBits, mut s: JpegScan, k: u64, x: u64, y: u64) fails { Error } {
+    let c = p.components[k]
+    let block = [0i64;64]
+    s.prediction[k] = jpeg_dc(mut b,p.codes[c.dc],s.prediction[k])?
+    block[0] = s.prediction[k]*p.quant[c.q][0]
+    let pos = 1u64
+    while pos < 64 {
+        let symbol = jpeg_huff(mut b,p.codes[c.ac])?
+        if symbol == 0 { break }
+        if symbol == 240 {
+            pos += 16
+            if pos > 64 { fail .Video }
+            continue
+        }
+        let n = (symbol&15).to_u64()
+        pos += (symbol>>4).to_u64()
+        if n == 0 || n > 10 || pos >= 64 { fail .Video }
+        let index = SCAN8[pos].to_u64()
+        block[index] = jpeg_value(mut b,n)?*p.quant[c.q][index]
+        pos += 1
+    }
+    jpeg_put(mut p.pixels,p.planes[k],x,y,mut block,pos > 1)
+}
+
+priv fn jpeg_refine(mut b: JpegBits, old: i16, delta: i64) -> i16 fails { Error } {
+    if jpeg_read(mut b,1)? == 0 { return old }
+    let value = old.to_i64()+(if old < 0 { -delta } else { delta })
+    if value < -32768 || value > 32767 { fail .Video }
+    value.to_i16()
+}
+
+priv fn jpeg_progressive(mut p: JpegImage, mut b: JpegBits, mut s: JpegScan, k: u64, x: u64, y: u64) fails { Error } {
+    let pos = p.planes[k].offset+y*p.planes[k].stride*8+x*64
+    let delta = 1i64<<s.low.to_i64()
+    if s.start == 0 {
+        if s.high != 0 {
+            if jpeg_read(mut b,1)? != 0 { p.coefficients[pos] |= delta.to_i16() }
+        } else {
+            s.prediction[k] = jpeg_dc(mut b,p.codes[p.components[k].dc],s.prediction[k])?
+            let v = s.prediction[k]*delta
+            if v < -32768 || v > 32767 { fail .Video }
+            p.coefficients[pos] = v.to_i16()
+        }
+        return
+    }
+    let j = s.start
+    while j <= s.last && s.eob == 0 {
+        let symbol = jpeg_huff(mut b,p.codes[p.components[k].ac])?
+        let run = (symbol>>4).to_u64()
+        let n = (symbol&15).to_u64()
+        if n == 0 && run != 15 {
+            s.eob = (1u64<<run)+jpeg_read(mut b,run)?.to_u64()
+            break
+        }
+        if n > 10 || (s.high != 0 && n > 1) { fail .Video }
+        let v = jpeg_value(mut b,n)?*delta
+        if v < -32768 || v > 32767 { fail .Video }
+        loop {
+            if j > s.last { fail .Video }
+            let at = pos+SCAN8[j].to_u64()
+            j += 1
+            if p.coefficients[at] != 0 {
+                p.coefficients[at] = jpeg_refine(mut b,p.coefficients[at],delta)?
+            } else if run != 0 {
+                run -= 1
+            } else {
+                p.coefficients[at] = v.to_i16()
+                break
+            }
+        }
+    }
+    if s.eob > 0 {
+        if s.high != 0 {
+            for i in j..s.last+1 {
+                let at = pos+SCAN8[i].to_u64()
+                if p.coefficients[at] != 0 { p.coefficients[at] = jpeg_refine(mut b,p.coefficients[at],delta)? }
+            }
+        }
+        s.eob -= 1
+    }
+}
+
+priv fn jpeg_scan(mut p: JpegImage, header: [u8], data: [u8], start: u64) -> u64 fails { Error } {
+    let s = jpeg_scan_header(mut p,header)?
+    let first = p.planes[s.order[0]]
+    let w = if s.count == 1 { (first.width+7)/8 } else { p.columns }
+    let h = if s.count == 1 { (first.height+7)/8 } else { p.rows }
+    let b = JpegBits { data, at: start }
+    let next = 0u8
+    for m in 0u64..w*h {
+        if p.restart != 0 && m != 0 && m%p.restart == 0 {
+            if s.eob != 0 { fail .Video }
+            jpeg_restart(mut b,next)?
+            next = (next+1)&7
+            s.prediction = [0;3]
+        }
+        for i in 0u64..s.count {
+            let k = s.order[i]
+            let cols = if s.count == 1 { 1u64 } else { p.components[k].h }
+            let rows = if s.count == 1 { 1u64 } else { p.components[k].v }
+            for j in 0u64..rows {
+                for col in 0u64..cols {
+                    let x = m%w*cols+col
+                    let y = m/w*rows+j
+                    if p.progressive { jpeg_progressive(mut p,mut b,mut s,k,x,y)? }
+                    else { jpeg_sequential(mut p,mut b,mut s,k,x,y)? }
+                }
+            }
+        }
+    }
+    if s.eob != 0 || b.left >= 8 { fail .Video }
+    b.at
+}

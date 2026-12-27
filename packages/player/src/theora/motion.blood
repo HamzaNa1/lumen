@@ -1,0 +1,84 @@
+namespace player
+
+priv fn th_component(mut b: Bits, fixed: bool) -> i16 fails { Error } {
+    let v = 0i64
+    if fixed {
+        v = bits(mut b,5)?
+    } else {
+        let code = bits(mut b,3)?
+        if code < 3 { return if code == 2 { -1 } else { code.to_i16() } }
+        if code < 5 { v = code-1 }
+        else { v = (1i64<<(code-3))+bits(mut b,code-3)? }
+    }
+    if flag(mut b)? { (-v).to_i16() } else { v.to_i16() }
+}
+
+priv fn th_vector(mut b: Bits, fixed: bool) -> MotionVector fails { Error } {
+    MotionVector { x: th_component(mut b,fixed)?, y: th_component(mut b,fixed)? }
+}
+
+priv fn th_average(sum: i64, n: i64) -> i16 {
+    ((sum+(if sum < 0 { -n/2 } else { n/2 }))/n).to_i16()
+}
+
+priv fn th_chroma_mv(mvs: [MotionVector;4], x: u64, y: u64, sx: u64, sy: u64) -> MotionVector {
+    let a = 0i64
+    let b = 0i64
+    for j in 0u64..1+sy {
+        for i in 0u64..1+sx {
+            let v = mvs[(y+j)*2+x+i]
+            a += v.x.to_i64()
+            b += v.y.to_i64()
+        }
+    }
+    let n = 1i64<<(sx+sy).to_i64()
+    MotionVector { x: th_average(a,n), y: th_average(b,n) }
+}
+
+priv fn th_vectors(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
+    let fixed = flag(mut b)?
+    let recent = MotionVector {}
+    let prior = MotionVector {}
+    let w = d.h.stride/8
+    for index in d.macro {
+        let pos = index.to_u64()
+        let mode = f.blocks[pos].mode
+        if mode == 0 { continue }
+        let v = [MotionVector {};4]
+        if mode == 7 {
+            prior = recent
+            for i in 0u64..4 {
+                if f.blocks[pos+i%2+i/2*w].coded {
+                    recent = th_vector(mut b,fixed)?
+                    v[i] = recent
+                }
+            }
+        } else {
+            let mv = MotionVector {}
+            if mode == 2 || mode == 6 { mv = th_vector(mut b,fixed)? }
+            if mode == 3 { mv = recent }
+            if mode == 4 { mv = prior }
+            if mode == 2 || mode == 4 {
+                prior = recent
+                recent = mv
+            }
+            v = [mv;4]
+        }
+        for i in 0u64..4 {
+            let j = pos+i%2+i/2*w
+            f.blocks[j].mode = mode
+            f.blocks[j].mv = v[i]
+        }
+        for i in 1u64..3 {
+            let p = d.planes[i]
+            let base = p.offset/64+((pos/w)>>p.sy)*(p.stride/8)+((pos%w)>>p.sx)
+            for y in 0u64..2-p.sy {
+                for x in 0u64..2-p.sx {
+                    let j = base+y*(p.stride/8)+x
+                    f.blocks[j].mode = mode
+                    f.blocks[j].mv = if mode == 7 { th_chroma_mv(v,x,y,p.sx,p.sy) } else { v[0] }
+                }
+            }
+        }
+    }
+}

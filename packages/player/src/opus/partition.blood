@@ -1,0 +1,147 @@
+namespace player
+
+priv fn celt_noise(mut d: Celt, mut x: [f64], low: [f64], fill: i64, blocks: u64, gain: f64) -> i64 {
+    let mask = (1i64<<blocks.to_i64())-1
+    if mask&fill == 0 { return 0 }
+    for i in 0u64..x.len() {
+        let v = celt_next(mut d)
+        if low.is_empty() {
+            x[i] = ((if v >= 2147483648 { v-4294967296 } else { v })>>20).to_f64()
+        } else {
+            x[i] = low[i]+if v&32768 != 0 { 1.0/256.0 } else { -1.0/256.0 }
+        }
+    }
+    celt_unit(mut x,gain)
+    if low.is_empty() { mask } else { fill&mask }
+}
+
+@derive(Copy)
+priv struct Partition {
+    band: u64
+    lm: i64
+    blocks: u64
+    bits: i64
+    fill: i64
+    gain: f64 = 1.0
+}
+
+priv fn celt_partition(mut d: Celt, mut r: OpusRange, f: CeltFrame, mut x: [f64], low: [f64], p: Partition, mut left: i64) -> i64 fails { Error } {
+    let base = O_PULSE_INDEX[21*(p.lm+1).to_u64()+p.band]
+    if base < 0 { fail .Audio }
+    let at = base.to_u64()
+    let last = at+O_PULSE_COST[at].to_u64()
+    if p.lm == -1 || x.len() <= 2 || p.bits <= O_PULSE_COST[last]+12 {
+        let (pulses,cost) = pulse_count(at,p.bits,left)
+        left -= cost
+        if pulses == 0 { return celt_noise(mut d,mut x,low,p.fill,p.blocks,p.gain) }
+        let mask = pulse_vector(mut r,mut x,pulses,p.blocks)?
+        celt_unit(mut x,p.gain)
+        celt_spread(mut x,pulses,p.blocks,f.spread)
+        return mask
+    }
+    let n = x.len()/2
+    let lm = p.lm-1
+    let blocks = (p.blocks+1)/2
+    let angle = celt_angle(mut r,f,p.band,n.to_i64(),p.bits,left,p.blocks,lm,false)
+    left -= angle.cost
+    let bits = std.num.max(0i64,p.bits-angle.cost)
+    let delta = angle.delta
+    if p.blocks > 1 && angle.theta != 0 && angle.theta != 16384 {
+        if angle.theta > 8192 { delta -= delta>>(4-lm) }
+        else { delta = std.num.min(0i64,delta+((n.to_i64()<<3)>>(5-lm))) }
+    }
+    let first = std.num.clamp((bits-delta)/2,0,bits)
+    let second = bits-first
+    let fill = if p.blocks == 1 { p.fill|(p.fill<<1) } else { p.fill }
+    let a = Partition { band: p.band, lm, blocks, bits: first, gain: p.gain*angle.mid,
+        fill: if angle.theta == 16384 { 0i64 } else { fill } }
+    let b = Partition { band: p.band, lm, blocks, bits: second, gain: p.gain*angle.side,
+        fill: if angle.theta == 0 { 0i64 } else { fill>>blocks.to_i64() } }
+    let cut = if low.is_empty() { 0u64 } else { n }
+    let before = left
+    let one = 0i64
+    let two = 0i64
+    if first >= second {
+        one = celt_partition(mut d,mut r,f,mut x[..n],low[..cut],a,mut left)?
+        if angle.theta != 0 { b.bits += std.num.max(0i64,first+left-before-24) }
+        two = celt_partition(mut d,mut r,f,mut x[n..],low[cut..],b,mut left)?
+    } else {
+        two = celt_partition(mut d,mut r,f,mut x[n..],low[cut..],b,mut left)?
+        if angle.theta != 16384 { a.bits += std.num.max(0i64,second+left-before-24) }
+        one = celt_partition(mut d,mut r,f,mut x[..n],low[..cut],a,mut left)?
+    }
+    one|(two<<(p.blocks/2).to_i64())
+}
+
+priv fn celt_haar(mut x: [f64], stride: u64) {
+    for k in 0u64..stride {
+        let i = k
+        while i+stride < x.len() {
+            let a = x[i]*0.7071067811865476
+            let b = x[i+stride]*0.7071067811865476
+            x[i] = a+b
+            x[i+stride] = a-b
+            i += 2*stride
+        }
+    }
+}
+
+priv fn celt_reorder(mut x: [f64], blocks: u64, hadamard: bool, inverse: bool) {
+    if blocks <= 1 { return }
+    let order = [1u64,0,3,0,2,1,7,0,4,3,6,1,5,2,15,0,8,7,12,3,11,4,14,1,9,6,13,2,10,5]
+    let tmp = [0.0f64;176]
+    let n = x.len()/blocks
+    for b in 0u64..blocks {
+        let row = if hadamard { order[blocks-2+b] } else { b }
+        for j in 0u64..n {
+            if inverse { tmp[j*blocks+b] = x[row*n+j] }
+            else { tmp[row*n+j] = x[j*blocks+b] }
+        }
+    }
+    for i in 0u64..x.len() { x[i] = tmp[i] }
+}
+
+priv fn celt_band(mut d: Celt, mut r: OpusRange, f: CeltFrame, mut x: [f64], mut low: [f64], p: Partition, mut left: i64) -> i64 fails { Error } {
+    if x.len() == 1 {
+        let negative = false
+        if left >= 8 { negative = o_bits(mut r,1) != 0; left -= 8 }
+        x[0] = if negative { -1.0 } else { 1.0 }
+        return 1
+    }
+    let params = p
+    let tf = f.tf[p.band]
+    let divisions = 0i64
+    let joins = std.num.max(0i64,tf)
+    for k in 0i64..joins {
+        if !low.is_empty() { celt_haar(mut low,1u64<<k.to_u64()) }
+        let mask = 0i64
+        for b in 0i64..4 { if (params.fill>>(b*2))&3 != 0 { mask |= 1i64<<b } }
+        params.fill = mask
+        params.blocks >>= 1
+    }
+    while tf < 0 && (x.len()/params.blocks)&1 == 0 {
+        if !low.is_empty() { celt_haar(mut low,params.blocks) }
+        params.fill |= params.fill<<params.blocks.to_i64()
+        params.blocks *= 2
+        divisions += 1
+        tf += 1
+    }
+    let stride = params.blocks<<joins.to_u64()
+    if params.blocks > 1 && !low.is_empty() { celt_reorder(mut low,stride,p.blocks == 1,false) }
+    let mask = celt_partition(mut d,mut r,f,mut x,low,params,mut left)?
+    if params.blocks > 1 { celt_reorder(mut x,stride,p.blocks == 1,true) }
+    while divisions > 0 {
+        params.blocks >>= 1
+        mask |= mask>>params.blocks.to_i64()
+        celt_haar(mut x,params.blocks)
+        divisions -= 1
+    }
+    while joins > 0 {
+        joins -= 1
+        celt_haar(mut x,1u64<<joins.to_u64())
+        let old = mask
+        mask = 0
+        for b in 0i64..4 { if (old>>b)&1 != 0 { mask |= 3i64<<(2*b) } }
+    }
+    mask&((1i64<<p.blocks.to_i64())-1)
+}

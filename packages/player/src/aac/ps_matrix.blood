@@ -1,0 +1,118 @@
+namespace player
+
+@derive(Copy)
+priv struct PsMatrix {
+    h: [Complex;4] = [Complex {};4]
+}
+
+@derive(Copy)
+priv struct PsPhase {
+    older: Complex = Complex { re: 1.0 }
+    newer: Complex = Complex { re: 1.0 }
+}
+
+priv fn ps_phase(mut p: PsPhase, index: i64) -> Complex {
+    let v = turn(PI*0.25*index.to_f64())
+    let a = v.re+p.newer.re*0.5+p.older.re*0.25
+    let b = v.im+p.newer.im*0.5+p.older.im*0.25
+    p.older = p.newer
+    p.newer = v
+    let absolute = (a*a+b*b).sqrt()
+    Complex { re: a/absolute, im: b/absolute }
+}
+
+priv fn ps_split(k: u64) -> u64 {
+    let lookup = [0u64,0,1,2,2,3,4,4,5,5,6,7,8,8,9,9,10,11,12,13,14,14,15,15,16,16,17,17,18,18,18,18,19,19]
+    lookup[k]
+}
+
+priv fn ps_map(data: [i64], size: u64, k: u64, wide: bool) -> i64 {
+    if size == 0 { return 0 }
+    if wide && (size == 34 || size == 17) { return data[k] }
+    let at = if wide { ps_split(k) } else { k }
+    if size == 10 || size == 5 { return data[at/2] }
+    if wide && (k == 1 || k == 4) { return (data[at]+data[at+1])/2 }
+    data[at]
+}
+
+priv fn ps_ratio(index: i64, fine: bool) -> f64 {
+    let coarse_db = [0.0f64,2.0,4.0,7.0,10.0,14.0,18.0,25.0]
+    let fine_db = [0.0f64,2.0,4.0,6.0,8.0,10.0,13.0,16.0,19.0,22.0,25.0,30.0,35.0,40.0,45.0,50.0]
+    let i = index.abs().to_u64()
+    let db = if fine { fine_db[std.num.min(i,15u64)] } else { coarse_db[std.num.min(i,7u64)] }
+    10.0f64.pow(if index >= 0 { db/20.0 } else { -db/20.0 })
+}
+
+priv fn ps_weights(ratio: f64, index: i64, type_b: bool) -> [f64;4] {
+    let coherence = [1.0f64,0.937,0.84118,0.60092,0.36764,0.0,-0.589,-1.0]
+    let rho = coherence[index.to_u64()]
+    let scale = 2.0f64.sqrt()
+    if type_b {
+        rho = std.num.max(0.05,rho)
+        let alpha = 0.5*(2.0*ratio*rho).atan2(ratio*ratio-1.0)
+        let d = ratio+1.0/ratio
+        let mu = (1.0+4.0*(rho*rho-1.0)/(d*d)).sqrt()
+        let gamma = 0.5*mu.acos()
+        let a = scale*alpha.cos()
+        let b = scale*alpha.sin()
+        return [a*gamma.cos(),b*gamma.cos(),-b*gamma.sin(),a*gamma.sin()]
+    }
+    let c1 = scale/(ratio*ratio+1.0).sqrt()
+    let c2 = c1*ratio
+    let alpha = 0.5*rho.acos()
+    let beta = alpha*(c1-c2)/scale
+    [(beta+alpha).cos()*c2,(beta-alpha).cos()*c1,(beta+alpha).sin()*c2,(beta-alpha).sin()*c1]
+}
+
+priv fn ps_mix(ps: Ps, mut phase: [PsPhase], e: u64, k: u64, wide: bool) -> PsMatrix {
+    let values = ps.params[e]
+    let iid = ps_map(values.bands[0],ps_size(ps.mode[0],false),k,wide)
+    let icc = ps_map(values.bands[1],ps_size(ps.mode[1],false),k,wide)
+    let ratio = ps_ratio(iid,ps.mode[0]>=3)
+    let h = ps_weights(ratio,icc,ps.mode[1]>=3 && ps.mode[1]<6)
+    let angle = [Complex { re: 1.0 };2]
+    if ps.phase && k < (if wide { 17u64 } else { 11u64 }) {
+        let n = ps_size(ps.mode[0],true)
+        let ipd = ps_phase(mut phase[0],ps_map(values.bands[2],n,k,wide))
+        angle[0] = ps_phase(mut phase[1],ps_map(values.bands[3],n,k,wide))
+        angle[1] = product(angle[0],Complex { re: ipd.re, im: -ipd.im })
+    }
+    let result = PsMatrix {}
+    for i in 0u64..4 {
+        result.h[i] = Complex { re: angle[i&1].re*h[i], im: angle[i&1].im*h[i] }
+    }
+    result
+}
+
+priv fn ps_between(a: PsMatrix, b: PsMatrix, d: f64) -> PsMatrix {
+    let r = PsMatrix {}
+    for i in 0u64..4 {
+        r.h[i].re = a.h[i].re+(b.h[i].re-a.h[i].re)*d
+        r.h[i].im = a.h[i].im+(b.h[i].im-a.h[i].im)*d
+    }
+    r
+}
+
+priv fn ps_convert(mut h: [PsMatrix], wide: bool) {
+    if wide {
+        let j = 33u64
+        loop {
+            let from = ps_split(j)
+            h[j] = if j == 1 || j == 4 { ps_between(h[from],h[from+1],0.5) } else { h[from] }
+            if j == 0 { break }
+            j -= 1
+        }
+    } else {
+        for i in 0u64..4 {
+            let at = i+i/2
+            h[i] = ps_between(h[at],h[at+1],(1+i%2).to_f64()/3.0)
+        }
+        let edges = [6u64,8,10,11,12,14,16,17,18,19,20,22,24,26,28,32,34]
+        for i in 0u64..16 {
+            let at = edges[i]
+            let value = h[at]
+            for j in at+1..edges[i+1] { value = ps_between(value,h[j],1.0/(j-at+1).to_f64()) }
+            h[i+4] = value
+        }
+    }
+}

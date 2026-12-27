@@ -1,0 +1,101 @@
+namespace player
+
+// The lossless residual is relative to an integer core. Dequantization keeps
+// 23 significant bits in the gain before multiplying by the signed codeword.
+priv fn dts_multiplier(step: i64, scale: f64, adjust: f64, fixed: bool) -> f64 {
+    if !fixed { return step.to_f64()*scale*adjust/4194304.0 }
+    let factor = step*(scale*adjust+0.5).floor().to_i64()
+    let trim = std.num.max(0i64,ilog(factor.to_u64()).to_i64()-23)
+    ((factor>>trim)<<trim).to_f64()/4194304.0
+}
+
+@inline
+priv fn dts_round(x: i64) -> i64 { (x+4194304)>>23 }
+
+priv fn dts_cosine8(input: [i64;8], iv: bool) -> [i64;8] {
+    let v = [0i64;8]
+    for i in 0u64..8 {
+        let sum = 0i64
+        for j in 0u64..8 {
+            let at = (i*2+1)*(j*2+if iv { 1u64 } else { 0u64 })
+            let weight = DTS_COS[at&31]
+            sum += input[j]*(if at&32 == 0 { weight } else { -weight })
+        }
+        v[i] = dts_round(sum)
+    }
+    v
+}
+
+priv fn dts_combine(even: [i64;8], odd: [i64;8], weights: [i64]) -> [i64;16] {
+    let out = [0i64;16]
+    for i in 0u64..8 {
+        let value = if weights.is_empty() { odd[i] } else { dts_round(odd[i]*weights[i]) }
+        out[i] = even[i]+value
+        out[15-i] = even[i]-value
+    }
+    out
+}
+
+// Reducing DCT-IV to DCT-III on adjacent sums keeps the intermediate
+// rotations at the same rounding boundaries as the encoder's integer core.
+priv fn dts_stage(t: [i64;32], terminal: bool) -> [i64;32] {
+    let a = [0i64;8]
+    let b = [0i64;8]
+    let c = [0i64;8]
+    let d = [0i64;8]
+    for i in 0u64..8 {
+        let at = i*4
+        a[i] = t[at]
+        b[i] = t[at+2]+if i == 0 { 0i64 } else { t[at-2] }
+        c[i] = t[at+1]+if i == 0 { 0i64 } else { t[at-1] }
+        d[i] = t[at+3]+t[at+1]
+    }
+    let low = dts_combine(dts_cosine8(a,false),dts_cosine8(b,false),DTS_TWIDDLE8)
+    if !terminal {
+        for j in 1u64..8 { d[8-j] += d[7-j] }
+    }
+    let high = if terminal { dts_combine(dts_cosine8(c,false),dts_cosine8(d,true),[]) }
+        else { dts_combine(dts_cosine8(c,false),dts_cosine8(d,false),DTS_TWIDDLE8) }
+    let output = [0i64;32]
+    for i in 0u64..16 {
+        let odd = dts_round(high[i]*DTS_TWIDDLE16[i])
+        output[i] = low[i]+odd
+        output[31-i] = low[i]-odd
+    }
+    output
+}
+
+priv fn dts_transform(input: [f64], mut output: [f64]) {
+    let peak = 0.0
+    for x in input { peak += x.abs() }
+    let scale = if peak >= 4194304.0 { 2i64 } else { 0i64 }
+    let t = [0i64;32]
+    let last = 0i64
+    for i in 0u64..32 {
+        let value = std.num.clamp(input[i],-8388608.0,8388607.0).to_i64()
+        let x = if scale != 0 { (value+2)>>2 } else { value }
+        t[i] = x+last
+        last = x
+    }
+    if output.len() == 32 {
+        let v = dts_stage(t,true)
+        for i in 0u64..32 { output[i] = (dts_round(v[i]*DTS_TWIDDLE32[i])<<scale).to_f64() }
+        return
+    }
+    let even = [0i64;32]
+    let odd = [0i64;32]
+    for i in 0u64..16 {
+        even[i] = t[2*i]
+        odd[i] = t[2*i+1]
+        if i > 0 { odd[i] += t[2*i-1] }
+    }
+    even[16] = last
+    odd[16] = t[31]
+    let a = dts_stage(even,false)
+    let b = dts_stage(odd,true)
+    for i in 0u64..32 {
+        let w = dts_round(b[i]*DTS_TWIDDLE32_WIDE[i])
+        output[i] = (dts_round((a[i]+w)*DTS_TWIDDLE64[i])<<scale).to_f64()
+        output[63-i] = (dts_round((a[i]-w)*DTS_TWIDDLE64[63-i])<<scale).to_f64()
+    }
+}

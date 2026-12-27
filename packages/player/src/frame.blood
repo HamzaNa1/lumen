@@ -1,0 +1,165 @@
+namespace player
+
+pub struct Frame {
+    width: u64 = 0
+    height: u64 = 0
+    pixel_aspect: f64 = 1.0
+    depth: i64 = 8
+    chroma: i64 = 420
+    matrix: i64 = 6
+    transfer: i64 = 2
+    primaries: i64 = 2
+    full_range: bool = false
+    pixels: Vec<u8> = []
+    priv source: PlanarSource = PlanarSource {}
+    priv expanded: Vec<u8> = []
+    priv hdr_codes: Vec<u8> = []
+    priv has_alpha: bool = false
+    priv texture_width: u64 = 0
+    priv texture_height: u64 = 0
+}
+
+pub fn Frame.empty() -> Frame { Frame {} }
+
+priv struct PlanarSource {
+    samples: Vec<i16> = []
+    signal: VideoSignal = VideoSignal {}
+    stride: u64 = 0
+    rows: u64 = 0
+    left: u64 = 0
+    top: u64 = 0
+}
+
+priv fn frame_storage(frame: Frame) -> u64 {
+    frame.pixels.len()+frame.expanded.len()+frame.hdr_codes.len()+2*frame.source.samples.len()
+}
+
+pub struct VideoRenderer {
+    priv colors: ColorOutput = ColorOutput {}
+}
+
+pub fn VideoRenderer.new() -> VideoRenderer { VideoRenderer {} }
+
+pub fn VideoRenderer.render(mut r: VideoRenderer, mut frame: Frame, width: u64, height: u64) needs { std.tasks.Tasks } {
+    if !frame.source.samples.is_empty() {
+        let s = std.mem.replace(mut frame.source,PlanarSource {})
+        let rgb = render_source(mut r.colors,s,frame.width,frame.height,frame.depth)
+        rgb.pixel_aspect = frame.pixel_aspect
+        rgb.chroma = frame.chroma
+        frame = move rgb
+    }
+    frame.prepare_texture(width,height)
+}
+
+@inline
+priv fn clip_pixel(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }
+
+priv fn copy_samples(mut out: [i16], dest: u64, src: [i16], from: u64, width: u64) {
+    let k = 0u64
+    while k+8 <= width {
+        std.simd.i16x8.store_slice(std.simd.i16x8.load_slice(src,from+k),mut out,dest+k)
+        k += 8
+    }
+    while k < width { out[dest+k] = src[from+k]; k += 1 }
+}
+
+priv fn blend_samples(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], both: bool) {
+    if !both { copy_samples(mut out,start,a,0,w); return }
+    let k = 0u64
+    let one = std.simd.i16x8.splat(1)
+    while k+8 <= w {
+        let v = (std.simd.i16x8.load_slice(a,k)+std.simd.i16x8.load_slice(b,k)+one)>>one
+        std.simd.i16x8.store_slice(v,mut out,start+k)
+        k += 8
+    }
+    while k < w {
+        out[start+k] = (a[k]+b[k]+1)>>1
+        k += 1
+    }
+}
+
+@derive(Copy)
+priv struct Matrix {
+    code: i64
+    y: i64
+    bias: i64
+    rv: i64
+    gu: i64
+    gv: i64
+    bu: i64
+}
+
+// H.273 Table 4. Q12 coefficients leave four extra bits for chroma interpolation.
+priv fn color_matrix(code: i64, full: bool, hd: bool) -> Matrix {
+    let id = match code {
+        1 | 4 | 7 | 9 => code
+        2 if hd => 1i64
+        _ => 6i64
+    }
+    let (r,b) = match id {
+        1 => (0.2126f64,0.0722f64)
+        4 => (0.30f64,0.11f64)
+        7 => (0.212f64,0.087f64)
+        9 => (0.2627f64,0.0593f64)
+        _ => (0.299f64,0.114f64)
+    }
+    let g = 1.0-r-b
+    let scale = if full { 8192.0 } else { 8192.0*255.0/224.0 }
+    let rv = scale*(1.0-r)
+    let bu = scale*(1.0-b)
+    Matrix {
+        code: id, y: if full { 4096 } else { 4769 }, bias: if full { 0 } else { 16 },
+        rv: rv.round().to_i64(), gu: (b*bu/g).round().to_i64(),
+        gv: (r*rv/g).round().to_i64(), bu: bu.round().to_i64()
+    }
+}
+
+@inline
+priv fn rgb(y: i64, r: i64, g: i64, b: i64, depth: i64) -> u64 {
+    clip8((y+r)>>depth).to_u64() | (clip8((y+g)>>depth).to_u64()<<8) | (clip8((y+b)>>depth).to_u64()<<16) | 0xff000000
+}
+
+@inline(always)
+priv fn component(bytes: [u8], wide: [i16], at: u64) -> i64 {
+    if wide.is_empty() { bytes[at].to_i64() } else { wide[at].to_i64() }
+}
+
+priv fn cropped_frame(mut colors: ColorOutput, signal: VideoSignal, samples: [i16], depth: i64, sampling: i64,
+    stride: u64, rows: u64, left: u64, top: u64, width: u64, height: u64, aspect: f64) -> Frame {
+    if sampling < 2 {
+        let frame = output420(mut colors,signal,[],samples,depth,stride,rows,left,top,width,height)
+        frame.pixel_aspect = aspect
+        if sampling == 0 { frame.chroma = 400 }
+        return move frame
+    }
+    let planes = [VideoPlane {};3]
+    planes[0] = VideoPlane { stride, rows, width, height, offset: top*stride+left }
+    let sx = yes(sampling == 2)
+    for i in 0u64..2 {
+        let base = stride*rows+i*((stride*rows)>>sx)
+        let at = base+top*(stride>>sx)+(left>>sx)
+        planes[1+i] = VideoPlane { stride: stride>>sx, sx, offset: at }
+    }
+    planar_frame(mut colors,signal,samples,planes,depth,aspect)
+}
+
+pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    if !display && disposable(data,decoder.config.length_size)? { return Frame {} }
+    let pic = access_unit(mut decoder,data)?
+    let frame = Frame {}
+    if display {
+        let s = decoder.config.sps
+        let stride = s.mbw.to_u64()*16
+        let rows = s.mbh.to_u64()*16
+        let width = s.width.to_u64()
+        let height = s.height.to_u64()
+        let left = s.left.to_u64()
+        let top = s.top.to_u64()
+        let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full_range)
+        chroma_site(mut signal,s.location)
+        frame = cropped_frame(mut decoder.colors,signal,pic.yuv,s.depth,s.chroma,
+            stride,rows,left,top,width,height,s.aspect)
+    }
+    store_reference(mut decoder,move pic)
+    frame
+}

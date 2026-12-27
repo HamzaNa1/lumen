@@ -1,0 +1,140 @@
+namespace player
+
+priv struct FloorClass {
+    dimension: u64
+    bits: u64
+    master: u64 = 0
+    books: Vec<u64> = []
+}
+
+priv struct Floor {
+    partition: Vec<u64> = []
+    classes: Vec<FloorClass> = []
+    multiplier: i64 = 0
+    x: Vec<u64> = []
+    lower: Vec<u64> = [0,0]
+    upper: Vec<u64> = [1,1]
+    order: Vec<u64> = []
+}
+
+priv fn floor_setup(mut b: Bits, books: u64) -> Floor fails { Error } {
+    if little(mut b,16)? != 1 { fail .Unsupported }
+    let floor = Floor {}
+    let count = little(mut b,5)?
+    let classes = 0u64
+    for _ in 0u64..count {
+        let c = little(mut b,4)?
+        classes = std.num.max(classes,c+1)
+        floor.partition.push(c)
+    }
+    for _ in 0u64..classes {
+        let dimension = little(mut b,3)?+1
+        let bits = little(mut b,2)?
+        let entry = FloorClass { dimension, bits }
+        if bits > 0 {
+            entry.master = little(mut b,8)?
+            if entry.master >= books { fail .Malformed }
+        }
+        for _ in 0u64..1u64<<bits {
+            let code = little(mut b,8)?
+            if code > books { fail .Malformed }
+            entry.books.push(code)
+        }
+        floor.classes.push(move entry)
+    }
+    floor.multiplier = little(mut b,2)?.to_i64()+1
+    let range = little(mut b,4)?
+    floor.x = [0u64,1u64<<range]
+    for index in floor.partition {
+        for _ in 0u64..floor.classes[index].dimension {
+            let x = little(mut b,range)?
+            let lo = 0u64
+            let hi = 1u64
+            for i in 0u64..floor.x.len() {
+                let v = floor.x[i]
+                if v == x { fail .Malformed }
+                if v < x && v > floor.x[lo] { lo = i }
+                if v > x && v < floor.x[hi] { hi = i }
+            }
+            if floor.x.len() >= 65 { fail .Limit }
+            floor.lower.push(lo)
+            floor.upper.push(hi)
+            floor.x.push(x)
+        }
+    }
+    let order: Vec<u64> = []
+    for i in 0u64..floor.x.len() { order.push(i) }
+    order.sort_by(|x,y| floor.x[x].cmp(floor.x[y]))
+    floor.order = move order
+    floor
+}
+
+priv struct FloorCurve {
+    y: [i64;65] = [0;65]
+    used: [bool;65] = [false;65]
+    present: bool = false
+}
+
+priv fn interpolate(x0: u64, x1: u64, y0: i64, y1: i64, x: u64) -> i64 {
+    y0+(y1-y0)*(x-x0).to_i64()/(x1-x0).to_i64()
+}
+
+priv fn floor_decode(mut b: Bits, floor: Floor, books: Vec<VorbisBook>) -> FloorCurve fails { Error } {
+    let curve = FloorCurve { present: low_bit(mut b)? }
+    if !curve.present { return curve }
+    let limits: [i64;4] = [256,128,86,64]
+    let range = limits[(floor.multiplier-1).to_u64()]
+    for i in 0u64..2 {
+        curve.y[i] = little(mut b,ilog((range-1).to_u64()))?.to_i64()
+        curve.used[i] = true
+    }
+    let i = 2u64
+    for index in floor.partition {
+        let class = floor.classes[index]
+        let code = if class.bits == 0 { 0u64 } else { vorbis_scalar(mut b,books[class.master])? }
+        for _ in 0u64..class.dimension {
+            let book = class.books[code&(class.books.len()-1)]
+            code >>= class.bits
+            let value = if book == 0 { 0i64 } else { vorbis_scalar(mut b,books[book-1])?.to_i64() }
+            let lo = floor.lower[i]
+            let hi = floor.upper[i]
+            let predicted = interpolate(floor.x[lo],floor.x[hi],curve.y[lo],curve.y[hi],floor.x[i])
+            let room = range-predicted
+            let y = predicted
+            if value != 0 {
+                curve.used[lo] = true
+                curve.used[hi] = true
+                curve.used[i] = true
+                if value >= 2*std.num.min(predicted,room) {
+                    y = if room > predicted { value } else { range-1-value }
+                } else if value&1 != 0 { y -= (value+1)/2 }
+                else { y += value/2 }
+            }
+            curve.y[i] = std.num.clamp(y,0,range-1)
+            i += 1
+        }
+    }
+    curve
+}
+
+priv fn apply_floor(floor: Floor, curve: FloorCurve, inverse_db: [f64], mut bins: [f64]) {
+    if !curve.present {
+        for v in mut bins { v = 0.0 }
+        return
+    }
+    let x = 0u64
+    let y = curve.y[0]*floor.multiplier
+    for i in floor.order {
+        if i == 0 || !curve.used[i] { continue }
+        let end = floor.x[i]
+        let next = curve.y[i]*floor.multiplier
+        for k in x..std.num.min(end,bins.len()) {
+            let level = std.num.clamp(interpolate(x,end,y,next,k),0,255)
+            bins[k] *= inverse_db[level.to_u64()]
+        }
+        x = end
+        y = next
+        if x >= bins.len() { return }
+    }
+    for k in x..bins.len() { bins[k] *= inverse_db[std.num.clamp(y,0,255).to_u64()] }
+}

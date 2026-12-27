@@ -1,0 +1,93 @@
+namespace player
+
+@derive(Copy)
+priv struct A1Unit {
+    kind: u64 = 0
+    coeff: [[i64;3];2] = [[3,-7,15];2]
+    weight: [i64;2] = [-32,31]
+    set: u64 = 0
+}
+
+priv const A1_SGR: [[i64;16];2] = [
+    [12,15,18,21,24,29,36,45,56,68,0,0,0,0,30,75],
+    [4,6,8,9,10,11,12,13,14,15,5,8,11,14,0,0]
+]
+
+priv fn a1_uniform(mut r: A1Reader, n: u64) -> u64 fails { Error } {
+    if n <= 1 { return 0u64 }
+    let w = ilog(n)
+    let cut = (1u64<<w)-n
+    let x = a1_literal(mut r,w-1)?
+    if x < cut { x } else { (x<<1)-cut+a1_literal(mut r,1)? }
+}
+
+priv fn a1_tap(mut r: A1Reader, low: i64, n: u64, k: u64, prev: i64) -> i64 fails { Error } {
+    let v = 0u64
+    let i = 0u64
+    loop {
+        let w = k+std.num.max(i,1u64)-1
+        let span = 1u64<<w
+        if n-v <= 3*span {
+            v += a1_uniform(mut r,n-v)?
+            break
+        }
+        if !a1_binary(mut r,16384)? { v += a1_literal(mut r,w)?; break }
+        i += 1
+        v += span
+    }
+    low+a1_relative(n.to_i64(),prev-low,v.to_i64())
+}
+
+priv fn a1_read_unit(mut r: A1Reader, mut u: A1Unit, mode: u64, uv: bool) fails { Error } {
+    u.kind = match mode {
+        2 => a1_num(a1_prob(mut r,ACDF_USE_WIENER,0)?)
+        3 => 2*a1_num(a1_prob(mut r,ACDF_USE_SGRPROJ,0)?)
+        _ => a1_sym(mut r,ACDF_RESTORATION_TYPE,0,3)?
+    }
+    if u.kind == 1 {
+        for pass in 0u64..2 {
+            if uv { u.coeff[pass][0] = 0 }
+            for i in a1_num(uv)..3 {
+                let low = [-5i64,-23,-17][i]
+                u.coeff[pass][i] = a1_tap(mut r,low,16u64<<i,i+1,u.coeff[pass][i])?
+            }
+        }
+    } else if u.kind == 2 {
+        u.set = a1_literal(mut r,4)?
+        for i in 0u64..2 {
+            let low = if i == 0 { -96i64 } else { -32i64 }
+            if A1_SGR[i][u.set] != 0 { u.weight[i] = a1_tap(mut r,low,128,4,u.weight[i])? }
+            else if i == 0 { u.weight[i] = 0 }
+            else { u.weight[i] = std.num.clamp(128-u.weight[0],-32,95) }
+        }
+    }
+}
+
+priv fn a1_unit_count(size: u64, unit: u64) -> u64 {
+    std.num.max(1u64,(size+unit/2)/unit)
+}
+
+priv fn a1_read_restoration(mut f: A1Frame, mut t: A1Tile, x: u64, y: u64) fails { Error } {
+    let h = f.pic.h
+    for p in 0u64..3 {
+        if h.restore[p] == 0 { continue }
+        let unit = h.unit[p]
+        let plane = f.pic.planes[p]
+        let cols = a1_unit_count((h.output_width+plane.sx)>>plane.sx,unit)
+        let rows = a1_unit_count(plane.height,unit)
+        if f.units[p].is_empty() { f.units[p] = Vec.filled(cols*rows,A1Unit {}) }
+        let nx = (4u64>>plane.sx)*h.scale
+        let ny = 4u64>>plane.sy
+        let dx = unit*8
+        let left = (x*nx+dx-1)/dx
+        let top = (y*ny+unit-1)/unit
+        let right = std.num.min(cols,((x+h.s.sb)*nx+dx-1)/dx)
+        let bottom = std.num.min(rows,((y+h.s.sb)*ny+unit-1)/unit)
+        for j in top..bottom {
+            for i in left..right {
+                a1_read_unit(mut t.r,mut t.last[p],h.restore[p],p != 0)?
+                f.units[p][j*cols+i] = t.last[p]
+            }
+        }
+    }
+}

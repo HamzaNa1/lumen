@@ -1,0 +1,89 @@
+namespace player
+
+priv struct Silk {
+    voice: [SilkVoice;2] = [SilkVoice {};2]
+    up: [SilkUpsampler;2] = [SilkUpsampler {};2]
+    weights: [i64;2] = [0;2]
+    mid: [i64;2] = [0;2]
+    side: i64 = 0
+    predictors: [SilkPredictor;2] = [SilkPredictor {};2]
+    stereo: bool = false
+    stereo_tail: bool = false
+    mid_only: bool = false
+    rate: u64 = 0
+}
+
+priv struct SilkUnit {
+    mid: SilkFrame
+    side: Option<SilkFrame> = .None
+    weights: [i64;2] = [0;2]
+}
+
+priv fn silk_weights(mut r: OpusRange) -> [i64;2] {
+    let v = o_icdf(mut r,S_JOINT,8)
+    let pair = [0i64;2]
+    for k in 0u64..2 {
+        let q = if k == 0 { v/5 } else { v%5 }
+        let i = (3*q+o_icdf(mut r,[171u8,85,0],8)).to_u64()
+        let x = o_icdf(mut r,[205u8,154,102,51,0],8)
+        pair[k] = S_STEREO[i]+(((S_STEREO[i+1]-S_STEREO[i])*6554)>>16)*(2*x+1)
+    }
+    pair[0] -= pair[1]
+    pair
+}
+
+priv fn silk_redundant(mut r: OpusRange, flags: [i64;2], parts: u64, count: u64, rate: u64, channels: u64) {
+    let scratch = [SilkPredictor {};2]
+    for i in 0u64..count {
+        for ch in 0u64..channels {
+            let code = flags[ch]
+            let mask = 1i64<<i.to_i64()
+            if code&mask == 0 { continue }
+            if channels == 2 && ch == 0 {
+                let _ = silk_weights(mut r)
+                if flags[1]&mask == 0 { let _ = o_icdf(mut r,[64u8,0],8) }
+            }
+            let conditional = code&(mask>>1) != 0
+            let _ = silk_frame(mut r,mut scratch[ch],rate,parts,true,conditional,!conditional)
+        }
+    }
+}
+
+priv fn silk_packet(mut s: Silk, mut r: OpusRange, toc: u8) -> Vec<SilkUnit> {
+    let config = (toc>>3).to_u64()
+    let rate = if config >= 8 { 16u64 } else if config >= 4 { 12u64 } else { 8u64 }
+    let duration = if config >= 12 { config&1 } else { config&3 }
+    let count = std.num.max(1u64,duration)
+    let parts = if duration == 0 { 2u64 } else { 4u64 }
+    let channels = if toc&4 == 0 { 1u64 } else { 2u64 }
+    if s.rate != rate { s = Silk { rate, mid: s.mid, side: s.side, weights: s.weights, stereo: s.stereo } }
+    s.stereo_tail = s.stereo && channels == 1
+    if channels == 2 && !s.stereo { s.predictors[1] = SilkPredictor {} }
+    s.stereo = channels == 2
+    let vad = [[false;3];2]
+    let redundant = [0i64;2]
+    for ch in 0u64..channels {
+        for i in 0u64..count { vad[ch][i] = o_bit(mut r,1) }
+        if o_bit(mut r,1) { redundant[ch] = 1 }
+    }
+    for ch in 0u64..channels {
+        if redundant[ch] == 0 { continue }
+        if count == 2 { redundant[ch] += o_icdf(mut r,[203u8,150,0],8) }
+        if count == 3 { redundant[ch] += o_icdf(mut r,[215u8,195,166,125,110,82,0],8) }
+    }
+    silk_redundant(mut r,redundant,parts,count,rate,channels)
+    let frames: Vec<SilkUnit> = []
+    for i in 0u64..count {
+        let weights = if s.stereo { silk_weights(mut r) } else { [0i64;2] }
+        let single = s.stereo && !vad[1][i] && o_icdf(mut r,[64u8,0],8) != 0
+        let mid = silk_frame(mut r,mut s.predictors[0],rate,parts,vad[0][i],i > 0,i == 0)
+        let unit = SilkUnit { mid: move mid, weights }
+        if s.stereo && !single {
+            if s.mid_only { s.predictors[1] = SilkPredictor {} }
+            unit.side = .Some(silk_frame(mut r,mut s.predictors[1],rate,parts,vad[1][i],i > 0 && !s.mid_only,i == 0))
+        }
+        s.mid_only = single
+        frames.push(move unit)
+    }
+    frames
+}

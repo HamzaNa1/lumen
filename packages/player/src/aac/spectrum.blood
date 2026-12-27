@@ -1,0 +1,143 @@
+namespace player
+
+priv fn escape_value(mut b: Bits) -> i64 fails { Error } {
+    let n = 4i64
+    while flag(mut b)? {
+        n += 1
+        if n > 12 { fail .Malformed }
+    }
+    (1i64<<n) + bits(mut b,n)?
+}
+
+priv fn quantized(mut b: Bits, book: u8, mut values: [i64]) fails { Error } {
+    let size = if book <= 4 { 4u64 } else { 2u64 }
+    let signed = book <= 2 || book == 5 || book == 6
+    let radix = if size == 4 { 3i64 } else if book <= 6 { 9i64 } else if book <= 8 { 8i64 } else if book <= 10 { 13i64 } else { 17i64 }
+    let bias = if signed { radix/2 } else { 0i64 }
+    let at = 0u64
+    while at < values.len() {
+        let word = aac_symbol(mut b,book)?
+        for k in 0u64..size {
+            values[at+size-1-k] = word%radix-bias
+            word /= radix
+        }
+        if !signed {
+            for i in at..at+size {
+                if values[i] != 0 && flag(mut b)? { values[i] = -values[i] }
+            }
+        }
+        if book == 11 {
+            for i in at..at+2 {
+                if values[i].abs() == 16 {
+                    let val = escape_value(mut b)?
+                    values[i] = if values[i] < 0 { -val } else { val }
+                }
+            }
+        }
+        at += size
+    }
+}
+
+@overflow(wrap)
+priv fn noise_band(mut rng: u32, mut coeff: [f64], gain: f64) {
+    let norm = 0.0
+    for i in 0u64..coeff.len() {
+        rng = rng*1664525 + 1013904223
+        let v = signed32(rng).to_f64()
+        norm += v*v
+        coeff[i] = v
+    }
+    let scale = gain/norm.sqrt()
+    for i in 0u64..coeff.len() { coeff[i] *= scale }
+}
+
+priv fn spectrum(mut b: Bits, mut ch: AacChannel, mut rng: u32) fails { Error } {
+    let s = ch.info
+    let bins = [0i64;1024]
+    let base = 0u64
+    for g in 0u64..s.groups {
+        for k in 0u64..s.max {
+            let code = ch.books[g*16+k]
+            if code == 0 || code > 11 { continue }
+            for w in 0u64..s.lengths[g] {
+                let at = base+w*128
+                let start = at+band(s,k)
+                let end = at+band(s,k+1)
+                quantized(mut b,code,mut bins[start..end])?
+            }
+        }
+        base += s.lengths[g]*128
+    }
+    for i in 0u64..4 {
+        let pos = ch.pulses[i]
+        let amp = ch.amplitudes[i]
+        if bins[pos] > 0 { bins[pos] += amp } else { bins[pos] -= amp }
+    }
+    base = 0
+    for g in 0u64..s.groups {
+        for k in 0u64..s.max {
+            let code = ch.books[g*16+k]
+            if code == 0 || code >= 14 { continue }
+            let scale = ch.gains[g*16+k]
+            for w in 0u64..s.lengths[g] {
+                let at = base+w*128
+                let start = at+band(s,k)
+                let end = at+band(s,k+1)
+                if code == 13 {
+                    noise_band(mut rng,mut ch.coeff[start..end],scale)
+                } else {
+                    for i in start..end {
+                        let q = bins[i]
+                        if q != 0 {
+                            let a = q.abs().to_f64().pow(4.0/3.0)*scale
+                            ch.coeff[i] = if q > 0 { a } else { -a }
+                        }
+                    }
+                }
+            }
+        }
+        base += s.lengths[g]*128
+    }
+}
+
+priv fn read_ics(mut b: Bits, rate: u64, common: Option<Ics>, mut rng: u32) -> AacChannel fails { Error } {
+    let gain = bits(mut b,8)?
+    let info = common ?? { ics_info(mut b,rate)? }
+    let ch = AacChannel { info }
+    sections(mut b,mut ch)?
+    scales(mut b,mut ch,gain)?
+    if flag(mut b)? { pulses(mut b,mut ch)? }
+    if flag(mut b)? { tns_data(mut b,mut ch)? }
+    if flag(mut b)? { fail .Unsupported }
+    spectrum(mut b,mut ch,mut rng)?
+    ch
+}
+
+priv fn stereo(mut left: AacChannel, mut right: AacChannel, mask: [bool]) {
+    let s = left.info
+    let base = 0u64
+    for g in 0u64..s.groups {
+        for k in 0u64..s.max {
+            let i = g*16+k
+            let cb = right.books[i]
+            if !mask[i] && cb < 14 { continue }
+            for w in 0u64..s.lengths[g] {
+                let at = base+w*128
+                let start = at+band(s,k)
+                let end = at+band(s,k+1)
+                if cb >= 14 {
+                    let factor = if (cb == 14) != mask[i] { -right.gains[i] } else { right.gains[i] }
+                    for j in start..end { right.coeff[j] = left.coeff[j]*factor }
+                } else if left.books[i] < 13 && cb < 13 {
+                    for j in start..end {
+                        let mid = left.coeff[j]
+                        let side = right.coeff[j]
+                        left.coeff[j] = mid+side
+                        right.coeff[j] = mid-side
+                    }
+                }
+            }
+        }
+        base += s.lengths[g]*128
+    }
+}

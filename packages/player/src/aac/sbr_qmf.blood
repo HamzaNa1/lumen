@@ -1,0 +1,112 @@
+namespace player
+
+priv struct SbrPlan {
+    analysis: Vec<Complex> = []
+    synthesis: Vec<Complex> = []
+}
+
+priv struct SbrChannel {
+    chirp: [f64;5] = [0.0;5]
+    invf: [u64;5] = [0;5]
+    harmonics: [bool;64] = [false;64]
+    transient: bool = false
+    smooth: [[SbrGain;64];5] = [[SbrGain {};64];5]
+    slot: u64 = 0
+    random: u64 = 0
+    phase: u64 = 0
+    input: [f64;320] = [0.0;320]
+    output: [f64;1280] = [0.0;1280]
+    low: Vec<Complex>
+    bands: Vec<Complex>
+}
+
+priv fn sbr_plan(mut plan: SbrPlan, n: u64) {
+    for k in 0u64..32 {
+        for i in 0u64..64 {
+            plan.analysis.push(turn(PI/64.0*(k.to_f64()+0.5)*(2.0*i.to_f64()-0.5)))
+        }
+    }
+    for i in 0u64..2*n {
+        for k in 0u64..n {
+            let time = i.to_f64()/n.to_f64()+0.5/64.0-2.0
+            let v = turn(PI*(k.to_f64()+0.5)*time)
+            plan.synthesis.push(Complex { re: v.re/64.0, im: -v.im/64.0 })
+        }
+    }
+}
+
+priv fn sbr_analysis(mut ch: SbrChannel, plan: SbrPlan, audio: Audio, index: u64, limit: u64) {
+    for i in 0u64..8*32 { ch.low[i] = ch.low[32*32+i] }
+    for time in 0u64..32 {
+        for j in 0u64..288 { ch.input[319-j] = ch.input[287-j] }
+        for j in 0u64..32 { ch.input[31-j] = audio.samples[(time*32+j)*audio.channels+index].to_f64()*65536.0 }
+        let block = [0.0f64;64]
+        for j in 0u64..320 { block[j&63] += ch.input[j]*SBR_WINDOW[2*j] }
+        for k in 0u64..32 {
+            let sample = Complex {}
+            if k < limit {
+                for j in 0u64..64 {
+                    let v = plan.analysis[k*64+j]
+                    sample.re += v.re*block[j]
+                    sample.im += v.im*block[j]
+                }
+            }
+            ch.low[(8+time)*32+k] = sample
+        }
+    }
+}
+
+priv fn sbr_synthesis(mut ch: SbrChannel, plan: SbrPlan, mut audio: Audio, index: u64, n: u64) {
+    let step = 64/n
+    for time in 0u64..32 {
+        for j in 0u64..18*n { ch.output[20*n-1-j] = ch.output[18*n-1-j] }
+        for i in 0u64..2*n {
+            let sum = 0.0f64
+            for k in 0u64..n {
+                let v = plan.synthesis[i*n+k]
+                let sample = ch.bands[time*64+k]
+                sum += v.re*sample.re+v.im*sample.im
+            }
+            ch.output[i] = sum
+        }
+        for j in 0u64..n {
+            let sample = 0.0f64
+            for i in 0u64..5 {
+                sample += ch.output[i*4*n+j]*SBR_WINDOW[i*128+j*step]
+                sample += ch.output[i*4*n+3*n+j]*SBR_WINDOW[i*128+64+j*step]
+            }
+            audio.samples[(time*n+j)*audio.channels+index] = std.num.clamp(sample/32768.0,-8.0,8.0).to_f32()
+        }
+    }
+}
+
+priv fn sbr_synthesize(mut sbr: Sbr, audio: Audio) -> Audio {
+    let n = if sbr.doubled { 64u64 } else { 32u64 }
+    if sbr.plan.analysis.is_empty() {
+        sbr_plan(mut sbr.plan,n)
+        for _ in 0u64..audio.channels { sbr.channels.push(SbrChannel { low: Vec.filled(40*32,Complex {}), bands: Vec.filled(38*64,Complex {}) }) }
+    }
+    let channels = std.num.max(2u64,audio.channels)
+    let out = Audio { rate: sbr.rate, channels, speaker_mask: if audio.channels == channels { audio.speaker_mask } else { 3u32 },
+        samples: Vec.filled(channels*n*32,0.0) }
+    for ch in 0u64..audio.channels {
+        let index = aac_order(ch,audio.channels)
+        let limit = if sbr.config[ch].available { sbr.config[ch].bands.start } else { 32u64 }
+        sbr_analysis(mut sbr.channels[ch],sbr.plan,audio,index,limit)
+        sbr_adjust(mut sbr.channels[ch],sbr.config[ch],sbr.data[ch])
+    }
+    if audio.channels == 1 && sbr.stereo && !sbr.ps.is_empty() && sbr.ps[0].enabled {
+        if sbr.channels.len() == 1 {
+            sbr.channels.push(SbrChannel { low: [], bands: Vec.filled(32*64,Complex {}), output: sbr.channels[0].output })
+        }
+        ps_render(mut sbr.ps[0],mut sbr.channels)
+    }
+    for ch in 0u64..sbr.channels.len() {
+        sbr_synthesis(mut sbr.channels[ch],sbr.plan,mut out,aac_order(ch,channels),n)
+    }
+    if sbr.channels.len() == 1 {
+        for i in 0u64..n*32 { out.samples[2*i+1] = out.samples[2*i] }
+    }
+    sbr.offset += 1
+    out
+}

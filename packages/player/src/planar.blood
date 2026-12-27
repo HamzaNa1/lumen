@@ -1,0 +1,109 @@
+namespace player
+
+@derive(Copy, Eq)
+priv struct MotionVector {
+    x: i16 = 0
+    y: i16 = 0
+}
+
+@derive(Copy)
+priv struct VideoPlane {
+    offset: u64 = 0
+    stride: u64 = 0
+    rows: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+    sx: u64 = 0
+    sy: u64 = 0
+}
+
+// Chroma planes are equal halves or quarters of luma, or each the same size as luma.
+// A chunk that size keeps both directions of every deblocking pass in one worker.
+priv fn filter_span(planes: [VideoPlane;3], count: u64) -> u64 {
+    let y = planes[0].rows*planes[0].stride
+    if y < 524288 { count } else { y }
+}
+
+@derive(Copy)
+priv struct Phase {
+    at: u64
+    next: u64
+    weight: i64
+}
+
+@inline
+priv fn phase(pixel: u64, length: u64, shift: u64, location: i64) -> Phase {
+    let last = (length-1)>>shift
+    let origin = ((1u64<<shift)-1)*(if location == 1 { 0u64 } else if location == 3 { 8u64 } else { 4u64 })
+    let t = if pixel*8 > origin { (pixel*8-origin)>>shift } else { 0u64 }
+    Phase { at: t>>3, next: std.num.min(last,(t>>3)+1), weight: (t&7).to_i64() }
+}
+
+@inline
+priv fn interpolate_uv(bytes: [u8], samples: [i16], p: VideoPlane, x: Phase, y: Phase, step: u64) -> i64 {
+    let a = p.offset+y.at*p.stride
+    let u = component(bytes,samples,a+x.at*step)
+    let top = if x.weight == 0 { u*8 } else { u*8+(component(bytes,samples,a+x.next*step)-u)*x.weight }
+    if y.weight == 0 { return top*8 }
+    let b = p.offset+y.next*p.stride
+    let v = component(bytes,samples,b+x.at*step)
+    let bottom = if x.weight == 0 { v*8 } else { v*8+(component(bytes,samples,b+x.next*step)-v)*x.weight }
+    top*8+(bottom-top)*y.weight
+}
+
+priv fn planar_frame(mut colors: ColorOutput, s: VideoSignal, samples: [i16], planes: [VideoPlane;3], depth: i64, aspect: f64) -> Frame {
+    let y = planes[0]
+    let u = planes[1]
+    if u.sx == 1 && u.sy == 1 && y.offset == 0 && u.offset == y.rows*y.stride && s.matrix != 0 {
+        let frame = output420(mut colors,s,[],samples,depth,y.stride,y.rows,0,0,y.width,y.height)
+        frame.pixel_aspect = aspect
+        return move frame
+    }
+    scalar_frame(mut colors,s,[],samples,planes,depth,aspect,false)
+}
+
+priv fn scalar_frame(mut colors: ColorOutput, s: VideoSignal, bytes: [u8], samples: [i16], planes: [VideoPlane;3],
+    depth: i64, aspect: f64, packed: bool) -> Frame {
+    let code = s.matrix
+    let full = s.range == 2
+    let y = planes[0]
+    let u = planes[1]
+    let v = planes[2]
+    let m = color_matrix(code,full,y.height > 576 || y.width > 1024)
+    prepare_colors(mut colors,s)
+    let pixels = Vec.filled(y.width*y.height*4,0u8)
+    let hdr = hdr_storage(s,y.width,y.height)
+    let mid = 1i64<<(depth+5)
+    let bias = (m.bias<<(depth-8))*m.y
+    let center = if depth == 16 { 32768i64 } else { 0i64 }
+    let h = if s.horizontal == 2 { 2i64 } else { 1i64 }
+    let y_step = if packed { 2u64 } else { 1u64 }
+    let c_step = if packed { 4u64 } else { 1u64 }
+    for j in 0u64..y.height {
+        let py = phase(j,y.height,u.sy,s.vertical)
+        for i in 0u64..y.width {
+            let px = phase(i,y.width,u.sx,h)
+            let a = component(bytes,samples,y.offset+j*y.stride+i*y_step)+center
+            let b = interpolate_uv(bytes,samples,u,px,py,c_step)+center*64
+            let c = interpolate_uv(bytes,samples,v,px,py,c_step)+center*64
+            let dst = (j*y.width+i)*4
+            let pixel = if code == 0 {
+                // In the RGB color space the stored planes are G, B, R.
+                if colors.channel.is_empty() { rgb(0,c,a*64,b,depth-2) }
+                else { managed_yuv(colors,0,c*4,a*256,b*4,depth,mut hdr,dst) }
+            } else {
+                let luma = (a*m.y-bias)*64
+                let r = m.rv*(c-mid)
+                let g = -m.gu*(b-mid)-m.gv*(c-mid)
+                let blue = m.bu*(b-mid)
+                if colors.channel.is_empty() { rgb(luma+mid*16,r,g,blue,depth+10) }
+                else { managed_yuv(colors,luma,r,g,blue,depth+10,mut hdr,dst) }
+            }
+            std.bytes.store_u32_le(mut pixels.items,dst,pixel.to_u32())
+        }
+    }
+    let chroma = if u.sx == 0 { if u.sy == 0 { 444i64 } else { 440i64 } }
+        else if u.sx == 2 { 411i64 } else if u.sy == 0 { 422i64 } else { 420i64 }
+    Frame { width: y.width, height: y.height, pixel_aspect: aspect, pixels: move pixels, hdr_codes: move hdr, depth, chroma,
+        matrix: if code == 0 { 0 } else { m.code }, full_range: full, primaries: s.primaries, transfer: s.transfer }
+}

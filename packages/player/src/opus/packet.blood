@@ -1,0 +1,122 @@
+namespace player
+
+priv struct OpusHead {
+    channels: u64
+    streams: u64
+    coupled: u64
+    skip: u64
+    gain: f64
+    map: [u8;8] = [0;8]
+}
+
+priv fn opus_head(header: [u8]) -> OpusHead fails { Error } {
+    if header.len() < 19 || std.bytes.find(header,0,8,b"OpusHead") != 0 || header[8] > 15 { fail .Malformed }
+    let channels = header[9].to_u64()
+    if channels == 0 || channels > 8 { fail .Unsupported }
+    let db = std.bytes.load_u16_le(header,16).to_i64()
+    if db >= 32768 { db -= 65536 }
+    let h = OpusHead { channels, streams: 1, coupled: channels-1, skip: std.bytes.load_u16_le(header,10).to_u64(),
+        gain: 10.0f64.pow(db.to_f64()/5120.0) }
+    if header[18] == 0 {
+        if channels > 2 { fail .Malformed }
+        h.map[1] = 1
+        return h
+    }
+    if header[18] != 1 && header[18] != 255 { fail .Unsupported }
+    if header.len() < 21+channels { fail .Truncated }
+    h.streams = header[19].to_u64()
+    h.coupled = header[20].to_u64()
+    if h.streams == 0 || h.coupled > h.streams || h.streams+h.coupled > 8 { fail .Unsupported }
+    for i in 0u64..channels {
+        let v = header[21+i]
+        if v != 255 && v.to_u64() >= h.streams+h.coupled { fail .Malformed }
+        let ch = if header[18] == 1 { vorbis_output(channels,i) } else { i }
+        h.map[ch] = v
+    }
+    h
+}
+
+priv struct OpusPacket {
+    toc: u8
+    count: u64
+    samples: u64
+    lengths: [u64;48] = [0;48]
+    start: u64 = 0
+    size: u64 = 0
+}
+
+priv fn opus_samples(bytes: [u8]) -> u64 fails { Error } {
+    if bytes.is_empty() { fail .Truncated }
+    let cfg = (bytes[0]>>3).to_u64()
+    let n = if cfg >= 16 { 120u64<<(cfg&3) }
+        else if cfg >= 12 { 480u64<<(cfg&1) }
+        else if cfg&3 == 3 { 2880u64 }
+        else { 480u64<<(cfg&3) }
+    let count = match bytes[0]&3 {
+        0 => 1u64
+        3 => {
+            if bytes.len() < 2 { fail .Truncated }
+            (bytes[1]&63).to_u64()
+        }
+        _ => 2u64
+    }
+    if count == 0 || count*n > 5760 { fail .Malformed }
+    n*count
+}
+
+priv fn opus_length(data: [u8], mut at: u64) -> u64 fails { Error } {
+    if at >= data.len() { fail .Truncated }
+    let n = data[at].to_u64()
+    at += 1
+    if n < 252 { return n }
+    if at >= data.len() { fail .Truncated }
+    at += 1
+    n+4*data[at-1].to_u64()
+}
+
+// Multistream packets give the last frame's length explicitly except on the final stream.
+priv fn opus_packet(data: [u8], delimited: bool) -> OpusPacket fails { Error } {
+    let samples = opus_samples(data)?
+    let code = data[0]&3
+    let padding = 0u64
+    let count = if code == 0 { 1u64 } else { 2u64 }
+    let vbr = code == 2
+    let pos = 1u64
+    if code == 3 {
+        pos += 1
+        count = (data[1]&63).to_u64()
+        vbr = data[1]&128 != 0
+        if data[1]&64 != 0 {
+            loop {
+                if pos >= data.len() { fail .Truncated }
+                let more = data[pos]
+                pos += 1
+                if more != 255 { padding += more.to_u64(); break }
+                padding += 254
+                if padding > data.len() { fail .Truncated }
+            }
+        }
+    }
+    let p = OpusPacket { toc: data[0], count, samples: samples/count }
+    let known = 0u64
+    if vbr {
+        for i in 0u64..count-1 {
+            p.lengths[i] = opus_length(data,mut pos)?
+            known += p.lengths[i]
+        }
+    }
+    let repeat = if vbr { 1u64 } else { count }
+    let n = if delimited { opus_length(data,mut pos)? }
+        else {
+            if pos+known+padding > data.len() { fail .Truncated }
+            let left = data.len()-pos-known-padding
+            if left%repeat != 0 { fail .Malformed }
+            left/repeat
+        }
+    if n > 1275 { fail .Malformed }
+    p.start = pos
+    p.size = pos+known+repeat*n+padding
+    if p.size > data.len() { fail .Truncated }
+    for i in count-repeat..count { p.lengths[i] = n }
+    p
+}

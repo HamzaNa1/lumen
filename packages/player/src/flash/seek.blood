@@ -1,0 +1,91 @@
+namespace player
+
+priv fn flash_resume(mut m: Movie, at: u64) {
+    m.flash.phase = .Stream
+    m.offset = at
+    m.needed = std.num.min(m.size-at,FLASH_WINDOW)
+}
+
+priv fn flash_jump(mut m: Movie, at: u64) {
+    m.jumped = at > m.flash.begin
+    m.sample_count = 0
+    m.flash.syncing = false
+    m.flash.late = false
+    m.flash.dts = -1.0
+    for t in mut m.tracks {
+        if t.kind == .Video && m.jumped { m.flash.syncing = true }
+        t.ordered = 0
+        t.order.clear()
+        t.samples.clear()
+    }
+    flash_resume(mut m,at)
+}
+
+// A tag's trailing size points back to its own header. Verify both before seeking into a payload.
+priv fn flash_boundary(data: [u8]) -> u64 {
+    let pos = 0u64
+    while pos+16 <= data.len() {
+        if (data[pos] == 8 || data[pos] == 9) && flash_word(data,pos+8) == 0 {
+            let bytes = 11+flash_word(data,pos+1)
+            if bytes > 11 && pos+bytes+4 <= data.len() && std.bytes.load_u32_be(data,pos+bytes).to_u64() == bytes {
+                return pos
+            }
+        }
+        pos += 1
+    }
+    data.len()
+}
+
+priv fn flash_tail(mut m: Movie, data: [u8]) {
+    let end = data.len()
+    let found = 0u64
+    while end >= 15 && found != 3 {
+        let n = std.bytes.load_u32_be(data,end-4).to_u64()
+        if n < 11 || n > end-4 { break }
+        end -= n+4
+        let header = data[end..]
+        if flash_word(header,1)+11 != n || flash_word(header,8) != 0 { break }
+        let video = header[0] == 9
+        if !video && header[0] != 8 { continue }
+        let kind = if video { Kind.Video } else { Kind.Audio }
+        let i = m.track_index(kind,1) ?? { continue }
+        let mask = if video { 1u64 } else { 2u64 }
+        if found&mask != 0 { continue }
+        found |= mask
+        let t = m.tracks[i]
+        let stamp = flash_stamp(header)-m.flash.origin
+        m.duration = std.num.max(m.duration,stamp+t.samples[t.samples.len()-1].duration)
+    }
+}
+
+priv fn flash_probe(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if m.flash.phase == .Tail {
+        flash_tail(mut m,data)
+        m.flash.lower = m.flash.resume
+        m.flash.upper = m.size
+    } else {
+        let pos = flash_boundary(data)
+        let advance = false
+        if pos < data.len() {
+            let at = m.offset+pos
+            let time = flash_stamp(data[pos..])-m.flash.origin
+            let target = std.num.min(m.target,m.duration)
+            if time <= target-3.0 && at < m.flash.upper {
+                if time >= target-7.0 { flash_jump(mut m,at); return false }
+                advance = true
+                m.flash.lower = at
+            }
+        }
+        if !advance { m.flash.upper = m.offset }
+    }
+    if std.num.min(m.target,m.duration) > 8.0 && m.flash.upper-m.flash.lower > FLASH_WINDOW && m.flash.probes < 12 {
+        m.flash.probes += 1
+        m.flash.phase = .Search
+        m.offset = m.flash.lower+(m.flash.upper-m.flash.lower)/2
+        m.needed = std.num.min(m.size-m.offset,FLASH_WINDOW)
+        return false
+    }
+    if m.flash.lower > m.flash.resume { flash_jump(mut m,m.flash.lower); return false }
+    flash_resume(mut m,m.flash.resume)
+    flash_ready(mut m)
+}

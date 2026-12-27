@@ -1,0 +1,153 @@
+namespace player
+
+priv fn subtitle_pixel(frame: Frame, x: u64, y: u64) -> u32 {
+    std.bytes.load_u32_le(frame.pixels,(y*frame.width+x)*4)&0xffffff
+}
+
+test "seeks reconstruct split PGS objects, palette updates, crops, DVD fields and overlapping text" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/overlays.mkv")?
+        let movie = index(data)?
+        let pgs = movie.tracks[1].subtitle_window(1.2,2.0)?
+        assert pgs.samples[0].pts == 0.25
+        let dvd = movie.tracks[2].subtitle_window(0.75,2.0)?
+        assert dvd.config == movie.tracks[2].config
+        let p = Playback.open(move movie,Selection { seconds: 1.25, subtitle: 1 })?
+        let transparent = present(mut p,data)?.frame
+        assert subtitle_pixel(transparent,120,138) == 0x808080
+        assert subtitle_pixel(transparent,205,138) == 0x01ff00
+        assert subtitle_pixel(transparent,105,133) == 0
+        p.seek(Selection { seconds: 0.75, subtitle: 1 })?
+        assert subtitle_pixel(present(mut p,data)?.frame,120,138) == 0xffffff
+        p.seek(Selection { seconds: 1.6, subtitle: 1 })?
+        let crop = present(mut p,data)?.frame
+        assert subtitle_pixel(crop,120,138) == 0x808080 && subtitle_pixel(crop,205,138) == 0
+        for id in [1u64,2] {
+            p.seek(Selection { seconds: 2.5, subtitle: id })?
+            assert subtitle_pixel(present(mut p,data)?.frame,120,138) == 0
+        }
+        p.seek(Selection { seconds: 0.75, subtitle: 2 })?
+        let fields = present(mut p,data)?.frame
+        assert subtitle_pixel(fields,120,138) == 0xffffff
+        assert subtitle_pixel(fields,205,139) == 0x88
+        p.seek(Selection { seconds: 1.25, subtitle: 3 })?
+        let lines = present(mut p,data)?
+        assert lines.caption == "First\nSecond" && subtitle_pixel(lines.frame,120,138) == 0
+        p.seek(Selection { seconds: 1.75, subtitle: 3 })?
+        assert present(mut p,data)?.caption == "Second"
+        p.seek(Selection { seconds: 1.25 })?
+        assert present(mut p,data)?.caption.is_empty()
+        assert (try pgs_pixels(b"\0\x41\x01\0\0",256,1)) is .Err(.Malformed)
+        let sample = dvd.samples[0]
+        assert (try dvd_packet(dvd.config,sample,data[sample.offset..sample.offset+12])) is .Err(.Malformed)
+    }
+}
+
+priv fn subtitle_text(codec: str, data: [u8]) -> str fails { Error } {
+    let source = subtitle_source(codec,data)?
+    caption_dialogue(subtitle_script(codec,[]),source,0.0,0.0).text
+}
+
+test "caption decoding handles UTF-16, simultaneous web cues and ASS drawing commands" {
+    assert subtitle_text("tx3g",b"\0\x08\xfe\xff\0A\xd8\x3d\xde\x00")? == "A😀"
+    assert subtitle_text("tx3g",b"\0\x04\xff\xfe\x2d\x4e")? == "中"
+    assert (try subtitle_text("tx3g",b"\0\x04\xfe\xff\xd8\x00")) is .Err(.Truncated)
+    let pair = b"\0\0\0\x11vttc\0\0\0\x09paylA\0\0\0\x11vttc\0\0\0\x09paylB"
+    assert subtitle_text("wvtt",pair)? == "A\nB"
+    assert subtitle_text("D_WEBVTT/SUBTITLES",b"1\nline:90%\n<i>A &amp; B</i>")? == "A & B"
+    assert subtitle_text("S_TEXT/UTF8",b"{\\an8}At the top")? == "At the top"
+    let letters = Vec.new<Letter>()
+    for code: u32 in "Line 1 قبل 12:45".chars() { letters.push(Letter { span: 0, scalar: code }) }
+    order_letters(mut letters,FontBook {})
+    let visible = ""
+    for c in letters { visible.push_char(std.text.Char(c.scalar)) }
+    assert visible == "Line 1 12:45 لبق"
+    assert subtitle_text("S_TEXT/ASS",b"1,0,Default,,0,0,0,,{\\p1}m 1 1 l 2 2{\\p0}Hi\\Nthere")? == "Hi\nthere"
+}
+
+test "subtitle layout follows the selected track and playback time across seeks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/typeset.mkv")?
+        let movie = index(data)?
+        let window = movie.tracks[1].subtitle_window(2.4,3.8)?
+        assert window.config == movie.tracks[1].config && !window.config.is_empty()
+        let p = Playback.open(move movie,Selection { seconds: 1.5, subtitle: 1 })?
+        let both = present(mut p,data)?
+        assert both.caption == "CHAPTER TWO\nThe lights came on.\nWe could see the bridge."
+        let page = both.overlay.lettering
+        assert page.width == 1280.0 && page.height == 720.0 && page.lines.len() == 2
+        assert page.lines[0].anchor == 8 && page.lines[0].spans[0].pen.fill == 0x17d7fc
+        assert page.lines[1].spans[0].pen.size == 48.0 && page.lines[1].anchor == 2
+        p.seek(Selection { seconds: 3.5, subtitle: 1 })?
+        let marked = present(mut p,data)?
+        let runs = marked.overlay.lettering.lines[0].spans
+        assert runs.len() == 5 && runs[1].text == "left" && runs[1].pen.bold && runs[1].pen.fill == 0x35c7ff
+        assert !runs[2].pen.bold && runs[3].pen.italic && !runs[4].pen.italic
+        p.seek(Selection { seconds: 4.5, subtitle: 1 })?
+        let moving = present(mut p,data)?
+        let sign = moving.overlay.lettering.lines[0]
+        assert sign.positioned && sign.x == 640.0 && sign.y == 360.0 && sign.opacity == 1.0
+        p.seek(Selection { seconds: 4.125, subtitle: 1 })?
+        let early = present(mut p,data)?
+        assert early.overlay.lettering.lines[0].x == 320.0 && early.overlay.lettering.lines[0].opacity == 0.625
+        assert early.overlay.lettering != moving.overlay.lettering
+        p.seek(Selection { seconds: 2.5, subtitle: 2 })?
+        let web = present(mut p,data)?
+        assert web.caption == "Turn left at the clock."
+        let text = web.overlay.lettering.lines[0].spans
+        assert text[0].pen.fill == 0x22ccff && text[1].pen.bold && !text[2].pen.bold && text[3].pen.italic
+        p.seek(Selection { seconds: 5.5, subtitle: 2 })?
+        assert present(mut p,data)?.overlay.lettering.lines[0].anchor == 8
+        p.seek(Selection { seconds: 5.5 })?
+        assert present(mut p,data)?.overlay.lettering.lines.is_empty()
+    }
+}
+
+priv layer EmbeddedFonts: CaptionFonts {
+    fn load(family: str, bold: bool, italic: bool, script: u32) -> Vec<u8> { [] }
+}
+
+priv fn caption_pixel(image: CaptionImage, x: u64, y: u64) -> u32 {
+    if x < image.left || y < image.top || x >= image.left+image.width || y >= image.top+image.height { return 0 }
+    std.bytes.load_u32_le(image.pixels,((y-image.top)*image.width+x-image.left)*4)
+}
+
+test "attached glyphs and vector captions render on the video timeline without installed fonts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, EmbeddedFonts } {
+        let data = std.sys.Fs.read("tests/fixtures/typeset.mkv")?
+        let movie = window_index(data,9.625)?
+        let window = movie.tracks[1].subtitle_window(9.5,10.0)?
+        assert window.fonts is .Some(_) && movie.tracks[2].fonts is .None
+        let p = Playback.open(move movie,Selection { seconds: 9.625, subtitle: 1 })?
+        let first = present(mut p,data)?
+        let painter = CaptionPainter.new(false)
+        assert first.caption == "OÖ" && !first.overlay.font_data.is_empty()
+        painter.render(mut first,1280,800)
+        assert first.overlay.images.len() == 1
+        let image = first.overlay.images[0]
+        assert caption_pixel(image,609,400) == 0 && caption_pixel(image,609,380) == 0xffffffff
+        assert caption_pixel(image,659,364) == 0xffffffff && caption_pixel(image,669,364) == 0
+        let again = present(mut p,data)?
+        assert again.overlay.font_data.is_empty()
+        painter.render(mut again,1280,800)
+        assert first.overlay.revision != 0 && first.overlay.revision == again.overlay.revision
+        let decomposed = present(mut p,data)?
+        decomposed.overlay.lettering.lines[0].spans[0].text = "OÖ"
+        painter.render(mut decomposed,1280,800)
+        assert decomposed.overlay.images.len() == 1
+        let accented = decomposed.overlay.images[0]
+        assert accented.left == image.left && accented.top == image.top && accented.pixels == image.pixels
+        p.seek(Selection { seconds: 9.875, subtitle: 1 })?
+        let shape = present(mut p,data)?
+        painter.render(mut shape,1280,800)
+        assert shape.caption.is_empty() && shape.overlay.images.len() == 1
+        let mask = shape.overlay.images[0]
+        assert caption_pixel(mask,100,200) == 0xff3344ff && caption_pixel(mask,159,239) == 0xff3344ff
+        assert caption_pixel(mask,160,239) == 0 && caption_pixel(mask,159,240) == 0
+        p.seek(Selection { seconds: 9.625, subtitle: 1 })?
+        let broken = present(mut p,data)?
+        broken.overlay.font_data.truncate(20)
+        painter.render(mut broken,1280,800)
+        assert broken.caption == "OÖ" && broken.overlay.revision == 0 && broken.overlay.images.is_empty()
+    }
+}

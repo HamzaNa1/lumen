@@ -1,0 +1,99 @@
+namespace player
+
+// The AU, restart and major-sync checksums shift the input into the low bit of the register.
+priv fn mlp_crc(data: [u8], start: u64, end: u64, polynomial: u32, seed: u32) -> u32 {
+    let width = if polynomial == 45 { 16u32 } else { 8u32 }
+    let mask = (1u32<<width)-1
+    let value = seed
+    for i in start..end {
+        let v = (data[i>>3]>>(7-(i&7)).to_u8())&1
+        let high = value>>(width-1)
+        value = (((value<<1)|v.to_u32())&mask)^(high*polynomial)
+    }
+    value
+}
+
+@derive(Copy)
+priv struct MlpFormat {
+    rate: u64 = 0
+    frames: u64 = 0
+    streams: u64 = 0
+    layers: u64 = 0
+    channels: u64 = 0
+    mask: u32 = 0
+    order: [u64;8] = [0;8]
+    header: u64 = 0
+}
+
+priv fn mlp_size(data: [u8]) -> u64 fails { Error } {
+    if data.len() < 4 { fail .Truncated }
+    let n = 2*(std.bytes.load_u16_be(data,0).to_u64()&4095)
+    if n < 8 { fail .Malformed }
+    n
+}
+
+priv fn mlp_major(data: [u8]) -> bool {
+    data.len() >= 8 && (std.bytes.load_u32_be(data,4)&0xfffffffe) == 0xf8726fba
+}
+
+priv fn mlp_speakers(mut info: MlpFormat, groups: u64) fails { Error } {
+    let positions: [u32;12] = [3,4,8,0x600,0x5000,0xc0,0x30,0x100,0x800,0x600,0xc0,0x2000]
+    if groups == 0 || groups >= 4096 { fail .Unsupported }
+    for i in 0u64..12 {
+        if (groups>>i)&1 == 0 { continue }
+        let pair = positions[i]
+        if info.mask&pair != 0 { fail .Unsupported }
+        info.mask |= pair
+    }
+    let active = info.mask
+    for i in 0u64..12 {
+        if (groups>>i)&1 == 0 { continue }
+        let group = positions[i]
+        while group != 0 {
+            if info.channels >= 8 { fail .Unsupported }
+            let bit = group.trailing_zeros()
+            info.order[info.channels] = (active&((1u32<<bit)-1)).popcount().to_u64()
+            info.channels += 1
+            group &= group-1
+        }
+    }
+}
+
+priv fn mlp_header(data: [u8]) -> MlpFormat fails { Error } {
+    let n = mlp_size(data)?
+    if data.len() < 32 { fail .Truncated }
+    if !mlp_major(data) || std.bytes.load_u16_be(data,12) != 0xb752 { fail .Malformed }
+    let truehd = data[7] == 0xba
+    let end = 32u64
+    if truehd && data[29]&1 != 0 { end += 2+2*(data[30]>>4).to_u64() }
+    if data.len() < end { fail .Truncated }
+    if end >= n || mlp_crc(data,32,(end-2)*8,45,0) != std.bytes.load_u16_be(data,end-2).to_u32() { fail .Malformed }
+    let code = (data[if truehd { 8u64 } else { 9u64 }]>>4).to_u64()
+    let power = code&7
+    if power > 2 { fail .Unsupported }
+    let rate = if code < 8 { 48000u64 } else { 44100u64 }
+    let s = MlpFormat { rate: rate<<power, frames: 40u64<<power, streams: (data[20]>>4).to_u64(), header: end }
+    if s.streams == 0 || s.streams > 4 { fail .Unsupported }
+    let mask = data[21].to_u64()
+    if !truehd {
+        // DVD-Audio assignments 18–20 put the surround pair ahead of the second channel group.
+        let layouts: [u32;21] = [4,3,0x103,0x33,11,0x10b,0x3b,7,0x107,0x37,15,0x10f,0x3f,0x107,0x37,15,0x10f,0x3f,0x3b,0x37,0x3f]
+        let index = data[11]&31
+        if index >= 21 || s.streams > 2 || data[8]>>4 > 2 { fail .Unsupported }
+        if data[9]&15 != 15 && data[9]&15 != data[9]>>4 { fail .Unsupported }
+        s.mask = layouts[index]
+        s.channels = s.mask.popcount().to_u64()
+        s.layers = (1u64<<s.streams)-1
+        s.order = if index == 20 { [0,1,4,5,2,3,0,0] } else if index >= 18 { [0,1,3,4,2,0,0,0] } else { [0,1,2,3,4,5,0,0] }
+        return s
+    }
+    let assignment = std.bytes.load_u32_be(data,8).to_u64()
+    let eight = assignment&8191
+    let six = (assignment>>15)&31
+    s.layers = (mask>>4)&7
+    if s.layers == 0 { s.layers = (mask>>2)&3 }
+    if s.layers == 0 { s.layers = 1 }
+    if s.layers >= 1u64<<s.streams { fail .Malformed }
+    mlp_speakers(mut s,if eight != 0 { eight } else if six != 0 { six } else { 1u64 })?
+    s
+}

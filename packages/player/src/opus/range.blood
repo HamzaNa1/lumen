@@ -1,0 +1,112 @@
+namespace player
+
+// Opus interleaves an arithmetic stream from the front with raw bits from the end.
+priv struct OpusRange {
+    bytes: [u8]
+    front: u64 = 1
+    low: i64 = 0
+    span: i64 = 128
+    bits: i64 = 9
+    tail: u64 = 0
+    previous: i64 = 0
+    bad: bool = false
+}
+
+priv fn opus_range(packet: [u8]) -> OpusRange {
+    let v = if packet.is_empty() { 0i64 } else { packet[0].to_i64() }
+    let r = OpusRange { bytes: packet, previous: v, low: 127-(v>>1) }
+    o_normalize(mut r)
+    r
+}
+
+@inline
+priv fn o_normalize(mut r: OpusRange) {
+    while r.span <= 8388608 {
+        if r.span <= 0 { r.bad = true; r.span = 1i64<<31; r.low = 0; return }
+        let v = if r.front < r.bytes.len() { r.bytes[r.front].to_i64() } else { 0i64 }
+        let symbol = ((r.previous&1)<<7)|(v>>1)
+        r.low = ((r.low<<8)+255-symbol)&0x7fffffff
+        r.span <<= 8
+        r.previous = v
+        r.front += 1
+        r.bits += 8
+    }
+}
+
+@inline
+priv fn o_tell(r: OpusRange) -> i64 { r.bits-ilog(r.span.to_u64()).to_i64() }
+
+priv fn o_fraction(r: OpusRange) -> i64 {
+    let lg = ilog(r.span.to_u64()).to_i64()
+    let x = r.span>>(lg-16)
+    for _ in 0u64..3 {
+        x = (x*x)>>15
+        lg = 2*lg+(x>>16)
+        x >>= x>>16
+    }
+    8*r.bits-lg
+}
+
+@inline
+priv fn o_value(r: OpusRange, total: i64) -> i64 {
+    std.num.max(0i64,total-1-r.low/(r.span/total))
+}
+
+priv fn o_update(mut r: OpusRange, lo: i64, hi: i64, total: i64) {
+    let unit = r.span/total
+    let drop = unit*(total-hi)
+    r.low -= drop
+    r.span = if lo == 0 { r.span-drop } else { unit*(hi-lo) }
+    o_normalize(mut r)
+}
+
+priv fn o_bit(mut r: OpusRange, log: i64) -> bool {
+    let width = r.span>>log
+    let bit = r.low < width
+    if bit { r.span = width }
+    else { r.low -= width; r.span -= width }
+    o_normalize(mut r)
+    bit
+}
+
+priv fn o_icdf(mut r: OpusRange, table: [u8], precision: i64) -> i64 {
+    let unit = r.span>>precision
+    let prev = r.span
+    for i in 0u64..table.len() {
+        let v = unit*table[i].to_i64()
+        if r.low >= v {
+            r.low -= v
+            r.span = prev-v
+            o_normalize(mut r)
+            return i.to_i64()
+        }
+        prev = v
+    }
+    r.bad = true
+    0
+}
+
+priv fn o_bits(mut r: OpusRange, n: i64) -> i64 {
+    let value = 0i64
+    for i in 0i64..n {
+        let back = r.tail/8
+        if back < r.bytes.len() {
+            let byte = r.bytes[r.bytes.len()-back-1]
+            value |= ((byte>>(r.tail&7).to_u8())&1).to_i64()<<i
+        }
+        r.tail += 1
+    }
+    r.bits += n
+    value
+}
+
+priv fn o_uint(mut r: OpusRange, count: i64) -> i64 {
+    if count <= 1 { return 0 }
+    let shift = std.num.max(0i64,ilog((count-1).to_u64()).to_i64()-8)
+    let top = ((count-1)>>shift)+1
+    let v = o_value(r,top)
+    o_update(mut r,v,v+1,top)
+    let value = (v<<shift)+o_bits(mut r,shift)
+    if value >= count { r.bad = true; return count-1 }
+    value
+}

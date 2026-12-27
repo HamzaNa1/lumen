@@ -1,0 +1,97 @@
+namespace player
+
+priv struct SilkFrame {
+    mode: u64
+    parts: u64
+    rate: u64
+    gains: [i64;4] = [0;4]
+    lsf: [i64;16] = [0;16]
+    interp: i64 = 4
+    pitch: [i64;4] = [0;4]
+    taps: [[i64;5];4] = [[0;5];4]
+    scale: i64 = 0
+    excitation: Vec<i64> = []
+}
+
+@derive(Copy)
+priv struct SilkPredictor {
+    log_gain: i64 = 0
+    pitch: i64 = 0
+    voiced: bool = false
+}
+
+priv fn silk_gain(mut r: OpusRange, mut h: SilkPredictor, mut f: SilkFrame, conditional: bool) {
+    for k in 0u64..f.parts {
+        if k == 0 && !conditional {
+            let code = o_icdf(mut r,S_GAIN[(f.mode/2)*8..],8)*8+o_icdf(mut r,[224u8,192,160,128,96,64,32,0],8)
+            h.log_gain = std.num.max(code,h.log_gain-16)
+        } else {
+            let diff = o_icdf(mut r,S_DELTA,8)
+            h.log_gain = std.num.clamp(std.num.max(diff*2-16,h.log_gain+diff-4),0,63)
+        }
+        let log = ((0x1d1c71*h.log_gain)>>16)+2090
+        let v = 1i64<<(log>>7)
+        let x = log&127
+        f.gains[k] = v+(x+((-174*x*(128-x))>>16))*(v>>7)
+    }
+}
+
+priv fn silk_lag(mut r: OpusRange, rate: u64) -> i64 {
+    let msb = o_icdf(mut r,S_LAG,8)
+    let low = match rate {
+        8 => o_icdf(mut r,[192u8,128,64,0],8)
+        12 => o_icdf(mut r,[213u8,171,128,85,43,0],8)
+        _ => o_icdf(mut r,[224u8,192,160,128,96,64,32,0],8)
+    }
+    (msb+4)*(rate.to_i64()>>1)+low
+}
+
+priv fn silk_contour(mut r: OpusRange, mut f: SilkFrame, pitch: i64, data: [u8], offsets: [i64]) {
+    let pos = o_icdf(mut r,data,8).to_u64()
+    let rate = f.rate.to_i64()
+    for i in 0u64..f.parts {
+        f.pitch[i] = std.num.clamp(pitch+offsets[i*data.len()+pos],2*rate,18*rate)
+    }
+}
+
+priv fn silk_taps(mut r: OpusRange, mut f: SilkFrame, table: [u8], taps: [i64]) {
+    for i in 0u64..f.parts {
+        let start = o_icdf(mut r,table,8).to_u64()*5
+        for j in 0u64..5 { f.taps[i][j] = taps[start+j] }
+    }
+}
+
+priv fn silk_pitch(mut r: OpusRange, mut h: SilkPredictor, mut f: SilkFrame, conditional: bool, scaling: bool) {
+    let delta = if conditional && h.voiced { o_icdf(mut r,S_DELTA_LAG,8) } else { 0i64 }
+    h.pitch = if delta == 0 { silk_lag(mut r,f.rate) } else { h.pitch+delta-9 }
+    if f.rate == 8 {
+        if f.parts == 2 { silk_contour(mut r,mut f,h.pitch,S_CONTOUR_SHORT_NB,S_OFFSETS_SHORT_NB) }
+        else { silk_contour(mut r,mut f,h.pitch,S_CONTOUR_NB,S_OFFSETS_NB) }
+    } else {
+        if f.parts == 2 { silk_contour(mut r,mut f,h.pitch,S_CONTOUR_SHORT,S_OFFSETS_SHORT) }
+        else { silk_contour(mut r,mut f,h.pitch,S_CONTOUR,S_OFFSETS) }
+    }
+    match o_icdf(mut r,S_PERIOD,8) {
+        0 => silk_taps(mut r,mut f,S_LTP_0,S_TAPS_0)
+        1 => silk_taps(mut r,mut f,S_LTP_1,S_TAPS_1)
+        _ => silk_taps(mut r,mut f,S_LTP_2,S_TAPS_2)
+    }
+    let level = if scaling { o_icdf(mut r,[128u8,64,0],8) } else { 0i64 }
+    f.scale = [15565i64,12288,8192][level.to_u64()]
+}
+
+priv fn silk_frame(mut r: OpusRange, mut h: SilkPredictor, rate: u64, parts: u64, active: bool, conditional: bool, scaling: bool) -> SilkFrame {
+    let mode = if active { 2+o_icdf(mut r,S_FRAME,8) } else { o_icdf(mut r,S_QUIET,8) }
+    let f = SilkFrame { mode: mode.to_u64(), parts, rate }
+    silk_gain(mut r,mut h,mut f,conditional)
+    if rate == 16 {
+        silk_lsf(mut r,mut f,S_LSF_FIRST_WB,S_LSF_VQ_WB,S_LSF_SELECT_WB,S_LSF_SECOND_WB,S_LSF_PRED_WB,S_LSFGAP_WB)
+    } else {
+        silk_lsf(mut r,mut f,S_LSF_FIRST_NB,S_LSF_VQ_NB,S_LSF_SELECT_NB,S_LSF_SECOND_NB,S_LSF_PRED_NB,S_LSFGAP_NB)
+    }
+    if parts == 4 { f.interp = o_icdf(mut r,[243u8,221,192,181,0],8) }
+    if mode >= 4 { silk_pitch(mut r,mut h,mut f,conditional,scaling) }
+    h.voiced = mode >= 4
+    f.excitation = silk_excitation(mut r,f.mode,parts*5*rate)
+    f
+}

@@ -1,0 +1,120 @@
+namespace player
+
+priv fn ape_info(t: Track) -> Ape fails { Error } {
+    if t.config.len() != 6 { fail .Malformed }
+    let version = std.bytes.load_u16_le(t.config,0).to_u64()
+    let mode = std.bytes.load_u16_le(t.config,2).to_u64()
+    let flags = std.bytes.load_u16_le(t.config,4).to_u64()
+    if version < 3930 || version > 3990 || mode < 1000 || mode > 5000 || mode%1000 != 0 { fail .Unsupported }
+    if t.channels == 0 || t.channels > 8 || t.rate < 1000 || t.rate > 384000 { fail .Unsupported }
+    if t.depth == 0 || t.depth > 32 || t.depth%8 != 0 || (flags&4096 != 0 && t.depth != 32) { fail .Unsupported }
+    if version < 3990 && (t.channels > 2 || t.depth > 24) { fail .Unsupported }
+    Ape { version, level: mode/1000, rate: t.rate, channels: t.channels, depth: t.depth, flags, mask: t.speaker_mask }
+}
+
+priv fn ape_mask(header: [u8], channels: u64) -> u32 {
+    if header.len() >= 12 && std.bytes.load_u32_be(header,8) == tag("WAVE") {
+        let fmt = riff_child(header[12..],"fmt ") ?? { return 0 }
+        if fmt.len() >= 40 && std.bytes.load_u16_le(fmt,0) == 0xfffe {
+            let mask = std.bytes.load_u32_le(fmt,20)
+            if valid_mask(mask,channels) { return mask }
+        }
+    }
+    rear_speakers(channels)
+}
+
+priv fn ape_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let version = std.bytes.load_u16_le(data,4)
+    if version < 3930 || version > 3990 { fail .Unsupported }
+    let length = m.size-m.offset
+    let table = 0u64
+    let table_size = 0u64
+    let wave_size = 0u64
+    let end = length
+    let per_frame = if version < 3950 { 73728u64 } else { 294912u64 }
+    let last = 0u64
+    let count = 0u64
+    let track = Track { kind: .Audio, id: 1, codec: "ape", config: data[4..6].to_vec() }
+    if version >= 3980 {
+        if data.len() < 52 { m.needed = 52; return false }
+        let base = std.bytes.load_u32_le(data,8).to_u64()
+        let size = std.bytes.load_u32_le(data,12).to_u64()
+        table_size = std.bytes.load_u32_le(data,16).to_u64()
+        wave_size = std.bytes.load_u32_le(data,20).to_u64()
+        let bytes = std.bytes.load_u64_le(data,24)
+        let trailer = std.bytes.load_u32_le(data,32).to_u64()
+        if base < 52 || size < 24 || table_size%4 != 0 { fail .Malformed }
+        table = base+size
+        if table+table_size > MAX_INDEX_BYTES { fail .Limit }
+        let start = table+table_size+wave_size
+        if start+trailer > length || bytes > length-start-trailer { fail .Truncated }
+        end = start+bytes
+        if data.len() < table { m.needed = table; return false }
+        track.config.append_move(data[base..base+4].to_vec())
+        per_frame = std.bytes.load_u32_le(data,base+4).to_u64()
+        last = std.bytes.load_u32_le(data,base+8).to_u64()
+        count = std.bytes.load_u32_le(data,base+12).to_u64()
+        track.depth = std.bytes.load_u16_le(data,base+16).to_u64()
+        track.channels = std.bytes.load_u16_le(data,base+18).to_u64()
+        track.rate = std.bytes.load_u32_le(data,base+20).to_u64()
+    } else {
+        if data.len() < 40 { m.needed = 40; return false }
+        track.config.append_move(data[6..10].to_vec())
+        let flags = std.bytes.load_u16_le(data,8)
+        track.depth = if flags&1 != 0 { 8 } else if flags&8 != 0 { 24 } else { 16 }
+        track.channels = std.bytes.load_u16_le(data,10).to_u64()
+        track.rate = std.bytes.load_u32_le(data,12).to_u64()
+        if flags&32 == 0 { wave_size = std.bytes.load_u32_le(data,16).to_u64() }
+        let trailer = std.bytes.load_u32_le(data,20).to_u64()
+        if trailer > length { fail .Truncated }
+        end -= trailer
+        count = std.bytes.load_u32_le(data,24).to_u64()
+        last = std.bytes.load_u32_le(data,28).to_u64()
+        table = if flags&4 == 0 { 32 } else { 36 }
+        table_size = count*4
+        if flags&16 != 0 {
+            table_size = std.bytes.load_u32_le(data,table).to_u64()*4
+            table += 4
+        }
+    }
+    let _ = ape_info(track)?
+    if per_frame == 0 || per_frame > 1179648 || last == 0 || last > per_frame || count == 0 || count*4 > table_size { fail .Malformed }
+    if count > MAX_SAMPLES || table+table_size > MAX_INDEX_BYTES { fail .Limit }
+    let first = table+table_size+wave_size
+    if first >= end { fail .Truncated }
+    // Older headers omit compressed size. A trailing tag can end partway through a word.
+    if version < 3980 { end -= (end-first)&3 }
+    let needed = table+table_size+std.num.min(wave_size,4096u64)
+    if needed > MAX_INDEX_BYTES { fail .Limit }
+    if data.len() < needed { m.needed = needed; return false }
+    let wave = table+table_size
+    if version < 3980 && wave_size > 0 && std.bytes.load_u32_be(data,table) == tag("RIFF") {
+        wave = table
+        table += wave_size
+        if first > MAX_INDEX_BYTES { fail .Limit }
+        if data.len() < first { m.needed = first; return false }
+    }
+    track.speaker_mask = ape_mask(data[wave..wave+std.num.min(wave_size,4096u64)],track.channels)
+    let current = first
+    let rate = track.rate.to_f64()
+    for i in 0u64..count {
+        let next = end
+        let frames = last
+        if i+1 < count {
+            frames = per_frame
+            next = (current&~0xffffffffu64)|std.bytes.load_u32_le(data,table+(i+1)*4).to_u64()
+            if next < current { next += 4294967296 }
+        }
+        // The seek table counts bytes in stream order, but each group of four is stored in reverse.
+        let skip = (current-first)&3
+        if next > end || next < current+8 { fail .Malformed }
+        let size = (next-current+skip+3)&~3u64
+        if size > MAX_PACKET { fail .Limit }
+        if size > length-(current-skip) { fail .Truncated }
+        track.samples.push(Sample { offset: m.offset+current-skip, size: size.to_u32(), word_skip: skip.to_u8(),
+            pts: (i*per_frame).to_f64()/rate, duration: frames.to_f64()/rate, key: true })
+        current = next
+    }
+    m.tracks.push(move track)
+    true
+}

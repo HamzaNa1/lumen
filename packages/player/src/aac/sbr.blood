@@ -1,0 +1,90 @@
+namespace player
+
+priv struct SbrConfig {
+    header: SbrHeader = SbrHeader {}
+    bands: SbrBands = SbrBands {}
+    reset: bool = true
+    slot: u64 = 0
+    available: bool = false
+}
+
+priv struct Sbr {
+    plan: SbrPlan = SbrPlan {}
+    channels: Vec<SbrChannel> = []
+    rate: u64 = 0
+    doubled: bool = true
+    stereo: bool = false
+    ps: Vec<Ps> = []
+    offset: u64 = 0
+    config: Vec<SbrConfig> = []
+    history: Vec<SbrScales> = []
+    data: Vec<SbrData> = []
+}
+
+priv fn sbr_prepare(mut ext: Sbr, rate: u64, channels: u64) {
+    if ext.rate == 0 { ext.rate = rate*2 }
+    if !ext.data.is_empty() { return }
+    for _ in 0u64..channels {
+        ext.config.push(SbrConfig {})
+        ext.history.push(SbrScales {})
+        ext.data.push(SbrData {})
+    }
+}
+
+priv fn sbr_side(mut b: Bits, mut ext: Sbr, start: u64, width: u64, end: u64) fails { Error } {
+    let count = ext.config.len()
+    if width == 0 || width > 2 || start+width > count { fail .Audio }
+    let h = ext.config[start].header
+    let reset = ext.config[start].bands.start == 0
+    if flag(mut b)? {
+        let next = sbr_header(mut b)?
+        reset = reset || next.start != h.start || next.stop != h.stop || next.scale != h.scale ||
+            next.alter != h.alter || next.crossover != h.crossover || next.noise != h.noise
+        if reset || h.limiter != next.limiter { ext.config[start].bands = sbr_bands(next,if ext.doubled { ext.rate } else { ext.rate*2 })? }
+        h = next
+    } else if reset { return }
+    let bands = ext.config[start].bands
+    for ch in start..start+width {
+        ext.config[ch] = SbrConfig { header: h, bands,reset,available: true }
+        ext.data[ch] = SbrData {}
+    }
+    sbr_data(mut b,h,bands,mut ext.history[start..start+width],mut ext.data[start..start+width])?
+    if reset {
+        for ch in start..start+width { ext.config[ch].slot = (ext.offset*32 + ext.data[ch].grid.bounds[0])&511 }
+    }
+    if flag(mut b)? {
+        let size = bits(mut b,4)?.to_u64()
+        if size == 15 { size += bits(mut b,8)?.to_u64() }
+        if b.pos+size*8 > end { fail .Truncated }
+        let limit = b.pos+size*8
+        if count == 1 && size > 0 && bits(mut b,2)? == 2 {
+            if ext.ps.is_empty() { ext.ps.push(Ps {}) }
+            ps_data(mut b,mut ext.ps[0],limit)?
+            ext.stereo = ext.ps[0].enabled
+        }
+    }
+    if b.pos > end { fail .Truncated }
+}
+
+priv fn aac_fill(mut b: Bits, mut d: Aac, channel: u64, width: u64, tag: u64) fails { Error } {
+    let size = audio_fill_size(mut b,tag)?
+    if size == 0 { return }
+    let end = b.pos+size*8
+    if end > b.data.len()*8 { fail .Truncated }
+    let id = bits(mut b,4)?
+    if id == 13 || id == 14 {
+        if id == 14 { let _ = bits(mut b,10)? }
+        sbr_prepare(mut d.sbr,d.rate,d.channels)
+        sbr_side(mut b,mut d.sbr,channel-width,width,end)?
+    }
+    b.pos = end
+}
+
+priv fn aac_order(channel: u64, count: u64) -> u64 {
+    if count < 3 { return channel }
+    if channel == 0 { return 2 }
+    if channel <= 2 { return channel-1 }
+    if count == 8 && channel < 7 { return if channel < 5 { channel+3 } else { channel-1 } }
+    if count >= 6 { return if channel+1 == count { 3u64 } else { channel+1 } }
+    channel
+}

@@ -1,0 +1,158 @@
+namespace player
+
+@derive(Copy)
+priv struct HVector {
+    x: i64 = 0
+    y: i64 = 0
+    index: i64 = -1
+    poc: i64 = 0
+    long: bool = false
+}
+
+@derive(Copy)
+priv struct HCell {
+    depth: i8 = -1
+    mode: i8 = -1
+    chroma: i8 = -1
+    qp: i8 = 0
+    ready: u8 = 0
+    cbf: bool = false
+    skip: bool = false
+    no_filter: bool = false
+    transform: u8 = 0
+    prediction: u8 = 0
+    motion: u32 = 0
+}
+
+@derive(Copy)
+priv struct HSao {
+    kind: i64 = 0
+    band: i64 = 0
+    edge: i64 = 0
+    offset: [i64;5] = [0;5]
+}
+
+@derive(Copy)
+priv struct HCtb {
+    tile: i64 = -1
+    slice: i64 = -1
+    sao: [HSao;3] = [HSao {};3]
+    deblock: bool = true
+    beta: i64 = 0
+    tc: i64 = 0
+    across: bool = false
+    chroma: [i64;2] = [0;2]
+}
+
+priv struct HPicture {
+    yuv: Vec<i16>
+    mv: Vec<[HVector;2]> = []
+    poc: i64 = 0
+    reference: bool = false
+    output: bool = false
+}
+
+priv fn h_workspace() -> Vec<Sum8> {
+    Vec.filled(512,Sum8 { lo: std.simd.i32x4.splat(0), hi: std.simd.i32x4.splat(0) })
+}
+
+priv struct HFrame {
+    pic: HPicture
+    cells: Vec<HCell>
+    prediction: Vec<Sum8> = h_workspace()
+    partitions: Vec<Vec<HMotionBlock>> = []
+    spatial: Vec<HSpatial> = []
+    vectors: Vec<[HVector;2]> = [[HVector {};2]]
+    blocks: Vec<HCtb>
+    tile: i64 = 0
+    slice: i64 = 0
+    prev_qp: i64 = 0
+    qp: i64 = 0
+    delta: bool = false
+    adjusted: bool = false
+    adjustment: [i64;2] = [0;2]
+    luma: Vec<i64> = []
+    carry: [u8;1024] = [0;1024]
+    wave: [u8;1024] = [0;1024]
+    wave_at: i64 = -1
+    count: i64 = 0
+}
+
+pub struct Hevc {
+    priv colors: ColorOutput = ColorOutput {}
+    priv config: HConfig
+    priv dpb: Vec<HPicture> = []
+    priv prev: i64 = 0
+    priv skip_leading: bool = false
+    priv ended: bool = true
+    priv order: HOrder = HOrder {}
+}
+
+pub fn Hevc.new(data: [u8]) -> Hevc fails { Error } {
+    Hevc { config: h_config(data)? }
+}
+
+@inline
+priv fn h_ctb(s: HSequence, x: i64, y: i64) -> u64 { ((y>>s.ctb)*s.cols+(x>>s.ctb)).to_u64() }
+
+@inline
+priv fn h_cell(s: HSequence, x: i64, y: i64) -> u64 { ((y>>2)*(s.width>>2)+(x>>2)).to_u64() }
+
+@inline
+priv fn h_here(f: HFrame, s: HSequence, x: i64, y: i64) -> bool {
+    if x < 0 || y < 0 || x >= s.width || y >= s.height { return false }
+    let b = f.blocks[h_ctb(s,x,y)]
+    b.tile == f.tile && b.slice == f.slice
+}
+
+priv fn h_neighbor(f: HFrame, s: HSequence, x: i64, y: i64) -> HCell {
+    if h_here(f,s,x,y) { f.cells[h_cell(s,x,y)] } else { HCell {} }
+}
+
+@inline
+priv fn h_depth(s: HSequence, plane: u64) -> i64 {
+    if plane == 0 { s.depth } else { s.chroma_depth }
+}
+
+// Center full 16-bit samples so predictions and filters keep their signed 16-bit storage.
+@inline
+priv fn h_bias(depth: i64) -> i64 {
+    if depth == 16 { 32768i64 } else { 0i64 }
+}
+
+@inline
+priv fn h_clip(v: i64, depth: i64) -> i16 {
+    if depth == 16 { std.num.clamp(v,-32768,32767).to_i16() } else { clip_pixel(v,depth) }
+}
+
+@inline
+priv fn h_sx(s: HSequence, plane: u64) -> i64 {
+    if plane != 0 && (s.format == 1 || s.format == 2) { 2i64 } else { 1i64 }
+}
+
+@inline
+priv fn h_sy(s: HSequence, plane: u64) -> i64 {
+    if plane != 0 && s.format == 1 { 2i64 } else { 1i64 }
+}
+
+@inline
+priv fn h_planes(s: HSequence) -> u64 {
+    if s.format == 0 { 1u64 } else { 3u64 }
+}
+
+@inline
+priv fn h_base(s: HSequence, plane: u64) -> u64 {
+    let count = (s.width*s.height).to_u64()
+    if plane == 0 { 0u64 } else { count+(plane-1)*(count/(h_sx(s,1)*h_sy(s,1)).to_u64()) }
+}
+
+priv fn h_mark(mut f: HFrame, s: HSequence, x: i64, y: i64, w: i64, h: i64, transform: bool) {
+    for dy in 0i64..h/4 {
+        let at = h_cell(s,x,y+dy*4)
+        if transform { f.cells[at].transform |= 1 } else { f.cells[at].prediction |= 1 }
+    }
+    for dx in 0i64..w/4 {
+        let at = h_cell(s,x+dx*4,y)
+        if transform { f.cells[at].transform |= 2 } else { f.cells[at].prediction |= 2 }
+    }
+}

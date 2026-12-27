@@ -1,0 +1,166 @@
+namespace player
+
+priv fn a1_motion_delta(h: A1Header, mut r: A1Reader, axis: u64) -> i64 fails { Error } {
+    let ctx = 2*a1_num(h.intra)+axis
+    let neg = a1_prob(mut r,ACDF_MV_SIGN,ctx)?
+    let cls = a1_sym(mut r,ACDF_MV_CLASS,ctx,11)?
+    let whole = 0u64
+    if cls == 0 { whole = a1_num(a1_prob(mut r,ACDF_MV_CLASS0_BIT,ctx)?) }
+    else {
+        whole = 1u64<<cls
+        for i in 0u64..cls { whole += a1_num(a1_prob(mut r,ACDF_MV_BIT,ctx*10+i)?)<<i }
+    }
+    let fraction = 3u64
+    if !h.integer {
+        fraction = if cls == 0 { a1_sym(mut r,ACDF_MV_CLASS0_FR,ctx*2+whole,4)? }
+            else { a1_sym(mut r,ACDF_MV_FR,ctx,4)? }
+    }
+    let hp = !h.precise || a1_prob(mut r,if cls == 0 { ACDF_MV_CLASS0_HP } else { ACDF_MV_HP },ctx)?
+    let value = (whole*8+fraction*2+a1_num(hp)+1).to_i64()
+    if neg { -value } else { value }
+}
+
+priv fn a1_vector(h: A1Header, mut r: A1Reader, base: MotionVector) -> MotionVector fails { Error } {
+    let joint = a1_sym(mut r,ACDF_MV_JOINT,a1_num(h.intra),4)?
+    let y = base.y.to_i64()
+    let x = base.x.to_i64()
+    if joint&2 != 0 { y += a1_motion_delta(h,mut r,0)? }
+    if joint&1 != 0 { x += a1_motion_delta(h,mut r,1)? }
+    if x.abs() >= 16384 || y.abs() >= 16384 { fail .Malformed }
+    MotionVector { x: x.to_i16(), y: y.to_i16() }
+}
+
+priv fn a1_displacement(h: A1Header, t: A1Tile, a: A1Block, s: A1Stack) -> MotionVector {
+    for k in 0u64..2 {
+        let v = s.vectors[k][0]
+        if v != (MotionVector {}) { return v }
+    }
+    let distance = 32*h.s.sb.to_i64()
+    if a.y < t.top+h.s.sb { MotionVector { x: (-distance-2048).to_i16() } }
+    else { MotionVector { y: (-distance).to_i16() } }
+}
+
+priv fn a1_inter_mode(h: A1Header, mut r: A1Reader, a: A1Block, s: A1Stack) -> u64 fails { Error } {
+    if a.cell.skip_mode { return 18u64 }
+    if h.seg.mask[a.seg]&192 != 0 { return 16u64 }
+    if a.cell.refs[1] > 0 {
+        let map = [[0u64,1,1,1,1],[1u64,2,3,4,4],[4u64,4,5,6,7]]
+        let ctx = map[s.ref_ctx/2][std.num.min(4u64,s.new_ctx)]
+        return 18+a1_sym(mut r,ACDF_COMPOUND_MODE,ctx,8)?
+    }
+    if !a1_prob(mut r,ACDF_NEW_MV,s.new_ctx)? { return 17u64 }
+    if !a1_prob(mut r,ACDF_ZERO_MV,s.zero)? { return 16u64 }
+    14+a1_num(a1_prob(mut r,ACDF_REF_MV,s.ref_ctx)?)
+}
+
+priv fn a1_assign(h: A1Header, mut r: A1Reader, mut a: A1Block, s: A1Stack) fails { Error } {
+    let mode = a1_inter_mode(h,mut r,a,s)?
+    a.cell.y = mode.to_u8()
+    let near = mode == 15 || mode == 19 || mode == 22 || mode == 23
+    let pos = a1_num(near)
+    if near || mode == 17 || mode == 25 {
+        for j in 0u64..2 {
+            if s.count <= pos+1 { break }
+            let ctx = if s.weight[pos] < 640 { 2u64 } else { a1_num(s.weight[pos+1] < 640) }
+            if !a1_prob(mut r,ACDF_DRL_MODE,ctx)? { break }
+            pos += 1
+        }
+    }
+    let modes = [[14u64,14],[15u64,15],[14u64,17],[17u64,14],[15u64,17],[17u64,15],[16u64,16],[17u64,17]]
+    for i in 0u64..1+a1_num(a.cell.refs[1] > 0) {
+        let m = if mode < 18 { mode } else { modes[mode-18][i] }
+        let k = if m == 14 || (m == 17 && s.count <= 1) { 0u64 } else { pos }
+        let v = if m == 16 { s.global[i] } else { s.vectors[k][i] }
+        if m == 17 { v = a1_vector(h,mut r,v)? }
+        a.cell.mv[i] = v
+    }
+}
+
+@derive(Copy)
+priv struct A1Points {
+    count: u64 = 0
+    scanned: u64 = 0
+    point: [[i64;4];8] = [[0;4];8]
+}
+
+priv fn a1_warp_sample(f: A1Frame, a: A1Block, mut points: A1Points, x: u64, y: u64) {
+    if points.scanned >= 8 { return }
+    let c = f.cells[y*f.pic.h.cols+x]
+    if c.refs != a.cell.refs || c.inter_intra { return }
+    let w = A1_BW[c.size.to_u64()]
+    let h = A1_BH[c.size.to_u64()]
+    let px = ((x/w*w)*32+w*16-8).to_i64()
+    let py = ((y/h*h)*32+h*16-8).to_i64()
+    let vx = c.mv[0].x.to_i64()
+    let vy = c.mv[0].y.to_i64()
+    let diff = (vx-a.cell.mv[0].x.to_i64()).abs()+(vy-a.cell.mv[0].y.to_i64()).abs()
+    let ok = diff <= std.num.clamp(4*std.num.max(a.w,a.h).to_i64(),16,112)
+    points.scanned += 1
+    if !ok && points.scanned > 1 { return }
+    points.point[points.count] = [px,py,px+vx,py+vy]
+    if ok { points.count += 1 }
+}
+
+priv fn a1_samples(f: A1Frame, t: A1Tile, a: A1Block) -> A1Points {
+    let points = A1Points {}
+    let left = a.left && a.top
+    let right = a.top && a.w <= 16 && a.h <= 16 && a.x+a.w < t.right
+    if a.top {
+        let size = A1_BW[a.above.size.to_u64()]
+        if a.w <= size {
+            if a.x%size != 0 { left = false }
+            if size > a.w+a.x%size { right = false }
+        }
+        let x = a.x
+        while x < std.num.min(t.right,a.x+a.w) {
+            a1_warp_sample(f,a,mut points,x,a.y-1)
+            x += A1_BW[f.cells[(a.y-1)*f.pic.h.cols+x].size.to_u64()]
+        }
+    }
+    if a.left {
+        let size = A1_BH[a.west.size.to_u64()]
+        if a.h <= size && a.y%size != 0 { left = false }
+        let y = a.y
+        while y < std.num.min(t.bottom,a.y+a.h) {
+            a1_warp_sample(f,a,mut points,a.x-1,y)
+            y += A1_BH[f.cells[y*f.pic.h.cols+a.x-1].size.to_u64()]
+        }
+    }
+    if left { a1_warp_sample(f,a,mut points,a.x-1,a.y-1) }
+    if right { a1_warp_sample(f,a,mut points,a.x+a.w,a.y-1) }
+    if points.scanned > 0 && points.count == 0 { points.count = 1 }
+    points
+}
+
+priv fn a1_overlap(f: A1Frame, a: A1Block) -> bool {
+    let h = f.pic.h
+    if a.top {
+        let x = a.x|1
+        while x < std.num.min(h.cols,a.x+a.w) {
+            if f.cells[(a.y-1)*h.cols+x].refs[0] != 0 { return true }
+            x += 2
+        }
+    }
+    if a.left {
+        let y = a.y|1
+        while y < std.num.min(h.rows,a.y+a.h) {
+            if f.cells[y*h.cols+a.x-1].refs[0] != 0 { return true }
+            y += 2
+        }
+    }
+    false
+}
+
+priv fn a1_motion_mode(d: Av1, f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
+    let h = f.pic.h
+    if a.cell.skip_mode || a.cell.refs[1] != 0 || !h.switch_motion || a.w < 2 || a.h < 2 || a.cell.inter_intra { return }
+    let ref = a.cell.refs[0].to_u64()
+    if !h.integer && a.cell.y == 16 && h.gm[ref].kind > 1 { return }
+    if !a1_overlap(f,a) { return }
+    let prev = d.pictures[h.refs[ref]].h
+    if !h.integer && h.warp && prev.output_width == h.width && prev.height == h.height {
+        a.points = a1_samples(f,t,a)
+    }
+    if a.points.count == 0 { a.cell.motion = a1_num(a1_prob(mut t.r,ACDF_USE_OBMC,a.size)?).to_u8() }
+    else { a.cell.motion = a1_sym(mut t.r,ACDF_MOTION_MODE,a.size,3)?.to_u8() }
+}

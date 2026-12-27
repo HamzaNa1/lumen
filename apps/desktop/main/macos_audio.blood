@@ -1,0 +1,100 @@
+namespace desktop
+
+@repr(C)
+@derive(Copy)
+priv struct StreamDescription {
+    rate: f64
+    format: u32 = 0x6c70636d
+    flags: u32 = 12
+    packet: u32
+    frames: u32 = 1
+    frame: u32
+    channels: u32
+    bits: u32 = 16
+    reserved: u32 = 0
+}
+
+priv shareable extern service AudioQueue {
+    @c_symbol("lumen_buffer_finished")
+    fn callback() -> std.ffi.CFn<fn(u64,u64,u64)>
+    fn open(@ptr format: [StreamDescription], cb: u64, context: u64, run_loop: u64, mode: u64, flags: u32, mut handle: u64) -> i32 = "AudioQueueNewOutput"
+    fn position(handle: u64, timeline: u64, @ptr mut time: [u64], discontinuity: u64) -> i32 = "AudioQueueGetCurrentTime"
+    fn property(handle: u64, id: u32, @ptr data: [u32], length: u32) -> i32 = "AudioQueueSetProperty"
+    fn allocate(handle: u64, bytes: u32, mut buffer: u64) -> i32 = "AudioQueueAllocateBuffer"
+    fn submit(handle: u64, buffer: u64, count: u32, descriptions: u64) -> i32 = "AudioQueueEnqueueBuffer"
+    fn start(handle: u64, timestamp: u64) -> i32 = "AudioQueueStart"
+    fn dispose(handle: u64, immediate: u8) -> i32 = "AudioQueueDispose"
+    fn create(initial: i64) -> u64 = "dispatch_semaphore_create"
+    fn signal(sem: u64) -> i64 = "dispatch_semaphore_signal"
+    fn wait(sem: u64, until: u64) -> i64 = "dispatch_semaphore_wait"
+    fn deadline(base: u64, ns: i64) -> u64 = "dispatch_time"
+    fn release(sem: u64) = "dispatch_release"
+}
+
+@c_fn("lumen_buffer_finished")
+pub fn buffer_finished(sem: u64, queue: u64, buffer: u64) {
+    if std.os.target() == std.os.Os.MacOs {
+        provide { AudioQueue } { let _ = AudioQueue.signal(sem) }
+    }
+}
+
+priv fn mac_buffer(queue: u64, buffer: u64, bytes: [u8], capacity: u64) -> bool needs { AudioQueue, AudioMemory } {
+    if bytes.len() > capacity { return false }
+    // AudioQueueBuffer has a const data pointer at byte 8 and a mutable byte count at 16.
+    let ptr = [0u8;8]
+    let _ = AudioMemory.get(mut ptr,buffer+8,8)
+    let addr = std.bytes.load_u64_le(ptr,0)
+    if addr == 0 { return false }
+    let size = Vec.filled(4,0u8)
+    std.bytes.store_u32_le(mut size.items,0,bytes.len().to_u32())
+    let _ = AudioMemory.put(addr,bytes,bytes.len())
+    let _ = AudioMemory.put(buffer+16,size,4)
+    AudioQueue.submit(queue,buffer,0,0) == 0
+}
+
+priv fn mac_output(
+    first: Sound, commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, mut pending: Option<Sound>
+) -> bool needs { AudioQueue, AudioMemory, std.sys.Clock } {
+    let sem = AudioQueue.create(0)
+    if sem == 0 { return false }
+    defer AudioQueue.release(sem)
+    let n = first.channels.to_u32()
+    let format = [StreamDescription { rate: first.rate.to_f64(), channels: n, packet: n*2, frame: n*2 }]
+    let queue = 0u64
+    if AudioQueue.open(format,AudioQueue.callback().raw(),sem,0,0,0,mut queue) != 0 { return false }
+    defer { let _ = AudioQueue.dispose(queue,1) }
+    if first.mask != 3 {
+        // kAudioQueueProperty_ChannelLayout, with the Core Audio speaker bitmap.
+        let layout = [65536u32,first.mask,0]
+        if AudioQueue.property(queue,0x6171636c,layout,12) != 0 { return false }
+    }
+    let capacity = sound_capacity(first)
+    let buffers = [0u64;6]
+    for i in 0u64..6 {
+        if AudioQueue.allocate(queue,capacity.to_u32(),mut buffers[i]) != 0 { return false }
+    }
+    if !mac_buffer(queue,buffers[0],first.data,capacity) || AudioQueue.start(queue,0) != 0 { return false }
+    let i = 1u64
+    loop {
+        let next = commands.recv() ?? { return true }
+        if !same_format(first,next) {
+            if next.drain {
+                for _ in 0u64..std.num.min(6u64,i) {
+                    if AudioQueue.wait(sem,AudioQueue.deadline(0,250000000)) != 0 { break }
+                }
+            }
+            pending = .Some(move next)
+            return true
+        }
+        if i >= 6 && AudioQueue.wait(sem,AudioQueue.deadline(0,250000000)) != 0 { return false }
+        if !mac_buffer(queue,buffers[i%6],next.data,capacity) { return false }
+        if i%6 == 1 {
+            // AudioTimeStamp begins with the sample position. Bit zero at byte 56 marks it valid.
+            let stamp = [0u64;8]
+            if AudioQueue.position(queue,0,mut stamp,0) == 0 && stamp[7]&1 != 0 {
+                device_sample(timing,first,next.start,std.f64.from_bits(stamp[0])/first.rate.to_f64())
+            }
+        }
+        i += 1
+    }
+}

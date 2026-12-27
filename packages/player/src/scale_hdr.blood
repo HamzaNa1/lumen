@@ -1,0 +1,66 @@
+namespace player
+
+// Do the vertical pass on the signal, then map to display primaries. Keep highlight headroom until the last tap.
+priv fn enlarge_hdr(frame: Frame, scale: u64) -> Vec<u8> {
+    let weights = [[0i16;12];8]
+    for phase in 0u64..scale {
+        weights[phase] = lanczos_kernel(2.5+(phase.to_f64()+0.5)/scale.to_f64(),1.0,4096)
+    }
+    let w = frame.width
+    let h = frame.height
+    let colors = ColorOutput {}
+    prepare_colors(mut colors,VideoSignal { primaries: frame.primaries, transfer: frame.transfer })
+    let bright = Vec.filled(12289,0i32)
+    for i in 64u64..bright.len() { bright[i] = (255.0*(i.to_f64()/64.0).pow(1.0/2.4)).round().to_i32() }
+    let pixels = Vec.filled(w*h*scale*scale*4,0u8)
+    let line = Vec.filled(w,[0i32;4])
+    let bias = std.simd.i32x4.splat(2048)
+    let shift = std.simd.i32x4.splat(12)
+    for row in 0u64..h*scale {
+        let y = row/scale
+        let phase = row%scale
+        let lines = [0u64;7]
+        let coeff = [std.simd.i32x4.splat(0);7]
+        for j in 0u64..7 {
+            lines[j] = reflected_pixel((y+j).to_i64()-3,h)*w
+            coeff[j] = std.simd.i32x4.splat(weights[phase][j].to_i32())
+        }
+        for x in 0u64..w {
+            let code = bias
+            for j in 0u64..7 { code += hdr_input(std.bytes.load_u32_le(frame.hdr_codes,4*(lines[j]+x)))*coeff[j] }
+            let v = std.simd.i32x4.to_array(std.simd.i32x4.clamp(code>>shift,0,1020))
+            let light = std.simd.i32x4.to_array(gamut_light(colors,v[0].to_u64(),v[1].to_u64(),v[2].to_u64()))
+            for j in 0u64..3 {
+                let value = std.num.max(0i32,light[j]).to_u64()
+                line[x][j] = if value >= 4194304 { bright[std.num.min((value+32768)>>16,bright.len()-1)] }
+                    else { colors.encode[if value < 4096 { value } else { 4096+((value+256)>>9) }].to_i32() }
+            }
+        }
+        let d = std.simd.i32x4.from_array(line[0])
+        let e = std.simd.i32x4.from_array(line[reflected_pixel(1,w)])
+        let f = std.simd.i32x4.from_array(line[reflected_pixel(2,w)])
+        let a = f
+        let b = e
+        let c = d
+        for x in 0u64..w {
+            let g = std.simd.i32x4.from_array(line[reflected_pixel((x+3).to_i64(),w)])
+            for j in 0u64..scale {
+                let k = weights[j]
+                let v = a*std.simd.i32x4.splat(k[0].to_i32())+b*std.simd.i32x4.splat(k[1].to_i32())+
+                    c*std.simd.i32x4.splat(k[2].to_i32())+d*std.simd.i32x4.splat(k[3].to_i32())+
+                    e*std.simd.i32x4.splat(k[4].to_i32())+f*std.simd.i32x4.splat(k[5].to_i32())+
+                    g*std.simd.i32x4.splat(k[6].to_i32())
+                let p = std.simd.i32x4.to_array(std.simd.i32x4.clamp((v+bias)>>shift,0,255))
+                let color = p[0].to_u32()|(p[1].to_u32()<<8)|(p[2].to_u32()<<16)|0xff000000
+                std.bytes.store_u32_le(mut pixels.items,((row*w+x)*scale+j)*4,color)
+            }
+            a = b; b = c; c = d; d = e; e = f; f = g
+        }
+    }
+    pixels
+}
+
+@inline(always)
+priv fn hdr_input(v: u32) -> simd<i32,4> {
+    std.simd.i32x4.from_array([(v&1023).to_i32(),((v>>10)&1023).to_i32(),(v>>20).to_i32(),0])
+}

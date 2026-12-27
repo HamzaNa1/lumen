@@ -97,10 +97,10 @@ priv fn write_result(data:str) needs { std.sys.Env,std.sys.Fs,std.sys.Stdio } fa
 priv fn owns(name:str, path:str) -> bool {
     if path == "README.md" || path == "CONTRIBUTING.md" || path == "AGENTS.md" || path == "CLAUDE.md" ||
         path.starts_with("docs/") || path.starts_with(".agents/skills/") { return false }
-    if path.starts_with("apps/server/") || path.starts_with("packages/database/") || path.starts_with("packages/net/") ||
-        path.starts_with("packages/stream/") || path.starts_with("apps/web/worker/") || path.starts_with("tests/api/") || path.starts_with("tests/service/") ||
+    if path.starts_with("apps/server/") || path.starts_with("packages/database/") ||
+        path.starts_with("apps/web/worker/") || path.starts_with("tests/api/") || path.starts_with("tests/service/") ||
         path == version_path("server") { return name == "server" }
-    if path.starts_with("apps/desktop/") || path == version_path("desktop") || path.starts_with("tests/native/") { return name == "desktop" }
+    if path.starts_with("apps/desktop/") || path.starts_with("packages/player/") || path == version_path("desktop") || path.starts_with("tests/native/") { return name == "desktop" }
     true
 }
 
@@ -131,7 +131,8 @@ priv fn changes() needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio }
 }
 
 test "shared code, global inputs and deleted files gate both products" {
-    for path in ["workspace.blood","unknown/removed","packages/contracts/src/auth.blood","apps/web/src/app.blood","packages/client/src/cache.blood"] {
+    for path in ["workspace.blood","unknown/removed","packages/contracts/src/auth.blood","apps/web/src/app.blood","packages/client/src/cache.blood",
+                 "packages/net/fetch.blood","packages/stream/src/transport.blood"] {
         assert affected([path.clone()]).ends_with("products=server,desktop")
     }
     assert affected(["docs/adr/example.md","README.md",".agents/skills/blood/examples/hello.blood"]).starts_with("tests=false")

@@ -1,0 +1,84 @@
+namespace player
+
+@inline
+priv fn o_q15(a: i64, b: i64) -> i64 { (a*b+16384)>>15 }
+
+// The split point changes the arithmetic stream. Use the specified integer approximations on every CPU.
+priv fn angle_cos(x: i64) -> i64 {
+    let v = (x*x+4096)>>13
+    let poly = -7651+o_q15(v,8277+o_q15(-626,v))
+    32768-v+o_q15(v,poly)
+}
+
+priv fn angle_log(x: i64) -> i64 {
+    let exponent = ilog(x.to_u64()).to_i64()
+    let v = x<<(15-exponent)
+    (exponent<<11)+o_q15(v,7932+o_q15(v,-2597))
+}
+
+priv fn angle_steps(n: i64, bits: i64, cap: i64, paired: bool) -> i64 {
+    let table = [16384i64,17866,19483,21247,23170,25267,27554,30048]
+    let dims = 2*n-if paired { 2i64 } else { 1i64 }
+    let offset = (cap>>1)-if paired { 16i64 } else { 4i64 }
+    let q = std.num.min((bits+dims*offset)/dims,std.num.min(64i64,bits-cap-32))
+    if q < 4 { return 1 }
+    ((table[(q&7).to_u64()]>>(14-(q>>3)))+1)&(-2)
+}
+
+priv fn angle_symbol(mut r: OpusRange, steps: i64, stereo: bool, n: i64, blocks: u64) -> i64 {
+    let centre = steps/2
+    if stereo && n > 2 {
+        let middle = 3*(centre+1)
+        let total = middle+centre
+        let v = o_value(r,total)
+        let width = if v < middle { 3i64 } else { 1i64 }
+        let lo = v-v%width
+        o_update(mut r,lo,lo+width,total)
+        return if v < middle { v/3 } else { v-2*(centre+1) }
+    }
+    if blocks > 1 || stereo { return o_uint(mut r,steps+1) }
+    let total = (centre+1)*(centre+1)
+    let v = o_value(r,total)
+    let lo = 0i64
+    for i in 0i64..steps+1 {
+        let width = 1+std.num.min(i,steps-i)
+        if v < lo+width { o_update(mut r,lo,lo+width,total); return i }
+        lo += width
+    }
+    r.bad = true
+    0
+}
+
+priv struct Angle {
+    mid: f64 = 0.999969482421875
+    side: f64 = 0.0
+    delta: i64 = -16384
+    theta: i64 = 0
+    invert: bool = false
+    cost: i64 = 0
+}
+
+priv fn celt_angle(mut r: OpusRange, f: CeltFrame, band: u64, n: i64, bits: i64, left: i64, blocks: u64, lm: i64, stereo: bool) -> Angle {
+    let before = o_fraction(r)
+    let cap = O_LOG_WIDTH[band]+lm*8
+    let steps = if stereo && band >= f.intensity { 1i64 } else { angle_steps(n,bits,cap,stereo && n == 2) }
+    let a = Angle {}
+    if steps > 1 {
+        a.theta = angle_symbol(mut r,steps,stereo,n,blocks)*16384/steps
+        if a.theta == 16384 {
+            a.mid = 0.0
+            a.side = 32767.0/32768.0
+            a.delta = 16384
+        } else if a.theta != 0 {
+            let mid = angle_cos(a.theta)
+            let side = angle_cos(16384-a.theta)
+            a.delta = o_q15((n-1)<<7,angle_log(side)-angle_log(mid))
+            a.mid = mid.to_f64()/32768.0
+            a.side = side.to_f64()/32768.0
+        }
+    } else if stereo && bits > 16 && left > 16 {
+        a.invert = o_bit(mut r,2)
+    }
+    a.cost = o_fraction(r)-before
+    a
+}

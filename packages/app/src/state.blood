@@ -172,6 +172,16 @@ pub enum InfoCopy {
     Failed
 }
 
+@derive(Copy)
+pub struct CaptionTile {
+    id: u32
+    on_video: bool
+    left: f32
+    top: f32
+    width: f32
+    height: f32
+}
+
 @derive(Copy, Eq)
 pub enum EpisodeReveal { Idle, Center, Focus }
 
@@ -249,6 +259,10 @@ pub struct PlayerState {
     track_memory_error: str = ""
     choice_saves: client.ChoiceSaves = client.ChoiceSaves {}
     video_image_id: u32 = 0u32
+    video_aspect: f32 = 0.0
+    caption: str = ""
+    caption_tiles: Vec<CaptionTile> = []
+    caption_revision: u64 = 0
     poster_url: str = ""
     pending_click: bool = false
     wheel_time: f64 = 0.0
@@ -280,7 +294,7 @@ pub struct App {
     returning: str = ""
     login_account: str = ""
     app_version: str = ""
-    mpv_version: str = ""
+    player_name: str = ""
     path: str = "/"
     previous: str = "/"
     section: str = ""

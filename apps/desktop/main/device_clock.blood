@@ -1,0 +1,81 @@
+namespace desktop
+
+@derive(Copy)
+priv struct DeviceTime {
+    epoch: u64 = 0
+    stamp: u64 = 0
+    position: f64 = 0.0
+    failed: bool = false
+    waiting: bool = false
+}
+
+priv fn publish_time(timing: std.sync.Channel<DeviceTime>, sample: DeviceTime) {
+    if timing.try_send(sample) is .Err(_) {
+        let _ = timing.try_recv()
+        let _ = timing.try_send(sample)
+    }
+}
+
+priv fn device_sample(timing: std.sync.Channel<DeviceTime>, first: Sound, through: f64, elapsed: f64)
+    needs { std.sys.Clock } {
+    let at = first.start+elapsed
+    if !at.is_finite() || elapsed < 0.0 || at > through+0.1 || at+0.5 < through { return }
+    publish_time(timing,DeviceTime { epoch: first.epoch, position: at, stamp: std.sys.Clock.now() })
+}
+
+priv fn device_stalled(pl: NativePlayer) -> bool {
+    pl.device.waiting && pl.last_ns > pl.device.stamp && pl.last_ns-pl.device.stamp > 100000000
+}
+
+priv fn sound_position(device: DeviceTime, now: u64) -> Option<f64> {
+    if device.stamp == 0 || device.waiting || now < device.stamp || now-device.stamp > 750000000 { return .None }
+    .Some(device.position+(now-device.stamp).to_f64()/1000000000.0)
+}
+
+priv fn play_time(pl: NativePlayer, now: u64, elapsed: u64) -> f64 {
+    let step = elapsed.to_f64()/1000000000.0
+    let next = pl.position+step
+    let .Some(audio) = sound_position(pl.device,now) else { return next }
+    // Never rewind the viewer's position. Ease small clock differences over successive frames.
+    if audio < pl.position { return pl.position }
+    let error = audio-next
+    if error.abs() > 0.05 { return audio }
+    let adjust = step*0.08
+    next+std.num.clamp(error*0.25,-adjust,adjust)
+}
+
+test "presentation waits for audio startup, stays monotonic and releases a stale device clock" {
+    let pl = NativePlayer {
+        item_id: "clip", duration: 1.0, buffered_end: 0.1, last_ns: 1000000000,
+        device: DeviceTime { waiting: true, stamp: 1000000000 },
+        queued: [player.Chunk { start: 0.0, end: 0.05 },player.Chunk { start: 0.05, end: 0.1 }]
+    }
+    advance_clock(mut pl,2000000000)
+    assert device_stalled(pl) && pl.position == 0.0
+    pl.device = DeviceTime { position: -0.02, stamp: 2000000000 }
+    advance_clock(mut pl,2010000000)
+    assert pl.position == 0.0
+    advance_clock(mut pl,2030000000)
+    assert pl.position >= 0.009 && pl.position <= 0.021
+    let at = pl.position
+    pl.device = DeviceTime { position: 0.0, stamp: 2030000000 }
+    advance_clock(mut pl,2031000000)
+    assert pl.position == at
+    pl.device = DeviceTime { position: 0.0, stamp: 1000000000 }
+    advance_clock(mut pl,2041000000)
+    assert (pl.position-at-0.01).abs() < 0.000001
+    advance_clock(mut pl,4041000000)
+    assert pl.position == 0.1 && pl.buffering
+}
+
+test "seeking invalidates prior sound timing and a paused player never advances on audio reports" {
+    let pl = NativePlayer {
+        item_id: "clip", duration: 10.0, position: 2.0, paused: true, last_ns: 1000000000,
+        device: DeviceTime { stamp: 1000000000, position: 3.0 }
+    }
+    advance_clock(mut pl,1100000000)
+    assert pl.position == 2.0
+    reposition(mut pl,4.0,0)
+    assert pl.device.stamp == 0 && !pl.device.waiting
+    assert sound_position(pl.device,1100000000) is .None
+}

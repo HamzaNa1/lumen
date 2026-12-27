@@ -74,7 +74,6 @@ jobs:
         with:
           name: windows-package
       - uses: ./.github/actions/setup-dependencies
-      - uses: ./.github/actions/bundle-mpv
       - if: runner.os != 'Windows'
         run: out/lumen-build desktop
       - name: Load the macOS release certificate

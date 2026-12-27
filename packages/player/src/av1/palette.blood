@@ -1,0 +1,138 @@
+namespace player
+
+priv fn a1_sorted(mut list: [i16], n: u64, v: i16, unique: bool) -> u64 {
+    let i = n
+    if unique {
+        for j in 0u64..n { if list[j] == v { return n } }
+    }
+    while i != 0 && list[i-1] > v { list[i] = list[i-1]; i -= 1 }
+    list[i] = v
+    n+1
+}
+
+priv fn a1_palette_colors(mut r: A1Reader, mut colors: [i16], cache: [i16], size: u64, depth: u64, uv: bool) fails { Error } {
+    let n = 0u64
+    for v in cache {
+        if n == size { return }
+        if a1_binary(mut r,16384)? { colors[n] = v; n += 1 }
+    }
+    if n == size { return }
+    let v = a1_literal(mut r,depth)?
+    n = a1_sorted(mut colors,n,v.to_i16(),false)
+    if n == size { return }
+    let width = depth-3+a1_literal(mut r,2)?
+    let max = (1u64<<depth)-1
+    while n < size {
+        v = std.num.min(max,v+a1_literal(mut r,width)?+a1_num(!uv))
+        n = a1_sorted(mut colors,n,v.to_i16(),false)
+        let range = max-v+a1_num(uv)
+        width = std.num.min(width,if range <= 1 { 0u64 } else { ilog(range-1) })
+    }
+}
+
+priv fn a1_palette(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
+    let h = f.pic.h
+    let ctx = ilog(a.w*a.h)-3
+    let depth = h.s.depth.to_u64()
+    for p in 0u64..2 {
+        let n = 0u64
+        if p == 0 && a.cell.y == 0 {
+            let frame = a1_num(a.above.palette[0] > 0)+a1_num(a.west.palette[0] > 0)
+            if a1_prob(mut t.r,ACDF_PALETTE_Y_MODE,ctx*3+frame)? {
+                n = 2+a1_sym(mut t.r,ACDF_PALETTE_Y_SIZE,ctx,7)?
+            }
+        }
+        if p == 1 && a.has_uv && a.cell.uv == 0 && a1_prob(mut t.r,ACDF_PALETTE_UV_MODE,a1_num(a.cell.palette[0] != 0))? {
+            n = 2+a1_sym(mut t.r,ACDF_PALETTE_UV_SIZE,ctx,7)?
+        }
+        if n == 0 { continue }
+        a.cell.palette[p] = n.to_u8()
+        let count = 0u64
+        let cache = [0i16;16]
+        let top = p*h.cols+a.x
+        let side = p*32+(a.y&31)
+        if t.pal.is_empty() { t.pal = Vec.filled(2*h.cols,[0i16;8]) }
+        if a.y%16 != 0 {
+            for i in 0u64..a.above.palette[p].to_u64() { count = a1_sorted(mut cache,count,t.pal[top][i],true) }
+        }
+        for i in 0u64..a.west.palette[p].to_u64() { count = a1_sorted(mut cache,count,t.pal_left[side][i],true) }
+        a1_palette_colors(mut t.r,mut a.colors[p],cache[0..count],n,depth,p != 0)?
+        for i in 0u64..std.num.min(a.w,h.cols-a.x) { t.pal[top+i] = a.colors[p] }
+        for i in 0u64..a.h { t.pal_left[side+i] = a.colors[p] }
+        if p != 0 {
+            let delta = a1_binary(mut t.r,16384)?
+            let width = if delta { depth-4+a1_literal(mut t.r,2)? } else { depth }
+            let v = 0i64
+            for i in 0u64..n {
+                if !delta || i == 0 { v = a1_literal(mut t.r,depth)?.to_i64() }
+                else {
+                    let step = a1_literal(mut t.r,width)?.to_i64()
+                    v += if step != 0 && a1_binary(mut t.r,16384)? { -step } else { step }
+                    v &= (1i64<<h.s.depth)-1
+                }
+                a.colors[2][i] = v.to_i16()
+            }
+        }
+    }
+}
+
+priv fn a1_color_index(mut r: A1Reader, base: u64, map: [u8], i: u64, j: u64, stride: u64, n: u64) -> u8 fails { Error } {
+    let pos = j*stride+i
+    let score = [0u64;8]
+    if i != 0 { score[map[pos-1].to_u64()] += 2 }
+    if j != 0 { score[map[pos-stride].to_u64()] += 2 }
+    if i != 0 && j != 0 { score[map[pos-stride-1].to_u64()] += 1 }
+    let order = [0u8,1,2,3,4,5,6,7]
+    for k in 1u64..n {
+        let x = k
+        while x > 0 && score[order[x-1].to_u64()] < score[k] { order[x] = order[x-1]; x -= 1 }
+        order[x] = k.to_u8()
+    }
+    let hash = score[order[0].to_u64()]+2*(score[order[1].to_u64()]+score[order[2].to_u64()])
+    let ctx = [0u64,0,0,0,0,4,3,2,1][hash]
+    order[a1_sym(mut r,base,ctx,n)?]
+}
+
+priv fn a1_map(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
+    let h = f.pic.h
+    let bases = [ACDF_PALETTE_SIZE_2_Y_COLOR,ACDF_PALETTE_SIZE_3_Y_COLOR,ACDF_PALETTE_SIZE_4_Y_COLOR,
+        ACDF_PALETTE_SIZE_5_Y_COLOR,ACDF_PALETTE_SIZE_6_Y_COLOR,ACDF_PALETTE_SIZE_7_Y_COLOR,ACDF_PALETTE_SIZE_8_Y_COLOR,
+        ACDF_PALETTE_SIZE_2_UV_COLOR,ACDF_PALETTE_SIZE_3_UV_COLOR,ACDF_PALETTE_SIZE_4_UV_COLOR,
+        ACDF_PALETTE_SIZE_5_UV_COLOR,ACDF_PALETTE_SIZE_6_UV_COLOR,ACDF_PALETTE_SIZE_7_UV_COLOR,ACDF_PALETTE_SIZE_8_UV_COLOR]
+    let span = 16*a.w*a.h
+    a.map = Vec.filled(2*span,0u8)
+    for p in 0u64..2 {
+        let n = a.cell.palette[p].to_u64()
+        if n == 0 { continue }
+        let base = bases[p*7+n-2]
+        let info = f.pic.planes[p]
+        let w = std.num.max(4u64,(4*std.num.min(a.w,h.cols-a.x))>>info.sx)
+        let height = std.num.max(4u64,(4*std.num.min(a.h,h.rows-a.y))>>info.sy)
+        let stride = std.num.max(4u64,(4*a.w)>>info.sx)
+        let off = p*span
+        a.map[off] = a1_uniform(mut t.r,n)?.to_u8()
+        for diag in 1u64..height+w-1 {
+            let start = std.num.min(diag,w-1)
+            for k in 0u64..std.num.min(height,diag+1)-(diag-start) {
+                let x = start-k
+                let y = diag-x
+                let idx = a1_color_index(mut t.r,base,a.map[off..],x,y,stride,n)?
+                a.map[off+y*stride+x] = idx
+            }
+        }
+    }
+}
+
+priv fn a1_paint_palette(mut f: A1Frame, a: A1Block, p: u64, x: u64, y: u64, w: u64, h: u64) fails { Error } {
+    let plane = f.pic.planes[p]
+    let stride = std.num.max(4u64,(4*a.w)>>plane.sx)
+    let off = a1_num(p != 0)*16*a.w*a.h
+    let col = x-4*(a.x>>plane.sx)
+    let row = y-4*(a.y>>plane.sy)
+    for j in 0u64..h {
+        for i in 0u64..w {
+            let index = a.map[off+(row+j)*stride+col+i].to_u64()
+            f.pic.pixels[plane.offset+(y+j)*plane.stride+x+i] = a.colors[p][index]
+        }
+    }
+}

@@ -1,0 +1,157 @@
+namespace player
+
+priv struct BoolReader {
+    bits: Bits
+    range: i64 = 255
+    value: i64 = 0
+}
+
+priv fn vp_reader(data: [u8]) -> BoolReader fails { Error } {
+    if data.is_empty() { fail .Truncated }
+    BoolReader { bits: Bits { data, pos: 8 }, value: data[0].to_i64() }
+}
+
+@inline
+priv fn boolean(mut r: BoolReader, prob: u8) -> bool fails { Error } {
+    let split = 1+(((r.range-1)*prob.to_i64())>>8)
+    let one = r.value >= split
+    if one { r.range -= split; r.value -= split }
+    else { r.range = split }
+    while r.range < 128 {
+        r.range *= 2
+        r.value *= 2
+        if r.bits.pos < r.bits.data.len()*8 { r.value += bit(mut r.bits)? }
+        else {
+            if r.bits.pos >= r.bits.data.len()*8+8 { fail .Truncated }
+            r.bits.pos += 1
+        }
+    }
+    one
+}
+
+priv fn literal(mut r: BoolReader, n: u64) -> u64 fails { Error } {
+    let value = 0u64
+    for _ in 0u64..n { value = (value<<1)+if boolean(mut r,128)? { 1u64 } else { 0u64 } }
+    value
+}
+
+priv fn vp_delta(mut r: BoolReader, n: u64) -> i64 fails { Error } {
+    let v = literal(mut r,n)?.to_i64()
+    if boolean(mut r,128)? { -v } else { v }
+}
+
+@derive(Copy)
+priv struct VpProbs {
+    tokens: [u8;1056] = VP8_TOKEN
+    mvs: [u8;38] = VP8_MV
+    y: [u8;4] = [112,86,140,37]
+    uv: [u8;3] = [162,101,204]
+}
+
+priv struct VpConfig {
+    absolute: bool = false
+    quant: [i64;4] = [0;4]
+    strength: [i64;4] = [0;4]
+    adjustments: [i64;8] = [0;8]
+    seg: Vec<u8> = []
+}
+
+priv struct VpHeader {
+    key: bool
+    visible: bool
+    version: u8
+    seg: bool = false
+    update_seg: bool = false
+    seg_prob: [u8;3] = [255;3]
+    simple: bool = false
+    level: i64 = 0
+    sharpness: i64 = 0
+    adjust: bool = false
+    partitions: u64 = 1
+    quant: i64 = 0
+    delta: [i64;5] = [0;5]
+    refresh: [bool;4] = [false;4]
+    copy: [u64;4] = [0;4]
+    bias: [bool;4] = [false;4]
+    update: bool = false
+    skip: bool = false
+    skip_prob: u8 = 0
+    intra_prob: u8 = 0
+    last_prob: u8 = 0
+    gold_prob: u8 = 0
+}
+
+priv fn vp_header(mut r: BoolReader, mut c: VpConfig, mut p: VpProbs, tag: u64) -> VpHeader fails { Error } {
+    let h = VpHeader { key: tag&1 == 0, visible: tag&16 != 0, version: ((tag>>1)&7).to_u8() }
+    if h.version > 3 { fail .Unsupported }
+    if h.key { let _ = literal(mut r,2)? }
+    h.seg = boolean(mut r,128)?
+    if h.seg {
+        h.update_seg = boolean(mut r,128)?
+        if boolean(mut r,128)? {
+            c.absolute = boolean(mut r,128)?
+            for i in 0u64..4 { c.quant[i] = if boolean(mut r,128)? { vp_delta(mut r,7)? } else { 0 } }
+            for i in 0u64..4 { c.strength[i] = if boolean(mut r,128)? { vp_delta(mut r,6)? } else { 0 } }
+        }
+        if h.update_seg {
+            for i in 0u64..3 { if boolean(mut r,128)? { h.seg_prob[i] = literal(mut r,8)?.to_u8() } }
+        }
+    }
+    h.simple = boolean(mut r,128)?
+    h.level = literal(mut r,6)?.to_i64()
+    h.sharpness = literal(mut r,3)?.to_i64()
+    h.adjust = boolean(mut r,128)?
+    if h.adjust && boolean(mut r,128)? {
+        for i in 0u64..8 { if boolean(mut r,128)? { c.adjustments[i] = vp_delta(mut r,6)? } }
+    }
+    h.partitions = 1u64<<literal(mut r,2)?
+    h.quant = literal(mut r,7)?.to_i64()
+    for i in 0u64..5 { if boolean(mut r,128)? { h.delta[i] = vp_delta(mut r,4)? } }
+    h.refresh[2] = h.key || boolean(mut r,128)?
+    h.refresh[3] = h.key || boolean(mut r,128)?
+    if !h.key {
+        for k in 2u64..4 {
+            if !h.refresh[k] {
+                h.copy[k] = literal(mut r,2)?
+                if h.copy[k] == 3 { fail .Malformed }
+            }
+        }
+        h.bias[2] = boolean(mut r,128)?
+        h.bias[3] = boolean(mut r,128)?
+    }
+    h.update = boolean(mut r,128)?
+    h.refresh[1] = h.key || boolean(mut r,128)?
+    for i in 0u64..1056 {
+        if boolean(mut r,VP8_UPDATE[i])? { p.tokens[i] = literal(mut r,8)?.to_u8() }
+    }
+    h.skip = boolean(mut r,128)?
+    if h.skip { h.skip_prob = literal(mut r,8)?.to_u8() }
+    if !h.key {
+        h.intra_prob = literal(mut r,8)?.to_u8()
+        h.last_prob = literal(mut r,8)?.to_u8()
+        h.gold_prob = literal(mut r,8)?.to_u8()
+        if boolean(mut r,128)? { for i in 0u64..4 { p.y[i] = literal(mut r,8)?.to_u8() } }
+        if boolean(mut r,128)? { for i in 0u64..3 { p.uv[i] = literal(mut r,8)?.to_u8() } }
+        for i in 0u64..38 {
+            if boolean(mut r,VP8_MV_UPDATE[i])? {
+                p.mvs[i] = std.num.max(1u8,literal(mut r,7)?.to_u8()*2)
+            }
+        }
+    }
+    h
+}
+
+priv fn vp_partitions(data: [u8], count: u64) -> Vec<BoolReader> fails { Error } {
+    let pos = 3*(count-1)
+    if pos > data.len() { fail .Truncated }
+    let parts: Vec<BoolReader> = []
+    for i in 0u64..count {
+        let n = 3*i
+        let end = if i+1 == count { data.len() }
+            else { pos+std.bytes.load_u16_le(data,n).to_u64()+(data[n+2].to_u64()<<16) }
+        if end > data.len() { fail .Truncated }
+        parts.push(vp_reader(data[pos..end])?)
+        pos = end
+    }
+    parts
+}

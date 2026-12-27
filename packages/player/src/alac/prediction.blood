@@ -1,0 +1,97 @@
+namespace player
+
+@derive(Copy)
+priv struct AlacFilter {
+    mode: i64 = 0
+    shift: i64 = 0
+    factor: i64 = 0
+    order: u64 = 0
+    weights: [i64;31] = [0;31]
+}
+
+priv fn alac_filter(mut b: Bits, multiplier: i64) -> AlacFilter fails { Error } {
+    let f = AlacFilter {}
+    f.mode = bits(mut b,4)?
+    f.shift = bits(mut b,4)?
+    f.factor = (bits(mut b,3)?*multiplier)>>2
+    f.order = bits(mut b,5)?.to_u64()
+    if f.mode != 0 && f.mode != 15 { fail .Unsupported }
+    if f.order > 0 && f.order < 31 && f.shift == 0 { fail .Audio }
+    for i in 0u64..f.order { f.weights[i] = signed_bits(mut b,16)? }
+    f
+}
+
+@inline
+priv fn alac_scalar(mut b: Bits, k: i64, width: i64) -> i64 fails { Error } {
+    let q = 0i64
+    while q < 9 && flag(mut b)? { q += 1 }
+    if q == 9 {
+        if width == 33 { return (bit(mut b)?<<32)|bits(mut b,32)? }
+        return bits(mut b,width)?
+    }
+    if k <= 1 { return q }
+    let base = (q<<k)-q
+    let low = bits(mut b,k)?
+    if low > 1 { return base+low-1 }
+    b.pos -= 1
+    base
+}
+
+priv fn alac_residuals(mut b: Bits, cfg: Alac, width: i64, multiplier: i64, mut pcm: [i64]) fails { Error } {
+    let history = cfg.initial
+    let adjust = 0i64
+    let i = 0u64
+    while i < pcm.len() {
+        let k = ilog(((history>>9)+3).to_u64()).to_i64()-1
+        let v = alac_scalar(mut b,std.num.min(k,cfg.limit),width)?+adjust
+        pcm[i] = (v>>1)^(-(v&1))
+        adjust = 0
+        i += 1
+        if v > 65535 { history = 65535 }
+        else { history += multiplier*v-((multiplier*history)>>9) }
+        if history < 128 && i < pcm.len() {
+            let code = 8-std.num.max(1i64,ilog(history.to_u64()).to_i64())+((history+16)>>6)
+            let zeros = alac_scalar(mut b,std.num.min(code,cfg.limit),16)?.to_u64()
+            if zeros > pcm.len()-i { fail .Audio }
+            i += zeros
+            history = 0
+            adjust = 1
+        }
+    }
+}
+
+@inline
+priv fn alac_signed(v: i64, width: i64) -> i64 {
+    let sign = 1i64<<(width-1)
+    ((v&(2*sign-1))^sign)-sign
+}
+
+priv fn alac_deltas(mut pcm: [i64], width: i64, end: u64) {
+    for i in 1u64..end { pcm[i] = alac_signed(pcm[i]+pcm[i-1],width) }
+}
+
+priv fn alac_predict(f: AlacFilter, width: i64, mut pcm: [i64]) {
+    if f.mode == 15 { alac_deltas(mut pcm,width,pcm.len()) }
+    if f.order == 0 { return }
+    if f.order == 31 { alac_deltas(mut pcm,width,pcm.len()); return }
+    let n = f.order
+    alac_deltas(mut pcm,width,std.num.min(n+1,pcm.len()))
+    let weights = f.weights
+    for i in n+1..pcm.len() {
+        let base = pcm[i-n-1]
+        let sum = 1i64<<(f.shift-1)
+        for j in 0u64..n { sum += (pcm[i-1-j]-base)*weights[j] }
+        let error = pcm[i]
+        pcm[i] = alac_signed(base+(sum>>f.shift)+error,width)
+        if error == 0 { continue }
+        let sign = if error < 0 { -1i64 } else { 1i64 }
+        for j in 0u64..n {
+            let diff = base-pcm[i-n+j]
+            if diff == 0 { continue }
+            let step = if diff > 0 { sign } else { -sign }
+            weights[n-j-1] = alac_signed(weights[n-j-1]-step,16)
+            error -= ((diff*step)>>f.shift)*(j+1).to_i64()
+            if error*sign <= 0 { break }
+        }
+    }
+}

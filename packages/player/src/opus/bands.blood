@@ -1,0 +1,154 @@
+namespace player
+
+priv struct Bands {
+    data: Vec<f64>
+    fold: Vec<f64>
+    mask: [i64;21] = [0;21]
+}
+
+priv fn store_fold(mut x: [f64], scale: f64, mut fold: [f64]) {
+    for k in 0u64..x.len() { fold[k] = x[k]*scale }
+}
+
+priv fn celt_stereo(mut d: Celt, mut r: OpusRange, f: CeltFrame, mut x: [f64], mut y: [f64], mut low: [f64],
+    mut fold: [f64], p: Partition, mut left: i64) -> i64 fails { Error } {
+    let n = x.len().to_i64()
+    let a = celt_angle(mut r,f,p.band,n,p.bits,left,p.blocks,p.lm,true)
+    left -= a.cost
+    let bits = std.num.max(0i64,p.bits-a.cost)
+    let mid = p
+    let side = p
+    let mask = 0i64
+    let none: Vec<f64> = []
+    if n == 2 {
+        let sign = 1.0f64
+        if a.theta != 0 && a.theta != 16384 {
+            if o_bits(mut r,1) != 0 { sign = -1.0 }
+            bits -= 8
+            left -= 8
+        }
+        mid.bits = bits
+        let swap = a.theta > 8192
+        if swap {
+            mask = celt_band(mut d,mut r,f,mut y,mut low,mid,mut left)?
+            x[0] = -sign*y[1]
+            x[1] = sign*y[0]
+            store_fold(mut y,2.0f64.sqrt(),mut fold)
+        } else {
+            mask = celt_band(mut d,mut r,f,mut x,mut low,mid,mut left)?
+            y[0] = -sign*x[1]
+            y[1] = sign*x[0]
+            store_fold(mut x,2.0f64.sqrt(),mut fold)
+        }
+        for k in 0u64..2 { y[k] *= a.side }
+    } else {
+        mid.bits = std.num.clamp((bits-a.delta)/2,0,bits)
+        side.bits = bits-mid.bits
+        side.fill = 0
+        side.gain = a.side
+        if a.theta == 16384 { mid.fill = 0 }
+        let before = left
+        if mid.bits >= side.bits {
+            mask = celt_band(mut d,mut r,f,mut x,mut low,mid,mut left)?
+            if a.theta != 0 { side.bits += std.num.max(0i64,mid.bits+left-before-24) }
+            mask |= celt_band(mut d,mut r,f,mut y,mut none,side,mut left)?
+        } else {
+            mask = celt_band(mut d,mut r,f,mut y,mut none,side,mut left)?
+            if a.theta != 16384 { mid.bits += std.num.max(0i64,side.bits+left-before-24) }
+            mask |= celt_band(mut d,mut r,f,mut x,mut low,mid,mut left)?
+        }
+        store_fold(mut x,n.to_f64().sqrt(),mut fold)
+    }
+    let ex = 0.0f64
+    let ey = 0.0f64
+    for k in 0u64..x.len() {
+        let m = a.mid*x[k]
+        ex += (m-y[k])*(m-y[k])
+        ey += (m+y[k])*(m+y[k])
+    }
+    if n != 2 && (ex < 0.0006 || ey < 0.0006) {
+        for k in 0u64..x.len() { y[k] = x[k] }
+    } else {
+        let l = if n == 2 { 1.0 } else { 1.0/ex.sqrt() }
+        let h = if n == 2 { 1.0 } else { 1.0/ey.sqrt() }
+        for k in 0u64..x.len() {
+            let m = a.mid*x[k]
+            x[k] = l*(m-y[k])
+            y[k] = h*(m+y[k])
+        }
+    }
+    if a.invert { for k in 0u64..x.len() { y[k] = -y[k] } }
+    mask
+}
+
+priv fn celt_bands(mut d: Celt, mut r: OpusRange, f: CeltFrame) -> Vec<Bands> fails { Error } {
+    let result: Vec<Bands> = []
+    let m = 1u64<<f.lm.to_u64()
+    let blocks = if f.short { m } else { 1u64 }
+    for _ in 0u64..f.channels {
+        result.push(Bands { data: Vec.filled(120*m,0.0f64), fold: Vec.filled(120*m,0.0f64) })
+    }
+    let dual = f.dual
+    let balance = f.balance
+    let start = m*O_BANDS[f.start].to_u64()
+    let low = 0u64
+    let update = true
+    let total = f.budget*8-if f.anti { 8i64 } else { 0i64 }
+    for i in f.start..f.end {
+        let offset = m*O_BANDS[i].to_u64()
+        let n = m*celt_width(i).to_u64()
+        let tell = o_fraction(r)
+        if i != f.start { balance -= tell }
+        let left = total-tell-1
+        let bits = 0i64
+        if i < f.coded {
+            let extra = balance/std.num.min(3u64,f.coded-i).to_i64()
+            bits = std.num.max(0i64,std.num.min(16383i64,std.num.min(left+1,f.shape[i]+extra)))
+        }
+        balance += f.shape[i]+tell
+        // The second hybrid band is wider than its only folding source (RFC 8251, section 9).
+        if i == f.start+1 && n > offset-start {
+            let count = n-(offset-start)
+            for ch in 0u64..f.channels {
+                for j in 0u64..count { result[ch].fold[offset+j] = result[ch].fold[offset-count+j] }
+            }
+        }
+        if (offset >= start+n || i == f.start+1) && (update || low == 0) { low = offset }
+        let src = 0u64
+        let fill = [(1i64<<blocks.to_i64())-1;2]
+        let fold = low > 0 && (f.spread != 3 || blocks > 1 || f.tf[i] < 0)
+        if fold {
+            src = std.num.max(start+n,low)-n
+            fill = [0;2]
+            for j in f.start..i {
+                if m*O_BANDS[j+1].to_u64() <= src || m*O_BANDS[j].to_u64() >= src+n { continue }
+                for ch in 0u64..f.channels { fill[ch] |= result[ch].mask[j] }
+            }
+        }
+        if dual && i == f.intensity {
+            dual = false
+            for k in start..offset { result[0].fold[k] = 0.5*(result[0].fold[k]+result[1].fold[k]) }
+        }
+        let p = Partition { band: i, lm: f.lm, blocks, fill: fill[0]|fill[1], bits }
+        if dual || f.channels == 1 || n == 1 {
+            if dual { p.bits >>= 1 }
+            for ch in 0u64..f.channels {
+                let base = if fold { result[ch].fold[src..src+n].to_vec() } else { [] }
+                p.fill = fill[ch]
+                let mask = celt_band(mut d,mut r,f,mut result[ch].data[offset..offset+n],mut base,p,mut left)?
+                result[ch].mask[i] = mask
+                for k in offset..offset+n { result[ch].fold[k] = result[ch].data[k]*n.to_f64().sqrt() }
+            }
+        } else {
+            let base = if fold { result[0].fold[src..src+n].to_vec() } else { [] }
+            let other = result.pop() ?? { fail .Audio }
+            let mask = celt_stereo(mut d,mut r,f,mut result[0].data[offset..offset+n],mut other.data[offset..offset+n],mut base,
+                mut result[0].fold[offset..offset+n],p,mut left)?
+            result[0].mask[i] = mask
+            other.mask[i] = mask
+            result.push(move other)
+        }
+        update = bits > 8*n.to_i64()
+    }
+    result
+}

@@ -1,0 +1,201 @@
+namespace player
+
+pub struct CaptionImage {
+    left: u64
+    top: u64
+    width: u64
+    height: u64
+    pixels: Vec<u8>
+}
+
+pub struct CaptionOverlay {
+    priv font_data: Vec<u8> = []
+    priv lettering: Lettering = Lettering {}
+    revision: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+    video_height: u64 = 0
+    images: Vec<CaptionImage> = []
+}
+
+pub struct CaptionPainter {
+    priv linear: bool
+    priv book: FontBook = FontBook {}
+    priv previous: Lettering = Lettering {}
+    priv cached: CaptionOverlay = CaptionOverlay {}
+    priv aspect: f64 = 0.0
+    priv cached_aspect: f64 = 0.0
+    priv revision: u64 = 0
+}
+
+pub fn CaptionPainter.new(linear: bool) -> CaptionPainter { CaptionPainter { linear } }
+
+pub fn CaptionPainter.reset(mut painter: CaptionPainter) {
+    painter = CaptionPainter { linear: painter.linear, revision: painter.revision }
+}
+
+priv fn overlay_size(overlay: CaptionOverlay) -> u64 {
+    let n = overlay.lettering.bytes+overlay.font_data.len()
+    for image in overlay.images { n += image.pixels.len() }
+    n
+}
+
+priv fn caption_blend(mut pixels: Vec<u8>, index: u64, color: u32, a: u32) {
+    if a == 0 { return }
+    if a == 255 { std.bytes.store_u32_le(mut pixels.items,index,color|0xff000000); return }
+    let old = pixels[index+3].to_u32()*(255-a)
+    let weight = a*255+old
+    for channel in 0u32..3 {
+        let c = (color>>(channel*8))&255
+        let at = index+channel.to_u64()
+        pixels[at] = ((c*a*255+pixels[at].to_u32()*old+weight/2)/weight).to_u8()
+    }
+    pixels[index+3] = ((weight+127)/255).to_u8()
+}
+
+// ASS blends in display space. Approximate its coverage on the window's linear-light surface.
+priv fn caption_opacity(mut pixels: Vec<u8>, width: u64) {
+    let count = pixels.len()/4
+    for i in 0u64..count {
+        let p = i*4
+        let a = pixels[p+3].to_u32()
+        if a == 0 {
+            // The texture sampler interpolates straight RGB before opacity. Extend edge colors
+            // under the clear texels to keep bright lettering from acquiring a dark fringe.
+            let source = p
+            let x = i%width
+            for line in 0u64..3 {
+                if line == 0 && i < width { continue }
+                let row = i+width*line-width
+                if row >= count { break }
+                let left = if x == 0 { row } else { row-1 }
+                let right = if x+1 == width { row } else { row+1 }
+                for j in left..=right {
+                    if pixels[j*4+3] > pixels[source+3] { source = j*4 }
+                }
+            }
+            if source != p {
+                for c in 0u64..3 { pixels[p+c] = pixels[source+c] }
+            }
+            continue
+        }
+        if a == 255 { continue }
+        let light = (54*pixels[p].to_u32()+183*pixels[p+1].to_u32()+19*pixels[p+2].to_u32()+128)>>8
+        pixels[p+3] = ((a*a*255+2*a*(255-a)*(255-light)+32512)/65025).to_u8()
+    }
+}
+
+priv fn ink_pass(mut image: CaptionImage, part: CaptionInk, span: CaptionSpan, pass: u64, opacity: f64) {
+    let shadow = pass == 0
+    if shadow && part.dx == 0 && part.dy == 0 { return }
+    if pass == 1 && part.mask.stroke.is_empty() { return }
+    let mask = part.mask
+    let fill = pass == 2 || mask.stroke.is_empty()
+    let alpha = (opacity*255.0).round().to_u32()
+    let dx = mask.left.to_i64()-image.left.to_i64()+(if shadow { part.dx } else { 0 })
+    let dy = mask.top.to_i64()-image.top.to_i64()+(if shadow { part.dy } else { 0 })
+    let split = (mask.width.to_f64()*span.sung).round().to_u64()
+    let color = if shadow { span.pen.back } else if pass == 1 { span.pen.edge } else { span.pen.fill }
+    for y in 0u64..mask.height {
+        let j = y.to_i64()+dy
+        if j < 0 || j >= image.height.to_i64() { continue }
+        for x in 0u64..mask.width {
+            let at = y*mask.width+x
+            let coverage = if fill { mask.fill[at] } else { mask.stroke[at] }
+            if coverage == 0 { continue }
+            let i = x.to_i64()+dx
+            if i < 0 || i >= image.width.to_i64() { continue }
+            let rgb = if pass == 2 && x >= split { span.pen.second } else { color }
+            let a = (coverage.to_u32()*alpha*(255-(rgb>>24))+32512)/65025
+            caption_blend(mut image.pixels,(j.to_u64()*image.width+i.to_u64())*4,rgb,a)
+        }
+    }
+}
+
+priv fn paint_line(line: Dialogue, grid: CaptionGrid, parts: [CaptionInk], mut remaining: u64) -> CaptionImage fails { Error } {
+    let left = grid.width.to_i64()
+    let top = grid.height.to_i64()
+    let right = 0i64
+    let bottom = 0i64
+    for part in parts {
+        left = std.num.min(left,part.mask.left.to_i64()+std.num.min(0i64,part.dx))
+        top = std.num.min(top,part.mask.top.to_i64()+std.num.min(0i64,part.dy))
+        right = std.num.max(right,(part.mask.left+part.mask.width).to_i64()+std.num.max(0i64,part.dx))
+        bottom = std.num.max(bottom,(part.mask.top+part.mask.height).to_i64()+std.num.max(0i64,part.dy))
+    }
+    let x = std.num.max(0i64,left).to_u64()
+    let y = std.num.max(0i64,top).to_u64()
+    let width = std.num.min(grid.width,right.to_u64())-x
+    let height = std.num.min(grid.height,bottom.to_u64())-y
+    if width*height > remaining { fail .Limit }
+    remaining -= width*height
+    let image = CaptionImage { left: x, top: y, width, height, pixels: Vec.filled(width*height*4,0u8) }
+    for pass in 0u64..3 {
+        for part in parts { ink_pass(mut image,part,line.spans[part.span],pass,line.opacity) }
+    }
+    if line.clip is .Some(clip) {
+        let x1 = grid.left+clip.left*grid.sx
+        let x2 = grid.left+clip.right*grid.sx
+        let y1 = grid.top+clip.top*grid.sy
+        let y2 = grid.top+clip.bottom*grid.sy
+        for j in 0u64..height {
+            let v = (y+j).to_f64()
+            for i in 0u64..width {
+                let u = (x+i).to_f64()
+                if (u >= x1 && u < x2 && v >= y1 && v < y2) == clip.inverse { image.pixels[(j*width+i)*4+3] = 0 }
+            }
+        }
+    }
+    image
+}
+
+priv fn paint_lettering(mut book: FontBook, page: Lettering, grid: CaptionGrid) -> Vec<CaptionImage> needs { CaptionFonts } fails { Error } {
+    let images = Vec.new<CaptionImage>()
+    let budget = CaptionBudget {}
+    let remaining = budget.pixels
+    let occupied = Vec.new<Occupied>()
+    for line in page.lines {
+        let drawings = Vec.new<GlyphPath>()
+        let letters = caption_letters(mut book,line,grid,mut drawings,mut budget)?
+        let rows = caption_rows(letters,line,grid)
+        for row in rows { order_letters(mut letters[row.start..row.end],book) }
+        let origin = caption_position(line,grid,rows,mut occupied)
+        let ink = caption_masks(line,grid,book,letters,rows,drawings,origin,mut budget)?
+        if !ink.is_empty() { images.push(paint_line(line,grid,ink,mut remaining)?) }
+    }
+    images
+}
+
+pub fn CaptionPainter.render(mut painter: CaptionPainter, mut c: Chunk, w: u64, h: u64) needs { CaptionFonts } {
+    if !c.overlay.font_data.is_empty() {
+        painter.reset()
+        load_attachments(mut painter.book,c.overlay.font_data)
+        c.overlay.font_data = []
+    }
+    if c.frame.height > 0 { painter.aspect = c.frame.width.to_f64()*c.frame.pixel_aspect/c.frame.height.to_f64() }
+    let aspect = painter.aspect
+    if c.overlay.lettering.lines.is_empty() || w == 0 || h == 0 || aspect <= 0.0 || !aspect.is_finite() { return }
+    let scale = std.num.min(1.0,std.num.min(1920.0/w.to_f64(),2400.0/h.to_f64()))
+    let width = std.num.max(1u64,(scale*w.to_f64()).round().to_u64())
+    let height = std.num.max(1u64,(scale*h.to_f64()).round().to_u64())
+    if painter.cached.width != width || painter.cached.height != height || painter.cached_aspect != aspect || painter.previous != c.overlay.lettering {
+        if painter.book.matches.len() >= 48 || painter.book.bytes >= 25165824 {
+            painter.book.matches.truncate(painter.book.embedded)
+            painter.book.faces.truncate(painter.book.embedded)
+            painter.book.bytes = painter.book.font_bytes
+        }
+        let grid = caption_grid(c.overlay.lettering,width,height,aspect)
+        painter.cached = match try paint_lettering(mut painter.book,c.overlay.lettering,grid) {
+            .Ok(images) => {
+                if painter.linear { for image in mut images { caption_opacity(mut image.pixels,image.width) } }
+                painter.revision += 1
+                let video_height = if grid.plain { 0u64 } else { std.num.max(1u64,(grid.sy*c.overlay.lettering.height).round().to_u64()) }
+                CaptionOverlay { width, height, video_height, images: move images, revision: painter.revision }
+            }
+            .Err(_) => CaptionOverlay { width, height }
+        }
+        painter.cached_aspect = aspect
+        painter.previous = std.mem.replace(mut c.overlay.lettering,Lettering {})
+    } else { c.overlay.lettering = Lettering {} }
+    c.overlay = painter.cached.clone()
+}

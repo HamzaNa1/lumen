@@ -1,0 +1,152 @@
+namespace player
+
+@inline
+priv fn n9_cos(angle: u64) -> i64 {
+    let a = angle&63
+    let x = if a <= 32 { N9_COS[a] } else { -N9_COS[64-a] }
+    if angle&64 == 0 { x } else { -x }
+}
+
+@inline
+priv fn n9_round(value: i64) -> i64 { (value+8192)>>14 }
+
+@inline
+priv fn n9_rotate(mut v: [i64], i: u64, j: u64, angle: u64, flip: bool, rounded: bool) {
+    let c = n9_cos(angle)
+    let s = n9_cos(96+angle)
+    let a = v[i]*c-v[j]*s
+    let b = v[i]*s+v[j]*c
+    v[if flip { j } else { i }] = if rounded { n9_round(a) } else { a }
+    v[if flip { i } else { j }] = if rounded { n9_round(b) } else { b }
+}
+
+@inline
+priv fn n9_add(mut v: [i64], i: u64, j: u64, flip: bool, rounded: bool) {
+    let a = if flip { j } else { i }
+    let b = if flip { i } else { j }
+    let x = v[a]+v[b]
+    let y = v[a]-v[b]
+    v[a] = if rounded { n9_round(x) } else { x }
+    v[b] = if rounded { n9_round(y) } else { y }
+}
+
+// The low half of each stage already holds the inverse transform of the even frequencies.
+priv fn n9_dct(mut v: [i64], n: u64) {
+    for k in 0u64..n {
+        let j = REVERSE_5[k]*n/32
+        if k < j { let a = v[j]; v[j] = v[k]; v[k] = a }
+    }
+    n9_rotate(mut v,0,1,16,true,true)
+    let m = 4u64
+    while m <= n {
+        let start = m/2
+        let quarter = m/4
+        for i in 0u64..quarter { n9_rotate(mut v,start+i,m-1-i,32-REVERSE_5[start+i],false,true) }
+        for i in 0u64..m/8 {
+            let at = start+4*i
+            n9_add(mut v,at,at+1,false,false)
+            n9_add(mut v,at+2,at+3,true,false)
+        }
+        if m == 32 {
+            for j in 0u64..2 {
+                for i in 0u64..2 { n9_rotate(mut v,30-8*j-4*i,17+8*j+4*i,28-16*i+56*j,true,true) }
+            }
+            for j in 0u64..4 {
+                for i in 0u64..2 { n9_add(mut v,16+4*j+i,19+4*j-i,j&1 == 1,false) }
+            }
+        }
+        if m >= 16 {
+            let first = start+m/16
+            for j in 0u64..2 {
+                for i in 0u64..m/16 { n9_rotate(mut v,m+start-1-first-i-quarter*j,first+i+quarter*j,24+48*j,true,true) }
+            }
+            for j in 0u64..2 {
+                for i in 0u64..m/8 { n9_add(mut v,start+quarter*j+i,start+quarter*(j+1)-1-i,j == 1,false) }
+            }
+        }
+        for i in 0u64..m/8 { n9_rotate(mut v,m-m/8-1-i,start+m/8+i,16,true,true) }
+        for i in 0u64..start { n9_add(mut v,i,m-1-i,false,false) }
+        m *= 2
+    }
+}
+
+priv fn n9_adst(mut v: [i64], n: u64) {
+    if n == 4 {
+        let a = 5283*v[0]+15212*v[2]+9929*v[3]
+        let b = 9929*v[0]-5283*v[2]-15212*v[3]
+        let c = 13377*(v[0]-v[2]+v[3])
+        let d = 13377*v[1]
+        v[0] = n9_round(a+d)
+        v[1] = n9_round(b+d)
+        v[2] = n9_round(c)
+        v[3] = n9_round(a+b-d)
+        return
+    }
+    let a = [0i64;16]
+    for i in 0u64..n/2 {
+        a[2*i] = v[n-1-2*i]
+        a[2*i+1] = v[2*i]
+        n9_rotate(mut a,2*i,2*i+1,32-(4*i+1)*(16/n),true,false)
+    }
+    for i in 0u64..n/2 { n9_add(mut a,i,i+n/2,false,true) }
+    if n == 16 {
+        for j in 0u64..4 { n9_rotate(mut a,8+2*j,9+2*j,28+128-16*j,true,false) }
+        for j in 0u64..4 {
+            n9_add(mut a,8+j,12+j,false,true)
+            n9_add(mut a,j,4+j,false,false)
+        }
+    }
+    for k in 0u64..n/8 {
+        let at = 8*k
+        n9_rotate(mut a,at+4,at+5,24,true,false)
+        n9_rotate(mut a,at+7,at+6,8,true,false)
+        for j in 0u64..2 {
+            n9_add(mut a,at+4+j,at+6+j,false,true)
+            n9_add(mut a,at+j,at+2+j,false,false)
+        }
+        for j in 0u64..2 {
+            let angle = if n == 8 { 16u64 } else { 48+64*(k^j) }
+            n9_rotate(mut a,at+2+4*j,at+3+4*j,angle,n == 8,true)
+        }
+    }
+    for i in 0u64..n {
+        let value = a[REVERSE_5[i^(i>>1)]*n/32]
+        v[i] = if i&1 == 1 && (n == 8 || i < 4 || i >= 12) { -value } else { value }
+    }
+}
+
+priv fn n9_reconstruct(mut pixels: [i16], info: VideoPlane, x: u64, y: u64, mut coeff: [i64], n: u64, kind: u64, count: u64, lossless: bool, depth: i64) {
+    let shift = if n == 4 { 4i64 } else if n == 8 { 5i64 } else { 6i64 }
+    let max = (1i64<<depth)-1
+    let at = info.offset+y*info.stride+x
+    let rows = std.num.min(n,info.rows-y)
+    let cols = std.num.min(n,info.stride-x)
+    if count == 1 && kind == 0 && !lossless {
+        let dc = (n9_round(11585*n9_round(11585*coeff[0]))+(1i64<<(shift-1)))>>shift
+        for i in 0u64..rows {
+            for j in 0u64..cols {
+                let k = at+i*info.stride+j
+                pixels[k] = std.num.clamp(pixels[k].to_i64()+dc,0,max).to_i16()
+            }
+        }
+        return
+    }
+    for i in 0u64..n {
+        let pos = i*n
+        if lossless { inverse_walsh4(mut coeff[pos..pos+n],2) }
+        else if kind&2 != 0 { n9_adst(mut coeff[pos..pos+n],n) }
+        else { n9_dct(mut coeff[pos..pos+n],n) }
+    }
+    let column = [0i64;32]
+    for j in 0u64..cols {
+        for i in 0u64..n { column[i] = coeff[i*n+j] }
+        if lossless { inverse_walsh4(mut column,0) }
+        else if kind&1 != 0 { n9_adst(mut column,n) }
+        else { n9_dct(mut column,n) }
+        for i in 0u64..rows {
+            let k = at+i*info.stride+j
+            let delta = if lossless { column[i] } else { (column[i]+(1i64<<(shift-1)))>>shift }
+            pixels[k] = std.num.clamp(pixels[k].to_i64()+delta,0,max).to_i16()
+        }
+    }
+}

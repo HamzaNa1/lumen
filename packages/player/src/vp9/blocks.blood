@@ -1,0 +1,143 @@
+namespace player
+
+@inline
+priv fn n9_num(value: bool) -> u64 { if value { 1u64 } else { 0u64 } }
+
+priv fn n9_shape(mut t: N9Tile, mut r: BoolReader, x: u64, y: u64, log: u64) -> u64 fails { Error } {
+    let n = 1u64<<log
+    let half = n>>1
+    let lower = y+half < t.h.rows
+    let right = x+half < t.h.cols
+    let top = false
+    let side = false
+    if y > 0 {
+        for j in x..std.num.min(t.right,x+n) {
+            if t.grid[(y-1)*t.h.cols+j].wl.to_u64() <= log { top = true; break }
+        }
+    }
+    if x > t.left {
+        for i in y..std.num.min(t.h.rows,y+n) {
+            if t.grid[i*t.h.cols+x-1].hl.to_u64() <= log { side = true; break }
+        }
+    }
+    let base = 3*(4*log+2*n9_num(side)+n9_num(top))
+    let kind = 3u64
+    for i in 0u64..3 {
+        if i == 0 && (!lower || !right) { continue }
+        if i == 1 && !right { continue }
+        if i == 2 && !lower { continue }
+        let prob = if t.h.intra { N9_KF_PART[base+i] } else { t.p.prob[N9_PART+base+i] }
+        if !boolean(mut r,prob)? { kind = i; break }
+        if !lower || !right { break }
+    }
+    if !t.h.intra {
+        for i in 0u64..std.num.min(3u64,kind+1) { n9_count(mut t.p,N9_PART+base+i,i < kind) }
+    }
+    kind
+}
+
+priv fn n9_partition(d: Vp9, mut t: N9Tile, mut r: BoolReader, x: u64, y: u64, log: u64) fails { Error } {
+    if y >= t.h.rows || x >= t.right { return }
+    let mode = n9_shape(mut t,mut r,x,y,log)?
+    let half = (1u64<<log)>>1
+    if mode == 3 && log > 0 {
+        n9_partition(d,mut t,mut r,x,y,log-1)?
+        n9_partition(d,mut t,mut r,x+half,y,log-1)?
+        n9_partition(d,mut t,mut r,x,y+half,log-1)?
+        n9_partition(d,mut t,mut r,x+half,y+half,log-1)?
+        return
+    }
+    let wl = log+n9_num(mode < 2)
+    let hl = log+n9_num(mode == 0 || mode == 2)
+    n9_block(d,mut t,mut r,x,y,wl,hl)?
+    if log > 0 && mode == 1 && y+half < t.h.rows { n9_block(d,mut t,mut r,x,y+half,wl,hl)? }
+    if log > 0 && mode == 2 && x+half < t.right { n9_block(d,mut t,mut r,x+half,y,wl,hl)? }
+}
+
+priv fn n9_intra_symbol(mut r: BoolReader, mut p: N9Probs, table: [u8], base: u64) -> u8 fails { Error } {
+    let tree = [0i64,2,-9,4,-1,6,8,12,-2,10,-4,-5,-3,14,-8,16,-6,-7]
+    let j = 0u64
+    loop {
+        let v = if table.is_empty() { n9_bit(mut r,mut p,base+(j>>1))? }
+            else { boolean(mut r,table[base+(j>>1)])? }
+        let next = tree[j+n9_num(v)]
+        if next <= 0 { return (-next).to_u8() }
+        j = next.to_u64()
+    }
+}
+
+priv fn n9_intra_modes(mut r: BoolReader, mut p: N9Probs, key: bool, top: N9Cell, side: N9Cell, mut c: N9Cell) fails { Error } {
+    let w = if c.wl == 0 { 1u64 } else { 2u64 }
+    let h = if c.hl == 0 { 1u64 } else { 2u64 }
+    let group = std.num.min(3u64,std.num.min(c.wl,c.hl).to_u64())
+    for y in 0u64..2/h {
+        for x in 0u64..2/w {
+            let at = 2*y+x
+            let mode = if key {
+                let ab = if y > 0 { c.modes[x] } else { top.modes[2+x] }
+                let le = if x > 0 { c.modes[2*y] } else { side.modes[1+2*y] }
+                n9_intra_symbol(mut r,mut p,N9_KF_Y,9*(ab.to_u64()*10+le.to_u64()))?
+            } else { n9_intra_symbol(mut r,mut p,[],N9_Y+group*9)? }
+            for j in 0u64..h { for i in 0u64..w { c.modes[at+j*2+i] = mode } }
+        }
+    }
+    let base = 9*c.modes[3].to_u64()
+    c.uv = if key { n9_intra_symbol(mut r,mut p,N9_KF_UV,base)? }
+        else { n9_intra_symbol(mut r,mut p,[],N9_UV+base)? }
+}
+
+@derive(Copy)
+priv struct N9Pos {
+    x: u64
+    y: u64
+    end_x: u64
+    end_y: u64
+    above: bool
+    left: bool
+}
+
+priv fn n9_segment(d: Vp9, h: N9Header, mut r: BoolReader, loc: N9Pos, mut c: N9Cell, context: u64) fails { Error } {
+    if !h.segments { return }
+    if !h.intra && h.temporal { c.predicted = boolean(mut r,h.tree[7+context])? }
+    if h.update_map && !c.predicted {
+        let i = 0u64
+        for _ in 0u64..3 { i = 2*i+1+n9_num(boolean(mut r,h.tree[i])?) }
+        c.segment = (i-7).to_u8()
+    } else if !h.intra && d.format.width == h.format.width && d.format.height == h.format.height && !d.previous.is_empty() {
+        let id = 7u8
+        for j in loc.y..loc.end_y { for i in loc.x..loc.end_x { id = std.num.min(id,d.previous[j*h.cols+i].segment) } }
+        c.segment = id
+    }
+}
+
+priv fn n9_block(d: Vp9, mut t: N9Tile, mut r: BoolReader, x: u64, y: u64, wl: u64, hl: u64) fails { Error } {
+    let h = t.h
+    let loc = N9Pos { x, y, end_x: std.num.min(t.right,x+std.num.max(1u64,(1u64<<wl)>>1)),
+        end_y: std.num.min(h.rows,y+std.num.max(1u64,(1u64<<hl)>>1)), above: y != 0, left: x != t.left }
+    let at = y*h.cols+x
+    let above = if loc.above { t.grid[at-h.cols] } else { N9Cell {} }
+    let left = if loc.left { t.grid[at-1] } else { N9Cell {} }
+    let c = N9Cell { wl: wl.to_u8(), hl: hl.to_u8() }
+    n9_segment(d,h,mut r,loc,mut c,n9_num(above.predicted)+n9_num(left.predicted))?
+    let mask = if h.segments { h.features.mask[c.segment.to_u64()] } else { 0u8 }
+    c.skip = mask&8 != 0 || n9_bit(mut r,mut t.p,N9_SKIP+n9_num(above.skip)+n9_num(left.skip))?
+    let inter = false
+    if !h.intra {
+        let count = n9_num(loc.above && above.refs[0] == 0)+n9_num(loc.left && left.refs[0] == 0)
+        let ctx = if loc.above && loc.left { if count == 2 { 3u64 } else { count } } else { 2*count }
+        inter = if mask&4 != 0 { h.features.value[c.segment.to_u64()][2] != 0 } else { n9_bit(mut r,mut t.p,N9_INTER+ctx)? }
+    }
+    let max_tx = std.num.min(3u64,std.num.min(wl,hl))
+    if max_tx > 0 && h.tx == 4 && (!inter || !c.skip) {
+        let a = if loc.above && !above.skip { above.tx.to_u64() } else { max_tx }
+        let b = if loc.left && !left.skip { left.tx.to_u64() } else { max_tx }
+        if !loc.left { b = a }
+        if !loc.above { a = b }
+        c.tx = n9_chain(mut r,mut t.p,N9_TX+6*max_tx+3*n9_num(a+b > max_tx),max_tx)?.to_u8()
+    } else { c.tx = std.num.min(h.tx,max_tx).to_u8() }
+    if inter { n9_inter_modes(d,mut t,mut r,loc,above,left,mask,mut c)? }
+    else { n9_intra_modes(mut r,mut t.p,h.intra,above,left,mut c)? }
+    let nonzero = n9_residual(d,mut t,mut r,loc,c)?
+    if inter && max_tx > 0 && !nonzero { c.skip = true }
+    for j in y..loc.end_y { for i in x..loc.end_x { t.grid[j*h.cols+i] = c } }
+}

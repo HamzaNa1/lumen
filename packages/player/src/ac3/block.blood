@@ -1,0 +1,189 @@
+namespace player
+
+priv const REMATRIX_BANDS: [u64;5] = [13,25,37,61,253]
+
+priv fn coupling_strategy(mut b: Bits, mut f: Ac3Frame, blk: u64) fails { Error } {
+    if !f.enhanced {
+        f.strategy[blk] = flag(mut b)?
+        if f.strategy[blk] { f.use_cpl[blk] = flag(mut b)? }
+        else if blk > 0 { f.use_cpl[blk] = f.use_cpl[blk-1] }
+        else { fail .Malformed }
+    }
+    if !f.strategy[blk] { return }
+    if !f.use_cpl[blk] {
+        for c in mut f.ch { c.coupled = false; c.first_coord = true }
+        f.first_leak = true
+        f.phase = false
+        return
+    }
+    if f.mode < 2 { fail .Malformed }
+    if f.enhanced && flag(mut b)? { fail .Unsupported }
+    for i in 1u64..f.full+1 { f.ch[i].coupled = (f.enhanced && f.mode == 2) || flag(mut b)? }
+    f.phase = f.mode == 2 && flag(mut b)?
+    f.start_band = bits(mut b,4)?.to_u64()
+    f.stop_band = bits(mut b,4)?.to_u64()+3
+    if f.start_band >= f.stop_band { fail .Malformed }
+    f.ch[0].start = 37+12*f.start_band
+    f.ch[0].end = 37+12*f.stop_band
+    if !f.enhanced || flag(mut b)? {
+        for j in f.start_band+1..f.stop_band { f.group[j] = bit(mut b)?.to_u8() }
+    }
+}
+
+priv fn coupling_coords(mut b: Bits, mut f: Ac3Frame) fails { Error } {
+    let new_coords = false
+    for i in 1u64..f.full+1 {
+        if !f.ch[i].coupled { f.ch[i].first_coord = true; continue }
+        if !(f.enhanced && f.ch[i].first_coord) && !flag(mut b)? {
+            if f.ch[i].first_coord { fail .Malformed }
+            continue
+        }
+        f.ch[i].first_coord = false
+        new_coords = true
+        let master = bits(mut b,2)?.to_u64()*3
+        let value = 0.0
+        for j in f.start_band..f.stop_band {
+            if j == f.start_band || f.group[j] == 0 {
+                let exp = bits(mut b,4)?.to_u64()
+                let mant = bits(mut b,4)?.to_f64()
+                value = (if exp == 15 { mant/2.0 } else { (16.0+mant)/4.0 })/(1u64<<(master+exp)).to_f64()
+            }
+            f.ch[i].coord[j] = value
+        }
+    }
+    if new_coords && f.phase {
+        let phase = false
+        for j in f.start_band..f.stop_band {
+            if j == f.start_band || f.group[j] == 0 { phase = flag(mut b)? }
+            f.invert[j] = phase
+        }
+    }
+}
+
+priv fn exponents(mut b: Bits, mut ch: Ac3Channel, blk: u64, full: bool) fails { Error } {
+    let strategy = ch.strategy[blk]
+    if strategy == 0 {
+        if blk == 0 || ch.end == 0 { fail .Malformed }
+        return
+    }
+    let stride = 1u64 << (strategy-1).to_u64()
+    let width = stride*3
+    let at = ch.start
+    let value = bits(mut b,4)?
+    let groups = (ch.end-ch.start)/width
+    if at == 0 {
+        groups = (ch.end+width-4)/width
+        ch.exp[0] = value.to_u8()
+        at += 1
+    } else { value *= 2 }
+    for _ in 0u64..groups {
+        let code = bits(mut b,7)?
+        if code >= 125 { fail .Malformed }
+        for change in [code/25,(code/5)%5,code%5] {
+            value += change-2
+            if value < 0 || value > 24 { fail .Malformed }
+            for _ in 0u64..stride {
+                if at < ch.end { ch.exp[at] = value.to_u8(); at += 1 }
+            }
+        }
+    }
+    if at != ch.end { fail .Malformed }
+    if full { b.pos += 2 }
+}
+
+priv fn ac3_spectrum(mut b: Bits, mut f: Ac3Frame, blk: u64) fails { Error } {
+    for i in 1u64..f.full+1 { f.ch[i].short = f.switches && flag(mut b)? }
+    for i in 1u64..f.full+1 { f.ch[i].dither = !f.dithers || flag(mut b)? }
+    optional_bits(mut b,8)?
+    if f.mode == 0 { optional_bits(mut b,8)? }
+    if f.enhanced && (blk == 0 || flag(mut b)?) && flag(mut b)? { fail .Unsupported }
+    coupling_strategy(mut b,mut f,blk)?
+    if f.use_cpl[blk] { coupling_coords(mut b,mut f)? }
+    if f.mode == 2 && ((f.enhanced && blk == 0) || flag(mut b)?) {
+        for band in 0u64..4 {
+            let used = !f.use_cpl[blk] || REMATRIX_BANDS[band] < f.ch[0].start
+            f.rematrix[band] = used && flag(mut b)?
+        }
+    }
+    let first = if f.use_cpl[blk] { 0u64 } else { 1u64 }
+    if !f.enhanced {
+        for i in first..f.full+1 { f.ch[i].strategy[blk] = bits(mut b,2)?.to_u8() }
+        if f.lfe { f.ch[f.full+1].strategy[blk] = bit(mut b)?.to_u8() }
+    }
+    for i in 1u64..f.full+1 {
+        if f.ch[i].strategy[blk] == 0 { continue }
+        if f.ch[i].coupled { f.ch[i].end = f.ch[0].start }
+        else {
+            let code = bits(mut b,6)?.to_u64()
+            if code > 60 { fail .Malformed }
+            f.ch[i].end = 73+3*code
+        }
+    }
+    for i in first..f.ch.len() {
+        exponents(mut b,mut f.ch[i],blk,i > 0 && i <= f.full)?
+    }
+}
+
+priv fn allocation_changes(mut b: Bits, mut f: Ac3Frame, first: u64) fails { Error } {
+    let codes = [0i64;6]
+    for i in first..f.full+1 { codes[i] = bits(mut b,2)? }
+    for i in first..f.full+1 {
+        if codes[i] == 0 { continue }
+        if codes[i] == 3 { fail .Malformed }
+        f.ch[i].delta = [0;50]
+        if codes[i] == 2 { continue }
+        let count = bits(mut b,3)?.to_u64()+1
+        let band = 0u64
+        while AC3_BANDS[band+1] <= f.ch[i].start { band += 1 }
+        for _ in 0u64..count {
+            band += bits(mut b,5)?.to_u64()
+            let n = bits(mut b,4)?.to_u64()
+            let v = bits(mut b,3)?
+            if band+n > 50 { fail .Malformed }
+            let delta = (if v >= 4 { v-3 } else { v-4 })*128
+            for j in band..band+n { f.ch[i].delta[j] = delta }
+            band += n
+        }
+    }
+}
+
+priv fn allocation_params(mut b: Bits, mut f: Ac3Frame, blk: u64) fails { Error } {
+    if f.allocation && flag(mut b)? {
+        let gains: [i64;4] = [1344,1240,1144,1040]
+        let knees: [i64;4] = [0,1792,2304,2816]
+        let floors: [i64;8] = [752,688,624,560,496,368,240,-2048]
+        f.alloc.slow_decay = 15+2*bits(mut b,2)?
+        f.alloc.fast_decay = 63+20*bits(mut b,2)?
+        f.alloc.slow_gain = gains[bits(mut b,2)?.to_u64()]
+        f.alloc.knee = knees[bits(mut b,2)?.to_u64()]
+        f.alloc.floor = floors[bits(mut b,3)?.to_u64()]
+    }
+    let first = if f.use_cpl[blk] { 0u64 } else { 1u64 }
+    if f.snr_mode != 0 && ((f.enhanced && blk == 0) || flag(mut b)?) {
+        let coarse = (bits(mut b,6)?-15)*64
+        let fine = 0i64
+        for i in first..f.ch.len() {
+            if i == first || f.snr_mode == 2 { fine = bits(mut b,4)?*4 }
+            f.ch[i].snr = coarse+fine
+            if !f.enhanced { f.ch[i].fast_gain = 128*(bits(mut b,3)?+1) }
+        }
+    }
+    if f.enhanced {
+        let present = f.gains && flag(mut b)?
+        for i in first..f.ch.len() {
+            f.ch[i].fast_gain = if present { 128*(bits(mut b,3)?+1) } else { 640 }
+        }
+        if f.stream == 0 { optional_bits(mut b,10)? }
+    }
+    if first == 0 && ((f.enhanced && f.first_leak) || flag(mut b)?) {
+        f.first_leak = false
+        f.alloc.fast_leak = 768+256*bits(mut b,3)?
+        f.alloc.slow_leak = 768+256*bits(mut b,3)?
+    }
+    if f.deltas && flag(mut b)? { allocation_changes(mut b,mut f,first)? }
+    if f.skip && flag(mut b)? {
+        let n = bits(mut b,9)?.to_u64()
+        b.pos += n*8
+    }
+    for i in first..f.ch.len() { ac3_allocate(mut f.ch[i],f.alloc) }
+}

@@ -1,0 +1,63 @@
+namespace player
+
+test "TrueHD and DVD MLP preserve all 24 bits, speaker order and predictor history through seeks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for bluray in [true,false] {
+            let path = if bluray { "lossless.m2ts" } else { "dvd.mka" }
+            let bytes = std.sys.Fs.read("tests/fixtures/$path")?
+            let m = index(bytes)?
+            let t = m.tracks[0]
+            let channels = if bluray { 8u64 } else { 6u64 }
+            assert t.codec == "mlpa" && t.rate == 48000 && t.channels == channels
+            assert t.samples.len() < 12 && t.samples[0].key
+            if bluray { assert m.tracks.len() == 2 && m.tracks[1].codec == "ac-3" }
+            let raw = std.bytes.Bytes.new()
+            for s in t.samples {
+                let data = bytes[s.offset..s.offset+s.size.to_u64()]
+                let packet = mux_payload(m,0,s,data)?
+                if packet.is_empty() { raw.push_bytes(data) } else { raw.push_bytes(packet) }
+            }
+            let pcm: Vec<u8> = []
+            let values: Vec<f32> = []
+            let p = Playback.open(move m,Selection {})?
+            while values.len() < 3840*channels {
+                let c = present(mut p,bytes)?
+                assert c.audio.channels == channels && c.audio.rate == 48000
+                assert c.audio.speaker_mask == (if bluray { 1599u32 } else { 63u32 })
+                values.append_move(move c.audio.samples)
+            }
+            for sample in values[..3840*channels] {
+                let v = (sample*8388608.0).to_i64()
+                for shift in [0i64,8,16] { pcm.push(((v>>shift)&255).to_u8()) }
+            }
+            assert std.hash.crc32(pcm) == (if bluray { 0x56c318e1u32 } else { 0xf1cd1311u32 })
+            let data = std.bytes.Bytes.into_vec(move raw)
+            let direct = Playback.open(index(data)?,Selection {})?
+            for frame in [1535u64,28,1391,2543,2561,3520] {
+                let target = Selection { seconds: frame.to_f64()/48000.0 }
+                p.seek(target)?
+                direct.seek(target)?
+                let a = present(mut p,bytes)?.audio
+                let b = present(mut direct,data)?.audio
+                let at = frame*channels
+                assert a.samples == values[at..at+a.samples.len()].to_vec()
+                assert b.samples == values[at..at+b.samples.len()].to_vec()
+            }
+            if bluray {
+                p.seek(Selection { audio: 2, seconds: 0.008 })?
+                assert p.audio_codec == "ac-3" && present(mut p,bytes)?.audio.channels == 6
+            }
+            let count = mlp_size(data)?
+            for n in [0u64,31,count-1] {
+                let decoder = MlpDecoder {}
+                assert (try mlp_decode(mut decoder,data[..n])) is .Err(_)
+            }
+            for i in [0u64,16,36,count-2,count-1] {
+                let decoder = MlpDecoder {}
+                let damaged = data[..count].to_vec()
+                damaged[i] ^= 16
+                assert (try mlp_decode(mut decoder,damaged)) is .Err(_)
+            }
+        }
+    }
+}

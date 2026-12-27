@@ -1,0 +1,52 @@
+namespace player
+
+@inline
+priv fn th_wrap(x: i64) -> i64 { ((x+32768)&65535)-32768 }
+
+// Theora 7.9.3 truncates to a signed word before the 45-degree rotations and between passes.
+@inline
+priv fn th_rotate(x: i64) -> i64 { (46341*th_wrap(x))>>16 }
+
+@inline
+priv fn th_idct(x: [i64;8]) -> [i64;8] {
+    let a = th_rotate(x[0]+x[4])
+    let b = th_rotate(x[0]-x[4])
+    let c = ((25080*x[2])>>16)-((60547*x[6])>>16)
+    let e = ((60547*x[2])>>16)+((25080*x[6])>>16)
+    let p = ((12785*x[1])>>16)-((64277*x[7])>>16)
+    let q = ((54491*x[5])>>16)-((36410*x[3])>>16)
+    let r = ((36410*x[5])>>16)+((54491*x[3])>>16)
+    let s = ((64277*x[1])>>16)+((12785*x[7])>>16)
+    let u = th_rotate(p-q)
+    let v = th_rotate(s-r)
+    [
+        th_wrap(a+e+s+r),th_wrap(b+c+v+u),th_wrap(b-c+v-u),th_wrap(a-e+p+q),
+        th_wrap(a-e-p-q),th_wrap(b-c-v+u),th_wrap(b+c-v-u),th_wrap(a+e-s-r)
+    ]
+}
+
+priv fn th_residual(d: Theora, f: ThFrame, plane: u64, index: u64) -> [i64;64] {
+    let block = f.blocks[index]
+    let base = (if block.mode == 1 { plane } else { plane+3 })*64
+    let dc = f.coeff[index][0].to_i64()*d.matrices[base+f.qi[0]][0].to_i64()
+    if block.next < 2 { return [(dc+15)>>5;64] }
+    let scale = d.matrices[base+f.qi[block.qii]]
+    let out = [0i64;64]
+    let temp = [[0i64;8];8]
+    for y in 0u64..8 {
+        let v = [0i64;8]
+        for x in 0u64..8 {
+            let at = y*8+x
+            v[x] = th_wrap(f.coeff[index][at].to_i64()*scale[at].to_i64())
+        }
+        if y == 0 { v[0] = th_wrap(dc) }
+        temp[y] = th_idct(v)
+    }
+    for x in 0u64..8 {
+        let v = [0i64;8]
+        for y in 0u64..8 { v[y] = temp[y][x] }
+        let column = th_idct(v)
+        for y in 0u64..8 { out[8*y+x] = (column[y]+8)>>4 }
+    }
+    out
+}

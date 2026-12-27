@@ -34,7 +34,7 @@ priv fn product_log(name:str, range:str) -> Vec<str> needs { std.sys.Process } f
     if name == "server" {
         args.append_move(["packages/stream","packages/net","packages/database",":(exclude)packages/contracts/src/desktop_version.blood"])
     } else {
-        args.append_move([":(exclude)apps/web/worker",":(exclude)packages/contracts/src/server_version.blood"])
+        args.append_move(["packages/player",":(exclude)apps/web/worker",":(exclude)packages/contracts/src/server_version.blood"])
     }
     let history = host.capture(args)?
     if history.is_empty() { return [] }

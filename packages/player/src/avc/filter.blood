@@ -1,0 +1,251 @@
+namespace player
+
+// H.264 tables 8-16 and 8-17. Edges with either threshold index below 16 are never filtered.
+priv const ALPHA: [i64;36] = [4,4,5,6,7,8,9,10,12,13,15,17,20,22,25,28,32,36,40,45,50,56,63,71,80,90,101,113,127,144,162,182,203,226,255,255]
+priv const BETA: [i64;36] = [2,2,2,3,3,3,3,4,4,4,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13,14,14,15,15,16,16,17,17,18,18]
+priv const TC0: [[i64;36];3] = [
+    [0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,9,10,11,13],
+    [0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,5,5,6,7,8,8,10,11,12,13,15,17],
+    [0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,6,6,7,8,9,10,11,13,14,16,18,20,23,25]
+]
+
+@inline
+priv fn similar_mv(x: Motion, y: Motion, max_y: i64) -> bool {
+    if x.index < 0 || y.index < 0 { return x.index == y.index }
+    x.poc == y.poc && x.bottom == y.bottom && (x.x.to_i64()-y.x.to_i64()).abs() < 4 && (x.y.to_i64()-y.y.to_i64()).abs() < max_y
+}
+
+@inline
+priv fn nonzero_block(mb: Mb, at: u64) -> bool {
+    if !mb.transform8 { return mb.nz[at] != 0 }
+    let i = at&10
+    mb.nz[i]|mb.nz[i+1]|mb.nz[i+4]|mb.nz[i+5] != 0
+}
+
+priv fn strength(a: Mb, b: Mb, mv: [[Motion;2]], prev: u64, curr: u64, vertical: bool) -> u64 {
+    if a.intra || b.intra { return if prev/16 == curr/16 || (!vertical && (a.field || b.field)) { 3 } else { 4 } }
+    if nonzero_block(a,prev%16) || nonzero_block(b,curr%16) { return 2 }
+    if a.field != b.field { return 1 }
+    let max_y = if b.field { 2i64 } else { 4i64 }
+    let p = mv[prev]
+    let q = mv[curr]
+    if (similar_mv(p[0],q[0],max_y) && similar_mv(p[1],q[1],max_y)) || (similar_mv(p[0],q[1],max_y) && similar_mv(p[1],q[0],max_y)) { 0 } else { 1 }
+}
+
+priv fn filter_line(mut pixels: [i16], at: u64, d: u64, alpha_i: u64, beta: i64, bs: u64, chroma: bool, depth: i64) {
+    let alpha = ALPHA[alpha_i]<<(depth-8)
+    let p0 = pixels[at-d].to_i64()
+    let q0 = pixels[at].to_i64()
+    if (p0-q0).abs() >= alpha { return }
+    let p1 = pixels[at-2*d].to_i64()
+    let q1 = pixels[at+d].to_i64()
+    if (p1-p0).abs() >= beta || (q1-q0).abs() >= beta { return }
+    let p2 = pixels[at-3*d].to_i64()
+    let q2 = pixels[at+2*d].to_i64()
+    let lp = !chroma && (p2-p0).abs() < beta
+    let lq = !chroma && (q2-q0).abs() < beta
+    if bs < 4 {
+        let tc0 = TC0[bs-1][alpha_i]<<(depth-8)
+        let tc = tc0 + (yes(chroma)+yes(lp)+yes(lq)).to_i64()
+        let delta = std.num.clamp(((q0-p0)*4+(p1-q1)+4)>>3,-tc,tc)
+        pixels[at-d] = clip_pixel(p0+delta,depth)
+        pixels[at] = clip_pixel(q0-delta,depth)
+        let middle = avg(p0,q0)
+        if lp { pixels[at-2*d] = clip_pixel(p1+std.num.clamp((p2+middle-2*p1)>>1,-tc0,tc0),depth) }
+        if lq { pixels[at+d] = clip_pixel(q1+std.num.clamp((q2+middle-2*q1)>>1,-tc0,tc0),depth) }
+        return
+    }
+    let strong = (p0-q0).abs() < (alpha>>2)+2
+    if strong && lp {
+        let p3 = pixels[at-4*d].to_i64()
+        pixels[at-d] = ((p2+2*p1+2*p0+2*q0+q1+4)>>3).to_i16()
+        pixels[at-2*d] = ((p2+p1+p0+q0+2)>>2).to_i16()
+        pixels[at-3*d] = ((2*p3+3*p2+p1+p0+q0+4)>>3).to_i16()
+    } else { pixels[at-d] = ((2*p1+p0+q1+2)>>2).to_i16() }
+    if strong && lq {
+        let q3 = pixels[at+3*d].to_i64()
+        pixels[at] = ((p1+2*p0+2*q0+2*q1+q2+4)>>3).to_i16()
+        pixels[at+d] = ((p0+q0+q1+q2+2)>>2).to_i16()
+        pixels[at+2*d] = ((2*q3+3*q2+q1+q0+p0+4)>>3).to_i16()
+    } else { pixels[at] = ((2*q1+q0+p1+2)>>2).to_i16() }
+}
+
+@derive(Copy)
+priv struct AvcLimit {
+    alpha: u64 = 0
+    beta: i64 = 0
+}
+
+@inline
+priv fn avc_limit(a: Mb, b: Mb, pps: Pps, plane: u64) -> AvcLimit {
+    let prev = a.qp.to_i64()
+    let curr = b.qp.to_i64()
+    if plane != 0 {
+        prev = chroma_qp(prev+pps.chroma[plane-1])
+        curr = chroma_qp(curr+pps.chroma[plane-1])
+    }
+    let q = avg(prev,curr)
+    let ia = std.num.min(51i64,q+b.alpha.to_i64())
+    let ib = std.num.min(51i64,q+b.beta.to_i64())
+    if ia < 16 || ib < 16 { return AvcLimit {} }
+    AvcLimit { alpha: (ia-16).to_u64(), beta: BETA[(ib-16).to_u64()]<<(pps.depth-8) }
+}
+
+// Block strengths across a mixed pair can alternate on every scanline.
+priv fn mixed_boundary(mut pixels: [i16], meta: [Mb], fields: [bool], vectors: [[Motion;2]], pos: MbPos, pps: Pps,
+    vertical: bool, plane: u64, area: AvcArea) {
+    let mb = meta[pos.addr+1]
+    let chroma = plane != 0 && pps.color.sx != 0
+    if vertical {
+        for y in 0u64..area.h {
+            let near = adjacent_mb(pos,fields,-1,y.to_i64(),area.h.to_i64())
+            if near.index == 0 { continue }
+            let other = meta[near.index]
+            if mb.filter == 2 && mb.slice != other.slice { continue }
+            let prev = (near.index-1)*16+near.y*4/area.h*4+3
+            let curr = pos.addr*16+y*4/area.h*4
+            let bs = strength(other,mb,vectors,prev,curr,true)
+            let limit = avc_limit(other,mb,pps,plane)
+            if limit.beta == 0 { continue }
+            filter_line(mut pixels,area.base+y*area.stride,1,limit.alpha,limit.beta,bs,chroma,pps.depth)
+        }
+    } else {
+        let count = if pos.field { 1u64 } else { 2u64 }
+        for row in 0u64..count {
+            let near = adjacent_mb(pos,fields,0,row.to_i64()-count.to_i64(),16)
+            if near.index == 0 { continue }
+            let other = meta[near.index]
+            if mb.filter == 2 && mb.slice != other.slice { continue }
+            let limit = avc_limit(other,mb,pps,plane)
+            if limit.beta == 0 { continue }
+            for x in 0u64..area.w {
+                let k = x*4/area.w
+                let bs = strength(other,mb,vectors,(near.index-1)*16+12+k,pos.addr*16+k,false)
+                filter_line(mut pixels,area.base+row*area.stride+x,area.stride*count,limit.alpha,limit.beta,bs,chroma,pps.depth)
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct AvcEdges {
+    sides: [u32;2] = [0;2]
+    strength: [u8;32] = [0;32]
+    mask: u64 = 0
+}
+
+priv const MIXED_EDGE: u32 = 0xffffffff
+
+priv fn avc_edges(mut out: AvcEdges, addr: u64, meta: [Mb], width: u64, pps: Pps, fields: [bool], vectors: [[Motion;2]], chroma_bias: i64) {
+    let mb = meta[addr+1]
+    if mb.filter == 1 { return }
+    let pos = MbPos { addr,width,first: 0,adaptive: !fields.is_empty(),field: mb.field }
+    let x = addr%width
+    let y = addr/width
+    let min_q = 16-std.num.min(mb.alpha.to_i64(),mb.beta.to_i64())-chroma_bias
+    let internal = mb.qp.to_i64() >= min_q && !(mb.uniform && mb.cbp&15 == 0)
+    for direction in 0u64..2 {
+        let vertical = direction == 0
+        let previous = if pos.adaptive {
+            if vertical { adjacent_mb(pos,fields,-1,0,16).index }
+            else { adjacent_mb(pos,fields,0,-1,16).index }
+        } else if vertical { if x == 0 { 0u64 } else { addr } }
+        else if y == 0 { 0u64 } else { addr-width+1 }
+        out.sides[direction] = previous.to_u32()
+        let step = if vertical { 1u64 } else { 4u64 }
+        let edges = if internal { 4u64 } else { 1u64 }
+        let half = if vertical { pps.color.sx } else { pps.color.sy }
+        for edge in 0u64..edges {
+            let group = direction*4+edge
+            if edge == 0 {
+                if previous == 0 { continue }
+                if mb.field != meta[previous].field {
+                    out.sides[direction] = MIXED_EDGE
+                    out.mask |= 1u64<<group
+                    continue
+                }
+                if avg(mb.qp.to_i64(),meta[previous].qp.to_i64()) < min_q { continue }
+            }
+            if edge%2 == 1 && mb.transform8 && (half != 0 || pps.color.sampling == 3 || pps.color.planes == 1) { continue }
+            let prev = if edge == 0 { previous-1 } else { addr }
+            let other = meta[prev+1]
+            if mb.filter == 2 && other.slice != mb.slice { continue }
+            let any = 0u64
+            for j in 0u64..4 {
+                let k = edge*step+j*(4/step)
+                let before = if edge == 0 { k+3*step } else { k-step }
+                let bs = strength(other,mb,vectors,prev*16+before,addr*16+k,vertical)
+                out.strength[group*4+j] = bs.to_u8()
+                any |= bs
+            }
+            if any != 0 { out.mask |= 1u64<<group }
+        }
+    }
+}
+
+priv fn avc_filter_plane(mut pixels: [i16], edges: [AvcEdges], meta: [Mb], width: u64, pps: Pps,
+    fields: [bool], vectors: [[Motion;2]], plane: u64, offset: u64) {
+    let size = (meta.len()-1)*256
+    let chroma = plane != 0 && pps.color.sx != 0
+    for addr in 0u64..edges.len() {
+        let group = edges[addr]
+        if group.mask == 0 { continue }
+        let mb = meta[addr+1]
+        let pos = MbPos { addr,width,first: 0,adaptive: !fields.is_empty(),field: mb.field }
+        let area = avc_area(pos,pps.color,plane,size)
+        area.base -= offset
+        let internal = avc_limit(mb,mb,pps,plane)
+        for direction in 0u64..2 {
+            let vertical = direction == 0
+            let d = if vertical { 1u64 } else { area.stride }
+            let along = if vertical { area.stride } else { 1u64 }
+            let n = (if vertical { area.h } else { area.w })/4
+            let distance = (if vertical { area.w } else { area.h })/4
+            let mask = (group.mask>>(direction*4))&15
+            if distance == 2 || (mb.transform8 && !chroma) { mask &= 5 }
+            while mask != 0 {
+                let edge = mask.trailing_zeros()
+                mask &= mask-1
+                let limit = internal
+                if edge == 0 {
+                    let neighbor = group.sides[direction]
+                    if neighbor == MIXED_EDGE {
+                        mixed_boundary(mut pixels,meta,fields,vectors,pos,pps,vertical,plane,area)
+                        continue
+                    }
+                    limit = avc_limit(meta[neighbor.to_u64()],mb,pps,plane)
+                }
+                if limit.beta == 0 { continue }
+                let base = area.base+d*edge*distance
+                let at = (4*direction+edge)*4
+                for j in 0u64..4 {
+                    let bs = group.strength[at+j].to_u64()
+                    if bs == 0 { continue }
+                    for k in 0u64..n {
+                        filter_line(mut pixels,base+(j*n+k)*along,d,limit.alpha,limit.beta,bs,chroma,pps.depth)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn deblock(mut pic: Picture, meta: Vec<Mb>, width: u64, pps: Pps) needs { std.tasks.Tasks } {
+    let count = meta.len()-1
+    let chroma_bias = std.num.max(0i64,std.num.max(pps.chroma[0],pps.chroma[1]))
+    let rows = Vec.filled(count,AvcEdges {})
+    let fields = pic.fields.view_of()
+    let mv = pic.mv.view_of()
+    let group = std.num.max(1024u64,(count+7)/8)
+    std.tasks.par_for_chunks_mut<AvcEdges>(mut rows,group,|part, mut chunk| {
+        for j in 0u64..chunk.len() { avc_edges(mut chunk[j],part*group+j,meta,width,pps,fields,mv,chroma_bias) }
+    })
+    let span = if count >= 1024 { count*256 } else { pic.yuv.len() }
+    let samples = (count*256)>>(pps.color.sx+pps.color.sy)
+    std.tasks.par_for_chunks_mut<i16>(mut pic.yuv,span,|part, mut pixels| {
+        for plane in 0u64..pps.color.planes {
+            let at = if plane == 0 { 0u64 } else { count*256+(plane-1)*samples }
+            if at/span == part { avc_filter_plane(mut pixels,rows,meta,width,pps,fields,mv,plane,part*span) }
+        }
+    })
+}

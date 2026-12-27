@@ -1,0 +1,121 @@
+namespace player
+
+priv fn filter_pair(a: i16, b: i16) -> simd<i16,8> {
+    std.simd.i16x8.from_array([a,b,a,b,a,b,a,b])
+}
+
+@derive(Copy)
+priv struct Kernel {
+    ab: simd<i16,8>
+    cd: simd<i16,8>
+    ef: simd<i16,8>
+    gh: simd<i16,8>
+}
+
+@derive(Copy)
+priv struct Sum8 {
+    lo: simd<i32,4>
+    hi: simd<i32,4>
+}
+
+@inline
+priv fn kernel8(table: [i64], start: u64) -> Kernel {
+    Kernel {
+        ab: filter_pair(table[start].to_i16(),table[start+1].to_i16()),
+        cd: filter_pair(table[start+2].to_i16(),table[start+3].to_i16()),
+        ef: filter_pair(table[start+4].to_i16(),table[start+5].to_i16()),
+        gh: filter_pair(table[start+6].to_i16(),table[start+7].to_i16())
+    }
+}
+
+@inline(always)
+priv fn fir_widen(value: simd<i16,8>) -> Sum8 {
+    let a = std.simd.i16x8.to_array(value)
+    Sum8 {
+        lo: std.simd.i32x4.from_array([a[0].to_i32(),a[1].to_i32(),a[2].to_i32(),a[3].to_i32()]),
+        hi: std.simd.i32x4.from_array([a[4].to_i32(),a[5].to_i32(),a[6].to_i32(),a[7].to_i32()])
+    }
+}
+
+@inline(always)
+priv fn fir_narrow(sum: Sum8) -> simd<i16,8> {
+    let a = std.simd.i32x4.to_array(sum.lo)
+    let b = std.simd.i32x4.to_array(sum.hi)
+    std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
+        b[0].to_i16(),b[1].to_i16(),b[2].to_i16(),b[3].to_i16()])
+}
+
+@inline(always)
+priv fn fir_pair(x: simd<i16,8>, y: simd<i16,8>, weights: simd<i16,8>) -> Sum8 {
+    let a = std.simd.i16x8.to_array(x)
+    let b = std.simd.i16x8.to_array(y)
+    let lo = std.simd.i16x8.from_array([a[0],b[0],a[1],b[1],a[2],b[2],a[3],b[3]])
+    let hi = std.simd.i16x8.from_array([a[4],b[4],a[5],b[5],a[6],b[6],a[7],b[7]])
+    Sum8 { lo: std.simd.i16x8.madd(lo,weights), hi: std.simd.i16x8.madd(hi,weights) }
+}
+
+@inline(always)
+priv fn fir_sum(x: Sum8, y: Sum8) -> Sum8 { Sum8 { lo: x.lo+y.lo, hi: x.hi+y.hi } }
+
+@inline(always)
+priv fn fir_shift(s: Sum8, bias: i32, shift: i32) -> Sum8 {
+    let add = std.simd.i32x4.splat(bias)
+    let n = std.simd.i32x4.splat(shift)
+    Sum8 { lo: (s.lo+add)>>n, hi: (s.hi+add)>>n }
+}
+
+@inline(always)
+priv fn fir_row(data: [i16], at: u64, kernel: Kernel, four: bool) -> Sum8 {
+    let ab = fir_pair(std.simd.i16x8.load_slice(data,at),std.simd.i16x8.load_slice(data,at+1),kernel.ab)
+    let cd = fir_pair(std.simd.i16x8.load_slice(data,at+2),std.simd.i16x8.load_slice(data,at+3),kernel.cd)
+    if four { return fir_sum(ab,cd) }
+    let ef = fir_pair(std.simd.i16x8.load_slice(data,at+4),std.simd.i16x8.load_slice(data,at+5),kernel.ef)
+    let gh = fir_pair(std.simd.i16x8.load_slice(data,at+6),std.simd.i16x8.load_slice(data,at+7),kernel.gh)
+    fir_sum(fir_sum(ab,cd),fir_sum(ef,gh))
+}
+
+@inline(always)
+priv fn fir_column(rows: [simd<i16,8>], at: u64, kernel: Kernel, four: bool) -> Sum8 {
+    let ab = fir_pair(rows[at],rows[at+1],kernel.ab)
+    let cd = fir_pair(rows[at+2],rows[at+3],kernel.cd)
+    if four { return fir_sum(ab,cd) }
+    let ef = fir_pair(rows[at+4],rows[at+5],kernel.ef)
+    let gh = fir_pair(rows[at+6],rows[at+7],kernel.gh)
+    fir_sum(fir_sum(ab,cd),fir_sum(ef,gh))
+}
+
+priv fn fir_edge(data: [i16], at: u64, start: i64, width: u64) -> [i16;15] {
+    let tmp = [0i16;15]
+    for i in 0u64..15 { tmp[i] = data[at+std.num.clamp(start+i.to_i64(),0,width.to_i64()-1).to_u64()] }
+    tmp
+}
+
+@inline
+priv fn fir_input(data: [i16], at: u64, left: i64, width: u64, kernel: Kernel, four: bool, identity: bool) -> Sum8 {
+    if identity {
+        if left >= 0 && left.to_u64()+8 <= width { return fir_widen(std.simd.i16x8.load_slice(data,at+left.to_u64())) }
+        let edge = fir_edge(data,at,left,width)
+        return fir_widen(std.simd.i16x8.load_slice(edge,0))
+    }
+    let x = left-(if four { 1i64 } else { 3i64 })
+    if x >= 0 && x.to_u64()+(if four { 11u64 } else { 15u64 }) <= width {
+        return fir_row(data,at+x.to_u64(),kernel,four)
+    }
+    let edge = fir_edge(data,at,x,width)
+    fir_row(edge,0,kernel,four)
+}
+
+@inline(always)
+priv fn fir_clip(value: Sum8, peak: i32) -> simd<i16,8> {
+    fir_narrow(Sum8 { lo: std.simd.i32x4.clamp(value.lo,0,peak), hi: std.simd.i32x4.clamp(value.hi,0,peak) })
+}
+
+@inline
+priv fn fir_store(mut dst: [i16], at: u64, value: Sum8, peak: i32, n: u64) {
+    let v = fir_clip(value,peak)
+    if n >= 8 { std.simd.i16x8.store_slice(v,mut dst,at) }
+    else {
+        let lanes = std.simd.i16x8.to_array(v)
+        for i in 0u64..n { dst[at+i] = lanes[i] }
+    }
+}

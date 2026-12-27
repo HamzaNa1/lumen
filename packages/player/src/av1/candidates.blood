@@ -1,0 +1,214 @@
+namespace player
+
+@derive(Copy)
+priv struct A1Stack {
+    global: [MotionVector;2] = [MotionVector {};2]
+    vectors: [[MotionVector;2];8] = [[MotionVector {};2];8]
+    weight: [u64;8] = [0;8]
+    count: u64 = 0
+    fresh: bool = false
+    new_ctx: u64 = 0
+    ref_ctx: u64 = 0
+    zero: u64 = 0
+}
+
+@inline
+priv fn a1_lower(v: i64, integer: bool) -> i16 {
+    (if integer { (v+(if v < 0 { -3i64 } else { 3i64 }))/8*8 } else { v/2*2 }).to_i16()
+}
+
+@inline
+priv fn a1_low(h: A1Header, v: MotionVector) -> MotionVector {
+    if h.precise { return v }
+    MotionVector { x: a1_lower(v.x.to_i64(),h.integer), y: a1_lower(v.y.to_i64(),h.integer) }
+}
+
+priv fn a1_global_mv(h: A1Header, a: A1Block, ref: u64) -> MotionVector {
+    let m = h.gm[ref]
+    if m.kind == 0 { return MotionVector {} }
+    let dx = m.v[0]
+    let dy = m.v[1]
+    if m.kind == 1 {
+        dx >>= 13
+        dy >>= 13
+    } else {
+        let x = (4*a.x+2*a.w-1).to_i64()
+        let y = (4*a.y+2*a.h-1).to_i64()
+        dx += (m.v[2]-65536)*x+m.v[3]*y
+        dy += m.v[4]*x+(m.v[5]-65536)*y
+        let extra = a1_num(!h.precise).to_i64()
+        dx = a1_signed_round(dx,13+extra)<<extra
+        dy = a1_signed_round(dy,13+extra)<<extra
+    }
+    a1_low(h,MotionVector { x: std.num.clamp(dx,-16383,16383).to_i16(), y: std.num.clamp(dy,-16383,16383).to_i16() })
+}
+
+@inline
+priv fn a1_add_pair(mut s: A1Stack, pair: [MotionVector;2], weight: u64) {
+    for k in 0u64..s.count {
+        if s.vectors[k] == pair {
+            s.weight[k] += weight
+            return
+        }
+    }
+    if s.count < 8 {
+        s.vectors[s.count] = pair
+        s.weight[s.count] = weight
+        s.count += 1
+    }
+}
+
+priv fn a1_candidate(h: A1Header, a: A1Block, mut s: A1Stack, c: A1Cell, weight: u64) -> bool {
+    if !c.inter { return false }
+    let r = a.cell.refs
+    let pair = [MotionVector {};2]
+    let big = A1_BW[c.size.to_u64()] >= 2 && A1_BH[c.size.to_u64()] >= 2
+    if r[1] == 0 {
+        if c.refs[0] != r[0] && c.refs[1] != r[0] { return false }
+        let global = big && (c.y == 16 || c.y == 24) && h.gm[r[0].to_u64()].kind > 1
+        pair[0] = if global { s.global[0] } else { a1_low(h,c.mv[a1_num(c.refs[0] != r[0])]) }
+    } else {
+        if c.refs != r { return false }
+        for i in 0u64..2 {
+            let global = c.y == 24 && h.gm[r[i].to_u64()].kind > 1
+            pair[i] = if global { s.global[i] } else { a1_low(h,c.mv[i]) }
+        }
+    }
+    if c.y == 17 || (c.y >= 20 && c.y != 24) { s.fresh = true }
+    a1_add_pair(mut s,pair,weight)
+    true
+}
+
+priv fn a1_scan_line(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack, row: bool, distance: u64) -> bool {
+    let h = f.pic.h
+    let pos = if row { a.y } else { a.x }
+    let start = if row { a.x } else { a.y }
+    let size = if row { a.w } else { a.h }
+    let end = if row { t.right } else { t.bottom }
+    let far = distance > 1
+    let adjust = if far { pos&1 } else { 0u64 }
+    if pos+adjust < distance+(if row { t.top } else { t.left }) { return false }
+    let line = pos+adjust-distance
+    let base = if far { start|1 } else { start }
+    let limit = std.num.min(size,16u64)
+    let step = if size >= 16 { 4u64 } else if far { 2u64 } else { 1u64 }
+    let i = 0u64
+    let found = false
+    while i < limit && base+i < end {
+        let at = if row { line*h.cols+base+i } else { (base+i)*h.cols+line }
+        let c = f.cells[at]
+        let extent = if row { A1_BW[c.size.to_u64()] } else { A1_BH[c.size.to_u64()] }
+        let len = std.num.max(step,std.num.min(extent,size))
+        if a1_candidate(h,a,mut s,c,2*len) { found = true }
+        i += len
+    }
+    found
+}
+
+priv fn a1_sort(mut s: A1Stack, start: u64, end: u64) {
+    for i in start..end {
+        let j = i
+        while j > start && s.weight[j] > s.weight[j-1] {
+            let weight = s.weight[j-1]
+            let pair = s.vectors[j-1]
+            s.weight[j-1] = s.weight[j]
+            s.vectors[j-1] = s.vectors[j]
+            s.weight[j] = weight
+            s.vectors[j] = pair
+            j -= 1
+        }
+    }
+}
+
+priv fn a1_extra(f: A1Frame, a: A1Block, mut s: A1Stack) {
+    let h = f.pic.h
+    let r = a.cell.refs
+    let pair = r[1] != 0
+    let n = std.num.min(16u64,std.num.min(std.num.min(a.w,h.cols-a.x),std.num.min(a.h,h.rows-a.y)))
+    let vectors = [[MotionVector {};4];2]
+    let used = [[0u64;2];2]
+    for pass in 0u64..2 {
+        if (pass == 0 && !a.top) || (pass == 1 && !a.left) { continue }
+        let i = 0u64
+        while i < n && s.count < 2 {
+            let at = if pass == 0 { (a.y-1)*h.cols+a.x+i } else { (a.y+i)*h.cols+a.x-1 }
+            let c = f.cells[at]
+            for j in 0u64..2 {
+                let src = c.refs[j].to_u64()
+                if src == 0 { continue }
+                for k in 0u64..1+a1_num(pair) {
+                    let dst = r[k].to_u64()
+                    let v = c.mv[j]
+                    if (h.distance[src] > 0) != (h.distance[dst] > 0) { v.x = -v.x; v.y = -v.y }
+                    if !pair {
+                        if s.count == 0 || s.vectors[0][0] != v { a1_add_pair(mut s,[v,MotionVector {}],2) }
+                    } else {
+                        let group = a1_num(src != dst || used[k][0] == 2)
+                        if used[k][group] < 2 {
+                            vectors[k][group*2+used[k][group]] = v
+                            used[k][group] += 1
+                        }
+                    }
+                }
+            }
+            i += if pass == 0 { A1_BW[c.size.to_u64()] } else { A1_BH[c.size.to_u64()] }
+        }
+    }
+    if !pair {
+        for i in s.count..2 { s.vectors[i][0] = s.global[0] }
+        return
+    }
+    let options = [s.global;2]
+    for k in 0u64..2 {
+        for j in 0u64..2 {
+            if j < used[k][0] { options[j][k] = vectors[k][j] }
+            else if j < used[k][0]+used[k][1] { options[j][k] = vectors[k][2+j-used[k][0]] }
+        }
+    }
+    if s.count == 1 {
+        s.vectors[1] = options[a1_num(s.vectors[0] == options[0])]
+    } else {
+        s.vectors[0] = options[0]
+        s.vectors[1] = options[1]
+        s.weight[0] = 2
+    }
+    s.count = 2
+    s.weight[1] = 2
+}
+
+priv fn a1_mv_stack(f: A1Frame, t: A1Tile, a: A1Block) -> A1Stack {
+    let h = f.pic.h
+    let s = A1Stack {}
+    let lists = 1+a1_num(a.cell.refs[1] != 0)
+    for k in 0u64..lists { s.global[k] = a1_global_mv(h,a,a.cell.refs[k].to_u64()) }
+    let up = a1_scan_line(f,t,a,mut s,true,1)
+    let left = a1_scan_line(f,t,a,mut s,false,1)
+    if a.top && a.w <= 16 && a.h <= 16 && a.x+a.w < t.right {
+        if a1_candidate(h,a,mut s,f.cells[(a.y-1)*h.cols+a.x+a.w],4) { up = true }
+    }
+    let close = a1_num(up)+a1_num(left)
+    let n = s.count
+    let fresh = a1_num(s.fresh)
+    for i in 0u64..n { s.weight[i] += 640 }
+    if h.temporal { a1_temporal(f,t,a,mut s) }
+    if a.top && a.left && a1_candidate(h,a,mut s,f.cells[(a.y-1)*h.cols+a.x-1],4) { up = true }
+    for distance in [3u64,5] {
+        if (distance == 3 || a.h > 1) && a1_scan_line(f,t,a,mut s,true,distance) { up = true }
+        if (distance == 3 || a.w > 1) && a1_scan_line(f,t,a,mut s,false,distance) { left = true }
+    }
+    let total = a1_num(up)+a1_num(left)
+    a1_sort(mut s,0,n)
+    a1_sort(mut s,n,s.count)
+    if s.count < 2 { a1_extra(f,a,mut s) }
+    for k in 0u64..lists {
+        for i in 0u64..s.count {
+            let mv = s.vectors[i][k]
+            let vx = std.num.clamp(mv.x.to_i64(),-128-(32*(a.x+a.w)).to_i64(),128+(32*(h.cols-a.x)).to_i64())
+            let vy = std.num.clamp(mv.y.to_i64(),-128-(32*(a.y+a.h)).to_i64(),128+(32*(h.rows-a.y)).to_i64())
+            s.vectors[i][k] = MotionVector { x: vx.to_i16(), y: vy.to_i16() }
+        }
+    }
+    s.new_ctx = if close == 0 { std.num.min(total,1u64) } else { 1+2*close-fresh }
+    s.ref_ctx = if close == 2 { 5u64 } else { 2*close+total }
+    s
+}

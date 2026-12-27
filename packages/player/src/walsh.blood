@@ -1,0 +1,13 @@
+namespace player
+
+priv const REVERSE_5: [u64;32] = [0,16,8,24,4,20,12,28,2,18,10,26,6,22,14,30,1,17,9,25,5,21,13,29,3,19,11,27,7,23,15,31]
+
+priv fn inverse_walsh4(mut v: [i64], shift: i64) {
+    let u = (v[0]>>shift)+(v[1]>>shift)
+    let w = (v[2]>>shift)-(v[3]>>shift)
+    let center = (u-w)>>1
+    v[1] = center-(v[3]>>shift)
+    v[2] = center-(u-(v[0]>>shift))
+    v[0] = u-v[1]
+    v[3] = w+v[2]
+}

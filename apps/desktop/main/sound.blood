@@ -1,0 +1,179 @@
+namespace desktop
+
+priv const INITIAL_LEAD: f64 = 0.085
+priv const SOUND_AHEAD: f64 = 0.16
+priv const SOUND_SLOTS: u64 = 6
+
+priv shareable extern service AudioMemory {
+    fn put(address: u64, @ptr data: [u8], length: u64) -> u64 = "memcpy"
+    fn get(@ptr mut data: [u8], address: u64, length: u64) -> u64 = "memcpy"
+}
+
+priv struct Sound {
+    epoch: u64
+    start: f64 = 0.0
+    initial: bool = false
+    drain: bool = false
+    rate: u64 = 0
+    channels: u64 = 0
+    mask: u32 = 0
+    data: Vec<u8> = []
+}
+
+priv fn sound_capacity(first: Sound) -> u64 {
+    // At most 50 ms of interleaved PCM per chunk, plus rounding at either timestamp.
+    ((first.rate+19)/20+2)*first.channels*2
+}
+
+priv fn same_format(a: Sound, b: Sound) -> bool {
+    a.epoch == b.epoch && a.rate == b.rate && a.channels == b.channels && a.mask == b.mask
+}
+
+priv fn sound_worker(path: str, commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>)
+    needs { AudioSocket, AudioMemory, AudioQueue, WaveOut, std.sys.Clock } {
+    let pending: Option<Sound> = .None
+    let failed = 0u64
+    loop {
+        let first = std.mem.take(mut pending) ?? { commands.recv() ?? { break } }
+        if first.data.is_empty() || first.epoch == failed { continue }
+        let ok = if std.os.target() == std.os.Os.Windows { windows_output(first,commands,timing,mut pending) }
+            else if std.os.target() == std.os.Os.MacOs { mac_output(first,commands,timing,mut pending) }
+            else { linux_output(path,first,commands,timing,mut pending) }
+        if !ok {
+            failed = first.epoch
+            publish_time(timing,DeviceTime { epoch: failed, failed: true })
+        }
+    }
+}
+
+priv struct SoundClock {
+    generation: u64 = 0
+    epoch: u64 = 1
+    active: bool = false
+    stereo: bool = false
+}
+
+priv fn pump_sound(
+    mut pl: NativePlayer, mut clock: SoundClock,
+    commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>
+) {
+    while timing.try_recv() is .Ok(sample) {
+        if sample.epoch != clock.epoch || clock.generation != pl.generation { continue }
+        if pl.device.waiting { pl.last_ns = 0 }
+        pl.device = sample
+    }
+    let audible = !pl.silent && !pl.paused && !pl.muted && pl.volume > 0.0 && !pl.item_id.is_empty() && !pl.audio_codec.is_empty()
+    let active = audible && !pl.buffering
+    let stereo = pl.audio_output == "stereo"
+    if pl.generation != clock.generation || active != clock.active || stereo != clock.stereo {
+        if clock.active {
+            let drain = pl.generation == clock.generation && (pl.ended || (audible && pl.buffering && stereo == clock.stereo))
+            if !drain { while commands.try_recv() is .Ok(_) {} }
+            let _ = commands.try_send(Sound { epoch: clock.epoch+1, drain })
+        }
+        pl.device = DeviceTime {}
+        pl.sound_end = 0.0
+        pl.stats.skew = .None
+        clock = SoundClock {
+            generation: pl.generation, epoch: clock.epoch+1, active, stereo
+        }
+    }
+    if !active || pl.device.waiting || pl.device.failed { return }
+    for i in pl.head..pl.queued.len() {
+        let chunk = pl.queued[i]
+        // Leave a slot for the drain command even when the audio worker is busy.
+        if commands.len() >= SOUND_SLOTS || chunk.start >= pl.position+SOUND_AHEAD { break }
+        if chunk.end <= pl.sound_end || chunk.audio.rate == 0 { continue }
+        let initial = pl.sound_end == 0.0
+        // Once playback starts, a late video update must not cut samples out of the current audio buffer.
+        let start = if initial { pl.position } else { pl.sound_end }
+        let from = (std.num.max(0.0,start-chunk.start)*chunk.audio.rate.to_f64()).round().to_u64()
+        if from >= chunk.audio.frames() { continue }
+        let cmd = Sound {
+            epoch: clock.epoch, initial, start: chunk.start+from.to_f64()/chunk.audio.rate.to_f64(),
+            rate: chunk.audio.rate, channels: chunk.audio.output_channels(stereo), mask: chunk.audio.output_mask(stereo),
+            data: chunk.audio.pcm(from,pl.volume,stereo)
+        }
+        let until = chunk.end
+        let first = initial && std.os.target() == std.os.Os.Linux
+        if first {
+            // Include enough contiguous PCM to bridge a round trip to a newly opened sink.
+            for j in i+1..pl.queued.len() {
+                let more = pl.queued[j]
+                if until-cmd.start >= 0.075 || (more.start-until).abs() > 0.000001 ||
+                    more.audio.rate != cmd.rate || more.audio.output_channels(stereo) != cmd.channels ||
+                    more.audio.output_mask(stereo) != cmd.mask { break }
+                cmd.data.append_move(more.audio.pcm(0,pl.volume,stereo))
+                until = more.end
+            }
+        }
+        if commands.try_send(move cmd) is .Err(_) { break }
+        pl.sound_end = until
+        if first {
+            pl.device = DeviceTime { waiting: true, stamp: pl.last_ns }
+            break
+        }
+    }
+}
+
+test "a late UI frame keeps adjacent PCM intact and only an explicit pause discards queued sound" {
+    let sink = std.sync.Channel.new<Sound>(6)
+    let timing = std.sync.Channel.new<DeviceTime>(1)
+    defer std.sync.Channel.release(move sink)
+    defer std.sync.Channel.release(move timing)
+    let clock = SoundClock { active: true }
+    let pl = NativePlayer { item_id: "clip", audio_codec: "mp4a", sound_end: 0.04, position: 0.043, buffered_end: 0.08 }
+    let audio = player.Audio { rate: 48000, channels: 2, samples: Vec.filled(3840,0.5f32) }
+    pl.queued.push(player.Chunk { start: 0.04, end: 0.08, audio: move audio })
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert sink.len() == 1
+    pl.position = pl.buffered_end
+    pl.buffering = true
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert sink.len() == 2
+    let cmd = sink.try_recv()?
+    assert cmd.start == 0.04 && cmd.data.len() == 7680
+    assert sink.try_recv()?.drain
+    pl.buffering = false
+    pl.position = 0.06
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert sink.len() == 1 && pl.sound_end == 0.08
+    pl.paused = true
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert sink.len() == 1
+    let stop = sink.try_recv()?
+    assert stop.data.is_empty() && !stop.drain
+    std.sync.Channel.close(sink)
+    std.sync.Channel.close(timing)
+}
+
+test "a late batch of pictures cannot skip a whole chunk of unsubmitted audio" {
+    let sink = std.sync.Channel.new<Sound>(6)
+    let timing = std.sync.Channel.new<DeviceTime>(1)
+    defer std.sync.Channel.release(move sink)
+    defer std.sync.Channel.release(move timing)
+    let clock = SoundClock {}
+    let pl = NativePlayer {
+        item_id: "clip", audio_codec: "dtsc", video_codec: "avc1", duration: 0.4,
+        buffered_end: 0.04, last_ns: 1000000000
+    }
+    for i in 0u64..10 {
+        let start = i.to_f64()*0.04
+        let audio = player.Audio { rate: 48000, channels: 2, samples: Vec.filled(3840,0.5f32) }
+        pl.queued.push(player.Chunk { start, end: start+0.04, audio: move audio })
+        if i == 0 { pump_sound(mut pl,mut clock,sink,timing) }
+    }
+    assert sink.try_recv()?.data.len() == 7680
+    pl.device = DeviceTime { epoch: clock.epoch, stamp: pl.last_ns }
+    pl.buffered_end = 0.4
+    advance_clock(mut pl,1100000000)
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert pl.position == 0.04 && pl.head == 1
+    assert sink.try_recv()?.drain
+    advance_clock(mut pl,1110000000)
+    pump_sound(mut pl,mut clock,sink,timing)
+    let resumed = sink.try_recv()?
+    assert resumed.initial && resumed.start == 0.04
+    std.sync.Channel.close(sink)
+    std.sync.Channel.close(timing)
+}

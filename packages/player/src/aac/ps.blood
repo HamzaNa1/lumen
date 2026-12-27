@@ -1,0 +1,107 @@
+namespace player
+
+@derive(Copy)
+priv struct PsValues {
+    bands: [[i64;34];4] = [[0;34];4]
+}
+
+priv struct Ps {
+    enabled: bool = false
+    filters: Vec<PsBand> = []
+    slot: u64 = 0
+    low: [[Complex;44];5] = [[Complex {};44];5]
+    matrix: [PsMatrix;34] = [PsMatrix {};34]
+    phases: [[PsPhase;2];34] = [[PsPhase {};2];34]
+    power: [PsPower;34] = [PsPower {};34]
+    wide: bool = false
+    mode: [u64;2] = [6;2]
+    extensions: bool = false
+    phase: bool = false
+    count: u64 = 0
+    bounds: [u64;6] = [0;6]
+    previous: PsValues = PsValues {}
+    params: [PsValues;5] = [PsValues {};5]
+}
+
+priv fn ps_size(mode: u64, phase: bool) -> u64 {
+    if mode >= 6 { return 0 }
+    match mode%3 {
+        0 => if phase { 5 } else { 10 }
+        1 => if phase { 11 } else { 20 }
+        _ => if phase { 17 } else { 34 }
+    }
+}
+
+priv fn ps_read_values(mut b: Bits, mut ps: Ps, field: u64, e: u64) fails { Error } {
+    let mode = ps.mode[field&1]
+    let n = ps_size(if field >= 2 { ps.mode[0] } else { mode },field >= 2)
+    if n == 0 { fail .Audio }
+    let time = flag(mut b)?
+    let book = if field == 0 { yes(mode>=3) } else { field+1 }
+    let root = PS_CODEBOOK[book*2+yes(time)]
+    let center = if field == 0 { if mode >= 3 { 30i64 } else { 14i64 } }
+        else if field == 1 { 7i64 } else { 0i64 }
+    let v = 0i64
+    for i in 0u64..n {
+        if time { v = if e > 0 { ps.params[e-1].bands[field][i] } else { ps.previous.bands[field][i] } }
+        v += prefix_code(mut b,PS_CODES,root)?-center
+        if field >= 2 { v &= 7 }
+        else if (field == 0 && v.abs() > center/2) || (field == 1 && (v < 0 || v > 7)) { fail .Audio }
+        ps.params[e].bands[field][i] = v
+    }
+}
+
+priv fn ps_data(mut b: Bits, mut ps: Ps, end: u64) fails { Error } {
+    if flag(mut b)? {
+        for i in 0u64..2 {
+            ps.mode[i] = 6
+            if flag(mut b)? {
+                ps.mode[i] = bits(mut b,3)?.to_u64()
+                if ps.mode[i] >= 6 { fail .Audio }
+            }
+        }
+        ps.extensions = flag(mut b)?
+        ps.enabled = true
+    } else if !ps.enabled { return }
+    let variable = flag(mut b)?
+    let code = bits(mut b,2)?.to_u64()
+    let counts = [0u64,1,2,4]
+    ps.count = if variable { code+1 } else { counts[code] }
+    for e in 0u64..ps.count {
+        ps.params[e] = PsValues {}
+        let last = if variable { bits(mut b,5)?.to_u64()+1 } else { (e+1)*32/ps.count }
+        if last <= ps.bounds[e] { fail .Audio }
+        ps.bounds[e+1] = last
+    }
+    for field in 0u64..2 {
+        if ps.mode[field] == 6 { continue }
+        for e in 0u64..ps.count { ps_read_values(mut b,mut ps,field,e)? }
+    }
+    ps.phase = false
+    if ps.extensions {
+        let n = bits(mut b,4)?.to_u64()
+        if n == 15 { n += bits(mut b,8)?.to_u64() }
+        let limit = b.pos+n*8
+        if limit > end { fail .Truncated }
+        while limit >= b.pos+8 {
+            if bits(mut b,2)? != 0 { break }
+            ps.phase = flag(mut b)?
+            if ps.phase {
+                for e in 0u64..ps.count {
+                    ps_read_values(mut b,mut ps,2,e)?
+                    ps_read_values(mut b,mut ps,3,e)?
+                }
+            }
+            let _ = bit(mut b)?
+        }
+        if b.pos > limit { fail .Truncated }
+        b.pos = limit
+    }
+    if b.pos > end { fail .Truncated }
+    if ps.count > 0 { ps.previous = ps.params[ps.count-1] }
+    if ps.bounds[ps.count] < 32 {
+        ps.params[ps.count] = ps.previous
+        ps.count += 1
+        ps.bounds[ps.count] = 32
+    }
+}
