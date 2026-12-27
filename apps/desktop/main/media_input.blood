@@ -1,6 +1,8 @@
 namespace desktop
 
 priv const BLOCK: u64 = 1048576
+// Transport-stream indexing reads the interleaved payload before the decoders request those same bytes.
+priv const INPUT_PAGES: u64 = 16
 
 priv struct Page {
     offset: u64
@@ -71,7 +73,7 @@ priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { PlayerTransf
         if input.pages[i].offset == start { return i }
     }
     let page = if input.path.is_empty() { read_network(mut input,start)? } else { read_disk(mut input,start)? }
-    if input.pages.len() == 4 { let _ = input.pages.remove(0) ?? { fail wire.internal("Invalid read cache.") } }
+    if input.pages.len() == INPUT_PAGES { let _ = input.pages.remove(0) ?? { fail wire.internal("Invalid read cache.") } }
     input.pages.push(move page)
     input.pages.len()-1
 }

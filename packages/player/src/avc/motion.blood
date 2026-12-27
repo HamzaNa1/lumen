@@ -70,6 +70,8 @@ priv struct MbPos {
     addr: u64
     width: u64
     first: u64
+    origin: u64 = 0
+    area: u64 = 0
     adaptive: bool = false
     field: bool = false
 }
@@ -157,8 +159,9 @@ priv fn avc_poc(pic: Picture, field: bool, bottom: bool) -> i64 {
 
 // The co-located partition can be in either member of a differently coded pair (Table 8-8).
 priv fn colocated(pic: Picture, future: Picture, pos: MbPos, block: u64) -> u64 {
-    if !pos.adaptive || pos.field == future.fields[pos.addr/2] { return pos.addr*16+block }
-    let base = pos.addr/2*32
+    let addr = pos.origin+pos.addr
+    if !pos.adaptive || pos.field == future.fields[addr/2] { return addr*16+block }
+    let base = addr/2*32
     if pos.field { return base+(block/8)*16+(block&4)*2+(block&3) }
     let poc = avc_poc(pic,false,false)
     let bottom = (future.poc-poc).abs() >= (future.poc+future.bottom_poc-poc).abs()
@@ -208,7 +211,7 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
                     if id >= sh.refs[0].to_u64() { fail .Video }
                 }
                 let past = avc.refs[lists.frames[0][id]]
-                let other = pos.adaptive && future.fields[pos.addr/2]
+                let other = pos.adaptive && future.fields[(pos.origin+pos.addr)/2]
                 if pos.field != other {
                     col.y = if pos.field { col.y/2 } else { to_mv(col.y.to_i64()*2) }
                 }

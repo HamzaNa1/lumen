@@ -1,0 +1,86 @@
+namespace player
+
+priv struct AvcSlice {
+    header: Slice
+    pos: u64
+    bytes: Vec<u8>
+}
+
+priv struct SliceRows {
+    pic: Picture
+    meta: Vec<Mb> = [Mb {}]
+}
+
+priv fn avc_picture(avc: Avc, header: Slice, count: u64, joined: bool) -> Picture {
+    let s = avc.config.sps
+    let size = count*256
+    let color = avc.config.pps.color
+    let neutral = if s.chroma == 0 { (1i64<<(s.depth-1)).to_i16() } else { 0i16 }
+    Picture {
+        yuv: Vec.filled(size+2*(size>>(color.sx+color.sy)),neutral),
+        mv: if joined { Vec.with_capacity<[Motion;2]>(count*16) } else { Vec.filled(count*16,[Motion {};2]) },
+        fields: if s.adaptive && !joined { Vec.filled(count/2,false) } else { [] },
+        bottom_poc: header.bottom_poc, frame: header.frame, poc: picture_order(avc,header), reference: header.reference
+    }
+}
+
+priv fn avc_slice_rows(avc: Avc, slices: [AvcSlice], start: u64, limit: u64) -> SliceRows needs { std.tasks.Tasks } fails { Error } {
+    let s = avc.config.sps
+    let origin = slices[start].header.first.to_u64()
+    let end = if limit == slices.len() { (s.mbw*s.mbh).to_u64() } else { slices[limit].header.first.to_u64() }
+    let out = SliceRows { pic: avc_picture(avc,slices[0].header,end-origin,false) }
+    out.meta.reserve(end-origin)
+    for i in start..limit {
+        let input = slices[i]
+        let b = Bits { data: input.bytes, pos: input.pos }
+        decode_slice(mut out.pic,mut out.meta,avc,input.header,b,origin)?
+    }
+    if out.meta.len()-1 != end-origin { fail .Truncated }
+    move out
+}
+
+priv fn merge_slice_rows(mut dst: SliceRows, move part: SliceRows, color: AvcColor, size: u64) {
+    let first = dst.meta.len()-1
+    let count = part.meta.len()-1
+    dst.pic.mv.append_move(move part.pic.mv)
+    dst.pic.fields.append_move(move part.pic.fields)
+    let sentinel = true
+    for mb in move part.meta {
+        if sentinel { sentinel = false; continue }
+        dst.meta.push(move mb)
+    }
+    let from = 0u64
+    let to = 0u64
+    for plane in 0u64..color.planes {
+        let unit = if plane == 0 { 256u64 } else { 256u64>>(color.sx+color.sy) }
+        copy_samples(mut dst.pic.yuv,to+first*unit,part.pic.yuv,from,count*unit)
+        from += count*unit
+        to += size*unit
+    }
+}
+
+priv fn avc_slices(avc: Avc, slices: [AvcSlice]) -> SliceRows needs { std.tasks.Tasks } fails { Error } {
+    let s = avc.config.sps
+    let count = (s.mbw*s.mbh).to_u64()
+    let workers = std.num.min(4u64,std.num.min(slices.len(),std.tasks.Tasks.width()))
+    if workers < 2 || count < 1024 || count > 32768 { return avc_slice_rows(avc,slices,0,slices.len())? }
+    // A row boundary keeps frame and field pairs intact. Only the deblocking pass crosses a slice.
+    let row = s.mbw.to_u64()<<yes(s.adaptive)
+    let cut = [0u64;5]
+    for i in 1u64..workers {
+        cut[i] = i*slices.len()/workers
+        if slices[cut[i]].header.first.to_u64()%row != 0 { return avc_slice_rows(avc,slices,0,slices.len())? }
+    }
+    cut[workers] = slices.len()
+    let ids = [0u64,1,2,3]
+    let parts = std.tasks.par_map(ids[..workers],|i| try avc_slice_rows(avc,slices,cut[i],cut[i+1]))
+    let result = SliceRows { pic: avc_picture(avc,slices[0].header,count,true) }
+    result.meta.reserve(count)
+    for part in move parts {
+        match move part {
+            .Ok(rows) => merge_slice_rows(mut result,move rows,avc.config.pps.color,count)
+            .Err(e) => fail e
+        }
+    }
+    move result
+}

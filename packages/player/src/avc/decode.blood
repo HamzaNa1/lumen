@@ -41,15 +41,15 @@ priv fn transform_flag(mut c: Entropy, a: Mb, b: Mb) -> bool fails { Error } {
     if c.cabac { bin(mut c,399+yes(a.transform8)+yes(b.transform8))? != 0 } else { flag(mut c.b)? }
 }
 
-priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b: Bits) needs { std.tasks.Tasks } fails { Error } {
+priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b: Bits, origin: u64) needs { std.tasks.Tasks } fails { Error } {
     let s = avc.config.sps
     let p = avc.config.pps
     let c = entropy(b,sh,p.cabac,p.color)?
     let lists = reference_lists(avc,sh,pic.poc)?
     let width = s.mbw.to_u64()
-    let count = width*s.mbh.to_u64()
+    let count = pic.mv.len()/16
     let size = count*256
-    let first = sh.first.to_u64()
+    let first = sh.first.to_u64()-origin
     let qp = sh.qp
     let bias_qp = 6*(s.depth-8)
     let range = 52+bias_qp
@@ -58,14 +58,14 @@ priv fn decode_slice(mut pic: Picture, mut meta: Vec<Mb>, avc: Avc, sh: Slice, b
     let run = true
     let bottom_skip = false
     if first+1 != meta.len() { fail .Video }
-    let parallel = sh.kind != 2 && !s.adaptive && !s.bypass && s.chroma == 1 && count-first >= 1024 && count <= 16384 && std.tasks.Tasks.width() > 1
+    let parallel = count == width*s.mbh.to_u64() && sh.kind != 2 && !s.adaptive && !s.bypass && s.chroma == 1 && count-first >= 1024 && count <= 16384 && std.tasks.Tasks.width() > 1
     let batch: Vec<AvcJob> = []
     if parallel { batch.reserve(count-first) }
     let r = [0i64;768]
     for addr in first..count {
         let x = addr%width
-        let pos = MbPos { addr, width, first, adaptive: s.adaptive, field: s.adaptive && pic.fields[addr/2] }
-        let mb = Mb { valid: true, qp: qp.to_i8(), slice: first.to_u32(), filter: sh.filter.to_u8(), alpha: sh.alpha.to_i8(), beta: sh.beta.to_i8() }
+        let pos = MbPos { addr, width, first, origin, area: size, adaptive: s.adaptive, field: s.adaptive && pic.fields[addr/2] }
+        let mb = Mb { valid: true, qp: qp.to_i8(), slice: sh.first.to_u32(), filter: sh.filter.to_u8(), alpha: sh.alpha.to_i8(), beta: sh.beta.to_i8() }
         if sh.kind != 2 && !c.cabac {
             if run { skip = ue(mut c.b)?.to_u64(); if skip > count-addr { fail .Video } }
             mb.skipped = skip > 0
@@ -183,45 +183,24 @@ priv fn disposable(data: [u8], length: u64) -> bool fails { Error } {
 }
 
 priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture needs { std.tasks.Tasks } fails { Error } {
-    let at = 0u64
-    let pic = Picture { yuv: [] }
-    let meta: Vec<Mb> = [Mb {}]
-    let slices = 0u64
-    let forget: Vec<i64> = []
-    let clear = false
+    let slices: Vec<AvcSlice> = []
     let length = avc.config.length_size
+    let at = 0u64
     while at < data.len() {
         let n = nal_length(data,at,length)?
         at += length
         let nal = data[at]
         let kind = nal&31
         if kind == 1 || kind == 5 {
+            if slices.len() == 4096 { fail .Limit }
             let bytes = rbsp(data[at..at+n])?
             let b = Bits { data: bytes }
             if avc.config.pps.depth != avc.config.sps.depth || avc.config.pps.color.sampling != avc.config.sps.chroma { fail .Video }
-            let sh = parse_slice(mut b,nal,avc.config.sps,avc.config.pps)?
-            if slices == 0 {
-                if sh.idr { avc.refs.clear(); avc.last_poc = 0 }
-                let s = avc.config.sps
-                meta.reserve((s.mbw*s.mbh).to_u64())
-                let area = (s.mbw*s.mbh).to_u64()*256
-                let color = avc.config.pps.color
-                let neutral = if s.chroma == 0 { (1i64<<(s.depth-1)).to_i16() } else { 0i16 }
-                pic.yuv = Vec.filled(area+2*(area>>(color.sx+color.sy)),neutral)
-                pic.mv = Vec.filled((s.mbw*s.mbh).to_u64()*16,[Motion {};2])
-                if s.adaptive { pic.fields = Vec.filled((s.mbw*s.mbh/2).to_u64(),false) }
-                pic.bottom_poc = sh.bottom_poc
-                pic.frame = sh.frame
-                pic.poc = picture_order(avc,sh)
-                pic.reference = sh.reference
-                forget = sh.forget.clone()
-                clear = sh.clear
-            }
-            slices += 1
-            if slices > 4096 || sh.frame != pic.frame { fail .Video }
-            decode_slice(mut pic,mut meta,avc,sh,b)?
+            let header = parse_slice(mut b,nal,avc.config.sps,avc.config.pps)?
+            if !slices.is_empty() && (header.frame != slices[0].header.frame || header.first <= slices[slices.len()-1].header.first) { fail .Video }
+            slices.push(AvcSlice { header: move header, pos: b.pos, bytes: move bytes })
         } else if kind == 7 || kind == 8 {
-            if slices != 0 { fail .Video }
+            if !slices.is_empty() { fail .Video }
             let bytes = rbsp(data[at..at+n])?
             if kind == 7 {
                 let next = parse_sps(bytes)?
@@ -232,9 +211,13 @@ priv fn access_unit(mut avc: Avc, data: [u8]) -> Picture needs { std.tasks.Tasks
         }
         at += n
     }
-    if slices == 0 || meta.len()-1 != (avc.config.sps.mbw*avc.config.sps.mbh).to_u64() { fail .Truncated }
-    deblock(mut pic,meta,avc.config.sps.mbw.to_u64(),avc.config.pps)
-    if clear { avc.refs.clear() }
-    else if !forget.is_empty() { avc.refs.retain(|r| !forget.contains(r.frame)) }
-    pic
+    if slices.is_empty() { fail .Truncated }
+    let sh = slices[0].header
+    if sh.first != 0 { fail .Video }
+    if sh.idr { avc.refs.clear(); avc.last_poc = 0 }
+    let decoded = avc_slices(avc,slices)?
+    deblock(mut decoded.pic,decoded.meta,avc.config.sps.mbw.to_u64(),avc.config.pps)
+    if sh.clear { avc.refs.clear() }
+    else if !sh.forget.is_empty() { avc.refs.retain(|r| !sh.forget.contains(r.frame)) }
+    move decoded.pic
 }

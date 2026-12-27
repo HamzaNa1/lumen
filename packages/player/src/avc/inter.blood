@@ -203,7 +203,10 @@ priv fn avc_partition(mut pixels: [i16], current: i64, packed: bool, pos: MbPos,
     let right = [0i16;256]
     let color = avc.config.pps.color
     for plane in 0u64..color.planes {
-        let area = avc_area(pos,color,plane,size)
+        let source = pos
+        source.addr += pos.origin
+        let area = avc_area(source,color,plane,size)
+        let base = if !packed && pos.area != size { avc_area(pos,color,plane,pos.area).base } else { area.base }
         let n = area.w/4
         let m = area.h/4
         let sx = if plane == 0 { 0u64 } else { color.sx }
@@ -219,7 +222,7 @@ priv fn avc_partition(mut pixels: [i16], current: i64, packed: bool, pos: MbPos,
         let start = if plane == 0 { 0u64 } else { 256+(plane-1)*16*n*m }
         for y in 0u64..block.h {
             let dest = if packed { start+(part.y*m+y)*4*n+part.x*n }
-                else { area.base+(part.y*m+y)*block.stride+part.x*n }
+                else { base+(part.y*m+y)*block.stride+part.x*n }
             let u = if l == 0 { left[y*block.w..] } else { a[l-1+y*block.stride..] }
             let v = if z == 0 { right[y*block.w..] } else { b[z-1+y*block.stride..] }
             avc_blend(mut pixels,dest,u,v,block.w,blend,depth)
