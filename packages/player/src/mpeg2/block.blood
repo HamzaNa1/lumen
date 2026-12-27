@@ -11,10 +11,12 @@ priv fn v2_scale(mut b: Bits, h: V2Header) -> i64 fails { Error } {
     if h.nonlinear { V2_SCALES[v.to_u64()] } else { v*2 }
 }
 
+@overflow(wrap)
 priv fn v2_coefficients(mut b: Bits, mut values: [i64], mut dc: [i64], plane: u64,
-    s: V2Sequence, h: V2Header, scale: i64, intra: bool) fails { Error } {
+    s: V2Sequence, h: V2Header, scale: i64, intra: bool) -> bool fails { Error } {
     let k = 0u64
     let mismatch = 1i64
+    let has_ac = false
     if intra {
         let n = prefix_code(mut b,V2_VLC,if plane == 0 { V2_LUMA } else { V2_CHROMA })?
         if n > 0 {
@@ -56,12 +58,18 @@ priv fn v2_coefficients(mut b: Bits, mut values: [i64], mut dc: [i64], plane: u6
         } else if chroma { s.chroma_inter[pos] } else { s.inter[pos] }
         let v = (2*level.abs()+if intra { 0i64 } else { 1i64 })*weight.to_i64()*scale/32
         if !s.second { v = (std.num.max(1i64,v)-1)|1 }
-        values[pos] = std.num.clamp(if level < 0 { -v } else { v },-2048,2047)
-        mismatch ^= values[pos]
+        let qv = std.num.clamp(if level < 0 { -v } else { v },-2048,2047)
+        values[pos] = qv
+        if pos != 0 && qv != 0 { has_ac = true }
+        mismatch ^= qv
         k += 1
     }
-    if s.second { values[63] ^= mismatch&1 }
-    idct8(mut values)
+    if s.second && (mismatch&1) != 0 {
+        values[63] ^= 1
+        has_ac = true
+    }
+    if has_ac { idct8(mut values) }
+    has_ac
 }
 
 priv fn v2_plane(g: V2Grid, plane: u64) -> (u64,u64,u64,u64,u64) {
@@ -69,6 +77,7 @@ priv fn v2_plane(g: V2Grid, plane: u64) -> (u64,u64,u64,u64,u64) {
     (g.size+(plane-1)*g.uv,g.mbw*16>>g.sx,g.mbh*16>>g.sy,16u64>>g.sx,16u64>>g.sy)
 }
 
+@overflow(wrap)
 priv fn v2_blocks(mut b: Bits, mut pixels: [u8], mut dc: [i64], s: V2Sequence, h: V2Header, g: V2Grid,
     mb: u64, scale: i64, pat: bool, intra: bool, field: bool) fails { Error } {
     let mask = if intra { (1u64<<g.blocks)-1 } else { 0u64 }
@@ -81,7 +90,7 @@ priv fn v2_blocks(mut b: Bits, mut pixels: [u8], mut dc: [i64], s: V2Sequence, h
         if mask&(1u64<<(g.blocks-1-i)) == 0 { continue }
         let plane = if i < 4 { 0u64 } else { 1+(i&1) }
         let values = [0i64;64]
-        v2_coefficients(mut b,mut values,mut dc,plane,s,h,scale,intra)?
+        let has_ac = v2_coefficients(mut b,mut values,mut dc,plane,s,h,scale,intra)?
         let (offset,stride,_,w,rows) = v2_plane(g,plane)
         let split = field && rows > 8
         let separate = h.structure != 3
@@ -92,12 +101,33 @@ priv fn v2_blocks(mut b: Bits, mut pixels: [u8], mut dc: [i64], s: V2Sequence, h
         let y = if separate { (mb/g.mbw*rows+by*8)*2+h.structure-1 }
             else { mb/g.mbw*rows+if split { by } else { by*8 } }
         let at = offset+y*stride+x
-        for row in 0u64..8 {
-            let base = at+row*step
-            for col in 0u64..8 {
-                let v = values[row*8+col]
-                if !intra { v += pixels[base+col].to_i64() }
-                pixels[base+col] = clip8(v)
+        if !has_ac {
+            let dc_val = (values[0]+4)>>3
+            if intra {
+                let c = clip8(dc_val)
+                for row in 0u64..8 {
+                    let base = at+row*step
+                    for col in 0u64..8 { pixels[base+col] = c }
+                }
+            } else if dc_val != 0 {
+                for row in 0u64..8 {
+                    let base = at+row*step
+                    for col in 0u64..8 { pixels[base+col] = clip8(pixels[base+col].to_i64()+dc_val) }
+                }
+            }
+            continue
+        }
+        if intra {
+            for row in 0u64..8 {
+                let base = at+row*step
+                let r = row*8
+                for col in 0u64..8 { pixels[base+col] = clip8(values[r+col]) }
+            }
+        } else {
+            for row in 0u64..8 {
+                let base = at+row*step
+                let r = row*8
+                for col in 0u64..8 { pixels[base+col] = clip8(pixels[base+col].to_i64()+values[r+col]) }
             }
         }
     }

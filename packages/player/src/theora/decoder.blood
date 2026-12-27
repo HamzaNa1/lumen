@@ -13,70 +13,152 @@ priv fn th_sample(pixels: [u8], p: VideoPlane, x: i64, y: i64) -> i64 {
     pixels[p.offset+row*p.stride+col].to_i64()
 }
 
-priv fn th_reconstruct(d: Theora, f: ThFrame, i: u64, mut out: [u8]) {
+@inline
+@overflow(wrap)
+priv fn th_clamp_u8(v: i32) -> u8 {
+    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
+}
+
+@overflow(wrap)
+priv fn th_reconstruct_row(d: Theora, f: ThFrame, i: u64, y: u64, mut out: [u8], origin: u64, copy_uncoded: bool) {
     let p = d.planes[i]
-    for y in 0u64..p.rows/8 {
-        for x in 0u64..p.stride/8 {
-            let at = p.offset/64+y*(p.stride/8)+x
-            let block = f.blocks[at]
-            if !block.coded { continue }
-            let ref_id = th_reference(block.mode)
-            let pixels = if ref_id == 2 { d.golden.view_of() } else { d.previous.view_of() }
-            let residual = th_residual(d,f,i,at)
-            let (dx,dx2) = th_shift(block.mv.x,p.sx)
-            let (dy,dy2) = th_shift(block.mv.y,p.sy)
+    let bw = p.stride/8
+    let prev = d.previous.view_of()
+    let gold = d.golden.view_of()
+    let pstride = p.stride
+    let prows = p.rows.to_i64()
+    let pstr_i = pstride.to_i64()
+    for x in 0u64..bw {
+        let at = p.offset/64+y*bw+x
+        let block = f.blocks[at]
+        if !block.coded {
+            if copy_uncoded {
+                for k in 0u64..8 {
+                    let row = p.rows-1-8*y-k
+                    let src_base = p.offset+row*pstride+8*x
+                    let dst_base = src_base-origin
+                    for j in 0u64..8 { out[dst_base+j] = prev[src_base+j] }
+                }
+            }
+            continue
+        }
+        let ref_id = th_reference(block.mode)
+        let pixels = if ref_id == 2 { gold } else { prev }
+        let residual = th_residual(d,f,i,at)
+        if ref_id == 0 {
             for k in 0u64..8 {
                 let row = p.rows-1-8*y-k
-                let base = p.offset+row*p.stride+8*x
+                let dst_base = p.offset+row*pstride+8*x-origin
+                let roff = k*8
+                for j in 0u64..8 { out[dst_base+j] = th_clamp_u8(128i32+residual[roff+j]) }
+            }
+            continue
+        }
+        let (dx,dx2) = th_shift(block.mv.x,p.sx)
+        let (dy,dy2) = th_shift(block.mv.y,p.sy)
+        let min_x = (8*x).to_i64()+std.num.min(dx,dx2)
+        let max_x = (8*x+7).to_i64()+std.num.max(dx,dx2)
+        let top_row = (p.rows-1-8*y).to_i64()
+        let bot_row = top_row-7
+        let min_y = bot_row-std.num.max(dy,dy2)
+        let max_y = top_row-std.num.min(dy,dy2)
+        let inside = min_x >= 0 && max_x < pstr_i && min_y >= 0 && max_y < prows
+        let half = dx != dx2 || dy != dy2
+        if inside && !half {
+            for k in 0u64..8 {
+                let row = p.rows-1-8*y-k
+                let dst_base = p.offset+row*pstride+8*x-origin
+                let src_base = p.offset+(row.to_i64()-dy).to_u64()*pstride+((8*x).to_i64()+dx).to_u64()
+                let roff = k*8
+                for j in 0u64..8 { out[dst_base+j] = th_clamp_u8(pixels[src_base+j].to_i32()+residual[roff+j]) }
+            }
+        } else if inside {
+            for k in 0u64..8 {
+                let row = p.rows-1-8*y-k
+                let dst_base = p.offset+row*pstride+8*x-origin
+                let s1 = p.offset+(row.to_i64()-dy).to_u64()*pstride+((8*x).to_i64()+dx).to_u64()
+                let s2 = p.offset+(row.to_i64()-dy2).to_u64()*pstride+((8*x).to_i64()+dx2).to_u64()
+                let roff = k*8
                 for j in 0u64..8 {
-                    let v = 128i64
-                    if ref_id != 0 {
-                        let col = (8*x+j).to_i64()
-                        v = th_sample(pixels,p,col+dx,row.to_i64()-dy)
-                        if dx != dx2 || dy != dy2 {
-                            v = (v+th_sample(pixels,p,col+dx2,row.to_i64()-dy2))>>1
-                        }
-                    }
-                    out[base+j] = clip8(v+residual[k*8+j])
+                    let v = (pixels[s1+j].to_i32()+pixels[s2+j].to_i32())>>1
+                    out[dst_base+j] = th_clamp_u8(v+residual[roff+j])
+                }
+            }
+        } else {
+            for k in 0u64..8 {
+                let row = p.rows-1-8*y-k
+                let dst_base = p.offset+row*pstride+8*x-origin
+                let roff = k*8
+                for j in 0u64..8 {
+                    let col = (8*x+j).to_i64()
+                    let v = th_sample(pixels,p,col+dx,row.to_i64()-dy)
+                    if half { v = (v+th_sample(pixels,p,col+dx2,row.to_i64()-dy2))>>1 }
+                    out[dst_base+j] = th_clamp_u8(v.to_i32()+residual[roff+j])
                 }
             }
         }
     }
 }
 
-priv fn th_edge(mut out: [u8], a: u64, b: u64, step: u64, limit: i64) {
+priv fn th_reconstruct(d: Theora, f: ThFrame, i: u64, mut out: [u8], copy_uncoded: bool) needs { std.tasks.Tasks } {
+    let p = d.planes[i]
+    let bh = p.rows/8
+    if bh >= 4 && p.stride*p.rows >= 65536 && std.tasks.Tasks.width() > 1 {
+        let strip = 8*p.stride
+        let plane_end = p.offset+p.stride*p.rows
+        std.tasks.par_for_chunks_mut<u8>(mut out[p.offset..plane_end],strip,|chunk, mut pixels| {
+            // Chunk 0 holds top rows 0..8, which corresponds to block row y = bh - 1 - chunk.
+            let y = bh-1-chunk
+            let origin = p.offset+chunk*strip
+            th_reconstruct_row(d,f,i,y,mut pixels,origin,copy_uncoded)
+        })
+        return
+    }
+    for y in 0u64..bh { th_reconstruct_row(d,f,i,y,mut out,0,copy_uncoded) }
+}
+
+@inline
+@overflow(wrap)
+priv fn th_edge(mut out: [u8], a: u64, b: u64, step: u64, limit: i32) {
     for k in 0u64..8 {
         let i = k*step+a
         let j = k*step+b
-        let d = out[j].to_i64()-out[i].to_i64()
-        let r = (out[2*i-j].to_i64()+3*d-out[2*j-i].to_i64()+4)>>3
-        let v = limit-(r.abs()-limit).abs()
+        let oi = out[i].to_i32()
+        let oj = out[j].to_i32()
+        let d = oj-oi
+        let r = (out[2*i-j].to_i32()+3*d-out[2*j-i].to_i32()+4)>>3
+        let ar = if r < 0 { -r } else { r }
+        let dl = ar-limit
+        let v = limit-(if dl < 0 { -dl } else { dl })
         if v > 0 {
             let delta = if r < 0 { -v } else { v }
-            out[i] = clip8(out[i].to_i64()+delta)
-            out[j] = clip8(out[j].to_i64()-delta)
+            out[i] = th_clamp_u8(oi+delta)
+            out[j] = th_clamp_u8(oj-delta)
         }
     }
 }
 
-priv fn th_filter(mut out: [u8], p: VideoPlane, f: ThFrame, limit: i64) {
+@overflow(wrap)
+priv fn th_filter_plane(mut out: [u8], origin: u64, p: VideoPlane, f: ThFrame, limit: i32) {
     if limit == 0 { return }
     let stride = p.stride
     let w = stride/8
-    for y in 0u64..p.rows/8 {
+    let bh = p.rows/8
+    let base_off = p.offset-origin
+    for y in 0u64..bh {
         for x in 0u64..w {
             let i = p.offset/64+y*w+x
             if !f.blocks[i].coded { continue }
-            let top = p.offset+(p.rows-8-8*y)*stride+x*8
+            let top = base_off+(p.rows-8-8*y)*stride+x*8
             if x != 0 { th_edge(mut out,top-1,top,stride,limit) }
             if y != 0 { th_edge(mut out,top+8*stride,top+7*stride,1,limit) }
             if x+1 < w && !f.blocks[i+1].coded { th_edge(mut out,top+7,top+8,stride,limit) }
-            if y+1 < p.rows/8 && !f.blocks[i+w].coded { th_edge(mut out,top,top-stride,1,limit) }
+            if y+1 < bh && !f.blocks[i+w].coded { th_edge(mut out,top,top-stride,1,limit) }
         }
     }
 }
 
-priv fn th_access(mut d: Theora, packet: [u8]) fails { Error } {
+priv fn th_access(mut d: Theora, packet: [u8]) needs { std.tasks.Tasks } fails { Error } {
     if packet.is_empty() {
         if d.previous.is_empty() { fail .Video }
         return
@@ -86,17 +168,32 @@ priv fn th_access(mut d: Theora, packet: [u8]) fails { Error } {
     let intra = !flag(mut b)?
     if !intra && d.previous.is_empty() { fail .Video }
     let f = th_frame(mut b,d,intra)?
-    let out = if intra { Vec.filled(d.order.len()*64,0u8) } else { d.previous.clone() }
+    let out = Vec.filled(d.order.len()*64,0u8)
     for i in 0u64..3 {
         th_predict_dc(mut f,d.planes[i])
-        th_reconstruct(d,f,i,mut out)
-        th_filter(mut out,d.planes[i],f,d.limits[f.qi[0]])
+        th_reconstruct(d,f,i,mut out,!intra)
+    }
+    let limit = d.limits[f.qi[0]].to_i32()
+    if limit != 0 {
+        let y_size = d.planes[0].stride*d.planes[0].rows
+        if y_size >= 262144 && std.tasks.Tasks.width() > 1 {
+            let planes = d.planes
+            std.tasks.par_for_chunks_mut<u8>(mut out,y_size,|part, mut chunk| {
+                if part == 0 { th_filter_plane(mut chunk,0,planes[0],f,limit) }
+                else {
+                    th_filter_plane(mut chunk,y_size,planes[1],f,limit)
+                    th_filter_plane(mut chunk,y_size,planes[2],f,limit)
+                }
+            })
+        } else {
+            for i in 0u64..3 { th_filter_plane(mut out,0,d.planes[i],f,limit) }
+        }
     }
     if intra { d.golden = out.clone() }
     d.previous = move out
 }
 
-priv fn th_decode(mut d: Theora, packet: [u8], display: bool) -> Frame fails { Error } {
+priv fn th_decode(mut d: Theora, packet: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
     th_access(mut d,packet)?
     if !display { return Frame {} }
     let h = d.h

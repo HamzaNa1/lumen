@@ -60,14 +60,15 @@ priv struct A1Block {
 priv fn a1_tile(d: Av1, mut f: A1Frame, mut t: A1Tile) fails { Error } {
     let h = f.pic.h
     if f.next == 0 {
-        if h.temporal { a1_motion_field(d,mut f) }
+        if h.temporal && f.projected.is_empty() { a1_motion_field(d,mut f) }
         let n = h.rows*h.cols
-        f.cells = Vec.filled(n,A1Cell {})
-        f.tx = Vec.filled(n,0u8)
-        f.kind = Vec.filled(n,0u8)
-        f.uv_tx = Vec.filled(n,0u8)
-        f.decoded = Vec.filled(n,0u8)
-        f.strength = Vec.filled(((h.cols+15)/16)*((h.rows+15)/16),255u8)
+        let sn = ((h.cols+15)/16)*((h.rows+15)/16)
+        if f.cells.len() != n { f.cells = Vec.filled(n,A1Cell {}) }
+        if f.tx.len() != n { f.tx = Vec.filled(n,0u8) }
+        if f.kind.len() != n { f.kind = Vec.filled(n,0u8) }
+        if f.uv_tx.len() != n { f.uv_tx = Vec.filled(n,0u8) }
+        if f.decoded.len() != n { f.decoded = Vec.filled(n,0u8) }
+        if f.strength.len() != sn { f.strength = Vec.filled(sn,255u8) }
     }
     t.above = Vec.filled(h.cols*3,A1Context {})
     let y = t.top
@@ -84,6 +85,7 @@ priv fn a1_tile(d: Av1, mut f: A1Frame, mut t: A1Tile) fails { Error } {
     }
 }
 
+@overflow(wrap)
 priv fn a1_partition_type(f: A1Frame, mut t: A1Tile, x: u64, y: u64, log: u64) -> u64 fails { Error } {
     if log == 0 { return 0u64 }
     let h = f.pic.h

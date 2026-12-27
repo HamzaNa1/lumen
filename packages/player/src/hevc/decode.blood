@@ -252,6 +252,7 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
     }
     if !f.cells.is_empty() { decoder.pool.cells = move f.cells }
     if !f.blocks.is_empty() { decoder.pool.blocks = move f.blocks }
+    if !f.vectors.is_empty() { decoder.pool.vectors = move f.vectors }
     move f.pic
 }
 

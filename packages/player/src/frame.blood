@@ -23,15 +23,20 @@ pub fn Frame.empty() -> Frame { Frame {} }
 
 priv struct PlanarSource {
     samples: Vec<i16> = []
+    bytes: Vec<u8> = []
     signal: VideoSignal = VideoSignal {}
     stride: u64 = 0
     rows: u64 = 0
     left: u64 = 0
     top: u64 = 0
+    sub_y: u64 = 1
+    u_offset: u64 = 0
+    v_offset: u64 = 0
+    c_stride: u64 = 0
 }
 
 priv fn frame_storage(frame: Frame) -> u64 {
-    frame.pixels.len()+frame.expanded.len()+frame.hdr_codes.len()+2*frame.source.samples.len()
+    frame.pixels.len()+frame.expanded.len()+frame.hdr_codes.len()+2*frame.source.samples.len()+frame.source.bytes.len()
 }
 
 pub struct VideoRenderer {
@@ -46,7 +51,7 @@ pub fn VideoRenderer.render(mut r: VideoRenderer, mut frame: Frame, width: u64, 
 
 pub fn VideoRenderer.render_reusing(mut r: VideoRenderer, mut frame: Frame, width: u64, height: u64, move rgb_buf: Vec<u8>) -> Vec<i16> needs { std.tasks.Tasks } {
     let spent: Vec<i16> = []
-    if !frame.source.samples.is_empty() {
+    if !frame.source.samples.is_empty() || !frame.source.bytes.is_empty() {
         let s = std.mem.replace(mut frame.source,PlanarSource {})
         let rgb = render_source_into(mut r.colors,s,frame.width,frame.height,frame.depth,move rgb_buf)
         rgb.pixel_aspect = frame.pixel_aspect
@@ -60,6 +65,24 @@ pub fn VideoRenderer.render_reusing(mut r: VideoRenderer, mut frame: Frame, widt
 
 @inline
 priv fn clip_pixel(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }
+
+@overflow(wrap)
+priv fn pack_samples_u8(mut out: [u8], src: [i16], from: u64) {
+    let n = out.len()
+    let k = 0u64
+    while k+8 <= n {
+        out[k] = src[from+k].to_u8()
+        out[k+1] = src[from+k+1].to_u8()
+        out[k+2] = src[from+k+2].to_u8()
+        out[k+3] = src[from+k+3].to_u8()
+        out[k+4] = src[from+k+4].to_u8()
+        out[k+5] = src[from+k+5].to_u8()
+        out[k+6] = src[from+k+6].to_u8()
+        out[k+7] = src[from+k+7].to_u8()
+        k += 8
+    }
+    while k < n { out[k] = src[from+k].to_u8(); k += 1 }
+}
 
 @overflow(wrap)
 priv fn copy_samples(mut out: [i16], dest: u64, src: [i16], from: u64, width: u64) {
@@ -177,8 +200,37 @@ pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame needs { 
         let top = s.top.to_u64()
         let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full_range)
         chroma_site(mut signal,s.location)
-        frame = cropped_frame(mut decoder.colors,signal,pic.yuv,s.depth,s.chroma,
-            stride,rows,left,top,width,height,s.aspect)
+        if decoder.colors.deferred && s.chroma < 2 && !pic.yuv.is_empty() {
+            let source = if !pic.reference {
+                PlanarSource { samples: std.mem.replace(mut pic.yuv,[]), signal, stride, rows, left, top }
+            } else if s.depth == 8 && pic.yuv.len() >= 524288 {
+                let n = pic.yuv.len()
+                let buf = Vec.filled(n,0u8)
+                let src = pic.yuv.view_of()
+                let chunk = std.num.max(65536u64,(n+15)/16)
+                std.tasks.par_for_chunks_mut<u8>(mut buf,chunk,|ci, mut dst| {
+                    pack_samples_u8(mut dst,src,ci*chunk)
+                })
+                PlanarSource { bytes: move buf, signal, stride, rows, left, top }
+            } else {
+                let n = pic.yuv.len()
+                let buf = avc_take_yuv(mut decoder.pool,n)
+                let src = pic.yuv.view_of()
+                let chunk = std.num.max(65536u64,(n+15)/16)
+                std.tasks.par_for_chunks_mut<i16>(mut buf,chunk,|ci, mut dst| {
+                    copy_samples(mut dst,0,src,ci*chunk,dst.len())
+                })
+                PlanarSource { samples: move buf, signal, stride, rows, left, top }
+            }
+            frame = Frame {
+                width, height, depth: s.depth, pixel_aspect: s.aspect,
+                chroma: if s.chroma == 0 { 400i64 } else { 420i64 },
+                source: move source
+            }
+        } else {
+            frame = cropped_frame(mut decoder.colors,signal,pic.yuv,s.depth,s.chroma,
+                stride,rows,left,top,width,height,s.aspect)
+        }
     }
     store_reference(mut decoder,move pic)
     frame

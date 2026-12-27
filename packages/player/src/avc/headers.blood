@@ -55,21 +55,37 @@ priv struct Pps {
     transform8: bool = false
 }
 
+@overflow(wrap)
 priv fn rbsp(data: [u8]) -> Vec<u8> fails { Error } {
     if data.is_empty() || data.len() > MAX_PACKET || data[0]&128 != 0 { fail .Video }
-    let out = Vec.with_capacity<u8>(data.len())
+    let len = data.len()
+    let out = std.bytes.Bytes.with_capacity(len)
     let zeros = 0u64
-    for i in 1u64..data.len() {
+    let i = 1u64
+    let run = 1u64
+    while i < len {
+        if zeros == 0 && i+8 <= len {
+            let word = std.bytes.load_u64_le(data,i)
+            let has_zero = (word-0x0101010101010101u64) & ~word & 0x8080808080808080u64
+            if has_zero == 0 {
+                i += 8
+                continue
+            }
+        }
         let c = data[i]
         if zeros == 2 && c == 3 {
-            if i+1 < data.len() && data[i+1] > 3 { fail .Video }
+            if i+1 < len && data[i+1] > 3 { fail .Video }
+            if i > run { out.push_bytes(data[run..i]) }
             zeros = 0
+            i += 1
+            run = i
         } else {
             zeros = if c == 0 { zeros+1 } else { 0 }
-            out.push(c)
+            i += 1
         }
     }
-    out
+    if len > run { out.push_bytes(data[run..len]) }
+    std.bytes.Bytes.into_vec(move out)
 }
 
 priv fn aspect_ratio(mut b: Bits) -> f64 fails { Error } {

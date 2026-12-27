@@ -1,34 +1,62 @@
 namespace player
 
 priv struct BoolReader {
-    bits: Bits
-    range: i64 = 255
-    value: i64 = 0
+    data: [u8]
+    pos: u64 = 0
+    range: u64 = 255
+    value: u64 = 0
+    count: i64 = -8
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_refill(mut r: BoolReader) {
+    if r.count <= 24 && r.pos+4 <= r.data.len() {
+        let w = std.bytes.load_u32_be(r.data,r.pos).to_u64()
+        r.value |= w << (24-r.count).to_u64()
+        r.count += 32
+        r.pos += 4
+        return
+    }
+    while r.count <= 48 && r.pos < r.data.len() {
+        r.value |= r.data[r.pos].to_u64() << (48-r.count).to_u64()
+        r.count += 8
+        r.pos += 1
+    }
 }
 
 priv fn vp_reader(data: [u8]) -> BoolReader fails { Error } {
     if data.is_empty() { fail .Truncated }
-    BoolReader { bits: Bits { data, pos: 8 }, value: data[0].to_i64() }
+    let r = BoolReader { data }
+    vp_refill(mut r)
+    r
 }
 
-@inline
+@inline(always)
+@overflow(wrap)
 priv fn boolean(mut r: BoolReader, prob: u8) -> bool fails { Error } {
-    let split = 1+(((r.range-1)*prob.to_i64())>>8)
-    let one = r.value >= split
-    if one { r.range -= split; r.value -= split }
-    else { r.range = split }
-    while r.range < 128 {
-        r.range *= 2
-        r.value *= 2
-        if r.bits.pos < r.bits.data.len()*8 { r.value += bit(mut r.bits)? }
-        else {
-            if r.bits.pos >= r.bits.data.len()*8+8 { fail .Truncated }
-            r.bits.pos += 1
-        }
+    let split = 1u64+(((r.range-1u64)*prob.to_u64())>>8)
+    let big = split << 56
+    let one = r.value >= big
+    if one {
+        r.range -= split
+        r.value -= big
+    } else {
+        r.range = split
+    }
+    let shift = r.range.leading_zeros()-56
+    r.range <<= shift
+    r.value <<= shift
+    r.count -= shift.to_i64()
+    if r.count < 8 {
+        if r.pos < r.data.len() { vp_refill(mut r) }
+        else if r.count < -8 { fail .Truncated }
     }
     one
 }
 
+@inline
+@overflow(wrap)
 priv fn literal(mut r: BoolReader, n: u64) -> u64 fails { Error } {
     let value = 0u64
     for _ in 0u64..n { value = (value<<1)+if boolean(mut r,128)? { 1u64 } else { 0u64 } }

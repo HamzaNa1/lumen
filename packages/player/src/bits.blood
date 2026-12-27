@@ -26,17 +26,45 @@ priv fn bits(mut b: Bits, count: i64) -> i64 fails { Error } {
     let n = count.to_u64()
     let pos = b.pos
     if pos+n > b.data.len()*8 { fail .Truncated }
-    b.pos += n
+    b.pos = pos+n
     if n == 0 { return 0 }
     let start = pos >> 3
     let shift = pos&7
+    if start+8 <= b.data.len() {
+        let word = std.bytes.load_u64_be(b.data,start) << shift
+        return (word >> (64-n)).to_i64()
+    }
     let word = 0u64
     for i in start..(pos+n+7)>>3 { word = (word<<8) | b.data[i].to_u64() }
     ((word >> ((8-((shift+n)&7))&7)) & ((1u64<<n)-1)).to_i64()
 }
 
+@overflow(wrap)
 priv fn prefix_code(mut b: Bits, tree: [i16], root: u64) -> i64 fails { Error } {
     let pos = root
+    let bit_pos = b.pos
+    let byte = bit_pos >> 3
+    if byte+8 <= b.data.len() {
+        let shift = bit_pos&7
+        let word = std.bytes.load_u64_be(b.data,byte) << shift
+        let left = 64-shift
+        loop {
+            if left == 0 {
+                b.pos = bit_pos
+                break
+            }
+            let next = tree[pos+(word>>63)].to_i64()
+            word <<= 1
+            left -= 1
+            bit_pos += 1
+            if next < 0 {
+                b.pos = bit_pos
+                if next == -32768 { fail .Malformed }
+                return -1-next
+            }
+            pos = next.to_u64()
+        }
+    }
     loop {
         let next = tree[pos+bit(mut b)?.to_u64()].to_i64()
         if next == -32768 { fail .Malformed }
@@ -51,7 +79,22 @@ priv fn signed_bits(mut b: Bits, count: i64) -> i64 fails { Error } {
     (bits(mut b,count)? ^ sign)-sign
 }
 
+@overflow(wrap)
 priv fn ue(mut b: Bits) -> i64 fails { Error } {
+    let pos = b.pos
+    let byte = pos >> 3
+    if byte+8 <= b.data.len() {
+        let shift = pos&7
+        let word = std.bytes.load_u64_be(b.data,byte) << shift
+        let avail = 64-shift
+        let lz = word.leading_zeros()
+        if lz <= 30 && lz*2+1 <= avail {
+            b.pos = pos+lz*2+1
+            if lz == 0 { return 0 }
+            let suffix = (word << (lz+1)) >> (64-lz)
+            return ((1u64<<lz)-1+suffix).to_i64()
+        }
+    }
     let count = 0i64
     while !flag(mut b)? {
         count += 1

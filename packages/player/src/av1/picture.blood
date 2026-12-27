@@ -5,6 +5,26 @@ priv struct Av1 {
     s: A1Sequence = A1Sequence {}
     slots: [u64;8] = [9;8]
     pictures: Vec<A1Picture> = []
+    pool_yuv: Vec<Vec<i16>> = []
+    pool_frames: Vec<A1Frame> = []
+}
+
+priv fn a1_recycle_yuv(mut pool: Vec<Vec<i16>>, move yuv: Vec<i16>) {
+    if yuv.is_empty() || pool.len() >= 8 { return }
+    pool.push(move yuv)
+}
+
+priv fn a1_take_yuv(mut pool: Vec<Vec<i16>>, len: u64) -> Vec<i16> {
+    while !pool.is_empty() {
+        let buf = pool.pop() ?? { break }
+        if buf.len() == len { return move buf }
+    }
+    Vec.filled(len,0i16)
+}
+
+priv fn a1_recycle_frame(mut pool: Vec<A1Frame>, move f: A1Frame) {
+    if pool.len() >= 4 { return }
+    pool.push(move f)
 }
 
 priv struct A1Picture {
@@ -17,14 +37,40 @@ priv struct A1Picture {
     field: Vec<A1Field> = []
 }
 
+@derive(Copy)
+priv struct A1Coeff {
+    pos: u16
+    val: i32
+}
+
+@derive(Copy)
+priv struct A1PendingTx {
+    x: u16
+    y: u16
+    plane: u8
+    tx: u8
+    kind: u8
+    done: bool = false
+    eob: u16
+    start: u32
+    count: u16
+}
+
 priv struct A1Frame {
     pic: A1Picture
     luma_right: u64 = 0
     luma_bottom: u64 = 0
     next: u64 = 0
+    dirty: bool = false
+    pixels_clean: bool = false
+    lazy_pixels: bool = false
+    wrote_pixels: bool = false
+    sb_wrote: Vec<bool> = []
     updated: Vec<u16> = []
     cells: Vec<A1Cell> = []
     predictions: Vec<Vec<A1Pending>> = []
+    pending_tx: Vec<Vec<A1PendingTx>> = []
+    tx_coeffs: Vec<A1Coeff> = []
     projected: Vec<A1Field> = []
     tx: Vec<u8> = []
     kind: Vec<u8> = []
@@ -37,6 +83,7 @@ priv struct A1Frame {
 priv struct A1Tile {
     work: A1Buffers = A1Buffers {}
     coefficients: Vec<i64> = []
+    levels: [u8;1024] = [0;1024]
     r: A1Reader
     left: u64
     top: u64
@@ -58,7 +105,7 @@ priv fn a1_coded_extent(size: u64, sub: u64) -> u64 {
     ((size+block-1)/block)*block
 }
 
-priv fn a1_picture(h: A1Header, grain: A1Grain) -> A1Picture fails { Error } {
+priv fn a1_picture_pooled(mut pool: Vec<Vec<i16>>, h: A1Header, grain: A1Grain, zero: bool) -> A1Picture fails { Error } {
     let pic = A1Picture { h, grain }
     let count = 0u64
     for i in 0u64..3 {
@@ -72,8 +119,122 @@ priv fn a1_picture(h: A1Header, grain: A1Grain) -> A1Picture fails { Error } {
         count += stride*rows
     }
     if count > 25165824 { fail .Limit }
-    pic.pixels = Vec.filled(count,if h.s.mono { (1i64<<(h.s.depth-1)).to_i16() } else { 0i16 })
+    if h.s.mono {
+        pic.pixels = Vec.filled(count,(1i64<<(h.s.depth-1)).to_i16())
+    } else {
+        let reused = false
+        while !pool.is_empty() {
+            let buf = pool.pop() ?? { break }
+            if buf.len() == count {
+                pic.pixels = move buf
+                reused = true
+                break
+            }
+        }
+        if !reused {
+            pic.pixels = Vec.filled(count,0i16)
+        } else if zero {
+            h_clear_i16(mut pic.pixels,count)
+        }
+    }
     move pic
+}
+
+priv fn a1_take_frame(mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<Vec<i16>>, h: A1Header, grain: A1Grain) -> A1Frame fails { Error } {
+    let pic = a1_picture_pooled(mut pool_yuv,h,grain,false)?
+    let n = h.rows*h.cols
+    let sn = ((h.cols+15)/16)*((h.rows+15)/16)
+    while !pool_frames.is_empty() {
+        let f = pool_frames.pop() ?? { break }
+        if f.cells.len() == n && f.strength.len() == sn {
+            let old_pixels = std.mem.replace(mut f.pic.pixels,[])
+            a1_recycle_yuv(mut pool_yuv,move old_pixels)
+            f.pic = move pic
+            f.luma_right = 0
+            f.luma_bottom = 0
+            f.next = 0
+            f.dirty = true
+            f.pixels_clean = false
+            f.lazy_pixels = false
+            f.wrote_pixels = false
+            f.updated.clear()
+            f.tx_coeffs.clear()
+            f.projected.clear()
+            for p in 0u64..3 { f.units[p].clear() }
+            return move f
+        }
+        let old_pixels = std.mem.replace(mut f.pic.pixels,[])
+        a1_recycle_yuv(mut pool_yuv,move old_pixels)
+    }
+    let f = A1Frame { pic: move pic, dirty: !h.s.mono }
+    move f
+}
+
+priv fn a1_clear_tile(mut f: A1Frame, tile_idx: u64) {
+    let h = f.pic.h
+    let x = tile_idx%h.nx
+    let y = tile_idx/h.nx
+    let left = h.x[x]
+    let right = h.x[x+1]
+    let top = h.y[y]
+    let bottom = h.y[y+1]
+    let n = h.rows*h.cols
+    if f.cells.len() == n {
+        let empty = A1Cell {}
+        for j in top..bottom {
+            let at = j*h.cols+left
+            let lim = at+right-left
+            for k in at..lim {
+                f.cells[k] = empty
+                f.decoded[k] = 0
+            }
+        }
+    }
+    let sn = ((h.cols+15)/16)*((h.rows+15)/16)
+    if f.strength.len() == sn {
+        let stride = (h.cols+15)/16
+        for j in top/16..(bottom+15)/16 {
+            for k in j*stride+left/16..j*stride+(right+15)/16 { f.strength[k] = 255 }
+        }
+    }
+    if !h.s.mono && !f.pixels_clean && !f.lazy_pixels {
+        for p in 0u64..3 {
+            let info = f.pic.planes[p]
+            let x0 = (4*left)>>info.sx
+            let y0 = (4*top)>>info.sy
+            let x1 = if right == h.cols { info.stride } else { (4*right)>>info.sx }
+            let y1 = if bottom == h.rows { info.rows } else { (4*bottom)>>info.sy }
+            let w = x1-x0
+            for j in y0..y1 {
+                let at = info.offset+j*info.stride+x0
+                h_clear_i16(mut f.pic.pixels[at..at+w],w)
+            }
+        }
+    }
+}
+
+priv fn a1_touch_sb(mut f: A1Frame, t: A1Tile, sb_row: u64) {
+    if !f.lazy_pixels { return }
+    if sb_row < f.sb_wrote.len() && f.sb_wrote[sb_row] { return }
+    let h = f.pic.h
+    if !h.s.mono {
+        let top = sb_row*h.s.sb
+        let bottom = std.num.min(h.rows,top+h.s.sb)
+        for p in 0u64..3 {
+            let info = f.pic.planes[p]
+            let x0 = (4*t.left)>>info.sx
+            let y0 = (4*top)>>info.sy
+            let x1 = if t.right == h.cols { info.stride } else { (4*t.right)>>info.sx }
+            let y1 = if bottom == h.rows { info.rows } else { (4*bottom)>>info.sy }
+            let w = x1-x0
+            for j in y0..y1 {
+                let at = info.offset+j*info.stride+x0
+                h_clear_i16(mut f.pic.pixels[at..at+w],w)
+            }
+        }
+    }
+    if sb_row < f.sb_wrote.len() { f.sb_wrote[sb_row] = true }
+    f.wrote_pixels = true
 }
 
 priv fn a1_commit(mut d: Av1, move frame: A1Frame) -> u64 fails { Error } {
@@ -86,9 +247,13 @@ priv fn a1_commit(mut d: Av1, move frame: A1Frame) -> u64 fails { Error } {
     let slot = 0u64
     while used[slot] { slot += 1 }
     for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { d.slots[i] = slot } }
-    let pic = move frame.pic
+    let pic = std.mem.replace(mut frame.pic,A1Picture { h: A1Header { s: h.s }, grain: A1Grain {} })
     if slot == d.pictures.len() { d.pictures.push(move pic) }
-    else { d.pictures[slot] = move pic }
+    else {
+        let old = std.mem.replace(mut d.pictures[slot],move pic)
+        a1_recycle_yuv(mut d.pool_yuv,move old.pixels)
+    }
+    a1_recycle_frame(mut d.pool_frames,move frame)
     if h.show { slot } else { 9u64 }
 }
 
@@ -96,6 +261,7 @@ priv fn a1_tile_range(d: Av1, mut f: A1Frame, data: [u8], seed: Vec<u16>, tiles:
     let h = f.pic.h
     for part in tiles {
         let i = part.index
+        if f.dirty { a1_clear_tile(mut f,i) }
         let x = i%h.nx
         let y = i/h.nx
         let reader = a1_reader(data[part.start..part.end],seed.clone(),h.adapt)?
@@ -113,78 +279,200 @@ priv struct A1TileData {
     end: u64
 }
 
-priv fn a1_merge_tile(mut f: A1Frame, part: A1Frame, i: u64) {
+@derive(Copy)
+priv struct A1MergeSpan {
+    sib: u64
+    left: u64
+    right: u64
+    top: u64
+    bottom: u64
+}
+
+priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<Vec<i16>>,
+    data: [u8], seed: Vec<u16>, tiles: [A1TileData]) needs { std.tasks.Tasks } fails { Error } {
     let h = f.pic.h
-    let x = i%h.nx
-    let y = i/h.nx
-    let left = h.x[x]
-    let right = h.x[x+1]
-    let top = h.y[y]
-    let bottom = h.y[y+1]
-    for j in top..bottom {
-        let at = j*h.cols+left
-        for k in at..at+right-left { f.cells[k] = part.cells[k] }
-        f.tx.copy_from_slice(at,part.tx,at,right-left)
+    let workers = std.num.min(tiles.len(),std.num.min(std.tasks.Tasks.width(),4u64))
+    let cuts = [0u64;5]
+    for i in 0u64..workers+1 { cuts[i] = i*tiles.len()/workers }
+    if !h.s.mono && f.dirty && !f.pixels_clean {
+        let clr_chunk = std.num.max(65536u64,(f.pic.pixels.len()+15)/16)
+        std.tasks.par_for_chunks_mut<i16>(mut f.pic.pixels,clr_chunk,|_, mut dst| { h_clear_i16(mut dst,dst.len()) })
+        f.pixels_clean = true
     }
-    let stride = (h.cols+15)/16
-    for j in top/16..(bottom+15)/16 {
-        for k in j*stride+left/16..j*stride+(right+15)/16 { f.strength[k] = part.strength[k] }
+    let use_lazy = !h.s.mono && tiles.len() <= workers && !f.predictions.is_empty()
+    let sb_rows = (h.rows+h.s.sb-1)/h.s.sb
+    let sibs: Vec<A1Frame> = []
+    for _ in 1u64..workers {
+        let sf = a1_take_frame(mut pool_frames,mut pool_yuv,h,A1Grain {})?
+        a1_prepare_rows(mut sf)
+        if use_lazy {
+            sf.lazy_pixels = true
+            sf.wrote_pixels = false
+            if sf.sb_wrote.len() != sb_rows { sf.sb_wrote = Vec.filled(sb_rows,false) }
+            else { for k in 0u64..sb_rows { sf.sb_wrote[k] = false } }
+        }
+        sibs.push(move sf)
     }
-    for p in 0u64..3 {
-        if p > 0 && h.s.mono { break }
-        let info = f.pic.planes[p]
-        let x0 = left>>info.sx
-        let y0 = top>>info.sy
-        let x1 = right>>info.sx
-        let y1 = bottom>>info.sy
-        if p == 1 {
+    let main_f = std.mem.replace(mut f,A1Frame { pic: A1Picture { h: A1Header { s: h.s }, grain: A1Grain {} } })
+    let frames: Vec<A1Frame> = []
+    frames.push(move main_f)
+    for sf in move sibs { frames.push(move sf) }
+    std.tasks.par_for_chunks_mut<A1Frame>(mut frames,1,|wi, mut slot| {
+        if (try a1_tile_range(d,mut slot[0],data,seed,tiles[cuts[wi]..cuts[wi+1]])) is .Err(_) {
+            slot[0].next = 999999
+        }
+    })
+    f = std.mem.replace(mut frames[0],A1Frame { pic: A1Picture { h: A1Header { s: h.s }, grain: A1Grain {} } })
+    let failed = f.next == 999999
+    for wi in 1u64..workers {
+        if frames[wi].next == 999999 { failed = true }
+    }
+    if failed {
+        let idx = 0u64
+        for sf in move frames {
+            if idx > 0 { a1_recycle_frame(mut pool_frames,move sf) }
+            idx += 1
+        }
+        fail .Video
+    }
+    let spans: Vec<A1MergeSpan> = []
+    for wi in 1u64..workers {
+        for tile in tiles[cuts[wi]..cuts[wi+1]] {
+            let tx = tile.index%h.nx
+            let ty = tile.index/h.nx
+            spans.push(A1MergeSpan { sib: wi, left: h.x[tx], right: h.x[tx+1], top: h.y[ty], bottom: h.y[ty+1] })
+            f.next += 1
+        }
+    }
+    let sib_view = frames.view_of()
+    let span_view = spans.view_of()
+    let cell_chunk = std.num.max(8u64,(h.rows+15)/16)*h.cols
+    std.tasks.par_for_chunks_mut<A1Cell>(mut f.cells,cell_chunk,|ci, mut dst| {
+        let r0 = ci*(cell_chunk/h.cols)
+        let r1 = r0+dst.len()/h.cols
+        for sp in span_view {
+            let y0 = std.num.max(r0,sp.top)
+            let y1 = std.num.min(r1,sp.bottom)
+            if y0 >= y1 { continue }
+            let src = sib_view[sp.sib].cells.view_of()
             for j in y0..y1 {
-                for k in j*h.cols+x0..j*h.cols+x1 { f.uv_tx[k] = part.uv_tx[k] }
+                let dst_at = (j-r0)*h.cols+sp.left
+                let src_at = j*h.cols+sp.left
+                let len = sp.right-sp.left
+                for k in 0u64..len { dst[dst_at+k] = src[src_at+k] }
             }
         }
-        for j in 4*y0..4*y1 {
-            let at = info.offset+j*info.stride+4*x0
-            copy_samples(mut f.pic.pixels,at,part.pic.pixels,at,4*(x1-x0))
+    })
+    std.tasks.par_for_chunks_mut<u8>(mut f.tx,cell_chunk,|ci, mut dst| {
+        let r0 = ci*(cell_chunk/h.cols)
+        let r1 = r0+dst.len()/h.cols
+        for sp in span_view {
+            let y0 = std.num.max(r0,sp.top)
+            let y1 = std.num.min(r1,sp.bottom)
+            if y0 >= y1 { continue }
+            let src = sib_view[sp.sib].tx.view_of()
+            for j in y0..y1 {
+                let dst_at = (j-r0)*h.cols+sp.left
+                let src_at = j*h.cols+sp.left
+                let len = sp.right-sp.left
+                for k in 0u64..len { dst[dst_at+k] = src[src_at+k] }
+            }
         }
+    })
+    if !h.s.mono {
+        let sx = f.pic.planes[1].sx
+        let sy = f.pic.planes[1].sy
+        std.tasks.par_for_chunks_mut<u8>(mut f.uv_tx,cell_chunk,|ci, mut dst| {
+            let r0 = ci*(cell_chunk/h.cols)
+            let r1 = r0+dst.len()/h.cols
+            for sp in span_view {
+                let y0 = std.num.max(r0,sp.top>>sy)
+                let y1 = std.num.min(r1,sp.bottom>>sy)
+                if y0 >= y1 { continue }
+                let x0 = sp.left>>sx
+                let x1 = sp.right>>sx
+                let src = sib_view[sp.sib].uv_tx.view_of()
+                for j in y0..y1 {
+                    let dst_at = (j-r0)*h.cols+x0
+                    let src_at = j*h.cols+x0
+                    let len = x1-x0
+                    for k in 0u64..len { dst[dst_at+k] = src[src_at+k] }
+                }
+            }
+        })
     }
-    f.next += 1
-}
-
-priv fn a1_sibling(d: Av1, h: A1Header, data: [u8], seed: Vec<u16>, tiles: [A1TileData]) -> A1Frame fails { Error } {
-    let pic = a1_picture(h,A1Grain {})?
-    let part = A1Frame { pic: move pic }
-    a1_prepare_rows(mut part)
-    a1_tile_range(d,mut part,data,seed,tiles)?
-    move part
-}
-
-priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, data: [u8], seed: Vec<u16>, tiles: [A1TileData]) needs { std.tasks.Tasks } fails { Error } {
-    let h = f.pic.h
-    let mid = tiles.len()/2
-    // Keep at most one extra picture in flight, regardless of how many tiles the sender specified.
-    scope {
-        let task = fork { try a1_sibling(d,h,data,seed,tiles[mid..]) }
-        let status = try a1_tile_range(d,mut f,data,seed,tiles[..mid])
-        let other = std.tasks.Task.join_ok(move task)
-        if status is .Err(err) { fail err }
-        match move other {
-            .Ok(part) => {
-                for tile in tiles[mid..] { a1_merge_tile(mut f,part,tile.index) }
-                let row = 0u64
-                for jobs in move part.predictions { f.predictions[row].append_move(move jobs); row += 1 }
-                for p in 0u64..3 {
-                    for k in 0u64..part.units[p].len() {
-                        if part.units[p][k].kind != 0 { f.units[p][k] = part.units[p][k] }
+    let any_pix = false
+    for wi in 1u64..workers {
+        if !sib_view[wi].lazy_pixels || sib_view[wi].wrote_pixels { any_pix = true; break }
+    }
+    if any_pix {
+        for p in 0u64..3 {
+            if p > 0 && h.s.mono { break }
+            let info = f.pic.planes[p]
+            let end = info.offset+info.rows*info.stride
+            let chunk_rows = (4*h.s.sb)>>info.sy
+            std.tasks.par_for_chunks_mut<i16>(mut f.pic.pixels[info.offset..end],chunk_rows*info.stride,|ci, mut dst| {
+                let py0 = ci*chunk_rows
+                let py1 = py0+dst.len()/info.stride
+                for sp in span_view {
+                    if sib_view[sp.sib].lazy_pixels && (!sib_view[sp.sib].wrote_pixels || !sib_view[sp.sib].sb_wrote[ci]) { continue }
+                    let ty0 = 4*(sp.top>>info.sy)
+                    let ty1 = 4*(sp.bottom>>info.sy)
+                    let y0 = std.num.max(py0,ty0)
+                    let y1 = std.num.min(py1,ty1)
+                    if y0 >= y1 { continue }
+                    let tx0 = 4*(sp.left>>info.sx)
+                    let w = 4*((sp.right>>info.sx)-(sp.left>>info.sx))
+                    let src = sib_view[sp.sib].pic.pixels.view_of()
+                    for j in y0..y1 {
+                        copy_samples(mut dst,(j-py0)*info.stride+tx0,src,info.offset+j*info.stride+tx0,w)
                     }
                 }
-                if !part.updated.is_empty() { f.updated = move part.updated }
-            }
-            .Err(err) => fail err
+            })
         }
+    }
+    let str_stride = (h.cols+15)/16
+    for sp in span_view {
+        let src = sib_view[sp.sib].strength.view_of()
+        for j in sp.top/16..(sp.bottom+15)/16 {
+            for k in j*str_stride+sp.left/16..j*str_stride+(sp.right+15)/16 { f.strength[k] = src[k] }
+        }
+    }
+    let idx = 0u64
+    for part in move frames {
+        if idx > 0 {
+            let coeff_base = f.tx_coeffs.len().to_u32()
+            f.tx_coeffs.reserve(part.tx_coeffs.len())
+            for ci in 0u64..part.tx_coeffs.len() { f.tx_coeffs.push(part.tx_coeffs[ci]) }
+            part.tx_coeffs.clear()
+            for tx_row in 0u64..part.pending_tx.len() {
+                for j in 0u64..part.pending_tx[tx_row].len() {
+                    let job = part.pending_tx[tx_row][j]
+                    job.start += coeff_base
+                    f.pending_tx[tx_row].push(job)
+                }
+                part.pending_tx[tx_row].clear()
+            }
+            for row in 0u64..part.predictions.len() {
+                for j in 0u64..part.predictions[row].len() {
+                    f.predictions[row].push(part.predictions[row][j])
+                }
+                part.predictions[row].clear()
+            }
+            for p in 0u64..3 {
+                for k in 0u64..part.units[p].len() {
+                    if part.units[p][k].kind != 0 { f.units[p][k] = part.units[p][k] }
+                }
+            }
+            if !part.updated.is_empty() { f.updated = std.mem.replace(mut part.updated,[]) }
+            a1_recycle_frame(mut pool_frames,move part)
+        }
+        idx += 1
     }
 }
 
-priv fn a1_tile_group(d: Av1, mut f: A1Frame, data: [u8]) needs { std.tasks.Tasks } fails { Error } {
+priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<Vec<i16>>,
+    data: [u8]) needs { std.tasks.Tasks } fails { Error } {
     let h = f.pic.h
     let tiles = h.nx*h.ny
     let b = Bits { data }
@@ -212,7 +500,7 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, data: [u8]) needs { std.tasks.Task
     if start == 0 && std.tasks.Tasks.width() > 1 { a1_prepare_rows(mut f) }
     let seed = std.mem.replace(mut f.pic.cdf,[])
     if last > start && h.rows*h.cols >= 32768 && h.rows*h.cols <= 524288 && std.tasks.Tasks.width() > 1 {
-        a1_parallel_tiles(d,mut f,data,seed,ranges)?
+        a1_parallel_tiles(d,mut f,mut pool_frames,mut pool_yuv,data,seed,ranges)?
     } else { a1_tile_range(d,mut f,data,seed,ranges)? }
     f.pic.cdf = move seed
 }
@@ -260,16 +548,32 @@ priv fn a1_packet(mut d: Av1, packet: [u8]) -> u64 needs { std.tasks.Tasks } fai
                 continue
             }
             let grain = a1_grain_params(mut b,d,h)?
-            let pic = a1_picture(h,grain)?
-            pic.cdf = if h.primary == 9 { a1_model(h.base,[]) } else { a1_model(h.base,d.pictures[h.primary].cdf) }
-            let f = A1Frame { pic: move pic }
-            if kind == 6 { a1_tile_group(d,mut f,data[(b.pos+7)/8..])? }
+            let pool_frames = std.mem.replace(mut d.pool_frames,[])
+            let pool_yuv = std.mem.replace(mut d.pool_yuv,[])
+            let took = try a1_take_frame(mut pool_frames,mut pool_yuv,h,grain)
+            d.pool_frames = move pool_frames
+            d.pool_yuv = move pool_yuv
+            let f = took?
+            f.pic.cdf = if h.primary == 9 { a1_model(h.base,[]) } else { a1_model(h.base,d.pictures[h.primary].cdf) }
+            if kind == 6 {
+                let pf = std.mem.replace(mut d.pool_frames,[])
+                let py = std.mem.replace(mut d.pool_yuv,[])
+                let res = try a1_tile_group(d,mut f,mut pf,mut py,data[(b.pos+7)/8..])
+                d.pool_frames = move pf
+                d.pool_yuv = move py
+                res?
+            }
             pending = .Some(move f)
         } else if kind == 4 {
             match move pending {
                 .None => fail .Video
                 .Some(f) => {
-                    a1_tile_group(d,mut f,data)?
+                    let pf = std.mem.replace(mut d.pool_frames,[])
+                    let py = std.mem.replace(mut d.pool_yuv,[])
+                    let res = try a1_tile_group(d,mut f,mut pf,mut py,data)
+                    d.pool_frames = move pf
+                    d.pool_yuv = move py
+                    res?
                     pending = .Some(move f)
                 }
             }
@@ -279,7 +583,7 @@ priv fn a1_packet(mut d: Av1, packet: [u8]) -> u64 needs { std.tasks.Tasks } fai
             .Some(f) => {
                 if f.next == f.pic.h.nx*f.pic.h.ny {
                     a1_predict_rows(d,mut f)
-                    a1_finish(mut f)?
+                    a1_finish(mut f,mut d.pool_yuv)?
                     let shown = a1_commit(mut d,move f)?
                     if shown < 9 { visible = shown }
                     pending = .None

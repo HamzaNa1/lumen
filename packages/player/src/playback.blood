@@ -110,7 +110,7 @@ priv fn open_video(t: Track, deferred: bool) -> VideoDecoder needs { std.tasks.T
             decoder.colors = move colors
             .MpegVideo { decoder: move decoder }
         }
-        _ => .Uncompressed { format: raster(t)? }
+        _ => .Uncompressed { format: raster(t,deferred)? }
     }
 }
 
@@ -162,7 +162,7 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame ne
             frame
         }
         .MotionJpeg { colors } => {
-            let frame = if display { jpeg_frame(mut colors,jpeg_picture(data)?) } else { Frame {} }
+            let frame = if display { jpeg_frame(mut colors,move jpeg_picture(data)?) } else { Frame {} }
             v = .MotionJpeg { colors: move colors }
             frame
         }
@@ -345,6 +345,18 @@ pub fn Playback.recycle_samples(mut p: Playback, move samples: Vec<i16>) {
         .H265 { decoder } => {
             h_recycle_yuv(mut decoder.pool,move samples)
             p.v = .H265 { decoder: move decoder }
+        }
+        .H264 { decoder } => {
+            avc_recycle_yuv(mut decoder.pool,move samples)
+            p.v = .H264 { decoder: move decoder }
+        }
+        .Vp9Video { decoder } => {
+            n9_recycle_yuv(mut decoder.pool_yuv,move samples)
+            p.v = .Vp9Video { decoder: move decoder }
+        }
+        .Av1Video { decoder } => {
+            a1_recycle_yuv(mut decoder.pool_yuv,move samples)
+            p.v = .Av1Video { decoder: move decoder }
         }
         other => { p.v = move other }
     }

@@ -1,7 +1,7 @@
 namespace player
 
 test "MPEG-4 Visual reconstructs a moving ball in I, P and bidirectionally predicted pictures" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.m4v")?
         let d = Mpeg4.new(data)?
         let code = b"\x00\x00\x01\xb6"

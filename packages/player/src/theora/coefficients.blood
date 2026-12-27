@@ -7,6 +7,7 @@ priv fn th_eob(mut b: Bits, token: i64, remaining: u64) -> u64 fails { Error } {
     if count > 0 { count } else { remaining }
 }
 
+@overflow(wrap)
 priv fn th_token(mut b: Bits, mut f: ThFrame, i: u64, pos: u64, token: i64) fails { Error } {
     if token < 9 {
         let next = pos+1+bits(mut b,if token == 7 { 3 } else { 6 })?.to_u64()
@@ -36,6 +37,7 @@ priv fn th_token(mut b: Bits, mut f: ThFrame, i: u64, pos: u64, token: i64) fail
     f.blocks[i].next = (at+1).to_u8()
 }
 
+@overflow(wrap)
 priv fn th_coefficients(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
     let luma = d.planes[1].offset/64
     let active = f.coded.len()
@@ -95,6 +97,7 @@ priv fn th_dc(p: [i64;4], available: u64, last: i64) -> i64 {
     }
 }
 
+@overflow(wrap)
 priv fn th_predict_dc(mut f: ThFrame, plane: VideoPlane) {
     let recent = [0i64;3]
     let w = plane.stride/8

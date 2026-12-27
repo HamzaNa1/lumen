@@ -36,7 +36,7 @@ test "AVI seeks across split MP3 frames using OpenDML, relative and missing inde
 }
 
 test "Motion JPEG switches between sequential, progressive, restart and abbreviated scans" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.avi")?
         let m = index(data)?
         let t = m.tracks[0]

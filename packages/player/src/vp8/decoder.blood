@@ -16,7 +16,14 @@ priv fn vp_segment(mut r: BoolReader, p: [u8]) -> u8 fails { Error } {
     (if second { 2u8 } else { 0u8 })+if v { 1u8 } else { 0u8 }
 }
 
-priv fn vp_picture(mut d: Vp8, data: [u8]) -> bool fails { Error } {
+@derive(Copy)
+priv struct VpJob {
+    mode: VpMode
+    nz_mask: u32
+    res_idx: u32
+}
+
+priv fn vp_picture(mut d: Vp8, data: [u8]) -> bool needs { std.tasks.Tasks } fails { Error } {
     if data.len() < 3 { fail .Truncated }
     let tag = std.bytes.load_u16_le(data,0).to_u64()+(data[2].to_u64()<<16)
     let key = tag&1 == 0
@@ -40,39 +47,118 @@ priv fn vp_picture(mut d: Vp8, data: [u8]) -> bool fails { Error } {
     let h = vp_header(mut r,mut d.config,mut p,tag)?
     if h.update { d.entropy = p }
     let parts = vp_partitions(data[end..],h.partitions)?
-    let pixels = Vec.filled(w*rows*384,0u8)
+    let slot = 0u64
+    while slot == d.slot[1] || slot == d.slot[2] || slot == d.slot[3] { slot += 1 }
+    let need = w*rows*384
+    let pixels = std.mem.replace(mut d.pictures[slot],[])
+    if pixels.len() != need { pixels = Vec.filled(need,0u8) }
     let filters = Vec.filled(w*rows,VpFilter {})
     let above = Vec.filled(w,VpMode {})
     let contexts = Vec.filled(w,[0u64;9])
-    for y in 0u64..rows {
-        let left = VpMode {}
-        let corner = VpMode {}
-        let side = [0u64;9]
-        for x in 0u64..w {
-            let at = y*w+x
-            let pos = VpPos { x, y, w, h: rows }
-            if h.update_seg { d.config.seg[at] = vp_segment(mut r,h.seg_prob)? }
-            let segment = d.config.seg[at].to_u64()
-            let skip = h.skip && boolean(mut r,h.skip_prob)?
-            let m = vp_modes(mut r,h,p,pos,above[x],left,corner)?
-            corner = above[x]
-            above[x] = m
-            left = m
-            let q = h.quant
-            if h.seg {
-                let v = d.config.quant[segment]
-                q = std.num.clamp(if d.config.absolute { v } else { q+v },0,127)
+    let parallel = !h.key && w*rows >= 1024 && std.tasks.Tasks.width() > 1
+    if parallel {
+        let jobs = Vec.with_capacity<VpJob>(w*rows)
+        let residuals: Vec<[i16;384]> = []
+        let has_intra = false
+        for y in 0u64..rows {
+            let left = VpMode {}
+            let corner = VpMode {}
+            let side = [0u64;9]
+            for x in 0u64..w {
+                let at = y*w+x
+                let pos = VpPos { x, y, w, h: rows }
+                if h.update_seg { d.config.seg[at] = vp_segment(mut r,h.seg_prob)? }
+                let segment = d.config.seg[at].to_u64()
+                let skip = h.skip && boolean(mut r,h.skip_prob)?
+                let m = vp_modes(mut r,h,p,pos,above[x],left,corner)?
+                corner = above[x]
+                above[x] = m
+                left = m
+                let q = h.quant
+                if h.seg {
+                    let v = d.config.quant[segment]
+                    q = std.num.clamp(if d.config.absolute { v } else { q+v },0,127)
+                }
+                let res = [0i16;384]
+                let (nz,mask) = vp_residual(mut parts[y%h.partitions],h,p,q,m.mode!=4,skip,mut side,mut contexts[x],mut res)?
+                filters[at] = VpFilter { level: vp_strength(h,d.config,segment,m), inner: m.mode == 4 || nz }
+                let res_idx = 0u32
+                if mask != 0 {
+                    res_idx = residuals.len().to_u32()
+                    residuals.push(res)
+                }
+                if m.reference == 0 { has_intra = true }
+                jobs.push(VpJob { mode: m, nz_mask: mask, res_idx })
             }
-            let residual = [0i64;384]
-            let nz = vp_residual(mut parts[y%h.partitions],h,p,q,m.mode!=4,skip,mut side,mut contexts[x],mut residual)?
-            filters[at] = VpFilter { level: vp_strength(h,d.config,segment,m), inner: m.mode == 4 || nz }
-            if m.reference == 0 { vp_intra(mut pixels,pos,m,residual) }
-            else { vp_inter(mut pixels,d.pictures[d.slot[m.reference]],pos,m,residual,h.version)? }
+        }
+        let ref1 = d.pictures[d.slot[1]].view_of()
+        let ref2 = d.pictures[d.slot[2]].view_of()
+        let ref3 = d.pictures[d.slot[3]].view_of()
+        let job_view = jobs.view_of()
+        let res_view = residuals.view_of()
+        let empty_res = [0i16;384]
+        for j in 0u64..job_view.len() {
+            let rf = job_view[j].mode.reference
+            if rf == 1 && ref1.len() != need { fail .Video }
+            if rf == 2 && ref2.len() != need { fail .Video }
+            if rf == 3 && ref3.len() != need { fail .Video }
+        }
+        for plane in 0u64..3 {
+            let n = if plane == 0 { 16u64 } else { 8u64 }
+            let stride = w*n
+            let size = stride*rows*n
+            let offset = if plane == 0 { 0u64 } else { size*(3+plane) }
+            let row_span = stride*n
+            std.tasks.par_for_chunks_mut<u8>(mut pixels[offset..offset+size],row_span,|y, mut strip| {
+                let origin = offset+y*row_span
+                for x in 0u64..w {
+                    let job = job_view[y*w+x]
+                    if job.mode.reference == 0 { continue }
+                    let src = if job.mode.reference == 1 { ref1 } else if job.mode.reference == 2 { ref2 } else { ref3 }
+                    let res = if job.nz_mask != 0 { res_view[job.res_idx.to_u64()] } else { empty_res }
+                    vp_inter_plane(mut strip,origin,src,VpPos { x, y, w, h: rows },plane,job.mode,res,job.nz_mask,h.version)
+                }
+            })
+        }
+        if has_intra {
+            for y in 0u64..rows {
+                for x in 0u64..w {
+                    let job = job_view[y*w+x]
+                    if job.mode.reference != 0 { continue }
+                    let res = if job.nz_mask != 0 { res_view[job.res_idx.to_u64()] } else { empty_res }
+                    vp_intra(mut pixels,VpPos { x, y, w, h: rows },job.mode,res,job.nz_mask)
+                }
+            }
+        }
+    } else {
+        let residual = [0i16;384]
+        for y in 0u64..rows {
+            let left = VpMode {}
+            let corner = VpMode {}
+            let side = [0u64;9]
+            for x in 0u64..w {
+                let at = y*w+x
+                let pos = VpPos { x, y, w, h: rows }
+                if h.update_seg { d.config.seg[at] = vp_segment(mut r,h.seg_prob)? }
+                let segment = d.config.seg[at].to_u64()
+                let skip = h.skip && boolean(mut r,h.skip_prob)?
+                let m = vp_modes(mut r,h,p,pos,above[x],left,corner)?
+                corner = above[x]
+                above[x] = m
+                left = m
+                let q = h.quant
+                if h.seg {
+                    let v = d.config.quant[segment]
+                    q = std.num.clamp(if d.config.absolute { v } else { q+v },0,127)
+                }
+                let (nz,mask) = vp_residual(mut parts[y%h.partitions],h,p,q,m.mode!=4,skip,mut side,mut contexts[x],mut residual)?
+                filters[at] = VpFilter { level: vp_strength(h,d.config,segment,m), inner: m.mode == 4 || nz }
+                if m.reference == 0 { vp_intra(mut pixels,pos,m,residual,mask) }
+                else { vp_inter(mut pixels,d.pictures[d.slot[m.reference]],pos,m,residual,mask,h.version)? }
+            }
         }
     }
     vp_filter(mut pixels,h,filters,w,rows)
-    let slot = 0u64
-    while slot == d.slot[1] || slot == d.slot[2] || slot == d.slot[3] { slot += 1 }
     d.pictures[slot] = move pixels
     d.slot[0] = slot
     if h.copy[3] != 0 { d.slot[3] = d.slot[h.copy[3]] }
@@ -81,7 +167,7 @@ priv fn vp_picture(mut d: Vp8, data: [u8]) -> bool fails { Error } {
     h.visible
 }
 
-pub fn Vp8.decode(mut d: Vp8, data: [u8], display: bool) -> Frame fails { Error } {
+pub fn Vp8.decode(mut d: Vp8, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
     if !vp_picture(mut d,data)? || !display { return Frame {} }
     let stride = ((d.width+15)/16)*16
     let rows = ((d.height+15)/16)*16

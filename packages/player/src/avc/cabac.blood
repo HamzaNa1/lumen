@@ -66,12 +66,20 @@ priv fn cabac_sync(mut c: Entropy) {
 priv fn cabac_refill(mut c: Entropy) {
     let pos = c.b.pos
     let len = c.b.data.len()
-    if (pos&7) == 0 && (pos>>3)+4 <= len && c.avail <= 32 {
-        let word = std.bytes.load_u32_be(c.b.data,pos>>3).to_u64()
-        c.cache |= word << (32u64-c.avail)
-        c.avail += 32
-        c.b.pos = pos+32
-        return
+    if (pos&7) == 0 {
+        if c.avail == 0 && (pos>>3)+8 <= len {
+            c.cache = std.bytes.load_u64_be(c.b.data,pos>>3)
+            c.avail = 64
+            c.b.pos = pos+64
+            return
+        }
+        if c.avail <= 32 && (pos>>3)+4 <= len {
+            let word = std.bytes.load_u32_be(c.b.data,pos>>3).to_u64()
+            c.cache |= word << (32u64-c.avail)
+            c.avail += 32
+            c.b.pos = pos+32
+            return
+        }
     }
     let total = len*8
     while c.avail <= 56 && pos < total {
@@ -129,30 +137,31 @@ priv fn renorm(mut c: Entropy) fails { Error } {
     }
 }
 
-@inline
+@inline(always)
 @overflow(wrap)
 priv fn bin(mut c: Entropy, ctx: u64) -> i64 fails { Error } {
     let state = c.state[ctx]
-    let prob = state>>1
-    let mps = state&1
-    let lps = RANGE_LPS[prob.to_u64()*4 + ((c.range>>6)&3).to_u64()].to_i64()
+    let prob = (state>>1).to_u64()
+    let mps = (state&1).to_i64()
+    let lps = RANGE_LPS[((prob<<2) | ((c.range>>6)&3).to_u64()) & 255].to_i64()
     c.range -= lps
     if c.offset < c.range {
-        if prob < 62 { c.state[ctx] = state+2 }
+        c.state[ctx] = if state < 124 { state+2 } else { state }
         if c.range < 256 {
             c.range <<= 1
             c.offset = (c.offset<<1) | cabac_bit(mut c)?
         }
-        return mps.to_i64()
+        return mps
     }
     c.offset -= c.range
-    let k = RENORM_SHIFT[(lps>>1).to_u64()].to_u64()
+    let k = RENORM_SHIFT[(lps>>1).to_u64() & 127].to_u64()
     c.range = lps<<k.to_i64()
     c.offset = (c.offset<<k.to_i64()) | cabac_take(mut c,k)?
-    c.state[ctx] = (NEXT_LPS[prob]<<1) | (if prob == 0 { 1-mps } else { mps })
-    (1-mps).to_i64()
+    c.state[ctx] = (NEXT_LPS[prob&63]<<1) | (if prob == 0 { (1-mps).to_u8() } else { mps.to_u8() })
+    1-mps
 }
 
+@inline(always)
 @overflow(wrap)
 priv fn terminate(mut c: Entropy) -> bool fails { Error } {
     c.range -= 2
@@ -164,7 +173,7 @@ priv fn terminate(mut c: Entropy) -> bool fails { Error } {
     false
 }
 
-@inline
+@inline(always)
 @overflow(wrap)
 priv fn bypass(mut c: Entropy) -> i64 fails { Error } {
     c.offset = (c.offset<<1) | cabac_bit(mut c)?
@@ -262,6 +271,14 @@ priv fn ref_index(mut c: Entropy, count: i64, inc: u64) -> i64 fails { Error } {
     v
 }
 
+priv const AVC_FLAG_BASE: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
+priv const AVC_SIG_FRAME: [u64;14] = [105,120,134,149,152,402,484,499,513,660,528,543,557,718]
+priv const AVC_SIG_FIELD: [u64;14] = [277,292,306,321,324,436,776,791,805,675,820,835,849,733]
+priv const AVC_LAST_FRAME: [u64;14] = [166,181,195,210,213,417,572,587,601,690,616,631,645,748]
+priv const AVC_LAST_FIELD: [u64;14] = [338,353,367,382,385,451,864,879,893,699,908,923,937,757]
+priv const AVC_LEVEL_BASE: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
+
+@overflow(wrap)
 priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
     if !c.cabac { return se(mut c.b)? }
     let offset = if sum < 3 { 0u64 } else if sum <= 32 { 1u64 } else { 2u64 }
@@ -272,40 +289,109 @@ priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
     if bypass(mut c)? == 0 { n } else { -n }
 }
 
+@overflow(wrap)
 priv fn coeff_cabac(mut c: Entropy, cat: u64, inc: u64, mut coeff: [i64]) -> u8 fails { Error } {
-    let flag_base: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
-    if (cat != 5 || c.color.sampling == 3) && bin(mut c,flag_base[cat]+inc)? == 0 { return 0 }
-    let sig: [u64;14] = if c.field { [277,292,306,321,324,436,776,791,805,675,820,835,849,733] }
-        else { [105,120,134,149,152,402,484,499,513,660,528,543,557,718] }
-    let last: [u64;14] = if c.field { [338,353,367,382,385,451,864,879,893,699,908,923,937,757] }
-        else { [166,181,195,210,213,417,572,587,601,690,616,631,645,748] }
-    let level: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
-    let big = coeff.len() == 64
+    if (cat != 5 || c.color.sampling == 3) && bin(mut c,AVC_FLAG_BASE[cat]+inc)? == 0 { return 0 }
+    let sig_base = if c.field { AVC_SIG_FIELD[cat] } else { AVC_SIG_FRAME[cat] }
+    let last_base = if c.field { AVC_LAST_FIELD[cat] } else { AVC_LAST_FRAME[cat] }
+    let lvl_base = AVC_LEVEL_BASE[cat]
+    let len = coeff.len()
+    let big = len == 64
     let ids = [0u8;64]
     let n = 0u64
-    for i in 0u64..coeff.len() {
-        let final = i+1 == coeff.len()
-        let index = if coeff.len() == 8 { std.num.min(i/2,2u64) } else { i }
-        if final || bin(mut c,sig[cat]+if !big { index } else if c.field { SIG8_FIELD[i].to_u64() } else { SIG8[i].to_u64() })? == 1 {
-            ids[n] = i.to_u8()
-            n += 1
-            if final || bin(mut c,last[cat]+if big { LAST8[i].to_u64() } else { index })? == 1 { break }
+    if !big {
+        let is8 = len == 8
+        for i in 0u64..len {
+            let final = i+1 == len
+            let index = if is8 { std.num.min(i>>1,2u64) } else { i }
+            if final || bin(mut c,sig_base+index)? == 1 {
+                ids[n] = i.to_u8()
+                n += 1
+                if final || bin(mut c,last_base+index)? == 1 { break }
+            }
+        }
+    } else if !c.field {
+        for i in 0u64..64 {
+            let final = i == 63
+            if final || bin(mut c,sig_base+SIG8[i].to_u64())? == 1 {
+                ids[n] = i.to_u8()
+                n += 1
+                if final || bin(mut c,last_base+LAST8[i].to_u64())? == 1 { break }
+            }
+        }
+    } else {
+        for i in 0u64..64 {
+            let final = i == 63
+            if final || bin(mut c,sig_base+SIG8_FIELD[i].to_u64())? == 1 {
+                ids[n] = i.to_u8()
+                n += 1
+                if final || bin(mut c,last_base+LAST8[i].to_u64())? == 1 { break }
+            }
         }
     }
     let ones = 0u64
     let greater = 0u64
+    let g_cap = if cat == 3 { 3u64 } else { 4u64 }
     for j in 0u64..n {
         let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,1+ones) }
         let magnitude = 1i64
-        if bin(mut c,level[cat]+ctx)? == 0 { ones += 1 }
+        if bin(mut c,lvl_base+ctx)? == 0 { ones += 1 }
         else {
-            let next = level[cat]+5+std.num.min(greater,if cat == 3 { 3u64 } else { 4u64 })
+            let next = lvl_base+5+std.num.min(greater,g_cap)
             magnitude = 2
             while magnitude < 15 && bin(mut c,next)? == 1 { magnitude += 1 }
             if magnitude == 15 { magnitude += extension(mut c,0)? }
             greater += 1
         }
-        coeff[ids[n-1-j]] = if bypass(mut c)? != 0 { -magnitude } else { magnitude }
+        coeff[ids[n-1-j].to_u64()] = if bypass(mut c)? != 0 { -magnitude } else { magnitude }
+    }
+    n.to_u8()
+}
+
+@overflow(wrap)
+priv fn coeff_cabac_sparse(mut c: Entropy, cat: u64, inc: u64, len: u64, pos_off: u64, mut out: Vec<AvcCoeff>) -> u8 fails { Error } {
+    if (cat != 5 || c.color.sampling == 3) && bin(mut c,AVC_FLAG_BASE[cat]+inc)? == 0 { return 0 }
+    let sig_base = AVC_SIG_FRAME[cat]
+    let last_base = AVC_LAST_FRAME[cat]
+    let lvl_base = AVC_LEVEL_BASE[cat]
+    let big = len == 64
+    let ids = [0u8;64]
+    let n = 0u64
+    if !big {
+        for i in 0u64..len {
+            let final = i+1 == len
+            if final || bin(mut c,sig_base+i)? == 1 {
+                ids[n] = i.to_u8()
+                n += 1
+                if final || bin(mut c,last_base+i)? == 1 { break }
+            }
+        }
+    } else {
+        for i in 0u64..64 {
+            let final = i == 63
+            if final || bin(mut c,sig_base+SIG8[i].to_u64())? == 1 {
+                ids[n] = i.to_u8()
+                n += 1
+                if final || bin(mut c,last_base+LAST8[i].to_u64())? == 1 { break }
+            }
+        }
+    }
+    let ones = 0u64
+    let greater = 0u64
+    let g_cap = if cat == 3 { 3u64 } else { 4u64 }
+    for j in 0u64..n {
+        let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,1+ones) }
+        let magnitude = 1i64
+        if bin(mut c,lvl_base+ctx)? == 0 { ones += 1 }
+        else {
+            let next = lvl_base+5+std.num.min(greater,g_cap)
+            magnitude = 2
+            while magnitude < 15 && bin(mut c,next)? == 1 { magnitude += 1 }
+            if magnitude == 15 { magnitude += extension(mut c,0)? }
+            greater += 1
+        }
+        let val = if bypass(mut c)? != 0 { -magnitude } else { magnitude }
+        out.push(AvcCoeff { pos: (pos_off+ids[n-1-j].to_u64()).to_u16(), val: val.to_i32() })
     }
     n.to_u8()
 }

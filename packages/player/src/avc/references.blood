@@ -58,11 +58,25 @@ priv fn reference_lists(avc: Avc, sh: Slice, poc: i64) -> RefLists fails { Error
     lists
 }
 
+priv fn avc_clear_refs(mut avc: Avc) {
+    let old = std.mem.replace(mut avc.refs,[])
+    for pic in move old { avc_recycle_yuv(mut avc.pool,move pic.yuv) }
+}
+
 priv fn store_reference(mut avc: Avc, move pic: Picture) {
-    if !pic.reference { return }
+    if !pic.reference {
+        avc_recycle_yuv(mut avc.pool,move pic.yuv)
+        return
+    }
     avc.last_poc = pic.poc
-    if avc.config.sps.refs == 0 { return }
-    while avc.refs.len() >= avc.config.sps.refs.to_u64() { let _ = avc.refs.remove(0) ?? { return } }
+    if avc.config.sps.refs == 0 {
+        avc_recycle_yuv(mut avc.pool,move pic.yuv)
+        return
+    }
+    while avc.refs.len() >= avc.config.sps.refs.to_u64() {
+        let old = avc.refs.remove(0) ?? { return }
+        avc_recycle_yuv(mut avc.pool,move old.yuv)
+    }
     avc.refs.push(move pic)
 }
 

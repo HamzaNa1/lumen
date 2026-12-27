@@ -9,17 +9,25 @@ priv struct EdgeFilter {
     width: u64
 }
 
+@inline
+@overflow(wrap)
 priv fn flat_edge(mut pixels: [i16], at: u64, step: u64, radius: u64) {
-    let v = [0i64;16]
-    for k in 0u64..2*radius { v[k] = pixels[at+k*step-radius*step].to_i64() }
-    let sum = (radius-1).to_i64()*v[0]
+    let v = [0i32;16]
+    let base = at-radius*step
+    let span = 2*radius
+    for k in 0u64..span { v[k] = pixels[base+k*step].to_i32() }
+    let sum = (radius-1).to_i32()*v[0]
     for i in 1u64..radius+1 { sum += v[i] }
-    for k in 1u64..2*radius-1 {
-        pixels[at+k*step-radius*step] = ((sum+v[k]+radius.to_i64())/(radius*2).to_i64()).to_i16()
-        sum += v[std.num.min(2*radius-1,k+radius)]-v[std.num.max(radius-1,k)+1-radius]
+    let r = radius.to_i32()
+    let shift = if radius == 4 { 3i32 } else { 4i32 }
+    for k in 1u64..span-1 {
+        pixels[base+k*step] = ((sum+v[k]+r)>>shift).to_i16()
+        sum += v[std.num.min(span-1,k+radius)]-v[std.num.max(radius-1,k)+1-radius]
     }
 }
 
+@inline
+@overflow(wrap)
 priv fn narrow_edge(mut pixels: [i16], at: u64, step: u64, f: EdgeFilter, p0: i64, q0: i64, p1: i64, q1: i64) {
     let high = (p1-p0).abs() > f.threshold || (q1-q0).abs() > f.threshold
     let mid = 128*f.scale

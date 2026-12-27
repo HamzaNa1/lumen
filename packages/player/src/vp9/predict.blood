@@ -41,6 +41,7 @@ priv fn n9_blend(mut out: [i16], index: u64, value: i64, compound: bool) {
     out[index] = if compound { ((out[index].to_i64()+value+1)>>1).to_i16() } else { value.to_i16() }
 }
 
+@overflow(wrap)
 priv fn n9_filter_block(mut out: [i16], dst: VideoPlane, at: u64, w: u64, h: u64, src: [i16], plane: VideoPlane,
     x: i64, y: i64, base: u64, compound: bool, peak: i32) {
     let vertical = y&15 != 0
@@ -161,8 +162,7 @@ priv fn n9_interpolate(mut out: [i16], dst: VideoPlane, at: u64, w: u64, h: u64,
     }
 }
 
-priv fn n9_predict(d: Vp9, mut pic: N9Picture, h: N9Header, plane: u64, c: N9Cell, x: u64, y: u64, width: u64, height: u64) fails { Error } {
-    let dst = pic.planes[plane]
+priv fn n9_predict_plane_slice(d: Vp9, mut pixels: [i16], dst: VideoPlane, origin: u64, h: N9Header, plane: u64, c: N9Cell, x: u64, y: u64, width: u64, height: u64) {
     let small = c.wl == 0 || c.hl == 0
     let bw = if small { 4u64 } else { width }
     let bh = if small { 4u64 } else { height }
@@ -181,9 +181,13 @@ priv fn n9_predict(d: Vp9, mut pic: N9Picture, h: N9Header, plane: u64, c: N9Cel
                 let mv = if small { n9_chroma_mv(c,j*(width/bw)+i,which,dst.sx,dst.sy) } else { c.mv[3][which] }
                 let ax = n9_axis(col,x,width,dst.stride,dst.sx,mv.x,h.format.width,fmt.width)
                 let ay = n9_axis(top,y,height,dst.rows,dst.sy,mv.y,h.format.height,fmt.height)
-                n9_interpolate(mut pic.pixels,dst,dst.offset+top*dst.stride+col,wide,high,src.pixels,src.planes[plane],
+                n9_interpolate(mut pixels,dst,dst.offset+top*dst.stride+col-origin,wide,high,src.pixels,src.planes[plane],
                     ax,ay,c.filter.to_u64(),which > 0,(1i64<<fmt.depth)-1)
             }
         }
     }
+}
+
+priv fn n9_predict(d: Vp9, mut pic: N9Picture, h: N9Header, plane: u64, c: N9Cell, x: u64, y: u64, width: u64, height: u64) fails { Error } {
+    n9_predict_plane_slice(d,mut pic.pixels,pic.planes[plane],0,h,plane,c,x,y,width,height)
 }

@@ -18,17 +18,33 @@ priv const ALTERNATE_SCAN: [u8;64] = [
 ]
 
 // Eight-point inverse cosine transform. The basis factors are sqrt(2)*cos(k*pi/16) in Q14.
+@inline
+@overflow(wrap)
 priv fn dct_line(mut v: [i64], start: u64, step: u64, shift: i64) {
-    let a = (v[start]<<14)+(1i64<<(shift-1))
-    let b = v[start+4*step]<<14
+    let v0 = v[start]
+    let p = v[start+step]
     let x = v[start+2*step]
+    let q = v[start+3*step]
+    let v4 = v[start+4*step]
+    let r = v[start+5*step]
     let y = v[start+6*step]
+    let s = v[start+7*step]
+    if (p|x|q|v4|r|y|s) == 0 {
+        let dc = ((v0<<14)+(1i64<<(shift-1)))>>shift
+        v[start] = dc
+        v[start+step] = dc
+        v[start+2*step] = dc
+        v[start+3*step] = dc
+        v[start+4*step] = dc
+        v[start+5*step] = dc
+        v[start+6*step] = dc
+        v[start+7*step] = dc
+        return
+    }
+    let a = (v0<<14)+(1i64<<(shift-1))
+    let b = v4<<14
     let c = x*21407+y*8867
     let d = x*8867-y*21407
-    let p = v[start+step]
-    let q = v[start+3*step]
-    let r = v[start+5*step]
-    let s = v[start+7*step]
     let e = p*22725+q*19266+r*12873+s*4520
     let f = p*19266-q*4520-r*22725-s*12873
     let g = p*12873-q*22725+r*4520+s*19266
@@ -43,7 +59,110 @@ priv fn dct_line(mut v: [i64], start: u64, step: u64, shift: i64) {
     v[start+7*step] = (a+b+c-e)>>shift
 }
 
+@overflow(wrap)
+priv fn idct8_cols_simd(mut out: [i64], t: [i32;64], shift: i32) {
+    let c21407 = std.simd.i32x4.splat(21407)
+    let c8867 = std.simd.i32x4.splat(8867)
+    let c22725 = std.simd.i32x4.splat(22725)
+    let c19266 = std.simd.i32x4.splat(19266)
+    let c12873 = std.simd.i32x4.splat(12873)
+    let c4520 = std.simd.i32x4.splat(4520)
+    let s14 = std.simd.i32x4.splat(14)
+    let half = std.simd.i32x4.splat(1i32<<(shift-1))
+    let sh = std.simd.i32x4.splat(shift)
+    for half_col in 0u64..2 {
+        let off = half_col*4
+        let v0 = std.simd.i32x4.load_slice(t,off)
+        let p = std.simd.i32x4.load_slice(t,8+off)
+        let x = std.simd.i32x4.load_slice(t,16+off)
+        let q = std.simd.i32x4.load_slice(t,24+off)
+        let v4 = std.simd.i32x4.load_slice(t,32+off)
+        let r = std.simd.i32x4.load_slice(t,40+off)
+        let y = std.simd.i32x4.load_slice(t,48+off)
+        let s = std.simd.i32x4.load_slice(t,56+off)
+        let a = (v0<<s14)+half
+        let b = v4<<s14
+        let c = x*c21407+y*c8867
+        let d = x*c8867-y*c21407
+        let e = p*c22725+q*c19266+r*c12873+s*c4520
+        let f = p*c19266-q*c4520-r*c22725-s*c12873
+        let g = p*c12873-q*c22725+r*c4520+s*c19266
+        let h = p*c4520-q*c12873+r*c19266-s*c22725
+        let r0 = std.simd.i32x4.to_array((a+b+c+e)>>sh)
+        let r1 = std.simd.i32x4.to_array((a-b+d+f)>>sh)
+        let r2 = std.simd.i32x4.to_array((a-b-d+g)>>sh)
+        let r3 = std.simd.i32x4.to_array((a+b-c+h)>>sh)
+        let r4 = std.simd.i32x4.to_array((a+b-c-h)>>sh)
+        let r5 = std.simd.i32x4.to_array((a-b-d-g)>>sh)
+        let r6 = std.simd.i32x4.to_array((a-b+d-f)>>sh)
+        let r7 = std.simd.i32x4.to_array((a+b+c-e)>>sh)
+        for k in 0u64..4 {
+            out[off+k] = r0[k].to_i64()
+            out[8+off+k] = r1[k].to_i64()
+            out[16+off+k] = r2[k].to_i64()
+            out[24+off+k] = r3[k].to_i64()
+            out[32+off+k] = r4[k].to_i64()
+            out[40+off+k] = r5[k].to_i64()
+            out[48+off+k] = r6[k].to_i64()
+            out[56+off+k] = r7[k].to_i64()
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn idct8_shift(mut block: [i64], col_shift: i64) {
+    let t = [0i32;64]
+    let fits = true
+    for row in 0u64..8 {
+        let off = row*8
+        let v0 = block[off]
+        let p = block[off+1]
+        let x = block[off+2]
+        let q = block[off+3]
+        let v4 = block[off+4]
+        let r = block[off+5]
+        let y = block[off+6]
+        let s = block[off+7]
+        if (v0|p|x|q|v4|r|y|s) == 0 { continue }
+        if (p|x|q|v4|r|y|s) == 0 {
+            let dc = ((v0<<14)+1024)>>11
+            if dc < -16383 || dc > 16383 { fits = false }
+            let d32 = dc.to_i32()
+            for k in 0u64..8 { block[off+k] = dc; t[off+k] = d32 }
+            continue
+        }
+        let a = (v0<<14)+1024
+        let b = v4<<14
+        let c = x*21407+y*8867
+        let d = x*8867-y*21407
+        let e = p*22725+q*19266+r*12873+s*4520
+        let f = p*19266-q*4520-r*22725-s*12873
+        let g = p*12873-q*22725+r*4520+s*19266
+        let h = p*4520-q*12873+r*19266-s*22725
+        let o0 = (a+b+c+e)>>11
+        let o1 = (a-b+d+f)>>11
+        let o2 = (a-b-d+g)>>11
+        let o3 = (a+b-c+h)>>11
+        let o4 = (a+b-c-h)>>11
+        let o5 = (a-b-d-g)>>11
+        let o6 = (a-b+d-f)>>11
+        let o7 = (a+b+c-e)>>11
+        block[off] = o0; block[off+1] = o1; block[off+2] = o2; block[off+3] = o3
+        block[off+4] = o4; block[off+5] = o5; block[off+6] = o6; block[off+7] = o7
+        if fits {
+            let lo = std.num.min(std.num.min(std.num.min(o0,o1),std.num.min(o2,o3)),std.num.min(std.num.min(o4,o5),std.num.min(o6,o7)))
+            let hi = std.num.max(std.num.max(std.num.max(o0,o1),std.num.max(o2,o3)),std.num.max(std.num.max(o4,o5),std.num.max(o6,o7)))
+            if lo < -16383 || hi > 16383 { fits = false }
+            else {
+                t[off] = o0.to_i32(); t[off+1] = o1.to_i32(); t[off+2] = o2.to_i32(); t[off+3] = o3.to_i32()
+                t[off+4] = o4.to_i32(); t[off+5] = o5.to_i32(); t[off+6] = o6.to_i32(); t[off+7] = o7.to_i32()
+            }
+        }
+    }
+    if fits { idct8_cols_simd(mut block,t,col_shift.to_i32()); return }
+    for col in 0u64..8 { dct_line(mut block,col,8,col_shift) }
+}
+
 priv fn idct8(mut block: [i64]) {
-    for row in 0u64..8 { dct_line(mut block,row*8,1,11) }
-    for col in 0u64..8 { dct_line(mut block,col,8,20) }
+    idct8_shift(mut block,20)
 }

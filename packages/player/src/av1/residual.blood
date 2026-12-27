@@ -59,12 +59,26 @@ priv fn a1_transform(mut f: A1Frame, mut t: A1Tile, a: A1Block, p: u64, x: u64, 
             let cls = if kind < 10 { 0u64 } else if kind&1 != 0 { 1u64 } else { 2u64 }
             let plane = a1_num(p != 0)
             let sign = if dc == 0 { 0u64 } else if dc < 0 { 1u64 } else { 2u64 }
-            let buffer = std.mem.replace(mut t.coefficients,[])
-            if buffer.is_empty() { buffer = Vec.filled(4096,0i64) }
-            let eob = a1_levels_decode(mut t.r,mut buffer,tx,2*scale+plane,plane,cls)?
-            value = a1_dequant(mut t.r,mut buffer,h,a,p,tx,kind,cls,eob,sign)?
-            a1_reconstruct(mut f.pic.pixels,info,x,y,tx,kind,mut buffer,eob,a.lossless,h.s.depth,a.cell.pending != 0)
-            t.coefficients = move buffer
+            let eob = a1_levels_decode(mut t.r,mut t.levels,tx,2*scale+plane,plane,cls)?
+            if a.cell.pending != 0 && !a.lossless && !f.pending_tx.is_empty() {
+                let start = f.tx_coeffs.len().to_u32()
+                value = a1_dequant_sparse(mut t,mut f.tx_coeffs,h,a,p,tx,kind,cls,eob,sign)?
+                let count = f.tx_coeffs.len()-start.to_u64()
+                if count > 0 {
+                    let sb_row = a.y/h.s.sb
+                    f.pending_tx[sb_row].push(A1PendingTx {
+                        x: x.to_u16(), y: y.to_u16(), plane: p.to_u8(), tx: tx.to_u8(),
+                        kind: kind.to_u8(), eob: eob.to_u16(), start, count: count.to_u16()
+                    })
+                }
+            } else {
+                a1_touch_sb(mut f,t,a.y/h.s.sb)
+                let buffer = std.mem.replace(mut t.coefficients,[])
+                if buffer.is_empty() { buffer = Vec.filled(4096,0i64) }
+                value = a1_dequant(mut t,mut buffer,h,a,p,tx,kind,cls,eob,sign)?
+                a1_reconstruct(mut f.pic.pixels,info,0,x,y,tx,kind,mut buffer,eob,a.lossless,h.s.depth,a.cell.pending != 0)
+                t.coefficients = move buffer
+            }
         }
     }
     for k in 0u64..cols { t.above[at+k] = value }

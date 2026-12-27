@@ -10,17 +10,17 @@ priv struct ProSlice {
     scale: i64
 }
 
-priv fn pro_channel(mut pic: ProPicture, part: ProSlice, channel: u64, data: [u8]) fails { Error } {
-    let p = pic.planes[channel]
+@overflow(wrap)
+priv fn pro_channel_into(mut dst: [i16], origin: u64, p: VideoPlane, weights: [u8;64], depth: i64, part: ProSlice, channel: u64, data: [u8]) fails { Error } {
     let cols = 2u64>>p.sx
     let count = part.length*cols*2
     let blocks = [[0i64;64];32]
     let scan = if part.vertical == 1 { PRO_FRAME_SCAN } else { PRO_FIELD_SCAN }
-    let weights = if channel == 0 { pic.luma } else { pic.chroma }
     pro_values(data,count,scan,weights,part.scale,mut blocks)?
-    let bias = 1i64<<(pic.depth-1)
+    let bias = 1i64<<(depth-1)
     let low = 4i64
     let high = 2*bias-1-low
+    let col_shift = 32-depth
     for i in 0u64..count {
         // Luma blocks run across a macroblock. Chroma blocks run down each column, even in 4:4:4.
         let bx = if channel == 0 { i/4*2+i%2 } else { i/2 }
@@ -29,17 +29,22 @@ priv fn pro_channel(mut pic: ProPicture, part: ProSlice, channel: u64, data: [u8
         let top = part.top+by*8*part.vertical
         if left >= p.width || top >= p.height { continue }
         // Keep the three fractional coefficient bits through both passes of the IDCT.
-        for j in 0u64..8 { dct_line(mut blocks[i],j*8,1,11) }
-        for j in 0u64..8 { dct_line(mut blocks[i],j,8,32-pic.depth) }
+        idct8_shift(mut blocks[i],col_shift)
+        let max_x = std.num.min(8u64,p.width-left)
         for y in 0u64..8 {
             let row = top+y*part.vertical
             if row >= p.height { break }
-            let start = p.offset+row*p.stride+left
-            for x in 0u64..std.num.min(8u64,p.width-left) {
-                pic.pixels[start+x] = std.num.clamp(blocks[i][y*8+x]+bias,low,high).to_i16()
+            let start = p.offset+row*p.stride+left-origin
+            for x in 0u64..max_x {
+                dst[start+x] = std.num.clamp(blocks[i][y*8+x]+bias,low,high).to_i16()
             }
         }
     }
+}
+
+priv fn pro_channel(mut pic: ProPicture, part: ProSlice, channel: u64, data: [u8]) fails { Error } {
+    let weights = if channel == 0 { pic.luma } else { pic.chroma }
+    pro_channel_into(mut pic.pixels,0,pic.planes[channel],weights,pic.depth,part,channel,data)?
 }
 
 priv fn pro_alpha(mut pic: ProPicture, part: ProSlice, data: [u8]) fails { Error } {

@@ -11,7 +11,7 @@ priv struct Raster {
     depth: u64
 }
 
-priv fn raster(t: Track) -> Raster fails { Error } {
+priv fn raster(t: Track, deferred: bool) -> Raster fails { Error } {
     let kind: RasterKind = match t.codec {
         "dib " => .Dib
         "bgr " => .Bgr
@@ -31,7 +31,7 @@ priv fn raster(t: Track) -> Raster fails { Error } {
         .Yuyv | .Uyvy => { if w%2 != 0 { fail .Unsupported } }
         _ => { if (w|h)%2 != 0 { fail .Unsupported } }
     }
-    Raster { kind, w, h, depth: t.depth, colors: ColorOutput { container: t.signal } }
+    Raster { kind, w, h, depth: t.depth, colors: ColorOutput { container: t.signal, deferred } }
 }
 
 priv fn raster_frame(mut r: Raster, data: [u8]) -> Frame fails { Error } {

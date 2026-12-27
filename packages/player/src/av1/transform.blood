@@ -39,7 +39,156 @@ priv fn a1_join(mut v: [i64], start: u64, group: u64, bound: i64) {
     }
 }
 
+@inline
+@overflow(wrap)
+priv fn a1_dct4(mut v: [i64], bound: i64) {
+    let x0 = v[0]
+    let x1 = v[1]
+    let x2 = v[2]
+    let x3 = v[3]
+    let t0 = (2896*(x0+x2)+2048)>>12
+    let t1 = (2896*(x0-x2)+2048)>>12
+    let t2 = (1567*x1-3784*x3+2048)>>12
+    let t3 = (3784*x1+1567*x3+2048)>>12
+    v[0] = std.num.clamp(t0+t3,-bound,bound-1)
+    v[3] = std.num.clamp(t0-t3,-bound,bound-1)
+    v[1] = std.num.clamp(t1+t2,-bound,bound-1)
+    v[2] = std.num.clamp(t1-t2,-bound,bound-1)
+}
+
+@inline
+@overflow(wrap)
+priv fn a1_dct8(mut v: [i64], bound: i64) {
+    let x0 = v[0]
+    let x2 = v[2]
+    let x4 = v[4]
+    let x6 = v[6]
+    let e0 = (2896*(x0+x4)+2048)>>12
+    let e1 = (2896*(x0-x4)+2048)>>12
+    let e2 = (1567*x2-3784*x6+2048)>>12
+    let e3 = (3784*x2+1567*x6+2048)>>12
+    let a0 = std.num.clamp(e0+e3,-bound,bound-1)
+    let a3 = std.num.clamp(e0-e3,-bound,bound-1)
+    let a1 = std.num.clamp(e1+e2,-bound,bound-1)
+    let a2 = std.num.clamp(e1-e2,-bound,bound-1)
+    let x1 = v[1]
+    let x3 = v[3]
+    let x5 = v[5]
+    let x7 = v[7]
+    let b4 = (799*x1-4017*x7+2048)>>12
+    let b7 = (4017*x1+799*x7+2048)>>12
+    let b5 = (3406*x5-2276*x3+2048)>>12
+    let b6 = (2276*x5+3406*x3+2048)>>12
+    let c4 = std.num.clamp(b4+b5,-bound,bound-1)
+    let c5 = std.num.clamp(b4-b5,-bound,bound-1)
+    let c7 = std.num.clamp(b7+b6,-bound,bound-1)
+    let c6 = std.num.clamp(b7-b6,-bound,bound-1)
+    let d6 = (2896*(c6+c5)+2048)>>12
+    let d5 = (2896*(c6-c5)+2048)>>12
+    v[0] = std.num.clamp(a0+c7,-bound,bound-1)
+    v[7] = std.num.clamp(a0-c7,-bound,bound-1)
+    v[1] = std.num.clamp(a1+d6,-bound,bound-1)
+    v[6] = std.num.clamp(a1-d6,-bound,bound-1)
+    v[2] = std.num.clamp(a2+d5,-bound,bound-1)
+    v[5] = std.num.clamp(a2-d5,-bound,bound-1)
+    v[3] = std.num.clamp(a3+c4,-bound,bound-1)
+    v[4] = std.num.clamp(a3-c4,-bound,bound-1)
+}
+
+@inline
+@overflow(wrap)
+priv fn a1_dct16(mut v: [i64], bound: i64) {
+    let x0 = v[0]; let x2 = v[2]; let x4 = v[4]; let x6 = v[6]
+    let x8 = v[8]; let x10 = v[10]; let x12 = v[12]; let x14 = v[14]
+    let e0 = (2896*(x0+x8)+2048)>>12
+    let e1 = (2896*(x0-x8)+2048)>>12
+    let e2 = (1567*x4-3784*x12+2048)>>12
+    let e3 = (3784*x4+1567*x12+2048)>>12
+    let a0 = std.num.clamp(e0+e3,-bound,bound-1)
+    let a3 = std.num.clamp(e0-e3,-bound,bound-1)
+    let a1 = std.num.clamp(e1+e2,-bound,bound-1)
+    let a2 = std.num.clamp(e1-e2,-bound,bound-1)
+    let b4 = (799*x2-4017*x14+2048)>>12
+    let b7 = (4017*x2+799*x14+2048)>>12
+    let b5 = (3406*x10-2276*x6+2048)>>12
+    let b6 = (2276*x10+3406*x6+2048)>>12
+    let c4 = std.num.clamp(b4+b5,-bound,bound-1)
+    let c5 = std.num.clamp(b4-b5,-bound,bound-1)
+    let c7 = std.num.clamp(b7+b6,-bound,bound-1)
+    let c6 = std.num.clamp(b7-b6,-bound,bound-1)
+    let d6 = (2896*(c6+c5)+2048)>>12
+    let d5 = (2896*(c6-c5)+2048)>>12
+    let ev0 = std.num.clamp(a0+c7,-bound,bound-1)
+    let ev7 = std.num.clamp(a0-c7,-bound,bound-1)
+    let ev1 = std.num.clamp(a1+d6,-bound,bound-1)
+    let ev6 = std.num.clamp(a1-d6,-bound,bound-1)
+    let ev2 = std.num.clamp(a2+d5,-bound,bound-1)
+    let ev5 = std.num.clamp(a2-d5,-bound,bound-1)
+    let ev3 = std.num.clamp(a3+c4,-bound,bound-1)
+    let ev4 = std.num.clamp(a3-c4,-bound,bound-1)
+
+    let x1 = v[1]; let x3 = v[3]; let x5 = v[5]; let x7 = v[7]
+    let x9 = v[9]; let x11 = v[11]; let x13 = v[13]; let x15 = v[15]
+    let t8 = (401*x1-4076*x15+2048)>>12
+    let t15 = (4076*x1+401*x15+2048)>>12
+    let t9 = (3166*x9-2598*x7+2048)>>12
+    let t14 = (2598*x9+3166*x7+2048)>>12
+    let t10 = (1931*x5-3612*x11+2048)>>12
+    let t13 = (3612*x5+1931*x11+2048)>>12
+    let t11 = (3920*x13-1189*x3+2048)>>12
+    let t12 = (1189*x13+3920*x3+2048)>>12
+
+    let u8 = std.num.clamp(t8+t9,-bound,bound-1)
+    let u9 = std.num.clamp(t8-t9,-bound,bound-1)
+    let u11 = std.num.clamp(t11+t10,-bound,bound-1)
+    let u10 = std.num.clamp(t11-t10,-bound,bound-1)
+    let u12 = std.num.clamp(t12+t13,-bound,bound-1)
+    let u13 = std.num.clamp(t12-t13,-bound,bound-1)
+    let u15 = std.num.clamp(t15+t14,-bound,bound-1)
+    let u14 = std.num.clamp(t15-t14,-bound,bound-1)
+
+    let r14 = (3784*u14+1567*u9+2048)>>12
+    let r9 = (1567*u14-3784*u9+2048)>>12
+    let r13 = (1567*u13-3784*u10+2048)>>12
+    let r10 = (-3784*u13-1567*u10+2048)>>12
+
+    let w8 = std.num.clamp(u8+u11,-bound,bound-1)
+    let w11 = std.num.clamp(u8-u11,-bound,bound-1)
+    let w9 = std.num.clamp(r9+r10,-bound,bound-1)
+    let w10 = std.num.clamp(r9-r10,-bound,bound-1)
+    let w15 = std.num.clamp(u15+u12,-bound,bound-1)
+    let w12 = std.num.clamp(u15-u12,-bound,bound-1)
+    let w14 = std.num.clamp(r14+r13,-bound,bound-1)
+    let w13 = std.num.clamp(r14-r13,-bound,bound-1)
+
+    let o13 = (2896*(w13+w10)+2048)>>12
+    let o10 = (2896*(w13-w10)+2048)>>12
+    let o12 = (2896*(w12+w11)+2048)>>12
+    let o11 = (2896*(w12-w11)+2048)>>12
+
+    v[0] = std.num.clamp(ev0+w15,-bound,bound-1)
+    v[15] = std.num.clamp(ev0-w15,-bound,bound-1)
+    v[1] = std.num.clamp(ev1+w14,-bound,bound-1)
+    v[14] = std.num.clamp(ev1-w14,-bound,bound-1)
+    v[2] = std.num.clamp(ev2+o13,-bound,bound-1)
+    v[13] = std.num.clamp(ev2-o13,-bound,bound-1)
+    v[3] = std.num.clamp(ev3+o12,-bound,bound-1)
+    v[12] = std.num.clamp(ev3-o12,-bound,bound-1)
+    v[4] = std.num.clamp(ev4+o11,-bound,bound-1)
+    v[11] = std.num.clamp(ev4-o11,-bound,bound-1)
+    v[5] = std.num.clamp(ev5+o10,-bound,bound-1)
+    v[10] = std.num.clamp(ev5-o10,-bound,bound-1)
+    v[6] = std.num.clamp(ev6+w9,-bound,bound-1)
+    v[9] = std.num.clamp(ev6-w9,-bound,bound-1)
+    v[7] = std.num.clamp(ev7+w8,-bound,bound-1)
+    v[8] = std.num.clamp(ev7-w8,-bound,bound-1)
+}
+
+@overflow(wrap)
 priv fn a1_dct(mut v: [i64], n: u64, bound: i64) {
+    if n == 4 { a1_dct4(mut v,bound); return }
+    if n == 8 { a1_dct8(mut v,bound); return }
+    if n == 16 { a1_dct16(mut v,bound); return }
     for i in 0u64..n {
         let k = (2*REVERSE_5[i&31]+(i>>5))*n/64
         if k > i { let tmp = v[k]; v[k] = v[i]; v[i] = tmp }
@@ -81,6 +230,7 @@ priv fn a1_dct(mut v: [i64], n: u64, bound: i64) {
     }
 }
 
+@overflow(wrap)
 priv fn a1_adst(mut v: [i64], n: u64, bound: i64) {
     if n == 4 {
         let a = 1321*v[0]+3803*v[2]+2482*v[3]
@@ -138,13 +288,14 @@ priv fn a1_inverse(mut v: [i64], n: u64, family: u64, bound: i64) {
     }
 }
 
-priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, x: u64, y: u64, tx: u64, kind: u64,
+@overflow(wrap)
+priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, origin: u64, x: u64, y: u64, tx: u64, kind: u64,
     mut buf: [i64], eob: u64, lossless: bool, depth: i64, pending: bool) {
     let w = A1_TW[tx]
     let h = A1_TH[tx]
     let cw = std.num.min(info.stride-x,w)
     let ch = std.num.min(info.rows-y,h)
-    let at = info.offset+y*info.stride+x
+    let at = info.offset+y*info.stride+x-origin
     let width = std.num.min(32u64,w)
     let row_bound = 1i64<<(depth+7)
     let col_bound = 1i64<<std.num.max(15i64,depth+5)
@@ -168,6 +319,8 @@ priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, x: u64, y: u64, tx: u64
     // A 64-wide transform stores 32 coefficients per row. Expand it backwards in the tile buffer.
     let j = std.num.min(32u64,h)
     for k in j*w..h*w { buf[k] = 0 }
+    let max_row = 0u64
+    let any_row = false
     while j > 0 {
         j -= 1
         let off = j*w
@@ -179,21 +332,44 @@ priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, x: u64, y: u64, tx: u64
         }
         for i in width..w { buf[off+i] = 0 }
         if !nz { continue }
+        if !any_row { max_row = j; any_row = true }
         if lossless { inverse_walsh4(mut buf[off..off+w],2) }
         else { a1_inverse(mut buf[off..off+w],w,hor,row_bound) }
         for i in 0u64..w {
             buf[off+i] = std.num.clamp(a1_round(buf[off+i],shift),-col_bound,col_bound-1)
         }
     }
+    if !any_row { return }
+    if !lossless && max_row == 0 && ver == 0 {
+        for i in 0u64..cw {
+            let src = if hor == 2 { w-1-i } else { i }
+            let v0 = buf[src]
+            if v0 == 0 { continue }
+            let dc = a1_round(a1_round(v0*2896,12),4)
+            if dc == 0 { continue }
+            for r in 0u64..ch {
+                let k = at+r*info.stride+i
+                out[k] = if pending { std.num.clamp(dc,-max,max).to_i16() } else { std.num.clamp(out[k].to_i64()+dc,0,max).to_i16() }
+            }
+        }
+        return
+    }
     let col = [0i64;64]
     for i in 0u64..cw {
         let src = if hor == 2 { w-1-i } else { i }
-        for j in 0u64..h { col[j] = buf[j*w+src] }
+        let col_nz = false
+        for r in 0u64..max_row+1 {
+            let v = buf[r*w+src]
+            col[r] = v
+            if v != 0 { col_nz = true }
+        }
+        if !col_nz { continue }
+        for r in max_row+1..h { col[r] = 0 }
         if lossless { inverse_walsh4(mut col,0) }
         else { a1_inverse(mut col,h,ver,col_bound) }
-        for j in 0u64..ch {
-            let k = at+j*info.stride+i
-            let v = if ver == 2 { col[h-1-j] } else { col[j] }
+        for r in 0u64..ch {
+            let k = at+r*info.stride+i
+            let v = if ver == 2 { col[h-1-r] } else { col[r] }
             let delta = if lossless { v } else { a1_round(v,4) }
             out[k] = if pending { std.num.clamp(delta,-max,max).to_i16() } else { std.num.clamp(out[k].to_i64()+delta,0,max).to_i16() }
         }

@@ -95,6 +95,7 @@ priv struct HPool {
     yuv: Vec<Vec<i16>> = []
     cells: Vec<HCell> = []
     blocks: Vec<HCtb> = []
+    vectors: Vec<[HVector;2]> = []
     tiles: Vec<HFrame> = []
     wpp: Vec<HFrame> = []
 }

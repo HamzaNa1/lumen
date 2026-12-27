@@ -98,7 +98,220 @@ priv fn m4_residual(mut b: Bits, l: M4Layer, mut dst: [u8], mut edges: [M4Edge],
     }
 }
 
-priv fn m4_picture(mut d: Mpeg4, packet: [u8]) -> M4Picture fails { Error } {
+@derive(Copy)
+priv struct M4Job {
+    intra: bool = false
+    skipped: bool = false
+    kind: u8 = 0
+    cbp: u8 = 0
+    mv0: [Motion;4] = [Motion {};4]
+    mv1: [Motion;4] = [Motion {};4]
+    blk_start: u32 = 0
+}
+
+@overflow(wrap)
+priv fn m4_pack_block(values: [i64;64]) -> ([i16;64],bool) {
+    let out = [0i16;64]
+    out[0] = values[0].to_i16()
+    let has_ac = false
+    for i in 1u64..64 {
+        let v = values[i]
+        if v != 0 { has_ac = true; out[i] = v.to_i16() }
+    }
+    (out,has_ac)
+}
+
+@overflow(wrap)
+priv fn m4_apply_block(mut dst: [u8], base: u64, stride: u64, blk: [i16;64], has_ac: bool, intra: bool) {
+    if !has_ac {
+        let dc = (blk[0].to_i64()+4)>>3
+        if intra {
+            let c = clip8(dc)
+            for j in 0u64..8 {
+                let row = base+j*stride
+                for i in 0u64..8 { dst[row+i] = c }
+            }
+        } else if dc != 0 {
+            for j in 0u64..8 {
+                let row = base+j*stride
+                for i in 0u64..8 { dst[row+i] = clip8(dst[row+i].to_i64()+dc) }
+            }
+        }
+        return
+    }
+    let values = [0i64;64]
+    for i in 0u64..64 { values[i] = blk[i].to_i64() }
+    idct8(mut values)
+    if intra {
+        for j in 0u64..8 {
+            let row = base+j*stride
+            let r = 8*j
+            for i in 0u64..8 { dst[row+i] = clip8(values[r+i]) }
+        }
+    } else {
+        for j in 0u64..8 {
+            let row = base+j*stride
+            let r = 8*j
+            for i in 0u64..8 { dst[row+i] = clip8(dst[row+i].to_i64()+values[r+i]) }
+        }
+    }
+}
+
+priv fn m4_collect_residual(mut b: Bits, l: M4Layer, mut edges: [M4Edge], mb: u64, cbp: u64,
+    q: i64, intra: bool, separate: bool, predict: bool, packet_start: u64,
+    mut blocks: Vec<[i16;64]>, mut ac_flags: Vec<u8>) fails { Error } {
+    for block in 0u64..6 {
+        let coded = cbp&(32u64>>block) != 0
+        if !intra && !coded { continue }
+        let values = [0i64;64]
+        if intra && l.format == .Mpeg4 {
+            let (at,step) = m4_edge_pos(l,mb,block)
+            for neighbor in [at-1,at-step,at-1-step] {
+                if edges[neighbor].packet_start != packet_start { edges[neighbor] = M4Edge {} }
+            }
+            m4_intra_block(mut b,mut values,l,q,separate,coded,predict,block<4,mut edges,at,step)?
+            edges[at].packet_start = packet_start
+        } else { m4_unpredicted_block(mut b,mut values,l,q,intra,coded)? }
+        let (packed,has_ac) = m4_pack_block(values)
+        blocks.push(packed)
+        ac_flags.push(if has_ac { 1u8 } else { 0u8 })
+    }
+}
+
+priv fn m4_parse_b_job(mut b: Bits, d: Mpeg4, mut h: M4Header, mb: u64, mut last: [Motion]) -> M4Job fails { Error } {
+    if d.latest.skipped[mb] {
+        return M4Job { skipped: true, kind: 1 }
+    }
+    let implicit = flag(mut b)?
+    let cbp = 0u64
+    let mode = 0i64
+    if !implicit {
+        let coded = !flag(mut b)?
+        while !flag(mut b)? { mode += 1; if mode > 3 { fail .Malformed } }
+        if coded { cbp = bits(mut b,6)?.to_u64() }
+        if mode != 0 && cbp != 0 && flag(mut b)? {
+            h.quant = std.num.clamp(h.quant+if flag(mut b)? { 2i64 } else { -2i64 },1,31)
+        }
+    }
+    let delta = if mode == 0 && !implicit { m4_vector(mut b,Motion {},1)? } else { Motion {} }
+    let job = M4Job { cbp: cbp.to_u8() }
+    if mode == 3 {
+        last[0] = m4_vector(mut b,last[0],h.forward)?
+        job.kind = 1
+        job.mv0 = [last[0];4]
+    } else if mode == 2 {
+        last[1] = m4_vector(mut b,last[1],h.backward)?
+        job.kind = 2
+        job.mv1 = [last[1];4]
+    } else if mode == 0 {
+        job.kind = 3
+        job.mv0 = m4_direct(d,h,mb,delta,false)?
+        job.mv1 = m4_direct(d,h,mb,delta,true)?
+    } else {
+        last[0] = m4_vector(mut b,last[0],h.forward)?
+        last[1] = m4_vector(mut b,last[1],h.backward)?
+        job.kind = 3
+        job.mv0 = [last[0];4]
+        job.mv1 = [last[1];4]
+    }
+    job
+}
+
+priv fn m4_reconstruct_parallel(mut pic: M4Picture, d: Mpeg4, l: M4Layer, h: M4Header,
+    jobs: [M4Job], blocks: [[i16;64]], ac_flags: [u8]) needs { std.tasks.Tasks } {
+    let prior = d.prior.yuv.view_of()
+    let latest = d.latest.yuv.view_of()
+    let w = l.mbw*16
+    let rows_y = l.mbh*16
+    let y_size = w*rows_y
+    let uv_w = w/2
+    let uv_h = rows_y/2
+    let uv_size = uv_w*uv_h
+    let down = if h.kind == 2 { 0i64 } else { h.round_down }
+    // Plane 0 (luma)
+    std.tasks.par_for_chunks_mut<u8>(mut pic.yuv[0..y_size],16*w,|my, mut strip| {
+        for mx in 0u64..l.mbw {
+            let job = jobs[my*l.mbw+mx]
+            let x0 = mx*16
+            let y0 = my*16
+            if !job.intra {
+                if job.kind == 0 {
+                    for bk in 0u64..4 {
+                        let bx = x0+8*(bk&1)
+                        let by = y0+8*(bk>>1)
+                        m4_mc_block(mut strip,8*(bk>>1)*w+bx,latest,0,w,rows_y,bx,by,job.mv0[bk],down,false)
+                    }
+                } else if job.kind == 1 {
+                    for bk in 0u64..4 {
+                        let bx = x0+8*(bk&1)
+                        let by = y0+8*(bk>>1)
+                        m4_mc_block(mut strip,8*(bk>>1)*w+bx,prior,0,w,rows_y,bx,by,job.mv0[bk],0,false)
+                    }
+                } else if job.kind == 2 {
+                    for bk in 0u64..4 {
+                        let bx = x0+8*(bk&1)
+                        let by = y0+8*(bk>>1)
+                        m4_mc_block(mut strip,8*(bk>>1)*w+bx,latest,0,w,rows_y,bx,by,job.mv1[bk],0,false)
+                    }
+                } else {
+                    for bk in 0u64..4 {
+                        let bx = x0+8*(bk&1)
+                        let by = y0+8*(bk>>1)
+                        m4_mc_block(mut strip,8*(bk>>1)*w+bx,prior,0,w,rows_y,bx,by,job.mv0[bk],0,false)
+                        m4_mc_block(mut strip,8*(bk>>1)*w+bx,latest,0,w,rows_y,bx,by,job.mv1[bk],0,true)
+                    }
+                }
+            }
+            if !job.skipped {
+                let bi = job.blk_start.to_u64()
+                for bk in 0u64..4 {
+                    let coded = job.cbp&(32u8>>bk.to_u8()) != 0
+                    if !job.intra && !coded { continue }
+                    let bx = x0+8*(bk&1)
+                    let base = 8*(bk>>1)*w+bx
+                    m4_apply_block(mut strip,base,w,blocks[bi],ac_flags[bi]!=0,job.intra)
+                    bi += 1
+                }
+            }
+        }
+    })
+    // Planes 1 and 2 (chroma)
+    for plane in 0u64..2 {
+        let poff = y_size+plane*uv_size
+        let blk_id = 4+plane
+        std.tasks.par_for_chunks_mut<u8>(mut pic.yuv[poff..poff+uv_size],8*uv_w,|my, mut strip| {
+            for mx in 0u64..l.mbw {
+                let job = jobs[my*l.mbw+mx]
+                let x0 = mx*8
+                let y0 = my*8
+                if !job.intra {
+                    if job.kind == 0 {
+                        m4_mc_block(mut strip,x0,latest,poff,uv_w,uv_h,x0,y0,m4_chroma(job.mv0),down,false)
+                    } else if job.kind == 1 {
+                        m4_mc_block(mut strip,x0,prior,poff,uv_w,uv_h,x0,y0,m4_chroma(job.mv0),0,false)
+                    } else if job.kind == 2 {
+                        m4_mc_block(mut strip,x0,latest,poff,uv_w,uv_h,x0,y0,m4_chroma(job.mv1),0,false)
+                    } else {
+                        m4_mc_block(mut strip,x0,prior,poff,uv_w,uv_h,x0,y0,m4_chroma(job.mv0),0,false)
+                        m4_mc_block(mut strip,x0,latest,poff,uv_w,uv_h,x0,y0,m4_chroma(job.mv1),0,true)
+                    }
+                }
+                if !job.skipped && (job.intra || (job.cbp&(32u8>>blk_id.to_u8())) != 0) {
+                    let bi = job.blk_start.to_u64()
+                    if job.intra { bi += blk_id }
+                    else {
+                        let c = job.cbp
+                        bi += ((c>>5)&1).to_u64()+((c>>4)&1).to_u64()+((c>>3)&1).to_u64()+((c>>2)&1).to_u64()
+                        if plane == 1 { bi += ((c>>1)&1).to_u64() }
+                    }
+                    m4_apply_block(mut strip,x0,uv_w,blocks[bi],ac_flags[bi]!=0,job.intra)
+                }
+            }
+        })
+    }
+}
+
+priv fn m4_picture(mut d: Mpeg4, packet: [u8]) -> M4Picture needs { std.tasks.Tasks } fails { Error } {
     let b = Bits { data: packet }
     let h = if d.layer.format == .Mpeg4 {
         if d.layer.width == 0 { d.layer = m4_layer(packet)? }
@@ -118,6 +331,52 @@ priv fn m4_picture(mut d: Mpeg4, packet: [u8]) -> M4Picture fails { Error } {
     if !h.coded {
         if d.latest.yuv.is_empty() { fail .Video }
         pic.yuv = d.latest.yuv.clone()
+    } else if count >= 1024 && std.tasks.Tasks.width() > 1 {
+        let jobs = Vec.with_capacity<M4Job>(count)
+        let blocks: Vec<[i16;64]> = []
+        let ac_flags: Vec<u8> = []
+        for mb in 0u64..count {
+            let restart = if l.format == .H263 { short_restart(mut b,l,mut h,mb)? } else { m4_restart(mut b,l,mut h,mb)? }
+            if restart { packet_start = mb }
+            if h.kind == 2 {
+                if mb%l.mbw == 0 || mb == packet_start { last = [Motion {};2] }
+                let job = m4_parse_b_job(mut b,d,mut h,mb,mut last)?
+                job.blk_start = blocks.len().to_u32()
+                if !job.skipped {
+                    m4_collect_residual(mut b,l,mut edges,mb,job.cbp.to_u64(),h.quant,false,false,false,packet_start,mut blocks,mut ac_flags)?
+                }
+                jobs.push(job)
+                continue
+            }
+            let mcbpc = 31u64
+            while mcbpc == 31 {
+                if h.kind == 1 && flag(mut b)? {
+                    pic.skipped[mb] = true
+                    jobs.push(M4Job { skipped: true, kind: 0 })
+                    break
+                }
+                mcbpc = visual_mode(mut b,h.kind == 0,l.plus && h.filter)?
+            }
+            if pic.skipped[mb] { continue }
+            let mode = mcbpc>>2
+            let intra = mode == 3 || mode == 4
+            let predict = l.format == .Mpeg4 && intra && flag(mut b)?
+            let cbpy = prefix_code(mut b,M4_VLC,M4_CBPY)?.to_u64()
+            let cbp = ((if intra { cbpy } else { cbpy^15 })<<2)|(mcbpc&3)
+            let separate = h.quant < h.threshold
+            if mode == 1 || mode == 4 || mode == 5 {
+                let delta: [i64;4] = [-1,-2,1,2]
+                h.quant = std.num.clamp(h.quant+delta[bits(mut b,2)?.to_u64()],1,31)
+            }
+            if h.filter { strength[mb] = h.quant.to_u8() }
+            let job = M4Job { intra, cbp: cbp.to_u8(), blk_start: blocks.len().to_u32() }
+            if !intra {
+                job.mv0 = m4_p_vectors(mut b,mut pic,l,h,mb,mode==2 || mode==5,mb-packet_start<l.mbw)?
+            }
+            m4_collect_residual(mut b,l,mut edges,mb,cbp,h.quant,intra,separate,predict,packet_start,mut blocks,mut ac_flags)?
+            jobs.push(job)
+        }
+        m4_reconstruct_parallel(mut pic,d,l,h,jobs,blocks,ac_flags)
     } else {
         for mb in 0u64..count {
             let restart = if l.format == .H263 { short_restart(mut b,l,mut h,mb)? } else { m4_restart(mut b,l,mut h,mb)? }
@@ -164,14 +423,18 @@ priv fn m4_picture(mut d: Mpeg4, packet: [u8]) -> M4Picture fails { Error } {
     pic
 }
 
-pub fn Mpeg4.decode(mut d: Mpeg4, packet: [u8], display: bool) -> Frame fails { Error } {
+pub fn Mpeg4.decode(mut d: Mpeg4, packet: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
     let current = m4_picture(mut d,packet)?
     if !display { return Frame {} }
-    let data = if current.yuv.is_empty() { d.latest.yuv.view_of() } else { current.yuv.view_of() }
     let l = d.layer
     let signal = video_signal(d.colors.container,2,2,6,false)
     if !(l.format is .Mpeg4) { chroma_site(mut signal,1) }
-    let img = output420(mut d.colors,signal,data,[],8,l.mbw*16,l.mbh*16,0,0,l.width,l.height)
+    if !current.yuv.is_empty() {
+        let img = output420_owned_bytes(mut d.colors,signal,move current.yuv,l.mbw*16,l.mbh*16,0,0,l.width,l.height)
+        img.pixel_aspect = l.aspect
+        return img
+    }
+    let img = output420(mut d.colors,signal,d.latest.yuv,[],8,l.mbw*16,l.mbh*16,0,0,l.width,l.height)
     img.pixel_aspect = l.aspect
     img
 }

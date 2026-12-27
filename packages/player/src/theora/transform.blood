@@ -1,52 +1,60 @@
 namespace player
 
-@inline
-priv fn th_wrap(x: i64) -> i64 { ((x+32768)&65535)-32768 }
+@inline(always)
+@overflow(wrap)
+priv fn th_wrap(x: i64) -> i64 { x.to_i16().to_i64() }
 
 // Theora 7.9.3 truncates to a signed word before the 45-degree rotations and between passes.
-@inline
-priv fn th_rotate(x: i64) -> i64 { (46341*th_wrap(x))>>16 }
+@inline(always)
+@overflow(wrap)
+priv fn th_rotate(x: i32) -> i32 { (46341i32*x.to_i16().to_i32())>>16 }
 
-@inline
-priv fn th_idct(x: [i64;8]) -> [i64;8] {
-    let a = th_rotate(x[0]+x[4])
-    let b = th_rotate(x[0]-x[4])
-    let c = ((25080*x[2])>>16)-((60547*x[6])>>16)
-    let e = ((60547*x[2])>>16)+((25080*x[6])>>16)
-    let p = ((12785*x[1])>>16)-((64277*x[7])>>16)
-    let q = ((54491*x[5])>>16)-((36410*x[3])>>16)
-    let r = ((36410*x[5])>>16)+((54491*x[3])>>16)
-    let s = ((64277*x[1])>>16)+((12785*x[7])>>16)
+@inline(always)
+@overflow(wrap)
+priv fn th_idct32(v0: i32, v1: i32, v2: i32, v3: i32, v4: i32, v5: i32, v6: i32, v7: i32) -> [i32;8] {
+    let a = th_rotate(v0+v4)
+    let b = th_rotate(v0-v4)
+    let c = ((25080*v2)>>16)-((60547*v6)>>16)
+    let e = ((60547*v2)>>16)+((25080*v6)>>16)
+    let p = ((12785*v1)>>16)-((64277*v7)>>16)
+    let q = ((54491*v5)>>16)-((36410*v3)>>16)
+    let r = ((36410*v5)>>16)+((54491*v3)>>16)
+    let s = ((64277*v1)>>16)+((12785*v7)>>16)
     let u = th_rotate(p-q)
     let v = th_rotate(s-r)
     [
-        th_wrap(a+e+s+r),th_wrap(b+c+v+u),th_wrap(b-c+v-u),th_wrap(a-e+p+q),
-        th_wrap(a-e-p-q),th_wrap(b-c-v+u),th_wrap(b+c-v-u),th_wrap(a+e-s-r)
+        (a+e+s+r).to_i16().to_i32(),(b+c+v+u).to_i16().to_i32(),
+        (b-c+v-u).to_i16().to_i32(),(a-e+p+q).to_i16().to_i32(),
+        (a-e-p-q).to_i16().to_i32(),(b-c-v+u).to_i16().to_i32(),
+        (b+c-v-u).to_i16().to_i32(),(a+e-s-r).to_i16().to_i32()
     ]
 }
 
-priv fn th_residual(d: Theora, f: ThFrame, plane: u64, index: u64) -> [i64;64] {
+@overflow(wrap)
+priv fn th_residual(d: Theora, f: ThFrame, plane: u64, index: u64) -> [i32;64] {
     let block = f.blocks[index]
     let base = (if block.mode == 1 { plane } else { plane+3 })*64
-    let dc = f.coeff[index][0].to_i64()*d.matrices[base+f.qi[0]][0].to_i64()
+    let dc = f.coeff[index][0].to_i32()*d.matrices[base+f.qi[0]][0].to_i32()
     if block.next < 2 { return [(dc+15)>>5;64] }
     let scale = d.matrices[base+f.qi[block.qii]]
-    let out = [0i64;64]
-    let temp = [[0i64;8];8]
+    let out = [0i32;64]
+    let temp = [[0i32;8];8]
     for y in 0u64..8 {
-        let v = [0i64;8]
-        for x in 0u64..8 {
-            let at = y*8+x
-            v[x] = th_wrap(f.coeff[index][at].to_i64()*scale[at].to_i64())
-        }
-        if y == 0 { v[0] = th_wrap(dc) }
-        temp[y] = th_idct(v)
+        let off = y*8
+        let c0 = if y == 0 { dc.to_i16().to_i32() } else { (f.coeff[index][off].to_i32()*scale[off].to_i32()).to_i16().to_i32() }
+        let c1 = (f.coeff[index][off+1].to_i32()*scale[off+1].to_i32()).to_i16().to_i32()
+        let c2 = (f.coeff[index][off+2].to_i32()*scale[off+2].to_i32()).to_i16().to_i32()
+        let c3 = (f.coeff[index][off+3].to_i32()*scale[off+3].to_i32()).to_i16().to_i32()
+        let c4 = (f.coeff[index][off+4].to_i32()*scale[off+4].to_i32()).to_i16().to_i32()
+        let c5 = (f.coeff[index][off+5].to_i32()*scale[off+5].to_i32()).to_i16().to_i32()
+        let c6 = (f.coeff[index][off+6].to_i32()*scale[off+6].to_i32()).to_i16().to_i32()
+        let c7 = (f.coeff[index][off+7].to_i32()*scale[off+7].to_i32()).to_i16().to_i32()
+        if (c0|c1|c2|c3|c4|c5|c6|c7) == 0 { continue }
+        temp[y] = th_idct32(c0,c1,c2,c3,c4,c5,c6,c7)
     }
     for x in 0u64..8 {
-        let v = [0i64;8]
-        for y in 0u64..8 { v[y] = temp[y][x] }
-        let column = th_idct(v)
-        for y in 0u64..8 { out[8*y+x] = (column[y]+8)>>4 }
+        let col = th_idct32(temp[0][x],temp[1][x],temp[2][x],temp[3][x],temp[4][x],temp[5][x],temp[6][x],temp[7][x])
+        for y in 0u64..8 { out[8*y+x] = (col[y]+8)>>4 }
     }
     out
 }

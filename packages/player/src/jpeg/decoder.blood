@@ -1,6 +1,6 @@
 namespace player
 
-priv fn jpeg_picture(data: [u8]) -> JpegImage fails { Error } {
+priv fn jpeg_picture(data: [u8]) -> JpegImage needs { std.tasks.Tasks } fails { Error } {
     if data.len() < 4 || data[0] != 255 || data[1] != 216 { fail .Video }
     let p = JpegImage {}
     jpeg_tables(mut p.codes,JPEG_DHT)?

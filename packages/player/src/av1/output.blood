@@ -16,6 +16,28 @@ priv fn a1_decode(mut decoder: Av1, data: [u8], display: bool) -> Frame needs { 
     let aspect = (h.render_w*h.height).to_f64()/(h.render_h*h.output_width).to_f64()
     let signal = video_signal(decoder.colors.container,h.s.primaries,h.s.transfer,h.s.matrix,h.s.full)
     if h.s.site == 2 { chroma_site(mut signal,2) }
+    if !pic.grain.apply && !h.s.mono && decoder.colors.deferred && signal.matrix != 0 &&
+        pic.planes[1].sx == 1 && pic.planes[1].sy == 1 && pic.planes[0].offset == 0 &&
+        pic.planes[1].offset == pic.planes[0].rows*pic.planes[0].stride && !pic.pixels.is_empty() {
+        let y = pic.planes[0]
+        let n = pic.pixels.len()
+        let src = pic.pixels.view_of()
+        let chunk = std.num.max(65536u64,(n+15)/16)
+        let source = if h.s.depth == 8 && n >= 524288 {
+            let buf = Vec.filled(n,0u8)
+            std.tasks.par_for_chunks_mut<u8>(mut buf,chunk,|ci, mut dst| {
+                pack_samples_u8(mut dst,src,ci*chunk)
+            })
+            PlanarSource { bytes: move buf, signal, stride: y.stride, rows: y.rows }
+        } else {
+            let buf = a1_take_yuv(mut decoder.pool_yuv,n)
+            std.tasks.par_for_chunks_mut<i16>(mut buf,chunk,|ci, mut dst| {
+                copy_samples(mut dst,0,src,ci*chunk,dst.len())
+            })
+            PlanarSource { samples: move buf, signal, stride: y.stride, rows: y.rows }
+        }
+        return Frame { width: y.width, height: y.height, depth: h.s.depth, pixel_aspect: aspect, chroma: 420, source: move source }
+    }
     let frame = if pic.grain.apply {
         let surface = a1_grain_image(pic)
         planar_frame(mut decoder.colors,signal,surface,pic.planes,h.s.depth,aspect)

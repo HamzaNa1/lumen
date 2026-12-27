@@ -135,15 +135,27 @@ priv fn h_reference_lists(mut b: Bits, s: HSequence, p: HParams, mut sh: HSlice)
 }
 
 // Entry-point lengths count escaped bytes. CABAC reads the unescaped payload.
+@overflow(wrap)
 priv fn h_entries(nal: [u8], start: u64, mut entries: Vec<u64>) fails { Error } {
     let pos = 2u64
     let size = 0u64
     let zeros = 0u64
+    let nlen = nal.len()
     entries[0] = start
     for i in 0u64..entries.len() {
         let stop = if i == 0 { 0u64 } else { pos+entries[i] }
+        if i > 0 && stop > nlen { fail .Truncated }
         while (i == 0 && size < start) || pos < stop {
-            if pos >= nal.len() { fail .Truncated }
+            if zeros == 0 && i > 0 && pos+8 <= stop {
+                let word = std.bytes.load_u64_le(nal,pos)
+                let has_zero = (word-0x0101010101010101u64) & ~word & 0x8080808080808080u64
+                if has_zero == 0 {
+                    pos += 8
+                    size += 8
+                    continue
+                }
+            }
+            if pos >= nlen { fail .Truncated }
             let byte = nal[pos]
             if zeros == 2 && byte == 3 { zeros = 0 }
             else {

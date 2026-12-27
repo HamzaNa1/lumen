@@ -12,39 +12,62 @@ priv fn a1_accumulate(mut lines: [i16], at: u64, v: simd<i16,8>) {
     std.simd.i16x8.store_slice(sum,mut lines,at)
 }
 
+priv const A1_DIR_DIAG: [i32;15] = [840,420,280,210,168,140,120,105,120,140,168,210,280,420,840]
+priv const A1_DIR_SHALLOW: [i32;11] = [420,210,140,105,105,105,105,105,140,210,420]
+
 @inline(always)
-priv fn a1_cost(lines: [i16], at: u64, weights: [i32]) -> i64 {
-    let a = fir_widen(std.simd.i16x8.load_slice(lines,at))
-    let b = fir_widen(std.simd.i16x8.load_slice(lines,at+8))
-    let left = a.lo*a.lo*std.simd.i32x4.load_slice(weights,0)+a.hi*a.hi*std.simd.i32x4.load_slice(weights,4)
-    let right = b.lo*b.lo*std.simd.i32x4.load_slice(weights,8)+b.hi*b.hi*std.simd.i32x4.load_slice(weights,12)
-    std.simd.i32x4.reduce_add(left+right).to_i64()
+@overflow(wrap)
+priv fn a1_cost_diag(lines: [i16], at: u64) -> i64 {
+    let sum = 0i32
+    for i in 0u64..15 {
+        let v = lines[at+i].to_i32()
+        sum += v*v*A1_DIR_DIAG[i]
+    }
+    sum.to_i64()
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn a1_cost_shallow(lines: [i16], at: u64) -> i64 {
+    let sum = 0i32
+    for i in 0u64..11 {
+        let v = lines[at+i].to_i32()
+        sum += v*v*A1_DIR_SHALLOW[i]
+    }
+    sum.to_i64()
+}
+
+@overflow(wrap)
 priv fn a1_direction(src: [i16], at: u64, stride: u64, shift: i64) -> A1Direction {
     let lines = [0i16;128]
     let columns = std.simd.i16x8.splat(0)
+    let sh = std.simd.i16x8.splat(shift.to_i16())
+    let bias = std.simd.i16x8.splat(128)
     for i in 0u64..8 {
-        let v = (std.simd.i16x8.load_slice(src,at+stride*i)>>std.simd.i16x8.splat(shift.to_i16()))-std.simd.i16x8.splat(128)
+        let v = (std.simd.i16x8.load_slice(src,at+stride*i)>>sh)-bias
         let a = std.simd.i16x8.to_array(v)
-        let pairs = [a[0]+a[1],a[2]+a[3],a[4]+a[5],a[6]+a[7]]
+        let p0 = a[0]+a[1]; let p1 = a[2]+a[3]; let p2 = a[4]+a[5]; let p3 = a[6]+a[7]
         a1_accumulate(mut lines,i,v)
-        a1_accumulate(mut lines,16+i,std.simd.i16x8.from_array([pairs[0],pairs[1],pairs[2],pairs[3],0,0,0,0]))
-        lines[32+i] = pairs[0]+pairs[1]+pairs[2]+pairs[3]
-        a1_accumulate(mut lines,48+i,std.simd.i16x8.from_array([pairs[3],pairs[2],pairs[1],pairs[0],0,0,0,0]))
-        a1_accumulate(mut lines,64+i,std.simd.i16x8.from_array([a[7],a[6],a[5],a[4],a[3],a[2],a[1],a[0]]))
-        a1_accumulate(mut lines,83-i/2,v)
+        lines[16+i] += p0; lines[17+i] += p1; lines[18+i] += p2; lines[19+i] += p3
+        lines[32+i] = p0+p1+p2+p3
+        lines[48+i] += p3; lines[49+i] += p2; lines[50+i] += p1; lines[51+i] += p0
+        let k64 = 64+i
+        lines[k64] += a[7]; lines[k64+1] += a[6]; lines[k64+2] += a[5]; lines[k64+3] += a[4]
+        lines[k64+4] += a[3]; lines[k64+5] += a[2]; lines[k64+6] += a[1]; lines[k64+7] += a[0]
+        a1_accumulate(mut lines,83-(i>>1),v)
         columns += v
-        a1_accumulate(mut lines,112+i/2,v)
+        a1_accumulate(mut lines,112+(i>>1),v)
     }
     let costs = [0i64;8]
-    let diagonal = [840i32,420,280,210,168,140,120,105,120,140,168,210,280,420,840,0]
-    let shallow = [420i32,210,140,105,105,105,105,105,140,210,420,0,0,0,0,0]
     let rows = std.simd.i16x8.load_slice(lines,32)
     costs[2] = 105*std.simd.i32x4.reduce_add(std.simd.i16x8.madd(rows,rows)).to_i64()
     costs[6] = 105*std.simd.i32x4.reduce_add(std.simd.i16x8.madd(columns,columns)).to_i64()
-    for k in [0u64,4] { costs[k] = a1_cost(lines,k*16,diagonal) }
-    for k in [1u64,3,5,7] { costs[k] = a1_cost(lines,k*16,shallow) }
+    costs[0] = a1_cost_diag(lines,0)
+    costs[4] = a1_cost_diag(lines,64)
+    costs[1] = a1_cost_shallow(lines,16)
+    costs[3] = a1_cost_shallow(lines,48)
+    costs[5] = a1_cost_shallow(lines,80)
+    costs[7] = a1_cost_shallow(lines,112)
     let best = 0u64
     for i in 1u64..8 { if costs[i] > costs[best] { best = i } }
     A1Direction { index: best, variance: (costs[best]-costs[(best+4)&7])>>10 }
@@ -75,8 +98,53 @@ priv fn a1_cdef_input(src: [i16], at: u64, step: u64) -> simd<i16,8> {
     std.simd.i16x8.from_array([src[at],src[at+1],src[at+2],src[at+3],src[row],src[row+1],src[row+2],src[row+3]])
 }
 
+@overflow(wrap)
+priv fn a1_cdef_row8_pri(src: [i16], at: u64, delta: [i64;6], pri: i64, dp: i64, odd: bool) -> simd<i16,8> {
+    let v = std.simd.i16x8.load_slice(src,at)
+    let lo = v
+    let hi = v
+    let a0 = std.simd.i16x8.load_slice(src,(at.to_i64()-delta[0]).to_u64())
+    let b0 = std.simd.i16x8.load_slice(src,(at.to_i64()+delta[0]).to_u64())
+    lo = std.simd.i16x8.min(lo,std.simd.i16x8.min(a0,b0))
+    hi = std.simd.i16x8.max(hi,std.simd.i16x8.max(a0,b0))
+    let a1 = std.simd.i16x8.load_slice(src,(at.to_i64()-delta[1]).to_u64())
+    let b1 = std.simd.i16x8.load_slice(src,(at.to_i64()+delta[1]).to_u64())
+    lo = std.simd.i16x8.min(lo,std.simd.i16x8.min(a1,b1))
+    hi = std.simd.i16x8.max(hi,std.simd.i16x8.max(a1,b1))
+    let t = std.simd.i16x8.splat(pri.to_i16())
+    let shift = std.simd.i16x8.splat(dp.to_i16())
+    let a2 = std.simd.i16x8.load_slice(src,(at.to_i64()-delta[2]).to_u64())
+    let b2 = std.simd.i16x8.load_slice(src,(at.to_i64()+delta[2]).to_u64())
+    lo = std.simd.i16x8.min(lo,std.simd.i16x8.min(a2,b2))
+    hi = std.simd.i16x8.max(hi,std.simd.i16x8.max(a2,b2))
+    let d2 = a1_limit_delta(a2-v,t,shift)+a1_limit_delta(b2-v,t,shift)
+    let a3 = std.simd.i16x8.load_slice(src,(at.to_i64()-delta[3]).to_u64())
+    let b3 = std.simd.i16x8.load_slice(src,(at.to_i64()+delta[3]).to_u64())
+    lo = std.simd.i16x8.min(lo,std.simd.i16x8.min(a3,b3))
+    hi = std.simd.i16x8.max(hi,std.simd.i16x8.max(a3,b3))
+    let d3 = a1_limit_delta(a3-v,t,shift)+a1_limit_delta(b3-v,t,shift)
+    let a4 = std.simd.i16x8.load_slice(src,(at.to_i64()-delta[4]).to_u64())
+    let b4 = std.simd.i16x8.load_slice(src,(at.to_i64()+delta[4]).to_u64())
+    lo = std.simd.i16x8.min(lo,std.simd.i16x8.min(a4,b4))
+    hi = std.simd.i16x8.max(hi,std.simd.i16x8.max(a4,b4))
+    let a5 = std.simd.i16x8.load_slice(src,(at.to_i64()-delta[5]).to_u64())
+    let b5 = std.simd.i16x8.load_slice(src,(at.to_i64()+delta[5]).to_u64())
+    lo = std.simd.i16x8.min(lo,std.simd.i16x8.min(a5,b5))
+    hi = std.simd.i16x8.max(hi,std.simd.i16x8.max(a5,b5))
+    let sum = if odd {
+        (d2+d3)*std.simd.i16x8.splat(3)
+    } else {
+        (d2<<std.simd.i16x8.splat(2))+(d3<<std.simd.i16x8.splat(1))
+    }
+    let signed = sum+(sum>>std.simd.i16x8.splat(15))
+    let out = v+((signed+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4))
+    std.simd.i16x8.min(hi,std.simd.i16x8.max(out,lo))
+}
+
+@overflow(wrap)
 priv fn a1_cdef_row(src: [i16], at: u64, step: u64, delta: [i64;6], pri: i64, sec: i64, dp: i64, ds: i64,
     odd: bool) -> simd<i16,8> {
+    if step == 0 && sec == 0 && pri != 0 { return a1_cdef_row8_pri(src,at,delta,pri,dp,odd) }
     let v = a1_cdef_input(src,at,step)
     let lo = v
     let hi = v
@@ -101,6 +169,7 @@ priv fn a1_cdef_row(src: [i16], at: u64, step: u64, delta: [i64;6], pri: i64, se
     std.simd.i16x8.min(hi,std.simd.i16x8.max(out,lo))
 }
 
+@overflow(wrap)
 priv fn a1_cdef_block(mut dst: [i16], origin: u64, src: [i16], plane: VideoPlane, x: u64, y: u64, dir: u64,
     pri: i64, sec: i64, damping: i64, shift: i64) {
     let dp = std.num.max(0i64,damping+1-ilog(pri.to_u64()).to_i64())
@@ -198,31 +267,68 @@ priv fn a1_filter_rows(mut dst: [i16], origin: u64, src: [i16], h: A1Header, pla
     for p in 0u64..3 {
         if p > 0 && h.s.mono { break }
         let plane = planes[p]
+        let p_end = plane.offset+plane.stride*plane.rows
+        if origin >= p_end || origin+dst.len() <= plane.offset { continue }
         let index = 2*a1_num(p != 0)
-        let pitch = plane.stride*(8>>plane.sy)
-        let end = plane.offset+pitch*(h.rows/2)
-        if origin >= end || origin+dst.len() <= plane.offset { continue }
-        let start = (std.num.max(origin,plane.offset)-plane.offset)/pitch
-        let limit = (std.num.min(end,origin+dst.len())-plane.offset)/pitch
-        let damping = h.damping+shift-a1_num(p != 0).to_i64()
-        for row in start..limit {
-            for col in 0u64..h.cols/2 {
-                let b = map[row*(h.cols/2)+col]
-                if b.idx == 255 { continue }
-                let values = h.cdef[b.idx.to_u64()]
-                let pri = values[index]<<shift
-                let sec = values[index+1]<<shift
-                let dir = if pri == 0 { 0u64 } else { b.dir.to_u64() }
-                if p == 0 { pri = (pri*b.luma.to_i64()+8)>>4 }
-                else if pri != 0 && plane.sx != plane.sy { dir = [7u64,0,2,4,5,6,6,6][dir] }
-                if pri == 0 && sec == 0 { continue }
-                a1_cdef_block(mut dst,origin,src,plane,(8*col)>>plane.sx,(8*row)>>plane.sy,dir,pri,sec,damping,shift)
+        let nw = 8u64>>plane.sx
+        let nh = 8u64>>plane.sy
+        let pitch = plane.stride*nh
+        let blk_end = plane.offset+pitch*(h.rows/2)
+        let row_first = (std.num.max(origin,plane.offset)-plane.offset)/plane.stride
+        let row_last = (std.num.min(p_end,origin+dst.len())-plane.offset)/plane.stride
+        let covered_w = (h.cols/2)*nw
+        let covered_h = (h.rows/2)*nh
+        if origin < blk_end {
+            let start = (std.num.max(origin,plane.offset)-plane.offset)/pitch
+            let limit = (std.num.min(blk_end,origin+dst.len())-plane.offset)/pitch
+            let damping = h.damping+shift-a1_num(p != 0).to_i64()
+            for row in start..limit {
+                for col in 0u64..h.cols/2 {
+                    let b = map[row*(h.cols/2)+col]
+                    let x = col*nw
+                    let y = row*nh
+                    if b.idx == 255 {
+                        for r in 0u64..nh {
+                            let at = plane.offset+(y+r)*plane.stride+x
+                            copy_samples(mut dst,at-origin,src,at,nw)
+                        }
+                        continue
+                    }
+                    let values = h.cdef[b.idx.to_u64()]
+                    let pri = values[index]<<shift
+                    let sec = values[index+1]<<shift
+                    let dir = if pri == 0 { 0u64 } else { b.dir.to_u64() }
+                    if p == 0 { pri = (pri*b.luma.to_i64()+8)>>4 }
+                    else if pri != 0 && plane.sx != plane.sy { dir = [7u64,0,2,4,5,6,6,6][dir] }
+                    if pri == 0 && sec == 0 {
+                        for r in 0u64..nh {
+                            let at = plane.offset+(y+r)*plane.stride+x
+                            copy_samples(mut dst,at-origin,src,at,nw)
+                        }
+                        continue
+                    }
+                    a1_cdef_block(mut dst,origin,src,plane,x,y,dir,pri,sec,damping,shift)
+                }
+            }
+            if covered_w < plane.stride {
+                let tail = plane.stride-covered_w
+                for r in row_first..std.num.min(row_last,covered_h) {
+                    let at = plane.offset+r*plane.stride+covered_w
+                    copy_samples(mut dst,at-origin,src,at,tail)
+                }
+            }
+        }
+        if row_last > covered_h {
+            let r0 = std.num.max(row_first,covered_h)
+            for r in r0..row_last {
+                let at = plane.offset+r*plane.stride
+                copy_samples(mut dst,at-origin,src,at,plane.stride)
             }
         }
     }
 }
 
-priv fn a1_cdef(mut f: A1Frame) -> Vec<i16> needs { std.tasks.Tasks } {
+priv fn a1_cdef(mut f: A1Frame, mut pool: Vec<Vec<i16>>) -> Vec<i16> needs { std.tasks.Tasks } {
     let h = f.pic.h
     if h.coded_lossless || !h.s.cdef || h.intrabc { return [] }
     let active = false
@@ -231,17 +337,19 @@ priv fn a1_cdef(mut f: A1Frame) -> Vec<i16> needs { std.tasks.Tasks } {
     let planes = f.pic.planes
     let count = (h.rows/2)*(h.cols/2)
     let map = Vec.filled(count,A1Strength {})
-    let workers = if count >= 16384 { 12u64 } else if count >= 8192 { 4u64 } else { 1u64 }
+    let workers = if count >= 16384 { std.num.max(12u64,std.tasks.Tasks.width()) } else if count >= 8192 { 4u64 } else { 1u64 }
     let rows = (h.rows/2+workers-1)/workers
     std.tasks.par_for_chunks_mut<A1Strength>(mut map,rows*(h.cols/2),|i, mut band| {
         a1_directions(mut band,i*rows,f)
     })
-    let original = f.pic.pixels.clone()
+    let n = f.pic.pixels.len()
+    let filtered = a1_take_yuv(mut pool,n)
+    let src_view = f.pic.pixels.view_of()
     // Each chunk starts at a multiple of eight luma rows so all chroma blocks stay whole.
     let stride = 8*planes[0].stride
-    let chunk = ((original.len()/stride+workers-1)/workers)*stride
-    std.tasks.par_for_chunks_mut<i16>(mut f.pic.pixels,chunk,|i, mut band| {
-        a1_filter_rows(mut band,i*chunk,original,h,planes,map)
+    let chunk = ((n/stride+workers-1)/workers)*stride
+    std.tasks.par_for_chunks_mut<i16>(mut filtered,chunk,|i, mut band| {
+        a1_filter_rows(mut band,i*chunk,src_view,h,planes,map)
     })
-    move original
+    std.mem.replace(mut f.pic.pixels,move filtered)
 }

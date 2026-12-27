@@ -137,7 +137,7 @@ priv fn n9_block(d: Vp9, mut t: N9Tile, mut r: BoolReader, x: u64, y: u64, wl: u
     } else { c.tx = std.num.min(h.tx,max_tx).to_u8() }
     if inter { n9_inter_modes(d,mut t,mut r,loc,above,left,mask,mut c)? }
     else { n9_intra_modes(mut r,mut t.p,h.intra,above,left,mut c)? }
-    let nonzero = n9_residual(d,mut t,mut r,loc,c)?
+    let nonzero = n9_residual(d,mut t,mut r,loc,mut c)?
     if inter && max_tx > 0 && !nonzero { c.skip = true }
     for j in y..loc.end_y { for i in x..loc.end_x { t.grid[j*h.cols+i] = c } }
 }

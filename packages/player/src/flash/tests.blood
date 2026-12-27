@@ -77,7 +77,7 @@ test "screen recordings preserve unchanged blocks and decode variable-width Flas
 }
 
 test "Sorenson Spark and H.263 Plus reconstruct motion, extended levels and deblocked references" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         // Unpadded MPV frame sums, allowing for integer IDCT and edge rounding.
         let h263: [i64;12] = [1201896,1156421,1163881,1245357,1298112,1336362,1391762,1400286,1388250,1490481,1510256,1566716]
         let spark: [i64;12] = [934578,947711,963782,1041072,1088828,1123425,1153924,1145335,1164827,1184009,1262637,1203822]

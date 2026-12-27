@@ -24,75 +24,127 @@ priv fn vp_strength(h: VpHeader, config: VpConfig, segment: u64, m: VpMode) -> i
     std.num.clamp(level,0,63)
 }
 
-@inline
-priv fn vp_signed(v: i64) -> i64 { std.num.clamp(v,-128,127) }
-
-priv fn vp_filter_line(mut pix: [u8], at: u64, step: u64, limit: i64, inner: i64, threshold: i64, mb: bool, simple: bool) {
-    let p0 = pix[at-step].to_i64()
-    let p1 = pix[at-2*step].to_i64()
-    let q0 = pix[at].to_i64()
-    let q1 = pix[at+step].to_i64()
-    if 2*(p0-q0).abs()+(p1-q1).abs()/2 > limit { return }
-    let variance = std.num.max((p1-p0).abs(),(q0-q1).abs())
-    if !simple {
-        if variance > inner { return }
-        for i in 1u64..3 {
-            if (pix[at-(i+2)*step].to_i64()-pix[at-(i+1)*step].to_i64()).abs() > inner ||
-                (pix[at+(i+1)*step].to_i64()-pix[at+i*step].to_i64()).abs() > inner { return }
-        }
-    }
-    let high = simple || variance > threshold
-    let extra = if high || mb { vp_signed(p1-q1) } else { 0i64 }
-    let delta = vp_signed(extra+3*(q0-p0))
-    if mb && !high {
-        for i in 0u64..3 {
-            let change = ((27-9*i.to_i64())*delta+63)>>7
-            let a = at-(i+1)*step
-            let b = at+i*step
-            pix[a] = clip8(pix[a].to_i64()+change)
-            pix[b] = clip8(pix[b].to_i64()-change)
-        }
-    } else {
-        let a = vp_signed(delta+4)>>3
-        pix[at] = clip8(q0-a)
-        pix[at-step] = clip8(p0+(vp_signed(delta+3)>>3))
-        if !high {
-            pix[at+step] = clip8(q1-((a+1)>>1))
-            pix[at-2*step] = clip8(p1+((a+1)>>1))
-        }
-    }
+@inline(always)
+@overflow(wrap)
+priv fn vp_signed(v: i32) -> i32 {
+    if v < -128 { -128i32 } else if v > 127 { 127i32 } else { v }
 }
 
-priv fn vp_filter(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64, rows: u64) {
-    if h.level == 0 || h.version >= 2 { return }
-    let planes = if h.simple { 1u64 } else { 3u64 }
+@inline(always)
+@overflow(wrap)
+priv fn vp_abs(v: i32) -> i32 { if v < 0 { -v } else { v } }
+
+@inline
+@overflow(wrap)
+priv fn vp_filter_line(mut pix: [u8], at: u64, step: u64, limit: i32, inner: i32, threshold: i32, mb: bool, simple: bool) {
+    let p0 = pix[at-step].to_i32()
+    let q0 = pix[at].to_i32()
+    let p1 = pix[at-2*step].to_i32()
+    let q1 = pix[at+step].to_i32()
+    if 2*vp_abs(p0-q0)+(vp_abs(p1-q1)>>1) > limit { return }
+    let v0 = vp_abs(p1-p0)
+    let v1 = vp_abs(q0-q1)
+    let variance = if v0 > v1 { v0 } else { v1 }
+    if !simple {
+        if variance > inner { return }
+        let p2 = pix[at-3*step].to_i32()
+        let q2 = pix[at+2*step].to_i32()
+        if vp_abs(p2-p1) > inner || vp_abs(q2-q1) > inner { return }
+        let p3 = pix[at-4*step].to_i32()
+        let q3 = pix[at+3*step].to_i32()
+        if vp_abs(p3-p2) > inner || vp_abs(q3-q2) > inner { return }
+        let high = variance > threshold
+        let extra = if high || mb { vp_signed(p1-q1) } else { 0i32 }
+        let delta = vp_signed(extra+3*(q0-p0))
+        if mb && !high {
+            let c0 = (27*delta+63)>>7
+            let c1 = (18*delta+63)>>7
+            let c2 = (9*delta+63)>>7
+            pix[at-step] = vp_clamp_u8(p0+c0)
+            pix[at] = vp_clamp_u8(q0-c0)
+            pix[at-2*step] = vp_clamp_u8(p1+c1)
+            pix[at+step] = vp_clamp_u8(q1-c1)
+            pix[at-3*step] = vp_clamp_u8(p2+c2)
+            pix[at+2*step] = vp_clamp_u8(q2-c2)
+            return
+        }
+        let a = vp_signed(delta+4)>>3
+        pix[at] = vp_clamp_u8(q0-a)
+        pix[at-step] = vp_clamp_u8(p0+(vp_signed(delta+3)>>3))
+        if !high {
+            let b = (a+1)>>1
+            pix[at+step] = vp_clamp_u8(q1-b)
+            pix[at-2*step] = vp_clamp_u8(p1+b)
+        }
+        return
+    }
+    let delta = vp_signed(vp_signed(p1-q1)+3*(q0-p0))
+    pix[at] = vp_clamp_u8(q0-(vp_signed(delta+4)>>3))
+    pix[at-step] = vp_clamp_u8(p0+(vp_signed(delta+3)>>3))
+}
+
+@overflow(wrap)
+priv fn vp_filter_plane(mut pix: [u8], origin: u64, h: VpHeader, filters: [VpFilter], w: u64, rows: u64, plane: u64) {
+    let n = if plane == 0 { 16u64 } else { 8u64 }
+    let stride = w*n
+    let size = stride*rows*n
+    let offset = (if plane == 0 { 0u64 } else { size*(3+plane) })-origin
+    let sharp = h.sharpness
+    let sharp_shift = if sharp > 4 { 2i64 } else { 1i64 }
+    let sharp_max = 9-sharp
     for y in 0u64..rows {
+        let row_off = offset+y*n*stride
         for x in 0u64..w {
             let f = filters[y*w+x]
             if f.level == 0 { continue }
-            let pos = VpPos { x, y, w, h: rows }
             let inner = f.level
-            if h.sharpness > 0 {
-                inner >>= if h.sharpness > 4 { 2i64 } else { 1i64 }
-                inner = std.num.clamp(inner,1,9-h.sharpness)
+            if sharp > 0 {
+                inner = std.num.clamp(inner>>sharp_shift,1,sharp_max)
             }
-            let threshold = if f.level >= 40 { if h.key { 2i64 } else { 3i64 } }
-                else if !h.key && f.level >= 20 { 2i64 } else if f.level >= 15 { 1i64 } else { 0i64 }
-            for plane in 0u64..planes {
-                let (_,stride,n,start) = vp_plane(pos,plane)
-                for axis in 0u64..2 {
-                    let step = if axis == 0 { 1u64 } else { stride }
-                    let across = if axis == 0 { stride } else { 1u64 }
-                    let count = if f.inner { n/4 } else { 1u64 }
-                    for edge in 0u64..count {
-                        if edge == 0 && ((axis == 0 && x == 0) || (axis == 1 && y == 0)) { continue }
-                        let limit = 2*f.level+inner+if edge == 0 { 4i64 } else { 0i64 }
-                        for i in 0u64..n {
-                            vp_filter_line(mut pix,start+step*4*edge+i*across,step,limit,inner,threshold,edge==0,h.simple)
-                        }
-                    }
+            let threshold = if f.level >= 40 { if h.key { 2i32 } else { 3i32 } }
+                else if !h.key && f.level >= 20 { 2i32 } else if f.level >= 15 { 1i32 } else { 0i32 }
+            let inner32 = inner.to_i32()
+            let base_limit = (2*f.level+inner).to_i32()
+            let start = row_off+x*n
+            let count = if f.inner { n/4 } else { 1u64 }
+            // Vertical edges (axis = 0, step = 1, across = stride)
+            for edge in 0u64..count {
+                if edge == 0 && x == 0 { continue }
+                let limit = base_limit+if edge == 0 { 4i32 } else { 0i32 }
+                let col_start = start+4*edge
+                for i in 0u64..n {
+                    vp_filter_line(mut pix,col_start+i*stride,1,limit,inner32,threshold,edge==0,h.simple)
+                }
+            }
+            // Horizontal edges (axis = 1, step = stride, across = 1)
+            for edge in 0u64..count {
+                if edge == 0 && y == 0 { continue }
+                let limit = base_limit+if edge == 0 { 4i32 } else { 0i32 }
+                let edge_start = start+stride*4*edge
+                for i in 0u64..n {
+                    vp_filter_line(mut pix,edge_start+i,stride,limit,inner32,threshold,edge==0,h.simple)
                 }
             }
         }
     }
+}
+
+priv fn vp_filter(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64, rows: u64) needs { std.tasks.Tasks } {
+    if h.level == 0 || h.version >= 2 { return }
+    if h.simple {
+        vp_filter_plane(mut pix,0,h,filters,w,rows,0)
+        return
+    }
+    let y_size = w*rows*256
+    if y_size >= 262144 && std.tasks.Tasks.width() > 1 {
+        std.tasks.par_for_chunks_mut<u8>(mut pix,y_size,|part, mut chunk| {
+            if part == 0 { vp_filter_plane(mut chunk,0,h,filters,w,rows,0) }
+            else {
+                vp_filter_plane(mut chunk,y_size,h,filters,w,rows,1)
+                vp_filter_plane(mut chunk,y_size,h,filters,w,rows,2)
+            }
+        })
+        return
+    }
+    for plane in 0u64..3 { vp_filter_plane(mut pix,0,h,filters,w,rows,plane) }
 }
