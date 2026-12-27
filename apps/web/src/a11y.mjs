@@ -132,11 +132,14 @@ function itemRoute(item) {
 }
 
 function popupButton(label, toggle, attrs) {
+  let handledDown = false
   const trigger = btn(label, ev => {
+    if (handledDown) { handledDown = false; return }
     if (ev.detail === 0 || ev.pointerType !== 'mouse') toggle()
   }, attrs)
   trigger.addEventListener('pointerdown', ev => {
     if (trigger.disabled || ev.pointerType !== 'mouse' || ev.button !== 0 || ev.ctrlKey) return
+    handledDown = true
     ev.preventDefault()
     ev.stopPropagation()
     toggle()
@@ -178,6 +181,10 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
   wrap.appendChild(trigger)
   if (isOpen) {
     const lb = el('div', { role: 'listbox', tabIndex: -1, 'aria-label': label })
+    // WebKit sends a pointermove when scrolling changes the option under a stationary mouse.
+    lb.addEventListener('pointermove', ev => {
+      if (ev.pointerType === 'mouse' && !ev.buttons && ev.movementX === 0 && ev.movementY === 0) ev.stopPropagation()
+    })
     lb.addEventListener('keydown', ev => {
       const idx = Array.prototype.indexOf.call(lb.children, ev.target)
       const last = options.length - 1
@@ -289,6 +296,13 @@ function renderConnectMirror(s, dispatch) {
     root.appendChild(el('h1', { text: 'Connecting…' }))
   }
   return root
+}
+
+function watchPanelKey(s) {
+  if (s.menu !== 'groups') return null
+  const w = s.watch
+  // Playback and buffer updates must not replace a pressed Leave button.
+  return w?.active ? [w.active.id, w.active.name, w.connected, w.error] : w
 }
 
 function renderWatchPanel(s, dispatch) {
@@ -592,8 +606,9 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
       inactive, so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
       co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning, tn: p.trackNotice, su: p.subtitlesUnavailable,
       aid: p.audioId, subid: p.subtitleId, menu: s.menu,
-      label: p.qualityLabel, choices: p.qualityChoices, audio: p.audioOptions, subtitles: p.subtitleOptions,
-      w: s.menu === 'groups' ? s.watch : null,
+      label: p.qualityLabel, audio: p.audioOptions, subtitles: p.subtitleOptions,
+      choices: p.qualityMenuOpen ? p.qualityChoices : p.qualityChoices.length > 0,
+      w: watchPanelKey(s),
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
       drawerError: p.drawerError, drawerLoading: p.drawerLoading,
       eps: p.drawerOpen ? p.episodeGroups : null, pid: p.id,
@@ -602,7 +617,7 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
       lastPanelsKey = panelsKey
       const opener = header.querySelector('[data-a11y-key="pl-episodes"]')
       opener?.setAttribute('aria-expanded', String(!!p.drawerOpen))
-      const returnFocus = !p.drawerOpen && panelsHost.querySelector('.show-drawer :focus-visible')
+      const returnFocus = !p.drawerOpen && panelsHost.querySelector('.show-drawer:focus-within')
       panelsHost.replaceChildren()
       if (returnFocus) opener?.focus({ preventScroll: true })
       const wgPanel = renderWatchPanel(s, dispatch)
@@ -746,14 +761,14 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
 
   if (s.capabilities?.watchGroups) {
     const wgLabel = s.watch?.active ? `${s.watch.active.name}, ${(s.watch.active.members || []).length} people` : 'Watch together'
-    shell.appendChild(btn(wgLabel, () => dispatch({ kind: 'menu', name: 'groups' }), {
+    shell.appendChild(popupButton(wgLabel, () => dispatch({ kind: 'menu', name: 'groups' }), {
       'data-a11y-key': 'groups', className: `watch-group-trigger${s.watch?.active ? ' is-active' : ''}`,
     }))
     const wgPanel = renderWatchPanel(s, dispatch)
     if (wgPanel) shell.appendChild(wgPanel)
   }
 
-  shell.appendChild(btn(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { 'data-a11y-key': 'account', className: 'account-trigger' }))
+  shell.appendChild(popupButton(s.username || 'Account', () => dispatch({ kind: 'menu', name: 'account' }), { 'data-a11y-key': 'account', className: 'account-trigger' }))
   if (s.menu === 'account') {
     shell.appendChild(el('div', { role: 'menu' }, [
       btn('Settings', () => dispatch({ kind: 'action', name: 'open-settings' }), { 'data-a11y-key': 'open-settings', role: 'menuitem' }),
@@ -992,7 +1007,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     } else if (s.path === '/admin/health') {
       page.appendChild(el('div', { className: 'page-header' }, [
         el('h1', { text: 'Server health' }),
-        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' })),
+        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' }), { disabled: !!s.healthBusy }),
       ]))
       page.appendChild(link('View job log', '/admin/jobs', dispatch))
       const h = s.adminHealth || {}
@@ -1342,10 +1357,6 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
     dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
   } else if (s.dialog === 'item') {
     const m = s.match || {}
-    if (m.kind === 'show') {
-      dlg.appendChild(segmented('match_tabs', 'Item settings', [['match', 'TMDb match'], ['order', 'Episode order']],
-        m.tab || 'match', id => dispatch({ kind: 'action', name: 'match-tab', id }), focusAfter))
-    }
     if (m.error) {
       dlg.appendChild(el('div', { role: 'alert', text: m.error }))
       if (m.tab === 'order') dlg.appendChild(btn('Retry', () => dispatch({ kind: 'action', name: 'match-retry-orders' })))
@@ -1591,6 +1602,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   let lastGeometry = ''
   let lastGridIds = []
   let lastGridKey = ''
+  let lastMatchKey = ''
+  let lastMatchTab = ''
   let autoLoadedCursor = ''
 
   function focusAfter(key) {
@@ -1599,6 +1612,27 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
 
   function updateLibraryLinks(libraries) {
     semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(libraries, dispatch))
+  }
+
+  function updateDialog(state) {
+    const match = state.dialog === 'item' ? state.match : null
+    const key = match && JSON.stringify(match)
+    if (key && key === lastMatchKey) return
+    lastMatchKey = key
+    const body = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)
+    const tab = match?.kind === 'show' ? match.tab || 'match' : ''
+    // A late episode-order response must not detach a tab between pointer down and click.
+    if (tab && tab === lastMatchTab) {
+      semanticOver.lastElementChild.replaceWith(body)
+      return
+    }
+    lastMatchTab = tab
+    semanticOver.replaceChildren()
+    if (tab) {
+      semanticOver.appendChild(segmented('match_tabs', 'Item settings', [['match', 'TMDb match'], ['order', 'Episode order']],
+        tab, id => dispatch({ kind: 'action', name: 'match-tab', id }), focusAfter))
+    }
+    if (body) semanticOver.appendChild(body)
   }
 
   let io = null
@@ -1697,15 +1731,15 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   let failedScroll = 0
   return function update(state, vpWidth, layout, controls) {
     if (!state) return
-    // Avoid rebuilding the workspace DOM on background watch-socket telemetry when the groups panel is closed
-    let keyPayload = state
-    if (!state.player?.id && state.menu !== 'groups' && !state.watch?.active && state.watch) {
-      keyPayload = { ...state, watch: null }
-    }
-    // On other pages a late sidebar response must not detach the control under a held pointer.
-    const usesLibraries = state.path === '/' || state.path === '/search' || state.section === 'library'
-    if (!usesLibraries) {
-      keyPayload = { ...keyPayload, libraries: null, librariesError: '' }
+    const active = state.watch?.active
+    let keyPayload = { ...state, watch: [active?.name, active?.members?.length, watchPanelKey(state)] }
+    // A late sidebar or episode response must not detach a pressed control on an unchanged page.
+    if (state.path !== '/' && state.section !== 'library' && !state.dialog) {
+      keyPayload = {
+        ...keyPayload, libraries: null, librariesError: '',
+        children: state.item?.id ? state.children : null,
+        nextUp: state.item?.id ? state.nextUp : null,
+      }
     }
     const libraries = JSON.stringify(state.libraries)
     const librariesChanged = libraries !== lastLibraries
@@ -1837,9 +1871,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     }
 
     if (mode === 'workspace') positionMedia(semanticBase, layout, blocked, true)
-    semanticOver.replaceChildren()
-    const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)
-    if (dlg) semanticOver.appendChild(dlg)
+    updateDialog(state)
     positionControls(semanticBase, places, layout, scrollTo)
     positionControls(semanticOver, places, layout, scrollTo)
     if (state.player?.drawerOpen) playerMirror?.positionDrawer(layout, blocked)

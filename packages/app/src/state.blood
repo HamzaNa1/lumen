@@ -126,7 +126,6 @@ pub struct MatchState {
     scan_run_id: str = ""
     scan_status: str = ""
     scan_failed: bool = false
-    loading: bool = false
     error: str = ""
 }
 
@@ -147,6 +146,8 @@ pub struct WatchState {
     rejoining: bool = false
     group_password: str = ""
     last_pong: i64 = 0
+    ready_revision: i64 = -1
+    last_buffer_ms: i64 = -1
     connected: bool = false
     reconnecting: bool = false
     groups_json: str = "[]"

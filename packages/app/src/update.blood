@@ -414,7 +414,6 @@ priv fn handle_submit(mut a: App, form: str, mut cmds: ui.Cmds<Msg>) {
         "match" => {
             let iid = a.match_state.item_id.clone()
             let q = wire.component(a.field("match_query").trim())
-            a.match_state.loading = true
             a.match_state.error = ""
             let _ = a.send("match", "search", "GET", "/items/$iid/match?query=$q", "", false)
         }
@@ -583,7 +582,10 @@ priv fn apply_desktop_player_state(mut a: App, body: str) {
     if vh > 0 { a.player.video_height = vh }
     a.player.paused = wire.flag(body, "paused")
     a.player.buffering = wire.flag(body, "buffering")
-    if !a.player.buffering { a.player.ready = true }
+    if !a.player.buffering {
+        a.player.ready = true
+        if !a.watch.waiting_summary.is_empty() { watch_ready(mut a) }
+    }
     a.player.seeking = wire.flag(body, "seeking")
     a.player.ended = wire.flag(body, "ended")
     let vol = client.real(body, "volume")
@@ -620,23 +622,12 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
             a.player.buffered = client.buffered_ranges(body)
             a.player.buffering = wire.flag(body, "buffering")
             a.player.paused = wire.flag(body, "paused")
-            if !a.player.paused { a.player.blocked = false }
-            if !a.player.buffering { a.player.ready = true }
             if in_watch_group(a) {
-                let end = a.player.buffered_end()
-                if end > a.player.position && !a.player.id.is_empty() {
-                    let ahead = end - a.player.position
-                    let to_end = a.player.duration > 0.0 && end >= a.player.duration - 0.5
-                    watch_send(mut a, "{\"type\":\"buffer\",\"itemId\":${wire.quote(a.player.id)},\"aheadSeconds\":$ahead,\"toEnd\":$to_end}")
-                }
+                share_watch_buffer(mut a)
                 let pb = wire.field(a.watch.active_json, "playback")
                 let pb_paused = wire.flag(pb, "paused") || !a.watch.waiting_summary.is_empty()
                 if !pb.is_empty() && !pb_paused && !a.player.paused {
-                    let base_pos = client.real(pb, "positionSeconds")
-                    let updated_ms = wire.integer(pb, "updatedAtMs")
-                    let srv_now = a.wall_ms + a.watch.clock_offset_ms
-                    let elapsed = if updated_ms > 0 && a.wall_ms > 0 && srv_now > updated_ms { (srv_now - updated_ms).to_f64() / 1000.0 } else { 0.0 }
-                    let target = base_pos + elapsed
+                    let target = watch_target(a, pb)
                     let drift = target - a.player.position
                     a.watch.drift_ms = (drift * 1000.0).round().to_i64()
                     if a.wall_ms > 0 && (drift > 1.2 || drift < -1.2) {
@@ -647,15 +638,13 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
                 }
             }
         }
-        "ready" => {
+        "ready" | "playing" => {
             // A paused browser can fire loadeddata and canplay after refusing autoplay.
             a.player.ready = true
             a.player.buffering = false
+            if kind == "playing" { a.player.blocked = false }
             a.player.error = ""
-            if in_watch_group(a) {
-                let rev = wire.integer(a.watch.active_json, "revision")
-                watch_send(mut a, "{\"type\":\"ready\",\"revision\":$rev}")
-            }
+            if in_watch_group(a) { watch_ready(mut a) }
         }
         "info" => {
             a.player.info_json = body.clone()
@@ -1288,9 +1277,8 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
             }
         }
         "match" => {
-            if req.key != "poll" { a.match_state.loading = false }
             if !ok {
-                if req.key == "orders" {
+                if req.key == "orders" || req.key == "save-order" {
                     a.match_state.orders_error = error_message(status, body)
                     a.match_state.orders_loaded = true
                 } else if req.key == "poll" {
@@ -1343,49 +1331,27 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     a.match_state.selected_order = cur
                     a.match_state.tmdb_series_id = tsid
                 }
-                "apply" => {
-                    a.match_state.current_tmdb_id = a.match_state.selected_id.clone()
-                    a.match_state.current_order = ""
-                    a.match_state.selected_order = ""
+                "apply" | "save-order" => {
+                    if req.key == "apply" {
+                        a.match_state.current_tmdb_id = a.match_state.selected_id.clone()
+                        a.match_state.current_order = ""
+                        a.match_state.selected_order = ""
+                    } else {
+                        a.match_state.current_order = a.match_state.selected_order.clone()
+                    }
                     a.match_state.scan_failed = false
-                    let run_id = wire.text(body, "runId")
-                    if !run_id.is_empty() {
-                        a.match_state.scan_run_id = run_id
+                    a.match_state.scan_run_id = wire.text(body, "runId")
+                    if a.match_state.scan_run_id.is_empty() {
+                        refresh_matched_item(mut a)
+                    } else {
                         a.match_state.scan_status = "Saved. Refreshing details from TMDb…"
                         a.emit(cmd_timer(TIMER_MATCH_POLL, 500u64))
-                    } else {
-                        a.match_state.scan_status = "Details refreshed."
-                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
-                    }
-                    if a.match_state.kind == "show" {
-                        let _ = a.send("match", "orders", "GET", "/items/${a.match_state.item_id}/episode-orders", "", false)
-                    }
-                }
-                "save-order" => {
-                    a.match_state.current_order = a.match_state.selected_order.clone()
-                    a.match_state.scan_failed = false
-                    let run_id = wire.text(body, "runId")
-                    if !run_id.is_empty() {
-                        a.match_state.scan_run_id = run_id
-                        a.match_state.scan_status = "Saved. Refreshing details from TMDb…"
-                        a.emit(cmd_timer(TIMER_MATCH_POLL, 500u64))
-                    } else {
-                        a.match_state.scan_status = "Details refreshed."
-                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
-                        a.force_get("children:${a.match_state.item_id}", "/items/${a.match_state.item_id}/children?limit=200")
                     }
                 }
                 "poll" => {
                     let st = wire.text(body, "status")
                     if st == "succeeded" {
-                        a.match_state.scan_run_id = ""
-                        a.match_state.scan_status = "Details refreshed."
-                        a.match_state.scan_failed = false
-                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
-                        if a.match_state.kind == "show" {
-                            a.force_get("children:${a.match_state.item_id}", "/items/${a.match_state.item_id}/children?limit=200")
-                            let _ = a.send("match", "orders", "GET", "/items/${a.match_state.item_id}/episode-orders", "", false)
-                        }
+                        refresh_matched_item(mut a)
                     } else if st == "failed" || st == "cancelled" {
                         a.match_state.scan_run_id = ""
                         a.match_state.scan_status = "Couldn’t finish refreshing details from TMDb."

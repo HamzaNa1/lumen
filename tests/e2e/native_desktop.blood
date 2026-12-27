@@ -237,7 +237,8 @@ priv fn native_video(mut app: pw.NativeApp, expected: str) -> str needs { std.sy
 
 priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let token = register(mut d, lab)?
-    let movies = quality_movie(mut d, lab, token, true)?
+    // Keep repeated 720p conversions within a small runner's budget while checking the playhead to 250 ms.
+    let movies = quality_movie(mut d, lab, token, true, 10)?
     let items = wire.elements(wire.field(get(mut d, lab, token, "/items?libraryId=${movies.id}")?, "items"))
     let item_id = id_of(items[0])?
     watch(mut d, lab, token, item_id, 12, false)?
@@ -288,12 +289,16 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     app.action("player-quality", "360p")?
     let early = native_video(mut app, "360p")?
     let early_at = client.real(early, "positionSeconds")
+    check(wire.flag(early, "paused"), "Switching quality inside the first segment resumed playback")?
     check((early_at - (at - 10.0)).abs() < 0.25, "Switching quality inside the first segment moved the playhead to $early_at")?
     app.action("player-quality", "original")?
-    let _ = native_video(mut app, "original")?
+    let returned = native_video(mut app, "original")?
+    check(wire.flag(returned, "paused") && (client.real(returned, "positionSeconds") - early_at).abs() < 0.25,
+        "Returning to Original inside the first segment lost the paused position")?
     app.action("player-back", "")?
     let st3 = app.state()?
     check(!wire.flag(st3, "playing"), "Native desktop did not exit player: $st3")?
+    heartbeat(mut d, lab, token, returned, "", 409)?
     app.action("play-item", item_id)?
     app.action("player-play-pause", "")?
     let replay = native_video(mut app, "original")?

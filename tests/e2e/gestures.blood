@@ -29,8 +29,11 @@ priv fn gesture_clicks(mut d:pw.Driver, p:pw.Page, x:i64, y:i64) needs { std.sys
         while playback_seconds(mut d,p)? <= start+0.5 { pending(end,"uninterrupted fullscreen transition")? }
         d.attribute_is(p,"video","data-pauses","1")?
     }
+    // Sample the 24 fps media timestamps without requiring the compositor to deliver callbacks at 24 Hz.
+    d.perform(p,pw.dom("video").assign("playbackRate","0.25"))?
     probe_browser(mut d,p,"frames")?
     d.attribute_is(p,"video","data-measured","true")?
+    d.perform(p,pw.dom("video").assign("playbackRate","1"))?
     pause_video(mut d,p)?
 }
 
@@ -120,11 +123,11 @@ priv fn paused_timeline(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fail
     let width = number(track,"width")
     let before = playback_seconds(mut d,p)?
     d.pointer(p,(x+width*0.25).round().to_i64(),y)?
-    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_down(p)?
     d.pointer(p,(x+width*0.42).round().to_i64(),y)?
     d.attribute_is(p,VIDEO_TIMELINE,"aria-valuenow","8")?
     check(close_to(playback_seconds(mut d,p)?,before,0.01),"Dragging the playhead committed a seek before release.")?
-    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_up(p)?
     wait_position(mut d,p,duration*0.40,0.1)?
     wait_video(mut d,p,"paused","true")?
     d.blur(p,VIDEO_TIMELINE)?
@@ -184,7 +187,15 @@ priv fn browser_gestures(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sy
     let p = open_browser(mut d,lab,lab.config.project)?
     d.clock(p)?
     sign_in(mut d,p,ADMIN,false)?
-    open_movie(mut d,lab,p,movies)?
+    d.routes(p,[pw.Rule {prefix:MEDIA_PREFIX,key:"movie",count:1}])?
+    open_titles(mut d,p,lab.origin,movies,["Film"])?
+    let movie = d.hold_request(p,"movie")?
+    // WebKit can restore the previous stream's volume while the first frame is loading.
+    d.advance(p,1000,false)?
+    d.perform(p,pw.dom("video").assign("volume","0.8"))?
+    d.release(movie)?
+    d.routes(p,[])?
+    playing(mut d,p)?
     d.exact_count(p,pw.button("Episodes"),0)?
     let (x,y) = center(mut d,p,".media-player")?
     gesture_clicks(mut d,p,x,y)?

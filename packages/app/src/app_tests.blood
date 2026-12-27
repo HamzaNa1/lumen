@@ -1019,6 +1019,59 @@ test "idle watch sessions ping, reconnect after lost replies and stop after repl
     assert a.take_commands().is_empty()
 }
 
+test "a player reports ready once per watch group revision that is waiting for it" {
+    let held = r#"{"type":"state","group":{"id":"g","revision":4,"playback":{"itemId":"movie","paused":true,"waitingFor":["me","other"]}}}"#
+    for desktop in [false, true] {
+        let a = App.new(desktop)
+        a.player.id = "movie"
+        a.player.paused = true
+        a.watch = WatchState { connected: true, member_id: "me" }
+        handle_watch_message(mut a, held)
+        assert a.take_commands().is_empty()
+        if desktop {
+            apply_desktop_player_state(mut a, r#"{"sessionId":"s","paused":true,"buffering":false}"#)
+        } else {
+            handle_web_media_event(mut a, "ready", "")
+            handle_web_media_event(mut a, "playing", "")
+        }
+        handle_watch_message(mut a, held)
+        let sent = a.take_commands()
+        assert sent.len() == 1 && wire.text(sent[0].body, "type") == "ready" && wire.integer(sent[0].body, "revision") == 4
+        handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","revision":5,"playback":{"itemId":"movie","paused":true,"waitingFor":["other"]}}}"#)
+        assert a.take_commands().is_empty()
+        handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","revision":6,"playback":{"itemId":"movie","paused":true,"waitingFor":["me"]}}}"#)
+        assert a.take_commands().any(|c| wire.text(c.body, "type") == "ready" && wire.integer(c.body, "revision") == 6)
+    }
+}
+
+test "media events share the latest buffer at the watch group's reporting interval" {
+    let a = App.new(false)
+    a.player.id = "movie"
+    a.watch = WatchState { connected: true, active_json: r#"{"id":"g","playback":{"itemId":"movie","paused":true}}"# }
+    let sample = r#"{"position":2,"duration":20,"bufferedRanges":[{"start":0,"end":10}],"paused":true}"#
+    a.wall_ms = 10000
+    handle_web_media_event(mut a, "time", sample)
+    assert a.take_commands().any(|c| wire.text(c.body, "type") == "buffer" && client.real(c.body, "aheadSeconds") == 8.0)
+    a.wall_ms += wire.BUFFER_REPORT_MS - 1
+    handle_web_media_event(mut a, "time", sample)
+    assert a.take_commands().is_empty()
+    a.wall_ms += 1
+    handle_web_media_event(mut a, "time", r#"{"position":2,"duration":20,"bufferedRanges":[{"start":0,"end":20}],"paused":true}"#)
+    assert a.take_commands().any(|c| wire.text(c.body, "type") == "buffer" && wire.flag(c.body, "toEnd"))
+}
+
+test "a watch group update does not seek a synchronized player back to the start of the interval" {
+    let a = App.new(false)
+    a.player.id = "movie"
+    a.player.position = 8.0
+    a.player.paused = false
+    a.wall_ms = 9000
+    a.watch.clock_offset_ms = 1000
+    handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","revision":7,"playback":{"itemId":"movie","title":"Film","positionSeconds":3,"updatedAtMs":5000,"paused":false}}}"#)
+    assert a.player.position == 8.0 && a.watch.catchup_seeks == 0
+    assert a.take_commands().is_empty()
+}
+
 test "reconnecting rejoins the current watch group and an explicit leave cancels that intent" {
     let a = App.new(false)
     a.phase = "ready"
@@ -1124,4 +1177,35 @@ test "late library responses preserve failures, invalidate removed titles and ig
             body: r#"{"items":[{"id":"old","title":"Private","kind":"movie","libraryId":"movies"}]}"# }))
         assert a.data("search:private").is_empty()
     }
+    {
+        let a = App.new(false)
+        let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+        a.phase = "ready"
+        a.set_route("/library/movies", "")
+        let libs_idx = a.pending.find_index(|r| r.key == "libraries") ?? { assert false; return }
+        let libs_id = a.pending[libs_idx].id
+        let items_idx = a.pending.find_index(|r| r.key.starts_with("list:")) ?? { assert false; return }
+        let items_id = a.pending[items_idx].id
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: items_id, status: 200, body: r#"{"items":[{}],"nextCursor":null}"# }))
+        assert !a.issue(a.listing_key).is_empty()
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: libs_id, status: 200,
+            body: r#"[{"id":"movies","name":"Movies","kind":"movies"}]"# }))
+        assert !a.issue(a.listing_key).is_empty() && !a.waiting("load", a.listing_key)
+    }
+}
+
+test "web media time updates do not mark player ready before ready or playing" {
+    let a = App.new(false)
+    start_playback(mut a, "movie", r#"{"title":"Test","kind":"movie","durationMs":20000}"#, 0.0, false)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, .Host(HostEvent {
+        kind: "web.media"
+        key: "time"
+        body: r#"{"position":0,"duration":20,"bufferedRanges":[],"buffering":false,"paused":true}"#
+    }), mut cmds)
+    assert !a.player.ready
+    update(mut a, .Host(HostEvent { kind: "web.media", key: "blocked", body: "" }), mut cmds)
+    assert a.player.blocked && !a.player.ready
+    update(mut a, .Host(HostEvent { kind: "web.media", key: "playing", body: "" }), mut cmds)
+    assert a.player.ready && !a.player.blocked && !a.player.buffering
 }

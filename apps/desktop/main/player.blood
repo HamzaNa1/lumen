@@ -261,15 +261,38 @@ priv fn mpv_opt(pl: NativePlayer, key: str, val: str) needs { MpvCall } {
     }
 }
 
-pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) -> Option<(str, str)> needs { std.sys.Clock, MpvCall, std.sys.Fs } {
-    let finish_req: Option<(str, str)> = .None
+pub struct PlaybackFinish {
+    connection: str
+    origin: str
+    token: str
+    pin: str
+    path: str
+    body: str
+    combined: bool
+}
+
+pub fn PlaybackFinish.send(req: PlaybackFinish) -> bool needs { net.Http } {
+    let path = if req.combined { "${req.path}/finish" } else { "${req.path}/progress" }
+    let saved = api_fetch_pinned(req.origin, "POST", path, req.body, req.token, req.pin, 4000u64)
+    if !req.combined {
+        let closed = api_fetch_pinned(req.origin, "DELETE", req.path, "", req.token, req.pin, 4000u64)
+        if closed.status < 200 || closed.status >= 300 { return false }
+    }
+    saved.status >= 200 && saved.status < 300
+}
+
+pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) -> Option<PlaybackFinish> needs { std.sys.Clock, MpvCall, std.sys.Fs, db.Native } {
+    let finish_req: Option<PlaybackFinish> = .None
     if !pl.item_id.is_empty() {
         p.record_playback(conn, pl.item_id, pl.position, pl.duration)
         if !conn.offline && !pl.session_id.is_empty() && !conn.origin.is_empty() && !conn.token.is_empty() {
             pl.progress_seq += 1
             let tid = if pl.track_id.is_empty() { pl.item_id.clone() } else { pl.track_id.clone() }
             let body = app.progress_report_body(tid, pl.position, pl.duration, pl.progress_seq)
-            finish_req = .Some(("/playback/sessions/${pl.session_id}/finish", body))
+            finish_req = .Some(PlaybackFinish {
+                connection: conn.id.clone(), origin: conn.origin.clone(), token: conn.token.clone(), pin: pin_for(conn.certificate),
+                path: "/playback/sessions/${pl.session_id}", body, combined: wire.flag(wire.field(conn.identity, "capabilities"), wire.PLAYBACK_FINISH)
+            })
         }
     }
     if pl.mpv != 0u64 {
@@ -288,9 +311,7 @@ pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: Activ
 }
 
 pub fn NativePlayer.stop(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) needs { std.sys.Clock, MpvCall, net.Http, db.Native, std.sys.Fs } {
-    if pl.stop_local(mut p, conn) is .Some(req) {
-        let _ = api_fetch(conn.origin.clone(), "POST", req.0, req.1, conn.token.clone(), conn.certificate.clone(), 4000u64)
-    }
+    if pl.stop_local(mut p, conn) is .Some(req) { let _ = req.send() }
 }
 
 pub fn NativePlayer.shutdown(mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection) needs { std.sys.Clock, LibLoad, MpvCall, net.Http, db.Native, std.sys.Fs } {
@@ -385,6 +406,8 @@ priv fn NativePlayer.load_stream(mut pl: NativePlayer) needs { MpvCall } {
     let first = pl.first_segment() && pl.position > 0.0
     pl.initial_seek = if first { .FirstFrame } else { .None }
     mpv_opt(pl, "pause", if pl.paused || first { "yes" } else { "no" })
+    // FFmpeg otherwise waits for the next segment of each lane to finish encoding before it can seek or play.
+    mpv_opt(pl, "demuxer-lavf-o", if pl.converted { "http_multiple=0" } else { "" })
     let offset = if pl.converted { wire.PIECE_MS.to_f64() / 1000.0 } else { 0.0 }
     mpv_opt(pl, "hr-seek-demuxer-offset", "$offset")
     mpv_opt(pl, "start", if pl.position > 0.0 && !first { "${pl.position}" } else { "none" })
@@ -392,6 +415,7 @@ priv fn NativePlayer.load_stream(mut pl: NativePlayer) needs { MpvCall } {
     pl.buffering = true
     pl.redraw = false
     pl.last_error = ""
+    pl.active_entry = -1
     let _ = mpv_cmd(pl, ["loadfile", pl.stream_url.clone(), "replace"])
     // A replaced file can still emit restart and error events after loadfile returns.
     let entry = 0i64
