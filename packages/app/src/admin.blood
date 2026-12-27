@@ -409,16 +409,42 @@ priv fn table_minimums(a: App, mut v: ui.View<Msg>, labels: [str]) -> Vec<f32> n
     widths
 }
 
-// Auto columns share space in proportion to their widest cell including the 16px insets.
-priv fn table_widths(natural: [f32], available: f32, compact: bool) -> Vec<ui.Sizing> {
+// Auto tables distribute extra space by cell width, but take space only from wrapping columns.
+priv fn table_widths(natural: [f32], minimum: [f32], available: f32, compact: bool) -> Vec<ui.Sizing> {
     let total: f32 = 0.0
     for w in natural { total += w + 32.0 }
+    let required: f32 = 0.0
+    for w in minimum { required += w + 32.0 }
+    let shrink = available < total && available >= required
     let widths: Vec<ui.Sizing> = []
-    for w in natural {
-        let span = ((w + 32.0) * available / total * 64.0).floor() / 64.0
+    for i in 0..natural.len() {
+        let w = natural[i]
+        let size = if shrink {
+            minimum[i] + 32.0 + (w - minimum[i]) * (available - required) / (total - required)
+        } else { (w + 32.0) * available / total }
+        let span = (size * 64.0).floor() / 64.0
         widths.push(if compact { .Hug } else { .Fixed { pt: (span - 32.0).max(1.0) } })
     }
     widths
+}
+
+priv fn longest_word(a: App, mut v: ui.View<Msg>, label: str, font: ui.Font) -> f32 needs { LabelMetrics } {
+    let w: f32 = 0.0
+    for word in label.split(" ") { w = w.max(a.measure(mut v, word, font)) }
+    w
+}
+
+priv fn table_cell(
+    a: App, mut v: ui.View<Msg>, key: str, label: str, width: ui.Sizing, font: ui.Font, st: ui.StyleId,
+) needs { LabelMetrics } {
+    let h = line_height(font.effective_pt())
+    if width is .Fixed { pt } {
+        v.col(key, ui.Box { w: width }, |mut v| {
+            wrapped_text(a, mut v, "text", label, font, pt, h, st)
+        })
+    } else {
+        v.text_box(key, label, width, .Fixed { pt: h }, st)
+    }
 }
 
 priv fn table_header(mut v: ui.View<Msg>, headings: [str], widths: [ui.Sizing]) {
@@ -495,6 +521,7 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         }
         let headings: [str; 4] = ["Name", "Role", "Libraries", "Status"]
         let natural = table_minimums(a, mut v, headings)
+        let minimum = natural.clone()
         let rows: Vec<UserRow> = []
         let body = ui.Font.sized(13.0, ui.FACE_REGULAR)
         let badge_w = 8.0 + 14.0 + a.measure(mut v, "You", ui.Font.sized(11.0, ui.FACE_MEDIUM))
@@ -519,13 +546,16 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                 natural[0] = natural[0].max(42.0 + name.max(handle).min(240.0))
                 natural[1] = natural[1].max(a.measure(mut v, row.role, body))
                 natural[2] = natural[2].max(a.measure(mut v, row.access, body))
+                minimum[2] = minimum[2].max(longest_word(a, mut v, row.access, body))
                 natural[3] = natural[3].max(15.0 + a.measure(mut v, row.status, body))
             }
             rows.push(move row)
         }
         let edit_w = a.measure(mut v, "Edit", ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 22.0
         let width = content_w.min(admin_width(v.vp().w)) - 2.0
-        let widths = table_widths(natural.view_of(), width - edit_w - 32.0, compact)
+        minimum[1] = natural[1]
+        minimum[3] = natural[3]
+        let widths = table_widths(natural.view_of(), minimum.view_of(), width - edit_w - 32.0, compact)
         v.col("table", ui.Box { style: panel_st, w: .Fill }, |mut v| {
             if !compact { table_header(mut v, headings, widths.view_of()) }
             for i in 0..rows.len() {
@@ -550,7 +580,7 @@ priv fn draw_admin_users(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                     })
                 })
                 v.text_box("c2", row.role, widths[1], .Fixed { pt: line_height(13.0) }, body_st)
-                v.text_box("c3", row.access, widths[2], .Fixed { pt: line_height(13.0) }, body_st)
+                table_cell(a, mut v, "c3", row.access, widths[2], body, body_st)
                 v.row("c4", ui.Box { w: widths[3], align: .Center, gap: 8.0 }, |mut v| {
                     v.rect("dot", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
                     v.text("s", row.status, muted)
@@ -1174,6 +1204,7 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         v.end(move toolbar)
         let headings: [str; 6] = ["Run", "Library", "Status", "Jobs", "Started", "Duration"]
         let natural = table_minimums(a, mut v, headings[1u64..])
+        let minimum = natural.clone()
         let visible: Vec<u64> = []
         let body = ui.Font.sized(13.0, ui.FACE_REGULAR)
         let small = ui.Font.sized(12.5, ui.FACE_REGULAR)
@@ -1189,25 +1220,33 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             let start = relative_time_label(r.started_ms, a.wall_ms)
             let duration = job_elapsed(r.started_ms, r.finished_ms, a.wall_ms)
             natural[0] = natural[0].max(a.measure(mut v, lib, body).min(180.0))
+            minimum[0] = minimum[0].max(longest_word(a, mut v, lib, body).min(180.0))
             natural[1] = natural[1].max(14.0 + a.measure(mut v, status_label(st), ui.Font.sized(12.5, ui.FACE_MEDIUM)))
             natural[2] = natural[2].max(a.measure(mut v, summary, body))
             natural[3] = natural[3].max(a.measure(mut v, start, body))
+            minimum[3] = minimum[3].max(longest_word(a, mut v, start, body))
             natural[4] = natural[4].max(a.measure(mut v, duration, body))
             if a.expanded_runs.contains(r.run_id) {
                 for job in r.jobs {
                     let attempts = wire.integer(job, "attempts")
                     let limit = wire.integer(job, "maxAttempts")
-                    natural[0] = natural[0].max(a.measure(mut v, "Attempt $attempts of $limit", small))
+                    let label = if limit > 0 { "Attempt $attempts of $limit" } else { "—" }
+                    natural[0] = natural[0].max(a.measure(mut v, label, small))
+                    minimum[0] = minimum[0].max(longest_word(a, mut v, label, small))
                 }
             }
         }
         let width = content_w - 2.0
         let first = (width * 0.34 * 64.0).floor() / 64.0
-        let widths = table_widths(natural.view_of(), width - first, compact)
+        for i in [1u64, 2u64, 4u64] { minimum[i] = natural[i] }
+        let widths = table_widths(natural.view_of(), minimum.view_of(), width - first, compact)
         v.col("runs", ui.Box { style: panel_st, w: .Fill }, |mut v| {
             if visible.is_empty() {
-                v.row("none_r", ui.Box { pad: ui.Insets.all(20.0) }, |mut v| {
-                    v.text("none", "No runs match this filter.", m_st)
+                let empty = v.style(ui.Style {
+                    font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(col_faint())
+                })
+                v.row("none_r", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 48.0) }, |mut v| {
+                    v.text_box("none", "No runs match this filter.", .Fill, .Fixed { pt: line_height(13.0) }, empty)
                 })
             } else {
                 if !compact {
@@ -1236,7 +1275,8 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                             v.row("nm", ui.Box { align: .End, gap: 8.0 }, |mut v| {
                                 draw_icon(mut v, "chev", if expanded { "chevron-down" } else { "chevron-right" }, 15.0, col_faint())
                                 v.text("t", scan_mode_label(run.mode), b_st)
-                                v.text("s", if rid.len() > 8 { rid[0..8].clone() } else { rid.clone() }, run_id)
+                                let code = if rid.len() > 8 { rid[0..8].clone() } else { rid.clone() }
+                                v.text_box("s", code, .Hug, .Fixed { pt: line_height(13.0) - 2.0 }, run_id)
                             })
                             if !expanded && !first_err.is_empty() {
                                 v.row("ep", ui.Box { pad: ui.Insets { left: 23.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }, |mut v| {
@@ -1244,7 +1284,7 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                                 })
                             }
                         })
-                        v.text_box("c2", lib_n, widths[0], .Fixed { pt: line_height(13.0) }, body_st)
+                        table_cell(a, mut v, "c2", lib_n, widths[0], body, body_st)
                         v.row("c3", ui.Box { w: widths[1], h: .Fixed { pt: line_height(13.5) }, gap: 7.0, align: .Center, pad: ui.Insets { top: line_height(13.5) - line_height(12.5), specified: true } }, |mut v| {
                             v.rect("d", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
                             v.text("s", status_label(st), st_txt_st)
@@ -1255,7 +1295,7 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                                 v.text("fc", " · ${run.failed_count} failed", fail_cnt_st)
                             }
                         })
-                        v.text_box("c5", relative_time_label(run.started_ms, a.wall_ms), widths[3], .Fixed { pt: line_height(13.0) }, muted)
+                        table_cell(a, mut v, "c5", relative_time_label(run.started_ms, a.wall_ms), widths[3], body, muted)
                         v.text_box("c6", dur_txt, widths[4], .Fixed { pt: line_height(13.0) }, muted)
                         v.end(move run_row)
                         if expanded {
@@ -1286,18 +1326,14 @@ priv fn draw_admin_jobs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                                     v.text("op", job_op_label(op), detail)
                                     if !err.is_empty() { v.text("er", err, err_t) }
                                 })
-                                v.col("jc2", ui.Box { w: widths[0] }, |mut v| {
-                                    let att_txt = if max_att > 0 { "Attempt $attempts of $max_att" } else { "—" }
-                                    v.text("att", att_txt, m_st)
-                                })
+                                let att_txt = if max_att > 0 { "Attempt $attempts of $max_att" } else { "—" }
+                                table_cell(a, mut v, "jc2", att_txt, widths[0], small, m_st)
                                 v.row("jc3", ui.Box { w: widths[1], gap: 7.0, align: .Center, pad: ui.Insets { top: 20.0 - line_height(13.5), specified: true } }, |mut v| {
                                     v.rect("jd", ui.Box { style: jdot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
                                     v.text("st", status_label(jst), jst_t)
                                 })
                                 if !compact { v.col("jc4", ui.Box { w: widths[2] }, |mut _v| {}) }
-                                v.col("jc5", ui.Box { w: widths[3] }, |mut v| {
-                                    v.text("js", start_lbl, m_st)
-                                })
+                                table_cell(a, mut v, "jc5", start_lbl, widths[3], small, m_st)
                                 v.col("jc6", ui.Box { w: widths[4] }, |mut v| {
                                     v.text("jdur", jdur_txt, m_st)
                                 })
@@ -1335,7 +1371,7 @@ priv fn dir_summary(dir_json: str) -> str {
     if parts.is_empty() { "Empty" } else { std.text.join(parts, " · ") }
 }
 
-pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+pub fn draw_admin_dialogs(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let m_st = st_muted(mut v)
     let f_st = st_faint(mut v)
     let warn_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(col_warn_text()) })
@@ -1505,7 +1541,7 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             let kix: Option<u64> = match le.kind { "shows" => .Some(1u64), "music" => .Some(2u64), _ => .Some(0u64) }
             v.col("lk_c", ui.Box { gap: 6.0 }, |mut v| {
                 v.text("l", "Media type", st_label(mut v))
-                lumen_select_opts(a, mut v, "lkind", "Media type", klabels, kix,
+                lumen_select_opts(mut popup, a, mut v, "lkind", "Media type", klabels, kix,
                     SelectOpts { bg: .Some(col_dialog_field()) }, "lib_kind",
                     |ix| kinds[ix].clone())
             })
@@ -1580,7 +1616,7 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             let rix: Option<u64> = if ue.role == "admin" { .Some(1u64) } else { .Some(0u64) }
             v.col("ur_c", ui.Box { gap: 6.0 }, |mut v| {
                 v.text_box("l", "Role", .Fill, .Fixed { pt: 18.125 }, st_label(mut v))
-                lumen_select_opts(a, mut v, "u_role", "Role", rlabels, rix,
+                lumen_select_opts(mut popup, a, mut v, "u_role", "Role", rlabels, rix,
                     SelectOpts { bg: .Some(col_dialog_field()) }, "user_role",
                     |ix| roles[ix].clone())
             })
@@ -1595,7 +1631,7 @@ pub fn draw_admin_dialogs(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                 let six: Option<u64> = if ue.scope == "selected" { .Some(1u64) } else { .Some(0u64) }
                 v.col("us_c", ui.Box { gap: 6.0 }, |mut v| {
                     v.text_box("l", "Library access", .Fill, .Fixed { pt: 18.125 }, st_label(mut v))
-                    lumen_select_opts(a, mut v, "u_scope", "Library access", slabels, six,
+                    lumen_select_opts(mut popup, a, mut v, "u_scope", "Library access", slabels, six,
                         SelectOpts { bg: .Some(col_dialog_field()) }, "user_scope",
                         |ix| scopes[ix].clone())
                 })

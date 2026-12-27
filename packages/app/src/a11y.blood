@@ -15,6 +15,18 @@ pub fn dispatch_ui_message(mut a: App, json: str, mut cmds: ui.Cmds<Msg>) -> boo
         "dialog" => { update(mut a, .OpenDialog { name: wire.text(json, "name"), id: wire.text(json, "id") }, mut cmds); true }
         "closeDialog" => { update(mut a, .CloseDialog, mut cmds); true }
         "category" => { update(mut a, .SetCategory(wire.text(json, "name")), mut cmds); true }
+        "typeChoice" => {
+            let labels = std.json.decode<Vec<str>>(wire.field(json, "labels")) ?? { return false }
+            let values = std.json.decode<Vec<str>>(wire.field(json, "values")) ?? { return false }
+            if labels.len() != values.len() { return false }
+            let current = wire.text(json, "current")
+            let selected = values.find_index(|x| x == current)
+            let hit = type_choice(a, wire.text(json, "name"), labels.view_of(), selected, wire.text(json, "text"), wire.integer(json, "time"))
+            if hit is .Some((search, index)) {
+                update(mut a, .TypeChoice { search, index, value: values[index].clone() }, mut cmds)
+            } else { update(mut a, .ClearChoiceSearch, mut cmds) }
+            true
+        }
         "highlightChoice" => {
             let index = std.num.parse_u64(wire.field(json, "index")) ?? { return false }
             update(mut a, .HighlightChoice(index), mut cmds)
@@ -72,7 +84,7 @@ pub fn a11y_snapshot(a: App) -> str {
     let libs_raw = a.data("libraries")
     let libs_json = if libs_raw.trim().starts_with("[") { libs_raw } else { "[]" }
     let home_raw = a.data("home")
-    let home_json = if home_raw.trim().starts_with("{") { home_raw } else { "{}" }
+    let home_json = if home_raw.trim().starts_with("{") { home_raw } else { "null" }
     let listing_raw = if a.listing_key.is_empty() { "" } else { a.data(a.listing_key) }
     let listing_json = if listing_raw.trim().starts_with("{") { listing_raw } else { "{}" }
     let item_raw = if detail_route(a) { a.data("item:${a.library}") } else { "" }
@@ -114,16 +126,29 @@ pub fn a11y_snapshot(a: App) -> str {
     for eid in a.expanded_runs { exp_arr.push(j_str(eid)) }
 
     let p = a.player
+    let tracks = if p.settings_open { track_availability(a) } else { TrackAvailability {} }
     let copy_label = match p.info_copy {
         .Copied => "Copied playback info",
         .Failed => "Could not copy playback info",
         _ => "Copy playback info"
     }
-    let drawer_episodes: Vec<str> = []
+    let episode_groups: Vec<str> = []
     if p.drawer_open {
         for group in drawer_groups(p) {
-            for ep in group.episodes { drawer_episodes.push(ep.clone()) }
+            let episodes: Vec<str> = []
+            for ep in group.episodes {
+                let id = wire.text(ep, "id")
+                episodes.push(j_obj([
+                    "\"id\":${j_str(id)}", "\"title\":${j_str(wire.text(ep, "title"))}",
+                    "\"subtitle\":${j_str(episode_card_subtitle(ep, id == p.id))}"
+                ]))
+            }
+            episode_groups.push(j_obj(["\"title\":${j_str(group.title)}", "\"episodes\":${j_arr(episodes)}"]))
         }
+    }
+    let countdown = match p.up_next_in() {
+        .Some(remaining) => j_str(up_next_countdown(remaining)),
+        .None => "null"
     }
     let player_json = j_obj([
         "\"id\":${j_str(p.id)}",
@@ -158,7 +183,7 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"hasEpisodes\":${!p.show_id.is_empty() || !p.drawer_season_id.is_empty() || !p.seasons.is_empty()}",
         "\"drawerOpen\":${p.drawer_open}",
         "\"drawerError\":${j_str(p.episodes_error)}",
-        "\"drawerLoading\":${p.drawer_open && a.waiting("drawer", "") && drawer_episodes.is_empty()}",
+        "\"drawerLoading\":${p.drawer_open && a.waiting("drawer", "") && episode_groups.is_empty()}",
         "\"drawerSeasonId\":${j_str(p.drawer_season_id)}",
         "\"settingsOpen\":${p.settings_open}",
         "\"qualityMenuOpen\":${p.quality_menu_open}",
@@ -168,10 +193,13 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"fullscreen\":${p.fullscreen}",
         "\"posterUrl\":${j_str(p.poster_url)}",
         "\"trackWarning\":${j_str(p.track_warning)}",
+        "\"trackNotice\":${j_str(tracks.notice)}",
+        "\"subtitlesUnavailable\":${tracks.subtitles_unavailable}",
         "\"trackMemoryError\":${j_str(p.track_memory_error)}",
         "\"chapters\":${if p.chapters_json.trim().starts_with("[") { p.chapters_json } else { "[]" }}",
         "\"seasons\":${if p.drawer_open && pick_season(p) { j_arr(p.seasons) } else { "[]" }}",
-        "\"episodes\":${j_arr(drawer_episodes)}",
+        "\"episodeGroups\":${j_arr(episode_groups)}",
+        "\"upNext\":$countdown",
         "\"nextEpisode\":${if p.next_episode_json.trim().starts_with("{") { p.next_episode_json } else { "null" }}",
         "\"prevEpisode\":${if p.prev_episode_json.trim().starts_with("{") { p.prev_episode_json } else { "null" }}"
     ])
@@ -196,7 +224,7 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"subtitleOptions\":${language_pairs(a.preferences.subtitle, true)}",
         "\"qualityOptions\":${if a.has("qualityMemory") { option_pairs(PREF_QUALITIES, PREF_QUALITY_LABELS) } else { "[]" }}",
         "\"loaded\":${a.preferences.loaded}",
-        "\"dirty\":${a.preferences.dirty}",
+        "\"dirty\":${a.playback_dirty()}",
         "\"saving\":${a.preferences.saving}",
         "\"savedNote\":${j_str(a.preferences.saved_note)}",
         "\"saveError\":${j_str(a.preferences.save_error)}",
@@ -209,7 +237,7 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"loadError\":${j_str(a.encoding.load_error)}",
         "\"encoderOptions\":${option_pairs(ENCODERS, ENCODER_LABELS)}",
         "\"loaded\":${a.encoding.loaded}",
-        "\"dirty\":${a.encoding.dirty}",
+        "\"dirty\":${a.encoding.dirty()}",
         "\"saving\":${a.encoding.saving}",
         "\"savedNote\":${j_str(a.encoding.saved_note)}",
         "\"saveError\":${j_str(a.encoding.save_error)}",

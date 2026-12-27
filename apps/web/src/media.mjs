@@ -5,8 +5,8 @@
 // audio track switching, frame stepping, 20s load timeout, and live telemetry.
 
 function getSessionStreams(session) {
-  if (Array.isArray(session?.media?.streams)) return session.media.streams
   if (Array.isArray(session?.streams)) return session.streams
+  if (Array.isArray(session?.media?.streams)) return session.media.streams
   return []
 }
 
@@ -52,7 +52,7 @@ function audioCodecProbe(codec, mime = 'audio/mp4') {
   return mapped ? `${mime}; codecs="${mapped}"` : null
 }
 
-function canDirectPlay(v, session) {
+function canDirectPlay(v, { session, audioStreams }, index) {
   const media = session?.media
   if (!media) return true
   const mime = media.mimeType
@@ -60,8 +60,9 @@ function canDirectPlay(v, session) {
   if (v.canPlayType(mime) === '') return false
   const streams = getSessionStreams(session)
   const video = media.video || streams.find(s => s.kind === 'video' && !s.attachedPic && !s.isAttachedPicture)
-  const audioStreams = streams.filter(s => s.kind === 'audio').sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0))
-  const audio = audioStreams.find(s => s.isDefault) || audioStreams[0]
+  const audio = audioStreams[index]
+  // Without AudioTrackList a browser can only play the file's default audio directly.
+  if (!v.audioTracks && audio !== (audioStreams.find(s => s.isDefault) || audioStreams[0])) return false
   if (video) {
     const vc = String(video.codec || '').toLowerCase()
     const mapped = VIDEO_CODECS[vc]
@@ -143,7 +144,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   let convertedFormat = 'mp4'
   let convertedVideo = 'copy'
   let convertedAudio = 'aac'
-  let activeAudioIndex = null
+  let activeAudioIndex = -1
   let activeSubtitleId = ''
   let prevSubtitleId = ''
   let subtitleAbort = null
@@ -157,10 +158,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
   let playGen = 0
   let firstFrameReady = false
   let playPending = false
+  let waitingAt = null
   let awaitingConvertedSeek = false
   let resume = null
-  let isBuffering = false
-  let lastTimePos = -1
   let pendingVol = null
   let pendingVolUntil = 0
 
@@ -180,8 +180,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     playPending = false
     firstFrameReady = false
     awaitingConvertedSeek = false
-    isBuffering = false
-    lastTimePos = -1
+    waitingAt = null
     pendingVol = null
     current = null
     resume = null
@@ -246,23 +245,24 @@ export function createWebMediaController(videoHost, deliverEvent) {
     }
   }
 
-  function syncSubtitles(v) {
-    if (!v) return
-    const offset = (converted && !adaptiveMode) ? convertedOffset : 0
-    for (const track of Array.from(v.textTracks || [])) {
-      if (
-        track !== loadedSub?.element.track &&
-        track.mode === 'showing' &&
-        (track.kind === 'subtitles' || track.kind === 'captions')
-      ) {
+  function syncTrackModes(v) {
+    if (v !== videoEl) return
+    const selected = loadedSub?.element.track
+    for (const track of Array.from(v.textTracks)) {
+      if (track === selected) {
+        if (track.mode !== 'showing') track.mode = 'showing'
+      } else if (track.mode === 'showing' && (track.kind === 'subtitles' || track.kind === 'captions')) {
         track.mode = 'disabled'
       }
     }
-    if (loadedSub) {
-      if (loadedSubOffset !== offset) retimeLoadedSub(loadedSub, offset)
-      loadedSub.element.track.mode = 'showing'
-      refreshPausedCue(v)
-    }
+  }
+
+  function syncSubtitles(v) {
+    if (!v || v !== videoEl) return
+    const offset = (converted && !adaptiveMode) ? convertedOffset : 0
+    if (loadedSub && loadedSubOffset !== offset) retimeLoadedSub(loadedSub, offset)
+    syncTrackModes(v)
+    if (loadedSub) refreshPausedCue(v)
     loadedSubOffset = offset
   }
 
@@ -272,8 +272,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const dropped = q ? String(q.droppedVideoFrames ?? 0) : '0'
     const vRes = videoEl.videoWidth > 0 && videoEl.videoHeight > 0 ? `${videoEl.videoWidth}×${videoEl.videoHeight}` : ''
     const pDim = `${Math.round(videoEl.clientWidth || 0)}×${Math.round(videoEl.clientHeight || 0)}`
-    const streams = getSessionStreams(current.session)
-    const audioCount = streams.filter(s => s.kind === 'audio').length
+    const audioCount = current.audioStreams.length
     const audioSwitchable = audioCount > 0 && (converted || adaptiveMode || videoEl.audioTracks?.length === audioCount)
     const vid = current.session?.media?.video
     const protoRaw = location.protocol.replace(':', '')
@@ -311,8 +310,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
     })
   }
 
-  function emitTime() {
+  function emitTime(event) {
     if (!videoEl || !current || resume) return
+    if (event && event.target !== videoEl) return
     if (converted && !adaptiveMode && awaitingConvertedSeek) return
     deliverEvent({ kind: 'clock', key: String(-new Date().getTimezoneOffset() * 60), value: String(Date.now()) })
     const b = videoEl.buffered
@@ -326,6 +326,17 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const sessionDur = Number(current?.session?.durationSeconds || 0)
     const duration = (converted && !adaptiveMode && sessionDur > 0) ? sessionDur : (rawDur || sessionDur)
     const position = offset + rawPos
+    if (videoEl.paused) waitingAt = null
+    else if (event?.type === 'waiting') waitingAt = rawPos
+    if (waitingAt !== null) {
+      // WebKit can advance after a seek without ever leaving HAVE_CURRENT_DATA.
+      if (event?.type === 'seeking') waitingAt = rawPos
+      if (event?.type === 'timeupdate' && !videoEl.seeking && rawPos > waitingAt) waitingAt = null
+      if (event?.type === 'seeked' && !videoEl.seeking && videoEl.readyState >= videoEl.HAVE_CURRENT_DATA) {
+        const complete = rawDur > 0 && bufferedRanges.some(r => r.start <= position && r.end >= offset + rawDur - 0.5)
+        if (complete || videoEl.readyState >= videoEl.HAVE_FUTURE_DATA) waitingAt = null
+      }
+    }
     deliverEvent({
       kind: 'web.media',
       key: 'time',
@@ -333,7 +344,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
         position,
         duration,
         bufferedRanges,
-        buffering: !videoEl.paused && (isBuffering || videoEl.readyState < 2),
+        buffering: waitingAt !== null || (!firstFrameReady && videoEl.readyState < videoEl.HAVE_FUTURE_DATA && !videoEl.paused),
         paused: videoEl.paused,
       }),
     })
@@ -349,16 +360,19 @@ export function createWebMediaController(videoHost, deliverEvent) {
       params.set('video', convertedVideo)
     }
     params.set('audio', convertedAudio)
-    if (activeAudioIndex !== null && activeAudioIndex !== '') {
-      params.set('audioIndex', String(activeAudioIndex))
-    }
+    if (activeAudioIndex >= 0) params.set('audioIndex', String(activeAudioIndex))
     if (startSec > 0.5) {
       params.set('start', startSec.toFixed(3))
     }
     return `${base}?${params.toString()}`
   }
 
-  function pickConversionProfile(v, session) {
+  function enableAudioTrack(v) {
+    if (activeAudioIndex < 0 || v.audioTracks?.length !== current.audioStreams.length) return
+    for (let i = 0; i < v.audioTracks.length; i++) v.audioTracks[i].enabled = i === activeAudioIndex
+  }
+
+  function pickConversionProfile(v, session, switchingAudio = false) {
     const audioOnly = isAudioOnlyMedia(session)
     const canMp4 = v.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"') !== ''
     const canWebm = v.canPlayType('video/webm; codecs="vp8, opus"') !== ''
@@ -375,7 +389,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
       const vs = session?.media?.video || streams.find(s => s.kind === 'video' && !s.attachedPic && !s.isAttachedPicture)
       const vc = String(vs?.codec || '').toLowerCase()
       convertedVideo = (vc === 'h264' || vc === 'avc' || vc === 'avc1') ? 'copy' : 'h264'
-      convertedAudio = 'aac'
+      const audio = current.audioStreams[activeAudioIndex]
+      const copy = !switchingAudio && audio?.codec === 'aac' && v.canPlayType(audioCodecProbe('aac')) !== ''
+      convertedAudio = copy ? 'copy' : 'aac'
     } else {
       convertedFormat = 'webm'
       convertedVideo = 'vp8'
@@ -383,7 +399,11 @@ export function createWebMediaController(videoHost, deliverEvent) {
     }
   }
 
-  function armLoadTimeout() {
+  function beginLoad() {
+    playGen++
+    playPending = false
+    waitingAt = null
+    firstFrameReady = false
     if (loadTimer) clearTimeout(loadTimer)
     loadTimer = setTimeout(() => {
       loadTimer = 0
@@ -447,7 +467,6 @@ export function createWebMediaController(videoHost, deliverEvent) {
       const nextSub = { id: streamId, element, cues }
       const offset = (converted && !adaptiveMode) ? convertedOffset : 0
       if (offset > 0) retimeLoadedSub(nextSub, offset)
-      element.track.mode = 'showing'
       if (loadedSub) removeTrackEl(loadedSub.element)
       loadedSub = nextSub
       loadedSubOffset = offset
@@ -461,6 +480,10 @@ export function createWebMediaController(videoHost, deliverEvent) {
     } finally {
       if (subtitleAbort === ac) subtitleAbort = null
     }
+  }
+
+  function canRetryWithConversion() {
+    return current && (!converted || convertedVideo === 'copy' || convertedAudio === 'copy')
   }
 
   function requestPlay(v, gen, reportFailure = false) {
@@ -481,7 +504,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
         deliverEvent({ kind: 'web.media', key: 'blocked', body: '' })
       } else if (reportFailure && err?.name !== 'AbortError') {
         // The media error event handles fallback from direct play or stream copy.
-        if (err?.name === 'NotSupportedError' && current && (!converted || convertedVideo === 'copy')) return
+        if (err?.name === 'NotSupportedError' && canRetryWithConversion()) return
         deliverEvent({ kind: 'web.media', key: 'error', body: String(err?.message || 'Video playback failed.') })
       }
     })
@@ -504,10 +527,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   }
 
   function startPlaybackSource(v, startSec, paused) {
-    playGen++
-    playPending = false
-    firstFrameReady = false
-    armLoadTimeout()
+    beginLoad()
     // WebKit can lose a seek before metadata or stall if play races the initial seek.
     resume = !converted && startSec > 0 ? { position: startSec, paused } : null
     v.src = converted ? buildTranscodeUrl(startSec) : current.url
@@ -524,7 +544,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     if (mode === 'original') {
       adaptiveMode = false
       activeQuality = ''
-      const canDirect = canDirectPlay(v, current.session)
+      const canDirect = canDirectPlay(v, current, activeAudioIndex)
       if (canDirect) {
         converted = false
         convertedOffset = 0
@@ -550,7 +570,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
       return
     }
 
-    const audioIdx = activeAudioIndex !== null && activeAudioIndex !== '' ? Number(activeAudioIndex) : 0
+    const audioIdx = Math.max(0, activeAudioIndex)
     const baseAdaptive = `${current.streamPath}/adaptive/${audioIdx}`
     const qStr = `?grant=${encodeURIComponent(current.grant)}`
     const st = {
@@ -583,13 +603,10 @@ export function createWebMediaController(videoHost, deliverEvent) {
     adaptiveMode = true
     converted = true
     convertedOffset = 0
-    firstFrameReady = false
-    playGen++
-    playPending = false
     const opening = { position: startSec, paused }
     resume = opening
     v.pause()
-    armLoadTimeout()
+    beginLoad()
 
     try {
       const mr = await fetch(`${baseAdaptive}/master.m3u8${qStr}`, { credentials: 'same-origin', signal: st.abort.signal })
@@ -814,70 +831,43 @@ export function createWebMediaController(videoHost, deliverEvent) {
     v.setAttribute('referrerpolicy', 'no-referrer')
     // The browser's floating video toggle can intercept clicks on our settings panel.
     v.disablePictureInPicture = true
-    // WebKit can disable our selected track after loadeddata as embedded tracks arrive.
+    // In-band captions can arrive after loadeddata and reset the viewer's selection.
     v.textTracks.addEventListener('change', () => {
-      if (videoEl === v && !awaitingConvertedSeek && loadedSub?.element.track.mode === 'disabled') syncSubtitles(v)
+      if (!awaitingConvertedSeek) syncTrackModes(v)
     })
     v.addEventListener('loadedmetadata', () => {
-      if (!resume || v !== videoEl || adaptiveMode) return
+      if (!current || v !== videoEl || adaptiveMode) return
+      if (!converted) enableAudioTrack(v)
+      if (!resume) return
       v.currentTime = resume.position
       finishResume(v)
     })
-    v.addEventListener('pause', () => {
-      if (videoEl !== v) return
-      isBuffering = false
-      emitTime()
-    })
-    const markReady = () => {
-      // WebKit can restore the old stream's gain any time before the new decoder is ready.
+    function ready(event) {
+      if (v !== videoEl) return
+      // WebKit can restore the old stream's gain before the new decoder is ready.
       if (!firstFrameReady && pendingVol) {
         v.muted = pendingVol.muted
         v.volume = pendingVol.level
       }
       firstFrameReady = true
       awaitingConvertedSeek = false
+      waitingAt = null
       if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0 }
-    }
-    v.addEventListener('playing', () => {
-      if (videoEl !== v) return
-      markReady()
-      playPending = false
-      isBuffering = false
-      deliverEvent({ kind: 'web.media', key: 'playing', body: '' })
-      emitTime()
-      emitInfo()
-    })
-    const mediaReady = event => {
-      if (videoEl !== v) return
-      markReady()
-      if (v.readyState >= 2 && !v.seeking) isBuffering = false
       if (event.type === 'loadeddata') syncSubtitles(v)
-      if (!playPending) deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
+      if (event.type === 'playing') {
+        playPending = false
+        deliverEvent({ kind: 'web.media', key: 'playing', body: '' })
+      } else if (!playPending) {
+        deliverEvent({ kind: 'web.media', key: 'ready', body: '' })
+      }
       emitTime()
-      if (event.type === 'loadeddata') emitInfo()
+      if (event.type !== 'canplay') emitInfo()
     }
-    v.addEventListener('loadeddata', mediaReady)
-    v.addEventListener('canplay', mediaReady)
-    v.addEventListener('waiting', () => {
-      if (videoEl !== v || !current) return
-      isBuffering = !v.paused
-      emitTime()
-    })
-    v.addEventListener('seeking', () => { if (videoEl === v) emitTime() })
-    v.addEventListener('seeked', () => {
-      if (videoEl !== v) return
+    for (const name of ['playing', 'loadeddata', 'canplay']) v.addEventListener(name, ready)
+    for (const name of ['pause', 'waiting', 'seeking', 'progress', 'timeupdate']) v.addEventListener(name, emitTime)
+    v.addEventListener('seeked', event => {
       finishResume(v)
-      if (v.readyState >= 2 && !v.seeking) isBuffering = false
-      lastTimePos = Number.isFinite(v.currentTime) ? v.currentTime : -1
-      emitTime()
-    })
-    v.addEventListener('progress', () => { if (videoEl === v) emitTime() })
-    v.addEventListener('timeupdate', () => {
-      if (videoEl !== v) return
-      const pos = Number.isFinite(v.currentTime) ? v.currentTime : 0
-      if (isBuffering && !v.paused && lastTimePos >= 0 && pos > lastTimePos) isBuffering = false
-      lastTimePos = pos
-      emitTime()
+      emitTime(event)
     })
     v.addEventListener('volumechange', () => {
       if (videoEl !== v) return
@@ -902,18 +892,15 @@ export function createWebMediaController(videoHost, deliverEvent) {
       deliverEvent({ kind: 'web.media', key: 'ended', body: '' })
     })
     v.addEventListener('error', () => {
-      if (videoEl !== v || adaptiveMode) return
-      if (current && (!converted || convertedVideo === 'copy')) {
+      if (v !== videoEl || adaptiveMode) return
+      if (canRetryWithConversion()) {
         const resumePos = converted ? convertedOffset + (v.currentTime || 0) : (resume?.position ?? (v.currentTime || current.startSeconds || 0))
         const wasPaused = resume?.paused ?? (firstFrameReady ? v.paused : !!current.paused)
         converted = true
         convertedOffset = resumePos
-        if (convertedVideo === 'copy') {
-          convertedVideo = convertedFormat === 'webm' ? 'vp8' : 'h264'
-        } else {
-          pickConversionProfile(v, current.session)
-          if (convertedVideo === 'copy') convertedVideo = convertedFormat === 'webm' ? 'vp8' : 'h264'
-        }
+        pickConversionProfile(v, current.session)
+        if (convertedVideo === 'copy') convertedVideo = 'h264'
+        if (convertedAudio === 'copy') convertedAudio = 'aac'
         startPlaybackSource(v, resumePos, wasPaused)
         return
       }
@@ -937,16 +924,18 @@ export function createWebMediaController(videoHost, deliverEvent) {
         cleanupAdaptive()
         const p = JSON.parse(body || '{}')
         current = p
-        activeAudioIndex = null
+        p.audioStreams = getSessionStreams(p.session).filter(s => s.kind === 'audio').sort((a, b) => a.ordinal - b.ordinal)
+        activeAudioIndex = p.audioStreams.findIndex(s => s.id === p.initialAudioId)
+        if (activeAudioIndex < 0 && p.audioStreams.length) {
+          activeAudioIndex = Math.max(0, p.audioStreams.findIndex(s => s.isDefault))
+        }
         activeSubtitleId = p.initialSubtitleId || ''
         prevSubtitleId = activeSubtitleId
         const v = videoEl || createVideoElement()
-        isBuffering = false
-        lastTimePos = -1
         pendingVol = null
         if (typeof p.muted === 'boolean' || typeof p.volume === 'number') setVolume(v, p)
 
-        const canDirect = canDirectPlay(v, p.session)
+        const canDirect = canDirectPlay(v, p, activeAudioIndex)
         const canCopy = !isAudioOnlyMedia(p.session) && canCopyVideoInBrowser(v, p.session)
         directPlayable = canDirect || canCopy || isAudioOnlyMedia(p.session)
         const wantQ = p.quality || 'original'
@@ -1038,23 +1027,22 @@ export function createWebMediaController(videoHost, deliverEvent) {
       } else if (method === 'subtitle') {
         applySubtitle(body)
       } else if (method === 'audio') {
-        const aStreams = getSessionStreams(current?.session).filter(x => x.kind === 'audio')
-        const aIdx = aStreams.findIndex(x => x.id === body)
-        activeAudioIndex = aIdx >= 0 ? aIdx : 0
-        if (current) {
-          const pos = resume?.position ?? (convertedOffset + (videoEl.currentTime || 0))
-          const wasPaused = resume?.paused ?? videoEl.paused
-          if (!converted && !adaptiveMode && videoEl.audioTracks?.length === aStreams.length) {
-            for (let i = 0; i < aStreams.length; i++) videoEl.audioTracks[i].enabled = i === activeAudioIndex
-            emitInfo()
-          } else if (adaptiveMode) {
-            startAdaptive(videoEl, qualityMode, pos, wasPaused)
-          } else {
-            converted = true
-            convertedOffset = pos
-            pickConversionProfile(videoEl, current.session)
-            startPlaybackSource(videoEl, pos, wasPaused)
-          }
+        if (!current) return
+        const index = current.audioStreams.findIndex(s => s.id === body)
+        if (index < 0 || index === activeAudioIndex) return
+        activeAudioIndex = index
+        const pos = resume?.position ?? (convertedOffset + (videoEl.currentTime || 0))
+        const wasPaused = resume?.paused ?? videoEl.paused
+        if (adaptiveMode) {
+          startAdaptive(videoEl, qualityMode, pos, wasPaused)
+        } else if (!converted && canDirectPlay(videoEl, current, index)) {
+          enableAudioTrack(videoEl)
+          emitInfo()
+        } else {
+          converted = true
+          convertedOffset = pos
+          pickConversionProfile(videoEl, current.session, true)
+          startPlaybackSource(videoEl, pos, wasPaused)
         }
       } else if (method === 'quality') {
         if (!current) return

@@ -58,14 +58,21 @@ pub fn on_msg(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
     move cmds
 }
 
-// The trigger cannot take focus while a modal menu still covers it.
-pub fn restore_select_focus(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
+// A control covered by a modal can only take focus after the new layout is presented.
+pub fn restore_focus(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
     let id = a.restore_trigger
     if id.is_none() { return false }
     a.restore_trigger = ui.Id.none()
+    // The drawer is nonmodal. Closing it must leave focus on a surviving player control.
+    if id == episode_trigger_id() && scene.control(scene.focused()).is_some() { return false }
     scene.input_with(mut a, .Focus { id }, draw, on_msg)
     if scene.focused() != id { return false }
-    a.keyboard_focus = id
+    if a.choice.tab is .Some(reverse) {
+        a.choice.tab = .None
+        scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, draw, on_msg)
+        follow_settings_tab(mut a, mut scene, reverse)
+    }
+    a.keyboard_focus = scene.focused()
     scene.invalidate()
     true
 }
@@ -96,7 +103,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ReloadApp => a.emit(cmd_reload()),
         .OpenMenu { name, id } => {
             if name == "choice" {
-                a.choice_highlight = .None
+                a.choice = SelectState { bar: a.choice.bar }
                 a.choice_open = if a.choice_open == id { "" } else { id }
             } else if a.menu == name && a.menu_id == id {
                 a.close_menus()
@@ -115,7 +122,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetCategory(cat) => {
             if a.category != cat { a.form_error = "" }
             a.category = cat
-            a.choice_open = ""
+            a.close_choice()
             prepare_settings(mut a)
         }
         .FieldChanged { name, value } => handle_field_change(mut a, name, value),
@@ -126,14 +133,33 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ToggleField(name) => handle_toggle(mut a, name),
         .FocusTab(id) => cmds.focus(id),
-        .HighlightChoice(index) => a.choice_highlight = .Some(index),
+        .FocusQuality { id, index } => {
+            handle_choice(mut a, "pref_quality", PREF_QUALITIES[index])
+            cmds.focus(id)
+        }
+        .TypeChoice { search, index, value } => {
+            if a.choice_open == search.name {
+                a.choice.point_at(index)
+            } else if a.choice_open.is_empty() { handle_choice(mut a, search.name, value) }
+            a.choice.search = search
+        }
+        .ClearChoiceSearch => a.choice.search = SelectSearch {},
+        .TabChoice { trigger, reverse } => {
+            a.close_choice()
+            a.restore_trigger = trigger
+            a.choice.tab = .Some(reverse)
+        }
+        .HighlightChoice(index) => a.choice.point_at(index),
+        .HoverChoice(index) => a.choice.hover(index),
         .FinishChoice { trigger, value } => {
-            let name = std.mem.take(mut a.choice_open)
-            if value is .Some(selection) { handle_choice(mut a, name, selection) }
+            if value is .Some(selection) {
+                let name = a.choice_open.clone()
+                handle_choice(mut a, name, selection)
+            } else { a.close_choice() }
             if a.desktop { a.restore_trigger = trigger }
         }
         .SelectChoice { name, value } => handle_choice(mut a, name, value),
-        .SubmitForm(form) => handle_submit(mut a, form),
+        .SubmitForm(form) => handle_submit(mut a, form, mut cmds),
         .Action { name, id } => handle_action(mut a, name, id),
         .PlayerSeek(sec) => apply_seek(mut a, sec.to_f64()),
         .PlayerSeekPreview(sec, hover) => {
@@ -141,17 +167,18 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.player.timeline_hover_sec = hover
             a.reveal_controls()
         }
-        .ScrollPage(target) => a.scrollbar.target = .Some(target),
-        .DragPage(ev) => a.scrollbar.drag(ev),
+        .ScrollPage(key) => {
+            if a.choice_open.is_empty() { a.scrollbar.press(key) }
+            else { a.choice.bar.press(key) }
+        }
+        .DragPage(ev) => {
+            if a.choice_open.is_empty() { a.scrollbar.drag(ev) }
+            else { a.choice.bar.drag(ev) }
+        }
         .PlayerTimelineHover(sec) => {
             a.player.timeline_hover_sec = sec
         }
-        .PlayerVolume(vol) => {
-            a.player.volume = vol.round().to_f64()
-            a.player.muted = a.player.volume <= 0.0
-            a.reveal_controls()
-            apply_volume(mut a)
-        }
+        .PlayerVolume(vol) => apply_volume(mut a, vol.to_f64()),
         .PlayerKey(key) => handle_player_key(mut a, key),
         .PlayerWheel { dy, time } => {
             if dy == 0.0 || !a.playing() { return }
@@ -200,7 +227,7 @@ priv fn handle_escape(mut a: App) {
         let _ = handle_account_action(mut a, "cancel-login", "")
         return
     }
-    if !a.choice_open.is_empty() { a.choice_open = ""; return }
+    if !a.choice_open.is_empty() { a.close_choice(); return }
     if !a.menu.is_empty() { a.close_menus(); return }
     if a.playing() {
         if a.player.drawer_open { a.close_episode_drawer(); return }
@@ -213,7 +240,23 @@ priv fn handle_escape(mut a: App) {
     if a.navigation_open { a.navigation_open = false }
 }
 
+fn EncodingDraft.edited(mut e: EncodingDraft) {
+    e.save_error = ""
+    e.saved_note = ""
+}
+
+fn PrefDraft.edited(mut p: PrefDraft) {
+    p.save_error = ""
+    p.saved_note = ""
+}
+
+fn DownloadDraft.edited(mut d: DownloadDraft) {
+    d.save_error = ""
+    d.saved_note = ""
+}
+
 priv fn handle_field_change(mut a: App, name: str, value: str) {
+    a.warning = .None
     a.set_field(name.clone(), value.clone())
     match name {
         "route" => a.form_error = "",
@@ -244,27 +287,21 @@ priv fn handle_field_change(mut a: App, name: str, value: str) {
             a.dl_draft.free_percent = clamped
             a.dl_draft.free_text = "$clamped"
             a.dl_draft.free_invalid = false
-            a.dl_draft.dirty = true
-            a.dl_draft.saved_note = ""
+            a.dl_draft.edited()
         }
         "dl_free_text" => {
             a.dl_draft.free_text = value.clone()
-            let t = value.trim()
-            let parsed: Option<i64> = try std.num.parse_i64(t)
-            if parsed is .Some(p) && p >= 5 && p <= 75 && "$p" == t {
-                a.dl_draft.free_percent = p
-                a.dl_draft.free_invalid = false
-            } else {
-                a.dl_draft.free_invalid = true
-            }
-            a.dl_draft.dirty = true
-            a.dl_draft.saved_note = ""
+            let parsed = std.num.parse_f64(value) ?? 0.0
+            let p = if parsed.is_finite() { parsed } else { 0.0 }
+            a.dl_draft.free_invalid = !(p >= 5.0 && p <= 75.0 && p == p.round())
+            a.dl_draft.free_percent = p.clamp(5.0, 75.0).round().to_i64()
+            a.dl_draft.edited()
         }
-        "tc_ffmpeg" => { a.encoding.ffmpeg = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_gpus" => { a.encoding.gpus = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_threads" => { a.encoding.threads = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_max_jobs" => { a.encoding.max_jobs = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_gpu_jobs" => { a.encoding.gpu_jobs = value.clone(); a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "tc_ffmpeg" => { a.encoding.ffmpeg = value.clone(); a.encoding.edited() }
+        "tc_gpus" => { a.encoding.gpus = value.clone(); a.encoding.edited() }
+        "tc_threads" => { a.encoding.threads = job_limit_text(value); a.encoding.edited() }
+        "tc_max_jobs" => { a.encoding.max_jobs = job_limit_text(value); a.encoding.edited() }
+        "tc_gpu_jobs" => { a.encoding.gpu_jobs = job_limit_text(value); a.encoding.edited() }
         _ => {}
     }
 }
@@ -283,21 +320,21 @@ priv fn handle_toggle(mut a: App, name: str) {
         "lib_enabled" => a.library_edit.enabled = !a.library_edit.enabled,
         "user_can_dl" => a.user_edit.can_download = !a.user_edit.can_download,
         "user_active" => a.user_edit.is_active = !a.user_edit.is_active,
-        "dl_aggressive" => { a.dl_draft.aggressive = !a.dl_draft.aggressive; a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
+        "dl_aggressive" => { a.dl_draft.aggressive = !a.dl_draft.aggressive; a.dl_draft.edited() }
         "rtx_vsr" => {
             a.gpu_enabled = !a.gpu_enabled
-            a.preferences.dirty = true
-            a.preferences.saved_note = ""
+            a.preferences.edited()
         }
-        "upd_auto" => { a.updates.automatic_draft = !a.updates.automatic_draft; a.updates.automatic_dirty = true }
-        "tc_enabled" => { a.encoding.enabled = !a.encoding.enabled; a.encoding.dirty = true; a.encoding.saved_note = "" }
-        "tc_sw" => { a.encoding.software_video = !a.encoding.software_video; a.encoding.dirty = true; a.encoding.saved_note = "" }
+        "upd_auto" => { a.updates.automatic_draft = !a.updates.automatic_draft; a.updates.automatic_dirty = a.updates.automatic != .Some(a.updates.automatic_draft) }
+        "tc_enabled" => { a.encoding.enabled = !a.encoding.enabled; a.encoding.edited() }
+        "tc_sw" => { a.encoding.software_video = !a.encoding.software_video; a.encoding.edited() }
         _ => {}
     }
 }
 
 priv fn handle_choice(mut a: App, name: str, value: str) {
-    a.choice_open = ""
+    a.close_choice()
+    a.warning = .None
     a.set_field(name.clone(), value.clone())
     match name {
         "browse_sort" => {
@@ -319,17 +356,16 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
                 a.force_get("admin_libraries", "/admin/libraries")
             }
         }
-        "pref_audio" => { a.preferences.audio = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
-        "pref_subtitle" => { a.preferences.subtitle = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
-        "pref_quality" => { a.preferences.quality = value.clone(); a.preferences.dirty = true; a.preferences.saved_note = "" }
-        "dl_watched" => { a.dl_draft.delete_watched = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
-        "dl_unopened" => { a.dl_draft.remove_unopened = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
-        "dl_cache" => { a.dl_draft.streaming_cache = value.clone(); a.dl_draft.dirty = true; a.dl_draft.saved_note = "" }
+        "pref_audio" => { a.preferences.audio = value.clone(); a.preferences.edited() }
+        "pref_subtitle" => { a.preferences.subtitle = value.clone(); a.preferences.edited() }
+        "pref_quality" => { a.preferences.quality = value.clone(); a.preferences.edited() }
+        "dl_watched" => { a.dl_draft.delete_watched = value.clone(); a.dl_draft.edited() }
+        "dl_unopened" => { a.dl_draft.remove_unopened = value.clone(); a.dl_draft.edited() }
+        "dl_cache" => { a.dl_draft.streaming_cache = value.clone(); a.dl_draft.edited() }
         "tc_encoder" => {
             a.encoding.encoder = value.clone()
             a.encoding.gpus = if value == "vaapi" { "/dev/dri/renderD128" } else { "0" }
-            a.encoding.dirty = true
-            a.encoding.saved_note = ""
+            a.encoding.edited()
         }
         "pl_audio" => {
             a.player.audio_id = value.clone()
@@ -365,8 +401,8 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
     }
 }
 
-priv fn handle_submit(mut a: App, form: str) {
-    if submit_admin_form(mut a, form) || submit_settings_form(mut a, form) || submit_watch_form(mut a, form) { return }
+priv fn handle_submit(mut a: App, form: str, mut cmds: ui.Cmds<Msg>) {
+    if submit_admin_form(mut a, form) || submit_settings_form(mut a, form, mut cmds) || submit_watch_form(mut a, form) { return }
     match form {
         "server" => submit_discover(mut a, a.field("server_address")),
         "login" => submit_login(mut a),
@@ -863,11 +899,14 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
             if ok && validate_load_response(req.key, body) {
                 let stored = body.clone()
                 let reduced = false
+                let resolve_library = false
                 if req.key == "libraries" {
                     let allowed = std.BTreeSet.new<str>()
                     for lib in wire.elements(body) { let _ = allowed.insert(wire.text(lib, "id")) }
                     reduced = a.cache.access_reduced(allowed)
                     if reduced { invalidate_access(mut a) }
+                    // A late sidebar response must not retry a listing the viewer is already looking at.
+                    resolve_library = a.section == "library" && (reduced || a.listing_key.is_empty() || !allowed.contains(a.library))
                 } else if req.key.starts_with("item:") {
                     let inner = wire.field(body, "item")
                     if inner.trim().starts_with("{") {
@@ -894,8 +933,7 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                 a.cache.put(req.key.clone(), stored.clone(), a.now_ms)
                 if req.key == "admin_jobs" { a.reconcile_job_filter() }
                 if req.key == "libraries" {
-                    let keep_listing_err = !reduced && a.section == "library" && !a.library.is_empty() && !find_by_id(stored, a.library).is_empty() && !a.listing_key.is_empty() && !a.issue(a.listing_key).is_empty()
-                    if (a.section == "library" && !keep_listing_err) || (reduced && a.path == "/search") { prepare_browse(mut a) }
+                    if resolve_library || (reduced && a.path == "/search") { prepare_browse(mut a) }
                     if reduced && detail_route(a) { prepare_details(mut a) }
                     if reduced && a.path == "/" && !a.cache.libraries.is_empty() && a.issue("home").is_empty() {
                         a.load_get("home", "/home")
@@ -1172,7 +1210,6 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                 "save-prefs" => {
                     a.preferences.saving = false
                     if ok {
-                        a.preferences.dirty = false
                         a.preferences.saved_note = "Playback settings saved."
                         a.preferences.orig_audio = a.preferences.audio.clone()
                         a.preferences.orig_subtitle = a.preferences.subtitle.clone()
@@ -1219,7 +1256,6 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                 "save-tc" => {
                     a.encoding.saving = false
                     if ok {
-                        a.encoding.dirty = false
                         a.encoding.saved_note = "Transcoding settings saved."
                         a.encoding.orig_enabled = a.encoding.enabled
                         a.encoding.orig_encoder = a.encoding.encoder.clone()
@@ -1407,14 +1443,16 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     if saved_q.is_empty() { saved_q = def_q }
                     if !saved_q.is_empty() { a.player.quality = saved_q }
                     let tracks = std.json.decode<Vec<wire.PlayableStream>>(a.player.streams_json) ?? []
+                    let text = subtitles_available(a)
+                    tracks.retain(|t| t.kind != "subtitle" || (text && wire.text_subtitle(t.codec ?? "")))
                     a.player.default_tracks = wire.default_tracks(tracks, tm)
-                    let pref_sub = if a.has("textSubtitles") {
-                        wire.selected_tracks(tracks, wire.text(body, "sourceId"), tm).subtitle
-                    } else { "" }
+                    let selection = wire.selected_tracks(tracks, wire.text(body, "sourceId"), tm)
+                    a.player.audio_id = selection.audio.clone()
+                    let pref_sub = selection.subtitle.clone()
                     a.player.subtitle_id = pref_sub.clone()
                     a.player.prev_subtitle_id = pref_sub.clone()
                     let url = "${a.player.stream_path}?grant=${wire.component(a.player.grant)}"
-                    let payload = "{\"url\":${wire.quote(url)},\"startSeconds\":${a.player.position},\"paused\":${a.player.paused},\"volume\":${a.player.volume},\"muted\":${a.player.muted},\"quality\":${wire.quote(a.player.quality)},\"initialSubtitleId\":${wire.quote(pref_sub)},\"sessionId\":${wire.quote(a.player.session_id)},\"streamPath\":${wire.quote(a.player.stream_path)},\"grant\":${wire.quote(a.player.grant)},\"session\":$body}"
+                    let payload = "{\"url\":${wire.quote(url)},\"startSeconds\":${a.player.position},\"paused\":${a.player.paused},\"volume\":${a.player.volume},\"muted\":${a.player.muted},\"quality\":${wire.quote(a.player.quality)},\"initialAudioId\":${wire.quote(selection.audio)},\"initialSubtitleId\":${wire.quote(pref_sub)},\"sessionId\":${wire.quote(a.player.session_id)},\"streamPath\":${wire.quote(a.player.stream_path)},\"grant\":${wire.quote(a.player.grant)},\"session\":$body}"
                     a.emit(cmd_web_media("start", payload))
                     a.emit(cmd_timer(TIMER_PLAYER_TICK, 10000u64))
                 }

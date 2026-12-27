@@ -145,9 +145,9 @@ priv fn has_non_default_browse(a: App) -> bool {
     has_active_filters(a) || (!s.is_empty() && s != "title") || d == "desc"
 }
 
-priv fn availability_filter(mut v: ui.View<Msg>, a: App, labels: [str], options: [str], index: Option<u64>) {
+priv fn availability_filter(mut popup: SelectPopup, mut v: ui.View<Msg>, a: App, labels: [str], options: [str], index: Option<u64>) {
     v.col("avail_c", ui.Box { w: .Fixed { pt: 146.0 } }, |mut v| {
-        lumen_select(a, mut v, "avail", "Availability", labels, index,
+        lumen_select(mut popup, a, mut v, "avail", "Availability", labels, index,
             "browse_avail",
             |ix| options[ix].clone())
     })
@@ -164,7 +164,7 @@ priv fn watch_filters(mut v: ui.View<Msg>, a: App, music: bool, unwatched: bool,
     else { btn_ghost_icon(mut v, "reset", "rotate-ccw", "Reset", !has_non_default_browse(a), reset) }
 }
 
-pub fn draw_browse(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+pub fn draw_browse(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let is_search = a.path == "/search"
     let libs_list = wire.elements(a.data("libraries"))
     let lib = if is_search { "" } else { find_by_id(a.data("libraries"), a.library) }
@@ -288,7 +288,7 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                 v.row("filters", ui.Box { gap: 8.0, align: .Center }, |mut v| {
                     v.row("sort_grp", ui.Box { w: .Hug, gap: 0.0, align: .Center }, |mut v| {
                         v.col("sort_c", ui.Box { w: .Fixed { pt: sort_w } }, |mut v| {
-                            lumen_select_opts(a, mut v, "sort", "Sort by", sort_labels.view_of(), sort_ix,
+                            lumen_select_opts(mut popup, a, mut v, "sort", "Sort by", sort_labels.view_of(), sort_ix,
                                 SelectOpts { radii: .Some(sort_radii) },
                                 "browse_sort",
                                 |ix| sort_opts[ix].clone())
@@ -302,19 +302,19 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
 
                     if !is_music {
                         v.col("genre_c", ui.Box { w: .Fixed { pt: 146.0 } }, |mut v| {
-                            lumen_select_opts(a, mut v, "genre", "Genre", genre_labels.view_of(), genre_ix,
+                            lumen_select_opts(mut popup, a, mut v, "genre", "Genre", genre_labels.view_of(), genre_ix,
                                 SelectOpts { disabled: genre_opts.len() <= 1, placeholder: "Select an option" },
                                 "browse_genre",
                                 |ix| genre_opts[ix].clone())
                         })
                     }
 
-                    if !split_filters { availability_filter(mut v, a, avail_labels, avail_opts, avail_ix) }
+                    if !split_filters { availability_filter(mut popup, mut v, a, avail_labels, avail_opts, avail_ix) }
                     if !wrap_filters { watch_filters(mut v, a, is_music, unwatched, false) }
                 })
                 if wrap_filters {
                     v.row("filters_r2", ui.Box { gap: 8.0, align: .Center }, |mut v| {
-                        if split_filters { availability_filter(mut v, a, avail_labels, avail_opts, avail_ix) }
+                        if split_filters { availability_filter(mut popup, mut v, a, avail_labels, avail_opts, avail_ix) }
                         watch_filters(mut v, a, is_music, unwatched, split_filters && avail_w < 370.0)
                     })
                 }
@@ -393,7 +393,7 @@ pub fn draw_browse(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                         if ix < items.len() {
                             let it = items[ix]
                             let bsub = browse_item_subtitle(it, is_search, sort_by)
-                            draw_media_card(a, mut v, "item_$ix", it, grid_width(card_w, c), false, false, bsub, "")
+                            draw_media_card(a, mut v, "item_$ix", it, grid_width(card_w, c), MediaCardOpts { subtitle: bsub })
                         }
                     }
                 })

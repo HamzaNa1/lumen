@@ -67,17 +67,30 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     let current = within(EPISODE_LIST,"[aria-current=true]")
     d.contains(p,current,"Together")?
     d.contains(p,current,"E1–2")?
+    d.exact_count(p,within(EPISODE_LIST,":focus"),0)?
     let volume = video_property(mut d,p,"volume")?
     let (x,y) = center(mut d,p,".show-drawer")?
     d.pointer(p,x,y)?
     d.wheel(p,0,100)?
     wait_video(mut d,p,"volume",volume)?
+    d.pointer(p,34,31)?
+    d.wheel(p,0,100)?
+    d.mouse(p,34,31,1)?
+    d.hidden(p,EPISODE_LIST)?
+    d.visible(p,pw.button("Episodes"))?
+    check(video_property(mut d,p,"volume")? == volume,"Scrolling behind the episode list changed the volume.")?
+    d.activate(p,"Episodes")?
+    d.visible(p,EPISODE_LIST)?
     // Closing the drawer must give the viewer a fresh idle interval to use the focused button.
     d.advance(p,2000,false)?
     d.key(p,"Escape")?
     d.advance(p,1500,false)?
     open_episodes_with_keyboard(mut d,p,current)?
     d.in_view(p,current)?
+    d.key(p,"ArrowDown")?
+    d.key(p,"Tab")?
+    d.focused(p,within(current,pw.button("Play Together")))?
+    check(video_property(mut d,p,"volume")? == volume,"ArrowDown on a focused episode changed the volume.")?
     d.key(p,"Escape")?
     open_episodes_with_keyboard(mut d,p,current)?
     d.key(p,"Enter")?
@@ -114,6 +127,11 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.activate(p,"Previous")?
     source = playing_episode(mut d,p,"Overlap",source)?
     d.text_like(p,SHOW_REMAINING,"^[0-9]+:[0-9]{2}$")?
+    let up_next = pw.role("complementary","Up next")
+    d.contains(p,up_next,"Return")?
+    d.press(p,within(up_next,pw.button("Start now")),"Enter")?
+    source = playing_episode(mut d,p,"Return",source)?
+    d.hidden(p,up_next)?
     let together = id_of(found(children(mut d,lab,token,season)?,"title","Together")?)?
     watch(mut d,lab,token,together,0,false)?
     d.reload(p)?

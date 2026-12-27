@@ -2,12 +2,27 @@ namespace qa
 
 priv fn setting_element(role:str, name:str) -> str { within(settings_panel(),pw.role(role,name)) }
 
+priv fn reopen_settings(mut d:pw.Driver, p:pw.Page, category:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.activate(p,"Close dialog")?
+    d.click(p,".account-trigger")?
+    d.click(p,pw.role("menuitem","Settings"))?
+    d.visible(p,setting_element("heading",category))?
+}
+
 priv fn browser_settings(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Fs,std.sys.Clock } fails { wire.Error } {
     let token = register(mut d,lab)?
     let p = logged_browser(mut d,lab)?
     if name == "preferences" { playback_preferences(mut d,lab,p,token)? }
     else { conversion_settings(mut d,lab,p)? }
     d.close(p.context)?
+}
+
+priv fn focused_language(mut d:pw.Driver, p:pw.Page, language:str) needs { std.sys.Clock } fails { wire.Error } {
+    d.focused(p,pw.role("option",language))?
+    let list = bounds(mut d,p,"[role=listbox]")?
+    let row = bounds(mut d,p,"[role=option]:focus")?
+    check(number(row,"top") >= number(list,"top") && number(row,"bottom") <= number(list,"bottom"),
+        "The focused language $language scrolled outside the list.")?
 }
 
 priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) needs { std.sys.Clock } fails { wire.Error } {
@@ -25,24 +40,78 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.routes(p,[])?
     let auto = setting_element("radio","Auto")
     let save = setting_element("button","Save playback settings")
+    let audio = setting_element("combobox","Preferred audio")
+    let subtitles = setting_element("combobox","Preferred subtitles")
+    let close = pw.button("Close dialog")
     d.checked_is(p,original,true)?
     d.enabled(p,save,false)?
+    d.press(p,subtitles,"Tab")?
+    d.focused(p,original)?
+    d.key(p,"Tab")?
+    d.focused(p,close)?
+    d.key(p,"Shift+Tab")?
+    d.focused(p,original)?
     d.press(p,original,"ArrowLeft")?
     let lowest = setting_element("radio","360p")
     d.checked_is(p,lowest,true)?
     d.press(p,lowest,"ArrowRight")?
     d.checked_is(p,original,true)?
+    d.enabled(p,save,false)?
+    d.enabled(p,setting_element("button","Discard changes"),false)?
     d.press(p,original,"ArrowRight")?
     d.checked_is(p,auto,true)?
     d.click(p,setting_element("button","Discard changes"))?
     d.checked_is(p,original,true)?
     d.click(p,auto)?
-    let audio = setting_element("combobox","Preferred audio")
-    let subtitles = setting_element("combobox","Preferred subtitles")
+    d.focused(p,auto)?
+    d.key(p,"Tab")?
+    d.focused(p,setting_element("button","Discard changes"))?
+    d.click(p,audio)?
+    focused_language(mut d,p,"English")?
+    d.key(p,"End")?
+    d.key(p,"ArrowDown")?
+    focused_language(mut d,p,"Zulu")?
+    d.key(p,"ArrowUp")?
+    d.key(p,"Enter")?
+    d.text_is(p,audio,"Yoruba")?
+    d.click(p,audio)?
+    focused_language(mut d,p,"Yoruba")?
+    d.key(p,"Home")?
+    d.key(p,"ArrowUp")?
+    focused_language(mut d,p,"Afrikaans")?
+    d.key(p,"Escape")?
+    d.focused(p,audio)?
+    d.text_is(p,audio,"Yoruba")?
+    d.key(p,"ArrowDown")?
+    d.key(p,"j")?
+    d.key(p,"a")?
+    focused_language(mut d,p,"Japanese")?
+    d.text_is(p,audio,"Yoruba")?
+    d.key(p,"Tab")?
+    d.exact_count(p,pw.role("listbox",""),0)?
+    d.focused(p,subtitles)?
+    d.key(p,"Shift+Tab")?
+    d.focused(p,audio)?
+    d.key(p,"f")?
+    d.key(p,"r")?
+    d.text_is(p,audio,"French")?
+    d.exact_count(p,pw.role("listbox",""),0)?
     choose(mut d,p,"Preferred audio","Portuguese")?
     d.text_is(p,audio,"Portuguese")?
     choose(mut d,p,"Preferred audio","French")?
     d.exact_count(p,pw.role("listbox",""),0)?
+    d.click(p,subtitles)?
+    d.hover(p,pw.role("option","Akan"))?
+    focused_language(mut d,p,"Akan")?
+    d.wheel(p,0,500)?
+    d.focused(p,pw.role("listbox","Preferred subtitles"))?
+    d.key(p,"Enter")?
+    d.visible(p,pw.role("listbox","Preferred subtitles"))?
+    d.text_is(p,subtitles,"Off")?
+    d.key(p,"ArrowUp")?
+    focused_language(mut d,p,"Zulu")?
+    d.key(p,"Tab")?
+    d.focused(p,auto)?
     choose(mut d,p,"Preferred subtitles","English")?
     d.text_is(p,subtitles,"English")?
     setting_tab(mut d,p,"About")?
@@ -59,11 +128,19 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.click(p,setting_element("button","Retry"))?
     d.text_is(p,setting_element("status",""),"Playback settings saved.")?
     d.enabled(p,save,false)?
+    d.key(p,"Escape")?
+    d.focused(p,".account-trigger")?
     d.reload(p)?
     open_settings(mut d,p,"Playback")?
     d.checked_is(p,auto,true)?
     d.text_is(p,audio,"French")?
     d.text_is(p,subtitles,"English")?
+    d.click(p,original)?
+    setting_tab(mut d,p,"About")?
+    reopen_settings(mut d,p,"About")?
+    setting_tab(mut d,p,"Playback")?
+    d.checked_is(p,auto,true)?
+    d.enabled(p,save,false)?
 }
 
 priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys.Clock,std.sys.Fs } fails { wire.Error } {
@@ -73,9 +150,37 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
     let status = setting_element("status","")
     let saved = "Transcoding settings saved."
     d.checked_is(p,enable,true)?
-    d.enter(p,"CPU threads per job","3")?
-    d.routes(p,[pw.Rule {exact:"/api/v1/admin/transcoding-settings",count:1}])?
+    let threads = pw.label("CPU threads per job")
+    d.press(p,enable,"Tab")?
+    d.focused(p,setting_element("combobox","Video encoder"))?
+    d.key(p,"Tab")?
+    d.focused(p,pw.label("FFmpeg executable"))?
+    d.key(p,"x")?
+    d.has_value(p,pw.label("FFmpeg executable"),"x")?
+    d.key(p,"Tab")?
+    d.focused(p,within(settings_panel(),"internal:role=switch[name=/^Allow software video encoding/]"))?
+    d.key(p,"Tab")?
+    d.focused(p,threads)?
+    d.key(p,"7")?
+    d.has_value(p,threads,"7")?
+    d.click(p,setting_element("button","Discard changes"))?
+    d.click(p,enable)?
+    d.enabled(p,save,true)?
+    d.click(p,enable)?
+    d.enabled(p,save,false)?
+    d.enter(p,"CPU threads per job","")?
+    d.has_value(p,threads,"0")?
+    d.press(p,threads,"ArrowUp")?
+    d.has_value(p,threads,"1")?
+    d.enter(p,"CPU threads per job","257")?
     d.click(p,save)?
+    d.focused(p,threads)?
+    d.has_value(p,threads,"257")?
+    d.enter(p,"CPU threads per job","2")?
+    d.press(p,threads,"ArrowUp")?
+    d.has_value(p,threads,"3")?
+    d.routes(p,[pw.Rule {exact:"/api/v1/admin/transcoding-settings",count:1}])?
+    d.press(p,threads,"Enter")?
     let request = d.hold_request(p,"")?
     let res = d.forward(request)?
     res.require(200)?
@@ -83,6 +188,9 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
     d.enabled(p,setting_element("button","Discard changes"),false)?
     d.enabled(p,enable,false)?
     d.enabled(p,within(settings_panel(),"internal:role=switch[name=/^Allow software video encoding/]"),false)?
+    reopen_settings(mut d,p,"Transcoding")?
+    d.has_value(p,threads,"3")?
+    d.enabled(p,enable,false)?
     d.fulfill(request,res,res.text()?)?
     d.text_is(p,status,saved)?
     d.routes(p,[])?
@@ -100,6 +208,11 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
     d.has_value(p,pw.label("GPU devices"),"0,1")?
     d.has_value(p,pw.label("Maximum jobs per GPU"),"3")?
     d.screenshot(p,"${lab.config.artifacts}/transcoding-gpu.png")?
+    d.enter(p,"GPU devices","2")?
+    d.key(p,"Escape")?
+    open_settings(mut d,p,"Transcoding")?
+    d.has_value(p,pw.label("GPU devices"),"0,1")?
+    d.enabled(p,save,false)?
     d.click(p,enable)?
     d.click(p,save)?
     d.text_is(p,status,saved)?

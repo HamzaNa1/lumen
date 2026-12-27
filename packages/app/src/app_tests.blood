@@ -53,6 +53,16 @@ test "web bootstrap transitions from starting to login and into ready workspace"
     let ready_cmds = a.take_commands()
     assert ready_cmds.any(|c| c.kind == "http" && c.path == "/libraries")
     assert ready_cmds.any(|c| c.kind == "http" && c.path == "/home")
+
+    a.category = "General"
+    a.encoding.loaded = true
+    let read = a.send("settings", "prefs", "GET", "/me/track-preferences", "", false)
+    handle_account_response(mut a, "session", 200, r#"{"id":"u2","username":"viewer","role":"user"}"#)
+    dispatch_msg(mut w, mut a, .Host(HostEvent {
+        kind: "http", id: read, status: 200, body: r#"{"audioLanguage":"fr","quality":"720p"}"#
+    }))
+    assert !a.admin() && a.category == "Playback"
+    assert !a.preferences.loaded && !a.encoding.loaded
 }
 
 test "desktop bootstrap handles saved servers, LAN discovery, downloads, and native player" {
@@ -130,14 +140,23 @@ test "desktop bootstrap handles saved servers, LAN discovery, downloads, and nat
     submit_download_settings(mut a)
     assert a.dl_draft.saving && a.dl_draft.saved_note.is_empty()
     sync_download_draft(mut a, wire.overlay(prior, r#"{"error":"Disk full"}"#))
-    assert a.dl_draft.dirty && !a.dl_draft.saving && a.dl_draft.save_error == "Disk full"
+    assert a.dl_draft.dirty() && !a.dl_draft.saving && a.dl_draft.save_error == "Disk full"
     assert a.dl_draft.streaming_cache == "high" && a.dl_draft.saved_note.is_empty()
     submit_download_settings(mut a)
     sync_download_draft(mut a, r#"{"settings":{"streamingCache":"high"}}"#)
-    assert !a.dl_draft.dirty && !a.dl_draft.saving && !a.dl_draft.saved_note.is_empty()
+    assert !a.dl_draft.dirty() && !a.dl_draft.saving && !a.dl_draft.saved_note.is_empty()
     assert a.dl_draft.orig_streaming_cache == "high" && a.dl_draft.save_error.is_empty()
+    dispatch_msg(mut w, mut a, .SelectChoice { name: "dl_cache", value: "medium" })
+    dispatch_msg(mut w, mut a, .SetCategory("Playback"))
+    assert a.dl_draft.dirty()
+    dispatch_msg(mut w, mut a, .SetCategory("Downloads"))
     dispatch_msg(mut w, mut a, .KeyEscape)
     assert a.dialog == ""
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    assert a.category == "Downloads" && !a.dl_draft.dirty()
+    assert a.dl_draft.streaming_cache == "high" && a.dl_draft.saved_note.is_empty()
+    assert a.field("route").is_empty()
+    dispatch_msg(mut w, mut a, .KeyEscape)
 
     // Open player and test Escape precedence + keyboard controls
     start_playback(mut a, "item-1", r#"{"id":"item-1","title":"Interstellar","kind":"movie"}"#, 42.0, false)
@@ -224,6 +243,11 @@ test "an unavailable server leaves local downloads usable throughout reconnectio
     assert !a.waiting("account", "offline") && a.phase == "saved"
 }
 
+priv fn step_select(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.FakeShell) {
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    if sync_select(mut a, mut w) { let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw) }
+}
+
 test "select arrow keys preview a choice and Escape keeps the original value" {
     let a = App.new(true)
     a.phase = "ready"
@@ -234,7 +258,7 @@ test "select arrow keys preview a choice and Escape keeps the original value" {
     prepare_browse(mut a)
     let w = ui.Scene.open<Msg>(512u64, 1280.0, 800.0)
     let sh = ui.FakeShell {}
-    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    step_select(mut w, mut a, mut sh)
     let trigger = a.content_id().child("browse").child("filters_wrap").child("filters")
         .child("sort_grp").child("sort_c").child("sort").child("trig")
     let rect = w.rect_of(trigger) ?? { assert false; return }
@@ -242,30 +266,267 @@ test "select arrow keys preview a choice and Escape keeps the original value" {
     let y = rect.y + rect.h * 0.5
     for event in [ui.Input.Down { x, y }, .Up { x, y }] {
         w.input_with(mut a, event, draw, on_msg)
-        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        step_select(mut w, mut a, mut sh)
     }
     assert a.choice_open == "browse_sort"
+    for event in [ui.Input.Move { x: 4.0, y: 4.0 }, .Key { key: .Enter }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_select(mut w, mut a, mut sh)
+    }
+    assert a.choice_open == "browse_sort" && !a.choice.highlight
     for key in [ui.KeyIn.Down, .Escape] {
         w.input_with(mut a, .Key { key }, draw, on_msg)
-        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
-        let _ = restore_select_focus(mut a, mut w)
+        step_select(mut w, mut a, mut sh)
+        if key is .Down { assert a.choice.index == .Some(0u64) }
+        let _ = restore_focus(mut a, mut w)
     }
     assert a.choice_open.is_empty() && a.field("browse_sort") == "title"
     assert w.focused() == trigger
-    for key in [ui.KeyIn.Down, .Down, .Enter] {
+    for key in [ui.KeyIn.Down, .Up, .Down, .Enter] {
         w.input_with(mut a, .Key { key }, draw, on_msg)
-        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
-        let _ = restore_select_focus(mut a, mut w)
+        step_select(mut w, mut a, mut sh)
+        let _ = restore_focus(mut a, mut w)
     }
     assert a.choice_open.is_empty() && a.field("browse_sort") == "added"
     assert w.focused() == trigger
+    for event in [ui.Input.Key { key: .Down }, .Commit { text: "r" }, .Commit { text: "a" }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_select(mut w, mut a, mut sh)
+    }
+    assert a.choice.index == .Some(3u64) && a.field("browse_sort") == "added"
+    for event in [ui.Input.Key { key: .Tab }, .Key { key: .Tab, mods: ui.Mods { shift: true } }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_select(mut w, mut a, mut sh)
+        let _ = restore_focus(mut a, mut w)
+        assert a.choice_open.is_empty() && a.field("browse_sort") == "added"
+    }
+    assert w.focused() == trigger
+    w.input_with(mut a, .Commit { text: "T" }, draw, on_msg)
+    step_select(mut w, mut a, mut sh)
+    assert a.choice_open.is_empty() && a.field("browse_sort") == "title"
+}
+
+test "playback info keeps the report and timeline in keyboard order" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.path = "/player"
+    a.player = PlayerState { id: "film", ready: true, paused: true, duration: 90.0, info_open: true }
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 360.0)
+    step_app(mut w, a)
+    let close_info = playback_info_id().child("report").child("h").child("close-info")
+    let timeline = ui.key("player_shell").child("player_root").child("console_layer").child("console").child("tl_row").child("timeline").child("action")
+    w.input_with(mut a, .Focus { id: close_info }, draw, on_msg)
+    assert w.focused() == close_info
+    assert w.control(timeline).is_some()
+    w.input_with(mut a, .Key { key: .Tab }, draw, on_msg)
+    assert w.focused() == timeline
+    w.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw, on_msg)
+    assert w.focused() == close_info
+    assert !a.wheel_changes_volume(w, 200.0, 180.0)
+    assert a.wheel_changes_volume(w, 700.0, 180.0)
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    assert a.scrollbar.most > 0.0
+    let before = a.player.position
+    w.input_with(mut a, .Key { key: .Down }, draw, on_msg)
+    assert a.player.volume == 95.0
+    for key in [ui.KeyIn.PageDown, .Home, .End, .PageUp] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        step_app(mut w, a)
+        while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+        assert (w.scroll_of(playback_info_id()) > 0.0) == (key is .PageDown | .End)
+        assert a.player.position == before
+    }
+}
+
+test "a subtitle option receives clicks where it covers Playback info" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.path = "/player"
+    a.player = PlayerState {
+        id: "film"
+        session_id: "one"
+        ready: true
+        settings_open: true
+        subtitle_id: "en"
+        streams_json: """
+        [{"id":"en","kind":"subtitle","language":"en"},
+         {"id":"fr","kind":"subtitle","language":"fr"},
+         {"id":"ja","kind":"subtitle","language":"ja"}]
+        """
+    }
+    let w = ui.Scene.open<Msg>(512u64, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    step_select(mut w, mut a, mut sh)
+    let panel = ui.key("player_shell").child("player_root").child("pset_pos").child("pset")
+    let trigger = panel.child("sc").child("sub").child("trig")
+    for id in [trigger, panel.child("info_btn")] {
+        while w.wants_frame_now() {
+            w.input_with(mut a, .Tick { now_ns: w.now_ns + 16_666_667u64 }, draw, on_msg)
+            step_select(mut w, mut a, mut sh)
+        }
+        let r = w.rect_of(id) ?? { assert false; return }
+        let x = r.x + r.w * 0.5
+        let y = r.y + r.h * 0.5
+        for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+            w.input_with(mut a, event, draw, on_msg)
+            step_select(mut w, mut a, mut sh)
+        }
+        if id == trigger { assert a.choice_open == "pl_sub" }
+    }
+    assert a.player.subtitle_id == "ja"
+    assert a.choice_open.is_empty() && a.player.settings_open && !a.player.info_open
+}
+
+test "quality arrows change the focused radio and closing settings returns to Account" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.identity = r#"{"capabilities":{"trackMemory":true,"qualityMemory":true}}"#
+    a.preferences.loaded = true
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 800.0)
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    while w.wants_frame_now() {
+        w.input_with(mut a, .Tick { now_ns: w.now_ns + 16_666_667u64 }, draw, on_msg)
+        step_app(mut w, a)
+    }
+    let group = settings_pane_id().child("pb_prefs").child("quality").index(0u64)
+    let close = settings_frame_id().child("floating").child("close")
+    assert restore_focus(mut a, mut w) && w.focused() == close
+    for reverse in [true, false, true] {
+        w.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, draw, on_msg)
+        follow_settings_tab(mut a, mut w, reverse)
+        assert w.focused() == (if reverse { group.child("q_0") } else { close })
+    }
+    for (key, next) in [(ui.KeyIn.Left, 5u64), (.Right, 0u64), (.Down, 1u64), (.Up, 0u64)] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        step_app(mut w, a)
+        assert a.preferences.quality == PREF_QUALITIES[next]
+        assert w.focused() == group.child("q_$next")
+    }
+    w.input_with(mut a, .Key { key: .Escape }, draw, on_msg)
+    step_app(mut w, a)
+    assert a.dialog.is_empty() && restore_focus(mut a, mut w)
+    assert w.focused() == ui.key("workspace").child("shell_col").child("body_row").child("sidebar").child("footer").child("account_btn")
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    dispatch_msg(mut w, mut a, .SelectChoice { name: "pref_quality", value: "auto" })
+    dispatch_msg(mut w, mut a, .CloseDialog)
+    assert a.preferences.quality == "original" && !a.playback_dirty()
+    a.category = "Transcoding"
+    a.offline = true
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    assert a.category == "Playback"
+}
+
+test "job limit steppers keep focus in the field and obey its bounds" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.dialog = "settings"
+    a.category = "Transcoding"
+    a.encoding = EncodingDraft { enabled: true, loaded: true, threads: "255", max_jobs: "2" }
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    while w.wants_frame_now() {
+        w.input_with(mut a, .Tick { now_ns: w.now_ns + 16_666_667u64 }, draw, on_msg)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    }
+    let field = job_limit_id("tc_threads")
+    let r = w.rect_of(field) ?? { assert false; return }
+    let x = r.x + r.w - 19.0
+    let clicks: [(f32, str); 3] = [(-5.0, "256"), (-5.0, "256"), (5.0, "255")]
+    for (offset, expected) in clicks {
+        let y = r.y + r.h * 0.5 + offset
+        for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+            w.input_with(mut a, event, draw, on_msg)
+            let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        }
+        assert a.encoding.threads == expected
+        assert w.focused() == field
+    }
+    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 3 } }
+    assert w.edit_field_with(mut a, field, select, draw, on_msg)
+    w.input_with(mut a, .Commit { text: "998" }, draw, on_msg)
+    assert a.encoding.threads == "998"
+    w.input_with(mut a, .Key { key: .Up }, draw, on_msg)
+    assert a.encoding.threads == "998"
+    w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+    assert !a.encoding.saving && a.warning.is_some()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert sync_field_warning(mut a, mut w)
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert w.focused() == field
+    w.input_with(mut a, .Key { key: .Down }, draw, on_msg)
+    assert a.encoding.threads == "256"
+    assert a.warning.is_none()
+    w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+    assert a.encoding.saving
+}
+
+priv fn download_controls(a: App, mut v: ui.View<Msg>) {
+    let popup = SelectPopup {}
+    draw_download_settings(mut popup, a, mut v)
+}
+
+test "free space controls share arrow steps and recover from invalid numbers" {
+    let a = App.new(true)
+    sync_download_draft(mut a, r#"{"settings":{"minimumFreeSpacePercent":10}}"#)
+    let w = ui.Scene.open<Msg>(256u64, 682.0, 620.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    let row = ui.key("dl_settings").child("storage_grid").child("free_box").child("f_row")
+    let field = row.child("num_w").child("fnum").child("input")
+    let slider = row.child("free_slider").child("action")
+    w.input_with(mut a, .Focus { id: field }, download_controls, on_msg)
+    assert w.focused() == field
+    w.input_with(mut a, .Key { key: .Up }, download_controls, on_msg)
+    assert a.dl_draft.free_text == "11" && a.dl_draft.free_percent == 11
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    w.input_with(mut a, .Commit { text: "b" }, download_controls, on_msg)
+    assert a.dl_draft.free_text == "11"
+    let cmds = ui.Cmds.new<Msg>()
+    for text in ["", "3", "98"] {
+        update(mut a, .FieldChanged { name: "dl_free_text", value: text.clone() }, mut cmds)
+        assert a.dl_draft.free_invalid
+        submit_download_settings(mut a)
+        assert !a.dl_draft.saving
+    }
+    w.invalidate()
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    w.input_with(mut a, .Key { key: .Down }, download_controls, on_msg)
+    assert !a.dl_draft.free_invalid && a.dl_draft.free_text == "75"
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    w.input_with(mut a, .Focus { id: slider }, download_controls, on_msg)
+    assert w.focused() == slider
+    let steps: [(ui.KeyIn, i64); 8] = [
+        (.Home, 5), (.PageUp, 12), (.Up, 13), (.Right, 14), (.End, 75), (.PageDown, 68), (.Down, 67), (.Left, 66)
+    ]
+    for (key, value) in steps {
+        w.input_with(mut a, .Key { key }, download_controls, on_msg)
+        assert a.dl_draft.free_percent == value && a.dl_draft.free_text == "$value"
+    }
+    w.input_with(mut a, .Key { key: .Up, mods: ui.Mods { shift: true } }, download_controls, on_msg)
+    assert a.dl_draft.free_percent == 67
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
+    w.input_with(mut a, .Focus { id: field }, download_controls, on_msg)
+    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 2 } }
+    assert w.edit_field_with(mut a, field, select, download_controls, on_msg)
+    let r = w.rect_of(field) ?? { assert false; return }
+    let x = r.x + r.w - 16.0
+    let y = r.y + r.h * 0.5
+    for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+        w.input_with(mut a, event, download_controls, on_msg)
+    }
+    w.input_with(mut a, .Commit { text: "6" }, download_controls, on_msg)
+    assert a.dl_draft.free_text == "6"
+    assert a.dl_draft.dirty()
+    update(mut a, .FieldChanged { name: "dl_free_text", value: "10" }, mut cmds)
+    assert !a.dl_draft.dirty()
 }
 
 priv fn keyboard_cards(a: App, mut v: ui.View<Msg>) {
     provide { WindowMetrics } {
         v.row("shelf", ui.Box.fill(), |mut v| {
-            draw_media_card(a, mut v, "one", r#"{"id":"one","kind":"movie","title":"One"}"#, 160.0, false, false, "", "")
-            draw_media_card(a, mut v, "two", r#"{"id":"two","kind":"show","title":"Two"}"#, 160.0, false, false, "", "")
+            draw_media_card(a, mut v, "one", r#"{"id":"one","kind":"movie","title":"One"}"#, 160.0)
+            draw_media_card(a, mut v, "two", r#"{"id":"two","kind":"show","title":"Two"}"#, 160.0)
         })
     }
 }
@@ -464,6 +725,33 @@ test "desktop track and quality choices reflect the source even after MPV report
     assert playback_info_json(a).contains("588 kbps")
 }
 
+test "mixed subtitle formats offer the browser only tracks it can display" {
+    let a = App.new(false)
+    a.identity = r#"{"capabilities":{"textSubtitles":true,"trackMemory":true}}"#
+    a.player = PlayerState {
+        id: "film"
+        session_id: "mixed"
+        settings_open: true
+        source_media: r#"{"video":{"size":{"height":720}},"revision":"1"}"#
+        streams_json: """
+        [{"id":"image","kind":"subtitle","ordinal":0,"language":"en","codec":"hdmv_pgs_subtitle"},
+         {"id":"text","kind":"subtitle","ordinal":1,"language":"en","codec":"webvtt"}]
+        """
+    }
+    let (subs, _) = track_options(a, "subtitle")
+    assert subs.len() == 2 && subs[1] == "text"
+    assert !track_availability(a).notice.is_empty()
+    assert !track_availability(a).subtitles_unavailable
+
+    a.player.source_media = r#"{"video":{"size":{"height":720}}}"#
+    let (missing, _) = track_options(a, "subtitle")
+    assert missing.is_empty() && track_availability(a).subtitles_unavailable
+    assert handle_player_action(mut a, "player-reset-track", "subtitle")
+    let pending = a.take_commands()
+    assert pending.len() == 1
+    assert wire.text(pending[0].body, "kind") == "subtitle" && wire.field(pending[0].body, "choice") == "null"
+}
+
 test "playback reports continuous read-ahead without counting a gap after a seek" {
     let a = App.new(true)
     start_playback(mut a, "movie", r#"{"title":"Test","kind":"movie","durationMs":20000}"#, 8.0, false)
@@ -493,6 +781,10 @@ test "wheel volume steps follow direction, distance and idle gaps" {
         assert dispatch_ui_message(mut a, "{\"kind\":\"playerWheel\",\"dy\":$dy,\"time\":$t}", mut cmds)
         assert a.player.volume == volume.to_f64()
     }
+    update(mut a, .PlayerKey("m"), mut cmds)
+    assert a.player.muted && a.player.volume == 45.0
+    update(mut a, .PlayerWheel { dy: -120.0, time: 256.0 }, mut cmds)
+    assert !a.player.muted && a.player.volume == 40.0
 }
 
 test "opening a folder selects only the current successful listing and replacement starts at its root" {
@@ -548,6 +840,108 @@ test "changing quality while a save is in flight keeps the latest choice and iso
     a.player = PlayerState { id: "next", session_id: "two" }
     update(mut a, .Host(HostEvent { kind: "http", id: retry, status: 503 }), mut cmds)
     assert a.player.track_memory_error.is_empty()
+}
+
+test "opening Episodes from the keyboard centers the current card and restores focus on close" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.path = "/player"
+    a.player = PlayerState { id: "ep8", show_id: "series", ready: true, paused: true, item_json: r#"{"seriesTitle":"Northwind"}"# }
+    let episodes: Vec<str> = []
+    for i in 0..18 {
+        episodes.push("{\"id\":\"ep$i\",\"kind\":\"episode\",\"indexNumber\":${i + 1},\"title\":\"Episode $i\"}")
+    }
+    a.player.seasons = [r#"{"id":"season","title":"Season 1"}"#]
+    a.player.episodes.insert("series", [])
+    a.player.episodes.insert("season", move episodes)
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 600.0)
+    step_app(mut w, a)
+    let root = ui.key("player_shell").child("player_root")
+    let button = episode_trigger_id()
+    w.input_with(mut a, .Focus { id: button }, draw, on_msg)
+    assert w.focused() == button
+    a.keyboard_focus = button
+    w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+    assert a.player.drawer_open
+    step_app(mut w, a)
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    if restore_focus(mut a, mut w) { step_app(mut w, a) }
+    let card = w.focused()
+    let rect = w.rect_of(card) ?? { assert false; return }
+    let viewport = w.rect_of(episode_list_id()) ?? { assert false; return }
+    assert (rect.y + rect.h * 0.5 - viewport.y - viewport.h * 0.5).abs() < 1.0
+    assert w.control(button).is_some()
+    let centered = w.scroll_of(episode_list_id())
+    let volume = a.player.volume
+    for (key, delta) in [(ui.KeyIn.Down, 40.0f32), (.Up, 0.0), (.PageDown, 470.0), (.PageUp, 0.0)] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        step_app(mut w, a)
+        while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+        assert a.player.volume == volume
+        assert w.scroll_of(episode_list_id()) == centered + delta
+    }
+    w.input_with(mut a, .Key { key: .Tab }, draw, on_msg)
+    assert w.focused() == card.child("art_wrap").child("play_wrap").child("play_btn")
+    for (key, offset) in [(ui.KeyIn.End, a.scrollbar.most), (.Home, 0.0)] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        step_app(mut w, a)
+        while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+        assert w.scroll_of(episode_list_id()) == offset
+    }
+    a.scrollbar.target = .Some(centered)
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    let grid = episode_list_id().index(0u64).child("ep_grid")
+    let last = grid.index(8u64).child("ep_17")
+    for reverse in [false, true] {
+        for _ in 0..18 {
+            let from = w.focused()
+            w.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, draw, on_msg)
+            reveal_tab(mut a, mut w, from, reverse)
+            step_app(mut w, a)
+            while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+            if restore_focus(mut a, mut w) { step_app(mut w, a) }
+            let target = w.rect_of(w.focused()) ?? { assert false; return }
+            assert target.y >= viewport.y - 1.0 && target.y + target.h <= viewport.y + viewport.h + 1.0
+        }
+        let expected = if reverse { card } else { last }
+        assert w.focused() == expected.child("art_wrap").child("play_wrap").child("play_btn")
+    }
+    a.keyboard_focus = w.focused()
+    w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+    assert !a.player.drawer_open && a.player.id == "ep8"
+    step_app(mut w, a)
+    let _ = restore_focus(mut a, mut w)
+    assert w.focused() == button
+    let back_id = root.child("top_layer").child("top_bar").child("back")
+    dispatch_msg(mut w, mut a, .Action { name: "player-drawer", id: "" })
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    let _ = restore_focus(mut a, mut w)
+    w.input_with(mut a, .Focus { id: back_id }, draw, on_msg)
+    assert w.focused() == back_id
+    a.keyboard_focus = back_id
+    w.input_with(mut a, .Key { key: .Escape }, draw, on_msg)
+    assert !a.player.drawer_open
+    step_app(mut w, a)
+    let _ = restore_focus(mut a, mut w)
+    assert w.focused() == back_id
+    a.keyboard_focus = ui.Id.none()
+    w.invalidate()
+    dispatch_msg(mut w, mut a, .Action { name: "player-drawer", id: "" })
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    let list = w.rect_of(episode_list_id()) ?? { assert false; return }
+    let x = list.x + 65.0
+    let y = list.y + 34.0
+    for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_app(mut w, a)
+    }
+    assert a.player.drawer_open && a.player.id == "ep8"
+    let back = w.rect_of(back_id) ?? { assert false; return }
+    for event in [ui.Input.Down { x: back.x + 12.0, y: back.y + 12.0 }, .Up { x: back.x + 12.0, y: back.y + 12.0 }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_app(mut w, a)
+    }
+    assert a.playing() && !a.player.drawer_open
 }
 
 test "finishing an episode only refreshes its own listing after leaving the player" {
@@ -705,6 +1099,23 @@ test "reconnecting rejoins the current watch group and an explicit leave cancels
 }
 
 test "late library responses preserve failures, invalidate removed titles and ignore older requests" {
+    {
+        let a = App.new(false)
+        let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)
+        a.phase = "ready"
+        a.set_route("/library/films", "")
+        let names = a.pending.find_index(|r| r.key == "libraries") ?? { assert false; return }
+        let library_id = a.pending[names].id
+        let items = a.pending.find_index(|r| r.key == a.listing_key) ?? { assert false; return }
+        let listing = a.pending[items].id
+        dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "http", id: listing, status: 503, body: "" }))
+        dispatch_msg(mut w, mut a, .Host(HostEvent {
+            kind: "http", id: library_id, status: 200, body: r#"[{"id":"films","name":"Films","kind":"movies"}]"#
+        }))
+        assert !a.issue(a.listing_key).is_empty() && !a.waiting("load", a.listing_key)
+        dispatch_msg(mut w, mut a, .Action { name: "retry-browse", id: "" })
+        assert a.waiting("load", a.listing_key)
+    }
     {
         let a = App.new(false)
         let w = ui.Scene.open<Msg>(256u64, 1280.0, 800.0)

@@ -46,8 +46,9 @@ priv fn format_long_date(iso: str) -> str {
     "${months[(m - 1).to_u64()]} $d, $y"
 }
 
-pub fn episode_card_subtitle(ep: str) -> str {
+pub fn episode_card_subtitle(ep: str, current: bool = false) -> str {
     let code = episode_code(ep)
+    if current { return if code.is_empty() { "Now playing" } else { "$code · Now playing" } }
     let res = client.real(ep, "resumePositionSeconds")
     if res <= 0.0 { res = client.real(wire.field(ep, "watchState"), "positionSeconds") }
     let tail = if res > 0.0 {
@@ -728,7 +729,9 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                     } else if !nu_card.is_empty() && !wire.text(nu_card, "id").is_empty() {
                         v.col("next_sec", ui.Box { pad: section_pad, gap: 14.0 }, |mut v| {
                             v.text_box("h", "Next up", .Fill, .Fixed { pt: 23.2 }, h2_st)
-                            draw_media_card(a, mut v, "next_card", nu_card, ep_cw, true, false, episode_card_subtitle(nu_card), "")
+                            draw_media_card(a, mut v, "next_card", nu_card, ep_cw, MediaCardOpts {
+                                landscape: true, subtitle: episode_card_subtitle(nu_card)
+                            })
                         })
                     }
                 }
@@ -766,7 +769,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                                             for c in 0..p_cols {
                                                 let ix = r * p_cols + c
                                                 if ix < seasons_list.len() {
-                                                    draw_media_card(a, mut v, "s_$ix", seasons_list[ix], grid_width(p_cw, c), false, false, "", "")
+                                                    draw_media_card(a, mut v, "s_$ix", seasons_list[ix], grid_width(p_cw, c))
                                                 }
                                             }
                                         })
@@ -786,7 +789,9 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                                                 let ix = r * ep_cols + c
                                                 if ix < ep_list.len() {
                                                     let ep = ep_list[ix]
-                                                    draw_media_card(a, mut v, "ep_$ix", ep, grid_width(ep_cw, c), true, false, episode_card_subtitle(ep), "")
+                                                    draw_media_card(a, mut v, "ep_$ix", ep, grid_width(ep_cw, c), MediaCardOpts {
+                                                        landscape: true, subtitle: episode_card_subtitle(ep)
+                                                    })
                                                 }
                                             }
                                         })

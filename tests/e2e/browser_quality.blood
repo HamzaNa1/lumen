@@ -38,6 +38,9 @@ priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Lib
     open_movie(mut d,lab,p,movies)?
     video_blob(mut d,p,false)?
     actual_cues(mut d,p,"Original")?
+    // WebKit can reset the selected track when it discovers the in-band MP4 subtitles.
+    let _ = d.evaluate(p,pw.dom("video track").get("track").assign("mode","\"disabled\""))?
+    actual_cues(mut d,p,"Original")?
     if lab.config.project == "webkit" { return }
     show_options(mut d,p)?
     d.click(p,QUALITY_CHOICE)?

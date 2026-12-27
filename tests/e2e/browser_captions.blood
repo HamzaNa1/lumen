@@ -17,7 +17,9 @@ priv fn subtitle_fixture(mut d:pw.Driver, lab:Lab, token:str, converted:bool) ->
     let format = if converted { "mkv" } else if lab.config.project == "firefox" { "webm" } else { "mp4" }
     let fixture = if converted { "playback-ac3.mkv" } else { "playback.$format" }
     let args:Vec<str> = ["-i","tests/fixtures/$fixture","-i",en,"-i",fr,"-map","0:v","-map","0:a"]
-    if converted { for v in ["-map","0:a","-metadata:s:a:1","language=jpn"] { args.push(v.clone()) } }
+    if converted || format == "mp4" {
+        for v in ["-map","0:a","-metadata:s:a:0","language=eng","-metadata:s:a:1","language=jpn"] { args.push(v.clone()) }
+    }
     for v in ["-map","1:s","-map","2:s","-c","copy"] { args.push(v.clone()) }
     args.push(if converted { "-c:s:1" } else { "-c:s" })
     args.push(if converted { "ass" } else if format == "mp4" { "mov_text" } else { "webvtt" })
@@ -111,9 +113,13 @@ priv fn play_captions(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str, movies:Lib
     d.key(p,"ArrowRight")?
     actual_cues(mut d,p,"We made it home.")?
     if converted {
+        d.routes(p,[saving()])?
         show_options(mut d,p)?
         d.click(p,pw.role("combobox","Audio track"))?
         d.click(p,"internal:role=option[name=/Japanese/]")?
+        let selection = saved_selection(mut d,p)?
+        check(wire.text(wire.field(selection,"audio"),"language") == "ja","The audio override was not saved.")?
+        d.routes(p,[])?
         let end = pw.deadline(pw.TIMEOUT)
         while !d.attribute(p,"video","src")?.contains("audioIndex=1") { pending(end,"the alternate audio track")? }
         actual_cues(mut d,p,"We made it home.")?
@@ -121,12 +127,26 @@ priv fn play_captions(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str, movies:Lib
     }
     back_to_library(mut d,p)?
     d.exact_count(p,"video",0)?
+    if !converted && lab.config.project == "chromium" {
+        let _ = api(mut d,lab,token,"PATCH","/me/track-preferences",r#"{"audioLanguage":"ja"}"#)?
+    }
     play_with_format(mut d,lab,p,movies,format)?
     pause_video(mut d,p)?
     actual_cues(mut d,p,"We made it home.")?
     if !converted {
         d.perform(p,pw.dom("video track").get("track").assign("mode","\"disabled\""))?
         actual_cues(mut d,p,"We made it home.")?
+    }
+    if converted || lab.config.project == "chromium" {
+        check(d.attribute(p,"video","src")?.contains("audioIndex=1"),"The player lost the preferred audio track on reopen.")?
+        show_options(mut d,p)?
+        d.contains(p,pw.role("combobox","Audio track"),"Japanese")?
+        if !converted {
+            open_info(mut d,p)?
+            d.text_is(p,info_value("Quality"),"Original")?
+            d.text_like(p,info_value("Quality bitrate"),"bps$")?
+            d.click(p,within(INFO_PANEL,pw.button("Close playback info")))?
+        } else { d.activate(p,"Playback settings")? }
     }
     seek_start(mut d,p)?
     actual_cues(mut d,p,"Where are we?")?
@@ -146,6 +166,7 @@ priv fn older_browser_server(mut d:pw.Driver, lab:Lab, movies:Library) needs { s
     show_options(mut d,p)?
     d.visible(p,pw.button("Playback info"))?
     d.exact_count(p,TEXT_CHOICES,0)?
+    d.visible(p,pw.role("note",""))?
     let typed = std.path.join(lab.config.root,"typed")
     let moved = std.path.join(lab.config.root,"moved")
     host.ensure_dir(typed)?

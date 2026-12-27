@@ -275,23 +275,82 @@ pub fn sidebar_width(desktop: bool, width: f32) -> f32 {
 }
 
 pub fn App.content_id(a: App) -> ui.Id {
+    if a.playing() && a.player.drawer_open { return episode_list_id() }
     ui.key("workspace").child("shell_col").child("body_row").child(a.content_key())
+}
+
+pub fn App.scroll_id(a: App) -> ui.Id {
+    if a.playing() && !a.player.drawer_open { playback_info_id() } else { a.content_id() }
+}
+
+// Only controls intersecting the viewport enter the scene's Tab order. Look just
+// past the clipped edge before allowing focus to wrap out of a long list.
+priv fn next_in_list(d: ui.engine.Decl, list: u64, from: ui.Id, current: ui.Id, reverse: bool) -> ui.Id {
+    let end = d.end[list].to_u64()
+    let i = (d.find(from) ?? { return current }).to_u64()
+    if i <= list || i >= end { return current }
+    loop {
+        if reverse { i -= 1u64 } else { i += 1u64 }
+        if i <= list || i >= end || d.id[i] == current { return current }
+        if d.msg[i].is_some() || d.kind[i] is .Button { return d.id[i] }
+    }
+}
+
+pub fn reveal_tab(mut a: App, mut scene: ui.Scene<Msg>, from: ui.Id, reverse: bool) {
+    if a.phase != "ready" || !a.choice_open.is_empty() || !a.dialog.is_empty() || !a.menu.is_empty() { return }
+    let id = a.scroll_id()
+    if a.scrollbar.key != id.bits || a.scrollbar.most <= 0.0 { return }
+    let viewport = scene.rect_of(id) ?? { return }
+    let list = (scene.slab.v.decl.find(id) ?? { return }).to_u64()
+    let focus = scene.focused()
+    let next = next_in_list(scene.slab.v.decl, list, from, focus, reverse)
+    let target = (scene.slab.v.decl.find(next) ?? { return }).to_u64()
+    if target <= list || target >= scene.slab.v.decl.end[list].to_u64() { return }
+    let r = scene.rect_of(next) ?? { return }
+    let top = r.y - viewport.y
+    let bottom = top + r.h
+    if top >= 0.0 && bottom <= viewport.h { return }
+    // A clipped control moves just enough to fit. A completely hidden one is centered.
+    let delta = if top >= viewport.h || bottom <= 0.0 { top + 0.5 * (r.h - viewport.h) }
+        else if top < 0.0 { top } else { bottom - viewport.h }
+    a.scrollbar.target = .Some((scene.scroll_of(id) + delta).round())
+    if next != focus { a.restore_trigger = next }
+    scene.invalidate()
 }
 
 pub fn max_scroll(win: ui.Scene<Msg>, id: ui.Id) -> f32 {
     for s in win.routing.displayed.scrolls {
         if s.key == id.bits { return s.most }
     }
-    0.0
+    // A fading-in list already has layout before it can receive pointer events.
+    let index = win.slab.v.decl.find(id) ?? { return 0.0 }
+    let i = index.to_u64()
+    if i >= win.slab.laid.target.len() { return 0.0 }
+    let height = ui.engine.scroll_viewport_h(win.slab.v.decl, i, win.slab.laid.target[i])
+    if height <= 0.0 { return 0.0 }
+    (ui.engine.content_h_laid(win.slab.v.decl, i, win.slab.laid.target) - height).max(0.0)
 }
 
-@derive(Copy)
+priv const SCROLLBAR_WIDTH: f32 = 8.0
+
+@derive(Copy, Eq)
+pub enum ScrollHover { Away, Content, Thumb }
+
+@derive(Copy, Eq)
 pub struct Scrollbar {
     key: u64 = 0u64
+    end_pad: f32 = 0.0
     most: f32 = 0.0
+    height: f32 = 0.0
     offset: f32 = 0.0
     origin: f32 = 0.0
     target: Option<f32> = .None
+    hover: ScrollHover = .Away
+    pressed: bool = false
+}
+
+pub fn Scrollbar.end_padding(bar: Scrollbar, id: ui.Id) -> f32 {
+    if bar.key == id.bits { bar.end_pad } else { 0.0 }
 }
 
 priv fn Scrollbar.thumb(bar: Scrollbar, height: f32) -> f32 {
@@ -300,6 +359,7 @@ priv fn Scrollbar.thumb(bar: Scrollbar, height: f32) -> f32 {
 }
 
 pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
+    if ev.kind is .End || ev.kind is .Cancel { bar.pressed = false }
     if ev.kind is .Cancel { return }
     let h = bar.thumb(ev.rect.h)
     let travel = ev.rect.h - h
@@ -308,6 +368,7 @@ pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
     if ev.kind is .Start {
         let start = ev.start_y - ev.rect.y
         let top = bar.offset / factor
+        bar.pressed = start >= top && start <= top + h
         bar.origin = if start < top { bar.offset - ev.rect.h }
             else if start > top + h { bar.offset + ev.rect.h }
             else { bar.offset }
@@ -316,42 +377,115 @@ pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
 }
 
 pub fn sync_scrollbar(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
-    if a.phase != "ready" || (a.playing() && !a.player.info_open) { return false }
-    let id = if a.playing() { playback_info_id() } else { a.content_id() }
+    let drawer = a.playing() && a.player.drawer_open
+    if a.phase != "ready" || (a.playing() && !drawer && !a.player.info_open) { return false }
+    let id = a.scroll_id()
+    if a.scrollbar.key != id.bits { a.scrollbar.target = .None }
+    if drawer { return sync_episodes(mut a, mut scene, id) }
+    let mode = if a.playing() { ScrollRegion.PlaybackInfo } else if a.desktop { ScrollRegion.Page } else { ScrollRegion.BrowserPage }
+    a.scrollbar.sync(mut scene, id, mode)
+}
+
+priv fn Scrollbar.hit(bar: Scrollbar, scene: ui.Scene<Msg>, id: ui.Id, inset: bool) -> ScrollHover {
+    if bar.most <= 0.0 || scene.eph.pointer is .Away { return .Away }
+    let rect = scene.rect_of(id) ?? { return .Away }
+    let x = scene.eph.pointer_x
+    let y = scene.eph.pointer_y - rect.y
+    let edge = rect.x + rect.w + (if inset { -1.0 } else { SCROLLBAR_WIDTH })
+    if x < rect.x || x >= edge || y < 0.0 || y >= rect.h { return .Away }
+    if x < edge - SCROLLBAR_WIDTH { return .Content }
+    let h = bar.thumb(rect.h)
+    let top = (rect.h - h) * ui.clamp01(bar.offset / bar.most)
+    if y >= top && y < top + h { .Thumb } else { .Content }
+}
+
+pub enum ScrollRegion { Page, BrowserPage, Menu, PlaybackInfo }
+
+pub fn Scrollbar.sync(mut bar: Scrollbar, mut scene: ui.Scene<Msg>, id: ui.Id, surface: ScrollRegion) -> bool {
     let most = max_scroll(scene, id)
-    if a.scrollbar.target is .Some(target) && a.scrollbar.key == id.bits {
+    if bar.target is .Some(target) {
         let _ = scene.eph.scroll_by(id, target - scene.scroll_of(id), most, scene.now_ns)
-        a.scrollbar.target = .None
+        bar.target = .None
     }
     let offset = scene.scroll_of(id)
-    if a.scrollbar.key == id.bits && a.scrollbar.most == most && a.scrollbar.offset == offset { return false }
-    a.scrollbar = Scrollbar { key: id.bits, most, offset, origin: a.scrollbar.origin }
+    let height = (scene.rect_of(id) ?? ui.Rect.zero()).h
+    let next = Scrollbar { key: id.bits, most, offset, height, origin: bar.origin, pressed: bar.pressed && bar.key == id.bits && scene.is_dragging() }
+    // Round the scroll limit in the bottom padding so a fractional last row
+    // doesn't move artwork and text onto a different pixel grid at the end.
+    if surface is .Page | .BrowserPage {
+        let extent = most - bar.end_padding(id)
+        if extent >= 1.0 {
+            // Browsers round scrollHeight and clientHeight independently.
+            let limit = if surface is .BrowserPage { (extent + height).round() - height.round() } else { extent.round() }
+            next.end_pad = limit - extent
+        }
+    }
+    if surface is .BrowserPage {
+        // Only the end padding affects a page with the browser's own scrollbar.
+        if next.end_pad == bar.end_padding(id) {
+            bar = next
+            return false
+        }
+    } else {
+        next.hover = next.hit(scene, id, surface is .PlaybackInfo)
+    }
+    if bar == next { return false }
+    bar = next
     scene.invalidate()
     true
 }
 
-priv fn scrollbar_width(a: App) -> f32 {
+pub fn scrollbar_width(a: App) -> f32 {
     // A scrollable page keeps its gutter while the next layout measures overflow.
-    if a.desktop && a.scrollbar.most > 0.0 { 8.0 } else { 0.0 }
+    if a.desktop && a.scrollbar.most > 0.0 { SCROLLBAR_WIDTH } else { 0.0 }
 }
 
-pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, over: bool) {
-    let bar = a.scrollbar
+fn scroll_keys(mut v: ui.View<Msg>, arrows: bool = true) {
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        let .Key { key, .. } = ev.kind else { return .Pass }
+        if ev.mods != (ui.Mods {}) { return .Pass }
+        match key {
+            .Up | .Down => if arrows { .Send(.ScrollPage(key)) } else { .Pass }
+            .PageUp | .PageDown | .Home | .End => .Send(.ScrollPage(key))
+            _ => .Pass
+        }
+    })
+}
+
+pub fn Scrollbar.press(mut bar: Scrollbar, key: ui.KeyIn) {
+    let at = bar.target ?? bar.offset
+    // Page keys leave one eighth of the visible client height in view.
+    let page = (bar.height.round() * 0.875).floor()
+    let target = match key {
+        .Up => at - 40.0
+        .Down => at + 40.0
+        .PageUp => at - page
+        .PageDown => at + page
+        .Home => 0.0
+        .End => bar.most
+        _ => { return }
+    }
+    bar.target = .Some(target.clamp(0.0, bar.most))
+}
+
+pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, choice: bool = false) {
+    let bar = if choice { a.choice.bar } else { a.scrollbar }
     if bar.most <= 0.0 || height <= 0.0 { return }
-    let width = 8.0f32
     let h = bar.thumb(height)
     let y = (height - h) * ui.clamp01(bar.offset / bar.most)
-    let hover = v.hover_within(v.scope_id().child("page_scrollbar"))
-    let coverage: f32 = if hover { 0.32 } else if over { 0.20 } else { 0.10 }
-    let ink = v.style(ui.Style { overlay: a.playing(), bg: .Some(overlay_white(a.desktop, coverage)), corners: .Capsule })
+    let coverage: f32 = if bar.pressed { 0.45 } else { match bar.hover {
+        .Thumb => 0.32
+        .Content => 0.20
+        .Away => 0.10
+    } }
+    let surface = if choice { col_raised() } else { col_bg() }
+    let color = if a.playing() && !choice { overlay_white(a.desktop, coverage) } else { surface.mix_srgb(col_white(), coverage) }
+    let ink = v.style(ui.Style { overlay: a.playing(), bg: .Some(color), corners: .Capsule })
     let hit = v.style(ui.Style { overlay: a.playing(), bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()) })
-    v.stack("page_scrollbar", ui.Box { w: .Fixed { pt: width }, h: .Fill }, |mut v| {
-        v.button_box("track", "Scroll page", .Fill, .Fill, hit, Msg.Noop)
+    v.stack("page_scrollbar", ui.Box { w: .Fixed { pt: SCROLLBAR_WIDTH }, h: .Fill }, |mut v| {
+        v.button_box("track", if choice { "Scroll options" } else { "Scroll page" }, .Fill, .Fill, hit, Msg.Noop)
         v.on_drag(|ev| .Some(Msg.DragPage(ev)))
-        v.on_key(.Up, ui.Mods {}, Msg.ScrollPage(bar.offset - 40.0))
-        v.on_key(.Down, ui.Mods {}, Msg.ScrollPage(bar.offset + 40.0))
-        v.on_key(.Home, ui.Mods {}, Msg.ScrollPage(0.0))
-        v.on_key(.End, ui.Mods {}, Msg.ScrollPage(bar.most))
+        scroll_keys(mut v)
         v.col("thumb", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 2.0, right: 2.0, top: y + 2.0, bottom: 0.0, specified: true } }, |mut v| {
             v.decorative()
             v.rect("ink", ui.Box { w: .Fill, h: .Fixed { pt: h - 4.0 }, style: ink })
@@ -381,6 +515,7 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     })
     let sep_st = v.style(ui.Style { bg: .Some(col_border()) })
 
+    let popup = SelectPopup {}
     v.stack("workspace", ui.Box { style: bg_st, w: .Fill, h: .Fill }, |mut v| {
         v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
         v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.KeySearch)
@@ -389,7 +524,7 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         v.key(.Char { ch: 75u32 }, ui.Mods { ctrl: true }, Msg.KeySearch)
 
         // The overlay must sit below the popovers declared inside the scrolling body.
-        if !a.choice_open.is_empty() || wire.one_of(a.menu, ["item-more", "dl-auto", "dl-tidy", "dl-row", "lib-more", "dl-item"]) {
+        if wire.one_of(a.menu, ["item-more", "dl-auto", "dl-tidy", "dl-row", "lib-more", "dl-item"]) {
             let dim_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
             v.rect("menu_click_out", ui.Box { style: dim_st, w: .Fill, h: .Fill })
             v.on_click(Msg.CloseMenu)
@@ -414,11 +549,11 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                     v.rect("side_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
                 }
 
-                let is_details = detail_route(a)
-                let pad = if is_details {
-                    ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 64.0, specified: true }
+                let bottom = 64.0 + a.scrollbar.end_padding(a.content_id())
+                let pad = if detail_route(a) {
+                    ui.Insets { bottom, specified: true }
                 } else {
-                    ui.Insets { left: gutter, right: gutter, top: if a.offline { 16.0 } else { 26.0 }, bottom: 64.0, specified: true }
+                    ui.Insets { left: gutter, right: gutter, top: if a.offline { 16.0 } else { 26.0 }, bottom, specified: true }
                 }
                 v.scroll(a.content_key(), ui.Box { w: .Fill, h: .Fill, pad, gap: if a.offline { 26.0 } else { 18.0 } }, |mut v| {
                     if a.offline {
@@ -442,12 +577,11 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                     }
                     if !a.offline { alert_banner(mut v, "global_err", a.error) }
                     info_banner(mut v, "global_note", a.note)
-                    draw_active_page(a, mut v)
+                    draw_active_page(mut popup, a, mut v)
                 })
                 if scrollbar_width(a) > 0.0 {
-                    let over = v.hover_within(a.content_id())
                     let height = v.height()
-                    draw_scrollbar(a, mut v, height, over)
+                    draw_scrollbar(a, mut v, height)
                 }
             })
         })
@@ -578,17 +712,18 @@ pub fn draw_workspace(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         // Modal dialog layer
         if !a.dialog.is_empty() {
             if a.dialog == "item" { draw_match_dialog(a, mut v) }
-            else if wire.one_of(a.dialog, ["settings", "rename", "logout"]) { draw_settings_dialogs(a, mut v) }
-            else { draw_admin_dialogs(a, mut v) }
+            else if wire.one_of(a.dialog, ["settings", "rename", "logout"]) { draw_settings_dialogs(mut popup, a, mut v) }
+            else { draw_admin_dialogs(mut popup, a, mut v) }
         }
+        draw_select_popup(a, mut v, popup)
     })
 }
 
-priv fn draw_active_page(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+priv fn draw_active_page(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     if a.path == "/downloads" { draw_downloads_page(a, mut v); return }
     if admin_route(a) { draw_admin_page(a, mut v); return }
     if detail_route(a) { draw_details(a, mut v); return }
     if a.path == "/" { draw_home(a, mut v); return }
-    if a.path == "/search" || a.section == "library" { draw_browse(a, mut v); return }
+    if a.path == "/search" || a.section == "library" { draw_browse(mut popup, a, mut v); return }
     page_header(mut v, "fallback_hdr", page_title(a), "")
 }

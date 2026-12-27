@@ -335,7 +335,7 @@ pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             let groups = wire.elements(a.watch.groups_json)
             if groups.is_empty() {
                 v.col("empty_w", ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 18.0, bottom: 26.0, specified: true }, align: .Center, gap: 2.0 }, |mut v| {
-                    v.text_box("eh", "No groups yet", .Hug, .Fixed { pt: 18.85 }, st_semibold(mut v))
+                    v.text_box("eh", "No groups yet", .Hug, .Fixed { pt: 18.85 }, st_semibold(mut v, 13.0))
                     wrapped_text(a, mut v, "ed", "Start one and anyone on this server can join.", ui.Font.sized(13.0, ui.FACE_REGULAR), 270.0, 18.85, c_m_st)
                 })
             } else {
