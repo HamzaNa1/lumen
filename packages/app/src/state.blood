@@ -509,9 +509,7 @@ pub fn App.open_dialog(mut a: App, name: str, id: str) {
 }
 
 pub fn App.close_dialog(mut a: App) {
-    if a.desktop && a.dialog == "settings" {
-        a.restore_trigger = ui.key("workspace").child("shell_col").child("body_row").child("sidebar").child("footer").child("account_btn")
-    }
+    if a.dialog == "settings" { a.dismiss_settings() }
     a.open_dialog("", "")
 }
 

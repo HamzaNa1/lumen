@@ -53,6 +53,16 @@ test "web bootstrap transitions from starting to login and into ready workspace"
     let ready_cmds = a.take_commands()
     assert ready_cmds.any(|c| c.kind == "http" && c.path == "/libraries")
     assert ready_cmds.any(|c| c.kind == "http" && c.path == "/home")
+
+    a.category = "General"
+    a.encoding.loaded = true
+    let read = a.send("settings", "prefs", "GET", "/me/track-preferences", "", false)
+    handle_account_response(mut a, "session", 200, r#"{"id":"u2","username":"viewer","role":"user"}"#)
+    dispatch_msg(mut w, mut a, .Host(HostEvent {
+        kind: "http", id: read, status: 200, body: r#"{"audioLanguage":"fr","quality":"720p"}"#
+    }))
+    assert !a.admin() && a.category == "Playback"
+    assert !a.preferences.loaded && !a.encoding.loaded
 }
 
 test "desktop bootstrap handles saved servers, LAN discovery, downloads, and native player" {
@@ -136,8 +146,17 @@ test "desktop bootstrap handles saved servers, LAN discovery, downloads, and nat
     sync_download_draft(mut a, r#"{"settings":{"streamingCache":"high"}}"#)
     assert !a.dl_draft.dirty() && !a.dl_draft.saving && !a.dl_draft.saved_note.is_empty()
     assert a.dl_draft.orig_streaming_cache == "high" && a.dl_draft.save_error.is_empty()
+    dispatch_msg(mut w, mut a, .SelectChoice { name: "dl_cache", value: "medium" })
+    dispatch_msg(mut w, mut a, .SetCategory("Playback"))
+    assert a.dl_draft.dirty()
+    dispatch_msg(mut w, mut a, .SetCategory("Downloads"))
     dispatch_msg(mut w, mut a, .KeyEscape)
     assert a.dialog == ""
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    assert a.category == "Downloads" && !a.dl_draft.dirty()
+    assert a.dl_draft.streaming_cache == "high" && a.dl_draft.saved_note.is_empty()
+    assert a.field("route").is_empty()
+    dispatch_msg(mut w, mut a, .KeyEscape)
 
     // Open player and test Escape precedence + keyboard controls
     start_playback(mut a, "item-1", r#"{"id":"item-1","title":"Interstellar","kind":"movie"}"#, 42.0, false)
@@ -387,6 +406,14 @@ test "quality arrows change the focused radio and closing settings returns to Ac
     step_app(mut w, a)
     assert a.dialog.is_empty() && restore_focus(mut a, mut w)
     assert w.focused() == ui.key("workspace").child("shell_col").child("body_row").child("sidebar").child("footer").child("account_btn")
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    dispatch_msg(mut w, mut a, .SelectChoice { name: "pref_quality", value: "auto" })
+    dispatch_msg(mut w, mut a, .CloseDialog)
+    assert a.preferences.quality == "original" && !a.playback_dirty()
+    a.category = "Transcoding"
+    a.offline = true
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    assert a.category == "Playback"
 }
 
 test "job limit steppers keep focus in the field and obey its bounds" {

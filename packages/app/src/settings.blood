@@ -44,14 +44,26 @@ pub const PREF_QUALITY_LABELS: [str; 6] = ["Original", "Auto", "1080p", "720p", 
 pub const ENCODERS: [str; 3] = ["cpu", "nvenc", "vaapi"]
 pub const ENCODER_LABELS: [str; 3] = ["CPU (software)", "NVIDIA NVENC", "VAAPI (Intel / AMD on Linux)"]
 
+priv fn App.has_category(a: App, category: str) -> bool {
+    match category {
+        "Playback" | "About" => true,
+        "Routes" | "Downloads" => a.desktop,
+        "Updates" => a.desktop && a.updates.automatic.is_some(),
+        "General" => a.admin() || a.desktop,
+        "Transcoding" => a.admin() && !a.offline && a.has("transcoding"),
+        _ => false
+    }
+}
+
 pub fn prepare_settings(mut a: App) {
     a.warning = .None
     if a.dialog != "settings" { return }
+    if !a.has_category(a.category) { a.category = "Playback" }
     if !a.offline && !a.preferences.loaded && !a.waiting("settings", "prefs") && (a.has("trackMemory") || a.has("qualityMemory")) {
         a.preferences.load_error = ""
         let _ = a.send("settings", "prefs", "GET", "/me/track-preferences", "", false)
     }
-    if a.admin() && !a.offline && a.has("transcoding") && !a.encoding.loaded && !a.waiting("settings", "transcode") {
+    if a.has_category("Transcoding") && !a.encoding.loaded && !a.waiting("settings", "transcode") {
         a.encoding.load_error = ""
         let _ = a.send("settings", "transcode", "GET", "/admin/transcoding-settings", "", false)
     }
@@ -226,17 +238,17 @@ priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>)
                         if a.desktop {
                             settings_nav_item(a, mut v, "cat_dl", "hard-drive", "Downloads")
                             settings_nav_item(a, mut v, "cat_rt", "route", "Routes")
-                            if a.updates.automatic.is_some() {
+                            if a.has_category("Updates") {
                                 settings_nav_item(a, mut v, "cat_up", "circle-arrow-up", "Updates")
                             }
                         }
                         settings_nav_item(a, mut v, "cat_ab", "info", "About")
                     })
-                    if a.admin() || a.desktop {
+                    if a.has_category("General") {
                         v.col("server_grp", ui.Box { gap: 1.0 }, |mut v| {
                             v.row("sh", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 5.0, specified: true } }, |mut v| { v.text("t", "Server", f_st) })
                             settings_nav_item(a, mut v, "cat_gen", "server", "General")
-                            if a.admin() && !a.offline && a.has("transcoding") {
+                            if a.has_category("Transcoding") {
                                 settings_nav_item(a, mut v, "cat_tc", "cpu", "Transcoding")
                             }
                         })
@@ -646,10 +658,47 @@ priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View
     })
 }
 
+fn App.discard_playback(mut a: App) {
+    if a.preferences.saving { return }
+    a.preferences.audio = a.preferences.orig_audio.clone()
+    a.preferences.subtitle = a.preferences.orig_subtitle.clone()
+    a.preferences.quality = a.preferences.orig_quality.clone()
+    a.gpu_enabled = a.gpu_enabled_orig
+    a.preferences.edited()
+}
+
+fn EncodingDraft.discard(mut e: EncodingDraft) {
+    if e.saving { return }
+    e.enabled = e.orig_enabled
+    e.encoder = e.orig_encoder.clone()
+    e.ffmpeg = e.orig_ffmpeg.clone()
+    e.gpus = e.orig_gpus.clone()
+    e.software_video = e.orig_software_video
+    e.threads = e.orig_threads.clone()
+    e.max_jobs = e.orig_max_jobs.clone()
+    e.gpu_jobs = e.orig_gpu_jobs.clone()
+    e.edited()
+}
+
+fn UpdateState.discard(mut u: UpdateState) {
+    u.automatic_draft = u.automatic ?? false
+    u.automatic_dirty = false
+}
+
+fn App.dismiss_settings(mut a: App) {
+    a.discard_playback()
+    a.encoding.discard()
+    if a.desktop {
+        a.set_field("route", "")
+        a.updates.discard()
+        a.discard_download_settings()
+        a.restore_trigger = ui.key("workspace").child("shell_col").child("body_row").child("sidebar").child("footer").child("account_btn")
+    }
+}
+
 pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
     match name {
         "open-settings" => {
-            a.category = "Playback"
             a.open_dialog("settings", "")
             if a.desktop { a.restore_trigger = settings_frame_id().child("floating").child("close") }
             prepare_settings(mut a)
@@ -670,34 +719,9 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
             a.open_dialog("rename", "")
             true
         }
-        "prefs-discard" => {
-            a.preferences.audio = a.preferences.orig_audio.clone()
-            a.preferences.subtitle = a.preferences.orig_subtitle.clone()
-            a.preferences.quality = a.preferences.orig_quality.clone()
-            a.gpu_enabled = a.gpu_enabled_orig
-            a.preferences.save_error = ""
-            a.preferences.saved_note = ""
-            true
-        }
-        "tc-discard" => {
-            a.encoding.enabled = a.encoding.orig_enabled
-            a.encoding.encoder = a.encoding.orig_encoder.clone()
-            a.encoding.ffmpeg = a.encoding.orig_ffmpeg.clone()
-            a.encoding.gpus = a.encoding.orig_gpus.clone()
-            a.encoding.software_video = a.encoding.orig_software_video
-            a.encoding.threads = a.encoding.orig_threads.clone()
-            a.encoding.max_jobs = a.encoding.orig_max_jobs.clone()
-            a.encoding.gpu_jobs = a.encoding.orig_gpu_jobs.clone()
-            a.warning = .None
-            a.encoding.save_error = ""
-            a.encoding.saved_note = ""
-            true
-        }
-        "upd-discard" => {
-            a.updates.automatic_draft = a.updates.automatic ?? false
-            a.updates.automatic_dirty = false
-            true
-        }
+        "prefs-discard" => { a.discard_playback(); true }
+        "tc-discard" => { a.encoding.discard(); a.warning = .None; true }
+        "upd-discard" => { a.updates.discard(); true }
         "update-download" => {
             if !a.updates.release_url.is_empty() { a.emit(cmd_open_external(a.updates.release_url.clone())) }
             else { a.emit(cmd_updates("download", "")) }

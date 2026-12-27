@@ -240,17 +240,17 @@ priv fn handle_escape(mut a: App) {
     if a.navigation_open { a.navigation_open = false }
 }
 
-priv fn EncodingDraft.edited(mut e: EncodingDraft) {
+fn EncodingDraft.edited(mut e: EncodingDraft) {
     e.save_error = ""
     e.saved_note = ""
 }
 
-priv fn PrefDraft.edited(mut p: PrefDraft) {
+fn PrefDraft.edited(mut p: PrefDraft) {
     p.save_error = ""
     p.saved_note = ""
 }
 
-priv fn DownloadDraft.edited(mut d: DownloadDraft) {
+fn DownloadDraft.edited(mut d: DownloadDraft) {
     d.save_error = ""
     d.saved_note = ""
 }

@@ -627,6 +627,10 @@ pub fn enter_workspace(mut a: App) {
     a.cache.clear("")
     a.cancel_group("load")
     a.cancel_group("more")
+    a.cancel_group("settings")
+    a.preferences = PrefDraft {}
+    a.encoding = EncodingDraft {}
+    a.category = "Playback"
     a.browse_loaded_key = ""
     a.listing_key = ""
     if a.path != "/search" || a.desktop {

@@ -1106,7 +1106,10 @@ export async function startLumenWeb(wasmUrl) {
     }
     const index = stops.indexOf(document.activeElement)
     const next = index < 0 ? (reverse ? stops.length - 1 : 0) : (index + (reverse ? -1 : 1) + stops.length) % stops.length
-    stops[next].focus({ preventScroll: true })
+    const target = stops[next]
+    target.focus({ preventScroll: true })
+    // Handling Tab here bypasses the browser's selection of the field value.
+    if (target.matches('input:is([type=text], [type=number], [type=password])')) target.select()
   }
 
   window.addEventListener('keydown', ev => {

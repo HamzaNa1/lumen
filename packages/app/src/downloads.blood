@@ -651,6 +651,13 @@ pub fn sync_download_draft(mut a: App, json: str) {
     }
 }
 
+fn App.discard_download_settings(mut a: App) {
+    if !a.dl_draft.loaded || a.dl_draft.saving { return }
+    if !a.dl_draft.dirty() { a.dl_draft.edited(); return }
+    a.dl_draft = DownloadDraft {}
+    sync_download_draft(mut a, a.downloads_json.clone())
+}
+
 pub fn handle_download_action(mut a: App, name: str, id: str) -> bool {
     match name {
         "open-dl-settings" => {
@@ -677,11 +684,7 @@ pub fn handle_download_action(mut a: App, name: str, id: str) -> bool {
         "dl-clear-cache" => { a.emit(cmd_downloads("clearCache", "{}")); true }
         "dl-remove-watched" => { a.close_menus(); a.emit(cmd_downloads("removeAll", "{\"watchedOnly\":true}")); true }
         "dl-remove-all" => { a.close_menus(); a.emit(cmd_downloads("removeAll", "{\"watchedOnly\":false}")); true }
-        "dl-discard" => {
-            a.dl_draft = DownloadDraft {}
-            sync_download_draft(mut a, a.downloads_json.clone())
-            true
-        }
+        "dl-discard" => { a.discard_download_settings(); true }
         _ => false
     }
 }
