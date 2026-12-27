@@ -100,7 +100,7 @@ pub fn step_surface(
         st.app.now_ms = (now_ns / 1000000u64).to_i64()
         let hdr = st.surface.step_with(mut st.app, now_ns, kind, mods, a, b, draw, app.on_msg)
         let moved = app.sync_select(mut st.app, mut st.surface.win)
-        if moved || (st.app.playing() && app.sync_scrollbar(mut st.app, mut st.surface.win)) {
+        if app.sync_scrollbar(mut st.app, mut st.surface.win) || moved {
             hdr = st.surface.step_with(mut st.app, now_ns, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, app.on_msg)
         }
         app.align_icons(mut st.surface.shell.core.fb.strokes, st.surface.shell.core.fb.clips, scale)

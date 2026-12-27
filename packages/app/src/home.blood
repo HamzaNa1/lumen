@@ -219,7 +219,7 @@ priv fn card_action(
     // The native surface composites in linear light. An sRGB overlay needs more coverage there.
     let shade: f32 = if is_play { if desktop { 0.91 } else { 0.72 } } else if desktop { 0.95 } else { 0.82 }
     let edge: f32 = if is_play { if desktop { 0.055 } else { 0.16 } } else if desktop { 0.085 } else { 0.24 }
-    let backdrop = if desktop && placeholder { ui.Color.srgb(29u8, 29u8, 31u8, 1.0) } else { ui.Color.srgb(16u8, 16u8, 18u8, shade) }
+    let backdrop = if desktop && placeholder { ui.Color.srgb(26u8, 27u8, 27u8, 1.0) } else { ui.Color.srgb(16u8, 16u8, 18u8, shade) }
     let bg = backdrop.mix_srgb(col_accent(), lit)
     let ink = col_white().mix_srgb(col_accent_ink(), lit)
     let st = v.style(ui.Style {

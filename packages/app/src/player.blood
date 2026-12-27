@@ -786,7 +786,11 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         let popup = SelectPopup {}
         if p.settings_open { draw_player_settings_popover(mut popup, a, mut v) }
         if p.info_open { draw_playback_info_overlay(a, mut v) }
-        if p.drawer_open { draw_episodes_drawer(mut popup, a, mut v) }
+        let drawer = v.spring("episodes_reveal", if p.drawer_open { 1.0 } else { 0.0 }, ui.motion.Token {
+            enter: ui.motion.Spring { duration: 0.18, bounce: 0.0 }
+            exit: ui.motion.Spring { duration: 0.01, bounce: 0.0 }
+        })
+        if p.drawer_open { draw_episodes_drawer(mut popup, a, mut v, drawer) }
         draw_select_popup(a, mut v, popup)
         if a.menu == "groups" {
             let back_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()) })
@@ -1370,8 +1374,14 @@ pub fn drawer_groups(p: PlayerState) -> Vec<EpisodeGroup> {
     groups
 }
 
-pub fn episode_list_id() -> ui.Id {
-    ui.key("player_shell").child("player_root").child("ep_drawer_root").child("pos").child("ep_drawer").child("body").child("eps")
+pub fn episode_drawer_id() -> ui.Id {
+    ui.key("player_shell").child("player_root").child("ep_drawer_root").child("pos").child("ep_drawer")
+}
+
+pub fn episode_list_id() -> ui.Id { episode_drawer_id().child("body").child("eps") }
+
+pub fn episode_trigger_id() -> ui.Id {
+    ui.key("player_shell").child("player_root").child("top_layer").child("top_bar").child("episodes")
 }
 
 pub fn App.close_episode_drawer(mut a: App) {
@@ -1379,7 +1389,7 @@ pub fn App.close_episode_drawer(mut a: App) {
     a.player.drawer_reveal = .Idle
     a.player.drawer_heading = .None
     if a.desktop && !a.keyboard_focus.is_none() {
-        a.restore_trigger = ui.key("player_shell").child("player_root").child("top_layer").child("top_bar").child("episodes")
+        a.restore_trigger = episode_trigger_id()
     }
 }
 
@@ -1406,7 +1416,7 @@ pub fn sync_episodes(mut a: App, mut scene: ui.Scene<Msg>, list: ui.Id) -> bool 
             break
         }
     }
-    let moved = a.scrollbar.sync(mut scene, list)
+    let moved = a.scrollbar.sync(mut scene, list, .Page)
     if !current.is_none() && gutter == episode_gutter(a) {
         if a.player.drawer_reveal is .Focus { a.restore_trigger = current }
         a.player.drawer_reveal = .Idle
@@ -1437,7 +1447,8 @@ priv fn episode_grid(a: App, mut v: ui.View<Msg>, groups: [EpisodeGroup], width:
         pad: ui.Insets.xy(16.0, 10.0)
     })
     let label = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(col_muted()) })
-    v.scroll("eps", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { bottom: 20.0 } }, |mut v| {
+    let bottom = 20.0 + a.scrollbar.end_padding(episode_list_id())
+    v.scroll("eps", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { bottom } }, |mut v| {
         for si in 0..groups.len() {
             let group = groups[si]
             let heading = if group.title.is_empty() { 0.0 } else { season_heading_height() }
@@ -1474,27 +1485,31 @@ priv fn episode_grid(a: App, mut v: ui.View<Msg>, groups: [EpisodeGroup], width:
     })
 }
 
-priv fn draw_episodes_drawer(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
+priv fn draw_episodes_drawer(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>, reveal: f32) needs { LabelMetrics } {
     let p = a.player
     let groups = drawer_groups(p)
     let m_st = st_muted(mut v)
-    let width: f32 = if v.vp().w < 420.0 { v.vp().w - 1.0 } else { 419.0 }
+    let viewport = v.width()
+    let width = viewport.min(420.0) - 1.0
     let gutter = episode_gutter(a)
-    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: false })
     let drawer_st = v.style(ui.Style {
         overlay: true
-        blocks_input: true
+        blocks_input: false
         bg: .Some(col_drawer_bg(a.desktop))
         frost: 1.0
         shadow_blur: 80.0
         shadow_dy: 24.0
-        shadow_alpha: 0.60
+        shadow_alpha: if a.desktop { 1.0 } else { 0.60 }
     })
     let sep_st = v.style(ui.Style { overlay: true, bg: .Some(col_border_strong()) })
+    // At zero opacity the scene drops the playing card from the keyboard focus order.
+    let enter = v.style(ui.Style { opacity: reveal.max(1.0 / 255.0) })
+    let slide = 24.0 * (1.0 - reveal)
     v.stack("ep_drawer_root", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
         v.rect("back", ui.Box { w: .Fill, h: .Fill })
         v.on_click(Msg.Action { name: "player-drawer", id: "" })
-        v.row("pos", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
+        v.row("pos", ui.Box { style: enter, w: .Fixed { pt: viewport + slide }, h: .Fill, justify: .End }, |mut v| {
             v.rect("dr_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
             v.col("ep_drawer", ui.Box { style: drawer_st, w: .Fixed { pt: width }, h: .Fill }, |mut v| {
                 v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
@@ -1547,6 +1562,10 @@ priv fn draw_episodes_drawer(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>
                         if gutter > 0.0 { draw_scrollbar(a, mut v, a.scrollbar.height) }
                     })
                 }
+            })
+            // Keep the drawer nonmodal for Tab, but catch blank-space clicks before the scrim.
+            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                if ev.kind is .Down { .Take } else { .Pass }
             })
         })
     })

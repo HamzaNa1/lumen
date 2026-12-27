@@ -63,6 +63,8 @@ pub fn restore_focus(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
     let id = a.restore_trigger
     if id.is_none() { return false }
     a.restore_trigger = ui.Id.none()
+    // The drawer is nonmodal. Closing it must leave focus on a surviving player control.
+    if id == episode_trigger_id() && scene.control(scene.focused()).is_some() { return false }
     scene.input_with(mut a, .Focus { id }, draw, on_msg)
     if scene.focused() != id { return false }
     if a.choice.tab is .Some(reverse) {

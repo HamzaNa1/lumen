@@ -761,7 +761,7 @@ test "opening Episodes from the keyboard centers the current card and restores f
     let w = ui.Scene.open<Msg>(2048u64, 1280.0, 600.0)
     step_app(mut w, a)
     let root = ui.key("player_shell").child("player_root")
-    let button = root.child("top_layer").child("top_bar").child("episodes")
+    let button = episode_trigger_id()
     w.input_with(mut a, .Focus { id: button }, draw, on_msg)
     assert w.focused() == button
     a.keyboard_focus = button
@@ -774,15 +774,45 @@ test "opening Episodes from the keyboard centers the current card and restores f
     let rect = w.rect_of(card) ?? { assert false; return }
     let viewport = w.rect_of(episode_list_id()) ?? { assert false; return }
     assert (rect.y + rect.h * 0.5 - viewport.y - viewport.h * 0.5).abs() < 1.0
+    assert w.control(button).is_some()
     w.input_with(mut a, .Key { key: .Tab }, draw, on_msg)
     assert w.focused() == card.child("art_wrap").child("play_wrap").child("play_btn")
+    let grid = episode_list_id().index(0u64).child("ep_grid")
+    let last = grid.index(8u64).child("ep_17")
+    for reverse in [false, true] {
+        for _ in 0..18 {
+            let from = w.focused()
+            w.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, draw, on_msg)
+            reveal_tab(mut a, mut w, from, reverse)
+            step_app(mut w, a)
+            while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+            if restore_focus(mut a, mut w) { step_app(mut w, a) }
+            let target = w.rect_of(w.focused()) ?? { assert false; return }
+            assert target.y >= viewport.y - 1.0 && target.y + target.h <= viewport.y + viewport.h + 1.0
+        }
+        let expected = if reverse { card } else { last }
+        assert w.focused() == expected.child("art_wrap").child("play_wrap").child("play_btn")
+    }
     a.keyboard_focus = w.focused()
     w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
     assert !a.player.drawer_open && a.player.id == "ep8"
     step_app(mut w, a)
     let _ = restore_focus(mut a, mut w)
     assert w.focused() == button
+    let back_id = root.child("top_layer").child("top_bar").child("back")
+    dispatch_msg(mut w, mut a, .Action { name: "player-drawer", id: "" })
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    let _ = restore_focus(mut a, mut w)
+    w.input_with(mut a, .Focus { id: back_id }, draw, on_msg)
+    assert w.focused() == back_id
+    a.keyboard_focus = back_id
+    w.input_with(mut a, .Key { key: .Escape }, draw, on_msg)
+    assert !a.player.drawer_open
+    step_app(mut w, a)
+    let _ = restore_focus(mut a, mut w)
+    assert w.focused() == back_id
     a.keyboard_focus = ui.Id.none()
+    w.invalidate()
     dispatch_msg(mut w, mut a, .Action { name: "player-drawer", id: "" })
     while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
     let list = w.rect_of(episode_list_id()) ?? { assert false; return }
@@ -793,6 +823,12 @@ test "opening Episodes from the keyboard centers the current card and restores f
         step_app(mut w, a)
     }
     assert a.player.drawer_open && a.player.id == "ep8"
+    let back = w.rect_of(back_id) ?? { assert false; return }
+    for event in [ui.Input.Down { x: back.x + 12.0, y: back.y + 12.0 }, .Up { x: back.x + 12.0, y: back.y + 12.0 }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_app(mut w, a)
+    }
+    assert a.playing() && !a.player.drawer_open
 }
 
 test "finishing an episode only refreshes its own listing after leaving the player" {

@@ -206,7 +206,7 @@ pub fn sync_select(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
             else { 0.0 }
         a.choice.bar.target = .Some(start.max(bottom).min(top))
     }
-    a.choice.bar.sync(mut scene, id) || moved
+    a.choice.bar.sync(mut scene, id, .Menu) || moved
 }
 
 // A listbox must paint and take input after every control in its containing dialog.

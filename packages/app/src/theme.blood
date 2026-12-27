@@ -172,38 +172,52 @@ pub fn ImageBook.clear(mut b: ImageBook, mut cmds: Vec<HostCmd>) {
     b.textures.clear()
 }
 
-priv fn snapped(rect: simd<f32, 4>, scale: f32) -> simd<f32, 4> {
-    let b = std.simd.f32x4.to_array(rect)
-    if b[2] * scale < 1.0 || b[3] * scale < 1.0 { return rect }
-    let x = (b[0] * scale).round()
-    let y = (b[1] * scale).round()
-    let r = ((b[0] + b[2]) * scale).round()
-    let d = ((b[1] + b[3]) * scale).round()
-    std.simd.f32x4.from_array([x / scale, y / scale, (r - x) / scale, (d - y) / scale])
+pub fn pixel_aligned(rect: ui.Rect, scale: f32) -> ui.Rect {
+    if scale <= 0.0 || rect.w * scale < 1.0 || rect.h * scale < 1.0 { return rect }
+    let x = (rect.x * scale).round()
+    let y = (rect.y * scale).round()
+    let r = ((rect.x + rect.w) * scale).round()
+    let d = ((rect.y + rect.h) * scale).round()
+    ui.Rect { x: x / scale, y: y / scale, w: (r - x) / scale, h: (d - y) / scale }
 }
 
-priv fn snapped_quad(q: ui.engine.QuadInst, scale: f32) -> simd<f32, 4> {
+priv fn snapped(rect: simd<f32, 4>, scale: f32) -> simd<f32, 4> {
+    let b = std.simd.f32x4.to_array(rect)
+    let r = pixel_aligned(ui.Rect { x: b[0], y: b[1], w: b[2], h: b[3] }, scale)
+    std.simd.f32x4.from_array([r.x, r.y, r.w, r.h])
+}
+
+priv fn snapped_quad(q: ui.engine.QuadInst, scale: f32, linear: bool) -> simd<f32, 4> {
     let b = std.simd.f32x4.to_array(q.rect)
+    if b[2] != b[3] || std.simd.f16x4.to_array(q.radii)[0].to_f32() < b[2] * 0.5 { return snapped(q.rect, scale) }
     // Raised circular thumbs are positioned by their center, even at odd diameters.
-    if b[2] == b[3] && std.simd.f16x4.to_array(q.shadow)[3].to_f32() > 0.0 &&
-        std.simd.f16x4.to_array(q.radii)[0].to_f32() >= b[2] * 0.5 {
+    let raised = std.simd.f16x4.to_array(q.shadow)[3].to_f32() > 0.0
+    if raised {
         let r = b[2] * 0.5
         let cx = ((b[0] + r) * scale - 0.5).ceil() / scale
         let cy = ((b[1] + r) * scale - 0.5).ceil() / scale
-        return std.simd.f32x4.from_array([cx - r, cy - r, b[2], b[3]])
+        b[0] = cx - r
+        b[1] = cy - r
+    } else {
+        b = std.simd.f32x4.to_array(snapped(q.rect, scale))
     }
-    snapped(q.rect, scale)
+    // Linear-light antialiasing spreads a bright disc a little beyond its sRGB edge.
+    if linear && (raised || std.simd.f16x4.to_array(q.fill)[1].to_f32() > 0.75) {
+        let inset = (if raised { 0.2f32 } else { 0.25f32 }) / scale
+        return std.simd.f32x4.from_array([b[0] + inset, b[1] + inset, b[2] - 2.0 * inset, b[3] - 2.0 * inset])
+    }
+    std.simd.f32x4.from_array(b)
 }
 
 // Snap both edges after layout. Rounding the width independently leaves seams between adjacent boxes.
 pub fn align_edges(
-    mut quads: Vec<ui.engine.QuadInst>, mut clips: Vec<ui.engine.ClipRect>, mut runs: Vec<ui.engine.TextRun>, scale: f32,
+    mut quads: Vec<ui.engine.QuadInst>, mut clips: Vec<ui.engine.ClipRect>, mut runs: Vec<ui.engine.TextRun>, scale: f32, linear: bool = false,
 ) {
     if scale <= 0.0 { return }
     for i in 0..quads.len() {
         let q = quads[i]
         if q.kind == ui.engine.QUAD_RECT || q.kind == ui.engine.QUAD_GRADIENT {
-            let rect = snapped_quad(q, scale)
+            let rect = snapped_quad(q, scale, linear)
             quads[i].rect = rect
             // A backdrop-filtered panel has its own pixel grid. Only its clipped children
             // share the offset. Another popup can cover the same area.
@@ -791,7 +805,6 @@ priv fn slider_track(
 
 priv fn slider_thumb(mut v: ui.View<Msg>, x: f32, size: f32, travel: f32, color: ui.Color, disabled: bool, desktop: bool) {
     let pad = ui.Insets { left: x, right: travel - x, specified: true }
-    let diameter = if desktop { size - 0.4 } else { size }
     let style = v.style(ui.Style {
         corners: .Circle
         bg: .Some(if disabled { col_player_disabled() } else { color })
@@ -800,7 +813,7 @@ priv fn slider_thumb(mut v: ui.View<Msg>, x: f32, size: f32, travel: f32, color:
         shadow_alpha: if desktop { 0.9 } else { 0.55 }
     })
     v.row("thumb_row", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad }, |mut v| {
-        v.rect("thumb", ui.Box { style, w: .Fixed { pt: diameter }, h: .Fixed { pt: diameter } })
+        v.rect("thumb", ui.Box { style, w: .Fixed { pt: size }, h: .Fixed { pt: size } })
     })
 }
 

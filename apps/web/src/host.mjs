@@ -270,6 +270,34 @@ function paintText(ctx, run, scale) {
   ctx.restore()
 }
 
+const actionBlur = 10
+
+function drawerAction(frame, view, at) {
+  return frame.drawerOpen && view.getFloat32(at + QUAD.rect + 8, true) === view.getFloat32(at + QUAD.rect + 12, true)
+}
+
+// A drawer action and the artwork behind it share a canvas. A CSS backdrop
+// there would only filter the video beneath both of them.
+function blurDrawerAction(ctx, view, at, scale, opacity) {
+  const x = view.getFloat32(at + QUAD.rect, true) * scale
+  const y = view.getFloat32(at + QUAD.rect + 4, true) * scale
+  const radius = view.getFloat32(at + QUAD.rect + 8, true) * scale / 2
+  if (!(radius > 0) || !('filter' in ctx)) return
+  const blur = actionBlur * scale
+  const side = 2 * radius + 6 * blur
+  const left = x - 3 * blur
+  const top = y - 3 * blur
+  ctx.save()
+  ctx.resetTransform()
+  ctx.beginPath()
+  ctx.arc(x + radius, y + radius, radius, 0, Math.PI * 2)
+  ctx.clip()
+  ctx.filter = 'blur(' + blur + 'px)'
+  ctx.globalAlpha = opacity
+  ctx.drawImage(ctx.canvas, left, top, side, side, left, top, side, side)
+  ctx.restore()
+}
+
 // A CSS box shadow stops at the panel edge. A canvas shadow also darkens
 // the video under a translucent fill unless the inside is clipped out.
 function paintPanels(ctx, frame, width, height, scale, view, start, end) {
@@ -278,7 +306,14 @@ function paintPanels(ctx, frame, width, height, scale, view, start, end) {
   const draw = quads => drawQuads2d(ctx, { ...frame, quads, count: quads.length / size }, width, height, scale, 'all', false)
   let begin = start
   for (let at = start; at < end; at += size) {
-    if (view.getUint32(at + QUAD.kind, true) !== QUAD_KIND.rect || !half(at + QUAD.shadow + 6)) continue
+    if (view.getUint32(at + QUAD.kind, true) !== QUAD_KIND.rect) continue
+    if ((view.getUint32(at + QUAD.flags, true) & QUAD_FROST) && drawerAction(frame, view, at)) {
+      if (begin < at) draw(frame.quads.subarray(begin, at))
+      begin = at
+      blurDrawerAction(ctx, view, at, scale, half(at + QUAD.border + 6))
+      continue
+    }
+    if (!half(at + QUAD.shadow + 6)) continue
     const alpha = half(at + QUAD.fill + 6)
     if (!alpha || alpha >= 1) continue
     if (begin < at) draw(frame.quads.subarray(begin, at))
@@ -317,7 +352,7 @@ function paintBackdrop(parent, index, dv, at) {
   pane.style.width = box(8)
   pane.style.height = box(12)
   pane.style.backdropFilter = half(QUAD.radii) === 0 ? 'blur(20px)' :
-    pane.style.width === pane.style.height ? 'blur(10px)' : 'blur(24px) saturate(140%)'
+    pane.style.width === pane.style.height ? 'blur(' + actionBlur + 'px)' : 'blur(24px) saturate(140%)'
   pane.style.borderRadius = [0, 2, 4, 6].map(i => half(QUAD.radii + i) + 'px').join(' ')
   pane.style.opacity = half(QUAD.border + 6)
 }
@@ -341,7 +376,9 @@ function paintScene(frame, width, height, scale, baseInk, overlayInk, imageMap, 
     let span
     for (let off = 0; off < bytes.length; off += stride) {
       const flags = dv.getUint32(off + flagOffset, true)
-      if (paint === null && (flags & QUAD_FROST)) paintBackdrop(backdrops, panes++, dv, off)
+      if (paint === null && (flags & QUAD_FROST) && !drawerAction(frame, dv, off)) {
+        paintBackdrop(backdrops, panes++, dv, off)
+      }
       const band = (flags & QUAD_OVERLAY_BAND_MASK) >>> QUAD_OVERLAY_BAND_SHIFT
       const id = (flags & QUAD_OVERLAY ? 256 : 0) + band
       if (id !== last) {
@@ -968,6 +1005,7 @@ export async function startLumenWeb(wasmUrl) {
       controls,
       surfaces,
       focus: lastFocus,
+      drawerOpen: state?.player?.drawerOpen,
       ring: !!(flags & FLAG_RING),
       modal: !!(flags & FLAG_MODAL),
     }

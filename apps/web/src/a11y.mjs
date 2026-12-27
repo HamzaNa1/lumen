@@ -1495,6 +1495,9 @@ function keyboardFocus(overlayRoot, dispatch) {
     ring.hidden = !visible || node.matches('[role=option], input[type=range]') || !(card || node.hasAttribute('data-aligned') || node.hasAttribute('data-page-control'))
     if (ring.hidden) return
     const { left, top, width, height } = node.getBoundingClientRect()
+    const drawer = !node.closest('.show-drawer') && node.closest('.media-player')?.querySelector('.show-drawer')
+    const edge = drawer && drawer.getBoundingClientRect().left
+    ring.style.clipPath = drawer && left + width + 4 > edge ? 'inset(-4px ' + (left + width - edge) + 'px -4px -4px)' : ''
     const poster = card && node.classList.contains('media-card-open')
     const checkbox = node.type === 'checkbox'
     const w = checkbox ? 16 : width
