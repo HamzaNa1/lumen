@@ -74,7 +74,8 @@ priv fn mux_sound(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64, f
     let dt = h.samples.to_f64()/t.rate.to_f64()
     let time = if l.syncing { align_time(pts,l.origin,1.0/dt) }
         else if !t.samples.is_empty() && (l.next-pts).abs() < 0.00005 { l.next } else { pts }
-    t.samples.push(Sample { offset, size: size.to_u32(), pts: time, duration: dt, key: true })
+    let key = t.codec != "mlpa" || mlp_major(data)
+    append_sound(mut t,Sample { offset, size: size.to_u32(), pts: time, duration: dt, key },.None)
     l.next = time+dt
     l.sound.samples += h.samples
     h.size
@@ -158,6 +159,7 @@ priv fn mpeg_mux(mut m: Movie, input: [u8]) -> bool fails { Error } {
 }
 
 priv fn mux_payload(m: Movie, lane: u64, sample: Sample, data: [u8]) -> Vec<u8> fails { Error } {
+    if sample.blocks { return mlp_blocks(data,m.tracks[lane].id)? }
     if m.format == .Ogg { return skip_gaps(m.tracks[lane].ogg.gaps,sample.offset,data)? }
     if m.format == .Avi {
         if m.avi.lanes[lane].annex { return annex_packet(data)? }

@@ -54,8 +54,8 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     let seconds = (m.mkv.timestamp+rel.to_f64())*m.mkv.scale-m.tracks[i].delay
     if seconds < -60.0 || seconds > 31536000.0 { fail .Malformed }
     let sizes: Vec<u64> = if mode == 0 { [size-pos] } else { lace_sizes(bytes,mode,mut pos)? }
-    m.sample_count += sizes.len()
-    if m.sample_count > MAX_SAMPLES { fail .Limit }
+    let before = m.tracks[i].samples.len()
+    if m.sample_count+sizes.len() > MAX_SAMPLES { fail .Limit }
     let length = if duration > 0.0 && (m.tracks[i].kind != .Audio || m.tracks[i].frame_duration == 0.0) {
         duration/sizes.len().to_f64()
     } else { m.tracks[i].frame_duration }
@@ -89,6 +89,7 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
         t.depth*t.channels*t.rate
     } else { 0u64 }
     let intra = m.tracks[i].kind != .Video || (if group { key } else { flags&128 != 0 })
+    let mlp = t.codec == "mlpa"
     for n in 0u64..sizes.len() {
         if n > 0 && m.tracks[i].codec == "Opus" { length = opus_samples(bytes[pos..])?.to_f64()/48000.0 }
         if !m.tracks[i].vorbis.sizes.is_empty() && pos < bytes.len() {
@@ -106,9 +107,15 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
         let pts = seconds
         seconds += length
         if m.tracks[i].kind != .Subtitle { m.buffered = std.num.max(m.buffered,pts+length) }
-        m.tracks[i].samples.push(Sample { offset: offset+pos, size: sizes[n].to_u32(), pts, duration: length, key: intra })
+        let sync = if mlp { pos < bytes.len() && mlp_major(bytes[pos..]) } else { intra }
+        let blocks = mlp && !group && mode == 0 && pos+4 <= bytes.len() && mlp_size(bytes[pos..])? == sizes[n]
+        let sample = Sample { offset: offset+pos, size: sizes[n].to_u32(), pts, duration: length, key: sync, blocks }
+        append_sound(mut m.tracks[i],sample,.Some(if blocks { m.offset } else { sample.offset }))
         pos += sizes[n]
     }
+    let added = m.tracks[i].samples.len()-before
+    m.sample_count += added
+    if added == 0 && !group { m.boxes -= 1 }
 }
 
 priv fn matroska_group(mut m: Movie, data: [u8], offset: u64) fails { Error } {

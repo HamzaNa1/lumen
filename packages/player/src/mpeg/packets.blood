@@ -14,6 +14,7 @@ priv struct Packet {
     start: u64 = 0
     pts: i64 = NO_PTS
     video: bool = false
+    compatibility: bool = false
 }
 
 priv fn mpeg_timestamp(data: [u8]) -> i64 fails { Error } {
@@ -54,6 +55,9 @@ priv fn pes_header(data: [u8], program: bool) -> Packet fails { Error } {
         p.start = at
     }
     if p.start > data.len() { fail .Truncated }
+    if !program && id == 0xfd && data[6]&0xc0 == 0x80 && data[7]&1 != 0 {
+        p.compatibility = ac3_compatibility(data[..p.start])?
+    }
     if program && id == 0xbd {
         if p.start >= data.len() || data[p.start]&0xf0 != 0x80 { return Packet {} }
         p.id = 256+data[p.start].to_u64()
@@ -62,6 +66,28 @@ priv fn pes_header(data: [u8], program: bool) -> Packet fails { Error } {
     }
     p
 }
+
+// On a Blu-ray TrueHD PID, PES extension 2 identifies the interleaved AC-3 compatibility stream.
+priv fn ac3_compatibility(data: [u8]) -> bool fails { Error } {
+    let pos = 9u64
+    let fields = [5u64,5,6,3,1,1,2]
+    for i in 0u64..7 { if (data[7]>>(7-i).to_u8())&1 != 0 { pos += fields[i] } }
+    if pos >= data.len() { fail .Truncated }
+    let flags = data[pos]
+    if flags&1 == 0 { return false }
+    pos += 1
+    if flags&128 != 0 { pos += 16 }
+    if flags&64 != 0 {
+        if pos >= data.len() { fail .Truncated }
+        pos += 1+data[pos].to_u64()
+    }
+    if flags&32 != 0 { pos += 2 }
+    if flags&16 != 0 { pos += 2 }
+    if pos >= data.len() || pos+1+(data[pos]&127).to_u64() > data.len() { fail .Truncated }
+    data[pos]&127 != 0 && data[pos+1] == 0x76
+}
+
+priv const COMPATIBILITY_PID: u64 = 8192
 
 priv fn program_size(data: [u8]) -> u64 fails { Error } {
     if data.len() < 4 { return 0 }
@@ -124,14 +150,19 @@ priv fn transport_bytes(data: [u8], offset: u64, stride: u64, pid: u64) -> Vec<u
     if data.len() <= rest { return [] }
     let out = std.bytes.Bytes.new()
     out.push_bytes(data[..rest])
+    let accept = true
     let at = stride+sync-start
     while at < data.len() {
         let packet = data[at..std.num.min(at+188,data.len())]
         let t = transport_header(packet)?
-        if t.pid == pid && t.offset < packet.len() {
+        if t.pid == (pid&8191) && t.offset < packet.len() {
             let from = t.offset
-            if t.first { from += pes_header(packet[from..],false)?.start }
-            out.push_bytes(packet[from..])
+            if t.first {
+                let pes = pes_header(packet[from..],false)?
+                from += pes.start
+                accept = pes.compatibility == (pid >= COMPATIBILITY_PID)
+            }
+            if accept { out.push_bytes(packet[from..]) }
         }
         at += stride
     }

@@ -15,6 +15,7 @@ pub struct Sample {
     pts: f64
     duration: f64
     key: bool
+    priv blocks: bool = false
 }
 
 pub struct Track {
@@ -60,7 +61,7 @@ priv fn identify(data: [u8]) -> Container {
     if code == 0x000001b3 { return .MpegVideo }
     if code == 0x000001ba { return .Program }
     if code>>8 == 0x494433 { return .Tagged }
-    if code>>16 == 0x0b77 || dts_sync(code) || code>>21 == 0x7ff { return .Elementary }
+    if mlp_major(data) || code>>16 == 0x0b77 || dts_sync(code) || code>>21 == 0x7ff { return .Elementary }
     if code == tag("OggS") { return .Ogg }
     if code == tag("caff") { return .Caf }
     if code == tag("FORM") { return .Aiff }

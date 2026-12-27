@@ -55,6 +55,7 @@ priv enum AudioDecoder {
     Swf { channels: u64, rate: u64 }
     Dolby { decoder: Ac3 }
     DtsCore { decoder: Dts }
+    MlpAudio { decoder: MlpDecoder }
     VorbisI { decoder: Vorbis }
     OpusAudio { decoder: Opus }
     Raw { format: Pcm }
@@ -121,6 +122,7 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
         "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
         "Opus" => .OpusAudio { decoder: opus_new(t.config)? }
         "ac-3" | "ec-3" => .Dolby { decoder: Ac3.new() }
+        "mlpa" => .MlpAudio { decoder: MlpDecoder {} }
         "dtsc" | "dtsh" | "dtsl" => .DtsCore { decoder: Dts.new() }
         _ => fail .Unsupported
     }
@@ -232,6 +234,11 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
         .Dolby { decoder } => {
             let pcm = decoder.decode(data)?
             a = .Dolby { decoder: move decoder }
+            pcm
+        }
+        .MlpAudio { decoder } => {
+            let pcm = mlp_decode(mut decoder,data)?
+            a = .MlpAudio { decoder: move decoder }
             pcm
         }
         .DtsCore { decoder } => {
@@ -368,7 +375,9 @@ pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks
                 p.a = move decoder
                 p.audio_codec = track.codec.clone()
                 p.next_a = track.frame_at(time)
-                if track.codec == "Opus" {
+                if track.codec == "mlpa" {
+                    p.next_a = if p.movie.format == .Mp4 { track.frame_at(time-0.25) } else { track.keyframe(p.next_a) }
+                } else if track.codec == "Opus" {
                     // Warm the overlap and energy predictors, including packets wholly inside the container pre-skip.
                     p.next_a = track.frame_at(time-2.0)
                 } else if track.codec == "dtsc" || track.codec == "dtsh" || track.codec == "dtsl" {
@@ -540,7 +549,12 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) needs { std.tasks.Tasks } fa
         p.pending_pts = audio_time(p,sample.pts)
         let payload = mux_payload(p.movie,track,sample,data)?
         let first = p.pending.rate == 0
-        p.pending = decode_audio(mut p.a,if payload.is_empty() { data } else { payload.view_of() })?
+        let packet = if payload.is_empty() { data } else { payload.view_of() }
+        if first && t.codec == "mlpa" && !mlp_major(packet) && sample.pts+sample.duration <= p.output.start {
+            p.next_a += 1
+            return
+        }
+        p.pending = decode_audio(mut p.a,packet)?
         // The first AAC packet can reveal SBR even without a track-level extension. Warm its filter banks and envelope deltas.
         if first && t.codec == "mp4a" && p.next_a > 0 {
             let from = t.frame_at(p.output.start-2.0)

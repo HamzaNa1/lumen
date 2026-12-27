@@ -114,6 +114,7 @@ priv fn transport_packets(mut mux: Multiplex, data: [u8], offset: u64) -> u64 fa
         if h.offset == 188 || h.pid < 16 || h.pid == 8191 { continue }
         let from = h.offset
         let pts = NO_PTS
+        let last = mux.lanes.find_index(|l| (l.id&8191) == h.pid && l.last_cc != 255)
         let i = if h.first {
             let body = packet[from..]
             if body.len() < 7 || std.bytes.load_u32_be(body,0)>>8 != 1 { continue }
@@ -121,11 +122,13 @@ priv fn transport_packets(mut mux: Multiplex, data: [u8], offset: u64) -> u64 fa
             if p.id == 0 { continue }
             from += p.start
             pts = p.pts
-            mux_lane(mut mux,h.pid,p.video)?
-        } else { mux.lanes.find_index(|l| l.id == h.pid) ?? { continue } }
-        let prev = mux.lanes[i].last_cc
-        if prev == 255 && !h.first { continue }
-        if !h.reset && prev != 255 && h.cc != ((prev+1)&15) { fail .Truncated }
+            let primary = mux_lane(mut mux,h.pid,p.video)?
+            if p.compatibility { mux_lane(mut mux,h.pid+COMPATIBILITY_PID,false)? } else { primary }
+        } else { last ?? { continue } }
+        if last is .Some(k) {
+            if !h.reset && h.cc != ((mux.lanes[k].last_cc+1)&15) { fail .Truncated }
+            mux.lanes[k].last_cc = 255
+        }
         mux.lanes[i].last_cc = h.cc
         mux_push(mut mux,i,packet[from..],offset+at+from,pts)?
     }

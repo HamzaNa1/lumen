@@ -1,0 +1,148 @@
+namespace player
+
+priv struct MlpDecoder {
+    format: MlpFormat = MlpFormat {}
+    layers: Vec<MlpLayer> = []
+    rows: Vec<[i64;10]> = []
+}
+
+priv fn mlp_residual(mut b: Bits, c: MlpChannel, quant: i64) -> i64 fails { Error } {
+    let n = c.precision-quant
+    if n < 0 || n > 24 { fail .Malformed }
+    let symbol = 0i64
+    let shift = n-1
+    if c.code != 0 {
+        let small = 3-c.code
+        if flag(mut b)? { symbol = bits(mut b,small)? }
+        else {
+            let positive = flag(mut b)?
+            let count = 0i64
+            while count < 6 && !flag(mut b)? { count += 1 }
+            if count == 6 { b.pos += 1 }
+            symbol = if positive { (1i64<<small)+count } else { -1-count }
+        }
+        shift = n+small-1
+    }
+    let center = if shift < 0 { 0i64 } else { 1i64<<shift }
+    ((symbol<<n)+bits(mut b,n)?+c.offset-center)<<quant
+}
+
+@inline
+priv fn mlp_prediction(f: MlpFilter) -> i64 {
+    let sum = 0i64
+    for i in 0u64..f.taps { sum += f.coefficients[i]*f.memory[i] }
+    sum
+}
+
+@inline
+priv fn mlp_remember(mut f: MlpFilter, sample: i64) {
+    for k in 1u64..8 { f.memory[8-k] = f.memory[7-k] }
+    f.memory[0] = sample
+}
+
+priv fn mlp_predict(mut c: MlpChannel, delta: i64, quant: i64) -> i64 fails { Error } {
+    let shift = if c.fir.taps != 0 { c.fir.shift } else { c.iir.shift }
+    let estimate = (mlp_prediction(c.fir)+mlp_prediction(c.iir))>>shift
+    let sample = delta+((estimate>>quant)<<quant)
+    let feedback = sample-estimate
+    if sample < -8388608 || sample > 8388607 || feedback < -8388608 || feedback > 8388607 { fail .Audio }
+    mlp_remember(mut c.fir,sample)
+    mlp_remember(mut c.iir,feedback)
+    sample
+}
+
+priv fn mlp_noise(mut l: MlpLayer, mut noise: [i64], frames: u64) -> u64 {
+    let size = 64u64
+    while size < frames { size *= 2 }
+    for i in 0u64..size {
+        let high = l.seed>>15
+        noise[i] = MLP_NOISE[high.to_u64()].to_i64()
+        l.seed = ((l.seed<<8)^high^(high<<5))&8388607
+    }
+    size-1
+}
+
+priv fn mlp_matrix(mut l: MlpLayer, mut row: [i64], index: u64, noise: [i64], mask: u64, low: u64) fails { Error } {
+    let width = l.channels
+    if l.mode == 0x31ea {
+        row[width] = (((l.seed>>15)^128)-128)<<l.amplitude
+        row[width+1] = ((((l.seed>>7)&255)^128)-128)<<l.amplitude
+        let tap = l.seed>>7
+        l.seed = ((l.seed<<16)^tap^(tap<<5))&8388607
+        width += 2
+    }
+    for i in 0u64..l.matrices {
+        let m = l.mix[i]
+        let sum = 0i64
+        if m.dither != 0 {
+            let k = index+(2*index+1)*(l.matrices-i)
+            sum = noise[k&mask]<<(11+m.dither)
+        }
+        for j in 0u64..width { sum += row[j]*m.weights[j] }
+        let q = l.quant[m.target]
+        let v = ((sum>>(18+q))<<q)+((low>>i)&1).to_i64()
+        if v < -8388608 || v > 8388607 { fail .Audio }
+        row[m.target] = v
+    }
+}
+
+priv fn mlp_segment(mut l: MlpLayer, mut rows: [[i64;10]], data: [u8], format: MlpFormat, emit: bool,
+    restart: bool, mut audio: Audio) fails { Error } {
+    let b = Bits { data }
+    let at = 0u64
+    let noise = [0i64;256]
+    let mask = 0u64
+    loop {
+        let updated = false
+        if flag(mut b)? {
+            updated = flag(mut b)?
+            if updated { mlp_restart(mut l,mut b)? }
+            mlp_parameters(mut l,mut b)?
+        }
+        if l.mode == 0 || (at == 0 && restart && !updated) || at+l.block > format.frames { fail .Audio }
+        if emit && l.channels != format.channels { fail .Unsupported }
+        let protected_len = if l.protected { bits(mut b,16)?.to_u64() } else { 0u64 }
+        let start = b.pos
+        if emit && at == 0 && l.mode == 0x31eb { mask = mlp_noise(mut l,mut noise,format.frames) }
+        for j in at..at+l.block {
+            let low = 0u64
+            for i in 0u64..l.matrices {
+                if l.mix[i].carry { low |= bit(mut b)?.to_u64()<<i }
+            }
+            for i in l.first..l.last+1 {
+                let v = mlp_residual(mut b,l.input[i],l.quant[i])?
+                rows[j][i] = mlp_predict(mut l.input[i],v,l.quant[i])?
+            }
+            if emit {
+                mlp_matrix(mut l,mut rows[j],j,noise,mask,low)?
+                let samples = [0.0f32;8]
+                for i in 0u64..l.channels {
+                    let shift = l.output[i]
+                    let v = if shift < 0 { rows[j][i]>>(-shift) } else { rows[j][i]<<shift }
+                    let channel = format.order[l.assign[i]]
+                    samples[channel] = v.to_f32()/8388608.0
+                }
+                for i in 0u64..l.channels { audio.samples.push(samples[i]) }
+            }
+        }
+        if l.protected {
+            if b.pos-start != protected_len { fail .Malformed }
+            b.pos += 8
+        }
+        at += l.block
+        if flag(mut b)? { break }
+    }
+    if at != format.frames { fail .Malformed }
+    b.pos = (b.pos+15)&~15u64
+    if b.pos+32 == data.len()*8 {
+        if bits(mut b,18)? != 0x348d3 { fail .Malformed }
+        let trim = flag(mut b)?
+        let n = bits(mut b,13)?.to_u64()
+        if !trim && n != 0x1234 { fail .Malformed }
+        if emit && trim {
+            if n > format.frames { fail .Malformed }
+            audio.samples.truncate(audio.samples.len()-n*audio.channels)
+        }
+    }
+    if b.pos != data.len()*8 { fail .Malformed }
+}

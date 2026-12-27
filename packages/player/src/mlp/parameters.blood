@@ -1,0 +1,134 @@
+namespace player
+
+@derive(Copy)
+priv struct MlpFilter {
+    taps: u64 = 0
+    shift: i64 = 0
+    coefficients: [i64;8] = [0;8]
+    memory: [i64;8] = [0;8]
+}
+
+@derive(Copy)
+priv struct MlpChannel {
+    fir: MlpFilter = MlpFilter {}
+    iir: MlpFilter = MlpFilter {}
+    code: i64 = 0
+    precision: i64 = 24
+    offset: i64 = 0
+}
+
+@derive(Copy)
+priv struct MlpMix {
+    target: u64 = 0
+    weights: [i64;10] = [0;10]
+    carry: bool = false
+    dither: i64 = 0
+}
+
+priv struct MlpLayer {
+    mode: i64 = 0
+    first: u64 = 0
+    last: u64 = 0
+    channels: u64 = 0
+    protected: bool = false
+    amplitude: i64 = 0
+    seed: i64 = 0
+    guards: i64 = 255
+    block: u64 = 8
+    matrices: u64 = 0
+    mix: [MlpMix;15] = [MlpMix {};15]
+    assign: [u64;8] = [0;8]
+    output: [i64;8] = [0;8]
+    quant: [i64;8] = [0;8]
+    input: [MlpChannel;8] = [MlpChannel {};8]
+}
+
+priv fn mlp_restart(mut layer: MlpLayer, mut b: Bits) fails { Error } {
+    let at = b.pos
+    let mode = bits(mut b,14)?
+    if mode != 0x31ea && mode != 0x31eb { fail .Unsupported }
+    b.pos += 16
+    let first = bits(mut b,4)?.to_u64()
+    let last = bits(mut b,4)?.to_u64()
+    let channels = bits(mut b,4)?.to_u64()+1
+    if first > last || last >= channels || channels > 8 { fail .Unsupported }
+    layer = MlpLayer { mode, first, last, channels }
+    layer.amplitude = bits(mut b,4)?
+    layer.seed = bits(mut b,23)?
+    b.pos += 9
+    let width = bits(mut b,5)?
+    if width != bits(mut b,5)? { fail .Malformed }
+    layer.protected = flag(mut b)?
+    b.pos += 24
+    let used = 0u64
+    for i in 0u64..channels {
+        let slot = bits(mut b,6)?.to_u64()
+        if slot >= channels || (used>>slot)&1 != 0 { fail .Malformed }
+        used |= 1u64<<slot
+        layer.assign[i] = slot
+    }
+    let crc = mlp_crc(b.data,at,b.pos,29,0)
+    if bits(mut b,8)? != crc.to_i64() { fail .Malformed }
+}
+
+priv fn mlp_filter(mut filter: MlpFilter, mut b: Bits, limit: u64) fails { Error } {
+    filter.taps = bits(mut b,4)?.to_u64()
+    if filter.taps == 0 { return }
+    if filter.taps > limit { fail .Malformed }
+    filter.shift = bits(mut b,4)?
+    let width = bits(mut b,5)?
+    let shift = bits(mut b,3)?
+    if filter.shift < 8 || width == 0 || width+shift > 16 { fail .Malformed }
+    for i in 0u64..filter.taps {
+        filter.coefficients[i] = signed_bits(mut b,width)?<<shift
+    }
+    if flag(mut b)? {
+        let size = bits(mut b,4)?
+        let scale = bits(mut b,4)?
+        for i in 0u64..filter.taps {
+            let v = if size == 0 { 0i64 } else { signed_bits(mut b,size)?<<scale }
+            if v < -8388608 || v > 8388607 { fail .Malformed }
+            filter.memory[i] = v
+        }
+    }
+}
+
+priv fn mlp_parameters(mut l: MlpLayer, mut b: Bits) fails { Error } {
+    if l.guards&1 != 0 && flag(mut b)? { l.guards = bits(mut b,8)? }
+    if l.guards&128 != 0 && flag(mut b)? {
+        l.block = bits(mut b,9)?.to_u64()
+        if l.block < 8 || l.block > 160 { fail .Malformed }
+    }
+    if l.guards&64 != 0 && flag(mut b)? {
+        l.matrices = bits(mut b,4)?.to_u64()
+        let count = l.channels+(if l.mode == 0x31ea { 2u64 } else { 0u64 })
+        for i in 0u64..l.matrices {
+            let m = MlpMix { target: bits(mut b,4)?.to_u64() }
+            let frac = bits(mut b,4)?
+            if m.target >= l.channels || frac > 14 { fail .Malformed }
+            m.carry = flag(mut b)?
+            for j in 0u64..count {
+                if flag(mut b)? { m.weights[j] = signed_bits(mut b,frac+2)?<<(18-frac) }
+            }
+            if l.mode == 0x31eb { m.dither = bits(mut b,4)? }
+            l.mix[i] = m
+        }
+    }
+    if l.guards&32 != 0 && flag(mut b)? {
+        for i in 0u64..l.channels { l.output[i] = signed_bits(mut b,4)? }
+    }
+    if l.guards&16 != 0 && flag(mut b)? {
+        for i in 0u64..l.last+1 { l.quant[i] = bits(mut b,4)? }
+    }
+    for i in l.first..l.last+1 {
+        if !flag(mut b)? { continue }
+        let c = l.input[i]
+        if l.guards&8 != 0 && flag(mut b)? { mlp_filter(mut c.fir,mut b,8)? }
+        if l.guards&4 != 0 && flag(mut b)? { mlp_filter(mut c.iir,mut b,4)? }
+        if c.fir.taps+c.iir.taps > 8 || (c.fir.taps != 0 && c.iir.taps != 0 && c.fir.shift != c.iir.shift) { fail .Malformed }
+        if l.guards&2 != 0 && flag(mut b)? { c.offset = signed_bits(mut b,15)? }
+        c.code = bits(mut b,2)?
+        c.precision = bits(mut b,5)?
+        l.input[i] = c
+    }
+}

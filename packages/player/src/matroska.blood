@@ -49,6 +49,7 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         "A_AC3" => "ac-3"
         "A_EAC3" => "ec-3"
         "A_DTS" => "dtsc"
+        "A_TRUEHD" | "A_MLP" => "mlpa"
         "A_ALAC" => "alac"
         "A_FLAC" => "fLaC"
         "A_PCM/INT/LIT" => "sowt"
@@ -84,6 +85,9 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         if t.codec == "Opus" {
             t.rate = 48000
             if (try opus_head(t.config)) is .Ok(opus) { t.channels = opus.channels }
+        }
+        if t.codec == "mlpa" {
+            t.frame_duration = 40.0/(if t.rate%44100 == 0 { 44100.0 } else { 48000.0 })
         }
         if t.codec == "alac" {
             if (try alac_info(t.config)) is .Ok(info) {

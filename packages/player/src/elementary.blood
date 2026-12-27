@@ -6,6 +6,7 @@ priv struct Elementary {
     total: u64 = 0
     end: u64 = 0
     tagged: bool = false
+    mlp: MlpFormat = MlpFormat {}
 }
 
 priv fn id3v2(mut m: Movie, data: [u8]) -> bool fails { Error } {
@@ -51,6 +52,7 @@ priv fn adts_header(data: [u8]) -> SoundFrame fails { Error } {
 }
 
 priv fn sound_header(mut f: Elementary, data: [u8]) -> SoundFrame fails { Error } {
+    if f.mlp.rate != 0 || (f.samples == 0 && mlp_major(data)) { return mlp_frame(mut f,data)? }
     let b = Bits { data }
     if data[0] == 0x0b {
         let frame = ac3_header(mut b)?
@@ -104,10 +106,11 @@ priv fn elementary_file(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
             if m.sample_count >= MAX_SAMPLES { fail .Limit }
             let start = (m.elementary.samples.to_f64()-m.elementary.skip.to_f64())/h.rate.to_f64()
             let length = h.samples.to_f64()/h.rate.to_f64()
-            m.tracks[0].samples.push(Sample {
-                offset: m.offset+pos+h.header, size: (h.size-h.header).to_u32(), pts: start, duration: length, key: true
-            })
-            m.sample_count += 1
+            append_sound(mut m.tracks[0],Sample {
+                offset: m.offset+pos+h.header, size: (h.size-h.header).to_u32(), pts: start, duration: length,
+                key: h.codec != "mlpa" || mlp_major(packet)
+            },.Some(m.offset+pos))
+            m.sample_count = m.tracks[0].samples.len()
             m.elementary.samples += h.samples
             m.buffered = start+length
             if m.elementary.total > 0 { m.duration = m.elementary.total.to_f64()/h.rate.to_f64() }
