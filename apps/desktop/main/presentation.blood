@@ -189,7 +189,7 @@ test "resizing uses the latest window, skips stale seeks and restores full detai
     chunk.frame.pixels = Vec.filled(120*60*4,255u8)
     let _ = input.try_send(Decoded { generation: 2, event: .Decoded { chunk: move chunk, network: 0 } })
     std.sync.Channel.close(input)
-    texture_worker(input,output,sizes)
+    provide { std.tasks.PoolTasks } { texture_worker(input,output,sizes) }
     assert output.len() == 1
     receive_chunks(mut pl,output)
     advance_clock(mut pl,1)

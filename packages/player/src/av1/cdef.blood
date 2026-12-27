@@ -231,7 +231,7 @@ priv fn a1_cdef(mut f: A1Frame) -> Vec<i16> needs { std.tasks.Tasks } {
     let planes = f.pic.planes
     let count = (h.rows/2)*(h.cols/2)
     let map = Vec.filled(count,A1Strength {})
-    let workers = if count >= 8192 { 4u64 } else { 1u64 }
+    let workers = if count >= 16384 { 12u64 } else if count >= 8192 { 4u64 } else { 1u64 }
     let rows = (h.rows/2+workers-1)/workers
     std.tasks.par_for_chunks_mut<A1Strength>(mut map,rows*(h.cols/2),|i, mut band| {
         a1_directions(mut band,i*rows,f)

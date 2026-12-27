@@ -64,19 +64,30 @@ test "AV1 chroma prediction uses the complete luma transform at the bottom and r
 
 test "parallel AV1 tiles join before filtering the shared edges and updating references" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let data = std.sys.Fs.read("tests/fixtures/tiles.webm")?
-        let movie = index(data)?
-        let t = movie.tracks[0]
-        let d = a1_open(t.config)?
-        let expected = [0x09821ac3u32,0x59d3da0b,0x7767d857,0xbd69a473,0x98e02784,0xf248bac7,0xb8fbe59d,0x5697c151]
-        let bytes = Vec.filled(768u64*704*3,0u8)
-        assert t.samples.len() == expected.len()
-        for i in 0u64..expected.len() {
-            let s = t.samples[i]
-            let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
-            let picture = d.pictures[slot]
-            assert picture.h.nx*picture.h.ny == 4
-            assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
+        for name in ["tiles","av1-rows"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name.webm")?
+            let movie = index(data)?
+            let t = movie.tracks[0]
+            let d = a1_open(t.config)?
+            let four = name == "tiles"
+            let expected: Vec<u32> = if four { [
+                0x09821ac3,0x59d3da0b,0x7767d857,0xbd69a473,0x98e02784,0xf248bac7,0xb8fbe59d,0x5697c151
+            ] } else { [
+                0x68186444,0xdc47a300,0x48049161,0xaf8f4abd,0xb2412bbb,0x8b4940b7,
+                0xc3f1e1de,0x3c0dbc49,0xdb4469fb,0xb1ad1fcb,0x88be4783,0x3898f6c1,
+                0xb6ad888b,0xe54453d3,0x2824f4fa,0xb3b257a8,0xcdf8e740,0x0ac98ad2,
+                0x04702e79,0xdb17f206,0xb8435aee,0x3157c3bd,0x5816d5ce,0x6def8a2b,
+                0x8f8527a9,0x57af721e
+            ] }
+            let bytes = Vec.filled(t.width*t.height*3,0u8)
+            assert t.samples.len() == expected.len()
+            for i in 0u64..expected.len() {
+                let s = t.samples[i]
+                let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+                let picture = d.pictures[slot]
+                assert picture.h.nx*picture.h.ny == (if four { 4u64 } else { 2u64 })
+                assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
+            }
         }
     }
 }

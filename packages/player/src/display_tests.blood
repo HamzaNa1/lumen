@@ -120,7 +120,7 @@ test "Enlarging a picture keeps the reference filter response and source dimensi
     let source = Frame { width: 13, height: 1, pixels: Vec.filled(52,128u8) }
     for i in 0u64..13 { source.pixels[i*4+3] = 255 }
     source.pixels[6*4] = 207
-    source.prepare_texture(78,6)
+    provide { std.tasks.PoolTasks } { source.prepare_texture(78,6) }
     let (w,h,pixels) = source.texture()
     assert w == 78 && h == 6 && source.width == 13 && source.height == 1
     let response = [116i64,118,123,134,150,167,185,199,207,206,199,185,168,149,134,124,117,116]
@@ -129,7 +129,7 @@ test "Enlarging a picture keeps the reference filter response and source dimensi
         assert (pixels[at].to_i64()-response[i]).abs() <= 2
         assert pixels[at+1] == 128 && pixels[at+2] == 128 && pixels[at+3] == 255
     }
-    source.prepare_texture(13,1)
+    provide { std.tasks.PoolTasks } { source.prepare_texture(13,1) }
     let (normal,_,rgba) = source.texture()
     assert normal == 13 && rgba[6*4] == 207
 }
@@ -146,7 +146,7 @@ test "PQ highlights contribute to neighboring pixels before clipping to the disp
     let colors = ColorOutput {}
     let pq = video_signal(colors.container,9,16,9,false)
     let frame = output420(mut colors,pq,[],data,10,8,6,0,0,8,6)
-    frame.prepare_texture(48,36)
+    provide { std.tasks.PoolTasks } { frame.prepare_texture(48,36) }
     let (width,height,pixels) = frame.texture()
     assert width == 48 && height == 36
     let red = [250i64,220,217,226,230,219,188,142,91,45,11]
@@ -160,7 +160,7 @@ test "PQ highlights contribute to neighboring pixels before clipping to the disp
 
 test "Filtering video with transparency cannot bleed the color of an invisible pixel into the picture" {
     let source = Frame { width: 2, height: 1, has_alpha: true, pixels: [0u8,255,0,0,255,0,0,255] }
-    source.prepare_texture(16,8)
+    provide { std.tasks.PoolTasks } { source.prepare_texture(16,8) }
     let (w,h,pixels) = source.texture()
     assert w == 16 && h == 8
     for i in 5u64..11 {
@@ -184,7 +184,7 @@ test "Reducing a picture to the desktop window filters both axes and preserves t
             source.pixels[at+3] = 255
         }
     }
-    source.prepare_texture(40,44)
+    provide { std.tasks.PoolTasks } { source.prepare_texture(40,44) }
     let (w,h,pixels) = source.texture()
     assert w == 40 && h == 40
     let response = [128i64,128,126,137,178,123,129,128,128,128,128,128,128,128,128,128,126,137,178,123,
@@ -197,10 +197,33 @@ test "Reducing a picture to the desktop window filters both axes and preserves t
     assert fresh == 60 && full[4*6] == 207
     let (small,_,_) = source.texture_for(40,44)
     assert small == 40
-    source.prepare_texture(41,63)
+    provide { std.tasks.PoolTasks } { source.prepare_texture(41,63) }
     let (odd,_,resized) = source.texture()
     assert odd == 41 && resized.len() == 4*41*41 && resized[resized.len()-1] == 255
-    source.prepare_texture(60,60)
+    provide { std.tasks.PoolTasks } { source.prepare_texture(60,60) }
     let (original,_,bytes) = source.texture()
     assert original == 60 && bytes[4*6] == 207
+}
+
+test "cropped 10-bit chroma and window filtering agree at boundaries between row workers" {
+    provide { std.tasks.PoolTasks } {
+        let w = 1026u64
+        let h = 546u64
+        let input = Vec.filled(1040u64*560*3/2,0i16)
+        for i in 0u64..input.len() { input[i] = ((i*11+i/509*53)&1023).to_i16() }
+        let signal = VideoSignal { matrix: 1, horizontal: 2 }
+        let colors = ColorOutput {}
+        let whole = output420(mut colors,signal,[],input,10,1040,560,6,8,w,h)
+        colors.deferred = true
+        let frame = output420(mut colors,signal,[],input,10,1040,560,6,8,w,h)
+        let renderer = VideoRenderer.new()
+        renderer.render(mut frame,762,412)
+        assert frame.pixels.view_of() == whole.pixels.view_of()
+        let (width,height,texture) = frame.texture()
+        assert width == 762 && height == 405
+        let pixels = Vec.filled(width*height*4,0u8)
+        let columns = row_filters(w,width)
+        filter_rows(mut pixels,whole,columns,width,height,0)
+        assert texture == pixels.view_of()
+    }
 }

@@ -52,8 +52,16 @@ priv fn channel_weights(a: i64, b: i64) -> simd<i16,8> {
 }
 
 @inline(always)
+priv fn store_color(mut pixels: [u8], at: u64, value: u32) {
+    pixels[at] = (value&255).to_u8()
+    pixels[at+1] = ((value>>8)&255).to_u8()
+    pixels[at+2] = ((value>>16)&255).to_u8()
+    pixels[at+3] = (value>>24).to_u8()
+}
+
+@inline(always)
 priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: simd<i16,8>,
-    colors: ColorOutput, mut out: Vec<u8>, mut hdr: Vec<u8>, dst: u64, narrow: bool) {
+    colors: ColorOutput, mut out: [u8], mut hdr: [u8], dst: u64, narrow: bool) {
     let a = component(bytes,wide,at).to_i32()
     let b = component(bytes,wide,at+1).to_i32()
     let c = if narrow { a } else { component(bytes,wide,at+2).to_i32() }
@@ -72,7 +80,7 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
         else {
             let pair = [0u8;16]
             std.simd.i32x4.store(rgba,mut pair,0)
-            std.bytes.store_u64_le(mut out.items,dst,std.bytes.load_u64_le(pair,0))
+            for i in 0u64..8 { out[dst+i] = pair[i] }
         }
     } else {
         let rr = std.simd.i32x4.to_array(std.simd.i32x4.clamp(r>>bits,0,1020))
@@ -86,9 +94,9 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
                 previous = i
             }
             if !hdr.is_empty() {
-                std.bytes.store_u32_le(mut hdr.items,dst+i*4,rr[i].to_u32()|(gg[i].to_u32()<<10)|(bb[i].to_u32()<<20))
+                store_color(mut hdr,dst+i*4,rr[i].to_u32()|(gg[i].to_u32()<<10)|(bb[i].to_u32()<<20))
             }
-            std.bytes.store_u32_le(mut out.items,dst+i*4,color)
+            store_color(mut out,dst+i*4,color)
         }
     }
 }
@@ -110,6 +118,18 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
     }
     prepare_colors(mut colors,signal)
     let m = color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024)
+    let frame = rgb_frame(signal,m,w,h,depth)
+    rgb_rows(mut frame.pixels,mut frame.hdr_codes,colors,m,signal,bytes,wide,depth,stride,rows,left,top,w,h,0)
+    frame
+}
+
+priv fn rgb_frame(signal: VideoSignal, m: Matrix, w: u64, h: u64, depth: i64) -> Frame {
+    Frame { width: w, height: h, depth, matrix: m.code, full_range: m.bias == 0,
+        primaries: signal.primaries, transfer: signal.transfer, pixels: Vec.filled(w*h*4,0u8), hdr_codes: hdr_storage(signal,w,h) }
+}
+
+priv fn rgb_rows(mut pixels: [u8], mut hdr: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal, bytes: [u8],
+    wide: [i16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, begin: u64) {
     let mid = 1i64<<(depth-1)
     let shift = depth+if colors.channel.is_empty() { 8i64 } else { 6i64 }
     let bias = (1i64<<(shift-1))-(m.bias<<(depth-8))*m.y*16
@@ -121,8 +141,6 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
     let size = stride*rows
     let start = size+(top/2)*(stride/2)+left/2
     let groups = (w+3)/4
-    let pixels = Vec.filled(w*h*4,0u8)
-    let hdr = hdr_storage(signal,w,h)
     let prev = Vec.filled(groups*8,0i16)
     let row = Vec.filled(groups*8,0i16)
     let next = Vec.filled(groups*8,0i16)
@@ -130,15 +148,16 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
     let up = std.simd.i16x8.splat(if signal.vertical == 1 { 0 } else if signal.vertical == 3 { 2 } else { 1 })
     let down = std.simd.i16x8.splat(2)-up
     let four = std.simd.i16x8.splat(4)
-    chroma_line(mut row,bytes,wide,start,size/4,w/2,mid,center)
-    for k in 0u64..groups*8 { prev[k] = row[k] }
-    for j in 0u64..h/2 {
+    let above = if begin == 0 { 0u64 } else { begin-1 }
+    chroma_line(mut prev,bytes,wide,start+above*(stride/2),size/4,w/2,mid,center)
+    chroma_line(mut row,bytes,wide,start+begin*(stride/2),size/4,w/2,mid,center)
+    for j in begin..begin+pixels.len()/(8*w) {
         if j+1 < h/2 { chroma_line(mut next,bytes,wide,start+(j+1)*(stride/2),size/4,w/2,mid,center) }
         else { for k in 0u64..groups*8 { next[k] = row[k] } }
         for k in 0u64..groups {
             let col = std.num.min(4*k,if w >= 4 { w-4 } else { 0u64 })
             let from = (2*j+top)*stride+left+col
-            let dst = (2*j*w+col)*4
+            let dst = (2*(j-begin)*w+col)*4
             let uv = std.simd.i16x8.load_slice(row,k*8)
             let first = uv*four+(std.simd.i16x8.load_slice(prev,k*8)-uv)*up
             let last = uv*four+(std.simd.i16x8.load_slice(next,k*8)-uv)*down
@@ -150,6 +169,21 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
         row = move next
         next = move tmp
     }
-    Frame { width: w, height: h, depth, matrix: m.code, full_range: m.bias == 0,
-        primaries: signal.primaries, transfer: signal.transfer, pixels: move pixels, hdr_codes: move hdr }
+}
+
+priv fn render_source(mut colors: ColorOutput, s: PlanarSource, w: u64, h: u64, depth: i64) -> Frame needs { std.tasks.Tasks } {
+    if w*h < 524288 || (w|h)&1 != 0 || depth > 12 {
+        return output420(mut colors,s.signal,[],s.samples,depth,s.stride,s.rows,s.left,s.top,w,h)
+    }
+    let signal = s.signal
+    prepare_colors(mut colors,signal)
+    let m = color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024)
+    let frame = rgb_frame(signal,m,w,h,depth)
+    let pairs = (h+7)/8
+    let tables = colors
+    std.tasks.par_for_chunks_mut<u8>(mut frame.pixels,8*pairs*w,|i, mut pixels| {
+        let empty: Vec<u8> = []
+        rgb_rows(mut pixels,mut empty,tables,m,signal,[],s.samples,depth,s.stride,s.rows,s.left,s.top,w,h,i*pairs)
+    })
+    frame
 }

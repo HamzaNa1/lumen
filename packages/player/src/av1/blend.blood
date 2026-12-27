@@ -74,6 +74,44 @@ priv fn a1_weighted(v: simd<i32,4>, u: simd<i32,4>, weight: i32, shift: i32) -> 
     (sum+(add<<std.simd.i32x4.splat(3)))>>(count+std.simd.i32x4.splat(3))
 }
 
+priv fn a1_combine(mut pixels: [i16], origin: u64, h: A1Header, info: VideoPlane, work: A1Buffers,
+    blend: u64, c: A1Cell, b: A1Region, residual: bool) {
+    let pair = c.refs[1] > 0
+    let max = (1i64<<h.s.depth)-1
+    let post = if h.s.depth == 12 { 2i64 } else { 4i64 }
+    let w = std.num.min(info.stride-b.x,b.w)
+    let height = std.num.min(info.rows-b.y,b.h)
+    let weight = if blend == 4 { a1_distance_weight(h,c) } else { 8i64 }
+    for y in 0u64..height {
+        let at = info.offset+(b.y+y)*info.stride+b.x-origin
+        let start = 0u64
+        let shift = post.to_i32()+1
+        while start+8 <= w {
+            let pos = y*b.w+start
+            let lo = std.simd.i32x4.load_slice(work.first,pos)
+            let hi = std.simd.i32x4.load_slice(work.first,pos+4)
+            if pair {
+                lo = a1_weighted(lo,std.simd.i32x4.load_slice(work.second,pos),weight.to_i32(),shift)
+                hi = a1_weighted(hi,std.simd.i32x4.load_slice(work.second,pos+4),weight.to_i32(),shift)
+            }
+            let v = fir_clip(Sum8 { lo,hi },max.to_i32())
+            if residual {
+                v += std.simd.i16x8.load_slice(pixels,at+start)
+                v = std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(std.simd.i16x8.splat(max.to_i16()),v))
+            }
+            std.simd.i16x8.store_slice(v,mut pixels,at+start)
+            start += 8
+        }
+        for x in start..w {
+            let i = y*b.w+x
+            let v = work.first[i].to_i64()
+            if pair { v = a1_round(weight*v+(16-weight)*work.second[i].to_i64(),4+post) }
+            if residual { v = std.num.clamp(v,0,max)+pixels[at+x].to_i64() }
+            pixels[at+x] = std.num.clamp(v,0,max).to_i16()
+        }
+    }
+}
+
 priv fn a1_blend(mut f: A1Frame, mut work: A1Buffers, a: A1Block, c: A1Cell, b: A1Region) {
     let h = f.pic.h
     let info = f.pic.planes[b.p]
@@ -82,7 +120,10 @@ priv fn a1_blend(mut f: A1Frame, mut work: A1Buffers, a: A1Block, c: A1Cell, b: 
     let post = if h.s.depth == 12 { 2i64 } else { 4i64 }
     let w = std.num.min(info.stride-b.x,b.w)
     let height = std.num.min(info.rows-b.y,b.h)
-    let weight = if a.blend == 4 { a1_distance_weight(h,c) } else { 8i64 }
+    if !c.inter_intra && (!pair || a.blend >= 2) {
+        a1_combine(mut f.pic.pixels,0,h,info,work,a.blend,c,b,false)
+        return
+    }
     if b.p == 0 {
         if a.blend == 0 { a1_wedge_mask(mut work.mask,b,a) }
         if a.blend == 1 {
@@ -95,33 +136,15 @@ priv fn a1_blend(mut f: A1Frame, mut work: A1Buffers, a: A1Block, c: A1Cell, b: 
     }
     for y in 0u64..height {
         let at = info.offset+(b.y+y)*info.stride+b.x
-        let start = 0u64
-        if !c.inter_intra && (!pair || a.blend >= 2) {
-            let shift = post.to_i32()+1
-            while start+8 <= w {
-                let pos = y*b.w+start
-                let lo = std.simd.i32x4.load_slice(work.first,pos)
-                let hi = std.simd.i32x4.load_slice(work.first,pos+4)
-                if pair {
-                    lo = a1_weighted(lo,std.simd.i32x4.load_slice(work.second,pos),weight.to_i32(),shift)
-                    hi = a1_weighted(hi,std.simd.i32x4.load_slice(work.second,pos+4),weight.to_i32(),shift)
-                }
-                fir_store(mut f.pic.pixels,at+start,Sum8 { lo,hi },max.to_i32(),8)
-                start += 8
-            }
-        }
-        for x in start..w {
+        for x in 0u64..w {
             let i = y*b.w+x
             let v = work.first[i].to_i64()
             if c.inter_intra {
                 let m = a1_mask(work.mask,b,info,a,x,y)
                 v = a1_round(m*f.pic.pixels[at+x].to_i64()+(64-m)*std.num.clamp(v,0,max),6)
-            } else if pair {
-                let u = work.second[i].to_i64()
-                if a.blend == 0 || a.blend == 1 {
-                    let m = a1_mask(work.mask,b,info,a,x,y)
-                    v = a1_round(m*v+(64-m)*u,6+post)
-                } else { v = a1_round(weight*v+(16-weight)*u,4+post) }
+            } else {
+                let m = a1_mask(work.mask,b,info,a,x,y)
+                v = a1_round(m*v+(64-m)*work.second[i].to_i64(),6+post)
             }
             f.pic.pixels[at+x] = std.num.clamp(v,0,max).to_i16()
         }

@@ -50,17 +50,25 @@ priv fn pack_result(sum: simd<i32,4>) -> u32 {
     a[0].to_u32()|(a[1].to_u32()<<8)|(a[2].to_u32()<<16)|0xff000000
 }
 
-priv fn filtered_image(frame: Frame, width: u64, height: u64) -> Vec<u8> {
+priv fn filtered_image(frame: Frame, width: u64, height: u64) -> Vec<u8> needs { std.tasks.Tasks } {
     let columns = row_filters(frame.width,width)
+    let out = Vec.filled(width*height*4,0u8)
+    let rows = if width*height >= 262144 { (height+3)/4 } else { height }
+    std.tasks.par_for_chunks_mut<u8>(mut out,rows*width*4,|part, mut pixels| {
+        filter_rows(mut pixels,frame,columns,width,height,part*rows)
+    })
+    out
+}
+
+priv fn filter_rows(mut out: [u8], frame: Frame, columns: [RowFilter], width: u64, height: u64, begin: u64) {
     let w = frame.width
     let h = frame.height
     // Each pair carries two adjacent samples per channel for the horizontal SIMD dot products.
     let line = Vec.filled(w+12,std.simd.i16x8.splat(0))
-    let out = Vec.filled(width*height*4,0u8)
     let index = [0u64;12]
     let xsteps = if w <= width { 3u64 } else if w*3 <= width*5 { 5u64 } else { 6u64 }
     let ysteps = if h <= height { 6u64 } else { (h*6+height-1)/height }
-    for y in 0u64..height {
+    for y in begin..begin+out.len()/(4*width) {
         let vertical = filter_phase(y,h,height,128)
         let factors = [std.simd.i16x8.splat(0);12]
         for j in 0u64..ysteps {
@@ -109,8 +117,7 @@ priv fn filtered_image(frame: Frame, width: u64, height: u64) -> Vec<u8> {
                 sum += std.simd.i16x8.madd(col.pair[3],line[p+6])+std.simd.i16x8.madd(col.pair[4],line[p+8])
                 if xsteps == 6 { sum += std.simd.i16x8.madd(col.pair[5],line[p+10]) }
             }
-            std.bytes.store_u32_le(mut out.items,(y*width+x)*4,pack_result(sum))
+            store_color(mut out,((y-begin)*width+x)*4,pack_result(sum))
         }
     }
-    out
 }

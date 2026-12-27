@@ -40,10 +40,10 @@ pub struct VideoRenderer {
 
 pub fn VideoRenderer.new() -> VideoRenderer { VideoRenderer {} }
 
-pub fn VideoRenderer.render(mut r: VideoRenderer, mut frame: Frame, width: u64, height: u64) {
+pub fn VideoRenderer.render(mut r: VideoRenderer, mut frame: Frame, width: u64, height: u64) needs { std.tasks.Tasks } {
     if !frame.source.samples.is_empty() {
         let s = std.mem.replace(mut frame.source,PlanarSource {})
-        let rgb = output420(mut r.colors,s.signal,[],s.samples,frame.depth,s.stride,s.rows,s.left,s.top,frame.width,frame.height)
+        let rgb = render_source(mut r.colors,s,frame.width,frame.height,frame.depth)
         rgb.pixel_aspect = frame.pixel_aspect
         rgb.chroma = frame.chroma
         frame = move rgb

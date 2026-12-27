@@ -63,7 +63,7 @@ priv fn a1_transform(mut f: A1Frame, mut t: A1Tile, a: A1Block, p: u64, x: u64, 
             if buffer.is_empty() { buffer = Vec.filled(4096,0i64) }
             let eob = a1_levels_decode(mut t.r,mut buffer,tx,2*scale+plane,plane,cls)?
             value = a1_dequant(mut t.r,mut buffer,h,a,p,tx,kind,cls,eob,sign)?
-            a1_reconstruct(mut f.pic.pixels,info,x,y,tx,kind,mut buffer,eob,a.lossless,h.s.depth)
+            a1_reconstruct(mut f.pic.pixels,info,x,y,tx,kind,mut buffer,eob,a.lossless,h.s.depth,a.cell.pending != 0)
             t.coefficients = move buffer
         }
     }

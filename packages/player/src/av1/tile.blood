@@ -2,6 +2,7 @@ namespace player
 
 @derive(Copy)
 priv struct A1Cell {
+    pending: u16 = 0
     size: u8 = 0
     segment: u8 = 0
     predicted: bool = false

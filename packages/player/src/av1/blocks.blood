@@ -144,7 +144,8 @@ priv fn a1_block(d: Av1, mut f: A1Frame, mut t: A1Tile, x: u64, y: u64, size: u6
     else { a1_intra_modes(mut f,mut t,mut a)? }
     if a.cell.palette[0] != 0 || a.cell.palette[1] != 0 { a1_map(mut f,mut t,mut a)? }
     a1_tx_size(mut f,mut t,mut a)?
-    if a.cell.inter { a1_inter_prediction(d,mut f,mut t,a)? }
+    if !a.cell.inter || a.cell.inter_intra { a1_resolve_edges(d,mut f,mut t,a) }
+    if a.cell.inter && !a1_schedule(d,mut f,mut a) { a1_inter_prediction(d,mut f,mut t,a)? }
     a1_residual(mut f,mut t,a)?
     for j in y..std.num.min(y+height,h.rows) {
         for i in x..std.num.min(x+w,h.cols) { f.cells[j*h.cols+i] = a.cell }

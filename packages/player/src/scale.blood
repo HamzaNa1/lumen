@@ -37,7 +37,7 @@ priv fn hdr_storage(s: VideoSignal, w: u64, h: u64) -> Vec<u8> {
     else { [] }
 }
 
-pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) {
+pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) needs { std.tasks.Tasks } {
     let w = frame.width
     let h = frame.height
     if w == 0 || h == 0 || w > 3840 || h > 2400 || frame.pixels.len() != w*h*4 { return }

@@ -24,6 +24,7 @@ priv struct A1Frame {
     next: u64 = 0
     updated: Vec<u16> = []
     cells: Vec<A1Cell> = []
+    predictions: Vec<Vec<A1Pending>> = []
     projected: Vec<A1Field> = []
     tx: Vec<u8> = []
     kind: Vec<u8> = []
@@ -152,6 +153,7 @@ priv fn a1_merge_tile(mut f: A1Frame, part: A1Frame, i: u64) {
 priv fn a1_sibling(d: Av1, h: A1Header, data: [u8], seed: Vec<u16>, tiles: [A1TileData]) -> A1Frame fails { Error } {
     let pic = a1_picture(h,A1Grain {})?
     let part = A1Frame { pic: move pic }
+    a1_prepare_rows(mut part)
     a1_tile_range(d,mut part,data,seed,tiles)?
     move part
 }
@@ -168,6 +170,8 @@ priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, data: [u8], seed: Vec<u16>, ti
         match move other {
             .Ok(part) => {
                 for tile in tiles[mid..] { a1_merge_tile(mut f,part,tile.index) }
+                let row = 0u64
+                for jobs in move part.predictions { f.predictions[row].append_move(move jobs); row += 1 }
                 for p in 0u64..3 {
                     for k in 0u64..part.units[p].len() {
                         if part.units[p][k].kind != 0 { f.units[p][k] = part.units[p][k] }
@@ -205,6 +209,7 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, data: [u8]) needs { std.tasks.Task
         ranges.push(A1TileData { index: i, start: pos, end: pos+bytes })
         pos += bytes
     }
+    if start == 0 && std.tasks.Tasks.width() > 1 { a1_prepare_rows(mut f) }
     let seed = std.mem.replace(mut f.pic.cdf,[])
     if last > start && h.rows*h.cols >= 32768 && h.rows*h.cols <= 524288 && std.tasks.Tasks.width() > 1 {
         a1_parallel_tiles(d,mut f,data,seed,ranges)?
@@ -273,6 +278,7 @@ priv fn a1_packet(mut d: Av1, packet: [u8]) -> u64 needs { std.tasks.Tasks } fai
             .None => pending = .None
             .Some(f) => {
                 if f.next == f.pic.h.nx*f.pic.h.ny {
+                    a1_predict_rows(d,mut f)
                     a1_finish(mut f)?
                     let shown = a1_commit(mut d,move f)?
                     if shown < 9 { visible = shown }

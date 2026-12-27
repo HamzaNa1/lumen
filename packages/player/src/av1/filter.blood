@@ -73,13 +73,13 @@ priv fn a1_deblock(mut pixels: [i16], h: A1Header, cells: [A1Cell], transforms: 
             let at = row*h.cols+col
             let tx = transforms[at].to_u64()
             let size = if horizontal { A1_TH[tx] } else { A1_TW[tx] }
-            if pos%size != 0 { continue }
+            if pos&(size-1) != 0 { continue }
             let k = ((row<<info.sy)|info.sy)*h.cols+((col<<info.sx)|info.sx)
             let cell = cells[k]
             if cell.skip && cell.refs[0] != 0 {
                 let b = cell.size.to_u64()
                 let n = if horizontal { A1_BH[b] } else { A1_BW[b] }
-                if pos%std.num.max(4u64,(4*n)>>sub) != 0 { continue }
+                if pos&(std.num.max(4u64,(4*n)>>sub)-1) != 0 { continue }
             }
             let level = a1_filter_level(h,cell,i)
             if level == 0 { level = a1_filter_level(h,cells[k-(step<<sub)],i) }
@@ -113,7 +113,7 @@ priv fn a1_finish(mut f: A1Frame) needs { std.tasks.Tasks } fails { Error } {
         let count = if h.s.mono { 1u64 } else { 3u64 }
         let length = f.pic.pixels.len()
         let stride = 32*planes[0].stride
-        let span = if length < 524288 { length } else { ((length+6*stride-1)/(6*stride))*stride }
+        let span = if length < 524288 { length } else { ((length+12*stride-1)/(12*stride))*stride }
         // Filter independent rows vertically first. Horizontal edges meet at the band boundaries.
         std.tasks.par_for_chunks_mut<i16>(mut f.pic.pixels,span,|i, mut pixels| {
             let at = i*span

@@ -2,7 +2,7 @@ namespace player
 
 priv fn a1_predict_part(d: Av1, mut f: A1Frame, mut work: A1Buffers, a: A1Block, c: A1Cell, b: A1Region) fails { Error } {
     let h = f.pic.h
-    if a1_fast_prediction(d,mut f,a,c,b) { return }
+    if a1_fast_prediction(d,h,f.pic.planes[b.p],mut f.pic.pixels,0,a.blend,c,b) { return }
     if c.refs[0] == 0 {
         if !h.intra || !h.intrabc { fail .Malformed }
         let v = c.mv[0]
@@ -65,15 +65,18 @@ priv fn a1_obmc(d: Av1, mut f: A1Frame, mut work: A1Buffers, a: A1Block, b: A1Re
     }
 }
 
+priv fn a1_buffers(mut work: A1Buffers, h: A1Header) {
+    if !work.first.is_empty() { return }
+    let n = 4*h.s.sb
+    work.scratch = Vec.filled((2*n+8)*n,0i32)
+    work.first = Vec.filled(n*n,0i32)
+    work.second = Vec.filled(n*n,0i32)
+    work.mask = Vec.filled(n*n,0u8)
+}
+
 priv fn a1_inter_prediction(d: Av1, mut f: A1Frame, mut t: A1Tile, a: A1Block) fails { Error } {
     let h = f.pic.h
-    if t.work.first.is_empty() {
-        let n = 4*h.s.sb
-        t.work.scratch = Vec.filled((2*n+8)*n,0i32)
-        t.work.first = Vec.filled(n*n,0i32)
-        t.work.second = Vec.filled(n*n,0i32)
-        t.work.mask = Vec.filled(n*n,0u8)
-    }
+    a1_buffers(mut t.work,h)
     for p in 0u64..1+2*a1_num(a.has_uv) {
         let plane = f.pic.planes[p]
         let x = (a.x>>plane.sx)*4

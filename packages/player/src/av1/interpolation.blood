@@ -69,19 +69,14 @@ priv fn a1_filter_block(mut pred: [i32], samples: [i16], info: VideoPlane, b: A1
     }
 }
 
-priv fn a1_interpolate(mut pred: [i32], mut temp: [i32], src: A1Picture, h: A1Header, b: A1Region, c: A1Cell, k: u64, pair: bool) fails { Error } {
+priv fn a1_translate(mut pred: [i32], src: A1Picture, h: A1Header, b: A1Region, c: A1Cell, k: u64, pair: bool) {
     let info = src.planes[b.p]
     let m = c.mv[k]
-    let sx = ((src.h.output_width<<14)+h.width/2)/h.width
-    let sy = ((src.h.height<<14)+h.height/2)/h.height
-    if sx > 32768 || sy > 32768 || sx == 0 || sy == 0 { fail .Malformed }
-    let left = a1_position(b.x,m.x,info.sx,sx.to_i64())
-    let top = a1_position(b.y,m.y,info.sy,sy.to_i64())
-    let dx = ((sx+8)>>4).to_i64()
-    let dy = ((sy+8)>>4).to_i64()
+    let left = a1_position(b.x,m.x,info.sx,16384)
+    let top = a1_position(b.y,m.y,info.sy,16384)
     let first = if h.s.depth == 12 { 5i64 } else { 3i64 }
     let second = if pair { 7i64 } else { 14-first }
-    if dx == 1024 && dy == 1024 && (left&960) == 0 && (top&960) == 0 {
+    if (left&960) == 0 && (top&960) == 0 {
         let scale = 14-first-second
         let x = left>>10
         let y = top>>10
@@ -96,10 +91,27 @@ priv fn a1_interpolate(mut pred: [i32], mut temp: [i32], src: A1Picture, h: A1He
     }
     let horizontal = a1_method(c.filters[1],b.w)
     let vertical = a1_method(c.filters[0],b.h)
-    if dx == 1024 && dy == 1024 {
-        a1_filter_block(mut pred,src.pixels,info,b,left,top,horizontal,vertical,first.to_i32(),second.to_i32())
+    a1_filter_block(mut pred,src.pixels,info,b,left,top,horizontal,vertical,first.to_i32(),second.to_i32())
+}
+
+priv fn a1_interpolate(mut pred: [i32], mut temp: [i32], src: A1Picture, h: A1Header, b: A1Region, c: A1Cell, k: u64, pair: bool) fails { Error } {
+    let info = src.planes[b.p]
+    if src.h.output_width == h.width && src.h.height == h.height {
+        a1_translate(mut pred,src,h,b,c,k,pair)
         return
     }
+    let m = c.mv[k]
+    let sx = ((src.h.output_width<<14)+h.width/2)/h.width
+    let sy = ((src.h.height<<14)+h.height/2)/h.height
+    if sx > 32768 || sy > 32768 || sx == 0 || sy == 0 { fail .Malformed }
+    let left = a1_position(b.x,m.x,info.sx,sx.to_i64())
+    let top = a1_position(b.y,m.y,info.sy,sy.to_i64())
+    let dx = ((sx+8)>>4).to_i64()
+    let dy = ((sy+8)>>4).to_i64()
+    let first = if h.s.depth == 12 { 5i64 } else { 3i64 }
+    let second = if pair { 7i64 } else { 14-first }
+    let horizontal = a1_method(c.filters[1],b.w)
+    let vertical = a1_method(c.filters[0],b.h)
     let lines = (((b.h-1)*dy.to_u64()+1023)>>10)+8
     if lines*b.w > temp.len() { fail .Limit }
     for j in 0u64..lines {
@@ -160,10 +172,9 @@ priv fn a1_eight(src: [i16], at: u64, filter: A1Axis, pair: bool) -> simd<i16,8>
     if pair { value } else { (value+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4) }
 }
 
-priv fn a1_fast_prediction(d: Av1, mut f: A1Frame, a: A1Block, c: A1Cell, b: A1Region) -> bool {
-    if c.refs[0] == 0 || a.blend != 2 || c.inter_intra || c.motion == 2 { return false }
-    let h = f.pic.h
-    let dest = f.pic.planes[b.p]
+priv fn a1_fast_prediction(d: Av1, h: A1Header, dest: VideoPlane, mut pixels: [i16], origin: u64,
+    blend: u64, c: A1Cell, b: A1Region) -> bool {
+    if c.refs[0] == 0 || blend != 2 || c.inter_intra || c.motion == 2 { return false }
     let pair = c.refs[1] > 0
     let source = [A1Axis {};2]
     let index = [0u64;2]
@@ -205,7 +216,7 @@ priv fn a1_fast_prediction(d: Av1, mut f: A1Frame, a: A1Block, c: A1Cell, b: A1R
     let one = d.pictures[index[0]].pixels
     let two = d.pictures[index[1]].pixels
     for j in 0u64..height {
-        let out = dest.offset+(b.y+j)*dest.stride+b.x
+        let out = dest.offset+(b.y+j)*dest.stride+b.x-origin
         let i = source[0].line+j*stride[0]
         let k = source[1].line+j*stride[1]
         if filter {
@@ -217,11 +228,11 @@ priv fn a1_fast_prediction(d: Av1, mut f: A1Frame, a: A1Block, c: A1Cell, b: A1R
                     v = (v+u+std.simd.i16x8.splat(16))>>std.simd.i16x8.splat(5)
                 }
                 v = std.simd.i16x8.min(std.simd.i16x8.splat(255),std.simd.i16x8.max(v,std.simd.i16x8.splat(0)))
-                std.simd.i16x8.store_slice(v,mut f.pic.pixels,out+col)
+                std.simd.i16x8.store_slice(v,mut pixels,out+col)
                 col += 8
             }
-        } else if pair { blend_samples(mut f.pic.pixels,out,w,one[i..i+w],two[k..k+w],true) }
-        else { copy_samples(mut f.pic.pixels,out,one,i,w) }
+        } else if pair { blend_samples(mut pixels,out,w,one[i..i+w],two[k..k+w],true) }
+        else { copy_samples(mut pixels,out,one,i,w) }
     }
     true
 }
