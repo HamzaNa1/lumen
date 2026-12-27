@@ -1056,6 +1056,10 @@ export async function startLumenWeb(wasmUrl) {
   })
   surface.addEventListener('pointerdown', ev => {
     if (ev.target?.closest?.('button[data-blood-id], [data-lumen-semantic] :is(button, a, input, select, [role=option], [role=menuitem])')) return
+    if (accessOverlay.dataset.dialog && !ev.target.closest('input, .text-field')) {
+      ev.preventDefault()
+      accessOverlay.focus({ preventScroll: true })
+    }
     const [x, y] = pt(ev)
     step(EV.down, 0, x, y)
   })
@@ -1084,8 +1088,34 @@ export async function startLumenWeb(wasmUrl) {
     step(EV.scroll, 0, Math.round(-ev.deltaX * 16), Math.round(-ev.deltaY * 16))
   }, { passive: false })
 
+  function tabInDialog(reverse) {
+    const stops = Array.from(accessOverlay.querySelectorAll('button:enabled, input:enabled, a[href]'))
+      .filter(el => el.tabIndex >= 0 && !el.closest('[inert]'))
+    if (!stops.length) return
+    // Text fields and semantic buttons live under different parents. The canvas
+    // control order interleaves them as they appear in the settings form.
+    if (accessOverlay.dataset.dialog === 'settings') {
+      const order = new Map()
+      lastControls.forEach((c, i) => {
+        order.set(String(c.id), c.value === 'close-dialog' ? -1 : i)
+        if (c.value) order.set(c.value, i)
+        if (c.name) order.set('label:' + c.name, i)
+      })
+      const rank = el => order.get(el.dataset.bloodId || el.dataset.a11yKey || 'label:' + el.dataset.controlLabel) ?? lastControls.length
+      stops.sort((a, b) => rank(a) - rank(b))
+    }
+    const index = stops.indexOf(document.activeElement)
+    const next = index < 0 ? (reverse ? stops.length - 1 : 0) : (index + (reverse ? -1 : 1) + stops.length) % stops.length
+    stops[next].focus({ preventScroll: true })
+  }
+
   window.addEventListener('keydown', ev => {
     if (ev.defaultPrevented) return
+    if (ev.key === 'Tab' && accessOverlay.dataset.dialog && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault()
+      tabInDialog(ev.shiftKey)
+      return
+    }
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
       ev.preventDefault()
       step(EV.key, 1, 107, 0)

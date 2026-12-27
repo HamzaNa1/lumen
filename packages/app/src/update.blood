@@ -70,6 +70,7 @@ pub fn restore_focus(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
     if a.choice.tab is .Some(reverse) {
         a.choice.tab = .None
         scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, draw, on_msg)
+        follow_settings_tab(mut a, mut scene, reverse)
     }
     a.keyboard_focus = scene.focused()
     scene.invalidate()
@@ -132,6 +133,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ToggleField(name) => handle_toggle(mut a, name),
         .FocusTab(id) => cmds.focus(id),
+        .FocusQuality { id, index } => {
+            handle_choice(mut a, "pref_quality", PREF_QUALITIES[index])
+            cmds.focus(id)
+        }
         .TypeChoice { search, index, value } => {
             if a.choice_open == search.name {
                 a.choice.point_at(index)

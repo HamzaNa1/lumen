@@ -215,13 +215,14 @@ priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>)
         v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
         v.on_click(Msg.CloseDialog)
         v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-            v.row("panel", ui.Box { style: panel_st, w: .Fixed { pt: modal_w }, h: .Fixed { pt: modal_h } }, |mut v| {
-                v.describe_dialog()
-                v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+            let frame = v.open_stack("frame", ui.Box { style: panel_st, w: .Fixed { pt: modal_w }, h: .Fixed { pt: modal_h } })
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+            v.row("panel", ui.Box.fill(), |mut v| {
                 v.col("cats", ui.Box { style: nav_st, w: .Fixed { pt: 219.0 }, h: .Fill, gap: 18.0 }, |mut v| {
                     v.col("client_grp", ui.Box { gap: 1.0 }, |mut v| {
                         v.row("ch", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 5.0, specified: true } }, |mut v| { v.text("t", "Client", f_st) })
-                        settings_nav_item(a, mut v, "cat_pb", "play", "Playback")
+                        settings_nav_item(a, mut v, "cat_pb", "play-outline", "Playback")
                         if a.desktop {
                             settings_nav_item(a, mut v, "cat_dl", "hard-drive", "Downloads")
                             settings_nav_item(a, mut v, "cat_rt", "route", "Routes")
@@ -248,8 +249,6 @@ priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>)
                         v.text("s", "Settings", crumb)
                         v.text("sep", "/", crumb)
                         v.text("c", a.category, title)
-                        v.space()
-                        btn_icon(mut v, "close", "x", 28.0, false, Msg.CloseDialog)
                     })
                     lumen_divider(mut v, "crumb_sep")
                     v.scroll("pane", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(28.0, 24.0), gap: 16.0 }, |mut v| {
@@ -293,6 +292,11 @@ priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>)
                     }
                 })
             })
+            let inset = ui.Insets { top: 11.0, right: 14.0, specified: true }
+            v.row("floating", ui.Box { w: .Fill, pad: inset, justify: .End }, |mut v| {
+                btn_icon_opt(mut v, "close", "x", 32.0, false, false, true, Msg.CloseDialog, 18.0)
+            })
+            v.end(move frame)
         })
         draw_field_warning(a, mut v)
     })
@@ -376,6 +380,7 @@ priv fn draw_playback_prefs(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>,
                 settings_divider(mut v, "div1")
                 settings_section_header(mut v, "sec_q", "monitor", "Default video quality", "Movies and shows start at this quality unless you’ve saved a different one.")
                 let cols = if pane_w < 540.0 { 3u64 } else { 6u64 }
+                let group = v.scope_id().child("quality")
                 v.col("quality", ui.Box { gap: 6.0 }, |mut v| {
                     for row in 0..(PREF_QUALITIES.len() / cols) {
                         v.row_ix(row, ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
@@ -396,6 +401,14 @@ priv fn draw_playback_prefs(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>,
                                 v.button_box("q_$i", PREF_QUALITY_LABELS[i], .Fill, .Fixed { pt: 38.0 }, st,
                                     if p.saving { Msg.Noop } else { Msg.SelectChoice { name: "pref_quality", value: q.clone() } })
                                 v.describe(if p.saving { ui.DISABLED } else { 0u8 }, "qradio:$q")
+                                if a.desktop && !p.saving {
+                                    for key in [ui.KeyIn.Left, .Right, .Up, .Down] {
+                                        let n = PREF_QUALITIES.len()
+                                        let next = if key is .Left | .Up { (i + n - 1u64) % n } else { (i + 1u64) % n }
+                                        let id = group.index(next / cols).child("q_$next")
+                                        v.on_key(key, ui.Mods {}, Msg.FocusQuality { id, index: next })
+                                    }
+                                }
                             }
                         })
                     }
@@ -507,8 +520,35 @@ pub fn EncodingDraft.job_limits(e: EncodingDraft) -> [JobLimit; 3] {
     ]
 }
 
+fn settings_frame_id() -> ui.Id {
+    ui.key("workspace").child("settings_dialog").child("center").child("frame")
+}
+
 fn settings_pane_id() -> ui.Id {
-    ui.key("workspace").child("settings_dialog").child("center").child("panel").child("right").child("pane")
+    settings_frame_id().child("panel").child("right").child("pane")
+}
+
+fn settings_tab_stop(a: App, scene: ui.Scene<Msg>) -> bool {
+    let id = scene.focused()
+    if id == ui.key("workspace").child("settings_dialog").child("backdrop") { return false }
+    let d = scene.slab.v.decl
+    let i = d.find(id) ?? { return true }
+    for mark in d.marks {
+        if mark.node != i { continue }
+        if mark.flags & ui.DISABLED != 0u8 { return false }
+        let start = mark.value_at.to_u64()
+        let value = std.text.from_utf8_slice(d.bytes.view_of()[start..start + mark.value_len.to_u64()]) ?? ""
+        if value.starts_with("qradio:") { return value == "qradio:${a.preferences.quality}" }
+    }
+    true
+}
+
+pub fn follow_settings_tab(mut a: App, mut scene: ui.Scene<Msg>, reverse: bool) {
+    if a.dialog != "settings" || !a.choice_open.is_empty() { return }
+    for _ in 0..scene.routing.displayed.tabs.len() {
+        if settings_tab_stop(a, scene) { break }
+        scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, draw, on_msg)
+    }
 }
 
 fn job_limit_id(name: str) -> ui.Id {
@@ -611,6 +651,7 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
         "open-settings" => {
             a.category = "Playback"
             a.open_dialog("settings", "")
+            if a.desktop { a.restore_trigger = settings_frame_id().child("floating").child("close") }
             prepare_settings(mut a)
             true
         }

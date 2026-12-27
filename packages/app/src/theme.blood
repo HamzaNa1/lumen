@@ -604,7 +604,7 @@ pub fn btn_icon_opt(mut v: ui.View<Msg>, key: str, icon: str, size: f32, active:
     let hover = hover_amount(mut v, key, disabled)
     let st = v.style(ui.Style {
         bg: .Some(if active { control_color(col_active(), disabled) } else { col_hover().with_alpha(hover) })
-        radius: 8.0
+        radius: if msg is .CloseDialog && size == 32.0 { size * 0.5 } else { 8.0 }
     })
     let ink = if active { col_accent() } else { (if faint { col_faint() } else { col_muted() }).mix_srgb(col_text(), hover) }
     v.row(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }, |mut v| {
@@ -691,10 +691,11 @@ pub fn lumen_switch(mut v: ui.View<Msg>, key: str, label: str, desc: str, checke
 }
 
 pub fn lumen_switch_opt(mut v: ui.View<Msg>, key: str, label: str, desc: str, checked: bool, disabled: bool, settings_style: bool, move msg: Msg) {
+    let amount = ease(mut v, "switch_$key", checked, 0.15)
     let track_st = v.style(ui.Style {
-        bg: .Some(if checked { col_accent() } else { ui.Color.srgb(64u8, 64u8, 67u8, 1.0) })
+        bg: .Some(ui.Color.srgb(64u8, 64u8, 67u8, 1.0).mix_srgb(col_accent(), amount))
         corners: .Capsule
-        pad: ui.Insets.all(2.0)
+        pad: ui.Insets { left: 2.0 + 14.0 * amount, right: 2.0, top: 2.0, bottom: 2.0, specified: true }
     })
     let thumb_st = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
@@ -707,12 +708,16 @@ pub fn lumen_switch_opt(mut v: ui.View<Msg>, key: str, label: str, desc: str, ch
     let l_st = if settings_style { st_label_settings(mut v) } else { st_label(mut v) }
     let d_st = if settings_style { st_muted(mut v) } else { st_faint_reg(mut v) }
     v.row(key, ui.Box { style: wrap_st, w: .Fill, min_h: if settings_style { 40.0 } else if desc.is_empty() { 0.0 } else { 38.525 }, align: .Center, gap: 20.0 }, |mut v| {
+        let target = match msg {
+            .ToggleField(name) => "toggle:$name"
+            _ => ""
+        }
         if disabled {
             let _ = move msg
-            v.describe(ui.DISABLED, "")
         } else {
             v.on_click(move msg)
         }
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, target)
         v.col("txt", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
             v.text_box("l", label, .Fill, .Fixed { pt: if settings_style { 18.85 } else { 18.125 } }, l_st)
             if !desc.is_empty() { v.text("d", desc, d_st) }
@@ -722,7 +727,6 @@ pub fn lumen_switch_opt(mut v: ui.View<Msg>, key: str, label: str, desc: str, ch
             w: .Fixed { pt: 32.0 }
             h: .Fixed { pt: 18.0 }
             align: .Center
-            justify: if checked { .End } else { .Start }
         }, |mut v| {
             v.rect("thumb", ui.Box { style: thumb_st, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } })
         })

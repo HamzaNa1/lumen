@@ -259,6 +259,7 @@ priv fn tab_feedback(mut a: app.App, mut scene: ui.Scene<app.Msg>, from: ui.Id, 
         if !pointer_only(a, scene.slab.v.decl, scene.focused()) { break }
         scene.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift } }, app.draw, app.on_msg)
     }
+    app.follow_settings_tab(mut a, mut scene, shift)
     app.reveal_tab(mut a, mut scene, from, shift)
     if a.playing() && !a.player.controls_visible {
         a.reveal_controls()
@@ -367,7 +368,8 @@ priv fn paint_focus(a: app.App, scene: ui.Scene<app.Msg>, mut fb: ui.engine.Fram
     if id.is_none() { return }
     if child_named(scene.slab.v.decl, id, "timeline", true) || child_named(scene.slab.v.decl, id, "volume", true) { return }
     let art = scene.rect_of(id.child("art_wrap"))
-    let rect = app.pixel_aligned(art ?? (scene.rect_of(id) ?? { return }), scale)
+    let toggle = scene.rect_of(id.child("track"))
+    let rect = app.pixel_aligned(art ?? (toggle ?? (scene.rect_of(id) ?? { return })), scale)
     let i = (scene.slab.v.decl.find(id) ?? { return }).to_u64()
     let clip = scene.slab.shown.clip[i]
     if a.player.drawer_open && i < (scene.slab.v.decl.find(app.episode_drawer_id()) ?? 0u32).to_u64() {
@@ -380,7 +382,7 @@ priv fn paint_focus(a: app.App, scene: ui.Scene<app.Msg>, mut fb: ui.engine.Fram
     let style = scene.slab.shown.style[i]
     let round = style.corners is .Circle
     let square = child_named(scene.slab.v.decl, id, "free_slider", true) || child_named(scene.slab.v.decl, id, "time_tog")
-    let radius = if round { rect.h * 0.5 } else if art.is_some() { 8.0 } else { style.radius }
+    let radius = if round || toggle.is_some() { rect.h * 0.5 } else if art.is_some() { 8.0 } else { style.radius }
     let flags = focus_flags(fb)
     let inset = 0.0f32
     let ring = if !a.playing() { if round { app.col_accent().with_alpha(0.42) } else { app.col_accent_ring() } }

@@ -188,7 +188,7 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
       else if (ev.key === 'End') next = last
       else if (ev.key === 'Escape' || ev.key === 'Tab') {
         if (ev.key === 'Escape') ev.preventDefault()
-        ev.stopPropagation()
+        if (ev.key !== 'Tab' || !lb.closest('[aria-modal=true]')) ev.stopPropagation()
         if (focusAfter) focusAfter(`sel:${choiceId}`)
         dispatch({ kind: 'escape' })
         return
@@ -1145,6 +1145,8 @@ function pendingSettings(dlg, value, loadingLabel, retryAction, dispatch) {
 
 function renderDialogMirror(root, s, dispatch, focusAfter) {
   if (!s.dialog) {
+    delete root.dataset.dialog
+    root.removeAttribute('tabindex')
     root.removeAttribute('role')
     root.removeAttribute('aria-label')
     root.removeAttribute('aria-modal')
@@ -1161,6 +1163,8 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
     rename: 'Rename server',
   }
   // The host mounts the editable fields as siblings of the semantic actions.
+  root.dataset.dialog = s.dialog
+  root.tabIndex = -1
   root.setAttribute('role', 'dialog')
   root.setAttribute('aria-label', titles[s.dialog] || 'Dialog')
   root.setAttribute('aria-modal', 'true')
@@ -1180,12 +1184,16 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
         return dlg
       }
       if (!p.loaded) return pendingSettings(dlg, p, 'Loading audio and subtitle settings…', 'retry-prefs', dispatch)
+      dlg.appendChild(makeSelect('Preferred audio', p.audioOptions, p.audio || '', s.choiceOpen === 'pref_audio', 'pref_audio', dispatch, !!p.saving, focusAfter))
+      dlg.appendChild(makeSelect('Preferred subtitles', p.subtitleOptions, p.subtitle || '', s.choiceOpen === 'pref_subtitle', 'pref_subtitle', dispatch, !!p.saving, focusAfter))
       const quals = p.qualityOptions
       const rg = el('div', { role: 'radiogroup', 'aria-label': 'Quality' })
       quals.forEach(([id, lbl], idx) => {
+        const checked = (p.quality || 'original') === id
         rg.appendChild(btn(lbl, () => dispatch({ kind: 'choice', name: 'pref_quality', value: id }), {
           role: 'radio',
-          'aria-checked': String((p.quality || 'original') === id),
+          'aria-checked': String(checked),
+          tabIndex: checked ? 0 : -1,
           'data-a11y-key': `qradio:${id}`,
           disabled: !!p.saving,
           onKeyDown: ev => {
@@ -1194,6 +1202,7 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
             else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') ni = (idx + quals.length - 1) % quals.length
             if (ni >= 0) {
               ev.preventDefault()
+              ev.stopPropagation()
               const nid = quals[ni][0]
               focusAfter(`qradio:${nid}`)
               dispatch({ kind: 'choice', name: 'pref_quality', value: nid })
@@ -1202,8 +1211,6 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
         }))
       })
       if (quals.length) dlg.appendChild(rg)
-      dlg.appendChild(makeSelect('Preferred audio', p.audioOptions, p.audio || '', s.choiceOpen === 'pref_audio', 'pref_audio', dispatch, !!p.saving, focusAfter))
-      dlg.appendChild(makeSelect('Preferred subtitles', p.subtitleOptions, p.subtitle || '', s.choiceOpen === 'pref_subtitle', 'pref_subtitle', dispatch, !!p.saving, focusAfter))
       if (p.saveError) dlg.appendChild(el('div', { role: 'alert', text: p.saveError }))
       else if (p.saving) dlg.appendChild(el('div', { role: 'status', text: 'Saving changes…' }))
       else if (p.savedNote) dlg.appendChild(el('div', { role: 'status', text: p.savedNote }))
@@ -1226,12 +1233,14 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
       if (!tc.loaded) return pendingSettings(dlg, tc, 'Loading transcoding settings…', 'retry-transcode', dispatch)
       dlg.appendChild(btn('Enable transcoding', () => dispatch({ kind: 'toggle', name: 'tc_enabled' }), {
         role: 'switch',
+        'data-a11y-key': 'toggle:tc_enabled',
         'aria-checked': String(!!tc.enabled),
         disabled: !!tc.saving,
       }))
       dlg.appendChild(makeSelect('Video encoder', tc.encoderOptions, tc.encoder || 'cpu', s.choiceOpen === 'tc_encoder', 'tc_encoder', dispatch, !!tc.saving, focusAfter))
       dlg.appendChild(btn('Allow software video encoding', () => dispatch({ kind: 'toggle', name: 'tc_sw' }), {
         role: 'switch',
+        'data-a11y-key': 'toggle:tc_sw',
         'aria-checked': String(!!tc.softwareVideo),
         disabled: !!tc.saving,
       }))
@@ -1280,12 +1289,14 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
       }
       if (s.capabilities?.downloads) {
         dlg.appendChild(btn('Can download', () => dispatch({ kind: 'toggle', name: 'user_can_dl' }), {
+          'data-a11y-key': 'toggle:user_can_dl',
           role: 'switch', 'aria-checked': String(!!ue.canDownload),
         }))
       }
     }
     if (!isNew) {
       dlg.appendChild(btn('Can sign in', () => dispatch({ kind: 'toggle', name: 'user_active' }), {
+        'data-a11y-key': 'toggle:user_active',
         role: 'switch', 'aria-checked': String(!!ue.isActive),
       }))
     }
@@ -1536,17 +1547,21 @@ function keyboardFocus(overlayRoot, dispatch) {
     ring.style.clipPath = above > -4 || right > -4 ? `inset(${above}px ${right}px -4px -4px)` : ''
     const poster = card && node.classList.contains('media-card-open')
     const checkbox = node.type === 'checkbox'
-    const w = checkbox ? 16 : width
-    const h = poster ? width * (card.dataset.landscape === 'true' ? 0.5625 : 1.5) : checkbox ? 16 : height
+    const toggle = node.getAttribute('role') === 'switch'
+    const w = toggle ? 32 : checkbox ? 16 : width
+    const h = poster ? width * (card.dataset.landscape === 'true' ? 0.5625 : 1.5) : toggle ? 18 : checkbox ? 16 : height
     const select = node.getAttribute('role') === 'combobox'
     ring.classList.toggle('select-focus', select)
     const playerIcon = !card && node.tagName === 'BUTTON' && width === height && node.closest('.media-player')
-    const radius = node.getAttribute('role') === 'tab' ? '6px'
+    const radius = toggle ? '999px'
+      : node.getAttribute('role') === 'tab' ? '6px'
+      : node.closest('[data-dialog=settings] nav') ? '7px'
       : node.dataset.a11yKey === 'sel:browse_sort' ? '8px 0 0 8px'
       : node.dataset.a11yKey === 'pl-time' ? '0'
       : playerIcon || (card && !poster) ? '50%' : checkbox ? '4px' : '8px'
     Object.assign(ring.style, {
-      left: left + 'px', top: (checkbox ? top + (height - h) / 2 : top) + 'px',
+      left: (toggle ? left + width - w : left) + 'px',
+      top: (checkbox || toggle ? top + (height - h) / 2 : top) + 'px',
       width: w + 'px', height: h + 'px', borderRadius: radius,
       backgroundColor: playerIcon && !node.matches(':hover') ? 'rgba(255,255,255,.16)' : '',
     })
@@ -1580,6 +1595,10 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
 
   function focusAfter(key) {
     pendingFocusKey = key
+  }
+
+  function updateLibraryLinks(libraries) {
+    semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(libraries, dispatch))
   }
 
   let io = null
@@ -1681,9 +1700,16 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     // Avoid rebuilding the workspace DOM on background watch-socket telemetry when the groups panel is closed
     let keyPayload = state
     if (!state.player?.id && state.menu !== 'groups' && !state.watch?.active && state.watch) {
-      const stripped = { ...state, watch: null }
-      keyPayload = stripped
+      keyPayload = { ...state, watch: null }
     }
+    // On other pages a late sidebar response must not detach the control under a held pointer.
+    const usesLibraries = state.path === '/' || state.path === '/search' || state.section === 'library'
+    if (!usesLibraries) {
+      keyPayload = { ...keyPayload, libraries: null, librariesError: '' }
+    }
+    const libraries = JSON.stringify(state.libraries)
+    const librariesChanged = libraries !== lastLibraries
+    lastLibraries = libraries
     const key = `${vpWidth}|${JSON.stringify(keyPayload)}`
     const blocked = !!(state.dialog || state.menu || state.choiceOpen || state.navOpen)
     const places = new Map()
@@ -1698,11 +1724,14 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       if (key.startsWith('pl-') || key.startsWith('sel:')) places.set(key, [x, y - layout[0], w, h])
     }
     const geometry = JSON.stringify([layout, [...places]])
-    if (key === lastKey && geometry === lastGeometry) return
+    if (key === lastKey && geometry === lastGeometry && !librariesChanged) return
     lastGeometry = geometry
     updateFocus()
     if (key === lastKey) {
-      if (mode === 'workspace') positionMedia(semanticBase, layout, blocked)
+      if (mode === 'workspace') {
+        if (librariesChanged) updateLibraryLinks(state.libraries)
+        positionMedia(semanticBase, layout, blocked)
+      }
       positionControls(semanticBase, places, layout, scrollTo)
       positionControls(semanticOver, places, layout, scrollTo)
       if (state.player?.drawerOpen) playerMirror?.positionDrawer(layout, blocked)
@@ -1711,6 +1740,9 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     lastKey = key
 
     const pathChanged = state.path !== lastPath
+    if (overlayRoot.dataset.dialog === 'settings' && !state.dialog && !pathChanged && !pendingFocusKey) {
+      pendingFocusKey = 'account'
+    }
     if (lastNavOpen && !state.navOpen && !pathChanged && vpWidth < 768 && !pendingFocusKey) {
       pendingFocusKey = 'open-nav'
     }
@@ -1776,11 +1808,10 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       const lib = state.section === 'library' && state.libraries?.find(l => l.id === state.library)
       const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, lib?.kind === 'music', state.capabilities, state.admin])
       if (gridKey === lastGridKey && tryPatchPageInPlace(state, vpWidth)) {
-        // Keep the control under a held pointer while late navigation data arrives.
-        if (JSON.stringify(state.libraries) !== lastLibraries) {
+        if (librariesChanged) {
           const heading = semanticBase.querySelector('.page-header h1')
           if (heading && lib?.name && heading.textContent !== lib.name) heading.textContent = lib.name
-          semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(state.libraries, dispatch))
+          updateLibraryLinks(state.libraries)
         }
       } else {
         mode = 'workspace'
@@ -1805,7 +1836,6 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
       }
     }
 
-    lastLibraries = JSON.stringify(state.libraries)
     if (mode === 'workspace') positionMedia(semanticBase, layout, blocked, true)
     semanticOver.replaceChildren()
     const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)

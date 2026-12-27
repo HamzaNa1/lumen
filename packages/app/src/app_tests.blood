@@ -358,6 +358,37 @@ test "a subtitle option receives clicks where it covers Playback info" {
     assert a.choice_open.is_empty() && a.player.settings_open && !a.player.info_open
 }
 
+test "quality arrows change the focused radio and closing settings returns to Account" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.identity = r#"{"capabilities":{"trackMemory":true,"qualityMemory":true}}"#
+    a.preferences.loaded = true
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 800.0)
+    dispatch_msg(mut w, mut a, .Action { name: "open-settings", id: "" })
+    while w.wants_frame_now() {
+        w.input_with(mut a, .Tick { now_ns: w.now_ns + 16_666_667u64 }, draw, on_msg)
+        step_app(mut w, a)
+    }
+    let group = settings_pane_id().child("pb_prefs").child("quality").index(0u64)
+    let close = settings_frame_id().child("floating").child("close")
+    assert restore_focus(mut a, mut w) && w.focused() == close
+    for reverse in [true, false, true] {
+        w.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, draw, on_msg)
+        follow_settings_tab(mut a, mut w, reverse)
+        assert w.focused() == (if reverse { group.child("q_0") } else { close })
+    }
+    for (key, next) in [(ui.KeyIn.Left, 5u64), (.Right, 0u64), (.Down, 1u64), (.Up, 0u64)] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        step_app(mut w, a)
+        assert a.preferences.quality == PREF_QUALITIES[next]
+        assert w.focused() == group.child("q_$next")
+    }
+    w.input_with(mut a, .Key { key: .Escape }, draw, on_msg)
+    step_app(mut w, a)
+    assert a.dialog.is_empty() && restore_focus(mut a, mut w)
+    assert w.focused() == ui.key("workspace").child("shell_col").child("body_row").child("sidebar").child("footer").child("account_btn")
+}
+
 test "job limit steppers keep focus in the field and obey its bounds" {
     let a = App.new(true)
     a.phase = "ready"

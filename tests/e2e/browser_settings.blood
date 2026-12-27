@@ -33,8 +33,17 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.routes(p,[])?
     let auto = setting_element("radio","Auto")
     let save = setting_element("button","Save playback settings")
+    let audio = setting_element("combobox","Preferred audio")
+    let subtitles = setting_element("combobox","Preferred subtitles")
+    let close = pw.button("Close dialog")
     d.checked_is(p,original,true)?
     d.enabled(p,save,false)?
+    d.press(p,subtitles,"Tab")?
+    d.focused(p,original)?
+    d.key(p,"Tab")?
+    d.focused(p,close)?
+    d.key(p,"Shift+Tab")?
+    d.focused(p,original)?
     d.press(p,original,"ArrowLeft")?
     let lowest = setting_element("radio","360p")
     d.checked_is(p,lowest,true)?
@@ -47,8 +56,9 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.click(p,setting_element("button","Discard changes"))?
     d.checked_is(p,original,true)?
     d.click(p,auto)?
-    let audio = setting_element("combobox","Preferred audio")
-    let subtitles = setting_element("combobox","Preferred subtitles")
+    d.focused(p,auto)?
+    d.key(p,"Tab")?
+    d.focused(p,setting_element("button","Discard changes"))?
     d.click(p,audio)?
     focused_language(mut d,p,"English")?
     d.key(p,"End")?
@@ -93,7 +103,8 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.text_is(p,subtitles,"Off")?
     d.key(p,"ArrowUp")?
     focused_language(mut d,p,"Zulu")?
-    d.key(p,"Escape")?
+    d.key(p,"Tab")?
+    d.focused(p,auto)?
     choose(mut d,p,"Preferred subtitles","English")?
     d.text_is(p,subtitles,"English")?
     setting_tab(mut d,p,"About")?
@@ -110,6 +121,8 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.click(p,setting_element("button","Retry"))?
     d.text_is(p,setting_element("status",""),"Playback settings saved.")?
     d.enabled(p,save,false)?
+    d.key(p,"Escape")?
+    d.focused(p,".account-trigger")?
     d.reload(p)?
     open_settings(mut d,p,"Playback")?
     d.checked_is(p,auto,true)?
@@ -125,6 +138,14 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
     let saved = "Transcoding settings saved."
     d.checked_is(p,enable,true)?
     let threads = pw.label("CPU threads per job")
+    d.press(p,enable,"Tab")?
+    d.focused(p,setting_element("combobox","Video encoder"))?
+    d.key(p,"Tab")?
+    d.focused(p,pw.label("FFmpeg executable"))?
+    d.key(p,"Tab")?
+    d.focused(p,within(settings_panel(),"internal:role=switch[name=/^Allow software video encoding/]"))?
+    d.key(p,"Tab")?
+    d.focused(p,threads)?
     d.click(p,enable)?
     d.enabled(p,save,true)?
     d.click(p,enable)?

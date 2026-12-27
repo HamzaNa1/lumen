@@ -64,6 +64,7 @@ pub enum Msg {
     SecretChanged { name: str, value: str, anchor: u64, caret: u64, rev: u64 }
     ToggleField(str)
     FocusTab(ui.Id)
+    FocusQuality { id: ui.Id, index: u64 }
     TypeChoice { search: SelectSearch, index: u64, value: str }
     ClearChoiceSearch
     TabChoice { trigger: ui.Id, reverse: bool }
