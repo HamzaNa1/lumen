@@ -1,0 +1,67 @@
+namespace player
+
+test "Monkey's Audio seeks inside reversed words and preserves silent and duplicated channels" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/word-seeks.ape")?
+        let movie = window_index(data,0.2)?
+        let t = movie.tracks[0]
+        assert t.codec == "ape" && t.samples.len() == 4 && t.rate == 8000 && t.channels == 2
+        let p = Playback.open(move movie,Selection {})?
+        let values = Vec.new<f32>()
+        while values.len() < 6464 {
+            let chunk = present(mut p,data)?
+            values.append_move(move chunk.audio.samples)
+        }
+        let bytes = Vec.new<u8>()
+        for x in values {
+            let v = (x*32768.0).to_i64()
+            bytes.push((v&255).to_u8())
+            bytes.push(((v>>8)&255).to_u8())
+        }
+        assert std.hash.crc32(bytes) == 0xc32b3181
+        for i in 1031u64..2062 { assert values[i*2] == 0.0 && values[i*2+1] == 0.0 }
+        for i in 2062u64..3093 { assert values[i*2] == values[i*2+1] }
+        for frame in [3093u64,1030,1700,2062,1,2061,3231,1031] {
+            p.seek(Selection { seconds: frame.to_f64()/8000.0 })?
+            let ready = p.advance()?
+            let .Read { sample } = ready else { fail Error.Audio }
+            assert sample.pts == (frame/1031*1031).to_f64()/8000.0
+            p.supply(data[sample.offset..sample.offset+sample.size.to_u64()])?
+            let chunk = present(mut p,data)?
+            let count = std.num.min(400u64,3232-frame)*2
+            assert chunk.audio.samples == values[2*frame..2*frame+count].to_vec()
+        }
+        let changed = data[..].to_vec()
+        changed[140] ^= 128
+        p.seek(Selection {})?
+        assert (try present(mut p,changed)) is .Err(_)
+        let bad = data[..].to_vec()
+        std.bytes.store_u32_le(mut bad.items,80,136)
+        assert (try window_index(bad,0.0)) is .Err(_)
+        assert (try window_index(data[..data.len()-1],0.0)) is .Err(_)
+    }
+}
+
+test "Monkey's Audio handles older predictors, interim 24-bit precision and floating-point surround" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (file,channels,frames,expected) in [
+            ("ape-393",2u64,509u64,0xc03b1cacu32),("ape-397",2,503,0x5868ce4c),
+            ("ape-398",1,303,0x5d56ef7e),("float-surround",6,199,0x8893eb84),
+            // Here the 256-tap filter crosses INT32_MAX only after adding its rounding bias.
+            ("ape-rounding",1,332,0xc5f41c23)
+        ] {
+            let data = std.sys.Fs.read("tests/fixtures/$file.ape")?
+            let p = Playback.open(window_index(data,0.0)?,Selection {})?
+            let c = present(mut p,data)?
+            assert c.audio.channels == channels && c.audio.frames() == frames
+            let width = if channels == 2 { 2i64 } else { 3i64 }
+            let scale = (1i64<<(width*8-1)).to_f32()
+            let pcm = Vec.new<u8>()
+            for v in c.audio.samples {
+                let x = (v*scale).to_i64()
+                for j in 0i64..width { pcm.push(((x>>(j*8))&255).to_u8()) }
+            }
+            assert std.hash.crc32(pcm) == expected
+        }
+    }
+}

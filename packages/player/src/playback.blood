@@ -62,6 +62,7 @@ priv enum AudioDecoder {
     Raw { format: Pcm }
     AppleLossless { decoder: Alac }
     Lossless { decoder: Flac }
+    Monkey { decoder: Ape }
     Mpeg { decoder: Mp3 }
 }
 
@@ -119,6 +120,7 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
         ".mp3" | ".mp2" | ".mp1" => .Mpeg { decoder: mp3_new() }
         "alac" => .AppleLossless { decoder: alac_info(t.config)? }
         "fLaC" => .Lossless { decoder: flac_info(t.config)? }
+        "ape" => .Monkey { decoder: ape_info(t)? }
         "mp4a" => .AacAudio { decoder: Aac.new(t.config)? }
         "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
         "Opus" => .OpusAudio { decoder: opus_new(t.config)? }
@@ -211,7 +213,7 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame ne
     }
 }
 
-priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
+priv fn decode_audio(mut a: AudioDecoder, sample: Sample, data: [u8]) -> Audio needs { std.tasks.Tasks } fails { Error } {
     match std.mem.replace(mut a,.Off) {
         .Swf { channels, rate } => {
             a = .Swf { channels, rate }
@@ -225,6 +227,10 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
         .AppleLossless { decoder } => {
             a = .AppleLossless { decoder }
             alac_decode(decoder,data)?
+        }
+        .Monkey { decoder } => {
+            a = .Monkey { decoder }
+            ape_decode(decoder,sample,data)?
         }
         .Lossless { decoder } => {
             a = .Lossless { decoder }
@@ -403,7 +409,7 @@ pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks
                         count += 1
                         if count == 40 { break }
                     }
-                } else if p.next_a > 0 { p.next_a -= 1 }
+                } else if p.next_a > 0 && track.codec != "ape" { p.next_a -= 1 }
             }
             .Err(e) => {
                 if p.video == NO_TRACK { fail e }
@@ -580,7 +586,7 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) needs { std.tasks.Tasks } fa
             p.next_a += 1
             return
         }
-        p.pending = decode_audio(mut p.a,packet)?
+        p.pending = decode_audio(mut p.a,sample,packet)?
         // The first AAC packet can reveal SBR even without a track-level extension. Warm its filter banks and envelope deltas.
         if first && t.codec == "mp4a" && p.next_a > 0 {
             let from = t.frame_at(p.output.start-2.0)

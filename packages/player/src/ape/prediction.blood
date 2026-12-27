@@ -1,0 +1,105 @@
+namespace player
+
+@inline
+priv fn ape_signed(value: i64) -> i64 { ((value&0xffffffff)^0x80000000)-0x80000000 }
+
+@inline
+priv fn ape_sign(x: i64) -> i64 { if x == 0 { 0 } else if x < 0 { -1 } else { 1 } }
+
+// The filter rounds in the same 32-bit accumulator as the dot product.
+@overflow(wrap)
+priv fn ape_dot(mut weights: [simd<i16,8>], history: [i16], change: [i16], direction: i16, rounding: i32) -> i64 {
+    let sign = std.simd.i16x8.splat(direction)
+    let dot = std.simd.i32x4.splat(0)
+    for k in 0u64..weights.len() {
+        let w = weights[k]
+        dot += std.simd.i16x8.madd(std.simd.i16x8.load_slice(history,8*k),w)
+        weights[k] = w+sign*std.simd.i16x8.load_slice(change,8*k)
+    }
+    (std.simd.i32x4.reduce_add(dot)+rounding).to_i64()
+}
+
+priv fn ape_filter(mut plane: [i64], order: u64, shift: i64, modern: bool, wide: bool) {
+    let weights = Vec.filled(order/8,std.simd.i16x8.splat(0))
+    let precise = Vec.filled(if wide { order } else { 0u64 },0i64)
+    let history = Vec.filled(order+plane.len(),0i16)
+    let change = Vec.filled(order+plane.len(),0i16)
+    let average = 0i64
+    let rounding = 1i64<<(shift-1)
+    for i in 0u64..plane.len() {
+        let residual = plane[i]
+        let step = ape_sign(residual)
+        let sum = if wide {
+            let prediction = rounding
+            for k in 0u64..order {
+                prediction += precise[k]*history[i+k].to_i64()
+                precise[k] += step*change[i+k].to_i64()
+            }
+            prediction
+        } else {
+            ape_dot(mut weights,history[i..i+order],change[i..i+order],step.to_i16(),rounding.to_i32())
+        }
+        let output = residual+(sum>>shift)
+        plane[i] = output
+        let pos = order+i
+        history[pos] = std.num.clamp(output,-32768,32767).to_i16()
+        if modern {
+            let magnitude = output.abs()
+            let step = if magnitude > 3*average { 32i64 } else if magnitude > average+average/3 { 16i64 } else { 8i64 }
+            change[pos] = (ape_sign(ape_signed(output))*step).to_i16()
+            average += (magnitude-average)/16
+            change[pos-1] >>= 1
+            change[pos-2] >>= 1
+        } else {
+            change[pos] = (ape_sign(output)*4).to_i16()
+            change[pos-4] >>= 1
+        }
+        change[pos-8] >>= 1
+    }
+}
+
+priv fn ape_filters(mut plane: [i64], level: u64, modern: bool, wide: bool) {
+    if level == 2 || level == 5 { ape_filter(mut plane,16,11,modern,wide) }
+    if level == 3 { ape_filter(mut plane,64,11,modern,wide) }
+    if level == 4 { ape_filter(mut plane,32,10,modern,wide) }
+    if level >= 4 { ape_filter(mut plane,256,13,modern,wide) }
+    if level == 5 { ape_filter(mut plane,1280,15,modern,wide) }
+}
+
+priv struct ApeHistory {
+    weights: [i64;9] = [360,317,-109,98,0,0,0,0,0]
+    past: [i64;9] = [0;9]
+    previous: i64 = 0
+    sample: i64 = 0
+}
+
+priv fn ape_predict(mut h: ApeHistory, input: i64, other: i64, stereo: bool, wide: bool, legacy: bool) -> i64 fails { Error } {
+    let cross = 0i64
+    if stereo {
+        let delta = other-((h.previous*31)>>5)
+        h.previous = other
+        h.past[8] = h.past[7]
+        h.past[7] = h.past[6]
+        h.past[6] = h.past[5]
+        h.past[5] = delta-h.past[4]
+        h.past[4] = delta
+        for i in 4u64..9 { cross += h.weights[i]*h.past[i] }
+    }
+    let self_sum = 0i64
+    for i in 0u64..4 { self_sum += h.weights[i]*h.past[i] }
+    let combined = if wide { self_sum+(cross>>1) } else { ape_signed(self_sum+(ape_signed(cross)>>1)) }
+    let next = input+(combined>>(if legacy { 9i64 } else { 10i64 }))
+    let direction = ape_sign(input)
+    let end = if stereo { 9u64 } else { 4u64 }
+    for i in 0u64..end {
+        let v = ape_signed(h.past[i])
+        h.weights[i] += if legacy && v == 0 { direction } else { direction*ape_sign(v) }
+    }
+    h.past[3] = h.past[2]
+    h.past[2] = h.past[1]
+    h.past[1] = next-h.past[0]
+    h.past[0] = next
+    h.sample = next+((h.sample*31)>>5)
+    if h.sample.abs() > 0x400000000 { fail .Audio }
+    h.sample
+}

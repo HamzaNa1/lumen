@@ -1,0 +1,114 @@
+namespace player
+
+@derive(Copy)
+priv struct Ape {
+    version: u64
+    level: u64
+    rate: u64
+    channels: u64
+    depth: u64
+    flags: u64
+    mask: u32 = 0
+}
+
+priv fn ape_signal(f: Ape, mut r: ApeRange, block: u64, planes: u64) -> Vec<i64> needs { std.tasks.Tasks } fails { Error } {
+    let values = Vec.filled(planes*block,0i64)
+    if planes == 0 { return values }
+    ape_start(mut r)?
+    let states = Vec.filled(planes,ApeRice {})
+    for sample in 0u64..block {
+        for ch in 0u64..planes {
+            values[ch*block+sample] = ape_value(mut r,mut states[ch],f.version)?
+        }
+    }
+    if f.level > 1 {
+        std.tasks.par_for_chunks_mut<i64>(mut values,block,|_,mut plane| {
+            ape_filters(mut plane,f.level,f.version >= 3980,f.depth == 32)
+        })
+    }
+    move values
+}
+
+priv fn ape_unmix(mut samples: [i64], offset: u64) {
+    let side = samples[offset+1]
+    samples[offset] -= side/2
+    samples[offset+1] = samples[offset]+side
+}
+
+priv fn ape_restore(f: Ape, values: [i64], block: u64, wide: bool) -> Vec<u8> fails { Error } {
+    let channels = f.channels
+    let width = f.depth/8
+    let mask = (1i64<<f.depth.to_i64())-1
+    let bias = if width == 1 { 128i64 } else { 0i64 }
+    let out = Vec.filled(channels*width*block,0u8)
+    let state = Vec.filled(channels,ApeHistory {})
+    let at = 0u64
+    let planes = values.len()/block
+    let decoded = [0i64;8]
+    for i in 0u64..block {
+        if planes == 2 && f.version >= 3950 {
+            let previous = state[1].sample
+            let side = ape_predict(mut state[0],values[i],previous,true,wide,false)?
+            let mid = ape_predict(mut state[1],values[block+i],side,true,wide,false)?
+            decoded[0] = mid
+            decoded[1] = side
+            ape_unmix(mut decoded,0)
+        } else if planes > 0 {
+            for ch in 0u64..planes {
+                decoded[ch] = ape_predict(mut state[ch],values[ch*block+i],0,false,wide,f.version < 3950)?
+            }
+            if planes == 2 { ape_unmix(mut decoded,0) }
+            else if channels == 2 { decoded[1] = decoded[0] }
+            if (width == 2 || width == 3) && (channels == 4 || channels >= 6) {
+                ape_unmix(mut decoded,0)
+                let k = if channels == 4 { 2u64 } else { 4u64 }
+                ape_unmix(mut decoded,k)
+                if channels == 8 { ape_unmix(mut decoded,6) }
+            }
+        }
+        for ch in 0u64..channels {
+            let value = (decoded[ch]+bias)&mask
+            for j in 0u64..width { out[at] = (value&255).to_u8(); value >>= 8; at += 1 }
+        }
+    }
+    move out
+}
+
+priv fn ape_pcm(f: Ape, move bytes: Vec<u8>) -> Vec<u8> {
+    if f.flags&4096 != 0 {
+        // Floating-point samples carry a folded sign and a recentered exponent until after the CRC.
+        for i in 0u64..bytes.len()/4 {
+            let code = std.bytes.load_u32_le(bytes,i*4)
+            let raw = code^(if code>>31 != 0 { 0x43ffffffu32 } else { 0x3c000000u32 })
+            std.bytes.store_u32_le(mut bytes.items,i*4,raw)
+        }
+    }
+    move bytes
+}
+
+priv fn ape_frame(f: Ape, data: [u8], block: u64, skip: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { Error } {
+    if block == 0 || block > 1179648 || block*f.channels > 4194304 { fail .Limit }
+    let r = ApeRange { data, pos: skip, tail: if f.version < 3950 { 2u64 } else { 0u64 } }
+    let checksum = ape_word(mut r)?
+    let flags = if checksum>>31 == 1 { ape_word(mut r)? } else { 0u32 }
+    let silent = if f.channels == 1 { flags&3 != 0 } else { f.channels == 2 && flags&3 == 3 }
+    let planes = if silent { 0u64 } else if f.channels == 2 && flags&4 != 0 { 1u64 } else { f.channels }
+    let values = ape_signal(f,mut r,block,planes)?
+    let bytes = ape_restore(f,values,block,f.depth == 32)?
+    let crc = checksum&0x7fffffff
+    if std.hash.crc32(bytes)>>1 == crc { return ape_pcm(f,move bytes) }
+    if f.depth == 24 {
+        bytes = ape_restore(f,values,block,true)?
+        if std.hash.crc32(bytes)>>1 == crc { return ape_pcm(f,move bytes) }
+    }
+    fail .Audio
+}
+
+priv fn ape_decode(f: Ape, sample: Sample, data: [u8]) -> Audio needs { std.tasks.Tasks } fails { Error } {
+    let count = (sample.duration*f.rate.to_f64()).round()
+    if count <= 0.0 || count > 1179648.0 || !count.is_finite() { fail .Malformed }
+    let pcm = ape_frame(f,data,count.to_u64(),sample.word_skip.to_u64())?
+    let format = Pcm { channels: f.channels, rate: f.rate, width: f.depth/8, speaker_mask: f.mask,
+        big: false, unsigned: f.depth == 8, floating: f.flags&4096 != 0, alaw: false, mulaw: false }
+    pcm_decode(format,pcm)?
+}

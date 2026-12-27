@@ -16,6 +16,7 @@ pub struct Sample {
     duration: f64
     key: bool
     priv blocks: bool = false
+    priv word_skip: u8 = 0
 }
 
 pub struct Track {
@@ -51,7 +52,7 @@ priv const MAX_SAMPLES: u64 = 3000000
 priv const MAX_TRACKS: u64 = 64
 
 @derive(Copy, Eq)
-priv enum Container { Unknown, Mp4, Matroska, Avi, Wave, Aiff, Flash, Caf, FlacFile, Tagged, Elementary, Ogg, MpegVideo, Program, Transport }
+priv enum Container { Unknown, Mp4, Matroska, Avi, Wave, Aiff, Flash, Caf, FlacFile, Monkey, Tagged, Elementary, Ogg, MpegVideo, Program, Transport }
 
 priv fn identify(data: [u8]) -> Container {
     let code = std.bytes.load_u32_be(data,0)
@@ -59,6 +60,7 @@ priv fn identify(data: [u8]) -> Container {
     if code == tag("RIFF") || code == tag("RF64") || code == tag("BW64") { return .Wave }
     if code == 0x464c5601 { return .Flash }
     if code == tag("fLaC") { return .FlacFile }
+    if code == tag("MAC ") || code == tag("MACF") { return .Monkey }
     if code == 0x000001b3 { return .MpegVideo }
     if code == 0x000001ba { return .Program }
     if code>>8 == 0x494433 { return .Tagged }
@@ -126,6 +128,7 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
         .MpegVideo => v2_file(mut movie,data)?
         .Program | .Transport => mpeg_mux(mut movie,data)?
         .FlacFile => flac_file(mut movie,data)?
+        .Monkey => ape_file(mut movie,data)?
         .Mp4 => mp4_box(mut movie,data)?
         .Matroska => matroska_feed(mut movie,data)?
         .Wave | .Aiff => pcm_file(mut movie,data,movie.format == .Aiff)?
