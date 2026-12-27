@@ -414,7 +414,11 @@ pub fn Scrollbar.sync(mut bar: Scrollbar, mut scene: ui.Scene<Msg>, id: ui.Id, s
     // doesn't move artwork and text onto a different pixel grid at the end.
     if surface is .Page | .BrowserPage {
         let extent = most - bar.end_padding(id)
-        if extent >= 1.0 { next.end_pad = extent.round() - extent }
+        if extent >= 1.0 {
+            // Browsers round scrollHeight and clientHeight independently.
+            let limit = if surface is .BrowserPage { (extent + height).round() - height.round() } else { extent.round() }
+            next.end_pad = limit - extent
+        }
     }
     if surface is .BrowserPage {
         // Only the end padding affects a page with the browser's own scrollbar.
@@ -436,6 +440,34 @@ pub fn scrollbar_width(a: App) -> f32 {
     if a.desktop && a.scrollbar.most > 0.0 { SCROLLBAR_WIDTH } else { 0.0 }
 }
 
+fn scroll_keys(mut v: ui.View<Msg>, arrows: bool = true) {
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        let .Key { key, .. } = ev.kind else { return .Pass }
+        if ev.mods != (ui.Mods {}) { return .Pass }
+        match key {
+            .Up | .Down => if arrows { .Send(.ScrollPage(key)) } else { .Pass }
+            .PageUp | .PageDown | .Home | .End => .Send(.ScrollPage(key))
+            _ => .Pass
+        }
+    })
+}
+
+pub fn Scrollbar.press(mut bar: Scrollbar, key: ui.KeyIn) {
+    let at = bar.target ?? bar.offset
+    // Page keys leave one eighth of the visible client height in view.
+    let page = (bar.height.round() * 0.875).floor()
+    let target = match key {
+        .Up => at - 40.0
+        .Down => at + 40.0
+        .PageUp => at - page
+        .PageDown => at + page
+        .Home => 0.0
+        .End => bar.most
+        _ => { return }
+    }
+    bar.target = .Some(target.clamp(0.0, bar.most))
+}
+
 pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, choice: bool = false) {
     let bar = if choice { a.choice.bar } else { a.scrollbar }
     if bar.most <= 0.0 || height <= 0.0 { return }
@@ -453,10 +485,7 @@ pub fn draw_scrollbar(a: App, mut v: ui.View<Msg>, height: f32, choice: bool = f
     v.stack("page_scrollbar", ui.Box { w: .Fixed { pt: SCROLLBAR_WIDTH }, h: .Fill }, |mut v| {
         v.button_box("track", if choice { "Scroll options" } else { "Scroll page" }, .Fill, .Fill, hit, Msg.Noop)
         v.on_drag(|ev| .Some(Msg.DragPage(ev)))
-        v.on_key(.Up, ui.Mods {}, Msg.ScrollPage(bar.offset - 40.0))
-        v.on_key(.Down, ui.Mods {}, Msg.ScrollPage(bar.offset + 40.0))
-        v.on_key(.Home, ui.Mods {}, Msg.ScrollPage(0.0))
-        v.on_key(.End, ui.Mods {}, Msg.ScrollPage(bar.most))
+        scroll_keys(mut v)
         v.col("thumb", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 2.0, right: 2.0, top: y + 2.0, bottom: 0.0, specified: true } }, |mut v| {
             v.decorative()
             v.rect("ink", ui.Box { w: .Fill, h: .Fixed { pt: h - 4.0 }, style: ink })

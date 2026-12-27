@@ -52,7 +52,7 @@ pub enum Msg {
     NavReplace(str)
     NavBack
     ToggleMobileNav(bool)
-    ScrollPage(f32)
+    ScrollPage(ui.KeyIn)
     DragPage(ui.DragEvent)
     ReloadApp
     OpenMenu { name: str, id: str }

@@ -165,9 +165,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.player.timeline_hover_sec = hover
             a.reveal_controls()
         }
-        .ScrollPage(target) => {
-            if a.choice_open.is_empty() { a.scrollbar.target = .Some(target) }
-            else { a.choice.bar.target = .Some(target) }
+        .ScrollPage(key) => {
+            if a.choice_open.is_empty() { a.scrollbar.press(key) }
+            else { a.choice.bar.press(key) }
         }
         .DragPage(ev) => {
             if a.choice_open.is_empty() { a.scrollbar.drag(ev) }

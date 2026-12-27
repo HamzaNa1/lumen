@@ -1068,6 +1068,7 @@ export async function startLumenWeb(wasmUrl) {
     if (ev.defaultPrevented || ev.ctrlKey || ev.altKey || ev.metaKey) return
     if (media.isPlaying()) {
       if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.deltaY === 0) return
+      if (ev.target?.closest?.('.show-drawer-body')) return
       if (ev.target?.closest?.('.show-drawer-scrim')) { ev.preventDefault(); return }
       const panel = ev.target?.closest?.('.show-drawer, .media-player-settings-panel, .media-player-info, [role="dialog"], [role="menu"], [role="listbox"]')
       if (!panel) {
@@ -1100,13 +1101,12 @@ export async function startLumenWeb(wasmUrl) {
     }
     if ((ev.key === ' ' || ev.key === 'Enter') && (document.activeElement?.tagName === 'BUTTON' || document.activeElement?.tagName === 'A')) return
     if (media.isPlaying() && document.activeElement?.type !== 'range' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+      if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && ev.target?.closest?.('.show-drawer, [role="dialog"]')) return
       const pk = ev.key === ' ' ? (ev.repeat ? '' : 'space')
         : ev.key === 'ArrowLeft' ? 'left'
         : ev.key === 'ArrowRight' ? 'right'
         : ev.key === 'ArrowUp' ? 'up'
         : ev.key === 'ArrowDown' ? 'down'
-        : ev.key === 'Home' ? 'home'
-        : ev.key === 'End' ? 'end'
         : (ev.key === 'f' || ev.key === 'F') ? (ev.repeat ? '' : 'f')
         : (ev.key === 'm' || ev.key === 'M') ? (ev.repeat ? '' : 'm')
         : ev.key === '.' ? '.'

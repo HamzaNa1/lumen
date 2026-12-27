@@ -208,7 +208,7 @@ pub fn lumen_scroll_content(handle: u64, y: f32, now_ns: u64, choice: u32) {
 priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
     let id = a.scroll_id()
     let top = win.scroll_of(id)
-    let most = app.max_scroll(win, id)
+    let most = app.max_scroll(win, id) - a.scrollbar.end_padding(id)
     let items: Vec<str> = []
     let viewport = ui.Rect.zero()
     if a.playing() && a.player.drawer_open {

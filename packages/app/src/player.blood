@@ -549,8 +549,6 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
         v.key(.Right, ui.Mods {}, Msg.PlayerKey("right"))
         v.key(.Up, ui.Mods {}, Msg.PlayerKey("up"))
         v.key(.Down, ui.Mods {}, Msg.PlayerKey("down"))
-        v.key(.Home, ui.Mods {}, Msg.PlayerKey("home"))
-        v.key(.End, ui.Mods {}, Msg.PlayerKey("end"))
         v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
         v.key(.Char { ch: 109u32 }, ui.Mods {}, Msg.PlayerKey("m"))
         v.key(.Char { ch: 77u32 }, ui.Mods {}, Msg.PlayerKey("m"))
@@ -1282,7 +1280,9 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) needs { LabelMet
             v.text("t", "Playback info", head_st)
             v.space()
             player_icon_btn(a, mut v, "copy-info", if a.player.info_copy == .Copied { "check" } else { "copy" }, 36.0, false, Msg.Action { name: "player-copy-info", id: "" }, true)
+            if a.desktop { scroll_keys(mut v, false) }
             player_icon_btn(a, mut v, "close-info", "x", 36.0, false, Msg.Action { name: "player-toggle-info", id: "" }, true)
+            if a.desktop { scroll_keys(mut v, false) }
         })
         for si in 0..sections.len() {
             let sec = sections[si]
@@ -1429,7 +1429,7 @@ pub fn sync_episodes(mut a: App, mut scene: ui.Scene<Msg>, list: ui.Id) -> bool 
             break
         }
     }
-    let moved = a.scrollbar.sync(mut scene, list, .Page)
+    let moved = a.scrollbar.sync(mut scene, list, if a.desktop { .Page } else { .BrowserPage })
     if !current.is_none() && gutter == episode_gutter(a) {
         if a.player.drawer_reveal is .Focus { a.restore_trigger = current }
         a.player.drawer_reveal = .Idle
@@ -1847,8 +1847,6 @@ pub fn handle_player_key(mut a: App, key: str) {
         "right" => if a.player.ready || a.player.duration > 0.0 { apply_seek(mut a, a.player.position + 10.0) },
         "up" => apply_volume(mut a, a.player.volume + 5.0),
         "down" => apply_volume(mut a, a.player.volume - 5.0),
-        "home" => apply_seek(mut a, 0.0),
-        "end" => apply_seek(mut a, a.player.duration),
         "m" => { let _ = handle_player_action(mut a, "player-mute", "") }
         "f" => { let _ = handle_player_action(mut a, "player-fullscreen", "") }
         "." => {

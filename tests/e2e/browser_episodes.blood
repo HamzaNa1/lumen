@@ -74,8 +74,10 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.press(p,pw.button("Episodes"),"Enter")?
     d.focused(p,within(current,".media-card-open"))?
     d.in_view(p,current)?
+    d.key(p,"ArrowDown")?
     d.key(p,"Tab")?
     d.focused(p,within(current,pw.button("Play Together")))?
+    check(video_property(mut d,p,"volume")? == volume,"ArrowDown on a focused episode changed the volume.")?
     d.key(p,"Escape")?
     d.focused(p,pw.button("Episodes"))?
     d.press(p,pw.button("Episodes"),"Enter")?

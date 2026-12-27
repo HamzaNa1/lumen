@@ -286,7 +286,7 @@ test "playback info keeps the report and timeline in keyboard order" {
     a.phase = "ready"
     a.path = "/player"
     a.player = PlayerState { id: "film", ready: true, paused: true, duration: 90.0, info_open: true }
-    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 800.0)
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 360.0)
     step_app(mut w, a)
     let close_info = playback_info_id().child("report").child("h").child("close-info")
     let timeline = ui.key("player_shell").child("player_root").child("console_layer").child("console").child("tl_row").child("timeline").child("action")
@@ -299,6 +299,18 @@ test "playback info keeps the report and timeline in keyboard order" {
     assert w.focused() == close_info
     assert !a.wheel_changes_volume(w, 200.0, 180.0)
     assert a.wheel_changes_volume(w, 700.0, 180.0)
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    assert a.scrollbar.most > 0.0
+    let before = a.player.position
+    w.input_with(mut a, .Key { key: .Down }, draw, on_msg)
+    assert a.player.volume == 95.0
+    for key in [ui.KeyIn.PageDown, .Home, .End, .PageUp] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        step_app(mut w, a)
+        while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+        assert (w.scroll_of(playback_info_id()) > 0.0) == (key is .PageDown | .End)
+        assert a.player.position == before
+    }
 }
 
 test "a subtitle option receives clicks where it covers Playback info" {
@@ -770,7 +782,7 @@ test "opening Episodes from the keyboard centers the current card and restores f
     let a = App.new(true)
     a.phase = "ready"
     a.path = "/player"
-    a.player = PlayerState { id: "ep8", show_id: "series", ready: true, paused: true }
+    a.player = PlayerState { id: "ep8", show_id: "series", ready: true, paused: true, item_json: r#"{"seriesTitle":"Northwind"}"# }
     let episodes: Vec<str> = []
     for i in 0..18 {
         episodes.push("{\"id\":\"ep$i\",\"kind\":\"episode\",\"indexNumber\":${i + 1},\"title\":\"Episode $i\"}")
@@ -795,8 +807,25 @@ test "opening Episodes from the keyboard centers the current card and restores f
     let viewport = w.rect_of(episode_list_id()) ?? { assert false; return }
     assert (rect.y + rect.h * 0.5 - viewport.y - viewport.h * 0.5).abs() < 1.0
     assert w.control(button).is_some()
+    let centered = w.scroll_of(episode_list_id())
+    let volume = a.player.volume
+    for (key, delta) in [(ui.KeyIn.Down, 40.0f32), (.Up, 0.0), (.PageDown, 470.0), (.PageUp, 0.0)] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        step_app(mut w, a)
+        while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+        assert a.player.volume == volume
+        assert w.scroll_of(episode_list_id()) == centered + delta
+    }
     w.input_with(mut a, .Key { key: .Tab }, draw, on_msg)
     assert w.focused() == card.child("art_wrap").child("play_wrap").child("play_btn")
+    for (key, offset) in [(ui.KeyIn.End, a.scrollbar.most), (.Home, 0.0)] {
+        w.input_with(mut a, .Key { key }, draw, on_msg)
+        step_app(mut w, a)
+        while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+        assert w.scroll_of(episode_list_id()) == offset
+    }
+    a.scrollbar.target = .Some(centered)
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
     let grid = episode_list_id().index(0u64).child("ep_grid")
     let last = grid.index(8u64).child("ep_17")
     for reverse in [false, true] {

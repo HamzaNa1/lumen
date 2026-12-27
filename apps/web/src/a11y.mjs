@@ -1387,14 +1387,15 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
 function positionMedia(root, layout, blocked, rebuilt = false) {
   const cards = root.querySelectorAll('article[data-media-path], [data-page-control]')
   const [offset, most, places] = layout
+  const height = root.getBoundingClientRect().height + most
   const grid = root.querySelector('.media-grid')
   if (grid) {
-    grid.style.height = root.clientHeight + most + 'px'
+    grid.style.height = height + 'px'
     const more = root.querySelector('.load-more-footer')
-    if (more) more.style.top = root.clientHeight + most - 96 + 'px'
+    if (more) more.style.top = height - 96 + 'px'
   }
   const page = root.querySelector('main.page')
-  if (page && root.querySelector('[data-page-control]')) page.style.height = root.clientHeight + most + 'px'
+  if (page && root.querySelector('[data-page-control]')) page.style.height = height + 'px'
   const byPath = new Map()
   const arrows = new Map()
   for (const [path, ...rect] of places) {
@@ -1530,8 +1531,10 @@ function keyboardFocus(overlayRoot, dispatch) {
     if (ring.hidden) return
     const { left, top, width, height } = node.getBoundingClientRect()
     const drawer = !node.closest('.show-drawer') && node.closest('.media-player')?.querySelector('.show-drawer')
-    const edge = drawer && drawer.getBoundingClientRect().left
-    ring.style.clipPath = drawer && left + width + 4 > edge ? 'inset(-4px ' + (left + width - edge) + 'px -4px -4px)' : ''
+    const viewport = node.closest('.media-player-info, .show-drawer-body')?.getBoundingClientRect()
+    const above = viewport ? Math.max(-4, viewport.top - top) : -4
+    const right = drawer ? Math.max(-4, left + width - drawer.getBoundingClientRect().left) : -4
+    ring.style.clipPath = above > -4 || right > -4 ? `inset(${above}px ${right}px -4px -4px)` : ''
     const poster = card && node.classList.contains('media-card-open')
     const checkbox = node.type === 'checkbox'
     const w = checkbox ? 16 : width
