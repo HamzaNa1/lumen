@@ -84,9 +84,15 @@ priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) 
 
 priv fn advance_clock(mut pl: NativePlayer, now: u64) {
     if pl.item_id.is_empty() || !pl.last_error.is_empty() || pl.ended { return }
+    let drained = false
     if !pl.paused && !pl.buffering && !pl.device.waiting && pl.last_ns != 0 && now > pl.last_ns {
         let elapsed = now-pl.last_ns
-        pl.position = std.num.min(pl.buffered_end,play_time(pl,now,elapsed))
+        let next = std.num.min(pl.buffered_end,play_time(pl,now,elapsed))
+        // A newly received picture cannot extend the sound already on the device. Restart at
+        // the last submitted sample if there is less than a device period left to refill it.
+        drained = pl.sound_end > pl.position && pl.sound_end < pl.buffered_end &&
+            !pl.device.failed && next+0.01 >= pl.sound_end
+        pl.position = if drained { pl.sound_end } else { next }
         pl.stats.played += elapsed
     }
     pl.last_ns = now
@@ -118,9 +124,9 @@ priv fn advance_clock(mut pl: NativePlayer, now: u64) {
             pl.first_ns = 0
         }
     }
-    if !pl.buffering && ready == 0 && !pl.video_codec.is_empty() { pl.lead = std.num.min(0.5,2.0*pl.lead) }
+    if !pl.buffering && (ready == 0 || drained) && !pl.video_codec.is_empty() { pl.lead = std.num.min(0.5,2.0*pl.lead) }
     let priming = pl.buffering && !pl.paused && pl.buffered_end-pl.position < pl.lead && !full_queue(pl)
-    pl.buffering = !pl.complete && (ready == 0 || priming)
+    pl.buffering = drained || (!pl.complete && (ready == 0 || priming))
     if pl.complete && ready == 0 {
         pl.position = pl.duration
         pl.paused = true

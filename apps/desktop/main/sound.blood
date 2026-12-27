@@ -1,6 +1,8 @@
 namespace desktop
 
-priv const SOUND_AHEAD: f64 = 0.085
+priv const INITIAL_LEAD: f64 = 0.085
+priv const SOUND_AHEAD: f64 = 0.16
+priv const SOUND_SLOTS: u64 = 6
 
 priv shareable extern service AudioMemory {
     fn put(address: u64, @ptr data: [u8], length: u64) -> u64 = "memcpy"
@@ -47,9 +49,7 @@ priv fn sound_worker(path: str, commands: std.sync.Channel<Sound>, timing: std.s
 priv struct SoundClock {
     generation: u64 = 0
     epoch: u64 = 1
-    submitted: f64 = 0.0
     active: bool = false
-    started: bool = false
     stereo: bool = false
 }
 
@@ -72,32 +72,35 @@ priv fn pump_sound(
             let _ = commands.try_send(Sound { epoch: clock.epoch+1, drain })
         }
         pl.device = DeviceTime {}
+        pl.sound_end = 0.0
         pl.stats.skew = .None
         clock = SoundClock {
-            generation: pl.generation, epoch: clock.epoch+1, submitted: pl.position, active, stereo
+            generation: pl.generation, epoch: clock.epoch+1, active, stereo
         }
     }
     if !active || pl.device.waiting || pl.device.failed { return }
     for i in pl.head..pl.queued.len() {
         let chunk = pl.queued[i]
-        if chunk.start >= pl.position+SOUND_AHEAD { break }
-        if chunk.end <= clock.submitted || chunk.audio.rate == 0 { continue }
+        // Leave a slot for the drain command even when the audio worker is busy.
+        if commands.len() >= SOUND_SLOTS || chunk.start >= pl.position+SOUND_AHEAD { break }
+        if chunk.end <= pl.sound_end || chunk.audio.rate == 0 { continue }
+        let initial = pl.sound_end == 0.0
         // Once playback starts, a late video update must not cut samples out of the current audio buffer.
-        let start = if clock.started { clock.submitted } else { pl.position }
+        let start = if initial { pl.position } else { pl.sound_end }
         let from = (std.num.max(0.0,start-chunk.start)*chunk.audio.rate.to_f64()).round().to_u64()
         if from >= chunk.audio.frames() { continue }
         let cmd = Sound {
-            epoch: clock.epoch, initial: !clock.started, start: chunk.start+from.to_f64()/chunk.audio.rate.to_f64(),
+            epoch: clock.epoch, initial, start: chunk.start+from.to_f64()/chunk.audio.rate.to_f64(),
             rate: chunk.audio.rate, channels: chunk.audio.output_channels(stereo), mask: chunk.audio.output_mask(stereo),
             data: chunk.audio.pcm(from,pl.volume,stereo)
         }
         let until = chunk.end
-        let first = !clock.started && std.os.target() == std.os.Os.Linux
+        let first = initial && std.os.target() == std.os.Os.Linux
         if first {
             // Include enough contiguous PCM to bridge a round trip to a newly opened sink.
             for j in i+1..pl.queued.len() {
                 let more = pl.queued[j]
-                if until-cmd.start >= 0.04 || (more.start-until).abs() > 0.000001 ||
+                if until-cmd.start >= 0.075 || (more.start-until).abs() > 0.000001 ||
                     more.audio.rate != cmd.rate || more.audio.output_channels(stereo) != cmd.channels ||
                     more.audio.output_mask(stereo) != cmd.mask { break }
                 cmd.data.append_move(more.audio.pcm(0,pl.volume,stereo))
@@ -105,8 +108,7 @@ priv fn pump_sound(
             }
         }
         if commands.try_send(move cmd) is .Err(_) { break }
-        clock.submitted = until
-        clock.started = true
+        pl.sound_end = until
         if first {
             pl.device = DeviceTime { waiting: true, stamp: pl.last_ns }
             break
@@ -119,8 +121,8 @@ test "a late UI frame keeps adjacent PCM intact and only an explicit pause disca
     let timing = std.sync.Channel.new<DeviceTime>(1)
     defer std.sync.Channel.release(move sink)
     defer std.sync.Channel.release(move timing)
-    let clock = SoundClock { started: true, active: true, submitted: 0.04 }
-    let pl = NativePlayer { item_id: "clip", audio_codec: "mp4a", position: 0.043, buffered_end: 0.08 }
+    let clock = SoundClock { active: true }
+    let pl = NativePlayer { item_id: "clip", audio_codec: "mp4a", sound_end: 0.04, position: 0.043, buffered_end: 0.08 }
     let audio = player.Audio { rate: 48000, channels: 2, samples: Vec.filled(3840,0.5f32) }
     pl.queued.push(player.Chunk { start: 0.04, end: 0.08, audio: move audio })
     pump_sound(mut pl,mut clock,sink,timing)
@@ -135,12 +137,43 @@ test "a late UI frame keeps adjacent PCM intact and only an explicit pause disca
     pl.buffering = false
     pl.position = 0.06
     pump_sound(mut pl,mut clock,sink,timing)
-    assert sink.len() == 1 && clock.submitted == 0.08
+    assert sink.len() == 1 && pl.sound_end == 0.08
     pl.paused = true
     pump_sound(mut pl,mut clock,sink,timing)
     assert sink.len() == 1
     let stop = sink.try_recv()?
     assert stop.data.is_empty() && !stop.drain
+    std.sync.Channel.close(sink)
+    std.sync.Channel.close(timing)
+}
+
+test "a late batch of pictures cannot skip a whole chunk of unsubmitted audio" {
+    let sink = std.sync.Channel.new<Sound>(6)
+    let timing = std.sync.Channel.new<DeviceTime>(1)
+    defer std.sync.Channel.release(move sink)
+    defer std.sync.Channel.release(move timing)
+    let clock = SoundClock {}
+    let pl = NativePlayer {
+        item_id: "clip", audio_codec: "dtsc", video_codec: "avc1", duration: 0.4,
+        buffered_end: 0.04, last_ns: 1000000000
+    }
+    for i in 0u64..10 {
+        let start = i.to_f64()*0.04
+        let audio = player.Audio { rate: 48000, channels: 2, samples: Vec.filled(3840,0.5f32) }
+        pl.queued.push(player.Chunk { start, end: start+0.04, audio: move audio })
+        if i == 0 { pump_sound(mut pl,mut clock,sink,timing) }
+    }
+    assert sink.try_recv()?.data.len() == 7680
+    pl.device = DeviceTime { epoch: clock.epoch, stamp: pl.last_ns }
+    pl.buffered_end = 0.4
+    advance_clock(mut pl,1100000000)
+    pump_sound(mut pl,mut clock,sink,timing)
+    assert pl.position == 0.04 && pl.head == 1
+    assert sink.try_recv()?.drain
+    advance_clock(mut pl,1110000000)
+    pump_sound(mut pl,mut clock,sink,timing)
+    let resumed = sink.try_recv()?
+    assert resumed.initial && resumed.start == 0.04
     std.sync.Channel.close(sink)
     std.sync.Channel.close(timing)
 }

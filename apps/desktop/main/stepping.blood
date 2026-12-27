@@ -5,7 +5,8 @@ priv fn clear_queue(mut pl: NativePlayer) {
     pl.head = 0
     pl.shown = .None
     pl.forward = 0
-    pl.lead = SOUND_AHEAD
+    pl.lead = INITIAL_LEAD
+    pl.sound_end = 0.0
     pl.first_ns = 0
 }
 

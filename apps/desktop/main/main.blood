@@ -876,7 +876,7 @@ pub fn main() -> u8 {
             let frames = std.sync.Channel.new<Decoded>(1)
             let sizes = std.sync.Channel.new<VideoTarget>(1)
             let path = pulse_path()
-            let sounds = std.sync.Channel.new<Sound>(6)
+            let sounds = std.sync.Channel.new<Sound>(SOUND_SLOTS+1)
             let timing = std.sync.Channel.new<DeviceTime>(4)
             let result = 0u8
             scope {
