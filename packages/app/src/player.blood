@@ -431,6 +431,17 @@ priv fn controls_in_use(scene: ui.Scene<Msg>) -> bool {
     false
 }
 
+pub fn App.wheel_changes_volume(a: App, scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    if a.player.drawer_open || !a.menu.is_empty() || !a.choice_open.is_empty() { return false }
+    if !a.player.settings_open && !a.player.info_open { return true }
+    let settings = ui.key("player_shell").child("player_root").child("pset_pos").child("pset")
+    for panel in [settings, playback_info_id()] {
+        let rect = scene.rect_of(panel) ?? { continue }
+        if rect.contains(x, y) { return false }
+    }
+    true
+}
+
 priv const UP_NEXT_NOTICE: f64 = 30.0
 
 pub fn PlayerState.up_next_in(p: PlayerState) -> Option<f64> {
@@ -661,6 +672,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             })
         }
 
+        if p.info_open { draw_playback_info_overlay(a, mut v) }
         if p.up_next_in() is .Some(remaining) { draw_up_next(a, mut v, remaining, chrome_visible) }
 
         // Bottom Console (absolute bottom layer)
@@ -785,7 +797,6 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
 
         let popup = SelectPopup {}
         if p.settings_open { draw_player_settings_popover(mut popup, a, mut v) }
-        if p.info_open { draw_playback_info_overlay(a, mut v) }
         let drawer = v.spring("episodes_reveal", if p.drawer_open { 1.0 } else { 0.0 }, ui.motion.Token {
             enter: ui.motion.Spring { duration: 0.18, bounce: 0.0 }
             exit: ui.motion.Spring { duration: 0.01, bounce: 0.0 }
@@ -1235,8 +1246,7 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) needs { LabelMet
     let vp = v.vp()
     let width = (vp.w - 32.0).min(440.0)
     let height = (vp.h - 200.0).max(64.0)
-    let scroll = a.scrollbar.key == playback_info_id().bits && a.scrollbar.most > 0.0
-    let gutter: f32 = if scroll { SCROLLBAR_WIDTH } else { 0.0 }
+    let gutter = if a.scrollbar.key == playback_info_id().bits { scrollbar_width(a) } else { 0.0 }
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -1264,8 +1274,10 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) needs { LabelMet
     })
     let panel = v.open_stack("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, h: .Hug })
     let inset = ui.Insets { left: 13.0, right: 7.0 + gutter, top: 11.0, bottom: 11.0, specified: true }
-    v.scroll("pinfo", ui.Box { pad: inset, w: .Fill, h: .Hug, max_h: height, gap: 8.0 }, |mut v| {
+    v.scroll("pinfo", ui.Box { pad: inset, w: .Fill, h: .Hug, max_h: height }, |mut v| {
         v.describe(0u8, "pl-info-panel")
+        let content = v.open_col("report", ui.Box { gap: 8.0 })
+        v.describe(0u8, "pl-info-report")
         v.row("h", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 2.0 }, |mut v| {
             v.text("t", "Playback info", head_st)
             v.space()
@@ -1287,8 +1299,9 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) needs { LabelMet
                 })
             })
         }
+        v.end(move content)
     })
-    if scroll {
+    if gutter > 0.0 {
         v.row("gutter", ui.Box { w: .Fill, h: .Fixed { pt: height }, justify: .End, pad: ui.Insets.all(1.0) }, |mut v| {
             draw_scrollbar(a, mut v, height - 2.0)
         })

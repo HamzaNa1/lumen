@@ -154,7 +154,23 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
             [data-lumen-semantic] .media-player-timeline .media-slider-thumb { position: absolute; top: 3px; width: 12px; height: 12px; pointer-events: none; }
             [data-lumen-semantic] .media-player-timeline input[type="range"] { position: relative; width: 100%; height: 100%; padding: 0; }
             [data-lumen-semantic] :is(.media-player-info, .media-player-up-next)[data-aligned] { pointer-events: auto; }
+            /* The report uses browser selection over the live canvas text. */
+            [data-lumen-semantic]:has(> .media-player > .media-player-info) { opacity: 1; z-index: 1; }
+            [data-lumen-semantic] .media-player:has(> .media-player-info) > :not(.media-player-info), .media-player-info button { opacity: 0; }
+            [data-lumen-semantic] .media-player-info[data-aligned] { overflow-y: auto; scrollbar-width: none; border-radius: 12px; }
+            [data-lumen-semantic] .media-player-info > [data-aligned] { position: absolute; }
+            [data-lumen-semantic] .playback-report[data-aligned] {
+                display: grid; align-content: start; gap: 8px; padding-right: 6px;
+                color: transparent; font-size: 12px; line-height: 1.4; user-select: text; cursor: default;
+            }
+            [data-lumen-semantic] .playback-report, [data-lumen-semantic] .playback-report * { pointer-events: auto; }
+            .playback-report strong { font-size: 13px; font-weight: 600; height: 36px; display: flex; align-items: center; }
+            .playback-report h2 { font-size: inherit; font-weight: 600; margin: 0 0 4px; }
+            .playback-report dl { display: grid; gap: 1px; margin: 0; }
+            .playback-report dl > div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 10px; }
+            .playback-report dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
             [data-lumen-semantic] .media-player-settings-panel { position: absolute; right: 16px; bottom: 92px; width: 296px; min-height: 180px; pointer-events: auto; }
+            [data-lumen-semantic] .show-drawer-scrim { position: absolute; inset: 0; pointer-events: auto; cursor: default; }
             [data-lumen-semantic] .show-drawer { position: absolute; right: 0; top: 0; bottom: 0; width: min(420px, 100vw); pointer-events: auto; }
             [data-lumen-semantic] .show-drawer-body[data-aligned] { overflow-y: auto; scrollbar-width: none; }
             [data-lumen-semantic] .show-drawer-season h3 { margin: 0; z-index: 1; pointer-events: auto; }

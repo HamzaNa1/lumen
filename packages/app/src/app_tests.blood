@@ -281,6 +281,26 @@ test "select arrow keys preview a choice and Escape keeps the original value" {
     assert a.choice_open.is_empty() && a.field("browse_sort") == "title"
 }
 
+test "playback info keeps the report and timeline in keyboard order" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.path = "/player"
+    a.player = PlayerState { id: "film", ready: true, paused: true, duration: 90.0, info_open: true }
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 800.0)
+    step_app(mut w, a)
+    let close_info = playback_info_id().child("report").child("h").child("close-info")
+    let timeline = ui.key("player_shell").child("player_root").child("console_layer").child("console").child("tl_row").child("timeline").child("action")
+    w.input_with(mut a, .Focus { id: close_info }, draw, on_msg)
+    assert w.focused() == close_info
+    assert w.control(timeline).is_some()
+    w.input_with(mut a, .Key { key: .Tab }, draw, on_msg)
+    assert w.focused() == timeline
+    w.input_with(mut a, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw, on_msg)
+    assert w.focused() == close_info
+    assert !a.wheel_changes_volume(w, 200.0, 180.0)
+    assert a.wheel_changes_volume(w, 700.0, 180.0)
+}
+
 test "a subtitle option receives clicks where it covers Playback info" {
     let a = App.new(true)
     a.phase = "ready"

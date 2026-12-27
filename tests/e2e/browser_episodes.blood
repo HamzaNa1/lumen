@@ -63,6 +63,14 @@ priv fn episode_drawer(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Fs,st
     d.wheel(p,0,100)?
     wait_video(mut d,p,"volume",volume)?
     d.key(p,"Escape")?
+    d.activate(p,"Episodes")?
+    d.visible(p,EPISODE_LIST)?
+    d.pointer(p,34,31)?
+    d.wheel(p,0,100)?
+    d.mouse(p,34,31,1)?
+    d.hidden(p,EPISODE_LIST)?
+    d.visible(p,pw.button("Episodes"))?
+    check(video_property(mut d,p,"volume")? == volume,"Scrolling behind the episode list changed the volume.")?
     d.press(p,pw.button("Episodes"),"Enter")?
     d.focused(p,within(current,".media-card-open"))?
     d.in_view(p,current)?

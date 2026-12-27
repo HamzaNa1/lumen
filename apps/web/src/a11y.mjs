@@ -445,13 +445,33 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
     rightHost,
   ])
   const copyInfo = btn('', () => dispatch({ kind: 'action', name: 'player-copy-info' }), { 'data-a11y-key': 'pl-copy-info' })
-  const infoRows = el('div')
+  const infoRows = el('div', { className: 'playback-report', 'data-a11y-key': 'pl-info-report' })
   const infoPanel = el('aside', { className: 'media-player-info', 'data-a11y-key': 'pl-info-panel', 'aria-label': 'Playback info' }, [
+    infoRows,
     copyInfo,
     btn('Close playback info', () => dispatch({ kind: 'action', name: 'player-toggle-info' }), { 'data-a11y-key': 'pl-close-info', 'aria-label': 'Close playback info' }),
-    infoRows,
   ])
-  let lastInfoSections = ''
+  let infoLabels = ''
+  let infoValues = []
+  function updateReport(sections) {
+    // Keep selections in unrelated rows intact when live counters change.
+    const labels = JSON.stringify(sections.map(s => [s.title, ...s.rows.map(([k]) => k)]))
+    if (labels !== infoLabels) {
+      infoLabels = labels
+      infoRows.replaceChildren(el('strong', { text: 'Playback info' }), ...sections.map(s => el('section', {}, [
+        el('h2', { text: s.title }),
+        el('dl', {}, s.rows.map(([k]) => el('div', {}, [el('dt', { text: k }), el('dd')]))),
+      ])))
+      infoValues = infoRows.querySelectorAll('dd')
+    }
+    let i = 0
+    for (const section of sections) {
+      for (const [, value] of section.rows) {
+        const cell = infoValues[i++]
+        if (cell.textContent !== value) cell.textContent = value
+      }
+    }
+  }
   const panelsHost = el('div', { className: 'media-player-panels' })
   region.append(artHost, header, statusHost, consoleEl, panelsHost)
 
@@ -534,7 +554,9 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
     sliderThumb.style.left = `${pct}%`
     const timeBtnLabel = p.showRemaining ? 'Show total duration' : 'Show remaining time'
     timeToggleBtn.setAttribute('aria-label', timeBtnLabel)
-    timeToggleBtn.textContent = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
+    // WebKit cancels a held click if the ticking clock replaces the pressed text node.
+    const timeLabel = dur <= 0 ? '--:--' : p.showRemaining ? `-${fmtClock(Math.max(0, dur - pos))}` : fmtClock(dur)
+    if (timeToggleBtn.firstChild.data !== timeLabel) timeToggleBtn.firstChild.data = timeLabel
     endsAtEl.textContent = !inactive && dur > 0 ? fmtEndsAt(Math.max(0, dur - pos)) : ''
 
     const volVal = String(Math.round(p.volume ?? 100))
@@ -547,7 +569,8 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
     const hasPrevCh = hasChapters && (pos > 3.0 || chs.some(c => Number(c.startSeconds || 0) < pos - 3.0))
     showAfter(prevChapter, previous, hasChapters)
     showAfter(nextChapter, playPause, hasChapters)
-    showAfter(upNext, statusHost, !!p.upNext)
+    showAfter(infoPanel, statusHost, p.infoOpen)
+    showAfter(upNext, p.infoOpen ? infoPanel : statusHost, !!p.upNext)
     if (p.upNext) {
       if (upNextTitle.textContent !== p.nextEpisode.title) upNextTitle.textContent = p.nextEpisode.title
       if (countdown.textContent !== p.upNext) countdown.textContent = p.upNext
@@ -563,18 +586,8 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
     labelButton(fullscreen, p.fullscreen ? 'Exit fullscreen' : 'Enter fullscreen')
 
     if (p.infoOpen) {
-      if (!infoPanel.isConnected) region.appendChild(infoPanel)
       labelButton(copyInfo, p.infoCopy)
-      const sections = JSON.stringify(p.infoSections)
-      if (sections !== lastInfoSections) {
-        lastInfoSections = sections
-        infoRows.replaceChildren(...p.infoSections.flatMap(section => [
-          el('h2', { text: section.title }),
-          el('dl', {}, section.rows.map(([k, v]) => el('div', {}, [el('dt', { text: k }), el('dd', { text: v })]))),
-        ]))
-      }
-    } else {
-      infoPanel.remove()
+      updateReport(p.infoSections)
     }
 
     const panelsKey = JSON.stringify({
@@ -674,7 +687,7 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
             ])
           ))]),
         ])
-        panelsHost.appendChild(drawer)
+        panelsHost.append(el('div', { className: 'show-drawer-scrim', 'aria-hidden': 'true' }), drawer)
       }
     }
   }
@@ -1419,6 +1432,10 @@ function positionMedia(root, layout, blocked, rebuilt = false) {
     style.setProperty('--play-y', w * (landscape ? 0.28125 : 0.75) + 'px')
   }
   root.toggleAttribute('data-covered', blocked)
+  applyScrollOffset(root, offset, rebuilt)
+}
+
+function applyScrollOffset(root, offset, rebuilt = false) {
   if (rebuilt || root._layoutOffset !== Math.round(offset)) {
     root.scrollTop = offset
     root._layoutOffset = root.scrollTop
@@ -1436,7 +1453,9 @@ function observeScroll(box, scrollTo, choice = false) {
 }
 
 // A semantic control must receive the pointer at the same place as its canvas counterpart.
-function positionControls(root, places, list, scrollTo) {
+function positionControls(root, places, layout, scrollTo) {
+  const offset = layout[0]
+  const list = layout[5]
   const box = root.querySelector('.a11y-select [role=listbox]')
   if (box && list) {
     const [x, y, w, h, top, index] = list
@@ -1446,10 +1465,7 @@ function positionControls(root, places, list, scrollTo) {
     box._activeIndex = index
     Object.assign(box.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' })
     observeScroll(box, scrollTo, true)
-    if (box._layoutOffset !== top) {
-      box.scrollTop = top
-      box._layoutOffset = box.scrollTop
-    }
+    applyScrollOffset(box, top)
   }
   for (const node of root.querySelectorAll('[data-a11y-key], [data-control-label]')) {
     if (node.closest('article.media-card, .load-more-footer, [data-page-control], .a11y-select [role=listbox]')) continue
@@ -1462,13 +1478,31 @@ function positionControls(root, places, list, scrollTo) {
       }
       continue
     }
-    const [x, y, w, h] = rect
+    let [x, y, w, h] = rect
     const style = node.style
     if (!node.hasAttribute('data-aligned')) node.dataset.aligned = ''
+    const panel = places.get('pl-info-panel')
+    if (panel && node.parentElement?.classList.contains('media-player-info')) {
+      x -= panel[0]
+      y += offset - panel[1]
+      if (key === 'pl-info-report') {
+        // A drag just before a label should select that row. Include the bottom
+        // inset so tabbing to an offscreen button uses the same scroll extent.
+        style.paddingLeft = x + 'px'
+        w += x
+        x = 0
+        h += y
+      }
+    }
     style.left = x + 'px'
     style.top = y + 'px'
     style.width = w + 'px'
     style.height = h + 'px'
+  }
+  const info = root.querySelector('.media-player-info[data-aligned]')
+  if (info) {
+    observeScroll(info, scrollTo)
+    applyScrollOffset(info, offset)
   }
 }
 
@@ -1667,8 +1701,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     updateFocus()
     if (key === lastKey) {
       if (mode === 'workspace') positionMedia(semanticBase, layout, blocked)
-      positionControls(semanticBase, places, layout[5], scrollTo)
-      positionControls(semanticOver, places, layout[5], scrollTo)
+      positionControls(semanticBase, places, layout, scrollTo)
+      positionControls(semanticOver, places, layout, scrollTo)
       if (state.player?.drawerOpen) playerMirror?.positionDrawer(layout, blocked)
       return
     }
@@ -1774,8 +1808,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     semanticOver.replaceChildren()
     const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)
     if (dlg) semanticOver.appendChild(dlg)
-    positionControls(semanticBase, places, layout[5], scrollTo)
-    positionControls(semanticOver, places, layout[5], scrollTo)
+    positionControls(semanticBase, places, layout, scrollTo)
+    positionControls(semanticOver, places, layout, scrollTo)
     if (state.player?.drawerOpen) playerMirror?.positionDrawer(layout, blocked)
 
     if (activeKey && (mode !== 'player' || activeKey.startsWith('sel:') || activeKey.startsWith('opt:'))) {

@@ -195,7 +195,7 @@ pub fn lumen_scroll_content(handle: u64, y: f32, now_ns: u64, choice: u32) {
     if handle == 0u64 { return }
     provide { std.Unsafe } {
         let st = std.hot.box_take<WebState>(handle)
-        let id = if choice != 0u32 { st.app.select_id() } else { st.app.content_id() }
+        let id = if choice != 0u32 { st.app.select_id() } else { st.app.scroll_id() }
         let most = app.max_scroll(st.surface.win, id)
         let dy = y - st.surface.win.scroll_of(id)
         if st.surface.win.eph.scroll_by(id, dy, most, now_ns) { st.surface.win.invalidate() }
@@ -206,7 +206,7 @@ pub fn lumen_scroll_content(handle: u64, y: f32, now_ns: u64, choice: u32) {
 // Screen readers and browser focus traversal need the whole page, including cards
 // outside the viewport. The window's ordinary control bounds are clipped.
 priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
-    let id = a.content_id()
+    let id = a.scroll_id()
     let top = win.scroll_of(id)
     let most = app.max_scroll(win, id)
     let items: Vec<str> = []

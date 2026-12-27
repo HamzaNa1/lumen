@@ -1068,6 +1068,7 @@ export async function startLumenWeb(wasmUrl) {
     if (ev.defaultPrevented || ev.ctrlKey || ev.altKey || ev.metaKey) return
     if (media.isPlaying()) {
       if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.deltaY === 0) return
+      if (ev.target?.closest?.('.show-drawer-scrim')) { ev.preventDefault(); return }
       const panel = ev.target?.closest?.('.show-drawer, .media-player-settings-panel, .media-player-info, [role="dialog"], [role="menu"], [role="listbox"]')
       if (!panel) {
         ev.preventDefault()

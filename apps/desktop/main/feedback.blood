@@ -240,6 +240,7 @@ priv fn scale_ink(c: [f16; 4], opacity: f32) -> simd<f16, 4> {
 
 struct InputFeedback {
     subpixels: f32
+    report: ReportSelection = ReportSelection {}
     caret: Caret = Caret {}
     stepper: Stepper = Stepper {}
     cursor: ui.PointerCursor = .Default
@@ -296,8 +297,13 @@ fn match_wheel(a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.Host
     }
 }
 
-fn InputFeedback.tick(mut f: InputFeedback, mut a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent])
-    needs { std.sys.Clock } {
+fn InputFeedback.tick(mut f: InputFeedback, mut a: app.App, mut scene: ui.Scene<app.Msg>, win: ui.Window, events: [ui.engine.HostEvent])
+    needs { std.sys.Clock, ui.WindowHost } {
+    if a.player.info_open && !a.player.drawer_open && a.menu.is_empty() && a.choice_open.is_empty() {
+        tick_report(mut f.report, mut scene, win, events)
+    } else if !f.report.anchor.id.is_none() {
+        f.report = ReportSelection {}
+    }
     f.caret.tick(mut a, mut scene, events)
     let focus = if scene.focus_visible() { scene.focused() } else { ui.Id.none() }
     let step = stepper_at_pointer(scene)
@@ -317,6 +323,7 @@ fn InputFeedback.prepare(mut f: InputFeedback, a: app.App, mut scene: ui.Scene<a
     needs { ui.WindowHost, std.sys.Clock } {
     a.images.crop(mut win.core.fb.images)
     align_text(mut win, scene.slab.v.decl.bytes.view_of(), a, f.subpixels)
+    paint_report(f.report, scene, mut win)
     app.align_icons(mut win.core.fb.strokes, win.core.fb.clips, win.ui_scale())
     smooth_strokes(mut win.core.fb.strokes, win.ui_scale())
     f.paint(a, mut scene, mut win)

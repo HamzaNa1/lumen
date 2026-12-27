@@ -144,6 +144,11 @@ priv fn browser_report(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.R
         check(video_property(mut d,p,"volume")? == "1","Scrolling playback info changed the volume.")?
         pending(end,"scrolling playback info")?
     }
+    // The part of Close above the scroll viewport must not intercept clicks on the player header.
+    let (cx,_) = center(mut d,p,close)?
+    d.mouse(p,cx,61,1)?
+    d.visible(p,INFO_PANEL)?
+    d.pointer(p,x,y)?
     d.wheel(p,0,-500)?
     while number(bounds(mut d,p,close)?,"y") < top { pending(end,"returning to the playback info header")? }
     volume_is(mut d,p,100,false)?
@@ -164,6 +169,19 @@ priv fn browser_report(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.R
     let session = d.inner(p,info_value("Session ID"))?
     check(wire.uuid(session) && copied.contains("  Session ID: $session"),"Missing session in report.")?
     check(!copied.contains("grant") && !copied.contains("http://") && !copied.contains("https://"),"The report exposed a media URL.")?
+    d.key(p,"Tab")?
+    d.focused(p,close)?
+    d.key(p,"Tab")?
+    d.focused(p,pw.role("slider","Playback position"))?
+    d.key(p,"Shift+Tab")?
+    d.focused(p,close)?
+    // Drag over the painted player name independently of its accessibility node.
+    d.pointer(p,165,156)?
+    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.pointer(p,335,156)?
+    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    let selection = d.evaluate(p,pw.document().method("getSelection",[]).method("toString",[]))?
+    check((std.json.decode<str>(selection) ?? "") == d.inner(p,info_value("Player"))?,"Could not select the player name in Playback info.")?
     d.screenshot(p,"${lab.config.artifacts}/report.png")?
     d.pointer(p,310,310)?
     back_to_library(mut d,p)?
