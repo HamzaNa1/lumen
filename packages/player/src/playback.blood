@@ -54,7 +54,7 @@ priv enum AudioDecoder {
     AacAudio { decoder: Aac }
     Swf { channels: u64, rate: u64 }
     Dolby { decoder: Ac3 }
-    DtsCore { decoder: Dts }
+    DtsAudio { decoder: Dts }
     MlpAudio { decoder: MlpDecoder }
     VorbisI { decoder: Vorbis }
     OpusAudio { decoder: Opus }
@@ -123,7 +123,14 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
         "Opus" => .OpusAudio { decoder: opus_new(t.config)? }
         "ac-3" | "ec-3" => .Dolby { decoder: Ac3.new() }
         "mlpa" => .MlpAudio { decoder: MlpDecoder {} }
-        "dtsc" | "dtsh" | "dtsl" => .DtsCore { decoder: Dts.new() }
+        "dtsc" | "dtsh" | "dtsl" => {
+            let decoder = Dts.new()
+            if t.channels > 6 && t.channels <= 8 && t.rate > 0 && t.rate <= 96000 {
+                decoder.stream.rate = t.rate
+                decoder.stream.mask = audio_mask(t.channels)
+            }
+            .DtsAudio { decoder: move decoder }
+        }
         _ => fail .Unsupported
     }
 }
@@ -241,9 +248,9 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
             a = .MlpAudio { decoder: move decoder }
             pcm
         }
-        .DtsCore { decoder } => {
+        .DtsAudio { decoder } => {
             let pcm = decoder.decode(data)?
-            a = .DtsCore { decoder: move decoder }
+            a = .DtsAudio { decoder: move decoder }
             pcm
         }
         .VorbisI { decoder } => {

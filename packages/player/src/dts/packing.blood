@@ -41,12 +41,30 @@ priv fn dts_info(data: [u8]) -> SoundFrame fails { Error } {
     }
 }
 
-// DTS-HD appends one or more byte-counted extension substreams to the compatible core.
-priv fn dts_extension(data: [u8]) -> u64 fails { Error } {
-    let b = Bits { data, pos: 42 }
-    let large = flag(mut b)?
-    let header = bits(mut b,if large { 12i64 } else { 8i64 })?.to_u64()+1
-    let size = bits(mut b,if large { 20i64 } else { 16i64 })?.to_u64()+1
-    if header < (b.pos+7)/8+2 || header > size { fail .Malformed }
-    size
+// Keep byte-counted DTS-HD substreams in the same access unit as their core.
+priv fn dts_packet(mut known: DtsAsset, data: [u8]) -> SoundFrame fails { Error } {
+    let h = dts_info(data)?
+    let at = dts_extension_at(data,h.size)
+    if at+10 <= data.len() {
+        h.size = at+dts_extension(data[at..])?
+        if known.rate == 0 && (try dts_asset(data[at..],known)) is .Ok(asset) &&
+            (asset.rate == h.rate || asset.rate == h.rate*2) { known = move asset }
+    }
+    if known.rate != 0 {
+        h.codec = "dtsl"
+        h.channels = known.channels
+        h.samples = h.samples*known.rate/h.rate
+        h.rate = known.rate
+    }
+    move h
+}
+
+priv fn dts_standalone(data: [u8], previous: DtsAsset) -> (SoundFrame,DtsAsset) fails { Error } {
+    let meta = dts_asset(data,previous)?
+    if meta.rate == 0 || meta.clock == 0 || meta.rate*meta.ticks%meta.clock != 0 { fail .Malformed }
+    let h = SoundFrame {
+        codec: "dtsl", samples: meta.rate*meta.ticks/meta.clock, size: dts_extension(data)?,
+        rate: meta.rate, channels: meta.channels
+    }
+    (move h,move meta)
 }

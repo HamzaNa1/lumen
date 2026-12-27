@@ -1,26 +1,5 @@
 namespace player
 
-priv fn flac_crc16(data: [u8]) -> u16 {
-    let crc = 0u16
-    for byte in data {
-        crc ^= byte.to_u16()<<8
-        for _ in 0u64..8 { crc = (crc<<1)^if crc&0x8000 != 0 { 0x8005u16 } else { 0u16 } }
-    }
-    crc
-}
-
-priv fn flac_unary(mut b: Bits, limit: i64) -> i64 fails { Error } {
-    let n = 0i64
-    while n <= limit {
-        if b.pos&7 == 0 && b.pos < b.data.len()*8 && b.data[b.pos>>3] == 0 {
-            n += 8
-            b.pos += 8
-        } else if flag(mut b)? { return n }
-        else { n += 1 }
-    }
-    fail .Malformed
-}
-
 priv fn flac_residual(mut b: Bits, order: u64, mut pcm: [i64]) fails { Error } {
     let width = bits(mut b,2)?+4
     if width > 5 { fail .Malformed }
@@ -36,7 +15,7 @@ priv fn flac_residual(mut b: Bits, order: u64, mut pcm: [i64]) fails { Error } {
             for i in start..end { pcm[i] = if raw == 0 { 0i64 } else { signed_bits(mut b,raw)? } }
         } else {
             for i in start..end {
-                let q = flac_unary(mut b,0xffffffffi64>>param)?
+                let q = unary_zeros(mut b,0xffffffffi64>>param)?
                 let folded = (q<<param)|bits(mut b,param)?
                 pcm[i] = (folded>>1)^(-(folded&1))
             }
@@ -52,7 +31,7 @@ priv fn flac_signed(mut b: Bits, depth: i64) -> i64 fails { Error } {
 priv fn flac_subframe(mut b: Bits, depth: i64, mut values: [i64]) fails { Error } {
     if flag(mut b)? { fail .Malformed }
     let code = bits(mut b,6)?
-    let wasted = if flag(mut b)? { 1+flac_unary(mut b,depth-2)? } else { 0i64 }
+    let wasted = if flag(mut b)? { 1+unary_zeros(mut b,depth-2)? } else { 0i64 }
     let width = depth-wasted
     if code == 0 {
         let v = flac_signed(mut b,width)?<<wasted
@@ -95,7 +74,7 @@ priv fn flac_decode(d: Flac, bytes: [u8]) -> Audio fails { Error } {
     let h = flac_header(d,bytes)?
     if bytes.len() < h.bytes+2 { fail .Truncated }
     let data = bytes[..bytes.len()-2]
-    if flac_crc16(data) != std.bytes.load_u16_be(bytes,data.len()) { fail .Malformed }
+    if crc16(data,0,0x8005) != std.bytes.load_u16_be(bytes,data.len()) { fail .Malformed }
     let b = Bits { data, pos: h.bytes*8 }
     let n = h.count
     let values = Vec.filled(d.channels*n,0i64)

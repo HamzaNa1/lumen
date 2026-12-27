@@ -1,0 +1,52 @@
+namespace player
+
+priv struct XllMix {
+    scale: i64 = 65536
+    weights: [i64;8] = [0;8]
+}
+
+// D.11 uses half, quarter and eighth dB steps. The -3 dB entry is exactly half power.
+priv fn xll_factor(code: i64, inverse: bool) -> i64 fails { Error } {
+    let n = (code&255)-1
+    if n > 240 || (inverse && n < 40) { fail .Malformed }
+    if n < 0 { return 0 }
+    let db = if n < 60 { (n-120).to_f64()/2.0 } else if n < 120 { (n-180).to_f64()/4.0 }
+        else { (n-240).to_f64()/8.0 }
+    let level = if n == 216 { 0.5f64.sqrt() } else { 10.0f64.pow(db/20.0) }
+    let v = if inverse { 65536.0/level } else { 32768.0*level }
+    if code&256 == 0 { -v.round().to_i64() } else { v.round().to_i64() }
+}
+
+priv fn xll_mix_rows(mut b: Bits, previous: u64, count: u64) -> Vec<XllMix> fails { Error } {
+    let rows: Vec<XllMix> = []
+    for _ in 0u64..previous {
+        let scale = xll_factor(bits(mut b,9)?,true)?
+        let row = XllMix { scale }
+        for i in 0u64..count {
+            let w = xll_factor(bits(mut b,9)?,false)?
+            row.weights[i] = (scale*w+32768)>>16
+        }
+        rows.push(move row)
+    }
+    move rows
+}
+
+priv fn xll_separate(mut sets: Vec<XllSet>, layer: u64) fails { Error } {
+    let row = 0u64
+    for i in 0u64..layer {
+        for j in 0u64..sets[i].channels.len() {
+            if row >= sets[layer].matrix.len() { fail .Malformed }
+            for k in 0u64..sets[layer].channels.len() {
+                let w = sets[layer].matrix[row].weights[k]
+                if w == 0 { continue }
+                for n in 0u64..sets[i].channels[j].samples.len() {
+                    let delta = (w*sets[layer].channels[k].samples[n]+16384)>>15
+                    let v = sets[i].channels[j].samples[n]-delta
+                    if v < -2147483648 || v > 2147483647 { fail .Malformed }
+                    sets[i].channels[j].samples[n] = v
+                }
+            }
+            row += 1
+        }
+    }
+}

@@ -1,12 +1,14 @@
 namespace player
 
 pub struct Dts {
+    priv stream: XllStream = XllStream {}
     priv matrix: Vec<f64>
     priv history: Vec<f64>
     priv subbands: [[f64;4];160] = [[0.0;4];160]
     priv lfe: [f64;8] = [0.0;8]
     priv cursor: u64 = 0
     priv previous_perfect: bool = false
+    priv previous_lfe: i64 = 0
 }
 
 pub fn Dts.new() -> Dts {
@@ -14,7 +16,7 @@ pub fn Dts.new() -> Dts {
     for i in 0u64..32 {
         for k in 0u64..32 {
             let angle = ((2*i+1)*(2*k+1)).to_f64()*PI/128.0
-            matrix.push(angle.cos()*(0.25/2.0f64.sqrt()))
+            matrix.push(angle.cos()*0.25)
         }
     }
     Dts { matrix: move matrix, history: Vec.filled(512*5,0.0) }
@@ -47,19 +49,33 @@ priv fn dts_lfe(mut d: Dts, mut b: Bits, f: DtsFrame, count: u64, base: u64, mut
     for i in 0u64..samples { input[i] = signed_bits(mut b,8)? }
     let code = bits(mut b,8)?.to_u64()
     if code > 124 { fail .Malformed }
-    let gain = 0.035*DTS_RMS7[code].to_f64()/8388608.0
+    let fixed = f.fixed && factor == 64
+    let gain = if fixed { dts_round(4697620*DTS_RMS7[code]).to_f64()/16.0 }
+        else { 0.035*DTS_RMS7[code].to_f64()/8388608.0 }
     let ch = dts_speakers(f)
     for i in 0u64..samples {
         for j in 1u64..8 { d.lfe[8-j] = d.lfe[7-j] }
-        d.lfe[0] = input[i].to_f64()*gain
+        let x = input[i].to_f64()*gain
+        d.lfe[0] = if fixed { std.num.clamp(x.floor(),-8388608.0,8388607.0) } else { x }
         for k in 0u64..factor {
             let sum = 0.0
             for j in 0u64..512/factor {
                 let t = k+j*factor
                 let l = std.num.min(t,511-t)
-                sum += d.lfe[j]*(if factor == 64 { DTS_LFE64[l] } else { DTS_LFE128[l] })
+                let tap = if fixed { DTS_Q23_LFE[l].to_f64() } else if factor == 64 { DTS_LFE64[l] } else { DTS_LFE128[l] }
+                sum += d.lfe[j]*tap
             }
-            pcm.samples[(base+i*factor+k)*pcm.channels+ch] = sum.to_f32()
+            if fixed { sum = std.num.clamp((sum/8388608.0+0.5).floor(),-8388608.0,8388607.0)/8388608.0 }
+            let at = base+i*factor+k
+            if f.wide {
+                let v = (sum*8388608.0).round().to_i64()
+                let p = d.previous_lfe
+                let l = dts_round(p*6291137+v*2097471)
+                let r = dts_round(p*2097471+v*6291137)
+                pcm.samples[(2*at)*pcm.channels+ch] = l.to_f32()/8388608.0
+                pcm.samples[(2*at+1)*pcm.channels+ch] = r.to_f32()/8388608.0
+                d.previous_lfe = v
+            } else { pcm.samples[at*pcm.channels+ch] = sum.to_f32() }
         }
     }
 }
@@ -69,33 +85,51 @@ priv fn dts_lfe(mut d: Dts, mut b: Bits, f: DtsFrame, count: u64, base: u64, mut
 priv fn dts_qmf(mut d: Dts, f: DtsFrame, i: u64, k: u64, base: u64, mut pcm: Audio) {
     let channel = dts_output(f,i)
     let stop = if f.ch[i].joint == 0 { f.ch[i].bands } else { f.ch[f.ch[i].joint-1].bands }
-    let start = 512*i
-    for j in 0u64..32 {
-        let sum = 0.0
-        for n in 0u64..stop { sum += d.matrix[32*j+n]*f.ch[i].x[32*k+n] }
-        d.history[start+d.cursor+j] = sum
+    let factor = if f.wide { 2u64 } else { 1u64 }
+    let n = 32*factor
+    let start = 16*n*i
+    if f.fixed {
+        let at = start+d.cursor*factor
+        dts_transform(f.ch[i].x[32*k..32*k+32],mut d.history[at..at+n])
+    } else {
+        for j in 0u64..32 {
+            let sum = 0.0
+            for n in 0u64..stop { sum += d.matrix[32*j+n]*f.ch[i].x[32*k+n] }
+            d.history[start+d.cursor+j] = sum
+        }
     }
-    for j in 0u64..32 {
+    for j in 0u64..n {
         let v = 0.0
+        let odd = 0.0
         for step in 0u64..16 {
-            let pos = start+((d.cursor+32*step)&511)
+            let pos = start+((d.cursor+32*step)&511)*factor
             let a = d.history[pos+j]
-            let b = d.history[pos+31-j]
+            let b = d.history[pos+n-1-j]
             let x = if step&1 == 0 { a-b } else { -a-b }
-            let at = step*32+j
-            let idx = std.num.min(at,511-at)
+            let at = step*n+j
+            let idx = std.num.min(at,16*n-1-at)
             // The odd taps come from the preceding half of the filter bank.
             let perfect = if step&1 == 0 { f.perfect } else { d.previous_perfect }
-            let coeff = if perfect { DTS_FIR_PERFECT[idx] } else { DTS_FIR_LOSSY[idx] }
-            v += if at < 256 { x*coeff } else { -x*coeff }
+            let coeff = if f.wide { DTS_Q20_X96[idx].to_f64() } else if f.fixed {
+                (if perfect { DTS_Q21_PERFECT[idx] } else { DTS_Q21_LOSSY[idx] }).to_f64()
+            } else if perfect { DTS_FIR_PERFECT[idx] } else { DTS_FIR_LOSSY[idx] }
+            let tap = if at < 8*n { x*coeff } else { -x*coeff }
+            if f.fixed && step&1 == 1 { odd += tap } else { v += tap }
         }
-        pcm.samples[(base+j)*pcm.channels+channel] = (v/32768.0).to_f32()
+        let sample = if f.fixed {
+            let unit = if f.wide { 1048576.0 } else { 2097152.0 }
+            std.num.clamp((v/unit+0.5).floor()+(odd/unit+0.5).floor(),-8388608.0,8388607.0)/8388608.0
+        } else { v/(32768.0*2.0f64.sqrt()) }
+        pcm.samples[(base*factor+j)*pcm.channels+channel] = sample.to_f32()
     }
 }
 
 priv fn dts_predict(mut d: Dts, mut f: DtsFrame) {
     for ch in 0u64..f.ch.len() {
         let bands = f.ch[ch].bands
+        if f.fixed {
+            for j in 0u64..256 { f.ch[ch].x[j] = std.num.clamp((f.ch[ch].x[j]+0.5).floor(),-8388608.0,8388607.0) }
+        }
         for band in 0u64..bands {
             let pos = 32*ch+band
             let code = f.ch[ch].predictor[band]
@@ -105,7 +139,8 @@ priv fn dts_predict(mut d: Dts, mut f: DtsFrame) {
                 for i in 0u64..8 {
                     let sum = 0.0
                     for j in 0u64..4 { sum += taps[j].to_f64()*tail[3-j] }
-                    let value = std.num.clamp(f.ch[ch].x[i*32+band]+sum/8192.0,-8388608.0,8388607.0)
+                    let delta = if f.fixed { (sum/8192.0+0.5).floor() } else { sum/8192.0 }
+                    let value = std.num.clamp(f.ch[ch].x[i*32+band]+delta,-8388608.0,8388607.0)
                     f.ch[ch].x[i*32+band] = value
                     tail = [tail[1],tail[2],tail[3],value]
                 }
@@ -131,23 +166,27 @@ priv fn dts_predict(mut d: Dts, mut f: DtsFrame) {
 pub fn Dts.decode(mut d: Dts, packet: [u8]) -> Audio fails { Error } {
     if packet.len() < 4 { fail .Truncated }
     let sync = std.bytes.load_u32_be(packet,0)
-    if sync != 0x7ffe8001 {
+    if sync != 0x7ffe8001 && sync != DTS_EXSS {
         let bytes = dts_words(packet[..std.num.min(packet.len(),DTS_MAX_BYTES)],sync)?
-        return dts_decode(mut d,bytes)?
+        return dts_decode(mut d,bytes,false,0)?
     }
-    dts_decode(mut d,packet)?
+    dts_access(mut d,packet)?
 }
 
-priv fn dts_decode(mut d: Dts, packet: [u8]) -> Audio fails { Error } {
+priv fn dts_decode(mut d: Dts, packet: [u8], fixed: bool, target: u64) -> Audio fails { Error } {
     let b = Bits { data: packet }
     let f = dts_header(mut b)?
     b.data = packet[..f.size]
+    f.fixed = fixed
+    f.wide = fixed && target >= 2*f.rate
+    let factor = if f.wide { 2u64 } else { 1u64 }
+    if d.history.len() != factor*2560 { d.history = Vec.filled(factor*2560,0.0) }
     if !f.continuous { d.subbands = [[0.0;4];160] }
     let channels = f.ch.len()+if f.lfe == 0 { 0u64 } else { 1u64 }
     let padded = ((f.samples+255)/256)*256
     let masks: [u32;10] = [4,3,3,3,3,7,0x103,0x107,0x603,0x607]
     let speaker_mask = masks[f.mode] | (if f.lfe != 0 { 8u32 } else { 0u32 })
-    let out = Audio { rate: f.rate, channels, speaker_mask, samples: Vec.filled(padded*channels,0.0) }
+    let out = Audio { rate: f.rate*factor, channels, speaker_mask, samples: Vec.filled(padded*channels*factor,0.0) }
     let at = 0u64
     for _ in 0u64..f.subframes {
         let count = dts_side(mut b,mut f)?
@@ -168,6 +207,6 @@ priv fn dts_decode(mut d: Dts, packet: [u8]) -> Audio fails { Error } {
         }
     }
     if at != padded { fail .Malformed }
-    out.samples.truncate(f.samples*channels)
+    out.samples.truncate(f.samples*channels*factor)
     out
 }

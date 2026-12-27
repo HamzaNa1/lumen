@@ -1,0 +1,76 @@
+namespace player
+
+test "DTS-HD MA keeps 24-bit speaker samples, split extensions and the filter history across seeks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for source in ["master-71.m2ts","master-buffer.dts","master-stereo.dts"] {
+            let bytes = std.sys.Fs.read("tests/fixtures/$source")?
+            let m = index(bytes)?
+            let t = m.tracks[0]
+            let disc = source == "master-71.m2ts"
+            let delayed = source == "master-buffer.dts"
+            let rate = if disc { 96000u64 } else { 48000u64 }
+            let channels = if disc { 8u64 } else if delayed { 6u64 } else { 2u64 }
+            let frames = if disc { 5120u64 } else if delayed { 3072u64 } else { 4608u64 }
+            assert t.codec == "dtsl" && t.rate == rate && t.channels == channels
+            let p = Playback.open(move m,Selection {})?
+            let values: Vec<f32> = []
+            while values.len() < frames*channels {
+                let audio = present(mut p,bytes)?.audio
+                assert audio.channels == channels && audio.rate == rate
+                assert audio.speaker_mask == (if disc { 0x63fu32 } else if delayed { 0x60fu32 } else { 3u32 })
+                values.append_move(move audio.samples)
+            }
+            let pcm: Vec<u8> = []
+            for sample in values[..frames*channels] {
+                let v = (sample*8388608.0).to_i64()
+                for shift in [0i64,8,16] { pcm.push(((v>>shift)&255).to_u8()) }
+            }
+            let expected = if disc { 0xffe9ec22u32 } else if delayed { 0x6f948937u32 } else { 0x6d66ce2eu32 }
+            assert std.hash.crc32(pcm) == expected
+            for frame in [1535u64,28,511,512,1025,frames-71] {
+                p.seek(Selection { seconds: frame.to_f64()/rate.to_f64() })?
+                let chunk = present(mut p,bytes)?
+                let at = frame*channels
+                assert !chunk.audio.samples.is_empty()
+                assert chunk.audio.samples == values[at..at+chunk.audio.samples.len()].to_vec()
+            }
+        }
+    }
+}
+
+test "DTS-HD rejects a damaged standalone asset and keeps the compatible core when a correction is corrupt" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/master-stereo.dts")?
+        let d = Dts.new()
+        assert d.decode(data)?.frames() == 512
+        for i in [9u64,30,38,53,79,115,711] {
+            let bad = data.clone()
+            bad[i] ^= 16
+            assert (try d.decode(bad)) is .Err(_)
+        }
+        let bytes = std.sys.Fs.read("tests/fixtures/master-71.m2ts")?
+        let m = index(bytes)?
+        let t = m.tracks[0]
+        let normal = Dts.new()
+        let damaged = Dts.new()
+        for i in 0u64..4 {
+            let s = t.samples[i]
+            let data = bytes[s.offset..s.offset+s.size.to_u64()]
+            let packet = mux_payload(m,0,s,data)?
+            let full = normal.decode(packet)?
+            if i == 1 { packet[packet.len()-125] ^= 8 }
+            let result = damaged.decode(packet)?
+            assert full.rate == result.rate && full.channels == result.channels && full.frames() == result.frames()
+            if i == 1 {
+                assert full.samples != result.samples
+                let nonzero = false
+                for j in 0u64..result.frames() {
+                    let at = j*8
+                    assert result.samples[at+4] == 0.0 && result.samples[at+5] == 0.0
+                    if result.samples[at] != 0.0 { nonzero = true }
+                }
+                assert nonzero
+            } else { assert result.samples == full.samples }
+        }
+    }
+}

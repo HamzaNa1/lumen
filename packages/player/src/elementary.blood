@@ -7,6 +7,8 @@ priv struct Elementary {
     end: u64 = 0
     tagged: bool = false
     mlp: MlpFormat = MlpFormat {}
+    dts: DtsAsset = DtsAsset {}
+    standalone: bool = false
 }
 
 priv fn id3v2(mut m: Movie, data: [u8]) -> bool fails { Error } {
@@ -63,8 +65,14 @@ priv fn sound_header(mut f: Elementary, data: [u8]) -> SoundFrame fails { Error 
         }
     }
     let sync = std.bytes.load_u32_be(data,0)
-    if dts_sync(sync) { return dts_info(data)? }
-    if sync == 0x64582025 && f.samples != 0 {
+    if dts_sync(sync) { return dts_packet(mut f.dts,data)? }
+    if sync == DTS_EXSS && (f.samples == 0 || f.standalone) {
+        let (header,asset) = dts_standalone(data,f.dts)?
+        f.standalone = true
+        f.dts = move asset
+        return move header
+    }
+    if sync == DTS_EXSS && f.samples != 0 {
         return SoundFrame { codec: "dtsc", size: dts_extension(data)?, samples: 0, rate: 0, channels: 0 }
     }
     if data[1]&6 == 0 { return adts_header(data)? }
@@ -97,7 +105,9 @@ priv fn elementary_file(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
         }
         if packet.len() < 7 { fail .Truncated }
         let h = sound_header(mut m.elementary,packet)?
-        if h.size > end-m.offset-pos || (h.samples > 0 && h.size > packet.len()) { fail .Truncated }
+        // The extension header gives the full byte count, even across a window boundary.
+        let extended = h.codec == "dtsc" || h.codec == "dtsl"
+        if h.size > end-m.offset-pos || (h.samples > 0 && h.size > packet.len() && !extended) { fail .Truncated }
         if h.samples > 0 {
             if m.tracks.is_empty() {
                 m.tracks.push(Track { kind: .Audio, id: 1, codec: h.codec.clone(), rate: h.rate, channels: h.channels, config: h.config.clone() })

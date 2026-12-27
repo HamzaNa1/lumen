@@ -1,0 +1,183 @@
+namespace player
+
+priv const DTS_EXSS: u32 = 0x64582025
+
+priv struct DtsAsset {
+    start: u64 = 0
+    size: u64 = 0
+    core: u64 = 0
+    core_size: u64 = 0
+    delay: u64 = 0
+    offset: u64 = 0
+    id: u64 = 0
+    sync: bool = false
+    clock: u64 = 0
+    ticks: u64 = 0
+    channels: u64 = 0
+    rate: u64 = 0
+    stereo: bool = false
+    six: bool = false
+}
+
+priv fn dts_prefix_size(mut b: Bits) -> (u64,u64,i64) fails { Error } {
+    let n = if flag(mut b)? { 20i64 } else { 16i64 }
+    let header = bits(mut b,n-8)?.to_u64()+1
+    let size = bits(mut b,n)?.to_u64()+1
+    if header < (b.pos+7)/8+2 || header > size { fail .Malformed }
+    (header,size,n)
+}
+
+priv fn dts_extension(data: [u8]) -> u64 fails { Error } {
+    let b = Bits { data, pos: 42 }
+    let (_,size,_) = dts_prefix_size(mut b)?
+    size
+}
+
+priv fn dts_extension_at(data: [u8], start: u64) -> u64 {
+    for at in start..start+4 {
+        if at+4 > data.len() { break }
+        if std.bytes.load_u32_be(data,at) == DTS_EXSS { return at }
+        if data[at] != 0 { break }
+    }
+    data.len()
+}
+
+priv fn dts_speaker_count(mask: u32) -> u64 {
+    (mask.popcount()+(mask&0xae66).popcount()).to_u64()
+}
+
+priv fn dts_static(mut b: Bits, mut meta: DtsAsset) fails { Error } {
+    if flag(mut b)? { b.pos += 4 }
+    if flag(mut b)? { b.pos += 24 }
+    if flag(mut b)? {
+        let n = bits(mut b,10)?.to_u64()+1
+        b.pos += 8*n
+    }
+    b.pos += 5
+    meta.rate = XLL_RATES[bits(mut b,4)?.to_u64()]
+    meta.channels = bits(mut b,8)?.to_u64()+1
+    if !flag(mut b)? || meta.channels > 8 { fail .Unsupported }
+    meta.stereo = meta.channels > 2 && flag(mut b)?
+    meta.six = meta.channels > 6 && flag(mut b)?
+    let width = if flag(mut b)? { 4*(bits(mut b,2)?+1) } else { 0i64 }
+    b.pos += width.to_u64()
+    let count = bits(mut b,3)?.to_u64()
+    let layouts = [0u64;7]
+    for i in 0u64..count { layouts[i] = dts_speaker_count(bits(mut b,width)?.to_u32()) }
+    for i in 0u64..count {
+        let n = bits(mut b,5)?+1
+        for _ in 0u64..layouts[i] {
+            let inputs = bits(mut b,n)?.to_u32()
+            b.pos += 5*inputs.popcount().to_u64()
+        }
+    }
+}
+
+priv fn dts_dynamic(mut b: Bits, meta: DtsAsset, mixers: [u64]) fails { Error } {
+    let drc = flag(mut b)?
+    if drc { b.pos += 8 }
+    if flag(mut b)? { b.pos += 5 }
+    if drc && meta.stereo { b.pos += 8 }
+    if mixers.is_empty() || !flag(mut b)? { return }
+    b.pos += 7
+    let control = bits(mut b,2)?
+    b.pos += if control == 3 { 8u64 } else { 3u64 }
+    let separate = flag(mut b)?
+    for speakers in mixers { b.pos += if separate { 6*speakers } else { 6u64 } }
+    let inputs = meta.channels
+    if meta.stereo { inputs += 2 }
+    if meta.six { inputs += 6 }
+    for speakers in mixers {
+        for _ in 0u64..inputs {
+            let destinations = bits(mut b,speakers.to_i64())?.to_u32()
+            b.pos += 6*destinations.popcount().to_u64()
+        }
+    }
+}
+
+priv fn dts_components(mut b: Bits, mut meta: DtsAsset, width: i64, size: u64) fails { Error } {
+    let mode = bits(mut b,2)?
+    let mask = if mode == 0 { bits(mut b,12)? } else if mode == 1 { 0x200i64 } else { 0i64 }
+    if mask&0x200 == 0 { fail .Unsupported }
+    let at = 0u64
+    if mask&16 != 0 {
+        meta.core_size = bits(mut b,14)?.to_u64()+1
+        at += meta.core_size
+        if flag(mut b)? { b.pos += 2 }
+    }
+    if mask&32 != 0 { at += bits(mut b,14)?.to_u64()+1 }
+    if mask&64 != 0 { at += bits(mut b,14)?.to_u64()+1 }
+    if mask&128 != 0 { at += bits(mut b,12)?.to_u64()+1 }
+    if mask&256 != 0 {
+        at += bits(mut b,14)?.to_u64()+1
+        if flag(mut b)? { b.pos += 2 }
+    }
+    meta.size = bits(mut b,width)?.to_u64()+1
+    if at+meta.size > size { fail .Malformed }
+    meta.start = meta.core+at
+    meta.sync = flag(mut b)?
+    if meta.sync {
+        b.pos += 4
+        let n = bits(mut b,5)?+1
+        meta.delay = bits(mut b,n)?.to_u64()
+        meta.offset = bits(mut b,width)?.to_u64()
+        if meta.offset >= meta.size || meta.delay > 256 { fail .Limit }
+    }
+    if mask&1024 != 0 { b.pos += 16 }
+    if mask&2048 != 0 { b.pos += 16 }
+    meta.id = bits(mut b,3)?.to_u64()
+}
+
+// ETSI TS 102 114 section 7.4. The asset descriptor locates the lossless
+// component even when a substream carries other extensions before it.
+priv fn dts_asset(data: [u8], previous: DtsAsset) -> DtsAsset fails { Error } {
+    let b = Bits { data }
+    if bits(mut b,32)? != DTS_EXSS.to_i64() { fail .Unsupported }
+    b.pos += 8
+    let index = bits(mut b,2)?
+    let (header,size,width) = dts_prefix_size(mut b)?
+    if header > data.len() { fail .Truncated }
+    xll_check(data[5..header])?
+    b.data = data[..header-2]
+    let present = flag(mut b)?
+    let meta = DtsAsset { core: header }
+    let count = 1u64
+    let outputs = [0u64;4]
+    let mixes = 0u64
+    if present {
+        let clock: [u64;4] = [32000,44100,48000,0]
+        meta.clock = clock[bits(mut b,2)?.to_u64()]
+        meta.ticks = (bits(mut b,3)?.to_u64()+1)*512
+        if meta.clock == 0 { fail .Malformed }
+        if flag(mut b)? { b.pos += 36 }
+        let programs = bits(mut b,3)?.to_u64()+1
+        count = bits(mut b,3)?.to_u64()+1
+        let active = 0u64
+        for _ in 0u64..programs { active += bits(mut b,index+1)?.to_u32().popcount().to_u64() }
+        b.pos += active*8
+        if flag(mut b)? {
+            b.pos += 2
+            let n = 4*(bits(mut b,2)?+1)
+            mixes = bits(mut b,2)?.to_u64()+1
+            for i in 0u64..mixes { outputs[i] = dts_speaker_count(bits(mut b,n)?.to_u32()) }
+        }
+    } else {
+        meta.rate = previous.rate
+        meta.channels = previous.channels
+        meta.clock = previous.clock
+        meta.ticks = previous.ticks
+        meta.stereo = previous.stereo
+        meta.six = previous.six
+    }
+    let asset = bits(mut b,width)?.to_u64()+1
+    if header+asset > size { fail .Malformed }
+    b.pos += width.to_u64()*(count-1)
+    let start = b.pos
+    let end = start+8*(bits(mut b,9)?.to_u64()+1)
+    b.pos += 3
+    if present { dts_static(mut b,mut meta)? }
+    dts_dynamic(mut b,meta,outputs[..mixes])?
+    dts_components(mut b,mut meta,width,asset)?
+    if b.pos > end || end > b.data.len()*8 { fail .Malformed }
+    move meta
+}

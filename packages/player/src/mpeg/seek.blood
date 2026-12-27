@@ -4,7 +4,8 @@ priv fn mux_sync(t: Track, data: [u8], at: u64, final: bool) -> u64 fails { Erro
     if t.kind == .Audio {
         let start = at
         while start+7 <= data.len() {
-            if (t.codec == "mlpa" && mlp_major(data[start..])) || data[start] == 255 || data[start] == 11 || dts_sync(std.bytes.load_u32_be(data,start)) {
+            if (t.codec == "mlpa" && mlp_major(data[start..])) || data[start] == 255 || data[start] == 11 ||
+                dts_sync(std.bytes.load_u32_be(data,start)) || std.bytes.load_u32_be(data,start) == DTS_EXSS {
                 let state = Elementary { tagged: true }
                 if (try sound_header(mut state,data[start..])) is .Ok(h) && h.codec == t.codec && h.rate == t.rate &&
                     h.channels == t.channels && h.size <= data.len()-start { return start }

@@ -48,8 +48,12 @@ priv fn valid_mask(mask: u32, channels: u64) -> bool {
 pub fn Audio.output_mask(audio: Audio, stereo: bool) -> u32 {
     if stereo || audio.channels < 2 { return 3 }
     if valid_mask(audio.speaker_mask,audio.channels) { return audio.speaker_mask }
+    audio_mask(audio.channels)
+}
+
+priv fn audio_mask(channels: u64) -> u32 {
     let standard: [u32;9] = [0,4,3,7,0x107,0x607,0x60f,0x70f,0x63f]
-    if audio.channels <= 8 { standard[audio.channels] } else { 0 }
+    if channels <= 8 { standard[channels] } else { 0 }
 }
 
 priv fn rear_speakers(count: u64) -> u32 {

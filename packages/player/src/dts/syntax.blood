@@ -41,6 +41,8 @@ priv struct DtsFrame {
     continuous: bool
     perfect: bool
     lossless: bool
+    fixed: bool = false
+    wide: bool = false
     front_sum: bool
     back_sum: bool
 }
@@ -171,9 +173,8 @@ priv fn dts_side(mut b: Bits, mut f: DtsFrame) -> u64 fails { Error } {
             if width == 0 { continue }
             let step = if f.lossless { DTS_LOSSLESS[width] } else { DTS_LOSSY[width] }
             let gain = if width <= 10 { ch.adjust[width] } else { 1.0 }
-            let factor = gain*step.to_f64()/4194304.0
-            ch.before[band] = factor*dts_scale(mut b,ch.scale,mut scale)?
-            if ch.split[band] != 0 { ch.after[band] = factor*dts_scale(mut b,ch.scale,mut scale)? }
+            ch.before[band] = dts_multiplier(step,dts_scale(mut b,ch.scale,mut scale)?,gain,f.fixed)
+            if ch.split[band] != 0 { ch.after[band] = dts_multiplier(step,dts_scale(mut b,ch.scale,mut scale)?,gain,f.fixed) }
         }
         for band in ch.high..ch.bands { ch.before[band] = dts_scale(mut b,ch.scale,mut scale)?/16.0 }
     }

@@ -1,0 +1,126 @@
+namespace player
+
+priv struct XllPredictor {
+    order: u64 = 0
+    fixed: u64 = 0
+    taps: [i64;15] = [0;15]
+}
+
+priv fn xll_coefficients(mut p: XllPredictor, mut b: Bits) fails { Error } {
+    for k in 0u64..p.order {
+        let v = xll_signed(bits(mut b,8)?)
+        if v == -128 { fail .Malformed }
+        let r = if v < 0 { -XLL_REFLECTION[(-v).to_u64()] } else { XLL_REFLECTION[v.to_u64()] }
+        let previous = p.taps
+        for j in 0u64..k { p.taps[j] += (r*previous[k-1-j]+32768)>>16 }
+        p.taps[k] = r
+    }
+}
+
+priv fn xll_predict(p: XllPredictor, mut samples: [i64]) fails { Error } {
+    for _ in 0u64..p.fixed {
+        for j in 1u64..samples.len() {
+            samples[j] += samples[j-1]
+            if samples[j] < -2147483648 || samples[j] > 2147483647 { fail .Malformed }
+        }
+    }
+    if p.order == 0 { return }
+    for j in p.order..samples.len() {
+        let sum = 0i64
+        for k in 0u64..p.order { sum += p.taps[k]*samples[j-1-k] }
+        samples[j] -= std.num.clamp((sum+32768)>>16,-8388608i64,8388607)
+        if samples[j] < -2147483648 || samples[j] > 2147483647 { fail .Malformed }
+    }
+}
+
+priv fn xll_reconstruct(h: XllHeader, mut s: XllSet, core: Audio) fails { Error } {
+    for i in 0u64..s.channels.len() {
+        let channel = s.order[i]
+        xll_predict(s.predictors[i],mut s.channels[channel].samples)?
+        if i&1 == 0 || s.coupling[i/2] == 0 { continue }
+        let basis = s.order[i-1]
+        for j in 0u64..h.length*h.segments {
+            let v = (s.channels[basis].samples[j]*s.coupling[i/2]+4)>>3
+            s.channels[channel].samples[j] += v
+        }
+    }
+    for c in mut s.channels {
+        let input = (core.speaker_mask&(c.speaker-1)).popcount().to_u64()
+        if !c.original && (core.rate != s.rate || core.speaker_mask&c.speaker == 0 || input >= core.channels ||
+            c.samples.len()*core.channels != core.samples.len()) { fail .Unsupported }
+        let carry = if c.adjust > 0 && c.low > 0 { 1i64 } else { 0i64 }
+        let shift = if h.split > 0 { h.split } else { c.adjust+c.low-carry }
+        if shift > s.depth { fail .Malformed }
+        for j in 0u64..c.samples.len() {
+            let sample = c.samples[j]
+            if !c.original {
+                let v = (core.samples[j*core.channels+input].to_f64()*8388608.0).round().to_i64()
+                let scaled = (v*c.scale+32768)>>16
+                let drop = 24-s.depth+shift
+                sample += if drop == 0 { scaled } else { (scaled+(1i64<<(drop-1)))>>drop }
+            }
+            sample <<= shift
+            if c.low > 0 { sample += c.extra[j]<<c.adjust }
+            if sample < -2147483648 || sample > 2147483647 { fail .Malformed }
+            c.samples[j] = sample
+        }
+    }
+}
+
+priv fn xll_decode(packet: [u8], core: Audio, warm: bool) -> Audio fails { Error } {
+    let h = xll_header(packet)?
+    if h.size > packet.len() { fail .Truncated }
+    let data = packet[..h.size]
+    let at = h.header
+    let sets: Vec<XllSet> = []
+    let mask = 0u32
+    let rate = 0u64
+    let residual = false
+    for _ in 0u64..h.sets {
+        let s = xll_set(h,data,mut at,mask.popcount().to_u64())?
+        if rate != 0 && rate != s.rate { fail .Unsupported }
+        rate = s.rate
+        for c in s.channels {
+            if mask&c.speaker != 0 { fail .Unsupported }
+            mask |= c.speaker
+            if !c.original { residual = true }
+        }
+        if !s.matrix.is_empty() {
+            let row = 0u64
+            for prev in mut sets {
+                for c in mut prev.channels {
+                    c.scale = (c.scale*s.matrix[row].scale+32768)>>16
+                    if c.scale.abs() > 8388608 { fail .Limit }
+                    row += 1
+                }
+            }
+        }
+        sets.push(move s)
+    }
+    xll_segments(data,h,mut sets,at)?
+    let channels = mask.popcount().to_u64()
+    let pcm = Audio { rate, channels, speaker_mask: mask, samples: Vec.filled(channels*h.length*h.segments,0.0) }
+    for s in mut sets { xll_reconstruct(h,mut s,core)? }
+    for layer in 1u64..sets.len() {
+        if !sets[layer].matrix.is_empty() { xll_separate(mut sets,layer)? }
+    }
+    if residual && sets.len() > 1 && !warm {
+        let fallback = XllStream { mask, rate }
+        let initial = xll_fallback(fallback,core,h.length*h.segments)?
+        if sets[0].depth < 24 {
+            let scale = (1i64<<(sets[0].depth-1)).to_f64()
+            for v in mut initial.samples { v = ((v.to_f64()*scale+0.5).floor()/scale).to_f32() }
+        }
+        return move initial
+    }
+    for s in sets {
+        for c in s.channels {
+            let channel = (mask&(c.speaker-1)).popcount().to_u64()
+            for j in 0u64..c.samples.len() {
+                let v = std.num.clamp(c.samples[j]<<(24-s.depth),-8388608i64,8388607)
+                pcm.samples[j*channels+channel] = v.to_f32()/8388608.0
+            }
+        }
+    }
+    move pcm
+}
