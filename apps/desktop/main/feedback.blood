@@ -262,6 +262,25 @@ priv fn tab_feedback(mut a: app.App, mut scene: ui.Scene<app.Msg>, shift: bool) 
     }
 }
 
+// X11 delivers a notch as 24 points. Extend only the scroll the host actually routed,
+// leaving precise input, horizontal gestures and the player's volume wheel untouched.
+fn match_wheel(a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent]) {
+    let points = 0.0f32
+    for ev in events {
+        if ev.kind != ui.engine.EV_SCROLL { continue }
+        if ev.mods != 0u32 || ev.a != 0 || (ev.b != 384 && ev.b != -384) { return }
+        points -= ev.b.to_f32() / 16.0
+    }
+    if points == 0.0 { return }
+    let choice = !a.choice_open.is_empty()
+    let bar = if choice { a.choice.bar } else { a.scrollbar }
+    if bar.most <= 0.0 { return }
+    let id = if choice { a.select_id() } else if a.playing() && a.player.info_open && !a.player.drawer_open { app.playback_info_id() } else { a.content_id() }
+    if bar.key == id.bits && scene.scroll_of(id) == bar.offset + points {
+        let _ = scene.eph.scroll_by(id, points * 4.0, bar.most, scene.now_ns)
+    }
+}
+
 fn InputFeedback.tick(mut f: InputFeedback, mut a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent])
     needs { std.sys.Clock } {
     f.caret.tick(mut a, mut scene, events)
@@ -282,7 +301,7 @@ fn InputFeedback.tick(mut f: InputFeedback, mut a: app.App, mut scene: ui.Scene<
 fn InputFeedback.prepare(mut f: InputFeedback, a: app.App, mut scene: ui.Scene<app.Msg>, mut win: ui.Window)
     needs { ui.WindowHost, std.sys.Clock } {
     a.images.crop(mut win.core.fb.images)
-    align_text(mut win, scene.slab.v.decl.bytes.view_of(), a.playing(), f.subpixels)
+    align_text(mut win, scene.slab.v.decl.bytes.view_of(), a, f.subpixels)
     app.align_icons(mut win.core.fb.strokes, win.core.fb.clips, win.ui_scale())
     smooth_strokes(mut win.core.fb.strokes, win.ui_scale())
     f.paint(mut scene, mut win, a.playing())

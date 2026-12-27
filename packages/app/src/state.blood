@@ -171,6 +171,9 @@ pub enum InfoCopy {
     Failed
 }
 
+@derive(Copy, Eq)
+pub enum EpisodeReveal { Idle, Center, Focus }
+
 pub struct PlayerState {
     id: str = ""
     title_id: str = ""
@@ -222,6 +225,8 @@ pub struct PlayerState {
     controls_visible: bool = true
     cursor_hidden: bool = false
     drawer_open: bool = false
+    drawer_reveal: EpisodeReveal = .Idle
+    drawer_heading: Option<(u64, f32)> = .None
     drawer_season_id: str = ""
     show_id: str = ""
     header_pending: bool = false

@@ -393,7 +393,7 @@ pub fn draw_browse(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { 
                         if ix < items.len() {
                             let it = items[ix]
                             let bsub = browse_item_subtitle(it, is_search, sort_by)
-                            draw_media_card(a, mut v, "item_$ix", it, grid_width(card_w, c), false, false, bsub, "")
+                            draw_media_card(a, mut v, "item_$ix", it, grid_width(card_w, c), MediaCardOpts { subtitle: bsub })
                         }
                     }
                 })

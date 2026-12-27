@@ -253,14 +253,14 @@ test "select arrow keys preview a choice and Escape keeps the original value" {
     for key in [ui.KeyIn.Down, .Escape] {
         w.input_with(mut a, .Key { key }, draw, on_msg)
         step_select(mut w, mut a, mut sh)
-        let _ = restore_select_focus(mut a, mut w)
+        let _ = restore_focus(mut a, mut w)
     }
     assert a.choice_open.is_empty() && a.field("browse_sort") == "title"
     assert w.focused() == trigger
     for key in [ui.KeyIn.Down, .Up, .Down, .Enter] {
         w.input_with(mut a, .Key { key }, draw, on_msg)
         step_select(mut w, mut a, mut sh)
-        let _ = restore_select_focus(mut a, mut w)
+        let _ = restore_focus(mut a, mut w)
     }
     assert a.choice_open.is_empty() && a.field("browse_sort") == "added"
     assert w.focused() == trigger
@@ -272,7 +272,7 @@ test "select arrow keys preview a choice and Escape keeps the original value" {
     for event in [ui.Input.Key { key: .Tab }, .Key { key: .Tab, mods: ui.Mods { shift: true } }] {
         w.input_with(mut a, event, draw, on_msg)
         step_select(mut w, mut a, mut sh)
-        let _ = restore_select_focus(mut a, mut w)
+        let _ = restore_focus(mut a, mut w)
         assert a.choice_open.is_empty() && a.field("browse_sort") == "added"
     }
     assert w.focused() == trigger
@@ -429,8 +429,8 @@ test "free space controls share arrow steps and recover from invalid numbers" {
 priv fn keyboard_cards(a: App, mut v: ui.View<Msg>) {
     provide { WindowMetrics } {
         v.row("shelf", ui.Box.fill(), |mut v| {
-            draw_media_card(a, mut v, "one", r#"{"id":"one","kind":"movie","title":"One"}"#, 160.0, false, false, "", "")
-            draw_media_card(a, mut v, "two", r#"{"id":"two","kind":"show","title":"Two"}"#, 160.0, false, false, "", "")
+            draw_media_card(a, mut v, "one", r#"{"id":"one","kind":"movie","title":"One"}"#, 160.0)
+            draw_media_card(a, mut v, "two", r#"{"id":"two","kind":"show","title":"Two"}"#, 160.0)
         })
     }
 }
@@ -744,6 +744,55 @@ test "changing quality while a save is in flight keeps the latest choice and iso
     a.player = PlayerState { id: "next", session_id: "two" }
     update(mut a, .Host(HostEvent { kind: "http", id: retry, status: 503 }), mut cmds)
     assert a.player.track_memory_error.is_empty()
+}
+
+test "opening Episodes from the keyboard centers the current card and restores focus on close" {
+    let a = App.new(true)
+    a.phase = "ready"
+    a.path = "/player"
+    a.player = PlayerState { id: "ep8", show_id: "series", ready: true, paused: true }
+    let episodes: Vec<str> = []
+    for i in 0..18 {
+        episodes.push("{\"id\":\"ep$i\",\"kind\":\"episode\",\"indexNumber\":${i + 1},\"title\":\"Episode $i\"}")
+    }
+    a.player.seasons = [r#"{"id":"season","title":"Season 1"}"#]
+    a.player.episodes.insert("series", [])
+    a.player.episodes.insert("season", move episodes)
+    let w = ui.Scene.open<Msg>(2048u64, 1280.0, 600.0)
+    step_app(mut w, a)
+    let root = ui.key("player_shell").child("player_root")
+    let button = root.child("top_layer").child("top_bar").child("episodes")
+    w.input_with(mut a, .Focus { id: button }, draw, on_msg)
+    assert w.focused() == button
+    a.keyboard_focus = button
+    w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+    assert a.player.drawer_open
+    step_app(mut w, a)
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    if restore_focus(mut a, mut w) { step_app(mut w, a) }
+    let card = w.focused()
+    let rect = w.rect_of(card) ?? { assert false; return }
+    let viewport = w.rect_of(episode_list_id()) ?? { assert false; return }
+    assert (rect.y + rect.h * 0.5 - viewport.y - viewport.h * 0.5).abs() < 1.0
+    w.input_with(mut a, .Key { key: .Tab }, draw, on_msg)
+    assert w.focused() == card.child("art_wrap").child("play_wrap").child("play_btn")
+    a.keyboard_focus = w.focused()
+    w.input_with(mut a, .Key { key: .Enter }, draw, on_msg)
+    assert !a.player.drawer_open && a.player.id == "ep8"
+    step_app(mut w, a)
+    let _ = restore_focus(mut a, mut w)
+    assert w.focused() == button
+    a.keyboard_focus = ui.Id.none()
+    dispatch_msg(mut w, mut a, .Action { name: "player-drawer", id: "" })
+    while sync_scrollbar(mut a, mut w) { step_app(mut w, a) }
+    let list = w.rect_of(episode_list_id()) ?? { assert false; return }
+    let x = list.x + 65.0
+    let y = list.y + 34.0
+    for event in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] {
+        w.input_with(mut a, event, draw, on_msg)
+        step_app(mut w, a)
+    }
+    assert a.player.drawer_open && a.player.id == "ep8"
 }
 
 test "finishing an episode only refreshes its own listing after leaving the player" {

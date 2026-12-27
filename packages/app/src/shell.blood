@@ -275,6 +275,7 @@ pub fn sidebar_width(desktop: bool, width: f32) -> f32 {
 }
 
 pub fn App.content_id(a: App) -> ui.Id {
+    if a.playing() && a.player.drawer_open { return episode_list_id() }
     ui.key("workspace").child("shell_col").child("body_row").child(a.content_key())
 }
 
@@ -300,6 +301,7 @@ pub enum ScrollHover { Away, Content, Thumb }
 pub struct Scrollbar {
     key: u64 = 0u64
     most: f32 = 0.0
+    height: f32 = 0.0
     offset: f32 = 0.0
     origin: f32 = 0.0
     target: Option<f32> = .None
@@ -331,9 +333,11 @@ pub fn Scrollbar.drag(mut bar: Scrollbar, ev: ui.DragEvent) {
 }
 
 pub fn sync_scrollbar(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
-    if a.phase != "ready" || (a.playing() && !a.player.info_open) { return false }
-    let id = if a.playing() { playback_info_id() } else { a.content_id() }
+    let drawer = a.playing() && a.player.drawer_open
+    if a.phase != "ready" || (a.playing() && !drawer && !a.player.info_open) { return false }
+    let id = if a.playing() && !drawer { playback_info_id() } else { a.content_id() }
     if a.scrollbar.key != id.bits { a.scrollbar.target = .None }
+    if drawer { return sync_episodes(mut a, mut scene, id) }
     a.scrollbar.sync(mut scene, id, a.playing())
 }
 
@@ -357,7 +361,8 @@ pub fn Scrollbar.sync(mut bar: Scrollbar, mut scene: ui.Scene<Msg>, id: ui.Id, i
         bar.target = .None
     }
     let offset = scene.scroll_of(id)
-    let next = Scrollbar { key: id.bits, most, offset, origin: bar.origin, pressed: bar.pressed && bar.key == id.bits && scene.is_dragging() }
+    let height = (scene.rect_of(id) ?? ui.Rect.zero()).h
+    let next = Scrollbar { key: id.bits, most, offset, height, origin: bar.origin, pressed: bar.pressed && bar.key == id.bits && scene.is_dragging() }
     next.hover = next.hit(scene, id, inset)
     if bar == next { return false }
     bar = next
@@ -365,7 +370,7 @@ pub fn Scrollbar.sync(mut bar: Scrollbar, mut scene: ui.Scene<Msg>, id: ui.Id, i
     true
 }
 
-priv fn scrollbar_width(a: App) -> f32 {
+pub fn scrollbar_width(a: App) -> f32 {
     // A scrollable page keeps its gutter while the next layout measures overflow.
     if a.desktop && a.scrollbar.most > 0.0 { SCROLLBAR_WIDTH } else { 0.0 }
 }

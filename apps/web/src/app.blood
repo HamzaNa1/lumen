@@ -100,7 +100,7 @@ pub fn step_surface(
         st.app.now_ms = (now_ns / 1000000u64).to_i64()
         let hdr = st.surface.step_with(mut st.app, now_ns, kind, mods, a, b, draw, app.on_msg)
         let moved = app.sync_select(mut st.app, mut st.surface.win)
-        if moved || (st.app.playing() && st.app.player.info_open && app.sync_scrollbar(mut st.app, mut st.surface.win)) {
+        if moved || (st.app.playing() && app.sync_scrollbar(mut st.app, mut st.surface.win)) {
             hdr = st.surface.step_with(mut st.app, now_ns, ui.engine.EV_TICK, 0u32, 0i32, 0i32, draw, app.on_msg)
         }
         app.align_icons(mut st.surface.shell.core.fb.strokes, st.surface.shell.core.fb.clips, scale)
@@ -210,6 +210,13 @@ priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
     let top = win.scroll_of(id)
     let most = app.max_scroll(win, id)
     let items: Vec<str> = []
+    let viewport = ui.Rect.zero()
+    if a.playing() && a.player.drawer_open {
+        if win.rect_of(id) is .Some(r) {
+            viewport = r
+            items.push("[\"pl-episode-list\",${r.x},${r.y + top},${r.w},${r.h}]")
+        }
+    }
     let fields: Vec<str> = []
     let filter_input = "null"
     let list = "null"
@@ -245,9 +252,12 @@ priv fn media_layout(win: ui.Scene<app.Msg>, a: app.App) -> str {
         if mark.value_len == 0u32 { continue }
         let start = mark.value_at.to_u64()
         let route = std.text.from_utf8_slice(bytes[start..start + mark.value_len.to_u64()]) ?? { continue }
-        if !route.starts_with("/") && !route.starts_with("page:") && !route.starts_with("pl-") && !route.starts_with("sel:") { continue }
+        let episode = route.starts_with("episode:")
+        if !episode && !route.starts_with("/") && !route.starts_with("page:") && !route.starts_with("pl-") && !route.starts_with("sel:") { continue }
         let r = win.slab.shown.presented[i]
-        items.push("[${wire.quote(route)},${r.x},${r.y + top},${r.w},${r.h},\"${win.slab.shown.id[i].bits}\"]")
+        let x = if episode { r.x - viewport.x } else { r.x }
+        let y = if episode { r.y - viewport.y } else { r.y }
+        items.push("[${wire.quote(route)},$x,${y + top},${r.w},${r.h},\"${win.slab.shown.id[i].bits}\"]")
     }
     "[${top},${most},[${std.text.join(items, ",")}],$filter_input,{${std.text.join(fields, ",")}},$list]"
 }

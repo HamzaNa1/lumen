@@ -782,6 +782,7 @@ priv fn run_desktop() -> u8 needs {
         let auto_focus = 0u64
         let last_mx: i32 = -1
         let last_my: i32 = -1
+        let x11 = host.linux() && host.env("WAYLAND_DISPLAY").is_empty()
         while open {
             for i in 0..16u64 { ev[i].kind = 0u32 }
             let wait_ms = if has_more_bg || scene.wants_frame_now() { 0u64 } else if a.playing() { 8u64 } else { 16u64 }
@@ -831,14 +832,16 @@ priv fn run_desktop() -> u8 needs {
                         deliver(mut scene, mut a, app.HostEvent { kind: "player.video_image", code: tex_id })
                     }
                 }
+                let events = std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64)
+                if x11 { match_wheel(a, mut scene, events) }
                 if a.scrollbar.target is .Some(_) || a.scrollbar.most > 0.0 { let _ = app.sync_scrollbar(mut a, mut scene) }
-                feedback.tick(mut a, mut scene, std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64))
+                feedback.tick(mut a, mut scene, events)
                 let kind = scene.step_host_with(a, mut win, app.draw)
                 if !(kind is ui.engine.FrameKind.Idle) {
-                    let focused = app.restore_select_focus(mut a, mut scene)
                     let moved = app.sync_select(mut a, mut scene)
                     let warned = app.sync_field_warning(mut a, mut scene)
-                    if app.sync_scrollbar(mut a, mut scene) || focused || moved || warned { kind = scene.step_host_with(a, mut win, app.draw) }
+                    if app.sync_scrollbar(mut a, mut scene) || moved || warned { kind = scene.step_host_with(a, mut win, app.draw) }
+                    if app.restore_focus(mut a, mut scene) { kind = scene.step_host_with(a, mut win, app.draw) }
                     feedback.prepare(a, mut scene, mut win)
                     let _ = win.present(mut scene, kind, scene.wants_frame())
                 }

@@ -202,18 +202,20 @@ function ellipsize(ctx, text, width) {
   return text.slice(0, stops[lo]) + end
 }
 
-function layoutText(ctx, runs) {
+function layoutText(ctx, runs, drawer) {
   const result = []
   for (const run of runs) {
     const { text, w, h, size, weight, face, align } = run
     if (!text || w <= 0 || h <= 0 || !size) continue
     const font = textFont(face, size)
     const poster = align === 1 && weight === 600 && Math.abs(h - size * 1.25) < 0.1
-    const popover = run.overlay && size === 14 && !run.ink.startsWith('rgba(255,255,255,')
+    const white = run.overlay && run.ink.startsWith('rgba(255,255,255,')
+    const popover = run.overlay && size === 14 && !drawer
     let spacing = '0px'
     if (poster) spacing = `${-0.005 * size}px`
     else if (size === 11 && h === 17 && weight === 600) spacing = '0.22px'
-    else if (align === 0 && weight >= 600 && (size >= 15 || popover)) spacing = `${size * (size >= 30 ? -0.02 : size >= 22 ? -0.015 : -0.01)}px`
+    else if (run.overlay && size === 11 && weight === 600) spacing = '0.66px'
+    else if (align === 0 && weight >= 600 && !white && (size >= 15 || popover)) spacing = `${size * (size >= 30 ? -0.02 : size >= 22 ? -0.015 : -0.01)}px`
     ctx.font = font
     ctx.letterSpacing = spacing
     const metrics = ctx.measureText(text)
@@ -314,7 +316,8 @@ function paintBackdrop(parent, index, dv, at) {
   pane.style.top = box(4)
   pane.style.width = box(8)
   pane.style.height = box(12)
-  pane.style.backdropFilter = pane.style.width === pane.style.height ? 'blur(10px)' : 'blur(24px) saturate(140%)'
+  pane.style.backdropFilter = half(QUAD.radii) === 0 ? 'blur(20px)' :
+    pane.style.width === pane.style.height ? 'blur(10px)' : 'blur(24px) saturate(140%)'
   pane.style.borderRadius = [0, 2, 4, 6].map(i => half(QUAD.radii + i) + 'px').join(' ')
   pane.style.opacity = half(QUAD.border + 6)
 }
@@ -939,9 +942,10 @@ export async function startLumenWeb(wasmUrl) {
     const nnames = pull(planes.names, nameCount)
     const nsurf = pull(planes.surfaces, surfCount)
 
+    const [layout, state] = readA11ySnapshot()
     const buf = e.memory.buffer
     const clips = new Uint8Array(buf, planes.clips.ptr, nc * STRIDE.clip)
-    const runs = layoutText(inkBase, readRuns(buf, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc))
+    const runs = layoutText(inkBase, readRuns(buf, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc), state?.player?.drawerOpen)
     const controls = readControls(buf, nctrl, nnames)
     const surfaces = readSurfaces(buf, nsurf)
     let focusValue = null
@@ -976,7 +980,6 @@ export async function startLumenWeb(wasmUrl) {
     paintScene(frame, width, height, scale, inkBase, inkOver, imageMap, backdrops)
 
     syncPortals(surfaces)
-    const [layout, state] = readA11ySnapshot()
     const filterInput = layout[3]
     if (filterInput && !controls.some(c => c.id === BigInt(filterInput[0]))) {
       const [id, x, y, w, h, value, name] = filterInput

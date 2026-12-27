@@ -58,8 +58,8 @@ pub fn on_msg(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg
     move cmds
 }
 
-// The trigger cannot take focus while a modal menu still covers it.
-pub fn restore_select_focus(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
+// A control covered by a modal can only take focus after the new layout is presented.
+pub fn restore_focus(mut a: App, mut scene: ui.Scene<Msg>) -> bool {
     let id = a.restore_trigger
     if id.is_none() { return false }
     a.restore_trigger = ui.Id.none()
@@ -226,7 +226,7 @@ priv fn handle_escape(mut a: App) {
     if !a.choice_open.is_empty() { a.close_choice(); return }
     if !a.menu.is_empty() { a.close_menus(); return }
     if a.playing() {
-        if a.player.drawer_open { a.player.drawer_open = false; return }
+        if a.player.drawer_open { a.close_episode_drawer(); return }
         if a.player.quality_menu_open { a.player.quality_menu_open = false; return }
         if a.player.settings_open { a.player.settings_open = false; a.player.track_memory_error = ""; return }
         if a.player.fullscreen { let _ = handle_player_action(mut a, "player-fullscreen", ""); return }

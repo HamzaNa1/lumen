@@ -431,6 +431,77 @@ priv fn controls_in_use(scene: ui.Scene<Msg>) -> bool {
     false
 }
 
+priv const UP_NEXT_NOTICE: f64 = 30.0
+
+pub fn PlayerState.up_next_in(p: PlayerState) -> Option<f64> {
+    if !p.ready || !p.error.is_empty() || p.next_dismissed || p.next_episode_json.is_empty() || p.duration <= 0.0 { return .None }
+    let remaining = (p.duration - p.position).max(0.0)
+    if remaining > UP_NEXT_NOTICE { .None } else { .Some(remaining) }
+}
+
+pub fn up_next_countdown(remaining: f64) -> str {
+    let count = remaining.max(1.0).ceil().to_i64()
+    if count == 1 { "Plays in 1 second" } else { "Plays in $count seconds" }
+}
+
+priv fn draw_up_next(a: App, mut v: ui.View<Msg>, remaining: f64, controls: bool) {
+    let next = a.player.next_episode_json
+    let width = (v.vp().w - 32.0).clamp(0.0, 460.0)
+    let height = 12.0 + line_height(11.0) + 2.0 + line_height(15.0) + 10.0 + 28.0 + 14.0
+    let panel = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.srgb(20u8, 20u8, 23u8, if a.desktop { 0.982 } else { 0.94 }))
+        border_w: 1.0
+        border: .Some(overlay_white(a.desktop, 0.12))
+        radius: 12.0
+        clip_children: true
+        shadow_blur: 40.0
+        shadow_dy: 16.0
+        shadow_alpha: 0.50
+    })
+    let label = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(col_accent()) })
+    let title = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(col_white()) })
+    let time = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(overlay_white(a.desktop, 0.62)) })
+    let bar = v.style(ui.Style { bg: .Some(col_accent()) })
+    let url = item_landscape_url(a, next, 320)
+    let code = episode_code_compact(next)
+    v.col("up_next_layer", ui.Box {
+        w: .Fill, h: .Fill, align: .End, justify: .End
+        pad: ui.Insets { right: 16.0, bottom: if controls { 124.0 } else { 16.0 } }
+    }, |mut v| {
+        v.stack("up_next", ui.Box {
+            style: panel, w: .Fixed { pt: width }, h: .Fixed { pt: height + 2.0 }, pad: ui.Insets.all(1.0)
+        }, |mut v| {
+            v.describe(0u8, "pl-up-next")
+            v.row("content", ui.Box { h: .Fill }, |mut v| {
+                if !url.is_empty() {
+                    let thumb = a.images.lookup(url)
+                    if thumb.is_none() {
+                        let empty = v.style(ui.Style { bg: .Some(overlay_white(a.desktop, 0.08)) })
+                        v.rect("thumb", ui.Box { style: empty, w: .Fixed { pt: 168.0 }, h: .Fill })
+                    } else { v.image("thumb", ui.Size { w: 168.0, h: height }, thumb) }
+                }
+                v.col("text", ui.Box { w: .Fill, pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0, bottom: 14.0 } }, |mut v| {
+                    v.text_box("label", if code.is_empty() { "UP NEXT" } else { "UP NEXT · $code" }, .Fill, .Fixed { pt: line_height(11.0) }, label)
+                    v.spacer("to_title", .Fill, .Fixed { pt: 2.0 })
+                    v.text_box("title", wire.text(next, "title"), .Fill, .Fixed { pt: line_height(15.0) }, title)
+                    v.spacer("to_actions", .Fill, .Fixed { pt: 10.0 })
+                    v.row("actions", ui.Box { gap: 10.0, align: .Center }, |mut v| {
+                        btn_sm_icon(mut v, "play_next", "play", "Start now", .Primary, false, Msg.Action { name: "player-episode", id: wire.text(next, "id") })
+                        v.describe(0u8, "pl-start-now")
+                        v.text_box("countdown", up_next_countdown(remaining), .Fill, .Fixed { pt: line_height(12.0) }, time)
+                    })
+                })
+            })
+            v.col("progress", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
+                let fill = (width - 2.0).max(0.0) * (1.0 - remaining / UP_NEXT_NOTICE).to_f32()
+                v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: fill }, h: .Fixed { pt: 3.0 } })
+            })
+        })
+    })
+}
+
 pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let p = a.player
     let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
@@ -590,67 +661,7 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             })
         }
 
-        // Up Next Card (absolute bottom-right layer, sits above console when visible)
-        if !inactive && !p.next_episode_json.is_empty() && !p.next_dismissed && p.duration > 0.0 && (p.duration - p.position) <= 30.0 {
-            let up_st = v.style(ui.Style {
-                overlay: true
-                blocks_input: true
-                bg: .Some(ui.Color.srgb(20u8, 20u8, 23u8, if a.desktop { 0.982 } else { 0.94 }))
-                border_w: 1.0
-                border: .Some(col_border_strong())
-                radius: 12.0
-                clip_children: true
-                shadow_blur: 40.0
-                shadow_dy: 16.0
-                shadow_alpha: 0.55
-            })
-            let nt = wire.text(p.next_episode_json, "title")
-            let nid = wire.text(p.next_episode_json, "id")
-            let code_part = episode_code_compact(p.next_episode_json)
-            let rem_f = if p.duration > p.position { p.duration - p.position } else { 0.0 }
-            let rem_s = rem_f.ceil().to_i64()
-            if rem_s < 1 { rem_s = 1 }
-            let cd_ratio = 1.0 - (rem_f.to_f32() / 30.0)
-            let up_w: f32 = if vp.w > 492.0 { 460.0 } else if vp.w > 320.0 { vp.w - 32.0 } else { 288.0 }
-            let up_lbl_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(col_accent()) })
-            let thumb = a.images.lookup(item_landscape_url(a, p.next_episode_json, 320))
-            let bar_fill_st = v.style(ui.Style { bg: .Some(col_accent()) })
-            let thumb_bg = v.style(ui.Style { bg: .Some(col_placeholder()), clip_children: true })
-            let bot_off: f32 = if chrome_visible { 124.0 } else { 16.0 }
-            v.col("up_next_layer", ui.Box {
-                w: .Fill
-                h: .Fill
-                align: .End
-                justify: .End
-                pad: ui.Insets { top: 0.0, left: 16.0, right: 16.0, bottom: bot_off, specified: true }
-            }, |mut v| {
-                v.col("up_next", ui.Box { style: up_st, w: .Fixed { pt: up_w }, gap: 0.0 }, |mut v| {
-                    v.row("un_body", ui.Box { gap: 0.0, align: .Center }, |mut v| {
-                        if !thumb.is_none() {
-                            v.stack("thumb_w", ui.Box { style: thumb_bg, w: .Fixed { pt: 168.0 }, h: .Fixed { pt: 95.0 } }, |mut v| {
-                                v.image("img", ui.Size { w: 168.0, h: 95.0 }, thumb)
-                            })
-                        }
-                        v.col("un_txt", ui.Box { w: .Fill, pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0, bottom: 12.0, specified: true }, gap: 5.0 }, |mut v| {
-                            let code = if !code_part.is_empty() { "UP NEXT · $code_part" } else { "UP NEXT" }
-                            v.text("uh", code, up_lbl_st)
-                            v.text("ut", nt, title_st)
-                            v.row("ua", ui.Box { gap: 10.0, align: .Center }, |mut v| {
-                                btn_sm_icon(mut v, "play_next", "play", "Start now", .Primary, false, Msg.Action { name: "player-episode", id: nid })
-                                let unit = if rem_s == 1 { "second" } else { "seconds" }
-                                v.text("cd", "Plays in $rem_s $unit", sub_st)
-                            })
-                        })
-                    })
-                    v.row("un_bar_row", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 } }, |mut v| {
-                        let fw = up_w * (if cd_ratio < 0.0 { 0.0 } else if cd_ratio > 1.0 { 1.0 } else { cd_ratio })
-                        if fw > 0.0 {
-                            v.rect("un_fill", ui.Box { style: bar_fill_st, w: .Fixed { pt: fw }, h: .Fill })
-                        }
-                    })
-                })
-            })
-        }
+        if p.up_next_in() is .Some(remaining) { draw_up_next(a, mut v, remaining, chrome_visible) }
 
         // Bottom Console (absolute bottom layer)
         if chrome_visible {
@@ -1282,81 +1293,6 @@ priv fn draw_playback_info_overlay(a: App, mut v: ui.View<Msg>) needs { LabelMet
     v.end(move pos)
 }
 
-priv fn draw_drawer_episode_card(a: App, mut v: ui.View<Msg>, idx: u64, ep: str, current_id: str, width: f32) needs { LabelMetrics } {
-    let eid = wire.text(ep, "id")
-    let current = eid == current_id
-    let code = episode_code(ep)
-    let ratio = progress_ratio(ep)
-    let img = a.images.lookup(item_landscape_url(a, ep, 320))
-    let card_key = "ep_$idx"
-    let card_id = ui.Id.child(v.scope_id(), card_key)
-    let hovered = v.hover_within(card_id)
-    let title_font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
-    let title_fit = fit_ellipsis(mut v, wire.text(ep, "title"), width, title_font)
-    let b_st = st_bold(mut v)
-    let m_st = st_faint_reg(mut v)
-    let cur_sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(col_accent()) })
-
-    let outer_ring_st = v.style(ui.Style {
-        border_w: if current { 2.0 } else { 0.0 }
-        border: if current { .Some(col_accent()) } else { .None }
-        radius: 12.0
-        pad: ui.Insets.all(4.0)
-    })
-    let height = width * 0.5625
-
-    v.col(card_key, ui.Box { w: .Fixed { pt: width + 8.0 }, gap: 5.0 }, |mut v| {
-        v.on_click(Msg.Action { name: "player-episode", id: eid.clone() })
-        v.describe(0u8, "episode:$eid")
-        v.stack("art_ring", ui.Box { style: outer_ring_st, w: .Fixed { pt: width + 8.0 }, h: .Fixed { pt: height + 8.0 } }, |mut v| {
-            v.stack("art_w", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height } }, |mut v| {
-                draw_artwork(a, mut v, "art", width, height, img, wire.text(ep, "title"), "tv")
-                if hovered {
-                    let scrim_st = v.style(ui.Style {
-                        gradient: .Some(ui.Gradient {
-                            from: ui.Color.srgb(0u8, 0u8, 0u8, 0.0)
-                            to: ui.Color.srgb(0u8, 0u8, 0u8, 0.55)
-                            vertical: true
-                        })
-                        radius: 8.0
-                    })
-                    v.rect("scrim", ui.Box { style: scrim_st, w: .Fill, h: .Fill })
-                    v.decorative()
-                    let play_id = ui.Id.child(v.scope_id(), "play_wrap")
-                    let play_hov = v.hover_within(play_id)
-                    let play_st = v.style(ui.Style {
-                        bg: .Some(if play_hov { col_accent() } else { ui.Color.srgb(12u8, 12u8, 14u8, 0.80) })
-                        border_w: 1.0
-                        border: .Some(if play_hov { col_accent() } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.16) })
-                        corners: .Circle
-                    })
-                    v.col("play_ctr", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-                        v.row("play_wrap", ui.Box { style: play_st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }, |mut v| {
-                            v.on_click(Msg.Action { name: "player-episode", id: eid })
-                            draw_icon(mut v, "ic", "play", 17.0, if play_hov { col_accent_ink() } else { col_white() })
-                        })
-                    })
-                }
-                if ratio > 0.0 {
-                    v.col("prog_w", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.all(8.0) }, |mut v| {
-                        v.decorative()
-                        lumen_progress_bar(mut v, "prog", ratio, width - 16.0, 3.0, col_accent())
-                    })
-                }
-            })
-        })
-        let ep_sub = if current {
-            if !code.is_empty() { "$code · Now playing" } else { "Now playing" }
-        } else {
-            episode_card_subtitle(ep)
-        }
-        v.col("caption", ui.Box { gap: 1.0, pad: ui.Insets.xy(4.0, 0.0) }, |mut v| {
-            v.text_box("t", title_fit, .Fill, .Fixed { pt: 18.85 }, b_st)
-            v.text_box("s", ep_sub, .Fill, .Fixed { pt: 17.4 }, if current { cur_sub_st } else { m_st })
-        })
-    })
-}
-
 // A long-running series uses a season picker so opening the drawer has bounded fan-out.
 pub fn pick_season(p: PlayerState) -> bool { p.seasons.len() > 5u64 }
 
@@ -1434,24 +1370,122 @@ pub fn drawer_groups(p: PlayerState) -> Vec<EpisodeGroup> {
     groups
 }
 
+pub fn episode_list_id() -> ui.Id {
+    ui.key("player_shell").child("player_root").child("ep_drawer_root").child("pos").child("ep_drawer").child("body").child("eps")
+}
+
+pub fn App.close_episode_drawer(mut a: App) {
+    a.player.drawer_open = false
+    a.player.drawer_reveal = .Idle
+    a.player.drawer_heading = .None
+    if a.desktop && !a.keyboard_focus.is_none() {
+        a.restore_trigger = ui.key("player_shell").child("player_root").child("top_layer").child("top_bar").child("episodes")
+    }
+}
+
+priv fn episode_gutter(a: App) -> f32 {
+    if a.scrollbar.key == episode_list_id().bits { scrollbar_width(a) } else { 0.0 }
+}
+
+priv fn season_heading_height() -> f32 { 20.0 + line_height(12.0) }
+
+pub fn sync_episodes(mut a: App, mut scene: ui.Scene<Msg>, list: ui.Id) -> bool {
+    let viewport = scene.rect_of(list) ?? { return false }
+    let previous = scene.scroll_of(list)
+    let gutter = episode_gutter(a)
+    // Center once the playing episode has arrived and the grid has its final column width.
+    let current = ui.Id.none()
+    if !(a.player.drawer_reveal is .Idle) && a.choice_open.is_empty() {
+        for mark in scene.slab.v.decl.marks {
+            let i = mark.node.to_u64()
+            if mark.flags & ui.SELECTED == 0u8 || i >= scene.slab.shown.presented.len() { continue }
+            let card = scene.slab.shown.presented[i]
+            let top = previous + card.y - viewport.y + (card.h - viewport.h) * 0.5
+            a.scrollbar.target = .Some(top.round())
+            current = scene.slab.shown.id[i]
+            break
+        }
+    }
+    let moved = a.scrollbar.sync(mut scene, list)
+    if !current.is_none() && gutter == episode_gutter(a) {
+        if a.player.drawer_reveal is .Focus { a.restore_trigger = current }
+        a.player.drawer_reveal = .Idle
+    }
+
+    let pinned: Option<(u64, f32)> = .None
+    if !pick_season(a.player) {
+        for i in 0..a.player.seasons.len() {
+            let section = scene.rect_of(list.index(i)) ?? { break }
+            let inside = viewport.y - section.y + a.scrollbar.offset - previous
+            if inside > 0.0 && inside < section.h {
+                pinned = .Some((i, inside.min(section.h - season_heading_height())))
+                break
+            }
+        }
+    }
+    if pinned == a.player.drawer_heading { return moved }
+    a.player.drawer_heading = pinned
+    scene.invalidate()
+    true
+}
+
+priv fn episode_grid(a: App, mut v: ui.View<Msg>, groups: [EpisodeGroup], width: f32) needs { LabelMetrics } {
+    let columns = if width >= 366.0 { 2u64 } else { 1u64 }
+    let art_width = if columns == 2 { (width - 46.0) / 2.0 } else { width - 32.0 }
+    let background = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(24u8, 24u8, 27u8, 1.0))
+        pad: ui.Insets.xy(16.0, 10.0)
+    })
+    let label = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(col_muted()) })
+    v.scroll("eps", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { bottom: 20.0 } }, |mut v| {
+        for si in 0..groups.len() {
+            let group = groups[si]
+            let heading = if group.title.is_empty() { 0.0 } else { season_heading_height() }
+            v.stack_ix(si, ui.Box {}, |mut v| {
+                v.col("ep_grid", ui.Box {
+                    pad: ui.Insets { left: 16.0, right: 16.0, top: heading + 4.0, bottom: 16.0 }
+                    gap: 18.0
+                }, |mut v| {
+                    for row in 0..((group.episodes.len() + columns - 1) / columns) {
+                        v.row_ix(row, ui.Box { gap: 14.0 }, |mut v| {
+                            for col in 0..columns {
+                                let i = row * columns + col
+                                if i < group.episodes.len() {
+                                    draw_media_card(a, mut v, "ep_$i", group.episodes[i], art_width, MediaCardOpts { context: .Episodes })
+                                }
+                            }
+                        })
+                    }
+                })
+                if heading > 0.0 {
+                    let top = if a.player.drawer_heading is .Some((i, y)) && i == si { y } else { 0.0 }
+                    v.col("pin", ui.Box { pad: ui.Insets { top } }, |mut v| {
+                        v.row("season", ui.Box { style: background, h: .Fixed { pt: heading } }, |mut v| {
+                            v.describe(0u8, "episode:heading-$si")
+                            v.text("title", group.title, label)
+                        })
+                        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                            if ev.kind is .Down { .Take } else { .Pass }
+                        })
+                    })
+                }
+            })
+        }
+    })
+}
+
 priv fn draw_episodes_drawer(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let p = a.player
     let groups = drawer_groups(p)
     let m_st = st_muted(mut v)
     let width: f32 = if v.vp().w < 420.0 { v.vp().w - 1.0 } else { 419.0 }
-    let columns = if width >= 366.0 { 2u64 } else { 1u64 }
-    let art_width = if columns == 2 { (width - 46.0) / 2.0 } else { width - 32.0 }
-    let sec_h_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
-        color: .Some(col_muted())
-        bg: .Some(ui.Color.srgb(24u8, 24u8, 27u8, 1.0))
-        pad: ui.Insets.xy(16.0, 10.0)
-    })
+    let gutter = episode_gutter(a)
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
     let drawer_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
         bg: .Some(col_drawer_bg(a.desktop))
+        frost: 1.0
         shadow_blur: 80.0
         shadow_dy: 24.0
         shadow_alpha: 0.60
@@ -1464,8 +1498,8 @@ priv fn draw_episodes_drawer(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>
             v.rect("dr_sep", ui.Box { style: sep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
             v.col("ep_drawer", ui.Box { style: drawer_st, w: .Fixed { pt: width }, h: .Fill }, |mut v| {
                 v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
-                v.row("dh", ui.Box { h: .Fixed { pt: 61.7 }, pad: ui.Insets.xy(16.0, 12.0), align: .Center }, |mut v| {
-                    v.col("dt", ui.Box { w: .Fill, gap: 2.0 }, |mut v| {
+                v.row("dh", ui.Box { pad: ui.Insets.xy(16.0, 12.0), align: .Center, gap: 10.0 }, |mut v| {
+                    v.col("dt", ui.Box { w: .Fill }, |mut v| {
                         let sh = episode_show_title(p.item_json)
                         if !sh.is_empty() {
                             v.text("sh", sh, st_heading(mut v, 14.0))
@@ -1474,7 +1508,7 @@ priv fn draw_episodes_drawer(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>
                             v.text("t", "Episodes", st_heading(mut v, 14.0))
                         }
                     })
-                    btn_icon(mut v, "cl", "x", 32.0, false, Msg.Action { name: "player-drawer", id: "" })
+                    btn_icon_opt(mut v, "cl", "x", 32.0, false, false, false, Msg.Action { name: "player-drawer", id: "" }, 19.0)
                 })
                 if pick_season(p) {
                     let labels: Vec<str> = []
@@ -1508,30 +1542,9 @@ priv fn draw_episodes_drawer(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>
                     })
                 }
                 if !groups.is_empty() {
-                    v.scroll("eps", ui.Box { h: .Fill, pad: ui.Insets { bottom: 20.0 } }, |mut v| {
-                        for si in 0..groups.len() {
-                            let group = groups[si]
-                            v.col_ix(si, ui.Box {}, |mut v| {
-                                if !group.title.is_empty() {
-                                    v.text_box("sh", group.title, .Fill, .Fixed { pt: 37.4 }, sec_h_st)
-                                }
-                                v.col("ep_grid", ui.Box {
-                                    pad: ui.Insets { left: 12.0, right: 12.0, bottom: 16.0 }
-                                    gap: 14.0
-                                }, |mut v| {
-                                    for row in 0..((group.episodes.len() + columns - 1) / columns) {
-                                        v.row_ix(row, ui.Box { gap: 6.0 }, |mut v| {
-                                            for col in 0..columns {
-                                                let i = row * columns + col
-                                                if i < group.episodes.len() {
-                                                    draw_drawer_episode_card(a, mut v, i, group.episodes[i], p.id, art_width)
-                                                }
-                                            }
-                                        })
-                                    }
-                                })
-                            })
-                        }
+                    v.row("body", ui.Box { h: .Fill }, |mut v| {
+                        episode_grid(a, mut v, groups.view_of(), width - gutter)
+                        if gutter > 0.0 { draw_scrollbar(a, mut v, a.scrollbar.height) }
                     })
                 }
             })
@@ -1708,8 +1721,10 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
         }
         "player-drawer" => {
             a.close_menus()
-            a.player.drawer_open = !a.player.drawer_open
-            if a.player.drawer_open {
+            if a.player.drawer_open { a.close_episode_drawer() }
+            else {
+                a.player.drawer_open = true
+                a.player.drawer_reveal = if a.desktop && !a.keyboard_focus.is_none() { .Focus } else { .Center }
                 a.player.drawer_season_id = item_season_id(a.player.item_json)
                 load_drawer(mut a)
             }
@@ -1717,7 +1732,7 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
         }
         "player-episode" => {
             if id == a.player.id {
-                a.player.drawer_open = false
+                a.close_episode_drawer()
                 return true
             }
             let from_ep = ""

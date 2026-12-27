@@ -83,7 +83,13 @@ priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { LibLoad, F
     if order == 1 { 1.0 } else if order == 2 { -1.0 } else { 0.0 }
 }
 
-// Leave joining scripts, combining marks and truncated runs to the host shaper.
+// Keep joining scripts, combining sequences and bidirectional text in the host shaper.
+priv fn spacing_letter(cp: u32) -> bool {
+    (cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0x24f) ||
+        (cp >= 0x370 && cp <= 0x482) || (cp >= 0x48a && cp <= 0x52f) ||
+        (cp >= 0x1e00 && cp <= 0x1eff) || (cp >= 0x2010 && cp <= 0x2027)
+}
+
 priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracking: f32) needs { ui.WindowHost } {
     let run = win.core.fb.runs[i]
     if (run.align & 3u8) > 2u8 || run.byte_len < 2u32 || run.byte_len > 80u32 { return }
@@ -91,11 +97,20 @@ priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracki
     let end = b + run.byte_len.to_u64()
     if end > text.len() { return }
     let word = text[b..end]
-    for ch in word { if ch < 32u8 || ch > 126u8 { return } }
+    let offsets: [u8; 81] = [0; 81]
+    let count = 0u64
+    let at = 0u64
+    while at < word.len() {
+        let (cp, n) = ui.utf8_scalar(word, at, word.len())
+        if !spacing_letter(cp) { return }
+        count += 1
+        at += n
+        offsets[count] = at.to_u8()
+    }
     let r = std.simd.f32x4.to_array(run.rect)
     // Measure advances in ems so the host's quarter-pixel font cache doesn't round each letter.
     let em = size / 1000.0
-    let width = win.measure_bytes(word, 1000.0, run.face, []) * em + tracking * word.len().to_f32()
+    let width = win.measure_bytes(word, 1000.0, run.face, []) * em + tracking * count.to_f32()
     if width > r[2] + 1.0 { return }
     let start = match run.align & 3u8 {
         1u8 => (r[2] - width) * 0.5,
@@ -103,19 +118,22 @@ priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracki
         _ => 0.0,
     }
     let mono = run.face == ui.FACE_MONO
-    let cell = width / word.len().to_f32()
+    let cell = width / count.to_f32()
     let ideal = start
     let actual = start
     let x = start
     let from = 0u64
     let part = run
     part.align = run.align & ~3u8
-    for j in 1u64..word.len() + 1u64 {
-        if j != word.len() {
+    for k in 1u64..count + 1u64 {
+        let j = offsets[k].to_u64()
+        if k != count {
             // Pair advances retain kerning without measuring every prefix of a long label.
             let advance = if mono { cell } else {
-                let pair = win.measure_bytes(word[j - 1u64..j + 1u64], 1000.0, run.face, [])
-                let next = win.measure_bytes(word[j..j + 1u64], 1000.0, run.face, [])
+                let left = offsets[k - 1u64].to_u64()
+                let right = offsets[k + 1u64].to_u64()
+                let pair = win.measure_bytes(word[left..right], 1000.0, run.face, [])
+                let next = win.measure_bytes(word[j..right], 1000.0, run.face, [])
                 (pair - next) * em
             }
             ideal += advance + tracking
@@ -133,10 +151,11 @@ priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracki
     }
 }
 
-priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32) needs { ui.WindowHost } {
+priv fn align_text(mut win: ui.Window, bytes: [u8], a: app.App, subpixels: f32) needs { ui.WindowHost } {
     if !host.linux() { return }
     let scale = win.ui_scale()
     if scale <= 0.0 { return }
+    let video = a.playing()
     let lcd = !video && subpixels != 0.0 && scale == 1.0
     let count = win.core.fb.runs.len()
     for i in 0..count {
@@ -162,13 +181,16 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32)
         ])
         let poster = (run.align & 3u8) == 1u8 && run.face == ui.FACE_SEMIBOLD && (rect[3] - size * 1.25).abs() < 0.1
         let overlay = (run.align & TEXT_OVERLAY) != 0
-        let popover = overlay && size == 14.0 && run.rgba[0] != 255u8
-        let heading = (run.align & 3u8) == 0u8 && (size >= 15.0 || popover) && (run.face == ui.FACE_BOLD || run.face == ui.FACE_SEMIBOLD)
-        if poster || heading {
-            let tracking = if poster { -0.005 } else if size >= 30.0 { -0.02 } else if size >= 22.0 { -0.015 } else { -0.01 }
+        let white = overlay && run.rgba[0] == 255u8
+        let overline = overlay && size == 11.0 && run.face == ui.FACE_SEMIBOLD && rect[3] == app.line_height(11.0)
+        let popover = overlay && size == 14.0 && !a.player.drawer_open
+        let heading = (run.align & 3u8) == 0u8 && !white && (size >= 15.0 || popover) &&
+            (run.face == ui.FACE_BOLD || run.face == ui.FACE_SEMIBOLD)
+        if poster || heading || overline {
+            let tracking = if overline { 0.06 } else if poster { -0.005 } else if size >= 30.0 { -0.02 } else if size >= 22.0 { -0.015 } else { -0.01 }
             let pt = if poster { (rect[3] * 64.0 / 1.25).floor() / 64.0 } else { size }
             letter_spacing(mut win, i, bytes, pt, tracking * pt)
-        } else if scale == 1.0 && size <= 14.0 && run.face <= ui.FACE_MONO {
+        } else if scale == 1.0 && size <= 15.0 && run.face <= ui.FACE_MONO {
             letter_spacing(mut win, i, bytes, size, 0.0)
         }
     }

@@ -132,11 +132,23 @@ pub fn a11y_snapshot(a: App) -> str {
         .Failed => "Could not copy playback info",
         _ => "Copy playback info"
     }
-    let drawer_episodes: Vec<str> = []
+    let episode_groups: Vec<str> = []
     if p.drawer_open {
         for group in drawer_groups(p) {
-            for ep in group.episodes { drawer_episodes.push(ep.clone()) }
+            let episodes: Vec<str> = []
+            for ep in group.episodes {
+                let id = wire.text(ep, "id")
+                episodes.push(j_obj([
+                    "\"id\":${j_str(id)}", "\"title\":${j_str(wire.text(ep, "title"))}",
+                    "\"subtitle\":${j_str(episode_card_subtitle(ep, id == p.id))}"
+                ]))
+            }
+            episode_groups.push(j_obj(["\"title\":${j_str(group.title)}", "\"episodes\":${j_arr(episodes)}"]))
         }
+    }
+    let countdown = match p.up_next_in() {
+        .Some(remaining) => j_str(up_next_countdown(remaining)),
+        .None => "null"
     }
     let player_json = j_obj([
         "\"id\":${j_str(p.id)}",
@@ -171,7 +183,7 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"hasEpisodes\":${!p.show_id.is_empty() || !p.drawer_season_id.is_empty() || !p.seasons.is_empty()}",
         "\"drawerOpen\":${p.drawer_open}",
         "\"drawerError\":${j_str(p.episodes_error)}",
-        "\"drawerLoading\":${p.drawer_open && a.waiting("drawer", "") && drawer_episodes.is_empty()}",
+        "\"drawerLoading\":${p.drawer_open && a.waiting("drawer", "") && episode_groups.is_empty()}",
         "\"drawerSeasonId\":${j_str(p.drawer_season_id)}",
         "\"settingsOpen\":${p.settings_open}",
         "\"qualityMenuOpen\":${p.quality_menu_open}",
@@ -186,7 +198,8 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"trackMemoryError\":${j_str(p.track_memory_error)}",
         "\"chapters\":${if p.chapters_json.trim().starts_with("[") { p.chapters_json } else { "[]" }}",
         "\"seasons\":${if p.drawer_open && pick_season(p) { j_arr(p.seasons) } else { "[]" }}",
-        "\"episodes\":${j_arr(drawer_episodes)}",
+        "\"episodeGroups\":${j_arr(episode_groups)}",
+        "\"upNext\":$countdown",
         "\"nextEpisode\":${if p.next_episode_json.trim().starts_with("{") { p.next_episode_json } else { "null" }}",
         "\"prevEpisode\":${if p.prev_episode_json.trim().starts_with("{") { p.prev_episode_json } else { "null" }}"
     ])
