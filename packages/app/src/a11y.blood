@@ -251,20 +251,28 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"gpuJobs\":${j_str(a.encoding.gpu_jobs)}"
     ]) }
 
-    let match_json = j_obj([
-        "\"itemId\":${j_str(a.match_state.item_id)}",
-        "\"kind\":${j_str(a.match_state.kind)}",
-        "\"tab\":${j_str(a.match_state.tab)}",
-        "\"selectedId\":${j_str(a.match_state.selected_id)}",
-        "\"currentTmdbId\":${j_str(a.match_state.current_tmdb_id)}",
-        "\"selectedOrder\":${j_str(a.match_state.selected_order)}",
-        "\"currentOrder\":${j_str(a.match_state.current_order)}",
-        "\"scanStatus\":${j_str(a.match_state.scan_status)}",
-        "\"loading\":${a.match_state.loading}",
-        "\"error\":${j_str(a.match_state.error)}",
-        "\"results\":${if a.match_state.results_json.trim().starts_with("{") { a.match_state.results_json } else { "{}" }}",
-        "\"orders\":${if a.match_state.orders_json.trim().starts_with("{") { a.match_state.orders_json } else { "{}" }}"
-    ])
+    let match_json = if a.dialog != "item" { "{}" } else {
+        let m = a.match_state
+        let fields: Vec<str> = [
+            "\"itemId\":${j_str(m.item_id)}",
+            "\"kind\":${j_str(m.kind)}",
+            "\"tab\":${j_str(m.tab)}",
+            "\"scanStatus\":${j_str(m.scan_status)}",
+            "\"loading\":${match_busy(a)}"
+        ]
+        if m.tab == "order" {
+            fields.push("\"error\":${j_str(m.orders_error)}")
+            fields.push("\"selectedOrder\":${j_str(m.selected_order)}")
+            fields.push("\"currentOrder\":${j_str(m.current_order)}")
+            fields.push("\"orders\":${if m.orders_json.trim().starts_with("{") { m.orders_json } else { "{}" }}")
+        } else {
+            fields.push("\"error\":${j_str(m.error)}")
+            fields.push("\"selectedId\":${j_str(m.selected_id)}")
+            fields.push("\"currentTmdbId\":${j_str(m.current_tmdb_id)}")
+            fields.push("\"results\":${if m.results_json.trim().starts_with("{") { m.results_json } else { "{}" }}")
+        }
+        j_obj(fields)
+    }
 
     let browse_json = j_obj([
         "\"sort\":${j_str(a.field("browse_sort"))}",

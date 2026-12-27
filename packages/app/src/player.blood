@@ -1316,8 +1316,7 @@ pub fn pick_season(p: PlayerState) -> bool { p.seasons.len() > 5u64 }
 priv fn load_children(mut a: App, parent: str, cursor: str) {
     if parent.is_empty() || a.offline || a.waiting("drawer", parent) { return }
     if cursor.is_empty() && a.player.episodes.contains(parent) { return }
-    let more = if cursor.is_empty() { "" } else { "&cursor=${wire.component(cursor)}" }
-    let _ = a.send("drawer", parent.clone(), "GET", "/items/$parent/children?limit=100$more", "", false)
+    let _ = a.send("drawer", parent.clone(), "GET", children_path(parent, cursor), "", false)
 }
 
 pub fn load_drawer(mut a: App) {

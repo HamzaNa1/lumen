@@ -126,7 +126,6 @@ pub struct MatchState {
     scan_run_id: str = ""
     scan_status: str = ""
     scan_failed: bool = false
-    loading: bool = false
     error: str = ""
 }
 

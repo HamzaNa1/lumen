@@ -1357,10 +1357,6 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
     dlg.appendChild(btn('Cancel', () => dispatch({ kind: 'closeDialog' })))
   } else if (s.dialog === 'item') {
     const m = s.match || {}
-    if (m.kind === 'show') {
-      dlg.appendChild(segmented('match_tabs', 'Item settings', [['match', 'TMDb match'], ['order', 'Episode order']],
-        m.tab || 'match', id => dispatch({ kind: 'action', name: 'match-tab', id }), focusAfter))
-    }
     if (m.error) {
       dlg.appendChild(el('div', { role: 'alert', text: m.error }))
       if (m.tab === 'order') dlg.appendChild(btn('Retry', () => dispatch({ kind: 'action', name: 'match-retry-orders' })))
@@ -1606,6 +1602,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   let lastGeometry = ''
   let lastGridIds = []
   let lastGridKey = ''
+  let lastMatchKey = ''
+  let lastMatchTab = ''
   let autoLoadedCursor = ''
 
   function focusAfter(key) {
@@ -1614,6 +1612,27 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
 
   function updateLibraryLinks(libraries) {
     semanticBase.querySelector('[data-library-links]')?.replaceChildren(...libraryLinks(libraries, dispatch))
+  }
+
+  function updateDialog(state) {
+    const match = state.dialog === 'item' ? state.match : null
+    const key = match && JSON.stringify(match)
+    if (key && key === lastMatchKey) return
+    lastMatchKey = key
+    const body = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)
+    const tab = match?.kind === 'show' ? match.tab || 'match' : ''
+    // A late episode-order response must not detach a tab between pointer down and click.
+    if (tab && tab === lastMatchTab) {
+      semanticOver.lastElementChild.replaceWith(body)
+      return
+    }
+    lastMatchTab = tab
+    semanticOver.replaceChildren()
+    if (tab) {
+      semanticOver.appendChild(segmented('match_tabs', 'Item settings', [['match', 'TMDb match'], ['order', 'Episode order']],
+        tab, id => dispatch({ kind: 'action', name: 'match-tab', id }), focusAfter))
+    }
+    if (body) semanticOver.appendChild(body)
   }
 
   let io = null
@@ -1852,9 +1871,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     }
 
     if (mode === 'workspace') positionMedia(semanticBase, layout, blocked, true)
-    semanticOver.replaceChildren()
-    const dlg = renderDialogMirror(overlayRoot, state, dispatch, focusAfter)
-    if (dlg) semanticOver.appendChild(dlg)
+    updateDialog(state)
     positionControls(semanticBase, places, layout, scrollTo)
     positionControls(semanticOver, places, layout, scrollTo)
     if (state.player?.drawerOpen) playerMirror?.positionDrawer(layout, blocked)

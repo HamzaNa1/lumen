@@ -414,7 +414,6 @@ priv fn handle_submit(mut a: App, form: str, mut cmds: ui.Cmds<Msg>) {
         "match" => {
             let iid = a.match_state.item_id.clone()
             let q = wire.component(a.field("match_query").trim())
-            a.match_state.loading = true
             a.match_state.error = ""
             let _ = a.send("match", "search", "GET", "/items/$iid/match?query=$q", "", false)
         }
@@ -1278,9 +1277,8 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
             }
         }
         "match" => {
-            if req.key != "poll" { a.match_state.loading = false }
             if !ok {
-                if req.key == "orders" {
+                if req.key == "orders" || req.key == "save-order" {
                     a.match_state.orders_error = error_message(status, body)
                     a.match_state.orders_loaded = true
                 } else if req.key == "poll" {
@@ -1333,49 +1331,27 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     a.match_state.selected_order = cur
                     a.match_state.tmdb_series_id = tsid
                 }
-                "apply" => {
-                    a.match_state.current_tmdb_id = a.match_state.selected_id.clone()
-                    a.match_state.current_order = ""
-                    a.match_state.selected_order = ""
+                "apply" | "save-order" => {
+                    if req.key == "apply" {
+                        a.match_state.current_tmdb_id = a.match_state.selected_id.clone()
+                        a.match_state.current_order = ""
+                        a.match_state.selected_order = ""
+                    } else {
+                        a.match_state.current_order = a.match_state.selected_order.clone()
+                    }
                     a.match_state.scan_failed = false
-                    let run_id = wire.text(body, "runId")
-                    if !run_id.is_empty() {
-                        a.match_state.scan_run_id = run_id
+                    a.match_state.scan_run_id = wire.text(body, "runId")
+                    if a.match_state.scan_run_id.is_empty() {
+                        refresh_matched_item(mut a)
+                    } else {
                         a.match_state.scan_status = "Saved. Refreshing details from TMDb…"
                         a.emit(cmd_timer(TIMER_MATCH_POLL, 500u64))
-                    } else {
-                        a.match_state.scan_status = "Details refreshed."
-                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
-                    }
-                    if a.match_state.kind == "show" {
-                        let _ = a.send("match", "orders", "GET", "/items/${a.match_state.item_id}/episode-orders", "", false)
-                    }
-                }
-                "save-order" => {
-                    a.match_state.current_order = a.match_state.selected_order.clone()
-                    a.match_state.scan_failed = false
-                    let run_id = wire.text(body, "runId")
-                    if !run_id.is_empty() {
-                        a.match_state.scan_run_id = run_id
-                        a.match_state.scan_status = "Saved. Refreshing details from TMDb…"
-                        a.emit(cmd_timer(TIMER_MATCH_POLL, 500u64))
-                    } else {
-                        a.match_state.scan_status = "Details refreshed."
-                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
-                        a.force_get("children:${a.match_state.item_id}", "/items/${a.match_state.item_id}/children?limit=200")
                     }
                 }
                 "poll" => {
                     let st = wire.text(body, "status")
                     if st == "succeeded" {
-                        a.match_state.scan_run_id = ""
-                        a.match_state.scan_status = "Details refreshed."
-                        a.match_state.scan_failed = false
-                        a.force_get("item:${a.match_state.item_id}", "/items/${a.match_state.item_id}")
-                        if a.match_state.kind == "show" {
-                            a.force_get("children:${a.match_state.item_id}", "/items/${a.match_state.item_id}/children?limit=200")
-                            let _ = a.send("match", "orders", "GET", "/items/${a.match_state.item_id}/episode-orders", "", false)
-                        }
+                        refresh_matched_item(mut a)
                     } else if st == "failed" || st == "cancelled" {
                         a.match_state.scan_run_id = ""
                         a.match_state.scan_status = "Couldn’t finish refreshing details from TMDb."

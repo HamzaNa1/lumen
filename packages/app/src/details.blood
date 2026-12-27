@@ -4,15 +4,42 @@ pub fn detail_route(a: App) -> bool {
     wire.one_of(a.section, ["item", "show", "season", "episode"]) && !a.library.is_empty()
 }
 
+priv fn children_path(parent: str, cursor: str = "") -> str {
+    let more = if cursor.is_empty() { "" } else { "&cursor=${wire.component(cursor)}" }
+    "/items/$parent/children?limit=100$more"
+}
+
 pub fn prepare_details(mut a: App) {
     if !detail_route(a) { return }
     let id = a.library.clone()
     a.load_get("item:$id", "/items/$id")
     if a.section == "show" || a.section == "season" {
-        a.load_get("children:$id", "/items/$id/children?limit=100")
+        a.load_get("children:$id", children_path(id))
     }
     if a.section == "show" {
         a.load_get("nextup:$id", "/items/$id/next-up")
+    }
+}
+
+priv fn match_busy(a: App) -> bool {
+    let lookup = if a.match_state.tab == "order" { "orders" } else { "search" }
+    a.waiting("match", lookup) || a.waiting("match", "apply") || a.waiting("match", "save-order")
+}
+
+priv fn load_episode_orders(mut a: App) {
+    let id = a.match_state.item_id.clone()
+    let _ = a.send("match", "orders", "GET", "/items/$id/episode-order", "", false)
+}
+
+priv fn refresh_matched_item(mut a: App) {
+    let id = a.match_state.item_id.clone()
+    a.match_state.scan_run_id = ""
+    a.match_state.scan_status = "Details refreshed."
+    a.match_state.scan_failed = false
+    a.force_get("item:$id", "/items/$id")
+    if a.match_state.kind == "show" {
+        a.force_get("children:$id", children_path(id))
+        load_episode_orders(mut a)
     }
 }
 
@@ -821,6 +848,7 @@ pub fn draw_details(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
 
 pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
     let m = a.match_state
+    let loading = match_busy(a)
     let title = if m.kind == "show" { "Show settings" } else { "Movie settings" }
     let item = a.data("item:${m.item_id}")
     let configured = wire.flag(item, "metadataProviderConfigured")
@@ -905,7 +933,7 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                         v.text("intro", "Choose the order that matches your season folders. Your files and episode numbers stay the same.", m_st)
                         if !m.orders_error.is_empty() {
                             alert_banner(mut v, "oerr", m.orders_error)
-                            btn_secondary(mut v, "retry_ord", "Retry", m.loading, Msg.Action { name: "match-retry-orders", id: "" })
+                            btn_secondary(mut v, "retry_ord", "Retry", loading, Msg.Action { name: "match-retry-orders", id: "" })
                         } else if !m.orders_loaded {
                             v.row("ld", ui.Box { gap: 8.0, align: .Center }, |mut v| {
                                 ui.kit.spinner(mut v, "sp", 15.0, col_faint())
@@ -997,8 +1025,8 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                             }
                         })
                         let unchanged = m.selected_order == m.current_order
-                        btn_primary(mut v, "save", if m.loading { "Saving…" } else { "Save order" },
-                            m.loading || refreshing || unchanged || !m.orders_loaded, Msg.Action { name: "save-order", id: "" })
+                        btn_primary(mut v, "save", if a.waiting("match", "save-order") { "Saving…" } else { "Save order" },
+                            loading || refreshing || unchanged || !m.orders_loaded || !m.orders_error.is_empty(), Msg.Action { name: "save-order", id: "" })
                     })
                 } else {
                     let intro_tail = if m.current_tmdb_id.is_empty() { "Nothing is matched yet." } else { "Currently matched to TMDb ${m.current_tmdb_id}." }
@@ -1009,13 +1037,13 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                         v.row("q_row", ui.Box { gap: 8.0, align: .Center }, |mut v| {
                             v.col("in", ui.Box { w: .Fill }, |mut v| {
                                 text_input_opts(mut v, "mq", "Title or TMDb ID", a.field("match_query"), "match_query",
-                                    TextInputOpts { hide_label: true, submit_form: "match", disabled: m.loading, raised: true })
+                                    TextInputOpts { hide_label: true, submit_form: "match", disabled: loading, raised: true })
                             })
-                            btn_secondary(mut v, "go", if m.loading && !m.match_loaded { "Searching…" } else { "Search" }, m.loading, Msg.SubmitForm("match"))
+                            btn_secondary(mut v, "go", if a.waiting("match", "search") { "Searching…" } else { "Search" }, loading, Msg.SubmitForm("match"))
                         })
                         alert_banner(mut v, "err", m.error)
                         v.scroll("res_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
-                            if m.loading && !m.match_loaded {
+                            if loading && !m.match_loaded {
                                 v.row("ld", ui.Box { gap: 8.0, align: .Center }, |mut v| {
                                     ui.kit.spinner(mut v, "sp", 15.0, col_faint())
                                     v.text("t", "Searching TMDb…", m_st)
@@ -1081,8 +1109,8 @@ pub fn draw_match_dialog(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                             }
                         })
                         let unchanged = m.selected_id.is_empty() || m.selected_id == m.current_tmdb_id
-                        btn_primary(mut v, "use", if m.loading && m.match_loaded { "Saving…" } else { "Use this match" },
-                            m.loading || refreshing || unchanged, Msg.Action { name: "apply-match", id: "" })
+                        btn_primary(mut v, "use", if a.waiting("match", "apply") { "Saving…" } else { "Use this match" },
+                            loading || refreshing || unchanged, Msg.Action { name: "apply-match", id: "" })
                     })
                 }
             })
@@ -1097,7 +1125,7 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
             true
         }
         "retry-children" => {
-            a.force_get("children:$id", "/items/$id/children?limit=100")
+            a.force_get("children:$id", children_path(id))
             true
         }
         "download-season" => {
@@ -1116,7 +1144,7 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
         }
         "load-more-children" => {
             if (try id.split_once(":")) is .Ok(pair) {
-                let _ = a.send("more-children", pair.before.clone(), "GET", "/items/${pair.before}/children?limit=100&cursor=${wire.component(pair.after)}", "", false)
+                let _ = a.send("more-children", pair.before.clone(), "GET", children_path(pair.before, pair.after), "", false)
             }
             true
         }
@@ -1158,14 +1186,12 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
             a.close_menus()
             let item = a.data("item:$id")
             let title = wire.text(item, "title")
-            a.match_state = MatchState { item_id: id.clone(), kind: wire.text(item, "kind"), loading: wire.flag(item, "metadataProviderConfigured") }
+            a.match_state = MatchState { item_id: id.clone(), kind: wire.text(item, "kind") }
             a.set_field("match_query", title)
             a.open_dialog("item", id.clone())
             if wire.flag(item, "metadataProviderConfigured") {
                 let _ = a.send("match", "search", "GET", "/items/$id/match", "", false)
-                if a.match_state.kind == "show" {
-                    let _ = a.send("match", "orders", "GET", "/items/$id/episode-order", "", false)
-                }
+                if a.match_state.kind == "show" { load_episode_orders(mut a) }
             }
             true
         }
@@ -1182,16 +1208,14 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
             true
         }
         "match-retry-orders" => {
-            let iid = a.match_state.item_id.clone()
-            a.match_state.loading = true
-            a.match_state.error = ""
-            let _ = a.send("match", "orders", "GET", "/items/$iid/episode-order", "", false)
+            a.match_state.orders_error = ""
+            a.match_state.orders_loaded = false
+            load_episode_orders(mut a)
             true
         }
         "apply-match" => {
             let iid = a.match_state.item_id.clone()
             let tid = a.match_state.selected_id.clone()
-            a.match_state.loading = true
             a.match_state.error = ""
             let _ = a.send("match", "apply", "PUT", "/items/$iid/match", "{\"tmdbId\":${wire.quote(tid)}}", false)
             true
@@ -1205,8 +1229,7 @@ pub fn handle_detail_action(mut a: App, name: str, id: str) -> bool {
             } else {
                 "{\"groupId\":$ord}"
             }
-            a.match_state.loading = true
-            a.match_state.error = ""
+            a.match_state.orders_error = ""
             let _ = a.send("match", "save-order", "PUT", "/items/$iid/episode-order", body, false)
             true
         }
