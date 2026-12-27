@@ -207,12 +207,14 @@ function layoutText(ctx, runs, drawer) {
   for (const run of runs) {
     const { text, w, h, size, weight, face, align } = run
     if (!text || w <= 0 || h <= 0 || !size) continue
-    const font = textFont(face, size)
     const poster = align === 1 && weight === 600 && Math.abs(h - size * 1.25) < 0.1
+    // The poster line box retains the container-relative size to 1/64px.
+    const pt = poster ? Math.ceil(h * 64 / 1.25) / 64 : size
+    const font = textFont(face, pt)
     const white = run.overlay && run.ink.startsWith('rgba(255,255,255,')
     const popover = run.overlay && size === 14 && !drawer
     let spacing = '0px'
-    if (poster) spacing = `${-0.005 * size}px`
+    if (poster) spacing = `${-0.005 * pt}px`
     else if (size === 11 && h === 17 && weight === 600) spacing = '0.22px'
     else if (run.overlay && size === 11 && weight === 600) spacing = '0.66px'
     else if (align === 0 && weight >= 600 && !white && (size >= 15 || popover)) spacing = `${size * (size >= 30 ? -0.02 : size >= 22 ? -0.015 : -0.01)}px`
@@ -220,7 +222,11 @@ function layoutText(ctx, runs, drawer) {
     ctx.letterSpacing = spacing
     const metrics = ctx.measureText(text)
     const advance = metrics.width
-    // Right-aligned text starts at the left edge of the CSS layout box.
+    // Snap the start of centered and right-aligned text to the CSS layout grid.
+    if (poster) {
+      const inset = (w - advance) / 2
+      run.x += Math.floor(inset * 64) / 64 - inset
+    }
     if (align === 2) run.x += advance - Math.ceil(advance * 64) / 64
     const ascent = metrics.fontBoundingBoxAscent ?? size
     const descent = metrics.fontBoundingBoxDescent ?? size * 0.3

@@ -1584,16 +1584,7 @@ pub fn draw_artwork(
         v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap }, |mut v| {
             draw_icon_w(mut v, "ic", icon, 18.0, 1.75, ui.Color.srgb(125u8, 125u8, 125u8, 1.0))
             if thumbnail || title.is_empty() || h < 18.0 + gap + line_h { return }
-            let rows = wrapped_lines(a, mut v, title, font, label_w, lines, -0.005 * size)
-            if rows.len() == 2 && !rows[1].ends_with("…") {
-                if (try rows[0].rsplit_once(" ")) is .Ok(parts) {
-                    let second = "${parts.after} ${rows[1]}"
-                    if a.measure(mut v, second, font) < a.measure(mut v, rows[0], font) {
-                        rows[0] = parts.before
-                        rows[1] = second
-                    }
-                }
-            }
+            let rows = poster_lines(a, mut v, title, font, label_w, lines, -0.005 * size)
             let width = label_w
             for line in rows { width = width.max(a.measure(mut v, line, font)) }
             v.col("label", ui.Box { w: .Fixed { pt: width } }, |mut v| {
@@ -1656,6 +1647,61 @@ pub fn wrapped_text(
             }
         })
     }
+}
+
+priv struct TitleBreak {
+    start: u64 = 0
+    lines: u64 = 0
+    cost: f32 = 0.0
+}
+
+// Like text-wrap: balance, keep the line count and minimize the squared space
+// left over on each line. Measure each word once, even with several possible breaks.
+priv fn poster_lines(
+    a: App, mut v: ui.View<Msg>, title: str, font: ui.Font, width: f32, limit: u64, tracking: f32,
+) -> Vec<str> needs { LabelMetrics } {
+    if line_width(a, mut v, title, font, tracking) <= width { return [title.clone()] }
+    let words = title.split(" ")
+    words.retain(|w| !w.is_empty())
+    let widths: Vec<f32> = []
+    let breaks: Vec<TitleBreak> = [TitleBreak {}]
+    let gap = line_width(a, mut v, " ", font, tracking)
+    for word in words {
+        widths.push(line_width(a, mut v, word, font, tracking))
+        let end = widths.len()
+        let i = end
+        let best = TitleBreak { lines: limit + 1u64 }
+        let used = 0.0
+        while i > 0 {
+            i -= 1u64
+            used += widths[i]
+            if used > width && i + 1u64 < end { break }
+            let lines = breaks[i].lines + 1u64
+            let slack = width - used
+            let cost = breaks[i].cost + slack * slack
+            // Avoid leaving a single word on the last line when two pairs can fit.
+            if end == words.len() && end >= 4u64 && i + 1u64 == end {
+                cost += limit.to_f32() * width * width
+            }
+            if lines < best.lines || (lines == best.lines && cost < best.cost) {
+                best = TitleBreak { start: i, lines, cost }
+            }
+            used += gap
+        }
+        if best.lines > limit { return wrapped_lines(a, mut v, title, font, width, limit, tracking) }
+        breaks.push(best)
+    }
+    let out: Vec<str> = []
+    let end = words.len()
+    while end > 0 {
+        let start = breaks[end].start
+        let line: Vec<str> = []
+        for i in start..end { line.push(words[i].clone()) }
+        out.push(std.text.join(line, " "))
+        end = start
+    }
+    out.reverse()
+    out
 }
 
 pub fn wrapped_lines(

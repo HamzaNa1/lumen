@@ -119,6 +119,7 @@ priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracki
     }
     let mono = run.face == ui.FACE_MONO
     let cell = width / count.to_f32()
+    let snapped = (run.size_milli.to_f32() / 4.0).round() * 0.25 / size
     let ideal = start
     let actual = start
     let x = start
@@ -137,7 +138,7 @@ priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracki
                 (pair - next) * em
             }
             ideal += advance + tracking
-            actual += (advance * 64.0).round() / 64.0
+            actual += (advance * snapped * 64.0).round() / 64.0
             // Start a new run only when the rounded advance would select a different atlas phase.
             if word[j] == 32u8 || ((r[0] + ideal) * 4.0).floor() == ((r[0] + actual) * 4.0).floor() { continue }
         }
