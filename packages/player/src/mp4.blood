@@ -241,11 +241,11 @@ priv fn mp4_pcm_stride(t: Track, stbl: [u8], sizes: [u8], count: u64) -> u64 fai
     stride
 }
 
-priv fn mp4_samples(mut t: Track, stbl: [u8], total: u64, budget: u64) fails { Error } {
+priv fn mp4_samples(mut t: Track, stbl: [u8], total: u64, budget: u64, quicktime: bool) fails { Error } {
     let sizes = full(stbl,"stsz",12)?
     let fixed = std.bytes.load_u32_be(sizes,4)
     let count = std.bytes.load_u32_be(sizes,8).to_u64()
-    if count == 0 { t.timeline(stbl)?; return }
+    if count == 0 { t.timeline(stbl,quicktime)?; return }
     if fixed == 0 && sizes.len() != 12 + count*4 { fail .Malformed }
     let narrow = table(stbl,"stco",4)?
     let wide = table(stbl,"co64",8)?
@@ -284,10 +284,10 @@ priv fn mp4_samples(mut t: Track, stbl: [u8], total: u64, budget: u64) fails { E
         }
     }
     if processed != count || r+12 != runs.len() || s != sync.len() { fail .Malformed }
-    if stride == 0 { t.timeline(stbl)? }
+    if stride == 0 { t.timeline(stbl,quicktime)? }
 }
 
-priv fn Track.timeline(mut t: Track, stbl: [u8]) fails { Error } {
+priv fn Track.timeline(mut t: Track, stbl: [u8], quicktime: bool) fails { Error } {
     let ticks = 0u64
     let rate = t.scale.to_f64()
     let signed = child(stbl,"ctts")?
@@ -306,7 +306,8 @@ priv fn Track.timeline(mut t: Track, stbl: [u8]) fails { Error } {
                     ticks += raw.to_u64()
                 }
             } else {
-                let delta = if signed[0] == 1 { signed32(raw) } else { raw.to_i64() }
+                // QuickTime wrote signed composition offsets before ISO introduced version 1.
+                let delta = if signed[0] == 1 || quicktime { signed32(raw) } else { raw.to_i64() }
                 for j in at..at+n { t.samples[j].pts += delta.to_f64()/rate }
             }
             at += n
@@ -334,7 +335,8 @@ priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     let stbl = child(child(media,"minf")?,"stbl")?
     mp4_description(mut track,full(stbl,"stsd",16)?)?
     if kind == .Video { track_matrix(mut track,tk) }
-    mp4_samples(mut track,stbl,m.size,MAX_SAMPLES-m.sample_count)?
+    let quicktime = std.bytes.load_u32_be(handler,4) == tag("mhlr")
+    mp4_samples(mut track,stbl,m.size,MAX_SAMPLES-m.sample_count,quicktime)?
     m.sample_count += track.samples.len()
     m.tracks.push(move track)
 }

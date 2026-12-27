@@ -24,6 +24,18 @@ priv struct Matroska {
     fonts: Option<Sample> = .None
 }
 
+priv fn stripped_header(encodings: [u8]) -> [u8] fails { Error } {
+    let entry = element(encodings,encodings.len())?
+    if entry.id != 0x6240 || entry.end != encodings.len() { return encodings[..0] }
+    let encoding = encodings[entry.header..]
+    let scope = field_bytes(encoding,0x5032)?
+    if (!scope.is_empty() && ebml_uint(scope)? != 1) || uint_field(encoding,0x5033)? != 0 ||
+        !field_bytes(encoding,0x5035)?.is_empty() { return encodings[..0] }
+    let compression = field_bytes(encoding,0x5034)?
+    if uint_field(compression,0x4254)? != 3 { return encodings[..0] }
+    field_bytes(compression,0x4255)?
+}
+
 priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
     let kind = match uint_field(data,0x83)? {
         1 => Kind.Video
@@ -68,7 +80,14 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
     let config = field_bytes(data,0x63a2)?
     if config.len() > 1048576 { fail .Limit }
     let t = Track { kind, codec, id, config: config.to_vec() }
-    if !field_bytes(data,0x6d80)?.is_empty() { t.codec = "encoded" }
+    let encodings = field_bytes(data,0x6d80)?
+    if !encodings.is_empty() {
+        // Only restore headers for tracks whose index does not inspect the stripped payload.
+        let header = stripped_header(encodings)?
+        if !header.is_empty() && header.len() <= 1048576 && (kind == .Video || t.codec == "ac-3" || t.codec == "ec-3") {
+            t.stripped_header = header.to_vec()
+        } else { t.codec = "encoded" }
+    }
     t.frame_duration = uint_field(data,0x23e383)?.to_f64()*0.000000001
     t.delay = uint_field(data,0x56aa)?.to_f64()*0.000000001
     if t.frame_duration > 60.0 || t.delay > 60.0 { fail .Malformed }

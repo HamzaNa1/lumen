@@ -159,6 +159,14 @@ priv fn mpeg_mux(mut m: Movie, input: [u8]) -> bool fails { Error } {
 }
 
 priv fn mux_payload(m: Movie, lane: u64, sample: Sample, data: [u8]) -> Vec<u8> fails { Error } {
+    let header = m.tracks[lane].stripped_header
+    if !header.is_empty() {
+        if header.len()+data.len() > MAX_PACKET { fail .Limit }
+        let bytes = std.bytes.Bytes.with_capacity(header.len()+data.len())
+        bytes.push_bytes(header)
+        bytes.push_bytes(data)
+        return std.bytes.Bytes.into_vec(move bytes)
+    }
     if sample.blocks { return mlp_blocks(data,m.tracks[lane].id)? }
     if m.format == .Ogg { return skip_gaps(m.tracks[lane].ogg.gaps,sample.offset,data)? }
     if m.format == .Asf { return asf_bytes(m,lane,sample,data)? }
