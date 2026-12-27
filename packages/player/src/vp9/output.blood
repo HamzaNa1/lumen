@@ -1,6 +1,6 @@
 namespace player
 
-priv fn n9_render(mut colors: ColorOutput, mut pool: Vec<Vec<i16>>, pic: N9Picture) -> Frame needs { std.tasks.Tasks } {
+priv fn n9_render(mut colors: ColorOutput, pic: N9Picture, index: u64) -> Frame needs { std.tasks.Tasks } {
     let f = pic.format
     let code = match f.color { 0 => 2i64, 2 => 1i64, 5 => 9i64, 7 => 0i64, _ => 6i64 }
     let primary = match f.color { 1 | 3 => 6i64, 4 => 7i64, 5 => 9i64, _ => 2i64 }
@@ -8,29 +8,14 @@ priv fn n9_render(mut colors: ColorOutput, mut pool: Vec<Vec<i16>>, pic: N9Pictu
     let y = pic.planes[0]
     let u = pic.planes[1]
     if colors.deferred && code != 0 && u.sx == 1 && u.sy == 1 && y.offset == 0 && u.offset == y.rows*y.stride && !pic.pixels.is_empty() {
-        let n = pic.pixels.len()
-        let src = pic.pixels.view_of()
-        let chunk = std.num.max(65536u64,(n+15)/16)
-        let source = if f.depth == 8 && n >= 524288 {
-            let buf = Vec.filled(n,0u8)
-            std.tasks.par_for_chunks_mut<u8>(mut buf,chunk,|ci, mut dst| {
-                pack_samples_u8(mut dst,src,ci*chunk)
-            })
-            PlanarSource { bytes: move buf, signal, stride: y.stride, rows: y.rows }
-        } else {
-            let buf = n9_take_yuv(mut pool,n)
-            std.tasks.par_for_chunks_mut<i16>(mut buf,chunk,|ci, mut dst| {
-                copy_samples(mut dst,0,src,ci*chunk,dst.len())
-            })
-            PlanarSource { samples: move buf, signal, stride: y.stride, rows: y.rows }
-        }
+        let source = PlanarSource { reference: index+1, pending_samples: pic.pixels.len(), signal, stride: y.stride, rows: y.rows }
         return Frame { width: y.width, height: y.height, depth: f.depth, pixel_aspect: pic.aspect, chroma: 420, source: move source }
     }
     planar_frame(mut colors,signal,pic.pixels,pic.planes,f.depth,pic.aspect)
 }
 
-priv fn n9_decode(mut decoder: Vp9, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
-    let index = n9_packet(mut decoder,data)?
-    if display && index < decoder.pictures.len() { n9_render(mut decoder.colors,mut decoder.pool_yuv,decoder.pictures[index]) }
+priv fn n9_decode(mut decoder: Vp9, data: [u8], display: bool, mut queue: Vec<QueuedFrame>) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    let index = n9_packet(mut decoder,mut queue,data)?
+    if display && index < decoder.pictures.len() { n9_render(mut decoder.colors,decoder.pictures[index],index) }
     else { Frame {} }
 }

@@ -237,54 +237,62 @@ priv fn h_predict_from_edge(mut yuv: [i16], pitch: u64, pos: u64, s: HSequence, 
     }
 }
 
-@overflow(wrap)
-priv fn h_predict_band(mut pixels: [i16], pitch: u64, py0: i64, s: HSequence, plane: u64, x: i64, y: i64, log: u64, mode: i64, available: [u64]) {
-    let n = 1u64<<log
-    let corner = n*2
-    let edge = [0i64;129]
-    let first = corner*2+1
-    let last = -1i64
-    for i in 0u64..corner*2+1 {
-        if (available[i>>6]>>(i&63))&1 != 0 {
-            let d = i.to_i64()-corner.to_i64()
-            let sx = x-1+std.num.max(0i64,d)
-            let sy = y-1+std.num.max(0i64,-d)
-            last = pixels[(sy-py0).to_u64()*pitch+sx.to_u64()].to_i64()
-            first = std.num.min(i,first)
-        }
-        edge[i] = last
+// Availability belongs to a 4x4 luma cell. Keep a bit per sample on each side of the corner.
+priv fn h_spatial_mask(f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64, log: u64) -> [u64;3] {
+    let count = 2u64<<log
+    let mask = [0u64;3]
+    let dy = (4/h_sy(s,plane)).to_u64()
+    let dx = (4/h_sx(s,plane)).to_u64()
+    let i = 0u64
+    while i < count {
+        if h_available(f,s,p,plane,x-1,y+i.to_i64()) { mask[0] |= ((1u64<<dy)-1)<<i }
+        i += dy
     }
-    let depth = h_depth(s,plane)
-    let start = if first <= corner*2 { edge[first] } else { (1i64<<(depth-1))-h_bias(depth) }
-    for i in 0u64..first { edge[i] = start }
-    let pos = (y-py0).to_u64()*pitch+x.to_u64()
-    h_predict_from_edge(mut pixels,pitch,pos,s,plane,log,mode,mut edge,false)
+    mask[1] = yes(h_available(f,s,p,plane,x-1,y-1))
+    i = 0
+    while i < count {
+        if h_available(f,s,p,plane,x+i.to_i64(),y-1) { mask[2] |= ((1u64<<dx)-1)<<i }
+        i += dx
+    }
+    mask
 }
 
 @overflow(wrap)
-priv fn h_predict(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64, log: u64, mode: i64, available: [u64]) {
-    let n = 1u64<<log
-    let corner = n*2
+priv fn h_predict_band(mut pixels: [i16], pitch: u64, pos: u64, s: HSequence, plane: u64, log: u64,
+    mode: i64, available: [u64;3], no_filter_cell: bool, top: [i16] = []) {
+    let corner = 2u64<<log
     let edge = [0i64;129]
     let first = corner*2+1
     let last = -1i64
-    for i in 0u64..corner*2+1 {
-        let d = i.to_i64()-corner.to_i64()
-        let sx = x-1+std.num.max(0i64,d)
-        let sy = y-1+std.num.max(0i64,-d)
-        let valid = if available.is_empty() { h_available(f,s,p,plane,sx,sy) }
-            else { (available[i>>6]>>(i&63))&1 != 0 }
-        if valid {
-            last = f.pic.yuv[h_yuv_at(f,s,plane,sx,sy)].to_i64()
-            first = std.num.min(i,first)
+    for i in 0u64..corner {
+        let j = corner-i-1
+        if available[0]&(1u64<<j) != 0 {
+            last = pixels[pos+j*pitch-1].to_i64()
+            first = std.num.min(first,i)
         }
         edge[i] = last
+    }
+    if available[1] != 0 {
+        last = (if pos < pitch { top[pos-1] } else { pixels[pos-pitch-1] }).to_i64()
+        first = std.num.min(first,corner)
+    }
+    edge[corner] = last
+    for i in 0u64..corner {
+        if available[2]&(1u64<<i) != 0 {
+            last = (if pos < pitch { top[pos+i] } else { pixels[pos-pitch+i] }).to_i64()
+            first = std.num.min(first,corner+i+1)
+        }
+        edge[corner+i+1] = last
     }
     let depth = h_depth(s,plane)
     let start = if first <= corner*2 { edge[first] } else { (1i64<<(depth-1))-h_bias(depth) }
     for i in 0u64..first { edge[i] = start }
+    h_predict_from_edge(mut pixels,pitch,pos,s,plane,log,mode,mut edge,no_filter_cell)
+}
+
+priv fn h_predict(mut f: HFrame, s: HSequence, plane: u64, x: i64, y: i64, log: u64, mode: i64, available: [u64;3]) {
     let pitch = h_yuv_pitch(f,s,plane)
     let pos = h_yuv_at(f,s,plane,x,y)
     let no_filt_cell = s.implicit_dpcm && f.cells[h_cell_at(f,s,x,y)].no_filter
-    h_predict_from_edge(mut f.pic.yuv,pitch,pos,s,plane,log,mode,mut edge,no_filt_cell)
+    h_predict_band(mut f.pic.yuv,pitch,pos,s,plane,log,mode,available,no_filt_cell)
 }

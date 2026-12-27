@@ -7,16 +7,26 @@ priv fn th_eob(mut b: Bits, token: i64, remaining: u64) -> u64 fails { Error } {
     if count > 0 { count } else { remaining }
 }
 
+@derive(Copy)
+priv struct ThSymbol {
+    bits: u8 = 0
+    run: u8 = 0
+    value: i16 = 0
+}
+
+priv struct ThCodes {
+    tree: PrefixTable
+    fast: Vec<ThSymbol>
+}
+
 @overflow(wrap)
-priv fn th_token(mut b: Bits, mut f: ThFrame, i: u64, pos: u64, token: i64) fails { Error } {
+priv fn th_symbol(mut b: Bits, token: i64) -> ThSymbol fails { Error } {
+    if token < 7 { return ThSymbol { value: th_eob(mut b,token,0)?.to_i16() } }
     if token < 9 {
-        let next = pos+1+bits(mut b,if token == 7 { 3 } else { 6 })?.to_u64()
-        if next > 64 { fail .Video }
-        f.blocks[i].next = next.to_u8()
-        return
+        return ThSymbol { run: 1+bits(mut b,if token == 7 { 3 } else { 6 })?.to_u8() }
     }
     let negative = if token < 13 { token%2 == 0 } else { flag(mut b)? }
-    let at = pos
+    let at = 0u64
     let value = 1i64
     if token <= 12 {
         value = (token-7)/2
@@ -32,10 +42,59 @@ priv fn th_token(mut b: Bits, mut f: ThFrame, i: u64, pos: u64, token: i64) fail
         value = 2+bit(mut b)?
         at += if token == 30 { 1u64 } else { 2+bit(mut b)?.to_u64() }
     }
-    if at >= 64 { fail .Video }
-    f.coeff[i][SCAN8[at]] = (if negative { -value } else { value }).to_i16()
-    f.blocks[i].next = (at+1).to_u8()
+    ThSymbol { run: (at+1).to_u8(), value: (if negative { -value } else { value }).to_i16() }
 }
+
+priv fn th_codes(tree: [i16], root: i64) -> ThCodes fails { Error } {
+    let table = prefix_table(tree,root)
+    let fast = Vec.filled(1024,ThSymbol {})
+    for key in 0u64..1024 {
+        let entry = table.fast[key>>2]
+        if entry == 0 { continue }
+        let bytes = [(key>>2).to_u8(),((key&3)<<6).to_u8(),0u8,0u8]
+        let b = Bits { data: bytes, pos: (entry&15).to_u64() }
+        let code = th_symbol(mut b,(entry>>4).to_i64())?
+        if b.pos <= 10 {
+            code.bits = b.pos.to_u8()
+            fast[key] = code
+        }
+    }
+    ThCodes { tree: move table, fast: move fast }
+}
+
+priv struct ThWindow {
+    word: u64 = 0
+    left: u64 = 0
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn th_read_symbol(mut b: Bits, mut window: ThWindow, tree: [i16], table: ThCodes) -> ThSymbol fails { Error } {
+    if window.left < 10 {
+        let at = b.pos>>3
+        if at+8 <= b.data.len() {
+            window.word = std.bytes.load_u64_be(b.data,at)<<(b.pos&7)
+            window.left = 64-(b.pos&7)
+        }
+    }
+    if window.left >= 10 {
+        let entry = table.fast[window.word>>54]
+        if entry.bits != 0 {
+            let count = entry.bits.to_u64()
+            b.pos += count
+            window.word <<= count
+            window.left -= count
+            return entry
+        }
+        window.left = 0
+    }
+    let token = read_prefix(mut b,tree,table.tree)?
+    th_symbol(mut b,token)?
+}
+
+// The header caps a picture at 3*2^18 blocks. Once AC begins, keep its dense index in the scan list.
+priv const TH_AC: u32 = 1<<20
+priv const TH_UV: u32 = 1<<21
 
 @overflow(wrap)
 priv fn th_coefficients(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
@@ -44,27 +103,46 @@ priv fn th_coefficients(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } 
     let eob = 0u64
     let y = 0u64
     let uv = 0u64
+    let window = ThWindow {}
     for pos in 0u64..64 {
         if pos < 2 {
             y = bits(mut b,4)?.to_u64()
             uv = bits(mut b,4)?.to_u64()
+            window.left = 0
         } else if active == 0 { break }
         let base = if pos == 0 { 0u64 } else if pos < 6 { 16u64 } else if pos < 15 { 32u64 } else if pos < 28 { 48u64 } else { 64u64 }
         let n = 0u64
         for j in 0u64..active {
-            let i = f.coded[j].to_u64()
-            if f.blocks[i].next.to_u64() == pos {
-                if eob == 0 {
-                    let root = d.roots[base+(if i < luma { y } else { uv })].to_i64()
-                    let token = if root < 0 { -1-root } else { prefix_code(mut b,d.trees,root.to_u64())? }
-                    if token < 7 { eob = th_eob(mut b,token,active-j+n)? }
-                    else { th_token(mut b,mut f,i,pos,token)? }
-                }
-                if eob != 0 { eob -= 1; continue }
-                if f.blocks[i].next == 64 { continue }
+            let item = f.coded[j]
+            if item>>24 != pos.to_u32() {
+                f.coded[n] = item
+                n += 1
+                continue
             }
-            f.coded[n] = i.to_u32()
-            n += 1
+            if eob > 0 { eob -= 1; continue }
+            let id = item&0xffffff
+            let chroma = if id < TH_AC { id.to_u64() >= luma } else { id >= TH_UV }
+            let code = th_read_symbol(mut b,mut window,d.trees,d.codes[base+(if chroma { uv } else { y })])?
+            if code.run == 0 {
+                eob = (if code.value == 0 { active-j+n } else { code.value.to_u64() })-1
+                continue
+            }
+            let next = pos+code.run.to_u64()
+            if next > 64 { fail .Video }
+            if next == 1 { f.blocks[id].dc = code.value }
+            else {
+                if id < TH_AC {
+                    let slot = f.coeff.len().to_u32()
+                    f.blocks[id].coeff = slot
+                    f.coeff.push([0i16;64])
+                    id = slot|if chroma { TH_UV } else { TH_AC }
+                }
+                if code.value != 0 { f.coeff[id&(TH_AC-1)][SCAN8[next-1]] = code.value }
+            }
+            if next != 64 {
+                f.coded[n] = id|(next.to_u32()<<24)
+                n += 1
+            }
         }
         active = n
     }
@@ -102,9 +180,11 @@ priv fn th_predict_dc(mut f: ThFrame, plane: VideoPlane) {
     let recent = [0i64;3]
     let w = plane.stride/8
     for y in 0u64..plane.rows/8 {
+        f.starts.push(f.coded.len().to_u32())
         for x in 0u64..w {
             let i = plane.offset/64+y*w+x
             if !f.blocks[i].coded { continue }
+            f.coded.push(i.to_u32())
             let source = th_reference(f.blocks[i].mode)
             let p = [0i64;4]
             let mask = 0u64
@@ -113,11 +193,11 @@ priv fn th_predict_dc(mut f: ThFrame, plane: VideoPlane) {
                 let near = if k == 0 { i-1 } else { i-w+k-2 }
                 if f.blocks[near].coded && th_reference(f.blocks[near].mode) == source {
                     mask |= 1u64<<k
-                    p[k] = f.coeff[near][0].to_i64()
+                    p[k] = f.blocks[near].dc.to_i64()
                 }
             }
-            let dc = th_wrap(f.coeff[i][0].to_i64()+th_dc(p,mask,recent[source]))
-            f.coeff[i][0] = dc.to_i16()
+            let dc = th_wrap(f.blocks[i].dc.to_i64()+th_dc(p,mask,recent[source]))
+            f.blocks[i].dc = dc.to_i16()
             recent[source] = dc
         }
     }

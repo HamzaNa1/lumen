@@ -2,8 +2,8 @@ namespace player
 
 @derive(Copy, Eq)
 priv struct VpMotion {
-    x: i64 = 0
-    y: i64 = 0
+    x: i32 = 0
+    y: i32 = 0
 }
 
 @derive(Copy)
@@ -11,7 +11,7 @@ priv struct VpMode {
     reference: u64 = 0
     mode: u64 = 0
     chroma: u64 = 0
-    blocks: [u64;16] = [0;16]
+    blocks: [u8;16] = [0;16]
     mv: [VpMotion;16] = [VpMotion {};16]
 }
 
@@ -51,11 +51,11 @@ priv fn vp_intra_modes(mut r: BoolReader, key: bool, p: VpProbs, top: VpMode, le
             if key {
                 let a = if i < 4 { top.blocks[12+i] } else { m.blocks[i-4] }
                 let l = if i%4 == 0 { left.blocks[i+3] } else { m.blocks[i-1] }
-                m.blocks[i] = vp_block_mode(mut r,VP8_KEY_MODE[(a*10+l)*9..])?
-            } else { m.blocks[i] = vp_block_mode(mut r,[120u8,90,79,133,87,85,80,111,151])? }
+                m.blocks[i] = vp_block_mode(mut r,VP8_KEY_MODE[(a.to_u64()*10+l.to_u64())*9..])?.to_u8()
+            } else { m.blocks[i] = vp_block_mode(mut r,[120u8,90,79,133,87,85,80,111,151])?.to_u8() }
         }
     } else {
-        let map: [u64;4] = [0,2,3,1]
+        let map: [u8;4] = [0,2,3,1]
         m.blocks = [map[y];16]
     }
     let uv: [u8;3] = if key { [142,114,183] } else { p.uv }
@@ -81,13 +81,13 @@ priv fn vp_component(mut r: BoolReader, p: [u8]) -> i64 fails { Error } {
 priv fn vp_vector(mut r: BoolReader, p: VpProbs, base: VpMotion) -> VpMotion fails { Error } {
     let y = vp_component(mut r,p.mvs)?
     let x = vp_component(mut r,p.mvs[19..])?
-    VpMotion { x: base.x+x, y: base.y+y }
+    VpMotion { x: base.x+x.to_i32(), y: base.y+y.to_i32() }
 }
 
 priv fn vp_bound(m: VpMotion, a: VpPos) -> VpMotion {
     VpMotion {
-        x: std.num.clamp(m.x,-128*(a.x.to_i64()+1),128*(a.w-a.x).to_i64()),
-        y: std.num.clamp(m.y,-128*(a.y.to_i64()+1),128*(a.h-a.y).to_i64())
+        x: std.num.clamp(m.x,-128*(a.x.to_i32()+1),128*(a.w-a.x).to_i32()),
+        y: std.num.clamp(m.y,-128*(a.y.to_i32()+1),128*(a.h-a.y).to_i32())
     }
 }
 
@@ -115,6 +115,10 @@ priv fn vp_split(mut r: BoolReader, p: VpProbs, base: VpMotion, top: VpMode, lef
 
 priv fn vp_modes(mut r: BoolReader, h: VpHeader, p: VpProbs, a: VpPos, top: VpMode, left: VpMode, corner: VpMode) -> VpMode fails { Error } {
     if h.key || !boolean(mut r,h.intra_prob)? { return vp_intra_modes(mut r,h.key,p,top,left)? }
+    vp_inter_modes(mut r,h,p,a,top,left,corner)?
+}
+
+priv fn vp_inter_modes(mut r: BoolReader, h: VpHeader, p: VpProbs, a: VpPos, top: VpMode, left: VpMode, corner: VpMode) -> VpMode fails { Error } {
     let reference = if !boolean(mut r,h.last_prob)? { 1u64 } else if !boolean(mut r,h.gold_prob)? { 2u64 } else { 3u64 }
     let m = VpMode { reference }
     let counts = [0u64;4]

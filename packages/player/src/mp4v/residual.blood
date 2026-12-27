@@ -2,7 +2,7 @@ namespace player
 
 @derive(Copy)
 priv struct M4Edge {
-    packet_start: u64 = 0
+    row_id: u64 = 0
     dc: i64 = 1024
     q: i64 = 1
     row: [i16;8] = [0;8]
@@ -17,9 +17,10 @@ priv fn m4_dc(mut b: Bits, luma: bool) -> i64 fails { Error } {
     if val < (1i64<<(n-1)) { val+1-(1i64<<n) } else { val }
 }
 
-priv fn m4_coefficient(mut b: Bits, intra: bool, format: VisualFormat) -> (bool,u64,i64) fails { Error } {
-    let table = if intra { M4_INTRA } else { M4_INTER }
-    let code = prefix_code(mut b,M4_VLC,table)?.to_u64()
+@inline
+@overflow(wrap)
+priv fn m4_coefficient(mut b: Bits, table: CoeffCodes, intra: bool, format: VisualFormat) -> (bool,u64,i64) fails { Error } {
+    let (code,negative) = coeff_symbol(mut b,M4_VLC,table)?
     let adjust = 0u64
     if code == 8192 {
         if format != .Mpeg4 {
@@ -42,7 +43,9 @@ priv fn m4_coefficient(mut b: Bits, intra: bool, format: VisualFormat) -> (bool,
             }
             adjust = 2
         } else { adjust = 1 }
-        code = prefix_code(mut b,M4_VLC,table)?.to_u64()
+        let (second,sign) = coeff_symbol(mut b,M4_VLC,table)?
+        code = second
+        negative = sign
         if code == 8192 { fail .Malformed }
     }
     let group = (code>>12)*64
@@ -53,7 +56,7 @@ priv fn m4_coefficient(mut b: Bits, intra: bool, format: VisualFormat) -> (bool,
     } else if adjust == 2 {
         run += if intra { M4_INTRA_RUN[group+level].to_u64() } else { M4_INTER_RUN[group+level].to_u64() }
     }
-    let signed = if flag(mut b)? { -level.to_i64() } else { level.to_i64() }
+    let signed = if negative { -level.to_i64() } else { level.to_i64() }
     (group > 0,run,signed)
 }
 
@@ -63,40 +66,40 @@ priv fn m4_scaler(q: i64, luma: bool) -> i64 {
     if q <= 8 { 2*q } else if q <= 24 { q+8 } else { 2*q-16 }
 }
 
-priv fn m4_inverse(mut block: [i64], layer: M4Layer, intra: bool, q: i64) {
-    let mismatch = 1i64
-    let start = if intra { 1u64 } else { 0u64 }
-    for i in start..64 {
-        let v = block[i]
-        if v == 0 { continue }
-        let level = if layer.matrix {
-            if intra { v.abs()*q*layer.intra[i].to_i64()/8 }
-            else { (v.abs()*2+1)*q*layer.inter[i].to_i64()/16 }
-        } else { 2*q*v.abs()+((q-1)|1) }
-        block[i] = std.num.clamp(if v < 0 { -level } else { level },-2048,2047)
-        mismatch ^= block[i]
-    }
-    if layer.matrix && !intra { block[63] ^= mismatch&1 }
+@inline(always)
+@overflow(wrap)
+priv fn m4_dequant(v: i64, layer: M4Layer, intra: bool, q: i64, i: u64) -> i64 {
+    let magnitude = if v < 0 { -v } else { v }
+    let level = if layer.matrix {
+        if intra { magnitude*q*layer.intra[i].to_i64()/8 }
+        else { (magnitude*2+1)*q*layer.inter[i].to_i64()/16 }
+    } else { 2*q*magnitude+((q-1)|1) }
+    std.num.clamp(if v < 0 { -level } else { level },-2048,2047)
 }
 
-priv fn m4_unpredicted_block(mut b: Bits, mut values: [i64], l: M4Layer, q: i64, intra: bool, coded: bool) fails { Error } {
+priv fn m4_unpredicted_block(mut b: Bits, table: CoeffCodes, l: M4Layer, q: i64, intra: bool, coded: bool) -> ([i16;64],bool) fails { Error } {
+    let values = [0i16;64]
     let i = 0u64
     if intra {
         let dc = bits(mut b,8)?
         if dc == 0 || dc == 128 { fail .Malformed }
-        values[0] = if dc == 255 { 1024i64 } else { dc*8 }
+        values[0] = if dc == 255 { 1024i16 } else { (dc*8).to_i16() }
         i = 1
-        if !coded { return }
+        if !coded { return (values,false) }
     }
+    let mismatch = 1i16
     loop {
-        let (last,run,level) = m4_coefficient(mut b,false,l.format)?
+        let (last,run,level) = m4_coefficient(mut b,table,false,l.format)?
         i += run
         if i >= 64 { fail .Malformed }
-        values[SCAN8[i]] = level
+        let at = SCAN8[i].to_u64()
+        values[at] = m4_dequant(level,l,intra,q,at).to_i16()
+        mismatch ^= values[at]
         if last { break }
         i += 1
     }
-    m4_inverse(mut values,l,intra,q)
+    if l.matrix && !intra { values[63] ^= mismatch&1 }
+    (values,i != 0 || values[63] != 0)
 }
 
 priv fn m4_predict_ac(value: i16, previous: i64, q: i64) -> i64 {
@@ -104,18 +107,18 @@ priv fn m4_predict_ac(value: i16, previous: i64, q: i64) -> i64 {
     if x < 0 { (x-q/2)/q } else { (x+q/2)/q }
 }
 
-priv fn m4_intra_block(mut b: Bits, mut values: [i64], l: M4Layer, q: i64, separate: bool,
-    coded: bool, predict: bool, luma: bool, mut edges: [M4Edge], at: u64, step: u64) fails { Error } {
-    let left = edges[at-1]
-    let corner = edges[at-1-step]
-    let above = edges[at-step]
+priv fn m4_intra_block(mut b: Bits, mut values: [i64], table: CoeffCodes, l: M4Layer, q: i64, separate: bool,
+    coded: bool, predict: bool, luma: bool, mut edges: [M4Edge], at: u64, above_at: u64, row: u64) fails { Error } {
+    let left = if edges[at-1].row_id == row { edges[at-1] } else { M4Edge {} }
+    let corner = if edges[above_at-1].row_id == row-1 { edges[above_at-1] } else { M4Edge {} }
+    let above = if edges[above_at].row_id == row-1 { edges[above_at] } else { M4Edge {} }
     let vertical = (left.dc-corner.dc).abs() < (above.dc-corner.dc).abs()
     let scale = m4_scaler(q,luma)
     if separate { values[0] = m4_dc(mut b,luma)? }
     if coded {
         let k = if separate { 1u64 } else { 0u64 }
         loop {
-            let (last,run,level) = m4_coefficient(mut b,true,l.format)?
+            let (last,run,level) = m4_coefficient(mut b,table,true,l.format)?
             k += run
             if k >= 64 { fail .Malformed }
             let pos = if !predict { SCAN8[k] } else if vertical { M4_HORIZONTAL[k] } else { ALTERNATE_SCAN[k] }
@@ -127,7 +130,8 @@ priv fn m4_intra_block(mut b: Bits, mut values: [i64], l: M4Layer, q: i64, separ
     let dc = if vertical { above.dc } else { left.dc }
     values[0] += (dc+scale/2)/scale
     values[0] = std.num.clamp(values[0]*scale,0,2047)
-    let edge = M4Edge { dc: values[0], q }
+    let edge = M4Edge { dc: values[0], q, row_id: row }
+    if !coded && !predict { edges[at] = edge; return }
     for i in 1u64..8 {
         if predict {
             if vertical { values[i] += m4_predict_ac(above.row[i],above.q,q) }
@@ -138,5 +142,7 @@ priv fn m4_intra_block(mut b: Bits, mut values: [i64], l: M4Layer, q: i64, separ
         edge.col[i] = values[8*i].to_i16()
     }
     edges[at] = edge
-    m4_inverse(mut values,l,true,q)
+    for i in 1u64..64 {
+        if values[i] != 0 { values[i] = m4_dequant(values[i],l,true,q,i) }
+    }
 }

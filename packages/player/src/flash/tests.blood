@@ -51,7 +51,8 @@ test "screen recordings preserve unchanged blocks and decode variable-width Flas
         ]
         for i in 0u64..12 {
             let s = t.samples[i]
-            let f = decode_video(mut v,data[s.offset..s.offset+s.size.to_u64()],true)?
+            let queue: Vec<QueuedFrame> = []
+            let f = decode_video(mut v,data[s.offset..s.offset+s.size.to_u64()],true,mut queue)?
             assert f.width == 39 && f.height == 26
             assert std.hash.crc32(f.pixels) == hashes[i]
         }

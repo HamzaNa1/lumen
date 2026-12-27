@@ -2,8 +2,7 @@ namespace player
 
 priv fn h_entropy_at(data: [u8], sh: HSlice, pos: u64) -> Entropy fails { Error } {
     let c = Entropy { b: Bits { data, pos }, cabac: true }
-    c.offset = bits(mut c.b,9)?
-    if c.offset >= 510 { fail .Video }
+    cabac_start(mut c)?
     let qp = std.num.max(0i64,sh.qp)
     for i in 0u64..HC_RICE {
         let v = if i < HC_DPCM { H_INIT[sh.init][i].to_i64() } else if i < HC_ADJUST { 139i64 } else { 154i64 }
@@ -25,18 +24,12 @@ priv fn h_bypass(mut c: Entropy, n: i64) -> i64 fails { Error } {
     if n <= 0 { return 0 }
     let nu = n.to_u64()
     if nu <= 16 {
-        let raw = cabac_take(mut c,nu)?
-        let v = 0i64
-        let rem = n
-        while rem > 0 {
-            rem -= 1
-            c.offset = (c.offset<<1) | ((raw>>rem)&1)
-            v <<= 1
-            if c.offset >= c.range {
-                c.offset -= c.range
-                v |= 1
-            }
-        }
+        if c.avail < nu { cabac_refill(mut c,nu)? }
+        // Each bypass step divides by the same range. Decode the quotient bits together.
+        let word = c.offset>>(48-n)
+        let v = word/c.range
+        c.offset = ((word-v*c.range)<<48) | ((c.offset<<n)&0xffffffffffffi64)
+        c.avail -= nu
         return v
     }
     let v = 0i64
@@ -276,34 +269,30 @@ priv fn h_coeffs_fast(
             if bin(mut c,context)? == 0 { continue }
         }
         coded[at] = 1
-        let places = [0u64;16]
-        let n = 0u64
-        let max = if i == last { pos } else { 15u64 }
-        let sub_base = sig_base+log_off+(if luma && (gx|gy) != 0 { 3u64 } else { 0u64 })
-        let origin_sub = (gx|gy) == 0
-        for r in 0u64..max+1 {
-            let k = max-r
-            if (i == last && k == pos) || (k == 0 && n == 0 && infer) {
-                places[n] = k
-                n += 1
-                continue
-            }
-            let point = sub[k].to_u64()
-            let context = if log == 2 { sig_base+H_SIG4[point] }
-                else if origin_sub && point == 0 { sig_base }
-                else { sub_base+H_SIG_V[pc][point].to_u64() }
-            if bin(mut c,context)? == 1 {
-                places[n] = k
-                n += 1
-            }
+        let flags = if i == last { 1u64<<pos } else { 0u64 }
+        let count = if i == last { pos } else { 16u64 }
+        let sub_base = sig_base+log_off+(if luma && at != 0 { 3u64 } else { 0u64 })
+        while count > 1 {
+            count -= 1
+            let point = sub[count].to_u64()
+            let context = if log == 2 { sig_base+H_SIG4[point] } else { sub_base+H_SIG_V[pc][point].to_u64() }
+            flags |= bin(mut c,context)?.to_u64()<<count
         }
-        if n == 0 { continue }
+        if count > 0 {
+            let context = if at == 0 { sig_base } else { sub_base+H_SIG_V[pc][0].to_u64() }
+            if (infer && flags == 0) || bin(mut c,context)? != 0 { flags |= 1 }
+        }
+        if flags == 0 { continue }
+        let n = flags.popcount()
         let set = if !luma { 4u64 } else if i > 0 { 2u64 } else { 0u64 }
         if large { set += 1 }
         let levels = [0i64;16]
-        large = h_levels(mut c,s,stat,15,n,set,hide && places[0]-places[n-1] > 3,mut levels)?
+        let hidden = hide && (63-flags.leading_zeros())-flags.trailing_zeros() > 3
+        large = h_levels(mut c,s,stat,15,n,set,hidden,mut levels)?
         for k in 0u64..n {
-            let point = sub[places[k]].to_u64()
+            let bit = 63-flags.leading_zeros()
+            flags ^= 1u64<<bit
+            let point = sub[bit].to_u64()
             let cx = gx*4+(point&3)
             let cy = gy*4+(point>>2)
             let idx = (cy<<log)+cx

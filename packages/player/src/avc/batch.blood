@@ -19,7 +19,12 @@ priv struct AvcTx {
 priv struct AvcJob {
     mode: u8 = 0
     neighbors: [bool;4] = [false;4]
+    copy: bool = false
+    intra: bool = false
+    reuse: bool = false
+    unchanged: bool = false
     has_res: bool = false
+    edge: u16 = 0
     res_idx: u32 = 0
     tx_start: u32 = 0
     tx_end: u32 = 0
@@ -97,47 +102,53 @@ priv fn avc_reconstruct(mut pic: Picture, meta: [Mb], avc: Avc, sh: Slice, lists
     let height = avc.config.sps.mbh.to_u64()
     let size = width*height*256
     let current = avc_poc(pic,false,false)
-    let mv = pic.mv.view_of()
+    let mv = pic.mv
     let p = avc.config.pps
-    let color = p.color
     let empty_res: [i16] = []
-    // Plane 0..3: reconstruct all inter macroblocks directly into pic.yuv in parallel per MB row.
-    for plane in 0u64..color.planes {
-        let sx = if plane == 0 { 0u64 } else { color.sx }
-        let sy = if plane == 0 { 0u64 } else { color.sy }
-        let stride = (width*16)>>sx
-        let rows = (height*16)>>sy
-        let plane_size = stride*rows
-        let plane_offset = if plane == 0 { 0u64 } else { size+(plane-1)*plane_size }
-        let row_span = (16u64>>sy)*stride
-        let first_row = first/width
-        let last_row = (first+batch.len()+width-1)/width
-        let slice_start = plane_offset+first_row*row_span
-        let slice_end = plane_offset+last_row*row_span
-        std.tasks.par_for_chunks_mut<i16>(mut pic.yuv[slice_start..slice_end],row_span,|rel_row, mut strip| {
-            let my = first_row+rel_row
-            let origin = plane_offset+my*row_span
-            let r_buf = [0i16;256]
-            for mx in 0u64..width {
+    let first_row = first/width
+    let last_row = (first+batch.len()+width-1)/width
+    let step = width*256
+    std.tasks.par_for_chunks_mut<i16>(mut pic.yuv,step,|group, mut strip| {
+        let from = group*step
+        let r_buf = [0i16;256]
+        let origin = from
+        while origin < from+strip.len() {
+            let plane = if origin < size { 0u64 } else if origin < size+size/4 { 1u64 } else { 2u64 }
+            let start = if plane == 0 { 0u64 } else { size+(plane-1)*(size/4) }
+            let n = if plane == 0 { 16u64 } else { 8u64 }
+            let stride = width*n
+            let my = (origin-start)/(stride*n)
+            let base = origin-from
+            origin += stride*n
+            if my < first_row || my >= last_row { continue }
+            let mx = if first > my*width { first-my*width } else { 0u64 }
+            let limit = std.num.min(width,first+batch.len()-my*width)
+            while mx < limit {
                 let addr = my*width+mx
-                if addr < first || addr >= first+batch.len() { continue }
+                let job = batch[addr-first]
+                if job.reuse || job.intra { mx += 1; continue }
+                if job.copy {
+                    let x = mx
+                    mx += 1
+                    while mx < limit && batch[my*width+mx-first].copy && !batch[my*width+mx-first].reuse { mx += 1 }
+                    let a = avc.refs[lists.frames[0][0]].yuv
+                    for y in 0u64..n {
+                        let at = base+y*stride+x*n
+                        copy_samples(mut strip,at,a,from+at,(mx-x)*n)
+                    }
+                    continue
+                }
+                mx += 1
                 let mb = meta[addr+1]
                 if mb.intra { continue }
-                let job = batch[addr-first]
                 let pos = MbPos { addr, width, first }
-                if job.tx_start < job.tx_end {
-                    let has = avc_eval_plane_tx(plane,mb,p,txs[job.tx_start.to_u64()..job.tx_end.to_u64()],tx_coeffs,mut r_buf)
-                    if has {
-                        inter_picture_plane(mut strip,origin,plane,mv,current,pos,avc,sh,lists,r_buf,false,mb.uniform)
-                    } else {
-                        inter_picture_plane(mut strip,origin,plane,mv,current,pos,avc,sh,lists,empty_res,true,mb.uniform)
-                    }
-                } else {
-                    inter_picture_plane(mut strip,origin,plane,mv,current,pos,avc,sh,lists,empty_res,true,mb.uniform)
-                }
+                let has = job.tx_start < job.tx_end &&
+                    avc_eval_plane_tx(plane,mb,p,txs[job.tx_start.to_u64()..job.tx_end.to_u64()],tx_coeffs,mut r_buf)
+                if has { inter_picture_plane(mut strip,from,plane,mv,current,pos,avc,sh,lists,r_buf,false,mb.uniform) }
+                else { inter_picture_plane(mut strip,from,plane,mv,current,pos,avc,sh,lists,empty_res,true,mb.uniform) }
             }
-        })
-    }
+        }
+    })
     if has_intra {
         let residual = [0i64;384]
         for i in 0u64..batch.len() {

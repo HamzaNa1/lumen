@@ -11,7 +11,7 @@ priv struct SliceRows {
     meta: Vec<Mb> = [Mb {}]
 }
 
-priv fn avc_picture_pooled(avc: Avc, mut pool: Vec<Vec<i16>>, header: Slice, count: u64, joined: bool) -> Picture {
+priv fn avc_picture_pooled(avc: Avc, mut pool: Vec<VideoBuffer>, header: Slice, count: u64, joined: bool) -> Picture {
     let s = avc.config.sps
     let size = count*256
     let color = avc.config.pps.color
@@ -19,22 +19,26 @@ priv fn avc_picture_pooled(avc: Avc, mut pool: Vec<Vec<i16>>, header: Slice, cou
     let yuv = if s.chroma == 0 {
         Vec.filled(need,(1i64<<(s.depth-1)).to_i16())
     } else {
-        avc_take_yuv(mut pool,need)
+        take_wide(mut pool,need).samples
     }
     Picture {
         yuv: move yuv,
-        mv: if joined { Vec.with_capacity<[Motion;2]>(count*16) } else { Vec.filled(count*16,[Motion {};2]) },
+        mv: if s.adaptive {
+            AvcMotionField { pairs: if joined { Vec.with_capacity<[Motion;2]>(count*16) } else { Vec.filled(count*16,[Motion {};2]) } }
+        } else {
+            AvcMotionField { offsets: Vec.with_capacity<u32>(count), pairs: Vec.with_capacity<[Motion;2]>(count*3) }
+        },
         fields: if s.adaptive && !joined { Vec.filled(count/2,false) } else { [] },
         bottom_poc: header.bottom_poc, frame: header.frame, poc: picture_order(avc,header), reference: header.reference
     }
 }
 
 priv fn avc_picture(avc: Avc, header: Slice, count: u64, joined: bool) -> Picture {
-    let empty: Vec<Vec<i16>> = []
+    let empty: Vec<VideoBuffer> = []
     avc_picture_pooled(avc,mut empty,header,count,joined)
 }
 
-priv fn avc_slice_rows_pooled(avc: Avc, mut pool: Vec<Vec<i16>>, slices: [AvcSlice], start: u64, limit: u64) -> SliceRows needs { std.tasks.Tasks } fails { Error } {
+priv fn avc_slice_rows_pooled(avc: Avc, mut pool: Vec<VideoBuffer>, slices: [AvcSlice], start: u64, limit: u64) -> SliceRows needs { std.tasks.Tasks } fails { Error } {
     let s = avc.config.sps
     let origin = slices[start].header.first.to_u64()
     let end = if limit == slices.len() { (s.mbw*s.mbh).to_u64() } else { slices[limit].header.first.to_u64() }
@@ -43,21 +47,23 @@ priv fn avc_slice_rows_pooled(avc: Avc, mut pool: Vec<Vec<i16>>, slices: [AvcSli
     for i in start..limit {
         let input = slices[i]
         let b = Bits { data: input.bytes, pos: input.pos }
-        decode_slice(mut out.pic,mut out.meta,avc,input.header,b,origin)?
+        decode_slice(mut out.pic,mut out.meta,avc,input.header,b,origin,end-origin)?
     }
     if out.meta.len()-1 != end-origin { fail .Truncated }
     move out
 }
 
 priv fn avc_slice_rows(avc: Avc, slices: [AvcSlice], start: u64, limit: u64) -> SliceRows needs { std.tasks.Tasks } fails { Error } {
-    let empty: Vec<Vec<i16>> = []
+    let empty: Vec<VideoBuffer> = []
     avc_slice_rows_pooled(avc,mut empty,slices,start,limit)?
 }
 
 priv fn merge_slice_rows(mut dst: SliceRows, move part: SliceRows, color: AvcColor, size: u64) {
     let first = dst.meta.len()-1
     let count = part.meta.len()-1
-    dst.pic.mv.append_move(move part.pic.mv)
+    let base = dst.pic.mv.pairs.len().to_u32()<<1
+    for entry in part.pic.mv.offsets { dst.pic.mv.offsets.push(base+entry) }
+    dst.pic.mv.pairs.append_move(move part.pic.mv.pairs)
     dst.pic.fields.append_move(move part.pic.fields)
     let sentinel = true
     for mb in move part.meta {
@@ -74,7 +80,7 @@ priv fn merge_slice_rows(mut dst: SliceRows, move part: SliceRows, color: AvcCol
     }
 }
 
-priv fn avc_slices(avc: Avc, mut pool: Vec<Vec<i16>>, slices: [AvcSlice]) -> SliceRows needs { std.tasks.Tasks } fails { Error } {
+priv fn avc_slices(avc: Avc, mut pool: Vec<VideoBuffer>, slices: [AvcSlice]) -> SliceRows needs { std.tasks.Tasks } fails { Error } {
     let s = avc.config.sps
     let count = (s.mbw*s.mbh).to_u64()
     let workers = std.num.min(4u64,std.num.min(slices.len(),std.tasks.Tasks.width()))

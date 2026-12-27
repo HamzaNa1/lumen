@@ -6,6 +6,18 @@ priv fn n9_edge(mut pixels: [i16], at: u64, step: u64, f: EdgeFilter) {
     let q0 = pixels[at].to_i32()
     let p1 = pixels[at-2*step].to_i32()
     let q1 = pixels[at+step].to_i32()
+    if p0 == q0 && p1 == q1 {
+        if f.width == 0 { return }
+        if step == 1 && p0 == p1 {
+            if f.width == 2 {
+                let group = std.simd.i16x16.load_slice(pixels,at-8)
+                if std.simd.boolx16.all(group == std.simd.i16x16.splat(p0.to_i16())) { return }
+            } else {
+                let group = std.simd.i16x8.load_slice(pixels,at-4)
+                if std.simd.boolx8.all(group == std.simd.i16x8.splat(p0.to_i16())) { return }
+            }
+        }
+    }
     let boundary = f.boundary.to_i32()
     if 2*i32_abs(p0-q0)+(i32_abs(p1-q1)>>1) > boundary { return }
     let limit = f.limit.to_i32()

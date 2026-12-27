@@ -8,32 +8,32 @@ priv fn vp_plane(pos: VpPos, plane: u64) -> (u64,u64,u64,u64) {
     (offset,stride,n,offset+(pos.y*stride+pos.x)*n)
 }
 
-priv fn vp_edges(pixels: [u8], at: u64, stride: u64, w: u64, col: u64, row: u64, right: [i64;4]) -> Edges {
+@inline(always)
+@overflow(wrap)
+priv fn vp_edges(pixels: [u8], at: u64, stride: u64, col: u64, row: u64, right: [i64;4]) -> Edges {
     let e = Edges { has_top: row > 0, has_left: col > 0, corner: row > 0 && col > 0 }
     let corner = if row == 0 { 127i64 } else if col == 0 { 129i64 } else { pixels[at-stride-1].to_i64() }
     e.top[0] = corner
     e.left[0] = corner
-    for k in 0u64..w {
+    for k in 0u64..4 {
         e.left[k+1] = if col == 0 { 129i64 } else { pixels[at+k*stride-1].to_i64() }
         e.top[k+1] = if row == 0 { 127i64 } else { pixels[at-stride+k].to_i64() }
     }
-    if w == 4 {
-        for k in 0u64..4 {
-            e.left[5+k] = e.left[4]
-            e.top[5+k] = if col%16 == 12 { right[k] } else if row == 0 { 127i64 }
-                else { pixels[at-stride+4+k].to_i64() }
-        }
-        e.top[9] = e.top[8]
+    for k in 0u64..4 {
+        e.left[5+k] = e.left[4]
+        e.top[5+k] = if col%16 == 12 { right[k] } else if row == 0 { 127i64 }
+            else { pixels[at-stride+4+k].to_i64() }
     }
+    e.top[9] = e.top[8]
     e
 }
 
-priv fn vp_intra_sample(e: Edges, mode: u64, x: u64, y: u64, dc: i64, small: bool) -> i64 {
+priv fn vp_intra_sample(e: Edges, mode: u64, x: u64, y: u64, dc: i64) -> i64 {
     match mode {
         0 => dc
         1 => std.num.clamp(e.left[y+1]+e.top[x+1]-e.top[0],0,255)
-        2 => if small { tap(e.top[x],e.top[x+1],e.top[x+2]) } else { e.top[x+1] }
-        3 => if small { tap(e.left[y],e.left[y+1],e.left[y+2]) } else { e.left[y+1] }
+        2 => tap(e.top[x],e.top[x+1],e.top[x+2])
+        3 => tap(e.left[y],e.left[y+1],e.left[y+2])
         4 => tap(e.top[x+y+1],e.top[x+y+2],e.top[x+y+3])
         5 => diagonal(e,x,y)
         6 => angled(e.top,e.left,x,y,false)
@@ -44,101 +44,101 @@ priv fn vp_intra_sample(e: Edges, mode: u64, x: u64, y: u64, dc: i64, small: boo
 }
 
 @overflow(wrap)
-priv fn vp_intra(mut pixels: [u8], pos: VpPos, m: VpMode, residual: [i16], nz_mask: u32) {
-    let modes: [u64;4] = [0,2,3,1]
-    for plane in 0u64..3 {
-        let (_,stride,n,start) = vp_plane(pos,plane)
-        let small = plane == 0 && m.mode == 4
-        let w = if small { 4u64 } else { n }
-        let base = if plane == 0 { 0u64 } else { 12+4*plane }
-        let right = [127i64;4]
-        if small && pos.y != 0 {
-            for i in 0u64..4 {
-                right[i] = pixels[start-stride+if pos.x+1 < pos.w { 16+i } else { 15u64 }].to_i64()
+priv fn vp_predict_large(mut pixels: [u8], at: u64, stride: u64, n: u64, col: u64, row: u64, mode: u64) {
+    let repeat = 0x0101010101010101u64
+    let lo = 127*repeat
+    let hi = lo
+    if mode == 0 {
+        let sum = 0u64
+        let count = 0u64
+        if row > 0 {
+            for i in 0u64..n { sum += pixels[at-stride+i].to_u64() }
+            count += n
+        }
+        if col > 0 {
+            for i in 0u64..n { sum += pixels[at+i*stride-1].to_u64() }
+            count += n
+        }
+        lo = (if count == 0 { 128u64 } else { (sum+count/2)/count })*repeat
+        hi = lo
+    } else if row > 0 && mode != 3 {
+        lo = std.bytes.load_u64_le(pixels,at-stride)
+        if n == 16 { hi = std.bytes.load_u64_le(pixels,at-stride+8) }
+    }
+    let corner = if row == 0 { 127i32 } else if col == 0 { 129i32 } else { pixels[at-stride-1].to_i32() }
+    for y in 0u64..n {
+        let dst = at+y*stride
+        if mode == 3 || mode == 1 {
+            let left = if col == 0 { 129i32 } else { pixels[dst-1].to_i32() }
+            if mode == 3 {
+                lo = left.to_u64()*repeat
+                hi = lo
+            } else if left != corner {
+                for x in 0u64..n {
+                    let top = if row == 0 { 127i32 } else { pixels[at-stride+x].to_i32() }
+                    pixels[dst+x] = vp_clamp_u8(top+left-corner)
+                }
+                continue
             }
         }
-        let blocks = if small { 16u64 } else { 1u64 }
-        for block in 0u64..blocks {
-            let bx = 4*(block%4)
-            let by = 4*(block/4)
-            let at = start+by*stride+bx
-            let e = vp_edges(pixels,at,stride,w,pos.x*n+bx,pos.y*n+by,right)
-            let mode = if small { m.blocks[block] } else if plane == 0 { modes[m.mode] } else { modes[m.chroma] }
-            if mode == 0 {
-                let count = 0i64
-                let sum = 0i64
-                for k in 1u64..w+1 {
-                    if small || e.has_left { sum += e.left[k]; count += 1 }
-                    if small || e.has_top { sum += e.top[k]; count += 1 }
-                }
-                let dc = if count > 0 { (sum+count/2)/count } else { 128i64 }
-                let dcu = dc.to_u8()
-                for y in 0u64..w {
-                    let row_at = at+y*stride
-                    let ky = base+((by+y)/4)*(n/4)
-                    let ry = 4*(y%4)
-                    for x in 0u64..w {
-                        let k = ky+(bx+x)/4
-                        pixels[row_at+x] = if (nz_mask&(1u32<<k.to_u32())) != 0 {
-                            clip8(dc+residual[16*k+ry+(x%4)].to_i64())
-                        } else { dcu }
-                    }
-                }
-            } else if mode == 2 && !small {
-                for y in 0u64..w {
-                    let row_at = at+y*stride
-                    let ky = base+((by+y)/4)*(n/4)
-                    let ry = 4*(y%4)
-                    for x in 0u64..w {
-                        let k = ky+(bx+x)/4
-                        let pred = e.top[x+1]
-                        pixels[row_at+x] = if (nz_mask&(1u32<<k.to_u32())) != 0 {
-                            clip8(pred+residual[16*k+ry+(x%4)].to_i64())
-                        } else { pred.to_u8() }
-                    }
-                }
-            } else if mode == 3 && !small {
-                for y in 0u64..w {
-                    let row_at = at+y*stride
-                    let ky = base+((by+y)/4)*(n/4)
-                    let ry = 4*(y%4)
-                    let pred = e.left[y+1]
-                    let predu = pred.to_u8()
-                    for x in 0u64..w {
-                        let k = ky+(bx+x)/4
-                        pixels[row_at+x] = if (nz_mask&(1u32<<k.to_u32())) != 0 {
-                            clip8(pred+residual[16*k+ry+(x%4)].to_i64())
-                        } else { predu }
-                    }
-                }
-            } else if mode == 1 {
-                let corner = e.top[0]
-                for y in 0u64..w {
-                    let row_at = at+y*stride
-                    let ky = base+((by+y)/4)*(n/4)
-                    let ry = 4*(y%4)
-                    let lv = e.left[y+1]-corner
-                    for x in 0u64..w {
-                        let k = ky+(bx+x)/4
-                        let pred = std.num.clamp(lv+e.top[x+1],0,255)
-                        pixels[row_at+x] = if (nz_mask&(1u32<<k.to_u32())) != 0 {
-                            clip8(pred+residual[16*k+ry+(x%4)].to_i64())
-                        } else { pred.to_u8() }
-                    }
-                }
-            } else {
-                for y in 0u64..w {
-                    let row_at = at+y*stride
-                    let ky = base+((by+y)/4)*(n/4)
-                    let ry = 4*(y%4)
-                    for x in 0u64..w {
-                        let k = ky+(bx+x)/4
-                        let value = vp_intra_sample(e,mode,x,y,128,small)
-                        pixels[row_at+x] = if (nz_mask&(1u32<<k.to_u32())) != 0 {
-                            clip8(value+residual[16*k+ry+(x%4)].to_i64())
-                        } else { value.to_u8() }
-                    }
-                }
+        std.bytes.store_u64_le_slice(mut pixels,dst,lo)
+        if n == 16 { std.bytes.store_u64_le_slice(mut pixels,dst+8,hi) }
+    }
+}
+
+@overflow(wrap)
+priv fn vp_intra(mut pixels: [u8], pos: VpPos, m: VpMode, residual: [i16], nz_mask: u32) {
+    for plane in 0u64..3 {
+        let (_,stride,n,start) = vp_plane(pos,plane)
+        vp_intra_plane(mut pixels,pos,m,residual,nz_mask,plane,stride,n,start)
+    }
+}
+
+@overflow(wrap)
+priv fn vp_intra_plane(mut pixels: [u8], pos: VpPos, m: VpMode, residual: [i16], nz_mask: u32,
+    plane: u64, stride: u64, n: u64, start: u64) {
+    let modes: [u64;4] = [0,2,3,1]
+    if plane != 0 || m.mode != 4 {
+        let base = if plane == 0 { 0u64 } else { 12+4*plane }
+        let mode = if plane == 0 { modes[m.mode] } else { modes[m.chroma] }
+        vp_predict_large(mut pixels,start,stride,n,pos.x,pos.y,mode)
+        if nz_mask != 0 { vp_add_residual_plane(mut pixels,start,stride,n,base,residual,nz_mask) }
+        return
+    }
+    let right = [127i64;4]
+    if pos.y != 0 {
+        for i in 0u64..4 {
+            right[i] = pixels[start-stride+if pos.x+1 < pos.w { 16+i } else { 15u64 }].to_i64()
+        }
+    }
+    for block in 0u64..16 {
+        let bx = 4*(block%4)
+        let by = 4*(block/4)
+        let at = start+by*stride+bx
+        let mode = m.blocks[block].to_u64()
+        let nz = (nz_mask&(1u32<<block.to_u32())) != 0
+        let col = pos.x*n+bx
+        let row = pos.y*n+by
+        if mode == 0 && !nz {
+            let sum = 4u32
+            if row == 0 { sum += 4*127 }
+            else { for x in 0u64..4 { sum += pixels[at-stride+x].to_u32() } }
+            if col == 0 { sum += 4*129 }
+            else { for y in 0u64..4 { sum += pixels[at+y*stride-1].to_u32() } }
+            let fill = (sum>>3)*0x01010101u32
+            for y in 0u64..4 { std.bytes.store_u32_le_slice(mut pixels,at+y*stride,fill) }
+            continue
+        }
+        let e = vp_edges(pixels,at,stride,col,row,right)
+        let dc = 0i64
+        if mode == 0 {
+            for k in 1u64..5 { dc += e.left[k]+e.top[k] }
+            dc = (dc+4)>>3
+        }
+        for y in 0u64..4 {
+            for x in 0u64..4 {
+                let pred = vp_intra_sample(e,mode,x,y,dc)
+                pixels[at+y*stride+x] = if nz { clip8(pred+residual[16*block+4*y+x].to_i64()) } else { pred.to_u8() }
             }
         }
     }
@@ -155,11 +155,51 @@ priv fn vp_clamp_u8(v: i32) -> u8 {
     if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
 }
 
+@inline(always)
+priv fn vp_load8(src: [u8], at: u64) -> simd<i16,8> {
+    let a = src[at..at+8]
+    std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
+        a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_store8(mut dst: [u8], at: u64, v: simd<i16,8>) {
+    let a = std.simd.i16x8.to_array(std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(std.simd.i16x8.splat(255),v)))
+    for k in 0u64..8 { dst[at+k] = a[k].to_u8() }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_taps8(src: [u8], at: u64, step: u64, t: [i32;6]) -> simd<i16,8> {
+    // Center at 128 so the result of the signed 6-tap convolution fits in 16 bits.
+    let z = std.simd.i16x8.splat(-16320)
+        +vp_load8(src,at)*std.simd.i16x8.splat(t[0].to_i16())
+        +vp_load8(src,at+step)*std.simd.i16x8.splat(t[1].to_i16())
+        +vp_load8(src,at+2*step)*std.simd.i16x8.splat(t[2].to_i16())
+        +vp_load8(src,at+3*step)*std.simd.i16x8.splat(t[3].to_i16())
+        +vp_load8(src,at+4*step)*std.simd.i16x8.splat(t[4].to_i16())
+        +vp_load8(src,at+5*step)*std.simd.i16x8.splat(t[5].to_i16())
+    (z>>std.simd.i16x8.splat(7))+std.simd.i16x8.splat(128)
+}
+
+@inline
+@overflow(wrap)
+priv fn vp_taps_rows(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64,
+    width: u64, height: u64, step: u64, t: [i32;6]) {
+    for r in 0u64..height {
+        let q = out+r*pitch
+        let p = at+r*stride
+        vp_store8(mut dst,q,vp_taps8(src,p,step,t))
+        if width == 16 { vp_store8(mut dst,q+8,vp_taps8(src,p+8,step,t)) }
+    }
+}
+
 @overflow(wrap)
 priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_offset: u64,
     src_stride: u64, src_h: i64, bx: i64, by: i64, bw: u64, bh: u64, mv: VpMotion, linear: bool) {
-    let sx = bx+(mv.x>>3)
-    let sy = by+(mv.y>>3)
+    let sx = bx+(mv.x>>3).to_i64()
+    let sy = by+(mv.y>>3).to_i64()
     let fx = (mv.x&7).to_u64()
     let fy = (mv.y&7).to_u64()
     let max_x = src_stride.to_i64()-1
@@ -172,7 +212,7 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
             for y in 0u64..bh {
                 let drow = dst_at+y*dst_stride
                 let srow = sbase+y*src_stride
-                for x in 0u64..bw { dst[drow+x] = src[srow+x] }
+                copy_motion_row(mut dst,drow,src,srow,bw)
             }
             return
         }
@@ -182,7 +222,7 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
             let drow = dst_at+y*dst_stride
             if inside_x {
                 let off = srow+sx.to_u64()
-                for x in 0u64..bw { dst[drow+x] = src[off+x] }
+                copy_motion_row(mut dst,drow,src,off,bw)
             } else {
                 for x in 0u64..bw {
                     let cx = std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()
@@ -260,6 +300,17 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
     let ty = VP8_TAPS[fy]
     let inside_x = if fx == 0 { sx >= 0 && sx+bw.to_i64() <= src_stride.to_i64() }
         else { sx >= 2 && sx+bw.to_i64()+3 <= src_stride.to_i64() }
+    if inside_x && bw >= 8 && (if fy == 0 { sy >= 0 && sy+bh.to_i64() <= src_h } else { sy >= 2 && sy+bh.to_i64()+3 <= src_h }) {
+        let at = src_offset+sy.to_u64()*src_stride+sx.to_u64()
+        if fy == 0 { vp_taps_rows(mut dst,dst_at,dst_stride,src,at-2,src_stride,bw,bh,1,tx) }
+        else if fx == 0 { vp_taps_rows(mut dst,dst_at,dst_stride,src,at-2*src_stride,src_stride,bw,bh,src_stride,ty) }
+        else {
+            let temp = [0u8;336]
+            vp_taps_rows(mut temp,0,bw,src,at-2*src_stride-2,src_stride,bw,bh+5,1,tx)
+            vp_taps_rows(mut dst,dst_at,dst_stride,temp,0,bw,bw,bh,bw,ty)
+        }
+        return
+    }
     if fy == 0 {
         let t0 = tx[0]; let t1 = tx[1]; let t2 = tx[2]; let t3 = tx[3]; let t4 = tx[4]; let t5 = tx[5]
         for y in 0u64..bh {
@@ -343,12 +394,12 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
 @inline
 @overflow(wrap)
 priv fn vp_add_residual_plane(mut dst: [u8], start: u64, stride: u64, n: u64, base: u64, residual: [i16], nz_mask: u32) {
-    let blocks = (n*n)/16
-    let cols = n/4
-    for block in 0u64..blocks {
-        if (nz_mask&(1u32<<(base+block).to_u32())) == 0 { continue }
-        let col = 4*(block%cols)
-        let row = 4*(block/cols)
+    let bits = (nz_mask>>base.to_u32())&(if n == 16 { 65535u32 } else { 15u32 })
+    while bits != 0 {
+        let block = bits.trailing_zeros().to_u64()
+        bits &= bits-1
+        let col = 4*(if n == 16 { block&3 } else { block&1 })
+        let row = 4*(if n == 16 { block>>2 } else { block>>1 })
         let roff = 16*(base+block)
         for y in 0u64..4 {
             let d = start+(row+y)*stride+col
@@ -368,8 +419,8 @@ priv fn vp_chroma(m: VpMode, index: u64, full: bool) -> VpMotion {
         v.x += m.mv[start+j].x
         v.y += m.mv[start+j].y
     }
-    v.x = (v.x+if v.x < 0 { -4i64 } else { 4i64 })/8
-    v.y = (v.y+if v.y < 0 { -4i64 } else { 4i64 })/8
+    v.x = (v.x+if v.x < 0 { -4i32 } else { 4i32 })/8
+    v.y = (v.y+if v.y < 0 { -4i32 } else { 4i32 })/8
     if full { v.x &= -8; v.y &= -8 }
     v
 }
@@ -401,5 +452,61 @@ priv fn vp_inter(mut pixels: [u8], src: [u8], pos: VpPos, m: VpMode, residual: [
     if src.len() != pixels.len() { fail .Video }
     for plane in 0u64..3 {
         vp_inter_plane(mut pixels,0,src,pos,plane,m,residual,nz_mask,version)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn vp_mean_edge(pix: [u8], at: u64, stride: u64, n: u64, x: u64, y: u64, left: u8, top: u8) -> u8 {
+    if left != 0 && top != 0 { return ((left.to_u32()+top.to_u32()+1)>>1).to_u8() }
+    let sum = 0u64
+    let count = 0u64
+    if y != 0 {
+        if top != 0 { sum += top.to_u64()*n }
+        else { for k in 0u64..n { sum += pix[at-stride+k].to_u64() } }
+        count += n
+    }
+    if x != 0 {
+        if left != 0 { sum += left.to_u64()*n }
+        else { for k in 0u64..n { sum += pix[at+k*stride-1].to_u64() } }
+        count += n
+    }
+    if count == 0 { 128u8 } else { ((sum+count/2)/count).to_u8() }
+}
+
+@overflow(wrap)
+priv fn vp_predict_row(mut pix: [u8], work: VpWork, w: u64, rows: u64, plane: u64, n: u64, y: u64,
+    r: u64, off: u64, first: u64, last: u64, mut filters: [VpFilter], mut colors: [u8], reuse: [u8]) {
+    let stride = w*n
+    for x in first..last {
+        let job = work.jobs[y*w+x]
+        if job.reference != 0 { continue }
+        let j = r*w+x
+        let at = off+x*n
+        let mode = if plane == 0 { job.mode } else { job.chroma }
+        let left = if x == 0 { 0u8 } else { colors[j-1] }
+        let top = if r == 0 { 0u8 } else { colors[j-w] }
+        let diagonal = if r == 0 || x == 0 { 0u8 } else { colors[j-w-1] }
+        if !filters[j].inner && job.nz_mask == 0 && (mode == 0 || (top != 0 && left != 0 && diagonal != 0)) {
+            let color = if mode == 0 { vp_mean_edge(pix,at,stride,n,x,y,left,top) }
+                else if mode == 1 { top } else if mode == 2 { left }
+                else { vp_clamp_u8(top.to_i32()+left.to_i32()-diagonal.to_i32()) }
+            colors[j] = color
+            if color == 0 || reuse.is_empty() || reuse[j] != color {
+                if n == 16 {
+                    let v = std.simd.u8x16.splat(color)
+                    for k in 0u64..16 { std.simd.u8x16.store(v,mut pix,at+k*stride) }
+                } else {
+                    let v = color.to_u64()*0x0101010101010101u64
+                    for k in 0u64..8 { std.bytes.store_u64_le_slice(mut pix,at+k*stride,v) }
+                }
+            }
+            if color != 0 && left == color && top == color && diagonal == color && x+1 < w && colors[j-w+1] == color {
+                filters[j].level = 0
+            }
+        } else {
+            let res = if job.nz_mask != 0 { work.residuals[job.res_idx][..] } else { [] }
+            vp_intra_plane(mut pix,VpPos { x, y, w, h: rows },vp_job_mode(job,work.modes),res,job.nz_mask,plane,stride,n,at)
+        }
     }
 }

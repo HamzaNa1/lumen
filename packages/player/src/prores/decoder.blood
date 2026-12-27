@@ -131,7 +131,7 @@ priv fn pro_field(mut pic: ProPicture, packet: [u8], parity: u64) -> u64 needs {
     size
 }
 
-priv fn pro_picture(packet: [u8], container: VideoSignal) -> ProPicture needs { std.tasks.Tasks } fails { Error } {
+priv fn pro_picture(packet: [u8], container: VideoSignal, move spare: Vec<i16>) -> ProPicture needs { std.tasks.Tasks } fails { Error } {
     if packet.len() < 20 { fail .Truncated }
     let data = packet
     if std.bytes.load_u32_be(data,4) == tag("icpf") {
@@ -170,15 +170,15 @@ priv fn pro_picture(packet: [u8], container: VideoSignal) -> ProPicture needs { 
         pic.planes[i] = VideoPlane { offset: samples, width, height: h, stride: width, rows: h, sx }
         samples += width*h
     }
-    pic.pixels = Vec.filled(samples,0i16)
+    pic.pixels = if spare.len() == samples && alpha == 0 { move spare } else { Vec.filled(samples,0i16) }
     let top = if fields == 2 { 1u64 } else { 0u64 }
     let n = pro_field(mut pic,data[header..],top)?
     if fields != 0 { let _ = pro_field(mut pic,data[header+n..],1-top)? }
     move pic
 }
 
-priv fn pro_decode(mut colors: ColorOutput, packet: [u8]) -> Frame needs { std.tasks.Tasks } fails { Error } {
-    let pic = pro_picture(packet,colors.container)?
+priv fn pro_decode(mut colors: ColorOutput, packet: [u8], move spare: Vec<i16>) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    let pic = pro_picture(packet,colors.container,move spare)?
     let planes = [pic.planes[0],pic.planes[1],pic.planes[2]]
     if pic.alpha == 0 {
         return planar_frame_owned(mut colors,pic.signal,move pic.pixels,planes,pic.depth,1.0)

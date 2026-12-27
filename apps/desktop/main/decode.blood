@@ -49,7 +49,7 @@ priv fn send_chunk(request: DecodeRequest, move chunk: player.Chunk, network: i6
 // Decode the next picture while this one is converted to display RGB and scaled.
 priv fn texture_worker(
     input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>,
-    free_yuv: std.sync.Channel<Vec<i16>>, free_rgb: std.sync.Channel<Vec<u8>>
+    free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<Vec<u8>>
 ) needs { std.tasks.Tasks, std.sys.Fs } {
     let target = VideoTarget {}
     let renderer = player.VideoRenderer.new()
@@ -77,7 +77,7 @@ priv fn texture_worker(
 priv fn play_source(
     request: DecodeRequest, mut source: MediaInput, mut index: player.Movie,
     commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>,
-    free_yuv: std.sync.Channel<Vec<i16>>
+    free_yuv: std.sync.Channel<player.VideoBuffer>
 ) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
     let movie = if index.covers(request.select) { std.mem.replace(mut index,player.Movie.new(0)) }
         else { open_movie(mut source,request.select)? }
@@ -94,7 +94,9 @@ priv fn play_source(
             index = player.Playback.into_index(move playback)
             return
         }
-        let step = playback.advance() catch { e => fail playback_error(e) }
+        let step = playback.advance_cached(|s| {
+            source.pages.any(|page| s.offset >= page.offset && s.offset+s.size.to_u64() <= page.offset+page.bytes.len())
+        }) catch { e => fail playback_error(e) }
         match move step {
             .Index { offset, size } => {
                 let data = read_range(mut source,offset,size)?
@@ -116,14 +118,14 @@ priv fn play_source(
     }
 }
 
-priv fn decode_source(request: DecodeRequest, mut cache: PlaybackCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<Vec<i16>>)
+priv fn decode_source(request: DecodeRequest, mut cache: PlaybackCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>)
     needs { net.Http, std.sys.Fs, std.sys.Clock, PlayerTransfer, std.tasks.Tasks } fails { wire.Error } {
     cache.input.transfer = request.transfer
     if request.quality == "original" { return play_source(request,mut cache.input,mut cache.index,commands,output,free_yuv)? }
     adaptive_source(request,mut cache,commands,output)?
 }
 
-priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<Vec<i16>>) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } {
+priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } {
     let cache = PlaybackCache {}
     loop {
         let request = commands.recv() ?? { break }

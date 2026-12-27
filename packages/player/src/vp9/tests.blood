@@ -17,18 +17,19 @@ test "VP9 preserves 10-bit picture precision, Opus timing and seeks between keyf
             0xec31c76c,0xda919ada,0x8788876d,0x5a7678d3
         ]
         let d = Vp9 {}
+        let queue: Vec<QueuedFrame> = []
         assert t.samples.len() == expected.len()
         let bytes = Vec.filled(178u64*134*3,0u8)
         for i in 0u64..expected.len() {
             let s = t.samples[i]
-            let index = n9_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+            let index = n9_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
             let picture = d.pictures[index]
             assert picture.format.depth == 10
             assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
         }
         let first = t.samples[0]
-        assert (try n9_packet(mut d,data[first.offset..first.offset+4])) is .Err(_)
-        assert (try n9_packet(mut d,[0x80u8,0xc1,2,1,0xc1])) is .Err(.Truncated)
+        assert (try n9_packet(mut d,mut queue,data[first.offset..first.offset+4])) is .Err(_)
+        assert (try n9_packet(mut d,mut queue,[0x80u8,0xc1,2,1,0xc1])) is .Err(.Truncated)
         let p = Playback.open(move movie,Selection {})?
         let frames: Vec<u32> = []
         let pcm: Vec<f32> = []
@@ -58,12 +59,13 @@ test "VP9 tile columns preserve row context and combine counts for the next pict
         let movie = index(data)?
         let t = movie.tracks[0]
         let d = Vp9 {}
+        let queue: Vec<QueuedFrame> = []
         let expected = [0xe8e2280au32,0x6321d785,0x5306700c,0x59c38545,0x51bdb4f9,0xf13d5588,0x37ba86a2,0xdc026ccb]
         let bytes = Vec.filled(768u64*704*3,0u8)
         assert t.samples.len() == expected.len()
         for i in 0u64..expected.len() {
             let s = t.samples[i]
-            let slot = n9_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+            let slot = n9_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
             let picture = d.pictures[slot]
             assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
         }

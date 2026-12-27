@@ -20,13 +20,13 @@ test "ProRes 4444 preserves color and transparency through decoding, seeking and
         for i in 0u64..8 {
             let s = t.samples[i]
             let bytes = data[s.offset..s.offset+s.size.to_u64()]
-            let pic = pro_picture(bytes,t.signal)?
+            let pic = pro_picture(bytes,t.signal,[])?
             assert pic.depth == 12 && pic.alpha == 1
             for j in 0u64..indices.len() {
                 let delta = (pic.pixels[indices[j]]-expected[i][j]).abs()
                 assert delta <= 1 && (j < 7 || delta == 0)
             }
-            assert (try pro_picture(bytes[..bytes.len()-1],t.signal)) is .Err(.Truncated)
+            assert (try pro_picture(bytes[..bytes.len()-1],t.signal,[])) is .Err(.Truncated)
         }
         let p = Playback.open(move movie,Selection {})?
         for i in [3u64,5,0,1] {
@@ -60,7 +60,9 @@ test "QuickTime decodes both ProRes 422 fields and seeks inside a 24-bit PCM blo
         for i in 0u64..6 {
             let s = t.samples[i]
             let bytes = data[s.offset..s.offset+s.size.to_u64()]
-            let pic = pro_picture(bytes[8..],t.signal)?
+            let spare = Vec.filled(96*64*2,-1i16)
+            let pic = pro_picture(bytes[8..],t.signal,move spare)?
+            for value in pic.pixels { assert value >= 0 }
             assert pic.depth == 10 && pic.fields == 2 && pic.planes[1].width == 48
             for j in 0u64..indices.len() { assert (pic.pixels[indices[j]]-expected[i][j]).abs() <= 1 }
         }

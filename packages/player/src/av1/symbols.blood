@@ -3,7 +3,6 @@ namespace player
 priv struct A1Reader {
     data: [u8]
     pos: u64 = 0
-    pending: u64 = 0
     left: u64 = 0
     available: u64
     range: u64 = 32768
@@ -29,32 +28,31 @@ priv fn a1_model(q: i64, saved: [u16]) -> Vec<u16> {
     move cdf
 }
 
-@inline(always)
+// The top sixteen bits hold the arithmetic code. The low bits include up to fourteen inverted padding bits.
 @overflow(wrap)
-priv fn a1_pull(mut r: A1Reader, count: u64) -> u64 fails { Error } {
-    if count > r.available { fail .Truncated }
-    r.available -= count
-    if r.left < count {
-        let v = 0u64
-        if r.pos+4 <= r.data.len() {
-            v = std.bytes.load_u32_be(r.data,r.pos).to_u64()
-            r.pos += 4
-        } else {
-            for _ in 0u64..4 {
-                v <<= 8
-                if r.pos < r.data.len() { v |= r.data[r.pos].to_u64(); r.pos += 1 }
-            }
+priv fn a1_refill(mut r: A1Reader, count: u64) fails { Error } {
+    let v = 0u64
+    if r.pos+4 <= r.data.len() {
+        v = std.bytes.load_u32_be(r.data,r.pos).to_u64()
+        r.pos += 4
+    } else {
+        for _ in 0u64..4 {
+            v <<= 8
+            if r.pos < r.data.len() { v |= r.data[r.pos].to_u64(); r.pos += 1 }
         }
-        r.pending = (r.pending<<32)|(v^4294967295)
-        r.left += 32
     }
-    r.left -= count
-    (r.pending>>r.left)&((1u64<<count)-1)
+    r.value |= (v^4294967295)<<(16-r.left)
+    let take = std.num.min(32u64,r.available)
+    r.available -= take
+    r.left += take
+    if count > r.left { fail .Truncated }
 }
 
 priv fn a1_reader(data: [u8], move cdf: Vec<u16>, adapt: bool) -> A1Reader fails { Error } {
     let r = A1Reader { data, cdf: move cdf, adapt, available: 8*data.len()+14 }
-    r.value = a1_pull(mut r,15)?
+    a1_refill(mut r,15)?
+    r.value <<= 15
+    r.left -= 15
     move r
 }
 
@@ -63,15 +61,11 @@ priv fn a1_reader(data: [u8], move cdf: Vec<u16>, adapt: bool) -> A1Reader fails
 priv fn a1_renorm(mut r: A1Reader, lo: u64, hi: u64) fails { Error } {
     if hi <= lo { fail .Malformed }
     let diff = hi-lo
-    if diff >= 32768 {
-        r.range = diff
-        r.value -= lo
-        return
-    }
     let n = diff.leading_zeros()-48
+    if r.left < n { a1_refill(mut r,n)? }
+    r.left -= n
     r.range = diff<<n
-    let v = r.value-lo
-    r.value = (v<<n)|a1_pull(mut r,n)?
+    r.value = (r.value-(lo<<48))<<n
 }
 
 @inline(always)
@@ -84,11 +78,11 @@ priv fn a1_sym3(mut r: A1Reader, base: u64, context: u64) -> u64 fails { Error }
     let c1 = r.cdf[off+1].to_u64()
     let lo0 = ((r8*((32768u64-c0)>>6))>>1)+8
     let sym = 0u64
-    if r.value >= lo0 {
+    if r.value >= (lo0<<48) {
         a1_renorm(mut r,lo0,hi)?
     } else {
         let lo1 = ((r8*((32768u64-c1)>>6))>>1)+4
-        if r.value >= lo1 {
+        if r.value >= (lo1<<48) {
             a1_renorm(mut r,lo1,lo0)?
             sym = 1
         } else {
@@ -117,16 +111,16 @@ priv fn a1_sym4(mut r: A1Reader, base: u64, context: u64) -> u64 fails { Error }
     let c2 = r.cdf[off+2].to_u64()
     let lo0 = ((r8*((32768u64-c0)>>6))>>1)+12
     let sym = 0u64
-    if r.value >= lo0 {
+    if r.value >= (lo0<<48) {
         a1_renorm(mut r,lo0,hi)?
     } else {
         let lo1 = ((r8*((32768u64-c1)>>6))>>1)+8
-        if r.value >= lo1 {
+        if r.value >= (lo1<<48) {
             a1_renorm(mut r,lo1,lo0)?
             sym = 1
         } else {
             let lo2 = ((r8*((32768u64-c2)>>6))>>1)+4
-            if r.value >= lo2 {
+            if r.value >= (lo2<<48) {
                 a1_renorm(mut r,lo2,lo1)?
                 sym = 2
             } else {
@@ -150,7 +144,7 @@ priv fn a1_sym4(mut r: A1Reader, base: u64, context: u64) -> u64 fails { Error }
 @overflow(wrap)
 priv fn a1_binary(mut r: A1Reader, inverse: u64) -> bool fails { Error } {
     let split = (((r.range>>8)*(inverse>>6))>>1)+4
-    let one = r.value < split
+    let one = r.value < (split<<48)
     let hi = if one { split } else { r.range }
     a1_renorm(mut r,if one { 0u64 } else { split },hi)?
     one
@@ -160,7 +154,7 @@ priv fn a1_binary(mut r: A1Reader, inverse: u64) -> bool fails { Error } {
 @overflow(wrap)
 priv fn a1_half_bit(mut r: A1Reader) -> bool fails { Error } {
     let split = ((r.range&~255u64)>>1)+4
-    let one = r.value < split
+    let one = r.value < (split<<48)
     let hi = if one { split } else { r.range }
     a1_renorm(mut r,if one { 0u64 } else { split },hi)?
     one
@@ -198,7 +192,7 @@ priv fn a1_sym(mut r: A1Reader, base: u64, context: u64, n: u64) -> u64 fails { 
     loop {
         let f = 32768u64-r.cdf[off+symbol].to_u64()
         let lo = ((r8*(f>>6))>>1)+4*(n-symbol-1)
-        if r.value >= lo {
+        if r.value >= (lo<<48) {
             a1_renorm(mut r,lo,hi)?
             break
         }

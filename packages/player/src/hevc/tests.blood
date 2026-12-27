@@ -40,6 +40,7 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
             let movie = index(data)?
             let t = movie.tracks[0]
             let d = Hevc.new(t.config)?
+            let queued: Vec<QueuedFrame> = []
             let (chroma,depth,expected) = hevc_reference(name)
             let s = d.config.s
             assert s.display_w == t.width.to_i64() && s.display_h == t.height.to_i64()
@@ -58,12 +59,12 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
             for i in 0u64..expected.len() { order[t.decode_index(i)] = i }
             for i in 0u64..expected.len() {
                 let sample = t.samples[i]
-                let pic = h_access(mut d,data[sample.offset..sample.offset+sample.size.to_u64()])?
+                let pic = h_access(mut d,mut queued,data[sample.offset..sample.offset+sample.size.to_u64()])?
                 assert pic.output && planar_crc(mut bytes,planes,pic.yuv) == expected[order[i]]
                 h_store(mut d,move pic)?
             }
             let first = t.samples[0]
-            assert (try h_access(mut d,data[first.offset..first.offset+first.size.to_u64()/2])) is .Err(_)
+            assert (try h_access(mut d,mut queued,data[first.offset..first.offset+first.size.to_u64()/2])) is .Err(_)
             let middle = t.samples[t.decode_index(t.samples.len()/2)].pts
             let width = t.width
             let height = t.height
@@ -170,4 +171,26 @@ test "HEVC tile job builder partitions multi-tile and multi-slice frames safely"
         HSliceUnit { sh: HSlice { first: 5, entries: [0] }, bytes: [] }
     ]
     assert h_build_tile_jobs(s,p_plain,misaligned).is_empty()
+}
+
+test "grouped CABAC bypass reads preserve the arithmetic offset across refills and stop at the last bit" {
+    let data: [u8;16] = [0x73,0x55,0xba,0x04,0xff,0x21,0xad,0x8c,0x35,0x8b,0x7d,0xc0,0x11,0xfe,0x42,0x91]
+    for width in 1u64..17 {
+        let c = Entropy { b: Bits { data }, cabac: true, range: 367 }
+        cabac_start(mut c)?
+        let b = Bits { data }
+        let offset = bits(mut b,9)?
+        while b.pos+width <= data.len()*8 {
+            let code = 0i64
+            for _ in 0u64..width {
+                offset = 2*offset+bit(mut b)?
+                code *= 2
+                if offset >= c.range { code += 1; offset -= c.range }
+            }
+            assert h_bypass(mut c,width.to_i64())? == code
+            assert c.offset>>48 == offset
+            assert c.b.pos-c.avail == b.pos
+        }
+        assert (try h_bypass(mut c,width.to_i64())) is .Err(.Truncated)
+    }
 }

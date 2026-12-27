@@ -16,7 +16,7 @@ priv fn pro_channel_into(mut dst: [i16], origin: u64, p: VideoPlane, weights: [u
     let count = part.length*cols*2
     let blocks = [[0i64;64];32]
     let scan = if part.vertical == 1 { PRO_FRAME_SCAN } else { PRO_FIELD_SCAN }
-    pro_values(data,count,scan,weights,part.scale,mut blocks)?
+    let ac = pro_values(data,count,scan,weights,part.scale,mut blocks)?
     let bias = 1i64<<(depth-1)
     let low = 4i64
     let high = 2*bias-1-low
@@ -28,6 +28,17 @@ priv fn pro_channel_into(mut dst: [i16], origin: u64, p: VideoPlane, weights: [u
         let left = (part.left>>p.sx)+bx*8
         let top = part.top+by*8*part.vertical
         if left >= p.width || top >= p.height { continue }
+        if ac&(1u32<<i.to_u32()) == 0 && left+8 <= p.width {
+            // With DC alone the row pass scales by eight, then the column pass rounds once.
+            let dc = ((blocks[i][0]<<17)+(1i64<<(col_shift-1)))>>col_shift
+            let flat = std.simd.i16x8.splat(std.num.clamp(dc+bias,low,high).to_i16())
+            for y in 0u64..8 {
+                let row = top+y*part.vertical
+                if row >= p.height { break }
+                std.simd.i16x8.store_slice(flat,mut dst,p.offset+row*p.stride+left-origin)
+            }
+            continue
+        }
         // Keep the three fractional coefficient bits through both passes of the IDCT.
         idct8_shift(mut blocks[i],col_shift)
         let max_x = std.num.min(8u64,p.width-left)

@@ -878,7 +878,7 @@ pub fn main() -> u8 {
             let raw = std.sync.Channel.new<Decoded>(1)
             let frames = std.sync.Channel.new<Decoded>(1)
             let sizes = std.sync.Channel.new<VideoTarget>(1)
-            let free_yuv = std.sync.Channel.new<Vec<i16>>(4)
+            let free_yuv = std.sync.Channel.new<player.VideoBuffer>(4)
             let free_rgb = std.sync.Channel.new<Vec<u8>>(4)
             let path = pulse_path()
             let sounds = std.sync.Channel.new<Sound>(SOUND_SLOTS+1)

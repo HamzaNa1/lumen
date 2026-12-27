@@ -59,8 +59,8 @@ priv struct A1Block {
 
 priv fn a1_tile(d: Av1, mut f: A1Frame, mut t: A1Tile) fails { Error } {
     let h = f.pic.h
+    if h.temporal { a1_motion_field(d,h,mut t) }
     if f.next == 0 {
-        if h.temporal && f.projected.is_empty() { a1_motion_field(d,mut f) }
         let n = h.rows*h.cols
         let sn = ((h.cols+15)/16)*((h.rows+15)/16)
         if f.cells.len() != n { f.cells = Vec.filled(n,A1Cell {}) }

@@ -58,11 +58,8 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
                             entry += 1
                             if entry >= sh.entries.len() { fail .Truncated }
                             c.b.pos = sh.entries[entry]
-                            c.cache = 0
-                            c.avail = 0
                             c.range = 510
-                            c.offset = bits(mut c.b,9)?
-                            if c.offset >= 510 { fail .Video }
+                            cabac_start(mut c)?
                         }
                         // A wavefront inherits the second CTU of the previous row in this tile.
                         let inherit = p.wpp && row > top && f.wave_at == addr-s.cols+1
@@ -95,30 +92,24 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
     fail .Truncated
 }
 
-priv fn h_recycle_yuv(mut pool: HPool, move yuv: Vec<i16>) {
-    if yuv.is_empty() || pool.yuv.len() >= 4 { return }
-    pool.yuv.push(move yuv)
+priv fn h_retire(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, move pic: HPicture) {
+    release_samples(mut queued,pic.display_id,mut pic.yuv)
+    recycle_wide(mut decoder.pool.yuv,move pic.yuv)
 }
 
-priv fn h_take_yuv(mut pool: HPool, len: u64, clear: bool) -> Vec<i16> {
-    while !pool.yuv.is_empty() {
-        let buf = pool.yuv.pop() ?? { break }
-        if buf.len() == len {
-            if clear { h_clear_i16(mut buf,len) }
-            return move buf
-        }
-    }
-    Vec.filled(len,0i16)
+priv fn h_clear_pictures(mut decoder: Hevc, mut queued: Vec<QueuedFrame>) {
+    let old = std.mem.replace(mut decoder.dpb,[])
+    for pic in move old { h_retire(mut decoder,mut queued,move pic) }
 }
 
-priv fn h_references(mut decoder: Hevc, mut sh: HSlice, first: bool) fails { Error } {
+priv fn h_references(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, mut sh: HSlice, first: bool) fails { Error } {
     if first {
         let keep: Vec<i64> = []
         for r in sh.refs { keep.push(sh.poc+r.delta) }
         let old = std.mem.replace(mut decoder.dpb,[])
         for pic in move old {
             if keep.contains(pic.poc) { decoder.dpb.push(move pic) }
-            else { h_recycle_yuv(mut decoder.pool,move pic.yuv) }
+            else { h_retire(mut decoder,mut queued,move pic) }
         }
     }
     for l in 0u64..2 {
@@ -131,7 +122,7 @@ priv fn h_references(mut decoder: Hevc, mut sh: HSlice, first: bool) fails { Err
     }
 }
 
-priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Tasks } fails { Error } {
+priv fn h_access(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8]) -> HPicture needs { std.tasks.Tasks } fails { Error } {
     let pos = 0u64
     let f = HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] }
     let len = decoder.config.length
@@ -160,11 +151,11 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
         if (kind == 8 || kind == 9) && decoder.skip_leading { ignored = true; continue }
         let bytes = rbsp(nal[1..])?
         if slices == 0 {
-            if h_slice_params(mut decoder.config,kind,bytes)? { decoder.dpb.clear() }
+            if h_slice_params(mut decoder.config,kind,bytes)? { h_clear_pictures(mut decoder,mut queued) }
             if kind >= 16 && kind <= 23 {
                 decoder.skip_leading = kind != 21 || decoder.ended || decoder.dpb.is_empty()
                 if decoder.skip_leading {
-                    decoder.dpb.clear()
+                    h_clear_pictures(mut decoder,mut queued)
                     prev = 0
                 }
             }
@@ -179,7 +170,7 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
             prior.entries = std.mem.replace(mut sh.entries,[])
             sh = std.mem.replace(mut prior,HSlice {})
         }
-        h_references(mut decoder,mut sh,slices == 0)?
+        h_references(mut decoder,mut queued,mut sh,slices == 0)?
         let s = decoder.config.s
         if slices == 0 {
             f.pic.poc = sh.poc
@@ -213,7 +204,12 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
     let use_wpp = tile_jobs.is_empty() && parallel_ok && units.len() == 1 && p.wpp && !p.tiles &&
         !units[0].sh.dependent && units[0].sh.entries.len() == s.rows.to_u64() && s.rows >= 2
     let need_yuv = h_base(s,h_planes(s))
-    f.pic.yuv = h_take_yuv(mut decoder.pool,need_yuv,tile_jobs.is_empty() && !use_wpp)
+    let buf = take_wide(mut decoder.pool.yuv,need_yuv)
+    f.pic.yuv = move buf.samples
+    if use_wpp && buf.stride == s.width.to_u64() && buf.flat.len() == (s.cols*s.rows).to_u64() {
+        f.pic.flat = move buf.flat
+    }
+    if tile_jobs.is_empty() && !use_wpp { h_clear_i16(mut f.pic.yuv,need_yuv) }
     if !tile_jobs.is_empty() {
         let pool = std.mem.replace(mut decoder.pool,HPool {})
         let res = try h_run_tiles(mut f,mut pool,decoder,units,tile_jobs)
@@ -224,7 +220,7 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
         let res = try h_run_wpp(mut f,mut pool,decoder,units[0].sh,units[0].bytes)
         decoder.pool = move pool
         res?
-        run_filter = !f.blocks.is_empty()
+        run_filter = false
     } else {
         let area = (s.width*s.height).to_u64()
         f.cells = Vec.filled(area/16,HCell {})

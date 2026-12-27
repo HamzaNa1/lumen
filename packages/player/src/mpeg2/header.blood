@@ -55,8 +55,14 @@ priv struct V2Grid {
 }
 
 priv struct Mpeg2 {
+    coeff: [CoeffCodes;2]
     priv colors: ColorOutput = ColorOutput {}
     seq: V2Sequence = V2Sequence {}
+    spare: Vec<u8> = []
+    spare_stride: u64 = 0
+    spare_flat: Vec<u32> = []
+    latest_stride: u64 = 0
+    latest_flat: Vec<u32> = []
     past: Vec<u8> = []
     future: Vec<u8> = []
 }
@@ -183,7 +189,7 @@ priv fn v2_header(mut b: Bits) -> V2Header fails { Error } {
 }
 
 priv fn v2_open(data: [u8]) -> Mpeg2 fails { Error } {
-    let d = Mpeg2 {}
+    let d = Mpeg2 { coeff: [coeff_codes(V2_VLC,V2_COEFF,1),coeff_codes(V2_VLC,V2_INTRA,1)] }
     let h = V2Header {}
     let pos = mpeg_start(data,0)
     while pos+4 <= data.len() {

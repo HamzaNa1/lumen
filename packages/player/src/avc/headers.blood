@@ -1,5 +1,6 @@
 namespace player
 
+@derive(Copy)
 priv struct Sps {
     depth: i64 = 8
     chroma: i64 = 1
@@ -38,6 +39,7 @@ priv fn avc_color(sampling: i64) -> AvcColor {
     AvcColor { sampling, planes: if sampling == 0 { 1 } else { 3 }, sx: yes(sampling != 3), sy: yes(sampling < 2) }
 }
 
+@derive(Copy)
 priv struct Pps {
     color: AvcColor = AvcColor {}
     depth: i64 = 8
@@ -190,6 +192,7 @@ priv fn parse_pps(data: [u8], sps: Sps) -> Pps fails { Error } {
     p
 }
 
+@derive(Copy)
 priv struct AvcConfig {
     length_size: u64
     sps: Sps = Sps {}

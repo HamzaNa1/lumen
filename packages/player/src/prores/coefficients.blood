@@ -105,7 +105,7 @@ priv fn pro_level(mut b: ProBits, last: i64) -> i64 fails { Error } {
 }
 
 @overflow(wrap)
-priv fn pro_values(data: [u8], count: u64, scan: [u8;64], weights: [u8;64], scale: i64, mut blocks: [[i64;64]]) fails { Error } {
+priv fn pro_values(data: [u8], count: u64, scan: [u8;64], weights: [u8;64], scale: i64, mut blocks: [[i64;64]]) -> u32 fails { Error } {
     let b = ProBits { data }
     pro_fill(mut b)
     let dc = pro_signed(pro_code(mut b,0,0,5)?)
@@ -121,6 +121,7 @@ priv fn pro_values(data: [u8], count: u64, scan: [u8;64], weights: [u8;64], scal
     }
     let run = 4i64
     let level = 1i64
+    let ac = 0u32
     let pos = count
     let total = count*64
     let dlen = data.len()
@@ -143,7 +144,9 @@ priv fn pro_values(data: [u8], count: u64, scan: [u8;64], weights: [u8;64], scal
         b.avail -= 1
         let signed = if neg { -1-level } else { 1+level }
         let ci = scan[pos/count].to_u64()
+        ac |= 1u32<<(pos%count).to_u32()
         blocks[pos%count][ci] = signed*weights[ci].to_i64()*scale
         pos += 1
     }
+    ac
 }

@@ -64,28 +64,52 @@ priv fn v2_zero(h: V2Header) -> V2Prediction {
 }
 
 @overflow(wrap)
-priv fn v2_motion_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, src: [u8], g: V2Grid, mb: u64, vector: V2Vector, field: bool, parity: u64,
+priv fn v2_copy_run(mut dst: [u8], mb_base: u64, src: [u8], g: V2Grid, start: u64, count: u64) {
+    let mb = start
+    while mb < start+count {
+        let col = mb%g.mbw
+        let n = std.num.min(start+count-mb,g.mbw-col)
+        for plane in 0u64..3 {
+            let (offset,stride,_,w,h) = v2_plane(g,plane)
+            let at = offset+((mb-mb_base)/g.mbw)*h*stride+col*w
+            let from = offset+(mb/g.mbw)*h*stride+col*w
+            for _ in 0u64..h {
+                if n == 1 { copy_motion_row(mut dst,at,src,from,w) }
+                else { copy_motion_span(mut dst,at,src,from,n*w) }
+                at += stride
+                from += stride
+            }
+        }
+        mb += n
+    }
+}
+
+@overflow(wrap)
+priv fn v2_motion_into(mut dst: [u8], mb_base: u64, src: [u8], g: V2Grid, mb: u64, vector: V2Vector, field: bool, parity: u64,
     field_picture: bool, half: u64, split: bool, average: bool) fails { Error } {
     if src.len() != g.size+2*g.uv { fail .Video }
+    if !field && !average && vector.x == 0 && vector.y == 0 {
+        v2_copy_run(mut dst,mb_base,src,g,mb,1)
+        return
+    }
     let local_mb = mb-mb_base
     for plane in 0u64..3 {
         let (offset,stride,rows,w,h) = v2_plane(g,plane)
-        let (dst_offset,_,_,_,_) = v2_plane(dst_g,plane)
         let step = if field { 2*stride } else { stride }
         let count = if split || (field && !field_picture) { h/2 } else { h }
         let x = mb%g.mbw*w
         let y = mb/g.mbw*(if field_picture { h } else { count })+half*count
-        let dy_dst = local_mb/dst_g.mbw*(if field_picture { h } else { count })+half*count
+        let dy_dst = local_mb/g.mbw*(if field_picture { h } else { count })+half*count
         let dx = if plane != 0 && g.sx == 1 { vector.x/2 } else { vector.x }
         let dy = if plane != 0 && g.sy == 1 { vector.y/2 } else { vector.y }
         let sx = x.to_i64()+(dx>>1)
         let sy = y.to_i64()+(dy>>1)
         let hx = (dx&1).to_u64()
         let hy = (dy&1).to_u64()
-        let max_x = stride.to_i64()-1
+        let max_x = (g.mbw*w).to_i64()-1
         let max_y = (if field { rows/2 } else { rows }).to_i64()-1
         let origin = if field { offset+vector.field*stride } else { offset }
-        let inside_x = sx >= 0 && sx+w.to_i64()+hx.to_i64() <= stride.to_i64()
+        let inside_x = sx >= 0 && sx+w.to_i64()+hx.to_i64() <= (g.mbw*w).to_i64()
         let inside_y = sy >= 0 && sy+count.to_i64()+hy.to_i64() <= max_y+1
         if inside_x && inside_y {
             let ux = sx.to_u64()
@@ -93,13 +117,13 @@ priv fn v2_motion_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, src: [u8], g:
             if hx == 0 && hy == 0 {
                 if !average {
                     for row in 0u64..count {
-                        let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+                        let at = offset+parity*stride+(dy_dst+row)*step+x
                         let from = origin+(uy+row)*step+ux
-                        for col in 0u64..w { dst[at+col] = src[from+col] }
+                        copy_motion_row(mut dst,at,src,from,w)
                     }
                 } else {
                     for row in 0u64..count {
-                        let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+                        let at = offset+parity*stride+(dy_dst+row)*step+x
                         let from = origin+(uy+row)*step+ux
                         for col in 0u64..w { dst[at+col] = ((src[from+col].to_u32()+dst[at+col].to_u32()+1)>>1).to_u8() }
                     }
@@ -107,13 +131,13 @@ priv fn v2_motion_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, src: [u8], g:
             } else if hy == 0 {
                 if !average {
                     for row in 0u64..count {
-                        let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+                        let at = offset+parity*stride+(dy_dst+row)*step+x
                         let from = origin+(uy+row)*step+ux
                         for col in 0u64..w { dst[at+col] = ((src[from+col].to_u32()+src[from+col+1].to_u32()+1)>>1).to_u8() }
                     }
                 } else {
                     for row in 0u64..count {
-                        let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+                        let at = offset+parity*stride+(dy_dst+row)*step+x
                         let from = origin+(uy+row)*step+ux
                         for col in 0u64..w {
                             let v = (src[from+col].to_u32()+src[from+col+1].to_u32()+1)>>1
@@ -124,14 +148,14 @@ priv fn v2_motion_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, src: [u8], g:
             } else if hx == 0 {
                 if !average {
                     for row in 0u64..count {
-                        let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+                        let at = offset+parity*stride+(dy_dst+row)*step+x
                         let a = origin+(uy+row)*step+ux
                         let c = a+step
                         for col in 0u64..w { dst[at+col] = ((src[a+col].to_u32()+src[c+col].to_u32()+1)>>1).to_u8() }
                     }
                 } else {
                     for row in 0u64..count {
-                        let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+                        let at = offset+parity*stride+(dy_dst+row)*step+x
                         let a = origin+(uy+row)*step+ux
                         let c = a+step
                         for col in 0u64..w {
@@ -143,7 +167,7 @@ priv fn v2_motion_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, src: [u8], g:
             } else {
                 if !average {
                     for row in 0u64..count {
-                        let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+                        let at = offset+parity*stride+(dy_dst+row)*step+x
                         let a = origin+(uy+row)*step+ux
                         let c = a+step
                         for col in 0u64..w {
@@ -152,7 +176,7 @@ priv fn v2_motion_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, src: [u8], g:
                     }
                 } else {
                     for row in 0u64..count {
-                        let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+                        let at = offset+parity*stride+(dy_dst+row)*step+x
                         let a = origin+(uy+row)*step+ux
                         let c = a+step
                         for col in 0u64..w {
@@ -165,12 +189,12 @@ priv fn v2_motion_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, src: [u8], g:
             continue
         }
         for row in 0u64..count {
-            let at = dst_offset+parity*stride+(dy_dst+row)*step+x
+            let at = offset+parity*stride+(dy_dst+row)*step+x
             let a = origin+std.num.clamp(sy+row.to_i64(),0,max_y).to_u64()*step
             let c = origin+std.num.clamp(sy+row.to_i64()+hy.to_i64(),0,max_y).to_u64()*step
             if inside_x && hx+hy == 0 && !average {
                 let from = a+sx.to_u64()
-                for col in 0u64..w { dst[at+col] = src[from+col] }
+                copy_motion_row(mut dst,at,src,from,w)
                 continue
             }
             for col in 0u64..w {
@@ -189,14 +213,14 @@ priv fn v2_dual(v: i64, m: i64) -> i64 {
     (v*m+if v > 0 { 1i64 } else { 0i64 })>>1
 }
 
-priv fn v2_predict_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, d: Mpeg2, h: V2Header, g: V2Grid, mb: u64, v: V2Prediction, other: [u8]) fails { Error } {
+priv fn v2_predict_into(mut dst: [u8], mb_base: u64, d: Mpeg2, h: V2Header, g: V2Grid, mb: u64, v: V2Prediction, other: [u8]) fails { Error } {
     let average = false
     let frame = h.structure == 3
     for dir in 0u64..2 {
         if v.directions&(8i64>>dir.to_i64()) == 0 { continue }
         let ref = if h.kind == 3 && dir == 0 { d.past.view_of() } else { d.future.view_of() }
         if frame && v.mode == 2 {
-            v2_motion_into(mut dst,dst_g,mb_base,ref,g,mb,v.vectors[2*dir],false,0,false,0,false,average)?
+            v2_motion_into(mut dst,mb_base,ref,g,mb,v.vectors[2*dir],false,0,false,0,false,average)?
         } else if v.mode == 3 {
             let base = v.vectors[0]
             for i in 0u64..(if frame { 2u64 } else { 1u64 }) {
@@ -205,8 +229,8 @@ priv fn v2_predict_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, d: Mpeg2, h:
                 base.field = p
                 let cross = V2Vector { x: v2_dual(base.x,m)+v.dx, field: 1-p,
                     y: v2_dual(base.y,m)+v.dy+if p == 0 { -1i64 } else { 1i64 } }
-                v2_motion_into(mut dst,dst_g,mb_base,ref,g,mb,base,true,p,!frame,0,false,false)?
-                v2_motion_into(mut dst,dst_g,mb_base,if !other.is_empty() { other } else { ref },g,mb,cross,true,p,!frame,0,false,true)?
+                v2_motion_into(mut dst,mb_base,ref,g,mb,base,true,p,!frame,0,false,false)?
+                v2_motion_into(mut dst,mb_base,if !other.is_empty() { other } else { ref },g,mb,cross,true,p,!frame,0,false,true)?
             }
         } else {
             let split = !frame && v.mode == 2
@@ -214,7 +238,7 @@ priv fn v2_predict_into(mut dst: [u8], dst_g: V2Grid, mb_base: u64, d: Mpeg2, h:
                 let p = if frame { i } else { h.structure-1 }
                 let mv = v.vectors[2*dir+i]
                 let src = if h.kind == 2 && mv.field != p && !other.is_empty() { other } else { ref }
-                v2_motion_into(mut dst,dst_g,mb_base,src,g,mb,mv,true,p,!frame,if split { i } else { 0u64 },split,average)?
+                v2_motion_into(mut dst,mb_base,src,g,mb,mv,true,p,!frame,if split { i } else { 0u64 },split,average)?
             }
         }
         average = true

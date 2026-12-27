@@ -71,7 +71,6 @@ priv struct A1Frame {
     predictions: Vec<Vec<A1Pending>> = []
     pending_tx: Vec<Vec<A1PendingTx>> = []
     tx_coeffs: Vec<A1Coeff> = []
-    projected: Vec<A1Field> = []
     tx: Vec<u8> = []
     kind: Vec<u8> = []
     uv_tx: Vec<u8> = []
@@ -81,6 +80,7 @@ priv struct A1Frame {
 }
 
 priv struct A1Tile {
+    projected: Vec<A1Field> = []
     work: A1Buffers = A1Buffers {}
     coefficients: Vec<i64> = []
     levels: [u8;1024] = [0;1024]
@@ -159,7 +159,6 @@ priv fn a1_take_frame(mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<Vec<i16>>
             f.wrote_pixels = false
             f.updated.clear()
             f.tx_coeffs.clear()
-            f.projected.clear()
             for p in 0u64..3 { f.units[p].clear() }
             return move f
         }
@@ -237,12 +236,15 @@ priv fn a1_touch_sb(mut f: A1Frame, t: A1Tile, sb_row: u64) {
     f.wrote_pixels = true
 }
 
-priv fn a1_commit(mut d: Av1, move frame: A1Frame) -> u64 fails { Error } {
+priv fn a1_commit(mut d: Av1, mut queue: Vec<QueuedFrame>, move frame: A1Frame) -> u64 fails { Error } {
     let h = frame.pic.h
     if frame.next < h.nx*h.ny { fail .Truncated }
     let used = [false;10]
     for i in 0u64..8 {
         if (h.refresh>>i)&1 == 0 { used[d.slots[i]] = true }
+    }
+    for i in 0u64..d.pictures.len() {
+        if !used[i] { release_samples(mut queue,i+1,mut d.pictures[i].pixels) }
     }
     let slot = 0u64
     while used[slot] { slot += 1 }
@@ -505,7 +507,7 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut
     f.pic.cdf = move seed
 }
 
-priv fn a1_packet(mut d: Av1, packet: [u8]) -> u64 needs { std.tasks.Tasks } fails { Error } {
+priv fn a1_packet(mut d: Av1, mut queue: Vec<QueuedFrame>, packet: [u8]) -> u64 needs { std.tasks.Tasks } fails { Error } {
     if packet.is_empty() || packet.len() > MAX_PACKET { fail .Malformed }
     let pos = 0u64
     let visible = 9u64
@@ -584,7 +586,7 @@ priv fn a1_packet(mut d: Av1, packet: [u8]) -> u64 needs { std.tasks.Tasks } fai
                 if f.next == f.pic.h.nx*f.pic.h.ny {
                     a1_predict_rows(d,mut f)
                     a1_finish(mut f,mut d.pool_yuv)?
-                    let shown = a1_commit(mut d,move f)?
+                    let shown = a1_commit(mut d,mut queue,move f)?
                     if shown < 9 { visible = shown }
                     pending = .None
                 } else { pending = .Some(move f) }

@@ -6,6 +6,7 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
         let movie = index(data)?
         let t = movie.tracks[movie.track_index(.Video,1) ?? 0u64]
         let d = a1_open(t.config)?
+        let queue: Vec<QueuedFrame> = []
         // MPV's unpadded yuv420p10le output with film grain enabled.
         let expected: [u32;36] = [
             0x989cdc31,0x5a7ecd92,0x9ef2c3d0,0x35a273e9,
@@ -22,7 +23,7 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
         assert t.samples.len() == expected.len()
         for i in 0u64..expected.len() {
             let s = t.samples[i]
-            let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+            let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
             let picture = d.pictures[slot]
             let output = a1_grain_image(picture)
             assert picture.grain.apply && picture.h.s.depth == 10
@@ -30,8 +31,8 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
         }
         let first = t.samples[0]
         assert (try a1_open([0x81u8,0,0])) is .Err(.Malformed)
-        assert (try a1_packet(mut d,[10u8,128])) is .Err(.Truncated)
-        assert (try a1_packet(mut d,data[first.offset..first.offset+first.size.to_u64()-1])) is .Err(_)
+        assert (try a1_packet(mut d,mut queue,[10u8,128])) is .Err(.Truncated)
+        assert (try a1_packet(mut d,mut queue,data[first.offset..first.offset+first.size.to_u64()-1])) is .Err(_)
         let p = Playback.open(move movie,Selection {})?
         let frames: Vec<u32> = []
         for i in 0u64..36 {
@@ -54,8 +55,9 @@ test "AV1 chroma prediction uses the complete luma transform at the bottom and r
         let movie = index(data)?
         let t = movie.tracks[0]
         let d = a1_open(t.config)?
+        let queue: Vec<QueuedFrame> = []
         let s = t.samples[0]
-        let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+        let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
         let picture = d.pictures[slot]
         let bytes = Vec.filled(120u64*120*3,0u8)
         assert planar_crc(mut bytes,picture.planes,picture.pixels) == 0x07e1988a
@@ -69,6 +71,7 @@ test "parallel AV1 tiles join before filtering the shared edges and updating ref
             let movie = index(data)?
             let t = movie.tracks[0]
             let d = a1_open(t.config)?
+            let queue: Vec<QueuedFrame> = []
             let four = name == "tiles"
             let expected: Vec<u32> = if four { [
                 0x09821ac3,0x59d3da0b,0x7767d857,0xbd69a473,0x98e02784,0xf248bac7,0xb8fbe59d,0x5697c151
@@ -83,7 +86,7 @@ test "parallel AV1 tiles join before filtering the shared edges and updating ref
             assert t.samples.len() == expected.len()
             for i in 0u64..expected.len() {
                 let s = t.samples[i]
-                let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+                let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
                 let picture = d.pictures[slot]
                 assert picture.h.nx*picture.h.ny == (if four { 4u64 } else { 2u64 })
                 assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]

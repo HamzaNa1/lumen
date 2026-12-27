@@ -95,7 +95,7 @@ priv fn vp_q(q: i64) -> u64 { std.num.clamp(q,0,127).to_u64() }
 
 @overflow(wrap)
 priv fn vp_residual(mut r: BoolReader, h: VpHeader, p: VpProbs, q: i64, y2: bool, skip: bool,
-    mut left: [u64], mut above: [u64], mut values: [i16]) -> (bool,u32) fails { Error } {
+    mut left: [u8], mut above: [u8], mut values: [i16]) -> (bool,u32) fails { Error } {
     if skip {
         let n = if y2 { 9u64 } else { 8u64 }
         for i in 0u64..n { left[i] = 0; above[i] = 0 }
@@ -107,9 +107,9 @@ priv fn vp_residual(mut r: BoolReader, h: VpHeader, p: VpProbs, q: i64, y2: bool
     if y2 {
         let scale = (VP8_DC[vp_q(q+h.delta[1])]*2).to_i32()
         let ac = std.num.max(8i64,VP8_AC[vp_q(q+h.delta[2])]*155/100).to_i32()
-        let nonzero = vp_coeffs(mut r,p.tokens,1,left[8]+above[8],scale,ac,mut dc)?
-        left[8] = nonzero
-        above[8] = nonzero
+        let nonzero = vp_coeffs(mut r,p.tokens,1,(left[8]+above[8]).to_u64(),scale,ac,mut dc)?
+        left[8] = nonzero.to_u8()
+        above[8] = nonzero.to_u8()
         nz += nonzero
         if nonzero > 0 { vp_walsh(mut dc) }
     }
@@ -128,9 +128,9 @@ priv fn vp_residual(mut r: BoolReader, h: VpHeader, p: VpProbs, q: i64, y2: bool
             let at = 16*blk
             let tmp = [0i32;16]
             if y && y2 { tmp[0] = dc[k] }
-            let code = vp_coeffs(mut r,p.tokens,kind,left[row]+above[col],scale,ac,mut tmp)?
-            left[row] = code
-            above[col] = code
+            let code = vp_coeffs(mut r,p.tokens,kind,(left[row]+above[col]).to_u64(),scale,ac,mut tmp)?
+            left[row] = code.to_u8()
+            above[col] = code.to_u8()
             nz += code
             if code > 0 {
                 vp_idct4_into(tmp,mut values,at)

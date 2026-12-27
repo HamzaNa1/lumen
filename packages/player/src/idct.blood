@@ -166,3 +166,68 @@ priv fn idct8_shift(mut block: [i64], col_shift: i64) {
 priv fn idct8(mut block: [i64]) {
     idct8_shift(mut block,20)
 }
+
+@inline(always)
+priv fn dct_pair(a: i16, b: i16) -> simd<i16,16> {
+    std.simd.i16x16.from_array([a,b,a,b,a,b,a,b,a,b,a,b,a,b,a,b])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn dct8_pass(even: simd<i16,16>, x: simd<i16,16>, low: simd<i16,16>, high: simd<i16,16>,
+    shift: i32) -> [simd<i32,8>;8] {
+    let bias = std.simd.i32x8.splat(1i32<<(shift-1))
+    let scale = std.simd.i32x8.splat(shift)
+    let a = std.simd.i16x16.madd(even,dct_pair(16384,16384))+bias
+    let b = std.simd.i16x16.madd(even,dct_pair(16384,-16384))+bias
+    let c = std.simd.i16x16.madd(x,dct_pair(21407,8867))
+    let d = std.simd.i16x16.madd(x,dct_pair(8867,-21407))
+    let e = std.simd.i16x16.madd(low,dct_pair(22725,19266))+std.simd.i16x16.madd(high,dct_pair(12873,4520))
+    let f = std.simd.i16x16.madd(low,dct_pair(19266,-4520))+std.simd.i16x16.madd(high,dct_pair(-22725,-12873))
+    let g = std.simd.i16x16.madd(low,dct_pair(12873,-22725))+std.simd.i16x16.madd(high,dct_pair(4520,19266))
+    let h = std.simd.i16x16.madd(low,dct_pair(4520,-12873))+std.simd.i16x16.madd(high,dct_pair(19266,-22725))
+    [(a+c+e)>>scale,(b+d+f)>>scale,(b-d+g)>>scale,(a-c+h)>>scale,
+        (a-c-h)>>scale,(b-d-g)>>scale,(b+d-f)>>scale,(a+c-e)>>scale]
+}
+
+@inline(always)
+priv fn dct8_columns(v: [i16;64], a: u64, b: u64) -> simd<i16,16> {
+    std.simd.i16x16.from_array([v[a],v[b],v[8+a],v[8+b],v[16+a],v[16+b],v[24+a],v[24+b],
+        v[32+a],v[32+b],v[40+a],v[40+b],v[48+a],v[48+b],v[56+a],v[56+b]])
+}
+
+@inline(always)
+priv fn dct8_plane(v: [i16;64], shift: i32) -> [simd<i32,8>;8] {
+    dct8_pass(dct8_columns(v,0,4),dct8_columns(v,2,6),dct8_columns(v,1,3),dct8_columns(v,5,7),shift)
+}
+
+// MPEG dequantizes into [-2048,2047]. Rare large horizontal results need the wide column pass.
+@overflow(wrap)
+priv fn mpeg_idct(mut dst: [u8], base: u64, stride: u64, blk: [i16;64], intra: bool) {
+    let cols = dct8_plane(blk,11)
+    let t = [0i16;64]
+    let large = std.simd.i32x8.splat(0)
+    for i in 0u64..8 {
+        let v = cols[i]
+        large = large | (v+std.simd.i32x8.splat(16383))
+        let c = std.simd.i32x8.to_array(v)
+        for k in 0u64..8 { t[i*8+k] = c[k].to_i16() }
+    }
+    if std.simd.boolx8.any(large > std.simd.i32x8.splat(32767)) || std.simd.boolx8.any(large < std.simd.i32x8.splat(0)) {
+        let wide = [0i64;64]
+        for i in 0u64..64 { wide[i] = blk[i].to_i64() }
+        idct8(mut wide)
+        for j in 0u64..8 {
+            let at = base+j*stride
+            for i in 0u64..8 { dst[at+i] = clip8(wide[8*j+i]+if intra { 0i64 } else { dst[at+i].to_i64() }) }
+        }
+        return
+    }
+    let out = dct8_plane(t,20)
+    for j in 0u64..8 {
+        let at = base+j*stride
+        let v = std.simd.i32x8.to_array(out[j])
+        if intra { for i in 0u64..8 { dst[at+i] = clip8(v[i].to_i64()) } }
+        else { for i in 0u64..8 { dst[at+i] = clip8(v[i].to_i64()+dst[at+i].to_i64()) } }
+    }
+}

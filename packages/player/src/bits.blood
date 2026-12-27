@@ -73,6 +73,86 @@ priv fn prefix_code(mut b: Bits, tree: [i16], root: u64) -> i64 fails { Error } 
     }
 }
 
+// A zero entry falls back to the original tree for long or invalid codes.
+priv struct PrefixTable {
+    root: i64
+    fast: [u32;256] = [0;256]
+}
+
+priv fn prefix_table(tree: [i16], root: i64) -> PrefixTable {
+    let table = PrefixTable { root }
+    if root < 0 { return table }
+    for key in 0u64..256 {
+        let pos = root.to_u64()
+        for depth in 1u64..9 {
+            let next = tree[pos+((key>>(8-depth))&1)].to_i64()
+            if next < 0 {
+                if next != -32768 { table.fast[key] = ((-1-next).to_u32()<<4)|depth.to_u32() }
+                break
+            }
+            pos = next.to_u64()
+        }
+    }
+    table
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn read_prefix(mut b: Bits, tree: [i16], table: PrefixTable) -> i64 fails { Error } {
+    if table.root < 0 { return -1-table.root }
+    let at = b.pos>>3
+    if at+2 <= b.data.len() {
+        let word = std.bytes.load_u16_be(b.data,at).to_u64()
+        let entry = table.fast[(word>>(8-(b.pos&7)))&255]
+        if entry != 0 {
+            b.pos += (entry&15).to_u64()
+            return (entry>>4).to_i64()
+        }
+    }
+    prefix_code(mut b,tree,table.root.to_u64())?
+}
+
+// A coefficient normally carries one sign bit after its variable-length prefix.
+priv struct CoeffCodes {
+    root: u64
+    escape: u64
+    fast: Vec<u32>
+}
+
+priv fn coeff_codes(tree: [i16], root: u64, escape: u64) -> CoeffCodes {
+    let fast = Vec.filled<u32>(4096,0)
+    for key in 0u64..4096 {
+        let pos = root
+        for depth in 1u64..13 {
+            let next = tree[pos+((key>>(12-depth))&1)].to_i64()
+            if next < 0 {
+                if next == -32768 { break }
+                let code = (-1-next).to_u64()
+                if code == 0 || code == escape { fast[key] = ((code<<5)|depth).to_u32() }
+                else if depth < 12 { fast[key] = ((code<<5)|(((key>>(11-depth))&1)<<4)|(depth+1)).to_u32() }
+                break
+            }
+            pos = next.to_u64()
+        }
+    }
+    CoeffCodes { root, escape, fast: move fast }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn coeff_symbol(mut b: Bits, tree: [i16], table: CoeffCodes) -> (u64,bool) fails { Error } {
+    let at = b.pos>>3
+    if at+4 <= b.data.len() {
+        let entry = table.fast[(std.bytes.load_u32_be(b.data,at)>>(20-(b.pos&7).to_u32()))&4095]
+        if entry != 0 {
+            b.pos += (entry&15).to_u64()
+            return ((entry>>5).to_u64(),entry&16 != 0)
+        }
+    }
+    let code = prefix_code(mut b,tree,table.root)?.to_u64()
+    (code,code != 0 && code != table.escape && flag(mut b)?)
+}
+
 priv fn signed_bits(mut b: Bits, count: i64) -> i64 fails { Error } {
     if count <= 0 || count > 32 { fail .Malformed }
     let sign = 1i64 << (count-1)
@@ -155,4 +235,24 @@ priv fn unary_zeros(mut b: Bits, limit: i64) -> i64 fails { Error } {
         else { n += 1 }
     }
     fail .Malformed
+}
+
+test "prefix lookup follows unaligned short codes, long codes and invalid or truncated branches" {
+    let tree: [i16;18] = [-1,2,-2,4,-3,6,-4,8,-5,10,-6,12,-7,14,-8,16,-9,-32768]
+    let table = prefix_table(tree,0)
+    for skip in 0u64..8 {
+        for ones in 0u64..9 {
+            let word = ((1u32<<ones.to_u32())-1)<<(24-skip-ones).to_u32()
+            let data = [(word>>16).to_u8(),((word>>8)&255).to_u8(),(word&255).to_u8()]
+            let b = Bits { data, pos: skip }
+            assert read_prefix(mut b,tree,table)? == ones.to_i64()
+            assert b.pos == skip+ones+1
+        }
+    }
+    let b = Bits { data: [255u8,255] }
+    assert (try read_prefix(mut b,tree,table)) is .Err(.Malformed)
+    assert b.pos == 9
+    assert (try read_prefix(mut b,tree,table)) is .Err(.Truncated)
+    assert read_prefix(mut b,tree,prefix_table(tree,-4))? == 3
+    assert b.pos == 16
 }

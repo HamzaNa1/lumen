@@ -95,7 +95,7 @@ priv fn n9_count(mut p: N9Probs, at: u64, one: bool) {
     if !p.counts.is_empty() { p.counts[at*2+if one { 1u64 } else { 0u64 }] += 1 }
 }
 
-@inline
+@inline(always)
 priv fn n9_bit(mut r: BoolReader, mut p: N9Probs, at: u64) -> bool fails { Error } {
     let one = boolean(mut r,p.prob[at])?
     n9_count(mut p,at,one)

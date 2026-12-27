@@ -223,7 +223,7 @@ test "resizing uses the latest window, skips stale seeks and restores full detai
     let sizes = std.sync.Channel.new<VideoTarget>(1)
     let input = std.sync.Channel.new<Decoded>(2)
     let output = std.sync.Channel.new<Decoded>(2)
-    let free_yuv = std.sync.Channel.new<Vec<i16>>(2)
+    let free_yuv = std.sync.Channel.new<player.VideoBuffer>(2)
     let free_rgb = std.sync.Channel.new<Vec<u8>>(2)
     let pl = NativePlayer { item_id: "clip", generation: 1, paused: true }
     update_size(mut pl,sizes,ui.Size { w: 60.0, h: 40.0 },1.0)

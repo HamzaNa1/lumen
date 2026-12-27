@@ -1,7 +1,7 @@
 namespace player
 
 priv fn short_decoder(spark: bool) -> Mpeg4 {
-    Mpeg4 { layer: M4Layer { format: if spark { .Spark } else { .H263 } } }
+    m4_decoder(M4Layer { format: if spark { .Spark } else { .H263 } })
 }
 
 priv fn short_size(mut l: M4Layer, size: u64) fails { Error } {
@@ -173,9 +173,9 @@ priv fn short_extended(mut b: Bits, predictor: i16) -> i16 fails { Error } {
     else { v.to_i16() }
 }
 
-priv fn short_vector(mut b: Bits, m: Motion, mode: VisualMotion) -> Motion fails { Error } {
+priv fn short_vector(mut b: Bits, m: MotionVector, mode: VisualMotion) -> MotionVector fails { Error } {
     if mode == .Extended {
-        return Motion { x: short_extended(mut b,m.x)?, y: short_extended(mut b,m.y)? }
+        return MotionVector { x: short_extended(mut b,m.x)?, y: short_extended(mut b,m.y)? }
     }
     let dx = short_delta(mut b)?
     let dy = short_delta(mut b)?
@@ -183,7 +183,7 @@ priv fn short_vector(mut b: Bits, m: Motion, mode: VisualMotion) -> Motion fails
     let x = m.x.to_i64()+dx
     let y = m.y.to_i64()+dy
     if x.abs() > 4095 || y.abs() > 4095 { fail .Malformed }
-    Motion { x: x.to_i16(), y: y.to_i16() }
+    MotionVector { x: x.to_i16(), y: y.to_i16() }
 }
 
 priv fn visual_mode(mut b: Bits, intra: bool, extended: bool) -> u64 fails { Error } {

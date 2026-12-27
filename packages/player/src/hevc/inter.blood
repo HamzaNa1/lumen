@@ -27,8 +27,8 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
     let w = (part.w/sx).to_u64()
     let h = (part.h/sy).to_u64()
     let start = h_base(s,plane)
-    let mx = if chroma && sx == 1 { mv.x*2 } else { mv.x }
-    let my = if chroma && sy == 1 { mv.y*2 } else { mv.y }
+    let mx = if chroma && sx == 1 { mv.x.to_i64()*2 } else { mv.x.to_i64() }
+    let my = if chroma && sy == 1 { mv.y.to_i64()*2 } else { mv.y.to_i64() }
     let left = part.x/sx+(mx>>bits)
     let top = part.y/sy+(my>>bits)
     let fx = mx&((1i64<<bits)-1)
@@ -324,9 +324,9 @@ priv fn h_copy_motion(mut output: [i16], decoder: Hevc, sh: HSlice, part: HPart,
     for list in 0u64..2 {
         let mv = pair[list]
         if mv.index < 0 { continue }
-        if (mv.x|mv.y)&3 != 0 { return false }
-        let x = part.x+(mv.x>>2)
-        let y = part.y+(mv.y>>2)
+        if (mv.x.to_i64()|mv.y.to_i64())&3 != 0 { return false }
+        let x = part.x+(mv.x.to_i64()>>2)
+        let y = part.y+(mv.y.to_i64()>>2)
         if x < 0 || y < 0 || x+part.w > s.width || y+part.h > s.height { return false }
         let horizontal = h_sx(s,1) == 2 && x&1 != 0
         let vertical = h_sy(s,1) == 2 && y&1 != 0
@@ -433,7 +433,7 @@ priv fn h_inter(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64
             if part.w+part.h == 12 && pair[0].index >= 0 { pair[1] = HVector {} }
         } else { pair = h_vectors(mut c,f,decoder,sh,part,(s.ctb-log).to_u64())? }
         if !h_has_mv(pair) { fail .Video }
-        for list in 0u64..2 { if pair[list].index >= sh.list[list].len().to_i64() { fail .Video } }
+        for list in 0u64..2 { if pair[list].index.to_i64() >= sh.list[list].len().to_i64() { fail .Video } }
         if f.partitions.is_empty() {
             let layout = HOutLayout { ox: f.ox, oy: f.oy, bw: f.bw, bh: f.bh, border_y: f.border_y }
             h_compensate_at(mut f.pic.yuv,mut f.prediction,decoder,sh,part,pair,0,h_planes(s),layout)
@@ -443,9 +443,10 @@ priv fn h_inter(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64
                 x: part.x.to_u16(), y: part.y.to_u16(), w: part.w.to_u8(), h: part.h.to_u8(), motion: f.vectors.len().to_u32()
             })
         }
-        h_mark(mut f,s,part.x,part.y,part.w,part.h,false)
         let index = f.vectors.len().to_u32()
         f.vectors.push(pair)
+        if skip { return false }
+        h_mark(mut f,s,part.x,part.y,part.w,part.h,false)
         let stride = h_cell_stride(f,s)
         let base = h_cell_at(f,s,part.x,part.y)
         let rows = (part.h>>2).to_u64()

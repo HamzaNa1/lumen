@@ -16,7 +16,7 @@ test "MPEG-2 interlaced pictures seek across an open group without losing the pr
             let sample = t.samples[i]
             let pic = v2_access(mut d,bytes[sample.offset..sample.offset+sample.size.to_u64()])?
             for (time,x,y,value) in edge {
-                if t.decode_index(time) == i { assert (pic.pixels[176*y+x].to_i64()-value).abs() <= 2 }
+                if t.decode_index(time) == i { assert (pic.pixels[264*y+x].to_i64()-value).abs() <= 2 }
             }
             v2_store(mut d,move pic)
         }

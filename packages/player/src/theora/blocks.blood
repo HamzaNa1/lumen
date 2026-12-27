@@ -2,17 +2,23 @@ namespace player
 
 @derive(Copy)
 priv struct ThBlock {
+    coeff: u32 = 0
+    dc: i16 = 0
+    x: i8 = 0
+    y: i8 = 0
     coded: bool = false
     mode: u8 = 0
     qii: u8 = 0
-    next: u8 = 0
-    mv: MotionVector = MotionVector {}
+    constant: u8 = 0
 }
 
 priv struct ThFrame {
     blocks: Vec<ThBlock>
     qi: [u64;3] = [0;3]
     coded: Vec<u32> = []
+    row: [u64;3] = [0;3]
+    starts: Vec<u32> = []
+    flat: Vec<u8> = []
     coeff: Vec<[i16;64]> = []
 }
 
@@ -84,6 +90,7 @@ priv fn th_flags(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
     let start = 0u64
     for i in 0u64..sb.len() {
         let end = d.ends[i].to_u64()
+        if sb[i] == 0 { start = end; continue }
         for j in start..end {
             if sb[i] == 1 || (sb[i] == 2 && th_run(mut b,mut r,true)?) {
                 f.coded.push(d.order[j])
@@ -114,7 +121,8 @@ priv fn th_modes(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
 }
 
 priv fn th_frame(mut b: Bits, d: Theora, intra: bool) -> ThFrame fails { Error } {
-    let f = ThFrame { blocks: Vec.filled(d.order.len(),ThBlock {}) }
+    let first = ThBlock { coded: intra, mode: if intra { 1u8 } else { 0u8 } }
+    let f = ThFrame { blocks: Vec.filled(d.order.len(),first) }
     let count = 1u64
     f.qi[0] = bits(mut b,6)?.to_u64()
     while count < 3 && flag(mut b)? {
@@ -124,7 +132,6 @@ priv fn th_frame(mut b: Bits, d: Theora, intra: bool) -> ThFrame fails { Error }
     if intra {
         if bits(mut b,3)? != 0 { fail .Video }
         f.coded = d.order.clone()
-        for block in mut f.blocks { block.coded = true; block.mode = 1 }
     } else {
         th_flags(mut b,d,mut f)?
         th_modes(mut b,d,mut f)?
@@ -137,7 +144,8 @@ priv fn th_frame(mut b: Bits, d: Theora, intra: bool) -> ThFrame fails { Error }
         }
         if r.left != 0 { fail .Video }
     }
-    f.coeff = Vec.filled(f.blocks.len(),[0i16;64])
+    f.coeff = Vec.with_capacity<[i16;64]>(std.num.min(f.coded.len(),16384u64)+1)
+    f.coeff.push([0i16;64])
     th_coefficients(mut b,d,mut f)?
     move f
 }

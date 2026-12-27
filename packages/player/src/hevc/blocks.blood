@@ -40,8 +40,11 @@ priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, s
     let gain = if cross { h_residual_scale(mut c,plane-1)? } else { 0i64 }
     if unit.bypassed { f.cells[h_cell_at(f,s,x,y)].no_filter = true }
     if unit.intra {
-        if delayed { h_queue_spatial(mut f,s,p,plane,x/sx,y/sy,log,mode,coded || gain != 0) }
-        else { h_predict(mut f,s,p,plane,x/sx,y/sy,log,mode,[]) }
+        // Save availability before later transform blocks mark their samples ready.
+        let available = h_spatial_mask(f,s,p,plane,x/sx,y/sy,log)
+        if delayed {
+            f.spatial.push(HSpatial { plane, x: x/sx, y: y/sy, log, mode, coded: coded || gain != 0, available })
+        } else { h_predict(mut f,s,plane,x/sx,y/sy,log,mode,available) }
     }
     if coded || gain != 0 {
         if !f.coded_ctb.is_empty() { f.coded_ctb[h_ctb_at(f,s,x,y)] = 1 }
@@ -168,8 +171,7 @@ priv fn h_transform_tree(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams
 }
 
 priv fn h_pcm(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size: i64) fails { Error } {
-    cabac_sync(mut c)
-    c.b.pos = (c.b.pos+7)&~7u64
+    c.b.pos = (c.b.pos-c.avail+7)&~7u64
     for plane in 0u64..h_planes(s) {
         let sx = h_sx(s,plane)
         let sy = h_sy(s,plane)
@@ -183,8 +185,7 @@ priv fn h_pcm(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size:
         }
     }
     c.range = 510
-    c.offset = bits(mut c.b,9)?
-    if c.offset >= 510 { fail .Video }
+    cabac_start(mut c)?
     h_mark(mut f,s,x,y,size,size,true)
     for j in 0i64..size/4 {
         for i in 0i64..size/4 {
@@ -193,6 +194,19 @@ priv fn h_pcm(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size:
             f.cells[at].no_filter = s.pcm_free
             f.cells[at].ready = 7
         }
+    }
+}
+
+// A skipped CTU replaces every cell. Other CTUs can read unfilled neighbors during subdivision.
+priv fn h_clear_ctu(mut f: HFrame, s: HSequence, x: i64, y: i64, size: i64) {
+    let stride = h_cell_stride(f,s)
+    let base = h_cell_at(f,s,x,y)
+    let w = (std.num.min(s.width-x,size)>>2).to_u64()
+    let h = (std.num.min(s.height-y,size)>>2).to_u64()
+    let empty = HCell {}
+    for j in 0u64..h {
+        let start = base+j*stride
+        for i in 0u64..w { f.cells[start+i] = empty }
     }
 }
 
@@ -206,6 +220,7 @@ priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
         let ctx = yes(h_neighbor(f,s,x-1,y).skip)+yes(h_neighbor(f,s,x,y-1).skip)
         skip = bin(mut c,HC_SKIP+ctx)? != 0
     }
+    if !skip && log == s.ctb && f.bw != 0 { h_clear_ctu(mut f,s,x,y,size) }
     let intra = sh.kind == 2 || (!skip && bin(mut c,HC_PRED)? != 0)
     let split = !skip && (!intra || log == s.min_cu) && bin(mut c,HC_PART)? == 0
     let unit = HUnit { intra, split, bypassed, max_depth: s.hierarchy[yes(intra)] }
@@ -222,12 +237,26 @@ priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
         residual = h_inter(mut c,mut f,decoder,sh,x,y,log,skip,split)?
     }
     if residual { h_transform_tree(mut c,mut f,s,p,sh,unit,x,y,log,0,0,[true,true,false,false])? }
-    else { h_mark(mut f,s,x,y,size,size,true) }
+    else if !skip { h_mark(mut f,s,x,y,size,size,true) }
     let stride = h_cell_stride(f,s)
     let base = h_cell_at(f,s,x,y)
     let side = (size>>2).to_u64()
     let d_val = (s.ctb-log).to_i8()
     let qp_val = f.qp.to_i8()
+    if skip {
+        let cell = HCell { skip: true, depth: d_val, qp: qp_val, no_filter: bypassed,
+            ready: 7, motion: (f.vectors.len()-1).to_u32() }
+        for j in 0u64..side {
+            let at = base+j*stride
+            let flags = if j == 0 { 2u8 } else { 0u8 }
+            cell.prediction = flags
+            cell.transform = flags
+            for i in 0u64..side { f.cells[at+i] = cell }
+            f.cells[at].prediction |= 1
+            f.cells[at].transform |= 1
+        }
+        return
+    }
     for j in 0u64..side {
         let row = base+j*stride
         for i in 0u64..side {
@@ -266,6 +295,7 @@ priv fn h_tree(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
     }
     if split {
         if log <= s.min_cu { fail .Video }
+        if log == s.ctb && f.bw != 0 { h_clear_ctu(mut f,s,x,y,size) }
         for i in 0i64..4 {
             h_tree(mut c,mut f,decoder,sh,x+i%2*(size/2),y+i/2*(size/2),log-1)?
         }

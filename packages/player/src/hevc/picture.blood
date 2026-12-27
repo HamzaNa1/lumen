@@ -2,10 +2,10 @@ namespace player
 
 @derive(Copy)
 priv struct HVector {
-    x: i64 = 0
-    y: i64 = 0
-    index: i64 = -1
     poc: i64 = 0
+    x: i16 = 0
+    y: i16 = 0
+    index: i8 = -1
     long: bool = false
 }
 
@@ -45,6 +45,8 @@ priv struct HCtb {
 }
 
 priv struct HPicture {
+    display_id: u64 = 0
+    flat: Vec<u32> = []
     yuv: Vec<i16>
     mv: Vec<[HVector;2]> = []
     poc: i64 = 0
@@ -75,6 +77,7 @@ priv struct HFrame {
     coeff16: Vec<i16> = Vec.filled(1024,0i16)
     temp16: Vec<i16> = Vec.filled(1024,0i16)
     coded_ctb: Vec<u8> = []
+    clean: Vec<u8> = []
     carry: [u8;1024] = [0;1024]
     wave: [u8;1024] = [0;1024]
     wave_at: i64 = -1
@@ -92,7 +95,7 @@ priv struct HFrame {
 }
 
 priv struct HPool {
-    yuv: Vec<Vec<i16>> = []
+    yuv: Vec<VideoBuffer> = []
     cells: Vec<HCell> = []
     blocks: Vec<HCtb> = []
     vectors: Vec<[HVector;2]> = []

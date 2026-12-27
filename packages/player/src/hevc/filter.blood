@@ -11,7 +11,7 @@ priv const H_TC: [i64;54] = [
 @overflow(wrap)
 priv fn h_close(a: HVector, b: HVector) -> bool {
     if a.index < 0 || b.index < 0 { return a.index < 0 && b.index < 0 }
-    a.poc == b.poc && (a.x-b.x).abs() < 4 && (a.y-b.y).abs() < 4
+    a.poc == b.poc && (a.x.to_i64()-b.x.to_i64()).abs() < 4 && (a.y.to_i64()-b.y.to_i64()).abs() < 4
 }
 
 @inline
@@ -111,8 +111,8 @@ priv fn h_cross(a: HCtb, b: HCtb, p: HParams) -> bool {
 }
 
 @overflow(wrap)
-priv fn h_filter_band(mut pixels: [i16], f: HFrame, s: HSequence, p: HParams, plane: u64,
-    vertical: bool, top: u64) {
+priv fn h_filter_band(mut pixels: [i16], picture: HFrame, s: HSequence, p: HParams, plane: u64,
+    vertical: bool, top: u64, wave: [HFrame]) {
     let depth = h_depth(s,plane)
     let factor = 1i64<<(depth-8)
     let sx = h_sx(s,plane).to_u64()
@@ -125,21 +125,33 @@ priv fn h_filter_band(mut pixels: [i16], f: HFrame, s: HSequence, p: HParams, pl
     let y = if vertical { 0u64 } else { 4u64 }
     while y < rows {
         let cy = ((y+top)*sy).to_i64()
+        let f: view HFrame = if wave.is_empty() { picture } else { wave[(cy>>s.ctb).to_u64()] }
         let x = if vertical { 8u64 } else { 0u64 }
         while x < stride {
             let at = y*stride+x
             let cx = (x*sx).to_i64()
+            if !f.clean.is_empty() {
+                let col = (cx>>s.ctb).to_u64()
+                let clean = f.clean[col]
+                if clean != 0 {
+                    let edge = if vertical { cx } else { cy }
+                    if clean&mask != 0 || edge&((1i64<<s.ctb)-1) != 0 {
+                        x = ((col+1)<<s.ctb.to_u64())/sx
+                        continue
+                    }
+                }
+            }
             x += if vertical { 8u64 } else { 4u64 }
-            let b = f.cells[h_cell(s,cx,cy)]
+            let b = f.cells[h_cell_at(f,s,cx,cy)]
             if (b.prediction|b.transform)&mask == 0 { continue }
-            let block = f.blocks[h_ctb(s,cx,cy)]
+            let block = f.blocks[h_ctb_at(f,s,cx,cy)]
             if !block.deblock { continue }
             let px = if vertical { cx-1 } else { cx }
             let py = if vertical { cy } else { cy-1 }
-            let a = f.cells[h_cell(s,px,py)]
+            let a = f.cells[h_cell_at(f,s,px,py)]
             if plane != 0 && a.mode < 0 && b.mode < 0 { continue }
             let bs = h_strength(f,a,b,mask)
-            if bs == 0 || !h_cross(f.blocks[h_ctb(s,px,py)],block,p) { continue }
+            if bs == 0 || !h_cross(f.blocks[h_ctb_at(f,s,px,py)],block,p) { continue }
             let qp = (a.qp.to_i64()+b.qp.to_i64()+1)>>1
             if plane == 0 {
                 let index = std.num.clamp(qp+block.beta,0,51)
@@ -156,7 +168,7 @@ priv fn h_filter_band(mut pixels: [i16], f: HFrame, s: HSequence, p: HParams, pl
     }
 }
 
-priv fn h_deblock(mut f: HFrame, s: HSequence, p: HParams) needs { std.tasks.Tasks } {
+priv fn h_deblock(mut f: HFrame, s: HSequence, p: HParams, wave: [HFrame] = [], horizontal_only: bool = false) needs { std.tasks.Tasks } {
     let out = std.mem.replace(mut f.pic.yuv,[])
     for plane in 0u64..h_planes(s) {
         let stride = (s.width/h_sx(s,plane)).to_u64()
@@ -165,11 +177,11 @@ priv fn h_deblock(mut f: HFrame, s: HSequence, p: HParams) needs { std.tasks.Tas
         let end = base+height*stride
         let rows = if stride*height < 262144 { height } else { std.num.max(8u64,((height+127)/128)*8) }
         // Every horizontal edge is eight samples apart and reads at most four rows on either side.
-        for dir in 0u64..2 {
+        for dir in yes(horizontal_only)..2 {
             let offset = if dir == 0 { 0u64 } else { 4u64 }
             if height <= offset { continue }
             std.tasks.par_for_chunks_mut<i16>(mut out[base+offset*stride..end],rows*stride,|i, mut pixels| {
-                h_filter_band(mut pixels,f,s,p,plane,dir == 0,i*rows+offset)
+                h_filter_band(mut pixels,f,s,p,plane,dir == 0,i*rows+offset,wave)
             })
         }
     }
@@ -214,7 +226,7 @@ priv fn h_sao_group(mut output: [i16], input: [i16], i: u64, at: u64, step: i64,
 
 @overflow(wrap)
 priv fn h_sao_band(mut output: [i16], input: [i16], f: HFrame, s: HSequence, p: HParams,
-    plane: u64, first: i64, last: i64) {
+    plane: u64, first: i64, last: i64, wave: [HFrame]) {
     let depth = h_depth(s,plane)
     let x_step = [1i64,0,1,1]
     let y_step = [0i64,1,1,-1]
@@ -249,7 +261,10 @@ priv fn h_sao_band(mut output: [i16], input: [i16], f: HFrame, s: HSequence, p: 
                         continue
                     }
                     cursor += 1
-                    if check && f.cells[h_cell(s,x*sx,y*sy)].no_filter { continue }
+                    if check {
+                        let row: view HFrame = if wave.is_empty() { f } else { wave[by.to_u64()] }
+                        if row.cells[h_cell_at(row,s,x*sx,y*sy)].no_filter { continue }
+                    }
                     let v = input[i]
                     let cat = 0i64
                     if params.kind == 1 {
@@ -272,7 +287,7 @@ priv fn h_sao_band(mut output: [i16], input: [i16], f: HFrame, s: HSequence, p: 
     }
 }
 
-priv fn h_sao(mut f: HFrame, s: HSequence, p: HParams) needs { std.tasks.Tasks } {
+priv fn h_sao(mut f: HFrame, s: HSequence, p: HParams, wave: [HFrame] = []) needs { std.tasks.Tasks } {
     if !s.sao || !f.blocks.view_of().any(|b| b.sao[0].kind != 0 || b.sao[1].kind != 0) { return }
     let output = std.mem.replace(mut f.pic.yuv,[])
     let input = output.clone()
@@ -284,7 +299,7 @@ priv fn h_sao(mut f: HFrame, s: HSequence, p: HParams) needs { std.tasks.Tasks }
         let span = ((height<<s.ctb)*s.width/factor).to_u64()
         std.tasks.par_for_chunks_mut<i16>(mut output[base..end],span,|part, mut pixels| {
             let first = part.to_i64()*height
-            h_sao_band(mut pixels,input,f,s,p,plane,first,std.num.min(s.rows,first+height))
+            h_sao_band(mut pixels,input,f,s,p,plane,first,std.num.min(s.rows,first+height),wave)
         })
     }
     f.pic.yuv = move output

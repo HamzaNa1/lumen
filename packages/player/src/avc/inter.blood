@@ -361,8 +361,9 @@ priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current:
     }
 }
 
-priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, vectors: [[Motion;2]], current: i64, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i16], empty: bool, whole: bool) {
-    let base = pos.addr*16
+priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: AvcMotionField, current: i64, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i16], empty: bool, whole: bool) {
+    let base = avc_motion_index(field,pos.addr*16)
+    let vectors = field.pairs.view_of()
     let first = vectors[base]
     let same = whole
     if !same {
@@ -408,8 +409,9 @@ priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, vectors:
     }
 }
 
-priv fn inter_picture(mut pixels: [i16], vectors: [[Motion;2]], current: i64, packed: bool, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i64], empty: bool, whole: bool) {
-    let base = pos.addr*16
+priv fn inter_picture(mut pixels: [i16], field: AvcMotionField, current: i64, packed: bool, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i64], empty: bool, whole: bool) {
+    let base = avc_motion_index(field,pos.addr*16)
+    let vectors = field.pairs.view_of()
     let first = vectors[base]
     let same = whole
     if !same {

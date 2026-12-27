@@ -6,6 +6,7 @@ priv struct HMotionBlock {
     w: u8
     h: u8
     motion: u32
+    reuse: bool = false
 }
 
 priv struct HSpatial {
@@ -15,21 +16,7 @@ priv struct HSpatial {
     log: u64
     mode: i64
     coded: bool
-    available: [u64;3] = [0;3]
-}
-
-priv fn h_queue_spatial(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64, log: u64,
-    mode: i64, coded: bool) {
-    let area = HSpatial { plane,x,y,log,mode,coded }
-    let corner = 2u64<<log
-    // Save availability before later transform blocks mark their samples ready.
-    for i in 0u64..corner*2+1 {
-        let d = i.to_i64()-corner.to_i64()
-        if h_available(f,s,p,plane,x-1+std.num.max(0i64,d),y-1+std.num.max(0i64,-d)) {
-            area.available[i>>6] |= 1u64<<(i&63)
-        }
-    }
-    f.spatial.push(move area)
+    available: [u64;3]
 }
 
 priv fn h_add_residual(mut pixels: [i16], delta: [i16], start: u64, depth: i64) {
@@ -71,7 +58,7 @@ priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { s
     // Intra predictions can now read completed inter blocks and earlier intra blocks in coding order.
     let spatial = std.mem.replace(mut f.spatial,[])
     for job in spatial {
-        h_predict(mut f,s,decoder.config.p,job.plane,job.x,job.y,job.log,job.mode,job.available)
+        h_predict(mut f,s,job.plane,job.x,job.y,job.log,job.mode,job.available)
         if !job.coded { continue }
         let n = 1u64<<job.log
         let pitch = (s.width/h_sx(s,job.plane)).to_u64()
@@ -81,4 +68,94 @@ priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { s
             h_add_residual(mut f.pic.yuv[at..at+n],delta,at,h_depth(s,job.plane))
         }
     }
+}
+
+// Adjacent prediction units with identical motion can read and write whole scanlines together.
+priv fn h_predict_row(mut pixels: [i16], mut prediction: [Sum8], decoder: Hevc, sh: HSlice, jobs: [HMotionBlock],
+    vectors: [[HVector;2]], plane: u64, origin: u64) {
+    let i = 0u64
+    while i < jobs.len() {
+        let job = jobs[i]
+        if job.reuse { i += 1; continue }
+        let pair = vectors[job.motion]
+        let part = HPart { x: job.x.to_i64(), y: job.y.to_i64(), w: job.w.to_i64(), h: job.h.to_i64() }
+        let end = i+1
+        if (pair[0].x|pair[0].y|pair[1].x|pair[1].y)&3 == 0 {
+            while end < jobs.len() {
+                let b = jobs[end]
+                if b.reuse || b.x.to_i64() != part.x+part.w || b.y != job.y || b.h != job.h || !h_same_pair(pair,vectors[b.motion]) { break }
+                part.w += b.w.to_i64()
+                end += 1
+            }
+        }
+        if end > i+1 && h_copy_motion(mut pixels,decoder,sh,part,pair,plane,plane+1,HOutLayout { origin }) {
+            i = end
+            continue
+        }
+        while i < end {
+            let b = jobs[i]
+            part.x = b.x.to_i64()
+            part.w = b.w.to_i64()
+            h_compensate(mut pixels,mut prediction,decoder,sh,part,pair,plane,plane+1,origin)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn h_uniform(pixels: [i16], at: u64, pitch: u64, n: u64) -> u32 {
+    let v = pixels[at]
+    if pixels[at+(n-1)*pitch+n-1] != v { return 0 }
+    let base = std.simd.i16x8.splat(v)
+    let diff = std.simd.i16x8.splat(0)
+    for y in 0u64..n {
+        let start = at+y*pitch
+        let x = 0u64
+        while x < n {
+            diff |= std.simd.i16x8.load_slice(pixels,start+x)^base
+            x += 8
+        }
+    }
+    if std.simd.i16x8.reduce_add(diff) == 0 { v.to_u32()+1 } else { 0u32 }
+}
+
+priv fn h_flat_ctu(pixels: [i16], s: HSequence, x: u64, y: u64) -> u32 {
+    let n = 1u64<<s.ctb.to_u64()
+    let pitch = s.width.to_u64()
+    if x+n > pitch || y+n > s.height.to_u64() { return 0 }
+    let luma = h_uniform(pixels,y*pitch+x,pitch,n)
+    if luma == 0 { return 0 }
+    let chroma = y/2*(pitch/2)+x/2
+    let u = h_uniform(pixels,h_base(s,1)+chroma,pitch/2,n/2)
+    if u == 0 { return 0 }
+    let v = h_uniform(pixels,h_base(s,2)+chroma,pitch/2,n/2)
+    if v == 0 { return 0 }
+    0x40000000u32|(luma-1)|((u-1)<<10)|((v-1)<<20)
+}
+
+// A constant source stays constant through all interpolation taps, including the subsampled chroma border.
+priv fn h_flat_prediction(ref: [u32], s: HSequence, mv: HVector, x: i64, y: i64) -> u32 {
+    if ref.len() != (s.rows*s.cols).to_u64() { return 0 }
+    let size = 1i64<<s.ctb
+    let dx = x+(mv.x.to_i64()>>2)
+    let dy = y+(mv.y.to_i64()>>2)
+    let px = if mv.x&7 == 0 { 0i64 } else { 4i64 }
+    let py = if mv.y&7 == 0 { 0i64 } else { 4i64 }
+    if dx < px || dy < py || dx+size+px > s.width || dy+size+py > s.height { return 0 }
+    let tag = ref[h_ctb(s,dx,dy)]
+    if tag == 0 { return 0 }
+    for j in (dy-py)>>s.ctb..((dy+size-1+py)>>s.ctb)+1 {
+        for i in (dx-px)>>s.ctb..((dx+size-1+px)>>s.ctb)+1 {
+            if ref[(j*s.cols+i).to_u64()] != tag { return 0 }
+        }
+    }
+    tag
+}
+
+priv fn h_flat_after_filter(rows: [HFrame], row: u64, col: u64, deblock: bool, s: HSequence) -> u32 {
+    let tag = rows[row].pic.flat[col]
+    if tag == 0 || !deblock { return tag }
+    if rows[row].clean[col]&3 == 3 && (col+1 == s.cols.to_u64() || rows[row].clean[col+1]&1 != 0)
+        && (row+1 == rows.len() || rows[row+1].clean[col]&2 != 0) { return tag }
+    0
 }
