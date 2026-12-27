@@ -1,0 +1,147 @@
+namespace player
+
+priv struct CaptionBudget {
+    pixels: u64 = 4194304
+    glyphs: u64 = 2048
+    edges: u64 = 262144
+    work: u64 = 24000000
+}
+
+priv struct InkMask {
+    left: u64
+    top: u64
+    width: u64
+    height: u64
+    fill: Vec<u8> = []
+    stroke: Vec<u8> = []
+}
+
+@derive(Copy)
+priv struct Crossing {
+    x: u64
+    wind: i64
+}
+
+priv fn scan_segment(mut row: Vec<u16>, start: u64, end: u64) {
+    if start >= end { return }
+    let left = start>>5
+    let right = (end-1)>>5
+    if left == right { row[left] += (end-start).to_u16(); return }
+    row[left] += (32-(start&31)).to_u16()
+    for i in left+1..right { row[i] += 32 }
+    row[right] += (1+((end-1)&31)).to_u16()
+}
+
+// Evaluate nonzero winding over eight horizontal slices with 1/32-pixel intersections.
+priv fn raster_ink(mut path: Outline, bounds: InkMask, mut budget: CaptionBudget) -> Vec<u8> fails { Error } {
+    let width = bounds.width
+    let result = Vec.filled(width*bounds.height,0u8)
+    if path.edges.is_empty() { return result }
+    if path.edges.len() > budget.edges { fail .Limit }
+    budget.edges -= path.edges.len()
+    path.edges.sort_by(|a,b| {
+        if a.top < b.top { .Less } else if a.top > b.top { .Greater } else { .Equal }
+    })
+    let active = Vec.new<Segment>()
+    let crossings = Vec.new<Crossing>()
+    let pos = 0u64
+    let row = Vec.filled(width,0u16)
+    for y in 0u64..bounds.height {
+        for slice in 0u64..8 {
+            let at = (bounds.top+y).to_f64()+(slice.to_f64()+0.5)/8.0
+            active.retain(|e| e.bottom > at)
+            while pos < path.edges.len() && path.edges[pos].top <= at {
+                if path.edges[pos].bottom > at { active.push(path.edges[pos]) }
+                pos += 1
+            }
+            if active.is_empty() { continue }
+            if active.len() > budget.work { fail .Limit }
+            budget.work -= active.len()
+            crossings.clear()
+            for e in active {
+                let x = e.x+e.slope*(at-e.top)-bounds.left.to_f64()
+                crossings.push(Crossing { x: (std.num.clamp(x,0.0,width.to_f64())*32.0).round().to_u64(), wind: e.winding })
+            }
+            crossings.sort_by(|a,b| a.x.cmp(b.x))
+            let winding = 0i64
+            let start = 0u64
+            for cut in crossings {
+                if winding == 0 { start = cut.x }
+                winding += cut.wind
+                if winding == 0 { scan_segment(mut row,start,cut.x) }
+            }
+        }
+        for x in 0u64..width {
+            result[y*width+x] = std.num.min(255u16,row[x]).to_u8()
+            row[x] = 0
+        }
+    }
+    result
+}
+
+@derive(Copy)
+priv struct DiscPoint {
+    x: i64
+    y: i64
+    amount: i64
+}
+
+priv fn outline_mask(fill: [u8], width: u64, radius: f64, mut budget: CaptionBudget) -> Vec<u8> fails { Error } {
+    let result = fill.to_vec()
+    let height = fill.len()/width
+    let limit = radius.ceil().to_i64()
+    let disc = Vec.new<DiscPoint>()
+    for y in -limit..=limit {
+        for x in -limit..=limit {
+            let amount = ((radius-(x*x+y*y).to_f64().sqrt())*255.0).round().to_i64()
+            if amount > -255 { disc.push(DiscPoint { x, y, amount }) }
+        }
+    }
+    for y in 0u64..height {
+        for x in 0u64..width {
+            let at = y*width+x
+            let a = fill[at].to_i64()
+            if a == 0 { continue }
+            if a == 255 && x > 0 && y > 0 && x+1 < width && y+1 < height &&
+                (fill[at-1]&fill[at+1]&fill[at-width]&fill[at+width]) == 255 { continue }
+            if disc.len() > budget.work { fail .Limit }
+            budget.work -= disc.len()
+            for offset in disc {
+                let u = offset.x+x.to_i64()
+                let v = offset.y+y.to_i64()
+                if u < 0 || v < 0 || u >= width.to_i64() || v >= height.to_i64() { continue }
+                let index = v.to_u64()*width+u.to_u64()
+                let value = a+offset.amount
+                if value > result[index].to_i64() { result[index] = std.num.min(255i64,value).to_u8() }
+            }
+        }
+    }
+    result
+}
+
+priv fn blur_ink(mut mask: Vec<u8>, width: u64, radius: f64) {
+    if radius < 0.25 || mask.is_empty() { return }
+    let r = std.num.clamp(radius.round().to_u64(),1u64,16u64)
+    let tmp = Vec.filled(mask.len(),0u8)
+    let height = mask.len()/width
+    let dim = 2*r+1
+    for _ in 0u64..3 {
+        for y in 0u64..height {
+            let sum = 0u64
+            let base = y*width
+            for x in 0u64..width+r {
+                if x < width { sum += mask[base+x].to_u64() }
+                if x >= dim { sum -= mask[base+x-dim].to_u64() }
+                if x >= r { tmp[base+x-r] = ((sum+r)/dim).to_u8() }
+            }
+        }
+        for x in 0u64..width {
+            let sum = 0u64
+            for y in 0u64..height+r {
+                if y < height { sum += tmp[y*width+x].to_u64() }
+                if y >= dim { sum -= tmp[(y-dim)*width+x].to_u64() }
+                if y >= r { mask[(y-r)*width+x] = ((sum+r)/dim).to_u8() }
+            }
+        }
+    }
+}

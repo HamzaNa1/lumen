@@ -1,0 +1,149 @@
+namespace player
+
+priv struct CaptionInk {
+    mask: InkMask
+    span: u64
+    dx: i64
+    dy: i64
+}
+
+@derive(Copy)
+priv struct LinePosition {
+    x: f64
+    y: f64
+    horizontal: f64
+    ox: f64
+    oy: f64
+}
+
+@derive(Copy)
+priv struct Occupied {
+    left: f64
+    top: f64
+    width: f64
+    height: f64
+    layer: i64
+}
+
+priv fn caption_position(line: Dialogue, grid: CaptionGrid, rows: [CaptionRow], mut occupied: Vec<Occupied>) -> LinePosition {
+    let horizontal = ((line.anchor-1)%3).to_f64()*0.5
+    let vertical = (2-(line.anchor-1)/3).to_f64()*0.5
+    let height = 0.0f64
+    let width = 0.0f64
+    for row in rows {
+        height += row.ascent+row.descent
+        width = std.num.max(width,row.width)
+    }
+    let left = grid.left+line.margins.left*grid.sx
+    let right = grid.width.to_f64()-grid.left-line.margins.right*grid.sx
+    let margin = if grid.plain {
+        // Plain text uses integer ASS margins in a 288-line script, then compensates for letterboxing.
+        let units = (line.margins.vertical*288.0/720.0).floor()
+        (units*grid.height.to_f64()/(288.0*grid.margin_scale)).round()*grid.margin_scale
+    } else { grid.top+line.margins.vertical*grid.sy }
+    let x = if line.positioned { grid.left+line.x*grid.sx } else { interpolate_tag(left,right,horizontal) }
+    let y = if line.positioned { grid.top+line.y*grid.sy } else { interpolate_tag(margin,grid.height.to_f64()-margin,vertical) }
+    let block = Occupied { left: x-horizontal*width, top: y-vertical*height, width, height, layer: line.layer }
+    if !line.positioned {
+        for _ in 0u64..occupied.len() {
+            let previous = block.top
+            for other in occupied {
+                if other.layer != block.layer || block.left >= other.left+other.width || block.left+width <= other.left { continue }
+                if block.top >= other.top+other.height || block.top+height <= other.top { continue }
+                block.top = if vertical == 1.0 { other.top-height } else { other.top+other.height }
+            }
+            if previous == block.top { break }
+        }
+        occupied.push(block)
+    }
+    LinePosition { x, y: block.top, horizontal, ox: if line.pivot { grid.left+line.ox*grid.sx } else { x },
+        oy: if line.pivot { grid.top+line.oy*grid.sy } else { y } }
+}
+
+priv fn letter_placement(origin: LinePosition, x: f64, y: f64, pen: Pen, sx: f64, sy: f64) -> Placement {
+    let radians = pen.angle*(PI/180.0)
+    let cos = radians.cos()
+    let sin = radians.sin()
+    let px = origin.ox+(x-origin.ox)*cos+(y-origin.oy)*sin
+    let py = origin.oy+(y-origin.oy)*cos-(x-origin.ox)*sin
+    Placement { x: px, y: py, xx: sx*cos, xy: sy*(pen.slant*cos-sin), yx: -sx*sin, yy: -sy*(cos+pen.slant*sin) }
+}
+
+priv fn caption_ink(mut path: Outline, mut box: Outline, index: u64, pen: Pen, grid: CaptionGrid, mut budget: CaptionBudget)
+    -> Option<CaptionInk> fails { Error } {
+    let radius = std.num.clamp(pen.border*grid.border,0.0,32.0)
+    let blur = std.num.clamp(pen.blur*grid.border,0.0,16.0)
+    let dx = std.num.clamp(pen.dx*grid.border,-512.0,512.0).round().to_i64()
+    let dy = std.num.clamp(pen.dy*grid.border,-512.0,512.0).round().to_i64()
+    let pad = (radius+3.0*blur).ceil()+1.0
+    let left = std.num.clamp((std.num.min(path.left,box.left)-pad).floor(),0.0,grid.width.to_f64()).to_u64()
+    let top = std.num.clamp((std.num.min(path.top,box.top)-pad).floor(),0.0,grid.height.to_f64()).to_u64()
+    let right = std.num.clamp((std.num.max(path.right,box.right)+pad).ceil(),0.0,grid.width.to_f64()).to_u64()
+    let bottom = std.num.clamp((std.num.max(path.bottom,box.bottom)+pad).ceil(),0.0,grid.height.to_f64()).to_u64()
+    if left >= right || top >= bottom { return .None }
+    let mask = InkMask { left, top, width: right-left, height: bottom-top }
+    let area = mask.width*mask.height
+    if area > budget.pixels { fail .Limit }
+    budget.pixels -= area
+    mask.fill = raster_ink(mut path,mask,mut budget)?
+    if pen.box { mask.stroke = raster_ink(mut box,mask,mut budget)? }
+    else if radius > 0.0 { mask.stroke = outline_mask(mask.fill,mask.width,radius,mut budget)? }
+    if mask.stroke.is_empty() { blur_ink(mut mask.fill,mask.width,blur) }
+    else { blur_ink(mut mask.stroke,mask.width,blur) }
+    .Some(CaptionInk { mask: move mask, span: index, dx, dy })
+}
+
+priv fn caption_masks(line: Dialogue, grid: CaptionGrid, book: FontBook, letters: [Letter], rows: [CaptionRow],
+    drawings: [GlyphPath], origin: LinePosition, mut budget: CaptionBudget) -> Vec<CaptionInk> fails { Error } {
+    let masks = Vec.new<CaptionInk>()
+    let y = origin.y
+    for row in rows {
+        let baseline = y+row.ascent
+        let x = origin.x-row.width*origin.horizontal
+        let first = row.start
+        while first < row.end {
+            let span = letters[first].span
+            let pen = line.spans[span].pen
+            let path = Outline {}
+            let box = Outline {}
+            let begin = x
+            let i = first
+            while i < row.end && letters[i].span == span {
+                let letter = letters[i]
+                let placement = letter_placement(origin,x+letter.dx,baseline+letter.dy,pen,letter.sx,letter.sy)
+                if line.spans[span].drawing > 0 {
+                    outline_shape(mut path,drawings[letter.face],placement)?
+                    x += letter.advance
+                    i += 1
+                    continue
+                }
+                let face = book.faces[letter.face]
+                let glyph = GlyphPath {}
+                glyph_path(mut glyph,face,letter.id,0)?
+                outline_shape(mut path,glyph,placement)?
+                if pen.underline || pen.strike {
+                    let p = letter_placement(origin,x,baseline,pen,1.0,letter.sy)
+                    if pen.underline {
+                        let top = face.underline+face.stroke*0.5
+                        outline_box(mut path,p,0.0,top-face.stroke,letter.advance,top)?
+                    }
+                    if pen.strike {
+                        let top = face.strike+face.strike_width*0.5
+                        outline_box(mut path,p,0.0,top-face.strike_width,letter.advance,top)?
+                    }
+                }
+                x += letter.advance
+                i += 1
+            }
+            if pen.box {
+                let p = letter_placement(origin,begin,baseline,pen,1.0,1.0)
+                let margin = std.num.clamp(pen.border*grid.border,0.0,32.0)
+                outline_box(mut box,p,-margin,-row.descent-margin,x-begin+margin,row.ascent+margin)?
+            }
+            if caption_ink(mut path,mut box,span,pen,grid,mut budget)? is .Some(ink) { masks.push(move ink) }
+            first = i
+        }
+        y += row.ascent+row.descent
+    }
+    masks
+}

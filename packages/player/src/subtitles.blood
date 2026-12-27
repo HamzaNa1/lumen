@@ -1,13 +1,25 @@
 namespace player
 
 priv struct TextCue {
-    text: str
+    packet: str
+    start: f64
     end: f64
+    first: Dialogue
+}
+
+@derive(Eq)
+priv struct Lettering {
+    width: f64 = 0.0
+    height: f64 = 720.0
+    scaled: bool = true
+    lines: Vec<Dialogue> = []
+    bytes: u64 = 0
 }
 
 priv struct Subtitles {
     graphics: Graphics = Graphics {}
     cues: Vec<TextCue> = []
+    sheet: Script = Script {}
 }
 
 priv fn subtitle_start(t: Track, seconds: f64) -> u64 {
@@ -22,26 +34,44 @@ priv fn subtitle_packet(mut s: Subtitles, track: Track, sample: Sample, data: [u
     if track.codec == "S_VOBSUB" { s.graphics = dvd_packet(track.config,sample,data)?; return }
     let end = sample.pts+sample.duration
     if end <= time { return }
-    let text = subtitle_text(track.codec,data)?
-    if text.is_empty() { return }
-    if s.cues.len() >= 32 || text.len() > 16384 { fail .Limit }
-    s.cues.push(TextCue { text: move text, end })
+    let packet = subtitle_source(track.codec,data)?
+    if packet.is_empty() { return }
+    if s.cues.len() >= 32 || packet.len() > 16384 { fail .Limit }
+    if ass_codec(track.codec) && !s.sheet.ass { s.sheet = subtitle_script(track.codec,track.config) }
+    let first = caption_dialogue(s.sheet,packet,0.0,sample.duration*1000.0)
+    if first.spans.is_empty() { return }
+    if first.spans.len() > 256 { fail .Limit }
+    s.cues.push(TextCue { packet: move packet, start: sample.pts, end, first: move first })
 }
 
 priv fn show_subtitles(mut s: Subtitles, mut out: Chunk) {
     paint_subtitles(mut out.frame,s.graphics,out.start)
     let now = out.start
     s.cues.retain(|cue| cue.end > now)
+    if s.cues.is_empty() { return }
+    out.overlay.lettering = Lettering { width: s.sheet.width, height: s.sheet.height, scaled: s.sheet.scaled }
     for cue in s.cues {
-        if !out.caption.is_empty() { out.caption.push("\n") }
-        out.caption.push(cue.text)
+        if !cue.first.text.is_empty() {
+            if !out.caption.is_empty() { out.caption.push("\n") }
+            out.caption.push(cue.first.text)
+        }
+        let line = if cue.first.animated {
+            caption_dialogue(s.sheet,cue.packet,(now-cue.start)*1000.0,(cue.end-cue.start)*1000.0)
+        } else { cue.first.clone() }
+        out.overlay.lettering.bytes += line.spans.len()*512+cue.packet.len()*2
+        let n = out.overlay.lettering.lines.len()
+        out.overlay.lettering.lines.push(move line)
+        while n > 0 && out.overlay.lettering.lines[n-1].layer > out.overlay.lettering.lines[n].layer {
+            out.overlay.lettering.lines.swap(n-1,n)
+            n -= 1
+        }
     }
 }
 
 pub fn Track.subtitle_window(t: Track, start: f64, end: f64) -> Track fails { Error } {
     let bitmap = bitmap_codec(t.codec)
     if t.kind != .Subtitle || (!text_codec(t.codec) && !bitmap) { fail .Unsupported }
-    let selection = Track { kind: .Subtitle, id: t.id, codec: t.codec.clone(), config: t.config.clone() }
+    let selection = Track { kind: .Subtitle, id: t.id, codec: t.codec.clone(), config: t.config.clone(), fonts: t.fonts }
     let size = 0u64
     for i in subtitle_start(t,start)..t.samples.len() {
         let cue = t.samples[i]

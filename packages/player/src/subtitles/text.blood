@@ -34,44 +34,110 @@ priv fn cue_string(data: [u8]) -> str fails { Error } {
     out
 }
 
-priv fn cue_text(text: str, ass: bool) -> str {
-    let source = text.clone()
+priv fn caption_piece(mut p: Typesetter, source: str, ass: bool) {
+    if source.is_empty() { return }
+    let text = source.replace("\r\n","\n")
     if ass {
+        text = text.replace("\\N","\n").replace("\\n",if p.line.wrap == 2 { "\n" } else { " " }).replace("\\h"," ")
+    } else if text.contains("&") {
+        text = text.replace("&lt;","<").replace("&gt;",">").replace("&nbsp;"," ").replace("&quot;","\"").replace("&amp;","&")
+    }
+    if p.drawing == 0 { p.line.text.push(text) }
+    if p.line.spans.len() <= 256 {
+        p.line.spans.push(CaptionSpan { text: move text, pen: p.pen.clone(), drawing: p.drawing, sung: p.sung })
+    }
+}
+
+priv fn web_color(s: str, fallback: u32) -> u32 {
+    let v = std.text.ascii_lower_str(s)
+    if v.starts_with("#") && v.len() == 7 { return dvd_color(v[1..]) ?? fallback }
+    match v {
+        "red" => 0xff, "lime" => 0xff00, "green" => 0x8000, "blue" => 0xff0000,
+        "white" => 0xffffff, "black" => 0, "yellow" => 0xffff, "cyan" | "aqua" => 0xffff00,
+        "magenta" | "fuchsia" => 0xff00ff, "gray" | "grey" => 0x808080, "orange" => 0xa5ff,
+        _ => fallback
+    }
+}
+
+priv fn web_attr(s: str, key: str) -> str {
+    let parts = s.split_once(key) ?? { return "" }
+    let value = parts.after
+    if value.is_empty() { return "" }
+    let q = value.byte(0)
+    let quoted = q == '"' || q == '\''
+    let start = if quoted { 1u64 } else { 0u64 }
+    let n = start
+    while n < value.len() && value.byte(n) != (if quoted { q } else { ' ' }) { n += 1 }
+    value[start..n].clone()
+}
+
+priv fn web_tag(mut p: Typesetter, tag: str) {
+    let lower = std.text.ascii_lower_str(tag)
+    if lower == "br" || lower == "br/" || lower == "br /" { caption_piece(mut p,"\n",false); return }
+    let closing = lower.starts_with("/")
+    let name = lower.strip_prefix("/") ?? lower.clone()
+    if name != "b" && name != "i" && name != "u" && name != "s" && name != "c" &&
+        name != "font" && !name.starts_with("font ") && !name.starts_with("c.") { return }
+    if closing { p.pen = p.nested.pop() ?? p.base.clone(); return }
+    if p.nested.len() >= 32 { return }
+    p.nested.push(p.pen.clone())
+    match name {
+        "b" => p.pen.bold = true
+        "i" => p.pen.italic = true
+        "u" => p.pen.underline = true
+        "s" => p.pen.strike = true
+        _ => {
+            let face = web_attr(tag,"face=")
+            if !face.is_empty() && face.len() <= 256 { p.pen.family = move face }
+            let color = name.strip_prefix("c.") ?? web_attr(name,"color=")
+            p.pen.fill = web_color(color,p.pen.fill)
+            p.pen.size = std.num.clamp(tag_real(web_attr(name,"size="),p.pen.size),1.0,4096.0)
+        }
+    }
+}
+
+priv fn caption_dialogue(script: Script, packet: str, elapsed: f64, duration: f64) -> Dialogue {
+    let source = packet.clone()
+    let fields = Vec.new<str>()
+    if script.ass {
         for _ in 0u64..8 {
-            let pair = source.split_once(",") ?? { return "" }
+            let pair = source.split_once(",") ?? { return Dialogue {} }
+            fields.push(pair.before.trim())
             source = pair.after
         }
     }
-    let out = ""
-    let drawing = false
+    let style = caption_style(script,if script.ass { fields[2].clone() } else { "" })
+    let line = Dialogue { anchor: style.anchor, margins: style.margins, wrap: script.wrap }
+    if script.ass {
+        line.layer = tag_int(fields[1])
+        if tag_int(fields[4]) > 0 { line.margins.left = tag_real(fields[4],0.0) }
+        if tag_int(fields[5]) > 0 { line.margins.right = tag_real(fields[5],0.0) }
+        if tag_int(fields[6]) > 0 { line.margins.vertical = tag_real(fields[6],0.0) }
+    }
+    let p = Typesetter { line: move line, base: style.pen.clone(), pen: move style.pen, elapsed, duration }
     let pos = 0u64
     let start = 0u64
     while pos < source.len() {
         let marker = source.byte(pos)
         pos += 1
-        if marker != (if ass { '{' } else { '<' }) { continue }
-        if !ass && pos < source.len() && source.byte(pos) == ' ' { continue }
+        let web = !script.ass && marker == '<'
+        let override = marker == '{' && (script.ass || (pos < source.len() && source.byte(pos) == '\\'))
+        if !web && !override { continue }
+        if web && pos < source.len() && source.byte(pos) == ' ' { continue }
         let close = pos
-        let end = if ass { '}' } else { '>' }
+        let end = if web { '>' } else { '}' }
         while close < source.len() && source.byte(close) != end { close += 1 }
         if close == source.len() { break }
-        if !drawing { out.push(source[start..pos-1]) }
+        caption_piece(mut p,source[start..pos-1].clone(),script.ass)
         let tag = source[pos..close]
-        if ass {
-            if (try tag.split_once("\\p")) is .Ok(cmd) && !cmd.after.is_empty() {
-                let mode = cmd.after.byte(0)
-                if mode >= '0' && mode <= '9' { drawing = mode != '0' }
-            }
-        } else if tag == "br" || tag == "br/" || tag == "br /" { out.push("\n") }
+        if web { web_tag(mut p,tag) }
+        else { override_block(mut p,script,tag) }
         pos = close+1
         start = pos
     }
-    if !drawing { out.push(source[start..]) }
-    if ass { out = out.replace("\\N","\n").replace("\\n","\n").replace("\\h"," ") }
-    else if out.contains("&") {
-        out = out.replace("&lt;","<").replace("&gt;",">").replace("&nbsp;"," ").replace("&quot;","\"").replace("&amp;","&")
-    }
-    out.replace("\r\n","\n").trim()
+    caption_piece(mut p,source[start..].clone(),script.ass)
+    p.line.text = p.line.text.replace(" "," ").trim()
+    move p.line
 }
 
 priv fn webvtt_sample(data: [u8]) -> str fails { Error } {
@@ -82,14 +148,14 @@ priv fn webvtt_sample(data: [u8]) -> str fails { Error } {
         if box.kind == tag("vttc") {
             let bytes = child(data[at+box.head..at+box.size],"payl")?
             if !text.is_empty() { text.push("\n") }
-            text.push(cue_text(cue_string(bytes)?,false))
+            text.push(cue_string(bytes)?)
         }
         at += box.size
     }
     text
 }
 
-priv fn subtitle_text(codec: str, data: [u8]) -> str fails { Error } {
+priv fn subtitle_source(codec: str, data: [u8]) -> str fails { Error } {
     if data.len() > 262144 { fail .Limit }
     let bytes = data
     if codec == "tx3g" {
@@ -105,5 +171,5 @@ priv fn subtitle_text(codec: str, data: [u8]) -> str fails { Error } {
             text = pair.after
         }
     }
-    cue_text(text,ass_codec(codec))
+    text
 }

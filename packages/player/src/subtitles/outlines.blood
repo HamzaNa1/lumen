@@ -1,0 +1,101 @@
+namespace player
+
+@derive(Copy)
+priv struct Segment {
+    top: f64
+    bottom: f64
+    x: f64
+    slope: f64
+    winding: i64
+}
+
+priv struct Outline {
+    edges: Vec<Segment> = []
+    left: f64 = 10000000.0
+    right: f64 = -10000000.0
+    top: f64 = 10000000.0
+    bottom: f64 = -10000000.0
+}
+
+@derive(Copy)
+priv struct Placement {
+    x: f64
+    y: f64
+    xx: f64
+    xy: f64
+    yx: f64
+    yy: f64
+}
+
+priv fn place_knot(p: Placement, k: Knot) -> Knot {
+    Knot { x: std.num.clamp(p.x+k.x*p.xx+k.y*p.xy,-1000000.0,1000000.0),
+        y: std.num.clamp(p.y+k.x*p.yx+k.y*p.yy,-1000000.0,1000000.0), on: k.on }
+}
+
+priv fn outline_edge(mut path: Outline, a: Knot, b: Knot) fails { Error } {
+    if path.edges.len() >= 65536 { fail .Limit }
+    if (b.y-a.y).abs() < 0.000001 { return }
+    let top = std.num.min(a.y,b.y)
+    let bottom = std.num.max(a.y,b.y)
+    path.left = std.num.min(path.left,std.num.min(a.x,b.x))
+    path.right = std.num.max(path.right,std.num.max(a.x,b.x))
+    path.top = std.num.min(path.top,top)
+    path.bottom = std.num.max(path.bottom,bottom)
+    path.edges.push(Segment { top, bottom, x: if a.y < b.y { a.x } else { b.x },
+        slope: (b.x-a.x)/(b.y-a.y), winding: if a.y < b.y { 1 } else { -1 } })
+}
+
+priv fn halfway(a: Knot, b: Knot) -> Knot { Knot { x: (a.x+b.x)*0.5, y: (a.y+b.y)*0.5 } }
+
+priv fn quadratic(mut path: Outline, a: Knot, b: Knot, c: Knot) fails { Error } {
+    let curvature = std.num.max((a.x+c.x-2.0*b.x).abs(),(a.y+c.y-2.0*b.y).abs())
+    let steps = std.num.clamp((curvature*4.0).sqrt().ceil().to_u64(),1u64,128u64)
+    let prev = a
+    for i in 1u64..steps {
+        let t = i.to_f64()/steps.to_f64()
+        let u = 1.0-t
+        let pt = Knot { x: a.x*u*u+2.0*b.x*t*u+c.x*t*t, y: a.y*u*u+2.0*b.y*t*u+c.y*t*t }
+        outline_edge(mut path,prev,pt)?
+        prev = pt
+    }
+    outline_edge(mut path,prev,c)?
+}
+
+priv fn outline_shape(mut path: Outline, glyph: GlyphPath, p: Placement) fails { Error } {
+    let start = 0u64
+    for end in glyph.ends {
+        if end <= start { continue }
+        let a = place_knot(p,glyph.points[start])
+        let b = place_knot(p,glyph.points[end-1])
+        let origin = if a.on { a } else if b.on { b } else { halfway(a,b) }
+        let point = origin
+        let control = origin
+        for i in start..end {
+            let pt = place_knot(p,glyph.points[i])
+            if pt.on {
+                if control.on { outline_edge(mut path,point,pt)? }
+                else { quadratic(mut path,point,control,pt)? }
+                point = pt
+            } else if !control.on {
+                let mid = halfway(control,pt)
+                quadratic(mut path,point,control,mid)?
+                point = mid
+            }
+            control = pt
+        }
+        if control.on { outline_edge(mut path,point,origin)? }
+        else { quadratic(mut path,point,control,origin)? }
+        start = end
+    }
+}
+
+priv fn outline_box(mut path: Outline, p: Placement, left: f64, bottom: f64, right: f64, top: f64) fails { Error } {
+    let a = place_knot(p,Knot { x: left, y: bottom })
+    let b = place_knot(p,Knot { x: left, y: top })
+    let c = place_knot(p,Knot { x: right, y: top })
+    let d = place_knot(p,Knot { x: right, y: bottom })
+    outline_edge(mut path,a,b)?
+    outline_edge(mut path,b,c)?
+    outline_edge(mut path,c,d)?
+    outline_edge(mut path,d,a)?
+}

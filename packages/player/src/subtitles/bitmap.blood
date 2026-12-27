@@ -61,20 +61,8 @@ priv fn paint_region(mut frame: Frame, g: Graphics, area: SubtitleRegion, image:
             let u = area.left+std.num.min(w-1,std.num.max(area.x,(2*x+1)*g.width/(2*frame.width))-area.x)
             let color = palette[image.data[row+u]]
             let alpha = color>>24
-            if alpha == 0 { continue }
             let at = (y*frame.width+x)*4
-            if alpha == 255 {
-                std.bytes.store_u32_le(mut frame.pixels.items,at,color)
-            } else {
-                let back = frame.pixels[at+3].to_u32()*(255-alpha)
-                let coverage = alpha*255+back
-                for c in 0u64..3 {
-                    let component = (color>>(c*8).to_u32())&255
-                    let value = component*alpha*255+frame.pixels[at+c].to_u32()*back
-                    frame.pixels[at+c] = ((value+coverage/2)/coverage).to_u8()
-                }
-                frame.pixels[at+3] = ((coverage+127)/255).to_u8()
-            }
+            caption_blend(mut frame.pixels,at,color,alpha)
         }
     }
 }

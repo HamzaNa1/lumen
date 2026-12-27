@@ -126,7 +126,7 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
             first = false
         }
         if captions != 0 {
-            match try caption_piece(mut cache.input,mut cache.index,captions,mut part) {
+            match try caption_piece(mut cache.input,mut cache.index,captions,!running,mut part) {
                 .Ok(_) => {}
                 .Err(_) => {
                     captions = 0

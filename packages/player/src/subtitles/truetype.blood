@@ -1,0 +1,196 @@
+namespace player
+
+@derive(Copy)
+priv struct FontTable {
+    at: u64 = 0
+    size: u64 = 0
+}
+
+priv struct Typeface {
+    data: Vec<u8>
+    map: FontTable
+    loca: FontTable
+    glyf: FontTable
+    metrics: FontTable
+    kerning: FontTable
+    substitutions: Vec<FontRule>
+    positioning: Vec<FontRule>
+    wide: bool
+    count: u64
+    widths: u64
+    units: f64
+    ascent: f64
+    descent: f64
+    underline: f64
+    stroke: f64
+    strike: f64
+    strike_width: f64
+}
+
+priv fn font_dword(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_be(bytes,at).to_u64() }
+priv fn font_short(bytes: [u8], at: u64) -> i64 { (subtitle_word(bytes,at)^32768).to_i64()-32768 }
+
+priv fn font_table(bytes: [u8], key: str) -> FontTable {
+    if bytes.len() < 12 { return FontTable {} }
+    let base = 0u64
+    if font_dword(bytes,0) == 0x74746366 {
+        if bytes.len() < 16 { return FontTable {} }
+        base = font_dword(bytes,12)
+        if base+12 > bytes.len() { return FontTable {} }
+    }
+    let count = subtitle_word(bytes,base+4)
+    if count > 256 || base+12+count*16 > bytes.len() { return FontTable {} }
+    let name = tag(key).to_u64()
+    for i in 0u64..count {
+        let p = base+12+i*16
+        if font_dword(bytes,p) != name { continue }
+        let at = font_dword(bytes,p+8)
+        let size = font_dword(bytes,p+12)
+        if at+size <= bytes.len() { return FontTable { at, size } }
+    }
+    FontTable {}
+}
+
+priv fn font_cmap(bytes: [u8]) -> FontTable fails { Error } {
+    let table = font_table(bytes,"cmap")
+    if table.size < 4 { fail .Malformed }
+    let entries = subtitle_word(bytes,table.at+2)
+    if entries > 256 || entries*8+4 > table.size { fail .Malformed }
+    let choice = FontTable {}
+    for i in 0u64..entries {
+        let at = table.at+4+i*8
+        let platform = subtitle_word(bytes,at)
+        let encoding = subtitle_word(bytes,at+2)
+        if platform != 0 && (platform != 3 || (encoding != 1 && encoding != 10)) { continue }
+        let start = table.at+font_dword(bytes,at+4)
+        if start+16 > table.at+table.size { continue }
+        let format = subtitle_word(bytes,start)
+        if format == 12 {
+            let size = font_dword(bytes,start+4)
+            let n = font_dword(bytes,start+12)
+            if start+size <= table.at+table.size && 16+12*n <= size { return FontTable { at: start, size } }
+        } else if format == 4 {
+            let size = subtitle_word(bytes,start+2)
+            let n = subtitle_word(bytes,start+6)/2
+            if start+size <= table.at+table.size && 16+8*n <= size { choice = FontTable { at: start, size } }
+        }
+    }
+    if choice.size == 0 { fail .Unsupported }
+    choice
+}
+
+priv fn typeface(move bytes: Vec<u8>) -> Typeface fails { Error } {
+    let map = font_cmap(bytes)?
+    let header = font_table(bytes,"head")
+    let info = font_table(bytes,"maxp")
+    let hhea = font_table(bytes,"hhea")
+    let metrics = font_table(bytes,"hmtx")
+    let loca = font_table(bytes,"loca")
+    let glyf = font_table(bytes,"glyf")
+    if header.size < 54 || info.size < 6 || hhea.size < 36 || glyf.size == 0 { fail .Unsupported }
+    let wide = subtitle_word(bytes,header.at+50) == 1
+    let count = subtitle_word(bytes,info.at+4)
+    let widths = subtitle_word(bytes,hhea.at+34)
+    if widths == 0 || widths > count || widths*4 > metrics.size || (count+1)*(if wide { 4u64 } else { 2u64 }) > loca.size { fail .Malformed }
+    let ascent = font_short(bytes,hhea.at+4)
+    let descent = -font_short(bytes,hhea.at+6)
+    let underline = -descent/2
+    let stroke = (ascent+descent)/20
+    let strike = ascent/3
+    let strike_width = stroke
+    let post = font_table(bytes,"post")
+    if post.size >= 12 {
+        underline = font_short(bytes,post.at+8)
+        stroke = font_short(bytes,post.at+10)
+    }
+    let os = font_table(bytes,"OS/2")
+    if os.size >= 78 {
+        let top = subtitle_word(bytes,os.at+74).to_i64()
+        let bottom = subtitle_word(bytes,os.at+76).to_i64()
+        if top+bottom > 0 { ascent = top; descent = bottom }
+        strike = font_short(bytes,os.at+28)
+        strike_width = font_short(bytes,os.at+26)
+    }
+    if ascent < 1 || descent < 0 { fail .Malformed }
+    let units = subtitle_word(bytes,header.at+18).to_f64()
+    if units < 16.0 || units > 16384.0 { fail .Malformed }
+    let kerning = font_table(bytes,"kern")
+    let substitutions = font_rules(bytes,font_table(bytes,"GSUB"),false)
+    let positioning = font_rules(bytes,font_table(bytes,"GPOS"),true)
+    Typeface { data: move bytes, map, loca, glyf, metrics, kerning, substitutions, positioning, wide, count, widths, units,
+        ascent: ascent.to_f64(), descent: descent.to_f64(), underline: underline.to_f64(), stroke: stroke.to_f64(),
+        strike: strike.to_f64(), strike_width: strike_width.to_f64() }
+}
+
+priv fn glyph_id(face: Typeface, scalar: u32) -> u64 {
+    let bytes = face.data.view_of()
+    let base = face.map.at
+    let code = scalar.to_u64()
+    let lo = 0u64
+    if subtitle_word(bytes,base) == 12 {
+        let hi = font_dword(bytes,base+12)
+        while lo < hi {
+            let mid = (lo+hi)/2
+            let pos = base+16+mid*12
+            let first = font_dword(bytes,pos)
+            if first > code { hi = mid }
+            else if font_dword(bytes,pos+4) < code { lo = mid+1 }
+            else {
+                let id = font_dword(bytes,pos+8)+code-first
+                return if id < face.count { id } else { 0 }
+            }
+        }
+        return 0
+    }
+    let n = subtitle_word(bytes,base+6)/2
+    let hi = n
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if subtitle_word(bytes,base+14+mid*2) < code { lo = mid+1 } else { hi = mid }
+    }
+    if lo == n { return 0 }
+    let first = subtitle_word(bytes,base+16+2*(lo+n))
+    if first > code { return 0 }
+    let delta = subtitle_word(bytes,base+16+2*(lo+2*n))
+    let off = base+16+2*(lo+3*n)
+    let rel = subtitle_word(bytes,off)
+    let glyph = code
+    if rel != 0 {
+        let at = off+rel+2*(code-first)
+        if at+2 > base+face.map.size { return 0 }
+        glyph = subtitle_word(bytes,at)
+        if glyph == 0 { return 0 }
+    }
+    let id = (glyph+delta)&65535
+    if id < face.count { id } else { 0 }
+}
+
+priv fn glyph_width(face: Typeface, id: u64) -> f64 {
+    subtitle_word(face.data,face.metrics.at+4*std.num.min(id,face.widths-1)).to_f64()
+}
+
+// VSFilter-compatible line widths use whole advances at a nominal 256-pixel size.
+priv fn caption_advance(face: Typeface, id: u64, sx: f64) -> f64 {
+    let em = face.ascent+face.descent
+    let ppem = (face.units*256.0/em).round()
+    let units = (glyph_width(face,id)*ppem*64.0/face.units).round()/64.0
+    (units.round()*em*sx/4.0).round()/64.0
+}
+
+priv fn glyph_kern(face: Typeface, left: u64, right: u64) -> f64 {
+    let start = face.kerning.at
+    let b = face.data.view_of()
+    if face.kerning.size < 18 || subtitle_word(b,start) != 0 || subtitle_word(b,start+8) != 1 { return 0.0 }
+    let hi = subtitle_word(b,start+10)
+    if 18+6*hi > face.kerning.size { return 0.0 }
+    let key = (left<<16)|right
+    let lo = 0u64
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let pos = start+18+mid*6
+        let pair = font_dword(b,pos)
+        if pair == key { return font_short(b,pos+4).to_f64() }
+        if pair < key { lo = mid+1 } else { hi = mid }
+    }
+    0.0
+}

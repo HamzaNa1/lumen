@@ -15,10 +15,11 @@ pub struct Chunk {
     picture_time: f64 = -1.0
     audio: Audio = Audio { rate: 0, channels: 1 }
     caption: str = ""
+    overlay: CaptionOverlay = CaptionOverlay {}
 }
 
 pub fn Chunk.storage(c: Chunk) -> u64 {
-    frame_storage(c.frame)+c.audio.samples.len()*4+c.caption.len()
+    frame_storage(c.frame)+c.audio.samples.len()*4+c.caption.len()+overlay_size(c.overlay)
 }
 
 pub enum Step {
@@ -269,6 +270,7 @@ priv fn decode_audio(mut a: AudioDecoder, data: [u8]) -> Audio fails { Error } {
 
 priv const NO_TRACK: u64 = MAX_TRACKS
 priv const MORE_INDEX: u64 = MAX_TRACKS+1
+priv const READ_FONTS: u64 = MAX_TRACKS+2
 
 pub struct Playback {
     priv movie: Movie
@@ -282,6 +284,7 @@ pub struct Playback {
     priv starting: bool = true
     priv next_a: u64 = 0
     priv next_s: u64 = 0
+    priv fonts: Option<Sample> = .None
     priv display: u64 = 0
     priv queued: Vec<QueuedFrame> = []
     priv queued_bytes: u64 = 0
@@ -415,7 +418,10 @@ pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks
         if !text_codec(track.codec) && !bitmap_codec(track.codec) {
             p.warning = "The selected subtitle format (${track.codec}) is unavailable."
             p.subtitle = NO_TRACK
-        } else { p.next_s = subtitle_start(track,time) }
+        } else {
+            p.next_s = subtitle_start(track,time)
+            p.fonts = track.fonts
+        }
     }
     p.output.start = time
 }
@@ -516,6 +522,10 @@ pub fn Playback.advance(mut p: Playback) -> Step fails { Error } {
             p.waiting = p.subtitle
             return .Read { sample: t.samples[p.next_s] }
         }
+        if p.fonts is .Some(sample) {
+            p.waiting = READ_FONTS
+            return .Read { sample }
+        }
         show_subtitles(mut p.captions,mut p.output)
     }
     let next = p.output.end
@@ -527,6 +537,13 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) needs { std.tasks.Tasks } fa
     let track = p.waiting
     p.waiting = NO_TRACK
     if track == NO_TRACK { fail .Malformed }
+    if track == READ_FONTS {
+        if p.fonts is .Some(sample) && data.len() == sample.size.to_u64() && data.len() <= 16777216 {
+            p.output.overlay.font_data = data.to_vec()
+        }
+        p.fonts = .None
+        return
+    }
     if track == MORE_INDEX {
         p.extending = !p.movie.feed(data)?
         if !p.extending { p.duration = p.movie.duration }

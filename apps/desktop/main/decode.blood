@@ -47,16 +47,20 @@ priv fn send_chunk(request: DecodeRequest, move chunk: player.Chunk, network: i6
 }
 
 // Decode the next picture while this one is converted to display RGB and scaled.
-priv fn texture_worker(input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>) needs { std.tasks.Tasks } {
+priv fn texture_worker(input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>) needs { std.tasks.Tasks, std.sys.Fs } {
     let target = VideoTarget {}
     let renderer = player.VideoRenderer.new()
+    let captions = player.CaptionPainter.new(true)
+    let generation = 0u64
     loop {
         let msg = input.recv() ?? { break }
         if sizes.try_recv() is .Ok(size) { target = size }
         if msg.generation < target.generation { continue }
+        if msg.generation != generation { captions.reset(); generation = msg.generation }
         let event = match move msg.event {
             .Decoded { chunk, network } => {
                 renderer.render(mut chunk.frame,target.width,target.height)
+                provide { SystemCaptionFonts } { captions.render(mut chunk,target.width,target.height) }
                 DecodeEvent.Decoded { chunk: move chunk, network }
             }
             other => move other

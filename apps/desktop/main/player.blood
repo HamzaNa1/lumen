@@ -58,6 +58,7 @@ pub struct NativePlayer {
     dirty: bool = false
     video_slot: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
     video_image: ui.ImageId = ui.ImageId.none()
+    priv caption_images: Vec<ui.ImageId> = []
     audio_codec: str = ""
     video_codec: str = ""
     caption: str = ""
@@ -99,7 +100,8 @@ pub fn NativePlayer.stop_local(mut pl: NativePlayer, mut p: Profile, conn: Activ
     pl = NativePlayer {
         volume: pl.volume, muted: pl.muted, audio_output: pl.audio_output.clone(),
         volumes: std.mem.replace(mut pl.volumes,client.VolumeMemory {}),
-        generation: pl.generation+1, sent: pl.sent, video_image: pl.video_image
+        generation: pl.generation+1, sent: pl.sent, video_image: pl.video_image,
+        caption_images: std.mem.replace(mut pl.caption_images,[])
     }
     finish_req
 }

@@ -23,6 +23,7 @@ pub struct Track {
     codec: str
     id: u64
     config: Vec<u8> = []
+    fonts: Option<Sample> = .None
     width: u64 = 0
     height: u64 = 0
     rate: u64 = 0

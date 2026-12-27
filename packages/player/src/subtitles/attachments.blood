@@ -1,0 +1,57 @@
+namespace player
+
+priv fn font_name(bytes: [u8]) -> str {
+    let names = font_table(bytes,"name")
+    if names.size < 6 { return "" }
+    let count = subtitle_word(bytes,names.at+2)
+    if count > 1024 || 6+12*count > names.size { return "" }
+    let start = names.at+subtitle_word(bytes,names.at+4)
+    let name = ""
+    for i in 0u64..count {
+        let rec = names.at+6+i*12
+        let kind = subtitle_word(bytes,rec+6)
+        if kind != 1 && kind != 16 { continue }
+        let platform = subtitle_word(bytes,rec)
+        if platform != 0 && platform != 3 { continue }
+        let length = subtitle_word(bytes,rec+8)
+        let at = start+subtitle_word(bytes,rec+10)
+        if length == 0 || length > 512 || length&1 != 0 || at+length > names.at+names.size { continue }
+        let label = std.bytes.Bytes.new()
+        label.push_u16_be(0xfeff)
+        label.push_bytes(bytes[at..at+length])
+        let font = cue_string(label) ?? { continue }
+        if name.is_empty() || subtitle_word(bytes,rec+4) == 0x409 { name = font.trim() }
+        if !name.is_empty() && kind == 16 && subtitle_word(bytes,rec+4) == 0x409 { break }
+    }
+    std.text.ascii_lower_str(name)
+}
+
+priv fn subtitle_font(mut book: FontBook, data: [u8]) fails { Error } {
+    let bytes = field_bytes(data,0x465c)?
+    if bytes.len() < 12 || bytes.len() > 16777216 { return }
+    let version = font_dword(bytes,0)
+    if version != 0x00010000 && version != 0x74727565 && version != 0x74746366 { return }
+    let family = font_name(bytes)
+    if family.is_empty() { return }
+    let heading = font_table(bytes,"head")
+    if heading.size < 46 { return }
+    let style = subtitle_word(bytes,heading.at+44)
+    let face = typeface(bytes.to_vec())?
+    let index = book.faces.len()
+    book.faces.push(move face)
+    book.bytes += bytes.len()
+    book.matches.push(FontMatch { family, bold: style&1 != 0, italic: style&2 != 0, script: 0, index })
+}
+
+priv fn load_attachments(mut book: FontBook, data: [u8]) {
+    let pos = 0u64
+    let entries = 0u64
+    while pos < data.len() && entries < 256 && book.faces.len() < 24 {
+        let object = element(data[pos..],data.len()-pos) ?? { break }
+        if object.id == 0x61a7 { let _ = try subtitle_font(mut book,data[pos+object.header..pos+object.end]) }
+        pos += object.end
+        entries += 1
+    }
+    book.embedded = book.faces.len()
+    book.font_bytes = book.bytes
+}

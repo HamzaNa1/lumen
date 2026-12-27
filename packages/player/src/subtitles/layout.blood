@@ -1,0 +1,231 @@
+namespace player
+
+pub service CaptionFonts {
+    fn load(family: str, bold: bool, italic: bool, script: u32) -> Vec<u8>
+}
+
+priv struct FontMatch {
+    family: str
+    bold: bool
+    italic: bool
+    script: u32
+    index: u64
+}
+
+priv struct FontBook {
+    faces: Vec<Typeface> = []
+    matches: Vec<FontMatch> = []
+    bytes: u64 = 0
+    embedded: u64 = 0
+    font_bytes: u64 = 0
+}
+
+priv fn match_face(mut book: FontBook, pen: Pen, script: u32) -> u64 needs { CaptionFonts } fails { Error } {
+    let family = std.text.ascii_lower_str(pen.family)
+    for entry in book.matches {
+        if entry.bold == pen.bold && entry.italic == pen.italic && entry.script == script && entry.family == family {
+            if entry.index >= 64 { fail .Unsupported }
+            return entry.index
+        }
+    }
+    if book.matches.len() >= 64 || book.bytes >= 33554432 { fail .Limit }
+    let bytes = CaptionFonts.load(pen.family,pen.bold,pen.italic,script)
+    let id = 64u64
+    if !bytes.is_empty() && bytes.len()+book.bytes <= 33554432 && (try typeface(move bytes)) is .Ok(face) {
+        id = book.faces.len()
+        book.bytes += face.data.len()
+        book.faces.push(move face)
+    }
+    book.matches.push(FontMatch { family, bold: pen.bold, italic: pen.italic, script, index: id })
+    if id == 64 { fail .Unsupported }
+    id
+}
+
+@derive(Copy)
+priv struct CaptionGrid {
+    width: u64
+    height: u64
+    left: f64
+    top: f64
+    sx: f64
+    sy: f64
+    border: f64
+    plain: bool
+    margin_scale: f64 = 1.0
+}
+
+priv fn caption_grid(sheet: Lettering, width: u64, height: u64, aspect: f64) -> CaptionGrid {
+    let w = width.to_f64()
+    let h = height.to_f64()
+    if sheet.width == 0.0 {
+        let scale = h/720.0
+        let visible = std.num.max(1.0,std.num.min(h,w/aspect).floor())
+        return CaptionGrid { width, height, left: 0.0, top: 0.0, sx: scale, sy: scale, border: scale,
+            plain: true, margin_scale: visible/288.0 }
+    }
+    let video_w = std.num.min(w,h*aspect).floor()
+    let video_h = std.num.min(h,w/aspect).floor()
+    let sx = video_w/sheet.width
+    let sy = video_h/sheet.height
+    CaptionGrid { width, height, left: ((w-video_w)*0.5).floor(), top: ((h-video_h)*0.5).floor(),
+        sx, sy, border: if sheet.scaled { sy } else { 1.0 }, plain: false }
+}
+
+@derive(Copy)
+priv struct Letter {
+    span: u64
+    face: u64 = 0
+    id: u64 = 0
+    scalar: u32 = 0
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+    component: u64 = 0
+    sx: f64 = 0.0
+    sy: f64 = 0.0
+    advance: f64 = 0.0
+    ascent: f64 = 0.0
+    descent: f64 = 0.0
+}
+
+priv fn caption_letters(mut book: FontBook, line: Dialogue, grid: CaptionGrid, mut drawings: Vec<GlyphPath>, mut budget: CaptionBudget) -> Vec<Letter>
+    needs { CaptionFonts } fails { Error } {
+    let letters = Vec.new<Letter>()
+    for i in 0u64..line.spans.len() {
+        let span = line.spans[i]
+        let pen = span.pen
+        if span.drawing > 0 {
+            if budget.glyphs == 0 { fail .Limit }
+            budget.glyphs -= 1
+            letters.push(caption_drawing(span,i,grid,mut drawings)?)
+            continue
+        }
+        let base = match_face(mut book,pen,0)?
+        let begin = letters.len()
+        if begin > 0 && !pen.italic {
+            let prev = letters[begin-1]
+            if prev.id != 0 && line.spans[prev.span].pen.italic {
+                let font = book.faces[prev.face]
+                let glyph = glyph_record(font,prev.id)?
+                if glyph.len() >= 10 {
+                    // Reserve the italic overhang before returning to upright text.
+                    let extent = font_short(glyph,6).to_f64()*prev.sx
+                    letters[begin-1].advance = std.num.max(prev.advance,extent)
+                }
+            }
+        }
+        for code: u32 in span.text.chars() {
+            if budget.glyphs == 0 { fail .Limit }
+            budget.glyphs -= 1
+            if code == '\n' { letters.push(Letter { span: i, scalar: code }); continue }
+            if code < 32 && code != '\t' { continue }
+            let scalar = if code == '\t' { 32u32 } else { code }
+            let idx = base
+            let id = glyph_id(book.faces[idx],scalar)
+            if id == 0 && scalar >= 128 {
+                let script = if scalar >= 0x600 && scalar < 0x900 { 0x600u32 }
+                    else if scalar >= 0x590 && scalar < 0x600 { 0x590u32 }
+                    else if scalar >= 0x3000 && scalar <= 0xd7ff { 0x3000u32 }
+                    else { scalar&0xffffff00 }
+                idx = match_face(mut book,pen,script)?
+                id = glyph_id(book.faces[idx],scalar)
+            }
+            if id == 0 { fail .Unsupported }
+            let font = book.faces[idx]
+            let em = font.ascent+font.descent
+            let sx = std.num.clamp(pen.size*grid.sy*pen.width,0.0,2048.0)/em
+            let sy = std.num.clamp(pen.size*grid.sy*pen.height,0.0,2048.0)/em
+            let advance = caption_advance(font,id,sx)+std.num.clamp(pen.spacing*grid.sx,-4096.0,4096.0)
+            if letters.len() > begin {
+                let j = letters.len()-1
+                if letters[j].face == idx && letters[j].id != 0 && grid.plain {
+                    letters[j].advance += glyph_kern(font,letters[j].id,id)*sx
+                }
+            }
+            letters.push(Letter { span: i, face: idx, id, scalar, sx, sy, advance, ascent: font.ascent*sy, descent: font.descent*sy })
+        }
+    }
+    connect_letters(mut letters,book)
+    place_marks(mut letters,book)
+    letters
+}
+
+@derive(Copy)
+priv struct CaptionRow {
+    start: u64
+    end: u64
+    width: f64 = 0.0
+    ascent: f64 = 0.0
+    descent: f64 = 0.0
+}
+
+priv fn caption_row(letters: [Letter], start: u64, end: u64) -> CaptionRow {
+    let row = CaptionRow { start, end }
+    while row.start < row.end && letters[row.start].scalar == ' ' { row.start += 1 }
+    while row.end > row.start && letters[row.end-1].scalar == ' ' { row.end -= 1 }
+    for i in row.start..row.end {
+        row.width += letters[i].advance
+        row.ascent = std.num.max(row.ascent,letters[i].ascent)
+        row.descent = std.num.max(row.descent,letters[i].descent)
+    }
+    row
+}
+
+priv fn caption_paragraph(mut rows: Vec<CaptionRow>, letters: [Letter], begin: u64, end: u64, limit: f64, wrap: i64) {
+    let first = rows.len()
+    let left = begin
+    if wrap == 2 || begin == end { rows.push(caption_row(letters,begin,end)); return }
+    while left < end {
+        let width = 0.0f64
+        let split = left
+        let i = left
+        while i < end {
+            let code = letters[i].scalar
+            if code == ' ' || (code >= 0x3000 && code <= 0xd7ff) { split = i }
+            width += letters[i].advance
+            if width > limit && split > left { i = split; break }
+            i += 1
+        }
+        rows.push(caption_row(letters,left,i))
+        left = i
+        while left < end && letters[left].scalar == ' ' { left += 1 }
+    }
+    if wrap == 1 { return }
+    // Balance soft lines independently of the author's hard breaks.
+    let j = rows.len()
+    while j > first+1 {
+        j -= 1
+        let a = rows[j-1]
+        let b = rows[j]
+        let boundary = a.end
+        let score = (a.width-b.width).abs()
+        let moved = 0.0f64
+        while boundary > a.start+1 {
+            boundary -= 1
+            let c = letters[boundary].scalar
+            if c == ' ' || (c >= 0x3000 && c <= 0xd7ff) {
+                let next = b.width+moved+(if a.end < b.start { letters[a.end].advance } else { 0.0 })
+                let prev = a.width-moved-(if c == ' ' { letters[boundary].advance } else { 0.0 })
+                let diff = (prev-next).abs()
+                if next > limit || diff > score || (diff == score && wrap != 3) { break }
+                score = diff
+                rows[j-1] = caption_row(letters,a.start,boundary)
+                rows[j] = caption_row(letters,boundary,b.end)
+            }
+            moved += letters[boundary].advance
+        }
+    }
+}
+
+priv fn caption_rows(letters: [Letter], line: Dialogue, grid: CaptionGrid) -> Vec<CaptionRow> {
+    let rows = Vec.new<CaptionRow>()
+    let limit = std.num.max(1.0,grid.width.to_f64()-2.0*grid.left-(line.margins.left+line.margins.right)*grid.sx)
+    let start = 0u64
+    for i in 0u64..letters.len() {
+        if letters[i].scalar == '\n' {
+            caption_paragraph(mut rows,letters,start,i,limit,line.wrap)
+            start = i+1
+        }
+    }
+    if start < letters.len() { caption_paragraph(mut rows,letters,start,letters.len(),limit,line.wrap) }
+    rows
+}

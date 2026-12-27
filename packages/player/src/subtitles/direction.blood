@@ -1,0 +1,164 @@
+namespace player
+
+priv fn vowel_mark(c: u32) -> bool {
+    (c >= 0x300 && c <= 0x36f) || (c >= 0x610 && c <= 0x61a) || (c >= 0x64b && c <= 0x65f) || c == 0x670 ||
+        (c >= 0x6d6 && c <= 0x6dc) || (c >= 0x6df && c <= 0x6e4) || (c >= 0x6e7 && c <= 0x6e8) ||
+        (c >= 0x6ea && c <= 0x6ed) || (c >= 0x8ca && c <= 0x8ff) ||
+        (c >= 0x591 && c <= 0x5bd) || c == 0x5bf || c == 0x5c1 || c == 0x5c2
+}
+
+// Bits 0 and 1 join to the preceding and following letters in logical order.
+priv fn joining(c: u32) -> u32 {
+    if c == 0x200d || c == 0x640 || (c >= 0x883 && c <= 0x885) { return 3 }
+    if (c >= 0x622 && c <= 0x625) || c == 0x627 || c == 0x629 || (c >= 0x62f && c <= 0x632) ||
+        c == 0x648 || (c >= 0x671 && c <= 0x673) || (c >= 0x675 && c <= 0x677) ||
+        (c >= 0x688 && c <= 0x699) || c == 0x6c0 || (c >= 0x6c3 && c <= 0x6cb) ||
+        c == 0x6cd || c == 0x6cf || c == 0x6d2 || c == 0x6d3 || c == 0x6d5 || c == 0x6ee || c == 0x6ef ||
+        (c >= 0x759 && c <= 0x75b) || c == 0x76b || c == 0x76c || c == 0x771 || c == 0x773 ||
+        c == 0x774 || c == 0x778 || c == 0x779 || (c >= 0x870 && c <= 0x882) || c == 0x88e ||
+        (c >= 0x8aa && c <= 0x8ac) || c == 0x8ae || c == 0x8b1 || c == 0x8b2 || c == 0x8b9 { return 1 }
+    if c == 0x620 || c == 0x626 || c == 0x628 || (c >= 0x62a && c <= 0x647) ||
+        c == 0x649 || c == 0x64a || c == 0x66e || c == 0x66f || (c >= 0x678 && c <= 0x6d1) ||
+        (c >= 0x6fa && c <= 0x6fc) || c == 0x6ff || (c >= 0x750 && c <= 0x77f) ||
+        c == 0x886 || (c >= 0x889 && c <= 0x88f) || (c >= 0x8a0 && c <= 0x8ac) ||
+        (c >= 0x8af && c <= 0x8c8) { return 3 }
+    0
+}
+
+priv fn replace_letter(mut letter: Letter, font: Typeface, id: u64) {
+    letter.advance += caption_advance(font,id,letter.sx)-caption_advance(font,letter.id,letter.sx)
+    letter.id = id
+}
+
+priv fn connect_letters(mut letters: Vec<Letter>, book: FontBook) {
+    let previous = 0u32
+    for i in 0u64..letters.len() {
+        let c = letters[i].scalar
+        if vowel_mark(c) { continue }
+        let form = joining(c)
+        if form&1 != 0 && c != 0x200d {
+            let j = i+1
+            while j < letters.len() && vowel_mark(letters[j].scalar) { j += 1 }
+            let right = previous&2 != 0
+            let left = form&2 != 0 && j < letters.len() && joining(letters[j].scalar)&1 != 0
+            let key = if right && left { "medi" } else if right { "fina" } else if left { "init" } else { "isol" }
+            let face = book.faces[letters[i].face]
+            let id = glyph_form(face,letters[i].id,tag(key))
+            replace_letter(mut letters[i],face,id)
+        }
+        previous = form
+    }
+    for feature in ["ccmp","rlig","liga"] {
+        let value = tag(feature)
+        let index = 0u64
+        let n = 0u64
+        while index < letters.len() {
+            let head = letters[index]
+            let count = 1u64
+            if head.id != 0 {
+                let font = book.faces[head.face]
+                for rule in font.substitutions {
+                    if rule.kind != 4 || rule.feature != value { continue }
+                    if ligature(font,letters,index,rule) is .Some(pair) {
+                        replace_letter(mut head,font,pair.0)
+                        count = pair.1
+                        break
+                    }
+                }
+            }
+            letters[n] = head
+            n += 1
+            if count > 1 && !vowel_mark(head.scalar) {
+                let part = 1u64
+                for j in index+1..index+count {
+                    if !vowel_mark(letters[j].scalar) { part += 1; continue }
+                    letters[n] = letters[j]
+                    letters[n].component = part
+                    n += 1
+                }
+            }
+            index += count
+        }
+        letters.truncate(n)
+    }
+}
+
+// 1 for left-to-right text, 2 for right-to-left text and 3 for a number.
+priv fn text_direction(c: u32) -> u8 {
+    if (c >= '0' && c <= '9') || (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9) { return 3 }
+    if (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfefc) || c == 0x200f { return 2 }
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= 0xc0 && c < 0x590) ||
+        (c >= 0x900 && c < 0x2000) || (c >= 0x3000 && c <= 0xd7ff) || c == 0x200e { return 1 }
+    0
+}
+
+priv fn reverse_letters(mut letters: [Letter], start: u64, end: u64) {
+    for k in 0u64..(end-start)/2 {
+        let a = letters[start+k]
+        letters[start+k] = letters[end-1-k]
+        letters[end-1-k] = a
+    }
+}
+
+priv fn mirror_bracket(c: u32) -> u32 {
+    match c {
+        '(' => 41, ')' => 40, '[' => 93, ']' => 91, '{' => 125, '}' => 123, '<' => 62, '>' => 60,
+        0xab => 0xbb, 0xbb => 0xab, 0x2039 => 0x203a, 0x203a => 0x2039, _ => c
+    }
+}
+
+priv fn order_letters(mut letters: [Letter], book: FontBook) {
+    let base = 0u8
+    let rtl = false
+    for letter in letters {
+        let kind = text_direction(letter.scalar)
+        if kind == 2 { rtl = true }
+        if base == 0 && (kind == 1 || kind == 2) { base = kind }
+    }
+    if !rtl { return }
+    let directions = Vec.with_capacity<u8>(letters.len())
+    let strong = base
+    for i in 0u64..letters.len() {
+        let c = letters[i].scalar
+        let d = text_direction(c)
+        if d == 1 || d == 2 { strong = d }
+        if d == 3 && strong == 1 { d = 1 }
+        if (c == ':' || c == ',' || c == '.' || c == '/') && i > 0 && i+1 < letters.len() &&
+            directions[i-1] == 3 && text_direction(letters[i+1].scalar) == 3 { d = 3 }
+        directions.push(d)
+    }
+    // A numeric run reads left to right, but binds to its RTL context when resolving adjacent spaces.
+    let start = 0u64
+    while start < letters.len() {
+        if directions[start] != 0 { start += 1; continue }
+        let end = start+1
+        while end < letters.len() && directions[end] == 0 { end += 1 }
+        let before = if start == 0 { base } else { std.num.min(2u8,directions[start-1]) }
+        let after = if end == letters.len() { base } else { std.num.min(2u8,directions[end]) }
+        let direction = if before == after { before } else { base }
+        for i in start..end { directions[i] = direction }
+        start = end
+    }
+    for i in 0u64..letters.len() {
+        if directions[i] == 2 {
+            let other = mirror_bracket(letters[i].scalar)
+            if other != letters[i].scalar && letters[i].id != 0 {
+                let mirror = glyph_id(book.faces[letters[i].face],other)
+                if mirror != 0 { letters[i].id = mirror }
+            }
+            directions[i] = 1
+        } else {
+            directions[i] = if directions[i] == 3 || base == 2 { 2u8 } else { 0u8 }
+        }
+    }
+    for level in [2u8,1u8] {
+        start = 0
+        while start < letters.len() {
+            if directions[start] < level { start += 1; continue }
+            let end = start+1
+            while end < letters.len() && directions[end] >= level { end += 1 }
+            reverse_letters(mut letters,start,end)
+            start = end
+        }
+    }
+}

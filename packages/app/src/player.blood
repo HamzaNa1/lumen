@@ -504,7 +504,17 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
                 v.col("video", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, pad }, |mut v| {
                     v.image("video_tex",ui.Size { w,h },ui.ImageId { raw: p.video_image_id })
                 })
-                if !p.caption.is_empty() {
+                for i in 0u64..p.caption_tiles.len() {
+                    let tile = p.caption_tiles[i]
+                    let unit = if tile.on_video { h } else { vp.h }
+                    let at = ui.Insets {
+                        left: vp.w*0.5+unit*tile.left, top: vp.h*0.5+unit*tile.top, right: 0.0, bottom: 0.0, specified: true
+                    }
+                    v.col("caption_$i",ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, pad: at }, |mut v| {
+                        v.image("ink",ui.Size { w: unit*tile.width, h: unit*tile.height },ui.ImageId { raw: tile.id })
+                    })
+                }
+                if p.caption_revision == 0 && !p.caption.is_empty() {
                     let style = v.style(ui.Style {
                         bg: .Some(ui.Color.srgb(0u8,0u8,0u8,0.78)), color: .Some(col_text()),
                         pad: ui.Insets.xy(8.0,3.0), font: ui.Font.sized(std.num.clamp(vp.h*0.036,18.0,42.0),ui.FACE_SEMIBOLD)

@@ -149,6 +149,39 @@ priv fn upload_frame(mut pl: NativePlayer, mut win: ui.Window) -> u32 needs { ui
     pl.video_image.raw
 }
 
+priv fn release_captions(mut pl: NativePlayer, mut win: ui.Window, keep: u64) needs { ui.WindowHost } {
+    while pl.caption_images.len() > keep {
+        win.release_image(pl.caption_images.pop() ?? { break })
+    }
+}
+
+priv fn present_captions(mut pl: NativePlayer, mut win: ui.Window, mut p: app.PlayerState) -> bool needs { ui.WindowHost } {
+    if win.host_handle() == 0 { return false }
+    let revision = if pl.head < pl.queued.len() { pl.queued[pl.head].overlay.revision } else { 0u64 }
+    if revision == p.caption_revision && (revision != 0 || pl.caption_images.is_empty()) { return false }
+    p.caption_tiles.clear()
+    p.caption_revision = revision
+    if revision != 0 {
+        let overlay = pl.queued[pl.head].overlay
+        let w = overlay.width.to_f32()
+        let h = overlay.height.to_f32()
+        let on_video = overlay.video_height != 0
+        let unit = if on_video { overlay.video_height.to_f32() } else { h }
+        for i in 0u64..overlay.images.len() {
+            let tile = overlay.images[i]
+            if i == pl.caption_images.len() { pl.caption_images.push(ui.ImageId.none()) }
+            let id = win.replace_image(pl.caption_images[i],tile.pixels,tile.width,tile.height)
+            if id.is_none() { p.caption_tiles.clear(); p.caption_revision = 0; break }
+            pl.caption_images[i] = id
+            p.caption_tiles.push(app.CaptionTile { id: id.raw, on_video,
+                left: (tile.left.to_f32()-w*0.5)/unit, top: (tile.top.to_f32()-h*0.5)/unit,
+                width: tile.width.to_f32()/unit, height: tile.height.to_f32()/unit })
+        }
+    }
+    release_captions(mut pl,mut win,p.caption_tiles.len())
+    true
+}
+
 priv fn pump_playback(
     mut pl: NativePlayer, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App,
     commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>
@@ -165,7 +198,8 @@ priv fn pump_playback(
         deliver(mut scene,mut a,app.HostEvent { kind: "player.failure", body: pl.last_error.clone() })
         return
     }
-    if !a.playing() || pl.item_id.is_empty() { return }
+    if !a.playing() || pl.item_id.is_empty() { release_captions(mut pl,mut win,0); return }
+    if present_captions(mut pl,mut win,mut a.player) { scene.invalidate() }
     if pl.dirty {
         let id = upload_frame(mut pl,mut win)
         if id != 0 {
@@ -195,7 +229,7 @@ test "resizing uses the latest window, skips stale seeks and restores full detai
     chunk.frame.pixels = Vec.filled(120*60*4,255u8)
     let _ = input.try_send(Decoded { generation: 2, event: .Decoded { chunk: move chunk, network: 0 } })
     std.sync.Channel.close(input)
-    provide { std.tasks.PoolTasks } { texture_worker(input,output,sizes) }
+    provide { std.sys.Host, std.tasks.PoolTasks } { texture_worker(input,output,sizes) }
     assert output.len() == 1
     receive_chunks(mut pl,output)
     advance_clock(mut pl,1)
