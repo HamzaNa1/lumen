@@ -28,13 +28,13 @@ priv fn markdown(label:str) -> str {
 
 priv fn product_log(name:str, range:str) -> Vec<str> needs { std.sys.Process } fails { wire.Error } {
     let args:Vec<str> = ["git","log","--first-parent","--format=%H%x00%s%x00%an",range.clone(),"--",
-        "packages/app","packages/browser","packages/client","packages/contracts","packages/host","packages/ui","apps/web",
+        "packages/app","packages/browser","packages/client","packages/contracts","packages/host","apps/web",
         "workspace.blood","package.lock","scripts",".github/workflows/release-$name.yml",".github/workflows/release-preflight.yml",
         ".github/workflows/release-verify.yml","apps/$name"]
     if name == "server" {
         args.append_move(["packages/stream","packages/net","packages/database",":(exclude)packages/contracts/src/desktop_version.blood"])
     } else {
-        args.append_move(["packages/texture",":(exclude)apps/web/worker",":(exclude)packages/contracts/src/server_version.blood"])
+        args.append_move([":(exclude)apps/web/worker",":(exclude)packages/contracts/src/server_version.blood"])
     }
     let history = host.capture(args)?
     if history.is_empty() { return [] }

@@ -19,12 +19,18 @@ priv fn browser_users(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.C
     create_library(mut d,lab,token,movies,"movies")?
     create_library(mut d,lab,token,music,"music")?
     let page = logged_browser(mut d,lab)?
+    d.routes(page,[pw.Rule {exact:"/api/v1/libraries",method:"GET",count:1}])?
     web_route(mut d,lab,page,"/admin/users")?
+    let names = d.hold_request(page,"")?
     let admin = within(pw.has(pw.role("row",""),pw.text("@admin")),pw.button("Edit"))
     let download = "internal:role=switch[name=/^Can download/]"
     let enabled = "internal:role=switch[name=/^Can sign in/]"
     let save = pw.button("Save changes")
-    d.click(page,admin)?
+    d.hover(page,admin)?
+    let _ = d.call(page.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.release(names)?
+    d.visible(page,pw.link("Movies"))?
+    let _ = d.call(page.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
     d.visible(page,enabled)?
     d.hidden(page,download)?
     d.enter(page,"Display name","  ")?
@@ -33,6 +39,9 @@ priv fn browser_users(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.C
     d.activate(page,"Add user")?
     let add = within(pw.role("dialog","Add user"),pw.button("Add user"))
     d.enabled(page,add,false)?
+    d.focused(page,pw.button("Close dialog"))?
+    d.key(page,"Tab")?
+    d.focused(page,pw.label("Username"))?
     d.enter(page,"Username","viewer")?
     d.enter(page,"Password",SECRET)?
     d.routes(page,[pw.Rule {exact:"/api/v1/admin/libraries",method:"GET",count:1}])?

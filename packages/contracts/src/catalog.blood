@@ -41,7 +41,7 @@ priv fn valid_card(card:CatalogItem) -> bool {
 }
 
 // Keep the original JSON for newer optional fields and episode placement. Older searches can return music entities.
-priv fn catalog_page(move body:str, search:bool) -> str fails { Error } {
+pub fn catalog_page(move body:str, search:bool) -> str fails { Error } {
     if (try std.json.decode<CatalogPage>(body)) is .Ok(page) {
         if page.items.any(|item| !valid_card(item)) { fail bad("Invalid catalog item") }
         return body

@@ -7,9 +7,7 @@ priv struct UcrtPackage {
     dlls:Vec<str>
 }
 
-// Windows runs the same server-backed desktop tests as Linux. The import
-// libraries and DLLs below belong to that fixture, never the desktop package.
-priv fn fixture_libraries(mut link:Vec<str>, dir:str, runtime:str, server:bool) needs { Hash,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+priv fn ucrt_unpack(dir:str) -> str needs { Hash,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
     host.ensure_dir(NATIVE)?
     let dependencies = std.json.decode<Vec<UcrtPackage>>(host.read("scripts/windows-fixture.json")?) ?? { fail wire.bad("Invalid Windows fixture manifest.") }
     let root = "$dir/ucrt64"
@@ -26,6 +24,13 @@ priv fn fixture_libraries(mut link:Vec<str>, dir:str, runtime:str, server:bool) 
             host.copy_file("$root/bin/$dll","out/$dll")?
         }
     }
+    root
+}
+
+// Windows runs the same server-backed desktop tests as Linux. The import
+// libraries and DLLs below belong to that fixture, never the desktop package.
+priv fn fixture_libraries(mut link:Vec<str>, dir:str, runtime:str, server:bool) needs { Hash,std.sys.Random,std.sys.Process,std.sys.Fs } fails { wire.Error } {
+    let root = ucrt_unpack(dir)?
     if !server { link.append_move(["-L$root/lib","-lsqlite3","-lcrypto","-largon2"]); return }
     let source = http_source()?
     host.run(["clang","--target=x86_64-w64-windows-gnu","--sysroot=$runtime/..","-D_UCRT","-D__USE_MINGW_ANSI_STDIO=1",

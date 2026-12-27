@@ -159,9 +159,9 @@ Updates only move forward. A download that fails its checksum leaves the install
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| macOS (Apple Silicon) | [`.dmg`](https://github.com/HamzaNa1/lumen/releases/latest) | Not notarized yet: the first launch needs **Open Anyway** in System Settings → Privacy & Security. |
-| Windows | [Installer or portable `.exe`](https://github.com/HamzaNa1/lumen/releases/latest) | The installed app updates itself. |
-| Linux (x64) | [AppImage or `.deb`](https://github.com/HamzaNa1/lumen/releases/latest) | |
+| macOS (Apple Silicon) | [`.tar.gz` (`Lumen.app`)](https://github.com/HamzaNa1/lumen/releases/latest) | Not notarized yet: the first launch needs **Open Anyway** in System Settings → Privacy & Security. |
+| Windows | [`.zip` (`Lumen.exe`)](https://github.com/HamzaNa1/lumen/releases/latest) | Native Blood desktop client with bundled MPV runtime. |
+| Linux (x64) | [`.tar.gz` (`lumen-desktop`)](https://github.com/HamzaNa1/lumen/releases/latest) | Requires `libmpv2`. |
 | Any browser | `http://<your-server>:3210/web` | No downloads or offline playback. |
 
 The desktop app and server update independently. Any recent desktop works with any recent server. **Settings** shows the app, server, and MPV versions you're running.

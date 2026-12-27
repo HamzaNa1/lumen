@@ -1,4 +1,0 @@
-Package {
-    name: "texture"
-    deps: [Dep { name:"wire" },Dep { name:"js",allow_ffi:true }]
-}

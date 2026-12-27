@@ -24,7 +24,8 @@ priv fn active_cues() -> js.Value needs { js.Host } {
 priv fn install_media(name:str) needs { js.Host } {
     let v = js.query("video")
     match name {
-        "clipboard" => {
+        "clipboard" | "clipboard-denied" => {
+            js.roots().put("clipboard",name)
             let clipboard = js.object()
             clipboard.set("writeText",js.callback(CLIPBOARD,0))
             let descriptor = js.object()
@@ -43,8 +44,18 @@ priv fn install_media(name:str) needs { js.Host } {
                 js.global().run("addEventListener",[js.text(kind),js.callback(BLOCK,0),js.boolean(true)])
             }
         },
-        "timeupdate" => js.roots().put("held","playing canplay seeked"),
-        "release" => js.roots().put("held",""),
+        "timeupdate" => {
+            // WebKit can stay at HAVE_CURRENT_DATA as the clock advances after a seek.
+            let descriptor = js.object()
+            descriptor.set("configurable",js.boolean(true))
+            descriptor.set("value",v.get("HAVE_CURRENT_DATA"))
+            js.global().get("Object").run("defineProperty",[v,js.text("readyState"),descriptor])
+            js.roots().put("held","playing canplay seeked")
+        },
+        "release" => {
+            v.remove("readyState")
+            js.roots().put("held","")
+        },
         "pointer" => js.global().listen("pointermove",POINTER,0),
         "stalls" => {
             js.global().set("__lumenStalls",js.int(0))
@@ -78,6 +89,9 @@ priv fn install_media(name:str) needs { js.Host } {
 priv fn media_event(tag:u32, event:js.Value) -> js.Value needs { js.Host } {
     match tag {
         CLIPBOARD => {
+            if js.roots().str("clipboard") == "clipboard-denied" {
+                return js.global().get("Promise").call("reject",[js.text("Clipboard permission denied")])
+            }
             js.global().set("__lumenCopy",event)
             return js.global().get("Promise").call("resolve",[])
         },

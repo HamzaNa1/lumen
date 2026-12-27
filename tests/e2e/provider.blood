@@ -65,31 +65,52 @@ priv fn browser_order(mut d:pw.Driver, lab:Lab, token:str, mode:str) needs { db.
     let dialog = pw.role("dialog","Show settings")
     let save = within(dialog,pw.button("Save order"))
     let current = within(dialog,"button[aria-pressed=true]")
+    let production = within(dialog,"internal:role=button[name=/Production seasons/]")
     open_order(mut d,lab,page,show)?
-    d.click(page,within(dialog,"internal:role=button[name=/Production seasons/]"))?
-    d.routes(page,[pw.Rule {exact:"/api/v1/items/$show",count:1}])?
+    d.click(page,production)?
+    d.routes(page,[
+        pw.Rule {exact:"/api/v1/items/$show",count:1},
+        pw.Rule {prefix:"/api/v1/items/$show/children?",key:"seasons",count:1}
+    ])?
     d.click(page,save)?
     let refresh = d.hold_request(page,"")?
     d.contains(page,current,"Production seasons")?
     d.release(refresh)?
+    let seasons = d.hold_request(page,"seasons")?
+    let result = d.forward(seasons)?
+    result.require(200)?
+    d.fulfill(seasons,result,result.text()?)?
     d.routes(page,[])?
     d.contains(page,dialog,"Details refreshed")?
     expect_json(get(mut d,lab,token,path)?,"{\"groupId\":\"$PROVIDER_GROUP\"}")?
     host.write(mode,"unavailable")?
+    d.routes(page,[pw.Rule {exact:"/api/v1/items/$show/match",method:"GET",count:1}])?
     open_order(mut d,lab,page,show)?
+    let search = d.hold_request(page,"")?
     d.visible(page,within(dialog,pw.role("alert","")))?
     d.enabled(page,save,false)?
     host.write(mode,"retired")?
+    d.release(search)?
+    d.routes(page,[])?
     d.click(page,within(dialog,pw.button("Retry")))?
     d.contains(page,current,"Unavailable")?
     d.enabled(page,current,false)?
     d.enabled(page,save,false)?
     d.click(page,within(dialog,"internal:role=button[name=/Default order/]"))?
     d.enabled(page,save,true)?
+    d.routes(page,[pw.Rule {prefix:"/api/v1$path",method:"GET",count:1}])?
     d.click(page,save)?
     d.contains(page,dialog,"Details refreshed")?
     expect_json(get(mut d,lab,token,path)?,r#"{"groupId":null}"#)?
-    d.click(page,pw.role("tab","TMDb match"))?
+    let orders = d.hold_request(page,"")?
+    d.exact_count(page,production,0)?
+    d.hover(page,pw.role("tab","TMDb match"))?
+    d.mouse_down(page)?
+    host.write(mode,"")?
+    d.release(orders)?
+    d.visible(page,production)?
+    d.mouse_up(page)?
+    d.routes(page,[])?
     d.enter(page,"Title or TMDb ID","123")?
     d.click(page,within(dialog,pw.button("Search")))?
     d.click(page,within(dialog,"internal:role=button[name=/TMDb 123/]"))?

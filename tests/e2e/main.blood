@@ -40,52 +40,7 @@ priv fn config(project:str, name:str, artifacts:str) -> Sandbox needs { std.sys.
         project:project.clone(),released_server:server != checkout,released_desktop:desktop != checkout}
 }
 
-priv fn desktop_options(lab:Lab, name:str) -> pw.Launch needs { std.sys.Fs } fails { wire.Error } {
-    let home = lab.config.desktop
-    let cwd = std.path.join(home,"apps/desktop")
-    let entry = std.path.join(cwd,"out/main/index.js")
-    let binary = if host.macos() { "Electron.app/Contents/MacOS/Electron" } else { host.exe("electron") }
-    let path = absolute(std.path.join(cwd,"node_modules/electron/dist/$binary"))?
-    let profile = std.path.join(lab.config.root,"profile-$name")
-    let harness = std.path.join(lab.config.checkout,"out/harness.mjs")
-    pw.Launch {cwd,executable:path,entry,profile,harness}
-}
-
-priv fn record_failure(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } {
-    let pages:Vec<str> = []
-    for o in d.objects { if o.kind == "Page" { pages.push(o.id.clone()) } }
-    for i in 0..pages.len() {
-        let p = d.page("",pages[i]) ?? { continue }
-        let address = d.url(p)
-        if address == "about:blank" || address.is_empty() { continue }
-        if address.contains("overlay=1") && !(d.shown(p,"#player") ?? false) { continue }
-        let dest = "${lab.config.artifacts}/failed-$i"
-        d.screenshot(p,"$dest.png") ?? { std.sys.Stdio.eprintln("No screenshot for ${p.id}") }
-        if d.shown(p,"video") ?? false {
-            let video = d.attribute(p,"[aria-label='Media player']","data-status") ?? ""
-            let fields:Vec<str> = []
-            for name in ["readyState","networkState","paused","ended","duration","seeking","currentTime","volume","playbackRate"] {
-                let v = video_property(mut d,p,name) ?? "?"
-                fields.push("$name=$v")
-            }
-            let ranges = pw.dom("video").get("buffered")
-            let count = std.num.parse_i64(d.evaluate(p,ranges.get("length")) ?? "0") ?? 0
-            for index in 0..count {
-                let start = d.evaluate(p,ranges.method("start",["$index"])) ?? "?"
-                let end = d.evaluate(p,ranges.method("end",["$index"])) ?? "?"
-                fields.push("buffered=$start..$end")
-            }
-            std.sys.Stdio.eprintln("Video $video ${std.text.join(fields," ")}")
-        }
-        let body = d.content(p,"body") ?? { continue }
-        host.write("$dest.txt",body) ?? { std.sys.Stdio.eprintln("Cannot save $dest.txt") }
-    }
-}
-
-priv fn run_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { FileLinks,Screen,std.os.Libc,std.sys.Net,std.sys.Poll,db.Native,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
-    if name == "bench-cache" { cache_benchmark(mut d,lab)?; return }
-    if name == "bench-video-presentation" { video_benchmark(mut d,lab)?; return }
-    if name.starts_with("bench-") { benchmark(mut d,lab,name)?; return }
+priv fn run_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { FileLinks,std.os.Libc,std.sys.Net,std.sys.Poll,db.Native,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     match lab.config.project {
         "api" => api_case(mut d,mut lab,name)?,
         "native" => native_case(mut d,mut lab,name)?,
@@ -93,20 +48,19 @@ priv fn run_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { FileLinks,Scree
     }
 }
 
-priv fn exercise(project:str, name:str, dir:str, trace:bool) needs { FileLinks,Screen,std.os.Libc,std.sys.Net,std.sys.Poll,db.Native,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+priv fn exercise(project:str, name:str, dir:str, trace:bool) needs { FileLinks,std.os.Libc,std.sys.Net,std.sys.Poll,db.Native,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     let settings = config(project,name,dir)?
     defer { host.remove_temp(settings.root) ?? { std.sys.Stdio.eprintln("Cannot clean up ${settings.root}") } }
     let driver = pw.start("tests/node_modules/playwright/cli.js")?
     defer driver.shutdown()
     driver.initialize()?
     if trace { driver.trace_dir = absolute(settings.artifacts)? }
-    if (project != "api" && project != "native") || name == "parity" { driver.probe = host.read("out/probe.js")? }
+    if project != "api" && project != "native" { driver.probe = host.read("out/probe.js")? }
     let http = driver.http()?
     let lab = Lab {config:settings.clone(),http}
     defer cleanup(move lab)
     if initial_server(name) { start(mut lab,settings.settings)? }
     errdefer {
-        record_failure(mut driver,lab)
         driver.stop_captures("") ?? { std.sys.Stdio.eprintln("Could not save the trace for $name.") }
     }
     run_case(mut driver,mut lab,name)?
@@ -115,7 +69,7 @@ priv fn exercise(project:str, name:str, dir:str, trace:bool) needs { FileLinks,S
     if !driver.errors.is_empty() { fail wire.bad(driver.errors[0]) }
 }
 
-priv fn run(args:Vec<str>) needs { FileLinks,Screen,std.os.Libc,std.sys.Net,std.sys.Poll,db.Native,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+priv fn run(args:Vec<str>) needs { FileLinks,std.os.Libc,std.sys.Net,std.sys.Poll,db.Native,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     if args.len() > 2 && args[0] == "-hide_banner" && args[1] == "-loglevel" {
         std.sys.Stdio.write_out("sample") ?? { fail wire.bad("Cannot write encoder sample.") }
         std.sys.close_raw(1)
@@ -129,11 +83,6 @@ priv fn run(args:Vec<str>) needs { FileLinks,Screen,std.os.Libc,std.sys.Net,std.
     if args.len() == 4 && args[0] == "--listener" { run_listener(args[1],args[2],args[3])?; return }
     if args.len() == 2 && args[0] == "--claim-worker" { claim_worker(args[1])?; return }
     if args.len() == 2 && args[0] == "--validation-worker" { validation_worker(args[1])?; return }
-    if args.len() == 2 && args[0] == "--bench" && args[1] == "direct-play" { transport_benchmark()?; return }
-    if args.len() == 2 && args[0] == "--bench" && wire.one_of(args[1],["startup","next-episode","video-presentation","cache"]) {
-        exercise("native","bench-${args[1]}","test-results/benchmarks/${args[1]}",false)?
-        return
-    }
     let query = selection.parse(args)?
     let project = query.project
     let weights = if query.total > 1 { host.read("tests/e2e/durations.json")? } else { "{}" }
@@ -170,7 +119,7 @@ priv fn run(args:Vec<str>) needs { FileLinks,Screen,std.os.Libc,std.sys.Net,std.
 }
 
 pub fn main() -> u8 {
-    provide { FileLinks,Screen,db.Native,std.sys.Host,std.os.Libc } {
+    provide { FileLinks,db.Native,std.sys.Host,std.os.Libc } {
         try {
             run(std.os.args())?
             0

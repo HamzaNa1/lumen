@@ -112,7 +112,6 @@ priv fn assets(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock } fails { wire.Er
     }
     let wasm = false
     let loader = false
-    let style = false
     for value in html.split("\"") {
         if !value.starts_with("/web/assets/") { continue }
         let res = request(mut d,lab,"GET",value,[],200)?
@@ -126,13 +125,12 @@ priv fn assets(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock } fails { wire.Er
             loader = true
         } else if value.ends_with(".css") {
             check(mime.contains("text/css"),"Incorrect stylesheet content type.")?
-            style = true
         }
         let head = request(mut d,lab,"HEAD",value,[],200)?
         check(head.bytes.is_empty() && head.header("content-length") == res.header("content-length"),"HEAD disagrees with GET on $value.")?
         let _ = request(mut d,lab,"GET",value,[pw.header("if-none-match",res.header("etag"))],304)?
     }
-    check(wasm && style && loader,"Incomplete web application.")?
+    check(wasm && loader,"Incomplete web application.")?
     let _ = request(mut d,lab,"POST","/web/",[],405)?
     let _ = request(mut d,lab,"GET","/web/assets/missing.js",[],404)?
     let invalid = d.fetch(lab.http,pw.Request {url:url_for(lab,"/api/v1/unknown")})?

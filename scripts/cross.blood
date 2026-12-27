@@ -40,8 +40,69 @@ priv fn windows_executable(entry:str, dest:str) needs { Hash,std.sys.Env,std.sys
     host.run(link)?
 }
 
+// `pkg/ui`'s Windows D3D12/DWrite/UIA C host targets the MSVC Windows SDK headers.
+// Stage compiled MSVC COFF objects, UCRT import libs/DLLs, and C sources on Linux so
+// the Windows runner compiles those C files against the Windows SDK and links `lumen-desktop.exe`.
+priv fn windows_desktop_stage() needs { Hash,std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random } fails { wire.Error } {
+    if !host.linux() { fail wire.bad("Cross-compile for Windows on a Linux host.") }
+    let stage = "out/desktop-win"
+    if host.exists(stage) { std.sys.Fs.remove_tree(stage) ?? () }
+    host.ensure_dir("$stage/obj")?
+    host.ensure_dir("$stage/src/ui/linux")?
+    host.ensure_dir("$stage/src/ui/mac")?
+    host.ensure_dir("$stage/src/ui/win")?
+    host.ensure_dir("$stage/src/ui_desktop/win")?
+    host.ensure_dir("$stage/src/civetweb/src")?
+    host.ensure_dir("$stage/src/civetweb/include")?
+
+    host.inherit(native_command(["blood","build","desktop.main","--release","--target","x86_64-pc-windows-msvc","--emit","ir","-o","$stage/ir"]))?
+    let files = std.sys.Fs.list("$stage/ir") ?? { fail wire.internal("Missing LLVM output") }
+    let cmd: Vec<str> = ["clang","--target=x86_64-pc-windows-msvc","-Wno-override-module","-O2","-ffunction-sections","-c"]
+    let bits: Vec<str> = []
+    for file in files { if file.kind == .File && file.name.ends_with(".ll") { bits.push(file.name.clone()) } }
+    bits.sort_by(|x:str,y:str| -> std.Ordering { x.cmp(y) })
+    for name in bits { cmd.push("../ir/$name") }
+    let compile = std.sys.argv_command(cmd)
+    compile.cwd = "$stage/obj"
+    host.inherit(move compile)?
+    std.sys.Fs.remove_tree("$stage/ir") ?? ()
+
+    let _ = ucrt_unpack(stage)?
+    let civet = http_source()?
+    host.copy_file("$civet/src/civetweb.c","$stage/src/civetweb/src/civetweb.c")?
+    for item in std.sys.Fs.list("$civet/src") ?? [] {
+        if item.kind == .File && (item.name.ends_with(".h") || item.name.ends_with(".inl")) {
+            host.copy_file("$civet/src/${item.name}","$stage/src/civetweb/src/${item.name}")?
+        }
+    }
+    for item in std.sys.Fs.list("$civet/include") ?? [] {
+        if item.kind == .File && item.name.ends_with(".h") {
+            host.copy_file("$civet/include/${item.name}","$stage/src/civetweb/include/${item.name}")?
+        }
+    }
+
+    let ui_dir = blood_pkg_dir("ui")?
+    for item in std.sys.Fs.list(ui_dir) ?? [] {
+        if item.kind == .File && item.name.ends_with(".h") {
+            host.copy_file("$ui_dir/${item.name}","$stage/src/ui/${item.name}")?
+        }
+    }
+    host.copy_file("$ui_dir/linux/wayland_stubs.c","$stage/src/ui/linux/wayland_stubs.c")?
+    for name in ["ui_abi.h","ui_types.h"] {
+        host.copy_file("$ui_dir/mac/$name","$stage/src/ui/mac/$name")?
+    }
+    for name in ["d3d12_win.c","text_win.c","shell_win.c","uia_win.c","ui_win.h","dwrite_c.h","shaders_dxil.inc"] {
+        host.copy_file("$ui_dir/win/$name","$stage/src/ui/win/$name")?
+    }
+
+    let ui_desk = blood_pkg_dir("ui.desktop")?
+    host.copy_file("$ui_desk/desktop_abi.h","$stage/src/ui_desktop/desktop_abi.h")?
+    host.copy_file("$ui_desk/win/desktop_win.c","$stage/src/ui_desktop/win/desktop_win.c")?
+}
+
 priv fn windows_artifacts() needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random,Hash,std.sys.Stdio } fails { wire.Error } {
-    desktop()?
+    web()?
+    windows_desktop_stage()?
     windows_executable("video.main","out/Lumen Video Helper.exe")?
     windows_executable("build.main","out/lumen-build.exe")?
 }

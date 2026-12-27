@@ -1,5 +1,0 @@
-Package {
-    name: "harness"
-    deps: [Dep { name:"wire" },Dep { name:"signal" },Dep { name:"js",allow_ffi:true }]
-    ffi: Ffi { symbols: ["mount","dispatch"] }
-}

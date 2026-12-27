@@ -5,7 +5,7 @@ inputs:
     description: Browser names separated by spaces.
     default: ''
   native:
-    description: Install Electron and MPV.
+    description: Install native MPV runtime for desktop scenarios.
     default: 'false'
   legacy:
     description: Run against a released counterpart.
@@ -15,7 +15,6 @@ runs:
   steps:
     - uses: ./.github/actions/setup-dependencies
       with:
-        electron: ${{ inputs.native }}
         legacy: ${{ inputs.legacy }}
     - uses: actions/cache@v4
       if: inputs.browsers != ''
@@ -28,7 +27,7 @@ runs:
     - name: Install Linux media tools
       if: runner.os == 'Linux'
       shell: bash
-      run: sudo apt-get install -y --no-install-recommends ffmpeg mpv libmpv2 xvfb xauth openbox x11-utils pulseaudio pulseaudio-utils
+      run: sudo apt-get install -y --no-install-recommends ffmpeg mpv libmpv2 pulseaudio pulseaudio-utils
     - name: Start a virtual sound device
       if: runner.os == 'Linux' && inputs.browsers != ''
       shell: bash

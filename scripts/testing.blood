@@ -21,20 +21,11 @@ priv fn install_node(dir:str) needs { std.sys.Process } fails { wire.Error } {
     in_dir(dir,args)?
 }
 
-priv fn electron_runtime(dir:str) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
-    let path = std.path.join(dir,"apps/desktop")
-    if !host.file(std.path.join(path,"node_modules/electron/path.txt")) {
-        in_dir(path,["node","node_modules/electron/install.js"])?
-    }
-}
-
 priv fn setup(args:Vec<str>) needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
     if args.len() == 2 && args[1] == "desktop" {
-        install_node("apps/desktop")?
-        electron_runtime(".")?
         return
     }
-    if args.len() < 2 || args[1] != "test" { fail wire.bad("Use setup desktop or setup test [--with-deps] [chromium] [firefox] [webkit].") }
+    if args.len() < 2 || args[1] != "test" { fail wire.bad("Use setup test [--with-deps] [chromium] [firefox] [webkit].") }
     let browsers:Vec<str> = ["node",DRIVER.clone(),"install","--only-shell"]
     let deps = args.len() > 2 && args[2] == "--with-deps"
     if deps && host.linux() { browsers.push("--with-deps") }
@@ -56,13 +47,13 @@ priv fn test_clock() needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
 priv fn prepare_tests(project:str, product_name:str) needs { Hash,std.sys.Process,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     if host.windows() { fail wire.bad("Build the Windows test bundle on Linux with windows and windows-test, then use --no-build.") }
     if project == "native" && product_name != "server" {
-        desktop()?
-        test_desktop()?
+        desktop(true)?
         compile("installer.main","out/lumen-installer",false)?
         if host.linux() { compile("video.main","out/Lumen Video Helper",false)? }
         if host.macos() && !host.file("$RESOURCES/$CHECKSUMS") { bundle_native()? }
-    } else if product_name != "desktop" { web()? }
-    if project != "api" { test_browser()? }
+    }
+    if product_name != "desktop" { web()? }
+    if project != "api" && project != "native" { test_browser()? }
     if product_name != "desktop" {
         if project == "api" { server(true,false)? }
         server(true,true)?
@@ -70,7 +61,6 @@ priv fn prepare_tests(project:str, product_name:str) needs { Hash,std.sys.Proces
         if !http_ready() { http_library()? }
         test_clock()?
     }
-    if project == "native" && product_name == "server" { test_desktop()? }
     compile("qa.main","out/lumen-test",true)?
 }
 
@@ -102,7 +92,6 @@ priv fn release_tree(side:str, dir:str) needs { std.sys.Process,std.sys.Fs,std.s
     // Releases through desktop 0.0.53 and server 0.0.51 own their Bun dependency tree.
     in_dir(dir,["bun","install","--frozen-lockfile"])?
     if side == "desktop" {
-        electron_runtime(dir)?
         in_dir(dir,["bun","run","--cwd","apps/desktop","build"])?
     } else { in_dir(dir,["bun","run","build:web"])? }
 }
@@ -115,7 +104,7 @@ priv fn scratch() -> str needs { std.sys.Random,std.sys.Fs,std.sys.Env } fails {
 }
 
 priv fn run_tooling(args:Vec<str>, product_name:str) needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Stdio,Hash,std.sys.Random } fails { wire.Error } {
-    let groups:Vec<str> = ["build","selection","signal","pw","wire","client","metrics"]
+    let groups:Vec<str> = ["build","selection","signal","pw","wire","client","app","metrics"]
     if product_name != "desktop" { groups.append_move(["net","db","server","ctl","stream","bench"]) }
     if args.len() == 4 && args[3] == "--list" { host.output(std.text.join(groups,"\n")); return }
     let tests:Vec<str> = ["blood","test"]
@@ -158,11 +147,7 @@ priv fn run_tests(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std
         if !q.changes.is_empty() || q.total > 1 { host.output("No matching $project scenarios on this shard."); return }
         fail wire.bad("No $project scenarios for $subject.")
     }
-    if !host.file(DRIVER) { fail wire.bad("Run setup test before using Playwright.") }
-    if project == "native" && subject != "server" {
-        if !host.file("apps/desktop/node_modules/electron/install.js") { fail wire.bad("Run setup desktop before testing the desktop.") }
-        electron_runtime(".")?
-    }
+    if project != "native" && project != "api" && !host.file(DRIVER) { fail wire.bad("Run setup test before using Playwright.") }
     if !args.contains("--no-build") { prepare_tests(project,subject)? }
     let program = host.exe("out/lumen-test")
     if !host.file(program) { fail wire.bad("Missing $program. Build the runner first.") }

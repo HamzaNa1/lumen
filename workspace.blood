@@ -3,7 +3,6 @@ Workspace {
     members: [
         "apps/desktop/main",
         "apps/desktop/native",
-        "apps/desktop/preload",
         "apps/server",
         "apps/server/linux",
         "apps/web",
@@ -18,7 +17,6 @@ Workspace {
         "packages/host",
         "packages/net",
         "packages/stream",
-        "packages/texture",
         "scripts",
         "tests/cli",
         "tests/driver",
@@ -30,8 +28,6 @@ Workspace {
         "tests/service",
         "tests/signal",
         "tooling/browser",
-        "tooling/counterpart",
-        "tooling/electron",
-        "tooling/transport"
+        "tooling/counterpart"
     ]
 }

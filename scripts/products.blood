@@ -18,6 +18,19 @@ priv fn manifest_path(name:str) -> str { "apps/$name/package.json" }
 
 priv fn current_version(name:str) -> str needs { std.sys.Fs } fails { wire.Error } {
     product(name)?
+    if name == "desktop" {
+        let src = host.read(version_path("desktop"))?
+        let after = match try src.split_once("DESKTOP_VERSION: str = \"") {
+            .Ok(p) => p.after
+            .Err(_) => ""
+        }
+        let v = match try after.split_once("\"") {
+            .Ok(p) => p.before
+            .Err(_) => ""
+        }
+        if !wire.valid_release(v,true) { fail wire.bad("Invalid desktop version.") }
+        return v
+    }
     let v = wire.text(host.read(manifest_path(name))?,"version")
     if !wire.valid_release(v,true) { fail wire.bad("Invalid $name version.") }
     v
@@ -27,14 +40,6 @@ priv fn verify_version(name:str, version:str) needs { std.sys.Fs,std.sys.Process
     if current_version(name)? != version { fail wire.bad("The $name manifest does not match $version.") }
     if host.read(version_path(name))?.trim() != version_source(name,version).trim() {
         fail wire.bad("The $name binary does not match version $version.")
-    }
-    if name == "desktop" {
-        let lock = host.read("apps/desktop/package-lock.json")?
-        let root = wire.field(wire.field(lock,"packages"),"")
-        if wire.text(lock,"version") != version || wire.text(root,"version") != version {
-            fail wire.bad("The desktop dependency lock does not match $version.")
-        }
-        let _ = host.capture(["npm","ci","--dry-run","--ignore-scripts","--no-audit","--no-fund","--workspaces=false","--prefix","apps/desktop"])?
     }
     let _ = host.capture(["blood","pkg","fetch"])?
 }
@@ -46,26 +51,20 @@ priv fn version_change(name:str, next:str) needs { std.sys.Fs,std.sys.Process } 
         ":(glob)**/package.blood","packages/contracts/src/*_version.blood","workspace.blood","package.lock"])?
     if !dirty.is_empty() { fail wire.bad("Commit or stash dependency and version files before changing the version.") }
     verify_version(name,old)?
-    let json = manifest_path(name)
     let path = version_path(name)
-    let source = host.read(json)?
-    let text = source.replace("\"version\": \"$old\"","\"version\": \"$next\"")
-    if text == source { fail wire.bad("Cannot find the version in $json.") }
-    let lock = "apps/desktop/package-lock.json"
-    let original = if name == "desktop" { host.read(lock)? } else { "" }
     let version = host.read(path)?
-    let files: Vec<str> = [json.clone(),path.clone()]
-    errdefer {
-        let _ = try host.write(json,source)
-        let _ = try host.write(path,version)
-        if name == "desktop" { let _ = try host.write(lock,original) }
+    let files: Vec<str> = [path.clone()]
+    if name == "server" {
+        let json = manifest_path(name)
+        let source = host.read(json)?
+        let text = source.replace("\"version\": \"$old\"","\"version\": \"$next\"")
+        if text == source { fail wire.bad("Cannot find the version in $json.") }
+        errdefer { let _ = try host.write(json,source) }
+        host.write(json,text)?
+        files.push(json)
     }
-    host.write(json,text)?
+    errdefer { let _ = try host.write(path,version) }
     host.write(path,version_source(name,next))?
-    if name == "desktop" {
-        host.run(["npm","install","--package-lock-only","--ignore-scripts","--no-audit","--no-fund","--workspaces=false","--prefix","apps/desktop"])?
-        files.push(lock.clone())
-    }
     verify_version(name,next)?
     let commit:Vec<str> = ["git","commit","--only","-m","chore: release $name $next","--"]
     commit.append_move(files)
@@ -101,8 +100,7 @@ priv fn owns(name:str, path:str) -> bool {
     if path.starts_with("apps/server/") || path.starts_with("packages/database/") || path.starts_with("packages/net/") ||
         path.starts_with("packages/stream/") || path.starts_with("apps/web/worker/") || path.starts_with("tests/api/") || path.starts_with("tests/service/") ||
         path == version_path("server") { return name == "server" }
-    if path.starts_with("apps/desktop/") || path == version_path("desktop") || path.starts_with("tests/native/") ||
-        path.starts_with("packages/texture/") || path.starts_with("tooling/transport/") { return name == "desktop" }
+    if path.starts_with("apps/desktop/") || path == version_path("desktop") || path.starts_with("tests/native/") { return name == "desktop" }
     true
 }
 
@@ -138,5 +136,5 @@ test "shared code, global inputs and deleted files gate both products" {
     }
     assert affected(["docs/adr/example.md","README.md",".agents/skills/blood/examples/hello.blood"]).starts_with("tests=false")
     assert affected(["packages/database/src/sqlite.blood"]).ends_with("products=server")
-    assert affected(["apps/desktop/preload/main.blood"]).ends_with("products=desktop")
+    assert affected(["apps/desktop/main/main.blood"]).ends_with("products=desktop")
 }

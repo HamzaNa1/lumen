@@ -24,7 +24,7 @@ pub fn parse_origin(value: str) -> Origin fails { Error } {
     let invalid = "Enter an HTTP or HTTPS server address without a path"
     let raw = std.text.ascii_lower_str(value.trim())
     let split = raw.split_once("://") ?? { fail bad(invalid) }
-    if split.before != "http" && split.before != "https" { fail bad(invalid) }
+    if split.before != "http" && split.before != "https" { fail bad("Unsupported server URL") }
     let secure = split.before == "https"
     let addr = split.after.strip_suffix("/") ?? split.after.clone()
     let host = addr.clone()

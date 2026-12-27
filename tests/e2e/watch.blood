@@ -132,6 +132,7 @@ priv fn group_request(id:str, password:str) -> str {
 }
 
 priv fn group_play(item:str) -> str { "{\"type\":\"play\",\"itemId\":\"$item\",\"positionSeconds\":2}" }
+priv fn group_pause(item:str, paused:bool) -> str { "{\"type\":\"pause\",\"itemId\":\"$item\",\"positionSeconds\":3,\"paused\":$paused}" }
 priv fn group_seek(item:str) -> str { "{\"type\":\"seek\",\"itemId\":\"$item\",\"positionSeconds\":8}" }
 
 priv fn make_group(mut peer:Peer, password:str) -> str needs { std.sys.Random,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
@@ -157,7 +158,7 @@ priv fn groups(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Clock,st
     expect_json(viewer.group,"""
         {"playback":{"itemId":"$item","positionSeconds":2,"paused":false}}
         """)?
-    command(mut viewer,"{\"type\":\"pause\",\"itemId\":\"$item\",\"positionSeconds\":3,\"paused\":true}")?
+    command(mut viewer,group_pause(item,true))?
     wait_group(mut owner,r#"{"playback":{"positionSeconds":3,"paused":true}}"#)?
     command(mut owner,group_seek(item))?
     wait_group(mut viewer,r#"{"playback":{"positionSeconds":8,"paused":true}}"#)?

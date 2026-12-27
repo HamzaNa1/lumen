@@ -65,6 +65,16 @@ priv fn set_string(handle: u64, key: i32, value: str) needs { Http } fails { wir
     }
 }
 
+priv fn pin_server(h: u64, secure: bool, pin: str) needs { Http } fails { wire.Error } {
+    if !pin.is_empty() {
+        if !secure || !pin.starts_with("sha256//") { fail wire.bad("Invalid TLS pin") }
+        set_string(h,10230,pin)?
+        // A pinned, self-signed LAN server is identified by its public key across address changes.
+        option(h,64,0)?
+        option(h,81,0)?
+    }
+}
+
 pub fn init_client() needs { Http } fails { wire.Error } {
     if Http.global_init(3) != 0 { fail wire.internal("Cannot initialize HTTP transport") }
 }
@@ -97,13 +107,7 @@ pub fn fetch(request: Fetch) -> Reply needs { Http } fails { wire.Error } {
     set_string(h,10018,"Lumen/${wire.SERVER_VERSION}")?
     set_string(h,10036,request.method)?
     if request.method == "HEAD" { option(h,44,1)? }
-    if !request.pin.is_empty() {
-        if !request.url.starts_with("https://") || !request.pin.starts_with("sha256//") { fail wire.bad("Invalid TLS pin") }
-        set_string(h,10230,request.pin)?
-        // A pinned, self-signed LAN server is identified by its public key across address changes.
-        option(h,64,0)?
-        option(h,81,0)?
-    }
+    pin_server(h,request.url.starts_with("https://"),request.pin)?
     if !request.body.is_empty() {
         option(h,30120,request.body.len())?
         set_string(h,10165,request.body)?

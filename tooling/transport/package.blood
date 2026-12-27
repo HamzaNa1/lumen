@@ -1,5 +1,0 @@
-Package {
-    name: "transport_test"
-    deps: [Dep { name:"wire" },Dep { name:"texture",allow_ffi:true },Dep { name:"js",allow_ffi:true }]
-    ffi: Ffi { symbols: ["mount","dispatch"] }
-}

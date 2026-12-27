@@ -1,5 +1,9 @@
 namespace client
 
+pub fn minimum_free_bytes(total: i64, percent: i64) -> i64 {
+    (total / 100) * percent + ((total % 100) * percent + 99) / 100
+}
+
 pub fn due_at(settings: wire.DownloadSettings, keep: bool, watched: i64, created: i64, finished: i64, opened: i64) -> i64 {
     if keep { return 0 }
     let due = 0i64

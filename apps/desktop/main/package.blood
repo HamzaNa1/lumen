@@ -1,5 +1,28 @@
 Package {
     name: "desktop"
-    deps: [Dep { name: "wire" },Dep { name:"texture",allow_ffi:true }, Dep { name:"client" }, Dep { name:"js",allow_ffi:true }]
-    ffi: Ffi { symbols: ["mount","dispatch"] }
+    entry: "desktop.main"
+    deps: [
+        Dep { name: "wire" },
+        Dep { name: "client" },
+        Dep { name: "app", allow_ffi: true },
+        Dep { name: "net", allow_ffi: true },
+        Dep { name: "db", allow_ffi: true },
+        Dep { name: "host" },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "image", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "@indirect",
+            "dlopen", "dlsym", "dlclose", "calloc", "free",
+            "LoadLibraryExW", "GetProcAddress", "FreeLibrary", "GetModuleFileNameW",
+            "lumen_bridge_handler", "blood_ui_post_event"
+        ]
+        linux: Link { libs: ["dl"] }
+        macos: Link { libs: ["dl"] }
+        windows: Link { libs: ["kernel32", "ws2_32"] }
+    }
 }

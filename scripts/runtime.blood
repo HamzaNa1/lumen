@@ -1,23 +1,5 @@
 namespace build
 
-priv fn screen_tests(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock } fails { wire.Error } {
-    if !host.linux() || host.env("LUMEN_TEST_WINDOW_MANAGER") != "openbox" {
-        run_tests(args)?
-        return
-    }
-    let wm = std.sys.spawn_io(std.sys.command("openbox"),std.sys.SpawnOptions {
-        stdin:.Null, stdout:.Null, stderr:.Inherit, own_group:true, reset_sigpipe:true
-    }) ?? { fail wire.bad("Cannot start Openbox.") }
-    defer wm.abort()
-    let stop = std.sys.Clock.now()+5000000000
-    loop {
-        if (wm.try_wait() ?? .None).is_some() { fail wire.bad("Openbox stopped.") }
-        if host.capture(["xprop","-root","_NET_SUPPORTING_WM_CHECK"])?.contains("window id") { break }
-        if std.sys.Clock.now() >= stop { fail wire.bad("Openbox did not become ready.") }
-    }
-    run_tests(args)?
-}
-
 priv fn append_env(key:str, entry:str) needs { std.sys.Env,std.sys.Fs } fails { wire.Error } {
     let path = host.env(key)
     if entry.contains("\n") || entry.contains("\r") || path.is_empty() { fail wire.bad("Invalid workflow environment.") }
@@ -97,7 +79,7 @@ priv fn crash_reports() needs { std.sys.Process,std.sys.Env,std.sys.Fs } fails {
         let entries = std.sys.Fs.list(dir) ?? { continue }
         for item in entries {
             let name = item.name
-            if item.kind == .File && (name.starts_with("Electron") || name.starts_with("Lumen")) &&
+            if item.kind == .File && name.starts_with("Lumen") &&
                 (name.ends_with(".ips") || name.ends_with(".crash")) {
                 host.copy_file("$dir/$name","$target/$name")?
             }
@@ -117,19 +99,14 @@ priv fn snapshot_version(base:str, run:str) -> str fails { wire.Error } {
 priv fn test_installers() needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Stdio,Hash } fails { wire.Error } {
     if !host.windows() { fail wire.bad("Test installers are built on Windows.") }
     let version = snapshot_version(wire.DESKTOP_VERSION,host.env("GITHUB_RUN_ID"))?
-    verify_native(RESOURCES)?
-    npm_tool(["node","node_modules/electron-builder/cli.js","--win","--x64","--publish","never",
-        "--config.electronDist=node_modules/electron/dist","--config.extraMetadata.version=$version"])?
-    let sums = ""
-    for kind in ["Setup","Portable"] {
-        let file = "Lumen-$kind-$version.exe"
-        sums.push("${checksum("$BUNDLES/$file")?}  $file\n")
-    }
+    package_desktop(false)?
+    let file = "Lumen-${wire.DESKTOP_VERSION}-win-x64.zip"
+    let sums = "${checksum("$BUNDLES/$file")?}  $file\n"
     host.write("$BUNDLES/SHA256SUMS.txt",sums)?
     let info = "Version: $version\nCommit: ${host.env("GITHUB_SHA")}\nBranch: ${host.env("GITHUB_REF_NAME")}\n"
     host.write("$BUNDLES/build-info.txt",info)?
-    let file = host.env("GITHUB_STEP_SUMMARY")
-    if !file.is_empty() { host.write(file,info)? }
+    let file_sum = host.env("GITHUB_STEP_SUMMARY")
+    if !file_sum.is_empty() { host.write(file_sum,info)? }
 }
 
 test "Windows test installers carry a unique version without changing the product version" {

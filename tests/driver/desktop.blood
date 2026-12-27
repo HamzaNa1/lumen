@@ -1,0 +1,122 @@
+namespace pw
+
+pub struct NativeLaunch {
+    executable: str
+    profile: str
+    silent: bool = true
+    env: Vec<str> = []
+}
+
+pub struct NativeApp {
+    priv child: std.sys.IoChild
+    priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv pending: str = ""
+    profile: str
+    version: str = ""
+}
+
+priv fn native_env(opts: NativeLaunch) -> Vec<str> needs { std.sys.Env } fails { wire.Error } {
+    let explicit: Vec<str> = [
+        "LUMEN_E2E_PROFILE=${opts.profile}",
+        "LUMEN_E2E_SILENT_AUDIO=${if opts.silent { "1" } else { "0" }}",
+        "LUMEN_E2E_LOCAL_ORIGINS=off",
+    ]
+    for item in opts.env {
+        let p = item.split_once("=") ?? { fail wire.bad("Invalid desktop test setting.") }
+        explicit.retain(|v| !v.starts_with("${p.before}="))
+        explicit.push(item.clone())
+    }
+    host.extend_environment(explicit)
+}
+
+priv fn read_line(mut app: NativeApp, until: u64) -> str needs { std.sys.Clock } fails { wire.Error } {
+    loop {
+        if (try app.pending.split_once("\n")) is .Ok(pair) {
+            app.pending = pair.after
+            return pair.before.trim()
+        }
+        let now = std.sys.Clock.now()
+        if now >= until { fail wire.internal("Timed out waiting for native Lumen desktop.") }
+        app.buf.clear()
+        let n = app.child.read_stdout_within(mut app.buf, until - now) ?? {
+            fail wire.internal("No response from native Lumen desktop.")
+        }
+        if n == 0u64 { fail wire.internal("Native Lumen desktop exited unexpectedly.") }
+        let chunk = app.buf.to_str() ?? { fail wire.bad("Non-UTF8 output from native desktop.") }
+        app.pending.push(chunk)
+    }
+}
+
+pub fn launch_native(opts: NativeLaunch) -> NativeApp needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    if opts.profile.is_empty() || !host.file(opts.executable) {
+        fail wire.bad("Missing native desktop executable ${opts.executable}.")
+    }
+    host.ensure_dir(opts.profile)?
+    let cmd = std.sys.argv_command([opts.executable.clone(), "--automation", "--profile", opts.profile.clone()])
+    cmd.env = .Some(native_env(opts)?)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true
+    }) ?? { fail wire.internal("Cannot launch native Lumen desktop.") }
+    let app = NativeApp { child: move child, profile: opts.profile.clone() }
+    errdefer app.quit()
+    let hello = read_line(mut app, deadline(NATIVE_TIMEOUT))?
+    if !wire.flag(hello, "ready") { fail wire.bad("Native desktop failed to become ready: $hello") }
+    app.version = wire.text(hello, "version")
+    app
+}
+
+pub fn NativeApp.call(mut app: NativeApp, request_json: str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let line = "$request_json\n"
+    app.child.write_all(std.bytes.of_str(line).view_of()) ?? {
+        fail wire.internal("Cannot write command to native desktop.")
+    }
+    read_line(mut app, deadline(TIMEOUT))?
+}
+
+pub fn NativeApp.state(mut app: NativeApp) -> str needs { std.sys.Clock } fails { wire.Error } {
+    app.call("{\"cmd\":\"state\"}")?
+}
+
+pub fn NativeApp.local(mut app: NativeApp, method: str, path: str, body: str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let b = if body.is_empty() { "{}" } else { body }
+    app.call("{\"cmd\":\"local\",\"method\":${wire.quote(method)},\"path\":${wire.quote(path)},\"body\":$b}")?
+}
+
+pub fn NativeApp.api(mut app: NativeApp, method: str, path: str, body: str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    let b = if body.is_empty() { "{}" } else { body }
+    app.call("{\"cmd\":\"api\",\"method\":${wire.quote(method)},\"path\":${wire.quote(path)},\"body\":$b}")?
+}
+
+pub fn NativeApp.nav(mut app: NativeApp, path: str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    app.call("{\"cmd\":\"nav\",\"path\":${wire.quote(path)}}")?
+}
+
+pub fn NativeApp.field(mut app: NativeApp, name: str, value: str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = app.call("{\"cmd\":\"field\",\"name\":${wire.quote(name)},\"value\":${wire.quote(value)}}")?
+}
+
+pub fn NativeApp.action(mut app: NativeApp, name: str, id: str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = app.call("{\"cmd\":\"action\",\"name\":${wire.quote(name)},\"id\":${wire.quote(id)}}")?
+}
+
+pub fn NativeApp.submit(mut app: NativeApp, form: str) -> str needs { std.sys.Clock } fails { wire.Error } {
+    app.call("{\"cmd\":\"submit\",\"form\":${wire.quote(form)}}")?
+}
+
+pub fn NativeApp.resize(mut app: NativeApp, x: i64, y: i64, width: i64, height: i64, maximized: bool) -> str needs { std.sys.Clock } fails { wire.Error } {
+    app.call("{\"cmd\":\"resize\",\"x\":$x,\"y\":$y,\"width\":$width,\"height\":$height,\"maximized\":$maximized}")?
+}
+
+pub fn NativeApp.bounds(mut app: NativeApp) -> str needs { std.sys.Clock } fails { wire.Error } {
+    app.call("{\"cmd\":\"bounds\"}")?
+}
+
+pub fn NativeApp.quit(move app: NativeApp) needs { std.sys.Process, std.sys.Clock } {
+    let _ = try app.call("{\"cmd\":\"quit\"}")
+    app.child.close_stdin()
+    if (app.child.wait_within(5000000000) ?? .None).is_some() {
+        let _ = app.child.wait() ?? .Code(1)
+    } else {
+        app.child.abort()
+    }
+}

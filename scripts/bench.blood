@@ -34,8 +34,7 @@ priv fn benchmark(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std
         if host.windows() { fail wire.bad("Cross-compile the desktop and runner, then use --no-build.") }
         if kind == "cache" { web()? }
         else {
-            desktop()?
-            test_desktop()?
+            desktop(false)?
             if host.linux() { compile("video.main","out/Lumen Video Helper",false)? }
             if host.macos() && !host.file("$RESOURCES/$CHECKSUMS") { bundle_native()? }
         }

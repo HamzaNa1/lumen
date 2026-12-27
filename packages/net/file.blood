@@ -60,3 +60,40 @@ pub fn file(r: Request, path: str, move response: Response, expected_size: i64, 
     if expected_size >= 0 && (expected_size != info.len.to_i64() || expected_modified != modified) { fail wire.missing() }
     send_file(r,fd,move response,info)
 }
+
+// libuv owns the statfs result until the request is cleaned up.
+@repr(C)
+@derive(Copy)
+priv struct FileSystemInfo {
+    kind: u64
+    block_size: u64
+    blocks: u64
+    free: u64
+    available: u64
+}
+
+pub struct Volume {
+    total: i64
+    available: i64
+}
+
+pub fn volume_space(path: str) -> Option<Volume> needs { Http, std.Unsafe } {
+    let req: [u64; 128] = [0; 128]
+    let uv_fs = 6i32
+    if Http.req_size(uv_fs) > 1024u64 { return .None }
+    let result = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) ?? { return .None }
+        Http.statfs(0u64, mut req, c, 0u64)
+    }
+    defer Http.fs_cleanup(mut req)
+    if result != 0 { return .None }
+    let ptr = Http.fs_data(req)
+    if ptr == 0u64 { return .None }
+    let info = std.ffi.Ptr.from_raw<FileSystemInfo>(ptr).read_at(0u64)
+    if info.block_size == 0u64 || info.blocks == 0u64 || info.available > info.blocks { return .None }
+    if info.blocks > 9223372036854775807u64 / info.block_size { return .None }
+    .Some(Volume {
+        total: (info.blocks * info.block_size).to_i64()
+        available: (info.available * info.block_size).to_i64()
+    })
+}

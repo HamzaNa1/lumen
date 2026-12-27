@@ -1,176 +1,589 @@
 namespace desktop
 
-priv fn remove_entries(mut s: State, ids: Vec<str>, revoke: bool) -> bool needs { js.Host } {
-    if ids.is_empty() { return true }
-    if ids.contains(s.downloads.active) { stop_download(mut s) }
-    let old = s.downloads.entries.clone()
-    s.downloads.entries.retain(|d| !ids.contains(d.id))
-    if !persist_downloads(s.downloads) {
-        if revoke {
-            s.downloads.entries = move old
-            schedule_downloads(mut s)
-            return false
+// Keep network, disk and cancellation work bounded to one in-flight range.
+priv const RANGE_SIZE: i64 = 2097152
+
+pub struct Transfers {
+    busy: bool = false
+    check_pending: bool = false
+    dirty: bool = false
+    credential_for: str = ""
+    grant: str = ""
+    error: str = ""
+    revoke: Vec<DownloadJob> = []
+    shows: Vec<wire.ShowRule> = []
+}
+
+pub enum DownloadJob {
+    Check { connection: str, origin: str, token: str, pin: str, revisions: Vec<wire.DownloadRevision> }
+    Episodes { rule: wire.ShowRule, origin: str, token: str, pin: str }
+    Prepare { id: str, artwork: str, server: str, item: str, origin: str, token: str, pin: str }
+    Fetch { id: str, dest: str, spec: client.MediaSpec, url: str, pin: str, start: i64, percent: i64 }
+    Revoke { origin: str, token: str, pin: str, grant: str }
+}
+
+pub enum DownloadResult {
+    Checked { connection: str, results: Vec<wire.DownloadCheck> }
+    Episodes { rule: wire.ShowRule, ids: Option<Vec<str>> }
+    Prepared { id: str, artwork: bool, ticket: client.Ticket, item: str, grant: str }
+    Written { id: str, end: i64 }
+    Failed { id: str, reason: str, waiting: bool = false }
+    Revoked
+}
+
+priv fn download_file_path(p: Profile, id: str) -> str {
+    std.path.join(p.path("downloads/files"), "$id.bin")
+}
+
+priv fn download_rows(p: Profile) -> Vec<str> {
+    wire.elements(wire.field(p.downloads_json, "downloads"))
+}
+
+priv fn remove_copy(p: Profile, id: str) -> bool needs { std.sys.Fs } {
+    if !wire.uuid(id) { return false }
+    let file = download_file_path(p, id)
+    let art = p.path("downloads/artwork/$id.bin")
+    let ok = true
+    if host.file(file) && (try host.remove_file(file)) is .Err(_) { ok = false }
+    if host.file(art) && (try host.remove_file(art)) is .Err(_) { ok = false }
+    ok
+}
+
+pub fn Profile.forget_downloads(mut p: Profile, connection: str) -> bool needs { std.sys.Fs } {
+    if !p.downloads_loaded || !wire.uuid(connection) { return false }
+    let changes: Vec<str> = []
+    let copies: Vec<str> = []
+    for key in ["downloads", "shows", "showRules", "outbox"] {
+        let entries = wire.elements(wire.field(p.downloads_json, key))
+        let count = entries.len()
+        if key == "downloads" {
+            for entry in entries {
+                if wire.text(entry, "connectionId") == connection { copies.push(wire.text(entry, "id")) }
+            }
         }
-        // Revocation and account removal are final. Fence a stale manifest in the grant store.
-        for id in ids { s.downloads.withdrawn.push(id.clone()) }
+        entries.retain(|entry| wire.text(entry, "connectionId") != connection)
+        if count != entries.len() { changes.push("\"$key\":[${std.text.join(entries, ",")}]") }
     }
-    if !save_grants(s.downloads) { warn("Could not update the saved download grants.") }
-    for d in old {
-        if !ids.contains(d.id) { continue }
-        unpin_file(mut s,d.key,d.id)
-        if !d.next_key.is_empty() { unpin_file(mut s,d.next_key,d.id) }
-        let _ = delete_file(art_file(d.id))
-        if !revoke || d.connection != s.current.id || s.current.token.is_empty() { continue }
-        let target = target_ticket(d)
-        let request = download_request(s,"delete",.Delete,"/downloads/${target.id}","",d.id)
-        http_send(mut s,request)
-        if d.ticket.id != target.id {
-            let previous = download_request(s,"delete",.Delete,"/downloads/${d.ticket.id}","",d.id)
-            http_send(mut s,previous)
+    if changes.is_empty() { return true }
+    if !p.save_downloads(wire.overlay(p.downloads_json, "{${std.text.join(changes, ",")}}")) { return false }
+    let ok = true
+    for id in copies { if !remove_copy(p, id) { ok = false } }
+    ok
+}
+
+pub fn Profile.record_playback(mut p: Profile, conn: ActiveConnection, item: str, position: f64, duration: f64)
+    needs { std.sys.Clock, std.sys.Fs } {
+    if !p.downloads_loaded || conn.id.is_empty() { return }
+    let rows = download_rows(p)
+    let i = rows.find_index(|r| wire.text(r, "connectionId") == conn.id && wire.text(r, "itemId") == item) ?? { return }
+    let now = std.sys.Clock.wall().ns / 1000000
+    let completed = wire.complete((position * 1000.0).to_i64(), (duration * 1000.0).to_i64())
+    let watched = if completed && wire.integer(rows[i], "watchedAtMs") <= 0 { ",\"watchedAtMs\":$now" } else { "" }
+    rows[i] = wire.overlay(rows[i], "{\"lastOpenedAtMs\":$now$watched}")
+    let next = wire.overlay(p.downloads_json, "{\"downloads\":[${std.text.join(rows, ",")}]}")
+    if conn.offline {
+        let previous: Vec<wire.OfflineProgress> = []
+        let outbox: Vec<str> = []
+        for entry in wire.elements(wire.field(next, "outbox")) {
+            match try std.json.decode<wire.OfflineProgress>(entry) {
+                .Ok(progress) => previous.push(progress),
+                .Err(_) => outbox.push(entry.clone())
+            }
+        }
+        client.enqueue_progress(mut previous, wire.OfflineProgress {
+            connectionId: conn.id.clone(), itemId: item.clone(), positionSeconds: position, completed, observedAtMs: now
+        })
+        for progress in previous { outbox.push(std.json.encode(progress)) }
+        next = wire.overlay(next, "{\"outbox\":[${std.text.join(outbox, ",")}]}")
+    }
+    let _ = p.save_downloads(next)
+}
+
+priv fn download_row(rows: [str], id: str) -> Option<u64> {
+    for i in 0..rows.len() { if wire.text(rows[i], "id") == id { return .Some(i) } }
+    .None
+}
+
+priv fn downloaded_source(p: Profile, conn: ActiveConnection, item_id: str, session: str) -> (str, str) needs { std.sys.Fs } {
+    let server = wire.text(conn.identity, "serverId")
+    if !conn.id.is_empty() {
+        for entry in download_rows(p) {
+            if wire.text(entry, "connectionId") != conn.id || wire.text(entry, "itemId") != item_id || wire.text(entry, "status") != "completed" { continue }
+            let id = wire.text(entry, "id")
+            if !wire.uuid(id) || wire.text(entry, "serverId") != server { continue }
+            let ticket = client.ticket(server, item_id, wire.field(entry, "ticket")) ?? { continue }
+            let path = download_file_path(p, id)
+            let meta = std.sys.Fs.stat(path) ?? { continue }
+            if meta.kind != .File || meta.len != ticket.spec.sizeBytes.to_u64() { continue }
+            if conn.offline { return (path, ticket.session(id)) }
+            let .Some(current) = client.media_spec(server, session) else { continue }
+            if current.sourceId == ticket.spec.sourceId && current.revision == ticket.spec.revision && current.sizeBytes == ticket.spec.sizeBytes {
+                return (path, session.clone())
+            }
         }
     }
-    allow_growth(mut s)
-    emit_downloads(mut s)
+    ("", session.clone())
+}
+
+priv fn save_download_artwork(path: str, item: str, origin: str, token: str, pin: str) -> bool needs { net.Http, std.sys.Fs } {
+    let id = wire.text(item, "artworkId")
+    if !wire.uuid(id) { return false }
+    let dir = std.path.parent(path) ?? { return false }
+    let revision = wire.component(wire.text(item, "artworkRevision"))
+    let .Some(image) = fetch_artwork(origin, token, pin, "artwork/$id?revision=$revision&width=320") else { return host.file(path) }
+    std.sys.Fs.make_dir_all(dir) ?? { return false }
+    db.write_private(path, image.view_of()) ?? { return false }
     true
 }
 
-priv fn remove_account_downloads(mut s: State, connection: str) needs { js.Host } {
-    let ids: Vec<str> = []
-    for d in s.downloads.entries { if d.connection == connection { ids.push(d.id.clone()) } }
-    s.downloads.shows.retain(|v| v.connectionId != connection)
-    s.downloads.outbox.retain(|v| v.connectionId != connection)
-    if !remove_entries(mut s,ids,false) { warn("Some files could not be removed from this device.") }
-    downloads_changed(mut s)
+priv fn prepare_download(move id: str, artwork_path: str, server: str, item: str, origin: str, token: str, pin: str) -> DownloadResult needs { net.Http, std.sys.Fs } {
+    let details = api_fetch_pinned(origin, "GET", "/items/$item", "", token, pin, 8000u64)
+    if details.status != 200 { return .Failed { id, reason: app.error_message(details.status, details.body) } }
+    let catalog_item = wire.field(details.body, "item")
+    if wire.text(catalog_item, "id") != item { return .Failed { id, reason: "This item is no longer available." } }
+    let r = api_fetch_pinned(origin, "POST", "/downloads", "{\"itemId\":${wire.quote(item)}}", token, pin, 12000u64)
+    if r.status < 200 || r.status >= 300 { return .Failed { id, reason: app.error_message(r.status, r.body) } }
+    let grant = wire.text(r.body, "grantToken")
+    let ticket = client.ticket(server, item, r.body) ?? { return .Failed { id, reason: "Invalid download ticket." } }
+    if grant.is_empty() { return .Failed { id, reason: "Missing download grant." } }
+    let artwork = save_download_artwork(artwork_path, catalog_item, origin, token, pin)
+    .Prepared { id, artwork, ticket, item: catalog_item, grant }
 }
 
-priv fn in_use(s: State, d: Download) -> bool {
-    !s.movie.ended && s.movie.item == d.item_id && s.current.id == d.connection
+priv fn store_range(path: str, start: i64, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) ?? { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let held = std.sys.Fs.size(fd) ?? { return false }
+    if held < start.to_u64() { return false }
+    if held > start.to_u64() { std.sys.Fs.truncate(fd, start.to_u64()) ?? { return false } }
+    let n = std.sys.Fs.write_at(fd, start.to_u64(), bytes) ?? { return false }
+    if n != bytes.len() { return false }
+    std.sys.Fs.sync(fd, .Stable) ?? { return false }
+    true
 }
 
-priv fn clean_downloads(mut s: State) needs { js.Host } {
-    if !s.downloads.loaded || s.quitting { return }
-    js.clear(s.downloads.retention)
-    let now = js.now()
-    let delay = 3600000i64
-    let ids: Vec<str> = []
-    for d in s.downloads.entries {
-        let due = client.due_at(s.downloads.settings,d.keep,d.watched,d.created,d.completed,d.opened)
-        if due == 0 { continue }
-        if due <= now {
-            if !in_use(s,d) { ids.push(d.id.clone()) }
-            else if delay > 5000 { delay = 5000 }
-        } else if due-now < delay { delay = due-now }
+priv fn fetch_range(move id: str, dest: str, spec: client.MediaSpec, url: str, pin: str, start: i64, percent: i64) -> DownloadResult
+    needs { net.Http, std.sys.Fs, std.Unsafe } {
+    let end = if spec.sizeBytes - start > RANGE_SIZE { start + RANGE_SIZE } else { spec.sizeBytes }
+    let dir = std.path.parent(dest) ?? { return .Failed { id, reason: wire.DOWNLOAD_SAVE_ERROR } }
+    std.sys.Fs.make_dir_all(dir) ?? { return .Failed { id, reason: wire.DOWNLOAD_SAVE_ERROR } }
+    if net.volume_space(dir) is .Some(volume) {
+        if volume.available - (end - start) < client.minimum_free_bytes(volume.total, percent) {
+            return .Failed { id, reason: "Waiting for free space", waiting: true }
+        }
     }
-    if !remove_entries(mut s,ids,true) { delay = 30000 }
-    s.downloads.retention = js.timer(DOWNLOAD_RETENTION,0,delay)
-}
-
-priv fn resume_download(mut d: Download, connected: bool) {
-    if d.completed != 0 && d.next.is_none() { return }
-    d.retry = 0
-    d.failures = 0
-    d.paused = false
-    if d.status == "failed" { d.renew = true }
-    d.reason = if connected { "" } else { WAIT_SERVER.clone() }
-    if d.completed == 0 { d.status = if connected { "queued" } else { "waiting" } }
-}
-
-priv fn edit_download(mut s:State, c:Call, i:u64, keep:js.Value) -> bool needs { js.Host } {
-    let old = s.downloads.entries[i].clone()
-    match c.name {
-        "downloads.pause" => {
-            if old.completed != 0 { return true }
-            s.downloads.entries[i].paused = true
-            s.downloads.entries[i].status = "paused"
-            s.downloads.entries[i].reason = ""
-        },
-        "downloads.resume" => resume_download(mut s.downloads.entries[i],!s.current.token.is_empty()),
-        "downloads.keep" => {
-            if !keep.same(js.boolean(keep.yes())) { reject_call(mut s,c.id,400,"Choose whether to keep this download."); return false }
-            s.downloads.entries[i].keep = keep.yes()
-        },
-        _ => { return false }
+    let r = net.fetch(net.Fetch {
+        url: url.clone(), pin: pin.clone(), timeout: 30000u64, limit: (end - start).to_u64()
+        headers: ["Range: bytes=$start-${end-1}", "If-Range: ${spec.revision}", "Accept-Encoding: identity"]
+    }) ?? { return .Failed { id, reason: "Network error while downloading." } }
+    let fields: Vec<str> = []
+    for key in ["content-encoding", "content-length", "content-range", "etag"] {
+        fields.push("\"$key\":${wire.quote(r.header(key))}")
     }
-    if !persist_downloads(s.downloads) {
-        s.downloads.entries[i] = move old
-        reject_call(mut s,c.id,507,"Could not save your download changes. Check disk space and permissions.")
+    let headers = "{${std.text.join(fields, ",")}}"
+    if r.status != 206 || r.bytes.len() != (end - start).to_u64() || !client.valid_range(headers, spec, start, end) {
+        return .Failed { id, reason: "The file changed or is no longer available." }
+    }
+    if !store_range(dest, start, r.bytes.view_of()) { return .Failed { id, reason: wire.DOWNLOAD_SAVE_ERROR } }
+    .Written { id, end }
+}
+
+priv fn wanted_episodes(rule: wire.ShowRule, origin: str, token: str, pin: str) -> Option<Vec<str>> needs { net.Http } {
+    let ids: Vec<str> = []
+    let path = "/items/${rule.showId}/next-up"
+    let seen = std.BTreeSet.new<str>()
+    while ids.len() < rule.episodes.to_u64() {
+        let response = api_fetch_pinned(origin, "GET", path, "", token, pin, 8000u64)
+        if response.status != 200 { return .None }
+        let episode = wire.field(response.body, if seen.is_empty() { "item" } else { "next" })
+        if episode == "null" { break }
+        let id = wire.text(episode, "id")
+        if !wire.uuid(id) || seen.contains(id) || seen.len() >= 32u64 { return .None }
+        let _ = seen.insert(id.clone())
+        if !wire.flag(episode, "completed") { ids.push(id.clone()) }
+        path = "/items/$id/adjacent-episodes"
+    }
+    .Some(ids)
+}
+
+priv fn download_work(move job: DownloadJob) -> DownloadResult needs { net.Http, std.sys.Fs, std.Unsafe } {
+    match move job {
+        .Check { connection, origin, token, pin, revisions } => {
+            let body = "{\"downloads\":${std.json.encode(revisions)}}"
+            let r = api_fetch_pinned(origin, "POST", "/downloads/sync", body, token, pin, 8000u64)
+            let results = if r.status == 200 {
+                std.json.decode<Vec<wire.DownloadCheck>>(wire.field(r.body, "downloads")) ?? []
+            } else { [] }
+            .Checked { connection, results }
+        }
+        .Episodes { rule, origin, token, pin } => {
+            let ids = wanted_episodes(rule, origin, token, pin)
+            .Episodes { rule, ids }
+        }
+        .Prepare { id, artwork, server, item, origin, token, pin } => prepare_download(move id, artwork, server, item, origin, token, pin),
+        .Fetch { id, dest, spec, url, pin, start, percent } => fetch_range(move id, dest, spec, url, pin, start, percent),
+        .Revoke { origin, token, pin, grant } => {
+            let _ = api_fetch_pinned(origin, "DELETE", "/downloads/$grant", "", token, pin, 4000u64)
+            .Revoked
+        }
+    }
+}
+
+priv fn Transfers.save(mut q: Transfers, mut p: Profile, state: str) -> bool needs { std.sys.Fs } {
+    if !p.save_downloads(state) {
+        q.error = wire.DOWNLOAD_SAVE_ERROR
         return false
     }
-    if c.name == "downloads.pause" {
-        if old.id == s.downloads.active { stop_download(mut s) }
-        save_media(mut s.store)
-        schedule_downloads(mut s)
-    } else if c.name == "downloads.keep" { clean_downloads(mut s) }
-    else { allow_growth(mut s) }
-    emit_downloads(mut s)
     true
 }
 
-priv fn save_budget(mut s: State, c: Call, patch: str) needs { js.Host } {
-    let next = s.downloads.settings.patch(patch) ?? { reject_call(mut s,c.id,400,"Invalid download settings."); return }
-    let old = s.downloads.settings.clone()
-    s.downloads.settings = next.clone()
-    if !persist_downloads(s.downloads) {
-        s.downloads.settings = old
-        reject_call(mut s,c.id,507,"Could not save your download settings.")
-        return
-    }
-    if old.aggressiveDownloads != next.aggressiveDownloads { stop_download(mut s) }
-    apply_budget(mut s)
-    allow_growth(mut s)
-    clean_downloads(mut s)
-    emit_downloads(mut s)
-    reply(mut s,c.id,200,"null")
+priv fn Transfers.save_rows(mut q: Transfers, mut p: Profile, rows: Vec<str>) -> bool needs { std.sys.Fs } {
+    q.save(mut p, wire.overlay(p.downloads_json, "{\"downloads\":[${std.text.join(rows, ",")}]}"))
 }
 
-priv fn downloads_call(mut s: State, c: Call) needs { js.Host } {
-    if !s.downloads.loaded && c.name != "downloads.state" {
-        reject_call(mut s,c.id,503,wire.DOWNLOAD_INDEX_ERROR)
-        return
+pub fn Transfers.next(mut q: Transfers, p: Profile, conn: ActiveConnection) -> Option<DownloadJob> needs { db.Native } {
+    if q.busy { return .None }
+    if !q.revoke.is_empty() {
+        let job = q.revoke.remove(0u64) ?? { return .None }
+        q.busy = true
+        return .Some(job)
     }
-    let args = js.decode(c.args)
-    let first = args.get("0")
-    let id = first.string()
-    match c.name {
-        "downloads.state" => {
-            let data = download_state(s)
-            reply(mut s,c.id,200,data)
-            return
-        },
-        "downloads.add" => {
-            let ids = std.json.decode<Vec<str>>(js.encode(first)) ?? []
-            request_downloads(mut s,ids,c.id,"")
-            return
-        },
-        "downloads.showRule" => { set_rule(mut s,c,first,args.get("1")); return },
-        "downloads.updateSettings" => { save_budget(mut s,c,js.encode(first)); return },
-        "downloads.clearCache" => {
-            trim_cache(mut s,0)
-            for f in mut s.store.files { if f.pins == 0 && f.users > 0 { f.discard = true } }
-            allow_growth(mut s)
-            emit_downloads(mut s)
-        },
-        "downloads.removeAll" => {
-            if !first.same(js.boolean(first.yes())) { reject_call(mut s,c.id,400,"Choose which downloads to remove."); return }
-            let ids: Vec<str> = []
-            for d in s.downloads.entries {
-                if d.connection == s.current.id && (!first.yes() || (d.watched > 0 && !d.keep)) { ids.push(d.id.clone()) }
+    if !q.error.is_empty() || conn.offline || conn.token.is_empty() || conn.id.is_empty() || !p.downloads_loaded { return .None }
+    if q.check_pending {
+        q.check_pending = false
+        let revisions: Vec<wire.DownloadRevision> = []
+        for entry in download_rows(p) {
+            if wire.text(entry, "connectionId") != conn.id { continue }
+            let rev = wire.download_revision(wire.field(entry, "ticket")) ?? { continue }
+            revisions.push(rev)
+        }
+        if !revisions.is_empty() {
+            q.busy = true
+            return .Some(.Check { connection: conn.id.clone(), origin: conn.origin.clone(), token: conn.token.clone(),
+                pin: pin_for(conn.certificate), revisions })
+        }
+    }
+    while !q.shows.is_empty() {
+        let rule = q.shows.remove(0u64) ?? { break }
+        if rule.connectionId != conn.id { continue }
+        q.busy = true
+        return .Some(.Episodes { rule, origin: conn.origin.clone(), token: conn.token.clone(), pin: pin_for(conn.certificate) })
+    }
+    for entry in download_rows(p) {
+        if wire.text(entry, "connectionId") != conn.id { continue }
+        let status = wire.text(entry, "status")
+        if !wire.one_of(status, ["preparing", "queued", "downloading"]) { continue }
+        let id = wire.text(entry, "id")
+        let item = wire.text(entry, "itemId")
+        let server = wire.text(conn.identity, "serverId")
+        if !wire.uuid(id) || !wire.uuid(item) || !wire.uuid(server) || wire.text(entry, "serverId") != server { continue }
+        let pin = pin_for(conn.certificate)
+        let at = wire.integer(entry, "downloadedBytes")
+        q.busy = true
+        if id == q.credential_for && !q.grant.is_empty() && at >= 0 {
+            if (try client.ticket(server, item, wire.field(entry, "ticket"))) is .Ok(ticket) {
+                if at < ticket.spec.sizeBytes {
+                    let settings = wire.DownloadSettings {}.patch(wire.field(p.downloads_json, "settings")) ?? wire.DownloadSettings {}
+                    return .Some(.Fetch {
+                        id, dest: download_file_path(p, id), spec: ticket.spec, pin, start: at
+                        url: "${conn.origin}${ticket.path}?grant=${wire.component(q.grant)}"
+                        percent: settings.minimumFreeSpacePercent
+                    })
+                }
             }
-            if !remove_entries(mut s,ids,true) { reject_call(mut s,c.id,507,"Could not save changes."); return }
-        },
-        "downloads.pause" | "downloads.resume" | "downloads.remove" | "downloads.keep" | "downloads.artwork" => {
-            let i = download_by_id(s.downloads,id) ?? { reply(mut s,c.id,200,"null"); return }
-            if s.downloads.entries[i].connection != s.current.id { reject_call(mut s,c.id,403,"Choose this server first."); return }
-            if c.name == "downloads.artwork" {
-                let value = if s.downloads.entries[i].art { read_text(art_file(id),6291456) } else { "" }
-                reply(mut s,c.id,200,wire.nullable(value))
+        }
+        return .Some(.Prepare { artwork: p.path("downloads/artwork/$id.bin"), id, server, item, origin: conn.origin.clone(), token: conn.token.clone(), pin })
+    }
+    q.credential_for = ""
+    q.grant = ""
+    .None
+}
+
+priv fn Transfers.reconcile(mut q: Transfers, mut p: Profile, conn: ActiveConnection, playing: str, now: i64,
+    move results: Vec<wire.DownloadCheck>) needs { db.Native, std.sys.Fs } {
+    let checks: Map<str, wire.DownloadCheck> = Map.new()
+    for result in results {
+        if wire.uuid(result.downloadId) { checks.insert(result.downloadId.clone(), result.clone()) }
+    }
+    let settings = wire.DownloadSettings {}.patch(wire.field(p.downloads_json, "settings")) ?? wire.DownloadSettings {}
+    let kept: Vec<str> = []
+    let revoked: Vec<str> = []
+    let expired: Vec<str> = []
+    let changed = false
+    for entry in download_rows(p) {
+        let id = wire.text(entry, "id")
+        if wire.text(entry, "connectionId") != conn.id || !wire.uuid(id) {
+            kept.push(entry.clone())
+            continue
+        }
+        let ticket = wire.field(entry, "ticket")
+        let idle = wire.text(entry, "itemId") != playing
+        let row = entry.clone()
+        if checks.lookup(wire.text(ticket, "downloadId")) is .Some(check) {
+            if check.status == "revoked" {
+                revoked.push(id)
+                continue
+            }
+            if check.status == "valid" || check.status == "changed" {
+                if check.expiresAtMs is .Some(expires) && expires > wire.integer(ticket, "expiresAtMs") {
+                    let renewed = wire.overlay(ticket, "{\"expiresAtMs\":$expires}")
+                    row = wire.overlay(row, "{\"ticket\":$renewed}")
+                }
+                if check.completed is .Some(done) && (done || idle) && done != (wire.integer(entry, "watchedAtMs") > 0) {
+                    row = wire.overlay(row, if done { "{\"watchedAtMs\":$now}" } else { r#"{"watchedAtMs":null}"# })
+                }
+            }
+        }
+        let due = client.due_at(settings, wire.flag(row, "keep"), wire.integer(row, "watchedAtMs"),
+            wire.integer(row, "createdAtMs"), wire.integer(row, "completedAtMs"), wire.integer(row, "lastOpenedAtMs"))
+        if idle && due > 0 && due <= now {
+            expired.push(row)
+        } else {
+            if row != entry { changed = true }
+            kept.push(row)
+        }
+    }
+    if !changed && revoked.is_empty() && expired.is_empty() { return }
+    if !q.save_rows(mut p, kept) { return }
+    for id in revoked {
+        if !remove_copy(p, id) { q.error = "Could not remove the downloaded file." }
+    }
+    q.remove_copies(p, conn, expired)
+}
+
+pub fn Transfers.accept(mut q: Transfers, mut p: Profile, conn: ActiveConnection, playing: str, move result: DownloadResult)
+    needs { db.Native, std.sys.Clock, std.sys.Fs } {
+    q.busy = false
+    q.dirty = true
+    let rows = download_rows(p)
+    let now = std.sys.Clock.wall().ns / 1000000
+    match move result {
+        .Revoked => return,
+        .Checked { connection, results } => {
+            if connection == conn.id && !conn.offline && !q.check_pending && !results.is_empty() {
+                q.reconcile(mut p, conn, playing, now, move results)
+            }
+            return
+        }
+        .Episodes { rule, ids } => {
+            let .Some(wanted) = ids else { return }
+            if conn.offline || conn.id != rule.connectionId { return }
+            let rules = wire.elements(wire.field(p.downloads_json, "shows"))
+            if rules.any(|r| wire.text(r, "connectionId") == conn.id && wire.text(r, "showId") == rule.showId && wire.integer(r, "episodes") == rule.episodes) {
+                q.apply_rule(mut p, conn, playing, rule.showId, wanted)
+            }
+            return
+        }
+        .Prepared { id, artwork, ticket, item, grant } => {
+            let i = download_row(rows.view_of(), id) ?? {
+                if artwork && !remove_copy(p, id) { q.error = "Could not remove the downloaded artwork." }
                 return
             }
-            if c.name == "downloads.remove" {
-                if !remove_entries(mut s,[id],true) { reject_call(mut s,c.id,507,"Could not remove this download."); return }
-            } else if !edit_download(mut s,c,i,args.get("1")) { return }
-        },
-        _ => { reject_call(mut s,c.id,400,"Invalid download operation."); return }
+            let previous = wire.field(rows[i], "ticket")
+            let old = wire.integer(rows[i], "downloadedBytes")
+            let path = download_file_path(p, id)
+            let held = if (try std.sys.Fs.stat(path)) is .Ok(info) { info.len.to_i64() } else { 0 }
+            let resume = old > 0 && held >= old && old < ticket.spec.sizeBytes &&
+                wire.text(previous, "sourceId") == ticket.spec.sourceId && wire.text(previous, "revision") == ticket.spec.revision
+            let status = if wire.flag(rows[i], "pausedByUser") { "paused" } else { "downloading" }
+            let watched = if wire.flag(item, "completed") { "$now" } else { "null" }
+            rows[i] = wire.overlay(rows[i], """
+                {"item":$item,"hasArtwork":$artwork,"ticket":${ticket.data},"status":"$status","sizeBytes":${ticket.spec.sizeBytes},
+                 "downloadedBytes":${if resume { old } else { 0 }},"watchedAtMs":$watched,"reason":null}
+            """)
+            q.credential_for = id
+            q.grant = grant
+        }
+        .Written { id, end } => {
+            let i = download_row(rows.view_of(), id) ?? {
+                if !remove_copy(p, id) { q.error = "Could not remove the downloaded file." }
+                return
+            }
+            if wire.flag(rows[i], "pausedByUser") { return }
+            let done = end == wire.integer(rows[i], "sizeBytes")
+            let status = if done { "completed" } else { "downloading" }
+            let finished = if done { "$now" } else { "null" }
+            rows[i] = wire.overlay(rows[i], """
+                {"downloadedBytes":$end,"status":"$status","completedAtMs":$finished,"reason":null}
+            """)
+        }
+        .Failed { id, reason, waiting } => {
+            let i = download_row(rows.view_of(), id) ?? { return }
+            if wire.flag(rows[i], "pausedByUser") { return }
+            let status = if waiting { "waiting" } else { "failed" }
+            rows[i] = wire.overlay(rows[i], "{\"status\":\"$status\",\"reason\":${wire.quote(reason)}}")
+            q.credential_for = ""
+            q.grant = ""
+        }
     }
-    reply(mut s,c.id,200,"null")
+    let _ = q.save_rows(mut p, rows)
+}
+
+priv fn Transfers.remove_copies(mut q: Transfers, p: Profile, conn: ActiveConnection, removed: Vec<str>) needs { db.Native, std.sys.Fs } {
+    for entry in removed {
+        let grant = wire.text(wire.field(entry, "ticket"), "downloadId")
+        if wire.uuid(grant) && !conn.token.is_empty() {
+            q.revoke.push(.Revoke { origin: conn.origin.clone(), token: conn.token.clone(), pin: pin_for(conn.certificate), grant })
+        }
+        if !remove_copy(p, wire.text(entry, "id")) { q.error = "Could not remove the downloaded file." }
+    }
+}
+
+priv fn Transfers.add_item(mut q: Transfers, mut rows: Vec<str>, conn: ActiveConnection, item: str, show: str, now: i64) needs { db.Native } {
+    if rows.find_index(|r| wire.text(r, "connectionId") == conn.id && wire.text(r, "itemId") == item) is .Some(i) {
+        if show.is_empty() {
+            rows[i] = wire.overlay(rows[i], r#"{"autoShowId":null}"#)
+            if wire.one_of(wire.text(rows[i], "status"), ["failed","paused","waiting"]) {
+                rows[i] = wire.overlay(rows[i], r#"{"status":"queued","pausedByUser":false,"reason":null}"#)
+            }
+        }
+        return
+    }
+    if rows.len() >= 10000u64 { q.error = "Too many downloads."; return }
+    let id = db.uuid() ?? { q.error = wire.DOWNLOAD_SAVE_ERROR; return }
+    let auto = if show.is_empty() { "null" } else { wire.quote(show) }
+    rows.push("""
+        {"id":"$id","itemId":"$item","connectionId":${wire.quote(conn.id)},"serverId":${wire.quote(wire.text(conn.identity, "serverId"))},
+         "status":"preparing","createdAtMs":$now,"keep":false,"pausedByUser":false,"downloadedBytes":0,"sizeBytes":0,"autoShowId":$auto,
+         "item":{"id":"$item","title":"Preparing…"},"watchedAtMs":null,"completedAtMs":null,"lastOpenedAtMs":null}
+    """)
+}
+
+priv fn Transfers.apply_rule(mut q: Transfers, mut p: Profile, conn: ActiveConnection, playing: str, show: str, ids: Vec<str>)
+    needs { db.Native, std.sys.Clock, std.sys.Fs } {
+    let removed: Vec<str> = []
+    let kept: Vec<str> = []
+    for entry in download_rows(p) {
+        let item = wire.text(entry, "itemId")
+        if wire.text(entry, "connectionId") == conn.id && wire.text(entry, "autoShowId") == show && wire.uuid(wire.text(entry, "id")) &&
+            item != playing && !ids.contains(item) && !wire.flag(entry, "keep") && wire.integer(entry, "watchedAtMs") <= 0 {
+            removed.push(entry.clone())
+        } else { kept.push(entry.clone()) }
+    }
+    let now = std.sys.Clock.wall().ns / 1000000
+    let before = kept.len()
+    for item in ids { q.add_item(mut kept, conn, item, show, now) }
+    if (removed.is_empty() && before == kept.len()) || !q.error.is_empty() || !q.save_rows(mut p, kept) { return }
+    q.remove_copies(p, conn, removed)
+}
+
+priv fn Transfers.plan_shows(mut q: Transfers, p: Profile, conn: ActiveConnection) {
+    q.shows.clear()
+    if conn.offline || !wire.flag(wire.field(conn.identity, "capabilities"), "adjacentEpisodes") { return }
+    for raw in wire.elements(wire.field(p.downloads_json, "shows")) {
+        let rule = std.json.decode<wire.ShowRule>(raw) ?? { continue }
+        if rule.connectionId == conn.id && wire.uuid(rule.showId) && rule.episodes > 0 && rule.episodes <= 5 { q.shows.push(rule) }
+    }
+}
+
+pub fn Transfers.command(mut q: Transfers, mut p: Profile, conn: ActiveConnection, playing: str, action: str, payload: str)
+    needs { db.Native, std.sys.Fs, std.sys.Clock } {
+    q.dirty = true
+    if !p.downloads_loaded { q.error = wire.DOWNLOAD_INDEX_ERROR; return }
+    if action == "state" {
+        if conn.offline { q.reconcile(mut p, conn, playing, std.sys.Clock.wall().ns / 1000000, []) }
+        return
+    }
+    if action == "sync" {
+        q.error = ""
+        q.check_pending = !conn.offline && wire.flag(wire.field(conn.identity, "capabilities"), "downloads")
+        q.plan_shows(p, conn)
+        return
+    }
+    q.error = ""
+    if action == "updateSettings" {
+        let cfg = wire.DownloadSettings {}.patch(wire.field(p.downloads_json, "settings")) ?? wire.DownloadSettings {}
+        let next = cfg.patch(payload) ?? { q.error = "Invalid download settings."; return }
+        let state = wire.overlay(p.downloads_json, "{\"settings\":${std.json.encode(next)}}")
+        if q.save(mut p, state) { q.reconcile(mut p, conn, playing, std.sys.Clock.wall().ns / 1000000, []) }
+        return
+    }
+    if action == "clearCache" {
+        let dir = p.path("cache")
+        if (try std.sys.Fs.list(dir)) is .Ok(entries) {
+            for e in entries { let _ = try host.remove_file(std.path.join(dir, e.name)) }
+        }
+        return
+    }
+    if conn.id.is_empty() { return }
+    if action == "showRule" {
+        let sid = wire.text(payload, "showId")
+        if !wire.uuid(sid) || !wire.one_of(wire.field(payload, "episodes"), ["null","1","3","5"]) { return }
+        let shows = wire.elements(wire.field(p.downloads_json, "shows"))
+        shows.retain(|sh| wire.text(sh, "showId") != sid || wire.text(sh, "connectionId") != conn.id)
+        if wire.field(payload, "episodes") != "null" {
+            shows.push(wire.extend(payload, "\"connectionId\":${wire.quote(conn.id)}"))
+        }
+        let state = wire.overlay(p.downloads_json, "{\"shows\":[${std.text.join(shows, ",")}]}")
+        if !q.save(mut p, state) { return }
+        if wire.field(payload, "episodes") == "null" { q.apply_rule(mut p, conn, playing, sid, []) }
+        q.plan_shows(p, conn)
+        return
+    }
+
+    let rows = download_rows(p)
+    if action == "add" {
+        if conn.offline || conn.token.is_empty() { q.error = "Connect to the server to download."; return }
+        let now = std.sys.Clock.wall().ns / 1000000
+        for raw in wire.elements(wire.field(payload, "itemIds")) {
+            let item = std.json.Cursor.new(raw).as_str() ?? { continue }
+            if !wire.uuid(item) { continue }
+            q.add_item(mut rows, conn, item, "", now)
+            if !q.error.is_empty() { return }
+        }
+        let _ = q.save_rows(mut p, rows)
+        return
+    }
+
+    let target = wire.text(payload, "id")
+    let kept: Vec<str> = []
+    let removed: Vec<str> = []
+    for entry in rows {
+        let id = wire.text(entry, "id")
+        let status = wire.text(entry, "status")
+        if wire.text(entry, "connectionId") != conn.id || (action != "removeAll" && id != target) || !wire.uuid(id) {
+            kept.push(entry.clone())
+        } else if action == "remove" || action == "removeAll" {
+            if action == "removeAll" && wire.flag(payload, "watchedOnly") && (wire.integer(entry, "watchedAtMs") <= 0 || wire.flag(entry, "keep")) {
+                kept.push(entry.clone())
+            } else { removed.push(entry.clone()) }
+        } else if action == "pause" && status != "completed" {
+            kept.push(wire.overlay(entry, r#"{"status":"paused","pausedByUser":true}"#))
+        } else if action == "resume" && status != "completed" {
+            kept.push(wire.overlay(entry, r#"{"status":"queued","pausedByUser":false,"reason":null}"#))
+        } else if action == "keep" {
+            kept.push(wire.overlay(entry, "{\"keep\":${wire.flag(payload, "keep")}}"))
+        } else { kept.push(entry.clone()) }
+    }
+    if !q.save_rows(mut p, kept) { return }
+    q.remove_copies(p, conn, removed)
+}
+
+priv fn sum_dir_bytes(dir: str) -> i64 needs { std.sys.Fs } {
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(es) => es
+        .Err(_) => return 0
+    }
+    let total = 0
+    for e in entries {
+        let p = std.path.join(dir, e.name)
+        let meta = std.sys.Fs.stat(p) ?? { continue }
+        if meta.kind == .File { total += meta.len.to_i64() }
+    }
+    total
+}
+
+pub fn Transfers.snapshot(q: Transfers, p: Profile) -> str needs { net.Http, std.sys.Fs, std.Unsafe } {
+    let state = if p.downloads_json.is_empty() { default_downloads_json() } else { p.downloads_json.clone() }
+    let storage = if net.volume_space(p.dir) is .Some(volume) {
+        let settings = wire.DownloadSettings {}.patch(wire.field(state, "settings")) ?? wire.DownloadSettings {}
+        std.json.encode(wire.StorageUsage {
+            downloadBytes: sum_dir_bytes(p.path("downloads/files"))
+            cacheBytes: sum_dir_bytes(p.path("cache"))
+            freeBytes: volume.available
+            totalBytes: volume.total
+            minimumFreeBytes: client.minimum_free_bytes(volume.total, settings.minimumFreeSpacePercent)
+        })
+    } else { "null" }
+    wire.overlay(state, "{\"storage\":$storage,\"error\":${wire.quote(q.error)}}")
 }

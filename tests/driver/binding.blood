@@ -1,13 +1,12 @@
 namespace pw
 
-// Playwright has separate remote objects for an Electron application and a frame.
 // Expression construction stays here so a scenario passes only method names and JSON data.
 pub struct Binding {
     priv path:str
 }
 
 pub fn global() -> Binding { Binding {path:"globalThis"} }
-pub fn electron() -> Binding { Binding {path:"api"} }
+pub fn arg_root() -> Binding { Binding {path:"api"} }
 pub fn document() -> Binding { global().get("document") }
 
 pub fn Binding.get(b:Binding, key:str) -> Binding { Binding {path:"${b.path}[${wire.quote(key)}]"} }
@@ -15,9 +14,6 @@ pub fn Binding.method(b:Binding, key:str, json_arguments:Vec<str>) -> Binding {
     Binding {path:"${b.get(key).path}(${std.text.join(json_arguments,",")})"}
 }
 pub fn dom(css:str) -> Binding { document().method("querySelector",[wire.quote(css)]) }
-pub fn lumen(service:str, method:str, args:Vec<str>) -> Binding {
-    global().get("lumen").get(service).method(method,args)
-}
 
 priv fn expression(b:Binding, main:bool) -> str {
     let async_call = b.path.starts_with("(await ")
@@ -58,20 +54,6 @@ pub fn Driver.evaluate(mut d:Driver, p:Page, binding:Binding) -> str needs { std
     unpack(wire.field(result,"value"))?
 }
 
-pub fn Driver.main_process(mut d:Driver, app:str, binding:Binding) -> str needs { std.sys.Clock } fails { wire.Error } {
-    d.main_result(app,binding,TIMEOUT)?
-}
-
-pub fn Driver.main_result(mut d:Driver, app:str, binding:Binding, limit:u64) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let ticket = d.send(app,"evaluateExpression",expression(binding,true),limit)?
-    let result = d.wait(ticket,deadline(limit))?
-    unpack(wire.field(result,"value"))?
-}
-
-pub fn Driver.ipc(mut d:Driver, p:Page, service:str, method:str, args:Vec<str>) -> str needs { std.sys.Clock } fails { wire.Error } {
-    d.evaluate(p,lumen(service,method,args))?
-}
-
 pub fn Driver.perform(mut d:Driver, p:Page, binding:Binding) needs { std.sys.Clock } fails { wire.Error } {
     let _ = d.evaluate(p,binding)?
 }
@@ -108,7 +90,7 @@ pub fn Driver.observe(mut d:Driver, p:Page, binding:Binding) -> str needs { std.
 
 pub fn Driver.settle(mut d:Driver, handle:str) -> str needs { std.sys.Clock } fails { wire.Error } {
     defer { let _ = try d.call(handle,"dispose","{}") }
-    let raw = d.call(handle,"evaluateExpression",expression(electron().get("0"),true))?
+    let raw = d.call(handle,"evaluateExpression",expression(arg_root().get("0"),true))?
     let values = wire.elements(unpack(wire.field(raw,"value"))?)
     if values.len() != 1 { fail wire.bad("Missing request result.") }
     if wire.text(values[0],"status") != "fulfilled" { fail wire.bad(wire.text(values[0],"reason")) }

@@ -3,14 +3,9 @@ namespace build
 priv const ARCHES:[str;2] = ["amd64","arm64"]
 
 priv fn installer_kind(name:str, version:str) -> str fails { wire.Error } {
-    if name == "latest.yml" { return "feed" }
-    if name == "Lumen-Setup-$version.exe.blockmap" { return "blockmap" }
-    if name == "Lumen-Setup-$version.exe" { return "setup" }
-    if name == "Lumen-Portable-$version.exe" { return "portable" }
-    if name == "Lumen-$version.AppImage" { return "AppImage" }
-    if name == "lumen-desktop_${version}_amd64.deb" { return "deb" }
-    if name == "Lumen-$version-arm64.dmg" { return "dmg" }
-    if name == "Lumen-$version-arm64-mac.zip" { return "zip" }
+    if name == "Lumen-$version-win-x64.zip" { return "win-zip" }
+    if name == "Lumen-$version-linux.tar.gz" { return "linux-tar" }
+    if name == "Lumen-$version-arm64.tar.gz" { return "mac-tar" }
     fail wire.bad("Unexpected desktop artifact $name.")
 }
 
@@ -26,12 +21,11 @@ priv fn desktop_assets(dir:str, version:str) -> Vec<str> needs { Hash,std.sys.Fs
             if item.kind != .File { fail wire.bad("Expected a regular release file.") }
             let kind = installer_kind(item.name,version)?
             if kinds.contains(kind) { fail wire.bad("Duplicate $kind artifact.") }
-            if kind == "feed" { verify_feed(path)? }
             kinds.push(kind)
             assets.push("$path/${item.name}")
         }
     }
-    if kinds.len() != 8 { fail wire.bad("Expected six desktop installers, the Windows update feed and its block map.") }
+    if kinds.len() != 3 { fail wire.bad("Expected native desktop archives for Linux, macOS, and Windows.") }
     assets
 }
 
@@ -129,31 +123,20 @@ priv fn promote_release() needs { std.sys.Env,std.sys.Process,std.sys.Fs } fails
     host.run(["gh","release","upload","server-latest","$dir/latest-version","--clobber"])?
 }
 
-test "the release needs all six installers and a matching Windows feed" {
+test "the release needs native desktop archives for all three platforms" {
     provide { std.sys.Host,Hash } {
         let dir = scratch()?
         defer { std.sys.Fs.remove_tree(dir) ?? () }
         let v = wire.DESKTOP_VERSION
-        let windows = "$dir/windows"
-        host.ensure_dir(windows)?
-        let installer = "Lumen-Setup-$v.exe"
-        let feed = "version: $v\npath: $installer\nsha512: ${sha512("installer")?}\n"
-        host.write("$windows/latest.yml",feed)?
-        host.write("$windows/$installer","installer")?
-        host.write("$windows/$installer.blockmap","map")?
-        host.write("$windows/Lumen-Portable-$v.exe","portable")?
+        host.ensure_dir("$dir/windows")?
+        host.write("$dir/windows/Lumen-$v-win-x64.zip","win")?
         assert (try desktop_assets(dir,v)) is .Err(_)
         host.ensure_dir("$dir/linux")?
         host.ensure_dir("$dir/mac")?
-        host.write("$dir/mac/Lumen-$v-arm64-mac.zip","zip")?
-        host.write("$dir/mac/Lumen-$v-arm64.dmg","dmg")?
-        host.write("$dir/linux/Lumen-$v.AppImage","image")?
-        host.write("$dir/linux/lumen-desktop_${v}_amd64.deb","deb")?
-        assert desktop_assets(dir,v)?.len() == 8
-        host.write("$dir/mac/Lumen-$v.AppImage","duplicate")?
-        assert (try desktop_assets(dir,v)) is .Err(_)
-        host.remove_file("$dir/mac/Lumen-$v.AppImage")?
-        host.write("$windows/$installer","different")?
+        host.write("$dir/mac/Lumen-$v-arm64.tar.gz","mac")?
+        host.write("$dir/linux/Lumen-$v-linux.tar.gz","linux")?
+        assert desktop_assets(dir,v)?.len() == 3
+        host.write("$dir/mac/Lumen-$v-linux.tar.gz","duplicate")?
         assert (try desktop_assets(dir,v)) is .Err(_)
     }
 }

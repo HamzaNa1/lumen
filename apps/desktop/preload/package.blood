@@ -1,5 +1,0 @@
-Package {
-    name: "preload"
-    deps: [Dep { name:"js",allow_ffi:true }, Dep { name:"wire" }]
-    ffi: Ffi { symbols: ["mount","dispatch"] }
-}

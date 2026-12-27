@@ -1,0 +1,108 @@
+namespace desktop
+
+pub struct DecodedArt {
+    w: u64
+    h: u64
+    pixels: Vec<u8>
+}
+
+pub fn fetch_artwork(origin: str, token: str, pin: str, url: str) -> Option<std.bytes.Bytes> needs { net.Http } {
+    if origin.is_empty() { return .None }
+    let rel = url.strip_prefix("lumen-artwork://") ?? (url.strip_prefix("/api/v1/") ?? url)
+    let api_path = if rel.starts_with("/") { rel } else { "/$rel" }
+    let headers: Vec<str> = []
+    if !token.is_empty() { headers.push("Authorization: Bearer $token") }
+    let full = "$origin/api/v1$api_path"
+    let eff_pin = if full.starts_with("https://") { pin.clone() } else { "" }
+    let reply = match try net.fetch(net.Fetch { url: full, method: "GET", headers, timeout: 10000u64, connect_timeout: 4000u64, limit: 8388608u64, pin: eff_pin }) {
+        .Ok(r) => r
+        .Err(_) => return .None
+    }
+    if reply.status < 200 || reply.status >= 300 || reply.bytes.is_empty() { return .None }
+    .Some(reply.bytes)
+}
+
+pub fn fetch_and_decode_artwork_pinned(
+    origin: str,
+    token: str,
+    pin: str,
+    url: str,
+    soften: bool,
+    download_art: str,
+) -> Option<DecodedArt> needs { net.Http, std.sys.Fs } {
+    let bytes = if (try url.strip_prefix("lumen-download://")) is .Ok(id) {
+        if !wire.uuid(id) { return .None }
+        std.sys.Fs.read_regular_bounded_nofollow(std.path.join(download_art, "$id.bin"), 8388608u64) ?? { return .None }
+    } else {
+        fetch_artwork(origin, token, pin, url) ?? { return .None }
+    }
+    let img = match try image.decode(bytes.view_of(), image.Caps.default()) {
+        .Ok(decoded) => decoded
+        .Err(_) => return .None
+    }
+    if soften { soften_poster(mut img) }
+    .Some(DecodedArt { w: img.w.to_u64(), h: img.h.to_u64(), pixels: img.pixels })
+}
+
+// At hero size, linear sampling of this small texture softens the background
+// without running a blur on each frame. Keep the work on the decode worker.
+priv fn soften_poster(mut img: image.Image) {
+    let h = (16u64 * img.h.to_u64() + img.w.to_u64()/2) / img.w.to_u64()
+    let height = if h == 0 { 1u32 } else if h > 64 { 64u32 } else { h.to_u32() }
+    let small = match try image.resize(img, 16u32, height) {
+        .Ok(v) => v
+        .Err(_) => return
+    }
+    for i in 0..small.pixels.len() / 4u64 {
+        let p = i * 4u64
+        let luma = (small.pixels[p].to_i32() * 213 + small.pixels[p + 1].to_i32() * 715 + small.pixels[p + 2].to_i32() * 72) / 1000
+        for c in 0..3u64 {
+            let value = (small.pixels[p + c].to_i32() * 13 - luma * 3) / 10
+            small.pixels[p + c] = if value < 0 { 0u8 } else if value > 255 { 255u8 } else { value.to_u8() }
+        }
+    }
+    img = move small
+}
+
+pub fn fetch_updates_json(releases_url: str, auto_val: bool) -> str needs { net.Http } {
+    if releases_url.is_empty() {
+        return "{\"status\":\"idle\",\"version\":\"\",\"automatic\":null,\"releaseUrl\":\"\"}"
+    }
+    let reply = match try net.fetch(net.Fetch { url: releases_url.clone(), method: "GET", timeout: 5000u64, connect_timeout: 3000u64, limit: 262144u64 }) {
+        .Ok(r) => r
+        .Err(_) => return "{\"status\":\"idle\",\"version\":\"\",\"automatic\":$auto_val,\"releaseUrl\":\"\"}"
+    }
+    if reply.status < 200 || reply.status >= 300 {
+        return "{\"status\":\"idle\",\"version\":\"\",\"automatic\":$auto_val,\"releaseUrl\":\"\"}"
+    }
+    let body = reply.bytes.to_str() ?? ""
+    let tag = wire.text(body, "tag_name")
+    let ver = tag.strip_prefix("desktop-v") ?? (tag.strip_prefix("v") ?? tag)
+    let html = wire.text(body, "html_url")
+    if !ver.is_empty() && ver != wire.DESKTOP_VERSION {
+        return "{\"status\":\"available\",\"version\":${wire.quote(ver)},\"automatic\":$auto_val,\"releaseUrl\":${wire.quote(html)}}"
+    }
+    "{\"status\":\"idle\",\"version\":${wire.quote(wire.DESKTOP_VERSION)},\"automatic\":$auto_val,\"releaseUrl\":\"\"}"
+}
+
+pub fn check_updates_json(p: Profile) -> str needs { net.Http, std.sys.Env } {
+    fetch_updates_json(host.env("LUMEN_E2E_RELEASES_URL"), wire.flag(p.update_json, "automatic"))
+}
+
+pub fn save_update_automatic(mut p: Profile, enabled: bool) needs { std.sys.Fs } {
+    let next = wire.overlay(p.update_json, "{\"automatic\":$enabled}")
+    p.update_json = next.clone()
+    let _ = write_json_private(p.path("update-settings.json"), next)
+}
+
+pub fn save_super_resolution(mut p: Profile, enabled: bool) needs { std.sys.Fs } {
+    let next = wire.overlay(p.video_json, "{\"superResolution\":$enabled}")
+    p.video_json = next.clone()
+    let _ = write_json_private(p.path("video-settings.json"), next)
+}
+
+test "no automatic controls without an update channel" {
+    provide { net.Http } {
+        assert wire.field(fetch_updates_json("", true), "automatic") == "null"
+    }
+}
