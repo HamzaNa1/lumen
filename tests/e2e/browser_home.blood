@@ -64,11 +64,10 @@ priv fn refresh_home(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } fails {
     let other = pw.button("Play Other")
     let unavailable = pw.Rule {exact:HOME_URL,action:"abort"}
     d.clock(p)?
-    d.routes(p,[unavailable.clone()])?
+    d.routes(p,[pw.Rule {exact:HOME_URL,action:"abort",count:1},delayed_sidebar()])?
     sign_in(mut d,p,ADMIN,false)?
     d.visible(p,pw.text("Couldn’t load Home"))?
-    d.routes(p,[])?
-    d.click(p,retry)?
+    retry_during_sidebar_load(mut d,p,"movies")?
     d.visible(p,watching)?
     d.visible(p,pw.text("Under 1m left"))?
     d.click(p,OPEN_SEARCH)?
@@ -167,9 +166,9 @@ priv fn browser_visibility(mut d:pw.Driver, p:pw.Page) needs { std.sys.Clock } f
     d.press(p,"internal:role=button[name=/^Film/]","Enter")?
     let more = pw.button("More options for Film")
     d.hover(p,more)?
-    let _ = d.call(p.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_down(p)?
     d.visible(p,pw.role("menuitem","Movie settings"))?
-    let _ = d.call(p.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_up(p)?
     d.key(p,"Escape")?
     d.hidden(p,pw.role("menuitem","Movie settings"))?
     d.press(p,more,"Enter")?

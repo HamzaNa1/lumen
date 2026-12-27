@@ -81,12 +81,12 @@ priv fn browser_library(mut d:pw.Driver, lab:Lab) needs { db.Native,std.sys.Cloc
     d.activate(p,"Try again")?
     d.url_contains(p,"/library/${movies.id}")?
     d.exact_count(p,GRID_TITLES,50)?
-    d.routes(p,[pw.Rule {prefix:"/api/v1/items?",action:"reply",text:r#"{"items":[{}],"nextCursor":null}"#}])?
+    d.routes(p,[pw.Rule {prefix:"/api/v1/items?",action:"reply",text:r#"{"items":[{}],"nextCursor":null}"#,count:1},delayed_sidebar()])?
     d.reload(p)?
     d.visible(p,pw.text("Couldn’t load this library"))?
     d.exact_count(p,GRID_TITLES,0)?
-    d.routes(p,[])?
-    d.activate(p,"Try again")?
+    retry_during_sidebar_load(mut d,p,"movies")?
+    d.visible(p,pw.role("heading","movies"))?
     d.exact_count(p,GRID_TITLES,50)?
     d.routes(p,[next_page_rule("items",false)])?
     web_route(mut d,lab,p,"/library")?
@@ -191,11 +191,15 @@ priv fn browser_search(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
         files.push("$title.mp4")
     }
     let _ = library(mut d,lab,token,"movies",files)?
-    let p = logged_browser(mut d,lab)?
+    let p = open_browser(mut d,lab,lab.config.project)?
+    d.routes(p,[delayed_sidebar(),next_page_rule("search",false)])?
+    sign_in(mut d,p,ADMIN,false)?
     d.click(p,OPEN_SEARCH)?
-    d.routes(p,[next_page_rule("search",false)])?
     d.fill(p,SEARCH_BOX,"Film")?
     d.exact_count(p,GRID_TITLES,50)?
+    let libraries = d.hold_request(p,"libraries")?
+    d.release(libraries)?
+    d.visible(p,primary("movies"))?
     d.scroll_end(p,GRID_TITLES)?
     d.visible(p,pw.button("Try again"))?
     d.text_list(p,GRID_TITLES,first_page)?
@@ -253,9 +257,13 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.activate(p,"Refresh")?
     d.contains(p,pw.role("status",""),"unavailable")?
     d.exact_count(p,active,0)?
-    d.routes(p,[])?
+    d.routes(p,[pw.Rule {exact:health.clone(),count:1}])?
     d.activate(p,"Refresh")?
+    let pending = d.hold_request(p,"")?
+    d.enabled(p,pw.button("Refresh"),false)?
+    d.release(pending)?
     d.wait_for(p,containing(active,"Film"),"visible",pw.NATIVE_TIMEOUT)?
+    d.enabled(p,pw.button("Refresh"),true)?
     d.routes(p,[mock_code(health,503)])?
     d.advance(p,15001,false)?
     d.contains(p,pw.role("status",""),"unavailable")?

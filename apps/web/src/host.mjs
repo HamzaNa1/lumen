@@ -67,40 +67,61 @@ function applyClipIndex(ctx, clips, clipCount, clipIx) {
   ctx.clip()
 }
 
-function drawStroke(ctx, frame, dv, off) {
-  const color = decodeHalfColor(dv, off + 40)
-  if (!color) return
-  const p0x = dv.getFloat32(off + 0, true)
-  const p0y = dv.getFloat32(off + 4, true)
-  const cx = dv.getFloat32(off + 8, true)
-  const cy = dv.getFloat32(off + 12, true)
-  const p2x = dv.getFloat32(off + 16, true)
-  const p2y = dv.getFloat32(off + 20, true)
-  const halfW = dv.getFloat32(off + 24, true)
-  const clipIx = dv.getUint32(off + 48, true)
-  const caps = dv.getUint32(off + 56, true)
-  const kind = dv.getUint32(off + 60, true)
-  ctx.save()
-  applyClipIndex(ctx, frame.clips, frame.clipCount, clipIx)
-  ctx.beginPath()
-  if (kind === 2) {
-    // STROKE_ARC: p0=(center.x, center.y), c=(a0_rad, a1_rad), p2.x=radius
-    ctx.arc(p0x, p0y, Math.max(0.1, p2x), cx, cy, cy < cx)
-  } else {
-    ctx.moveTo(p0x, p0y)
-    ctx.quadraticCurveTo(cx, cy, p2x, p2y)
+// Join adjacent segments with the same paint so a rounded corner is stroked only once.
+function continuesPath(dv, a, b) {
+  if (dv.getUint32(b + 60, true) === 2 ||
+      dv.getFloat32(a + 16, true) !== dv.getFloat32(b, true) ||
+      dv.getFloat32(a + 20, true) !== dv.getFloat32(b + 4, true)) return false
+  // Width, premultiplied RGBA, clip and caps must match.
+  for (const word of [24, 40, 44, 48, 56]) {
+    if (dv.getUint32(a + word, true) !== dv.getUint32(b + word, true)) return false
   }
-  ctx.strokeStyle = color
-  ctx.lineWidth = Math.max(0.5, halfW * 2)
-  ctx.lineCap = caps & 1 ? 'round' : 'butt'
-  ctx.lineJoin = 'round'
-  if (caps & 16) {
-    const period = decodeHalf(dv.getUint16(off + 38, true))
-    const duty = dv.getUint8(off + 52) / 255
-    ctx.setLineDash([period * duty, period * (1 - duty)])
+  return true
+}
+
+function drawStrokes(ctx, frame, dv, start, end) {
+  const size = STRIDE.stroke
+  for (let off = start; off < end; off += size) {
+    const color = decodeHalfColor(dv, off + 40)
+    if (!color) continue
+    const sx = dv.getFloat32(off, true)
+    const sy = dv.getFloat32(off + 4, true)
+    const halfW = dv.getFloat32(off + 24, true)
+    const caps = dv.getUint32(off + 56, true)
+    ctx.save()
+    applyClipIndex(ctx, frame.clips, frame.clipCount, dv.getUint32(off + 48, true))
+    ctx.beginPath()
+    ctx.strokeStyle = color
+    ctx.lineWidth = Math.max(0.5, halfW * 2)
+    ctx.lineCap = caps & 1 ? 'round' : 'butt'
+    ctx.lineJoin = 'round'
+    if (caps & 16) {
+      const period = decodeHalf(dv.getUint16(off + 38, true))
+      const duty = dv.getUint8(off + 52) / 255
+      ctx.setLineDash([period * duty, period * (1 - duty)])
+    }
+    if (dv.getUint32(off + 60, true) === 2) {
+      const from = dv.getFloat32(off + 8, true)
+      const to = dv.getFloat32(off + 12, true)
+      ctx.arc(sx, sy, Math.max(0.1, dv.getFloat32(off + 16, true)), from, to, to < from)
+    } else {
+      ctx.moveTo(sx, sy)
+      for (;;) {
+        const x = dv.getFloat32(off + 16, true)
+        const y = dv.getFloat32(off + 20, true)
+        if (dv.getUint32(off + 60, true) === 0) ctx.lineTo(x, y)
+        else ctx.quadraticCurveTo(dv.getFloat32(off + 8, true), dv.getFloat32(off + 12, true), x, y)
+        if (x === sx && y === sy) {
+          ctx.closePath()
+          break
+        }
+        if (off + size >= end || (caps & 16) || !continuesPath(dv, off, off + size)) break
+        off += size
+      }
+    }
+    ctx.stroke()
+    ctx.restore()
   }
-  ctx.stroke()
-  ctx.restore()
 }
 
 function drawTriangle(ctx, frame, dv, off) {
@@ -181,21 +202,32 @@ function ellipsize(ctx, text, width) {
   return text.slice(0, stops[lo]) + end
 }
 
-function layoutText(ctx, runs) {
+function layoutText(ctx, runs, drawer) {
   const result = []
   for (const run of runs) {
     const { text, w, h, size, weight, face, align } = run
     if (!text || w <= 0 || h <= 0 || !size) continue
-    const font = textFont(face, size)
     const poster = align === 1 && weight === 600 && Math.abs(h - size * 1.25) < 0.1
+    // The poster line box retains the container-relative size to 1/64px.
+    const pt = poster ? Math.ceil(h * 64 / 1.25) / 64 : size
+    const font = textFont(face, pt)
+    const white = run.overlay && run.ink.startsWith('rgba(255,255,255,')
+    const popover = run.overlay && size === 14 && !drawer
     let spacing = '0px'
-    if (poster) spacing = `${-0.005 * size}px`
+    if (poster) spacing = `${-0.005 * pt}px`
     else if (size === 11 && h === 17 && weight === 600) spacing = '0.22px'
-    else if (align === 0 && weight >= 600 && (size >= 15 || (run.overlay && size === 14))) spacing = `${size * (size >= 30 ? -0.02 : size >= 22 ? -0.015 : -0.01)}px`
+    else if (run.overlay && size === 11 && weight === 600) spacing = '0.66px'
+    else if (align === 0 && weight >= 600 && !white && (size >= 15 || popover)) spacing = `${size * (size >= 30 ? -0.02 : size >= 22 ? -0.015 : -0.01)}px`
     ctx.font = font
     ctx.letterSpacing = spacing
     const metrics = ctx.measureText(text)
     const advance = metrics.width
+    // Snap the start of centered and right-aligned text to the CSS layout grid.
+    if (poster) {
+      const inset = (w - advance) / 2
+      run.x += Math.floor(inset * 64) / 64 - inset
+    }
+    if (align === 2) run.x += advance - Math.ceil(advance * 64) / 64
     const ascent = metrics.fontBoundingBoxAscent ?? size
     const descent = metrics.fontBoundingBoxDescent ?? size * 0.3
     const lineHeight = h >= size * 1.14 && h <= size * 1.6 ? h : Math.floor(size * (size >= 20 ? 1.2 : 1.45) * 64) / 64
@@ -244,6 +276,34 @@ function paintText(ctx, run, scale) {
   ctx.restore()
 }
 
+const actionBlur = 10
+
+function drawerAction(frame, view, at) {
+  return frame.drawerOpen && view.getFloat32(at + QUAD.rect + 8, true) === view.getFloat32(at + QUAD.rect + 12, true)
+}
+
+// A drawer action and the artwork behind it share a canvas. A CSS backdrop
+// there would only filter the video beneath both of them.
+function blurDrawerAction(ctx, view, at, scale, opacity) {
+  const x = view.getFloat32(at + QUAD.rect, true) * scale
+  const y = view.getFloat32(at + QUAD.rect + 4, true) * scale
+  const radius = view.getFloat32(at + QUAD.rect + 8, true) * scale / 2
+  if (!(radius > 0) || !('filter' in ctx)) return
+  const blur = actionBlur * scale
+  const side = 2 * radius + 6 * blur
+  const left = x - 3 * blur
+  const top = y - 3 * blur
+  ctx.save()
+  ctx.resetTransform()
+  ctx.beginPath()
+  ctx.arc(x + radius, y + radius, radius, 0, Math.PI * 2)
+  ctx.clip()
+  ctx.filter = 'blur(' + blur + 'px)'
+  ctx.globalAlpha = opacity
+  ctx.drawImage(ctx.canvas, left, top, side, side, left, top, side, side)
+  ctx.restore()
+}
+
 // A CSS box shadow stops at the panel edge. A canvas shadow also darkens
 // the video under a translucent fill unless the inside is clipped out.
 function paintPanels(ctx, frame, width, height, scale, view, start, end) {
@@ -252,7 +312,14 @@ function paintPanels(ctx, frame, width, height, scale, view, start, end) {
   const draw = quads => drawQuads2d(ctx, { ...frame, quads, count: quads.length / size }, width, height, scale, 'all', false)
   let begin = start
   for (let at = start; at < end; at += size) {
-    if (view.getUint32(at + QUAD.kind, true) !== QUAD_KIND.rect || !half(at + QUAD.shadow + 6)) continue
+    if (view.getUint32(at + QUAD.kind, true) !== QUAD_KIND.rect) continue
+    if ((view.getUint32(at + QUAD.flags, true) & QUAD_FROST) && drawerAction(frame, view, at)) {
+      if (begin < at) draw(frame.quads.subarray(begin, at))
+      begin = at
+      blurDrawerAction(ctx, view, at, scale, half(at + QUAD.border + 6))
+      continue
+    }
+    if (!half(at + QUAD.shadow + 6)) continue
     const alpha = half(at + QUAD.fill + 6)
     if (!alpha || alpha >= 1) continue
     if (begin < at) draw(frame.quads.subarray(begin, at))
@@ -290,7 +357,8 @@ function paintBackdrop(parent, index, dv, at) {
   pane.style.top = box(4)
   pane.style.width = box(8)
   pane.style.height = box(12)
-  pane.style.backdropFilter = pane.style.width === pane.style.height ? 'blur(10px)' : 'blur(24px) saturate(140%)'
+  pane.style.backdropFilter = half(QUAD.radii) === 0 ? 'blur(20px)' :
+    pane.style.width === pane.style.height ? 'blur(' + actionBlur + 'px)' : 'blur(24px) saturate(140%)'
   pane.style.borderRadius = [0, 2, 4, 6].map(i => half(QUAD.radii + i) + 'px').join(' ')
   pane.style.opacity = half(QUAD.border + 6)
 }
@@ -314,7 +382,9 @@ function paintScene(frame, width, height, scale, baseInk, overlayInk, imageMap, 
     let span
     for (let off = 0; off < bytes.length; off += stride) {
       const flags = dv.getUint32(off + flagOffset, true)
-      if (paint === null && (flags & QUAD_FROST)) paintBackdrop(backdrops, panes++, dv, off)
+      if (paint === null && (flags & QUAD_FROST) && !drawerAction(frame, dv, off)) {
+        paintBackdrop(backdrops, panes++, dv, off)
+      }
       const band = (flags & QUAD_OVERLAY_BAND_MASK) >>> QUAD_OVERLAY_BAND_SHIFT
       const id = (flags & QUAD_OVERLAY ? 256 : 0) + band
       if (id !== last) {
@@ -329,7 +399,7 @@ function paintScene(frame, width, height, scale, baseInk, overlayInk, imageMap, 
   while (backdrops.childElementCount > panes) backdrops.lastElementChild.remove()
   collect(frame.tris, STRIDE.tri, 52, drawTriangle)
   collect(frame.images, STRIDE.image, 60, drawImage)
-  collect(frame.strokes, STRIDE.stroke, 56, drawStroke)
+  collect(frame.strokes, STRIDE.stroke, 56, drawStrokes)
   for (const run of frame.runs) getBand((run.overlay ? 256 : 0) + run.band).runs.push(run)
 
   for (const id of [...bands.keys()].sort((a, b) => a - b)) {
@@ -339,6 +409,8 @@ function paintScene(frame, width, height, scale, baseInk, overlayInk, imageMap, 
       const { paint, dv, stride, start, end: limit } = span
       if (paint === null) {
         paintPanels(ctx, frame, width, height, scale, dv, start, limit)
+      } else if (paint === drawStrokes) {
+        drawStrokes(ctx, frame, dv, start, limit)
       } else {
         for (let off = start; off < limit; off += stride) paint(ctx, frame, dv, off, imageMap)
       }
@@ -450,17 +522,21 @@ export async function startLumenWeb(wasmUrl) {
     else scheduleFrame()
   }
 
-  function dispatchUiMsg(msg) {
+  function queueUiMsg(msg) {
     const encoded = encoder.encode(JSON.stringify(msg))
     ensurePlane(planes.io, Math.max(encoded.length, 1))
     new Uint8Array(e.memory.buffer, planes.io.ptr, encoded.length).set(encoded)
     e.lumen_dispatch_msg(handle, BigInt(planes.io.ptr), BigInt(encoded.length))
+  }
+
+  function dispatchUiMsg(msg) {
+    queueUiMsg(msg)
     step(EV.tick)
   }
 
   const media = createWebMediaController(videoHost, deliverEvent)
-  function scrollContent(top) {
-    e.lumen_scroll_content(handle, top, BigInt(Math.round(performance.now() * 1e6)))
+  function scrollContent(top, choice = false) {
+    e.lumen_scroll_content(handle, top, BigInt(Math.round(performance.now() * 1e6)), Number(choice))
     scheduleFrame()
   }
   const updateSemantic = createSemanticMirror(access, accessOverlay, dispatchUiMsg, scrollContent)
@@ -721,7 +797,7 @@ export async function startLumenWeb(wasmUrl) {
     }
     if (surface.style.cursor !== next) surface.style.cursor = next
   }
-  function syncNativeControls(controls, focus, focusValue, modal, selAnchor, selCaret, fields) {
+  function syncNativeControls(controls, focus, focusValue, modal, selAnchor, selCaret, fields, transcoding) {
     lastControls = controls
     lastModal = modal
     const seen = new Set()
@@ -747,7 +823,8 @@ export async function startLumenWeb(wasmUrl) {
           el._box.appendChild(el)
           const lname = c.name.toLowerCase()
           const isSecret = lname.includes('password') || lname.includes('api key')
-          el.type = isSecret ? 'password' : 'text'
+          const numeric = fields[key]?.[3]
+          el.type = numeric ? 'number' : isSecret ? 'password' : 'text'
           if (lname === 'username') el.autocomplete = 'username'
           else if (lname === 'password') el.autocomplete = 'current-password'
           else if (lname === 'new password') el.autocomplete = 'new-password'
@@ -762,7 +839,16 @@ export async function startLumenWeb(wasmUrl) {
           else if (lname === 'name' && !modal) el.placeholder = 'Movie night'
           else if (lname === 'group password') el.placeholder = 'Password'
           else if (lname === 'new password') el.placeholder = 'Leave blank to keep the current password'
-          el._editorSync = bindEditor(el, c.id, commitEdit)
+          if (numeric) {
+            // Number inputs have their own stepper and do not support the text selection API.
+            const [name, maximum] = numeric
+            el.min = '1'
+            el.max = String(maximum)
+            el.required = true
+            el.oninput = () => dispatchUiMsg({ kind: 'field', name, value: el.value })
+          } else {
+            el._editorSync = bindEditor(el, c.id, commitEdit)
+          }
         } else {
           el.type = 'button'
           el.addEventListener('click', () => {
@@ -797,6 +883,9 @@ export async function startLumenWeb(wasmUrl) {
       box.style.width = `${Math.max(1, c.rect[2])}px`
       box.style.height = `${Math.max(1, c.rect[3])}px`
       if (wantTag === 'INPUT') {
+        if (transcoding && (c.flags & CTRL_OVERLAY)) {
+          if (!el.hasAttribute('form')) el.setAttribute('form', 'transcoding-settings')
+        } else el.removeAttribute('form')
         const [bg, left, right] = fields[key] || ['#1e1e21', 12, 12]
         el.style.setProperty('--field-bg', bg)
         if (box.className === 'search-field') {
@@ -824,7 +913,7 @@ export async function startLumenWeb(wasmUrl) {
               if (inFocusHandler) el.readOnly = prevRO
             }
           }
-        } else if (document.activeElement !== el && el.value !== val) {
+        } else if ((el.type === 'number' || document.activeElement !== el) && el.value !== val) {
           el.value = val
         }
       } else if (el.textContent !== c.name) {
@@ -900,9 +989,10 @@ export async function startLumenWeb(wasmUrl) {
     const nnames = pull(planes.names, nameCount)
     const nsurf = pull(planes.surfaces, surfCount)
 
+    const [layout, state] = readA11ySnapshot()
     const buf = e.memory.buffer
     const clips = new Uint8Array(buf, planes.clips.ptr, nc * STRIDE.clip)
-    const runs = layoutText(inkBase, readRuns(buf, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc))
+    const runs = layoutText(inkBase, readRuns(buf, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc), state?.player?.drawerOpen)
     const controls = readControls(buf, nctrl, nnames)
     const surfaces = readSurfaces(buf, nsurf)
     let focusValue = null
@@ -925,6 +1015,7 @@ export async function startLumenWeb(wasmUrl) {
       controls,
       surfaces,
       focus: lastFocus,
+      drawerOpen: state?.player?.drawerOpen,
       ring: !!(flags & FLAG_RING),
       modal: !!(flags & FLAG_MODAL),
     }
@@ -937,13 +1028,13 @@ export async function startLumenWeb(wasmUrl) {
     paintScene(frame, width, height, scale, inkBase, inkOver, imageMap, backdrops)
 
     syncPortals(surfaces)
-    const [layout, state] = readA11ySnapshot()
     const filterInput = layout[3]
     if (filterInput && !controls.some(c => c.id === BigInt(filterInput[0]))) {
       const [id, x, y, w, h, value, name] = filterInput
       controls.push({ id: BigInt(id), name, role: ROLE.textField, flags: 0, rect: [x, y, w, h], value, offscreen: true })
     }
-    syncNativeControls(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret, layout[4])
+    syncNativeControls(controls, lastFocus, focusValue, frame.modal, selAnchor, selCaret, layout[4],
+      state?.dialog === 'settings' && state.category === 'Transcoding')
     updateSemantic(state, width, layout, controls.filter(c => c.role !== ROLE.textField))
 
     const wake = decodeWakeup(flags, deadlineNs)
@@ -969,12 +1060,16 @@ export async function startLumenWeb(wasmUrl) {
     const ly = ev.clientY - r.top
     const x = Math.round(lx * 16)
     const y = Math.round(ly * 16)
+    if (media.isPlaying()) queueUiMsg({ kind: 'pointerMove' })
     step(EV.move, 0, x, y)
     updateCursorForPoint(lx, ly)
-    if (media.isPlaying()) dispatchUiMsg({ kind: 'pointerMove' })
   })
   surface.addEventListener('pointerdown', ev => {
     if (ev.target?.closest?.('button[data-blood-id], [data-lumen-semantic] :is(button, a, input, select, [role=option], [role=menuitem])')) return
+    if (accessOverlay.dataset.dialog && !ev.target.closest('input, .text-field')) {
+      ev.preventDefault()
+      accessOverlay.focus({ preventScroll: true })
+    }
     const [x, y] = pt(ev)
     step(EV.down, 0, x, y)
   })
@@ -987,6 +1082,8 @@ export async function startLumenWeb(wasmUrl) {
     if (ev.defaultPrevented || ev.ctrlKey || ev.altKey || ev.metaKey) return
     if (media.isPlaying()) {
       if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.deltaY === 0) return
+      if (ev.target?.closest?.('.show-drawer-body')) return
+      if (ev.target?.closest?.('.show-drawer-scrim')) { ev.preventDefault(); return }
       const panel = ev.target?.closest?.('.show-drawer, .media-player-settings-panel, .media-player-info, [role="dialog"], [role="menu"], [role="listbox"]')
       if (!panel) {
         ev.preventDefault()
@@ -1001,8 +1098,37 @@ export async function startLumenWeb(wasmUrl) {
     step(EV.scroll, 0, Math.round(-ev.deltaX * 16), Math.round(-ev.deltaY * 16))
   }, { passive: false })
 
+  function tabInDialog(reverse) {
+    const stops = Array.from(accessOverlay.querySelectorAll('button:enabled, input:enabled, a[href]'))
+      .filter(el => el.tabIndex >= 0 && !el.closest('[inert]'))
+    if (!stops.length) return
+    // Text fields and semantic buttons live under different parents. The canvas
+    // control order interleaves them as they appear in the settings form.
+    if (accessOverlay.dataset.dialog === 'settings') {
+      const order = new Map()
+      lastControls.forEach((c, i) => {
+        order.set(String(c.id), c.value === 'close-dialog' ? -1 : i)
+        if (c.value) order.set(c.value, i)
+        if (c.name) order.set('label:' + c.name, i)
+      })
+      const rank = el => order.get(el.dataset.bloodId || el.dataset.a11yKey || 'label:' + el.dataset.controlLabel) ?? lastControls.length
+      stops.sort((a, b) => rank(a) - rank(b))
+    }
+    const index = stops.indexOf(document.activeElement)
+    const next = index < 0 ? (reverse ? stops.length - 1 : 0) : (index + (reverse ? -1 : 1) + stops.length) % stops.length
+    const target = stops[next]
+    target.focus({ preventScroll: true })
+    // Handling Tab here bypasses the browser's selection of the field value.
+    if (target.matches('input:is([type=text], [type=number], [type=password])')) target.select()
+  }
+
   window.addEventListener('keydown', ev => {
     if (ev.defaultPrevented) return
+    if (ev.key === 'Tab' && accessOverlay.dataset.dialog && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault()
+      tabInDialog(ev.shiftKey)
+      return
+    }
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
       ev.preventDefault()
       step(EV.key, 1, 107, 0)
@@ -1010,6 +1136,7 @@ export async function startLumenWeb(wasmUrl) {
     }
     if (document.activeElement?.tagName === 'INPUT' && document.activeElement?.type !== 'range') {
       if (ev.key === 'Enter') {
+        if (document.activeElement.form) return
         step(EV.key, 0, 13, 0)
         return
       }
@@ -1017,13 +1144,12 @@ export async function startLumenWeb(wasmUrl) {
     }
     if ((ev.key === ' ' || ev.key === 'Enter') && (document.activeElement?.tagName === 'BUTTON' || document.activeElement?.tagName === 'A')) return
     if (media.isPlaying() && document.activeElement?.type !== 'range' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+      if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && ev.target?.closest?.('.show-drawer, [role="dialog"]')) return
       const pk = ev.key === ' ' ? (ev.repeat ? '' : 'space')
         : ev.key === 'ArrowLeft' ? 'left'
         : ev.key === 'ArrowRight' ? 'right'
         : ev.key === 'ArrowUp' ? 'up'
         : ev.key === 'ArrowDown' ? 'down'
-        : ev.key === 'Home' ? 'home'
-        : ev.key === 'End' ? 'end'
         : (ev.key === 'f' || ev.key === 'F') ? (ev.repeat ? '' : 'f')
         : (ev.key === 'm' || ev.key === 'M') ? (ev.repeat ? '' : 'm')
         : ev.key === '.' ? '.'

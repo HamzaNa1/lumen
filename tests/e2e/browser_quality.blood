@@ -5,9 +5,9 @@ priv const QUALITY_CHOICE:str = ".media-player-quality-row"
 priv const ORIGINAL_QUALITY:str = "internal:role=menuitemradio[name=/^Original/]"
 priv const ADAPTIVE_DURATION:u64 = 40
 
-priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool) -> Library needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool, fps:u64 = 24) -> Library needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
     let movies = new_library(lab,"movies")?
-    let args:Vec<str> = ["-f","lavfi","-i","testsrc2=size=1280x720:rate=24","-f","lavfi","-i","sine=frequency=440:sample_rate=48000"]
+    let args:Vec<str> = ["-f","lavfi","-i","testsrc2=size=1280x720:rate=$fps","-f","lavfi","-i","sine=frequency=440:sample_rate=48000"]
     if original {
         let path = std.path.join(lab.config.root,"captions.srt")
         host.write(path,"1\n00:00:00,000 --> 00:00:08,000\nOriginal\n\n2\n00:00:09,000 --> 00:00:39,000\nAfter the seek\n")?
@@ -37,6 +37,9 @@ priv fn video_blob(mut d:pw.Driver, p:pw.Page, blob:bool) needs { std.sys.Clock 
 priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Library) needs { std.sys.Clock } fails { wire.Error } {
     open_movie(mut d,lab,p,movies)?
     video_blob(mut d,p,false)?
+    actual_cues(mut d,p,"Original")?
+    // WebKit can reset the selected track when it discovers the in-band MP4 subtitles.
+    let _ = d.evaluate(p,pw.dom("video track").get("track").assign("mode","\"disabled\""))?
     actual_cues(mut d,p,"Original")?
     if lab.config.project == "webkit" { return }
     show_options(mut d,p)?
@@ -124,6 +127,7 @@ priv fn auto_quality(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library) needs 
     }
     show_options(mut d,p)?
     d.text_is(p,QUALITY_DISPLAY,"Auto (720p)")?
+    check(d.times(p,"request","GET","p/1.ts") == 1,"Auto replaced the second video segment during recovery.")?
     check(d.evaluate(p,pw.global().get("__lumenStalls"))? == "0","Playback stalled during adaptive recovery.")?
     d.click(p,QUALITY_CHOICE)?
     d.exact_count(p,ORIGINAL_QUALITY,0)?

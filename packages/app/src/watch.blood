@@ -64,6 +64,35 @@ priv fn watch_now(a: App) -> i64 {
     if a.wall_ms > 0 { a.wall_ms } else { a.now_ms }
 }
 
+priv fn watch_ready(mut a: App) {
+    if !a.watch.connected || !a.player.ready || a.player.id.is_empty() || a.watch.member_id.is_empty() { return }
+    let revision = wire.integer(a.watch.active_json, "revision")
+    if revision == a.watch.ready_revision { return }
+    let pb = wire.field(a.watch.active_json, "playback")
+    if wire.text(pb, "itemId") != a.player.id || !wire.elements(wire.field(pb, "waitingFor")).contains(wire.quote(a.watch.member_id)) { return }
+    a.watch.ready_revision = revision
+    watch_send(mut a, "{\"type\":\"ready\",\"revision\":$revision}")
+}
+
+priv fn share_watch_buffer(mut a: App) {
+    if !a.watch.connected || a.player.id.is_empty() { return }
+    let now = watch_now(a)
+    let last = a.watch.last_buffer_ms
+    if last >= 0 && now >= last && now - last < wire.BUFFER_REPORT_MS { return }
+    let end = a.player.buffered_end()
+    if end <= a.player.position { return }
+    a.watch.last_buffer_ms = now
+    let ahead = end - a.player.position
+    let to_end = a.player.duration > 0.0 && end >= a.player.duration - 0.5
+    watch_send(mut a, "{\"type\":\"buffer\",\"itemId\":${wire.quote(a.player.id)},\"aheadSeconds\":$ahead,\"toEnd\":$to_end}")
+}
+
+priv fn watch_target(a: App, pb: str) -> f64 {
+    let playback = std.json.decode<wire.WatchPlayback>(pb) ?? { return client.real(pb, "positionSeconds") }
+    if a.wall_ms <= 0 || playback.updatedAtMs <= 0 || !playback.waitingFor.is_empty() { return playback.positionSeconds }
+    wire.watch_position(playback, a.wall_ms + a.watch.clock_offset_ms)
+}
+
 pub fn watch_heartbeat(mut a: App) {
     if a.phase != "ready" || a.offline || (!a.watch.connected && !a.watch.connecting) { return }
     let now = watch_now(a)
@@ -306,7 +335,7 @@ pub fn draw_watch_panel(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
             let groups = wire.elements(a.watch.groups_json)
             if groups.is_empty() {
                 v.col("empty_w", ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 18.0, bottom: 26.0, specified: true }, align: .Center, gap: 2.0 }, |mut v| {
-                    v.text_box("eh", "No groups yet", .Hug, .Fixed { pt: 18.85 }, st_semibold(mut v))
+                    v.text_box("eh", "No groups yet", .Hug, .Fixed { pt: 18.85 }, st_semibold(mut v, 13.0))
                     wrapped_text(a, mut v, "ed", "Start one and anyone on this server can join.", ui.Font.sized(13.0, ui.FACE_REGULAR), 270.0, 18.85, c_m_st)
                 })
             } else {
@@ -491,6 +520,8 @@ pub fn handle_watch_message(mut a: App, payload: str) {
             a.watch.connected = true
             a.watch.connecting = false
             a.watch.last_pong = watch_now(a)
+            a.watch.ready_revision = -1
+            a.watch.last_buffer_ms = -1
             a.watch.clock = client.WatchClock {}
             a.watch.reconnecting = false
             a.watch.retry_attempts = 0u32
@@ -521,6 +552,10 @@ pub fn handle_watch_message(mut a: App, payload: str) {
         }
         "state" => {
             let g = wire.field(payload, "group")
+            if wire.text(g, "id") != wire.text(a.watch.active_json, "id") {
+                a.watch.ready_revision = -1
+                a.watch.last_buffer_ms = -1
+            }
             a.watch.active_json = if g == "null" { "" } else { g.clone() }
             if !a.watch.active_json.is_empty() {
                 a.watch.rejoining = false
@@ -551,17 +586,15 @@ pub fn handle_watch_message(mut a: App, payload: str) {
                 a.watch.waiting_summary = ""
             }
             let item_id = wire.text(pb, "itemId")
-            let pos = client.real(pb, "positionSeconds")
+            let pos = watch_target(a, pb)
             let paused = wire.flag(pb, "paused") || !waiting.is_empty()
             if !item_id.is_empty() {
                 if a.player.id != item_id {
+                    a.watch.last_buffer_ms = -1
                     if !a.player.id.is_empty() { stop_playback(mut a) }
                     start_playback(mut a, item_id, pb, pos, paused)
                 } else {
-                    if !waiting.is_empty() && a.player.ready {
-                        let rev = wire.integer(a.watch.active_json, "revision")
-                        watch_send(mut a, "{\"type\":\"ready\",\"revision\":$rev}")
-                    }
+                    if !waiting.is_empty() { watch_ready(mut a) }
                     // Synchronize pause & drift on already-playing title
                     if a.player.paused != paused {
                         a.player.paused = paused

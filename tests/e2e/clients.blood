@@ -7,6 +7,17 @@ priv fn choose(mut d:pw.Driver, p:pw.Page, name:str, value:str) needs { std.sys.
 
 priv fn primary(name:str) -> str { within(pw.role("navigation","Primary"),pw.link(name)) }
 
+priv fn delayed_sidebar() -> pw.Rule { pw.Rule {exact:"/api/v1/libraries",key:"libraries",count:1} }
+
+priv fn retry_during_sidebar_load(mut d:pw.Driver, p:pw.Page, name:str) needs { std.sys.Clock } fails { wire.Error } {
+    let libraries = d.hold_request(p,"libraries")?
+    d.hover(p,pw.button("Try again"))?
+    d.mouse_down(p)?
+    d.release(libraries)?
+    d.visible(p,primary(name))?
+    d.mouse_up(p)?
+}
+
 priv fn containing(selector:str, text:str) -> str { within(selector,"internal:has-text=${wire.quote(text)}i") }
 
 priv fn settings_value(name:str) -> str {

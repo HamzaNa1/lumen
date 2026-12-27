@@ -97,17 +97,18 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
             #surface > canvas, #access, #access-overlay { pointer-events: none; }
             #video-portal { pointer-events: none; background: #000; }
             #video-portal > video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
-            /* Keep transparent button text out of WebKit hit testing when focus updates the label. */
-            :is(#access, #access-overlay) > button[data-blood-id] { position: absolute; font-size: 0; margin: 0; background: none; border: 0; padding: 0; color: transparent; pointer-events: auto; cursor: pointer; }
+            :is(#access, #access-overlay) > button[data-blood-id] { position: absolute; margin: 0; background: none; border: 0; padding: 0; color: transparent; pointer-events: auto; cursor: pointer; }
             .keyboard-focus, :is(#access, #access-overlay) > button[data-blood-id]:focus-visible { outline: 2px solid rgba(201, 245, 96, 0.55); outline-offset: 2px; border-radius: 8px; }
+            #access-overlay[data-dialog=settings] > button[data-blood-id]:focus-visible { border-radius: 50%; }
             .keyboard-focus { position: fixed; z-index: 1; pointer-events: none; }
             .keyboard-focus.select-focus { outline: none; box-shadow: inset 0 0 0 1px #78903f, 0 0 0 3px rgba(201,245,96,.12); }
             #surface input[data-blood-id] {
                 width: 100%; height: 100%; margin: 0; color: #ededf0; box-sizing: border-box; outline: none; pointer-events: auto;
                 font: 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif;
-                /* Keep glyphs on their opaque field surface above the canvas. */
-                transform: translateZ(0); background-color: var(--field-bg);
+                background-color: transparent;
             }
+            /* Only page fields use opaque layers for subpixel text. Dialog fields use grayscale. */
+            #access input[data-blood-id] { transform: translateZ(0); background-color: var(--field-bg); }
             #surface input[data-blood-id]::placeholder { color: #5c5c65; }
             #surface [data-blood-id]:disabled { cursor: default; }
             #surface input[data-blood-id]:disabled { opacity: 0.5; }
@@ -132,7 +133,8 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
             [data-lumen-semantic] :is(a, button, input, select, .media-card-title, [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="combobox"], [role="switch"]) { display: inline-block; min-width: 4px; min-height: 4px; margin: 0; padding: 1px; border: 0; background: transparent; pointer-events: auto; cursor: pointer; }
             [data-lumen-semantic] :is([role=option], [role=menuitem]) { cursor: default; }
             [data-lumen-semantic] [data-aligned] { position: fixed; box-sizing: border-box; margin: 0; padding: 0; overflow: hidden; }
-            [data-lumen-semantic] [data-aligned][role=option] { z-index: 1; }
+            [data-lumen-semantic] .a11y-select [role=listbox] { position: fixed; z-index: 1; box-sizing: border-box; padding: 4px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; pointer-events: auto; }
+            [data-lumen-semantic] .a11y-select [role=option] { display: block; width: 100%; height: 30px; padding: 0; overflow: hidden; white-space: nowrap; }
             [data-lumen-semantic] [data-page-control] { position: absolute; box-sizing: border-box; padding: 0; overflow: hidden; }
             [data-lumen-semantic] [data-page-control][hidden] { display: none; }
             [data-lumen-semantic] [data-page-control]:not([data-positioned]), [data-lumen-semantic][data-covered] [data-page-control] { pointer-events: none; }
@@ -153,18 +155,27 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
             [data-lumen-semantic] .media-player-timeline .media-slider-indicator { position: absolute; left: 0; top: 7px; height: 4px; background: #c9f560; pointer-events: none; }
             [data-lumen-semantic] .media-player-timeline .media-slider-thumb { position: absolute; top: 3px; width: 12px; height: 12px; pointer-events: none; }
             [data-lumen-semantic] .media-player-timeline input[type="range"] { position: relative; width: 100%; height: 100%; padding: 0; }
-            [data-lumen-semantic] .media-player-info[data-aligned] { pointer-events: auto; }
-            [data-lumen-semantic] .media-player-settings-panel { position: absolute; right: 16px; bottom: 92px; width: 296px; min-height: 180px; pointer-events: auto; }
-            /* Firefox can send a click through the canvas to Picture-in-Picture. Occlude the video behind the aligned menu controls. */
-            @supports (top: anchor(--player-first top)) {
-              .media-player-settings-panel [data-aligned] { anchor-name: --player-last; }
-              .media-player-settings-panel > :nth-child(1 of [data-aligned]) { anchor-name: --player-first, --player-last; }
-              #access:has(.media-player-settings-panel > [data-aligned])::after {
-                content: ""; position: fixed; background: #101013; border-radius: 8px;
-                inset: anchor(--player-first top) anchor(--player-last right) anchor(--player-last bottom) anchor(--player-last left);
-              }
+            [data-lumen-semantic] :is(.media-player-info, .media-player-up-next)[data-aligned] { pointer-events: auto; }
+            /* The report uses browser selection over the live canvas text. */
+            [data-lumen-semantic]:has(> .media-player > .media-player-info) { opacity: 1; z-index: 1; }
+            [data-lumen-semantic] .media-player:has(> .media-player-info) > :not(.media-player-info), .media-player-info button { opacity: 0; }
+            [data-lumen-semantic] .media-player-info[data-aligned] { overflow-y: auto; scrollbar-width: none; border-radius: 12px; }
+            [data-lumen-semantic] .media-player-info > [data-aligned] { position: absolute; }
+            [data-lumen-semantic] .playback-report[data-aligned] {
+                display: grid; align-content: start; gap: 8px; padding-right: 6px;
+                color: transparent; font-size: 12px; line-height: 1.4; user-select: text; cursor: default;
             }
-            [data-lumen-semantic] .show-drawer { position: absolute; right: 0; top: 0; bottom: 0; width: 420px; overflow-y: auto; pointer-events: auto; }
+            [data-lumen-semantic] .playback-report, [data-lumen-semantic] .playback-report * { pointer-events: auto; }
+            .playback-report strong { font-size: 13px; font-weight: 600; height: 36px; display: flex; align-items: center; }
+            .playback-report h2 { font-size: inherit; font-weight: 600; margin: 0 0 4px; }
+            .playback-report dl { display: grid; gap: 1px; margin: 0; }
+            .playback-report dl > div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 10px; }
+            .playback-report dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+            [data-lumen-semantic] .media-player-settings-panel { position: absolute; right: 16px; bottom: 92px; width: 296px; min-height: 180px; pointer-events: auto; }
+            [data-lumen-semantic] .show-drawer-scrim { position: absolute; inset: 0; pointer-events: auto; cursor: default; }
+            [data-lumen-semantic] .show-drawer { position: absolute; right: 0; top: 0; bottom: 0; width: min(420px, 100vw); pointer-events: auto; }
+            [data-lumen-semantic] .show-drawer-body[data-aligned] { overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; pointer-events: auto; }
+            [data-lumen-semantic] .show-drawer-season h3 { margin: 0; z-index: 1; pointer-events: auto; }
             #boot-error { position: fixed; inset: 0; display: grid; place-items: center; background: #0c0c0e; color: #ededf0; z-index: 9999; }
             #boot-error[hidden] { display: none; }
             #boot-error .card { background: #141417; border: 1px solid rgba(255,255,255,0.075); border-radius: 14px; padding: 26px; max-width: 400px; text-align: center; }
@@ -185,7 +196,7 @@ priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
             <div class="card">
               <h2>Couldn’t load Lumen</h2>
               <p>A required app file failed to load. Reload to try again.</p>
-              <a href="">Reload</a>
+              <a href=''>Reload</a>
             </div>
           </div>
         </body>

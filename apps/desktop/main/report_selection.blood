@@ -1,0 +1,207 @@
+namespace desktop
+
+// Endpoints stay on text nodes while the report scrolls or other rows refresh.
+@derive(Copy, Eq)
+priv struct ReportPoint {
+    id: ui.Id = ui.Id.none()
+    offset: u64 = 0u64
+}
+
+struct ReportSelection {
+    anchor: ReportPoint = ReportPoint {}
+    caret: ReportPoint = ReportPoint {}
+    dragging: bool = false
+    clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {}
+}
+
+priv fn report_width(win: ui.Window, d: ui.engine.Decl, i: u64, n: u64) -> f32 needs { ui.WindowHost } {
+    if n == 0u64 { return 0.0 }
+    let start = d.text_at[i].to_u64()
+    let font = d.font[i]
+    win.measure_bytes(d.bytes.view_of()[start..start + n], font.effective_pt(), font.face, [])
+}
+
+priv fn report_offset(win: ui.Window, d: ui.engine.Decl, i: u64, x: f32) -> u64 needs { ui.WindowHost } {
+    if x <= 0.0 { return 0u64 }
+    let n = d.text_len[i].to_u64()
+    let start = d.text_at[i].to_u64()
+    if x >= report_width(win, d, i, n) { return n }
+    let left = 0u64
+    let right = n
+    while left < right {
+        let mid = ui.edit_snap(d.bytes.view_of(), start, n, (left + right) / 2u64)
+        let next = ui.edit_step(d.bytes.view_of(), start, n, mid, true, .Grapheme)
+        let split = (report_width(win, d, i, mid) + report_width(win, d, i, next)) * 0.5
+        if x < split { right = mid } else { left = next }
+    }
+    left
+}
+
+priv fn report_line(scene: ui.Scene<app.Msg>, x: f32, y: f32) -> Option<u64> {
+    let d = scene.slab.v.decl
+    let root = (d.find(app.playback_info_id().child("report")) ?? { return .None }).to_u64()
+    let best: Option<u64> = .None
+    let nearest = 0.0f32
+    for i in root..d.end[root].to_u64() {
+        if !(d.kind[i] is .Text) || d.text_len[i] == 0u32 { continue }
+        let r = scene.slab.shown.presented[i]
+        let dx = x - x.clamp(r.x, r.x + r.w)
+        let dy = y - y.clamp(r.y, r.y + r.h)
+        let distance = dx * dx + dy * dy
+        if distance == 0.0 { return .Some(i) }
+        if best.is_none() || distance < nearest { best = .Some(i); nearest = distance }
+    }
+    best
+}
+
+fn tick_report(mut s: ReportSelection, mut scene: ui.Scene<app.Msg>, win: ui.Window, events: [ui.engine.HostEvent])
+    needs { ui.WindowHost } {
+    let panel = scene.rect_of(app.playback_info_id()) ?? { return }
+    for ev in events {
+        if ev.kind == ui.engine.EV_BLUR { s.dragging = false }
+        if ev.kind == ui.engine.EV_KEY && ui.edit_key(ui.engine.mac_key(ev.a), ui.engine.mac_mods(ev.mods)) is .Copy {
+            let text = s.text(scene.slab.v.decl)
+            if !text.is_empty() { let _ = win.clipboard_write(text) }
+        }
+        let down = ev.kind == ui.engine.EV_DOWN
+        if !down && !(s.dragging && (ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_UP)) { continue }
+        if ui.engine.button_from_mods(ev.mods) != ui.Button.Left { continue }
+        let x = ev.a.to_f32() / 16.0
+        let y = ev.b.to_f32() / 16.0
+        scene.pending = scene.pending.join(.Paint)
+        if down {
+            s.anchor = ReportPoint {}
+            s.caret = ReportPoint {}
+            s.dragging = false
+            if !panel.contains(x, y) || scene.is_dragging() { continue }
+            let header = app.playback_info_id().child("report").child("h")
+            let copy = scene.rect_of(header.child("copy-info")) ?? ui.Rect.zero()
+            let close = scene.rect_of(header.child("close-info")) ?? ui.Rect.zero()
+            if copy.contains(x, y) || close.contains(x, y) { continue }
+        }
+        let i = report_line(scene, x, y) ?? { continue }
+        let d = scene.slab.v.decl
+        let offset = report_offset(win, d, i, x - scene.slab.shown.presented[i].x)
+        s.caret = ReportPoint { id: d.id[i], offset }
+        if down {
+            s.anchor = s.caret
+            let owner = ui.authority.Owner { key: d.id[i].bits, gen: 0u64 }
+            let count = s.clicks.record(owner, 0u64, .Left, x, y, ev.t_ns)
+            if count == 2u32 {
+                let (l, r) = ui.edit_run(d.bytes.view_of(), d.text_at[i].to_u64(), d.text_len[i].to_u64(), offset)
+                s.anchor.offset = l
+                s.caret.offset = r
+            } else if count > 2u32 {
+                s.anchor.offset = 0u64
+                s.caret.offset = d.text_len[i].to_u64()
+            } else { s.dragging = true }
+        }
+        if ev.kind == ui.engine.EV_UP { s.dragging = false }
+    }
+}
+
+priv fn ReportSelection.lines(s: ReportSelection, d: ui.engine.Decl) -> Vec<(u64, u64, u64)> {
+    if s.anchor == s.caret { return [] }
+    let first = (d.find(s.anchor.id) ?? { return [] }).to_u64()
+    let last = (d.find(s.caret.id) ?? { return [] }).to_u64()
+    let forward = first < last || (first == last && s.anchor.offset < s.caret.offset)
+    let (lo, hi, begin, end) = if forward { (first, last, s.anchor.offset, s.caret.offset) }
+        else { (last, first, s.caret.offset, s.anchor.offset) }
+    let lines: Vec<(u64, u64, u64)> = []
+    for i in lo..hi + 1u64 {
+        if !(d.kind[i] is .Text) { continue }
+        let start = d.text_at[i].to_u64()
+        let n = d.text_len[i].to_u64()
+        let l = if i == lo { ui.edit_snap(d.bytes.view_of(), start, n, begin) } else { 0u64 }
+        let r = if i == hi { ui.edit_snap(d.bytes.view_of(), start, n, end) } else { n }
+        if l < r { lines.push((i, l, r)) }
+    }
+    lines
+}
+
+priv fn ReportSelection.text(s: ReportSelection, d: ui.engine.Decl) -> str {
+    let parts: Vec<str> = []
+    let previous = d.len()
+    for (i, l, r) in s.lines(d) {
+        let parent = d.parent[i].to_u64()
+        if previous < d.len() {
+            let wrap = parent == previous && child_named(d, d.id[parent], "v")
+            parts.push(if wrap { " " } else { "\n" })
+        }
+        previous = parent
+        let start = d.text_at[i].to_u64()
+        parts.push(std.text.from_utf8_slice(d.bytes.view_of()[start + l..start + r]) ?? { return "" })
+    }
+    std.text.join(parts, "")
+}
+
+fn paint_report(s: ReportSelection, scene: ui.Scene<app.Msg>, mut win: ui.Window) needs { ui.WindowHost } {
+    if s.anchor == s.caret { return }
+    let clip = scene.rect_of(app.playback_info_id()) ?? { return }
+    let d = scene.slab.v.decl
+    let lines = s.lines(d)
+    let count = win.core.fb.runs.len()
+    for (i, l, r) in lines {
+        let line = scene.slab.shown.presented[i]
+        if line.y >= clip.y + clip.h || line.y + line.h <= clip.y { continue }
+        let left = report_width(win, d, i, l)
+        line.x += left
+        line.w = report_width(win, d, i, r) - left
+        // The highlight includes the top leading and a space for a selected break.
+        line.y -= 1.0
+        line.h += 1.0
+        if i != lines[lines.len() - 1u64].0 {
+            line.w += win.measure_text(" ", d.font[i].effective_pt(), d.font[i].face, "")
+        }
+        let bottom = (line.y + line.h).min(clip.y + clip.h)
+        line.y = line.y.max(clip.y)
+        line.h = bottom - line.y
+        line.w = line.w.min(clip.x + clip.w - line.x)
+        if line.w <= 0.0 || line.h <= 0.0 { continue }
+        highlight_report(mut win.core.fb, line, count, d.text_at[i], d.text_len[i])
+    }
+}
+
+priv fn highlight_report(mut fb: ui.engine.FrameBuffers, line: ui.Rect, count: u64, start: u32, length: u32) {
+    let slot = fb.clips.len()
+    for j in 0..count {
+        let run = fb.runs[j]
+        if run.byte_off < start || run.byte_off >= start + length || run.align & ui.engine.RUN_ON_LIGHT != 0u8 { continue }
+        // Use the glyph's own band so the translucent background goes behind the text.
+        let band = if run.align & ui.engine.RUN_BANDED != 0u8 { std.simd.f32x4.to_array(run.clip)[1].to_bits() } else { 0u32 }
+        if slot == fb.clips.len() {
+            let flags = ui.engine.quad_flags_for_band(band, true)
+            let tint = app.col_accent().mix_srgb(app.col_white(), 0.12).with_alpha(0.10)
+            fb.quads.push(ui.engine.quad(line, line, ui.engine.QUAD_RECT, flags, 0.0, 0.0,
+                tint, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+            if slot >= ui.engine.MAX_CLIPS { return }
+            fb.clips.push(ui.engine.clip_rect(line))
+        }
+        // The brighter background needs light-surface coverage only under the selection.
+        run.align = (run.align & ~ui.engine.RUN_ON_DARK) | ui.engine.RUN_ON_LIGHT | ui.engine.RUN_CLIP_INDEX
+        run.clip = std.simd.f32x4.from_array([std.f32.from_bits(slot.to_u32()), std.f32.from_bits(band), 0.0, 0.0])
+        run.rgba[3] = (run.rgba[3].to_f32() * 0.30).round().to_u8()
+        fb.runs.push(run)
+    }
+}
+
+test "copying playback details respects grapheme boundaries and soft wraps in either direction" {
+    let a = app.App.new(true)
+    a.phase = "ready"
+    a.path = "/player"
+    let player = "播放器 with a sufficiently long name to wrap onto another line"
+    a.player = app.PlayerState {
+        id: "film", ready: true, paused: true, duration: 90.0, info_open: true
+        info_json: "{\"player\":${wire.quote(player)},\"playMethod\":\"Direct play\"}"
+    }
+    let scene = ui.Scene.open<app.Msg>(2048u64, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(a, mut sh, ui.OutlineText {}, app.draw)
+    let rows = app.playback_info_id().child("report").index(0u64).child("rows")
+    let first = ReportPoint { id: rows.index(0u64).child("v").child("line_0"), offset: 1u64 }
+    let last = ReportPoint { id: rows.index(1u64).child("v"), offset: 6u64 }
+    for (anchor, caret) in [(first, last), (last, first)] {
+        let s = ReportSelection { anchor, caret }
+        assert s.text(scene.slab.v.decl) == "$player\nPlay method\nDirect"
+    }
+}

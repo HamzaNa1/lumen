@@ -49,7 +49,6 @@ pub struct UserEdit {
 
 pub struct PrefDraft {
     loaded: bool = false
-    dirty: bool = false
     saving: bool = false
     load_error: str = ""
     saved_note: str = ""
@@ -64,7 +63,6 @@ pub struct PrefDraft {
 
 pub struct EncodingDraft {
     loaded: bool = false
-    dirty: bool = false
     saving: bool = false
     load_error: str = ""
     saved_note: str = ""
@@ -87,9 +85,12 @@ pub struct EncodingDraft {
     orig_gpu_jobs: str = ""
 }
 
+@derive(Copy, Eq)
+pub enum ThumbState { Idle, Hovered, Dragging }
+
 pub struct DownloadDraft {
+    thumb: ThumbState = .Idle
     loaded: bool = false
-    dirty: bool = false
     saving: bool = false
     load_error: str = ""
     saved_note: str = ""
@@ -125,7 +126,6 @@ pub struct MatchState {
     scan_run_id: str = ""
     scan_status: str = ""
     scan_failed: bool = false
-    loading: bool = false
     error: str = ""
 }
 
@@ -146,6 +146,8 @@ pub struct WatchState {
     rejoining: bool = false
     group_password: str = ""
     last_pong: i64 = 0
+    ready_revision: i64 = -1
+    last_buffer_ms: i64 = -1
     connected: bool = false
     reconnecting: bool = false
     groups_json: str = "[]"
@@ -161,8 +163,6 @@ pub struct WatchState {
     waiting_summary: str = ""
     clock: client.WatchClock = client.WatchClock {}
 }
-
-pub enum VolumeSync { Settled, Pending, Confirming }
 
 @derive(Copy, Eq)
 pub enum InfoCopy {
@@ -181,6 +181,9 @@ pub struct CaptionTile {
     width: f32
     height: f32
 }
+
+@derive(Copy, Eq)
+pub enum EpisodeReveal { Idle, Center, Focus }
 
 pub struct PlayerState {
     id: str = ""
@@ -208,8 +211,6 @@ pub struct PlayerState {
     seek_preview: Option<f32> = .None
     timeline_hover_sec: Option<f32> = .None
     volume: f64 = 100.0
-    volume_sync: VolumeSync = .Settled
-    reported_buffering: bool = false
     muted: bool = false
     paused: bool = false
     buffering: bool = false
@@ -235,6 +236,8 @@ pub struct PlayerState {
     controls_visible: bool = true
     cursor_hidden: bool = false
     drawer_open: bool = false
+    drawer_reveal: EpisodeReveal = .Idle
+    drawer_heading: Option<(u64, f32)> = .None
     drawer_season_id: str = ""
     show_id: str = ""
     header_pending: bool = false
@@ -272,6 +275,7 @@ pub struct FontRange {
     first: u32
     last: u32
     base: u8
+    symbol: bool = false
 }
 
 pub struct App {
@@ -304,7 +308,8 @@ pub struct App {
     menu: str = ""
     menu_id: str = ""
     choice_open: str = ""
-    choice_highlight: Option<u64> = .None
+    choice: SelectState = SelectState {}
+    warning: Option<FieldWarning> = .None
     dialog: str = ""
     dialog_id: str = ""
     dialog_version: u32 = 0u32
@@ -389,7 +394,7 @@ pub fn App.font_for(a: App, text: [u8], font: ui.Font) -> ui.Font {
         if text[i] < 128u8 { i += 1u64; continue }
         let (cp, n) = ui.utf8_scalar(text, i, text.len())
         for range in a.fallbacks {
-            if cp >= range.first && cp <= range.last {
+            if cp >= range.first && cp <= range.last && (!range.symbol || n == text.len()) {
                 return ui.Font { face: range.base + font.face, ..font }
             }
         }
@@ -501,7 +506,7 @@ pub fn App.close_menus(mut a: App) {
     if a.menu == "groups" { clear_group_draft(mut a) }
     a.menu = ""
     a.menu_id = ""
-    a.choice_open = ""
+    a.close_choice()
 }
 
 pub fn App.open_dialog(mut a: App, name: str, id: str) {
@@ -511,6 +516,7 @@ pub fn App.open_dialog(mut a: App, name: str, id: str) {
         a.set_field("user_password", "")
     }
     a.close_menus()
+    a.warning = .None
     a.dialog_version += 1u32
     a.dialog = name.clone()
     a.dialog_id = id.clone()
@@ -518,6 +524,7 @@ pub fn App.open_dialog(mut a: App, name: str, id: str) {
 }
 
 pub fn App.close_dialog(mut a: App) {
+    if a.dialog == "settings" { a.dismiss_settings() }
     a.open_dialog("", "")
 }
 

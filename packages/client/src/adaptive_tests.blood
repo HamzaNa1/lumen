@@ -33,7 +33,8 @@ test "the local playlists keep the server's timeline without following manifest 
     assert(schedule.duration == 4777 && schedule.index(4000) == 1 && schedule.index(4777) == 1)
     assert(schedule.end(1) == 4777 && !schedule.playlist("a").contains("elsewhere"))
     assert(schedule.playlist("a").contains("#EXTINF:0.777,\na/1.ts"))
-    assert(single_master(800,true).contains("audio.m3u8"))
+    let master = single_master(800,true).split_once("video.m3u8") ?? { assert(false); return }
+    assert(master.after.contains("audio.m3u8"))
     assert(!single_master(800,false).contains("audio.m3u8"))
     let bad = source.replace("4.000","8.000")
     assert((try presentation(bad)) is .Err(_))

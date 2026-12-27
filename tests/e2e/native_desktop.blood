@@ -249,9 +249,9 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
         wire.text(info,"pixelFormat") == "YUV 420 · 8-bit" && !wire.text(info,"networkSpeed").is_empty(),
         "Playback info did not describe the original stream ($info).")?
     app.action("player-play-pause","")?
-    let _ = app.call(r#"{"cmd":"player_key","key":"home"}"#)?
-    let home = video_state(mut app)?
-    check(wire.flag(home,"paused") && client.real(home,"positionSeconds") == 0.0,"Paused seek did not settle on the first frame.")?
+    let _ = app.call(r#"{"cmd":"seek","seconds":0}"#)?
+    let first_frame = video_state(mut app)?
+    check(wire.flag(first_frame,"paused") && client.real(first_frame,"positionSeconds") == 0.0,"Paused seek did not settle on the first frame.")?
     let until = pw.deadline(pw.TIMEOUT)
     loop {
         let ranges = client.buffered_ranges(video_state(mut app)?)
@@ -333,7 +333,8 @@ priv fn native_video(mut app: pw.NativeApp, expected: str) -> str needs { std.sy
 
 priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let token = register(mut d, lab)?
-    let movies = quality_movie(mut d, lab, token, true)?
+    // Keep repeated 720p conversions within a small runner's budget while checking the playhead to 250 ms.
+    let movies = quality_movie(mut d, lab, token, true, 10)?
     let items = wire.elements(wire.field(get(mut d, lab, token, "/items?libraryId=${movies.id}")?, "items"))
     let movie_id = id_of(items[0])?
     watch(mut d, lab, token, movie_id, 12, false)?
@@ -385,12 +386,16 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     app.action("player-quality", "360p")?
     let early = native_video(mut app, "360p")?
     let early_at = client.real(early, "positionSeconds")
+    check(wire.flag(early, "paused"), "Switching quality inside the first segment resumed playback")?
     check((early_at - (at - 10.0)).abs() < 0.25, "Switching quality inside the first segment moved the playhead to $early_at")?
     app.action("player-quality", "original")?
-    let _ = native_video(mut app, "original")?
+    let returned = native_video(mut app, "original")?
+    check(wire.flag(returned, "paused") && (client.real(returned, "positionSeconds") - early_at).abs() < 0.25,
+        "Returning to Original inside the first segment lost the paused position")?
     app.action("player-back", "")?
     let st3 = app.state()?
     check(!wire.flag(st3, "playing"), "Native desktop did not exit player: $st3")?
+    heartbeat(mut d, lab, token, returned, "", 409)?
     app.action("play-item", movie_id)?
     app.action("player-play-pause", "")?
     let replay = native_video(mut app, "original")?

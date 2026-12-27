@@ -23,7 +23,9 @@ priv struct FontApi {
     destroy: u64
 }
 
-priv fn FontApi.register(api: FontApi, mut win: ui.Window, mut a: app.App, name: std.ffi.CStr, first: u32, last: u32) needs { FontConfig, ui.WindowHost } {
+priv fn FontApi.register(
+    api: FontApi, mut win: ui.Window, mut a: app.App, name: std.ffi.CStr, first: u32, last: u32, symbol: bool = false,
+) needs { FontConfig, ui.WindowHost } {
     let pattern = FontConfig.parse(api.parse, name)
     if pattern == 0 { return }
     defer FontConfig.destroy(api.destroy, pattern)
@@ -41,7 +43,7 @@ priv fn FontApi.register(api: FontApi, mut win: ui.Window, mut a: app.App, name:
         let weight = if i == 2 && first < 0x3000u32 { ui.FACE_MEDIUM } else { i.to_u8() }
         if !win.font(base + i.to_u8(), family, weight) { return }
     }
-    a.fallbacks.push(app.FontRange { first, last, base })
+    a.fallbacks.push(app.FontRange { first, last, base, symbol })
 }
 
 priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { FontConfig, ui.WindowHost } {
@@ -66,6 +68,7 @@ priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { FontConfig
         api.register(mut win, mut a, c"sans-serif:lang=ja", 0x3040u32, 0x30FFu32)
         api.register(mut win, mut a, c"sans-serif:lang=zh-cn", 0x3400u32, 0x9FFFu32)
         api.register(mut win, mut a, c"sans-serif:lang=ko", 0xAC00u32, 0xD7AFu32)
+        api.register(mut win, mut a, c"Arial:charset=2192", 0x2190u32, 0x21FFu32, true)
     }
     let get_int = FontConfig.dlsym(0u64, c"FcPatternGetInteger")
     let get_bool = FontConfig.dlsym(0u64, c"FcPatternGetBool")
@@ -81,39 +84,80 @@ priv fn load_fonts(mut win: ui.Window, mut a: app.App) -> f32 needs { FontConfig
     if order == 1 { 1.0 } else if order == 2 { -1.0 } else { 0.0 }
 }
 
-// Limit extra spacing to short Latin headings. Other scripts must stay in the shaper.
-priv fn heading_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracking: f32) needs { ui.WindowHost } {
+// Keep joining scripts, combining sequences and bidirectional text in the host shaper.
+priv fn spacing_letter(cp: u32) -> bool {
+    (cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0x24f) ||
+        (cp >= 0x370 && cp <= 0x482) || (cp >= 0x48a && cp <= 0x52f) ||
+        (cp >= 0x1e00 && cp <= 0x1eff) || (cp >= 0x2010 && cp <= 0x2027)
+}
+
+priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracking: f32) needs { ui.WindowHost } {
     let run = win.core.fb.runs[i]
-    if (run.align & 3u8) > 1u8 || run.byte_len < 2u32 || run.byte_len > 80u32 { return }
+    if (run.align & 3u8) > 2u8 || run.byte_len < 2u32 || run.byte_len > 80u32 { return }
     let b = run.byte_off.to_u64()
     let end = b + run.byte_len.to_u64()
     if end > text.len() { return }
     let word = text[b..end]
-    for ch in word { if ch < 32u8 || ch > 126u8 { return } }
+    let offsets: [u8; 81] = [0; 81]
+    let count = 0u64
+    let at = 0u64
+    while at < word.len() {
+        let (cp, n) = ui.utf8_scalar(word, at, word.len())
+        if !spacing_letter(cp) { return }
+        count += 1
+        at += n
+        offsets[count] = at.to_u8()
+    }
     let r = std.simd.f32x4.to_array(run.rect)
-    let width = win.measure_bytes(word, size, run.face, []) + tracking * word.len().to_f32()
+    // Measure advances in ems so the host's quarter-pixel font cache doesn't round each letter.
+    let em = size / 1000.0
+    let width = win.measure_bytes(word, 1000.0, run.face, []) * em + tracking * count.to_f32()
     if width > r[2] + 1.0 { return }
-    let start = if (run.align & 3u8) == 1u8 { (r[2] - width) * 0.5 } else { 0.0 }
+    let start = match run.align & 3u8 {
+        1u8 => (r[2] - width) * 0.5,
+        2u8 => r[2] - (width * 64.0).ceil() / 64.0,
+        _ => 0.0,
+    }
+    let mono = run.face == ui.FACE_MONO
+    let cell = width / count.to_f32()
+    let snapped = (run.size_milli.to_f32() / 4.0).round() * 0.25 / size
+    let ideal = start
+    let actual = start
+    let x = start
+    let from = 0u64
     let part = run
     part.align = run.align & ~3u8
-    part.byte_len = 1u32
-    part.rect = std.simd.f32x4.from_array([r[0] + start, r[1], r[2] - start, r[3]])
-    win.core.fb.runs[i] = part
-    for j in 1u64..word.len() {
-        if word[j] == 32u8 { continue }
-        let edge = win.measure_bytes(word[0u64..j + 1u64], size, run.face, [])
-        let glyph = win.measure_bytes(word[j..j + 1u64], size, run.face, [])
-        let x = start + edge - glyph + j.to_f32() * tracking
-        part.byte_off = run.byte_off + j.to_u32()
+    for k in 1u64..count + 1u64 {
+        let j = offsets[k].to_u64()
+        if k != count {
+            // Pair advances retain kerning without measuring every prefix of a long label.
+            let advance = if mono { cell } else {
+                let left = offsets[k - 1u64].to_u64()
+                let right = offsets[k + 1u64].to_u64()
+                let pair = win.measure_bytes(word[left..right], 1000.0, run.face, [])
+                let next = win.measure_bytes(word[j..right], 1000.0, run.face, [])
+                (pair - next) * em
+            }
+            ideal += advance + tracking
+            actual += (advance * snapped * 64.0).round() / 64.0
+            // Start a new run only when the rounded advance would select a different atlas phase.
+            if word[j] == 32u8 || ((r[0] + ideal) * 4.0).floor() == ((r[0] + actual) * 4.0).floor() { continue }
+        }
+        part.byte_off = run.byte_off + from.to_u32()
+        part.byte_len = (j - from).to_u32()
         part.rect = std.simd.f32x4.from_array([r[0] + x, r[1], r[2] - x, r[3]])
-        win.core.fb.runs.push(part)
+        if from == 0u64 { win.core.fb.runs[i] = part } else { win.core.fb.runs.push(part) }
+        from = j
+        x = ideal
+        actual = ideal
     }
 }
 
-priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32) needs { ui.WindowHost } {
+priv fn align_text(mut win: ui.Window, bytes: [u8], a: app.App, subpixels: f32) needs { ui.WindowHost } {
     if !host.linux() { return }
     let scale = win.ui_scale()
     if scale <= 0.0 { return }
+    let video = a.playing()
     let lcd = !video && subpixels != 0.0 && scale == 1.0
     let count = win.core.fb.runs.len()
     for i in 0..count {
@@ -139,19 +183,32 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32)
         ])
         let poster = (run.align & 3u8) == 1u8 && run.face == ui.FACE_SEMIBOLD && (rect[3] - size * 1.25).abs() < 0.1
         let overlay = (run.align & TEXT_OVERLAY) != 0
-        let heading = (run.align & 3u8) == 0u8 && (size >= 15.0 || (overlay && size == 14.0)) && (run.face == ui.FACE_BOLD || run.face == ui.FACE_SEMIBOLD)
-        if poster || heading {
-            let tracking = if poster { -0.005 } else if size >= 30.0 { -0.02 } else if size >= 22.0 { -0.015 } else { -0.01 }
-            heading_spacing(mut win, i, bytes, size, tracking * size)
+        let white = overlay && run.rgba[0] == 255u8
+        let overline = overlay && size == 11.0 && run.face == ui.FACE_SEMIBOLD && rect[3] == app.line_height(11.0)
+        let popover = overlay && size == 14.0 && !a.player.drawer_open
+        let heading = (run.align & 3u8) == 0u8 && !white && (size >= 15.0 || popover) &&
+            (run.face == ui.FACE_BOLD || run.face == ui.FACE_SEMIBOLD)
+        if poster || heading || overline {
+            let tracking = if overline { 0.06 } else if poster { -0.005 } else if size >= 30.0 { -0.02 } else if size >= 22.0 { -0.015 } else { -0.01 }
+            let pt = if poster { (rect[3] * 64.0 / 1.25).floor() / 64.0 } else { size }
+            letter_spacing(mut win, i, bytes, pt, tracking * pt)
+        } else if scale == 1.0 && size <= 15.0 && run.face <= ui.FACE_MONO {
+            letter_spacing(mut win, i, bytes, size, 0.0)
         }
+    }
+    for i in 0..win.core.fb.runs.len() {
+        let run = win.core.fb.runs[i]
+        let overlay = (run.align & TEXT_OVERLAY) != 0
+        let size = run.size_milli.to_f32() / 16.0
         // Lift thin strokes on dark surfaces when the host only has grayscale coverage.
         let white = run.rgba[0] == 255u8 && run.rgba[1] == 255u8 && run.rgba[2] == 255u8
         let text = run.rgba[0] == 237u8 && run.rgba[1] == 237u8 && run.rgba[2] == 240u8 && run.rgba[3] == 255u8
-        if (!lcd || overlay) && size <= 14.0 && ((video && white) || (!video && scale == 1.0 && text)) {
+        let overlay_ink = white && (video || (overlay && scale == 1.0))
+        if (!lcd || overlay) && size <= 14.0 && (overlay_ink || (!video && scale == 1.0 && text)) {
             let ink = win.core.fb.runs[i]
             ink.align = (ink.align & ~ui.engine.RUN_ON_DARK) | ui.engine.RUN_ON_LIGHT
             let alpha = ink.rgba[3].to_f32() / 255.0
-            let lift = if video { alpha * (0.17 + 0.22 * (1.0 - alpha)) } else { 0.10 }
+            let lift = if video { alpha * (0.075 + 0.315 * (1.0 - alpha)) } else if white { alpha * 0.30 } else { 0.10 }
             // Keep the intended opacity at the centre of each stem when the two passes overlap.
             win.core.fb.runs[i].rgba[3] = ((alpha - lift) * 255.0 / (1.0 - lift)).round().to_u8()
             ink.rgba[3] = (lift * 255.0).round().to_u8()
@@ -159,6 +216,47 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], video: bool, subpixels: f32)
         }
     }
     if lcd { subpixel_text(mut win.core.fb, subpixels) }
+}
+
+@derive(Copy)
+priv struct SubpixelInk {
+    red: [u8; 4]
+    blue: [u8; 4]
+    center: [u8; 4]
+    distance: f32 = 0.5
+    shift: f32 = 0.0
+}
+
+priv fn subpixel_ink(color: [u8; 4]) -> Option<SubpixelInk> {
+    if color[3] != 255u8 { return .None }
+    // The edge samples blend over the surface in linear light. Dark type on the
+    // accent button needs the complementary channels, unlike type on dark panels.
+    if color == [21u8, 27u8, 6u8, 255u8] {
+        return .Some(SubpixelInk {
+            red: [8u8, 230u8, 128u8, 245u8], blue: [255u8, 230u8, 0u8, 235u8], center: color
+        })
+    }
+    if color == [91u8, 212u8, 138u8, 255u8] {
+        return .Some(SubpixelInk {
+            red: [136u8, 132u8, 0u8, 80u8], blue: [0u8, 168u8, 250u8, 50u8], center: [93u8, 255u8, 136u8, 155u8]
+        })
+    }
+    let c = color[0]
+    if c < 90u8 || c != color[1] || color[2] < c || color[2] - c > 12u8 { return .None }
+    let bright = c >= 200u8
+    let edge = if bright { (c.to_f32() * 1.075).round().min(255.0).to_u8() } else { c }
+    let blue = if bright { (color[2].to_f32() * 1.075).round().min(255.0).to_u8() } else { color[2] }
+    .Some(SubpixelInk {
+        red: [edge, edge / 2u8, 0u8, if bright { 137u8 } else { 175u8 }]
+        blue: [0u8, c / 2u8, blue, if bright { 147u8 } else { 165u8 }]
+        center: [
+            (edge.to_f32() * 0.91).round().to_u8(), edge,
+            (blue.to_f32() * (if bright { 0.855 } else { 0.91 })).round().to_u8(),
+            if bright { 208u8 } else { 232u8 }
+        ]
+        distance: if c >= 140u8 { 0.5 } else { 0.375 }
+        shift: if bright { 0.046875 } else { 0.0 }
+    })
 }
 
 // The Linux glyph atlas holds a single coverage channel. Sample the outline at the
@@ -174,28 +272,18 @@ priv fn subpixel_text(mut fb: ui.engine.FrameBuffers, direction: f32) {
     for i in 0..count {
         let run = fb.runs[i]
         if (run.align & TEXT_OVERLAY) != 0 { continue }
-        let color = run.rgba
-        let c = color[0]
-        if color[3] != 255u8 || c < 90u8 || c != color[1] || color[2] < c || color[2] - c > 12u8 { continue }
+        let .Some(ink) = subpixel_ink(run.rgba) else { continue }
         let r = std.simd.f32x4.to_array(run.rect)
-        let bright = c >= 200u8
-        let outer = if bright { 0.5 } else { 0.375 }
-        let edge = if bright { (c.to_f32() * 1.075).round().min(255.0).to_u8() } else { c }
-        let blue = if bright { (color[2].to_f32() * 1.075).round().min(255.0).to_u8() } else { color[2] }
-        let dx = direction * outer
+        let dx = direction * ink.distance
         let layer = run
         layer.rect = std.simd.f32x4.from_array([r[0] + dx, r[1], r[2], r[3]])
-        layer.rgba = [edge, edge / 2u8, 0u8, if bright { 147u8 } else { 175u8 }]
+        layer.rgba = ink.red
         fb.runs[i] = layer
         layer.rect = std.simd.f32x4.from_array([r[0] - dx, r[1], r[2], r[3]])
-        layer.rgba = [0u8, c / 2u8, blue, if bright { 145u8 } else { 165u8 }]
+        layer.rgba = ink.blue
         fb.runs.push(layer)
-        layer.rect = run.rect
-        layer.rgba = [
-            (edge.to_f32() * 0.89).round().to_u8(), edge,
-            (blue.to_f32() * (if bright { 0.87 } else { 0.89 })).round().to_u8(),
-            if bright { 195u8 } else { 232u8 }
-        ]
+        layer = if ink.shift == 0.0 { run } else { run.shifted(direction * ink.shift, 0.0, 0.0) }
+        layer.rgba = ink.center
         fb.runs.push(layer)
     }
 }
