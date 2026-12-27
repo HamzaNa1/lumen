@@ -60,9 +60,33 @@ pub fn Hevc.decode(mut decoder: Hevc, data: [u8], display: bool) -> Frame needs 
             let shift = (s.depth-s.chroma_depth).abs()
             for i in first..last { scaled[i] = ((scaled[i].to_i64()<<shift)-h_bias(depth)).to_i16() }
         }
-        let samples = if scaled.is_empty() { pic.yuv.view_of() } else { scaled.view_of() }
-        frame = cropped_frame(mut decoder.colors,signal,samples,depth,s.format,s.width.to_u64(),s.height.to_u64(),
-            s.left.to_u64(),s.top.to_u64(),s.display_w.to_u64(),s.display_h.to_u64(),s.aspect)
+        if scaled.is_empty() && s.format < 2 && decoder.colors.deferred && !pic.yuv.is_empty() {
+            let out_yuv = if !pic.reference {
+                std.mem.replace(mut pic.yuv,[])
+            } else {
+                let n = pic.yuv.len()
+                let buf = h_take_yuv(mut decoder.pool,n,false)
+                let src = pic.yuv.view_of()
+                let chunk = std.num.max(65536u64,(n+15)/16)
+                std.tasks.par_for_chunks_mut<i16>(mut buf,chunk,|ci, mut dst| {
+                    copy_samples(mut dst,0,src,ci*chunk,dst.len())
+                })
+                move buf
+            }
+            let source = PlanarSource {
+                samples: move out_yuv, signal, stride: s.width.to_u64(), rows: s.height.to_u64(),
+                left: s.left.to_u64(), top: s.top.to_u64()
+            }
+            frame = Frame {
+                width: s.display_w.to_u64(), height: s.display_h.to_u64(), depth,
+                pixel_aspect: s.aspect, chroma: if s.format == 0 { 400i64 } else { 420i64 },
+                source: move source
+            }
+        } else {
+            let samples = if scaled.is_empty() { pic.yuv.view_of() } else { scaled.view_of() }
+            frame = cropped_frame(mut decoder.colors,signal,samples,depth,s.format,s.width.to_u64(),s.height.to_u64(),
+                s.left.to_u64(),s.top.to_u64(),s.display_w.to_u64(),s.display_h.to_u64(),s.aspect)
+        }
     }
     h_store(mut decoder,move pic)?
     frame

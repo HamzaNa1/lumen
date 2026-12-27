@@ -339,6 +339,17 @@ pub fn Playback.open_deferred(move movie: Movie, target: Selection) -> Playback 
     p
 }
 
+pub fn Playback.recycle_samples(mut p: Playback, move samples: Vec<i16>) {
+    if samples.is_empty() { return }
+    match std.mem.replace(mut p.v,.Off) {
+        .H265 { decoder } => {
+            h_recycle_yuv(mut decoder.pool,move samples)
+            p.v = .H265 { decoder: move decoder }
+        }
+        other => { p.v = move other }
+    }
+}
+
 priv fn covers_start(m: Movie, target: Selection) -> bool {
     if m.size == 0 { return false }
     if !m.jumped { return true }

@@ -115,3 +115,59 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
         }
     }
 }
+
+test "HEVC deferred rendering with recycled YUV and RGB buffers matches direct output" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/hevc-rows.mp4")?
+        let direct = Playback.open(index(data)?,Selection {})?
+        let deferred = Playback.open_deferred(index(data)?,Selection {})?
+        let renderer = VideoRenderer.new()
+        let free_rgb: Vec<u8> = []
+        for _ in 0u64..12 {
+            let expected = present(mut direct,data)?
+            let got = present(mut deferred,data)?
+            let rgb_in = std.mem.replace(mut free_rgb,[])
+            let spent = renderer.render_reusing(mut got.frame,0,0,move rgb_in)
+            if !spent.is_empty() { deferred.recycle_samples(move spent) }
+            assert got.frame.width == expected.frame.width && got.frame.height == expected.frame.height
+            assert std.hash.crc32(got.frame.pixels) == std.hash.crc32(expected.frame.pixels)
+            free_rgb = std.mem.replace(mut got.frame.pixels,[])
+        }
+    }
+}
+
+test "HEVC tile job builder partitions multi-tile and multi-slice frames safely" {
+    let s = HSequence { cols: 4, rows: 4, width: 256, height: 256, ctb: 6 }
+    let p_tiles = HParams { tiles: true, cols: [0,2,4], rows: [0,2,4] }
+    let single = [HSliceUnit { sh: HSlice { entries: [0,10,20,30] }, bytes: [] }]
+    let jobs = h_build_tile_jobs(s,p_tiles,single)
+    assert jobs.len() == 4
+    assert jobs[0].left == 0 && jobs[0].top == 0 && jobs[0].right == 2 && jobs[0].bottom == 2
+    assert jobs[3].left == 2 && jobs[3].top == 2 && jobs[3].right == 4 && jobs[3].bottom == 4 && jobs[3].entry_idx == 3
+
+    let multi = [
+        HSliceUnit { sh: HSlice { first: 0, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 2, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 8, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 10, entries: [0] }, bytes: [] }
+    ]
+    let mjobs = h_build_tile_jobs(s,p_tiles,multi)
+    assert mjobs.len() == 4 && mjobs[2].slice_idx == 2 && mjobs[2].top == 2 && mjobs[2].left == 0
+
+    let p_wpp = HParams { wpp: true, tiles: true, cols: [0,2,4], rows: [0,2,4] }
+    assert h_build_tile_jobs(s,p_wpp,single).is_empty()
+
+    let p_plain = HParams { cols: [0,4], rows: [0,4] }
+    let slices = [
+        HSliceUnit { sh: HSlice { first: 0, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 8, entries: [0] }, bytes: [] }
+    ]
+    let sjobs = h_build_tile_jobs(s,p_plain,slices)
+    assert sjobs.len() == 2 && sjobs[0].top == 0 && sjobs[0].bottom == 2 && sjobs[1].top == 2 && sjobs[1].bottom == 4
+
+    let misaligned = [
+        HSliceUnit { sh: HSlice { first: 0, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 5, entries: [0] }, bytes: [] }
+    ]
+    assert h_build_tile_jobs(s,p_plain,misaligned).is_empty()
+}

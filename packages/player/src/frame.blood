@@ -41,21 +41,40 @@ pub struct VideoRenderer {
 pub fn VideoRenderer.new() -> VideoRenderer { VideoRenderer {} }
 
 pub fn VideoRenderer.render(mut r: VideoRenderer, mut frame: Frame, width: u64, height: u64) needs { std.tasks.Tasks } {
+    let _ = r.render_reusing(mut frame,width,height,[])
+}
+
+pub fn VideoRenderer.render_reusing(mut r: VideoRenderer, mut frame: Frame, width: u64, height: u64, move rgb_buf: Vec<u8>) -> Vec<i16> needs { std.tasks.Tasks } {
+    let spent: Vec<i16> = []
     if !frame.source.samples.is_empty() {
         let s = std.mem.replace(mut frame.source,PlanarSource {})
-        let rgb = render_source(mut r.colors,s,frame.width,frame.height,frame.depth)
+        let rgb = render_source_into(mut r.colors,s,frame.width,frame.height,frame.depth,move rgb_buf)
         rgb.pixel_aspect = frame.pixel_aspect
         rgb.chroma = frame.chroma
         frame = move rgb
+        spent = move s.samples
     }
     frame.prepare_texture(width,height)
+    spent
 }
 
 @inline
 priv fn clip_pixel(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }
 
+@overflow(wrap)
 priv fn copy_samples(mut out: [i16], dest: u64, src: [i16], from: u64, width: u64) {
     let k = 0u64
+    while k+32 <= width {
+        let v0 = std.simd.i16x8.load_slice(src,from+k)
+        let v1 = std.simd.i16x8.load_slice(src,from+k+8)
+        let v2 = std.simd.i16x8.load_slice(src,from+k+16)
+        let v3 = std.simd.i16x8.load_slice(src,from+k+24)
+        std.simd.i16x8.store_slice(v0,mut out,dest+k)
+        std.simd.i16x8.store_slice(v1,mut out,dest+k+8)
+        std.simd.i16x8.store_slice(v2,mut out,dest+k+16)
+        std.simd.i16x8.store_slice(v3,mut out,dest+k+24)
+        k += 32
+    }
     while k+8 <= width {
         std.simd.i16x8.store_slice(std.simd.i16x8.load_slice(src,from+k),mut out,dest+k)
         k += 8
@@ -63,6 +82,7 @@ priv fn copy_samples(mut out: [i16], dest: u64, src: [i16], from: u64, width: u6
     while k < width { out[dest+k] = src[from+k]; k += 1 }
 }
 
+@overflow(wrap)
 priv fn blend_samples(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], both: bool) {
     if !both { copy_samples(mut out,start,a,0,w); return }
     let k = 0u64

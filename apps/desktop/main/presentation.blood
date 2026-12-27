@@ -184,7 +184,8 @@ priv fn present_captions(mut pl: NativePlayer, mut win: ui.Window, mut p: app.Pl
 
 priv fn pump_playback(
     mut pl: NativePlayer, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App,
-    commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>
+    commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>,
+    free_rgb: std.sync.Channel<Vec<u8>>
 ) needs { std.sys.Clock, ui.WindowHost } {
     update_size(mut pl,sizes,scene.vp(),win.ui_scale())
     send_selection(mut pl,commands)
@@ -194,6 +195,10 @@ priv fn pump_playback(
     let failed = !pl.last_error.is_empty()
     receive_chunks(mut pl,frames)
     advance_clock(mut pl,std.sys.Clock.now())
+    while !pl.recycled_rgb.is_empty() {
+        let buf = pl.recycled_rgb.pop() ?? { break }
+        let _ = free_rgb.try_send(move buf)
+    }
     if !failed && !pl.last_error.is_empty() {
         deliver(mut scene,mut a,app.HostEvent { kind: "player.failure", body: pl.last_error.clone() })
         return
@@ -218,6 +223,8 @@ test "resizing uses the latest window, skips stale seeks and restores full detai
     let sizes = std.sync.Channel.new<VideoTarget>(1)
     let input = std.sync.Channel.new<Decoded>(2)
     let output = std.sync.Channel.new<Decoded>(2)
+    let free_yuv = std.sync.Channel.new<Vec<i16>>(2)
+    let free_rgb = std.sync.Channel.new<Vec<u8>>(2)
     let pl = NativePlayer { item_id: "clip", generation: 1, paused: true }
     update_size(mut pl,sizes,ui.Size { w: 60.0, h: 40.0 },1.0)
     let _ = input.try_send(Decoded { generation: 1, event: .Failed { message: "old" } })
@@ -229,7 +236,7 @@ test "resizing uses the latest window, skips stale seeks and restores full detai
     chunk.frame.pixels = Vec.filled(120*60*4,255u8)
     let _ = input.try_send(Decoded { generation: 2, event: .Decoded { chunk: move chunk, network: 0 } })
     std.sync.Channel.close(input)
-    provide { std.sys.Host, std.tasks.PoolTasks } { texture_worker(input,output,sizes) }
+    provide { std.sys.Host, std.tasks.PoolTasks } { texture_worker(input,output,sizes,free_yuv,free_rgb) }
     assert output.len() == 1
     receive_chunks(mut pl,output)
     advance_clock(mut pl,1)
@@ -241,9 +248,13 @@ test "resizing uses the latest window, skips stale seeks and restores full detai
     assert full == 120 && pl.dirty
     std.sync.Channel.close(output)
     std.sync.Channel.close(sizes)
+    std.sync.Channel.close(free_yuv)
+    std.sync.Channel.close(free_rgb)
     std.sync.Channel.release(move input)
     std.sync.Channel.release(move output)
     std.sync.Channel.release(move sizes)
+    std.sync.Channel.release(move free_yuv)
+    std.sync.Channel.release(move free_rgb)
 }
 
 test "the first picture stays visible while playback builds a lead for slow reference pictures" {

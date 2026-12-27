@@ -73,9 +73,8 @@ priv fn h_inverse(mut data: [i64;1024], log: u64, s: HSequence, depth: i64, dst:
     }
 }
 
-priv fn h_transform(mut c: Entropy, s: HSequence, p: HParams, sh: HSlice, plane: u64, log: u64, mode: i64, bypassed: bool, q: i64, mut coeff: [i64;1024]) fails { Error } {
+priv fn h_transform_body(mut c: Entropy, s: HSequence, p: HParams, sh: HSlice, plane: u64, log: u64, mode: i64, skip: bool, bypassed: bool, q: i64, mut coeff: [i64;1024]) fails { Error } {
     let luma = plane == 0
-    let skip = p.skip && !bypassed && log <= p.skip_log && bin(mut c,HC_TR_SKIP+(if luma { 0u64 } else { 1u64 }))? != 0
     let raw = skip || bypassed
     let direction = -1i64
     if raw && mode >= 0 && s.implicit_dpcm && (mode == 10 || mode == 26) { direction = mode/26 }
@@ -105,6 +104,391 @@ priv fn h_transform(mut c: Entropy, s: HSequence, p: HParams, sh: HSlice, plane:
         let step = if direction == 0 { 1u64 } else { n }
         for i in step..n*n {
             if direction == 1 || i%n != 0 { coeff[i] += coeff[i-step] }
+        }
+    }
+}
+
+priv fn h_transform(mut c: Entropy, s: HSequence, p: HParams, sh: HSlice, plane: u64, log: u64, mode: i64, bypassed: bool, q: i64, mut coeff: [i64;1024]) fails { Error } {
+    let skip = p.skip && !bypassed && log <= p.skip_log && bin(mut c,HC_TR_SKIP+(if plane == 0 { 0u64 } else { 1u64 }))? != 0
+    h_transform_body(mut c,s,p,sh,plane,log,mode,skip,bypassed,q,mut coeff)?
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_pack4(src: [i16], a: u64, b: u64) -> simd<i16,8> {
+    std.simd.i16x8.from_array([src[a],src[b],src[a+1],src[b+1],src[a+2],src[b+2],src[a+3],src[b+3]])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_pack4_zero(src: [i16], a: u64) -> simd<i16,8> {
+    std.simd.i16x8.from_array([src[a],0,src[a+1],0,src[a+2],0,src[a+3],0])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_any4(src: [i16], a: u64) -> bool {
+    (src[a]|src[a+1]|src[a+2]|src[a+3]) != 0
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_idst4_simd(src: [i16], base: u64, stride: u64, max_k: u64) -> [simd<i32,4>;4] {
+    let p01 = if max_k >= 1 { h_pack4(src,base,base+stride) } else { h_pack4_zero(src,base) }
+    let y0 = std.simd.i16x8.madd(p01,filter_pair(29,74))
+    let y1 = std.simd.i16x8.madd(p01,filter_pair(55,74))
+    let y2 = std.simd.i16x8.madd(p01,filter_pair(74,0))
+    let y3 = std.simd.i16x8.madd(p01,filter_pair(84,-74))
+    if max_k >= 2 {
+        let p23 = if max_k >= 3 { h_pack4(src,base+2*stride,base+3*stride) } else { h_pack4_zero(src,base+2*stride) }
+        y0 += std.simd.i16x8.madd(p23,filter_pair(84,55))
+        y1 += std.simd.i16x8.madd(p23,filter_pair(-29,-84))
+        y2 += std.simd.i16x8.madd(p23,filter_pair(-74,74))
+        y3 += std.simd.i16x8.madd(p23,filter_pair(55,-29))
+    }
+    [y0,y1,y2,y3]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_idct4_simd(src: [i16], base: u64, stride: u64, max_k: u64) -> [simd<i32,4>;4] {
+    let p02 = if max_k >= 2 { h_pack4(src,base,base+2*stride) } else { h_pack4_zero(src,base) }
+    let e0 = std.simd.i16x8.madd(p02,filter_pair(64,64))
+    let e1 = std.simd.i16x8.madd(p02,filter_pair(64,-64))
+    if max_k == 0 { return [e0,e1,e1,e0] }
+    let p13 = if max_k >= 3 { h_pack4(src,base+stride,base+3*stride) } else { h_pack4_zero(src,base+stride) }
+    let o0 = std.simd.i16x8.madd(p13,filter_pair(83,36))
+    let o1 = std.simd.i16x8.madd(p13,filter_pair(36,-83))
+    [e0+o0,e1+o1,e1-o1,e0-o0]
+}
+
+@inline
+@overflow(wrap)
+priv fn h_idct8_simd(src: [i16], base: u64, stride: u64, max_k: u64) -> [simd<i32,4>;8] {
+    let e = h_idct4_simd(src,base,stride*2,max_k>>1)
+    if max_k == 0 { return [e[0],e[1],e[2],e[3],e[3],e[2],e[1],e[0]] }
+    let p13 = if max_k >= 3 { h_pack4(src,base+stride,base+3*stride) } else { h_pack4_zero(src,base+stride) }
+    let o0 = std.simd.i16x8.madd(p13,filter_pair(89,75))
+    let o1 = std.simd.i16x8.madd(p13,filter_pair(75,-18))
+    let o2 = std.simd.i16x8.madd(p13,filter_pair(50,-89))
+    let o3 = std.simd.i16x8.madd(p13,filter_pair(18,-50))
+    if max_k >= 5 {
+        let p57 = if max_k >= 7 { h_pack4(src,base+5*stride,base+7*stride) } else { h_pack4_zero(src,base+5*stride) }
+        o0 += std.simd.i16x8.madd(p57,filter_pair(50,18))
+        o1 += std.simd.i16x8.madd(p57,filter_pair(-89,-50))
+        o2 += std.simd.i16x8.madd(p57,filter_pair(18,75))
+        o3 += std.simd.i16x8.madd(p57,filter_pair(75,-89))
+    }
+    [e[0]+o0,e[1]+o1,e[2]+o2,e[3]+o3,e[3]-o3,e[2]-o2,e[1]-o1,e[0]-o0]
+}
+
+@overflow(wrap)
+priv fn h_idct16_simd(src: [i16], base: u64, stride: u64, max_k: u64, mut out: [simd<i32,4>;16]) {
+    if max_k == 0 {
+        let v = std.simd.i16x8.madd(h_pack4_zero(src,base),filter_pair(64,0))
+        for j in 0u64..16 { out[j] = v }
+        return
+    }
+    let e = h_idct8_simd(src,base,stride*2,max_k>>1)
+    let o = [std.simd.i32x4.splat(0);8]
+    let m = 0u64
+    while 4*m+1 <= max_k && m < 4 {
+        let k0 = 4*m+1
+        let k1 = k0+2
+        let has1 = k1 <= max_k && h_any4(src,base+k1*stride)
+        if has1 || h_any4(src,base+k0*stride) {
+            let pair = if has1 { h_pack4(src,base+k0*stride,base+k1*stride) } else { h_pack4_zero(src,base+k0*stride) }
+            let f0 = 8*m+2
+            let f1 = f0+4
+            for j in 0u64..8 {
+                o[j] += std.simd.i16x8.madd(pair,filter_pair(H_DCT[f0][j].to_i16(),H_DCT[f1][j].to_i16()))
+            }
+        }
+        m += 1
+    }
+    for j in 0u64..8 {
+        out[j] = e[j]+o[j]
+        out[15-j] = e[j]-o[j]
+    }
+}
+
+@overflow(wrap)
+priv fn h_idct32_simd(src: [i16], base: u64, stride: u64, max_k: u64, mut out: [simd<i32,4>;32]) {
+    if max_k == 0 {
+        let v = std.simd.i16x8.madd(h_pack4_zero(src,base),filter_pair(64,0))
+        for j in 0u64..32 { out[j] = v }
+        return
+    }
+    let e = [std.simd.i32x4.splat(0);16]
+    h_idct16_simd(src,base,stride*2,max_k>>1,mut e)
+    let o = [std.simd.i32x4.splat(0);16]
+    let m = 0u64
+    while 4*m+1 <= max_k && m < 8 {
+        let k0 = 4*m+1
+        let k1 = k0+2
+        let has1 = k1 <= max_k && h_any4(src,base+k1*stride)
+        if has1 || h_any4(src,base+k0*stride) {
+            let pair = if has1 { h_pack4(src,base+k0*stride,base+k1*stride) } else { h_pack4_zero(src,base+k0*stride) }
+            let f0 = 4*m+1
+            let f1 = f0+2
+            for j in 0u64..16 {
+                o[j] += std.simd.i16x8.madd(pair,filter_pair(H_DCT[f0][j].to_i16(),H_DCT[f1][j].to_i16()))
+            }
+        }
+        m += 1
+    }
+    for j in 0u64..16 {
+        out[j] = e[j]+o[j]
+        out[31-j] = e[j]-o[j]
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_col_last(src: [i16], col: u64, stride: u64, max_y: u64) -> i64 {
+    let k = max_y.to_i64()
+    while k >= 0 {
+        if h_any4(src,k.to_u64()*stride+col) { return k }
+        k -= 1
+    }
+    -1
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_store_t4(mut dst: [i16], stride: u64, col: u64, row: u64,
+    v0: simd<i32,4>, v1: simd<i32,4>, v2: simd<i32,4>, v3: simd<i32,4>) {
+    let a = std.simd.i32x4.to_array(v0)
+    let b = std.simd.i32x4.to_array(v1)
+    let c = std.simd.i32x4.to_array(v2)
+    let d = std.simd.i32x4.to_array(v3)
+    let r0 = col*stride+row
+    dst[r0] = a[0].to_i16(); dst[r0+1] = b[0].to_i16(); dst[r0+2] = c[0].to_i16(); dst[r0+3] = d[0].to_i16()
+    let r1 = r0+stride
+    dst[r1] = a[1].to_i16(); dst[r1+1] = b[1].to_i16(); dst[r1+2] = c[1].to_i16(); dst[r1+3] = d[1].to_i16()
+    let r2 = r1+stride
+    dst[r2] = a[2].to_i16(); dst[r2+1] = b[2].to_i16(); dst[r2+2] = c[2].to_i16(); dst[r2+3] = d[2].to_i16()
+    let r3 = r2+stride
+    dst[r3] = a[3].to_i16(); dst[r3+1] = b[3].to_i16(); dst[r3+2] = c[3].to_i16(); dst[r3+3] = d[3].to_i16()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_add_t4(mut dst: [i16], stride: u64, at: u64, peak: i32,
+    v0: simd<i32,4>, v1: simd<i32,4>, v2: simd<i32,4>, v3: simd<i32,4>) {
+    let a = std.simd.i32x4.to_array(v0)
+    let b = std.simd.i32x4.to_array(v1)
+    let c = std.simd.i32x4.to_array(v2)
+    let d = std.simd.i32x4.to_array(v3)
+    let r0 = at
+    dst[r0] = std.num.clamp(dst[r0].to_i32()+a[0],0,peak).to_i16()
+    dst[r0+1] = std.num.clamp(dst[r0+1].to_i32()+b[0],0,peak).to_i16()
+    dst[r0+2] = std.num.clamp(dst[r0+2].to_i32()+c[0],0,peak).to_i16()
+    dst[r0+3] = std.num.clamp(dst[r0+3].to_i32()+d[0],0,peak).to_i16()
+    let r1 = r0+stride
+    dst[r1] = std.num.clamp(dst[r1].to_i32()+a[1],0,peak).to_i16()
+    dst[r1+1] = std.num.clamp(dst[r1+1].to_i32()+b[1],0,peak).to_i16()
+    dst[r1+2] = std.num.clamp(dst[r1+2].to_i32()+c[1],0,peak).to_i16()
+    dst[r1+3] = std.num.clamp(dst[r1+3].to_i32()+d[1],0,peak).to_i16()
+    let r2 = r1+stride
+    dst[r2] = std.num.clamp(dst[r2].to_i32()+a[2],0,peak).to_i16()
+    dst[r2+1] = std.num.clamp(dst[r2+1].to_i32()+b[2],0,peak).to_i16()
+    dst[r2+2] = std.num.clamp(dst[r2+2].to_i32()+c[2],0,peak).to_i16()
+    dst[r2+3] = std.num.clamp(dst[r2+3].to_i32()+d[2],0,peak).to_i16()
+    let r3 = r2+stride
+    dst[r3] = std.num.clamp(dst[r3].to_i32()+a[3],0,peak).to_i16()
+    dst[r3+1] = std.num.clamp(dst[r3+1].to_i32()+b[3],0,peak).to_i16()
+    dst[r3+2] = std.num.clamp(dst[r3+2].to_i32()+c[3],0,peak).to_i16()
+    dst[r3+3] = std.num.clamp(dst[r3+3].to_i32()+d[3],0,peak).to_i16()
+}
+
+@overflow(wrap)
+priv fn h_clear_i16(mut buf: [i16], len: u64) {
+    let zero = std.simd.i16x8.splat(0)
+    let i = 0u64
+    while i+8 <= len {
+        std.simd.i16x8.store_slice(zero,mut buf,i)
+        i += 8
+    }
+    while i < len { buf[i] = 0; i += 1 }
+}
+
+@overflow(wrap)
+priv fn h_write_dc(mut yuv: [i16], at: u64, pitch: u64, n: u64, v: i32, peak: i32, delayed: bool) {
+    if delayed {
+        let cv = std.num.clamp(v,-peak,peak).to_i16()
+        if n == 4 {
+            for row in 0u64..4 {
+                let p = at+row*pitch
+                yuv[p] = cv; yuv[p+1] = cv; yuv[p+2] = cv; yuv[p+3] = cv
+            }
+        } else {
+            let vv = std.simd.i16x8.splat(cv)
+            for row in 0u64..n {
+                let p = at+row*pitch
+                let col = 0u64
+                while col < n {
+                    std.simd.i16x8.store_slice(vv,mut yuv,p+col)
+                    col += 8
+                }
+            }
+        }
+    } else {
+        if n == 4 {
+            for row in 0u64..4 {
+                let p = at+row*pitch
+                yuv[p] = std.num.clamp(yuv[p].to_i32()+v,0,peak).to_i16()
+                yuv[p+1] = std.num.clamp(yuv[p+1].to_i32()+v,0,peak).to_i16()
+                yuv[p+2] = std.num.clamp(yuv[p+2].to_i32()+v,0,peak).to_i16()
+                yuv[p+3] = std.num.clamp(yuv[p+3].to_i32()+v,0,peak).to_i16()
+            }
+        } else {
+            let dv = std.simd.i16x8.splat(v.to_i16())
+            let zero = std.simd.i16x8.splat(0)
+            let pk = std.simd.i16x8.splat(peak.to_i16())
+            for row in 0u64..n {
+                let p = at+row*pitch
+                let col = 0u64
+                while col < n {
+                    let cur = std.simd.i16x8.load_slice(yuv,p+col)+dv
+                    std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(pk,cur)),mut yuv,p+col)
+                    col += 8
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn h_emit_row4(mut yuv: [i16], at: u64, pitch: u64, col: u64, peak: i32, delayed: bool,
+    v0: simd<i32,4>, v1: simd<i32,4>, v2: simd<i32,4>, v3: simd<i32,4>) {
+    if delayed {
+        h_store_t4(mut yuv,pitch,0,at+col,
+            std.simd.i32x4.clamp(v0,-peak,peak),std.simd.i32x4.clamp(v1,-peak,peak),
+            std.simd.i32x4.clamp(v2,-peak,peak),std.simd.i32x4.clamp(v3,-peak,peak))
+    } else {
+        h_add_t4(mut yuv,pitch,at+col,peak,v0,v1,v2,v3)
+    }
+}
+
+@overflow(wrap)
+priv fn h_inverse_yuv(
+    mut coeff: [i16], mut temp: [i16], log: u64, depth: i64, dst: bool,
+    max_x: u64, max_y: u64, ac: bool, delayed: bool, mut yuv: [i16], at: u64, pitch: u64
+) {
+    let n = 1u64<<log
+    let shift = (20-depth).to_i32()
+    let bias = 1i32<<(shift-1)
+    let peak = (1i32<<depth.to_i32())-1
+    if !dst && !ac {
+        let d0 = coeff[0].to_i32()
+        coeff[0] = 0
+        let v = (((d0+1)>>1)*64+bias)>>shift
+        h_write_dc(mut yuv,at,pitch,n,v,peak,delayed)
+        return
+    }
+    let add0 = std.simd.i32x4.splat(64)
+    let sh0 = std.simd.i32x4.splat(7)
+    let add1 = std.simd.i32x4.splat(bias)
+    let sh1 = std.simd.i32x4.splat(shift)
+    let ncols = (max_x+4)&~3u64
+    if log == 2 {
+        let v = if dst { h_idst4_simd(coeff,0,4,max_y) } else { h_idct4_simd(coeff,0,4,max_y) }
+        h_store_t4(mut temp,4,0,0,
+            std.simd.i32x4.clamp((v[0]+add0)>>sh0,-32768,32767),
+            std.simd.i32x4.clamp((v[1]+add0)>>sh0,-32768,32767),
+            std.simd.i32x4.clamp((v[2]+add0)>>sh0,-32768,32767),
+            std.simd.i32x4.clamp((v[3]+add0)>>sh0,-32768,32767))
+        h_clear_i16(mut coeff,(max_y+1)*4)
+        let h = if dst { h_idst4_simd(temp,0,4,max_x) } else { h_idct4_simd(temp,0,4,max_x) }
+        h_emit_row4(mut yuv,at,pitch,0,peak,delayed,
+            (h[0]+add1)>>sh1,(h[1]+add1)>>sh1,(h[2]+add1)>>sh1,(h[3]+add1)>>sh1)
+    } else if log == 3 {
+        let c = 0u64
+        while c < ncols {
+            let v = h_idct8_simd(coeff,c,8,max_y)
+            for j in [0u64,4u64] {
+                h_store_t4(mut temp,8,c,j,
+                    std.simd.i32x4.clamp((v[j]+add0)>>sh0,-32768,32767),
+                    std.simd.i32x4.clamp((v[j+1]+add0)>>sh0,-32768,32767),
+                    std.simd.i32x4.clamp((v[j+2]+add0)>>sh0,-32768,32767),
+                    std.simd.i32x4.clamp((v[j+3]+add0)>>sh0,-32768,32767))
+            }
+            c += 4
+        }
+        h_clear_i16(mut coeff,(max_y+1)*8)
+        for r in [0u64,4u64] {
+            let h = h_idct8_simd(temp,r,8,max_x)
+            for j in [0u64,4u64] {
+                h_emit_row4(mut yuv,at+r*pitch,pitch,j,peak,delayed,
+                    (h[j]+add1)>>sh1,(h[j+1]+add1)>>sh1,(h[j+2]+add1)>>sh1,(h[j+3]+add1)>>sh1)
+            }
+        }
+    } else if log == 4 {
+        let v = [std.simd.i32x4.splat(0);16]
+        let c = 0u64
+        while c < ncols {
+            let ky = h_col_last(coeff,c,16,max_y)
+            if ky < 0 {
+                h_clear_i16(mut temp[c*16..(c+4)*16],64)
+            } else {
+                h_idct16_simd(coeff,c,16,ky.to_u64(),mut v)
+                let j = 0u64
+                while j < 16 {
+                    h_store_t4(mut temp,16,c,j,
+                        std.simd.i32x4.clamp((v[j]+add0)>>sh0,-32768,32767),
+                        std.simd.i32x4.clamp((v[j+1]+add0)>>sh0,-32768,32767),
+                        std.simd.i32x4.clamp((v[j+2]+add0)>>sh0,-32768,32767),
+                        std.simd.i32x4.clamp((v[j+3]+add0)>>sh0,-32768,32767))
+                    j += 4
+                }
+            }
+            c += 4
+        }
+        h_clear_i16(mut coeff,(max_y+1)*16)
+        let r = 0u64
+        while r < 16 {
+            h_idct16_simd(temp,r,16,max_x,mut v)
+            let j = 0u64
+            while j < 16 {
+                h_emit_row4(mut yuv,at+r*pitch,pitch,j,peak,delayed,
+                    (v[j]+add1)>>sh1,(v[j+1]+add1)>>sh1,(v[j+2]+add1)>>sh1,(v[j+3]+add1)>>sh1)
+                j += 4
+            }
+            r += 4
+        }
+    } else {
+        let v = [std.simd.i32x4.splat(0);32]
+        let c = 0u64
+        while c < ncols {
+            let ky = h_col_last(coeff,c,32,max_y)
+            if ky < 0 {
+                h_clear_i16(mut temp[c*32..(c+4)*32],128)
+            } else {
+                h_idct32_simd(coeff,c,32,ky.to_u64(),mut v)
+                let j = 0u64
+                while j < 32 {
+                    h_store_t4(mut temp,32,c,j,
+                        std.simd.i32x4.clamp((v[j]+add0)>>sh0,-32768,32767),
+                        std.simd.i32x4.clamp((v[j+1]+add0)>>sh0,-32768,32767),
+                        std.simd.i32x4.clamp((v[j+2]+add0)>>sh0,-32768,32767),
+                        std.simd.i32x4.clamp((v[j+3]+add0)>>sh0,-32768,32767))
+                    j += 4
+                }
+            }
+            c += 4
+        }
+        h_clear_i16(mut coeff,(max_y+1)*32)
+        let r = 0u64
+        while r < 32 {
+            h_idct32_simd(temp,r,32,max_x,mut v)
+            let j = 0u64
+            while j < 32 {
+                h_emit_row4(mut yuv,at+r*pitch,pitch,j,peak,delayed,
+                    (v[j]+add1)>>sh1,(v[j+1]+add1)>>sh1,(v[j+2]+add1)>>sh1,(v[j+3]+add1)>>sh1)
+                j += 4
+            }
+            r += 4
         }
     }
 }

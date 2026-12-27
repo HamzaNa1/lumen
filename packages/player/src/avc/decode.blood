@@ -22,7 +22,7 @@ pub fn Avc.new(data: [u8]) -> Avc fails { Error } {
 }
 
 priv fn pcm(mut c: Entropy, mut pic: Picture, pos: MbPos, size: u64, p: Pps) fails { Error } {
-    if c.cabac { c.b.pos = (c.b.pos+7)&~7u64 }
+    if c.cabac { cabac_sync(mut c); c.b.pos = (c.b.pos+7)&~7u64 }
     else { while c.b.pos&7 != 0 { if flag(mut c.b)? { fail .Video } } }
     for plane in 0u64..p.color.planes {
         let a = avc_area(pos,p.color,plane,size)

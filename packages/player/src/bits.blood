@@ -7,6 +7,7 @@ priv struct Bits {
 }
 
 @inline
+@overflow(wrap)
 priv fn bit(mut b: Bits) -> i64 fails { Error } {
     let at = b.pos >> 3
     if at >= b.data.len() { fail .Truncated }
@@ -19,6 +20,7 @@ priv fn bit(mut b: Bits) -> i64 fails { Error } {
 priv fn flag(mut b: Bits) -> bool fails { Error } { bit(mut b)? == 1 }
 
 @inline
+@overflow(wrap)
 priv fn bits(mut b: Bits, count: i64) -> i64 fails { Error } {
     if count < 0 || count > 32 { fail .Malformed }
     let n = count.to_u64()

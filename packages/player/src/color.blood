@@ -16,6 +16,9 @@ priv struct ColorOutput {
     signal: VideoSignal = VideoSignal {}
     input_limit: i32 = 1020
     channel: Vec<[i32;4]> = []
+    channel_r: Vec<simd<i32,4>> = []
+    channel_g: Vec<simd<i32,4>> = []
+    channel_b: Vec<simd<i32,4>> = []
     encode: Vec<u8> = []
 }
 
@@ -96,6 +99,9 @@ priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal) {
     if s == out.signal { return }
     out.signal = s
     out.channel.clear()
+    out.channel_r.clear()
+    out.channel_g.clear()
+    out.channel_b.clear()
     if s.primaries == 1 && s.transfer != 4 && s.transfer != 5 && s.transfer != 8 &&
         s.transfer != 13 && s.transfer != 16 && s.transfer != 18 { return }
     let matrix = gamut_matrix(s.primaries)
@@ -106,6 +112,10 @@ priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal) {
         for j in 0u64..3 {
             let channel = [0i32;4]
             for k in 0u64..3 { channel[k] = (matrix[k*3+j]*v*4194304.0).round().to_i32() }
+            let vec = std.simd.i32x4.from_array(channel)
+            if j == 0 { out.channel_r.push(vec) }
+            else if j == 1 { out.channel_g.push(vec) }
+            else { out.channel_b.push(vec) }
             out.channel.push(channel)
         }
     }
@@ -119,12 +129,13 @@ priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal) {
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn gamut_light(out: ColorOutput, r: u64, g: u64, b: u64) -> simd<i32,4> {
-    std.simd.i32x4.from_array(out.channel[r*3])+std.simd.i32x4.from_array(out.channel[g*3+1])+
-        std.simd.i32x4.from_array(out.channel[b*3+2])
+    out.channel_r[r]+out.channel_g[g]+out.channel_b[b]
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn gamut_pixel(out: ColorOutput, r: u64, g: u64, b: u64) -> u64 {
     let bounded = std.simd.i32x4.clamp(gamut_light(out,r,g,b),0,4194304)
     let split = std.simd.i32x4.splat(4096)

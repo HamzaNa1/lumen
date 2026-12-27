@@ -32,47 +32,86 @@ priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, s
     let sy = h_sy(s,plane)
     let depth = h_depth(s,plane)
     let n = 1u64<<log
-    let cell = f.cells[h_cell(s,x,y)]
+    let cell = f.cells[h_cell_at(f,s,x,y)]
     let mode = if plane == 0 { cell.mode.to_i64() } else { cell.chroma.to_i64() }
     let delayed = !f.partitions.is_empty()
     // A derived chroma direction is the only one that equals the luma direction in 4:4:4.
     let cross = p.cross && plane != 0 && cell.cbf && cell.mode == cell.chroma
     let gain = if cross { h_residual_scale(mut c,plane-1)? } else { 0i64 }
-    if unit.bypassed { f.cells[h_cell(s,x,y)].no_filter = true }
+    if unit.bypassed { f.cells[h_cell_at(f,s,x,y)].no_filter = true }
     if unit.intra {
         if delayed { h_queue_spatial(mut f,s,p,plane,x/sx,y/sy,log,mode,coded || gain != 0) }
         else { h_predict(mut f,s,p,plane,x/sx,y/sy,log,mode,[]) }
     }
     if coded || gain != 0 {
-        let coeff = [0i64;1024]
-        if coded {
-            let qp = if plane == 0 { f.qp } else { f.qp+f.adjustment[plane-1] }
-            h_transform(mut c,s,p,sh,plane,log,mode,unit.bypassed,qp,mut coeff)?
-        }
-        if p.cross && plane == 0 {
-            if f.luma.is_empty() { f.luma = Vec.filled(1024,0i64) }
-            for i in 0u64..n*n { f.luma[i] = coeff[i] }
-        } else if gain != 0 {
-            if f.luma.len() < n*n { fail .Video }
-            for i in 0u64..n*n { coeff[i] += (gain*((f.luma[i]<<depth)>>s.depth))>>3 }
-        }
-        let pitch = (s.width/sx).to_u64()
-        let at = h_base(s,plane)+(y/sy).to_u64()*pitch+(x/sx).to_u64()
-        for row in 0u64..n {
-            for col in 0u64..n {
-                let i = at+row*pitch+col
-                let v = coeff[row*n+col]
-                let peak = (1i64<<depth)-1
-                f.pic.yuv[i] = if delayed { std.num.clamp(v,-peak,peak).to_i16() }
-                    else { h_clip(f.pic.yuv[i].to_i64()+v,depth) }
+        if !f.coded_ctb.is_empty() { f.coded_ctb[h_ctb_at(f,s,x,y)] = 1 }
+        let luma = plane == 0
+        let pitch = h_yuv_pitch(f,s,plane)
+        let at = h_yuv_at(f,s,plane,x/sx,y/sy)
+        if coded && !p.cross && !unit.bypassed && !s.extended && depth <= 12 {
+            let skip = p.skip && log <= p.skip_log && bin(mut c,HC_TR_SKIP+(if luma { 0u64 } else { 1u64 }))? != 0
+            if !skip {
+                let offset = 6*(depth-8)
+                let q = if luma { f.qp } else { f.qp+f.adjustment[plane-1] }
+                let qp = (if luma { q } else { h_chroma_qp(s,std.num.clamp(q+sh.chroma[plane-1],-offset,57)) })+offset
+                let shifts = depth+log.to_i64()-5
+                let round = 1i64<<(shifts-1)
+                let mul = [40i64,45,51,57,64,72]
+                let factor = mul[(qp%6).to_u64()]<<(qp/6)
+                let flat = p.scaling.is_empty() && s.scaling.is_empty()
+                let scale = if flat { HScaling {} } else {
+                    let matrix = (log-2)*6+plane+(if mode < 0 { 3u64 } else { 0u64 })
+                    if !p.scaling.is_empty() { p.scaling[matrix] } else { s.scaling[matrix] }
+                }
+                let (max_x,max_y,ac) = h_coeffs_fast(mut c,s,log,luma,mode,p.hide,factor,shifts,round,flat,scale,mut f.coeff16)?
+                h_inverse_yuv(mut f.coeff16,mut f.temp16,log,depth,mode >= 0 && luma && log == 2,max_x,max_y,ac,delayed,mut f.pic.yuv,at,pitch)
+            } else {
+                let coeff = [0i64;1024]
+                h_transform_body(mut c,s,p,sh,plane,log,mode,true,false,if luma { f.qp } else { f.qp+f.adjustment[plane-1] },mut coeff)?
+                for row in 0u64..n {
+                    for col in 0u64..n {
+                        let i = at+row*pitch+col
+                        let v = coeff[row*n+col]
+                        let peak = (1i64<<depth)-1
+                        f.pic.yuv[i] = if delayed { std.num.clamp(v,-peak,peak).to_i16() }
+                            else { h_clip(f.pic.yuv[i].to_i64()+v,depth) }
+                    }
+                }
+            }
+        } else {
+            let coeff = [0i64;1024]
+            if coded {
+                let qp = if luma { f.qp } else { f.qp+f.adjustment[plane-1] }
+                h_transform(mut c,s,p,sh,plane,log,mode,unit.bypassed,qp,mut coeff)?
+            }
+            if p.cross && luma {
+                if f.luma.is_empty() { f.luma = Vec.filled(1024,0i64) }
+                for i in 0u64..n*n { f.luma[i] = coeff[i] }
+            } else if gain != 0 {
+                if f.luma.len() < n*n { fail .Video }
+                for i in 0u64..n*n { coeff[i] += (gain*((f.luma[i]<<depth)>>s.depth))>>3 }
+            }
+            for row in 0u64..n {
+                for col in 0u64..n {
+                    let i = at+row*pitch+col
+                    let v = coeff[row*n+col]
+                    let peak = (1i64<<depth)-1
+                    f.pic.yuv[i] = if delayed { std.num.clamp(v,-peak,peak).to_i16() }
+                        else { h_clip(f.pic.yuv[i].to_i64()+v,depth) }
+                }
             }
         }
     }
-    for j in 0i64..n.to_i64()*sy/4 {
-        for i in 0i64..n.to_i64()*sx/4 {
-            let at = h_cell(s,x+i*4,y+j*4)
-            f.cells[at].ready |= 1u8<<plane.to_u8()
-            if plane == 0 { f.cells[at].cbf = coded }
+    let stride = h_cell_stride(f,s)
+    let base = h_cell_at(f,s,x,y)
+    let rows = (n*sy.to_u64())>>2
+    let cols = (n*sx.to_u64())>>2
+    let bit_mask = 1u8<<plane.to_u8()
+    for j in 0u64..rows {
+        let row = base+j*stride
+        for i in 0u64..cols {
+            f.cells[row+i].ready |= bit_mask
+            if plane == 0 { f.cells[row+i].cbf = coded }
         }
     }
 }
@@ -129,15 +168,15 @@ priv fn h_transform_tree(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams
 }
 
 priv fn h_pcm(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size: i64) fails { Error } {
+    cabac_sync(mut c)
     c.b.pos = (c.b.pos+7)&~7u64
     for plane in 0u64..h_planes(s) {
         let sx = h_sx(s,plane)
         let sy = h_sy(s,plane)
         let depth = s.pcm_bits[yes(plane != 0)]
         let output = h_depth(s,plane)
-        let pitch = s.width/sx
         for j in 0i64..size/sy {
-            let pos = h_base(s,plane)+((y/sy+j)*pitch+x/sx).to_u64()
+            let pos = h_yuv_at(f,s,plane,x/sx,y/sy+j)
             for i in 0u64..(size/sx).to_u64() {
                 f.pic.yuv[pos+i] = ((bits(mut c.b,depth)?<<(output-depth))-h_bias(output)).to_i16()
             }
@@ -149,7 +188,7 @@ priv fn h_pcm(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size:
     h_mark(mut f,s,x,y,size,size,true)
     for j in 0i64..size/4 {
         for i in 0i64..size/4 {
-            let at = h_cell(s,x+i*4,y+j*4)
+            let at = h_cell_at(f,s,x+i*4,y+j*4)
             f.cells[at].mode = 1
             f.cells[at].no_filter = s.pcm_free
             f.cells[at].ready = 7
@@ -184,11 +223,17 @@ priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
     }
     if residual { h_transform_tree(mut c,mut f,s,p,sh,unit,x,y,log,0,0,[true,true,false,false])? }
     else { h_mark(mut f,s,x,y,size,size,true) }
-    for j in 0i64..size/4 {
-        for i in 0i64..size/4 {
-            let at = h_cell(s,x+i*4,y+j*4)
-            f.cells[at].depth = (s.ctb-log).to_i8()
-            f.cells[at].qp = f.qp.to_i8()
+    let stride = h_cell_stride(f,s)
+    let base = h_cell_at(f,s,x,y)
+    let side = (size>>2).to_u64()
+    let d_val = (s.ctb-log).to_i8()
+    let qp_val = f.qp.to_i8()
+    for j in 0u64..side {
+        let row = base+j*stride
+        for i in 0u64..side {
+            let at = row+i
+            f.cells[at].depth = d_val
+            f.cells[at].qp = qp_val
             f.cells[at].skip = skip
             if bypassed { f.cells[at].no_filter = true }
             f.cells[at].ready = 7
@@ -214,8 +259,8 @@ priv fn h_tree(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
     let group = p.delta && (log == p.min_qp || (log > p.min_qp && !split))
     if group {
         let last = (1i64<<s.ctb)-1
-        let a = if x&last != 0 { f.cells[h_cell(s,x-1,y)].qp.to_i64() } else { f.prev_qp }
-        let b = if y&last != 0 { f.cells[h_cell(s,x,y-1)].qp.to_i64() } else { f.prev_qp }
+        let a = if x&last != 0 { f.cells[h_cell_at(f,s,x-1,y)].qp.to_i64() } else { f.prev_qp }
+        let b = if y&last != 0 { f.cells[h_cell_at(f,s,x,y-1)].qp.to_i64() } else { f.prev_qp }
         f.qp = (a+b+1)>>1
         f.delta = false
     }

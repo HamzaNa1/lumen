@@ -72,16 +72,38 @@ priv struct HFrame {
     adjusted: bool = false
     adjustment: [i64;2] = [0;2]
     luma: Vec<i64> = []
+    coeff16: Vec<i16> = Vec.filled(1024,0i16)
+    temp16: Vec<i16> = Vec.filled(1024,0i16)
+    coded_ctb: Vec<u8> = []
     carry: [u8;1024] = [0;1024]
     wave: [u8;1024] = [0;1024]
     wave_at: i64 = -1
     count: i64 = 0
+    ox: i64 = 0
+    oy: i64 = 0
+    bw: i64 = 0
+    bh: i64 = 0
+    col0: i64 = 0
+    row0: i64 = 0
+    bcols: i64 = 0
+    border_y: i64 = 0
+    border_c: i64 = 0
+    border_b: i64 = 0
+}
+
+priv struct HPool {
+    yuv: Vec<Vec<i16>> = []
+    cells: Vec<HCell> = []
+    blocks: Vec<HCtb> = []
+    tiles: Vec<HFrame> = []
+    wpp: Vec<HFrame> = []
 }
 
 pub struct Hevc {
     priv colors: ColorOutput = ColorOutput {}
     priv config: HConfig
     priv dpb: Vec<HPicture> = []
+    priv pool: HPool = HPool {}
     priv prev: i64 = 0
     priv skip_leading: bool = false
     priv ended: bool = true
@@ -93,20 +115,73 @@ pub fn Hevc.new(data: [u8]) -> Hevc fails { Error } {
 }
 
 @inline
+@overflow(wrap)
 priv fn h_ctb(s: HSequence, x: i64, y: i64) -> u64 { ((y>>s.ctb)*s.cols+(x>>s.ctb)).to_u64() }
 
 @inline
+@overflow(wrap)
 priv fn h_cell(s: HSequence, x: i64, y: i64) -> u64 { ((y>>2)*(s.width>>2)+(x>>2)).to_u64() }
 
 @inline
+@overflow(wrap)
+priv fn h_ctb_at(f: HFrame, s: HSequence, x: i64, y: i64) -> u64 {
+    if f.bcols == 0 { return h_ctb(s,x,y) }
+    (((y>>s.ctb)-f.row0+f.border_b)*f.bcols+((x>>s.ctb)-f.col0)).to_u64()
+}
+
+@inline
+@overflow(wrap)
+priv fn h_cell_at(f: HFrame, s: HSequence, x: i64, y: i64) -> u64 {
+    if f.bw == 0 { return h_cell(s,x,y) }
+    ((((y-f.oy)>>2)+f.border_c)*(f.bw>>2)+((x-f.ox)>>2)).to_u64()
+}
+
+@inline
+@overflow(wrap)
+priv fn h_cell_stride(f: HFrame, s: HSequence) -> u64 {
+    ((if f.bw == 0 { s.width } else { f.bw })>>2).to_u64()
+}
+
+@inline
+@overflow(wrap)
+priv fn h_yuv_base(f: HFrame, s: HSequence, plane: u64) -> u64 {
+    if f.bw == 0 { return h_base(s,plane) }
+    let count = (f.bw*(f.bh+f.border_y)).to_u64()
+    if plane == 0 { 0u64 } else { count+(plane-1)*(count/(h_sx(s,1)*h_sy(s,1)).to_u64()) }
+}
+
+@inline
+@overflow(wrap)
+priv fn h_yuv_pitch(f: HFrame, s: HSequence, plane: u64) -> u64 {
+    ((if f.bw == 0 { s.width } else { f.bw })/h_sx(s,plane)).to_u64()
+}
+
+@inline
+@overflow(wrap)
+priv fn h_yuv_at(f: HFrame, s: HSequence, plane: u64, xp: i64, yp: i64) -> u64 {
+    let sx = h_sx(s,plane)
+    let sy = h_sy(s,plane)
+    let pitch = h_yuv_pitch(f,s,plane)
+    let ly = (yp-f.oy/sy+f.border_y/sy).to_u64()
+    let lx = (xp-f.ox/sx).to_u64()
+    h_yuv_base(f,s,plane)+ly*pitch+lx
+}
+
+@inline
+@overflow(wrap)
 priv fn h_here(f: HFrame, s: HSequence, x: i64, y: i64) -> bool {
     if x < 0 || y < 0 || x >= s.width || y >= s.height { return false }
-    let b = f.blocks[h_ctb(s,x,y)]
+    if f.bw != 0 {
+        let min_y = f.oy-(f.border_c<<2)
+        if x < f.ox || y < min_y || x >= f.ox+f.bw || y >= f.oy+f.bh { return false }
+    }
+    let b = f.blocks[h_ctb_at(f,s,x,y)]
     b.tile == f.tile && b.slice == f.slice
 }
 
+@inline
 priv fn h_neighbor(f: HFrame, s: HSequence, x: i64, y: i64) -> HCell {
-    if h_here(f,s,x,y) { f.cells[h_cell(s,x,y)] } else { HCell {} }
+    if h_here(f,s,x,y) { f.cells[h_cell_at(f,s,x,y)] } else { HCell {} }
 }
 
 @inline
@@ -146,13 +221,17 @@ priv fn h_base(s: HSequence, plane: u64) -> u64 {
     if plane == 0 { 0u64 } else { count+(plane-1)*(count/(h_sx(s,1)*h_sy(s,1)).to_u64()) }
 }
 
+@overflow(wrap)
 priv fn h_mark(mut f: HFrame, s: HSequence, x: i64, y: i64, w: i64, h: i64, transform: bool) {
-    for dy in 0i64..h/4 {
-        let at = h_cell(s,x,y+dy*4)
-        if transform { f.cells[at].transform |= 1 } else { f.cells[at].prediction |= 1 }
-    }
-    for dx in 0i64..w/4 {
-        let at = h_cell(s,x+dx*4,y)
-        if transform { f.cells[at].transform |= 2 } else { f.cells[at].prediction |= 2 }
+    let stride = h_cell_stride(f,s)
+    let base = h_cell_at(f,s,x,y)
+    let rows = (h>>2).to_u64()
+    let cols = (w>>2).to_u64()
+    if transform {
+        for dy in 0u64..rows { f.cells[base+dy*stride].transform |= 1 }
+        for dx in 0u64..cols { f.cells[base+dx].transform |= 2 }
+    } else {
+        for dy in 0u64..rows { f.cells[base+dy*stride].prediction |= 1 }
+        for dx in 0u64..cols { f.cells[base+dx].prediction |= 2 }
     }
 }

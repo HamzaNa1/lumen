@@ -8,6 +8,8 @@ priv struct Entropy {
     color: AvcColor = AvcColor {}
     range: i64 = 510
     offset: i64 = 0
+    cache: u64 = 0
+    avail: u64 = 0
 }
 
 priv fn entropy(b: Bits, sh: Slice, cabac: bool, color: AvcColor) -> Entropy fails { Error } {
@@ -42,15 +44,93 @@ priv fn entropy(b: Bits, sh: Slice, cabac: bool, color: AvcColor) -> Entropy fai
     c
 }
 
+priv const RENORM_SHIFT: [u8;128] = [
+    0,7,6,6,5,5,5,5,4,4,4,4,4,4,4,4,
+    3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+]
+
 @inline
+priv fn cabac_sync(mut c: Entropy) {
+    c.b.pos -= c.avail
+    c.cache = 0
+    c.avail = 0
+}
+
+@overflow(wrap)
+priv fn cabac_refill(mut c: Entropy) {
+    let pos = c.b.pos
+    let len = c.b.data.len()
+    if (pos&7) == 0 && (pos>>3)+4 <= len && c.avail <= 32 {
+        let word = std.bytes.load_u32_be(c.b.data,pos>>3).to_u64()
+        c.cache |= word << (32u64-c.avail)
+        c.avail += 32
+        c.b.pos = pos+32
+        return
+    }
+    let total = len*8
+    while c.avail <= 56 && pos < total {
+        let at = pos>>3
+        let shift = pos&7
+        if shift == 0 {
+            c.cache |= c.b.data[at].to_u64() << (56u64-c.avail)
+            c.avail += 8
+            pos += 8
+        } else {
+            let take = 8u64-shift
+            if c.avail+take > 64 { break }
+            let bits_val = c.b.data[at].to_u64() & ((1u64<<take)-1)
+            c.cache |= bits_val << (64u64-c.avail-take)
+            c.avail += take
+            pos += take
+        }
+    }
+    c.b.pos = pos
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cabac_bit(mut c: Entropy) -> i64 fails { Error } {
+    if c.avail == 0 {
+        cabac_refill(mut c)
+        if c.avail == 0 { fail .Truncated }
+    }
+    let v = (c.cache >> 63).to_i64()
+    c.cache <<= 1
+    c.avail -= 1
+    v
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cabac_take(mut c: Entropy, n: u64) -> i64 fails { Error } {
+    if c.avail < n {
+        cabac_refill(mut c)
+        if c.avail < n { fail .Truncated }
+    }
+    let v = (c.cache >> (64u64-n)).to_i64()
+    c.cache <<= n
+    c.avail -= n
+    v
+}
+
+@inline
+@overflow(wrap)
 priv fn renorm(mut c: Entropy) fails { Error } {
-    while c.range < 256 {
-        c.range <<= 1
-        c.offset = (c.offset<<1) | bit(mut c.b)?
+    if c.range < 256 {
+        let k = RENORM_SHIFT[(c.range>>1).to_u64()].to_u64()
+        c.range <<= k.to_i64()
+        c.offset = (c.offset<<k.to_i64()) | cabac_take(mut c,k)?
     }
 }
 
 @inline
+@overflow(wrap)
 priv fn bin(mut c: Entropy, ctx: u64) -> i64 fails { Error } {
     let state = c.state[ctx]
     let prob = state>>1
@@ -58,32 +138,42 @@ priv fn bin(mut c: Entropy, ctx: u64) -> i64 fails { Error } {
     let lps = RANGE_LPS[prob.to_u64()*4 + ((c.range>>6)&3).to_u64()].to_i64()
     c.range -= lps
     if c.offset < c.range {
-        if prob < 62 { c.state[ctx] += 2 }
-        renorm(mut c)?
+        if prob < 62 { c.state[ctx] = state+2 }
+        if c.range < 256 {
+            c.range <<= 1
+            c.offset = (c.offset<<1) | cabac_bit(mut c)?
+        }
         return mps.to_i64()
     }
     c.offset -= c.range
-    c.range = lps
+    let k = RENORM_SHIFT[(lps>>1).to_u64()].to_u64()
+    c.range = lps<<k.to_i64()
+    c.offset = (c.offset<<k.to_i64()) | cabac_take(mut c,k)?
     c.state[ctx] = (NEXT_LPS[prob]<<1) | (if prob == 0 { 1-mps } else { mps })
-    renorm(mut c)?
     (1-mps).to_i64()
 }
 
+@overflow(wrap)
 priv fn terminate(mut c: Entropy) -> bool fails { Error } {
     c.range -= 2
     if c.offset >= c.range { return true }
-    renorm(mut c)?
+    if c.range < 256 {
+        c.range <<= 1
+        c.offset = (c.offset<<1) | cabac_bit(mut c)?
+    }
     false
 }
 
 @inline
+@overflow(wrap)
 priv fn bypass(mut c: Entropy) -> i64 fails { Error } {
-    c.offset = (c.offset<<1) | bit(mut c.b)?
+    c.offset = (c.offset<<1) | cabac_bit(mut c)?
     if c.offset < c.range { return 0 }
     c.offset -= c.range
     1
 }
 
+@overflow(wrap)
 priv fn extension(mut c: Entropy, order: i64) -> i64 fails { Error } {
     let n = order
     let v = 0i64

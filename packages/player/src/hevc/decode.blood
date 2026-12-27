@@ -1,8 +1,8 @@
 namespace player
 
 priv fn h_sao_params(mut c: Entropy, f: HFrame, s: HSequence, p: HParams, sh: HSlice, x: i64, y: i64) -> [HSao;3] fails { Error } {
-    if h_here(f,s,x-1,y) && bin(mut c,HC_SAO_MERGE)? != 0 { return f.blocks[h_ctb(s,x-1,y)].sao }
-    if h_here(f,s,x,y-1) && bin(mut c,HC_SAO_MERGE)? != 0 { return f.blocks[h_ctb(s,x,y-1)].sao }
+    if h_here(f,s,x-1,y) && bin(mut c,HC_SAO_MERGE)? != 0 { return f.blocks[h_ctb_at(f,s,x-1,y)].sao }
+    if h_here(f,s,x,y-1) && bin(mut c,HC_SAO_MERGE)? != 0 { return f.blocks[h_ctb_at(f,s,x,y-1)].sao }
     let params = [HSao {};3]
     for plane in 0u64..h_planes(s) {
         if !sh.sao[yes(plane != 0)] { continue }
@@ -58,6 +58,8 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
                             entry += 1
                             if entry >= sh.entries.len() { fail .Truncated }
                             c.b.pos = sh.entries[entry]
+                            c.cache = 0
+                            c.avail = 0
                             c.range = 510
                             c.offset = bits(mut c.b,9)?
                             if c.offset >= 510 { fail .Video }
@@ -93,11 +95,31 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
     fail .Truncated
 }
 
+priv fn h_recycle_yuv(mut pool: HPool, move yuv: Vec<i16>) {
+    if yuv.is_empty() || pool.yuv.len() >= 4 { return }
+    pool.yuv.push(move yuv)
+}
+
+priv fn h_take_yuv(mut pool: HPool, len: u64, clear: bool) -> Vec<i16> {
+    while !pool.yuv.is_empty() {
+        let buf = pool.yuv.pop() ?? { break }
+        if buf.len() == len {
+            if clear { h_clear_i16(mut buf,len) }
+            return move buf
+        }
+    }
+    Vec.filled(len,0i16)
+}
+
 priv fn h_references(mut decoder: Hevc, mut sh: HSlice, first: bool) fails { Error } {
     if first {
         let keep: Vec<i64> = []
         for r in sh.refs { keep.push(sh.poc+r.delta) }
-        decoder.dpb.retain(|pic| keep.contains(pic.poc))
+        let old = std.mem.replace(mut decoder.dpb,[])
+        for pic in move old {
+            if keep.contains(pic.poc) { decoder.dpb.push(move pic) }
+            else { h_recycle_yuv(mut decoder.pool,move pic.yuv) }
+        }
     }
     for l in 0u64..2 {
         for i in 0u64..sh.list[l].len() {
@@ -116,6 +138,7 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
     let slices = 0u64
     let ignored = false
     let prior = HSlice {}
+    let units: Vec<HSliceUnit> = []
     decoder.order.index += 1
     decoder.order.dropped.clear()
     let prev = decoder.prev
@@ -159,37 +182,76 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Ta
         h_references(mut decoder,mut sh,slices == 0)?
         let s = decoder.config.s
         if slices == 0 {
-            let area = (s.width*s.height).to_u64()
-            f.pic.yuv = Vec.filled(h_base(s,h_planes(s)),0i16)
             f.pic.poc = sh.poc
             f.pic.output = sh.output
             h_schedule(mut decoder.order,decoder.dpb,s,sh,kind >= 16 && decoder.skip_leading)
             // Higher temporal layers may still predict from sub-layer non-reference pictures.
             f.pic.reference = kind >= 16 || kind&1 != 0 || sh.temporal_id.to_u64() < s.max_layer
-            f.cells = Vec.filled(area/16,HCell {})
-            f.vectors.reserve(area/256+1)
-            f.blocks = Vec.filled((s.cols*s.rows).to_u64(),HCtb {})
             if sh.temporal_id == 0 && (kind < 6 || kind > 9) && (kind >= 16 || kind&1 != 0) { decoder.prev = sh.poc }
         } else if sh.poc != f.pic.poc || sh.output != f.pic.output { fail .Video }
         slices += 1
-        if slices == 1 && sh.kind != 2 && !s.pcm && s.depth <= 12 && s.chroma_depth <= 12 && s.width*s.height >= 262144 && std.tasks.Tasks.width() > 1 {
-            for _ in 0i64..s.rows { f.partitions.push([]) }
+        if decoder.config.p.dependent {
+            prior = HSlice {
+                nal: sh.nal, temporal_id: sh.temporal_id, kind: sh.kind, poc: sh.poc,
+                output: sh.output, low_delay: sh.low_delay, temporal: sh.temporal, init: sh.init,
+                collocated: sh.collocated, col_ref: sh.col_ref, zero_l1: sh.zero_l1,
+                weights: sh.weights, denom: sh.denom, weighted: sh.weighted, merge: sh.merge,
+                qp: sh.qp, chroma: sh.chroma, sao: sh.sao, adjust: sh.adjust,
+                deblock: sh.deblock, beta: sh.beta, tc: sh.tc, across: sh.across,
+                list: [sh.list[0].clone(),sh.list[1].clone()], dpb: sh.dpb, refs: sh.refs.clone()
+            }
         }
-        h_decode_slice(mut f,decoder,sh,bytes)?
-        if !f.partitions.is_empty() { h_finish_predictions(mut f,decoder,sh) }
-        if decoder.config.p.dependent { prior = move sh }
+        units.push(HSliceUnit { sh: move sh, bytes: move bytes })
     }
     let s = decoder.config.s
+    let p = decoder.config.p
     if slices == 0 && ignored { return move f.pic }
-    if slices == 0 || f.count != s.cols*s.rows { fail .Truncated }
-    h_deblock(mut f,s,decoder.config.p)
-    h_sao(mut f,s,decoder.config.p)
-    if f.pic.reference {
+    if slices == 0 { fail .Truncated }
+    let parallel_ok = std.tasks.Tasks.width() > 1 && s.width*s.height >= 262144
+    let run_filter = true
+    let tile_jobs = if parallel_ok { h_build_tile_jobs(s,p,units) } else { [] }
+    let use_wpp = tile_jobs.is_empty() && parallel_ok && units.len() == 1 && p.wpp && !p.tiles &&
+        !units[0].sh.dependent && units[0].sh.entries.len() == s.rows.to_u64() && s.rows >= 2
+    let need_yuv = h_base(s,h_planes(s))
+    f.pic.yuv = h_take_yuv(mut decoder.pool,need_yuv,tile_jobs.is_empty() && !use_wpp)
+    if !tile_jobs.is_empty() {
+        let pool = std.mem.replace(mut decoder.pool,HPool {})
+        let res = try h_run_tiles(mut f,mut pool,decoder,units,tile_jobs)
+        decoder.pool = move pool
+        run_filter = res?
+    } else if use_wpp {
+        let pool = std.mem.replace(mut decoder.pool,HPool {})
+        let res = try h_run_wpp(mut f,mut pool,decoder,units[0].sh,units[0].bytes)
+        decoder.pool = move pool
+        res?
+        run_filter = !f.blocks.is_empty()
+    } else {
+        let area = (s.width*s.height).to_u64()
+        f.cells = Vec.filled(area/16,HCell {})
+        f.vectors.reserve(area/256+1)
+        f.blocks = Vec.filled((s.cols*s.rows).to_u64(),HCtb {})
+        for si in 0u64..units.len() {
+            let sh = units[si].sh
+            if si == 0 && units.len() == 1 && sh.kind != 2 && !s.pcm && s.depth <= 12 && s.chroma_depth <= 12 && parallel_ok {
+                for _ in 0i64..s.rows { f.partitions.push([]) }
+            }
+            h_decode_slice(mut f,decoder,sh,units[si].bytes)?
+            if !f.partitions.is_empty() { h_finish_predictions(mut f,decoder,sh) }
+        }
+    }
+    if f.count != s.cols*s.rows { fail .Truncated }
+    if run_filter {
+        h_deblock(mut f,s,p)
+        h_sao(mut f,s,p)
+    }
+    if f.pic.reference && f.pic.mv.is_empty() {
         f.pic.mv.reserve((((s.width+15)/16)*((s.height+15)/16)).to_u64())
         for j in 0i64..(s.height+15)/16 {
             for i in 0i64..(s.width+15)/16 { f.pic.mv.push(f.vectors[f.cells[h_cell(s,i*16,j*16)].motion]) }
         }
     }
+    if !f.cells.is_empty() { decoder.pool.cells = move f.cells }
+    if !f.blocks.is_empty() { decoder.pool.blocks = move f.blocks }
     move f.pic
 }
 

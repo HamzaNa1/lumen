@@ -7,23 +7,26 @@ priv const H_TC: [i64;54] = [
     5,5,6,6,7,8,9,10,11,13,14,16,18,20,22,24
 ]
 
+@inline
+@overflow(wrap)
 priv fn h_close(a: HVector, b: HVector) -> bool {
     if a.index < 0 || b.index < 0 { return a.index < 0 && b.index < 0 }
     a.poc == b.poc && (a.x-b.x).abs() < 4 && (a.y-b.y).abs() < 4
 }
 
+@inline
+@overflow(wrap)
 priv fn h_strength(f: HFrame, a: HCell, b: HCell, mask: u8) -> i64 {
     if a.mode >= 0 || b.mode >= 0 { return 2 }
     if b.transform&mask != 0 && (a.cbf || b.cbf) { return 1 }
     let first = f.vectors[a.motion]
     let next = f.vectors[b.motion]
     if h_close(first[0],next[0]) && h_close(first[1],next[1]) { return 0 }
-    let first = f.vectors[a.motion]
-    let next = f.vectors[b.motion]
     if h_close(first[0],next[1]) && h_close(first[1],next[0]) { return 0 }
     1
 }
 
+@overflow(wrap)
 priv fn h_filter_luma(mut v: [i16], at: u64, step: u64, along: u64, depth: i64, beta: i64, tc: i64, a: bool, b: bool) {
     if tc == 0 || beta == 0 { return }
     let dp = 0i64
@@ -89,6 +92,7 @@ priv fn h_filter_luma(mut v: [i16], at: u64, step: u64, along: u64, depth: i64, 
     }
 }
 
+@overflow(wrap)
 priv fn h_filter_chroma(mut v: [i16], at: u64, step: u64, along: u64, depth: i64, tc: i64, a: bool, b: bool) {
     if tc == 0 { return }
     for i in 0u64..4 {
@@ -106,6 +110,7 @@ priv fn h_cross(a: HCtb, b: HCtb, p: HParams) -> bool {
     (p.filter_tiles || a.tile == b.tile) && (a.slice == b.slice || (if a.slice < b.slice { b.across } else { a.across }))
 }
 
+@overflow(wrap)
 priv fn h_filter_band(mut pixels: [i16], f: HFrame, s: HSequence, p: HParams, plane: u64,
     vertical: bool, top: u64) {
     let depth = h_depth(s,plane)
@@ -158,7 +163,7 @@ priv fn h_deblock(mut f: HFrame, s: HSequence, p: HParams) needs { std.tasks.Tas
         let height = (s.height/h_sy(s,plane)).to_u64()
         let base = h_base(s,plane)
         let end = base+height*stride
-        let rows = if stride*height < 262144 { height } else { ((height+63)/64)*8 }
+        let rows = if stride*height < 262144 { height } else { std.num.max(8u64,((height+127)/128)*8) }
         // Every horizontal edge is eight samples apart and reads at most four rows on either side.
         for dir in 0u64..2 {
             let offset = if dir == 0 { 0u64 } else { 4u64 }
@@ -207,6 +212,7 @@ priv fn h_sao_group(mut output: [i16], input: [i16], i: u64, at: u64, step: i64,
     std.simd.i16x8.store_slice(sample,mut output,at)
 }
 
+@overflow(wrap)
 priv fn h_sao_band(mut output: [i16], input: [i16], f: HFrame, s: HSequence, p: HParams,
     plane: u64, first: i64, last: i64) {
     let depth = h_depth(s,plane)
