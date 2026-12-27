@@ -1,0 +1,102 @@
+namespace player
+
+priv fn wma_cutoff(rate: u64, bps: f64, adjusted: f64, legacy: bool) -> f64 {
+    let hz = rate
+    if !legacy {
+        for base in [44100u64,22050,16000,11025,8000] {
+            if rate >= base { hz = base; break }
+        }
+    }
+    match hz {
+        44100 => if adjusted >= 0.61 { 1.0 } else { 0.4 }
+        22050 => if adjusted >= 1.16 { 1.0 } else if adjusted >= 0.72 { 0.7 } else { 0.6 }
+        16000 => if bps > 0.5 { 0.5 } else { 0.3 }
+        11025 => 0.7
+        8000 => if bps <= 0.625 { 0.5 } else if bps <= 0.75 { 0.65 } else { 1.0 }
+        _ => if bps >= 0.8 { 0.75 } else if bps >= 0.6 { 0.6 } else { 0.5 }
+    }
+}
+
+priv struct WmaNoise {
+    seed: u32 = 1
+    pos: u64 = 0
+}
+
+@inline
+priv fn wma_dither(mut noise: WmaNoise) -> f64 {
+    noise.seed = noise.seed.wrapping_mul(314159).wrapping_add(1)
+    let v = -noise.seed.to_i32().to_f64()*(0.02*1.7320508075688772/2147483648.0)
+    noise.pos += 1
+    if noise.pos == 8192 { noise = WmaNoise {} }
+    v
+}
+
+@derive(Copy)
+priv struct WmaFill {
+    start: u64
+    end: u64
+    gain: f64 = 0.0
+    power: f64 = 0.0
+}
+
+priv struct WmaHigh {
+    bands: Vec<WmaFill> = []
+    skipped: u64 = 0
+}
+
+priv fn wma_flags(mut b: Bits, cutoff: u64, end: u64, bands: [u64]) -> WmaHigh fails { Error } {
+    let high = WmaHigh {}
+    let start = cutoff
+    for last in bands {
+        if last <= start { continue }
+        if start >= end { break }
+        let finish = std.num.min(end,last)
+        if flag(mut b)? {
+            high.bands.push(WmaFill { start, end: finish })
+            high.skipped += finish-start
+        }
+        start = finish
+    }
+    move high
+}
+
+priv fn wma_boost(mut b: Bits, mut high: WmaHigh) fails { Error } {
+    let value = 0i64
+    for i in 0u64..high.bands.len() {
+        if i == 0 { value = bits(mut b,7)?-19 }
+        else { value += prefix_code(mut b,WMA_HIGH,0)?-18 }
+        if value < -128 || value > 192 { fail .Audio }
+        high.bands[i].gain = 10.0f64.pow(value.to_f64()*0.05)/(32768.0*0.02)
+    }
+}
+
+priv fn wma_fill(mut noise: WmaNoise, mut high: WmaHigh, lsp: bool, volume: f64, scales: [f64], levels: [f64], first: u64, end: u64, mut coeff: [f64]) {
+    let reference = 1.0
+    for band in mut high.bands {
+        for i in band.start..band.end { band.power += scales[i]*scales[i] }
+        band.power /= (band.end-band.start).to_f64()
+        reference = band.power
+    }
+    let next = 0u64
+    let at = 0u64
+    for i in 0u64..coeff.len() {
+        let v = wma_dither(mut noise)
+        if next < high.bands.len() && i >= high.bands[next].start {
+            let item = high.bands[next]
+            coeff[i] = v*scales[i]*item.gain*(item.power/reference).sqrt()
+            if i+1 == item.end { next += 1 }
+        } else if i < first || i >= end {
+            coeff[i] = v*volume*scales[std.num.min(i,end-1)]*(if lsp { 2.0 } else { 1.0 })
+        } else {
+            coeff[i] = (levels[at]+v*(if lsp { 2.0 } else { 1.0 }))*volume*scales[i]
+            at += 1
+        }
+    }
+}
+
+priv const WMA_HIGH: [i16;72] = [
+    2,66,4,58,6,30,8,-13,10,-11,12,26,14,24,16,22,18,20,
+    -26,-3,-28,-1,-32,-31,-24,-8,28,-25,-30,-27,32,-19,-21,34,-23,36,
+    -9,38,40,56,42,-5,-34,44,46,52,48,50,-33,-6,-35,-36,54,-2,
+    -37,-4,-7,-29,60,64,-17,62,-22,-10,-12,-20,68,70,-15,-16,-14,-18
+]

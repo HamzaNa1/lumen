@@ -90,6 +90,13 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
             t.rate = 48000
             if (try opus_head(t.config)) is .Ok(opus) { t.channels = opus.channels }
         }
+        if t.codec == "A_MS/ACM" && config.len() >= 16 {
+            let code = std.bytes.load_u16_le(config,0)
+            if code == 0x160 || code == 0x161 {
+                t = wave_format(config)?
+                t.id = id
+            }
+        }
         if t.codec == "mlpa" {
             t.frame_duration = 40.0/(if t.rate%44100 == 0 { 44100.0 } else { 48000.0 })
         }
@@ -220,7 +227,12 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
             } else {
                 let t = vint(bytes,false)?
                 if bytes.len() < t.width+3 { fail .Truncated }
-                if bytes[t.width+2]&6 != 0 && data.len() < el.end { m.needed = el.end; return false }
+                if data.len() < el.end {
+                    if bytes[t.width+2]&6 != 0 { m.needed = el.end; return false }
+                    for track in m.tracks {
+                        if track.id == t.value && wma_track_codec(track) { m.needed = el.end; return false }
+                    }
+                }
                 matroska_packet(mut m,bytes,payload,length,0.0,false,false)?
             }
         }

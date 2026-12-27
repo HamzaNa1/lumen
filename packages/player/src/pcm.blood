@@ -81,6 +81,7 @@ priv fn wave_format(data: [u8]) -> Track fails { Error } {
     let stride = std.bytes.load_u16_le(data,12).to_u64()
     let depth = std.bytes.load_u16_le(data,14).to_u64()
     let speaker_mask = if channels == 3 { 0xbu32 } else { 0u32 }
+    if code == 0x160 || code == 0x161 { return wma_track(data,code,channels,rate)? }
     if code == 0xfffe {
         if data.len() < 40 || std.bytes.load_u16_le(data,16) < 22 || std.bytes.load_u16_le(data,18).to_u64() > depth { fail .Malformed }
         if std.bytes.find(data,26,40,b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71") != 26 { fail .Unsupported }
@@ -142,9 +143,11 @@ priv fn pcm_span(mut t: Track, start: u64, frames: u64, stride: u64, budget: u64
 priv struct SoundFile {
     compressed: bool = false
     wide_length: u64 = 0
+    end: u64 = 0
 }
 
 priv fn pcm_file(mut m: Movie, data: [u8], aiff: bool) -> bool fails { Error } {
+    if m.sound.end != 0 { return wma_wave(mut m,data)? }
     if m.offset == 0 {
         if data.len() < 12 { m.needed = 12; return false }
         let format = std.bytes.load_u32_be(data,8)
@@ -196,6 +199,11 @@ priv fn pcm_file(mut m: Movie, data: [u8], aiff: bool) -> bool fails { Error } {
                     return false
                 }
             }
+        }
+        if wma_track_codec(m.tracks[0]) {
+            m.offset = start+offset
+            m.sound.end = start+size
+            return wma_wave(mut m,[])?
         }
         pcm_index(mut m.tracks[0],start+offset,size-offset)?
         return true

@@ -1,0 +1,96 @@
+namespace player
+
+priv fn asf_field(data: [u8], mut at: u64, code: u8) -> u64 fails { Error } {
+    let count = [0u64,1,2,4][code&3]
+    let from = at
+    at += count
+    if at > data.len() { fail .Truncated }
+    match count {
+        0 => 0
+        1 => data[from].to_u64()
+        2 => std.bytes.load_u16_le(data,from).to_u64()
+        _ => std.bytes.load_u32_le(data,from).to_u64()
+    }
+}
+
+@derive(Copy)
+priv struct AsfPacket {
+    first: u64
+    end: u64
+    count: u64
+    width: u8
+    types: u8
+    sent: u64
+}
+
+priv fn asf_packet(data: [u8], stride: u64) -> AsfPacket fails { Error } {
+    let at = 0u64
+    if data[0]&128 != 0 {
+        if data[0]&0x60 != 0 { fail .Unsupported }
+        at = 1+(data[0]&15).to_u64()
+    }
+    if at+2 > data.len() { fail .Truncated }
+    let flags = data[at]
+    let types = data[at+1]
+    if types>>6 != 1 || flags&128 != 0 { fail .Malformed }
+    at += 2
+    let size = asf_field(data,mut at,flags>>5)?
+    let _ = asf_field(data,mut at,flags>>1)?
+    let pad = asf_field(data,mut at,flags>>3)?
+    if size == 0 { size = stride }
+    if size > stride || pad > size || at+6 > data.len() { fail .Truncated }
+    let sent = std.bytes.load_u32_le(data,at).to_u64()
+    at += 6
+    let count = 1u64
+    let width = 0u8
+    if flags&1 != 0 {
+        if at >= data.len() { fail .Truncated }
+        count = (data[at]&63).to_u64()
+        width = data[at]>>6
+        if width == 0 || count == 0 { fail .Malformed }
+        at += 1
+    }
+    if at > size-pad { fail .Truncated }
+    AsfPacket { first: at, end: size-pad, count, width, types, sent }
+}
+
+priv fn asf_payloads(mut m: Movie, data: [u8], offset: u64) fails { Error } {
+    let packet = asf_packet(data,m.asf.stride)?
+    let at = packet.first
+    let body = data[..packet.end]
+    for _ in 0u64..packet.count {
+        let stream = asf_field(body,mut at,1)?
+        let number = asf_field(body,mut at,packet.types>>4)?
+        let pos = asf_field(body,mut at,packet.types>>2)?
+        let r = asf_field(body,mut at,packet.types)?
+        let base = at
+        at += r
+        if at > packet.end || (r > 1 && r < 8) { fail .Malformed }
+        let length = if packet.width == 0 { packet.end-at } else { asf_field(body,mut at,packet.width)? }
+        let start = at
+        at += length
+        if at > packet.end { fail .Truncated }
+        if length == 0 { continue }
+        for lane in 0u64..m.tracks.len() {
+            if m.tracks[lane].id != (stream&127) || m.tracks[lane].codec == "unknown" { continue }
+            let key = stream&128 != 0 || m.tracks[lane].kind == .Audio
+            if r == 1 {
+                // In a compressed payload the offset is a timestamp, followed by one delta for all objects.
+                let stamp = pos
+                let sub = start
+                while sub < at {
+                    let end = sub+1+body[sub].to_u64()
+                    if end > at || end == sub+1 { fail .Malformed }
+                    asf_fragment(mut m,lane,number,key,stamp,0,end-sub-1,offset+sub+1,body[sub+1..end])?
+                    stamp += body[base].to_u64()
+                    sub = end
+                }
+            } else {
+                let size = if r == 0 { 0u64 } else { std.bytes.load_u32_le(body,base).to_u64() }
+                let stamp = if r == 0 { packet.sent } else { std.bytes.load_u32_le(body,base+4).to_u64() }
+                asf_fragment(mut m,lane,number,key,stamp,pos,size,offset+start,body[start..at])?
+            }
+            break
+        }
+    }
+}

@@ -15,8 +15,8 @@ priv fn bitmap_header(data: [u8]) -> Track fails { Error } {
         "FSV1" | "fsv1" => "fsv1"
         "HEVC" | "H265" | "hvc1" | "hevc" => "hvc1"
         "XVID" | "xvid" | "DIVX" | "divx" | "DX50" | "FMP4" | "mp4v" | "MP4V" | "M4S2" | "3IV2" => "mp4v"
-        "MPG1" | "MPEG" | "PIM1" => "mp1v"
-        "MPG2" | "PIM2" => "mp2v"
+        "MPG1" | "mpg1" | "MPEG" | "PIM1" => "mp1v"
+        "MPG2" | "PIM2" | "mpg2" => "mp2v"
         "VP80" => "vp08"
         "VP90" => "vp09"
         "AV01" => "av01"
@@ -38,7 +38,7 @@ priv fn bitmap_header(data: [u8]) -> Track fails { Error } {
 priv fn avi_audio(data: [u8]) -> Track fails { Error } {
     if data.len() < 16 { fail .Truncated }
     let id = std.bytes.load_u16_le(data,0)
-    if id == 1 || id == 3 || id == 0xfffe || id == 6 || id == 7 { return wave_format(data)? }
+    if id == 1 || id == 3 || id == 0xfffe || id == 6 || id == 7 || id == 0x160 || id == 0x161 { return wave_format(data)? }
     let channels = std.bytes.load_u16_le(data,2).to_u64()
     let rate = std.bytes.load_u32_le(data,4).to_u64()
     if channels == 0 || channels > 32 || rate == 0 || rate > 768000 { fail .Malformed }

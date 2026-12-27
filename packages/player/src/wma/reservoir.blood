@@ -1,0 +1,64 @@
+namespace player
+
+priv fn wma_count(f: WmaFormat, data: [u8]) -> u64 fails { Error } {
+    if data.is_empty() || data.len()%f.packet != 0 { fail .Truncated }
+    let count = data.len()/f.packet
+    if f.flags&2 == 0 { return count }
+    let result = 0u64
+    for i in 0u64..count {
+        let b = Bits { data: data[i*f.packet..(i+1)*f.packet], pos: 8 }
+        let n = (b.data[0]&15).to_u64()
+        if n == 0 { continue }
+        let offset = bits(mut b,f.offset_bits)?
+        result += if offset == 0 { n-1 } else { n }
+    }
+    result
+}
+
+// A short block can borrow exponents from an earlier packet. Only restart on a full block
+// that supplies every channel, or at the very beginning of the track.
+priv fn wma_sync(f: WmaFormat, data: [u8]) -> bool fails { Error } {
+    if f.max_shift == 0 { return true }
+    if f.flags&2 == 0 || data[0]&15 < 2 { return false }
+    let b = Bits { data: data[..f.packet], pos: 8 }
+    let offset = bits(mut b,f.offset_bits)?.to_u64()
+    b.pos += offset+f.index_bits.to_u64()
+    if bits(mut b,f.index_bits)? != 0 { return false }
+    b.pos += f.index_bits.to_u64()
+    if f.channels == 2 { b.pos += 1 }
+    bits(mut b,f.channels.to_i64())? == (1i64<<f.channels.to_i64())-1
+}
+
+priv fn wma_packet(mut d: Wma, data: [u8], mut samples: Vec<f32>) fails { Error } {
+    let b = Bits { data }
+    if d.format.flags&2 == 0 { return wma_frame(mut d,mut b,mut samples)? }
+    let count = (data[0]&15).to_u64()
+    if d.tail.len()+data.len() > 262144 { fail .Limit }
+    if count == 0 {
+        d.tail.append_move(data[1..].to_vec())
+        return
+    }
+    b.pos = 8
+    let extra = bits(mut b,d.format.offset_bits)?.to_u64()
+    if b.pos+extra > data.len()*8 { fail .Truncated }
+    if extra != 0 && !d.tail.is_empty() {
+        // The carried portion starts partway through a byte and ends at the packet boundary.
+        let carried = std.mem.replace(mut d.tail,[])
+        for _ in 0u64..extra/8 { carried.push(bits(mut b,8)?.to_u8()) }
+        let left = (extra&7).to_i64()
+        if left > 0 { carried.push((bits(mut b,left)?<<(8-left)).to_u8()) }
+        let prior = Bits { data: carried, pos: d.skip }
+        wma_frame(mut d,mut prior,mut samples)?
+        if prior.pos > carried.len()*8-((8-extra%8)%8) { fail .Truncated }
+    } else {
+        b.pos += extra
+        if extra != 0 {
+            // Seeking into a reservoir loses the beginning of this frame during preroll.
+            for _ in 0u64..d.format.channels*d.format.frames { samples.push(0.0) }
+        }
+    }
+    d.fresh = true
+    for _ in 1u64..count { wma_frame(mut d,mut b,mut samples)? }
+    d.skip = b.pos&7
+    d.tail = data[b.pos/8..].to_vec()
+}

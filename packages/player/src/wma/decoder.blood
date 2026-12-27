@@ -1,0 +1,159 @@
+namespace player
+
+priv struct WmaBlock {
+    plan: Imdct
+    bands: Vec<u64>
+    window: Vec<f64>
+}
+
+priv struct Wma {
+    format: WmaFormat
+    noise: WmaNoise = WmaNoise {}
+    blocks: Vec<WmaBlock> = []
+    overlap: Vec<f64>
+    previous: u64 = 0
+    current: u64 = 0
+    fresh: bool = true
+    tail: Vec<u8> = []
+    skip: u64 = 0
+    origin: f64
+    started: bool = false
+    scales: Vec<Vec<f64>> = []
+}
+
+priv fn wma_new(t: Track) -> Wma fails { Error } {
+    let f = wma_format(t)?
+    let d = Wma { format: f, origin: t.start-t.delay, overlap: Vec.filled(2*f.channels*f.frames,0.0) }
+    for i in 0u64..f.max_shift+1 {
+        let n = f.frames>>i
+        d.blocks.push(WmaBlock { plan: imdct_plan(n), bands: wma_bands(f,n), window: sine_window(n) })
+    }
+    for _ in 0u64..f.channels { d.scales.push(Vec.new<f64>()) }
+    move d
+}
+
+priv fn wma_spectrum(mut d: Wma, mut b: Bits, index: u64, n: u64) -> Vec<f64> fails { Error } {
+    let f = d.format
+    let mid = f.channels == 2 && flag(mut b)?
+    let coded = [false;2]
+    for ch in 0u64..f.channels { coded[ch] = flag(mut b)? }
+    let coeff = Vec.filled(n*f.channels,0.0f64)
+    if coded[0] || coded[1] {
+        let gain = wma_gain(mut b)?
+        let volume = 10.0f64.pow(gain.to_f64()*0.05)/32768.0
+        let scales = Vec.filled(n*f.channels,0.0f64)
+        let start = if f.legacy { 3u64 } else { 0u64 }
+        let end = (f.frames-f.frames*9/100)>>index
+        let cutoff = (n.to_f64()*f.cutoff).round().to_u64()
+        let high: Vec<WmaHigh> = []
+        for ch in 0u64..f.channels {
+            if coded[ch] { high.push(wma_flags(mut b,cutoff,end,d.blocks[index].bands)?) }
+            else { high.push(WmaHigh {}) }
+        }
+        for item in mut high { wma_boost(mut b,mut item)? }
+        let fresh = index == 0 || flag(mut b)?
+        for ch in 0u64..f.channels {
+            if !coded[ch] { continue }
+            if fresh {
+                d.scales[ch] = Vec.filled(n,0.0)
+                if f.flags&1 == 0 { wma_lsp(mut b,f.frames,mut d.scales[ch])? }
+                else { wma_exponents(mut b,f.legacy,d.blocks[index].bands,mut d.scales[ch])? }
+            }
+            let prior = d.scales[ch]
+            if prior.is_empty() { fail .Audio }
+            for i in 0u64..n { scales[ch*n+i] = prior[i*prior.len()/n] }
+        }
+        for ch in 0u64..f.channels {
+            if coded[ch] {
+                let book = f.book+(if mid && ch == 1 { 1u64 } else { 0u64 })
+                if cutoff < n {
+                    let levels = Vec.filled(end-start-high[ch].skipped,0.0f64)
+                    wma_levels(mut b,book,gain,f.bits,mut levels)?
+                    wma_fill(mut d.noise,mut high[ch],f.flags&1 == 0,volume,scales[ch*n..(ch+1)*n],levels,start,end,mut coeff[ch*n..(ch+1)*n])
+                } else {
+                    wma_levels(mut b,book,gain,f.bits,mut coeff[ch*n+start..ch*n+end])?
+                    for i in ch*n+start..ch*n+end { coeff[i] *= volume*scales[i-start] }
+                }
+            }
+            if f.legacy && f.channels == 2 { b.pos = (b.pos+7)&~7u64 }
+        }
+        if mid {
+            for i in 0u64..n {
+                let side = coeff[n+i]
+                coeff[n+i] = coeff[i]-side
+                coeff[i] += side
+            }
+        }
+    }
+    move coeff
+}
+
+priv fn wma_overlap(mut samples: [f64], stride: u64, wave: [f64], left: [f64], right: [f64]) {
+    let n = wave.len()/2
+    let rise = (n-left.len())/2
+    let fall = (n-right.len())/2
+    for i in 0u64..left.len() { samples[(rise+i)*stride] += wave[rise+i]*left[i] }
+    for i in n-rise..n+fall { samples[i*stride] += wave[i] }
+    for i in 0u64..right.len() {
+        let at = n+fall+i
+        samples[at*stride] += wave[at]*right[right.len()-i-1]
+    }
+}
+
+priv fn wma_block(mut d: Wma, mut b: Bits, offset: u64) -> u64 fails { Error } {
+    let f = d.format
+    if d.fresh {
+        d.previous = bits(mut b,f.index_bits)?.to_u64()
+        d.current = bits(mut b,f.index_bits)?.to_u64()
+        d.fresh = false
+    }
+    let index = d.current
+    let next = bits(mut b,f.index_bits)?.to_u64()
+    if index > f.max_shift || next > f.max_shift || d.previous > f.max_shift { fail .Malformed }
+    let n = f.frames>>index
+    if offset+n > f.frames { fail .Malformed }
+    let coeff = wma_spectrum(mut d,mut b,index,n)?
+    let wave = Vec.filled(2*n,0.0f64)
+    let scale = if f.legacy { (2.0/n.to_f64()).sqrt() } else { 2.0/n.to_f64() }
+    // A block is centred on its frame position even when its neighbours use shorter windows.
+    let start = f.frames/2+offset-n/2
+    for ch in 0u64..f.channels {
+        imdct(mut d.blocks[index].plan,coeff[ch*n..(ch+1)*n],mut wave,scale)
+        wma_overlap(mut d.overlap[start*f.channels+ch..],f.channels,wave,
+            d.blocks[std.num.max(index,d.previous)].window,d.blocks[std.num.max(index,next)].window)
+    }
+    d.previous = index
+    d.current = next
+    n
+}
+
+priv fn wma_frame(mut d: Wma, mut b: Bits, mut pcm: Vec<f32>) fails { Error } {
+    let pos = 0u64
+    while pos < d.format.frames { pos += wma_block(mut d,mut b,pos)? }
+    let width = d.overlap.len()/2
+    if pcm.len()+width > 4194304 { fail .Limit }
+    for i in 0u64..width {
+        pcm.push(d.overlap[i].to_f32())
+        d.overlap[i] = d.overlap[width+i]
+        d.overlap[width+i] = 0.0
+    }
+}
+
+priv fn wma_decode(mut d: Wma, data: [u8], pts: f64, final: bool) -> Audio fails { Error } {
+    let f = d.format
+    if data.is_empty() || data.len()%f.packet != 0 { fail .Truncated }
+    if !d.started && f.cutoff < 1.0 {
+        let at = std.num.max(0.0,pts-d.origin)
+        let blocks = (at*f.rate.to_f64()/f.frames.to_f64()).round().to_u64()
+        let phase = (blocks*f.frames*f.channels)%8192
+        for _ in 0u64..phase { let _ = wma_dither(mut d.noise) }
+    }
+    d.started = true
+    let samples: Vec<f32> = []
+    for i in 0u64..data.len()/f.packet {
+        if samples.len()+f.frames*f.channels > 4194304 { fail .Limit }
+        wma_packet(mut d,data[i*f.packet..(i+1)*f.packet],mut samples)?
+    }
+    if final { for value in d.overlap[..d.overlap.len()/2] { samples.push(value.to_f32()) } }
+    Audio { rate: f.rate, channels: f.channels, samples: move samples }
+}

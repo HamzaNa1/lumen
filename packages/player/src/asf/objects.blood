@@ -1,0 +1,115 @@
+namespace player
+
+priv fn asf_video(mut t: Track, mut s: AsfStream, mut l: MuxLane, limit: u64) fails { Error } {
+    let n = t.samples.len()
+    let data = l.data.view_of()
+    if n == 0 { s.origin = s.pts }
+    if n != 0 && n <= 120 && s.pts > s.origin {
+        let span = (s.pts-s.origin)/n.to_f64()
+        if span >= 0.001 && span <= 1.0 && !s.fixed { t.frame_duration = span }
+    }
+    if t.frame_duration == 0.0 { t.frame_duration = 0.04 }
+    if avi_split(t) {
+        s.pictures.time = s.pts
+        avi_picture(mut s.pictures,mut t,mut l.sequence,data,0,limit)?
+        s.pictures.pos += 1
+        for i in n..t.samples.len() {
+            let item = t.samples[i]
+            let (offset,size) = mux_range(l.spans,item.offset,item.offset+item.size.to_u64())?
+            t.samples[i].offset = offset
+            t.samples[i].size = size.to_u32()
+        }
+    } else {
+        let (offset,size) = mux_range(l.spans,0,data.len())?
+        t.samples.push(Sample { offset, size: size.to_u32(), pts: s.pts, duration: t.frame_duration, key: s.key })
+    }
+}
+
+priv fn asf_sound(mut t: Track, s: AsfStream, mut l: MuxLane, limit: u64, jumped: bool) fails { Error } {
+    let pts = s.pts-t.delay
+    if t.samples.is_empty() && wma_track_codec(t) {
+        let step = t.delay/2.0
+        let exact = t.start+((s.pts-t.start)/step).round()*step-t.delay
+        if (pts-exact).abs() <= 0.00101 { pts = exact }
+    }
+    if !t.samples.is_empty() {
+        let prev = t.samples[t.samples.len()-1]
+        let end = prev.pts+prev.duration
+        if (pts-end).abs() <= 0.00101 { pts = end }
+        if pts < prev.pts { fail .Malformed }
+    }
+    if avi_split(t) {
+        l.next = pts
+        let _ = mux_index(mut l,mut t,0,limit-t.samples.len(),true)?
+        return
+    }
+    let bytes = l.data.len()
+    let (offset,size) = mux_range(l.spans,0,bytes)?
+    let key = true
+    let frames = if t.codec == "mp4a" { 1024u64 }
+    else if wma_track_codec(t) {
+        let f = wma_format(t)?
+        let spread = if s.span > 1 { asf_unspread(s,l.data.view_of())? } else { [] }
+        let raw = if spread.is_empty() { l.data.view_of() } else { spread.view_of() }
+        let count = wma_count(f,raw)?
+        key = wma_sync(f,raw)?
+        if jumped && t.samples.is_empty() && !key { return }
+        f.frames*count
+    } else {
+        let pcm = pcm_format(t)?
+        let stride = pcm.width*pcm.channels
+        if bytes%stride != 0 { fail .Malformed }
+        bytes/stride
+    }
+    let duration = frames.to_f64()/t.rate.to_f64()
+    t.samples.push(Sample { offset, size: size.to_u32(), pts, duration, key })
+}
+
+priv fn asf_fragment(mut m: Movie, lane: u64, number: u64, key: bool, stamp: u64, pos: u64, size: u64, offset: u64, bytes: [u8]) fails { Error } {
+    let used = m.mux.lanes[lane].data.len()
+    if pos == 0 {
+        if used != 0 { fail .Truncated }
+        if m.jumped && m.tracks[lane].samples.is_empty() && !key { return }
+        if size > MAX_PACKET { fail .Limit }
+        m.asf.streams[lane].size = if size != 0 { size } else { bytes.len() }
+        m.asf.streams[lane].number = number
+        m.asf.streams[lane].pts = m.tracks[lane].start+stamp.to_f64()/1000.0-m.asf.preroll
+        m.asf.streams[lane].key = key
+    } else if used == 0 && m.jumped && m.tracks[lane].samples.is_empty() { return }
+    let total = m.asf.streams[lane].size
+    if number != m.asf.streams[lane].number || used != pos || pos+bytes.len() > total || (size != 0 && size != total) { fail .Malformed }
+    mux_push(mut m.mux,lane,bytes,offset,NO_PTS)?
+    if pos+bytes.len() < total { return }
+    let before = m.tracks[lane].samples.len()
+    if m.sample_count >= MAX_SAMPLES { fail .Limit }
+    let limit = before+MAX_SAMPLES-m.sample_count
+    if m.tracks[lane].kind == .Video {
+        asf_video(mut m.tracks[lane],mut m.asf.streams[lane],mut m.mux.lanes[lane],limit)?
+    } else {
+        asf_sound(mut m.tracks[lane],m.asf.streams[lane],mut m.mux.lanes[lane],limit,m.jumped)?
+    }
+    m.mux.retained -= total
+    m.mux.lanes[lane].data = std.bytes.Bytes.new()
+    m.mux.lanes[lane].spans.clear()
+    m.mux.lanes[lane].last_byte = 0
+    m.sample_count += m.tracks[lane].samples.len()-before
+}
+
+priv fn asf_bytes(m: Movie, lane: u64, sample: Sample, data: [u8]) -> Vec<u8> fails { Error } {
+    let bytes = skip_gaps(m.mux.lanes[lane].gaps,sample.offset,data)?
+    let s = m.asf.streams[lane]
+    if s.span <= 1 && !s.pictures.annex { return move bytes }
+    let raw = if bytes.is_empty() { data } else { bytes.view_of() }
+    if s.pictures.annex { return annex_packet(raw)? }
+    asf_unspread(s,raw)?
+}
+
+priv fn asf_unspread(s: AsfStream, raw: [u8]) -> Vec<u8> fails { Error } {
+    if raw.len() != s.row*s.span { fail .Malformed }
+    let decoded = Vec.filled(raw.len(),0u8)
+    for i in 0u64..raw.len()/s.unit {
+        let at = (i%s.span)*s.row+(i/s.span)*s.unit
+        for j in 0u64..s.unit { decoded[i*s.unit+j] = raw[at+j] }
+    }
+    move decoded
+}

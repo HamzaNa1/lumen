@@ -64,7 +64,7 @@ test "screen recordings preserve unchanged blocks and decode variable-width Flas
             let a = open_audio(track)?
             let bytes: Vec<u8> = []
             for s in track.samples {
-                let pcm = decode_audio(mut a,s,raw[s.offset..s.offset+s.size.to_u64()])?
+                let pcm = decode_audio(mut a,s,raw[s.offset..s.offset+s.size.to_u64()],false)?
                 for x in pcm.samples {
                     let sample = quantize(x.to_f64())
                     bytes.push((sample&255).to_u8())

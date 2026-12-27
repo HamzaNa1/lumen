@@ -94,6 +94,7 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     } else { 0u64 }
     let intra = m.tracks[i].kind != .Video || (if group { key } else { flags&128 != 0 })
     let mlp = t.codec == "mlpa"
+    let wma: Option<WmaFormat> = if wma_track_codec(t) { .Some(wma_format(t)?) } else { .None }
     for n in 0u64..sizes.len() {
         if n > 0 && m.tracks[i].codec == "Opus" { length = opus_samples(bytes[pos..])?.to_f64()/48000.0 }
         if !m.tracks[i].vorbis.sizes.is_empty() && pos < bytes.len() {
@@ -108,10 +109,16 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
         if pcm_bits != 0 {
             length = (sizes[n]*8).to_f64()/pcm_bits.to_f64()
         }
+        let sync = if mlp { pos < bytes.len() && mlp_major(bytes[pos..]) } else { intra }
+        if wma is .Some(f) {
+            if pos+sizes[n] > bytes.len() { fail .Truncated }
+            let block = bytes[pos..pos+sizes[n]]
+            length = (f.frames*wma_count(f,block)?).to_f64()/f.rate.to_f64()
+            sync = wma_sync(f,block)?
+        }
         let pts = seconds
         seconds += length
         if m.tracks[i].kind != .Subtitle { m.buffered = std.num.max(m.buffered,pts+length) }
-        let sync = if mlp { pos < bytes.len() && mlp_major(bytes[pos..]) } else { intra }
         let blocks = mlp && !group && mode == 0 && pos+4 <= bytes.len() && mlp_size(bytes[pos..])? == sizes[n]
         let sample = Sample { offset: offset+pos, size: sizes[n].to_u32(), pts, duration: length, key: sync, blocks }
         append_sound(mut m.tracks[i],sample,.Some(if blocks { m.offset } else { sample.offset }))

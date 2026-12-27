@@ -63,6 +63,7 @@ priv enum AudioDecoder {
     AppleLossless { decoder: Alac }
     Lossless { decoder: Flac }
     Monkey { decoder: Ape }
+    WindowsMedia { decoder: Wma }
     Mpeg { decoder: Mp3 }
 }
 
@@ -121,6 +122,7 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
         "alac" => .AppleLossless { decoder: alac_info(t.config)? }
         "fLaC" => .Lossless { decoder: flac_info(t.config)? }
         "ape" => .Monkey { decoder: ape_info(t)? }
+        "wmav1" | "wmav2" => .WindowsMedia { decoder: wma_new(t)? }
         "mp4a" => .AacAudio { decoder: Aac.new(t.config)? }
         "A_VORBIS" => .VorbisI { decoder: Vorbis.new(t.config)? }
         "Opus" => .OpusAudio { decoder: opus_new(t.config)? }
@@ -213,7 +215,7 @@ priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool) -> Frame ne
     }
 }
 
-priv fn decode_audio(mut a: AudioDecoder, sample: Sample, data: [u8]) -> Audio needs { std.tasks.Tasks } fails { Error } {
+priv fn decode_audio(mut a: AudioDecoder, sample: Sample, data: [u8], final: bool) -> Audio needs { std.tasks.Tasks } fails { Error } {
     match std.mem.replace(mut a,.Off) {
         .Swf { channels, rate } => {
             a = .Swf { channels, rate }
@@ -227,6 +229,11 @@ priv fn decode_audio(mut a: AudioDecoder, sample: Sample, data: [u8]) -> Audio n
         .AppleLossless { decoder } => {
             a = .AppleLossless { decoder }
             alac_decode(decoder,data)?
+        }
+        .WindowsMedia { decoder } => {
+            let pcm = wma_decode(mut decoder,data,sample.pts,final)?
+            a = .WindowsMedia { decoder: move decoder }
+            pcm
         }
         .Monkey { decoder } => {
             a = .Monkey { decoder }
@@ -393,6 +400,8 @@ pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks
                 p.next_a = track.frame_at(time)
                 if track.codec == "mlpa" {
                     p.next_a = if p.movie.format == .Mp4 { track.frame_at(time-0.25) } else { track.keyframe(p.next_a) }
+                } else if wma_track_codec(track) {
+                    p.next_a = track.keyframe(track.frame_at(time-0.25))
                 } else if track.codec == "Opus" {
                     // Warm the overlap and energy predictors, including packets wholly inside the container pre-skip.
                     p.next_a = track.frame_at(time-2.0)
@@ -586,7 +595,7 @@ pub fn Playback.supply(mut p: Playback, data: [u8]) needs { std.tasks.Tasks } fa
             p.next_a += 1
             return
         }
-        p.pending = decode_audio(mut p.a,sample,packet)?
+        p.pending = decode_audio(mut p.a,sample,packet,!p.movie.more && p.next_a+1 == t.samples.len())?
         // The first AAC packet can reveal SBR even without a track-level extension. Warm its filter banks and envelope deltas.
         if first && t.codec == "mp4a" && p.next_a > 0 {
             let from = t.frame_at(p.output.start-2.0)

@@ -1,0 +1,168 @@
+namespace player
+
+priv struct AsfStream {
+    span: u64 = 1
+    row: u64 = 0
+    unit: u64 = 0
+    number: u64 = 0
+    size: u64 = 0
+    pts: f64 = 0.0
+    key: bool = false
+    pictures: AviLane = AviLane { stride: 0 }
+    origin: f64 = 0.0
+    fixed: bool = false
+}
+
+priv struct Asf {
+    first: u64 = 0
+    end: u64 = 0
+    stride: u64 = 0
+    preroll: f64 = 0.0
+    streams: Vec<AsfStream> = []
+    finding: bool = false
+    lo: u64 = 0
+    hi: u64 = 0
+    goal: f64 = 0.0
+    video: bool = false
+}
+
+priv fn asf_track(mut m: Movie, data: [u8]) fails { Error } {
+    if data.len() < 78 { fail .Truncated }
+    let kind = std.bytes.load_u32_le(data,24)
+    let id = std.bytes.load_u16_le(data,72)
+    if id&0x8000 != 0 { fail .Unsupported }
+    if id&127 == 0 { fail .Malformed }
+    let end = 78+std.bytes.load_u32_le(data,64).to_u64()
+    let extra = end+std.bytes.load_u32_le(data,68).to_u64()
+    if extra > data.len() { fail .Truncated }
+    let format = data[78..end]
+    let t = match kind {
+        0xf8699e40 => avi_audio(format)?
+        0xbc19efc0 => {
+            if format.len() < 11 { fail .Truncated }
+            let n = std.bytes.load_u16_le(format,9).to_u64()
+            if 11+n > format.len() { fail .Truncated }
+            bitmap_header(format[11..11+n])?
+        }
+        _ => return
+    }
+    t.id = (id&127).to_u64()
+    t.start = std.bytes.load_u64_le(data,56).to_f64()/10000000.0
+    if t.start > 31536000.0 { fail .Limit }
+    if m.tracks.len() >= MAX_TRACKS { fail .Limit }
+    for track in m.tracks { if t.id == track.id { fail .Malformed } }
+    let stream = AsfStream {}
+    if kind == 0xbc19efc0 { m.asf.video = true }
+    else if std.bytes.load_u32_le(data,40) == 0xbfc3cd50 && extra-end >= 5 && data[end] > 1 {
+        stream.span = data[end].to_u64()
+        stream.row = std.bytes.load_u16_le(data,end+1).to_u64()
+        stream.unit = std.bytes.load_u16_le(data,end+3).to_u64()
+        if stream.row == 0 || stream.unit == 0 || stream.row%stream.unit != 0 { fail .Malformed }
+    }
+    m.mux.lanes.push(MuxLane { id: t.id, video: t.kind == .Video })
+    m.asf.streams.push(move stream)
+    m.tracks.push(move t)
+}
+
+priv fn asf_object(data: [u8], pos: u64) -> u64 fails { Error } {
+    if pos > data.len() || data.len()-pos < 24 { fail .Truncated }
+    let n = std.bytes.load_u64_le(data,pos+16)
+    if n < 24 || n > data.len()-pos { fail .Malformed }
+    pos+n
+}
+
+priv fn asf_extension(mut m: Movie, data: [u8], mut times: [u64]) fails { Error } {
+    if data.len() < 46 { fail .Truncated }
+    let limit = 46+std.bytes.load_u32_le(data,42).to_u64()
+    if limit > data.len() { fail .Truncated }
+    let at = 46u64
+    while at < limit {
+        let end = asf_object(data[..limit],at)?
+        let entry = data[at..end]
+        at = end
+        let code = std.bytes.load_u32_le(entry,0)
+        if code == 0x43058533 { fail .Unsupported }
+        if code != 0x14e6a5cb { continue }
+        if entry.len() < 88 { fail .Truncated }
+        let id = std.bytes.load_u16_le(entry,72).to_u64()
+        if id == 0 || id >= 128 { fail .Malformed }
+        times[id] = std.bytes.load_u64_le(entry,76)
+        let pos = 88u64
+        for _ in 0u64..std.bytes.load_u16_le(entry,84).to_u64() {
+            if pos+4 > entry.len() { fail .Truncated }
+            pos += 4+std.bytes.load_u16_le(entry,pos+2).to_u64()
+        }
+        for _ in 0u64..std.bytes.load_u16_le(entry,86).to_u64() {
+            if pos+22 > entry.len() { fail .Truncated }
+            pos += 22+std.bytes.load_u32_le(entry,pos+18).to_u64()
+        }
+        if pos > entry.len() { fail .Truncated }
+        if pos < entry.len() {
+            let tail = asf_object(entry,pos)?
+            if std.bytes.load_u32_le(entry,pos) == 0xb7dc0791 { asf_track(mut m,entry[pos..tail])? }
+        }
+    }
+}
+
+priv fn asf_header(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if data.len() < 30 { m.needed = 30; return false }
+    if data[..16] != b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c" { fail .Malformed }
+    let end = std.bytes.load_u64_le(data,16)
+    if end < 30 || end > MAX_INDEX_BYTES-50 { fail .Limit }
+    if data.len() < end+50 { m.needed = end+50; return false }
+    if std.bytes.load_u32_le(data,end) != 0x75b22636 { fail .Malformed }
+    let count = std.bytes.load_u32_le(data,24).to_u64()
+    if count > 65536 { fail .Limit }
+    let at = 30u64
+    let times = [0u64;128]
+    for _ in 0u64..count {
+        let next = asf_object(data[..end],at)?
+        let entry = data[at..next]
+        match std.bytes.load_u32_le(entry,0) {
+            0x8cabdca1 => {
+                if entry.len() < 104 || m.asf.stride != 0 { fail .Malformed }
+                let stride = std.bytes.load_u32_le(entry,96).to_u64()
+                if stride < 9 || stride > MAX_PACKET || std.bytes.load_u32_le(entry,92).to_u64() != stride { fail .Unsupported }
+                m.asf.stride = stride
+                m.asf.preroll = std.bytes.load_u64_le(entry,80).to_f64()/1000.0
+                if m.asf.preroll > 31536000.0 { fail .Limit }
+                m.duration = std.num.max(0.0,std.bytes.load_u64_le(entry,64).to_f64()/10000000.0-m.asf.preroll)
+                if m.duration > 31536000.0 { fail .Limit }
+            }
+            0xb7dc0791 => asf_track(mut m,entry)?
+            0x5fbf03b5 => asf_extension(mut m,entry,mut times)?
+            0x2211b3fb | 0x298ae614 => fail .Unsupported
+            _ => {}
+        }
+        at = next
+    }
+    if m.asf.stride == 0 || m.tracks.is_empty() { fail .Unsupported }
+    for i in 0u64..m.tracks.len() {
+        let span = times[m.tracks[i].id]
+        if m.tracks[i].kind == .Video && span >= 10000 && span <= 100000000 {
+            m.tracks[i].frame_duration = span.to_f64()/10000000.0
+            m.asf.streams[i].fixed = true
+        }
+    }
+    let size = std.bytes.load_u64_le(data,end+16)
+    let packets = std.bytes.load_u64_le(data,end+40)
+    if size < 50 || size > m.size-m.offset-end { fail .Truncated }
+    m.asf.first = m.offset+end+50
+    let available = (size-50)/m.asf.stride
+    if packets > available || available == 0 { fail .Truncated }
+    let n = if packets == 0 { available } else { packets }
+    m.asf.end = m.asf.first+n*m.asf.stride
+    m.offset = m.asf.first
+    m.asf.hi = n
+    m.asf.goal = std.num.min(m.target,m.duration)-std.num.max(1.0,m.preroll)
+    if m.asf.video { m.asf.goal -= 6.0 }
+    m.asf.finding = m.asf.goal > 0.0 && n*m.asf.stride > MUX_WINDOW
+    for t in m.tracks {
+        if wma_track_codec(t) {
+            let f = wma_format(t)?
+            if f.max_shift != 0 && f.flags&2 == 0 { m.asf.finding = false }
+        }
+    }
+    asf_request(mut m)
+    false
+}
