@@ -103,11 +103,15 @@ priv fn playback_preferences(mut d:pw.Driver, lab:Lab, p:pw.Page, token:str) nee
     d.click(p,subtitles)?
     d.hover(p,pw.role("option","Akan"))?
     focused_language(mut d,p,"Akan")?
+    let (x,y) = center(mut d,p,"[role=option]:focus")?
+    d.pointer(p,x,y)?
     d.wheel(p,0,500)?
     d.focused(p,pw.role("listbox","Preferred subtitles"))?
     d.key(p,"Enter")?
     d.visible(p,pw.role("listbox","Preferred subtitles"))?
     d.text_is(p,subtitles,"Off")?
+    // WebKit can repeat a pointer move at the same coordinates after a different row scrolls underneath.
+    d.pointer(p,x,y)?
     d.key(p,"ArrowUp")?
     focused_language(mut d,p,"Zulu")?
     d.key(p,"Tab")?

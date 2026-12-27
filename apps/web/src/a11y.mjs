@@ -181,6 +181,10 @@ function makeSelect(label, options, currentVal, isOpen, choiceId, dispatch, disa
   wrap.appendChild(trigger)
   if (isOpen) {
     const lb = el('div', { role: 'listbox', tabIndex: -1, 'aria-label': label })
+    // WebKit sends a pointermove when scrolling changes the option under a stationary mouse.
+    lb.addEventListener('pointermove', ev => {
+      if (ev.pointerType === 'mouse' && !ev.buttons && ev.movementX === 0 && ev.movementY === 0) ev.stopPropagation()
+    })
     lb.addEventListener('keydown', ev => {
       const idx = Array.prototype.indexOf.call(lb.children, ev.target)
       const last = options.length - 1
