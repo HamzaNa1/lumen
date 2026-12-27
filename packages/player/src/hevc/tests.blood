@@ -2,32 +2,39 @@ namespace player
 
 test "HEVC Main 10 retains B pictures at native precision and seeks across GOPs" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["motion-hevc","hevc-rows"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name.mp4")?
+            let movie = index(data)?
+            let t = movie.tracks[0]
+            let d = Hevc.new(t.config)?
+            let s = d.config.s
+            assert s.width == t.width.to_i64() && s.height == t.height.to_i64() && s.depth == 10
+            // MPV's raw 10-bit planar output in presentation order, before display conversion.
+            let expected: Vec<u32> = if name == "hevc-rows" { [
+                0x4ef09b63,0x61b0713f,0x56732820,0x280891d6,0x10dfd17c,0x8da8fe64,
+                0xc4d55f12,0x9c41d711,0x30f130c9,0x84d7c3c6,0x66f84958,0xb0314c87
+            ] } else { [
+                0x61ea1c34,0x4735624d,0xe130a6ae,0x4eaf12ba,0x94a467e1,0xeaeab8a5,
+                0x424143be,0x78c42edc,0xe21d45e2,0x424fe687,0x82a3eeab,0xe2a57228,
+                0xcaa50030,0x2721926f,0x82af58e4,0xee2c62ce,0x89ba5a5b,0x6ce75cb1,
+                0x19f1b0e3,0x072ddbe8,0xacc78e29,0x8fd562e6,0x114f1475,0x2e71d373
+            ] }
+            let order = Vec.filled(expected.len(),0u64)
+            assert t.samples.len() == expected.len()
+            for i in 0u64..expected.len() { order[t.decode_index(i)] = i }
+            let bytes = Vec.filled(t.width*t.height*3,0u8)
+            for i in 0u64..expected.len() {
+                let sample = t.samples[i]
+                let pic = h_access(mut d,data[sample.offset..sample.offset+sample.size.to_u64()])?
+                for j in 0u64..pic.yuv.len() { std.bytes.store_u16_le(mut bytes.items,2*j,pic.yuv[j].to_u16()) }
+                assert std.hash.crc32(bytes) == expected[order[i]]
+                h_store(mut d,move pic)?
+            }
+            let first = t.samples[0]
+            assert (try h_access(mut d,data[first.offset..first.offset+first.size.to_u64()-1])) is .Err(_)
+        }
         let data = std.sys.Fs.read("tests/fixtures/motion-hevc.mp4")?
         let movie = index(data)?
-        let t = movie.tracks[0]
-        let d = Hevc.new(t.config)?
-        let s = d.config.s
-        assert s.width == 176 && s.height == 136 && s.depth == 10
-        // MPV's raw 10-bit planar output in presentation order, before display conversion.
-        let expected: [u32;24] = [
-            0x61ea1c34,0x4735624d,0xe130a6ae,0x4eaf12ba,0x94a467e1,0xeaeab8a5,
-            0x424143be,0x78c42edc,0xe21d45e2,0x424fe687,0x82a3eeab,0xe2a57228,
-            0xcaa50030,0x2721926f,0x82af58e4,0xee2c62ce,0x89ba5a5b,0x6ce75cb1,
-            0x19f1b0e3,0x072ddbe8,0xacc78e29,0x8fd562e6,0x114f1475,0x2e71d373
-        ]
-        let order = [0u64;24]
-        assert t.samples.len() == expected.len()
-        for i in 0u64..24 { order[t.decode_index(i)] = i }
-        let bytes = Vec.filled(176u64*136*3,0u8)
-        for i in 0u64..24 {
-            let sample = t.samples[i]
-            let pic = h_access(mut d,data[sample.offset..sample.offset+sample.size.to_u64()])?
-            for j in 0u64..pic.yuv.len() { std.bytes.store_u16_le(mut bytes.items,2*j,pic.yuv[j].to_u16()) }
-            assert std.hash.crc32(bytes) == expected[order[i]]
-            h_store(mut d,move pic)?
-        }
-        let first = t.samples[0]
-        assert (try h_access(mut d,data[first.offset..first.offset+first.size.to_u64()-1])) is .Err(_)
         // An intra picture can be marked as a sync sample without resetting references.
         movie.tracks[0].samples[1].key = true
         let p = Playback.open(move movie,Selection {})?

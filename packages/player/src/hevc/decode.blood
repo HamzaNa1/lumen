@@ -102,7 +102,7 @@ priv fn h_references(mut decoder: Hevc, mut sh: HSlice, first: bool) fails { Err
     }
 }
 
-priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture fails { Error } {
+priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture needs { std.tasks.Tasks } fails { Error } {
     let pos = 0u64
     let f = HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] }
     let len = decoder.config.length
@@ -147,7 +147,11 @@ priv fn h_access(mut decoder: Hevc, data: [u8]) -> HPicture fails { Error } {
             if sh.temporal_id == 0 && (kind < 6 || kind > 9) && f.pic.reference { decoder.prev = sh.poc }
         } else if sh.poc != f.pic.poc { fail .Video }
         slices += 1
+        if slices == 1 && sh.kind != 2 && !s.pcm && s.width*s.height >= 262144 && std.tasks.Tasks.width() > 1 {
+            for _ in 0i64..s.rows { f.partitions.push([]) }
+        }
         h_decode_slice(mut f,decoder,sh,bytes)?
+        if !f.partitions.is_empty() { h_finish_predictions(mut f,decoder,sh) }
     }
     let s = decoder.config.s
     if slices == 0 || f.count != s.cols*s.rows { fail .Truncated }

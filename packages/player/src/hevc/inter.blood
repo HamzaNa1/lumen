@@ -15,7 +15,8 @@ priv struct HBlend {
     combine: bool
 }
 
-priv fn h_interpolate(mut f: HFrame, s: HSequence, data: [i16], part: HPart, plane: u64, mv: HVector, blend: HBlend) {
+priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, data: [i16], part: HPart,
+    plane: u64, mv: HVector, blend: HBlend, origin: u64) {
     let chroma = plane != 0
     let scale = if chroma { 2i64 } else { 1i64 }
     let bits = if chroma { 3i64 } else { 2i64 }
@@ -24,7 +25,7 @@ priv fn h_interpolate(mut f: HFrame, s: HSequence, data: [i16], part: HPart, pla
     let w = (part.w/scale).to_u64()
     let h = (part.h/scale).to_u64()
     let start = h_base(s,plane)
-    let dest = start+(part.y/scale).to_u64()*pitch+(part.x/scale).to_u64()
+    let dest = start+(part.y/scale).to_u64()*pitch+(part.x/scale).to_u64()-origin
     let left = part.x/scale+(mv.x>>bits)
     let top = part.y/scale+(mv.y>>bits)
     let fx = mv.x&((1i64<<bits)-1)
@@ -58,11 +59,11 @@ priv fn h_interpolate(mut f: HFrame, s: HSequence, data: [i16], part: HPart, pla
                 sums.hi *= multiply
             }
             let at = y*8+x/8
-            if blend.first { f.prediction[at] = sums }
+            if blend.first { prediction[at] = sums }
             else {
-                if blend.combine { sums = fir_sum(sums,f.prediction[at]) }
-                let prediction = fir_shift(sums,blend.offset,blend.shift)
-                fir_store(mut f.pic.yuv,dest+y*pitch+x,prediction,peak,w-x)
+                if blend.combine { sums = fir_sum(sums,prediction[at]) }
+                let v = fir_shift(sums,blend.offset,blend.shift)
+                fir_store(mut output,dest+y*pitch+x,v,peak,w-x)
             }
         }
         x += 8
@@ -108,7 +109,8 @@ priv fn h_chroma_row(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], i: 
     }
 }
 
-priv fn h_copy_motion(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pair: [HVector;2]) -> bool {
+priv fn h_copy_motion(mut output: [i16], decoder: Hevc, sh: HSlice, part: HPart, pair: [HVector;2],
+    begin: u64, end: u64, origin: u64) -> bool {
     let s = decoder.config.s
     let pos = [0u64;2]
     let sx = [0u64;2]
@@ -144,13 +146,13 @@ priv fn h_copy_motion(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pai
     let both = pair[0].index >= 0 && pair[1].index >= 0
     let a = decoder.dpb[pos[first]].yuv
     let b = decoder.dpb[pos[1]].yuv
-    for plane in 0u64..3 {
+    for plane in begin..end {
         let scale = if plane == 0 { 1u64 } else { 2u64 }
         let pitch = s.width.to_u64()/scale
         let w = part.w.to_u64()/scale
         let h = part.h.to_u64()/scale
         let base = h_base(s,plane)
-        let out = base+part.y.to_u64()/scale*pitch+part.x.to_u64()/scale
+        let out = base+part.y.to_u64()/scale*pitch+part.x.to_u64()/scale-origin
         let left = base+sy[first]/scale*pitch+sx[first]/scale
         let right = base+sy[1]/scale*pitch+sx[1]/scale
         for row in 0u64..h {
@@ -158,28 +160,27 @@ priv fn h_copy_motion(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pai
             let i = left+row*pitch
             let j = right+row*pitch
             if plane != 0 && half[0]+half[1] > 0 {
-                h_chroma_row(mut f.pic.yuv,start,w,a,b,i,j,both,half[first],half[1],s.depth)
+                h_chroma_row(mut output,start,w,a,b,i,j,both,half[first],half[1],s.depth)
             } else {
-                blend_samples(mut f.pic.yuv,start,w,a[i..i+w],b[j..j+w],both)
+                blend_samples(mut output,start,w,a[i..i+w],b[j..j+w],both)
             }
         }
     }
     true
 }
 
-priv fn h_compensate(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pair: [HVector;2]) fails { Error } {
+priv fn h_compensate(mut output: [i16], mut prediction: [Sum8], decoder: Hevc, sh: HSlice,
+    part: HPart, pair: [HVector;2], begin: u64, end: u64, origin: u64) {
     let s = decoder.config.s
-    if !h_has_mv(pair) { fail .Video }
-    if h_copy_motion(mut f,decoder,sh,part,pair) { return }
+    if h_copy_motion(mut output,decoder,sh,part,pair,begin,end,origin) { return }
     let both = pair[0].index >= 0 && pair[1].index >= 0
-    for plane in 0u64..3 {
+    for plane in begin..end {
         let shift = 14-s.depth+sh.denom[plane]
         let add = 0i64
         for list in 0u64..2 {
             let mv = pair[list]
             if mv.index < 0 { continue }
             let idx = mv.index.to_u64()
-            if idx >= sh.list[list].len() { fail .Video }
             let pic = decoder.dpb[sh.dpb[list][idx]]
             let gain = 1i64
             if sh.weighted {
@@ -192,7 +193,7 @@ priv fn h_compensate(mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, pair
                 first: both && list == 0, combine: both && list == 1, weight: gain.to_i32(),
                 offset: offset.to_i32(), shift: shift.to_i32()+yes(both).to_i32()
             }
-            h_interpolate(mut f,s,pic.yuv,part,plane,mv,blend)
+            h_interpolate(mut output,mut prediction,s,pic.yuv,part,plane,mv,blend,origin)
         }
     }
 }
@@ -215,7 +216,16 @@ priv fn h_inter(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64
             pair = h_merge(f,decoder,sh,source,index.to_u64())
             if part.w+part.h == 12 && pair[0].index >= 0 { pair[1] = HVector {} }
         } else { pair = h_vectors(mut c,f,decoder,sh,part,(s.ctb-log).to_u64())? }
-        h_compensate(mut f,decoder,sh,part,pair)?
+        if !h_has_mv(pair) { fail .Video }
+        for list in 0u64..2 { if pair[list].index >= sh.list[list].len().to_i64() { fail .Video } }
+        if f.partitions.is_empty() {
+            h_compensate(mut f.pic.yuv,mut f.prediction,decoder,sh,part,pair,0,3,0)
+        } else {
+            let row = (part.y>>s.ctb).to_u64()
+            f.partitions[row].push(HMotionBlock {
+                x: part.x.to_u16(), y: part.y.to_u16(), w: part.w.to_u8(), h: part.h.to_u8(), motion: f.vectors.len().to_u32()
+            })
+        }
         h_mark(mut f,s,part.x,part.y,part.w,part.h,false)
         let index = f.vectors.len().to_u32()
         f.vectors.push(pair)

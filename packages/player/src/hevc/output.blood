@@ -31,7 +31,7 @@ priv fn h_discard(decoder: Hevc, data: [u8]) -> bool fails { Error } {
     picture
 }
 
-pub fn Hevc.decode(mut decoder: Hevc, data: [u8], display: bool) -> Frame fails { Error } {
+pub fn Hevc.decode(mut decoder: Hevc, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
     if !display && h_discard(decoder,data)? { return Frame {} }
     let pic = h_access(mut decoder,data)?
     let frame = Frame {}

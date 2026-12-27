@@ -44,11 +44,10 @@ priv fn h_intra_modes(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i6
     if mode == luma { 34i64 } else { mode }
 }
 
-priv fn h_sample(f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64) -> i64 {
+priv fn h_available(f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64) -> bool {
     let scale = if plane == 0 { 1i64 } else { 2i64 }
     let pos = h_neighbor(f,s,x*scale,y*scale)
-    if pos.ready&(1u8<<plane.to_u8()) == 0 || (p.constrained && pos.mode < 0) { return -1 }
-    f.pic.yuv[h_base(s,plane)+(y*(s.width/scale)+x).to_u64()].to_i64()
+    pos.ready&(1u8<<plane.to_u8()) != 0 && (!p.constrained || pos.mode >= 0)
 }
 
 priv fn h_smooth(mut edge: [i64;129], s: HSequence, n: u64, mode: i64) {
@@ -74,7 +73,7 @@ priv fn h_smooth(mut edge: [i64;129], s: HSequence, n: u64, mode: i64) {
     }
 }
 
-priv fn h_predict(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64, log: u64, mode: i64) {
+priv fn h_predict(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64, log: u64, mode: i64, available: [u64]) {
     let n = 1u64<<log
     let corner = n*2
     let edge = [0i64;129]
@@ -82,8 +81,15 @@ priv fn h_predict(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y
     let last = -1i64
     for i in 0u64..corner*2+1 {
         let d = i.to_i64()-corner.to_i64()
-        let v = h_sample(f,s,p,plane,x-1+std.num.max(0i64,d),y-1+std.num.max(0i64,-d))
-        if v >= 0 { last = v; first = std.num.min(i,first) }
+        let sx = x-1+std.num.max(0i64,d)
+        let sy = y-1+std.num.max(0i64,-d)
+        let valid = if available.is_empty() { h_available(f,s,p,plane,sx,sy) }
+            else { (available[i>>6]>>(i&63))&1 != 0 }
+        if valid {
+            let stride = s.width>>yes(plane != 0).to_i64()
+            last = f.pic.yuv[h_base(s,plane)+(sy*stride+sx).to_u64()].to_i64()
+            first = std.num.min(i,first)
+        }
         edge[i] = last
     }
     let start = if first <= corner*2 { edge[first] } else { 1i64<<(s.depth-1) }

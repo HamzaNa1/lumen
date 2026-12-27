@@ -24,7 +24,11 @@ priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, s
     let scale = if plane == 0 { 1i64 } else { 2i64 }
     let n = 1u64<<log
     let mode = if plane == 0 { f.cells[h_cell(s,x,y)].mode.to_i64() } else { unit.chroma }
-    if unit.intra { h_predict(mut f,s,p,plane,x/scale,y/scale,log,mode) }
+    let delayed = !f.partitions.is_empty()
+    if unit.intra {
+        if delayed { h_queue_spatial(mut f,s,p,plane,x/scale,y/scale,log,mode,coded) }
+        else { h_predict(mut f,s,p,plane,x/scale,y/scale,log,mode,[]) }
+    }
     if coded {
         let coeff = [0i64;1024]
         h_transform(mut c,s,p,sh,plane,log,mode,unit.bypassed,f.qp,mut coeff)?
@@ -33,7 +37,10 @@ priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, s
         for row in 0u64..n {
             for col in 0u64..n {
                 let i = at+row*pitch+col
-                f.pic.yuv[i] = clip_pixel(f.pic.yuv[i].to_i64()+coeff[row*n+col],s.depth)
+                let v = coeff[row*n+col]
+                // No residual larger than the full Main 10 range can survive the final clip.
+                f.pic.yuv[i] = if delayed { std.num.clamp(v,-1023,1023).to_i16() }
+                    else { clip_pixel(f.pic.yuv[i].to_i64()+v,s.depth) }
             }
         }
     }
